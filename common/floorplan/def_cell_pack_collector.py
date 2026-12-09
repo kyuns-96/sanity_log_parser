@@ -258,6 +258,7 @@ def _finalize_cell_name_pack(
     hier_separator: str,
     die_bbox_um: tuple[float, float, float, float],
     design_stage: str | None = None,
+    workers: int | None = None,
 ) -> BuiltCellNamePack | None:
     """Merge per-worker name collectors deterministically (`workers=1 == workers=N`) into `DAFPNAME` v1."""
     if not collectors:
@@ -310,11 +311,11 @@ def _finalize_cell_name_pack(
             if n == 1:
                 yield (p_str, leaves_raw, xs_all, ys_all, ks_all)
                 continue
-            order = sorted(range(n), key=lambda i: (leaves_raw[i], xs_all[i], ys_all[i], ks_all[i]))
-            s_leaves = [leaves_raw[i] for i in order]
-            s_xs = array("H", (xs_all[i] for i in order))
-            s_ys = array("H", (ys_all[i] for i in order))
-            s_ks = bytearray(ks_all[i] for i in order)
+            tuples = sorted(zip(leaves_raw, xs_all, ys_all, ks_all))
+            s_leaves = [t[0] for t in tuples]
+            s_xs = array("H", (t[1] for t in tuples))
+            s_ys = array("H", (t[2] for t in tuples))
+            s_ks = bytearray(t[3] for t in tuples)
             yield (p_str, s_leaves, s_xs, s_ys, s_ks)
 
     return build_cell_name_pack_from_parent_stream(
@@ -324,6 +325,7 @@ def _finalize_cell_name_pack(
         die_bbox_um=die_bbox_um,
         sorted_parent_runs=_iter_runs(),
         design_stage=design_stage,
+        workers=workers,
     )
 
 
@@ -341,6 +343,7 @@ def _finalize_cell_and_pin_pack(
     lef_macros: dict[str, dict[str, Any]] | None = None,
     macros: list[MacroBox] | None = None,
     include_pin_pack: bool = False,
+    workers: int | None = None,
 ) -> tuple[BuiltCellPack | None, BuiltPinPack | None]:
     """Merge per-worker collectors deterministically (workers=1 == workers=N) into `DAFPCELL` v2 + `DAFPPIN1` v1."""
     has_std_collectors = bool(collectors)
@@ -561,23 +564,24 @@ def _finalize_cell_and_pin_pack(
     for w_idx, (col, clean_paths) in enumerate(zip(collectors, worker_clean_paths)):
         size_remap = [global_size_idx.get(dim, 0) for dim in col.size_list]
         identity_sizes = all(size_remap[i] == i for i in range(len(size_remap)))
+        size_lut: list[int] | None = None
+        if not identity_sizes:
+            max_local_sz = len(size_remap)
+            size_lut = [0] * (0xC000 + max_local_sz)
+            for k_bits in (0, 0x4000, 0x8000, 0xC000):
+                for l_i, g_i in enumerate(size_remap):
+                    size_lut[k_bits | l_i] = k_bits | g_i
         node_remap = [path_to_gid[_resolve_kept(p)] for p in clean_paths]
         m_remap = worker_master_remaps[w_idx] if build_pins else []
-        m_remap_len = len(m_remap)
+        m_remap_get = m_remap.__getitem__ if m_remap else None
+        size_lut_get = size_lut.__getitem__ if size_lut is not None else None
         for (lnid, cx, cy), (xs, ys, ss) in col.chunks.items():
             gnid = node_remap[lnid]
             gkey = (gnid, cx, cy)
-            remapped_ss = (
-                ss
-                if identity_sizes
-                else array("H", ((s & kind_mask) | size_remap[s & CELL_PACK_SIZE_MASK] for s in ss))
-            )
+            remapped_ss = ss if identity_sizes else array("H", map(size_lut_get, ss))  # type: ignore[arg-type]
             dst = merged_chunks.get(gkey)
             if dst is None:
-                if identity_sizes:
-                    merged_chunks[gkey] = (xs, ys, ss)
-                else:
-                    merged_chunks[gkey] = (xs, ys, remapped_ss)
+                merged_chunks[gkey] = (xs, ys, remapped_ss)
             else:
                 dst[0].extend(xs)
                 dst[1].extend(ys)
@@ -587,13 +591,11 @@ def _finalize_cell_and_pin_pack(
                 p_src = col.pin_chunks.get((lnid, cx, cy))
                 if p_src is not None:
                     raw_mids, raw_orients = p_src
-                    remapped_tids = array(
-                        "H",
-                        (m_remap[m] if m < m_remap_len else PIN_TEMPLATE_NONE for m in raw_mids),
-                    )
-                    for tid_v in remapped_tids:
-                        if tid_v != PIN_TEMPLATE_NONE:
-                            mapped_cell_count += 1
+                    if m_remap_get is not None:
+                        remapped_tids = array("H", map(m_remap_get, raw_mids))
+                    else:
+                        remapped_tids = array("H", [PIN_TEMPLATE_NONE]) * len(raw_mids)
+                    mapped_cell_count += len(remapped_tids) - remapped_tids.count(PIN_TEMPLATE_NONE)
                     pdst = merged_pin_chunks.get(gkey)
                     if pdst is None:
                         merged_pin_chunks[gkey] = (remapped_tids, bytearray(raw_orients))
@@ -626,6 +628,7 @@ def _finalize_cell_and_pin_pack(
         has_cell_kinds=True,
         pin_chunks_by_key=merged_pin_chunks,
         pin_blocks_out=pin_blocks_out,
+        workers=workers,
     )
 
     built_pin_pack: BuiltPinPack | None = None

@@ -1256,7 +1256,9 @@ def main(argv: list[str] | None = None) -> int:
         want_cell_pack = bool(args.cell_pack or args.dry_run_cell_pack)
         want_cell_name_pack = bool(args.cell_name_pack or args.dry_run_cell_name_pack)
         want_pin_pack = bool((args.pin_pack or args.dry_run_pin_pack) and lef_macros)
-        t_parse0 = time.perf_counter()
+        t_extract0 = time.perf_counter()
+        t_parse0 = t_extract0
+        section_indices: list[Any] = []
         prelim, built_cell_pack, built_cell_name_pack, built_pin_pack = parse_def_with_all_packs(
             args.def_path,
             lef_macros,
@@ -1277,7 +1279,9 @@ def main(argv: list[str] | None = None) -> int:
             include_pin_pack=want_pin_pack,
             cell_hier_depth=args.cell_hier_depth,
             auto_detect_bist=args.auto_bist,
+            section_index_out=section_indices,
         )
+        def_section_index = section_indices[0] if section_indices else None
         t_parse_sec = round(time.perf_counter() - t_parse0, 3)
         rss_self_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         rss_child_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
@@ -1369,46 +1373,16 @@ def main(argv: list[str] | None = None) -> int:
         scene_dict = prelim.model_dump(mode="python")
         prelim_stats = prelim.stats
 
-        if want_cts_pack:
-            cts_extractor = create_cts_extractor()
-            if args.use_corporate_cts_extractor and cts_extractor is None:
-                raise CorporateCtsExtractorNotConfigured(
-                    "Corporate CTS extractor is not configured yet. Implement vwp/integration/corporate_floorplan.py:create_cts_extractor()."
-                )
-            built_cts_pack = extract_and_build_cts_pack(
-                def_path=args.def_path,
-                lef_paths=list(args.lef_paths),
-                scene=prelim,
-                project=project_s,
-                block=block_s,
-                fp_ver=version_label_tag,
-                design_stage=stage_key,
-                net_ver=net_ver_s,
-                revision=revision_s,
-                layout=layout_s,
-                eco_num=eco_num_s,
-                cts_dump_path=args.cts_dump,
-                cts_bounds_path=args.cts_bounds,
-                routing_mode=args.cts_routing,
-                clock_policy=args.cts_clock_policy,
-                extractor=cts_extractor,
-                lef_macros=lef_macros,
-            )
-            if built_cts_pack is not None and built_cts_pack.index.unmatched_clock_nets:
-                um_all = built_cts_pack.index.unmatched_clock_nets
-                um_ports = sum(1 for u in um_all if u.kind == "unmatched_port")
-                um_int = len(um_all) - um_ports
-                print(
-                    f"[cts] clock_policy={built_cts_pack.index.clock_policy or args.cts_clock_policy}: "
-                    f"{len(built_cts_pack.index.clocks)} clocks, "
-                    f"{len(um_all)} unmatched physical clock nets preserved in diagnostics "
-                    f"({um_ports} ports, {um_int} internal)",
-                    file=sys.stderr,
-                )
-
         want_routing_pack = bool(args.routing_pack or args.dry_run_routing_pack or args.routing_dump)
         want_net_route_pack = bool(args.net_route_pack or args.dry_run_net_route_pack or args.use_corporate_via_resolver)
+        captured_clock_stmts: list[bytes] | None = [] if (want_cts_pack and want_net_route_pack) else None
+        net_route_timings: dict[str, float] = {}
+        t_route_sec = 0.0
+        t_cts_sec = 0.0
+
+        # Run parallel NETS extraction before CTS so `+ USE CLOCK` statements are captured in the same pass
         if want_net_route_pack and args.def_path is not None:
+            t_rt0 = time.perf_counter()
             via_resolver = create_via_layer_resolver()
             if args.use_corporate_via_resolver and via_resolver is None:
                 raise CorporateViaResolverNotConfigured(
@@ -1447,10 +1421,15 @@ def main(argv: list[str] | None = None) -> int:
                 build_routing_pack=bool(want_routing_pack and not args.routing_dump),
                 grid_size=args.routing_grid,
                 codec=args.net_route_codec,
+                compress_workers=args.workers,
                 default_widths_by_layer_um=(tech_rules.layer_widths_um or None) if tech_rules else None,
                 extra_ndr_widths_by_rule_um=(tech_rules.ndr_layer_widths_um or None) if tech_rules else None,
                 via_resolver=via_resolver,
+                def_section_index=def_section_index,
+                clock_stmts_out=captured_clock_stmts,
+                timing_out=net_route_timings,
             )
+            t_route_sec = round(time.perf_counter() - t_rt0, 3)
             if built_net_route_pack is not None:
                 if built_net_route_pack.via_resolution_stats and built_net_route_pack.via_resolution_stats.get("total", 0) > 0:
                     print(format_via_resolution_log(built_net_route_pack.via_resolution_stats), file=sys.stderr)
@@ -1458,7 +1437,51 @@ def main(argv: list[str] | None = None) -> int:
                     print(format_via_filter_log(built_net_route_pack.via_filter_stats), file=sys.stderr)
             if dual_routing_pack is not None:
                 built_routing_pack = dual_routing_pack
+
+        if want_cts_pack:
+            t_cts0 = time.perf_counter()
+            cts_extractor = create_cts_extractor()
+            if args.use_corporate_cts_extractor and cts_extractor is None:
+                raise CorporateCtsExtractorNotConfigured(
+                    "Corporate CTS extractor is not configured yet. Implement vwp/integration/corporate_floorplan.py:create_cts_extractor()."
+                )
+            built_cts_pack = extract_and_build_cts_pack(
+                def_path=args.def_path,
+                lef_paths=list(args.lef_paths),
+                scene=prelim,
+                project=project_s,
+                block=block_s,
+                fp_ver=version_label_tag,
+                design_stage=stage_key,
+                net_ver=net_ver_s,
+                revision=revision_s,
+                layout=layout_s,
+                eco_num=eco_num_s,
+                cts_dump_path=args.cts_dump,
+                cts_bounds_path=args.cts_bounds,
+                routing_mode=args.cts_routing,
+                clock_policy=args.cts_clock_policy,
+                extractor=cts_extractor,
+                lef_macros=lef_macros,
+                def_section_index=def_section_index,
+                pre_extracted_clock_net_stmts=captured_clock_stmts,
+                workers=args.workers,
+            )
+            t_cts_sec = round(time.perf_counter() - t_cts0, 3)
+            if built_cts_pack is not None and built_cts_pack.index.unmatched_clock_nets:
+                um_all = built_cts_pack.index.unmatched_clock_nets
+                um_ports = sum(1 for u in um_all if u.kind == "unmatched_port")
+                um_int = len(um_all) - um_ports
+                print(
+                    f"[cts] clock_policy={built_cts_pack.index.clock_policy or args.cts_clock_policy}: "
+                    f"{len(built_cts_pack.index.clocks)} clocks, "
+                    f"{len(um_all)} unmatched physical clock nets preserved in diagnostics "
+                    f"({um_ports} ports, {um_int} internal)",
+                    file=sys.stderr,
+                )
+
         if want_routing_pack and built_routing_pack is None:
+            t_rtg_only0 = time.perf_counter()
             built_routing_pack = extract_and_build_routing_pack(
                 def_path=args.def_path,
                 scene=prelim,
@@ -1468,6 +1491,30 @@ def main(argv: list[str] | None = None) -> int:
                 grid_size=args.routing_grid,
                 workers=args.workers,
             )
+            t_route_sec = round(t_route_sec + (time.perf_counter() - t_rtg_only0), 3)
+
+        t_total_extract_sec = round(time.perf_counter() - t_extract0, 3)
+        bench_metrics.update(
+            {
+                "net_route_and_routing_sec": t_route_sec,
+                **({"net_route_breakdown": net_route_timings} if net_route_timings else {}),
+                "cts_pack_sec": t_cts_sec,
+                "total_extract_sec": t_total_extract_sec,
+                "workers": args.workers or min(16, os.cpu_count() or 1),
+            }
+        )
+        rt_detail = (
+            f" (parse={net_route_timings.get('nets_parse_sec', 0):.2f}s"
+            f", cal={net_route_timings.get('via_calibrate_sec', 0):.2f}s"
+            f", enc={net_route_timings.get('chunk_encode_sec', 0):.2f}s)"
+            if net_route_timings
+            else ""
+        )
+        print(
+            f"[timing] cell/pin/name={t_parse_sec:.2f}s, net_route/rtg={t_route_sec:.2f}s{rt_detail}, "
+            f"cts={t_cts_sec:.2f}s, total={t_total_extract_sec:.2f}s (workers={bench_metrics['workers']})",
+            file=sys.stderr,
+        )
 
     if is_dry_run:
         dry_summary: dict[str, Any] = {

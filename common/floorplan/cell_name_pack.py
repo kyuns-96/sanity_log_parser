@@ -13,12 +13,15 @@ DATA & SECURITY BOUNDARY (approved 2026-12-03):
 from __future__ import annotations
 
 from array import array
+from collections import deque
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import multiprocessing as mp
+import os
 import struct
 import sys
-from typing import Iterable, Literal
+from typing import Any, Iterable, Literal
 from uuid import UUID
 import zlib
 
@@ -295,6 +298,18 @@ def encode_cell_name_block(
         counts.append(cnt)
         all_xs.extend(xs)
         all_ys.extend(ys)
+        lx_min = min(xs)
+        lx_max = max(xs)
+        ly_min = min(ys)
+        ly_max = max(ys)
+        if lx_min < min_x:
+            min_x = lx_min
+        if lx_max > max_x:
+            max_x = lx_max
+        if ly_min < min_y:
+            min_y = ly_min
+        if ly_max > max_y:
+            max_y = ly_max
 
         prev_l = b""
         for i in range(cnt):
@@ -307,23 +322,12 @@ def encode_cell_name_block(
             leaf_buf.extend(suf_l)
             prev_l = lb
 
-            xv = xs[i]
-            yv = ys[i]
-            if xv < min_x:
-                min_x = xv
-            if xv > max_x:
-                max_x = xv
-            if yv < min_y:
-                min_y = yv
-            if yv > max_y:
-                max_y = yv
-
             kv = kinds[i] & 3
-            if kv == CELL_KIND_FF:
-                ff_count += 1
-            elif kv == CELL_KIND_LAT:
-                lat_count += 1
             if kv:
+                if kv == CELL_KIND_FF:
+                    ff_count += 1
+                elif kv == CELL_KIND_LAT:
+                    lat_count += 1
                 kind_packed[cell_idx >> 2] |= kv << ((cell_idx & 3) * 2)
             cell_idx += 1
 
@@ -406,6 +410,13 @@ def decode_cell_name_block(compressed: bytes) -> DecodedCellNameBlock:
     )
 
 
+def _fork_encode_name_block(
+    args: tuple[list[tuple[str, list[bytes], array, array, bytearray]], int],
+) -> tuple[bytes, int, int, int, int, tuple[int, int, int, int]]:
+    runs, compress_level = args
+    return encode_cell_name_block(runs, compress_level=compress_level)
+
+
 def build_cell_name_pack_from_parent_stream(
     *,
     fp_ver: str,
@@ -416,6 +427,7 @@ def build_cell_name_pack_from_parent_stream(
     design_stage: str | None = None,
     pack_id: str | None = None,
     compress_level: int = 6,
+    workers: int | None = None,
 ) -> BuiltCellNamePack | None:
     """Stream sorted `(parent_path, sorted_leaves_utf8, xs_u16, ys_u16, kinds_u8)` into `DAFPNAME` v1 artifacts.
 
@@ -453,18 +465,22 @@ def build_cell_name_pack_from_parent_stream(
         cur_part.extend(comp_bytes)
         return pno, off, blen
 
-    def _flush_block() -> None:
-        nonlocal pending_runs, pending_cells, pending_raw_est
+    eff_workers = min(workers or (os.cpu_count() or 1), 16)
+    use_fork = eff_workers >= 2 and sys.platform.startswith("linux") and "fork" in mp.get_all_start_methods()
+    enc_pool: Any = None
+    in_flight: deque[tuple[Any, str, str, str, str]] = deque()
+    max_inflight = max(2, eff_workers * 2)
+
+    def _consume_encoded(
+        res: tuple[bytes, int, int, int, int, tuple[int, int, int, int]],
+        first_p: str,
+        first_leaf: str,
+        last_p: str,
+        last_leaf: str,
+    ) -> None:
         nonlocal total_cells, total_ff, total_lat, total_uncompressed
-        if not pending_runs:
-            return
-        comp, raw_len, n_cells, ff_cnt, lat_cnt, bbox_q = encode_cell_name_block(
-            pending_runs,
-            compress_level=compress_level,
-        )
+        comp, raw_len, n_cells, ff_cnt, lat_cnt, bbox_q = res
         pno, off, blen = _append_to_parts(comp)
-        first_p, first_leaves, _, _, _ = pending_runs[0]
-        last_p, last_leaves, _, _, _ = pending_runs[-1]
         block_refs.append(
             CellNameBlockRef(
                 part_no=pno,
@@ -474,9 +490,9 @@ def build_cell_name_pack_from_parent_stream(
                 ff_count=ff_cnt,
                 lat_count=lat_cnt,
                 first_parent=first_p[:1024],
-                first_leaf=first_leaves[0].decode("utf-8", "replace")[:1024],
+                first_leaf=first_leaf[:1024],
                 last_parent=last_p[:1024],
-                last_leaf=last_leaves[-1].decode("utf-8", "replace")[:1024],
+                last_leaf=last_leaf[:1024],
                 bbox_q=bbox_q,
             )
         )
@@ -484,50 +500,78 @@ def build_cell_name_pack_from_parent_stream(
         total_ff += ff_cnt
         total_lat += lat_cnt
         total_uncompressed += raw_len
+
+    def _flush_block() -> None:
+        nonlocal pending_runs, pending_cells, pending_raw_est, enc_pool
+        if not pending_runs:
+            return
+        first_p, first_leaves, _, _, _ = pending_runs[0]
+        last_p, last_leaves, _, _, _ = pending_runs[-1]
+        first_leaf_s = first_leaves[0].decode("utf-8", "replace")
+        last_leaf_s = last_leaves[-1].decode("utf-8", "replace")
+        if use_fork:
+            if enc_pool is None:
+                enc_pool = mp.get_context("fork").Pool(processes=eff_workers)
+            fut = enc_pool.apply_async(_fork_encode_name_block, ((pending_runs, compress_level),))
+            in_flight.append((fut, first_p, first_leaf_s, last_p, last_leaf_s))
+            while len(in_flight) >= max_inflight:
+                f0, fp0, fl0, lp0, ll0 = in_flight.popleft()
+                _consume_encoded(f0.get(), fp0, fl0, lp0, ll0)
+        else:
+            res = encode_cell_name_block(pending_runs, compress_level=compress_level)
+            _consume_encoded(res, first_p, first_leaf_s, last_p, last_leaf_s)
         pending_runs = []
         pending_cells = 0
         pending_raw_est = 0
 
-    for parent_path, leaves_b, xs, ys, kinds in sorted_parent_runs:
-        n = len(leaves_b)
-        if n == 0:
-            continue
-        total_parents += 1
-        start = 0
-        while start < n:
-            if pending_runs and (
-                pending_cells >= MAX_CELLS_PER_NAME_BLOCK
-                or len(pending_runs) >= MAX_PARENTS_PER_NAME_BLOCK
-                or pending_raw_est >= TARGET_RAW_BYTES_PER_NAME_BLOCK
-            ):
-                _flush_block()
-            avail = max(1, MAX_CELLS_PER_NAME_BLOCK - pending_cells)
-            take = min(avail, n - start)
-            # Also bound by raw byte estimate (~32 B/cell + leaf bytes) so super-long MBIT names never exceed 2 MiB raw
-            if take > 2048:
-                slice_raw = sum(len(leaves_b[i]) + 8 for i in range(start, start + take))
-                if pending_raw_est + slice_raw > TARGET_RAW_BYTES_PER_NAME_BLOCK:
-                    if pending_runs:
-                        _flush_block()
-                        continue
-                    # Split this single parent into smaller chunks
-                    acc_raw = 0
-                    end_i = start
-                    while end_i < start + take and acc_raw < TARGET_RAW_BYTES_PER_NAME_BLOCK:
-                        acc_raw += len(leaves_b[end_i]) + 8
-                        end_i += 1
-                    take = max(1, end_i - start)
-            end = start + take
-            sub_leaves = leaves_b[start:end] if (start > 0 or end < n) else leaves_b
-            sub_xs = xs[start:end] if (start > 0 or end < n) else xs
-            sub_ys = ys[start:end] if (start > 0 or end < n) else ys
-            sub_kinds = kinds[start:end] if (start > 0 or end < n) else kinds
-            pending_runs.append((parent_path, sub_leaves, sub_xs, sub_ys, sub_kinds))
-            pending_cells += take
-            pending_raw_est += len(parent_path) + take * 16
-            start = end
+    try:
+        for parent_path, leaves_b, xs, ys, kinds in sorted_parent_runs:
+            n = len(leaves_b)
+            if n == 0:
+                continue
+            total_parents += 1
+            start = 0
+            while start < n:
+                if pending_runs and (
+                    pending_cells >= MAX_CELLS_PER_NAME_BLOCK
+                    or len(pending_runs) >= MAX_PARENTS_PER_NAME_BLOCK
+                    or pending_raw_est >= TARGET_RAW_BYTES_PER_NAME_BLOCK
+                ):
+                    _flush_block()
+                avail = max(1, MAX_CELLS_PER_NAME_BLOCK - pending_cells)
+                take = min(avail, n - start)
+                # Also bound by raw byte estimate (~32 B/cell + leaf bytes) so super-long MBIT names never exceed 2 MiB raw
+                if take > 2048:
+                    slice_raw = sum(len(leaves_b[i]) + 8 for i in range(start, start + take))
+                    if pending_raw_est + slice_raw > TARGET_RAW_BYTES_PER_NAME_BLOCK:
+                        if pending_runs:
+                            _flush_block()
+                            continue
+                        # Split this single parent into smaller chunks
+                        acc_raw = 0
+                        end_i = start
+                        while end_i < start + take and acc_raw < TARGET_RAW_BYTES_PER_NAME_BLOCK:
+                            acc_raw += len(leaves_b[end_i]) + 8
+                            end_i += 1
+                        take = max(1, end_i - start)
+                end = start + take
+                sub_leaves = leaves_b[start:end] if (start > 0 or end < n) else leaves_b
+                sub_xs = xs[start:end] if (start > 0 or end < n) else xs
+                sub_ys = ys[start:end] if (start > 0 or end < n) else ys
+                sub_kinds = kinds[start:end] if (start > 0 or end < n) else kinds
+                pending_runs.append((parent_path, sub_leaves, sub_xs, sub_ys, sub_kinds))
+                pending_cells += take
+                pending_raw_est += len(parent_path) + take * 16
+                start = end
 
-    _flush_block()
+        _flush_block()
+        while in_flight:
+            f0, fp0, fl0, lp0, ll0 = in_flight.popleft()
+            _consume_encoded(f0.get(), fp0, fl0, lp0, ll0)
+    finally:
+        if enc_pool is not None:
+            enc_pool.close()
+            enc_pool.join()
 
     if total_cells == 0:
         return None

@@ -12,6 +12,7 @@ from __future__ import annotations
 from array import array
 import base64
 from collections import deque
+from dataclasses import dataclass
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -57,6 +58,7 @@ from .def_components_parser import (
     _build_mbist_master_index,
     _expand_def_points_b,
     _fork_parse_range,
+    _gz_components_queue_worker,
     _parse_groups_bytes,
     _parse_pins_bytes,
     _parse_regions_or_blockages_bytes,
@@ -99,7 +101,20 @@ from .models import (
     simplify_polygon,
 )
 
-PARALLEL_DEF_MIN_BYTES = 32 * 1024 * 1024  # Use fork workers for >= 32 MiB uncompressed DEF
+PARALLEL_DEF_MIN_BYTES = 8 * 1024 * 1024  # Use fork workers for >= 8 MiB uncompressed DEF
+_GZ_COMP_BLOCK_BYTES = 2 * 1024 * 1024
+
+
+@dataclass(slots=True)
+class DefSectionIndex:
+    """Reusable DEF section byte offsets & header slice captured during Pass 1 to eliminate redundant scans."""
+
+    def_path: Path
+    is_gz: bool
+    dbu: float
+    comp_ranges: tuple[tuple[int, int], ...]
+    net_ranges: tuple[tuple[int, int], ...]
+    header_bytes: bytes
 
 
 def parse_def_with_all_packs(
@@ -126,6 +141,7 @@ def parse_def_with_all_packs(
     include_pin_pack: bool = True,
     cell_hier_depth: int = 2,
     auto_detect_bist: bool = True,
+    section_index_out: list[DefSectionIndex] | None = None,
 ) -> tuple[FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None, BuiltPinPack | None]:
     """High-speed DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None, BuiltPinPack | None)`."""
     if not (1 <= cell_hier_depth <= MAX_HIER_DEPTH):
@@ -316,6 +332,183 @@ def parse_def_with_all_packs(
     buf = b""
     buf_abs_start = 0  # Absolute file byte offset corresponding to buf[0]
 
+    # Lightweight Pass 1 header capture (UNITS + TRACKS + VIAS + NONDEFAULTRULES) for downstream packs
+    capture_header = section_index_out is not None
+    header_parts: list[bytes] = []
+    header_len = 0
+    header_cap = 64 * 1024 * 1024
+    saw_nets_header = False
+
+    def _append_hdr(piece: bytes) -> None:
+        nonlocal header_len
+        if not capture_header or saw_nets_header or not piece or header_len >= header_cap:
+            return
+        rem = header_cap - header_len
+        if len(piece) > rem:
+            piece = piece[:rem]
+        header_parts.append(piece)
+        header_len += len(piece)
+
+    # Parallel streaming fork workers for `.def.gz` COMPONENTS
+    use_gz_comp_fork = bool(is_gz and has_fork_support)
+    gz_comp_task_q: Any = None
+    gz_comp_out_q: Any = None
+    gz_comp_procs: list[Any] = []
+
+    def _merge_fork_comp_results(results_list: list[Any]) -> None:
+        nonlocal std_cell_count, std_cell_area, ignored_cell_count, ff_cell_count, lat_cell_count
+        for (
+            m_part,
+            d_part,
+            vt_parts,
+            drv_parts,
+            mod_part,
+            cp_part,
+            cn_part,
+            ctrl_part,
+            seq_part,
+            exc_h_part,
+            exc_p_part,
+            cnt_part,
+            area_part,
+            ign_part,
+            ff_part,
+            lat_part,
+        ) in results_list:
+            if len(macros) < 4000:
+                macros.extend(m_part[: 4000 - len(macros)])
+            (
+                vt_lvt_p,
+                vt_rvt_p,
+                vt_hvt_p,
+                vt_slvt_p,
+                vt_lvt_llp_p,
+                vt_rvt_llp_p,
+                vt_hvt_llp_p,
+                vt_slvt_llp_p,
+            ) = vt_parts
+            drv_sub1x_p, drv_d1_d3_p, drv_d4_plus_p = drv_parts
+            for idx in range(len(density)):
+                density[idx] += d_part[idx]
+                vt_lvt[idx] += vt_lvt_p[idx]
+                vt_rvt[idx] += vt_rvt_p[idx]
+                vt_hvt[idx] += vt_hvt_p[idx]
+                vt_slvt[idx] += vt_slvt_p[idx]
+                vt_lvt_llp[idx] += vt_lvt_llp_p[idx]
+                vt_rvt_llp[idx] += vt_rvt_llp_p[idx]
+                vt_hvt_llp[idx] += vt_hvt_llp_p[idx]
+                vt_slvt_llp[idx] += vt_slvt_llp_p[idx]
+                drv_sub1x[idx] += drv_sub1x_p[idx]
+                drv_d1_d3[idx] += drv_d1_d3_p[idx]
+                drv_d4_plus[idx] += drv_d4_plus_p[idx]
+            for pk, pacc in mod_part.items():
+                existing_acc = mod_accs.get(pk)
+                if existing_acc is not None:
+                    existing_acc.merge_from(pacc)
+                elif len(mod_accs) < 1000:
+                    mod_accs[pk] = pacc
+            if cp_part is not None and cp_part.node_keys:
+                fork_cp_collectors.append(cp_part)
+            if cn_part is not None and cn_part.parent_keys:
+                fork_cn_collectors.append(cn_part)
+            if ctrl_part:
+                controller_cells.update(ctrl_part)
+            if seq_part:
+                fork_seq_hashes_parts.append(seq_part)
+            if exc_h_part and exc_p_part:
+                fork_exc_hashes_parts.append(exc_h_part)
+                fork_exc_pids_parts.append(exc_p_part)
+            std_cell_count += cnt_part
+            std_cell_area += area_part
+            ignored_cell_count += ign_part
+            ff_cell_count += ff_part
+            lat_cell_count += lat_part
+
+    def _start_gz_comp_workers() -> None:
+        nonlocal gz_comp_task_q, gz_comp_out_q, gz_comp_procs
+        if gz_comp_procs:
+            return
+        die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, inv_nx, inv_ny, c_span_x, c_span_y, pos_q = _grid_factors()
+        _FORK_CTX.clear()
+        _FORK_CTX.update(
+            def_path=def_path,
+            grid_size=grid_size,
+            master_seed=master_seed,
+            lef_macros=lef_macros,
+            classifier=macro_classifier,
+            default_classifier=default_classifier,
+            cell_classifier=cell_classifier,
+            default_cell_classifier=default_cell_classifier,
+            ignored_inst_prefixes_b=ignored_inst_prefixes_b,
+            has_ignored_inst_prefixes=has_ignored_inst_prefixes,
+            scope_kind=scope_kind,
+            exact_macro_b_set=exact_macro_b_set,
+            has_exact_macros=has_exact_macros,
+            bist_b_lookup=bist_b_lookup,
+            has_bist=has_bist,
+            dbu=dbu,
+            die_x0_i=die_x0_i,
+            die_y0_i=die_y0_i,
+            inv_span_x_grid=inv_gx,
+            inv_span_y_grid=inv_gy,
+            inv_span_x_tile=inv_tx,
+            inv_span_y_tile=inv_ty,
+            sep_b=sep_b,
+            include_cell_pack=include_cell_pack,
+            include_pin_pack=want_pin_collect,
+            include_cell_name_pack=include_cell_name_pack,
+            inv_span_x_name=inv_nx,
+            inv_span_y_name=inv_ny,
+            chunk_span_x=c_span_x,
+            chunk_span_y=c_span_y,
+            pos_quantum=pos_q,
+            cell_hier_depth=cell_hier_depth,
+            mbist_ctrl_re=mbist_ctrl_re,
+            mbist_index=mbist_index,
+            bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
+        )
+        ctx_mp = mp.get_context("fork")
+        gz_comp_task_q = ctx_mp.Queue(maxsize=n_workers_cfg * 2)
+        gz_comp_out_q = ctx_mp.Queue()
+        gz_comp_procs = [
+            ctx_mp.Process(target=_gz_components_queue_worker, args=(gz_comp_task_q, gz_comp_out_q))
+            for _ in range(n_workers_cfg)
+        ]
+        for p in gz_comp_procs:
+            p.start()
+
+    def _finish_gz_comp_workers(*, drain: bool) -> None:
+        nonlocal gz_comp_task_q, gz_comp_out_q, gz_comp_procs
+        if not gz_comp_procs:
+            return
+        procs_local = gz_comp_procs
+        tq_local = gz_comp_task_q
+        oq_local = gz_comp_out_q
+        gz_comp_procs = []
+        gz_comp_task_q = None
+        gz_comp_out_q = None
+        try:
+            if drain:
+                for _ in procs_local:
+                    tq_local.put(None)
+                raw_res = [oq_local.get() for _ in procs_local]
+                for p in procs_local:
+                    p.join()
+                good_res = []
+                for r in raw_res:
+                    if isinstance(r, BaseException):
+                        raise r
+                    good_res.append(r)
+                _merge_fork_comp_results(good_res)
+            else:
+                for p in procs_local:
+                    if p.is_alive():
+                        p.terminate()
+                for p in procs_local:
+                    p.join()
+        finally:
+            _FORK_CTX.clear()
+
     try:
         for chunk in _iter_raw_chunks(def_path, CHUNK_BYTES):
             buf = buf + chunk
@@ -340,17 +533,23 @@ def parse_def_with_all_packs(
                         mode = b"TOP"
                         continue
                     # C memmem scan across multi-hundred-MB SPECIALNETS / FILLS / VIAS
+                    keep_hdr_sec = capture_header and (not saw_nets_header) and skip_kw in (b"VIAS", b"NONDEFAULTRULES")
                     ep = buf.find(skip_end_tok, pos)
                     if ep < 0:
                         # Keep last 64 bytes in case 'END ...' straddles a 16 MiB chunk boundary
                         keep = min(64, blen - pos)
                         drop = blen - keep
+                        if keep_hdr_sec:
+                            _append_hdr(buf[pos:drop])
                         buf = buf[drop:]
                         buf_abs_start += drop
                         pos = blen  # exit inner while -> read next chunk
                         break
                     nl = buf.find(b"\n", ep + len(skip_end_tok))
-                    pos = (nl + 1) if nl >= 0 else (ep + len(skip_end_tok))
+                    next_pos = (nl + 1) if nl >= 0 else (ep + len(skip_end_tok))
+                    if keep_hdr_sec:
+                        _append_hdr(buf[pos:next_pos] + b"\n")
+                    pos = next_pos
                     skip_kw = b""
                     mode = b"TOP"
                     continue
@@ -395,6 +594,7 @@ def parse_def_with_all_packs(
                         if dm:
                             design_name = dm.group(1).decode("utf-8", "replace")
                     elif header_kw == b"UNITS":
+                        _append_hdr(b"\n" + stmt_b + b"\n")
                         um = re.search(rb"MICRONS\s+(\d+)", stmt_b, re.IGNORECASE)
                         if um:
                             dbu = float(int(um.group(1)))
@@ -438,7 +638,32 @@ def parse_def_with_all_packs(
                         continue
 
                     end_m = _END_SEC_RES[b"COMPONENTS"].search(buf, pos)
-                    # Streaming single-process bytes fast path (for .def.gz or < 32 MiB .def)
+                    if use_gz_comp_fork:
+                        _start_gz_comp_workers()
+                        if end_m is None:
+                            work = comp_rem + buf[pos:]
+                            last_semi = work.rfind(b";")
+                            if last_semi >= 0:
+                                for sub_b in _iter_semi_subblocks(work[: last_semi + 1], _GZ_COMP_BLOCK_BYTES):
+                                    gz_comp_task_q.put(sub_b)
+                                comp_rem = work[last_semi + 1 :]
+                            else:
+                                comp_rem = work
+                            buf_abs_start += blen
+                            buf = b""
+                            break
+                        work = comp_rem + buf[pos : end_m.start()]
+                        comp_rem = b""
+                        if work:
+                            for sub_b in _iter_semi_subblocks(work, _GZ_COMP_BLOCK_BYTES):
+                                gz_comp_task_q.put(sub_b)
+                        _finish_gz_comp_workers(drain=True)
+                        saw_components_stream = True
+                        pos = end_m.end()
+                        mode = b"TOP"
+                        continue
+
+                    # Streaming single-process bytes fast path (for < 8 MiB .def or non-fork OS)
                     die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, inv_nx, inv_ny, c_span_x, c_span_y, pos_q = _grid_factors()
                     if end_m is None:
                         work = comp_rem + buf[pos:]
@@ -615,11 +840,15 @@ def parse_def_with_all_packs(
                 if km is None:
                     keep = min(64, blen - pos)
                     drop = blen - keep
+                    _append_hdr(buf[pos:drop])
                     buf = buf[drop:]
                     buf_abs_start += drop
                     break
 
+                _append_hdr(buf[pos : km.start()])
                 kw_upper = km.group(1).upper()
+                if kw_upper == b"NETS":
+                    saw_nets_header = True
                 if kw_upper in (b"DESIGN", b"UNITS", b"DIEAREA"):
                     header_kw = kw_upper
                     sec_buf.clear()
@@ -635,11 +864,15 @@ def parse_def_with_all_packs(
                         buf_abs_start += drop
                         break
                     seq_set = set(stream_seq_hashes) if stream_seq_hashes else set()
+                    for sp in fork_seq_hashes_parts:
+                        seq_set.update(sp)
                     exc_dict = (
                         dict(zip(stream_exc_hashes, stream_exc_pids))
                         if (stream_exc_hashes and stream_exc_pids)
                         else {}
                     )
+                    for eh, ep_arr in zip(fork_exc_hashes_parts, fork_exc_pids_parts):
+                        exc_dict.update(zip(eh, ep_arr))
                     prep = _prepare_mbist_nets_ctx(
                         def_path=def_path,
                         macros=macros,
@@ -662,6 +895,8 @@ def parse_def_with_all_packs(
                 if kw_upper in _SKIP_SECTIONS:
                     skip_kw = kw_upper
                     skip_end_tok = _SKIP_SECTIONS[kw_upper]
+                    if capture_header and (not saw_nets_header) and kw_upper in (b"VIAS", b"NONDEFAULTRULES"):
+                        _append_hdr(b"\n" + buf[km.start() : km.end()])
                     pos = km.end()
                     skip_start_abs = buf_abs_start + pos
                     mode = b"SKIP"
@@ -688,14 +923,34 @@ def parse_def_with_all_packs(
                 buf_abs_start += blen
                 buf = b""
     finally:
+        if gz_comp_procs:
+            _finish_gz_comp_workers(drain=False)
         if mbist_pool is not None:
             _finish_stream_nets(drain=False)
+
+    if section_index_out is not None:
+        section_index_out.append(
+            DefSectionIndex(
+                def_path=def_path,
+                is_gz=is_gz,
+                dbu=dbu,
+                comp_ranges=tuple(comp_ranges),
+                net_ranges=tuple(net_ranges),
+                header_bytes=b"".join(header_parts),
+            )
+        )
 
     # Execute parallel fork range workers for large uncompressed DEF COMPONENTS
     if can_fork and comp_ranges:
         die_x0_i, die_y0_i, inv_gx, inv_gy, inv_tx, inv_ty, inv_nx, inv_ny, c_span_x, c_span_y, pos_q = _grid_factors()
         n_workers = min(workers or (os.cpu_count() or 4), 16)
-        sub_ranges = _split_semicolon_ranges(def_path, comp_ranges, n_workers, min_slice_bytes=4 * 1024 * 1024)
+        total_comp_bytes = sum(max(0, e - s) for s, e in comp_ranges)
+        sub_ranges = _split_semicolon_ranges(
+            def_path,
+            comp_ranges,
+            n_workers,
+            min_slice_bytes=max(1024 * 1024, min(4 * 1024 * 1024, total_comp_bytes // max(1, n_workers))),
+        )
 
         _FORK_CTX.clear()
         _FORK_CTX.update(
@@ -742,72 +997,7 @@ def parse_def_with_all_packs(
         finally:
             _FORK_CTX.clear()
 
-        for (
-            m_part,
-            d_part,
-            vt_parts,
-            drv_parts,
-            mod_part,
-            cp_part,
-            cn_part,
-            ctrl_part,
-            seq_part,
-            exc_h_part,
-            exc_p_part,
-            cnt_part,
-            area_part,
-            ign_part,
-            ff_part,
-            lat_part,
-        ) in results:
-            if len(macros) < 4000:
-                macros.extend(m_part[: 4000 - len(macros)])
-            (
-                vt_lvt_p,
-                vt_rvt_p,
-                vt_hvt_p,
-                vt_slvt_p,
-                vt_lvt_llp_p,
-                vt_rvt_llp_p,
-                vt_hvt_llp_p,
-                vt_slvt_llp_p,
-            ) = vt_parts
-            drv_sub1x_p, drv_d1_d3_p, drv_d4_plus_p = drv_parts
-            for idx in range(len(density)):
-                density[idx] += d_part[idx]
-                vt_lvt[idx] += vt_lvt_p[idx]
-                vt_rvt[idx] += vt_rvt_p[idx]
-                vt_hvt[idx] += vt_hvt_p[idx]
-                vt_slvt[idx] += vt_slvt_p[idx]
-                vt_lvt_llp[idx] += vt_lvt_llp_p[idx]
-                vt_rvt_llp[idx] += vt_rvt_llp_p[idx]
-                vt_hvt_llp[idx] += vt_hvt_llp_p[idx]
-                vt_slvt_llp[idx] += vt_slvt_llp_p[idx]
-                drv_sub1x[idx] += drv_sub1x_p[idx]
-                drv_d1_d3[idx] += drv_d1_d3_p[idx]
-                drv_d4_plus[idx] += drv_d4_plus_p[idx]
-            for pk, pacc in mod_part.items():
-                existing_acc = mod_accs.get(pk)
-                if existing_acc is not None:
-                    existing_acc.merge_from(pacc)
-                elif len(mod_accs) < 1000:
-                    mod_accs[pk] = pacc
-            if cp_part is not None and cp_part.node_keys:
-                fork_cp_collectors.append(cp_part)
-            if cn_part is not None and cn_part.parent_keys:
-                fork_cn_collectors.append(cn_part)
-            if ctrl_part:
-                controller_cells.update(ctrl_part)
-            if seq_part:
-                fork_seq_hashes_parts.append(seq_part)
-            if exc_h_part and exc_p_part:
-                fork_exc_hashes_parts.append(exc_h_part)
-                fork_exc_pids_parts.append(exc_p_part)
-            std_cell_count += cnt_part
-            std_cell_area += area_part
-            ignored_cell_count += ign_part
-            ff_cell_count += ff_part
-            lat_cell_count += lat_part
+        _merge_fork_comp_results(results)
 
     if not die_polygon:
         if macros:
@@ -927,6 +1117,7 @@ def parse_def_with_all_packs(
             lef_macros=lef_macros,
             macros=macros,
             include_pin_pack=bool(include_pin_pack and lef_macros),
+            workers=workers,
         )
 
     built_cell_name_pack: BuiltCellNamePack | None = None
@@ -941,6 +1132,7 @@ def parse_def_with_all_packs(
             hier_separator=hierarchy_separator,
             die_bbox_um=die_bbox,
             design_stage=design_stage,
+            workers=workers,
         )
         fork_cn_collectors.clear()
         stream_cn_collector = None

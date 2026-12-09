@@ -12,13 +12,19 @@ from __future__ import annotations
 
 from array import array
 from collections import Counter
-import gzip
+from dataclasses import dataclass
 import logging
 import math
+import multiprocessing as mp
+import os
 from pathlib import Path
 import re
+import sys
+import time
 from typing import Any, Literal
 
+from .def_mbist_extractor import _split_semicolon_ranges
+from .lef_parser import _iter_raw_chunks
 from .models import FloorplanScene
 from .net_route_pack import (
     BuiltNetRoutePack,
@@ -26,11 +32,11 @@ from .net_route_pack import (
     DEFAULT_CDC_MAX_RAW_BYTES,
     DEFAULT_CDC_MIN_RAW_BYTES,
     NetRouteNdrRule,
-    RawNetRoute,
-    build_net_route_pack_artifacts,
-    calibrate_default_via_map,
-    canonicalize_net_route,
+    _can_use_fork_pool,
+    build_net_route_pack_from_shards,
+    calibrate_default_via_map_from_shards,
 )
+from .net_route_worker import parse_def_nets_into_shards
 from .routing_extractor import (
     ROUTING_CHUNK_BYTES,
     _END_NETS_B_RE,
@@ -71,6 +77,15 @@ _SKIP_SEC_END_RE = re.compile(rb"(?im)^[ \t]*END[ \t]+(COMPONENTS|SPECIALNETS)\b
 # Each net starts with `- <netName>` and ends at `;`.
 _NET_USE_RE = re.compile(rb"\+\s*USE\s+([A-Za-z0-9_]+)", re.IGNORECASE)
 _NET_NDR_RE = re.compile(rb"\+\s*NONDEFAULTRULE\s+([A-Za-z0-9_./\\-]+)", re.IGNORECASE)
+_FIRST_ROUTE_CLAUSE_RE = re.compile(rb"\+\s*(?:ROUTED|FIXED|COVER)\s+", re.IGNORECASE)
+_ROUTE_START_KEYWORDS = frozenset({b"ROUTED", b"FIXED", b"COVER"})
+_ROUTE_EXIT_CLAUSES = frozenset({
+    b"USE", b"SOURCE", b"WEIGHT", b"PROPERTY", b"NONDEFAULTRULE", b"SHIELDNET",
+    b"ORIGINAL", b"PATTERN", b"ESTCAP", b"XTALK", b"FIXEDBUMP", b"SUBNET",
+    b"VPIN", b"NOSHIELD",
+})
+_PARALLEL_NETS_ROUTE_MIN_BYTES = 4 * 1024 * 1024
+_GZ_NETS_BLOCK_BYTES = 4 * 1024 * 1024
 
 # Route clause tokenizer for one net statement:
 # - group 1: `+ ROUTED|FIXED|COVER <layer>`
@@ -148,8 +163,8 @@ def _append_header_piece(
     return header_len, skip_tag
 
 
-def _parse_def_header_full(
-    def_path: Path,
+def _parse_def_header_bytes(
+    hb: bytes,
     default_dbu: float,
 ) -> tuple[
     float,
@@ -157,83 +172,12 @@ def _parse_def_header_full(
     dict[str, float],
     dict[str, dict[str, float]],
     dict[str, tuple[str, str]],
-    int | None,
 ]:
-    """Read DEF header up to `NETS` for DBU, `TRACKS`, `NONDEFAULTRULES`, `VIAS`, and uncompressed `NETS` start offset."""
+    """Parse DBU, `TRACKS`, `NONDEFAULTRULES`, and `VIAS` from pre-extracted DEF header bytes."""
     dbu = default_dbu
     raw_tracks_h: dict[str, list[tuple[float, int, float]]] = {}
     raw_tracks_v: dict[str, list[tuple[float, int, float]]] = {}
-    header_parts: list[bytes] = []
-    header_cap = 64 * 1024 * 1024
-    header_len = 0
-    skip_tag: bytes | None = None
 
-    is_gz = def_path.name.lower().endswith(".gz")
-    nets_start: int | None = None
-
-    if is_gz:
-        tail = b""
-        with gzip.open(def_path, "rb") as f:
-            while True:
-                chunk = f.read(2 * 1024 * 1024)
-                if not chunk:
-                    if tail:
-                        m_ns = _NETS_START_B_RE.search(tail)
-                        pre = tail[: m_ns.start()] if m_ns else tail
-                        header_len, skip_tag = _append_header_piece(pre, header_parts, header_len, header_cap, skip_tag)
-                    break
-                work = tail + chunk
-                last_nl = work.rfind(b"\n")
-                if last_nl >= 0:
-                    lines_blk = work[: last_nl + 1]
-                    tail = work[last_nl + 1 :]
-                else:
-                    lines_blk = b""
-                    tail = work
-                    continue
-                m_ns = _NETS_START_B_RE.search(lines_blk)
-                if m_ns:
-                    header_len, skip_tag = _append_header_piece(
-                        lines_blk[: m_ns.start()], header_parts, header_len, header_cap, skip_tag
-                    )
-                    break
-                header_len, skip_tag = _append_header_piece(lines_blk, header_parts, header_len, header_cap, skip_tag)
-    else:
-        tail = b""
-        block_off = 0
-        with def_path.open("rb") as f:
-            while True:
-                chunk = f.read(ROUTING_CHUNK_BYTES)
-                if not chunk:
-                    if tail:
-                        m_ns = _NETS_START_B_RE.search(tail)
-                        if m_ns:
-                            header_len, skip_tag = _append_header_piece(
-                                tail[: m_ns.start()], header_parts, header_len, header_cap, skip_tag
-                            )
-                            nets_start = block_off + m_ns.end()
-                        else:
-                            header_len, skip_tag = _append_header_piece(tail, header_parts, header_len, header_cap, skip_tag)
-                    break
-                work = tail + chunk
-                last_nl = work.rfind(b"\n")
-                if last_nl >= 0:
-                    lines_blk = work[: last_nl + 1]
-                    tail = work[last_nl + 1 :]
-                else:
-                    tail = work
-                    continue
-                m_ns = _NETS_START_B_RE.search(lines_blk)
-                if m_ns:
-                    header_len, skip_tag = _append_header_piece(
-                        lines_blk[: m_ns.start()], header_parts, header_len, header_cap, skip_tag
-                    )
-                    nets_start = block_off + m_ns.end()
-                    break
-                header_len, skip_tag = _append_header_piece(lines_blk, header_parts, header_len, header_cap, skip_tag)
-                block_off += len(lines_blk)
-
-    hb = b"".join(header_parts)
     um = _UNITS_B_RE.search(hb)
     if um:
         dbu = float(um.group(1))
@@ -322,7 +266,125 @@ def _parse_def_header_full(
                 rect_layers.sort(key=_natural_metal_sort_key)
                 via_layer_pairs[vname] = (rect_layers[0], rect_layers[-1])
 
+    return dbu, tracks_h, tracks_v, ndr_widths_um, via_layer_pairs
+
+
+def _parse_def_header_full(
+    def_path: Path,
+    default_dbu: float,
+) -> tuple[
+    float,
+    dict[str, float],
+    dict[str, float],
+    dict[str, dict[str, float]],
+    dict[str, tuple[str, str]],
+    int | None,
+]:
+    """Read DEF header up to `NETS` for DBU, `TRACKS`, `NONDEFAULTRULES`, `VIAS`, and uncompressed `NETS` start offset."""
+    header_parts: list[bytes] = []
+    header_cap = 64 * 1024 * 1024
+    header_len = 0
+    skip_tag: bytes | None = None
+
+    is_gz = def_path.name.lower().endswith(".gz")
+    nets_start: int | None = None
+
+    if is_gz:
+        tail = b""
+        for chunk in _iter_raw_chunks(def_path, 4 * 1024 * 1024):
+            work = tail + chunk
+            last_nl = work.rfind(b"\n")
+            if last_nl >= 0:
+                lines_blk = work[: last_nl + 1]
+                tail = work[last_nl + 1 :]
+            else:
+                tail = work
+                continue
+            m_ns = _NETS_START_B_RE.search(lines_blk)
+            if m_ns:
+                header_len, skip_tag = _append_header_piece(
+                    lines_blk[: m_ns.start()], header_parts, header_len, header_cap, skip_tag
+                )
+                tail = b""
+                break
+            header_len, skip_tag = _append_header_piece(lines_blk, header_parts, header_len, header_cap, skip_tag)
+        if tail:
+            m_ns = _NETS_START_B_RE.search(tail)
+            pre = tail[: m_ns.start()] if m_ns else tail
+            header_len, skip_tag = _append_header_piece(pre, header_parts, header_len, header_cap, skip_tag)
+    else:
+        tail = b""
+        block_off = 0
+        with def_path.open("rb") as f:
+            while True:
+                chunk = f.read(ROUTING_CHUNK_BYTES)
+                if not chunk:
+                    if tail:
+                        m_ns = _NETS_START_B_RE.search(tail)
+                        if m_ns:
+                            header_len, skip_tag = _append_header_piece(
+                                tail[: m_ns.start()], header_parts, header_len, header_cap, skip_tag
+                            )
+                            nets_start = block_off + m_ns.end()
+                        else:
+                            header_len, skip_tag = _append_header_piece(tail, header_parts, header_len, header_cap, skip_tag)
+                    break
+                work = tail + chunk
+                last_nl = work.rfind(b"\n")
+                if last_nl >= 0:
+                    lines_blk = work[: last_nl + 1]
+                    tail = work[last_nl + 1 :]
+                else:
+                    tail = work
+                    continue
+                m_ns = _NETS_START_B_RE.search(lines_blk)
+                if m_ns:
+                    header_len, skip_tag = _append_header_piece(
+                        lines_blk[: m_ns.start()], header_parts, header_len, header_cap, skip_tag
+                    )
+                    nets_start = block_off + m_ns.end()
+                    break
+                header_len, skip_tag = _append_header_piece(lines_blk, header_parts, header_len, header_cap, skip_tag)
+                block_off += len(lines_blk)
+
+    dbu, tracks_h, tracks_v, ndr_widths_um, via_layer_pairs = _parse_def_header_bytes(
+        b"".join(header_parts), default_dbu
+    )
     return dbu, tracks_h, tracks_v, ndr_widths_um, via_layer_pairs, nets_start
+
+
+def _find_nets_end_offset(def_path: Path, nets_start: int) -> int:
+    """Locate byte offset of `END NETS` for uncompressed DEF (checks tail first in <1ms, falls back to forward scan)."""
+    fsize = def_path.stat().st_size
+    if nets_start >= fsize:
+        return fsize
+    tail_win = min(fsize - nets_start, 8 * 1024 * 1024)
+    tail_off = fsize - tail_win
+    with def_path.open("rb") as f:
+        f.seek(tail_off)
+        tail_buf = f.read(tail_win)
+        m_tail = _END_NETS_B_RE.search(tail_buf)
+        if m_tail:
+            return tail_off + m_tail.start()
+        f.seek(nets_start)
+        pos_abs = nets_start
+        overlap = b""
+        while True:
+            chunk = f.read(16 * 1024 * 1024)
+            if not chunk:
+                return fsize
+            work = overlap + chunk
+            ep = work.find(b"END NETS")
+            if ep >= 0:
+                m_en = _END_NETS_B_RE.search(work, max(0, ep - 16), min(len(work), ep + 32))
+                if m_en:
+                    return pos_abs - len(overlap) + m_en.start()
+            elif b"end nets" in work or b"END\tNETS" in work or b"END  NETS" in work:
+                m_en = _END_NETS_B_RE.search(work)
+                if m_en:
+                    return pos_abs - len(overlap) + m_en.start()
+            pos_abs += len(chunk)
+            overlap = work[-64:] if len(work) > 64 else work
 
 
 def _resolve_metal_layer_idx(
@@ -599,13 +661,35 @@ def extract_def_net_routes_and_routing_pack(
     default_widths_by_layer_um: dict[str, float] | None = None,
     extra_ndr_widths_by_rule_um: dict[str, dict[str, float]] | None = None,
     via_resolver: ViaLayerResolver | None = None,
+    def_section_index: Any | None = None,
+    clock_stmts_out: list[bytes] | None = None,
+    timing_out: dict[str, float] | None = None,
 ) -> tuple[BuiltNetRoutePack | None, BuiltRoutingPack | None]:
-    """Single-pass DEF `NETS` extractor returning `(BuiltNetRoutePack, BuiltRoutingPack | None)`."""
+    """Single-pass parallel DEF `NETS` extractor returning `(BuiltNetRoutePack, BuiltRoutingPack | None)`."""
     if not def_path.is_file():
         return None, None
 
+    t_hdr0 = time.perf_counter()
     default_dbu = float(scene.stats.get("dbu") or 1000.0)
-    dbu, tracks_h, tracks_v, ndr_widths_um, via_layer_pairs, nets_start = _parse_def_header_full(def_path, default_dbu)
+    is_gz = def_path.name.lower().endswith(".gz")
+    net_ranges: list[tuple[int, int]] | None = None
+
+    if def_section_index is not None and getattr(def_section_index, "header_bytes", None) is not None:
+        dbu, tracks_h, tracks_v, ndr_widths_um, via_layer_pairs = _parse_def_header_bytes(
+            def_section_index.header_bytes, default_dbu
+        )
+        raw_ranges = getattr(def_section_index, "net_ranges", None)
+        if not is_gz and raw_ranges:
+            net_ranges = list(raw_ranges)
+    else:
+        dbu, tracks_h, tracks_v, ndr_widths_um, via_layer_pairs, nets_start = _parse_def_header_full(
+            def_path, default_dbu
+        )
+        if not is_gz and nets_start is not None:
+            nets_end = _find_nets_end_offset(def_path, nets_start)
+            if nets_end > nets_start:
+                net_ranges = [(nets_start, nets_end)]
+    t_hdr_sec = time.perf_counter() - t_hdr0
 
     def_widths_exact: dict[str, float] = {k: float(v) for k, v in (default_widths_by_layer_um or {}).items() if v and v > 0}
     def_widths_upper: dict[str, float] = {k.upper(): v for k, v in def_widths_exact.items()}
@@ -624,7 +708,6 @@ def extract_def_net_routes_and_routing_pack(
             if clean_map:
                 extra_ndr_exact[rname] = clean_map
                 extra_ndr_upper[rname] = {lk.upper(): lv for lk, lv in clean_map.items()}
-                # Fill any layer gaps for rules already declared in DEF NONDEFAULTRULES (DEF wins on overlap)
                 if rname in ndr_widths_um:
                     def_lmap = ndr_widths_um[rname]
                     def_upper_keys = {k.upper() for k in def_lmap}
@@ -632,68 +715,14 @@ def extract_def_net_routes_and_routing_pack(
                         if lk not in def_lmap and lk.upper() not in def_upper_keys:
                             def_lmap[lk] = lv
 
-    def _lookup_ndr_layer_width(rname: str, lname: str) -> float | None:
-        lmap = ndr_widths_um.get(rname)
-        if lmap:
-            w = lmap.get(lname)
-            if w is not None and w > 0:
-                return w
-            lu = lname.upper()
-            for k, v in lmap.items():
-                if k.upper() == lu and v > 0:
-                    return v
-        emap = extra_ndr_exact.get(rname)
-        if emap:
-            w = emap.get(lname)
-            if w is not None and w > 0:
-                return w
-            return extra_ndr_upper[rname].get(lname.upper())
-        return None
+    # Seed metal layer order from TRACKS (canonical stack order) so layer indices stay consistent
+    seed_metals: list[str] = sorted(set(tracks_h.keys()) | set(tracks_v.keys()), key=_natural_metal_sort_key)
+    seed_ndrs: list[str] = sorted(ndr_widths_um.keys())
 
-    # Seed metal layer order from TRACKS (canonical stack order) so layer indices stay consistent across ECOs
-    metal_layers: list[str] = sorted(set(tracks_h.keys()) | set(tracks_v.keys()), key=_natural_metal_sort_key)
-    layer_idx_by_name: dict[str, int] = {nm: i for i, nm in enumerate(metal_layers)}
-    layer_idx_by_num: dict[int, int] = {}
-
-    def _register_metal(lname: str) -> int:
-        idx = layer_idx_by_name.get(lname)
-        if idx is not None:
-            return idx
-        idx = len(metal_layers)
-        metal_layers.append(lname)
-        layer_idx_by_name[lname] = idx
-        mm = _METAL_LAYER_NAME_RE.match(lname)
-        if mm:
-            layer_idx_by_num.setdefault(int(mm.group(1)), idx)
-        return idx
-
-    for nm, idx in list(layer_idx_by_name.items()):
-        mm = _METAL_LAYER_NAME_RE.match(nm)
-        if mm:
-            layer_idx_by_num.setdefault(int(mm.group(1)), idx)
-
-    # Deterministic NDR ID map (sorted by rule name; 1-based; 0 = default rule)
-    ndr_names_sorted = sorted(ndr_widths_um.keys())
-    ndr_id_by_name: dict[str, int] = {nm: i + 1 for i, nm in enumerate(ndr_names_sorted)}
-
-    # Taper width registry (populated only if rare TAPER / TAPERRULE occurs inside ROUTED)
-    taper_widths_um: list[float] = []
-    taper_idx_by_val: dict[float, int] = {}
-
-    def _get_taper_idx(width_um: float) -> int:
-        w = round(float(width_um), 5)
-        idx = taper_idx_by_val.get(w)
-        if idx is None:
-            idx = len(taper_widths_um)
-            taper_widths_um.append(w)
-            taper_idx_by_val[w] = idx
-        return idx
-
-    # Routing grid setup (DAFPRTG1 in same pass!)
+    # Routing grid & spatial bucket parameters
     gsize = max(MIN_ROUTING_GRID_SIZE, min(MAX_ROUTING_GRID_SIZE, int(grid_size)))
     cols = gsize
     rows = gsize
-    n_bins = cols * rows
     die_x0, die_y0, die_x1, die_y1 = scene.die_bbox
     dw_um = max(1e-6, die_x1 - die_x0)
     dh_um = max(1e-6, die_y1 - die_y0)
@@ -708,284 +737,94 @@ def extract_def_net_routes_and_routing_pack(
     x1_dbu = die_x1 * dbu
     y1_dbu = die_y1 * dbu
 
+    die_w_q = max(1.0, (die_x1 - die_x0) * dbu)
+    die_h_q = max(1.0, (die_y1 - die_y0) * dbu)
+    max_abs_dbu = max(abs(x0_dbu), abs(y0_dbu), abs(x1_dbu), abs(y1_dbu))
+    coord_typecode = "i" if max_abs_dbu < 1_000_000_000 else "q"
+
+    eff_workers = (
+        max(1, int(compress_workers))
+        if compress_workers is not None
+        else min(16, max(2, os.cpu_count() or 4))
+    )
+    can_fork = _can_use_fork_pool()
+
+    worker_ctx = {
+        "include_clock_nets": include_clock_nets,
+        "build_routing_pack": build_routing_pack,
+        "collect_clock_nets": clock_stmts_out is not None,
+        "tracks_h": tracks_h,
+        "tracks_v": tracks_v,
+        "def_widths_exact": def_widths_exact,
+        "def_widths_upper": def_widths_upper,
+        "ndr_widths_um": ndr_widths_um,
+        "extra_ndr_exact": extra_ndr_exact,
+        "extra_ndr_upper": extra_ndr_upper,
+        "cols": cols,
+        "rows": rows,
+        "x0_dbu": x0_dbu,
+        "y0_dbu": y0_dbu,
+        "x1_dbu": x1_dbu,
+        "y1_dbu": y1_dbu,
+        "bin_w_dbu": bin_w_dbu,
+        "bin_h_dbu": bin_h_dbu,
+        "inv_bin_w": inv_bin_w,
+        "inv_bin_h": inv_bin_h,
+        "int_bin_w": int_bin_w,
+        "int_bin_h": int_bin_h,
+        "die_x0_q": x0_dbu,
+        "die_y0_q": y0_dbu,
+        "die_w_q": die_w_q,
+        "die_h_q": die_h_q,
+        "seed_metals": seed_metals,
+        "seed_ndrs": seed_ndrs,
+        "coord_typecode": coord_typecode,
+    }
+
+    t_parse0 = time.perf_counter()
+    shards = parse_def_nets_into_shards(
+        def_path,
+        ctx=worker_ctx,
+        net_ranges=net_ranges,
+        n_workers=eff_workers,
+        can_fork=can_fork,
+    )
+    t_parse_sec = time.perf_counter() - t_parse0
+
+    # Export captured `+ USE CLOCK` raw statements in exact DEF file order for CTS
+    if clock_stmts_out is not None:
+        all_clk: list[tuple[int, bytes]] = []
+        for sh in shards:
+            if sh.clock_stmts:
+                all_clk.extend(sh.clock_stmts)
+                sh.clock_stmts = []
+        all_clk.sort(key=lambda item: item[0])
+        clock_stmts_out.extend(stmt for _, stmt in all_clk)
+
+    # 1. Merge routing grids across workers & finalize DAFPRTG1 (if requested)
+    t_rtg0 = time.perf_counter()
     layer_grids: dict[str, array] = {}
     layer_stats: dict[str, list[int]] = {}
+    if build_routing_pack:
+        for sh in shards:
+            for lname, g in sh.layer_grids.items():
+                dst = layer_grids.get(lname)
+                st_src = sh.layer_stats[lname]
+                if dst is None:
+                    layer_grids[lname] = g
+                    layer_stats[lname] = list(st_src)
+                else:
+                    st_dst = layer_stats[lname]
+                    st_dst[0] += st_src[0]
+                    st_dst[1] += st_src[1]
+                    st_dst[2] += st_src[2]
+                    for bi in range(len(dst)):
+                        v = g[bi]
+                        if v:
+                            dst[bi] += v
+            sh.layer_grids = {}
+            sh.layer_stats = {}
 
-    def _get_grid_pair(lname: str) -> tuple[array, list[int]]:
-        g = layer_grids.get(lname)
-        if g is None:
-            g = array("Q", [0]) * n_bins
-            layer_grids[lname] = g
-            st = [0, 0, 0]
-            layer_stats[lname] = st
-            return g, st
-        return g, layer_stats[lname]
-
-    # Collect parsed nets (vias keep raw `(via_name, x, y, cur_lidx, next_lidx)` until final via table is sorted)
-    parsed_nets_staging: list[
-        tuple[
-            str,
-            int,
-            list[tuple[int, int, int, int, int]],
-            list[tuple[int, int, int, int, int]],
-            list[tuple[int, int, int, int, int, int]],
-            list[tuple[str, int, int, int, int | None]],
-        ]
-    ] = []
-
-    def _process_nets_block(block: bytes) -> None:
-        # Split on `;` — each net statement begins with `- <net_name>`
-        for stmt in block.split(b";"):
-            s = stmt.strip()
-            if not s or not s.startswith(b"-"):
-                continue
-            # Fast check: does this net have any routed geometry at all?
-            has_route = (
-                b"ROUTED" in s
-                or b"FIXED" in s
-                or b"COVER" in s
-                or b"routed" in s
-                or b"fixed" in s
-                or b"cover" in s
-            )
-            if not has_route:
-                continue
-            rest = s[1:].lstrip()
-            parts = rest.split(None, 1)
-            if not parts:
-                continue
-            net_name = _unescape_def_name(parts[0])
-            if not net_name:
-                continue
-
-            use_m = _NET_USE_RE.search(s)
-            use_val = use_m.group(1).upper() if use_m else b"SIGNAL"
-            keep_for_net_pack = True
-            if use_val in (b"POWER", b"GROUND"):
-                keep_for_net_pack = False
-            elif use_val == b"CLOCK" and not include_clock_nets:
-                keep_for_net_pack = False
-
-            ndr_id = 0
-            if keep_for_net_pack:
-                ndr_m = _NET_NDR_RE.search(s)
-                if ndr_m:
-                    rname = _unescape_def_name(ndr_m.group(1))
-                    if rname:
-                        if rname not in ndr_id_by_name:
-                            ndr_id_by_name[rname] = len(ndr_id_by_name) + 1
-                            if rname not in ndr_widths_um:
-                                ndr_widths_um[rname] = dict(extra_ndr_exact.get(rname, {}))
-                        ndr_id = ndr_id_by_name[rname]
-
-            h_segs: list[tuple[int, int, int, int, int]] = []
-            v_segs: list[tuple[int, int, int, int, int]] = []
-            d_segs: list[tuple[int, int, int, int, int, int]] = []
-            raw_vias: list[tuple[str, int, int, int, int | None]] = []
-
-            in_routed = False
-            cur_lname = ""
-            cur_lidx = 0
-            cur_grid: array | None = None
-            cur_stat: list[int] | None = None
-            cur_x: int | None = None
-            cur_y: int | None = None
-            cur_taper_idx = -1
-            # Track pending via emitted just before `NEW <layer>`; attach `next_lidx` only when first NEW coord matches `(vx, vy)`
-            last_via_pending_next: int | None = None
-            pending_via_next_layer: tuple[int, int] | None = None
-
-            for m in _NET_ROUTE_DETAIL_RE.finditer(s):
-                g1 = m.group(1)
-                if g1 is not None:
-                    in_routed = True
-                    cur_lname = _unescape_def_name(g1)
-                    cur_lidx = _register_metal(cur_lname)
-                    if build_routing_pack:
-                        cur_grid, cur_stat = _get_grid_pair(cur_lname)
-                    cur_x = None
-                    cur_y = None
-                    cur_taper_idx = -1
-                    last_via_pending_next = None
-                    pending_via_next_layer = None
-                    continue
-                g2 = m.group(2)
-                if g2 is not None:
-                    if in_routed:
-                        cur_lname = _unescape_def_name(g2)
-                        cur_lidx = _register_metal(cur_lname)
-                        if last_via_pending_next is not None:
-                            pending_via_next_layer = (last_via_pending_next, cur_lidx)
-                            last_via_pending_next = None
-                        else:
-                            pending_via_next_layer = None
-                        if build_routing_pack:
-                            cur_grid, cur_stat = _get_grid_pair(cur_lname)
-                        cur_x = None
-                        cur_y = None
-                        cur_taper_idx = -1
-                    continue
-                g3 = m.group(3)
-                if g3 is not None:
-                    # TAPERRULE <rule>
-                    if in_routed and keep_for_net_pack:
-                        tr_name = _unescape_def_name(g3)
-                        tr_w = _lookup_ndr_layer_width(tr_name, cur_lname)
-                        if tr_w is not None and tr_w > 0:
-                            cur_taper_idx = _get_taper_idx(tr_w)
-                    continue
-                if m.group(4) is not None:
-                    # TAPER (back to default layer width on an NDR net)
-                    if in_routed and keep_for_net_pack and ndr_id > 0:
-                        def_w = _lookup_default_width(cur_lname)
-                        if def_w is None:
-                            p = tracks_h.get(cur_lname) or tracks_v.get(cur_lname)
-                            def_w = round(0.5 * p, 5) if p else 0.05
-                        cur_taper_idx = _get_taper_idx(def_w)
-                    continue
-                if m.group(5) is not None:
-                    # VIRTUAL breaks polyline continuity
-                    cur_x = None
-                    cur_y = None
-                    last_via_pending_next = None
-                    pending_via_next_layer = None
-                    continue
-                gx_tok = m.group(6)
-                if gx_tok is not None:
-                    if not in_routed:
-                        continue
-                    last_via_pending_next = None
-                    gy_tok = m.group(7)
-                    nx = cur_x if gx_tok == b"*" else int(gx_tok)
-                    ny = cur_y if gy_tok == b"*" else int(gy_tok)
-                    if nx is None or ny is None:
-                        pending_via_next_layer = None
-                        continue
-                    if pending_via_next_layer is not None:
-                        p_idx, p_nl = pending_via_next_layer
-                        pending_via_next_layer = None
-                        vn, vx, vy, vl, _ = raw_vias[p_idx]
-                        if nx == vx and ny == vy:
-                            raw_vias[p_idx] = (vn, vx, vy, vl, p_nl)
-                    if cur_x is not None and cur_y is not None:
-                        ax, ay = cur_x, cur_y
-                        if build_routing_pack and cur_grid is not None and cur_stat is not None:
-                            _rasterize_segment_to_grid(
-                                grid=cur_grid,
-                                stat=cur_stat,
-                                ax=ax,
-                                ay=ay,
-                                nx=nx,
-                                ny=ny,
-                                cols=cols,
-                                rows=rows,
-                                x0_dbu=x0_dbu,
-                                y0_dbu=y0_dbu,
-                                x1_dbu=x1_dbu,
-                                y1_dbu=y1_dbu,
-                                bin_w_dbu=bin_w_dbu,
-                                bin_h_dbu=bin_h_dbu,
-                                inv_bin_w=inv_bin_w,
-                                inv_bin_h=inv_bin_h,
-                                int_bin_w=int_bin_w,
-                                int_bin_h=int_bin_h,
-                            )
-                        if keep_for_net_pack:
-                            if ay == ny and ax != nx:
-                                lo = ax if ax < nx else nx
-                                hi = nx if ax < nx else ax
-                                h_segs.append((cur_lidx, ay, lo, hi - lo, cur_taper_idx))
-                            elif ax == nx and ay != ny:
-                                lo = ay if ay < ny else ny
-                                hi = ny if ay < ny else ay
-                                v_segs.append((cur_lidx, ax, lo, hi - lo, cur_taper_idx))
-                            elif ax != nx and ay != ny:
-                                d_segs.append((cur_lidx, ax, ay, nx, ny, cur_taper_idx))
-                    cur_x = nx
-                    cur_y = ny
-                    continue
-                g8 = m.group(8)
-                if g8 is not None:
-                    if in_routed and keep_for_net_pack and cur_x is not None and cur_y is not None:
-                        if g8.upper() not in _VIA_SKIP_KEYWORDS:
-                            vname = _unescape_def_name(g8)
-                            if vname:
-                                last_via_pending_next = len(raw_vias)
-                                raw_vias.append((vname, cur_x, cur_y, cur_lidx, None))
-                    continue
-                # '+' clause or ';' exits routed block
-                tok0 = s[m.start()]
-                if tok0 in (43, 59):
-                    in_routed = False
-                    cur_x = None
-                    cur_y = None
-                    cur_taper_idx = -1
-                    last_via_pending_next = None
-                    pending_via_next_layer = None
-
-            if keep_for_net_pack and (h_segs or v_segs or d_segs or raw_vias):
-                parsed_nets_staging.append((net_name, ndr_id, h_segs, v_segs, d_segs, raw_vias))
-
-    # Stream NETS section once in 8 MiB semicolon-aligned chunks (no double scan of NETS body)
-    is_gz = def_path.name.lower().endswith(".gz")
-    if not is_gz and nets_start is not None:
-        buf = bytearray()
-        with def_path.open("rb") as f:
-            f.seek(nets_start)
-            while True:
-                chunk = f.read(ROUTING_CHUNK_BYTES)
-                if not chunk:
-                    if buf:
-                        _process_nets_block(bytes(buf))
-                    break
-                buf.extend(chunk)
-                m_ne = _END_NETS_B_RE.search(buf)
-                if m_ne:
-                    work = bytes(buf[: m_ne.start()])
-                    buf.clear()
-                    if work:
-                        _process_nets_block(work)
-                    break
-                last_semi = buf.rfind(b";")
-                if last_semi >= 0:
-                    work = bytes(buf[: last_semi + 1])
-                    del buf[: last_semi + 1]
-                    _process_nets_block(work)
-    else:
-        opener = (lambda p: gzip.open(p, "rb")) if is_gz else (lambda p: p.open("rb"))
-        in_nets = False
-        buf = bytearray()
-        with opener(def_path) as f:
-            while True:
-                chunk = f.read(ROUTING_CHUNK_BYTES)
-                if not chunk:
-                    if in_nets and buf:
-                        _process_nets_block(bytes(buf))
-                    break
-                buf.extend(chunk)
-                if not in_nets:
-                    m_ns = _NETS_START_B_RE.search(buf)
-                    if not m_ns:
-                        if len(buf) > 512:
-                            del buf[:-256]
-                        continue
-                    del buf[: m_ns.end()]
-                    in_nets = True
-                m_ne = _END_NETS_B_RE.search(buf)
-                if m_ne:
-                    work = bytes(buf[: m_ne.start()])
-                    buf.clear()
-                    in_nets = False
-                    if work:
-                        _process_nets_block(work)
-                    break
-                last_semi = buf.rfind(b";")
-                if last_semi >= 0:
-                    work = bytes(buf[: last_semi + 1])
-                    del buf[: last_semi + 1]
-                    _process_nets_block(work)
-
-    # 1. Finalize derived DAFPRTG1 routing density pack (if requested)
     built_routing: BuiltRoutingPack | None = None
     if build_routing_pack and layer_grids:
         built_routing = _finalize_routing_pack_from_grids(
@@ -1000,13 +839,27 @@ def extract_def_net_routes_and_routing_pack(
             cols=cols,
             rows=rows,
         )
+    layer_grids.clear()
+    t_rtg_sec = time.perf_counter() - t_rtg0
 
-    if not parsed_nets_staging:
+    total_nets = sum(len(sh.ndr_ids) for sh in shards)
+    if total_nets == 0:
+        if timing_out is not None:
+            timing_out.update(
+                {
+                    "header_sec": round(t_hdr_sec, 3),
+                    "nets_parse_sec": round(t_parse_sec, 3),
+                    "routing_grid_sec": round(t_rtg_sec, 3),
+                }
+            )
         return None, built_routing
 
-    # 2. Build canonical metal layer ordering, via master table, and default via per adjacent pair (or (pair, orientation))
-    sorted_metals = sorted(metal_layers, key=_natural_metal_sort_key)
-    old_to_new_layer = {layer_idx_by_name[nm]: i for i, nm in enumerate(sorted_metals)}
+    # 2. Merge global tiny metadata tables (metals, NDRs, tapers) deterministically across shards
+    t_via0 = time.perf_counter()
+    all_metal_set: set[str] = set(seed_metals)
+    for sh in shards:
+        all_metal_set.update(sh.metals)
+    sorted_metals = sorted(all_metal_set, key=_natural_metal_sort_key)
     new_layer_idx_by_name = {nm: i for i, nm in enumerate(sorted_metals)}
     new_layer_idx_by_upper = {nm.upper(): i for nm, i in new_layer_idx_by_name.items()}
     new_layer_idx_by_num: dict[int, int] = {}
@@ -1015,9 +868,30 @@ def extract_def_net_routes_and_routing_pack(
         if mm:
             new_layer_idx_by_num.setdefault(int(mm.group(1)), i)
 
+    ndr_first_seq_global: dict[str, tuple[int, int]] = {nm: (-1, i) for i, nm in enumerate(seed_ndrs)}
+    for sh in shards:
+        for rname, skey in sh.ndr_first_seq.items():
+            prev = ndr_first_seq_global.get(rname)
+            if prev is None or skey < prev:
+                ndr_first_seq_global[rname] = skey
+    ordered_ndr_names = [nm for nm, _ in sorted(ndr_first_seq_global.items(), key=lambda kv: kv[1])]
+    ndr_id_by_name: dict[str, int] = {nm: i + 1 for i, nm in enumerate(ordered_ndr_names)}
+    for rname in ordered_ndr_names:
+        if rname not in ndr_widths_um:
+            ndr_widths_um[rname] = dict(extra_ndr_exact.get(rname, {}))
+
+    taper_first_seq_global: dict[float, tuple[int, int]] = {}
+    for sh in shards:
+        for tw, skey in sh.taper_first_seq.items():
+            prev = taper_first_seq_global.get(tw)
+            if prev is None or skey < prev:
+                taper_first_seq_global[tw] = skey
+    taper_widths_um: list[float] = [tw for tw, _ in sorted(taper_first_seq_global.items(), key=lambda kv: kv[1])]
+    global_taper_idx_by_val: dict[float, int] = {tw: i for i, tw in enumerate(taper_widths_um)}
+
+    # 3. Resolve ONLY unique `(vname, cl, nl)` keys in parent (O(unique masters), safe for corporate via_resolver)
     via_master_names_set: set[str] = set()
     pair_via_freq_names: dict[tuple[int, int], Counter[str]] = {}
-    resolved_nets_vias: list[list[tuple[int, int, int, int, str]]] = []
     metal_count = len(sorted_metals)
     canonical_pair_names: dict[tuple[int, int], str] = (
         {(i, i + 1): f"VIA_{sorted_metals[i]}_{sorted_metals[i + 1]}" for i in range(max(0, metal_count - 1))}
@@ -1079,90 +953,82 @@ def extract_def_net_routes_and_routing_pack(
         hint_cache[vname] = hp
         return hp
 
-    # Memoize per unique `(vname, cl, nl)` tuple so 9M+ via instances pay O(unique masters) resolution overhead
-    # Entry: (eff_entries, source, is_stacked, is_oriented, ctx_cmp, ctx_diff, hint_cmp, hint_diff)
+    global_via_ctx_counts: dict[tuple[str, int, int | None], int] = {}
+    shard_layer_remaps: list[tuple[int, ...]] = []
+    for sh in shards:
+        lremap = tuple(new_layer_idx_by_name[nm] for nm in sh.metals)
+        shard_layer_remaps.append(lremap)
+        sh_vias = sh.vias
+        for (lvid, lcl, lnl_p1), cnt in sh.via_ctx_counts.items():
+            vname = sh_vias[lvid]
+            gcl = lremap[lcl]
+            gnl = lremap[lnl_p1 - 1] if lnl_p1 > 0 else None
+            gkey = (vname, gcl, gnl)
+            global_via_ctx_counts[gkey] = global_via_ctx_counts.get(gkey, 0) + cnt
+
     via_ctx_cache: dict[
         tuple[str, int, int | None],
         tuple[tuple[tuple[int, int, str], ...], ViaResolutionSource, bool, bool, bool, bool, bool, bool],
     ] = {}
-    via_ctx_counts: dict[tuple[str, int, int | None], int] = {}
 
-    for _, _, _, _, _, raw_vias in parsed_nets_staging:
-        rv_list: list[tuple[int, int, int, int, str]] = []
-        rv_append = rv_list.append
-        for vname, vx, vy, old_cl, old_nl in raw_vias:
-            cl = old_to_new_layer[old_cl]
-            nl = old_to_new_layer[old_nl] if old_nl is not None else None
-            ckey = (vname, cl, nl)
-            cached = via_ctx_cache.get(ckey)
-            if cached is None:
-                seen_raw_via_masters.add(vname)
-                res_entries = _get_resolver_entries(vname)
-                hint_pair = _get_builtin_hint(vname)
-                entries, source = _resolve_via_entries(
-                    vname,
-                    cur_layer_idx=cl,
-                    next_layer_idx=nl,
-                    resolver_entries=res_entries,
-                    via_layer_pairs=via_layer_pairs,
-                    layer_idx_by_name=new_layer_idx_by_name,
-                    layer_idx_by_upper=new_layer_idx_by_upper,
-                    layer_idx_by_num=new_layer_idx_by_num,
-                    metal_count=metal_count,
-                    builtin_hint_pair=hint_pair,
-                    builtin_hint_checked=True,
-                )
-                is_stacked = len(entries) > 1
-                is_oriented = any(orient is not None for _, _, orient, _ in entries)
-                ctx_cmp = False
-                ctx_diff = False
-                hint_cmp = False
-                hint_diff = False
-                if source == "resolver" and len(entries) == 1:
-                    r_pair = (entries[0][0], entries[0][1])
-                    if nl is not None and nl != cl:
-                        ctx_pair = (cl, nl) if cl < nl else (nl, cl)
-                        ctx_cmp = True
-                        ctx_diff = ctx_pair != r_pair
-                    if hint_pair is not None:
-                        hint_cmp = True
-                        hint_diff = hint_pair != r_pair
-                eff_entries_l: list[tuple[int, int, str]] = []
-                for fl, tl, orient, cut in entries:
-                    if canonicalize_adjacent_vias and tl == fl + 1:
-                        if orient and cut:
-                            eff_name = f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{orient}_{cut}"
-                        elif orient:
-                            eff_name = f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{orient}"
-                        elif cut:
-                            eff_name = f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{cut}"
-                        else:
-                            eff_name = canonical_pair_names[(fl, tl)]
-                    else:
-                        eff_name = vname
-                    via_master_names_set.add(eff_name)
-                    eff_entries_l.append((fl, tl, eff_name))
-                cached = (
-                    tuple(eff_entries_l),
-                    source,
-                    is_stacked,
-                    is_oriented,
-                    ctx_cmp,
-                    ctx_diff,
-                    hint_cmp,
-                    hint_diff,
-                )
-                via_ctx_cache[ckey] = cached
-                via_ctx_counts[ckey] = 1
+    for ckey, cnt in global_via_ctx_counts.items():
+        vname, cl, nl = ckey
+        seen_raw_via_masters.add(vname)
+        res_entries = _get_resolver_entries(vname)
+        hint_pair = _get_builtin_hint(vname)
+        entries, source = _resolve_via_entries(
+            vname,
+            cur_layer_idx=cl,
+            next_layer_idx=nl,
+            resolver_entries=res_entries,
+            via_layer_pairs=via_layer_pairs,
+            layer_idx_by_name=new_layer_idx_by_name,
+            layer_idx_by_upper=new_layer_idx_by_upper,
+            layer_idx_by_num=new_layer_idx_by_num,
+            metal_count=metal_count,
+            builtin_hint_pair=hint_pair,
+            builtin_hint_checked=True,
+        )
+        is_stacked = len(entries) > 1
+        is_oriented = any(orient is not None for _, _, orient, _ in entries)
+        ctx_cmp = False
+        ctx_diff = False
+        hint_cmp = False
+        hint_diff = False
+        if source == "resolver" and len(entries) == 1:
+            r_pair = (entries[0][0], entries[0][1])
+            if nl is not None and nl != cl:
+                ctx_pair = (cl, nl) if cl < nl else (nl, cl)
+                ctx_cmp = True
+                ctx_diff = ctx_pair != r_pair
+            if hint_pair is not None:
+                hint_cmp = True
+                hint_diff = hint_pair != r_pair
+        eff_entries_l: list[tuple[int, int, str]] = []
+        for fl, tl, orient, cut in entries:
+            if canonicalize_adjacent_vias and tl == fl + 1:
+                if orient and cut:
+                    eff_name = f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{orient}_{cut}"
+                elif orient:
+                    eff_name = f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{orient}"
+                elif cut:
+                    eff_name = f"VIA_{sorted_metals[fl]}_{sorted_metals[tl]}_{cut}"
+                else:
+                    eff_name = canonical_pair_names[(fl, tl)]
             else:
-                via_ctx_counts[ckey] += 1
-            for fl, tl, eff_name in cached[0]:
-                rv_append((fl, tl, vx, vy, eff_name))
-        resolved_nets_vias.append(rv_list)
-
-    # Fold per-unique-(vname, cl, nl) counts into stats and fallback pair frequencies in O(unique keys)
-    for ckey, cnt in via_ctx_counts.items():
-        eff_entries, source, is_stacked, is_oriented, ctx_cmp, ctx_diff, hint_cmp, hint_diff = via_ctx_cache[ckey]
+                eff_name = vname
+            via_master_names_set.add(eff_name)
+            eff_entries_l.append((fl, tl, eff_name))
+        via_ctx_cache[ckey] = (
+            tuple(eff_entries_l),
+            source,
+            is_stacked,
+            is_oriented,
+            ctx_cmp,
+            ctx_diff,
+            hint_cmp,
+            hint_diff,
+        )
         via_resolution_stats["total"] += cnt
         via_resolution_stats[source] += cnt
         if is_stacked:
@@ -1177,7 +1043,7 @@ def extract_def_net_routes_and_routing_pack(
             via_resolution_stats["resolver_vs_hint_compared"] += cnt
             if hint_diff:
                 via_resolution_stats["resolver_vs_hint_diff"] += cnt
-        for fl, tl, eff_name in eff_entries:
+        for fl, tl, eff_name in eff_entries_l:
             if tl == fl + 1:
                 pair_via_freq_names.setdefault((fl, tl), Counter())[eff_name] += cnt
 
@@ -1188,27 +1054,30 @@ def extract_def_net_routes_and_routing_pack(
     via_masters = sorted(via_master_names_set)
     via_id_by_name = {nm: i for i, nm in enumerate(via_masters)}
 
-    # 3. Canonicalize & collinear-merge every net (exact raw DBU integers -> coord_gcd_dbu = 1)
-    canonical_nets: list[RawNetRoute] = []
-    for (net_name, ndr_id, h_segs, v_segs, d_segs, _), rv_list in zip(parsed_nets_staging, resolved_nets_vias):
-        remapped_h = [(old_to_new_layer[l], y, x0, ln, tw) for l, y, x0, ln, tw in h_segs]
-        remapped_v = [(old_to_new_layer[l], x, y0, ln, tw) for l, x, y0, ln, tw in v_segs]
-        remapped_d = [(old_to_new_layer[l], x0, y0, x1, y1, tw) for l, x0, y0, x1, y1, tw in d_segs]
-        remapped_vias = [(fl, tl, vx, vy, via_id_by_name[vn]) for fl, tl, vx, vy, vn in rv_list]
-        canonical_nets.append(
-            canonicalize_net_route(
-                net_name,
-                ndr_id=ndr_id,
-                h_segs=remapped_h,
-                v_segs=remapped_v,
-                diag_segs=remapped_d,
-                vias=remapped_vias,
+    # Build tiny per-shard remap tables for parallel calibration & chunk encoding
+    shard_remaps = []
+    for sh, lremap in zip(shards, shard_layer_remaps):
+        l_ident = all(lremap[i] == i for i in range(len(lremap)))
+        l_mono = all(lremap[i] < lremap[i + 1] for i in range(len(lremap) - 1))
+        nremap = (0,) + tuple(ndr_id_by_name[nm] for nm in sh.ndrs)
+        tremap = tuple(global_taper_idx_by_val[tw] for tw in sh.tapers)
+        t_ident = all(tremap[i] == i for i in range(len(tremap)))
+        t_mono = all(tremap[i] < tremap[i + 1] for i in range(len(tremap) - 1))
+        need_resort = (not l_mono) or (not t_mono)
+        vmap: dict[tuple[int, int, int], tuple[tuple[int, int, int], ...]] = {}
+        sh_vias = sh.vias
+        for lkey in sh.via_ctx_counts:
+            lvid, lcl, lnl_p1 = lkey
+            gkey = (sh_vias[lvid], lremap[lcl], lremap[lnl_p1 - 1] if lnl_p1 > 0 else None)
+            eff_entries = via_ctx_cache[gkey][0]
+            vmap[lkey] = tuple(
+                (fl if fl <= tl else tl, tl if fl <= tl else fl, via_id_by_name[eff_nm])
+                for fl, tl, eff_nm in eff_entries
             )
-        )
-    parsed_nets_staging.clear()
-    resolved_nets_vias.clear()
+        shard_remaps.append((lremap, l_ident, nremap, tremap, t_ident, need_resort, vmap))
+    t_via_sec = time.perf_counter() - t_via0
 
-    # 4. Build layer default widths and NDR rule table before via calibration so width-class defaults can be calibrated
+    # 4. Build layer default widths and NDR rule table before via calibration
     layer_default_widths_um: list[float] = []
     metal_canon_by_upper: dict[str, str] = {lname.upper(): lname for lname in sorted_metals}
     for lname in sorted_metals:
@@ -1239,34 +1108,41 @@ def extract_def_net_routes_and_routing_pack(
             )
         )
 
-    # Calibrate default via map against actual geometric junctions ((fl, tl), geom_orient, width_class)
+    # 5. Parallel shard-backed default via calibration (zero parent tuple graph)
+    t_cal0 = time.perf_counter()
     fallback_pair_freq: dict[tuple[int, int], Counter[int]] = {
         pair: Counter({via_id_by_name[nm]: cnt for nm, cnt in ctr.items()})
         for pair, ctr in pair_via_freq_names.items()
     }
-    default_via_by_layer_pair = calibrate_default_via_map(
-        canonical_nets,
+    default_via_by_layer_pair, dedup_via_counts_by_shard = calibrate_default_via_map_from_shards(
+        shards,
+        shard_remaps,
         fallback_pair_freq=fallback_pair_freq,
         metal_layers=sorted_metals,
         layer_default_widths_um=layer_default_widths_um,
         ndr_rules=ndr_rules,
         taper_widths_um=taper_widths_um,
-        workers=compress_workers,
+        workers=eff_workers,
     )
+    t_cal_sec = time.perf_counter() - t_cal0
 
-    built_net_pack = build_net_route_pack_artifacts(
+    # 6. Parallel shard-backed CDC chunking & encoding
+    t_enc0 = time.perf_counter()
+    built_net_pack = build_net_route_pack_from_shards(
         fp_ver=fp_ver,
         design_name=scene.design_name,
         die_bbox_um=scene.die_bbox,
         dbu_per_micron=dbu,
-        coord_gcd_dbu=1,  # Fixed at 1 DBU so ECO grid additions never break cross-version CAS dedup
+        coord_gcd_dbu=1,
         metal_layers=sorted_metals,
         layer_default_widths_um=layer_default_widths_um,
         ndr_rules=ndr_rules,
         taper_widths_um=taper_widths_um,
         via_masters=via_masters,
         default_via_by_layer_pair=default_via_by_layer_pair,
-        nets=canonical_nets,
+        shards=shards,
+        remaps=shard_remaps,
+        dedup_via_counts_by_shard=dedup_via_counts_by_shard,
         source_tool="def",
         design_stage=design_stage,
         includes_clock_nets=include_clock_nets,
@@ -1276,8 +1152,21 @@ def extract_def_net_routes_and_routing_pack(
         cdc_min_raw_bytes=cdc_min_raw_bytes,
         cdc_avg_raw_bytes=cdc_avg_raw_bytes,
         cdc_max_raw_bytes=cdc_max_raw_bytes,
-        compress_workers=compress_workers,
+        compress_workers=eff_workers,
         via_resolution_stats=via_resolution_stats,
     )
+    t_enc_sec = time.perf_counter() - t_enc0
+
+    if timing_out is not None:
+        timing_out.update(
+            {
+                "header_sec": round(t_hdr_sec, 3),
+                "nets_parse_sec": round(t_parse_sec, 3),
+                "routing_grid_sec": round(t_rtg_sec, 3),
+                "via_resolve_sec": round(t_via_sec, 3),
+                "via_calibrate_sec": round(t_cal_sec, 3),
+                "chunk_encode_sec": round(t_enc_sec, 3),
+            }
+        )
 
     return built_net_pack, built_routing

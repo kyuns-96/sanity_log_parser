@@ -1159,6 +1159,173 @@ def _fork_parse_range(
     )
 
 
+def _gz_components_queue_worker(task_q: Any, out_q: Any) -> None:
+    """Persistent fork worker consuming `.def.gz` semicolon-aligned `COMPONENTS` blocks from `task_q`."""
+    try:
+        ctx = _FORK_CTX
+        grid_size: int = ctx["grid_size"]
+        master_cache = dict(ctx["master_seed"])
+        lef_macros: dict[str, dict[str, Any]] = ctx["lef_macros"]
+        classifier: FloorplanMacroClassifier | None = ctx["classifier"]
+        default_classifier: DefaultMacroClassifier = ctx["default_classifier"]
+        cell_classifier: FloorplanCellClassifier | None = ctx["cell_classifier"]
+        default_cell_classifier: DefaultCellClassifier = ctx["default_cell_classifier"]
+        ignored_inst_prefixes_b: tuple[bytes, ...] = ctx["ignored_inst_prefixes_b"]
+        has_ignored_inst_prefixes: bool = ctx["has_ignored_inst_prefixes"]
+        scope_kind: str = ctx["scope_kind"]
+        exact_macro_b_set: set[bytes] = ctx["exact_macro_b_set"]
+        has_exact_macros: bool = ctx["has_exact_macros"]
+        bist_b_lookup: dict[bytes, tuple[str, str | None]] = ctx["bist_b_lookup"]
+        has_bist: bool = ctx["has_bist"]
+        dbu: float = ctx["dbu"]
+        die_x0_i: int = ctx["die_x0_i"]
+        die_y0_i: int = ctx["die_y0_i"]
+        inv_span_x_grid: float = ctx["inv_span_x_grid"]
+        inv_span_y_grid: float = ctx["inv_span_y_grid"]
+        inv_span_x_tile: float = ctx["inv_span_x_tile"]
+        inv_span_y_tile: float = ctx["inv_span_y_tile"]
+        sep_b: bytes = ctx["sep_b"]
+        include_cell_pack: bool = ctx["include_cell_pack"]
+        include_pin_pack: bool = bool(ctx.get("include_pin_pack"))
+        include_cell_name_pack: bool = ctx["include_cell_name_pack"]
+        inv_span_x_name: float = ctx["inv_span_x_name"]
+        inv_span_y_name: float = ctx["inv_span_y_name"]
+        chunk_span_x: int = ctx["chunk_span_x"]
+        chunk_span_y: int = ctx["chunk_span_y"]
+        pos_quantum: int = ctx["pos_quantum"]
+        cell_hier_depth: int = ctx["cell_hier_depth"]
+        mbist_ctrl_re: re.Pattern[bytes] | None = ctx["mbist_ctrl_re"]
+        mbist_index: _MbistMasterIndex | None = ctx["mbist_index"]
+        bist_ctrl_prefixes_b: tuple[tuple[bytes, bytes], ...] = ctx["bist_ctrl_prefixes_b"]
+
+        macros_part: list[MacroBox] = []
+        grid_len = grid_size * grid_size
+        density_part = [0.0] * grid_len
+        vt_lvt_part = [0.0] * grid_len
+        vt_rvt_part = [0.0] * grid_len
+        vt_hvt_part = [0.0] * grid_len
+        vt_slvt_part = [0.0] * grid_len
+        vt_lvt_llp_part = [0.0] * grid_len
+        vt_rvt_llp_part = [0.0] * grid_len
+        vt_hvt_llp_part = [0.0] * grid_len
+        vt_slvt_llp_part = [0.0] * grid_len
+        vt_outs_part: tuple[list[float] | None, ...] = (
+            None,
+            vt_lvt_part,
+            vt_rvt_part,
+            vt_hvt_part,
+            vt_slvt_part,
+            vt_lvt_llp_part,
+            vt_rvt_llp_part,
+            vt_hvt_llp_part,
+            vt_slvt_llp_part,
+        )
+        drv_sub1x_part = [0.0] * grid_len
+        drv_d1_d3_part = [0.0] * grid_len
+        drv_d4_plus_part = [0.0] * grid_len
+        mod_accs_part: dict[bytes, _FastModAcc] = {}
+        cp_collector = _CellPackCollector(collect_pins=include_pin_pack) if include_cell_pack else None
+        cn_collector = _CellNameCollector() if include_cell_name_pack else None
+        controller_cells_part: dict[bytes, tuple[str, str]] = {}
+        seq_hashes_part: array | None = array("q") if mbist_index is not None else None
+        exc_hashes_part: array | None = array("q") if mbist_index is not None else None
+        exc_pids_part: array | None = array("I") if mbist_index is not None else None
+        total_cnt = 0
+        total_area = 0.0
+        total_ignored = 0
+        total_ff = 0
+        total_lat = 0
+
+        while True:
+            block = task_q.get()
+            if block is None:
+                break
+            c, a, ign, ffc, latc = _process_components_block(
+                block,
+                master_cache=master_cache,
+                lef_macros=lef_macros,
+                classifier=classifier,
+                default_classifier=default_classifier,
+                cell_classifier=cell_classifier,
+                default_cell_classifier=default_cell_classifier,
+                ignored_inst_prefixes_b=ignored_inst_prefixes_b,
+                has_ignored_inst_prefixes=has_ignored_inst_prefixes,
+                scope_kind=scope_kind,
+                exact_macro_b_set=exact_macro_b_set,
+                has_exact_macros=has_exact_macros,
+                bist_b_lookup=bist_b_lookup,
+                has_bist=has_bist,
+                dbu=dbu,
+                die_x0_i=die_x0_i,
+                die_y0_i=die_y0_i,
+                inv_span_x_grid=inv_span_x_grid,
+                inv_span_y_grid=inv_span_y_grid,
+                inv_span_x_tile=inv_span_x_tile,
+                inv_span_y_tile=inv_span_y_tile,
+                grid_size=grid_size,
+                sep_b=sep_b,
+                macros_out=macros_part,
+                density_out=density_part,
+                mod_accs=mod_accs_part,
+                vt_outs=vt_outs_part,
+                drv_sub1x_out=drv_sub1x_part,
+                drv_d1_d3_out=drv_d1_d3_part,
+                drv_d4_plus_out=drv_d4_plus_part,
+                cell_pack_collector=cp_collector,
+                cell_name_collector=cn_collector,
+                inv_span_x_name=inv_span_x_name,
+                inv_span_y_name=inv_span_y_name,
+                chunk_span_x=chunk_span_x,
+                chunk_span_y=chunk_span_y,
+                pos_quantum=pos_quantum,
+                cell_hier_depth=cell_hier_depth,
+                mbist_ctrl_re=mbist_ctrl_re,
+                controller_cells_out=controller_cells_part,
+                mbist_index=mbist_index,
+                mbist_seq_hashes_out=seq_hashes_part,
+                mbist_exc_hashes_out=exc_hashes_part,
+                mbist_exc_pids_out=exc_pids_part,
+                bist_ctrl_prefixes_b=bist_ctrl_prefixes_b,
+            )
+            total_cnt += c
+            total_area += a
+            total_ignored += ign
+            total_ff += ffc
+            total_lat += latc
+
+        out_q.put(
+            (
+                macros_part,
+                density_part,
+                (
+                    vt_lvt_part,
+                    vt_rvt_part,
+                    vt_hvt_part,
+                    vt_slvt_part,
+                    vt_lvt_llp_part,
+                    vt_rvt_llp_part,
+                    vt_hvt_llp_part,
+                    vt_slvt_llp_part,
+                ),
+                (drv_sub1x_part, drv_d1_d3_part, drv_d4_plus_part),
+                mod_accs_part,
+                cp_collector,
+                cn_collector,
+                controller_cells_part,
+                seq_hashes_part,
+                exc_hashes_part,
+                exc_pids_part,
+                total_cnt,
+                total_area,
+                total_ignored,
+                total_ff,
+                total_lat,
+            )
+        )
+    except BaseException as exc:
+        out_q.put(exc)
+
+
 def _parse_pins_bytes(buf: bytes, dbu: float, die_bbox: tuple[float, float, float, float], pins_out: list[PinMarker]) -> None:
     if b"#" in buf:
         buf = _COMMENT_B_RE.sub(b"", buf)
