@@ -558,6 +558,24 @@ def drop_legacy_top_bus_links(value: Any) -> Any:
     ]
 
 
+BlockBusRole = Literal["async_bridge", "ahb_bridge", "bus_if", "bus_master", "bus_slave", "xbar", "other"]
+
+
+class BlockBusInstance(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(min_length=1, max_length=120)
+    hier_path: str = Field(min_length=1, max_length=512)
+    is_macro: bool = False
+    label: str = Field(default="", max_length=160)
+    bus_name: str = Field(default="", max_length=200)
+    protocol: TopBusProtocol = "OTHER"
+    role: BlockBusRole = "async_bridge"
+    pins: list[str] = Field(default_factory=list, max_length=24)
+    related_srams: list[str] = Field(default_factory=list, max_length=64)
+    source: Literal["corporate"] = "corporate"
+    note: str = Field(default="", max_length=400)
+
+
 class TopBusLink(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str = Field(min_length=1, max_length=120)
@@ -604,6 +622,7 @@ class FloorplanScene(BaseModel):
     module_regions: list[ModuleRegionSummary] = Field(default_factory=list, max_length=500)
     bist_summary: list[BistGroupSummary] = Field(default_factory=list, max_length=500)
     top_bus_links: list[TopBusLink] = Field(default_factory=list, max_length=2000)
+    bus_instances: list[BlockBusInstance] = Field(default_factory=list, max_length=200)
     stats: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("top_bus_links", mode="before")

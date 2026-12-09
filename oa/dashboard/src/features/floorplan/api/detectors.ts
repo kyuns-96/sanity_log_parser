@@ -297,7 +297,27 @@ export function detectTopCmuTargets(opts: {
 export function detectAhbSramsFromScene(scene: FloorplanScene | null | undefined): AhbSramEntry[] {
   if (!scene?.macros?.length) return []
   const out: AhbSramEntry[] = []
+  const seen = new Set<string>()
+  const macroByInst = new Map(scene.macros.map(m => [m.inst_name, m]))
+
+  // 1. Authoritative corporate VWP BlockBusInstanceResolver related SRAMs
+  for (const bi of scene.bus_instances || []) {
+    for (const instName of bi.related_srams || []) {
+      if (!instName || seen.has(instName)) continue
+      const m = macroByInst.get(instName)
+      seen.add(instName)
+      const label = bi.bus_name || bi.label || bi.hier_path
+      out.push({
+        inst_name: instName,
+        master: m?.master || '',
+        note: `VWP Bus Instance 연동 (${label})`,
+      })
+    }
+  }
+
+  // 2. Corporate macro instance attributes
   for (const m of scene.macros) {
+    if (seen.has(m.inst_name)) continue
     const attrs = m.attributes || {}
     const isAhb = Object.entries(attrs).some(([k, v]) => {
       const kl = k.toLowerCase()
@@ -311,6 +331,7 @@ export function detectAhbSramsFromScene(scene: FloorplanScene | null | undefined
       return false
     })
     if (isAhb) {
+      seen.add(m.inst_name)
       out.push({ inst_name: m.inst_name, master: m.master, note: '사내 속성 자동 감지 (AHB)' })
     }
   }

@@ -675,7 +675,22 @@ export function buildDemoScene(
       { bist_group: 'MBIST_G1', controller: 'u_mbist_1', member_count: 2, bbox_um: [940, 350, 1130, 830], max_manhattan_span_um: 260, dispersed_warning: false },
       { bist_group: 'MBIST_G2', controller: 'u_mbist_2', member_count: 2, bbox_um: [420, 90, 1090 + shift, 230], max_manhattan_span_um: 540 + shift, dispersed_warning: shift === 0 },
     ],
-    stats: { die_width_um: 1200, die_height_um: 900, macro_count: 10, sram_count: 7, custom_macro_count: 3, bist_group_count: 3, pin_count: 3, std_cell_count: Math.round(263700 * scale) },
+    bus_instances: [
+      {
+        id: 'corp_bi_1_u_csr_if',
+        hier_path: 'u_csr_if',
+        is_macro: false,
+        label: 'AHB_CPU_GPU · Async Bridge',
+        bus_name: 'AHB_CPU_GPU',
+        protocol: 'AHB',
+        role: 'async_bridge',
+        pins: ['ahb_cpu_gpu_haddr[31:0]', 'ahb_cpu_gpu_hwdata[31:0]'],
+        related_srams: ['u_l1/sram_tag_0', 'u_warp/rf_bank_0'],
+        source: 'corporate',
+        note: 'VWP BlockBusInstanceResolver 확정 Bus Instance',
+      },
+    ],
+    stats: { die_width_um: 1200, die_height_um: 900, macro_count: 10, sram_count: 7, custom_macro_count: 3, bist_group_count: 3, pin_count: 3, std_cell_count: Math.round(263700 * scale), block_bus_instance_count: 1 },
   }
   sub.module_regions = withDemoModuleBins(sub)
   return sub

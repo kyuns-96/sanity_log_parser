@@ -36,6 +36,7 @@ export interface TopBusPaneViewProps {
   catalog: AtlasCatalog | null
   authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
   onSwitchToLayout?: () => void
+  onResolvedBusColors?: (colorByBusName: Record<string, string>) => void
 }
 
 const NOOP = () => {}
@@ -157,6 +158,7 @@ export function TopBusPaneView({
   catalog,
   authRequest,
   onSwitchToLayout,
+  onResolvedBusColors,
 }: TopBusPaneViewProps) {
   const [plan, setPlan] = useState<TopFloorplanPlan | null>(null)
   const [loading, setLoading] = useState(true)
@@ -378,6 +380,20 @@ export function TopBusPaneView({
     () => (plan ? resolveAllTopBuses(plan, bundlesByFpId) : []),
     [plan, bundlesByFpId],
   )
+
+  // Notify parent of resolved TOP bus colors so block-level bus instances can share the same color palette
+  useEffect(() => {
+    if (!onResolvedBusColors) return
+    const colorMap: Record<string, string> = {}
+    for (const b of resolvedBuses) {
+      if (selectedInst && b.link.src_inst !== selectedInst && b.link.dst_inst !== selectedInst) continue
+      const name = (b.link.bus_name || '').trim()
+      if (name && b.color && !colorMap[name]) {
+        colorMap[name] = b.color
+      }
+    }
+    onResolvedBusColors(colorMap)
+  }, [resolvedBuses, selectedInst, onResolvedBusColors])
 
   const macroLayoutCacheRef = useRef<Map<string, { key: string; bundle: TopSubblockBundle; result: SubblockMacroLayoutResult }>>(new Map())
   const macroLayoutsByInst = useMemo(() => {

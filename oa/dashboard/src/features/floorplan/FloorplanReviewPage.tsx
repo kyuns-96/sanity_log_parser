@@ -693,6 +693,18 @@ export default function FloorplanReviewPage() {
     })
   }, [summaryModuleLayers, cellPackStore, detail?.scene])
 
+  const [topBusColorMap, setTopBusColorMap] = useState<Record<string, string>>({})
+  const handleTopBusResolvedColors = useCallback((nextMap: Record<string, string>) => {
+    setTopBusColorMap(prev => {
+      const prevKeys = Object.keys(prev)
+      const nextKeys = Object.keys(nextMap)
+      if (prevKeys.length === nextKeys.length && nextKeys.every(k => prev[k] === nextMap[k])) {
+        return prev
+      }
+      return nextMap
+    })
+  }, [])
+
   const buildDefaultViewForItem = useCallback(
     (itemId: string, itemTitle: string, viewId = 'v1'): ChecklistViewConfig =>
       buildDefaultChecklistViewForItem({
@@ -702,8 +714,9 @@ export default function FloorplanReviewPage() {
         cellPackStore,
         scene: detail?.scene,
         blockName: selectedBlock?.name,
+        topBusColorByName: topBusColorMap,
       }),
-    [cellPackStore, detail?.scene, selectedBlock?.name],
+    [cellPackStore, detail?.scene, selectedBlock?.name, topBusColorMap],
   )
 
   const resolvedChecklistViews = useMemo(() => {
@@ -2335,6 +2348,25 @@ export default function FloorplanReviewPage() {
     detail?.fp_version.design_name,
   ])
 
+  // Sync block bus-instance highlight colors to match resolved TOP Bus wire colors when viewing checklist #4
+  useEffect(() => {
+    if (!isAhbChecklistActive) return
+    const keys = Object.keys(topBusColorMap)
+    if (keys.length === 0) return
+    setModuleLayers(prev => {
+      let changed = false
+      const next = prev.map(l => {
+        if (!l.groupId?.startsWith('bus:')) return l
+        const busName = l.groupId.slice(4)
+        const targetColor = topBusColorMap[busName]
+        if (!targetColor || l.color === targetColor) return l
+        changed = true
+        return { ...l, color: targetColor }
+      })
+      return changed ? next : prev
+    })
+  }, [isAhbChecklistActive, topBusColorMap])
+
   const contextMenuMeta = useMemo(() => {
     if (!contextMenu) {
       return {
@@ -3070,6 +3102,7 @@ export default function FloorplanReviewPage() {
           handleSaveReview={handleSaveReview}
           openPublishDialog={openPublishDialog}
           detailLoadSeq={detailLoadSeq}
+          onTopBusResolvedColors={handleTopBusResolvedColors}
         />
       )}
 

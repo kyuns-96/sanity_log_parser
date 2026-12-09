@@ -118,6 +118,14 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       })(),
       pin_count: sc?.pins.length || 0,
       bist_groups: (sc?.bist_summary || []).slice(0, 20).map(b => ({ group: b.bist_group, count: b.member_count })),
+      bus_instances: (sc?.bus_instances || []).slice(0, 30).map(bi => ({
+        hier_path: bi.hier_path,
+        bus_name: bi.bus_name || '',
+        protocol: bi.protocol || 'OTHER',
+        role: bi.role || 'async_bridge',
+        is_macro: Boolean(bi.is_macro),
+        related_srams: (bi.related_srams || []).slice(0, 8),
+      })),
       pt_path_count: auxState?.ptPathCount ?? 0,
     },
     workspace: {

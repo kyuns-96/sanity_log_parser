@@ -589,6 +589,7 @@ interface SecondarySplitPaneProps {
   onSaveBlockTargetLvt?: (projectAreaId: string, blockId: string, next: number | null) => Promise<void>
   primaryCtsLink?: PrimaryCtsLink | null
   topBusTarget?: { blockId?: string; blockName?: string; designName?: string } | null
+  onTopBusResolvedColors?: (colorByBusName: Record<string, string>) => void
 }
 
 export function SecondarySplitPane({
@@ -615,6 +616,7 @@ export function SecondarySplitPane({
   onSaveBlockTargetLvt,
   primaryCtsLink,
   topBusTarget,
+  onTopBusResolvedColors,
 }: SecondarySplitPaneProps) {
   const [paneMode, setPaneMode] = useState<SplitPaneViewMode>(initialSource.initialViewMode || 'layout')
   const [initialCtsGraphMode, setInitialCtsGraphMode] = useState<CtsTreeGraphMode>(initialSource.initialCtsGraphMode || 'latency')
@@ -1731,6 +1733,7 @@ export function SecondarySplitPane({
           catalog={catalog}
           authRequest={authRequest}
           onSwitchToLayout={() => setPaneMode('layout')}
+          onResolvedBusColors={onTopBusResolvedColors}
         />
       ) : paneMode === 'cts_tree' ? (
         error ? (

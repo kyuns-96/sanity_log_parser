@@ -2,7 +2,7 @@ import type { UserFloorplanBound } from '../boundCommands'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from '../ctsPack'
 import type { RoutingPackSummary } from '../routingPack'
 import type { CellNamePackSummary } from '../cellNamePack'
-import type { TopBusLink } from '../topFloorplan'
+import type { TopBusLink, TopBusProtocol } from '../topFloorplan'
 import type { DensityMapMode } from '../densityMap'
 import type { DesignStep } from '../designSteps'
 import type { ChecklistCopiedFrom, DataChainGroupRule } from '../checklistReuse'
@@ -97,6 +97,22 @@ export interface BistGroupSummary {
   dispersed_warning: boolean
 }
 
+export type BlockBusRole = 'async_bridge' | 'ahb_bridge' | 'bus_if' | 'bus_master' | 'bus_slave' | 'xbar' | 'other'
+
+export interface BlockBusInstance {
+  id: string
+  hier_path: string
+  is_macro?: boolean
+  label?: string
+  bus_name?: string
+  protocol?: TopBusProtocol
+  role?: BlockBusRole
+  pins?: string[]
+  related_srams?: string[]
+  source?: 'corporate'
+  note?: string
+}
+
 export interface FloorplanScene {
   schema_version: number
   scope_kind: 'top' | 'subblock'
@@ -121,6 +137,7 @@ export interface FloorplanScene {
   module_regions: ModuleRegionSummary[]
   bist_summary: BistGroupSummary[]
   top_bus_links?: TopBusLink[]
+  bus_instances?: BlockBusInstance[]
   stats: Record<string, number>
 }
 

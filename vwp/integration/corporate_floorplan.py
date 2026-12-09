@@ -17,6 +17,10 @@ Internal VWP AI allowed scope (`INTERNAL_AI_GUIDE.md` §3.18):
   inter-block / TOP-IO buses (`TopBusSpec`: bus name, protocol, master->slave instances, pin names, bit width)
   from company interconnect specs or DEF net connectivity (`TopBusContext.iter_nets()`). The shared core places
   the buses on block edges; without a resolver no TOP buses are produced.
+- Implement `create_block_bus_resolver()` returning a `BlockBusInstanceResolver` subclass that lists the
+  authoritative sub-block internal bus instances (`BlockBusSpec`: hierarchy path, optional bus_name, protocol,
+  role, pins, related_srams) for checklist #4 (Async Bridge / AHB Bus Access). Without a resolver no automatic
+  bus instance highlights are produced.
 - Implement `extract_bist_groups(...)` to map extracted SRAM instances to `{bist_group, controller}`.
 - Read ONLY local files in the VWP run directory; NEVER write to a DB or upload raw DEF/LEF/netlists.
 """
@@ -25,6 +29,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from common.floorplan.block_bus_resolver import BlockBusInstanceResolver
 from common.floorplan.classifier import FloorplanCellClassifier, FloorplanMacroClassifier
 from common.floorplan.cts_extractor import FloorplanCtsExtractor
 from common.floorplan.top_bus_resolver import TopBusResolver
@@ -55,6 +60,10 @@ class CorporateTopBusResolverNotConfigured(RuntimeError):
     """Raised when --use-corporate-top-bus-resolver is requested before wiring a TopBusResolver."""
 
 
+class CorporateBlockBusResolverNotConfigured(RuntimeError):
+    """Raised when --use-corporate-block-bus-resolver is requested before wiring a BlockBusInstanceResolver."""
+
+
 def create_macro_classifier() -> FloorplanMacroClassifier | None:
     """Return a corporate `FloorplanMacroClassifier` instance, or `None` to use built-in LEF/master classification."""
     return None
@@ -77,6 +86,11 @@ def create_via_layer_resolver() -> ViaLayerResolver | None:
 
 def create_top_bus_resolver() -> TopBusResolver | None:
     """Return a corporate `TopBusResolver` (TOP bus connectivity), or `None`: TOP scenes then carry no bus links."""
+    return None
+
+
+def create_block_bus_resolver() -> BlockBusInstanceResolver | None:
+    """Return a corporate `BlockBusInstanceResolver` (sub-block bus instances), or `None`: scenes then carry none."""
     return None
 
 
