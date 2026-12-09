@@ -280,6 +280,7 @@ export interface FloorplanWorkspaceGridViewProps {
   handleSaveReview: () => Promise<void>
   openPublishDialog: () => void
   detailLoadSeq: number
+  onTopBusResolvedColors?: (colorByBusName: Record<string, string>) => void
 }
 
 export function FloorplanWorkspaceGridView({
@@ -536,6 +537,7 @@ export function FloorplanWorkspaceGridView({
   handleSaveReview,
   openPublishDialog,
   detailLoadSeq,
+  onTopBusResolvedColors,
 }: FloorplanWorkspaceGridViewProps) {
   return (
     <div
@@ -691,6 +693,7 @@ export function FloorplanWorkspaceGridView({
                     catalog={atlas.catalog}
                     authRequest={auth.request}
                     onSwitchToLayout={() => setPrimaryPaneMode('layout')}
+                    onResolvedBusColors={onTopBusResolvedColors}
                   />
                 ) : isSplit && primaryPaneMode === 'cts_tree' ? (
                   ctsPackStore ? (
@@ -988,6 +991,7 @@ export function FloorplanWorkspaceGridView({
                         blockName: blocks.find(b => (b.area_id || b.id) === selectedBlockId)?.name || initSrc.targetBlockName || '',
                         designName: detail?.fp_version.design_name || initSrc.targetDesignName || '',
                       } : null}
+                      onTopBusResolvedColors={initSrc.initialViewMode === 'top_bus' ? onTopBusResolvedColors : undefined}
                     />
                   </div>
                 )

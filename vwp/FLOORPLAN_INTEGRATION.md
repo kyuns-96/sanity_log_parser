@@ -104,6 +104,25 @@ TOP DEF에서 어떤 net 묶음이 하나의 버스인지, master/slave 방향, 
 - `create_top_bus_resolver()`가 `TopBusResolver`를 반환하면 `--scope-kind top` 실행 시 자동 사용하며, `--use-corporate-top-bus-resolver`를 주면 미연결 시 즉시 실패(`CorporateTopBusResolverNotConfigured`)로 검증할 수 있습니다. 실행 로그: `[top-bus] corporate resolver: N bus links`.
 - 화면: 버스는 블록 edge에서 수직으로 나가는 **맨해튼(직교) 경로**로 그려지며, 블록을 선택하면 그 블록의 버스·상대 블록만 강조되고 라벨에 상대 블록명과 방향(→ 출력 / ← 입력)이 표시됩니다.
 
+## 2-5. 사내 Sub-block Bus Instance 어댑터 (`BlockBusInstanceResolver`)
+
+Sub-block 내부에서 체크리스트 4번(Async Bridge · AHB Bus Access)에 표시할 Bus 관련 모듈/인스턴스(Async Bridge, AHB/AXI Bridge, Bus Interface 등)는 회사 명명 규칙·interconnect spec·블록 경계 Bus Pin 연결성에 따라 다릅니다. 2026-12-09 사용자 결정으로 프론트엔드의 이름 정규식 자동 색칠(`async|bridge|ahb|apb|bus|csr|xbar`)을 **제거**했고, **VWP 담당 내부 AI가 추상 계약(`common/floorplan/block_bus_resolver.py:BlockBusInstanceResolver`)을 구현**합니다. resolver가 없으면 `scene.bus_instances`는 비어 있으며 화면에서 임의 인스턴스를 자동 색칠하지 않습니다.
+
+- **허용 수정 위치**:
+  - 팩토리 등록: `vwp/integration/corporate_floorplan.py:create_block_bus_resolver()`
+  - 사내 구현 모듈: `vwp/integration/company_floorplan/` (예: `block_bus_<project>.py`)
+- **추상 계약 (`common/floorplan/block_bus_resolver.py` — 읽기 전용)**:
+  1. `prepare(*, work_dir, project, block, fp_ver, lef_macros, design_stage, net_ver, revision, layout, eco_num)` (선택): subblock 파싱 후 1회 호출. 로컬 사내 spec·매핑 파일을 읽습니다.
+  2. `resolve(ctx: BlockBusContext) -> Iterable[BlockBusSpec]`: 이 Sub-block의 **확정 Bus Instance 목록**을 반환합니다.
+     - `ctx.macros`, `ctx.pins`, `ctx.module_regions`, `ctx.lef_macros`, `ctx.iter_nets()`(블록 DEF `NETS` 스트리밍, 블록 경계 PIN은 `TOP_IO_INST` → Bus Pin에서 Async Bridge·연결 SRAM까지 로컬 추적 가능)를 읽기 전용으로 사용합니다.
+     - `BlockBusSpec(hier_path, bus_name="", protocol="OTHER", role="async_bridge", label="", pins=(), related_srams=(), note="")`:
+       - `hier_path`: `DAFPCELL`/`module_regions`의 계층 모듈 경로 또는 Hard Macro `inst_name`
+       - `bus_name`: TOP `TopBusLink.bus_name`과 일치시키면 체크리스트 4번 분할 뷰에서 **좌측 TOP Bus 선 색과 우측 Block Bus Instance 강조 색이 동일하게 자동 동기화**됩니다.
+       - `role`: `async_bridge|ahb_bridge|bus_if|bus_master|bus_slave|xbar|other`
+       - `related_srams`: 연관 AHB Access SRAM `inst_name` 목록(체크리스트 4번 AHB Access SRAM 자동 감지에 반영)
+- **공통 처리**: `normalize_block_bus_specs`가 계약 위반(빈/공백 포함 `hier_path`, 미존재 루트/매크로, 잘못된 `protocol`/`role`, 미존재 `related_srams`, 200건 초과)을 `BlockBusSpecError`로 **실패 처리**합니다. 통과한 항목만 `BlockBusInstance(source="corporate")`로 `FloorplanScene.bus_instances`에 저장되며 원본 DEF/LEF·일반 넷은 내보내지 않습니다.
+- `create_block_bus_resolver()`가 `BlockBusInstanceResolver`를 반환하면 `--scope-kind subblock` 실행 시 자동 사용하며, `--use-corporate-block-bus-resolver`를 주면 미연결 시 즉시 실패(`CorporateBlockBusResolverNotConfigured`)로 검증할 수 있습니다. 실행 로그: `[block-bus] corporate resolver: N bus instances`.
+
 ## 3. 사내 BIST 매핑 어댑터 연결 지점 (기존 호환 유지)
 
 - 파일 위치: `vwp/integration/corporate_floorplan.py:extract_bist_groups()` 및 `vwp/integration/company_floorplan/`

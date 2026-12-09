@@ -203,6 +203,8 @@ from .models import (
     ModuleRegionSummary,
     Orient,
     PinMarker,
+    BlockBusInstance,
+    BlockBusRole,
     RegionBox,
     ReviewPin,
     TopBusLink,
@@ -332,6 +334,15 @@ from .routing_pack import (
     unpack_routing_frame,
 )
 from .svg_render import BIST_PALETTE, apply_overrides, render_scene_png, render_scene_svg
+from .block_bus_resolver import (
+    MAX_BLOCK_BUS_INSTANCES,
+    BlockBusContext,
+    BlockBusInstanceResolver,
+    BlockBusSpec,
+    BlockBusSpecError,
+    build_block_bus_instances,
+    normalize_block_bus_specs,
+)
 from .tcl_export import check_placement_collisions, export_delta_csv, export_icc2_tcl, export_innovus_tcl, is_macro_modified
 from .top_bus_extractor import iter_top_def_nets
 from .top_bus_resolver import (
@@ -355,6 +366,7 @@ from .via_resolver import (
 
 __all__ = [
     "ALLOWED_CAS_PACK_FAMILIES", "ARTIFACT_TYPE_INDEX", "ARTIFACT_TYPE_PART", "BIST_PALETTE", "BistGroupSummary",
+    "BlockBusContext", "BlockBusInstance", "BlockBusInstanceResolver", "BlockBusRole", "BlockBusSpec", "BlockBusSpecError", "MAX_BLOCK_BUS_INSTANCES",
     "BuiltCellNamePack", "BuiltCellPack", "BuiltCtsPack", "BuiltNetRouteChunk", "BuiltNetRoutePack", "BuiltPinPack", "BuiltRoutingPack",
     "CAS_STAGE_SENTINEL", "CAS_TEMP_RECORD_TYPE", "CAS_VERSION_SENTINEL", "CAS_VIEW_PREFIX",
     "CasBackendKind", "CasChunkWriteItem",
@@ -406,7 +418,7 @@ __all__ = [
     "ViaLayerEntry", "ViaLayerResolution", "ViaLayerResolver", "ViaLayerTuple", "ViaResolutionResult",
     "VtClass",
     "apply_bist_map_to_scene", "apply_overrides", "build_cell_name_pack_from_parent_stream", "build_cell_pack_artifacts",
-    "build_canonical_pin_templates", "build_top_bus_links", "drop_legacy_top_bus_links", "iter_top_def_nets", "normalize_top_bus_specs", "build_confluence_storage_xhtml", "build_cts_pack_artifacts", "build_cts_pack_from_raw",
+    "build_block_bus_instances", "build_canonical_pin_templates", "build_top_bus_links", "drop_legacy_top_bus_links", "iter_top_def_nets", "normalize_block_bus_specs", "normalize_top_bus_specs", "build_confluence_storage_xhtml", "build_cts_pack_artifacts", "build_cts_pack_from_raw",
     "build_net_route_pack_artifacts", "build_pin_pack_artifacts", "build_routing_pack_artifacts",
     "build_standalone_review_html", "calibrate_default_via_map", "canonicalize_net_route", "cas_view_name",
     "check_placement_collisions", "compute_chunk_quantization", "compute_u8_grid_stats", "decode_cell_name_block",

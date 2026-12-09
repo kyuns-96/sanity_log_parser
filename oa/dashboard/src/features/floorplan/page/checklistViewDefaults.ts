@@ -9,37 +9,6 @@ import {
   type FloorplanScene,
 } from '../floorplanApi'
 
-export function findMatchingInstancePathsInDesign(
-  pattern: RegExp,
-  cellPackStore: CellPackStore | null,
-  scene: FloorplanScene | null | undefined,
-): string[] {
-  const detail = { scene }
-    const out: string[] = []
-    if (cellPackStore) {
-      const visit = (nodes: typeof cellPackStore.treeRoots) => {
-        for (const n of nodes) {
-          if (pattern.test(n.node.path) || pattern.test(n.node.name)) {
-            out.push(n.node.path)
-            if (out.length >= 4) return
-          } else if (n.children.length) {
-            visit(n.children)
-          }
-        }
-      }
-      visit(cellPackStore.treeRoots)
-    }
-    if (!out.length && detail?.scene?.module_regions?.length) {
-      for (const mr of detail.scene.module_regions) {
-        if (pattern.test(mr.hier_path)) {
-          out.push(mr.hier_path)
-          if (out.length >= 4) break
-        }
-      }
-    }
-    return out
-}
-
 export function buildDefaultChecklistViewForItem(params: {
   itemId: string
   itemTitle: string
@@ -47,12 +16,11 @@ export function buildDefaultChecklistViewForItem(params: {
   cellPackStore: CellPackStore | null
   scene: FloorplanScene | null | undefined
   blockName?: string
+  topBusColorByName?: Record<string, string>
 }): ChecklistViewConfig {
-  const { itemId, itemTitle, viewId = 'v1', cellPackStore, scene, blockName } = params
+  const { itemId, itemTitle, viewId = 'v1', cellPackStore, scene, blockName, topBusColorByName } = params
   const detail = { scene }
   const selectedBlock = blockName ? { name: blockName } : undefined
-  const findMatchingInstancePaths = (pattern: RegExp) =>
-    findMatchingInstancePathsInDesign(pattern, cellPackStore, scene)
     const sc = detail?.scene
     const base: Omit<ChecklistViewConfig, 'caption' | 'colorBy' | 'layers' | 'highlightAhb'> = {
       id: viewId,
@@ -124,12 +92,36 @@ export function buildDefaultChecklistViewForItem(params: {
       }
     }
     if (itemId === 'chk_async_ahb_sram') {
-      const bridgePaths = findMatchingInstancePaths(/(?:^|\/|_)(?:async|bridge|ahb|apb|bus|csr|xbar)(?:$|\/|_|\d)/i)
+      // Authoritative corporate VWP BlockBusInstanceResolver results only (no regex guessing)
+      const busInstances = (sc?.bus_instances || []).filter(bi => bi.hier_path)
+      const busColorByKey = new Map<string, string>()
+      let colorIdx = 0
+      const busLayers: ModuleLayer[] = busInstances.map(bi => {
+        const busName = (bi.bus_name || '').trim()
+        const groupKey = busName ? `bus:${busName}` : ''
+        const syncedColor = busName ? topBusColorByName?.[busName] : undefined
+        let color = syncedColor || (groupKey ? busColorByKey.get(groupKey) : undefined)
+        if (!color) {
+          color = MODULE_PALETTE[colorIdx % MODULE_PALETTE.length]
+          colorIdx += 1
+        }
+        if (groupKey && !busColorByKey.has(groupKey)) {
+          busColorByKey.set(groupKey, color)
+        }
+        const displayName = (bi.label || '').trim() || busName || undefined
+        return {
+          path: bi.hier_path,
+          color,
+          ...(bi.is_macro ? { isMacro: true } : {}),
+          ...(groupKey ? { groupId: groupKey } : {}),
+          ...(displayName ? { groupName: displayName } : {}),
+        }
+      })
       return {
         ...base,
         caption: 'Async Bridge · AHB Access Memory',
         colorBy: 'kind',
-        moduleLayers: bridgePaths.map((p, idx) => ({ path: p, color: MODULE_PALETTE[idx % MODULE_PALETTE.length] })),
+        moduleLayers: busLayers,
         layers: { cellOutline: true, density: false, halo: false, bounds: false, notches: false, labels: true, pins: true, datapaths: false, reviewPins: false, diffOverlay: false },
         highlightAhb: true,
       }
