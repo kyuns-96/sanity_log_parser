@@ -81,6 +81,52 @@ class ClusterChange(BaseModel):
 
 class GroupReviewChange(ReviewChange):
     expected_cluster_revision: Annotated[StrictInt, Field(ge=1)]
+    register_evidence: StrictBool = False
+
+
+class BatchGroupAIProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_cluster_revision: Annotated[StrictInt, Field(ge=1)]
+    request_id: UUID
+    group_ids: Annotated[list[ID], Field(max_length=500)] | None = None
+    only_unreviewed: StrictBool = True
+    connection_id: UUID | None = None
+    model_id: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200)] | None = None
+
+
+class BulkAdoptReviews(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_cluster_revision: Annotated[StrictInt, Field(ge=1)]
+    request_id: UUID
+    group_ids: Annotated[list[ID], Field(max_length=500)] | None = None
+    conclusions: list[Literal["PASS", "FAIL"]] = Field(default_factory=lambda: ["PASS", "FAIL"])
+    register_evidence: StrictBool = False
+
+
+class BulkEvidenceChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    stage: Literal["CLUSTER", "REVIEW"]
+    enabled: StrictBool
+    request_id: UUID
+    group_ids: Annotated[list[ID], Field(max_length=500)] | None = None
+
+
+class MoveMatchingOperation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Annotated[StrictInt, Field(ge=1)]
+    request_id: UUID
+    reason: Annotated[str, Field(min_length=1, max_length=2000)]
+    source_group_id: ID | None = None
+    search: Annotated[str, Field(max_length=100)] = ""
+    code: Annotated[str, Field(max_length=100)] = ""
+    mode: Annotated[str, Field(max_length=100)] = ""
+    severity: Annotated[str, Field(max_length=32)] = ""
+    check_status: Literal["", "PASS", "FAIL", "UNKNOWN"] = ""
+    diff_status: Literal["", "NEW", "CARRIED_OVER"] = ""
+    baseline_report_id: ID | None = None
+    destination_id: ID | None = None
+    new_group_id: ID | None = None
+    label: Annotated[str, Field(max_length=120)] = ""
 
 
 class GroupReviewProposal(ReviewProposal):
@@ -145,7 +191,7 @@ def workbench_body_ceiling(path: str, *, default_ceiling: int) -> int:
         return 16777216
     if "/clustering" in path:
         return 4194304
-    if path.endswith("/rationale"):
+    if path.endswith(("/rationale", "/review/ai-batch", "/review/bulk-adopt", "/evidence/bulk")):
         return 262144
     return default_ceiling
 

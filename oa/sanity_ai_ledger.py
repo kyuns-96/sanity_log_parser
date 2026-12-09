@@ -207,9 +207,21 @@ def prepare_batch_run(service, event, now, *, ledger_cls=Ledger, parallel=False)
     model = build_batch_model(advisor, event, context, cases, criteria)
     ledger = ledger_cls(service, event)
     if event['status'] == 'PENDING':
+        prebound_ref = None
         if getattr(model, 'segments', []):
-            model.leaf_plan()
-        text_plan = model.text_plan() if hasattr(model, 'text_plan') else []
+            if hasattr(model, 'uses_targeted_snippets') and model.uses_targeted_snippets():
+                snippet_node = model.targeted_preserved_node()
+                model.bind_preserved(snippet_node)
+                prebound_ref = ledger.put('preserved.snippets', {'nodes': [snippet_node], 'metadata': None})
+                text_plan = []
+            else:
+                if hasattr(model, 'check_leaf_headroom'):
+                    model.check_leaf_headroom()
+                else:
+                    model.leaf_plan()
+                text_plan = model.text_plan() if hasattr(model, 'text_plan') else []
+        else:
+            text_plan = model.text_plan() if hasattr(model, 'text_plan') else []
         descriptors = text_plan or record_plan(model)
         plan = ledger.plans(0, descriptors, len(text_plan) or len(model.records))
         started = now or _ai_store.db_now(service.db)
@@ -223,6 +235,8 @@ def prepare_batch_run(service, event, now, *, ledger_cls=Ledger, parallel=False)
         state = {'round': 0, 'index': 0, 'records': 0, 'calls': 0, 'nodes': 0, 'stable': 0, 'actual_model': None,
                  'round_total': len(descriptors), 'round_seconds': 0, 'round_samples': 0, 'seconds': 0, 'record_seconds': 0,
                  'current_groups': 1 if getattr(model, 'review', False) else None if text_plan else 0}
+        if prebound_ref is not None:
+            state['preserved_ref'] = {'id': snippet_node['id'], 'result': prebound_ref, 'index': 0}
         if parallel:
             state.update(next_index=0, wave=[], phase=phase)
             if batch['version'] == 2:

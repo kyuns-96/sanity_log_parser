@@ -243,6 +243,8 @@ class ReportSource:
             self._line_count += 1
             span = self._span(self._line_count, self._line_count, start, self._bytes_read)
             try:
+                if b"\x00" in encoded:
+                    raise UnicodeDecodeError("utf-8", encoded, encoded.index(b"\x00"), encoded.index(b"\x00") + 1, "NUL byte")
                 text = encoded.decode("utf-8").rstrip("\r\n")
                 yield SourceLine(span, text)
             except UnicodeDecodeError:
@@ -265,6 +267,8 @@ class ReportSource:
         encoded = self._excerpts.read(length)
         _require(len(encoded) == length)
         try:
+            if b"\x00" in encoded:
+                raise UnicodeDecodeError("utf-8", encoded, encoded.index(b"\x00"), encoded.index(b"\x00") + 1, "NUL byte")
             return encoded.decode("utf-8").rstrip("\r\n"), True
         except UnicodeDecodeError:
             return "hex:" + encoded.hex(), False
@@ -277,6 +281,8 @@ class ReportSource:
             encoded = self._excerpts.readline(min(LINE_LIMIT + 1, end - start))
             _require(bool(encoded) and len(encoded) <= LINE_LIMIT, "PARSER_SOURCE_LIMIT")
             try:
+                if b"\x00" in encoded:
+                    raise UnicodeDecodeError("utf-8", encoded, encoded.index(b"\x00"), encoded.index(b"\x00") + 1, "NUL byte")
                 raw = encoded.decode("utf-8").rstrip("\r\n")
             except UnicodeDecodeError:
                 raw = "hex:" + encoded.hex()

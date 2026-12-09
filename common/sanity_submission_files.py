@@ -26,7 +26,7 @@ def directory(path, *, create=False, mode=0o700):
     return path
 
 
-def regular(path, maximum=MAX_METADATA):
+def regular(path, maximum=MAX_METADATA, *, allow_hardlinks=False):
     path = Path(path).absolute()
     check('..' not in path.parts,'UNSAFE_SUBMISSION_PATH')
     # Resolve every component relative to an already-open directory. Checking
@@ -48,7 +48,8 @@ def regular(path, maximum=MAX_METADATA):
         if parent is not None:
             os.close(parent)
     info = os.fstat(descriptor)
-    if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= maximum):
+    links_ok = info.st_nlink >= 1 if allow_hardlinks else info.st_nlink == 1
+    if not (stat.S_ISREG(info.st_mode) and links_ok and info.st_size <= maximum):
         os.close(descriptor)
         check(False, "UNSAFE_SUBMISSION_FILE")
     return os.fdopen(descriptor, "rb"), info
@@ -90,8 +91,12 @@ def write_json_file(path, value, *, mode=0o600):
 
 
 def copy_file(source, destination, *, maximum, mode=0o600):
-    """Check source before/after copying; never follow links or normalize bytes."""
-    stream, before = regular(source, maximum)
+    """Check source before/after copying; opt-in env flags allow corporate NFS links on source files only."""
+    source_path = Path(source)
+    if os.environ.get("SANITY_ALLOW_SOURCE_SYMLINKS", "").strip().lower() == "true":
+        source_path = Path(os.path.realpath(source_path))
+    allow_hardlinks = os.environ.get("SANITY_ALLOW_SOURCE_HARDLINKS", "").strip().lower() == "true"
+    stream, before = regular(source_path, maximum, allow_hardlinks=allow_hardlinks)
     destination = Path(destination)
     directory(destination.parent, create=True, mode=0o750 if mode == 0o640 else 0o700)
     with stream:

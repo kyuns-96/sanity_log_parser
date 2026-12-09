@@ -5,6 +5,9 @@ from common.sanity_common import ReviewError, canonical_json, digest
 from common.sanity_clustering_advice import evidence, partition, validate_clustering_advice
 from common.sanity_ai_knowledge import shared_case
 from common.sanity_ai_retry import annotate
+from common.sanity_precluster import (
+    extract_technical_tokens, precluster_records, should_precluster,
+)
 from common.sanity_rule_groups import rule_code, group_code, model_context as rule_context
 from common.sanity_preserved_ai import split_reply, model_metadata
 from common.sanity_submission import check
@@ -20,17 +23,48 @@ batch.record_aliases가 원본 ID와의 대응입니다. 배치 밖 원본을 �
 이번 결과는 중간 분류이며 전체 report 완료나 사람 확정이 아닙니다.
 그룹별 이유는 공통 조건, 구분 기준, 반례/예외/미확인을 빠뜨리지 않고 간결하게 작성하세요.
 """
+PRECLUSTER_LEAF_PROMPT = CLUSTER_PROMPT + """
+이번 요청은 동일 rule_code·mode·정규화 메시지 템플릿 기준으로 1차 결정적 압축된 패턴 버킷(p0, p1, ...) 배치입니다.
+각 레코드의 fields.count는 해당 패턴에 속한 원본 위반 건수, fields.template은 정규화 패턴, fields.sample_objects/sample_records는 대표 원본입니다.
+모든 패턴 버킷 ID(p0, p1, ...)를 정확히 한 그룹에 한 번씩 배정하세요.
+evidence_ids에는 해당 그룹에 배정한 패턴 버킷 ID(p0 등)를 1~20개 인용하세요.
+그룹별 이유는 공통 원인·패턴·조건 차이·예외/미확인을 간결하게 작성하세요.
+"""
 MERGE_PROMPT = CLUSTER_PROMPT + """
 이번 records는 원본 로그가 아니라 앞선 AI가 전체 구성원을 읽고 만든 중간 그룹입니다.
 각 record의 fields에는 이전 분류 근거·조건·예외·대표 원본 참조가 있습니다.
-이번 요청은 중간 group ID 전체를 유지하거나 의미상 같은 그룹으로 통합하는 작업입니다.
-group ID를 정확히 한 번씩 배정하고, 이름/code/비슷한 문구만으로 병합하지 마세요.
+이번 요청은 중간 group ID(짧은 ID g0, g1, ...) 전체를 유지하거나 의미상 같은 그룹으로 통합하는 작업입니다.
+각 ID를 정확히 한 번씩 배정하고, 이름/code/비슷한 문구만으로 병합하지 마세요.
 각 원본 전체를 이번 호출에서 다시 읽었다고 주장하지 마세요. 이전 검토의 근거를 비교하세요.
 합쳐질 그룹 전체의 조건·mode·구분 이유·반례·미확인을 확인하세요. A-B, B-C 유사성만으로 전이 병합하지 마세요.
 의미가 다르거나 확인할 수 없으면 별도 그룹을 유지하세요. 입력 그룹 내부의 구성원을 재배정하지 마세요.
-병합 근거에는 예외·충돌·조건 차이를 보존하세요. evidence_ids는 실제 참고한 이번 중간 group ID입니다.
+병합 근거에는 예외·충돌·조건 차이를 보존하세요. evidence_ids는 실제 참고한 이번 중간 group ID(g0 등)입니다.
 reference_groups에는 이번 입력 cases에 제공된 과거 사람 확정 사례만 인용하세요.
 """
+
+
+def _rewrite_group_ids(value, alias_to_real):
+    """Map short local aliases (e.g. g0) back to full IDs; also pass through full IDs."""
+    if not isinstance(value, dict):
+        return value
+    resolved = dict(value)
+    if isinstance(value.get('groups'), list):
+        new_groups = []
+        for grp in value['groups']:
+            if isinstance(grp, dict) and isinstance(grp.get('record_ids'), list):
+                new_groups.append({**grp, 'record_ids': [alias_to_real.get(k, k) for k in grp['record_ids']]})
+            else:
+                new_groups.append(grp)
+        resolved['groups'] = new_groups
+    if isinstance(value.get('group_rationales'), list):
+        new_rats = []
+        for rat in value['group_rationales']:
+            if isinstance(rat, dict) and isinstance(rat.get('evidence_ids'), list):
+                new_rats.append({**rat, 'evidence_ids': [alias_to_real.get(k, k) for k in rat['evidence_ids']]})
+            else:
+                new_rats.append(rat)
+        resolved['group_rationales'] = new_rats
+    return resolved
 
 
 class BatchModel:
@@ -40,17 +74,44 @@ class BatchModel:
         self.budget = TokenBudget(self.settings)
         self.records = evidence(context)
         self.policy = policy_for(context)
+        self.buckets = precluster_records(self.records, self.context['report']) if not getattr(self, 'review', False) else []
+        self.preclustered = (not getattr(self, 'review', False)
+                             and should_precluster(self.records, self.buckets))
+
+    def _bucket_row(self, bucket):
+        return {
+            'id': bucket['id'],
+            'raw': f"[{bucket['rule_code']}] (x{bucket['count']}) {bucket['template']}",
+            'fields': {
+                'code': bucket['rule_code'],
+                'mode': bucket['mode'],
+                'severity': bucket['severity'],
+                'hierarchy_prefix': bucket['hierarchy_prefix'],
+                'count': bucket['count'],
+                'template': bucket['template'],
+                'sample_objects': bucket['sample_objects'],
+                'sample_records': [
+                    {'object': s['object'], 'mode': s['mode'], 'raw_excerpt': s['raw_excerpt']}
+                    for s in bucket['sample_records']
+                ],
+            },
+        }
 
     def model_context(self):
         return self.context
 
     def instruction(self, context, stage):
-        prompt = LEAF_PROMPT if stage == 'LEAF' else MERGE_PROMPT
-        if self.policy is not None and stage == 'LEAF':
+        if stage == 'LEAF' and self.preclustered:
+            prompt = PRECLUSTER_LEAF_PROMPT
+        else:
+            prompt = LEAF_PROMPT if stage == 'LEAF' else MERGE_PROMPT
+        if self.policy is not None and stage == 'LEAF' and not self.preclustered:
             prompt = prompt.replace('batch.record_aliases가 원본 ID와의 대응입니다. 배치 밖 원본을 배정하지 마세요.',
                                     '제공된 짧은 ID는 이번 배치의 식별자입니다. 제공되지 않은 ID를 배정하지 마세요.')
         prompt, version = source_instruction(context, prompt, VERSION+'.'+stage.lower())
         version += '.rule-code-v1'
+        if self.preclustered and stage == 'LEAF':
+            version += '.precluster-v1'
         return projection_instruction(self.policy, prompt, version) if self.policy is not None else (prompt, version)
 
     def citation_context(self, context):
@@ -59,7 +120,7 @@ class BatchModel:
     def check_citations(self, citations):
         pass
 
-    def packet(self, rows, *, stage, details):
+    def packet(self, rows, *, stage, details, original_for_rules=None):
         context = self.advisor._context(self.model_context())
         if self.policy is not None: context = project_context_facts(context, self.policy)
         report = {**context['report'], 'records':rows, 'record_count':len(rows)}
@@ -67,7 +128,13 @@ class BatchModel:
         # not another copy of the original records for the model to classify.
         report.pop('source_parts',None)
         context = {**context,'report':report, **({'ai_input_policy':self.policy} if self.policy is not None else {})}
-        original = self.records[details['start']:details['stop']] if stage == 'LEAF' else rows
+        if original_for_rules is not None:
+            original = original_for_rules
+        elif stage == 'LEAF' and not self.preclustered:
+            indices = details.get('record_indices')
+            original = [self.records[i] for i in indices] if indices is not None else self.records[details['start']:details['stop']]
+        else:
+            original = rows
         context = rule_context(context, original)
         packet = {'context':context,'cases':[shared_case(c) for c in self.cases],
                   'identity_fields':self.fields,'batch':{'version':getattr(self,'version',VERSION),'stage':stage,
@@ -75,18 +142,30 @@ class BatchModel:
         instruction, version = self.instruction(context, stage)
         return packet, instruction, version, context
 
-    def leaf(self, start, stop):
+    def _leaf_items(self, start, stop, record_indices=None):
+        if self.preclustered:
+            selected = self.buckets[start:stop]
+            rows = [self._bucket_row(b) for b in selected]
+            return self.packet(rows, stage='LEAF', details={'start': start, 'stop': stop, 'preclustered': True},
+                               original_for_rules=rows)
+        subset = [self.records[i] for i in record_indices] if record_indices is not None else self.records[start:stop]
+        details = {'start': start, 'stop': stop}
+        if record_indices is not None:
+            details['record_indices'] = list(record_indices)
         if self.policy is not None:
-            rows, _ = alias_rows(project_rows(self.records[start:stop], self.policy))
-            return self.packet(rows,stage='LEAF',details={'start':start,'stop':stop})
-        aliases = {'r'+str(i):r['id'] for i,r in enumerate(self.records[start:stop])}
-        rows = [{**r,'id':'r'+str(i)} for i,r in enumerate(self.records[start:stop])]
-        return self.packet(rows,stage='LEAF',details={'start':start,'stop':stop,'record_aliases':aliases})
+            rows, _ = alias_rows(project_rows(subset, self.policy))
+            return self.packet(rows, stage='LEAF', details=details, original_for_rules=subset)
+        aliases = {'r'+str(i):r['id'] for i,r in enumerate(subset)}
+        rows = [{**r,'id':'r'+str(i)} for i,r in enumerate(subset)]
+        return self.packet(rows, stage='LEAF', details={**details, 'record_aliases': aliases}, original_for_rules=subset)
 
-    def summary(self, node):
+    def leaf(self, start, stop, record_indices=None):
+        return self._leaf_items(start, stop, record_indices=record_indices)
+
+    def summary(self, node, *, alias=None):
         code = group_code([self.records[i]['id'] for i in node['members']],
                           {self.records[i]['id']: self.records[i] for i in node['members']}, self.context['report'])
-        return {'id':node['id'],'raw':node['label'],'fields':{
+        return {'id': alias or node['id'],'raw':node['label'],'fields':{
             'code':code,
             **({'summary':node['summary']} if 'summary' in node else {}),
             'reason':node['reason'],'record_count':len(node['members']),
@@ -94,7 +173,10 @@ class BatchModel:
             'conditions':node['conditions'], 'membership_sha256':digest(node['members'])}}
 
     def merge(self, nodes):
-        return self.packet([self.summary(n) for n in nodes],stage='MERGE',details={'group_count':len(nodes)})
+        aliases = {f'g{i}': n['id'] for i, n in enumerate(nodes)}
+        rows = [self.summary(n, alias=f'g{i}') for i, n in enumerate(nodes)]
+        return self.packet(rows, stage='MERGE', details={'group_count': len(nodes), 'node_aliases': aliases},
+                           original_for_rules=rows)
 
     def rules_complete(self, nodes):
         index = {row['id']:row for row in self.records}
@@ -110,13 +192,87 @@ class BatchModel:
         return wire_bound <= self.advisor.settings.max_input_bytes and self.budget.measure_serialized(raw,instruction) <= self.settings.input_limit
 
     def leaf_plan(self):
-        result, start = [], 0
-        # Keep the previous search for custom tokenizers and projected input,
-        # whose token counts/context can change nonmonotonically by prefix.
+        result = []
         try_full = self.budget.tokenizer is None and self.policy is None
-        # Reserve output for a difficult batch with many distinct groups. This
-        # is a planning estimate; incomplete/over-limit responses still fail.
-        limit = min(self.settings.max_records,max(1,self.settings.output_tokens//192))
+        limit = min(self.settings.max_records, max(1, self.settings.output_tokens // 192))
+        if self.preclustered:
+            start = 0
+            while start < len(self.buckets):
+                code = self.buckets[start]['rule_code']
+                end = start + 1
+                while end < min(start + limit, len(self.buckets)) and self.buckets[end]['rule_code'] == code:
+                    end += 1
+                lo, hi, count = 1, end - start, 0
+                if try_full:
+                    if self.fits(self.leaf(start, start + hi)):
+                        count = hi
+                    else:
+                        try_full = False
+                if not count:
+                    while lo <= hi:
+                        mid = (lo + hi) // 2
+                        if self.fits(self.leaf(start, start + mid)):
+                            count = mid; lo = mid + 1
+                        else:
+                            hi = mid - 1
+                check(count > 0, 'AI_INPUT_LIMIT', 'A complete pattern bucket and its required context exceed the batch budget')
+                member_count = sum(b['count'] for b in self.buckets[start:start + count])
+                result.append({
+                    'start': start, 'stop': start + count, 'preclustered': True,
+                    'member_count': member_count,
+                    'records_sha256': digest([b['signature'] for b in self.buckets[start:start + count]]),
+                })
+                start += count
+            check(0 < len(result) <= self.settings.max_calls, 'AI_BATCH_LIMIT')
+            return result
+
+        # Group non-review records by rule_code so interleaved GCA reports do not shatter into 1-record leaves.
+        if not getattr(self, 'review', False):
+            codes_by_idx = [rule_code(rec, self.context['report']) for rec in self.records]
+            # Check if already grouped into contiguous runs per rule_code
+            seen_codes, prev_code, contiguous = set(), None, True
+            for c in codes_by_idx:
+                if c != prev_code:
+                    if c in seen_codes:
+                        contiguous = False
+                        break
+                    seen_codes.add(c)
+                    prev_code = c
+            if not contiguous:
+                ordered_groups: dict[str, list[int]] = {}
+                for idx, c in enumerate(codes_by_idx):
+                    ordered_groups.setdefault(c, []).append(idx)
+                pos = 0
+                for _, idxs in ordered_groups.items():
+                    offset = 0
+                    while offset < len(idxs):
+                        chunk_max = min(limit, len(idxs) - offset)
+                        lo, hi, count = 1, chunk_max, 0
+                        if try_full:
+                            if self.fits(self.leaf(pos, pos + hi, record_indices=idxs[offset:offset + hi])):
+                                count = hi
+                            else:
+                                try_full = False
+                        if not count:
+                            while lo <= hi:
+                                mid = (lo + hi) // 2
+                                if self.fits(self.leaf(pos, pos + mid, record_indices=idxs[offset:offset + mid])):
+                                    count = mid; lo = mid + 1
+                                else:
+                                    hi = mid - 1
+                        check(count > 0, 'AI_INPUT_LIMIT', 'A complete record and its required context exceed the batch budget')
+                        chosen = idxs[offset:offset + count]
+                        result.append({
+                            'start': pos, 'stop': pos + count,
+                            'record_indices': chosen,
+                            'records_sha256': digest([self.records[i] for i in chosen]),
+                        })
+                        offset += count
+                        pos += count
+                check(0 < len(result) <= self.settings.max_calls, 'AI_BATCH_LIMIT')
+                return result
+
+        start = 0
         while start < len(self.records):
             end = min(start + limit, len(self.records))
             if not getattr(self, 'review', False):
@@ -125,10 +281,6 @@ class BatchModel:
                 while end < min(start + limit, len(self.records)) and rule_code(self.records[end], self.context['report']) == code:
                     end += 1
             lo, hi, count = 1, end-start, 0
-            # Most complete chunks fit their record/output limit. Avoid
-            # serializing the same prefix at every binary-search midpoint.
-            # After the first miss retain the original search for all later
-            # chunks, adding at most one failed probe to variable-size inputs.
             if try_full:
                 if self.fits(self.leaf(start,start+hi)): count=hi
                 else: try_full=False
@@ -145,18 +297,21 @@ class BatchModel:
         return result
 
     def merge_plan(self, nodes, round_number=1):
-        # Sorted semantic descriptors nominate candidates, never decide their
-        # membership. Every node is compared once per round. No all-groups POST.
+        # Group merge candidates by (rule_code, mode/conditions, shared technical tokens)
+        # rather than alphabetical Korean label order alone so equivalent groups meet.
         fields=('label','reason') if round_number%2 else ('reason','label')
         index = {row['id']:row for row in self.records}
         codes = {node['id']:group_code([self.records[i]['id'] for i in node['members']], index, self.context['report']) for node in nodes}
-        ordered = sorted(nodes,key=lambda n:(codes[n['id']],n[fields[0]].casefold(),n[fields[1]].casefold(),n['id']))
+        def sort_key(n):
+            cond_key = ",".join(n.get('conditions') or [])
+            tech = tuple(extract_technical_tokens(f"{n.get('label','')} {n.get('reason','')}", limit=4))
+            if round_number % 2 == 1:
+                return (codes[n['id']], cond_key, tech, n[fields[0]].casefold(), n['id'])
+            return (codes[n['id']], tech, cond_key, n[fields[0]].casefold(), n['id'])
+        ordered = sorted(nodes, key=sort_key)
         groups, current = [], []
         limit = min(self.settings.merge_groups,max(2,self.settings.output_tokens//192))
-        # Compare former bucket boundaries in the next pass as well. Candidate
-        # ordering is bounded and deterministic, never an equivalence rule.
         shift=min(len(ordered),limit//2) if round_number%2==0 else 0
-        # Rotate inside each rule only; code boundaries are never candidates.
         if shift:
             buckets = [list(values) for _,values in groupby(ordered,key=lambda n:codes[n['id']])]
             ordered = [node for bucket in buckets for node in bucket[shift%len(bucket):]+bucket[:shift%len(bucket)]]
@@ -171,7 +326,10 @@ class BatchModel:
         return groups
 
     def prepare(self, descriptor, nodes=None):
-        prepared=self.leaf(descriptor['start'],descriptor['stop']) if descriptor['kind']=='LEAF' else self.merge(nodes)
+        if descriptor['kind'] == 'LEAF':
+            prepared = self.leaf(descriptor['start'], descriptor['stop'], record_indices=descriptor.get('record_indices'))
+        else:
+            prepared = self.merge(nodes)
         request=self.advisor._request(prepared[0],prepared[1],budget=self.budget)
         return prepared,request
 
@@ -181,7 +339,12 @@ class BatchModel:
         packet,instruction,version,context = prepared
         check(self.fits(prepared),'AI_INPUT_LIMIT')
         if leaf:
-            check(digest(self.records[descriptor['start']:descriptor['stop']])==descriptor['records_sha256'],'AI_INPUT_STALE')
+            if descriptor.get('preclustered'):
+                check(digest([b['signature'] for b in self.buckets[descriptor['start']:descriptor['stop']]]) == descriptor['records_sha256'], 'AI_INPUT_STALE')
+            elif 'record_indices' in descriptor:
+                check(digest([self.records[i] for i in descriptor['record_indices']]) == descriptor['records_sha256'], 'AI_INPUT_STALE')
+            else:
+                check(digest(self.records[descriptor['start']:descriptor['stop']])==descriptor['records_sha256'],'AI_INPUT_STALE')
         else:
             check([n['id'] for n in nodes]==descriptor['nodes'],'AI_BATCH_CORRUPT')
         attempt = {'model_called':False}
@@ -190,33 +353,57 @@ class BatchModel:
             citation_context = self.citation_context(context)
             value,citations = split_reply(value,citation_context)
             self.check_citations(citations)
+            if not leaf:
+                node_aliases = packet['batch'].get('node_aliases') or {}
+                real_to_alias = {real: alias for alias, real in node_aliases.items()}
+                # Accept either short aliases (g0..) or original bg-... IDs from callers/mocks.
+                value = _rewrite_group_ids(value, real_to_alias)
             advice = validate_clustering_advice(value,context,self.cases,require_rationales=True)
-            if leaf and self.policy is not None:
-                original = self.records[descriptor['start']:descriptor['stop']]
+            if leaf and self.policy is not None and not descriptor.get('preclustered'):
+                original = ([self.records[i] for i in descriptor['record_indices']] if 'record_indices' in descriptor
+                            else self.records[descriptor['start']:descriptor['stop']])
                 _, aliases = alias_rows(project_rows(original, self.policy))
                 source_context = {**context, 'report': {**context['report'], 'records': original, 'record_count': len(original)}}
                 validate_clustering_advice(restore_clustering(advice, aliases),source_context,self.cases,require_rationales=True)
             metadata = model_metadata(metadata,citations,advice,citation_context)
             rationales = {r['group_id']:r for r in advice['group_rationales']}
             cites = {c['target_id']:c for c in citations or []}
+            node_aliases = packet['batch'].get('node_aliases') or {}
             by_id = {n['id']:n for n in nodes or []}
-            visible_rows = project_rows(self.records[descriptor['start']:descriptor['stop']], self.policy) if leaf and self.policy is not None else None
+            by_alias = {alias: by_id[real] for alias, real in node_aliases.items() if real in by_id}
+            by_lookup = {**by_id, **by_alias}
+            rec_indices = descriptor.get('record_indices')
+            subset = ([self.records[i] for i in rec_indices] if rec_indices is not None
+                      else self.records[descriptor['start']:descriptor['stop']]) if leaf and not descriptor.get('preclustered') else None
+            visible_rows = project_rows(subset, self.policy) if subset is not None and self.policy is not None else None
+            bucket_by_id = {b['id']: b for b in self.buckets[descriptor['start']:descriptor['stop']]} if leaf and descriptor.get('preclustered') else {}
             results = []
             for group in advice['groups']:
                 rationale = rationales[group['id']]
-                if leaf:
-                    def index(key): return descriptor['start']+int(key[1:])
+                if leaf and descriptor.get('preclustered'):
+                    members = sorted(i for bk in group['record_ids'] for i in bucket_by_id[bk]['member_indices'])
+                    selected = list(dict.fromkeys(
+                        s['index'] for bk in rationale['evidence_ids'] for s in bucket_by_id[bk]['sample_records']
+                    ))[:20]
+                    if not selected:
+                        selected = members[:20]
+                    conditions = sorted({m for bk in group['record_ids'] for m in bucket_by_id[bk]['modes']})
+                elif leaf:
+                    def index(key):
+                        pos = int(key[1:])
+                        return rec_indices[pos] if rec_indices is not None else descriptor['start'] + pos
                     members = sorted(index(k) for k in group['record_ids'])
                     selected = [index(k) for k in rationale['evidence_ids']]
-                    # Conditions are source facts; bounded summaries retain the
-                    # exact set or fail, rather than silently clipping modes.
-                    conditions = (sorted({str(visible_rows[i-descriptor['start']]['fields']['mode']) for i in members
-                                          if 'mode' in visible_rows[i-descriptor['start']]['fields']}) if visible_rows is not None
-                                  else sorted({str(self.records[i]['fields'].get('mode','')) for i in members}))
+                    if visible_rows is not None:
+                        pos_by_idx = {(rec_indices[p] if rec_indices is not None else descriptor['start'] + p): p for p in range(len(visible_rows))}
+                        conditions = sorted({str(visible_rows[pos_by_idx[i]]['fields']['mode']) for i in members
+                                             if 'mode' in visible_rows[pos_by_idx[i]]['fields']})
+                    else:
+                        conditions = sorted({str(self.records[i]['fields'].get('mode','')) for i in members})
                 else:
-                    members = sorted(i for key in group['record_ids'] for i in by_id[key]['members'])
-                    selected = list(dict.fromkeys(i for key in rationale['evidence_ids'] for i in by_id[key]['evidence']))[:20]
-                    conditions = sorted({v for key in group['record_ids'] for v in by_id[key]['conditions']})
+                    members = sorted(i for key in group['record_ids'] for i in by_lookup[key]['members'])
+                    selected = list(dict.fromkeys(i for key in rationale['evidence_ids'] for i in by_lookup[key]['evidence']))[:20]
+                    conditions = sorted({v for key in group['record_ids'] for v in by_lookup[key]['conditions']})
                 check(len(members)==len(set(members)), 'INVALID_PARTITION')
                 key = 'bg-'+digest([self.context['source_sha256'],members])[:48]
                 cite = cites.get(group['id'])

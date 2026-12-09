@@ -83,15 +83,14 @@ export function useWorkspaceAiController({
   useEffect(() => {
     if (!pollEnabled || !aiRunning || pollPaused || !activeJobId) return
     if (polls.current.id !== activeJobId) polls.current = { id: activeJobId, count: 0 }
-    if (polls.current.count >= 60) {
-      setPollPaused(true)
-      return
-    }
+    // Adaptive backoff (2s -> 5s -> 10s) so multi-minute/hour batch jobs stay live without stopping at 2 minutes.
+    const count = polls.current.count
+    const delay = count < 30 ? pollIntervalMs : count < 90 ? Math.max(pollIntervalMs, 5000) : Math.max(pollIntervalMs, 10000)
     const controller = new AbortController()
     const timer = setTimeout(() => {
       polls.current.count += 1
       callbacks.current.onPoll(controller.signal, aiFetchEpoch.current).catch(callbacks.current.onError)
-    }, pollIntervalMs)
+    }, delay)
     return () => {
       clearTimeout(timer)
       controller.abort()

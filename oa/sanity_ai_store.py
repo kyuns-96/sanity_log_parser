@@ -33,7 +33,7 @@ AVAILABILITY_ERRORS = frozenset((
 STALE_AI_ERRORS = frozenset((
     "AI_INPUT_STALE", "AI_CASES_STALE", "AI_CRITERIA_STALE", "REVISION_CONFLICT",
     "AI_CONFIG_CHANGED", "AI_CONNECTION_UNAVAILABLE", "AI_CREDENTIAL_CHANGED",
-    "UNAUTHORIZED", "FORBIDDEN",
+    "AI_MODEL_CHANGED", "UNAUTHORIZED", "FORBIDDEN",
 ))
 
 APPLY_STALE_ERRORS = frozenset((
@@ -58,6 +58,11 @@ def parse_timestamp(value):
 def error_code(error):
     code = getattr(error, "code", "AI_INTERNAL_ERROR")
     return code if isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", code) else "AI_INTERNAL_ERROR"
+
+
+def report_lock(db, report_id):
+    """Per-report write lock avoiding global serialization across unrelated reports."""
+    db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("workspace-review-write:" + str(report_id)),))
 
 
 def job_lock(service, identity):
@@ -105,7 +110,10 @@ def report_header(service, command, *, write=False):
         "payload->>'id' AS report_id,payload->>'block_id' AS block_id,payload->>'version_id' AS version_id,"
         "payload->>'project_id' AS project_id,payload->>'item_id' AS item_id,payload->>'family' AS family,"
         "payload->'record_count' AS record_count,payload->'analysis_ready' AS analysis_ready,"
-        "payload->>'parse_status' AS parse_status FROM {oa} WHERE record_type='WS_REPORT' AND workspace_key=%s",
+        "payload->>'parse_status' AS parse_status,"
+        "(SELECT jsonb_object_agg(k, v) FROM jsonb_each(payload) AS kv(k, v) "
+        "WHERE k IN ('ai_fields','include_raw','include_details')) AS policy_fields "
+        "FROM {oa} WHERE record_type='WS_REPORT' AND workspace_key=%s",
         (command["report_id"],),
     ).fetchone()
     require(
@@ -139,6 +147,7 @@ def report_header(service, command, *, write=False):
         "can_review": ws.can_write(actor, block),
         "record_count": row["record_count"], "report_id": row["report_id"],
         "project_id": row["project_id"], "item_id": row["item_id"], "family": row["family"],
+        "policy_fields": row["policy_fields"] or {},
     }
 
 

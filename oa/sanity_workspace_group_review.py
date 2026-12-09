@@ -78,8 +78,16 @@ class WorkspaceGroupReviewStore(WorkspaceReviewStore):
         return latest
 
     def decision_stale(self, event, context):
-        return (bool(context.get("blocked_reason")) or event["cluster_event_id"] != context["cluster_event_id"]
-                or event["membership_sha256"] != context["membership_sha256"])
+        if bool(context.get("blocked_reason")):
+            return True
+        if (event["cluster_event_id"] == context["cluster_event_id"]
+                and event["membership_sha256"] == context["membership_sha256"]):
+            return False
+        # Preserve confirmed judgments for untouched groups whose exact member record_ids
+        # did not change when another group in the partition was edited and re-confirmed.
+        saved_ids = sorted((event.get("group_snapshot") or {}).get("record_ids") or [])
+        current_ids = sorted((context.get("group_snapshot") or {}).get("record_ids") or [])
+        return not saved_ids or saved_ids != current_ids
 
     def cases(self, context):
         if self.ai_case_policy:
@@ -106,7 +114,8 @@ class WorkspaceGroupReviewStore(WorkspaceReviewStore):
                    "cluster_revision": self.expected_cluster_revision, "mode": "OA_AI",
                    "receipt_sha256": digest({"advice": advice, "cases": cases, "criteria": criteria,
                                              "metadata": metadata, "retrieval": retrieval})}
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("workspace-review-write"),))
+        from oa.sanity_ai_store import report_lock
+        report_lock(self.db, report_id)
         context = self.context(user_id, block_id, version_id, report_id, write=True)
         receipt(metadata, advice, enrich(self.db, context))
         previous = self.row(self.proposal_kind, rid)

@@ -71,9 +71,10 @@ export default function SubmissionIntake({ blockId, refresh, onComplete }: { blo
     finally { setBusy(false) }
   }
   const pending = detail?.delivery_state === 'AWAITING_CONFIRMATION'
+  const awaitingCount = listing ? listing.items.filter(item => item.delivery_state === 'AWAITING_CONFIRMATION').length : 0
   return <section className="ws-panel submission-intake" aria-label="VWP 제출 확인">
-    <details>
-      <summary><strong>VWP 제출 확인</strong><span>{listing ? `${listing.total}건` : '불러오는 중'}</span></summary>
+    <details open={awaitingCount > 0 || undefined}>
+      <summary><strong>VWP 제출 확인</strong><span>{awaitingCount > 0 ? `확인 대기 ${awaitingCount}건 · 전체 ${listing!.total}건` : listing ? `${listing.total}건` : '불러오는 중'}</span></summary>
       <p>VWP에서 토큰 없이 받은 제출입니다. 로그인한 블록 담당자가 검사 범위를 확정하면 보고서를 검토할 수 있습니다.</p>
       {listing?.items.length === 0 && <p>아직 접수된 제출이 없습니다.</p>}
       {listing && listing.items.length > 0 && <div className="ws-table-scroll"><table><thead><tr><th>버전·ECO</th><th>제출자 표시 · 미확인</th><th>수신 시각</th><th>상태</th><th>상세</th></tr></thead><tbody>{listing.items.map(item => <tr key={item.id}>

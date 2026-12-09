@@ -43,8 +43,11 @@ def mark(ws,kind,identity,block_id,actor_id):
 
 def check_packet(db,packet):
     check(marker(db,'SUBMISSION',packet['submission_id']) is None,'SOURCE_REMOVED')
-    scope=packet['scope'];sources=[{'net_ver':scope['net_ver'],'revision':scope['submission_revision'],
-                                  'layout':scope['layout']}]
+    scope=packet['scope']
+    target_source={'net_ver':scope['net_ver'],'revision':scope['submission_revision'],'layout':scope['layout']}
+    if scope.get('target_eco') is not None:
+        target_source['eco']=scope['target_eco']
+    sources=[target_source]
     if scope['pre_revision'] is not None:
         sources.append({'net_ver':scope['net_ver'],'revision':scope['pre_revision'],'layout':'PRE'})
     for source in sources:

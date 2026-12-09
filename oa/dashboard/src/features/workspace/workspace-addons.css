@@ -65,3 +65,21 @@
 .submission-intake-confirm input { margin-top: .25rem; flex-shrink: 0; }
 .submission-intake-dialog textarea { width: 100%; min-height: 5rem; }
 @media (max-width: 640px) { .submission-intake-dialog { padding: 1rem; } .submission-intake th, .submission-intake td { min-width: 7rem; } }
+
+.ws-diff-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 6px 12px; margin: 4px 0 6px; border: 1px solid var(--line, #e2e8f0); border-radius: 8px; background: var(--surface-subtle, rgba(148, 163, 184, 0.08)); font-size: 0.82rem; }
+.ws-diff-bar-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ws-diff-bar select { height: 28px; padding: 0 8px; border: 1px solid var(--line, #cbd5e1); border-radius: 6px; background: var(--surface, #fff); font-size: 0.8rem; max-width: 280px; }
+.ws-diff-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 500; }
+.ws-bulk-review-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0 6px; }
+.ws-inline-job-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ws-inline-job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ws-inline-ai-progress { width: 100%; height: 6px; margin-top: 6px; }
+.ws-record-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ws-record-mini-filter { width: 110px; height: 30px; font-size: 0.78rem; }
+.ws-record-mini-select { height: 30px; padding: 0 6px; border: 1px solid var(--line, #cbd5e1); border-radius: 6px; background: var(--surface, #fff); font-size: 0.78rem; }
+.ws-record-caption-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ws-record-original-btns { display: inline-flex; align-items: center; gap: 2px; }
+.ws-diff-chip { margin-left: 6px; font-size: 0.7rem; padding: 0 5px; vertical-align: middle; }
+.ws-gdiff-new { font-style: normal; color: #dc2626; font-weight: 600; }
+.ws-gdiff-mixed { font-style: normal; color: #d97706; font-weight: 600; }
+.ws-gdiff-carried_over { font-style: normal; color: #059669; font-weight: 500; }

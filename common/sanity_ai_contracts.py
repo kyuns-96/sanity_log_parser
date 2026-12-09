@@ -40,7 +40,7 @@ def review_evidence(context):
     return records
 
 
-def validate_criteria(criteria, scope):
+def validate_criteria(criteria, scope, *, rule_codes=None):
     """Validate the supplied criterion catalog and its applicability scope."""
     check(isinstance(criteria, list) and len(criteria) <= 100 and isinstance(scope, dict),
           "INVALID_AI_CRITERIA")
@@ -54,10 +54,16 @@ def validate_criteria(criteria, scope):
               and isinstance(text, str) and 1 <= len(text.strip()) <= 20000,
               "INVALID_AI_CRITERIA")
         applies = criterion["scope"]
-        check(isinstance(applies, dict) and applies
-              and all(isinstance(name, str) and isinstance(value, str) and value
-                      and scope.get(name) == value for name, value in applies.items()),
-              "INVALID_AI_CRITERIA", "Criterion scope must match the current target")
+        check(isinstance(applies, dict) and applies, "INVALID_AI_CRITERIA")
+        for name, value in applies.items():
+            check(isinstance(name, str) and isinstance(value, str) and bool(value), "INVALID_AI_CRITERIA")
+            if value == "*":
+                continue
+            if name == "rule_code":
+                if rule_codes is not None:
+                    check(value in rule_codes, "INVALID_AI_CRITERIA", "Criterion rule_code must match target")
+                continue
+            check(scope.get(name) == value, "INVALID_AI_CRITERIA", "Criterion scope must match the current target")
         ids.add(key)
     return ids
 
@@ -71,7 +77,15 @@ def validate_review_v2(value, context, cases, criteria):
     human approval or changes the immutable tool result.
     """
     records = review_evidence(context)
-    criterion_ids = validate_criteria(criteria, context.get("scope", {}))
+    target_rules = {
+        str((r.get("fields") or {}).get("code")).strip()
+        for r in records
+        if isinstance((r.get("fields") or {}).get("code"), str) and (r.get("fields") or {}).get("code").strip()
+    }
+    report_rule = (context.get("report") or {}).get("rule")
+    if isinstance(report_rule, str) and report_rule.strip():
+        target_rules.add(report_rule.strip())
+    criterion_ids = validate_criteria(criteria, context.get("scope", {}), rule_codes=target_rules)
     check(isinstance(cases, list) and all(isinstance(case, dict)
           and isinstance(case.get("id"), str) for case in cases), "INVALID_AI_INPUT")
     case_ids = {case["id"] for case in cases}

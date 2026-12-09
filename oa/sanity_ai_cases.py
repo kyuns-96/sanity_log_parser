@@ -15,6 +15,7 @@ from common.sanity_clustering import check
 from common.sanity_clustering_advice import evidence, partition
 from common.sanity_common import ReviewError, canonical_json, digest
 from common.sanity_db import json_value
+from common.sanity_precluster import summarize_group_patterns
 from common.sanity_submission import source_digest
 from common.sanity_review_advice import validate_stored_review_exception
 import common.sanity_workspace_rationale as rationale
@@ -39,6 +40,7 @@ def _validation_operation(method):
             self._validation_target = None
             self._validation_scopes = ()
             self._choice_cache.clear()
+            self._source_cache.clear()
     return run
 
 
@@ -59,6 +61,7 @@ class CaseRetriever:
         self._validation_memo, self._validation_active, self._validation_seen = {}, set(), set()
         self._validation_work, self._validation_bytes = 0, 0
         self._choice_cache = {}
+        self._source_cache = {}
         scope = (context or {}).get("scope", {})
         actor = (context or {}).get("_actor_user_id")
         # Missing authority is a narrow diagnostic, never a global read grant.
@@ -131,8 +134,9 @@ class CaseRetriever:
         finally:
             self._validation_active.remove(key)
 
-    def _bounded_row(self, kind, key):
-        self._charge_work(2)
+    def _bounded_row(self, kind, key, *, charge=True):
+        if charge:
+            self._charge_work(2)
         condition, parameters = self._scope_clause("r")
         size = self.db.execute("SELECT octet_length(payload::text)"
             "+COALESCE((payload->>'rationale_bytes')::bigint,0)"
@@ -142,6 +146,23 @@ class CaseRetriever:
             return None
         check(size["bytes"] <= self._case_read_budget, "AI_CASE_BUDGET", "Complete example dependency exceeds the byte budget")
         return self.workspace.row(kind, key)
+
+    def _hydrated_source(self, report_id):
+        """Hydrate a candidate report at most once per validation operation (avoids double 100k decode)."""
+        cached = self._source_cache.get(report_id)
+        if cached is not None:
+            return cached
+        source_row = self._bounded_row("WS_REPORT", report_id)
+        if source_row is None:
+            return None
+        source = source_row["payload"]
+        digest_val = source_digest(source)
+        hydrated = hydrate(self.db, source) if source.get("source_storage") == "PARTS_V2" else source
+        records = evidence({"report": hydrated})
+        entry = (source, digest_val, records)
+        if len(self._source_cache) < 16:
+            self._source_cache[report_id] = entry
+        return entry
 
     def _source_version(self, event, source):
         """Compare a case to its own immutable source, never to the target."""
@@ -193,12 +214,17 @@ class CaseRetriever:
                 "CASE WHEN jsonb_typeof(s.payload->'rule')='string' THEN s.payload->'rule' END AS report_rule," \
                 "0 AS estimated_bytes," \
                 "ARRAY(SELECT term FROM unnest(%s::text[]) term WHERE " \
-                "strpos(lower(jsonb_build_object('reason',e.payload->'reason','criteria',e.payload->'criteria'," \
-                "'scope',e.payload->'scope','report_rule',CASE WHEN jsonb_typeof(s.payload->'rule')='string' THEN s.payload->'rule' END," \
-                "'conditions',e.payload->'conditions','exception',e.payload->'exception'," \
-                "'group_labels',jsonb_path_query_array(e.payload,'$.groups[*].label')," \
-                "'group_reasons',jsonb_path_query_array(e.payload,'$.rationales.*.content.reason')," \
-                "'reference_reasons',jsonb_path_query_array(e.payload,'$.rationales.*.content.reference_groups[*].reason'))::text),term)>0) AS matched_terms " \
+                "strpos(lower(concat_ws(' '," \
+                "e.payload->>'reason',e.payload->>'criteria'," \
+                "e.payload->'scope'->>'family',e.payload->'scope'->>'item_id'," \
+                "CASE WHEN jsonb_typeof(s.payload->'rule')='string' THEN s.payload->>'rule' END," \
+                "e.payload->'group_snapshot'->>'label'," \
+                "e.payload->'exception'->>'rule',e.payload->'exception'->>'reason',e.payload->'exception'->>'conditions'," \
+                "(SELECT string_agg(val,' ') FROM jsonb_each_text(CASE WHEN jsonb_typeof(e.payload->'conditions')='object' THEN e.payload->'conditions' ELSE '{{}}'::jsonb END) kv(k,val))," \
+                "(SELECT string_agg(v#>>'{{}}',' ') FROM jsonb_path_query(e.payload,'$.groups[*].label') v)," \
+                "(SELECT string_agg(v#>>'{{}}',' ') FROM jsonb_path_query(e.payload,'$.rationales.*.content.reason') v)," \
+                "(SELECT string_agg(v#>>'{{}}',' ') FROM jsonb_path_query(e.payload,'$.rationales.*.content.reference_groups[*].reason') v)" \
+                ")),term)>0) AS matched_terms " \
                 "FROM {oa} h JOIN {oa} e ON e.record_id=h." + event_ref + " " \
                 "JOIN {oa} s ON s.record_id=h." + report_ref + " " \
                 "WHERE h.record_type=%s AND " + scope_sql + " " \
@@ -234,10 +260,10 @@ class CaseRetriever:
                 over_budget = False
                 if stage=='CLUSTER':
                     # Compressed rationale strings are opaque to SQL lexical
-                    # matching. Unpack one bounded event at a time; raw source
-                    # reports/parts are still never scanned for relevance.
+                    # matching. Unpack one bounded event at a time without burning
+                    # DAG validation work budget (so >5,000 cases never crash).
                     try:
-                        packed = self._bounded_row("WS_CLUSTER_EVENT", candidate["id"])
+                        packed = self._bounded_row("WS_CLUSTER_EVENT", candidate["id"], charge=False)
                         check(packed is not None, "STATE_CORRUPT")
                         selected=selected_case(rationale.unpack(packed['payload']),stage,choices)
                         if selected is None:continue
@@ -277,15 +303,11 @@ class CaseRetriever:
               and event["id"] == head["state"].get("event_id"), "STATE_CORRUPT")
         if not event.get("confirmed") or not rationale.complete(event):
             return None
-        source = self._bounded_row("WS_REPORT", report_id)
-        check(source is not None and source_digest(source["payload"]) == event["source_sha256"], "STATE_CORRUPT")
-        self._source_version(event, source["payload"])
-        original = source["payload"]
-        if original.get("source_storage") == "PARTS_V2":
-            original = hydrate(self.db, original)
-        partition(event["groups"], evidence({"report": original}))
-        del original
-        del source
+        entry = self._hydrated_source(report_id)
+        check(entry is not None and entry[1] == event["source_sha256"], "STATE_CORRUPT")
+        source, _, records = entry
+        self._source_version(event, source)
+        partition(event["groups"], records)
         dependencies = []
         for reference in event.get("references", []):
             current = self._cluster(reference["report_id"], exclude_report, None)
@@ -367,26 +389,30 @@ class CaseRetriever:
         if require_evidence:
             event=selected_case(event,stage,self._choices(stage,source_id))
             if event is None:return None
-        source_row = self._bounded_row("WS_REPORT", source_id)
-        check(source_row is not None, "STATE_CORRUPT")
-        source = source_row["payload"]
-        check(source_digest(source) == event["source_sha256"], "STATE_CORRUPT")
+        entry = self._hydrated_source(source_id)
+        check(entry is not None, "STATE_CORRUPT")
+        source, digest_val, records = entry
+        check(digest_val == event["source_sha256"], "STATE_CORRUPT")
         check(source.get("rule") is None or isinstance(source["rule"], str), "STATE_CORRUPT")
         source_version = self._source_version(event, source)
-        if source.get("source_storage") == "PARTS_V2":
-            source = hydrate(self.db, source)
-        records = evidence({"report": source})
         if stage == "CLUSTER":
             # The complete immutable partition was checked by _cluster.
             # The outbound knowledge can contain only explicitly chosen groups.
-            if not require_evidence:partition(event["groups"], records)
+            if not require_evidence:
+                partition(event["groups"], records)
+            chosen_ids = {rid for grp in event.get("groups", []) for rid in grp.get("record_ids", [])}
+            pattern_records = [rec for rec in records if rec["id"] in chosen_ids] if chosen_ids else records
         elif context.get("group_id"):
             partition(cluster["groups"], records)
             members = set(event["group_snapshot"]["record_ids"])
-            records = [record for record in records if record["id"] in members]
-            check(len(records) == len(members), "STATE_CORRUPT")
+            pattern_records = [record for record in records if record["id"] in members]
+            check(len(pattern_records) == len(members), "STATE_CORRUPT")
+        else:
+            pattern_records = records
+        pattern_summary = summarize_group_patterns(pattern_records, source)
         enriched = {**event, "source_version": source_version}
         return shared_case({**enriched, "source_record_count": source["record_count"], "report_rule": source.get("rule"),
+                            "pattern_summary": pattern_summary,
                             "retrieval_comparison": comparison(context, enriched)})
 
     @_validation_operation

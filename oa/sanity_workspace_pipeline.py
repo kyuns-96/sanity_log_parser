@@ -72,10 +72,23 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
     def judgments(self, report_id):
         rows = self.db.execute("SELECT e.payload->>'group_id' AS id,e.payload->>'conclusion' AS conclusion,"
             "(e.payload->>'revision')::int AS revision,e.payload->>'cluster_event_id' AS cluster_id,"
-            "e.payload->'group_snapshot'->>'label' AS label FROM {oa} h JOIN {oa} e "
+            "e.payload->'group_snapshot'->>'label' AS label,"
+            "e.payload->'group_snapshot'->'record_ids' AS record_ids FROM {oa} h JOIN {oa} e "
             "ON e.record_id=h.workspace_pipeline_event_ref WHERE h.record_type='WS_GROUP_REVIEW' "
             "AND h.workspace_pipeline_report_ref=%s", (record_id("WS_REPORT", report_id),)).fetchall()
-        return {row["id"]: row for row in rows}
+        result = {}
+        for row in rows:
+            saved_ids = row.get("record_ids")
+            row["members_digest"] = digest(sorted(saved_ids)) if isinstance(saved_ids, list) and saved_ids else None
+            result[row["id"]] = row
+        return result
+
+    @staticmethod
+    def _decision_matches_group(decision, event, group):
+        if decision["cluster_id"] == event["id"]:
+            return True
+        saved_digest = decision.get("members_digest")
+        return bool(saved_digest and saved_digest == digest(sorted(group["record_ids"])))
 
     def summary(self, context, current, decisions, case_ids=None):
         valid = bool(current and current["confirmed"] and rationale.complete(current)
@@ -83,7 +96,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         counts = {"PASS": 0, "FAIL": 0, "DEFER": 0, "PENDING": 0, "STALE": 0}
         for group in current["groups"] if current else []:
             decision = decisions.get(group["id"])
-            state = ("STALE" if decision and (not valid or decision["cluster_id"] != current["id"])
+            state = ("STALE" if decision and (not valid or not self._decision_matches_group(decision, current, group))
                      else decision["conclusion"] if decision else "PENDING")
             counts[state] += 1
         total = sum(counts.values())
@@ -149,7 +162,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                                      else group_rationale["status"] != rationale_status):
                 continue
             decision = decisions.get(group["id"])
-            state = ("STALE" if decision and (not valid or decision["cluster_id"] != event["id"])
+            state = ("STALE" if decision and (not valid or not self._decision_matches_group(decision, event, group))
                      else decision["conclusion"] if decision else "PENDING")
             first = records[group["record_ids"][0]]
             if status and (state not in ("PENDING", "STALE", "DEFER") if status == "UNREVIEWED" else state != status):
@@ -164,20 +177,48 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         return {"items": items[offset:offset+limit], "total": len(items), "offset": offset, "limit": limit,
                 "cluster_revision": event["revision"] if event else 0, "event_id": event["id"] if event else None}
 
+    def _diff_member_filter(self, user_id, block_id, version_id, report_id, diff_status, baseline_report_id):
+        if not diff_status:
+            return None, {}
+        from oa.sanity_workspace_diff import compute_diff
+        diff = compute_diff(
+            self.ws, user_id, block_id, version_id, report_id,
+            baseline_report_id=baseline_report_id, include_record_map=True,
+        )
+        rmap = diff.get("record_status") or {}
+        if not diff.get("available"):
+            return (None if diff_status == "NEW" else set()), rmap
+        allowed = {rid for rid, info in rmap.items() if info.get("status") == diff_status}
+        return allowed, rmap
+
     def records_page(self, user_id, block_id, version_id, report_id, *, expected_revision, offset=0, limit=50,
-                     search="", group_id=None, event_id=None):
+                     search="", group_id=None, event_id=None, code="", mode="", severity="", check_status="",
+                     diff_status="", baseline_report_id=None):
         context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
         header = context['report']
+        diff_ids, diff_map = self._diff_member_filter(
+            user_id, block_id, version_id, report_id, diff_status, baseline_report_id
+        )
         if header.get('source_storage') == 'PARTS_V2':
             event = self.selected_event(context,expected_revision,event_id)
             group = next((g for g in event['groups'] if g['id']==group_id),None) if event and group_id else None
             check(not group_id or group is not None,'NOT_FOUND')
             ids = set(group['record_ids']) if group else None
-            result = source_records_page(self.db,header,offset=offset,limit=limit,search=search,member_ids=ids)
+            if diff_ids is not None:
+                ids = (ids & diff_ids) if ids is not None else diff_ids
+            result = source_records_page(
+                self.db, header, offset=offset, limit=limit, search=search, member_ids=ids,
+                code=code, mode=mode, severity=severity, check_status=check_status,
+            )
             counts = result.pop('counts')
-            if group and search:
-                counts = source_records_page(self.db,header,offset=0,limit=1,member_ids=ids)['counts']
+            if group and (search or code or mode or severity or check_status or diff_status):
+                counts = source_records_page(self.db,header,offset=0,limit=1,member_ids=set(group['record_ids']))['counts']
             status = 'FAIL' if counts['FAIL'] else 'UNKNOWN' if counts['UNKNOWN'] else 'PASS'
+            if diff_map:
+                for item in result['items']:
+                    info = diff_map.get(item['id'])
+                    if info:
+                        item['diff'] = info
             return {**result,'group':{'id':group['id'],'label':group['label'],'record_count':len(group['record_ids']),
                        'check_status':status} if group else None,'cluster_revision':event['revision'] if event else 0}
         original = evidence(context)
@@ -185,15 +226,74 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         group = next((group for group in event["groups"] if group["id"] == group_id), None) if event and group_id else None
         check(not group_id or group is not None, "NOT_FOUND")
         ids = set(group["record_ids"]) if group else None
+        if diff_ids is not None:
+            ids = (ids & diff_ids) if ids is not None else diff_ids
         needle = search.casefold()
-        records = [record for record in original if (ids is None or record["id"] in ids)
-                   and (not needle or needle in (record["id"]+" "+record.get("raw", "")+" "+str(record["fields"])).casefold())]
-        page = [{**record, "raw": record.get("raw", "")[:4096],
-                 "raw_display_truncated": len(record.get("raw", "")) > 4096} for record in records[offset:offset+limit]]
+        code_f, mode_f, sev_f, status_f = code.casefold(), mode.casefold(), severity.upper(), check_status.upper()
+        records = []
+        for record in original:
+            if ids is not None and record["id"] not in ids:
+                continue
+            fields = record.get("fields") or {}
+            if code_f and str(fields.get("code") or fields.get("check_point") or "").casefold() != code_f:
+                continue
+            if mode_f and str(fields.get("mode") or fields.get("scenario") or "").casefold() != mode_f:
+                continue
+            if sev_f and str(fields.get("severity") or "").upper() != sev_f:
+                continue
+            if status_f and str(record.get("check_status") or "").upper() != status_f:
+                continue
+            if needle and needle not in (record["id"]+" "+record.get("raw", "")+" "+str(fields)).casefold():
+                continue
+            records.append(record)
+        page = []
+        for record in records[offset:offset+limit]:
+            entry = {**record, "raw": record.get("raw", "")[:4096],
+                     "raw_display_truncated": len(record.get("raw", "")) > 4096}
+            if diff_map and record["id"] in diff_map:
+                entry["diff"] = diff_map[record["id"]]
+            page.append(entry)
+        group_member_ids = set(group["record_ids"]) if group else None
         return {"items": page, "total": len(records), "offset": offset, "limit": limit,
                 "group": {"id": group["id"], "label": group["label"], "record_count": len(group["record_ids"]),
-                    "check_status": tool_status([record for record in original if record["id"] in ids])} if group else None,
+                    "check_status": tool_status([record for record in original if record["id"] in group_member_ids])} if group else None,
                 "cluster_revision": event["revision"] if event else 0}
+
+    def matching_record_ids(self, user_id, block_id, version_id, report_id, *, expected_revision,
+                            source_group_id=None, search="", code="", mode="", severity="", check_status="",
+                            diff_status="", baseline_report_id=None):
+        context = self.context(user_id, block_id, version_id, report_id)
+        event = self.selected_event(context, expected_revision)
+        check(event is not None, "CLUSTER_NOT_READY")
+        ids = None
+        if source_group_id:
+            grp = next((g for g in event["groups"] if g["id"] == source_group_id), None)
+            check(grp is not None, "NOT_FOUND")
+            ids = set(grp["record_ids"])
+        diff_ids, _ = self._diff_member_filter(
+            user_id, block_id, version_id, report_id, diff_status, baseline_report_id
+        )
+        if diff_ids is not None:
+            ids = (ids & diff_ids) if ids is not None else diff_ids
+        needle = search.casefold()
+        code_f, mode_f, sev_f, status_f = code.casefold(), mode.casefold(), severity.upper(), check_status.upper()
+        matched = []
+        for record in evidence(context):
+            if ids is not None and record["id"] not in ids:
+                continue
+            fields = record.get("fields") or {}
+            if code_f and str(fields.get("code") or fields.get("check_point") or "").casefold() != code_f:
+                continue
+            if mode_f and str(fields.get("mode") or fields.get("scenario") or "").casefold() != mode_f:
+                continue
+            if sev_f and str(fields.get("severity") or "").upper() != sev_f:
+                continue
+            if status_f and str(record.get("check_status") or "").upper() != status_f:
+                continue
+            if needle and needle not in (record["id"] + " " + record.get("raw", "") + " " + str(fields)).casefold():
+                continue
+            matched.append(record["id"])
+        return matched
 
     def history_page(self, user_id, block_id, version_id, report_id, *, offset=0, limit=25, removed=False):
         self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
@@ -267,7 +367,8 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                    "action": "PROPOSE", "expected_revision": expected_revision, "reason": "", "groups": None,
                    "identity_fields": identity_fields, "reusable": False, "compatible_versions": False,
                    "criteria": "", "mode": mode}
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("workspace-review-write"),))
+        from oa.sanity_ai_store import report_lock
+        report_lock(self.db, report_id)
         previous = self.reviews.row("WS_CLUSTER_EVENT", rid)
         if previous:
             check(previous["payload"]["command"] == command and "task" in previous["payload"], "REQUEST_CONFLICT")
@@ -304,7 +405,8 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
 
     def advance_task(self, user_id, block_id, version_id, report_id, *, task_id, expected_chunk, action="ADVANCE"):
         context = self.context(user_id, block_id, version_id, report_id, write=True)
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("workspace-review-write"),))
+        from oa.sanity_ai_store import report_lock
+        report_lock(self.db, report_id)
         head = self.reviews.row("WS_CLUSTER", report_id)
         task = head["state"].get("task") if head else None
         check(task and task["id"] == str(uuid_value(task_id)), "NOT_FOUND")

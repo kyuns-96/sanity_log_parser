@@ -28,6 +28,7 @@ services:
   vwp-submission-api:
     <<: *vwp-bridge
     profiles: [https]
+    restart: unless-stopped
     environment:
       SANITY_AI_MODE: disabled
     command: [python, -m, vwp_bridge.submission_api, --tls-cert, /run/submission-tls/server.crt, --tls-key, /run/submission-tls/server.key]
@@ -41,6 +42,7 @@ services:
   vwp-submission-worker:
     <<: *vwp-bridge
     profiles: [submission]
+    restart: unless-stopped
     environment:
       SANITY_AI_MODE: disabled
     command: [python, -m, vwp_bridge.submission_worker, --config, /etc/sanity/vwp-bridge-submit.json, --interval, "2"]

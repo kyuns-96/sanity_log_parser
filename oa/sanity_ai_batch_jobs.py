@@ -196,7 +196,8 @@ def run_step(open_service, job_id, *, now=None):
             check(result['metadata']['input_sha256'] == step['input_sha256'], 'AI_BATCH_CORRUPT')
             check(state['actual_model'] is None or state['actual_model'] == actual, 'AI_MODEL_CHANGED')
             result_ref = ledger.put(f"result.{state['round']:03d}.{state['index']:06d}", result)
-            records = state['records'] + (descriptor['stop'] - descriptor['start'] if descriptor['kind'] in ('LEAF', 'REVIEW_LEAF') else 0)
+            records = state['records'] + (descriptor.get('member_count', descriptor['stop'] - descriptor['start'])
+                                          if descriptor['kind'] in ('LEAF', 'REVIEW_LEAF') else 0)
             ledger.step(step, ref, 'READY', {**state, 'index': state['index'] + 1, 'calls': state['calls'] + 1,
                         'current_groups': group_count_after(current, state, descriptor, len(result['nodes'])),
                         'records': records, 'nodes': state['nodes'] + len(result['nodes']), 'actual_model': actual,

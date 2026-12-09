@@ -16,6 +16,7 @@ from uuid import uuid4
 
 from common.sanity_ai_contracts import validate_review_v2
 from common.sanity_ai_execution import worker_site
+from common.sanity_ai_projection import declaration as policy_declaration
 from common.sanity_ai_retry import (
     MAX_RETRIES, receipt as failure_receipt, retry_at, validation_failure,
 )
@@ -44,7 +45,7 @@ from oa.sanity_ai_store import (
     APPLY_STALE_ERRORS, INTENT_ACTIVE as PREPARING, INTENT_PREFIX, JOB_ACTIVE as ACTIVE,
     JOB_NAMESPACE as NAMESPACE, JOB_PREFIX as PREFIX, JOB_TERMINAL as TERMINAL,
     STALE_AI_ERRORS, ensure_not_deleted, error_code, job_lock, parse_timestamp,
-    public_event, report_header as header, worker_load,
+    public_event, report_header as header, report_lock, worker_load,
 )
 from oa.sanity_ai_submissions import Submissions, prepare_one
 from oa.sanity_ai_task_defaults import task_selection
@@ -163,9 +164,22 @@ class AIJobService:
         context = store.context(command["user_id"], command["block_id"], command["version_id"], command["report_id"], write=write)
         return store, enrich(self.db, context)
 
-    def _lock(self, job_id):
-        # Match human edits' lock order. RBAC's shared lock is taken by caller.
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (REVIEW_LOCK,))
+    def _job_report_id(self, job_id):
+        row = self.db.execute(
+            "SELECT payload->'data'->'command'->>'report_id' AS rid FROM {oa} "
+            "WHERE record_type='WS_CONFIG' AND workspace_key IN (%s, %s) LIMIT 1",
+            (PREFIX + job_id + ".0001", INTENT_PREFIX + job_id + ".000001"),
+        ).fetchone()
+        return row["rid"] if row and row["rid"] else None
+
+    def _lock(self, job_id, report_id=None):
+        # Per-report lock avoids global serialization across unrelated reports while
+        # preserving strict lock order: report_lock(report_id) -> job_lock(job_id).
+        rid = report_id or self._job_report_id(job_id)
+        if rid:
+            report_lock(self.db, rid)
+        else:
+            self.db.execute("SELECT pg_advisory_xact_lock(%s)", (REVIEW_LOCK,))
         self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key(PREFIX + job_id),))
 
     def _load(self, job_id, *, required=True):
@@ -309,7 +323,7 @@ class AIJobService:
         if connection_id is not None:
             connection_id = str(uuid_value(connection_id))
             command["connection_id"] = connection_id
-        self._lock(request_id)
+        self._lock(request_id, report_id=report_id)
         ensure_not_deleted(self, request_id)
         target = self._target(report_id, group_id)
         self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key(INTENT_PREFIX + target),))
@@ -339,7 +353,13 @@ class AIJobService:
         stage = "REVIEW" if group_id is not None else "CLUSTER"
         case_budget = max(1, min(1024 * 1024, model.get("max_input_bytes", 1024 * 1024) // 3))
         if model.get('batch', {}).get('enabled'):
-            case_budget = min(case_budget, max(1, model['batch']['input_tokens'] // 4))
+            batch_cfg = model['batch']
+            # Reserve a realistic share of the batch input budget for past cases instead of
+            # starving to 4KB (0-1 cases), while still leaving room for prompt + records.
+            batch_cap = (max(8192, batch_cfg['input_tokens'] // 2)
+                         if batch_cfg.get('tokenizer_mode') == 'utf8_bytes' and batch_cfg['input_tokens'] >= 16384
+                         else max(1, batch_cfg['input_tokens'] // 4))
+            case_budget = min(case_budget, batch_cap)
         selected = CaseRetriever(self.db, workspace=self.ws).select(context, stage=stage, max_bytes=case_budget)
         criteria = self.criteria_provider(context) if group_id is not None else []
         fields = []
@@ -404,6 +424,28 @@ class AIJobService:
         if event['data'].get('batch', {}).get('execution') in ('parallel-v1', 'parallel-v2'):
             return parallel_cancel(self, event, user_id)
         return self.public(self._append(event, "CANCELLED", {**event["data"], "cancelled_by": user_id}))
+
+    def _check_pins_light(self, event):
+        """Fast intermediate-step validation without hydrating 100k records + preserved text."""
+        self._check_credential_pin(event)
+        data, model = event["data"], self._job_advisor(event).describe()
+        pins, command = data["pins"], data["command"]
+        check(model.get("enabled") and model.get("config_sha256") == pins["config_sha256"], "AI_CONFIG_CHANGED")
+        meta = header(self, command, write=True)
+        policy = policy_declaration(meta.get("policy_fields") or {})
+        policy_sha = digest(policy) if policy else None
+        check(
+            meta["ready"] and meta["can_review"] and meta["group_ready"]
+            and policy_sha == pins["source"].get("ai_input_policy_sha256"),
+            "AI_INPUT_STALE",
+        )
+        store = self._store(command)
+        _, revision = store.current(command["report_id"])
+        check(revision == command["expected_revision"], "REVISION_CONFLICT")
+        if self._personal_tokens(event):
+            _, credential_revision = self._user_token(command["user_id"], command.get("connection_id"))
+            if 'credential_revision' in data.get('batch', {}):
+                check(data['batch']['credential_revision'] == credential_revision, 'AI_CREDENTIAL_CHANGED')
 
     def _inputs(self, event):
         self._check_credential_pin(event)

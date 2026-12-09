@@ -1,0 +1,260 @@
+"""Cross-version / cross-ECO deterministic GCA & sanity violation diffing.
+
+Compares the current report against a prior version/ECO (or PoR) report of the
+same block + item_id using exact and normalized-pattern signatures, attaching
+the baseline's confirmed group judgment and rule exception to carried-over
+violations so engineers focus review effort on genuinely NEW violations.
+"""
+from __future__ import annotations
+
+from collections import Counter
+
+from common.sanity_clustering_advice import evidence
+from common.sanity_common import digest
+from common.sanity_precluster import (
+    record_exact_signature, record_pattern_signature, record_signature_parts,
+)
+from oa.sanity_workspace_clustering import WorkspaceClusteringStore
+from oa.sanity_workspace_core import record_id
+from oa.sanity_workspace_sources import hydrate
+
+
+def _load_report_records(db, report_payload: dict) -> list[dict]:
+    if report_payload.get("source_storage") == "PARTS_V2":
+        report_payload = hydrate(db, report_payload)
+    return evidence({"report": report_payload})
+
+
+def _baseline_judgments(db, report_id: str) -> dict[str, dict]:
+    """Return baseline group judgments keyed by group_id."""
+    rows = db.execute(
+        "SELECT e.payload FROM {oa} h JOIN {oa} e ON e.record_id=h.workspace_pipeline_event_ref "
+        "WHERE h.record_type='WS_GROUP_REVIEW' AND h.workspace_pipeline_report_ref=%s",
+        (record_id("WS_REPORT", report_id),),
+    ).fetchall()
+    result = {}
+    for row in rows:
+        ev = row["payload"]
+        gid = ev.get("group_id")
+        if gid:
+            result[gid] = {
+                "group_id": gid,
+                "label": (ev.get("group_snapshot") or {}).get("label", gid),
+                "conclusion": ev.get("conclusion"),
+                "reason": (ev.get("reason") or "")[:300],
+                "exception": ev.get("exception"),
+                "record_ids": (ev.get("group_snapshot") or {}).get("record_ids") or [],
+            }
+    return result
+
+
+def list_baseline_candidates(ws, user_id: str, block_id: str, current_report: dict) -> list[dict]:
+    """List other reports in the same block & item_id ordered by relevance (PoR first, then latest)."""
+    block, _ = ws.access(user_id, block_id)
+    por_version_id = (block.get("state") or {}).get("por_version_id")
+    item_id = current_report.get("item_id")
+    current_id = current_report["id"]
+    rows = ws.db.execute(
+        "SELECT r.payload, r.created_at, v.payload AS version_payload "
+        "FROM {oa} r LEFT JOIN {oa} v ON v.record_id=r.workspace_version_ref "
+        "WHERE r.record_type='WS_REPORT' AND r.workspace_block_ref=%s "
+        "AND r.payload->>'item_id'=%s AND r.payload->>'id'<>%s "
+        "ORDER BY r.created_at DESC LIMIT 30",
+        (record_id("WS_BLOCK", block_id), item_id, current_id),
+    ).fetchall()
+    candidates = []
+    for row in rows:
+        payload = row["payload"]
+        ver = row["version_payload"] or {}
+        is_por = bool(por_version_id and payload.get("version_id") == por_version_id)
+        candidates.append({
+            "report_id": payload["id"],
+            "version_id": payload.get("version_id"),
+            "eco": payload.get("eco"),
+            "net_ver": ver.get("net_ver"),
+            "revision": ver.get("revision"),
+            "layout": ver.get("layout"),
+            "record_count": payload.get("record_count", 0),
+            "is_por": is_por,
+            "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+        })
+    candidates.sort(key=lambda item: (not item["is_por"], item["created_at"] or ""), reverse=False)
+    # Put PoR first, then newest created_at descending
+    por_items = [c for c in candidates if c["is_por"]]
+    other_items = sorted([c for c in candidates if not c["is_por"]], key=lambda c: c["created_at"] or "", reverse=True)
+    return por_items + other_items
+
+
+def compute_diff(
+    ws,
+    user_id: str,
+    block_id: str,
+    version_id: str,
+    report_id: str,
+    *,
+    baseline_report_id: str | None = None,
+    include_record_map: bool = False,
+) -> dict:
+    """Compute cross-version/ECO GCA violation diff for a report."""
+    current_report = ws.report(user_id, block_id, version_id, report_id, hydrate_source=False)
+    baselines = list_baseline_candidates(ws, user_id, block_id, current_report)
+    if not baselines:
+        return {
+            "available": False,
+            "reason": "NO_BASELINE",
+            "baselines": [],
+            "baseline": None,
+            "summary": {"total": current_report.get("record_count", 0), "new": current_report.get("record_count", 0),
+                        "carried_over": 0, "resolved": 0, "exact_matches": 0, "pattern_matches": 0},
+            "by_rule": [],
+            "by_group": {},
+            "resolved_samples": [],
+        }
+
+    chosen = None
+    if baseline_report_id:
+        chosen = next((b for b in baselines if b["report_id"] == baseline_report_id), None)
+    if chosen is None:
+        chosen = baselines[0]
+
+    base_report = ws.report(user_id, block_id, chosen["version_id"], chosen["report_id"], hydrate_source=False)
+    cur_records = _load_report_records(ws.db, current_report)
+    base_records = _load_report_records(ws.db, base_report)
+
+    base_judgments = _baseline_judgments(ws.db, base_report["id"])
+    # Map baseline record_id -> judgment
+    base_rec_judgment: dict[str, dict] = {}
+    for j in base_judgments.values():
+        summary_j = {
+            "group_id": j["group_id"],
+            "label": j["label"],
+            "conclusion": j["conclusion"],
+            "reason": j["reason"],
+            "has_exception": j["exception"] is not None,
+            "exception": j["exception"],
+        }
+        for rid in j["record_ids"]:
+            base_rec_judgment[rid] = summary_j
+
+    base_exact: dict[str, dict] = {}
+    base_pattern: dict[str, dict] = {}
+    base_exact_counts: Counter[str] = Counter()
+    base_exact_meta: dict[str, dict] = {}
+
+    for rec in base_records:
+        exact_sig = record_exact_signature(rec, base_report)
+        pat_sig = record_pattern_signature(rec, base_report)
+        parts = record_signature_parts(rec, base_report)
+        judgment = base_rec_judgment.get(rec["id"])
+        base_exact_counts[exact_sig] += 1
+        if exact_sig not in base_exact:
+            base_exact[exact_sig] = {"judgment": judgment, "parts": parts, "record_id": rec["id"]}
+            base_exact_meta[exact_sig] = {
+                "rule_code": parts["rule_code"],
+                "mode": parts["mode"],
+                "object": parts["object"],
+                "template": parts["template"],
+                "prior_judgment": judgment,
+            }
+        elif judgment and not base_exact[exact_sig]["judgment"]:
+            base_exact[exact_sig]["judgment"] = judgment
+            base_exact_meta[exact_sig]["prior_judgment"] = judgment
+        if pat_sig not in base_pattern:
+            base_pattern[pat_sig] = {"judgment": judgment, "parts": parts}
+        elif judgment and not base_pattern[pat_sig]["judgment"]:
+            base_pattern[pat_sig]["judgment"] = judgment
+
+    rule_stats: dict[str, dict] = {}
+    record_status: dict[str, dict] = {}
+    seen_base_exact: set[str] = set()
+    new_count = carried_count = exact_count = pattern_count = 0
+
+    for rec in cur_records:
+        exact_sig = record_exact_signature(rec, current_report)
+        pat_sig = record_pattern_signature(rec, current_report)
+        parts = record_signature_parts(rec, current_report)
+        code = parts["rule_code"] or "UNSPECIFIED"
+        stat = rule_stats.setdefault(code, {"rule_code": code, "new": 0, "carried_over": 0, "resolved": 0})
+        if exact_sig in base_exact:
+            seen_base_exact.add(exact_sig)
+            carried_count += 1
+            exact_count += 1
+            stat["carried_over"] += 1
+            record_status[rec["id"]] = {
+                "status": "CARRIED_OVER",
+                "match_kind": "EXACT",
+                "prior": base_exact[exact_sig]["judgment"],
+            }
+        elif pat_sig in base_pattern:
+            carried_count += 1
+            pattern_count += 1
+            stat["carried_over"] += 1
+            record_status[rec["id"]] = {
+                "status": "CARRIED_OVER",
+                "match_kind": "PATTERN",
+                "prior": base_pattern[pat_sig]["judgment"],
+            }
+        else:
+            new_count += 1
+            stat["new"] += 1
+            record_status[rec["id"]] = {"status": "NEW", "match_kind": None, "prior": None}
+
+    resolved_count = 0
+    resolved_samples = []
+    for sig, count in base_exact_counts.items():
+        if sig not in seen_base_exact:
+            resolved_count += count
+            meta = base_exact_meta[sig]
+            code = meta["rule_code"] or "UNSPECIFIED"
+            stat = rule_stats.setdefault(code, {"rule_code": code, "new": 0, "carried_over": 0, "resolved": 0})
+            stat["resolved"] += count
+            if len(resolved_samples) < 25:
+                resolved_samples.append({**meta, "count": count})
+
+    # Per-group summary for current report's active partition (if any)
+    by_group: dict[str, dict] = {}
+    current_cluster, _ = WorkspaceClusteringStore(ws.db, ws=ws).current(report_id)
+    if current_cluster and current_cluster.get("groups"):
+        for grp in current_cluster["groups"]:
+            g_new = g_carried = 0
+            prior_conclusions: Counter[str] = Counter()
+            prior_sample = None
+            for rid in grp.get("record_ids", []):
+                info = record_status.get(rid)
+                if not info or info["status"] == "NEW":
+                    g_new += 1
+                else:
+                    g_carried += 1
+                    prior = info.get("prior")
+                    if prior and prior.get("conclusion"):
+                        prior_conclusions[prior["conclusion"]] += 1
+                        if prior_sample is None:
+                            prior_sample = prior
+            by_group[grp["id"]] = {
+                "new_count": g_new,
+                "carried_over_count": g_carried,
+                "status": "NEW" if g_carried == 0 else "CARRIED_OVER" if g_new == 0 else "MIXED",
+                "prior_conclusions": dict(prior_conclusions),
+                "prior_sample": prior_sample,
+            }
+
+    by_rule = sorted(rule_stats.values(), key=lambda r: (-r["new"], -r["carried_over"], r["rule_code"]))
+    result = {
+        "available": True,
+        "baselines": baselines,
+        "baseline": chosen,
+        "summary": {
+            "total": len(cur_records),
+            "new": new_count,
+            "carried_over": carried_count,
+            "resolved": resolved_count,
+            "exact_matches": exact_count,
+            "pattern_matches": pattern_count,
+        },
+        "by_rule": by_rule,
+        "by_group": by_group,
+        "resolved_samples": resolved_samples,
+    }
+    if include_record_map:
+        result["record_status"] = record_status
+    return result

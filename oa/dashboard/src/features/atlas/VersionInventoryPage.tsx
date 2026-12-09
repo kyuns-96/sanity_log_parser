@@ -582,19 +582,42 @@ export default function VersionInventoryPage() {
                                             {r.record_count != null ? `로그 ${r.record_count.toLocaleString()}건` : ''}{r.eco ? ` · ECO ${r.eco}` : ''}
                                           </div>
                                         </div>
-                                        {isSSO && canWrite && (
-                                          <WorkspaceRemoval
-                                            base={`/blocks/${item.block_id}/versions/${item.version_id}/reports/${r.id}`}
-                                            title={r.item_id || r.id}
-                                            kind="보고서"
-                                            onRemoved={() => {
-                                              setNotice(`보고서 ${r.item_id || r.id}을 삭제했습니다.`)
-                                              void loadReportsForVersion(item)
-                                              void loadInventory()
-                                            }}
-                                            onAccessDenied={() => void loadInventory()}
-                                          />
-                                        )}
+                                        <div className="flex items-center gap-1.5">
+                                          {isSSO && (
+                                            <Button
+                                              size="sm"
+                                              variant="outline"
+                                              onClick={() => {
+                                                const params = new URLSearchParams({
+                                                  page: 'workbench',
+                                                  project: data?.project.id || selectedProjectId,
+                                                  block: item.block_id,
+                                                  version: item.version_id,
+                                                  tab: 'reports',
+                                                  review: r.id,
+                                                })
+                                                if (r.item_id) params.set('item', r.item_id)
+                                                if (r.eco) params.set('eco', r.eco)
+                                                void navigate(atlas.href(`/?${params}`), auth.session?.user_id)
+                                              }}
+                                            >
+                                              검토 열기<ArrowRight size={13} />
+                                            </Button>
+                                          )}
+                                          {isSSO && canWrite && (
+                                            <WorkspaceRemoval
+                                              base={`/blocks/${item.block_id}/versions/${item.version_id}/reports/${r.id}`}
+                                              title={r.item_id || r.id}
+                                              kind="보고서"
+                                              onRemoved={() => {
+                                                setNotice(`보고서 ${r.item_id || r.id}을 삭제했습니다.`)
+                                                void loadReportsForVersion(item)
+                                                void loadInventory()
+                                              }}
+                                              onAccessDenied={() => void loadInventory()}
+                                            />
+                                          )}
+                                        </div>
                                       </li>
                                     ))}
                                   </ul>

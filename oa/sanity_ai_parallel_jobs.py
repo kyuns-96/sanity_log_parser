@@ -169,7 +169,7 @@ def reserve_wave_slot(service, job_id, event, ledger, model, state, old, revisio
     }
     slot_keys = ('attempt', 'call_token', 'input_sha256', 'input_bytes', 'prompt_version', 'deadline')
     if rolling:
-        work = descriptor['stop'] - descriptor['start'] if descriptor['kind'] in ('LEAF', 'REVIEW_LEAF') else 1
+        work = descriptor.get('member_count', descriptor['stop'] - descriptor['start']) if descriptor['kind'] in ('LEAF', 'REVIEW_LEAF') else 1
         call.update(reserved_at=at.isoformat(), work=work)
         slot_keys = (*slot_keys, 'reserved_at', 'work')
     if not reserve(service, job_id, token, call['deadline']):
@@ -262,7 +262,7 @@ def save_outcome(open_service, job_id, slot, descriptor, revision, result, error
             error.unknown_reason = 'RESPONSE_DEADLINE'
         if error is None:
             try:
-                service._inputs(event)
+                service._check_pins_light(event)
                 if service._personal_tokens(event):
                     check(service._user_token(event['data']['command']['user_id'], event['data']['command'].get('connection_id'))[1] == revision, 'AI_CREDENTIAL_CHANGED')
                 actual = result['metadata']['model']
@@ -271,7 +271,7 @@ def save_outcome(open_service, job_id, slot, descriptor, revision, result, error
                 result_ref = ledger.put(f"result.{state['round']:03d}.{slot['index']:06d}", result)
                 _outcome(ledger, slot, 'SUCCESS', result=result_ref)
                 slot = {**slot, 'status': 'DONE', 'result': result_ref}
-                records = descriptor['stop'] - descriptor['start'] if descriptor['kind'] in ('LEAF', 'REVIEW_LEAF') else 0
+                records = descriptor.get('member_count', descriptor['stop'] - descriptor['start']) if descriptor['kind'] in ('LEAF', 'REVIEW_LEAF') else 0
                 state = {**state, 'current_groups': group_count_after(event, state, descriptor, len(result['nodes'])),
                     'calls': state['calls'] + 1, 'records': state['records'] + records,
                     'nodes': state['nodes'] + len(result['nodes']), 'actual_model': actual,

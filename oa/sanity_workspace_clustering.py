@@ -326,7 +326,8 @@ class WorkspaceClusteringStore:
                    "action": "PROPOSE", "mode": "OA_AI", "expected_revision": expected_revision,
                    "identity_fields": identity_fields, "receipt_sha256": digest({"advice": advice,
                        "cases": cases, "metadata": metadata, "retrieval": retrieval})}
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("workspace-review-write"),))
+        from oa.sanity_ai_store import report_lock
+        report_lock(self.db, report_id)
         context = self.context(user_id, block_id, version_id, report_id, write=True)
         receipt(metadata, advice, enrich(self.db, context))
         previous = self.reviews.row("WS_CLUSTER_EVENT", rid)
@@ -418,7 +419,8 @@ class WorkspaceClusteringStore:
         if mode == "MOCK_CODEX":
             # Bind UUID retries to the exact externally obtained result, never another call.
             command["mock_receipt_sha256"] = digest(mock_receipt)
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("workspace-review-write"),))
+        from oa.sanity_ai_store import report_lock
+        report_lock(self.db, report_id)
         if self.ai_case_policy:
             context = self.context(user_id, block_id, version_id, report_id, write=True)
         previous = self.reviews.row("WS_CLUSTER_EVENT", rid)
@@ -433,7 +435,8 @@ class WorkspaceClusteringStore:
         check(task is not None or not head or head["state"].get("task", {}).get("status") not in
               ("PENDING", "RUNNING", "FAILED", "STALE"), "CLUSTER_TASK_ACTIVE")
         check(not old or old["source_sha256"] == context["source_sha256"], "STATE_CORRUPT")
-        cases = self.catalog(context)
+        needs_catalog = (action in ("PROPOSE", "CONFIRM") or rationale_operation is not None)
+        cases = self.catalog(context) if needs_catalog else []
         references, advisor = [], "HUMAN_EDIT"
         fields = old["identity_fields"] if old else ["object", "check_point", "mode"]
         if action == "PROPOSE":
@@ -477,7 +480,8 @@ class WorkspaceClusteringStore:
                  "action": action, "groups": groups, "identity_fields": fields, "reason": reason.strip(),
                  "confirmed": confirmed, "reusable": reusable, "compatible_versions": compatible_versions,
                  "criteria": criteria.strip(), "references": references, "advisor": advisor, "model_called": mode == "MOCK_CODEX",
-                 "case_catalog_sha256": digest([case["id"] for case in cases]),
+                 "case_catalog_sha256": (old["case_catalog_sha256"] if (not needs_catalog and old and "case_catalog_sha256" in old)
+                                         else digest([case["id"] for case in cases])),
                  "membership_sha256": digest([{key: group[key] for key in ("id", "record_ids")} for group in groups])}
         proposed = (rationale.validate_group_rationales(value["group_rationales"], groups, cases, value["reference_ids"])
                     if action == "PROPOSE" and "group_rationales" in value else None)

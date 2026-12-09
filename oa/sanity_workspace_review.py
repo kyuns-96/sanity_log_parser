@@ -223,7 +223,8 @@ class WorkspaceReviewStore:
             command.update(group_id=context["group_id"], cluster_revision=context["cluster_revision"])
         # Ten-user workflow: serialize judgment/criteria changes so references cannot
         # be superseded between validation and commit; PoR writes remain independent.
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("workspace-review-write"),))
+        from oa.sanity_ai_store import report_lock
+        report_lock(self.db, report_id)
         context = self.locked_context(context, user_id, block_id, version_id, report_id)
         if conclusion != "DEFER" and not context["ready"]:
             raise ReviewError("REVIEW_BLOCKED", "Resolve missing or incomplete evidence before a final decision")
@@ -275,7 +276,8 @@ class WorkspaceReviewStore:
         if mode != "CRITERIA":
             raise ReviewError("AI_NOT_CONFIGURED", "Company VWP review advisor is not connected")
         request_id = str(uuid_value(request_id))
-        self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("workspace-review-write"),))
+        from oa.sanity_ai_store import report_lock
+        report_lock(self.db, report_id)
         context = self.locked_context(context, user_id, block_id, version_id, report_id)
         self.db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("workspace-proposal-request-" + request_id),))
         command = {"user_id": user_id, "block_id": block_id, "version_id": version_id, "report_id": report_id,

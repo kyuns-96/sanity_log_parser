@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { ArrowRight, Check, Download, GitMerge, GripVertical, Layers3, LoaderCircle, Pencil, Plus, RefreshCw, X } from 'lucide-react'
+import { ArrowRight, Check, Download, GitCompareArrows, GitMerge, GripVertical, Layers3, LoaderCircle, Pencil, Plus, RefreshCw, Sparkles, X } from 'lucide-react'
+import { appUrl } from '@/lib/appUrl'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { PaginationBar } from '@/components/ui/pagination-bar'
-import Records from './Records'
+import Records, { type RecordFilters } from './Records'
 import { WorkbenchContextSidebar } from './WorkbenchContextSidebar'
 import { WorkbenchGroupDialog } from './WorkbenchGroupDialog'
 import { WorkbenchSupportDrawer } from './WorkbenchSupportDrawer'
@@ -20,7 +21,8 @@ import PreservedSources, { PreservedCitations } from './PreservedSources'
 import { NEW_LOG_GROUP, useLogDrag } from './useLogDrag'
 import type { LogMove } from './useLogDrag'
 import { reportDisplayName, aiJobMessage, aiValidationMessage, aiExecutionLabel, workspaceApiBase, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
-import type { CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, WorkbenchView, WorkspaceSession } from './workspaceApi'
+import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ReportDiff, WorkbenchView, WorkspaceSession } from './workspaceApi'
+import './workspace-addons.css'
 
 const n = (value: number) => value.toLocaleString('ko-KR')
 const activeTask = (task: PipelineTask | null) => !!task && ['PENDING', 'RUNNING', 'FAILED', 'STALE'].includes(task.status)
@@ -66,6 +68,11 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const [editor, setEditor] = useState<'rename' | 'split' | 'merge' | null>(null)
   const [editReason, setEditReason] = useState('')
   const [splitMove, setSplitMove] = useState<LogMove | null>(null)
+  const [diff, setDiff] = useState<ReportDiff | null>(null)
+  const [baselineReportId, setBaselineReportId] = useState('')
+  const [newOnlyGroups, setNewOnlyGroups] = useState(false)
+  const [bulkBusy, setBulkBusy] = useState('')
+  const initialGroupParam = useRef(new URLSearchParams(location.search).get('group') || '')
   const selectionGroups = useRef(new Map<string, string>())
   const alive = useRef(true)
   const run = useRef(0)
@@ -81,14 +88,24 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       : value instanceof Error ? value.message : '작업을 완료하지 못했습니다.')
   }
   function initialize(value: WorkbenchView) {
-    if (lastRevision.current !== value.revision) {
-      setSelectedGroups(new Map()); setMergeMode(false); setMergeDestination(''); setSelectedRecords(new Set()); selectionGroups.current.clear(); setGroupId(''); setGroupOffset(0); setGroups(null); setMember(null); setNameEditing(false)
+    const revChanged = lastRevision.current !== value.revision
+    if (revChanged) {
+      setSelectedGroups(new Map()); setMergeMode(false); setMergeDestination(''); setSelectedRecords(new Set()); selectionGroups.current.clear(); setGroups(null); setMember(null); setNameEditing(false)
       setEditor(null); setSplitMove(null)
       setReason(''); setFields(value.current?.identity_fields || ['object', 'check_point', 'mode'])
       setCriteria(value.current?.criteria || ''); setReusable(value.current?.reusable || false)
-      setCompatible(value.current?.compatible_versions || false); lastRevision.current = value.revision
+      setCompatible(value.current?.compatible_versions || false)
+      if (initialGroupParam.current && lastRevision.current === -1) {
+        setGroupId(initialGroupParam.current)
+        if (value.summary.confirmed && !activeTask(value.task)) setStep(2)
+        initialGroupParam.current = ''
+      } else {
+        setGroupId(''); setGroupOffset(0)
+      }
+      lastRevision.current = value.revision
     }
-    setData(value); onChanged(value); setRefresh(previous => previous+1)
+    setData(value); onChanged(value)
+    if (revChanged) setRefresh(previous => previous + 1)
     if (!value.summary.confirmed || activeTask(value.task)) setStep(1)
   }
   const {
@@ -150,13 +167,29 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   }, [base])
   useEffect(() => { if (data) panel.current?.scrollIntoView({ block: 'start' }) }, [!!data])
   useEffect(() => {
+    if (!production) return
+    const controller = new AbortController()
+    const query = baselineReportId ? `?baseline_report_id=${encodeURIComponent(baselineReportId)}` : ''
+    request<ReportDiff>(`${base}/diff${query}`, { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setDiff(value) })
+      .catch(() => { if (!controller.signal.aborted) setDiff(null) })
+    return () => controller.abort()
+  }, [base, production, baselineReportId, data?.revision])
+
+  useEffect(() => {
     if (!data?.current) { setGroups(null); return }
     const controller = new AbortController()
     const params = new URLSearchParams({ expected_revision: String(data.revision), offset: String(groupOffset), limit: '25', search: groupSearch, status: step === 2 ? filter : '', rationale_status: step === 1 ? rationaleFilter : '' })
     if (historyEvent) params.set('event_id', historyEvent)
     const timer = setTimeout(() => request<PageResult<GroupBrief>>(`${base}/clustering/groups?${params}`, { signal: controller.signal }).then(value => {
       if (controller.signal.aborted) return
-      setGroups(value); setGroupId(previous => previous || value.items[0]?.id || '')
+      setGroups(value)
+      const filtered = Boolean(groupSearch || (step === 2 ? filter : rationaleFilter))
+      setGroupId(previous => {
+        if (!value.items.length) return filtered ? '' : previous
+        if (previous && value.items.some(g => g.id === previous)) return previous
+        return filtered ? value.items[0].id : (previous || value.items[0].id)
+      })
     }).catch(fail), 120)
     return () => { clearTimeout(timer); controller.abort() }
   }, [base, data?.revision, groupOffset, groupSearch, filter, rationaleFilter, step, historyEvent, refresh])
@@ -309,10 +342,19 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     if (!data) return
     setGroupNavigating(true)
     try {
-      const value = await request<PageResult<GroupBrief>>(`${base}/clustering/groups?expected_revision=${data.revision}&status=UNREVIEWED&limit=2`)
-      const next = value.items.find(group => group.id !== groupId) || value.items[0]
-      if (next) { if (next.id !== groupId) setMember(null); setGroupId(next.id); setNotice('다음 미검토·보류·재검토 그룹을 선택했습니다.') }
-      else setNotice('현재 분류의 모든 그룹 판정을 확정했습니다.')
+      const value = await request<PageResult<GroupBrief>>(`${base}/clustering/groups?expected_revision=${data.revision}&status=UNREVIEWED&limit=100`)
+      if (!value.items.length) {
+        setNotice('현재 분류의 모든 그룹 판정을 확정했습니다.')
+        return
+      }
+      const currentIdx = value.items.findIndex(group => group.id === groupId)
+      const next = currentIdx >= 0 ? value.items[(currentIdx + 1) % value.items.length] : value.items[0]
+      if (next.id !== groupId) setMember(null)
+      setFilter('UNREVIEWED')
+      const nextIdx = value.items.findIndex(group => group.id === next.id)
+      setGroupOffset(Math.floor(Math.max(0, nextIdx) / 25) * 25)
+      setGroupId(next.id)
+      setNotice(value.items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다.' : '다음 미검토·보류·재검토 그룹을 선택했습니다.')
     } catch (value) { fail(value) }
     finally { if (alive.current) setGroupNavigating(false) }
   }
@@ -320,16 +362,128 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     if (!data || dirtyRationale || dirtyName) return
     setGroupNavigating(true); setNotice('')
     try {
-      const value = await request<PageResult<GroupBrief>>(`${base}/clustering/groups?expected_revision=${data.revision}&rationale_status=UNRESOLVED&limit=2`)
-      const next = value.items.find(group => group.id !== groupId) || value.items[0]
-      if (next) {
-        if (next.id !== groupId) setMember(null)
-        setNotice(next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다. 분류 근거를 검토하세요.' : '다음 미검토 그룹을 선택했습니다.')
-        setRationaleFilter('UNRESOLVED'); setGroupSearch(''); setGroupOffset(0); setGroupId(next.id)
+      const value = await request<PageResult<GroupBrief>>(`${base}/clustering/groups?expected_revision=${data.revision}&rationale_status=UNRESOLVED&limit=100`)
+      if (!value.items.length) {
+        setNotice('모든 그룹의 근거 검토가 완료되었습니다. 분류를 확정한 뒤 판정을 시작하세요.')
+        return
       }
-      else setNotice('모든 그룹의 근거 검토가 완료되었습니다. 분류를 확정한 뒤 판정을 시작하세요.')
+      const currentIdx = value.items.findIndex(group => group.id === groupId)
+      const next = currentIdx >= 0 ? value.items[(currentIdx + 1) % value.items.length] : value.items[0]
+      if (next.id !== groupId) setMember(null)
+      setNotice(value.items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다. 분류 근거를 검토하세요.' : '다음 미검토 그룹을 선택했습니다.')
+      setRationaleFilter('UNRESOLVED'); setGroupSearch('')
+      const nextIdx = value.items.findIndex(group => group.id === next.id)
+      setGroupOffset(Math.floor(Math.max(0, nextIdx) / 25) * 25)
+      setGroupId(next.id)
     } catch (value) { fail(value) }
     finally { if (alive.current) setGroupNavigating(false) }
+  }
+  async function controlClusterJob(action: 'cancel' | 'resume') {
+    const job = data?.ai?.job
+    if (!job || !production) return
+    setBusy(true); setError('')
+    try {
+      const body = action === 'resume' ? { request_id: crypto.randomUUID() } : {}
+      await request(`/ai/jobs/${job.id}/${action}`, { csrf: session.csrf, body })
+      resetPoll(job.id)
+      await load()
+      if (alive.current) setNotice(action === 'cancel' ? 'AI 분류 작업 취소를 요청했습니다.' : '중단 지점부터 AI 분류를 재개했습니다.')
+    } catch (value) { fail(value) }
+    finally { if (alive.current) setBusy(false) }
+  }
+  async function runBatchReviewAI() {
+    if (!data || !production || !confirmed) return
+    setBulkBusy('ai-batch'); setError(''); setNotice('')
+    try {
+      const result = await request<BatchGroupAIResult>(`${base}/groups/review/ai-batch`, {
+        csrf: session.csrf,
+        body: {
+          expected_cluster_revision: data.revision,
+          request_id: crypto.randomUUID(),
+          only_unreviewed: true,
+          ...(choice?.models?.length ? { model_id: modelId } : {}),
+          ...(connectionId ? { connection_id: connectionId } : {}),
+        },
+      })
+      await load()
+      if (alive.current) {
+        setNotice(`미판정 그룹 ${n(result.queued_count)}건의 AI 판정을 일괄 등록했습니다.${result.skipped_count ? ` (건너뜀 ${n(result.skipped_count)}건)` : ''}${result.error_count ? ` (오류 ${n(result.error_count)}건)` : ''}`)
+      }
+    } catch (value) { fail(value) }
+    finally { if (alive.current) setBulkBusy('') }
+  }
+  async function runBulkAdopt(registerEvidence: boolean) {
+    if (!data || !production || !confirmed) return
+    setBulkBusy('bulk-adopt'); setError(''); setNotice('')
+    try {
+      const result = await request<BulkAdoptResult>(`${base}/groups/review/bulk-adopt`, {
+        csrf: session.csrf,
+        body: {
+          expected_cluster_revision: data.revision,
+          request_id: crypto.randomUUID(),
+          conclusions: ['PASS', 'FAIL'],
+          register_evidence: registerEvidence,
+        },
+      })
+      await load()
+      setRefresh(v => v + 1)
+      if (alive.current) {
+        setNotice(result.adopted_count
+          ? `유효한 AI 판정 제안 ${n(result.adopted_count)}건을 일괄 채택·확정했습니다.${registerEvidence ? ' (AI 참고 근거 함께 등록)' : ''}`
+          : '일괄 채택할 수 있는 대기 중 AI 제안(PASS/FAIL)이 없습니다.')
+      }
+    } catch (value) { fail(value) }
+    finally { if (alive.current) setBulkBusy('') }
+  }
+  async function runBulkEvidence(stage: 'CLUSTER' | 'REVIEW', enabled: boolean) {
+    if (!data || !production) return
+    setBulkBusy(`evidence-${stage}`); setError(''); setNotice('')
+    try {
+      const result = await request<BulkEvidenceResult>(`${base}/evidence/bulk`, {
+        csrf: session.csrf,
+        body: { stage, enabled, request_id: crypto.randomUUID() },
+      })
+      setRefresh(v => v + 1)
+      if (alive.current) {
+        const label = stage === 'CLUSTER' ? '분류 근거' : '판정 근거'
+        setNotice(result.updated_count
+          ? `${label} ${n(result.updated_count)}개 그룹을 AI 참고 사례로 ${enabled ? '일괄 등록' : '일괄 해제'}했습니다.`
+          : `변경할 수 있는 확정 ${label} 그룹이 없습니다.`)
+      }
+    } catch (value) { fail(value) }
+    finally { if (alive.current) setBulkBusy('') }
+  }
+  async function moveMatchingToNewGroup(filters: RecordFilters, count: number) {
+    if (!data || !writable || !groupId) return
+    const desc = [filters.code, filters.mode, filters.severity, filters.diffStatus, filters.search].filter(Boolean).join(' · ')
+    const newId = `manual-${crypto.randomUUID()}`
+    const label = `${filters.code || (chosen?.label.split('·')[0].trim() || 'FILTER')} · ${desc || '필터 분리'}`.slice(0, 120)
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const res = await request<{ moved_count: number }>(`${base}/clustering/move-matching`, {
+        csrf: session.csrf,
+        body: {
+          expected_revision: data.revision,
+          request_id: crypto.randomUUID(),
+          reason: `필터 조건(${desc || '검색'}) 일치 로그 ${n(count)}건을 새 그룹으로 일괄 분리`,
+          source_group_id: groupId,
+          search: filters.search,
+          code: filters.code,
+          mode: filters.mode,
+          severity: filters.severity,
+          diff_status: filters.diffStatus,
+          baseline_report_id: diff?.baseline?.report_id || null,
+          new_group_id: newId,
+          label,
+        },
+      })
+      await load()
+      if (alive.current) {
+        setGroupId(newId)
+        setNotice(`필터 일치 로그 ${n(res.moved_count)}건을 새 그룹 “${label}”(으)로 일괄 분리했습니다.`)
+      }
+    } catch (value) { fail(value) }
+    finally { if (alive.current) setBusy(false) }
   }
 
   if (!data) return <section className="ws-panel ws-workbench ws-studio-workbench"><p role={error ? 'alert' : 'status'} className="ws-loading-status">{!error && <LoaderCircle size={16} className="spin" aria-hidden="true" />}{error || '전체 입력과 현재 분류 상태를 확인하고 있습니다.'}</p><Button variant="outline" onClick={onBack}>보고서 목록</Button></section>
@@ -353,12 +507,17 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     : identityChanged ? '변경한 분류 기준으로 초안을 다시 생성하세요.'
     : reusable && !criteria.trim() ? '재사용할 분류 기준을 입력하세요.' : ''
   const rationale = groupId && <GroupRationale key={`rationale:${groupId}:${data.revision}:${historyEvent}`} base={base} groupId={groupId} report={data.report} version={data.version} revision={data.revision} eventId={historyEvent} editable={step === 1 && writable} busy={busy} selected={selectedRecords} onDirty={setDirtyRationale} onError={fail} onSave={body => mutate(`/groups/${groupId}/rationale`, body, '선택 그룹의 분류 근거를 저장했습니다.', groupId)} />
-  const records = groupId && <Records key={`${groupId}:${data.revision}:${historyEvent}`} base={base} revision={data.revision} eventId={historyEvent} groupId={groupId} selectEnabled={step === 1 && writable} selected={selectedRecords} drag={step === 1 && writable ? drag : undefined} moveForRecord={selectionMove} onSelect={(ids, checked) => select(ids, checked, 'records')} onLoaded={value => { setMember(value); if (!nameEditing) setGroupName(value.group?.label || '') }} onError={fail} />
+  const records = groupId && <Records key={`${groupId}:${data.revision}:${historyEvent}`} base={base} revision={data.revision} eventId={historyEvent} groupId={groupId} selectEnabled={step === 1 && writable} selected={selectedRecords} drag={step === 1 && writable ? drag : undefined} moveForRecord={selectionMove} diffAvailable={!!diff?.available} baselineReportId={diff?.baseline?.report_id} onMoveMatching={step === 1 && writable ? moveMatchingToNewGroup : undefined} onSelect={(ids, checked) => select(ids, checked, 'records')} onLoaded={value => { setMember(value); if (!nameEditing) setGroupName(value.group?.label || '') }} onError={fail} />
+  const visibleGroups = (groups?.items || []).filter(group => {
+    if (!newOnlyGroups || !diff?.available) return true
+    const gstat = diff.by_group[group.id]
+    return !gstat || gstat.new_count > 0
+  })
   return <section ref={panel} className={`ws-panel ws-workbench ws-studio-workbench${drag.drag ? ' ws-dragging-logs' : ''}`} data-step={step} aria-label="Sanity item 순차 검토">
     <div className="ws-workbench-topline">
     <header className="ws-workbench-header">
       <div className="ws-workbench-title"><div><div className="ws-workbench-heading-line"><h1>로그 검토</h1><span className="ws-caption" title={`${data.report.family} · ${data.version.net_ver} · ${data.version.layout}`}>{data.report.family} · {data.version.net_ver} · {data.version.layout}</span></div><p title={data.report.id}>{reportDisplayName(data.report)}</p></div></div>
-      {demo ? <Button variant="ghost" className="ws-source-download" disabled={!data.record_count} onClick={downloadDemoSource}><Download size={16} />예시 원문 내려받기</Button> : data.report.source_storage === 'PARTS_V2' ? <span className="ws-muted">원본 파일은 VWP에 보관 · 추출 로그는 아래에서 조회</span> : <a className="ws-source-download" href={`${workspaceApiBase()}${base}/source`}><Download size={16} />원본 내려받기</a>}
+      {demo ? <Button variant="ghost" className="ws-source-download" disabled={!data.record_count} onClick={downloadDemoSource}><Download size={16} />예시 원문 내려받기</Button> : data.report.source_storage === 'PARTS_V2' ? <span className="ws-muted">원본 파일은 VWP에 보관 · 추출 로그는 아래에서 조회</span> : <a className="ws-source-download" href={appUrl(`${workspaceApiBase()}${base}/source`)}><Download size={16} />원본 내려받기</a>}
     </header>
     <div className="ws-workbench-toolbar">
       <nav className="ws-pipeline-steps" aria-label="순차 검토 단계">
@@ -397,7 +556,40 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     <WorkspaceAiNotices production={production} ai={data.ai} choice={choice} stage="분류" />
     {production && data.can_edit && data.ai?.enabled && !data.ai.supported && <p className="ws-notice" role="status">AI 분류 요청 조건을 충족하지 못했습니다. 보고서 수신·파싱과 전체 로그의 준비 상태를 확인해 주세요.</p>}
     {pollPaused && aiRunning && <p className="ws-notice" role="status">상태 자동 조회를 잠시 멈췄습니다. 서버 작업은 계속됩니다. ‘최신 구성 다시 조회’로 상태 확인을 이어가세요.</p>}
-    {data.ai?.job && data.ai.job.status !== 'COMPLETED' && <div role="status" aria-live="polite" className={['FAILED', 'STALE', 'UNKNOWN', 'SAVE_FAILED'].includes(data.ai.job.status) ? 'ws-error' : 'ws-notice'}>{production ? `${aiExecutionLabel(data.ai.job)} · ${aiJobMessage(data.ai.job)}` : aiRunning ? 'AI가 전체 로그와 확정 사례로 분류 초안을 생성·저장하고 있습니다. 새로고침 후에도 상태를 확인할 수 있습니다.' : data.ai.job.status === 'UNKNOWN' ? 'AI 호출 결과를 확인하지 못했습니다. 자동 재호출하지 않습니다. 새 요청은 추가 사용량이 발생할 수 있습니다.' : data.ai.job.status === 'SAVE_FAILED' ? '받은 AI 결과를 저장하지 못했습니다. 모델을 다시 호출하지 않고 저장을 재시도할 수 있습니다.' : data.ai.job.status === 'STALE' ? '검토 개정이나 참고 사례가 바뀌어 AI 결과를 적용하지 않았습니다. 최신 상태를 확인하고 새 초안을 요청하세요.' : `AI 분류를 완료하지 못했습니다. 기존 구성은 유지됩니다. (${data.ai.job.error || 'AI_CALL_FAILED'})`}{data.ai.job.status === 'SAVE_FAILED' && data.can_edit && <Button variant="outline" disabled={busy} onClick={() => proposeAI(true)}>받은 AI 결과 저장</Button>}</div>}
+    {production && diff?.available && diff.baseline && <div className="ws-diff-bar" role="region" aria-label="버전/ECO 위반 비교">
+      <div className="ws-diff-bar-left">
+        <GitCompareArrows size={15} aria-hidden="true" />
+        <strong>버전 Diff</strong>
+        <select aria-label="비교 기준 버전 선택" value={diff.baseline.report_id} onChange={e => setBaselineReportId(e.target.value)}>
+          {diff.baselines.map(b => <option key={b.report_id} value={b.report_id}>{b.is_por ? '[PoR] ' : ''}{b.net_ver || b.version_id} / {b.revision || ''} · {b.layout || ''}{b.eco ? ` · ${b.eco}` : ''} ({n(b.record_count)}건)</option>)}
+        </select>
+        <Badge variant="destructive">신규 {n(diff.summary.new)}건</Badge>
+        <Badge variant="secondary">기존 유지 {n(diff.summary.carried_over)}건</Badge>
+        <Badge variant="outline">해소 {n(diff.summary.resolved)}건</Badge>
+      </div>
+      <label className="ws-diff-toggle"><input type="checkbox" checked={newOnlyGroups} onChange={e => setNewOnlyGroups(e.target.checked)} />신규 위반 포함 그룹만 보기</label>
+    </div>}
+    {production && confirmed && data.can_edit && !historyEvent && <div className="ws-bulk-review-bar" role="region" aria-label="일괄 검토 작업">
+      {step === 2 ? <>
+        <Button variant="outline" size="sm" disabled={!!bulkBusy || busy || !choice?.available} onClick={() => void runBatchReviewAI()}><Sparkles size={14} />{bulkBusy === 'ai-batch' ? '일괄 요청 중…' : '미판정 그룹 전체 AI 판정'}</Button>
+        <Button variant="outline" size="sm" disabled={!!bulkBusy || busy} onClick={() => void runBulkAdopt(false)}><Check size={14} />{bulkBusy === 'bulk-adopt' ? '채택 중…' : 'AI 제안 일괄 채택'}</Button>
+        <Button variant="ghost" size="sm" disabled={!!bulkBusy || busy} onClick={() => void runBulkAdopt(true)}>일괄 채택 + AI 근거 등록</Button>
+        <Button variant="ghost" size="sm" disabled={!!bulkBusy || busy} onClick={() => void runBulkEvidence('REVIEW', true)}>{bulkBusy === 'evidence-REVIEW' ? '등록 중…' : '확정 판정 전체 AI 등록'}</Button>
+      </> : (
+        <Button variant="ghost" size="sm" disabled={!!bulkBusy || busy} onClick={() => void runBulkEvidence('CLUSTER', true)}>{bulkBusy === 'evidence-CLUSTER' ? '등록 중…' : '확정 분류 근거 전체 AI 등록'}</Button>
+      )}
+    </div>}
+    {data.ai?.job && data.ai.job.status !== 'COMPLETED' && <div role="status" aria-live="polite" className={['FAILED', 'STALE', 'UNKNOWN', 'SAVE_FAILED'].includes(data.ai.job.status) ? 'ws-error' : 'ws-notice'}>
+      <div className="ws-inline-job-row">
+        <span>{production ? `${aiExecutionLabel(data.ai.job)} · ${aiJobMessage(data.ai.job)}` : aiRunning ? 'AI가 전체 로그와 확정 사례로 분류 초안을 생성·저장하고 있습니다. 새로고침 후에도 상태를 확인할 수 있습니다.' : data.ai.job.status === 'UNKNOWN' ? 'AI 호출 결과를 확인하지 못했습니다. 자동 재호출하지 않습니다. 새 요청은 추가 사용량이 발생할 수 있습니다.' : data.ai.job.status === 'SAVE_FAILED' ? '받은 AI 결과를 저장하지 못했습니다. 모델을 다시 호출하지 않고 저장을 재시도할 수 있습니다.' : data.ai.job.status === 'STALE' ? '검토 개정이나 참고 사례가 바뀌어 AI 결과를 적용하지 않았습니다. 최신 상태를 확인하고 새 초안을 요청하세요.' : `AI 분류를 완료하지 못했습니다. 기존 구성은 유지됩니다. (${data.ai.job.error || 'AI_CALL_FAILED'})`}</span>
+        <div className="ws-inline-job-actions">
+          {data.ai.job.status === 'SAVE_FAILED' && data.can_edit && <Button variant="outline" size="sm" disabled={busy} onClick={() => proposeAI(true)}>받은 AI 결과 저장</Button>}
+          {production && aiRunning && data.can_edit && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void controlClusterJob('cancel')}>작업 취소</Button>}
+          {production && data.ai.job.resumable && ['FAILED', 'CANCELLED'].includes(data.ai.job.status) && data.can_edit && <Button variant="outline" size="sm" disabled={busy} onClick={() => void controlClusterJob('resume')}>중단 지점부터 재개</Button>}
+        </div>
+      </div>
+      {production && aiRunning && data.ai.job.progress?.round_total ? <progress className="ws-inline-ai-progress" max={data.ai.job.progress.round_total} value={data.ai.job.progress.round_completed ?? 0} /> : null}
+    </div>}
     {production && data.ai?.job && aiValidationMessage(data.ai.job) && <p className="ws-notice" role="status">{aiValidationMessage(data.ai.job)}</p>}
     {production && data.ai?.job && <UnknownBatchRecovery job={data.ai.job} disabled={!data.can_edit || busy} onAccessDenied={() => { bumpEpoch(); setData(null) }} onRefresh={() => { bumpEpoch(); void load().catch(fail) }} />}
     {!data.ready && <p className="ws-notice">원문 수신·파싱과 필수 근거가 준비되어야 분류를 확정할 수 있습니다.</p>}
@@ -416,11 +608,12 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
           <Button className="ws-group-merge" variant="outline" disabled={!writable || dirtyName || dirtyRationale || selectedGroups.size < 2 || mergeConflict} onClick={openMergeEditor}>선택한 {selectedGroups.size}개 그룹 병합</Button>
         </div>}
         <div className="ws-workbench-filter"><label><span className="sr-only">그룹 검색</span><div className="ws-group-search"><Input aria-label="그룹 검색" disabled={dirtyRationale || dirtyName} value={groupSearch} maxLength={100} placeholder="그룹 검색" onChange={event => { setGroupSearch(event.target.value); setGroupOffset(0) }} />{groupSearch && <button type="button" aria-label="그룹 검색 지우기" disabled={dirtyRationale || dirtyName} onClick={() => { setGroupSearch(''); setGroupOffset(0) }}><X size={13} /></button>}</div></label>{step === 1 && <label><span className="sr-only">근거 상태</span><select aria-label="그룹 근거 필터" disabled={dirtyRationale || dirtyName} value={rationaleFilter} onChange={event => { setRationaleFilter(event.target.value); setGroupOffset(0); setGroupId('') }}><option value="">전체 그룹</option><option value="UNRESOLVED">미검토·재검토</option>{Object.entries(rationaleLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>}{step === 2 && <label><span className="sr-only">판정 상태</span><select aria-label="그룹 판정 필터" value={filter} onChange={event => { setFilter(event.target.value); setGroupOffset(0) }}><option value="">모든 판정</option><option value="UNREVIEWED">미검토·보류·재검토</option>{['PASS', 'FAIL', 'DEFER', 'STALE'].map(key => <option key={key} value={key}>{statusLabels[key]}</option>)}</select></label>}</div>
-        <div className="ws-workbench-group-list">{groups?.items.map((group, index) => {
+        <div className="ws-workbench-group-list">{visibleGroups.map((group, index) => {
           const ordinal = (group as GroupBrief & { ordinal?: number }).ordinal ?? (!groupSearch && !rationaleFilter && !filter ? groupOffset + index + 1 : null)
+          const gdiff = diff?.available ? diff.by_group[group.id] : undefined
           return <div key={group.id} data-log-drop={step === 1 && writable && !dirtyRationale ? group.id : undefined} className={[group.id === groupId ? 'ws-workbench-selected' : '', drag.drag?.target === group.id ? 'ws-log-drop-active' : ''].join(' ')}>
             {step === 1 && mergeMode && data.can_edit && !historyEvent && <Checkbox aria-label={`${group.label} 그룹 전체 선택`} checked={selectedGroups.has(group.id)} disabled={!writable || dirtyName || dirtyRationale} onCheckedChange={checked => select([group.id], checked === true, 'groups')} />}
-            <button type="button" data-log-drop={step === 1 && writable && !dirtyRationale ? group.id : undefined} data-drop-label={group.label} aria-pressed={group.id === groupId} aria-describedby={drag.drag ? drag.helpId : undefined} onClick={() => { if (dirtyRationale) { setError('작성 중인 그룹 근거를 저장하거나 취소한 뒤 다른 그룹을 선택하세요.'); return } if (dirtyName) { setError('그룹 이름 변경을 저장하거나 취소한 뒤 다른 그룹을 선택하세요.'); return } if (group.id !== groupId) setMember(null); setGroupId(group.id); setNameEditing(false) }}><span className="ws-group-ordinal" aria-hidden="true">{ordinal === null ? '·' : String(ordinal).padStart(2, '0')}</span><div><strong>{group.label}</strong><span className={`ws-group-rationale ws-rationale-${group.rationale.status.toLowerCase()}`}>{n(group.record_count)}건 · {step === 1 ? rationaleLabels[group.rationale.status] : statusLabels[group.status]}</span></div></button>
+            <button type="button" data-log-drop={step === 1 && writable && !dirtyRationale ? group.id : undefined} data-drop-label={group.label} aria-pressed={group.id === groupId} aria-describedby={drag.drag ? drag.helpId : undefined} onClick={() => { if (dirtyRationale) { setError('작성 중인 그룹 근거를 저장하거나 취소한 뒤 다른 그룹을 선택하세요.'); return } if (dirtyName) { setError('그룹 이름 변경을 저장하거나 취소한 뒤 다른 그룹을 선택하세요.'); return } if (group.id !== groupId) setMember(null); setGroupId(group.id); setNameEditing(false) }}><span className="ws-group-ordinal" aria-hidden="true">{ordinal === null ? '·' : String(ordinal).padStart(2, '0')}</span><div><strong>{group.label}</strong><span className={`ws-group-rationale ws-rationale-${group.rationale.status.toLowerCase()}`}>{n(group.record_count)}건 · {step === 1 ? rationaleLabels[group.rationale.status] : statusLabels[group.status]}{gdiff && <> · <em className={`ws-gdiff-${gdiff.status.toLowerCase()}`}>{gdiff.status === 'NEW' ? '신규' : gdiff.status === 'MIXED' ? `신규 ${n(gdiff.new_count)}` : gdiff.prior_sample?.conclusion ? `기존 ${gdiff.prior_sample.conclusion}` : '기존'}</em></>}</span></div></button>
           </div>
         })}</div>
         {groups && !groups.total && <p className="ws-muted">검색 결과가 없습니다.</p>}
@@ -438,7 +631,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       <aside className="ws-group-inspector ws-studio-decision" aria-label={step === 1 ? '분류 근거 검토' : '그룹 판정'}>
         {production && groupId && !historyEvent && <div className="ws-evidence-choice-pin"><EvidenceSharing key={`evidence:${groupId}:${data.revision}`} base={`${base}/groups/${groupId}`} stage="CLUSTER" disabled={busy || dirtyName || dirtyRationale || aiRunning} onError={fail} /></div>}
         {groupId && (step === 1 ? rationale : <>
-          {confirmed && (groupNavigating || !chosen ? <p role="status" className="ws-loading-status"><LoaderCircle size={16} className="spin" aria-hidden="true" />선택 그룹을 조회 중입니다.</p> : <><WorkspaceReview key={`${groupId}:${data.revision}`} compact report={reviewReport} version={data.version} session={session} group={{ id: groupId, cluster_revision: data.revision }} onExpired={onExpired} onSaved={() => load().catch(fail)} /><div className="ws-workbench-next"><Button variant="outline" disabled={data.summary.complete} onClick={nextGroup}>다음 미검토 그룹<ArrowRight size={14} /></Button></div></>)}
+          {confirmed && (groupNavigating || !chosen ? <p role="status" className="ws-loading-status"><LoaderCircle size={16} className="spin" aria-hidden="true" />선택 그룹을 조회 중입니다.</p> : <><WorkspaceReview key={`${groupId}:${data.revision}`} compact report={reviewReport} version={data.version} session={session} group={{ id: groupId, cluster_revision: data.revision }} onExpired={onExpired} onSaved={() => load().catch(fail)} /><div className="ws-workbench-next"><Button variant="outline" disabled={data.summary.complete || busy || groupNavigating} onClick={nextGroup}>다음 미검토 그룹<ArrowRight size={14} /></Button></div></>)}
           <details className="ws-judgment-evidence"><summary>분류 근거</summary>{rationale}</details>
         </>)}
       </aside>
