@@ -411,6 +411,40 @@ function collectClockLineageIds(store: CtsPackStore, clockId: number): Set<numbe
 }
 
 /**
+ * Trim any upstream prefix of `stages` that stepped outside `allowedLineageClockIds`
+ * (e.g., when a shared `clock_set` node's single `parentId` points into an unrelated
+ * peer clock's upstream tree across a MUX join). Walks backward from the tail so the
+ * contiguous suffix belonging to the target clock's lineage is preserved.
+ */
+function trimStagesToClockLineage(
+  store: CtsPackStore,
+  stages: CtsPathStage[],
+  allowedLineageClockIds: Set<number>,
+): CtsPathStage[] {
+  if (stages.length <= 1) return stages
+  const n = store.nodes
+  let keepFrom = stages.length - 1
+  for (let i = stages.length - 1; i >= 0; i--) {
+    const nid = stages[i].nodeId
+    if (nid === null) {
+      keepFrom = i
+      continue
+    }
+    const idx = store.nodeIdxById.get(nid)
+    if (idx === undefined) {
+      keepFrom = i
+      continue
+    }
+    const members = store.getMemberClockIds(n.clockId[idx])
+    if (members.length > 0 && !members.some(mcid => allowedLineageClockIds.has(mcid))) {
+      break
+    }
+    keepFrom = i
+  }
+  return keepFrom > 0 ? stages.slice(keepFrom) : stages
+}
+
+/**
  * Compute longest clock paths (with routing-shape geometry and generated point markers)
  * for all selected Target Clocks in one fast pass.
  */
@@ -431,27 +465,42 @@ export function computeClockLongestPaths(
   }
   if (uniqueTargetIds.length === 0) return []
 
-  // Pre-map rawClockId -> target clockIds (direct & family) for O(N) single scan of all sinks
-  const directTargetsByRawCid = new Map<number, number[]>()
-  const familyTargetsByRawCid = new Map<number, number[]>()
+  // Pre-map rawClockId -> target clockIds for O(N) single scan of all sinks.
+  // Prioritize sinks whose primary owner is the target clock (or its family) so a
+  // shared `clock_set` owned by an unrelated peer clock never hijacks arrival/parentId.
+  // Keep non-primary shared `clock_set` candidates only as a last-resort fallback for
+  // clocks whose 100% of sinks sit behind a shared MUX.
+  const directPrimaryTargetsByRawCid = new Map<number, number[]>()
+  const familyPrimaryTargetsByRawCid = new Map<number, number[]>()
+  const directSharedTargetsByRawCid = new Map<number, number[]>()
+  const familySharedTargetsByRawCid = new Map<number, number[]>()
+  const pushTarget = (map: Map<number, number[]>, rcid: number, tid: number) => {
+    let arr = map.get(rcid)
+    if (!arr) {
+      arr = []
+      map.set(rcid, arr)
+    }
+    arr.push(tid)
+  }
+  const familyIdsByTarget = new Map<number, Set<number>>()
   for (const tid of uniqueTargetIds) {
+    const familyIds = store.collectClockFamilyIds(tid)
+    familyIdsByTarget.set(tid, familyIds)
     const directRaw = store.expandWithSharedClockSets(new Set([tid]))
     for (const rcid of directRaw) {
-      let arr = directTargetsByRawCid.get(rcid)
-      if (!arr) {
-        arr = []
-        directTargetsByRawCid.set(rcid, arr)
+      if (store.getPrimaryClockId(rcid) === tid) {
+        pushTarget(directPrimaryTargetsByRawCid, rcid, tid)
+      } else {
+        pushTarget(directSharedTargetsByRawCid, rcid, tid)
       }
-      arr.push(tid)
     }
-    const famRaw = store.collectActiveRawClockIds(tid, true)
+    const famRaw = store.expandWithSharedClockSets(familyIds)
     for (const rcid of famRaw) {
-      let arr = familyTargetsByRawCid.get(rcid)
-      if (!arr) {
-        arr = []
-        familyTargetsByRawCid.set(rcid, arr)
+      if (familyIds.has(store.getPrimaryClockId(rcid))) {
+        pushTarget(familyPrimaryTargetsByRawCid, rcid, tid)
+      } else {
+        pushTarget(familySharedTargetsByRawCid, rcid, tid)
       }
-      arr.push(tid)
     }
   }
 
@@ -462,16 +511,38 @@ export function computeClockLongestPaths(
   })
   const nodeCumDist = anyClockWithoutTiming ? computeNodeCumManhattan(store) : null
 
-  const bestDirect = new Map<number, CandidateSinkBest>()
-  const bestFamily = new Map<number, CandidateSinkBest>()
+  const bestDirectPrimary = new Map<number, CandidateSinkBest>()
+  const bestFamilyPrimary = new Map<number, CandidateSinkBest>()
+  const bestDirectShared = new Map<number, CandidateSinkBest>()
+  const bestFamilyShared = new Map<number, CandidateSinkBest>()
 
   const s = store.sinks
   const n = store.nodes
+  const updateBest = (
+    targets: number[] | undefined,
+    bestMap: Map<number, CandidateSinkBest>,
+    sinkIdx: number,
+    hasTiming: boolean,
+    metric: number,
+    depth: number,
+    parentDist: number,
+  ) => {
+    if (!targets) return
+    for (let t = 0; t < targets.length; t++) {
+      const tid = targets[t]
+      if (isBetterCandidate(hasTiming, metric, depth, parentDist, bestMap.get(tid))) {
+        bestMap.set(tid, { sinkIdx, hasTiming, metric, depth, parentDist })
+      }
+    }
+  }
+
   for (let i = 0; i < s.count; i++) {
     const rcid = s.clockId[i]
-    const dTargets = directTargetsByRawCid.get(rcid)
-    const fTargets = familyTargetsByRawCid.get(rcid)
-    if (!dTargets && !fTargets) continue
+    const dpTargets = directPrimaryTargetsByRawCid.get(rcid)
+    const fpTargets = familyPrimaryTargetsByRawCid.get(rcid)
+    const dsTargets = directSharedTargetsByRawCid.get(rcid)
+    const fsTargets = familySharedTargetsByRawCid.get(rcid)
+    if (!dpTargets && !fpTargets && !dsTargets && !fsTargets) continue
 
     const arr = s.arrivalPs[i]
     const hasTiming = Number.isFinite(arr)
@@ -485,22 +556,10 @@ export function computeClockLongestPaths(
       ? arr
       : (pIdx !== undefined && nodeCumDist ? nodeCumDist[pIdx] : 0) + parentDist
 
-    if (dTargets) {
-      for (let t = 0; t < dTargets.length; t++) {
-        const tid = dTargets[t]
-        if (isBetterCandidate(hasTiming, metric, depth, parentDist, bestDirect.get(tid))) {
-          bestDirect.set(tid, { sinkIdx: i, hasTiming, metric, depth, parentDist })
-        }
-      }
-    }
-    if (fTargets) {
-      for (let t = 0; t < fTargets.length; t++) {
-        const tid = fTargets[t]
-        if (isBetterCandidate(hasTiming, metric, depth, parentDist, bestFamily.get(tid))) {
-          bestFamily.set(tid, { sinkIdx: i, hasTiming, metric, depth, parentDist })
-        }
-      }
-    }
+    updateBest(dpTargets, bestDirectPrimary, i, hasTiming, metric, depth, parentDist)
+    updateBest(fpTargets, bestFamilyPrimary, i, hasTiming, metric, depth, parentDist)
+    updateBest(dsTargets, bestDirectShared, i, hasTiming, metric, depth, parentDist)
+    updateBest(fsTargets, bestFamilyShared, i, hasTiming, metric, depth, parentDist)
   }
 
   const [dx0, dy0, dx1, dy1] = store.index.die_bbox_um
@@ -515,10 +574,16 @@ export function computeClockLongestPaths(
     const ck = store.clockById.get(tid)
     if (!ck) continue
 
-    const directHit = bestDirect.get(tid)
-    const familyHit = bestFamily.get(tid)
-    const chosen = directHit ?? familyHit
-    const usedFamilyFallback = !directHit && Boolean(familyHit)
+    const directPrimaryHit = bestDirectPrimary.get(tid)
+    const familyPrimaryHit = bestFamilyPrimary.get(tid)
+    const directSharedHit = bestDirectShared.get(tid)
+    const familySharedHit = bestFamilyShared.get(tid)
+    const chosen = directPrimaryHit ?? familyPrimaryHit ?? directSharedHit ?? familySharedHit
+    const usedFamilyFallback =
+      (!directPrimaryHit && Boolean(familyPrimaryHit)) ||
+      (!directPrimaryHit && !familyPrimaryHit && !directSharedHit && Boolean(familySharedHit))
+    const targetFamilyIds = familyIdsByTarget.get(tid) ?? store.collectClockFamilyIds(tid)
+    const allowedLineageClockIds = collectClockLineageIds(store, tid)
 
     let stages: CtsPathStage[] = []
     let sinkIdx: number | null = null
@@ -546,19 +611,29 @@ export function computeClockLongestPaths(
         outOfBound = rec.outOfBound
       }
     } else if (n.count > 0) {
-      // Fallback when a clock has nodes but zero sinks (e.g. DEF trunk-only)
-      const famRaw = store.collectActiveRawClockIds(tid, true)
-      let bestNodeIdx = -1
-      let bestScore = -Infinity
+      // Fallback when a clock has nodes but zero sinks (e.g. DEF trunk-only):
+      // prefer primary-owned nodes in target family before non-primary shared sets.
+      const famRaw = store.expandWithSharedClockSets(targetFamilyIds)
+      let bestPrimaryNodeIdx = -1
+      let bestPrimaryScore = -Infinity
+      let bestSharedNodeIdx = -1
+      let bestSharedScore = -Infinity
       for (let i = 0; i < n.count; i++) {
-        if (!famRaw.has(n.clockId[i])) continue
+        const rcid = n.clockId[i]
+        if (!famRaw.has(rcid)) continue
         const a = n.arrivalPs[i]
         const sc = Number.isFinite(a) ? a * 1000 + n.depth[i] : n.depth[i] * 10000 + (nodeCumDist ? nodeCumDist[i] : 0)
-        if (sc > bestScore) {
-          bestScore = sc
-          bestNodeIdx = i
+        if (targetFamilyIds.has(store.getPrimaryClockId(rcid))) {
+          if (sc > bestPrimaryScore) {
+            bestPrimaryScore = sc
+            bestPrimaryNodeIdx = i
+          }
+        } else if (sc > bestSharedScore) {
+          bestSharedScore = sc
+          bestSharedNodeIdx = i
         }
       }
+      const bestNodeIdx = bestPrimaryNodeIdx >= 0 ? bestPrimaryNodeIdx : bestSharedNodeIdx
       if (bestNodeIdx >= 0) {
         const anc = store.getNodeAncestors(n.nodeId[bestNodeIdx])
         let prevArr: number | null = null
@@ -593,6 +668,12 @@ export function computeClockLongestPaths(
       }
     }
 
+    // Prevent traced paths from walking upstream into an unrelated peer clock domain
+    // via a shared `clock_set` node's single `parentId` pointer.
+    if (stages.length > 1) {
+      stages = trimStagesToClockLineage(store, stages, allowedLineageClockIds)
+    }
+
     // If still no stages, synthesize single-point marker from clock root_x/root_y if valid
     if (stages.length === 0) {
       if (!isInsideDie(ck.root_x, ck.root_y)) continue
@@ -623,7 +704,6 @@ export function computeClockLongestPaths(
       const firstIdx = store.nodeIdxById.get(firstStage.nodeId)
       if (firstIdx !== undefined) {
         const firstMembers = store.getMemberClockIds(n.clockId[firstIdx])
-        const targetFamilyIds = store.collectClockFamilyIds(tid)
         if (firstMembers.length > 0 && !firstMembers.some(mcid => targetFamilyIds.has(mcid))) {
           const matchedAnc = ancClocks.find(ac => firstMembers.includes(ac.id))
           if (matchedAnc) rootClock = matchedAnc
@@ -705,7 +785,7 @@ export function computeClockLongestPaths(
     const routedPolyline = simplifyOrthogonalPolyline(fullPoly)
 
     // Extract Generated Points along the traced path (target lineage only: self, ancestors, descendants)
-    const allowedGenClockIds = collectClockLineageIds(store, tid)
+    const allowedGenClockIds = allowedLineageClockIds
     const generatedPoints: CtsGeneratedPointMarker[] = []
     const seenGenClkIds = new Set<number>()
     let prevClockMembers = new Set<number>()
