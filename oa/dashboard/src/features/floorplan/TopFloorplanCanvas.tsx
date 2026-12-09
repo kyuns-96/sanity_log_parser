@@ -75,6 +75,7 @@ import {
   type ResizeHandleKey,
 } from './topFloorplanPolygon'
 import {
+  decomposeRectilinearPolygonToRects,
   routeTopBusesInFreeSpace,
   type RoutedTopBusPath,
 } from './topBusRouter'
@@ -1814,6 +1815,7 @@ export function TopFloorplanCanvas({
       svgPoly: [number, number][]
       svgPoints: string
       svgBbox: SvgClipRect
+      bodyRectsSvg: SvgClipRect[]
       perimeter: number
       halo: ShapeGeom | null
       origOutline: ShapeGeom | null
@@ -1831,6 +1833,10 @@ export function TopFloorplanCanvas({
       const svgPoly: [number, number][] = worldPoly.map(([x, y]) => [x, dieH - y])
       const svgPoints = svgPointsAttr(svgPoly)
       const svgBbox: SvgClipRect = { x0: wx0, y0: dieH - wy1, x1: wx1, y1: dieH - wy0 }
+      const decompWorld = sb.polygon && sb.polygon.length >= 3 ? decomposeRectilinearPolygonToRects(worldPoly) : []
+      const bodyRectsSvg: SvgClipRect[] = decompWorld.length > 0
+        ? decompWorld.map(([rx0, ry0, rx1, ry1]) => ({ x0: rx0, y0: dieH - ry1, x1: rx1, y1: dieH - ry0 }))
+        : [svgBbox]
       const perimeter = polylinePerimeter(svgPoly, true)
       const outerSvgBbox: SvgClipRect = { ...svgBbox }
       const expandOuter = (b: SvgClipRect) => {
@@ -1973,6 +1979,7 @@ export function TopFloorplanCanvas({
         svgPoly,
         svgPoints,
         svgBbox,
+        bodyRectsSvg,
         perimeter,
         halo,
         origOutline,
@@ -2159,12 +2166,18 @@ export function TopFloorplanCanvas({
   // Scale-invariant UI sizes in SVG world units & viewport clip rect (with 64px screen margin)
   const invS = 1 / Math.max(effScale, 0.01)
   const handleHalf = 5.5 * invS
+  const viewRect: SvgClipRect = {
+    x0: (0 - originScreenX) / effScale,
+    y0: (0 - originScreenY) / effScale,
+    x1: (stageSize.w - originScreenX) / effScale,
+    y1: (stageSize.h - originScreenY) / effScale,
+  }
   const clipPadUm = 64 * invS
   const clipRect: SvgClipRect = {
-    x0: (0 - originScreenX) / effScale - clipPadUm,
-    y0: (0 - originScreenY) / effScale - clipPadUm,
-    x1: (stageSize.w - originScreenX) / effScale + clipPadUm,
-    y1: (stageSize.h - originScreenY) / effScale + clipPadUm,
+    x0: viewRect.x0 - clipPadUm,
+    y0: viewRect.y0 - clipPadUm,
+    x1: viewRect.x1 + clipPadUm,
+    y1: viewRect.y1 + clipPadUm,
   }
   const rulerClipRect: SvgClipRect = {
     x0: clipRect.x0,
@@ -2659,8 +2672,8 @@ export function TopFloorplanCanvas({
                     </g>
                   )}
 
-                  {/* Center block card label + Live Utilization Badge (fixed screen-pixel font via scale(invS)) */}
-                  {layers.labels && (sb.kind !== 'macro' || layers.macroLabels) && (() => {
+                  {/* Macro card label (sub-block labels render in a dedicated viewport-sticky pass above bus lines) */}
+                  {sb.kind === 'macro' && layers.labels && layers.macroLabels && (() => {
                     const cx = (wx0 + wx1) * 0.5
                     const cySvg = dieH - (wy0 + wy1) * 0.5
                     const screenW = bw * effScale
@@ -2679,36 +2692,16 @@ export function TopFloorplanCanvas({
                       clipRect,
                     )
                     if (!showModeBadge && !showCenterCard) return null
-                    const baseUtilText = util
-                      ? util.severity === 'empty'
-                        ? '면적 미입력'
-                        : util.stdUtilPct !== null && util.stdUtilPct < 999
-                          ? `Std ${util.stdUtilPct.toFixed(1)}%${util.totalUtilPct !== null ? ` · Tot ${util.totalUtilPct.toFixed(0)}%` : ''}`
-                          : 'Macro 초과!'
-                      : ''
-                    const utilText = hasMacroOverflow && macroLayout
-                      ? `매크로 초과 ${macroLayout.overflowCount}/${macroLayout.totalCount}`
-                      : baseUtilText
-                    const badgeFill = hasMacroOverflow ? '#dc2626' : utilColor
-                    const desiredBadgeWPx = Math.max(92, utilText.length * 6.8 + 18)
-                    const badgeWPx = hasMacroOverflow ? desiredBadgeWPx : Math.min(screenW * 0.92, desiredBadgeWPx)
-                    const badgeHPx = 19
                     return (
                       <g pointerEvents="none">
-                        {/* Mode badge (Black-box vs Real DB) */}
                         {showModeBadge && (
                           <text
                             transform={`translate(${modeX} ${modeY}) scale(${invS})`}
                             fontSize={9}
                             fontWeight={700}
-                            fill={sb.mode === 'real_db' ? (isDark ? '#93c5fd' : '#1d4ed8') : (isDark ? '#cbd5e1' : '#475569')}
+                            fill={isDark ? '#cbd5e1' : '#475569'}
                           >
-                            {sb.mode === 'real_db'
-                              ? `DB · ${sb.bound_block_name || sb.master}`
-                              : sb.kind === 'macro'
-                                ? 'MACRO · 고정'
-                                : 'BLACK-BOX'}
-                            {sb.locked ? ' 🔒' : ''}
+                            MACRO · 고정{sb.locked ? ' 🔒' : ''}
                           </text>
                         )}
                         {showCenterCard && (
@@ -2733,29 +2726,6 @@ export function TopFloorplanCanvas({
                               >
                                 {sb.width.toFixed(0)} × {sb.height.toFixed(0)} µm · {sb.orient}
                               </text>
-                            )}
-                            {screenH >= 72 && utilText && sb.kind === 'subblock' && (
-                              <g>
-                                <rect
-                                  x={-badgeWPx * 0.5}
-                                  y={10}
-                                  width={badgeWPx}
-                                  height={badgeHPx}
-                                  rx={4}
-                                  fill={badgeFill}
-                                  opacity={0.92}
-                                />
-                                <text
-                                  x={0}
-                                  y={23}
-                                  textAnchor="middle"
-                                  fontSize={9.5}
-                                  fontWeight={700}
-                                  fill="#ffffff"
-                                >
-                                  {utilText}
-                                </text>
-                              </g>
                             )}
                           </g>
                         )}
@@ -2902,6 +2872,214 @@ export function TopFloorplanCanvas({
                 </g>
               )
             })}
+
+            {/* Sub-block labels in a dedicated viewport-sticky pass so every visible sub-block keeps its name when zoomed in */}
+            {layers.labels && (
+              <g pointerEvents="none" data-layer="top-subblock-labels">
+                {plan.subblocks.map(sb => {
+                  if (sb.kind !== 'subblock') return null
+                  const geom = subblockGeomById.get(sb.id)
+                  if (!geom) return null
+                  let bestVis: SvgClipRect | null = null
+                  let bestArea = 0
+                  for (const r of geom.bodyRectsSvg) {
+                    const ix0 = Math.max(r.x0, viewRect.x0)
+                    const iy0 = Math.max(r.y0, viewRect.y0)
+                    const ix1 = Math.min(r.x1, viewRect.x1)
+                    const iy1 = Math.min(r.y1, viewRect.y1)
+                    if (ix1 <= ix0 || iy1 <= iy0) continue
+                    const area = (ix1 - ix0) * (iy1 - iy0)
+                    if (area > bestArea) {
+                      bestArea = area
+                      bestVis = { x0: ix0, y0: iy0, x1: ix1, y1: iy1 }
+                    }
+                  }
+                  if (!bestVis) return null
+
+                  const [wx0, wy0, wx1, wy1] = geom.worldBbox
+                  const bw = geom.bw
+                  const bh = geom.bh
+                  const screenW = bw * effScale
+                  const screenH = bh * effScale
+                  const visWPx = (bestVis.x1 - bestVis.x0) * effScale
+                  const visHPx = (bestVis.y1 - bestVis.y0) * effScale
+                  if (visWPx < 14 || visHPx < 12) return null
+
+                  const cx = (wx0 + wx1) * 0.5
+                  const cySvg = dieH - (wy0 + wy1) * 0.5
+                  const nameText = layers.leafNames ? leafInstName(sb.inst_name) : sb.inst_name
+                  const fontSize = screenW < 42 || screenH < 28 ? 10.5 : 12.5
+                  const nameTextWPx = measureLabelTextPx(nameText, fontSize)
+                  const pillWPx = Math.max(48, nameTextWPx + 14)
+                  const pillHPx = 20
+                  const halfWUm = pillWPx * 0.5 * invS
+                  const halfHUm = pillHPx * 0.5 * invS
+
+                  const modeX = wx0 + 8 * invS
+                  const modeY = dieH - wy1 + 14 * invS
+                  const showModeBadge =
+                    screenH >= 68 &&
+                    modeX >= viewRect.x0 &&
+                    modeX <= viewRect.x1 - 36 * invS &&
+                    modeY - 10 * invS >= viewRect.y0 &&
+                    modeY + 4 * invS <= viewRect.y1
+
+                  const centerInsideBody = geom.bodyRectsSvg.some(
+                    r => cx >= r.x0 && cx <= r.x1 && cySvg >= r.y0 && cySvg <= r.y1,
+                  )
+                  const centerInsideView =
+                    cx - halfWUm >= viewRect.x0 + 6 * invS &&
+                    cx + halfWUm <= viewRect.x1 - 6 * invS &&
+                    cySvg - 24 * invS >= viewRect.y0 + 6 * invS &&
+                    cySvg + 30 * invS <= viewRect.y1 - 6 * invS
+                  const isSticky = !(centerInsideBody && centerInsideView)
+
+                  let labelX = cx
+                  let labelY = cySvg
+                  if (isSticky) {
+                    const padBlockX = Math.min((bestVis.x1 - bestVis.x0) * 0.5, halfWUm + 6 * invS)
+                    const padBlockY = Math.min((bestVis.y1 - bestVis.y0) * 0.5, halfHUm + 6 * invS)
+                    labelX = Math.max(bestVis.x0 + padBlockX, Math.min(bestVis.x1 - padBlockX, cx))
+                    labelY = Math.max(bestVis.y0 + padBlockY, Math.min(bestVis.y1 - padBlockY, cySvg))
+                    const vpPadX = halfWUm + 8 * invS
+                    const vpPadY = halfHUm + 8 * invS
+                    if (viewRect.x1 - viewRect.x0 > vpPadX * 2) {
+                      labelX = Math.max(viewRect.x0 + vpPadX, Math.min(viewRect.x1 - vpPadX, labelX))
+                    }
+                    if (viewRect.y1 - viewRect.y0 > vpPadY * 2) {
+                      labelY = Math.max(viewRect.y0 + vpPadY, Math.min(viewRect.y1 - vpPadY, labelY))
+                    }
+                    if (showModeBadge && Math.abs(labelY - modeY) < 18 * invS && labelX - halfWUm < modeX + 160 * invS) {
+                      const nudged = modeY + 20 * invS
+                      if (nudged + halfHUm <= viewRect.y1 - 6 * invS) labelY = nudged
+                    }
+                  }
+
+                  const util = utilByInst.get(sb.inst_name)
+                  const utilColor = util ? utilSeverityColor(util.severity) : '#64748b'
+                  const macroLayout = macroLayoutsByInst[sb.inst_name]
+                  const hasMacroOverflow = Boolean(macroLayout && macroLayout.overflowCount > 0)
+                  const baseUtilText = util
+                    ? util.severity === 'empty'
+                      ? '면적 미입력'
+                      : util.stdUtilPct !== null && util.stdUtilPct < 999
+                        ? `Std ${util.stdUtilPct.toFixed(1)}%${util.totalUtilPct !== null ? ` · Tot ${util.totalUtilPct.toFixed(0)}%` : ''}`
+                        : 'Macro 초과!'
+                    : ''
+                  const utilText = hasMacroOverflow && macroLayout
+                    ? `매크로 초과 ${macroLayout.overflowCount}/${macroLayout.totalCount}`
+                    : baseUtilText
+                  const badgeFill = hasMacroOverflow ? '#dc2626' : utilColor
+                  const desiredBadgeWPx = Math.max(92, utilText.length * 6.8 + 18)
+                  const badgeWPx = hasMacroOverflow ? desiredBadgeWPx : Math.min(Math.max(screenW, visWPx) * 0.92, desiredBadgeWPx)
+                  const badgeHPx = 19
+                  const showFullCard = !isSticky && screenW >= 42 && screenH >= 28
+                  const isSelected = activeSelectionSet.has(sb.inst_name)
+                  const pillBorder = isSelected
+                    ? '#2563eb'
+                    : sb.mode === 'real_db'
+                      ? (isDark ? '#60a5fa' : '#3b82f6')
+                      : (isDark ? '#64748b' : '#94a3b8')
+
+                  return (
+                    <g key={`sb-lbl-${sb.id}`} data-top-subblock-label={sb.inst_name}>
+                      {showModeBadge && (
+                        <text
+                          transform={`translate(${modeX} ${modeY}) scale(${invS})`}
+                          fontSize={9}
+                          fontWeight={700}
+                          fill={sb.mode === 'real_db' ? (isDark ? '#93c5fd' : '#1d4ed8') : (isDark ? '#cbd5e1' : '#475569')}
+                        >
+                          {sb.mode === 'real_db'
+                            ? `DB · ${sb.bound_block_name || sb.master}`
+                            : 'BLACK-BOX'}
+                          {sb.locked ? ' 🔒' : ''}
+                        </text>
+                      )}
+                      {showFullCard ? (
+                        <g transform={`translate(${labelX} ${labelY}) scale(${invS})`}>
+                          <text
+                            x={0}
+                            y={screenH >= 64 ? -10 : 0}
+                            textAnchor="middle"
+                            fontSize={12.5}
+                            fontWeight={700}
+                            fill={isDark ? '#f8fafc' : '#0f172a'}
+                            stroke={dieFill}
+                            strokeWidth={3}
+                            strokeLinejoin="round"
+                            paintOrder="stroke"
+                          >
+                            {nameText}
+                          </text>
+                          {screenH >= 52 && (
+                            <text
+                              x={0}
+                              y={4}
+                              textAnchor="middle"
+                              fontSize={9.5}
+                              fill={isDark ? '#cbd5e1' : '#475569'}
+                              stroke={dieFill}
+                              strokeWidth={2.5}
+                              strokeLinejoin="round"
+                              paintOrder="stroke"
+                            >
+                              {sb.width.toFixed(0)} × {sb.height.toFixed(0)} µm · {sb.orient}
+                            </text>
+                          )}
+                          {screenH >= 72 && utilText && (
+                            <g>
+                              <rect
+                                x={-badgeWPx * 0.5}
+                                y={10}
+                                width={badgeWPx}
+                                height={badgeHPx}
+                                rx={4}
+                                fill={badgeFill}
+                                opacity={0.92}
+                              />
+                              <text
+                                x={0}
+                                y={23}
+                                textAnchor="middle"
+                                fontSize={9.5}
+                                fontWeight={700}
+                                fill="#ffffff"
+                              >
+                                {utilText}
+                              </text>
+                            </g>
+                          )}
+                        </g>
+                      ) : (
+                        <g transform={`translate(${labelX} ${labelY}) scale(${invS})`}>
+                          <rect
+                            x={-pillWPx * 0.5}
+                            y={-pillHPx * 0.5}
+                            width={pillWPx}
+                            height={pillHPx}
+                            rx={5}
+                            fill={isDark ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.9)'}
+                            stroke={pillBorder}
+                            strokeWidth={1.2}
+                          />
+                          <text
+                            x={0}
+                            y={4}
+                            textAnchor="middle"
+                            fontSize={fontSize}
+                            fontWeight={700}
+                            fill={isDark ? '#f8fafc' : '#0f172a'}
+                          >
+                            {nameText}
+                          </text>
+                        </g>
+                      )}
+                    </g>
+                  )
+                })}
+              </g>
+            )}
 
             {/* Bus labels in a second pass so every pill sits above all bus lines. */}
             {layers.buses && visibleBuses.map(bus => {
