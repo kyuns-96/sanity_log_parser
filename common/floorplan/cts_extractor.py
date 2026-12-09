@@ -29,6 +29,7 @@ from typing import Any, Literal, Sequence
 
 from common.design_steps import call_with_supported_kwargs
 
+from ._rust_accel import get_rust_accel
 from .def_mbist_extractor import _split_semicolon_ranges
 from .lef_parser import _iter_raw_chunks
 
@@ -1228,6 +1229,15 @@ def _scan_def_component_placements(
     eff_workers = min(workers or (os.cpu_count() or 1), 16)
 
     if not is_gz and comp_ranges:
+        rs_mod = get_rust_accel()
+        if rs_mod is not None:
+            return rs_mod.scan_def_components_for_cts_rs(
+                str(def_path),
+                list(comp_ranges),
+                list(need_std),
+                float(dbu),
+                eff_workers,
+            )
         total_bytes = sum(max(0, e - s) for s, e in comp_ranges)
         if eff_workers >= 2 and total_bytes >= 2 * 1024 * 1024 and _cts_can_fork():
             sub_ranges = _split_semicolon_ranges(
@@ -1486,6 +1496,14 @@ def extract_cts_from_def(
 
     if pre_extracted_clock_net_stmts is not None:
         for stmt in pre_extracted_clock_net_stmts:
+            _consume_clock_stmt(stmt)
+    elif not is_gz and net_ranges and get_rust_accel() is not None:
+        rs_stmts = get_rust_accel().scan_def_clock_nets_rs(
+            str(def_path),
+            list(net_ranges),
+            eff_workers,
+        )
+        for stmt in rs_stmts:
             _consume_clock_stmt(stmt)
     elif not is_gz and net_ranges and eff_workers >= 2 and _cts_can_fork():
         total_net_bytes = sum(max(0, e - s) for s, e in net_ranges)

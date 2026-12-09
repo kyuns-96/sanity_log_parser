@@ -27,6 +27,7 @@ import zlib
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.area_power.errors import DomainError
+from ._rust_accel import get_rust_accel
 
 CELL_PACK_MAGIC = b"DAFPCELL"
 CELL_PACK_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), artifact_type(u16), body_length(u32)
@@ -645,116 +646,159 @@ def build_cell_pack_artifacts(
             active_node_ids.append(nd.id)
 
     eff_workers = min(workers or (os.cpu_count() or 1), 16)
-    can_fork = (
-        eff_workers >= 2
-        and total_cells >= 20_000
-        and sys.platform.startswith("linux")
-        and "fork" in mp.get_all_start_methods()
-    )
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and active_node_ids:
+        need_swap = sys.byteorder != "little"
 
-    if can_fork and active_node_ids:
-        flat_chunks: list[tuple[int, int, int, array, array, array]] = []
+        def _u16_le_bytes(arr: array) -> bytes:
+            if not need_swap:
+                return arr.tobytes()
+            cp = array("H", arr)
+            cp.byteswap()
+            return cp.tobytes()
+
+        rs_inputs = []
+        want_pins = pin_chunks_by_key is not None and pin_blocks_out is not None
         for nd_id in active_node_ids:
+            nd_chunks_in = []
             for cx, cy, xs, ys, sids in by_node[nd_id]:
-                flat_chunks.append((nd_id, cx, cy, xs, ys, sids))
-        n_batches = min(max(eff_workers * 4, 8), max(1, len(flat_chunks)))
-        bstep = max(1, (len(flat_chunks) + n_batches - 1) // n_batches)
-        chunk_batches = [flat_chunks[i : i + bstep] for i in range(0, len(flat_chunks), bstep)]
+                pin_pair = pin_chunks_by_key.get((nd_id, cx, cy)) if want_pins else None  # type: ignore[union-attr]
+                pin_in = (_u16_le_bytes(pin_pair[0]), bytes(pin_pair[1])) if pin_pair is not None else None
+                nd_chunks_in.append((cx, cy, _u16_le_bytes(xs), _u16_le_bytes(ys), _u16_le_bytes(sids), pin_in))
+            rs_inputs.append((nd_id, nd_chunks_in))
 
-        tasks: list[tuple[int, int]] = [(0, nd_id) for nd_id in active_node_ids]
-        tasks.extend((1, bi) for bi in range(len(chunk_batches)))
-
-        _FORK_CELL_PACK_CTX.clear()
-        _FORK_CELL_PACK_CTX.update(
-            by_node=by_node,
-            chunk_batches=chunk_batches,
-            pin_chunks_by_key=pin_chunks_by_key if pin_blocks_out is not None else None,
-            die_bbox_dbu=die_bbox_dbu,
-            chunk_span_dbu=chunk_span_dbu,
-            pos_quantum_dbu=pos_quantum_dbu,
-            size_table_dbu=size_table_dbu,
-            size_area_ratio=size_area_ratio,
-            raster=raster,
-            compress_level=compress_level,
-            effective_has_kinds=effective_has_kinds,
+        rs_outs = rs_mod.encode_cell_pack_rs(
+            rs_inputs,
+            die_bbox_dbu,
+            chunk_span_dbu,
+            pos_quantum_dbu,
+            size_table_dbu,
+            size_area_ratio,
+            raster,
+            compress_level,
+            effective_has_kinds,
+            eff_workers,
         )
-        try:
-            with mp.get_context("fork").Pool(processes=min(eff_workers, len(tasks))) as pool:
-                task_results = pool.map(_encode_cell_pack_task, tasks)
-        finally:
-            _FORK_CELL_PACK_CTX.clear()
-
-        cov_by_node: dict[int, tuple[int, int, int, int, bytes] | None] = {}
-        encoded_by_node: dict[int, list[tuple[int, int, bytes, int, tuple[bytes, int] | None]]] = {}
-        for res in task_results:
-            if res[0] == 0:
-                cov_by_node[res[1]] = res[2]
-            else:
-                for nd_id, cx, cy, cbytes, cnt, pin_res in res[2]:
-                    encoded_by_node.setdefault(nd_id, []).append((cx, cy, cbytes, cnt, pin_res))
-
-        for nd_id in active_node_ids:
-            cov_res = cov_by_node.get(nd_id)
+        for nd_id, cov_res, enc_chunks in rs_outs:
             if cov_res is not None:
                 bx, by, bw, bh, cbytes = cov_res
                 pno, off, blen = _append_block(cbytes)
                 cov_blocks.append((nd_id, pno, off, blen, bx, by, bw, bh))
-            for cx, cy, cbytes, cnt, pin_res in encoded_by_node.get(nd_id, ()):
+            for cx, cy, cbytes, cnt, pin_res in enc_chunks:
                 if pin_res is not None and pin_blocks_out is not None:
                     pin_blocks_out.append((nd_id, cx, cy, pin_res[0], pin_res[1], cnt))
                 pno, off, blen = _append_block(cbytes)
                 chunk_entries.append((nd_id, cx, cy, pno, off, blen, cnt))
     else:
-        cov_buf = array("f", [0.0]) * (rw * rh)
-        for nd_id in active_node_ids:
-            n_chunks = by_node[nd_id]
-            cov_res = _compute_node_coverage_block(
-                n_chunks,
+        can_fork = (
+            eff_workers >= 2
+            and total_cells >= 20_000
+            and sys.platform.startswith("linux")
+            and "fork" in mp.get_all_start_methods()
+        )
+        if can_fork and active_node_ids:
+            flat_chunks: list[tuple[int, int, int, array, array, array]] = []
+            for nd_id in active_node_ids:
+                for cx, cy, xs, ys, sids in by_node[nd_id]:
+                    flat_chunks.append((nd_id, cx, cy, xs, ys, sids))
+            n_batches = min(max(eff_workers * 4, 8), max(1, len(flat_chunks)))
+            bstep = max(1, (len(flat_chunks) + n_batches - 1) // n_batches)
+            chunk_batches = [flat_chunks[i : i + bstep] for i in range(0, len(flat_chunks), bstep)]
+
+            tasks: list[tuple[int, int]] = [(0, nd_id) for nd_id in active_node_ids]
+            tasks.extend((1, bi) for bi in range(len(chunk_batches)))
+
+            _FORK_CELL_PACK_CTX.clear()
+            _FORK_CELL_PACK_CTX.update(
+                by_node=by_node,
+                chunk_batches=chunk_batches,
+                pin_chunks_by_key=pin_chunks_by_key if pin_blocks_out is not None else None,
                 die_bbox_dbu=die_bbox_dbu,
                 chunk_span_dbu=chunk_span_dbu,
                 pos_quantum_dbu=pos_quantum_dbu,
                 size_table_dbu=size_table_dbu,
                 size_area_ratio=size_area_ratio,
                 raster=raster,
-                cov_buf=cov_buf,
                 compress_level=compress_level,
-                has_cell_kinds=effective_has_kinds,
+                effective_has_kinds=effective_has_kinds,
             )
-            if cov_res is not None:
-                bx, by, bw, bh, cbytes = cov_res
-                pno, off, blen = _append_block(cbytes)
-                cov_blocks.append((nd_id, pno, off, blen, bx, by, bw, bh))
+            try:
+                with mp.get_context("fork").Pool(processes=min(eff_workers, len(tasks))) as pool:
+                    task_results = pool.map(_encode_cell_pack_task, tasks)
+            finally:
+                _FORK_CELL_PACK_CTX.clear()
 
-            for cx, cy, xs, ys, sids in n_chunks:
-                n = len(xs)
-                pin_pair = pin_chunks_by_key.get((nd_id, cx, cy)) if (pin_chunks_by_key is not None and pin_blocks_out is not None) else None
-                if n <= MAX_CHUNK_CELLS_PER_BLOCK:
-                    if pin_pair is not None:
-                        cbytes, pbytes, praw_len = encode_chunk_block_with_pins(
-                            xs, ys, sids, pin_pair[0], pin_pair[1], compress_level=compress_level
-                        )
-                        pin_blocks_out.append((nd_id, cx, cy, pbytes, praw_len, n))  # type: ignore[union-attr]
-                    else:
-                        cbytes = encode_chunk_block(xs, ys, sids, compress_level=compress_level)
-                    pno, off, blen = _append_block(cbytes)
-                    chunk_entries.append((nd_id, cx, cy, pno, off, blen, n))
+            cov_by_node: dict[int, tuple[int, int, int, int, bytes] | None] = {}
+            encoded_by_node: dict[int, list[tuple[int, int, bytes, int, tuple[bytes, int] | None]]] = {}
+            for res in task_results:
+                if res[0] == 0:
+                    cov_by_node[res[1]] = res[2]
                 else:
-                    for start in range(0, n, MAX_CHUNK_CELLS_PER_BLOCK):
-                        end = min(n, start + MAX_CHUNK_CELLS_PER_BLOCK)
+                    for nd_id, cx, cy, cbytes, cnt, pin_res in res[2]:
+                        encoded_by_node.setdefault(nd_id, []).append((cx, cy, cbytes, cnt, pin_res))
+
+            for nd_id in active_node_ids:
+                cov_res = cov_by_node.get(nd_id)
+                if cov_res is not None:
+                    bx, by, bw, bh, cbytes = cov_res
+                    pno, off, blen = _append_block(cbytes)
+                    cov_blocks.append((nd_id, pno, off, blen, bx, by, bw, bh))
+                for cx, cy, cbytes, cnt, pin_res in encoded_by_node.get(nd_id, ()):
+                    if pin_res is not None and pin_blocks_out is not None:
+                        pin_blocks_out.append((nd_id, cx, cy, pin_res[0], pin_res[1], cnt))
+                    pno, off, blen = _append_block(cbytes)
+                    chunk_entries.append((nd_id, cx, cy, pno, off, blen, cnt))
+        else:
+            cov_buf = array("f", [0.0]) * (rw * rh)
+            for nd_id in active_node_ids:
+                n_chunks = by_node[nd_id]
+                cov_res = _compute_node_coverage_block(
+                    n_chunks,
+                    die_bbox_dbu=die_bbox_dbu,
+                    chunk_span_dbu=chunk_span_dbu,
+                    pos_quantum_dbu=pos_quantum_dbu,
+                    size_table_dbu=size_table_dbu,
+                    size_area_ratio=size_area_ratio,
+                    raster=raster,
+                    cov_buf=cov_buf,
+                    compress_level=compress_level,
+                    has_cell_kinds=effective_has_kinds,
+                )
+                if cov_res is not None:
+                    bx, by, bw, bh, cbytes = cov_res
+                    pno, off, blen = _append_block(cbytes)
+                    cov_blocks.append((nd_id, pno, off, blen, bx, by, bw, bh))
+
+                for cx, cy, xs, ys, sids in n_chunks:
+                    n = len(xs)
+                    pin_pair = pin_chunks_by_key.get((nd_id, cx, cy)) if (pin_chunks_by_key is not None and pin_blocks_out is not None) else None
+                    if n <= MAX_CHUNK_CELLS_PER_BLOCK:
                         if pin_pair is not None:
                             cbytes, pbytes, praw_len = encode_chunk_block_with_pins(
-                                xs[start:end],
-                                ys[start:end],
-                                sids[start:end],
-                                pin_pair[0][start:end],
-                                pin_pair[1][start:end],
-                                compress_level=compress_level,
+                                xs, ys, sids, pin_pair[0], pin_pair[1], compress_level=compress_level
                             )
-                            pin_blocks_out.append((nd_id, cx, cy, pbytes, praw_len, end - start))  # type: ignore[union-attr]
+                            pin_blocks_out.append((nd_id, cx, cy, pbytes, praw_len, n))  # type: ignore[union-attr]
                         else:
-                            cbytes = encode_chunk_block(xs[start:end], ys[start:end], sids[start:end], compress_level=compress_level)
+                            cbytes = encode_chunk_block(xs, ys, sids, compress_level=compress_level)
                         pno, off, blen = _append_block(cbytes)
-                        chunk_entries.append((nd_id, cx, cy, pno, off, blen, end - start))
+                        chunk_entries.append((nd_id, cx, cy, pno, off, blen, n))
+                    else:
+                        for start in range(0, n, MAX_CHUNK_CELLS_PER_BLOCK):
+                            end = min(n, start + MAX_CHUNK_CELLS_PER_BLOCK)
+                            if pin_pair is not None:
+                                cbytes, pbytes, praw_len = encode_chunk_block_with_pins(
+                                    xs[start:end],
+                                    ys[start:end],
+                                    sids[start:end],
+                                    pin_pair[0][start:end],
+                                    pin_pair[1][start:end],
+                                    compress_level=compress_level,
+                                )
+                                pin_blocks_out.append((nd_id, cx, cy, pbytes, praw_len, end - start))  # type: ignore[union-attr]
+                            else:
+                                cbytes = encode_chunk_block(xs[start:end], ys[start:end], sids[start:end], compress_level=compress_level)
+                            pno, off, blen = _append_block(cbytes)
+                            chunk_entries.append((nd_id, cx, cy, pno, off, blen, end - start))
 
     if cur_buf:
         part_buffers.append(cur_buf)

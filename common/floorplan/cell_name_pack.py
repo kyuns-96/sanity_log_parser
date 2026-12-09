@@ -28,6 +28,7 @@ import zlib
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.area_power.errors import DomainError
+from ._rust_accel import get_rust_accel
 from .classifier import CELL_KIND_FF, CELL_KIND_LAT, CELL_KIND_STD
 from .cts_pack import dequantize_coord_u16, quantize_coord_u16
 
@@ -466,10 +467,18 @@ def build_cell_name_pack_from_parent_stream(
         return pno, off, blen
 
     eff_workers = min(workers or (os.cpu_count() or 1), 16)
-    use_fork = eff_workers >= 2 and sys.platform.startswith("linux") and "fork" in mp.get_all_start_methods()
+    rs_mod = get_rust_accel()
+    use_fork = (
+        rs_mod is None
+        and eff_workers >= 2
+        and sys.platform.startswith("linux")
+        and "fork" in mp.get_all_start_methods()
+    )
     enc_pool: Any = None
     in_flight: deque[tuple[Any, str, str, str, str]] = deque()
     max_inflight = max(2, eff_workers * 2)
+    rs_batch: list[tuple[list[tuple[str, list[bytes], bytes, bytes, bytes]], str, str, str, str]] = []
+    rs_batch_cap = max(4, eff_workers * 2)
 
     def _consume_encoded(
         res: tuple[bytes, int, int, int, int, tuple[int, int, int, int]],
@@ -501,6 +510,18 @@ def build_cell_name_pack_from_parent_stream(
         total_lat += lat_cnt
         total_uncompressed += raw_len
 
+    def _drain_rs_batch() -> None:
+        if not rs_batch:
+            return
+        outs = rs_mod.encode_cell_name_blocks_rs(
+            [item[0] for item in rs_batch],
+            compress_level,
+            eff_workers,
+        )
+        for res, (_, fp0, fl0, lp0, ll0) in zip(outs, rs_batch):
+            _consume_encoded(res, fp0, fl0, lp0, ll0)
+        rs_batch.clear()
+
     def _flush_block() -> None:
         nonlocal pending_runs, pending_cells, pending_raw_est, enc_pool
         if not pending_runs:
@@ -509,7 +530,15 @@ def build_cell_name_pack_from_parent_stream(
         last_p, last_leaves, _, _, _ = pending_runs[-1]
         first_leaf_s = first_leaves[0].decode("utf-8", "replace")
         last_leaf_s = last_leaves[-1].decode("utf-8", "replace")
-        if use_fork:
+        if rs_mod is not None:
+            rs_runs = [
+                (p_str, l_b, _arr_to_le_bytes(xs), _arr_to_le_bytes(ys), bytes(ks))
+                for p_str, l_b, xs, ys, ks in pending_runs
+            ]
+            rs_batch.append((rs_runs, first_p, first_leaf_s, last_p, last_leaf_s))
+            if len(rs_batch) >= rs_batch_cap:
+                _drain_rs_batch()
+        elif use_fork:
             if enc_pool is None:
                 enc_pool = mp.get_context("fork").Pool(processes=eff_workers)
             fut = enc_pool.apply_async(_fork_encode_name_block, ((pending_runs, compress_level),))
@@ -565,6 +594,7 @@ def build_cell_name_pack_from_parent_stream(
                 start = end
 
         _flush_block()
+        _drain_rs_batch()
         while in_flight:
             f0, fp0, fl0, lp0, ll0 = in_flight.popleft()
             _consume_encoded(f0.get(), fp0, fl0, lp0, ll0)
