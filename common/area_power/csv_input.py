@@ -146,8 +146,11 @@ def _number(text: str, field: str, line: int, *, optional: bool = False) -> Deci
 
 
 def _half_unit(value: Decimal) -> Decimal:
-    # The exponent retains the precision in the actual report, including e notation.
-    return Decimal((0, (5,), value.as_tuple().exponent - 1))
+    # Exact integer zero ("0") carries no decimal rounding slack; preserve precision for fractional/e-notation values.
+    exp = value.as_tuple().exponent
+    if value == 0 and isinstance(exp, int) and exp >= 0:
+        return Decimal(0)
+    return Decimal((0, (5,), exp - 1))
 
 
 def structural_rows(parsed: ParsedCSV) -> dict[str, dict[str, Any]]:

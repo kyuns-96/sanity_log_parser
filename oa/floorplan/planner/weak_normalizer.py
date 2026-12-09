@@ -346,6 +346,14 @@ _REVIEW_QUERY_ALIASES: dict[str, str] = {
     "workspace_catalog": "query.workspace_catalog",
     "get_presets": "query.workspace_catalog",
     "get_uploads": "query.workspace_catalog",
+    "ppa_deltas": "query.ppa_deltas",
+    "get_ppa_deltas": "query.ppa_deltas",
+    "power_deltas": "query.ppa_deltas",
+    "ppa_triage": "query.ppa_triage",
+    "get_ppa_triage": "query.ppa_triage",
+    "triage_findings": "query.ppa_triage",
+    "ppa_tracking": "query.ppa_tracking",
+    "get_ppa_tracking": "query.ppa_tracking",
 }
 
 _CELL_TYPE_ALIASES: dict[str, str] = {

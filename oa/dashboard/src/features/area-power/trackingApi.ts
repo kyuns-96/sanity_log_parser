@@ -173,6 +173,7 @@ export const liveRoundReportsSchema = z.object({
     block_name: z.string(),
     is_full_chip: z.boolean(),
     revision_label: z.string().optional(),
+    eco_label: z.string().optional(),
     mail_sent: z.boolean(),
     subject: z.string(),
     body: z.string(),

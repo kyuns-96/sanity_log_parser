@@ -58,7 +58,7 @@ export type TriagePreview = z.infer<typeof triagePreviewSchema>
 export const triageRunSchema = z.object({ can_delete: z.boolean().optional(), id: z.string(), state: z.string(), created_at: optionalText, error_detail: z.unknown().nullish(), payload: loose, note_count: count.optional(), notes: z.array(triageNoteSchema).optional() }).passthrough()
 export type TriageRun = z.infer<typeof triageRunSchema>
 export const triageRunsSchema = z.object({ runs: z.array(triageRunSchema) })
-export const triageItemSchema = z.object({ group_id: z.string(), verdict: z.string(), cause: z.string(), explanation: z.string(), failed: z.boolean(), failure: z.string().nullish(), quotes: z.array(z.string()).optional(), card: loose }).passthrough()
+export const triageItemSchema = z.object({ id: z.string().optional(), group_id: z.string(), verdict: z.string(), cause: z.string(), explanation: z.string(), failed: z.boolean(), failure: z.string().nullish(), quotes: z.array(z.string()).optional(), card: loose, human_review: loose.nullish() }).passthrough()
 export type TriageItem = z.infer<typeof triageItemSchema>
 export const triageJobSchema = z.object({
   id: z.string(),

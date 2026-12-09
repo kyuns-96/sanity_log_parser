@@ -22,7 +22,7 @@ import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry
 import { type PinPackStore } from './pinPack'
 import { type RoutingPackStore } from './routingPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from './ctsPack'
-import { AHB_CHECKLIST_ITEM_ID, BIST_CHECKLIST_ITEM_ID, applyMacroOrientOp, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, orientBoxInPlace, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOrientOp, type MacroOverride, type Orient, type ReviewPin } from './floorplanApi'
+import { AHB_CHECKLIST_ITEM_ID, BIST_CHECKLIST_ITEM_ID, applyMacroOrientOp, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, orientBoxInPlace, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOrientOp, type MacroOverride, type Orient, type ReviewPin } from './floorplanApi'
 import {
   boundBbox,
   evaluateBoundContainment,
@@ -78,6 +78,16 @@ export default function FloorplanReviewPage() {
         )
       : null,
   )
+  const initialUrlComparisonRef = useRef<string>(
+    typeof window !== 'undefined'
+      ? (new URLSearchParams(window.location.search).get('comparison') || '').trim()
+      : '',
+  )
+  const initialUrlHierRef = useRef<string>(
+    typeof window !== 'undefined'
+      ? (new URLSearchParams(window.location.search).get('hier') || '').trim()
+      : '',
+  )
   const initialScopeVersionRef = useRef<string>(atlas.scope.versionId || '')
   useEffect(() => {
     if (atlas.scope.versionId) initialScopeVersionRef.current = atlas.scope.versionId
@@ -109,6 +119,7 @@ export default function FloorplanReviewPage() {
   const [compareCellPackStore, setCompareCellPackStore] = useState<CellPackStore | null>(null)
   const [selectedUploadId, setSelectedUploadId] = useState('')
   const [detail, setDetail] = useState<FloorplanVersionDetail | null>(null)
+  const [ppaContext, setPpaContext] = useState<FloorplanPpaContext | null>(null)
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
   const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
   const [pinPackStore, setPinPackStore] = useState<PinPackStore | null>(null)
@@ -609,6 +620,152 @@ export default function FloorplanReviewPage() {
     const region = detail?.scene?.module_regions.find(mr => mr.hier_path === path || path.startsWith(mr.hier_path + '/'))
     if (region) addModuleLayer(region.hier_path)
   }
+
+  // Load PPA comparison/triage/tracking context for the active fp_version
+  useEffect(() => {
+    if (!selectedFpId || atlas.demo) {
+      setPpaContext(null)
+      return
+    }
+    const ctrl = new AbortController()
+    const compParam = initialUrlComparisonRef.current
+      ? `?comparison_id=${encodeURIComponent(initialUrlComparisonRef.current)}`
+      : ''
+    auth.request<FloorplanPpaContext>(
+      `/api/floorplan/versions/${encodeURIComponent(selectedFpId)}/ppa-context${compParam}`,
+      undefined,
+      false,
+      ctrl.signal,
+    )
+      .then(ctx => {
+        if (!ctrl.signal.aborted) setPpaContext(ctx)
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setPpaContext(null)
+      })
+    return () => ctrl.abort()
+  }, [auth.request, atlas.demo, selectedFpId])
+
+  function resolveSpatialHierPath(rawPath: string): { resolvedPath: string | null; bbox: [number, number, number, number] | null; rolledUp: boolean } {
+    const rootPrefix = (detail?.metrics?.root_path || ppaContext?.root_delta?.root_path || '').replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+    const parts = rawPath.split(' + ').map(p => p.trim()).filter(Boolean)
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+    let firstResolved: string | null = null
+    let rolledUp = false
+    const includeBox = (b: [number, number, number, number]) => {
+      if (b[0] < x0) x0 = b[0]
+      if (b[1] < y0) y0 = b[1]
+      if (b[2] > x1) x1 = b[2]
+      if (b[3] > y1) y1 = b[3]
+    }
+    for (const part of parts) {
+      let clean = part.replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+      if (rootPrefix && clean.startsWith(rootPrefix + '/')) clean = clean.slice(rootPrefix.length + 1)
+      if (cellPackStore) {
+        let probe = clean
+        let depthDiff = 0
+        while (probe) {
+          const hit = cellPackStore.treeByPath.get(probe)
+          if (hit) {
+            if (!firstResolved) firstResolved = hit.node.path
+            if (depthDiff > 0) rolledUp = true
+            const anchor = cellPackStore.anchorForPath(hit.node.path)
+            if (anchor?.bbox) includeBox(anchor.bbox)
+            break
+          }
+          const slash = probe.lastIndexOf('/')
+          if (slash <= 0) break
+          probe = probe.slice(0, slash)
+          depthDiff += 1
+        }
+      }
+      // Also match hard macros / SRAMs under this hierarchy prefix
+      for (const m of detail?.scene?.macros || []) {
+        const inst = m.inst_name.replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+        if (inst === clean || inst.startsWith(clean + '/') || (m.hier_prefix && (m.hier_prefix === clean || m.hier_prefix.startsWith(clean + '/')))) {
+          includeBox([m.llx, m.lly, m.llx + m.width, m.lly + m.height])
+          if (!firstResolved) firstResolved = clean
+        }
+      }
+    }
+    return {
+      resolvedPath: firstResolved,
+      bbox: Number.isFinite(x0) && Number.isFinite(x1) && x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null,
+      rolledUp,
+    }
+  }
+
+  function handleFocusPpaHier(rawPath: string) {
+    if (!rawPath) return
+    const { resolvedPath, bbox, rolledUp } = resolveSpatialHierPath(rawPath)
+    if (resolvedPath) {
+      handleSelectModule(resolvedPath)
+      if (rolledUp) {
+        setNotice(`경로 "${rawPath}"는 cell_pack 깊이보다 깊어 상위 모듈 "${resolvedPath}" 기준으로 표시했습니다.`)
+      }
+    } else {
+      setSelectedModule(rawPath)
+    }
+    if (bbox) {
+      canvasHandleRef.current?.focusBbox(bbox, 0.25)
+    }
+  }
+
+  function handleHighlightPpaFindings(verdicts: string[] = ['unexpected', 'needs_review']) {
+    const findings = (ppaContext?.triage?.findings || []).filter(f => verdicts.includes(f.verdict))
+    if (!findings.length) {
+      setNotice('하이라이트할 PPA 이상치 항목이 없습니다.')
+      return
+    }
+    const layersByPath = new Map<string, ModuleLayer>()
+    for (const f of findings) {
+      const target = f.current_path || f.baseline_path || ''
+      if (!target) continue
+      const { resolvedPath } = resolveSpatialHierPath(target)
+      if (!resolvedPath) continue
+      const color = f.verdict === 'unexpected' ? '#dc2626' : '#d97706'
+      if (!layersByPath.has(resolvedPath) || f.verdict === 'unexpected') {
+        layersByPath.set(resolvedPath, { path: resolvedPath, color })
+      }
+    }
+    const nextLayers = [...layersByPath.values()]
+    if (!nextLayers.length) {
+      setNotice('이상치 경로를 현재 도면 계층에서 찾지 못했습니다.')
+      return
+    }
+    setModuleLayers(nextLayers)
+    setSelectedModule('')
+    setNotice(`PPA 이상치 ${nextLayers.length}개 모듈을 도면에 하이라이트했습니다.`)
+  }
+
+  function handleOpenPpaSplitCompare() {
+    const baseFpId = ppaContext?.baseline_fp_version_id
+    if (!baseFpId || !selectedFpId) {
+      setNotice('기준 버전에 대응하는 Floorplan 도면이 없습니다.')
+      return
+    }
+    setCompareFpId(baseFpId)
+    handleApplyCompareLayout({
+      layout: 'row',
+      cameraSync: true,
+      panes: [
+        { projectId: areaProjectId, blockId: selectedBlockId, fpId: selectedFpId },
+        { projectId: areaProjectId, blockId: selectedBlockId, fpId: baseFpId },
+      ],
+    })
+  }
+
+  // Deep-link arrival from Area/Power (?hier=...) -> auto-focus once scene + cellPack settle
+  useEffect(() => {
+    const pendingHier = initialUrlHierRef.current
+    if (!pendingHier || !detail?.scene) return
+    if (detail.cell_pack && !cellPackStore) return
+    initialUrlHierRef.current = ''
+    setInspectorTab('metrics')
+    window.setTimeout(() => {
+      handleFocusPpaHier(pendingHier)
+    }, 80)
+  }, [detail, cellPackStore, ppaContext])
 
   function handleToggleAllInstances() {
     if (!cellPackStore) return
@@ -2691,6 +2848,9 @@ export default function FloorplanReviewPage() {
     handleSaveReview,
     handleSaveProposal,
     setNotice,
+    ppaContext,
+    handleHighlightPpaFindings,
+    handleOpenPpaSplitCompare,
   })
   const fsStageH = Math.max(360, fullscreenBounds.h - fullscreenBounds.topInset - fullscreenBounds.bottomInset)
   const floatingNavDefaultWidth = Math.min(680, Math.max(360, effectiveInspectorWidth || (fullscreenBounds.w >= 2560 ? 520 : 430)))
@@ -3103,6 +3263,10 @@ export default function FloorplanReviewPage() {
           openPublishDialog={openPublishDialog}
           detailLoadSeq={detailLoadSeq}
           onTopBusResolvedColors={handleTopBusResolvedColors}
+          ppaContext={ppaContext}
+          onHighlightPpaFindings={handleHighlightPpaFindings}
+          onOpenPpaSplitCompare={handleOpenPpaSplitCompare}
+          onFocusPpaHier={handleFocusPpaHier}
         />
       )}
 

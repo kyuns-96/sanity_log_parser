@@ -29,7 +29,7 @@ from .service import Service
 from . import analysis_deletion, mapping_suggestions, tracking, triage, upload_deletion
 from .mapping_suggestions import Approval, ProposalInput
 from .tracking import PreviewInput
-from .triage import TriageInput, TriageMailInput
+from .triage import TriageFeedbackInput, TriageInput, TriageMailInput
 from common.area_power.tracking import (
     BlockTrackingConfigInput,
     ExpectationApprovalInput,
@@ -334,6 +334,10 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
     def triage_mail(identifier: UUID, body: TriageMailInput, context=Depends(service)):
         return json(triage.request_mail(context, identifier, body, context.access.actor.user_id), 201)
 
+    @router.post("/triage/{identifier}/judgements/{judgement_id}/feedback")
+    def triage_feedback(identifier: UUID, judgement_id: UUID, body: TriageFeedbackInput, context=Depends(service)):
+        return json(triage.save_feedback(context, identifier, judgement_id, body, context.access.actor.user_id))
+
     @router.post("/comparisons/{identifier}/rejudge")
     def rejudge(identifier: UUID, body: RejudgeInput, context=Depends(service)):
         return json(context.rejudge(identifier, body, context.access.actor.user_id))
@@ -383,8 +387,8 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
         return json(tracking.approve_expectations(context, proposal_id, body, context.access.actor.user_id), 201)
 
     @router.get("/tracking/projects/{project_id}/reports")
-    def tracking_project_reports(project_id: UUID, context=Depends(service)):
-        return json(tracking.project_reports(context, project_id))
+    def tracking_project_reports(project_id: UUID, sent_limit: int = 40, live_limit: int = 8, context=Depends(service)):
+        return json(tracking.project_reports(context, project_id, sent_limit=sent_limit, live_limit=live_limit))
 
     @router.get("/tracking/mails/{mail_id}")
     def tracking_mail_snapshot(mail_id: UUID, context=Depends(service)):

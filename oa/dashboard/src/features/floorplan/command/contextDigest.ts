@@ -287,6 +287,16 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       blockage_count: resolveEffectiveBlockages(primaryPane?.scene?.regions, host.userBlockages).active.length,
       ahb_sram_count: host.ahbSramList?.length || 0,
       datapath_count: host.datapaths?.length || 0,
+      ppa: {
+        has_power: Boolean(primaryPane?.metrics?.has_power || primaryPane?.metrics?.root?.power?.total_mw != null),
+        stage_mismatch: Boolean(primaryPane?.metrics?.stage_mismatch),
+        has_comparison: Boolean(host.ppaContext?.has_comparison),
+        comparison_id: host.ppaContext?.comparison_id || null,
+        has_baseline_fp: Boolean(host.ppaContext?.baseline_fp_version_id),
+        triage_counts: host.ppaContext?.triage?.counts || null,
+        tracking_net_ver: host.ppaContext?.tracking?.net_ver || null,
+        tracking_needs_attention: Boolean(host.ppaContext?.tracking?.needs_attention),
+      },
     },
   }
 }

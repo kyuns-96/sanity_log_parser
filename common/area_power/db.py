@@ -101,9 +101,24 @@ class Database:
             condition += sql.SQL(" AND payload->>'metric' = ANY(%s)")
             params.append(list(metrics))
         if latest:
-            query = sql.SQL("SELECT * FROM (SELECT DISTINCT ON (record_type, entity_id) * FROM {} ORDER BY record_type, entity_id, revision DESC) AS current_records WHERE {} ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s").format(self.table("di_area_power_tracking_record"), condition)
-        else:
-            query = sql.SQL("SELECT * FROM {} WHERE {} ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s").format(self.table("di_area_power_tracking_record"), condition)
+            # Push immutable identity/scope predicates inside DISTINCT ON so indexes apply before deduplicating revisions.
+            inner_filters = dict(record_type=record_type, project_id=project_id, version_id=version_id, block_id=block_id, snapshot_id=snapshot_id, parent_id=parent_id)
+            inner_cond, inner_params = _where(inner_filters)
+            if record_type is None:
+                inner_cond += sql.SQL(" AND record_type <> 'worker_heartbeat'")
+            outer_cond, outer_params = _where(dict(state=state))
+            if metrics is not None:
+                if record_type != 'metric_result':
+                    raise ValueError('Metric selection requires metric results')
+                outer_cond += sql.SQL(" AND payload->>'metric' = ANY(%s)")
+                outer_params.append(list(metrics))
+            query = sql.SQL(
+                "SELECT * FROM (SELECT DISTINCT ON (record_type, entity_id) * FROM {} WHERE {} "
+                "ORDER BY record_type, entity_id, revision DESC) AS current_records WHERE {} "
+                "ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s"
+            ).format(self.table("di_area_power_tracking_record"), inner_cond, outer_cond)
+            return conn.execute(query, inner_params + outer_params + [limit, offset]).fetchall()
+        query = sql.SQL("SELECT * FROM {} WHERE {} ORDER BY created_at DESC, id DESC LIMIT %s OFFSET %s").format(self.table("di_area_power_tracking_record"), condition)
         return conn.execute(query, params + [limit, offset]).fetchall()
 
     def all_records(self, conn, record_type=None, **filters):
@@ -143,7 +158,11 @@ class Database:
         if not fields or set(fields) - RECORD_FIELDS or set(fields) & {"id", "record_type", "entity_id", "revision", "row_version", "created_by", "updated_by"}:
             raise ValueError("Invalid tracking update")
         assignments = [sql.SQL("{} = %s").format(sql.Identifier(key)) for key in fields]
-        assignments.extend([sql.SQL("row_version = row_version + 1"), sql.SQL("updated_at = CURRENT_TIMESTAMP"), sql.SQL("updated_by = %s")])
+        assignments.extend([
+            sql.SQL("row_version = row_version + 1"),
+            sql.SQL("updated_at = GREATEST(created_at, CURRENT_TIMESTAMP)"),
+            sql.SQL("updated_by = %s"),
+        ])
         params = [_value(key, value) for key, value in fields.items()] + [actor, id]
         query = sql.SQL("UPDATE {} SET {} WHERE id = %s").format(self.table("di_area_power_tracking_record"), sql.SQL(", ").join(assignments))
         if expected_row_version is not None:
@@ -220,18 +239,58 @@ class Database:
             row = conn.execute(sql.SQL("SELECT * FROM {} WHERE record_type = 'job' AND consumer_server = %s AND state = 'pending' ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1").format(self.table("di_area_power_tracking_record")), (consumer_server,)).fetchone()
             if row is None:
                 return None
-            now = datetime.now(timezone.utc)
-            return self.update_record(conn, row["id"], consumer_server, expected_row_version=row["row_version"],
-                                      state="running", claim_owner=owner, claimed_at=now, started_at=now)
+            # Use DB clock with GREATEST guard to prevent host/DB NTP skew from tripping times_ck.
+            updated = conn.execute(sql.SQL(
+                "UPDATE {} SET state = 'running', claim_owner = %s, "
+                "claimed_at = GREATEST(created_at, CURRENT_TIMESTAMP), "
+                "started_at = GREATEST(created_at, CURRENT_TIMESTAMP), "
+                "row_version = row_version + 1, "
+                "updated_at = GREATEST(created_at, CURRENT_TIMESTAMP), "
+                "updated_by = %s "
+                "WHERE id = %s AND row_version = %s RETURNING *"
+            ).format(self.table("di_area_power_tracking_record")),
+                (owner, consumer_server, row["id"], row["row_version"]),
+            ).fetchone()
+            if updated is None:
+                raise DomainError("Record changed or no longer exists; refresh before saving", "conflict", 409)
+            return updated
 
     def finish_job(self, job_id, owner, *, error=None):
         with self.connect() as conn:
             row = self.record(conn, job_id, lock=True, kind="job")
             if row["state"] != "running" or row["claim_owner"] != owner:
                 raise DomainError("Job claim is no longer owned by this worker", "conflict", 409)
-            return self.update_record(conn, job_id, row["consumer_server"], expected_row_version=row["row_version"],
-                                      state="failed" if error else "completed", error_detail=error,
-                                      finished_at=datetime.now(timezone.utc))
+            state = "failed" if error else "completed"
+            updated = conn.execute(sql.SQL(
+                "UPDATE {} SET state = %s, error_detail = %s, "
+                "finished_at = GREATEST(COALESCE(started_at, created_at), CURRENT_TIMESTAMP), "
+                "row_version = row_version + 1, "
+                "updated_at = GREATEST(created_at, CURRENT_TIMESTAMP), "
+                "updated_by = %s "
+                "WHERE id = %s AND row_version = %s RETURNING *"
+            ).format(self.table("di_area_power_tracking_record")),
+                (state, _value("error_detail", error), row["consumer_server"], job_id, row["row_version"]),
+            ).fetchone()
+            if updated is None:
+                raise DomainError("Record changed or no longer exists; refresh before saving", "conflict", 409)
+            return updated
+
+    def reclaim_stale_jobs(self, consumer_server, current_owner, *, stale_seconds=3600):
+        """Return orphaned running jobs owned by dead worker instances back to pending after stale_seconds."""
+        if consumer_server not in {"vwp_server", "oa_server"} or not current_owner.strip() or stale_seconds < 60:
+            raise ValueError("Invalid stale job reclaim parameters")
+        with self.connect() as conn:
+            rows = conn.execute(sql.SQL(
+                "UPDATE {} SET state = 'pending', claim_owner = NULL, claimed_at = NULL, started_at = NULL, "
+                "row_version = row_version + 1, updated_at = GREATEST(created_at, CURRENT_TIMESTAMP), updated_by = %s "
+                "WHERE record_type = 'job' AND consumer_server = %s AND state = 'running' "
+                "AND (claim_owner IS NULL OR claim_owner <> %s) "
+                "AND updated_at < CURRENT_TIMESTAMP - make_interval(secs => %s) "
+                "RETURNING id, job_kind, parent_id"
+            ).format(self.table("di_area_power_tracking_record")),
+                (consumer_server, consumer_server, current_owner, int(stale_seconds)),
+            ).fetchall()
+            return rows
 
     @staticmethod
     def worker_heartbeat_key(consumer_server):

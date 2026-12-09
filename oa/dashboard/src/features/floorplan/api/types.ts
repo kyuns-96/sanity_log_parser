@@ -357,6 +357,16 @@ export interface MetricSlice {
     drv_d4_plus_pct?: string | number | null
     bins?: Record<string, string | number>
   }
+  power?: {
+    total_mw?: string | number | null
+    internal_mw?: string | number | null
+    switching_mw?: string | number | null
+    leakage_mw?: string | number | null
+    logic_mw?: string | number | null
+    sram_mw?: string | number | null
+    io_mw?: string | number | null
+    others_mw?: string | number | null
+  }
 }
 
 export interface FloorplanMetricsData {
@@ -364,9 +374,78 @@ export interface FloorplanMetricsData {
   version_id: string
   original_filename?: string
   process_label?: string
+  has_power?: boolean
+  area_design_stage?: string | null
+  fp_design_stage?: string | null
+  stage_mismatch?: boolean
+  fallback_block_latest?: boolean
   root_path?: string | null
   root: MetricSlice
   instances: (MetricSlice & { path: string; name: string; depth: number })[]
+}
+
+export interface FloorplanPpaFinding {
+  id: string
+  group_id?: string | null
+  current_path?: string | null
+  baseline_path?: string | null
+  verdict: 'unexpected' | 'needs_review' | 'expected' | 'minor' | string
+  cause: string
+  explanation: string
+  ranking_tags?: string[]
+  reasons?: string[]
+  area_delta?: number | null
+  area_delta_pct?: number | null
+  area_damped_pct?: number | null
+  power_delta_mw?: number | null
+  power_delta_pct?: number | null
+  power_damped_pct?: number | null
+}
+
+export interface FloorplanPpaHierDelta {
+  path: string
+  depth: number
+  area_current?: number | null
+  area_delta?: number | null
+  area_delta_pct?: number | null
+  power_current_mw?: number | null
+  power_delta_mw?: number | null
+  power_delta_pct?: number | null
+}
+
+export interface FloorplanPpaContext {
+  has_comparison: boolean
+  comparison_id?: string | null
+  current_upload_id?: string | null
+  baseline_upload_id?: string | null
+  baseline_fp_version_id?: string | null
+  root_delta?: {
+    root_path?: string | null
+    logic_area_baseline?: number | null
+    logic_area_current?: number | null
+    logic_area_delta?: number | null
+    logic_area_delta_pct?: number | null
+    power_baseline_mw?: number | null
+    power_current_mw?: number | null
+    power_delta_mw?: number | null
+    power_delta_pct?: number | null
+  } | null
+  triage?: {
+    ai_run_id: string
+    state?: string | null
+    counts: Record<string, number>
+    findings: FloorplanPpaFinding[]
+  } | null
+  per_hier_deltas: FloorplanPpaHierDelta[]
+  tracking?: {
+    round_id: string
+    net_ver?: string | null
+    deadline_date?: string | null
+    slot_count: number
+    completed_slots: number
+    counts: Record<string, number>
+    needs_attention: boolean
+  } | null
 }
 
 export interface PlacementProposal {

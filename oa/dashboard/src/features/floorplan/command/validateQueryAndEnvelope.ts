@@ -356,6 +356,39 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
       }
     }
 
+    case 'query.ppa_deltas': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      const metric = raw.metric === 'power' || raw.metric === 'area' ? raw.metric : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(pattern ? { pattern } : {}),
+          ...(metric ? { metric } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.ppa_triage': {
+      const verdict = typeof raw.verdict === 'string' && ['all', 'unexpected', 'needs_review', 'expected', 'minor'].includes(raw.verdict)
+        ? (raw.verdict as 'all' | 'unexpected' | 'needs_review' | 'expected' | 'minor')
+        : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(verdict ? { verdict } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.ppa_tracking':
+      return { ok: true, value: { type }, errors: [] }
+
     default:
       return { ok: false, errors: [`Unsupported query type: '${type || '(empty)'}'.`] }
   }
@@ -591,6 +624,8 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'ruler.clear': return '룰러 초기화'
     case 'ruler.set_options': return '룰러 옵션 변경'
     case 'pt.control': return `PT 타이밍 (${action.action})`
+    case 'ppa.highlight_findings': return 'PPA 이상치 도면 하이라이트'
+    case 'ppa.open_compare_split': return 'PPA 기준 도면 분할 비교'
     case 'tool.set': return `도구 '${action.tool}'`
     case 'capture.snapshot': return '화면 스냅샷 캡처'
     case 'bound.add_from_tcl': return 'CMU Bound Tcl 추가'

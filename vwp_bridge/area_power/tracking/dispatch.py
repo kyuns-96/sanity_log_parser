@@ -8,6 +8,7 @@ from uuid import UUID
 from common.area_power.analysis import advisory_lock, all_records, existing_dedupe
 from common.area_power.jsonutil import digest
 from common.area_power.tracking import (
+    CornerSpec,
     aggregate_block_tracking_row,
     block_mail_dedupe_key,
     evaluate_typical_and_same_condition,
@@ -24,7 +25,20 @@ from .context import iso_now, latest_one, now, parse_dt
 D = Decimal
 
 
-def slot_summary_from_run(db, conn, run: dict, comparison: dict, proj_cfg: dict, round_row: dict, *, is_full_chip: bool) -> dict[str, Any]:
+def _project_net_ver_order(db, conn, project_id: UUID) -> list[str]:
+    rounds = [r for r in all_records(db, conn, "tracking_round", project_id=project_id) if r.get("state") != "archived"]
+    rounds.sort(key=round_sort_key)
+    seen: list[str] = []
+    for r in rounds:
+        nv = (r.get("payload") or {}).get("net_ver")
+        if nv and nv not in seen:
+            seen.append(nv)
+    return seen
+
+
+def slot_summary_from_run(
+    db, conn, run: dict, comparison: dict, proj_cfg: dict, round_row: dict, *, is_full_chip: bool, slot_corner_id: str | None = None
+) -> dict[str, Any]:
     judgements = [row["payload"] for row in all_records(db, conn, "judgement", parent_id=run["id"])]
     counts = {
         "unexpected": sum(item.get("verdict") == "unexpected" for item in judgements),
@@ -48,13 +62,25 @@ def slot_summary_from_run(db, conn, run: dict, comparison: dict, proj_cfg: dict,
     pw_pct = ((c_pw - b_pw) / b_pw * D(100)).quantize(D("0.01")) if (b_pw and c_pw is not None) else None
 
     net_ver = round_row["payload"]["net_ver"]
-    power_target_spec = resolve_versioned_spec(proj_cfg.get("power_targets") or [], net_ver) if is_full_chip else None
+    net_ver_order = _project_net_ver_order(db, conn, round_row["project_id"])
+    power_target_spec = resolve_versioned_spec(proj_cfg.get("power_targets") or [], net_ver, net_ver_order=net_ver_order) if is_full_chip else None
     target_mw = D(str(power_target_spec["target_mw"])) if power_target_spec and power_target_spec.get("target_mw") is not None else None
+    typical_spec = resolve_versioned_spec(proj_cfg.get("typical_specs") or [], net_ver, net_ver_order=net_ver_order)
+    typical_cid = (
+        CornerSpec.model_validate(typical_spec["corner"]).corner_id()
+        if typical_spec and typical_spec.get("corner")
+        else None
+    )
+    is_typical_corner = bool(typical_cid and slot_corner_id == typical_cid) or (typical_cid is None and c_pw is not None)
+    separator = (((cu.get("input_contract") or {}).get("metadata") or {}).get("hierarchy_separator") or "/")
     power_eval = evaluate_typical_and_same_condition(
-        current_typical=cu,
-        baseline_typical=bu,
-        power_target_mw=target_mw,
+        current_typical=cu if is_typical_corner else None,
+        baseline_typical=bu if is_typical_corner else None,
+        same_condition_current=cu if c_pw is not None else None,
+        same_condition_baseline=bu if b_pw is not None else None,
+        power_target_mw=target_mw if is_typical_corner else None,
         expectations=run["payload"].get("approved_expectations") or [],
+        separator=separator,
     )
     highlights = []
     for item in judgements:
@@ -79,7 +105,22 @@ def slot_summary_from_run(db, conn, run: dict, comparison: dict, proj_cfg: dict,
                 "power_damped_pct": pwr_c.get("damped_pct") if pwr_ok else None,
                 "explanation": item.get("explanation") or "",
             })
-    highlights.sort(key=lambda h: (0 if h["verdict"] == "unexpected" else 1, h["path"]))
+
+    def _mag(v: Any) -> Decimal:
+        try:
+            return abs(D(str(v))) if v is not None else D(0)
+        except Exception:
+            return D(0)
+
+    highlights.sort(key=lambda h: (
+        0 if h["verdict"] == "unexpected" else 1,
+        0 if h.get("ranking_tags") else 1,
+        -_mag(h.get("power_delta_mw")),
+        -_mag(h.get("logic_area_delta")),
+        -_mag(h.get("power_damped_pct")),
+        -_mag(h.get("logic_area_damped_pct")),
+        str(h.get("path") or ""),
+    ))
     return {
         "counts": counts,
         "attribution": run["payload"].get("attribution"),
@@ -90,7 +131,7 @@ def slot_summary_from_run(db, conn, run: dict, comparison: dict, proj_cfg: dict,
         "power_current_mw": c_pw,
         "power_delta_pct": pw_pct,
         "power_evaluation": power_eval,
-        "highlights": highlights[:40],
+        "highlights": highlights[:60],
     }
 
 
@@ -229,6 +270,8 @@ def maybe_dispatch_top_mail(db, round_id: UUID, *, trigger: str = "all_completed
 
         full_chips, fc_counts, sub_counts = summarize_block_counts(blocks)
         recipients = rp.get("applied_config_snapshot", {}).get("top_recipients") or proj_cfg.get("top_recipients") or []
+        if not recipients:
+            return None
         snapshot = {
             "round_id": str(round_id),
             "project_id": str(round_row["project_id"]),
@@ -297,6 +340,7 @@ def on_triage_finished(db, settings, run: dict) -> None:
         summary = slot_summary_from_run(
             db, conn, run, comparison, proj_cfg, round_row,
             is_full_chip=bool(slot["payload"].get("is_full_chip")),
+            slot_corner_id=slot["payload"].get("corner_id"),
         )
         new_payload = {
             **slot["payload"],

@@ -136,16 +136,18 @@ def load_inputs(db, settings, comparison, *, observations=False):
             if upload is None or any(str(payload[f'{side}_{k}']) != str(upload[k]) for k in keys):
                 mapping_reason = 'mapping_selected_scope_mismatch'
         explicit_range = payload.get('valid_from_version_id') or payload.get('valid_through_version_id')
-        if not explicit_range and str(payload['current_version_id']) != str(cu['version_id']):
+        reuse_block_mapping = bool(comparison['payload'].get('tracking_mapping_reuse'))
+        if not explicit_range and not reuse_block_mapping and str(payload['current_version_id']) != str(cu['version_id']):
             mapping_reason = 'mapping_selected_scope_mismatch'
-        start = str(payload.get('valid_from_version_id') or payload['current_version_id'])
-        if start not in chain:
-            mapping_reason = 'mapping_version_interval_unresolved'
-        if payload.get('valid_through_version_id'):
-            with db.connect() as conn:
-                through_chain = version_chain(db, conn, payload['valid_through_version_id'])
-            if str(cu['version_id']) not in through_chain or start not in through_chain or through_chain.index(str(cu['version_id'])) > through_chain.index(start):
+        if not (reuse_block_mapping and not explicit_range):
+            start = str(payload.get('valid_from_version_id') or payload['current_version_id'])
+            if start not in chain:
                 mapping_reason = 'mapping_version_interval_unresolved'
+            if payload.get('valid_through_version_id'):
+                with db.connect() as conn:
+                    through_chain = version_chain(db, conn, payload['valid_through_version_id'])
+                if str(cu['version_id']) not in through_chain or start not in through_chain or through_chain.index(str(cu['version_id'])) > through_chain.index(start):
+                    mapping_reason = 'mapping_version_interval_unresolved'
     full_groups = resolve_groups(current, baseline, cm, bm, mapping, mapping_reason, comparison['payload'].get('correspondence'))
     groups = select_groups(full_groups, request, targets, cu, bu, cm, bm)
     return request, cu, bu, current, baseline, cm, bm, groups, chain, full_groups
@@ -276,8 +278,8 @@ class ObservationView:
 _VIEW_CACHE: OrderedDict[tuple[str, str], ObservationView] = OrderedDict()
 _VIEW_LOCK = threading.Lock()
 _VIEW_BUILDING: dict[tuple[str, str], threading.Lock] = {}
-VIEW_CACHE_SIZE = 4
-FROZEN_KEYS = ('request', 'frozen', 'result_format', 'calculation_contract', 'correspondence')
+VIEW_CACHE_SIZE = 16
+FROZEN_KEYS = ('request', 'frozen', 'result_format', 'calculation_contract', 'correspondence', 'tracking_mapping_reuse')
 DEFAULT_OBSERVED = ('total_area', 'pwr_all_total_mw')
 OBSERVABLE = tuple(metric for metric in METRICS if metric in DEFAULT_OBSERVED + OBSERVED_EXTRA + ('cts_area_pct',) + DRIVE_GROUP_METRICS)
 MAX_OBSERVED = 16
@@ -308,26 +310,32 @@ def observation_view(db, settings, comparison) -> ObservationView:
             _VIEW_CACHE.move_to_end(key)
             return _VIEW_CACHE[key]
         building = _VIEW_BUILDING.setdefault(key, threading.Lock())
-    with building:
+    try:
+        with building:
+            with _VIEW_LOCK:
+                if key in _VIEW_CACHE:
+                    return _VIEW_CACHE[key]
+            request, cu, bu, current, baseline, cm, bm, groups, chain, full_groups = load_inputs(db, settings, comparison, observations=True)
+            cu_meta = {k: v for k, v in cu.items() if k != 'csv_gzip'} if isinstance(cu, dict) else cu
+            bu_meta = {k: v for k, v in bu.items() if k != 'csv_gzip'} if isinstance(bu, dict) else bu
+            parents = group_tree(groups, cm.hierarchy_separator, bm.hierarchy_separator if bm else cm.hierarchy_separator)
+            order = sorted(range(len(groups)), key=lambda position: _area_key(groups[position], current, baseline))
+            children: dict[str | None, list[int]] = {}
+            for position in order:
+                children.setdefault(parents[groups[position].id], []).append(position)
+            view = ObservationView(request, cu_meta, bu_meta, current, baseline, cm, bm, groups, order, children,
+                                   {identifier: len(rows) for identifier, rows in children.items() if identifier is not None},
+                                   {group.id: position for position, group in enumerate(groups)},
+                                   [_group_size(group, current, baseline) for group in groups], parents)
+            with _VIEW_LOCK:
+                _VIEW_CACHE[key] = view
+                while len(_VIEW_CACHE) > VIEW_CACHE_SIZE:
+                    _VIEW_CACHE.popitem(last=False)
+            return view
+    finally:
         with _VIEW_LOCK:
-            if key in _VIEW_CACHE:
-                return _VIEW_CACHE[key]
-        request, cu, bu, current, baseline, cm, bm, groups, chain, full_groups = load_inputs(db, settings, comparison, observations=True)
-        parents = group_tree(groups, cm.hierarchy_separator, bm.hierarchy_separator if bm else cm.hierarchy_separator)
-        order = sorted(range(len(groups)), key=lambda position: _area_key(groups[position], current, baseline))
-        children: dict[str | None, list[int]] = {}
-        for position in order:
-            children.setdefault(parents[groups[position].id], []).append(position)
-        view = ObservationView(request, cu, bu, current, baseline, cm, bm, groups, order, children,
-                               {identifier: len(rows) for identifier, rows in children.items() if identifier is not None},
-                               {group.id: position for position, group in enumerate(groups)},
-                               [_group_size(group, current, baseline) for group in groups], parents)
-        with _VIEW_LOCK:
-            _VIEW_CACHE[key] = view
-            while len(_VIEW_CACHE) > VIEW_CACHE_SIZE:
-                _VIEW_CACHE.popitem(last=False)
-            _VIEW_BUILDING.pop(key, None)
-        return view
+            if _VIEW_BUILDING.get(key) is building:
+                _VIEW_BUILDING.pop(key, None)
 
 
 def comparison_observations(db, settings, comparison, offset=0, limit=200, search='', parent=None, metrics=None, min_area=None):

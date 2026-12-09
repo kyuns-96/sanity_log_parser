@@ -32,6 +32,7 @@ import {
   type EditableBlockage,
   type EffectiveMacroBox,
   type FloorplanMetricsData,
+  type FloorplanPpaContext,
   type FloorplanScene,
   type MacroBox,
   type MacroOverride,
@@ -129,6 +130,10 @@ interface FloorplanInspectorProps {
   onBlockageDrawKindChange?: (kind: BlockageKind | null) => void
   onEnsureHaloLayerOn?: () => void
   metrics: FloorplanMetricsData | null
+  ppaContext?: FloorplanPpaContext | null
+  onHighlightPpaFindings?: (verdicts?: string[]) => void
+  onOpenPpaSplitCompare?: () => void
+  onFocusPpaHier?: (path: string) => void
   activeDensityMap?: DensityMapMode
   onToggleDensityMap?: (mode: DensityMapMode) => void
   targetLvtPct?: number | null
@@ -351,6 +356,10 @@ export function FloorplanInspector({
   onBlockageDrawKindChange,
   onEnsureHaloLayerOn,
   metrics,
+  ppaContext = null,
+  onHighlightPpaFindings,
+  onOpenPpaSplitCompare,
+  onFocusPpaHier,
   activeDensityMap = 'off',
   onToggleDensityMap,
   targetLvtPct = null,
@@ -2227,6 +2236,17 @@ export function FloorplanInspector({
             )}
           </section>
 
+          {metrics?.stage_mismatch && (
+            <section className="fp-card" style={{ borderColor: 'var(--warn, #d97706)', background: 'rgba(245, 158, 11, 0.08)' }}>
+              <strong style={{ fontSize: '12px', color: 'var(--warn, #b45309)' }}>단계 불일치 주의</strong>
+              <p className="text-muted" style={{ fontSize: '11px', marginTop: '4px' }}>
+                {metrics.fallback_block_latest
+                  ? '현재 버전과 일치하는 Area/Power CSV가 없어 같은 블록의 최신 CSV를 대체 표시 중입니다.'
+                  : `연결된 CSV 단계(${String(metrics.area_design_stage || '?').toUpperCase()})와 도면 단계(${String(metrics.fp_design_stage || '?').toUpperCase()})가 다릅니다. 계층 구조가 일부 어긋날 수 있습니다.`}
+              </p>
+            </section>
+          )}
+
           {activeMetricSlice.slice ? (
             <>
               <section className="fp-card">
@@ -2241,6 +2261,31 @@ export function FloorplanInspector({
                   )}
                 </div>
               </section>
+
+              {activeMetricSlice.slice.power && (activeMetricSlice.slice.power.total_mw != null || activeMetricSlice.slice.power.internal_mw != null) && (
+                <section className="fp-card">
+                  <div className="fp-card-head">
+                    <h4>Power (mW)</h4>
+                    {onToggleDensityMap && (
+                      <button
+                        type="button"
+                        className={`fp-vt-llp-toggle${activeDensityMap === 'power_density' ? ' is-active' : ''}`}
+                        onClick={() => onToggleDensityMap(activeDensityMap === 'power_density' ? 'off' : 'power_density')}
+                      >
+                        {activeDensityMap === 'power_density' ? 'Power 히트맵 끄기' : 'Power 히트맵'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="fp-metric-grid">
+                    <div><span>Total</span><strong>{fmtMetric(activeMetricSlice.slice.power.total_mw, ' mW')}</strong></div>
+                    <div><span>Internal</span><strong>{fmtMetric(activeMetricSlice.slice.power.internal_mw, ' mW')}</strong></div>
+                    <div><span>Switching</span><strong>{fmtMetric(activeMetricSlice.slice.power.switching_mw, ' mW')}</strong></div>
+                    <div><span>Leakage</span><strong>{fmtMetric(activeMetricSlice.slice.power.leakage_mw, ' mW')}</strong></div>
+                    {activeMetricSlice.slice.power.logic_mw != null && <div><span>Logic</span><strong>{fmtMetric(activeMetricSlice.slice.power.logic_mw, ' mW')}</strong></div>}
+                    {activeMetricSlice.slice.power.sram_mw != null && <div><span>SRAM</span><strong>{fmtMetric(activeMetricSlice.slice.power.sram_mw, ' mW')}</strong></div>}
+                  </div>
+                </section>
+              )}
 
               <section className="fp-card">
                 <div className="fp-card-head">
@@ -2443,6 +2488,128 @@ export function FloorplanInspector({
               )}
               <p className="text-muted">이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.</p>
             </>
+          )}
+
+          {ppaContext && (ppaContext.has_comparison || ppaContext.tracking) && (
+            <section className="fp-card" aria-label="PPA 비교 및 AI 이상치 연동">
+              <div className="fp-card-head">
+                <h4>PPA 비교 · AI 이상치</h4>
+                {ppaContext.tracking && (
+                  <small className="fp-card-sub">
+                    {ppaContext.tracking.net_ver || '추적'} · 완료 {ppaContext.tracking.completed_slots}/{ppaContext.tracking.slot_count}
+                  </small>
+                )}
+              </div>
+              {ppaContext.root_delta && (
+                <div className="fp-metric-grid" style={{ marginBottom: '8px' }}>
+                  <div>
+                    <span>Logic Area Δ</span>
+                    <strong>
+                      {ppaContext.root_delta.logic_area_delta_pct != null
+                        ? `${ppaContext.root_delta.logic_area_delta_pct >= 0 ? '+' : ''}${ppaContext.root_delta.logic_area_delta_pct}%`
+                        : '-'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Total Power Δ</span>
+                    <strong>
+                      {ppaContext.root_delta.power_delta_mw != null
+                        ? `${ppaContext.root_delta.power_delta_mw >= 0 ? '+' : ''}${ppaContext.root_delta.power_delta_mw} mW`
+                        : '-'}
+                      {ppaContext.root_delta.power_delta_pct != null
+                        ? ` (${ppaContext.root_delta.power_delta_pct >= 0 ? '+' : ''}${ppaContext.root_delta.power_delta_pct}%)`
+                        : ''}
+                    </strong>
+                  </div>
+                </div>
+              )}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '8px' }}>
+                {onToggleDensityMap && ppaContext.per_hier_deltas.some(d => d.power_delta_pct != null) && (
+                  <button
+                    type="button"
+                    className={`fp-vt-llp-toggle${activeDensityMap === 'ppa_power_delta' ? ' is-active' : ''}`}
+                    onClick={() => onToggleDensityMap(activeDensityMap === 'ppa_power_delta' ? 'off' : 'ppa_power_delta')}
+                  >
+                    Power Δ 히트맵
+                  </button>
+                )}
+                {onToggleDensityMap && ppaContext.per_hier_deltas.some(d => d.area_delta_pct != null) && (
+                  <button
+                    type="button"
+                    className={`fp-vt-llp-toggle${activeDensityMap === 'ppa_area_delta' ? ' is-active' : ''}`}
+                    onClick={() => onToggleDensityMap(activeDensityMap === 'ppa_area_delta' ? 'off' : 'ppa_area_delta')}
+                  >
+                    Area Δ 히트맵
+                  </button>
+                )}
+                {onHighlightPpaFindings && (ppaContext.triage?.findings?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="fp-vt-llp-toggle"
+                    onClick={() => onHighlightPpaFindings(['unexpected', 'needs_review'])}
+                    title="이상·확인 필요 모듈을 도면에 색상으로 일괄 하이라이트"
+                  >
+                    이상치 하이라이트 ({(ppaContext.triage?.counts?.unexpected ?? 0) + (ppaContext.triage?.counts?.needs_review ?? 0)})
+                  </button>
+                )}
+                {onOpenPpaSplitCompare && ppaContext.baseline_fp_version_id && (
+                  <button
+                    type="button"
+                    className="fp-vt-llp-toggle"
+                    onClick={onOpenPpaSplitCompare}
+                    title="기준 프로젝트/버전 도면과 현재 도면을 Split View로 나란히 비교"
+                  >
+                    기준 도면 Split 비교
+                  </button>
+                )}
+              </div>
+              {ppaContext.triage && ppaContext.triage.findings.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '240px', overflowY: 'auto' }}>
+                  {ppaContext.triage.findings
+                    .filter(f => f.verdict === 'unexpected' || f.verdict === 'needs_review')
+                    .slice(0, 20)
+                    .map(f => {
+                      const path = f.current_path || f.baseline_path || ''
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => {
+                            if (path) {
+                              if (onFocusPpaHier) onFocusPpaHier(path)
+                              else onSelectModule(path)
+                            }
+                          }}
+                          style={{
+                            textAlign: 'left',
+                            padding: '5px 7px',
+                            borderRadius: '6px',
+                            border: `1px solid ${f.verdict === 'unexpected' ? 'rgba(220,38,38,0.4)' : 'rgba(217,119,6,0.4)'}`,
+                            background: f.verdict === 'unexpected' ? 'rgba(220,38,38,0.06)' : 'rgba(217,119,6,0.06)',
+                            cursor: 'pointer',
+                            fontSize: '11px',
+                          }}
+                          title={f.explanation}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                            <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              [{f.verdict === 'unexpected' ? '이상' : '확인'}] {path}
+                            </strong>
+                            <span style={{ flexShrink: 0, fontFamily: 'monospace' }}>
+                              {f.power_delta_mw != null ? `${f.power_delta_mw >= 0 ? '+' : ''}${f.power_delta_mw}mW` : (f.area_delta_pct != null ? `${f.area_delta_pct >= 0 ? '+' : ''}${f.area_delta_pct}%` : '')}
+                            </span>
+                          </div>
+                          {f.explanation && (
+                            <div className="text-muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '2px' }}>
+                              {f.explanation}
+                            </div>
+                          )}
+                        </button>
+                      )
+                    })}
+                </div>
+              )}
+            </section>
           )}
         </div>
       )}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { LoaderCircle, Mail, Search, Sparkles } from 'lucide-react'
+import { Check, LoaderCircle, Mail, MapPin, RotateCcw, Search, Sparkles } from 'lucide-react'
 import { array, date, format, formatPercent, object, request, text, triagePreviewSchema, triageResultSchema, triageRunsSchema, triageStartedSchema, unknownSchema, type Auth, type TriageItem, type TriagePreview, type TriageResult, type TriageRun } from './api'
 import { AnalysisDelete } from './AnalysisDelete'
 import { Button, useAction } from './components/workspace'
@@ -79,18 +79,19 @@ function shares(card: Record<string, unknown>, key: 'vth' | 'drive_groups' | 'dr
   return array(card[key]).map(object).slice(0, 5).map(share => `${shareLabel(text(share.name), key)} ${formatPercent(share.baseline_pct)}% → ${formatPercent(share.current_pct)}% (${signed(share.delta_pp, '%p')})`).join(', ')
 }
 
-export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onLocate }: {
+export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onLocate, onOpenFloorplan }: {
   auth: Auth
   comparisonId: string
   canWrite: boolean
   labels: { current: string; baseline: string }
   onItems: (items: TriageItem[]) => void
   onLocate: (item: TriageItem) => void
+  onOpenFloorplan?: (path: string) => void
 }) {
   const action = useAction()
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
-  const [thresholds, setThresholds] = useState({ area_increase_pct: '10', power_increase_pct: '10', noise_share_pct: '0.1', min_area: '50' })
+  const [thresholds, setThresholds] = useState({ area_increase_pct: '10', power_increase_pct: '10', noise_share_pct: '0.1', min_area: '50', decrease_pct: '25' })
   const [preview, setPreview] = useState<TriagePreview | null>(null)
   const [runs, setRuns] = useState<TriageRun[]>([])
   const [historyVersion, setHistoryVersion] = useState(0)
@@ -121,6 +122,14 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
     request(auth, `/triage/${encodeURIComponent(runId)}`, triageResultSchema, undefined, controller.signal).then(value => {
       if (controller.signal.aborted) return
       setResult(value); setLoadError(''); onItems(value.items)
+      // Hydrate persisted human exclusions from DB on load.
+      const persistedExcluded = new Set<string>()
+      for (const it of value.items) {
+        if (object(it.human_review).excluded_from_mail === true) persistedExcluded.add(it.group_id)
+      }
+      if (persistedExcluded.size > 0) {
+        setExcluded(prev => new Set([...prev, ...persistedExcluded]))
+      }
       if (value.server_time) {
         const parsed = Date.parse(value.server_time)
         if (Number.isFinite(parsed)) setServerOffset(parsed - Date.now())
@@ -163,9 +172,30 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
     if (alive.current) setTick(current => current + 1)
   }
 
+  async function saveHumanFeedback(item: TriageItem, patch: { verdict_override?: 'expected' | 'unexpected' | 'needs_review' | 'minor' | null; excluded_from_mail?: boolean; note?: string }) {
+    if (!item.id || !canWrite || auth.demo) return
+    const prev = object(item.human_review)
+    const nextOverride = patch.verdict_override !== undefined ? patch.verdict_override : ((text(prev.verdict_override) || null) as 'expected' | 'unexpected' | 'needs_review' | 'minor' | null)
+    const nextExcluded = patch.excluded_from_mail !== undefined ? patch.excluded_from_mail : Boolean(prev.excluded_from_mail)
+    const nextNote = patch.note !== undefined ? patch.note : text(prev.note)
+    await request(auth, `/triage/${encodeURIComponent(runId)}/judgements/${encodeURIComponent(item.id)}/feedback`, unknownSchema, {
+      verdict_override: nextOverride,
+      excluded_from_mail: nextExcluded,
+      note: nextNote,
+    })
+    if (alive.current) setTick(current => current + 1)
+  }
+
+  async function rerunFailedJob() {
+    if (!job?.id) return
+    await request(auth, `/jobs/${encodeURIComponent(job.id)}/rerun`, unknownSchema, { reason: 'triage_rerun' })
+    if (alive.current) setTick(current => current + 1)
+  }
+
   const context = object(run?.payload.side_context)
   const items = result?.items || []
-  const of = (verdict: string) => items.filter(item => item.verdict === verdict)
+  const effectiveVerdict = (item: TriageItem) => text(object(item.human_review).verdict_override) || item.verdict
+  const of = (verdict: string) => items.filter(item => effectiveVerdict(item) === verdict)
   const unexpectedList = of('unexpected')
   const needsReviewList = of('needs_review')
   const expectedAll = of('expected')
@@ -205,13 +235,23 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
       const rest = Math.max(0, Number(bucket.positive_count || rows.length) - Math.min(3, rows.length))
       return `하위 분산(${part === 'power' ? 'Power' : 'Area'}): ${topText}${rest > 0 ? ` 외 ${rest}개` : ''}`
     }).filter(Boolean)
-    return <li key={item.group_id} className={`triage-item verdict-${item.verdict}`}>
-      <label className="triage-exclude" title="메일에서 이 항목을 뺍니다"><input type="checkbox" checked={excluded.has(item.group_id)} onChange={event => { const next = new Set(excluded); if (event.target.checked) next.add(item.group_id); else next.delete(item.group_id); setExcluded(next) }} />제외</label>
+    const humanReview = object(item.human_review)
+    const dispVerdict = effectiveVerdict(item)
+    const targetPath = text(card.current_path) || text(card.baseline_path)
+    return <li key={item.group_id} className={`triage-item verdict-${dispVerdict}`}>
+      <label className="triage-exclude" title="메일에서 이 항목을 뺍니다 (DB에 저장됨)"><input type="checkbox" checked={excluded.has(item.group_id)} onChange={event => {
+        const checked = event.target.checked
+        const next = new Set(excluded)
+        if (checked) next.add(item.group_id); else next.delete(item.group_id)
+        setExcluded(next)
+        void saveHumanFeedback(item, { excluded_from_mail: checked }).catch(() => undefined)
+      }} />제외</label>
       <button type="button" onClick={() => onLocate(item)} title="표에서 이 instance로 이동">
         <span className="triage-head">
-          <span className={`verdict-tag verdict-${item.verdict}`}>{VERDICT_LABEL[item.verdict] || item.verdict}</span>
+          <span className={`verdict-tag verdict-${dispVerdict}`}>{VERDICT_LABEL[dispVerdict] || dispVerdict}</span>
+          {text(humanReview.verdict_override) && <span className="side-tag" title={`사람 확정 (${text(humanReview.reviewed_by)})`}>사람 확정</span>}
           {depth1Block && <span className="side-tag" title="소속 1단계 Sub-block">{depth1Block}</span>}
-          <strong>{text(card.current_path) || text(card.baseline_path)}</strong>
+          <strong>{targetPath}</strong>
           {object(item.card).watched === true && <span className="side-tag">주요</span>}
           {rankingTags.map(tag => <span key={tag} className="side-tag">{RANKING_LABEL[tag] || tag}</span>)}
           <span className="triage-delta">{summary(card)}</span>
@@ -224,6 +264,18 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
         {(item.quotes || []).length > 0 && <span className="triage-evidence">근거 메모: {(item.quotes || []).slice(0, 3).map(quote => `"${quote}"`).join(' / ')}</span>}
         {(flags.length > 0 || item.failed || ancestors.length > 0) && <span className="triage-flags">{[...flags, item.failed ? `AI 판정 실패(${text(item.failure)})` : '', ancestors.length ? `영향받은 상위 ${ancestors.slice(0, 3).join(', ')}` : ''].filter(Boolean).join(' · ')}</span>}
       </button>
+      <span className="triage-item-actions" style={{ display: 'inline-flex', gap: '4px', alignItems: 'center', flexShrink: 0 }}>
+        {onOpenFloorplan && targetPath && (
+          <Button variant="ghost" size="xs" onClick={() => onOpenFloorplan(targetPath)} title="Floorplan 도면에서 이 모듈 위치 보기">
+            <MapPin size={12} />도면
+          </Button>
+        )}
+        {canWrite && !auth.demo && item.id && dispVerdict !== 'expected' && (
+          <Button variant="ghost" size="xs" onClick={() => void action.run(() => saveHumanFeedback(item, { verdict_override: 'expected' }), '사람 확정(설명됨)으로 저장했습니다.')} title="확인 완료 — 설명됨으로 확정">
+            <Check size={12} />설명됨 확정
+          </Button>
+        )}
+      </span>
     </li>
   }
   const section = (title: string, list: TriageItem[], open = true) => <details className="triage-section" open={open} key={title}><summary>{title} · {list.length}건</summary>{list.length ? <ul>{list.map(renderItem)}</ul> : <p className="muted">없음</p>}</details>
@@ -231,7 +283,7 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
   return <section className="triage-panel" aria-label="AI 이상치 분석">
     <div className="triage-controls">
       <h3><Sparkles size={15} aria-hidden="true" />AI 분석</h3>
-      {([['area_increase_pct', 'Logic Area 증가 ≥', '%'], ['power_increase_pct', 'Total Power 증가 ≥', '%'], ['noise_share_pct', '기본 노이즈 비율', '%'], ['min_area', 'Logic Area 최소', '']] as const).map(([key, label, unit]) => <label key={key} className="browser-threshold">{label}<input type="text" inputMode="decimal" value={thresholds[key]} aria-invalid={!NUMBER.test(thresholds[key].trim())} onChange={event => { setThresholds({ ...thresholds, [key]: event.target.value }); setPreview(null) }} />{unit}{key === 'noise_share_pct' && <EffectiveFormulaHint compact noiseSharePct={thresholds.noise_share_pct.trim() || '0.1'} thresholdPct={thresholds.power_increase_pct.trim() || '10'} />}</label>)}
+      {([['area_increase_pct', 'Logic Area 증가 ≥', '%'], ['power_increase_pct', 'Total Power 증가 ≥', '%'], ['decrease_pct', '급감 감지 ≥', '%'], ['noise_share_pct', '기본 노이즈 비율', '%'], ['min_area', 'Logic Area 최소', '']] as const).map(([key, label, unit]) => <label key={key} className="browser-threshold">{label}<input type="text" inputMode="decimal" value={thresholds[key]} aria-invalid={!NUMBER.test(thresholds[key].trim())} onChange={event => { setThresholds({ ...thresholds, [key]: event.target.value }); setPreview(null) }} />{unit}{key === 'noise_share_pct' && <EffectiveFormulaHint compact noiseSharePct={thresholds.noise_share_pct.trim() || '0.1'} thresholdPct={thresholds.power_increase_pct.trim() || '10'} />}</label>)}
       <Button variant="outline" size="sm" disabled={action.busy || !valid} onClick={() => action.run(loadPreview, '후보를 계산했습니다.')}><Search size={14} />미리보기</Button>
       <Button size="sm" disabled={action.busy || !valid || !canWrite || preview?.over_limit === true} onClick={() => action.run(start, 'AI 분석을 요청했습니다. 진행 상황을 자동으로 갱신합니다.')}><Sparkles size={14} />AI 분석 실행</Button>
       {runs.length > 0 && <label className="triage-runs">지난 분석<select value={runId} onChange={event => { setExcluded(new Set()); setRunId(event.target.value) }}>{runs.map(row => <option key={row.id} value={row.id}>{date(row.created_at)} · {row.state}</option>)}</select></label>}
@@ -279,8 +331,8 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
         />
       )}
       {!isActive && run.payload.retry_limit != null && <p className="muted">자동 재시도 · 묶음당 최대 {format(run.payload.retry_limit)}회 · 전체 누적 {format(retryCalls)}회{modelDisplay ? ` · 모델 ${modelDisplay}` : ''}</p>}
-      {jobFailed && <p className="notice error" role="alert">중앙 VWP 작업 실행이 실패했습니다{object(job?.error_detail).code ? ` (${text(object(job?.error_detail).code)})` : ''}. VWP 작업자 로그와 AI 연결을 확인한 뒤 다시 실행하세요.</p>}
-      {run.state === 'failed' && <p className="notice error">이 분석은 완료되지 않았습니다{object(run.error_detail).code ? ` (${text(object(run.error_detail).code)})` : ''}. AI 판정을 받지 못한 {failedItems}건은 확인 필요로 남았습니다. AI 연결을 확인한 뒤 다시 실행하세요.</p>}
+      {jobFailed && <p className="notice error" role="alert">중앙 VWP 작업 실행이 실패했습니다{object(job?.error_detail).code ? ` (${text(object(job?.error_detail).code)})` : ''}. VWP 작업자 로그와 AI 연결을 확인한 뒤 다시 실행하세요.{canWrite && job?.id && <> <Button variant="outline" size="xs" disabled={action.busy} onClick={() => action.run(rerunFailedJob, '실패한 AI 작업을 재실행 요청했습니다.')}><RotateCcw size={12} />작업 재실행</Button></>}</p>}
+      {run.state === 'failed' && <p className="notice error">이 분석은 완료되지 않았습니다{object(run.error_detail).code ? ` (${text(object(run.error_detail).code)})` : ''}. AI 판정을 받지 못한 {failedItems}건은 확인 필요로 남았습니다. AI 연결을 확인한 뒤 다시 실행하세요.{canWrite && job?.id && <> <Button variant="outline" size="xs" disabled={action.busy} onClick={() => action.run(rerunFailedJob, '실패한 AI 작업을 재실행 요청했습니다.')}><RotateCcw size={12} />작업 재실행</Button></>}</p>}
       {(['power', 'area'] as const).map(part => object(context[part]).analyzed === false && <p className="notice warning" key={part}>{part === 'power' ? 'Power' : 'Area'}는 분석에서 뺐습니다 · {EXCLUSION_LABEL[text(object(context[part]).reason)] || text(object(context[part]).reason)}</p>)}
       {array(run.payload.missing_watched).length > 0 && <p className="notice warning">현재 실행에 없는 주요 instance · {array(run.payload.missing_watched).map(text).slice(0, 8).join(', ')}</p>}
       {!isActive && !jobFailed && items.length === 0 && <p className="muted">기준을 넘는 변화와 주요 instance가 없어 분석할 항목이 없습니다.</p>}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
-import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetMap, type BlockageKind, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
+import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetMap, type BlockageKind, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
 import { getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ModuleLayer, type PreparedModuleRegion } from './moduleContours'
 import type { CellPackStore } from './cellPack'
 import { areCellsDistinguishable, CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
@@ -14,7 +14,7 @@ import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from './netRouteP
 import { PinOverlayRenderer, type PinColorMode } from './pinGl'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstancePins } from './pinPack'
 import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary } from './routingPack'
-import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from './densityMap'
+import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasPowerHeatmapData, hasPpaDeltaHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from './densityMap'
 import { useVtTargetEditor } from './VtTargetEditor'
 import { buildRulerObstacles, type RulerDragGuide, type RulerItem, type RulerSnapResult } from './rulerGeometry'
 import { extractPtLookupCandidates, resolvePtTimingPaths, type PtTimingPath, type ResolvedPtTimingPath } from './ptTiming'
@@ -59,6 +59,7 @@ interface FloorplanCanvasProps {
   scene: FloorplanScene
   compareScene: FloorplanScene | null
   metrics?: FloorplanMetricsData | null
+  ppaContext?: FloorplanPpaContext | null
   cellPackStore?: CellPackStore | null
   cellNamePackStore?: CellNamePackStore | null
   pinPackStore?: PinPackStore | null
@@ -183,6 +184,7 @@ export function FloorplanCanvas({
   scene,
   compareScene,
   metrics = null,
+  ppaContext = null,
   cellPackStore = null,
   cellNamePackStore = null,
   pinPackStore = null,
@@ -805,6 +807,9 @@ export function FloorplanCanvas({
   const densityMap: DensityMapMode = captureViewState ? normalizeDensityMapMode(captureViewState.densityMap) : densityMapState
   const hasVtData = useMemo(() => hasVtHeatmapData(scene, metrics), [scene, metrics])
   const hasDriveData = useMemo(() => hasDriveHeatmapData(scene, metrics), [scene, metrics])
+  const hasPowerData = useMemo(() => hasPowerHeatmapData(metrics), [metrics])
+  const hasPpaAreaDelta = useMemo(() => hasPpaDeltaHeatmapData(ppaContext, 'ppa_area_delta'), [ppaContext])
+  const hasPpaPowerDelta = useMemo(() => hasPpaDeltaHeatmapData(ppaContext, 'ppa_power_delta'), [ppaContext])
   const selectDensityMap = (next: DensityMapMode) => {
     const mode = normalizeDensityMapMode(next)
     if (mode !== 'off' && densityDeltaOn) onDensityDeltaChange?.(false)
@@ -1328,8 +1333,9 @@ export function FloorplanCanvas({
       vtFocusClass,
       driveFocusBucket,
       driveMinPct,
+      ppaContext,
     )
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct])
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext])
   const vtLegendSpec = useMemo(
     () => (
       densityMapResult?.vtBreakdown
@@ -3244,6 +3250,9 @@ export function FloorplanCanvas({
         onColorByChange={onColorByChange}
         hasVtData={hasVtData}
         hasDriveData={hasDriveData}
+        hasPowerData={hasPowerData}
+        hasPpaAreaDelta={hasPpaAreaDelta}
+        hasPpaPowerDelta={hasPpaPowerDelta}
         hasRoutingPack={hasRoutingPack}
         routingGridCols={routingGridCols}
         routingGridRows={routingGridRows}

@@ -81,7 +81,22 @@ export function RunSelector({ label, project, selection, onChange, uploads, busy
 
   return <fieldset className="run-selector"><legend>{label} · {project.name}</legend><div className="run-fields">
     <Field label={`${label} Block`}><select value={selection.block} disabled={lockedBlock} onChange={event => { setSelectedRevKey(''); onChange({ ...emptySelection, block: event.target.value }); setPrevious('') }}><option value="">Block 선택</option>{project.blocks.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></Field>
-    <Field label={`${label} NET_VER`}><select value={selection.net} disabled={!block} onChange={event => { setSelectedRevKey(''); onChange({ ...selection, net: event.target.value, version: '', corner: '', upload: '' }); setPrevious('') }}><option value="">NET_VER 선택</option>{[...new Set(block?.versions.map(row => row.net_ver) || [])].map(value => <option key={value}>{value}</option>)}</select></Field>
+    <Field label={`${label} NET_VER`}><select value={selection.net} disabled={!block} onChange={event => {
+      const nextNet = event.target.value
+      setPrevious('')
+      const matching = (block?.versions || []).filter(row => row.net_ver === nextNet)
+      const groups = groupVersionsByRevision(matching)
+      // Unambiguous single-revision smart selection (never guesses across multiple revisions).
+      if (groups.length === 1) {
+        const group = groups[0]
+        setSelectedRevKey(group.key)
+        const autoVer = pickPreferredVersion(group.versions, block?.por?.version_id)?.id || ''
+        onChange({ ...selection, net: nextNet, version: autoVer, corner: '', upload: '' })
+      } else {
+        setSelectedRevKey('')
+        onChange({ ...selection, net: nextNet, version: '', corner: '', upload: '' })
+      }
+    }}><option value="">NET_VER 선택</option>{[...new Set(block?.versions.map(row => row.net_ver) || [])].map(value => <option key={value}>{value}</option>)}</select></Field>
     <Field label={`${label} REVISION`}><select value={activeRevKey} disabled={!block || !selection.net} onChange={event => {
       const nextKey = event.target.value
       setSelectedRevKey(nextKey)

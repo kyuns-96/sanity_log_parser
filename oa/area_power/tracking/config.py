@@ -25,14 +25,20 @@ from common.area_power.tracking import (
 from oa.sanity_ai_task_defaults import DEFAULT_AREA_RETRY_LIMIT
 from ..ai_context import pin_area_triage_task
 from ..schemas import reject
-from .overview import host_db, latest_one, require_admin
+from .overview import host_db, is_tracking_admin, latest_one, require_admin
+
+
+def _authorize_tracking_admin(service, conn, record) -> None:
+    """Verify Global Admin plus valid project/block scope without requiring redundant per-project grant."""
+    require_admin(service)
+    service.authorize(conn, record, write=not is_tracking_admin(service))
 
 
 def save_project_config(service, project_id: UUID, body: ProjectTrackingConfigInput, actor: str) -> dict[str, Any]:
     require_admin(service)
     with service.db.connect() as conn:
         project = service.db.record(conn, project_id, kind="project")
-        service.authorize(conn, project, write=True)
+        _authorize_tracking_admin(service, conn, project)
         service.lock(conn, ["tracking_project_config", str(project_id)])
         existing = latest_one(service, conn, "tracking_project_config", project_id=project_id)
         if existing:
@@ -73,7 +79,7 @@ def save_block_config(service, project_id: UUID, block_id: UUID, body: BlockTrac
         block = service.db.record(conn, block_id, kind="block")
         if block.get("project_id") != project_id:
             reject("Block does not belong to the chosen project.", "scope_mismatch")
-        service.authorize(conn, block, write=True)
+        _authorize_tracking_admin(service, conn, block)
         service.lock(conn, ["tracking_block_config", str(project_id), str(block_id)])
         existing = latest_one(service, conn, "tracking_block_config", project_id=project_id, block_id=block_id)
         if existing:
@@ -175,7 +181,7 @@ def save_round(service, project_id: UUID, body: RoundInput, actor: str) -> dict[
     require_admin(service)
     with service.db.connect() as conn:
         project = service.db.record(conn, project_id, kind="project")
-        service.authorize(conn, project, write=True)
+        _authorize_tracking_admin(service, conn, project)
         for bid in body.target_block_ids:
             block = service.db.record(conn, bid, kind="block")
             if block.get("project_id") != project_id:
@@ -201,7 +207,7 @@ def save_round(service, project_id: UUID, body: RoundInput, actor: str) -> dict[
             "power_target": resolve_versioned_spec(proj_cfg.get("power_targets") or [], body.net_ver),
         }
         if existing is not None:
-            service.authorize(conn, existing, write=True)
+            _authorize_tracking_admin(service, conn, existing)
             if body.expected_row_version is not None and body.expected_row_version != existing["row_version"]:
                 reject("NET_VER round changed; reload before editing.", "conflict", 409)
             payload = {
@@ -240,7 +246,7 @@ def reconcile_round(service, round_id: UUID, actor: str) -> dict[str, Any]:
     require_admin(service)
     with service.db.connect() as conn:
         round_row = service.db.record(conn, round_id, kind="tracking_round")
-        service.authorize(conn, round_row, write=True)
+        _authorize_tracking_admin(service, conn, round_row)
         job = service.db.enqueue(
             conn, "compare", actor=actor, parent_id=round_id,
             payload={"reason": "manual_reconcile"},
@@ -258,7 +264,7 @@ def save_expectation(
         block = service.db.record(conn, block_id, kind="block")
         if block.get("project_id") != project_id:
             reject("Block does not belong to the chosen project.", "scope_mismatch")
-        service.authorize(conn, block, write=True)
+        _authorize_tracking_admin(service, conn, block)
         previous = None
         if entity_id is not None:
             service.lock(conn, ["tracking_expectation", str(entity_id)])
@@ -294,12 +300,12 @@ def propose_expectations(service, project_id: UUID, block_id: UUID, body: Expect
         block = service.db.record(conn, block_id, kind="block")
         if block.get("project_id") != project_id:
             reject("Block does not belong to the chosen project.", "scope_mismatch")
-        service.authorize(conn, block, write=True)
+        _authorize_tracking_admin(service, conn, block)
         key = digest(["expected_change_proposal", actor.user_id, str(body.request_id)])
         advisory_lock(conn, key)
         old = existing_dedupe(service.db.raw, conn, "expected_change_proposal", key)
         if old:
-            service.authorize(conn, old, write=True)
+            _authorize_tracking_admin(service, conn, old)
             return {"id": old["id"], "state": old["state"]}
         pin, retry_limit = pin_area_triage_task(service.access, host.db, vwp_only=True)
         if pin["AREA_TRIAGE"].get("error"):
@@ -326,7 +332,7 @@ def approve_expectations(service, proposal_id: UUID, body: ExpectationApprovalIn
     require_admin(service)
     with service.db.connect() as conn:
         run = service.db.record(conn, proposal_id, kind="expected_change_proposal", lock=True)
-        service.authorize(conn, run, write=True)
+        _authorize_tracking_admin(service, conn, run)
         if run["state"] != "completed":
             reject("Expectation proposal is not completed yet.", "proposal_not_ready", 409)
         choices = (run["payload"].get("result") or {}).get("expectations") or []

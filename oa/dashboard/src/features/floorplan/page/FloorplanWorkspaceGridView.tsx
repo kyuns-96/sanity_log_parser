@@ -22,7 +22,7 @@ import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry
 import { type PinPackStore } from '../pinPack'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
-import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
+import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import { EMPTY_OVERRIDES_MAP, INSPECTOR_MIN_WIDTH, writeStoredInspectorWidth } from './pageHelpers'
 
@@ -281,6 +281,10 @@ export interface FloorplanWorkspaceGridViewProps {
   openPublishDialog: () => void
   detailLoadSeq: number
   onTopBusResolvedColors?: (colorByBusName: Record<string, string>) => void
+  ppaContext?: FloorplanPpaContext | null
+  onHighlightPpaFindings?: (verdicts?: string[]) => void
+  onOpenPpaSplitCompare?: () => void
+  onFocusPpaHier?: (path: string) => void
 }
 
 export function FloorplanWorkspaceGridView({
@@ -538,6 +542,10 @@ export function FloorplanWorkspaceGridView({
   openPublishDialog,
   detailLoadSeq,
   onTopBusResolvedColors,
+  ppaContext = null,
+  onHighlightPpaFindings,
+  onOpenPpaSplitCompare,
+  onFocusPpaHier,
 }: FloorplanWorkspaceGridViewProps) {
   return (
     <div
@@ -770,6 +778,7 @@ export function FloorplanWorkspaceGridView({
                     scene={detail.scene}
                     compareScene={detail.compare_scene}
                     metrics={detail.metrics}
+                    ppaContext={ppaContext}
                     cellPackStore={cellPackStore}
                     cellNamePackStore={cellNamePackStore}
                     pinPackStore={pinPackStore}
@@ -1162,6 +1171,10 @@ export function FloorplanWorkspaceGridView({
               onBlockageDrawKindChange={isSecondaryFocused ? undefined : setBlockageDrawKind}
               onEnsureHaloLayerOn={isSecondaryFocused ? undefined : handleEnsureHaloLayerOn}
               metrics={isSecondaryFocused ? focusedSecondaryBinding!.metrics : (detail?.metrics || null)}
+              ppaContext={isSecondaryFocused ? null : ppaContext}
+              onHighlightPpaFindings={isSecondaryFocused ? undefined : onHighlightPpaFindings}
+              onOpenPpaSplitCompare={isSecondaryFocused ? undefined : onOpenPpaSplitCompare}
+              onFocusPpaHier={isSecondaryFocused ? undefined : onFocusPpaHier}
               activeDensityMap={isSecondaryFocused ? focusedSecondaryBinding!.activeDensityMap : activeDensityMap}
               onToggleDensityMap={isSecondaryFocused ? focusedSecondaryBinding!.onToggleDensityMap : handleToggleDensityMap}
               targetLvtPct={isSecondaryFocused ? focusedSecondaryBinding!.targetLvtPct : primaryTargetLvtPct}

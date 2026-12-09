@@ -1488,6 +1488,34 @@ export async function executeViewCategoryAction(
           break
         }
 
+        case 'ppa.highlight_findings': {
+          if (!host.ppaContext?.triage?.findings?.length) {
+            record(false, '연결된 PPA AI 이상치 분석 결과가 없습니다.')
+            break
+          }
+          if (!host.highlightPpaFindings) {
+            record(false, 'PPA 이상치 하이라이트 기능이 준비되지 않았습니다.')
+            break
+          }
+          host.highlightPpaFindings(action.verdicts ?? ['unexpected', 'needs_review'])
+          record(true, 'PPA 이상치 모듈을 도면에 하이라이트했습니다.')
+          break
+        }
+
+        case 'ppa.open_compare_split': {
+          if (!host.ppaContext?.baseline_fp_version_id) {
+            record(false, 'PPA 비교 기준 버전에 대응하는 Floorplan 도면이 없습니다.')
+            break
+          }
+          if (!host.openPpaSplitCompare) {
+            record(false, 'PPA 기준 분할 비교 기능이 준비되지 않았습니다.')
+            break
+          }
+          host.openPpaSplitCompare()
+          record(true, 'PPA 기준 도면과 현재 도면을 Split View로 열었습니다.')
+          break
+        }
+
         case 'tool.set': {
           host.setTool(action.tool)
           record(true, `도구 모드 '${action.tool}' 전환`)

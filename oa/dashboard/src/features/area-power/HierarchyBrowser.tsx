@@ -136,8 +136,10 @@ function unchanged(row: BrowserRow) {
   return !!row.result && overall(row) === 'comparable' && keys.every(metric => sign(value(row, metric, 'delta')) === 0)
 }
 
-export function HierarchyBrowser({ roots, childrenOf, onRequestChildren, flat, hasResult, separator, columns, onColumns, minArea, onMinArea, labels, gateBases, unitSwitch, marks, locate }: {
+export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChildren, flat, hasResult, separator, columns, onColumns, minArea, onMinArea, labels, gateBases, unitSwitch, marks, locate, onOpenFloorplan }: {
   roots: BrowserRow[]
+  /** Unfiltered design root rows used for Effective Δ% reference so search mode never double-counts ancestors+descendants. */
+  designRoots?: BrowserRow[]
   childrenOf: (row: BrowserRow) => ChildState | undefined
   onRequestChildren?: (key: string, offset: number) => void
   flat: boolean
@@ -154,6 +156,8 @@ export function HierarchyBrowser({ roots, childrenOf, onRequestChildren, flat, h
   marks?: Map<string, string>
   /** Open these ancestor rows, then select the row `id`. */
   locate?: { ancestors: string[]; id: string; nonce: number } | null
+  /** Deep-link a hierarchy path to Floorplan Review. */
+  onOpenFloorplan?: (path: string) => void
 }) {
   const sideName = (side: 'baseline' | 'current') => `${side === 'baseline' ? '기준' : '현재'}${labels[side] ? ` · ${labels[side]}` : ''}`
   const displayMetric = (metric: MetricDef) => gateBases && metric.id.endsWith('_area')
@@ -211,10 +215,17 @@ export function HierarchyBrowser({ roots, childrenOf, onRequestChildren, flat, h
   }, [gateBases])
 
   // Symmetric positive root reference per metric group (s = 0.10%, p = 10% => eps = 1.0% of Root).
+  // In search/flat mode, use designRoots (or non-overlapping top-level rows) to prevent summing ancestors + descendants.
   const rootRefs = useMemo(() => {
     const ZERO = fraction(0n)
     const TWO = fraction(2n)
-    const mappedRoots = projectRow ? roots.map(projectRow) : roots
+    const refSource = designRoots && designRoots.length > 0
+      ? designRoots
+      : flat
+        ? roots.filter(r => (r.current?.depth ?? r.baseline?.depth) === 0)
+        : roots
+    const effectiveSource = refSource.length > 0 ? refSource : roots.slice(0, 1)
+    const mappedRoots = projectRow ? effectiveSource.map(projectRow) : effectiveSource
     const sideSum = (key: string, side: 'baseline' | 'current'): Fraction | null => {
       let acc = ZERO, found = false
       for (const r of mappedRoots) {
@@ -234,7 +245,7 @@ export function HierarchyBrowser({ roots, childrenOf, onRequestChildren, flat, h
     const powerTotal = symRef('pwr_all_total_mw')
     const totalCells = symRef('total_cells')
     return { logicArea, totalArea, powerTotal, totalCells }
-  }, [roots, projectRow])
+  }, [roots, designRoots, flat, projectRow])
 
   function rootForMetric(metricId: string): Fraction {
     if (metricId === 'logic_area' || metricId === 'cts_area' || metricId === 'others_area') return rootRefs.logicArea
@@ -657,7 +668,7 @@ export function HierarchyBrowser({ roots, childrenOf, onRequestChildren, flat, h
     </div>
     {!flat && <p className="browser-keys">↑↓ 이동 · → 펼치기 · ← 접기 · Alt+↑↓ 차이 이동</p>}
     {current && <dl className="browser-detail" aria-live="polite">
-      <div><dt title={sideName('current')}>{sideName('current')}</dt><dd>{current.row.currentPaths.join(' + ') || '대응 없음'}</dd></div>
+      <div><dt title={sideName('current')}>{sideName('current')}</dt><dd>{current.row.currentPaths.join(' + ') || '대응 없음'}{onOpenFloorplan && current.row.currentPaths[0] && <> <Button variant="outline" size="xs" onClick={() => onOpenFloorplan(current.row.currentPaths[0])}>Floorplan에서 보기 →</Button></>}</dd></div>
       <div><dt title={sideName('baseline')}>{sideName('baseline')}</dt><dd>{current.row.baselinePaths.join(' + ') || '대응 없음'}</dd></div>
       {metrics.map(metric => {
         const sc = !metric.ratio ? scaleMetrics(current.row, metric) : null

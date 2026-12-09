@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -190,6 +191,9 @@ def persist_failure(db, job, error):
                 db.update_record(conn, subject['id'], ACTOR, payload=payload)
         elif subject['record_type'] in ('mapping_proposal', 'expected_change_proposal'):
             db.update_record(conn, subject['id'], ACTOR, state='failed', error_detail=error)
+        elif subject['record_type'] == 'tracking_slot':
+            payload = {**subject['payload'], 'status': 'failed', 'status_reason': error.get('code') or 'slot_failed'}
+            db.update_record(conn, subject['id'], ACTOR, state='failed', payload=payload, error_detail=error)
         elif subject['record_type'] == 'ai_run':
             if subject['state'] not in ('completed', 'failed'):
                 payload = dict(subject['payload'])
@@ -295,15 +299,26 @@ class ProcessingWorker:
             return job
 
     def _run(self):
+        last_deadline_sweep = 0.0
         try:
+            if hasattr(self.db, 'reclaim_stale_jobs'):
+                try:
+                    reclaimed = self.db.reclaim_stale_jobs('vwp_server', self.owner)
+                    if reclaimed:
+                        LOG.warning('Reclaimed %d stale running VWP job(s)', len(reclaimed))
+                except Exception as exc:
+                    LOG.warning('Stale job reclaim skipped: %s', type(exc).__name__)
             while not self._stopping.is_set():
                 consumed = consume_once(self.db, self.settings, self.owner, claim_job=self._claim_job,
                                         on_job_state=self._set_job_state)
-                if not consumed:
+                now_mono = time.monotonic()
+                if not consumed or (now_mono - last_deadline_sweep) >= 60.0:
                     try:
                         check_deadlines(self.db)
+                        last_deadline_sweep = now_mono
                     except Exception as exc:
                         LOG.warning('Deadline sweep skipped: %s', type(exc).__name__)
+                if not consumed:
                     self._stopping.wait(self.settings.worker_poll_seconds)
         except BaseException as exc:
             self._failed.set()

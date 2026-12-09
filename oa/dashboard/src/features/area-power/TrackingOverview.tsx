@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, CalendarClock, CheckCircle2 } from 'lucide-react'
+import { AlertTriangle, CalendarClock, CheckCircle2, MapPin, TrendingUp } from 'lucide-react'
 import { cornerKey, format, formatCornerLabel, object, request, text, type Auth, type Upload } from './api'
 import { Badge, Button } from './components/workspace'
 import type { AtlasProject } from '@/features/atlas/atlasContext'
+import { useDashboardNavigation } from '@/lib/dashboardMode'
+import { appUrl } from '@/lib/appUrl'
 import {
   SLOT_STATE_LABEL,
   trackingMailSnapshotSchema,
@@ -259,10 +261,47 @@ export function TrackingOverview({
     return null
   }
 
+  const navigateDashboard = useDashboardNavigation()
   const totalBlocks = activeRound ? activeRound.full_chip_counts.total + activeRound.sub_block_counts.total : 0
   const completedBlocks = activeRound ? activeRound.full_chip_counts.completed + activeRound.sub_block_counts.completed : 0
   const progressPct = totalBlocks > 0 ? Math.round((completedBlocks / totalBlocks) * 100) : 0
   const latestDetectedNet = knownNetVers.length ? knownNetVers[knownNetVers.length - 1] : ''
+
+  // Multi-NET_VER trend points (oldest -> newest) for Full-chip or top block
+  const trendPoints = useMemo(() => {
+    if (rounds.length < 2) return []
+    const chrono = [...rounds].reverse()
+    return chrono.map(r => {
+      const fc = r.blocks.find(b => b.is_full_chip) || r.blocks[0]
+      const typMwRaw = fc ? object(object(fc.power_evaluation).typical).current_mw : null
+      const pwrCorner = fc?.corners.find(c => c.power_current_mw != null)
+      const areaCorner = fc?.corners.find(c => c.logic_area_delta_pct != null)
+      const powerMw = typMwRaw != null ? Number(typMwRaw) : (pwrCorner?.power_current_mw != null ? Number(pwrCorner.power_current_mw) : null)
+      const areaDeltaPct = areaCorner?.logic_area_delta_pct != null ? Number(areaCorner.logic_area_delta_pct) : null
+      const unexpected = r.blocks.reduce((sum, b) => sum + Number(b.totals?.unexpected ?? 0), 0)
+      return {
+        netVer: r.net_ver,
+        blockName: fc?.block_name || '',
+        powerMw: Number.isFinite(powerMw) ? powerMw : null,
+        areaDeltaPct: Number.isFinite(areaDeltaPct) ? areaDeltaPct : null,
+        unexpected,
+      }
+    }).filter(p => p.powerMw !== null || p.areaDeltaPct !== null)
+  }, [rounds])
+
+  function openBlockFloorplan(row: TrackingBlockRow, comparisonId?: string | null) {
+    const blk = project.blocks.find(b => b.area_id === row.block_id || b.name === row.block_name)
+    const params = new URLSearchParams({ page: 'floorplan', project: project.id })
+    if (blk) {
+      params.set('block', blk.id)
+      const matchedVer = activeRound
+        ? blk.versions.find(v => v.net_ver === activeRound.net_ver) || blk.versions[0]
+        : blk.versions[0]
+      if (matchedVer) params.set('version', matchedVer.id)
+    }
+    if (comparisonId) params.set('comparison', comparisonId)
+    void navigateDashboard(appUrl(`/?${params.toString()}`))
+  }
 
   return (
     <div className="tracking-overview">
@@ -297,6 +336,40 @@ export function TrackingOverview({
         blockCount={project.blocks.length}
         uploadCount={projectUploads.length}
       />
+
+      {trendPoints.length >= 2 && (
+        <section className="panel" aria-label="NET_VER PPA 추세" style={{ padding: '12px 16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}>
+              <TrendingUp size={15} aria-hidden="true" />
+              NET_VER 추세 ({trendPoints[0].blockName || project.name} · {trendPoints.length}회차)
+            </strong>
+            <small className="muted">Power (mW) · Logic Area Δ% · 전체 이상 건수</small>
+          </div>
+          <div style={{ display: 'flex', gap: '12px', overflowX: 'auto', alignItems: 'flex-end', paddingBottom: '4px' }}>
+            {(() => {
+              const pVals = trendPoints.map(p => p.powerMw).filter((v): v is number => v !== null)
+              const pMax = pVals.length ? Math.max(...pVals) : 1
+              const pMin = pVals.length ? Math.min(...pVals) : 0
+              const pSpan = Math.max(pMax - pMin, pMax * 0.1, 1)
+              return trendPoints.map(pt => {
+                const pctH = pt.powerMw != null ? Math.max(16, Math.round(((pt.powerMw - (pMin - pSpan * 0.2)) / (pSpan * 1.4)) * 56)) : 12
+                return (
+                  <div key={pt.netVer} style={{ minWidth: '88px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px', fontSize: '11px' }}>
+                    <span className="muted">{pt.powerMw != null ? `${pt.powerMw.toFixed(1)} mW` : '—'}</span>
+                    <div style={{ width: '32px', height: '58px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+                      <div style={{ width: '100%', height: `${pctH}px`, borderRadius: '4px 4px 0 0', background: pt.unexpected > 0 ? 'var(--danger, #e11d48)' : 'var(--accent, #2563eb)', opacity: 0.85 }} />
+                    </div>
+                    <strong>{pt.netVer}</strong>
+                    <span className="muted">{pt.areaDeltaPct != null ? `Area ${pt.areaDeltaPct >= 0 ? '+' : ''}${pt.areaDeltaPct.toFixed(1)}%` : ''}</span>
+                    {pt.unexpected > 0 && <span className="verdict-pill is-danger" style={{ fontSize: '10px', padding: '0 5px' }}>이상 {pt.unexpected}</span>}
+                  </div>
+                )
+              })
+            })()}
+          </div>
+        </section>
+      )}
 
       {loading && !data ? (
         <p className="muted">프로젝트 현황을 불러오는 중…</p>
@@ -375,7 +448,19 @@ export function TrackingOverview({
                       </td>
                       <td>
                         <div className="tracking-corner-chips">
-                          {row.corners.map(c => (
+                          {row.corners.map(c => c.comparison_id ? (
+                            <button
+                              key={c.corner_id}
+                              type="button"
+                              className={`tracking-chip status-${c.status}`}
+                              style={{ cursor: 'pointer', border: 'none', font: 'inherit' }}
+                              title={`${c.corner_label} 비교 결과 열기${c.status_reason ? ` · ${c.status_reason}` : ''}`}
+                              onClick={() => onOpenResult({ blockId: row.block_id, comparisonId: c.comparison_id!, uploadId: c.upload_id || undefined, baselineUploadId: c.baseline_upload_id || undefined })}
+                            >
+                              {c.corner_label} · {SLOT_STATE_LABEL[c.status] || c.status}
+                              {c.last_failed_upload ? ' (수정 실패)' : ''}
+                            </button>
+                          ) : (
                             <span key={c.corner_id} className={`tracking-chip status-${c.status}`} title={c.status_reason || ''}>
                               {c.corner_label} · {SLOT_STATE_LABEL[c.status] || c.status}
                               {c.last_failed_upload ? ' (수정 실패)' : ''}
@@ -420,7 +505,17 @@ export function TrackingOverview({
                       <td>
                         <div className="tracking-status-action">
                           <span>{row.status_summary}</span>
-                          {rowAction && <Button variant="outline" size="sm" onClick={rowAction.run}>{rowAction.label} →</Button>}
+                          <div style={{ display: 'inline-flex', gap: '4px', flexWrap: 'wrap' }}>
+                            {rowAction && <Button variant="outline" size="sm" onClick={rowAction.run}>{rowAction.label} →</Button>}
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              title="Floorplan 도면에서 이 블록 보기"
+                              onClick={() => openBlockFloorplan(row, row.corners.find(c => c.comparison_id)?.comparison_id)}
+                            >
+                              <MapPin size={13} />도면
+                            </Button>
+                          </div>
                         </div>
                       </td>
                     </tr>

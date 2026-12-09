@@ -130,6 +130,9 @@ def ensure_comparison(db, settings, current_upload: dict, baseline_upload: dict,
     key, payload = build_comparison_dedupe_and_payload(
         request_data, current_upload, baseline_upload, designation=designation, policy_unconfigured=True
     )
+    if mapping_id is not None:
+        payload = {**payload, "tracking_mapping_reuse": True}
+        key = digest([key.hex(), "tracking_mapping_reuse"])
 
     with db.connect() as conn:
         advisory_lock(conn, key)
@@ -161,7 +164,11 @@ def resolve_baseline_upload(db, conn, block_cfg: dict, corner: CornerSpec) -> di
     cid = corner.corner_id()
     ref = next((r for r in (block_cfg.get("approved_baselines") or []) if r.get("corner_id") == cid), None)
     if ref and ref.get("upload_id"):
-        return db.upload(conn, UUID(str(ref["upload_id"])))
+        try:
+            return db.upload(conn, UUID(str(ref["upload_id"])))
+        except DomainError as exc:
+            if exc.code != "not_found":
+                raise
     bvid = block_cfg.get("baseline_version_id")
     bpid = block_cfg.get("baseline_project_id")
     bbid = block_cfg.get("baseline_block_id")

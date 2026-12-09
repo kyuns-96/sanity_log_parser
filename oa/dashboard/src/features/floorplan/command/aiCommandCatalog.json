@@ -238,6 +238,14 @@
       "tier": 0,
       "hint": "PT 타이밍 경로 제어"
     },
+    "ppa.highlight_findings": {
+      "tier": 0,
+      "hint": "PPA 이상치 도면 하이라이트"
+    },
+    "ppa.open_compare_split": {
+      "tier": 0,
+      "hint": "PPA 기준 도면 분할 비교"
+    },
     "tool.set": {
       "tier": 0,
       "hint": "도구 모드 전환"
@@ -497,6 +505,15 @@
     },
     "query.metrics": {
       "hint": "지표 조회"
+    },
+    "query.ppa_deltas": {
+      "hint": "PPA 증감 델타 조회"
+    },
+    "query.ppa_triage": {
+      "hint": "PPA AI 이상치 조회"
+    },
+    "query.ppa_tracking": {
+      "hint": "PPA NET_VER 추적 현황 조회"
     },
     "query.steps": {
       "hint": "Step 목록 조회"

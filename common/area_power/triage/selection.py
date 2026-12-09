@@ -14,13 +14,15 @@ ENGINE = 'instance-triage-v1'
 PROMPT_VERSION = 'instance-triage-1'
 BATCH_SIZE = 20
 MAX_ITEMS = 400
-ROLLUP_SHARE = D('0.8')
 CONCENTRATED_ROLLUP_SHARE = D('0.75')
+ROLLUP_SHARE = CONCENTRATED_ROLLUP_SHARE
 DEFAULT_NOISE_SHARE_PCT = D('0.1')
+DEFAULT_DECREASE_PCT = D(25)
 TOP_K_RANKING = 10
 VERDICTS = ('expected', 'unexpected', 'needs_review', 'minor')
 CAUSES = ('note', 'vth_shift', 'drive_shift', 'new_instance', 'unknown')
 AREA, POWER_TOTAL = 'logic_area', 'pwr_all_total_mw'
+SRAM_AREA, IO_AREA = 'sram_area', 'io_area'
 # Run payload keys an explicit rerun must carry over unchanged.
 RUN_KEYS = (
     'engine', 'retry_limit', 'thresholds', 'notes', 'note_warnings', 'same_rtl', 'watched_paths', 'process',
@@ -35,8 +37,9 @@ class Thresholds(BaseModel):
     power_increase_pct: Decimal = D(10)
     min_area: Decimal = D(50)
     noise_share_pct: Decimal = DEFAULT_NOISE_SHARE_PCT
+    decrease_pct: Decimal = DEFAULT_DECREASE_PCT
 
-    @field_validator('area_increase_pct', 'power_increase_pct', 'min_area', 'noise_share_pct')
+    @field_validator('area_increase_pct', 'power_increase_pct', 'min_area', 'noise_share_pct', 'decrease_pct')
     @classmethod
     def finite_nonnegative(cls, value):
         if not value.is_finite() or value < 0:
@@ -120,10 +123,10 @@ def side_context(view, current_process=None, baseline_process=None) -> dict:
         )
         area = {'analyzed': True, 'unconfirmed': unconfirmed, 'reason': None}
     left, right = (current_process or '').strip(), (baseline_process or '').strip()
-    if not area_only_pair and not same_corner:
+    if same_project:
+        library = 'same' if (not left or not right or left == right) else 'different'
+    elif not area_only_pair and not same_corner:
         library = 'different'
-    elif same_project:
-        library = 'same'
     elif left and right:
         library = 'same' if left == right else 'different'
     else:
@@ -268,7 +271,7 @@ def dominant_subblocks(view, context) -> dict[str, dict]:
             'rest_delta': D(0),
             'rest_share_pct': None,
         }
-        if root_delta is not None and root_delta > 0 and depth1:
+        if depth1:
             contribs = []
             for pos in depth1:
                 g = view.groups[pos]
@@ -280,6 +283,7 @@ def dominant_subblocks(view, context) -> dict[str, dict]:
                     contribs.append((d, pos, g, b, c, raw_p))
             contribs.sort(key=lambda row: (-row[0], row[1]))
             top_rows, rest_rows = contribs[:5], contribs[5:]
+            pos_root = root_delta is not None and root_delta > 0
             entry['items'] = [
                 {
                     'path': _group_label(g),
@@ -287,7 +291,7 @@ def dominant_subblocks(view, context) -> dict[str, dict]:
                     'current': c,
                     'delta': d,
                     'delta_pct': _pct(raw_p),
-                    'share_of_increase_pct': _pct(d / root_delta * D(100)),
+                    'share_of_increase_pct': _pct(d / root_delta * D(100)) if pos_root else None,
                 }
                 for d, _pos, g, b, c, raw_p in top_rows
             ]
@@ -295,7 +299,7 @@ def dominant_subblocks(view, context) -> dict[str, dict]:
                 rest_delta = sum((row[0] for row in rest_rows), D(0))
                 entry['rest_count'] = len(rest_rows)
                 entry['rest_delta'] = rest_delta
-                entry['rest_share_pct'] = _pct(rest_delta / root_delta * D(100))
+                entry['rest_share_pct'] = _pct(rest_delta / root_delta * D(100)) if pos_root else None
         out[part] = entry
     return out
 
@@ -378,11 +382,13 @@ def select_items(view, thresholds: Thresholds, watched_paths, context) -> Select
                 if qual_children and qual_sum >= CONCENTRATED_ROLLUP_SHARE * delta:
                     absorbed[key][position] = [row[1] for row in qual_children]
             elif top2_sum >= CONCENTRATED_ROLLUP_SHARE * delta:
+                qual_top2 = [row for row in pos_children[:2] if is_cand(row[1])]
+                qual_top2_sum = sum((row[0] for row in qual_top2), D(0))
                 if pos_children[0][0] >= CONCENTRATED_ROLLUP_SHARE * delta:
                     if is_cand(pos_children[0][1]):
                         absorbed[key][position] = [pos_children[0][1]]
-                elif len(pos_children) >= 2 and (is_cand(pos_children[0][1]) or is_cand(pos_children[1][1])):
-                    absorbed[key][position] = [c for _, c in pos_children[:2] if is_cand(c)]
+                elif len(pos_children) >= 2 and qual_top2 and qual_top2_sum >= CONCENTRATED_ROLLUP_SHARE * delta:
+                    absorbed[key][position] = [c for _, c in qual_top2]
             elif len(pos_children) >= 3 and total_child_sum >= CONCENTRATED_ROLLUP_SHARE * delta:
                 distributed_parents[key].add(position)
 
@@ -466,11 +472,70 @@ def select_items(view, thresholds: Thresholds, watched_paths, context) -> Select
         else:
             missing.append(path)
 
+    # Detect severe unexpected drops (e.g. tied-off/pruned datapath or broken VCD/SAIF)
+    # and significant SRAM/IO macro area jumps invisible to logic_area-only screening.
+    decreases_by_key: dict[str, set[int]] = {AREA: set(), POWER_TOTAL: set()}
+    macro_area_increases: dict[str, set[int]] = {SRAM_AREA: set(), IO_AREA: set()}
+    dec_thr = thresholds.decrease_pct
+    if dec_thr > 0:
+        for key, part in ((AREA, 'area'), (POWER_TOTAL, 'power')):
+            if key not in params_by_key:
+                continue
+            _thr, delta_0, eps = params_by_key[key]
+            drop_pool: list[tuple[Decimal, Decimal, int]] = []
+            for position, group in enumerate(groups):
+                if not group.current_paths or not group.baseline_paths or group.reason:
+                    continue
+                if key == AREA and not large(position):
+                    continue
+                b, c = _sides(view, group, key)
+                delta, damped = _damped_pct(b, c, eps)
+                if delta is None or delta >= 0 or damped is None:
+                    continue
+                if abs(damped) >= dec_thr and (delta_0 <= 0 or abs(delta) >= delta_0):
+                    drop_pool.append((abs(delta), abs(damped), position))
+            drop_pool.sort(key=lambda r: (-r[0], -r[1], r[2]))
+            # Keep deepest non-ancestor drop roots (avoid flooding with full ancestor chains)
+            drop_positions = [r[2] for r in drop_pool[:TOP_K_RANKING]]
+            drop_set = set(drop_positions)
+            for pos in drop_positions:
+                has_drop_child = any(ch in drop_set for ch in view.children.get(groups[pos].id, []))
+                if not has_drop_child:
+                    decreases_by_key[key].add(pos)
+
+    if context['area']['analyzed']:
+        total_root_ref = _root_reference(view, 'total_area')
+        m_delta_0, m_eps = _noise_params(total_root_ref, thresholds.noise_share_pct, thresholds.area_increase_pct)
+        for mkey in (SRAM_AREA, IO_AREA):
+            m_pool: list[tuple[Decimal, Decimal, int]] = []
+            for position, group in enumerate(groups):
+                if not group.current_paths or (group.baseline_paths and group.reason):
+                    continue
+                if not large(position):
+                    continue
+                b, c = _sides_with_new_zero(view, group, mkey)
+                delta, damped = _damped_pct(b, c, m_eps)
+                if delta is None or delta <= 0 or damped is None:
+                    continue
+                if delta >= max(thresholds.min_area, m_delta_0) and damped >= thresholds.area_increase_pct:
+                    m_pool.append((delta, damped, position))
+            m_pool.sort(key=lambda r: (-r[0], -r[1], r[2]))
+            m_top = [r[2] for r in m_pool[:TOP_K_RANKING]]
+            m_set = set(m_top)
+            for pos in m_top:
+                has_m_child = any(ch in m_set for ch in view.children.get(groups[pos].id, []))
+                if not has_m_child:
+                    macro_area_increases[mkey].add(pos)
+
     names = {AREA: 'area_increase', POWER_TOTAL: 'power_increase'}
+    dec_names = {AREA: 'area_decrease', POWER_TOTAL: 'power_decrease'}
+    macro_names = {SRAM_AREA: 'sram_area_increase', IO_AREA: 'io_area_increase'}
     part_names = {AREA: 'area', POWER_TOTAL: 'power'}
     items: dict[int, Item] = {}
     for position in view.order:
         reasons = [names[key] for key in (AREA, POWER_TOTAL) if position in selected_by_key[key]]
+        reasons.extend(dec_names[key] for key in (AREA, POWER_TOTAL) if position in decreases_by_key[key])
+        reasons.extend(macro_names[mkey] for mkey in (SRAM_AREA, IO_AREA) if position in macro_area_increases[mkey])
         if position in new_instances and position not in nested_new:
             if reasons or (not context['area']['analyzed'] and not context['power']['analyzed']):
                 reasons.append('new_instance')
