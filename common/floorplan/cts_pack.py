@@ -1,11 +1,12 @@
-"""Anonymized EDA Clock Tree Pack (`DAFPCTS1` v1) codec & strict validator.
+"""EDA Clock Tree Pack (`DAFPCTS1` v1) codec & strict validator.
 
-SECURITY CONTRACT:
-- Stores ONLY anonymized clock tree topology (node_id/parent_id/depth/role/coords/timing/fanout),
-  anonymized sink-pin coordinates/depth/timing/bound affiliation, Floorplan Bound polygons,
+DATA & SECURITY CONTRACT (updated 2026-12-09):
+- Stores clock tree topology (node_id/parent_id/depth/role/coords/timing/fanout),
+  sink-pin coordinates/depth/timing/bound affiliation, sink FF/Latch/Macro instance names
+  (front-coded `sink_names` blocks, consistent with `DAFPNAME` v1), Floorplan Bound polygons,
   Hard Macro CLK pin summaries, and clock-net (`+ USE CLOCK`) routed wire geometry.
-- NEVER stores std-cell / FF leaf instance names, library cell master names (Vth / drive),
-  signal net names, PG (`SPECIALNETS`) geometry, or raw DEF/LEF text.
+- NEVER stores library cell master names (Vth / drive), signal net names,
+  PG (`SPECIALNETS`) geometry, or raw DEF/LEF text.
 - Index JSON is strictly validated with Pydantic `extra="forbid"`.
 - Every artifact (index or data part) is strictly <= 3.5 MiB so both `di_design_artifact`
   (`artifact_kind='clock_tree'`) and temporary JSONB fallback accept it with zero schema changes.
@@ -39,6 +40,8 @@ MAX_CTS_PACK_ARTIFACT_BYTES = 3_670_016  # 3.5 MiB
 MAX_CTS_PACK_BODY_BYTES = MAX_CTS_PACK_ARTIFACT_BYTES - CTS_PACK_HEADER_SIZE
 MAX_CTS_INDEX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024  # 16 MiB zip-bomb guard
 MAX_CTS_BLOCK_ITEMS = 120_000  # Keeps every compressed SoA block safely below 3.5 MiB
+MAX_CTS_SINK_NAME_LEN = 512
+TARGET_RAW_BYTES_PER_SINK_NAME_BLOCK = 2 * 1024 * 1024  # Flush sink_names block early for long paths
 
 CTS_NO_TIMING_I32 = -2_147_483_648
 CTS_NO_SKEW_I16 = -32_768
@@ -91,6 +94,15 @@ CTS_ROUTE_FLAG_SHIELD = 1 << 3
 
 def _is_printable(value: str) -> bool:
     return all(ord(ch) >= 32 and ord(ch) != 127 for ch in value)
+
+
+def _sanitize_sink_name(value: str) -> str:
+    s = value.strip()
+    if not s:
+        return ""
+    if not _is_printable(s):
+        s = "".join(ch for ch in s if ord(ch) >= 32 and ord(ch) != 127)
+    return s[:MAX_CTS_SINK_NAME_LEN]
 
 
 def quantize_coord_u16(val: float, lo: float, hi: float) -> int:
@@ -270,7 +282,7 @@ class CtsMacroSink(BaseModel):
 
 class CtsPackBlockRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["nodes", "sinks", "routes"]
+    kind: Literal["nodes", "sinks", "routes", "sink_names"]
     part_no: int = Field(ge=0, le=65_535)
     offset: int = Field(ge=0)
     length: int = Field(gt=0)
@@ -382,6 +394,12 @@ class CtsPackIndex(BaseModel):
                 raise ValueError(f"block references unknown part_no {blk.part_no}.")
             if blk.offset + blk.length > part_limits[blk.part_no]:
                 raise ValueError(f"block slice [{blk.offset}:{blk.offset + blk.length}] exceeds part {blk.part_no}.")
+        sink_block_items = sum(blk.item_count for blk in self.blocks if blk.kind == "sinks")
+        sink_name_block_items = sum(blk.item_count for blk in self.blocks if blk.kind == "sink_names")
+        if sink_name_block_items > 0 and sink_name_block_items != sink_block_items:
+            raise ValueError(
+                f"sink_names block item_count ({sink_name_block_items}) must equal sinks item_count ({sink_block_items})."
+            )
         return self
 
 
@@ -659,6 +677,67 @@ def decode_cts_routes_block(comp: bytes) -> dict[str, array]:
     return out
 
 
+def encode_cts_sink_names_block(names: list[str]) -> tuple[bytes, int]:
+    """Encode front-coded UTF-8 sink instance names (1-to-1 with `sinks` order) into zlib bytes.
+
+    Layout:
+      u32 LE n
+      repeat n times:
+        u16 LE prefix_len (shared UTF-8 byte prefix with previous non-empty entry)
+        u16 LE suffix_len
+        bytes[suffix_len]
+    """
+    n = len(names)
+    out = bytearray()
+    out.extend(struct.pack("<I", n))
+    prev = b""
+    for raw_name in names:
+        clean = _sanitize_sink_name(raw_name)
+        cur = clean.encode("utf-8") if clean else b""
+        if not cur:
+            out.extend(b"\x00\x00\x00\x00")
+            continue
+        lim = min(len(prev), len(cur), 65_535)
+        plen = 0
+        while plen < lim and prev[plen] == cur[plen]:
+            plen += 1
+        suffix = cur[plen:]
+        if len(suffix) > 65_535:
+            suffix = suffix[:65_535]
+            cur = prev[:plen] + suffix
+        out.extend(struct.pack("<HH", plen, len(suffix)))
+        out.extend(suffix)
+        prev = cur
+    raw = bytes(out)
+    return zlib.compress(raw, level=6), len(raw)
+
+
+def decode_cts_sink_names_block(comp: bytes) -> list[str]:
+    raw = _decompress_bounded(comp, 32 * 1024 * 1024)
+    mv = memoryview(raw)
+    if len(mv) < 4:
+        raise DomainError("Truncated CTS sink_names block.", code="invalid_cts_pack", status_code=422)
+    (n,) = struct.unpack_from("<I", mv, 0)
+    off = 4
+    names: list[str] = []
+    prev = b""
+    for _ in range(n):
+        if off + 4 > len(mv):
+            raise DomainError("Truncated CTS sink_names entry.", code="invalid_cts_pack", status_code=422)
+        plen, slen = struct.unpack_from("<HH", mv, off)
+        off += 4
+        if plen == 0 and slen == 0:
+            names.append("")
+            continue
+        if plen > len(prev) or off + slen > len(mv):
+            raise DomainError("Corrupt CTS sink_names entry.", code="invalid_cts_pack", status_code=422)
+        cur = prev[:plen] + bytes(mv[off : off + slen])
+        off += slen
+        prev = cur
+        names.append(cur.decode("utf-8", errors="replace"))
+    return names
+
+
 def build_cts_pack_artifacts(
     *,
     fp_ver: str,
@@ -676,6 +755,7 @@ def build_cts_pack_artifacts(
     node_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int, int, int, int]],
     sink_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]],
     route_rows: list[tuple[int, int, int, int, int, int, int, int, int]],
+    sink_names: list[str] | None = None,
     clock_sets: list[CtsClockSet] | None = None,
     clock_policy: CtsClockPolicyMode | None = None,
     unmatched_clock_nets: list[CtsUnmatchedClockSummary] | None = None,
@@ -691,7 +771,7 @@ def build_cts_pack_artifacts(
     part_bodies: list[bytearray] = [bytearray()]
     uncompressed_total = 0
 
-    def _append_block(kind: Literal["nodes", "sinks", "routes"], comp: bytes, item_count: int) -> None:
+    def _append_block(kind: Literal["nodes", "sinks", "routes", "sink_names"], comp: bytes, item_count: int) -> None:
         if len(comp) > MAX_CTS_PACK_BODY_BYTES:
             raise DomainError(
                 f"Single CTS {kind} block exceeds 3.5 MiB limit ({len(comp)} bytes).",
@@ -715,12 +795,54 @@ def build_cts_pack_artifacts(
         uncompressed_total += raw_len
         _append_block("nodes", comp, len(chunk))
 
-    sorted_sinks = sorted(sink_rows, key=lambda r: (r[2], r[0], r[9], r[8]))
+    if sink_names is not None:
+        if len(sink_names) != len(sink_rows):
+            raise ValueError(f"sink_names length ({len(sink_names)}) must match sink_rows length ({len(sink_rows)}).")
+        norm_sink_names = [_sanitize_sink_name(nm) for nm in sink_names]
+        has_any_sink_name = any(norm_sink_names)
+        sink_order = sorted(
+            range(len(sink_rows)),
+            key=lambda idx: (
+                sink_rows[idx][2],
+                sink_rows[idx][0],
+                sink_rows[idx][9],
+                sink_rows[idx][8],
+                norm_sink_names[idx],
+            ),
+        )
+        sorted_sinks = [sink_rows[idx] for idx in sink_order]
+        sorted_sink_names = [norm_sink_names[idx] for idx in sink_order]
+    else:
+        has_any_sink_name = False
+        sorted_sinks = sorted(sink_rows, key=lambda r: (r[2], r[0], r[9], r[8]))
+        sorted_sink_names = []
+
     for i in range(0, len(sorted_sinks), MAX_CTS_BLOCK_ITEMS):
         chunk = sorted_sinks[i : i + MAX_CTS_BLOCK_ITEMS]
         comp, raw_len = encode_cts_sinks_block(chunk)
         uncompressed_total += raw_len
         _append_block("sinks", comp, len(chunk))
+
+    if has_any_sink_name:
+        name_chunk: list[str] = []
+        raw_est = 4
+        for nm in sorted_sink_names:
+            est_entry = 4 + len(nm)
+            if name_chunk and (
+                len(name_chunk) >= MAX_CTS_BLOCK_ITEMS
+                or raw_est + est_entry > TARGET_RAW_BYTES_PER_SINK_NAME_BLOCK
+            ):
+                comp, raw_len = encode_cts_sink_names_block(name_chunk)
+                uncompressed_total += raw_len
+                _append_block("sink_names", comp, len(name_chunk))
+                name_chunk = []
+                raw_est = 4
+            name_chunk.append(nm)
+            raw_est += est_entry
+        if name_chunk:
+            comp, raw_len = encode_cts_sink_names_block(name_chunk)
+            uncompressed_total += raw_len
+            _append_block("sink_names", comp, len(name_chunk))
 
     sorted_routes = sorted(route_rows, key=lambda r: (r[0], r[6], r[5], r[8], r[1], r[2]))
     for i in range(0, len(sorted_routes), MAX_CTS_BLOCK_ITEMS):

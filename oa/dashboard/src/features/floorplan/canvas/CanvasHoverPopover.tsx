@@ -84,7 +84,7 @@ export function CanvasHoverPopover({
             className="fp-macro-popover fp-sink-popover"
             role="tooltip"
             style={{
-              transform: `translate(${Math.min(Math.max(10, sinkTipPos.x + 14), Math.max(10, stageSize.w - 255))}px, ${Math.min(Math.max(10, sinkTipPos.y + 14), Math.max(10, stageSize.h - 135))}px)`,
+              transform: `translate(${Math.min(Math.max(10, sinkTipPos.x + 14), Math.max(10, stageSize.w - 270))}px, ${Math.min(Math.max(10, sinkTipPos.y + 14), Math.max(10, stageSize.h - 145))}px)`,
             }}
           >
             <div className="fp-pop-head">

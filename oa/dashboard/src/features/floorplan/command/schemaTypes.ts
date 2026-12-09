@@ -184,8 +184,9 @@ export type FloorplanAction =
     }
   | {
       type: 'cts.focus_sink'
-      mode: 'worst_latency' | 'worst_skew' | 'oob' | 'index'
+      mode: 'worst_latency' | 'worst_skew' | 'oob' | 'index' | 'name'
       sinkIdx?: number
+      pattern?: string
       clock?: string
       minZoom?: number
       pane?: PaneTarget
@@ -578,6 +579,7 @@ export type FloorplanQuery =
   | {
       type: 'query.cts_sinks'
       clock?: string
+      pattern?: string
       status?: 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | 'ff'
       sortBy?: 'arrival' | 'skew_abs' | 'depth' | 'slew'
       limit?: number

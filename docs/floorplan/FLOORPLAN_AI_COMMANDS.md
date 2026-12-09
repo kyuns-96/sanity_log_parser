@@ -95,7 +95,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ### A4. CTS 클럭 트리 분석 (4)
 - `cts.set_state` — CTS 오버레이 전체 제어 (`enabled?`, `clock?`, `includeDerivedClocks?`, `colorBy?: "depth"|"subtree"|"icg"|"latency"|"skew"|"slew"|"clock"|"bound"`, `routeColorBy?`, `subtreeBuckets?: 8|12|20`, `selectedNodeId?`, `longestPathClocks?`, `showLongestPathGenPoints?`, `showLongestPathSinks?`, `fitLongestPaths?`, `showSinks?`, `showMacroSinks?`, `showBounds?`, `showClockCells?`, `showTrunkRoutes?`, `showLeafRoutes?`, `highlightNdrShield?`, `selectedDepth?`, `latencyRangePs?`, `skewRangePs?`, `boundName?`)
-- `cts.focus_sink` — 최악 Latency/Skew/OOB/인덱스 Sink 포커스 (`mode`, `sinkIdx?`, `clock?`, `minZoom?`)
+- `cts.focus_sink` — 최악 Latency/Skew/OOB/인덱스/인스턴스명 Sink 포커스 (`mode`, `sinkIdx?`, `pattern?`, `clock?`, `minZoom?`)
 - `cts.open_tab` — CTS 우측 독 탭 전환 (`tab: "overview"|"sinks"|"tree"`)
 - `cts.open_tree_split` — 분할 창에 CTS 클럭 트리 뷰 열기 (`axis?: "row"|"col"`, `graphMode?: "hierarchy"|"latency"|"levels"|"hist"`)
 
@@ -125,7 +125,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ### Review 조회 툴 (23 Queries)
 - 통합 EDA 조회(3): `get_cells`, `get_nets`, `get_pins`
-- 도면·분석·메타 조회(20): `query.context`, `query.macros`, `query.modules`, `query.cts_clocks`, `query.cts_sinks`, `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`), `query.bounds_oob`, `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`, `query.placement_brief`
+- 도면·분석·메타 조회(20): `query.context`, `query.macros`, `query.modules`, `query.cts_clocks`, `query.cts_sinks` (`clock?`, `pattern?`, `status?`, `sortBy?`, `limit?`), `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`), `query.bounds_oob`, `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`, `query.placement_brief`
 
 ---
 

@@ -48,7 +48,7 @@ _REVIEW_PINS_ROUTES_CELLS_SECTION = """
 _REVIEW_CTS_SECTION = """
 CTS Actions (has_cts_pack=true일 때만):
 - cts.set_state{enabled?,clock?,includeDerivedClocks?,colorBy?:"depth"|"subtree"|"icg"|"latency"|"skew"|"slew"|"clock"|"bound",routeColorBy?:"metal"|"depth"|"clock"|"trunk_leaf",subtreeBuckets?:8|12|20,selectedNodeId?,longestPathClocks?:[...],showLongestPathGenPoints?,showLongestPathSinks?,fitLongestPaths?,showSinks?,showMacroSinks?,showBounds?,showClockCells?,showTrunkRoutes?,showLeafRoutes?,highlightNdrShield?,selectedDepth?,latencyRangePs?,skewRangePs?,boundName?}
-- cts.focus_sink{mode:"worst_latency"|"worst_skew"|"oob"|"index",sinkIdx?,clock?,minZoom?}, cts.open_tab{tab:"overview"|"sinks"|"tree"}, cts.open_tree_split{axis?:"row"|"col",graphMode?:"hierarchy"|"latency"|"levels"|"hist"}"""
+- cts.focus_sink{mode:"worst_latency"|"worst_skew"|"oob"|"index"|"name",sinkIdx?,pattern?,clock?,minZoom?}, cts.open_tab{tab:"overview"|"sinks"|"tree"}, cts.open_tree_split{axis?:"row"|"col",graphMode?:"hierarchy"|"latency"|"levels"|"hist"}"""
 
 _REVIEW_BOUND_SECTION = """
 Bound & Placement Blockage Actions:
@@ -80,7 +80,7 @@ _REVIEW_QUERY_SECTION = """
 1) get_cells{pattern?,cellType?:"all"|"macro"|"sram"|"ff"|"lat"|"seq"|"normal",module?,side?,bbox?,near?,radiusUm?,master?,bistGroup?,limit?:1..80}
 2) get_nets{pattern?,netType?:"all"|"signal"|"clock"|"bus",layer?,bbox?,limit?}
 3) get_pins{pattern?,cell?,pinScope?:"all"|"port"|"macro"|"cell",direction?,side?,layer?,bbox?,limit?}
-4) 도면/분석 조회: query.context{}, query.macros{pattern?,master?,kind?,bistGroup?,side?,bbox?,sortBy?,limit?}, query.modules{pattern?,parentPath?,maxDepth?,sortBy?,limit?}, query.cts_clocks{pattern?,limit?}, query.cts_sinks{clock?,status?,sortBy?,limit?}, query.cts_details{section?:"summary"|"longest_paths"|"bounds"|"skew_groups",limit?}, query.hotspots{mode:"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"|"density_delta",routingLayer?,thresholdPct?,topN?}, query.bounds_oob{limit?}, query.blockages{includeDeleted?,kind?,limit?}, query.net_routes_diff{statusFilter?,pattern?,limit?}, query.route_matched_pins{direction?,limit?}, query.pt_paths{limit?}, query.review_items{section?:"all"|"pins"|"ahb"|"datapaths"|"verdicts"|"blockages"}, query.workspace_catalog{section?:"all"|"projects"|"presets"|"uploads"}, query.metrics{pattern?,limit?}, query.steps{}, query.versions{pattern?,limit?}, query.checklist_views{itemQuery?}, query.sandbox_drc{}, query.placement_brief{}"""
+4) 도면/분석 조회: query.context{}, query.macros{pattern?,master?,kind?,bistGroup?,side?,bbox?,sortBy?,limit?}, query.modules{pattern?,parentPath?,maxDepth?,sortBy?,limit?}, query.cts_clocks{pattern?,limit?}, query.cts_sinks{clock?,pattern?,status?,sortBy?,limit?}, query.cts_details{section?:"summary"|"longest_paths"|"bounds"|"skew_groups",limit?}, query.hotspots{mode:"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"|"density_delta",routingLayer?,thresholdPct?,topN?}, query.bounds_oob{limit?}, query.blockages{includeDeleted?,kind?,limit?}, query.net_routes_diff{statusFilter?,pattern?,limit?}, query.route_matched_pins{direction?,limit?}, query.pt_paths{limit?}, query.review_items{section?:"all"|"pins"|"ahb"|"datapaths"|"verdicts"|"blockages"}, query.workspace_catalog{section?:"all"|"projects"|"presets"|"uploads"}, query.metrics{pattern?,limit?}, query.steps{}, query.versions{pattern?,limit?}, query.checklist_views{itemQuery?}, query.sandbox_drc{}, query.placement_brief{}"""
 
 _COMPUTE_SECTION = """
 계산 툴 (면적·거리·합계·평균·비율·Util·개수·좌표 산출 등 숫자 계산은 암산하지 말고 반드시 사용):

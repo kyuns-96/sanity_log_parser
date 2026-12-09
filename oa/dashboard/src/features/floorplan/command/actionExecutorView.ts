@@ -1027,6 +1027,7 @@ export async function executeViewCategoryAction(
             const qRes = runFloorplanQuery(host, {
               type: 'query.cts_sinks',
               clock: action.clock,
+              pattern: action.pattern,
               status: action.mode === 'oob' ? 'oob' : 'all',
               sortBy: action.mode === 'worst_latency' ? 'arrival' : 'skew_abs',
               limit: 1,

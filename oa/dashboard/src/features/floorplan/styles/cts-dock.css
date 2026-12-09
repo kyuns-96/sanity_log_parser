@@ -839,9 +839,15 @@
   position: absolute;
   top: 0;
   left: 0;
-  width: 244px;
+  width: 260px;
   pointer-events: none;
   z-index: 12;
+}
+.fp-sink-popover > strong {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .fp-sink-pop-grid {
   display: grid;
