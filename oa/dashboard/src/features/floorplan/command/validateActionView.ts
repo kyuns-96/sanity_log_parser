@@ -587,12 +587,16 @@ export function validateViewCategoryAction(
 
     case 'cts.focus_sink': {
       const mode = raw.mode
-      if (mode !== 'worst_latency' && mode !== 'worst_skew' && mode !== 'oob' && mode !== 'index') {
-        return { ok: false, errors: ["cts.focus_sink requires mode: 'worst_latency' | 'worst_skew' | 'oob' | 'index'."] }
+      if (mode !== 'worst_latency' && mode !== 'worst_skew' && mode !== 'oob' && mode !== 'index' && mode !== 'name') {
+        return { ok: false, errors: ["cts.focus_sink requires mode: 'worst_latency' | 'worst_skew' | 'oob' | 'index' | 'name'."] }
       }
       const sinkIdx = asFiniteNumber(raw.sinkIdx)
       if (mode === 'index' && sinkIdx === undefined) {
         return { ok: false, errors: ['cts.focus_sink with mode="index" requires numeric sinkIdx.'] }
+      }
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      if (mode === 'name' && !pattern) {
+        return { ok: false, errors: ['cts.focus_sink with mode="name" requires non-empty pattern.'] }
       }
       const clock = asNonEmptyString(raw.clock, 160)
       const minZoom = asFiniteNumber(raw.minZoom)
@@ -602,6 +606,7 @@ export function validateViewCategoryAction(
           type,
           mode,
           ...(sinkIdx !== undefined ? { sinkIdx: Math.max(0, Math.trunc(sinkIdx)) } : {}),
+          ...(pattern ? { pattern } : {}),
           ...(clock ? { clock } : {}),
           ...(minZoom !== undefined ? { minZoom: Math.max(0.5, Math.min(1_000_000, minZoom)) } : {}),
           ...(pane !== undefined ? { pane } : {}),

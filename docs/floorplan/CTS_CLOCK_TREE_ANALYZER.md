@@ -27,10 +27,10 @@ flowchart LR
 
 ---
 
-## 2. 익명화 보안 경계 (강제)
+## 2. 데이터 및 보안 경계 (강제)
 
-- **저장 허용 (익명화)**: 양자화 좌표(`u16`), Depth(`u8`), 셀 역할 코드(`ROOT/BUF/INV/ICG/MUX/DIV`), Arrival/Skew/Slew(`0.1 ps` 정수), Fanout, Clock명·Skew Group명, Floorplan Bound명/타입/폴리곤, Hard Macro CLK 핀명·좌표, 클럭 넷(`+ USE CLOCK`) 배선 선분 좌표·메탈 레이어·Trunk/Leaf·NDR/Shield 플래그.
-- **절대 미저장**: 일반 FF/Std-cell 인스턴스명, 라이브러리 셀 마스터명(Vth/Drive), 일반 시그널 넷명, PG(`SPECIALNETS`), 원본 DEF/LEF/리포트 원문.
+- **저장 허용**: 양자화 좌표(`u16`), Depth(`u8`), 셀 역할 코드(`ROOT/BUF/INV/ICG/MUX/DIV`), Arrival/Skew/Slew(`0.1 ps` 정수), Fanout, Clock명·Skew Group명, Floorplan Bound명/타입/폴리곤, Hard Macro CLK 핀명·좌표, **Sink FF/Latch 인스턴스명**(`sink_names` front-coded 블록, 2026-12-09 승인 — `DAFPNAME` v1과 동일 경계), 클럭 넷(`+ USE CLOCK`) 배선 선분 좌표·메탈 레이어·Trunk/Leaf·NDR/Shield 플래그.
+- **절대 미저장**: 라이브러리 셀 마스터명(Vth/Drive), 일반 시그널 넷명, PG(`SPECIALNETS`), 원본 DEF/LEF/리포트 원문.
 
 ---
 
@@ -60,7 +60,7 @@ ROUTE   <clock> <metal_layer> <depth> <x0> <y0> <x1> <y1> <width_um> <trunk:0|1>
 ```
 
 > `CLOCK` 행의 선택 컬럼 `[parent_clock] [is_generated] [gen_rule] [period_ns]`로 **Root Master (`M`) → Generated (`G`) → Generated (`G`)** 다단 클럭 계층을 표현합니다(ICC2/FC `get_attribute $clk master_clock` / `is_generated` / `divide_by` · Innovus `get_db clocks .master_clock`). 생략 시에도 생성 클럭 루트 노드의 `parent_id`가 상위 클럭 노드를 가리키면 자동으로 `parent_clock` 관계를 복원합니다.
-> `inst_hint`는 VWP 로컬에서 Bound 소속 패턴(`GROUPS`/`movebound`) 대조에만 사용되며, `DAFPCTS1` 바이너리 생성 시 완전히 제거됩니다.
+> `NODE` 행의 `inst_hint`는 VWP 로컬에서 Bound 소속 패턴 대조에만 사용되고 `DAFPCTS1` 바이너리 생성 시 제거됩니다. `SINK` 행의 `inst_hint`는 Bound 소속 대조와 함께 `sink_names` 블록에 압축 저장되어 CTS 리뷰 UI에서 FF/Latch 인스턴스명으로 그대로 표시됩니다.
 
 ### 4.1 VWP CLI 실행 예시
 

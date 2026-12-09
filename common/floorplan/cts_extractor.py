@@ -147,7 +147,7 @@ class RawCtsSink:
     pin_name: str = "CLK"
     bound: str = ""
     expected_bound: str = ""
-    inst_hint: str = ""  # Local-only for bound-pattern matching; NEVER serialized into pack!
+    inst_hint: str = ""  # Sink instance name (bound-pattern matching & serialized into `sink_names` blocks)
     out_of_bound: bool = False
     slew_violation: bool = False
 
@@ -3842,6 +3842,7 @@ def build_cts_pack_from_raw(
         ))
 
     sink_rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]] = []
+    sink_names: list[str] = []
     macro_sinks: list[CtsMacroSink] = []
     unique_pids: set[int] = set()
     unique_macro_pids: set[int] = set()
@@ -3912,6 +3913,12 @@ def build_cts_pack_from_raw(
             depth,
             flags,
         ))
+        raw_sink_inst = sk.inst_hint.strip() if sk.inst_hint else ""
+        if raw_sink_inst.upper() in _PLACEHOLDER_PIN_TOKENS:
+            raw_sink_inst = ""
+        if not raw_sink_inst and sk.is_macro and sk.macro_inst:
+            raw_sink_inst = sk.macro_inst.strip()
+        sink_names.append(raw_sink_inst)
         if sk.is_macro and sk.macro_inst:
             for m_cid in member_cids:
                 clk_macro_cnt[m_cid] += 1
@@ -4112,6 +4119,7 @@ def build_cts_pack_from_raw(
         macro_sinks=macro_sinks,
         node_rows=node_rows,
         sink_rows=sink_rows,
+        sink_names=sink_names,
         route_rows=route_rows,
         unique_sink_count=len(unique_pids),
         unique_macro_sink_count=len(unique_macro_pids),
@@ -4257,6 +4265,8 @@ def _refine_raw_cts_cell_origins_to_pins(
             if ik and ik in inst_info:
                 inst_k = ik
                 pin_hint = ph
+                if not sk.is_macro and ik != _norm_inst_key(sk.inst_hint):
+                    sk.inst_hint = ik
                 break
         if not inst_k or not _is_origin_or_macro_center(sk.x, sk.y, inst_k):
             continue

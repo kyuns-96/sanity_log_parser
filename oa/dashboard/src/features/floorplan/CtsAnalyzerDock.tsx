@@ -53,7 +53,6 @@ import {
   CTS_ROLE_LABELS,
   CTS_ROLE_MUX,
   CTS_ROLE_ROOT,
-  CTS_SINK_FLAG_LATCH,
   CTS_SINK_FLAG_MACRO_CLK,
   CTS_SINK_FLAG_OUT_OF_BOUND,
   CTS_SINK_FLAG_SKEW_OUTLIER,
@@ -638,8 +637,7 @@ export function CtsAnalyzerDock({
       if (sinkFilter === 'ff' && isMacro) continue
 
       if (q) {
-        const ms = isMacro ? store.macroSinkBySinkIdx.get(i) : undefined
-        const lbl = ms ? `${ms.macro_inst}/${ms.pin_name}` : `${(flg & CTS_SINK_FLAG_LATCH) ? 'latch' : 'ff'} #${String(i + 1).padStart(4, '0')}`
+        const lbl = store.getSinkLabel(i)
         const clkName = store.clockNameById.get(cid) || ''
         const bName = bid !== CTS_NO_BOUND ? (store.boundNameById.get(bid) || '') : ''
         const sgIdx = s.skewGroupId[i]
@@ -661,7 +659,23 @@ export function CtsAnalyzerDock({
     }
 
     const dir = sortDir === 'desc' ? -1 : 1
+    const sortLabelCache = sortKey === 'label' ? new Map<number, string>() : null
+    const getSortLabel = (idx: number): string => {
+      if (!sortLabelCache) return ''
+      let lbl = sortLabelCache.get(idx)
+      if (lbl === undefined) {
+        lbl = store.getSinkLabel(idx)
+        sortLabelCache.set(idx, lbl)
+      }
+      return lbl
+    }
     matched.sort((a, b) => {
+      if (sortKey === 'label') {
+        const la = getSortLabel(a)
+        const lb = getSortLabel(b)
+        if (la !== lb) return (la < lb ? -1 : 1) * dir
+        return a - b
+      }
       let va = 0
       let vb = 0
       if (sortKey === 'arrival') {
@@ -688,9 +702,6 @@ export function CtsAnalyzerDock({
         if (oa !== ob) return (oa - ob) * dir
         va = s.boundId[a] === CTS_NO_BOUND ? 99999 : s.boundId[a]
         vb = s.boundId[b] === CTS_NO_BOUND ? 99999 : s.boundId[b]
-      } else {
-        va = a
-        vb = b
       }
       if (va !== vb) return (va - vb) * dir
       return a - b
@@ -1315,7 +1326,7 @@ export function CtsAnalyzerDock({
                 <Search size={12} aria-hidden="true" />
                 <input
                   type="text"
-                  placeholder="Sink / Macro / Clock / L6 검색…"
+                  placeholder="Instance / Macro / Clock / L6 검색…"
                   value={sinkQuery}
                   onChange={e => setSinkQuery(e.target.value)}
                 />

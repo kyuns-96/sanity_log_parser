@@ -222,6 +222,7 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
 
     case 'query.cts_sinks': {
       const clock = asNonEmptyString(raw.clock, 160)
+      const pattern = asNonEmptyString(raw.pattern, 200)
       const status = typeof raw.status === 'string' && ['all', 'oob', 'skew_outlier', 'slew_viol', 'macro', 'ff'].includes(raw.status)
         ? (raw.status as 'all' | 'oob' | 'skew_outlier' | 'slew_viol' | 'macro' | 'ff')
         : undefined
@@ -233,6 +234,7 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
         value: {
           type,
           ...(clock ? { clock } : {}),
+          ...(pattern ? { pattern } : {}),
           ...(status ? { status } : {}),
           ...(sortBy ? { sortBy } : {}),
           ...(limit !== undefined ? { limit } : {}),
@@ -556,7 +558,7 @@ export function describeActionShort(action: FloorplanAction): string {
           : 'CTS Longest Path 해제'
       }
       return `CTS${action.colorBy ? ` (${action.colorBy})` : ''}${action.clock ? ` · ${action.clock}` : ''}${action.showLongestPathSinks !== undefined ? (action.showLongestPathSinks ? ' · Sink 표시' : ' · Sink 숨김') : ''}`
-    case 'cts.focus_sink': return `CTS Sink (${action.mode})`
+    case 'cts.focus_sink': return action.pattern ? `CTS Sink (${action.pattern})` : `CTS Sink (${action.mode})`
     case 'cts.open_tab': return `CTS ${action.tab} 탭`
     case 'cts.open_tree_split': return 'CTS Tree 분할 창 열기'
     case 'tabs.create': return `새 탭${action.title ? ` '${action.title}'` : ''}`

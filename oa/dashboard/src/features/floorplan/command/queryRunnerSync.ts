@@ -231,6 +231,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const status = query.status ?? 'all'
       const targetClkId = resolveClockId(store, query.clock)
       const allowedClockIds = targetClkId !== null ? store.collectActiveRawClockIds(targetClkId, true) : null
+      const nameMatcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
 
       const { sinks } = store
       const picked: { idx: number; score: number }[] = []
@@ -242,6 +243,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         if (status === 'slew_viol' && (fl & CTS_SINK_FLAG_SLEW_VIOL) === 0) continue
         if (status === 'macro' && (fl & CTS_SINK_FLAG_MACRO_CLK) === 0) continue
         if (status === 'ff' && (fl & (CTS_SINK_FLAG_MACRO_CLK | CTS_SINK_FLAG_LATCH)) !== 0) continue
+        if (nameMatcher && !nameMatcher(store.getSinkLabel(i))) continue
 
         let score = 0
         if (sortBy === 'arrival') score = Number.isFinite(sinks.arrivalPs[i]) ? sinks.arrivalPs[i] : -1e9

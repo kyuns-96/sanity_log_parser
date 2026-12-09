@@ -499,13 +499,18 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
 
     if action_type == "cts.focus_sink":
         mode = raw.get("mode")
-        if mode not in ("worst_latency", "worst_skew", "oob", "index"):
+        if mode not in ("worst_latency", "worst_skew", "oob", "index", "name"):
             return None
         out["mode"] = mode
         si = _coerce_num(raw.get("sinkIdx"))
         if si is not None:
             out["sinkIdx"] = max(0, int(si))
         elif mode == "index":
+            return None
+        pat = _clean_str(raw.get("pattern"), 200)
+        if pat:
+            out["pattern"] = pat
+        elif mode == "name":
             return None
         if _clean_str(raw.get("clock"), 160):
             out["clock"] = _clean_str(raw.get("clock"), 160)

@@ -1,5 +1,5 @@
 /**
- * Browser loader, decoder & synthetic demo builder for anonymized Clock Tree Pack (`DAFPCTS1` v1).
+ * Browser loader, decoder & synthetic demo builder for Clock Tree Pack (`DAFPCTS1` v1).
  *
  * Binary contract matches `common/floorplan/cts_pack.py` verbatim (alignment-ordered SoA).
  * Uses native `DecompressionStream('deflate')` with zero external libraries.
@@ -13,6 +13,7 @@ export const CTS_NO_TIMING_I32 = -2147483648
 export const CTS_NO_SKEW_I16 = -32768
 export const CTS_NO_BOUND = 65535
 export const CTS_NO_SKEW_GROUP = 65535
+const CTS_TEXT_DECODER = new TextDecoder('utf-8')
 
 export const CTS_ROLE_ROOT = 0
 export const CTS_ROLE_BUF = 1
@@ -392,7 +393,7 @@ export interface CtsMacroSink {
 }
 
 export interface CtsPackBlockRef {
-  kind: 'nodes' | 'sinks' | 'routes'
+  kind: 'nodes' | 'sinks' | 'routes' | 'sink_names'
   part_no: number
   offset: number
   length: number
@@ -466,6 +467,8 @@ export interface DecodedCtsSinks {
   boundId: Uint16Array
   depth: Uint8Array
   flags: Uint8Array
+  nameBytes?: Uint8Array | null
+  nameOffsets?: Uint32Array | null // length = count + 1
 }
 
 export interface DecodedCtsRoutes {
@@ -575,6 +578,7 @@ export class CtsPackStore {
   readonly orderedClockIds: number[]
   readonly hasTiming: boolean
   readonly hasSkewTiming: boolean
+  readonly hasSinkNames: boolean
   private readonly depthScaleCache = new Map<string, CtsDepthScale>()
   private readonly timingScaleCache = new Map<string, CtsTimingScale>()
   private readonly subtreeColorCache = new Map<string, CtsGroupColoring>()
@@ -586,6 +590,7 @@ export class CtsPackStore {
     this.nodes = nodes
     this.sinks = sinks
     this.routes = routes
+    this.hasSinkNames = Boolean(sinks.nameBytes && sinks.nameBytes.byteLength > 0 && sinks.nameOffsets && sinks.nameOffsets.length >= sinks.count + 1)
     this.nodeIdxById = new Map()
     this.childrenByNodeId = new Map()
     this.rootsByClockId = new Map()
@@ -1224,6 +1229,30 @@ export class CtsPackStore {
     return chain.reverse()
   }
 
+  getSinkInstName(sinkIdx: number): string {
+    const s = this.sinks
+    if (sinkIdx < 0 || sinkIdx >= s.count || !s.nameBytes || !s.nameOffsets) return ''
+    const start = s.nameOffsets[sinkIdx]
+    const end = s.nameOffsets[sinkIdx + 1]
+    if (end <= start) return ''
+    return CTS_TEXT_DECODER.decode(s.nameBytes.subarray(start, end))
+  }
+
+  getSinkLabel(sinkIdx: number): string {
+    const s = this.sinks
+    if (sinkIdx < 0 || sinkIdx >= s.count) return ''
+    const flg = s.flags[sinkIdx]
+    const isMacro = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
+    const isLatch = (flg & CTS_SINK_FLAG_LATCH) !== 0
+    const ms = isMacro ? this.macroSinkBySinkIdx.get(sinkIdx) : undefined
+    if (ms) return `${ms.macro_inst}/${ms.pin_name}`
+    const instName = this.getSinkInstName(sinkIdx)
+    if (instName) return instName
+    if (isMacro) return `MACRO_CLK #${String(sinkIdx + 1).padStart(4, '0')}`
+    if (isLatch) return `LATCH #${String(sinkIdx + 1).padStart(4, '0')}`
+    return `FF #${String(sinkIdx + 1).padStart(4, '0')}`
+  }
+
   getSinkRecord(sinkIdx: number): CtsSinkRecord | null {
     const s = this.sinks
     if (sinkIdx < 0 || sinkIdx >= s.count) return null
@@ -1232,13 +1261,7 @@ export class CtsPackStore {
     const isLatch = (flg & CTS_SINK_FLAG_LATCH) !== 0
     const ms = isMacro ? this.macroSinkBySinkIdx.get(sinkIdx) : undefined
     const kind: CtsSinkRecord['kind'] = isMacro ? 'Macro CLK' : isLatch ? 'Latch' : 'FF'
-    const label = ms
-      ? `${ms.macro_inst}/${ms.pin_name}`
-      : isMacro
-        ? `MACRO_CLK #${String(sinkIdx + 1).padStart(4, '0')}`
-        : isLatch
-          ? `LATCH #${String(sinkIdx + 1).padStart(4, '0')}`
-          : `FF #${String(sinkIdx + 1).padStart(4, '0')}`
+    const label = this.getSinkLabel(sinkIdx)
     const rawCid = s.clockId[sinkIdx]
     const cid = this.getPrimaryClockId(rawCid)
     const clockIds = this.getMemberClockIds(rawCid)
@@ -2227,10 +2250,12 @@ export async function loadCtsPackStore(
   let totalNodes = 0
   let totalSinks = 0
   let totalRoutes = 0
+  let totalSinkNames = 0
   for (const blk of index.blocks) {
     if (blk.kind === 'nodes') totalNodes += blk.item_count
     else if (blk.kind === 'sinks') totalSinks += blk.item_count
     else if (blk.kind === 'routes') totalRoutes += blk.item_count
+    else if (blk.kind === 'sink_names') totalSinkNames += blk.item_count
   }
 
   const nodes: DecodedCtsNodes = totalNodes > 0 ? {
@@ -2282,6 +2307,21 @@ export async function loadCtsPackStore(
   let nOff = 0
   let sOff = 0
   let rOff = 0
+  let snOff = 0
+  const hasSinkNameBlocks = totalSinkNames > 0 && totalSinks > 0
+  let nameBuf: Uint8Array | null = hasSinkNameBlocks
+    ? new Uint8Array(Math.min(Math.max(4096, totalSinks * 32), 32 * 1024 * 1024))
+    : null
+  const nameOffsets: Uint32Array | null = hasSinkNameBlocks ? new Uint32Array(totalSinks + 1) : null
+  let nameByteLen = 0
+  const ensureNameCapacity = (needed: number) => {
+    if (!nameBuf || needed <= nameBuf.byteLength) return
+    let nextCap = nameBuf.byteLength || 4096
+    while (nextCap < needed) nextCap *= 2
+    const grown = new Uint8Array(nextCap)
+    grown.set(nameBuf.subarray(0, nameByteLen), 0)
+    nameBuf = grown
+  }
 
   for (const blk of index.blocks) {
     const pBody = partBodies.get(blk.part_no)
@@ -2375,7 +2415,46 @@ export async function loadCtsPackStore(
         routes.y1Um[rOff + i] = dequant(y1q[i], y0, dy)
       }
       rOff += n
+    } else if (blk.kind === 'sink_names' && nameBuf && nameOffsets) {
+      const dv = new DataView(ab, base, raw.byteLength)
+      let relOff = 4
+      let prevStart = 0
+      let prevLen = 0
+      const limit = Math.min(n, totalSinks - snOff)
+      for (let i = 0; i < limit; i++) {
+        if (relOff + 4 > raw.byteLength) break
+        const prefixLen = dv.getUint16(relOff, true); relOff += 2
+        const suffixLen = dv.getUint16(relOff, true); relOff += 2
+        const totalLen = prefixLen + suffixLen
+        if (totalLen === 0 || prefixLen > prevLen || relOff + suffixLen > raw.byteLength) {
+          nameOffsets[snOff + 1] = nameByteLen
+          snOff++
+          if (relOff + suffixLen > raw.byteLength) break
+          continue
+        }
+        ensureNameCapacity(nameByteLen + totalLen)
+        if (prefixLen > 0) {
+          nameBuf.copyWithin(nameByteLen, prevStart, prevStart + prefixLen)
+        }
+        if (suffixLen > 0) {
+          nameBuf.set(raw.subarray(relOff, relOff + suffixLen), nameByteLen + prefixLen)
+          relOff += suffixLen
+        }
+        prevStart = nameByteLen
+        prevLen = totalLen
+        nameByteLen += totalLen
+        nameOffsets[snOff + 1] = nameByteLen
+        snOff++
+      }
     }
+  }
+
+  if (nameBuf && nameOffsets && snOff > 0) {
+    for (let k = snOff; k < totalSinks; k++) {
+      nameOffsets[k + 1] = nameByteLen
+    }
+    sinks.nameBytes = nameBuf.slice(0, nameByteLen)
+    sinks.nameOffsets = nameOffsets
   }
 
   return new CtsPackStore(index, nodes, sinks, routes)
@@ -2966,6 +3045,11 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
   })
 
   const sLen = tSinks.length
+  const demoEnc = new TextEncoder()
+  const demoNameChunks: Uint8Array[] = []
+  const demoNameOffsets = new Uint32Array(sLen + 1)
+  let demoNameBytesTotal = 0
+  const demoSeqByGroup = new Map<string, number>()
   const dSinks: DecodedCtsSinks = {
     count: sLen,
     parentNodeId: new Int32Array(sLen),
@@ -2980,6 +3064,10 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
     depth: new Uint8Array(sLen),
     flags: new Uint8Array(sLen),
   }
+  const demoMacroInstByCoord = new Map<string, string>()
+  for (const ms of macroSinks) {
+    demoMacroInstByCoord.set(`${ms.clock_id}:${ms.x.toFixed(2)}:${ms.y.toFixed(2)}`, ms.macro_inst)
+  }
   tSinks.forEach((sk, i) => {
     dSinks.parentNodeId[i] = sk.parentId
     dSinks.arrivalPs[i] = sk.arr
@@ -2992,7 +3080,35 @@ export function buildDemoCtsPackStore(scene: FloorplanScene): CtsPackStore {
     dSinks.boundId[i] = sk.bid
     dSinks.depth[i] = sk.depth
     dSinks.flags[i] = sk.flags
+    let instName = ''
+    if (sk.flags & CTS_SINK_FLAG_MACRO_CLK) {
+      instName = demoMacroInstByCoord.get(`${sk.clockId}:${sk.x.toFixed(2)}:${sk.y.toFixed(2)}`) || ''
+    } else {
+      const clkDef = clockDefs[sk.clockId]
+      const domTag = clkDef ? clkDef.name.replace(/^clk_/, '') : `c${sk.clockId}`
+      const grpKey = `${domTag}/${sk.parentId}`
+      const seq = demoSeqByGroup.get(grpKey) || 0
+      demoSeqByGroup.set(grpKey, seq + 1)
+      const isLatch = (sk.flags & CTS_SINK_FLAG_LATCH) !== 0
+      instName = `u_${domTag}/u_leaf_${sk.parentId}/${isLatch ? 'u_lat_q' : 'u_ff_q'}_reg_${seq}`
+    }
+    const encoded = instName ? demoEnc.encode(instName) : new Uint8Array(0)
+    demoNameChunks.push(encoded)
+    demoNameBytesTotal += encoded.byteLength
+    demoNameOffsets[i + 1] = demoNameBytesTotal
   })
+  if (demoNameBytesTotal > 0) {
+    const mergedNames = new Uint8Array(demoNameBytesTotal)
+    let cursor = 0
+    for (const chunk of demoNameChunks) {
+      if (chunk.byteLength > 0) {
+        mergedNames.set(chunk, cursor)
+        cursor += chunk.byteLength
+      }
+    }
+    dSinks.nameBytes = mergedNames
+    dSinks.nameOffsets = demoNameOffsets
+  }
 
   const rLen = tRoutes.length
   const dRoutes: DecodedCtsRoutes = {
