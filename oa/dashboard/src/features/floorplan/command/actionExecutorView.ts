@@ -9,7 +9,8 @@ import type { PaneDbSource } from '../FloorplanSplitPane'
 import { type CompareLayoutMode, type FloorplanAction, type MacroHighlightKind } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatcher, deduplicateAncestorPaths, filterMacrosByCriteria, findMatchingMacros, findMatchingModulePaths, normalizePathPattern, pointInBbox, getEffectiveMacrosForPane, macroBoundsOf, resolveClockId, resolveComparePaneDbSource, resolveRoutingLayerId, resolveTargetPanes, resolveVersionByStepOrId } from './engineTypesAndMatchers'
 import { resolveRulerPoint } from './packingAndHotspots'
-import { runFloorplanQuery } from './queryRunnerSync'
+import { runFloorplanQueryAsync } from './queryRunnerAsync'
+import { resolveLegacyCtsSinkNames } from '../ctsLegacySinkNames'
 
 export interface ViewExecutionMutableState {
   capturedSnapshotDataUrl?: string
@@ -1024,7 +1025,7 @@ export async function executeViewCategoryAction(
           if (action.mode === 'index' && action.sinkIdx !== undefined) {
             sinkIdx = action.sinkIdx < store.sinks.count ? action.sinkIdx : null
           } else {
-            const qRes = runFloorplanQuery(host, {
+            const qRes = await runFloorplanQueryAsync(host, {
               type: 'query.cts_sinks',
               clock: action.clock,
               pattern: action.pattern,
@@ -1039,6 +1040,9 @@ export async function executeViewCategoryAction(
           if (sinkIdx === null) {
             record(false, `조건(${action.mode})에 맞는 CTS Sink를 찾지 못했습니다.`)
             break
+          }
+          if (!store.hasSinkNames && pane.cellNamePackStore && store.needsFallbackSinkName(sinkIdx)) {
+            await resolveLegacyCtsSinkNames(store, pane.cellNamePackStore, pane.cellPackStore, [sinkIdx], { maxBatch: 1 })
           }
           const rec = store.getSinkRecord(sinkIdx)
           if (!rec) {

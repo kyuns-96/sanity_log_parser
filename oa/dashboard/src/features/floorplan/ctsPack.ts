@@ -584,6 +584,10 @@ export class CtsPackStore {
   private readonly subtreeColorCache = new Map<string, CtsGroupColoring>()
   private readonly icgColorCache = new Map<string, CtsGroupColoring>()
   private nearestIcgNodeIdx: Int32Array | null = null
+  private readonly fallbackSinkNames = new Map<number, string>()
+  private readonly fallbackSinkNameMissed = new Set<number>()
+  private fallbackSinkNameVersion = 0
+  private readonly fallbackSinkNameListeners = new Set<() => void>()
 
   constructor(index: CtsPackIndex, nodes: DecodedCtsNodes, sinks: DecodedCtsSinks, routes: DecodedCtsRoutes) {
     this.index = index
@@ -1229,13 +1233,53 @@ export class CtsPackStore {
     return chain.reverse()
   }
 
+  getFallbackSinkNameVersion(): number {
+    return this.fallbackSinkNameVersion
+  }
+
+  subscribeFallbackSinkNames(listener: () => void): () => void {
+    this.fallbackSinkNameListeners.add(listener)
+    return () => {
+      this.fallbackSinkNameListeners.delete(listener)
+    }
+  }
+
+  needsFallbackSinkName(sinkIdx: number): boolean {
+    if (this.hasSinkNames) return false
+    const s = this.sinks
+    if (sinkIdx < 0 || sinkIdx >= s.count) return false
+    if ((s.flags[sinkIdx] & CTS_SINK_FLAG_MACRO_CLK) !== 0 && this.macroSinkBySinkIdx.has(sinkIdx)) return false
+    if (this.fallbackSinkNames.has(sinkIdx) || this.fallbackSinkNameMissed.has(sinkIdx)) return false
+    return !this.getSinkInstName(sinkIdx)
+  }
+
+  setFallbackSinkName(sinkIdx: number, name: string | null): boolean {
+    if (sinkIdx < 0 || sinkIdx >= this.sinks.count) return false
+    const clean = (name || '').trim()
+    if (!clean) {
+      this.fallbackSinkNameMissed.add(sinkIdx)
+      return false
+    }
+    this.fallbackSinkNameMissed.delete(sinkIdx)
+    if (this.fallbackSinkNames.get(sinkIdx) === clean) return false
+    this.fallbackSinkNames.set(sinkIdx, clean)
+    return true
+  }
+
+  notifyFallbackSinkNamesChanged(): void {
+    this.fallbackSinkNameVersion++
+    for (const fn of this.fallbackSinkNameListeners) fn()
+  }
+
   getSinkInstName(sinkIdx: number): string {
     const s = this.sinks
-    if (sinkIdx < 0 || sinkIdx >= s.count || !s.nameBytes || !s.nameOffsets) return ''
-    const start = s.nameOffsets[sinkIdx]
-    const end = s.nameOffsets[sinkIdx + 1]
-    if (end <= start) return ''
-    return CTS_TEXT_DECODER.decode(s.nameBytes.subarray(start, end))
+    if (sinkIdx < 0 || sinkIdx >= s.count) return ''
+    if (s.nameBytes && s.nameOffsets) {
+      const start = s.nameOffsets[sinkIdx]
+      const end = s.nameOffsets[sinkIdx + 1]
+      if (end > start) return CTS_TEXT_DECODER.decode(s.nameBytes.subarray(start, end))
+    }
+    return this.fallbackSinkNames.get(sinkIdx) || ''
   }
 
   getSinkLabel(sinkIdx: number): string {

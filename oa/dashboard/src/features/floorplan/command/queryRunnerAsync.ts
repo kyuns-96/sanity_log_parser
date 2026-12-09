@@ -1,8 +1,11 @@
 /** Async local/server EDA query runner (`get_cells`, `get_nets`, `get_pins`, `query.net_routes_diff`). */
 import { type CellKindFilter, type ResolvedCellNameEntry } from '../cellNamePack'
+import { CTS_SINK_FLAG_MACRO_CLK } from '../ctsPack'
+import { resolveLegacyCtsSinkNames } from '../ctsLegacySinkNames'
+import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
 import { buildDemoNetRouteRenderBuffer, fetchNetRouteDiffBinary } from '../netRoutePack'
 import { MAX_QUERY_LIMIT, type FloorplanQuery } from '../floorplanCommandSchema'
-import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
+import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
 import { runFloorplanQuery } from './queryRunnerSync'
 
 /* -------------------------------------------------------------------------- */
@@ -718,6 +721,102 @@ async function runNetRoutesDiffQueryAsync(
   }
 }
 
+async function runCtsSinksQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'query.cts_sinks' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  const store = pane?.ctsPackStore
+  if (!store || store.hasSinkNames || !pane?.cellNamePackStore) {
+    return runFloorplanQuery(host, query)
+  }
+  if (query.pattern) {
+    try {
+      const searchRes = await pane.cellNamePackStore.searchCells(
+        query.pattern,
+        {
+          kindFilter: query.status === 'ff' ? 'ff' : 'seq',
+          limit: Math.max(20, (query.limit ?? 10) * 3),
+          maxBlocks: 16,
+        },
+        signal,
+      )
+      if (!signal?.aborted && searchRes.items.length > 0) {
+        const targetClkId = resolveClockId(store, query.clock)
+        const allowedClockIds = targetClkId !== null ? store.collectActiveRawClockIds(targetClkId, true) : null
+        const [dx0, dy0, dx1, dy1] = pane.cellNamePackStore.index.die_bbox_um
+        const qStep = Math.hypot((dx1 - dx0) / 65535, (dy1 - dy0) / 65535)
+        const maxD2 = Math.pow(Math.min(12.0, Math.max(4.5, qStep * 8.0)), 2)
+        const s = store.sinks
+        let anySet = false
+        for (const item of searchRes.items) {
+          let bestIdx = -1
+          let bestD2 = maxD2
+          for (let i = 0; i < s.count; i++) {
+            if ((s.flags[i] & CTS_SINK_FLAG_MACRO_CLK) !== 0) continue
+            if (allowedClockIds && !allowedClockIds.has(s.clockId[i])) continue
+            const dx = s.xUm[i] - item.x
+            const dy = s.yUm[i] - item.y
+            const d2 = dx * dx + dy * dy
+            if (d2 <= bestD2) {
+              bestD2 = d2
+              bestIdx = i
+            }
+          }
+          if (bestIdx >= 0 && store.setFallbackSinkName(bestIdx, item.fullPath)) {
+            anySet = true
+          }
+        }
+        if (anySet) store.notifyFallbackSinkNamesChanged()
+      }
+    } catch {
+      // Fall back cleanly to standard sync query
+    }
+    return runFloorplanQuery(host, query)
+  }
+
+  const initial = runFloorplanQuery(host, query)
+  const sinkIdxs = initial.rows
+    .map(r => (typeof r.sinkIdx === 'number' ? r.sinkIdx : -1))
+    .filter(i => i >= 0)
+  if (sinkIdxs.length > 0) {
+    const changed = await resolveLegacyCtsSinkNames(store, pane.cellNamePackStore, pane.cellPackStore, sinkIdxs, {
+      maxBatch: Math.max(10, query.limit ?? 10),
+      signal,
+    })
+    if (changed && !signal?.aborted) {
+      return runFloorplanQuery(host, query)
+    }
+  }
+  return initial
+}
+
+async function runCtsDetailsQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'query.cts_details' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  const store = pane?.ctsPackStore
+  const sec = query.section ?? 'summary'
+  if (store && !store.hasSinkNames && pane?.cellNamePackStore && sec === 'longest_paths') {
+    const lpClockIds = pane.ctsView.longestPathClockIds
+    const activeIds = lpClockIds && lpClockIds.length > 0
+      ? lpClockIds
+      : store.getOrderedClockSummaries().slice(0, query.limit ?? 12).map(c => c.id)
+    const lps = computeClockLongestPaths(store, activeIds, false)
+    const idxs = lps.map(lp => lp.sinkIdx).filter((i): i is number => i !== null)
+    if (idxs.length > 0) {
+      await resolveLegacyCtsSinkNames(store, pane.cellNamePackStore, pane.cellPackStore, idxs, {
+        maxBatch: Math.max(12, query.limit ?? 12),
+        signal,
+      })
+    }
+  }
+  return runFloorplanQuery(host, query)
+}
+
 /** Async query runner supporting on-demand `DAFPNAME` / `DAFPPIN1` / `DAFPNET1` packs. */
 export async function runFloorplanQueryAsync(
   host: FloorplanCommandHost,
@@ -728,5 +827,7 @@ export async function runFloorplanQueryAsync(
   if (query.type === 'get_nets') return runGetNetsQueryAsync(host, query, signal)
   if (query.type === 'get_pins') return runGetPinsQueryAsync(host, query, signal)
   if (query.type === 'query.net_routes_diff') return runNetRoutesDiffQueryAsync(host, query, signal)
+  if (query.type === 'query.cts_sinks') return runCtsSinksQueryAsync(host, query, signal)
+  if (query.type === 'query.cts_details') return runCtsDetailsQueryAsync(host, query, signal)
   return runFloorplanQuery(host, query)
 }
