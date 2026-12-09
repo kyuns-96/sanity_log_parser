@@ -610,23 +610,43 @@ export function computeClockLongestPaths(
       }]
     }
 
-    // Determine master/root clock at the start of the traced path
+    // Determine the root clock at the start of the traced path.
+    // For a generated clock whose traced path starts inside its own tree (e.g. CMU first stage),
+    // use its own root instead of prepending the top-most ancestor master clock from the die edge.
+    // If `getSinkPathToRoot` genuinely walked upstream into an ancestor node, match that ancestor
+    // clock so we never prepend a downstream generated root ahead of an upstream stage.
+    const isGenTarget = store.isClockGenerated(tid)
     const ancClocks = store.getClockAncestorChain(tid)
-    const rootClock = ancClocks[0] || ck
     const firstStage = stages[0]
+    let rootClock = isGenTarget ? ck : (ancClocks[0] || ck)
+    if (isGenTarget && firstStage && firstStage.nodeId !== null) {
+      const firstIdx = store.nodeIdxById.get(firstStage.nodeId)
+      if (firstIdx !== undefined) {
+        const firstMembers = store.getMemberClockIds(n.clockId[firstIdx])
+        const targetFamilyIds = store.collectClockFamilyIds(tid)
+        if (firstMembers.length > 0 && !firstMembers.some(mcid => targetFamilyIds.has(mcid))) {
+          const matchedAnc = ancClocks.find(ac => firstMembers.includes(ac.id))
+          if (matchedAnc) rootClock = matchedAnc
+        }
+      }
+    }
+    const hasExplicitRootCoord =
+      isInsideDie(rootClock.root_x, rootClock.root_y) &&
+      (Boolean(rootClock.root_pin) || Math.abs(rootClock.root_x - dx0) > 1e-3 || Math.abs(rootClock.root_y - dy0) > 1e-3)
     if (
       firstStage &&
-      isInsideDie(rootClock.root_x, rootClock.root_y) &&
+      hasExplicitRootCoord &&
       manhattan(rootClock.root_x, rootClock.root_y, firstStage.xUm, firstStage.yUm) > 2.5
     ) {
+      const rootIsGenerated = store.isClockGenerated(rootClock.id)
       stages = [
         {
           kind: 'node',
           idLabel: rootClock.root_pin || rootClock.name,
-          roleLabel: 'Root',
+          roleLabel: rootIsGenerated ? 'GEN' : 'Root',
           depth: 0,
-          arrivalPs: 0,
-          stageDelayPs: 0,
+          arrivalPs: rootIsGenerated ? null : 0,
+          stageDelayPs: rootIsGenerated ? null : 0,
           slewPs: null,
           xUm: rootClock.root_x,
           yUm: rootClock.root_y,
