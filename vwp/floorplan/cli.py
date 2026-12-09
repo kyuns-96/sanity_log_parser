@@ -52,6 +52,7 @@ from common.design_steps import (
     format_catalog_fp_ver,
     normalize_eco_stage,
 )
+from common.floorplan._rust_accel import get_rust_accel
 from common.floorplan import (
     ARTIFACT_TYPE_INDEX,
     ARTIFACT_TYPE_PART,
@@ -1494,6 +1495,7 @@ def main(argv: list[str] | None = None) -> int:
             t_route_sec = round(t_route_sec + (time.perf_counter() - t_rtg_only0), 3)
 
         t_total_extract_sec = round(time.perf_counter() - t_extract0, 3)
+        accel_label = "rust" if get_rust_accel() is not None else "python"
         bench_metrics.update(
             {
                 "net_route_and_routing_sec": t_route_sec,
@@ -1501,6 +1503,7 @@ def main(argv: list[str] | None = None) -> int:
                 "cts_pack_sec": t_cts_sec,
                 "total_extract_sec": t_total_extract_sec,
                 "workers": args.workers or min(16, os.cpu_count() or 1),
+                "accel": accel_label,
             }
         )
         rt_detail = (
@@ -1511,7 +1514,7 @@ def main(argv: list[str] | None = None) -> int:
             else ""
         )
         print(
-            f"[timing] cell/pin/name={t_parse_sec:.2f}s, net_route/rtg={t_route_sec:.2f}s{rt_detail}, "
+            f"[timing] accel={accel_label} cell/pin/name={t_parse_sec:.2f}s, net_route/rtg={t_route_sec:.2f}s{rt_detail}, "
             f"cts={t_cts_sec:.2f}s, total={t_total_extract_sec:.2f}s (workers={bench_metrics['workers']})",
             file=sys.stderr,
         )

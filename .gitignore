@@ -38,3 +38,7 @@ artifacts/
 
 # VWP-local AI credentials; never include in the repository or build context.
 /vwp_ai_profiles.private.json
+
+# Rust build cache
+rust/floorplan_rs/target/
+rust/floorplan_rs/dist/
