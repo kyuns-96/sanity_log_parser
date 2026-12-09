@@ -12,6 +12,7 @@ import { type ReuseDialogTab, type SaveViewerPresetDialogInput } from '../Checkl
 import { ViewerPresetMenu } from '../ViewerPresetMenu'
 import { type ViewerPreset, type ViewerPresetApplyMode, type ViewerPresetKind, type ViewerPresetViewEntry } from '../viewerPresets'
 import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from '../CtsAnalyzerDock'
+import { TopBusPaneView } from '../TopBusPaneView'
 import { type DensityMapMode } from '../densityMap'
 import { resolveVersionStage, type DesignStep } from '../designSteps'
 import { type RebindReport } from '../checklistReuse'
@@ -637,6 +638,7 @@ export function FloorplanWorkspaceGridView({
                     loading={isDbLoading}
                     viewMode={primaryPaneMode}
                     hasCtsPack={Boolean(ctsPackStore || detail?.cts_pack)}
+                    topBusTargetLabel={blocks.find(b => (b.area_id || b.id) === selectedBlockId)?.name || detail?.fp_version.design_name || ''}
                     onChangeViewMode={setPrimaryPaneMode}
                     onFocus={() => focusPane(PRIMARY_PANE_ID)}
                     onChangeProject={nextPid => {
@@ -677,7 +679,20 @@ export function FloorplanWorkspaceGridView({
                     onContextMenu={pos => openPaneContextMenu(PRIMARY_PANE_ID, pos, 'header')}
                   />
                 )}
-                {isSplit && primaryPaneMode === 'cts_tree' ? (
+                {isSplit && primaryPaneMode === 'top_bus' ? (
+                  <TopBusPaneView
+                    areaProjectId={areaProjectId || project?.id || ''}
+                    projectName={project?.name || ''}
+                    processName={project?.process}
+                    targetBlockId={selectedBlockId}
+                    targetBlockName={blocks.find(b => (b.area_id || b.id) === selectedBlockId)?.name || ''}
+                    targetDesignName={detail?.fp_version.design_name || ''}
+                    demo={atlas.demo}
+                    catalog={atlas.catalog}
+                    authRequest={auth.request}
+                    onSwitchToLayout={() => setPrimaryPaneMode('layout')}
+                  />
+                ) : isSplit && primaryPaneMode === 'cts_tree' ? (
                   ctsPackStore ? (
                     <div
                       className="fp-pane-cts-host"
@@ -968,6 +983,11 @@ export function FloorplanWorkspaceGridView({
                       blockTargetOverrides={blockTargetOverrides}
                       onSaveBlockTargetLvt={handleSaveBlockTargetLvt}
                       primaryCtsLink={primaryCtsLink}
+                      topBusTarget={initSrc.initialViewMode === 'top_bus' ? {
+                        blockId: selectedBlockId,
+                        blockName: blocks.find(b => (b.area_id || b.id) === selectedBlockId)?.name || initSrc.targetBlockName || '',
+                        designName: detail?.fp_version.design_name || initSrc.targetDesignName || '',
+                      } : null}
                     />
                   </div>
                 )

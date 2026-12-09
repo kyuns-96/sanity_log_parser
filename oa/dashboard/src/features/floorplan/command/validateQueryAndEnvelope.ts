@@ -574,7 +574,7 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'split.unsplit_all': return '분할 해제'
     case 'split.swap': return '창 위치 바꾸기'
     case 'split.set_camera_sync': return action.enabled ? '카메라 동기화 ON' : '카메라 동기화 OFF'
-    case 'split.set_pane_view': return action.viewMode === 'cts_tree' ? '창 CTS Tree 전환' : '창 도면 보기 전환'
+    case 'split.set_pane_view': return action.viewMode === 'cts_tree' ? '창 CTS Tree 전환' : action.viewMode === 'top_bus' ? '창 TOP Bus 뷰 전환' : '창 도면 보기 전환'
     case 'split.set_ratio': return `분할 비율 ${Math.round(action.ratio * 100)}%`
     case 'scope.switch_step': return `Step ${(action.step || action.fpId || '').toUpperCase()}`
     case 'scope.set_compare': return action.step || action.fpId ? `비교 대상 ${(action.step || action.fpId || '').toUpperCase()}` : '비교 해제'

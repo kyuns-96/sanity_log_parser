@@ -1354,11 +1354,39 @@ export async function handleDemoFloorplanRequest<T>(
         ],
       },
     ]
+    const topBlk = proj?.blocks.find(b => b.name.trim() === proj.name.trim()) || proj?.blocks?.[0]
+    const topBlkId = topBlk?.area_id || topBlk?.id || 'demo-blk-top'
+    const topBlkName = proj?.name || topBlk?.name || 'SOC_TOP'
+    const topSummaries = buildDemoStepSummaries(proj, topBlk, true)
+    const demoBlocksWithTop = [
+      ...demoSubBlocks,
+      {
+        block_id: topBlkId,
+        block_name: topBlkName,
+        is_top: true,
+        fp_versions: topSummaries.map(v => ({
+          id: v.id,
+          block_id: topBlkId,
+          fp_ver: v.fp_ver,
+          step: v.step,
+          design_stage: v.design_stage,
+          net_ver: v.net_ver,
+          revision: v.revision,
+          layout: v.layout,
+          eco_num: v.eco_num,
+          scope_kind: 'top' as const,
+          design_name: v.design_name || topBlkName,
+          title: v.title || v.fp_ver,
+          stats: v.stats || { die_width_um: 2400, die_height_um: 1800, macro_count: 6, sram_count: 0, pin_count: 4 },
+        })),
+        area_uploads: [],
+      },
+    ]
     const out: TopCatalogData = {
       project_id: pid,
       project_name: proj?.name || 'SOC_TOP',
       unit_area: 0.2,
-      blocks: demoSubBlocks,
+      blocks: demoBlocksWithTop,
       top_plans: demoState.topPlans[pid] || [],
     }
     return out as T

@@ -22,7 +22,7 @@ import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry
 import { type PinPackStore } from './pinPack'
 import { type RoutingPackStore } from './routingPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from './ctsPack'
-import { BIST_CHECKLIST_ITEM_ID, applyMacroOrientOp, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, orientBoxInPlace, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOrientOp, type MacroOverride, type Orient, type ReviewPin } from './floorplanApi'
+import { AHB_CHECKLIST_ITEM_ID, BIST_CHECKLIST_ITEM_ID, applyMacroOrientOp, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, orientBoxInPlace, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOrientOp, type MacroOverride, type Orient, type ReviewPin } from './floorplanApi'
 import {
   boundBbox,
   evaluateBoundContainment,
@@ -2229,6 +2229,8 @@ export default function FloorplanReviewPage() {
 
   const {
     handleOpenCtsTreeSplit,
+    handleOpenTopBusSplit,
+    handleCloseAutoTopBusSplit,
     handleTogglePaneViewMode,
     handleSplitPane,
     handleApplyCompareLayout,
@@ -2303,6 +2305,35 @@ export default function FloorplanReviewPage() {
     setCtsHoveredSinkIdx,
     openCtsPanelSubTab,
   })
+
+  // Auto-open 2-pane split (TOP Bus with current block selected + AHB Memory view) on checklist #4 (chk_async_ahb_sram)
+  const isAhbChecklistActive = Boolean(
+    !showTopPlannerWorkspace
+    && detail?.scene
+    && inspectorTab === 'review'
+    && wizardStep !== 'summary'
+    && activeChecklistView?.itemId === AHB_CHECKLIST_ITEM_ID,
+  )
+  const prevAhbChecklistActiveRef = useRef(false)
+  useEffect(() => {
+    const wasActive = prevAhbChecklistActiveRef.current
+    prevAhbChecklistActiveRef.current = isAhbChecklistActive
+    if (isAhbChecklistActive && !wasActive) {
+      handleOpenTopBusSplit({
+        targetBlockName: selectedBlock?.name || '',
+        targetDesignName: detail?.fp_version.design_name || '',
+        autoManaged: true,
+      })
+    } else if (!isAhbChecklistActive && wasActive) {
+      handleCloseAutoTopBusSplit()
+    }
+  }, [
+    isAhbChecklistActive,
+    handleOpenTopBusSplit,
+    handleCloseAutoTopBusSplit,
+    selectedBlock?.name,
+    detail?.fp_version.design_name,
+  ])
 
   const contextMenuMeta = useMemo(() => {
     if (!contextMenu) {

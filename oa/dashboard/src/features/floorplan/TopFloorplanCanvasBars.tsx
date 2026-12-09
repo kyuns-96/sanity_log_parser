@@ -81,6 +81,7 @@ export interface TopFloorplanCanvasHeaderProps {
   onFitView: () => void
   isFullscreen: boolean
   onToggleFullscreen: () => void
+  embeddedReadOnly?: boolean
 }
 
 export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
@@ -102,6 +103,7 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
   onFitView,
   isFullscreen,
   onToggleFullscreen,
+  embeddedReadOnly = false,
 }: TopFloorplanCanvasHeaderProps) {
   const layersOn = TOP_LAYER_META.filter(m => layers[m.key]).length
 
@@ -166,24 +168,28 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
           >
             <Cable size={14} aria-hidden="true" />버스
           </button>
-          <button
-            type="button"
-            aria-pressed={tool === 'place'}
-            data-testid="top-place-mode-btn"
-            title="Sub-block 배치 모드 — 드래그 이동 · 다중 선택 · 리사이즈 · 정렬/배열 (Esc 선택으로)"
-            onClick={() => onToolChange(tool === 'place' ? 'inspect' : 'place')}
-          >
-            <Move size={14} aria-hidden="true" />배치
-          </button>
-          <button
-            type="button"
-            aria-pressed={tool === 'polygon'}
-            title="직교 폴리곤 편집 — 변·꼭짓점 직접 드래그, 변 우클릭 꼭짓점 추가, 꼭짓점 우클릭 제거 (Esc 선택으로)"
-            data-testid="top-polygon-mode-btn"
-            onClick={() => onToolChange(tool === 'polygon' ? 'inspect' : 'polygon')}
-          >
-            <Pentagon size={14} aria-hidden="true" />폴리곤
-          </button>
+          {!embeddedReadOnly && (
+            <>
+              <button
+                type="button"
+                aria-pressed={tool === 'place'}
+                data-testid="top-place-mode-btn"
+                title="Sub-block 배치 모드 — 드래그 이동 · 다중 선택 · 리사이즈 · 정렬/배열 (Esc 선택으로)"
+                onClick={() => onToolChange(tool === 'place' ? 'inspect' : 'place')}
+              >
+                <Move size={14} aria-hidden="true" />배치
+              </button>
+              <button
+                type="button"
+                aria-pressed={tool === 'polygon'}
+                title="직교 폴리곤 편집 — 변·꼭짓점 직접 드래그, 변 우클릭 꼭짓점 추가, 꼭짓점 우클릭 제거 (Esc 선택으로)"
+                data-testid="top-polygon-mode-btn"
+                onClick={() => onToolChange(tool === 'polygon' ? 'inspect' : 'polygon')}
+              >
+                <Pentagon size={14} aria-hidden="true" />폴리곤
+              </button>
+            </>
+          )}
         </div>
 
         <Popover.Root>
@@ -236,7 +242,7 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
           </Popover.Portal>
         </Popover.Root>
 
-        {(tool === 'place' || tool === 'polygon') && (
+        {!embeddedReadOnly && (tool === 'place' || tool === 'polygon') && (
           <button
             type="button"
             className={`fp-menu-trigger${autoCarveL ? ' is-on' : ''}`}
@@ -269,16 +275,18 @@ export const TopFloorplanCanvasHeader = memo(function TopFloorplanCanvasHeader({
         >
           <Scan size={13} aria-hidden="true" />맞춤
         </button>
-        <button
-          type="button"
-          className={`fp-menu-trigger${isFullscreen ? ' is-on' : ''}`}
-          aria-pressed={isFullscreen}
-          title={isFullscreen ? '전체화면 종료 (Esc)' : 'TOP 캔버스 전체화면'}
-          onClick={onToggleFullscreen}
-        >
-          {isFullscreen ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
-          <span>{isFullscreen ? '종료' : '전체화면'}</span>
-        </button>
+        {!embeddedReadOnly && (
+          <button
+            type="button"
+            className={`fp-menu-trigger${isFullscreen ? ' is-on' : ''}`}
+            aria-pressed={isFullscreen}
+            title={isFullscreen ? '전체화면 종료 (Esc)' : 'TOP 캔버스 전체화면'}
+            onClick={onToggleFullscreen}
+          >
+            {isFullscreen ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
+            <span>{isFullscreen ? '종료' : '전체화면'}</span>
+          </button>
+        )}
       </div>
     </>
   )

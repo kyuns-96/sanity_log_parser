@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import {
   ArrowLeftRight,
   Columns2,
+  Cable,
   FlipHorizontal2,
   FlipVertical2,
   GitBranch,
@@ -55,14 +56,14 @@ interface FloorplanContextMenuProps {
   cameraSync: boolean
   canAddWindowTab?: boolean
   hasCtsPack?: boolean
-  paneViewMode?: 'layout' | 'cts_tree'
+  paneViewMode?: 'layout' | 'cts_tree' | 'top_bus'
   onClose: () => void
   onOrientMacros?: (paneId: string, targets: string[], op: MacroOrientOp, orient?: Orient) => void
   onToggleLockMacros?: (paneId: string, targets: string[]) => void
   onResetMacros?: (paneId: string, targets: string[]) => void
   onSplit: (paneId: string, axis: SplitAxis) => void
   onSplitCtsTree?: (paneId: string, axis: SplitAxis) => void
-  onTogglePaneViewMode?: (paneId: string, nextMode: 'layout' | 'cts_tree') => void
+  onTogglePaneViewMode?: (paneId: string, nextMode: 'layout' | 'cts_tree' | 'top_bus') => void
   onClosePane: (paneId: string) => void
   onUnsplitAll: () => void
   onSwapPanes?: () => void
@@ -378,6 +379,22 @@ export function FloorplanContextMenu({
             : <GitBranch size={14} aria-hidden="true" />}
           <span className="fp-ctx-item-label">
             {paneViewMode === 'cts_tree' ? '이 창을 도면으로 전환' : '이 창을 CTS Tree로 전환'}
+          </span>
+        </button>
+      )}
+
+      {isSplit && onTogglePaneViewMode && (
+        <button
+          type="button"
+          role="menuitem"
+          className="fp-ctx-item"
+          onClick={() => run(() => onTogglePaneViewMode(menu.paneId, paneViewMode === 'top_bus' ? 'layout' : 'top_bus'))}
+        >
+          {paneViewMode === 'top_bus'
+            ? <LayoutGrid size={14} aria-hidden="true" />
+            : <Cable size={14} aria-hidden="true" />}
+          <span className="fp-ctx-item-label">
+            {paneViewMode === 'top_bus' ? '이 창을 도면으로 전환' : '이 창을 TOP Bus 뷰로 전환'}
           </span>
         </button>
       )}

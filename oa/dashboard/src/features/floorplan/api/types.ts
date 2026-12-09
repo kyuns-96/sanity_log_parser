@@ -331,39 +331,6 @@ const DEFAULT_CORPORATE_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
 export const DEFAULT_TOP_CHECKLIST_ITEMS: ChecklistTemplateItem[] = DEFAULT_CORPORATE_CHECKLIST_ITEMS.map(x => ({ ...x }))
 export const DEFAULT_SUBBLOCK_CHECKLIST_ITEMS: ChecklistTemplateItem[] = DEFAULT_CORPORATE_CHECKLIST_ITEMS.map(x => ({ ...x }))
 
-export const DEFAULT_CTS_CHECKLIST_ITEMS: ChecklistTemplateItem[] = [
-  {
-    id: 'cts_bound_compliance',
-    title: '[CTS] Floorplan Bound별 Clock Sink·Cell 이탈 여부 확인',
-    description: '각 Floorplan Bound(FENCE · GUIDE · EXCLUSIVE · SOFT)에 소속된 Clock Sink 및 Clock Cell이 경계를 벗어나 배치되지 않았는지 확인합니다.',
-    active: true,
-  },
-  {
-    id: 'cts_depth_balance',
-    title: '[CTS] Clock Cell Depth(Level) 균형 및 버퍼 체인 적절성',
-    description: '각 Clock 도메인의 Root→ICG→Sink Depth(Level) 분포가 균일하고 과도한 버퍼 체인(Christmas Tree)이나 편중 구간이 없는지 확인합니다.',
-    active: true,
-  },
-  {
-    id: 'cts_routing_layout',
-    title: '[CTS] Clock Routing 배치 (Trunk·Leaf · Metal Layer · NDR/Shield)',
-    description: 'Clock Trunk/H-Tree 및 Leaf 배선의 상위 메탈 활용, 우회(Detour)/Snaking 여부, NDR·Shield 적용 상태를 확인합니다.',
-    active: true,
-  },
-  {
-    id: 'cts_skew_latency',
-    title: '[CTS] Clock별 Sink Latency · Global/Local Skew · Macro CLK 분포',
-    description: '각 Clock의 Insertion Delay(Latency), Global/Local Skew Outlier, Hard Macro(SRAM) CLK 핀의 Latency 균형을 확인합니다.',
-    active: true,
-  },
-  {
-    id: 'cts_longest_path',
-    title: '[CTS] Target Clock Longest Path · Generated Point 검토',
-    description: 'Target Clock 목록(다중 선택)의 최장 경로(Longest Path) 배선 형상과 Generated Clock 생성 지점(Divider·MUX·ICG)의 물리적 위치·우회 여부를 확인합니다.',
-    active: true,
-  },
-]
-
 export interface MetricSlice {
   area: Record<string, string | number | null | undefined>
   vth: Record<string, string | number | null | undefined>

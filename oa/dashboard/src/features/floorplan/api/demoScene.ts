@@ -17,7 +17,6 @@ import {
   BIST_CHECKLIST_ITEM_ID,
   BIST_PALETTE,
   CMU_CHECKLIST_ITEM_ID,
-  DEFAULT_CTS_CHECKLIST_ITEMS,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
   DEFAULT_TOP_CHECKLIST_ITEMS,
 } from './types'
@@ -86,7 +85,6 @@ export function ensureDemoPresets() {
   const now = new Date().toISOString()
   const stdItems: ChecklistTemplateItem[] = [
     ...DEFAULT_SUBBLOCK_CHECKLIST_ITEMS.map(x => ({ ...x })),
-    ...DEFAULT_CTS_CHECKLIST_ITEMS.map(x => ({ ...x })),
     {
       id: 'std_power_grid_halo',
       title: 'Hard Macro 주변 Power Mesh · Halo 간격 적절성 확인',
@@ -121,8 +119,8 @@ export function ensureDemoPresets() {
     {
       id: 'demo-shared-std-cts',
       scope: 'shared',
-      name: 'SoC Sub-block 표준 + CTS + DataChain 패턴',
-      description: '사내 기본 5항목 + CTS 5항목 + Power Mesh 확인 및 Data Chain 와일드카드 패턴이 포함된 팀 표준 프리셋입니다.',
+      name: 'SoC Sub-block 표준 + DataChain 패턴',
+      description: '사내 기본 5항목 + Power Mesh 확인 및 Data Chain 와일드카드 패턴이 포함된 팀 표준 프리셋입니다.',
       scope_kind: 'both',
       checklist_template: {
         top_items: DEFAULT_TOP_CHECKLIST_ITEMS.map(x => ({ ...x })),

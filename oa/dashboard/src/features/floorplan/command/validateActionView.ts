@@ -784,8 +784,8 @@ export function validateViewCategoryAction(
 
     case 'split.set_pane_view': {
       const viewMode = raw.viewMode
-      if (viewMode !== 'layout' && viewMode !== 'cts_tree') {
-        return { ok: false, errors: ["split.set_pane_view requires viewMode: 'layout' | 'cts_tree'."] }
+      if (viewMode !== 'layout' && viewMode !== 'cts_tree' && viewMode !== 'top_bus') {
+        return { ok: false, errors: ["split.set_pane_view requires viewMode: 'layout' | 'cts_tree' | 'top_bus'."] }
       }
       return { ok: true, value: { type, viewMode, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
     }

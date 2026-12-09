@@ -18,7 +18,6 @@ import {
   BIST_CHECKLIST_ITEM_ID,
   CMU_CHECKLIST_ITEM_ID,
   DEF_TO_ICC2,
-  DEFAULT_CTS_CHECKLIST_ITEMS,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
   DEFAULT_TOP_CHECKLIST_ITEMS,
   detectAhbSramsFromScene,
@@ -2730,22 +2729,6 @@ export function FloorplanInspector({
                   ))}
                 </div>
                 <div className="fp-row-btns">
-                  {ctsPackStore && DEFAULT_CTS_CHECKLIST_ITEMS.some(ci => !checklistTemplate.some(t => t.id === ci.id && t.active)) && (
-                    <button
-                      type="button"
-                      className="fp-link-btn"
-                      onClick={() => {
-                        const existingIds = new Set(checklistTemplate.map(t => t.id))
-                        const merged = [
-                          ...checklistTemplate.map(t => (DEFAULT_CTS_CHECKLIST_ITEMS.some(c => c.id === t.id) ? { ...t, active: true } : t)),
-                          ...DEFAULT_CTS_CHECKLIST_ITEMS.filter(c => !existingIds.has(c.id)),
-                        ]
-                        void onSaveChecklistTemplate(merged)
-                      }}
-                    >
-                      + CTS {DEFAULT_CTS_CHECKLIST_ITEMS.length}항목 추가
-                    </button>
-                  )}
                   <button
                     type="button"
                     className="fp-link-btn"
@@ -2864,8 +2847,8 @@ export function FloorplanInspector({
                   />
                 )}
 
-                {/* Step 3 (CMU · Clock) & CTS Checklist Workbench: Multi-select Target Clock Longest Path & Generated Point */}
-                {(isCmuItem || item.id.startsWith('cts_')) && ctsPackStore && ctsView && onCtsViewChange && (
+                {/* Step 3 (CMU · Clock) Workbench: Multi-select Target Clock Longest Path & Generated Point */}
+                {isCmuItem && ctsPackStore && ctsView && onCtsViewChange && (
                   <div className="fp-cts-chk-workbench">
                     <div className="fp-cts-chk-wb-head">
                       <span>
@@ -2890,7 +2873,7 @@ export function FloorplanInspector({
                           onFocusCtsPoint?.(midX, midY)
                         }
                       }}
-                      compact={item.id !== 'cts_longest_path'}
+                      compact
                     />
                     {ctsLongestPaths.length > 0 && (
                       <div className="fp-cts-chk-lp-summary">
