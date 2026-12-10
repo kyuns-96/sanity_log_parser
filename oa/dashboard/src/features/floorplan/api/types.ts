@@ -133,7 +133,7 @@ export interface FloorplanScene {
   density_grid_size: number
   density_grid: number[]
   vt_density_grids?: Partial<Record<'lvt' | 'rvt' | 'hvt' | 'lvt_llp' | 'rvt_llp' | 'hvt_llp', number[]>>
-  drive_density_grids?: Partial<Record<'sub1x' | 'd1_d3' | 'd4_plus', number[]>>
+  drive_density_grids?: Partial<Record<'sub1x' | 'd1_d3' | 'd4_plus' | 'd8_plus' | 'mean_x10' | 'logic_d4_plus' | 'logic_d8_plus', number[]>>
   module_regions: ModuleRegionSummary[]
   bist_summary: BistGroupSummary[]
   top_bus_links?: TopBusLink[]

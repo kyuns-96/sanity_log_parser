@@ -59,7 +59,9 @@ ALLOWED_DENSITY_MODES = frozenset({
 ALLOWED_CTS_COLORS = frozenset({"depth", "subtree", "icg", "latency", "skew", "slew", "clock", "bound"})
 ALLOWED_VT_FILTER_MODES = frozenset({"all", "over", "near"})
 ALLOWED_VT_FOCUS_CLASSES = frozenset({"all", "ulvt", "lvt", "lvtllp", "svt", "rvt", "hvt"})
-ALLOWED_DRIVE_FOCUS_BUCKETS = frozenset({"all", "high", "d4", "d8", "d16"})
+ALLOWED_DRIVE_FOCUS_BUCKETS = frozenset({
+    "all", "mean", "sub1x", "d1_d3", "d4_plus", "d8_plus", "lvt_x_drive", "delta",
+})
 ALLOWED_CELL_KIND_FILTERS = frozenset({"all", "ff", "lat", "seq", "std"})
 ALLOWED_BLOCKAGE_KINDS = frozenset({"soft_blockage", "blockage", "partial_blockage"})
 ALLOWED_PT_ACTIONS = frozenset({

@@ -194,11 +194,37 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         vtp = _coerce_num(raw.get("vtTargetPct"))
         if vtp is not None:
             out["vtTargetPct"] = round(max(0.1, min(100.0, vtp)), 1)
-        if raw.get("driveFocusBucket") in ALLOWED_DRIVE_FOCUS_BUCKETS:
-            out["driveFocusBucket"] = raw["driveFocusBucket"]
+        raw_drv_bucket = raw.get("driveFocusBucket")
+        if isinstance(raw_drv_bucket, str):
+            drv_alias_map = {
+                "high": "d4_plus",
+                "d4": "d4_plus",
+                "d8": "d8_plus",
+                "d16": "d8_plus",
+                "ultra": "d8_plus",
+                "avg": "mean",
+                "mean_x": "mean",
+                "average": "mean",
+                "low": "sub1x",
+                "sub_1x": "sub1x",
+                "mid": "d1_d3",
+                "cross": "lvt_x_drive",
+                "stress": "lvt_x_drive",
+                "lvt_drive": "lvt_x_drive",
+                "timing_stress": "lvt_x_drive",
+                "diff": "delta",
+                "change": "delta",
+            }
+            norm_bucket = drv_alias_map.get(raw_drv_bucket.strip().lower(), raw_drv_bucket.strip().lower())
+            if norm_bucket in ALLOWED_DRIVE_FOCUS_BUCKETS:
+                out["driveFocusBucket"] = norm_bucket
         dmp = _coerce_num(raw.get("driveMinPct"))
         if dmp is not None:
             out["driveMinPct"] = max(0, min(100, round(dmp)))
+        for bk in ("driveRelativeScale", "driveExcludeClock", "driveShowHotspots"):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
         rm = _coerce_num(raw.get("routingMinPct"))
         if rm is not None:
             out["routingMinPct"] = max(0, min(150, round(rm)))

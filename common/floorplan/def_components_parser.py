@@ -27,7 +27,9 @@ from .classifier import (
     FloorplanMacroClassifier,
     MacroClassification,
     infer_cell_kind_from_master,
+    infer_clock_cell_from_master,
     infer_drive_class_from_master,
+    infer_drive_value_from_master,
     infer_vt_class_from_master,
     sanitize_macro_attributes,
 )
@@ -259,11 +261,37 @@ def _resolve_cell_kind_code(cres: CellClassification, master: str, lef_info: dic
     return CELL_KIND_TO_CODE.get(ck, CELL_KIND_STD)
 
 
+_DRIVE_CLASS_FALLBACK_X10: dict[int, int] = {
+    1: 6,   # sub1x (~0.6x)
+    2: 18,  # d1_d3 (~1.8x)
+    3: 55,  # d4_plus (~5.5x)
+}
+
+
 def _resolve_drive_code(cres: CellClassification, master: str) -> int:
-    drv = cres.drive_class if cres.drive_class is not None else infer_drive_class_from_master(master)
-    if not drv:
+    """Bit-pack std-cell drive metadata into one int (zero tuple-layout overhead):
+    - bits 0..1: class code (1=sub1x, 2=d1_d3, 3=d4_plus)
+    - bit 2 (4): is_d8_plus (>=8x ultra-high drive)
+    - bit 3 (8): is_clock_cell (clock buffer/inverter/ICG)
+    - bits 4.. : drive_x10 (round(drive_val * 10), clamped 1..480)
+    """
+    val = infer_drive_value_from_master(master)
+    if cres.drive_class is not None:
+        cls_code = _DRIVE_CLASS_TO_CODE.get(cres.drive_class, 0)
+    elif val is not None:
+        cls_code = 1 if val < 1.0 else (2 if val < 4.0 else 3)
+    else:
+        drv = infer_drive_class_from_master(master)
+        cls_code = _DRIVE_CLASS_TO_CODE.get(drv, 0) if drv else 0
+    if cls_code == 0:
         return 0
-    return _DRIVE_CLASS_TO_CODE.get(drv, 0)
+    is_d8 = 4 if (val is not None and val >= 8.0 and cls_code == 3) else 0
+    is_clk = 8 if infer_clock_cell_from_master(master) else 0
+    if val is not None:
+        x10 = max(1, min(480, int(round(val * 10.0))))
+    else:
+        x10 = _DRIVE_CLASS_FALLBACK_X10.get(cls_code, 18)
+    return cls_code | is_d8 | is_clk | (x10 << 4)
 
 
 def _build_mbist_master_index(
@@ -451,6 +479,11 @@ def _process_components_block(
     drv_sub1x_out: list[float] | None = None,
     drv_d1_d3_out: list[float] | None = None,
     drv_d4_plus_out: list[float] | None = None,
+    drv_d8_plus_out: list[float] | None = None,
+    drv_weighted_x10_out: list[float] | None = None,
+    drv_logic_area_out: list[float] | None = None,
+    drv_logic_d4_plus_out: list[float] | None = None,
+    drv_logic_d8_plus_out: list[float] | None = None,
     cell_pack_collector: _CellPackCollector | None = None,
     cell_name_collector: _CellNameCollector | None = None,
     inv_span_x_name: float = 0.0,
@@ -709,12 +742,27 @@ def _process_components_block(
                 vt_buf = vt_outs[c_vt]
                 if vt_buf is not None:
                     vt_buf[t_idx] += c_area
-            if c_drv == 1 and drv_sub1x_out is not None:
-                drv_sub1x_out[t_idx] += c_area
-            elif c_drv == 2 and drv_d1_d3_out is not None:
-                drv_d1_d3_out[t_idx] += c_area
-            elif c_drv == 3 and drv_d4_plus_out is not None:
-                drv_d4_plus_out[t_idx] += c_area
+            if c_drv:
+                drv_cls = c_drv & 3
+                if drv_cls == 1 and drv_sub1x_out is not None:
+                    drv_sub1x_out[t_idx] += c_area
+                elif drv_cls == 2 and drv_d1_d3_out is not None:
+                    drv_d1_d3_out[t_idx] += c_area
+                elif drv_cls == 3 and drv_d4_plus_out is not None:
+                    drv_d4_plus_out[t_idx] += c_area
+                if (c_drv & 4) and drv_d8_plus_out is not None:
+                    drv_d8_plus_out[t_idx] += c_area
+                if drv_weighted_x10_out is not None:
+                    x10 = c_drv >> 4
+                    if x10 > 0:
+                        drv_weighted_x10_out[t_idx] += c_area * x10
+                if not (c_drv & 8):
+                    if drv_logic_area_out is not None:
+                        drv_logic_area_out[t_idx] += c_area
+                    if drv_cls == 3 and drv_logic_d4_plus_out is not None:
+                        drv_logic_d4_plus_out[t_idx] += c_area
+                    if (c_drv & 4) and drv_logic_d8_plus_out is not None:
+                        drv_logic_d8_plus_out[t_idx] += c_area
 
             s1 = raw_inst_b.find(sep_b)
             if cell_pack_collector is not None:
@@ -964,6 +1012,11 @@ def _run_fork_worker_blocks(blocks: Any) -> _ForkWorkerResult:
     drv_sub1x_part = [0.0] * grid_len
     drv_d1_d3_part = [0.0] * grid_len
     drv_d4_plus_part = [0.0] * grid_len
+    drv_d8_plus_part = [0.0] * grid_len
+    drv_weighted_x10_part = [0.0] * grid_len
+    drv_logic_area_part = [0.0] * grid_len
+    drv_logic_d4_plus_part = [0.0] * grid_len
+    drv_logic_d8_plus_part = [0.0] * grid_len
     mod_accs_part: dict[bytes, _FastModAcc] = {}
     cp_collector = _CellPackCollector(collect_pins=include_pin_pack) if include_cell_pack else None
     cn_collector = _CellNameCollector() if include_cell_name_pack else None
@@ -1002,6 +1055,11 @@ def _run_fork_worker_blocks(blocks: Any) -> _ForkWorkerResult:
         "drv_sub1x_out": drv_sub1x_part,
         "drv_d1_d3_out": drv_d1_d3_part,
         "drv_d4_plus_out": drv_d4_plus_part,
+        "drv_d8_plus_out": drv_d8_plus_part,
+        "drv_weighted_x10_out": drv_weighted_x10_part,
+        "drv_logic_area_out": drv_logic_area_part,
+        "drv_logic_d4_plus_out": drv_logic_d4_plus_part,
+        "drv_logic_d8_plus_out": drv_logic_d8_plus_part,
         "cell_pack_collector": cp_collector,
         "cell_name_collector": cn_collector,
         "inv_span_x_name": ctx["inv_span_x_name"],
@@ -1045,7 +1103,16 @@ def _run_fork_worker_blocks(blocks: Any) -> _ForkWorkerResult:
             vt_hvt_llp_part,
             vt_slvt_llp_part,
         ),
-        (drv_sub1x_part, drv_d1_d3_part, drv_d4_plus_part),
+        (
+            drv_sub1x_part,
+            drv_d1_d3_part,
+            drv_d4_plus_part,
+            drv_d8_plus_part,
+            drv_weighted_x10_part,
+            drv_logic_area_part,
+            drv_logic_d4_plus_part,
+            drv_logic_d8_plus_part,
+        ),
         mod_accs_part,
         cp_collector,
         cn_collector,

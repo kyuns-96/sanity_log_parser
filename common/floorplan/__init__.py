@@ -67,7 +67,9 @@ from .classifier import (
     MacroClassification,
     VtClass,
     infer_cell_kind_from_master,
+    infer_clock_cell_from_master,
     infer_drive_class_from_master,
+    infer_drive_value_from_master,
     infer_vt_class_from_master,
     sanitize_macro_attributes,
 )
@@ -435,7 +437,7 @@ __all__ = [
     "export_innovus_tcl", "extract_and_build_cts_pack", "extract_and_build_routing_pack", "extract_cts_from_def",
     "extract_def_net_routes_and_routing_pack",
     "extract_routing_density_from_def", "extract_routing_density_from_dump",
-    "find_cas_artifact_parts", "find_existing_cas_chunks", "format_via_filter_log", "format_via_resolution_log", "infer_cell_kind_from_master", "infer_drive_class_from_master", "infer_vt_class_from_master",
+    "find_cas_artifact_parts", "find_existing_cas_chunks", "format_via_filter_log", "format_via_resolution_log", "infer_cell_kind_from_master", "infer_clock_cell_from_master", "infer_drive_class_from_master", "infer_drive_value_from_master", "infer_vt_class_from_master",
     "is_macro_modified", "is_rect_polygon", "largest_interior_rect", "new_via_filter_stats", "normalize_via_resolution",
     "offset_polygon_halo", "oriented_size", "pack_cas_chunk_batch", "pack_cell_name_frame", "pack_cts_frame", "pack_frame",
     "pack_net_route_frame", "pack_net_route_render_binary", "pack_pin_frame", "pack_routing_frame",

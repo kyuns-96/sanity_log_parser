@@ -50,6 +50,8 @@ export interface FloorplanSvgWorldProps {
   allLegacyShapes: { layer: ModuleLayer; mr: import("../floorplanApi").ModuleRegionSummary; prepared: PreparedModuleRegion; contour: import("../moduleContours").ModuleContour; }[]
   sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; unplaced?: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; unplacedCount?: number; }
   densityMapResult: import("../densityMap").ComputedDensityMap | null
+  driveShowHotspots?: boolean
+  onFocusDriveHotspot?: (hs: import("../densityMap").DriveHotspotCluster) => void
   x0: number
   y0: number
   dh: number
@@ -159,6 +161,8 @@ export function FloorplanSvgWorld({
   allLegacyShapes,
   sandbox,
   densityMapResult,
+  driveShowHotspots = true,
+  onFocusDriveHotspot,
   x0,
   y0,
   dh,
@@ -1027,6 +1031,60 @@ export function FloorplanSvgWorld({
           {(ctsActive || ctsLongestSinksActive) && hoveredSinkRec && hoveredSinkRec.sinkIdx !== ctsView?.selectedSinkIdx && (
             <g pointerEvents="none" transform={screen(hoveredSinkRec.xUm, -hoveredSinkRec.yUm)}>
               <rect x={-7} y={-5.5} width={14} height={11} rx={1.5} fill="none" stroke="var(--fp-cts-trace-ink)" strokeWidth={1.8} />
+            </g>
+          )}
+
+          {/* Drive Strength Top-5 Spatial Hotspot Markers (#1~#5) */}
+          {!ctsActive && driveShowHotspots && densityMapResult?.driveBreakdown && densityMapResult.driveBreakdown.hotspots.length > 0 && (
+            <g className="fp-drive-hotspots-layer" aria-label="Drive Strength 핫스팟 마커">
+              {densityMapResult.driveBreakdown.hotspots.map(hs => {
+                const [bx0, by0, bx1, by1] = hs.bboxUm
+                const bw = Math.max(4, bx1 - bx0)
+                const bh = Math.max(4, by1 - by0)
+                const shortMod = hs.modulePath ? hs.modulePath.split('/').pop() || hs.modulePath : ''
+                const badgeText = shortMod ? `${shortMod} · ${hs.scoreLabel}` : hs.scoreLabel
+                return (
+                  <g
+                    key={`drv-hs-${hs.rank}`}
+                    className={`fp-drive-hs-marker is-${hs.severity}`}
+                  >
+                    <rect
+                      x={bx0}
+                      y={-by1}
+                      width={bw}
+                      height={bh}
+                      rx={px(4)}
+                      className="fp-drive-hs-box"
+                      pointerEvents="none"
+                      strokeWidth={px(1.6)}
+                      strokeDasharray={`${px(5)} ${px(3)}`}
+                    />
+                    <g
+                      transform={screen(hs.xUm, -hs.yUm)}
+                      className="fp-drive-hs-pin"
+                      onClick={ev => {
+                        ev.stopPropagation()
+                        onFocusDriveHotspot?.(hs)
+                      }}
+                    >
+                      <title>{`#${hs.rank} ${hs.modulePath || '구역'} · ${hs.scoreLabel} · ${hs.reasonTag} (클릭하여 확대)`}</title>
+                      <circle r={10} className="fp-drive-hs-circle" />
+                      <text y={3.5} textAnchor="middle" className="fp-drive-hs-num">{hs.rank}</text>
+                      <g transform="translate(13, -9)">
+                        <rect
+                          x={0}
+                          y={0}
+                          width={Math.min(180, Math.max(66, badgeText.length * 6.4 + 14))}
+                          height={18}
+                          rx={4}
+                          className="fp-drive-hs-pill-bg"
+                        />
+                        <text x={7} y={12.5} className="fp-drive-hs-pill-txt">{badgeText}</text>
+                      </g>
+                    </g>
+                  </g>
+                )
+              })}
             </g>
           )}
 

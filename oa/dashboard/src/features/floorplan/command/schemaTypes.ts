@@ -84,6 +84,9 @@ export type FloorplanAction =
       vtTargetPct?: number
       driveFocusBucket?: DriveFocusBucket
       driveMinPct?: number
+      driveRelativeScale?: boolean
+      driveExcludeClock?: boolean
+      driveShowHotspots?: boolean
       routingLayer?: string | number
       routingMinPct?: number
       pane?: PaneTarget

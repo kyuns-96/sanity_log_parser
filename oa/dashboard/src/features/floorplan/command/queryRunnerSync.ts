@@ -382,9 +382,67 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
 
       // cell_fc, vt_ratio, or drive_strength
       const allIds = pane.cellPackStore ? Array.from(pane.cellPackStore.coverageMetaByNode.keys()) : []
-      const mapRes = computeDensityMap(query.mode, pane.scene, pane.cellPackStore, allIds, pane.metrics, 'all')
+      const auxDrive = pane.canvasHandle?.getCanvasAuxState()
+      const mapRes = computeDensityMap(
+        query.mode,
+        pane.scene,
+        pane.cellPackStore,
+        allIds,
+        pane.metrics,
+        'all',
+        undefined,
+        false,
+        'all',
+        query.mode === 'drive_strength' ? (auxDrive?.driveFocusBucket ?? 'all') : 'all',
+        query.mode === 'drive_strength' ? (auxDrive?.driveMinPct ?? 0) : 0,
+        undefined,
+        query.mode === 'drive_strength' ? (auxDrive?.driveRelativeScale ?? true) : true,
+        query.mode === 'drive_strength' ? (auxDrive?.driveExcludeClock ?? false) : false,
+        host.detail?.compare_scene ?? null,
+      )
       if (!mapRes) {
         return { queryType: query.type, title: '밀도/Vth/Drive 핫스팟 조회', summary: '히트맵 데이터가 없습니다.', rows: [] }
+      }
+      if (query.mode === 'drive_strength' && mapRes.driveBreakdown) {
+        const drv = mapRes.driveBreakdown
+        const hs = drv.hotspots.slice(0, topN)
+        return {
+          queryType: query.type,
+          title: `Drive Strength 핫스팟 상위 ${hs.length}개`,
+          summary: hs.length
+            ? `평균 ${drv.meanDriveX.toFixed(1)}x (D4+ ${drv.meanD4PlusPct}%${drv.meanD8PlusPct !== null ? ` · D8+ ${drv.meanD8PlusPct}%` : ''}) — 1위 ${hs[0].modulePath || '구역'} ${hs[0].scoreLabel} (${hs[0].reasonTag})`
+            : (drv.sourceDetail === 'csv_root_uniform'
+                ? '공간 분포 없음 (블록 전체 평균만 존재 — DEF Drive 그리드 또는 계층 CSV 필요)'
+                : `평균 ${drv.meanDriveX.toFixed(1)}x (D4+ ${drv.meanD4PlusPct}%) — 뚜렷한 고구동 핫스팟이 없습니다.`),
+          rows: hs.map(h => ({
+            rank: h.rank,
+            module: h.modulePath || '',
+            score: h.scoreLabel,
+            mean_x: h.meanX,
+            d4_plus_pct: h.d4PlusPct,
+            d8_plus_pct: h.d8PlusPct,
+            sub1x_pct: h.sub1xPct,
+            lvt_pct: h.lvtPct,
+            delta_d4_pct: h.deltaD4Pct,
+            ratio_to_mean: h.ratioToMean,
+            reason: h.reasonTag,
+            bbox: h.bboxUm,
+          })),
+          focusTargets: hs.map(h => ({
+            label: `#${h.rank} ${h.modulePath ? h.modulePath.split('/').pop() : 'Drive'} ${h.scoreLabel}`,
+            bbox: h.bboxUm,
+            paneId: pane.paneId,
+          })),
+          rawData: {
+            sourceDetail: drv.sourceDetail,
+            meanDriveX: drv.meanDriveX,
+            meanD4PlusPct: drv.meanD4PlusPct,
+            meanD8PlusPct: drv.meanD8PlusPct,
+            crossCounts: drv.crossCounts,
+            hotspots: hs,
+            moduleRankings: drv.moduleRankings.slice(0, 5),
+          },
+        }
       }
       const sourceGrid = query.mode === 'vt_ratio' && mapRes.vtBreakdown
         ? mapRes.vtBreakdown.lvtGrid

@@ -3,7 +3,7 @@ import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveM
 import type { CellPackStore } from '../cellPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type RenderedRoutingHeatmap, type RoutingPackStore } from '../routingPack'
-import { formatVtPct, isVtLvtFocus, sampleDensityAtUm, sampleDensityDeltaAtUm, sampleDriveAtUm, sampleVtAtUm, VT_DETAIL_CLASS_MAP } from '../densityMap'
+import { formatVtPct, isVtLvtFocus, sampleDensityAtUm, sampleDensityDeltaAtUm, sampleDriveDetailAtUm, sampleVtAtUm, VT_DETAIL_CLASS_MAP, type DriveHoverDetail } from '../densityMap'
 import { buildRulerObstacles, chopRulersByBox, computeChopSegments, expandChannelRuler, findClosestRulerHit, getRulerLegs, resolveRulerEnd, snapRulerPoint, splitRulerAtParam, type ChopSegment, type RulerDragGuide, type RulerItem, type RulerSnapResult } from '../rulerGeometry'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { resizeRectFromHandle, translateBoundPoints } from '../boundCommands'
@@ -114,6 +114,8 @@ export interface UseFloorplanPointerDragParams {
   routingHeatmapResult: RenderedRoutingHeatmap | null
   routingPackStore: RoutingPackStore | null
   densityMapResult: import("../densityMap").ComputedDensityMap | null
+  setHoveredDrive: import("react").Dispatch<import("react").SetStateAction<DriveHoverDetail | null>>
+  hoveredDriveBinRef: import("react").RefObject<number>
   dragRef: import("react").RefObject<DragState | null>
   setChopHover: import("react").Dispatch<import("react").SetStateAction<{ rulerId: string; x: number; y: number; t: number; } | null>>
   rulerSnapPreview: RulerSnapResult | null
@@ -248,6 +250,8 @@ export function useFloorplanPointerDrag({
   routingHeatmapResult,
   routingPackStore,
   densityMapResult,
+  setHoveredDrive,
+  hoveredDriveBinRef,
   dragRef,
   setChopHover,
   rulerSnapPreview,
@@ -910,8 +914,10 @@ export function useFloorplanPointerDrag({
           densityReadoutRef.current.textContent = '—'
         }
       } else if (densityMapResult?.driveBreakdown) {
-        const drv = sampleDriveAtUm(densityMapResult, scene.die_bbox, ux, uy)
-        densityReadoutRef.current.textContent = drv !== null ? `Sub1x ${drv.sub1x}% · D1~3 ${drv.d1d3}% · D4+ ${drv.d4Plus}%` : '—'
+        const drv = sampleDriveDetailAtUm(densityMapResult, scene.die_bbox, ux, uy)
+        densityReadoutRef.current.textContent = drv !== null
+          ? `${drv.meanX.toFixed(1)}x · Sub1x ${drv.sub1x}% · D1~3 ${drv.d1d3}% · D4+ ${drv.d4Plus}%${drv.d8Plus !== null && drv.d8Plus > 0 ? ` (D8+ ${drv.d8Plus}%)` : ''}`
+          : '—'
       } else if (densityMapResult) {
         const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)
         densityReadoutRef.current.textContent = d !== null ? `${d}%` : '—'
@@ -969,11 +975,44 @@ export function useFloorplanPointerDrag({
         setSinkTipPos(null)
       }
       const targetEl = e.target as Element | null
-      if (targetEl?.closest('.fp-macro-node, .fp-io-pin, .fp-pt-paths-layer')) {
+      if (targetEl?.closest('.fp-macro-node, .fp-io-pin, .fp-pt-paths-layer, .fp-drive-hs-pin')) {
         clearHoveredCell()
+        if (hoveredDriveBinRef.current !== -1) {
+          hoveredDriveBinRef.current = -1
+          setHoveredDrive(null)
+        }
         return
       }
       pointerRef.current = { x: e.clientX, y: e.clientY }
+      // Update floating Drive Strength cursor popover (O(1) bin lookup, re-renders only on bin change)
+      if (
+        densityMapResult?.driveBreakdown
+        && !ctsActive
+        && tool === 'inspect'
+        && arrowPanRef.current.keys.size === 0
+        && performance.now() >= cameraMovingUntilRef.current
+      ) {
+        const [dx0, dy0, dx1, dy1] = scene.die_bbox
+        const insideDie = ux >= dx0 && ux <= dx1 && uy >= dy0 && uy <= dy1
+        if (insideDie) {
+          const bx = Math.max(0, Math.min(densityMapResult.cols - 1, Math.floor(((ux - dx0) / Math.max(1e-6, dx1 - dx0)) * densityMapResult.cols)))
+          const by = Math.max(0, Math.min(densityMapResult.rows - 1, Math.floor(((uy - dy0) / Math.max(1e-6, dy1 - dy0)) * densityMapResult.rows)))
+          const bi = by * densityMapResult.cols + bx
+          if (bi !== hoveredDriveBinRef.current) {
+            const detail = sampleDriveDetailAtUm(densityMapResult, scene.die_bbox, ux, uy)
+            hoveredDriveBinRef.current = detail ? bi : -1
+            setHoveredDrive(detail)
+          } else if (hoveredDriveBinRef.current !== -1) {
+            placePopover()
+          }
+        } else if (hoveredDriveBinRef.current !== -1) {
+          hoveredDriveBinRef.current = -1
+          setHoveredDrive(null)
+        }
+      } else if (hoveredDriveBinRef.current !== -1) {
+        hoveredDriveBinRef.current = -1
+        setHoveredDrive(null)
+      }
       if (
         !cellHoverZoomReady
         || arrowPanRef.current.keys.size > 0

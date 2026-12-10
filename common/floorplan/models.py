@@ -651,7 +651,7 @@ class FloorplanScene(BaseModel):
     def _validate_drive_density_grids(cls, value: dict[str, list[int]]) -> dict[str, list[int]]:
         if not value:
             return {}
-        allowed = {"sub1x", "d1_d3", "d4_plus"}
+        allowed = {"sub1x", "d1_d3", "d4_plus", "d8_plus", "mean_x10", "logic_d4_plus", "logic_d8_plus"}
         cleaned: dict[str, list[int]] = {}
         for raw_k, raw_grid in value.items():
             key = str(raw_k).strip().lower()
@@ -659,7 +659,8 @@ class FloorplanScene(BaseModel):
                 continue
             if len(raw_grid) > 16384:
                 raise ValueError(f"drive_density_grids[{key!r}] exceeds maximum length 16384.")
-            cleaned[key] = [max(0, min(100, int(v))) for v in raw_grid]
+            upper = 480 if key == "mean_x10" else 100
+            cleaned[key] = [max(0, min(upper, int(v))) for v in raw_grid]
         return cleaned
 
 

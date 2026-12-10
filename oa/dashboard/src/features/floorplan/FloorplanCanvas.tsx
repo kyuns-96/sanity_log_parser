@@ -14,7 +14,7 @@ import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from './netRouteP
 import { PinOverlayRenderer, type PinColorMode } from './pinGl'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstancePins } from './pinPack'
 import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary } from './routingPack'
-import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasPowerHeatmapData, hasPpaDeltaHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from './densityMap'
+import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasPowerHeatmapData, hasPpaDeltaHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type DriveHotspotCluster, type DriveHoverDetail, type VtFilterMode, type VtFocusClass } from './densityMap'
 import { useVtTargetEditor } from './VtTargetEditor'
 import { buildRulerObstacles, type RulerDragGuide, type RulerItem, type RulerSnapResult } from './rulerGeometry'
 import { extractPtLookupCandidates, resolvePtTimingPaths, type PtTimingPath, type ResolvedPtTimingPath } from './ptTiming'
@@ -716,6 +716,8 @@ export function FloorplanCanvas({
   const [hoveredCell, setHoveredCell] = useState<HoveredCellInfo | null>(null)
   const hoveredCellRef = useRef<HoveredCellInfo | null>(null)
   hoveredCellRef.current = hoveredCell
+  const [hoveredDrive, setHoveredDrive] = useState<DriveHoverDetail | null>(null)
+  const hoveredDriveBinRef = useRef<number>(-1)
   const cellHoverReqRef = useRef(0)
   const cellHoverTimerRef = useRef<number | null>(null)
   const cellHoverAbortRef = useRef<AbortController | null>(null)
@@ -768,6 +770,9 @@ export function FloorplanCanvas({
   })
   const [driveFocusBucket, setDriveFocusBucket] = useState<DriveFocusBucket>('all')
   const [driveMinPct, setDriveMinPct] = useState<number>(0)
+  const [driveRelativeScale, setDriveRelativeScale] = useState<boolean>(true)
+  const [driveExcludeClock, setDriveExcludeClock] = useState<boolean>(false)
+  const [driveShowHotspots, setDriveShowHotspots] = useState<boolean>(true)
   const [routingLayerId, setRoutingLayerId] = useState<number>(0)
   const [routingMinPct, setRoutingMinPct] = useState<number>(0)
   useEffect(() => {
@@ -775,6 +780,11 @@ export function FloorplanCanvas({
     setVtFocusClass('all')
     setDriveFocusBucket('all')
     setDriveMinPct(0)
+    setDriveRelativeScale(true)
+    setDriveExcludeClock(false)
+    setDriveShowHotspots(true)
+    hoveredDriveBinRef.current = -1
+    setHoveredDrive(null)
   }, [scene])
   useEffect(() => {
     if (!vtSplitLlp) setVtFocusClass('all')
@@ -1334,8 +1344,15 @@ export function FloorplanCanvas({
       driveFocusBucket,
       driveMinPct,
       ppaContext,
+      driveRelativeScale,
+      driveExcludeClock,
+      compareScene,
     )
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext])
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext, driveRelativeScale, driveExcludeClock, compareScene])
+  useEffect(() => {
+    hoveredDriveBinRef.current = -1
+    setHoveredDrive(null)
+  }, [densityMapResult])
   const vtLegendSpec = useMemo(
     () => (
       densityMapResult?.vtBreakdown
@@ -1940,6 +1957,9 @@ export function FloorplanCanvas({
     targetLvtPct: targetLvtPct ?? null,
     driveFocusBucket,
     driveMinPct,
+    driveRelativeScale,
+    driveExcludeClock,
+    driveShowHotspots,
     hasVtData,
     hasDriveData,
     routingLayerId,
@@ -1995,6 +2015,9 @@ export function FloorplanCanvas({
     targetLvtPct: targetLvtPct ?? null,
     driveFocusBucket,
     driveMinPct,
+    driveRelativeScale,
+    driveExcludeClock,
+    driveShowHotspots,
     hasVtData,
     hasDriveData,
     routingLayerId,
@@ -2103,6 +2126,9 @@ export function FloorplanCanvas({
     setVtFilterMode,
     setDriveFocusBucket,
     setDriveMinPct,
+    setDriveRelativeScale,
+    setDriveExcludeClock,
+    setDriveShowHotspots,
     setRoutingLayerId,
     setRoutingMinPct,
     setModLegendOpen,
@@ -2818,6 +2844,8 @@ export function FloorplanCanvas({
     routingHeatmapResult,
     routingPackStore,
     densityMapResult,
+    setHoveredDrive,
+    hoveredDriveBinRef,
     dragRef,
     setChopHover,
     rulerSnapPreview,
@@ -2965,12 +2993,18 @@ export function FloorplanCanvas({
     if (active) {
       setHoveredName('')
       clearHoveredCell()
+      hoveredDriveBinRef.current = -1
+      setHoveredDrive(null)
     }
   }
 
   function onMacroHover(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
     clearHoveredCell()
+    if (hoveredDriveBinRef.current !== -1) {
+      hoveredDriveBinRef.current = -1
+      setHoveredDrive(null)
+    }
     if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler') {
       if (hoveredName) setHoveredName('')
       return
@@ -2983,6 +3017,10 @@ export function FloorplanCanvas({
   function onPinHover(e: MouseEvent<SVGGElement>, pinEntry: VisiblePinEntry) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
     clearHoveredCell()
+    if (hoveredDriveBinRef.current !== -1) {
+      hoveredDriveBinRef.current = -1
+      setHoveredDrive(null)
+    }
     if (dragRef.current || flowDragRef.current || tool === 'ruler') {
       if (hoveredPinId !== null) setHoveredPinId(null)
       return
@@ -2995,6 +3033,10 @@ export function FloorplanCanvas({
   function onPtPathHover(e: MouseEvent<SVGElement>, pathId: string) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
     clearHoveredCell()
+    if (hoveredDriveBinRef.current !== -1) {
+      hoveredDriveBinRef.current = -1
+      setHoveredDrive(null)
+    }
     if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler') {
       if (hoveredPtPathId) setHoveredPtPathId('')
       if (hoveredPtOnCanvas) setHoveredPtOnCanvas(false)
@@ -3011,8 +3053,25 @@ export function FloorplanCanvas({
   const hoveredPtPath = hoveredPtOnCanvas && hoveredPtPathId ? visiblePtPaths.find(item => item.path.id === hoveredPtPathId) : undefined
 
   useLayoutEffect(() => {
-    if (hoveredName || hoveredPin || hoveredPtPath || hoveredCell) placePopover()
-  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id, hoveredCell?.hit.key, hoveredCell?.resolvedName?.fullPath, hoveredCell?.nameLoading])
+    if (hoveredName || hoveredPin || hoveredPtPath || hoveredCell || hoveredDrive) placePopover()
+  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id, hoveredCell?.hit.key, hoveredCell?.resolvedName?.fullPath, hoveredCell?.nameLoading, hoveredDrive?.xUm, hoveredDrive?.yUm])
+
+  const focusDriveHotspot = (hs: DriveHotspotCluster) => {
+    const [bx0, by0, bx1, by1] = hs.bboxUm
+    const spanX = Math.max(bx1 - bx0, Math.min(dw, dh) * 0.10)
+    const spanY = Math.max(by1 - by0, Math.min(dw, dh) * 0.10)
+    const targetW = spanX * 2.2
+    const targetH = spanY * 2.2
+    const nextZoom = Math.min(MAX_ZOOM, Math.max(2.0, Math.min(baseW / targetW, baseH / targetH)))
+    const midX = (bx0 + bx1) * 0.5
+    const midY = (by0 + by1) * 0.5
+    stopArrowPan()
+    setView({
+      zoom: Number(nextZoom.toFixed(4)),
+      panX: midX - centerX,
+      panY: -midY - centerY,
+    })
+  }
 
   function applyUniformHaloToSelected(marginUm: number) {
     if (!activeTargets.length || !canWrite) return
@@ -3312,7 +3371,7 @@ export function FloorplanCanvas({
         tabIndex={isOffscreenCapture ? undefined : -1}
         style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : (isFullscreen || fillContainer) ? undefined : { height: stageHeight }}
         onMouseEnter={isOffscreenCapture ? undefined : e => { pointerInsideRef.current = true; pointerRef.current = { x: e.clientX, y: e.clientY } }}
-        onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false; clearHoveredCell() }}
+        onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false; clearHoveredCell(); hoveredDriveBinRef.current = -1; setHoveredDrive(null) }}
       >
         <FloorplanSvgWorld
           svgRef={svgRef}
@@ -3349,6 +3408,8 @@ export function FloorplanCanvas({
           allLegacyShapes={allLegacyShapes}
           sandbox={sandbox}
           densityMapResult={densityMapResult}
+          driveShowHotspots={driveShowHotspots}
+          onFocusDriveHotspot={focusDriveHotspot}
           x0={x0}
           y0={y0}
           dh={dh}
@@ -3662,6 +3723,14 @@ export function FloorplanCanvas({
           setDriveFocusBucket={setDriveFocusBucket}
           driveMinPct={driveMinPct}
           setDriveMinPct={setDriveMinPct}
+          driveRelativeScale={driveRelativeScale}
+          setDriveRelativeScale={setDriveRelativeScale}
+          driveExcludeClock={driveExcludeClock}
+          setDriveExcludeClock={setDriveExcludeClock}
+          driveShowHotspots={driveShowHotspots}
+          setDriveShowHotspots={setDriveShowHotspots}
+          onFocusDriveHotspot={focusDriveHotspot}
+          hoveredDrive={hoveredDrive}
           vtLegendSpec={vtLegendSpec}
           densityDeltaResult={densityDeltaResult}
           onDensityDeltaChange={onDensityDeltaChange}

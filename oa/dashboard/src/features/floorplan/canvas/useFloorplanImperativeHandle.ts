@@ -37,12 +37,15 @@ export interface UseFloorplanImperativeHandleParams {
   suppressCameraBroadcastRef: import("react").RefObject<boolean>
   centerX: number
   centerY: number
-  canvasAuxRef: import("react").RefObject<{ vtFilterMode: VtFilterMode; vtSplitLlp: boolean; vtFocusClass: VtFocusClass; effectiveTargetLvtPct: number | null; targetLvtPct: number | null; driveFocusBucket: DriveFocusBucket; driveMinPct: number; hasVtData: boolean; hasDriveData: boolean; routingLayerId: number; routingMinPct: number; modLegendOpen: boolean; ctsLegendOpen: boolean; ptPanelOpen: boolean; ptShowWaypoints: boolean; ptPathsCount: number; resolvedPtPaths: ResolvedPtTimingPath[]; visiblePtPaths: ResolvedPtTimingPath[]; dw: number; dh: number; baseW: number; baseH: number; centerX: number; centerY: number; rulerSubMode: "measure" | "chop"; rulerAutoChop: boolean; rulerChannelsOnly: boolean; rulerSnapOn: boolean; rulerManhattan: boolean; showPhysicalPins: boolean; pinColorMode: PinColorMode; netRouteEnabled: boolean; netRouteMode: NetRouteOverlayMode; netRouteShowVias: boolean; netRouteOpacity: number; netRouteShowDiffContext: boolean; netRouteLayerMask: number; netRouteSearchQuery: string; netRouteSearchKind: "prefix" | "exact"; cellSelectMode: boolean; snapEnabled: boolean; snapUm: number; moduleLayers: ModuleLayer[]; onToggleModuleLayer: (path: string) => void; setVtSplitLlp: (next: boolean) => void; resetAllFlowOffsets: () => void; handleApplyPtPaths: (incoming: PtTimingPath[], mode: "replace" | "append") => void; clearAllPtPaths: () => void; removePtPath: (id: string) => void; togglePtPathVisibility: (id: string) => void; focusPtCoord: (xUm: number, yUm: number) => void; undoRulers: () => void; onOnlyChangedTclChange: (val: boolean) => void; }>
+  canvasAuxRef: import("react").RefObject<{ vtFilterMode: VtFilterMode; vtSplitLlp: boolean; vtFocusClass: VtFocusClass; effectiveTargetLvtPct: number | null; targetLvtPct: number | null; driveFocusBucket: DriveFocusBucket; driveMinPct: number; driveRelativeScale: boolean; driveExcludeClock: boolean; driveShowHotspots: boolean; hasVtData: boolean; hasDriveData: boolean; routingLayerId: number; routingMinPct: number; modLegendOpen: boolean; ctsLegendOpen: boolean; ptPanelOpen: boolean; ptShowWaypoints: boolean; ptPathsCount: number; resolvedPtPaths: ResolvedPtTimingPath[]; visiblePtPaths: ResolvedPtTimingPath[]; dw: number; dh: number; baseW: number; baseH: number; centerX: number; centerY: number; rulerSubMode: "measure" | "chop"; rulerAutoChop: boolean; rulerChannelsOnly: boolean; rulerSnapOn: boolean; rulerManhattan: boolean; showPhysicalPins: boolean; pinColorMode: PinColorMode; netRouteEnabled: boolean; netRouteMode: NetRouteOverlayMode; netRouteShowVias: boolean; netRouteOpacity: number; netRouteShowDiffContext: boolean; netRouteLayerMask: number; netRouteSearchQuery: string; netRouteSearchKind: "prefix" | "exact"; cellSelectMode: boolean; snapEnabled: boolean; snapUm: number; moduleLayers: ModuleLayer[]; onToggleModuleLayer: (path: string) => void; setVtSplitLlp: (next: boolean) => void; resetAllFlowOffsets: () => void; handleApplyPtPaths: (incoming: PtTimingPath[], mode: "replace" | "append") => void; clearAllPtPaths: () => void; removePtPath: (id: string) => void; togglePtPathVisibility: (id: string) => void; focusPtCoord: (xUm: number, yUm: number) => void; undoRulers: () => void; onOnlyChangedTclChange: (val: boolean) => void; }>
   setVtFocusClass: import("react").Dispatch<import("react").SetStateAction<VtFocusClass>>
   setVtTargetDraft: import("react").Dispatch<import("react").SetStateAction<string>>
   setVtFilterMode: import("react").Dispatch<import("react").SetStateAction<VtFilterMode>>
   setDriveFocusBucket: import("react").Dispatch<import("react").SetStateAction<DriveFocusBucket>>
   setDriveMinPct: import("react").Dispatch<import("react").SetStateAction<number>>
+  setDriveRelativeScale: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setDriveExcludeClock: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setDriveShowHotspots: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setRoutingLayerId: import("react").Dispatch<import("react").SetStateAction<number>>
   setRoutingMinPct: import("react").Dispatch<import("react").SetStateAction<number>>
   setModLegendOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -116,6 +119,9 @@ export function useFloorplanImperativeHandle({
   setVtFilterMode,
   setDriveFocusBucket,
   setDriveMinPct,
+  setDriveRelativeScale,
+  setDriveExcludeClock,
+  setDriveShowHotspots,
   setRoutingLayerId,
   setRoutingMinPct,
   setModLegendOpen,
@@ -308,6 +314,9 @@ export function useFloorplanImperativeHandle({
         }
         if (opts.driveFocusBucket !== undefined) setDriveFocusBucket(opts.driveFocusBucket)
         if (opts.driveMinPct !== undefined) setDriveMinPct(Math.max(0, Math.min(100, Math.round(opts.driveMinPct))))
+        if (opts.driveRelativeScale !== undefined) setDriveRelativeScale(Boolean(opts.driveRelativeScale))
+        if (opts.driveExcludeClock !== undefined) setDriveExcludeClock(Boolean(opts.driveExcludeClock))
+        if (opts.driveShowHotspots !== undefined) setDriveShowHotspots(Boolean(opts.driveShowHotspots))
         if (opts.routingLayerId !== undefined) setRoutingLayerId(opts.routingLayerId)
         if (opts.routingMinPct !== undefined) setRoutingMinPct(Math.max(0, Math.min(150, Math.round(opts.routingMinPct))))
       },
@@ -646,6 +655,9 @@ export function useFloorplanImperativeHandle({
           targetLvtPct: aux.effectiveTargetLvtPct,
           driveFocusBucket: aux.driveFocusBucket,
           driveMinPct: aux.driveMinPct,
+          driveRelativeScale: aux.driveRelativeScale,
+          driveExcludeClock: aux.driveExcludeClock,
+          driveShowHotspots: aux.driveShowHotspots,
           hasVtData: aux.hasVtData,
           hasDriveData: aux.hasDriveData,
           routingLayerId: aux.routingLayerId,

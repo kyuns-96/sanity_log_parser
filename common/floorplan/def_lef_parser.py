@@ -227,6 +227,11 @@ def parse_def_with_all_packs(
     drv_sub1x = [0.0] * grid_len
     drv_d1_d3 = [0.0] * grid_len
     drv_d4_plus = [0.0] * grid_len
+    drv_d8_plus = [0.0] * grid_len
+    drv_weighted_x10 = [0.0] * grid_len
+    drv_logic_area = [0.0] * grid_len
+    drv_logic_d4_plus = [0.0] * grid_len
+    drv_logic_d8_plus = [0.0] * grid_len
     mod_accs: dict[bytes, _FastModAcc] = {}
     want_pin_collect = bool(include_pin_pack and include_cell_pack and lef_macros)
     stream_cp_collector: _CellPackCollector | None = (
@@ -387,7 +392,16 @@ def parse_def_with_all_packs(
                 vt_hvt_llp_p,
                 vt_slvt_llp_p,
             ) = vt_parts
-            drv_sub1x_p, drv_d1_d3_p, drv_d4_plus_p = drv_parts
+            (
+                drv_sub1x_p,
+                drv_d1_d3_p,
+                drv_d4_plus_p,
+                drv_d8_plus_p,
+                drv_weighted_x10_p,
+                drv_logic_area_p,
+                drv_logic_d4_plus_p,
+                drv_logic_d8_plus_p,
+            ) = drv_parts
             for idx in range(len(density)):
                 density[idx] += d_part[idx]
                 vt_lvt[idx] += vt_lvt_p[idx]
@@ -401,6 +415,11 @@ def parse_def_with_all_packs(
                 drv_sub1x[idx] += drv_sub1x_p[idx]
                 drv_d1_d3[idx] += drv_d1_d3_p[idx]
                 drv_d4_plus[idx] += drv_d4_plus_p[idx]
+                drv_d8_plus[idx] += drv_d8_plus_p[idx]
+                drv_weighted_x10[idx] += drv_weighted_x10_p[idx]
+                drv_logic_area[idx] += drv_logic_area_p[idx]
+                drv_logic_d4_plus[idx] += drv_logic_d4_plus_p[idx]
+                drv_logic_d8_plus[idx] += drv_logic_d8_plus_p[idx]
             for pk, pacc in mod_part.items():
                 existing_acc = mod_accs.get(pk)
                 if existing_acc is not None:
@@ -499,6 +518,11 @@ def parse_def_with_all_packs(
             drv_sub1x_out=drv_sub1x,
             drv_d1_d3_out=drv_d1_d3,
             drv_d4_plus_out=drv_d4_plus,
+            drv_d8_plus_out=drv_d8_plus,
+            drv_weighted_x10_out=drv_weighted_x10,
+            drv_logic_area_out=drv_logic_area,
+            drv_logic_d4_plus_out=drv_logic_d4_plus,
+            drv_logic_d8_plus_out=drv_logic_d8_plus,
             cell_pack_collector=stream_cp_collector,
             cell_name_collector=stream_cn_collector,
             inv_span_x_name=inv_nx,
@@ -986,12 +1010,21 @@ def parse_def_with_all_packs(
     total_drv_sub1x_area = sum(drv_sub1x)
     total_drv_d1_d3_area = sum(drv_d1_d3)
     total_drv_d4_plus_area = sum(drv_d4_plus)
+    total_drv_d8_plus_area = sum(drv_d8_plus)
+    total_drv_weighted_x10 = sum(drv_weighted_x10)
+    total_drv_logic_area = sum(drv_logic_area)
     total_drv_classified_area = total_drv_sub1x_area + total_drv_d1_d3_area + total_drv_d4_plus_area
+    total_drv_clock_area = max(0.0, total_drv_classified_area - total_drv_logic_area)
+    has_clock_split = total_drv_clock_area > 0.0 and total_drv_logic_area > 0.0
     drive_density_grids: dict[str, list[int]] = {}
     if std_cell_area > 0.0 and total_drv_classified_area >= std_cell_area * 0.05:
         sub1x_grid = [0] * grid_len
         d1_d3_grid = [0] * grid_len
         d4_plus_grid = [0] * grid_len
+        d8_plus_grid = [0] * grid_len if total_drv_d8_plus_area > 0.0 else None
+        mean_x10_grid = [0] * grid_len if total_drv_weighted_x10 > 0.0 else None
+        logic_d4_grid = [0] * grid_len if has_clock_split else None
+        logic_d8_grid = [0] * grid_len if (has_clock_split and total_drv_d8_plus_area > 0.0) else None
         for idx in range(grid_len):
             # Strict std-cell-only area basis: macros, SRAMs, fillers, and empty die area are excluded.
             tile_std_area = density[idx]
@@ -1000,11 +1033,32 @@ def parse_def_with_all_packs(
                 sub1x_grid[idx] = min(100, int(round(drv_sub1x[idx] * inv_std)))
                 d1_d3_grid[idx] = min(100, int(round(drv_d1_d3[idx] * inv_std)))
                 d4_plus_grid[idx] = min(100, int(round(drv_d4_plus[idx] * inv_std)))
+                if d8_plus_grid is not None:
+                    d8_plus_grid[idx] = min(100, int(round(drv_d8_plus[idx] * inv_std)))
+                if mean_x10_grid is not None:
+                    tile_drv_area = drv_sub1x[idx] + drv_d1_d3[idx] + drv_d4_plus[idx]
+                    if tile_drv_area > 0.0:
+                        mean_x10_grid[idx] = max(1, min(480, int(round(drv_weighted_x10[idx] / tile_drv_area))))
+                if logic_d4_grid is not None:
+                    tile_logic_area = drv_logic_area[idx]
+                    if tile_logic_area > 0.0:
+                        inv_logic = 100.0 / tile_logic_area
+                        logic_d4_grid[idx] = min(100, int(round(drv_logic_d4_plus[idx] * inv_logic)))
+                        if logic_d8_grid is not None:
+                            logic_d8_grid[idx] = min(100, int(round(drv_logic_d8_plus[idx] * inv_logic)))
         drive_density_grids = {
             "sub1x": sub1x_grid,
             "d1_d3": d1_d3_grid,
             "d4_plus": d4_plus_grid,
         }
+        if d8_plus_grid is not None:
+            drive_density_grids["d8_plus"] = d8_plus_grid
+        if mean_x10_grid is not None:
+            drive_density_grids["mean_x10"] = mean_x10_grid
+        if logic_d4_grid is not None:
+            drive_density_grids["logic_d4_plus"] = logic_d4_grid
+        if logic_d8_grid is not None:
+            drive_density_grids["logic_d8_plus"] = logic_d8_grid
 
     preserved_ctrl_paths: set[str] = set(bist_ctrl_set_s)
     for ctrl_path, _ in controller_cells.values():
@@ -1258,6 +1312,21 @@ def parse_def_with_all_packs(
                     "drive_sub1x_area_pct": round((total_drv_sub1x_area / std_cell_area) * 100.0, 1),
                     "drive_d1_d3_area_pct": round((total_drv_d1_d3_area / std_cell_area) * 100.0, 1),
                     "drive_d4_plus_area_pct": round((total_drv_d4_plus_area / std_cell_area) * 100.0, 1),
+                    **(
+                        {"drive_d8_plus_area_pct": round((total_drv_d8_plus_area / std_cell_area) * 100.0, 1)}
+                        if total_drv_d8_plus_area > 0.0
+                        else {}
+                    ),
+                    **(
+                        {"drive_mean_x": round((total_drv_weighted_x10 / total_drv_classified_area) / 10.0, 2)}
+                        if total_drv_weighted_x10 > 0.0
+                        else {}
+                    ),
+                    **(
+                        {"drive_clock_area_pct": round((total_drv_clock_area / std_cell_area) * 100.0, 1)}
+                        if has_clock_split
+                        else {}
+                    ),
                 }
                 if drive_density_grids and total_drv_classified_area > 0.0 and std_cell_area > 0.0
                 else {}

@@ -10,6 +10,7 @@ import { depthColorHex, type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { PT_RESOLUTION_LABEL, formatPtTime, type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import type { ResolvedInstancePins } from '../pinPack'
+import { DRIVE_CROSS_QUADRANTS, type DriveHoverDetail } from '../densityMap'
 import {
   KIND_LABEL,
   PIN_DIRECTION_KR,
@@ -44,6 +45,7 @@ export interface CanvasHoverPopoverProps {
   paintedCellColor?: string | null
   cellSelectMode?: boolean
   canSelectCell?: boolean
+  hoveredDrive?: DriveHoverDetail | null
 }
 
 const CELL_KIND_POPOVER_LABEL: Record<'std' | 'ff' | 'lat', string> = {
@@ -75,6 +77,7 @@ export function CanvasHoverPopover({
   paintedCellColor = null,
   cellSelectMode = false,
   canSelectCell = false,
+  hoveredDrive = null,
 }: CanvasHoverPopoverProps) {
   const showSinkPopover = Boolean(!hoveredPin && (ctsActive || ctsLongestSinksActive) && hoveredSinkRec && sinkTipPos)
   return (
@@ -400,6 +403,80 @@ export function CanvasHoverPopover({
                     ? (isSelected ? '클릭: 선택 해제 · 드래그: 영역 다중 선택' : '클릭: 다중 선택에 추가 · 드래그: 영역 다중 선택')
                     : (isSelected ? '클릭: 선택 해제 · Shift/Ctrl+클릭: 다중 선택 토글' : '클릭: 셀 선택 · Shift/Ctrl+클릭: 다중 선택 · Shift+드래그: 영역 선택')}
                 </small>
+              )}
+            </div>
+          )
+        })()}
+
+        {!hovered && !hoveredPin && !hoveredPtPath && !hoveredCell && !showSinkPopover && hoveredDrive && (() => {
+          const total = Math.max(1, hoveredDrive.sub1x + hoveredDrive.d1d3 + hoveredDrive.d4Plus)
+          const scale = 100 / total
+          const d8 = hoveredDrive.d8Plus ?? 0
+          const d4To7 = hoveredDrive.d4ToD7
+          const crossMeta = hoveredDrive.crossQuadrant > 0
+            ? DRIVE_CROSS_QUADRANTS.find(q => q.id === hoveredDrive.crossQuadrant)
+            : null
+          const ratioCls = hoveredDrive.ratioToMean >= 1.8
+            ? 'is-hot'
+            : hoveredDrive.ratioToMean >= 1.3
+              ? 'is-warn'
+              : ''
+          return (
+            <div ref={popoverRef} className="fp-macro-popover fp-drive-popover" role="tooltip">
+              <div className="fp-drive-pop-head">
+                <strong className="fp-drive-pop-mod" title={hoveredDrive.modulePath || 'Std-cell 영역'}>
+                  {hoveredDrive.modulePath ? hoveredDrive.modulePath.split('/').slice(-2).join('/') : 'Std-cell 구역'}
+                </strong>
+                <span className="fp-drive-pop-x" title="이 구역의 면적 가중 평균 Drive Strength">
+                  평균 <b>{hoveredDrive.meanX.toFixed(1)}x</b>
+                </span>
+                <span className={`fp-drive-pop-ratio ${ratioCls}`} title="블록 전체 평균 D4+ 대비 배수">
+                  {hoveredDrive.ratioToMean.toFixed(1)}×
+                </span>
+              </div>
+              <div className="fp-drive-pop-bar" aria-hidden="true">
+                {hoveredDrive.sub1x > 0 && (
+                  <span style={{ width: `${hoveredDrive.sub1x * scale}%`, background: '#10b981' }} />
+                )}
+                {hoveredDrive.d1d3 > 0 && (
+                  <span style={{ width: `${hoveredDrive.d1d3 * scale}%`, background: '#2563eb' }} />
+                )}
+                {d4To7 > 0 && (
+                  <span style={{ width: `${d4To7 * scale}%`, background: '#f97316' }} />
+                )}
+                {d8 > 0 && (
+                  <span style={{ width: `${d8 * scale}%`, background: '#be123c' }} />
+                )}
+              </div>
+              <div className="fp-drive-pop-nums">
+                <span><i style={{ background: '#10b981' }} />Sub1x <b>{hoveredDrive.sub1x}%</b></span>
+                <span><i style={{ background: '#2563eb' }} />D1~3 <b>{hoveredDrive.d1d3}%</b></span>
+                <span>
+                  <i style={{ background: '#f97316' }} />D4+ <b>{hoveredDrive.d4Plus}%</b>
+                  {hoveredDrive.d8Plus !== null && hoveredDrive.d8Plus > 0 && (
+                    <em className="fp-drive-pop-d8"> (D8+ {hoveredDrive.d8Plus}%)</em>
+                  )}
+                </span>
+              </div>
+              <div className="fp-drive-pop-meta">
+                <span className={`fp-drive-pop-reason${hoveredDrive.crossQuadrant === 4 || hoveredDrive.ratioToMean >= 1.8 ? ' is-hot' : hoveredDrive.crossQuadrant === 3 ? ' is-warn' : ''}`}>
+                  {crossMeta && <i style={{ background: crossMeta.color }} aria-hidden="true" />}
+                  {hoveredDrive.reasonLabel}
+                </span>
+                <span className="fp-drive-pop-sub">
+                  평균 대비 {hoveredDrive.deltaFromMeanPct >= 0 ? `+${hoveredDrive.deltaFromMeanPct}` : hoveredDrive.deltaFromMeanPct}%p
+                  {hoveredDrive.lvtPct !== null ? ` · LVT ${hoveredDrive.lvtPct}%` : ''}
+                  {hoveredDrive.deltaD4Pct !== null ? ` · Δ ${hoveredDrive.deltaD4Pct >= 0 ? '+' : ''}${hoveredDrive.deltaD4Pct}%p` : ''}
+                </span>
+              </div>
+              {hoveredDrive.moduleTopBins.length > 0 && (
+                <div className="fp-drive-pop-bins">
+                  {hoveredDrive.moduleTopBins.map(([k, v]) => (
+                    <span key={k} className={k.startsWith('D8') || k.startsWith('D1') && k.length > 2 ? 'is-d8' : undefined}>
+                      <b>{k}</b> {v}%
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
           )
