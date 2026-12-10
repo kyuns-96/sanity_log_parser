@@ -174,6 +174,8 @@ export interface SplitPaneInspectorBinding {
   targetLvtPct: number | null
   canEditTargetLvt: boolean
   onSaveTargetLvtPct: (next: number | null) => Promise<void>
+  vtTargetDraft: number | null
+  onVtTargetDraftChange: (next: number | null) => void
   vtSplitLlp: boolean
   onVtSplitLlpChange: (split: boolean) => void
   availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
@@ -688,9 +690,14 @@ export function SecondarySplitPane({
       ? (blockTargetOverrides[paneTargetOverrideKey] ?? null)
       : (workspace?.block_settings?.[selectedBlockId]?.target_lvt_pct ?? null)
   const paneCanEditTargetLvt = Boolean(selectedBlockId && (project?.can_write ?? true) && onSaveBlockTargetLvt)
+  const [paneVtTargetDraft, setPaneVtTargetDraft] = useState<number | null>(null)
+  useEffect(() => {
+    setPaneVtTargetDraft(null)
+  }, [paneProjectKey, selectedBlockId])
   const handleSavePaneTargetLvt = useCallback(async (next: number | null) => {
     if (!selectedBlockId || !onSaveBlockTargetLvt) return
     await onSaveBlockTargetLvt(paneProjectKey, selectedBlockId, next)
+    setPaneVtTargetDraft(null)
     setWorkspace(prev => prev ? {
       ...prev,
       block_settings: {
@@ -1261,6 +1268,8 @@ export function SecondarySplitPane({
       targetLvtPct: paneTargetLvtPct,
       canEditTargetLvt: paneCanEditTargetLvt,
       onSaveTargetLvtPct: handleSavePaneTargetLvt,
+      vtTargetDraft: paneVtTargetDraft,
+      onVtTargetDraftChange: setPaneVtTargetDraft,
       vtSplitLlp,
       onVtSplitLlpChange: setVtSplitLlp,
       availableUploads: blockUploads,
@@ -1305,6 +1314,7 @@ export function SecondarySplitPane({
     paneTargetLvtPct,
     paneCanEditTargetLvt,
     handleSavePaneTargetLvt,
+    paneVtTargetDraft,
     vtSplitLlp,
     blockUploads,
     selectedUploadId,
@@ -1526,6 +1536,8 @@ export function SecondarySplitPane({
           targetLvtPct={paneTargetLvtPct}
           canEditTargetLvt={paneCanEditTargetLvt}
           onSaveTargetLvtPct={handleSavePaneTargetLvt}
+          vtTargetDraft={paneVtTargetDraft}
+          onVtTargetDraftChange={setPaneVtTargetDraft}
           vtSplitLlp={vtSplitLlp}
           onVtSplitLlpChange={setVtSplitLlp}
           stageLoading={isBusy || cellPackStreaming}

@@ -256,7 +256,7 @@ export function validateViewCategoryAction(
           ...(vtSplitLlp !== undefined ? { vtSplitLlp } : {}),
           ...(vtFocusClass !== undefined ? { vtFocusClass } : {}),
           ...(vtFilterMode !== undefined ? { vtFilterMode } : {}),
-          ...(vtTargetPct !== undefined ? { vtTargetPct: Math.max(0, Math.min(100, vtTargetPct)) } : {}),
+          ...(vtTargetPct !== undefined ? { vtTargetPct: Math.max(0.1, Math.min(100, Math.round(vtTargetPct * 10) / 10)) } : {}),
           ...(driveFocusBucket !== undefined ? { driveFocusBucket } : {}),
           ...(driveMinPct !== undefined ? { driveMinPct: Math.max(0, Math.min(100, Math.round(driveMinPct))) } : {}),
           ...(routingLayer !== undefined ? { routingLayer } : {}),
@@ -286,8 +286,8 @@ export function validateViewCategoryAction(
 
     case 'heatmap.save_target_lvt': {
       const targetLvtPct = asFiniteNumber(raw.targetLvtPct)
-      if (targetLvtPct === undefined) return { ok: false, errors: ['heatmap.save_target_lvt requires numeric targetLvtPct (0..100).'] }
-      return { ok: true, value: { type, targetLvtPct: Math.max(0, Math.min(100, Number(targetLvtPct.toFixed(1)))) }, errors: [] }
+      if (targetLvtPct === undefined) return { ok: false, errors: ['heatmap.save_target_lvt requires numeric targetLvtPct (0.1..100).'] }
+      return { ok: true, value: { type, targetLvtPct: Math.max(0.1, Math.min(100, Math.round(targetLvtPct * 10) / 10)) }, errors: [] }
     }
 
     case 'pins.set_state': {

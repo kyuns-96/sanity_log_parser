@@ -89,6 +89,7 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
           vtSplitLlp: ps.auxState.vtSplitLlp,
           vtFocusClass: ps.auxState.vtFocusClass,
           vtFilterMode: ps.auxState.vtFilterMode,
+          vtTargetPct: ps.auxState.targetLvtPct,
           driveFocusBucket: ps.auxState.driveFocusBucket,
           driveMinPct: ps.auxState.driveMinPct,
           routingLayerId: ps.auxState.routingLayerId,

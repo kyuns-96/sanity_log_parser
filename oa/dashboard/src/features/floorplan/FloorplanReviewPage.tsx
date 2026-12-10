@@ -1830,9 +1830,13 @@ export default function FloorplanReviewPage() {
 
   const canWrite = Boolean(project?.can_write ?? true)
   const [vtSplitLlp, setVtSplitLlp] = useState<boolean>(false)
+  const [primaryVtTargetDraft, setPrimaryVtTargetDraft] = useState<number | null>(null)
   const [blockTargetOverrides, setBlockTargetOverrides] = useState<Record<string, number | null>>({})
   const primaryProjectKey = workspace?.project_id || areaProjectId || project?.id || 'demo'
   const primaryTargetOverrideKey = selectedBlockId ? `${primaryProjectKey}::${selectedBlockId}` : ''
+  useEffect(() => {
+    setPrimaryVtTargetDraft(null)
+  }, [primaryProjectKey, selectedBlockId])
   const primaryTargetLvtPct: number | null =
     primaryTargetOverrideKey && Object.prototype.hasOwnProperty.call(blockTargetOverrides, primaryTargetOverrideKey)
       ? (blockTargetOverrides[primaryTargetOverrideKey] ?? null)
@@ -1866,6 +1870,7 @@ export default function FloorplanReviewPage() {
   const handleSavePrimaryTargetLvt = useCallback(async (nextVal: number | null) => {
     if (!selectedBlockId || !canWrite) return
     await handleSaveBlockTargetLvt(primaryProjectKey, selectedBlockId, nextVal)
+    setPrimaryVtTargetDraft(null)
   }, [canWrite, handleSaveBlockTargetLvt, primaryProjectKey, selectedBlockId])
 
   const ahbHighlightInsts = useMemo(
@@ -3083,6 +3088,8 @@ export default function FloorplanReviewPage() {
           setDensityDeltaOn={setDensityDeltaOn}
           setActiveDensityMap={setActiveDensityMap}
           primaryTargetLvtPct={primaryTargetLvtPct}
+          primaryVtTargetDraft={primaryVtTargetDraft}
+          setPrimaryVtTargetDraft={setPrimaryVtTargetDraft}
           canWrite={canWrite}
           handleSavePrimaryTargetLvt={handleSavePrimaryTargetLvt}
           vtSplitLlp={vtSplitLlp}

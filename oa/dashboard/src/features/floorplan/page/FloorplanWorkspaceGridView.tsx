@@ -101,6 +101,8 @@ export interface FloorplanWorkspaceGridViewProps {
   setDensityDeltaOn: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setActiveDensityMap: import("react").Dispatch<import("react").SetStateAction<DensityMapMode>>
   primaryTargetLvtPct: number | null
+  primaryVtTargetDraft: number | null
+  setPrimaryVtTargetDraft: import("react").Dispatch<import("react").SetStateAction<number | null>>
   canWrite: boolean
   handleSavePrimaryTargetLvt: (nextVal: number | null) => Promise<void>
   vtSplitLlp: boolean
@@ -362,6 +364,8 @@ export function FloorplanWorkspaceGridView({
   setDensityDeltaOn,
   setActiveDensityMap,
   primaryTargetLvtPct,
+  primaryVtTargetDraft,
+  setPrimaryVtTargetDraft,
   canWrite,
   handleSavePrimaryTargetLvt,
   vtSplitLlp,
@@ -792,6 +796,8 @@ export function FloorplanWorkspaceGridView({
                     targetLvtPct={primaryTargetLvtPct}
                     canEditTargetLvt={Boolean(canWrite && selectedBlockId)}
                     onSaveTargetLvtPct={handleSavePrimaryTargetLvt}
+                    vtTargetDraft={primaryVtTargetDraft}
+                    onVtTargetDraftChange={setPrimaryVtTargetDraft}
                     vtSplitLlp={vtSplitLlp}
                     onVtSplitLlpChange={setVtSplitLlp}
                     ctsPackStore={ctsPackStore}
@@ -1180,6 +1186,8 @@ export function FloorplanWorkspaceGridView({
               targetLvtPct={isSecondaryFocused ? focusedSecondaryBinding!.targetLvtPct : primaryTargetLvtPct}
               canEditTargetLvt={isSecondaryFocused ? focusedSecondaryBinding!.canEditTargetLvt : Boolean(canWrite && selectedBlockId)}
               onSaveTargetLvtPct={isSecondaryFocused ? focusedSecondaryBinding!.onSaveTargetLvtPct : handleSavePrimaryTargetLvt}
+              vtTargetDraft={isSecondaryFocused ? focusedSecondaryBinding!.vtTargetDraft : primaryVtTargetDraft}
+              onVtTargetDraftChange={isSecondaryFocused ? focusedSecondaryBinding!.onVtTargetDraftChange : setPrimaryVtTargetDraft}
               vtSplitLlp={isSecondaryFocused ? focusedSecondaryBinding!.vtSplitLlp : vtSplitLlp}
               onVtSplitLlpChange={isSecondaryFocused ? focusedSecondaryBinding!.onVtSplitLlpChange : setVtSplitLlp}
               availableUploads={isSecondaryFocused ? focusedSecondaryBinding!.availableUploads : blockUploads}

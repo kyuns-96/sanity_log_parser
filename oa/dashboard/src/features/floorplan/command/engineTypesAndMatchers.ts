@@ -284,6 +284,7 @@ export interface PaneUndoSnapshot {
     vtSplitLlp: boolean
     vtFocusClass: VtFocusClass
     vtFilterMode: VtFilterMode
+    targetLvtPct?: number | null
     driveFocusBucket: DriveFocusBucket
     driveMinPct: number
     routingLayerId: number

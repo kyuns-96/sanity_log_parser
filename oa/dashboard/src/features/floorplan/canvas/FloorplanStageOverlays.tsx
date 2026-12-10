@@ -258,13 +258,13 @@ export interface FloorplanStageOverlaysProps {
   hasVtData: boolean
   hasDriveData: boolean
   canPersistTargetLvt: boolean
-  vtTargetDraft: string
-  setVtTargetDraft: import("react").Dispatch<import("react").SetStateAction<string>>
+  vtTargetDraftPct: number | null
+  setVtTargetDraftPct: (next: number | null) => void
+  effectiveTargetLvtPct: number | null
   vtTargetSaving: boolean
   setVtTargetSavedFlash: import("react").Dispatch<import("react").SetStateAction<boolean>>
   vtTargetSavedFlash: boolean
   vtTargetDirty: boolean
-  parsedVtTargetDraft: number | null | undefined
   targetLvtPct: number | null
   commitVtTarget: (nextVal: number | null) => Promise<void>
   vtFilterMode: VtFilterMode
@@ -556,13 +556,13 @@ export function FloorplanStageOverlays({
   hasVtData,
   hasDriveData,
   canPersistTargetLvt,
-  vtTargetDraft,
-  setVtTargetDraft,
+  vtTargetDraftPct,
+  setVtTargetDraftPct,
+  effectiveTargetLvtPct,
   vtTargetSaving,
   setVtTargetSavedFlash,
   vtTargetSavedFlash,
   vtTargetDirty,
-  parsedVtTargetDraft,
   targetLvtPct,
   commitVtTarget,
   vtFilterMode,
@@ -1223,13 +1223,13 @@ export function FloorplanStageOverlays({
           hasVtData={hasVtData}
           hasDriveData={hasDriveData}
           canPersistTargetLvt={canPersistTargetLvt}
-          vtTargetDraft={vtTargetDraft}
-          setVtTargetDraft={setVtTargetDraft}
+          vtTargetDraftPct={vtTargetDraftPct}
+          setVtTargetDraftPct={setVtTargetDraftPct}
+          effectiveTargetLvtPct={effectiveTargetLvtPct}
           vtTargetSaving={vtTargetSaving}
           setVtTargetSavedFlash={setVtTargetSavedFlash}
           vtTargetSavedFlash={vtTargetSavedFlash}
           vtTargetDirty={vtTargetDirty}
-          parsedVtTargetDraft={parsedVtTargetDraft}
           targetLvtPct={targetLvtPct}
           commitVtTarget={commitVtTarget}
           vtFilterMode={vtFilterMode}

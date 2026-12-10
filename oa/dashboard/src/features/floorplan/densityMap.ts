@@ -968,10 +968,36 @@ function buildCsvVtSixLookup(
   return { lookup: idx.lookup, rootSix, hasAny: idx.hasAny, hasLlp }
 }
 
+const _vtRampRgbA: [number, number, number] = [0, 0, 0]
+const _vtRampRgbB: [number, number, number] = [0, 0, 0]
+
+function sampleRampInto(t: number, stops: [number, number, number, number][], out: [number, number, number]): void {
+  const c = Math.max(0, Math.min(1, t))
+  for (let i = 0; i < stops.length - 1; i++) {
+    const s0 = stops[i]
+    const s1 = stops[i + 1]
+    if (c <= s1[0] || i === stops.length - 2) {
+      const span = s1[0] - s0[0]
+      const f = span > 0 ? Math.max(0, Math.min(1, (c - s0[0]) / span)) : 0
+      out[0] = Math.round(s0[1] + (s1[1] - s0[1]) * f)
+      out[1] = Math.round(s0[2] + (s1[2] - s0[2]) * f)
+      out[2] = Math.round(s0[3] + (s1[3] - s0[3]) * f)
+      return
+    }
+  }
+  const last = stops[stops.length - 1]
+  out[0] = last[1]
+  out[1] = last[2]
+  out[2] = last[3]
+}
+
 /**
- * Unified 3-class or 6-class (LLP-separated) Vth pixel shader anchored to the block's Target LVT ratio.
+ * Zero-allocation 3-class or 6-class (LLP-separated) Vth pixel shader anchored to the block's Target LVT ratio.
+ * Writes directly into an ImageData RGBA buffer at `byteOff` so real-time target LVT sliding runs smoothly.
  */
-function mapVtSixToRgba(
+function writeVtSixToImageData(
+  data: Uint8ClampedArray,
+  byteOff: number,
   lvtReg: number,
   rvtReg: number,
   hvtReg: number,
@@ -985,12 +1011,11 @@ function mapVtSixToRgba(
   filterMode: VtFilterMode,
   splitLlp: boolean,
   focusClass: VtFocusClass,
-): [number, number, number, number] {
-  const totLvt = Math.min(1, lvtReg + lvtLlp)
-  const totRvt = Math.min(1, rvtReg + rvtLlp)
-  const totHvt = Math.min(1, hvtReg + hvtLlp)
-  const total = totLvt + totRvt + totHvt
-  if (total < 0.01) return [0, 0, 0, 0]
+): void {
+  const totLvt = lvtReg + lvtLlp > 1 ? 1 : lvtReg + lvtLlp
+  const totRvt = rvtReg + rvtLlp > 1 ? 1 : rvtReg + rvtLlp
+  const totHvt = hvtReg + hvtLlp > 1 ? 1 : hvtReg + hvtLlp
+  if (totLvt + totRvt + totHvt < 0.01) return
   const eps = 1e-6
 
   // Single-class focus mode when LLP separation is ON
@@ -1001,37 +1026,64 @@ function mapVtSixToRgba(
       if (val + eps >= targetFrac) {
         const overSpan = Math.max(0.01, hiFrac - targetFrac)
         const overT = hiFrac > targetFrac + eps ? Math.max(0, Math.min(1, (val - targetFrac) / overSpan)) : 1
-        const [r, g, b] = sampleRamp(overT, overStops)
+        sampleRampInto(overT, overStops, _vtRampRgbA)
         const alpha = Math.round(cellCov * (0.78 + 0.18 * Math.pow(overT, 0.55)) * 255)
-        return [r, g, b, alpha]
+        if (alpha > 0) {
+          data[byteOff] = _vtRampRgbA[0]
+          data[byteOff + 1] = _vtRampRgbA[1]
+          data[byteOff + 2] = _vtRampRgbA[2]
+          data[byteOff + 3] = alpha
+        }
+        return
       }
-      if (filterMode === 'over') return [0, 0, 0, 0]
+      if (filterMode === 'over') return
       if (val + eps >= nearFrac) {
         const nearSpan = Math.max(1e-4, targetFrac - nearFrac)
         const nearT = Math.max(0, Math.min(1, (val - nearFrac) / nearSpan))
-        const [r, g, b] = sampleRamp(nearT, VT_LVT_NEAR_STOPS)
+        sampleRampInto(nearT, VT_LVT_NEAR_STOPS, _vtRampRgbA)
         const baseAlpha = filterMode === 'near' ? 0.60 : 0.52
         const alpha = Math.round(cellCov * (baseAlpha + 0.22 * nearT) * 255)
-        return [r, g, b, alpha]
+        if (alpha > 0) {
+          data[byteOff] = _vtRampRgbA[0]
+          data[byteOff + 1] = _vtRampRgbA[1]
+          data[byteOff + 2] = _vtRampRgbA[2]
+          data[byteOff + 3] = alpha
+        }
+        return
       }
-      if (filterMode === 'near' || val < 0.01) return [0, 0, 0, 0]
+      if (filterMode === 'near' || val < 0.01) return
       const lowT = Math.max(0, Math.min(1, val / Math.max(1e-4, nearFrac)))
-      const [r, g, b] = focusClass === 'lvt'
-        ? [Math.round(lerp(203, 253, lowT)), Math.round(lerp(213, 224, lowT)), Math.round(lerp(225, 130, lowT))]
-        : [Math.round(lerp(203, 254, lowT)), Math.round(lerp(213, 240, lowT)), Math.round(lerp(225, 160, lowT))]
       const alpha = Math.round(cellCov * (0.16 + 0.24 * lowT) * 255)
-      return [r, g, b, alpha]
+      if (alpha > 0) {
+        if (focusClass === 'lvt') {
+          data[byteOff] = Math.round(lerp(203, 253, lowT))
+          data[byteOff + 1] = Math.round(lerp(213, 224, lowT))
+          data[byteOff + 2] = Math.round(lerp(225, 130, lowT))
+        } else {
+          data[byteOff] = Math.round(lerp(203, 254, lowT))
+          data[byteOff + 1] = Math.round(lerp(213, 240, lowT))
+          data[byteOff + 2] = Math.round(lerp(225, 160, lowT))
+        }
+        data[byteOff + 3] = alpha
+      }
+      return
     }
     const val =
       focusClass === 'rvt' ? rvtReg
         : focusClass === 'rvt_llp' ? rvtLlp
           : focusClass === 'hvt' ? hvtReg
             : hvtLlp
-    if (val < 0.01) return [0, 0, 0, 0]
+    if (val < 0.01) return
     const intensity = Math.max(0, Math.min(1, val / 0.80))
-    const [r, g, b] = sampleRamp(intensity, SINGLE_VT_RAMPS[focusClass].stops)
+    sampleRampInto(intensity, SINGLE_VT_RAMPS[focusClass].stops, _vtRampRgbA)
     const alpha = Math.round(cellCov * (0.20 + 0.72 * Math.pow(intensity, 0.55)) * 255)
-    return [r, g, b, alpha]
+    if (alpha > 0) {
+      data[byteOff] = _vtRampRgbA[0]
+      data[byteOff + 1] = _vtRampRgbA[1]
+      data[byteOff + 2] = _vtRampRgbA[2]
+      data[byteOff + 3] = alpha
+    }
+    return
   }
 
   // Unified 6-class mode (`splitLlp === true, focusClass === 'all'`):
@@ -1041,93 +1093,221 @@ function mapVtSixToRgba(
     if (totLvt + eps >= targetFrac) {
       const overSpan = Math.max(0.01, hiFrac - targetFrac)
       const overT = hiFrac > targetFrac + eps ? Math.max(0, Math.min(1, (totLvt - targetFrac) / overSpan)) : 1
-      const [rR, gR, bR] = sampleRamp(overT, VT_LVT_OVER_STOPS)
-      const [rL, gL, bL] = sampleRamp(overT, VT_LVT_LLP_OVER_STOPS)
-      const r = Math.round(lerp(rL, rR, regShare))
-      const g = Math.round(lerp(gL, gR, regShare))
-      const b = Math.round(lerp(bL, bR, regShare))
+      sampleRampInto(overT, VT_LVT_OVER_STOPS, _vtRampRgbA)
+      sampleRampInto(overT, VT_LVT_LLP_OVER_STOPS, _vtRampRgbB)
       const alpha = Math.round(cellCov * (0.78 + 0.18 * Math.pow(overT, 0.55)) * 255)
-      return [r, g, b, alpha]
+      if (alpha > 0) {
+        data[byteOff] = Math.round(lerp(_vtRampRgbB[0], _vtRampRgbA[0], regShare))
+        data[byteOff + 1] = Math.round(lerp(_vtRampRgbB[1], _vtRampRgbA[1], regShare))
+        data[byteOff + 2] = Math.round(lerp(_vtRampRgbB[2], _vtRampRgbA[2], regShare))
+        data[byteOff + 3] = alpha
+      }
+      return
     }
-    if (filterMode === 'over') return [0, 0, 0, 0]
+    if (filterMode === 'over') return
     if (totLvt + eps >= nearFrac) {
       const nearSpan = Math.max(1e-4, targetFrac - nearFrac)
       const nearT = Math.max(0, Math.min(1, (totLvt - nearFrac) / nearSpan))
-      const r = Math.round(lerp(254, 251, regShare))
-      const g = Math.round(lerp(240, 158, regShare))
-      const b = Math.round(lerp(138, 42, regShare))
       const baseAlpha = filterMode === 'near' ? 0.60 : 0.52
       const alpha = Math.round(cellCov * (baseAlpha + 0.22 * nearT) * 255)
-      return [r, g, b, alpha]
+      if (alpha > 0) {
+        data[byteOff] = Math.round(lerp(254, 251, regShare))
+        data[byteOff + 1] = Math.round(lerp(240, 158, regShare))
+        data[byteOff + 2] = Math.round(lerp(138, 42, regShare))
+        data[byteOff + 3] = alpha
+      }
+      return
     }
-    if (filterMode === 'near') return [0, 0, 0, 0]
+    if (filterMode === 'near') return
     const coolSum = rvtReg + rvtLlp + hvtReg + hvtLlp
-    if (coolSum <= 1e-4) return [0, 0, 0, 0]
+    if (coolSum <= 1e-4) return
     const inv = 1 / coolSum
     const baseR = (rvtReg * 37 + rvtLlp * 6 + hvtReg * 21 + hvtLlp * 132) * inv
     const baseG = (rvtReg * 99 + rvtLlp * 182 + hvtReg * 128 + hvtLlp * 204) * inv
     const baseB = (rvtReg * 235 + rvtLlp * 212 + hvtReg * 61 + hvtLlp * 22) * inv
     const lvtRatio = nearFrac > 1e-4 ? Math.max(0, Math.min(1, totLvt / nearFrac)) : 0
     const warmMix = lvtRatio > 0.25 ? ((lvtRatio - 0.25) / 0.75) * 0.34 : 0
-    const r = Math.round(lerp(baseR, 253, warmMix))
-    const g = Math.round(lerp(baseG, 234, warmMix))
-    const b = Math.round(lerp(baseB, 138, warmMix))
     const alpha = Math.round(cellCov * (0.28 + 0.20 * lvtRatio) * 255)
-    return [r, g, b, alpha]
+    if (alpha > 0) {
+      data[byteOff] = Math.round(lerp(baseR, 253, warmMix))
+      data[byteOff + 1] = Math.round(lerp(baseG, 234, warmMix))
+      data[byteOff + 2] = Math.round(lerp(baseB, 138, warmMix))
+      data[byteOff + 3] = alpha
+    }
+    return
   }
 
   // Default 3-class mode (combined regular + LLP per family):
   if (totLvt + eps >= targetFrac) {
     const overSpan = Math.max(0.01, hiFrac - targetFrac)
     const overT = hiFrac > targetFrac + eps ? Math.max(0, Math.min(1, (totLvt - targetFrac) / overSpan)) : 1
-    const [r, g, b] = sampleRamp(overT, VT_LVT_OVER_STOPS)
+    sampleRampInto(overT, VT_LVT_OVER_STOPS, _vtRampRgbA)
     const alpha = Math.round(cellCov * (0.78 + 0.18 * Math.pow(overT, 0.55)) * 255)
-    return [r, g, b, alpha]
+    if (alpha > 0) {
+      data[byteOff] = _vtRampRgbA[0]
+      data[byteOff + 1] = _vtRampRgbA[1]
+      data[byteOff + 2] = _vtRampRgbA[2]
+      data[byteOff + 3] = alpha
+    }
+    return
   }
 
-  if (filterMode === 'over') return [0, 0, 0, 0]
+  if (filterMode === 'over') return
 
   if (totLvt + eps >= nearFrac) {
     const nearSpan = Math.max(1e-4, targetFrac - nearFrac)
     const nearT = Math.max(0, Math.min(1, (totLvt - nearFrac) / nearSpan))
-    const [r, g, b] = sampleRamp(nearT, VT_LVT_NEAR_STOPS)
+    sampleRampInto(nearT, VT_LVT_NEAR_STOPS, _vtRampRgbA)
     const baseAlpha = filterMode === 'near' ? 0.60 : 0.52
     const alpha = Math.round(cellCov * (baseAlpha + 0.22 * nearT) * 255)
-    return [r, g, b, alpha]
+    if (alpha > 0) {
+      data[byteOff] = _vtRampRgbA[0]
+      data[byteOff + 1] = _vtRampRgbA[1]
+      data[byteOff + 2] = _vtRampRgbA[2]
+      data[byteOff + 3] = alpha
+    }
+    return
   }
 
-  if (filterMode === 'near') return [0, 0, 0, 0]
+  if (filterMode === 'near') return
 
   const nonLvt = totRvt + totHvt
   const rvtShare = nonLvt > 1e-4 ? Math.max(0, Math.min(1, totRvt / nonLvt)) : 0.5
-  const [baseR, baseG, baseB] = sampleRamp(rvtShare, VT_COOL_STOPS)
+  sampleRampInto(rvtShare, VT_COOL_STOPS, _vtRampRgbA)
   const lvtRatio = nearFrac > 1e-4 ? Math.max(0, Math.min(1, totLvt / nearFrac)) : 0
   const warmMix = lvtRatio > 0.25 ? ((lvtRatio - 0.25) / 0.75) * 0.34 : 0
-  const r = Math.round(lerp(baseR, 253, warmMix))
-  const g = Math.round(lerp(baseG, 234, warmMix))
-  const b = Math.round(lerp(baseB, 138, warmMix))
   const alpha = Math.round(cellCov * (0.26 + 0.22 * lvtRatio) * 255)
-  return [r, g, b, alpha]
+  if (alpha > 0) {
+    data[byteOff] = Math.round(lerp(_vtRampRgbA[0], 253, warmMix))
+    data[byteOff + 1] = Math.round(lerp(_vtRampRgbA[1], 234, warmMix))
+    data[byteOff + 2] = Math.round(lerp(_vtRampRgbA[2], 138, warmMix))
+    data[byteOff + 3] = alpha
+  }
 }
 
-function computeUnifiedVtMap(
+const INV_U16 = 1 / 65535
+const VT_SPATIAL_CACHE_LIMIT = 3
+
+interface PreparedVtSpatialField {
+  scene: FloorplanScene
+  cellPackStore: CellPackStore | null
+  allCellNodeIds: number[]
+  allCellNodeIdsLen: number
+  loadedCovCount: number
+  metrics: FloorplanMetricsData | null | undefined
+  splitLlpMatters: boolean
+  splitLlpPref: boolean
+  source: 'def_vt_grid' | 'csv_hierarchy'
+  hasLlp: boolean
+  cols: number
+  rows: number
+  binUmW: number
+  binUmH: number
+  lvtRegBins: Float32Array
+  rvtRegBins: Float32Array
+  hvtRegBins: Float32Array
+  lvtLlpBins: Float32Array
+  rvtLlpBins: Float32Array
+  hvtLlpBins: Float32Array
+  lvtBins: Float32Array
+  rvtBins: Float32Array
+  hvtBins: Float32Array
+  statBinIndices: Uint32Array
+  sumLvtReg: number
+  sumRvtReg: number
+  sumHvtReg: number
+  sumLvtLlp: number
+  sumRvtLlp: number
+  sumHvtLlp: number
+  weightTotal: number
+  meanLvtRegPct: number
+  meanRvtRegPct: number
+  meanHvtRegPct: number
+  meanLvtLlpPct: number
+  meanRvtLlpPct: number
+  meanHvtLlpPct: number
+  meanLvtPct: number
+  meanRvtPct: number
+  meanHvtPct: number
+  outW: number
+  outH: number
+  occCount: number
+  occByteOff: Uint32Array
+  occLvtReg: Uint16Array
+  occRvtReg: Uint16Array
+  occHvtReg: Uint16Array
+  occLvtLlp: Uint16Array
+  occRvtLlp: Uint16Array
+  occHvtLlp: Uint16Array
+  occCellCov: Uint16Array
+}
+
+const vtSpatialFieldCache: PreparedVtSpatialField[] = []
+let vtScratchCanvas: HTMLCanvasElement | null = null
+let vtScratchCtx: CanvasRenderingContext2D | null = null
+let vtScratchImg: ImageData | null = null
+let vtScratchU32: Uint32Array | null = null
+let vtScratchW = 0
+let vtScratchH = 0
+
+function acquireVtScratchSurface(outW: number, outH: number): {
+  canvas: HTMLCanvasElement
+  ctx: CanvasRenderingContext2D
+  img: ImageData
+  u32: Uint32Array
+} | null {
+  if (!vtScratchCanvas) {
+    vtScratchCanvas = document.createElement('canvas')
+    vtScratchCtx = vtScratchCanvas.getContext('2d')
+  }
+  if (!vtScratchCtx) return null
+  if (vtScratchW !== outW || vtScratchH !== outH || !vtScratchImg || !vtScratchU32) {
+    vtScratchCanvas.width = outW
+    vtScratchCanvas.height = outH
+    vtScratchImg = vtScratchCtx.createImageData(outW, outH)
+    vtScratchU32 = new Uint32Array(vtScratchImg.data.buffer)
+    vtScratchW = outW
+    vtScratchH = outH
+  }
+  vtScratchU32.fill(0)
+  return { canvas: vtScratchCanvas, ctx: vtScratchCtx, img: vtScratchImg, u32: vtScratchU32 }
+}
+
+function countLoadedCoverages(cellPackStore: CellPackStore | null, allCellNodeIds: number[]): number {
+  if (!cellPackStore || allCellNodeIds.length === 0) return 0
+  let loaded = 0
+  for (let i = 0; i < allCellNodeIds.length; i++) {
+    if (cellPackStore.getCoverage(allCellNodeIds[i])) loaded += 1
+  }
+  return loaded
+}
+
+function getOrPrepareVtSpatialField(
   scene: FloorplanScene,
   cellPackStore: CellPackStore | null,
   allCellNodeIds: number[],
-  metrics?: FloorplanMetricsData | null,
-  vtFilterMode: VtFilterMode = 'all',
-  vtTargetLvtPct?: number | null,
-  vtSplitLlp = false,
-  vtFocusClass: VtFocusClass = 'all',
-): ComputedDensityMap | null {
-  if (typeof document === 'undefined') return null
-  const { targetPct, nearPct, hiPct, isCustomTarget } = computeVtTargetThresholds(vtTargetLvtPct)
-  const targetFrac = targetPct / 100
-  const nearFrac = nearPct / 100
-  const hiFrac = hiPct / 100
-  const filterMode: VtFilterMode = vtFilterMode === 'near' || vtFilterMode === 'over' ? vtFilterMode : 'all'
-  const splitLlp = Boolean(vtSplitLlp)
-  const focusClass: VtFocusClass = splitLlp ? vtFocusClass : 'all'
+  metrics: FloorplanMetricsData | null | undefined,
+  splitLlp: boolean,
+): PreparedVtSpatialField | null {
+  const loadedCovCount = countLoadedCoverages(cellPackStore, allCellNodeIds)
+  for (let i = 0; i < vtSpatialFieldCache.length; i++) {
+    const entry = vtSpatialFieldCache[i]
+    if (
+      entry.scene === scene
+      && entry.cellPackStore === cellPackStore
+      && entry.allCellNodeIds === allCellNodeIds
+      && entry.allCellNodeIdsLen === allCellNodeIds.length
+      && entry.loadedCovCount === loadedCovCount
+      && entry.metrics === metrics
+      && (!entry.splitLlpMatters || entry.splitLlpPref === splitLlp)
+    ) {
+      if (i > 0) {
+        vtSpatialFieldCache.splice(i, 1)
+        vtSpatialFieldCache.unshift(entry)
+      }
+      return entry
+    }
+  }
 
   const [x0, y0, x1, y1] = scene.die_bbox
   const dw = Math.max(1, x1 - x0)
@@ -1187,220 +1367,148 @@ function computeUnifiedVtMap(
     return out
   }
   const csv = buildCsvVtSixLookup(metrics, collectDefSamplePaths(), scene.design_name)
+  const splitLlpMatters = hasDefVtGrid && !hasDefLlpGrid && csv.hasLlp
   const useDefPath = hasDefVtGrid && !(splitLlp && !hasDefLlpGrid && csv.hasLlp)
   const hasCoarseDensity = expected > 0 && scene.density_grid.length === expected
-
   const cellPackRaster = buildRasterSum(cellPackStore, allCellNodeIds)
 
-  const resolveEffectiveHiPct = (sumLvtRegVal: number, sumLvtLlpVal: number, weightVal: number, peakVal: number): number => {
-    if (weightVal <= 0) return hiPct
-    const meanEval =
-      focusClass === 'lvt' ? sumLvtRegVal / weightVal
-        : focusClass === 'lvt_llp' ? sumLvtLlpVal / weightVal
-          : (sumLvtRegVal + sumLvtLlpVal) / weightVal
-    if (meanEval >= hiFrac * 0.85 && peakVal > hiFrac + 0.05) {
-      return Math.min(100, Math.max(hiPct, Math.ceil((peakVal * 100) / 5) * 5))
+  const lvtRegBins = new Float32Array(totalBins)
+  const rvtRegBins = new Float32Array(totalBins)
+  const hvtRegBins = new Float32Array(totalBins)
+  const lvtLlpBins = new Float32Array(totalBins)
+  const rvtLlpBins = new Float32Array(totalBins)
+  const hvtLlpBins = new Float32Array(totalBins)
+  const lvtBins = new Float32Array(totalBins)
+  const rvtBins = new Float32Array(totalBins)
+  const hvtBins = new Float32Array(totalBins)
+  const statBinBuf = new Uint32Array(totalBins)
+  let statBinCount = 0
+  let sumLvtReg = 0
+  let sumRvtReg = 0
+  let sumHvtReg = 0
+  let sumLvtLlp = 0
+  let sumRvtLlp = 0
+  let sumHvtLlp = 0
+  let weightTotal = 0
+
+  const recordBin = (
+    bi: number,
+    lvR: number,
+    rvR: number,
+    hvR: number,
+    lvL: number,
+    rvL: number,
+    hvL: number,
+    includeStats: boolean,
+    statWeight: number,
+  ) => {
+    const totLv = Math.min(1, lvR + lvL)
+    const totRv = Math.min(1, rvR + rvL)
+    const totHv = Math.min(1, hvR + hvL)
+    lvtRegBins[bi] = lvR
+    rvtRegBins[bi] = rvR
+    hvtRegBins[bi] = hvR
+    lvtLlpBins[bi] = lvL
+    rvtLlpBins[bi] = rvL
+    hvtLlpBins[bi] = hvL
+    lvtBins[bi] = totLv
+    rvtBins[bi] = totRv
+    hvtBins[bi] = totHv
+    if (includeStats) {
+      statBinBuf[statBinCount++] = bi
+      sumLvtReg += lvR * statWeight
+      sumRvtReg += rvR * statWeight
+      sumHvtReg += hvR * statWeight
+      sumLvtLlp += lvL * statWeight
+      sumRvtLlp += rvL * statWeight
+      sumHvtLlp += hvL * statWeight
+      weightTotal += statWeight
     }
-    return hiPct
   }
 
-  const finalizeResult = (
-    dataUrl: string,
+  const commitField = (
     source: 'def_vt_grid' | 'csv_hierarchy',
-    lvtRegBins: Float32Array,
-    rvtRegBins: Float32Array,
-    hvtRegBins: Float32Array,
-    lvtLlpBins: Float32Array,
-    rvtLlpBins: Float32Array,
-    hvtLlpBins: Float32Array,
-    lvtBins: Float32Array,
-    rvtBins: Float32Array,
-    hvtBins: Float32Array,
-    stats: {
-      peakLvt: number
-      focusPeak: number
-      sumLvtReg: number
-      sumRvtReg: number
-      sumHvtReg: number
-      sumLvtLlp: number
-      sumRvtLlp: number
-      sumHvtLlp: number
-      weightTotal: number
-      nearBins: number
-      overBins: number
-      hasLlp: boolean
-      effectiveHiPct?: number
-    },
-  ): ComputedDensityMap => {
-    const invW = stats.weightTotal > 0 ? 100 / stats.weightTotal : 0
-    const meanLvtRegPct = Math.round(stats.sumLvtReg * invW)
-    const meanRvtRegPct = Math.round(stats.sumRvtReg * invW)
-    const meanHvtRegPct = Math.round(stats.sumHvtReg * invW)
-    const meanLvtLlpPct = Math.round(stats.sumLvtLlp * invW)
-    const meanRvtLlpPct = Math.round(stats.sumRvtLlp * invW)
-    const meanHvtLlpPct = Math.round(stats.sumHvtLlp * invW)
-    const meanLvtPct = Math.min(100, Math.round((stats.sumLvtReg + stats.sumLvtLlp) * invW))
-    const meanRvtPct = Math.min(100, Math.round((stats.sumRvtReg + stats.sumRvtLlp) * invW))
-    const meanHvtPct = Math.min(100, Math.round((stats.sumHvtReg + stats.sumHvtLlp) * invW))
-    const focusGrid =
-      focusClass === 'lvt' ? lvtRegBins
-        : focusClass === 'lvt_llp' ? lvtLlpBins
-          : focusClass === 'rvt' ? rvtRegBins
-            : focusClass === 'rvt_llp' ? rvtLlpBins
-              : focusClass === 'hvt' ? hvtRegBins
-                : focusClass === 'hvt_llp' ? hvtLlpBins
-                  : lvtBins
-    const focusMeanPct =
-      focusClass === 'lvt' ? meanLvtRegPct
-        : focusClass === 'lvt_llp' ? meanLvtLlpPct
-          : focusClass === 'rvt' ? meanRvtRegPct
-            : focusClass === 'rvt_llp' ? meanRvtLlpPct
-              : focusClass === 'hvt' ? meanHvtRegPct
-                : focusClass === 'hvt_llp' ? meanHvtLlpPct
-                  : meanLvtPct
-    const focusPeakPct = Math.round(stats.focusPeak * 100)
-    return {
-      mode: 'vt_ratio',
-      dataUrl,
+    hasLlp: boolean,
+    outW: number,
+    outH: number,
+    occCount: number,
+    occByteOff: Uint32Array,
+    occLvtReg: Uint16Array,
+    occRvtReg: Uint16Array,
+    occHvtReg: Uint16Array,
+    occLvtLlp: Uint16Array,
+    occRvtLlp: Uint16Array,
+    occHvtLlp: Uint16Array,
+    occCellCov: Uint16Array,
+  ): PreparedVtSpatialField => {
+    const invW = weightTotal > 0 ? 100 / weightTotal : 0
+    const meanLvtRegPct = Math.round(sumLvtReg * invW)
+    const meanRvtRegPct = Math.round(sumRvtReg * invW)
+    const meanHvtRegPct = Math.round(sumHvtReg * invW)
+    const meanLvtLlpPct = Math.round(sumLvtLlp * invW)
+    const meanRvtLlpPct = Math.round(sumRvtLlp * invW)
+    const meanHvtLlpPct = Math.round(sumHvtLlp * invW)
+    const meanLvtPct = Math.min(100, Math.round((sumLvtReg + sumLvtLlp) * invW))
+    const meanRvtPct = Math.min(100, Math.round((sumRvtReg + sumRvtLlp) * invW))
+    const meanHvtPct = Math.min(100, Math.round((sumHvtReg + sumHvtLlp) * invW))
+    const field: PreparedVtSpatialField = {
+      scene,
+      cellPackStore,
+      allCellNodeIds,
+      allCellNodeIdsLen: allCellNodeIds.length,
+      loadedCovCount,
+      metrics,
+      splitLlpMatters,
+      splitLlpPref: splitLlp,
+      source,
+      hasLlp,
       cols,
       rows,
-      grid: focusGrid,
       binUmW,
       binUmH,
-      peakPct: Math.round(stats.peakLvt * 100),
-      meanPct: meanLvtPct,
-      hotspotBins: stats.overBins,
-      source,
-      vtBreakdown: {
-        lvtGrid: lvtBins,
-        rvtGrid: rvtBins,
-        hvtGrid: hvtBins,
-        lvtRegGrid: lvtRegBins,
-        lvtLlpGrid: lvtLlpBins,
-        rvtRegGrid: rvtRegBins,
-        rvtLlpGrid: rvtLlpBins,
-        hvtRegGrid: hvtRegBins,
-        hvtLlpGrid: hvtLlpBins,
-        meanLvtPct,
-        meanRvtPct,
-        meanHvtPct,
-        meanLvtRegPct,
-        meanLvtLlpPct,
-        meanRvtRegPct,
-        meanRvtLlpPct,
-        meanHvtRegPct,
-        meanHvtLlpPct,
-        targetLvtPct: targetPct,
-        nearLvtPct: nearPct,
-        hiLvtPct: stats.effectiveHiPct ?? hiPct,
-        isCustomTarget,
-        filterMode,
-        splitLlp,
-        focusClass,
-        hasLlpData: stats.hasLlp,
-        focusPeakPct,
-        focusMeanPct,
-        nearBins: stats.nearBins,
-        overBins: stats.overBins,
-      },
+      lvtRegBins,
+      rvtRegBins,
+      hvtRegBins,
+      lvtLlpBins,
+      rvtLlpBins,
+      hvtLlpBins,
+      lvtBins,
+      rvtBins,
+      hvtBins,
+      statBinIndices: statBinBuf.slice(0, statBinCount),
+      sumLvtReg,
+      sumRvtReg,
+      sumHvtReg,
+      sumLvtLlp,
+      sumRvtLlp,
+      sumHvtLlp,
+      weightTotal,
+      meanLvtRegPct,
+      meanRvtRegPct,
+      meanHvtRegPct,
+      meanLvtLlpPct,
+      meanRvtLlpPct,
+      meanHvtLlpPct,
+      meanLvtPct,
+      meanRvtPct,
+      meanHvtPct,
+      outW,
+      outH,
+      occCount,
+      occByteOff: occByteOff.slice(0, occCount),
+      occLvtReg: occLvtReg.slice(0, occCount),
+      occRvtReg: occRvtReg.slice(0, occCount),
+      occHvtReg: occHvtReg.slice(0, occCount),
+      occLvtLlp: occLvtLlp.slice(0, occCount),
+      occRvtLlp: occRvtLlp.slice(0, occCount),
+      occHvtLlp: occHvtLlp.slice(0, occCount),
+      occCellCov: occCellCov.slice(0, occCount),
     }
-  }
-
-  const pickTargetEvalVal = (lvR: number, lvL: number, totLv: number): number => {
-    if (focusClass === 'lvt') return lvR
-    if (focusClass === 'lvt_llp') return lvL
-    return totLv
-  }
-
-  const pickFocusVal = (lvR: number, rvR: number, hvR: number, lvL: number, rvL: number, hvL: number, totLv: number): number => {
-    if (focusClass === 'lvt') return lvR
-    if (focusClass === 'lvt_llp') return lvL
-    if (focusClass === 'rvt') return rvR
-    if (focusClass === 'rvt_llp') return rvL
-    if (focusClass === 'hvt') return hvR
-    if (focusClass === 'hvt_llp') return hvL
-    return totLv
-  }
-
-  const createVtBinAcc = () => {
-    const lvtRegBins = new Float32Array(totalBins)
-    const rvtRegBins = new Float32Array(totalBins)
-    const hvtRegBins = new Float32Array(totalBins)
-    const lvtLlpBins = new Float32Array(totalBins)
-    const rvtLlpBins = new Float32Array(totalBins)
-    const hvtLlpBins = new Float32Array(totalBins)
-    const lvtBins = new Float32Array(totalBins)
-    const rvtBins = new Float32Array(totalBins)
-    const hvtBins = new Float32Array(totalBins)
-    let peakLvt = 0
-    let focusPeak = 0
-    let sumLvtReg = 0
-    let sumRvtReg = 0
-    let sumHvtReg = 0
-    let sumLvtLlp = 0
-    let sumRvtLlp = 0
-    let sumHvtLlp = 0
-    let weightTotal = 0
-    let nearBins = 0
-    let overBins = 0
-    return {
-      lvtRegBins, rvtRegBins, hvtRegBins, lvtLlpBins, rvtLlpBins, hvtLlpBins,
-      recordBin(
-        bi: number,
-        lvR: number,
-        rvR: number,
-        hvR: number,
-        lvL: number,
-        rvL: number,
-        hvL: number,
-        includeStats: boolean,
-        statWeight: number,
-      ) {
-        const totLv = Math.min(1, lvR + lvL)
-        const totRv = Math.min(1, rvR + rvL)
-        const totHv = Math.min(1, hvR + hvL)
-        lvtRegBins[bi] = lvR
-        rvtRegBins[bi] = rvR
-        hvtRegBins[bi] = hvR
-        lvtLlpBins[bi] = lvL
-        rvtLlpBins[bi] = rvL
-        hvtLlpBins[bi] = hvL
-        lvtBins[bi] = totLv
-        rvtBins[bi] = totRv
-        hvtBins[bi] = totHv
-        if (includeStats) {
-          const evalLv = pickTargetEvalVal(lvR, lvL, totLv)
-          const fVal = pickFocusVal(lvR, rvR, hvR, lvL, rvL, hvL, totLv)
-          if (evalLv > peakLvt) peakLvt = evalLv
-          if (fVal > focusPeak) focusPeak = fVal
-          sumLvtReg += lvR * statWeight
-          sumRvtReg += rvR * statWeight
-          sumHvtReg += hvR * statWeight
-          sumLvtLlp += lvL * statWeight
-          sumRvtLlp += rvL * statWeight
-          sumHvtLlp += hvL * statWeight
-          weightTotal += statWeight
-          if (evalLv + 1e-6 >= targetFrac) overBins += 1
-          else if (evalLv + 1e-6 >= nearFrac) nearBins += 1
-        }
-      },
-      effectiveHiPct() {
-        return resolveEffectiveHiPct(sumLvtReg, sumLvtLlp, weightTotal, peakLvt)
-      },
-      finalize(dataUrl: string, source: 'def_vt_grid' | 'csv_hierarchy', hasLlp: boolean, effectiveHiPct: number) {
-        return finalizeResult(
-          dataUrl,
-          source,
-          lvtRegBins, rvtRegBins, hvtRegBins, lvtLlpBins, rvtLlpBins, hvtLlpBins,
-          lvtBins, rvtBins, hvtBins,
-          {
-            peakLvt, focusPeak,
-            sumLvtReg, sumRvtReg, sumHvtReg, sumLvtLlp, sumRvtLlp, sumHvtLlp,
-            weightTotal, nearBins, overBins, hasLlp, effectiveHiPct,
-          },
-        )
-      },
+    vtSpatialFieldCache.unshift(field)
+    if (vtSpatialFieldCache.length > VT_SPATIAL_CACHE_LIMIT) {
+      vtSpatialFieldCache.length = VT_SPATIAL_CACHE_LIMIT
     }
+    return field
   }
 
   // Path A: Exact spatial std-cell-only VT grids extracted from DEF/LEF, masked to high-res cell_pack footprint
@@ -1462,7 +1570,6 @@ function computeUnifiedVtMap(
     const binUtil = cellPackRaster
       ? rasterToBins(cellPackRaster, scene.die_bbox, cols, rows)
       : sampleCoarseUtil(scene, cols, rows)
-    const acc = createVtBinAcc()
 
     for (let by = 0; by < rows; by++) {
       const ny = (by + 0.5) / rows
@@ -1485,7 +1592,7 @@ function computeUnifiedVtMap(
         if (binUtil && util < 0.03 && nearVtSum <= 0) continue
         const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm(nx, ny)
         const totSum = Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL)
-        acc.recordBin(
+        recordBin(
           bi,
           lvR, rvR, hvR, lvL, rvL, hvL,
           util >= 0.04 || (!binUtil && totSum >= 0.01),
@@ -1494,21 +1601,22 @@ function computeUnifiedVtMap(
       }
     }
 
-    const effectiveHiPct = acc.effectiveHiPct()
-    const effectiveHiFrac = effectiveHiPct / 100
-    const canvas = document.createElement('canvas')
     if (cellPackRaster) {
       const { buf, rw, rh, x0: pDieX0, y0: pDieY0, w: pDieW, h: pDieH } = cellPackRaster
       const maxOutLong = 1024
       const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
       const outW = Math.max(1, Math.round(rw * scale))
       const outH = Math.max(1, Math.round(rh * scale))
-      canvas.width = outW
-      canvas.height = outH
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return null
-      const img = ctx.createImageData(outW, outH)
-      const data = img.data
+      const cap = outW * outH
+      const occByteOff = new Uint32Array(cap)
+      const occLvtReg = new Uint16Array(cap)
+      const occRvtReg = new Uint16Array(cap)
+      const occHvtReg = new Uint16Array(cap)
+      const occLvtLlp = new Uint16Array(cap)
+      const occRvtLlp = new Uint16Array(cap)
+      const occHvtLlp = new Uint16Array(cap)
+      const occCellCov = new Uint16Array(cap)
+      let occCount = 0
       const invOutW = dw / outW
       const invOutH = dh / outH
       const invPDieW = rw / pDieW
@@ -1528,68 +1636,70 @@ function computeUnifiedVtMap(
           const cov = buf[rRow + rx]
           if (cov <= 0.015) continue
           const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm((wx - x0) / dw, ny)
+          if (Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL) < 0.01) continue
           const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-          const [r, gCol, b, alpha] = mapVtSixToRgba(
-            lvR, rvR, hvR, lvL, rvL, hvL, cellCov, targetFrac, nearFrac, effectiveHiFrac, filterMode, splitLlp, focusClass,
-          )
-          if (alpha <= 0) continue
-          const o = (dstRow + ox) * 4
-          data[o] = r
-          data[o + 1] = gCol
-          data[o + 2] = b
-          data[o + 3] = alpha
+          occByteOff[occCount] = (dstRow + ox) * 4
+          occLvtReg[occCount] = Math.round(lvR * 65535)
+          occRvtReg[occCount] = Math.round(rvR * 65535)
+          occHvtReg[occCount] = Math.round(hvR * 65535)
+          occLvtLlp[occCount] = Math.round(lvL * 65535)
+          occRvtLlp[occCount] = Math.round(rvL * 65535)
+          occHvtLlp[occCount] = Math.round(hvL * 65535)
+          occCellCov[occCount] = Math.round(cellCov * 65535)
+          occCount += 1
         }
       }
-      ctx.putImageData(img, 0, 0)
-    } else {
-      const outW = cols * 4
-      const outH = rows * 4
-      canvas.width = outW
-      canvas.height = outH
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return null
-      const img = ctx.createImageData(outW, outH)
-      const data = img.data
-      for (let oy = 0; oy < outH; oy++) {
-        const ny = (outH - 0.5 - oy) / outH
-        const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
-        const dstRow = oy * outW
-        for (let ox = 0; ox < outW; ox++) {
-          const nx = (ox + 0.5) / outW
-          const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
-          const ti = nearY * g + nearX
-          const nearDens = hasCoarseDensity ? (Number(scene.density_grid[ti]) || 0) / 100 : 1
-          const nearVtSum = (
-            (Number(rawLvt?.[ti]) || 0)
-            + (Number(rawRvt?.[ti]) || 0)
-            + (Number(rawHvt?.[ti]) || 0)
-            + (Number(rawLvtLlp?.[ti]) || 0)
-            + (Number(rawRvtLlp?.[ti]) || 0)
-            + (Number(rawHvtLlp?.[ti]) || 0)
-          ) / 100
-          if (nearDens < 0.03 && nearVtSum < 0.01) continue
-          const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm(nx, ny)
-          const [r, gCol, b, alpha] = mapVtSixToRgba(
-            lvR, rvR, hvR, lvL, rvL, hvL, 1.0, targetFrac, nearFrac, effectiveHiFrac, filterMode, splitLlp, focusClass,
-          )
-          if (alpha <= 0) continue
-          const o = (dstRow + ox) * 4
-          data[o] = r
-          data[o + 1] = gCol
-          data[o + 2] = b
-          data[o + 3] = alpha
-        }
-      }
-      ctx.putImageData(img, 0, 0)
+      return commitField('def_vt_grid', hasDefLlpGrid, outW, outH, occCount, occByteOff, occLvtReg, occRvtReg, occHvtReg, occLvtLlp, occRvtLlp, occHvtLlp, occCellCov)
     }
 
-    return acc.finalize(canvas.toDataURL('image/png'), 'def_vt_grid', hasDefLlpGrid, effectiveHiPct)
+    const outW = cols * 4
+    const outH = rows * 4
+    const cap = outW * outH
+    const occByteOff = new Uint32Array(cap)
+    const occLvtReg = new Uint16Array(cap)
+    const occRvtReg = new Uint16Array(cap)
+    const occHvtReg = new Uint16Array(cap)
+    const occLvtLlp = new Uint16Array(cap)
+    const occRvtLlp = new Uint16Array(cap)
+    const occHvtLlp = new Uint16Array(cap)
+    const occCellCov = new Uint16Array(cap)
+    let occCount = 0
+    for (let oy = 0; oy < outH; oy++) {
+      const ny = (outH - 0.5 - oy) / outH
+      const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
+      const dstRow = oy * outW
+      for (let ox = 0; ox < outW; ox++) {
+        const nx = (ox + 0.5) / outW
+        const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
+        const ti = nearY * g + nearX
+        const nearDens = hasCoarseDensity ? (Number(scene.density_grid[ti]) || 0) / 100 : 1
+        const nearVtSum = (
+          (Number(rawLvt?.[ti]) || 0)
+          + (Number(rawRvt?.[ti]) || 0)
+          + (Number(rawHvt?.[ti]) || 0)
+          + (Number(rawLvtLlp?.[ti]) || 0)
+          + (Number(rawRvtLlp?.[ti]) || 0)
+          + (Number(rawHvtLlp?.[ti]) || 0)
+        ) / 100
+        if (nearDens < 0.03 && nearVtSum < 0.01) continue
+        const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm(nx, ny)
+        if (Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL) < 0.01) continue
+        occByteOff[occCount] = (dstRow + ox) * 4
+        occLvtReg[occCount] = Math.round(lvR * 65535)
+        occRvtReg[occCount] = Math.round(rvR * 65535)
+        occHvtReg[occCount] = Math.round(hvR * 65535)
+        occLvtLlp[occCount] = Math.round(lvL * 65535)
+        occRvtLlp[occCount] = Math.round(rvL * 65535)
+        occHvtLlp[occCount] = Math.round(hvL * 65535)
+        occCellCov[occCount] = 65535
+        occCount += 1
+      }
+    }
+    return commitField('def_vt_grid', hasDefLlpGrid, outW, outH, occCount, occByteOff, occLvtReg, occRvtReg, occHvtReg, occLvtLlp, occRvtLlp, occHvtLlp, occCellCov)
   }
 
   // Path B: Fallback using linked Area/Power CSV hierarchy Vth (logic_area / std-cell-only basis, full 6-class incl. LLP)
   if (!csv.hasAny) return null
-
-  const acc = createVtBinAcc()
 
   if (cellPackStore && allCellNodeIds.length > 0) {
     const idx = cellPackStore.index
@@ -1676,7 +1786,7 @@ function computeUnifiedVtMap(
         if (binTot[i] <= 0 || binPx[i] === 0) continue
         const util = Math.min(1, binTot[i] / binPx[i])
         const invT = 1 / binTot[i]
-        acc.recordBin(
+        recordBin(
           i,
           Math.max(0, Math.min(1, binL[i] * invT)),
           Math.max(0, Math.min(1, binR[i] * invT)),
@@ -1727,20 +1837,21 @@ function computeUnifiedVtMap(
       const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
       const outW = Math.max(1, Math.round(rw * scale))
       const outH = Math.max(1, Math.round(rh * scale))
-      const canvas = document.createElement('canvas')
-      canvas.width = outW
-      canvas.height = outH
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return null
-      const img = ctx.createImageData(outW, outH)
-      const data = img.data
+      const cap = outW * outH
+      const occByteOff = new Uint32Array(cap)
+      const occLvtReg = new Uint16Array(cap)
+      const occRvtReg = new Uint16Array(cap)
+      const occHvtReg = new Uint16Array(cap)
+      const occLvtLlp = new Uint16Array(cap)
+      const occRvtLlp = new Uint16Array(cap)
+      const occHvtLlp = new Uint16Array(cap)
+      const occCellCov = new Uint16Array(cap)
+      let occCount = 0
       const invOutW = dw / outW
       const invOutH = dh / outH
       const invPDieW = rw / pDieW
       const invPDieH = rh / pDieH
 
-      const effectiveHiPct = acc.effectiveHiPct()
-      const effectiveHiFrac = effectiveHiPct / 100
       for (let oy = 0; oy < outH; oy++) {
         const wy = y0 + (outH - 0.5 - oy) * invOutH
         const ry = Math.floor((wy - pDieY0) * invPDieH)
@@ -1772,20 +1883,20 @@ function computeUnifiedVtMap(
           const lvL = Math.max(0, Math.min(1, (satLL[c11] - satLL[c01] - satLL[c10] + satLL[c00]) * invSumT))
           const rvL = Math.max(0, Math.min(1, (satRL[c11] - satRL[c01] - satRL[c10] + satRL[c00]) * invSumT))
           const hvL = Math.max(0, Math.min(1, (satHL[c11] - satHL[c01] - satHL[c10] + satHL[c00]) * invSumT))
+          if (Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL) < 0.01) continue
           const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-          const [r, gCol, b, alpha] = mapVtSixToRgba(
-            lvR, rvR, hvR, lvL, rvL, hvL, cellCov, targetFrac, nearFrac, effectiveHiFrac, filterMode, splitLlp, focusClass,
-          )
-          if (alpha <= 0) continue
-          const o = (dstRow + ox) * 4
-          data[o] = r
-          data[o + 1] = gCol
-          data[o + 2] = b
-          data[o + 3] = alpha
+          occByteOff[occCount] = (dstRow + ox) * 4
+          occLvtReg[occCount] = Math.round(lvR * 65535)
+          occRvtReg[occCount] = Math.round(rvR * 65535)
+          occHvtReg[occCount] = Math.round(hvR * 65535)
+          occLvtLlp[occCount] = Math.round(lvL * 65535)
+          occRvtLlp[occCount] = Math.round(rvL * 65535)
+          occHvtLlp[occCount] = Math.round(hvL * 65535)
+          occCellCov[occCount] = Math.round(cellCov * 65535)
+          occCount += 1
         }
       }
-      ctx.putImageData(img, 0, 0)
-      return acc.finalize(canvas.toDataURL('image/png'), 'csv_hierarchy', csv.hasLlp, effectiveHiPct)
+      return commitField('csv_hierarchy', csv.hasLlp, outW, outH, occCount, occByteOff, occLvtReg, occRvtReg, occHvtReg, occLvtLlp, occRvtLlp, occHvtLlp, occCellCov)
     }
   }
 
@@ -1830,7 +1941,7 @@ function computeUnifiedVtMap(
     const util = coarseUtil ? coarseUtil[i] : (modWSum[i] > 0 ? 0.5 : 0)
     if (util < 0.03 && modWSum[i] <= 0) continue
     const wMod = modWSum[i]
-    acc.recordBin(
+    recordBin(
       i,
       wMod > 0 ? Math.max(0, Math.min(1, modLSum[i] / wMod)) : (csv.rootSix?.[0] ?? 0),
       wMod > 0 ? Math.max(0, Math.min(1, modRSum[i] / wMod)) : (csv.rootSix?.[1] ?? 0),
@@ -1845,17 +1956,18 @@ function computeUnifiedVtMap(
   }
   if (!anyBin) return null
 
-  const effectiveHiPct = acc.effectiveHiPct()
-  const effectiveHiFrac = effectiveHiPct / 100
   const outW = cols * 4
   const outH = rows * 4
-  const canvas = document.createElement('canvas')
-  canvas.width = outW
-  canvas.height = outH
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
-  const img = ctx.createImageData(outW, outH)
-  const data = img.data
+  const cap = outW * outH
+  const occByteOff = new Uint32Array(cap)
+  const occLvtReg = new Uint16Array(cap)
+  const occRvtReg = new Uint16Array(cap)
+  const occHvtReg = new Uint16Array(cap)
+  const occLvtLlp = new Uint16Array(cap)
+  const occRvtLlp = new Uint16Array(cap)
+  const occHvtLlp = new Uint16Array(cap)
+  const occCellCov = new Uint16Array(cap)
+  let occCount = 0
   for (let oy = 0; oy < outH; oy++) {
     const ny = (outH - 0.5 - oy) / outH
     const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
@@ -1864,21 +1976,199 @@ function computeUnifiedVtMap(
       const nx = (ox + 0.5) / outW
       const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
       const bi = by * cols + bx
-      const [r, gCol, b, alpha] = mapVtSixToRgba(
-        acc.lvtRegBins[bi], acc.rvtRegBins[bi], acc.hvtRegBins[bi],
-        acc.lvtLlpBins[bi], acc.rvtLlpBins[bi], acc.hvtLlpBins[bi],
-        1.0, targetFrac, nearFrac, effectiveHiFrac, filterMode, splitLlp, focusClass,
-      )
-      if (alpha <= 0) continue
-      const o = (dstRow + ox) * 4
-      data[o] = r
-      data[o + 1] = gCol
-      data[o + 2] = b
-      data[o + 3] = alpha
+      const lvR = lvtRegBins[bi]
+      const rvR = rvtRegBins[bi]
+      const hvR = hvtRegBins[bi]
+      const lvL = lvtLlpBins[bi]
+      const rvL = rvtLlpBins[bi]
+      const hvL = hvtLlpBins[bi]
+      if (Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL) < 0.01) continue
+      occByteOff[occCount] = (dstRow + ox) * 4
+      occLvtReg[occCount] = Math.round(lvR * 65535)
+      occRvtReg[occCount] = Math.round(rvR * 65535)
+      occHvtReg[occCount] = Math.round(hvR * 65535)
+      occLvtLlp[occCount] = Math.round(lvL * 65535)
+      occRvtLlp[occCount] = Math.round(rvL * 65535)
+      occHvtLlp[occCount] = Math.round(hvL * 65535)
+      occCellCov[occCount] = 65535
+      occCount += 1
     }
   }
+  return commitField('csv_hierarchy', csv.hasLlp, outW, outH, occCount, occByteOff, occLvtReg, occRvtReg, occHvtReg, occLvtLlp, occRvtLlp, occHvtLlp, occCellCov)
+}
+
+function computeUnifiedVtMap(
+  scene: FloorplanScene,
+  cellPackStore: CellPackStore | null,
+  allCellNodeIds: number[],
+  metrics?: FloorplanMetricsData | null,
+  vtFilterMode: VtFilterMode = 'all',
+  vtTargetLvtPct?: number | null,
+  vtSplitLlp = false,
+  vtFocusClass: VtFocusClass = 'all',
+): ComputedDensityMap | null {
+  if (typeof document === 'undefined') return null
+  const splitLlp = Boolean(vtSplitLlp)
+  const field = getOrPrepareVtSpatialField(scene, cellPackStore, allCellNodeIds, metrics, splitLlp)
+  if (!field) return null
+
+  const { targetPct, nearPct, hiPct, isCustomTarget } = computeVtTargetThresholds(vtTargetLvtPct)
+  const targetFrac = targetPct / 100
+  const nearFrac = nearPct / 100
+  const hiFrac = hiPct / 100
+  const filterMode: VtFilterMode = vtFilterMode === 'near' || vtFilterMode === 'over' ? vtFilterMode : 'all'
+  const focusClass: VtFocusClass = splitLlp ? vtFocusClass : 'all'
+
+  const {
+    lvtRegBins,
+    rvtRegBins,
+    hvtRegBins,
+    lvtLlpBins,
+    rvtLlpBins,
+    hvtLlpBins,
+    lvtBins,
+    rvtBins,
+    hvtBins,
+    statBinIndices,
+  } = field
+
+  let peakLvt = 0
+  let focusPeak = 0
+  let nearBins = 0
+  let overBins = 0
+  for (let i = 0; i < statBinIndices.length; i++) {
+    const bi = statBinIndices[i]
+    const lvR = lvtRegBins[bi]
+    const lvL = lvtLlpBins[bi]
+    const totLv = lvtBins[bi]
+    const evalLv = focusClass === 'lvt' ? lvR : focusClass === 'lvt_llp' ? lvL : totLv
+    const fVal =
+      focusClass === 'lvt' ? lvR
+        : focusClass === 'lvt_llp' ? lvL
+          : focusClass === 'rvt' ? rvtRegBins[bi]
+            : focusClass === 'rvt_llp' ? rvtLlpBins[bi]
+              : focusClass === 'hvt' ? hvtRegBins[bi]
+                : focusClass === 'hvt_llp' ? hvtLlpBins[bi]
+                  : totLv
+    if (evalLv > peakLvt) peakLvt = evalLv
+    if (fVal > focusPeak) focusPeak = fVal
+    if (evalLv + 1e-6 >= targetFrac) overBins += 1
+    else if (evalLv + 1e-6 >= nearFrac) nearBins += 1
+  }
+
+  let effectiveHiPct = hiPct
+  if (field.weightTotal > 0) {
+    const meanEval =
+      focusClass === 'lvt' ? field.sumLvtReg / field.weightTotal
+        : focusClass === 'lvt_llp' ? field.sumLvtLlp / field.weightTotal
+          : (field.sumLvtReg + field.sumLvtLlp) / field.weightTotal
+    if (meanEval >= hiFrac * 0.85 && peakLvt > hiFrac + 0.05) {
+      effectiveHiPct = Math.min(100, Math.max(hiPct, Math.ceil((peakLvt * 100) / 5) * 5))
+    }
+  }
+  const effectiveHiFrac = effectiveHiPct / 100
+
+  const surf = acquireVtScratchSurface(field.outW, field.outH)
+  if (!surf) return null
+  const { canvas, ctx, img } = surf
+  const data = img.data
+  const {
+    occCount,
+    occByteOff,
+    occLvtReg,
+    occRvtReg,
+    occHvtReg,
+    occLvtLlp,
+    occRvtLlp,
+    occHvtLlp,
+    occCellCov,
+  } = field
+
+  for (let k = 0; k < occCount; k++) {
+    writeVtSixToImageData(
+      data,
+      occByteOff[k],
+      occLvtReg[k] * INV_U16,
+      occRvtReg[k] * INV_U16,
+      occHvtReg[k] * INV_U16,
+      occLvtLlp[k] * INV_U16,
+      occRvtLlp[k] * INV_U16,
+      occHvtLlp[k] * INV_U16,
+      occCellCov[k] * INV_U16,
+      targetFrac,
+      nearFrac,
+      effectiveHiFrac,
+      filterMode,
+      splitLlp,
+      focusClass,
+    )
+  }
   ctx.putImageData(img, 0, 0)
-  return acc.finalize(canvas.toDataURL('image/png'), 'csv_hierarchy', csv.hasLlp, effectiveHiPct)
+  const dataUrl = canvas.toDataURL('image/png')
+
+  const focusGrid =
+    focusClass === 'lvt' ? lvtRegBins
+      : focusClass === 'lvt_llp' ? lvtLlpBins
+        : focusClass === 'rvt' ? rvtRegBins
+          : focusClass === 'rvt_llp' ? rvtLlpBins
+            : focusClass === 'hvt' ? hvtRegBins
+              : focusClass === 'hvt_llp' ? hvtLlpBins
+                : lvtBins
+  const focusMeanPct =
+    focusClass === 'lvt' ? field.meanLvtRegPct
+      : focusClass === 'lvt_llp' ? field.meanLvtLlpPct
+        : focusClass === 'rvt' ? field.meanRvtRegPct
+          : focusClass === 'rvt_llp' ? field.meanRvtLlpPct
+            : focusClass === 'hvt' ? field.meanHvtRegPct
+              : focusClass === 'hvt_llp' ? field.meanHvtLlpPct
+                : field.meanLvtPct
+  const focusPeakPct = Math.round(focusPeak * 100)
+
+  return {
+    mode: 'vt_ratio',
+    dataUrl,
+    cols: field.cols,
+    rows: field.rows,
+    grid: focusGrid,
+    binUmW: field.binUmW,
+    binUmH: field.binUmH,
+    peakPct: Math.round(peakLvt * 100),
+    meanPct: field.meanLvtPct,
+    hotspotBins: overBins,
+    source: field.source,
+    vtBreakdown: {
+      lvtGrid: lvtBins,
+      rvtGrid: rvtBins,
+      hvtGrid: hvtBins,
+      lvtRegGrid: lvtRegBins,
+      lvtLlpGrid: lvtLlpBins,
+      rvtRegGrid: rvtRegBins,
+      rvtLlpGrid: rvtLlpBins,
+      hvtRegGrid: hvtRegBins,
+      hvtLlpGrid: hvtLlpBins,
+      meanLvtPct: field.meanLvtPct,
+      meanRvtPct: field.meanRvtPct,
+      meanHvtPct: field.meanHvtPct,
+      meanLvtRegPct: field.meanLvtRegPct,
+      meanLvtLlpPct: field.meanLvtLlpPct,
+      meanRvtRegPct: field.meanRvtRegPct,
+      meanRvtLlpPct: field.meanRvtLlpPct,
+      meanHvtRegPct: field.meanHvtRegPct,
+      meanHvtLlpPct: field.meanHvtLlpPct,
+      targetLvtPct: targetPct,
+      nearLvtPct: nearPct,
+      hiLvtPct: effectiveHiPct,
+      isCustomTarget,
+      filterMode,
+      splitLlp,
+      focusClass,
+      hasLlpData: field.hasLlp,
+      focusPeakPct,
+      focusMeanPct,
+      nearBins,
+      overBins,
+    },
+  }
 }
 
 /**

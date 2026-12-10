@@ -139,6 +139,8 @@ interface FloorplanInspectorProps {
   targetLvtPct?: number | null
   canEditTargetLvt?: boolean
   onSaveTargetLvtPct?: (next: number | null) => Promise<void> | void
+  vtTargetDraft?: number | null
+  onVtTargetDraftChange?: (next: number | null) => void
   vtSplitLlp?: boolean
   onVtSplitLlpChange?: (split: boolean) => void
   availableUploads: { id: string; original_filename: string; process_label: string; design_stage?: string | null; step?: string | null }[]
@@ -365,6 +367,8 @@ export function FloorplanInspector({
   targetLvtPct = null,
   canEditTargetLvt,
   onSaveTargetLvtPct,
+  vtTargetDraft: vtTargetDraftProp,
+  onVtTargetDraftChange,
   vtSplitLlp: vtSplitLlpProp,
   onVtSplitLlpChange,
   availableUploads,
@@ -499,13 +503,13 @@ export function FloorplanInspector({
   const [ahbPasteOpen, setAhbPasteOpen] = useState(false)
   const [ahbPasteText, setAhbPasteText] = useState('')
   const {
-    vtTargetDraft,
-    setVtTargetDraft,
+    vtTargetDraftPct,
+    setVtTargetDraftPct,
+    effectiveTargetLvtPct,
     vtTargetSaving,
     vtTargetSavedFlash,
     setVtTargetSavedFlash,
     canPersistTargetLvt,
-    parsedVtTargetDraft,
     vtTargetDirty,
     commitVtTarget,
   } = useVtTargetEditor({
@@ -514,32 +518,40 @@ export function FloorplanInspector({
     canEditTargetLvt,
     canWrite,
     onSaveTargetLvtPct,
+    liveTargetLvtPct: vtTargetDraftProp,
+    onLiveTargetLvtPctChange: onVtTargetDraftChange,
   })
   const vtTargetThresholds = useMemo(
-    () => computeVtTargetThresholds(parsedVtTargetDraft === undefined ? targetLvtPct : parsedVtTargetDraft),
-    [parsedVtTargetDraft, targetLvtPct],
+    () => computeVtTargetThresholds(effectiveTargetLvtPct),
+    [effectiveTargetLvtPct],
   )
-  const renderVtTargetAndHeatmapBlock = () => (
+  const renderVtTargetAndHeatmapBlock = (actualLvtPct: number | null = null) => (
     <>
       <div className="fp-vth-target-block">
-        <div className="fp-vth-target-row">
-          <span className="fp-vth-heatmap-lbl">
-            블록 목표 LVT
-            {!vtTargetThresholds.isCustomTarget && <em className="fp-vt-target-default-tag">기본</em>}
-          </span>
-          <VtTargetControl
-            targetLvtPct={targetLvtPct}
-            canPersistTargetLvt={canPersistTargetLvt}
-            vtTargetDraft={vtTargetDraft}
-            setVtTargetDraft={setVtTargetDraft}
-            vtTargetSaving={vtTargetSaving}
-            vtTargetSavedFlash={vtTargetSavedFlash}
-            setVtTargetSavedFlash={setVtTargetSavedFlash}
-            parsedVtTargetDraft={parsedVtTargetDraft}
-            vtTargetDirty={vtTargetDirty}
-            commitVtTarget={commitVtTarget}
-          />
-        </div>
+        <VtTargetControl
+          label="블록 목표 LVT"
+          labelTitle={
+            vtTargetThresholds.isCustomTarget
+              ? `이 블록의 목표 LVT 비율 ${formatVtPct(vtTargetThresholds.targetPct)}% (근접 ≥${formatVtPct(vtTargetThresholds.nearPct)}%, 초과 ≥${formatVtPct(vtTargetThresholds.targetPct)}%)`
+              : `블록 목표 LVT 미설정 상태 — 슬라이더를 움직여 히트맵 기준을 실시간으로 조절하고 저장하세요`
+          }
+          targetLvtPct={targetLvtPct}
+          effectiveTargetLvtPct={effectiveTargetLvtPct}
+          canPersistTargetLvt={canPersistTargetLvt}
+          vtTargetDraftPct={vtTargetDraftPct}
+          setVtTargetDraftPct={setVtTargetDraftPct}
+          vtTargetSaving={vtTargetSaving}
+          vtTargetSavedFlash={vtTargetSavedFlash}
+          setVtTargetSavedFlash={setVtTargetSavedFlash}
+          vtTargetDirty={vtTargetDirty}
+          commitVtTarget={commitVtTarget}
+          actualLvtPct={actualLvtPct}
+          onUserSlideStart={() => {
+            if (onToggleDensityMap && canShowVtHeatmap && activeDensityMap === 'off' && !ctsView?.enabled) {
+              onToggleDensityMap('vt_ratio')
+            }
+          }}
+        />
         <small className="fp-vth-target-hint">
           히트맵 강조 기준: 근접 ≥{formatVtPct(vtTargetThresholds.nearPct)}% · 초과 ≥{formatVtPct(vtTargetThresholds.targetPct)}%
         </small>
@@ -2396,7 +2408,7 @@ export function FloorplanInspector({
                     )}
                   </div>
                 )}
-                {renderVtTargetAndHeatmapBlock()}
+                {renderVtTargetAndHeatmapBlock(hasLvtValue ? lvt : null)}
               </section>
 
               <section className="fp-card">
