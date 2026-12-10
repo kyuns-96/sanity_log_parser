@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, Code2, Copy, GripVertical, LoaderCircle, Maximize2, Minimize2, Search } from 'lucide-react'
+import { ArrowRight, Check, CircuitBoard, Code2, Copy, GripVertical, LoaderCircle, Maximize2, Minimize2, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -16,12 +16,13 @@ const fieldText = (value: unknown) => value == null ? '—' : typeof value === '
 
 export type RecordFilters = { search: string; code: string; mode: string; severity: string; diffStatus: '' | 'NEW' | 'CARRIED_OVER' }
 
-export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, diffAvailable = false, baselineReportId, onSelect, onMoveMatching, onLoaded, onError }: {
+export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, diffAvailable = false, baselineReportId, onSelect, onMoveMatching, onOpenSchematic, onLoaded, onError }: {
   base: string; revision: number; groupId?: string; eventId?: string | null; selected: Set<string>; selectEnabled?: boolean;
   drag?: ReturnType<typeof useLogDrag>; moveForRecord?: (id: string, preview: string) => LogMove;
   diffAvailable?: boolean; baselineReportId?: string | null;
   onSelect: (ids: string[], checked: boolean) => void;
   onMoveMatching?: (filters: RecordFilters, count: number) => void;
+  onOpenSchematic?: (target: string, rule?: string) => void;
   onLoaded?: (value: GroupRecords) => void; onError: (value: unknown) => void
 }) {
   const [data, setData] = useState<GroupRecords | null>(null)
@@ -155,7 +156,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
         onChange={nextOffset => { if (data) { setLoading(true); setOffset(nextOffset) } }}
       />
       <section className="ws-record-original" aria-label="선택 로그 원문" data-loading={loading}>
-        <header className="ws-record-original-toolbar"><div><Code2 size={15} /><h3>원문 보기</h3>{loading ? <span className="ws-record-original-loading" aria-hidden="true"><LoaderCircle size={13} className="spin" />가져오는 중</span> : record && <span>{record.line_start === record.line_end ? `${n(record.line_start)}행` : `${n(record.line_start)}–${n(record.line_end)}행`}</span>}</div><div className="ws-record-original-btns"><Button variant="ghost" size="icon-sm" aria-label={expandedRaw ? '원문 축소' : '원문 확대'} onClick={() => setExpandedRaw(v => !v)}>{expandedRaw ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</Button><Button variant="ghost" size="icon-sm" aria-label="선택 로그 원문 복사" disabled={!record || loading} onClick={copyOriginal}>{copyNotice.startsWith('표시된') ? <Check size={15} /> : <Copy size={15} />}</Button></div></header>
+        <header className="ws-record-original-toolbar"><div><Code2 size={15} /><h3>원문 보기</h3>{loading ? <span className="ws-record-original-loading" aria-hidden="true"><LoaderCircle size={13} className="spin" />가져오는 중</span> : record && <span>{record.line_start === record.line_end ? `${n(record.line_start)}행` : `${n(record.line_start)}–${n(record.line_end)}행`}</span>}</div><div className="ws-record-original-btns">{onOpenSchematic && record && !loading && <Button variant="outline" size="sm" onClick={() => onOpenSchematic(extractRecordTarget(record.fields, record.id), extractRecordCode(record.fields))}><CircuitBoard size={13} />이 로그 회로도</Button>}<Button variant="ghost" size="icon-sm" aria-label={expandedRaw ? '원문 축소' : '원문 확대'} onClick={() => setExpandedRaw(v => !v)}>{expandedRaw ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</Button><Button variant="ghost" size="icon-sm" aria-label="선택 로그 원문 복사" disabled={!record || loading} onClick={copyOriginal}>{copyNotice.startsWith('표시된') ? <Check size={15} /> : <Copy size={15} />}</Button></div></header>
         {record ? <><code className="ws-record-original-id">{record.id}</code><pre tabIndex={loading ? -1 : 0}>{record.raw}</pre>{record.raw_display_truncated && <p className="ws-record-truncation" role="note">화면 표시 한도를 초과했습니다. 생략된 부분은 원본 보고서에서 확인하세요. AI의 전체 입력 처리 범위와 별개입니다.</p>}<details className="ws-record-original-meta"><summary>파싱된 필드와 도구 근거</summary><dl>{Object.entries(record.fields).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{fieldText(value)}</dd></div>)}</dl>{record.reasons?.map((reason, index) => <p key={index}>{reason}</p>)}</details></> : <p className="ws-muted">{loading ? '로그 목록과 함께 원문을 불러오고 있습니다.' : loadFailed ? '로그 조회를 다시 시도하세요.' : '목록에서 로그를 선택하면 해당 원문을 확인할 수 있습니다.'}</p>}
         {copyNotice && <p role="status" className="ws-muted">{copyNotice}</p>}
       </section>

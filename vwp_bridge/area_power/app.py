@@ -24,6 +24,15 @@ from common.area_power.errors import ConfigurationError, DomainError
 from common.area_power.jsonutil import loads, public
 from common.area_power.models import UploadMetadata
 from vwp_bridge.area_power.catalog import register_version, resolve_catalog
+from vwp_bridge.area_power.circuit_ingest import (
+    CircuitCasMissingInput,
+    CircuitCasPartInput,
+    CircuitPackIndexInput,
+    check_missing_circuit_cas_chunks,
+    ingest_circuit_cas_part,
+    ingest_circuit_netlist_pack,
+    ingest_circuit_sdc_pack,
+)
 from vwp_bridge.area_power.floorplan_ingest import (
     FloorplanAttachmentInput,
     FloorplanCasBatchInput,
@@ -408,6 +417,48 @@ def create_app(settings=None, db=None) -> FastAPI:
         except (ValueError, TypeError, ValidationError) as exc:
             raise DomainError("Net-route pack metadata is invalid.", code="invalid_metadata") from exc
         result = await run_in_threadpool(ingest_floorplan_net_route_pack, db, settings, raw_bytes, filename, body, "vwp_server")
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/circuit/chunks/missing", status_code=200)
+    async def check_circuit_cas_chunks_missing(request: Request):
+        raw = await request.body()
+        if len(raw) > _FLOORPLAN_METADATA_LIMIT:
+            raise DomainError("Circuit CAS missing-chunks request exceeds 4 MiB limit.", code="payload_too_large", status_code=413)
+        try:
+            body = CircuitCasMissingInput.model_validate(loads(raw.decode("utf-8")))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Circuit CAS missing-chunks metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(check_missing_circuit_cas_chunks, db, settings, body)
+        return JSONResponse(public(result), status_code=200)
+
+    @app.post("/api/area-power/circuit/chunks", status_code=201)
+    async def upload_circuit_cas_chunk(request: Request):
+        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
+        try:
+            body = CircuitCasPartInput.model_validate(loads(metadata_json))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Circuit CAS part metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(ingest_circuit_cas_part, db, settings, raw_bytes, filename, body, "vwp_server")
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/circuit/netlist-pack", status_code=201)
+    async def upload_circuit_netlist_pack(request: Request):
+        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
+        try:
+            body = CircuitPackIndexInput.model_validate(loads(metadata_json))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Circuit netlist pack metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(ingest_circuit_netlist_pack, db, settings, raw_bytes, filename, body, "vwp_server")
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/circuit/sdc-pack", status_code=201)
+    async def upload_circuit_sdc_pack(request: Request):
+        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
+        try:
+            body = CircuitPackIndexInput.model_validate(loads(metadata_json))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Circuit SDC pack metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(ingest_circuit_sdc_pack, db, settings, raw_bytes, filename, body, "vwp_server")
         return JSONResponse(public(result), status_code=201)
 
     return app

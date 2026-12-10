@@ -3,6 +3,7 @@
 import { WorkspaceError } from '@/features/workspace/workspaceApi'
 import { workspaceDemoUsers as users } from './workspaceDemoAccounts'
 import { makeWorkspaceDemoCatalog } from './workspaceDemoCatalog'
+import { handleDemoCircuitRequest } from './workspaceDemoCircuit'
 import type { DemoBlock, DemoProject, DemoVersion } from './workspaceDemoCatalog'
 import type {
   ClusterBrief, ClusterEvent, GroupBrief, GroupRationale, Judgment, PipelineGroup, PipelineTask,
@@ -241,6 +242,11 @@ export function makeWorkspaceDemo() {
     if (!state.sha) state.sha = await hash(state.records.map(record => record.raw).join('\n'))
     if (parts.length === 6) return reportView(state, true)
     const snapshot = current(state), revision = snapshot?.event.revision || 0
+    if (parts[6] === 'circuit' && parts[7]) {
+      const result = handleDemoCircuitRequest(parts[7], params, body)
+      if (result !== null) return result
+      reject('NOT_FOUND')
+    }
     if (parts[6] === 'workbench') return workbench(state, block)
     if (parts[6] === 'review' || parts[6] === 'review-proposals' || parts[6] === 'groups' && ['review', 'review-proposals'].includes(parts[8])) {
       const activeGroup = parts[6] === 'groups' ? snapshot?.event.groups.find(group => group.id === parts[7]) : null

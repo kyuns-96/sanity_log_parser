@@ -1,0 +1,208 @@
+"""VWP Local Circuit Pack CLI (`python -m vwp.circuit`).
+
+Parses gate-level Verilog netlist(s) + optional SDC + optional LEF/Liberty metadata locally
+inside VWP, compresses them into `DAFPNETL` / `DAFPSDC1` binary packs (<= 3.5 MiB parts),
+and optionally uploads them via 2-step CAS deduplication to `vwp_bridge`.
+"""
+from __future__ import annotations
+
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+import httpx
+
+from common.circuit import (
+    CellMetaLibrary,
+    build_netlist_pack,
+    build_sdc_pack,
+    parse_sdc_files,
+    parse_verilog_files,
+)
+
+
+def _upload_pack_cas(
+    client: httpx.Client,
+    bridge_url: str,
+    *,
+    scope_meta: dict[str, Any],
+    pack_family: str,
+    pack_id: str,
+    index_frame: bytes,
+    part_refs: list[Any],
+    part_frames: list[bytes],
+    mode_name: str = "",
+    source_label: str = "",
+) -> dict[str, Any]:
+    base = bridge_url.rstrip("/")
+    sha_list = [r.sha256 for r in part_refs]
+    miss_resp = client.post(
+        f"{base}/api/area-power/circuit/chunks/missing",
+        json={**scope_meta, "pack_family": pack_family, "sha256_list": sha_list},
+    )
+    miss_resp.raise_for_status()
+    missing = set(miss_resp.json().get("missing_sha256", []))
+
+    uploaded_parts = 0
+    for ref, frame in zip(part_refs, part_frames):
+        if ref.sha256 not in missing:
+            continue
+        part_meta = {**scope_meta, "pack_family": pack_family, "sha256": ref.sha256, "part_no": ref.part_no}
+        resp = client.post(
+            f"{base}/api/area-power/circuit/chunks",
+            data={"metadata": json.dumps(part_meta)},
+            files={"file": (f"{pack_family}_part_{ref.part_no:04d}.bin", frame, "application/octet-stream")},
+        )
+        resp.raise_for_status()
+        uploaded_parts += 1
+
+    idx_endpoint = "netlist-pack" if pack_family == "netlist_pack" else "sdc-pack"
+    idx_meta = {
+        **scope_meta,
+        "pack_id": pack_id,
+        "sha256": sha256(index_frame).hexdigest(),
+        "mode_name": mode_name,
+        "source_label": source_label,
+    }
+    idx_resp = client.post(
+        f"{base}/api/area-power/circuit/{idx_endpoint}",
+        data={"metadata": json.dumps(idx_meta)},
+        files={"file": (f"{pack_family}_index.bin", index_frame, "application/octet-stream")},
+    )
+    idx_resp.raise_for_status()
+    payload = idx_resp.json()
+    payload["uploaded_parts"] = uploaded_parts
+    payload["reused_cas_parts"] = len(part_refs) - uploaded_parts
+    return payload
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Extract and upload compressed Netlist/SDC packs for GCA Schematic & AI analysis.")
+    p.add_argument("--netlist", action="append", default=[], help="Gate-level Verilog file (.v, .vg, .v.gz); repeatable.")
+    p.add_argument("--sdc", action="append", default=[], help="SDC constraint file (.sdc, .sdc.gz); repeatable.")
+    p.add_argument("--lef", action="append", default=[], help="Optional LEF file(s) for exact cell pin directions.")
+    p.add_argument("--lib", action="append", default=[], help="Optional Liberty (.lib) file(s) for exact pin/cell roles.")
+    p.add_argument("--top", default=None, help="Explicit top module name (auto-detected if omitted).")
+    p.add_argument("--mode", default="", help="Optional SDC mode name (e.g., func, scan).")
+    p.add_argument("--project", default="", help="Atlas project name.")
+    p.add_argument("--block", default="", help="Atlas block name.")
+    p.add_argument("--net-ver", default="", help="Version net_ver.")
+    p.add_argument("--revision", default="", help="Version revision.")
+    p.add_argument("--eco-num", default="", help="Version eco_num / design stage.")
+    p.add_argument("--layout", choices=["PRE", "POST"], default=None, help="Layout phase (PRE/POST).")
+    p.add_argument("--source-namespace", default=None, help="Optional catalog source_namespace.")
+    p.add_argument("--bridge-url", default="", help="VWP Bridge base URL (if provided, uploads packs via CAS).")
+    p.add_argument("--timeout", type=float, default=120.0, help="HTTP timeout seconds.")
+    p.add_argument("--out-dir", default="", help="Optional directory to write generated binary packs & summary JSON.")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if not args.netlist and not args.sdc:
+        print("Error: specify at least one --netlist or --sdc input file.", file=sys.stderr)
+        return 2
+
+    out_dir = Path(args.out_dir) if args.out_dir else None
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    scope_meta = {
+        k: v
+        for k, v in {
+            "project": args.project,
+            "block": args.block,
+            "net_ver": args.net_ver or None,
+            "revision": args.revision or None,
+            "eco_num": args.eco_num or None,
+            "layout": args.layout,
+            "source_namespace": args.source_namespace,
+        }.items()
+        if v is not None and v != ""
+    }
+
+    report: dict[str, Any] = {}
+    client = httpx.Client(timeout=args.timeout) if args.bridge_url else None
+    try:
+        if args.netlist:
+            cell_lib = CellMetaLibrary()
+            if args.lef:
+                cell_lib.load_lef(args.lef)
+            if args.lib:
+                cell_lib.load_liberty(args.lib)
+            elab = parse_verilog_files(args.netlist, cell_lib=cell_lib, top_module=args.top)
+            src_label = ",".join(Path(p).name for p in args.netlist)
+            pack_id = f"netlist-{sha256((elab.top_module + ':' + str(len(elab.instances)) + ':' + src_label).encode()).hexdigest()[:16]}"
+            idx_frame, part_frames, idx = build_netlist_pack(
+                elab, pack_id=pack_id, design_stage=args.eco_num or "", source_label=src_label
+            )
+            if out_dir is not None:
+                (out_dir / "netlist_index.bin").write_bytes(idx_frame)
+                for ref, frame in zip(idx.parts, part_frames):
+                    (out_dir / f"netlist_part_{ref.part_no:04d}.bin").write_bytes(frame)
+                (out_dir / "netlist_summary.json").write_text(idx.model_dump_json(indent=2), encoding="utf-8")
+            report["netlist"] = {
+                "pack_id": idx.pack_id,
+                "index_bytes": len(idx_frame),
+                "part_count": len(part_frames),
+                "total_compressed_bytes": len(idx_frame) + sum(len(f) for f in part_frames),
+                "summary": idx.summary.model_dump(),
+            }
+            if client is not None:
+                report["netlist"]["upload"] = _upload_pack_cas(
+                    client,
+                    args.bridge_url,
+                    scope_meta=scope_meta,
+                    pack_family="netlist_pack",
+                    pack_id=idx.pack_id,
+                    index_frame=idx_frame,
+                    part_refs=idx.parts,
+                    part_frames=part_frames,
+                    source_label=src_label,
+                )
+
+        if args.sdc:
+            sdc_data = parse_sdc_files(args.sdc)
+            src_label = ",".join(Path(p).name for p in args.sdc)
+            pack_id = f"sdc-{sha256((src_label + ':' + str(len(sdc_data.clocks)) + ':' + str(len(sdc_data.case_analyses))).encode()).hexdigest()[:16]}"
+            idx_frame, part_frames, idx = build_sdc_pack(
+                sdc_data,
+                pack_id=pack_id,
+                design_stage=args.eco_num or "",
+                mode_name=args.mode,
+                source_label=src_label,
+            )
+            if out_dir is not None:
+                (out_dir / "sdc_index.bin").write_bytes(idx_frame)
+                for ref, frame in zip(idx.parts, part_frames):
+                    (out_dir / f"sdc_part_{ref.part_no:04d}.bin").write_bytes(frame)
+                (out_dir / "sdc_summary.json").write_text(idx.model_dump_json(indent=2), encoding="utf-8")
+            report["sdc"] = {
+                "pack_id": idx.pack_id,
+                "index_bytes": len(idx_frame),
+                "part_count": len(part_frames),
+                "total_compressed_bytes": len(idx_frame) + sum(len(f) for f in part_frames),
+                "summary": idx.summary.model_dump(),
+            }
+            if client is not None:
+                report["sdc"]["upload"] = _upload_pack_cas(
+                    client,
+                    args.bridge_url,
+                    scope_meta=scope_meta,
+                    pack_family="sdc_pack",
+                    pack_id=idx.pack_id,
+                    index_frame=idx_frame,
+                    part_refs=idx.parts,
+                    part_frames=part_frames,
+                    mode_name=args.mode,
+                    source_label=src_label,
+                )
+    finally:
+        if client is not None:
+            client.close()
+
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
