@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import select
+import socket
 import threading
 import time
 from typing import Any
@@ -57,7 +58,22 @@ def _socket_looks_dead(conn) -> bool:
         if fd < 0:
             return True
         readable, _, _ = select.select([fd], [], [], 0)
-        return bool(readable)
+        if not readable:
+            return False
+        # Distinguish peer FIN/EOF from benign TLS 1.3 NewSessionTicket records sitting in the recv buffer.
+        dup_fd = os.dup(fd)
+        try:
+            sock = socket.socket(fileno=dup_fd)
+        except Exception:
+            os.close(dup_fd)
+            return True
+        try:
+            peek = sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+            return len(peek) == 0
+        except BlockingIOError:
+            return False
+        finally:
+            sock.close()
     except Exception:
         return True
 
@@ -246,6 +262,14 @@ class Database:
             raise DomainError("Record not found", "not_found", 404)
         return row
 
+    def records_by_ids(self, conn, ids):
+        if not ids:
+            return []
+        return conn.execute(
+            sql.SQL("SELECT * FROM {} WHERE id = ANY(%s)").format(self.table("di_area_power_tracking_record")),
+            (list(ids),),
+        ).fetchall()
+
     def latest_record(self, conn, record_type, entity_id, *, lock=False):
         query = sql.SQL("SELECT * FROM {} WHERE record_type = %s AND entity_id = %s ORDER BY revision DESC LIMIT 1").format(self.table("di_area_power_tracking_record"))
         if lock:
@@ -347,6 +371,17 @@ class Database:
         if row is None:
             raise DomainError("Upload not found", "not_found", 404)
         return row
+
+    def uploads_by_ids(self, conn, ids):
+        if not ids:
+            return []
+        return conn.execute(
+            sql.SQL("SELECT {} FROM {} WHERE id = ANY(%s)").format(
+                sql.SQL(", ").join(map(sql.Identifier, UPLOAD_METADATA)),
+                self.table("di_area_power_csv"),
+            ),
+            (list(ids),),
+        ).fetchall()
 
     def uploads(self, conn, *, project_id=None, version_id=None, block_id=None, snapshot_id=None, state=None, limit=100, offset=0):
         limit, offset = self._page(limit, offset)

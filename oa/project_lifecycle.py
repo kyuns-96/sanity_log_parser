@@ -94,7 +94,7 @@ def project_hidden_overrides(db) -> dict[str, dict[str, Any]]:
 
 def _project_meta_and_hidden_overrides(db) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     rows = db.execute(
-        "SELECT workspace_key, payload FROM {oa} WHERE record_type='WS_CONFIG' "
+        "SELECT workspace_key, payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key IS NOT NULL "
         "AND (workspace_key LIKE %s OR workspace_key LIKE %s) "
         "ORDER BY COALESCE((payload->>'revision')::bigint, 0) ASC, created_at ASC, record_id ASC",
         (PMETA_PREFIX + "%", PHIDE_PREFIX + "%"),
@@ -132,8 +132,14 @@ def effective_project_info(db, project_row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def apply_project_overlay(db, projects: list[dict[str, Any]], *, include_hidden: bool = False) -> list[dict[str, Any]]:
-    meta_map, hide_map = _project_meta_and_hidden_overrides(db)
+def apply_project_overlay(
+    db,
+    projects: list[dict[str, Any]],
+    *,
+    include_hidden: bool = False,
+    preloaded_overlay: tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]] | None = None,
+) -> list[dict[str, Any]]:
+    meta_map, hide_map = preloaded_overlay if preloaded_overlay is not None else _project_meta_and_hidden_overrides(db)
     out: list[dict[str, Any]] = []
     for item in projects:
         pid = item["id"]

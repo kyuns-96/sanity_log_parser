@@ -34,8 +34,15 @@ class AtlasCatalog:
         self.local = actor.auth_method == "local_token"
         self.access = getattr(actor, "access", None)
         self._meta_by_version: dict[str, dict] | None = None
+        self._processes: list[dict] | None = None
+        self._area_bindings: list[dict] | None = None
         if not self.local and self.access is None:
             fail("FORBIDDEN")
+
+    def processes(self):
+        if self._processes is not None:
+            return self._processes
+        return self.ws.processes()
 
     @property
     def can_manage(self):
@@ -245,7 +252,7 @@ class AtlasCatalog:
         return self.command(body.request_id, "VERSION", body.model_dump(mode="json", exclude={"request_id"}), create)
 
     def catalog(self, *, include_hidden: bool = False):
-        from oa.project_lifecycle import apply_project_overlay
+        from oa.project_lifecycle import PHIDE_PREFIX, PMETA_PREFIX, apply_project_overlay
         show_hidden = bool(include_hidden and self.can_manage)
         writable = None if self.local else {g["project_id"] for g in self.access.snapshot(self.actor.user_id)["grants"]}
         allowed = (
@@ -253,50 +260,117 @@ class AtlasCatalog:
             if self.local
             else ({p["id"] for p in self.access.catalog(include_hidden=show_hidden)["projects"]} & writable)
         )
-        blocks = self.ws.rows("WS_BLOCK")
-        versions = self.ws.rows("WS_VERSION")
-        process_by_project = {
-            row["payload"]["project_id"]: row["payload"]["process"]
-            for row in self.db.execute(
-                "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s",
-                ("atlas.project-process.%",),
-            ).fetchall()
-        }
+        preloaded_overlay = None if self.local else getattr(self.access, "_overlay_cache", None)
+        config_clauses = [
+            "workspace_key LIKE %s",
+            "workspace_key LIKE %s",
+            "workspace_key LIKE %s",
+            "workspace_key LIKE %s",
+            "workspace_key LIKE %s",
+            "workspace_key LIKE %s",
+        ]
+        params: list = [
+            "atlas.project-process.%",
+            "atlas.project-status.%",
+            "atlas.pstat.%",
+            "atlas.version.%",
+            "atlas.process.%",
+            AreaAdapters.PREFIX + "%",
+        ]
+        if preloaded_overlay is None:
+            config_clauses.append("workspace_key LIKE %s")
+            config_clauses.append("workspace_key LIKE %s")
+            params.extend((PMETA_PREFIX + "%", PHIDE_PREFIX + "%"))
+
+        raw_rows = self.db.execute(
+            "SELECT record_id, record_type, workspace_key, payload, state, version, "
+            "workspace_project_ref, workspace_block_ref, created_at "
+            "FROM {oa} WHERE workspace_key IS NOT NULL AND ("
+            "record_type IN ('WS_PROJECT', 'WS_BLOCK', 'WS_VERSION', 'WS_POR') "
+            "OR (record_type='WS_CONFIG' AND (" + " OR ".join(config_clauses) + "))"
+            ") ORDER BY workspace_key ASC",
+            tuple(params),
+        ).fetchall()
+
+        projects = []
+        blocks = []
+        versions = []
+        por_by_block = {}
+        process_by_project = {}
+        status_rows = []
+        meta_by_version = {}
+        processes = []
+        area_bindings = []
+        overlay_rows = []
+
+        for row in raw_rows:
+            rtype = row["record_type"]
+            if rtype == "WS_PROJECT":
+                projects.append(row)
+            elif rtype == "WS_BLOCK":
+                blocks.append(row)
+            elif rtype == "WS_VERSION":
+                versions.append(row)
+            elif rtype == "WS_POR":
+                state = row["state"] or {}
+                por_by_block[row["workspace_key"]] = {
+                    "revision": row["version"],
+                    "version_id": state.get("version_id"),
+                    "assigned_by": state.get("assigned_by"),
+                    "assigned_at": state.get("assigned_at"),
+                }
+            elif rtype == "WS_CONFIG":
+                key = row["workspace_key"] or ""
+                p = row["payload"] or {}
+                if key.startswith("atlas.project-process."):
+                    process_by_project[p["project_id"]] = p["process"]
+                elif key.startswith("atlas.project-status.") or key.startswith("atlas.pstat."):
+                    status_rows.append(row)
+                elif key.startswith("atlas.version."):
+                    meta_by_version[key[len("atlas.version."):]] = p
+                elif key.startswith("atlas.process."):
+                    processes.append(p)
+                elif key.startswith(AreaAdapters.PREFIX):
+                    area_bindings.append(p)
+                elif preloaded_overlay is None and (key.startswith(PMETA_PREFIX) or key.startswith(PHIDE_PREFIX)):
+                    overlay_rows.append(row)
+
+        def _rev_sort_key(r):
+            raw = (r["payload"] or {}).get("revision")
+            try:
+                rev = int(raw) if raw is not None else 0
+            except (TypeError, ValueError):
+                rev = 0
+            return (rev, r["created_at"], str(r["record_id"]))
+
+        status_rows.sort(key=_rev_sort_key)
         status_by_project = {}
-        for row in self.db.execute(
-            "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' "
-            "AND (workspace_key LIKE %s OR workspace_key LIKE %s) "
-            "ORDER BY COALESCE((payload->>'revision')::bigint, 0) ASC, created_at ASC, record_id ASC",
-            ("atlas.project-status.%", "atlas.pstat.%"),
-        ).fetchall():
+        for row in status_rows:
             p = row["payload"] or {}
             pid_val = p.get("project_id")
             if pid_val and p.get("status") in ("active", "completed"):
                 status_by_project[pid_val] = p["status"]
-        por_by_block = {}
-        for row in self.db.execute("SELECT workspace_key, version, state FROM {oa} WHERE record_type='WS_POR'").fetchall():
-            state = row["state"] or {}
-            por_by_block[row["workspace_key"]] = {
-                "revision": row["version"],
-                "version_id": state.get("version_id"),
-                "assigned_by": state.get("assigned_by"),
-                "assigned_at": state.get("assigned_at"),
-            }
-        meta_by_version = {
-            row["workspace_key"][len("atlas.version."):]: (row["payload"] or {})
-            for row in self.db.execute(
-                "SELECT workspace_key, payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s",
-                ("atlas.version.%",),
-            ).fetchall()
-        }
+
+        if preloaded_overlay is None:
+            overlay_rows.sort(key=_rev_sort_key)
+            meta_map = {}
+            hide_map = {}
+            for row in overlay_rows:
+                key = row["workspace_key"] or ""
+                p = row["payload"] or {}
+                pid_val = p.get("project_id")
+                if not pid_val:
+                    continue
+                if key.startswith(PMETA_PREFIX):
+                    meta_map[pid_val] = p
+                elif key.startswith(PHIDE_PREFIX) and isinstance(p.get("hidden"), bool):
+                    hide_map[pid_val] = p
+            preloaded_overlay = (meta_map, hide_map)
+
+        processes.sort(key=lambda item: item.get("name") or "")
         self._meta_by_version = meta_by_version
-        ecos_by_version_ref: dict[object, list] = {}
-        for row in self.db.execute(
-            "SELECT DISTINCT workspace_version_ref, payload->>'eco' AS eco "
-            "FROM {oa} WHERE record_type='WS_REPORT' AND workspace_version_ref IS NOT NULL "
-            "ORDER BY workspace_version_ref, eco"
-        ).fetchall():
-            ecos_by_version_ref.setdefault(row["workspace_version_ref"], []).append(row["eco"])
+        self._processes = processes
+        self._area_bindings = area_bindings
 
         blocks_by_project_ref: dict[object, list] = {}
         for block in blocks:
@@ -305,9 +379,29 @@ class AtlasCatalog:
         for version in versions:
             versions_by_block_ref.setdefault(version["workspace_block_ref"], []).append(version)
 
+        needed_version_refs = []
+        for project in projects:
+            pid = project["workspace_key"]
+            if allowed is not None and pid not in allowed:
+                continue
+            for block in blocks_by_project_ref.get(project["record_id"], ()):
+                for version in versions_by_block_ref.get(block["record_id"], ()):
+                    if (version["payload"] or {}).get("source_namespace") is not None:
+                        needed_version_refs.append(version["record_id"])
+
+        ecos_by_version_ref: dict[object, list] = {}
+        if needed_version_refs:
+            for row in self.db.execute(
+                "SELECT DISTINCT workspace_version_ref, payload->>'eco' AS eco "
+                "FROM {oa} WHERE workspace_version_ref = ANY(%s) AND record_type='WS_REPORT' "
+                "ORDER BY workspace_version_ref, eco",
+                (needed_version_refs,),
+            ).fetchall():
+                ecos_by_version_ref.setdefault(row["workspace_version_ref"], []).append(row["eco"])
+
         empty_por = {"revision": 0, "version_id": None, "assigned_by": None, "assigned_at": None}
         result = []
-        for project in self.ws.rows("WS_PROJECT"):
+        for project in projects:
             pid = project["workspace_key"]
             if allowed is not None and pid not in allowed:
                 continue
@@ -342,7 +436,7 @@ class AtlasCatalog:
                     child["versions"].append({**hydrated, **meta_by_version.get(version["workspace_key"], {})})
                 item["blocks"].append(child)
             result.append(item)
-        return apply_project_overlay(self.db, result, include_hidden=show_hidden)
+        return apply_project_overlay(self.db, result, include_hidden=show_hidden, preloaded_overlay=preloaded_overlay)
 
     def update_project(self, project_id: str, *, name: str, description: str = "", process: str | None = None, area_enabled: bool = False):
         if not self.can_manage:

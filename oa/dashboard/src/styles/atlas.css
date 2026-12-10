@@ -8,6 +8,7 @@
 .atlas-sidebar nav a { position:relative; display:flex; align-items:center; gap:11px; min-height:36px; padding:7px 13px; border-radius:7px; text-decoration:none; color:var(--text-secondary); font-size:var(--text-body); font-weight:550; }
 .atlas-sidebar nav a:hover { background:var(--surface-soft); color:var(--ink); }
 .atlas-sidebar nav a[aria-current=page] { color:var(--accent); background:var(--accent-soft); box-shadow:inset 3px 0 var(--accent); }
+.atlas-sidebar nav a.is-navigating { color:var(--accent); background:var(--accent-soft); opacity:.8; cursor:progress; }
 .atlas-sidebar nav svg { flex-shrink:0; }
 .atlas-nav-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .atlas-nav-group { display:grid; gap:3px; }

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from common.sanity_common import ReviewError
@@ -155,7 +155,7 @@ def create_atlas_router(authorized_dependency):
             result = {"product": "Design Atlas", "local_mode": store.local, "can_manage_catalog": store.can_manage,
                       "area_enabled": bool(getattr(request.app.state, "area_power_enabled", False)),
                       "projects": store.catalog(include_hidden=include_hidden),
-                      "processes": store.ws.processes()}
+                      "processes": store.processes()}
             result["area_status"] = "disabled"
             if result["area_enabled"]:
                 try:
@@ -171,8 +171,8 @@ def create_atlas_router(authorized_dependency):
                         raise
                     result.update(area_status="unavailable", area_error="AREA_POWER_UNAVAILABLE")
             if result["area_enabled"]:
-                from common.area_power.jsonutil import public
-                return JSONResponse(public(result))
+                from common.area_power.jsonutil import public_dumps
+                return Response(content=public_dumps(result), media_type="application/json")
             return result
     @router.get("/projects/{project_id}/version-inventory")
     def version_inventory(

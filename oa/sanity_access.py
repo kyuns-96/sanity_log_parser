@@ -122,6 +122,8 @@ class AccessStore:
         self._ingestion = False
         self._cached = None
         self._identities = {}
+        self._preloaded_state_rows = None
+        self._overlay_cache = None
 
     def require_ready(self, *, ingestion=False):
         if type(ingestion) is not bool:
@@ -197,17 +199,64 @@ class AccessStore:
                 or (role == "OWNER" and not _identifier(block_id))):
             _error(code)
 
+    def _hydrate_preloaded(self, user_id, rows):
+        id_row = None
+        event_rows = []
+        registry_rows = []
+        overlay_rows = []
+        for row in rows:
+            rt = row.get("record_type")
+            wk = row.get("workspace_key") or ""
+            if rt == "SSO_IDENTITY" and wk == user_id:
+                id_row = row
+            elif rt == "WS_CONFIG":
+                if wk.startswith(PREFIX):
+                    event_rows.append(row)
+                elif wk.startswith(("atlas.pmeta.", "atlas.phide.")):
+                    overlay_rows.append(row)
+            elif rt in ("WS_PROJECT", "WS_BLOCK"):
+                registry_rows.append(row)
+        info = self._validate_identity_row(user_id, id_row, require_active=True)
+        self._identities[(user_id, True)] = info
+        self._identities[(user_id, False)] = info
+        self._preloaded_state_rows = (event_rows, registry_rows)
+        overlay_rows.sort(
+            key=lambda r: (
+                int((r.get("payload") or {}).get("revision") or 0),
+                r.get("created_at"),
+                str(r.get("record_id") or ""),
+            )
+        )
+        meta_map, hide_map = {}, {}
+        for row in overlay_rows:
+            wk = row.get("workspace_key") or ""
+            p = row.get("payload") or {}
+            pid = p.get("project_id")
+            if not pid:
+                continue
+            if wk.startswith("atlas.pmeta."):
+                meta_map[pid] = p
+            elif wk.startswith("atlas.phide.") and isinstance(p.get("hidden"), bool):
+                hide_map[pid] = p
+        self._overlay_cache = (meta_map, hide_map)
+
     def _state(self):
         self.require_ready(ingestion=self._ingestion)
         if self._cached is not None:
             return self._cached
-        all_rows = self.db.execute(
-            "SELECT * FROM {oa} WHERE (record_type='WS_CONFIG' AND workspace_key LIKE %s) "
-            "OR (record_type IN ('WS_PROJECT','WS_BLOCK') AND payload->>'registry_namespace'=%s)",
-            (PREFIX + "%", NAMESPACE),
-        ).fetchall()
-        rows = [r for r in all_rows if r["record_type"] == "WS_CONFIG"]
-        registry_rows = [r for r in all_rows if r["record_type"] in ("WS_PROJECT", "WS_BLOCK")]
+        if self._preloaded_state_rows is not None:
+            rows, registry_rows = self._preloaded_state_rows
+            self._preloaded_state_rows = None
+        else:
+            all_rows = self.db.execute(
+                "SELECT * FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key IS NOT NULL AND workspace_key LIKE %s "
+                "UNION ALL "
+                "SELECT * FROM {oa} WHERE record_type IN ('WS_PROJECT','WS_BLOCK') AND workspace_key IS NOT NULL "
+                "AND payload->>'registry_namespace'=%s",
+                (PREFIX + "%", NAMESPACE),
+            ).fetchall()
+            rows = [r for r in all_rows if r["record_type"] == "WS_CONFIG"]
+            registry_rows = [r for r in all_rows if r["record_type"] in ("WS_PROJECT", "WS_BLOCK")]
         events = []
         for row in rows:
             event = row.get("payload")
@@ -360,7 +409,8 @@ class AccessStore:
     def _validate_registry(self, projects, blocks, *, rows=None):
         if rows is None:
             rows = self.db.execute("SELECT * FROM {oa} WHERE record_type IN ('WS_PROJECT','WS_BLOCK') "
-                                   "AND payload->>'registry_namespace'=%s", (NAMESPACE,)).fetchall()
+                                   "AND workspace_key IS NOT NULL AND payload->>'registry_namespace'=%s",
+                                   (NAMESPACE,)).fetchall()
         if len(rows) != len(projects) + len(blocks):
             _error()
         for row in rows:
@@ -397,6 +447,8 @@ class AccessStore:
         self.db.execute("INSERT INTO {oa}(record_id,record_type,workspace_key,payload) VALUES (%s,'WS_CONFIG',%s,%s)",
                         (stable_uuid("workspace-v1", "WS_CONFIG", key), key, json_value(event)))
         self._cached = None
+        self._preloaded_state_rows = None
+        self._overlay_cache = None
         return revision
 
     def record_project_deleted(self, actor, project_id, *, force=False, reason=""):
@@ -428,7 +480,9 @@ class AccessStore:
         from oa.project_lifecycle import apply_project_overlay
         state = self._state()
         raw_projects = sorted(state["projects"].values(), key=lambda p: p["id"])
-        projects = apply_project_overlay(self.db, raw_projects, include_hidden=include_hidden)
+        projects = apply_project_overlay(
+            self.db, raw_projects, include_hidden=include_hidden, preloaded_overlay=self._overlay_cache,
+        )
         visible_ids = {p["id"] for p in projects}
         return {
             "projects": projects,
@@ -463,7 +517,9 @@ class AccessStore:
         self._admin(actor)
         state = self._state()
         users = []
-        for row in self.db.execute("SELECT * FROM {oa} WHERE record_type='SSO_IDENTITY' ORDER BY workspace_key").fetchall():
+        for row in self.db.execute(
+            "SELECT * FROM {oa} WHERE record_type='SSO_IDENTITY' AND workspace_key IS NOT NULL ORDER BY workspace_key"
+        ).fetchall():
             uid = row["workspace_key"]
             if not _identifier(uid):
                 _error("AUTHORIZATION_STATE_CORRUPT")
@@ -668,3 +724,32 @@ class AccessStore:
         if write and scope not in self._scopes(user_id, write=True):
             _error("FORBIDDEN")
         return scope
+
+
+def lock_and_open_access(db, admin_id, actor, *, exclusive=False, readonly=False):
+    """Acquire the transaction advisory lock and preload actor + RBAC + overlay rows in 1 RTT."""
+    if type(exclusive) is not bool or type(readonly) is not bool:
+        _error("AUTHORIZATION_CONFIG")
+    if not isinstance(actor, Actor) or actor.auth_method != "sso":
+        _error("FORBIDDEN")
+    store = AccessStore(db, admin_id)
+    store.require_ready()
+    if not _identifier(actor.user_id):
+        _error("AUTHORIZATION_STATE_CORRUPT")
+    iso = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED" + (
+        " READ ONLY" if readonly else (" READ WRITE" if exclusive else "")
+    )
+    lock_fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    rows = db.execute(
+        iso + "; SELECT " + lock_fn + "(%s); "
+        "SELECT * FROM {oa} WHERE record_type='SSO_IDENTITY' AND workspace_key=%s "
+        "UNION ALL "
+        "SELECT * FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key IS NOT NULL "
+        "AND (workspace_key LIKE %s OR workspace_key LIKE %s OR workspace_key LIKE %s) "
+        "UNION ALL "
+        "SELECT * FROM {oa} WHERE record_type IN ('WS_PROJECT','WS_BLOCK') AND workspace_key IS NOT NULL "
+        "AND payload->>'registry_namespace'=%s",
+        (ACCESS_LOCK_KEY, actor.user_id, PREFIX + "%", "atlas.pmeta.%", "atlas.phide.%", NAMESPACE),
+    ).fetchall()
+    store._hydrate_preloaded(actor.user_id, rows)
+    return store

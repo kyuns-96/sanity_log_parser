@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from common.area_power.config import Settings
 from common.area_power.db import Database
 from common.area_power.errors import ConfigurationError, DomainError
-from common.area_power.jsonutil import public
+from common.area_power.jsonutil import public, public_dumps
 from common.area_power.layered_csv import (
     is_power_layer_upload,
     load_base_upload,
@@ -128,7 +128,7 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
     authorization_scope = contextmanager(authorized_dependency)
 
     def json(value, status_code=200):
-        return JSONResponse(public(value), status_code=status_code)
+        return Response(content=public_dumps(value), status_code=status_code, media_type="application/json")
 
     def reauthenticated(request, actor):
         current = authenticated_dependency(request)

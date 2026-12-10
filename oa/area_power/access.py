@@ -50,6 +50,68 @@ def identifier(value):
         hidden()
 
 
+def _try_uuid(value):
+    if isinstance(value, UUID):
+        return value
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    try:
+        return UUID(value)
+    except ValueError:
+        return None
+
+
+def _collect_refs(value, rec_ids: set, upl_ids: set, ver_ids: set, *, dev_only: bool = False) -> None:
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, (dict, list, tuple)):
+                _collect_refs(item, rec_ids, upl_ids, ver_ids, dev_only=dev_only)
+        return
+    if not isinstance(value, dict):
+        return
+    if dev_only:
+        if value.get("record_type") == "project":
+            payload = value.get("payload")
+            if isinstance(payload, dict):
+                u = _try_uuid(payload.get("baseline_project_id"))
+                if u is not None:
+                    rec_ids.add(u)
+        return
+    if value.get("record_type") == "version":
+        u = _try_uuid(value.get("id"))
+        if u is not None:
+            ver_ids.add(u)
+    if value.get("version_id") is not None and value.get("block_id") is not None:
+        u = _try_uuid(value.get("version_id"))
+        if u is not None:
+            ver_ids.add(u)
+    for name, item in value.items():
+        if item is None or name in OPAQUE_FIELDS:
+            continue
+        if value.get("record_type") == "project" and name == "payload" and isinstance(item, dict):
+            u = _try_uuid(item.get("baseline_project_id"))
+            if u is not None:
+                rec_ids.add(u)
+            _collect_refs(item, rec_ids, upl_ids, ver_ids)
+            continue
+        if name in PROJECT_REFERENCES or name in RECORD_REFERENCES:
+            u = _try_uuid(item)
+            if u is not None:
+                rec_ids.add(u)
+        elif name in UPLOAD_REFERENCES:
+            u = _try_uuid(item)
+            if u is not None:
+                upl_ids.add(u)
+        elif name in RECORD_REFERENCE_LISTS:
+            if isinstance(item, (list, tuple)):
+                for ref in item:
+                    u = _try_uuid(ref)
+                    if u is not None:
+                        rec_ids.add(u)
+        elif isinstance(item, (dict, list, tuple)):
+            _collect_refs(item, rec_ids, upl_ids, ver_ids)
+
+
 class AreaAccess:
     def __init__(self, actor):
         self.actor = actor
@@ -370,12 +432,90 @@ class AuthorizedDatabase:
         row = self._reader.upload(conn, value, **kwargs)
         return self.authorize(conn, row, upload=True)
 
+    def prefetch_references(self, conn, rows, *, upload=False):
+        """Bulk-populate transaction-scoped record/upload caches before row-by-row authorize()."""
+        if not rows:
+            return
+        records_by_ids = getattr(self.raw, "records_by_ids", None)
+        uploads_by_ids = getattr(self.raw, "uploads_by_ids", None)
+        if records_by_ids is None and uploads_by_ids is None:
+            return
+        cid = id(conn)
+        dev_only = self.access.development
+        for row in rows:
+            rid = row.get("id")
+            if rid is not None:
+                if upload:
+                    self._upload_cache[(cid, str(rid))] = row
+                else:
+                    self._record_cache[(cid, str(rid))] = row
+        attempted_recs: set[str] = set()
+        attempted_upls: set[str] = set()
+        frontier = list(rows)
+        for _ in range(3):
+            rec_ids: set[UUID] = set()
+            upl_ids: set[UUID] = set()
+            ver_ids: set[UUID] = set()
+            for item in frontier:
+                _collect_refs(item, rec_ids, upl_ids, ver_ids, dev_only=dev_only)
+            if not dev_only and ver_ids:
+                bindings = self.access.version_bindings
+                for vid in ver_ids:
+                    for binding in bindings.get(str(vid), ()):
+                        for key in ("area_block_id", "area_project_id"):
+                            u = _try_uuid(binding.get(key))
+                            if u is not None:
+                                rec_ids.add(u)
+            missing_recs = [
+                u for u in rec_ids
+                if (cid, str(u)) not in self._record_cache and str(u) not in attempted_recs
+            ]
+            missing_upls = [
+                u for u in upl_ids
+                if (cid, str(u)) not in self._upload_cache and str(u) not in attempted_upls
+            ]
+            if not missing_recs and not missing_upls:
+                break
+            next_frontier = []
+            if missing_recs and records_by_ids is not None:
+                batch = missing_recs[:2000]
+                for u in batch:
+                    attempted_recs.add(str(u))
+                fetched = records_by_ids(conn, batch)
+                for r in fetched:
+                    self._record_cache[(cid, str(r["id"]))] = r
+                next_frontier.extend(fetched)
+            if missing_upls and uploads_by_ids is not None:
+                batch = missing_upls[:2000]
+                for u in batch:
+                    attempted_upls.add(str(u))
+                fetched = uploads_by_ids(conn, batch)
+                for r in fetched:
+                    self._upload_cache[(cid, str(r["id"]))] = r
+                next_frontier.extend(fetched)
+            if not next_frontier or dev_only:
+                break
+            frontier = next_frontier
+
     def _visible(self, conn, loader, args, filters, limit, offset, *, upload=False):
         self.references(conn, filters)
         items, skipped, scanned = [], 0, 0
         while True:
             rows = loader(conn, *args, **filters, limit=500, offset=scanned)
-            for row in rows:
+            if rows:
+                window = (
+                    len(rows)
+                    if limit is None
+                    else min(len(rows), max((offset - skipped) + (limit - len(items)), 32))
+                )
+                self.prefetch_references(conn, rows[:window], upload=upload)
+                prefetched_end = window
+            else:
+                prefetched_end = 0
+            for idx, row in enumerate(rows):
+                if idx >= prefetched_end:
+                    self.prefetch_references(conn, rows[idx:], upload=upload)
+                    prefetched_end = len(rows)
                 if not upload:
                     self._record_cache[(id(conn), str(row["id"]))] = row
                 try:

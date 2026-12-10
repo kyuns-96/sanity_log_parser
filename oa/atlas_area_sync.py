@@ -45,6 +45,9 @@ class AreaAdapters:
         ).fetchall()
 
     def bindings(self):
+        cached = getattr(self.catalog, "_area_bindings", None)
+        if cached is not None:
+            return list(cached)
         rows = self.catalog.db.execute(
             "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s",
             (self.PREFIX + "%",),

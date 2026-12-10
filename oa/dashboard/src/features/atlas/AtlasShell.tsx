@@ -9,6 +9,7 @@ import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { useWorkspaceNavigation } from '@/features/workspace/useWorkspaceNavigation'
 import { DashboardLogin } from '@/features/auth/DashboardLogin'
 import { useAtlas } from './atlasContext'
+import { prefetchDashboardPage } from './routePrefetch'
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'atlas-sidebar-collapsed'
 const AUTO_COLLAPSE_PAGE = 'floorplan'
@@ -38,7 +39,7 @@ const navigationGroups: { id: string; title: string; links: NavigationLink[] }[]
   ] },
 ]
 const links = navigationGroups.flatMap(group => group.links)
-export default function AtlasShell({ children, demoToolbar }: { children: ReactNode; demoToolbar?: ReactNode }) {
+export default function AtlasShell({ children, demoToolbar, navigatingPage }: { children: ReactNode; demoToolbar?: ReactNode; navigatingPage?: string | null }) {
   const atlas = useAtlas()!
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()
@@ -130,10 +131,10 @@ export default function AtlasShell({ children, demoToolbar }: { children: ReactN
         title={isSidebarCollapsed ? undefined : sidebarToggleLabel}
       >{isSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button>
       <nav aria-label="업무 메뉴" onScroll={hideRailTooltip}>{visibleNavGroups.map(group => <section className="atlas-nav-group" key={group.id} aria-label={`${group.title} 메뉴`}>
-        {group.links.map(link => <a key={link.path} href={atlas.href(link.path)} aria-current={page === link.page ? 'page' : undefined} onMouseEnter={event => showRailTooltip(link.title, event.currentTarget)} onMouseLeave={hideRailTooltip} onFocus={event => showRailTooltip(link.title, event.currentTarget)} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go(link.path) }}><link.icon size={18} aria-hidden="true" /><span className="atlas-nav-label">{link.title}</span></a>)}
+        {group.links.map(link => <a key={link.path} href={atlas.href(link.path)} className={navigatingPage === link.page ? 'is-navigating' : undefined} aria-busy={navigatingPage === link.page || undefined} aria-current={page === link.page ? 'page' : undefined} onMouseEnter={event => { prefetchDashboardPage(link.page); showRailTooltip(link.title, event.currentTarget) }} onMouseLeave={hideRailTooltip} onFocus={event => { prefetchDashboardPage(link.page); showRailTooltip(link.title, event.currentTarget) }} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go(link.path) }}><link.icon size={18} aria-hidden="true" /><span className="atlas-nav-label">{link.title}</span></a>)}
       </section>)}
       {isAdmin && <section className="atlas-nav-group" aria-label="관리 메뉴">
-        <a href={atlas.href('/?page=admin')} aria-current={page === 'admin' ? 'page' : undefined} onMouseEnter={event => showRailTooltip('서비스 · 권한 관리', event.currentTarget)} onMouseLeave={hideRailTooltip} onFocus={event => showRailTooltip('서비스 · 권한 관리', event.currentTarget)} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go('/?page=admin') }}><Settings2 size={18} aria-hidden="true" /><span className="atlas-nav-label">서비스 · 권한 관리</span></a>
+        <a href={atlas.href('/?page=admin')} className={navigatingPage === 'admin' ? 'is-navigating' : undefined} aria-busy={navigatingPage === 'admin' || undefined} aria-current={page === 'admin' ? 'page' : undefined} onMouseEnter={event => { prefetchDashboardPage('admin'); showRailTooltip('서비스 · 권한 관리', event.currentTarget) }} onMouseLeave={hideRailTooltip} onFocus={event => { prefetchDashboardPage('admin'); showRailTooltip('서비스 · 권한 관리', event.currentTarget) }} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go('/?page=admin') }}><Settings2 size={18} aria-hidden="true" /><span className="atlas-nav-label">서비스 · 권한 관리</span></a>
       </section>}</nav>
       {auth.session.auth_method === 'sso' && <div className="atlas-sidebar-tools"><PersonalAiToken key={auth.session.user_id} /></div>}
       <div className="atlas-profile">

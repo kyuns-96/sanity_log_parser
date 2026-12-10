@@ -832,38 +832,136 @@ def _select_sibling_fp_rows(fp_row: dict[str, Any], block_fp_rows: list[dict[str
     return candidates
 
 
+def _authorize_joined_project(
+    service: Any,
+    conn: Any,
+    area_project_id: UUID | None,
+    proj_row: dict[str, Any] | None,
+) -> None:
+    if area_project_id:
+        if proj_row is None:
+            raise DomainError("Record not found", "not_found", 404)
+        cache = getattr(service.db, "_record_cache", None)
+        if isinstance(cache, dict):
+            cache[(id(conn), str(area_project_id))] = proj_row
+        service.authorize(conn, proj_row, write=False)
+    elif service.access is not None and not service.access.development:
+        raise DomainError("Artifact not found.", code="not_found", status_code=404)
+
+
+def _authorize_visible_batch(service: Any, conn: Any, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Bulk-prefetch referenced records and filter rows through live Read RBAC identically to `_visible`."""
+    if not rows:
+        return []
+    prefetch = getattr(service.db, "prefetch_references", None)
+    if prefetch is not None:
+        prefetch(conn, rows, upload=False)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            out.append(service.authorize(conn, row, write=False))
+        except ReviewError as exc:
+            if exc.code != "RESOURCE_NOT_FOUND":
+                raise
+        except DomainError as exc:
+            if exc.code != "not_found":
+                raise
+    return out
+
+
 def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None = None, pat_status: dict | None = None) -> dict[str, Any]:
     with service.db.connect() as conn:
-        project = service.db.record(conn, project_id, kind="project")
-        table_ready = _artifact_table_exists(conn, service.db.raw.settings.db_schema)
-        filters: dict[str, Any] = {"project_id": project_id}
-        if block_id:
-            filters["block_id"] = block_id
-        fp_rows = service.all_records(conn, "fp_version", **filters)
+        schema = service.db.raw.settings.db_schema
+        tr_tbl = service.db.table("di_area_power_tracking_record")
+        table_ready = _artifact_table_exists(conn, schema)
+        if block_id is not None:
+            refs_fn = getattr(service.db, "references", None)
+            if refs_fn is not None:
+                refs_fn(conn, {"project_id": project_id, "block_id": block_id})
+            batch_rows = conn.execute(
+                sql.SQL(
+                    "SELECT * FROM ("
+                    "  SELECT * FROM {} WHERE id = %s AND record_type = 'project' "
+                    "  UNION ALL "
+                    "  SELECT * FROM {} WHERE record_type = 'fp_version' AND project_id = %s AND block_id = %s "
+                    "  UNION ALL "
+                    "  (SELECT DISTINCT ON (record_type, entity_id) * FROM {} "
+                    "   WHERE project_id = %s AND ("
+                    "     record_type IN ('fp_confluence_config', 'fp_block_settings', 'fp_checklist_template') "
+                    "     OR (record_type = 'fp_review' AND block_id = %s)"
+                    "   ) "
+                    "   ORDER BY record_type, entity_id, revision DESC)"
+                    ") AS batch ORDER BY created_at DESC, id DESC"
+                ).format(tr_tbl, tr_tbl, tr_tbl),
+                (project_id, project_id, block_id, project_id, block_id),
+            ).fetchall()
+        else:
+            batch_rows = conn.execute(
+                sql.SQL(
+                    "SELECT * FROM ("
+                    "  SELECT * FROM {} WHERE id = %s AND record_type = 'project' "
+                    "  UNION ALL "
+                    "  SELECT * FROM {} WHERE record_type = 'fp_version' AND project_id = %s "
+                    "  UNION ALL "
+                    "  (SELECT DISTINCT ON (record_type, entity_id) * FROM {} "
+                    "   WHERE project_id = %s AND record_type IN "
+                    "     ('fp_review', 'fp_confluence_config', 'fp_block_settings', 'fp_checklist_template') "
+                    "   ORDER BY record_type, entity_id, revision DESC)"
+                    ") AS batch ORDER BY created_at DESC, id DESC"
+                ).format(tr_tbl, tr_tbl, tr_tbl),
+                (project_id, project_id, project_id),
+            ).fetchall()
+
+        proj_raw = next((r for r in batch_rows if r.get("record_type") == "project"), None)
+        if proj_raw is None:
+            raise DomainError("Record not found", "not_found", 404)
+        prefetch = getattr(service.db, "prefetch_references", None)
+        if prefetch is not None:
+            prefetch(conn, batch_rows, upload=False)
+        project = service.authorize(conn, proj_raw, write=False)
+        other_rows = _authorize_visible_batch(
+            service,
+            conn,
+            [r for r in batch_rows if r.get("record_type") != "project"],
+        )
+
+        fp_rows = [r for r in other_rows if r.get("record_type") == "fp_version"]
         fp_rows.sort(key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""), reverse=True)
 
         review_by_fp: dict[str, dict[str, Any]] = {}
-        for rv in service.all_records(conn, "fp_review", **filters, latest=True):
-            if rv.get("parent_id"):
+        for rv in other_rows:
+            if rv.get("record_type") == "fp_review" and rv.get("parent_id"):
                 review_by_fp[str(rv["parent_id"])] = rv["payload"]
 
-        proj_conf_rows = service.db.records(conn, "fp_confluence_config", project_id=project_id, latest=True, limit=50)
+        proj_conf_rows = [r for r in other_rows if r.get("record_type") == "fp_confluence_config"][:50]
         proj_conf = next((r["payload"] for r in proj_conf_rows if r.get("block_id") is None), None)
         block_confs = {
             str(r["block_id"]): r["payload"]
             for r in proj_conf_rows
             if r.get("block_id") is not None
         }
-        block_settings_rows = service.all_records(conn, "fp_block_settings", project_id=project_id, latest=True)
         block_settings = {
             str(r["block_id"]): {
                 "target_lvt_pct": _normalize_target_lvt_pct((r.get("payload") or {}).get("target_lvt_pct")),
             }
-            for r in block_settings_rows
-            if r.get("block_id") is not None
+            for r in other_rows
+            if r.get("record_type") == "fp_block_settings" and r.get("block_id") is not None
         }
 
-        checklist_tpl = _load_checklist_template(service, conn, project_id)
+        tpl_row = next((r for r in other_rows if r.get("record_type") == "fp_checklist_template"), None)
+        if tpl_row is not None:
+            tp = tpl_row["payload"]
+            checklist_tpl: dict[str, Any] = {
+                "top_items": list(tp.get("top_items") or DEFAULT_TOP_CHECKLIST),
+                "subblock_items": list(tp.get("subblock_items") or DEFAULT_SUBBLOCK_CHECKLIST),
+            }
+            if isinstance(tp.get("copied_from"), dict):
+                checklist_tpl["copied_from"] = tp["copied_from"]
+        else:
+            checklist_tpl = {
+                "top_items": [dict(x) for x in DEFAULT_TOP_CHECKLIST],
+                "subblock_items": [dict(x) for x in DEFAULT_SUBBLOCK_CHECKLIST],
+            }
         block_uploads = service.db.uploads(conn, project_id=project_id, **({"block_id": block_id} if block_id else {}), state="ready", limit=100)
 
         versions_out = []
@@ -1081,11 +1179,39 @@ def get_version_detail(
                     if t_cmp:
                         compare_scene = t_cmp["metadata"]
 
-        # Load latest reviews for this block once and reuse across current, previous, and sibling steps.
+        # Load block reviews, sibling fp_versions, proposals, and publish history in 1 combined DB query.
+        tr_tbl = service.db.table("di_area_power_tracking_record")
+        detail_batch = conn.execute(
+            sql.SQL(
+                "SELECT * FROM ("
+                "  SELECT * FROM {} WHERE record_type = 'fp_version' AND project_id = %s AND block_id = %s "
+                "  UNION ALL "
+                "  SELECT * FROM {} WHERE record_type = 'fp_confluence_publish' AND parent_id = %s "
+                "  UNION ALL "
+                "  (SELECT DISTINCT ON (record_type, entity_id) * FROM {} "
+                "   WHERE (record_type = 'fp_review' AND project_id = %s AND block_id = %s) "
+                "      OR (record_type = 'fp_proposal' AND parent_id = %s) "
+                "   ORDER BY record_type, entity_id, revision DESC)"
+                ") AS batch ORDER BY created_at DESC, id DESC"
+            ).format(tr_tbl, tr_tbl, tr_tbl),
+            (fp_row["project_id"], fp_row["block_id"], fp_version_id, fp_row["project_id"], fp_row["block_id"], fp_version_id),
+        ).fetchall()
+        authorized_detail = _authorize_visible_batch(service, conn, detail_batch)
         block_reviews: dict[str, dict[str, Any]] = {}
-        for rv in service.all_records(conn, "fp_review", project_id=fp_row["project_id"], block_id=fp_row["block_id"], latest=True):
-            if rv.get("parent_id"):
-                block_reviews[str(rv["parent_id"])] = rv.get("payload") or {}
+        block_fp_rows: list[dict[str, Any]] = []
+        prop_rows: list[dict[str, Any]] = []
+        pub_rows: list[dict[str, Any]] = []
+        for row in authorized_detail:
+            rtype = row.get("record_type")
+            if rtype == "fp_review":
+                if row.get("parent_id"):
+                    block_reviews[str(row["parent_id"])] = row.get("payload") or {}
+            elif rtype == "fp_version":
+                block_fp_rows.append(row)
+            elif rtype == "fp_proposal":
+                prop_rows.append(row)
+            elif rtype == "fp_confluence_publish":
+                pub_rows.append(row)
         review = block_reviews.get(str(fp_version_id))
         carried_pins: list[dict[str, Any]] = []
         carried_actions: list[dict[str, Any]] = []
@@ -1096,7 +1222,6 @@ def get_version_detail(
         carried_custom_views: list[dict[str, Any]] = []
         prev_ver_label = p.get("prev_fp_ver")
         prev_row: dict[str, Any] | None = None
-        block_fp_rows = service.all_records(conn, "fp_version", project_id=fp_row["project_id"], block_id=fp_row["block_id"])
         cur_stage = _row_stage_key(p)
         sib_rows = _select_sibling_fp_rows(fp_row, block_fp_rows)
         if prev_ver_label:
@@ -1150,7 +1275,6 @@ def get_version_detail(
                     carried_custom_views = list(prp["custom_views"])
 
         # Proposals
-        prop_rows = service.all_records(conn, "fp_proposal", parent_id=fp_version_id, latest=True)
         prop_rows.sort(key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""), reverse=True)
         proposals = [
             {
@@ -1200,6 +1324,7 @@ def get_version_detail(
 
         # Linked Area/Power metrics (explicit -> stage-matched in same version -> linked -> latest in version -> latest in block)
         upload_row = None
+        tried_linked_upload = False
         if area_upload_id:
             try:
                 upload_row = service.db.upload(conn, area_upload_id)
@@ -1225,13 +1350,14 @@ def get_version_detail(
                         upload_row = u
                         break
             if upload_row is None and p.get("linked_area_upload_id"):
+                tried_linked_upload = True
                 try:
                     upload_row = service.db.upload(conn, UUID(str(p["linked_area_upload_id"])))
                 except Exception:
                     upload_row = None
             if upload_row is None and ver_ups:
                 upload_row = ver_ups[0]
-        if upload_row is None and p.get("linked_area_upload_id"):
+        if upload_row is None and not tried_linked_upload and p.get("linked_area_upload_id"):
             try:
                 upload_row = service.db.upload(conn, UUID(str(p["linked_area_upload_id"])))
             except Exception:
@@ -1251,7 +1377,6 @@ def get_version_detail(
         )
 
         # Publish history
-        pub_rows = service.all_records(conn, "fp_confluence_publish", parent_id=fp_version_id)
         pub_rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
         publishes = [{"id": str(r["id"]), "created_at": r.get("created_at"), "created_by": r.get("created_by"), **r["payload"]} for r in pub_rows]
 
@@ -1398,6 +1523,7 @@ def read_multi_artifact_slices_packed(
 
     schema = service.db.raw.settings.db_schema
     tbl = sql.Identifier(schema, "di_design_artifact")
+    tr_tbl = service.db.table("di_area_power_tracking_record")
     unique_ids: list[UUID] = []
     seen_ids: set[UUID] = set()
     for aid, _ in items:
@@ -1410,9 +1536,12 @@ def read_multi_artifact_slices_packed(
         if _artifact_table_exists(conn, schema):
             rows = conn.execute(
                 sql.SQL(
-                    "SELECT id, area_project_id, octet_length(artifact_bytes) AS total_length "
-                    "FROM {} WHERE id = ANY(%s) AND state='active'"
-                ).format(tbl),
+                    "SELECT a.id, a.area_project_id, octet_length(a.artifact_bytes) AS total_length, "
+                    "to_jsonb(p) AS _proj_row "
+                    "FROM {} a "
+                    "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
+                    "WHERE a.id = ANY(%s) AND a.state='active'"
+                ).format(tbl, tr_tbl),
                 (unique_ids,),
             ).fetchall()
             for r in rows:
@@ -1429,16 +1558,20 @@ def read_multi_artifact_slices_packed(
         # Authorize every unique project referenced by the batch (Read RBAC, fail-closed on NULL project in SSO).
         checked_projects: set[UUID] = set()
         for aid in unique_ids:
-            meta = table_meta.get(aid) or fallback_blobs.get(aid)
+            from_tbl = aid in table_meta
+            meta = table_meta.get(aid) if from_tbl else fallback_blobs.get(aid)
             if meta is None:
                 raise DomainError("Artifact not found.", code="not_found", status_code=404)
             pid = meta.get("area_project_id")
             if pid:
                 if pid not in checked_projects:
-                    proj = service.db.record(conn, pid, kind="project")
-                    service.authorize(conn, proj, write=False)
+                    if from_tbl:
+                        _authorize_joined_project(service, conn, pid, meta.get("_proj_row"))
+                    else:
+                        proj = service.db.record(conn, pid, kind="project")
+                        service.authorize(conn, proj, write=False)
                     checked_projects.add(pid)
-            elif not service.access.development:
+            elif service.access is not None and not service.access.development:
                 raise DomainError("Artifact not found.", code="not_found", status_code=404)
 
         # Coalesce per-item slices into minimal TOAST spans across all table-backed artifacts.
@@ -1522,6 +1655,7 @@ def read_artifact_binary(
 ) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     tbl = sql.Identifier(schema, "di_design_artifact")
+    tr_tbl = service.db.table("di_area_power_tracking_record")
     want_slice = (not thumbnail) and (byte_offset is not None or byte_length is not None)
     clean_inm = (if_none_match or "").strip().strip('"')
     if want_slice:
@@ -1530,21 +1664,22 @@ def read_artifact_binary(
     with service.db.connect() as conn:
         row = None
         from_table = False
+        already_authorized = False
         table_exists = _artifact_table_exists(conn, schema)
         if table_exists and clean_inm and not want_slice and not thumbnail:
             meta_row = conn.execute(
                 sql.SQL(
-                    "SELECT area_project_id, mime_type, sha256, octet_length(artifact_bytes) AS total_length "
-                    "FROM {} WHERE id=%s AND state='active'"
-                ).format(tbl),
+                    "SELECT a.area_project_id, a.mime_type, a.sha256, octet_length(a.artifact_bytes) AS total_length, "
+                    "to_jsonb(p) AS _proj_row "
+                    "FROM {} a "
+                    "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
+                    "WHERE a.id=%s AND a.state='active'"
+                ).format(tbl, tr_tbl),
                 (artifact_id,),
             ).fetchone()
             if meta_row is not None:
-                if meta_row["area_project_id"]:
-                    proj = service.db.record(conn, meta_row["area_project_id"], kind="project")
-                    service.authorize(conn, proj, write=False)
-                elif not service.access.development:
-                    raise DomainError("Artifact not found.", code="not_found", status_code=404)
+                _authorize_joined_project(service, conn, meta_row["area_project_id"], meta_row.get("_proj_row"))
+                already_authorized = True
                 sha_hex = bytes(meta_row["sha256"]).hex()
                 if clean_inm == sha_hex or (accept_gzip and clean_inm == sha_hex + "-gz"):
                     return {
@@ -1555,23 +1690,42 @@ def read_artifact_binary(
                         "total_length": int(meta_row["total_length"] or 0),
                     }
         if table_exists:
-            if want_slice:
+            if thumbnail:
+                row = conn.execute(
+                    sql.SQL(
+                        "SELECT a.area_project_id, a.mime_type, a.sha256, "
+                        "(a.thumbnail_bytes IS NOT NULL) AS has_thumb, "
+                        "CASE WHEN %s <> '' AND (encode(a.sha256, 'hex') || '-thumb') = %s "
+                        "     THEN NULL ELSE a.thumbnail_bytes END AS thumbnail_bytes, "
+                        "to_jsonb(p) AS _proj_row "
+                        "FROM {} a "
+                        "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
+                        "WHERE a.id=%s AND a.state='active'"
+                    ).format(tbl, tr_tbl),
+                    (clean_inm, clean_inm, artifact_id),
+                ).fetchone()
+            elif want_slice:
                 # `artifact_bytes` uses STORAGE EXTERNAL: PG `substring()` reads ONLY the requested slice from TOAST.
                 row = conn.execute(
                     sql.SQL(
-                        "SELECT area_project_id, mime_type, sha256, octet_length(artifact_bytes) AS total_length, "
-                        "substring(artifact_bytes FROM %s FOR %s) AS artifact_bytes "
-                        "FROM {} WHERE id=%s AND state='active'"
-                    ).format(tbl),
+                        "SELECT a.area_project_id, a.mime_type, a.sha256, octet_length(a.artifact_bytes) AS total_length, "
+                        "substring(a.artifact_bytes FROM %s FOR %s) AS artifact_bytes, "
+                        "to_jsonb(p) AS _proj_row "
+                        "FROM {} a "
+                        "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
+                        "WHERE a.id=%s AND a.state='active'"
+                    ).format(tbl, tr_tbl),
                     (byte_offset + 1, byte_length, artifact_id),
                 ).fetchone()
             else:
                 row = conn.execute(
                     sql.SQL(
-                        "SELECT area_project_id, mime_type, sha256, octet_length(artifact_bytes) AS total_length, "
-                        "artifact_bytes, thumbnail_bytes "
-                        "FROM {} WHERE id=%s AND state='active'"
-                    ).format(tbl),
+                        "SELECT a.area_project_id, a.mime_type, a.sha256, octet_length(a.artifact_bytes) AS total_length, "
+                        "a.artifact_bytes, to_jsonb(p) AS _proj_row "
+                        "FROM {} a "
+                        "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
+                        "WHERE a.id=%s AND a.state='active'"
+                    ).format(tbl, tr_tbl),
                     (artifact_id,),
                 ).fetchone()
             from_table = row is not None
@@ -1582,20 +1736,42 @@ def read_artifact_binary(
                 row = t_row
         if not row:
             raise DomainError("Artifact not found.", code="not_found", status_code=404)
-        if row["area_project_id"]:
-            proj = service.db.record(conn, row["area_project_id"], kind="project")
-            service.authorize(conn, proj, write=False)
-        elif not service.access.development:
-            raise DomainError("Artifact not found.", code="not_found", status_code=404)
+        if not already_authorized:
+            if from_table:
+                _authorize_joined_project(service, conn, row["area_project_id"], row.get("_proj_row"))
+            elif row["area_project_id"]:
+                proj = service.db.record(conn, row["area_project_id"], kind="project")
+                service.authorize(conn, proj, write=False)
+            elif service.access is not None and not service.access.development:
+                raise DomainError("Artifact not found.", code="not_found", status_code=404)
         sha_hex = bytes(row["sha256"]).hex()
-        if thumbnail and row.get("thumbnail_bytes"):
-            raw_thumb = bytes(row["thumbnail_bytes"])
-            return {
-                "bytes": raw_thumb,
-                "mime_type": "image/png",
-                "etag": sha_hex + "-thumb",
-                "total_length": len(raw_thumb),
-            }
+        if thumbnail:
+            has_thumb = bool(row["has_thumb"]) if from_table else bool(row.get("thumbnail_bytes"))
+            if has_thumb:
+                thumb_etag = sha_hex + "-thumb"
+                if clean_inm == thumb_etag:
+                    return {
+                        "not_modified": True,
+                        "bytes": b"",
+                        "mime_type": "image/png",
+                        "etag": thumb_etag,
+                        "total_length": 0,
+                    }
+                raw_thumb = bytes(row["thumbnail_bytes"])
+                return {
+                    "bytes": raw_thumb,
+                    "mime_type": "image/png",
+                    "etag": thumb_etag,
+                    "total_length": len(raw_thumb),
+                }
+            if from_table and row.get("artifact_bytes") is None:
+                full_row = conn.execute(
+                    sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
+                    (artifact_id,),
+                ).fetchone()
+                if not full_row or full_row.get("artifact_bytes") is None:
+                    raise DomainError("Artifact not found.", code="not_found", status_code=404)
+                row["artifact_bytes"] = full_row["artifact_bytes"]
         if want_slice:
             assert byte_offset is not None and byte_length is not None
             if from_table:

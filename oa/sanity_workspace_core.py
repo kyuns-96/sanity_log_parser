@@ -57,6 +57,11 @@ class WorkspaceCoreStore:
         return row
 
     def rows(self, kind):
+        if kind.startswith("WS_") or kind == "SSO_IDENTITY":
+            return self.db.execute(
+                "SELECT * FROM {oa} WHERE record_type=%s AND workspace_key IS NOT NULL ORDER BY workspace_key",
+                (kind,),
+            ).fetchall()
         return self.db.execute("SELECT * FROM {oa} WHERE record_type=%s ORDER BY workspace_key", (kind,)).fetchall()
 
     def processes(self):

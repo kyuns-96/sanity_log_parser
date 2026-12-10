@@ -9,13 +9,14 @@ import type { DashboardNavigate } from '@/lib/dashboardMode'
 import { AtlasProvider } from './atlasContext'
 import AtlasShell from './AtlasShell'
 import AtlasHome from './AtlasHome'
+import { prefetchDashboardPage, routeLoaders } from './routePrefetch'
 
-const Workspace = lazy(() => import('@/features/workspace/Workspace'))
-const AreaPower = lazy(() => import('@/features/area-power/App'))
-const VersionInventoryPage = lazy(() => import('./VersionInventoryPage'))
-const FloorplanReviewPage = lazy(() => import('@/features/floorplan/FloorplanReviewPage'))
-const TimingPage = lazy(() => import('@/features/timing/TimingPage'))
-const AtlasRouteSurface = lazy(() => import('./AtlasRouteSurface').then(m => ({ default: m.AtlasRouteSurface })))
+const Workspace = lazy(routeLoaders.workbench)
+const AreaPower = lazy(routeLoaders['area-power'])
+const VersionInventoryPage = lazy(routeLoaders.versions)
+const FloorplanReviewPage = lazy(routeLoaders.floorplan)
+const TimingPage = lazy(routeLoaders.timing)
+const AtlasRouteSurface = lazy(routeLoaders.review)
 
 type DashboardPage = 'home' | 'versions' | 'review' | 'admin' | 'workbench' | 'area-power' | 'timing' | 'floorplan'
 type Destination = { page: DashboardPage; href: string }
@@ -74,6 +75,7 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
     const initial = new URL(location.href)
     if (!demo) for (const key of ['demo', 'flow', 'dataset']) initial.searchParams.delete(key)
     const route = destination(initial.href, demo)
+    prefetchDashboardPage(route.page)
     return { route, visited: [route.page], epoch: 0 }
   })
   const current = useRef(state.route)
@@ -82,6 +84,7 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
   const pending = useRef<AbortController | null>(null)
   const positions = useRef(new Map<DashboardPage, { x: number; y: number }>())
   const [error, setError] = useState('')
+  const [navigatingPage, setNavigatingPage] = useState<DashboardPage | null>(null)
   const sidebar = useState(false)
 
   const change = useCallback(async (href: string, sourceUser?: string, historyMode: 'push' | 'pop' = 'push', reset = false) => {
@@ -89,10 +92,23 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
     pending.current?.abort()
     const controller = new AbortController()
     pending.current = controller
+    const switchingPage = !reset && next.page !== current.current.page
+    if (switchingPage) setNavigatingPage(next.page)
     try {
       let discard = reset
       let initialWorkspace: WorkspaceSession | undefined
-      if (!reset && next.page !== current.current.page) {
+      if (switchingPage) {
+        // Warm target route JS chunk in parallel with live session validation.
+        prefetchDashboardPage(next.page)
+        // If already in an authorized SSO session and entering Sanity workbench, fetch workbench session
+        // in parallel with /api/session (still gated strictly on the fresh /api/session outcome).
+        const speculativeWorkbench = next.page === 'workbench'
+          && auth.session?.auth_method === 'sso'
+          && auth.session.authorization_ready === true
+          && auth.session.can_read_business === true
+          ? auth.request<WorkspaceSession>('/api/workbench/session', undefined, false, controller.signal)
+            .then(value => ({ ok: true as const, value }), cause => ({ ok: false as const, cause }))
+          : null
         // Crossing tasks never grants permissions, even when restoring retained drafts.
         let session: Session | null = null
         try { session = await auth.refreshSession(controller.signal) }
@@ -116,7 +132,14 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
           if (current.current.page === 'admin' && session.is_admin !== true) discard = true
           if (ready && businessPages.includes(current.current.page) && session.can_read_business !== true) discard = true
           if (next.page === 'workbench' && ready) {
-            const value = await auth.request<WorkspaceSession>('/api/workbench/session', undefined, false, controller.signal)
+            let value: WorkspaceSession
+            if (speculativeWorkbench) {
+              const outcome = await speculativeWorkbench
+              if (!outcome.ok) throw outcome.cause
+              value = outcome.value
+            } else {
+              value = await auth.request<WorkspaceSession>('/api/workbench/session', undefined, false, controller.signal)
+            }
             if (value.environment !== 'PRODUCTION_SSO' || value.user.id !== session.user_id) throw new Error('현재 계정을 다시 확인해 주세요.')
             initialWorkspace = value
           }
@@ -135,9 +158,12 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
     } catch (cause) {
       if (!controller.signal.aborted) throw cause
     } finally {
-      if (pending.current === controller) pending.current = null
+      if (pending.current === controller) {
+        pending.current = null
+        setNavigatingPage(null)
+      }
     }
-  }, [auth.request, auth.refreshSession, auth.config, demo])
+  }, [auth.request, auth.refreshSession, auth.config, auth.session, demo])
   const navigate = useCallback<DashboardNavigate>((href, sourceUser, reset) => change(href, sourceUser, 'push', reset), [change])
   const replaceRoute = useCallback((href: string) => {
     const next = destination(href, demo)
@@ -177,7 +203,7 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
   }, [change])
 
   return <DashboardAuthContext value={auth}><DashboardNavigationContext value={navigate}><DashboardSidebarContext value={sidebar}>
-    <AtlasProvider demo={demo} routeSearch={new URL(state.route.href, location.origin).search} replaceRoute={replaceRoute}><AtlasShell demoToolbar={demoToolbar}>
+    <AtlasProvider demo={demo} routeSearch={new URL(state.route.href, location.origin).search} replaceRoute={replaceRoute}><AtlasShell demoToolbar={demoToolbar} navigatingPage={navigatingPage}>
       {state.visited.map(page => <Activity key={`${state.epoch}:${page}`} mode={state.route.page === page ? 'visible' : 'hidden'}>
         <DashboardSurface page={page} positions={positions}><Suspense fallback={<main className="atlas-home" role="status"><p>화면을 불러오고 있습니다…</p></main>}>{page === 'home' ? <AtlasHome /> : page === 'versions' ? <VersionInventoryPage /> : page === 'workbench' ? auth.session?.auth_method === 'local_token' ? <main className="atlas-home"><h1>회사 SSO 전용 Sanity 검토</h1><p>현재는 실제 로컬 모드입니다. 회사 계정·권한이 필요한 Sanity 검토 워크스페이스를 사용할 수 없습니다. 실제 수신 보고서는 Sanity 수신 대장에서 확인하세요.</p><button className="atlas-button" onClick={() => { const url = new URL(location.href); url.searchParams.set('page', 'review'); void navigate(url.pathname + url.search).catch(cause => setError(String(cause))) }}>Sanity 수신 대장 열기</button></main> : <Workspace routeSearch={workbenchSearch.current} initialSession={state.initialWorkspace} /> : page === 'area-power' ? <AreaPower /> : page === 'timing' ? <TimingPage /> : page === 'floorplan' ? <FloorplanReviewPage /> : demo && page === 'admin' ? demoAccount : <AtlasRouteSurface page={page} />}</Suspense></DashboardSurface>
       </Activity>)}

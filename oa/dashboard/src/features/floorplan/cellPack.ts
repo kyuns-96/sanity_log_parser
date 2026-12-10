@@ -158,35 +158,20 @@ export function unpackCellPackFrame(buf: ArrayBuffer): { artifactType: number; b
   return { artifactType, body: new Uint8Array(buf, CELL_PACK_HEADER_SIZE, bodyLength) }
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
 export async function inflateZlib(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('Browser does not support DecompressionStream("deflate").')
   }
-  const ds = new DecompressionStream('deflate')
-  const writer = ds.writable.getWriter()
-  // Copy into a plain ArrayBuffer-backed view so TypeScript's BufferSource check is always satisfied
-  const payload = new Uint8Array(compressed.byteLength)
-  payload.set(compressed)
-  const writePromise = writer.write(payload).then(() => writer.close())
-  const chunks: Uint8Array[] = []
-  const reader = ds.readable.getReader()
-  let total = 0
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
-      chunks.push(value)
-      total += value.byteLength
-    }
-  }
-  await writePromise
-  const out = new Uint8Array(total)
-  let off = 0
-  for (const ch of chunks) {
-    out.set(ch, off)
-    off += ch.byteLength
-  }
-  return out
+  const part = (compressed.buffer instanceof ArrayBuffer
+    && compressed.byteOffset === 0
+    && compressed.byteLength === compressed.buffer.byteLength)
+    ? compressed.buffer
+    : compressed.slice().buffer
+  const stream = new Blob([part]).stream().pipeThrough(new DecompressionStream('deflate'))
+  const outBuf = await new Response(stream).arrayBuffer()
+  return new Uint8Array(outBuf)
 }
 
 export async function decodeIndexFrame(buf: ArrayBuffer): Promise<CellPackIndex> {
@@ -556,12 +541,22 @@ export class CellPackStore {
     return a ? [a.x, a.y] : null
   }
 
+  private covReadyListeners = new Set<() => void>()
+
+  private notifyCovReady(): void {
+    if (!this.covReadyListeners.size) return
+    const list = Array.from(this.covReadyListeners)
+    this.covReadyListeners.clear()
+    for (const cb of list) cb()
+  }
+
   dispose(): void {
     this.disposed = true
     this.partCache.clear()
     this.partInflight.clear()
     this.covCache.clear()
     this.covInflight.clear()
+    this.covReadyListeners.clear()
     this.chunkCache.clear()
     this.chunkInflight.clear()
     this.cachedBytes = 0
@@ -698,10 +693,18 @@ export class CellPackStore {
   ensureCoverage(nodeIds: number[], onReady: () => void): void {
     if ((!this.fetchMultiSlices && !this.fetchBytes) || this.disposed) return
     const missing: CovBlockMeta[] = []
+    let hasInflight = false
     for (const nid of nodeIds) {
-      if (this.covCache.has(nid) || this.covInflight.has(nid)) continue
+      if (this.covCache.has(nid)) continue
+      if (this.covInflight.has(nid)) {
+        hasInflight = true
+        continue
+      }
       const meta = this.coverageMetaByNode.get(nid)
       if (meta) missing.push(meta)
+    }
+    if (hasInflight || missing.length > 0) {
+      this.covReadyListeners.add(onReady)
     }
     if (!missing.length) return
 
@@ -778,7 +781,7 @@ export class CellPackStore {
           .then(decodedAny => {
             if (decodedAny && !this.disposed) {
               this.evictIfNeeded()
-              onReady()
+              this.notifyCovReady()
             }
           })
           .finally(() => {
@@ -799,7 +802,7 @@ export class CellPackStore {
             const decodedAny = await decodeCovList(flatMetas, flatSlices)
             if (decodedAny && !this.disposed) {
               this.evictIfNeeded()
-              onReady()
+              this.notifyCovReady()
             }
           })
           .catch(() => {
@@ -826,7 +829,7 @@ export class CellPackStore {
             )
             if (decodedAny && !this.disposed) {
               this.evictIfNeeded()
-              onReady()
+              this.notifyCovReady()
             }
           } finally {
             for (const m of metas) this.covInflight.delete(m.nodeId)
@@ -1432,14 +1435,23 @@ export class CellPackStore {
               const n = ch.cellCount
               if (raw.byteLength === n * 6) {
                 const n2 = n * 2
-                const xs = new Uint16Array(n)
-                const ys = new Uint16Array(n)
-                const sizeIdx = new Uint16Array(n)
-                const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
-                for (let i = 0; i < n; i++) {
-                  xs[i] = dv.getUint16(i * 2, true)
-                  ys[i] = dv.getUint16(n2 + i * 2, true)
-                  sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
+                let xs: Uint16Array
+                let ys: Uint16Array
+                let sizeIdx: Uint16Array
+                if (IS_LITTLE_ENDIAN && (raw.byteOffset & 1) === 0) {
+                  xs = new Uint16Array(raw.buffer, raw.byteOffset, n)
+                  ys = new Uint16Array(raw.buffer, raw.byteOffset + n2, n)
+                  sizeIdx = new Uint16Array(raw.buffer, raw.byteOffset + n2 * 2, n)
+                } else {
+                  xs = new Uint16Array(n)
+                  ys = new Uint16Array(n)
+                  sizeIdx = new Uint16Array(n)
+                  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+                  for (let i = 0; i < n; i++) {
+                    xs[i] = dv.getUint16(i * 2, true)
+                    ys[i] = dv.getUint16(n2 + i * 2, true)
+                    sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
+                  }
                 }
                 const decoded: DecodedChunkBlock = {
                   key: ch.key,
@@ -1570,7 +1582,13 @@ export async function loadCellPackStore(
 ): Promise<CellPackStore> {
   const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
   const index = await decodeIndexFrame(indexBuf)
-  return new CellPackStore(index, summary, fetchBytes, undefined, fetchMultiSlices)
+  const store = new CellPackStore(index, summary, fetchBytes, undefined, fetchMultiSlices)
+  const covBlocks = index.coverage?.blocks
+  if (!signal?.aborted && fetchMultiSlices && covBlocks && covBlocks.length > 0 && covBlocks.length <= 2048) {
+    // Overlap L0 coverage slice load (IDB hit or 1 batched POST) with React state commit
+    store.ensureCoverage(covBlocks.map(b => b[0]), () => {})
+  }
+  return store
 }
 
 /**

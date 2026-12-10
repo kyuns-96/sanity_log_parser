@@ -1,6 +1,7 @@
 """Load only application settings from the repository-local .env; never log values."""
 from pathlib import Path
 import os
+import threading
 from urllib.parse import urlsplit
 
 from common.sanity_common import ReviewError
@@ -42,15 +43,37 @@ def ai_token_issuance_url(settings):
     return value
 
 
+_DOTENV_CACHE_LOCK = threading.Lock()
+_DOTENV_CACHE: dict[str, tuple[tuple[int, int] | None, dict[str, str]]] = {}
+
+
 def load_environment(env_file=None):
     path = ENV_FILE if env_file is None else Path(env_file)
+    path_key = str(path)
     values = {}
     try:
-        if path.exists():
-            from dotenv import dotenv_values
-            # Explicit path only; no parent-directory discovery, interpolation or env mutation.
-            parsed = dotenv_values(path, interpolate=False, encoding="utf-8")
-            values = {key: parsed[key] for key in ENV_KEYS if key in parsed}
+        try:
+            st = path.stat()
+            sig: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            sig = None
+        if sig is not None:
+            with _DOTENV_CACHE_LOCK:
+                cached = _DOTENV_CACHE.get(path_key)
+            if cached is not None and cached[0] == sig:
+                values = dict(cached[1])
+            else:
+                from dotenv import dotenv_values
+                # Explicit path only; no parent-directory discovery, interpolation or env mutation.
+                parsed = dotenv_values(path, interpolate=False, encoding="utf-8")
+                values = {key: parsed[key] for key in ENV_KEYS if key in parsed}
+                with _DOTENV_CACHE_LOCK:
+                    if len(_DOTENV_CACHE) > 16:
+                        _DOTENV_CACHE.clear()
+                    _DOTENV_CACHE[path_key] = (sig, dict(values))
+        else:
+            with _DOTENV_CACHE_LOCK:
+                _DOTENV_CACHE.pop(path_key, None)
     except ImportError:
         raise ReviewError("DATABASE_DRIVER_MISSING", "Install requirements.txt to load the local environment file") from None
     except (OSError, UnicodeError, ValueError):

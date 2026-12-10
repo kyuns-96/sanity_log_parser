@@ -276,25 +276,36 @@ def read_timing_artifact_binary(
     """Read raw `DATIM1` bytes from `di_design_artifact(artifact_kind='timing_map')` with zero OA decompression."""
     schema = service.db.raw.settings.db_schema
     tbl = sql.Identifier(schema, "di_design_artifact")
+    tr_tbl = service.db.table("di_area_power_tracking_record")
     clean_inm = (if_none_match or "").strip().strip('"')
+
+    def _auth_proj(conn: Any, area_project_id: UUID | None, proj_row: dict[str, Any] | None) -> None:
+        if area_project_id:
+            if proj_row is None:
+                raise DomainError("Record not found", "not_found", 404)
+            cache = getattr(service.db, "_record_cache", None)
+            if isinstance(cache, dict):
+                cache[(id(conn), str(area_project_id))] = proj_row
+            service.authorize(conn, proj_row, write=False)
+        elif service.access is not None and not service.access.development:
+            raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+
     with service.db.connect() as conn:
         if not _artifact_table_exists(conn, schema):
             raise DomainError("Design artifact table is not provisioned.", code="not_found", status_code=404)
         if clean_inm:
             meta = conn.execute(
                 sql.SQL(
-                    "SELECT area_project_id, mime_type, sha256, byte_length "
-                    "FROM {} WHERE id=%s AND artifact_kind='timing_map' AND state='active'"
-                ).format(tbl),
+                    "SELECT a.area_project_id, a.mime_type, a.sha256, a.byte_length, to_jsonb(p) AS _proj_row "
+                    "FROM {} a "
+                    "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
+                    "WHERE a.id=%s AND a.artifact_kind='timing_map' AND a.state='active'"
+                ).format(tbl, tr_tbl),
                 (artifact_id,),
             ).fetchone()
             if not meta:
                 raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
-            if meta["area_project_id"]:
-                proj = service.db.record(conn, meta["area_project_id"], kind="project")
-                service.authorize(conn, proj, write=False)
-            elif not service.access.development:
-                raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+            _auth_proj(conn, meta["area_project_id"], meta.get("_proj_row"))
             sha_hex = bytes(meta["sha256"]).hex()
             if clean_inm == sha_hex:
                 return {
@@ -306,19 +317,18 @@ def read_timing_artifact_binary(
                 }
         row = conn.execute(
             sql.SQL(
-                "SELECT area_project_id, mime_type, sha256, byte_length, artifact_bytes "
-                "FROM {} WHERE id=%s AND artifact_kind='timing_map' AND state='active'"
-            ).format(tbl),
+                "SELECT a.area_project_id, a.mime_type, a.sha256, a.byte_length, a.artifact_bytes, "
+                "to_jsonb(p) AS _proj_row "
+                "FROM {} a "
+                "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
+                "WHERE a.id=%s AND a.artifact_kind='timing_map' AND a.state='active'"
+            ).format(tbl, tr_tbl),
             (artifact_id,),
         ).fetchone()
         if not row:
             raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
         if not clean_inm:
-            if row["area_project_id"]:
-                proj = service.db.record(conn, row["area_project_id"], kind="project")
-                service.authorize(conn, proj, write=False)
-            elif not service.access.development:
-                raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+            _auth_proj(conn, row["area_project_id"], row.get("_proj_row"))
         raw = bytes(row["artifact_bytes"])
         return {
             "bytes": raw,

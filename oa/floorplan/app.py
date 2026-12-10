@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
+import json
 from math import isfinite
 import time
 from typing import Any, Literal
@@ -221,12 +222,48 @@ def _floorplan_json(value: Any) -> Any:
     return value
 
 
+def _floorplan_json_default(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise DomainError("Non-finite numeric value in Floorplan payload.", code="invalid_number", status_code=500)
+        f = float(value)
+        return int(f) if f.is_integer() and value == int(f) else f
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _floorplan_json_dumps(value: Any) -> bytes:
+    """Single-pass C-extension JSON serializer preserving Floorplan numeric semantics."""
+    try:
+        return json.dumps(
+            value,
+            default=_floorplan_json_default,
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    except ValueError:
+        raise DomainError("Non-finite float value in Floorplan payload.", code="invalid_number", status_code=500) from None
+    except TypeError:
+        return json.dumps(
+            _floorplan_json(value),
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+
 def create_floorplan_router(authorized_dependency, authenticated_dependency=None):
     router = APIRouter(prefix="/api/floorplan", route_class=SafeAreaRoute)
     authorization_scope = contextmanager(authorized_dependency) if authenticated_dependency is not None else None
 
-    def json_resp(value, status_code: int = 200) -> JSONResponse:
-        return JSONResponse(_floorplan_json(value), status_code=status_code)
+    def json_resp(value, status_code: int = 200) -> Response:
+        return Response(content=_floorplan_json_dumps(value), status_code=status_code, media_type="application/json")
 
     def context(request: Request, identity=Depends(authorized_dependency, scope="function")):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -451,13 +488,21 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         )
 
     @router.get("/artifacts/{artifact_id}/thumbnail")
-    def artifact_thumb_route(artifact_id: UUID, ctx=Depends(context)):
+    def artifact_thumb_route(artifact_id: UUID, request: Request, ctx=Depends(context)):
         svc, _ = ctx
-        art = read_artifact_binary(svc, artifact_id, thumbnail=True)
+        art = read_artifact_binary(
+            svc,
+            artifact_id,
+            thumbnail=True,
+            if_none_match=request.headers.get("if-none-match"),
+        )
+        headers = {"ETag": f'"{art["etag"]}"', "Cache-Control": "private, max-age=31536000, immutable"}
+        if art.get("not_modified"):
+            return Response(status_code=304, headers=headers)
         return Response(
             content=art["bytes"],
             media_type=art["mime_type"],
-            headers={"ETag": f'"{art["etag"]}"', "Cache-Control": "private, max-age=31536000, immutable"},
+            headers=headers,
         )
 
     @router.post("/projects/{project_id}/checklist-template")
