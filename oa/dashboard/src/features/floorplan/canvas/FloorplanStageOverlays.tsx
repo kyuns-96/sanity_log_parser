@@ -1,4 +1,4 @@
-import { type MouseEvent } from 'react'
+import { useCallback, type MouseEvent } from 'react'
 import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, ArrowDownToLine, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
@@ -649,6 +649,34 @@ export function FloorplanStageOverlays({
   stageLoadingMode,
   stageLoadingLabel,
 }: FloorplanStageOverlaysProps) {
+  const handleNetRouteModeChange = useCallback((nextMode: NetRouteOverlayMode) => {
+    setNetRouteMode(nextMode)
+    setNetRouteError(null)
+    setNetRouteForceViewport(false)
+    netRouteFetchedBoxRef.current = null
+    netRouteFetchedViasRef.current = false
+  }, [setNetRouteMode, setNetRouteError, setNetRouteForceViewport, netRouteFetchedBoxRef, netRouteFetchedViasRef])
+
+  const handleCloseNetRoute = useCallback(() => {
+    setNetRouteEnabled(false)
+  }, [setNetRouteEnabled])
+
+  const handleForceLoadNetRouteViewport = useCallback(() => {
+    netRouteFetchedBoxRef.current = null
+    netRouteFetchedViasRef.current = false
+    setNetRouteForceViewport(true)
+  }, [netRouteFetchedBoxRef, netRouteFetchedViasRef, setNetRouteForceViewport])
+
+  const handleSwitchToRoutingHeatmap = useCallback(() => {
+    setNetRouteEnabled(false)
+    if (!routingPackStore && routingPackSummary) onRequestRoutingPack?.()
+    setDensityMap('routing_density')
+  }, [setNetRouteEnabled, routingPackStore, routingPackSummary, onRequestRoutingPack, setDensityMap])
+
+  const handleReloadNetRouteDiff = useCallback(() => {
+    setNetRouteDiffTick(t => t + 1)
+  }, [setNetRouteDiffTick])
+
   return (
     <>
       {cellPackStore ? (
@@ -1274,39 +1302,25 @@ export function FloorplanStageOverlays({
           <NetRouteOverlayPanel
             summary={netRoutePackSummary}
             mode={netRouteMode}
-            onModeChange={nextMode => {
-              setNetRouteMode(nextMode)
-              setNetRouteError(null)
-              setNetRouteForceViewport(false)
-              netRouteFetchedBoxRef.current = null
-              netRouteFetchedViasRef.current = false
-            }}
-            onClose={() => setNetRouteEnabled(false)}
+            onModeChange={handleNetRouteModeChange}
+            onClose={handleCloseNetRoute}
             buffer={netRouteBuffer}
             loading={netRouteLoading}
             error={netRouteError}
             zoomedOutForAutoLod={netRouteZoomedOutForAutoLod}
-            viewportWidthUm={vbW}
-            viewportHeightUm={vbH}
+            viewportWidthUm={Math.round(vbW)}
+            viewportHeightUm={Math.round(vbH)}
             lodMaxWidthUm={netRouteLodMaxWidthUm}
-            onForceLoadViewport={() => {
-              netRouteFetchedBoxRef.current = null
-              netRouteFetchedViasRef.current = false
-              setNetRouteForceViewport(true)
-            }}
+            onForceLoadViewport={handleForceLoadNetRouteViewport}
             hasRoutingPack={hasRoutingPack}
-            onSwitchToRoutingHeatmap={() => {
-              setNetRouteEnabled(false)
-              if (!routingPackStore && routingPackSummary) onRequestRoutingPack?.()
-              setDensityMap('routing_density')
-            }}
+            onSwitchToRoutingHeatmap={handleSwitchToRoutingHeatmap}
             searchQuery={netRouteSearchQuery}
             onSearchQueryChange={setNetRouteSearchQuery}
             searchKind={netRouteSearchKind}
             onSearchKindChange={setNetRouteSearchKind}
             onRunSearch={runNetRouteSearch}
             canRunDiff={netRouteCanRunDiff}
-            onReloadDiff={() => setNetRouteDiffTick(t => t + 1)}
+            onReloadDiff={handleReloadNetRouteDiff}
             showDiffContext={netRouteShowDiffContext}
             onShowDiffContextChange={setNetRouteShowDiffContext}
             layerMask={netRouteLayerMask}

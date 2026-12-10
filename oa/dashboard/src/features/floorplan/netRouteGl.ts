@@ -1,12 +1,15 @@
 /**
  * High-performance WebGL2 Instanced Data-Route & ECO-Diff Overlay Renderer (with Canvas2D fallback).
  *
- * Key performance design for 200K-500K segments at 60fps (1920x1080 & 5120x2160):
- *  - Zero-copy Float32Array VBO upload ONLY when `NetRouteRenderBuffer` reference changes.
- *  - Pan/zoom camera frames update ONLY uniforms and issue a single `gl.drawArraysInstanced` call (<1ms).
- *  - Metal layer visibility toggling (`M1..M16`) happens 100% inside the Vertex Shader via `u_layerMask`
- *    with ZERO CPU iteration and ZERO buffer re-upload.
- *  - Supports physical wire-width scaling with crisp minimum screen-pixel clamp + ECO Diff semantic colors.
+ * Key performance design for 200K-500K segments at 60-120fps (1920x1080 & 5120x2160):
+ *  - Zero-copy swapchain presentation (`preserveDrawingBuffer: false`, `antialias: false`,
+ *    `depth: false`, `stencil: false`, `premultipliedAlpha: true`, `powerPreference: 'high-performance'`).
+ *  - On VBO upload, segments & vias are counting-sorted into spatially coherent `(diffGroup, layer, 4x4 tile)`
+ *    buckets with exact tight world AABBs and uploaded once with `gl.STATIC_DRAW`.
+ *  - Pan/zoom frames cull hidden layers, disabled diff-context, and off-screen tiles on CPU, coalesce
+ *    adjacent visible buckets, and issue a single `multiDrawArraysInstancedBaseInstanceWEBGL` call
+ *    (with automatic universal WebGL2 fallback) — zero buffer re-upload and high GPU L2 tile-cache locality.
+ *  - Division-free vertex shader projection and premultiplied-alpha fragment shaders with analytical AA.
  */
 
 import { metalColorHex } from './ctsPack'
@@ -43,6 +46,51 @@ export interface NetRouteRenderParams {
 }
 
 const MAX_METAL_SLOTS = 24
+const TILE_GRID = 4
+const TILE_COUNT = TILE_GRID * TILE_GRID
+const MAX_MULTI_DRAW_RUNS = 1024
+
+const DIFF_COLORS_DARK = new Float32Array([
+  0.58, 0.64, 0.72, // 0: context slate
+  0.20, 0.83, 0.60, // 1: added emerald
+  0.97, 0.44, 0.44, // 2: removed rose
+  0.13, 0.83, 0.93, // 3: modified new cyan
+  0.98, 0.57, 0.24, // 4: modified old orange
+])
+
+const DIFF_COLORS_LIGHT = new Float32Array([
+  0.45, 0.52, 0.62, // 0: context slate
+  0.06, 0.68, 0.46, // 1: added emerald
+  0.88, 0.20, 0.25, // 2: removed rose
+  0.02, 0.58, 0.80, // 3: modified new cyan
+  0.92, 0.42, 0.08, // 4: modified old orange
+])
+
+interface WebGLMultiDrawInstancedBaseVertexBaseInstance {
+  multiDrawArraysInstancedBaseInstanceWEBGL(
+    mode: GLenum,
+    firstsList: Int32Array,
+    firstsOffset: GLuint,
+    countsList: Int32Array,
+    countsOffset: GLuint,
+    instanceCountsList: Int32Array,
+    instanceCountsOffset: GLuint,
+    baseInstancesList: Uint32Array,
+    baseInstancesOffset: GLuint,
+    drawcount: GLsizei,
+  ): void
+}
+
+interface DrawBucket {
+  offset: number
+  count: number
+  layerMask: number
+  isContext: boolean
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+}
 
 const ROUTE_WIRE_VS = `#version 300 es
 precision highp float;
@@ -51,8 +99,10 @@ precision highp float;
 layout(location = 0) in vec4 a_seg;
 layout(location = 1) in vec2 a_meta;
 
-uniform vec4 u_vb;            // vbX, vbY, vbW, vbH (SVG y = -CAD y)
+uniform vec2 u_vbOrigin;      // vbX, vbY (SVG y = -CAD y)
+uniform vec2 u_camScale;      // fbW / vbW, fbH / vbH
 uniform vec2 u_viewportPx;    // fbW, fbH
+uniform vec2 u_invViewport2;  // 2.0 / fbW, 2.0 / fbH
 uniform float u_dpr;
 uniform int u_layerMask;
 uniform float u_opacity;
@@ -71,7 +121,7 @@ void main() {
   int layerIdx = packed & 255;
   int tag = (packed >> 8) & 255;
 
-  // GPU-side metal layer mask culling (0 CPU cost on layer toggle)
+  // GPU-side metal layer mask guard
   int slot = min(23, max(0, layerIdx));
   if ((u_layerMask & (1 << slot)) == 0) {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
@@ -89,16 +139,15 @@ void main() {
   }
 
   vec2 p0 = vec2(
-    (a_seg.x - u_vb.x) / u_vb.z * u_viewportPx.x,
-    (-a_seg.y - u_vb.y) / u_vb.w * u_viewportPx.y
+    (a_seg.x - u_vbOrigin.x) * u_camScale.x,
+    (-a_seg.y - u_vbOrigin.y) * u_camScale.y
   );
   vec2 p1 = vec2(
-    (a_seg.z - u_vb.x) / u_vb.z * u_viewportPx.x,
-    (-a_seg.w - u_vb.y) / u_vb.w * u_viewportPx.y
+    (a_seg.z - u_vbOrigin.x) * u_camScale.x,
+    (-a_seg.w - u_vbOrigin.y) * u_camScale.y
   );
 
-  float pxPerUm = u_viewportPx.x / max(1e-4, u_vb.z);
-  float physPx = a_meta.x * pxPerUm;
+  float physPx = a_meta.x * u_camScale.x;
   float minPx = u_minWirePx * u_dpr;
   float alpha = u_opacity;
   vec3 rgb;
@@ -125,17 +174,15 @@ void main() {
   }
 
   float halfW = max(minPx * 0.5, physPx * 0.5);
-  // Extend endcaps by exact physical half-width when zoomed in (zero L-notch at 90° corners),
-  // while capping synthetic minPx expansion when zoomed out.
-  float endExt = max(physPx * 0.5, min(halfW, 1.6 * u_dpr));
+  // Exact physical half-width endcaps when zoomed in (zero L-notch at 90 deg corners),
+  // tight cap when zoomed out to cut dense overdraw.
+  float maxSynthExt = physPx < u_dpr ? (0.75 * u_dpr) : (1.6 * u_dpr);
+  float endExt = max(physPx * 0.5, min(halfW, maxSynthExt));
 
   // Frustum rejection padded by actual wire half-width so wide upper-metal wires near edges never pop out
   float cullPad = max(4.0, halfW + 2.0);
-  float maxX = max(p0.x, p1.x);
-  float minX = min(p0.x, p1.x);
-  float maxY = max(p0.y, p1.y);
-  float minY = min(p0.y, p1.y);
-  if (maxX < -cullPad || minX > u_viewportPx.x + cullPad || maxY < -cullPad || minY > u_viewportPx.y + cullPad) {
+  if (max(p0.x, p1.x) < -cullPad || min(p0.x, p1.x) > u_viewportPx.x + cullPad ||
+      max(p0.y, p1.y) < -cullPad || min(p0.y, p1.y) > u_viewportPx.y + cullPad) {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     v_rgba = vec4(0.0);
     v_localPx = vec2(0.0);
@@ -152,7 +199,7 @@ void main() {
   float side = float((gl_VertexID >> 1) & 1) * 2.0 - 1.0;
   vec2 ext = fwd * (along * 2.0 - 1.0) * endExt;
   vec2 pos = mix(p0, p1, along) + ext + nrm * (side * halfW);
-  vec2 ndc = vec2((pos.x / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (pos.y / u_viewportPx.y) * 2.0);
+  vec2 ndc = vec2(pos.x * u_invViewport2.x - 1.0, 1.0 - pos.y * u_invViewport2.y);
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_rgba = vec4(rgb, alpha);
   float totalLenPx = len + 2.0 * endExt;
@@ -170,11 +217,11 @@ in vec2 v_localPx;
 in vec2 v_sizePx;
 out vec4 o_color;
 void main() {
-  if (v_rgba.a <= 0.004) discard;
   float wPx = v_sizePx.y;
-  // Thin zoomed-out lines: keep crisp readable stroke without solid clutter
+  // Thin zoomed-out lines: crisp readable premultiplied stroke without solid clutter
   if (wPx <= 3.2 * u_dpr) {
-    o_color = vec4(v_rgba.rgb, v_rgba.a * 0.78);
+    float a = v_rgba.a * 0.78;
+    o_color = vec4(v_rgba.rgb * a, a);
     return;
   }
   // Wide physical metal tracks: translucent interior + razor-sharp CAD outline
@@ -187,7 +234,8 @@ void main() {
   float wideT = clamp((wPx - 3.2 * u_dpr) / (5.5 * u_dpr), 0.0, 1.0);
   float fillAlpha = v_rgba.a * mix(0.60, 0.16, wideT);
   float edgeAlpha = min(1.0, v_rgba.a * 1.05);
-  o_color = vec4(v_rgba.rgb, mix(fillAlpha, edgeAlpha, borderMask));
+  float a = mix(fillAlpha, edgeAlpha, borderMask);
+  o_color = vec4(v_rgba.rgb * a, a);
 }
 `
 
@@ -197,8 +245,10 @@ precision highp float;
 // Interleaved 4 floats per instance: [x, y, from_layer, to_layer | (tag << 8)]
 layout(location = 0) in vec4 a_via;
 
-uniform vec4 u_vb;
+uniform vec2 u_vbOrigin;
+uniform vec2 u_camScale;
 uniform vec2 u_viewportPx;
+uniform vec2 u_invViewport2;
 uniform float u_dpr;
 uniform int u_layerMask;
 uniform float u_opacity;
@@ -235,15 +285,14 @@ void main() {
     return;
   }
 
-  float pxPerUm = u_viewportPx.x / max(1e-4, u_vb.z);
   float viaUm = max(u_layerWidthsUm[flSlot], u_layerWidthsUm[tlSlot]);
   // Scale physically with the connected wire width with NO artificial 24px ceiling
-  float sz = max(2.6 * u_dpr, viaUm * 1.05 * pxPerUm);
+  float sz = max(2.6 * u_dpr, viaUm * 1.05 * u_camScale.x);
   float cullPad = max(6.0, sz * 0.6);
 
   vec2 c = vec2(
-    (a_via.x - u_vb.x) / u_vb.z * u_viewportPx.x,
-    (-a_via.y - u_vb.y) / u_vb.w * u_viewportPx.y
+    (a_via.x - u_vbOrigin.x) * u_camScale.x,
+    (-a_via.y - u_vbOrigin.y) * u_camScale.y
   );
   if (c.x < -cullPad || c.x > u_viewportPx.x + cullPad || c.y < -cullPad || c.y > u_viewportPx.y + cullPad) {
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
@@ -255,7 +304,7 @@ void main() {
 
   vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
   vec2 pos = (c - sz * 0.5) + corner * sz;
-  vec2 ndc = vec2((pos.x / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (pos.y / u_viewportPx.y) * 2.0);
+  vec2 ndc = vec2(pos.x * u_invViewport2.x - 1.0, 1.0 - pos.y * u_invViewport2.y);
   gl_Position = vec4(ndc, 0.0, 1.0);
 
   vec3 rgb = u_colorMode == 1 ? u_diffColors[min(4, max(0, tag))] : mix(u_metalColors[flSlot], u_metalColors[tlSlot], 0.5);
@@ -274,30 +323,34 @@ in vec2 v_uv;
 in float v_szPx;
 out vec4 o_color;
 void main() {
-  if (v_rgba.a <= 0.004) discard;
   float edgePx = min(min(v_uv.x, 1.0 - v_uv.x), min(v_uv.y, 1.0 - v_uv.y)) * v_szPx;
   if (v_szPx < 7.0 * u_dpr) {
     if (edgePx < max(0.9 * u_dpr, v_szPx * 0.24)) {
-      o_color = v_rgba;
+      o_color = vec4(v_rgba.rgb * v_rgba.a, v_rgba.a);
     } else {
-      o_color = vec4(1.0, 1.0, 1.0, v_rgba.a * 0.78);
+      float a = v_rgba.a * 0.78;
+      o_color = vec4(a, a, a, a);
     }
     return;
   }
   // Authentic EDA via enclosure frame + crisp X-cross cut with translucent interior
   float borderPx = clamp(v_szPx * 0.14, 1.35 * u_dpr, 3.5 * u_dpr);
   if (edgePx <= borderPx) {
-    o_color = v_rgba;
+    o_color = vec4(v_rgba.rgb * v_rgba.a, v_rgba.a);
     return;
   }
   float d1 = abs(v_uv.x - v_uv.y) * v_szPx * 0.70710678;
   float d2 = abs(v_uv.x + v_uv.y - 1.0) * v_szPx * 0.70710678;
   float crossPx = clamp(v_szPx * 0.06, 0.85 * u_dpr, 2.2 * u_dpr);
   if (min(d1, d2) <= crossPx) {
-    o_color = vec4(mix(v_rgba.rgb, vec3(1.0), 0.35), min(1.0, v_rgba.a * 0.96));
+    vec3 c = mix(v_rgba.rgb, vec3(1.0), 0.35);
+    float a = min(1.0, v_rgba.a * 0.96);
+    o_color = vec4(c * a, a);
     return;
   }
-  o_color = vec4(mix(v_rgba.rgb, vec3(1.0), 0.55), v_rgba.a * 0.28);
+  vec3 fillC = mix(v_rgba.rgb, vec3(1.0), 0.55);
+  float fillA = v_rgba.a * 0.28;
+  o_color = vec4(fillC * fillA, fillA);
 }
 `
 
@@ -338,8 +391,223 @@ function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): 
   return prog
 }
 
+/**
+ * Counting-sort segments into spatially coherent `(diffGroup, layerSlot, 4x4 tile)` buckets
+ * with exact tight AABBs so pan/zoom/layer toggles cull off-layer & off-screen work on CPU
+ * and adjacent GPU warps hit the same framebuffer L2 tiles.
+ */
+function buildSortedSegmentBuffer(
+  src: Float32Array,
+  count: number,
+  isDiffMode: boolean,
+): { sorted: Float32Array; buckets: DrawBucket[]; maxWidthUm: number } {
+  if (count <= 0) {
+    return { sorted: new Float32Array(0), buckets: [], maxWidthUm: 0 }
+  }
+  let gMinX = Infinity
+  let gMinY = Infinity
+  let gMaxX = -Infinity
+  let gMaxY = -Infinity
+  let maxWidthUm = 0
+  for (let i = 0; i < count; i++) {
+    const b = i * 6
+    const x0 = src[b]
+    const y0 = src[b + 1]
+    const x1 = src[b + 2]
+    const y1 = src[b + 3]
+    const w = src[b + 4]
+    if (w > maxWidthUm) maxWidthUm = w
+    const lx0 = x0 < x1 ? x0 : x1
+    const lx1 = x0 > x1 ? x0 : x1
+    const ly0 = y0 < y1 ? y0 : y1
+    const ly1 = y0 > y1 ? y0 : y1
+    if (lx0 < gMinX) gMinX = lx0
+    if (ly0 < gMinY) gMinY = ly0
+    if (lx1 > gMaxX) gMaxX = lx1
+    if (ly1 > gMaxY) gMaxY = ly1
+  }
+
+  const spanX = Math.max(1e-4, gMaxX - gMinX)
+  const spanY = Math.max(1e-4, gMaxY - gMinY)
+  const invSpanX = TILE_GRID / spanX
+  const invSpanY = TILE_GRID / spanY
+  const diffGroups = isDiffMode ? 2 : 1
+  const totalBuckets = diffGroups * MAX_METAL_SLOTS * TILE_COUNT
+
+  const counts = new Int32Array(totalBuckets)
+  const bMinX = new Float32Array(totalBuckets).fill(Infinity)
+  const bMinY = new Float32Array(totalBuckets).fill(Infinity)
+  const bMaxX = new Float32Array(totalBuckets).fill(-Infinity)
+  const bMaxY = new Float32Array(totalBuckets).fill(-Infinity)
+  const assign = new Uint16Array(count)
+
+  for (let i = 0; i < count; i++) {
+    const b = i * 6
+    const x0 = src[b]
+    const y0 = src[b + 1]
+    const x1 = src[b + 2]
+    const y1 = src[b + 3]
+    const packed = Math.round(src[b + 5])
+    const slot = Math.min(MAX_METAL_SLOTS - 1, Math.max(0, packed & 0xff))
+    const tag = (packed >> 8) & 0xff
+    const dg = isDiffMode ? (tag === 0 ? 0 : 1) : 0
+    const mx = (x0 + x1) * 0.5
+    const my = (y0 + y1) * 0.5
+    const tx = Math.min(TILE_GRID - 1, Math.max(0, Math.floor((mx - gMinX) * invSpanX)))
+    const ty = Math.min(TILE_GRID - 1, Math.max(0, Math.floor((my - gMinY) * invSpanY)))
+    const bid = (dg * MAX_METAL_SLOTS + slot) * TILE_COUNT + ty * TILE_GRID + tx
+    assign[i] = bid
+    counts[bid]++
+
+    const lx0 = x0 < x1 ? x0 : x1
+    const lx1 = x0 > x1 ? x0 : x1
+    const ly0 = y0 < y1 ? y0 : y1
+    const ly1 = y0 > y1 ? y0 : y1
+    if (lx0 < bMinX[bid]) bMinX[bid] = lx0
+    if (ly0 < bMinY[bid]) bMinY[bid] = ly0
+    if (lx1 > bMaxX[bid]) bMaxX[bid] = lx1
+    if (ly1 > bMaxY[bid]) bMaxY[bid] = ly1
+  }
+
+  const offsets = new Int32Array(totalBuckets)
+  const buckets: DrawBucket[] = []
+  let cur = 0
+  for (let bid = 0; bid < totalBuckets; bid++) {
+    const c = counts[bid]
+    offsets[bid] = cur
+    if (c > 0) {
+      const layerGroup = Math.floor(bid / TILE_COUNT)
+      const dg = Math.floor(layerGroup / MAX_METAL_SLOTS)
+      const slot = layerGroup % MAX_METAL_SLOTS
+      buckets.push({
+        offset: cur,
+        count: c,
+        layerMask: 1 << slot,
+        isContext: isDiffMode && dg === 0,
+        minX: bMinX[bid],
+        minY: bMinY[bid],
+        maxX: bMaxX[bid],
+        maxY: bMaxY[bid],
+      })
+      cur += c
+    }
+  }
+
+  const writeCursor = new Int32Array(offsets)
+  const sorted = new Float32Array(count * 6)
+  for (let i = 0; i < count; i++) {
+    const bid = assign[i]
+    const dst = writeCursor[bid]++ * 6
+    const s = i * 6
+    sorted[dst] = src[s]
+    sorted[dst + 1] = src[s + 1]
+    sorted[dst + 2] = src[s + 2]
+    sorted[dst + 3] = src[s + 3]
+    sorted[dst + 4] = src[s + 4]
+    sorted[dst + 5] = src[s + 5]
+  }
+  return { sorted, buckets, maxWidthUm }
+}
+
+function buildSortedViaBuffer(
+  src: Float32Array,
+  count: number,
+  isDiffMode: boolean,
+): { sorted: Float32Array; buckets: DrawBucket[] } {
+  if (count <= 0) {
+    return { sorted: new Float32Array(0), buckets: [] }
+  }
+  let gMinX = Infinity
+  let gMinY = Infinity
+  let gMaxX = -Infinity
+  let gMaxY = -Infinity
+  for (let i = 0; i < count; i++) {
+    const b = i * 4
+    const x = src[b]
+    const y = src[b + 1]
+    if (x < gMinX) gMinX = x
+    if (y < gMinY) gMinY = y
+    if (x > gMaxX) gMaxX = x
+    if (y > gMaxY) gMaxY = y
+  }
+
+  const spanX = Math.max(1e-4, gMaxX - gMinX)
+  const spanY = Math.max(1e-4, gMaxY - gMinY)
+  const invSpanX = TILE_GRID / spanX
+  const invSpanY = TILE_GRID / spanY
+  const diffGroups = isDiffMode ? 2 : 1
+  const totalBuckets = diffGroups * MAX_METAL_SLOTS * TILE_COUNT
+
+  const counts = new Int32Array(totalBuckets)
+  const bLayerMask = new Int32Array(totalBuckets)
+  const bMinX = new Float32Array(totalBuckets).fill(Infinity)
+  const bMinY = new Float32Array(totalBuckets).fill(Infinity)
+  const bMaxX = new Float32Array(totalBuckets).fill(-Infinity)
+  const bMaxY = new Float32Array(totalBuckets).fill(-Infinity)
+  const assign = new Uint16Array(count)
+
+  for (let i = 0; i < count; i++) {
+    const b = i * 4
+    const x = src[b]
+    const y = src[b + 1]
+    const fl = Math.min(MAX_METAL_SLOTS - 1, Math.max(0, Math.round(src[b + 2]) & 0xff))
+    const packed = Math.round(src[b + 3])
+    const tl = Math.min(MAX_METAL_SLOTS - 1, Math.max(0, packed & 0xff))
+    const tag = (packed >> 8) & 0xff
+    const dg = isDiffMode ? (tag === 0 ? 0 : 1) : 0
+    const primarySlot = fl > tl ? fl : tl
+    const tx = Math.min(TILE_GRID - 1, Math.max(0, Math.floor((x - gMinX) * invSpanX)))
+    const ty = Math.min(TILE_GRID - 1, Math.max(0, Math.floor((y - gMinY) * invSpanY)))
+    const bid = (dg * MAX_METAL_SLOTS + primarySlot) * TILE_COUNT + ty * TILE_GRID + tx
+    assign[i] = bid
+    counts[bid]++
+    bLayerMask[bid] |= (1 << fl) | (1 << tl)
+    if (x < bMinX[bid]) bMinX[bid] = x
+    if (y < bMinY[bid]) bMinY[bid] = y
+    if (x > bMaxX[bid]) bMaxX[bid] = x
+    if (y > bMaxY[bid]) bMaxY[bid] = y
+  }
+
+  const offsets = new Int32Array(totalBuckets)
+  const buckets: DrawBucket[] = []
+  let cur = 0
+  for (let bid = 0; bid < totalBuckets; bid++) {
+    const c = counts[bid]
+    offsets[bid] = cur
+    if (c > 0) {
+      const layerGroup = Math.floor(bid / TILE_COUNT)
+      const dg = Math.floor(layerGroup / MAX_METAL_SLOTS)
+      buckets.push({
+        offset: cur,
+        count: c,
+        layerMask: bLayerMask[bid],
+        isContext: isDiffMode && dg === 0,
+        minX: bMinX[bid],
+        minY: bMinY[bid],
+        maxX: bMaxX[bid],
+        maxY: bMaxY[bid],
+      })
+      cur += c
+    }
+  }
+
+  const writeCursor = new Int32Array(offsets)
+  const sorted = new Float32Array(count * 4)
+  for (let i = 0; i < count; i++) {
+    const bid = assign[i]
+    const dst = writeCursor[bid]++ * 4
+    const s = i * 4
+    sorted[dst] = src[s]
+    sorted[dst + 1] = src[s + 1]
+    sorted[dst + 2] = src[s + 2]
+    sorted[dst + 3] = src[s + 3]
+  }
+  return { sorted, buckets }
+}
+
 interface NetRouteGlState {
   gl: WebGL2RenderingContext
+  multiDrawInstancedExt: WebGLMultiDrawInstancedBaseVertexBaseInstance | null
   wireProg: WebGLProgram
   viaProg: WebGLProgram
   wireVao: WebGLVertexArrayObject
@@ -348,8 +616,10 @@ interface NetRouteGlState {
   viaBuf: WebGLBuffer
   // Cached uniform locations
   wLoc: {
-    vb: WebGLUniformLocation | null
+    vbOrigin: WebGLUniformLocation | null
+    camScale: WebGLUniformLocation | null
     viewportPx: WebGLUniformLocation | null
+    invViewport2: WebGLUniformLocation | null
     dpr: WebGLUniformLocation | null
     layerMask: WebGLUniformLocation | null
     opacity: WebGLUniformLocation | null
@@ -360,8 +630,10 @@ interface NetRouteGlState {
     diffColors: WebGLUniformLocation | null
   }
   vLoc: {
-    vb: WebGLUniformLocation | null
+    vbOrigin: WebGLUniformLocation | null
+    camScale: WebGLUniformLocation | null
     viewportPx: WebGLUniformLocation | null
+    invViewport2: WebGLUniformLocation | null
     dpr: WebGLUniformLocation | null
     layerMask: WebGLUniformLocation | null
     opacity: WebGLUniformLocation | null
@@ -380,11 +652,22 @@ export class NetRouteOverlayRenderer {
   private uploadedBuffer: NetRouteRenderBuffer | null = null
   private uploadedSegCount = 0
   private uploadedViaCount = 0
+  private wireBuckets: DrawBucket[] = []
+  private viaBuckets: DrawBucket[] = []
+  private maxWireWidthUm = 0.2
+  private maxViaWidthUm = 0.2
   private metalColorVec = new Float32Array(MAX_METAL_SLOTS * 3)
   private metalWidthVec = new Float32Array(MAX_METAL_SLOTS).fill(0.08)
   private metalPaletteKey = ''
   private maxViewportW = 8192
   private maxViewportH = 8192
+  // Reusable multi-draw scratch arrays (zero per-frame heap allocation)
+  private mdFirsts = new Int32Array(MAX_MULTI_DRAW_RUNS)
+  private mdCounts = new Int32Array(MAX_MULTI_DRAW_RUNS).fill(4)
+  private mdInstCounts = new Int32Array(MAX_MULTI_DRAW_RUNS)
+  private mdBaseInsts = new Uint32Array(MAX_MULTI_DRAW_RUNS)
+  private lastRenderData: NetRouteRenderBuffer | null = null
+  private lastRenderParams: NetRouteRenderParams | null = null
   public lastDrawMs = 0
 
   constructor(canvas: HTMLCanvasElement) {
@@ -392,14 +675,20 @@ export class NetRouteOverlayRenderer {
     try {
       const gl = canvas.getContext('webgl2', {
         alpha: true,
-        antialias: true,
-        preserveDrawingBuffer: true,
-        premultipliedAlpha: false,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+        premultipliedAlpha: true,
+        powerPreference: 'high-performance',
       })
       if (!gl) {
         this.use2d = true
         return
       }
+      const multiDrawInstancedExt = gl.getExtension(
+        'WEBGL_multi_draw_instanced_base_vertex_base_instance',
+      ) as WebGLMultiDrawInstancedBaseVertexBaseInstance | null
       const wireProg = linkProgram(gl, ROUTE_WIRE_VS, ROUTE_WIRE_FS)
       const viaProg = linkProgram(gl, ROUTE_VIA_VS, ROUTE_VIA_FS)
 
@@ -433,6 +722,7 @@ export class NetRouteOverlayRenderer {
 
       this.glState = {
         gl,
+        multiDrawInstancedExt,
         wireProg,
         viaProg,
         wireVao,
@@ -440,8 +730,10 @@ export class NetRouteOverlayRenderer {
         viaVao,
         viaBuf,
         wLoc: {
-          vb: gl.getUniformLocation(wireProg, 'u_vb'),
+          vbOrigin: gl.getUniformLocation(wireProg, 'u_vbOrigin'),
+          camScale: gl.getUniformLocation(wireProg, 'u_camScale'),
           viewportPx: gl.getUniformLocation(wireProg, 'u_viewportPx'),
+          invViewport2: gl.getUniformLocation(wireProg, 'u_invViewport2'),
           dpr: gl.getUniformLocation(wireProg, 'u_dpr'),
           layerMask: gl.getUniformLocation(wireProg, 'u_layerMask'),
           opacity: gl.getUniformLocation(wireProg, 'u_opacity'),
@@ -452,8 +744,10 @@ export class NetRouteOverlayRenderer {
           diffColors: gl.getUniformLocation(wireProg, 'u_diffColors[0]'),
         },
         vLoc: {
-          vb: gl.getUniformLocation(viaProg, 'u_vb'),
+          vbOrigin: gl.getUniformLocation(viaProg, 'u_vbOrigin'),
+          camScale: gl.getUniformLocation(viaProg, 'u_camScale'),
           viewportPx: gl.getUniformLocation(viaProg, 'u_viewportPx'),
+          invViewport2: gl.getUniformLocation(viaProg, 'u_invViewport2'),
           dpr: gl.getUniformLocation(viaProg, 'u_dpr'),
           layerMask: gl.getUniformLocation(viaProg, 'u_layerMask'),
           opacity: gl.getUniformLocation(viaProg, 'u_opacity'),
@@ -474,6 +768,7 @@ export class NetRouteOverlayRenderer {
   }
 
   public clear(): void {
+    this.lastRenderData = null
     if (this.glState) {
       const { gl } = this.glState
       gl.viewport(0, 0, this.canvas.width, this.canvas.height)
@@ -482,6 +777,12 @@ export class NetRouteOverlayRenderer {
     } else {
       const ctx = this.canvas.getContext('2d')
       if (ctx) ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
+    }
+  }
+
+  public redrawLast(): void {
+    if (this.lastRenderParams) {
+      this.render(this.lastRenderData, this.lastRenderParams)
     }
   }
 
@@ -517,19 +818,81 @@ export class NetRouteOverlayRenderer {
         if (inferredMinW[li] === 0 || w < inferredMinW[li]) inferredMinW[li] = w
       }
     }
+    let maxViaW = 0.08
     for (let i = 0; i < MAX_METAL_SLOTS; i++) {
       const w = widths && i < widths.length ? widths[i] : 0
-      this.metalWidthVec[i] = w > 0 ? w : (inferredMinW[i] > 0 ? inferredMinW[i] : 0.08)
+      const resolved = w > 0 ? w : (inferredMinW[i] > 0 ? inferredMinW[i] : 0.08)
+      this.metalWidthVec[i] = resolved
+      if (resolved > maxViaW) maxViaW = resolved
     }
-    if (!this.glState) return
+    this.maxViaWidthUm = maxViaW
+
+    if (!this.glState) {
+      this.wireBuckets = []
+      this.viaBuckets = []
+      return
+    }
     const { gl, wireBuf, viaBuf } = this.glState
+    const isDiffMode = data.meta.mode === 'diff'
+
+    const segBuilt = buildSortedSegmentBuffer(data.segFloats, data.segCount, isDiffMode)
+    this.wireBuckets = segBuilt.buckets
+    this.maxWireWidthUm = Math.max(0.1, segBuilt.maxWidthUm)
     gl.bindBuffer(gl.ARRAY_BUFFER, wireBuf)
-    gl.bufferData(gl.ARRAY_BUFFER, data.segFloats, gl.DYNAMIC_DRAW)
+    gl.bufferData(gl.ARRAY_BUFFER, segBuilt.sorted, gl.STATIC_DRAW)
+
+    const viaBuilt = buildSortedViaBuffer(data.viaFloats, data.viaCount, isDiffMode)
+    this.viaBuckets = viaBuilt.buckets
     gl.bindBuffer(gl.ARRAY_BUFFER, viaBuf)
-    gl.bufferData(gl.ARRAY_BUFFER, data.viaFloats, gl.DYNAMIC_DRAW)
+    gl.bufferData(gl.ARRAY_BUFFER, viaBuilt.sorted, gl.STATIC_DRAW)
+  }
+
+  private collectVisibleRuns(
+    buckets: DrawBucket[],
+    layerMask: number,
+    skipContext: boolean,
+    viewX0: number,
+    viewY0: number,
+    viewX1: number,
+    viewY1: number,
+  ): number {
+    let runCount = 0
+    let curStart = -1
+    let curLen = 0
+    const firsts = this.mdFirsts
+    const instCounts = this.mdInstCounts
+    const baseInsts = this.mdBaseInsts
+    for (let i = 0; i < buckets.length; i++) {
+      const b = buckets[i]
+      if ((b.layerMask & layerMask) === 0) continue
+      if (skipContext && b.isContext) continue
+      if (b.maxX < viewX0 || b.minX > viewX1 || b.maxY < viewY0 || b.minY > viewY1) continue
+      if (curStart >= 0 && curStart + curLen === b.offset) {
+        curLen += b.count
+      } else {
+        if (curStart >= 0) {
+          firsts[runCount] = 0
+          instCounts[runCount] = curLen
+          baseInsts[runCount] = curStart
+          runCount++
+          if (runCount >= MAX_MULTI_DRAW_RUNS - 1) break
+        }
+        curStart = b.offset
+        curLen = b.count
+      }
+    }
+    if (curStart >= 0 && runCount < MAX_MULTI_DRAW_RUNS) {
+      firsts[runCount] = 0
+      instCounts[runCount] = curLen
+      baseInsts[runCount] = curStart
+      runCount++
+    }
+    return runCount
   }
 
   public render(data: NetRouteRenderBuffer | null, params: NetRouteRenderParams): void {
+    this.lastRenderData = data
+    this.lastRenderParams = params
     const t0 = performance.now()
     let dpr = Math.min(2, window.devicePixelRatio || 1)
     let fbW = Math.max(1, Math.round(params.width * dpr))
@@ -571,60 +934,146 @@ export class NetRouteOverlayRenderer {
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
     gl.enable(gl.BLEND)
-    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
-    const diffColors = params.darkMode
-      ? new Float32Array([
-          0.58, 0.64, 0.72, // 0: context slate
-          0.20, 0.83, 0.60, // 1: added emerald
-          0.97, 0.44, 0.44, // 2: removed rose
-          0.13, 0.83, 0.93, // 3: modified new cyan
-          0.98, 0.57, 0.24, // 4: modified old orange
-        ])
-      : new Float32Array([
-          0.45, 0.52, 0.62, // 0: context slate
-          0.06, 0.68, 0.46, // 1: added emerald
-          0.88, 0.20, 0.25, // 2: removed rose
-          0.02, 0.58, 0.80, // 3: modified new cyan
-          0.92, 0.42, 0.08, // 4: modified old orange
-        ])
+    const diffColors = params.darkMode ? DIFF_COLORS_DARK : DIFF_COLORS_LIGHT
     const colorModeInt = params.colorMode === 'diff' ? 1 : 0
     const showDiffCtxInt = params.showDiffContext ? 1 : 0
     const minWirePx = params.minWirePx ?? 1.25
 
-    if (this.uploadedSegCount > 0) {
-      gl.useProgram(st.wireProg)
-      gl.uniform4f(st.wLoc.vb, params.vbX, params.vbY, params.vbW, params.vbH)
-      gl.uniform2f(st.wLoc.viewportPx, fbW, fbH)
-      gl.uniform1f(st.wLoc.dpr, dpr)
-      gl.uniform1i(st.wLoc.layerMask, params.layerMask)
-      gl.uniform1f(st.wLoc.opacity, params.opacity)
-      gl.uniform1i(st.wLoc.colorMode, colorModeInt)
-      gl.uniform1i(st.wLoc.showDiffContext, showDiffCtxInt)
-      gl.uniform1f(st.wLoc.minWirePx, minWirePx)
-      gl.uniform3fv(st.wLoc.metalColors, this.metalColorVec)
-      gl.uniform3fv(st.wLoc.diffColors, diffColors)
-      gl.bindVertexArray(st.wireVao)
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.uploadedSegCount)
+    const safeVbW = Math.max(1e-4, params.vbW)
+    const safeVbH = Math.max(1e-4, params.vbH)
+    const scaleX = fbW / safeVbW
+    const scaleY = fbH / safeVbH
+    const invFbW2 = 2.0 / fbW
+    const invFbH2 = 2.0 / fbH
+
+    // CAD viewport bounds padded generously for wide wires & min-pixel endcaps
+    const umPerFbPx = safeVbW / fbW
+    const wirePadUm = Math.max(this.maxWireWidthUm, 6.0 * dpr * umPerFbPx)
+    const cadX0 = params.vbX - wirePadUm
+    const cadX1 = params.vbX + safeVbW + wirePadUm
+    const cadY0 = -(params.vbY + safeVbH) - wirePadUm
+    const cadY1 = -params.vbY + wirePadUm
+    const skipContext = colorModeInt === 1 && showDiffCtxInt === 0
+
+    if (this.uploadedSegCount > 0 && params.layerMask !== 0) {
+      const wireRuns = this.collectVisibleRuns(
+        this.wireBuckets,
+        params.layerMask,
+        skipContext,
+        cadX0,
+        cadY0,
+        cadX1,
+        cadY1,
+      )
+      if (wireRuns > 0) {
+        gl.useProgram(st.wireProg)
+        gl.uniform2f(st.wLoc.vbOrigin, params.vbX, params.vbY)
+        gl.uniform2f(st.wLoc.camScale, scaleX, scaleY)
+        gl.uniform2f(st.wLoc.viewportPx, fbW, fbH)
+        gl.uniform2f(st.wLoc.invViewport2, invFbW2, invFbH2)
+        gl.uniform1f(st.wLoc.dpr, dpr)
+        gl.uniform1i(st.wLoc.layerMask, params.layerMask)
+        gl.uniform1f(st.wLoc.opacity, params.opacity)
+        gl.uniform1i(st.wLoc.colorMode, colorModeInt)
+        gl.uniform1i(st.wLoc.showDiffContext, showDiffCtxInt)
+        gl.uniform1f(st.wLoc.minWirePx, minWirePx)
+        gl.uniform3fv(st.wLoc.metalColors, this.metalColorVec)
+        gl.uniform3fv(st.wLoc.diffColors, diffColors)
+        gl.bindVertexArray(st.wireVao)
+        if (wireRuns === 1 && this.mdBaseInsts[0] === 0) {
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.mdInstCounts[0])
+        } else if (st.multiDrawInstancedExt) {
+          st.multiDrawInstancedExt.multiDrawArraysInstancedBaseInstanceWEBGL(
+            gl.TRIANGLE_STRIP,
+            this.mdFirsts,
+            0,
+            this.mdCounts,
+            0,
+            this.mdInstCounts,
+            0,
+            this.mdBaseInsts,
+            0,
+            wireRuns,
+          )
+        } else {
+          gl.bindBuffer(gl.ARRAY_BUFFER, st.wireBuf)
+          for (let r = 0; r < wireRuns; r++) {
+            const byteOff = this.mdBaseInsts[r] * 24
+            gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 24, byteOff)
+            gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, byteOff + 16)
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.mdInstCounts[r])
+          }
+          if (this.mdBaseInsts[wireRuns - 1] !== 0) {
+            gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 24, 0)
+            gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 16)
+          }
+        }
+      }
     }
 
-    // Draw vias when requested and zoom isn't completely macro-out (unless diff/small set)
-    const pxPerUm = fbW / Math.max(1e-4, params.vbW)
-    const drawVias = params.showVias && this.uploadedViaCount > 0 && (pxPerUm >= 0.5 || this.uploadedViaCount <= 25_000)
+    // Draw vias when requested and zoom makes them distinguishable (skip dense sub-pixel via overdraw when far zoomed out)
+    const cssPxPerUm = params.width / safeVbW
+    const viaZoomOk = this.uploadedViaCount <= 25_000
+      ? true
+      : this.uploadedViaCount <= 60_000
+        ? cssPxPerUm >= 0.8
+        : cssPxPerUm >= (colorModeInt === 1 ? 0.8 : 1.8)
+    const drawVias = params.showVias && this.uploadedViaCount > 0 && params.layerMask !== 0 && viaZoomOk
     if (drawVias) {
-      gl.useProgram(st.viaProg)
-      gl.uniform4f(st.vLoc.vb, params.vbX, params.vbY, params.vbW, params.vbH)
-      gl.uniform2f(st.vLoc.viewportPx, fbW, fbH)
-      gl.uniform1f(st.vLoc.dpr, dpr)
-      gl.uniform1i(st.vLoc.layerMask, params.layerMask)
-      gl.uniform1f(st.vLoc.opacity, params.opacity)
-      gl.uniform1i(st.vLoc.colorMode, colorModeInt)
-      gl.uniform1i(st.vLoc.showDiffContext, showDiffCtxInt)
-      gl.uniform3fv(st.vLoc.metalColors, this.metalColorVec)
-      gl.uniform3fv(st.vLoc.diffColors, diffColors)
-      gl.uniform1fv(st.vLoc.layerWidthsUm, this.metalWidthVec)
-      gl.bindVertexArray(st.viaVao)
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.uploadedViaCount)
+      const viaPadUm = Math.max(this.maxViaWidthUm * 1.2, 8.0 * dpr * umPerFbPx)
+      const viaRuns = this.collectVisibleRuns(
+        this.viaBuckets,
+        params.layerMask,
+        skipContext,
+        params.vbX - viaPadUm,
+        -(params.vbY + safeVbH) - viaPadUm,
+        params.vbX + safeVbW + viaPadUm,
+        -params.vbY + viaPadUm,
+      )
+      if (viaRuns > 0) {
+        gl.useProgram(st.viaProg)
+        gl.uniform2f(st.vLoc.vbOrigin, params.vbX, params.vbY)
+        gl.uniform2f(st.vLoc.camScale, scaleX, scaleY)
+        gl.uniform2f(st.vLoc.viewportPx, fbW, fbH)
+        gl.uniform2f(st.vLoc.invViewport2, invFbW2, invFbH2)
+        gl.uniform1f(st.vLoc.dpr, dpr)
+        gl.uniform1i(st.vLoc.layerMask, params.layerMask)
+        gl.uniform1f(st.vLoc.opacity, params.opacity)
+        gl.uniform1i(st.vLoc.colorMode, colorModeInt)
+        gl.uniform1i(st.vLoc.showDiffContext, showDiffCtxInt)
+        gl.uniform3fv(st.vLoc.metalColors, this.metalColorVec)
+        gl.uniform3fv(st.vLoc.diffColors, diffColors)
+        gl.uniform1fv(st.vLoc.layerWidthsUm, this.metalWidthVec)
+        gl.bindVertexArray(st.viaVao)
+        if (viaRuns === 1 && this.mdBaseInsts[0] === 0) {
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.mdInstCounts[0])
+        } else if (st.multiDrawInstancedExt) {
+          st.multiDrawInstancedExt.multiDrawArraysInstancedBaseInstanceWEBGL(
+            gl.TRIANGLE_STRIP,
+            this.mdFirsts,
+            0,
+            this.mdCounts,
+            0,
+            this.mdInstCounts,
+            0,
+            this.mdBaseInsts,
+            0,
+            viaRuns,
+          )
+        } else {
+          gl.bindBuffer(gl.ARRAY_BUFFER, st.viaBuf)
+          for (let r = 0; r < viaRuns; r++) {
+            const byteOff = this.mdBaseInsts[r] * 16
+            gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, byteOff)
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.mdInstCounts[r])
+          }
+          if (this.mdBaseInsts[viaRuns - 1] !== 0) {
+            gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0)
+          }
+        }
+      }
     }
 
     gl.bindVertexArray(null)
@@ -734,6 +1183,8 @@ export class NetRouteOverlayRenderer {
   }
 
   public dispose(): void {
+    this.lastRenderData = null
+    this.lastRenderParams = null
     if (!this.glState) return
     const { gl, wireProg, viaProg, wireVao, wireBuf, viaVao, viaBuf } = this.glState
     gl.deleteBuffer(wireBuf)
@@ -742,8 +1193,11 @@ export class NetRouteOverlayRenderer {
     gl.deleteVertexArray(viaVao)
     gl.deleteProgram(wireProg)
     gl.deleteProgram(viaProg)
+    try { gl.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* ignore */ }
     this.glState = null
     this.uploadedBuffer = null
+    this.wireBuckets = []
+    this.viaBuckets = []
   }
 }
 

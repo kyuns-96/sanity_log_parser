@@ -1,4 +1,4 @@
-import { type MouseEvent } from 'react'
+import { memo, useMemo, useRef, type MouseEvent, type RefObject } from 'react'
 import { largestInteriorRect, macroWorldPolygon, offsetPolygonHalo, orientedSize, pin1Offset, pointInPolygon, type BlockageKind, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type ReviewPin } from '../floorplanApi'
 import { moduleLayerFocusKey, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
@@ -14,6 +14,321 @@ import { RulerOverlay } from './RulerOverlay'
 import { type BlockageTransformDraft } from './BlockageAndHaloOverlay'
 import { blockageBbox, isBlockageRegion } from './blockageModel'
 import { highlightedEntryToFallbackCell, type SelectedCellItem } from './cellPaintOverlay'
+
+interface PrecomputedMacroSvg {
+  m: EffectiveMacroBox
+  kind: MacroKind
+  ow: number
+  oh: number
+  rx: number
+  ry: number
+  isPoly: boolean
+  worldPoly: [number, number][] | null
+  polyPoints: string
+  hl: number
+  hb: number
+  hr: number
+  ht: number
+  hasHalo: boolean
+  haloPoints: string
+  ncx: number
+  ncy: number
+  ix: number
+  iy: number
+  p1SnapPt: [number, number] | null
+  labX0: number
+  labY0: number
+  labX1: number
+  labY1: number
+  shortName: string
+}
+
+interface HardMacrosSvgHandlers {
+  onMacroMouseDown: (e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) => void
+  onMacroHover: (e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) => void
+  setHoveredName: import('react').Dispatch<import('react').SetStateAction<string>>
+}
+
+interface HardMacrosSvgLayerProps {
+  macros: PrecomputedMacroSvg[]
+  outOfBounds: Set<string>
+  overlapping: Set<string>
+  uid: string
+  k: number
+  lod: import('../moduleContours').ModuleLodTier
+  isDarkTheme: boolean
+  ctsActive: boolean
+  ctsLongestSinksActive: boolean
+  showHalo: boolean
+  showNotches: boolean
+  showLabels: boolean
+  selectedInst: string
+  selectedSet: Set<string>
+  hoveredName: string
+  colorBy: ColorBy
+  activeFocusBist: string
+  activeFocusModule: string
+  hasModuleLayers: boolean
+  bistControllerMacroMap: Map<string, { bistGroup: string; color: string; controller: string }>
+  macroModuleMap: Map<string, ModuleLayer>
+  bistColorMap: Map<string, string>
+  ahbHighlightInsts: Set<string> | undefined
+  ctsMacroOutlineMap: Map<string, { color: string; isSelected: boolean; isSibling: boolean; dimmed: boolean; primarySinkIdx: number | null; outOfBound: boolean }>
+  cellOpacity: 1
+  handlersRef: RefObject<HardMacrosSvgHandlers>
+}
+
+/**
+ * Memoized hard-macro SVG layer that does NOT depend on pan (`vbX`/`vbY`), so 60-120fps panning
+ * skips reconciling hundreds/thousands of macro SVG nodes and never recomputes static polygon geometry.
+ */
+const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
+  macros,
+  outOfBounds,
+  overlapping,
+  uid,
+  k,
+  lod,
+  isDarkTheme,
+  ctsActive,
+  ctsLongestSinksActive,
+  showHalo,
+  showNotches,
+  showLabels,
+  selectedInst,
+  selectedSet,
+  hoveredName,
+  colorBy,
+  activeFocusBist,
+  activeFocusModule,
+  hasModuleLayers,
+  bistControllerMacroMap,
+  macroModuleMap,
+  bistColorMap,
+  ahbHighlightInsts,
+  ctsMacroOutlineMap,
+  cellOpacity,
+  handlersRef,
+}: HardMacrosSvgLayerProps) {
+  const px = (n: number) => n * k
+  const screen = (x: number, y: number) => `translate(${x} ${y}) scale(${k})`
+  return (
+    <>
+      {macros.map(pm => {
+        const {
+          m, kind, ow, oh, rx, ry, isPoly, worldPoly, polyPoints,
+          hl, hb, hr, ht, hasHalo, haloPoints, ncx, ncy, ix, iy, p1SnapPt,
+          labX0, labY0, labX1, labY1, shortName,
+        } = pm
+        const wPx = ow / k
+        const hPx = oh / k
+        const isSelected = m.inst_name === selectedInst || selectedSet.has(m.inst_name)
+        const isHovered = m.inst_name === hoveredName
+        const ctrlBistInfo = colorBy === 'bist' ? bistControllerMacroMap.get(m.inst_name) : undefined
+        const effBistGroup = m.bist_group || ctrlBistInfo?.bistGroup || ''
+        const isBistFocused = Boolean(activeFocusBist && effBistGroup === activeFocusBist)
+        const bistDimmed = Boolean(activeFocusBist && effBistGroup !== activeFocusBist)
+        const modLayer = !activeFocusBist ? macroModuleMap.get(m.inst_name) : undefined
+        const modFocusKey = modLayer ? moduleLayerFocusKey(modLayer) : ''
+        const isModFocused = Boolean(activeFocusModule && modLayer && (modFocusKey === activeFocusModule || modLayer.path === activeFocusModule))
+        const modDimmed = Boolean(activeFocusModule && hasModuleLayers && !isModFocused)
+        const dimmed = bistDimmed || modDimmed
+        const hasCollision = outOfBounds.has(m.inst_name) || overlapping.has(m.inst_name)
+        const bCol = colorBy === 'bist' && effBistGroup ? (ctrlBistInfo?.color || bistColorMap.get(effBistGroup)) : undefined
+        const isAhbHighlighted = Boolean(
+          ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
+          (ahbHighlightInsts.has(m.inst_name) || ahbHighlightInsts.has(shortName)),
+        )
+        const accentCol = modLayer ? modLayer.color : bCol
+        const ctsMacroEntry = (ctsActive || ctsLongestSinksActive) ? ctsMacroOutlineMap.get(m.inst_name) : undefined
+        const ctsMacroCol = ctsMacroEntry?.color
+        const ctsMacroDimmed = Boolean(ctsMacroEntry?.dimmed)
+        const line = hasCollision
+          ? 'var(--fp-danger)'
+          : m.unplaced
+            ? (isDarkTheme ? '#94a3b8' : '#64748b')
+            : ctsActive
+              ? (ctsMacroCol ? (ctsMacroDimmed ? hexWithAlpha(ctsMacroCol, 0.35) : ctsMacroCol) : 'var(--fp-cts-macro-line)')
+              : isAhbHighlighted
+                ? '#7c3aed'
+                : m.locked
+                  ? 'var(--fp-locked)'
+                  : accentCol
+                    || (ctsLongestSinksActive && ctsMacroCol
+                      ? (ctsMacroDimmed ? hexWithAlpha(ctsMacroCol, 0.38) : ctsMacroCol)
+                      : (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`))
+        const isMacroFilled = Boolean(modLayer && modLayer.fillStyle === 'fill')
+        const fill = ctsActive
+          ? (ctsMacroCol
+              ? hexWithAlpha(
+                  ctsMacroCol,
+                  ctsMacroEntry?.isSelected
+                    ? (isDarkTheme ? 0.36 : 0.26)
+                    : ctsMacroDimmed
+                      ? (isDarkTheme ? 0.08 : 0.05)
+                      : (isDarkTheme ? 0.26 : 0.16),
+                )
+              : 'var(--fp-cts-macro-fill)')
+          : modLayer
+            ? (isMacroFilled
+                ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
+                : `var(--fp-${kind}-fill)`)
+            : bCol
+              ? hexWithAlpha(bCol, isBistFocused ? Math.min(0.56, Math.max(0.26, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.20, cellOpacity * 0.42)))
+              : isAhbHighlighted
+                ? '#7c3aed18'
+                : (ctsLongestSinksActive && ctsMacroCol)
+                  ? hexWithAlpha(
+                      ctsMacroCol,
+                      ctsMacroEntry?.isSelected
+                        ? (isDarkTheme ? 0.28 : 0.18)
+                        : ctsMacroDimmed
+                          ? (isDarkTheme ? 0.05 : 0.03)
+                          : (isDarkTheme ? 0.14 : 0.08),
+                    )
+                  : `var(--fp-${kind}-fill)`
+        const notch = Math.min(px(10), Math.min(ow, oh) * 0.3)
+        const labWPx = (labX1 - labX0) / k
+        const labHPx = (labY1 - labY0) / k
+        const showName = showLabels && labWPx > 44 && labHPx > 20
+        const showMaster = showName && labHPx > 40
+        const strokePx = ctsActive
+          ? (ctsMacroEntry?.isSelected ? 2.6 : ctsMacroCol ? (ctsMacroDimmed ? 1.1 : 2.2) : isSelected || isHovered ? 1.5 : 0.85)
+          : isAhbHighlighted
+            ? 2.75
+            : modLayer && !isMacroFilled
+              ? (isModFocused || isSelected ? 3.0 : isHovered ? 2.6 : 2.25)
+              : isSelected || isBistFocused || isModFocused
+                ? 2
+                : isHovered
+                  ? 1.75
+                  : m.changed
+                    ? 1.5
+                    : modLayer || bCol
+                      ? 1.35
+                      : (ctsLongestSinksActive && ctsMacroCol)
+                        ? (ctsMacroEntry?.isSelected ? 2.2 : ctsMacroDimmed ? 1.0 : 1.6)
+                        : 1
+        const selPolyPoints = isSelected && worldPoly
+          ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
+          : ''
+
+        return (
+          <g
+            key={m.inst_name}
+            className={`fp-macro-node${m.locked ? ' is-locked' : ''}`}
+            onMouseDown={e => { handlersRef.current.setHoveredName(''); handlersRef.current.onMacroMouseDown(e, m) }}
+            onMouseEnter={e => handlersRef.current.onMacroHover(e, m)}
+            onMouseMove={e => handlersRef.current.onMacroHover(e, m)}
+            onMouseLeave={() => handlersRef.current.setHoveredName(prev => (prev === m.inst_name ? '' : prev))}
+          >
+            {isPoly ? (
+              <polygon points={polyPoints} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
+            ) : (
+              <rect x={rx} y={ry} width={ow} height={oh} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
+            )}
+            <g opacity={dimmed ? 0.28 : m.unplaced ? 0.82 : 1}>
+              {!ctsActive && showHalo && hasHalo && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
+                isPoly ? (
+                  <polygon
+                    points={haloPoints}
+                    className="fp-halo"
+                    strokeDasharray={`${px(2)} ${px(2)}`}
+                    strokeWidth={px(1)}
+                  />
+                ) : (
+                  <rect
+                    x={rx - hl}
+                    y={ry - ht}
+                    width={ow + hl + hr}
+                    height={oh + hb + ht}
+                    className="fp-halo"
+                    strokeDasharray={`${px(2)} ${px(2)}`}
+                    strokeWidth={px(1)}
+                  />
+                )
+              )}
+              {isPoly ? (
+                <polygon
+                  points={polyPoints}
+                  style={{ fill, stroke: line }}
+                  strokeDasharray={m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                  strokeWidth={px(strokePx)}
+                  strokeLinejoin="miter"
+                />
+              ) : (
+                <rect
+                  x={rx}
+                  y={ry}
+                  width={ow}
+                  height={oh}
+                  style={{ fill, stroke: line }}
+                  strokeDasharray={m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined}
+                  strokeWidth={px(strokePx)}
+                />
+              )}
+              {hasCollision && (
+                isPoly ? (
+                  <polygon points={polyPoints} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
+                ) : (
+                  <rect x={rx} y={ry} width={ow} height={oh} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
+                )
+              )}
+              {!ctsActive && showNotches && notch > 0 && (lod !== 'coarse' || Math.min(wPx, hPx) >= 12) && (
+                p1SnapPt ? (
+                  <circle
+                    cx={p1SnapPt[0]}
+                    cy={-p1SnapPt[1]}
+                    r={Math.min(px(4), Math.min(ow, oh) * 0.12)}
+                    style={{ fill: line }}
+                    pointerEvents="none"
+                  />
+                ) : (
+                  <polygon
+                    points={`${ncx},${ncy} ${ncx + ix * notch},${ncy} ${ncx},${ncy + iy * notch}`}
+                    style={{ fill: line }}
+                    pointerEvents="none"
+                  />
+                )
+              )}
+              {showName && (
+                <g transform={screen(labX0, -labY1)} pointerEvents="none" opacity={ctsActive ? (ctsMacroCol ? 0.84 : 0.48) : 1}>
+                  <text x={7} y={17} className="fp-macro-name">
+                    {truncate(`${shortName}${m.unplaced ? ' [UNP]' : m.changed ? ' Δ' : ''}`, Math.floor((labWPx - 14 - (m.locked ? 18 : 0)) / 7.3))}
+                  </text>
+                  {showMaster && !ctsActive && (
+                    <text x={7} y={32} className="fp-macro-master">{truncate(m.master, Math.floor((labWPx - 14) / 6.7))}</text>
+                  )}
+                </g>
+              )}
+              {m.locked && labWPx > 28 && labHPx > 24 && (
+                <g transform={screen(labX1, -labY1)} pointerEvents="none" className="fp-lock-badge">
+                  <rect x={-19} y={4} width={15} height={15} rx={3} />
+                  <path d="M-14.5 10.5V8.8a2 2 0 0 1 4 0v1.7" />
+                  <rect x={-15.75} y={10.5} width={6.5} height={5} rx={1} className="fp-lock-body" />
+                </g>
+              )}
+              {isSelected && (
+                <g pointerEvents="none" className="fp-selection">
+                  {isPoly ? (
+                    <polygon points={selPolyPoints} strokeWidth={px(1.4)} strokeLinejoin="miter" />
+                  ) : (
+                    <rect x={rx - px(3)} y={ry - px(3)} width={ow + px(6)} height={oh + px(6)} strokeWidth={px(1.25)} />
+                  )}
+                  {[[rx - px(3), ry - px(3)], [rx + ow + px(3), ry - px(3)], [rx - px(3), ry + oh + px(3)], [rx + ow + px(3), ry + oh + px(3)]].map(([hx, hy], hi) => (
+                    <g key={hi} transform={screen(hx, hy)}>
+                      <rect x={-3.5} y={-3.5} width={7} height={7} className="fp-handle" />
+                    </g>
+                  ))}
+                </g>
+              )}
+            </g>
+          </g>
+        )
+      })}
+    </>
+  )
+})
 
 export interface FloorplanSvgWorldProps {
   svgRef: import("react").RefObject<SVGSVGElement | null>
@@ -236,6 +551,77 @@ export function FloorplanSvgWorld({
   chopBox,
   commitRulers,
 }: FloorplanSvgWorldProps) {
+  const macroHandlersRef = useRef<HardMacrosSvgHandlers>({
+    onMacroMouseDown,
+    onMacroHover,
+    setHoveredName,
+  })
+  macroHandlersRef.current = { onMacroMouseDown, onMacroHover, setHoveredName }
+
+  const precomputedMacros = useMemo<PrecomputedMacroSvg[]>(() => {
+    return sandbox.effectiveMacros.map(m => {
+      const kind: MacroKind = KIND_LABEL[m.kind] ? m.kind : 'macro'
+      const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+      const rx = m.llx
+      const ry = -(m.lly + oh)
+      const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
+      const worldPoly = isPoly ? macroWorldPolygon(m) : null
+      const polyPoints = worldPoly ? worldPoly.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ') : ''
+      const [hl, hb, hr, ht] = m.halo_um
+      const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
+      const haloPoints = isPoly && worldPoly && hasHalo
+        ? offsetPolygonHalo(worldPoly, m.halo_um).map(([hx, hy]) => `${hx},${-hy}`).join(' ')
+        : ''
+      const [nx, ny] = pin1Offset(m.width, m.height, m.orient)
+      const p1UmX = m.llx + nx
+      const p1UmY = m.lly + ny
+      const ix = nx === 0 ? 1 : -1
+      const cadIy = ny === 0 ? 1 : -1
+      const iy = -cadIy
+      const p1InsidePoly = !worldPoly || (
+        pointInPolygon(p1UmX, p1UmY, worldPoly, true, 0.05) &&
+        pointInPolygon(p1UmX + ix * Math.min(0.5, ow * 0.05), p1UmY + cadIy * Math.min(0.5, oh * 0.05), worldPoly, true, 0.02)
+      )
+      let p1SnapPt: [number, number] | null = null
+      if (worldPoly && !p1InsidePoly) {
+        let bestD = Infinity
+        for (const pt of worldPoly) {
+          const d = (pt[0] - p1UmX) ** 2 + (pt[1] - p1UmY) ** 2
+          if (d < bestD) { bestD = d; p1SnapPt = pt }
+        }
+      }
+      const [labX0, labY0, labX1, labY1] = worldPoly ? largestInteriorRect(worldPoly) : [m.llx, m.lly, m.llx + ow, m.lly + oh]
+      const shortName = m.inst_name.split('/').pop() || m.inst_name
+      return {
+        m,
+        kind,
+        ow,
+        oh,
+        rx,
+        ry,
+        isPoly,
+        worldPoly,
+        polyPoints,
+        hl,
+        hb,
+        hr,
+        ht,
+        hasHalo,
+        haloPoints,
+        ncx: p1UmX,
+        ncy: -p1UmY,
+        ix,
+        iy,
+        p1SnapPt,
+        labX0,
+        labY0,
+        labX1,
+        labY1,
+        shortName,
+      }
+    })
+  }, [sandbox.effectiveMacros])
+
   return (
     <svg
           ref={svgRef}
@@ -591,249 +977,35 @@ export function FloorplanSvgWorld({
             )
           })()}
 
-          {/* Hard macros: SRAM / Macro / sub-block (BIST memories + controller macros colored without dashed boxes) */}
-          {sandbox.effectiveMacros.map(m => {
-            const kind: MacroKind = KIND_LABEL[m.kind] ? m.kind : 'macro'
-            const [ow, oh] = orientedSize(m.width, m.height, m.orient)
-            const rx = m.llx
-            const ry = -(m.lly + oh)
-            const wPx = ow / k
-            const hPx = oh / k
-            const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
-            const worldPoly = isPoly ? macroWorldPolygon(m) : null
-            const polyPoints = worldPoly ? worldPoly.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ') : ''
-            const isSelected = m.inst_name === selectedInst || selectedSet.has(m.inst_name)
-            const isHovered = m.inst_name === hoveredName
-            const ctrlBistInfo = colorBy === 'bist' ? bistControllerMacroMap.get(m.inst_name) : undefined
-            const effBistGroup = m.bist_group || ctrlBistInfo?.bistGroup || ''
-            const isBistFocused = Boolean(activeFocusBist && effBistGroup === activeFocusBist)
-            const bistDimmed = Boolean(activeFocusBist && effBistGroup !== activeFocusBist)
-            const modLayer = !activeFocusBist ? macroModuleMap.get(m.inst_name) : undefined
-            const modFocusKey = modLayer ? moduleLayerFocusKey(modLayer) : ''
-            const isModFocused = Boolean(activeFocusModule && modLayer && (modFocusKey === activeFocusModule || modLayer.path === activeFocusModule))
-            const modDimmed = Boolean(activeFocusModule && moduleLayers.length > 0 && !isModFocused)
-            const dimmed = bistDimmed || modDimmed
-            const hasCollision = sandbox.outOfBounds.has(m.inst_name) || sandbox.overlapping.has(m.inst_name)
-            const bCol = colorBy === 'bist' && effBistGroup ? (ctrlBistInfo?.color || bistColorMap.get(effBistGroup)) : undefined
-            const shortName = m.inst_name.split('/').pop() || m.inst_name
-            const isAhbHighlighted = Boolean(
-              ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
-              (ahbHighlightInsts.has(m.inst_name) || ahbHighlightInsts.has(shortName)),
-            )
-            const accentCol = modLayer ? modLayer.color : bCol
-            const ctsMacroEntry = (ctsActive || ctsLongestSinksActive) ? ctsMacroOutlineMap.get(m.inst_name) : undefined
-            const ctsMacroCol = ctsMacroEntry?.color
-            const ctsMacroDimmed = Boolean(ctsMacroEntry?.dimmed)
-            const line = hasCollision
-              ? 'var(--fp-danger)'
-              : m.unplaced
-                ? (isDarkTheme ? '#94a3b8' : '#64748b')
-                : ctsActive
-                  ? (ctsMacroCol ? (ctsMacroDimmed ? hexWithAlpha(ctsMacroCol, 0.35) : ctsMacroCol) : 'var(--fp-cts-macro-line)')
-                  : isAhbHighlighted
-                    ? '#7c3aed'
-                    : m.locked
-                      ? 'var(--fp-locked)'
-                      : accentCol
-                        || (ctsLongestSinksActive && ctsMacroCol
-                          ? (ctsMacroDimmed ? hexWithAlpha(ctsMacroCol, 0.38) : ctsMacroCol)
-                          : (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`))
-            const isMacroFilled = Boolean(modLayer && modLayer.fillStyle === 'fill')
-            const fill = ctsActive
-              ? (ctsMacroCol
-                  ? hexWithAlpha(
-                      ctsMacroCol,
-                      ctsMacroEntry?.isSelected
-                        ? (isDarkTheme ? 0.36 : 0.26)
-                        : ctsMacroDimmed
-                          ? (isDarkTheme ? 0.08 : 0.05)
-                          : (isDarkTheme ? 0.26 : 0.16),
-                    )
-                  : 'var(--fp-cts-macro-fill)')
-              : modLayer
-                ? (isMacroFilled
-                    ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
-                    : `var(--fp-${kind}-fill)`)
-                : bCol
-                  ? hexWithAlpha(bCol, isBistFocused ? Math.min(0.56, Math.max(0.26, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.20, cellOpacity * 0.42)))
-                  : isAhbHighlighted
-                    ? '#7c3aed18'
-                      : (ctsLongestSinksActive && ctsMacroCol)
-                        ? hexWithAlpha(
-                            ctsMacroCol,
-                            ctsMacroEntry?.isSelected
-                              ? (isDarkTheme ? 0.28 : 0.18)
-                              : ctsMacroDimmed
-                                ? (isDarkTheme ? 0.05 : 0.03)
-                                : (isDarkTheme ? 0.14 : 0.08),
-                          )
-                        : `var(--fp-${kind}-fill)`
-            const [hl, hb, hr, ht] = m.halo_um
-            const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
-            const haloPoints = isPoly && worldPoly && hasHalo
-              ? offsetPolygonHalo(worldPoly, m.halo_um).map(([hx, hy]) => `${hx},${-hy}`).join(' ')
-              : ''
-            const [nx, ny] = pin1Offset(m.width, m.height, m.orient)
-            const p1UmX = m.llx + nx
-            const p1UmY = m.lly + ny
-            const ix = nx === 0 ? 1 : -1
-            const cadIy = ny === 0 ? 1 : -1
-            const iy = -cadIy
-            const p1InsidePoly = !worldPoly || (
-              pointInPolygon(p1UmX, p1UmY, worldPoly, true, 0.05) &&
-              pointInPolygon(p1UmX + ix * Math.min(0.5, ow * 0.05), p1UmY + cadIy * Math.min(0.5, oh * 0.05), worldPoly, true, 0.02)
-            )
-            let p1SnapPt: [number, number] | null = null
-            if (worldPoly && !p1InsidePoly) {
-              let bestD = Infinity
-              for (const pt of worldPoly) {
-                const d = (pt[0] - p1UmX) ** 2 + (pt[1] - p1UmY) ** 2
-                if (d < bestD) { bestD = d; p1SnapPt = pt }
-              }
-            }
-            const notch = Math.min(px(10), Math.min(ow, oh) * 0.3)
-            const ncx = p1UmX
-            const ncy = -p1UmY
-            const [labX0, labY0, labX1, labY1] = worldPoly ? largestInteriorRect(worldPoly) : [m.llx, m.lly, m.llx + ow, m.lly + oh]
-            const labWPx = (labX1 - labX0) / k
-            const labHPx = (labY1 - labY0) / k
-            const showName = layers.labels && labWPx > 44 && labHPx > 20
-            const showMaster = showName && labHPx > 40
-            const strokePx = ctsActive
-              ? (ctsMacroEntry?.isSelected ? 2.6 : ctsMacroCol ? (ctsMacroDimmed ? 1.1 : 2.2) : isSelected || isHovered ? 1.5 : 0.85)
-              : isAhbHighlighted
-                ? 2.75
-                : modLayer && !isMacroFilled
-                  ? (isModFocused || isSelected ? 3.0 : isHovered ? 2.6 : 2.25)
-                  : isSelected || isBistFocused || isModFocused
-                    ? 2
-                    : isHovered
-                      ? 1.75
-                      : m.changed
-                        ? 1.5
-                        : modLayer || bCol
-                          ? 1.35
-                          : (ctsLongestSinksActive && ctsMacroCol)
-                            ? (ctsMacroEntry?.isSelected ? 2.2 : ctsMacroDimmed ? 1.0 : 1.6)
-                            : 1
-            const selPolyPoints = isSelected && worldPoly
-              ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
-              : ''
-
-            return (
-              <g
-                key={m.inst_name}
-                className={`fp-macro-node${m.locked ? ' is-locked' : ''}`}
-                onMouseDown={e => { setHoveredName(''); onMacroMouseDown(e, m) }}
-                onMouseEnter={e => onMacroHover(e, m)}
-                onMouseMove={e => onMacroHover(e, m)}
-                onMouseLeave={() => setHoveredName(prev => (prev === m.inst_name ? '' : prev))}
-              >
-                {/* Opaque solid die-paper backing stays opacity=1 even when dimmed so blockages behind never bleed through (0 SVG mask cost) */}
-                {isPoly ? (
-                  <polygon points={polyPoints} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
-                ) : (
-                  <rect x={rx} y={ry} width={ow} height={oh} style={{ fill: 'var(--fp-die)', stroke: 'none' }} pointerEvents="none" />
-                )}
-                <g opacity={dimmed ? 0.28 : m.unplaced ? 0.82 : 1}>
-                {!ctsActive && layers.halo && hasHalo && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
-                  isPoly ? (
-                    <polygon
-                      points={haloPoints}
-                      className="fp-halo"
-                      strokeDasharray={`${px(2)} ${px(2)}`}
-                      strokeWidth={px(1)}
-                    />
-                  ) : (
-                    <rect
-                      x={rx - hl}
-                      y={ry - ht}
-                      width={ow + hl + hr}
-                      height={oh + hb + ht}
-                      className="fp-halo"
-                      strokeDasharray={`${px(2)} ${px(2)}`}
-                      strokeWidth={px(1)}
-                    />
-                  )
-                )}
-                {isPoly ? (
-                  <polygon
-                    points={polyPoints}
-                    style={{ fill, stroke: line }}
-                    strokeDasharray={m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined}
-                    strokeWidth={px(strokePx)}
-                    strokeLinejoin="miter"
-                  />
-                ) : (
-                  <rect
-                    x={rx}
-                    y={ry}
-                    width={ow}
-                    height={oh}
-                    style={{ fill, stroke: line }}
-                    strokeDasharray={m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined}
-                    strokeWidth={px(strokePx)}
-                  />
-                )}
-                {hasCollision && (
-                  isPoly ? (
-                    <polygon points={polyPoints} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
-                  ) : (
-                    <rect x={rx} y={ry} width={ow} height={oh} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
-                  )
-                )}
-                {!ctsActive && layers.notches && notch > 0 && (lod !== 'coarse' || Math.min(wPx, hPx) >= 12) && (
-                  p1SnapPt ? (
-                    <circle
-                      cx={p1SnapPt[0]}
-                      cy={-p1SnapPt[1]}
-                      r={Math.min(px(4), Math.min(ow, oh) * 0.12)}
-                      style={{ fill: line }}
-                      pointerEvents="none"
-                    />
-                  ) : (
-                    <polygon
-                      points={`${ncx},${ncy} ${ncx + ix * notch},${ncy} ${ncx},${ncy + iy * notch}`}
-                      style={{ fill: line }}
-                      pointerEvents="none"
-                    />
-                  )
-                )}
-                {showName && (
-                  <g transform={screen(labX0, -labY1)} pointerEvents="none" opacity={ctsActive ? (ctsMacroCol ? 0.84 : 0.48) : 1}>
-                    <text x={7} y={17} className="fp-macro-name">
-                      {truncate(`${shortName}${m.unplaced ? ' [UNP]' : m.changed ? ' Δ' : ''}`, Math.floor((labWPx - 14 - (m.locked ? 18 : 0)) / 7.3))}
-                    </text>
-                    {showMaster && !ctsActive && (
-                      <text x={7} y={32} className="fp-macro-master">{truncate(m.master, Math.floor((labWPx - 14) / 6.7))}</text>
-                    )}
-                  </g>
-                )}
-                {m.locked && labWPx > 28 && labHPx > 24 && (
-                  <g transform={screen(labX1, -labY1)} pointerEvents="none" className="fp-lock-badge">
-                    <rect x={-19} y={4} width={15} height={15} rx={3} />
-                    <path d="M-14.5 10.5V8.8a2 2 0 0 1 4 0v1.7" />
-                    <rect x={-15.75} y={10.5} width={6.5} height={5} rx={1} className="fp-lock-body" />
-                  </g>
-                )}
-                {isSelected && (
-                  <g pointerEvents="none" className="fp-selection">
-                    {isPoly ? (
-                      <polygon points={selPolyPoints} strokeWidth={px(1.4)} strokeLinejoin="miter" />
-                    ) : (
-                      <rect x={rx - px(3)} y={ry - px(3)} width={ow + px(6)} height={oh + px(6)} strokeWidth={px(1.25)} />
-                    )}
-                    {[[rx - px(3), ry - px(3)], [rx + ow + px(3), ry - px(3)], [rx - px(3), ry + oh + px(3)], [rx + ow + px(3), ry + oh + px(3)]].map(([hx, hy], hi) => (
-                      <g key={hi} transform={screen(hx, hy)}>
-                        <rect x={-3.5} y={-3.5} width={7} height={7} className="fp-handle" />
-                      </g>
-                    ))}
-                  </g>
-                )}
-                </g>
-              </g>
-            )
-          })}
+          {/* Hard macros: SRAM / Macro / sub-block (memoized against pan updates for 60-120fps WebGL camera motion) */}
+          <HardMacrosSvgLayer
+            macros={precomputedMacros}
+            outOfBounds={sandbox.outOfBounds}
+            overlapping={sandbox.overlapping}
+            uid={uid}
+            k={k}
+            lod={lod}
+            isDarkTheme={isDarkTheme}
+            ctsActive={ctsActive}
+            ctsLongestSinksActive={ctsLongestSinksActive}
+            showHalo={layers.halo}
+            showNotches={layers.notches}
+            showLabels={layers.labels}
+            selectedInst={selectedInst}
+            selectedSet={selectedSet}
+            hoveredName={hoveredName}
+            colorBy={colorBy}
+            activeFocusBist={activeFocusBist}
+            activeFocusModule={activeFocusModule}
+            hasModuleLayers={moduleLayers.length > 0}
+            bistControllerMacroMap={bistControllerMacroMap}
+            macroModuleMap={macroModuleMap}
+            bistColorMap={bistColorMap}
+            ahbHighlightInsts={ahbHighlightInsts}
+            ctsMacroOutlineMap={ctsMacroOutlineMap}
+            cellOpacity={cellOpacity}
+            handlersRef={macroHandlersRef}
+          />
 
           {moduleShapes.map(({ layer, mr }) => (
             <g key={`mod-${layer.path}`} transform={screen(mr.cx, -mr.cy)} pointerEvents="none" className={`fp-mod-marker${layer.path === selectedModule ? ' is-focused' : ''}`} style={{ color: layer.color }}>

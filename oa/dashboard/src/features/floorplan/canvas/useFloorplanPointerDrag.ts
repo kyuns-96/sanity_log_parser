@@ -1,4 +1,4 @@
-import { useMemo, type MouseEvent } from 'react'
+import { useEffect, useMemo, useRef, type MouseEvent } from 'react'
 import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
@@ -284,6 +284,29 @@ export function useFloorplanPointerDrag({
   selectSingleOrToggleCell,
   scheduleCellHoverSettleProbe,
 }: UseFloorplanPointerDragParams) {
+  const panRafRef = useRef<number | null>(null)
+  const pendingPanRef = useRef<{ panX: number; panY: number } | null>(null)
+  useEffect(() => () => {
+    if (panRafRef.current !== null) {
+      window.cancelAnimationFrame(panRafRef.current)
+      panRafRef.current = null
+    }
+    pendingPanRef.current = null
+  }, [])
+
+  function flushPendingPan(): { panX: number; panY: number } | null {
+    if (panRafRef.current !== null) {
+      window.cancelAnimationFrame(panRafRef.current)
+      panRafRef.current = null
+    }
+    const p = pendingPanRef.current
+    pendingPanRef.current = null
+    if (p) {
+      setView(prev => (prev.panX === p.panX && prev.panY === p.panY ? prev : { ...prev, panX: p.panX, panY: p.panY }))
+    }
+    return p
+  }
+
   function hideMarquee() {
     const box = marqueeRef.current
     if (!box) return
@@ -1064,11 +1087,20 @@ export function useFloorplanPointerDrag({
     if (drag.kind === 'pan') {
       if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 3) drag.moved = true
       if (drag.moved) cameraMovingUntilRef.current = Math.max(cameraMovingUntilRef.current, performance.now() + 220)
-      setView(prev => ({
-        ...prev,
+      pendingPanRef.current = {
         panX: drag.origPan.x - (e.clientX - drag.startX) * drag.umPerPx,
         panY: drag.origPan.y - (e.clientY - drag.startY) * drag.umPerPx,
-      }))
+      }
+      if (panRafRef.current === null) {
+        panRafRef.current = window.requestAnimationFrame(() => {
+          panRafRef.current = null
+          const p = pendingPanRef.current
+          pendingPanRef.current = null
+          if (p) {
+            setView(prev => (prev.panX === p.panX && prev.panY === p.panY ? prev : { ...prev, panX: p.panX, panY: p.panY }))
+          }
+        })
+      }
       return
     }
     if (drag.kind === 'zoom-box') {
@@ -1359,8 +1391,9 @@ export function useFloorplanPointerDrag({
         mouseDownCellRef.current = null
       }
     } else if (drag.kind === 'pan' && drag.moved) {
+      const flushed = flushPendingPan()
       mouseDownCellRef.current = null
-      emitViewStateNow(currentViewStateRef.current)
+      emitViewStateNow(flushed ? { ...currentViewStateRef.current, panX: flushed.panX, panY: flushed.panY } : currentViewStateRef.current)
       if (clientX !== undefined && clientY !== undefined) {
         pointerRef.current = { x: clientX, y: clientY }
       }

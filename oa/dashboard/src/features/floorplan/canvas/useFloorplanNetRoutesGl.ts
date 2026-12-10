@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { type EffectiveMacroBox, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
 import { NetRouteOverlayRenderer } from '../netRouteGl'
@@ -138,8 +138,21 @@ export function useFloorplanNetRoutesGl({
   const netRouteZoomedOutForAutoLod = netRouteMode === 'viewport' && vbW > netRouteLodMaxWidthUm && !netRouteForceViewport
   const netRouteCanRunDiff = Boolean(demoMode || (fpVersionId && compareFpVersionId && compareHasNetRoutePack))
 
+  const netRouteTelemetryTimerRef = useRef<number | null>(null)
+  const pinMatchTimerRef = useRef<number | null>(null)
+  const prevPinMatchBufRef = useRef<NetRouteRenderBuffer | null>(null)
+  const [settledPinMatchBox, setSettledPinMatchBox] = useState<[number, number, number, number] | null>(null)
+
   useEffect(() => {
     return () => {
+      if (netRouteTelemetryTimerRef.current !== null) {
+        window.clearTimeout(netRouteTelemetryTimerRef.current)
+        netRouteTelemetryTimerRef.current = null
+      }
+      if (pinMatchTimerRef.current !== null) {
+        window.clearTimeout(pinMatchTimerRef.current)
+        pinMatchTimerRef.current = null
+      }
       netRouteAbortRef.current?.abort()
       netRouteRendererRef.current?.dispose()
       netRouteRendererRef.current = null
@@ -163,7 +176,7 @@ export function useFloorplanNetRoutesGl({
     if (!netRoutePackSummary) setNetRouteEnabled(false)
   }, [fpVersionId, netRoutePackSummary?.pack_id])
 
-  const focusNetRouteBbox = (bbox: [number, number, number, number]) => {
+  const focusNetRouteBbox = useCallback((bbox: [number, number, number, number]) => {
     const [bMinX, bMinY, bMaxX, bMaxY] = bbox
     const spanX = Math.max(bMaxX - bMinX, 10)
     const spanY = Math.max(bMaxY - bMinY, 10)
@@ -177,9 +190,10 @@ export function useFloorplanNetRoutesGl({
       panX: midX - centerX,
       panY: -midY - centerY,
     })
-  }
+  }, [effectiveMaxZoom, baseW, baseH, centerX, centerY, setView])
 
-  const runNetRouteSearch = (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => {
+  const runNetRouteSearchImplRef = useRef<(overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => void>(() => {})
+  runNetRouteSearchImplRef.current = (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => {
     const q = (overrideQuery ?? netRouteSearchQuery).trim()
     const kind = overrideKind ?? netRouteSearchKind
     if (!q || !netRoutePackSummary) return
@@ -217,10 +231,13 @@ export function useFloorplanNetRoutesGl({
         setNetRouteLoading(false)
       })
   }
+  const runNetRouteSearch = useCallback((overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => {
+    runNetRouteSearchImplRef.current(overrideQuery, overrideKind)
+  }, [])
 
-  // Only request vias from OA server when vias are enabled AND zoomed in enough for WebGL2 to draw them
+  // Request vias from OA server when vias are enabled AND zoomed in enough for WebGL2 to draw them cleanly
   const netRouteViewportPxPerUm = stageSize.w / Math.max(1e-4, vbW)
-  const wantViewportVias = netRouteShowVias && netRouteViewportPxPerUm >= 0.5
+  const wantViewportVias = netRouteShowVias && (netRouteViewportPxPerUm >= 1.5 || vbW <= netRouteLodMaxWidthUm * 1.1)
 
   // Viewport auto-LOD debounced loader + client LRU viewport cache
   useEffect(() => {
@@ -280,8 +297,8 @@ export function useFloorplanNetRoutesGl({
       netRouteAbortRef.current?.abort()
       const ac = new AbortController()
       netRouteAbortRef.current = ac
-      const padX = vbW * 0.15
-      const padY = vbH * 0.15
+      const padX = vbW * 0.25
+      const padY = vbH * 0.25
       const reqBox: [number, number, number, number] = [
         Math.max(x0, cadX0 - padX),
         Math.max(y0, cadY0 - padY),
@@ -321,7 +338,7 @@ export function useFloorplanNetRoutesGl({
             netRouteFetchedViasRef.current = wantViewportVias
             const lru = netRouteClientCacheRef.current
             lru.unshift({ box: reqBox, includeVias: wantViewportVias, buf })
-            if (lru.length > 8) lru.length = 8
+            if (lru.length > 12) lru.length = 12
             setNetRouteBuffer(buf)
             setNetRouteLoading(false)
           }
@@ -418,10 +435,14 @@ export function useFloorplanNetRoutesGl({
       darkMode: isDarkTheme,
     })
     const now = performance.now()
-    if (now - netRouteTelemetryTsRef.current >= 250) {
+    if (now - netRouteTelemetryTsRef.current >= 400 && netRouteTelemetryTimerRef.current === null) {
       netRouteTelemetryTsRef.current = now
       const ms = Number(netRouteRendererRef.current.lastDrawMs.toFixed(2))
-      setNetRouteGpuDrawMs(prev => (prev === ms ? prev : ms))
+      // Defer state update out of useLayoutEffect to avoid triggering synchronous double React commits during pan/zoom
+      netRouteTelemetryTimerRef.current = window.setTimeout(() => {
+        netRouteTelemetryTimerRef.current = null
+        setNetRouteGpuDrawMs(prev => (prev === ms ? prev : ms))
+      }, 0)
     }
   }, [
     netRouteEnabled,
@@ -441,15 +462,45 @@ export function useFloorplanNetRoutesGl({
     isDarkTheme,
   ])
 
-  // ── DAFPPIN1 real-time Net↔Pin spatial matching (runs in browser on active DAFPNET1 routes) ──
+  // Settle viewport bbox before running CPU Net↔Pin spatial matching so 60-120fps pan/zoom never starves the GPU
+  useEffect(() => {
+    if (pinMatchTimerRef.current !== null) {
+      window.clearTimeout(pinMatchTimerRef.current)
+      pinMatchTimerRef.current = null
+    }
+    if (!netRouteEnabled || !netRouteBuffer || !pinPackStore) {
+      prevPinMatchBufRef.current = null
+      setSettledPinMatchBox(prev => (prev === null ? prev : null))
+      return
+    }
+    const nextBox: [number, number, number, number] = [vbX, -(vbY + vbH), vbX + vbW, -vbY]
+    const bufferChanged = prevPinMatchBufRef.current !== netRouteBuffer
+    prevPinMatchBufRef.current = netRouteBuffer
+    if (bufferChanged) {
+      // Fresh route payload already arrived after user settle or explicit Search/Diff action
+      setSettledPinMatchBox(nextBox)
+      return
+    }
+    pinMatchTimerRef.current = window.setTimeout(() => {
+      pinMatchTimerRef.current = null
+      setSettledPinMatchBox(nextBox)
+    }, 180)
+    return () => {
+      if (pinMatchTimerRef.current !== null) {
+        window.clearTimeout(pinMatchTimerRef.current)
+        pinMatchTimerRef.current = null
+      }
+    }
+  }, [netRouteEnabled, netRouteBuffer, pinPackStore, vbX, vbY, vbW, vbH])
+
+  // ── DAFPPIN1 Net↔Pin spatial matching (runs once camera settles, zero main-thread cost while panning/zooming) ──
   const matchedNetPinsSummary = useMemo<MatchedNetPinsSummary | null>(() => {
-    if (!netRouteEnabled || !netRouteBuffer || !pinPackStore) return null
-    const cadBox: [number, number, number, number] = [vbX, -(vbY + vbH), vbX + vbW, -vbY]
+    if (!netRouteEnabled || !netRouteBuffer || !pinPackStore || !settledPinMatchBox) return null
     const raw = pinPackStore.matchNetRoutesToPins(
       netRouteBuffer,
       cellPackStore,
       sandbox.effectiveMacros,
-      cadBox,
+      settledPinMatchBox,
       { layerMask: netRouteLayerMask },
     )
     if (!cellNamePackStore || raw.items.length === 0) return raw
@@ -471,10 +522,7 @@ export function useFloorplanNetRoutesGl({
     cellPackStore,
     cellNamePackStore,
     sandbox.effectiveMacros,
-    vbX,
-    vbY,
-    vbW,
-    vbH,
+    settledPinMatchBox,
     netRouteLayerMask,
     cellPackRev,
     pinPackRev,

@@ -1093,19 +1093,33 @@ export class PinPackStore {
     }
     if (!qPts.length) return empty
 
-    // 2) Spatial hash grid over query points
+    // 2) Spatial hash grid over query points + tight query AABB for fast chunk/macro rejection
     const cellSize = 2.0
     const invCell = 1 / cellSize
     const grid = new Map<number, number[]>()
     const hashCell = (gx: number, gy: number) => ((gx + 32768) * 65536) + (gy + 32768)
+    let qMinX = Infinity
+    let qMinY = Infinity
+    let qMaxX = -Infinity
+    let qMaxY = -Infinity
     for (let i = 0; i < qPts.length; i++) {
-      const gx = Math.floor(qPts[i].x * invCell)
-      const gy = Math.floor(qPts[i].y * invCell)
+      const qx = qPts[i].x
+      const qy = qPts[i].y
+      if (qx < qMinX) qMinX = qx
+      if (qy < qMinY) qMinY = qy
+      if (qx > qMaxX) qMaxX = qx
+      if (qy > qMaxY) qMaxY = qy
+      const gx = Math.floor(qx * invCell)
+      const gy = Math.floor(qy * invCell)
       const hk = hashCell(gx, gy)
       const bucket = grid.get(hk)
       if (bucket) bucket.push(i)
       else grid.set(hk, [i])
     }
+    const effBx0 = Math.max(bx0, qMinX) - tolUm
+    const effBy0 = Math.max(by0, qMinY) - tolUm
+    const effBx1 = Math.min(bx1, qMaxX) + tolUm
+    const effBy1 = Math.min(by1, qMaxY) + tolUm
 
     const pinLayerNorms = this.index.pin_layers.map(normalizeLayerKey)
     const matchedMap = new Map<string, MatchedNetPin>()
@@ -1232,15 +1246,17 @@ export class PinPackStore {
       }
     }
 
-    // 4) Check already-decoded visible Std-cell chunks overlapping bbox
-    if (cellPackStore) {
-      const metas = cellPackStore.visibleChunksInBbox(bx0 - tolUm, by0 - tolUm, bx1 + tolUm, by1 + tolUm)
+    // 4) Check already-decoded visible Std-cell chunks overlapping active query AABB
+    if (cellPackStore && effBx0 <= effBx1 && effBy0 <= effBy1) {
+      const metas = cellPackStore.visibleChunksInBbox(effBx0, effBy0, effBx1, effBy1)
       const [dx0, dy0] = cellPackStore.index.die_bbox_dbu
       const [spanX, spanY] = cellPackStore.index.chunk_span_dbu
       const invDbu = 1 / cellPackStore.index.dbu
       const qUm = cellPackStore.index.pos_quantum_dbu * invDbu
       const sizeTable = cellPackStore.index.size_table_dbu
       const hasKinds = cellPackStore.hasCellKinds
+      const spanXUm = spanX * invDbu
+      const spanYUm = spanY * invDbu
       let scannedCells = 0
       const maxScanCells = 80_000
 
@@ -1250,9 +1266,10 @@ export class PinPackStore {
         const pinBlk = this.getChunk(meta.chunkIndex)
         if (!cellBlk || !pinBlk) continue
 
-        // Skip entire chunk quickly if no query point falls inside the chunk's grid bounds
+        // Skip entire chunk quickly if chunk bounds don't overlap query AABB
         const origX = (dx0 + cellBlk.cx * spanX) * invDbu
         const origY = (dy0 + cellBlk.cy * spanY) * invDbu
+        if (origX + spanXUm < effBx0 || origX > effBx1 || origY + spanYUm < effBy0 || origY > effBy1) continue
         const tree = cellPackStore.treeById.get(cellBlk.nodeId)
         const nodePath = tree?.node.path ?? '(top)'
 
@@ -1268,7 +1285,7 @@ export class PinPackStore {
           const cy0 = origY + cellBlk.ys[i] * qUm
           const orient = CODE_TO_ORIENT[pinBlk.orients[i] & 7] ?? 'N'
           const [cw, ch] = orientedSize(sz[0] * invDbu, sz[1] * invDbu, orient)
-          if (cx0 + cw < bx0 - tolUm || cx0 > bx1 + tolUm || cy0 + ch < by0 - tolUm || cy0 > by1 + tolUm) continue
+          if (cx0 + cw < effBx0 || cx0 > effBx1 || cy0 + ch < effBy0 || cy0 > effBy1) continue
 
           // Quick cell-level grid bucket reject before inspecting individual pins
           const cgx0 = Math.floor((cx0 - tolUm) * invCell)
@@ -1303,10 +1320,10 @@ export class PinPackStore {
                 cellIndex: i,
                 nodeId: cellBlk.nodeId,
                 nodePath,
-                llx: Number(cx0.toFixed(4)),
-                lly: Number(cy0.toFixed(4)),
-                width: Number(cw.toFixed(4)),
-                height: Number(ch.toFixed(4)),
+                llx: Math.round(cx0 * 10000) / 10000,
+                lly: Math.round(cy0 * 10000) / 10000,
+                width: Math.round(cw * 10000) / 10000,
+                height: Math.round(ch * 10000) / 10000,
               },
               orient,
               templateId: tid,
