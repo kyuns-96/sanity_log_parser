@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from collections.abc import Callable, Sequence
 from uuid import UUID, uuid4
 
+from common.area_power.access_mail_render import render_access_request_mail
 from common.area_power.config import Settings
 from common.area_power.db import Database
 from common.area_power.errors import DomainError
@@ -152,6 +153,34 @@ def tracking_mail_message(settings, job, mail_record, kind, *, attempt_id):
     )
 
 
+def access_request_mail_context(db, job, owner):
+    with db.connect() as conn:
+        current_job = owned(db, conn, job["id"], owner)
+        mail_record = db.record(conn, current_job["parent_id"], kind="access_request_mail")
+        return current_job, mail_record
+
+
+def access_request_mail_message(settings, job, mail_record, *, attempt_id):
+    payload = mail_record["payload"]
+    # Access-request notifications go only to explicitly configured admin recipients,
+    # never falling back to broader Area/Power team default recipients.
+    recipients = addresses(payload.get("recipients") or [])
+    if not recipients:
+        reject("No access notification recipients were specified.", "mail_recipients_missing")
+    subject, text_body, html_body = render_access_request_mail(
+        payload,
+        dashboard_url=settings.dashboard_url,
+    )
+    return MailMessage(
+        job_id=str(job["id"]),
+        attempt_id=attempt_id,
+        recipients=tuple(recipients),
+        subject=subject,
+        text_body=text_body,
+        html_body=html_body,
+    )
+
+
 def validate_receipt(receipt, recipients):
     if not isinstance(receipt, MailReceipt):
         raise ValueError("Company mail adapter must return MailReceipt")
@@ -192,6 +221,16 @@ def consume_once(db, settings, sender: MailSender, owner=None):
             current_job, mail_record = tracking_mail_context(db, job, owner, parent_type)
             message = tracking_mail_message(settings, current_job, mail_record, parent_type, attempt_id=emission["attempt_id"])
             emission.update(phase="sending", recipients=list(message.recipients), tracking_mail_id=mail_record["id"], tracking_mail_kind=parent_type)
+        elif parent_type == "access_request_mail":
+            current_job, mail_record = access_request_mail_context(db, job, owner)
+            message = access_request_mail_message(settings, current_job, mail_record, attempt_id=emission["attempt_id"])
+            emission.update(
+                phase="sending",
+                recipients=list(message.recipients),
+                access_mail_id=mail_record["id"],
+                access_request_id=mail_record["payload"].get("request_id"),
+                access_mail_kind=mail_record["payload"].get("kind") or "access_request",
+            )
         else:
             context = mail_context(db, job, owner)
             message = message_for(settings, *context, attempt_id=emission["attempt_id"])
@@ -268,7 +307,15 @@ def main(*, sender_factory: Callable[[], MailSender], argv: Sequence[str] | None
     owner = f"oa-mail:{socket.gethostname()}:{uuid4()}"
     interval = args.poll_seconds if args.poll_seconds is not None else settings.worker_poll_seconds
     logging.basicConfig(level=logging.INFO)
+    last_heartbeat = 0.0
     while True:
+        now_mono = time.monotonic()
+        if hasattr(db, "touch_worker_heartbeat") and (last_heartbeat == 0.0 or now_mono - last_heartbeat >= 30.0):
+            try:
+                db.touch_worker_heartbeat("oa_server", owner, worker_state="idle")
+                last_heartbeat = now_mono
+            except Exception as exc:
+                logger.warning("OA mail worker heartbeat skipped (%s)", type(exc).__name__)
         try:
             handled = consume_once(db, settings, sender, owner)
         except Exception as exc:
