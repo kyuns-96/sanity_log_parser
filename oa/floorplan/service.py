@@ -77,6 +77,7 @@ from common.floorplan import (
     select_chunks_for_nets,
     select_chunks_for_prefix,
 )
+from common.floorplan.artifact_store import insert_design_artifact_row
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     is_temp_fallback_enabled,
     should_write_temp_fallback,
@@ -2404,7 +2405,6 @@ def upload_web_attachment(service: Any, fp_version_id: UUID, body: UploadWebAtta
         raw_view_name = body.view_name.strip()
         is_legacy_scoped = str(p.get("master_view_name") or "").endswith(":vector_master")
         stored_view = scoped_view_name(stage, raw_view_name) if (is_legacy_scoped and stage) else raw_view_name
-        from vwp_bridge.area_power.floorplan_ingest import insert_design_artifact_row
         stored_web_bytes = raw_bytes
         att_meta: dict[str, Any] = {
             "fp_ver": p.get("fp_ver") or "",

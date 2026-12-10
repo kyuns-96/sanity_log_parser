@@ -31,7 +31,7 @@ from common.circuit.sdc_parser import (
 )
 from common.circuit.storage_keys import CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name, sdc_index_view_name
 from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
-from vwp_bridge.area_power.floorplan_ingest import insert_design_artifact_row, resolve_floorplan_scope
+from common.floorplan.artifact_store import insert_design_artifact_row, resolve_floorplan_scope
 
 CircuitPackFamily = Literal["netlist_pack", "sdc_pack"]
 MAX_CIRCUIT_PART_BYTES = 3_670_016  # 3.5 MiB hard cap

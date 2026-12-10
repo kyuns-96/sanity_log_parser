@@ -33,7 +33,7 @@ from common.timing import (
     parse_paths_jsonl,
     parse_qor_csv,
 )
-from vwp_bridge.area_power.timing_ingest import (
+from common.timing.ingest import (
     TimingPackIngestInput,
     TimingSummaryIngestInput,
     ingest_timing_pack,
@@ -345,9 +345,78 @@ def ingest_timing_web_upload(
     actor: str,
 ) -> dict[str, Any]:
     """Quick interactive web upload (CSV or native PrimeTime/Tempus text) -> encodes `DATIM1` and persists."""
+    schema = service.db.raw.settings.db_schema
+    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
     with service.db.connect() as conn:
         proj = service.db.record(conn, project_id, kind="project")
         service.authorize(conn, proj, write=True)
+        proj_payload = proj.get("payload") or {}
+        native_pid = proj_payload.get("sanity_project_id")
+        allowed_project_keys = {
+            val.strip()
+            for val in (proj_payload.get("name"), native_pid, str(project_id))
+            if isinstance(val, str) and val.strip()
+        }
+        host_projects = getattr(getattr(service, "access", None), "projects", None) or {}
+        host_proj = host_projects.get(native_pid) if isinstance(native_pid, str) else None
+        if isinstance(host_proj, dict) and isinstance(host_proj.get("name"), str) and host_proj["name"].strip():
+            allowed_project_keys.add(host_proj["name"].strip())
+        req_project = body.project.strip()
+        if not req_project or req_project not in allowed_project_keys:
+            raise DomainError(
+                "Upload project does not match the authorized project scope.",
+                code="scope_mismatch",
+                status_code=403,
+            )
+        canonical_project = str(native_pid or proj_payload.get("name") or req_project).strip()
+
+        block_rows = conn.execute(
+            sql.SQL(
+                "SELECT id, payload FROM {} "
+                "WHERE record_type='block' AND project_id=%s AND state='active' AND entity_id = id"
+            ).format(tr_tbl),
+            (project_id,),
+        ).fetchall()
+        host_block_names: dict[str, str] = {}
+        if isinstance(host_proj, dict):
+            for hb in host_proj.get("blocks") or []:
+                if isinstance(hb, dict) and isinstance(hb.get("id"), str) and isinstance(hb.get("name"), str):
+                    host_block_names[hb["id"]] = hb["name"].strip()
+        req_block = body.block.strip()
+        matched_blocks = []
+        for row in block_rows:
+            bp = row.get("payload") or {}
+            native_bid = bp.get("sanity_block_id")
+            allowed_block_keys = {
+                val.strip()
+                for val in (
+                    str(row["id"]),
+                    bp.get("name"),
+                    native_bid,
+                    host_block_names.get(native_bid) if isinstance(native_bid, str) else None,
+                )
+                if isinstance(val, str) and val.strip()
+            }
+            if req_block and req_block in allowed_block_keys:
+                matched_blocks.append(row)
+        if not matched_blocks:
+            raise DomainError(
+                "Target block was not found under the authorized project.",
+                code="block_not_found",
+                status_code=404,
+            )
+        if len(matched_blocks) > 1:
+            raise DomainError(
+                "Multiple blocks match the requested block name.",
+                code="catalog_ambiguous",
+                status_code=409,
+            )
+        block_row = service.db.record(conn, matched_blocks[0]["id"], kind="block")
+        service.authorize(conn, block_row, write=True)
+        block_payload = block_row.get("payload") or {}
+        canonical_block = str(
+            block_payload.get("sanity_block_id") or block_payload.get("name") or req_block
+        ).strip()
 
     qor_rows: list[TimingPathGroupQor] = []
     drv_rows: list[TimingDrvSummary] = []
@@ -379,8 +448,8 @@ def ingest_timing_web_upload(
         raise DomainError("No valid timing data found in upload.", code="invalid_timing_input", status_code=422)
 
     scope_kwargs = {
-        "project": body.project,
-        "block": body.block,
+        "project": canonical_project,
+        "block": canonical_block,
         "version": body.version,
         "net_ver": body.net_ver,
         "revision": body.revision,

@@ -69,8 +69,10 @@ COPY --from=python-dependencies /opt/venv/ /opt/venv/
 COPY common/ ./common/
 COPY oa/*.py ./oa/
 COPY oa/area_power/ ./oa/area_power/
+COPY oa/circuit/ ./oa/circuit/
 COPY oa/floorplan/ ./oa/floorplan/
 COPY oa/integration/ ./oa/integration/
+COPY oa/timing/ ./oa/timing/
 # Only the build-side directory moves. Keep the Python runtime package path.
 COPY ${OA_DOCKER_DIR}/start.py ${OA_DOCKER_DIR}/nginx-main.conf ${OA_DOCKER_DIR}/nginx.conf ./oa/docker/
 COPY --from=frontend /build/oa/dashboard/dist/ ./oa/dashboard/dist/
