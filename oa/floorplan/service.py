@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from common.area_power.analysis import advisory_lock, existing_dedupe
 from common.area_power.csv_input import _unpack as unpack_area_csv_bytes
 from common.area_power.errors import DomainError
+from common.sanity_common import ReviewError
 from common.area_power.jsonutil import digest, dumps
 from common.area_power.layered_csv import load_base_upload
 from common.design_steps import (
@@ -1276,6 +1277,8 @@ def read_artifact_binary(
         if row["area_project_id"]:
             proj = service.db.record(conn, row["area_project_id"], kind="project")
             service.authorize(conn, proj, write=False)
+        elif not service.access.development:
+            raise DomainError("Artifact not found.", code="not_found", status_code=404)
         sha_hex = bytes(row["sha256"]).hex()
         if thumbnail and row.get("thumbnail_bytes"):
             raw_thumb = bytes(row["thumbnail_bytes"])
@@ -2147,7 +2150,7 @@ def list_reusable_checklist_sources(
                 raw_base = (target_proj.get("payload") or {}).get("baseline_project_id")
                 if raw_base:
                     baseline_id = str(raw_base)
-            except DomainError:
+            except (DomainError, ReviewError):
                 baseline_id = None
 
         tpl_by_proj: dict[str, dict[str, Any]] = {}
