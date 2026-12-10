@@ -546,7 +546,13 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'heatmap.set': {
       if (action.mode === 'off') return '히트맵 끄기'
       if (action.mode === 'vt_ratio') return `Vth 히트맵${action.vtMinLvtPct ? ` (LVT≥${action.vtMinLvtPct}%)` : ''}`
-      if (action.mode === 'drive_strength') return `Drive 히트맵${action.driveFocusBucket && action.driveFocusBucket !== 'all' ? ` (${action.driveFocusBucket})` : ''}`
+      if (action.mode === 'drive_strength') {
+        const parts: string[] = []
+        if (action.driveFocusBucket && action.driveFocusBucket !== 'all') parts.push(action.driveFocusBucket)
+        if (action.driveExcludeClock) parts.push('Logic전용')
+        if (action.driveRelativeScale === false) parts.push('절대%')
+        return `Drive 히트맵${parts.length ? ` (${parts.join(' · ')})` : ''}`
+      }
       if (action.mode === 'routing_density') return `Routing${action.routingLayer ? ` ${action.routingLayer}` : ''}${action.routingMinPct ? ` ≥${action.routingMinPct}%` : ''}`
       return 'Cell Density'
     }

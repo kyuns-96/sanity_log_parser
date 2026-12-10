@@ -11,6 +11,7 @@ import {
   DENSITY_DELTA_GRADIENT_CSS,
   DENSITY_DELTA_TICKS,
   DENSITY_MAP_META,
+  DRIVE_CROSS_QUADRANTS,
   DRIVE_FOCUS_META,
   DRIVE_FOCUS_ORDER,
   VT_DETAIL_CLASS_MAP,
@@ -24,6 +25,7 @@ import {
   isVtLvtFocus,
   type DensityMapMode,
   type DriveFocusBucket,
+  type DriveHotspotCluster,
   type VtFilterMode,
   type VtFocusClass,
 } from '../densityMap'
@@ -66,6 +68,13 @@ export interface DensityHudOverlayProps {
   setDriveFocusBucket: Dispatch<SetStateAction<DriveFocusBucket>>
   driveMinPct: number
   setDriveMinPct: Dispatch<SetStateAction<number>>
+  driveRelativeScale: boolean
+  setDriveRelativeScale: Dispatch<SetStateAction<boolean>>
+  driveExcludeClock: boolean
+  setDriveExcludeClock: Dispatch<SetStateAction<boolean>>
+  driveShowHotspots: boolean
+  setDriveShowHotspots: Dispatch<SetStateAction<boolean>>
+  onFocusDriveHotspot?: (hs: DriveHotspotCluster) => void
   vtLegendSpec: VtLegendSpec | null
   densityDeltaResult: DensityDeltaResult | null
   onDensityDeltaChange?: (enabled: boolean) => void
@@ -103,6 +112,13 @@ export function DensityHudOverlay({
   setDriveFocusBucket,
   driveMinPct,
   setDriveMinPct,
+  driveRelativeScale,
+  setDriveRelativeScale,
+  driveExcludeClock,
+  setDriveExcludeClock,
+  driveShowHotspots,
+  setDriveShowHotspots,
+  onFocusDriveHotspot,
   vtLegendSpec,
   densityDeltaResult,
   onDensityDeltaChange,
@@ -175,7 +191,7 @@ export function DensityHudOverlay({
           const drv = densityMapResult.driveBreakdown
           const drvMeta = drv ? DRIVE_FOCUS_META[drv.focusBucket] : null
           const activeGradientCss = drvMeta ? drvMeta.gradientCss : DENSITY_MAP_META[densityMapResult.mode].gradientCss
-          const activeTicks = drvMeta ? drvMeta.ticks : DENSITY_MAP_META[densityMapResult.mode].ticks
+          const activeTicks = drv ? drv.dynamicTicks : (drvMeta ? drvMeta.ticks : DENSITY_MAP_META[densityMapResult.mode].ticks)
           const activeTitle = drvMeta ? drvMeta.shortLabel : DENSITY_MAP_META[densityMapResult.mode].shortLabel
           const activeHotspotCut = drv && drvMeta
             ? (drv.minPct > 0 ? drv.minPct : drvMeta.defaultHotspotPct)
@@ -192,19 +208,29 @@ export function DensityHudOverlay({
                   className="fp-density-basis-tag"
                   title="Macro · SRAM · Filler를 제외한 Std-cell 전용 면적 기준 비율"
                 >
-                  Std-cell 기준
+                  Std-cell
+                </span>
+              )}
+              {drv?.excludeClock && (
+                <span
+                  className="fp-density-basis-tag is-logic"
+                  title="Clock 버퍼·인버터·ICG를 제외한 순수 Logic 셀 기준"
+                >
+                  Logic 전용
                 </span>
               )}
               {densityMapResult.source === 'csv_hierarchy' && (
                 <span
-                  className="fp-density-src-tag"
+                  className={`fp-density-src-tag${drv?.sourceDetail === 'csv_root_uniform' ? ' is-warn' : ''}`}
                   title={
-                    drv
-                      ? 'DEF Drive 그리드가 없어 Area CSV 계층 Drive Strength 비율(Std-cell 면적 기준)을 셀 위치에 투영해 표시합니다'
-                      : 'DEF VT 그리드가 없어 Area CSV 계층 Vth 비율(Std-cell 면적 기준)을 셀 위치에 투영해 표시합니다'
+                    drv?.sourceDetail === 'csv_root_uniform'
+                      ? '계층별 공간 분포가 없어 블록 전체 평균을 표시 중입니다. DEF Drive 그리드 또는 계층 CSV를 연결하세요.'
+                      : drv
+                        ? 'DEF Drive 그리드가 없어 Area CSV 계층 Drive Strength 비율(Std-cell 면적 기준)을 셀 위치에 투영해 표시합니다'
+                        : 'DEF VT 그리드가 없어 Area CSV 계층 Vth 비율(Std-cell 면적 기준)을 셀 위치에 투영해 표시합니다'
                   }
                 >
-                  CSV 계층
+                  {drv?.sourceDetail === 'csv_root_uniform' ? '전체 평균' : 'CSV 계층'}
                 </span>
               )}
               <span className="fp-density-bin-tag">{Math.round(densityMapResult.binUmW)}×{Math.round(densityMapResult.binUmH)} µm</span>
@@ -358,56 +384,137 @@ export function DensityHudOverlay({
             })()}
             {drv && drvMeta && (
               <>
+                {drv.sourceDetail === 'csv_root_uniform' && (
+                  <div className="fp-drive-uniform-warn" role="status">
+                    공간 분포 없음 — 블록 전체 평균만 표시 중입니다 (DEF Drive 재추출 또는 계층 CSV 연결 필요)
+                  </div>
+                )}
+                <div className="fp-drive-mode-strip" role="group" aria-label="Drive Strength 보기 모드">
+                  {DRIVE_FOCUS_ORDER.map(bucket => {
+                    const bMeta = DRIVE_FOCUS_META[bucket]
+                    const isActive = drv.focusBucket === bucket
+                    const disabled =
+                      (bucket === 'd8_plus' && !drv.hasD8Data)
+                      || (bucket === 'lvt_x_drive' && !drv.hasLvtData)
+                      || (bucket === 'delta' && !drv.hasDeltaData)
+                    const titleText =
+                      bucket === 'all'
+                        ? 'Sub-1x·D1~D3 배경 + D4+ 고구동 핫스팟 통합 보기'
+                        : bucket === 'mean'
+                          ? `면적 가중 평균 Drive Strength (X배수)${drv.hasExactMeanX ? ' · DEF 실측' : ' · 추정'}`
+                          : bucket === 'd4_plus'
+                            ? 'D4+ (≥4x) 고구동 셀 비율 집중 보기'
+                            : bucket === 'd8_plus'
+                              ? (drv.hasD8Data ? 'D8+ (≥8x) 초고구동 EM/파워 핫스팟 집중 보기' : 'D8+ 세부 그리드 또는 CSV D8~D16 데이터가 필요합니다')
+                              : bucket === 'sub1x'
+                                ? 'Sub-1x (<1x) 저구동 셀 비율 집중 보기'
+                                : bucket === 'lvt_x_drive'
+                                  ? (drv.hasLvtData ? 'LVT × Drive 2×2 타이밍 스트레스 교차 맵 (병목 vs 버퍼링·클럭 분리)' : 'Vth(LVT) 데이터가 필요합니다')
+                                  : (drv.hasDeltaData ? '이전 비교 버전/단계 대비 D4+ 변화량(%p) — Sizing-up 급증 구역 추적' : '비교 버전/단계(DEF Drive 포함)가 선택되면 활성화됩니다')
+                    return (
+                      <button
+                        key={bucket}
+                        type="button"
+                        className={`fp-drive-mode-btn${isActive ? ' is-active' : ''}`}
+                        aria-pressed={isActive}
+                        disabled={disabled}
+                        title={titleText}
+                        onClick={() => {
+                          setDriveFocusBucket(bucket)
+                          setDriveMinPct(0)
+                        }}
+                      >
+                        {bMeta.label}
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="fp-drive-opt-row">
+                  {drv.focusBucket !== 'delta' && (
+                    <button
+                      type="button"
+                      className={`fp-drive-opt-chip${driveRelativeScale ? ' is-active' : ''}`}
+                      aria-pressed={driveRelativeScale}
+                      title="블록 평균·P95 기준으로 색 대비를 자동 확장해 희박한 블록에서도 핫스팟이 또렷하게 보이게 합니다"
+                      onClick={() => setDriveRelativeScale(v => !v)}
+                    >
+                      평균 대비
+                    </button>
+                  )}
+                  {drv.hasClockSplit && (
+                    <button
+                      type="button"
+                      className={`fp-drive-opt-chip${driveExcludeClock ? ' is-active' : ''}`}
+                      aria-pressed={driveExcludeClock}
+                      title="Clock 버퍼·인버터·ICG를 제외하고 순수 Logic 셀의 Drive 분포만 봅니다"
+                      onClick={() => setDriveExcludeClock(v => !v)}
+                    >
+                      Clock 제외
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`fp-drive-opt-chip${driveShowHotspots ? ' is-active' : ''}`}
+                    aria-pressed={driveShowHotspots}
+                    title="도면 위에 고구동 핫스팟 Top 5 (#1~#5) 마커 표시"
+                    onClick={() => setDriveShowHotspots(v => !v)}
+                  >
+                    핫스팟 #1~5
+                  </button>
+                </div>
                 <div className="fp-routing-filter-row">
-                  <span title="통합(Sub-1x·D1~D3 배경 + D4+ 강조) 또는 특정 Drive 구간 단독 집중 보기">구간 보기</span>
-                  <div className="fp-routing-filter-btns" role="group" aria-label="Drive Strength 구간 보기">
-                    {DRIVE_FOCUS_ORDER.map(bucket => {
-                      const bMeta = DRIVE_FOCUS_META[bucket]
-                      const isActive = driveFocusBucket === bucket
+                  <span title="임계치 이상인 영역만 강조 표시">{drvMeta.filterLabel}</span>
+                  <div className="fp-routing-filter-btns" role="group" aria-label="Drive Strength 강조 임계치">
+                    {drvMeta.thresholds.map(th => {
+                      const label =
+                        th === 0
+                          ? '전체'
+                          : drv.focusBucket === 'mean'
+                            ? `≥${(th / 10).toFixed(1)}x`
+                            : drv.focusBucket === 'lvt_x_drive'
+                              ? (th === 1 ? '고구동' : '병목만')
+                              : drv.focusBucket === 'delta'
+                                ? `±${th}%p`
+                                : `≥${th}%`
                       return (
                         <button
-                          key={bucket}
+                          key={th}
                           type="button"
-                          className={`fp-routing-filter-btn${isActive ? ' is-active' : ''}`}
-                          aria-pressed={isActive}
-                          title={
-                            bucket === 'all'
-                              ? 'Sub-1x·D1~D3 배경 + D4+ 고구동 핫스팟 강조'
-                              : bucket === 'sub1x'
-                                ? 'Sub-1x (<D1) 저구동 셀 비율 집중 보기'
-                                : bucket === 'd1_d3'
-                                  ? 'D1~D3 표준 구동 셀 비율 집중 보기'
-                                  : 'D4+ (≥D4) 고구동 셀 비율 단독 핫스팟 보기'
-                          }
-                          onClick={() => {
-                            setDriveFocusBucket(bucket)
-                            setDriveMinPct(0)
-                          }}
+                          className={`fp-routing-filter-btn${driveMinPct === th ? ' is-active' : ''}`}
+                          aria-pressed={driveMinPct === th}
+                          onClick={() => setDriveMinPct(th)}
                         >
-                          {bMeta.label}
+                          {label}
                         </button>
                       )
                     })}
                   </div>
                 </div>
-                <div className="fp-routing-filter-row">
-                  <span title="임계치 이상인 Std-cell 영역만 강조 표시">{drvMeta.filterLabel}</span>
-                  <div className="fp-routing-filter-btns" role="group" aria-label="Drive Strength 강조 임계치">
-                    {drvMeta.thresholds.map(th => (
-                      <button
-                        key={th}
-                        type="button"
-                        className={`fp-routing-filter-btn${driveMinPct === th ? ' is-active' : ''}`}
-                        aria-pressed={driveMinPct === th}
-                        onClick={() => setDriveMinPct(th)}
-                      >
-                        {th === 0 ? '전체' : `≥${th}%`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
               </>
             )}
+            {drv && drv.focusBucket === 'lvt_x_drive' ? (
+              <div className="fp-drive-cross-legend" aria-label="LVT x Drive 2x2 범례">
+                <div className="fp-drive-cross-cut">
+                  기준선: LVT ≥<b>{drv.lvtCrossCutPct ?? 25}%</b> · D4+ ≥<b>{drv.driveCrossCutPct}%</b>
+                </div>
+                <div className="fp-drive-cross-grid">
+                  {DRIVE_CROSS_QUADRANTS.map(q => {
+                    const cnt =
+                      q.id === 4 ? drv.crossCounts.bottleneck
+                        : q.id === 3 ? drv.crossCounts.bufferClock
+                          : q.id === 2 ? drv.crossCounts.lvtOnly
+                            : drv.crossCounts.normal
+                    return (
+                      <div key={q.id} className={`fp-drive-cross-cell${q.id === 4 && cnt > 0 ? ' is-hot' : ''}`} title={q.desc}>
+                        <i style={{ background: q.color }} aria-hidden="true" />
+                        <span><b>{q.short}</b> <em>{q.desc}</em></span>
+                        <b className="fp-drive-cross-cnt">{cnt}</b>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : (
             <div className="fp-density-ramp">
               <div className="fp-density-grad-wrap">
                 <div
@@ -422,6 +529,20 @@ export function DensityHudOverlay({
                     aria-hidden="true"
                   />
                 )}
+                {drv && drv.meanMarkerPct !== null && (
+                  <span
+                    className="fp-density-target-mark is-drive-mean"
+                    style={{ left: `${drv.meanMarkerPct}%` }}
+                    title={
+                      drv.focusBucket === 'mean'
+                        ? `블록 평균 구동력 ${drv.meanDriveX.toFixed(1)}x`
+                        : drv.focusBucket === 'delta'
+                          ? '변화 없음 (0%p)'
+                          : `블록 평균 위치 (D4+ ${drv.meanD4PlusPct}%)`
+                    }
+                    aria-hidden="true"
+                  />
+                )}
               </div>
               <div className="fp-density-ticks">
                 {vtLegendSpec
@@ -431,6 +552,7 @@ export function DensityHudOverlay({
                   : activeTicks.map(t => <span key={t}>{t}</span>)}
               </div>
             </div>
+            )}
             {densityMapResult.vtBreakdown ? (() => {
               const vt = densityMapResult.vtBreakdown
               if (vt.splitLlp && vt.focusClass !== 'all' && !isVtLvtFocus(vt.focusClass)) {
@@ -484,29 +606,81 @@ export function DensityHudOverlay({
             })() : drv && drvMeta ? (
               <>
                 <div className="fp-density-kpis">
-                  <span>
-                    {drvMeta.peakLabel}{' '}
-                    <b className={(drv.focusBucket === 'all' || drv.focusBucket === 'd4_plus') && densityMapResult.peakPct >= 25 ? 'is-hot' : ''}>
-                      {densityMapResult.peakPct}%
-                    </b>
-                  </span>
-                  <span>
-                    {drvMeta.hotspotPrefix} ≥{activeHotspotCut}%{' '}
-                    <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b>
-                  </span>
+                  {drv.focusBucket === 'mean' ? (
+                    <>
+                      <span>평균 <b className={drv.meanDriveX >= 2.8 ? 'is-hot' : ''}>{drv.meanDriveX.toFixed(1)}x</b></span>
+                      <span>최대 <b className={drv.peakDriveX >= 4.0 ? 'is-hot' : ''}>{drv.peakDriveX.toFixed(1)}x</b></span>
+                      <span>≥{(activeHotspotCut / 10).toFixed(1)}x <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b></span>
+                    </>
+                  ) : drv.focusBucket === 'delta' ? (
+                    <>
+                      <span>최대 증가 <b className={(drv.maxIncDeltaD4Pct ?? 0) >= 8 ? 'is-hot' : ''}>+{drv.maxIncDeltaD4Pct ?? 0}%p</b></span>
+                      <span>최대 감소 <b>{drv.maxDecDeltaD4Pct ?? 0}%p</b></span>
+                      <span>평균 Δ <b>{(drv.meanDeltaD4Pct ?? 0) >= 0 ? '+' : ''}{drv.meanDeltaD4Pct ?? 0}%p</b></span>
+                    </>
+                  ) : drv.focusBucket === 'lvt_x_drive' ? (
+                    <>
+                      <span>병목 <b className={drv.crossCounts.bottleneck > 0 ? 'is-hot' : ''}>{drv.crossCounts.bottleneck}</b> bin</span>
+                      <span>버퍼·클럭 <b>{drv.crossCounts.bufferClock}</b></span>
+                      <span>평균 <b>{drv.meanDriveX.toFixed(1)}x</b></span>
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        {drvMeta.peakLabel}{' '}
+                        <b className={(drv.focusBucket === 'all' || drv.focusBucket === 'd4_plus' || drv.focusBucket === 'd8_plus') && densityMapResult.peakPct >= activeHotspotCut ? 'is-hot' : ''}>
+                          {densityMapResult.peakPct}%
+                        </b>
+                      </span>
+                      <span>평균 <b>{drv.meanDriveX.toFixed(1)}x</b></span>
+                      <span>
+                        {drvMeta.hotspotPrefix} ≥{activeHotspotCut}%{' '}
+                        <b className={densityMapResult.hotspotBins > 0 ? 'is-hot' : ''}>{densityMapResult.hotspotBins}</b>
+                      </span>
+                    </>
+                  )}
                 </div>
-                <div className="fp-density-kpis-sub" title="Std-cell 면적 가중 평균 (Sub-1x <D1 / D1~D3 / D4+ ≥D4)">
-                  <span>평균</span>
+                <div className="fp-density-kpis-sub" title="Std-cell 면적 가중 평균 (Sub-1x <D1 / D1~D3 / D4+ ≥D4 / D8+ ≥D8)">
+                  <span>비중</span>
                   <span className={drv.focusBucket === 'sub1x' ? 'is-focus' : ''}>
-                    <i style={{ background: '#10b981' }} />Sub-1x <b>{drv.meanSub1xPct}%</b>
+                    <i style={{ background: '#10b981' }} />Sub1x <b>{drv.meanSub1xPct}%</b>
                   </span>
                   <span className={drv.focusBucket === 'd1_d3' ? 'is-focus' : ''}>
-                    <i style={{ background: '#2563eb' }} />D1~D3 <b>{drv.meanD1d3Pct}%</b>
+                    <i style={{ background: '#2563eb' }} />D1~3 <b>{drv.meanD1d3Pct}%</b>
                   </span>
                   <span className={drv.focusBucket === 'all' || drv.focusBucket === 'd4_plus' ? 'is-focus' : ''}>
                     <i style={{ background: '#f97316' }} />D4+ <b>{drv.meanD4PlusPct}%</b>
                   </span>
+                  {drv.meanD8PlusPct !== null && (
+                    <span className={drv.focusBucket === 'd8_plus' ? 'is-focus' : ''}>
+                      <i style={{ background: '#be123c' }} />D8+ <b>{drv.meanD8PlusPct}%</b>
+                    </span>
+                  )}
                 </div>
+                {drv.hotspots.length > 0 && (
+                  <div className="fp-drive-hs-list" aria-label="Drive Strength 핫스팟 Top 5">
+                    <div className="fp-drive-hs-list-head">
+                      <span>핫스팟 Top {drv.hotspots.length}</span>
+                      <em>클릭 시 확대</em>
+                    </div>
+                    {drv.hotspots.map(hs => (
+                      <button
+                        key={hs.rank}
+                        type="button"
+                        className={`fp-drive-hs-item is-${hs.severity}`}
+                        title={`${hs.modulePath || `(${hs.xUm}, ${hs.yUm} µm)`} · ${hs.reasonTag}`}
+                        onClick={() => onFocusDriveHotspot?.(hs)}
+                      >
+                        <span className="fp-drive-hs-rank">#{hs.rank}</span>
+                        <span className="fp-drive-hs-name">
+                          {hs.modulePath ? hs.modulePath.split('/').pop() : `(${Math.round(hs.xUm)}, ${Math.round(hs.yUm)})`}
+                        </span>
+                        <span className="fp-drive-hs-tag">{hs.reasonTag}</span>
+                        <b className="fp-drive-hs-val">{hs.scoreLabel}</b>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </>
             ) : (
               <div className="fp-density-kpis">

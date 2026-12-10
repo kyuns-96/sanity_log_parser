@@ -52,6 +52,9 @@ export interface CanvasAuxStateSnapshot {
   targetLvtPct: number | null
   driveFocusBucket: DriveFocusBucket
   driveMinPct: number
+  driveRelativeScale: boolean
+  driveExcludeClock: boolean
+  driveShowHotspots: boolean
   hasVtData: boolean
   hasDriveData: boolean
   routingLayerId: number
@@ -103,6 +106,9 @@ export interface CanvasHandle {
     vtTargetPct?: number | null
     driveFocusBucket?: DriveFocusBucket
     driveMinPct?: number
+    driveRelativeScale?: boolean
+    driveExcludeClock?: boolean
+    driveShowHotspots?: boolean
     routingLayerId?: number
     routingMinPct?: number
   }) => void
@@ -224,7 +230,7 @@ export const DENSITY_MODE_ORDER: DensityMapMode[] = ['off', 'cell_fc', 'vt_ratio
 export const HUD_HEATMAP_MODES: readonly { mode: DensityMapMode; label: string }[] = [
   { mode: 'cell_fc', label: 'Cell Density' },
   { mode: 'vt_ratio', label: 'Vth (LVT)' },
-  { mode: 'drive_strength', label: 'Drive (D4+)' },
+  { mode: 'drive_strength', label: 'Drive' },
   { mode: 'power_density', label: 'Power' },
   { mode: 'ppa_power_delta', label: 'Power Δ' },
   { mode: 'ppa_area_delta', label: 'Area Δ' },

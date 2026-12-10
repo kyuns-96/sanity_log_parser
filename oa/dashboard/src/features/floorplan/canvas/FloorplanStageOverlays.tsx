@@ -277,6 +277,14 @@ export interface FloorplanStageOverlaysProps {
   setDriveFocusBucket: import("react").Dispatch<import("react").SetStateAction<DriveFocusBucket>>
   driveMinPct: number
   setDriveMinPct: import("react").Dispatch<import("react").SetStateAction<number>>
+  driveRelativeScale: boolean
+  setDriveRelativeScale: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  driveExcludeClock: boolean
+  setDriveExcludeClock: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  driveShowHotspots: boolean
+  setDriveShowHotspots: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  onFocusDriveHotspot?: (hs: import("../densityMap").DriveHotspotCluster) => void
+  hoveredDrive?: import("../densityMap").DriveHoverDetail | null
   vtLegendSpec: import("../densityMap").VtLegendSpec | null
   densityDeltaResult: import("../densityMap").ComputedDensityDeltaMap | null
   onDensityDeltaChange: ((on: boolean) => void) | undefined
@@ -575,6 +583,14 @@ export function FloorplanStageOverlays({
   setDriveFocusBucket,
   driveMinPct,
   setDriveMinPct,
+  driveRelativeScale,
+  setDriveRelativeScale,
+  driveExcludeClock,
+  setDriveExcludeClock,
+  driveShowHotspots,
+  setDriveShowHotspots,
+  onFocusDriveHotspot,
+  hoveredDrive,
   vtLegendSpec,
   densityDeltaResult,
   onDensityDeltaChange,
@@ -1242,6 +1258,13 @@ export function FloorplanStageOverlays({
           setDriveFocusBucket={setDriveFocusBucket}
           driveMinPct={driveMinPct}
           setDriveMinPct={setDriveMinPct}
+          driveRelativeScale={driveRelativeScale}
+          setDriveRelativeScale={setDriveRelativeScale}
+          driveExcludeClock={driveExcludeClock}
+          setDriveExcludeClock={setDriveExcludeClock}
+          driveShowHotspots={driveShowHotspots}
+          setDriveShowHotspots={setDriveShowHotspots}
+          onFocusDriveHotspot={onFocusDriveHotspot}
           vtLegendSpec={vtLegendSpec}
           densityDeltaResult={densityDeltaResult}
           onDensityDeltaChange={onDensityDeltaChange}
@@ -1453,6 +1476,7 @@ export function FloorplanStageOverlays({
           paintedCellColor={hoveredCell ? (paintedCells.get(hoveredCell.hit.key)?.color ?? null) : null}
           cellSelectMode={cellSelectMode}
           canSelectCell={Boolean(cellPackStore)}
+          hoveredDrive={hoveredDrive}
         />
 
         {stageLoading && (

@@ -87,6 +87,10 @@ _ICG_MASTER_RE = re.compile(
     r"(?:^|[_\W])(?:(?:pre)?icg|clkgate|clk_?gate|cklnq|cklh|ckg|lcb|cglp|cgln|tlatntsca|tlatsca|latch_?cg)(?:$|[_0-9A-Za-z])",
     re.IGNORECASE,
 )
+_CLK_CELL_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:ckbd|cknd|ckbuf|ckinv|clkbuf|clkinv|clk_?buf|clk_?inv|dcck|ckmux|ckxor|ckan|ckor|ckbuf|cbu|cinv|ckd)(?:$|[_0-9A-Za-z])",
+    re.IGNORECASE,
+)
 _LAT_MASTER_RE = re.compile(
     r"(?:^|[_\W])(?:s?e?dl[hlns](?:[a-z0-9_]|$)|dlatch|tlat|latch|lat[a-z0-9]*q|lh[a-z0-9]*q|ln[a-z0-9]*q|ld[a-z0-9]*q|mb\d*[a-z0-9]*lat)",
     re.IGNORECASE,
@@ -221,18 +225,25 @@ def _drive_value_to_class(val: float) -> DriveClass:
     return "d4_plus"
 
 
-def infer_drive_class_from_master(master: str) -> DriveClass | None:
-    """Infer std-cell drive strength bucket (`sub1x` (<1x) / `d1_d3` (1x..3x) / `d4_plus` (>=4x)) from a unique master name.
+def infer_clock_cell_from_master(master: str) -> bool:
+    """Return True if a unique std-cell master name looks like a clock buffer/inverter/ICG/clock gate.
 
-    Matches Area/Power CSV drive groups (`drv_sub1x`, `drv_d1_d3`, `drv_d4_plus`).
-    Overridable per-master via `FloorplanCellClassifier.classify_cell_master(..., drive_class=...)`.
+    Matched ONLY on unique master names (never on `inst_name` paths) and used solely to build
+    coarse anonymized logic-only Drive Strength grids (`logic_d4_plus`, `logic_d8_plus`).
     """
+    if not master:
+        return False
+    return bool(_ICG_MASTER_RE.search(master) or _CLK_CELL_MASTER_RE.search(master))
+
+
+def infer_drive_value_from_master(master: str) -> float | None:
+    """Infer numeric std-cell drive strength multiplier (e.g. 0.5, 1.0, 4.0, 8.0, 16.0) from a unique master name."""
     if not master:
         return None
     for m in _DRV_DELIM_RE.finditer(master):
         val = _parse_drive_strength_token(m.group(1))
         if val is not None:
-            return _drive_value_to_class(val)
+            return val
 
     # Scan compact `D<val>` matches from right to left so e.g. `ND2D1BWP` picks `D1`, not `ND2`.
     d_matches = list(_DRV_COMPACT_D_RE.finditer(master))
@@ -244,7 +255,7 @@ def infer_drive_class_from_master(master: str) -> DriveClass | None:
             continue
         val = _parse_drive_strength_token(m.group(1))
         if val is not None:
-            return _drive_value_to_class(val)
+            return val
 
     # Scan compact `X<val>` matches from right to left so e.g. `MUX4X2_LVT` picks `X2`, not `MUX4`.
     x_matches = list(_DRV_COMPACT_X_RE.finditer(master))
@@ -256,9 +267,21 @@ def infer_drive_class_from_master(master: str) -> DriveClass | None:
             continue
         val = _parse_drive_strength_token(m.group(1))
         if val is not None:
-            return _drive_value_to_class(val)
+            return val
 
     return None
+
+
+def infer_drive_class_from_master(master: str) -> DriveClass | None:
+    """Infer std-cell drive strength bucket (`sub1x` (<1x) / `d1_d3` (1x..3x) / `d4_plus` (>=4x)) from a unique master name.
+
+    Matches Area/Power CSV drive groups (`drv_sub1x`, `drv_d1_d3`, `drv_d4_plus`).
+    Overridable per-master via `FloorplanCellClassifier.classify_cell_master(..., drive_class=...)`.
+    """
+    val = infer_drive_value_from_master(master)
+    if val is None:
+        return None
+    return _drive_value_to_class(val)
 
 
 def sanitize_macro_attributes(raw: dict[str, Any] | None) -> dict[str, str | int | float | bool]:

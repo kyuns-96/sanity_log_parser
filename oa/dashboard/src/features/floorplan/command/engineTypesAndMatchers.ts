@@ -287,6 +287,9 @@ export interface PaneUndoSnapshot {
     targetLvtPct?: number | null
     driveFocusBucket: DriveFocusBucket
     driveMinPct: number
+    driveRelativeScale: boolean
+    driveExcludeClock: boolean
+    driveShowHotspots: boolean
     routingLayerId: number
     routingMinPct: number
     modLegendOpen: boolean

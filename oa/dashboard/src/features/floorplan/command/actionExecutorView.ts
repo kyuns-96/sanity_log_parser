@@ -290,6 +290,9 @@ export async function executeViewCategoryAction(
                 ...(action.vtTargetPct !== undefined ? { vtTargetPct: action.vtTargetPct } : {}),
                 ...(action.driveFocusBucket !== undefined ? { driveFocusBucket: action.driveFocusBucket } : {}),
                 ...(action.driveMinPct !== undefined ? { driveMinPct: action.driveMinPct } : {}),
+                ...(action.driveRelativeScale !== undefined ? { driveRelativeScale: action.driveRelativeScale } : {}),
+                ...(action.driveExcludeClock !== undefined ? { driveExcludeClock: action.driveExcludeClock } : {}),
+                ...(action.driveShowHotspots !== undefined ? { driveShowHotspots: action.driveShowHotspots } : {}),
                 ...(resolvedLayerId !== null ? { routingLayerId: resolvedLayerId } : {}),
                 ...(action.routingMinPct !== undefined ? { routingMinPct: action.routingMinPct } : {}),
               })

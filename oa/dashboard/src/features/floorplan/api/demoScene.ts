@@ -396,42 +396,61 @@ function buildDemoDriveDensityGrids(
   gridSize: number,
   densityBoost: number,
   isTop: boolean,
-): Record<'sub1x' | 'd1_d3' | 'd4_plus', number[]> {
+): Record<'sub1x' | 'd1_d3' | 'd4_plus' | 'd8_plus' | 'mean_x10' | 'logic_d4_plus' | 'logic_d8_plus', number[]> {
   const n = gridSize * gridSize
   const sub1x = new Array<number>(n)
   const d1_d3 = new Array<number>(n)
   const d4_plus = new Array<number>(n)
+  const d8_plus = new Array<number>(n)
+  const mean_x10 = new Array<number>(n)
+  const logic_d4_plus = new Array<number>(n)
+  const logic_d8_plus = new Array<number>(n)
   const stageShift = Math.max(-4, Math.min(8, Math.round(densityBoost * 0.35)))
   for (let i = 0; i < n; i++) {
     const gx = i % gridSize
     const gy = Math.floor(i / gridSize)
     const nx = (gx + 0.5) / gridSize
     const ny = (gy + 0.5) / gridSize
-    // Realistic std-cell-only Drive Strength distribution (Sub-1x <D1 / D1~D3 / D4+ >=D4):
-    // - High-drive (D4+) hotspot around ALU critical datapath & clock-spine corridor (26..56% D4+)
-    // - Secondary warm D4+ pocket along L1/interface bus drivers (16..28% D4+)
+    // Realistic std-cell-only Drive Strength distribution (Sub-1x <D1 / D1~D3 / D4+ >=D4 / D8+ >=D8):
+    // - High-drive (D4+/D8+) hotspot around ALU critical datapath (also high LVT -> timing bottleneck)
+    // - Clock-spine corridor along x≈0.48 (high D4+/D8+ from clock buffers -> fades when Clock excluded)
+    // - Secondary warm D4+ pocket along L1/interface bus drivers (low LVT + high Drive -> long-route buffering)
     // - Sub-1x (<D1) low-power pocket in non-critical control & lower/outer regions (16..38% Sub-1x)
-    const aluDist = Math.hypot((nx - 0.54) / 0.20, (ny - 0.55) / 0.19)
+    const aluDist = Math.hypot((nx - 0.56) / 0.19, (ny - 0.55) / 0.18)
     const aluHot = Math.exp(-aluDist * aluDist)
-    const busDist = Math.hypot((nx - 0.30) / 0.18, (ny - 0.62) / 0.22)
+    const clkDist = Math.hypot((nx - 0.48) / 0.08, (ny - 0.46) / 0.36)
+    const clkSpine = Math.exp(-clkDist * clkDist)
+    const busDist = Math.hypot((nx - 0.28) / 0.17, (ny - 0.64) / 0.20)
     const busWarm = Math.exp(-busDist * busDist)
     const sub1xDist = Math.hypot((nx - 0.80) / 0.30, (ny - 0.22) / 0.28)
     const sub1xPocket = Math.exp(-sub1xDist * sub1xDist)
     const warpDist = Math.hypot((nx - 0.25) / 0.24, (ny - 0.25) / 0.22)
     const warpLow = Math.exp(-warpDist * warpDist)
-    const rawD4 = isTop
-      ? 6 + 34 * aluHot + 14 * busWarm + stageShift
-      : 5 + 45 * aluHot + 15 * busWarm + stageShift
-    const d4Val = Math.max(2, Math.min(62, Math.round(rawD4)))
+    const clkD4 = (isTop ? 12 : 16) * clkSpine + Math.max(0, stageShift * 0.4 * clkSpine)
+    const logicD4Raw = isTop
+      ? 5 + 30 * aluHot + 14 * busWarm + stageShift
+      : 4 + 38 * aluHot + 16 * busWarm + stageShift
+    const logicD4 = Math.max(2, Math.min(54, Math.round(logicD4Raw)))
+    const d4Val = Math.max(2, Math.min(64, Math.round(logicD4Raw + clkD4)))
+    const logicD8 = Math.max(0, Math.min(logicD4, Math.round(0.6 + 18 * aluHot * aluHot + 4.5 * busWarm + Math.max(0, stageShift * 0.5))))
+    const clkD8 = Math.round(11 * clkSpine)
+    const d8Val = Math.max(0, Math.min(d4Val, logicD8 + clkD8))
     const rem = 100 - d4Val
     const rawSub1x = 6 + 26 * sub1xPocket + 14 * warpLow - 8 * aluHot
     const sub1xVal = Math.max(2, Math.min(rem - 12, Math.round(rawSub1x)))
     const d1d3Val = Math.max(0, rem - sub1xVal)
+    const d4Only = Math.max(0, d4Val - d8Val)
+    // Weighted area-average Drive X * 10 (Sub-1x ~0.65x, D1~D3 ~1.7x, D4~D7 ~4.8x, D8+ ~10.8x)
+    const meanX = (sub1xVal * 0.65 + d1d3Val * 1.7 + d4Only * 4.8 + d8Val * 10.8) / 100
     sub1x[i] = sub1xVal
     d1_d3[i] = d1d3Val
     d4_plus[i] = d4Val
+    d8_plus[i] = d8Val
+    mean_x10[i] = Math.max(5, Math.min(480, Math.round(meanX * 10)))
+    logic_d4_plus[i] = logicD4
+    logic_d8_plus[i] = logicD8
   }
-  return { sub1x, d1_d3, d4_plus }
+  return { sub1x, d1_d3, d4_plus, d8_plus, mean_x10, logic_d4_plus, logic_d8_plus }
 }
 
 export function buildDemoScene(

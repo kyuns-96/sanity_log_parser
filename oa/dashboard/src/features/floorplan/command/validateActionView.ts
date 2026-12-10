@@ -243,6 +243,9 @@ export function validateViewCategoryAction(
         ? (raw.driveFocusBucket as DriveFocusBucket)
         : undefined
       const driveMinPct = asFiniteNumber(raw.driveMinPct)
+      const driveRelativeScale = asBoolean(raw.driveRelativeScale)
+      const driveExcludeClock = asBoolean(raw.driveExcludeClock)
+      const driveShowHotspots = asBoolean(raw.driveShowHotspots)
       const routingMinPct = asFiniteNumber(raw.routingMinPct)
       const routingLayer = typeof raw.routingLayer === 'number' && Number.isInteger(raw.routingLayer)
         ? raw.routingLayer
@@ -259,6 +262,9 @@ export function validateViewCategoryAction(
           ...(vtTargetPct !== undefined ? { vtTargetPct: Math.max(0.1, Math.min(100, Math.round(vtTargetPct * 10) / 10)) } : {}),
           ...(driveFocusBucket !== undefined ? { driveFocusBucket } : {}),
           ...(driveMinPct !== undefined ? { driveMinPct: Math.max(0, Math.min(100, Math.round(driveMinPct))) } : {}),
+          ...(driveRelativeScale !== undefined ? { driveRelativeScale } : {}),
+          ...(driveExcludeClock !== undefined ? { driveExcludeClock } : {}),
+          ...(driveShowHotspots !== undefined ? { driveShowHotspots } : {}),
           ...(routingLayer !== undefined ? { routingLayer } : {}),
           ...(routingMinPct !== undefined ? { routingMinPct: Math.max(0, Math.min(150, Math.round(routingMinPct))) } : {}),
           ...(pane !== undefined ? { pane } : {}),

@@ -1,6 +1,6 @@
 /** Compact JSON context digest builder for OA Floorplan AI Planner. */
 import { DEFAULT_CTS_VIEW_STATE } from '../ctsPack'
-import { normalizeDensityMapMode } from '../densityMap'
+import { hasDriveClockSplitData, hasDriveD8Data, hasDriveDeltaData, normalizeDensityMapMode } from '../densityMap'
 import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import { resolveVersionStage } from '../designSteps'
 import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
@@ -102,6 +102,9 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       has_routing_pack: Boolean(focusedPane?.hasRoutingPack || focusedPane?.routingPackStore),
       has_vt_data: Boolean(auxState?.hasVtData),
       has_drive_data: Boolean(auxState?.hasDriveData),
+      has_drive_d8_data: hasDriveD8Data(sc, focusedPane?.metrics),
+      has_drive_clock_split: hasDriveClockSplitData(sc),
+      has_drive_delta: hasDriveDeltaData(sc, host.detail?.compare_scene),
       has_metrics: Boolean(focusedPane?.metrics),
       has_compare_scene: Boolean(host.detail?.compare_scene),
       macro_count: sc?.macros.length || 0,
@@ -183,6 +186,9 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       target_lvt_pct: auxState?.targetLvtPct ?? null,
       drive_focus_bucket: auxState?.driveFocusBucket ?? 'all',
       drive_min_pct: auxState?.driveMinPct ?? 0,
+      drive_relative_scale: auxState?.driveRelativeScale ?? true,
+      drive_exclude_clock: auxState?.driveExcludeClock ?? false,
+      drive_show_hotspots: auxState?.driveShowHotspots ?? true,
       routing_layer_id: auxState?.routingLayerId ?? 0,
       routing_min_pct: auxState?.routingMinPct ?? 0,
       show_physical_pins: auxState?.showPhysicalPins ?? false,

@@ -725,7 +725,9 @@ export function FloorplanCanvasHeader({
                       : `Vth · 목표 ${formatVtPct(vb.targetLvtPct)}%`
                   })()
                 : densityMap === 'drive_strength'
-                  ? DRIVE_FOCUS_META[driveFocusBucket].shortLabel
+                  ? (densityMapResult?.driveBreakdown
+                      ? `${DRIVE_FOCUS_META[densityMapResult.driveBreakdown.focusBucket].shortLabel} · 평균 ${densityMapResult.driveBreakdown.meanDriveX.toFixed(1)}x${densityMapResult.driveBreakdown.excludeClock ? ' · Logic' : ''}`
+                      : DRIVE_FOCUS_META[driveFocusBucket].shortLabel)
                   : DENSITY_MAP_META[densityMap].shortLabel}
               {(isVtDensityMapMode(densityMap) || isDriveDensityMapMode(densityMap)) && !densityMapResult && !densityDeltaOn ? ' (데이터 없음)' : ''}
             </span>

@@ -63,11 +63,12 @@ function normalizeScene(raw: FloorplanScene | null | undefined): FloorplanScene 
     drive_density_grids: (() => {
       const src = raw.drive_density_grids
       if (!src || typeof src !== 'object') return undefined
-      const out: Partial<Record<'sub1x' | 'd1_d3' | 'd4_plus', number[]>> = {}
-      for (const k of ['sub1x', 'd1_d3', 'd4_plus'] as const) {
+      const out: Partial<Record<'sub1x' | 'd1_d3' | 'd4_plus' | 'd8_plus' | 'mean_x10' | 'logic_d4_plus' | 'logic_d8_plus', number[]>> = {}
+      for (const k of ['sub1x', 'd1_d3', 'd4_plus', 'd8_plus', 'mean_x10', 'logic_d4_plus', 'logic_d8_plus'] as const) {
         const arr = (src as Record<string, unknown>)[k]
         if (Array.isArray(arr) && arr.length > 0) {
-          out[k] = arr.map(v => Math.max(0, Math.min(100, toNum(v))))
+          const upper = k === 'mean_x10' ? 480 : 100
+          out[k] = arr.map(v => Math.max(0, Math.min(upper, toNum(v))))
         }
       }
       return Object.keys(out).length > 0 ? out : undefined
