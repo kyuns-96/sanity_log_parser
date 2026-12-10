@@ -65,6 +65,8 @@ def create_timing_router(authorized_dependency, authenticated_dependency=None):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             require_mutation_request(request)
         perm = AreaAccess(identity)
+        if not perm.development and not perm.projects:
+            raise DomainError("Project membership is required.", code="forbidden", status_code=403)
         return Service(AreaDatabase(Settings.from_env()), perm), identity
 
     @contextmanager

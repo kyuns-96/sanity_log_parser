@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from common.area_power.analysis import advisory_lock, existing_dedupe
 from common.area_power.errors import DomainError
+from common.sanity_common import ReviewError
 from common.area_power.jsonutil import digest, dumps
 from common.design_steps import design_step_order
 from common.timing import (
@@ -76,7 +77,7 @@ def get_timing_workspace(
         can_write = True
         try:
             service.authorize(conn, proj, write=True)
-        except DomainError:
+        except (DomainError, ReviewError):
             can_write = False
 
         blocks_rows = conn.execute(
@@ -265,6 +266,8 @@ def read_timing_artifact_binary(service: Any, artifact_id: UUID) -> dict[str, An
         if row["area_project_id"]:
             proj = service.db.record(conn, row["area_project_id"], kind="project")
             service.authorize(conn, proj, write=False)
+        elif not service.access.development:
+            raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
         raw = bytes(row["artifact_bytes"])
         return {
             "bytes": raw,

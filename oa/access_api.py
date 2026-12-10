@@ -121,9 +121,23 @@ def create_access_router(authenticated_dependency):
             show_hidden = bool(include_hidden and store.is_admin(actor.user_id))
             ws = WorkspaceStore(store.db)
             data = store.catalog(include_hidden=show_hidden)
-            for p in data["projects"]:
-                if "process" not in p:
-                    p["process"] = ws.initial_process(p["id"])
+            missing_ids = [p["id"] for p in data["projects"] if "process" not in p]
+            if missing_ids:
+                process_by_project: dict[str, str | None] = {}
+                for row in store.db.execute(
+                    "SELECT workspace_key, payload FROM {oa} WHERE record_type='WS_CONFIG' "
+                    "AND (workspace_key LIKE %s OR workspace_key LIKE %s) "
+                    "ORDER BY CASE WHEN workspace_key LIKE %s THEN 0 ELSE 1 END ASC, "
+                    "COALESCE((payload->>'revision')::bigint, 0) ASC, created_at ASC",
+                    ("atlas.project-process.%", "atlas.pmeta.%", "atlas.project-process.%"),
+                ).fetchall():
+                    payload = row["payload"] or {}
+                    pid = payload.get("project_id")
+                    if pid and "process" in payload:
+                        process_by_project[pid] = payload["process"]
+                for p in data["projects"]:
+                    if "process" not in p:
+                        p["process"] = process_by_project.get(p["id"])
             return {**data, "processes": ws.processes()}
 
     @router.get("/api/access/me")
