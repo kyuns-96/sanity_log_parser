@@ -32,6 +32,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import time
 from typing import Any, Iterable, Mapping, Sequence
 
 from cryptography.exceptions import InvalidTag
@@ -104,6 +105,9 @@ class BlobHeader:
 
 _KEYRING_CACHE_SIG: tuple[str, str, int | None, str] | None = None
 _KEYRING_CACHE_VAL: _KeyRing | None = None
+_KEYRING_STAT_AT: float = 0.0
+_KEYRING_STAT_MTIME: int | None = None
+_KEYRING_STAT_FILE: str = ""
 
 
 def _b64u_encode(raw: bytes) -> str:
@@ -165,16 +169,23 @@ def _derive_entry(kid: str, master_key: bytes) -> _DerivedKeyEntry:
 
 
 def _load_key_ring() -> _KeyRing:
-    global _KEYRING_CACHE_SIG, _KEYRING_CACHE_VAL
+    global _KEYRING_CACHE_SIG, _KEYRING_CACHE_VAL, _KEYRING_STAT_AT, _KEYRING_STAT_MTIME, _KEYRING_STAT_FILE
     env_key = os.environ.get(DB_ENC_KEY_ENV, "").strip()
     env_file = os.environ.get(DB_ENC_KEY_FILE_ENV, "").strip()
     env_fallback = os.environ.get(DB_ENC_FALLBACK_KEYS_ENV, "").strip()
     file_mtime: int | None = None
     if not env_key and env_file:
-        try:
-            file_mtime = os.stat(env_file).st_mtime_ns
-        except OSError as exc:
-            raise ConfigurationError(f"Unable to read {DB_ENC_KEY_FILE_ENV}: {exc}") from None
+        now = time.monotonic()
+        if _KEYRING_STAT_FILE == env_file and (now - _KEYRING_STAT_AT) < 5.0:
+            file_mtime = _KEYRING_STAT_MTIME
+        else:
+            try:
+                file_mtime = os.stat(env_file).st_mtime_ns
+            except OSError as exc:
+                raise ConfigurationError(f"Unable to read {DB_ENC_KEY_FILE_ENV}: {exc}") from None
+            _KEYRING_STAT_FILE = env_file
+            _KEYRING_STAT_MTIME = file_mtime
+            _KEYRING_STAT_AT = now
 
     sig = (env_key, env_file, file_mtime, env_fallback)
     if _KEYRING_CACHE_SIG == sig and _KEYRING_CACHE_VAL is not None:

@@ -18,6 +18,7 @@ from common.area_power.db import Database
 from common.area_power.errors import ConfigurationError, DomainError
 from common.area_power.jsonutil import public
 from common.area_power.layered_csv import (
+    has_cached_hierarchy,
     is_power_layer_upload,
     load_base_upload,
     reconstruct_full_csv_gzip,
@@ -186,9 +187,20 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
         with authorized_service(request, actor, raw) as (context, _):
             with context.db.connect() as conn:
                 selected = context.ready_upload(conn, identifier)
+            if has_cached_hierarchy(selected, include_metrics=include_metrics):
+                return json(
+                    Service(raw).upload_hierarchy(
+                        selected,
+                        parent=parent,
+                        search=search,
+                        exact_path=exact_path,
+                        offset=offset,
+                        limit=limit,
+                        include_metrics=include_metrics,
+                    )
+                )
 
-        # The host's permission connection must not remain idle while reading
-        # the compressed original, parsing CSV or serializing the response.
+        # Cache miss: release host permission lock while reading the compressed blob from DB.
         with raw.connect() as conn:
             upload = raw.upload(conn, identifier, include_blob=True)
             base_upload = load_base_upload(raw, conn, upload)
@@ -227,6 +239,8 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
         with authorized_service(request, actor, raw) as (context, _):
             with context.db.connect() as conn:
                 selected = context.ready_upload(conn, identifier)
+            if has_cached_hierarchy(selected, include_metrics=False):
+                return json(Service(raw).validate_upload_hierarchy_paths(selected, body.paths))
 
         with raw.connect() as conn:
             upload = raw.upload(conn, identifier, include_blob=True)

@@ -586,7 +586,7 @@ def _select_svar_col_indices(raw: bytes, wanted: set[int], max_idx: int, *, delt
 
 
 def query_timing_pack_endpoints(
-    data: bytes,
+    data: bytes | dict[str, Any],
     *,
     scenario: str | None = None,
     check_type: str | None = None,
@@ -597,7 +597,7 @@ def query_timing_pack_endpoints(
     limit: int = 50,
 ) -> dict[str, Any]:
     """Low-RAM columnar scanner returning a single bounded page of Timing endpoints (skips Traces)."""
-    info = unpack_timing_pack_header(data)
+    info = data if isinstance(data, dict) else unpack_timing_pack_header(data)
     meta = info["meta"]
     view = memoryview(info["_raw_body"])
     pos = info["_body_offset"]
@@ -778,9 +778,9 @@ def query_timing_pack_endpoints(
     }
 
 
-def read_timing_pack_trace(data: bytes, trace_index: int) -> dict[str, Any]:
+def read_timing_pack_trace(data: bytes | dict[str, Any], trace_index: int) -> dict[str, Any]:
     """Low-RAM trace reader: skips all 17 endpoint columns in O(17) jumps and decodes ONLY 1 trace."""
-    info = unpack_timing_pack_header(data)
+    info = data if isinstance(data, dict) else unpack_timing_pack_header(data)
     meta = info["meta"]
     view = memoryview(info["_raw_body"])
     pos = info["_body_offset"]
@@ -874,9 +874,9 @@ def read_timing_pack_trace(data: bytes, trace_index: int) -> dict[str, Any]:
     return {"trace_index": trace_index, "endpoint_index": tr_ep_idx[trace_index], "stages": stages}
 
 
-def _extract_compact_endpoint_map(data: bytes) -> dict[tuple[str, str, bytes], tuple[int, str]]:
+def _extract_compact_endpoint_map(data: bytes | dict[str, Any]) -> dict[tuple[str, str, bytes], tuple[int, str]]:
     """Build compact `(scenario, check_type, endpoint_bytes) -> (min_slack_i32, path_group)` and release raw body."""
-    info = unpack_timing_pack_header(data)
+    info = data if isinstance(data, dict) else unpack_timing_pack_header(data)
     meta = info["meta"]
     view = memoryview(info["_raw_body"])
     pos = info["_body_offset"]
@@ -907,8 +907,8 @@ def _extract_compact_endpoint_map(data: bytes) -> dict[tuple[str, str, bytes], t
 
 
 def diff_timing_packs(
-    baseline_data: bytes,
-    current_data: bytes,
+    baseline_data: bytes | dict[str, Any],
+    current_data: bytes | dict[str, Any],
     *,
     status: str = "ALL",
     offset: int = 0,

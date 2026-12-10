@@ -74,13 +74,31 @@ export function createArtifactBatchedSliceFetcher(request: AuthBlobRequestFn): F
     }
     if (current.length > 0) batches.push(current)
 
-    const out: Uint8Array[] = []
-    for (const batch of batches) {
+    if (batches.length === 1) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-      const blob = await request<Blob>(url, { slices: batch }, 'blob', signal)
+      const blob = await request<Blob>(url, { slices: batches[0] }, 'blob', signal)
       const ab = await blob.arrayBuffer()
-      const decoded = unpackSliceBatch(ab, batch.length)
-      for (const item of decoded) out.push(item)
+      return unpackSliceBatch(ab, batches[0].length)
+    }
+
+    const batchResults: Uint8Array[][] = new Array(batches.length)
+    const maxConcurrency = Math.min(4, batches.length)
+    let nextIndex = 0
+    const worker = async () => {
+      while (true) {
+        const idx = nextIndex++
+        if (idx >= batches.length) return
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+        const batch = batches[idx]
+        const blob = await request<Blob>(url, { slices: batch }, 'blob', signal)
+        const ab = await blob.arrayBuffer()
+        batchResults[idx] = unpackSliceBatch(ab, batch.length)
+      }
+    }
+    await Promise.all(Array.from({ length: maxConcurrency }, () => worker()))
+    const out: Uint8Array[] = []
+    for (const group of batchResults) {
+      for (const item of group) out.push(item)
     }
     return out
   }

@@ -24,6 +24,10 @@ export function PathPicker({ auth, label, hierarchy, value, onChange, onValidCha
   const [searchBusy, setSearchBusy] = useState(false)
   const [searchError, setSearchError] = useState('')
   const [searchResult, setSearchResult] = useState<Hierarchy | null>(null)
+  const authRef = useRef(auth)
+  authRef.current = auth
+  const onValidChangeRef = useRef(onValidChange)
+  onValidChangeRef.current = onValidChange
 
   const pageSize = 50
   const searching = !!value.trim()
@@ -35,14 +39,14 @@ export function PathPicker({ auth, label, hierarchy, value, onChange, onValidCha
       setSearchResult(null)
       setSearchBusy(false)
       setSearchError('')
-      onValidChange?.(false)
+      onValidChangeRef.current?.(false)
       return
     }
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
       setSearchBusy(true)
       searchUploadHierarchy(
-        auth,
+        authRef.current,
         uploadId,
         { search: value.trim(), exactPath: value, offset: page * pageSize, limit: pageSize, includeMetrics: false },
         controller.signal,
@@ -52,20 +56,20 @@ export function PathPicker({ auth, label, hierarchy, value, onChange, onValidCha
           setSearchResult(res)
           setSearchError('')
           setSearchBusy(false)
-          onValidChange?.(Boolean(res.exact_match || res.items.some(row => row.path === value)))
+          onValidChangeRef.current?.(Boolean(res.exact_match || res.items.some(row => row.path === value)))
         })
         .catch(cause => {
           if (controller.signal.aborted) return
           setSearchBusy(false)
           setSearchError(cause instanceof Error ? cause.message : '경로 검색에 실패했습니다.')
-          onValidChange?.(false)
+          onValidChangeRef.current?.(false)
         })
-    }, 120)
+    }, 260)
     return () => {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [auth, hierarchy.id, hierarchy.data, searching, value, page])
+  }, [auth.request, hierarchy.id, hierarchy.data, searching, value, page])
 
   const visible = searchResult?.items || []
   const matchedCount = searchResult?.matched_count ?? visible.length

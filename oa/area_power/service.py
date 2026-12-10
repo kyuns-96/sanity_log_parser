@@ -14,6 +14,7 @@ from common.area_power.analysis import (
 )
 from common.area_power.jsonutil import digest
 from common.area_power.layered_csv import (
+    has_cached_hierarchy,
     is_power_layer_upload,
     load_base_upload,
     query_layered_hierarchy,
@@ -185,7 +186,7 @@ class Service:
         limit: int = 50,
         include_metrics: bool = False,
     ):
-        if base_upload is None and is_power_layer_upload(upload):
+        if base_upload is None and is_power_layer_upload(upload) and not has_cached_hierarchy(upload, include_metrics=include_metrics):
             with self.db.connect() as conn:
                 base_upload = load_base_upload(self.db, conn, upload)
         return query_layered_hierarchy(
@@ -201,7 +202,7 @@ class Service:
         )
 
     def validate_upload_hierarchy_paths(self, upload, paths: list[str], *, base_upload=None):
-        if base_upload is None and is_power_layer_upload(upload):
+        if base_upload is None and is_power_layer_upload(upload) and not has_cached_hierarchy(upload, include_metrics=False):
             with self.db.connect() as conn:
                 base_upload = load_base_upload(self.db, conn, upload)
         return validate_layered_hierarchy_paths(

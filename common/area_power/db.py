@@ -1,10 +1,14 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from uuid import uuid4
+import os
 import re
+import threading
+import time
+from typing import Any
+from uuid import uuid4
 
 import psycopg
-from psycopg import sql
+from psycopg import pq, sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb, set_json_dumps, set_json_loads
 
@@ -40,6 +44,85 @@ def _where(filters):
     return sql.SQL(" AND ").join(clauses) if clauses else sql.SQL("TRUE"), list(active.values())
 
 
+_CONN_POOL_LOCK = threading.Lock()
+_CONN_POOL: dict[tuple[str, int], list[tuple[Any, float]]] = {}
+_CONN_POOL_MAX_IDLE = 8
+_CONN_POOL_MAX_AGE_SEC = 60.0
+
+
+def _pool_enabled() -> bool:
+    return os.environ.get("AREA_POWER_DB_POOL", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _checkout_pooled_conn(dsn: str):
+    if not _pool_enabled():
+        return None
+    key = (dsn, os.getpid())
+    now = time.monotonic()
+    stale: list[Any] = []
+    chosen = None
+    with _CONN_POOL_LOCK:
+        bucket = _CONN_POOL.get(key)
+        if bucket:
+            while bucket:
+                conn, returned_at = bucket.pop()
+                if (
+                    not conn.closed
+                    and (now - returned_at) <= _CONN_POOL_MAX_AGE_SEC
+                    and conn.info.transaction_status == pq.TransactionStatus.IDLE
+                ):
+                    chosen = conn
+                    break
+                stale.append(conn)
+            if not bucket:
+                _CONN_POOL.pop(key, None)
+    for c in stale:
+        try:
+            c.close()
+        except Exception:
+            pass
+    return chosen
+
+
+def _checkin_pooled_conn(dsn: str, conn) -> None:
+    if conn is None or conn.closed:
+        return
+    if not _pool_enabled() or conn.info.transaction_status != pq.TransactionStatus.IDLE:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return
+    key = (dsn, os.getpid())
+    now = time.monotonic()
+    dropped = None
+    with _CONN_POOL_LOCK:
+        if len(_CONN_POOL) > 16 and key not in _CONN_POOL:
+            old_key = next(iter(_CONN_POOL))
+            old_bucket = _CONN_POOL.pop(old_key, [])
+            for oc, _ in old_bucket:
+                try:
+                    oc.close()
+                except Exception:
+                    pass
+        bucket = _CONN_POOL.setdefault(key, [])
+        if len(bucket) >= _CONN_POOL_MAX_IDLE:
+            dropped = bucket.pop(0)[0]
+        bucket.append((conn, now))
+    if dropped is not None:
+        try:
+            dropped.close()
+        except Exception:
+            pass
+
+
+def _open_area_conn(dsn: str):
+    conn = psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10)
+    set_json_dumps(dumps, conn)
+    set_json_loads(loads_maybe_decrypt, conn)
+    return conn
+
+
 class Database:
     def __init__(self, settings=None):
         self.settings = settings or Settings.from_env()
@@ -62,21 +145,63 @@ class Database:
 
     @contextmanager
     def connect(self):
+        dsn = self.settings.database_url
+        conn = _checkout_pooled_conn(dsn)
+        reused = conn is not None
+        if conn is None:
+            try:
+                conn = _open_area_conn(dsn)
+            except psycopg.Error:
+                raise ConfigurationError("Database connection is unavailable") from None
+        healthy = True
         try:
-            conn = psycopg.connect(self.settings.database_url, row_factory=dict_row, connect_timeout=10)
-        except psycopg.Error:
-            raise ConfigurationError("Database connection is unavailable") from None
-        set_json_dumps(dumps, conn)
-        set_json_loads(loads_maybe_decrypt, conn)
-        try:
-            with conn:
-                yield conn
+            yield conn
+            if not conn.closed and conn.info.transaction_status != pq.TransactionStatus.IDLE:
+                conn.commit()
         except psycopg.errors.UniqueViolation:
+            healthy = False
+            try:
+                if not conn.closed:
+                    conn.rollback()
+                    healthy = True
+            except Exception:
+                pass
             raise DomainError("An equivalent record already exists", "conflict", 409) from None
         except (psycopg.errors.ForeignKeyViolation, psycopg.errors.CheckViolation, psycopg.errors.NotNullViolation, psycopg.errors.InvalidTextRepresentation):
+            healthy = False
+            try:
+                if not conn.closed:
+                    conn.rollback()
+                    healthy = True
+            except Exception:
+                pass
             raise DomainError("Data does not satisfy the installed database contract", "database_constraint", 422) from None
         except psycopg.Error:
+            healthy = False
+            try:
+                if not conn.closed:
+                    conn.rollback()
+            except Exception:
+                pass
             raise ConfigurationError("Database operation failed; check the internal schema and permissions") from None
+        except BaseException:
+            healthy = False
+            try:
+                if not conn.closed:
+                    conn.rollback()
+                    healthy = True
+            except Exception:
+                pass
+            raise
+        finally:
+            if healthy and not conn.closed and conn.info.transaction_status == pq.TransactionStatus.IDLE:
+                _checkin_pooled_conn(dsn, conn)
+            else:
+                try:
+                    if not conn.closed:
+                        conn.close()
+                except Exception:
+                    pass
 
     def record(self, conn, id, *, lock=False, kind=None):
         query = sql.SQL("SELECT * FROM {} WHERE id = %s").format(self.table("di_area_power_tracking_record"))
