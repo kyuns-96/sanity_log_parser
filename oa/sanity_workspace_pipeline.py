@@ -375,7 +375,8 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             return {"items": items[offset:offset+limit], "total": len(items), "offset": offset, "limit": limit}
         count = self.db.execute("SELECT count(*) AS n FROM {oa} WHERE record_type='WS_CLUSTER_EVENT' "
             "AND workspace_pipeline_report_ref=%s", (record_id("WS_REPORT", report_id),)).fetchone()["n"]
-        rows = self.db.execute("SELECT payload-'groups'-'command'-'task'-'rationales'-'rationale_chunks' AS event,"
+        rows = self.db.execute("SELECT payload-'groups'-'command'-'task'-'rationales'-'rationale_chunks'"
+            "-'groups_encoding'-'group_members_packed'-'group_members_bytes' AS event,"
             "jsonb_array_length(payload->'groups') AS group_count FROM {oa} WHERE record_type='WS_CLUSTER_EVENT' "
             "AND workspace_pipeline_report_ref=%s ORDER BY created_at DESC,workspace_key LIMIT %s OFFSET %s",
             (record_id("WS_REPORT", report_id), limit, offset)).fetchall()

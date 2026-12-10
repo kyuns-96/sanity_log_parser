@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+import gzip
 from hashlib import sha256
 import io
 from math import isfinite
@@ -490,12 +491,14 @@ def _read_power_layer_by_path(
     power_row: dict[str, Any],
     max_uncompressed_bytes: int,
     root_prefix: str,
+    *,
+    base_data: bytes | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Stream-extract Power columns per normalized relative path from a 26-col power_layer CSV."""
     csv_gzip = power_row.get("csv_gzip")
     if not csv_gzip:
         return {}
-    original, _ = unpack_area_csv_bytes(bytes(csv_gzip), max_uncompressed_bytes)
+    original, _ = unpack_area_csv_bytes(bytes(csv_gzip), max_uncompressed_bytes, base_data=base_data)
     reader = csv.reader(io.StringIO(original.decode("utf-8-sig"), newline=""), strict=True)
     header = next(reader, None)
     if not header:
@@ -655,6 +658,7 @@ def _extract_upload_metrics(
                     blob_row,
                     service.db.raw.settings.max_uncompressed_bytes,
                     resolved_root_path or fallback_root_path,
+                    base_data=bytes(area_row["csv_gzip"]) if area_row.get("csv_gzip") else None,
                 )
                 if power_by_path:
                     has_power = True
@@ -1207,6 +1211,21 @@ def get_version_detail(
         }
 
 
+def _decompress_gzip_bounded(data: bytes, max_bytes: int = 32 * 1024 * 1024) -> bytes:
+    parts: list[bytes] = []
+    total = 0
+    with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as gz:
+        while True:
+            chunk = gz.read(min(65536, max_bytes - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise DomainError("Decompressed SVG artifact exceeds size limit.", code="file_too_large", status_code=413)
+            parts.append(chunk)
+    return b"".join(parts)
+
+
 def read_artifact_binary(
     service: Any,
     artifact_id: UUID,
@@ -1214,6 +1233,7 @@ def read_artifact_binary(
     thumbnail: bool = False,
     byte_offset: int | None = None,
     byte_length: int | None = None,
+    accept_gzip: bool = False,
 ) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     tbl = sql.Identifier(schema, "di_design_artifact")
@@ -1287,6 +1307,16 @@ def read_artifact_binary(
                 "end": end_inclusive,
             }
         full_bytes = bytes(row["artifact_bytes"])
+        if row["mime_type"] == "image/svg+xml" and full_bytes.startswith(b"\x1f\x8b"):
+            if accept_gzip:
+                return {
+                    "bytes": full_bytes,
+                    "mime_type": row["mime_type"],
+                    "etag": sha_hex + "-gz",
+                    "total_length": len(full_bytes),
+                    "content_encoding": "gzip",
+                }
+            full_bytes = _decompress_gzip_bounded(full_bytes)
         return {
             "bytes": full_bytes,
             "mime_type": row["mime_type"],
@@ -2375,6 +2405,22 @@ def upload_web_attachment(service: Any, fp_version_id: UUID, body: UploadWebAtta
         is_legacy_scoped = str(p.get("master_view_name") or "").endswith(":vector_master")
         stored_view = scoped_view_name(stage, raw_view_name) if (is_legacy_scoped and stage) else raw_view_name
         from vwp_bridge.area_power.floorplan_ingest import insert_design_artifact_row
+        stored_web_bytes = raw_bytes
+        att_meta: dict[str, Any] = {
+            "fp_ver": p.get("fp_ver") or "",
+            "design_stage": stage,
+            "logical_view_name": raw_view_name,
+        }
+        if body.mime_type == "image/svg+xml":
+            if raw_bytes.startswith(b"\x1f\x8b"):
+                raw_svg = _decompress_gzip_bounded(raw_bytes, 16 * 1024 * 1024)
+                reject_raw_def_or_lef(raw_svg, body.filename)
+                att_meta.update(svg_content_encoding="gzip", svg_uncompressed_bytes=len(raw_svg))
+            else:
+                gz_svg = gzip.compress(raw_bytes, compresslevel=6, mtime=0)
+                if len(gz_svg) < len(raw_bytes):
+                    stored_web_bytes = gz_svg
+                    att_meta.update(svg_content_encoding="gzip", svg_uncompressed_bytes=len(raw_bytes))
         art = insert_design_artifact_row(
             conn,
             schema,
@@ -2397,13 +2443,13 @@ def upload_web_attachment(service: Any, fp_version_id: UUID, body: UploadWebAtta
             view_name=stored_view,
             title=body.title.strip() or raw_view_name,
             caption=body.caption.strip(),
-            metadata={"fp_ver": p.get("fp_ver") or "", "design_stage": stage, "logical_view_name": raw_view_name},
+            metadata=att_meta,
             original_filename=body.filename.strip(),
             mime_type=body.mime_type,
             width_px=None,
             height_px=None,
-            artifact_bytes=raw_bytes,
-            thumbnail_bytes=raw_bytes if (body.mime_type != "image/svg+xml" and len(raw_bytes) <= 262144) else None,
+            artifact_bytes=stored_web_bytes,
+            thumbnail_bytes=None,
             uploaded_by=actor,
         )
     return {"artifact_id": str(art["id"]), "deduplicated": art["deduplicated"], "byte_length": art["byte_length"]}
@@ -2652,10 +2698,13 @@ def _build_confluence_package(
                 if t_extra and t_extra.get("state") == "active":
                     arow = t_extra
             if arow and not is_internal_pack_view_name(str(arow.get("view_name") or "")):
-                ext = ".png" if arow["mime_type"] == "image/png" else (".webp" if arow["mime_type"] == "image/webp" else ".jpg")
+                ext = ".svg" if arow["mime_type"] == "image/svg+xml" else (".png" if arow["mime_type"] == "image/png" else (".webp" if arow["mime_type"] == "image/webp" else ".jpg"))
                 fname = _unique_fname(f"fp_extra_{idx:02d}{ext}", ext)
                 cap = arow["title"] or arow["view_name"] or fname
-                attachments.append(ConfluenceAttachment(fname, arow["mime_type"], bytes(arow["artifact_bytes"]), cap))
+                att_bytes = bytes(arow["artifact_bytes"])
+                if arow["mime_type"] == "image/svg+xml" and att_bytes.startswith(b"\x1f\x8b"):
+                    att_bytes = _decompress_gzip_bounded(att_bytes)
+                attachments.append(ConfluenceAttachment(fname, arow["mime_type"], att_bytes, cap))
                 attachment_specs.append((fname, f"보조 뷰: {cap}"))
 
     # Metrics from linked Area CSV

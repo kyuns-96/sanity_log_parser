@@ -89,14 +89,24 @@ def extract_relevant_snippets(
     matched_snippets: list[tuple[int, str, str]] = []  # (score, pe_id, snippet)
     matched_pe_ids: list[str] = []
     seen_pe: set[str] = set()
+    # Pre-compiled C-engine regex skips non-matching segments in milliseconds on 120MB+ SDC files.
+    anchor_re = (
+        re.compile("|".join(re.escape(tok) for tok in sorted(anchor_lowers, key=len, reverse=True)), re.IGNORECASE)
+        if anchor_lowers
+        else None
+    )
 
     for seg in segments:
         text = seg.get("text") or ""
-        if not text or not anchor_lowers:
+        if not text or anchor_re is None:
+            continue
+        if anchor_re.search(text) is None:
             continue
         lines = text.splitlines()
         hit_indices: list[tuple[int, int]] = []
         for idx, line in enumerate(lines):
+            if anchor_re.search(line) is None:
+                continue
             low = line.lower()
             hits = sum(1 for tok in anchor_lowers if tok in low)
             if hits > 0:

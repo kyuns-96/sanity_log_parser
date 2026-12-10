@@ -16,7 +16,7 @@ from common.sanity_submission import (MAX_PARTS, PART_BYTES, PART_RECORDS, check
 from common.sanity_submission_files import regular
 from common.sanity_submission_intake import unverified
 from common.sanity_preserved_sources import PRODUCER as PRESERVED_PRODUCER, for_unit, validate_metadata
-from common.sanity_preserved_text import PRODUCER as TEXT_PRODUCER, MAX_FILE_BYTES, extract
+from common.sanity_preserved_text import PRODUCER as TEXT_PRODUCER, MAX_FILE_BYTES, extract_stream
 from vwp_bridge.main import analyze_unit
 from vwp_bridge.sanity_evidence import PgEvidence
 
@@ -74,7 +74,7 @@ class SourceEvidence(PgEvidence):
     def _stage_page(self):
         if not self.page_records:
             return
-        header, packed = encode_page(self.page_records)
+        header, packed = encode_page(self.page_records, run_id=self.run['run_id'])
         unit = self.page_records[0]['payload']['review_unit_id']
         self.page_records, self.page_size = [], 16
         self.stage(PAGE_KIND, page_key(header['record_index']), header, 'RECORDED',
@@ -308,7 +308,7 @@ def build_transfer(db, store, submission, manifest, root, *, confirmed, registry
             check(value['size_bytes'] <= MAX_FILE_BYTES, 'PRESERVED_TEXT_LIMIT')
             stream, _ = regular(root/value['path'], value['size_bytes'])
             with stream:
-                public, bodies = extract(value, stream.read(MAX_FILE_BYTES + 1), guard)
+                public, bodies = extract_stream(value, stream, guard)
             enriched.append(public)
             for body in bodies:
                 packet = {**base, 'body': {'id': 'sp-'+digest(body), 'body': body}}
@@ -328,6 +328,8 @@ def build_transfer(db, store, submission, manifest, root, *, confirmed, registry
             value['preserved_sources'] = context
         rid = 'sr-'+digest([value['execution_id'],value['raw_sha256'],value['analysis_id']])
         header = {**value,'report_id':rid,'parts':[],'record_bytes':0}
+        fid = 'f-' + digest([value['execution_id'], value['raw_sha256']])
+        part_start_index = 1
         for part in record_parts(public_records(db,value['analysis_id'],guard),rid):
             key = 'sp-'+digest(part)
             header['parts'].append({'id':key,'sha256':digest(part),'count':len(part['records'])})
@@ -335,8 +337,10 @@ def build_transfer(db, store, submission, manifest, root, *, confirmed, registry
             header['raw_line_count'] = max(header['raw_line_count'],max(r['line_end'] for r in part['records']))
             packet = {**base,'body':{'id':key,'body':part}}
             validate_packet(packet)
+            seed = (value['execution_id'], value['unit_key'], fid, part_start_index)
+            part_start_index += len(part['records'])
             with db.transaction():
-                store.put_outbox(submission['submission_id'],position,'SOURCE_PART',packet)
+                store.put_outbox(submission['submission_id'],position,'SOURCE_PART',packet,record_id_seed=seed)
             position += 1
             check(position <= MAX_PARTS,'SOURCE_MESSAGE_LIMIT')
         check(sum(p['count'] for p in header['parts']) == value['result']['record_count'],'SOURCE_COVERAGE_MISMATCH')

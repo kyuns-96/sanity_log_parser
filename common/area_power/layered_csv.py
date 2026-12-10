@@ -8,6 +8,11 @@ import io
 from decimal import Decimal, localcontext
 from typing import Any
 
+from common.area_power.binary_pack import (
+    encode_daap_power_layer,
+    is_daap_pack,
+    is_daap_power_layer,
+)
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest
 from common.area_power.models import UploadMetadata
@@ -64,6 +69,8 @@ def is_power_only_csv_bytes(data: bytes, max_uncompressed_bytes: int) -> bool:
     """Fast first-line header check for 26-column Power-only CSV exports without full decompression."""
     if not data:
         return False
+    if is_daap_pack(data):
+        return is_daap_power_layer(data)
     if data[:2] == b"\x1f\x8b":
         try:
             with gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as stream:
@@ -209,11 +216,11 @@ def parse_power_only_against_base(
             code="area_base_mismatch",
             status_code=409,
         )
-    original, compressed = _unpack(data, max_uncompressed_bytes)
-    power_rows, _, corner, _, _, _ = _read_power_only_rows(original, metadata, validate_identities=True)
     base_parsed = parse_csv(bytes(base_upload["csv_gzip"]), base_upload["original_filename"], base_metadata, max_uncompressed_bytes)
     if bytes(base_upload["original_sha256"]) != sha256(base_parsed.original_bytes).digest():
         raise DomainError("Area base upload checksum is inconsistent.", code="stored_upload_mismatch")
+    original, compressed = _unpack(data, max_uncompressed_bytes, base_data=base_parsed.original_bytes)
+    power_rows, _, corner, _, _, _ = _read_power_only_rows(original, metadata, validate_identities=True)
     if set(power_rows) != set(base_parsed.rows):
         raise DomainError(
             "Power-only CSV hierarchy paths do not match this version's latest Area base; upload the updated Area CSV first.",
@@ -274,14 +281,20 @@ def parse_power_only_against_base(
         "vth_undercoverage_rows": (base_upload.get("validation_report") or {}).get("vth_undercoverage_rows", 0),
         "drive_undercoverage_rows": (base_upload.get("validation_report") or {}).get("drive_undercoverage_rows", 0),
         "unavailable_ratio_count": (base_upload.get("validation_report") or {}).get("unavailable_ratio_count", 0),
+        "zero_logic_area_rows": (base_upload.get("validation_report") or {}).get("zero_logic_area_rows", 0),
         "missing_conditions": missing,
-        "quality": (base_upload.get("validation_report") or {}).get("quality", {}),
+        "quality": {},
     }
+    stored_blob = (
+        data
+        if is_daap_power_layer(data)
+        else encode_daap_power_layer(original, base_parsed.original_bytes, gzip_fallback=compressed)
+    )
     return ParsedCSV(
         merged_rows,
         root_path,
         root_summary,
-        compressed,
+        stored_blob,
         original,
         base_parsed.structure_digest,
         corner,
@@ -311,7 +324,7 @@ def read_layered_hierarchy(upload: dict[str, Any], maximum: int, *, base_upload:
         raise DomainError("Area base upload is required to read a power-layer upload.", code="stored_upload_mismatch")
     metadata = UploadMetadata.model_validate(upload["input_contract"]["metadata"])
     base_meta = UploadMetadata.model_validate(base_upload["input_contract"]["metadata"])
-    original, _ = _unpack(bytes(upload["csv_gzip"]), maximum)
+    original, _ = _unpack(bytes(upload["csv_gzip"]), maximum, base_data=bytes(base_upload["csv_gzip"]))
     if len(original) != upload["original_byte_length"] or sha256(original).digest() != bytes(upload["original_sha256"]):
         raise DomainError("Stored upload no longer matches validated snapshot", code="stored_upload_mismatch")
     power_rows, _, _, _, _, _ = _read_power_only_rows(original, metadata, validate_identities=False)
@@ -340,7 +353,7 @@ def read_layered_observations(
         return read_observations(upload, metadata, maximum)
     if base_upload is None:
         raise DomainError("Area base upload is required to read a power-layer upload.", code="stored_upload_mismatch")
-    original, _ = _unpack(bytes(upload["csv_gzip"]), maximum)
+    original, _ = _unpack(bytes(upload["csv_gzip"]), maximum, base_data=bytes(base_upload["csv_gzip"]))
     if len(original) != upload["original_byte_length"] or sha256(original).digest() != bytes(upload["original_sha256"]):
         raise DomainError("Stored upload no longer matches validated snapshot", code="stored_upload_mismatch")
     power_rows, raw_power_strings, corner, _, p_hi, p_lo = _read_power_only_rows(original, metadata, validate_identities=False)
@@ -384,7 +397,7 @@ def read_layered_observations(
 def reconstruct_full_csv_gzip(upload: dict[str, Any], base_upload: dict[str, Any], maximum: int) -> bytes:
     """Reassemble a complete Area+Power CSV gzip for downloading a power_layer upload."""
     base_orig, _ = _unpack(bytes(base_upload["csv_gzip"]), maximum)
-    pwr_orig, _ = _unpack(bytes(upload["csv_gzip"]), maximum)
+    pwr_orig, _ = _unpack(bytes(upload["csv_gzip"]), maximum, base_data=base_orig)
     b_reader = csv.reader(io.StringIO(base_orig.decode("utf-8-sig"), newline=""), strict=True)
     b_header = next(b_reader)
     p_reader = csv.reader(io.StringIO(pwr_orig.decode("utf-8-sig"), newline=""), strict=True)
@@ -401,6 +414,14 @@ def reconstruct_full_csv_gzip(upload: dict[str, Any], base_upload: dict[str, Any
         merged = {**b_map, **{k: p_map.get(k, "") for k in CORNER_FIELDS + POWER_FIELDS}}
         writer.writerow([merged.get(col, "") for col in target_header])
     return gzip.compress(out.getvalue().encode("utf-8"), compresslevel=6, mtime=0)
+
+
+def reconstruct_standalone_csv_gzip(blob: bytes, maximum: int) -> bytes:
+    """Return standard `.csv.gz` bytes for a standalone upload stored as `DAAP1` or legacy gzip."""
+    if is_daap_pack(blob):
+        original, _ = _unpack(blob, maximum)
+        return gzip.compress(original, compresslevel=6, mtime=0)
+    return blob
 
 
 def load_base_upload(db: Any, conn: Any, upload: dict[str, Any] | None) -> dict[str, Any] | None:

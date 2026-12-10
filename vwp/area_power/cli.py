@@ -25,11 +25,14 @@ before upload. Config paths and exporter cwd are relative to its directory.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import gzip
 import math
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 import httpx
 
@@ -175,6 +178,23 @@ def _resolve_catalog(url: httpx.URL, timeout: float, selector: dict[str, str], *
     return 1, None
 
 
+@contextmanager
+def _open_upload_stream(csv_path: Path):
+    """Stream-compress plain CSV files with gzip before HTTPS upload (server detects magic bytes)."""
+    with csv_path.open("rb") as raw_in:
+        magic = raw_in.read(8)
+        raw_in.seek(0)
+        if magic.startswith(b"\x1f\x8b") or magic == b"DAAP1\x00\x01\x00":
+            yield raw_in
+            return
+        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as spooled:
+            with gzip.GzipFile(fileobj=spooled, mode="wb", compresslevel=6, mtime=0) as gz:
+                for chunk in iter(lambda: raw_in.read(1024 * 1024), b""):
+                    gz.write(chunk)
+            spooled.seek(0)
+            yield spooled
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -278,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         print("The explicitly supplied CSV output file does not exist or is not a regular file.", file=sys.stderr)
         return 2
     try:
-        with args.csv.open("rb") as stream, httpx.Client(timeout=args.timeout, follow_redirects=False) as client:
+        with _open_upload_stream(args.csv) as stream, httpx.Client(timeout=args.timeout, follow_redirects=False) as client:
             response = client.post(
                 str(url).rstrip("/") + "/api/area-power/uploads",
                 data={"metadata": metadata_json},

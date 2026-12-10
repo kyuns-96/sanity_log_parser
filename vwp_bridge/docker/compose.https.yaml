@@ -18,7 +18,7 @@ services:
       - "${VWP_SUBMISSION_BIND_IP:?Set an approved bridge interface IP}:${VWP_SUBMISSION_HTTPS_PORT:-8443}:8443"
   vwp-submission-worker:
     tmpfs: !override
-      - /tmp:rw,noexec,nosuid,size=${VWP_SUBMISSION_TMP_SIZE:-512m}
+      - /tmp:rw,noexec,nosuid,size=${VWP_SUBMISSION_TMP_SIZE:-1024m}
     volumes:
       - type: bind
         source: ${VWP_SUBMISSION_CONFIG_FILE:?Set the private HTTPS submission JSON path}

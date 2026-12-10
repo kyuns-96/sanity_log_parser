@@ -17,7 +17,12 @@ from common.area_power.config import Settings
 from common.area_power.db import Database
 from common.area_power.errors import ConfigurationError, DomainError
 from common.area_power.jsonutil import public
-from common.area_power.layered_csv import is_power_layer_upload, load_base_upload, reconstruct_full_csv_gzip
+from common.area_power.layered_csv import (
+    is_power_layer_upload,
+    load_base_upload,
+    reconstruct_full_csv_gzip,
+    reconstruct_standalone_csv_gzip,
+)
 from common.area_power.models import ComparisonRequest
 from oa.sanity_auth import AuthError
 from .access import AreaAccess
@@ -187,7 +192,7 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
         blob = (
             reconstruct_full_csv_gzip(row, base_row, context.db.raw.settings.max_uncompressed_bytes)
             if base_row is not None
-            else bytes(row["csv_gzip"])
+            else reconstruct_standalone_csv_gzip(bytes(row["csv_gzip"]), context.db.raw.settings.max_uncompressed_bytes)
         )
         return Response(blob, media_type="application/gzip", headers={
             "Content-Disposition": f'attachment; filename="{identifier}.csv.gz"',

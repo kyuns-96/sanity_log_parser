@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 from hashlib import sha256
 import json
 import os
@@ -465,6 +466,7 @@ def _upload_standard_pack(
     ext: str,
     file_tag: str,
     format_version: int,
+    pack_family: str | None = None,
 ) -> int:
     common_meta = {
         **common_identity,
@@ -473,7 +475,57 @@ def _upload_standard_pack(
         "format_version": format_version,
     }
     url = f"{base}/api/area-power/floorplans/{endpoint}"
-    for part_no, part_bytes, part_sha in pack.parts:
+    # Check cross-version CAS for already-stored parts so unchanged ECO parts skip upload entirely.
+    parts_to_upload = list(pack.parts)
+    if pack_family and parts_to_upload:
+        all_shas = [part_sha for _, _, part_sha in parts_to_upload]
+        try:
+            mresp = client.post(
+                f"{base}/api/area-power/floorplans/chunks/missing",
+                json={
+                    **common_identity,
+                    "pack_family": pack_family,
+                    "sha256s": all_shas,
+                },
+            )
+            if mresp.status_code in (200, 201):
+                missing_set = set(mresp.json().get("missing_sha256s") or [])
+                parts_to_upload = [item for item in parts_to_upload if item[2] in missing_set]
+                if parts_to_upload:
+                    batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
+                    cur_batch: list[tuple[str, bytes]] = []
+                    cur_bytes = 16
+                    batch_ok = True
+                    for _, p_bytes, p_sha in parts_to_upload:
+                        elen = 36 + len(p_bytes)
+                        if cur_batch and cur_bytes + elen > batch_limit:
+                            bresp = client.post(
+                                f"{base}/api/area-power/floorplans/chunks/batch",
+                                data={"metadata": dumps({**common_identity, "pack_family": pack_family})},
+                                files={"file": (f"{safe_file_stem}{file_tag}_parts.fpbat", pack_cas_chunk_batch(cur_batch), "application/octet-stream")},
+                            )
+                            if bresp.status_code not in (200, 201):
+                                batch_ok = False
+                                break
+                            cur_batch = []
+                            cur_bytes = 16
+                        cur_batch.append((p_sha, p_bytes))
+                        cur_bytes += elen
+                    if batch_ok and cur_batch:
+                        bresp = client.post(
+                            f"{base}/api/area-power/floorplans/chunks/batch",
+                            data={"metadata": dumps({**common_identity, "pack_family": pack_family})},
+                            files={"file": (f"{safe_file_stem}{file_tag}_parts.fpbat", pack_cas_chunk_batch(cur_batch), "application/octet-stream")},
+                        )
+                        if bresp.status_code not in (200, 201):
+                            batch_ok = False
+                    if batch_ok:
+                        parts_to_upload = []
+        except Exception:
+            # Fall back to direct per-part upload against older servers.
+            parts_to_upload = list(pack.parts)
+
+    for part_no, part_bytes, part_sha in parts_to_upload:
         p_meta = {
             **common_meta,
             "artifact_type": "part",
@@ -1741,22 +1793,27 @@ def main(argv: list[str] | None = None) -> int:
                 "title": title_s,
                 "scene": scene_dict,
             }
+            svg_wire = svg_bytes
+            if not svg_wire.startswith(b"\x1f\x8b"):
+                svg_gz = gzip.compress(svg_wire, compresslevel=6, mtime=0)
+                if len(svg_gz) < len(svg_wire):
+                    svg_wire = svg_gz
             resp = client.post(
                 f"{base}/api/area-power/floorplans",
                 data={"metadata": dumps(meta)},
-                files={"file": (f"{safe_file_stem}.svg", svg_bytes, "image/svg+xml")},
+                files={"file": (f"{safe_file_stem}.svg", svg_wire, "image/svg+xml")},
             )
             if resp.status_code not in (200, 201):
                 print(resp.text, file=sys.stderr)
                 return 1
             print(resp.text)
 
-        for pack_obj, endpoint, ext, file_tag, fmt_ver in (
-            (built_cell_pack, "cell-pack", "fpcell", "", built_cell_pack.index.format_version if built_cell_pack is not None else 0),
-            (built_cell_name_pack, "cell-name-pack", "fpname", "_names", CELL_NAME_PACK_FORMAT_VERSION),
-            (built_pin_pack, "pin-pack", "fppin", "_pins", PIN_PACK_FORMAT_VERSION),
-            (built_cts_pack, "cts-pack", "fpcts", "_cts", CTS_PACK_FORMAT_VERSION),
-            (built_routing_pack, "routing-pack", "fprtg", "_routing", ROUTING_PACK_FORMAT_VERSION),
+        for pack_obj, endpoint, ext, file_tag, fmt_ver, pfamily in (
+            (built_cell_pack, "cell-pack", "fpcell", "", built_cell_pack.index.format_version if built_cell_pack is not None else 0, "cell_pack"),
+            (built_cell_name_pack, "cell-name-pack", "fpname", "_names", CELL_NAME_PACK_FORMAT_VERSION, "cell_name_pack"),
+            (built_pin_pack, "pin-pack", "fppin", "_pins", PIN_PACK_FORMAT_VERSION, "pin_pack"),
+            (built_cts_pack, "cts-pack", "fpcts", "_cts", CTS_PACK_FORMAT_VERSION, "cts_pack"),
+            (built_routing_pack, "routing-pack", "fprtg", "_routing", ROUTING_PACK_FORMAT_VERSION, "routing_pack"),
         ):
             if pack_obj is not None:
                 rc = _upload_standard_pack(
@@ -1769,6 +1826,7 @@ def main(argv: list[str] | None = None) -> int:
                     ext=ext,
                     file_tag=file_tag,
                     format_version=fmt_ver,
+                    pack_family=pfamily,
                 )
                 if rc != 0:
                     return rc

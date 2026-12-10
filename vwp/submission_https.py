@@ -1,9 +1,12 @@
 """VWP HTTPS transport. No DB, proxy discovery, redirects or automatic retries."""
 from __future__ import annotations
 
+import gzip
 import http.client
+import inspect
 import os
 import ssl
+import tempfile
 from urllib.parse import urlsplit
 
 from common.sanity_common import ReviewError, decode_json, canonical_json
@@ -20,7 +23,7 @@ class HttpsTransport:
         self.context = ssl.create_default_context(cafile=config['ca_file'])
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
 
-    def request(self, method, path, body=None, *, length=None, content_type='application/json'):
+    def request(self, method, path, body=None, *, length=None, content_type='application/json', content_encoding=None):
         headers = {'Accept':'application/json','Accept-Encoding':'identity'}
         if not tokenless(self.config):
             headers['Authorization'] = 'Bearer '+bearer(os.environ.get('SANITY_VWP_SUBMIT_TOKEN',''))
@@ -29,6 +32,8 @@ class HttpsTransport:
         try:
             if body is not None:
                 headers.update({'Content-Type':content_type,'Content-Length':str(length if length is not None else len(body))})
+                if content_encoding:
+                    headers['Content-Encoding'] = content_encoding
             connection.request(method,path,body=body,headers=headers)
             response = connection.getresponse()
             check(response.getheader('Content-Encoding','identity').lower() == 'identity','INVALID_SUBMISSION_RECEIPT')
@@ -73,12 +78,29 @@ class HttpsTransport:
         if value['delivery_state'] != 'UPLOADING':
             return value
         check(value['total_files'] == len(manifest['files']),'INVALID_SUBMISSION_RECEIPT')
+        supports_gzip = 'content_encoding' in inspect.signature(self.request).parameters
         for index, record in enumerate(manifest['files']):
             if index in value['received_files']:
                 continue
             stream, info = regular(local/'snapshot'/record['path'],record['size_bytes'])
             with stream:
                 check(info.st_size == record['size_bytes'],'FILE_INTEGRITY')
+                if supports_gzip and record['size_bytes'] >= 4096:
+                    magic = stream.read(2)
+                    stream.seek(0)
+                    if magic != b'\x1f\x8b':
+                        with tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024) as spooled:
+                            with gzip.GzipFile(fileobj=spooled, mode='wb', compresslevel=6, mtime=0) as gz:
+                                for block in iter(lambda: stream.read(1024 * 1024), b''):
+                                    gz.write(block)
+                            comp_len = spooled.tell()
+                            if comp_len < record['size_bytes']:
+                                spooled.seek(0)
+                                result = self.request('PUT',path+'/files/'+str(index),spooled,
+                                    length=comp_len,content_type='application/octet-stream',content_encoding='gzip')
+                                validate_http_receipt(result,sid,actor,content_sha256=submission['content_sha256'])
+                                continue
+                        stream.seek(0)
                 result = self.request('PUT',path+'/files/'+str(index),stream,
                     length=record['size_bytes'],content_type='application/octet-stream')
             validate_http_receipt(result,sid,actor,content_sha256=submission['content_sha256'])

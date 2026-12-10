@@ -1,21 +1,28 @@
 """OA reads only published, authorized report references to masked source text."""
+from common.sanity_common import ReviewError
 from common.sanity_submission import check
-from common.sanity_preserved_text import verify_parts
-from common.sanity_shared_sources import SharedSourcePackets
-from oa.sanity_workspace_core import record_id
+from common.sanity_preserved_text import validate_extraction, verify_parts
+from oa.sanity_source_reader import SourceReader
 
 
 def read(db, report, source_id):
     file = next((f for f in report.get('preserved_sources', []) if f['id'] == source_id), None)
     check(file is not None, 'NOT_FOUND')
     check(file.get('content_available_to_ai') is True, 'PRESERVED_TEXT_NOT_AVAILABLE')
-    shared = SharedSourcePackets(db)
-    def part(ref):
-        row = db.execute("SELECT * FROM {oa} WHERE record_type='WS_SOURCE_PART' AND workspace_key=%s", (ref['id'],)).fetchone()
-        check(row and row['workspace_project_ref'] == record_id('WS_PROJECT', report['project_id'])
-              and row['workspace_block_ref'] == record_id('WS_BLOCK', report['block_id']), 'PRESERVED_TEXT_CORRUPT')
-        return shared.restore_part(row)['payload']
-    return file, verify_parts(file, part)
+    meta = validate_extraction(file)
+    refs = meta['parts']
+    try:
+        # Batched SQL fetch (64 parts/query + verified LRU cache) instead of N individual queries.
+        body_iter = iter(SourceReader(db).parts(report, refs))
+        def part(ref):
+            verified = next(body_iter, None)
+            check(verified is not None and verified.sha256 == ref['sha256'], 'PRESERVED_TEXT_CORRUPT')
+            return verified.decode()
+        return file, verify_parts(file, part)
+    except ReviewError as exc:
+        if exc.code == 'STATE_CORRUPT':
+            raise ReviewError('PRESERVED_TEXT_CORRUPT', 'Cannot restore preserved source text') from exc
+        raise
 
 
 def enrich(db, context):

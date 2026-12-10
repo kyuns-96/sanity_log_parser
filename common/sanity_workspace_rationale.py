@@ -3,6 +3,7 @@ import copy
 import base64
 import hashlib
 import json
+import lzma
 import zlib
 
 from common.sanity_clustering import check
@@ -12,20 +13,196 @@ STATES = ("MISSING", "DRAFT", "CONFIRMED", "STALE")
 CONTENT_KEYS = {"reason", "evidence_ids", "reference_groups"}
 MAX_RATIONALE_BYTES = 128 * 1024 * 1024
 PACK_THRESHOLD = 1000
+GROUP_MEMBERS_PACK_THRESHOLD = 64
 PACKED_KEYS = {"rationale_encoding", "rationale_chunks", "rationale_bytes"}
+GROUP_PACKED_KEYS = {"groups_encoding", "group_members_packed", "group_members_bytes"}
 
 
 def bucket(key):
     return hashlib.sha256(key.encode()).hexdigest()[:2]
 
 
-def pack(event):
-    """Bound JSONB construction memory for many groups without new tables.
+def _w_uvar(buf: bytearray, val: int) -> None:
+    while val >= 0x80:
+        buf.append((val & 0x7F) | 0x80)
+        val >>= 7
+    buf.append(val)
 
-    The index retains exact group-key lookup in SQL; each of 256 independently
-    bounded chunks contains the original JSON objects, never truncated summaries.
-    API/advisor callers always receive the ordinary logical event.
+
+def _r_uvar(view: memoryview, pos: int) -> tuple[int, int]:
+    shift = 0
+    val = 0
+    n = len(view)
+    while pos < n:
+        b = view[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if b < 0x80:
+            return val, pos
+        shift += 7
+        check(shift <= 70, "STATE_CORRUPT")
+    check(False, "STATE_CORRUPT")
+
+
+def _pack_group_members(event, report=None):
+    """Compress WS_CLUSTER_EVENT groups[*].record_ids into deterministic record-index deltas.
+
+    Preserves `groups[*].id` and `groups[*].label` in JSONB so existing SQL group-membership
+    checks (`jsonb_array_elements(e.payload->'groups') g WHERE g->>'id'=%s`) remain unchanged.
     """
+    groups = event.get("groups")
+    if not isinstance(groups, list):
+        return event
+    total_ids = sum(len(g.get("record_ids") or ()) for g in groups if isinstance(g, dict))
+    if total_ids < GROUP_MEMBERS_PACK_THRESHOLD:
+        return event
+    # Only pack when every group has canonical sorted record_ids so unpack is 100% order-preserving.
+    for g in groups:
+        rids = g.get("record_ids") if isinstance(g, dict) else None
+        if not isinstance(rids, list) or rids != sorted(rids):
+            return event
+
+    # Build exact O(1) lookup from deterministic r-<sha256> to 1-based record_index when report is PARTS_V2.
+    seed = None
+    id_to_index = {}
+    if isinstance(report, dict) and report.get("source_storage") == "PARTS_V2":
+        exec_id = report.get("execution_id")
+        unit_key = report.get("source_unit_key")
+        raw_sha = report.get("raw_sha256")
+        rec_count = report.get("record_count")
+        if isinstance(exec_id, str) and isinstance(unit_key, str) and isinstance(rec_count, int) and rec_count > 0:
+            fid = "f-" + digest([exec_id, raw_sha])
+            seed = [exec_id, unit_key, fid]
+            recs = report.get("records")
+            if isinstance(recs, list) and len(recs) == rec_count:
+                for idx, r in enumerate(recs, 1):
+                    rid = r.get("id") if isinstance(r, dict) else None
+                    if rid and rid == "r-" + digest([exec_id, unit_key, fid, idx]):
+                        id_to_index[rid] = idx
+            else:
+                for idx in range(1, rec_count + 1):
+                    id_to_index["r-" + digest([exec_id, unit_key, fid, idx])] = idx
+
+    idx_stream = bytearray()
+    lit_groups = []
+    any_derived = False
+    raw_member_bytes = 0
+    for g in groups:
+        rids = g["record_ids"]
+        raw_member_bytes += sum(len(r) + 3 for r in rids)
+        derived_indices = []
+        literals = []
+        for r in rids:
+            idx = id_to_index.get(r)
+            if idx is not None:
+                derived_indices.append(idx)
+            else:
+                literals.append(r)
+        if derived_indices:
+            any_derived = True
+            derived_indices.sort()
+        _w_uvar(idx_stream, len(derived_indices))
+        prev = 0
+        for idx in derived_indices:
+            _w_uvar(idx_stream, idx - prev)
+            prev = idx
+        lit_groups.append(literals)
+
+    payload_obj = {
+        "seed": seed if any_derived else None,
+        "lit": lit_groups if any(lit_groups) else None,
+        "idx": base64.b64encode(bytes(idx_stream)).decode("ascii"),
+    }
+    raw_blob = canonical_json(payload_obj)
+    check(raw_member_bytes <= MAX_RATIONALE_BYTES, "CLUSTER_LIMIT", "Explicit group membership byte budget exceeded")
+    zb = zlib.compress(raw_blob, level=6)
+    dict_sz = min(max(len(raw_blob), 65536), 2 * 1024 * 1024)
+    lb = lzma.compress(raw_blob, format=lzma.FORMAT_XZ, filters=[{"id": lzma.FILTER_LZMA2, "preset": 3, "dict_size": dict_sz}])
+    if len(lb) < len(zb):
+        comp_tag, comp_bytes = "lzma:", lb
+    else:
+        comp_tag, comp_bytes = "zlib:", zb
+    encoded_str = comp_tag + base64.b64encode(comp_bytes).decode("ascii")
+    if len(encoded_str) + 128 >= raw_member_bytes:
+        return event
+    slim_groups = [{**{k: v for k, v in g.items() if k != "record_ids"}, "record_count": len(g["record_ids"])} for g in groups]
+    return {
+        **event,
+        "groups": slim_groups,
+        "groups_encoding": "compact-members-v1",
+        "group_members_packed": encoded_str,
+        "group_members_bytes": raw_member_bytes,
+    }
+
+
+def _unpack_group_members(event):
+    if "groups_encoding" not in event:
+        return event
+    check(event.get("groups_encoding") == "compact-members-v1", "STATE_CORRUPT")
+    packed = event.get("group_members_packed")
+    groups = event.get("groups")
+    mbytes = event.get("group_members_bytes")
+    check(isinstance(packed, str) and isinstance(groups, list)
+          and type(mbytes) is int and 0 <= mbytes <= MAX_RATIONALE_BYTES, "STATE_CORRUPT")
+    try:
+        if packed.startswith("lzma:"):
+            raw_comp = base64.b64decode(packed[5:], validate=True)
+            dec = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+            raw_blob = dec.decompress(raw_comp, max_length=MAX_RATIONALE_BYTES + 1)
+            check(len(raw_blob) <= MAX_RATIONALE_BYTES and dec.eof and not dec.unused_data, "STATE_CORRUPT")
+        elif packed.startswith("zlib:"):
+            raw_comp = base64.b64decode(packed[5:], validate=True)
+            dec = zlib.decompressobj()
+            raw_blob = dec.decompress(raw_comp, MAX_RATIONALE_BYTES + 1)
+            check(len(raw_blob) <= MAX_RATIONALE_BYTES and dec.eof and not dec.unused_data and not dec.unconsumed_tail, "STATE_CORRUPT")
+        else:
+            check(False, "STATE_CORRUPT")
+        obj = json.loads(raw_blob)
+        check(isinstance(obj, dict) and "idx" in obj, "STATE_CORRUPT")
+        seed = obj.get("seed")
+        lit_groups = obj.get("lit")
+        idx_bytes = base64.b64decode(obj["idx"], validate=True)
+    except ReviewError:
+        raise
+    except (ValueError, TypeError, zlib.error, lzma.LZMAError, UnicodeError):
+        raise ReviewError("STATE_CORRUPT", "Invalid stored group membership chunk") from None
+
+    iview = memoryview(idx_bytes)
+    ipos = 0
+    restored_groups = []
+    for gi, g in enumerate(groups):
+        check(isinstance(g, dict), "STATE_CORRUPT")
+        d_cnt, ipos = _r_uvar(iview, ipos)
+        rids = []
+        if d_cnt > 0:
+            check(isinstance(seed, list) and len(seed) == 3, "STATE_CORRUPT")
+            exec_id, unit_key, fid = seed
+            cur = 0
+            for _ in range(d_cnt):
+                delta, ipos = _r_uvar(iview, ipos)
+                cur += delta
+                check(cur > 0, "STATE_CORRUPT")
+                rids.append("r-" + digest([exec_id, unit_key, fid, cur]))
+        if lit_groups is not None:
+            check(isinstance(lit_groups, list) and len(lit_groups) == len(groups)
+                  and isinstance(lit_groups[gi], list), "STATE_CORRUPT")
+            rids.extend(lit_groups[gi])
+        rids.sort()
+        expected_cnt = g.get("record_count")
+        check(type(expected_cnt) is int and len(rids) == expected_cnt, "STATE_CORRUPT")
+        restored_groups.append({**{k: v for k, v in g.items() if k != "record_count"}, "record_ids": rids})
+    check(ipos == len(iview), "STATE_CORRUPT")
+    return {**{k: v for k, v in event.items() if k not in GROUP_PACKED_KEYS}, "groups": restored_groups}
+
+
+def pack(event, *, report=None):
+    """Bound JSONB construction memory for many groups/members without new tables.
+
+    The index retains exact group-key lookup in SQL; rationales and large group
+    record_ids lists are stored in compact compressed chunks while API/advisor
+    callers always receive the ordinary logical event.
+    """
+    event = _pack_group_members(event, report=report)
     rows = event.get("rationales", {})
     if len(rows) < PACK_THRESHOLD:
         return event
@@ -66,6 +243,7 @@ def unpack_group(key, name, value):
 
 
 def unpack(event):
+    event = _unpack_group_members(event)
     if "rationale_encoding" not in event:
         return event
     check(event["rationale_encoding"] == "bucket-zlib-v1", "STATE_CORRUPT")

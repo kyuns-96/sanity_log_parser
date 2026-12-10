@@ -55,9 +55,9 @@ def _header(records, packed):
             'status_counts': counts}
 
 
-def encode_page(records):
+def encode_page(records, *, run_id=None):
     _records(records)
-    packed = pack_json({'records': records}, max_bytes=MAX_BYTES)
+    packed = pack_json({'records': records}, max_bytes=MAX_BYTES, evidence_run_id=run_id)
     return _header(records, packed), packed['payload_gzip']
 
 

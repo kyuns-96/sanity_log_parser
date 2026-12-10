@@ -140,6 +140,7 @@ class CaseRetriever:
         condition, parameters = self._scope_clause("r")
         size = self.db.execute("SELECT octet_length(payload::text)"
             "+COALESCE((payload->>'rationale_bytes')::bigint,0)"
+            "+COALESCE((payload->>'group_members_bytes')::bigint,0)"
             "+COALESCE((payload->>'source_bytes')::bigint,0) AS bytes FROM {oa} r "
             "WHERE record_type=%s AND workspace_key=%s AND " + condition, (kind, key, *parameters)).fetchone()
         if size is None:

@@ -89,7 +89,7 @@ class SharedSourcePackets:
         except (ReviewError, KeyError, TypeError, ValueError) as exc:
             raise ReviewError('SHARED_SOURCE_CORRUPT', 'Cannot restore complete source packet') from exc
 
-    def stage(self, value):
+    def stage(self, value, *, record_id_seed=None):
         """Stage a complete immutable part; common claims wait for final COMMIT."""
         check(self.enabled and self.db.side == 'vwp' and value['kind'] == 'SOURCE_PART')
         packet = validate_packet(value['packet'])
@@ -102,7 +102,7 @@ class SharedSourcePackets:
                 'project': packet['scope']['project_key'], 'run_id': None, 'bundle_id': None,
                 'correlation_id': value['submission_id'],
                 'payload': {**{name: packet[name] for name in HEADER}, GATE: True},
-                **pack_json(packet, max_bytes=PART_BYTES)})
+                **pack_json(packet, max_bytes=PART_BYTES, record_id_seed=record_id_seed)})
         check(canonical_json(self.packet(value['message_id'], gated=True)) == canonical_json(packet))
         header = {key: value[key] for key in ('submission_id', 'position', 'kind', 'message_id')}
         header.update(packet={'collection_id': packet['collection_id']},

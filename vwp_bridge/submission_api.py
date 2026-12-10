@@ -6,6 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import ssl
 import sys
+import zlib
 
 from fastapi import FastAPI, Request
 from starlette.concurrency import run_in_threadpool
@@ -76,16 +77,17 @@ def create_app(config, authority):
               'SUBMISSION_AUTH_NOT_CONFIGURED')
         return actor, token
 
-    def body_size(request, content_type, maximum):
+    def body_size(request, content_type, maximum, *, allow_gzip=False):
         check(request.headers.get('content-type','').split(';')[0] == content_type,'INVALID_SUBMISSION_REQUEST')
-        check(request.headers.get('content-encoding','identity') == 'identity'
-              and not request.headers.get('transfer-encoding'),'INVALID_SUBMISSION_REQUEST')
+        enc = request.headers.get('content-encoding','identity').lower()
+        allowed_enc = ('identity', 'gzip') if allow_gzip else ('identity',)
+        check(enc in allowed_enc and not request.headers.get('transfer-encoding'),'INVALID_SUBMISSION_REQUEST')
         sizes = request.headers.getlist('content-length')
         check(len(sizes) == 1 and sizes[0].isascii() and sizes[0].isdecimal()
               and len(sizes[0]) <= 20,'INVALID_SUBMISSION_REQUEST')
         length = int(sizes[0])
         check(length <= maximum,'SUBMISSION_LIMIT')
-        return length
+        return length, enc
 
     async def chunks(request):
         iterator = request.stream().__aiter__()
@@ -139,7 +141,7 @@ def create_app(config, authority):
     async def initialize(sid: str, request: Request):
         sid = submission_uuid(sid)
         actor, _ = await authenticate(request)
-        length = body_size(request,'application/json',2*MAX_METADATA)
+        length, _ = body_size(request,'application/json',2*MAX_METADATA)
         data = bytearray()
         async for chunk in chunks(request):
             check(len(data)+len(chunk) <= length,'SUBMISSION_LIMIT')
@@ -172,15 +174,58 @@ def create_app(config, authority):
         async with session(sid) as store:
             value,actor = await existing(store,sid,actor)
             _, record, _ = await run_in_threadpool(store.file,sid,actor,index)
-            length = body_size(request,'application/octet-stream',record['size_bytes'])
-            check(length == record['size_bytes'],'FILE_INTEGRITY')
+            expected_size = record['size_bytes']
+            length, enc = body_size(
+                request,
+                'application/octet-stream',
+                expected_size + 65536 if request.headers.get('content-encoding', 'identity').lower() == 'gzip' else expected_size,
+                allow_gzip=True,
+            )
+            if enc == 'identity':
+                check(length == expected_size, 'FILE_INTEGRITY')
             async with receiving(store,sid,actor,index) as (stream, _):
-                written = 0
-                async for chunk in chunks(request):
-                    written += len(chunk)
-                    check(written <= length,'SUBMISSION_LIMIT')
-                    await run_in_threadpool(stream.write,chunk)
-                check(written == length,'FILE_INTEGRITY')
+                wire_read = 0
+                if enc == 'gzip':
+                    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    written = 0
+                    async for chunk in chunks(request):
+                        wire_read += len(chunk)
+                        check(wire_read <= length, 'SUBMISSION_LIMIT')
+                        try:
+                            out = dec.decompress(chunk, max(1, expected_size - written + 1))
+                        except zlib.error:
+                            check(False, 'FILE_INTEGRITY')
+                        if out:
+                            written += len(out)
+                            check(written <= expected_size, 'SUBMISSION_LIMIT')
+                            await run_in_threadpool(stream.write, out)
+                        while dec.unconsumed_tail:
+                            try:
+                                out = dec.decompress(dec.unconsumed_tail, max(1, expected_size - written + 1))
+                            except zlib.error:
+                                check(False, 'FILE_INTEGRITY')
+                            if not out:
+                                break
+                            written += len(out)
+                            check(written <= expected_size, 'SUBMISSION_LIMIT')
+                            await run_in_threadpool(stream.write, out)
+                    check(wire_read == length, 'FILE_INTEGRITY')
+                    try:
+                        tail = dec.flush(max(1, expected_size - written + 1))
+                    except zlib.error:
+                        check(False, 'FILE_INTEGRITY')
+                    if tail:
+                        written += len(tail)
+                        check(written <= expected_size, 'SUBMISSION_LIMIT')
+                        await run_in_threadpool(stream.write, tail)
+                    check(dec.eof and not dec.unused_data and written == expected_size, 'FILE_INTEGRITY')
+                else:
+                    written = 0
+                    async for chunk in chunks(request):
+                        written += len(chunk)
+                        check(written <= length,'SUBMISSION_LIMIT')
+                        await run_in_threadpool(stream.write,chunk)
+                    check(written == length,'FILE_INTEGRITY')
                 # Long uploads do not outlive a revoked credential or assignment.
                 if not internal:
                     current = await run_in_threadpool(authority.authenticate_bearer,token)

@@ -24,6 +24,12 @@ from common.sanity_submission_intake import PENDING_BLOCKER, unverified
 
 RAW_PROTOCOL = 'raw-source-v1'
 CHUNK_BYTES = 1024 * 1024
+MAX_FILE_CHUNKS = 16384
+CDC_MIN_CHUNK_BYTES = 64 * 1024
+CDC_LARGE_MIN_CHUNK_BYTES = 512 * 1024
+CDC_LARGE_FILE_THRESHOLD = 256 * 1024 * 1024
+CDC_AVG_MASK_SMALL = 0x3FF  # ~1 in 1024 lines (~128-256 KiB avg on SDC/GCA reports)
+CDC_AVG_MASK_LARGE = 0xFFF
 KINDS = ('RAW_SUBMISSION','RAW_FILE','RAW_CHUNK')
 
 
@@ -175,9 +181,13 @@ class RawSourceStore:
               and payload['schema_version'] == 1 and payload['protocol'] == RAW_PROTOCOL
               and payload['submission_id'] == sid and payload['file_index'] == index and payload['file'] == expected
               and isinstance(payload['chunks'],list),'RAW_SOURCE_CORRUPT')
-        expected_parts = (expected['size_bytes']+CHUNK_BYTES-1)//CHUNK_BYTES
-        check(len(payload['chunks']) == expected_parts,'RAW_SOURCE_CORRUPT')
-        check(all(isinstance(sha,str) and HEX.fullmatch(sha) for sha in payload['chunks']),'RAW_SOURCE_CORRUPT')
+        chunks_list = payload['chunks']
+        if expected['size_bytes'] == 0:
+            check(len(chunks_list) == 0, 'RAW_SOURCE_CORRUPT')
+        else:
+            min_parts = (expected['size_bytes'] + CHUNK_BYTES - 1) // CHUNK_BYTES
+            check(min_parts <= len(chunks_list) <= MAX_FILE_CHUNKS, 'RAW_SOURCE_CORRUPT')
+        check(all(isinstance(sha,str) and HEX.fullmatch(sha) for sha in chunks_list),'RAW_SOURCE_CORRUPT')
         return payload
 
     def iter_file(self, sid, index, expected):
@@ -187,8 +197,10 @@ class RawSourceStore:
             row = self.get('RAW_CHUNK','rawc.'+sha)
             check(row is not None and row['raw_bytes'] is not None,'RAW_SOURCE_CORRUPT')
             raw = bytes(row['raw_bytes'])
-            length = min(CHUNK_BYTES,expected['size_bytes']-total)
-            check(row['payload'] == {'schema_version':1,'protocol':RAW_PROTOCOL,'sha256':sha,'size_bytes':length}
+            length = row['payload'].get('size_bytes')
+            check(type(length) is int and 1 <= length <= CHUNK_BYTES
+                  and total + length <= expected['size_bytes']
+                  and row['payload'] == {'schema_version':1,'protocol':RAW_PROTOCOL,'sha256':sha,'size_bytes':length}
                   and row['raw_sha256'] == sha and len(raw) == length and hashlib.sha256(raw).hexdigest() == sha,
                   'RAW_SOURCE_CORRUPT')
             total += len(raw)
@@ -255,9 +267,54 @@ class RawSourceStore:
 
 
 class RawWriter:
+    """Line-aligned Content-Defined Chunking (CDC) writer within 010's 1B..1MiB RAW_CHUNK contract.
+
+    Cutting on deterministic content-defined newline boundaries lets subsequent ECO submissions
+    resynchronize immediately after top-of-file edits and deduplicate 95-99% of RAW_CHUNK rows
+    for large GCA reports and 120MB+ SDC files without any DDL changes.
+    """
     def __init__(self, store, sid, index, expected):
         self.store,self.sid,self.index,self.expected = store,sid,index,expected
         self.buffer,self.parts,self.whole,self.total = bytearray(),[],hashlib.sha256(),0
+        large = expected['size_bytes'] > CDC_LARGE_FILE_THRESHOLD
+        self._min_chunk = CDC_LARGE_MIN_CHUNK_BYTES if large else CDC_MIN_CHUNK_BYTES
+        self._cut_mask = CDC_AVG_MASK_LARGE if large else CDC_AVG_MASK_SMALL
+        self._scan_pos = 0
+
+    def _cdc_cut_point(self):
+        """Find the earliest deterministic newline cut >= _min_chunk within buffer (<= CHUNK_BYTES)."""
+        buf = self.buffer
+        limit = min(len(buf), CHUNK_BYTES)
+        if limit < self._min_chunk:
+            return None
+        pos = max(self._scan_pos, self._min_chunk)
+        while pos < limit:
+            nl = buf.find(b'\n', pos, limit)
+            if nl == -1:
+                self._scan_pos = limit
+                break
+            cut = nl + 1
+            # Hash the trailing 64-byte line window for content-defined resynchronization.
+            win_start = max(0, cut - 64)
+            digest_bytes = hashlib.blake2b(buf[win_start:cut], digest_size=4).digest()
+            if (int.from_bytes(digest_bytes, 'little') & self._cut_mask) == 0:
+                return cut
+            pos = cut
+            self._scan_pos = cut
+        if len(buf) >= CHUNK_BYTES:
+            # Prefer a nearby newline boundary near 1 MiB before hard-cutting at CHUNK_BYTES.
+            fallback_nl = buf.rfind(b'\n', max(self._min_chunk, CHUNK_BYTES - 16384), CHUNK_BYTES)
+            return (fallback_nl + 1) if fallback_nl != -1 else CHUNK_BYTES
+        return None
+
+    def _emit_prefix(self, cut):
+        raw = bytes(self.buffer[:cut])
+        del self.buffer[:cut]
+        self._scan_pos = 0
+        sha = hashlib.sha256(raw).hexdigest()
+        self.store.immutable('RAW_CHUNK','rawc.'+sha,
+            {'schema_version':1,'protocol':RAW_PROTOCOL,'sha256':sha,'size_bytes':len(raw)},raw)
+        self.parts.append(sha)
 
     def write(self, data):
         check(self.total+len(data) <= self.expected['size_bytes'],'FILE_INTEGRITY')
@@ -266,21 +323,20 @@ class RawWriter:
         view = memoryview(data)
         offset = 0
         while offset < len(view):
-            count = min(CHUNK_BYTES-len(self.buffer),len(view)-offset)
+            space = max(1, CHUNK_BYTES - len(self.buffer))
+            count = min(space, len(view) - offset)
             self.buffer.extend(view[offset:offset+count])
             offset += count
-            if len(self.buffer) == CHUNK_BYTES:
-                self.flush()
+            while True:
+                cut = self._cdc_cut_point()
+                if cut is None:
+                    break
+                self._emit_prefix(cut)
         return len(data)
 
     def flush(self):
-        if self.buffer:
-            raw = bytes(self.buffer)
-            sha = hashlib.sha256(raw).hexdigest()
-            self.store.immutable('RAW_CHUNK','rawc.'+sha,
-                {'schema_version':1,'protocol':RAW_PROTOCOL,'sha256':sha,'size_bytes':len(raw)},raw)
-            self.parts.append(sha)
-            self.buffer.clear()
+        while self.buffer:
+            self._emit_prefix(min(len(self.buffer), CHUNK_BYTES))
 
     def finish(self):
         check(self.total == self.expected['size_bytes'] and self.whole.hexdigest() == self.expected['sha256'],

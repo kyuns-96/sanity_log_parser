@@ -42,7 +42,9 @@ CAS_VERSION_SENTINEL = "__cas__"
 CAS_STAGE_SENTINEL = "__cas__"
 CAS_VIEW_PREFIX = "cas_chunk:"
 CAS_TEMP_RECORD_TYPE = "fp_cas_chunk_tmp"
-ALLOWED_CAS_PACK_FAMILIES = frozenset({"net_route", "cell_pack", "cell_name_pack", "cts_pack", "routing_pack"})
+ALLOWED_CAS_PACK_FAMILIES = frozenset({"net_route", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"})
+# Browser-Range-addressed packs need a stable di_design_artifact.id UUID + STORAGE EXTERNAL for HTTP slice reads.
+BROWSER_RANGE_CAS_FAMILIES = frozenset({"cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"})
 MAX_CAS_CHUNK_BYTES = 16 * 1024 * 1024
 
 CasBackendKind = Literal["cas_table", "design_artifact", "temp_fallback"]
@@ -217,6 +219,16 @@ def put_cas_chunks_batch(
         pack_family=pf,
         sha256_hexes=list(dedup_items.keys()),
     )
+    # Browser-served packs (cell/cell_name/pin/cts/routing) require a UUID artifact_id for HTTP Range fetches,
+    # so store them in `di_design_artifact` (__cas__ Option A, STORAGE EXTERNAL) whenever that table exists.
+    if pf in BROWSER_RANGE_CAS_FAMILIES and write_backend == "cas_table":
+        _, _, has_art, has_trk = detect_cas_backends(conn, schema)
+        if has_art and not should_write_temp_fallback(True):
+            write_backend = "design_artifact"
+        elif has_trk and is_temp_fallback_enabled():
+            write_backend = "temp_fallback"
+        elif has_art:
+            write_backend = "design_artifact"
 
     stored = 0
     deduplicated = 0
@@ -434,6 +446,60 @@ def read_cas_chunk_bytes(
             b64 = p.get("chunk_b64")
             if sh and isinstance(b64, str):
                 out[sh] = base64.b64decode(b64.encode("ascii"))
+
+    return out
+
+
+def find_cas_artifact_parts(
+    conn: Any,
+    schema: str,
+    *,
+    project_id: str,
+    block_id: str,
+    pack_family: str,
+    sha256_hexes: Sequence[str],
+) -> dict[str, dict[str, Any]]:
+    """Return `{sha256_hex: {id, sha256_hex, byte_length}}` for cross-version CAS parts with addressable UUIDs."""
+    pf = _validate_pack_family(pack_family)
+    _, _, has_art, has_trk = detect_cas_backends(conn, schema)
+    unique_shas = list(dict.fromkeys(s.strip().lower() for s in sha256_hexes if s and len(s.strip()) == 64))
+    if not unique_shas:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    remaining = unique_shas
+
+    if has_art and remaining:
+        tbl = sql.Identifier(schema, "di_design_artifact")
+        vnames = [cas_view_name(pf, h) for h in remaining]
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT id, sha256, byte_length FROM {} "
+                "WHERE project_id=%s AND block_id=%s "
+                "AND COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
+                "AND artifact_kind='routing' AND COALESCE(view_name,'') = ANY(%s) "
+                "AND state='active'"
+            ).format(tbl),
+            (project_id, block_id, CAS_VERSION_SENTINEL, CAS_STAGE_SENTINEL, vnames),
+        ).fetchall()
+        for r in rows:
+            sh = bytes(r["sha256"]).hex()
+            out[sh] = {"id": r["id"], "sha256_hex": sh, "byte_length": int(r["byte_length"])}
+        remaining = [h for h in remaining if h not in out]
+
+    if has_trk and is_temp_fallback_enabled() and remaining:
+        tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+        dkeys = [_cas_temp_dedupe_key(project_id, block_id, pf, h) for h in remaining]
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT id, payload->>'sha256' AS sha256, (payload->>'byte_length')::bigint AS byte_length FROM {} "
+                "WHERE record_type=%s AND state='active' AND dedupe_key = ANY(%s)"
+            ).format(tbl),
+            (CAS_TEMP_RECORD_TYPE, dkeys),
+        ).fetchall()
+        for r in rows:
+            sh = str(r["sha256"] or "").lower()
+            if sh:
+                out[sh] = {"id": r["id"], "sha256_hex": sh, "byte_length": int(r["byte_length"] or 0)}
 
     return out
 
