@@ -371,7 +371,18 @@ class SourceReceiver:
             payload['eco_num'] = eco_num
         old = self.existing('WS_VERSION',vid)
         if old:
-            check(old['payload']==payload,'SOURCE_VERSION_CONFLICT')
+            old_payload = old['payload']
+            old_pre, new_pre = old_payload.get('source_pre_id'), payload.get('source_pre_id')
+            compatible_pre = (
+                'source_pre_id' in old_payload
+                and (old_pre == new_pre or (s['layout'] == 'POST' and (old_pre is None or new_pre is None)))
+            )
+            check(
+                compatible_pre
+                and {k: v for k, v in old_payload.items() if k != 'source_pre_id'}
+                == {k: v for k, v in payload.items() if k != 'source_pre_id'},
+                'SOURCE_VERSION_CONFLICT',
+            )
         else:
             self.ws.put('WS_VERSION',vid,payload,project=collection['project_key'],block=collection['block_key'])
 

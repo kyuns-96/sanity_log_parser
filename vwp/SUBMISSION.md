@@ -24,7 +24,7 @@ sanity retry 11111111-1111-4111-8111-111111111111
 ```
 
 - `submit --dry-run`은 실제 포함 범위·예상/발견/누락·프로필/승인 상태만 확인한다. 정상 제출은 미리보기 뒤 `y` 확인을 요구하며 비대화형 자동 승인은 제공하지 않는다.
-- `--eco`는 이번 대상이다. 회사 provider가 반환한 전체 REVISION 예상 목록/PRE를 파일 존재 여부로 축소하지 않는다. PRE 단독 제출은 `--layout pre`로 실행하고 `--eco`를 생략한다.
+- **2026-12-10 PRE/POST 독립 제출 원칙:** PRE(`--layout pre`)와 POST(`--layout post --eco <eco>`)는 각각 단독 제출이 기본이다. POST 제출 시 회사 provider는 base PRE를 강제 첨부하지 않고 `collection.pre_revision=None`과 대상 POST unit만으로 plan을 구성한다(`pre_revision`에 값을 채우면서 PRE unit이 없으면 `INVALID_SUBMISSION`으로 거부됨). 다만 선언된 대상 범위 안에서 누락된 report를 파일 존재 여부에 맞춰 임의로 삭제하지 않는다.
 - 종료 코드 0과 `LOCAL_QUEUED`는 VWP 내부 폴더 인계 완료다. `status`의 `OA_STORED`가 OA 반영 완료이며 `review_readiness=BLOCKED`이면 사유를 해결해야 한다. `status --wait` timeout은 코드 3과 마지막 상태를 반환하며 제출을 취소하지 않는다.
 - `retry`는 기존 UUID/봉인 바이트만 재사용한다. 원본 파일이 바뀌어도 이미 만든 snapshot을 바꾸지 않는다. 새 report/실제 재검사는 새 `submit`을 사용한다. 결과가 불명확한 AI 호출을 재실행하는 기능은 아니다.
 - bridge가 접수한 뒤의 재개는 private DB와 영속 원본을 사용한다. 공유 `.ready` 사본이 사라져도 parsing/부분 outbox를 재개하고, DB 확정 뒤 쓰지 못한 receipt를 다시 작성한다. DB 등록 직전 중단된 archive도 검증 후 접수한다. 신원별 inbox/receipt·인증된 mount와 private archive 자체는 유지해야 한다.
