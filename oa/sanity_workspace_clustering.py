@@ -570,9 +570,12 @@ def pipeline_summaries(db, report_ids, compact=False, *, ws=None, user_id=None):
                                     "revision": event["revision"] if event else 0}
         removed = [{"id": key[1], "label": value["group_snapshot"]["label"], "conclusion": value["conclusion"]}
                    for key, value in decisions.items() if key[0] == row["workspace_key"] and key[1] not in groups]
+        current = [value["conclusion"] for value in groups.values() if value["conclusion"] and not value["stale"]]
         result[row["workspace_key"]] = {"cluster_revision": cluster["revision"], "confirmed": confirmed,
-            "total": len(groups), "reviewed": sum(value["conclusion"] in ("PASS", "FAIL") and not value["stale"] for value in groups.values()),
-            "stale": sum(value["stale"] for value in groups.values()), "groups": groups, "removed": removed}
+            "total": len(groups), "reviewed": sum(value in ("PASS", "FAIL") for value in current),
+            "stale": sum(value["stale"] for value in groups.values()), "groups": groups, "removed": removed,
+            # Human group conclusions that still apply; compact listings keep these counts.
+            "outcome": {key: current.count(key) for key in ("PASS", "FAIL", "DEFER")}}
         if compact:
             result[row["workspace_key"]].update(groups={}, removed=[])
     return result

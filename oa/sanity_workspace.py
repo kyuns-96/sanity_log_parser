@@ -18,6 +18,25 @@ from oa.sanity_workspace_core import (
 from oa.sanity_workspace_review import review_summaries
 from oa.sanity_workspace_sources import CURRENT_SOURCES_SQL, delivery_status
 
+def review_state(report, pipeline):
+    """Return the next review step of a report, independent of its Sanity item.
+
+    The dashboard maps these codes to labels and item summaries count reports per state.
+    """
+    if pipeline:
+        if not pipeline["confirmed"]:
+            return "GROUPING"
+        if pipeline["stale"]:
+            return "STALE"
+        return "COMPLETE" if pipeline["total"] and pipeline["reviewed"] >= pipeline["total"] else "JUDGING"
+    if report.get("parse_status") == "MISSING":
+        return "NOT_RECEIVED"
+    if not str(report.get("record_count") or "").isdigit() or int(report["record_count"]) == 0:
+        return "NO_LOGS"
+    if report.get("analysis_ready") is not True or report.get("parse_status") != "COMPLETE":
+        return "BLOCKED"
+    return "NOT_STARTED"
+
 
 class WorkspaceStore(WorkspaceCoreStore):
     def reports(self, user_id, block_id, version_id, *, eco=None, item_id=None, family=None, status=None, search="", offset=0, limit=25, include_history=False):
@@ -42,7 +61,7 @@ class WorkspaceStore(WorkspaceCoreStore):
             group = groups.setdefault(row["item_id"], {
                 "item_id": row["item_id"], "total": 0, "record_count": 0,
                 "counts": {}, "parse_counts": {}, "families": [],
-                "review_counts": {"complete": 0, "in_progress": 0, "not_started": 0},
+                "state_counts": {}, "outcome": {"PASS": 0, "FAIL": 0, "DEFER": 0},
             })
             group["total"] += row["count"]
             group["record_count"] += int(row["record_count"] or 0)
@@ -50,9 +69,11 @@ class WorkspaceStore(WorkspaceCoreStore):
                 group[key][value] = group[key].get(value, 0) + row["count"]
             if row["family"] and row["family"] not in group["families"]:
                 group["families"].append(row["family"])
-        # Summarize review completion per Sanity item without scanning source records.
+        # Summarize review states per Sanity item without scanning source records.
         report_refs = self.db.execute(
-            "SELECT payload->>'id' AS report_id, COALESCE(payload->>'item_id','') AS item_id "
+            "SELECT payload->>'id' AS report_id, COALESCE(payload->>'item_id','') AS item_id,"
+            "payload->>'parse_status' AS parse_status,payload->>'record_count' AS record_count,"
+            "payload->'analysis_ready' AS analysis_ready "
             "FROM {oa} WHERE " + base + " LIMIT 1000", parameters,
         ).fetchall()
         all_pipes = {}
@@ -64,12 +85,11 @@ class WorkspaceStore(WorkspaceCoreStore):
                 if not grp:
                     continue
                 ps = all_pipes.get(r["report_id"])
-                if ps and ps["confirmed"] and ps["total"] > 0 and ps["reviewed"] >= ps["total"] and ps["stale"] == 0:
-                    grp["review_counts"]["complete"] += 1
-                elif ps:
-                    grp["review_counts"]["in_progress"] += 1
-                else:
-                    grp["review_counts"]["not_started"] += 1
+                state = review_state(r, ps)
+                grp["state_counts"][state] = grp["state_counts"].get(state, 0) + 1
+                if ps:
+                    for key, value in ps["outcome"].items():
+                        grp["outcome"][key] += value
         if item_id is not None:
             predicates.append("COALESCE(payload->>'item_id','')=%s"); parameters.append(item_id)
         if family:
@@ -98,6 +118,7 @@ class WorkspaceStore(WorkspaceCoreStore):
                 row['item'].update(delivery_status(self.db, row['item']))
             row["item"]["human_review"] = reviews.get(row["item"]["id"])
             row["item"]["group_review_summary"] = pipelines.get(row["item"]["id"])
+            row["item"]["review_state"] = review_state(row["item"], row["item"]["group_review_summary"])
         return {"items": [row["item"] for row in rows], "total": total, "offset": offset, "limit": limit,
                 "counts": {row["status"]: row["count"] for row in counts}, "groups": list(groups.values()),
                 "version": version["payload"]}

@@ -45,7 +45,7 @@ async function mockOA(page: Page, options: MockOptions = {}) {
     job.status = 'COMPLETED'; job.error = null
     state.revision = 1
   }
-  await page.route('**/api/**', async route => {
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const req = route.request(); const path = new URL(req.url()).pathname; state.calls.push(`${req.method()} ${path}`)
     const body = req.method() === 'POST' ? req.postDataJSON() as Record<string, unknown> : undefined
     if (body) {
@@ -225,7 +225,8 @@ test('AI card deletion confirms active cleanup and never restores a deleted card
     if (stale) staleSent = true
     return route.fulfill({ json: { items: !deleted || stale ? [job] : [], server_time: new Date().toISOString(), worker: { site: 'vwp', online: true, last_seen: new Date().toISOString() } } })
   })
-  await page.goto(url.replace('tab=reports', 'tab=ai-jobs').replace('&review=report-a', ''))
+  await page.goto(url.replace('&review=report-a', ''))
+  await page.getByRole('button', { name: '내 AI 작업', exact: true }).click()
   const dashboard = page.getByRole('region', { name: 'AI 작업 현황', exact: true })
   const trash = dashboard.getByRole('button', { name: 'synthetic_check 작업 삭제', exact: true })
   await trash.click()
@@ -246,6 +247,7 @@ test('AI card deletion confirms active cleanup and never restores a deleted card
   await dashboard.getByRole('button', { name: 'AI 작업 현황 새로고침' }).click()
   await expect(dashboard.locator('.ai-job-card')).toHaveCount(0)
   await page.reload()
+  await page.getByRole('button', { name: '내 AI 작업', exact: true }).click()
   await expect(dashboard).toContainText('아직 요청한 AI 작업이 없습니다')
   expect(posts).toBe(1)
 })

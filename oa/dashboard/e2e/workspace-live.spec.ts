@@ -138,7 +138,7 @@ test.describe.serial('two-stage group review with separate multi-record QA fixtu
     await expect(page.locator('.ws-report-table tbody tr').first().locator('td').first()).toContainText('qa-cluster-source')
     await page.getByRole('button', { name: '상세 열 보기', exact: true }).click()
     await expect(page.locator('.ws-report-table tbody tr').first().locator('td').nth(5)).toHaveText('미검토')
-    await expect(page.locator('.ws-report-table tbody tr').first().locator('td').nth(2)).toContainText('1 / 2 확정')
+    await expect(page.locator('.ws-report-table tbody tr').first().locator('td').nth(2)).toContainText('판정 1 / 2 그룹')
     expect(await (await page.request.get(pipelineBase + 'qa-cluster-source')).json()).toEqual(sourceBefore)
     expect(await page.getByRole('region', { name: '블록의 현재 PoR' }).innerText()).toBe(porBefore)
     await page.reload()

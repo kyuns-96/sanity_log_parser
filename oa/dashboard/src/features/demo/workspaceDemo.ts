@@ -6,7 +6,7 @@ import { makeWorkspaceDemoCatalog } from './workspaceDemoCatalog'
 import { handleDemoCircuitRequest } from './workspaceDemoCircuit'
 import type { DemoBlock, DemoProject, DemoVersion } from './workspaceDemoCatalog'
 import type {
-  ClusterBrief, ClusterEvent, GroupBrief, GroupRationale, Judgment, PipelineGroup, PipelineTask,
+  ClusterBrief, ClusterEvent, GroupBrief, GroupOutcome, GroupRationale, Judgment, PipelineGroup, PipelineTask, ReviewState,
   RationaleContent, ReviewCase, ReviewException, ReviewProposal, WorkspaceEvent, WorkspacePor, WorkspaceRecord,
   WorkspaceReport, WorkspaceSession, WorkspaceUser, WorkspaceVersion, WorkbenchView,
 } from '@/features/workspace/workspaceApi'
@@ -105,6 +105,18 @@ export function makeWorkspaceDemo() {
       complete: !!snapshot?.event.confirmed && !!groups.length && reviewed === groups.length,
       rationale_counts: snapshot ? rationaleCounts(snapshot.rationales) : rationaleCounts({}), counts }
   }
+  // Mirrors oa/sanity_workspace.py:review_state and the pipeline summary outcome.
+  function outcome(state: DemoReport): GroupOutcome {
+    const progress = summary(state)
+    return progress.confirmed ? { PASS: progress.counts.PASS, FAIL: progress.counts.FAIL, DEFER: progress.counts.DEFER } : { PASS: 0, FAIL: 0, DEFER: 0 }
+  }
+  function reviewState(state: DemoReport): ReviewState {
+    const progress = summary(state), report = state.report
+    if (current(state)) return !progress.confirmed ? 'GROUPING' : progress.counts.STALE ? 'STALE' : progress.complete ? 'COMPLETE' : 'JUDGING'
+    if (report.parse_status === 'MISSING') return 'NOT_RECEIVED'
+    if (!report.record_count) return 'NO_LOGS'
+    return report.analysis_ready && report.parse_status === 'COMPLETE' ? 'NOT_STARTED' : 'BLOCKED'
+  }
   function brief(snapshot: Snapshot): ClusterBrief {
     const { groups, ...event } = snapshot.event
     return { ...event, group_count: groups.length, record_count: groups.reduce((total, group) => total + group.record_ids.length, 0), rationale_counts: rationaleCounts(snapshot.rationales) }
@@ -114,7 +126,8 @@ export function makeWorkspaceDemo() {
     return { ...state.report, ...(detail ? { raw_report: state.records.length ? state.records.map(record => record.raw).join('\n') : null, records: state.records } : {}),
       human_review: review ? { conclusion: review.conclusion, actor: review.actor, at: review.at, revision: review.revision, reusable: review.reusable } : null,
       group_review_summary: snapshot ? { cluster_revision: snapshot.event.revision, confirmed: progress.confirmed, total: progress.total, reviewed: progress.reviewed, stale: progress.counts.STALE,
-        groups: Object.fromEntries(snapshot.event.groups.map(group => [group.id, { conclusion: state.reviews[group.id]?.[0]?.conclusion || null, stale: groupStatus(state, group.id, snapshot.event.revision) === 'STALE', revision: state.reviews[group.id]?.length || 0 }])), removed: removedGroups(state) } : null }
+        groups: Object.fromEntries(snapshot.event.groups.map(group => [group.id, { conclusion: state.reviews[group.id]?.[0]?.conclusion || null, stale: groupStatus(state, group.id, snapshot.event.revision) === 'STALE', revision: state.reviews[group.id]?.length || 0 }])), removed: removedGroups(state), outcome: outcome(state) } : null,
+      review_state: reviewState(state) }
   }
   function workbench(state: DemoReport, block: DemoBlock): WorkbenchView {
     const snapshot = current(state)
@@ -221,17 +234,15 @@ export function makeWorkspaceDemo() {
     if (parts.length === 5) {
       const groups = [...new Set(rows.map(row => row.report.item_id!))].map(item_id => {
         const items = rows.filter(row => row.report.item_id === item_id)
-        const review_counts = { complete: 0, in_progress: 0, not_started: 0 }
+        const totals: GroupOutcome = { PASS: 0, FAIL: 0, DEFER: 0 }
         let record_count = 0
         for (const row of items) {
           record_count += row.report.record_count || 0
-          const snap = current(row)
-          const prog = summary(row)
-          if (snap && prog.complete) review_counts.complete++
-          else if (snap) review_counts.in_progress++
-          else review_counts.not_started++
+          const value = outcome(row)
+          for (const key of ['PASS', 'FAIL', 'DEFER'] as const) totals[key] += value[key]
         }
-        return { item_id, total: items.length, record_count, counts: count(items.map(row => row.report.check_status)), parse_counts: count(items.map(row => row.report.parse_status)), families: [...new Set(items.map(row => row.report.family))], review_counts }
+        return { item_id, total: items.length, record_count, counts: count(items.map(row => row.report.check_status)), parse_counts: count(items.map(row => row.report.parse_status)), families: [...new Set(items.map(row => row.report.family))],
+          state_counts: count(items.map(reviewState)), outcome: totals }
       })
       const items = rows.filter(({ report }) => (!params.has('item_id') || report.item_id === params.get('item_id')) && (!params.get('family') || report.family === params.get('family'))
         && (!params.get('status') || (params.get('status') === 'MISSING' ? report.parse_status === 'MISSING' : report.check_status === params.get('status')))
