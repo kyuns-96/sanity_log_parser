@@ -33,7 +33,7 @@ from oa.bundle_api import (
     BundleID, ClusterAction, ClusterCommand, Command, EvidenceCommand, ID, Limit, Offset,
     ReviewCommand, create_bundle_router, summary_only,
 )
-from oa.sanity_access import AccessStore, access_lock, administrator_id
+from oa.sanity_access import AccessStore, access_lock, administrator_id, lock_and_open_access
 from oa.sanity_auth import (
     Actor, AuthMode, AuthRequest, AuthenticationService, SSOIdentityProvider, UserDirectory,
     require_business_access,
@@ -266,15 +266,11 @@ def authorized_actor(request: Request, actor: Actor = Depends(authenticated)):
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         require_mutation_request(request)
     with Database("oa") as db, db.transaction():
-        db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         exclusive_atlas = request.method == "POST" and (
             request.url.path.endswith(("/api/atlas/projects", "/api/atlas/blocks"))
             or (request.url.path.startswith("/api/atlas/projects/") and request.url.path.endswith("/delete"))
         )
-        access_lock(db, exclusive=exclusive_atlas)
-        store = AccessStore(db, admin)
-        store.require_ready()
-        store.require_actor(actor)
+        store = lock_and_open_access(db, admin, actor, exclusive=exclusive_atlas)
         yield ScopedActor(actor, store)
 
 
@@ -389,11 +385,7 @@ def create_app(*, auth_mode: AuthMode | None = None,
         admin, readable, writable = False, authorization_ready, direct and authorization_ready
         if actor.auth_method == "sso" and administrator_id(settings) is not None:
             with Database("oa") as db, db.transaction():
-                db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ ONLY")
-                access_lock(db)
-                store = AccessStore(db, administrator_id(settings))
-                store.require_ready()
-                store.require_actor(actor)
+                store = lock_and_open_access(db, administrator_id(settings), actor, readonly=True)
                 authorization_ready, admin = True, store.is_admin(actor.user_id)
                 readable = store.can_read_business(actor.user_id)
                 writable = direct and store.can_write_business(actor.user_id)

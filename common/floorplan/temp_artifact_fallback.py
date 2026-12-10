@@ -25,6 +25,8 @@ import base64
 from hashlib import sha256
 import logging
 import os
+import threading
+import time
 from typing import Any, Sequence
 from uuid import UUID
 import zlib
@@ -40,6 +42,17 @@ LOG = logging.getLogger("common.floorplan.temp_artifact_fallback")
 
 TEMP_RECORD_TYPE = "fp_artifact_tmp"
 MAX_TEMP_ARTIFACT_BYTES = 4 * 1024 * 1024  # 4 MiB uncompressed cap while riding JSONB
+_TEMP_EMPTY_CACHE: dict[str, float] = {}
+_TEMP_EMPTY_CACHE_LOCK = threading.Lock()
+_TEMP_EMPTY_CACHE_TTL_SEC = 60.0
+
+
+def invalidate_temp_empty_cache(schema: str | None = None) -> None:
+    with _TEMP_EMPTY_CACHE_LOCK:
+        if schema is None:
+            _TEMP_EMPTY_CACHE.clear()
+        else:
+            _TEMP_EMPTY_CACHE.pop(schema, None)
 
 
 def is_temp_fallback_enabled() -> bool:
@@ -150,6 +163,7 @@ def temp_insert_artifact(
             ).format(tr_tbl),
             (actor, existing["id"]),
         )
+        invalidate_temp_empty_cache(schema)
         return {
             "id": existing["id"],
             "deduplicated": True,
@@ -204,6 +218,7 @@ def temp_insert_artifact(
             actor,
         ),
     )
+    invalidate_temp_empty_cache(schema)
     return {
         "id": artifact_id,
         "deduplicated": False,
@@ -227,15 +242,26 @@ def has_temp_artifacts_for_scope(
     """Fast index-only probe checking whether any active `fp_artifact_tmp` rows exist in scope."""
     if not is_temp_fallback_enabled() or not area_project_id or not area_block_id:
         return False
+    now = time.monotonic()
+    with _TEMP_EMPTY_CACHE_LOCK:
+        empty_ts = _TEMP_EMPTY_CACHE.get(schema)
+        if empty_ts is not None and (now - empty_ts) < _TEMP_EMPTY_CACHE_TTL_SEC:
+            return False
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
     row = conn.execute(
         sql.SQL(
-            "SELECT 1 FROM {} "
-            "WHERE record_type=%s AND project_id=%s AND block_id=%s AND state='active' LIMIT 1"
-        ).format(tr_tbl),
-        (TEMP_RECORD_TYPE, area_project_id, area_block_id),
+            "SELECT "
+            "EXISTS(SELECT 1 FROM {} WHERE record_type=%s AND state='active' LIMIT 1) AS any_active, "
+            "EXISTS(SELECT 1 FROM {} WHERE record_type=%s AND project_id=%s AND block_id=%s AND state='active' LIMIT 1) AS scope_active"
+        ).format(tr_tbl, tr_tbl),
+        (TEMP_RECORD_TYPE, TEMP_RECORD_TYPE, area_project_id, area_block_id),
     ).fetchone()
-    return row is not None
+    if not row or not row.get("any_active"):
+        with _TEMP_EMPTY_CACHE_LOCK:
+            _TEMP_EMPTY_CACHE[schema] = now
+        return False
+    invalidate_temp_empty_cache(schema)
+    return bool(row.get("scope_active"))
 
 
 def temp_list_version_artifacts(

@@ -211,6 +211,8 @@ export async function decodeCellNameIndexFrame(buf: ArrayBuffer): Promise<CellNa
   return JSON.parse(textDecoder.decode(raw)) as CellNamePackIndex
 }
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
 export async function decodeCellNameBlockBytes(compressed: Uint8Array, blockIndex: number): Promise<DecodedCellNameBlock> {
   const raw = await inflateZlib(compressed)
   if (raw.byteLength < 12) {
@@ -267,15 +269,30 @@ export async function decodeCellNameBlockBytes(compressed: Uint8Array, blockInde
     }
   }
 
-  const xq = new Uint16Array(nCells)
-  for (let i = 0; i < nCells; i++) {
-    xq[i] = dv.getUint16(off, true)
-    off += 2
-  }
-  const yq = new Uint16Array(nCells)
-  for (let i = 0; i < nCells; i++) {
-    yq[i] = dv.getUint16(off, true)
-    off += 2
+  let xq: Uint16Array
+  let yq: Uint16Array
+  const xyBytes = nCells * 2
+  if (IS_LITTLE_ENDIAN) {
+    if (((raw.byteOffset + off) & 1) === 0) {
+      xq = new Uint16Array(raw.buffer, raw.byteOffset + off, nCells)
+      yq = new Uint16Array(raw.buffer, raw.byteOffset + off + xyBytes, nCells)
+    } else {
+      const aligned = raw.slice(off, off + xyBytes * 2)
+      xq = new Uint16Array(aligned.buffer, 0, nCells)
+      yq = new Uint16Array(aligned.buffer, xyBytes, nCells)
+    }
+    off += xyBytes * 2
+  } else {
+    xq = new Uint16Array(nCells)
+    for (let i = 0; i < nCells; i++) {
+      xq[i] = dv.getUint16(off, true)
+      off += 2
+    }
+    yq = new Uint16Array(nCells)
+    for (let i = 0; i < nCells; i++) {
+      yq[i] = dv.getUint16(off, true)
+      off += 2
+    }
   }
 
   const kinds = new Uint8Array(nCells)

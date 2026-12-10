@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import hashlib
 import os
 import select
+import socket
 import threading
 import time
 import uuid
@@ -44,7 +45,22 @@ def _socket_looks_dead(conn) -> bool:
         if fd < 0:
             return True
         readable, _, _ = select.select([fd], [], [], 0)
-        return bool(readable)
+        if not readable:
+            return False
+        # Distinguish peer FIN/EOF from benign TLS 1.3 NewSessionTicket records sitting in the recv buffer.
+        dup_fd = os.dup(fd)
+        try:
+            sock = socket.socket(fileno=dup_fd)
+        except Exception:
+            os.close(dup_fd)
+            return True
+        try:
+            peek = sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+            return len(peek) == 0
+        except BlockingIOError:
+            return False
+        finally:
+            sock.close()
     except Exception:
         return True
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
+import json
 from math import isfinite
 from typing import Any
 from uuid import UUID
@@ -55,11 +56,46 @@ def _timing_json(value: Any) -> Any:
     return value
 
 
+def _timing_json_default(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise DomainError("Non-finite numeric value in Timing payload.", code="invalid_number", status_code=500)
+        f = float(value)
+        return int(f) if f.is_integer() and value == int(f) else f
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _timing_json_dumps(value: Any) -> bytes:
+    try:
+        return json.dumps(
+            value,
+            default=_timing_json_default,
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    except ValueError:
+        raise DomainError("Non-finite float in Timing payload.", code="invalid_number", status_code=500) from None
+    except TypeError:
+        return json.dumps(
+            _timing_json(value),
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+
 def create_timing_router(authorized_dependency, authenticated_dependency=None):
     router = APIRouter(prefix="/api/timing", route_class=SafeAreaRoute)
 
-    def json_resp(value: Any, status_code: int = 200) -> JSONResponse:
-        return JSONResponse(_timing_json(value), status_code=status_code)
+    def json_resp(value: Any, status_code: int = 200) -> Response:
+        return Response(content=_timing_json_dumps(value), status_code=status_code, media_type="application/json")
 
     def context(request: Request, identity=Depends(authorized_dependency, scope="function")):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:

@@ -3,6 +3,25 @@ import type { AuthConfig, Session } from '@/lib/types'
 import { appUrl } from '@/lib/appUrl'
 import { formatDashboardErrorMessage } from '@/lib/apiErrors'
 import { fetchJson, parseApiResponse, type ResponseFormat } from '@/lib/fetchJson'
+import { clearSliceCache, setSliceCacheUser } from '@/features/floorplan/sliceCacheIdb'
+
+const AUTH_MODE_HINT_KEY = 'atlas-auth-mode-hint'
+
+function readAuthModeHint(): string {
+  try {
+    return sessionStorage.getItem(AUTH_MODE_HINT_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+function writeAuthModeHint(mode: string): void {
+  try {
+    sessionStorage.setItem(AUTH_MODE_HINT_KEY, mode)
+  } catch {
+    // Storage can be disabled.
+  }
+}
 
 export class DashboardRequestError extends Error {
   constructor(public code: string, public status: number) {
@@ -39,6 +58,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
   const [businessDenied, setBusinessDenied] = useState(0)
   const pending = useRef(new Set<AbortController>())
   const generation = useRef(0)
+  const bootSessionHandledForConfig = useRef<AuthConfig | null>(null)
 
   const abortRequests = useCallback(() => {
     generation.current++
@@ -47,19 +67,66 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
   }, [])
 
   useEffect(() => {
+    setSliceCacheUser(session?.user_id ?? null)
+  }, [session?.user_id])
+
+  useEffect(() => {
     if (!enabled) return
     const controller = new AbortController()
     pending.current.add(controller)
     setChecking(true); setError('')
-    fetch(appUrl('/api/auth-config'), { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal })
-      .then(response => result<AuthConfig>(response))
-      .then(value => {
+
+    const fetchOpts: RequestInit = { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal }
+    const configPromise = fetch(appUrl('/api/auth-config'), fetchOpts).then(response => result<AuthConfig>(response))
+    // Speculatively fetch /api/session in parallel with /api/auth-config on repeat SSO loads/redirects
+    // (only after a validated SSO auth-config has been observed in this tab, preserving fail-closed first-boot checks).
+    const speculativeSession = readAuthModeHint() === 'sso'
+      ? fetch(appUrl('/api/session'), fetchOpts)
+        .then(response => result<Session>(response))
+        .then(
+          value => ({ ok: true as const, value }),
+          err => ({ ok: false as const, err }),
+        )
+      : null
+
+    void (async () => {
+      try {
+        const cfg = await configPromise
         if (controller.signal.aborted) return
-        if (!validAuthConfig(value)) throw new DashboardRequestError('AUTH_CONFIG', 503)
-        setConfig(value)
-      })
-      .catch(error => { if (!controller.signal.aborted) { setError(message(error)); setChecking(false) } })
-      .finally(() => pending.current.delete(controller))
+        if (!validAuthConfig(cfg)) {
+          writeAuthModeHint('')
+          throw new DashboardRequestError('AUTH_CONFIG', 503)
+        }
+        writeAuthModeHint(cfg.mode)
+        if (cfg.mode === 'sso' && speculativeSession) {
+          bootSessionHandledForConfig.current = cfg
+          setConfig(cfg)
+          const sessOutcome = await speculativeSession
+          if (controller.signal.aborted) return
+          if (sessOutcome.ok) {
+            if (sessOutcome.value.auth_method !== cfg.mode) throw new DashboardRequestError('AUTH_INVALID_RESULT', 503)
+            setSession(sessOutcome.value); setError(''); setAccountProblem(false)
+          } else {
+            const err = sessOutcome.err
+            if (err instanceof DOMException && err.name === 'AbortError') return
+            setSession(null); setToken('')
+            setAccountProblem(err instanceof DashboardRequestError && (err.code === 'ACCOUNT_NOT_LINKED' || err.code === 'ACCOUNT_DISABLED'))
+            setError(err instanceof DashboardRequestError && err.status === 401 ? '' : message(err))
+          }
+          setChecking(false)
+        } else {
+          setConfig(cfg)
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setError(message(err))
+          setChecking(false)
+        }
+      } finally {
+        pending.current.delete(controller)
+      }
+    })()
+
     return () => controller.abort()
   }, [enabled, retryCount])
 
@@ -95,6 +162,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
     } catch (error) {
       if (version === generation.current && path !== '/api/session' && error instanceof DashboardRequestError &&
           (error.status === 401 || error.code === 'ACCOUNT_NOT_LINKED' || error.code === 'ACCOUNT_DISABLED')) {
+        void clearSliceCache()
         abortRequests(); setSession(null); setToken(''); setError(error.message)
         setAccountProblem(error.code === 'ACCOUNT_NOT_LINKED' || error.code === 'ACCOUNT_DISABLED')
       } else if (version === generation.current && error instanceof DashboardRequestError &&
@@ -102,8 +170,13 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
           /^\/api\/(bundles(?:\/|\?|$)|evidence\/|receive(?:\?|$))/.test(path)) {
         // A revoked scope must not be repopulated by another in-flight read.
         // Keep the verified identity, but invalidate responses already in flight.
+        void clearSliceCache()
         abortRequests()
         setBusinessDenied(value => value + 1)
+      } else if (version === generation.current && error instanceof DashboardRequestError &&
+          (error.status === 403 || error.code === 'RESOURCE_NOT_FOUND') &&
+          path.startsWith('/api/floorplan/')) {
+        void clearSliceCache()
       }
       throw error
     } finally {
@@ -120,6 +193,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
       return value
     } catch (error) {
       if (error instanceof DashboardRequestError && (error.status === 401 || error.code === 'ACCOUNT_NOT_LINKED' || error.code === 'ACCOUNT_DISABLED')) {
+        void clearSliceCache()
         abortRequests(); setSession(null); setToken(''); setError(error.message)
         setAccountProblem(error.code === 'ACCOUNT_NOT_LINKED' || error.code === 'ACCOUNT_DISABLED')
       }
@@ -129,6 +203,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
 
   useEffect(() => {
     if (!enabled || !config) return
+    if (bootSessionHandledForConfig.current === config) return
     if (config.mode === 'local_token' && !token) { setChecking(false); return }
     let active = true
     setChecking(true)
@@ -152,6 +227,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
 
   const logout = async (): Promise<boolean> => {
     if (config?.mode === 'local_token') {
+      void clearSliceCache()
       abortRequests(); setSession(null); setToken(''); setError(''); setAccountProblem(false)
       return true
     }
@@ -159,6 +235,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
       setError('SSO 로그아웃 경로가 연결되지 않았습니다. 운영 담당자에게 문의해 주세요.')
       return false
     }
+    void clearSliceCache()
     abortRequests(); setSigningOut(true); setError('')
     const controller = new AbortController()
     pending.current.add(controller)
@@ -179,6 +256,8 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
   }
 
   const retry = () => {
+    void clearSliceCache()
+    bootSessionHandledForConfig.current = null
     abortRequests(); setSession(null); setToken(''); setConfig(null); setError(''); setAccountProblem(false); setRetryCount(value => value + 1)
   }
 

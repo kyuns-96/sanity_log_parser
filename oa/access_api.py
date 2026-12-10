@@ -22,7 +22,7 @@ from oa.access_notifications import (
 from oa.atlas_area_sync import resolve_project_sync_metadata, try_auto_prepare_area_scope
 from oa.sanity_auth import Actor
 from oa.sanity_workspace import WorkspaceStore
-from oa.sanity_access import AccessStore, access_lock, administrator_id, require_mutation_request
+from oa.sanity_access import AccessStore, access_lock, administrator_id, lock_and_open_access, require_mutation_request
 
 logger = logging.getLogger(__name__)
 
@@ -105,10 +105,7 @@ def _access(actor, *, write=False):
     with Database("oa") as db, db.transaction():
         # REPEATABLE READ (including a server default) could retain a snapshot
         # taken before waiting for another transaction's revocation to finish.
-        db.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED " + ("READ WRITE" if write else "READ ONLY"))
-        access_lock(db, exclusive=write)
-        store = AccessStore(db, configured)
-        store.require_actor(actor)
+        store = lock_and_open_access(db, configured, actor, exclusive=write, readonly=not write)
         yield store
 
 
@@ -119,26 +116,31 @@ def create_access_router(authenticated_dependency):
     def catalog(include_hidden: bool = False, actor=Depends(authenticated_dependency)):
         with _access(actor) as store:
             show_hidden = bool(include_hidden and store.is_admin(actor.user_id))
-            ws = WorkspaceStore(store.db)
             data = store.catalog(include_hidden=show_hidden)
             missing_ids = [p["id"] for p in data["projects"] if "process" not in p]
-            if missing_ids:
-                process_by_project: dict[str, str | None] = {}
-                for row in store.db.execute(
-                    "SELECT workspace_key, payload FROM {oa} WHERE record_type='WS_CONFIG' "
-                    "AND (workspace_key LIKE %s OR workspace_key LIKE %s) "
-                    "ORDER BY CASE WHEN workspace_key LIKE %s THEN 0 ELSE 1 END ASC, "
-                    "COALESCE((payload->>'revision')::bigint, 0) ASC, created_at ASC",
-                    ("atlas.project-process.%", "atlas.pmeta.%", "atlas.project-process.%"),
-                ).fetchall():
-                    payload = row["payload"] or {}
+            cfg_rows = store.db.execute(
+                "SELECT workspace_key, payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key IS NOT NULL "
+                "AND (workspace_key LIKE %s OR workspace_key LIKE %s OR workspace_key LIKE %s) "
+                "ORDER BY CASE WHEN workspace_key LIKE %s THEN 0 ELSE 1 END ASC, "
+                "COALESCE((payload->>'revision')::bigint, 0) ASC, created_at ASC",
+                ("atlas.project-process.%", "atlas.pmeta.%", "atlas.process.%", "atlas.project-process.%"),
+            ).fetchall()
+            process_by_project: dict[str, str | None] = {}
+            processes: list[dict] = []
+            for row in cfg_rows:
+                wk = row.get("workspace_key") or ""
+                payload = row["payload"] or {}
+                if wk.startswith("atlas.process."):
+                    processes.append(payload)
+                elif missing_ids:
                     pid = payload.get("project_id")
                     if pid and "process" in payload:
                         process_by_project[pid] = payload["process"]
-                for p in data["projects"]:
-                    if "process" not in p:
-                        p["process"] = process_by_project.get(p["id"])
-            return {**data, "processes": ws.processes()}
+            processes.sort(key=lambda item: str(item.get("name") or ""))
+            for p in data["projects"]:
+                if "process" not in p:
+                    p["process"] = process_by_project.get(p["id"])
+            return {**data, "processes": processes}
 
     @router.get("/api/access/me")
     def me(actor=Depends(authenticated_dependency)):

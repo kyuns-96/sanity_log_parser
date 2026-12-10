@@ -6,6 +6,8 @@
  * compact `DAFPSL01` binary response without downloading untouched full part blobs.
  */
 
+import { getCachedSlices, makeSliceCacheKey, putCachedSlices } from './sliceCacheIdb'
+
 export type ArtifactByteSlice = readonly [offset: number, length: number]
 
 export interface MultiArtifactSliceItem {
@@ -69,7 +71,7 @@ export function unpackSliceBatch(buf: ArrayBuffer, expectedCount: number): Uint8
 
 interface SubBatch {
   payloadItems: { artifact_id: string; slices: [number, number][] }[]
-  placements: { itemIndex: number; sliceStart: number; sliceCount: number }[]
+  placements: { itemIndex: number; sliceIndices: number[]; cacheKeys: string[] }[]
   totalSlices: number
 }
 
@@ -78,6 +80,19 @@ export function createMultiArtifactSliceFetcher(request: AuthBlobRequestFn): Fet
     if (!items.length) return []
 
     const results: Uint8Array[][] = items.map(it => new Array<Uint8Array>(it.slices.length))
+    const itemKeys: string[][] = items.map(it =>
+      it.slices.map(([off, len]) => makeSliceCacheKey(it.artifactId, off, len)),
+    )
+    const flatKeys: string[] = []
+    for (const ks of itemKeys) {
+      for (const k of ks) {
+        if (k) flatKeys.push(k)
+      }
+    }
+
+    const cached = flatKeys.length > 0 ? await getCachedSlices(flatKeys) : new Map<string, Uint8Array>()
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+
     const batches: SubBatch[] = []
     let cur: SubBatch = { payloadItems: [], placements: [], totalSlices: 0 }
     let curBytes = 0
@@ -93,20 +108,33 @@ export function createMultiArtifactSliceFetcher(request: AuthBlobRequestFn): Fet
     for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
       const item = items[itemIndex]
       const slices = item.slices
+      const keys = itemKeys[itemIndex]
       if (!slices.length) continue
+      const missIndices: number[] = []
+      for (let si = 0; si < slices.length; si++) {
+        const hit = keys[si] ? cached.get(keys[si]) : undefined
+        if (hit && hit.byteLength === slices[si][1]) {
+          results[itemIndex][si] = hit
+        } else {
+          missIndices.push(si)
+        }
+      }
       let pos = 0
-      while (pos < slices.length) {
+      while (pos < missIndices.length) {
+        const firstMissLen = slices[missIndices[pos]][1]
         if (
           cur.payloadItems.length >= MAX_ITEMS_PER_BATCH
           || cur.totalSlices >= MAX_SLICES_PER_BATCH
-          || (cur.totalSlices > 0 && curBytes + slices[pos][1] > MAX_BYTES_PER_BATCH)
+          || (cur.totalSlices > 0 && curBytes + firstMissLen > MAX_BYTES_PER_BATCH)
         ) {
           flush()
         }
         const chunkSlices: [number, number][] = []
-        const sliceStart = pos
-        while (pos < slices.length) {
-          const [off, len] = slices[pos]
+        const chunkIndices: number[] = []
+        const chunkKeys: string[] = []
+        while (pos < missIndices.length) {
+          const si = missIndices[pos]
+          const [off, len] = slices[si]
           if (
             cur.totalSlices + chunkSlices.length >= MAX_SLICES_PER_BATCH
             || (chunkSlices.length > 0 && curBytes + len > MAX_BYTES_PER_BATCH)
@@ -115,21 +143,28 @@ export function createMultiArtifactSliceFetcher(request: AuthBlobRequestFn): Fet
             break
           }
           chunkSlices.push([off, len])
+          chunkIndices.push(si)
+          chunkKeys.push(keys[si])
           curBytes += len
           pos++
         }
         if (!chunkSlices.length) {
           // Single slice larger than soft byte cap: send solo in its own batch (server still caps at 8 MiB).
-          const [off, len] = slices[pos++]
+          const si = missIndices[pos++]
+          const [off, len] = slices[si]
           chunkSlices.push([off, len])
+          chunkIndices.push(si)
+          chunkKeys.push(keys[si])
           curBytes += len
         }
         cur.payloadItems.push({ artifact_id: item.artifactId, slices: chunkSlices })
-        cur.placements.push({ itemIndex, sliceStart, sliceCount: chunkSlices.length })
+        cur.placements.push({ itemIndex, sliceIndices: chunkIndices, cacheKeys: chunkKeys })
         cur.totalSlices += chunkSlices.length
       }
     }
     flush()
+
+    if (!batches.length) return results
 
     const runBatch = async (batch: SubBatch): Promise<void> => {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
@@ -141,12 +176,19 @@ export function createMultiArtifactSliceFetcher(request: AuthBlobRequestFn): Fet
       )
       const ab = await blob.arrayBuffer()
       const decoded = unpackSliceBatch(ab, batch.totalSlices)
+      const toCache: { key: string; bytes: Uint8Array }[] = []
       let cursor = 0
       for (const pl of batch.placements) {
         const dest = results[pl.itemIndex]
-        for (let k = 0; k < pl.sliceCount; k++) {
-          dest[pl.sliceStart + k] = decoded[cursor++]
+        for (let k = 0; k < pl.sliceIndices.length; k++) {
+          const bytes = decoded[cursor++]
+          dest[pl.sliceIndices[k]] = bytes
+          const ck = pl.cacheKeys[k]
+          if (ck) toCache.push({ key: ck, bytes })
         }
+      }
+      if (toCache.length > 0) {
+        void putCachedSlices(toCache)
       }
     }
 
