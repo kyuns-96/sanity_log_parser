@@ -14,7 +14,7 @@ async function setup(page: Page) {
       unknown_reason: 'READ_TIMEOUT', unknown_recovery: { event_sha256: eventHash, step_sha256: stepHash, call_token: 'synthetic-call', phase: 'CLASSIFY', round: 0, index: 2, total: 5, input_bytes: 1200 },
       report: { project_id: 'p1', block_id: 'b1', version_id: 'v1', report_id: 'report-a', group_id: null, item_id: 'synthetic_check', family: 'GCA' },
       progress: { mode: 'BATCH', phase: 'CLASSIFY', completed_records: 20000, total_records: 50000, completed_calls: 2, round: 0, waiting: true, round_completed: 2, round_total: 5 } } }
-  await page.route('**/api/**', async route => {
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const req = route.request(), path = new URL(req.url()).pathname
     if (path === '/api/workbench/session') return route.fulfill({ json: { user: actor, csrf: '', expires_at: '', environment: 'PRODUCTION_SSO' } })
     if (path === '/api/workbench/overview') return route.fulfill({ json: { user: actor, data_origin: 'PRODUCTION', projects: [{ id: 'p1', name: '합성 프로젝트', description: '', tops: [], blocks: [] }] } })
@@ -32,7 +32,8 @@ async function setup(page: Page) {
     }
     return route.fulfill({ status: 404, json: { code: 'NOT_FOUND' } })
   })
-  await page.goto('/?page=workbench&project=p1&tab=ai-jobs')
+  await page.goto('/?page=workbench&project=p1')
+  await page.getByRole('button', { name: '내 AI 작업', exact: true }).click()
   const dashboard = page.getByRole('region', { name: 'AI 작업 현황', exact: true })
   await expect(dashboard).toContainText('20,000 / 50,000건')
   return { state, dashboard }

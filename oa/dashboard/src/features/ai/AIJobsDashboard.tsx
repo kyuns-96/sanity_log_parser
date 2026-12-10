@@ -14,7 +14,7 @@ const phases: Record<string, string> = { QUEUED: '작업자 대기', PREPARING: 
 const statuses: Record<string, string> = { PENDING: '대기', RUNNING: '처리 중', RESULT_READY: '저장 검증', COMPLETED: '완료', FAILED: '실패', STALE: '입력 변경', UNKNOWN: '결과 확인 필요', CANCELLED: '취소' }
 const seconds = (value: number) => value < 60 ? `${Math.max(0, value).toFixed(1)}초` : `${Math.floor(value / 60)}분 ${Math.round(value % 60)}초`
 
-export default function AIJobsDashboard({ projectId, compact = false, onAll, refresh = 0 }: { projectId?: string; compact?: boolean; onAll?: () => void; refresh?: number }) {
+export default function AIJobsDashboard() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
@@ -62,7 +62,7 @@ export default function AIJobsDashboard({ projectId, compact = false, onAll, ref
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [reload, refresh])
+  }, [reload])
   useEffect(() => { const timer = setInterval(() => setClock(Date.now()), 1000); return () => clearInterval(timer) }, [])
   async function cancel(job: Job) {
     setCancelling(job.id)
@@ -106,13 +106,12 @@ export default function AIJobsDashboard({ projectId, compact = false, onAll, ref
         : e instanceof Error ? e.message : '작업을 삭제하지 못했습니다.')
     } finally { setDeleting('') }
   }
-  const jobs = (snapshot?.items || []).filter(job => !projectId || job.report.project_id === projectId)
-  const visible = compact ? jobs.slice(0, 3) : jobs
+  const jobs = snapshot?.items || []
   return <section className="ai-jobs" aria-label="AI 작업 현황">
-    <header className="ai-jobs-header"><div><span className="ai-jobs-eyebrow"><Activity size={14} />LIVE ACTIVITY</span><h2>{compact ? 'AI 작업 현황' : '최근 요청'} <span>{jobs.filter(aiJobActive).length}개 진행 중</span></h2><p>내가 요청한 최근 작업 · 실제 처리 내역을 자동으로 갱신합니다.</p></div><div className="ai-jobs-tools"><span className={`ai-worker-health ${snapshot?.worker.online && !error ? 'online' : ''}`}><i /><Server size={13} />VWP 작업자 {error ? '확인 불가' : snapshot ? snapshot.worker.online ? '연결됨' : '응답 없음' : '확인 중'}</span><Button variant="outline" size="sm" aria-label="AI 작업 현황 새로고침" onClick={() => setReload(v => v + 1)}><RefreshCw size={14} />새로고침</Button>{compact && onAll && <Button variant="ghost" size="sm" onClick={onAll}>전체 보기<ArrowUpRight size={14} /></Button>}</div></header>
+    <header className="ai-jobs-header"><div><span className="ai-jobs-eyebrow"><Activity size={14} />LIVE ACTIVITY</span><h2>최근 요청 <span>{jobs.filter(aiJobActive).length}개 진행 중</span></h2><p>내가 요청한 최근 작업 · 실제 처리 내역을 자동으로 갱신합니다.</p></div><div className="ai-jobs-tools"><span className={`ai-worker-health ${snapshot?.worker.online && !error ? 'online' : ''}`}><i /><Server size={13} />VWP 작업자 {error ? '확인 불가' : snapshot ? snapshot.worker.online ? '연결됨' : '응답 없음' : '확인 중'}</span><Button variant="outline" size="sm" aria-label="AI 작업 현황 새로고침" onClick={() => setReload(v => v + 1)}><RefreshCw size={14} />새로고침</Button></div></header>
     {error && <p className="ai-jobs-warning" role="alert">{error}{snapshot ? ' 마지막으로 수신한 상태를 표시합니다.' : ''}</p>}
     {snapshot && !snapshot.worker.online && <p className="ai-jobs-warning"><ShieldAlert size={15} />VWP 작업자 응답이 없습니다. 마지막 수신 {workspaceTime(snapshot.worker.last_seen)} · 요청을 중복 실행하지 말고 작업자를 확인해 주세요.</p>}
-    {!snapshot && !error ? <p className="ai-jobs-empty" role="status">AI 작업 현황을 불러오는 중…</p> : !snapshot ? null : !visible.length ? <div className="ai-jobs-empty"><Activity size={22} /><div><strong>아직 요청한 AI 작업이 없습니다.</strong><p>로그 분류나 그룹 판정을 실행하면 진행 상황이 여기에 표시됩니다.</p></div></div> : <div className="ai-jobs-grid">{visible.map(job => {
+    {!snapshot && !error ? <p className="ai-jobs-empty" role="status">AI 작업 현황을 불러오는 중…</p> : !snapshot ? null : !jobs.length ? <div className="ai-jobs-empty"><Activity size={22} /><div><strong>아직 요청한 AI 작업이 없습니다.</strong><p>로그 분류나 그룹 판정을 실행하면 진행 상황이 여기에 표시됩니다.</p></div></div> : <div className="ai-jobs-grid">{jobs.map(job => {
       const active = aiJobActive(job)
       const p = job.progress
       const parallel = aiJobParallel(job)

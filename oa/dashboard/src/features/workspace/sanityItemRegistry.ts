@@ -1,28 +1,13 @@
 /**
- * Extensible metadata registry for Sanity check items and EDA tool families.
+ * Lookup for Sanity items and tool families.
  *
- * Known items receive localized labels and domain groupings; any future or
- * company-specific `item_id` / `family` automatically falls back to a clean,
- * readable display format with zero frontend code changes required.
+ * Items are declared in `sanityItemDefinitions.ts`. Any future or company-specific
+ * `item_id` / `family` that is not declared yet falls back to a readable name and an
+ * inferred domain, so new reports display without frontend changes.
  */
+import { SANITY_DOMAIN_META, SANITY_ITEM_DEFINITIONS, SANITY_TOOL_FAMILIES, type SanityDomain, type SanityItemDefinition } from './sanityItemDefinitions'
 
-export type SanityDomain = 'CONSTRAINT' | 'POWER' | 'RTL' | 'PHYSICAL' | 'EQUIVALENCE' | 'GENERAL'
-
-export type SanityDomainMeta = {
-  id: SanityDomain
-  label: string
-  shortLabel: string
-  order: number
-}
-
-export const SANITY_DOMAIN_META: Record<SanityDomain, SanityDomainMeta> = {
-  CONSTRAINT: { id: 'CONSTRAINT', label: '제약 · 타이밍', shortLabel: 'Timing/SDC', order: 1 },
-  POWER: { id: 'POWER', label: '저전력 · 전력', shortLabel: 'Low Power', order: 2 },
-  RTL: { id: 'RTL', label: 'RTL · Lint · CDC', shortLabel: 'Lint/CDC', order: 3 },
-  PHYSICAL: { id: 'PHYSICAL', label: '물리 검증 · PV', shortLabel: 'Physical', order: 4 },
-  EQUIVALENCE: { id: 'EQUIVALENCE', label: '등가성 · 형식검증', shortLabel: 'Formal/LEC', order: 5 },
-  GENERAL: { id: 'GENERAL', label: '기타 Sanity', shortLabel: 'Sanity', order: 6 },
-}
+export { SANITY_DOMAIN_META, type SanityDomain, type SanityItemDefinition }
 
 export type SanityItemMeta = {
   id: string
@@ -31,68 +16,32 @@ export type SanityItemMeta = {
   domain: SanityDomain
   domainLabel: string
   isCustom: boolean
+  /** Declared definition this item_id belongs to (by id or alias). */
+  definition?: SanityItemDefinition
 }
 
-const KNOWN_ITEMS: Record<string, { title: string; shortTitle: string; domain: SanityDomain }> = {
-  gca_constraints: { title: 'GCA 제약조건 검사', shortTitle: 'GCA', domain: 'CONSTRAINT' },
-  gca: { title: 'GCA 제약조건 검사', shortTitle: 'GCA', domain: 'CONSTRAINT' },
-  sta_timing: { title: 'STA 타이밍 검사', shortTitle: 'STA', domain: 'CONSTRAINT' },
-  pt_timing: { title: 'PrimeTime 타이밍 검사', shortTitle: 'PT STA', domain: 'CONSTRAINT' },
-  vclp_low_power: { title: 'VC LP 저전력 검사', shortTitle: 'VC LP', domain: 'POWER' },
-  vclp: { title: 'VC LP 저전력 검사', shortTitle: 'VC LP', domain: 'POWER' },
-  upf_check: { title: 'UPF 전력 의도 검사', shortTitle: 'UPF', domain: 'POWER' },
-  emir_check: { title: 'EM/IR 드롭 검사', shortTitle: 'EM/IR', domain: 'POWER' },
-  redhawk_emir: { title: 'RedHawk EM/IR 검사', shortTitle: 'RedHawk', domain: 'POWER' },
-  spyglass_lint: { title: 'SpyGlass Lint 검사', shortTitle: 'SG Lint', domain: 'RTL' },
-  spyglass_cdc: { title: 'SpyGlass CDC 검사', shortTitle: 'SG CDC', domain: 'RTL' },
-  spyglass_rdc: { title: 'SpyGlass RDC 검사', shortTitle: 'SG RDC', domain: 'RTL' },
-  cdc_check: { title: 'CDC 클럭 도메인 검사', shortTitle: 'CDC', domain: 'RTL' },
-  rdc_check: { title: 'RDC 리셋 도메인 검사', shortTitle: 'RDC', domain: 'RTL' },
-  drc_check: { title: 'DRC 설계 규칙 검사', shortTitle: 'DRC', domain: 'PHYSICAL' },
-  lvs_check: { title: 'LVS 레이아웃-회로 일치 검사', shortTitle: 'LVS', domain: 'PHYSICAL' },
-  erc_check: { title: 'ERC 전기적 규칙 검사', shortTitle: 'ERC', domain: 'PHYSICAL' },
-  antenna_check: { title: 'Antenna 규칙 검사', shortTitle: 'Antenna', domain: 'PHYSICAL' },
-  esd_check: { title: 'ESD 보호 규칙 검사', shortTitle: 'ESD', domain: 'PHYSICAL' },
-  lec_check: { title: 'LEC 논리 등가성 검사', shortTitle: 'LEC', domain: 'EQUIVALENCE' },
-  formality_lec: { title: 'Formality 등가성 검사', shortTitle: 'Formality', domain: 'EQUIVALENCE' },
-  conformal_lec: { title: 'Conformal LEC 검사', shortTitle: 'Conformal', domain: 'EQUIVALENCE' },
+const DEFINITION_BY_ID = new Map<string, SanityItemDefinition>()
+for (const definition of SANITY_ITEM_DEFINITIONS) {
+  for (const key of [definition.id, ...(definition.aliases || [])]) DEFINITION_BY_ID.set(key.toLowerCase(), definition)
 }
 
-const KNOWN_FAMILIES: Record<string, { label: string; domain: SanityDomain }> = {
-  GCA: { label: 'GCA', domain: 'CONSTRAINT' },
-  PT: { label: 'PrimeTime', domain: 'CONSTRAINT' },
-  PRIMETIME: { label: 'PrimeTime', domain: 'CONSTRAINT' },
-  TEMPUS: { label: 'Tempus', domain: 'CONSTRAINT' },
-  STA: { label: 'STA', domain: 'CONSTRAINT' },
-  SDC: { label: 'SDC', domain: 'CONSTRAINT' },
-  VCLP: { label: 'VC LP', domain: 'POWER' },
-  UPF: { label: 'UPF', domain: 'POWER' },
-  REDHAWK: { label: 'RedHawk', domain: 'POWER' },
-  VOLTUS: { label: 'Voltus', domain: 'POWER' },
-  EMIR: { label: 'EM/IR', domain: 'POWER' },
-  SPYGLASS: { label: 'SpyGlass', domain: 'RTL' },
-  VCSPYGLASS: { label: 'VC SpyGlass', domain: 'RTL' },
-  LINT: { label: 'Lint', domain: 'RTL' },
-  CDC: { label: 'CDC', domain: 'RTL' },
-  RDC: { label: 'RDC', domain: 'RTL' },
-  CALIBRE: { label: 'Calibre', domain: 'PHYSICAL' },
-  ICV: { label: 'ICV', domain: 'PHYSICAL' },
-  PEGASUS: { label: 'Pegasus', domain: 'PHYSICAL' },
-  DRC: { label: 'DRC', domain: 'PHYSICAL' },
-  LVS: { label: 'LVS', domain: 'PHYSICAL' },
-  ERC: { label: 'ERC', domain: 'PHYSICAL' },
-  ANTENNA: { label: 'Antenna', domain: 'PHYSICAL' },
-  ESD: { label: 'ESD', domain: 'PHYSICAL' },
-  FORMALITY: { label: 'Formality', domain: 'EQUIVALENCE' },
-  CONFORMAL: { label: 'Conformal', domain: 'EQUIVALENCE' },
-  LEC: { label: 'LEC', domain: 'EQUIVALENCE' },
-  JASPER: { label: 'Jasper', domain: 'EQUIVALENCE' },
+export function getSanityItemDefinition(itemId?: string | null): SanityItemDefinition | undefined {
+  return DEFINITION_BY_ID.get((itemId || '').trim().toLowerCase())
+}
+
+/** Items every version should receive; absent ones are shown as not submitted. */
+export const EXPECTED_SANITY_ITEMS = SANITY_ITEM_DEFINITIONS.filter(definition => definition.expected)
+
+/** Declaration order of an item_id (undeclared items sort after declared ones). */
+export function sanityItemOrder(itemId?: string | null): number {
+  const definition = getSanityItemDefinition(itemId)
+  return definition ? SANITY_ITEM_DEFINITIONS.indexOf(definition) : SANITY_ITEM_DEFINITIONS.length
 }
 
 const ACRONYMS = new Set([
   'gca', 'sta', 'sdc', 'vclp', 'upf', 'lp', 'rtl', 'cdc', 'rdc', 'drc', 'lvs',
   'erc', 'esd', 'lec', 'em', 'ir', 'emir', 'icv', 'pt', 'pv', 'dft', 'atpg',
-  'mbist', 'clp', 'erc', 'opc', 'cmp', 'dfm', 'eco', 'cts', 'si', 'ocv',
+  'mbist', 'clp', 'opc', 'cmp', 'dfm', 'eco', 'cts', 'si', 'ocv',
 ])
 
 function humanizeItemId(raw: string): string {
@@ -111,8 +60,8 @@ function humanizeItemId(raw: string): string {
 
 function inferDomain(itemId: string, families: string[] = []): SanityDomain {
   for (const fam of families) {
-    const key = fam.trim().toUpperCase()
-    if (KNOWN_FAMILIES[key]) return KNOWN_FAMILIES[key].domain
+    const known = SANITY_TOOL_FAMILIES[fam.trim().toUpperCase()]
+    if (known) return known.domain
   }
   const low = `${itemId} ${families.join(' ')}`.toLowerCase()
   if (/(gca|sta|timing|sdc|clock|constraint|primetime|tempus|si_|ocv)/.test(low)) return 'CONSTRAINT'
@@ -125,22 +74,21 @@ function inferDomain(itemId: string, families: string[] = []): SanityDomain {
 
 export function formatFamilyLabel(family?: string | null): string {
   if (!family) return '도구 미분류'
-  const key = family.trim().toUpperCase()
-  return KNOWN_FAMILIES[key]?.label || family
+  return SANITY_TOOL_FAMILIES[family.trim().toUpperCase()]?.label || family
 }
 
 export function getSanityItemMeta(itemId?: string | null, families: string[] = []): SanityItemMeta {
   const cleanId = (itemId || '').trim()
-  const lower = cleanId.toLowerCase()
-  const known = KNOWN_ITEMS[lower]
-  if (known) {
+  const definition = getSanityItemDefinition(cleanId)
+  if (definition) {
     return {
       id: cleanId,
-      title: known.title,
-      shortTitle: known.shortTitle,
-      domain: known.domain,
-      domainLabel: SANITY_DOMAIN_META[known.domain].label,
+      title: definition.title,
+      shortTitle: definition.shortTitle,
+      domain: definition.domain,
+      domainLabel: SANITY_DOMAIN_META[definition.domain].label,
       isCustom: false,
+      definition,
     }
   }
   const domain = inferDomain(cleanId, families)
