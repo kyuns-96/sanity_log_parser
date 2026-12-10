@@ -67,6 +67,11 @@ class RequestBoundary:
                     ceiling = 4 * 1024 * 1024
                 else:
                     ceiling = 1024 * 1024
+            elif scope["path"].startswith("/api/timing/"):
+                if scope["path"].endswith("/web-upload"):
+                    ceiling = 4 * 1024 * 1024
+                else:
+                    ceiling = 256 * 1024
             chunks, size = [], 0
             while True:
                 message = await receive()
@@ -283,13 +288,17 @@ def create_app(*, auth_mode: AuthMode | None = None,
     if area_enabled:
         from oa.area_power.app import create_area_power_router
         from oa.floorplan.app import create_floorplan_router
+        from oa.timing.app import create_timing_router
         app.include_router(create_area_power_router(authorized_actor, authenticated))
         app.include_router(create_floorplan_router(authorized_actor, authenticated))
+        app.include_router(create_timing_router(authorized_actor, authenticated))
     else:
         @app.api_route("/api/area-power", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
         @app.api_route("/api/area-power/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
         @app.api_route("/api/floorplan", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
         @app.api_route("/api/floorplan/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+        @app.api_route("/api/timing", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+        @app.api_route("/api/timing/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
         def area_unavailable(path: str = "", actor=Depends(authenticated)):
             return JSONResponse({"code": "AREA_POWER_UNAVAILABLE"}, 503)
 

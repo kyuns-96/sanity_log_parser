@@ -1,0 +1,231 @@
+import { useState } from 'react'
+import { Copy, Check } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import type { TimingSpec } from './types'
+
+export function TimingSpecDialog({
+  open,
+  onOpenChange,
+  blockName,
+  initialSpec,
+  onSave,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  blockName: string
+  initialSpec: TimingSpec | null
+  onSave: (spec: TimingSpec) => Promise<void>
+}) {
+  const [targetFreq, setTargetFreq] = useState(String(initialSpec?.target_freq_mhz ?? 1000))
+  const [setupWns, setSetupWns] = useState(String(initialSpec?.setup_wns_limit_ps ?? 0))
+  const [setupTns, setSetupTns] = useState(String(initialSpec?.setup_tns_limit_ps ?? 0))
+  const [setupNvp, setSetupNvp] = useState(String(initialSpec?.setup_nvp_limit ?? 0))
+  const [holdWns, setHoldWns] = useState(String(initialSpec?.hold_wns_limit_ps ?? 0))
+  const [holdNvp, setHoldNvp] = useState(String(initialSpec?.hold_nvp_limit ?? 0))
+  const [tranCnt, setTranCnt] = useState(String(initialSpec?.max_tran_limit_count ?? 0))
+  const [capCnt, setCapCnt] = useState(String(initialSpec?.max_cap_limit_count ?? 0))
+  const [notes, setNotes] = useState(initialSpec?.notes ?? '')
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState('')
+
+  async function submit() {
+    setSaving(true)
+    setErr('')
+    try {
+      const freq = targetFreq.trim() ? Number(targetFreq) : null
+      await onSave({
+        target_freq_mhz: freq && freq > 0 ? freq : null,
+        target_period_ps: freq && freq > 0 ? Math.round((1_000_000 / freq) * 100) / 100 : null,
+        setup_wns_limit_ps: Number(setupWns) || 0,
+        setup_tns_limit_ps: Number(setupTns) || 0,
+        setup_nvp_limit: Math.max(0, Math.round(Number(setupNvp) || 0)),
+        hold_wns_limit_ps: Number(holdWns) || 0,
+        hold_tns_limit_ps: 0,
+        hold_nvp_limit: Math.max(0, Math.round(Number(holdNvp) || 0)),
+        max_tran_limit_count: Math.max(0, Math.round(Number(tranCnt) || 0)),
+        max_cap_limit_count: Math.max(0, Math.round(Number(capCnt) || 0)),
+        max_fanout_limit_count: 0,
+        mpw_limit_count: 0,
+        notes: notes.trim(),
+      })
+      onOpenChange(false)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Spec 저장에 실패했습니다.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Timing 목표 Spec 설정 · {blockName}</DialogTitle>
+          <DialogDescription>블록별 목표 주파수와 Setup/Hold/DRV 허용 한계를 저장합니다.</DialogDescription>
+        </DialogHeader>
+        <div className="tm-form-grid">
+          <label><span>목표 주파수 (MHz)</span><Input type="number" value={targetFreq} onChange={e => setTargetFreq(e.target.value)} /></label>
+          <label><span>Setup WNS 한계 (ps)</span><Input type="number" value={setupWns} onChange={e => setSetupWns(e.target.value)} /></label>
+          <label><span>Setup TNS 한계 (ps)</span><Input type="number" value={setupTns} onChange={e => setSetupTns(e.target.value)} /></label>
+          <label><span>Setup NVP 상한</span><Input type="number" value={setupNvp} onChange={e => setSetupNvp(e.target.value)} /></label>
+          <label><span>Hold WNS 한계 (ps)</span><Input type="number" value={holdWns} onChange={e => setHoldWns(e.target.value)} /></label>
+          <label><span>Hold NVP 상한</span><Input type="number" value={holdNvp} onChange={e => setHoldNvp(e.target.value)} /></label>
+          <label><span>Max Tran 위반 상한</span><Input type="number" value={tranCnt} onChange={e => setTranCnt(e.target.value)} /></label>
+          <label><span>Max Cap 위반 상한</span><Input type="number" value={capCnt} onChange={e => setCapCnt(e.target.value)} /></label>
+        </div>
+        <label className="tm-form-full">
+          <span>메모</span>
+          <Textarea rows={2} value={notes} onChange={e => setNotes(e.target.value)} placeholder="예: ECO02 Signoff 기준" />
+        </label>
+        {err && <p className="tm-val-crit tm-xs">{err}</p>}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>취소</Button>
+          <Button onClick={submit} disabled={saving}>{saving ? '저장 중…' : 'Spec 저장'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function TimingUploadDialog({
+  open,
+  onOpenChange,
+  projectName,
+  blockName,
+  canWebUpload,
+  onWebUpload,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  projectName: string
+  blockName: string
+  canWebUpload: boolean
+  onWebUpload: (payload: {
+    net_ver: string
+    revision: string
+    layout: 'PRE' | 'POST'
+    eco_num: string
+    tool_name: string
+    time_unit: 'ps' | 'ns'
+    scenario: string
+    qor_csv?: string
+    timing_report_text?: string
+  }) => Promise<void>
+}) {
+  const [copied, setCopied] = useState(false)
+  const [netVer, setNetVer] = useState('N01')
+  const [rev, setRev] = useState('R1')
+  const [layout, setLayout] = useState<'PRE' | 'POST'>('POST')
+  const [ecoNum, setEcoNum] = useState('route')
+  const [tool, setTool] = useState('primetime')
+  const [unit, setUnit] = useState<'ps' | 'ns'>('ns')
+  const [scenario, setScenario] = useState('func_ssg_0p675v_125c_cworst')
+  const [qorCsv, setQorCsv] = useState('')
+  const [timingText, setTimingText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+
+  const cliCmd = `bin/timing --project "${projectName}" --block "${blockName}" --net-ver ${netVer} --revision ${rev} --layout ${layout} --eco-num ${ecoNum} --register-version --tool ${tool} --time-unit ${unit} --qor-report ${scenario}=qor.rpt --timing-report ${scenario}=setup.rpt`
+
+  function copyCli() {
+    void navigator.clipboard?.writeText(cliCmd)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1800)
+  }
+
+  async function submitWeb() {
+    setBusy(true)
+    setErr('')
+    try {
+      await onWebUpload({
+        net_ver: netVer.trim(),
+        revision: rev.trim(),
+        layout,
+        eco_num: ecoNum.trim(),
+        tool_name: tool,
+        time_unit: unit,
+        scenario: scenario.trim() || 'default',
+        qor_csv: qorCsv.trim() || undefined,
+        timing_report_text: timingText.trim() || undefined,
+      })
+      onOpenChange(false)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '업로드에 실패했습니다.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="tm-upload-dialog">
+        <DialogHeader>
+          <DialogTitle>Timing / STA 데이터 업로드</DialogTitle>
+          <DialogDescription>대용량 STA 리포트는 VWP CLI(`bin/timing`)로 `DATIM1` 압축 업로드를 권장합니다. 빠른 테스트는 아래 웹 붙여넣기도 가능합니다.</DialogDescription>
+        </DialogHeader>
+
+        <div className="tm-cli-box">
+          <div className="tm-cli-head">
+            <span>VWP CLI 업로드 명령 (원본 리포트 현장 파싱 → DATIM1 압축)</span>
+            <Button variant="outline" size="sm" onClick={copyCli}>
+              {copied ? <><Check size={14} /> 복사됨</> : <><Copy size={14} /> 복사</>}
+            </Button>
+          </div>
+          <pre className="tm-cli-pre">{cliCmd}</pre>
+        </div>
+
+        <div className="tm-form-grid">
+          <label><span>NET_VER</span><Input value={netVer} onChange={e => setNetVer(e.target.value)} /></label>
+          <label><span>Revision</span><Input value={rev} onChange={e => setRev(e.target.value)} /></label>
+          <label>
+            <span>Layout</span>
+            <select className="tm-select" value={layout} onChange={e => setLayout(e.target.value as 'PRE' | 'POST')}>
+              <option value="POST">POST</option>
+              <option value="PRE">PRE</option>
+            </select>
+          </label>
+          <label><span>Stage / ECO</span><Input value={ecoNum} onChange={e => setEcoNum(e.target.value)} /></label>
+          <label>
+            <span>STA Tool</span>
+            <select className="tm-select" value={tool} onChange={e => setTool(e.target.value)}>
+              <option value="primetime">PrimeTime</option>
+              <option value="tempus">Tempus</option>
+              <option value="innovus">Innovus</option>
+              <option value="icc2">ICC2</option>
+            </select>
+          </label>
+          <label>
+            <span>시간 단위</span>
+            <select className="tm-select" value={unit} onChange={e => setUnit(e.target.value as 'ps' | 'ns')}>
+              <option value="ns">ns (PrimeTime 기본)</option>
+              <option value="ps">ps</option>
+            </select>
+          </label>
+        </div>
+
+        <label className="tm-form-full">
+          <span>시나리오 이름</span>
+          <Input value={scenario} onChange={e => setScenario(e.target.value)} />
+        </label>
+        <label className="tm-form-full">
+          <span>표준 QoR CSV 붙여넣기 (선택: scenario,check_type,path_group,wns_ps,tns_ps,nvp)</span>
+          <Textarea rows={3} value={qorCsv} onChange={e => setQorCsv(e.target.value)} placeholder="func_ssg,setup,reg2reg,-42.5,-890.0,34" />
+        </label>
+        <label className="tm-form-full">
+          <span>PrimeTime / Tempus `report_timing` 텍스트 붙여넣기 (선택)</span>
+          <Textarea rows={4} value={timingText} onChange={e => setTimingText(e.target.value)} placeholder="Startpoint: u_core/...&#10;Endpoint: u_core/...&#10;..." />
+        </label>
+        {err && <p className="tm-val-crit tm-xs">{err}</p>}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>닫기</Button>
+          <Button onClick={submitWeb} disabled={busy || !canWebUpload || (!qorCsv.trim() && !timingText.trim())}>
+            {busy ? '업로드 중…' : '웹 빠른 업로드'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
