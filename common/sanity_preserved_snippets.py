@@ -126,22 +126,27 @@ def extract_relevant_snippets(
                 break
         if best_score <= 0 or best_ls < 0:
             continue
+        center_idx = text.count("\n", 0, best_ls)
         win_lo = best_ls
+        lo_idx = center_idx
         for _ in range(context_lines):
             if win_lo <= 0:
                 break
             win_lo = text.rfind("\n", 0, win_lo - 1) + 1
+            lo_idx -= 1
         win_hi = best_le
+        hi_idx = center_idx
         tlen = len(text)
         for _ in range(context_lines):
-            if win_hi >= tlen:
+            if win_hi + 1 >= tlen:
                 break
             next_nl = text.find("\n", win_hi + 1)
             win_hi = tlen if next_nl == -1 else next_nl
+            hi_idx += 1
         snippet_lines = [line.strip() for line in text[win_lo:win_hi].splitlines() if line.strip()]
         label = seg.get("source_id") or seg.get("display_name") or seg["id"]
         line_start = seg.get("line_start") or 1
-        snippet = f"[{label} L{line_start + lo}-L{line_start + hi - 1}] " + " | ".join(snippet_lines)
+        snippet = f"[{label} L{line_start + lo_idx}-L{line_start + hi_idx}] " + " | ".join(snippet_lines)
         matched_snippets.append((best_score, seg["id"], snippet[:320]))
 
     matched_snippets.sort(key=lambda item: (-item[0], item[1]))

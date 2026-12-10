@@ -141,7 +141,7 @@ def extract_structured_snippets(
             hi_idx = center_idx
             tlen = len(text)
             for _ in range(context_lines):
-                if win_hi >= tlen:
+                if win_hi + 1 >= tlen:
                     break
                 next_nl = text.find("\n", win_hi + 1)
                 win_hi = tlen if next_nl == -1 else next_nl
