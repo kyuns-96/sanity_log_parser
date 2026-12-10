@@ -1,22 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowDownRight, ArrowUpRight, TrendingUp } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import type { DecodedTimingEndpoint, DecodedTimingPack, TimingVersionItem } from './types'
-
-type DiffStatus = 'NEW' | 'WORSENED' | 'IMPROVED' | 'FIXED' | 'UNCHANGED'
-
-interface DiffRow {
-  key: string
-  status: DiffStatus
-  scenario: string
-  check_type: string
-  path_group: string
-  endpoint: string
-  baseSlack: number | null
-  currSlack: number | null
-  deltaPs: number | null
-}
+import type { TimingDiffResponse, TimingDiffStatus, TimingVersionItem } from './types'
 
 function fmtNum(val: string | number | null | undefined, digits = 1): string {
   if (val === null || val === undefined || val === '') return '—'
@@ -30,70 +16,48 @@ export function TimingTrendCompare({
   currentId,
   baselineId,
   onSelectBaseline,
-  currentPack,
-  baselinePack,
+  onQueryDiff,
 }: {
   versions: TimingVersionItem[]
   currentId: string
   baselineId: string
   onSelectBaseline: (id: string) => void
-  currentPack: DecodedTimingPack | null
-  baselinePack: DecodedTimingPack | null
+  onQueryDiff: (
+    baselineVersionId: string,
+    status: 'ALL' | TimingDiffStatus,
+    signal?: AbortSignal,
+  ) => Promise<TimingDiffResponse | null>
 }) {
-  const [diffFilter, setDiffFilter] = useState<'ALL' | DiffStatus>('ALL')
+  const [diffFilter, setDiffFilter] = useState<'ALL' | TimingDiffStatus>('ALL')
+  const [diffResult, setDiffResult] = useState<TimingDiffResponse | null>(null)
+  const [diffLoading, setDiffLoading] = useState(false)
+  const [diffError, setDiffError] = useState('')
 
-  // Compute client-side ECO Endpoint Diff (zero OA server CPU!)
-  const diffResult = useMemo(() => {
-    if (!currentPack || !baselinePack) return null
-    const mapOf = (pack: DecodedTimingPack) => {
-      const m = new Map<string, DecodedTimingEndpoint>()
-      for (const ep of pack.endpoints) {
-        const k = `${ep.scenario}|${ep.check_type}|${ep.endpoint}`
-        const prev = m.get(k)
-        if (!prev || ep.slack_ps < prev.slack_ps) m.set(k, ep)
-      }
-      return m
+  useEffect(() => {
+    if (!currentId || !baselineId || currentId === baselineId) {
+      setDiffResult(null)
+      setDiffError('')
+      setDiffLoading(false)
+      return
     }
-    const baseMap = mapOf(baselinePack)
-    const currMap = mapOf(currentPack)
-    const keys = new Set<string>([...baseMap.keys(), ...currMap.keys()])
-    const rows: DiffRow[] = []
-    const counts: Record<DiffStatus, number> = { NEW: 0, WORSENED: 0, IMPROVED: 0, FIXED: 0, UNCHANGED: 0 }
-
-    for (const k of keys) {
-      const b = baseMap.get(k)
-      const c = currMap.get(k)
-      const bViol = b !== undefined && b.slack_ps < 0
-      const cViol = c !== undefined && c.slack_ps < 0
-      if (!bViol && !cViol) continue
-      const delta = b && c ? Math.round((c.slack_ps - b.slack_ps) * 10) / 10 : null
-      let status: DiffStatus = 'UNCHANGED'
-      if (!bViol && cViol) status = 'NEW'
-      else if (bViol && !cViol) status = 'FIXED'
-      else if (delta !== null && delta <= -2.0) status = 'WORSENED'
-      else if (delta !== null && delta >= 2.0) status = 'IMPROVED'
-      counts[status]++
-      const ref = c || b!
-      rows.push({
-        key: k,
-        status,
-        scenario: ref.scenario,
-        check_type: ref.check_type,
-        path_group: ref.path_group,
-        endpoint: ref.endpoint,
-        baseSlack: b ? b.slack_ps : null,
-        currSlack: c ? c.slack_ps : null,
-        deltaPs: delta,
+    const ctrl = new AbortController()
+    setDiffLoading(true)
+    setDiffError('')
+    void onQueryDiff(baselineId, diffFilter, ctrl.signal)
+      .then(res => {
+        if (!ctrl.signal.aborted) setDiffResult(res)
       })
-    }
-
-    const order: Record<DiffStatus, number> = { NEW: 0, WORSENED: 1, UNCHANGED: 2, IMPROVED: 3, FIXED: 4 }
-    rows.sort((a, b) => {
-      if (order[a.status] !== order[b.status]) return order[a.status] - order[b.status]
-      return (a.currSlack ?? 0) - (b.currSlack ?? 0)
-    })
-    return { rows, counts }
-  }, [currentPack, baselinePack])
+      .catch(e => {
+        if (!ctrl.signal.aborted) {
+          setDiffResult(null)
+          setDiffError(e instanceof Error ? e.message : 'ECO Diff 조회 실패')
+        }
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setDiffLoading(false)
+      })
+    return () => ctrl.abort()
+  }, [currentId, baselineId, diffFilter, onQueryDiff])
 
   // SVG trend polyline for Setup WNS across stages
   const wnsPoints = versions.map(v => v.kpi.setup_wns_ps ?? 0)
@@ -109,10 +73,7 @@ export function TimingTrendCompare({
     padY + ((maxWns - v) / Math.max(1, maxWns - minWns)) * (chartH - padY * 2)
   const zeroY = mapY(0)
 
-  const filteredDiff = useMemo(() => {
-    if (!diffResult) return []
-    return diffFilter === 'ALL' ? diffResult.rows : diffResult.rows.filter(r => r.status === diffFilter)
-  }, [diffResult, diffFilter])
+  const filteredDiff = diffResult?.items || []
 
   return (
     <div className="tm-trend-layout">
@@ -203,8 +164,8 @@ export function TimingTrendCompare({
       <div className="tm-card">
         <div className="tm-card-head">
           <div>
-            <h3>ECO · 버전 간 엔드포인트 Diff (브라우저 로컬 계산)</h3>
-            <p className="tm-muted">기준 버전과 현재 버전의 `DATIM1` 팩을 브라우저에서 직접 대조해 신규 위반·악화·개선·해소 패스를 분류합니다.</p>
+            <h3>ECO · 버전 간 엔드포인트 Diff</h3>
+            <p className="tm-muted">기준 버전과 현재 버전의 위반 엔드포인트를 서버에서 대조해 상위 신규 위반·악화·개선·해소 패스를 분류합니다.</p>
           </div>
           <select
             className="tm-select"
@@ -219,13 +180,17 @@ export function TimingTrendCompare({
           </select>
         </div>
 
-        {!diffResult ? (
-          <p className="tm-muted">비교 기준 버전을 선택하면(양쪽 모두 `DATIM1` 팩 보유 시) 엔드포인트별 Slack 변화가 즉시 계산됩니다.</p>
+        {diffError ? (
+          <p className="tm-val-crit">{diffError}</p>
+        ) : diffLoading && !diffResult ? (
+          <p className="tm-muted">ECO 엔드포인트 Diff를 계산하는 중입니다…</p>
+        ) : !diffResult ? (
+          <p className="tm-muted">비교 기준 버전을 선택하면(양쪽 모두 `DATIM1` 팩 보유 시) 엔드포인트별 Slack 변화가 계산됩니다.</p>
         ) : (
           <>
             <div className="tm-diff-pills">
               {(['ALL', 'NEW', 'WORSENED', 'IMPROVED', 'FIXED'] as const).map(st => {
-                const cnt = st === 'ALL' ? diffResult.rows.length : diffResult.counts[st]
+                const cnt = st === 'ALL' ? diffResult.total_all : diffResult.counts[st]
                 return (
                   <button
                     key={st}
@@ -252,7 +217,7 @@ export function TimingTrendCompare({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredDiff.slice(0, 100).map(r => (
+                  {filteredDiff.map(r => (
                     <TableRow key={r.key}>
                       <TableCell>
                         <Badge variant={r.status === 'NEW' || r.status === 'WORSENED' ? 'destructive' : 'secondary'}>
@@ -264,13 +229,13 @@ export function TimingTrendCompare({
                         <div className="tm-muted tm-xs">{r.check_type.toUpperCase()} · {r.path_group}</div>
                       </TableCell>
                       <TableCell className="tm-mono tm-pin">{r.endpoint}</TableCell>
-                      <TableCell className="tm-num tm-mono">{r.baseSlack !== null ? `${r.baseSlack.toFixed(1)} ps` : '—'}</TableCell>
-                      <TableCell className="tm-num tm-mono">{r.currSlack !== null ? `${r.currSlack.toFixed(1)} ps` : '—'}</TableCell>
-                      <TableCell className={`tm-num tm-mono ${(r.deltaPs ?? 0) < 0 ? 'tm-val-crit' : 'tm-val-ok'}`}>
-                        {r.deltaPs !== null ? (
+                      <TableCell className="tm-num tm-mono">{r.base_slack_ps !== null ? `${r.base_slack_ps.toFixed(1)} ps` : '—'}</TableCell>
+                      <TableCell className="tm-num tm-mono">{r.curr_slack_ps !== null ? `${r.curr_slack_ps.toFixed(1)} ps` : '—'}</TableCell>
+                      <TableCell className={`tm-num tm-mono ${(r.delta_ps ?? 0) < 0 ? 'tm-val-crit' : 'tm-val-ok'}`}>
+                        {r.delta_ps !== null ? (
                           <span className="tm-delta-inline">
-                            {r.deltaPs < 0 ? <ArrowDownRight size={13} /> : <ArrowUpRight size={13} />}
-                            {r.deltaPs > 0 ? '+' : ''}{r.deltaPs.toFixed(1)} ps
+                            {r.delta_ps < 0 ? <ArrowDownRight size={13} /> : <ArrowUpRight size={13} />}
+                            {r.delta_ps > 0 ? '+' : ''}{r.delta_ps.toFixed(1)} ps
                           </span>
                         ) : '—'}
                       </TableCell>

@@ -39,12 +39,14 @@ from .service import (
     ConfluencePublishOptionsInput,
     QueryNetRoutesBinaryInput,
     QueryNetRoutesInput,
+    ReadArtifactSlicesInput,
     SaveBlockSettingsInput,
     SaveChecklistTemplateInput,
     SaveConfluenceConfigInput,
     SaveFloorplanReviewInput,
     SavePlacementProposalInput,
     SaveTopFloorplanPlanInput,
+    SearchVersionCellsInput,
     UploadWebAttachmentInput,
     delete_top_plan,
     diff_version_net_routes,
@@ -62,12 +64,14 @@ from .service import (
     query_version_net_routes,
     query_version_net_routes_binary,
     read_artifact_binary,
+    read_artifact_slices_packed,
     save_block_settings,
     save_checklist_template,
     save_confluence_config,
     save_proposal,
     save_review,
     save_top_plan,
+    search_version_cells,
     upload_web_attachment,
 )
 
@@ -78,8 +82,37 @@ class PatSaveInput(BaseModel):
     expected_revision: int = Field(ge=0)
 
 
+class _TokenBucketLimiter:
+    """Bounded-RAM per-user token bucket to deter automated F12 scraping without hurting interactive pan/zoom."""
+
+    def __init__(self, *, max_buckets: int = 2048):
+        self._max_buckets = max_buckets
+        self._buckets: dict[tuple[str, str], list[float]] = {}
+
+    def check(self, user_id: str, bucket: str, *, capacity: float, refill_per_sec: float, cost: float = 1.0) -> None:
+        now = time.monotonic()
+        key = (user_id, bucket)
+        entry = self._buckets.get(key)
+        if entry is None:
+            if len(self._buckets) >= self._max_buckets:
+                self._buckets.pop(next(iter(self._buckets)))
+            tokens = capacity - cost
+            self._buckets[key] = [tokens, now]
+            return
+        tokens = min(capacity, entry[0] + max(0.0, now - entry[1]) * refill_per_sec)
+        if tokens < cost:
+            entry[0] = tokens
+            entry[1] = now
+            raise DomainError("Too many rapid design data requests; slow down and retry.", code="rate_limited", status_code=429)
+        entry[0] = tokens - cost
+        entry[1] = now
+
+
+_PACK_RATE_LIMITER = _TokenBucketLimiter()
+
+
 def _binary_route_response(request: Request, payload: bytes) -> Response:
-    headers = {"Cache-Control": "private, no-store", "Vary": "Accept-Encoding"}
+    headers = {"Cache-Control": "private, no-store", "Vary": "Accept-Encoding", "X-Content-Type-Options": "nosniff"}
     accept_enc = (request.headers.get("accept-encoding") or "").lower()
     if "gzip" in accept_enc and len(payload) >= 4096:
         comp = zlib.compressobj(level=1, method=zlib.DEFLATED, wbits=31)
@@ -223,7 +256,15 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     authorization_scope = contextmanager(authorized_dependency) if authenticated_dependency is not None else None
 
     def json_resp(value, status_code: int = 200) -> JSONResponse:
-        return JSONResponse(_floorplan_json(value), status_code=status_code)
+        return JSONResponse(
+            _floorplan_json(value),
+            status_code=status_code,
+            headers={"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"},
+        )
+
+    def require_any_project_membership(perm: AreaAccess) -> None:
+        if not perm.development and not perm.projects:
+            raise DomainError("Project membership is required.", code="forbidden", status_code=403)
 
     def context(request: Request, identity=Depends(authorized_dependency, scope="function")):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -307,7 +348,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         body: QueryNetRoutesInput,
         ctx=Depends(context),
     ):
-        svc, _ = ctx
+        svc, identity = ctx
+        _PACK_RATE_LIMITER.check(identity.user_id, "net_routes", capacity=60.0, refill_per_sec=20.0)
         return json_resp(query_version_net_routes(svc, fp_version_id, body))
 
     @router.post("/versions/{fp_version_id}/nets/routes/binary")
@@ -317,9 +359,20 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         body: QueryNetRoutesBinaryInput,
         ctx=Depends(context),
     ):
-        svc, _ = ctx
+        svc, identity = ctx
+        _PACK_RATE_LIMITER.check(identity.user_id, "net_routes", capacity=60.0, refill_per_sec=20.0)
         payload = query_version_net_routes_binary(svc, fp_version_id, body)
         return _binary_route_response(request, payload)
+
+    @router.post("/versions/{fp_version_id}/cells/search")
+    def search_version_cells_route(
+        fp_version_id: UUID,
+        body: SearchVersionCellsInput,
+        ctx=Depends(context),
+    ):
+        svc, identity = ctx
+        _PACK_RATE_LIMITER.check(identity.user_id, "cell_search", capacity=60.0, refill_per_sec=20.0)
+        return json_resp(search_version_cells(svc, fp_version_id, body))
 
     @router.get("/versions/{fp_version_id}/nets/diff")
     def diff_net_routes_route(
@@ -329,7 +382,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         include_geometry: bool = Query(default=False),
         ctx=Depends(context),
     ):
-        svc, _ = ctx
+        svc, identity = ctx
+        _PACK_RATE_LIMITER.check(identity.user_id, "net_routes", capacity=60.0, refill_per_sec=20.0)
         return json_resp(
             diff_version_net_routes(
                 svc,
@@ -350,7 +404,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         include_vias: bool = Query(default=True),
         ctx=Depends(context),
     ):
-        svc, _ = ctx
+        svc, identity = ctx
+        _PACK_RATE_LIMITER.check(identity.user_id, "net_routes", capacity=60.0, refill_per_sec=20.0)
         payload = diff_version_net_routes_binary(
             svc,
             fp_version_id,
@@ -361,6 +416,24 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         )
         return _binary_route_response(request, payload)
 
+    @router.post("/artifacts/{artifact_id}/slices")
+    def artifact_slices_route(
+        artifact_id: UUID,
+        body: ReadArtifactSlicesInput,
+        ctx=Depends(context),
+    ):
+        svc, identity = ctx
+        _PACK_RATE_LIMITER.check(identity.user_id, "pack_slices", capacity=200.0, refill_per_sec=60.0)
+        art = read_artifact_slices_packed(svc, artifact_id, body.slices)
+        return Response(
+            content=art["bytes"],
+            media_type="application/octet-stream",
+            headers={
+                "Cache-Control": "no-store, private",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @router.get("/artifacts/{artifact_id}/content")
     def artifact_content_route(
         request: Request,
@@ -369,7 +442,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         length: int | None = Query(default=None, ge=1, le=16_777_216),
         ctx=Depends(context),
     ):
-        svc, _ = ctx
+        svc, identity = ctx
         range_header = (request.headers.get("range") or "").strip()
         is_http_range = False
         req_offset = offset
@@ -388,6 +461,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
             else:
                 return Response(status_code=416, headers={"Accept-Ranges": "bytes"})
 
+        if req_offset is not None or req_length is not None:
+            _PACK_RATE_LIMITER.check(identity.user_id, "pack_slices", capacity=200.0, refill_per_sec=60.0)
         accept_gzip = "gzip" in (request.headers.get("accept-encoding") or "").lower()
         art = read_artifact_binary(
             svc,
@@ -396,19 +471,18 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
             byte_offset=req_offset,
             byte_length=req_length,
             accept_gzip=accept_gzip and not is_http_range and req_offset is None and req_length is None,
+            enforce_pack_part_slice_only=True,
         )
-        inm = request.headers.get("if-none-match", "").strip('"')
         headers = {
             "ETag": f'"{art["etag"]}"',
             "Accept-Ranges": "bytes",
-            "Cache-Control": "private, max-age=31536000, immutable",
+            "Cache-Control": "no-store, private",
+            "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
         }
         if art.get("content_encoding") == "gzip":
             headers["Content-Encoding"] = "gzip"
             headers["Vary"] = "Accept-Encoding"
-        if inm and inm == art["etag"]:
-            return Response(status_code=304, headers=headers)
         if is_http_range and "start" in art and "end" in art:
             headers["Content-Range"] = f'bytes {art["start"]}-{art["end"]}/{art["total_length"]}'
             return Response(content=art["bytes"], status_code=206, media_type=art["mime_type"], headers=headers)
@@ -421,7 +495,11 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         return Response(
             content=art["bytes"],
             media_type=art["mime_type"],
-            headers={"ETag": f'"{art["etag"]}"', "Cache-Control": "private, max-age=31536000, immutable"},
+            headers={
+                "ETag": f'"{art["etag"]}"',
+                "Cache-Control": "no-store, private",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @router.post("/projects/{project_id}/checklist-template")
@@ -441,14 +519,16 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
 
     @router.get("/checklist-presets")
     def list_checklist_presets_route(ctx=Depends(context)):
-        _, identity = ctx
+        svc, identity = ctx
+        require_any_project_membership(svc.access)
         with _preset_store_context(identity) as pstore:
             data = pstore.list_presets(identity.user_id)
         return json_resp({**data, "can_manage_shared": _can_manage_shared_presets(identity)})
 
     @router.post("/checklist-presets")
     def save_checklist_preset_route(body: SaveChecklistPresetInput, ctx=Depends(context)):
-        _, identity = ctx
+        svc, identity = ctx
+        require_any_project_membership(svc.access)
         is_admin = _can_manage_shared_presets(identity)
         actor_label = getattr(identity, "reviewer", None) or identity.user_id
         with _preset_store_context(identity) as pstore:
@@ -472,7 +552,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
 
     @router.post("/checklist-presets/{preset_id}/delete")
     def delete_checklist_preset_route(preset_id: str, body: DeleteChecklistPresetInput, ctx=Depends(context)):
-        _, identity = ctx
+        svc, identity = ctx
+        require_any_project_membership(svc.access)
         is_admin = _can_manage_shared_presets(identity)
         with _preset_store_context(identity) as pstore:
             res = pstore.delete_preset(
@@ -485,14 +566,16 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
 
     @router.get("/viewer-presets")
     def list_viewer_presets_route(ctx=Depends(context)):
-        _, identity = ctx
+        svc, identity = ctx
+        require_any_project_membership(svc.access)
         with _viewer_preset_store_context(identity) as vstore:
             data = vstore.list_presets(identity.user_id)
         return json_resp({**data, "can_manage_shared": _can_manage_shared_presets(identity)})
 
     @router.post("/viewer-presets")
     def save_viewer_preset_route(body: SaveViewerPresetInput, ctx=Depends(context)):
-        _, identity = ctx
+        svc, identity = ctx
+        require_any_project_membership(svc.access)
         is_admin = _can_manage_shared_presets(identity)
         actor_label = getattr(identity, "reviewer", None) or identity.user_id
         with _viewer_preset_store_context(identity) as vstore:
@@ -514,7 +597,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
 
     @router.post("/viewer-presets/{preset_id}/delete")
     def delete_viewer_preset_route(preset_id: str, body: DeleteChecklistPresetInput, ctx=Depends(context)):
-        _, identity = ctx
+        svc, identity = ctx
+        require_any_project_membership(svc.access)
         is_admin = _can_manage_shared_presets(identity)
         with _viewer_preset_store_context(identity) as vstore:
             res = vstore.delete_preset(
@@ -614,7 +698,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
 
     @router.get("/ai/models")
     def ai_models_route(ctx=Depends(context)):
-        _, identity = ctx
+        svc, identity = ctx
+        require_any_project_membership(svc.access)
         try:
             return json_resp(list_oa_floorplan_models(identity))
         except ReviewError as exc:
@@ -633,6 +718,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
             # then release the DB connection/access_lock BEFORE outbound LLM HTTP I/O.
             with authorization_scope(request, actor) as identity:
                 perm = AreaAccess(identity)
+                require_any_project_membership(perm)
                 if body.project_id is not None:
                     svc = Service(AreaDatabase(Settings.from_env()), perm)
                     with svc.db.connect() as conn:
@@ -680,6 +766,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         def _resolve_fallback_advisor(body: FloorplanAiPlanInput, ctx):
             svc, identity = ctx
             t0 = time.monotonic()
+            require_any_project_membership(svc.access)
             if body.project_id is not None:
                 with svc.db.connect() as conn:
                     proj = svc.db.record(conn, body.project_id, kind="project")

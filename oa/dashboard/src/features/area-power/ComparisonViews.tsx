@@ -110,7 +110,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
   const currentHierarchy = useHierarchy(props.auth, readHierarchy ? displayedCurrentId : '', detailRefresh)
   const beforeHierarchy = useHierarchy(props.auth, readHierarchy ? displayedBaselineId : '', detailRefresh)
   const maxHierarchyDepth = useMemo(() => {
-    let max = 0
+    let max = Math.max(beforeHierarchy.data?.max_depth ?? 0, currentHierarchy.data?.max_depth ?? 0)
     for (const item of beforeHierarchy.data?.items || []) if (item.depth > max) max = item.depth
     for (const item of currentHierarchy.data?.items || []) if (item.depth > max) max = item.depth
     return max

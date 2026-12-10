@@ -602,17 +602,16 @@ class AccessStore:
     def _scopes(self, user_id, *, write=False):
         self._identity(user_id)
         state = self._state()
-        # Project membership controls mutations; every active account may read
-        # the sealed project/block registry and its business data.
-        projects = ({g["project_id"] for g in state["grants"].values() if g["user_id"] == user_id}
-                    if write else None)
+        # Project membership (MEMBER and legacy TOP/OWNER grants) authorizes both
+        # read and write access to registered projects/blocks; admins also require
+        # explicit project membership to view business data.
+        projects = {g["project_id"] for g in state["grants"].values() if g["user_id"] == user_id}
         return [{"schema_version": 1, "project_id": b["project_id"], "block_id": b["id"]}
-                for b in state["blocks"].values() if projects is None or b["project_id"] in projects]
+                for b in state["blocks"].values() if b["project_id"] in projects]
 
     def can_read_business(self, user_id):
         self._identity(user_id)
-        self._state()
-        return True
+        return any(grant["user_id"] == user_id for grant in self._state()["grants"].values())
 
     def can_write_business(self, user_id):
         self._identity(user_id)

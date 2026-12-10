@@ -17,7 +17,16 @@ import psycopg
 from psycopg import sql
 
 from common.area_power.catalog import VWP_CATALOG_ACTOR, register_version, resolve_catalog
+from common.area_power.errors import DomainError
 from common.area_power.jsonutil import dumps
+from common.db_crypto import (
+    AAD_ARTIFACT_BYTES,
+    AAD_THUMBNAIL_BYTES,
+    encrypt_artifact_metadata,
+    encrypt_blob,
+    is_db_encryption_enabled,
+    lookup_hmac,
+)
 from common.design_steps import (
     design_stages_match,
     is_vector_master_view_name,
@@ -29,6 +38,7 @@ from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK
 )
 
 LOG = logging.getLogger("common.floorplan.artifact_store")
+MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 
 
 def get_pack_keep_archived() -> int | None:
@@ -280,7 +290,35 @@ def insert_design_artifact_row(
             uploaded_by=uploaded_by,
         )
 
-    digest_bytes = sha256(artifact_bytes).digest()
+    plain_sha_hex = sha256(artifact_bytes).hexdigest()
+    plain_len = len(artifact_bytes)
+    enc_on = is_db_encryption_enabled()
+    stored_bytes = (
+        encrypt_blob(
+            artifact_bytes,
+            aad=AAD_ARTIFACT_BYTES,
+            deterministic_scope=f"{project_id}|{block_id}|{artifact_kind}|{view_name}",
+        )
+        if enc_on
+        else artifact_bytes
+    )
+    if len(stored_bytes) > MAX_ARTIFACT_BYTES:
+        raise DomainError("Encrypted artifact exceeds 16 MiB storage cap.", code="file_too_large", status_code=413)
+    stored_thumb = (
+        encrypt_blob(thumbnail_bytes, aad=AAD_THUMBNAIL_BYTES)
+        if (enc_on and thumbnail_bytes is not None)
+        else thumbnail_bytes
+    )
+    if stored_thumb is not None and len(stored_thumb) > 262_144:
+        stored_thumb = None
+    digest_bytes = sha256(stored_bytes).digest()
+    plain_hmac = lookup_hmac(f"art:{project_id}:{block_id}", plain_sha_hex) if enc_on else None
+    meta_to_store: dict[str, Any] = dict(metadata) if isinstance(metadata, dict) else {}
+    if enc_on and meta_to_store.get("artifact_type") in ("part", "index"):
+        meta_to_store["plain_sha256"] = plain_sha_hex
+        meta_to_store["plain_byte_length"] = plain_len
+    stored_meta = encrypt_artifact_metadata(meta_to_store, plain_hmac=plain_hmac) if enc_on else metadata
+
     version_tag = (version_id or "").strip() or (f"fp:{fp_ver}" if fp_ver else "")
     stage_val = (design_stage or "").strip() or None
     tool_val = (tool_name or "").strip() or None
@@ -290,7 +328,7 @@ def insert_design_artifact_row(
     # Check existing active duplicate scoped by (project_id, block_id, version_id, design_stage, artifact_kind, view_name, sha256)
     existing = conn.execute(
         sql.SQL(
-            "SELECT id, sha256, byte_length, created_at FROM {} "
+            "SELECT id, sha256, byte_length, metadata, created_at FROM {} "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s "
             "AND COALESCE(view_name,'')=%s AND sha256=%s AND state='active' LIMIT 1"
@@ -309,7 +347,12 @@ def insert_design_artifact_row(
                 view_name=view_name,
                 keep_id=existing["id"],
             )
-        return {"id": existing["id"], "deduplicated": True, "byte_length": existing["byte_length"]}
+        ex_meta = existing.get("metadata") or {}
+        return {
+            "id": existing["id"],
+            "deduplicated": True,
+            "byte_length": int(ex_meta.get("plain_byte_length") or plain_len),
+        }
 
     # Archive superseded vector_master for the same version + step + view_name when re-uploading an updated scene
     if is_master:
@@ -342,9 +385,9 @@ def insert_design_artifact_row(
         (
             artifact_id, project_id, block_id, version_tag or None, net_ver, revision, eco_num, layout,
             area_project_id, area_block_id, area_version_id, area_upload_id,
-            artifact_kind, stage_val, tool_val, view_name, title or None, caption or None, dumps(metadata),
-            original_filename, mime_type, width_px, height_px, digest_bytes, len(artifact_bytes),
-            artifact_bytes, thumbnail_bytes, uploaded_by,
+            artifact_kind, stage_val, tool_val, view_name, title or None, caption or None, dumps(stored_meta),
+            original_filename, mime_type, width_px, height_px, digest_bytes, len(stored_bytes),
+            stored_bytes, stored_thumb, uploaded_by,
         ),
     )
     if is_master:
@@ -358,7 +401,7 @@ def insert_design_artifact_row(
             view_name=view_name,
             keep_id=artifact_id,
         )
-    return {"id": artifact_id, "deduplicated": False, "byte_length": len(artifact_bytes)}
+    return {"id": artifact_id, "deduplicated": False, "byte_length": plain_len}
 
 
 __all__ = [

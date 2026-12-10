@@ -14,8 +14,9 @@ import io
 from math import isfinite
 import os
 import re
+import struct
 import threading
-from typing import Any, Literal
+from typing import Any, Literal, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from psycopg import sql
@@ -26,6 +27,16 @@ from common.area_power.csv_input import _unpack as unpack_area_csv_bytes
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest, dumps
 from common.area_power.layered_csv import load_base_upload
+from common.db_crypto import (
+    AAD_ARTIFACT_BYTES,
+    AAD_THUMBNAIL_BYTES,
+    DAENC1_HEADER_SIZE,
+    decrypt_blob,
+    decrypt_encrypted_chunk_spans,
+    is_encrypted_blob,
+    parse_blob_header,
+    plan_encrypted_chunk_spans,
+)
 from common.design_steps import (
     catalog_series_key,
     design_stages_match,
@@ -78,6 +89,12 @@ from common.floorplan import (
     select_chunks_for_prefix,
 )
 from common.floorplan.artifact_store import insert_design_artifact_row
+from common.floorplan.cell_name_pack import (
+    CELL_NAME_PACK_HEADER_SIZE,
+    decode_cell_name_block,
+    decode_cell_name_index_artifact,
+)
+from common.floorplan.cts_pack import dequantize_coord_u16, quantize_coord_u16
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     is_temp_fallback_enabled,
     should_write_temp_fallback,
@@ -985,7 +1002,7 @@ def get_version_detail(
                 "stats": cp.get("stats") or {},
                 "step_kpi": cp.get("step_kpi"),
                 "cell_pack": cp.get("cell_pack"),
-                "cell_name_pack": cp.get("cell_name_pack"),
+                "cell_name_pack": _public_cell_name_pack_summary(cp.get("cell_name_pack")),
                 "pin_pack": cp.get("pin_pack"),
                 "cts_pack": cp.get("cts_pack"),
                 "routing_pack": cp.get("routing_pack"),
@@ -1181,12 +1198,18 @@ def get_version_detail(
         publishes = [{"id": str(r["id"]), "created_at": r.get("created_at"), "created_by": r.get("created_by"), **r["payload"]} for r in pub_rows]
 
         return {
-            "fp_version": {"id": str(fp_row["id"]), "project_id": str(fp_row["project_id"]), "block_id": str(fp_row["block_id"]), **p},
+            "fp_version": {
+                "id": str(fp_row["id"]),
+                "project_id": str(fp_row["project_id"]),
+                "block_id": str(fp_row["block_id"]),
+                **p,
+                "cell_name_pack": _public_cell_name_pack_summary(p.get("cell_name_pack")),
+            },
             "scene": _normalize_scene_legacy_kinds(scene),
             "compare_scene": _normalize_scene_legacy_kinds(compare_scene),
             "compare_fp_version": compare_fp_version,
             "cell_pack": p.get("cell_pack"),
-            "cell_name_pack": p.get("cell_name_pack"),
+            "cell_name_pack": _public_cell_name_pack_summary(p.get("cell_name_pack")),
             "pin_pack": p.get("pin_pack"),
             "cts_pack": p.get("cts_pack"),
             "routing_pack": p.get("routing_pack"),
@@ -1227,6 +1250,534 @@ def _decompress_gzip_bounded(data: bytes, max_bytes: int = 32 * 1024 * 1024) -> 
     return b"".join(parts)
 
 
+def _read_artifact_slices_in_conn(
+    conn: Any,
+    schema: str,
+    artifact_id: UUID,
+    slices: Sequence[tuple[int, int]],
+    *,
+    service: Any | None = None,
+    allow_cell_name_part: bool = True,
+    max_pack_slice_bytes: int | None = None,
+) -> dict[str, Any]:
+    """Read one or more plaintext byte slices using seekable `DAENC1` or plaintext PG `substring()`."""
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    for off, length in slices:
+        if off < 0 or length <= 0:
+            raise DomainError("Invalid byte slice offset/length.", code="invalid_range", status_code=416)
+
+    meta_row = None
+    from_table = False
+    if _artifact_table_exists(conn, schema):
+        meta_row = conn.execute(
+            sql.SQL(
+                "SELECT area_project_id, mime_type, view_name, metadata, sha256, "
+                "octet_length(artifact_bytes) AS stored_length, "
+                "substring(artifact_bytes FROM 1 FOR %s) AS head_bytes "
+                "FROM {} WHERE id=%s AND state='active'"
+            ).format(tbl),
+            (DAENC1_HEADER_SIZE, artifact_id),
+        ).fetchone()
+        from_table = meta_row is not None
+    if not meta_row:
+        t_row = temp_get_artifact(conn, schema, artifact_id, include_bytes=True)
+        if t_row and t_row.get("state") == "active":
+            meta_row = t_row
+    if not meta_row:
+        raise DomainError("Artifact not found.", code="not_found", status_code=404)
+
+    if service is not None:
+        if meta_row.get("area_project_id"):
+            proj = service.db.record(conn, meta_row["area_project_id"], kind="project")
+            service.authorize(conn, proj, write=False)
+        elif not service.access.development:
+            raise DomainError("Artifact not found.", code="not_found", status_code=404)
+
+    vname = str(meta_row.get("view_name") or "")
+    meta = meta_row.get("metadata") or {}
+    if not allow_cell_name_part and _is_cell_name_part_artifact(vname, meta):
+        raise DomainError("Direct download of cell-name pack parts is disabled; use server search.", code="pack_direct_access_disabled", status_code=403)
+    if max_pack_slice_bytes is not None and _is_pack_part_artifact(vname, meta):
+        for _, length in slices:
+            if length > max_pack_slice_bytes:
+                raise DomainError(
+                    "Requested pack slice exceeds maximum allowed size.",
+                    code="pack_slice_too_large",
+                    status_code=403,
+                )
+
+    sha_hex = bytes(meta_row["sha256"]).hex()
+    if from_table:
+        head = bytes(meta_row["head_bytes"] or b"")
+        if is_encrypted_blob(head):
+            hdr = parse_blob_header(head)
+            total_len = hdr.plaintext_len
+            spans = plan_encrypted_chunk_spans(hdr, slices)
+            spans_with_bytes = []
+            for span in spans:
+                srow = conn.execute(
+                    sql.SQL("SELECT substring(artifact_bytes FROM %s FOR %s) AS part_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
+                    (span.ct_offset + 1, span.ct_length, artifact_id),
+                ).fetchone()
+                if not srow or srow.get("part_bytes") is None:
+                    raise DomainError("Artifact not found.", code="not_found", status_code=404)
+                spans_with_bytes.append((span, bytes(srow["part_bytes"])))
+            out_slices = decrypt_encrypted_chunk_spans(hdr, spans_with_bytes, slices, aad=AAD_ARTIFACT_BYTES)
+        else:
+            total_len = int(meta_row["stored_length"] or 0)
+            out_slices = []
+            for off, length in slices:
+                if off >= total_len:
+                    raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
+                srow = conn.execute(
+                    sql.SQL("SELECT substring(artifact_bytes FROM %s FOR %s) AS part_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
+                    (off + 1, length, artifact_id),
+                ).fetchone()
+                if not srow or srow.get("part_bytes") is None:
+                    raise DomainError("Artifact not found.", code="not_found", status_code=404)
+                out_slices.append(bytes(srow["part_bytes"]))
+    else:
+        full_bytes = decrypt_blob(meta_row["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
+        total_len = len(full_bytes)
+        out_slices = []
+        for off, length in slices:
+            if off >= total_len:
+                raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
+            out_slices.append(full_bytes[off : off + length])
+
+    return {
+        "slices": out_slices,
+        "mime_type": meta_row["mime_type"],
+        "etag": sha_hex,
+        "total_length": total_len,
+        "view_name": vname,
+        "metadata": meta,
+    }
+
+
+def _is_pack_part_artifact(view_name: str, metadata: Mapping[str, Any]) -> bool:
+    if metadata.get("artifact_type") == "part" or metadata.get("cas") is True:
+        return True
+    if view_name.startswith("cas_chunk:"):
+        return True
+    if is_internal_pack_view_name(view_name) and (":part_" in view_name or view_name.endswith(".part")):
+        return True
+    return False
+
+
+def _is_cell_name_part_artifact(view_name: str, metadata: Mapping[str, Any]) -> bool:
+    pf = str(metadata.get("pack_family") or "")
+    if pf == "cell_name_pack" or "cell_name_pack" in view_name:
+        return True
+    return False
+
+
+def _public_cell_name_pack_summary(summary: Any) -> Any:
+    """Strip raw `cell_name_pack` artifact IDs from browser responses; browser uses server `/cells/search`."""
+    if not isinstance(summary, dict):
+        return summary
+    return {
+        **summary,
+        "index_artifact_id": "",
+        "parts": [],
+    }
+
+
+DASLICE_MAGIC = b"DASLICE1"
+MAX_BATCH_SLICES = 256
+MAX_BATCH_SLICE_BYTES = 2 * 1024 * 1024
+MAX_SINGLE_PACK_SLICE_BYTES = 1_048_576
+
+
+class ReadArtifactSlicesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    slices: list[tuple[int, int]] = Field(min_length=1, max_length=MAX_BATCH_SLICES)
+
+
+def read_artifact_slices_packed(
+    service: Any,
+    artifact_id: UUID,
+    slices: Sequence[tuple[int, int]],
+) -> dict[str, Any]:
+    """Read bounded byte slices in a single coalesced DB pass and pack as `DASLICE1` binary."""
+    if not slices or len(slices) > MAX_BATCH_SLICES:
+        raise DomainError(f"Slice batch must contain 1..{MAX_BATCH_SLICES} slices.", code="invalid_range", status_code=422)
+    total_req = 0
+    clean: list[tuple[int, int]] = []
+    for off, ln in slices:
+        if off < 0 or ln <= 0 or ln > MAX_SINGLE_PACK_SLICE_BYTES:
+            raise DomainError("Requested slice offset/length is invalid or exceeds 1 MiB cap.", code="invalid_range", status_code=416)
+        total_req += ln
+        if total_req > MAX_BATCH_SLICE_BYTES:
+            raise DomainError("Batched slice response exceeds 2 MiB cap.", code="pack_slice_too_large", status_code=403)
+        clean.append((int(off), int(ln)))
+    schema = service.db.raw.settings.db_schema
+    with service.db.connect() as conn:
+        res = _read_artifact_slices_in_conn(
+            conn,
+            schema,
+            artifact_id,
+            clean,
+            service=service,
+            allow_cell_name_part=False,
+        )
+    parts = [DASLICE_MAGIC, struct.pack("<I", len(res["slices"]))]
+    for blob in res["slices"]:
+        parts.append(struct.pack("<I", len(blob)))
+        parts.append(blob)
+    return {"bytes": b"".join(parts), "etag": res["etag"]}
+
+
+_cell_name_index_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
+_cell_name_index_cache_lock = threading.Lock()
+_CELL_NAME_INDEX_CACHE_MAX_ITEMS = 4
+
+
+class SearchVersionCellsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["search", "bbox", "exact", "nearest"] = "search"
+    query: str = Field(default="", max_length=512)
+    scope_prefix: str = Field(default="", max_length=512)
+    kind_filter: Literal["all", "std", "ff", "lat", "seq"] = "all"
+    bbox_um: tuple[float, float, float, float] | None = None
+    names: list[str] = Field(default_factory=list, max_length=256)
+    x_um: float | None = None
+    y_um: float | None = None
+    max_dist_um: float | None = Field(default=None, gt=0.0, le=100_000.0)
+    parent_prefixes: list[str] = Field(default_factory=list, max_length=16)
+    limit: int = Field(default=50, ge=1, le=200)
+    max_blocks: int = Field(default=20, ge=1, le=32)
+
+
+def _cell_kind_mask(kind_filter: str) -> int:
+    if kind_filter == "std":
+        return 1 << 0
+    if kind_filter == "ff":
+        return 1 << 1
+    if kind_filter == "lat":
+        return 1 << 2
+    if kind_filter == "seq":
+        return (1 << 1) | (1 << 2)
+    return 0b111
+
+
+def _block_matches_kind(blk: Any, mask: int) -> bool:
+    if mask == 0b111:
+        return True
+    std_cnt = blk.cell_count - blk.ff_count - blk.lat_count
+    return (
+        ((mask & 1) != 0 and std_cnt > 0)
+        or ((mask & 2) != 0 and blk.ff_count > 0)
+        or ((mask & 4) != 0 and blk.lat_count > 0)
+    )
+
+
+def _split_hier_name(full_name: str, sep: str) -> tuple[str, str]:
+    idx = full_name.rfind(sep)
+    if idx < 0:
+        return "", full_name
+    return full_name[:idx], full_name[idx + len(sep) :]
+
+
+def _load_cell_name_index_for_fp(conn: Any, schema: str, fp_row: dict[str, Any]) -> tuple[Any, dict[int, UUID]]:
+    p = fp_row["payload"] or {}
+    cnp = p.get("cell_name_pack")
+    if not isinstance(cnp, dict) or not cnp.get("index_artifact_id"):
+        raise DomainError("No DAFPNAME cell-name pack is attached to this floorplan version.", code="cell_name_pack_not_found", status_code=404)
+    idx_uid = UUID(str(cnp["index_artifact_id"]))
+    part_map: dict[int, UUID] = {}
+    for pref in cnp.get("parts") or []:
+        if isinstance(pref, dict) and pref.get("artifact_id") is not None:
+            part_map[int(pref["part_no"])] = UUID(str(pref["artifact_id"]))
+    cache_key = (schema, str(idx_uid))
+    with _cell_name_index_cache_lock:
+        cached = _cell_name_index_cache.get(cache_key)
+        if cached is not None:
+            _cell_name_index_cache.move_to_end(cache_key)
+            return cached, part_map
+    idx_bytes: bytes | None = None
+    if _artifact_table_exists(conn, schema):
+        tbl = sql.Identifier(schema, "di_design_artifact")
+        arow = conn.execute(
+            sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
+            (idx_uid,),
+        ).fetchone()
+        if arow and arow.get("artifact_bytes"):
+            idx_bytes = decrypt_blob(arow["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
+    if idx_bytes is None:
+        trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
+        if trow and trow.get("state") == "active" and trow.get("artifact_bytes"):
+            idx_bytes = decrypt_blob(trow["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
+    if idx_bytes is None:
+        raise DomainError("Cell-name pack index artifact not found.", code="cell_name_pack_not_found", status_code=404)
+    decoded = decode_cell_name_index_artifact(idx_bytes)
+    with _cell_name_index_cache_lock:
+        _cell_name_index_cache[cache_key] = decoded
+        _cell_name_index_cache.move_to_end(cache_key)
+        while len(_cell_name_index_cache) > _CELL_NAME_INDEX_CACHE_MAX_ITEMS:
+            _cell_name_index_cache.popitem(last=False)
+    return decoded, part_map
+
+
+def search_version_cells(
+    service: Any,
+    fp_version_id: UUID,
+    body: SearchVersionCellsInput,
+) -> dict[str, Any]:
+    """Server-side bounded `DAFPNAME` search/bbox/exact/nearest lookup (low RAM, zero full-pack exposure)."""
+    schema = service.db.raw.settings.db_schema
+    with service.db.connect() as conn:
+        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
+        proj = service.db.record(conn, fp_row["project_id"], kind="project")
+        service.authorize(conn, proj, write=False)
+        idx, part_map = _load_cell_name_index_for_fp(conn, schema, fp_row)
+        sep = idx.hier_separator or "/"
+        dx0, dy0, dx1, dy1 = idx.die_bbox_um
+        want_mask = _cell_kind_mask(body.kind_filter)
+        blocks = idx.blocks
+        total_blocks = len(blocks)
+
+        def _fetch_blocks(block_indices: Sequence[int]) -> list[tuple[int, bytes]]:
+            if not block_indices:
+                return []
+            by_part: dict[int, list[tuple[int, int, int]]] = {}
+            for bi in block_indices:
+                if 0 <= bi < total_blocks:
+                    blk = blocks[bi]
+                    by_part.setdefault(blk.part_no, []).append((bi, CELL_NAME_PACK_HEADER_SIZE + blk.offset, blk.length))
+            loaded: dict[int, bytes] = {}
+            for pno, entries in by_part.items():
+                aid = part_map.get(pno)
+                if not aid:
+                    continue
+                res = _read_artifact_slices_in_conn(
+                    conn,
+                    schema,
+                    aid,
+                    [(off, ln) for _, off, ln in entries],
+                    service=None,
+                    allow_cell_name_part=True,
+                )
+                for (bi, _, _), raw_blk in zip(entries, res["slices"]):
+                    loaded[bi] = raw_blk
+            return [(bi, loaded[bi]) for bi in block_indices if bi in loaded]
+
+        if body.mode == "exact":
+            targets: dict[tuple[str, str], str] = {}
+            cand_blocks: set[int] = set()
+            for raw_name in body.names:
+                nm = raw_name.strip()
+                if not nm:
+                    continue
+                pp, lf = _split_hier_name(nm, sep)
+                targets[(pp, lf)] = nm
+                lo, hi = 0, total_blocks - 1
+                while lo <= hi:
+                    mid = (lo + hi) >> 1
+                    b = blocks[mid]
+                    if (pp, lf) < (b.first_parent, b.first_leaf):
+                        hi = mid - 1
+                    elif (pp, lf) > (b.last_parent, b.last_leaf):
+                        lo = mid + 1
+                    else:
+                        cand_blocks.add(mid)
+                        break
+            chosen = sorted(cand_blocks)[: body.max_blocks]
+            items: list[dict[str, Any]] = []
+            for _, raw_blk in _fetch_blocks(chosen):
+                dec = decode_cell_name_block(raw_blk)
+                off = 0
+                for pi, parent in enumerate(dec.parents):
+                    cnt = dec.parent_counts[pi]
+                    for ci in range(off, off + cnt):
+                        lf = dec.leaves[ci]
+                        key = (parent, lf)
+                        if key in targets:
+                            full_nm = f"{parent}{sep}{lf}" if parent else lf
+                            items.append({
+                                "name": full_nm,
+                                "parent": parent,
+                                "leaf": lf,
+                                "x_um": round(dequantize_coord_u16(dec.x_q[ci], dx0, dx1), 4),
+                                "y_um": round(dequantize_coord_u16(dec.y_q[ci], dy0, dy1), 4),
+                                "kind": int(dec.kinds[ci]),
+                            })
+                    off += cnt
+                del dec
+            return {"items": items, "truncated": len(cand_blocks) > len(chosen), "blocks_scanned": len(chosen), "total_blocks": total_blocks}
+
+        if body.mode == "nearest":
+            if body.x_um is None or body.y_um is None:
+                raise DomainError("x_um and y_um are required for nearest cell lookup.", code="invalid_request", status_code=422)
+            max_dist = float(body.max_dist_um if body.max_dist_um is not None else 25.0)
+            qx0 = quantize_coord_u16(body.x_um - max_dist, dx0, dx1)
+            qy0 = quantize_coord_u16(body.y_um - max_dist, dy0, dy1)
+            qx1 = quantize_coord_u16(body.x_um + max_dist, dx0, dx1)
+            qy1 = quantize_coord_u16(body.y_um + max_dist, dy0, dy1)
+            prefs = [p.strip().rstrip(sep) for p in body.parent_prefixes if p and p.strip()]
+            matched_indices: list[int] = []
+            for bi, b in enumerate(blocks):
+                if not _block_matches_kind(b, want_mask):
+                    continue
+                bx0, by0, bx1, by1 = b.bbox_q
+                if bx1 < qx0 or bx0 > qx1 or by1 < qy0 or by0 > qy1:
+                    continue
+                if prefs:
+                    ok_pref = False
+                    for pr in prefs:
+                        pr_hi = pr + "\uffff"
+                        if b.last_parent >= pr and b.first_parent <= pr_hi:
+                            ok_pref = True
+                            break
+                    if not ok_pref:
+                        continue
+                matched_indices.append(bi)
+            chosen = matched_indices[: body.max_blocks]
+            best_dist2 = max_dist * max_dist
+            best_item: dict[str, Any] | None = None
+            for _, raw_blk in _fetch_blocks(chosen):
+                dec = decode_cell_name_block(raw_blk)
+                off = 0
+                for pi, parent in enumerate(dec.parents):
+                    cnt = dec.parent_counts[pi]
+                    if prefs and not any(parent == pr or parent.startswith(pr + sep) for pr in prefs):
+                        off += cnt
+                        continue
+                    for ci in range(off, off + cnt):
+                        kd = int(dec.kinds[ci])
+                        if (want_mask & (1 << kd)) == 0:
+                            continue
+                        cx = dequantize_coord_u16(dec.x_q[ci], dx0, dx1)
+                        cy = dequantize_coord_u16(dec.y_q[ci], dy0, dy1)
+                        d2 = (cx - body.x_um) ** 2 + (cy - body.y_um) ** 2
+                        if d2 <= best_dist2:
+                            best_dist2 = d2
+                            lf = dec.leaves[ci]
+                            best_item = {
+                                "name": f"{parent}{sep}{lf}" if parent else lf,
+                                "parent": parent,
+                                "leaf": lf,
+                                "x_um": round(cx, 4),
+                                "y_um": round(cy, 4),
+                                "kind": kd,
+                            }
+                    off += cnt
+                del dec
+            return {
+                "items": [best_item] if best_item is not None else [],
+                "truncated": len(matched_indices) > len(chosen),
+                "blocks_scanned": len(chosen),
+                "total_blocks": total_blocks,
+            }
+
+        # mode == "search" or "bbox"
+        q_raw = body.query.strip().replace("\\", "")
+        is_wild_all = (not q_raw) or (q_raw == "*")
+        has_wild = (not is_wild_all) and ("*" in q_raw or "?" in q_raw)
+        wild_re = (
+            re.compile("^" + re.escape(q_raw).replace(r"\*", ".*").replace(r"\?", ".") + "$", re.IGNORECASE)
+            if has_wild
+            else None
+        )
+        wild_part_re = (
+            re.compile(re.escape(q_raw).replace(r"\*", ".*").replace(r"\?", "."), re.IGNORECASE)
+            if has_wild
+            else None
+        )
+        q_lower = "" if is_wild_all else q_raw.lower()
+        q_terms = [] if (is_wild_all or has_wild) else [t for t in q_lower.split() if t]
+        scope_pref = body.scope_prefix.strip().replace("\\", "").strip(sep)
+        bbox_q_bounds: tuple[int, int, int, int] | None = None
+        bx0_um = by0_um = bx1_um = by1_um = 0.0
+        if body.mode == "bbox":
+            if not body.bbox_um:
+                raise DomainError("bbox_um is required for bbox cell search.", code="invalid_request", status_code=422)
+            bx0_um, by0_um, bx1_um, by1_um = body.bbox_um
+            if bx1_um < bx0_um:
+                bx0_um, bx1_um = bx1_um, bx0_um
+            if by1_um < by0_um:
+                by0_um, by1_um = by1_um, by0_um
+            bbox_q_bounds = (
+                quantize_coord_u16(bx0_um, dx0, dx1),
+                quantize_coord_u16(by0_um, dy0, dy1),
+                quantize_coord_u16(bx1_um, dx0, dx1),
+                quantize_coord_u16(by1_um, dy0, dy1),
+            )
+
+        # Narrow candidate blocks by exact hierarchy prefix when scope_prefix or `mod/sub/...` query is given
+        prefix_filter: str | None = scope_pref or None
+        if prefix_filter is None and len(q_terms) == 1 and sep in q_raw and not has_wild:
+            p_head = q_raw.rsplit(sep, 1)[0]
+            if p_head:
+                prefix_filter = p_head
+
+        cand: list[int] = []
+        for bi, b in enumerate(blocks):
+            if not _block_matches_kind(b, want_mask):
+                continue
+            if bbox_q_bounds is not None:
+                bqx0, bqy0, bqx1, bqy1 = b.bbox_q
+                if bqx1 < bbox_q_bounds[0] or bqx0 > bbox_q_bounds[2] or bqy1 < bbox_q_bounds[1] or bqy0 > bbox_q_bounds[3]:
+                    continue
+            if prefix_filter is not None:
+                if b.last_parent < prefix_filter or b.first_parent > prefix_filter + "\uffff":
+                    continue
+            cand.append(bi)
+
+        chosen = cand[: body.max_blocks]
+        items = []
+        hit_limit = False
+        for _, raw_blk in _fetch_blocks(chosen):
+            dec = decode_cell_name_block(raw_blk)
+            off = 0
+            for pi, parent in enumerate(dec.parents):
+                cnt = dec.parent_counts[pi]
+                if scope_pref and parent != scope_pref and not parent.startswith(scope_pref + sep):
+                    off += cnt
+                    continue
+                p_low = parent.lower()
+                for ci in range(off, off + cnt):
+                    kd = int(dec.kinds[ci])
+                    if (want_mask & (1 << kd)) == 0:
+                        continue
+                    cx = dequantize_coord_u16(dec.x_q[ci], dx0, dx1)
+                    cy = dequantize_coord_u16(dec.y_q[ci], dy0, dy1)
+                    if bbox_q_bounds is not None and not (bx0_um <= cx <= bx1_um and by0_um <= cy <= by1_um):
+                        continue
+                    lf = dec.leaves[ci]
+                    full_name = f"{parent}{sep}{lf}" if parent else lf
+                    if wild_re is not None and wild_part_re is not None:
+                        if not (wild_re.search(full_name) or wild_part_re.search(full_name) or wild_re.search(lf)):
+                            continue
+                    elif q_terms:
+                        full_low = f"{p_low}{sep}{lf.lower()}" if p_low else lf.lower()
+                        if not all(term in full_low for term in q_terms):
+                            continue
+                    items.append({
+                        "name": full_name,
+                        "parent": parent,
+                        "leaf": lf,
+                        "x_um": round(cx, 4),
+                        "y_um": round(cy, 4),
+                        "kind": kd,
+                    })
+                    if len(items) >= body.limit:
+                        hit_limit = True
+                        break
+                off += cnt
+                if hit_limit:
+                    break
+            del dec
+            if hit_limit:
+                break
+        return {
+            "items": items,
+            "truncated": hit_limit or len(cand) > len(chosen),
+            "blocks_scanned": len(chosen),
+            "total_blocks": total_blocks,
+        }
+
+
 def read_artifact_binary(
     service: Any,
     artifact_id: UUID,
@@ -1235,6 +1786,8 @@ def read_artifact_binary(
     byte_offset: int | None = None,
     byte_length: int | None = None,
     accept_gzip: bool = False,
+    enforce_pack_part_slice_only: bool = False,
+    max_pack_slice_bytes: int = 1_048_576,
 ) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     tbl = sql.Identifier(schema, "di_design_artifact")
@@ -1243,29 +1796,38 @@ def read_artifact_binary(
         if byte_offset is None or byte_offset < 0 or byte_length is None or byte_length <= 0:
             raise DomainError("Invalid byte slice offset/length.", code="invalid_range", status_code=416)
     with service.db.connect() as conn:
+        if want_slice:
+            assert byte_offset is not None and byte_length is not None
+            res = _read_artifact_slices_in_conn(
+                conn,
+                schema,
+                artifact_id,
+                [(byte_offset, byte_length)],
+                service=service,
+                allow_cell_name_part=not enforce_pack_part_slice_only,
+                max_pack_slice_bytes=max_pack_slice_bytes if enforce_pack_part_slice_only else None,
+            )
+            slice_bytes = res["slices"][0]
+            end_inclusive = byte_offset + len(slice_bytes) - 1
+            return {
+                "bytes": slice_bytes,
+                "mime_type": res["mime_type"],
+                "etag": f'{res["etag"]}-r{byte_offset}-{end_inclusive}',
+                "total_length": res["total_length"],
+                "start": byte_offset,
+                "end": end_inclusive,
+            }
+
         row = None
-        from_table = False
         if _artifact_table_exists(conn, schema):
-            if want_slice:
-                # `artifact_bytes` uses STORAGE EXTERNAL: PG `substring()` reads ONLY the requested slice from TOAST.
-                row = conn.execute(
-                    sql.SQL(
-                        "SELECT area_project_id, mime_type, sha256, octet_length(artifact_bytes) AS total_length, "
-                        "substring(artifact_bytes FROM %s FOR %s) AS artifact_bytes "
-                        "FROM {} WHERE id=%s AND state='active'"
-                    ).format(tbl),
-                    (byte_offset + 1, byte_length, artifact_id),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    sql.SQL(
-                        "SELECT area_project_id, mime_type, sha256, octet_length(artifact_bytes) AS total_length, "
-                        "artifact_bytes, thumbnail_bytes "
-                        "FROM {} WHERE id=%s AND state='active'"
-                    ).format(tbl),
-                    (artifact_id,),
-                ).fetchone()
-            from_table = row is not None
+            row = conn.execute(
+                sql.SQL(
+                    "SELECT area_project_id, mime_type, view_name, metadata, sha256, "
+                    "octet_length(artifact_bytes) AS total_length, artifact_bytes, thumbnail_bytes "
+                    "FROM {} WHERE id=%s AND state='active'"
+                ).format(tbl),
+                (artifact_id,),
+            ).fetchone()
         if not row:
             # [TEMP_ARTIFACT_FALLBACK]
             t_row = temp_get_artifact(conn, schema, artifact_id, include_bytes=True)
@@ -1276,38 +1838,28 @@ def read_artifact_binary(
         if row["area_project_id"]:
             proj = service.db.record(conn, row["area_project_id"], kind="project")
             service.authorize(conn, proj, write=False)
+        elif not service.access.development:
+            raise DomainError("Artifact not found.", code="not_found", status_code=404)
+        vname = str(row.get("view_name") or "")
+        meta = row.get("metadata") or {}
+        if enforce_pack_part_slice_only and not thumbnail and (
+            _is_pack_part_artifact(vname, meta) or _is_cell_name_part_artifact(vname, meta)
+        ):
+            raise DomainError(
+                "Full download of internal pack parts is disabled; request bounded slices instead.",
+                code="pack_full_download_disabled",
+                status_code=403,
+            )
         sha_hex = bytes(row["sha256"]).hex()
         if thumbnail and row.get("thumbnail_bytes"):
-            raw_thumb = bytes(row["thumbnail_bytes"])
+            raw_thumb = decrypt_blob(row["thumbnail_bytes"], aad=AAD_THUMBNAIL_BYTES)
             return {
                 "bytes": raw_thumb,
                 "mime_type": "image/png",
                 "etag": sha_hex + "-thumb",
                 "total_length": len(raw_thumb),
             }
-        if want_slice:
-            assert byte_offset is not None and byte_length is not None
-            if from_table:
-                total_len = int(row["total_length"] or 0)
-                if byte_offset >= total_len:
-                    raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
-                slice_bytes = bytes(row["artifact_bytes"])
-            else:
-                full_bytes = bytes(row["artifact_bytes"])
-                total_len = len(full_bytes)
-                if byte_offset >= total_len:
-                    raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
-                slice_bytes = full_bytes[byte_offset : byte_offset + byte_length]
-            end_inclusive = byte_offset + len(slice_bytes) - 1
-            return {
-                "bytes": slice_bytes,
-                "mime_type": row["mime_type"],
-                "etag": f"{sha_hex}-r{byte_offset}-{end_inclusive}",
-                "total_length": total_len,
-                "start": byte_offset,
-                "end": end_inclusive,
-            }
-        full_bytes = bytes(row["artifact_bytes"])
+        full_bytes = decrypt_blob(row["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
         if row["mime_type"] == "image/svg+xml" and full_bytes.startswith(b"\x1f\x8b"):
             if accept_gzip:
                 return {
@@ -1478,7 +2030,7 @@ def _load_net_route_index_for_fp(conn: Any, schema: str, fp_row: dict[str, Any])
             (idx_uid,),
         ).fetchone()
         if arow and arow.get("artifact_bytes"):
-            idx_bytes = bytes(arow["artifact_bytes"])
+            idx_bytes = decrypt_blob(arow["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
     if idx_bytes is None:
         trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
         if trow and trow.get("state") == "active" and trow.get("artifact_bytes"):
@@ -2701,7 +3253,7 @@ def _build_confluence_package(
                 ext = ".svg" if arow["mime_type"] == "image/svg+xml" else (".png" if arow["mime_type"] == "image/png" else (".webp" if arow["mime_type"] == "image/webp" else ".jpg"))
                 fname = _unique_fname(f"fp_extra_{idx:02d}{ext}", ext)
                 cap = arow["title"] or arow["view_name"] or fname
-                att_bytes = bytes(arow["artifact_bytes"])
+                att_bytes = decrypt_blob(arow["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
                 if arow["mime_type"] == "image/svg+xml" and att_bytes.startswith(b"\x1f\x8b"):
                     att_bytes = _decompress_gzip_bounded(att_bytes)
                 attachments.append(ConfluenceAttachment(fname, arow["mime_type"], att_bytes, cap))

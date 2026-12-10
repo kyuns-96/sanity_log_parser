@@ -15,6 +15,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import dumps
+from common.db_crypto import encrypt_csv_json_column
 from common.area_power.models import COMPARISON_FORMAT
 from common.area_power.triage import ENGINE as TRIAGE_ENGINE
 from .mapping_suggestions import run_mapping_proposal
@@ -178,7 +179,7 @@ def persist_failure(db, job, error):
     with db.connect() as conn:
         if job['job_kind'] == 'ingest':
             conn.execute(sql.SQL("UPDATE {} SET state='failed', error_detail=%s WHERE id=%s AND (state<>'ready' OR %s)").format(db.table('di_area_power_csv')),
-                         (Jsonb(error, dumps=dumps), job['upload_id'], error.get('code') in ('stored_upload_mismatch', 'invalid_csv')))
+                         (Jsonb(encrypt_csv_json_column('error_detail', error), dumps=dumps), job['upload_id'], error.get('code') in ('stored_upload_mismatch', 'invalid_csv')))
             return
         subject = db.record(conn, job['parent_id'], lock=True)
         if subject['record_type'] == 'comparison':

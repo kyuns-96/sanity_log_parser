@@ -34,6 +34,15 @@ from psycopg import sql
 
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest, dumps
+from common.db_crypto import (
+    AAD_ARTIFACT_BYTES,
+    AAD_THUMBNAIL_BYTES,
+    encrypt_artifact_metadata,
+    encrypt_blob,
+    encrypt_tracking_payload,
+    is_db_encryption_enabled,
+    lookup_hmac,
+)
 from common.design_steps import is_vector_master_view_name
 
 LOG = logging.getLogger("common.floorplan.temp_artifact_fallback")
@@ -199,7 +208,7 @@ def temp_insert_artifact(
             area_block_id,
             area_upload_id,
             dedupe_key,
-            dumps(payload),
+            dumps(encrypt_tracking_payload(TEMP_RECORD_TYPE, payload)),
             actor,
             actor,
         ),
@@ -946,7 +955,33 @@ def migrate_temp_artifacts_to_table(conn: Any, schema: str, *, purge_after_migra
             continue
         thumb_b64 = p.get("thumbnail_zlib_b64")
         thumb_bytes = _decompress_b64(thumb_b64) if thumb_b64 else None
-        digest_bytes = sha256(raw_bytes).digest()
+        enc_on = is_db_encryption_enabled()
+        pid_str = p.get("native_project_id") or str(r["project_id"] or "")
+        bid_str = p.get("native_block_id") or str(r["block_id"] or "")
+        akind_str = p.get("artifact_kind") or "floorplan"
+        vname_str = (p.get("view_name") or "").strip() or None
+        plain_sha_hex = sha256(raw_bytes).hexdigest()
+        stored_bytes = (
+            encrypt_blob(
+                raw_bytes,
+                aad=AAD_ARTIFACT_BYTES,
+                deterministic_scope=f"{pid_str}|{bid_str}|{akind_str}|{vname_str or ''}",
+            )
+            if enc_on
+            else raw_bytes
+        )
+        stored_thumb = (
+            encrypt_blob(thumb_bytes, aad=AAD_THUMBNAIL_BYTES)
+            if (enc_on and thumb_bytes is not None)
+            else thumb_bytes
+        )
+        digest_bytes = sha256(stored_bytes).digest()
+        meta_obj = dict(p.get("metadata") or {})
+        if enc_on and meta_obj.get("artifact_type") in ("part", "index"):
+            meta_obj.setdefault("plain_sha256", plain_sha_hex)
+            meta_obj.setdefault("plain_byte_length", len(raw_bytes))
+        plain_hmac = lookup_hmac(f"art:{pid_str}:{bid_str}", plain_sha_hex) if enc_on else None
+        stored_meta = encrypt_artifact_metadata(meta_obj, plain_hmac=plain_hmac) if enc_on else meta_obj
         exists = conn.execute(sql.SQL("SELECT 1 FROM {} WHERE id=%s").format(art_tbl), (r["id"],)).fetchone()
         if not exists:
             conn.execute(
@@ -967,8 +1002,8 @@ def migrate_temp_artifacts_to_table(conn: Any, schema: str, *, purge_after_migra
                 ).format(art_tbl),
                 (
                     r["id"],
-                    p.get("native_project_id") or str(r["project_id"] or ""),
-                    p.get("native_block_id") or str(r["block_id"] or ""),
+                    pid_str,
+                    bid_str,
                     p.get("version_id"),
                     p.get("net_ver"),
                     p.get("revision"),
@@ -978,21 +1013,21 @@ def migrate_temp_artifacts_to_table(conn: Any, schema: str, *, purge_after_migra
                     r["block_id"],
                     r["version_id"],
                     r["upload_id"],
-                    p.get("artifact_kind") or "floorplan",
+                    akind_str,
                     (p.get("design_stage") or "").strip() or None,
                     (p.get("tool_name") or "").strip() or None,
-                    (p.get("view_name") or "").strip() or None,
+                    vname_str,
                     (p.get("title") or "").strip() or None,
                     (p.get("caption") or "").strip() or None,
-                    dumps(p.get("metadata") or {}),
+                    dumps(stored_meta),
                     p.get("original_filename") or "floorplan.svg",
                     p.get("mime_type") or "image/svg+xml",
                     p.get("width_px"),
                     p.get("height_px"),
                     digest_bytes,
-                    len(raw_bytes),
-                    raw_bytes,
-                    thumb_bytes,
+                    len(stored_bytes),
+                    stored_bytes,
+                    stored_thumb,
                     r["state"] if r["state"] in ("active", "archived") else "active",
                     r["created_by"],
                     r["created_at"],
