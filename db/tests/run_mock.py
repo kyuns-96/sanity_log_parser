@@ -18,14 +18,48 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE_PATTERNS = ("*.py", "common/*.py", "common/area_power/**/*.py", "devtools/*.py", "tests/*.py",
-                   "vwp/*.py", "vwp/area_power/**/*.py", "vwp_bridge/*.py", "vwp_bridge/area_power/**/*.py",
-                   "oa/*.py", "oa/area_power/**/*.py", "bin/sanity", "bin/area-power",
-                   "vwp/integration/__init__.py", "oa/integration/__init__.py",
-                   "vwp_bridge/integration/__init__.py", "vwp_bridge/integration/parser_example.py",
-                   "vwp_bridge/integration/public_parsers.py",
-                   "db/*.sql", "db/form/*.sql", "db/maintenance/*.sql", "db/tests/*.sql", "db/tests/*.py",
-                   "db/portal/*.py", "db/portal/*.json")
+SOURCE_PATTERNS = (
+    "*.py",
+    "common/*.py",
+    "common/area_power/**/*.py",
+    "common/circuit/**/*.py",
+    "common/floorplan/**/*.py",
+    "common/timing/**/*.py",
+    "devtools/*.py",
+    "tests/*.py",
+    "vwp/*.py",
+    "vwp/area_power/**/*.py",
+    "vwp/circuit/**/*.py",
+    "vwp/floorplan/**/*.py",
+    "vwp/timing/**/*.py",
+    "vwp_bridge/*.py",
+    "vwp_bridge/area_power/**/*.py",
+    "oa/*.py",
+    "oa/area_power/**/*.py",
+    "oa/circuit/**/*.py",
+    "oa/floorplan/**/*.py",
+    "oa/floorplan/planner/*.json",
+    "oa/dashboard/src/features/floorplan/command/aiCommandCatalog.json",
+    "oa/timing/**/*.py",
+    "bin/sanity",
+    "bin/area-power",
+    "bin/timing",
+    "vwp/integration/__init__.py",
+    "oa/integration/__init__.py",
+    "vwp_bridge/integration/__init__.py",
+    "vwp_bridge/integration/parser_example.py",
+    "vwp_bridge/integration/public_parsers.py",
+    "db/*.sql",
+    "db/area_power/*.sql",
+    "db/design_artifact/*.sql",
+    "db/form/*.sql",
+    "db/maintenance/*.sql",
+    "db/tests/*.sql",
+    "db/tests/*.py",
+    "db/portal/*.py",
+    "db/portal/*.json",
+)
+EXECUTABLE_BIN_PATHS = frozenset(("bin/sanity", "bin/area-power", "bin/timing"))
 DB_NAME = "sanity_test_mock"
 
 
@@ -47,7 +81,7 @@ def isolated_environment(environment):
     # Also drop libpq defaults, so neither the server nor tests can select a
     # company endpoint/service/password from the invoking shell.
     return {key: value for key, value in environment.items()
-            if not key.startswith(("SANITY_", "DBAAS_", "DBASS_", "PG", "VITE_"))
+            if not key.startswith(("SANITY_", "DBAAS_", "DBASS_", "DESIGN_ATLAS_", "PG", "VITE_"))
             and key not in ("PYTHONPATH", "PYTHONHOME")}
 
 
@@ -61,7 +95,7 @@ def stage_source(source, target):
                 dest = target / path.relative_to(source)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, dest)
-                if path.relative_to(source).as_posix() in ('bin/sanity', 'bin/area-power'):
+                if path.relative_to(source).as_posix() in EXECUTABLE_BIN_PATHS:
                     shutil.copymode(path, dest)
 
 
