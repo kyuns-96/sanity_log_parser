@@ -94,15 +94,20 @@
 | `GET /api/access/catalog` | 신청용 `{projects:[{id,name,description}], blocks:[{id,project_id,name}]}`. 타인의 배정·report 없음 |
 | `GET /api/access/me` | 본인 `{user_id,is_admin,revision,grants,requests}` |
 | `POST /api/access/requests` | `{request_id,role:"MEMBER",project_id,block_id:null,reason}`. 기존 TOP·OWNER 요청은 호환 수락하되 프로젝트 멤버로 해석 |
-| `GET /api/admin/access` | 관리자 전용 현재 `revision`, 전체 요청·활성 배정·활성 계정의 ID/표시 이름 |
+| `GET /api/admin/access` | 관리자 전용 현재 `revision`, 전체 요청·활성 배정·활성 계정의 ID/표시 이름과 권한 신청 알림 설정(`notifications`) |
 | `POST /api/admin/projects` | `{request_id,name,description?}` → `{status,project_id,revision}`. 반환된 `project_id`를 이후 범위 선택에 사용 |
 | `POST /api/admin/projects/{project_id}/blocks` | `{request_id,name}` → `{status,project_id,block_id,revision}`. 경로의 canonical `project_id`와 반환된 `block_id`를 사용 |
 | `POST /api/admin/requests/{request_id}/decision` | `{command_id,decision:"APPROVE"\|"REJECT",reason,expected_revision}` |
 | `POST /api/admin/grants/{grant_id}/revoke` | `{command_id,reason,expected_revision}` |
+| `GET /api/admin/access/notifications` | 관리자 전용 권한 신청 알림 메일 설정(`revision`, `enabled`, `recipients`), OA 메일 큐/워커 상태, 최근 발송 이력 |
+| `POST /api/admin/access/notifications` | `{enabled,recipients,expected_revision}` → 불변 `WS_CONFIG`(`access.notify.config.*`, namespace `oa-access-notify-v1`)에 수신자 설정 저장(추가 DDL 없음) |
+| `POST /api/admin/access/notifications/test` | `{}` → 저장된 수신자에게 테스트 메일 job(`access_request_mail`) 적재. OA 메일 워커(`python -m oa.mail_app`)가 사내 `MailSender`로 발송 |
 
 프로젝트·블록 생성은 서버에서 canonical ID를 정한다. 프로젝트 ID는 `project-`와 `["atlas-project-v1",trimmed name]`의 compact UTF-8 JSON 바이트에 대한 SHA-256 digest로, 블록 ID는 `block-`와 `["atlas-block-v1",canonical project ID,trimmed name]`의 compact UTF-8 JSON 바이트에 대한 SHA-256 digest로 구성된다. 입력은 기존 텍스트 규칙대로 바깥 공백만 제거하고, 대소문자·내부 공백·Unicode를 정규화하지 않는다. 클라이언트와 수집기는 규칙을 재구현하거나 이름에서 ID를 계산하지 않고 응답·선택된 ID를 그대로 보존한다. 기존 등록 이름과 ID는 우선 보존되며, 모호한 기존 이름·ID 충돌은 거부한다. 빈 설명을 포함한 기존 재등록은 메타데이터를 바꾸지 않으며, 비어 있지 않은 다른 설명은 충돌로 거부한다.
 
 기존 TOP·OWNER의 불변 요청·승인·회수 이력은 재작성하지 않는다. 현재 grant 응답은 사용자·프로젝트당 `role="MEMBER"`, `block_id=null` 한 건으로 통합하며 실제 현재 grant UUID 중 사전순 첫 값을 회수 대상 ID로 제공한다. 새로운 `REVOKE_PROJECT` 이벤트는 이 ID의 사용자·프로젝트에 속한 모든 현재 배정을 한 번에 해제한다. 과거 `REVOKE` 이벤트는 원래 한 건 회수 의미와 같은 UUID 재확인 계약을 유지한다. 새 신청·승인은 사용자·프로젝트 단위 중복을 거부한다.
+
+권한 신청 알림 메일이 켜져 있고 수신자가 등록되어 있으면 새 `POST /api/access/requests`가 커밋된 직후(동일 `request_id` 멱등 재시도 제외) `di_area_power_tracking_record`에 `access_request_mail` 레코드와 `job_kind='mail'` 작업을 적재한다. 메일 대기열 장애나 미설정이 사용자의 권한 신청 자체를 실패시키지 않으며, 권한 신청 알림은 전용 설정의 수신자에게만 발송되고 `AREA_POWER_MAIL_RECIPIENTS`로 fallback하지 않는다.
 
 request status는 `PENDING`, `APPROVED`, `REJECTED`다. grant는 승인된 활성 배정이며 회수 후 현재 grant 목록에서 제외하고 과거 승인·회수 이벤트는 보존한다. 등록 이름은 1~100자, 설명은 최대 1,000자, 사유는 1~2,000자다. 등록 이름의 앞뒤 공백은 제거되며 제어문자·미정의 필드는 거부된다. 생성 요청은 UUID `request_id`를 계속 사용하며 같은 UUID의 재전달은 기존 idempotency 계약을 따른다. 기존 이름을 새 `request_id`로 다시 등록한 경우에는 별도의 재사용 receipt를 기록한다. 해당 이벤트는 중앙 VWP 작업자와 같은 릴리스로 배포해야 한다.
 

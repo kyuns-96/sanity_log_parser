@@ -115,3 +115,42 @@
 .ug-pagination > div { display: flex; gap: 4px; }
 .ug-pagination [data-slot='button'] { padding-inline: 7px; }
 .ug-placeholder { margin-block: auto; }
+
+/* --- AccessNotificationSettings.css --- */
+.an-panel { margin-top: 24px; }
+.an-panel .studio-section-description { margin-bottom: 0; }
+.an-status-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.an-status-badges .am-status { display: inline-flex; align-items: center; gap: 5px; }
+.an-form { gap: 16px; }
+.an-form [data-slot='input'] { font-weight: 400; }
+.an-muted { margin: 0; color: var(--text-muted); font-size: var(--text-body); }
+.an-toggle-row { display: flex !important; align-items: flex-start; gap: 11px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-soft); cursor: pointer; }
+.an-toggle-row input[type='checkbox'] { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--accent); flex-shrink: 0; cursor: pointer; }
+.an-toggle-row > span { display: grid; gap: 3px; }
+.an-toggle-row strong { font-size: var(--text-body); font-weight: 600; color: var(--ink); }
+.an-toggle-row small { color: var(--text-muted); font-size: var(--text-data); font-weight: 400; line-height: 1.55; }
+.an-chip-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: -6px; }
+.an-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px 4px 10px; border-radius: 999px; background: var(--surface-soft); border: 1px solid var(--line); font-size: var(--text-data); color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+.an-chip.is-invalid { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger); }
+.an-chip button { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.an-chip button:hover { background: var(--line-soft); color: var(--ink); }
+.an-inline-warn { display: flex; align-items: center; gap: 6px; margin: -4px 0 0; font-size: var(--text-data); color: var(--danger); }
+.an-actions-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-top: 4px; }
+.an-actions-buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.an-meta { font-size: var(--text-data); color: var(--text-muted); }
+.an-hint { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--text-data); color: var(--text-muted); line-height: 1.55; }
+.an-hint code, .an-queue-note code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.92em; padding: 1px 4px; border-radius: 4px; background: var(--surface-soft); border: 1px solid var(--line-soft); }
+.an-queue-note { display: flex; align-items: flex-start; gap: 9px; margin: 0; padding: 11px 14px; border-radius: 6px; background: var(--warning-soft); color: var(--warning); border: 1px solid var(--line); font-size: var(--text-data); line-height: 1.6; }
+.an-queue-note svg { flex-shrink: 0; margin-top: 2px; }
+.an-deliveries { margin-top: 4px; border-top: 1px solid var(--line-soft); padding-top: 14px; }
+.an-deliveries-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.an-deliveries-head h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text-secondary); }
+.an-deliveries-head span { font-size: var(--text-data); color: var(--text-muted); }
+.an-delivery-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line-soft); border-radius: 7px; overflow: hidden; }
+.an-delivery-list > li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); background: var(--surface); }
+.an-delivery-list > li:last-child { border-bottom: 0; }
+.an-delivery-main { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.an-delivery-main strong { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-data); font-weight: 600; color: var(--ink); }
+.an-delivery-main strong svg { color: var(--success); flex-shrink: 0; }
+.an-delivery-main > span { font-size: var(--text-caption); color: var(--text-muted); overflow-wrap: anywhere; }
+.an-delivery-error { color: var(--danger) !important; }

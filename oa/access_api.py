@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import logging
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -11,10 +12,19 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from common.sanity_config import load_environment
 from common.sanity_common import ReviewError
 from common.sanity_db import Database
+from oa.access_notifications import (
+    MAX_RECIPIENTS,
+    AccessNotificationStore,
+    enqueue_access_notification_test_mail,
+    mail_queue_status,
+    try_enqueue_access_request_mail,
+)
 from oa.atlas_area_sync import resolve_project_sync_metadata, try_auto_prepare_area_scope
 from oa.sanity_auth import Actor
 from oa.sanity_workspace import WorkspaceStore
 from oa.sanity_access import AccessStore, access_lock, administrator_id, require_mutation_request
+
+logger = logging.getLogger(__name__)
 
 Identifier = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f]+$")]
@@ -75,6 +85,16 @@ class RevokeCommand(AccessCommand):
     expected_revision: int = Field(ge=0, strict=True)
 
 
+class AccessNotificationCommand(AccessCommand):
+    enabled: bool = Field(strict=True)
+    recipients: list[str] = Field(default_factory=list, max_length=MAX_RECIPIENTS)
+    expected_revision: int = Field(ge=0, strict=True)
+
+
+class AccessNotificationTestCommand(AccessCommand):
+    pass
+
+
 @contextmanager
 def _access(actor, *, write=False):
     configured = administrator_id(load_environment())
@@ -114,13 +134,98 @@ def create_access_router(authenticated_dependency):
     @router.post("/api/access/requests")
     def request_access(body: PermissionCommand, request: Request, actor=Depends(authenticated_dependency)):
         require_mutation_request(request)
+        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
+        mail_ctx = None
         with _access(actor, write=True) as store:
-            return store.request(actor, **body.model_dump())
+            req_key = str(body.request_id)
+            was_existing = req_key in store.registry_state()["commands"]
+            result = store.request(actor, **body.model_dump())
+            if not was_existing:
+                notify_cfg = None
+                try:
+                    notify_cfg = AccessNotificationStore(store.db).current()
+                except ReviewError as exc:
+                    logger.warning("Access notification config read skipped (%s)", exc.code)
+                if notify_cfg and notify_cfg["enabled"] and notify_cfg["recipients"]:
+                    state = store.registry_state()
+                    recorded = state["requests"].get(req_key) or {}
+                    catalog = store.catalog(include_hidden=True)
+                    project_info = next((p for p in catalog["projects"] if p["id"] == body.project_id), None)
+                    project_name = (
+                        (project_info or {}).get("name")
+                        or (state["projects"].get(body.project_id) or {}).get("name")
+                        or body.project_id
+                    )
+                    identity = store.active_identity(actor.user_id)
+                    pending_count = sum(1 for item in state["requests"].values() if item.get("status") == "PENDING")
+                    mail_ctx = {
+                        "recipients": notify_cfg["recipients"],
+                        "request_id": req_key,
+                        "requester_user_id": actor.user_id,
+                        "requester_display_name": identity["display_name"],
+                        "project_id": body.project_id,
+                        "project_name": project_name,
+                        "role": body.role,
+                        "reason": body.reason,
+                        "requested_at": recorded.get("created_at") or "",
+                        "pending_count": pending_count,
+                    }
+        if mail_ctx is not None:
+            try_enqueue_access_request_mail(area_enabled=area_on, **mail_ctx)
+        return result
 
     @router.get("/api/admin/access")
-    def administrator_access(actor=Depends(authenticated_dependency)):
+    def administrator_access(request: Request, actor=Depends(authenticated_dependency)):
+        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
         with _access(actor) as store:
-            return store.admin_snapshot(actor)
+            snapshot = store.admin_snapshot(actor)
+            notify_cfg = AccessNotificationStore(store.db).current()
+        return {**snapshot, "notifications": {**notify_cfg, **mail_queue_status(area_enabled=area_on)}}
+
+    @router.get("/api/admin/access/notifications")
+    def administrator_access_notifications(request: Request, actor=Depends(authenticated_dependency)):
+        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
+        with _access(actor) as store:
+            store.require_admin(actor)
+            config = AccessNotificationStore(store.db).current()
+        return {**config, **mail_queue_status(area_enabled=area_on)}
+
+    @router.post("/api/admin/access/notifications")
+    def save_administrator_access_notifications(
+        body: AccessNotificationCommand,
+        request: Request,
+        actor=Depends(authenticated_dependency),
+    ):
+        require_mutation_request(request)
+        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
+        with _access(actor, write=True) as store:
+            store.require_admin(actor)
+            config = AccessNotificationStore(store.db).save(
+                actor.user_id,
+                enabled=body.enabled,
+                recipients=body.recipients,
+                expected_revision=body.expected_revision,
+            )
+        return {**config, **mail_queue_status(area_enabled=area_on)}
+
+    @router.post("/api/admin/access/notifications/test")
+    def test_administrator_access_notifications(
+        body: AccessNotificationTestCommand,
+        request: Request,
+        actor=Depends(authenticated_dependency),
+    ):
+        require_mutation_request(request)
+        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
+        with _access(actor) as store:
+            store.require_admin(actor)
+            config = AccessNotificationStore(store.db).current()
+            identity = store.active_identity(actor.user_id)
+        return enqueue_access_notification_test_mail(
+            area_enabled=area_on,
+            recipients=config["recipients"],
+            admin_user_id=actor.user_id,
+            admin_display_name=identity["display_name"],
+        )
 
     @router.post("/api/admin/projects")
     def create_project(body: ProjectCommand, request: Request, actor=Depends(authenticated_dependency)):

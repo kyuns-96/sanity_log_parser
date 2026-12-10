@@ -94,7 +94,7 @@ class Database:
         limit, offset = self.validate_page(limit, offset)
         condition, params = _where(dict(record_type=record_type, project_id=project_id, version_id=version_id, block_id=block_id, snapshot_id=snapshot_id, parent_id=parent_id, state=state))
         if record_type is None:
-            condition += sql.SQL(" AND record_type <> 'worker_heartbeat'")
+            condition += sql.SQL(" AND record_type NOT IN ('worker_heartbeat', 'access_request_mail')")
         if metrics is not None:
             if record_type != 'metric_result':
                 raise ValueError('Metric selection requires metric results')
@@ -105,7 +105,7 @@ class Database:
             inner_filters = dict(record_type=record_type, project_id=project_id, version_id=version_id, block_id=block_id, snapshot_id=snapshot_id, parent_id=parent_id)
             inner_cond, inner_params = _where(inner_filters)
             if record_type is None:
-                inner_cond += sql.SQL(" AND record_type <> 'worker_heartbeat'")
+                inner_cond += sql.SQL(" AND record_type NOT IN ('worker_heartbeat', 'access_request_mail')")
             outer_cond, outer_params = _where(dict(state=state))
             if metrics is not None:
                 if record_type != 'metric_result':
