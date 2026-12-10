@@ -212,6 +212,32 @@ def temp_insert_artifact(
     }
 
 
+_INTERNAL_PACK_VIEW_REGEX = (
+    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|cts_pack|routing_pack|net_route_pack|cas_chunk):"
+)
+
+
+def has_temp_artifacts_for_scope(
+    conn: Any,
+    schema: str,
+    *,
+    area_project_id: UUID | None,
+    area_block_id: UUID | None,
+) -> bool:
+    """Fast index-only probe checking whether any active `fp_artifact_tmp` rows exist in scope."""
+    if not is_temp_fallback_enabled() or not area_project_id or not area_block_id:
+        return False
+    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    row = conn.execute(
+        sql.SQL(
+            "SELECT 1 FROM {} "
+            "WHERE record_type=%s AND project_id=%s AND block_id=%s AND state='active' LIMIT 1"
+        ).format(tr_tbl),
+        (TEMP_RECORD_TYPE, area_project_id, area_block_id),
+    ).fetchone()
+    return row is not None
+
+
 def temp_list_version_artifacts(
     conn: Any,
     schema: str,
@@ -222,20 +248,43 @@ def temp_list_version_artifacts(
     design_stage: str | None = None,
     area_project_id: UUID | None = None,
     area_block_id: UUID | None = None,
+    exclude_internal_packs: bool = False,
 ) -> list[dict[str, Any]]:
     if not is_temp_fallback_enabled():
         return []
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
     stage_clause = " AND COALESCE(payload->>'design_stage', '')=%s" if design_stage is not None else ""
+    pack_clause = (
+        " AND btrim(COALESCE(payload->>'view_name', '')) !~ %s"
+        if exclude_internal_packs
+        else ""
+    )
+    # Never transfer multi-MB `artifact_zlib_b64` / `thumbnail_zlib_b64` blobs for metadata listing.
+    select_cols = (
+        "id, "
+        "payload->>'artifact_kind' AS artifact_kind, "
+        "payload->>'design_stage' AS design_stage, "
+        "payload->>'view_name' AS view_name, "
+        "payload->>'title' AS title, "
+        "payload->>'caption' AS caption, "
+        "payload->>'mime_type' AS mime_type, "
+        "payload->>'width_px' AS width_px, "
+        "payload->>'height_px' AS height_px, "
+        "payload->>'byte_length' AS byte_length, "
+        "payload->'metadata' AS metadata, "
+        "created_at"
+    )
     if area_project_id and area_block_id:
         params: list[Any] = [TEMP_RECORD_TYPE, area_project_id, area_block_id, version_tag]
         if design_stage is not None:
             params.append(design_stage)
+        if exclude_internal_packs:
+            params.append(_INTERNAL_PACK_VIEW_REGEX)
         rows = conn.execute(
             sql.SQL(
-                "SELECT id, payload, created_at FROM {} "
+                "SELECT " + select_cols + " FROM {} "
                 "WHERE record_type=%s AND project_id=%s AND block_id=%s AND state='active' "
-                "AND payload->>'version_id'=%s" + stage_clause + " ORDER BY created_at DESC"
+                "AND payload->>'version_id'=%s" + stage_clause + pack_clause + " ORDER BY created_at DESC"
             ).format(tr_tbl),
             tuple(params),
         ).fetchall()
@@ -243,31 +292,34 @@ def temp_list_version_artifacts(
         params = [TEMP_RECORD_TYPE, native_project_id, native_block_id, version_tag]
         if design_stage is not None:
             params.append(design_stage)
+        if exclude_internal_packs:
+            params.append(_INTERNAL_PACK_VIEW_REGEX)
         rows = conn.execute(
             sql.SQL(
-                "SELECT id, payload, created_at FROM {} "
+                "SELECT " + select_cols + " FROM {} "
                 "WHERE record_type=%s AND state='active' "
                 "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
-                "AND payload->>'version_id'=%s" + stage_clause + " ORDER BY created_at DESC"
+                "AND payload->>'version_id'=%s" + stage_clause + pack_clause + " ORDER BY created_at DESC"
             ).format(tr_tbl),
             tuple(params),
         ).fetchall()
 
     out: list[dict[str, Any]] = []
     for r in rows:
-        p = r["payload"] or {}
+        w_raw = r.get("width_px")
+        h_raw = r.get("height_px")
         out.append({
             "id": r["id"],
-            "artifact_kind": p.get("artifact_kind") or "floorplan",
-            "design_stage": p.get("design_stage"),
-            "view_name": p.get("view_name") or "",
-            "title": p.get("title") or "",
-            "caption": p.get("caption") or "",
-            "mime_type": p.get("mime_type") or "image/svg+xml",
-            "width_px": p.get("width_px"),
-            "height_px": p.get("height_px"),
-            "byte_length": int(p.get("byte_length") or 0),
-            "metadata": p.get("metadata") or {},
+            "artifact_kind": r.get("artifact_kind") or "floorplan",
+            "design_stage": r.get("design_stage"),
+            "view_name": r.get("view_name") or "",
+            "title": r.get("title") or "",
+            "caption": r.get("caption") or "",
+            "mime_type": r.get("mime_type") or "image/svg+xml",
+            "width_px": int(w_raw) if w_raw is not None and str(w_raw).isdigit() else None,
+            "height_px": int(h_raw) if h_raw is not None and str(h_raw).isdigit() else None,
+            "byte_length": int(r.get("byte_length") or 0),
+            "metadata": r.get("metadata") or {},
             "created_at": r["created_at"],
         })
     return out
@@ -283,8 +335,16 @@ def temp_get_artifact(
     if not is_temp_fallback_enabled():
         return None
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    payload_expr = (
+        "payload"
+        if include_bytes
+        else "payload - 'artifact_zlib_b64' - 'thumbnail_zlib_b64' - 'chunk_b64' AS payload"
+    )
     row = conn.execute(
-        sql.SQL("SELECT id, project_id, record_type, state, payload, created_at FROM {} WHERE id=%s AND record_type IN (%s, 'fp_cas_chunk_tmp')").format(tr_tbl),
+        sql.SQL(
+            "SELECT id, project_id, record_type, state, " + payload_expr + ", created_at "
+            "FROM {} WHERE id=%s AND record_type IN (%s, 'fp_cas_chunk_tmp')"
+        ).format(tr_tbl),
         (artifact_id, TEMP_RECORD_TYPE),
     ).fetchone()
     if not row:
@@ -365,7 +425,7 @@ def temp_find_reusable_pack_part(
 
     row = conn.execute(
         sql.SQL(
-            "SELECT id, payload FROM {} "
+            "SELECT id, COALESCE((payload->>'byte_length')::bigint, 0) AS byte_length FROM {} "
             "WHERE record_type=%s AND state='active' "
             "AND payload->>'native_project_id'=%s AND payload->>'native_block_id'=%s "
             "AND payload->>'version_id'=%s AND payload->>'artifact_kind'=%s "
@@ -382,7 +442,7 @@ def temp_find_reusable_pack_part(
         return {
             "id": row["id"],
             "deduplicated": True,
-            "byte_length": int((row["payload"] or {}).get("byte_length") or byte_length),
+            "byte_length": int(row["byte_length"] or byte_length),
             "storage_mode": "temp_tracking_fallback",
         }
 

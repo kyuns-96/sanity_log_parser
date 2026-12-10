@@ -86,26 +86,61 @@ class AreaAdapters:
         if (str(actual) if actual else None) != (str(parent["id"]) if parent else None):
             _fail("AREA_BINDING_CONFLICT")
 
+    def _build_indexes(self, rows, bindings):
+        by_kind_native: dict[tuple[str, object], list[dict]] = {}
+        ver_by_id: dict[str, dict] = {}
+        for r in rows:
+            kind = r["record_type"]
+            bid = self.binding(r)
+            if bid is not None:
+                by_kind_native.setdefault((kind, bid), []).append(r)
+            if kind == "version":
+                ver_by_id[str(r["id"])] = r
+        bindings_by_vid: dict[object, list[dict]] = {}
+        for b in bindings:
+            vid = b.get("version_id")
+            if vid is not None:
+                bindings_by_vid.setdefault(vid, []).append(b)
+        return by_kind_native, ver_by_id, bindings_by_vid
+
+    @staticmethod
+    def _single(matches):
+        if len(matches) > 1:
+            _fail("AREA_BINDING_CONFLICT")
+        return matches[0] if matches else None
+
     def project_links(self, projects):
         bindings = self.bindings()
         with self.db.connect() as conn:
             conn.execute("SET TRANSACTION READ ONLY")
             rows = self.rows(conn)
+            by_kind_native, ver_by_id, bindings_by_vid = self._build_indexes(rows, bindings)
+
+            def _ver_row(native_id):
+                binding = self._single(bindings_by_vid.get(native_id, ()))
+                direct = self._single(by_kind_native.get(("version", native_id), ()))
+                if binding:
+                    row = ver_by_id.get(binding["area_version_id"])
+                    if row is None or (direct is not None and direct["id"] != row["id"]):
+                        _fail("AREA_BINDING_CONFLICT")
+                    return row
+                return direct
+
             for project in projects:
-                p = self.match(rows, "project", project["id"])
+                p = self._single(by_kind_native.get(("project", project["id"]), ()))
                 project["area_id"] = str(p["id"]) if p else None
                 if p and p["payload"].get("process"):
                     project["process"] = p["payload"].get("process")
                 for block in project["blocks"]:
-                    b = self.match(rows, "block", block["id"])
+                    b = self._single(by_kind_native.get(("block", block["id"]), ()))
                     if b and (not p or b["project_id"] != p["id"]):
                         _fail("AREA_BINDING_CONFLICT")
                     block["area_id"] = str(b["id"]) if b else None
                     for version in block["versions"]:
-                        binding = self.version_binding(bindings, version["id"])
+                        binding = self._single(bindings_by_vid.get(version["id"], ()))
                         version["area_id"] = None
                         if binding:
-                            v = self.version_row(rows, bindings, version["id"])
+                            v = _ver_row(version["id"])
                             if (
                                 not p
                                 or not b
@@ -113,7 +148,13 @@ class AreaAdapters:
                                 or binding != self.binding_value(project["id"], block["id"], version["id"], p, b, v)
                             ):
                                 _fail("AREA_BINDING_CONFLICT")
-                            self.validate_previous(rows, bindings, v, version["id"])
+                            previous = self.catalog.metadata(version["id"]).get("previous_version_id")
+                            parent = _ver_row(previous) if previous else None
+                            if previous and parent is None:
+                                _fail("AREA_PREVIOUS_NOT_PREPARED")
+                            actual = v["payload"].get("previous_version_id")
+                            if (str(actual) if actual else None) != (str(parent["id"]) if parent else None):
+                                _fail("AREA_BINDING_CONFLICT")
                             version["area_id"] = str(v["id"])
             if self.catalog.local:
                 bound_versions = {b["area_version_id"] for b in bindings}

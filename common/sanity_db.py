@@ -1,8 +1,13 @@
 """PostgreSQL-only connections and directional queues; no DDL or local fallback."""
 from __future__ import annotations
 
+import atexit
 from contextlib import contextmanager
 import hashlib
+import os
+import select
+import threading
+import time
 import uuid
 
 from common.sanity_common import ReviewError, canonical_json
@@ -10,11 +15,118 @@ from common.sanity_config import load_environment, access_mode, database_privile
 
 try:
     import psycopg2
-    from psycopg2 import sql
+    from psycopg2 import extensions as _pg2_ext, sql
     from psycopg2.extras import RealDictCursor, Json
     from common.sanity_postgres import connect
 except ImportError:
     psycopg2 = None
+    _pg2_ext = None
+    connect = None
+
+_DEFAULT_CONNECT = connect
+_SANITY_POOL_LOCK = threading.Lock()
+_SANITY_POOL: dict[tuple[str, bytes, int], list[tuple[object, float]]] = {}
+_SANITY_POOL_MAX_IDLE = 8
+_SANITY_POOL_MAX_AGE_SEC = 60.0
+
+
+def _sanity_pool_enabled() -> bool:
+    return (
+        _DEFAULT_CONNECT is not None
+        and connect is _DEFAULT_CONNECT
+        and os.environ.get("SANITY_DB_POOL", "1").strip().lower() not in ("0", "false", "off", "no")
+    )
+
+
+def _socket_looks_dead(conn) -> bool:
+    try:
+        fd = conn.fileno()
+        if fd < 0:
+            return True
+        readable, _, _ = select.select([fd], [], [], 0)
+        return bool(readable)
+    except Exception:
+        return True
+
+
+def _sanity_conn_idle(conn) -> bool:
+    if conn is None or conn.closed:
+        return False
+    if conn.autocommit is not True or getattr(conn, "_transaction_depth", 0) != 0:
+        return False
+    if _pg2_ext is not None and conn.get_transaction_status() != _pg2_ext.TRANSACTION_STATUS_IDLE:
+        return False
+    return not _socket_looks_dead(conn)
+
+
+def _checkout_sanity_conn(pool_key: tuple[str, bytes, int]):
+    if not _sanity_pool_enabled():
+        return None
+    now = time.monotonic()
+    stale = []
+    chosen = None
+    with _SANITY_POOL_LOCK:
+        bucket = _SANITY_POOL.get(pool_key)
+        if bucket:
+            while bucket:
+                conn, returned_at = bucket.pop()
+                if (now - returned_at) <= _SANITY_POOL_MAX_AGE_SEC and _sanity_conn_idle(conn):
+                    chosen = conn
+                    break
+                stale.append(conn)
+            if not bucket:
+                _SANITY_POOL.pop(pool_key, None)
+    for c in stale:
+        try:
+            c.close()
+        except Exception:
+            pass
+    return chosen
+
+
+def _checkin_sanity_conn(pool_key: tuple[str, bytes, int], conn) -> None:
+    if conn is None or conn.closed:
+        return
+    if not _sanity_pool_enabled() or not _sanity_conn_idle(conn):
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return
+    now = time.monotonic()
+    dropped = None
+    with _SANITY_POOL_LOCK:
+        if len(_SANITY_POOL) > 16 and pool_key not in _SANITY_POOL:
+            old_key = next(iter(_SANITY_POOL))
+            for oc, _ in _SANITY_POOL.pop(old_key, []):
+                try:
+                    oc.close()
+                except Exception:
+                    pass
+        bucket = _SANITY_POOL.setdefault(pool_key, [])
+        if len(bucket) >= _SANITY_POOL_MAX_IDLE:
+            dropped = bucket.pop(0)[0]
+        bucket.append((conn, now))
+    if dropped is not None:
+        try:
+            dropped.close()
+        except Exception:
+            pass
+
+
+def _close_sanity_pool() -> None:
+    with _SANITY_POOL_LOCK:
+        buckets = list(_SANITY_POOL.values())
+        _SANITY_POOL.clear()
+    for bucket in buckets:
+        for conn, _ in bucket:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+atexit.register(_close_sanity_pool)
 
 TABLES = {"vwp": "sanity_vwp_data", "oa": "sanity_oa_data",
           "vwp_to_oa": "sanity_vwp_to_oa", "oa_to_vwp": "sanity_oa_to_vwp"}
@@ -111,56 +223,122 @@ class Database:
         self.side, self.schema = side, schema
         self.tables = {key: sql.Identifier(schema, name) for key, name in TABLES.items()}
         self.conn = None
+        self._conn_tainted = False
+        self._checked_oa_unique_indexes = None
+        param_sig = hashlib.sha256(repr(sorted((k, str(v)) for k, v in params.items())).encode("utf-8")).digest()
+        self._pool_key = (side, param_sig, os.getpid())
         try:
+            reused = _checkout_sanity_conn(self._pool_key)
+            if reused is not None:
+                self.conn = reused
+                try:
+                    self._check_contract()
+                    return
+                except (psycopg2.OperationalError, psycopg2.InterfaceError):
+                    self._conn_tainted = True
+                    self.close()
+                    self._conn_tainted = False
             self.conn = connect(**params, autocommit=True, cursor_factory=RealDictCursor, connect_timeout=10,
                                 application_name=f"sanity-{side}-bridge")
-            self.conn.execute("SET statement_timeout = '60s'")
-            self.conn.execute("SET lock_timeout = '5s'")
-            self.conn.execute("SET idle_in_transaction_session_timeout = '60s'")
+            self.conn.execute(
+                "SET statement_timeout = '60s'; SET lock_timeout = '5s'; SET idle_in_transaction_session_timeout = '60s'"
+            )
             self._check_contract()
         except ReviewError:
             self.close()
             raise
         except psycopg2.Error:
+            self._conn_tainted = True
             self.close()
             raise ReviewError("DATABASE_UNAVAILABLE", "Cannot open a compatible PostgreSQL connection") from None
 
     def _check_contract(self):
-        role = self.conn.execute("SELECT oid, rolsuper, rolcreaterole, rolbypassrls FROM pg_roles WHERE rolname=current_user").fetchone()
-        if role["rolsuper"] or role["rolcreaterole"] or role["rolbypassrls"]:
+        other_side = "oa" if self.side == "vwp" else "vwp"
+        table_list = list(TABLES.values())
+        snap = self.conn.execute(
+            "WITH role_info AS ("
+            "  SELECT r.rolsuper, r.rolcreaterole, r.rolbypassrls, "
+            "  EXISTS (SELECT 1 FROM pg_roles er WHERE (er.rolsuper OR er.rolcreaterole OR er.rolbypassrls) "
+            "    AND pg_has_role(current_user, er.oid, 'MEMBER')) AS elevated, "
+            "  has_schema_privilege(current_user, %s, 'CREATE') AS schema_create, "
+            "  CASE WHEN %s = 'restricted' THEN pg_has_role(current_user, %s, 'MEMBER') ELSE FALSE END AS own_role, "
+            "  CASE WHEN %s = 'restricted' THEN pg_has_role(current_user, %s, 'MEMBER') ELSE FALSE END AS other_role, "
+            "  CASE WHEN %s <> 'restricted' THEN EXISTS (SELECT 1 FROM pg_namespace WHERE nspname='public' "
+            "    AND has_schema_privilege(current_user, oid, 'CREATE')) ELSE FALSE END AS public_create "
+            "  FROM pg_roles r WHERE r.rolname = current_user"
+            "), tbls AS ("
+            "  SELECT c.oid::bigint AS oid, c.relname, "
+            "  pg_has_role(current_user, c.relowner, 'MEMBER') AS owns, "
+            "  has_table_privilege(current_user, c.oid, 'SELECT') AS can_select, "
+            "  has_table_privilege(current_user, c.oid, 'DELETE') AS can_delete, "
+            "  has_table_privilege(current_user, c.oid, 'TRUNCATE') AS can_truncate, "
+            "  has_table_privilege(current_user, c.oid, 'REFERENCES') AS can_reference, "
+            "  has_table_privilege(current_user, c.oid, 'TRIGGER') AS can_trigger "
+            "  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "  WHERE n.nspname = %s AND c.relname = ANY(%s) AND c.relkind = 'r'"
+            "), cols AS ("
+            "  SELECT a.attrelid::bigint AS attrelid, a.attname, "
+            "  has_column_privilege(current_user, a.attrelid, a.attnum, 'SELECT') AS r, "
+            "  has_column_privilege(current_user, a.attrelid, a.attnum, 'INSERT') AS i, "
+            "  has_column_privilege(current_user, a.attrelid, a.attnum, 'UPDATE') AS u "
+            "  FROM pg_attribute a JOIN tbls t ON t.oid = a.attrelid "
+            "  WHERE a.attnum > 0 AND NOT a.attisdropped"
+            "), idxs AS ("
+            "  SELECT t.relname AS table_name, pg_get_expr(i.indpred, i.indrelid) AS predicate, "
+            "  ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, position) "
+            "    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
+            "    WHERE k.position <= i.indnkeyatts ORDER BY k.position) AS key_columns "
+            "  FROM pg_index i JOIN tbls t ON t.oid = i.indrelid "
+            "  WHERE i.indisvalid AND i.indisready AND i.indislive "
+            "    AND i.indisunique AND i.indimmediate AND i.indexprs IS NULL"
+            ") "
+            "SELECT "
+            "(SELECT row_to_json(role_info) FROM role_info) AS role_info, "
+            "COALESCE((SELECT json_agg(row_to_json(tbls)) FROM tbls), '[]'::json) AS tbls, "
+            "COALESCE((SELECT json_agg(row_to_json(cols)) FROM cols), '[]'::json) AS cols, "
+            "COALESCE((SELECT json_agg(row_to_json(idxs)) FROM idxs), '[]'::json) AS idxs",
+            (
+                self.schema,
+                self.privilege_mode, f"sanity_{self.side}_app",
+                self.privilege_mode, f"sanity_{other_side}_app",
+                self.privilege_mode,
+                self.schema, table_list,
+            ),
+        ).fetchone()
+        info = snap["role_info"]
+        if info["rolsuper"] or info["rolcreaterole"] or info["rolbypassrls"]:
             raise ReviewError("DATABASE_PRIVILEGES", "Use a restricted application login, not an administrator")
-        elevated = self.conn.execute("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE "
-            "(rolsuper OR rolcreaterole OR rolbypassrls) AND pg_has_role(current_user,oid,'MEMBER')) AS allowed").fetchone()
-        if elevated["allowed"]:
+        if info["elevated"]:
             raise ReviewError("DATABASE_PRIVILEGES", "Application login must not inherit or switch to an elevated role")
-        if self.conn.execute("SELECT has_schema_privilege(current_user,%s,'CREATE') AS allowed", (self.schema,)).fetchone()["allowed"]:
+        if info["schema_create"]:
             raise ReviewError("DATABASE_PRIVILEGES", "Application login must not create objects in the application schema")
         if self.privilege_mode == "restricted":
-            memberships = self.conn.execute("SELECT pg_has_role(current_user,%s,'MEMBER') AS own, "
-                                            "pg_has_role(current_user,%s,'MEMBER') AS other",
-                                            (f"sanity_{self.side}_app", f"sanity_{'oa' if self.side == 'vwp' else 'vwp'}_app")).fetchone()
-            if not memberships["own"] or memberships["other"]:
+            if not info["own_role"] or info["other_role"]:
                 raise ReviewError("DATABASE_PRIVILEGES", "Application login must inherit only its own bridge role")
-        elif self.conn.execute("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname='public' "
-                               "AND has_schema_privilege(current_user,oid,'CREATE')) AS allowed").fetchone()["allowed"]:
+        elif info["public_create"]:
             raise ReviewError("DATABASE_PRIVILEGES", "Single-account login must not create objects in the public schema")
-        rows = self.conn.execute("SELECT c.oid,c.relname,c.relowner FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-                                 "WHERE n.nspname=%s AND c.relname=ANY(%s) AND c.relkind='r'",
-                                 (self.schema, list(TABLES.values()))).fetchall()
+
+        rows = snap["tbls"] or []
         if len(rows) != 4:
             raise ReviewError("DATABASE_SCHEMA", "Install all four tables before running the application")
-        for row in rows:
-            if self.conn.execute("SELECT pg_has_role(current_user,%s,'MEMBER') AS owns", (row["relowner"],)).fetchone()["owns"]:
-                raise ReviewError("DATABASE_PRIVILEGES", "Application login must not own the tables")
-            self._check_table_acl(row["oid"], row["relname"])
-        if self.privilege_mode == "restricted":
-            other = "oa" if self.side == "vwp" else "vwp"
-            other_oid = next(r["oid"] for r in rows if r["relname"] == TABLES[other])
-            if self.conn.execute("SELECT has_table_privilege(current_user,%s,'SELECT') AS exposed", (other_oid,)).fetchone()["exposed"]:
-                raise ReviewError("DATABASE_PRIVILEGES", "Private tables must be isolated between environments")
-        self._check_indexes()
 
-    def _check_indexes(self):
+        cols_by_oid: dict = {}
+        for col in snap["cols"] or []:
+            cols_by_oid.setdefault(col["attrelid"], []).append(col)
+
+        for row in rows:
+            if row["owns"]:
+                raise ReviewError("DATABASE_PRIVILEGES", "Application login must not own the tables")
+            self._check_table_acl_from_rows(row, cols_by_oid.get(row["oid"], []))
+        if self.privilege_mode == "restricted":
+            other_row = next(r for r in rows if r["relname"] == TABLES[other_side])
+            if other_row["can_select"]:
+                raise ReviewError("DATABASE_PRIVILEGES", "Private tables must be isolated between environments")
+        idxs = snap["idxs"] or []
+        self._check_indexes(idxs)
+        self._checked_oa_unique_indexes = [r for r in idxs if r["table_name"] == TABLES["oa"]]
+
+    def _check_indexes(self, indexes=None):
         """Accept existing object names only when the required index definitions match."""
         definitions = [
             ("vwp_to_oa", ("bundle_id",), "message_type", "ANALYSIS_BUNDLE"),
@@ -178,17 +356,15 @@ class Database:
                     for table, columns, field, value in definitions}
         required.add((TABLES["oa"], ("request_id",), "(request_id IS NOT NULL)"))
         required.add((TABLES["oa"], ("bundle_id", "review_unit_id", "record_type", "entity_key"), "(entity_key IS NOT NULL)"))
-        indexes = table_unique_indexes(self.conn, self.schema, list(TABLES.values()))
+        if indexes is None:
+            indexes = table_unique_indexes(self.conn, self.schema, list(TABLES.values()))
         actual = {(row["table_name"], tuple(row["key_columns"]), row["predicate"]) for row in indexes}
         if not required <= actual:
             raise ReviewError("DATABASE_SCHEMA", "Required UNIQUE indexes must match db/002_indexes.sql and db/004_clustering.sql")
 
-    def _check_table_acl(self, oid, name):
+    def _check_table_acl_from_rows(self, table_row, columns):
         """Check effective column rights too: table-level checks miss direct login grants."""
-        columns = self.conn.execute("SELECT attname,has_column_privilege(current_user,attrelid,attnum,'SELECT') AS r,"
-            "has_column_privilege(current_user,attrelid,attnum,'INSERT') AS i,"
-            "has_column_privilege(current_user,attrelid,attnum,'UPDATE') AS u "
-            "FROM pg_attribute WHERE attrelid=%s AND attnum>0 AND NOT attisdropped", (oid,)).fetchall()
+        name = table_row["relname"]
         all_columns = {row["attname"] for row in columns}
         controls = {"status", "error_message", "attempt_count", "next_attempt_at", "lease_token",
                     "lease_owner", "lease_expires_at", "completed_at", "updated_at"}
@@ -211,12 +387,8 @@ class Database:
         for right, expected in (("r", reads), ("i", inserts), ("u", updates)):
             if {row["attname"] for row in columns if row[right]} != expected:
                 raise ReviewError("DATABASE_PRIVILEGES", "Effective table/column rights differ from the bridge contract")
-        rights = self.conn.execute("SELECT has_table_privilege(current_user,%s,'DELETE') AS can_delete,"
-            "has_table_privilege(current_user,%s,'TRUNCATE') AS can_truncate,"
-            "has_table_privilege(current_user,%s,'REFERENCES') AS can_reference,"
-            "has_table_privilege(current_user,%s,'TRIGGER') AS can_trigger", (oid, oid, oid, oid)).fetchone()
-        if (rights["can_truncate"] or rights["can_reference"] or rights["can_trigger"]
-                or (self.privilege_mode == "restricted" and rights["can_delete"])):
+        if (table_row["can_truncate"] or table_row["can_reference"] or table_row["can_trigger"]
+                or (self.privilege_mode == "restricted" and table_row["can_delete"])):
             raise ReviewError("DATABASE_PRIVILEGES", "Destructive or DDL-related table rights are not allowed")
 
     def execute(self, query, params=None):
@@ -234,13 +406,23 @@ class Database:
             yield self
 
     def close(self):
-        if self.conn is not None:
-            self.conn.close()
+        conn = self.conn
+        if conn is not None:
+            self.conn = None
+            if self._conn_tainted:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                _checkin_sanity_conn(self._pool_key, conn)
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        if exc is not None and isinstance(exc, psycopg2.Error):
+            self._conn_tainted = True
         self.close()
         if exc is not None and isinstance(exc, psycopg2.Error):
             # Do not print driver errors: they can include row contents, hosts or credentials.

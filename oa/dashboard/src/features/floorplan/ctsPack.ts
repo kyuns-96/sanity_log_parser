@@ -2280,12 +2280,22 @@ export async function loadCtsPackStore(
   const index = JSON.parse(new TextDecoder().decode(idxJsonBytes)) as CtsPackIndex
 
   const partBodies = new Map<number, Uint8Array>()
-  await Promise.all(
-    summary.parts.map(async p => {
-      const pBuf = await fetchBinary(p.artifact_id, signal)
-      partBodies.set(p.part_no, parseFrame(pBuf, 2))
-    }),
-  )
+  const parts = summary.parts
+  if (parts.length > 0) {
+    const maxConcurrency = Math.min(4, parts.length)
+    let nextIdx = 0
+    const worker = async () => {
+      while (true) {
+        const idx = nextIdx++
+        if (idx >= parts.length) return
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+        const p = parts[idx]
+        const pBuf = await fetchBinary(p.artifact_id, signal)
+        partBodies.set(p.part_no, parseFrame(pBuf, 2))
+      }
+    }
+    await Promise.all(Array.from({ length: maxConcurrency }, () => worker()))
+  }
 
   const [x0, y0, x1, y1] = index.die_bbox_um
   const dx = Math.max(1e-6, x1 - x0)

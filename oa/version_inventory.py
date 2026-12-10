@@ -60,19 +60,27 @@ def _load_area_uploads_by_version(
         with adapters.db.connect() as aconn:
             aconn.execute("SET TRANSACTION READ ONLY")
             rows = adapters.rows(aconn)
-            p_row = adapters.match(rows, "project", project_id)
+            by_kind_native, ver_by_id, bindings_by_vid = adapters._build_indexes(rows, bindings)
+            p_row = adapters._single(by_kind_native.get(("project", project_id), ()))
             if p_row is None:
                 return None, {}, {}, {}, {}, {}
             area_pid = p_row["id"]
             area_block_by_native: dict[str, str] = {}
             for blk in blocks:
-                b_row = adapters.match(rows, "block", blk["workspace_key"])
+                b_row = adapters._single(by_kind_native.get(("block", blk["workspace_key"]), ()))
                 if b_row is not None and b_row["project_id"] == area_pid:
                     area_block_by_native[blk["workspace_key"]] = str(b_row["id"])
             area_version_by_native: dict[str, str] = {}
             for ver in versions:
                 vid = ver["workspace_key"]
-                v_row = adapters.version_row(rows, bindings, vid)
+                binding = adapters._single(bindings_by_vid.get(vid, ()))
+                direct = adapters._single(by_kind_native.get(("version", vid), ()))
+                if binding:
+                    v_row = ver_by_id.get(binding["area_version_id"])
+                    if v_row is None or (direct is not None and direct["id"] != v_row["id"]):
+                        adapters._single([1, 2])
+                else:
+                    v_row = direct
                 if v_row is not None and v_row["project_id"] == area_pid:
                     area_version_by_native[vid] = str(v_row["id"])
 

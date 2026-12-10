@@ -6,6 +6,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
 import threading
+import time
 from typing import Any, Iterator, Literal
 
 from psycopg import sql
@@ -104,6 +105,29 @@ def _decode_bytes(val: Any) -> bytes:
     return b""
 
 
+_artifact_table_exists_cache: dict[tuple[str, str], tuple[bool, float]] = {}
+_artifact_table_exists_lock = threading.Lock()
+
+
+def _artifact_table_exists(conn: Any, schema: str) -> bool:
+    info = getattr(conn, "info", None)
+    dsn_key = str(getattr(info, "dsn", "") or "")
+    key = (dsn_key, schema)
+    now = time.monotonic()
+    with _artifact_table_exists_lock:
+        hit = _artifact_table_exists_cache.get(key)
+        if hit is not None and hit[1] > now:
+            return hit[0]
+    row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+    ok = bool(row and row["ok"])
+    ttl = 300.0 if ok else 5.0
+    with _artifact_table_exists_lock:
+        if len(_artifact_table_exists_cache) >= 64:
+            _artifact_table_exists_cache.clear()
+        _artifact_table_exists_cache[key] = (ok, now + ttl)
+    return ok
+
+
 def _fetch_latest_index_rows(
     conn: Any,
     schema: str,
@@ -116,8 +140,7 @@ def _fetch_latest_index_rows(
     layout: str | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], bool]:
     """Return `(netlist_index_row, sdc_index_rows, is_temp_fallback)`."""
-    tbl_exists = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
-    use_fallback = should_write_temp_fallback(bool(tbl_exists and tbl_exists["ok"]))
+    use_fallback = should_write_temp_fallback(_artifact_table_exists(conn, schema))
 
     if use_fallback:
         tbl = sql.Identifier(schema, "di_area_power_tracking_record")

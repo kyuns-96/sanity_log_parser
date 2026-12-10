@@ -1,20 +1,21 @@
-import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Activity, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
-import Workspace from '@/features/workspace/Workspace'
 import type { Session } from '@/lib/types'
 import type { WorkspaceSession } from '@/features/workspace/workspaceApi'
 import { DashboardAuthContext, DashboardRequestError, useDashboardAuth } from '@/features/auth/useDashboardAuth'
-import AreaPower from '@/features/area-power/App'
 import { appPathname, appUrl } from '@/lib/appUrl'
 import { DashboardNavigationContext, DashboardSidebarContext } from '@/lib/dashboardMode'
 import type { DashboardNavigate } from '@/lib/dashboardMode'
 import { AtlasProvider } from './atlasContext'
 import AtlasShell from './AtlasShell'
 import AtlasHome from './AtlasHome'
-import VersionInventoryPage from './VersionInventoryPage'
-import FloorplanReviewPage from '@/features/floorplan/FloorplanReviewPage'
-import TimingPage from '@/features/timing/TimingPage'
-import { AtlasRouteSurface } from './AtlasRouteSurface'
+
+const Workspace = lazy(() => import('@/features/workspace/Workspace'))
+const AreaPower = lazy(() => import('@/features/area-power/App'))
+const VersionInventoryPage = lazy(() => import('./VersionInventoryPage'))
+const FloorplanReviewPage = lazy(() => import('@/features/floorplan/FloorplanReviewPage'))
+const TimingPage = lazy(() => import('@/features/timing/TimingPage'))
+const AtlasRouteSurface = lazy(() => import('./AtlasRouteSurface').then(m => ({ default: m.AtlasRouteSurface })))
 
 type DashboardPage = 'home' | 'versions' | 'review' | 'admin' | 'workbench' | 'area-power' | 'timing' | 'floorplan'
 type Destination = { page: DashboardPage; href: string }
@@ -178,7 +179,7 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
   return <DashboardAuthContext value={auth}><DashboardNavigationContext value={navigate}><DashboardSidebarContext value={sidebar}>
     <AtlasProvider demo={demo} routeSearch={new URL(state.route.href, location.origin).search} replaceRoute={replaceRoute}><AtlasShell demoToolbar={demoToolbar}>
       {state.visited.map(page => <Activity key={`${state.epoch}:${page}`} mode={state.route.page === page ? 'visible' : 'hidden'}>
-        <DashboardSurface page={page} positions={positions}>{page === 'home' ? <AtlasHome /> : page === 'versions' ? <VersionInventoryPage /> : page === 'workbench' ? auth.session?.auth_method === 'local_token' ? <main className="atlas-home"><h1>회사 SSO 전용 Sanity 검토</h1><p>현재는 실제 로컬 모드입니다. 회사 계정·권한이 필요한 Sanity 검토 워크스페이스를 사용할 수 없습니다. 실제 수신 보고서는 Sanity 수신 대장에서 확인하세요.</p><button className="atlas-button" onClick={() => { const url = new URL(location.href); url.searchParams.set('page', 'review'); void navigate(url.pathname + url.search).catch(cause => setError(String(cause))) }}>Sanity 수신 대장 열기</button></main> : <Workspace routeSearch={workbenchSearch.current} initialSession={state.initialWorkspace} /> : page === 'area-power' ? <AreaPower /> : page === 'timing' ? <TimingPage /> : page === 'floorplan' ? <FloorplanReviewPage /> : demo && page === 'admin' ? demoAccount : <AtlasRouteSurface page={page} />}</DashboardSurface>
+        <DashboardSurface page={page} positions={positions}><Suspense fallback={<main className="atlas-home" role="status"><p>화면을 불러오고 있습니다…</p></main>}>{page === 'home' ? <AtlasHome /> : page === 'versions' ? <VersionInventoryPage /> : page === 'workbench' ? auth.session?.auth_method === 'local_token' ? <main className="atlas-home"><h1>회사 SSO 전용 Sanity 검토</h1><p>현재는 실제 로컬 모드입니다. 회사 계정·권한이 필요한 Sanity 검토 워크스페이스를 사용할 수 없습니다. 실제 수신 보고서는 Sanity 수신 대장에서 확인하세요.</p><button className="atlas-button" onClick={() => { const url = new URL(location.href); url.searchParams.set('page', 'review'); void navigate(url.pathname + url.search).catch(cause => setError(String(cause))) }}>Sanity 수신 대장 열기</button></main> : <Workspace routeSearch={workbenchSearch.current} initialSession={state.initialWorkspace} /> : page === 'area-power' ? <AreaPower /> : page === 'timing' ? <TimingPage /> : page === 'floorplan' ? <FloorplanReviewPage /> : demo && page === 'admin' ? demoAccount : <AtlasRouteSurface page={page} />}</Suspense></DashboardSurface>
       </Activity>)}
     </AtlasShell></AtlasProvider>
     {error && <p className="dashboard-navigation-error" role="alert">{error}<button type="button" onClick={() => setError('')}>닫기</button></p>}

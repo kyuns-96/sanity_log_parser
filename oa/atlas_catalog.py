@@ -33,6 +33,7 @@ class AtlasCatalog:
         self.ws = WorkspaceStore(db)
         self.local = actor.auth_method == "local_token"
         self.access = getattr(actor, "access", None)
+        self._meta_by_version: dict[str, dict] | None = None
         if not self.local and self.access is None:
             fail("FORBIDDEN")
 
@@ -87,6 +88,8 @@ class AtlasCatalog:
         return project, block, version
 
     def metadata(self, version_id):
+        if self._meta_by_version is not None:
+            return self._meta_by_version.get(version_id, {})
         row = self.db.execute(
             "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key=%s",
             ("atlas.version." + version_id,),
@@ -116,6 +119,7 @@ class AtlasCatalog:
             "atlas.version." + body.version_id,
             {"previous_version_id": body.previous_version_id},
         )
+        self._meta_by_version = None
 
     def command(self, request_id, operation, data, action):
         self.lock()
@@ -230,6 +234,7 @@ class AtlasCatalog:
                 return {"status": "ALREADY_CREATED", "version_id": body.version_id}
             self.ws.put("WS_VERSION", body.version_id, payload, project=body.project_id, block=body.block_id)
             self.ws.put("WS_CONFIG", "atlas.version." + body.version_id, metadata)
+            self._meta_by_version = None
             return {
                 "status": "CREATED",
                 "project_id": body.project_id,
@@ -284,6 +289,7 @@ class AtlasCatalog:
                 ("atlas.version.%",),
             ).fetchall()
         }
+        self._meta_by_version = meta_by_version
         ecos_by_version_ref: dict[object, list] = {}
         for row in self.db.execute(
             "SELECT DISTINCT workspace_version_ref, payload->>'eco' AS eco "

@@ -19,6 +19,7 @@ import {
   type CellPackStore,
   type FetchArtifactBytes,
 } from './cellPack'
+import type { FetchMultiArtifactSlices, MultiArtifactSliceItem } from './packSliceClient'
 import {
   orientedSize,
   transformLocalPoint,
@@ -658,6 +659,7 @@ export class PinPackStore {
   readonly partArtifactIds = new Map<number, string>()
 
   private readonly fetchBytes: FetchArtifactBytes | null
+  private readonly fetchMultiSlices: FetchMultiArtifactSlices | null
   private readonly partCache = new Map<number, Uint8Array>()
   private readonly partInflight = new Map<number, Promise<Uint8Array>>()
   private readonly chunkCache = new Map<number, DecodedPinChunkBlock>()
@@ -674,10 +676,12 @@ export class PinPackStore {
       parts?: Map<number, Uint8Array>
       chunks?: Map<number, DecodedPinChunkBlock>
     },
+    fetchMultiSlices?: FetchMultiArtifactSlices | null,
   ) {
     this.index = index
     this.templates = templates
     this.fetchBytes = fetchBytes
+    this.fetchMultiSlices = fetchMultiSlices ?? null
 
     if (summary) {
       for (const p of summary.parts) this.partArtifactIds.set(p.part_no, p.artifact_id)
@@ -784,7 +788,7 @@ export class PinPackStore {
       if (!this.chunkCache.has(idx)) missing.push(this.chunksMeta[idx])
     }
     if (!missing.length) return true
-    if (!this.fetchBytes || this.disposed) return false
+    if ((!this.fetchMultiSlices && !this.fetchBytes) || this.disposed) return false
 
     const toFetch: PinChunkMeta[] = []
     for (const ch of missing) {
@@ -802,24 +806,101 @@ export class PinPackStore {
       else byPart.set(ch.partNo, [ch])
     }
 
+    const decodePinList = async (metas: PinChunkMeta[], slices: Uint8Array[]): Promise<boolean> => {
+      let decodedAny = false
+      const CONCURRENCY = 16
+      for (let start = 0; start < metas.length; start += CONCURRENCY) {
+        if (this.disposed) return decodedAny
+        const batch = metas.slice(start, start + CONCURRENCY)
+        await Promise.all(
+          batch.map(async (ch, offsetIdx) => {
+            try {
+              const decoded = await decodePinChunkBlock(slices[start + offsetIdx], ch.cellCount, ch.chunkIndex)
+              if (this.disposed) return
+              this.chunkCache.set(ch.chunkIndex, decoded)
+              this.cachedBytes += decoded.byteSize
+              decodedAny = true
+            } catch {
+              // Skip failed pin chunk
+            } finally {
+              this.chunkInflight.delete(ch.chunkIndex)
+            }
+          }),
+        )
+      }
+      return decodedAny
+    }
+
+    if (this.fetchMultiSlices) {
+      const sliceItems: MultiArtifactSliceItem[] = []
+      const sliceMetas: PinChunkMeta[][] = []
+      const cachedParts: [PinChunkMeta[], Uint8Array][] = []
+
+      for (const [partNo, metas] of byPart) {
+        const cachedBody = this.partCache.get(partNo)
+        if (cachedBody) {
+          cachedParts.push([metas, cachedBody])
+          continue
+        }
+        const aid = this.partArtifactIds.get(partNo)
+        if (aid) {
+          sliceItems.push({
+            artifactId: aid,
+            slices: metas.map(ch => [PIN_PACK_HEADER_SIZE + ch.offset, ch.length] as const),
+          })
+          sliceMetas.push(metas)
+        } else {
+          for (const ch of metas) this.chunkInflight.delete(ch.chunkIndex)
+        }
+      }
+
+      if (cachedParts.length > 0) {
+        const allCachedMetas = cachedParts.flatMap(([ms]) => ms)
+        const allCachedSlices = cachedParts.flatMap(([ms, body]) => ms.map(ch => body.subarray(ch.offset, ch.offset + ch.length)))
+        void decodePinList(allCachedMetas, allCachedSlices)
+          .then(decodedAny => {
+            if (decodedAny && !this.disposed) {
+              this.evictIfNeeded()
+              onReady()
+            }
+          })
+          .finally(() => {
+            for (const ch of allCachedMetas) this.chunkInflight.delete(ch.chunkIndex)
+          })
+      }
+
+      if (sliceItems.length > 0) {
+        const flatMetas = sliceMetas.flat()
+        void this.fetchMultiSlices(sliceItems)
+          .then(async groups => {
+            if (this.disposed) return
+            const flatSlices: Uint8Array[] = []
+            for (const g of groups) {
+              for (const s of g) flatSlices.push(s)
+            }
+            const decodedAny = await decodePinList(flatMetas, flatSlices)
+            if (decodedAny && !this.disposed) {
+              this.evictIfNeeded()
+              onReady()
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            for (const ch of flatMetas) this.chunkInflight.delete(ch.chunkIndex)
+          })
+      }
+      return false
+    }
+
     for (const [partNo, metas] of byPart) {
       void this.loadPartBody(partNo)
         .then(async body => {
           if (this.disposed) return
-          let decodedAny = false
           try {
-            for (const ch of metas) {
-              try {
-                const slice = body.subarray(ch.offset, ch.offset + ch.length)
-                const decoded = await decodePinChunkBlock(slice, ch.cellCount, ch.chunkIndex)
-                if (this.disposed) return
-                this.chunkCache.set(ch.chunkIndex, decoded)
-                this.cachedBytes += decoded.byteSize
-                decodedAny = true
-              } finally {
-                this.chunkInflight.delete(ch.chunkIndex)
-              }
-            }
+            const decodedAny = await decodePinList(
+              metas,
+              metas.map(ch => body.subarray(ch.offset, ch.offset + ch.length)),
+            )
             if (decodedAny && !this.disposed) {
               this.evictIfNeeded()
               onReady()
@@ -1289,6 +1370,7 @@ export async function loadPinPackStore(
   summary: PinPackSummary,
   fetchBytes: FetchArtifactBytes,
   signal?: AbortSignal,
+  fetchMultiSlices?: FetchMultiArtifactSlices | null,
 ): Promise<PinPackStore> {
   const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
   const index = await decodePinIndexFrame(indexBuf)
@@ -1296,6 +1378,14 @@ export async function loadPinPackStore(
   const partRef = summary.parts.find(p => p.part_no === tpPartNo)
   if (!partRef) {
     throw new Error(`Pin pack templates_block references missing part ${tpPartNo}.`)
+  }
+  if (fetchMultiSlices) {
+    const [[tmplSlice]] = await fetchMultiSlices(
+      [{ artifactId: partRef.artifact_id, slices: [[PIN_PACK_HEADER_SIZE + tpOffset, tpLength]] }],
+      signal,
+    )
+    const templates = await decodePinTemplatesBlock(tmplSlice, index)
+    return new PinPackStore(index, templates, summary, fetchBytes, undefined, fetchMultiSlices)
   }
   const partBuf = await fetchBytes(partRef.artifact_id, signal)
   const { artifactType, body } = unpackPinPackFrame(partBuf)

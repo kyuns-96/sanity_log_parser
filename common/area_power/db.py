@@ -1,10 +1,17 @@
+import atexit
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from uuid import uuid4
+import hashlib
+import os
 import re
+import select
+import threading
+import time
+from typing import Any
+from uuid import uuid4
 
 import psycopg
-from psycopg import sql
+from psycopg import pq, sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb, set_json_dumps, set_json_loads
 
@@ -30,6 +37,123 @@ def _where(filters):
     return sql.SQL(" AND ").join(clauses) if clauses else sql.SQL("TRUE"), list(active.values())
 
 
+_CONN_POOL_LOCK = threading.Lock()
+_CONN_POOL: dict[tuple[bytes, int], list[tuple[Any, float]]] = {}
+_CONN_POOL_MAX_IDLE = 8
+_CONN_POOL_MAX_AGE_SEC = 60.0
+_DEFAULT_PSYCOPG_CONNECT = psycopg.connect
+
+
+def _pool_enabled() -> bool:
+    return (
+        psycopg.connect is _DEFAULT_PSYCOPG_CONNECT
+        and os.environ.get("AREA_POWER_DB_POOL", "1").strip().lower() not in ("0", "false", "off", "no")
+    )
+
+
+def _socket_looks_dead(conn) -> bool:
+    try:
+        fd = conn.fileno()
+        if fd < 0:
+            return True
+        readable, _, _ = select.select([fd], [], [], 0)
+        return bool(readable)
+    except Exception:
+        return True
+
+
+def _pool_key(dsn: str) -> tuple[bytes, int]:
+    return (hashlib.sha256(dsn.encode("utf-8")).digest(), os.getpid())
+
+
+def _checkout_pooled_conn(dsn: str):
+    if not _pool_enabled():
+        return None
+    key = _pool_key(dsn)
+    now = time.monotonic()
+    stale: list[Any] = []
+    chosen = None
+    with _CONN_POOL_LOCK:
+        bucket = _CONN_POOL.get(key)
+        if bucket:
+            while bucket:
+                conn, returned_at = bucket.pop()
+                if (
+                    not conn.closed
+                    and (now - returned_at) <= _CONN_POOL_MAX_AGE_SEC
+                    and conn.info.transaction_status == pq.TransactionStatus.IDLE
+                    and not _socket_looks_dead(conn)
+                ):
+                    chosen = conn
+                    break
+                stale.append(conn)
+            if not bucket:
+                _CONN_POOL.pop(key, None)
+    for c in stale:
+        try:
+            c.close()
+        except Exception:
+            pass
+    return chosen
+
+
+def _checkin_pooled_conn(dsn: str, conn) -> None:
+    if conn is None or conn.closed:
+        return
+    if (
+        not _pool_enabled()
+        or conn.info.transaction_status != pq.TransactionStatus.IDLE
+        or _socket_looks_dead(conn)
+    ):
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return
+    key = _pool_key(dsn)
+    now = time.monotonic()
+    dropped = None
+    with _CONN_POOL_LOCK:
+        if len(_CONN_POOL) > 16 and key not in _CONN_POOL:
+            old_key = next(iter(_CONN_POOL))
+            for oc, _ in _CONN_POOL.pop(old_key, []):
+                try:
+                    oc.close()
+                except Exception:
+                    pass
+        bucket = _CONN_POOL.setdefault(key, [])
+        if len(bucket) >= _CONN_POOL_MAX_IDLE:
+            dropped = bucket.pop(0)[0]
+        bucket.append((conn, now))
+    if dropped is not None:
+        try:
+            dropped.close()
+        except Exception:
+            pass
+
+
+def _close_conn_pool() -> None:
+    with _CONN_POOL_LOCK:
+        buckets = list(_CONN_POOL.values())
+        _CONN_POOL.clear()
+    for bucket in buckets:
+        for conn, _ in bucket:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+atexit.register(_close_conn_pool)
+
+
+def _open_area_conn(dsn: str):
+    conn = psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10)
+    set_json_dumps(dumps, conn)
+    set_json_loads(loads, conn)
+    return conn
+
+
 class Database:
     def __init__(self, settings=None):
         self.settings = settings or Settings.from_env()
@@ -52,21 +176,62 @@ class Database:
 
     @contextmanager
     def connect(self):
+        dsn = self.settings.database_url
+        conn = _checkout_pooled_conn(dsn)
+        if conn is None:
+            try:
+                conn = _open_area_conn(dsn)
+            except psycopg.Error:
+                raise ConfigurationError("Database connection is unavailable") from None
+        healthy = True
         try:
-            conn = psycopg.connect(self.settings.database_url, row_factory=dict_row, connect_timeout=10)
-        except psycopg.Error:
-            raise ConfigurationError("Database connection is unavailable") from None
-        set_json_dumps(dumps, conn)
-        set_json_loads(loads, conn)
-        try:
-            with conn:
-                yield conn
+            yield conn
+            if not conn.closed and conn.info.transaction_status != pq.TransactionStatus.IDLE:
+                conn.commit()
         except psycopg.errors.UniqueViolation:
+            healthy = False
+            try:
+                if not conn.closed:
+                    conn.rollback()
+                    healthy = True
+            except Exception:
+                pass
             raise DomainError("An equivalent record already exists", "conflict", 409) from None
         except (psycopg.errors.ForeignKeyViolation, psycopg.errors.CheckViolation, psycopg.errors.NotNullViolation, psycopg.errors.InvalidTextRepresentation):
+            healthy = False
+            try:
+                if not conn.closed:
+                    conn.rollback()
+                    healthy = True
+            except Exception:
+                pass
             raise DomainError("Data does not satisfy the installed database contract", "database_constraint", 422) from None
         except psycopg.Error:
+            healthy = False
+            try:
+                if not conn.closed:
+                    conn.rollback()
+            except Exception:
+                pass
             raise ConfigurationError("Database operation failed; check the internal schema and permissions") from None
+        except BaseException:
+            healthy = False
+            try:
+                if not conn.closed:
+                    conn.rollback()
+                    healthy = True
+            except Exception:
+                pass
+            raise
+        finally:
+            if healthy and not conn.closed and conn.info.transaction_status == pq.TransactionStatus.IDLE:
+                _checkin_pooled_conn(dsn, conn)
+            else:
+                try:
+                    if not conn.closed:
+                        conn.close()
+                except Exception:
+                    pass
 
     def record(self, conn, id, *, lock=False, kind=None):
         query = sql.SQL("SELECT * FROM {} WHERE id = %s").format(self.table("di_area_power_tracking_record"))
@@ -94,7 +259,7 @@ class Database:
         limit, offset = self.validate_page(limit, offset)
         condition, params = _where(dict(record_type=record_type, project_id=project_id, version_id=version_id, block_id=block_id, snapshot_id=snapshot_id, parent_id=parent_id, state=state))
         if record_type is None:
-            condition += sql.SQL(" AND record_type NOT IN ('worker_heartbeat', 'access_request_mail')")
+            condition += sql.SQL(" AND record_type NOT IN ('worker_heartbeat', 'access_request_mail', 'fp_artifact_tmp', 'fp_cas_chunk_tmp')")
         if metrics is not None:
             if record_type != 'metric_result':
                 raise ValueError('Metric selection requires metric results')
@@ -105,7 +270,7 @@ class Database:
             inner_filters = dict(record_type=record_type, project_id=project_id, version_id=version_id, block_id=block_id, snapshot_id=snapshot_id, parent_id=parent_id)
             inner_cond, inner_params = _where(inner_filters)
             if record_type is None:
-                inner_cond += sql.SQL(" AND record_type NOT IN ('worker_heartbeat', 'access_request_mail')")
+                inner_cond += sql.SQL(" AND record_type NOT IN ('worker_heartbeat', 'access_request_mail', 'fp_artifact_tmp', 'fp_cas_chunk_tmp')")
             outer_cond, outer_params = _where(dict(state=state))
             if metrics is not None:
                 if record_type != 'metric_result':

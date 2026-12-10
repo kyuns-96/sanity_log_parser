@@ -2,12 +2,15 @@
 """OA dashboard API with local defaults and explicit SSO container hosts."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 import sys
+import threading
 import traceback
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -41,8 +44,52 @@ from oa.workspace_schemas import workbench_body_ceiling
 LOG = logging.getLogger('oa.dashboard')
 
 
+_COMPRESSIBLE_MEDIA_TYPES = frozenset({
+    b"application/json",
+    b"text/javascript",
+    b"application/javascript",
+    b"text/css",
+    b"text/html",
+    b"image/svg+xml",
+    b"text/plain",
+})
+_DEFAULT_CSP = (
+    b"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    b"img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+)
+_STATIC_GZIP_LOCK = threading.Lock()
+_STATIC_GZIP_CACHE: OrderedDict[tuple[str, int, bytes], bytes] = OrderedDict()
+_STATIC_GZIP_BYTES = 0
+_STATIC_GZIP_MAX_BYTES = 16 * 1024 * 1024
+
+
+def _gzip_fast(raw: bytes) -> bytes:
+    comp = zlib.compressobj(level=1, method=zlib.DEFLATED, wbits=31)
+    return comp.compress(raw) + comp.flush()
+
+
+def _get_or_compress_static_asset(path: str, raw: bytes, etag: bytes) -> bytes:
+    global _STATIC_GZIP_BYTES
+    key = (path, len(raw), etag)
+    with _STATIC_GZIP_LOCK:
+        hit = _STATIC_GZIP_CACHE.get(key)
+        if hit is not None:
+            _STATIC_GZIP_CACHE.move_to_end(key)
+            return hit
+    gz = _gzip_fast(raw)
+    if len(gz) < len(raw) and len(gz) <= _STATIC_GZIP_MAX_BYTES // 2:
+        with _STATIC_GZIP_LOCK:
+            if key not in _STATIC_GZIP_CACHE:
+                _STATIC_GZIP_CACHE[key] = gz
+                _STATIC_GZIP_BYTES += len(gz)
+                while _STATIC_GZIP_BYTES > _STATIC_GZIP_MAX_BYTES and len(_STATIC_GZIP_CACHE) > 1:
+                    _, evicted = _STATIC_GZIP_CACHE.popitem(last=False)
+                    _STATIC_GZIP_BYTES -= len(evicted)
+    return gz
+
+
 class RequestBoundary:
-    """Bound even chunked request bodies; do not echo inputs or log credentials."""
+    """Bound even chunked request bodies; preserve route cache policy and fast-gzip text/JSON."""
     def __init__(self, app):
         self.app = app
 
@@ -95,12 +142,98 @@ class RequestBoundary:
         else:
             incoming = receive
 
+        accepts_gzip = (
+            scope["method"] != "HEAD"
+            and b"gzip" in headers.get(b"accept-encoding", b"").lower()
+        )
+        req_path = scope.get("path") or ""
+        is_hashed_asset = scope["method"] == "GET" and req_path.startswith("/assets/")
+        pending_start = None
+        buffered_chunks: list[bytes] = []
+        buffered_etag = b""
+
         async def secured_send(message):
+            nonlocal pending_start, buffered_etag
             if message["type"] == "http.response.start":
-                message["headers"] = list(message.get("headers", [])) + [
-                    (b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
-                    (b"referrer-policy", b"no-referrer"), (b"x-frame-options", b"DENY"),
-                    (b"content-security-policy", b"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")]
+                raw_headers = list(message.get("headers", []))
+                header_map: dict[bytes, bytes] = {}
+                for k, v in raw_headers:
+                    lk = k.lower()
+                    if lk not in header_map:
+                        header_map[lk] = v
+                if b"cache-control" not in header_map:
+                    cc = b"public, max-age=31536000, immutable" if is_hashed_asset else b"no-store"
+                    raw_headers.append((b"cache-control", cc))
+                if b"x-content-type-options" not in header_map:
+                    raw_headers.append((b"x-content-type-options", b"nosniff"))
+                if b"referrer-policy" not in header_map:
+                    raw_headers.append((b"referrer-policy", b"no-referrer"))
+                if b"x-frame-options" not in header_map:
+                    raw_headers.append((b"x-frame-options", b"DENY"))
+                if b"content-security-policy" not in header_map:
+                    raw_headers.append((b"content-security-policy", _DEFAULT_CSP))
+                message["headers"] = raw_headers
+
+                status = int(message.get("status", 200))
+                media_type = header_map.get(b"content-type", b"").split(b";", 1)[0].strip().lower()
+                cl_raw = header_map.get(b"content-length")
+                try:
+                    cl_int = int(cl_raw) if cl_raw is not None else -1
+                except ValueError:
+                    cl_int = -1
+                if (
+                    accepts_gzip
+                    and status >= 200
+                    and status not in (204, 206, 304)
+                    and b"content-encoding" not in header_map
+                    and media_type in _COMPRESSIBLE_MEDIA_TYPES
+                    and 1024 <= cl_int <= 32 * 1024 * 1024
+                ):
+                    pending_start = message
+                    buffered_etag = header_map.get(b"etag", b"")
+                    return
+                await send(message)
+                return
+
+            if message["type"] == "http.response.body" and pending_start is not None:
+                body_part = message.get("body", b"")
+                if body_part:
+                    buffered_chunks.append(body_part)
+                if message.get("more_body", False):
+                    return
+                raw_body = b"".join(buffered_chunks)
+                buffered_chunks.clear()
+                start_msg = pending_start
+                pending_start = None
+                gz = (
+                    _get_or_compress_static_asset(req_path, raw_body, buffered_etag)
+                    if is_hashed_asset
+                    else _gzip_fast(raw_body)
+                )
+                if len(gz) < len(raw_body):
+                    new_headers = []
+                    has_vary = False
+                    for k, v in start_msg["headers"]:
+                        lk = k.lower()
+                        if lk == b"content-length":
+                            continue
+                        if lk == b"vary":
+                            has_vary = True
+                            if b"accept-encoding" not in v.lower():
+                                v = v + b", Accept-Encoding"
+                        new_headers.append((k, v))
+                    if not has_vary:
+                        new_headers.append((b"vary", b"Accept-Encoding"))
+                    new_headers.append((b"content-encoding", b"gzip"))
+                    new_headers.append((b"content-length", str(len(gz)).encode("ascii")))
+                    start_msg["headers"] = new_headers
+                    await send(start_msg)
+                    await send({"type": "http.response.body", "body": gz, "more_body": False})
+                else:
+                    await send(start_msg)
+                    await send({"type": "http.response.body", "body": raw_body, "more_body": False})
+                return
+
             await send(message)
         await self.app(scope, incoming, secured_send)
 

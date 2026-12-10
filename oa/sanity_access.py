@@ -121,6 +121,7 @@ class AccessStore:
         self._ready = False
         self._ingestion = False
         self._cached = None
+        self._identities = {}
 
     def require_ready(self, *, ingestion=False):
         if type(ingestion) is not bool:
@@ -133,16 +134,15 @@ class AccessStore:
             self._ingestion = True
         if self._ready:
             return
-        rows = table_unique_indexes(self.db, self.db.schema, ("sanity_oa_data",))
+        rows = getattr(self.db, "_checked_oa_unique_indexes", None)
+        if rows is None:
+            rows = table_unique_indexes(self.db, self.db.schema, ("sanity_oa_data",))
         if not any(tuple(row["key_columns"]) == ("record_type", "workspace_key")
                    and row["predicate"] == "(workspace_key IS NOT NULL)" for row in rows):
             _error("AUTHORIZATION_SCHEMA")
         self._ready = True
 
-    def _identity(self, user_id, *, require_active=True):
-        if not _identifier(user_id):
-            _error("AUTHORIZATION_STATE_CORRUPT")
-        row = self.db.execute("SELECT * FROM {oa} WHERE record_type='SSO_IDENTITY' AND workspace_key=%s", (user_id,)).fetchone()
+    def _validate_identity_row(self, user_id, row, *, require_active=True):
         if row is None:
             _error("ACCOUNT_NOT_LINKED")
         payload, state = row["payload"], row["state"]
@@ -158,6 +158,20 @@ class AccessStore:
         if require_active and not state["enabled"]:
             _error("ACCOUNT_DISABLED")
         return {"user_id": user_id, "display_name": payload["display_name"]}
+
+    def _identity(self, user_id, *, require_active=True):
+        if not _identifier(user_id):
+            _error("AUTHORIZATION_STATE_CORRUPT")
+        cache_key = (user_id, bool(require_active))
+        cached = self._identities.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+        row = self.db.execute("SELECT * FROM {oa} WHERE record_type='SSO_IDENTITY' AND workspace_key=%s", (user_id,)).fetchone()
+        info = self._validate_identity_row(user_id, row, require_active=require_active)
+        self._identities[cache_key] = info
+        if require_active:
+            self._identities[(user_id, False)] = info
+        return dict(info)
 
     def require_actor(self, actor):
         if not isinstance(actor, Actor) or actor.auth_method != "sso":
@@ -187,7 +201,13 @@ class AccessStore:
         self.require_ready(ingestion=self._ingestion)
         if self._cached is not None:
             return self._cached
-        rows = self.db.execute("SELECT * FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s", (PREFIX + "%",)).fetchall()
+        all_rows = self.db.execute(
+            "SELECT * FROM {oa} WHERE (record_type='WS_CONFIG' AND workspace_key LIKE %s) "
+            "OR (record_type IN ('WS_PROJECT','WS_BLOCK') AND payload->>'registry_namespace'=%s)",
+            (PREFIX + "%", NAMESPACE),
+        ).fetchall()
+        rows = [r for r in all_rows if r["record_type"] == "WS_CONFIG"]
+        registry_rows = [r for r in all_rows if r["record_type"] in ("WS_PROJECT", "WS_BLOCK")]
         events = []
         for row in rows:
             event = row.get("payload")
@@ -332,14 +352,15 @@ class AccessStore:
                         req["decision_reason"] = "BLOCK_DELETED"
             else:
                 _error()
-        self._validate_registry(projects, blocks)
+        self._validate_registry(projects, blocks, rows=registry_rows)
         self._cached = {"revision": len(events), "projects": projects, "blocks": blocks,
                         "requests": requests, "grants": grants, "commands": commands}
         return self._cached
 
-    def _validate_registry(self, projects, blocks):
-        rows = self.db.execute("SELECT * FROM {oa} WHERE record_type IN ('WS_PROJECT','WS_BLOCK') "
-                               "AND payload->>'registry_namespace'=%s", (NAMESPACE,)).fetchall()
+    def _validate_registry(self, projects, blocks, *, rows=None):
+        if rows is None:
+            rows = self.db.execute("SELECT * FROM {oa} WHERE record_type IN ('WS_PROJECT','WS_BLOCK') "
+                                   "AND payload->>'registry_namespace'=%s", (NAMESPACE,)).fetchall()
         if len(rows) != len(projects) + len(blocks):
             _error()
         for row in rows:
@@ -442,9 +463,15 @@ class AccessStore:
         self._admin(actor)
         state = self._state()
         users = []
-        for row in self.db.execute("SELECT workspace_key FROM {oa} WHERE record_type='SSO_IDENTITY' ORDER BY workspace_key").fetchall():
+        for row in self.db.execute("SELECT * FROM {oa} WHERE record_type='SSO_IDENTITY' ORDER BY workspace_key").fetchall():
+            uid = row["workspace_key"]
+            if not _identifier(uid):
+                _error("AUTHORIZATION_STATE_CORRUPT")
             try:
-                users.append(self._identity(row["workspace_key"]))
+                info = self._validate_identity_row(uid, row, require_active=True)
+                self._identities[(uid, True)] = info
+                self._identities[(uid, False)] = info
+                users.append(dict(info))
             except ReviewError as exc:
                 if exc.code != "ACCOUNT_DISABLED":
                     raise
