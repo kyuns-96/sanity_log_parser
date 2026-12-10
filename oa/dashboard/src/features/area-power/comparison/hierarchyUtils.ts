@@ -13,18 +13,34 @@ export const baselineSchema = z.object({
   baseline_process: z.string().nullish(),
 })
 
+const numInt = z.union([z.number(), z.string()]).transform(Number).refine(value => Number.isSafeInteger(value) && value >= 0)
+
 export const hierarchySchema = z.object({
   upload_id: z.string(),
   snapshot_id: z.string().nullable(),
   hierarchy_separator: z.string(),
+  total_count: numInt.optional(),
+  matched_count: numInt.optional(),
+  max_depth: numInt.optional(),
+  exact_match: z.boolean().optional(),
+  has_more: z.boolean().optional(),
   items: z.array(z.object({
     path: z.string(),
     parent_path: z.string().nullable(),
-    depth: z.string().transform(Number).refine(value => Number.isSafeInteger(value) && value >= 0),
+    depth: numInt,
+    child_count: numInt.optional(),
     area: z.unknown().nullable(),
     logic_area: z.unknown().optional(),
     power_mw: z.unknown().nullable(),
   })),
+})
+
+export const validatePathsSchema = z.object({
+  upload_id: z.string(),
+  hierarchy_separator: z.string(),
+  total_count: numInt,
+  max_depth: numInt,
+  missing: z.array(z.string()),
 })
 
 export type Hierarchy = z.infer<typeof hierarchySchema>
@@ -41,6 +57,27 @@ export type TreeRow = {
 
 export const emptySelection: Selection = { block: '', net: '', version: '', corner: '', upload: '' }
 
+export function searchUploadHierarchy(
+  auth: Auth,
+  id: string,
+  params: { parent?: string; search?: string; exactPath?: string; offset?: number; limit?: number; includeMetrics?: boolean },
+  signal?: AbortSignal,
+) {
+  const qs = new URLSearchParams()
+  if (params.parent !== undefined) qs.set('parent', params.parent)
+  if (params.search) qs.set('search', params.search)
+  if (params.exactPath !== undefined) qs.set('exact_path', params.exactPath)
+  if (params.offset) qs.set('offset', String(params.offset))
+  if (params.limit) qs.set('limit', String(params.limit))
+  if (params.includeMetrics) qs.set('include_metrics', 'true')
+  const suffix = qs.toString()
+  return request(auth, `/uploads/${encodeURIComponent(id)}/hierarchy${suffix ? `?${suffix}` : ''}`, hierarchySchema, undefined, signal)
+}
+
+export function validateUploadHierarchyPaths(auth: Auth, id: string, paths: string[], signal?: AbortSignal) {
+  return request(auth, `/uploads/${encodeURIComponent(id)}/hierarchy/validate-paths`, validatePathsSchema, { paths }, signal)
+}
+
 export function useHierarchy(auth: Auth, id: string, refreshVersion: number) {
   const [state, setState] = useState<{ id: string; data: Hierarchy | null; error: string; loading: boolean }>({
     id: '', data: null, error: '', loading: false,
@@ -49,7 +86,7 @@ export function useHierarchy(auth: Auth, id: string, refreshVersion: number) {
     if (!id) { setState({ id, data: null, error: '', loading: false }); return }
     const controller = new AbortController()
     setState({ id, data: null, error: '', loading: true })
-    request(auth, `/uploads/${encodeURIComponent(id)}/hierarchy`, hierarchySchema, undefined, controller.signal)
+    searchUploadHierarchy(auth, id, { parent: '', limit: 50, includeMetrics: true }, controller.signal)
       .then(data => { if (!controller.signal.aborted) setState({ id, data, error: '', loading: false }) })
       .catch(cause => {
         if (!controller.signal.aborted) {

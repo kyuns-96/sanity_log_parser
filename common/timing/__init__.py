@@ -6,8 +6,11 @@ from common.timing.binary_pack import (
     DATIM_KIND_TRACES,
     DATIM_MAGIC,
     decode_timing_pack,
+    diff_timing_packs,
     encode_timing_pack,
     is_datim_pack,
+    query_timing_pack_endpoints,
+    read_timing_pack_trace,
     unpack_timing_pack_header,
 )
 from common.timing.models import (
@@ -54,6 +57,7 @@ __all__ = [
     "bucket_slack_ps",
     "build_qor_from_endpoints",
     "decode_timing_pack",
+    "diff_timing_packs",
     "encode_timing_pack",
     "evaluate_timing_spec",
     "is_datim_pack",
@@ -62,5 +66,7 @@ __all__ = [
     "parse_native_report_timing",
     "parse_paths_jsonl",
     "parse_qor_csv",
+    "query_timing_pack_endpoints",
+    "read_timing_pack_trace",
     "unpack_timing_pack_header",
 ]

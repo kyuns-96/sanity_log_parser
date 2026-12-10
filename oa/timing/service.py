@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import threading
 from typing import Any, Literal
 from uuid import UUID
 
@@ -16,7 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from common.area_power.analysis import advisory_lock, existing_dedupe
 from common.area_power.errors import DomainError
+from common.sanity_common import ReviewError
 from common.area_power.jsonutil import digest, dumps
+from common.db_crypto import AAD_ARTIFACT_BYTES, decrypt_blob, encrypt_tracking_payload
 from common.design_steps import design_step_order
 from common.timing import (
     TimingDrvSummary,
@@ -25,6 +28,7 @@ from common.timing import (
     TimingPathTrace,
     TimingSpecInput,
     build_qor_from_endpoints,
+    diff_timing_packs,
     encode_timing_pack,
     evaluate_timing_spec,
     parse_endpoints_csv,
@@ -32,6 +36,8 @@ from common.timing import (
     parse_native_report_timing,
     parse_paths_jsonl,
     parse_qor_csv,
+    query_timing_pack_endpoints,
+    read_timing_pack_trace,
 )
 from vwp_bridge.area_power.timing_ingest import (
     TimingPackIngestInput,
@@ -76,7 +82,7 @@ def get_timing_workspace(
         can_write = True
         try:
             service.authorize(conn, proj, write=True)
-        except DomainError:
+        except (DomainError, ReviewError):
             can_write = False
 
         blocks_rows = conn.execute(
@@ -246,6 +252,73 @@ def get_timing_version_detail(service: Any, tm_summary_id: UUID) -> dict[str, An
     }
 
 
+_TIMING_DECODE_SEMAPHORE = threading.Semaphore(2)
+
+
+def _load_authorized_timing_pack_bytes(service: Any, tm_summary_id: UUID) -> bytes:
+    """Authorize `tm_summary_id` and return decrypted `DATIM1` bytes (raises 404 if missing)."""
+    with service.db.connect() as conn:
+        row = service.db.record(conn, tm_summary_id, kind="tm_summary")
+        proj = service.db.record(conn, row["project_id"], kind="project")
+        service.authorize(conn, proj, write=False)
+        tp = (row.get("payload") or {}).get("timing_pack")
+        if not isinstance(tp, dict) or not tp.get("artifact_id"):
+            raise DomainError("No DATIM1 timing pack is attached to this version.", code="not_found", status_code=404)
+        art_id = UUID(str(tp["artifact_id"]))
+    return read_timing_artifact_binary(service, art_id)["bytes"]
+
+
+def query_timing_version_endpoints(
+    service: Any,
+    tm_summary_id: UUID,
+    *,
+    scenario: str | None = None,
+    check_type: str | None = None,
+    path_group: str | None = None,
+    viol_only: bool = True,
+    q: str = "",
+    offset: int = 0,
+    limit: int = 50,
+) -> dict[str, Any]:
+    with _TIMING_DECODE_SEMAPHORE:
+        raw = _load_authorized_timing_pack_bytes(service, tm_summary_id)
+        return query_timing_pack_endpoints(
+            raw,
+            scenario=scenario,
+            check_type=check_type,
+            path_group=path_group,
+            viol_only=viol_only,
+            query=q,
+            offset=offset,
+            limit=limit,
+        )
+
+
+def get_timing_version_trace(
+    service: Any,
+    tm_summary_id: UUID,
+    trace_index: int,
+) -> dict[str, Any]:
+    with _TIMING_DECODE_SEMAPHORE:
+        raw = _load_authorized_timing_pack_bytes(service, tm_summary_id)
+        return read_timing_pack_trace(raw, trace_index)
+
+
+def diff_timing_versions(
+    service: Any,
+    tm_summary_id: UUID,
+    baseline_tm_summary_id: UUID,
+    *,
+    status: str = "ALL",
+    offset: int = 0,
+    limit: int = 100,
+) -> dict[str, Any]:
+    with _TIMING_DECODE_SEMAPHORE:
+        base_raw = _load_authorized_timing_pack_bytes(service, baseline_tm_summary_id)
+        curr_raw = _load_authorized_timing_pack_bytes(service, tm_summary_id)
+        return diff_timing_packs(base_raw, curr_raw, status=status, offset=offset, limit=limit)
+
+
 def read_timing_artifact_binary(service: Any, artifact_id: UUID) -> dict[str, Any]:
     """Read raw `DATIM1` bytes from `di_design_artifact(artifact_kind='timing_map')` with zero OA decompression."""
     schema = service.db.raw.settings.db_schema
@@ -265,7 +338,9 @@ def read_timing_artifact_binary(service: Any, artifact_id: UUID) -> dict[str, An
         if row["area_project_id"]:
             proj = service.db.record(conn, row["area_project_id"], kind="project")
             service.authorize(conn, proj, write=False)
-        raw = bytes(row["artifact_bytes"])
+        elif not service.access.development:
+            raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+        raw = decrypt_blob(row["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
         return {
             "bytes": raw,
             "mime_type": row["mime_type"],
@@ -297,7 +372,7 @@ def save_timing_spec(
                 sql.SQL(
                     "UPDATE {} SET payload=%s::jsonb, revision=revision+1, updated_by=%s, updated_at=CURRENT_TIMESTAMP, state='active' WHERE id=%s"
                 ).format(tr_tbl),
-                (dumps(payload), actor, existing["id"]),
+                (dumps(encrypt_tracking_payload("tm_spec", payload)), actor, existing["id"]),
             )
             spec_id = str(existing["id"])
             rev = int(existing["revision"]) + 1

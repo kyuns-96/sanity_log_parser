@@ -121,11 +121,67 @@ async function dispatch(path: string, body: Payload | undefined, plain: boolean 
       mails: children.filter(row => row.record_type === 'triage_mail').map(row => ({ id: row.id, created_at: row.created_at, ...row.payload })),
       job: null, queue: null, worker: null, server_time: now() }
   }
+  const validatePaths = /^\/uploads\/([^/]+)\/hierarchy\/validate-paths$/.exec(route)
+  if (validatePaths && body) {
+    const upload = scopedUpload(decodeURIComponent(validatePaths[1]), visible)
+    const separator = text(upload.metadata.hierarchy_separator)
+    const allPaths = Object.keys(upload.rows)
+    const pathSet = new Set(allPaths)
+    const maxDepth = allPaths.reduce((m, p) => Math.max(m, p.split(separator).length - 1), 0)
+    const reqPaths = Array.isArray(body.paths) ? body.paths.map(text) : []
+    return {
+      upload_id: upload.id,
+      hierarchy_separator: separator,
+      total_count: allPaths.length,
+      max_depth: maxDepth,
+      missing: reqPaths.filter(p => !pathSet.has(p)),
+    }
+  }
   const hierarchy = /^\/uploads\/([^/]+)\/hierarchy$/.exec(route)
   if (hierarchy && !body) {
     const upload = scopedUpload(decodeURIComponent(hierarchy[1]), visible)
     const separator = text(upload.metadata.hierarchy_separator)
-    return { upload_id: upload.id, snapshot_id: upload.snapshot_id, hierarchy_separator: separator, items: Object.entries(upload.rows).map(([path, metrics]) => ({ path, parent_path: path.includes(separator) ? path.slice(0, path.lastIndexOf(separator)) : null, depth: String(path.split(separator).length - 1), area: metrics.total_area ?? null, logic_area: metrics.logic_area ?? null, power_mw: metrics.pwr_all_total_mw ?? null })) }
+    const allEntries = Object.entries(upload.rows)
+    const pathSet = new Set(allEntries.map(([p]) => p))
+    const childCounts = new Map<string, number>()
+    let maxDepth = 0
+    const normalized = allEntries.map(([path, metrics]) => {
+      const par = path.includes(separator) ? path.slice(0, path.lastIndexOf(separator)) : null
+      const parentPath = par && pathSet.has(par) ? par : null
+      const depth = path.split(separator).length - 1
+      if (depth > maxDepth) maxDepth = depth
+      if (parentPath) childCounts.set(parentPath, (childCounts.get(parentPath) || 0) + 1)
+      return { path, parent_path: parentPath, depth, area: metrics.total_area ?? null, logic_area: metrics.logic_area ?? null, power_mw: metrics.pwr_all_total_mw ?? null }
+    })
+    const parentParam = params.get('parent')
+    const searchParam = (params.get('search') || '').trim().toLowerCase()
+    const exactPath = params.get('exact_path')
+    const terms = searchParam ? searchParam.split(/\s+/).filter(Boolean) : []
+    const offset = Math.max(0, Number(params.get('offset') || '0') || 0)
+    const limit = Math.max(1, Math.min(200, Number(params.get('limit') || '50') || 50))
+    const filtered = normalized.filter(row => {
+      if (parentParam !== null && !terms.length) {
+        if (parentParam === '' ? row.parent_path !== null : row.parent_path !== parentParam) return false
+      }
+      if (terms.length && !terms.every(t => row.path.toLowerCase().includes(t))) return false
+      return true
+    })
+    const pageItems = filtered.slice(offset, offset + limit).map(row => ({
+      ...row,
+      depth: String(row.depth),
+      child_count: childCounts.get(row.path) || 0,
+    }))
+    return {
+      upload_id: upload.id,
+      snapshot_id: upload.snapshot_id,
+      hierarchy_separator: separator,
+      total_count: normalized.length,
+      matched_count: filtered.length,
+      max_depth: maxDepth,
+      exact_match: exactPath !== null ? pathSet.has(exactPath) : false,
+      has_more: offset + pageItems.length < filtered.length,
+      items: pageItems,
+    }
   }
   if (route === '/access' && !body) return { actor, is_admin: false, local_mode: false, source: 'synthetic_memory_demo', notice, projects: catalog.projects.filter(project => visible.has(project.area_id || '')).map(project => ({ id: project.id, name: project.name, blocks: project.blocks.map(block => ({ id: block.id, name: block.name })) })) }
   if (route === '/uploads' && !body) return { items: page(filterRows([...uploads.values()].filter(upload => visible.has(upload.project_id)).map(publicUpload), params), params) }

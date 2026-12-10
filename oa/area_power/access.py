@@ -67,9 +67,11 @@ class AreaAccess:
             if store is None:
                 raise ReviewError("AUTHORIZATION_NOT_IMPLEMENTED", "Area access is not configured")
             snapshot = store.snapshot(actor.user_id)
-            self.writable_projects = {grant["project_id"] for grant in snapshot["grants"]}
+            allowed = {grant["project_id"] for grant in snapshot["grants"]}
+            self.writable_projects = set(allowed)
             catalog = store.catalog()
-            projects, blocks = catalog["projects"], catalog["blocks"]
+            projects = [row for row in catalog["projects"] if row["id"] in allowed]
+            blocks = [row for row in catalog["blocks"] if row["project_id"] in allowed]
             self.is_admin = snapshot["is_admin"]
         self.projects = {row["id"]: {"id": row["id"], "name": row["name"], "blocks": []}
                          for row in projects}

@@ -11,7 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from common.area_power.config import Settings
 from common.area_power.db import Database
@@ -89,7 +89,11 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
     authorization_scope = contextmanager(authorized_dependency)
 
     def json(value, status_code=200):
-        return JSONResponse(public(value), status_code=status_code)
+        return JSONResponse(
+            public(value),
+            status_code=status_code,
+            headers={"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"},
+        )
 
     def reauthenticated(request, actor):
         current = authenticated_dependency(request)
@@ -161,8 +165,21 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
         with context.db.connect() as conn:
             return json(context.db.upload(conn, identifier))
 
+    class ValidateHierarchyPathsInput(BaseModel):
+        paths: list[str] = Field(default_factory=list, max_length=2000)
+
     @router.get("/uploads/{identifier}/hierarchy")
-    def hierarchy(identifier: UUID, request: Request, actor=Depends(authenticated_dependency)):
+    def hierarchy(
+        identifier: UUID,
+        request: Request,
+        parent: str | None = Query(default=None),
+        search: str = Query(default="", max_length=512),
+        exact_path: str | None = Query(default=None, max_length=2048),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=50, ge=1, le=200),
+        include_metrics: bool = Query(default=False),
+        actor=Depends(authenticated_dependency),
+    ):
         from common.area_power.analysis import validate_frozen_upload
 
         raw = Database(Settings.from_env())
@@ -176,7 +193,46 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
             upload = raw.upload(conn, identifier, include_blob=True)
             base_upload = load_base_upload(raw, conn, upload)
         validate_frozen_upload(selected, upload)
-        response = json(Service(raw).upload_hierarchy(upload, base_upload=base_upload))
+        response = json(
+            Service(raw).upload_hierarchy(
+                upload,
+                base_upload=base_upload,
+                parent=parent,
+                search=search,
+                exact_path=exact_path,
+                offset=offset,
+                limit=limit,
+                include_metrics=include_metrics,
+            )
+        )
+
+        with authorized_service(request, actor, raw, reauth=True) as (context, _):
+            with context.db.connect() as conn:
+                current = context.ready_upload(conn, identifier)
+                validate_frozen_upload(upload, current)
+            return response
+
+    @router.post("/uploads/{identifier}/hierarchy/validate-paths")
+    def validate_hierarchy_paths(
+        identifier: UUID,
+        body: ValidateHierarchyPathsInput,
+        request: Request,
+        actor=Depends(authenticated_dependency),
+    ):
+        from common.area_power.analysis import validate_frozen_upload
+        from oa.sanity_access import require_mutation_request
+        require_mutation_request(request)
+
+        raw = Database(Settings.from_env())
+        with authorized_service(request, actor, raw) as (context, _):
+            with context.db.connect() as conn:
+                selected = context.ready_upload(conn, identifier)
+
+        with raw.connect() as conn:
+            upload = raw.upload(conn, identifier, include_blob=True)
+            base_upload = load_base_upload(raw, conn, upload)
+        validate_frozen_upload(selected, upload)
+        response = json(Service(raw).validate_upload_hierarchy_paths(upload, body.paths, base_upload=base_upload))
 
         with authorized_service(request, actor, raw, reauth=True) as (context, _):
             with context.db.connect() as conn:

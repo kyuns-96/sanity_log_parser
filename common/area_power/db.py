@@ -11,6 +11,16 @@ from psycopg.types.json import Jsonb, set_json_dumps, set_json_loads
 from .config import Settings
 from .errors import ConfigurationError, DomainError
 from .jsonutil import digest, dumps, loads
+from common.db_crypto import (
+    AAD_AREA_CSV_BYTES,
+    decrypt_blob,
+    encrypt_blob,
+    encrypt_csv_json_column,
+    encrypt_json_object,
+    encrypt_tracking_payload,
+    is_db_encryption_enabled,
+    loads_maybe_decrypt,
+)
 
 
 RECORD_FIELDS = frozenset("id record_type entity_id revision payload_schema_version row_version parent_id previous_id project_id version_id block_id snapshot_id condition_key selection_scope upload_id baseline_upload_id dedupe_key state payload created_by updated_by job_kind consumer_server claim_owner claimed_at started_at finished_at error_detail read_at read_by acknowledged_at acknowledged_by resolved_at resolved_by resolution_note".split())
@@ -57,7 +67,7 @@ class Database:
         except psycopg.Error:
             raise ConfigurationError("Database connection is unavailable") from None
         set_json_dumps(dumps, conn)
-        set_json_loads(loads, conn)
+        set_json_loads(loads_maybe_decrypt, conn)
         try:
             with conn:
                 yield conn
@@ -152,18 +162,34 @@ class Database:
         id = fields.pop("id", None) or uuid4()
         values = dict(id=id, record_type=record_type, entity_id=id, state="active", payload=payload, created_by=actor, updated_by=actor)
         values.update(fields)
+        if is_db_encryption_enabled():
+            if values.get("payload") is not None:
+                values["payload"] = encrypt_tracking_payload(record_type, values["payload"])
+            if values.get("error_detail") is not None:
+                values["error_detail"] = encrypt_json_object(values["error_detail"])
         return self._insert(conn, "di_area_power_tracking_record", values)
 
     def update_record(self, conn, id, actor, *, expected_row_version=None, **fields):
         if not fields or set(fields) - RECORD_FIELDS or set(fields) & {"id", "record_type", "entity_id", "revision", "row_version", "created_by", "updated_by"}:
             raise ValueError("Invalid tracking update")
-        assignments = [sql.SQL("{} = %s").format(sql.Identifier(key)) for key in fields]
+        prepared = dict(fields)
+        if is_db_encryption_enabled():
+            if prepared.get("payload") is not None:
+                rt_row = conn.execute(
+                    sql.SQL("SELECT record_type FROM {} WHERE id = %s").format(self.table("di_area_power_tracking_record")),
+                    (id,),
+                ).fetchone()
+                rt_val = rt_row["record_type"] if rt_row else ""
+                prepared["payload"] = encrypt_tracking_payload(rt_val, prepared["payload"])
+            if prepared.get("error_detail") is not None:
+                prepared["error_detail"] = encrypt_json_object(prepared["error_detail"])
+        assignments = [sql.SQL("{} = %s").format(sql.Identifier(key)) for key in prepared]
         assignments.extend([
             sql.SQL("row_version = row_version + 1"),
             sql.SQL("updated_at = GREATEST(created_at, CURRENT_TIMESTAMP)"),
             sql.SQL("updated_by = %s"),
         ])
-        params = [_value(key, value) for key, value in fields.items()] + [actor, id]
+        params = [_value(key, value) for key, value in prepared.items()] + [actor, id]
         query = sql.SQL("UPDATE {} SET {} WHERE id = %s").format(self.table("di_area_power_tracking_record"), sql.SQL(", ").join(assignments))
         if expected_row_version is not None:
             query += sql.SQL(" AND row_version = %s")
@@ -181,6 +207,8 @@ class Database:
         row = conn.execute(query, (id,)).fetchone()
         if row is None:
             raise DomainError("Upload not found", "not_found", 404)
+        if include_blob and row.get("csv_gzip") is not None:
+            row["csv_gzip"] = decrypt_blob(row["csv_gzip"], aad=AAD_AREA_CSV_BYTES)
         return row
 
     def uploads(self, conn, *, project_id=None, version_id=None, block_id=None, snapshot_id=None, state=None, limit=100, offset=0):
@@ -192,7 +220,16 @@ class Database:
     def insert_upload(self, conn, **fields):
         if set(fields) - UPLOAD_FIELDS:
             raise ValueError("Unknown upload column")
-        return self._insert(conn, "di_area_power_csv", fields, upload=True)
+        prepared = dict(fields)
+        if is_db_encryption_enabled():
+            if prepared.get("csv_gzip") is not None:
+                enc_csv = encrypt_blob(prepared["csv_gzip"], aad=AAD_AREA_CSV_BYTES)
+                prepared["csv_gzip"] = enc_csv
+                prepared["compressed_byte_length"] = len(enc_csv)
+            for jcol in ("analysis_conditions", "input_contract", "root_summary", "validation_report", "error_detail"):
+                if prepared.get(jcol) is not None:
+                    prepared[jcol] = encrypt_csv_json_column(jcol, prepared[jcol])
+        return self._insert(conn, "di_area_power_csv", prepared, upload=True)
 
     def _insert(self, conn, table, values, upload=False):
         query = sql.SQL("INSERT INTO {} ({}) VALUES ({}) RETURNING {}").format(
@@ -269,7 +306,7 @@ class Database:
                 "updated_by = %s "
                 "WHERE id = %s AND row_version = %s RETURNING *"
             ).format(self.table("di_area_power_tracking_record")),
-                (state, _value("error_detail", error), row["consumer_server"], job_id, row["row_version"]),
+                (state, _value("error_detail", encrypt_json_object(error) if error is not None else None), row["consumer_server"], job_id, row["row_version"]),
             ).fetchone()
             if updated is None:
                 raise DomainError("Record changed or no longer exists; refresh before saving", "conflict", 409)
@@ -320,7 +357,7 @@ class Database:
                 self.table("di_area_power_tracking_record"),
                 self.table("di_area_power_tracking_record"),
                 self.table("di_area_power_tracking_record"),
-            ), (row_id, row_id, worker_state, Jsonb(payload, dumps=dumps), consumer_server, consumer_server, key)).fetchone()
+            ), (row_id, row_id, worker_state, Jsonb(encrypt_tracking_payload("worker_heartbeat", payload), dumps=dumps), consumer_server, consumer_server, key)).fetchone()
 
     def worker_heartbeat(self, conn, consumer_server):
         key = self.worker_heartbeat_key(consumer_server)

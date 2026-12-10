@@ -4,11 +4,14 @@ import { type DensityMapMode } from '../densityMap'
 import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from '../cellPack'
 import {
   buildDemoCellNamePackStore,
-  loadCellNamePackStore,
+  createRemoteCellNamePackStore,
   type CellKindFilter,
   type CellNamePackStore,
+  type RemoteCellSearchRequest,
+  type RemoteCellSearchResponse,
   type ResolvedCellNameEntry,
 } from '../cellNamePack'
+import { createArtifactBatchedSliceFetcher } from '../packSliceClient'
 import { buildDemoPinPackStore, loadPinPackStore, type PinPackStore } from '../pinPack'
 import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from '../routingPack'
 import {
@@ -31,23 +34,6 @@ function createArtifactBytesFetcher(request: AuthRequestFn) {
   return async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
     const blob = await request<Blob>(
       `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
-      undefined,
-      'blob',
-      sig,
-    )
-    return blob.arrayBuffer()
-  }
-}
-
-function createArtifactSliceFetcher(request: AuthRequestFn) {
-  return async (
-    artifactId: string,
-    byteOffset: number,
-    byteLength: number,
-    sig?: AbortSignal,
-  ): Promise<ArrayBuffer> => {
-    const blob = await request<Blob>(
-      `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content?offset=${byteOffset}&length=${byteLength}`,
       undefined,
       'blob',
       sig,
@@ -161,7 +147,8 @@ export function useCoreFloorplanPackLoaders({
     }
     if (!cp) return
     const fetchBytes = createArtifactBytesFetcher(request)
-    return loadDisposableAsync(setCellPackStore, sig => loadCellPackStore(cp, fetchBytes, sig), setCellPackLoading)
+    const fetchSlices = createArtifactBatchedSliceFetcher(request)
+    return loadDisposableAsync(setCellPackStore, sig => loadCellPackStore(cp, fetchBytes, sig, fetchSlices), setCellPackLoading)
   }, [demo, request, detail?.cell_pack, detail?.scene, requireCellPackSummaryInDemo])
 
   useEffect(() => {
@@ -221,10 +208,24 @@ export function useCoreFloorplanPackLoaders({
       return () => demoNames.dispose()
     }
     if (!cnp) return
-    const fetchBytes = createArtifactBytesFetcher(request)
-    const fetchSlice = createArtifactSliceFetcher(request)
-    return loadDisposableAsync(setCellNamePackStore, sig => loadCellNamePackStore(cnp, fetchBytes, fetchSlice, sig))
-  }, [demo, request, detail?.cell_name_pack, detail?.scene, cellPackStore])
+    const fpId = detail?.fp_version?.id
+    if (!fpId) return
+    const remoteStore = createRemoteCellNamePackStore(
+      cnp,
+      sc,
+      (req: RemoteCellSearchRequest, sig?: AbortSignal) =>
+        request<RemoteCellSearchResponse>(
+          `/api/floorplan/versions/${encodeURIComponent(fpId)}/cells/search`,
+          req as unknown as Record<string, unknown>,
+          undefined,
+          sig,
+        ),
+    )
+    replaceDisposable(setCellNamePackStore, remoteStore)
+    return () => {
+      remoteStore.dispose()
+    }
+  }, [demo, request, detail?.fp_version?.id, detail?.cell_name_pack, detail?.scene, cellPackStore])
 
   useEffect(() => {
     const pp = detail?.pin_pack
@@ -244,7 +245,8 @@ export function useCoreFloorplanPackLoaders({
     }
     if (!pp) return
     const fetchBytes = createArtifactBytesFetcher(request)
-    return loadDisposableAsync(setPinPackStore, sig => loadPinPackStore(pp, fetchBytes, sig))
+    const fetchSlices = createArtifactBatchedSliceFetcher(request)
+    return loadDisposableAsync(setPinPackStore, sig => loadPinPackStore(pp, fetchBytes, sig, fetchSlices))
   }, [demo, request, detail?.pin_pack, detail?.scene, cellPackStore])
 
   useEffect(() => {
@@ -269,7 +271,8 @@ export function useCoreFloorplanPackLoaders({
     setCtsPackLoading(true)
     setCtsPackStore(null)
     const fetchBytes = createArtifactBytesFetcher(request)
-    void loadCtsPackStore(ctsSummary, fetchBytes, ctrl.signal)
+    const fetchSlices = createArtifactBatchedSliceFetcher(request)
+    void loadCtsPackStore(ctsSummary, fetchBytes, ctrl.signal, fetchSlices)
       .then(store => {
         if (!ctrl.signal.aborted) {
           setCtsPackStore(store)
@@ -308,7 +311,8 @@ export function useCoreFloorplanPackLoaders({
       return
     }
     const fetchBytes = createArtifactBytesFetcher(request)
-    return loadDisposableAsync(setRoutingPackStore, sig => loadRoutingPackStore(rtgSummary, fetchBytes, sig))
+    const fetchSlices = createArtifactBatchedSliceFetcher(request)
+    return loadDisposableAsync(setRoutingPackStore, sig => loadRoutingPackStore(rtgSummary, fetchBytes, sig, { fetchSlices }))
   }, [demo, request, detail?.routing_pack, detail?.scene, routingPackNeeded])
 }
 
@@ -424,6 +428,7 @@ export function useFloorplanPackLoaders({
       return
     }
     const fetchBytes = createArtifactBytesFetcher(auth.request)
-    return loadDisposableAsync(setCompareCellPackStore, sig => loadCellPackStore(cmpPack, fetchBytes, sig))
+    const fetchSlices = createArtifactBatchedSliceFetcher(auth.request)
+    return loadDisposableAsync(setCompareCellPackStore, sig => loadCellPackStore(cmpPack, fetchBytes, sig, fetchSlices))
   }, [atlas.demo, auth.request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
 }

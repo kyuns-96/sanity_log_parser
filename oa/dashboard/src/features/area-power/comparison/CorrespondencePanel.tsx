@@ -4,7 +4,7 @@ import { date, recordSchema, request, type Auth, type TrackingRecord, type Uploa
 import { Button, Field } from '../components/workspace'
 import { mappingCsv, readMappingCsv, validateMappingDraft, type MappingDraft } from '../mappingCsv'
 import { MappingSuggestions } from '../MappingSuggestions'
-import type { Hierarchy } from './hierarchyUtils'
+import { validateUploadHierarchyPaths, type Hierarchy } from './hierarchyUtils'
 import { PathPicker } from './PathPicker'
 
 interface HierarchyLoadState {
@@ -66,12 +66,16 @@ export function CorrespondencePanel({
 
   const [baselinePath, setBaselinePath] = useState('')
   const [currentPath, setCurrentPath] = useState('')
+  const [validBaselinePath, setValidBaselinePath] = useState(false)
+  const [validCurrentPath, setValidCurrentPath] = useState(false)
   const [mappingScope, setMappingScope] = useState<'node' | 'subtree'>('subtree')
   const [mappingDraftPage, setMappingDraftPage] = useState(0)
 
   useEffect(() => {
     setBaselinePath('')
     setCurrentPath('')
+    setValidBaselinePath(false)
+    setValidCurrentPath(false)
     setMappingDraftPage(0)
   }, [selectedCurrent.id, selectedBefore.id])
 
@@ -81,15 +85,26 @@ export function CorrespondencePanel({
     }
   }, [open])
 
-  const validBaselinePath = !beforeHierarchy.loading && !beforeHierarchy.error && !!beforeHierarchy.data?.items.some(row => row.path === baselinePath)
-  const validCurrentPath = !currentHierarchy.loading && !currentHierarchy.error && !!currentHierarchy.data?.items.some(row => row.path === currentPath)
+  async function validateDraftServer(rows: MappingDraft[]) {
+    const beforePaths = Array.from(new Set(rows.map(r => r.baselinePath)))
+    const currentPaths = Array.from(new Set(rows.map(r => r.currentPath)))
+    const [bRes, cRes] = await Promise.all([
+      validateUploadHierarchyPaths(auth, selectedBefore.id, beforePaths),
+      validateUploadHierarchyPaths(auth, selectedCurrent.id, currentPaths),
+    ])
+    const bMissing = new Set(bRes.missing)
+    const cMissing = new Set(cRes.missing)
+    const beforeValid = new Set(beforePaths.filter(p => !bMissing.has(p)))
+    const currentValid = new Set(currentPaths.filter(p => !cMissing.has(p)))
+    validateMappingDraft(rows, beforeValid, currentValid)
+  }
 
   async function saveMapping() {
     if (!mappingDraft.length) throw new Error('양쪽 실행과 대응 경로를 선택하세요.')
     if (!beforeHierarchy.data || !currentHierarchy.data || beforeHierarchy.loading || currentHierarchy.loading || beforeHierarchy.error || currentHierarchy.error) {
       throw new Error('양쪽 경로 조회를 완료한 뒤 저장하세요.')
     }
-    validateMappingDraft(mappingDraft, new Set(beforeHierarchy.data.items.map(row => row.path)), new Set(currentHierarchy.data.items.map(row => row.path)))
+    await validateDraftServer(mappingDraft)
     const payload: Record<string, unknown> = {
       rules: mappingDraft.map(row => ({ kind: 'one_to_one', scope: row.scope, baseline_paths: [row.baselinePath], current_paths: [row.currentPath] })),
     }
@@ -134,7 +149,8 @@ export function CorrespondencePanel({
     if (!alive.current) return
     if (input !== mappingInputs.current) throw new Error('실행 선택이 바뀌었습니다. 현재 양쪽 실행에서 CSV를 다시 가져오세요.')
     const rows = readMappingCsv(source)
-    validateMappingDraft(rows, new Set(beforeHierarchy.data.items.map(row => row.path)), new Set(currentHierarchy.data.items.map(row => row.path)))
+    await validateDraftServer(rows)
+    if (!alive.current || input !== mappingInputs.current) return
     onMappingDraftChange(rows)
     setMappingDraftPage(0)
     onMappingIdChange('')
@@ -168,8 +184,8 @@ export function CorrespondencePanel({
       </div>
       <p className="muted">UTF-8 CSV · baseline_path,current_path,scope · 한 행에 1:1 대응 하나, scope는 node 또는 subtree입니다. 템플릿에는 작성 중인 대응 또는 선택한 경로가 포함됩니다. 가져오기는 작성 중인 목록 전체를 교체하며, 모든 행을 검증한 뒤 적용합니다. 대응 저장을 눌러야 서버에 저장됩니다.</p>
       <div className="mapping-controls">
-        <PathPicker key={`baseline:${selectedBefore.id}`} label="기준 경로" hierarchy={beforeHierarchy} value={baselinePath} onChange={setBaselinePath} onReload={onReloadHierarchy} disabled={busy} />
-        <PathPicker key={`current:${selectedCurrent.id}`} label="현재 경로" hierarchy={currentHierarchy} value={currentPath} onChange={setCurrentPath} onReload={onReloadHierarchy} disabled={busy} />
+        <PathPicker key={`baseline:${selectedBefore.id}`} auth={auth} label="기준 경로" hierarchy={beforeHierarchy} value={baselinePath} onChange={setBaselinePath} onValidChange={setValidBaselinePath} onReload={onReloadHierarchy} disabled={busy} />
+        <PathPicker key={`current:${selectedCurrent.id}`} auth={auth} label="현재 경로" hierarchy={currentHierarchy} value={currentPath} onChange={setCurrentPath} onValidChange={setValidCurrentPath} onReload={onReloadHierarchy} disabled={busy} />
       </div>
       <div className="mapping-actions">
         <Field label="대응 범위">

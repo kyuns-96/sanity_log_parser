@@ -12,6 +12,8 @@ from common.area_power.binary_pack import (
     encode_daap_power_layer,
     is_daap_pack,
     is_daap_power_layer,
+    read_daap_hier_names,
+    read_daap_hierarchy_columns,
 )
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest
@@ -339,6 +341,225 @@ def read_layered_hierarchy(upload: dict[str, Any], maximum: int, *, base_upload:
         p_row = power_rows.get(item["path"])
         merged.append({**item, "power_mw": p_row["pwr_all_total_mw"] if p_row else None})
     return metadata, merged
+
+
+def _safe_dec(raw: str | None) -> Decimal | None:
+    if raw is None:
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    try:
+        return Decimal(s)
+    except Exception:
+        return None
+
+
+def _stream_legacy_csv_columns(
+    blob: bytes,
+    wanted_cols: tuple[str, ...],
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Stream-parse legacy `.csv.gz` (or raw CSV) extracting only `hier_name` + `wanted_cols`."""
+    stream_io: Any
+    if blob.startswith(b"\x1f\x8b"):
+        stream_io = gzip.GzipFile(fileobj=io.BytesIO(blob), mode="rb")
+    else:
+        stream_io = io.BytesIO(blob)
+    text_io = io.TextIOWrapper(stream_io, encoding="utf-8-sig", newline="")
+    reader = csv.reader(text_io)
+    header = next(reader, None)
+    if not header:
+        return [], {}
+    idx_map = {name.strip(): i for i, name in enumerate(header)}
+    hier_idx = idx_map.get("hier_name")
+    if hier_idx is None:
+        raise DomainError("Uploaded CSV is missing hier_name column.", code="invalid_csv")
+    col_indices = [(c, idx_map[c]) for c in wanted_cols if c in idx_map]
+    hiers: list[str] = []
+    cols: dict[str, list[str]] = {c: [] for c, _ in col_indices}
+    for row in reader:
+        if not row or hier_idx >= len(row):
+            continue
+        hiers.append(row[hier_idx].strip())
+        for c, ci in col_indices:
+            cols[c].append(row[ci].strip() if ci < len(row) else "")
+    return hiers, cols
+
+
+def _load_hierarchy_paths_and_metrics(
+    upload: dict[str, Any],
+    maximum: int,
+    *,
+    base_upload: dict[str, Any] | None,
+    include_metrics: bool,
+) -> tuple[UploadMetadata, list[str], dict[str, list[str]], dict[str, str] | None]:
+    """Low-RAM loader returning `(metadata, hiers, base_metric_cols, power_by_path)` without full CSV rebuild."""
+    metadata = UploadMetadata.model_validate(upload["input_contract"]["metadata"])
+    is_pwr = is_power_layer_upload(upload)
+    if is_pwr and base_upload is None:
+        raise DomainError("Area base upload is required to read a power-layer upload.", code="stored_upload_mismatch")
+    target = base_upload if is_pwr else upload
+    assert target is not None
+    t_blob = bytes(target["csv_gzip"])
+
+    if not include_metrics:
+        if is_daap_pack(t_blob):
+            hiers = read_daap_hier_names(t_blob, maximum)
+        else:
+            hiers, _ = _stream_legacy_csv_columns(t_blob, ())
+        return metadata, hiers, {}, None
+
+    wanted_base = ("total_area", "logic_area") if is_pwr else ("total_area", "logic_area", "pwr_all_total_mw")
+    if is_daap_pack(t_blob):
+        hiers, cols = read_daap_hierarchy_columns(t_blob, maximum, wanted_cols=wanted_base)
+    else:
+        hiers, cols = _stream_legacy_csv_columns(t_blob, wanted_base)
+
+    power_by_path: dict[str, str] | None = None
+    if is_pwr:
+        p_blob = bytes(upload["csv_gzip"])
+        if is_daap_pack(p_blob):
+            p_hiers, p_cols = read_daap_hierarchy_columns(
+                p_blob,
+                maximum,
+                wanted_cols=("pwr_all_total_mw",),
+                base_hiers=hiers,
+            )
+            p_vals = p_cols.get("pwr_all_total_mw") or []
+            power_by_path = {p_hiers[i]: p_vals[i] for i in range(min(len(p_hiers), len(p_vals)))}
+        else:
+            p_hiers, p_cols = _stream_legacy_csv_columns(p_blob, ("pwr_all_total_mw",))
+            p_vals = p_cols.get("pwr_all_total_mw") or []
+            power_by_path = {p_hiers[i]: p_vals[i] for i in range(min(len(p_hiers), len(p_vals)))}
+    return metadata, hiers, cols, power_by_path
+
+
+def query_layered_hierarchy(
+    upload: dict[str, Any],
+    maximum: int,
+    *,
+    base_upload: dict[str, Any] | None = None,
+    parent: str | None = None,
+    search: str = "",
+    exact_path: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
+    include_metrics: bool = False,
+) -> dict[str, Any]:
+    """Bounded, low-RAM hierarchy search & 1-depth lazy tree query (never dumps full CSV tree)."""
+    metadata, hiers, cols, power_by_path = _load_hierarchy_paths_and_metrics(
+        upload,
+        maximum,
+        base_upload=base_upload,
+        include_metrics=include_metrics,
+    )
+    sep = metadata.hierarchy_separator or "/"
+    path_set = set(hiers)
+    parent_of: list[str | None] = []
+    depth_of: list[int] = []
+    child_counts: dict[str, int] = {}
+    max_depth = 0
+    for p in hiers:
+        if sep in p:
+            par = p.rsplit(sep, 1)[0]
+            if par not in path_set:
+                par = None
+        else:
+            par = None
+        d = p.count(sep)
+        if d > max_depth:
+            max_depth = d
+        parent_of.append(par)
+        depth_of.append(d)
+        if par is not None:
+            child_counts[par] = child_counts.get(par, 0) + 1
+
+    exact_match = (exact_path in path_set) if exact_path is not None else False
+    q_terms = [t for t in search.strip().lower().split() if t]
+    want_parent_mode = (parent is not None) and (not q_terms)
+
+    matched_indices: list[int] = []
+    for idx, p in enumerate(hiers):
+        if want_parent_mode:
+            par = parent_of[idx]
+            if parent == "":
+                if par is not None:
+                    continue
+            else:
+                if par != parent:
+                    continue
+        if q_terms:
+            low = p.lower()
+            if not all(term in low for term in q_terms):
+                continue
+        matched_indices.append(idx)
+
+    total_matched = len(matched_indices)
+    page_indices = matched_indices[offset : offset + limit]
+    area_col = cols.get("total_area")
+    logic_col = cols.get("logic_area")
+    pwr_col = cols.get("pwr_all_total_mw")
+
+    items: list[dict[str, Any]] = []
+    for idx in page_indices:
+        p = hiers[idx]
+        item: dict[str, Any] = {
+            "path": p,
+            "parent_path": parent_of[idx],
+            "depth": depth_of[idx],
+            "child_count": child_counts.get(p, 0),
+        }
+        if include_metrics:
+            item["area"] = _safe_dec(area_col[idx]) if area_col and idx < len(area_col) else None
+            item["logic_area"] = _safe_dec(logic_col[idx]) if logic_col and idx < len(logic_col) else None
+            if power_by_path is not None:
+                item["power_mw"] = _safe_dec(power_by_path.get(p))
+            else:
+                item["power_mw"] = _safe_dec(pwr_col[idx]) if pwr_col and idx < len(pwr_col) else None
+        else:
+            item["area"] = None
+            item["logic_area"] = None
+            item["power_mw"] = None
+        items.append(item)
+
+    return {
+        "upload_id": upload["id"],
+        "snapshot_id": upload["snapshot_id"],
+        "hierarchy_separator": sep,
+        "total_count": len(hiers),
+        "matched_count": total_matched,
+        "max_depth": max_depth,
+        "exact_match": exact_match,
+        "has_more": (offset + len(items)) < total_matched,
+        "items": items,
+    }
+
+
+def validate_layered_hierarchy_paths(
+    upload: dict[str, Any],
+    maximum: int,
+    paths: list[str],
+    *,
+    base_upload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fast low-RAM existence validation for correspondence mapping drafts/CSV imports."""
+    metadata, hiers, _, _ = _load_hierarchy_paths_and_metrics(
+        upload,
+        maximum,
+        base_upload=base_upload,
+        include_metrics=False,
+    )
+    sep = metadata.hierarchy_separator or "/"
+    path_set = set(hiers)
+    max_depth = max((p.count(sep) for p in hiers), default=0)
+    missing = [p for p in paths if p not in path_set]
+    return {
+        "upload_id": upload["id"],
+        "hierarchy_separator": sep,
+        "total_count": len(hiers),
+        "max_depth": max_depth,
+        "missing": missing,
+    }
 
 
 def read_layered_observations(

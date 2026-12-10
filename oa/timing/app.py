@@ -23,11 +23,13 @@ from oa.sanity_access import require_mutation_request
 from oa.timing.service import (
     TimingSdcLookupInput,
     TimingWebUploadInput,
+    diff_timing_versions,
     get_timing_version_detail,
+    get_timing_version_trace,
     get_timing_workspace,
     ingest_timing_web_upload,
     lookup_timing_sdc_snippets,
-    read_timing_artifact_binary,
+    query_timing_version_endpoints,
     save_timing_spec,
 )
 
@@ -59,7 +61,11 @@ def create_timing_router(authorized_dependency, authenticated_dependency=None):
     router = APIRouter(prefix="/api/timing", route_class=SafeAreaRoute)
 
     def json_resp(value: Any, status_code: int = 200) -> JSONResponse:
-        return JSONResponse(_timing_json(value), status_code=status_code)
+        return JSONResponse(
+            _timing_json(value),
+            status_code=status_code,
+            headers={"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"},
+        )
 
     def context(request: Request, identity=Depends(authorized_dependency, scope="function")):
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -93,21 +99,71 @@ def create_timing_router(authorized_dependency, authenticated_dependency=None):
         svc, _ = ctx
         return json_resp(get_timing_version_detail(svc, tm_summary_id))
 
+    @router.get("/versions/{tm_summary_id}/endpoints")
+    def timing_version_endpoints_route(
+        tm_summary_id: UUID,
+        scenario: str | None = Query(default=None, max_length=120),
+        check_type: str | None = Query(default=None, max_length=32),
+        path_group: str | None = Query(default=None, max_length=120),
+        viol_only: bool = Query(default=True),
+        q: str = Query(default="", max_length=256),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=50, ge=1, le=200),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(
+            query_timing_version_endpoints(
+                svc,
+                tm_summary_id,
+                scenario=scenario,
+                check_type=check_type,
+                path_group=path_group,
+                viol_only=viol_only,
+                q=q,
+                offset=offset,
+                limit=limit,
+            )
+        )
+
+    @router.get("/versions/{tm_summary_id}/traces/{trace_index}")
+    def timing_version_trace_route(
+        tm_summary_id: UUID,
+        trace_index: int,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(get_timing_version_trace(svc, tm_summary_id, trace_index))
+
+    @router.get("/versions/{tm_summary_id}/diff")
+    def timing_version_diff_route(
+        tm_summary_id: UUID,
+        baseline_id: UUID = Query(...),
+        status: str = Query(default="ALL", pattern="^(ALL|NEW|WORSENED|IMPROVED|FIXED|UNCHANGED)$"),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=200),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(
+            diff_timing_versions(
+                svc,
+                tm_summary_id,
+                baseline_id,
+                status=status,
+                offset=offset,
+                limit=limit,
+            )
+        )
+
     @router.get("/artifacts/{artifact_id}/content")
     def timing_artifact_content_route(artifact_id: UUID, request: Request, ctx=Depends(context)):
-        svc, _ = ctx
-        result = read_timing_artifact_binary(svc, artifact_id)
-        etag = f'"{result["etag"]}"'
-        if request.headers.get("if-none-match") == etag:
-            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, max-age=300"})
-        return Response(
-            content=result["bytes"],
-            media_type="application/octet-stream",
-            headers={
-                "ETag": etag,
-                "Cache-Control": "private, max-age=300",
-                "X-Content-Type-Options": "nosniff",
-            },
+        # Raw DATIM1 pack downloads are disabled to prevent F12 full-design extraction;
+        # browsers use bounded `/versions/{id}/endpoints`, `/traces/{idx}`, and `/diff`.
+        raise DomainError(
+            "Direct download of raw DATIM1 packs is disabled; use paginated timing APIs.",
+            code="timing_raw_pack_disabled",
+            status_code=403,
         )
 
     @router.post("/projects/{project_id}/blocks/{block_id}/spec")

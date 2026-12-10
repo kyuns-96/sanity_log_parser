@@ -726,3 +726,153 @@ def decode_daap(
     if len(csv_bytes) != declared_len:
         raise DomainError("Decoded DAAP1 CSV byte length mismatch.", code="invalid_csv")
     return csv_bytes
+
+
+def _stream_decompress_prefix(codec: int, comp_data: bytes, need_bytes: int | None, max_bytes: int) -> bytes:
+    """Decompress either just enough prefix bytes (`need_bytes`) or bounded full body."""
+    if codec == DAAP_CODEC_ZLIB:
+        dec: Any = zlib.decompressobj()
+    elif codec == DAAP_CODEC_LZMA:
+        dec = lzma.LZMADecompressor()
+    else:
+        raise DomainError("Unsupported DAAP1 compression codec.", code="invalid_csv")
+    out = bytearray()
+    pos = 0
+    chunk_in = 65_536
+    try:
+        while pos < len(comp_data):
+            if need_bytes is not None and len(out) >= need_bytes:
+                break
+            piece = comp_data[pos : pos + chunk_in]
+            pos += len(piece)
+            want = (need_bytes - len(out)) if need_bytes is not None else (max_bytes - len(out) + 1)
+            chunk = dec.decompress(piece, max(1, want))
+            out.extend(chunk)
+            if len(out) > max_bytes:
+                raise DomainError("Decompressed DAAP1 stream exceeds memory limit.", code="file_too_large", status_code=413)
+            if dec.eof:
+                break
+    except (zlib.error, lzma.LZMAError) as exc:
+        raise DomainError("Corrupt DAAP1 compressed payload.", code="invalid_csv") from exc
+    return bytes(out)
+
+
+def _skip_numeric_column(view: memoryview, pos: int, row_count: int) -> int:
+    """Advance past an encoded numeric column without allocating Python strings."""
+    if pos >= len(view):
+        raise DomainError("Truncated DAAP1 column mode.", code="invalid_csv")
+    cmode = view[pos]
+    pos += 1
+    if cmode == _COL_MODE_CONST:
+        _, pos = _read_bytes(view, pos)
+        return pos
+    if cmode not in (_COL_MODE_DENSE, _COL_MODE_DELTA_SUM):
+        raise DomainError("Invalid DAAP1 column encoding mode.", code="invalid_csv")
+    _, pos = _read_bytes(view, pos)  # tags_b
+    _, pos = _read_bytes(view, pos)  # mants_b
+    _, pos = _read_bytes(view, pos)  # raw_b
+    return pos
+
+
+def read_daap_hier_names(data: bytes, max_uncompressed_bytes: int) -> list[str]:
+    """Low-RAM prefix reader: extracts ONLY `hier_name` from a standalone `DAAP1` Mode 1 pack."""
+    if not is_daap_pack(data):
+        raise DomainError("Invalid DAAP1 magic header.", code="invalid_csv")
+    _, version, mode, codec, _, declared_len = DAAP_HEADER.unpack_from(data, 0)
+    if version != DAAP_VERSION or mode != DAAP_MODE_STANDALONE:
+        raise DomainError("Standalone DAAP1 Mode 1 pack required for direct hierarchy scan.", code="invalid_csv")
+    if declared_len > max_uncompressed_bytes:
+        raise DomainError("Uncompressed CSV exceeds the configured size limit.", code="file_too_large", status_code=413)
+    body_limit = min(max_uncompressed_bytes * 2 + 1048576, 512 * 1024 * 1024)
+    comp = data[DAAP_HEADER_SIZE:]
+    # Read initial 256 KiB to inspect meta_len + meta + fc_len; grow only if hier_name stream is larger.
+    probe_size = min(body_limit, 262_144)
+    while True:
+        prefix = _stream_decompress_prefix(codec, comp, probe_size, body_limit)
+        if len(prefix) < 4:
+            raise DomainError("Truncated DAAP1 metadata length.", code="invalid_csv")
+        meta_len = struct.unpack_from("<I", prefix, 0)[0]
+        if 4 + meta_len + 10 > len(prefix):
+            if probe_size >= body_limit:
+                raise DomainError("Truncated DAAP1 metadata.", code="invalid_csv")
+            probe_size = min(body_limit, max(probe_size * 2, 4 + meta_len + 65_536))
+            continue
+        meta = json.loads(prefix[4 : 4 + meta_len].decode("utf-8"))
+        row_count = int(meta["row_count"])
+        fc_len, fc_start = _read_uvarint(memoryview(prefix), 4 + meta_len)
+        total_need = fc_start + fc_len
+        if total_need > len(prefix):
+            if total_need > body_limit:
+                raise DomainError("DAAP1 hierarchy stream exceeds size limit.", code="file_too_large", status_code=413)
+            probe_size = total_need
+            continue
+        return _decode_front_coded(prefix[fc_start : fc_start + fc_len], row_count)
+
+
+def read_daap_hierarchy_columns(
+    data: bytes,
+    max_uncompressed_bytes: int,
+    *,
+    wanted_cols: tuple[str, ...],
+    base_hiers: list[str] | None = None,
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Low-RAM columnar reader: extracts `hier_name` and ONLY requested columns (+ transitive deps)."""
+    if not is_daap_pack(data):
+        raise DomainError("Invalid DAAP1 magic header.", code="invalid_csv")
+    _, version, mode, codec, _, declared_len = DAAP_HEADER.unpack_from(data, 0)
+    if version != DAAP_VERSION or mode not in (DAAP_MODE_STANDALONE, DAAP_MODE_POWER_LAYER):
+        raise DomainError("Unsupported DAAP1 format version or mode.", code="invalid_csv")
+    if declared_len > max_uncompressed_bytes:
+        raise DomainError("Uncompressed CSV exceeds the configured size limit.", code="file_too_large", status_code=413)
+
+    body_limit = min(max_uncompressed_bytes * 2 + 1048576, 512 * 1024 * 1024)
+    raw_body = _decompress_bounded(codec, data[DAAP_HEADER_SIZE:], body_limit)
+    view = memoryview(raw_body)
+    meta_len = struct.unpack_from("<I", view, 0)[0]
+    pos = 4 + meta_len
+    meta = json.loads(bytes(view[4:pos]).decode("utf-8"))
+    row_count = int(meta["row_count"])
+    enc_order: list[str] = meta["enc_order"]
+
+    if mode == DAAP_MODE_STANDALONE:
+        fc_bytes, pos = _read_bytes(view, pos)
+        hiers = _decode_front_coded(fc_bytes, row_count)
+    else:
+        if base_hiers is None or len(base_hiers) != row_count:
+            raise DomainError("Area base hierarchy is required for DAAP1 power-layer pack.", code="stored_upload_mismatch")
+        if meta.get("same_order", True):
+            hiers = base_hiers
+        else:
+            perm_b, pos = _read_bytes(view, pos)
+            pview = memoryview(perm_b)
+            ppos = 0
+            cur = 0
+            hiers = [""] * row_count
+            for i in range(row_count):
+                zz, ppos = _read_uvarint(pview, ppos)
+                cur += _zigzag_dec(zz)
+                hiers[i] = base_hiers[cur]
+
+    needed: set[str] = set(wanted_cols)
+    stack = list(needed)
+    while stack:
+        col = stack.pop()
+        for dep in _DERIVED_MAP.get(col, ()):
+            if dep not in needed:
+                needed.add(dep)
+                stack.append(dep)
+
+    col_map: dict[str, list[str]] = {}
+    parsed_cache: dict[str, tuple[bytearray, list[int | None]]] = {}
+    for cname in enc_order:
+        if cname not in needed:
+            pos = _skip_numeric_column(view, pos, row_count)
+            continue
+        deps = _DERIVED_MAP.get(cname)
+        dep_list = [parsed_cache[d] for d in deps] if (deps and all(d in parsed_cache for d in deps)) else None
+        col_vals, tags, mants, pos = _decode_numeric_column(view, pos, row_count, dep_list)
+        if cname in wanted_cols:
+            col_map[cname] = col_vals
+        if cname in _INDEP_POWER_COLS or cname in _DERIVED_MAP:
+            parsed_cache[cname] = (tags, mants)
+    return hiers, col_map

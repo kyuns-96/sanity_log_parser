@@ -79,6 +79,16 @@ from common.floorplan import (
     unpack_pin_frame,
     unpack_routing_frame,
 )
+from common.db_crypto import (
+    AAD_ARTIFACT_BYTES,
+    AAD_THUMBNAIL_BYTES,
+    decrypt_blob,
+    encrypt_artifact_metadata,
+    encrypt_blob,
+    is_db_encryption_enabled,
+    lookup_hmac,
+    lookup_hmac_candidates,
+)
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     TEMP_RECORD_TYPE,
     is_temp_fallback_enabled,
@@ -508,7 +518,35 @@ def insert_design_artifact_row(
             uploaded_by=uploaded_by,
         )
 
-    digest_bytes = sha256(artifact_bytes).digest()
+    plain_sha_hex = sha256(artifact_bytes).hexdigest()
+    plain_len = len(artifact_bytes)
+    enc_on = is_db_encryption_enabled()
+    stored_bytes = (
+        encrypt_blob(
+            artifact_bytes,
+            aad=AAD_ARTIFACT_BYTES,
+            deterministic_scope=f"{project_id}|{block_id}|{artifact_kind}|{view_name}",
+        )
+        if enc_on
+        else artifact_bytes
+    )
+    if len(stored_bytes) > MAX_ARTIFACT_BYTES:
+        raise DomainError("Encrypted artifact exceeds 16 MiB storage cap.", code="file_too_large", status_code=413)
+    stored_thumb = (
+        encrypt_blob(thumbnail_bytes, aad=AAD_THUMBNAIL_BYTES)
+        if (enc_on and thumbnail_bytes is not None)
+        else thumbnail_bytes
+    )
+    if stored_thumb is not None and len(stored_thumb) > 262_144:
+        stored_thumb = None
+    digest_bytes = sha256(stored_bytes).digest()
+    plain_hmac = lookup_hmac(f"art:{project_id}:{block_id}", plain_sha_hex) if enc_on else None
+    meta_to_store: dict[str, Any] = dict(metadata) if isinstance(metadata, dict) else {}
+    if enc_on and meta_to_store.get("artifact_type") in ("part", "index"):
+        meta_to_store["plain_sha256"] = plain_sha_hex
+        meta_to_store["plain_byte_length"] = plain_len
+    stored_meta = encrypt_artifact_metadata(meta_to_store, plain_hmac=plain_hmac) if enc_on else metadata
+
     version_tag = (version_id or "").strip() or (f"fp:{fp_ver}" if fp_ver else "")
     stage_val = (design_stage or "").strip() or None
     tool_val = (tool_name or "").strip() or None
@@ -518,7 +556,7 @@ def insert_design_artifact_row(
     # Check existing active duplicate scoped by (project_id, block_id, version_id, design_stage, artifact_kind, view_name, sha256)
     existing = conn.execute(
         sql.SQL(
-            "SELECT id, sha256, byte_length, created_at FROM {} "
+            "SELECT id, sha256, byte_length, metadata, created_at FROM {} "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s "
             "AND COALESCE(view_name,'')=%s AND sha256=%s AND state='active' LIMIT 1"
@@ -537,7 +575,12 @@ def insert_design_artifact_row(
                 view_name=view_name,
                 keep_id=existing["id"],
             )
-        return {"id": existing["id"], "deduplicated": True, "byte_length": existing["byte_length"]}
+        ex_meta = existing.get("metadata") or {}
+        return {
+            "id": existing["id"],
+            "deduplicated": True,
+            "byte_length": int(ex_meta.get("plain_byte_length") or plain_len),
+        }
 
     # Archive superseded vector_master for the same version + step + view_name when re-uploading an updated scene
     if is_master:
@@ -570,9 +613,9 @@ def insert_design_artifact_row(
         (
             artifact_id, project_id, block_id, version_tag or None, net_ver, revision, eco_num, layout,
             area_project_id, area_block_id, area_version_id, area_upload_id,
-            artifact_kind, stage_val, tool_val, view_name, title or None, caption or None, dumps(metadata),
-            original_filename, mime_type, width_px, height_px, digest_bytes, len(artifact_bytes),
-            artifact_bytes, thumbnail_bytes, uploaded_by,
+            artifact_kind, stage_val, tool_val, view_name, title or None, caption or None, dumps(stored_meta),
+            original_filename, mime_type, width_px, height_px, digest_bytes, len(stored_bytes),
+            stored_bytes, stored_thumb, uploaded_by,
         ),
     )
     if is_master:
@@ -586,7 +629,7 @@ def insert_design_artifact_row(
             view_name=view_name,
             keep_id=artifact_id,
         )
-    return {"id": artifact_id, "deduplicated": False, "byte_length": len(artifact_bytes)}
+    return {"id": artifact_id, "deduplicated": False, "byte_length": plain_len}
 
 
 def _validate_and_compress_svg(svg_bytes: bytes, filename: str) -> tuple[bytes, bytes, bool]:
@@ -952,16 +995,17 @@ def _find_reusable_pack_part(
     tbl = sql.Identifier(schema, "di_design_artifact")
     like1 = f"{pack_prefix}:%"
     like2 = f"%:{pack_prefix}:%"
-    row = conn.execute(
+    hmac_cands = lookup_hmac_candidates(f"art:{native_project_id}:{native_block_id}", sha256_hex)
+    rows = conn.execute(
         sql.SQL(
-            "SELECT id, byte_length FROM {} "
+            "SELECT id, byte_length, metadata FROM {} "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s AND state='active' "
-            "AND sha256=%s AND byte_length=%s "
+            "AND ((sha256=%s AND byte_length=%s) OR COALESCE(metadata->>'plain_hmac','') = ANY(%s)) "
             "AND metadata->>'artifact_type'='part' "
             "AND (view_name LIKE %s OR view_name LIKE %s) "
             "ORDER BY CASE WHEN COALESCE(metadata->>'pack_id','')=%s THEN 0 ELSE 1 END, created_at ASC "
-            "LIMIT 1"
+            "LIMIT 5"
         ).format(tbl),
         (
             native_project_id,
@@ -971,23 +1015,27 @@ def _find_reusable_pack_part(
             artifact_kind,
             digest_bytes,
             int(byte_length),
+            hmac_cands,
             like1,
             like2,
             preferred_pack_id,
         ),
-    ).fetchone()
-    if row:
-        return {"id": row["id"], "deduplicated": True, "byte_length": int(row["byte_length"])}
+    ).fetchall()
+    for row in rows:
+        rm = row.get("metadata") or {}
+        eff_len = int(rm.get("plain_byte_length") or row["byte_length"])
+        if eff_len == int(byte_length):
+            return {"id": row["id"], "deduplicated": True, "byte_length": eff_len}
 
-    archived = conn.execute(
+    archived_rows = conn.execute(
         sql.SQL(
-            "SELECT id, byte_length FROM {} "
+            "SELECT id, byte_length, metadata FROM {} "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s AND state='archived' "
-            "AND sha256=%s AND byte_length=%s "
+            "AND ((sha256=%s AND byte_length=%s) OR COALESCE(metadata->>'plain_hmac','') = ANY(%s)) "
             "AND metadata->>'artifact_type'='part' "
             "AND (view_name LIKE %s OR view_name LIKE %s) "
-            "ORDER BY updated_at DESC, created_at DESC LIMIT 1 FOR UPDATE"
+            "ORDER BY updated_at DESC, created_at DESC LIMIT 5 FOR UPDATE"
         ).format(tbl),
         (
             native_project_id,
@@ -997,10 +1045,20 @@ def _find_reusable_pack_part(
             artifact_kind,
             digest_bytes,
             int(byte_length),
+            hmac_cands,
             like1,
             like2,
         ),
-    ).fetchone()
+    ).fetchall()
+    archived = None
+    archived_len = int(byte_length)
+    for cand in archived_rows:
+        cm = cand.get("metadata") or {}
+        eff_len = int(cm.get("plain_byte_length") or cand["byte_length"])
+        if eff_len == int(byte_length):
+            archived = cand
+            archived_len = eff_len
+            break
     if not archived:
         return None
     conn.execute(
@@ -1009,7 +1067,7 @@ def _find_reusable_pack_part(
         ).format(tbl),
         (archived["id"],),
     )
-    return {"id": archived["id"], "deduplicated": True, "byte_length": int(archived["byte_length"])}
+    return {"id": archived["id"], "deduplicated": True, "byte_length": archived_len}
 
 
 def _find_or_reactivate_pack_index(
@@ -1030,27 +1088,31 @@ def _find_or_reactivate_pack_index(
         # `temp_insert_artifact` already reactivates archived rows matching `dedupe_key`.
         return None
     tbl = sql.Identifier(schema, "di_design_artifact")
+    hmac_cands = lookup_hmac_candidates(f"art:{native_project_id}:{native_block_id}", digest_bytes.hex())
     active = conn.execute(
         sql.SQL(
-            "SELECT id, byte_length FROM {} "
+            "SELECT id, byte_length, metadata FROM {} "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s "
-            "AND COALESCE(view_name,'')=%s AND sha256=%s AND state='active' LIMIT 1"
+            "AND COALESCE(view_name,'')=%s AND (sha256=%s OR COALESCE(metadata->>'plain_hmac','') = ANY(%s)) "
+            "AND state='active' LIMIT 1"
         ).format(tbl),
-        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes),
+        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes, hmac_cands),
     ).fetchone()
     if active:
-        return {"id": active["id"], "deduplicated": True, "byte_length": int(active["byte_length"])}
+        am = active.get("metadata") or {}
+        return {"id": active["id"], "deduplicated": True, "byte_length": int(am.get("plain_byte_length") or active["byte_length"])}
 
     archived = conn.execute(
         sql.SQL(
-            "SELECT id, byte_length FROM {} "
+            "SELECT id, byte_length, metadata FROM {} "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s "
-            "AND COALESCE(view_name,'')=%s AND sha256=%s AND state='archived' "
+            "AND COALESCE(view_name,'')=%s AND (sha256=%s OR COALESCE(metadata->>'plain_hmac','') = ANY(%s)) "
+            "AND state='archived' "
             "ORDER BY updated_at DESC, created_at DESC LIMIT 1 FOR UPDATE"
         ).format(tbl),
-        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes),
+        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes, hmac_cands),
     ).fetchone()
     if not archived:
         return None
@@ -1060,7 +1122,8 @@ def _find_or_reactivate_pack_index(
         ).format(tbl),
         (archived["id"],),
     )
-    return {"id": archived["id"], "deduplicated": True, "byte_length": int(archived["byte_length"])}
+    arm = archived.get("metadata") or {}
+    return {"id": archived["id"], "deduplicated": True, "byte_length": int(arm.get("plain_byte_length") or archived["byte_length"])}
 
 
 def _resolve_pack_parts_for_index(
@@ -1109,8 +1172,8 @@ def _resolve_pack_parts_for_index(
                 "id": pr["id"],
                 "pack_id": str(pm.get("pack_id") or ""),
                 "part_no": int(pm.get("part_no", -1)),
-                "sha256_hex": bytes(pr["sha256"]).hex(),
-                "byte_length": int(pr["byte_length"]),
+                "sha256_hex": str(pm.get("plain_sha256") or "") or bytes(pr["sha256"]).hex(),
+                "byte_length": int(pm.get("plain_byte_length") or pr["byte_length"]),
             })
     else:
         raw_rows = temp_listers[pack_prefix](
@@ -2292,7 +2355,7 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
                     (idx_uid,),
                 ).fetchone()
                 if arow and arow.get("artifact_bytes"):
-                    return bytes(arow["artifact_bytes"])
+                    return decrypt_blob(arow["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
             if is_temp_fallback_enabled():
                 trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
                 if trow and trow.get("artifact_bytes"):

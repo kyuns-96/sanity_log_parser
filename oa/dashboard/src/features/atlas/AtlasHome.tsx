@@ -6,7 +6,7 @@ import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { formatVersionLabel } from '@/lib/versionUtils'
 import { accessError } from '@/features/access/accessApi'
-import type { MyAccess } from '@/features/access/accessApi'
+import type { AccessCatalog, MyAccess } from '@/features/access/accessApi'
 import { BlockCreateFields, ProjectCreateFields, formatCatalogAreaNotice } from './CatalogCreateFields'
 import BlockDeleteDialog from './BlockDeleteDialog'
 import ProjectManageDialog from './ProjectManageDialog'
@@ -31,6 +31,7 @@ export default function AtlasHome() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [myAccess, setMyAccess] = useState<MyAccess | null>(null)
+  const [accessCatalog, setAccessCatalog] = useState<AccessCatalog | null>(null)
   const [accessLoading, setAccessLoading] = useState(false)
   const [accessLoadError, setAccessLoadError] = useState('')
   const [projectFilter, setProjectFilter] = useState<ProjectFilterKind>('all')
@@ -38,7 +39,8 @@ export default function AtlasHome() {
   const [historyDialog, setHistoryDialog] = useState<{ initialTab: 'grants' | 'requests' } | null>(null)
 
   const catalog = atlas.catalog
-  const canWrite = !!atlas.project?.can_write || !!catalog?.can_manage_catalog
+  const canWrite = !!atlas.project?.can_write
+  const canReadBusiness = atlas.demo || auth.session?.auth_method !== 'sso' || auth.session?.can_read_business === true
   const accessEnabled = Boolean(
     atlas.demo
     || (auth.session?.auth_method === 'sso' && auth.session.authorization_ready === true),
@@ -50,15 +52,20 @@ export default function AtlasHome() {
   const loadMyAccess = useCallback(async (signal?: AbortSignal) => {
     if (!accessEnabled) {
       setMyAccess(null)
+      setAccessCatalog(null)
       setAccessLoading(false)
       setAccessLoadError('')
       return
     }
     setAccessLoading(true)
     try {
-      const value = await auth.request<MyAccess>('/api/access/me', undefined, false, signal)
+      const [value, discovery] = await Promise.all([
+        auth.request<MyAccess>('/api/access/me', undefined, false, signal),
+        auth.request<AccessCatalog>('/api/access/catalog', undefined, false, signal).catch(() => null),
+      ])
       if (!signal?.aborted) {
         setMyAccess(value)
+        setAccessCatalog(discovery)
         setAccessLoadError('')
       }
     } catch (cause) {
@@ -72,18 +79,42 @@ export default function AtlasHome() {
   useEffect(() => {
     const controller = new AbortController()
     setMyAccess(null)
+    setAccessCatalog(null)
     setProjectFilter('all')
     void loadMyAccess(controller.signal)
     return () => controller.abort()
   }, [loadMyAccess, auth.session?.user_id])
 
+  const accessibleProjectIds = useMemo(
+    () => new Set((catalog?.projects || []).map(project => project.id)),
+    [catalog?.projects],
+  )
+
+  const homeProjects = useMemo<AtlasProject[]>(() => {
+    const grantedList = catalog?.projects || []
+    if (!accessEnabled || !accessCatalog?.projects?.length) return grantedList
+    const byId = new Map<string, AtlasProject>(grantedList.map(project => [project.id, project]))
+    const merged: AtlasProject[] = [...grantedList]
+    for (const item of accessCatalog.projects) {
+      if (byId.has(item.id)) continue
+      merged.push({
+        id: item.id,
+        name: item.name,
+        description: item.description || '',
+        can_write: false,
+        blocks: [],
+      })
+    }
+    return merged
+  }, [catalog?.projects, accessEnabled, accessCatalog])
+
   const accessState = useMemo(
-    () => buildProjectAccessState(catalog?.projects || [], myAccess),
-    [catalog?.projects, myAccess],
+    () => buildProjectAccessState(homeProjects, myAccess),
+    [homeProjects, myAccess],
   )
 
   const filteredProjects = useMemo(() => {
-    const list = catalog?.projects || []
+    const list = homeProjects
     if (!accessEnabled || projectFilter === 'all') return list
     return list.filter(project => {
       const status = accessState.byProjectId.get(project.id)?.status
@@ -92,7 +123,7 @@ export default function AtlasHome() {
       if (projectFilter === 'requestable') return status === 'read_only' || status === 'rejected'
       return true
     })
-  }, [catalog?.projects, accessEnabled, projectFilter, accessState.byProjectId])
+  }, [homeProjects, accessEnabled, projectFilter, accessState.byProjectId])
 
   const selectedProjectEntry = atlas.project ? accessState.byProjectId.get(atlas.project.id) : undefined
 
@@ -183,12 +214,12 @@ export default function AtlasHome() {
             {atlas.project && <span className={`atlas-status-badge ${selectedProjectStatus === 'completed' ? 'is-completed' : ''}`}>{selectedProjectStatus === 'completed' ? '완료' : '진행 중'}</span>}
             {atlas.project && accessEnabled && selectedProjectEntry && (
               selectedProjectEntry.status === 'member'
-                ? <span className="atlas-access-pill is-member"><ShieldCheck size={11} aria-hidden="true" />수정 가능</span>
+                ? <span className="atlas-access-pill is-member"><ShieldCheck size={11} aria-hidden="true" />조회 · 수정 가능</span>
                 : selectedProjectEntry.status === 'pending'
                   ? <button type="button" className="atlas-access-pill is-pending is-interactive" onClick={() => setHistoryDialog({ initialTab: 'requests' })}><Clock3 size={11} aria-hidden="true" />승인 대기</button>
                   : selectedProjectEntry.status === 'rejected'
                     ? <button type="button" className="atlas-access-pill is-rejected is-interactive" onClick={() => setRequestDialog({ initialProjectId: atlas.project!.id })}>거절됨 · 재신청</button>
-                    : <button type="button" className="atlas-access-pill is-neutral is-interactive" onClick={() => setRequestDialog({ initialProjectId: atlas.project!.id })}><KeyRound size={11} aria-hidden="true" />읽기 전용 · 권한 신청</button>
+                    : <button type="button" className="atlas-access-pill is-neutral is-interactive" onClick={() => setRequestDialog({ initialProjectId: atlas.project!.id })}><KeyRound size={11} aria-hidden="true" />권한 필요 · 신청</button>
             )}
           </li>
           <li className={atlas.block ? undefined : 'is-empty'}>{atlas.block?.name || '블록 선택 전'}</li>
@@ -199,13 +230,13 @@ export default function AtlasHome() {
       <div className="atlas-actions">
         {atlas.project && catalog?.can_manage_catalog && <button type="button" className="atlas-button secondary" disabled={busyAction} onClick={() => setManagingProject(atlas.project!)}><Pencil size={15} />수정·숨김·삭제</button>}
         {atlas.project && canWrite && <button type="button" className="atlas-button secondary" disabled={busyAction} onClick={() => void toggleProjectStatus()}><CheckCircle2 size={15} />{selectedProjectStatus === 'completed' ? '진행 중으로 전환' : '완료로 전환'}</button>}
-        <button className="atlas-button" onClick={() => open(logsPath)}>{catalog?.local_mode ? 'Sanity 수신 대장 열기' : 'Sanity 검토 열기'}<ArrowRight size={16} /></button>
+        <button className="atlas-button" disabled={!canReadBusiness} title={!canReadBusiness ? '프로젝트 멤버 권한 승인 후 이용할 수 있습니다.' : undefined} onClick={() => open(logsPath)}>{catalog?.local_mode ? 'Sanity 수신 대장 열기' : 'Sanity 검토 열기'}<ArrowRight size={16} /></button>
         {catalog && !catalog.area_enabled ? (
           <span className="atlas-selection-note">수치 분석 서비스를 사용할 수 없습니다. {catalog.area_error || ''}</span>
         ) : (
           <>
-            <button className="atlas-button secondary" onClick={() => open('/?page=area-power')}>Area · Power 비교 열기<ArrowRight size={16} /></button>
-            <button className="atlas-button secondary" onClick={() => open('/?page=floorplan')}>Floorplan · Step 리뷰 열기<ArrowRight size={16} /></button>
+            <button className="atlas-button secondary" disabled={!canReadBusiness} title={!canReadBusiness ? '프로젝트 멤버 권한 승인 후 이용할 수 있습니다.' : undefined} onClick={() => open('/?page=area-power')}>Area · Power 비교 열기<ArrowRight size={16} /></button>
+            <button className="atlas-button secondary" disabled={!canReadBusiness} title={!canReadBusiness ? '프로젝트 멤버 권한 승인 후 이용할 수 있습니다.' : undefined} onClick={() => open('/?page=floorplan')}>Floorplan · Step 리뷰 열기<ArrowRight size={16} /></button>
           </>
         )}
       </div>
@@ -213,7 +244,7 @@ export default function AtlasHome() {
     <section className="atlas-picker" aria-label="프로젝트 · 블록 · 버전">
       <div className="atlas-picker-column">
         <header>
-          <h2>프로젝트{catalog && <span>{projectFilter === 'all' ? catalog.projects.length : `${filteredProjects.length}/${catalog.projects.length}`}</span>}</h2>
+          <h2>프로젝트{catalog && <span>{projectFilter === 'all' ? homeProjects.length : `${filteredProjects.length}/${homeProjects.length}`}</span>}</h2>
           {catalog?.can_manage_catalog && (
             <div className="flex items-center gap-2">
               <label className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground">
@@ -224,13 +255,13 @@ export default function AtlasHome() {
             </div>
           )}
         </header>
-        {accessEnabled && catalog && catalog.projects.length > 0 && (
+        {accessEnabled && homeProjects.length > 0 && (
           <div className="atlas-picker-filter" role="group" aria-label="프로젝트 권한 필터">
             <button type="button" aria-pressed={projectFilter === 'all'} onClick={() => setProjectFilter('all')}>
               전체 <span>{accessState.counts.total}</span>
             </button>
             <button type="button" aria-pressed={projectFilter === 'member'} onClick={() => setProjectFilter('member')}>
-              수정 가능 <span>{accessState.counts.member}</span>
+              접근 가능 <span>{accessState.counts.member}</span>
             </button>
             <button type="button" aria-pressed={projectFilter === 'requestable'} onClick={() => setProjectFilter('requestable')}>
               신청 가능 <span>{accessState.counts.requestable}</span>
@@ -242,25 +273,37 @@ export default function AtlasHome() {
             )}
           </div>
         )}
-        {atlas.loading && !catalog ? <p className="atlas-picker-empty" role="status">불러오는 중…</p> : !catalog ? <p className="atlas-picker-empty">프로젝트를 조회할 수 없습니다. 연결 상태를 확인하고 새로고침하세요.</p> : !catalog.projects.length ? <p className="atlas-picker-empty">등록된 프로젝트가 없습니다. {catalog.can_manage_catalog ? '프로젝트를 등록하세요.' : '관리자에게 프로젝트 등록을 요청하세요.'}</p> : !filteredProjects.length ? <div className="atlas-picker-empty"><p>선택한 권한 조건에 해당하는 프로젝트가 없습니다.</p><button type="button" className="atlas-text-link" onClick={() => setProjectFilter('all')}>전체 프로젝트 보기</button></div> : <ul>{filteredProjects.map(project => {
+        {atlas.loading && !catalog ? <p className="atlas-picker-empty" role="status">불러오는 중…</p> : !catalog ? <p className="atlas-picker-empty">프로젝트를 조회할 수 없습니다. 연결 상태를 확인하고 새로고침하세요.</p> : !homeProjects.length ? <p className="atlas-picker-empty">등록된 프로젝트가 없습니다. {catalog.can_manage_catalog ? '프로젝트를 등록하세요.' : '관리자에게 프로젝트 등록을 요청하세요.'}</p> : !filteredProjects.length ? <div className="atlas-picker-empty"><p>선택한 권한 조건에 해당하는 프로젝트가 없습니다.</p><button type="button" className="atlas-text-link" onClick={() => setProjectFilter('all')}>전체 프로젝트 보기</button></div> : <ul>{filteredProjects.map(project => {
           const entry = accessState.byProjectId.get(project.id)
-          const selected = atlas.scope.projectId === project.id
+          const hasAccess = !accessEnabled || accessibleProjectIds.has(project.id)
+          const selected = hasAccess && atlas.scope.projectId === project.id
           if (!accessEnabled) {
             return <li key={project.id}><button type="button" className="atlas-picker-item" aria-pressed={selected} onClick={() => select({ projectId: project.id, blockId: '', versionId: '' })}>
               <Boxes size={18} /><span className="atlas-picker-text"><strong>{project.name}</strong>{project.description && <small>{project.description}</small>}<small>{project.process && `공정 ${project.process} · `}블록 {project.blocks.length} · 버전 {project.blocks.reduce((count, block) => count + block.versions.length, 0)}</small></span>{project.hidden && <em className="is-completed">숨김</em>}{project.status === 'completed' && <em className="is-completed">완료</em>}<em>{project.can_write ? '읽기 · 쓰기' : '읽기'}</em><ChevronRight size={16} />
             </button></li>
           }
           return <li key={project.id}><div className={`atlas-picker-row${selected ? ' is-selected' : ''}`}>
-            <button type="button" className="atlas-picker-item" aria-pressed={selected} onClick={() => select({ projectId: project.id, blockId: '', versionId: '' })}>
+            <button
+              type="button"
+              className="atlas-picker-item"
+              aria-pressed={selected}
+              onClick={() => {
+                if (hasAccess) select({ projectId: project.id, blockId: '', versionId: '' })
+                else if (entry?.status === 'pending') setHistoryDialog({ initialTab: 'requests' })
+                else setRequestDialog({ initialProjectId: project.id })
+              }}
+            >
               <Boxes size={18} />
               <span className="atlas-picker-text">
                 <strong>{project.name}</strong>
                 {project.description && <small>{project.description}</small>}
-                <small>{project.process && `공정 ${project.process} · `}블록 {project.blocks.length} · 버전 {project.blocks.reduce((count, block) => count + block.versions.length, 0)}</small>
+                {hasAccess
+                  ? <small>{project.process && `공정 ${project.process} · `}블록 {project.blocks.length} · 버전 {project.blocks.reduce((count, block) => count + block.versions.length, 0)}</small>
+                  : <small>프로젝트 멤버 권한 승인 후 설계 자료를 조회할 수 있습니다.</small>}
               </span>
               {project.hidden && <em className="is-completed">숨김</em>}
-              {project.status === 'completed' && <em className="is-completed">완료</em>}
-              {entry?.status === 'member' && <em className="is-perm-member"><ShieldCheck size={11} aria-hidden="true" />수정 가능</em>}
+              {hasAccess && project.status === 'completed' && <em className="is-completed">완료</em>}
+              {entry?.status === 'member' && <em className="is-perm-member"><ShieldCheck size={11} aria-hidden="true" />접근 · 수정</em>}
               {entry?.status === 'rejected' && <em className="is-perm-rejected" title={entry.latestRejected?.decision_reason || undefined}>거절됨</em>}
               <ChevronRight size={16} />
             </button>
@@ -369,8 +412,8 @@ export default function AtlasHome() {
           setError('')
           setNotice(
             submittedNames.length > 1
-              ? `${submittedNames[0]} 외 ${submittedNames.length - 1}개 프로젝트의 수정 권한을 신청했습니다. 관리자 승인 전에도 모든 프로젝트를 조회할 수 있습니다.`
-              : `${submittedNames[0]} 프로젝트의 수정 권한을 신청했습니다. 관리자 승인 전에도 모든 프로젝트를 조회할 수 있습니다.`,
+              ? `${submittedNames[0]} 외 ${submittedNames.length - 1}개 프로젝트의 멤버 권한을 신청했습니다. 관리자 승인 후 설계 자료를 조회·검토할 수 있습니다.`
+              : `${submittedNames[0]} 프로젝트의 멤버 권한을 신청했습니다. 관리자 승인 후 설계 자료를 조회·검토할 수 있습니다.`,
           )
         }}
       />
@@ -382,7 +425,7 @@ export default function AtlasHome() {
         userId={auth.session.user_id || myAccess?.user_id || ''}
         isAdmin={auth.session.is_admin === true}
         demo={atlas.demo}
-        projects={catalog?.projects || []}
+        projects={homeProjects}
         myAccess={myAccess}
         accessState={accessState}
         loading={accessLoading}

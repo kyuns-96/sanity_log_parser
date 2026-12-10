@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Clock, Cpu, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
 import { useAtlas } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { decodeDatimPack } from './timingBinaryPack'
 import { buildDemoSdcSnippets, buildDemoTimingWorkspace } from './timingDemo'
 import { TimingQorMatrix } from './TimingQorMatrix'
 import { TimingEndpointsAndTrace } from './TimingEndpointsAndTrace'
@@ -12,8 +11,12 @@ import { TimingTrendCompare } from './TimingTrendCompare'
 import { TimingSpecDialog, TimingUploadDialog } from './TimingDialogs'
 import type {
   DecodedTimingEndpoint,
-  DecodedTimingPack,
+  DecodedTimingTrace,
   TimingCheckType,
+  TimingDiffResponse,
+  TimingDiffRow,
+  TimingDiffStatus,
+  TimingEndpointsPageResponse,
   TimingSdcSnippet,
   TimingSpec,
   TimingVersionDetail,
@@ -51,13 +54,6 @@ export default function TimingPage() {
   const [epJumpFilter, setEpJumpFilter] = useState<{ scenario?: string; checkType?: TimingCheckType | 'all'; pathGroup?: string }>({})
   const [specDialogOpen, setSpecDialogOpen] = useState(false)
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false)
-
-  // Client-side decoded DATIM1 cache keyed by artifact_id (zero OA server re-fetch!)
-  const packCacheRef = useRef<Map<string, DecodedTimingPack>>(new Map())
-  const [currentPack, setCurrentPack] = useState<DecodedTimingPack | null>(null)
-  const [baselinePack, setBaselinePack] = useState<DecodedTimingPack | null>(null)
-  const [packLoading, setPackLoading] = useState(false)
-  const [packError, setPackError] = useState('')
 
   const demoBundle = useMemo(() => (atlas.demo ? buildDemoTimingWorkspace() : null), [atlas.demo])
 
@@ -136,58 +132,140 @@ export default function TimingPage() {
     return () => { cancelled = true }
   }, [selectedVersionId, atlas.demo, demoBundle, auth.request])
 
-  const loadPackByArtifactId = useCallback(async (artifactId: string): Promise<DecodedTimingPack> => {
-    const cached = packCacheRef.current.get(artifactId)
-    if (cached) return cached
-    if (atlas.demo && demoBundle && demoBundle.packsByArtifactId[artifactId]) {
-      const p = demoBundle.packsByArtifactId[artifactId]
-      packCacheRef.current.set(artifactId, p)
-      return p
+  const handleQueryEndpoints = useCallback(async (
+    params: {
+      scenario: string
+      checkType: string
+      pathGroup: string
+      violOnly: boolean
+      query: string
+      offset: number
+      limit: number
+    },
+    signal?: AbortSignal,
+  ): Promise<TimingEndpointsPageResponse> => {
+    if (atlas.demo && demoBundle && detail?.timing_pack?.artifact_id) {
+      const pack = demoBundle.packsByArtifactId[detail.timing_pack.artifact_id]
+      if (!pack) {
+        return { total_endpoints: 0, matched_count: 0, offset: params.offset, limit: params.limit, scenarios: [], check_types: [], path_groups: [], items: [] }
+      }
+      const needle = params.query.trim().toLowerCase()
+      const filtered = pack.endpoints.filter(ep => {
+        if (params.violOnly && ep.slack_ps >= 0) return false
+        if (params.scenario !== 'ALL' && ep.scenario !== params.scenario) return false
+        if (params.checkType !== 'all' && ep.check_type !== params.checkType) return false
+        if (params.pathGroup !== 'ALL' && ep.path_group !== params.pathGroup) return false
+        if (needle) {
+          const hay = `${ep.endpoint} ${ep.startpoint} ${ep.launch_clock} ${ep.capture_clock} ${ep.path_group}`.toLowerCase()
+          if (!hay.includes(needle)) return false
+        }
+        return true
+      })
+      return {
+        total_endpoints: pack.endpoints.length,
+        matched_count: filtered.length,
+        offset: params.offset,
+        limit: params.limit,
+        scenarios: pack.scenarios,
+        check_types: pack.checkTypes,
+        path_groups: pack.pathGroups,
+        items: filtered.slice(params.offset, params.offset + params.limit),
+      }
     }
-    const blob = await auth.request<Blob>(`/api/timing/artifacts/${encodeURIComponent(artifactId)}/content`, undefined, 'blob')
-    const buf = await blob.arrayBuffer()
-    const decoded = await decodeDatimPack(buf)
-    packCacheRef.current.set(artifactId, decoded)
-    return decoded
-  }, [atlas.demo, demoBundle, auth.request])
+    const qs = new URLSearchParams()
+    if (params.scenario && params.scenario !== 'ALL') qs.set('scenario', params.scenario)
+    if (params.checkType && params.checkType !== 'all') qs.set('check_type', params.checkType)
+    if (params.pathGroup && params.pathGroup !== 'ALL') qs.set('path_group', params.pathGroup)
+    qs.set('viol_only', params.violOnly ? 'true' : 'false')
+    if (params.query.trim()) qs.set('q', params.query.trim())
+    qs.set('offset', String(params.offset))
+    qs.set('limit', String(params.limit))
+    return auth.request<TimingEndpointsPageResponse>(
+      `/api/timing/versions/${encodeURIComponent(selectedVersionId)}/endpoints?${qs.toString()}`,
+      undefined,
+      false,
+      signal,
+    )
+  }, [atlas.demo, demoBundle, detail?.timing_pack?.artifact_id, selectedVersionId, auth.request])
 
-  // Load current version's DATIM1 pack when endpoints or trend tab is active
-  useEffect(() => {
-    const artId = detail?.timing_pack?.artifact_id
-    if (!artId) {
-      setCurrentPack(null)
-      setPackError('')
-      return
+  const handleLoadTrace = useCallback(async (traceIndex: number, signal?: AbortSignal): Promise<DecodedTimingTrace | null> => {
+    if (atlas.demo && demoBundle && detail?.timing_pack?.artifact_id) {
+      const pack = demoBundle.packsByArtifactId[detail.timing_pack.artifact_id]
+      return pack?.traces[traceIndex] ?? null
     }
-    if (activeTab === 'qor') return
-    let cancelled = false
-    setPackLoading(true)
-    setPackError('')
-    void loadPackByArtifactId(artId)
-      .then(p => { if (!cancelled) setCurrentPack(p) })
-      .catch(e => { if (!cancelled) setPackError(e instanceof Error ? e.message : 'DATIM1 해제 실패') })
-      .finally(() => { if (!cancelled) setPackLoading(false) })
-    return () => { cancelled = true }
-  }, [detail?.timing_pack?.artifact_id, activeTab, loadPackByArtifactId])
+    return auth.request<DecodedTimingTrace>(
+      `/api/timing/versions/${encodeURIComponent(selectedVersionId)}/traces/${traceIndex}`,
+      undefined,
+      false,
+      signal,
+    )
+  }, [atlas.demo, demoBundle, detail?.timing_pack?.artifact_id, selectedVersionId, auth.request])
 
-  // Load baseline version's DATIM1 pack on trend tab for client-side ECO diff
-  useEffect(() => {
-    if (activeTab !== 'trend' || !baselineVersionId) {
-      setBaselinePack(null)
-      return
+  const handleQueryDiff = useCallback(async (
+    baseId: string,
+    status: 'ALL' | TimingDiffStatus,
+    signal?: AbortSignal,
+  ): Promise<TimingDiffResponse | null> => {
+    const baseVer = blockVersions.find(v => v.id === baseId)
+    if (!detail?.timing_pack || !baseVer?.timing_pack) return null
+    if (atlas.demo && demoBundle) {
+      const currPack = demoBundle.packsByArtifactId[detail.timing_pack.artifact_id]
+      const basePack = demoBundle.packsByArtifactId[baseVer.timing_pack.artifact_id]
+      if (!currPack || !basePack) return null
+      const mapOf = (p: typeof currPack) => {
+        const m = new Map<string, DecodedTimingEndpoint>()
+        for (const ep of p.endpoints) {
+          const k = `${ep.scenario}|${ep.check_type}|${ep.endpoint}`
+          const prev = m.get(k)
+          if (!prev || ep.slack_ps < prev.slack_ps) m.set(k, ep)
+        }
+        return m
+      }
+      const bMap = mapOf(basePack)
+      const cMap = mapOf(currPack)
+      const counts: Record<TimingDiffStatus, number> = { NEW: 0, WORSENED: 0, IMPROVED: 0, FIXED: 0, UNCHANGED: 0 }
+      const rows: TimingDiffRow[] = []
+      for (const k of new Set<string>([...bMap.keys(), ...cMap.keys()])) {
+        const b = bMap.get(k)
+        const c = cMap.get(k)
+        const bViol = b !== undefined && b.slack_ps < 0
+        const cViol = c !== undefined && c.slack_ps < 0
+        if (!bViol && !cViol) continue
+        const delta = b && c ? Math.round((c.slack_ps - b.slack_ps) * 10) / 10 : null
+        let st: TimingDiffStatus = 'UNCHANGED'
+        if (!bViol && cViol) st = 'NEW'
+        else if (bViol && !cViol) st = 'FIXED'
+        else if (delta !== null && delta <= -2.0) st = 'WORSENED'
+        else if (delta !== null && delta >= 2.0) st = 'IMPROVED'
+        counts[st]++
+        if (status === 'ALL' || status === st) {
+          const ref = c || b!
+          rows.push({
+            key: k,
+            status: st,
+            scenario: ref.scenario,
+            check_type: ref.check_type,
+            path_group: ref.path_group,
+            endpoint: ref.endpoint,
+            base_slack_ps: b ? b.slack_ps : null,
+            curr_slack_ps: c ? c.slack_ps : null,
+            delta_ps: delta,
+          })
+        }
+      }
+      const order: Record<TimingDiffStatus, number> = { NEW: 0, WORSENED: 1, UNCHANGED: 2, IMPROVED: 3, FIXED: 4 }
+      rows.sort((a, b) => (order[a.status] !== order[b.status] ? order[a.status] - order[b.status] : (a.curr_slack_ps ?? 0) - (b.curr_slack_ps ?? 0)))
+      const totalAll = Object.values(counts).reduce((a, b) => a + b, 0)
+      return { counts, total_all: totalAll, matched_count: rows.length, offset: 0, limit: 100, items: rows.slice(0, 100) }
     }
-    const baseVer = blockVersions.find(v => v.id === baselineVersionId)
-    const baseArtId = baseVer?.timing_pack?.artifact_id
-    if (!baseArtId) {
-      setBaselinePack(null)
-      return
-    }
-    let cancelled = false
-    void loadPackByArtifactId(baseArtId)
-      .then(p => { if (!cancelled) setBaselinePack(p) })
-      .catch(() => { if (!cancelled) setBaselinePack(null) })
-    return () => { cancelled = true }
-  }, [activeTab, baselineVersionId, blockVersions, loadPackByArtifactId])
+    const qs = new URLSearchParams({ baseline_id: baseId, status, limit: '100' })
+    return auth.request<TimingDiffResponse>(
+      `/api/timing/versions/${encodeURIComponent(selectedVersionId)}/diff?${qs.toString()}`,
+      undefined,
+      false,
+      signal,
+    )
+  }, [atlas.demo, demoBundle, blockVersions, detail?.timing_pack, selectedVersionId, auth.request])
 
   const selectedBlock = workspace?.blocks.find(b => b.id === selectedBlockId)
   const blockSpec = selectedBlockId ? workspace?.specs[selectedBlockId]?.spec ?? null : null
@@ -267,13 +345,13 @@ export default function TimingPage() {
             <h1><Clock size={20} /> Timing · STA 분석</h1>
             {atlas.demo && <Badge variant="secondary">합성 데모 · 5단계 MCMM</Badge>}
             {detail?.timing_pack && (
-              <Badge variant="outline" title="DATIM1 압축 바이너리 팩 · 브라우저 로컬 해제">
+              <Badge variant="outline" title="DATIM1 압축 바이너리 팩 · 서버 필터/페이지네이션 조회">
                 DATIM1 {(detail.timing_pack.compressed_bytes / 1024).toFixed(1)} KB ({detail.timing_pack.endpoint_count.toLocaleString()} EP / {detail.timing_pack.trace_count} Trace)
               </Badge>
             )}
           </div>
           <p className="tm-muted">
-            MCMM QoR · 위반 엔드포인트 · Stage Delay Breakdown · ECO Diff · SDC 연계를 OA 부하 없이 브라우저에서 분석합니다.
+            MCMM QoR · 위반 엔드포인트 · Stage Delay Breakdown · ECO Diff · SDC 연계를 서버 필터·페이지네이션으로 안전하게 분석합니다.
           </p>
         </div>
 
@@ -400,12 +478,13 @@ export default function TimingPage() {
 
           {activeTab === 'endpoints' && (
             <TimingEndpointsAndTrace
-              pack={currentPack}
-              loading={packLoading}
-              error={packError}
+              versionId={selectedVersionId}
+              packMeta={detail.timing_pack}
               initialScenario={epJumpFilter.scenario}
               initialCheckType={epJumpFilter.checkType}
               initialPathGroup={epJumpFilter.pathGroup}
+              onQueryEndpoints={handleQueryEndpoints}
+              onLoadTrace={handleLoadTrace}
               onLookupSdc={handleLookupSdc}
             />
           )}
@@ -416,8 +495,7 @@ export default function TimingPage() {
               currentId={selectedVersionId}
               baselineId={baselineVersionId}
               onSelectBaseline={setBaselineVersionId}
-              currentPack={currentPack}
-              baselinePack={baselinePack}
+              onQueryDiff={handleQueryDiff}
             />
           )}
         </>
