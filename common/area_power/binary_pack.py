@@ -382,13 +382,9 @@ def _decode_numeric_column(
 
 
 def _compress_best(raw: bytes) -> tuple[int, bytes]:
-    zb = zlib.compress(raw, level=6)
-    dict_size = min(max(len(raw), 65536), 4 * 1024 * 1024)
-    filters = [{"id": lzma.FILTER_LZMA2, "preset": 3, "dict_size": dict_size}]
-    lb = lzma.compress(raw, format=lzma.FORMAT_XZ, filters=filters)
-    if len(lb) < len(zb):
-        return DAAP_CODEC_LZMA, lb
-    return DAAP_CODEC_ZLIB, zb
+    # Use pure-C zlib for minimal OA server decode CPU and 32 KiB decompressor RAM
+    # while keeping DAAP_CODEC_LZMA readable in `_decompress_bounded` for backward compat.
+    return DAAP_CODEC_ZLIB, zlib.compress(raw, level=6)
 
 
 def _decompress_bounded(codec: int, body: bytes, max_body_bytes: int) -> bytes:

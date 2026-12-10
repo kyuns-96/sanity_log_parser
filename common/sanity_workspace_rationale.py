@@ -1,9 +1,11 @@
 """Versioned, group-specific classification evidence; no database or model calls."""
+from collections import OrderedDict
 import copy
 import base64
 import hashlib
 import json
 import lzma
+import threading
 import zlib
 
 from common.sanity_clustering import check
@@ -16,6 +18,11 @@ PACK_THRESHOLD = 1000
 GROUP_MEMBERS_PACK_THRESHOLD = 64
 PACKED_KEYS = {"rationale_encoding", "rationale_chunks", "rationale_bytes"}
 GROUP_PACKED_KEYS = {"groups_encoding", "group_members_packed", "group_members_bytes"}
+_MEMBERS_CACHE_LOCK = threading.RLock()
+_MEMBERS_CACHE: OrderedDict[tuple[str, tuple[int, ...]], tuple[tuple[str, ...], ...]] = OrderedDict()
+_MEMBERS_CACHE_MAX_ENTRIES = 16
+_MEMBERS_CACHE_MAX_IDS = 250_000
+_MEMBERS_CACHE_TOTAL_IDS = 0
 
 
 def bucket(key):
@@ -115,14 +122,8 @@ def _pack_group_members(event, report=None):
     }
     raw_blob = canonical_json(payload_obj)
     check(raw_member_bytes <= MAX_RATIONALE_BYTES, "CLUSTER_LIMIT", "Explicit group membership byte budget exceeded")
-    zb = zlib.compress(raw_blob, level=6)
-    dict_sz = min(max(len(raw_blob), 65536), 2 * 1024 * 1024)
-    lb = lzma.compress(raw_blob, format=lzma.FORMAT_XZ, filters=[{"id": lzma.FILTER_LZMA2, "preset": 3, "dict_size": dict_sz}])
-    if len(lb) < len(zb):
-        comp_tag, comp_bytes = "lzma:", lb
-    else:
-        comp_tag, comp_bytes = "zlib:", zb
-    encoded_str = comp_tag + base64.b64encode(comp_bytes).decode("ascii")
+    comp_bytes = zlib.compress(raw_blob, level=6)
+    encoded_str = "zlib:" + base64.b64encode(comp_bytes).decode("ascii")
     if len(encoded_str) + 128 >= raw_member_bytes:
         return event
     slim_groups = [{**{k: v for k, v in g.items() if k != "record_ids"}, "record_count": len(g["record_ids"])} for g in groups]
@@ -136,6 +137,7 @@ def _pack_group_members(event, report=None):
 
 
 def _unpack_group_members(event):
+    global _MEMBERS_CACHE_TOTAL_IDS
     if "groups_encoding" not in event:
         return event
     check(event.get("groups_encoding") == "compact-members-v1", "STATE_CORRUPT")
@@ -144,6 +146,22 @@ def _unpack_group_members(event):
     mbytes = event.get("group_members_bytes")
     check(isinstance(packed, str) and isinstance(groups, list)
           and type(mbytes) is int and 0 <= mbytes <= MAX_RATIONALE_BYTES, "STATE_CORRUPT")
+    expected_counts = []
+    for g in groups:
+        check(isinstance(g, dict), "STATE_CORRUPT")
+        cnt = g.get("record_count")
+        check(type(cnt) is int and cnt >= 0, "STATE_CORRUPT")
+        expected_counts.append(cnt)
+    cache_key = (hashlib.sha256(packed.encode("ascii", "replace")).hexdigest(), tuple(expected_counts))
+    with _MEMBERS_CACHE_LOCK:
+        cached = _MEMBERS_CACHE.get(cache_key)
+        if cached is not None:
+            _MEMBERS_CACHE.move_to_end(cache_key)
+            restored_groups = [
+                {**{k: v for k, v in g.items() if k != "record_count"}, "record_ids": list(cached[gi])}
+                for gi, g in enumerate(groups)
+            ]
+            return {**{k: v for k, v in event.items() if k not in GROUP_PACKED_KEYS}, "groups": restored_groups}
     try:
         if packed.startswith("lzma:"):
             raw_comp = base64.b64decode(packed[5:], validate=True)
@@ -170,8 +188,9 @@ def _unpack_group_members(event):
     iview = memoryview(idx_bytes)
     ipos = 0
     restored_groups = []
+    cached_tuples = []
+    total_ids = 0
     for gi, g in enumerate(groups):
-        check(isinstance(g, dict), "STATE_CORRUPT")
         d_cnt, ipos = _r_uvar(iview, ipos)
         rids = []
         if d_cnt > 0:
@@ -188,10 +207,22 @@ def _unpack_group_members(event):
                   and isinstance(lit_groups[gi], list), "STATE_CORRUPT")
             rids.extend(lit_groups[gi])
         rids.sort()
-        expected_cnt = g.get("record_count")
-        check(type(expected_cnt) is int and len(rids) == expected_cnt, "STATE_CORRUPT")
+        check(len(rids) == expected_counts[gi], "STATE_CORRUPT")
+        total_ids += len(rids)
+        cached_tuples.append(tuple(rids))
         restored_groups.append({**{k: v for k, v in g.items() if k != "record_count"}, "record_ids": rids})
     check(ipos == len(iview), "STATE_CORRUPT")
+    if total_ids <= _MEMBERS_CACHE_MAX_IDS:
+        entry = tuple(cached_tuples)
+        with _MEMBERS_CACHE_LOCK:
+            old = _MEMBERS_CACHE.pop(cache_key, None)
+            if old is not None:
+                _MEMBERS_CACHE_TOTAL_IDS -= sum(len(x) for x in old)
+            _MEMBERS_CACHE[cache_key] = entry
+            _MEMBERS_CACHE_TOTAL_IDS += total_ids
+            while len(_MEMBERS_CACHE) > _MEMBERS_CACHE_MAX_ENTRIES or _MEMBERS_CACHE_TOTAL_IDS > _MEMBERS_CACHE_MAX_IDS:
+                _, evicted = _MEMBERS_CACHE.popitem(last=False)
+                _MEMBERS_CACHE_TOTAL_IDS -= sum(len(x) for x in evicted)
     return {**{k: v for k, v in event.items() if k not in GROUP_PACKED_KEYS}, "groups": restored_groups}
 
 

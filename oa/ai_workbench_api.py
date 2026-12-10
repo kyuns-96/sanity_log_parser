@@ -6,10 +6,13 @@ reference-engine proposals and legacy whole-report judgments are not mounted.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import tempfile
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
+import zlib
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from common.sanity_clustering import check
@@ -219,17 +222,58 @@ def create_workbench_router(authorized_actor):
 
     @router.get(report_path + "/preserved/{source_id}")
     def preserved_text(block_id: ID, version_id: ID, report_id: ID, source_id: ID,
+                       request: Request,
                        offset: Annotated[int, Query(ge=0)] = 0,
                        limit: Annotated[int, Query(ge=1, le=20)] = 10, download: bool = False,
                        scope=Depends(workspace)):
-        from oa.sanity_preserved_text import read
+        from oa.sanity_preserved_text import iter_segments, read_page
         report = scope.ws.report(scope.user_id, block_id, version_id, report_id, hydrate_source=False)
-        file, segments = read(scope.db, report, source_id)
         if download:
-            return Response(''.join(s['text'] for s in segments), media_type='text/plain',
-                headers={'Content-Disposition': 'attachment; filename="preserved-masked.txt"',
-                         'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store'})
-        return {'source': file, 'items': segments[offset:offset+limit], 'total': len(segments),
+            accept_enc = (request.headers.get("accept-encoding") or "").lower()
+            base_headers = {
+                'Content-Disposition': 'attachment; filename="preserved-masked.txt"',
+                'X-Content-Type-Options': 'nosniff',
+                'Cache-Control': 'private, no-store',
+                'Vary': 'Accept-Encoding',
+            }
+            # Stream part-by-part (~8 MiB in flight) into gzip or spooled temp file before DB transaction exits.
+            if "gzip" in accept_enc:
+                comp = zlib.compressobj(level=1, method=zlib.DEFLATED, wbits=16 + zlib.MAX_WBITS)
+                buf = bytearray()
+                for seg in iter_segments(scope.db, report, source_id):
+                    chunk = comp.compress(seg['text'].encode('utf-8'))
+                    if chunk:
+                        buf.extend(chunk)
+                tail = comp.flush()
+                if tail:
+                    buf.extend(tail)
+                return Response(
+                    bytes(buf),
+                    media_type='text/plain; charset=utf-8',
+                    headers={**base_headers, 'Content-Encoding': 'gzip'},
+                )
+            spool = tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024)
+            try:
+                for seg in iter_segments(scope.db, report, source_id):
+                    spool.write(seg['text'].encode('utf-8'))
+                spool.seek(0)
+            except BaseException:
+                spool.close()
+                raise
+
+            def _iter_spool():
+                try:
+                    while True:
+                        blk = spool.read(65536)
+                        if not blk:
+                            break
+                        yield blk
+                finally:
+                    spool.close()
+
+            return StreamingResponse(_iter_spool(), media_type='text/plain', headers=base_headers)
+        file, items, total = read_page(scope.db, report, source_id, offset=offset, limit=limit)
+        return {'source': file, 'items': items, 'total': total,
                 'offset': offset, 'limit': limit, 'complete': True, 'masked': True}
 
     @router.get(report_path + "/clustering")

@@ -282,13 +282,15 @@ def validate_extraction(file):
     return value
 
 
-def validate_part(body):
+def validate_part(body, *, guard=None, _pre_encoded_len=None):
     check(isinstance(body, dict) and set(body) == {'kind', 'source_id', 'part_index', 'segments'}
           and body['kind'] == KIND and isinstance(body['source_id'], str)
           and body['source_id'].startswith('pf-') and HEX.fullmatch(body['source_id'][3:])
           and type(body['part_index']) is int and 0 <= body['part_index'] < MAX_PARTS
-          and isinstance(body['segments'], list) and 1 <= len(body['segments']) <= SEGMENTS_PER_PART
-          and len(canonical_json(body)) <= TEXT_PART_BYTES, 'PRESERVED_TEXT_CORRUPT')
+          and isinstance(body['segments'], list) and 1 <= len(body['segments']) <= SEGMENTS_PER_PART,
+          'PRESERVED_TEXT_CORRUPT')
+    body_len = _pre_encoded_len if _pre_encoded_len is not None else len(canonical_json(body))
+    check(body_len <= TEXT_PART_BYTES, 'PRESERVED_TEXT_CORRUPT')
     for value in body['segments']:
         check(isinstance(value, dict) and set(value) == {'id', 'source_id', 'line_start', 'line_end',
               'byte_start', 'byte_end', 'source_sha256', 'text', 'text_sha256', 'redacted'}, 'PRESERVED_TEXT_CORRUPT')
@@ -296,34 +298,49 @@ def validate_part(body):
               and all(type(value[k]) is int for k in ('line_start', 'line_end', 'byte_start', 'byte_end'))
               and 1 <= value['line_start'] <= value['line_end'] and 0 <= value['byte_start'] < value['byte_end']
               and value['byte_end'] - value['byte_start'] <= MAX_SEGMENT_BYTES
-              and isinstance(value['text'], str) and 0 < len(value['text'].encode()) <= MAX_SEGMENT_BYTES * 2
+              and isinstance(value['text'], str), 'PRESERVED_TEXT_CORRUPT')
+        enc = value['text'].encode('utf-8')
+        enc_len = len(enc)
+        enc_sha = sha(enc)
+        check(0 < enc_len <= MAX_SEGMENT_BYTES * 2
               and len(value['text'].splitlines()) == value['line_end'] - value['line_start'] + 1
-              and value['text_sha256'] == sha(value['text'].encode())
+              and value['text_sha256'] == enc_sha
               and isinstance(value['source_sha256'], str) and HEX.fullmatch(value['source_sha256'])
               and value['id'] == 'pe-'+digest({k: v for k, v in value.items() if k != 'id'}), 'PRESERVED_TEXT_CORRUPT')
         if not value['redacted']:
-            check(value['source_sha256'] == value['text_sha256']
-                  and value['byte_end'] - value['byte_start'] == len(value['text'].encode()), 'PRESERVED_TEXT_CORRUPT')
-    SecretGuard().ensure_public(body)
+            check(value['source_sha256'] == enc_sha
+                  and value['byte_end'] - value['byte_start'] == enc_len, 'PRESERVED_TEXT_CORRUPT')
+    (guard or SecretGuard()).ensure_public_json(body)
     return body
 
 
-def verify_parts(file, get_part):
-    """Verify full ordered coverage before exposing any model input or download."""
+def iter_verified_segments(file, get_part):
+    """Stream-verify ordered coverage part-by-part with bounded OA RAM."""
     meta = validate_extraction(file)
+    guard = SecretGuard()
     line, offset, size, redacted = 1, 0, 0, False
-    hashed, originals, result = hashlib.sha256(), hashlib.sha256(), []
+    hashed, originals = hashlib.sha256(), hashlib.sha256()
     for index, ref in enumerate(meta['parts']):
-        body = validate_part(get_part(ref))
-        check(digest(body) == ref['sha256'] and body['source_id'] == file['id']
+        raw_body = get_part(ref)
+        body_bytes = canonical_json(raw_body)
+        body = validate_part(raw_body, guard=guard, _pre_encoded_len=len(body_bytes))
+        check(sha(body_bytes) == ref['sha256'] and body['source_id'] == file['id']
               and body['part_index'] == index and len(body['segments']) == ref['count'], 'PRESERVED_TEXT_CORRUPT')
         for segment in body['segments']:
             check(segment['line_start'] == line and segment['byte_start'] == offset, 'PRESERVED_TEXT_CORRUPT')
             line, offset = segment['line_end'] + 1, segment['byte_end']
-            encoded = segment['text'].encode(); size += len(encoded); hashed.update(encoded)
-            if not segment['redacted']: originals.update(encoded)
-            redacted |= segment['redacted']; result.append(segment)
+            encoded = segment['text'].encode('utf-8')
+            size += len(encoded)
+            hashed.update(encoded)
+            if not segment['redacted']:
+                originals.update(encoded)
+            redacted |= segment['redacted']
+            yield segment
     check(line - 1 == meta['line_count'] and offset == meta['source_bytes'] and size == meta['text_bytes']
           and hashed.hexdigest() == meta['text_sha256'] and redacted == meta['redacted'], 'PRESERVED_TEXT_CORRUPT')
     check(redacted or originals.hexdigest() == file['sha256'], 'PRESERVED_TEXT_CORRUPT')
-    return result
+
+
+def verify_parts(file, get_part):
+    """Verify full ordered coverage before exposing any model input or download."""
+    return list(iter_verified_segments(file, get_part))
