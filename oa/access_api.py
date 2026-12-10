@@ -121,18 +121,9 @@ def create_access_router(authenticated_dependency):
             show_hidden = bool(include_hidden and store.is_admin(actor.user_id))
             ws = WorkspaceStore(store.db)
             data = store.catalog(include_hidden=show_hidden)
-            missing_proc = [p for p in data["projects"] if "process" not in p]
-            if missing_proc:
-                proc_map = {
-                    row["payload"]["project_id"]: row["payload"]["process"]
-                    for row in store.db.execute(
-                        "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s",
-                        ("atlas.project-process.%",),
-                    ).fetchall()
-                    if isinstance(row.get("payload"), dict) and row["payload"].get("project_id")
-                }
-                for p in missing_proc:
-                    p["process"] = proc_map.get(p["id"])
+            for p in data["projects"]:
+                if "process" not in p:
+                    p["process"] = ws.initial_process(p["id"])
             return {**data, "processes": ws.processes()}
 
     @router.get("/api/access/me")

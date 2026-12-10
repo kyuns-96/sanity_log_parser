@@ -193,14 +193,14 @@ export function HomeAccessSummaryBar({
       ? '등록된 프로젝트가 아직 없습니다'
       : counts.pending > 0
         ? `승인 대기 중인 권한 신청이 ${counts.pending}건 있습니다`
-        : '배정된 프로젝트가 아직 없습니다'
+        : '모든 프로젝트를 바로 조회할 수 있습니다'
     const subtext = !hasProjects
       ? isAdmin
         ? '관리 화면에서 프로젝트와 블록을 먼저 등록해 주세요.'
-        : '관리자가 프로젝트를 등록하면 이곳에서 멤버 권한을 신청할 수 있습니다.'
+        : '관리자가 프로젝트를 등록하면 이곳에서 바로 조회하고 수정 권한을 신청할 수 있습니다.'
       : counts.pending > 0
-        ? '관리자 승인이 완료되면 해당 프로젝트의 설계 자료와 검토 화면을 조회·수정할 수 있습니다.'
-        : '설계 자료 보안 정책에 따라 프로젝트 멤버로 승인된 프로젝트만 조회·수정할 수 있습니다. 아래 목록에서 ‘권한 신청’을 눌러 요청하세요.'
+        ? '관리자 승인 전에도 모든 프로젝트를 조회할 수 있습니다. 추가로 필요한 프로젝트가 있다면 함께 신청하세요.'
+        : '로그 판정·분류·PoR 지정 등 수정 작업이 필요한 프로젝트만 아래 목록에서 ‘권한 신청’을 눌러 요청하세요.'
 
     return (
       <section className="atlas-access-bar is-onboarding" aria-label="내 프로젝트 권한 안내">
@@ -214,7 +214,7 @@ export function HomeAccessSummaryBar({
               {demo && <span className="atlas-access-pill is-neutral">합성 데모</span>}
               {hasProjects && (
                 <div className="atlas-access-chips" role="group" aria-label="내 권한 요약">
-                  <span className="atlas-access-pill is-neutral">배정 프로젝트 0개</span>
+                  <span className="atlas-access-pill is-neutral">수정 가능 0개</span>
                   {counts.pending > 0 && (
                     <button
                       type="button"
@@ -280,7 +280,7 @@ export function HomeAccessSummaryBar({
                   onClick={() => onFilterChange(activeFilter === 'member' ? 'all' : 'member')}
                 >
                   <ShieldCheck size={12} aria-hidden="true" />
-                  접근 가능 {counts.member}개{counts.total > 0 && counts.member === counts.total ? ' (전체)' : ''}
+                  수정 가능 {counts.member}개{counts.total > 0 && counts.member === counts.total ? ' (전체)' : ''}
                 </button>
                 {counts.pending > 0 && (
                   <button
@@ -313,7 +313,7 @@ export function HomeAccessSummaryBar({
                 )}
               </div>
             )}
-            <span className="atlas-access-bar-hint">배정된 프로젝트 멤버만 설계 자료 조회·수정 가능</span>
+            <span className="atlas-access-bar-hint">모든 등록 프로젝트는 기본 조회 가능</span>
           </div>
         </div>
       </div>
@@ -467,12 +467,12 @@ export function PermissionRequestDialog({
           <DialogTitle>
             {singleEntry && !expandedBatch
               ? `${singleEntry.project.name} 권한 신청`
-              : '프로젝트 멤버 권한 신청'}
+              : '프로젝트 수정 권한 신청'}
           </DialogTitle>
           <DialogDescription>
             {demo
               ? '합성 데모(현재 탭 메모리)에서 권한 신청 흐름을 체험합니다. 실제 서버나 권한에는 반영되지 않습니다.'
-              : '승인되면 선택한 프로젝트의 모든 블록에서 Floorplan·Area/Power·Timing·Sanity 자료 조회 및 검토·수정을 수행할 수 있습니다.'}
+              : '승인되면 선택한 프로젝트의 모든 블록에서 Sanity 검토·판정·PoR 지정을 수행할 수 있습니다.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -480,7 +480,7 @@ export function PermissionRequestDialog({
           <div className="atlas-access-empty">
             <CheckCircle2 size={26} />
             <h3>신청할 수 있는 프로젝트가 없습니다</h3>
-            <p>모든 등록 프로젝트에 이미 멤버 권한이 있거나 승인 대기 중입니다.</p>
+            <p>모든 등록 프로젝트에 이미 수정 권한이 있거나 승인 대기 중입니다.</p>
             <div className="atlas-actions">
               <button type="button" className="atlas-button" onClick={onClose}>닫기</button>
             </div>
@@ -491,7 +491,7 @@ export function PermissionRequestDialog({
               <ShieldCheck size={16} aria-hidden="true" />
               <div>
                 <strong>요청 권한: 프로젝트 멤버 (조회 · 검토 · 수정 · PoR 지정)</strong>
-                <small>배정된 프로젝트의 설계 자료만 조회할 수 있습니다.</small>
+                <small>모든 등록 프로젝트는 별도 신청 없이 기본 조회할 수 있습니다.</small>
               </div>
             </div>
 
@@ -842,8 +842,8 @@ export function MyAccessDialog({
           ) : (
             <div className="atlas-access-empty">
               <FolderKanban size={26} />
-              <h3>아직 승인된 프로젝트 권한이 없습니다</h3>
-              <p>담당 프로젝트의 멤버 권한을 신청하고 승인받으면 설계 자료를 조회·검토할 수 있습니다.</p>
+              <h3>아직 승인된 수정 권한이 없습니다</h3>
+              <p>모든 프로젝트는 조회할 수 있습니다. 검토·수정이 필요한 프로젝트의 멤버 권한을 신청하세요.</p>
               {accessState.counts.requestable > 0 && (
                 <button type="button" className="atlas-button" onClick={onRequestBatch}>
                   <KeyRound size={15} />권한 신청하기

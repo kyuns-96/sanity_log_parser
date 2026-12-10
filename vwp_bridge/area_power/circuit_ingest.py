@@ -16,7 +16,6 @@ from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.area_power.errors import DomainError
-from common.db_crypto import lookup_hmac_candidates
 from common.area_power.jsonutil import dumps
 from common.circuit.netlist_pack import (
     NETLIST_ARTIFACT_TYPE_INDEX,
@@ -252,16 +251,14 @@ def _archive_previous_circuit_index(
         )
         return
     tbl = sql.Identifier(schema, "di_design_artifact")
-    hmac_cands = lookup_hmac_candidates(f"art:{project_id}:{block_id}", keep_sha_bytes.hex())
     conn.execute(
         sql.SQL(
             "UPDATE {} SET state='archived', updated_at=GREATEST(CURRENT_TIMESTAMP, created_at) "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind='other' "
-            "AND view_name=%s AND state='active' "
-            "AND NOT (sha256 = %s OR COALESCE(metadata->>'plain_hmac','') = ANY(%s))"
+            "AND view_name=%s AND state='active' AND sha256 <> %s"
         ).format(tbl),
-        (project_id, block_id, version_tag, stage_db, view_name, keep_sha_bytes, hmac_cands),
+        (project_id, block_id, version_tag, stage_db, view_name, keep_sha_bytes),
     )
 
 

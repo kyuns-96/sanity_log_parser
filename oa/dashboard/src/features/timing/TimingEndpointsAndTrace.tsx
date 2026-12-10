@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Activity, FileCode2, GitBranch, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -6,10 +6,8 @@ import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type {
   DecodedTimingEndpoint,
-  DecodedTimingTrace,
+  DecodedTimingPack,
   TimingCheckType,
-  TimingEndpointsPageResponse,
-  TimingPackRef,
   TimingSdcSnippet,
 } from './types'
 
@@ -21,33 +19,20 @@ function shortPin(pin: string): string {
 }
 
 export function TimingEndpointsAndTrace({
-  versionId,
-  packMeta,
+  pack,
+  loading,
+  error,
   initialScenario,
   initialCheckType,
   initialPathGroup,
-  onQueryEndpoints,
-  onLoadTrace,
   onLookupSdc,
 }: {
-  versionId: string
-  packMeta: TimingPackRef | null | undefined
+  pack: DecodedTimingPack | null
+  loading: boolean
+  error: string
   initialScenario?: string
   initialCheckType?: TimingCheckType | 'all'
   initialPathGroup?: string
-  onQueryEndpoints: (
-    params: {
-      scenario: string
-      checkType: string
-      pathGroup: string
-      violOnly: boolean
-      query: string
-      offset: number
-      limit: number
-    },
-    signal?: AbortSignal,
-  ) => Promise<TimingEndpointsPageResponse>
-  onLoadTrace: (traceIndex: number, signal?: AbortSignal) => Promise<DecodedTimingTrace | null>
   onLookupSdc: (ep: DecodedTimingEndpoint) => Promise<{ available: boolean; snippets: TimingSdcSnippet[]; reason?: string }>
 }) {
   const [scenario, setScenario] = useState(initialScenario || 'ALL')
@@ -55,15 +40,8 @@ export function TimingEndpointsAndTrace({
   const [pathGroup, setPathGroup] = useState(initialPathGroup || 'ALL')
   const [violOnly, setViolOnly] = useState(true)
   const [query, setQuery] = useState('')
-  const [debouncedQuery, setDebouncedQuery] = useState('')
   const [page, setPage] = useState(0)
-  const [pageData, setPageData] = useState<TimingEndpointsPageResponse | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [selectedEp, setSelectedEp] = useState<DecodedTimingEndpoint | null>(null)
-  const [selectedTrace, setSelectedTrace] = useState<DecodedTimingTrace | null>(null)
-  const [traceLoading, setTraceLoading] = useState(false)
-  const traceCacheRef = useRef<Map<string, DecodedTimingTrace | null>>(new Map())
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null)
   const [sdcState, setSdcState] = useState<{
     loading: boolean
     loadedFor: number | null
@@ -74,105 +52,50 @@ export function TimingEndpointsAndTrace({
   }>({ loading: false, loadedFor: null, available: false, snippets: [] })
 
   useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedQuery(query), 150)
-    return () => window.clearTimeout(t)
-  }, [query])
-
-  useEffect(() => {
     if (initialScenario) setScenario(initialScenario)
     if (initialCheckType) setCheckType(initialCheckType)
     if (initialPathGroup) setPathGroup(initialPathGroup)
     setPage(0)
   }, [initialScenario, initialCheckType, initialPathGroup])
 
+  const filtered = useMemo(() => {
+    if (!pack) return []
+    const needle = query.trim().toLowerCase()
+    return pack.endpoints.filter(ep => {
+      if (violOnly && ep.slack_ps >= 0) return false
+      if (scenario !== 'ALL' && ep.scenario !== scenario) return false
+      if (checkType !== 'all' && ep.check_type !== checkType) return false
+      if (pathGroup !== 'ALL' && ep.path_group !== pathGroup) return false
+      if (needle) {
+        const hay = `${ep.endpoint} ${ep.startpoint} ${ep.launch_clock} ${ep.capture_clock} ${ep.path_group}`.toLowerCase()
+        if (!hay.includes(needle)) return false
+      }
+      return true
+    })
+  }, [pack, scenario, checkType, pathGroup, violOnly, query])
+
   useEffect(() => {
     setPage(0)
-  }, [versionId, scenario, checkType, pathGroup, violOnly, debouncedQuery])
-
-  useEffect(() => {
-    traceCacheRef.current.clear()
-    setSelectedEp(null)
-    setSelectedTrace(null)
-  }, [versionId])
-
-  useEffect(() => {
-    if (!packMeta) {
-      setPageData(null)
-      setSelectedEp(null)
-      setError('')
-      setLoading(false)
-      return
+    if (filtered.length > 0 && (selectedIdx === null || !filtered.some(e => e.index === selectedIdx))) {
+      setSelectedIdx(filtered[0].index)
     }
-    const ctrl = new AbortController()
-    setLoading(true)
-    setError('')
-    void onQueryEndpoints(
-      {
-        scenario,
-        checkType,
-        pathGroup,
-        violOnly,
-        query: debouncedQuery,
-        offset: page * PAGE_SIZE,
-        limit: PAGE_SIZE,
-      },
-      ctrl.signal,
-    )
-      .then(res => {
-        if (ctrl.signal.aborted) return
-        setPageData(res)
-        setSelectedEp(prev => {
-          if (prev && res.items.some(e => e.index === prev.index)) return prev
-          return res.items[0] ?? null
-        })
-      })
-      .catch(e => {
-        if (ctrl.signal.aborted) return
-        setError(e instanceof Error ? e.message : '엔드포인트 조회 실패')
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setLoading(false)
-      })
-    return () => ctrl.abort()
-  }, [packMeta, versionId, scenario, checkType, pathGroup, violOnly, debouncedQuery, page, onQueryEndpoints])
+  }, [filtered])
+
+  const selectedEp = useMemo(
+    () => (pack && selectedIdx !== null ? pack.endpoints[selectedIdx] ?? null : null),
+    [pack, selectedIdx],
+  )
+  const selectedTrace = useMemo(
+    () => (pack && selectedEp && selectedEp.trace_index !== null ? pack.traces[selectedEp.trace_index] ?? null : null),
+    [pack, selectedEp],
+  )
 
   useEffect(() => {
     setSdcState({ loading: false, loadedFor: null, available: false, snippets: [] })
-    if (!selectedEp || selectedEp.trace_index === null) {
-      setSelectedTrace(null)
-      setTraceLoading(false)
-      return
-    }
-    const cacheKey = `${versionId}:${selectedEp.trace_index}`
-    if (traceCacheRef.current.has(cacheKey)) {
-      setSelectedTrace(traceCacheRef.current.get(cacheKey) ?? null)
-      setTraceLoading(false)
-      return
-    }
-    const ctrl = new AbortController()
-    setTraceLoading(true)
-    void onLoadTrace(selectedEp.trace_index, ctrl.signal)
-      .then(tr => {
-        if (ctrl.signal.aborted) return
-        traceCacheRef.current.set(cacheKey, tr)
-        setSelectedTrace(tr)
-      })
-      .catch(() => {
-        if (!ctrl.signal.aborted) setSelectedTrace(null)
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setTraceLoading(false)
-      })
-    return () => ctrl.abort()
-  }, [versionId, selectedEp, onLoadTrace])
+  }, [selectedIdx])
 
-  const pageItems = pageData?.items || []
-  const matchedCount = pageData?.matched_count ?? 0
-  const totalEndpoints = pageData?.total_endpoints ?? packMeta?.endpoint_count ?? 0
-  const totalPages = Math.max(1, Math.ceil(matchedCount / PAGE_SIZE))
-  const scenarios = pageData?.scenarios?.length ? pageData.scenarios : (packMeta?.scenarios || [])
-  const checkTypes = pageData?.check_types?.length ? pageData.check_types : (packMeta?.check_types || [])
-  const pathGroups = pageData?.path_groups?.length ? pageData.path_groups : (packMeta?.path_groups || [])
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const pageItems = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
 
   async function triggerSdcLookup() {
     if (!selectedEp) return
@@ -197,15 +120,18 @@ export function TimingEndpointsAndTrace({
     }
   }
 
-  if (!packMeta) {
-    return (
-      <div className="tm-card tm-state-box">
-        이 버전에는 업로드된 `DATIM1` 엔드포인트/패스 팩이 없습니다. `bin/timing --endpoints-csv ...` 또는 `--timing-report ...`로 업로드하면 필터링·페이지네이션 조회로 분석할 수 있습니다.
-      </div>
-    )
+  if (loading) {
+    return <div className="tm-card tm-state-box">DATIM1 바이너리 팩을 브라우저에서 해제하는 중입니다…</div>
   }
   if (error) {
     return <div className="tm-card tm-state-box tm-val-crit">{error}</div>
+  }
+  if (!pack) {
+    return (
+      <div className="tm-card tm-state-box">
+        이 버전에는 업로드된 `DATIM1` 엔드포인트/패스 팩이 없습니다. `bin/timing --endpoints-csv ...` 또는 `--timing-report ...`로 업로드하면 OA 서버 부하 없이 브라우저에서 즉시 분석할 수 있습니다.
+      </div>
+    )
   }
 
   // Optional 2D die geometry coordinates for trace flyline preview
@@ -229,11 +155,9 @@ export function TimingEndpointsAndTrace({
       <div className="tm-card tm-ep-list-card">
         <div className="tm-card-head">
           <div>
-            <h3>위반 엔드포인트 · 패스 탐색 ({matchedCount.toLocaleString()} / {totalEndpoints.toLocaleString()}건)</h3>
+            <h3>위반 엔드포인트 · 패스 탐색 ({filtered.length.toLocaleString()} / {pack.endpoints.length.toLocaleString()}건)</h3>
             <p className="tm-muted">
-              {loading
-                ? '서버 페이지 조회 중…'
-                : `서버 필터 · 페이지네이션 조회 (${packMeta.endpoint_count.toLocaleString()} EP / ${packMeta.trace_count} Trace · 원본 팩 미노출)`}
+              브라우저 로컬 해제 완료 ({(pack.compressedBytes / 1024).toFixed(1)} KB → {(pack.uncompressedBytes / 1024).toFixed(1)} KB, {pack.decodeMs} ms · OA 서버 CPU 0%)
             </p>
           </div>
           <label className="tm-check-pill">
@@ -254,15 +178,15 @@ export function TimingEndpointsAndTrace({
           </div>
           <select className="tm-select" value={scenario} onChange={e => setScenario(e.target.value)} aria-label="시나리오">
             <option value="ALL">전체 시나리오</option>
-            {scenarios.map(s => <option key={s} value={s}>{s}</option>)}
+            {pack.scenarios.map(s => <option key={s} value={s}>{s}</option>)}
           </select>
           <select className="tm-select" value={checkType} onChange={e => setCheckType(e.target.value)} aria-label="체크 타입">
             <option value="all">Setup + Hold</option>
-            {checkTypes.map(c => <option key={c} value={c}>{c.toUpperCase()}</option>)}
+            {pack.checkTypes.map(c => <option key={c} value={c}>{c.toUpperCase()}</option>)}
           </select>
           <select className="tm-select" value={pathGroup} onChange={e => setPathGroup(e.target.value)} aria-label="패스 그룹">
             <option value="ALL">전체 그룹</option>
-            {pathGroups.map(g => <option key={g} value={g}>{g}</option>)}
+            {pack.pathGroups.map(g => <option key={g} value={g}>{g}</option>)}
           </select>
         </div>
 
@@ -283,12 +207,12 @@ export function TimingEndpointsAndTrace({
               {pageItems.map(ep => {
                 const totDly = Math.max(0.1, ep.cell_delay_ps + ep.net_delay_ps)
                 const netPct = Math.min(100, Math.max(0, Math.round((ep.net_delay_ps / totDly) * 100)))
-                const isSel = selectedEp?.index === ep.index
+                const isSel = selectedIdx === ep.index
                 return (
                   <TableRow
                     key={ep.index}
                     className={`tm-clickable-row${isSel ? ' is-selected' : ''}`}
-                    onClick={() => setSelectedEp(ep)}
+                    onClick={() => setSelectedIdx(ep.index)}
                   >
                     <TableCell className={`tm-num tm-mono ${ep.slack_ps < -50 ? 'tm-val-crit' : ep.slack_ps < 0 ? 'tm-val-warn' : 'tm-val-ok'}`}>
                       {ep.slack_ps > 0 ? '+' : ''}{ep.slack_ps.toFixed(1)} ps
@@ -398,9 +322,7 @@ export function TimingEndpointsAndTrace({
             )}
 
             <div className="tm-section-title">Stage-by-Stage Delay Breakdown</div>
-            {traceLoading ? (
-              <p className="tm-muted">선택한 패스의 Stage Trace를 불러오는 중입니다…</p>
-            ) : !selectedTrace ? (
+            {!selectedTrace ? (
               <p className="tm-muted">이 엔드포인트에는 상세 Stage Trace가 포함되지 않았습니다 (Top-K worst 패스에 포함).</p>
             ) : (
               <div className="tm-stage-list">

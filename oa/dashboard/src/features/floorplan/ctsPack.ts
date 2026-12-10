@@ -6,7 +6,6 @@
  */
 
 import type { FloorplanScene } from './floorplanApi'
-import type { FetchArtifactSlices } from './packSliceClient'
 
 export const CTS_PACK_MAGIC = 'DAFPCTS1'
 export const CTS_HEADER_SIZE = 16
@@ -2274,43 +2273,19 @@ export async function loadCtsPackStore(
   summary: CtsPackSummary,
   fetchBinary: (artifactId: string, signal?: AbortSignal) => Promise<ArrayBuffer>,
   signal?: AbortSignal,
-  fetchSlices?: FetchArtifactSlices,
 ): Promise<CtsPackStore> {
   const idxBuf = await fetchBinary(summary.index_artifact_id, signal)
   const idxBody = parseFrame(idxBuf, 1)
   const idxJsonBytes = await inflateZlib(idxBody)
   const index = JSON.parse(new TextDecoder().decode(idxJsonBytes)) as CtsPackIndex
 
-  const partArtifactByNo = new Map<number, string>(summary.parts.map(p => [p.part_no, p.artifact_id]))
   const partBodies = new Map<number, Uint8Array>()
-  const blockSlices = new Map<number, Uint8Array>()
-  if (fetchSlices) {
-    const byPart = new Map<number, { blockIndex: number; offset: number; length: number }[]>()
-    for (let bi = 0; bi < index.blocks.length; bi++) {
-      const blk = index.blocks[bi]
-      const list = byPart.get(blk.part_no)
-      const item = { blockIndex: bi, offset: CTS_HEADER_SIZE + blk.offset, length: blk.length }
-      if (list) list.push(item)
-      else byPart.set(blk.part_no, [item])
-    }
-    await Promise.all(
-      Array.from(byPart.entries()).map(async ([partNo, items]) => {
-        const aid = partArtifactByNo.get(partNo)
-        if (!aid) return
-        const slices = await fetchSlices(aid, items.map(it => [it.offset, it.length]), signal)
-        for (let i = 0; i < items.length; i++) {
-          blockSlices.set(items[i].blockIndex, slices[i])
-        }
-      }),
-    )
-  } else {
-    await Promise.all(
-      summary.parts.map(async p => {
-        const pBuf = await fetchBinary(p.artifact_id, signal)
-        partBodies.set(p.part_no, parseFrame(pBuf, 2))
-      }),
-    )
-  }
+  await Promise.all(
+    summary.parts.map(async p => {
+      const pBuf = await fetchBinary(p.artifact_id, signal)
+      partBodies.set(p.part_no, parseFrame(pBuf, 2))
+    }),
+  )
 
   const [x0, y0, x1, y1] = index.die_bbox_um
   const dx = Math.max(1e-6, x1 - x0)
@@ -2392,13 +2367,10 @@ export async function loadCtsPackStore(
     nameBuf = grown
   }
 
-  for (let blkIdx = 0; blkIdx < index.blocks.length; blkIdx++) {
-    const blk = index.blocks[blkIdx]
-    const compressedSlice = fetchSlices
-      ? blockSlices.get(blkIdx)
-      : partBodies.get(blk.part_no)?.subarray(blk.offset, blk.offset + blk.length)
-    if (!compressedSlice) continue
-    const raw = await inflateZlib(compressedSlice)
+  for (const blk of index.blocks) {
+    const pBody = partBodies.get(blk.part_no)
+    if (!pBody) continue
+    const raw = await inflateZlib(pBody.subarray(blk.offset, blk.offset + blk.length))
     const ab = raw.buffer
     const base = raw.byteOffset
     const n = new DataView(ab, base, 4).getUint32(0, true)

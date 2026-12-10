@@ -13,14 +13,7 @@ from common.area_power.analysis import (
     validate_frozen_upload,
 )
 from common.area_power.jsonutil import digest
-from common.area_power.layered_csv import (
-    has_cached_hierarchy,
-    is_power_layer_upload,
-    load_base_upload,
-    query_layered_hierarchy,
-    read_layered_hierarchy,
-    validate_layered_hierarchy_paths,
-)
+from common.area_power.layered_csv import is_power_layer_upload, load_base_upload, read_layered_hierarchy
 from common.area_power.models import (
     COMPARISON_FORMAT,
     ComparisonRequest,
@@ -174,43 +167,15 @@ class Service:
         return {"project_id": project["id"], "baseline_project_id": setting["baseline_project_id"],
                 "row_version": project["row_version"]}
 
-    def upload_hierarchy(
-        self,
-        upload,
-        *,
-        base_upload=None,
-        parent: str | None = None,
-        search: str = "",
-        exact_path: str | None = None,
-        offset: int = 0,
-        limit: int = 50,
-        include_metrics: bool = False,
-    ):
-        if base_upload is None and is_power_layer_upload(upload) and not has_cached_hierarchy(upload, include_metrics=include_metrics):
+    def upload_hierarchy(self, upload, *, base_upload=None):
+        if base_upload is None and is_power_layer_upload(upload):
             with self.db.connect() as conn:
                 base_upload = load_base_upload(self.db, conn, upload)
-        return query_layered_hierarchy(
-            upload,
-            self.db.raw.settings.max_uncompressed_bytes,
-            base_upload=base_upload,
-            parent=parent,
-            search=search,
-            exact_path=exact_path,
-            offset=offset,
-            limit=limit,
-            include_metrics=include_metrics,
+        metadata, items = read_layered_hierarchy(
+            upload, self.db.raw.settings.max_uncompressed_bytes, base_upload=base_upload,
         )
-
-    def validate_upload_hierarchy_paths(self, upload, paths: list[str], *, base_upload=None):
-        if base_upload is None and is_power_layer_upload(upload) and not has_cached_hierarchy(upload, include_metrics=False):
-            with self.db.connect() as conn:
-                base_upload = load_base_upload(self.db, conn, upload)
-        return validate_layered_hierarchy_paths(
-            upload,
-            self.db.raw.settings.max_uncompressed_bytes,
-            paths,
-            base_upload=base_upload,
-        )
+        return {"upload_id": upload["id"], "snapshot_id": upload["snapshot_id"],
+                "hierarchy_separator": metadata.hierarchy_separator, "items": items}
 
     def config(self, body, actor, *, conn=None):
         with (self.db.connect() if conn is None else nullcontext(conn)) as conn:

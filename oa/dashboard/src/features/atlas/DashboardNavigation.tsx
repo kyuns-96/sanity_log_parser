@@ -107,13 +107,12 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
           const signature = JSON.stringify([session.user_id, session.auth_method, session.is_admin === true, session.can_read_business === true, ready])
           discard = (!!sourceUser && sourceUser !== session.user_id) || (verified.current !== null && verified.current !== signature)
           verified.current = signature
-          const businessPages = ['versions', 'review', 'workbench', 'area-power', 'timing', 'floorplan']
           if ((!ready && !local && !memory) || next.page === 'admin' && (!ready || session.is_admin !== true)
-            || businessPages.includes(next.page) && !local && !memory && (!ready || session.can_read_business !== true)) {
+            || next.page === 'workbench' && !local && !memory && (!ready || session.can_read_business !== true)) {
             next = destination('/', demo); discard = true
           }
           if (current.current.page === 'admin' && session.is_admin !== true) discard = true
-          if (ready && businessPages.includes(current.current.page) && session.can_read_business !== true) discard = true
+          if (ready && ['versions', 'review', 'workbench', 'area-power', 'timing', 'floorplan'].includes(current.current.page) && session.can_read_business !== true) discard = true
           if (next.page === 'workbench' && ready) {
             const value = await auth.request<WorkspaceSession>('/api/workbench/session', undefined, false, controller.signal)
             if (value.environment !== 'PRODUCTION_SSO' || value.user.id !== session.user_id) throw new Error('현재 계정을 다시 확인해 주세요.')
@@ -147,16 +146,6 @@ export default function DashboardNavigation({ demo = false, demoToolbar, demoAcc
     current.current = next
     setState(previous => ({ ...previous, route: next }))
   }, [demo])
-
-  useEffect(() => {
-    const session = auth.session
-    if (demo || !session || session.auth_method !== 'sso' || session.authorization_ready !== true) return
-    if (session.can_read_business === true) return
-    const businessPages = ['versions', 'review', 'workbench', 'area-power', 'timing', 'floorplan']
-    if (businessPages.includes(state.route.page)) {
-      void change('/', session.user_id, 'pop', true).catch(() => undefined)
-    }
-  }, [auth.session, change, demo, state.route.page])
 
   useEffect(() => {
     const initialPage = new URL(location.href).searchParams.get('page')

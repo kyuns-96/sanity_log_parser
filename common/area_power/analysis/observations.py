@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
-import os
 import threading
 from typing import Any
 
@@ -279,7 +278,7 @@ class ObservationView:
 _VIEW_CACHE: OrderedDict[tuple[str, str], ObservationView] = OrderedDict()
 _VIEW_LOCK = threading.Lock()
 _VIEW_BUILDING: dict[tuple[str, str], threading.Lock] = {}
-VIEW_CACHE_SIZE = max(1, min(16, int(os.environ.get("AREA_POWER_VIEW_CACHE_SIZE", "6"))))
+VIEW_CACHE_SIZE = 16
 FROZEN_KEYS = ('request', 'frozen', 'result_format', 'calculation_contract', 'correspondence', 'tracking_mapping_reuse')
 DEFAULT_OBSERVED = ('total_area', 'pwr_all_total_mw')
 OBSERVABLE = tuple(metric for metric in METRICS if metric in DEFAULT_OBSERVED + OBSERVED_EXTRA + ('cts_area_pct',) + DRIVE_GROUP_METRICS)

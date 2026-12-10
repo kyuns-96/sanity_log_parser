@@ -67,11 +67,9 @@ class AreaAccess:
             if store is None:
                 raise ReviewError("AUTHORIZATION_NOT_IMPLEMENTED", "Area access is not configured")
             snapshot = store.snapshot(actor.user_id)
-            allowed = {grant["project_id"] for grant in snapshot["grants"]}
-            self.writable_projects = set(allowed)
+            self.writable_projects = {grant["project_id"] for grant in snapshot["grants"]}
             catalog = store.catalog()
-            projects = [row for row in catalog["projects"] if row["id"] in allowed]
-            blocks = [row for row in catalog["blocks"] if row["project_id"] in allowed]
+            projects, blocks = catalog["projects"], catalog["blocks"]
             self.is_admin = snapshot["is_admin"]
         self.projects = {row["id"]: {"id": row["id"], "name": row["name"], "blocks": []}
                          for row in projects}
@@ -84,39 +82,31 @@ class AreaAccess:
                 self.blocks[row["id"]] = row["project_id"]
         for project in self.projects.values():
             project["blocks"].sort(key=lambda row: row["id"])
-        self._store = None if self.development else store
-        self._version_bindings = {} if self.development else None
-
-    @property
-    def version_bindings(self):
-        if self._version_bindings is not None:
-            return self._version_bindings
-        bindings = {}
-        from oa.sanity_workspace_core import record_id
-        rows = self._store.db.execute(
-            "SELECT binding.payload, native.record_id AS native_id, "
-            "native.workspace_project_ref, native.workspace_block_ref, "
-            "native.payload AS native_payload FROM {oa} AS binding "
-            "LEFT JOIN {oa} AS native ON native.record_type='WS_VERSION' "
-            "AND jsonb_typeof(binding.payload->'version_id')='string' "
-            "AND native.workspace_key=binding.payload->>'version_id' "
-            "WHERE binding.record_type='WS_CONFIG' AND binding.workspace_key LIKE %s",
-            (BINDING_PREFIX + "%",)).fetchall()
-        for row in rows:
-            binding = row["payload"]
-            project_id, block_id = binding.get("project_id"), binding.get("block_id")
-            if project_id not in self.projects:
-                continue
-            if binding.get("namespace") != BINDING_NAMESPACE or self.blocks.get(block_id) != project_id:
-                hidden()
-            if (row["native_id"] is None or row["workspace_project_ref"] != record_id("WS_PROJECT", project_id)
-                    or row["workspace_block_ref"] != record_id("WS_BLOCK", block_id)
-                    or row["native_payload"].get("project_id") != project_id or row["native_payload"].get("block_id") != block_id):
-                hidden()
-            key = str(identifier(binding.get("area_version_id")))
-            bindings.setdefault(key, []).append(binding)
-        self._version_bindings = bindings
-        return bindings
+        self.version_bindings = {}
+        if not self.development:
+            from oa.sanity_workspace_core import record_id
+            rows = store.db.execute(
+                "SELECT binding.payload, native.record_id AS native_id, "
+                "native.workspace_project_ref, native.workspace_block_ref, "
+                "native.payload AS native_payload FROM {oa} AS binding "
+                "LEFT JOIN {oa} AS native ON native.record_type='WS_VERSION' "
+                "AND jsonb_typeof(binding.payload->'version_id')='string' "
+                "AND native.workspace_key=binding.payload->>'version_id' "
+                "WHERE binding.record_type='WS_CONFIG' AND binding.workspace_key LIKE %s",
+                (BINDING_PREFIX + "%",)).fetchall()
+            for row in rows:
+                binding = row["payload"]
+                project_id, block_id = binding.get("project_id"), binding.get("block_id")
+                if project_id not in self.projects:
+                    continue
+                if binding.get("namespace") != BINDING_NAMESPACE or self.blocks.get(block_id) != project_id:
+                    hidden()
+                if (row["native_id"] is None or row["workspace_project_ref"] != record_id("WS_PROJECT", project_id)
+                        or row["workspace_block_ref"] != record_id("WS_BLOCK", block_id)
+                        or row["native_payload"].get("project_id") != project_id or row["native_payload"].get("block_id") != block_id):
+                    hidden()
+                key = str(identifier(binding.get("area_version_id")))
+                self.version_bindings.setdefault(key, []).append(binding)
 
     def public(self):
         return {"actor": self.actor.user_id, "is_admin": self.is_admin,

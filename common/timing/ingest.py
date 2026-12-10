@@ -22,7 +22,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from common.area_power.analysis import advisory_lock, existing_dedupe
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest, dumps
-from common.db_crypto import encrypt_tracking_payload
 from common.design_steps import format_catalog_fp_ver, format_version_label
 from common.floorplan import reject_raw_def_or_lef
 from common.floorplan.artifact_store import (
@@ -144,7 +143,7 @@ def _upsert_timing_summary(
             f"UPDATE {db.settings.db_schema}.di_area_power_tracking_record "
             "SET payload=%s::jsonb, revision=revision+1, updated_by=%s, updated_at=CURRENT_TIMESTAMP, state='active' "
             "WHERE id=%s",
-            (dumps(encrypt_tracking_payload("tm_summary", payload)), actor, existing["id"]),
+            (dumps(payload), actor, existing["id"]),
         )
         tm_id = str(existing["id"])
         rev = int(existing["revision"]) + 1

@@ -121,10 +121,6 @@ def create_atlas_router(authorized_dependency):
 
     @contextmanager
     def context(actor, *, readonly=False):
-        existing = getattr(getattr(actor, "access", None), "db", None)
-        if existing is not None and readonly:
-            yield AtlasCatalog(existing, actor)
-            return
         with Database("oa") as db, db.transaction(readonly=readonly):
             yield AtlasCatalog(db, actor)
 

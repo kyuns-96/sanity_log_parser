@@ -56,7 +56,7 @@ class PreservedTextOwnerTests(unittest.TestCase):
                 sid=c.submit()
                 c.assertEqual('AWAITING_CONFIRMATION',c.detail(sid)['delivery_state'])
                 c.assertEqual(0,c.report_count())
-                c.assertEqual(404,c.decide(sid,user=OTHER).status_code)
+                c.assertEqual(403,c.decide(sid,user=OTHER).status_code)
                 c.success(c.decide(sid));c.bridge()
                 c.assertEqual('READY',c.client.status(sid)['review_readiness'])
                 original=c.collection_report()
@@ -141,7 +141,7 @@ class PreservedTextOwnerTests(unittest.TestCase):
             download = c.clients[OWNER].get(endpoint+'?download=true')
             self.assertEqual(200, download.status_code); self.assertIn('create_clock', download.text)
             self.assertNotIn('synthetic-private-value', download.text)
-            self.assertIn(c.clients[OTHER].get(endpoint).status_code, (403, 404))
+            self.assertEqual(200, c.clients[OTHER].get(endpoint).status_code)
             self.assertIn(c.clients[OWNER].get(base+'/preserved/pf-'+'0'*64).status_code, (403, 404))
         finally:
             c.doCleanups()
