@@ -36,16 +36,6 @@ from psycopg import sql
 
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest as json_digest, dumps
-from common.db_crypto import (
-    AAD_ARTIFACT_BYTES,
-    decrypt_blob,
-    encrypt_artifact_metadata,
-    encrypt_blob,
-    encrypt_tracking_payload,
-    is_db_encryption_enabled,
-    lookup_hmac,
-    lookup_hmac_candidates,
-)
 from common.floorplan.temp_artifact_fallback import is_temp_fallback_enabled, should_write_temp_fallback
 
 CAS_VERSION_SENTINEL = "__cas__"
@@ -70,27 +60,6 @@ class CasChunkWriteItem:
 
 def cas_view_name(pack_family: str, sha256_hex: str) -> str:
     return f"{CAS_VIEW_PREFIX}{pack_family}:{sha256_hex}"
-
-
-def _cas_hmac_view_name(pack_family: str, project_id: str, block_id: str, sha256_hex: str) -> str | None:
-    tag = lookup_hmac(f"cas:{project_id}:{block_id}:{pack_family}", sha256_hex)
-    return f"{CAS_VIEW_PREFIX}{pack_family}:h:{tag}" if tag else None
-
-
-def _cas_lookup_view_names(pack_family: str, project_id: str, block_id: str, sha256_hexes: Sequence[str]) -> tuple[list[str], dict[str, str]]:
-    """Return `(all_candidate_view_names, view_name -> plain_sha256)` supporting plaintext & rotated HMAC keys."""
-    names: list[str] = []
-    vname_to_plain: dict[str, str] = {}
-    scope = f"cas:{project_id}:{block_id}:{pack_family}"
-    for h in sha256_hexes:
-        plain_vn = cas_view_name(pack_family, h)
-        names.append(plain_vn)
-        vname_to_plain[plain_vn] = h
-        for tag in lookup_hmac_candidates(scope, h):
-            h_vn = f"{CAS_VIEW_PREFIX}{pack_family}:h:{tag}"
-            names.append(h_vn)
-            vname_to_plain[h_vn] = h
-    return names, vname_to_plain
 
 
 def _cas_temp_dedupe_key(project_id: str, block_id: str, pack_family: str, sha256_hex: str) -> str:
@@ -175,10 +144,10 @@ def find_existing_cas_chunks(
     # Tier 2: di_design_artifact zero-DDL CAS rows (Option A)
     if has_art and remaining:
         tbl = sql.Identifier(schema, "di_design_artifact")
-        vnames, vname_to_plain = _cas_lookup_view_names(pf, project_id, block_id, remaining)
+        vnames = [cas_view_name(pf, h) for h in remaining]
         rows = conn.execute(
             sql.SQL(
-                "SELECT view_name, sha256, metadata FROM {} "
+                "SELECT sha256 FROM {} "
                 "WHERE project_id=%s AND block_id=%s "
                 "AND COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
                 "AND artifact_kind='routing' AND COALESCE(view_name,'') = ANY(%s) "
@@ -187,11 +156,7 @@ def find_existing_cas_chunks(
             (project_id, block_id, CAS_VERSION_SENTINEL, CAS_STAGE_SENTINEL, vnames),
         ).fetchall()
         for r in rows:
-            plain_sh = vname_to_plain.get(str(r.get("view_name") or ""))
-            if not plain_sh:
-                meta = r.get("metadata") or {}
-                plain_sh = str(meta.get("sha256") or "").lower() or bytes(r["sha256"]).hex()
-            found.add(plain_sh)
+            found.add(bytes(r["sha256"]).hex())
         remaining = [h for h in remaining if h not in found]
 
     # Tier 3: temp_fallback tracking record
@@ -255,9 +220,8 @@ def put_cas_chunks_batch(
         sha256_hexes=list(dedup_items.keys()),
     )
     # Browser-served packs (cell/cell_name/pin/cts/routing) require a UUID artifact_id for HTTP Range fetches,
-    # and when DB encryption is enabled, Option A (`di_design_artifact`) provides zero-DDL encrypted CAS lookup
-    # via keyed HMAC `view_name` while satisfying `sha256 = sha256(artifact_bytes)`.
-    if (pf in BROWSER_RANGE_CAS_FAMILIES or is_db_encryption_enabled()) and write_backend == "cas_table":
+    # so store them in `di_design_artifact` (__cas__ Option A, STORAGE EXTERNAL) whenever that table exists.
+    if pf in BROWSER_RANGE_CAS_FAMILIES and write_backend == "cas_table":
         _, _, has_art, has_trk = detect_cas_backends(conn, schema)
         if has_art and not should_write_temp_fallback(True):
             write_backend = "design_artifact"
@@ -311,30 +275,14 @@ def put_cas_chunks_batch(
 
         elif write_backend == "design_artifact":
             tbl = sql.Identifier(schema, "di_design_artifact")
-            enc_on = is_db_encryption_enabled()
-            wire_bytes = (
-                encrypt_blob(
-                    it.chunk_bytes,
-                    aad=AAD_ARTIFACT_BYTES,
-                    deterministic_scope=f"cas|{project_id}|{block_id}|{pf}",
-                )
-                if enc_on
-                else it.chunk_bytes
-            )
-            if len(wire_bytes) > MAX_CAS_CHUNK_BYTES:
-                raise DomainError("Encrypted CAS chunk exceeds 16 MiB storage cap.", code="chunk_too_large", status_code=413)
-            stored_digest = sha256(wire_bytes).digest()
-            vname = _cas_hmac_view_name(pf, project_id, block_id, sh) if enc_on else cas_view_name(pf, sh)
-            assert vname is not None
+            vname = cas_view_name(pf, sh)
             meta = {
                 "cas": True,
                 "pack_family": pf,
                 "codec": it.codec,
                 "raw_byte_length": it.raw_byte_length,
                 "sha256": sh,
-                "plain_byte_length": len(it.chunk_bytes),
             }
-            stored_meta = encrypt_artifact_metadata(meta) if enc_on else meta
             # Reactivate if an archived copy somehow exists, else insert idempotently
             res = conn.execute(
                 sql.SQL(
@@ -360,12 +308,12 @@ def put_cas_chunks_batch(
                     area_project_id,
                     CAS_STAGE_SENTINEL,
                     vname,
-                    f"CAS {pf} chunk",
-                    dumps(stored_meta),
-                    f"{pf}_chunk.bin",
-                    stored_digest,
-                    len(wire_bytes),
-                    wire_bytes,
+                    f"CAS {pf} chunk {sh[:12]}",
+                    dumps(meta),
+                    f"{pf}_{sh[:16]}.chunk",
+                    digest_b,
+                    len(it.chunk_bytes),
+                    it.chunk_bytes,
                     actor,
                 ),
             ).fetchone()
@@ -392,7 +340,7 @@ def put_cas_chunks_batch(
                 "chunk_b64": base64.b64encode(it.chunk_bytes).decode("ascii"),
                 "uploaded_by": actor,
             }
-            pjson = dumps(encrypt_tracking_payload(CAS_TEMP_RECORD_TYPE, payload))
+            pjson = dumps(payload)
             p_sha = json_digest(pjson)
             res = conn.execute(
                 sql.SQL(
@@ -466,10 +414,10 @@ def read_cas_chunk_bytes(
     # Tier 2: di_design_artifact (Option A)
     if has_art and remaining:
         tbl = sql.Identifier(schema, "di_design_artifact")
-        vnames, vname_to_plain = _cas_lookup_view_names(pf, project_id, block_id, remaining)
+        vnames = [cas_view_name(pf, h) for h in remaining]
         rows = conn.execute(
             sql.SQL(
-                "SELECT view_name, sha256, metadata, artifact_bytes FROM {} "
+                "SELECT sha256, artifact_bytes FROM {} "
                 "WHERE project_id=%s AND block_id=%s "
                 "AND COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
                 "AND artifact_kind='routing' AND COALESCE(view_name,'') = ANY(%s) "
@@ -478,11 +426,7 @@ def read_cas_chunk_bytes(
             (project_id, block_id, CAS_VERSION_SENTINEL, CAS_STAGE_SENTINEL, vnames),
         ).fetchall()
         for r in rows:
-            plain_sh = vname_to_plain.get(str(r.get("view_name") or ""))
-            if not plain_sh:
-                meta = r.get("metadata") or {}
-                plain_sh = str(meta.get("sha256") or "").lower() or bytes(r["sha256"]).hex()
-            out[plain_sh] = decrypt_blob(r["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
+            out[bytes(r["sha256"]).hex()] = bytes(r["artifact_bytes"])
         remaining = [h for h in remaining if h not in out]
 
     # Tier 3: temp_fallback
@@ -526,10 +470,10 @@ def find_cas_artifact_parts(
 
     if has_art and remaining:
         tbl = sql.Identifier(schema, "di_design_artifact")
-        vnames, vname_to_plain = _cas_lookup_view_names(pf, project_id, block_id, remaining)
+        vnames = [cas_view_name(pf, h) for h in remaining]
         rows = conn.execute(
             sql.SQL(
-                "SELECT id, view_name, sha256, byte_length, metadata FROM {} "
+                "SELECT id, sha256, byte_length FROM {} "
                 "WHERE project_id=%s AND block_id=%s "
                 "AND COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
                 "AND artifact_kind='routing' AND COALESCE(view_name,'') = ANY(%s) "
@@ -538,10 +482,8 @@ def find_cas_artifact_parts(
             (project_id, block_id, CAS_VERSION_SENTINEL, CAS_STAGE_SENTINEL, vnames),
         ).fetchall()
         for r in rows:
-            meta = r.get("metadata") or {}
-            sh = vname_to_plain.get(str(r.get("view_name") or "")) or str(meta.get("sha256") or "").lower() or bytes(r["sha256"]).hex()
-            blen = int(meta.get("plain_byte_length") or r["byte_length"])
-            out[sh] = {"id": r["id"], "sha256_hex": sh, "byte_length": blen}
+            sh = bytes(r["sha256"]).hex()
+            out[sh] = {"id": r["id"], "sha256_hex": sh, "byte_length": int(r["byte_length"])}
         remaining = [h for h in remaining if h not in out]
 
     if has_trk and is_temp_fallback_enabled() and remaining:
@@ -620,7 +562,7 @@ def prune_unreferenced_cas_chunks(
         tbl = sql.Identifier(schema, "di_design_artifact")
         rows = conn.execute(
             sql.SQL(
-                "SELECT id, project_id, block_id, sha256, byte_length, metadata, metadata->>'pack_family' AS pack_family "
+                "SELECT id, project_id, block_id, sha256, byte_length, metadata->>'pack_family' AS pack_family "
                 "FROM {} "
                 "WHERE COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
                 "AND view_name LIKE %s AND created_at < %s"
@@ -630,9 +572,8 @@ def prune_unreferenced_cas_chunks(
         doomed_ids: list[UUID] = []
         doomed_bytes = 0
         for r in rows:
-            meta = r.get("metadata") or {}
-            sh = str(meta.get("sha256") or "").lower() or bytes(r["sha256"]).hex()
-            pf = str(r["pack_family"] or meta.get("pack_family") or "net_route")
+            sh = bytes(r["sha256"]).hex()
+            pf = str(r["pack_family"] or "net_route")
             if (r["project_id"], r["block_id"], pf, sh) not in referenced_keys:
                 doomed_ids.append(r["id"])
                 doomed_bytes += int(r["byte_length"] or 0)

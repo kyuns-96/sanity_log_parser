@@ -24,7 +24,6 @@ from common.circuit import (
 )
 from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
 from common.circuit.storage_keys import CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name
-from common.db_crypto import AAD_ARTIFACT_BYTES, decrypt_blob
 
 _CACHE_LOCK = threading.Lock()
 _CIRCUIT_CACHE: OrderedDict[tuple[str, str, str, str, str], "CircuitBundle"] = OrderedDict()
@@ -179,7 +178,7 @@ def _fetch_latest_index_rows(
                     "id": r["id"],
                     "view_name": r.get("view_name", ""),
                     "sha256": sha_hex,
-                    "artifact_bytes": decrypt_blob(_decode_bytes(r.get("artifact_bytes")), aad=AAD_ARTIFACT_BYTES),
+                    "artifact_bytes": _decode_bytes(r.get("artifact_bytes")),
                     "metadata": r.get("metadata") or {},
                 }
             )
@@ -235,7 +234,7 @@ def _load_cas_chunks_map(
     for r in rows:
         vn = str(r.get("view_name") or "")
         if vn.startswith(prefix):
-            out[vn[len(prefix) :]] = decrypt_blob(_decode_bytes(r.get("artifact_bytes")), aad=AAD_ARTIFACT_BYTES)
+            out[vn[len(prefix) :]] = _decode_bytes(r.get("artifact_bytes"))
     return out
 
 

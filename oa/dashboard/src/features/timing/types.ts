@@ -106,40 +106,6 @@ export interface TimingPackRef {
   deduplicated?: boolean
 }
 
-export interface TimingEndpointsPageResponse {
-  total_endpoints: number
-  matched_count: number
-  offset: number
-  limit: number
-  scenarios: string[]
-  check_types: string[]
-  path_groups: string[]
-  items: DecodedTimingEndpoint[]
-}
-
-export type TimingDiffStatus = 'NEW' | 'WORSENED' | 'IMPROVED' | 'FIXED' | 'UNCHANGED'
-
-export interface TimingDiffRow {
-  key: string
-  status: TimingDiffStatus
-  scenario: string
-  check_type: string
-  path_group: string
-  endpoint: string
-  base_slack_ps: number | null
-  curr_slack_ps: number | null
-  delta_ps: number | null
-}
-
-export interface TimingDiffResponse {
-  counts: Record<TimingDiffStatus, number>
-  total_all: number
-  matched_count: number
-  offset: number
-  limit: number
-  items: TimingDiffRow[]
-}
-
 export interface TimingLinkedPpa {
   total_area?: string | number | null
   logic_area?: string | number | null

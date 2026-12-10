@@ -139,43 +139,6 @@ export type FetchArtifactSlice = (
   signal?: AbortSignal,
 ) => Promise<ArrayBuffer>
 
-export interface RemoteCellSearchRequest {
-  mode: 'search' | 'bbox' | 'exact' | 'nearest'
-  query?: string
-  scope_prefix?: string
-  kind_filter?: CellKindFilter
-  bbox_um?: [number, number, number, number]
-  names?: string[]
-  x_um?: number
-  y_um?: number
-  max_dist_um?: number
-  parent_prefixes?: string[]
-  include_neighbors?: boolean
-  limit?: number
-  max_blocks?: number
-}
-
-export interface RemoteCellSearchItem {
-  name: string
-  parent: string
-  leaf: string
-  x_um: number
-  y_um: number
-  kind: number
-}
-
-export interface RemoteCellSearchResponse {
-  items: RemoteCellSearchItem[]
-  truncated: boolean
-  blocks_scanned: number
-  total_blocks: number
-}
-
-export type CellNameServerSearchFn = (
-  req: RemoteCellSearchRequest,
-  signal?: AbortSignal,
-) => Promise<RemoteCellSearchResponse>
-
 const MAX_BLOCK_CACHE_BYTES = 64 * 1024 * 1024 // 64 MiB strict client LRU cap
 const MAX_CONCURRENT_BLOCK_FETCHES = 4
 const textDecoder = new TextDecoder('utf-8')
@@ -339,10 +302,8 @@ export class CellNamePackStore {
   readonly index: CellNamePackIndex
   readonly partArtifactIds = new Map<number, string>()
   private readonly fetchSlice: FetchArtifactSlice | null
-  private readonly serverSearch: CellNameServerSearchFn | null
   private readonly blockCache = new Map<number, DecodedCellNameBlock>()
   private readonly blockInflight = new Map<number, Promise<DecodedCellNameBlock>>()
-  private readonly remoteRecent = new Map<string, ResolvedCellNameEntry>()
   private cacheBytes = 0
   private readonly preloaded: boolean
 
@@ -351,11 +312,9 @@ export class CellNamePackStore {
     summary: CellNamePackSummary | null,
     fetchSlice: FetchArtifactSlice | null,
     preloadedBlocks?: Map<number, DecodedCellNameBlock>,
-    serverSearch?: CellNameServerSearchFn | null,
   ) {
     this.index = index
     this.fetchSlice = fetchSlice
-    this.serverSearch = serverSearch ?? null
     this.preloaded = Boolean(preloadedBlocks)
     if (summary) {
       for (const p of summary.parts) {
@@ -377,30 +336,7 @@ export class CellNamePackStore {
   dispose(): void {
     this.blockInflight.clear()
     this.blockCache.clear()
-    this.remoteRecent.clear()
     this.cacheBytes = 0
-  }
-
-  get isRemote(): boolean {
-    return Boolean(this.serverSearch)
-  }
-
-  private toRemoteEntry(it: RemoteCellSearchItem): ResolvedCellNameEntry {
-    const entry: ResolvedCellNameEntry = {
-      fullPath: it.name,
-      parentPath: it.parent,
-      leafName: it.leaf,
-      x: it.x_um,
-      y: it.y_um,
-      kind: CELL_KIND_BY_CODE[it.kind] ?? 'std',
-    }
-    this.remoteRecent.delete(entry.fullPath)
-    this.remoteRecent.set(entry.fullPath, entry)
-    if (this.remoteRecent.size > 512) {
-      const oldest = this.remoteRecent.keys().next().value as string | undefined
-      if (oldest !== undefined) this.remoteRecent.delete(oldest)
-    }
-    return entry
   }
 
   private touchBlock(blockIndex: number, blk: DecodedCellNameBlock): void {
@@ -569,22 +505,7 @@ export class CellNamePackStore {
    */
   async lookupExactBatch(candidates: string[], signal?: AbortSignal): Promise<Map<string, ResolvedCellNameEntry>> {
     const out = new Map<string, ResolvedCellNameEntry>()
-    if (!candidates.length) return out
-    if (this.serverSearch) {
-      const cleanNames = Array.from(new Set(candidates.map(r => r.trim().replace(/\\/g, '')).filter(Boolean)))
-      if (!cleanNames.length) return out
-      for (let i = 0; i < cleanNames.length; i += 256) {
-        if (signal?.aborted) break
-        const chunk = cleanNames.slice(i, i + 256)
-        const resp = await this.serverSearch({ mode: 'exact', names: chunk }, signal)
-        for (const it of resp.items) {
-          const entry = this.toRemoteEntry(it)
-          out.set(entry.fullPath, entry)
-        }
-      }
-      return out
-    }
-    if (!this.index.blocks.length) return out
+    if (!candidates.length || !this.index.blocks.length) return out
 
     const sep = this.sep
     const plan: { key: string; parentPath: string; leafName: string; blockIndices: number[] }[] = []
@@ -635,29 +556,6 @@ export class CellNamePackStore {
     },
     signal?: AbortSignal,
   ): Promise<CellNameSearchResult> {
-    if (this.serverSearch) {
-      const trimmed = rawQuery.trim()
-      if (!trimmed && !opts?.allowEmptyQuery && !opts?.scopePrefix) {
-        return { items: [], scannedBlocks: 0, totalBlocks: this.index.totals.block_count, truncated: false }
-      }
-      const resp = await this.serverSearch(
-        {
-          mode: 'search',
-          query: trimmed,
-          scope_prefix: opts?.scopePrefix || '',
-          kind_filter: opts?.kindFilter ?? 'all',
-          limit: Math.max(1, Math.min(200, opts?.limit ?? 50)),
-          max_blocks: Math.max(1, Math.min(32, opts?.maxBlocks ?? 20)),
-        },
-        signal,
-      )
-      return {
-        items: resp.items.map(it => this.toRemoteEntry(it)),
-        scannedBlocks: resp.blocks_scanned,
-        totalBlocks: resp.total_blocks,
-        truncated: resp.truncated,
-      }
-    }
     const blocks = this.index.blocks
     const totalBlocks = blocks.length
     const query = rawQuery.trim().replace(/\\/g, '')
@@ -785,26 +683,6 @@ export class CellNamePackStore {
     },
     signal?: AbortSignal,
   ): Promise<CellNameSearchResult> {
-    if (this.serverSearch) {
-      const resp = await this.serverSearch(
-        {
-          mode: 'bbox',
-          bbox_um: bboxUm,
-          query: opts?.query ?? '',
-          scope_prefix: opts?.scopePrefix || '',
-          kind_filter: opts?.kindFilter ?? 'all',
-          limit: Math.max(1, Math.min(200, opts?.limit ?? 30)),
-          max_blocks: Math.max(1, Math.min(32, opts?.maxBlocks ?? 16)),
-        },
-        signal,
-      )
-      return {
-        items: resp.items.map(it => this.toRemoteEntry(it)),
-        scannedBlocks: resp.blocks_scanned,
-        totalBlocks: resp.total_blocks,
-        truncated: resp.truncated,
-      }
-    }
     const blocks = this.index.blocks
     const totalBlocks = blocks.length
     if (!totalBlocks) {
@@ -1007,29 +885,6 @@ export class CellNamePackStore {
       maxBlocks?: number
     },
   ): { entry: ResolvedCellNameEntry | null; distUm: number; matchedPrefix: boolean; needsFetch: boolean } {
-    if (this.serverSearch) {
-      const wantMask = kindFilterToMask(opts?.kindFilter)
-      const prefs = (opts?.preferredPrefixes || []).map(p => p.replace(/^\/+|\/+$/g, '')).filter(Boolean)
-      const requirePref = Boolean(opts?.requirePreferredPrefix && prefs.length > 0)
-      let best: ResolvedCellNameEntry | null = null
-      let bestDist = maxDistUm
-      let matchedPref = false
-      const sep = this.sep
-      for (const entry of this.remoteRecent.values()) {
-        const code = entry.kind === 'ff' ? CELL_KIND_CODE_FF : entry.kind === 'lat' ? CELL_KIND_CODE_LAT : CELL_KIND_CODE_STD
-        if (((wantMask >> code) & 1) === 0) continue
-        const isPref = prefs.length > 0 && prefs.some(pr => entry.parentPath === pr || entry.parentPath.startsWith(`${pr}${sep}`))
-        if (requirePref && !isPref) continue
-        const d = Math.hypot(entry.x - xUm, entry.y - yUm)
-        if (d <= bestDist) {
-          bestDist = d
-          best = entry
-          matchedPref = isPref
-        }
-      }
-      if (best) return { entry: best, distUm: bestDist, matchedPrefix: matchedPref, needsFetch: false }
-      return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: true }
-    }
     if (!this.index.blocks.length) {
       return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: false }
     }
@@ -1092,26 +947,6 @@ export class CellNamePackStore {
     },
     signal?: AbortSignal,
   ): Promise<ResolvedCellNameEntry | null> {
-    if (this.serverSearch) {
-      const resp = await this.serverSearch(
-        {
-          mode: 'nearest',
-          x_um: xUm,
-          y_um: yUm,
-          max_dist_um: Math.max(0.01, Math.min(100_000, maxDistUm)),
-          kind_filter: opts?.kindFilter ?? 'all',
-          parent_prefixes: (opts?.preferredPrefixes || []).slice(0, 16),
-          include_neighbors: true,
-          max_blocks: Math.max(1, Math.min(24, opts?.maxBlocks ?? 12)),
-        },
-        signal,
-      )
-      if (!resp.items.length) return null
-      for (let i = resp.items.length - 1; i >= 1; i--) {
-        this.toRemoteEntry(resp.items[i])
-      }
-      return this.toRemoteEntry(resp.items[0])
-    }
     if (!this.index.blocks.length) return null
     const { preferredIdx, otherIdx, prefs, wantMask } = this.collectSpatialCandidates(xUm, yUm, maxDistUm, opts)
     const maxBlocks = Math.max(1, opts?.maxBlocks ?? 8)
@@ -1165,35 +1000,6 @@ export class CellNamePackStore {
     )
     return hit ? hit.entry : null
   }
-}
-
-export function createRemoteCellNamePackStore(
-  summary: CellNamePackSummary,
-  scene: FloorplanScene,
-  serverSearch: CellNameServerSearchFn,
-): CellNamePackStore {
-  const index: CellNamePackIndex = {
-    format: 'design-atlas.fp-cell-names',
-    format_version: 1,
-    pack_id: summary.pack_id,
-    fp_ver: scene.fp_ver,
-    design_stage: summary.design_stage ?? scene.design_stage ?? null,
-    design_name: scene.design_name,
-    hier_separator: '/',
-    die_bbox_um: scene.die_bbox,
-    blocks: [],
-    parts: [],
-    totals: {
-      cell_count: summary.cell_count,
-      ff_count: summary.ff_count,
-      lat_count: summary.lat_count,
-      std_count: summary.std_count,
-      parent_count: summary.parent_count,
-      block_count: summary.block_count,
-      uncompressed_bytes: summary.total_bytes,
-    },
-  }
-  return new CellNamePackStore(index, null, null, undefined, serverSearch)
 }
 
 export async function loadCellNamePackStore(

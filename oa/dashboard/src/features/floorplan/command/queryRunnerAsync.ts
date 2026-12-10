@@ -5,7 +5,7 @@ import { resolveLegacyCtsSinkNames } from '../ctsLegacySinkNames'
 import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
 import { buildDemoNetRouteRenderBuffer, fetchNetRouteDiffBinary } from '../netRoutePack'
 import { MAX_QUERY_LIMIT, type FloorplanQuery } from '../floorplanCommandSchema'
-import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveRoutingLayerId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
+import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
 import { runFloorplanQuery } from './queryRunnerSync'
 
 /* -------------------------------------------------------------------------- */
@@ -829,15 +829,5 @@ export async function runFloorplanQueryAsync(
   if (query.type === 'query.net_routes_diff') return runNetRoutesDiffQueryAsync(host, query, signal)
   if (query.type === 'query.cts_sinks') return runCtsSinksQueryAsync(host, query, signal)
   if (query.type === 'query.cts_details') return runCtsDetailsQueryAsync(host, query, signal)
-  if (query.type === 'query.hotspots' && query.mode === 'routing_density') {
-    const pane = resolveTargetPanes(host, query.pane)[0]
-    const rStore = pane?.routingPackStore
-    if (rStore) {
-      const layerId = resolveRoutingLayerId(rStore, query.routingLayer)
-      if (layerId !== null && !rStore.getGrid(layerId)) {
-        await rStore.preloadLayer(layerId, signal)
-      }
-    }
-  }
   return runFloorplanQuery(host, query)
 }

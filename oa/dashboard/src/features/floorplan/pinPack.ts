@@ -28,7 +28,6 @@ import {
   type Orient,
   type PinPackSummary,
 } from './floorplanApi'
-import type { FetchArtifactSlices } from './packSliceClient'
 import type { NetRouteRenderBuffer } from './netRoutePack'
 
 export const PIN_PACK_MAGIC = 'DAFPPIN1'
@@ -659,7 +658,6 @@ export class PinPackStore {
   readonly partArtifactIds = new Map<number, string>()
 
   private readonly fetchBytes: FetchArtifactBytes | null
-  private readonly fetchSlices: FetchArtifactSlices | null
   private readonly partCache = new Map<number, Uint8Array>()
   private readonly partInflight = new Map<number, Promise<Uint8Array>>()
   private readonly chunkCache = new Map<number, DecodedPinChunkBlock>()
@@ -676,12 +674,10 @@ export class PinPackStore {
       parts?: Map<number, Uint8Array>
       chunks?: Map<number, DecodedPinChunkBlock>
     },
-    fetchSlices?: FetchArtifactSlices | null,
   ) {
     this.index = index
     this.templates = templates
     this.fetchBytes = fetchBytes
-    this.fetchSlices = fetchSlices ?? null
 
     if (summary) {
       for (const p of summary.parts) this.partArtifactIds.set(p.part_no, p.artifact_id)
@@ -788,7 +784,7 @@ export class PinPackStore {
       if (!this.chunkCache.has(idx)) missing.push(this.chunksMeta[idx])
     }
     if (!missing.length) return true
-    if ((!this.fetchSlices && !this.fetchBytes) || this.disposed) return false
+    if (!this.fetchBytes || this.disposed) return false
 
     const toFetch: PinChunkMeta[] = []
     for (const ch of missing) {
@@ -807,19 +803,15 @@ export class PinPackStore {
     }
 
     for (const [partNo, metas] of byPart) {
-      const aid = this.partArtifactIds.get(partNo)
-      const slicesPromise: Promise<Uint8Array[]> = this.fetchSlices && aid
-        ? this.fetchSlices(aid, metas.map(ch => [PIN_PACK_HEADER_SIZE + ch.offset, ch.length]))
-        : this.loadPartBody(partNo).then(body => metas.map(ch => body.subarray(ch.offset, ch.offset + ch.length)))
-      void slicesPromise
-        .then(async sliceList => {
+      void this.loadPartBody(partNo)
+        .then(async body => {
           if (this.disposed) return
           let decodedAny = false
           try {
-            for (let idx = 0; idx < metas.length; idx++) {
-              const ch = metas[idx]
+            for (const ch of metas) {
               try {
-                const decoded = await decodePinChunkBlock(sliceList[idx], ch.cellCount, ch.chunkIndex)
+                const slice = body.subarray(ch.offset, ch.offset + ch.length)
+                const decoded = await decodePinChunkBlock(slice, ch.cellCount, ch.chunkIndex)
                 if (this.disposed) return
                 this.chunkCache.set(ch.chunkIndex, decoded)
                 this.cachedBytes += decoded.byteSize
@@ -1297,7 +1289,6 @@ export async function loadPinPackStore(
   summary: PinPackSummary,
   fetchBytes: FetchArtifactBytes,
   signal?: AbortSignal,
-  fetchSlices?: FetchArtifactSlices,
 ): Promise<PinPackStore> {
   const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
   const index = await decodePinIndexFrame(indexBuf)
@@ -1305,11 +1296,6 @@ export async function loadPinPackStore(
   const partRef = summary.parts.find(p => p.part_no === tpPartNo)
   if (!partRef) {
     throw new Error(`Pin pack templates_block references missing part ${tpPartNo}.`)
-  }
-  if (fetchSlices) {
-    const [tmplSlice] = await fetchSlices(partRef.artifact_id, [[PIN_PACK_HEADER_SIZE + tpOffset, tpLength]], signal)
-    const templates = await decodePinTemplatesBlock(tmplSlice, index)
-    return new PinPackStore(index, templates, summary, fetchBytes, undefined, fetchSlices)
   }
   const partBuf = await fetchBytes(partRef.artifact_id, signal)
   const { artifactType, body } = unpackPinPackFrame(partBuf)

@@ -114,9 +114,9 @@ class Database:
         try:
             self.conn = connect(**params, autocommit=True, cursor_factory=RealDictCursor, connect_timeout=10,
                                 application_name=f"sanity-{side}-bridge")
-            self.conn.execute(
-                "SET statement_timeout = '60s'; SET lock_timeout = '5s'; SET idle_in_transaction_session_timeout = '60s'"
-            )
+            self.conn.execute("SET statement_timeout = '60s'")
+            self.conn.execute("SET lock_timeout = '5s'")
+            self.conn.execute("SET idle_in_transaction_session_timeout = '60s'")
             self._check_contract()
         except ReviewError:
             self.close()
@@ -126,71 +126,37 @@ class Database:
             raise ReviewError("DATABASE_UNAVAILABLE", "Cannot open a compatible PostgreSQL connection") from None
 
     def _check_contract(self):
-        other_side = "oa" if self.side == "vwp" else "vwp"
-        info = self.conn.execute(
-            "SELECT r.rolsuper, r.rolcreaterole, r.rolbypassrls, "
-            "EXISTS (SELECT 1 FROM pg_roles er WHERE (er.rolsuper OR er.rolcreaterole OR er.rolbypassrls) "
-            "  AND pg_has_role(current_user, er.oid, 'MEMBER')) AS elevated, "
-            "has_schema_privilege(current_user, %s, 'CREATE') AS schema_create, "
-            "CASE WHEN %s = 'restricted' THEN pg_has_role(current_user, %s, 'MEMBER') ELSE FALSE END AS own_role, "
-            "CASE WHEN %s = 'restricted' THEN pg_has_role(current_user, %s, 'MEMBER') ELSE FALSE END AS other_role, "
-            "CASE WHEN %s <> 'restricted' THEN EXISTS (SELECT 1 FROM pg_namespace WHERE nspname='public' "
-            "  AND has_schema_privilege(current_user, oid, 'CREATE')) ELSE FALSE END AS public_create "
-            "FROM pg_roles r WHERE r.rolname = current_user",
-            (
-                self.schema,
-                self.privilege_mode, f"sanity_{self.side}_app",
-                self.privilege_mode, f"sanity_{other_side}_app",
-                self.privilege_mode,
-            ),
-        ).fetchone()
-        if info["rolsuper"] or info["rolcreaterole"] or info["rolbypassrls"]:
+        role = self.conn.execute("SELECT oid, rolsuper, rolcreaterole, rolbypassrls FROM pg_roles WHERE rolname=current_user").fetchone()
+        if role["rolsuper"] or role["rolcreaterole"] or role["rolbypassrls"]:
             raise ReviewError("DATABASE_PRIVILEGES", "Use a restricted application login, not an administrator")
-        if info["elevated"]:
+        elevated = self.conn.execute("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE "
+            "(rolsuper OR rolcreaterole OR rolbypassrls) AND pg_has_role(current_user,oid,'MEMBER')) AS allowed").fetchone()
+        if elevated["allowed"]:
             raise ReviewError("DATABASE_PRIVILEGES", "Application login must not inherit or switch to an elevated role")
-        if info["schema_create"]:
+        if self.conn.execute("SELECT has_schema_privilege(current_user,%s,'CREATE') AS allowed", (self.schema,)).fetchone()["allowed"]:
             raise ReviewError("DATABASE_PRIVILEGES", "Application login must not create objects in the application schema")
         if self.privilege_mode == "restricted":
-            if not info["own_role"] or info["other_role"]:
+            memberships = self.conn.execute("SELECT pg_has_role(current_user,%s,'MEMBER') AS own, "
+                                            "pg_has_role(current_user,%s,'MEMBER') AS other",
+                                            (f"sanity_{self.side}_app", f"sanity_{'oa' if self.side == 'vwp' else 'vwp'}_app")).fetchone()
+            if not memberships["own"] or memberships["other"]:
                 raise ReviewError("DATABASE_PRIVILEGES", "Application login must inherit only its own bridge role")
-        elif info["public_create"]:
+        elif self.conn.execute("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname='public' "
+                               "AND has_schema_privilege(current_user,oid,'CREATE')) AS allowed").fetchone()["allowed"]:
             raise ReviewError("DATABASE_PRIVILEGES", "Single-account login must not create objects in the public schema")
-
-        rows = self.conn.execute(
-            "SELECT c.oid, c.relname, "
-            "pg_has_role(current_user, c.relowner, 'MEMBER') AS owns, "
-            "has_table_privilege(current_user, c.oid, 'SELECT') AS can_select, "
-            "has_table_privilege(current_user, c.oid, 'DELETE') AS can_delete, "
-            "has_table_privilege(current_user, c.oid, 'TRUNCATE') AS can_truncate, "
-            "has_table_privilege(current_user, c.oid, 'REFERENCES') AS can_reference, "
-            "has_table_privilege(current_user, c.oid, 'TRIGGER') AS can_trigger "
-            "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
-            "WHERE n.nspname=%s AND c.relname=ANY(%s) AND c.relkind='r'",
-            (self.schema, list(TABLES.values())),
-        ).fetchall()
+        rows = self.conn.execute("SELECT c.oid,c.relname,c.relowner FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                                 "WHERE n.nspname=%s AND c.relname=ANY(%s) AND c.relkind='r'",
+                                 (self.schema, list(TABLES.values()))).fetchall()
         if len(rows) != 4:
             raise ReviewError("DATABASE_SCHEMA", "Install all four tables before running the application")
-
-        oids = [r["oid"] for r in rows]
-        all_cols = self.conn.execute(
-            "SELECT attrelid, attname, "
-            "has_column_privilege(current_user, attrelid, attnum, 'SELECT') AS r, "
-            "has_column_privilege(current_user, attrelid, attnum, 'INSERT') AS i, "
-            "has_column_privilege(current_user, attrelid, attnum, 'UPDATE') AS u "
-            "FROM pg_attribute WHERE attrelid=ANY(%s) AND attnum>0 AND NOT attisdropped",
-            (oids,),
-        ).fetchall()
-        cols_by_oid: dict = {}
-        for col in all_cols:
-            cols_by_oid.setdefault(col["attrelid"], []).append(col)
-
         for row in rows:
-            if row["owns"]:
+            if self.conn.execute("SELECT pg_has_role(current_user,%s,'MEMBER') AS owns", (row["relowner"],)).fetchone()["owns"]:
                 raise ReviewError("DATABASE_PRIVILEGES", "Application login must not own the tables")
-            self._check_table_acl_from_rows(row, cols_by_oid.get(row["oid"], []))
+            self._check_table_acl(row["oid"], row["relname"])
         if self.privilege_mode == "restricted":
-            other_row = next(r for r in rows if r["relname"] == TABLES[other_side])
-            if other_row["can_select"]:
+            other = "oa" if self.side == "vwp" else "vwp"
+            other_oid = next(r["oid"] for r in rows if r["relname"] == TABLES[other])
+            if self.conn.execute("SELECT has_table_privilege(current_user,%s,'SELECT') AS exposed", (other_oid,)).fetchone()["exposed"]:
                 raise ReviewError("DATABASE_PRIVILEGES", "Private tables must be isolated between environments")
         self._check_indexes()
 
@@ -217,9 +183,12 @@ class Database:
         if not required <= actual:
             raise ReviewError("DATABASE_SCHEMA", "Required UNIQUE indexes must match db/002_indexes.sql and db/004_clustering.sql")
 
-    def _check_table_acl_from_rows(self, table_row, columns):
+    def _check_table_acl(self, oid, name):
         """Check effective column rights too: table-level checks miss direct login grants."""
-        name = table_row["relname"]
+        columns = self.conn.execute("SELECT attname,has_column_privilege(current_user,attrelid,attnum,'SELECT') AS r,"
+            "has_column_privilege(current_user,attrelid,attnum,'INSERT') AS i,"
+            "has_column_privilege(current_user,attrelid,attnum,'UPDATE') AS u "
+            "FROM pg_attribute WHERE attrelid=%s AND attnum>0 AND NOT attisdropped", (oid,)).fetchall()
         all_columns = {row["attname"] for row in columns}
         controls = {"status", "error_message", "attempt_count", "next_attempt_at", "lease_token",
                     "lease_owner", "lease_expires_at", "completed_at", "updated_at"}
@@ -242,8 +211,12 @@ class Database:
         for right, expected in (("r", reads), ("i", inserts), ("u", updates)):
             if {row["attname"] for row in columns if row[right]} != expected:
                 raise ReviewError("DATABASE_PRIVILEGES", "Effective table/column rights differ from the bridge contract")
-        if (table_row["can_truncate"] or table_row["can_reference"] or table_row["can_trigger"]
-                or (self.privilege_mode == "restricted" and table_row["can_delete"])):
+        rights = self.conn.execute("SELECT has_table_privilege(current_user,%s,'DELETE') AS can_delete,"
+            "has_table_privilege(current_user,%s,'TRUNCATE') AS can_truncate,"
+            "has_table_privilege(current_user,%s,'REFERENCES') AS can_reference,"
+            "has_table_privilege(current_user,%s,'TRIGGER') AS can_trigger", (oid, oid, oid, oid)).fetchone()
+        if (rights["can_truncate"] or rights["can_reference"] or rights["can_trigger"]
+                or (self.privilege_mode == "restricted" and rights["can_delete"])):
             raise ReviewError("DATABASE_PRIVILEGES", "Destructive or DDL-related table rights are not allowed")
 
     def execute(self, query, params=None):

@@ -48,13 +48,13 @@ class AtlasCatalog:
             fail("FORBIDDEN")
         row = self.ws.get("WS_PROJECT", project_id)
         if not self.local:
-            registry = self.access.catalog(include_hidden=bool(manage and self.can_manage))
+            registry = self.access.catalog()
             if project_id not in {p["id"] for p in registry["projects"]}:
                 fail("RESOURCE_NOT_FOUND")
-            if not (manage and self.can_manage):
+            if write and not (manage and self.can_manage):
                 snapshot = self.access.snapshot(self.actor.user_id)
                 if project_id not in {g["project_id"] for g in snapshot["grants"]}:
-                    fail("RESOURCE_NOT_FOUND")
+                    fail("FORBIDDEN")
         return row
 
     def scope(self, project_id, block_id=None, version_id=None, *, write=False, manage=False):
@@ -242,12 +242,8 @@ class AtlasCatalog:
     def catalog(self, *, include_hidden: bool = False):
         from oa.project_lifecycle import apply_project_overlay
         show_hidden = bool(include_hidden and self.can_manage)
+        allowed = None if self.local else {p["id"] for p in self.access.catalog(include_hidden=show_hidden)["projects"]}
         writable = None if self.local else {g["project_id"] for g in self.access.snapshot(self.actor.user_id)["grants"]}
-        allowed = (
-            None
-            if self.local
-            else ({p["id"] for p in self.access.catalog(include_hidden=show_hidden)["projects"]} & writable)
-        )
         blocks = self.ws.rows("WS_BLOCK")
         versions = self.ws.rows("WS_VERSION")
         process_by_project = {
@@ -397,7 +393,7 @@ class AtlasCatalog:
         if status not in ("active", "completed"):
             fail("INVALID_REQUEST")
         self.lock()
-        self.project(project_id, write=True)
+        self.project(project_id, write=True, manage=self.can_manage)
         rows = self.db.execute(
             "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' "
             "AND (workspace_key LIKE %s OR workspace_key LIKE %s) "
@@ -422,7 +418,7 @@ class AtlasCatalog:
             or not 1 <= len(reason.strip()) <= 500
         ):
             fail("INVALID_REQUEST")
-        project, block, version = self.scope(project_id, block_id, version_id, write=True)
+        project, block, version = self.scope(project_id, block_id, version_id, write=True, manage=self.can_manage)
         actor_info = {"id": self.actor.user_id, "name": getattr(self.actor, "reviewer", None) or self.actor.user_id}
         return self.ws.assign_por_record(
             project,

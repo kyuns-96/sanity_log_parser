@@ -7,7 +7,6 @@
  */
 
 import { orientedSize, type CellPackSummary, type FloorplanScene } from './floorplanApi'
-import type { FetchArtifactSlices } from './packSliceClient'
 
 export const CELL_PACK_MAGIC = 'DAFPCELL'
 export const CELL_PACK_HEADER_SIZE = 16
@@ -291,7 +290,6 @@ export class CellPackStore {
   private readonly anchorByPath = new Map<string, PathPlacementAnchor>()
 
   private readonly fetchBytes: FetchArtifactBytes | null
-  private readonly fetchSlices: FetchArtifactSlices | null
   private readonly partCache = new Map<number, Uint8Array>()
   private readonly partInflight = new Map<number, Promise<Uint8Array>>()
   private readonly covCache = new Map<number, DecodedCoverageBlock>()
@@ -311,7 +309,6 @@ export class CellPackStore {
       coverage?: Map<number, DecodedCoverageBlock>
       chunks?: Map<string, DecodedChunkBlock>
     },
-    fetchSlices?: FetchArtifactSlices | null,
   ) {
     this.index = index
     this.hasCellKinds = index.format_version >= 2
@@ -324,7 +321,6 @@ export class CellPackStore {
       this.avgCellHeightUm = 1.5
     }
     this.fetchBytes = fetchBytes
-    this.fetchSlices = fetchSlices ?? null
     const built = buildCellTree(index.nodes)
     this.treeRoots = built.roots
     this.treeById = built.byId
@@ -696,7 +692,7 @@ export class CellPackStore {
 
   /** Request L0 coverage blocks for the given node IDs; invokes `onReady` when newly decoded. */
   ensureCoverage(nodeIds: number[], onReady: () => void): void {
-    if ((!this.fetchSlices && !this.fetchBytes) || this.disposed) return
+    if (!this.fetchBytes || this.disposed) return
     const missing: CovBlockMeta[] = []
     for (const nid of nodeIds) {
       if (this.covCache.has(nid) || this.covInflight.has(nid)) continue
@@ -715,19 +711,15 @@ export class CellPackStore {
     this.notifyPendingLoads()
 
     for (const [partNo, metas] of byPart) {
-      const aid = this.partArtifactIds.get(partNo)
-      const slicesPromise: Promise<Uint8Array[]> = this.fetchSlices && aid
-        ? this.fetchSlices(aid, metas.map(m => [CELL_PACK_HEADER_SIZE + m.offset, m.length]))
-        : this.loadPartBody(partNo).then(body => metas.map(m => body.subarray(m.offset, m.offset + m.length)))
-      void slicesPromise
-        .then(async sliceList => {
+      void this.loadPartBody(partNo)
+        .then(async body => {
           if (this.disposed) return
           let decodedAny = false
           try {
-            for (let i = 0; i < metas.length; i++) {
-              const m = metas[i]
+            for (const m of metas) {
               try {
-                const raw = await inflateZlib(sliceList[i])
+                const slice = body.subarray(m.offset, m.offset + m.length)
+                const raw = await inflateZlib(slice)
                 if (this.disposed) return
                 if (raw.byteLength === m.bw * m.bh) {
                   this.covCache.set(m.nodeId, {
@@ -1320,7 +1312,7 @@ export class CellPackStore {
       if (!this.chunkCache.has(ch.key)) missing.push(ch)
     }
     if (!missing.length) return true
-    if ((!this.fetchSlices && !this.fetchBytes) || this.disposed) return false
+    if (!this.fetchBytes || this.disposed) return false
 
     const toFetch: ChunkBlockMeta[] = []
     for (const ch of missing) {
@@ -1340,19 +1332,15 @@ export class CellPackStore {
     }
 
     for (const [partNo, metas] of byPart) {
-      const aid = this.partArtifactIds.get(partNo)
-      const slicesPromise: Promise<Uint8Array[]> = this.fetchSlices && aid
-        ? this.fetchSlices(aid, metas.map(ch => [CELL_PACK_HEADER_SIZE + ch.offset, ch.length]))
-        : this.loadPartBody(partNo).then(body => metas.map(ch => body.subarray(ch.offset, ch.offset + ch.length)))
-      void slicesPromise
-        .then(async sliceList => {
+      void this.loadPartBody(partNo)
+        .then(async body => {
           if (this.disposed) return
           let decodedAny = false
           try {
-            for (let idx = 0; idx < metas.length; idx++) {
-              const ch = metas[idx]
+            for (const ch of metas) {
               try {
-                const raw = await inflateZlib(sliceList[idx])
+                const slice = body.subarray(ch.offset, ch.offset + ch.length)
+                const raw = await inflateZlib(slice)
                 if (this.disposed) return
                 const n = ch.cellCount
                 if (raw.byteLength === n * 6) {
@@ -1409,11 +1397,10 @@ export async function loadCellPackStore(
   summary: CellPackSummary,
   fetchBytes: FetchArtifactBytes,
   signal?: AbortSignal,
-  fetchSlices?: FetchArtifactSlices,
 ): Promise<CellPackStore> {
   const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
   const index = await decodeIndexFrame(indexBuf)
-  return new CellPackStore(index, summary, fetchBytes, undefined, fetchSlices ?? null)
+  return new CellPackStore(index, summary, fetchBytes)
 }
 
 /**

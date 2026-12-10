@@ -91,12 +91,6 @@ export default function AtlasShell({ children, demoToolbar }: { children: ReactN
   const logout = async () => { if (await auth.logout()) await navigate('/', undefined, true) }
   if (!auth.session || auth.session.auth_method === 'sso' && !auth.session.authorization_ready) return <DashboardLogin config={auth.config} session={auth.session} checking={auth.checking} signingOut={auth.signingOut} error={auth.error} accountProblem={auth.accountProblem} onToken={auth.loginWithToken} onRetry={auth.retry} onLogout={logout} />
   const isAdmin = auth.session.is_admin
-  const canReadBusiness = atlas.demo || auth.session.auth_method !== 'sso' || auth.session.can_read_business === true
-  const visibleNavGroups = canReadBusiness
-    ? navigationGroups
-    : navigationGroups
-      .map(group => ({ ...group, links: group.links.filter(link => link.page === 'home') }))
-      .filter(group => group.links.length > 0)
   const params = new URLSearchParams(atlas.routeSearch)
   const page = params.get('page') || 'home'
   const current = links.find(link => link.page === page)
@@ -129,7 +123,7 @@ export default function AtlasShell({ children, demoToolbar }: { children: ReactN
         aria-label={sidebarToggleLabel}
         title={isSidebarCollapsed ? undefined : sidebarToggleLabel}
       >{isSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button>
-      <nav aria-label="업무 메뉴" onScroll={hideRailTooltip}>{visibleNavGroups.map(group => <section className="atlas-nav-group" key={group.id} aria-label={`${group.title} 메뉴`}>
+      <nav aria-label="업무 메뉴" onScroll={hideRailTooltip}>{navigationGroups.map(group => <section className="atlas-nav-group" key={group.id} aria-label={`${group.title} 메뉴`}>
         {group.links.map(link => <a key={link.path} href={atlas.href(link.path)} aria-current={page === link.page ? 'page' : undefined} onMouseEnter={event => showRailTooltip(link.title, event.currentTarget)} onMouseLeave={hideRailTooltip} onFocus={event => showRailTooltip(link.title, event.currentTarget)} onBlur={hideRailTooltip} onClick={event => { if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return; event.preventDefault(); go(link.path) }}><link.icon size={18} aria-hidden="true" /><span className="atlas-nav-label">{link.title}</span></a>)}
       </section>)}
       {isAdmin && <section className="atlas-nav-group" aria-label="관리 메뉴">
