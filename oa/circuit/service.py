@@ -1,0 +1,411 @@
+"""OA Circuit Pack Loader (Zero-DDL `di_design_artifact` + LRU Cache) and Cone/Search Service."""
+from __future__ import annotations
+
+import base64
+from collections import OrderedDict
+from contextlib import contextmanager
+from dataclasses import dataclass
+import threading
+from typing import Any, Iterator, Literal
+
+from psycopg import sql
+from pydantic import BaseModel, ConfigDict, Field
+
+from common.circuit import (
+    NetlistGraph,
+    NetlistPackIndex,
+    SdcIndex,
+    SdcPackIndex,
+    decode_netlist_graph,
+    decode_netlist_index,
+    decode_sdc_data,
+    decode_sdc_index,
+    extract_cone,
+)
+from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
+from common.circuit.storage_keys import CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name
+
+_CACHE_LOCK = threading.Lock()
+_CIRCUIT_CACHE: OrderedDict[tuple[str, str, str, str, str], "CircuitBundle"] = OrderedDict()
+_MAX_CACHE_ENTRIES = 8
+
+
+def clear_circuit_cache() -> None:
+    with _CACHE_LOCK:
+        _CIRCUIT_CACHE.clear()
+
+
+@dataclass
+class CircuitBundle:
+    project_id: str
+    block_id: str
+    version_id: str
+    netlist_graph: NetlistGraph | None
+    netlist_index: NetlistPackIndex | None
+    sdc_index: SdcIndex | None
+    sdc_pack_index: SdcPackIndex | None
+    available_modes: list[str]
+    netlist_sha256: str = ""
+    sdc_sha256: str = ""
+
+
+class CircuitConeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: str | None = Field(default=None, max_length=500)
+    targets: list[str] = Field(default_factory=list, max_length=64)
+    group_id: str | None = Field(default=None, max_length=200)
+    gca_rule: str | None = Field(default=None, max_length=200)
+    mode_name: str = Field(default="", max_length=80)
+    direction: Literal["auto", "fanin", "fanout", "both"] = "auto"
+    fanin_depth: int | None = Field(default=None, ge=0, le=24)
+    fanout_depth: int | None = Field(default=None, ge=0, le=12)
+    max_nodes: int = Field(default=80, ge=12, le=220)
+    collapse_buffers: bool = True
+    expand_node_id: str | None = Field(default=None, max_length=120)
+    expand_direction: Literal["fanin", "fanout", "both"] = "fanin"
+    existing_node_ids: list[str] = Field(default_factory=list, max_length=220)
+    pin_filter: str | None = Field(default=None, max_length=120)
+
+
+@contextmanager
+def open_circuit_db_connection(host_db: Any = None) -> Iterator[tuple[Any, str] | tuple[None, None]]:
+    """Open a read connection to the DB schema hosting `di_design_artifact`.
+
+    Prefers `AREA_POWER_DB_*` if configured (matching Floorplan/Area-Power storage), and falls back
+    to the caller's `host_db` connection/schema if single-DB mode is active.
+    """
+    try:
+        from common.area_power.config import Settings
+        from common.area_power.db import Database as AreaDatabase
+
+        settings = Settings.from_env()
+        adb = AreaDatabase(settings)
+        with adb.connect() as conn:
+            yield conn, settings.db_schema
+            return
+    except Exception:
+        pass
+
+    if host_db is not None and getattr(host_db, "conn", None) is not None:
+        schema = getattr(host_db, "schema", None) or "public"
+        yield host_db.conn, schema
+        return
+
+    yield None, None
+
+
+def _decode_bytes(val: Any) -> bytes:
+    if isinstance(val, memoryview):
+        return bytes(val)
+    if isinstance(val, (bytes, bytearray)):
+        return bytes(val)
+    if isinstance(val, str):
+        return base64.b64decode(val)
+    return b""
+
+
+def _fetch_latest_index_rows(
+    conn: Any,
+    schema: str,
+    *,
+    project_id: str,
+    block_id: str,
+    version_id: str,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], bool]:
+    """Return `(netlist_index_row, sdc_index_rows, is_temp_fallback)`."""
+    tbl_exists = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+    use_fallback = should_write_temp_fallback(bool(tbl_exists and tbl_exists["ok"]))
+
+    if use_fallback:
+        tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT id, payload FROM {} "
+                "WHERE record_type='fp_temp_artifact' AND state='active' "
+                "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                "AND payload->>'artifact_kind'='other' "
+                "AND (payload->>'view_name'=%s OR payload->>'view_name' LIKE %s) "
+                "ORDER BY created_at DESC"
+            ).format(tbl),
+            (project_id, block_id, NETLIST_INDEX_VIEW, f"{SDC_INDEX_VIEW}%"),
+        ).fetchall()
+        matched_rows = []
+        for r in rows:
+            p = r.get("payload") or {}
+            if p.get("version_id") == version_id or (
+                net_ver and p.get("net_ver") == net_ver and (not revision or p.get("revision") == revision)
+            ):
+                matched_rows.append(
+                    {
+                        "id": r["id"],
+                        "view_name": p.get("view_name", ""),
+                        "sha256": p.get("sha256", ""),
+                        "artifact_bytes": _decode_bytes(p.get("artifact_bytes_b64", "")),
+                        "metadata": p.get("metadata") or {},
+                    }
+                )
+        nl_row = next((r for r in matched_rows if r["view_name"] == NETLIST_INDEX_VIEW), None)
+        sdc_rows = [r for r in matched_rows if str(r["view_name"]).startswith(SDC_INDEX_VIEW)]
+        return nl_row, sdc_rows, True
+
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT id, version_id, net_ver, revision, layout, view_name, sha256, artifact_bytes, metadata "
+            "FROM {} "
+            "WHERE project_id=%s AND block_id=%s AND artifact_kind='other' AND state='active' "
+            "AND (view_name=%s OR view_name LIKE %s) "
+            "ORDER BY (CASE WHEN version_id=%s THEN 0 ELSE 1 END), created_at DESC"
+        ).format(tbl),
+        (project_id, block_id, NETLIST_INDEX_VIEW, f"{SDC_INDEX_VIEW}%", version_id),
+    ).fetchall()
+
+    filtered = []
+    for r in rows:
+        if r.get("version_id") == version_id or (
+            net_ver
+            and r.get("net_ver") == net_ver
+            and (not revision or r.get("revision") == revision)
+            and (not layout or r.get("layout") == layout)
+        ):
+            sha_raw = r.get("sha256")
+            sha_hex = _decode_bytes(sha_raw).hex() if isinstance(sha_raw, (bytes, bytearray, memoryview)) else str(sha_raw or "")
+            filtered.append(
+                {
+                    "id": r["id"],
+                    "view_name": r.get("view_name", ""),
+                    "sha256": sha_hex,
+                    "artifact_bytes": _decode_bytes(r.get("artifact_bytes")),
+                    "metadata": r.get("metadata") or {},
+                }
+            )
+    nl_row = next((r for r in filtered if r["view_name"] == NETLIST_INDEX_VIEW), None)
+    sdc_rows = [r for r in filtered if str(r["view_name"]).startswith(SDC_INDEX_VIEW)]
+    return nl_row, sdc_rows, False
+
+
+def _load_cas_chunks_map(
+    conn: Any,
+    schema: str,
+    *,
+    project_id: str,
+    block_id: str,
+    pack_family: str,
+    sha256_list: list[str],
+    use_fallback: bool,
+) -> dict[str, bytes]:
+    if not sha256_list:
+        return {}
+    views = [cas_view_name(pack_family, s) for s in sha256_list]
+    prefix = f"cas_chunk:{pack_family}:"
+    out: dict[str, bytes] = {}
+    if use_fallback:
+        tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT payload FROM {} "
+                "WHERE record_type='fp_temp_artifact' AND state='active' "
+                "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='other' "
+                "AND payload->>'view_name' = ANY(%s)"
+            ).format(tbl),
+            (project_id, block_id, CAS_SENTINEL, views),
+        ).fetchall()
+        for r in rows:
+            p = r.get("payload") or {}
+            vn = str(p.get("view_name") or "")
+            if vn.startswith(prefix):
+                out[vn[len(prefix) :]] = _decode_bytes(p.get("artifact_bytes_b64", ""))
+        return out
+
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT view_name, artifact_bytes FROM {} "
+            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
+            "AND COALESCE(design_stage,'')=%s AND artifact_kind='other' "
+            "AND view_name = ANY(%s) AND state='active'"
+        ).format(tbl),
+        (project_id, block_id, CAS_SENTINEL, CAS_SENTINEL, views),
+    ).fetchall()
+    for r in rows:
+        vn = str(r.get("view_name") or "")
+        if vn.startswith(prefix):
+            out[vn[len(prefix) :]] = _decode_bytes(r.get("artifact_bytes"))
+    return out
+
+
+def _select_sdc_row(sdc_rows: list[dict[str, Any]], mode_name: str) -> tuple[dict[str, Any] | None, list[str]]:
+    modes: list[str] = []
+    chosen: dict[str, Any] | None = None
+    want = mode_name.strip().lower()
+    for r in sdc_rows:
+        vn = str(r.get("view_name") or "")
+        meta = r.get("metadata") or {}
+        m = str(meta.get("mode_name") or "").strip()
+        if not m and vn.startswith(SDC_INDEX_VIEW + ":"):
+            m = vn[len(SDC_INDEX_VIEW) + 1 :]
+        label = m or "default"
+        if label not in modes:
+            modes.append(label)
+        if want and label.lower() == want and chosen is None:
+            chosen = r
+    if chosen is None and sdc_rows:
+        chosen = sdc_rows[0]
+    return chosen, modes
+
+
+def load_circuit_bundle(
+    conn: Any,
+    schema: str,
+    *,
+    project_id: str,
+    block_id: str,
+    version_id: str,
+    net_ver: str | None = None,
+    revision: str | None = None,
+    layout: str | None = None,
+    mode_name: str = "",
+) -> CircuitBundle:
+    nl_row, sdc_rows, use_fallback = _fetch_latest_index_rows(
+        conn,
+        schema,
+        project_id=project_id,
+        block_id=block_id,
+        version_id=version_id,
+        net_ver=net_ver,
+        revision=revision,
+        layout=layout,
+    )
+    sdc_row, modes = _select_sdc_row(sdc_rows, mode_name)
+    nl_sha = nl_row["sha256"] if nl_row else ""
+    sdc_sha = sdc_row["sha256"] if sdc_row else ""
+
+    if not nl_row and not sdc_row:
+        return CircuitBundle(
+            project_id=project_id,
+            block_id=block_id,
+            version_id=version_id,
+            netlist_graph=None,
+            netlist_index=None,
+            sdc_index=None,
+            sdc_pack_index=None,
+            available_modes=[],
+        )
+
+    cache_key = (project_id, block_id, version_id, nl_sha, sdc_sha)
+    with _CACHE_LOCK:
+        cached = _CIRCUIT_CACHE.get(cache_key)
+        if cached is not None:
+            _CIRCUIT_CACHE.move_to_end(cache_key)
+            return cached
+
+    nl_graph: NetlistGraph | None = None
+    nl_idx: NetlistPackIndex | None = None
+    if nl_row is not None:
+        nl_idx = decode_netlist_index(nl_row["artifact_bytes"])
+        chunks = _load_cas_chunks_map(
+            conn,
+            schema,
+            project_id=project_id,
+            block_id=block_id,
+            pack_family="netlist_pack",
+            sha256_list=[p.sha256 for p in nl_idx.parts],
+            use_fallback=use_fallback,
+        )
+        nl_graph = decode_netlist_graph(nl_row["artifact_bytes"], lambda pref: chunks[pref.sha256])
+
+    sdc_idx_obj: SdcIndex | None = None
+    sdc_pack_idx: SdcPackIndex | None = None
+    if sdc_row is not None:
+        sdc_pack_idx = decode_sdc_index(sdc_row["artifact_bytes"])
+        chunks = _load_cas_chunks_map(
+            conn,
+            schema,
+            project_id=project_id,
+            block_id=block_id,
+            pack_family="sdc_pack",
+            sha256_list=[p.sha256 for p in sdc_pack_idx.parts],
+            use_fallback=use_fallback,
+        )
+        sdc_pack_idx, sdc_data = decode_sdc_data(sdc_row["artifact_bytes"], lambda pref: chunks[pref.sha256])
+        sdc_idx_obj = SdcIndex(sdc_data)
+
+    bundle = CircuitBundle(
+        project_id=project_id,
+        block_id=block_id,
+        version_id=version_id,
+        netlist_graph=nl_graph,
+        netlist_index=nl_idx,
+        sdc_index=sdc_idx_obj,
+        sdc_pack_index=sdc_pack_idx,
+        available_modes=modes,
+        netlist_sha256=nl_sha,
+        sdc_sha256=sdc_sha,
+    )
+    with _CACHE_LOCK:
+        _CIRCUIT_CACHE[cache_key] = bundle
+        while len(_CIRCUIT_CACHE) > _MAX_CACHE_ENTRIES:
+            _CIRCUIT_CACHE.popitem(last=False)
+    return bundle
+
+
+def get_circuit_status(bundle: CircuitBundle) -> dict[str, Any]:
+    return {
+        "available": bundle.netlist_graph is not None,
+        "has_netlist": bundle.netlist_graph is not None,
+        "has_sdc": bundle.sdc_index is not None,
+        "available_modes": bundle.available_modes,
+        "netlist_summary": bundle.netlist_index.summary.model_dump() if bundle.netlist_index else None,
+        "sdc_summary": bundle.sdc_pack_index.summary.model_dump() if bundle.sdc_pack_index else None,
+    }
+
+
+def query_circuit_cone(bundle: CircuitBundle, req: CircuitConeRequest) -> dict[str, Any]:
+    if bundle.netlist_graph is None:
+        return {
+            "found": False,
+            "query": req.target or "",
+            "message": "이 버전에 적재된 Netlist 팩이 없습니다. VWP에서 `python -m vwp.circuit`으로 Netlist/SDC 팩을 업로드해 주세요.",
+            "nodes": [],
+            "edges": [],
+            "blocking_findings": [],
+            "exceptions": [],
+            "clock_groups": [],
+            "common_root_cause": None,
+        }
+    return extract_cone(
+        bundle.netlist_graph,
+        bundle.sdc_index,
+        target=req.target,
+        targets=req.targets,
+        gca_rule=req.gca_rule,
+        direction=req.direction,
+        fanin_depth=req.fanin_depth,
+        fanout_depth=req.fanout_depth,
+        max_nodes=req.max_nodes,
+        collapse_buffers=req.collapse_buffers,
+        expand_node_id=req.expand_node_id,
+        expand_direction=req.expand_direction,
+        existing_node_ids=req.existing_node_ids,
+        pin_filter=req.pin_filter,
+    )
+
+
+def search_circuit(
+    bundle: CircuitBundle,
+    query: str,
+    *,
+    kind: Literal["all", "instance", "net", "port", "sdc"] = "all",
+    limit: int = 30,
+) -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    if bundle.netlist_graph is not None and kind in ("all", "instance", "net", "port"):
+        nl_kind: Literal["all", "instance", "net", "port"] = kind if kind != "all" else "all"
+        items.extend(bundle.netlist_graph.search(query, kind=nl_kind, limit=limit))
+    if bundle.sdc_index is not None and kind in ("all", "sdc") and len(items) < limit:
+        items.extend(bundle.sdc_index.search(query, limit=limit - len(items)))
+    return {"query": query, "items": items[:limit], "total": len(items[:limit])}

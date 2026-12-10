@@ -5,6 +5,7 @@ reference-engine proposals and legacy whole-report judgments are not mounted.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
@@ -589,5 +590,16 @@ def create_workbench_router(authorized_actor):
     def group_ai_enqueue(block_id: ID, version_id: ID, report_id: ID, group_id: ID, body: GroupAIProposal,
                          scope=Depends(workspace)):
         return jobs(scope).request(scope.user_id, block_id, version_id, report_id, group_id=group_id, **body.model_dump(exclude_none=True))
+
+    from oa.circuit.workbench_routes import register_circuit_routes
+
+    register_circuit_routes(
+        router,
+        report_path=report_path,
+        auth_dep=workspace,
+        open_scope=lambda scope: nullcontext((scope.ws, scope.db, scope.user_id)),
+        id_type=ID,
+        is_sso=True,
+    )
 
     return router

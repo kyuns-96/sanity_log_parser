@@ -1,0 +1,1026 @@
+"""GCA Schematic Cone Slicer, Constant/Clock Propagation, Buffer Chain Collapsing,
+Common Root-Cause Finder, and AI Annotated Subgraph Serializer.
+"""
+from __future__ import annotations
+
+from collections import Counter, deque
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from .cell_meta import CODE_TO_PIN_DIR, evaluate_gate_constants
+from .netlist_pack import NetlistGraph, PinEndpoint, ResolvedTarget
+from .sdc_parser import MatchedSdcBadge, SdcIndex
+
+
+def _node_key_inst(inst_id: int) -> str:
+    return f"I:{inst_id}"
+
+
+def _node_key_port(port_id: int) -> str:
+    return f"P:{port_id}"
+
+
+def _is_clock_rule(gca_rule: str | None) -> bool:
+    if not gca_rule:
+        return False
+    u = gca_rule.upper()
+    return any(tok in u for tok in ("CLK", "GENC", "NO_CLOCK", "UNCONSTRAINED", "CLOCK", "SKEW", "PULSE"))
+
+
+def _is_case_rule(gca_rule: str | None) -> bool:
+    if not gca_rule:
+        return False
+    u = gca_rule.upper()
+    return any(tok in u for tok in ("CASE", "DISABLE", "CONST", "BLOCKED"))
+
+
+def _is_exception_rule(gca_rule: str | None) -> bool:
+    if not gca_rule:
+        return False
+    u = gca_rule.upper()
+    return any(tok in u for tok in ("EXCP", "FALSE", "MULTI", "CDC", "ASYNC", "MCP", "MAX_DELAY"))
+
+
+def _parse_node_key(key: str) -> tuple[bool, int] | None:
+    if key.startswith("I:") and key[2:].isdigit():
+        return False, int(key[2:])
+    if key.startswith("P:") and key[2:].isdigit():
+        return True, int(key[2:])
+    return None
+
+
+@dataclass
+class _SubgraphState:
+    inst_ids: set[int] = field(default_factory=set)
+    port_ids: set[int] = field(default_factory=set)
+    focus_keys: set[str] = field(default_factory=set)
+    focus_pin: str | None = None
+    truncated: bool = False
+
+
+def _trace_backward_nodes(
+    graph: NetlistGraph,
+    start_nets: list[int],
+    *,
+    max_depth: int,
+    max_nodes: int,
+    state: _SubgraphState,
+    stop_at_seq: bool = True,
+    pull_control_hops: int = 2,
+) -> None:
+    """BFS backward from `start_nets`, pulling in side control pins (MUX S, ICG E/TE) so blocking causes appear."""
+    q: deque[tuple[int, int, bool]] = deque()  # (net_id, depth, is_control_side)
+    seen_nets: set[tuple[int, bool]] = set()
+    for nid in start_nets:
+        q.append((nid, 0, False))
+        seen_nets.add((nid, False))
+
+    while q:
+        net_id, depth, is_ctrl = q.popleft()
+        if depth > max_depth:
+            continue
+        drivers = graph.net_drivers(net_id)
+        for drv in drivers:
+            if len(state.inst_ids) + len(state.port_ids) >= max_nodes:
+                state.truncated = True
+                return
+            if drv.is_port:
+                state.port_ids.add(drv.node_id)
+                continue
+            iid = drv.node_id
+            already = iid in state.inst_ids
+            state.inst_ids.add(iid)
+            if already:
+                continue
+            kind = graph.inst_logic_kind(iid)
+            # Stop at sequential boundaries unless this is a clock divider / macro we want 1 step into
+            if stop_at_seq and kind in ("FF", "LATCH", "MACRO") and depth > 0:
+                # Still include its clock pin driver so generated-clock / divider chains show their master clock!
+                for ep in graph.inst_pins(iid):
+                    if ep.direction == "INPUT" and ep.role == "CLOCK" and depth + 1 <= max_depth:
+                        key = (ep.net_id, False)
+                        if key not in seen_nets:
+                            seen_nets.add(key)
+                            q.append((ep.net_id, depth + 1, False))
+                continue
+
+            next_depth = depth if kind in ("BUF", "INV") else depth + 1
+            if is_ctrl and next_depth > pull_control_hops:
+                continue
+
+            for ep in graph.inst_pins(iid):
+                if ep.direction not in ("INPUT", "INOUT"):
+                    continue
+                side_ctrl = is_ctrl or ep.role in ("SELECT", "ENABLE", "RESET", "SET")
+                limit = pull_control_hops if side_ctrl else max_depth
+                if next_depth <= limit:
+                    key = (ep.net_id, side_ctrl)
+                    if key not in seen_nets:
+                        seen_nets.add(key)
+                        q.append((ep.net_id, next_depth, side_ctrl))
+
+
+def _trace_forward_nodes(
+    graph: NetlistGraph,
+    start_nets: list[int],
+    *,
+    max_depth: int,
+    max_nodes: int,
+    state: _SubgraphState,
+    stop_at_seq: bool = True,
+) -> None:
+    q: deque[tuple[int, int]] = deque()
+    seen_nets: set[int] = set()
+    for nid in start_nets:
+        q.append((nid, 0))
+        seen_nets.add(nid)
+
+    while q:
+        net_id, depth = q.popleft()
+        if depth > max_depth:
+            continue
+        loads = graph.net_loads(net_id)
+        # Guard against high-fanout nets blowing up the schematic
+        max_branch = 12 if depth == 0 else 6
+        if len(loads) > max_branch:
+            state.truncated = True
+        for ld in loads[:max_branch]:
+            if len(state.inst_ids) + len(state.port_ids) >= max_nodes:
+                state.truncated = True
+                return
+            if ld.is_port:
+                state.port_ids.add(ld.node_id)
+                continue
+            iid = ld.node_id
+            already = iid in state.inst_ids
+            state.inst_ids.add(iid)
+            if already:
+                continue
+            kind = graph.inst_logic_kind(iid)
+            if stop_at_seq and kind in ("FF", "LATCH", "MACRO"):
+                continue
+            next_depth = depth if kind in ("BUF", "INV") else depth + 1
+            if next_depth <= max_depth:
+                for ep in graph.inst_pins(iid):
+                    if ep.direction in ("OUTPUT", "INOUT") and ep.net_id not in seen_nets:
+                        seen_nets.add(ep.net_id)
+                        q.append((ep.net_id, next_depth))
+
+
+def find_common_root_cause(
+    graph: NetlistGraph,
+    sdc: SdcIndex | None,
+    raw_targets: list[str],
+    *,
+    max_samples: int = 48,
+    max_depth: int = 24,
+) -> dict[str, Any] | None:
+    """Given multiple violation targets from a GCA group, find the closest shared upstream bottleneck node."""
+    resolved: list[ResolvedTarget] = []
+    for raw in raw_targets:
+        if len(resolved) >= max_samples:
+            break
+        rt = graph.resolve_object(raw)
+        if rt is not None:
+            resolved.append(rt)
+    if len(resolved) < 2:
+        return None
+
+    ancestor_counts: Counter[str] = Counter()
+    ancestor_min_dist: dict[str, int] = {}
+    sample_count = len(resolved)
+
+    for rt in resolved:
+        start_nets: list[int] = []
+        if rt.kind == "pin":
+            for ep in graph.inst_pins(rt.node_id):
+                if ep.pin_name == rt.pin_name:
+                    start_nets.append(ep.net_id)
+                    break
+        elif rt.kind == "instance":
+            pins = graph.inst_pins(rt.node_id)
+            clk_pins = [p for p in pins if p.direction == "INPUT" and p.role == "CLOCK"]
+            chosen = clk_pins or [p for p in pins if p.direction == "INPUT"]
+            start_nets.extend(p.net_id for p in chosen[:3])
+        elif rt.kind == "net":
+            start_nets.append(rt.node_id)
+        elif rt.kind == "port":
+            start_nets.append(int(graph.port_nets[rt.node_id]))
+
+        visited_nodes: dict[str, int] = {}
+        seen_nets: set[int] = set(start_nets)
+        q: deque[tuple[int, int]] = deque((nid, 1) for nid in start_nets)
+        while q:
+            nid, dist = q.popleft()
+            if dist > max_depth:
+                continue
+            for drv in graph.net_drivers(nid):
+                nkey = _node_key_port(drv.node_id) if drv.is_port else _node_key_inst(drv.node_id)
+                if nkey in visited_nodes:
+                    continue
+                visited_nodes[nkey] = dist
+                if drv.is_port:
+                    continue
+                kind = graph.inst_logic_kind(drv.node_id)
+                if kind in ("FF", "LATCH", "MACRO"):
+                    continue
+                step = 0 if kind in ("BUF", "INV") else 1
+                for ep in graph.inst_pins(drv.node_id):
+                    if ep.direction == "INPUT" and ep.role not in ("SELECT", "ENABLE", "RESET", "SET"):
+                        if ep.net_id not in seen_nets:
+                            seen_nets.add(ep.net_id)
+                            q.append((ep.net_id, dist + step))
+
+        for nkey, dist in visited_nodes.items():
+            ancestor_counts[nkey] += 1
+            if nkey not in ancestor_min_dist or dist < ancestor_min_dist[nkey]:
+                ancestor_min_dist[nkey] = dist
+
+    # Pick best bottleneck: prefer non-BUF/INV nodes covering >= 60% of targets and closest to targets
+    best_key: str | None = None
+    best_score: tuple[int, int, int] = (-1, -1, -999999)
+    for nkey, cnt in ancestor_counts.items():
+        if cnt < max(2, int(sample_count * 0.6)):
+            continue
+        parsed = _parse_node_key(nkey)
+        if not parsed:
+            continue
+        is_port, nid = parsed
+        kind = "PORT_IN" if is_port else graph.inst_logic_kind(nid)
+        if kind in ("BUF", "INV"):
+            continue
+        priority = 3 if kind in ("MUX", "ICG", "FF", "LATCH") else (2 if kind in ("AND", "NAND", "OR", "NOR") else 1)
+        score = (cnt, priority, -ancestor_min_dist.get(nkey, 999))
+        if score > best_score:
+            best_score = score
+            best_key = nkey
+
+    if best_key is None:
+        return None
+
+    parsed = _parse_node_key(best_key)
+    assert parsed is not None
+    is_port, nid = parsed
+    name = graph.port_names[nid] if is_port else graph.inst_names[nid]
+    kind = "PORT_IN" if is_port else graph.inst_logic_kind(nid)
+    cnt = ancestor_counts[best_key]
+    sdc_hits = [b.label for b in (sdc.badges_for_object(name, is_port=is_port) if sdc else [])]
+    return {
+        "node_id": best_key,
+        "name": name,
+        "logic_kind": kind,
+        "covered_count": cnt,
+        "sample_count": sample_count,
+        "coverage_pct": round(cnt * 100.0 / sample_count, 1),
+        "sdc_badges": sdc_hits,
+    }
+
+
+def extract_cone(
+    graph: NetlistGraph,
+    sdc: SdcIndex | None,
+    *,
+    target: str | None = None,
+    targets: list[str] | None = None,
+    gca_rule: str | None = None,
+    direction: Literal["auto", "fanin", "fanout", "both"] = "auto",
+    fanin_depth: int | None = None,
+    fanout_depth: int | None = None,
+    max_nodes: int = 80,
+    collapse_buffers: bool = True,
+    expand_node_id: str | None = None,
+    expand_direction: Literal["fanin", "fanout", "both"] = "fanin",
+    existing_node_ids: list[str] | None = None,
+    pin_filter: str | None = None,
+) -> dict[str, Any]:
+    """Slice an interactive GCA schematic cone with SDC overlay, constant propagation, and buffer collapsing."""
+    max_nodes = max(12, min(220, int(max_nodes)))
+
+    # 1. Resolve primary target and optional group root cause
+    resolved_primary: ResolvedTarget | None = None
+    if target:
+        resolved_primary = graph.resolve_object(target)
+    all_targets = [t for t in (targets or []) if t and t.strip()]
+    if resolved_primary is None and all_targets:
+        for cand in all_targets:
+            rt = graph.resolve_object(cand)
+            if rt is not None:
+                resolved_primary = rt
+                break
+
+    common_root = (
+        find_common_root_cause(graph, sdc, all_targets)
+        if len(all_targets) >= 2
+        else None
+    )
+
+    if resolved_primary is None and not expand_node_id:
+        return {
+            "found": False,
+            "query": target or (all_targets[0] if all_targets else ""),
+            "message": "지정한 핀/인스턴스/넷을 넷리스트에서 찾지 못했습니다.",
+            "nodes": [],
+            "edges": [],
+            "blocking_findings": [],
+            "exceptions": [],
+            "clock_groups": [],
+            "common_root_cause": common_root,
+        }
+
+    # 2. Choose rule-aware default depths
+    eff_dir = direction
+    if eff_dir == "auto":
+        if _is_clock_rule(gca_rule):
+            eff_dir = "fanin"
+        elif _is_case_rule(gca_rule):
+            eff_dir = "both"
+        elif _is_exception_rule(gca_rule):
+            eff_dir = "both"
+        else:
+            eff_dir = "both"
+
+    f_in = fanin_depth if fanin_depth is not None else (12 if _is_clock_rule(gca_rule) else 6)
+    f_out = fanout_depth if fanout_depth is not None else (1 if _is_clock_rule(gca_rule) else (5 if _is_case_rule(gca_rule) else 3))
+
+    state = _SubgraphState()
+    # Preserve existing nodes on interactive expand
+    for raw_key in existing_node_ids or []:
+        parsed = _parse_node_key(raw_key)
+        if parsed:
+            is_p, nid = parsed
+            if is_p and 0 <= nid < len(graph.port_names):
+                state.port_ids.add(nid)
+            elif not is_p and 0 <= nid < len(graph.inst_names):
+                state.inst_ids.add(nid)
+
+    def seed_nets_for_target(rt: ResolvedTarget, for_dir: str) -> tuple[list[int], list[int]]:
+        in_nets: list[int] = []
+        out_nets: list[int] = []
+        if rt.kind == "port":
+            state.port_ids.add(rt.node_id)
+            state.focus_keys.add(_node_key_port(rt.node_id))
+            nid = int(graph.port_nets[rt.node_id])
+            pdir = CODE_TO_PIN_DIR.get(int(graph.port_dirs[rt.node_id]), "UNKNOWN")
+            if pdir in ("OUTPUT", "INOUT"):
+                in_nets.append(nid)
+            if pdir in ("INPUT", "INOUT"):
+                out_nets.append(nid)
+        elif rt.kind == "net":
+            in_nets.append(rt.node_id)
+            out_nets.append(rt.node_id)
+        elif rt.kind == "pin":
+            state.inst_ids.add(rt.node_id)
+            state.focus_keys.add(_node_key_inst(rt.node_id))
+            state.focus_pin = rt.pin_name
+            for ep in graph.inst_pins(rt.node_id):
+                if ep.pin_name == rt.pin_name:
+                    if ep.direction == "OUTPUT":
+                        out_nets.append(ep.net_id)
+                        # Also trace backward from this instance's inputs so we see why the output behaves so
+                        for iep in graph.inst_pins(rt.node_id):
+                            if iep.direction in ("INPUT", "INOUT"):
+                                in_nets.append(iep.net_id)
+                    else:
+                        in_nets.append(ep.net_id)
+                        for oep in graph.inst_pins(rt.node_id):
+                            if oep.direction in ("OUTPUT", "INOUT"):
+                                out_nets.append(oep.net_id)
+                    break
+        elif rt.kind == "instance":
+            state.inst_ids.add(rt.node_id)
+            state.focus_keys.add(_node_key_inst(rt.node_id))
+            pins = graph.inst_pins(rt.node_id)
+            if pin_filter:
+                matched = [p for p in pins if p.pin_name == pin_filter]
+                for p in matched:
+                    if p.direction == "OUTPUT":
+                        out_nets.append(p.net_id)
+                    else:
+                        in_nets.append(p.net_id)
+            elif _is_clock_rule(gca_rule) and graph.inst_logic_kind(rt.node_id) in ("FF", "LATCH", "MACRO"):
+                clk_pins = [p for p in pins if p.direction == "INPUT" and p.role == "CLOCK"]
+                for p in (clk_pins or [p for p in pins if p.direction == "INPUT"]):
+                    in_nets.append(p.net_id)
+                    if not state.focus_pin:
+                        state.focus_pin = p.pin_name
+                for p in pins:
+                    if p.direction == "OUTPUT":
+                        out_nets.append(p.net_id)
+            else:
+                for p in pins:
+                    if p.direction in ("INPUT", "INOUT"):
+                        in_nets.append(p.net_id)
+                    if p.direction in ("OUTPUT", "INOUT"):
+                        out_nets.append(p.net_id)
+        return in_nets, out_nets
+
+    if resolved_primary is not None:
+        in_nets, out_nets = seed_nets_for_target(resolved_primary, eff_dir)
+        if eff_dir in ("fanin", "both") and in_nets:
+            _trace_backward_nodes(graph, in_nets, max_depth=f_in, max_nodes=max_nodes, state=state)
+        if eff_dir in ("fanout", "both") and out_nets:
+            _trace_forward_nodes(graph, out_nets, max_depth=f_out, max_nodes=max_nodes, state=state)
+
+    # Handle interactive node expansion request
+    if expand_node_id:
+        parsed = _parse_node_key(expand_node_id)
+        if parsed:
+            is_p, nid = parsed
+            exp_in: list[int] = []
+            exp_out: list[int] = []
+            if is_p and 0 <= nid < len(graph.port_names):
+                state.port_ids.add(nid)
+                pnet = int(graph.port_nets[nid])
+                exp_in.append(pnet)
+                exp_out.append(pnet)
+            elif not is_p and 0 <= nid < len(graph.inst_names):
+                state.inst_ids.add(nid)
+                for ep in graph.inst_pins(nid):
+                    if pin_filter and ep.pin_name != pin_filter:
+                        continue
+                    if ep.direction in ("INPUT", "INOUT"):
+                        exp_in.append(ep.net_id)
+                    if ep.direction in ("OUTPUT", "INOUT"):
+                        exp_out.append(ep.net_id)
+            if expand_direction in ("fanin", "both") and exp_in:
+                _trace_backward_nodes(graph, exp_in, max_depth=3, max_nodes=max_nodes, state=state, stop_at_seq=False)
+            if expand_direction in ("fanout", "both") and exp_out:
+                _trace_forward_nodes(graph, exp_out, max_depth=3, max_nodes=max_nodes, state=state, stop_at_seq=False)
+
+    # 3. Constant Propagation & Blocking Analysis inside the cone
+    net_const: dict[int, int] = {}
+    net_const_source: dict[int, str] = {}
+
+    # Seed from netlist tie constants
+    relevant_nets: set[int] = set()
+    for pid in state.port_ids:
+        relevant_nets.add(int(graph.port_nets[pid]))
+    for iid in state.inst_ids:
+        for ep in graph.inst_pins(iid):
+            relevant_nets.add(ep.net_id)
+
+    for nid in relevant_nets:
+        cval = graph.net_const(nid)
+        if cval is not None:
+            net_const[nid] = cval
+            net_const_source[nid] = "netlist_tie"
+
+    # Seed from SDC `set_case_analysis` on ports, instance pins, or nets
+    pin_case_override: dict[tuple[int, str], tuple[int, str]] = {}
+    if sdc is not None:
+        for pid in state.port_ids:
+            pname = graph.port_names[pid]
+            val, ca = sdc.case_value_for(pname)
+            if val is not None and ca is not None:
+                nid = int(graph.port_nets[pid])
+                net_const[nid] = val
+                net_const_source[nid] = f"SDC set_case_analysis {ca.value} ({ca.source_file}:{ca.line_no})"
+        for iid in state.inst_ids:
+            iname = graph.inst_names[iid]
+            for ep in graph.inst_pins(iid):
+                full_pin = f"{iname}/{ep.pin_name}"
+                val, ca = sdc.case_value_for(full_pin)
+                if val is not None and ca is not None:
+                    src = f"SDC set_case_analysis {ca.value} ({ca.source_file}:{ca.line_no})"
+                    pin_case_override[(iid, ep.pin_name)] = (val, src)
+                    if ep.direction == "OUTPUT":
+                        net_const[ep.net_id] = val
+                        net_const_source[ep.net_id] = src
+
+    # Iterative combinational constant propagation
+    blocked_inst_pins: dict[tuple[int, str], tuple[str, str]] = {}  # (iid, pin) -> (reason, const_source)
+    for _ in range(12):
+        changed = False
+        for iid in state.inst_ids:
+            kind = graph.inst_logic_kind(iid)
+            in_vals: dict[str, tuple[int | None, str]] = {}
+            in_sources: list[str] = []
+            out_nets_local: list[int] = []
+            for ep in graph.inst_pins(iid):
+                if ep.direction == "OUTPUT":
+                    out_nets_local.append(ep.net_id)
+                else:
+                    if (iid, ep.pin_name) in pin_case_override:
+                        v, csrc = pin_case_override[(iid, ep.pin_name)]
+                        in_sources.append(csrc)
+                    else:
+                        v = net_const.get(ep.net_id)
+                        if v is not None and net_const_source.get(ep.net_id):
+                            in_sources.append(net_const_source[ep.net_id])
+                    in_vals[ep.pin_name] = (v, ep.role)
+            ev = evaluate_gate_constants(kind, in_vals)
+            src_note = "; ".join(dict.fromkeys(in_sources))
+            for bpin, breason in ev.blocked_inputs.items():
+                blocked_inst_pins[(iid, bpin)] = (breason, src_note)
+            if ev.output_const is not None:
+                for onid in out_nets_local:
+                    if net_const.get(onid) != ev.output_const:
+                        net_const[onid] = ev.output_const
+                        net_const_source[onid] = src_note or f"propagated via {graph.inst_names[iid]} ({kind})"
+                        changed = True
+        if not changed:
+            break
+
+    # Apply SDC `set_disable_timing`
+    disabled_inst_arcs: dict[int, list[tuple[str, str, str]]] = {}
+    if sdc is not None:
+        for iid in state.inst_ids:
+            iname = graph.inst_names[iid]
+            dts = sdc.disable_timings_on(iname)
+            if dts:
+                disabled_inst_arcs[iid] = [
+                    (dt.from_pin, dt.to_pin, f"SDC set_disable_timing ({dt.source_file}:{dt.line_no})")
+                    for dt in dts
+                ]
+
+    # 4. Forward Clock Propagation along non-blocked paths
+    net_clocks: dict[int, set[str]] = {nid: set() for nid in relevant_nets}
+    if sdc is not None:
+        for pid in state.port_ids:
+            pname = graph.port_names[pid]
+            nid = int(graph.port_nets[pid])
+            for c in sdc.clocks_defined_on(pname):
+                net_clocks[nid].add(c.name)
+            for gc in sdc.generated_clocks_defined_on(pname):
+                net_clocks[nid].add(gc.name)
+        for iid in state.inst_ids:
+            iname = graph.inst_names[iid]
+            for ep in graph.inst_pins(iid):
+                full_pin = f"{iname}/{ep.pin_name}"
+                for c in sdc.clocks_defined_on(full_pin):
+                    net_clocks[ep.net_id].add(c.name)
+                for gc in sdc.generated_clocks_defined_on(full_pin):
+                    net_clocks[ep.net_id].add(gc.name)
+
+    for _ in range(16):
+        changed = False
+        for iid in state.inst_ids:
+            kind = graph.inst_logic_kind(iid)
+            if kind in ("FF", "LATCH", "MACRO", "TIE_HI", "TIE_LO"):
+                continue
+            dt_arcs = disabled_inst_arcs.get(iid, [])
+            incoming_clks: set[str] = set()
+            for ep in graph.inst_pins(iid):
+                if ep.direction == "OUTPUT":
+                    continue
+                if (iid, ep.pin_name) in blocked_inst_pins:
+                    continue
+                if any((not fp or fp == ep.pin_name) for fp, _, _ in dt_arcs):
+                    continue
+                incoming_clks.update(net_clocks.get(ep.net_id, set()))
+            if not incoming_clks:
+                continue
+            for ep in graph.inst_pins(iid):
+                if ep.direction == "OUTPUT":
+                    if any((not tp or tp == ep.pin_name) for _, tp, _ in dt_arcs):
+                        continue
+                    cur = net_clocks.setdefault(ep.net_id, set())
+                    before = len(cur)
+                    cur.update(incoming_clks)
+                    if len(cur) > before:
+                        changed = True
+        if not changed:
+            break
+
+    # 5. Assemble raw nodes & edges
+    nodes_by_id: dict[str, dict[str, Any]] = {}
+    for pid in sorted(state.port_ids):
+        pname = graph.port_names[pid]
+        pdir = CODE_TO_PIN_DIR.get(int(graph.port_dirs[pid]), "UNKNOWN")
+        nid = int(graph.port_nets[pid])
+        nkey = _node_key_port(pid)
+        badges = [b.__dict__ for b in (sdc.badges_for_object(pname, is_port=True) if sdc else [])]
+        lkind = "PORT_IN" if pdir == "INPUT" else ("PORT_OUT" if pdir == "OUTPUT" else "PORT_INOUT")
+        nodes_by_id[nkey] = {
+            "id": nkey,
+            "name": pname,
+            "short_name": pname,
+            "master": lkind,
+            "logic_kind": lkind,
+            "hierarchy": "<port>",
+            "is_focus": nkey in state.focus_keys,
+            "is_root_cause": common_root is not None and common_root["node_id"] == nkey,
+            "const_val": net_const.get(nid),
+            "clocks": sorted(net_clocks.get(nid, set())),
+            "sdc_badges": badges,
+            "pins": [
+                {
+                    "name": pname,
+                    "direction": "OUTPUT" if pdir == "INPUT" else ("INPUT" if pdir == "OUTPUT" else "INOUT"),
+                    "role": "DATA_OUT" if pdir == "INPUT" else "DATA_IN",
+                    "net": graph.net_names[nid],
+                    "const_val": net_const.get(nid),
+                    "blocked_reason": None,
+                    "sdc_badges": badges,
+                }
+            ],
+            "can_expand_fanin": pdir in ("OUTPUT", "INOUT"),
+            "can_expand_fanout": pdir in ("INPUT", "INOUT"),
+        }
+
+    for iid in sorted(state.inst_ids):
+        iname = graph.inst_names[iid]
+        nkey = _node_key_inst(iid)
+        kind = graph.inst_logic_kind(iid)
+        master = graph.inst_master(iid)
+        hier = graph.inst_hier(iid) or "<top>"
+        node_badges: list[dict[str, Any]] = []
+        if sdc is not None:
+            node_badges.extend(b.__dict__ for b in sdc.badges_for_object(iname, is_port=False))
+        pin_views: list[dict[str, Any]] = []
+        node_clks: set[str] = set()
+        has_unloaded_fanin = False
+        has_unloaded_fanout = False
+
+        for ep in graph.inst_pins(iid):
+            full_pin = f"{iname}/{ep.pin_name}"
+            pbadges = [b.__dict__ for b in (sdc.badges_for_object(full_pin, is_port=False) if sdc else [])]
+            pconst = pin_case_override[(iid, ep.pin_name)][0] if (iid, ep.pin_name) in pin_case_override else net_const.get(ep.net_id)
+            bp = blocked_inst_pins.get((iid, ep.pin_name))
+            breason = bp[0] if bp else None
+            if not breason and iid in disabled_inst_arcs:
+                for fp, tp, dreason in disabled_inst_arcs[iid]:
+                    if (ep.direction == "INPUT" and (not fp or fp == ep.pin_name)) or (
+                        ep.direction == "OUTPUT" and (not tp or tp == ep.pin_name)
+                    ):
+                        breason = dreason
+                        break
+            if ep.direction == "INPUT":
+                for drv in graph.net_drivers(ep.net_id):
+                    dk = _node_key_port(drv.node_id) if drv.is_port else _node_key_inst(drv.node_id)
+                    if dk not in (
+                        {_node_key_port(x) for x in state.port_ids} | {_node_key_inst(x) for x in state.inst_ids}
+                    ):
+                        has_unloaded_fanin = True
+            else:
+                for ld in graph.net_loads(ep.net_id):
+                    lk = _node_key_port(ld.node_id) if ld.is_port else _node_key_inst(ld.node_id)
+                    if lk not in (
+                        {_node_key_port(x) for x in state.port_ids} | {_node_key_inst(x) for x in state.inst_ids}
+                    ):
+                        has_unloaded_fanout = True
+
+            node_clks.update(net_clocks.get(ep.net_id, set()))
+            pin_views.append(
+                {
+                    "name": ep.pin_name,
+                    "direction": ep.direction,
+                    "role": ep.role,
+                    "net": graph.net_names[ep.net_id],
+                    "const_val": pconst,
+                    "blocked_reason": breason,
+                    "sdc_badges": pbadges,
+                }
+            )
+            for pb in pbadges:
+                if pb not in node_badges:
+                    node_badges.append(pb)
+
+        nodes_by_id[nkey] = {
+            "id": nkey,
+            "name": iname,
+            "short_name": iname.rsplit("/", 1)[-1],
+            "master": master,
+            "logic_kind": kind,
+            "hierarchy": hier,
+            "is_focus": nkey in state.focus_keys,
+            "focus_pin": state.focus_pin if nkey in state.focus_keys else None,
+            "is_root_cause": common_root is not None and common_root["node_id"] == nkey,
+            "clocks": sorted(node_clks),
+            "sdc_badges": node_badges,
+            "pins": pin_views,
+            "can_expand_fanin": has_unloaded_fanin,
+            "can_expand_fanout": has_unloaded_fanout,
+        }
+
+    # Build directed edges between included nodes
+    edges: list[dict[str, Any]] = []
+    seen_edge_keys: set[tuple[str, str, str, str, int]] = set()
+    included_keys = set(nodes_by_id.keys())
+    blocking_findings: list[dict[str, Any]] = []
+
+    for nid in sorted(relevant_nets):
+        nname = graph.net_names[nid]
+        drvs = [
+            ep
+            for ep in graph.net_drivers(nid)
+            if (_node_key_port(ep.node_id) if ep.is_port else _node_key_inst(ep.node_id)) in included_keys
+        ]
+        lds = [
+            ep
+            for ep in graph.net_loads(nid)
+            if (_node_key_port(ep.node_id) if ep.is_port else _node_key_inst(ep.node_id)) in included_keys
+        ]
+        cval = net_const.get(nid)
+        clks = sorted(net_clocks.get(nid, set()))
+        for drv in drvs:
+            src_key = _node_key_port(drv.node_id) if drv.is_port else _node_key_inst(drv.node_id)
+            for ld in lds:
+                dst_key = _node_key_port(ld.node_id) if ld.is_port else _node_key_inst(ld.node_id)
+                if src_key == dst_key:
+                    continue
+                ekey = (src_key, drv.pin_name, dst_key, ld.pin_name, nid)
+                if ekey in seen_edge_keys:
+                    continue
+                seen_edge_keys.add(ekey)
+
+                bp = None if ld.is_port else blocked_inst_pins.get((ld.node_id, ld.pin_name))
+                breason = bp[0] if bp else None
+                bsrc = bp[1] if bp else net_const_source.get(nid, "")
+                if not breason and not ld.is_port and ld.node_id in disabled_inst_arcs:
+                    for fp, _, dreason in disabled_inst_arcs[ld.node_id]:
+                        if not fp or fp == ld.pin_name:
+                            breason = dreason
+                            bsrc = dreason
+                            break
+                if breason:
+                    sig_state = "blocked"
+                    blocking_findings.append(
+                        {
+                            "node_id": dst_key,
+                            "node_name": nodes_by_id[dst_key]["name"],
+                            "pin": ld.pin_name,
+                            "net": nname,
+                            "reason": breason,
+                            "const_source": bsrc,
+                        }
+                    )
+                elif cval == 0:
+                    sig_state = "constant_0"
+                elif cval == 1:
+                    sig_state = "constant_1"
+                elif clks:
+                    sig_state = "clock"
+                else:
+                    sig_state = "active"
+
+                edges.append(
+                    {
+                        "id": f"E:{src_key}:{drv.pin_name}->{dst_key}:{ld.pin_name}",
+                        "source": src_key,
+                        "source_pin": drv.pin_name,
+                        "target": dst_key,
+                        "target_pin": ld.pin_name,
+                        "net": nname,
+                        "signal_state": sig_state,
+                        "const_val": cval,
+                        "clocks": clks,
+                        "block_reason": breason,
+                    }
+                )
+
+    # 6. Buffer/Inverter Chain Collapsing (keeps schematic readable even with 30-stage CTS chains!)
+    collapsed_count_total = 0
+    if collapse_buffers:
+        nodes_by_id, edges, collapsed_count_total = _collapse_buffer_chains(nodes_by_id, edges)
+
+    # 7. Collect relevant SDC exceptions & clock groups touching nodes/clocks in the cone
+    cone_names: list[str] = []
+    cone_clocks: set[str] = set()
+    for nd in nodes_by_id.values():
+        cone_names.append(nd["name"])
+        for p in nd.get("pins", []):
+            cone_names.append(f"{nd['name']}/{p['name']}")
+        cone_clocks.update(nd.get("clocks", []))
+    matched_exceptions = (
+        [ex.model_dump() for ex in sdc.exceptions_touching(cone_names, sorted(cone_clocks))[:20]]
+        if sdc is not None
+        else []
+    )
+    matched_clk_groups = (
+        [cg.model_dump() for cg in sdc.clock_groups_for(cone_clocks)[:10]]
+        if sdc is not None
+        else []
+    )
+
+    return {
+        "found": True,
+        "query": target or (resolved_primary.canonical_name if resolved_primary else ""),
+        "resolved_target": {
+            "kind": resolved_primary.kind,
+            "name": resolved_primary.canonical_name,
+            "pin": resolved_primary.pin_name,
+        }
+        if resolved_primary
+        else None,
+        "gca_rule": gca_rule or "",
+        "direction": eff_dir,
+        "collapse_buffers": collapse_buffers,
+        "collapsed_buffer_count": collapsed_count_total,
+        "truncated": state.truncated,
+        "nodes": list(nodes_by_id.values()),
+        "edges": edges,
+        "blocking_findings": blocking_findings,
+        "exceptions": matched_exceptions,
+        "clock_groups": matched_clk_groups,
+        "common_root_cause": common_root,
+        "stats": {
+            "node_count": len(nodes_by_id),
+            "edge_count": len(edges),
+            "clock_names": sorted(cone_clocks),
+            "blocked_edge_count": sum(1 for e in edges if e["signal_state"] == "blocked"),
+        },
+    }
+
+
+def _collapse_buffer_chains(
+    nodes_by_id: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], int]:
+    """Collapse linear chains of >= 2 pure BUF/INV nodes with no SDC badges into a single `BUF_CHAIN` node."""
+    in_edges: dict[str, list[dict[str, Any]]] = {nid: [] for nid in nodes_by_id}
+    out_edges: dict[str, list[dict[str, Any]]] = {nid: [] for nid in nodes_by_id}
+    for e in edges:
+        in_edges[e["target"]].append(e)
+        out_edges[e["source"]].append(e)
+
+    def is_collapsible(nid: str) -> bool:
+        nd = nodes_by_id[nid]
+        if nd["logic_kind"] not in ("BUF", "INV"):
+            return False
+        if nd.get("is_focus") or nd.get("is_root_cause"):
+            return False
+        if nd.get("sdc_badges"):
+            return False
+        if len(in_edges[nid]) != 1 or len(out_edges[nid]) != 1:
+            return False
+        if in_edges[nid][0]["signal_state"] == "blocked" or out_edges[nid][0]["signal_state"] == "blocked":
+            return False
+        return True
+
+    collapsible = {nid for nid in nodes_by_id if is_collapsible(nid)}
+    if len(collapsible) < 2:
+        return nodes_by_id, edges, 0
+
+    visited: set[str] = set()
+    new_nodes = dict(nodes_by_id)
+    removed_ids: set[str] = set()
+    edge_replacements: list[tuple[set[str], dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    total_collapsed = 0
+
+    for nid in list(collapsible):
+        if nid in visited:
+            continue
+        # Walk to head of chain
+        head = nid
+        guard = 0
+        while guard < 256:
+            prev_id = in_edges[head][0]["source"]
+            if prev_id in collapsible and prev_id != nid:
+                head = prev_id
+                guard += 1
+            else:
+                break
+        # Walk forward collecting chain members
+        chain: list[str] = []
+        cur = head
+        while cur in collapsible and cur not in visited:
+            visited.add(cur)
+            chain.append(cur)
+            nxt = out_edges[cur][0]["target"]
+            if nxt in collapsible and nxt not in visited:
+                cur = nxt
+            else:
+                break
+        if len(chain) < 2:
+            continue
+
+        inv_count = sum(1 for cid in chain if nodes_by_id[cid]["logic_kind"] == "INV")
+        first_in = in_edges[chain[0]][0]
+        last_out = out_edges[chain[-1]][0]
+        chain_id = f"C:{chain[0]}..{chain[-1]}"
+        members = [
+            {"id": cid, "name": nodes_by_id[cid]["name"], "master": nodes_by_id[cid]["master"], "logic_kind": nodes_by_id[cid]["logic_kind"]}
+            for cid in chain
+        ]
+        parity = "odd" if (inv_count % 2 == 1) else "even"
+        label = f"BUF/INV ×{len(chain)}" + (f" (INV {inv_count})" if inv_count else "")
+        chain_node = {
+            "id": chain_id,
+            "name": f"{nodes_by_id[chain[0]]['short_name']} … {nodes_by_id[chain[-1]]['short_name']}",
+            "short_name": label,
+            "master": f"COLLAPSED_CHAIN({len(chain)})",
+            "logic_kind": "BUF_CHAIN",
+            "hierarchy": nodes_by_id[chain[0]]["hierarchy"],
+            "is_focus": False,
+            "is_root_cause": False,
+            "clocks": sorted({c for cid in chain for c in nodes_by_id[cid].get("clocks", [])}),
+            "sdc_badges": [],
+            "collapsed_count": len(chain),
+            "inversion_parity": parity,
+            "collapsed_members": members,
+            "pins": [
+                {"name": "I", "direction": "INPUT", "role": "DATA_IN", "net": first_in["net"], "const_val": first_in["const_val"], "blocked_reason": None, "sdc_badges": []},
+                {"name": "Z", "direction": "OUTPUT", "role": "DATA_OUT", "net": last_out["net"], "const_val": last_out["const_val"], "blocked_reason": None, "sdc_badges": []},
+            ],
+            "can_expand_fanin": False,
+            "can_expand_fanout": False,
+        }
+        for cid in chain:
+            removed_ids.add(cid)
+            new_nodes.pop(cid, None)
+        new_nodes[chain_id] = chain_node
+        edge_replacements.append((set(chain), first_in, last_out, chain_node))
+        total_collapsed += len(chain)
+
+    if not removed_ids:
+        return nodes_by_id, edges, 0
+
+    new_edges = [e for e in edges if e["source"] not in removed_ids and e["target"] not in removed_ids]
+    for _, first_in, last_out, chain_node in edge_replacements:
+        cid = chain_node["id"]
+        new_edges.append(
+            {
+                **first_in,
+                "id": f"E:{first_in['source']}:{first_in['source_pin']}->{cid}:I",
+                "target": cid,
+                "target_pin": "I",
+            }
+        )
+        new_edges.append(
+            {
+                **last_out,
+                "id": f"E:{cid}:Z->{last_out['target']}:{last_out['target_pin']}",
+                "source": cid,
+                "source_pin": "Z",
+            }
+        )
+    return new_nodes, new_edges, total_collapsed
+
+
+def build_ai_cone_context(
+    cone: dict[str, Any],
+    *,
+    report_meta: dict[str, Any] | None = None,
+    group_meta: dict[str, Any] | None = None,
+    sample_records: list[dict[str, Any]] | None = None,
+    past_cases: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build a compact, strictly structured Annotated Cone JSON payload (~1-3 KB) for OA AI analysis."""
+    compact_nodes = []
+    for nd in cone.get("nodes", [])[:60]:
+        entry: dict[str, Any] = {
+            "id": nd["id"],
+            "name": nd["name"],
+            "kind": nd["logic_kind"],
+            "master": nd["master"],
+        }
+        if nd.get("is_focus"):
+            entry["focus"] = True
+            if nd.get("focus_pin"):
+                entry["focus_pin"] = nd["focus_pin"]
+        if nd.get("is_root_cause"):
+            entry["common_root_cause"] = True
+        if nd.get("clocks"):
+            entry["clocks"] = nd["clocks"]
+        if nd.get("sdc_badges"):
+            entry["sdc"] = [
+                {"kind": b["kind"], "label": b["label"], "line": b.get("line_ref", "")}
+                for b in nd["sdc_badges"]
+            ]
+        if nd.get("collapsed_count"):
+            entry["collapsed_stages"] = nd["collapsed_count"]
+            entry["parity"] = nd.get("inversion_parity")
+        pin_notes = []
+        for p in nd.get("pins", []):
+            if p.get("blocked_reason") or p.get("const_val") is not None or p.get("sdc_badges"):
+                pin_notes.append(
+                    {
+                        "pin": p["name"],
+                        "role": p["role"],
+                        "const": p.get("const_val"),
+                        "blocked": p.get("blocked_reason"),
+                        "sdc": [b["label"] for b in p.get("sdc_badges", [])],
+                    }
+                )
+        if pin_notes:
+            entry["annotated_pins"] = pin_notes
+        compact_nodes.append(entry)
+
+    compact_edges = [
+        {
+            "src": f"{e['source']}/{e['source_pin']}",
+            "dst": f"{e['target']}/{e['target_pin']}",
+            "net": e["net"],
+            "state": e["signal_state"],
+            **({"clocks": e["clocks"]} if e.get("clocks") else {}),
+            **({"block_reason": e["block_reason"]} if e.get("block_reason") else {}),
+        }
+        for e in cone.get("edges", [])[:100]
+    ]
+
+    return {
+        "gca_rule": cone.get("gca_rule", ""),
+        "target": cone.get("resolved_target"),
+        "common_root_cause": cone.get("common_root_cause"),
+        "stats": cone.get("stats"),
+        "blocking_findings": cone.get("blocking_findings", [])[:20],
+        "nodes": compact_nodes,
+        "edges": compact_edges,
+        "exceptions": cone.get("exceptions", [])[:10],
+        "clock_groups": cone.get("clock_groups", [])[:6],
+        "report": report_meta or {},
+        "group": group_meta or {},
+        "sample_records": (sample_records or [])[:5],
+        "past_confirmed_cases": (past_cases or [])[:5],
+    }

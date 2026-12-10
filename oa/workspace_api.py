@@ -331,6 +331,22 @@ def create_app(*, origins, static_dir=None, codex_service=None, mock_report_ids=
                 actor["user"]["id"], block_id, version_id, report_id, **body.model_dump(exclude={"expected_cluster_revision"}))
             return shared_case_views(compact_review(value) if compact else value)
 
+    from oa.circuit.workbench_routes import register_circuit_routes
+
+    @contextmanager
+    def _circuit_scope(actor):
+        with workspace_transaction(readonly=True) as db:
+            yield WorkspaceStore(db), db, actor["user"]["id"]
+
+    register_circuit_routes(
+        app,
+        report_path=API + "/blocks/{block_id}/versions/{version_id}/reports/{report_id}",
+        auth_dep=authenticated,
+        open_scope=_circuit_scope,
+        id_type=ID,
+        is_sso=False,
+    )
+
     if static_dir is not None:
         static_dir = Path(static_dir).resolve()
 

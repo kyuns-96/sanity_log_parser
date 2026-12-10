@@ -208,7 +208,7 @@ def workbench_body_ceiling(path: str, *, default_ceiling: int) -> int:
         return 16777216
     if "/clustering" in path:
         return 4194304
-    if path.endswith(("/rationale", "/review/ai-batch", "/review/bulk-adopt", "/evidence/bulk")):
+    if path.endswith(("/rationale", "/review/ai-batch", "/review/bulk-adopt", "/evidence/bulk", "/circuit/cone", "/circuit/ai-analyze")):
         return 262144
     return default_ceiling
 
