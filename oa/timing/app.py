@@ -98,9 +98,10 @@ def create_timing_router(authorized_dependency, authenticated_dependency=None):
     @router.get("/artifacts/{artifact_id}/content")
     def timing_artifact_content_route(artifact_id: UUID, request: Request, ctx=Depends(context)):
         svc, _ = ctx
-        result = read_timing_artifact_binary(svc, artifact_id)
+        inm = request.headers.get("if-none-match")
+        result = read_timing_artifact_binary(svc, artifact_id, if_none_match=inm)
         etag = f'"{result["etag"]}"'
-        if request.headers.get("if-none-match") == etag:
+        if result.get("not_modified") or inm == etag:
             return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, max-age=300"})
         return Response(
             content=result["bytes"],

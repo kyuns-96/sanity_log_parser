@@ -19,6 +19,7 @@ import {
   type CtsViewState,
 } from '../ctsPack'
 import { type FloorplanVersionDetail } from '../floorplanApi'
+import { createMultiArtifactSliceFetcher } from '../packSliceClient'
 
 type AuthRequestFn = <T>(
   path: string,
@@ -161,7 +162,12 @@ export function useCoreFloorplanPackLoaders({
     }
     if (!cp) return
     const fetchBytes = createArtifactBytesFetcher(request)
-    return loadDisposableAsync(setCellPackStore, sig => loadCellPackStore(cp, fetchBytes, sig), setCellPackLoading)
+    const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
+    return loadDisposableAsync(
+      setCellPackStore,
+      sig => loadCellPackStore(cp, fetchBytes, sig, fetchMultiSlices),
+      setCellPackLoading,
+    )
   }, [demo, request, detail?.cell_pack, detail?.scene, requireCellPackSummaryInDemo])
 
   useEffect(() => {
@@ -206,6 +212,8 @@ export function useCoreFloorplanPackLoaders({
     }
   }, [cellPackStore])
 
+  const demoCellPackStore = demo ? cellPackStore : null
+
   useEffect(() => {
     const cnp = detail?.cell_name_pack
     const sc = detail?.scene
@@ -216,15 +224,19 @@ export function useCoreFloorplanPackLoaders({
       return
     }
     if (demo) {
-      const demoNames = buildDemoCellNamePackStore(sc, cellPackStore)
+      const demoNames = buildDemoCellNamePackStore(sc, demoCellPackStore)
       replaceDisposable(setCellNamePackStore, demoNames)
       return () => demoNames.dispose()
     }
     if (!cnp) return
     const fetchBytes = createArtifactBytesFetcher(request)
     const fetchSlice = createArtifactSliceFetcher(request)
-    return loadDisposableAsync(setCellNamePackStore, sig => loadCellNamePackStore(cnp, fetchBytes, fetchSlice, sig))
-  }, [demo, request, detail?.cell_name_pack, detail?.scene, cellPackStore])
+    const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
+    return loadDisposableAsync(
+      setCellNamePackStore,
+      sig => loadCellNamePackStore(cnp, fetchBytes, fetchSlice, sig, fetchMultiSlices),
+    )
+  }, [demo, request, detail?.cell_name_pack, detail?.scene, demoCellPackStore])
 
   useEffect(() => {
     const pp = detail?.pin_pack
@@ -238,14 +250,18 @@ export function useCoreFloorplanPackLoaders({
         replaceDisposable(setPinPackStore, null)
         return
       }
-      const demoPins = buildDemoPinPackStore(sc, cellPackStore)
+      const demoPins = buildDemoPinPackStore(sc, demoCellPackStore)
       replaceDisposable(setPinPackStore, demoPins)
       return () => demoPins.dispose()
     }
     if (!pp) return
     const fetchBytes = createArtifactBytesFetcher(request)
-    return loadDisposableAsync(setPinPackStore, sig => loadPinPackStore(pp, fetchBytes, sig))
-  }, [demo, request, detail?.pin_pack, detail?.scene, cellPackStore])
+    const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
+    return loadDisposableAsync(
+      setPinPackStore,
+      sig => loadPinPackStore(pp, fetchBytes, sig, fetchMultiSlices),
+    )
+  }, [demo, request, detail?.pin_pack, detail?.scene, demoCellPackStore])
 
   useEffect(() => {
     const sc = detail?.scene
@@ -308,7 +324,11 @@ export function useCoreFloorplanPackLoaders({
       return
     }
     const fetchBytes = createArtifactBytesFetcher(request)
-    return loadDisposableAsync(setRoutingPackStore, sig => loadRoutingPackStore(rtgSummary, fetchBytes, sig))
+    const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
+    return loadDisposableAsync(
+      setRoutingPackStore,
+      sig => loadRoutingPackStore(rtgSummary, fetchBytes, sig, { fetchMultiSlices }),
+    )
   }, [demo, request, detail?.routing_pack, detail?.scene, routingPackNeeded])
 }
 
@@ -424,6 +444,10 @@ export function useFloorplanPackLoaders({
       return
     }
     const fetchBytes = createArtifactBytesFetcher(auth.request)
-    return loadDisposableAsync(setCompareCellPackStore, sig => loadCellPackStore(cmpPack, fetchBytes, sig))
+    const fetchMultiSlices = createMultiArtifactSliceFetcher(auth.request)
+    return loadDisposableAsync(
+      setCompareCellPackStore,
+      sig => loadCellPackStore(cmpPack, fetchBytes, sig, fetchMultiSlices),
+    )
   }, [atlas.demo, auth.request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
 }

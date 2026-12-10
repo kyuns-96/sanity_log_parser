@@ -1,9 +1,12 @@
 """Area/Power routes for the authenticated Sanity host; no standalone app/login."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from decimal import Decimal
+import json as _json
 import logging
+import threading
 import traceback
 from typing import Literal
 from uuid import UUID
@@ -45,6 +48,42 @@ from common.area_power.tracking import (
 )
 
 LOG = logging.getLogger('oa.area_power')
+
+_HIER_CACHE_LOCK = threading.Lock()
+_HIER_CACHE: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
+_HIER_CACHE_MAX_ITEMS = 4
+_HIER_CACHE_MAX_BYTES = 16 * 1024 * 1024
+
+
+def _hier_sha_hex(upload: dict) -> str:
+    val = upload.get("original_sha256")
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        return bytes(val).hex()
+    return str(val or "")
+
+
+def _get_cached_hier_bytes(schema: str, upload_id: UUID, sha_hex: str) -> bytes | None:
+    if not sha_hex:
+        return None
+    key = (schema, str(upload_id), sha_hex)
+    with _HIER_CACHE_LOCK:
+        hit = _HIER_CACHE.get(key)
+        if hit is not None:
+            _HIER_CACHE.move_to_end(key)
+        return hit
+
+
+def _put_cached_hier_bytes(schema: str, upload_id: UUID, sha_hex: str, payload_bytes: bytes) -> None:
+    if not sha_hex or len(payload_bytes) > _HIER_CACHE_MAX_BYTES:
+        return
+    key = (schema, str(upload_id), sha_hex)
+    with _HIER_CACHE_LOCK:
+        _HIER_CACHE[key] = payload_bytes
+        _HIER_CACHE.move_to_end(key)
+        while len(_HIER_CACHE) > _HIER_CACHE_MAX_ITEMS or sum(len(v) for v in _HIER_CACHE.values()) > _HIER_CACHE_MAX_BYTES:
+            if len(_HIER_CACHE) <= 1:
+                break
+            _HIER_CACHE.popitem(last=False)
 
 
 class SafeAreaRoute(APIRoute):
@@ -166,23 +205,33 @@ def create_area_power_router(authorized_dependency, authenticated_dependency):
         from common.area_power.analysis import validate_frozen_upload
 
         raw = Database(Settings.from_env())
+        schema = raw.settings.db_schema
         with authorized_service(request, actor, raw) as (context, _):
             with context.db.connect() as conn:
                 selected = context.ready_upload(conn, identifier)
+            sha_hex = _hier_sha_hex(selected)
+            cached_bytes = _get_cached_hier_bytes(schema, identifier, sha_hex)
+            if cached_bytes is not None:
+                return Response(content=cached_bytes, media_type="application/json")
 
-        # The host's permission connection must not remain idle while reading
-        # the compressed original, parsing CSV or serializing the response.
+        # Cache miss: release the host permission lock while reading the compressed
+        # original, parsing CSV, and serializing the response.
         with raw.connect() as conn:
             upload = raw.upload(conn, identifier, include_blob=True)
             base_upload = load_base_upload(raw, conn, upload)
         validate_frozen_upload(selected, upload)
-        response = json(Service(raw).upload_hierarchy(upload, base_upload=base_upload))
+        serialized = _json.dumps(
+            public(Service(raw).upload_hierarchy(upload, base_upload=base_upload)),
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
 
         with authorized_service(request, actor, raw, reauth=True) as (context, _):
             with context.db.connect() as conn:
                 current = context.ready_upload(conn, identifier)
                 validate_frozen_upload(upload, current)
-            return response
+            _put_cached_hier_bytes(schema, identifier, _hier_sha_hex(current), serialized)
+            return Response(content=serialized, media_type="application/json")
 
     @router.get("/uploads/{identifier}/download")
     def download(identifier: UUID, context=Depends(service)):

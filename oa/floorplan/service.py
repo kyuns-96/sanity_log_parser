@@ -14,8 +14,10 @@ import io
 from math import isfinite
 import os
 import re
+import struct
 import threading
-from typing import Any, Literal
+import time
+from typing import Any, Literal, Sequence
 from uuid import UUID, uuid4
 
 from psycopg import sql
@@ -80,6 +82,7 @@ from common.floorplan import (
 )
 from common.floorplan.artifact_store import insert_design_artifact_row
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
+    has_temp_artifacts_for_scope,
     is_temp_fallback_enabled,
     should_write_temp_fallback,
     temp_get_artifact,
@@ -279,9 +282,30 @@ class ConfluencePublishOptionsInput(BaseModel):
     user_bounds_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
 
 
+_artifact_table_exists_cache: dict[tuple[str, str], tuple[bool, float]] = {}
+_artifact_table_exists_lock = threading.Lock()
+_INTERNAL_PACK_VIEW_REGEX = (
+    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|cts_pack|routing_pack|net_route_pack|cas_chunk):"
+)
+
+
 def _artifact_table_exists(conn: Any, schema: str) -> bool:
+    info = getattr(conn, "info", None)
+    dsn_key = str(getattr(info, "dsn", "") or "")
+    key = (dsn_key, schema)
+    now = time.monotonic()
+    with _artifact_table_exists_lock:
+        hit = _artifact_table_exists_cache.get(key)
+        if hit is not None and hit[1] > now:
+            return hit[0]
     row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
-    return bool(row and row["ok"])
+    ok = bool(row and row["ok"])
+    ttl = 300.0 if ok else 5.0
+    with _artifact_table_exists_lock:
+        if len(_artifact_table_exists_cache) >= 64:
+            _artifact_table_exists_cache.clear()
+        _artifact_table_exists_cache[key] = (ok, now + ttl)
+    return ok
 
 
 def _load_checklist_template(service: Any, conn: Any, project_id: UUID) -> dict[str, Any]:
@@ -553,6 +577,18 @@ def _read_power_layer_by_path(
     return out
 
 
+_FP_UPLOAD_METRICS_LOCK = threading.Lock()
+_FP_UPLOAD_METRICS_CACHE: OrderedDict[tuple[str, str, str], tuple[str | None, list[tuple[str, str, int, dict[str, Any]]], bool]] = OrderedDict()
+_FP_UPLOAD_METRICS_MAX_ITEMS = 8
+
+
+def _upload_sha_hex(upload_row: dict[str, Any]) -> str:
+    val = upload_row.get("original_sha256")
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        return bytes(val).hex()
+    return str(val or "")
+
+
 def _extract_upload_metrics(
     service: Any,
     conn: Any,
@@ -644,36 +680,63 @@ def _extract_upload_metrics(
     resolved_root_path: str | None = fallback_root_path or None
     hierarchy_items: list[dict[str, Any]] = []
     has_power = root_metrics.get("pwr_all_total_mw") is not None
+    schema = getattr(getattr(getattr(service, "db", None), "raw", None), "settings", None)
+    schema_name = str(getattr(schema, "db_schema", "") or "")
+    sha_hex = _upload_sha_hex(upload_row)
+    cache_key = (schema_name, str(upload_row["id"]), sha_hex) if sha_hex else None
+    cached_entry = None
+    if cache_key is not None:
+        with _FP_UPLOAD_METRICS_LOCK:
+            cached_entry = _FP_UPLOAD_METRICS_CACHE.get(cache_key)
+            if cached_entry is not None:
+                _FP_UPLOAD_METRICS_CACHE.move_to_end(cache_key)
     try:
-        blob_row = service.db.upload(conn, upload_row["id"], include_blob=True)
-        layered = is_layered_needed(blob_row)
-        area_row = load_base_upload(service.db, conn, blob_row) if layered else blob_row
-        if area_row is not None:
-            resolved_root_path, parsed_rows = _read_area_csv_hierarchy_metrics(
-                area_row,
-                service.db.raw.settings.max_uncompressed_bytes,
-                fallback_root_path,
-            )
-            power_by_path: dict[str, dict[str, Any]] = {}
-            if layered:
-                power_by_path = _read_power_layer_by_path(
-                    blob_row,
+        if cached_entry is not None:
+            resolved_root_path, merged_rows, cached_has_power = cached_entry
+            if cached_has_power:
+                has_power = True
+        else:
+            merged_rows: list[tuple[str, str, int, dict[str, Any]]] = []
+            parsed_has_power = False
+            blob_row = service.db.upload(conn, upload_row["id"], include_blob=True)
+            layered = is_layered_needed(blob_row)
+            area_row = load_base_upload(service.db, conn, blob_row) if layered else blob_row
+            if area_row is not None:
+                resolved_root_path, parsed_rows = _read_area_csv_hierarchy_metrics(
+                    area_row,
                     service.db.raw.settings.max_uncompressed_bytes,
-                    resolved_root_path or fallback_root_path,
-                    base_data=bytes(area_row["csv_gzip"]) if area_row.get("csv_gzip") else None,
+                    fallback_root_path,
                 )
-                if power_by_path:
+                power_by_path: dict[str, dict[str, Any]] = {}
+                if layered:
+                    power_by_path = _read_power_layer_by_path(
+                        blob_row,
+                        service.db.raw.settings.max_uncompressed_bytes,
+                        resolved_root_path or fallback_root_path,
+                        base_data=bytes(area_row["csv_gzip"]) if area_row.get("csv_gzip") else None,
+                    )
+                    if power_by_path:
+                        parsed_has_power = True
+                for rel_path, leaf_name, depth, m in parsed_rows:
+                    merged = {**m, **power_by_path[rel_path]} if rel_path in power_by_path else m
+                    if merged.get("pwr_all_total_mw") is not None:
+                        parsed_has_power = True
+                    merged_rows.append((rel_path, leaf_name, depth, merged))
+                if parsed_has_power:
                     has_power = True
-            for rel_path, leaf_name, depth, m in parsed_rows:
-                merged = {**m, **power_by_path[rel_path]} if rel_path in power_by_path else m
-                if merged.get("pwr_all_total_mw") is not None:
-                    has_power = True
-                hierarchy_items.append({
-                    "path": rel_path,
-                    "name": leaf_name,
-                    "depth": depth,
-                    **_pick(merged),
-                })
+                if cache_key is not None:
+                    with _FP_UPLOAD_METRICS_LOCK:
+                        _FP_UPLOAD_METRICS_CACHE[cache_key] = (resolved_root_path, merged_rows, parsed_has_power)
+                        _FP_UPLOAD_METRICS_CACHE.move_to_end(cache_key)
+                        while len(_FP_UPLOAD_METRICS_CACHE) > _FP_UPLOAD_METRICS_MAX_ITEMS:
+                            _FP_UPLOAD_METRICS_CACHE.popitem(last=False)
+        for rel_path, leaf_name, depth, merged in merged_rows:
+            hierarchy_items.append({
+                "path": rel_path,
+                "name": leaf_name,
+                "depth": depth,
+                **_pick(merged),
+            })
     except Exception:
         hierarchy_items = []
 
@@ -908,10 +971,11 @@ def get_version_detail(
                             "SELECT id, artifact_kind, design_stage, view_name, title, caption, mime_type, "
                             "width_px, height_px, byte_length, metadata, created_at "
                             "FROM {} WHERE project_id=%s AND block_id=%s AND version_id=%s "
-                            "AND COALESCE(design_stage,'')=%s AND state='active' "
+                            "AND design_stage=%s AND state='active' "
+                            "AND btrim(COALESCE(view_name, '')) !~ %s "
                             "ORDER BY created_at DESC"
                         ).format(tbl),
-                        (p["native_project_id"], p["native_block_id"], version_tag, step),
+                        (p["native_project_id"], p["native_block_id"], version_tag, step, _INTERNAL_PACK_VIEW_REGEX),
                     ).fetchall()
                 )
             else:
@@ -921,25 +985,37 @@ def get_version_detail(
                             "SELECT id, artifact_kind, design_stage, view_name, title, caption, mime_type, "
                             "width_px, height_px, byte_length, metadata, created_at "
                             "FROM {} WHERE project_id=%s AND block_id=%s AND version_id=%s AND state='active' "
+                            "AND btrim(COALESCE(view_name, '')) !~ %s "
                             "ORDER BY created_at DESC"
                         ).format(tbl),
-                        (p["native_project_id"], p["native_block_id"], version_tag),
+                        (p["native_project_id"], p["native_block_id"], version_tag, _INTERNAL_PACK_VIEW_REGEX),
                     ).fetchall()
                 )
-        # [TEMP_ARTIFACT_FALLBACK] Merge/fallback from di_area_power_tracking_record when di_design_artifact has no rows yet
-        seen_ids = {str(r["id"]) for r in art_rows}
-        for tmp_row in temp_list_version_artifacts(
-            conn,
-            schema,
-            native_project_id=p["native_project_id"],
-            native_block_id=p["native_block_id"],
-            version_tag=version_tag,
-            design_stage=step,
-            area_project_id=fp_row["project_id"],
-            area_block_id=fp_row["block_id"],
-        ):
-            if str(tmp_row["id"]) not in seen_ids:
-                art_rows.append(tmp_row)
+        # [TEMP_ARTIFACT_FALLBACK] Skip scanning temp fallback table when di_design_artifact is active and no temp rows exist
+        need_temp_scan = (
+            not (table_ready and not should_write_temp_fallback(True))
+            or has_temp_artifacts_for_scope(
+                conn,
+                schema,
+                area_project_id=fp_row["project_id"],
+                area_block_id=fp_row["block_id"],
+            )
+        )
+        if need_temp_scan:
+            seen_ids = {str(r["id"]) for r in art_rows}
+            for tmp_row in temp_list_version_artifacts(
+                conn,
+                schema,
+                native_project_id=p["native_project_id"],
+                native_block_id=p["native_block_id"],
+                version_tag=version_tag,
+                design_stage=step,
+                area_project_id=fp_row["project_id"],
+                area_block_id=fp_row["block_id"],
+                exclude_internal_packs=True,
+            ):
+                if str(tmp_row["id"]) not in seen_ids:
+                    art_rows.append(tmp_row)
 
         for a in art_rows:
             vname = str(a.get("view_name") or "")
@@ -1005,9 +1081,12 @@ def get_version_detail(
                     if t_cmp:
                         compare_scene = t_cmp["metadata"]
 
-        # Review + carried-over unresolved ACTION items from previous version / previous stage in series / legacy prev_fp_ver
-        rev_rows = service.db.records(conn, "fp_review", parent_id=fp_version_id, latest=True, limit=1)
-        review = rev_rows[0]["payload"] if rev_rows else None
+        # Load latest reviews for this block once and reuse across current, previous, and sibling steps.
+        block_reviews: dict[str, dict[str, Any]] = {}
+        for rv in service.all_records(conn, "fp_review", project_id=fp_row["project_id"], block_id=fp_row["block_id"], latest=True):
+            if rv.get("parent_id"):
+                block_reviews[str(rv["parent_id"])] = rv.get("payload") or {}
+        review = block_reviews.get(str(fp_version_id))
         carried_pins: list[dict[str, Any]] = []
         carried_actions: list[dict[str, Any]] = []
         carried_ahb_srams: list[dict[str, Any]] = []
@@ -1054,9 +1133,8 @@ def get_version_detail(
             if prev_row is not None:
                 prev_ver_label = (prev_row.get("payload") or {}).get("fp_ver")
         if prev_row is not None:
-            prev_revs = service.db.records(conn, "fp_review", parent_id=prev_row["id"], latest=True, limit=1)
-            if prev_revs:
-                prp = prev_revs[0]["payload"]
+            prp = block_reviews.get(str(prev_row["id"]))
+            if prp:
                 for pin in prp.get("review_pins") or []:
                     if pin.get("severity") in ("ACTION", "WARN") and not pin.get("resolved"):
                         carried_pins.append({**pin, "carried_from_fp_ver": prev_ver_label})
@@ -1092,16 +1170,12 @@ def get_version_detail(
         cur_area_vid_str = _row_area_vid(fp_row)
         sibling_steps: list[dict[str, Any]] = []
         if sib_rows:
-            sib_reviews: dict[str, dict[str, Any]] = {}
-            for rv in service.all_records(conn, "fp_review", project_id=fp_row["project_id"], block_id=fp_row["block_id"], latest=True):
-                if rv.get("parent_id"):
-                    sib_reviews[str(rv["parent_id"])] = rv.get("payload") or {}
             for sr in sib_rows:
                 sp = sr.get("payload") or {}
                 s_stage = _row_stage_key(sp)
                 if not s_stage:
                     continue
-                srev = sib_reviews.get(str(sr["id"])) or {}
+                srev = block_reviews.get(str(sr["id"])) or {}
                 spins = srev.get("review_pins") or []
                 sibling_steps.append({
                     "id": str(sr["id"]),
@@ -1228,6 +1302,214 @@ def _decompress_gzip_bounded(data: bytes, max_bytes: int = 32 * 1024 * 1024) -> 
     return b"".join(parts)
 
 
+SLICE_BATCH_MAGIC = b"DAFPSL01"
+MAX_SLICE_BATCH_COUNT = 512
+MAX_SLICE_BATCH_BYTES = 16 * 1024 * 1024
+
+
+class ReadArtifactSlicesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    slices: list[tuple[int, int]] = Field(min_length=1, max_length=MAX_SLICE_BATCH_COUNT)
+
+
+class ArtifactSliceItemInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    artifact_id: UUID
+    slices: list[tuple[int, int]] = Field(min_length=1, max_length=MAX_SLICE_BATCH_COUNT)
+
+
+class ReadMultiArtifactSlicesInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[ArtifactSliceItemInput] = Field(min_length=1, max_length=128)
+
+
+def _coalesce_plain_slices(
+    slices: Sequence[tuple[int, int]],
+    total_len: int,
+    *,
+    merge_gap: int = 32_768,
+    max_span: int = 2_097_152,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int, int]]]:
+    """Coalesce nearby byte slices into minimal contiguous DB read spans."""
+    clamped: list[tuple[int, int]] = []
+    for off, length in slices:
+        if off < 0 or length <= 0:
+            raise DomainError("Invalid byte slice offset/length.", code="invalid_range", status_code=416)
+        if off >= total_len:
+            raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
+        eff_len = min(length, total_len - off)
+        clamped.append((off, off + eff_len))
+    ordered = sorted(set(clamped))
+    spans: list[tuple[int, int]] = []
+    for start, end in ordered:
+        if not spans:
+            spans.append((start, end))
+            continue
+        ps, pe = spans[-1]
+        if start <= pe + merge_gap and max(pe, end) - ps <= max_span:
+            spans[-1] = (ps, max(pe, end))
+        else:
+            spans.append((start, end))
+    mapping: list[tuple[int, int, int]] = []
+    for start, end in clamped:
+        lo, hi = 0, len(spans) - 1
+        found = 0
+        while lo <= hi:
+            mid = (lo + hi) >> 1
+            ss, se = spans[mid]
+            if start < ss:
+                hi = mid - 1
+            elif start >= se:
+                lo = mid + 1
+            else:
+                found = mid
+                break
+        mapping.append((found, start - spans[found][0], end - start))
+    return [(s, e - s) for s, e in spans], mapping
+
+
+def _pack_slice_batch(slices: Sequence[bytes]) -> bytes:
+    header = bytearray(SLICE_BATCH_MAGIC)
+    header += struct.pack("<I", len(slices))
+    parts: list[bytes] = [bytes(header)]
+    for blob in slices:
+        parts.append(struct.pack("<I", len(blob)))
+        parts.append(blob)
+    return b"".join(parts)
+
+
+def read_multi_artifact_slices_packed(
+    service: Any,
+    items: Sequence[tuple[UUID, Sequence[tuple[int, int]]]],
+) -> bytes:
+    """Read byte slices across 1..N artifacts in one single PostgreSQL round-trip."""
+    total_slices = 0
+    total_req_bytes = 0
+    for _, slist in items:
+        if not slist:
+            raise DomainError("Empty slice list.", code="invalid_range", status_code=416)
+        for off, length in slist:
+            if off < 0 or length <= 0 or length > 8 * 1024 * 1024:
+                raise DomainError("Invalid byte slice offset/length.", code="invalid_range", status_code=416)
+            total_slices += 1
+            total_req_bytes += length
+    if total_slices == 0 or total_slices > MAX_SLICE_BATCH_COUNT or total_req_bytes > MAX_SLICE_BATCH_BYTES:
+        raise DomainError("Slice batch exceeds size limits.", code="invalid_range", status_code=416)
+
+    schema = service.db.raw.settings.db_schema
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    unique_ids: list[UUID] = []
+    seen_ids: set[UUID] = set()
+    for aid, _ in items:
+        if aid not in seen_ids:
+            seen_ids.add(aid)
+            unique_ids.append(aid)
+
+    with service.db.connect() as conn:
+        table_meta: dict[UUID, dict[str, Any]] = {}
+        if _artifact_table_exists(conn, schema):
+            rows = conn.execute(
+                sql.SQL(
+                    "SELECT id, area_project_id, octet_length(artifact_bytes) AS total_length "
+                    "FROM {} WHERE id = ANY(%s) AND state='active'"
+                ).format(tbl),
+                (unique_ids,),
+            ).fetchall()
+            for r in rows:
+                table_meta[r["id"]] = r
+
+        fallback_blobs: dict[UUID, dict[str, Any]] = {}
+        missing_ids = [aid for aid in unique_ids if aid not in table_meta]
+        for aid in missing_ids:
+            t_row = temp_get_artifact(conn, schema, aid, include_bytes=True)
+            if not t_row or t_row.get("state") != "active":
+                raise DomainError("Artifact not found.", code="not_found", status_code=404)
+            fallback_blobs[aid] = t_row
+
+        # Authorize every unique project referenced by the batch (Read RBAC, fail-closed on NULL project in SSO).
+        checked_projects: set[UUID] = set()
+        for aid in unique_ids:
+            meta = table_meta.get(aid) or fallback_blobs.get(aid)
+            if meta is None:
+                raise DomainError("Artifact not found.", code="not_found", status_code=404)
+            pid = meta.get("area_project_id")
+            if pid:
+                if pid not in checked_projects:
+                    proj = service.db.record(conn, pid, kind="project")
+                    service.authorize(conn, proj, write=False)
+                    checked_projects.add(pid)
+            elif not service.access.development:
+                raise DomainError("Artifact not found.", code="not_found", status_code=404)
+
+        # Coalesce per-item slices into minimal TOAST spans across all table-backed artifacts.
+        span_aids: list[UUID] = []
+        span_offs_1: list[int] = []
+        span_lens: list[int] = []
+        item_plans: list[tuple[bool, UUID, list[tuple[int, int, int]]]] = []
+        for aid, slist in items:
+            if aid in table_meta:
+                total_len = int(table_meta[aid]["total_length"] or 0)
+                merged_spans, mapping = _coalesce_plain_slices(slist, total_len)
+                base_span_idx = len(span_aids)
+                for off, ln in merged_spans:
+                    span_aids.append(aid)
+                    span_offs_1.append(int(off) + 1)
+                    span_lens.append(int(ln))
+                item_plans.append(
+                    (True, aid, [(base_span_idx + si, rel, ln) for si, rel, ln in mapping])
+                )
+            else:
+                full_bytes = bytes(fallback_blobs[aid]["artifact_bytes"])
+                total_len = len(full_bytes)
+                fb_mapping: list[tuple[int, int, int]] = []
+                for off, ln in slist:
+                    if off >= total_len:
+                        raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
+                    fb_mapping.append((0, off, min(ln, total_len - off)))
+                item_plans.append((False, aid, fb_mapping))
+
+        span_blobs: list[bytes] = []
+        if len(span_aids) == 1:
+            srow = conn.execute(
+                sql.SQL(
+                    "SELECT substring(artifact_bytes FROM %s FOR %s) AS part_bytes "
+                    "FROM {} WHERE id=%s AND state='active'"
+                ).format(tbl),
+                (span_offs_1[0], span_lens[0], span_aids[0]),
+            ).fetchone()
+            if not srow or srow.get("part_bytes") is None:
+                raise DomainError("Artifact not found.", code="not_found", status_code=404)
+            span_blobs = [bytes(srow["part_bytes"])]
+        elif len(span_aids) > 1:
+            srows = conn.execute(
+                sql.SQL(
+                    "SELECT s.idx, substring(a.artifact_bytes FROM s.off FOR s.len) AS part_bytes "
+                    "FROM unnest(%s::uuid[], %s::int[], %s::int[]) WITH ORDINALITY AS s(aid, off, len, idx) "
+                    "JOIN {} a ON a.id = s.aid AND a.state = 'active' "
+                    "ORDER BY s.idx"
+                ).format(tbl),
+                (span_aids, span_offs_1, span_lens),
+            ).fetchall()
+            if len(srows) != len(span_aids):
+                raise DomainError("Artifact not found.", code="not_found", status_code=404)
+            for sr in srows:
+                pb = sr.get("part_bytes")
+                if pb is None:
+                    raise DomainError("Artifact not found.", code="not_found", status_code=404)
+                span_blobs.append(bytes(pb))
+
+    out_slices: list[bytes] = []
+    for from_table, aid, mapping in item_plans:
+        if from_table:
+            for si, rel, ln in mapping:
+                out_slices.append(span_blobs[si][rel : rel + ln])
+        else:
+            full_bytes = bytes(fallback_blobs[aid]["artifact_bytes"])
+            for _, off, ln in mapping:
+                out_slices.append(full_bytes[off : off + ln])
+    return _pack_slice_batch(out_slices)
+
+
 def read_artifact_binary(
     service: Any,
     artifact_id: UUID,
@@ -1236,17 +1518,43 @@ def read_artifact_binary(
     byte_offset: int | None = None,
     byte_length: int | None = None,
     accept_gzip: bool = False,
+    if_none_match: str | None = None,
 ) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     tbl = sql.Identifier(schema, "di_design_artifact")
     want_slice = (not thumbnail) and (byte_offset is not None or byte_length is not None)
+    clean_inm = (if_none_match or "").strip().strip('"')
     if want_slice:
         if byte_offset is None or byte_offset < 0 or byte_length is None or byte_length <= 0:
             raise DomainError("Invalid byte slice offset/length.", code="invalid_range", status_code=416)
     with service.db.connect() as conn:
         row = None
         from_table = False
-        if _artifact_table_exists(conn, schema):
+        table_exists = _artifact_table_exists(conn, schema)
+        if table_exists and clean_inm and not want_slice and not thumbnail:
+            meta_row = conn.execute(
+                sql.SQL(
+                    "SELECT area_project_id, mime_type, sha256, octet_length(artifact_bytes) AS total_length "
+                    "FROM {} WHERE id=%s AND state='active'"
+                ).format(tbl),
+                (artifact_id,),
+            ).fetchone()
+            if meta_row is not None:
+                if meta_row["area_project_id"]:
+                    proj = service.db.record(conn, meta_row["area_project_id"], kind="project")
+                    service.authorize(conn, proj, write=False)
+                elif not service.access.development:
+                    raise DomainError("Artifact not found.", code="not_found", status_code=404)
+                sha_hex = bytes(meta_row["sha256"]).hex()
+                if clean_inm == sha_hex or (accept_gzip and clean_inm == sha_hex + "-gz"):
+                    return {
+                        "not_modified": True,
+                        "bytes": b"",
+                        "mime_type": meta_row["mime_type"],
+                        "etag": clean_inm,
+                        "total_length": int(meta_row["total_length"] or 0),
+                    }
+        if table_exists:
             if want_slice:
                 # `artifact_bytes` uses STORAGE EXTERNAL: PG `substring()` reads ONLY the requested slice from TOAST.
                 row = conn.execute(

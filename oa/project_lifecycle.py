@@ -92,11 +92,34 @@ def project_hidden_overrides(db) -> dict[str, dict[str, Any]]:
     return result
 
 
+def _project_meta_and_hidden_overrides(db) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    rows = db.execute(
+        "SELECT workspace_key, payload FROM {oa} WHERE record_type='WS_CONFIG' "
+        "AND (workspace_key LIKE %s OR workspace_key LIKE %s) "
+        "ORDER BY COALESCE((payload->>'revision')::bigint, 0) ASC, created_at ASC, record_id ASC",
+        (PMETA_PREFIX + "%", PHIDE_PREFIX + "%"),
+    ).fetchall()
+    meta_map: dict[str, dict[str, Any]] = {}
+    hide_map: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        key = row.get("workspace_key") or ""
+        p = row["payload"] or {}
+        pid = p.get("project_id")
+        if not pid:
+            continue
+        if key.startswith(PMETA_PREFIX):
+            meta_map[pid] = p
+        elif key.startswith(PHIDE_PREFIX) and isinstance(p.get("hidden"), bool):
+            hide_map[pid] = p
+    return meta_map, hide_map
+
+
 def effective_project_info(db, project_row: dict[str, Any]) -> dict[str, Any]:
     pid = project_row["workspace_key"]
     base = project_row["payload"] or {}
-    meta = project_meta_overrides(db).get(pid)
-    hide = project_hidden_overrides(db).get(pid)
+    meta_map, hide_map = _project_meta_and_hidden_overrides(db)
+    meta = meta_map.get(pid)
+    hide = hide_map.get(pid)
     ws = WorkspaceCoreStore(db)
     process = meta.get("process") if meta and "process" in meta else ws.initial_process(pid)
     return {
@@ -110,8 +133,7 @@ def effective_project_info(db, project_row: dict[str, Any]) -> dict[str, Any]:
 
 
 def apply_project_overlay(db, projects: list[dict[str, Any]], *, include_hidden: bool = False) -> list[dict[str, Any]]:
-    meta_map = project_meta_overrides(db)
-    hide_map = project_hidden_overrides(db)
+    meta_map, hide_map = _project_meta_and_hidden_overrides(db)
     out: list[dict[str, Any]] = []
     for item in projects:
         pid = item["id"]

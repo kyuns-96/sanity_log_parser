@@ -75,9 +75,12 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
     const version = generation.current
     pending.current.add(controller)
     try {
+      const immutableArtifactGet = body === undefined
+        && /^\/api\/(?:floorplan|timing)\/artifacts\/[^/]+\/(?:content|thumbnail)(?:\?|$)/.test(path)
       const value = await fetchJson<T, DashboardRequestError>(appUrl(path), {
         body,
         rawBody: typeof body === 'string',
+        cache: immutableArtifactGet ? 'default' : 'no-store',
         redirect: 'error',
         plain,
         signal: controller.signal,

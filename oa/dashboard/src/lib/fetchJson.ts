@@ -5,6 +5,7 @@ export interface FetchJsonOptions<E extends Error> {
   rawBody?: boolean
   headers?: Record<string, string>
   signal?: AbortSignal
+  cache?: RequestCache
   redirect?: RequestRedirect
   plain?: ResponseFormat
   createError: (code: string, status: number) => E
@@ -65,7 +66,7 @@ export async function fetchJson<T, E extends Error>(url: string, options: FetchJ
     response = await fetch(url, {
       method: hasBody ? 'POST' : 'GET',
       credentials: 'same-origin',
-      cache: 'no-store',
+      cache: options.cache ?? 'no-store',
       ...(options.redirect ? { redirect: options.redirect } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(hasBody

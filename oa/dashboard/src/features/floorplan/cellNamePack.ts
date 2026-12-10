@@ -11,6 +11,7 @@
 
 import { inflateZlib, type CellPackStore } from './cellPack'
 import type { FloorplanScene } from './floorplanApi'
+import type { FetchMultiArtifactSlices, MultiArtifactSliceItem } from './packSliceClient'
 
 export const CELL_NAME_PACK_MAGIC = 'DAFPNAME'
 export const CELL_NAME_PACK_HEADER_SIZE = 16
@@ -302,6 +303,7 @@ export class CellNamePackStore {
   readonly index: CellNamePackIndex
   readonly partArtifactIds = new Map<number, string>()
   private readonly fetchSlice: FetchArtifactSlice | null
+  private readonly fetchMultiSlices: FetchMultiArtifactSlices | null
   private readonly blockCache = new Map<number, DecodedCellNameBlock>()
   private readonly blockInflight = new Map<number, Promise<DecodedCellNameBlock>>()
   private cacheBytes = 0
@@ -312,9 +314,11 @@ export class CellNamePackStore {
     summary: CellNamePackSummary | null,
     fetchSlice: FetchArtifactSlice | null,
     preloadedBlocks?: Map<number, DecodedCellNameBlock>,
+    fetchMultiSlices?: FetchMultiArtifactSlices | null,
   ) {
     this.index = index
     this.fetchSlice = fetchSlice
+    this.fetchMultiSlices = fetchMultiSlices ?? null
     this.preloaded = Boolean(preloadedBlocks)
     if (summary) {
       for (const p of summary.parts) {
@@ -398,14 +402,95 @@ export class CellNamePackStore {
     const unique = Array.from(new Set(blockIndices.filter(i => i >= 0 && i < this.index.blocks.length)))
     const out = new Map<number, DecodedCellNameBlock>()
     const missing: number[] = []
+    const awaitingInflight: [number, Promise<DecodedCellNameBlock>][] = []
     for (const idx of unique) {
       const hit = this.blockCache.get(idx)
       if (hit) {
         this.touchBlock(idx, hit)
         out.set(idx, hit)
       } else {
-        missing.push(idx)
+        const inf = this.blockInflight.get(idx)
+        if (inf) awaitingInflight.push([idx, inf])
+        else missing.push(idx)
       }
+    }
+
+    if (this.fetchMultiSlices && missing.length > 0) {
+      const byPart = new Map<number, number[]>()
+      for (const idx of missing) {
+        const meta = this.index.blocks[idx]
+        if (!meta) continue
+        const list = byPart.get(meta.part_no)
+        if (list) list.push(idx)
+        else byPart.set(meta.part_no, [idx])
+      }
+      const items: MultiArtifactSliceItem[] = []
+      const itemBlockIndices: number[][] = []
+      for (const [partNo, idxs] of byPart) {
+        const aid = this.partArtifactIds.get(partNo)
+        if (!aid) continue
+        items.push({
+          artifactId: aid,
+          slices: idxs.map(bi => {
+            const m = this.index.blocks[bi]
+            return [CELL_NAME_PACK_HEADER_SIZE + m.offset, m.length] as const
+          }),
+        })
+        itemBlockIndices.push(idxs)
+      }
+      if (items.length > 0) {
+        const batchPromise = this.fetchMultiSlices(items, signal)
+        const resolvers = new Map<number, Promise<DecodedCellNameBlock>>()
+        for (let gi = 0; gi < itemBlockIndices.length; gi++) {
+          const idxs = itemBlockIndices[gi]
+          for (let si = 0; si < idxs.length; si++) {
+            const bi = idxs[si]
+            const p = batchPromise
+              .then(async groups => {
+                const decoded = await decodeCellNameBlockBytes(groups[gi][si], bi)
+                this.touchBlock(bi, decoded)
+                return decoded
+              })
+              .finally(() => {
+                this.blockInflight.delete(bi)
+              })
+            this.blockInflight.set(bi, p)
+            resolvers.set(bi, p)
+          }
+        }
+        await Promise.all([
+          ...awaitingInflight.map(async ([idx, p]) => {
+            try {
+              const blk = await p
+              if (blk) out.set(idx, blk)
+            } catch {
+              // Skip transient / aborted slice
+            }
+          }),
+          ...Array.from(resolvers.entries()).map(async ([idx, p]) => {
+            try {
+              const blk = await p
+              if (blk) out.set(idx, blk)
+            } catch {
+              // Skip transient / aborted slice
+            }
+          }),
+        ])
+        return out
+      }
+    }
+
+    if (awaitingInflight.length > 0) {
+      await Promise.all(
+        awaitingInflight.map(async ([idx, p]) => {
+          try {
+            const blk = await p
+            if (blk) out.set(idx, blk)
+          } catch {
+            // Skip transient / aborted slice
+          }
+        }),
+      )
     }
     if (!missing.length) return out
 
@@ -1007,10 +1092,11 @@ export async function loadCellNamePackStore(
   fetchBytes: FetchArtifactBytes,
   fetchSlice: FetchArtifactSlice,
   signal?: AbortSignal,
+  fetchMultiSlices?: FetchMultiArtifactSlices | null,
 ): Promise<CellNamePackStore> {
   const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
   const index = await decodeCellNameIndexFrame(indexBuf)
-  return new CellNamePackStore(index, summary, fetchSlice)
+  return new CellNamePackStore(index, summary, fetchSlice, undefined, fetchMultiSlices)
 }
 
 /**

@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import threading
+import time
 from typing import Any, Literal
 from uuid import UUID
 
@@ -52,12 +54,30 @@ def _tm_spec_dedupe_key(project_id: UUID, block_id: UUID) -> bytes:
     return digest(dumps(["tm_spec", str(project_id), str(block_id)]))
 
 
+_artifact_table_exists_cache: dict[tuple[str, str], tuple[bool, float]] = {}
+_artifact_table_exists_lock = threading.Lock()
+
+
 def _artifact_table_exists(conn: Any, schema: str) -> bool:
+    info = getattr(conn, "info", None)
+    dsn_key = str(getattr(info, "dsn", "") or "")
+    key = (dsn_key, schema)
+    now = time.monotonic()
+    with _artifact_table_exists_lock:
+        hit = _artifact_table_exists_cache.get(key)
+        if hit is not None and hit[1] > now:
+            return hit[0]
     row = conn.execute(
         "SELECT to_regclass(%s) IS NOT NULL AS exists",
         (f"{schema}.di_design_artifact",),
     ).fetchone()
-    return bool(row and row["exists"])
+    ok = bool(row and row["exists"])
+    ttl = 300.0 if ok else 5.0
+    with _artifact_table_exists_lock:
+        if len(_artifact_table_exists_cache) >= 64:
+            _artifact_table_exists_cache.clear()
+        _artifact_table_exists_cache[key] = (ok, now + ttl)
+    return ok
 
 
 def get_timing_workspace(
@@ -247,13 +267,43 @@ def get_timing_version_detail(service: Any, tm_summary_id: UUID) -> dict[str, An
     }
 
 
-def read_timing_artifact_binary(service: Any, artifact_id: UUID) -> dict[str, Any]:
+def read_timing_artifact_binary(
+    service: Any,
+    artifact_id: UUID,
+    *,
+    if_none_match: str | None = None,
+) -> dict[str, Any]:
     """Read raw `DATIM1` bytes from `di_design_artifact(artifact_kind='timing_map')` with zero OA decompression."""
     schema = service.db.raw.settings.db_schema
     tbl = sql.Identifier(schema, "di_design_artifact")
+    clean_inm = (if_none_match or "").strip().strip('"')
     with service.db.connect() as conn:
         if not _artifact_table_exists(conn, schema):
             raise DomainError("Design artifact table is not provisioned.", code="not_found", status_code=404)
+        if clean_inm:
+            meta = conn.execute(
+                sql.SQL(
+                    "SELECT area_project_id, mime_type, sha256, byte_length "
+                    "FROM {} WHERE id=%s AND artifact_kind='timing_map' AND state='active'"
+                ).format(tbl),
+                (artifact_id,),
+            ).fetchone()
+            if not meta:
+                raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+            if meta["area_project_id"]:
+                proj = service.db.record(conn, meta["area_project_id"], kind="project")
+                service.authorize(conn, proj, write=False)
+            elif not service.access.development:
+                raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+            sha_hex = bytes(meta["sha256"]).hex()
+            if clean_inm == sha_hex:
+                return {
+                    "not_modified": True,
+                    "bytes": b"",
+                    "mime_type": meta["mime_type"],
+                    "etag": sha_hex,
+                    "byte_length": int(meta["byte_length"] or 0),
+                }
         row = conn.execute(
             sql.SQL(
                 "SELECT area_project_id, mime_type, sha256, byte_length, artifact_bytes "
@@ -263,11 +313,12 @@ def read_timing_artifact_binary(service: Any, artifact_id: UUID) -> dict[str, An
         ).fetchone()
         if not row:
             raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
-        if row["area_project_id"]:
-            proj = service.db.record(conn, row["area_project_id"], kind="project")
-            service.authorize(conn, proj, write=False)
-        elif not service.access.development:
-            raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+        if not clean_inm:
+            if row["area_project_id"]:
+                proj = service.db.record(conn, row["area_project_id"], kind="project")
+                service.authorize(conn, proj, write=False)
+            elif not service.access.development:
+                raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
         raw = bytes(row["artifact_bytes"])
         return {
             "bytes": raw,

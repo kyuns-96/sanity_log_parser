@@ -39,6 +39,8 @@ from .service import (
     ConfluencePublishOptionsInput,
     QueryNetRoutesBinaryInput,
     QueryNetRoutesInput,
+    ReadArtifactSlicesInput,
+    ReadMultiArtifactSlicesInput,
     SaveBlockSettingsInput,
     SaveChecklistTemplateInput,
     SaveConfluenceConfigInput,
@@ -62,6 +64,7 @@ from .service import (
     query_version_net_routes,
     query_version_net_routes_binary,
     read_artifact_binary,
+    read_multi_artifact_slices_packed,
     save_block_settings,
     save_checklist_template,
     save_confluence_config,
@@ -391,6 +394,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
                 return Response(status_code=416, headers={"Accept-Ranges": "bytes"})
 
         accept_gzip = "gzip" in (request.headers.get("accept-encoding") or "").lower()
+        inm = request.headers.get("if-none-match", "").strip().strip('"')
         art = read_artifact_binary(
             svc,
             artifact_id,
@@ -398,8 +402,8 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
             byte_offset=req_offset,
             byte_length=req_length,
             accept_gzip=accept_gzip and not is_http_range and req_offset is None and req_length is None,
+            if_none_match=inm or None,
         )
-        inm = request.headers.get("if-none-match", "").strip('"')
         headers = {
             "ETag": f'"{art["etag"]}"',
             "Accept-Ranges": "bytes",
@@ -409,12 +413,42 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         if art.get("content_encoding") == "gzip":
             headers["Content-Encoding"] = "gzip"
             headers["Vary"] = "Accept-Encoding"
-        if inm and inm == art["etag"]:
+        if art.get("not_modified") or (inm and inm == art["etag"]):
             return Response(status_code=304, headers=headers)
         if is_http_range and "start" in art and "end" in art:
             headers["Content-Range"] = f'bytes {art["start"]}-{art["end"]}/{art["total_length"]}'
             return Response(content=art["bytes"], status_code=206, media_type=art["mime_type"], headers=headers)
         return Response(content=art["bytes"], media_type=art["mime_type"], headers=headers)
+
+    @router.post("/artifacts/slices")
+    def multi_artifact_slices_route(
+        body: ReadMultiArtifactSlicesInput,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        packed = read_multi_artifact_slices_packed(
+            svc,
+            [(item.artifact_id, item.slices) for item in body.items],
+        )
+        return Response(
+            content=packed,
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @router.post("/artifacts/{artifact_id}/slices")
+    def artifact_slices_route(
+        artifact_id: UUID,
+        body: ReadArtifactSlicesInput,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        packed = read_multi_artifact_slices_packed(svc, [(artifact_id, body.slices)])
+        return Response(
+            content=packed,
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "private, no-store"},
+        )
 
     @router.get("/artifacts/{artifact_id}/thumbnail")
     def artifact_thumb_route(artifact_id: UUID, ctx=Depends(context)):
