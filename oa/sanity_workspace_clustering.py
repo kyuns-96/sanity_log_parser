@@ -219,7 +219,8 @@ class WorkspaceClusteringStore:
                                  "(s.payload->>'record_count')::bigint)),0) AS records,"
                                  "COALESCE(sum(octet_length(s.payload::text)+octet_length(e.payload::text)"
                                  "+COALESCE((s.payload->>'source_bytes')::bigint,0)"
-                                 "+COALESCE((e.payload->>'rationale_bytes')::bigint,0)),0) AS bytes "
+                                 "+COALESCE((e.payload->>'rationale_bytes')::bigint,0)"
+                                 "+COALESCE((e.payload->>'group_members_bytes')::bigint,0)),0) AS bytes "
                                  + source, parameters).fetchone()
         check(budget["cases"] <= MAX_CASES and budget["records"] <= MAX_CASE_RECORDS and budget["bytes"] <= MAX_CASE_BYTES, "CASE_LIMIT")
         rows = self.db.execute("SELECT e.payload,h.workspace_pipeline_report_ref AS report_ref " + source +
@@ -297,7 +298,8 @@ class WorkspaceClusteringStore:
             partition(current["groups"], evidence(context))
         cases = self.catalog(context)
         history_bytes = self.db.execute("SELECT COALESCE(sum(octet_length(h.payload::text)"
-            "+COALESCE((h.payload->>'rationale_bytes')::bigint,0)),0) AS bytes FROM "
+            "+COALESCE((h.payload->>'rationale_bytes')::bigint,0)"
+            "+COALESCE((h.payload->>'group_members_bytes')::bigint,0)),0) AS bytes FROM "
             "(SELECT payload FROM {oa} WHERE record_type='WS_CLUSTER_EVENT' AND workspace_pipeline_report_ref=%s "
             "ORDER BY created_at DESC,workspace_key LIMIT 30) h", (record_id("WS_REPORT", report_id),)).fetchone()["bytes"]
         check(history_bytes <= MAX_CASE_BYTES, "CASE_LIMIT", "Use paged history for large classification revisions")
@@ -365,7 +367,7 @@ class WorkspaceClusteringStore:
         return self._commit_cluster_event(context, head, report_id, block_id, rid, revision, event)
 
     def _commit_cluster_event(self, context, head, report_id, block_id, rid, revision, event, *, task=None):
-        self.ws.put("WS_CLUSTER_EVENT", rid, rationale.pack(event), project=event["project_id"], block=block_id)
+        self.ws.put("WS_CLUSTER_EVENT", rid, rationale.pack(event, report=context.get("report")), project=event["project_id"], block=block_id)
         if head is None:
             self.ws.put("WS_CLUSTER", report_id, WorkspaceReviewStore.metadata(context), project=event["project_id"], block=block_id)
         state = {

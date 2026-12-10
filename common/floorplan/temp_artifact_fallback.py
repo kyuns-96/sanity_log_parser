@@ -284,12 +284,29 @@ def temp_get_artifact(
         return None
     tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
     row = conn.execute(
-        sql.SQL("SELECT id, project_id, state, payload, created_at FROM {} WHERE id=%s AND record_type=%s").format(tr_tbl),
+        sql.SQL("SELECT id, project_id, record_type, state, payload, created_at FROM {} WHERE id=%s AND record_type IN (%s, 'fp_cas_chunk_tmp')").format(tr_tbl),
         (artifact_id, TEMP_RECORD_TYPE),
     ).fetchone()
     if not row:
         return None
     p = row["payload"] or {}
+    if row["record_type"] == "fp_cas_chunk_tmp":
+        sha_hex = str(p.get("sha256") or "")
+        res = {
+            "id": row["id"],
+            "state": row["state"],
+            "area_project_id": row["project_id"],
+            "title": f"CAS {p.get('pack_family') or ''} chunk",
+            "view_name": f"cas_chunk:{p.get('pack_family') or ''}:{sha_hex}",
+            "mime_type": "application/octet-stream",
+            "sha256": bytes.fromhex(sha_hex) if len(sha_hex) == 64 else b"",
+            "metadata": {"cas": True, "pack_family": p.get("pack_family")},
+        }
+        if include_bytes:
+            b64 = p.get("chunk_b64")
+            res["artifact_bytes"] = base64.b64decode(b64.encode("ascii")) if isinstance(b64, str) else b""
+            res["thumbnail_bytes"] = None
+        return res
     sha_hex = str(p.get("sha256_hex") or "")
     res: dict[str, Any] = {
         "id": row["id"],

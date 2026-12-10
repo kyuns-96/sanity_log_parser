@@ -15,6 +15,7 @@ from decimal import Decimal, InvalidOperation, localcontext
 from hashlib import sha256
 from typing import Any
 
+from common.area_power.binary_pack import decode_daap, encode_daap_standalone, is_daap_pack
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest
 from common.area_power.models import UploadMetadata
@@ -209,9 +210,17 @@ def _conditions(corner: dict[str, Any], metadata: UploadMetadata) -> tuple[dict[
     return conditions, missing
 
 
-def _unpack(data: bytes, maximum: int) -> tuple[bytes, bytes]:
+def _unpack(data: bytes, maximum: int, *, base_data: bytes | None = None) -> tuple[bytes, bytes]:
     if maximum <= 0:
         raise DomainError("Invalid decompression size limit.", code="configuration_error", status_code=503)
+    if is_daap_pack(data):
+        base_csv: bytes | None = None
+        if base_data is not None:
+            if is_daap_pack(base_data) or base_data.startswith(b"\x1f\x8b"):
+                base_csv, _ = _unpack(base_data, maximum)
+            else:
+                base_csv = base_data
+        return decode_daap(data, maximum, base_csv_bytes=base_csv), data
     if data.startswith(b"\x1f\x8b"):
         parts: list[bytes] = []
         total = 0
@@ -441,7 +450,7 @@ def parse_csv(data: bytes, filename: str, metadata: UploadMetadata, max_uncompre
     root_paths: list[str] = []
     corner: dict[str, Any] | None = None
     has_power: bool | None = None
-    quality_totals = {"vth_undercoverage_rows": 0, "drive_undercoverage_rows": 0, "unavailable_ratio_count": 0}
+    quality_totals = {"vth_undercoverage_rows": 0, "drive_undercoverage_rows": 0, "unavailable_ratio_count": 0, "zero_logic_area_rows": 0}
     separator = metadata.hierarchy_separator
     try:
         for fields in reader:
@@ -550,6 +559,7 @@ def parse_csv(data: bytes, filename: str, metadata: UploadMetadata, max_uncompre
                 quality_totals["vth_undercoverage_rows"] += int(vt_sum < logic)
                 quality_totals["drive_undercoverage_rows"] += int(drive_sum < logic)
                 quality_totals["unavailable_ratio_count"] += len(unavailable)
+                quality_totals["zero_logic_area_rows"] += int(values["logic_area"] == 0)
             rows[path] = row
     except csv.Error as exc:
         raise DomainError("CSV quoting or record syntax is invalid.", code="invalid_csv") from exc
@@ -572,10 +582,27 @@ def parse_csv(data: bytes, filename: str, metadata: UploadMetadata, max_uncompre
         "structural_metadata": structural_metadata(metadata),
         "required_analysis_conditions": ["mode", "clocks", "activity", "rc", "tool", "voltage_domains"],
     }
+    # Store only bounded unclassified-cell samples in validation_report JSONB;
+    # zero-logic-area rows deterministically imply unavailable ratios without repeating 26-col lists per row.
+    _MAX_QUALITY_SAMPLES = 50
+    quality_samples: dict[str, dict[str, Any]] = {}
+    quality_truncated = False
+    for path, row in rows.items():
+        q = row["quality"]
+        if q["vth_unclassified_cnt"] or q["drive_unclassified_cnt"]:
+            if len(quality_samples) < _MAX_QUALITY_SAMPLES:
+                quality_samples[path] = {
+                    "vth_unclassified_cnt": q["vth_unclassified_cnt"],
+                    "drive_unclassified_cnt": q["drive_unclassified_cnt"],
+                }
+            else:
+                quality_truncated = True
     report = {
         "valid": True, "row_count": len(rows), "has_power": has_power,
         "data_mode": "area_power" if has_power else "area_only",
         **quality_totals, "missing_conditions": missing if has_power else [],
-        "quality": {path: row["quality"] for path, row in rows.items() if row["quality"]["vth_unclassified_cnt"] or row["quality"]["drive_unclassified_cnt"] or row["quality"]["unavailable_ratios"]},
+        "quality": quality_samples,
+        **({"quality_truncated": True} if quality_truncated else {}),
     }
-    return ParsedCSV(rows, root_path, root_summary, compressed, original, digest(structure), corner, conditions, digest(conditions), has_power and not missing, contract, report, len(rows), has_power=has_power)
+    stored_blob = data if is_daap_pack(data) else encode_daap_standalone(original, gzip_fallback=compressed)
+    return ParsedCSV(rows, root_path, root_summary, stored_blob, original, digest(structure), corner, conditions, digest(conditions), has_power and not missing, contract, report, len(rows), has_power=has_power)

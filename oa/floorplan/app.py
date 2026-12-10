@@ -388,12 +388,14 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
             else:
                 return Response(status_code=416, headers={"Accept-Ranges": "bytes"})
 
+        accept_gzip = "gzip" in (request.headers.get("accept-encoding") or "").lower()
         art = read_artifact_binary(
             svc,
             artifact_id,
             thumbnail=False,
             byte_offset=req_offset,
             byte_length=req_length,
+            accept_gzip=accept_gzip and not is_http_range and req_offset is None and req_length is None,
         )
         inm = request.headers.get("if-none-match", "").strip('"')
         headers = {
@@ -402,6 +404,9 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
             "Cache-Control": "private, max-age=31536000, immutable",
             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
         }
+        if art.get("content_encoding") == "gzip":
+            headers["Content-Encoding"] = "gzip"
+            headers["Vary"] = "Accept-Encoding"
         if inm and inm == art["etag"]:
             return Response(status_code=304, headers=headers)
         if is_http_range and "start" in art and "end" in art:

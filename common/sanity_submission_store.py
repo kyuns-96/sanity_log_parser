@@ -37,10 +37,10 @@ class SubmissionStore:
         row = self.payload_storage.restore(kind, row)
         return self.shared.restore_outbox(row) if kind == 'SOURCE_OUTBOX' else row
 
-    def immutable(self, kind, key, payload):
+    def immutable(self, kind, key, payload, *, record_id_seed=None):
         check(kind in ('SOURCE_RUN','SOURCE_OUTBOX'))
         if kind == 'SOURCE_OUTBOX' and payload.get('kind') == 'SOURCE_PART' and self.shared.enabled:
-            return self.shared_outbox(key, payload)
+            return self.shared_outbox(key, payload, record_id_seed=record_id_seed)
         rid = stable_uuid("submission-v2", kind, key)
         stored, packed = payload, None
         if kind == 'SOURCE_OUTBOX' and self.payload_storage.enabled:
@@ -54,13 +54,13 @@ class SubmissionStore:
               "SOURCE_IDENTITY_CONFLICT" if kind == 'SOURCE_RUN' else "SUBMISSION_CONFLICT")
         return existing
 
-    def shared_outbox(self, key, value):
+    def shared_outbox(self, key, value, *, record_id_seed=None):
         with self.db.transaction():
             existing = self.get('SOURCE_OUTBOX', key)
             if existing is not None:
                 check(canonical_json(existing['payload']) == canonical_json(value), 'SUBMISSION_CONFLICT')
                 return existing
-            header, reference = self.shared.stage(value)
+            header, reference = self.shared.stage(value, record_id_seed=record_id_seed)
             rid = stable_uuid('submission-v2', 'SOURCE_OUTBOX', key)
             self.db.execute("INSERT INTO {vwp}(record_id,record_type,analysis_id,entity_key,payload,status,source_packet_ref) "
                 "VALUES (%s,'SOURCE_OUTBOX',NULL,%s,%s,'RECORDED',%s) ON CONFLICT DO NOTHING",
@@ -103,9 +103,9 @@ class SubmissionStore:
             restored = [self.shared.restore_outbox(row) for row in restored]
         return [{'payload': row['payload']} for row in restored]
 
-    def put_outbox(self, sid, position, kind, packet):
+    def put_outbox(self, sid, position, kind, packet, *, record_id_seed=None):
         from common.sanity_submission import message_id
         mid = message_id(kind,packet)
         value = {'submission_id':sid,'position':position,'kind':kind,'packet':packet,'message_id':mid}
-        self.immutable('SOURCE_OUTBOX',sid+'.'+str(position),value)
+        self.immutable('SOURCE_OUTBOX',sid+'.'+str(position),value,record_id_seed=record_id_seed)
         return mid

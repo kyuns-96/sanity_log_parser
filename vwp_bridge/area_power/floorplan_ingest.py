@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import gzip
 from hashlib import sha256
+import io
 import logging
 import os
+import zlib
 from typing import Any, Callable, Literal, Sequence
 from uuid import UUID, uuid4
 
@@ -62,6 +65,7 @@ from common.floorplan import (
     decode_net_route_index_artifact,
     decode_pin_index_artifact,
     decode_routing_index_artifact,
+    find_cas_artifact_parts,
     find_existing_cas_chunks,
     prune_unreferenced_cas_chunks,
     put_cas_chunks_batch,
@@ -234,12 +238,12 @@ def is_routing_pack_enabled() -> bool:
 
 
 class FloorplanCasMissingInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "cts_pack", "routing_pack"] = "net_route"
+    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"] = "net_route"
     sha256s: list[str] = Field(default_factory=list, max_length=100_000)
 
 
 class FloorplanCasBatchInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "cts_pack", "routing_pack"] = "net_route"
+    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"] = "net_route"
 
 
 class FloorplanNetRoutePackInput(_VersionScopeBase):
@@ -585,6 +589,45 @@ def insert_design_artifact_row(
     return {"id": artifact_id, "deduplicated": False, "byte_length": len(artifact_bytes)}
 
 
+def _validate_and_compress_svg(svg_bytes: bytes, filename: str) -> tuple[bytes, bytes, bool]:
+    """Accept raw or gzipped SVG XML, validate safety & header, and store gzip-compressed bytes."""
+    if not svg_bytes or len(svg_bytes) > MAX_ARTIFACT_BYTES:
+        raise DomainError("Floorplan SVG size must be between 1 byte and 16 MiB.", code="file_too_large", status_code=413)
+    if svg_bytes.startswith(b"\x1f\x8b"):
+        parts: list[bytes] = []
+        total = 0
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(svg_bytes), mode="rb") as gz:
+                while True:
+                    chunk = gz.read(min(65536, MAX_ARTIFACT_BYTES - total + 1))
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_ARTIFACT_BYTES:
+                        raise DomainError("Decompressed SVG exceeds the 16 MiB artifact limit.", code="file_too_large", status_code=413)
+                    parts.append(chunk)
+        except DomainError:
+            raise
+        except (OSError, EOFError, zlib.error) as exc:
+            raise DomainError("Invalid gzipped SVG stream.", code="invalid_svg", status_code=422) from exc
+        raw_svg = b"".join(parts)
+        stored = svg_bytes
+        is_gzip = True
+    else:
+        raw_svg = svg_bytes
+        gz = gzip.compress(raw_svg, compresslevel=6, mtime=0)
+        if len(gz) < len(raw_svg):
+            stored = gz
+            is_gzip = True
+        else:
+            stored = raw_svg
+            is_gzip = False
+    reject_raw_def_or_lef(raw_svg, filename)
+    if not raw_svg.lstrip().startswith((b"<svg", b"<?xml")):
+        raise DomainError("Master floorplan artifact must be valid SVG XML.", code="invalid_svg", status_code=422)
+    return raw_svg, stored, is_gzip
+
+
 def ingest_floorplan(
     db: Any,
     settings: Any,
@@ -593,11 +636,7 @@ def ingest_floorplan(
     body: FloorplanIngestInput,
     actor: str,
 ) -> dict[str, Any]:
-    reject_raw_def_or_lef(svg_bytes, filename)
-    if not svg_bytes or len(svg_bytes) > MAX_ARTIFACT_BYTES:
-        raise DomainError("Floorplan SVG size must be between 1 byte and 16 MiB.", code="file_too_large", status_code=413)
-    if not svg_bytes.lstrip().startswith((b"<svg", b"<?xml")):
-        raise DomainError("Master floorplan artifact must be valid SVG XML.", code="invalid_svg", status_code=422)
+    raw_svg, stored_svg_bytes, svg_is_gzip = _validate_and_compress_svg(svg_bytes, filename)
 
     scope = resolve_floorplan_scope(
         db,
@@ -647,6 +686,7 @@ def ingest_floorplan(
         revision=scope["revision"],
         layout=scope["layout"],
         eco_num=scope["eco_num"],
+        **({"svg_content_encoding": "gzip", "svg_uncompressed_bytes": len(raw_svg)} if svg_is_gzip else {}),
     )
 
     with db.connect() as conn:
@@ -678,7 +718,7 @@ def ingest_floorplan(
             mime_type="image/svg+xml",
             width_px=1600,
             height_px=1200,
-            artifact_bytes=svg_bytes,
+            artifact_bytes=stored_svg_bytes,
             thumbnail_bytes=thumb_png,
             uploaded_by=actor,
         )
@@ -792,13 +832,20 @@ def ingest_floorplan_attachment(
     body: FloorplanAttachmentInput,
     actor: str,
 ) -> dict[str, Any]:
-    reject_raw_def_or_lef(img_bytes, filename)
     if body.artifact_kind not in ALLOWED_ARTIFACT_KINDS:
         raise DomainError("Unsupported artifact_kind.", code="invalid_kind", status_code=422)
     if body.mime_type not in ALLOWED_MIMES:
         raise DomainError("Unsupported mime_type.", code="invalid_mime", status_code=422)
-    if not img_bytes or len(img_bytes) > MAX_ARTIFACT_BYTES:
-        raise DomainError("Attachment size must be between 1 byte and 16 MiB.", code="file_too_large", status_code=413)
+    att_extra_meta: dict[str, Any] = {}
+    stored_img_bytes = img_bytes
+    if body.mime_type == "image/svg+xml":
+        raw_svg, stored_img_bytes, svg_is_gzip = _validate_and_compress_svg(img_bytes, filename)
+        if svg_is_gzip:
+            att_extra_meta = {"svg_content_encoding": "gzip", "svg_uncompressed_bytes": len(raw_svg)}
+    else:
+        reject_raw_def_or_lef(img_bytes, filename)
+        if not img_bytes or len(img_bytes) > MAX_ARTIFACT_BYTES:
+            raise DomainError("Attachment size must be between 1 byte and 16 MiB.", code="file_too_large", status_code=413)
 
     scope = resolve_floorplan_scope(
         db,
@@ -847,13 +894,14 @@ def ingest_floorplan_attachment(
                 "fp_ver": fp_ver_tag,
                 "design_stage": stage,
                 "logical_view_name": body.view_name,
+                **att_extra_meta,
             },
             original_filename=filename,
             mime_type=body.mime_type,
             width_px=None,
             height_px=None,
-            artifact_bytes=img_bytes,
-            thumbnail_bytes=img_bytes if (body.mime_type in ("image/png", "image/webp", "image/jpeg") and len(img_bytes) <= 262144) else None,
+            artifact_bytes=stored_img_bytes,
+            thumbnail_bytes=None,
             uploaded_by=actor,
         )
     return {
@@ -1085,9 +1133,20 @@ def _resolve_pack_parts_for_index(
         elif key not in by_sha_and_len:
             by_sha_and_len[key] = item
 
+    cas_parts = find_cas_artifact_parts(
+        conn,
+        schema,
+        project_id=native_project_id,
+        block_id=native_block_id,
+        pack_family=pack_prefix,
+        sha256_hexes=[pref.sha256 for pref in index_parts],
+    )
+
     resolved: dict[int, dict[str, Any]] = {}
     for pref in index_parts:
-        stored = by_pack_and_no.get(pref.part_no)
+        stored = cas_parts.get(pref.sha256)
+        if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
+            stored = by_pack_and_no.get(pref.part_no)
         if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
             stored = by_sha_and_len.get((pref.sha256, pref.byte_length))
         if not stored or stored["sha256_hex"] != pref.sha256 or stored["byte_length"] != pref.byte_length:
@@ -1128,16 +1187,17 @@ def _archive_and_prune_superseded_packs(
     if table_exists and not use_temp:
         tbl = sql.Identifier(schema, "di_design_artifact")
         if unique_keep_ids:
-            # Transfer reused part ownership to the newly activated pack_id so archived generations stay atomic.
+            # Transfer reused version-local part ownership (never mutate cross-version __cas__ rows).
             conn.execute(
                 sql.SQL(
                     "UPDATE {} SET metadata = jsonb_set(metadata, '{{pack_id}}', to_jsonb(%s::text), true), "
                     "updated_at = GREATEST(CURRENT_TIMESTAMP, created_at) "
                     "WHERE id = ANY(%s) AND state='active' "
+                    "AND COALESCE(version_id, '') <> %s "
                     "AND metadata->>'artifact_type'='part' "
                     "AND COALESCE(metadata->>'pack_id', '') <> %s"
                 ).format(tbl),
-                (keep_pack_id, unique_keep_ids, keep_pack_id),
+                (keep_pack_id, unique_keep_ids, CAS_VERSION_SENTINEL, keep_pack_id),
             )
         upd_params: list[Any] = [native_project_id, native_block_id, version_tag, stage_db, artifact_kind, like1, like2]
         if unique_keep_ids:
@@ -1402,6 +1462,43 @@ def _ingest_standard_floorplan_pack(
         use_temp = should_write_temp_fallback(table_exists)  # [TEMP_ARTIFACT_FALLBACK]
 
         if parsed_index is None:
+            # Persist standard pack parts in cross-version CAS so identical parts across ECOs are stored once.
+            cas_res = put_cas_chunks_batch(
+                conn,
+                schema,
+                project_id=scope["native_project_id"],
+                block_id=scope["native_block_id"],
+                area_project_id=scope["area_project_id"],
+                pack_family=spec.pack_prefix,
+                items=[
+                    CasChunkWriteItem(
+                        sha256_hex=actual_sha,
+                        chunk_bytes=raw_bytes,
+                        codec=1,
+                        raw_byte_length=len(raw_bytes),
+                    )
+                ],
+                actor=actor,
+            )
+            cas_hit = find_cas_artifact_parts(
+                conn,
+                schema,
+                project_id=scope["native_project_id"],
+                block_id=scope["native_block_id"],
+                pack_family=spec.pack_prefix,
+                sha256_hexes=[actual_sha],
+            ).get(actual_sha)
+            if cas_hit is not None:
+                return {
+                    "artifact_id": cas_hit["id"],
+                    "pack_id": body.pack_id,
+                    "eco_num": scope["eco_num"],
+                    "stage": stage,
+                    "artifact_type": "part",
+                    "part_no": body.part_no,
+                    "deduplicated": bool(cas_res.get("deduplicated")),
+                    "byte_length": cas_hit["byte_length"],
+                }
             reused = _find_reusable_pack_part(
                 conn,
                 schema,
@@ -1788,14 +1885,34 @@ def ingest_floorplan_routing_pack(
     return _ingest_standard_floorplan_pack(_ROUTING_PACK_SPEC, db, settings, raw_bytes, filename, body, actor)
 
 
+_STANDARD_PACK_SPECS_BY_FAMILY: dict[str, _StandardPackIngestSpec] = {
+    "cell_pack": _CELL_PACK_SPEC,
+    "cell_name_pack": _CELL_NAME_PACK_SPEC,
+    "pin_pack": _PIN_PACK_SPEC,
+    "cts_pack": _CTS_PACK_SPEC,
+    "routing_pack": _ROUTING_PACK_SPEC,
+}
+
+
+def _require_cas_pack_family_enabled(pack_family: str) -> None:
+    if pack_family == "net_route":
+        if not is_net_route_pack_enabled():
+            raise DomainError("Floorplan net-route pack ingestion is disabled.", code="net_route_pack_disabled", status_code=503)
+        return
+    spec = _STANDARD_PACK_SPECS_BY_FAMILY.get(pack_family)
+    if spec is None:
+        raise DomainError(f"Unsupported CAS pack_family '{pack_family}'.", code="invalid_pack_family", status_code=422)
+    if not spec.is_enabled():
+        raise DomainError(f"Floorplan {spec.label_lower} ingestion is disabled.", code=spec.disabled_code, status_code=503)
+
+
 def check_missing_floorplan_cas_chunks(
     db: Any,
     settings: Any,
     body: FloorplanCasMissingInput,
 ) -> dict[str, Any]:
     """Step 1 of 2-step CAS chunk upload: return which SHA-256 chunks are absent for `(project, block, pack_family)`."""
-    if not is_net_route_pack_enabled():
-        raise DomainError("Floorplan net-route pack ingestion is disabled.", code="net_route_pack_disabled", status_code=503)
+    _require_cas_pack_family_enabled(body.pack_family)
     scope = resolve_floorplan_scope(
         db,
         project=body.project,
@@ -1838,19 +1955,28 @@ def ingest_floorplan_cas_chunks_batch(
     actor: str,
 ) -> dict[str, Any]:
     """Step 2 of 2-step CAS chunk upload: validate & store a `DAFPBAT1` batch of missing chunks idempotently."""
-    if not is_net_route_pack_enabled():
-        raise DomainError("Floorplan net-route pack ingestion is disabled.", code="net_route_pack_disabled", status_code=503)
+    _require_cas_pack_family_enabled(body.pack_family)
     reject_raw_def_or_lef(raw_bytes, filename)
     entries = unpack_cas_chunk_batch(raw_bytes)
     write_items: list[CasChunkWriteItem] = []
+    std_spec = _STANDARD_PACK_SPECS_BY_FAMILY.get(body.pack_family)
     for sha_hex, chunk_payload in entries:
-        codec_code = 2
+        codec_code = 1
         if body.pack_family == "net_route":
             _, atype, codec_code, _ = unpack_net_route_frame(chunk_payload)
             if atype != NET_ROUTE_ARTIFACT_TYPE_CHUNK:
                 raise DomainError(
                     "CAS net_route batch entry is not a DAFPNET1 chunk artifact.",
                     code="invalid_net_route_pack",
+                    status_code=422,
+                )
+        elif std_spec is not None:
+            reject_raw_def_or_lef(chunk_payload, filename)
+            _, frame_type, _ = std_spec.unpack_frame(chunk_payload)
+            if frame_type != std_spec.part_frame_type:
+                raise DomainError(
+                    f"CAS {body.pack_family} batch entry is not a valid {std_spec.label_lower} part artifact.",
+                    code=std_spec.invalid_code,
                     status_code=422,
                 )
         write_items.append(
@@ -2150,37 +2276,53 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
         payload = row.get("payload") or {}
         if not isinstance(payload, dict):
             continue
-        nrp = payload.get("net_route_pack")
-        if not isinstance(nrp, dict) or not nrp.get("index_artifact_id"):
-            continue
         pid = str(payload.get("native_project_id") or "")
         bid = str(payload.get("native_block_id") or "")
         if not pid or not bid:
             continue
-        try:
-            idx_uid = UUID(str(nrp["index_artifact_id"]))
-        except (ValueError, TypeError):
-            continue
-        idx_bytes: bytes | None = None
-        if has_art and art_tbl is not None:
-            arow = conn.execute(
-                sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s").format(art_tbl),
-                (idx_uid,),
-            ).fetchone()
-            if arow and arow.get("artifact_bytes"):
-                idx_bytes = bytes(arow["artifact_bytes"])
-        if idx_bytes is None and is_temp_fallback_enabled():
-            trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
-            if trow and trow.get("artifact_bytes"):
-                idx_bytes = bytes(trow["artifact_bytes"])
-        if idx_bytes is None:
-            continue
-        try:
-            idx = decode_net_route_index_artifact(idx_bytes)
-        except Exception:
-            continue
-        for ck in idx.chunks:
-            referenced.add((pid, bid, "net_route", ck.sha256))
+
+        def _load_idx_bytes(idx_id_raw: Any) -> bytes | None:
+            try:
+                idx_uid = UUID(str(idx_id_raw))
+            except (ValueError, TypeError):
+                return None
+            if has_art and art_tbl is not None:
+                arow = conn.execute(
+                    sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s").format(art_tbl),
+                    (idx_uid,),
+                ).fetchone()
+                if arow and arow.get("artifact_bytes"):
+                    return bytes(arow["artifact_bytes"])
+            if is_temp_fallback_enabled():
+                trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
+                if trow and trow.get("artifact_bytes"):
+                    return bytes(trow["artifact_bytes"])
+            return None
+
+        nrp = payload.get("net_route_pack")
+        if isinstance(nrp, dict) and nrp.get("index_artifact_id"):
+            idx_bytes = _load_idx_bytes(nrp["index_artifact_id"])
+            if idx_bytes is not None:
+                try:
+                    idx = decode_net_route_index_artifact(idx_bytes)
+                    for ck in idx.chunks:
+                        referenced.add((pid, bid, "net_route", ck.sha256))
+                except Exception:
+                    pass
+
+        for pfamily, pspec in _STANDARD_PACK_SPECS_BY_FAMILY.items():
+            pinfo = payload.get(pspec.payload_key)
+            if not isinstance(pinfo, dict) or not pinfo.get("index_artifact_id"):
+                continue
+            idx_bytes = _load_idx_bytes(pinfo["index_artifact_id"])
+            if idx_bytes is None:
+                continue
+            try:
+                pidx = pspec.decode_index(idx_bytes)
+                for pref in pidx.parts:
+                    referenced.add((pid, bid, pfamily, pref.sha256))
+            except Exception:
+                pass
     return referenced
 
 

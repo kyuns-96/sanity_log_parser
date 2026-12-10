@@ -466,12 +466,21 @@ def coverage(payload, decisions=None) -> dict:
     return result
 
 
-def pack_json(value, max_bytes=67108864):
+def pack_json(value, max_bytes=67108864, *, record_id_seed=None, evidence_run_id=None):
     """Byte contract used by the shared DB, independent of local files."""
+    from common.sanity_binary_pack import encode_dasan_json
+
     raw = canonical_json(value)
     if len(raw) > max_bytes:
         raise ReviewError("SIZE_LIMIT", "Expanded payload exceeds limit")
-    compressed = gzip.compress(raw, mtime=0)
+    gz = gzip.compress(raw, mtime=0)
+    compressed = encode_dasan_json(
+        value,
+        raw,
+        gz,
+        record_id_seed=record_id_seed,
+        evidence_run_id=evidence_run_id,
+    )
     if len(compressed) > max_bytes:
         raise ReviewError("SIZE_LIMIT", "Compressed payload exceeds limit")
     return {"payload_gzip": compressed, "payload_sha256": hashlib.sha256(compressed).hexdigest(),
@@ -479,6 +488,8 @@ def pack_json(value, max_bytes=67108864):
 
 
 def unpack_json(message, max_bytes=67108864):
+    from common.sanity_binary_pack import BinaryPackError, decode_dasan_json, is_dasan_pack
+
     try:
         compressed = message.get("payload_gzip")
         size = message.get("uncompressed_bytes")
@@ -488,6 +499,14 @@ def unpack_json(message, max_bytes=67108864):
             raise ReviewError("SIZE_LIMIT", "Invalid declared expansion size")
         if hashlib.sha256(compressed).hexdigest() != message.get("payload_sha256"):
             raise ReviewError("INTEGRITY_ERROR", "Compressed payload hash mismatch")
+        if is_dasan_pack(compressed):
+            try:
+                decoded = decode_dasan_json(compressed, size)
+            except BinaryPackError as exc:
+                raise ReviewError(exc.code, str(exc)) from exc
+            if len(canonical_json(decoded)) != size:
+                raise ReviewError("INTEGRITY_ERROR", "Expanded payload size mismatch")
+            return decoded
         with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
             raw = stream.read(max_bytes + 1)
         if len(raw) > max_bytes:
