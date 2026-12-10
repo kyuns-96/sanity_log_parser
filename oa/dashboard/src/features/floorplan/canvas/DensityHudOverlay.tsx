@@ -47,13 +47,13 @@ export interface DensityHudOverlayProps {
   hasVtData: boolean
   hasDriveData: boolean
   canPersistTargetLvt: boolean
-  vtTargetDraft: string
-  setVtTargetDraft: Dispatch<SetStateAction<string>>
+  vtTargetDraftPct: number | null
+  setVtTargetDraftPct: (next: number | null) => void
+  effectiveTargetLvtPct: number | null
   vtTargetSaving: boolean
   setVtTargetSavedFlash: Dispatch<SetStateAction<boolean>>
   vtTargetSavedFlash: boolean
   vtTargetDirty: boolean
-  parsedVtTargetDraft: number | null | undefined
   targetLvtPct?: number | null
   commitVtTarget: (nextVal: number | null) => Promise<void>
   vtFilterMode: VtFilterMode
@@ -84,13 +84,13 @@ export function DensityHudOverlay({
   hasVtData,
   hasDriveData,
   canPersistTargetLvt,
-  vtTargetDraft,
-  setVtTargetDraft,
+  vtTargetDraftPct,
+  setVtTargetDraftPct,
+  effectiveTargetLvtPct,
   vtTargetSaving,
   setVtTargetSavedFlash,
   vtTargetSavedFlash,
   vtTargetDirty,
-  parsedVtTargetDraft,
   targetLvtPct,
   commitVtTarget,
   vtFilterMode,
@@ -287,34 +287,38 @@ export function DensityHudOverlay({
                   )}
                   {showTargetControls && (
                     <>
-                      <div className="fp-vt-target-row">
-                        <span
-                          className="fp-vt-target-lbl"
-                          title={
-                            vt.isCustomTarget
-                              ? `이 블록의 목표 LVT 비율 ${targetLabel}% (근접 ≥${nearLabel}%, 초과 ≥${targetLabel}%)`
-                              : `블록 목표 LVT 미설정 상태 — 기본 ${DEFAULT_VT_TARGET_LVT_PCT}% 기준으로 표시 중입니다. 값을 입력해 블록별로 저장하세요.`
-                          }
-                        >
-                          목표 {vt.focusClass === 'lvt_llp' ? 'LVT_LLP' : 'LVT'}
-                          {!vt.isCustomTarget && <em className="fp-vt-target-default-tag">기본</em>}
-                        </span>
-                        <VtTargetControl
-                          targetLvtPct={targetLvtPct}
-                          canPersistTargetLvt={canPersistTargetLvt}
-                          vtTargetDraft={vtTargetDraft}
-                          setVtTargetDraft={setVtTargetDraft}
-                          vtTargetSaving={vtTargetSaving}
-                          vtTargetSavedFlash={vtTargetSavedFlash}
-                          setVtTargetSavedFlash={setVtTargetSavedFlash}
-                          parsedVtTargetDraft={parsedVtTargetDraft}
-                          vtTargetDirty={vtTargetDirty}
-                          commitVtTarget={commitVtTarget}
-                          inputTitle={canPersistTargetLvt ? '블록별 목표 LVT 비율 입력 (Enter 또는 저장)' : '읽기 전용 — 임시 미리보기만 적용됩니다'}
-                          disableInputWhenReadOnly={false}
-                          stopKeyPropagation
-                        />
-                      </div>
+                      <VtTargetControl
+                        label={`목표 ${vt.focusClass === 'lvt_llp' ? 'LVT_LLP' : 'LVT'}`}
+                        labelTitle={
+                          vt.isCustomTarget
+                            ? `이 블록의 목표 LVT 비율 ${targetLabel}% (근접 ≥${nearLabel}%, 초과 ≥${targetLabel}%)`
+                            : `블록 목표 LVT 미설정 상태 — 기본 ${DEFAULT_VT_TARGET_LVT_PCT}% 기준으로 표시 중입니다. 슬라이더로 실시간 조절 후 저장하세요.`
+                        }
+                        targetLvtPct={targetLvtPct}
+                        effectiveTargetLvtPct={effectiveTargetLvtPct}
+                        canPersistTargetLvt={canPersistTargetLvt}
+                        vtTargetDraftPct={vtTargetDraftPct}
+                        setVtTargetDraftPct={setVtTargetDraftPct}
+                        vtTargetSaving={vtTargetSaving}
+                        vtTargetSavedFlash={vtTargetSavedFlash}
+                        setVtTargetSavedFlash={setVtTargetSavedFlash}
+                        vtTargetDirty={vtTargetDirty}
+                        commitVtTarget={commitVtTarget}
+                        actualLvtPct={
+                          vt.focusClass === 'lvt'
+                            ? vt.meanLvtRegPct
+                            : vt.focusClass === 'lvt_llp'
+                              ? vt.meanLvtLlpPct
+                              : vt.meanLvtPct
+                        }
+                        sliderTitle={
+                          canPersistTargetLvt
+                            ? `슬라이더를 움직여 목표 LVT 기준을 실시간으로 조절합니다 (현재 ${targetLabel}% · 저장 버튼으로 블록 기본값 반영)`
+                            : `슬라이더를 움직여 목표 LVT 기준을 실시간으로 미리봅니다 (현재 ${targetLabel}%)`
+                        }
+                        compact
+                        stopKeyPropagation
+                      />
                       <div className="fp-routing-filter-row">
                         <span title={`목표(${targetLabel}%) 대비 근접(≥${nearLabel}%)·초과(≥${targetLabel}%) 구간 강조 필터`}>강조 필터</span>
                         <div className="fp-routing-filter-btns" role="group" aria-label="목표 LVT 강조 필터">

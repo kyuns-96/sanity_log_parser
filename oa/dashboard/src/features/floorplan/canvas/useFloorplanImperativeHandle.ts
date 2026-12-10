@@ -6,7 +6,7 @@ import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from '../netRoute
 import { type PinColorMode } from '../pinGl'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore } from '../pinPack'
 import { type RoutingPackStore, type RoutingPackSummary } from '../routingPack'
-import { DEFAULT_VT_TARGET_LVT_PCT, formatVtPct, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
+import { DEFAULT_VT_TARGET_LVT_PCT, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { buildRulerObstacles, explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { parsePrimeTimeTimingReport, type PtTimingPath, type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
@@ -37,9 +37,8 @@ export interface UseFloorplanImperativeHandleParams {
   suppressCameraBroadcastRef: import("react").RefObject<boolean>
   centerX: number
   centerY: number
-  canvasAuxRef: import("react").RefObject<{ vtFilterMode: VtFilterMode; vtSplitLlp: boolean; vtFocusClass: VtFocusClass; effectiveTargetLvtPct: number | null; targetLvtPct: number | null; driveFocusBucket: DriveFocusBucket; driveMinPct: number; hasVtData: boolean; hasDriveData: boolean; routingLayerId: number; routingMinPct: number; modLegendOpen: boolean; ctsLegendOpen: boolean; ptPanelOpen: boolean; ptShowWaypoints: boolean; ptPathsCount: number; resolvedPtPaths: ResolvedPtTimingPath[]; visiblePtPaths: ResolvedPtTimingPath[]; dw: number; dh: number; baseW: number; baseH: number; centerX: number; centerY: number; rulerSubMode: "measure" | "chop"; rulerAutoChop: boolean; rulerChannelsOnly: boolean; rulerSnapOn: boolean; rulerManhattan: boolean; showPhysicalPins: boolean; pinColorMode: PinColorMode; netRouteEnabled: boolean; netRouteMode: NetRouteOverlayMode; netRouteShowVias: boolean; netRouteOpacity: number; netRouteShowDiffContext: boolean; netRouteLayerMask: number; netRouteSearchQuery: string; netRouteSearchKind: "prefix" | "exact"; cellSelectMode: boolean; snapEnabled: boolean; snapUm: number; moduleLayers: ModuleLayer[]; onToggleModuleLayer: (path: string) => void; setVtSplitLlp: (next: boolean) => void; resetAllFlowOffsets: () => void; handleApplyPtPaths: (incoming: PtTimingPath[], mode: "replace" | "append") => void; clearAllPtPaths: () => void; removePtPath: (id: string) => void; togglePtPathVisibility: (id: string) => void; focusPtCoord: (xUm: number, yUm: number) => void; undoRulers: () => void; onOnlyChangedTclChange: (val: boolean) => void; }>
+  canvasAuxRef: import("react").RefObject<{ vtFilterMode: VtFilterMode; vtSplitLlp: boolean; vtFocusClass: VtFocusClass; effectiveTargetLvtPct: number | null; targetLvtPct: number | null; driveFocusBucket: DriveFocusBucket; driveMinPct: number; hasVtData: boolean; hasDriveData: boolean; routingLayerId: number; routingMinPct: number; modLegendOpen: boolean; ctsLegendOpen: boolean; ptPanelOpen: boolean; ptShowWaypoints: boolean; ptPathsCount: number; resolvedPtPaths: ResolvedPtTimingPath[]; visiblePtPaths: ResolvedPtTimingPath[]; dw: number; dh: number; baseW: number; baseH: number; centerX: number; centerY: number; rulerSubMode: "measure" | "chop"; rulerAutoChop: boolean; rulerChannelsOnly: boolean; rulerSnapOn: boolean; rulerManhattan: boolean; showPhysicalPins: boolean; pinColorMode: PinColorMode; netRouteEnabled: boolean; netRouteMode: NetRouteOverlayMode; netRouteShowVias: boolean; netRouteOpacity: number; netRouteShowDiffContext: boolean; netRouteLayerMask: number; netRouteSearchQuery: string; netRouteSearchKind: "prefix" | "exact"; cellSelectMode: boolean; snapEnabled: boolean; snapUm: number; moduleLayers: ModuleLayer[]; onToggleModuleLayer: (path: string) => void; setVtSplitLlp: (next: boolean) => void; setVtTargetDraftPct: (next: number | null) => void; resetAllFlowOffsets: () => void; handleApplyPtPaths: (incoming: PtTimingPath[], mode: "replace" | "append") => void; clearAllPtPaths: () => void; removePtPath: (id: string) => void; togglePtPathVisibility: (id: string) => void; focusPtCoord: (xUm: number, yUm: number) => void; undoRulers: () => void; onOnlyChangedTclChange: (val: boolean) => void; }>
   setVtFocusClass: import("react").Dispatch<import("react").SetStateAction<VtFocusClass>>
-  setVtTargetDraft: import("react").Dispatch<import("react").SetStateAction<string>>
   setVtFilterMode: import("react").Dispatch<import("react").SetStateAction<VtFilterMode>>
   setDriveFocusBucket: import("react").Dispatch<import("react").SetStateAction<DriveFocusBucket>>
   setDriveMinPct: import("react").Dispatch<import("react").SetStateAction<number>>
@@ -112,7 +111,6 @@ export function useFloorplanImperativeHandle({
   centerY,
   canvasAuxRef,
   setVtFocusClass,
-  setVtTargetDraft,
   setVtFilterMode,
   setDriveFocusBucket,
   setDriveMinPct,
@@ -290,8 +288,12 @@ export function useFloorplanImperativeHandle({
         if (opts.vtSplitLlp !== undefined) aux.setVtSplitLlp(opts.vtSplitLlp)
         if (opts.vtFocusClass !== undefined) setVtFocusClass(opts.vtFocusClass)
         if (opts.vtTargetPct !== undefined) {
-          const clampedTarget = Math.max(0.1, Math.min(100, Math.round(opts.vtTargetPct * 10) / 10))
-          setVtTargetDraft(formatVtPct(clampedTarget))
+          if (opts.vtTargetPct === null) {
+            aux.setVtTargetDraftPct(null)
+          } else {
+            const clampedTarget = Math.max(0.1, Math.min(100, Math.round(opts.vtTargetPct * 10) / 10))
+            aux.setVtTargetDraftPct(clampedTarget)
+          }
         }
         if (opts.vtFilterMode !== undefined) {
           setVtFilterMode(opts.vtFilterMode)
@@ -299,10 +301,9 @@ export function useFloorplanImperativeHandle({
           const clamped = Math.max(0, Math.min(100, Math.round(opts.vtMinLvtPct)))
           if (clamped <= 0) {
             setVtFilterMode('all')
-            const saved = aux.targetLvtPct
-            setVtTargetDraft(saved != null ? formatVtPct(saved) : '')
+            aux.setVtTargetDraftPct(null)
           } else {
-            setVtTargetDraft(formatVtPct(Math.max(0.1, clamped)))
+            aux.setVtTargetDraftPct(Math.max(0.1, clamped))
             setVtFilterMode('over')
           }
         }

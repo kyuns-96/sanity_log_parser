@@ -307,7 +307,7 @@ function parseClauseToPlan(
       actions.push({ type: 'heatmap.set', mode: 'off' })
       return true
     }
-    const pctMatch = t.match(/(\d{1,3})\s*%/)
+    const pctMatch = t.match(/(\d{1,3}(?:\.\d+)?)\s*%/)
     const pct = pctMatch ? Number(pctMatch[1]) : undefined
     if (/(routing|라우팅|배선|congestion|혼잡|\bm\d+\b)/i.test(t)) {
       const layer = extractRoutingLayerToken(t)
@@ -315,15 +315,21 @@ function parseClauseToPlan(
         type: 'heatmap.set',
         mode: 'routing_density',
         ...(layer ? { routingLayer: layer } : {}),
-        ...(pct !== undefined ? { routingMinPct: pct } : {}),
+        ...(pct !== undefined ? { routingMinPct: Math.round(pct) } : {}),
       })
       return true
     }
     if (/(lvt|vth|vt\b)/i.test(t)) {
+      const wantsOverOnly = /(이상|초과|만\s*보|필터|over)/i.test(t)
+      const wantsTargetAdjust = /(목표|기준|타겟|target|슬라이더|조절)/i.test(t)
       actions.push({
         type: 'heatmap.set',
         mode: 'vt_ratio',
-        ...(pct !== undefined ? { vtMinLvtPct: pct } : {}),
+        ...(pct !== undefined
+          ? (wantsTargetAdjust && !wantsOverOnly
+              ? { vtTargetPct: Math.max(0.1, Math.min(100, Math.round(pct * 10) / 10)), vtFilterMode: 'all' as const }
+              : { vtMinLvtPct: Math.round(pct) })
+          : {}),
       })
       return true
     }

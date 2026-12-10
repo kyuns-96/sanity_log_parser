@@ -73,6 +73,8 @@ interface FloorplanCanvasProps {
   targetLvtPct?: number | null
   canEditTargetLvt?: boolean
   onSaveTargetLvtPct?: (next: number | null) => Promise<void> | void
+  vtTargetDraft?: number | null
+  onVtTargetDraftChange?: (next: number | null) => void
   vtSplitLlp?: boolean
   onVtSplitLlpChange?: (split: boolean) => void
   ctsPackStore?: CtsPackStore | null
@@ -198,6 +200,8 @@ export function FloorplanCanvas({
   targetLvtPct = null,
   canEditTargetLvt,
   onSaveTargetLvtPct,
+  vtTargetDraft: vtTargetDraftProp,
+  onVtTargetDraftChange,
   vtSplitLlp: vtSplitLlpProp,
   onVtSplitLlpChange,
   ctsPackStore = null,
@@ -750,13 +754,13 @@ export function FloorplanCanvas({
     if (!next) setVtFocusClass('all')
   }
   const {
-    vtTargetDraft,
-    setVtTargetDraft,
+    vtTargetDraftPct,
+    setVtTargetDraftPct,
+    effectiveTargetLvtPct: editorEffectiveTargetLvtPct,
     vtTargetSaving,
     vtTargetSavedFlash,
     setVtTargetSavedFlash,
     canPersistTargetLvt,
-    parsedVtTargetDraft,
     vtTargetDirty,
     commitVtTarget,
   } = useVtTargetEditor({
@@ -765,6 +769,8 @@ export function FloorplanCanvas({
     canEditTargetLvt,
     canWrite,
     onSaveTargetLvtPct,
+    liveTargetLvtPct: vtTargetDraftProp,
+    onLiveTargetLvtPctChange: onVtTargetDraftChange,
   })
   const [driveFocusBucket, setDriveFocusBucket] = useState<DriveFocusBucket>('all')
   const [driveMinPct, setDriveMinPct] = useState<number>(0)
@@ -781,7 +787,7 @@ export function FloorplanCanvas({
   }, [vtSplitLlp])
   const effectiveTargetLvtPct = captureViewState
     ? (targetLvtPct ?? null)
-    : (parsedVtTargetDraft === undefined ? (targetLvtPct ?? null) : parsedVtTargetDraft)
+    : editorEffectiveTargetLvtPct
   useEffect(() => {
     if (!routingPackStore) {
       setRoutingLayerId(0)
@@ -1978,6 +1984,7 @@ export function FloorplanCanvas({
     moduleLayers,
     onToggleModuleLayer,
     setVtSplitLlp,
+    setVtTargetDraftPct,
     resetAllFlowOffsets,
     handleApplyPtPaths,
     clearAllPtPaths,
@@ -2033,6 +2040,7 @@ export function FloorplanCanvas({
     moduleLayers,
     onToggleModuleLayer,
     setVtSplitLlp,
+    setVtTargetDraftPct,
     resetAllFlowOffsets,
     handleApplyPtPaths,
     clearAllPtPaths,
@@ -2099,7 +2107,6 @@ export function FloorplanCanvas({
     centerY,
     canvasAuxRef,
     setVtFocusClass,
-    setVtTargetDraft,
     setVtFilterMode,
     setDriveFocusBucket,
     setDriveMinPct,
@@ -3643,13 +3650,13 @@ export function FloorplanCanvas({
           hasVtData={hasVtData}
           hasDriveData={hasDriveData}
           canPersistTargetLvt={canPersistTargetLvt}
-          vtTargetDraft={vtTargetDraft}
-          setVtTargetDraft={setVtTargetDraft}
+          vtTargetDraftPct={vtTargetDraftPct}
+          setVtTargetDraftPct={setVtTargetDraftPct}
+          effectiveTargetLvtPct={effectiveTargetLvtPct}
           vtTargetSaving={vtTargetSaving}
           setVtTargetSavedFlash={setVtTargetSavedFlash}
           vtTargetSavedFlash={vtTargetSavedFlash}
           vtTargetDirty={vtTargetDirty}
-          parsedVtTargetDraft={parsedVtTargetDraft}
           targetLvtPct={targetLvtPct}
           commitVtTarget={commitVtTarget}
           vtFilterMode={vtFilterMode}

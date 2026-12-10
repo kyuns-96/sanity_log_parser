@@ -77,7 +77,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `view.set_color_by` — 매크로 색상 기준 (`colorBy: "kind"|"bist"`, `bistGroup?`)
 - `view.set_cell_style` — 모듈/그룹 라벨 모드 (`labelMode: "auto"|"number"|"focus"|"off"`)
 - `view.set_ahb_highlight` — AHB Access SRAM 외곽선 강조 토글 (`enabled`)
-- `heatmap.set` — 히트맵 모드 및 세부 필터 (`mode: "off"|"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"`, `vtMinLvtPct?`, `vtSplitLlp?`, `vtFocusClass?`, `vtFilterMode?:"all"|"over"|"near"`, `vtTargetPct?`, `driveFocusBucket?`, `driveMinPct?`, `routingLayer?`, `routingMinPct?`)
+- `heatmap.set` — 히트맵 모드 및 세부 필터 (`mode: "off"|"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"`, `vtMinLvtPct?`, `vtSplitLlp?`, `vtFocusClass?`, `vtFilterMode?:"all"|"over"|"near"`, `vtTargetPct?` [Vth 목표 LVT 실시간 슬라이더 미리보기, HUD·우측 인스펙터 동기화], `driveFocusBucket?`, `driveMinPct?`, `routingLayer?`, `routingMinPct?`)
 - `heatmap.set_delta` — 이전 버전 대비 밀도 Δ 비교 히트맵 (`enabled`, `compareStep?`, `compareFpId?`)
 - `heatmap.save_target_lvt` **(Tier 2)** — 블록 기준 Target LVT(%) DB 저장 (`targetLvtPct: 0.1..100`)
 - `pins.set_state` — 물리 핀(`DAFPPIN1`) 표시/색상 모드 (`enabled?`, `colorMode?: "layer"|"direction"`)

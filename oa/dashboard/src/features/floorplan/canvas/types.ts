@@ -100,7 +100,7 @@ export interface CanvasHandle {
     vtSplitLlp?: boolean
     vtFocusClass?: VtFocusClass
     vtFilterMode?: VtFilterMode
-    vtTargetPct?: number
+    vtTargetPct?: number | null
     driveFocusBucket?: DriveFocusBucket
     driveMinPct?: number
     routingLayerId?: number
