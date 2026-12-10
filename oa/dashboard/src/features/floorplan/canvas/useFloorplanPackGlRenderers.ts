@@ -230,6 +230,7 @@ export function useFloorplanPackGlRenderers({
       matchedNetPins: activeMatched,
       focusedMatchedPinId,
       darkMode: isDarkTheme,
+      dataRev: cellPackRev * 1000003 + pinPackRev,
       onDataReady: schedulePinPackRev,
     })
   }, [

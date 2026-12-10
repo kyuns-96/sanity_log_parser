@@ -1923,6 +1923,10 @@ export function FloorplanCanvas({
     hasCellPaintOverlay: paintedCells.size > 0 || selectedCells.size > 0 || Boolean(highlightedCell),
     detailCanvas: detailCanvasRef.current,
     ctsGlCanvas: ctsGlCanvasRef.current,
+    onBeforeGlComposite: () => {
+      cellRendererRef.current?.redrawLast()
+      ctsRendererRef.current?.redrawLast()
+    },
     stageSize,
     ctsPackStore,
     ctsView,
@@ -2621,7 +2625,19 @@ export function FloorplanCanvas({
     })
   }
 
-  // Native non-passive listener so wheel zoom never scrolls the page; zoom is anchored at the cursor.
+  // Native non-passive listener so wheel zoom never scrolls the page; zoom is anchored at the cursor
+  // and coalesced to 1 update per vsync frame so rapid scroll bursts never starve WebGL rendering.
+  const wheelZoomRafRef = useRef<number | null>(null)
+  const pendingWheelZoomRef = useRef<{ factor: number; rx: number; ry: number } | null>(null)
+  const zoomAtRef = useRef(zoomAt)
+  zoomAtRef.current = zoomAt
+  useEffect(() => () => {
+    if (wheelZoomRafRef.current !== null) {
+      window.cancelAnimationFrame(wheelZoomRafRef.current)
+      wheelZoomRafRef.current = null
+    }
+    pendingWheelZoomRef.current = null
+  }, [])
   const wheelRef = useRef<(e: globalThis.WheelEvent) => void>(() => {})
   wheelRef.current = e => {
     e.preventDefault()
@@ -2629,7 +2645,19 @@ export function FloorplanCanvas({
     if (!svg) return
     const rect = svg.getBoundingClientRect()
     const step = e.shiftKey ? 1.35 : 1.18
-    zoomAt(e.deltaY < 0 ? step : 1 / step, (e.clientX - rect.left) / Math.max(rect.width, 1), (e.clientY - rect.top) / Math.max(rect.height, 1))
+    const f = e.deltaY < 0 ? step : 1 / step
+    const rx = (e.clientX - rect.left) / Math.max(rect.width, 1)
+    const ry = (e.clientY - rect.top) / Math.max(rect.height, 1)
+    const cur = pendingWheelZoomRef.current
+    pendingWheelZoomRef.current = cur ? { factor: cur.factor * f, rx, ry } : { factor: f, rx, ry }
+    if (wheelZoomRafRef.current === null) {
+      wheelZoomRafRef.current = window.requestAnimationFrame(() => {
+        wheelZoomRafRef.current = null
+        const p = pendingWheelZoomRef.current
+        pendingWheelZoomRef.current = null
+        if (p) zoomAtRef.current(p.factor, p.rx, p.ry)
+      })
+    }
   }
   useEffect(() => {
     if (isOffscreenCapture) return

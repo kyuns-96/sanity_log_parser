@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { Crosshair, GitCompareArrows, Layers, Loader2, LocateFixed, Search, Sparkles, X } from 'lucide-react'
 import type { NetRoutePackSummary } from './api/types'
 import { metalColorHex } from './ctsPack'
@@ -59,7 +59,7 @@ function fmtCompact(n: number): string {
   return n.toLocaleString()
 }
 
-export function NetRouteOverlayPanel({
+export const NetRouteOverlayPanel = memo(function NetRouteOverlayPanel({
   summary,
   mode,
   onModeChange,
@@ -525,4 +525,4 @@ export function NetRouteOverlayPanel({
       </div>
     </div>
   )
-}
+})

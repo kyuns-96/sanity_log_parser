@@ -1,15 +1,14 @@
 /**
- * Clean WebGL2 Clock Tree Overlay Renderer (with Canvas2D fallback).
+ * High-performance WebGL2 Clock Tree Overlay Renderer (with Canvas2D fallback).
  *
- * Renders crisp, uncluttered rectangular Sink Cell outlines directly on the physical Floorplan:
- *   1. Sink Cells (`showSinks`, default ON): crisp rectangular outlines for both standard-cell FFs and
- *      SRAM / Hard Macro CLK pins (`showMacroSinks`, default ON) colored by Depth, Latency, Skew, Slew,
- *      Clock, or Bound — zero cartoon dots, triangles, hexagons, concentric rings, or amoeba blobs.
- *      Hard Macro / SRAM CLK sinks also highlight the macro's own polygon/rectangle directly in FloorplanCanvas.
- *      When a specific Sink Pin is selected in the Sink Pins window or on canvas, sibling sinks
- *      under the same leaf driver stay bright while unrelated sinks softly dim.
- *   2. Optional Clock Cells (`showClockCells`, default OFF): crisp white-interior outlined cell boxes.
- *   3. Optional Clock Routing (`showTrunkRoutes` / `showLeafRoutes`, default OFF): clean thin wires.
+ * GPU-retained architecture:
+ *  - Builds and uploads clock route & sink/cell VBOs (`gl.STATIC_DRAW`) ONLY when CTS data,
+ *    filters, color mode, selection, or hover state changes — NEVER during pan/zoom.
+ *  - Pan/zoom camera frames update ONLY cached uniforms (`u_vbOrigin`, `u_camScale`,
+ *    `u_zoomBoost`, `u_sinkBase`, `u_clkBase`) and issue 1-2 `gl.drawArraysInstanced` calls
+ *    with GPU-side frustum culling and zero CPU loop / zero buffer upload.
+ *  - Zero-copy swapchain presentation (`preserveDrawingBuffer: false`, `antialias: false`,
+ *    `depth: false`, `stencil: false`, `premultipliedAlpha: true`, `powerPreference: 'high-performance'`).
  */
 
 import {
@@ -167,33 +166,44 @@ const WIRE_VS = `#version 300 es
 precision highp float;
 layout(location = 0) in vec4 a_seg;   // x0, y0, x1, y1 (CAD um)
 layout(location = 1) in vec4 a_rgba;  // r, g, b, a
-layout(location = 2) in float a_wpx;  // desired screen width in CSS px
+layout(location = 2) in float a_wpx;  // base screen width in CSS px (before zoomBoost)
 
-uniform vec4 u_vb;         // vbX, vbY, vbW, vbH (SVG y = -CAD y)
-uniform vec2 u_viewportPx; // fbW, fbH
+uniform vec2 u_vbOrigin;     // vbX, vbY (SVG y = -CAD y)
+uniform vec2 u_camScale;     // fbW / vbW, fbH / vbH
+uniform vec2 u_viewportPx;   // fbW, fbH
+uniform vec2 u_invViewport2; // 2.0 / fbW, 2.0 / fbH
 uniform float u_dpr;
+uniform float u_zoomBoost;
 
 out vec4 v_rgba;
 
 void main() {
   vec2 p0 = vec2(
-    (a_seg.x - u_vb.x) / u_vb.z * u_viewportPx.x,
-    (-a_seg.y - u_vb.y) / u_vb.w * u_viewportPx.y
+    (a_seg.x - u_vbOrigin.x) * u_camScale.x,
+    (-a_seg.y - u_vbOrigin.y) * u_camScale.y
   );
   vec2 p1 = vec2(
-    (a_seg.z - u_vb.x) / u_vb.z * u_viewportPx.x,
-    (-a_seg.w - u_vb.y) / u_vb.w * u_viewportPx.y
+    (a_seg.z - u_vbOrigin.x) * u_camScale.x,
+    (-a_seg.w - u_vbOrigin.y) * u_camScale.y
   );
+  float halfW = max(0.55, a_wpx * u_zoomBoost * u_dpr * 0.5);
+  float pad = max(4.0, halfW + 2.0);
+  if (max(p0.x, p1.x) < -pad || min(p0.x, p1.x) > u_viewportPx.x + pad ||
+      max(p0.y, p1.y) < -pad || min(p0.y, p1.y) > u_viewportPx.y + pad) {
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    v_rgba = vec4(0.0);
+    return;
+  }
+
   vec2 dir = p1 - p0;
   float len = length(dir);
   vec2 fwd = len > 1e-4 ? dir / len : vec2(1.0, 0.0);
   vec2 nrm = vec2(-fwd.y, fwd.x);
-  float halfW = max(0.55, a_wpx * u_dpr * 0.5);
 
   float along = float(gl_VertexID & 1);
   float side = float((gl_VertexID >> 1) & 1) * 2.0 - 1.0;
   vec2 pos = mix(p0, p1, along) + nrm * (side * halfW);
-  vec2 ndc = vec2((pos.x / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (pos.y / u_viewportPx.y) * 2.0);
+  vec2 ndc = vec2(pos.x * u_invViewport2.x - 1.0, 1.0 - pos.y * u_invViewport2.y);
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_rgba = a_rgba;
 }
@@ -204,19 +214,23 @@ precision highp float;
 in vec4 v_rgba;
 out vec4 o_color;
 void main() {
-  o_color = v_rgba;
+  o_color = vec4(v_rgba.rgb * v_rgba.a, v_rgba.a);
 }
 `
 
 const BOX_VS = `#version 300 es
 precision highp float;
-layout(location = 0) in vec4 a_rect;
-layout(location = 1) in vec4 a_rgba;
-layout(location = 2) in vec4 a_style;
+layout(location = 0) in vec4 a_rect;  // xUm, yUm, scaleX, minW (or padW for clk)
+layout(location = 1) in vec4 a_rgba;  // r, g, b, a
+layout(location = 2) in vec4 a_style; // borderParam, fillAlpha, mode, minH (or padH for clk)
 
-uniform vec4 u_vb;
+uniform vec2 u_vbOrigin;
+uniform vec2 u_camScale;
 uniform vec2 u_viewportPx;
+uniform vec2 u_invViewport2;
 uniform float u_dpr;
+uniform vec4 u_sinkBase;  // baseW, baseH, baseBorder, macroMinBorder
+uniform vec3 u_clkBase;   // cW, cH, macroBorderMul
 
 out vec4 v_rgba;
 out vec2 v_localPx;
@@ -226,18 +240,57 @@ out float v_fillAlpha;
 
 void main() {
   vec2 c = vec2(
-    (a_rect.x - u_vb.x) / u_vb.z * u_viewportPx.x,
-    (-a_rect.y - u_vb.y) / u_vb.w * u_viewportPx.y
+    (a_rect.x - u_vbOrigin.x) * u_camScale.x,
+    (-a_rect.y - u_vbOrigin.y) * u_camScale.y
   );
-  vec2 sz = max(vec2(3.0), a_rect.zw * u_dpr);
+
+  int mode = int(a_style.z + 0.5);
+  float cssW;
+  float cssH;
+  float cssBorder;
+  if (mode <= 3) {
+    cssW = max(u_sinkBase.x * a_rect.z, a_rect.w);
+    cssH = max(u_sinkBase.y * a_rect.z, a_style.w);
+    if (mode == 0) {
+      cssBorder = u_sinkBase.z;
+    } else if (mode == 1) {
+      cssBorder = max(1.5, u_sinkBase.z * 1.3);
+    } else if (mode == 2) {
+      cssBorder = max(u_sinkBase.w, u_sinkBase.z * u_clkBase.z);
+    } else {
+      cssBorder = a_style.x;
+    }
+  } else if (mode == 4) {
+    cssW = u_clkBase.x * a_rect.z + a_rect.w;
+    cssH = u_clkBase.y * a_rect.z + a_style.w;
+    cssBorder = a_style.x;
+  } else {
+    cssW = a_rect.w;
+    cssH = a_style.w;
+    cssBorder = a_style.x;
+  }
+
+  vec2 sz = max(vec2(3.0), vec2(cssW, cssH) * u_dpr);
+  vec2 halfSz = sz * 0.5;
+  if (c.x + halfSz.x < -2.0 || c.x - halfSz.x > u_viewportPx.x + 2.0 ||
+      c.y + halfSz.y < -2.0 || c.y - halfSz.y > u_viewportPx.y + 2.0) {
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    v_rgba = vec4(0.0);
+    v_localPx = vec2(0.0);
+    v_sizePx = vec2(0.0);
+    v_borderPx = 0.0;
+    v_fillAlpha = 0.0;
+    return;
+  }
+
   vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
-  vec2 pos = (c - sz * 0.5) + corner * sz;
-  vec2 ndc = vec2((pos.x / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (pos.y / u_viewportPx.y) * 2.0);
+  vec2 pos = (c - halfSz) + corner * sz;
+  vec2 ndc = vec2(pos.x * u_invViewport2.x - 1.0, 1.0 - pos.y * u_invViewport2.y);
   gl_Position = vec4(ndc, 0.0, 1.0);
   v_rgba = a_rgba;
   v_localPx = corner * sz;
   v_sizePx = sz;
-  v_borderPx = max(1.0, a_style.x * u_dpr);
+  v_borderPx = max(1.0, cssBorder * u_dpr);
   v_fillAlpha = a_style.y;
 }
 `
@@ -257,11 +310,13 @@ void main() {
   float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
   float edge = min(dx, dy);
   if (edge <= v_borderPx) {
-    o_color = v_rgba;
+    o_color = vec4(v_rgba.rgb * v_rgba.a, v_rgba.a);
   } else if (v_fillAlpha < 0.0) {
-    o_color = vec4(u_cellFillRgb, min(0.92, v_rgba.a));
+    float a = min(0.92, v_rgba.a);
+    o_color = vec4(u_cellFillRgb * a, a);
   } else if (v_fillAlpha > 0.004) {
-    o_color = vec4(v_rgba.rgb, v_fillAlpha * v_rgba.a);
+    float a = v_fillAlpha * v_rgba.a;
+    o_color = vec4(v_rgba.rgb * a, a);
   } else {
     discard;
   }
@@ -309,6 +364,24 @@ interface GlState {
   boxRectBuf: WebGLBuffer
   boxRgbaBuf: WebGLBuffer
   boxStyleBuf: WebGLBuffer
+  wLoc: {
+    vbOrigin: WebGLUniformLocation | null
+    camScale: WebGLUniformLocation | null
+    viewportPx: WebGLUniformLocation | null
+    invViewport2: WebGLUniformLocation | null
+    dpr: WebGLUniformLocation | null
+    zoomBoost: WebGLUniformLocation | null
+  }
+  bLoc: {
+    vbOrigin: WebGLUniformLocation | null
+    camScale: WebGLUniformLocation | null
+    viewportPx: WebGLUniformLocation | null
+    invViewport2: WebGLUniformLocation | null
+    dpr: WebGLUniformLocation | null
+    sinkBase: WebGLUniformLocation | null
+    clkBase: WebGLUniformLocation | null
+    cellFillRgb: WebGLUniformLocation | null
+  }
 }
 
 export class CtsOverlayRenderer {
@@ -322,11 +395,32 @@ export class CtsOverlayRenderer {
   private boxRectData = new Float32Array(0)
   private boxRgbaData = new Float32Array(0)
   private boxStyleData = new Float32Array(0)
+  private cachedWireCount = 0
+  private cachedBoxCount = 0
+  private cachedLongestMode = false
+
+  // Cache invalidation state (independent of pan/zoom camera!)
+  private cacheKey = ''
+  private cachedStore: CtsPackStore | null = null
+  private cachedSubtreeSet: Set<number> | null = null
+  private cachedLpMap: Map<number, number> | null = null
+  private cachedLpScale: CtsLongestPathSinkScale | null = null
+
+  private lastStore: CtsPackStore | null = null
+  private lastParams: CtsRenderParams | null = null
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
     try {
-      const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, preserveDrawingBuffer: true, premultipliedAlpha: false })
+      const gl = canvas.getContext('webgl2', {
+        alpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+        premultipliedAlpha: true,
+        powerPreference: 'high-performance',
+      })
       if (!gl) {
         this.use2d = true
         return
@@ -371,13 +465,50 @@ export class CtsOverlayRenderer {
       gl.vertexAttribDivisor(2, 1)
       gl.bindVertexArray(null)
 
-      this.glState = { gl, wireProg, boxProg, wireVao, wireSegBuf, wireRgbaBuf, wireWBuf, boxVao, boxRectBuf, boxRgbaBuf, boxStyleBuf }
+      this.glState = {
+        gl,
+        wireProg,
+        boxProg,
+        wireVao,
+        wireSegBuf,
+        wireRgbaBuf,
+        wireWBuf,
+        boxVao,
+        boxRectBuf,
+        boxRgbaBuf,
+        boxStyleBuf,
+        wLoc: {
+          vbOrigin: gl.getUniformLocation(wireProg, 'u_vbOrigin'),
+          camScale: gl.getUniformLocation(wireProg, 'u_camScale'),
+          viewportPx: gl.getUniformLocation(wireProg, 'u_viewportPx'),
+          invViewport2: gl.getUniformLocation(wireProg, 'u_invViewport2'),
+          dpr: gl.getUniformLocation(wireProg, 'u_dpr'),
+          zoomBoost: gl.getUniformLocation(wireProg, 'u_zoomBoost'),
+        },
+        bLoc: {
+          vbOrigin: gl.getUniformLocation(boxProg, 'u_vbOrigin'),
+          camScale: gl.getUniformLocation(boxProg, 'u_camScale'),
+          viewportPx: gl.getUniformLocation(boxProg, 'u_viewportPx'),
+          invViewport2: gl.getUniformLocation(boxProg, 'u_invViewport2'),
+          dpr: gl.getUniformLocation(boxProg, 'u_dpr'),
+          sinkBase: gl.getUniformLocation(boxProg, 'u_sinkBase'),
+          clkBase: gl.getUniformLocation(boxProg, 'u_clkBase'),
+          cellFillRgb: gl.getUniformLocation(boxProg, 'u_cellFillRgb'),
+        },
+      }
     } catch {
       this.use2d = true
     }
   }
 
   dispose(): void {
+    this.lastStore = null
+    this.lastParams = null
+    this.cachedStore = null
+    this.cachedSubtreeSet = null
+    this.cachedLpMap = null
+    this.cachedLpScale = null
+    this.cacheKey = ''
     const st = this.glState
     if (!st) return
     const { gl } = st
@@ -396,8 +527,10 @@ export class CtsOverlayRenderer {
   }
 
   clear(): void {
+    this.lastStore = null
     if (this.glState) {
       const { gl } = this.glState
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height)
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT)
     } else {
@@ -406,15 +539,15 @@ export class CtsOverlayRenderer {
     }
   }
 
-  render(store: CtsPackStore, params: CtsRenderParams): void {
+  /** Synchronously re-render the last frame into the backbuffer (used right before canvas snapshot readback). */
+  redrawLast(): void {
+    if (this.lastStore && this.lastParams) {
+      this.render(this.lastStore, this.lastParams)
+    }
+  }
+
+  private buildStaticGeometry(store: CtsPackStore, params: CtsRenderParams, showFullSinks: boolean, drawLongestPathSinks: boolean): void {
     const {
-      width,
-      height,
-      vbX,
-      vbY,
-      vbW,
-      vbH,
-      zoom,
       view,
       subtreeNodeIds,
       hoveredNodeId,
@@ -424,28 +557,6 @@ export class CtsOverlayRenderer {
       longestPathSinkScale = null,
       focusedLongestClockId = null,
     } = params
-    if (width <= 0 || height <= 0) return
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    const fbW = Math.max(1, Math.round(width * dpr))
-    const fbH = Math.max(1, Math.round(height * dpr))
-    if (this.canvas.width !== fbW || this.canvas.height !== fbH) {
-      this.canvas.width = fbW
-      this.canvas.height = fbH
-    }
-
-    const showFullSinks = view.enabled && view.showSinks
-    const drawLongestPathSinks = Boolean(
-      !showFullSinks
-      && view.showLongestPathSinks !== false
-      && longestPathSinkClockMap
-      && longestPathSinkClockMap.size > 0,
-    )
-
-    if (!view.enabled && !drawLongestPathSinks) {
-      this.clear()
-      return
-    }
 
     const activeClockIds = store.resolveActiveClockIds(view)
     const timing = store.resolveTimingScale(view)
@@ -465,21 +576,14 @@ export class CtsOverlayRenderer {
         ? store.resolveIcgColoring(view)
         : null
     const focusRgb: [number, number, number] = darkMode ? [0.95, 0.97, 1.0] : [0.06, 0.09, 0.16]
-    const cellFillRgb: [number, number, number] = darkMode ? [0.078, 0.125, 0.192] : [1.0, 1.0, 1.0]
 
-    const padX = vbW * 0.05
-    const padY = vbH * 0.05
-    const visX0 = vbX - padX
-    const visX1 = vbX + vbW + padX
-    const visY0 = -(vbY + vbH) - padY
-    const visY1 = -vbY + padY
     const hasSubtree = Boolean(subtreeNodeIds && subtreeNodeIds.size > 0)
     const selSinkIdx = view.selectedSinkIdx
     const selSinkParent = selSinkIdx !== null && selSinkIdx >= 0 && selSinkIdx < store.sinks.count
       ? store.sinks.parentNodeId[selSinkIdx]
       : null
 
-    // ── 1. Optional Clock Routing wires (OFF by default) ─────────────────────
+    // ── 1. Clock Routing wires (base CSS width stored; zoomBoost & frustum culling run on GPU) ──
     const r = store.routes
     const maxWires = (view.enabled && (view.showTrunkRoutes || view.showLeafRoutes)) ? r.count : 0
     if (this.wireSegData.length < maxWires * 4) {
@@ -490,7 +594,6 @@ export class CtsOverlayRenderer {
 
     let wireCount = 0
     if (maxWires > 0) {
-      const zoomBoost = Math.min(1.9, Math.max(0.85, Math.sqrt(zoom)))
       for (let i = 0; i < r.count; i++) {
         const cid = r.clockId[i]
         if (activeClockIds !== null && !activeClockIds.has(cid)) continue
@@ -499,11 +602,6 @@ export class CtsOverlayRenderer {
         const isLeaf = (flg & CTS_ROUTE_FLAG_LEAF) !== 0
         if (isTrunk && !view.showTrunkRoutes) continue
         if (isLeaf && !isTrunk && !view.showLeafRoutes) continue
-
-        const x0 = r.x0Um[i], y0 = r.y0Um[i], x1 = r.x1Um[i], y1 = r.y1Um[i]
-        if (Math.max(x0, x1) < visX0 || Math.min(x0, x1) > visX1 || Math.max(y0, y1) < visY0 || Math.min(y0, y1) > visY1) {
-          continue
-        }
 
         const dep = store.getEffectiveDepth(cid, r.depth[i], view.clockId)
         const depthMatch = view.selectedDepth === null || dep === view.selectedDepth || dep === view.selectedDepth - 1
@@ -525,34 +623,34 @@ export class CtsOverlayRenderer {
         }
 
         let alpha = isTrunk ? 0.68 : 0.30
-        let wpx = isTrunk ? (isNdr ? 2.2 : 1.55) * zoomBoost : 0.85 * zoomBoost
+        let baseWpx = isTrunk ? (isNdr ? 2.2 : 1.55) : 0.85
         if (!depthMatch || hasSubtree || selSinkIdx !== null) {
           alpha *= 0.16
         }
         if (view.highlightNdrShield && isNdr) {
           alpha = 0.92
-          wpx *= 1.3
+          baseWpx *= 1.3
         }
 
         const o4 = wireCount * 4
-        this.wireSegData[o4] = x0
-        this.wireSegData[o4 + 1] = y0
-        this.wireSegData[o4 + 2] = x1
-        this.wireSegData[o4 + 3] = y1
+        this.wireSegData[o4] = r.x0Um[i]
+        this.wireSegData[o4 + 1] = r.y0Um[i]
+        this.wireSegData[o4 + 2] = r.x1Um[i]
+        this.wireSegData[o4 + 3] = r.y1Um[i]
         this.wireRgbaData[o4] = rgb[0]
         this.wireRgbaData[o4 + 1] = rgb[1]
         this.wireRgbaData[o4 + 2] = rgb[2]
         this.wireRgbaData[o4 + 3] = alpha
-        this.wireWData[wireCount] = wpx
+        this.wireWData[wireCount] = baseWpx
         wireCount++
       }
     }
 
-    // ── 2. Crisp Rectangular Cell Outlines (Sinks + optional Clock Cells) ────
+    // ── 2. Rectangular Cell Outlines (camera-invariant parametric descriptors; scaled in BOX_VS) ──
     const s = store.sinks
     const nd = store.nodes
     const maxBoxes = ((showFullSinks || drawLongestPathSinks) ? s.count + 4 : 4)
-      + (view.enabled && view.showClockCells ? nd.count + 4 : 4)
+      + (view.enabled && view.showClockCells ? nd.count * 2 + 4 : 4)
     if (this.boxRectData.length < maxBoxes * 4) {
       this.boxRectData = new Float32Array(Math.max(maxBoxes * 4, 4096))
       this.boxRgbaData = new Float32Array(Math.max(maxBoxes * 4, 4096))
@@ -560,45 +658,42 @@ export class CtsOverlayRenderer {
     }
 
     let boxCount = 0
-    const pushBox = (
+    const pushParamBox = (
       x: number,
       y: number,
-      wPx: number,
-      hPx: number,
+      scaleX: number,
+      minW: number,
+      minH: number,
       rC: number,
       gC: number,
       bC: number,
       aC: number,
-      borderPx: number,
+      borderParam: number,
       fillAlpha: number,
+      mode: number,
     ) => {
       const o4 = boxCount * 4
       this.boxRectData[o4] = x
       this.boxRectData[o4 + 1] = y
-      this.boxRectData[o4 + 2] = wPx
-      this.boxRectData[o4 + 3] = hPx
+      this.boxRectData[o4 + 2] = scaleX
+      this.boxRectData[o4 + 3] = minW
       this.boxRgbaData[o4] = rC
       this.boxRgbaData[o4 + 1] = gC
       this.boxRgbaData[o4 + 2] = bC
       this.boxRgbaData[o4 + 3] = aC
-      this.boxStyleData[o4] = borderPx
+      this.boxStyleData[o4] = borderParam
       this.boxStyleData[o4 + 1] = fillAlpha
-      this.boxStyleData[o4 + 2] = 0
-      this.boxStyleData[o4 + 3] = 0
+      this.boxStyleData[o4 + 2] = mode
+      this.boxStyleData[o4 + 3] = minH
       boxCount++
     }
 
-    if (showFullSinks) {
-      const pxPerUm = width / Math.max(1, vbW)
-      const baseW = Math.min(26, Math.max(3.8, 3.2 * pxPerUm))
-      const baseH = Math.min(16, Math.max(2.6, 1.8 * pxPerUm))
-      const baseBorder = Math.min(1.6, Math.max(1.0, 0.95 + (zoom - 1) * 0.08))
+    this.cachedLongestMode = !showFullSinks && drawLongestPathSinks
 
+    if (showFullSinks) {
       for (let i = 0; i < s.count; i++) {
         const cid = s.clockId[i]
         if (activeClockIds !== null && !activeClockIds.has(cid)) continue
-        const x = s.xUm[i], y = s.yUm[i]
-        if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
         const flg = s.flags[i]
         const isMacroSink = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
         if (isMacroSink && !view.showMacroSinks) continue
@@ -653,25 +748,23 @@ export class CtsOverlayRenderer {
           ((flg & CTS_SINK_FLAG_SLEW_VIOL) !== 0 && view.colorBy === 'slew')
         )
         const dimmedBySel = selSinkIdx !== null && !isSel && !isHov && !isSibling
-        const macroBaseW = isMacroSink ? Math.max(baseW * 1.45, 7.0) : baseW
-        const macroBaseH = isMacroSink ? Math.max(baseH * 1.45, 5.5) : baseH
-        const wPx = (isSel || isHov) ? Math.max(macroBaseW * 1.5, 9) : (isEmph ? macroBaseW * 1.2 : macroBaseW)
-        const hPx = (isSel || isHov) ? Math.max(macroBaseH * 1.5, 7) : (isEmph ? macroBaseH * 1.2 : macroBaseH)
-        const borderPx = (isSel || isHov)
-          ? 2.1
-          : isMacroSink
-            ? Math.max(1.6, baseBorder * 1.35)
-            : (isEmph ? Math.max(1.5, baseBorder * 1.3) : baseBorder)
+        const macroMul = isMacroSink ? 1.45 : 1.0
+        const emphMul = (isSel || isHov) ? 1.5 : (isEmph ? 1.2 : 1.0)
+        const scaleX = macroMul * emphMul
+        const minW = (isSel || isHov)
+          ? Math.max(9.0, isMacroSink ? 7.0 * 1.5 : 0)
+          : (isMacroSink ? 7.0 * emphMul : 0)
+        const minH = (isSel || isHov)
+          ? Math.max(7.0, isMacroSink ? 5.5 * 1.5 : 0)
+          : (isMacroSink ? 5.5 * emphMul : 0)
+        const mode = (isSel || isHov) ? 3 : isMacroSink ? 2 : (isEmph ? 1 : 0)
+        const borderParam = (isSel || isHov) ? 2.1 : 0
         const strokeAlpha = !active ? 0.10 : dimmedBySel ? 0.22 : (isEmph || isMacroSink ? 0.98 : 0.88)
         const fillAlpha = !active || dimmedBySel ? 0.0 : (isSel ? 0.34 : isMacroSink ? 0.26 : isEmph ? 0.14 : 0.07)
 
-        pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
+        pushParamBox(s.xUm[i], s.yUm[i], scaleX, minW, minH, rgb[0], rgb[1], rgb[2], strokeAlpha, borderParam, fillAlpha, mode)
       }
     } else if (drawLongestPathSinks && longestPathSinkClockMap) {
-      const pxPerUm = width / Math.max(1, vbW)
-      const baseW = Math.min(24, Math.max(3.8, 3.0 * pxPerUm))
-      const baseH = Math.min(15, Math.max(2.8, 1.7 * pxPerUm))
-      const baseBorder = Math.min(1.4, Math.max(0.95, 0.9 + (zoom - 1) * 0.06))
       const lpHasLat = Boolean(longestPathSinkScale?.hasLatency)
       const lpMinLat = longestPathSinkScale ? longestPathSinkScale.minLat : minLat
       const lpLatSpan = longestPathSinkScale ? longestPathSinkScale.latSpan : latSpan
@@ -685,8 +778,6 @@ export class CtsOverlayRenderer {
       for (let i = 0; i < s.count; i++) {
         const ownerCid = longestPathSinkClockMap.get(s.clockId[i])
         if (ownerCid === undefined) continue
-        const x = s.xUm[i], y = s.yUm[i]
-        if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
         const flg = s.flags[i]
         const isMacroSink = (flg & CTS_SINK_FLAG_MACRO_CLK) !== 0
         const arr = s.arrivalPs[i]
@@ -706,34 +797,28 @@ export class CtsOverlayRenderer {
         const dimmedBySel = selSinkIdx !== null && !isSel && !isHov && !isSibling
         const dimmed = dimmedByFocus || dimmedBySel
 
-        const macroBaseW = isMacroSink ? Math.max(baseW * 1.45, 7.0) : baseW
-        const macroBaseH = isMacroSink ? Math.max(baseH * 1.45, 5.5) : baseH
-        const wPx = (isSel || isHov) ? Math.max(macroBaseW * 1.5, 9.5) : macroBaseW
-        const hPx = (isSel || isHov) ? Math.max(macroBaseH * 1.5, 7.5) : macroBaseH
-        const borderPx = (isSel || isHov)
-          ? 2.1
-          : isMacroSink
-            ? Math.max(1.45, baseBorder * 1.25)
-            : baseBorder
-        // Soft heatmap contrast so sink pins/cells clearly show latency gradient
-        // while keeping the bold Longest Path clock route unmistakable on top.
+        const macroMul = isMacroSink ? 1.45 : 1.0
+        const selMul = (isSel || isHov) ? 1.5 : 1.0
+        const scaleX = macroMul * selMul
+        const minW = (isSel || isHov)
+          ? Math.max(9.5, isMacroSink ? 7.0 * 1.5 : 0)
+          : (isMacroSink ? 7.0 : 0)
+        const minH = (isSel || isHov)
+          ? Math.max(7.5, isMacroSink ? 5.5 * 1.5 : 0)
+          : (isMacroSink ? 5.5 : 0)
+        const mode = (isSel || isHov) ? 3 : isMacroSink ? 2 : 0
+        const borderParam = (isSel || isHov) ? 2.1 : 0
         const strokeAlpha = dimmed ? 0.10 : (isSel || isHov ? 0.96 : isMacroSink ? 0.80 : 0.62)
         const fillAlpha = dimmed ? 0.01 : (isSel ? 0.36 : isMacroSink ? 0.28 : 0.16)
 
-        pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], strokeAlpha, borderPx, fillAlpha)
+        pushParamBox(s.xUm[i], s.yUm[i], scaleX, minW, minH, rgb[0], rgb[1], rgb[2], strokeAlpha, borderParam, fillAlpha, mode)
       }
     }
 
     if (view.enabled && view.showClockCells) {
-      const pxPerUm = width / Math.max(1, vbW)
-      const cW = Math.min(24, Math.max(7.0, 4.6 * pxPerUm))
-      const cH = Math.min(16, Math.max(5.0, 3.0 * pxPerUm))
       for (let i = 0; i < nd.count; i++) {
         const cid = nd.clockId[i]
         if (activeClockIds !== null && !activeClockIds.has(cid)) continue
-        const x = nd.xUm[i], y = nd.yUm[i]
-        if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
-
         const nid = nd.nodeId[i]
         const dep = store.getEffectiveDepth(cid, nd.depth[i], view.clockId)
         const role = nd.role[i]
@@ -757,63 +842,189 @@ export class CtsOverlayRenderer {
 
         const isRoot = role === CTS_ROLE_ROOT
         const isFocus = nid === view.selectedNodeId || nid === hoveredNodeId
-        const wPx = isRoot ? cW * 1.35 : cW
-        const hPx = isRoot ? cH * 1.35 : cH
+        const scaleX = isRoot ? 1.35 : 1.0
         const alpha = active || isFocus ? 0.95 : 0.16
-        pushBox(x, y, wPx, hPx, rgb[0], rgb[1], rgb[2], alpha, isRoot ? 2.0 : 1.5, -1.0)
+        pushParamBox(nd.xUm[i], nd.yUm[i], scaleX, 0, 0, rgb[0], rgb[1], rgb[2], alpha, isRoot ? 2.0 : 1.5, -1.0, 4)
         if (isFocus) {
-          pushBox(x, y, wPx + 5, hPx + 5, focusRgb[0], focusRgb[1], focusRgb[2], 0.98, 1.8, 0.0)
+          pushParamBox(nd.xUm[i], nd.yUm[i], scaleX, 5.0, 5.0, focusRgb[0], focusRgb[1], focusRgb[2], 0.98, 1.8, 0.0, 4)
         }
       }
     } else if (view.enabled && (view.selectedNodeId !== null || hoveredNodeId !== null)) {
       for (let i = 0; i < nd.count; i++) {
         const nid = nd.nodeId[i]
         if (nid !== view.selectedNodeId && nid !== hoveredNodeId) continue
-        const x = nd.xUm[i], y = nd.yUm[i]
-        if (x < visX0 || x > visX1 || y < visY0 || y > visY1) continue
-        pushBox(x, y, 12, 9, focusRgb[0], focusRgb[1], focusRgb[2], 0.98, 2.0, -1.0)
+        pushParamBox(nd.xUm[i], nd.yUm[i], 1.0, 12, 9, focusRgb[0], focusRgb[1], focusRgb[2], 0.98, 2.0, -1.0, 5)
       }
     }
 
-    // ── 3. Execute WebGL2 draw (or Canvas2D fallback) ────────────────────────
+    this.cachedWireCount = wireCount
+    this.cachedBoxCount = boxCount
+
+    if (this.glState && !this.use2d) {
+      const { gl, wireSegBuf, wireRgbaBuf, wireWBuf, boxRectBuf, boxRgbaBuf, boxStyleBuf } = this.glState
+      if (wireCount > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, wireSegBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, this.wireSegData.subarray(0, wireCount * 4), gl.STATIC_DRAW)
+        gl.bindBuffer(gl.ARRAY_BUFFER, wireRgbaBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, this.wireRgbaData.subarray(0, wireCount * 4), gl.STATIC_DRAW)
+        gl.bindBuffer(gl.ARRAY_BUFFER, wireWBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, this.wireWData.subarray(0, wireCount), gl.STATIC_DRAW)
+      }
+      if (boxCount > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, boxRectBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, this.boxRectData.subarray(0, boxCount * 4), gl.STATIC_DRAW)
+        gl.bindBuffer(gl.ARRAY_BUFFER, boxRgbaBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, this.boxRgbaData.subarray(0, boxCount * 4), gl.STATIC_DRAW)
+        gl.bindBuffer(gl.ARRAY_BUFFER, boxStyleBuf)
+        gl.bufferData(gl.ARRAY_BUFFER, this.boxStyleData.subarray(0, boxCount * 4), gl.STATIC_DRAW)
+      }
+    }
+  }
+
+  render(store: CtsPackStore, params: CtsRenderParams): void {
+    this.lastStore = store
+    this.lastParams = params
+    const {
+      width,
+      height,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      zoom,
+      view,
+      subtreeNodeIds,
+      hoveredNodeId,
+      hoveredSinkIdx,
+      darkMode = false,
+      longestPathSinkClockMap = null,
+      longestPathSinkScale = null,
+      focusedLongestClockId = null,
+    } = params
+    if (width <= 0 || height <= 0) return
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const fbW = Math.max(1, Math.round(width * dpr))
+    const fbH = Math.max(1, Math.round(height * dpr))
+    if (this.canvas.width !== fbW || this.canvas.height !== fbH) {
+      this.canvas.width = fbW
+      this.canvas.height = fbH
+    }
+
+    const showFullSinks = view.enabled && view.showSinks
+    const drawLongestPathSinks = Boolean(
+      !showFullSinks
+      && view.showLongestPathSinks !== false
+      && longestPathSinkClockMap
+      && longestPathSinkClockMap.size > 0,
+    )
+
+    if (!view.enabled && !drawLongestPathSinks) {
+      this.clear()
+      return
+    }
+
+    const latKey = view.latencyRangePs ? `${view.latencyRangePs[0]}:${view.latencyRangePs[1]}` : ''
+    const skwKey = view.skewRangePs ? `${view.skewRangePs[0]}:${view.skewRangePs[1]}` : ''
+    const nextKey = [
+      view.enabled ? 1 : 0,
+      showFullSinks ? 1 : 0,
+      drawLongestPathSinks ? 1 : 0,
+      view.showTrunkRoutes ? 1 : 0,
+      view.showLeafRoutes ? 1 : 0,
+      view.showClockCells ? 1 : 0,
+      view.showMacroSinks ? 1 : 0,
+      view.highlightNdrShield ? 1 : 0,
+      view.includeDerivedClocks !== false ? 1 : 0,
+      view.subtreeBuckets ?? '',
+      view.clockId ?? '',
+      view.colorBy,
+      view.routeColorBy,
+      view.selectedDepth ?? '',
+      view.selectedBoundId ?? '',
+      view.selectedNodeId ?? '',
+      view.selectedSinkIdx ?? '',
+      hoveredNodeId ?? '',
+      hoveredSinkIdx ?? '',
+      focusedLongestClockId ?? '',
+      darkMode ? 1 : 0,
+      latKey,
+      skwKey,
+    ].join('|')
+
+    if (
+      nextKey !== this.cacheKey
+      || store !== this.cachedStore
+      || subtreeNodeIds !== this.cachedSubtreeSet
+      || longestPathSinkClockMap !== this.cachedLpMap
+      || longestPathSinkScale !== this.cachedLpScale
+    ) {
+      this.cacheKey = nextKey
+      this.cachedStore = store
+      this.cachedSubtreeSet = subtreeNodeIds
+      this.cachedLpMap = longestPathSinkClockMap
+      this.cachedLpScale = longestPathSinkScale
+      this.buildStaticGeometry(store, params, showFullSinks, drawLongestPathSinks)
+    }
+
+    const safeVbW = Math.max(1e-4, vbW)
+    const safeVbH = Math.max(1e-4, vbH)
+    const pxPerUm = width / Math.max(1, vbW)
+    const zoomBoost = Math.min(1.9, Math.max(0.85, Math.sqrt(zoom)))
+    const sinkBaseW = this.cachedLongestMode
+      ? Math.min(24, Math.max(3.8, 3.0 * pxPerUm))
+      : Math.min(26, Math.max(3.8, 3.2 * pxPerUm))
+    const sinkBaseH = this.cachedLongestMode
+      ? Math.min(15, Math.max(2.8, 1.7 * pxPerUm))
+      : Math.min(16, Math.max(2.6, 1.8 * pxPerUm))
+    const sinkBaseBorder = this.cachedLongestMode
+      ? Math.min(1.4, Math.max(0.95, 0.9 + (zoom - 1) * 0.06))
+      : Math.min(1.6, Math.max(1.0, 0.95 + (zoom - 1) * 0.08))
+    const macroMinBorder = this.cachedLongestMode ? 1.45 : 1.6
+    const macroBorderMul = this.cachedLongestMode ? 1.25 : 1.35
+    const cW = Math.min(24, Math.max(7.0, 4.6 * pxPerUm))
+    const cH = Math.min(16, Math.max(5.0, 3.0 * pxPerUm))
+    const cellFillRgb: [number, number, number] = darkMode ? [0.078, 0.125, 0.192] : [1.0, 1.0, 1.0]
+
+    // ── Execute GPU draw (zero CPU iteration & zero VBO upload on pan/zoom) ──
     if (this.glState && !this.use2d) {
       const st = this.glState
       const { gl } = st
+      const scaleX = fbW / safeVbW
+      const scaleY = fbH / safeVbH
+      const invFbW2 = 2.0 / fbW
+      const invFbH2 = 2.0 / fbH
+
       gl.viewport(0, 0, fbW, fbH)
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT)
       gl.enable(gl.BLEND)
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
-      if (wireCount > 0) {
+      if (this.cachedWireCount > 0) {
         gl.useProgram(st.wireProg)
-        gl.uniform4f(gl.getUniformLocation(st.wireProg, 'u_vb'), vbX, vbY, vbW, vbH)
-        gl.uniform2f(gl.getUniformLocation(st.wireProg, 'u_viewportPx'), fbW, fbH)
-        gl.uniform1f(gl.getUniformLocation(st.wireProg, 'u_dpr'), dpr)
+        gl.uniform2f(st.wLoc.vbOrigin, vbX, vbY)
+        gl.uniform2f(st.wLoc.camScale, scaleX, scaleY)
+        gl.uniform2f(st.wLoc.viewportPx, fbW, fbH)
+        gl.uniform2f(st.wLoc.invViewport2, invFbW2, invFbH2)
+        gl.uniform1f(st.wLoc.dpr, dpr)
+        gl.uniform1f(st.wLoc.zoomBoost, zoomBoost)
         gl.bindVertexArray(st.wireVao)
-        gl.bindBuffer(gl.ARRAY_BUFFER, st.wireSegBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, this.wireSegData.subarray(0, wireCount * 4), gl.DYNAMIC_DRAW)
-        gl.bindBuffer(gl.ARRAY_BUFFER, st.wireRgbaBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, this.wireRgbaData.subarray(0, wireCount * 4), gl.DYNAMIC_DRAW)
-        gl.bindBuffer(gl.ARRAY_BUFFER, st.wireWBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, this.wireWData.subarray(0, wireCount), gl.DYNAMIC_DRAW)
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, wireCount)
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.cachedWireCount)
       }
 
-      if (boxCount > 0) {
+      if (this.cachedBoxCount > 0) {
         gl.useProgram(st.boxProg)
-        gl.uniform4f(gl.getUniformLocation(st.boxProg, 'u_vb'), vbX, vbY, vbW, vbH)
-        gl.uniform2f(gl.getUniformLocation(st.boxProg, 'u_viewportPx'), fbW, fbH)
-        gl.uniform1f(gl.getUniformLocation(st.boxProg, 'u_dpr'), dpr)
-        gl.uniform3f(gl.getUniformLocation(st.boxProg, 'u_cellFillRgb'), cellFillRgb[0], cellFillRgb[1], cellFillRgb[2])
+        gl.uniform2f(st.bLoc.vbOrigin, vbX, vbY)
+        gl.uniform2f(st.bLoc.camScale, scaleX, scaleY)
+        gl.uniform2f(st.bLoc.viewportPx, fbW, fbH)
+        gl.uniform2f(st.bLoc.invViewport2, invFbW2, invFbH2)
+        gl.uniform1f(st.bLoc.dpr, dpr)
+        gl.uniform4f(st.bLoc.sinkBase, sinkBaseW, sinkBaseH, sinkBaseBorder, macroMinBorder)
+        gl.uniform3f(st.bLoc.clkBase, cW, cH, macroBorderMul)
+        gl.uniform3f(st.bLoc.cellFillRgb, cellFillRgb[0], cellFillRgb[1], cellFillRgb[2])
         gl.bindVertexArray(st.boxVao)
-        gl.bindBuffer(gl.ARRAY_BUFFER, st.boxRectBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, this.boxRectData.subarray(0, boxCount * 4), gl.DYNAMIC_DRAW)
-        gl.bindBuffer(gl.ARRAY_BUFFER, st.boxRgbaBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, this.boxRgbaData.subarray(0, boxCount * 4), gl.DYNAMIC_DRAW)
-        gl.bindBuffer(gl.ARRAY_BUFFER, st.boxStyleBuf)
-        gl.bufferData(gl.ARRAY_BUFFER, this.boxStyleData.subarray(0, boxCount * 4), gl.DYNAMIC_DRAW)
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, boxCount)
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.cachedBoxCount)
       }
 
       gl.bindVertexArray(null)
@@ -824,30 +1035,59 @@ export class CtsOverlayRenderer {
     const ctx = this.canvas.getContext('2d')
     if (!ctx) return
     ctx.clearRect(0, 0, fbW, fbH)
-    const toSx = (ux: number) => ((ux - vbX) / vbW) * fbW
-    const toSy = (uy: number) => ((-uy - vbY) / vbH) * fbH
+    const sx = fbW / safeVbW
+    const sy = fbH / safeVbH
+    const toSx = (ux: number) => (ux - vbX) * sx
+    const toSy = (uy: number) => (-uy - vbY) * sy
 
-    for (let i = 0; i < wireCount; i++) {
+    for (let i = 0; i < this.cachedWireCount; i++) {
       const o4 = i * 4
+      const x0 = toSx(this.wireSegData[o4])
+      const y0 = toSy(this.wireSegData[o4 + 1])
+      const x1 = toSx(this.wireSegData[o4 + 2])
+      const y1 = toSy(this.wireSegData[o4 + 3])
+      if (Math.max(x0, x1) < -4 || Math.min(x0, x1) > fbW + 4 || Math.max(y0, y1) < -4 || Math.min(y0, y1) > fbH + 4) continue
       ctx.strokeStyle = `rgba(${Math.round(this.wireRgbaData[o4] * 255)},${Math.round(this.wireRgbaData[o4 + 1] * 255)},${Math.round(this.wireRgbaData[o4 + 2] * 255)},${this.wireRgbaData[o4 + 3]})`
-      ctx.lineWidth = Math.max(1, this.wireWData[i] * dpr)
+      ctx.lineWidth = Math.max(1, this.wireWData[i] * zoomBoost * dpr)
       ctx.beginPath()
-      ctx.moveTo(toSx(this.wireSegData[o4]), toSy(this.wireSegData[o4 + 1]))
-      ctx.lineTo(toSx(this.wireSegData[o4 + 2]), toSy(this.wireSegData[o4 + 3]))
+      ctx.moveTo(x0, y0)
+      ctx.lineTo(x1, y1)
       ctx.stroke()
     }
-    for (let i = 0; i < boxCount; i++) {
+    for (let i = 0; i < this.cachedBoxCount; i++) {
       const o4 = i * 4
       const cx = toSx(this.boxRectData[o4])
       const cy = toSy(this.boxRectData[o4 + 1])
-      const bw = this.boxRectData[o4 + 2] * dpr
-      const bh = this.boxRectData[o4 + 3] * dpr
+      const scaleX = this.boxRectData[o4 + 2]
+      const minW = this.boxRectData[o4 + 3]
+      const borderParam = this.boxStyleData[o4]
+      const fA = this.boxStyleData[o4 + 1]
+      const mode = Math.round(this.boxStyleData[o4 + 2])
+      const minH = this.boxStyleData[o4 + 3]
+      let cssW: number
+      let cssH: number
+      let cssB: number
+      if (mode <= 3) {
+        cssW = Math.max(sinkBaseW * scaleX, minW)
+        cssH = Math.max(sinkBaseH * scaleX, minH)
+        cssB = mode === 0 ? sinkBaseBorder : mode === 1 ? Math.max(1.5, sinkBaseBorder * 1.3) : mode === 2 ? Math.max(macroMinBorder, sinkBaseBorder * macroBorderMul) : borderParam
+      } else if (mode === 4) {
+        cssW = cW * scaleX + minW
+        cssH = cH * scaleX + minH
+        cssB = borderParam
+      } else {
+        cssW = minW
+        cssH = minH
+        cssB = borderParam
+      }
+      const bw = Math.max(3, cssW * dpr)
+      const bh = Math.max(3, cssH * dpr)
+      if (cx + bw * 0.5 < -2 || cx - bw * 0.5 > fbW + 2 || cy + bh * 0.5 < -2 || cy - bh * 0.5 > fbH + 2) continue
       const rC = Math.round(this.boxRgbaData[o4] * 255)
       const gC = Math.round(this.boxRgbaData[o4 + 1] * 255)
       const bC = Math.round(this.boxRgbaData[o4 + 2] * 255)
       const aC = this.boxRgbaData[o4 + 3]
-      const bPx = this.boxStyleData[o4] * dpr
-      const fA = this.boxStyleData[o4 + 1]
+      const bPx = Math.max(1, cssB * dpr)
       if (fA < 0) {
         ctx.fillStyle = `rgba(${Math.round(cellFillRgb[0] * 255)},${Math.round(cellFillRgb[1] * 255)},${Math.round(cellFillRgb[2] * 255)},${Math.min(0.92, aC)})`
         ctx.fillRect(cx - bw * 0.5, cy - bh * 0.5, bw, bh)
@@ -856,7 +1096,7 @@ export class CtsOverlayRenderer {
         ctx.fillRect(cx - bw * 0.5, cy - bh * 0.5, bw, bh)
       }
       ctx.strokeStyle = `rgba(${rC},${gC},${bC},${aC})`
-      ctx.lineWidth = Math.max(1, bPx)
+      ctx.lineWidth = bPx
       ctx.strokeRect(cx - bw * 0.5, cy - bh * 0.5, bw, bh)
     }
   }

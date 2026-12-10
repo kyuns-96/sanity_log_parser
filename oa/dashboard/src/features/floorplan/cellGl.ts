@@ -109,6 +109,11 @@ void main() {
   float sx1 = (p0.x + sz.x - u_vb.x) / u_vb.z * u_viewportPx.x;
   float syTop = (-(p0.y + sz.y) - u_vb.y) / u_vb.w * u_viewportPx.y;
   float syBot = (-p0.y - u_vb.y) / u_vb.w * u_viewportPx.y;
+  if (sx1 < -1.0 || sx0 > u_viewportPx.x + 1.0 || syBot < -1.0 || syTop > u_viewportPx.y + 1.0) {
+    v_weight = 0.0;
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
 
   float trueW = max(sx1 - sx0, 1e-6);
   float trueH = max(syBot - syTop, 1e-6);
@@ -300,6 +305,12 @@ void main() {
   float sx1 = (p0.x + sz.x - u_vb.x) / u_vb.z * u_viewportPx.x;
   float syTop = (-(p0.y + sz.y) - u_vb.y) / u_vb.w * u_viewportPx.y;
   float syBot = (-p0.y - u_vb.y) / u_vb.w * u_viewportPx.y;
+  if (sx1 < -1.0 || sx0 > u_viewportPx.x + 1.0 || syBot < -1.0 || syTop > u_viewportPx.y + 1.0) {
+    v_localPx = vec2(0.0);
+    v_sizePx = vec2(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
 
   float drawW = max(sx1 - sx0, 1.0);
   float drawH = max(syBot - syTop, 1.0);
@@ -446,6 +457,8 @@ export class CellPlacementRenderer {
   private uBlur: Record<string, WebGLUniformLocation | null> = {}
   private uComposite: Record<string, WebGLUniformLocation | null> = {}
   private uCellBorder: Record<string, WebGLUniformLocation | null> = {}
+  private lastRenderStore: CellPackStore | null = null
+  private lastRenderParams: CellRenderParams | null = null
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
@@ -457,7 +470,8 @@ export class CellPlacementRenderer {
         antialias: false,
         depth: false,
         stencil: false,
-        preserveDrawingBuffer: true,
+        preserveDrawingBuffer: false,
+        powerPreference: 'high-performance',
       })
       if (gl && (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) {
         this.gl = gl
@@ -575,6 +589,15 @@ export class CellPlacementRenderer {
     }
     this.gl = null
     this.ctx2d = null
+    this.lastRenderStore = null
+    this.lastRenderParams = null
+  }
+
+  /** Synchronously re-render the last frame into the backbuffer (used right before canvas snapshot readback). */
+  redrawLast(): void {
+    if (this.lastRenderParams) {
+      this.render(this.lastRenderStore, this.lastRenderParams)
+    }
   }
 
   private syncPack(index: CellPackIndex): void {
@@ -704,6 +727,8 @@ export class CellPlacementRenderer {
   }
 
   render(store: CellPackStore | null, params: CellRenderParams): CellRenderMode {
+    this.lastRenderStore = store
+    this.lastRenderParams = params
     const { width, height, vbX, vbY, vbW, vbH, k, layers, backgroundOutline, onDataReady } = params
     const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
     const fbW = Math.max(1, Math.round(width * dpr))

@@ -60,6 +60,8 @@ export interface CaptureCanvasContext {
   hasCellPaintOverlay?: boolean
   detailCanvas: HTMLCanvasElement | null
   ctsGlCanvas: HTMLCanvasElement | null
+  /** Synchronously re-renders WebGL canvases before drawImage when preserveDrawingBuffer is false. */
+  onBeforeGlComposite?: () => void
   stageSize: { w: number; h: number }
   ctsPackStore?: CtsPackStore | null
   ctsView?: CtsViewState | null
@@ -104,6 +106,7 @@ export async function captureFloorplanCanvasSnapshot(
     hasCellPaintOverlay,
     detailCanvas,
     ctsGlCanvas,
+    onBeforeGlComposite,
     stageSize,
     ctsPackStore,
     ctsView,
@@ -239,6 +242,7 @@ export async function captureFloorplanCanvasSnapshot(
       ctx.fillStyle = paper
       ctx.fillRect(0, 0, outW, outH)
       ctx.drawImage(img, 0, 0, outW, stageOutH)
+      onBeforeGlComposite?.()
 
       const cellCanvas = cellPackStore ? cellGlCanvasRef.current : detailCanvasRef.current
       const hasCellDraw = cellHighlightLayers.length > 0 || moduleLayers.length > 0 || allLegacyShapes.length > 0 || (Boolean(cellPackStore) && layers.cellOutline && !hasCtsFooter)
