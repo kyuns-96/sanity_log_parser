@@ -150,6 +150,7 @@ export interface RemoteCellSearchRequest {
   y_um?: number
   max_dist_um?: number
   parent_prefixes?: string[]
+  include_neighbors?: boolean
   limit?: number
   max_blocks?: number
 }
@@ -380,6 +381,10 @@ export class CellNamePackStore {
     this.cacheBytes = 0
   }
 
+  get isRemote(): boolean {
+    return Boolean(this.serverSearch)
+  }
+
   private toRemoteEntry(it: RemoteCellSearchItem): ResolvedCellNameEntry {
     const entry: ResolvedCellNameEntry = {
       fullPath: it.name,
@@ -391,7 +396,7 @@ export class CellNamePackStore {
     }
     this.remoteRecent.delete(entry.fullPath)
     this.remoteRecent.set(entry.fullPath, entry)
-    if (this.remoteRecent.size > 256) {
+    if (this.remoteRecent.size > 512) {
       const oldest = this.remoteRecent.keys().next().value as string | undefined
       if (oldest !== undefined) this.remoteRecent.delete(oldest)
     }
@@ -1096,11 +1101,16 @@ export class CellNamePackStore {
           max_dist_um: Math.max(0.01, Math.min(100_000, maxDistUm)),
           kind_filter: opts?.kindFilter ?? 'all',
           parent_prefixes: (opts?.preferredPrefixes || []).slice(0, 16),
+          include_neighbors: true,
           max_blocks: Math.max(1, Math.min(24, opts?.maxBlocks ?? 12)),
         },
         signal,
       )
-      return resp.items.length > 0 ? this.toRemoteEntry(resp.items[0]) : null
+      if (!resp.items.length) return null
+      for (let i = resp.items.length - 1; i >= 1; i--) {
+        this.toRemoteEntry(resp.items[i])
+      }
+      return this.toRemoteEntry(resp.items[0])
     }
     if (!this.index.blocks.length) return null
     const { preferredIdx, otherIdx, prefs, wantMask } = this.collectSpatialCandidates(xUm, yUm, maxDistUm, opts)

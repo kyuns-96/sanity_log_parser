@@ -311,7 +311,7 @@ export function useFloorplanCellHover({
               return updated
             })
           })
-      }, 110)
+      }, store.isRemote ? 260 : 110)
     }
   }
 

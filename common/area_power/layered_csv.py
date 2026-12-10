@@ -1,11 +1,13 @@
 """Layered CSV helpers: 26-column Power-only parsing, 85→26 auto-stripping, and merge reconstruction."""
 from __future__ import annotations
 
+from collections import OrderedDict
 import csv
 import gzip
 from hashlib import sha256
 import io
 from decimal import Decimal, localcontext
+import threading
 from typing import Any
 
 from common.area_power.binary_pack import (
@@ -434,19 +436,59 @@ def _load_hierarchy_paths_and_metrics(
     return metadata, hiers, cols, power_by_path
 
 
-def query_layered_hierarchy(
+_HIER_CACHE_LOCK = threading.Lock()
+_HIER_CACHE: OrderedDict[tuple[str, str, bool], dict[str, Any]] = OrderedDict()
+_HIER_CACHE_MAX_ITEMS = 4
+
+
+def _hier_cache_key(upload: dict[str, Any], include_metrics: bool) -> tuple[str, str, bool] | None:
+    uid = upload.get("id")
+    if uid is None:
+        return None
+    sha_val = upload.get("original_sha256")
+    if isinstance(sha_val, (bytes, bytearray, memoryview)):
+        sha_hex = bytes(sha_val).hex()
+    elif isinstance(sha_val, str) and sha_val:
+        sha_hex = sha_val
+    else:
+        return None
+    return (str(uid), sha_hex, bool(include_metrics))
+
+
+def _get_cached_hierarchy(upload: dict[str, Any], include_metrics: bool) -> dict[str, Any] | None:
+    key = _hier_cache_key(upload, include_metrics)
+    if key is None:
+        return None
+    with _HIER_CACHE_LOCK:
+        hit = _HIER_CACHE.get(key)
+        if hit is not None:
+            _HIER_CACHE.move_to_end(key)
+            return hit
+        # A cached entry with include_metrics=True also satisfies include_metrics=False queries!
+        if not include_metrics:
+            mkey = (key[0], key[1], True)
+            hit_m = _HIER_CACHE.get(mkey)
+            if hit_m is not None:
+                _HIER_CACHE.move_to_end(mkey)
+                return hit_m
+    return None
+
+
+def has_cached_hierarchy(upload: dict[str, Any], *, include_metrics: bool = False) -> bool:
+    """Return True if this upload's hierarchy index is already warm in the bounded LRU cache."""
+    return _get_cached_hierarchy(upload, include_metrics) is not None
+
+
+def _get_or_build_hierarchy_index(
     upload: dict[str, Any],
     maximum: int,
     *,
-    base_upload: dict[str, Any] | None = None,
-    parent: str | None = None,
-    search: str = "",
-    exact_path: str | None = None,
-    offset: int = 0,
-    limit: int = 50,
-    include_metrics: bool = False,
+    base_upload: dict[str, Any] | None,
+    include_metrics: bool,
 ) -> dict[str, Any]:
-    """Bounded, low-RAM hierarchy search & 1-depth lazy tree query (never dumps full CSV tree)."""
+    cached = _get_cached_hierarchy(upload, include_metrics)
+    if cached is not None:
+        return cached
     metadata, hiers, cols, power_by_path = _load_hierarchy_paths_and_metrics(
         upload,
         maximum,
@@ -473,6 +515,58 @@ def query_layered_hierarchy(
         depth_of.append(d)
         if par is not None:
             child_counts[par] = child_counts.get(par, 0) + 1
+    entry: dict[str, Any] = {
+        "sep": sep,
+        "hiers": hiers,
+        "path_set": path_set,
+        "parent_of": parent_of,
+        "depth_of": depth_of,
+        "child_counts": child_counts,
+        "max_depth": max_depth,
+        "cols": cols if include_metrics else {},
+        "power_by_path": power_by_path if include_metrics else None,
+    }
+    key = _hier_cache_key(upload, include_metrics)
+    if key is not None:
+        with _HIER_CACHE_LOCK:
+            _HIER_CACHE[key] = entry
+            _HIER_CACHE.move_to_end(key)
+            # Evict the metrics-less duplicate of the same upload when metrics version is stored
+            if include_metrics:
+                _HIER_CACHE.pop((key[0], key[1], False), None)
+            while len(_HIER_CACHE) > _HIER_CACHE_MAX_ITEMS:
+                _HIER_CACHE.popitem(last=False)
+    return entry
+
+
+def query_layered_hierarchy(
+    upload: dict[str, Any],
+    maximum: int,
+    *,
+    base_upload: dict[str, Any] | None = None,
+    parent: str | None = None,
+    search: str = "",
+    exact_path: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
+    include_metrics: bool = False,
+) -> dict[str, Any]:
+    """Bounded, low-RAM hierarchy search & 1-depth lazy tree query (never dumps full CSV tree)."""
+    idx_data = _get_or_build_hierarchy_index(
+        upload,
+        maximum,
+        base_upload=base_upload,
+        include_metrics=include_metrics,
+    )
+    sep = idx_data["sep"]
+    hiers = idx_data["hiers"]
+    path_set = idx_data["path_set"]
+    parent_of = idx_data["parent_of"]
+    depth_of = idx_data["depth_of"]
+    child_counts = idx_data["child_counts"]
+    max_depth = idx_data["max_depth"]
+    cols = idx_data["cols"]
+    power_by_path = idx_data["power_by_path"]
 
     exact_match = (exact_path in path_set) if exact_path is not None else False
     q_terms = [t for t in search.strip().lower().split() if t]
@@ -543,21 +637,20 @@ def validate_layered_hierarchy_paths(
     base_upload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fast low-RAM existence validation for correspondence mapping drafts/CSV imports."""
-    metadata, hiers, _, _ = _load_hierarchy_paths_and_metrics(
+    idx_data = _get_or_build_hierarchy_index(
         upload,
         maximum,
         base_upload=base_upload,
         include_metrics=False,
     )
-    sep = metadata.hierarchy_separator or "/"
-    path_set = set(hiers)
-    max_depth = max((p.count(sep) for p in hiers), default=0)
+    sep = idx_data["sep"]
+    path_set = idx_data["path_set"]
     missing = [p for p in paths if p not in path_set]
     return {
         "upload_id": upload["id"],
         "hierarchy_separator": sep,
-        "total_count": len(hiers),
-        "max_depth": max_depth,
+        "total_count": len(idx_data["hiers"]),
+        "max_depth": idx_data["max_depth"],
         "missing": missing,
     }
 

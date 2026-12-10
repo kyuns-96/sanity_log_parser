@@ -7,8 +7,10 @@
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from hashlib import sha256
 import threading
+import time
 from typing import Any, Literal
 from uuid import UUID
 
@@ -38,6 +40,7 @@ from common.timing import (
     parse_qor_csv,
     query_timing_pack_endpoints,
     read_timing_pack_trace,
+    unpack_timing_pack_header,
 )
 from common.timing.ingest import (
     TimingPackIngestInput,
@@ -57,12 +60,30 @@ def _tm_spec_dedupe_key(project_id: UUID, block_id: UUID) -> bytes:
     return digest(dumps(["tm_spec", str(project_id), str(block_id)]))
 
 
+_artifact_table_exists_cache: dict[tuple[str, str], tuple[bool, float]] = {}
+_artifact_table_exists_lock = threading.Lock()
+
+
 def _artifact_table_exists(conn: Any, schema: str) -> bool:
+    info = getattr(conn, "info", None)
+    dsn_key = str(getattr(info, "dsn", "") or "")
+    key = (dsn_key, schema)
+    now = time.monotonic()
+    with _artifact_table_exists_lock:
+        hit = _artifact_table_exists_cache.get(key)
+        if hit is not None and hit[1] > now:
+            return hit[0]
     row = conn.execute(
         "SELECT to_regclass(%s) IS NOT NULL AS exists",
         (f"{schema}.di_design_artifact",),
     ).fetchone()
-    return bool(row and row["exists"])
+    ok = bool(row and row["exists"])
+    ttl = 300.0 if ok else 5.0
+    with _artifact_table_exists_lock:
+        if len(_artifact_table_exists_cache) >= 64:
+            _artifact_table_exists_cache.clear()
+        _artifact_table_exists_cache[key] = (ok, now + ttl)
+    return ok
 
 
 def get_timing_workspace(
@@ -253,10 +274,16 @@ def get_timing_version_detail(service: Any, tm_summary_id: UUID) -> dict[str, An
 
 
 _TIMING_DECODE_SEMAPHORE = threading.Semaphore(2)
+_TIMING_PACK_CACHE_LOCK = threading.Lock()
+_TIMING_PACK_CACHE: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
+_TIMING_PACK_CACHE_MAX_ITEMS = 3
+_TIMING_PACK_CACHE_MAX_BYTES = 32 * 1024 * 1024
 
 
-def _load_authorized_timing_pack_bytes(service: Any, tm_summary_id: UUID) -> bytes:
-    """Authorize `tm_summary_id` and return decrypted `DATIM1` bytes (raises 404 if missing)."""
+def _load_authorized_timing_pack_unpacked(service: Any, tm_summary_id: UUID) -> dict[str, Any]:
+    """Authorize `tm_summary_id` and return unpacked `DATIM1` header+body using bounded 32 MiB LRU."""
+    schema = service.db.raw.settings.db_schema
+    tbl = sql.Identifier(schema, "di_design_artifact")
     with service.db.connect() as conn:
         row = service.db.record(conn, tm_summary_id, kind="tm_summary")
         proj = service.db.record(conn, row["project_id"], kind="project")
@@ -265,7 +292,51 @@ def _load_authorized_timing_pack_bytes(service: Any, tm_summary_id: UUID) -> byt
         if not isinstance(tp, dict) or not tp.get("artifact_id"):
             raise DomainError("No DATIM1 timing pack is attached to this version.", code="not_found", status_code=404)
         art_id = UUID(str(tp["artifact_id"]))
-    return read_timing_artifact_binary(service, art_id)["bytes"]
+        if not _artifact_table_exists(conn, schema):
+            raise DomainError("Design artifact table is not provisioned.", code="not_found", status_code=404)
+        meta_row = conn.execute(
+            sql.SQL(
+                "SELECT area_project_id, sha256 FROM {} "
+                "WHERE id=%s AND artifact_kind='timing_map' AND state='active'"
+            ).format(tbl),
+            (art_id,),
+        ).fetchone()
+        if not meta_row:
+            raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+        if meta_row["area_project_id"]:
+            art_proj = service.db.record(conn, meta_row["area_project_id"], kind="project")
+            service.authorize(conn, art_proj, write=False)
+        elif not service.access.development:
+            raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+        sha_hex = bytes(meta_row["sha256"]).hex()
+        ck = (schema, str(art_id), sha_hex)
+        with _TIMING_PACK_CACHE_LOCK:
+            hit = _TIMING_PACK_CACHE.get(ck)
+            if hit is not None:
+                _TIMING_PACK_CACHE.move_to_end(ck)
+                return hit
+        blob_row = conn.execute(
+            sql.SQL(
+                "SELECT artifact_bytes FROM {} WHERE id=%s AND artifact_kind='timing_map' AND state='active'"
+            ).format(tbl),
+            (art_id,),
+        ).fetchone()
+        if not blob_row or blob_row.get("artifact_bytes") is None:
+            raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
+        raw = decrypt_blob(blob_row["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
+    unpacked = unpack_timing_pack_header(raw)
+    body_len = len(unpacked.get("_raw_body") or b"")
+    if body_len <= _TIMING_PACK_CACHE_MAX_BYTES:
+        with _TIMING_PACK_CACHE_LOCK:
+            _TIMING_PACK_CACHE[ck] = unpacked
+            _TIMING_PACK_CACHE.move_to_end(ck)
+            while len(_TIMING_PACK_CACHE) > _TIMING_PACK_CACHE_MAX_ITEMS or sum(
+                len(v.get("_raw_body") or b"") for v in _TIMING_PACK_CACHE.values()
+            ) > _TIMING_PACK_CACHE_MAX_BYTES:
+                if len(_TIMING_PACK_CACHE) <= 1:
+                    break
+                _TIMING_PACK_CACHE.popitem(last=False)
+    return unpacked
 
 
 def query_timing_version_endpoints(
@@ -281,9 +352,9 @@ def query_timing_version_endpoints(
     limit: int = 50,
 ) -> dict[str, Any]:
     with _TIMING_DECODE_SEMAPHORE:
-        raw = _load_authorized_timing_pack_bytes(service, tm_summary_id)
+        unpacked = _load_authorized_timing_pack_unpacked(service, tm_summary_id)
         return query_timing_pack_endpoints(
-            raw,
+            unpacked,
             scenario=scenario,
             check_type=check_type,
             path_group=path_group,
@@ -300,8 +371,8 @@ def get_timing_version_trace(
     trace_index: int,
 ) -> dict[str, Any]:
     with _TIMING_DECODE_SEMAPHORE:
-        raw = _load_authorized_timing_pack_bytes(service, tm_summary_id)
-        return read_timing_pack_trace(raw, trace_index)
+        unpacked = _load_authorized_timing_pack_unpacked(service, tm_summary_id)
+        return read_timing_pack_trace(unpacked, trace_index)
 
 
 def diff_timing_versions(
@@ -314,9 +385,9 @@ def diff_timing_versions(
     limit: int = 100,
 ) -> dict[str, Any]:
     with _TIMING_DECODE_SEMAPHORE:
-        base_raw = _load_authorized_timing_pack_bytes(service, baseline_tm_summary_id)
-        curr_raw = _load_authorized_timing_pack_bytes(service, tm_summary_id)
-        return diff_timing_packs(base_raw, curr_raw, status=status, offset=offset, limit=limit)
+        base_unpacked = _load_authorized_timing_pack_unpacked(service, baseline_tm_summary_id)
+        curr_unpacked = _load_authorized_timing_pack_unpacked(service, tm_summary_id)
+        return diff_timing_packs(base_unpacked, curr_unpacked, status=status, offset=offset, limit=limit)
 
 
 def read_timing_artifact_binary(service: Any, artifact_id: UUID) -> dict[str, Any]:

@@ -16,6 +16,7 @@ import os
 import re
 import struct
 import threading
+import time
 from typing import Any, Literal, Mapping, Sequence
 from uuid import UUID, uuid4
 
@@ -295,9 +296,27 @@ class ConfluencePublishOptionsInput(BaseModel):
     user_bounds_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
 
 
+_artifact_table_exists_cache: dict[tuple[str, str], tuple[bool, float]] = {}
+_artifact_table_exists_lock = threading.Lock()
+
+
 def _artifact_table_exists(conn: Any, schema: str) -> bool:
+    info = getattr(conn, "info", None)
+    dsn_key = str(getattr(info, "dsn", "") or "")
+    key = (dsn_key, schema)
+    now = time.monotonic()
+    with _artifact_table_exists_lock:
+        hit = _artifact_table_exists_cache.get(key)
+        if hit is not None and hit[1] > now:
+            return hit[0]
     row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
-    return bool(row and row["ok"])
+    ok = bool(row and row["ok"])
+    ttl = 300.0 if ok else 5.0
+    with _artifact_table_exists_lock:
+        if len(_artifact_table_exists_cache) >= 64:
+            _artifact_table_exists_cache.clear()
+        _artifact_table_exists_cache[key] = (ok, now + ttl)
+    return ok
 
 
 def _load_checklist_template(service: Any, conn: Any, project_id: UUID) -> dict[str, Any]:
@@ -1250,6 +1269,90 @@ def _decompress_gzip_bounded(data: bytes, max_bytes: int = 32 * 1024 * 1024) -> 
     return b"".join(parts)
 
 
+def _coalesce_plain_slices(
+    slices: Sequence[tuple[int, int]],
+    total_len: int,
+    *,
+    merge_gap: int = 32_768,
+    max_span: int = 2_097_152,
+) -> tuple[list[tuple[int, int]], list[tuple[int, int, int]]]:
+    """Coalesce nearby plaintext byte slices into minimal contiguous DB read spans."""
+    clamped: list[tuple[int, int]] = []
+    for off, length in slices:
+        if off >= total_len:
+            raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
+        eff_len = min(length, total_len - off)
+        clamped.append((off, off + eff_len))
+    ordered = sorted(set(clamped))
+    spans: list[tuple[int, int]] = []
+    for start, end in ordered:
+        if not spans:
+            spans.append((start, end))
+            continue
+        ps, pe = spans[-1]
+        if start <= pe + merge_gap and max(pe, end) - ps <= max_span:
+            spans[-1] = (ps, max(pe, end))
+        else:
+            spans.append((start, end))
+    mapping: list[tuple[int, int, int]] = []
+    for start, end in clamped:
+        lo, hi = 0, len(spans) - 1
+        found = 0
+        while lo <= hi:
+            mid = (lo + hi) >> 1
+            ss, se = spans[mid]
+            if start < ss:
+                hi = mid - 1
+            elif start >= se:
+                lo = mid + 1
+            else:
+                found = mid
+                break
+        mapping.append((found, start - spans[found][0], end - start))
+    return [(s, e - s) for s, e in spans], mapping
+
+
+def _fetch_bytea_spans_single_query(
+    conn: Any,
+    tbl: Any,
+    artifact_id: UUID,
+    spans: Sequence[tuple[int, int]],
+) -> list[bytes]:
+    """Fetch 1..N `(offset_0based, length)` bytea spans in a single PostgreSQL round-trip."""
+    if not spans:
+        return []
+    if len(spans) == 1:
+        off, ln = spans[0]
+        srow = conn.execute(
+            sql.SQL("SELECT substring(artifact_bytes FROM %s FOR %s) AS part_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
+            (off + 1, ln, artifact_id),
+        ).fetchone()
+        if not srow or srow.get("part_bytes") is None:
+            raise DomainError("Artifact not found.", code="not_found", status_code=404)
+        return [bytes(srow["part_bytes"])]
+    offs_1 = [int(off) + 1 for off, _ in spans]
+    lens = [int(ln) for _, ln in spans]
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT s.idx, substring(a.artifact_bytes FROM s.off FOR s.len) AS part_bytes "
+            "FROM {} a "
+            "CROSS JOIN LATERAL unnest(%s::int[], %s::int[]) WITH ORDINALITY AS s(off, len, idx) "
+            "WHERE a.id=%s AND a.state='active' "
+            "ORDER BY s.idx"
+        ).format(tbl),
+        (offs_1, lens, artifact_id),
+    ).fetchall()
+    if len(rows) != len(spans):
+        raise DomainError("Artifact not found.", code="not_found", status_code=404)
+    out: list[bytes] = []
+    for r in rows:
+        pb = r.get("part_bytes")
+        if pb is None:
+            raise DomainError("Artifact not found.", code="not_found", status_code=404)
+        out.append(bytes(pb))
+    return out
+
+
 def _read_artifact_slices_in_conn(
     conn: Any,
     schema: str,
@@ -1313,29 +1416,19 @@ def _read_artifact_slices_in_conn(
             hdr = parse_blob_header(head)
             total_len = hdr.plaintext_len
             spans = plan_encrypted_chunk_spans(hdr, slices)
-            spans_with_bytes = []
-            for span in spans:
-                srow = conn.execute(
-                    sql.SQL("SELECT substring(artifact_bytes FROM %s FOR %s) AS part_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
-                    (span.ct_offset + 1, span.ct_length, artifact_id),
-                ).fetchone()
-                if not srow or srow.get("part_bytes") is None:
-                    raise DomainError("Artifact not found.", code="not_found", status_code=404)
-                spans_with_bytes.append((span, bytes(srow["part_bytes"])))
+            span_blobs = _fetch_bytea_spans_single_query(
+                conn,
+                tbl,
+                artifact_id,
+                [(sp.ct_offset, sp.ct_length) for sp in spans],
+            )
+            spans_with_bytes = list(zip(spans, span_blobs))
             out_slices = decrypt_encrypted_chunk_spans(hdr, spans_with_bytes, slices, aad=AAD_ARTIFACT_BYTES)
         else:
             total_len = int(meta_row["stored_length"] or 0)
-            out_slices = []
-            for off, length in slices:
-                if off >= total_len:
-                    raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
-                srow = conn.execute(
-                    sql.SQL("SELECT substring(artifact_bytes FROM %s FOR %s) AS part_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
-                    (off + 1, length, artifact_id),
-                ).fetchone()
-                if not srow or srow.get("part_bytes") is None:
-                    raise DomainError("Artifact not found.", code="not_found", status_code=404)
-                out_slices.append(bytes(srow["part_bytes"]))
+            merged_spans, mapping = _coalesce_plain_slices(slices, total_len)
+            span_blobs = _fetch_bytea_spans_single_query(conn, tbl, artifact_id, merged_spans)
+            out_slices = [span_blobs[si][rel : rel + ln] for si, rel, ln in mapping]
     else:
         full_bytes = decrypt_blob(meta_row["artifact_bytes"], aad=AAD_ARTIFACT_BYTES)
         total_len = len(full_bytes)
@@ -1432,6 +1525,10 @@ _cell_name_index_cache: OrderedDict[tuple[str, str], Any] = OrderedDict()
 _cell_name_index_cache_lock = threading.Lock()
 _CELL_NAME_INDEX_CACHE_MAX_ITEMS = 4
 
+_cell_name_block_cache: OrderedDict[tuple[str, str, int, int], Any] = OrderedDict()
+_cell_name_block_cache_lock = threading.Lock()
+_CELL_NAME_BLOCK_CACHE_MAX_ITEMS = 8
+
 
 class SearchVersionCellsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -1445,6 +1542,7 @@ class SearchVersionCellsInput(BaseModel):
     y_um: float | None = None
     max_dist_um: float | None = Field(default=None, gt=0.0, le=100_000.0)
     parent_prefixes: list[str] = Field(default_factory=list, max_length=16)
+    include_neighbors: bool = False
     limit: int = Field(default=50, ge=1, le=200)
     max_blocks: int = Field(default=20, ge=1, le=32)
 
@@ -1537,15 +1635,32 @@ def search_version_cells(
         blocks = idx.blocks
         total_blocks = len(blocks)
 
-        def _fetch_blocks(block_indices: Sequence[int]) -> list[tuple[int, bytes]]:
+        def _block_cache_key(bi: int) -> tuple[str, str, int, int] | None:
+            blk = blocks[bi]
+            aid = part_map.get(blk.part_no)
+            if not aid:
+                return None
+            return (schema, str(aid), CELL_NAME_PACK_HEADER_SIZE + blk.offset, blk.length)
+
+        def _load_decoded_blocks(block_indices: Sequence[int]) -> list[tuple[int, Any]]:
             if not block_indices:
                 return []
-            by_part: dict[int, list[tuple[int, int, int]]] = {}
-            for bi in block_indices:
-                if 0 <= bi < total_blocks:
-                    blk = blocks[bi]
-                    by_part.setdefault(blk.part_no, []).append((bi, CELL_NAME_PACK_HEADER_SIZE + blk.offset, blk.length))
-            loaded: dict[int, bytes] = {}
+            loaded: dict[int, Any] = {}
+            by_part: dict[int, list[tuple[int, int, int, tuple[str, str, int, int]]]] = {}
+            with _cell_name_block_cache_lock:
+                for bi in block_indices:
+                    if not (0 <= bi < total_blocks):
+                        continue
+                    ck = _block_cache_key(bi)
+                    if ck is None:
+                        continue
+                    hit = _cell_name_block_cache.get(ck)
+                    if hit is not None:
+                        _cell_name_block_cache.move_to_end(ck)
+                        loaded[bi] = hit
+                    else:
+                        blk = blocks[bi]
+                        by_part.setdefault(blk.part_no, []).append((bi, ck[2], ck[3], ck))
             for pno, entries in by_part.items():
                 aid = part_map.get(pno)
                 if not aid:
@@ -1554,12 +1669,22 @@ def search_version_cells(
                     conn,
                     schema,
                     aid,
-                    [(off, ln) for _, off, ln in entries],
+                    [(off, ln) for _, off, ln, _ in entries],
                     service=None,
                     allow_cell_name_part=True,
                 )
-                for (bi, _, _), raw_blk in zip(entries, res["slices"]):
-                    loaded[bi] = raw_blk
+                newly_decoded: list[tuple[tuple[str, str, int, int], Any]] = []
+                for (bi, _, _, ck), raw_blk in zip(entries, res["slices"]):
+                    dec = decode_cell_name_block(raw_blk)
+                    loaded[bi] = dec
+                    newly_decoded.append((ck, dec))
+                if newly_decoded:
+                    with _cell_name_block_cache_lock:
+                        for ck, dec in newly_decoded:
+                            _cell_name_block_cache[ck] = dec
+                            _cell_name_block_cache.move_to_end(ck)
+                        while len(_cell_name_block_cache) > _CELL_NAME_BLOCK_CACHE_MAX_ITEMS:
+                            _cell_name_block_cache.popitem(last=False)
             return [(bi, loaded[bi]) for bi in block_indices if bi in loaded]
 
         if body.mode == "exact":
@@ -1584,8 +1709,7 @@ def search_version_cells(
                         break
             chosen = sorted(cand_blocks)[: body.max_blocks]
             items: list[dict[str, Any]] = []
-            for _, raw_blk in _fetch_blocks(chosen):
-                dec = decode_cell_name_block(raw_blk)
+            for _, dec in _load_decoded_blocks(chosen):
                 off = 0
                 for pi, parent in enumerate(dec.parents):
                     cnt = dec.parent_counts[pi]
@@ -1603,19 +1727,22 @@ def search_version_cells(
                                 "kind": int(dec.kinds[ci]),
                             })
                     off += cnt
-                del dec
             return {"items": items, "truncated": len(cand_blocks) > len(chosen), "blocks_scanned": len(chosen), "total_blocks": total_blocks}
 
         if body.mode == "nearest":
             if body.x_um is None or body.y_um is None:
                 raise DomainError("x_um and y_um are required for nearest cell lookup.", code="invalid_request", status_code=422)
             max_dist = float(body.max_dist_um if body.max_dist_um is not None else 25.0)
+            qx_pt = quantize_coord_u16(body.x_um, dx0, dx1)
+            qy_pt = quantize_coord_u16(body.y_um, dy0, dy1)
             qx0 = quantize_coord_u16(body.x_um - max_dist, dx0, dx1)
             qy0 = quantize_coord_u16(body.y_um - max_dist, dy0, dy1)
             qx1 = quantize_coord_u16(body.x_um + max_dist, dx0, dx1)
             qy1 = quantize_coord_u16(body.y_um + max_dist, dy0, dy1)
             prefs = [p.strip().rstrip(sep) for p in body.parent_prefixes if p and p.strip()]
-            matched_indices: list[int] = []
+            scored_indices: list[tuple[int, int, int, int]] = []
+            with _cell_name_block_cache_lock:
+                cached_keys = set(_cell_name_block_cache.keys())
             for bi, b in enumerate(blocks):
                 if not _block_matches_kind(b, want_mask):
                     continue
@@ -1631,42 +1758,77 @@ def search_version_cells(
                             break
                     if not ok_pref:
                         continue
-                matched_indices.append(bi)
-            chosen = matched_indices[: body.max_blocks]
+                # Prefer already-cached blocks, then tightest bounding box containing/nearest query point.
+                ck = _block_cache_key(bi)
+                in_cache = 0 if (ck is not None and ck in cached_keys) else 1
+                dx_q = (bx0 - qx_pt) if qx_pt < bx0 else (qx_pt - bx1 if qx_pt > bx1 else 0)
+                dy_q = (by0 - qy_pt) if qy_pt < by0 else (qy_pt - by1 if qy_pt > by1 else 0)
+                area_q = (bx1 - bx0 + 1) * (by1 - by0 + 1)
+                scored_indices.append((in_cache, dx_q * dx_q + dy_q * dy_q, area_q, bi))
+            scored_indices.sort()
+            chosen = [bi for _, _, _, bi in scored_indices[: body.max_blocks]]
             best_dist2 = max_dist * max_dist
+            nb_dist2 = (max_dist * 3.0) ** 2 if body.include_neighbors else best_dist2
             best_item: dict[str, Any] | None = None
-            for _, raw_blk in _fetch_blocks(chosen):
-                dec = decode_cell_name_block(raw_blk)
-                off = 0
-                for pi, parent in enumerate(dec.parents):
-                    cnt = dec.parent_counts[pi]
-                    if prefs and not any(parent == pr or parent.startswith(pr + sep) for pr in prefs):
-                        off += cnt
-                        continue
-                    for ci in range(off, off + cnt):
-                        kd = int(dec.kinds[ci])
-                        if (want_mask & (1 << kd)) == 0:
+            neighbors: list[tuple[float, dict[str, Any]]] = []
+            scanned = 0
+            # Incremental batch scan (1st cached or 2-block probe) with early exit once matched!
+            pos = 0
+            while pos < len(chosen):
+                step = 1 if (pos == 0 and scored_indices[0][0] == 0) else 2
+                batch_ids = chosen[pos : pos + step]
+                pos += step
+                for _, dec in _load_decoded_blocks(batch_ids):
+                    scanned += 1
+                    off = 0
+                    for pi, parent in enumerate(dec.parents):
+                        cnt = dec.parent_counts[pi]
+                        if prefs and not any(parent == pr or parent.startswith(pr + sep) for pr in prefs):
+                            off += cnt
                             continue
-                        cx = dequantize_coord_u16(dec.x_q[ci], dx0, dx1)
-                        cy = dequantize_coord_u16(dec.y_q[ci], dy0, dy1)
-                        d2 = (cx - body.x_um) ** 2 + (cy - body.y_um) ** 2
-                        if d2 <= best_dist2:
-                            best_dist2 = d2
-                            lf = dec.leaves[ci]
-                            best_item = {
-                                "name": f"{parent}{sep}{lf}" if parent else lf,
-                                "parent": parent,
-                                "leaf": lf,
-                                "x_um": round(cx, 4),
-                                "y_um": round(cy, 4),
-                                "kind": kd,
-                            }
-                    off += cnt
-                del dec
+                        for ci in range(off, off + cnt):
+                            kd = int(dec.kinds[ci])
+                            if (want_mask & (1 << kd)) == 0:
+                                continue
+                            cx = dequantize_coord_u16(dec.x_q[ci], dx0, dx1)
+                            cy = dequantize_coord_u16(dec.y_q[ci], dy0, dy1)
+                            d2 = (cx - body.x_um) ** 2 + (cy - body.y_um) ** 2
+                            if d2 <= nb_dist2:
+                                lf = dec.leaves[ci]
+                                item_obj = {
+                                    "name": f"{parent}{sep}{lf}" if parent else lf,
+                                    "parent": parent,
+                                    "leaf": lf,
+                                    "x_um": round(cx, 4),
+                                    "y_um": round(cy, 4),
+                                    "kind": kd,
+                                }
+                                if d2 <= best_dist2:
+                                    best_dist2 = d2
+                                    best_item = item_obj
+                                if body.include_neighbors:
+                                    neighbors.append((d2, item_obj))
+                        off += cnt
+                if best_item is not None:
+                    break
+            if best_item is None:
+                out_items: list[dict[str, Any]] = []
+            elif body.include_neighbors and len(neighbors) > 1:
+                neighbors.sort(key=lambda pair: pair[0])
+                seen_names = {best_item["name"]}
+                out_items = [best_item]
+                for _, nb in neighbors:
+                    if nb["name"] not in seen_names:
+                        seen_names.add(nb["name"])
+                        out_items.append(nb)
+                        if len(out_items) >= 12:
+                            break
+            else:
+                out_items = [best_item]
             return {
-                "items": [best_item] if best_item is not None else [],
-                "truncated": len(matched_indices) > len(chosen),
-                "blocks_scanned": len(chosen),
+                "items": out_items,
+                "truncated": len(scored_indices) > scanned,
+                "blocks_scanned": scanned,
                 "total_blocks": total_blocks,
             }
 
@@ -1727,8 +1889,7 @@ def search_version_cells(
         chosen = cand[: body.max_blocks]
         items = []
         hit_limit = False
-        for _, raw_blk in _fetch_blocks(chosen):
-            dec = decode_cell_name_block(raw_blk)
+        for _, dec in _load_decoded_blocks(chosen):
             off = 0
             for pi, parent in enumerate(dec.parents):
                 cnt = dec.parent_counts[pi]
@@ -1767,7 +1928,6 @@ def search_version_cells(
                 off += cnt
                 if hit_limit:
                     break
-            del dec
             if hit_limit:
                 break
         return {
