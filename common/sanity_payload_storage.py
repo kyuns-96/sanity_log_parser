@@ -127,12 +127,15 @@ class PrivatePayloadStorage:
             present = validated_table_constraints(
                 db.conn,
                 db.schema,
-                ('sanity_vwp_payload_storage_v1',),
+                ('sanity_vwp_payload_storage_v1', 'sanity_vwp_payload_storage_v2'),
                 table_name='sanity_vwp_data',
                 check_only=True,
             )
-            if not (row['bytes_type'] and row['attstorage'] == 'e'
-                    and ('sanity_vwp_data', 'sanity_vwp_payload_storage_v1') in present):
+            has_ps = (
+                ('sanity_vwp_data', 'sanity_vwp_payload_storage_v1') in present
+                or ('sanity_vwp_data', 'sanity_vwp_payload_storage_v2') in present
+            )
+            if not (row['bytes_type'] and row['attstorage'] == 'e' and has_ps):
                 raise ReviewError('PAYLOAD_STORAGE_SCHEMA_REQUIRED', 'DBA migration 011 must be complete')
 
     @property

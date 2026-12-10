@@ -106,18 +106,18 @@ class EvidencePageStorage:
     def __init__(self, db):
         check(db.side == 'vwp')
         row = bytea_column_storage(db.conn, db.schema, 'sanity_vwp_data', 'page_bytes')
-        required = {'sanity_vwp_kind_v5', 'sanity_vwp_status_v5',
-                    'sanity_vwp_source_page_v1', 'sanity_vwp_payload_storage_v1'}
+        required_base = {'sanity_vwp_kind_v5', 'sanity_vwp_status_v5', 'sanity_vwp_source_page_v1'}
+        ps_names = {'sanity_vwp_payload_storage_v1', 'sanity_vwp_payload_storage_v2'}
         present = validated_table_constraints(
             db.conn,
             db.schema,
-            sorted(required),
+            sorted(required_base | ps_names),
             table_name='sanity_vwp_data',
             check_only=True,
         )
         actual = {name for _, name in present}
         self.enabled = row is not None
-        if row is None and not (actual - {'sanity_vwp_payload_storage_v1'}):
+        if row is None and not (actual - ps_names):
             return
         index = db.conn.execute(
             "SELECT EXISTS(SELECT 1 FROM pg_index i JOIN pg_class t ON t.oid=i.indrelid "
@@ -130,7 +130,7 @@ class EvidencePageStorage:
             (db.schema, "(((payload ->> 'record_index'::text))::bigint)",
              "((record_type)::text = 'SOURCE_EVIDENCE_PAGE'::text)")).fetchone()
         if row is None or not (row['bytes_type'] and row['attstorage'] == 'e'
-                               and actual == required and index['valid']):
+                               and required_base <= actual and bool(actual & ps_names) and index['valid']):
             raise ReviewError('EVIDENCE_PAGE_SCHEMA_REQUIRED', 'DBA migration 012 must be complete')
 
     @property

@@ -181,13 +181,9 @@ def _r_str(view: memoryview, pos: int) -> tuple[str, int]:
 
 
 def _compress_best(raw: bytes) -> tuple[int, bytes]:
-    zb = zlib.compress(raw, level=6)
-    dict_size = min(max(len(raw), 65536), 4 * 1024 * 1024)
-    filters = [{"id": lzma.FILTER_LZMA2, "preset": 3, "dict_size": dict_size}]
-    lb = lzma.compress(raw, format=lzma.FORMAT_XZ, filters=filters)
-    if len(lb) < len(zb):
-        return DASAN_CODEC_LZMA, lb
-    return DASAN_CODEC_ZLIB, zb
+    # Use pure-C zlib (level 6) for fast, low-memory OA decompression (~32 KiB window RAM);
+    # DASAN_CODEC_LZMA remains supported in `_decompress_bounded` for backward compatibility.
+    return DASAN_CODEC_ZLIB, zlib.compress(raw, level=6)
 
 
 def _decompress_bounded(codec: int, payload: bytes, max_len: int) -> bytes:
@@ -1224,18 +1220,6 @@ def encode_dasan_json(
             decoded = decode_dasan_json(candidate, raw_len)
             if _canonical_json(decoded) == raw_canonical:
                 best = candidate
-
-        # Also check generic LZMA for large general JSON objects (manifests, bundles, etc.)
-        if candidate is None and raw_len >= 2048:
-            dict_size = min(max(raw_len, 65536), 4 * 1024 * 1024)
-            lz = lzma.compress(
-                raw_canonical,
-                format=lzma.FORMAT_XZ,
-                filters=[{"id": lzma.FILTER_LZMA2, "preset": 3, "dict_size": dict_size}],
-            )
-            gen = DASAN_HEADER.pack(DASAN_MAGIC, DASAN_VERSION, DASAN_KIND_GENERIC_LZMA, DASAN_CODEC_LZMA, 0, raw_len) + lz
-            if len(gen) < len(best):
-                best = gen
     except Exception:
         return gzip_fallback
     return best

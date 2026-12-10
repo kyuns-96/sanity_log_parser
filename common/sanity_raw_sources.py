@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import zlib
 
 from common.sanity_common import canonical_json, digest
 from common.sanity_db import Database, json_value, lock_key, stable_uuid
@@ -23,6 +24,7 @@ from common.sanity_submission_https import validate_https_config
 from common.sanity_submission_intake import PENDING_BLOCKER, unverified
 
 RAW_PROTOCOL = 'raw-source-v1'
+RAW_CHUNK_ZLIB_CODEC = 'zlib-raw-chunk-v1'
 CHUNK_BYTES = 1024 * 1024
 MAX_FILE_CHUNKS = 16384
 CDC_MIN_CHUNK_BYTES = 64 * 1024
@@ -63,21 +65,28 @@ def _raw_key_predicate_matches(predicate):
 
 def require_raw_schema(db):
     check(db.side == 'vwp','FORBIDDEN')
-    base = {'sanity_vwp_submission_parent_v4','sanity_vwp_raw_scope_v4',
-            'sanity_vwp_raw_payload_v4','sanity_vwp_raw_immutable_v4'}
-    old = base | {'sanity_vwp_kind_v4','sanity_vwp_status_v4'}
-    paged = base | {'sanity_vwp_kind_v5','sanity_vwp_status_v5',
-                    'sanity_vwp_payload_storage_v1','sanity_vwp_source_page_v1'}
-    names = old | paged
+    base_common = {'sanity_vwp_submission_parent_v4','sanity_vwp_raw_scope_v4','sanity_vwp_raw_immutable_v4'}
+    old_kind = {'sanity_vwp_kind_v4','sanity_vwp_status_v4'}
+    paged_kind = {'sanity_vwp_kind_v5','sanity_vwp_status_v5','sanity_vwp_source_page_v1'}
+    names = (base_common | old_kind | paged_kind
+             | {'sanity_vwp_raw_payload_v4','sanity_vwp_raw_payload_v5',
+                'sanity_vwp_payload_storage_v1','sanity_vwp_payload_storage_v2'})
     rows = db.conn.execute("SELECT c.conname FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid "
         "JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=%s AND t.relname='sanity_vwp_data' "
         "AND c.contype='c' AND c.convalidated AND NOT c.connoinherit AND c.conname=ANY(%s)",
         (db.schema,sorted(names))).fetchall()
     actual = {r['conname'] for r in rows}
-    check(old <= actual or paged <= actual,'RAW_SOURCE_SCHEMA_REQUIRED','DBA migration 010 is required')
+    has_v5 = 'sanity_vwp_raw_payload_v5' in actual
+    has_ps2 = 'sanity_vwp_payload_storage_v2' in actual
+    check(has_v5 == has_ps2, 'RAW_SOURCE_SCHEMA_REQUIRED', 'DBA migration 014 must be complete')
+    has_raw_payload = ('sanity_vwp_raw_payload_v4' in actual) or has_v5
+    has_payload_storage = ('sanity_vwp_payload_storage_v1' in actual) or has_ps2
+    old_ok = base_common <= actual and has_raw_payload and old_kind <= actual and not has_v5
+    paged_ok = base_common <= actual and has_raw_payload and paged_kind <= actual and has_payload_storage
+    check(old_ok or paged_ok,'RAW_SOURCE_SCHEMA_REQUIRED','DBA migration 010 is required')
     from common.sanity_evidence_pages import EvidencePageStorage
     pages = EvidencePageStorage(db)
-    check(not pages.enabled or paged <= actual, 'RAW_SOURCE_SCHEMA_REQUIRED')
+    check(not pages.enabled or paged_ok, 'RAW_SOURCE_SCHEMA_REQUIRED')
     rows = db.conn.execute("SELECT i.indisunique,i.indisvalid,i.indisready,i.indislive,i.indimmediate,"
         "pg_get_expr(i.indpred,i.indrelid) AS predicate,"
         "ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(attnum,position) "
@@ -89,6 +98,43 @@ def require_raw_schema(db):
               and tuple(r['columns']) == ('record_type','entity_key')
               and _raw_key_predicate_matches(r['predicate']) for r in rows),
           'RAW_SOURCE_SCHEMA_REQUIRED')
+    return bool(has_v5 and has_ps2)
+
+
+def _decode_raw_chunk_row(row, sha):
+    """Restore and verify exact uncompressed chunk bytes from either 010 plain or 014 zlib RAW_CHUNK."""
+    check(row is not None and isinstance(row.get('payload'), dict), 'RAW_SOURCE_CORRUPT')
+    payload = row['payload']
+    length = payload.get('size_bytes')
+    check(type(length) is int and 1 <= length <= CHUNK_BYTES, 'RAW_SOURCE_CORRUPT')
+    pbytes = row.get('payload_bytes')
+    if pbytes is not None:
+        comp = bytes(pbytes)
+        meta = payload.get('__vwp_payload__')
+        check(row.get('raw_bytes') is None and row.get('raw_sha256') is None
+              and isinstance(meta, dict) and set(meta) == {'codec', 'sha256', 'uncompressed_bytes'}
+              and meta['codec'] == RAW_CHUNK_ZLIB_CODEC
+              and meta['uncompressed_bytes'] == length
+              and meta['sha256'] == hashlib.sha256(comp).hexdigest()
+              and payload == {'schema_version': 1, 'protocol': RAW_PROTOCOL, 'sha256': sha,
+                              'size_bytes': length, '__vwp_payload__': meta},
+              'RAW_SOURCE_CORRUPT')
+        try:
+            dec = zlib.decompressobj()
+            raw = dec.decompress(comp, length + 1)
+            check(len(raw) == length and dec.eof and not dec.unused_data and not dec.unconsumed_tail,
+                  'RAW_SOURCE_CORRUPT')
+        except zlib.error:
+            check(False, 'RAW_SOURCE_CORRUPT')
+        check(hashlib.sha256(raw).hexdigest() == sha, 'RAW_SOURCE_CORRUPT')
+        return raw, length
+    check(row.get('raw_bytes') is not None, 'RAW_SOURCE_CORRUPT')
+    raw = bytes(row['raw_bytes'])
+    check(payload == {'schema_version': 1, 'protocol': RAW_PROTOCOL, 'sha256': sha, 'size_bytes': length}
+          and row.get('raw_sha256') == sha and len(raw) == length
+          and hashlib.sha256(raw).hexdigest() == sha,
+          'RAW_SOURCE_CORRUPT')
+    return raw, length
 
 
 def raw_id(kind, key):
@@ -97,7 +143,7 @@ def raw_id(kind, key):
 
 class RawSourceStore:
     def __init__(self, db, node_id, *, temp_root=None):
-        require_raw_schema(db)
+        self.compressed_raw = require_raw_schema(db)
         self.db, self.node_id, self.temp_root = db,node_id,temp_root
 
     def get(self, kind, key):
@@ -110,13 +156,34 @@ class RawSourceStore:
                       'RAW_SOURCE_CORRUPT')
         return row
 
-    def immutable(self, kind, key, payload, raw=None):
+    def immutable(self, kind, key, payload, raw=None, *, payload_bytes=None):
         check(kind in ('RAW_FILE','RAW_CHUNK'))
+        if payload_bytes is not None:
+            check(kind == 'RAW_CHUNK' and self.compressed_raw and raw is None, 'RAW_SOURCE_CORRUPT')
+            self.db.execute(
+                "INSERT INTO {vwp}(record_id,record_type,analysis_id,entity_key,payload,status,raw_bytes,raw_sha256,payload_bytes) "
+                "VALUES (%s,%s,NULL,%s,%s,'RECORDED',NULL,NULL,%s) ON CONFLICT DO NOTHING",
+                (raw_id(kind,key),kind,key,json_value(payload),payload_bytes),
+            )
+            row = self.get(kind,key)
+            check(row is not None, 'SUBMISSION_CONFLICT')
+            if row.get('payload_bytes') is not None:
+                check(row['payload'] == payload and bytes(row['payload_bytes']) == payload_bytes
+                      and row['raw_bytes'] is None and row['raw_sha256'] is None, 'SUBMISSION_CONFLICT')
+            else:
+                # Reuses an existing pre-014 uncompressed chunk with the exact same content hash.
+                _, existing_len = _decode_raw_chunk_row(row, payload['sha256'])
+                check(existing_len == payload['size_bytes'], 'SUBMISSION_CONFLICT')
+            return row
         sha = hashlib.sha256(raw).hexdigest() if raw is not None else None
         self.db.execute("INSERT INTO {vwp}(record_id,record_type,analysis_id,entity_key,payload,status,raw_bytes,raw_sha256) "
             "VALUES (%s,%s,NULL,%s,%s,'RECORDED',%s,%s) ON CONFLICT DO NOTHING",
             (raw_id(kind,key),kind,key,json_value(payload),raw,sha))
         row = self.get(kind,key)
+        if kind == 'RAW_CHUNK' and row is not None and row.get('payload_bytes') is not None:
+            existing_raw, _ = _decode_raw_chunk_row(row, sha)
+            check(existing_raw == raw, 'SUBMISSION_CONFLICT')
+            return row
         check(row and row['payload'] == payload and row['raw_sha256'] == sha
               and (bytes(row['raw_bytes']) if row['raw_bytes'] is not None else None) == raw,'SUBMISSION_CONFLICT')
         return row
@@ -195,15 +262,9 @@ class RawSourceStore:
         total, whole = 0,hashlib.sha256()
         for position,sha in enumerate(payload['chunks']):
             row = self.get('RAW_CHUNK','rawc.'+sha)
-            check(row is not None and row['raw_bytes'] is not None,'RAW_SOURCE_CORRUPT')
-            raw = bytes(row['raw_bytes'])
-            length = row['payload'].get('size_bytes')
-            check(type(length) is int and 1 <= length <= CHUNK_BYTES
-                  and total + length <= expected['size_bytes']
-                  and row['payload'] == {'schema_version':1,'protocol':RAW_PROTOCOL,'sha256':sha,'size_bytes':length}
-                  and row['raw_sha256'] == sha and len(raw) == length and hashlib.sha256(raw).hexdigest() == sha,
-                  'RAW_SOURCE_CORRUPT')
-            total += len(raw)
+            raw, length = _decode_raw_chunk_row(row, sha)
+            check(total + length <= expected['size_bytes'], 'RAW_SOURCE_CORRUPT')
+            total += length
             whole.update(raw)
             yield raw
         check(total == expected['size_bytes'] and whole.hexdigest() == expected['sha256'],'FILE_INTEGRITY')
@@ -312,6 +373,28 @@ class RawWriter:
         del self.buffer[:cut]
         self._scan_pos = 0
         sha = hashlib.sha256(raw).hexdigest()
+        if getattr(self.store, 'compressed_raw', False):
+            comp = zlib.compress(raw, level=6)
+            if len(comp) < len(raw):
+                comp_sha = hashlib.sha256(comp).hexdigest()
+                self.store.immutable(
+                    'RAW_CHUNK',
+                    'rawc.' + sha,
+                    {
+                        'schema_version': 1,
+                        'protocol': RAW_PROTOCOL,
+                        'sha256': sha,
+                        'size_bytes': len(raw),
+                        '__vwp_payload__': {
+                            'codec': RAW_CHUNK_ZLIB_CODEC,
+                            'sha256': comp_sha,
+                            'uncompressed_bytes': len(raw),
+                        },
+                    },
+                    payload_bytes=comp,
+                )
+                self.parts.append(sha)
+                return
         self.store.immutable('RAW_CHUNK','rawc.'+sha,
             {'schema_version':1,'protocol':RAW_PROTOCOL,'sha256':sha,'size_bytes':len(raw)},raw)
         self.parts.append(sha)

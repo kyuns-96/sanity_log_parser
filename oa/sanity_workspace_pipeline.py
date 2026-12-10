@@ -341,7 +341,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
     def group_anatomy(self, user_id, block_id, version_id, report_id, group_id, *, expected_revision, event_id=None):
         """Return deterministic homogeneity, facets, outlier samples, and matched SDC snippets for one group."""
         from common.sanity_group_anatomy import analyze_group_anatomy
-        from oa.sanity_preserved_text import enrich as enrich_preserved
+        from oa.sanity_preserved_text import stream_preserved_evidence
 
         context = self.context(user_id, block_id, version_id, report_id)
         event = self.selected_event(context, expected_revision, event_id)
@@ -349,10 +349,18 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         check(group is not None, "NOT_FOUND")
         member_ids = set(group["record_ids"])
         group_records = [r for r in context["report"]["records"] if r["id"] in member_ids]
+        def _safe_stream(gen):
+            try:
+                yield from gen
+            except Exception:
+                return
+
         preserved_evidence = []
         try:
-            enriched = enrich_preserved(self.db, dict(context))
-            preserved_evidence = enriched.get("preserved_evidence") or []
+            preserved_evidence = [
+                {"source_id": item["source_id"], "segments": _safe_stream(item["segments"])}
+                for item in stream_preserved_evidence(self.db, context["report"])
+            ]
         except Exception:
             preserved_evidence = []
         anatomy = analyze_group_anatomy(

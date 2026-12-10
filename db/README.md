@@ -42,6 +42,7 @@ OA 브라우저의 로컬 API 접속은 브리지 간 통신과 별개다.
 | [011_payload_storage.sql](011_payload_storage.sql) | VWP private `payload_bytes`, 무손실 근거·OUTBOX 압축과 raw 압축 허용 | 010 이후 선택형. 호환 코드 선배포·DBA 적용. 빈 포털은 `--payload-storage`의 60번. [기존 데이터 변환·재작성·평문 복구](PAYLOAD_STORAGE.md) |
 | [012_source_evidence_pages.sql](012_source_evidence_pages.sql) | 새 V2 근거를 최대 256건씩 `page_bytes`에 무손실 보관 | 011 이후 선택형. [근거 묶음·호환 reader·기존 데이터 경계](EVIDENCE_PAGES.md). 빈 포털은 `--evidence-pages`의 61/62번 |
 | [013_shared_source_packets.sql](013_shared_source_packets.sql) | SOURCE_PART 본문 한 개와 VWP/OA private FK 참조·발행 gate | 012 이후 선택형. [네 테이블 합 20MB 목표](TOTAL_STORAGE.md). 양쪽 호환 코드 선배포. 빈 포털은 `--shared-source-packets`의 63~66번 |
+| [014_compressed_raw_chunks.sql](014_compressed_raw_chunks.sql) | VWP private `RAW_CHUNK`의 `payload_bytes` `zlib-raw-chunk-v1` 압축 허용(CHECK 2개 갱신, 새 테이블/컬럼/권한 없음) | 013 이후 선택형. VWP 호환 코드 선배포 후 DBA 적용. OA 서버/브라우저 영향 없음 |
 
 기본 모드의 전체 준비 순서는 **신청한 `form`으로 생성 → `002` → 역할 준비 → `003` → `004`**다. 단일 모드는 역할 준비/`003` 대신 위 단일 계정 계약을 확인한다.
 이미 완료한 단계는 반복하지 않는다. 생성·`002`·`003`까지 완료했다면 **`004`만 실행**한다.
