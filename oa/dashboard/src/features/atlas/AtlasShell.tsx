@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { BookOpen, FolderKanban, GitCompareArrows, Home, Layers3, LayoutGrid, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, X } from 'lucide-react'
+import { BookOpen, FolderKanban, GitCompareArrows, Home, Layers3, LayoutGrid, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Settings2, Timer, X } from 'lucide-react'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
 import PersonalAiToken from '@/features/ai/PersonalAiToken'
@@ -33,6 +33,7 @@ const navigationGroups: { id: string; title: string; links: NavigationLink[] }[]
   ] },
   { id: 'analysis', title: '분석', links: [
     { title: 'Area · Power 비교', path: '/?page=area-power', page: 'area-power', icon: GitCompareArrows },
+    { title: 'Timing · STA 분석', path: '/?page=timing', page: 'timing', icon: Timer },
     { title: 'Floorplan 리뷰', path: '/?page=floorplan', page: 'floorplan', icon: LayoutGrid },
   ] },
 ]

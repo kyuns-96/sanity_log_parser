@@ -56,6 +56,12 @@ from vwp_bridge.area_power.floorplan_ingest import (
     ingest_floorplan_routing_pack,
 )
 from vwp_bridge.area_power.ingest import ingest_upload
+from vwp_bridge.area_power.timing_ingest import (
+    TimingPackIngestInput,
+    TimingSummaryIngestInput,
+    ingest_timing_pack,
+    ingest_timing_summary,
+)
 from vwp_bridge.area_power.worker import ProcessingWorker
 
 logger = logging.getLogger(__name__)
@@ -459,6 +465,28 @@ def create_app(settings=None, db=None) -> FastAPI:
         except (ValueError, TypeError, ValidationError) as exc:
             raise DomainError("Circuit SDC pack metadata is invalid.", code="invalid_metadata") from exc
         result = await run_in_threadpool(ingest_circuit_sdc_pack, db, settings, raw_bytes, filename, body, "vwp_server")
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/timing/summary", status_code=201)
+    async def upload_timing_summary(request: Request):
+        raw = await request.body()
+        if len(raw) > _FLOORPLAN_METADATA_LIMIT:
+            raise DomainError("Timing summary exceeds the size limit.", code="file_too_large", status_code=413)
+        try:
+            body = TimingSummaryIngestInput.model_validate(loads(raw))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Timing summary payload is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(ingest_timing_summary, db, settings, body, "vwp_server")
+        return JSONResponse(public(result), status_code=201)
+
+    @app.post("/api/area-power/timing/pack", status_code=201)
+    async def upload_timing_pack(request: Request):
+        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _FLOORPLAN_METADATA_LIMIT)
+        try:
+            body = TimingPackIngestInput.model_validate(loads(metadata_json))
+        except (ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Timing pack metadata is invalid.", code="invalid_metadata") from exc
+        result = await run_in_threadpool(ingest_timing_pack, db, settings, raw_bytes, filename, body, "vwp_server")
         return JSONResponse(public(result), status_code=201)
 
     return app

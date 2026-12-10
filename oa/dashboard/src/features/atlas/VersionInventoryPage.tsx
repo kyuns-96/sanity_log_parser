@@ -96,13 +96,27 @@ type InventoryItem = {
     latest_at?: string | null
     steps: InventoryPhysicalStep[]
   }
+  timing?: {
+    tm_summary_id: string
+    tool_name: string
+    scenario_count: number
+    setup_wns_ps?: number | null
+    setup_tns_ps?: number | null
+    setup_nvp: number
+    hold_wns_ps?: number | null
+    hold_nvp: number
+    drv_total_count: number
+    effective_freq_mhz?: number | null
+    has_pack: boolean
+    updated_at?: string | null
+  } | null
   latest_activity_at?: string | null
 }
 
 type InventoryResponse = {
   project: { id: string; name: string; description?: string; process?: string | null; can_write: boolean; can_manage: boolean; area_id?: string | null }
   area_enabled: boolean
-  summary: { total_blocks: number; total_versions: number; por_count: number; with_reports: number; with_area: number; with_power: number; with_physical?: number; empty_versions: number }
+  summary: { total_blocks: number; total_versions: number; por_count: number; with_reports: number; with_area: number; with_power: number; with_physical?: number; with_timing?: number; empty_versions: number }
   items: InventoryItem[]
 }
 
@@ -129,7 +143,7 @@ type UploadDeletePreview = {
   can_force_delete: boolean
 }
 
-type StatusFilter = 'all' | 'por' | 'sanity' | 'area' | 'power' | 'physical' | 'empty'
+type StatusFilter = 'all' | 'por' | 'sanity' | 'area' | 'power' | 'timing' | 'physical' | 'empty'
 
 const formatTime = (value?: string | null) => value ? new Date(value).toLocaleString('ko-KR', { hour12: false }) : '—'
 const formatBytes = (value?: number | null) => {
@@ -253,8 +267,9 @@ export default function VersionInventoryPage() {
       if (statusFilter === 'sanity' && item.sanity.total === 0) return false
       if (statusFilter === 'area' && !item.area_power.has_area) return false
       if (statusFilter === 'power' && !item.area_power.has_power) return false
+      if (statusFilter === 'timing' && !item.timing) return false
       if (statusFilter === 'physical' && physCount === 0) return false
-      if (statusFilter === 'empty' && (item.sanity.total > 0 || item.area_power.total_uploads > 0 || physCount > 0)) return false
+      if (statusFilter === 'empty' && (item.sanity.total > 0 || item.area_power.total_uploads > 0 || physCount > 0 || Boolean(item.timing))) return false
       if (needle) {
         const hay = `${item.block_name} ${item.net_ver} ${item.revision} ${item.eco_num || ''} ${item.layout}`.toLowerCase()
         if (!hay.includes(needle)) return false
@@ -270,7 +285,7 @@ export default function VersionInventoryPage() {
           <h1>버전 · 자료 현황</h1>
           {data && (
             <span className="text-xs text-muted-foreground">
-              버전 <strong>{data.summary.total_versions}</strong> · PoR <strong>{data.summary.por_count}/{data.summary.total_blocks}</strong> · Sanity <strong>{data.summary.with_reports}</strong> · Area <strong>{data.summary.with_area}</strong> · Power <strong>{data.summary.with_power}</strong> · 물리 Step <strong>{data.summary.with_physical ?? 0}</strong>{data.summary.empty_versions > 0 ? <> · 빈 버전 <strong>{data.summary.empty_versions}</strong></> : null}
+              버전 <strong>{data.summary.total_versions}</strong> · PoR <strong>{data.summary.por_count}/{data.summary.total_blocks}</strong> · Sanity <strong>{data.summary.with_reports}</strong> · Area <strong>{data.summary.with_area}</strong> · Power <strong>{data.summary.with_power}</strong> · Timing <strong>{data.summary.with_timing ?? 0}</strong> · 물리 Step <strong>{data.summary.with_physical ?? 0}</strong>{data.summary.empty_versions > 0 ? <> · 빈 버전 <strong>{data.summary.empty_versions}</strong></> : null}
             </span>
           )}
         </div>
@@ -309,6 +324,7 @@ export default function VersionInventoryPage() {
             ['sanity', 'Sanity'],
             ['area', 'Area'],
             ['power', 'Power'],
+            ['timing', 'Timing'],
             ['physical', 'Floorplan'],
             ['empty', '빈 버전'],
           ] as [StatusFilter, string][]).map(([key, label]) => (
@@ -337,6 +353,7 @@ export default function VersionInventoryPage() {
                 <th className="px-3 py-2.5">Sanity 보고서</th>
                 <th className="px-3 py-2.5">Area 기준</th>
                 <th className="px-3 py-2.5">Power 코너</th>
+                <th className="px-3 py-2.5">Timing (STA)</th>
                 <th className="px-3 py-2.5">Floorplan (물리)</th>
                 <th className="px-3 py-2.5">최근 갱신</th>
                 <th className="px-3 py-2.5 text-right">빠른 이동</th>
@@ -411,6 +428,26 @@ export default function VersionInventoryPage() {
                         )}
                       </td>
                       <td className="px-3 py-2" onClick={e => e.stopPropagation()}>
+                        {item.timing ? (
+                          <button
+                            type="button"
+                            className={`cursor-pointer rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition hover:brightness-95 ${
+                              (item.timing.setup_wns_ps ?? 0) < -50 || (item.timing.hold_wns_ps ?? 0) < 0
+                                ? 'border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300'
+                                : (item.timing.setup_wns_ps ?? 0) < 0
+                                  ? 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                  : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                            title={`Setup WNS ${item.timing.setup_wns_ps ?? '—'}ps / NVP ${item.timing.setup_nvp} · Hold WNS ${item.timing.hold_wns_ps ?? '—'}ps · DRV ${item.timing.drv_total_count}건`}
+                            onClick={() => void openScoped('timing', item)}
+                          >
+                            WNS {item.timing.setup_wns_ps != null ? `${item.timing.setup_wns_ps.toFixed(0)}ps` : '—'} · NVP {item.timing.setup_nvp}
+                          </button>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2" onClick={e => e.stopPropagation()}>
                         {physSteps.length > 0 ? (
                           <div className="flex flex-wrap items-center gap-1">
                             {physSteps.map(st => {
@@ -447,6 +484,7 @@ export default function VersionInventoryPage() {
                         <div className="inline-flex items-center gap-1">
                           <Button size="sm" variant="ghost" onClick={() => void openScoped(logsPage, item)}>로그<ArrowRight size={12} /></Button>
                           {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('area-power', item)}>비교<ArrowRight size={12} /></Button>}
+                          {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('timing', item)}>타이밍<ArrowRight size={12} /></Button>}
                           {data?.area_enabled && <Button size="sm" variant="ghost" onClick={() => void openScoped('floorplan', item, latestPhysStep)}>물리<ArrowRight size={12} /></Button>}
                         </div>
                       </td>
@@ -454,7 +492,7 @@ export default function VersionInventoryPage() {
 
                     {isOpen && (
                       <tr className="border-b border-border bg-muted/10">
-                        <td colSpan={9} className="p-3">
+                        <td colSpan={10} className="p-3">
                           <div className="space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
                               <div className="text-xs font-medium">
