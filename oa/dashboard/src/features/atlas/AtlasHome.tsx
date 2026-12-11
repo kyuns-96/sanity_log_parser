@@ -9,6 +9,7 @@ import { accessError } from '@/features/access/accessApi'
 import type { AccessCatalog, MyAccess } from '@/features/access/accessApi'
 import { BlockCreateFields, ProjectCreateFields, formatCatalogAreaNotice } from './CatalogCreateFields'
 import BlockDeleteDialog from './BlockDeleteDialog'
+import BlockUploadStatus from './BlockUploadStatus'
 import ProjectManageDialog from './ProjectManageDialog'
 import {
   buildProjectAccessState,
@@ -363,6 +364,17 @@ export default function AtlasHome() {
         </button></li> })}</ul>}
       </div>
     </section>
+    {atlas.project && !atlas.demo && canReadBusiness && (!accessEnabled || selectedProjectEntry?.status === 'member') && (
+      <BlockUploadStatus
+        key={atlas.project.id}
+        projectId={atlas.project.id}
+        projectName={atlas.project.name}
+        blocks={atlas.project.blocks}
+        areaEnabled={Boolean(catalog?.area_enabled)}
+        onOpenInventory={() => open('/?page=versions')}
+        onSelectBlock={blockId => select({ projectId: atlas.project!.id, blockId, versionId: '' })}
+      />
+    )}
     {catalog?.local_mode && catalog.unbound_area && <LocalBinding key={`${atlas.scope.projectId}:${atlas.scope.blockId}:${atlas.scope.versionId}`} />}
     {kind && <CatalogForm kind={kind} onClose={() => setKind(null)} onCreated={message => { setKind(null); setNotice(message) }} />}
     {managingProject && (

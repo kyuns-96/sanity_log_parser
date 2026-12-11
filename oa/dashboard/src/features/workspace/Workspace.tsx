@@ -3,7 +3,6 @@ import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, C
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { PaginationBar } from '@/components/ui/pagination-bar'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ModuleNavigation } from '@/components/layout/ModuleNavigation'
@@ -147,16 +146,11 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
   const [showReportDetails, setShowReportDetails] = useState(false)
   const [includeHistory, setIncludeHistory] = useState(false)
   const [reportLoading, setReportLoading] = useState(false)
-  const [confirm, setConfirm] = useState(false)
-  const [reason, setReason] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState('')
   const [mobile, setMobile] = useState(false)
   const [collapsed, setCollapsed] = useDashboardSidebarState()
   const sidebarLayout = useSidebarLayout(!atlas && !collapsed)
   const closeMobile = useCallback(() => setMobile(false), [])
   const { isMobile, sidebarRef, triggerRef } = useWorkspaceNavigation(mobile, closeMobile, !atlas && !reviewing)
-  const requestId = useRef<string | null>(null)
   const detailRequest = useRef(0)
   const loadedBlock = useRef(blockId)
   const project = overview?.projects.find(project => project.id === projectId)
@@ -329,8 +323,8 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
 
   function resetSelection() {
     setWorkbenchId('')
-    detailRequest.current++; setSelectedReport(null); setReportLoading(false); setConfirm(false); setError(''); setNotice('')
-    setItemId(null); setFamily(''); setStatus(''); setSearch(''); setOffset(0); requestId.current = null
+    detailRequest.current++; setSelectedReport(null); setReportLoading(false); setError(''); setNotice('')
+    setItemId(null); setFamily(''); setStatus(''); setSearch(''); setOffset(0)
   }
   function chooseProject(id: string) {
     setSelectedNetVer(''); setSelectedRevKey('')
@@ -460,19 +454,6 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
     } catch (e) { handleError(e) }
     finally { if (detailRequest.current === current) setReportLoading(false) }
   }
-  async function savePor() {
-    if (!version || !por || !reason.trim()) return
-    setSaving(true); setSaveError('')
-    requestId.current ||= crypto.randomUUID()
-    try {
-      await request(`/blocks/${blockId}/por`, { body: { version_id: version.id, expected_revision: por.revision, request_id: requestId.current, reason: reason.trim() }, csrf: session.csrf })
-      setConfirm(false); setReason(''); requestId.current = null; setNotice(`${block?.name}의 PoR을 ${version.net_ver} · ${version.layout} 버전으로 지정했습니다.`); setRefresh(value => value + 1)
-    } catch (e) {
-      if (e instanceof WorkspaceError && e.code === 'UNAUTHORIZED') { onExpired(); return }
-      if (e instanceof WorkspaceError && e.code === 'REVISION_CONFLICT') { setConfirm(false); setRefresh(value => value + 1); requestId.current = null; handleError(e) }
-      else setSaveError(e instanceof Error ? e.message : '저장 결과를 확인하지 못했습니다.')
-    } finally { setSaving(false) }
-  }
   function reviewSaved(event: ReviewCase) {
     const summary = { conclusion: event.conclusion, actor: event.actor, at: event.at, revision: event.revision, reusable: event.reusable }
     setSelectedReport(previous => previous?.id === event.report_id ? { ...previous, human_review: summary } : previous)
@@ -535,10 +516,10 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
             {!atlas && !reviewing && <div className="ws-block-strip" aria-label="담당 블록 선택">{project.blocks.map(item => <button key={item.id} aria-pressed={blockId === item.id} onClick={() => chooseBlock(item.id)}><Layers3 size={15} />{item.name}</button>)}</div>}
             {production && view === 'reports' && !reviewing && block && <SubmissionIntake key={blockId} blockId={blockId} refresh={refresh} onComplete={() => setRefresh(value => value + 1)} />}
             {atlas && !block ? <div className="ws-empty"><Layers3 /><h3>{blockId ? '선택한 블록의 로그를 조회할 수 없습니다.' : '조회할 블록을 선택해 주세요.'}</h3><p>위에서 블록을 선택하거나 프로젝트 현황에서 블록을 열어 주세요.</p></div> : !versions || !block ? readErrors.versions ? <div className="ws-empty"><Layers3 /><h3>블록 버전을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <Loading lines={4} /> : !version ? <div className="ws-empty"><FileSearch /><h3>{atlas ? versions.items.length ? versionId ? '선택한 버전의 로그를 조회할 수 없습니다.' : '조회할 버전을 선택해 주세요.' : '수신된 버전이 아직 없습니다.' : '수신된 버전이 아직 없습니다.'}</h3><p>{atlas ? versions.items.length ? 'PoR이나 첫 버전을 자동으로 선택하지 않습니다. 위에서 조회할 NET_VER · REVISION · ECO_NUM을 선택해 주세요.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.'}</p></div> : <>
-              {!reviewing && view === 'history' && <PorSummary por={versions.por} canAssign={versions.can_assign_por} />}
+              {!reviewing && view === 'history' && <PorSummary por={versions.por} />}
               {view === 'history' ? <section className="ws-panel"><header className="ws-panel-header"><div><h2>{block.name} · 변경 기록</h2><p>{demo ? '현재 탭에 저장된 데모 지정 이력' : '최신 50건 · 서버에 저장된 지정 이력'}</p></div><span className="ws-caption">현재 개정 {por?.revision}</span></header>{events.length ? <ol className="ws-history">{events.map(event => <li key={event.id}><div className="ws-history-marker"><Check size={13} /></div><div><header><strong>{event.actor.name}</strong><span>{time(event.at)} · 개정 {event.revision}</span></header><h3>{event.version.net_ver}<span>{event.version.layout}</span></h3><code>{event.version.revision}</code><p>{event.reason}</p></div></li>)}</ol> : readErrors.history ? <div className="ws-empty"><History /><h3>PoR 변경 이력을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <div className="ws-empty"><History /><h3>아직 PoR 지정 이력이 없습니다.</h3><p>{production ? '프로젝트 멤버가 버전을 지정하면 이곳에 기록됩니다.' : '블록 담당자가 버전을 지정하면 이곳에 기록됩니다.'}</p><Button variant="outline" onClick={() => setView('reports')}>버전 목록 보기<ArrowRight size={14} /></Button></div>}</section> : <>
                 {!reviewing && <>{!atlas && <section className="ws-version-bar ws-studio-version-toolbar" aria-label="조회할 버전 선택"><div className="ws-layout-toggle" role="group" aria-label="Layout 단계">{(['PRE', 'POST'] as const).map(layout => <button key={layout} disabled={!versions.items.some(item => item.layout === layout && item.net_ver === version.net_ver)} aria-pressed={version.layout === layout} onClick={() => { const next = versions.items.find(item => item.layout === layout && item.net_ver === version.net_ver); if (next) chooseVersion(next.id) }}>{layout}</button>)}</div><label>NET_VER · REVISION<select aria-label="조회 버전" value={versionId} onChange={e => chooseVersion(e.target.value)}>{versions.items.filter(item => item.layout === version.layout).map(item => <option value={item.id} key={item.id}>{[item.net_ver, item.revision, item.eco_num].filter(Boolean).join(' · ')}</option>)}</select></label>{version.layout === 'POST' && <label>ECO<select aria-label="조회 ECO" value={eco} onChange={e => { resetSelection(); setEco(e.target.value); setReports(null) }}>{version.ecos.map(value => <option key={value || '__none'} value={value || ''}>{value || 'ECO 없음'}</option>)}</select></label>}</section>}
-                <div className="ws-version-comparison"><PorSummary por={versions.por} canAssign={versions.can_assign_por} /><section className="ws-version-context"><div><span className="ws-caption">조회 중인 버전</span><h2>{version.net_ver}<span>{version.layout}{eco || version.eco_num ? ` / ${eco || version.eco_num}` : ''}</span>{isPor && <b className="ws-por-tag"><Check size={12} />현재 PoR</b>}</h2><code>{version.revision}</code></div>{versions.can_assign_por ? <Button disabled={isPor} onClick={() => { requestId.current = null; setReason(''); setSaveError(''); setConfirm(true) }}>{isPor ? <Check size={15} /> : <Layers3 size={15} />}{isPor ? '현재 PoR' : '이 버전을 PoR로 지정'}</Button> : <span className="ws-readonly">{production ? '프로젝트 멤버 권한이 있어야 PoR을 지정할 수 있습니다.' : '조회 권한 · PoR 지정은 블록 담당자만 가능'}</span>}{production && versions.can_assign_por && <WorkspaceRemoval key={version.id} base={`/blocks/${blockId}/versions/${version.id}`} title={`${version.net_ver} · ${version.revision} · ${version.layout}`} kind="버전" onRemoved={() => { setWorkbenchId(''); if (atlas) { void atlas.selectScope({ projectId, blockId, versionId: '' }).then(atlas.reload).catch(handleError) } else setVersionId(''); setVersions(null); setReports(null); setNotice('버전과 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setVersions(null); setReports(null); setRefresh(v => v + 1) }} />}</section></div></>}
+                <div className="ws-version-comparison"><PorSummary por={versions.por} /><section className="ws-version-context"><div><span className="ws-caption">조회 중인 버전</span><h2>{version.net_ver}<span>{version.layout}{eco || version.eco_num ? ` / ${eco || version.eco_num}` : ''}</span>{isPor && <b className="ws-por-tag"><Check size={12} />현재 PoR</b>}</h2><code>{version.revision}</code></div><span className="ws-readonly">{isPor ? '현재 PoR 버전입니다.' : <>PoR 지정은 <a href={atlas ? atlas.href('/') : appUrl('/')}>홈 · 프로젝트</a>에서 합니다.</>}</span>{production && versions.can_assign_por && <WorkspaceRemoval key={version.id} base={`/blocks/${blockId}/versions/${version.id}`} title={`${version.net_ver} · ${version.revision} · ${version.layout}`} kind="버전" onRemoved={() => { setWorkbenchId(''); if (atlas) { void atlas.selectScope({ projectId, blockId, versionId: '' }).then(atlas.reload).catch(handleError) } else setVersionId(''); setVersions(null); setReports(null); setNotice('버전과 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setVersions(null); setReports(null); setRefresh(v => v + 1) }} />}</section></div></>}
                 {!reports ? reportsLoading || !readErrors.reports ? <Loading /> : <div className="ws-empty"><FileSearch /><h3>검사 대장을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <>
                   {!reviewing && <>
                   <SanityItemStatusTable groups={reports.groups} selectedItemId={itemId} onSelectItem={chooseItem} />
@@ -576,7 +557,6 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
         <footer className="ws-footer"><span>Design Atlas · {production ? 'Sanity 검토' : demo ? '워크스페이스 데모' : '테스트 워크스페이스'}</span><span>{production ? 'SSO 권한 적용 · 사람 확정 사례 축적' : demo ? '합성 검사 자료 · AI 호출 없음 · 새로고침 시 초기화' : 'SSO 미연결 · 예시 검사 자료 · PoR 서버 저장'}</span></footer>
       </main>
     </div>
-    <Dialog open={confirm} onOpenChange={open => { if (!saving) setConfirm(open) }}><DialogContent className="ws-confirm" showCloseButton={false}><DialogHeader><DialogTitle>{block?.name}의 PoR을 변경할까요?</DialogTitle><DialogDescription>{production ? '이 블록의 기준 버전이 바뀌며 프로젝트 멤버가 같은 결과를 확인합니다.' : '이 블록의 기준 버전이 바뀌며 TOP과 담당자가 같은 결과를 확인합니다.'}</DialogDescription></DialogHeader><div className="ws-change-preview"><div><span>현재 PoR</span><strong>{por?.version?.net_ver || '미지정'}</strong><code>{por?.version?.revision || '—'}</code></div><ArrowRight size={19} /><div><span>변경할 버전</span><strong>{version?.net_ver} · {version?.layout}</strong><code>{version?.revision}</code></div></div><label className="ws-reason-label" htmlFor="ws-por-reason">변경 사유<textarea id="ws-por-reason" value={reason} maxLength={500} placeholder="기준 버전을 변경하는 이유를 남겨 주세요." onChange={e => { setReason(e.target.value); requestId.current = null }} disabled={saving} /></label><p className="ws-muted ws-confirm-note">지정자와 시각이 이력에 저장됩니다. 기존 검사 결과와 다른 블록의 PoR은 유지됩니다.</p>{saveError && <p className="ws-error" role="alert">{saveError}</p>}<div className="ws-dialog-actions"><Button variant="outline" onClick={() => setConfirm(false)} disabled={saving}>취소</Button><Button onClick={savePor} disabled={saving || !reason.trim()}>{saving ? '저장 중…' : 'PoR 지정 저장'}</Button></div></DialogContent></Dialog>
     <WorkspaceReportDialog
       report={selectedReport}
       loading={reportLoading}
@@ -594,6 +574,6 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
   </div>
 }
 
-function PorSummary({ por, canAssign }: { por: WorkspacePor; canAssign: boolean }) {
-  return <section className="ws-por-summary" aria-label="블록의 현재 PoR"><div className="ws-por-summary-label"><Layers3 size={18} /><span>현재 PoR</span><small>개정 {por.revision}</small></div><div>{por.version ? <><strong>{por.version.net_ver}<span>{por.version.layout}{por.version.eco_num ? ` / ${por.version.eco_num}` : ''}</span></strong><code>{por.version.revision}</code></> : <><strong>아직 지정하지 않았습니다.</strong><p>{canAssign ? '아래에서 버전을 선택하고 이 블록의 PoR로 지정하세요.' : '권한이 있는 검토자가 기준 버전을 지정하면 이곳에 표시됩니다.'}</p></>}</div><div className="ws-por-assignee"><span>{por.assigned_by?.name || '지정 대기'}</span><small>{time(por.assigned_at)}</small></div></section>
+function PorSummary({ por }: { por: WorkspacePor }) {
+  return <section className="ws-por-summary" aria-label="블록의 현재 PoR"><div className="ws-por-summary-label"><Layers3 size={18} /><span>현재 PoR</span><small>개정 {por.revision}</small></div><div>{por.version ? <><strong>{por.version.net_ver}<span>{por.version.layout}{por.version.eco_num ? ` / ${por.version.eco_num}` : ''}</span></strong><code>{por.version.revision}</code></> : <><strong>아직 지정하지 않았습니다.</strong><p>홈 · 프로젝트에서 기준 버전을 지정하면 이곳에 표시됩니다.</p></>}</div><div className="ws-por-assignee"><span>{por.assigned_by?.name || '지정 대기'}</span><small>{time(por.assigned_at)}</small></div></section>
 }

@@ -57,7 +57,7 @@ http://127.0.0.1:8000 에서 dist와 API가 같은 origin으로 제공됩니다.
 
 ## 운영 AI 작업 화면
 
-SSO 로그인 뒤 `/?page=workbench`에서 배정된 프로젝트·블록·버전·ECO·sanity item을 선택합니다. OWNER는 PoR 지정과 분류/판정·근거 변경을 수행하고 TOP은 조회합니다. 관리자 역할 자체는 업무 권한이 아닙니다. 신규 PoR은 revision 0의 미지정 상태로 조회되며 첫 명시적 지정 때 저장됩니다.
+SSO 로그인 뒤 `/?page=workbench`에서 배정된 프로젝트·블록·버전·ECO·sanity item을 선택합니다. OWNER는 분류/판정·근거 변경을 수행하고 TOP은 조회합니다. PoR 지정은 홈 · 프로젝트(또는 버전 · 자료 현황)에서 하며 Sanity 검토는 PoR을 읽기 전용으로 표시합니다. 홈 · 프로젝트에는 권한 있는 프로젝트의 블록별 업로드 현황(PoR 버전 기준 Sanity·Area·Power·Timing·Physical)이 표시됩니다. 관리자 역할 자체는 업무 권한이 아닙니다. 신규 PoR은 revision 0의 미지정 상태로 조회되며 첫 명시적 지정 때 저장됩니다.
 
 `/api/workbench/*`는 기존 SSO 세션과 변경 요청 보호를 사용합니다. `POST .../clustering/ai`, `POST .../groups/{group_id}/review/ai`는 202로 작업을 등록하고 GET으로 상태를 조회합니다. `oa.ai_worker`가 전체 입력·검색 사례·확인된 기준으로 모델을 호출하며 사람 확정은 별도 저장입니다. 기준·API 설정이 없거나 한도를 넘으면 가짜 제안이나 참고 엔진 결과로 대체하지 않습니다.
 
