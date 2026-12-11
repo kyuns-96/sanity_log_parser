@@ -4,6 +4,7 @@ All four tables change in one transaction. Shared bytes stay until their last
 reference is removed; only small replay fences remain for removed identities.
 No privileges, schema, or filesystem contents are changed by this service.
 """
+import copy
 from types import SimpleNamespace
 
 from common.sanity_common import digest
@@ -146,12 +147,28 @@ class Removal:
         candidates=self.db.execute("SELECT payload,state,status FROM {vwp} WHERE record_type='SUBMISSION' "
             "AND payload->'plan'->'collection'->>'block_key'=%s AND status IN ('VWP_ACCEPTED','PARSING','DB_QUEUED')",
             (block_id,)).fetchall()
+        block=self.ws.get('WS_BLOCK',block_id)
+        project_id=block['payload']['project_id']
+        project=self.ws.get('WS_PROJECT',project_id)
+        block_name=(block['payload'].get('name') or '').strip()
+        project_name=(project['payload'].get('name') or '').strip()
+        block_keys=list(dict.fromkeys(k for k in (block_id,block_name) if k))
+        project_keys={k for k in (project_id,project_name) if k}
         raw=self.db.execute("SELECT r.payload,r.created_at FROM {vwp} r WHERE r.record_type='RAW_SUBMISSION' "
-            "AND r.payload#>>'{{request,submission,plan,collection,block_key}}'=%s AND NOT EXISTS "
+            "AND btrim(r.payload#>>'{{request,submission,plan,collection,block_key}}')=ANY(%s) AND NOT EXISTS "
             "(SELECT 1 FROM {vwp} s WHERE s.record_type='SUBMISSION' "
-            "AND s.entity_key=r.payload#>>'{{request,submission,submission_id}}')",(block_id,)).fetchall()
+            "AND s.entity_key=r.payload#>>'{{request,submission,submission_id}}')",(block_keys,)).fetchall()
+        from common.sanity_submission_intake import unverified
         for row in raw:
             value=row['payload'];submission=value['request']['submission']
+            scope=submission['plan']['collection']
+            if scope['block_key']!=block_id or scope['project_key']!=project_id:
+                if not (unverified(submission['actor']) and scope['block_key'].strip() in block_keys
+                        and scope['project_key'].strip() in project_keys):
+                    continue
+                submission=copy.deepcopy(submission)
+                submission['plan']['collection']['project_key']=project_id
+                submission['plan']['collection']['block_key']=block_id
             candidates.append({'payload':{**submission,'node_id':value['node_id']},'state':{},'status':'VWP_ACCEPTED'})
         for candidate in candidates:
             value=candidate['payload'];sid=value['submission_id'];plan=value['plan']

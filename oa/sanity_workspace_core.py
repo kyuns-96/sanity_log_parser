@@ -8,6 +8,7 @@ import secrets
 
 from common.sanity_common import ReviewError, digest, require_id
 from common.sanity_db import json_value, lock_key, stable_uuid, uuid_value
+from common.sanity_submission_core import catalog_name_id
 from oa.sanity_workspace_sources import CURRENT_SOURCES_SQL, delivery_status, hydrate
 
 SYNTHETIC_PASSWORD = "sanity-workspace"  # Public test fixture, never a company credential.
@@ -31,15 +32,6 @@ def token_hash(token):
 
 def record_id(kind, key):
     return stable_uuid("workspace-v1", kind, key)
-
-
-def catalog_name_id(kind, name, project_id=None):
-    """Exact normalized names, unambiguous UTF-8 canonical JSON, native-safe IDs."""
-    if kind == "WS_PROJECT":
-        return "project-" + digest(["atlas-project-v1", name])
-    if kind == "WS_BLOCK" and project_id is not None:
-        return "block-" + digest(["atlas-block-v1", project_id, name])
-    raise ReviewError("INVALID_REQUEST", "Invalid catalog identity scope")
 
 
 class WorkspaceCoreStore:

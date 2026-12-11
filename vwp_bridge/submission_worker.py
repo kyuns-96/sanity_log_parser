@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import os
 from pathlib import Path
 import sys
@@ -10,9 +11,9 @@ from common.sanity_common import ReviewError, canonical_json, digest, pack_json
 from common.sanity_db import Database, Queue, lock_key
 from common.sanity_parsers import validate_builtin_evaluation
 from common.sanity_privacy import SecretGuard
-from common.sanity_submission import (PART_BYTES, PROTOCOL, VerifiedRemoteSubmitter, approved, check, message_id, submission_uuid,
-    submission_receipt,
-    validate_packet)
+from common.sanity_submission import (PART_BYTES, PROTOCOL, VerifiedRemoteSubmitter, approved, check, identifier,
+    message_id, submission_uuid, submission_receipt, validate_packet)
+from common.sanity_submission_core import (canonical_catalog_scope, is_canonical_block_id, is_canonical_project_id)
 from common.sanity_submission_files import (copy_bundle, directory, fsync_dir, load_config, read_json_file,
     remove_own_partial, storage, verify_bundle, verify_snapshot, write_json_file)
 from common.sanity_submission_store import SubmissionStore
@@ -20,6 +21,71 @@ from common.sanity_shared_sources import GATE
 from common.sanity_submission_intake import (UnverifiedSubmitter, PENDING_BLOCKER,
     require_pending_plan, tokenless, unverified)
 from vwp_bridge.submission_analysis import build_transfer
+
+
+def _lookup_area_catalog_scope(project_key, block_key):
+    """Resolve registered native OA project/block IDs from Area/Power DB when configured."""
+    if not (os.environ.get('AREA_POWER_DB_DSN', '').strip() and os.environ.get('AREA_POWER_DB_SCHEMA', '').strip()):
+        return None
+    try:
+        import psycopg
+        from common.area_power.atlas_bindings import active_area_catalog_rows, resolve_area_only_project_and_block
+        from common.area_power.config import Settings as AreaSettings
+        from common.area_power.db import Database as AreaDatabase
+        from common.area_power.errors import ConfigurationError, DomainError
+    except ImportError:
+        return None
+    try:
+        area_db = AreaDatabase(AreaSettings.from_env())
+        area_projects, area_blocks, _ = active_area_catalog_rows(area_db)
+        area_project, area_block = resolve_area_only_project_and_block(
+            area_projects, area_blocks, project=project_key, block=block_key,
+        )
+    except DomainError as exc:
+        if exc.code == 'catalog_ambiguous':
+            raise ReviewError('SOURCE_SCOPE_MISMATCH', 'Catalog project or block name is ambiguous') from None
+        if exc.code in ('project_not_found', 'block_not_found'):
+            return None
+        raise ReviewError('DATABASE_UNAVAILABLE', 'Area catalog lookup failed') from None
+    except ConfigurationError:
+        return None
+    except psycopg.Error as exc:
+        if exc.sqlstate in ('42P01', '42501', '3F000'):
+            return None
+        raise ReviewError('DATABASE_UNAVAILABLE', 'Area catalog database is unavailable') from None
+    native_pid = (area_project.get('payload') or {}).get('sanity_project_id')
+    native_bid = (area_block.get('payload') or {}).get('sanity_block_id')
+    if isinstance(native_pid, str) and isinstance(native_bid, str) and native_pid.strip() and native_bid.strip():
+        return identifier(native_pid.strip()), identifier(native_bid.strip())
+    return None
+
+
+def resolve_submission_catalog_scope(project_key, block_key):
+    """Resolve human project/block names to canonical OA catalog IDs on VWP-bridge."""
+    raw_project, raw_block = project_key.strip(), block_key.strip()
+    if is_canonical_project_id(raw_project) and is_canonical_block_id(raw_block):
+        return raw_project, raw_block
+    looked_up = _lookup_area_catalog_scope(raw_project, raw_block)
+    if looked_up is not None:
+        return looked_up
+    return canonical_catalog_scope(raw_project, raw_block)
+
+
+def normalize_catalog_scope(incoming, manifest):
+    """Canonicalize project_key/block_key for tokenless intake while preserving raw content_sha256."""
+    col = incoming['plan']['collection']
+    resolved_pid, resolved_bid = resolve_submission_catalog_scope(col['project_key'], col['block_key'])
+    if (resolved_pid, resolved_bid) == (col['project_key'], col['block_key']):
+        return incoming, manifest
+    updated_incoming = copy.deepcopy(incoming)
+    updated_manifest = copy.deepcopy(manifest)
+    updated_incoming['plan']['collection']['project_key'] = resolved_pid
+    updated_incoming['plan']['collection']['block_key'] = resolved_bid
+    updated_manifest['plan'] = copy.deepcopy(updated_incoming['plan'])
+    if updated_incoming['plan']['schema_version'] >= 3:
+        from common.sanity_preserved_sources import metadata as preserved_metadata
+        updated_manifest['preserved_files'] = preserved_metadata(updated_incoming['plan'], updated_manifest['files'])
+    return updated_incoming, updated_manifest
 
 
 class SubmissionWorker:
@@ -199,14 +265,16 @@ class SubmissionWorker:
         try:
             incoming, manifest = verify_bundle(ready)
             check(incoming['submission_id'] == sid and incoming['actor'] == actor.actor,'FORBIDDEN')
+            raw_incoming = incoming
             if unverified(incoming['actor']):
                 check(tokenless(self.config) and isinstance(actor,UnverifiedSubmitter),'FORBIDDEN')
                 require_pending_plan(incoming['plan'])
+                incoming, manifest = normalize_catalog_scope(incoming, manifest)
                 confirmed = False
             else:
                 self.authority.authorize(actor,incoming['plan']['collection'])
                 confirmed = approved(incoming['plan'],self.authority)
-            output = ready if self.database_storage else self.archive_bundle(ready,incoming)
+            output = ready if self.database_storage else self.archive_bundle(ready,raw_incoming)
             with self.db.transaction():
                 row = self.store.accept(incoming,node_id=self.config['node_id'])
             self.write_receipt(row)
@@ -279,7 +347,7 @@ class SubmissionWorker:
             errors = []
             permanent_pre = {'SUBMISSION_TEMP_LIMIT','RAW_SOURCE_CORRUPT','RAW_SOURCE_INCOMPLETE',
                              'FILE_INTEGRITY','INVALID_SUBMISSION','INVALID_PLAN','INVALID_JSON','FORBIDDEN',
-                             'PRESERVED_SOURCE_MISMATCH','SUBMISSION_LIMIT','SIZE_LIMIT'}
+                             'PRESERVED_SOURCE_MISMATCH','SUBMISSION_LIMIT','SIZE_LIMIT','SOURCE_SCOPE_MISMATCH'}
             for row in rows:
                 sid = submission_uuid(row['entity_key'][5:])
                 try:
