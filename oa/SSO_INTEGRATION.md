@@ -108,7 +108,7 @@ app = create_app(
 
 `company_sso.login_routes`는 사내에서 추가할 모듈 이름 예시이며 현재 파일이 아니다. 로그인 시작·콜백 검증·세션 생성/폐기와 해당 SSO에 필요한 state/nonce/PKCE 또는 SAML 검증은 여기서 구현한다. callback을 `SSOIdentityProvider.authenticate` 안에서 매번 처리하지 않는다. 쿠키 인증은 안전한 쿠키 설정과 상태 변경 요청의 CSRF 검증을 포함해야 한다. 공통 API/UI 변경이 필요한 부분은 요구 계약을 외부 설계 AI에게 전달하며, 연결되기 전 업무 API 차단을 유지한다.
 
-직접 실행하는 `python -m oa.sso_app`은 loopback 8000을 유지한다. 사용자가 요청한 사내 Nginx 뒤의 컨테이너 실행은 [루트 Docker 구성](../docker/README.md)이 담당하며, uvicorn 한 개를 컨테이너의 8080에 실행한다. `sso_app.py`는 `OA_ALLOWED_HOSTS`의 정확한 도메인/IP를 적용하고 미지정 시 기존 localhost 목록만 허용한다. 회사 어댑터 주입 시 이 배포 설정을 보존한다. 사내 AI는 실제 proxy·TLS·SSO callback 계약을 확인하되 공통 bind·Host 검증을 변경하지 않는다. 무조건적인 forwarded header 신뢰나 모든 Host 허용으로 대체하지 않는다.
+직접 실행하는 `python -m oa.sso_app`은 loopback 8000을 유지한다. 사용자가 요청한 사내 Nginx 뒤의 컨테이너 실행은 [루트 Docker 구성](../docker/README.md)이 담당하며, 기본은 uvicorn 한 개를 컨테이너의 8080에 실행하며, `OA_WEB_WORKERS`로 프로세스 수를 늘릴 수 있다([Docker 구성](../docker/README.md)). 2개 이상이면 SSO 로그인 state/세션 저장소가 프로세스 간 공유되어야 한다. `sso_app.py`는 `OA_ALLOWED_HOSTS`의 정확한 도메인/IP를 적용하고 미지정 시 기존 localhost 목록만 허용한다. 회사 어댑터 주입 시 이 배포 설정을 보존한다. 사내 AI는 실제 proxy·TLS·SSO callback 계약을 확인하되 공통 bind·Host 검증을 변경하지 않는다. 무조건적인 forwarded header 신뢰나 모든 Host 허용으로 대체하지 않는다.
 
 프록시에서 공개 Host·포트와 Origin을 보존해야 업무 API의 Origin 검사가 일치한다. [Nginx 포함 구성](docker/README.md#2-빌드와-실행)은 `proxy_set_header Host $http_host;`를 사용하며 OA와 같은 정확한 호스트 허용 목록을 적용한다. Origin 삭제·검증 비활성화로 해결하지 않으며 `/auth/logout`의 기존 CSRF 정책을 유지한다. forwarded 헤더 신뢰나 TLS scheme 추론을 새로 허용하는 변경은 아니다.
 
