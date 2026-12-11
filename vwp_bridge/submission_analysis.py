@@ -1,12 +1,15 @@
 """Reuse checked parsers for each actual source; stream complete OA record parts."""
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 import copy
 from datetime import timezone
+from pathlib import Path
 
 from common.sanity_common import ReviewError, canonical_json, digest
-from common.sanity_db import lock_key
-from common.sanity_parsers import ParserRegistry, COLLECTION_PRODUCER_VERSION
+import common.sanity_db as sanity_db
+from common.sanity_db import Database, lock_key
+from common.sanity_parsers import ParserError, ParserRegistry, COLLECTION_PRODUCER_VERSION
 from common.sanity_privacy import SecretGuard
 from common.sanity_payload_storage import PrivatePayloadStorage
 from common.sanity_evidence_pages import (EvidencePageStorage, KIND as PAGE_KIND, MAX_BYTES as PAGE_BYTES,
@@ -15,12 +18,77 @@ from common.sanity_submission import (MAX_PARTS, PART_BYTES, PART_RECORDS, check
     source_unit, source_version, validate_packet)
 from common.sanity_submission_files import regular
 from common.sanity_submission_intake import unverified
+from common.sanity_submission_store import SubmissionStore
 from common.sanity_preserved_sources import PRODUCER as PRESERVED_PRODUCER, for_unit, validate_metadata
 from common.sanity_preserved_text import PRODUCER as TEXT_PRODUCER, MAX_FILE_BYTES, extract_stream
+from vwp_bridge.concurrency import (
+    MAX_PARSE_WORKERS,
+    prepare_registry_spec,
+    resolve_worker_count,
+    restore_registry,
+    spawn_context,
+)
 from vwp_bridge.main import analyze_unit
 from vwp_bridge.sanity_evidence import PgEvidence
 
 SOURCE_PRODUCER_VERSION = "postgresql-source-2.1"
+_WORKER_REGISTRY: ParserRegistry | None = None
+
+
+def _init_unit_worker(registry_spec):
+    global _WORKER_REGISTRY
+    _WORKER_REGISTRY = restore_registry(registry_spec)
+
+
+def _analyze_source_worker(task):
+    (index, collection, unit, file_info, root_str, confirmed, record_execution, context, run_id, submitted_at) = task
+    try:
+        with Database('vwp') as worker_db:
+            worker_store = SubmissionStore(worker_db)
+            value = analyze_source(
+                worker_db,
+                worker_store,
+                collection,
+                unit,
+                file_info,
+                Path(root_str),
+                confirmed=confirmed,
+                registry=_WORKER_REGISTRY,
+                record_execution=record_execution,
+                preserved_sources=context,
+                submission_id=run_id,
+                submitted_at=submitted_at,
+            )
+            return index, True, value
+    except ParserError as exc:
+        return index, False, ('ParserError', exc.code, str(exc))
+    except ReviewError as exc:
+        return index, False, ('ReviewError', exc.code, str(exc))
+
+
+def _resolve_parallel_unit_plan(units, files, collection, run_id, registry, registry_factory, parse_workers):
+    if __name__ != 'vwp_bridge.submission_analysis':
+        return None
+    eff_workers = resolve_worker_count(
+        parse_workers,
+        'VWP_PARSE_WORKERS',
+        default_cap=4,
+        maximum=MAX_PARSE_WORKERS,
+    )
+    if eff_workers <= 1:
+        return None
+    parseable = sum(1 for unit in units if unit.get('applicable') and files.get(unit['report']) is not None)
+    if parseable < 2:
+        return None
+    if sanity_db.connect is not sanity_db._DEFAULT_CONNECT:
+        return None
+    executions = [source_execution(collection, unit, run_id) for unit in units]
+    if len(set(executions)) != len(executions):
+        return None
+    registry_spec = prepare_registry_spec(registry, registry_factory)
+    if registry_spec is None:
+        return None
+    return min(eff_workers, len(units)), registry_spec
 
 
 def producer_version(contracts):
@@ -256,7 +324,8 @@ def record_parts(records, report_id):
         yield {'report_id':report_id,'part_index':part_index,'records':records_part}
 
 
-def build_transfer(db, store, submission, manifest, root, *, confirmed, registry):
+def build_transfer(db, store, submission, manifest, root, *, confirmed, registry, parse_workers=None,
+                   registry_factory=None):
     collection, reports, position = submission['plan']['collection'], [], 1
     # Pin the execution identity before creating any parts. In-flight legacy
     # outboxes keep their old identities; every new submission gets its own run.
@@ -319,11 +388,54 @@ def build_transfer(db, store, submission, manifest, root, *, confirmed, registry
                 check(position <= MAX_PARTS, 'SOURCE_MESSAGE_LIMIT')
         preserved = enriched
         validate_metadata(submission['plan'], preserved, transferred=True)
-    for unit in submission['plan']['inventory']['units']:
-        context = for_unit(submission['plan'], unit, preserved)
-        value = analyze_source(db,store,collection,unit,files.get(unit['report']),root,confirmed=confirmed,
-                               registry=registry,record_execution=not unverified(submission['actor']),
-                               preserved_sources=context,submission_id=run_id,submitted_at=submitted_at)
+    units = submission['plan']['inventory']['units']
+    unit_contexts = [for_unit(submission['plan'], unit, preserved) for unit in units]
+    record_execution = not unverified(submission['actor'])
+    parallel_plan = _resolve_parallel_unit_plan(
+        units, files, collection, run_id, registry, registry_factory, parse_workers
+    )
+    if parallel_plan is not None:
+        n_workers, registry_spec = parallel_plan
+        tasks = [
+            (
+                idx,
+                collection,
+                unit,
+                files.get(unit['report']),
+                str(root),
+                confirmed,
+                record_execution,
+                unit_contexts[idx],
+                run_id,
+                submitted_at,
+            )
+            for idx, unit in enumerate(units)
+        ]
+        with ProcessPoolExecutor(
+            max_workers=n_workers,
+            mp_context=spawn_context(),
+            initializer=_init_unit_worker,
+            initargs=(registry_spec,),
+        ) as pool:
+            analyzed = list(pool.map(_analyze_source_worker, tasks))
+        analyzed_values = []
+        for _, ok, result_or_err in analyzed:
+            if not ok:
+                kind, code, message = result_or_err
+                if kind == 'ParserError':
+                    raise ParserError(code)
+                raise ReviewError(code, message)
+            analyzed_values.append(result_or_err)
+    else:
+        analyzed_values = None
+    for idx, unit in enumerate(units):
+        context = unit_contexts[idx]
+        if analyzed_values is not None:
+            value = analyzed_values[idx]
+        else:
+            value = analyze_source(db,store,collection,unit,files.get(unit['report']),root,confirmed=confirmed,
+                                   registry=registry,record_execution=record_execution,
+                                   preserved_sources=context,submission_id=run_id,submitted_at=submitted_at)
         if context:
             value['preserved_sources'] = context
         rid = 'sr-'+digest([value['execution_id'],value['raw_sha256'],value['analysis_id']])
