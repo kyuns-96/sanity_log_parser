@@ -23,7 +23,7 @@ import {
   transformLocalPoint,
   type EffectiveMacroBox,
 } from './floorplanApi'
-import { clearGlOr2dCanvas, growFloat32Staging, hexToRgbTuple, linkProgram } from './glUtils'
+import { clearGlOr2dCanvas, growFloat32Staging, hexToRgbTuple, linkProgram, loseGlContextSafely } from './glUtils'
 import {
   CODE_TO_ORIENT,
   PIN_TEMPLATE_NONE,
@@ -459,9 +459,11 @@ export class PinOverlayRenderer {
 
   public lastRenderedRectCount = 0
   public lastRenderedTriCount = 0
+  private contextLost = false
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
+    let hadWebGlBinding = false
     try {
       const gl = canvas.getContext('webgl2', {
         alpha: true,
@@ -474,6 +476,11 @@ export class PinOverlayRenderer {
       })
       if (!gl) {
         this.use2d = true
+        return
+      }
+      hadWebGlBinding = true
+      if (gl.isContextLost()) {
+        this.contextLost = true
         return
       }
       const rectProg = linkProgram(gl, PIN_RECT_VS, PIN_RECT_FS)
@@ -551,7 +558,8 @@ export class PinOverlayRenderer {
         },
       }
     } catch {
-      this.use2d = true
+      this.use2d = !hadWebGlBinding
+      if (hadWebGlBinding) this.contextLost = true
       this.glState = null
     }
   }
@@ -595,14 +603,23 @@ export class PinOverlayRenderer {
       gl.deleteVertexArray(hlOutlineVao)
       gl.deleteProgram(rectProg)
       gl.deleteProgram(triProg)
-      try { gl.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* ignore */ }
+      loseGlContextSafely(gl)
       this.glState = null
     }
+    try {
+      this.canvas.width = 0
+      this.canvas.height = 0
+    } catch { /* ignore */ }
+    this.contextLost = true
   }
 
   clear(): void {
     this.lastRenderedRectCount = 0
     this.lastRenderedTriCount = 0
+    if (this.contextLost || (this.glState && this.glState.gl.isContextLost())) {
+      this.contextLost = true
+      return
+    }
     clearGlOr2dCanvas(this.canvas, this.glState?.gl)
   }
 
@@ -1018,6 +1035,10 @@ export class PinOverlayRenderer {
   }
 
   render(pinStore: PinPackStore | null, params: PinRenderParams): void {
+    if (this.contextLost || (this.glState && this.glState.gl.isContextLost())) {
+      this.contextLost = true
+      return
+    }
     const { width, height, vbX, vbY, vbW, vbH } = params
     if (width <= 0 || height <= 0 || vbW <= 0 || vbH <= 0) {
       this.clear()

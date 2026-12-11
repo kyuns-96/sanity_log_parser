@@ -40,6 +40,8 @@ import { type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
 
 export interface FloorplanStageOverlaysProps {
   cellPackStore: CellPackStore | null
+  glHibernated: boolean
+  glCanvasEpoch: number
   cellGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
   detailCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
   cellPaintCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
@@ -346,6 +348,8 @@ export interface FloorplanStageOverlaysProps {
 
 export function FloorplanStageOverlays({
   cellPackStore,
+  glHibernated,
+  glCanvasEpoch,
   cellGlCanvasRef,
   detailCanvasRef,
   cellPaintCanvasRef,
@@ -680,37 +684,46 @@ export function FloorplanStageOverlays({
   return (
     <>
       {cellPackStore ? (
-          <canvas key="cell-gl" ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
+          !glHibernated ? (
+            <canvas key={`cell-gl-${glCanvasEpoch}`} ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
+          ) : null
         ) : (
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
 
         <canvas ref={cellPaintCanvasRef} className="fp-detail-canvas fp-cell-paint-canvas" aria-hidden="true" />
 
-        <canvas
-          ref={pinGlCanvasRef}
-          className="fp-detail-canvas fp-pin-gl-canvas"
-          style={{
-            display: pinPackStore && (showPhysicalPins || (netRouteEnabled && Boolean(matchedNetPinsSummary?.items.length)))
-              ? 'block'
-              : 'none',
-          }}
-          aria-hidden="true"
-        />
+        {!glHibernated && (
+          <>
+            <canvas
+              key={`pin-gl-${glCanvasEpoch}`}
+              ref={pinGlCanvasRef}
+              className="fp-detail-canvas fp-pin-gl-canvas"
+              style={{
+                display: pinPackStore && (showPhysicalPins || (netRouteEnabled && Boolean(matchedNetPinsSummary?.items.length)))
+                  ? 'block'
+                  : 'none',
+              }}
+              aria-hidden="true"
+            />
 
-        <canvas
-          ref={ctsGlCanvasRef}
-          className="fp-detail-canvas fp-cts-gl-canvas"
-          style={{ display: ctsPackStore && (ctsView?.enabled || ctsLongestSinksActive) ? 'block' : 'none' }}
-          aria-hidden="true"
-        />
+            <canvas
+              key={`cts-gl-${glCanvasEpoch}`}
+              ref={ctsGlCanvasRef}
+              className="fp-detail-canvas fp-cts-gl-canvas"
+              style={{ display: ctsPackStore && (ctsView?.enabled || ctsLongestSinksActive) ? 'block' : 'none' }}
+              aria-hidden="true"
+            />
 
-        <canvas
-          ref={netRouteGlCanvasRef}
-          className="fp-detail-canvas fp-netroute-gl-canvas"
-          style={{ display: netRouteEnabled && netRoutePackSummary ? 'block' : 'none' }}
-          aria-hidden="true"
-        />
+            <canvas
+              key={`netroute-gl-${glCanvasEpoch}`}
+              ref={netRouteGlCanvasRef}
+              className="fp-detail-canvas fp-netroute-gl-canvas"
+              style={{ display: netRouteEnabled && netRoutePackSummary ? 'block' : 'none' }}
+              aria-hidden="true"
+            />
+          </>
+        )}
 
         {ctsLongestPaths.length > 0 && (
           <CtsLongestPathOverlay

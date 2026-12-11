@@ -18,6 +18,8 @@ import {
 } from './cellPaintOverlay'
 
 export interface UseFloorplanPackGlRenderersParams {
+  glHibernated: boolean
+  glCanvasEpoch: number
   cellPackStore: CellPackStore | null
   cellRendererRef: import("react").RefObject<CellPlacementRenderer | null>
   setCellRenderMode: import("react").Dispatch<import("react").SetStateAction<CellRenderMode>>
@@ -80,6 +82,8 @@ export interface UseFloorplanPackGlRenderersParams {
 }
 
 export function useFloorplanPackGlRenderers({
+  glHibernated,
+  glCanvasEpoch,
   cellPackStore,
   cellRendererRef,
   setCellRenderMode,
@@ -142,6 +146,7 @@ export function useFloorplanPackGlRenderers({
 }: UseFloorplanPackGlRenderersParams) {
   // WebGL2 EDA std-cell renderer when `cellPackStore` is active
   useLayoutEffect(() => {
+    if (glHibernated) return
     if (!cellPackStore) {
       cellRendererRef.current?.dispose()
       cellRendererRef.current = null
@@ -201,10 +206,13 @@ export function useFloorplanPackGlRenderers({
     activeFocusBist,
     densityMap,
     moduleLayers.length,
+    glHibernated,
+    glCanvasEpoch,
   ])
 
   // WebGL2 physical pin geometry & Net↔Pin match overlay renderer (`DAFPPIN1` v1)
   useLayoutEffect(() => {
+    if (glHibernated) return
     const canvas = pinGlCanvasRef.current
     if (!canvas) return
     const activeMatched = netRouteEnabled ? (matchedNetPinsSummary?.items ?? []) : []
@@ -254,6 +262,8 @@ export function useFloorplanPackGlRenderers({
     vbW,
     vbH,
     isDarkTheme,
+    glHibernated,
+    glCanvasEpoch,
   ])
 
   const cellPackResetKey = `${cellPackStore?.index.pack_id ?? ''}|${scene.design_name}|${scene.fp_ver}`

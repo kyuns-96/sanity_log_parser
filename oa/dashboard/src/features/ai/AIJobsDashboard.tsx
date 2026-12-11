@@ -40,8 +40,12 @@ export default function AIJobsDashboard() {
   const accessDenied = (e: unknown) => e instanceof WorkspaceError && (e.status === 401 || e.status === 403 || ['UNAUTHORIZED', 'FORBIDDEN', 'ACCOUNT_NOT_LINKED', 'ACCOUNT_DISABLED', 'NOT_FOUND', 'RESOURCE_NOT_FOUND'].includes(e.code))
   useEffect(() => {
     const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let polling = false
     async function poll() {
+      if (controller.signal.aborted || polling) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      polling = true
       let delay = 15000
       const epoch = accessEpoch.current
       try {
@@ -57,13 +61,55 @@ export default function AIJobsDashboard() {
           if (accessDenied(e)) clearAccessSnapshot()
           setError(e instanceof Error ? e.message : '작업 현황을 조회하지 못했습니다.')
         }
+      } finally {
+        polling = false
       }
-      if (!controller.signal.aborted) timer = setTimeout(poll, delay)
+      if (!controller.signal.aborted && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+        clearTimeout(timer)
+        timer = setTimeout(() => { void poll() }, delay)
+      }
+    }
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        clearTimeout(timer)
+      } else {
+        clearTimeout(timer)
+        void poll()
+      }
     }
     void poll()
-    return () => { controller.abort(); clearTimeout(timer) }
+    document.addEventListener('visibilitychange', onVisibility, { passive: true })
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [reload])
-  useEffect(() => { const timer = setInterval(() => setClock(Date.now()), 1000); return () => clearInterval(timer) }, [])
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | null = null
+    const startClock = () => {
+      if (timer !== null) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      setClock(Date.now())
+      timer = setInterval(() => setClock(Date.now()), 1000)
+    }
+    const stopClock = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') stopClock()
+      else startClock()
+    }
+    startClock()
+    document.addEventListener('visibilitychange', onVisibility, { passive: true })
+    return () => {
+      stopClock()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
   async function cancel(job: Job) {
     setCancelling(job.id)
     try { await workspaceRequest(`/ai/jobs/${encodeURIComponent(job.id)}/cancel`, { body: {} }); setReload(v => v + 1) }

@@ -14,6 +14,8 @@ import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore } from '../pinP
 import type { CellKindFilter, CellNamePackStore } from '../cellNamePack'
 
 export interface UseFloorplanNetRoutesGlParams {
+  glHibernated: boolean
+  glCanvasEpoch: number
   dw: number
   netRouteMode: NetRouteOverlayMode
   vbW: number
@@ -75,6 +77,8 @@ export interface UseFloorplanNetRoutesGlParams {
 }
 
 export function useFloorplanNetRoutesGl({
+  glHibernated,
+  glCanvasEpoch,
   dw,
   netRouteMode,
   vbW,
@@ -411,6 +415,7 @@ export function useFloorplanNetRoutesGl({
 
   // Pure GPU draw on every camera/uniform change (zero VBO rebuild during pan/zoom)
   useLayoutEffect(() => {
+    if (glHibernated) return
     const canvas = netRouteGlCanvasRef.current
     if (!canvas) return
     if (!netRouteEnabled || !netRoutePackSummary) {
@@ -460,6 +465,8 @@ export function useFloorplanNetRoutesGl({
     vbW,
     vbH,
     isDarkTheme,
+    glHibernated,
+    glCanvasEpoch,
   ])
 
   // Settle viewport bbox before running CPU Net↔Pin spatial matching so 60-120fps pan/zoom never starves the GPU

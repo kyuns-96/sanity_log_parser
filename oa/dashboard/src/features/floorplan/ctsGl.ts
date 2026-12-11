@@ -336,9 +336,11 @@ export class CtsOverlayRenderer {
 
   private lastStore: CtsPackStore | null = null
   private lastParams: CtsRenderParams | null = null
+  private contextLost = false
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
+    let hadWebGlBinding = false
     try {
       const gl = canvas.getContext('webgl2', {
         alpha: true,
@@ -351,6 +353,11 @@ export class CtsOverlayRenderer {
       })
       if (!gl) {
         this.use2d = true
+        return
+      }
+      hadWebGlBinding = true
+      if (gl.isContextLost()) {
+        this.contextLost = true
         return
       }
       const wireProg = linkProgram(gl, WIRE_VS, WIRE_FS)
@@ -425,7 +432,8 @@ export class CtsOverlayRenderer {
         },
       }
     } catch {
-      this.use2d = true
+      this.use2d = !hadWebGlBinding
+      if (hadWebGlBinding) this.contextLost = true
     }
   }
 
@@ -438,24 +446,34 @@ export class CtsOverlayRenderer {
     this.cachedLpScale = null
     this.cacheKey = ''
     const st = this.glState
-    if (!st) return
-    const { gl } = st
-    gl.deleteBuffer(st.wireSegBuf)
-    gl.deleteBuffer(st.wireRgbaBuf)
-    gl.deleteBuffer(st.wireWBuf)
-    gl.deleteVertexArray(st.wireVao)
-    gl.deleteBuffer(st.boxRectBuf)
-    gl.deleteBuffer(st.boxRgbaBuf)
-    gl.deleteBuffer(st.boxStyleBuf)
-    gl.deleteVertexArray(st.boxVao)
-    gl.deleteProgram(st.wireProg)
-    gl.deleteProgram(st.boxProg)
-    loseGlContextSafely(gl)
-    this.glState = null
+    if (st) {
+      const { gl } = st
+      gl.deleteBuffer(st.wireSegBuf)
+      gl.deleteBuffer(st.wireRgbaBuf)
+      gl.deleteBuffer(st.wireWBuf)
+      gl.deleteVertexArray(st.wireVao)
+      gl.deleteBuffer(st.boxRectBuf)
+      gl.deleteBuffer(st.boxRgbaBuf)
+      gl.deleteBuffer(st.boxStyleBuf)
+      gl.deleteVertexArray(st.boxVao)
+      gl.deleteProgram(st.wireProg)
+      gl.deleteProgram(st.boxProg)
+      loseGlContextSafely(gl)
+      this.glState = null
+    }
+    try {
+      this.canvas.width = 0
+      this.canvas.height = 0
+    } catch { /* ignore */ }
+    this.contextLost = true
   }
 
   clear(): void {
     this.lastStore = null
+    if (this.contextLost || (this.glState && this.glState.gl.isContextLost())) {
+      this.contextLost = true
+      return
+    }
     clearGlOr2dCanvas(this.canvas, this.glState?.gl)
   }
 
@@ -804,6 +822,10 @@ export class CtsOverlayRenderer {
   render(store: CtsPackStore, params: CtsRenderParams): void {
     this.lastStore = store
     this.lastParams = params
+    if (this.contextLost || (this.glState && this.glState.gl.isContextLost())) {
+      this.contextLost = true
+      return
+    }
     const {
       width,
       height,

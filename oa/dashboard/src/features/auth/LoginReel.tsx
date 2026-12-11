@@ -380,8 +380,15 @@ export function LoginReel() {
       return prepared
     }
     const release = (keep: number[]) => {
-      for (const [index, value] of cache) if (!keep.includes(index)) { value.canvas.width = 0; cache.delete(index) }
+      for (const [index, value] of cache) if (!keep.includes(index)) {
+        value.canvas.width = 0
+        value.canvas.height = 0
+        cache.delete(index)
+      }
     }
+
+    const REEL_IDLE_PAUSE_MS = 3 * 60 * 1000
+    let paused = reduced || (typeof document !== 'undefined' && document.visibilityState === 'hidden')
 
     const draw = (elapsed: number) => {
       if (!pw || !ph) return
@@ -391,7 +398,7 @@ export function LoginReel() {
       const t = local / shot.dur
       const p = prepare(index)
       release([index, next])
-      if (!reduced && !cache.has(next) && !idle) idle = window.setTimeout(() => { idle = 0; if (pw) prepare(next) }, 120)
+      if (!reduced && !paused && !cache.has(next) && !idle) idle = window.setTimeout(() => { idle = 0; if (pw && !paused) prepare(next) }, 120)
       const { view, z, cx, cy } = viewAt(shot, t)
       const s = base * z * dpr
       const cw = canvas.width, ch = canvas.height
@@ -422,6 +429,11 @@ export function LoginReel() {
     }
 
     const resize = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        release([]); cache = new Map()
+        canvas.width = 0; canvas.height = 0
+        return
+      }
       const box = host.getBoundingClientRect()
       const style = getComputedStyle(host.parentElement ?? host)
       dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(4.2e6 / Math.max(1, box.width * box.height)))
@@ -430,20 +442,87 @@ export function LoginReel() {
       base = Math.min(pw, ph) / S
       canvas.width = Math.max(1, Math.round(pw * dpr)); canvas.height = Math.max(1, Math.round(ph * dpr))
       release([]); cache = new Map()
-      if (reduced) draw(shots[0].dur * 0.92)
+      if (reduced || paused) {
+        draw(shots[0].dur * 0.92)
+        release([])
+      }
     }
     const observer = new ResizeObserver(resize)
     observer.observe(host)
     resize()
     // 30 fps keeps the footage cadence and halves the cost on large desktop panels.
+    // Pause rAF and release large offscreen canvases when hidden, unloading, or unattended (>= 3 min).
     let last = -1
+    let lastInteraction = performance.now()
+
+    const stopLoop = (freeCanvases: boolean) => {
+      if (frame) { cancelAnimationFrame(frame); frame = 0 }
+      if (idle) { clearTimeout(idle); idle = 0 }
+      if (freeCanvases) release([])
+    }
+
     const loop = (now: number) => {
+      if (paused) { frame = 0; return }
+      if (now - lastInteraction >= REEL_IDLE_PAUSE_MS) {
+        paused = true
+        stopLoop(true)
+        return
+      }
       frame = requestAnimationFrame(loop)
       if (last >= 0 && now - last < 1000 / 30 - 2) return
       last = now; draw((now - start) / 1000)
     }
-    if (!reduced) frame = requestAnimationFrame(loop)
-    return () => { cancelAnimationFrame(frame); clearTimeout(idle); observer.disconnect(); release([]) }
+
+    const resumeIfActive = () => {
+      if (reduced) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      lastInteraction = performance.now()
+      if (paused) {
+        paused = false
+        last = -1
+        if (canvas.width <= 1 || canvas.height <= 1) resize()
+        if (!frame) frame = requestAnimationFrame(loop)
+      }
+    }
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        paused = true
+        stopLoop(true)
+      } else {
+        resumeIfActive()
+      }
+    }
+
+    const onUnload = () => {
+      paused = true
+      stopLoop(true)
+      canvas.width = 0
+      canvas.height = 0
+    }
+
+    if (!paused) frame = requestAnimationFrame(loop)
+    document.addEventListener('visibilitychange', onVisibility, { passive: true })
+    document.addEventListener('freeze', onUnload, { passive: true })
+    window.addEventListener('pagehide', onUnload, { passive: true })
+    window.addEventListener('beforeunload', onUnload, { passive: true })
+    window.addEventListener('pointermove', resumeIfActive, { passive: true })
+    window.addEventListener('pointerdown', resumeIfActive, { passive: true })
+    window.addEventListener('keydown', resumeIfActive, { passive: true })
+    window.addEventListener('focus', resumeIfActive, { passive: true })
+
+    return () => {
+      stopLoop(true)
+      observer.disconnect()
+      document.removeEventListener('visibilitychange', onVisibility)
+      document.removeEventListener('freeze', onUnload)
+      window.removeEventListener('pagehide', onUnload)
+      window.removeEventListener('beforeunload', onUnload)
+      window.removeEventListener('pointermove', resumeIfActive)
+      window.removeEventListener('pointerdown', resumeIfActive)
+      window.removeEventListener('keydown', resumeIfActive)
+      window.removeEventListener('focus', resumeIfActive)
+    }
   }, [])
 
   return <div ref={wrapper} className="login-reel" aria-hidden="true"><canvas ref={canvasRef} /></div>

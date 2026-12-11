@@ -410,10 +410,12 @@ export class CellPlacementRenderer {
   private uCellBorder: Record<string, WebGLUniformLocation | null> = {}
   private lastRenderStore: CellPackStore | null = null
   private lastRenderParams: CellRenderParams | null = null
+  private contextLost = false
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
     let glOk = false
+    let hadWebGlBinding = false
     try {
       const gl = canvas.getContext('webgl2', {
         alpha: true,
@@ -424,16 +426,21 @@ export class CellPlacementRenderer {
         preserveDrawingBuffer: false,
         powerPreference: 'high-performance',
       })
-      if (gl && (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) {
-        this.gl = gl
-        this.initGl(gl)
-        glOk = true
+      if (gl) {
+        hadWebGlBinding = true
+        if (gl.isContextLost()) {
+          this.contextLost = true
+        } else if (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')) {
+          this.gl = gl
+          this.initGl(gl)
+          glOk = true
+        }
       }
     } catch {
       this.gl = null
     }
     this.useWebGl = glOk
-    if (!glOk) {
+    if (!glOk && !hadWebGlBinding) {
       this.ctx2d = canvas.getContext('2d')
     }
   }
@@ -534,8 +541,13 @@ export class CellPlacementRenderer {
       if (this.progCellBorder) gl.deleteProgram(this.progCellBorder)
       loseGlContextSafely(gl)
     }
+    try {
+      this.canvas.width = 0
+      this.canvas.height = 0
+    } catch { /* ignore */ }
     this.gl = null
     this.ctx2d = null
+    this.contextLost = true
     this.lastRenderStore = null
     this.lastRenderParams = null
   }
@@ -676,6 +688,10 @@ export class CellPlacementRenderer {
   render(store: CellPackStore | null, params: CellRenderParams): CellRenderMode {
     this.lastRenderStore = store
     this.lastRenderParams = params
+    if (this.contextLost || (this.gl && this.gl.isContextLost())) {
+      this.contextLost = true
+      return 'idle'
+    }
     const { width, height, vbX, vbY, vbW, vbH, k, layers, backgroundOutline, onDataReady } = params
     const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
     const fbW = Math.max(1, Math.round(width * dpr))
