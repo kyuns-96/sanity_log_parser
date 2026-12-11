@@ -10,13 +10,9 @@
  */
 
 import { metalColorHex } from './ctsPack'
+import { clearGlOr2dCanvas, hexToRgbTuple, linkProgram } from './glUtils'
 import {
-  NET_ROUTE_TAG_ADDED,
-  NET_ROUTE_TAG_MODIFIED_NEW,
-  NET_ROUTE_TAG_MODIFIED_OLD,
-  NET_ROUTE_TAG_NDR,
   NET_ROUTE_TAG_NORMAL,
-  NET_ROUTE_TAG_REMOVED,
   type NetRouteRenderBuffer,
 } from './netRoutePack'
 
@@ -301,43 +297,6 @@ void main() {
 }
 `
 
-function hexToRgb(hex: string): [number, number, number] {
-  const c = hex.replace('#', '')
-  if (c.length >= 6) {
-    return [parseInt(c.slice(0, 2), 16) / 255, parseInt(c.slice(2, 4), 16) / 255, parseInt(c.slice(4, 6), 16) / 255]
-  }
-  return [0.22, 0.56, 0.92]
-}
-
-function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
-  const sh = gl.createShader(type)!
-  gl.shaderSource(sh, src)
-  gl.compileShader(sh)
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(sh) || 'shader compile error'
-    gl.deleteShader(sh)
-    throw new Error(log)
-  }
-  return sh
-}
-
-function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): WebGLProgram {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc)
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc)
-  const prog = gl.createProgram()!
-  gl.attachShader(prog, vs)
-  gl.attachShader(prog, fs)
-  gl.linkProgram(prog)
-  gl.deleteShader(vs)
-  gl.deleteShader(fs)
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(prog) || 'program link error'
-    gl.deleteProgram(prog)
-    throw new Error(log)
-  }
-  return prog
-}
-
 interface NetRouteGlState {
   gl: WebGL2RenderingContext
   wireProg: WebGLProgram
@@ -474,15 +433,7 @@ export class NetRouteOverlayRenderer {
   }
 
   public clear(): void {
-    if (this.glState) {
-      const { gl } = this.glState
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height)
-      gl.clearColor(0, 0, 0, 0)
-      gl.clear(gl.COLOR_BUFFER_BIT)
-    } else {
-      const ctx = this.canvas.getContext('2d')
-      if (ctx) ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
-    }
+    clearGlOr2dCanvas(this.canvas, this.glState?.gl)
   }
 
   private ensureMetalPalette(layers: string[], darkMode = false): void {
@@ -491,7 +442,7 @@ export class NetRouteOverlayRenderer {
     this.metalPaletteKey = key
     for (let i = 0; i < MAX_METAL_SLOTS; i++) {
       const name = layers[i] || `M${i + 1}`
-      const [r, g, b] = hexToRgb(metalColorHex(name, i, darkMode))
+      const [r, g, b] = hexToRgbTuple(metalColorHex(name, i, darkMode))
       this.metalColorVec[i * 3] = r
       this.metalColorVec[i * 3 + 1] = g
       this.metalColorVec[i * 3 + 2] = b
@@ -746,11 +697,3 @@ export class NetRouteOverlayRenderer {
     this.uploadedBuffer = null
   }
 }
-
-export const NET_ROUTE_DIFF_LEGEND: ReadonlyArray<{ tag: number; label: string; color: string }> = [
-  { tag: NET_ROUTE_TAG_ADDED, label: 'Added', color: '#10b981' },
-  { tag: NET_ROUTE_TAG_MODIFIED_NEW, label: 'Mod (New)', color: '#06b6d4' },
-  { tag: NET_ROUTE_TAG_MODIFIED_OLD, label: 'Mod (Old)', color: '#f97316' },
-  { tag: NET_ROUTE_TAG_REMOVED, label: 'Removed', color: '#ef4444' },
-  { tag: NET_ROUTE_TAG_NDR, label: 'NDR', color: '#a855f7' },
-]

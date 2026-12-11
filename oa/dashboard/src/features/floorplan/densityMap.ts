@@ -11,7 +11,6 @@
 import type { FloorplanMetricsData, FloorplanPpaContext, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 import {
-  ALL_DRIVE_FOCUS_BUCKETS,
   DRIVE_CROSS_QUADRANTS,
   DRIVE_FOCUS_META,
   DRIVE_FOCUS_ORDER,
@@ -22,7 +21,6 @@ import {
   hasDriveDeltaData,
   sampleDriveDetailAtUm,
   type DriveBreakdownSummary,
-  type DriveBucketKey,
   type DriveComputeOptions,
   type DriveFocusBucket,
   type DriveFocusMeta,
@@ -30,9 +28,19 @@ import {
   type DriveHoverDetail,
   type DriveModuleRanking,
 } from './driveMapEngine'
+import {
+  computeMaskedRasterDims,
+  forEachMaskedDieRasterPixel,
+  forEachUpsampledCoarsePixel,
+  rasterizeMaskedDieToDataUrl,
+  rasterizeUpsampledCoarseToDataUrl,
+  renderRgbaCanvasToDataUrl,
+  sampleCoarseBilinearChannels,
+  sampleColorRamp,
+  sampleColorRampInto,
+} from './heatmapRasterCommon'
 
 export {
-  ALL_DRIVE_FOCUS_BUCKETS,
   DRIVE_CROSS_QUADRANTS,
   DRIVE_FOCUS_META,
   DRIVE_FOCUS_ORDER,
@@ -42,7 +50,6 @@ export {
   hasDriveDeltaData,
   sampleDriveDetailAtUm,
   type DriveBreakdownSummary,
-  type DriveBucketKey,
   type DriveComputeOptions,
   type DriveFocusBucket,
   type DriveFocusMeta,
@@ -537,7 +544,6 @@ function pickVthDetailPct(
 }
 
 const ALL_VT_DETAIL_KEYS: readonly VtDetailKey[] = ['lvt', 'lvt_llp', 'rvt', 'rvt_llp', 'hvt', 'hvt_llp']
-const LLP_VT_DETAIL_KEYS: readonly ('lvt_llp' | 'rvt_llp' | 'hvt_llp')[] = ['lvt_llp', 'rvt_llp', 'hvt_llp']
 
 export function hasVtHeatmapData(
   scene: FloorplanScene | null | undefined,
@@ -563,38 +569,6 @@ export function hasVtHeatmapData(
       if (pickVthDetailPct(metrics.root?.vth, k) !== null) return true
       for (const inst of metrics.instances || []) {
         if (pickVthDetailPct(inst.vth, k) !== null) return true
-      }
-    }
-  }
-  return false
-}
-
-export function hasVtLlpData(
-  scene: FloorplanScene | null | undefined,
-  metrics?: FloorplanMetricsData | null,
-): boolean {
-  if (scene) {
-    const g = scene.density_grid_size
-    const grids = scene.vt_density_grids
-    if (g > 0 && grids) {
-      const expected = g * g
-      for (const k of LLP_VT_DETAIL_KEYS) {
-        const arr = grids[k]
-        if (Array.isArray(arr) && arr.length === expected) {
-          for (let i = 0; i < expected; i++) {
-            if (arr[i] > 0) return true
-          }
-        }
-      }
-    }
-  }
-  if (metrics) {
-    for (const k of LLP_VT_DETAIL_KEYS) {
-      const rootV = pickVthDetailPct(metrics.root?.vth, k)
-      if (rootV !== null && rootV > 0) return true
-      for (const inst of metrics.instances || []) {
-        const v = pickVthDetailPct(inst.vth, k)
-        if (v !== null && v > 0) return true
       }
     }
   }
@@ -805,23 +779,9 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t
 }
 
-function sampleRamp(t: number, stops: [number, number, number, number][]): [number, number, number] {
-  const c = Math.max(0, Math.min(1, t))
-  for (let i = 0; i < stops.length - 1; i++) {
-    const [t0, r0, g0, b0] = stops[i]
-    const [t1, r1, g1, b1] = stops[i + 1]
-    if (c <= t1 || i === stops.length - 2) {
-      const f = t1 > t0 ? Math.max(0, Math.min(1, (c - t0) / (t1 - t0))) : 0
-      return [Math.round(lerp(r0, r1, f)), Math.round(lerp(g0, g1, f)), Math.round(lerp(b0, b1, f))]
-    }
-  }
-  const last = stops[stops.length - 1]
-  return [last[1], last[2], last[3]]
-}
-
 function mapGridValueToRgba(v: number): [number, number, number, number] {
   if (v < 0.03) return [0, 0, 0, 0]
-  const [r, g, b] = sampleRamp(v, CELL_DENSITY_STOPS)
+  const [r, g, b] = sampleColorRamp(v, CELL_DENSITY_STOPS)
   const a = Math.round((0.28 + Math.pow(Math.min(1, v), 0.7) * 0.56) * 255)
   return [r, g, b, a]
 }
@@ -867,26 +827,6 @@ function buildCsvVtSixLookup(
 const _vtRampRgbA: [number, number, number] = [0, 0, 0]
 const _vtRampRgbB: [number, number, number] = [0, 0, 0]
 
-function sampleRampInto(t: number, stops: [number, number, number, number][], out: [number, number, number]): void {
-  const c = Math.max(0, Math.min(1, t))
-  for (let i = 0; i < stops.length - 1; i++) {
-    const s0 = stops[i]
-    const s1 = stops[i + 1]
-    if (c <= s1[0] || i === stops.length - 2) {
-      const span = s1[0] - s0[0]
-      const f = span > 0 ? Math.max(0, Math.min(1, (c - s0[0]) / span)) : 0
-      out[0] = Math.round(s0[1] + (s1[1] - s0[1]) * f)
-      out[1] = Math.round(s0[2] + (s1[2] - s0[2]) * f)
-      out[2] = Math.round(s0[3] + (s1[3] - s0[3]) * f)
-      return
-    }
-  }
-  const last = stops[stops.length - 1]
-  out[0] = last[1]
-  out[1] = last[2]
-  out[2] = last[3]
-}
-
 /**
  * Zero-allocation 3-class or 6-class (LLP-separated) Vth pixel shader anchored to the block's Target LVT ratio.
  * Writes directly into an ImageData RGBA buffer at `byteOff` so real-time target LVT sliding runs smoothly.
@@ -922,7 +862,7 @@ function writeVtSixToImageData(
       if (val + eps >= targetFrac) {
         const overSpan = Math.max(0.01, hiFrac - targetFrac)
         const overT = hiFrac > targetFrac + eps ? Math.max(0, Math.min(1, (val - targetFrac) / overSpan)) : 1
-        sampleRampInto(overT, overStops, _vtRampRgbA)
+        sampleColorRampInto(overT, overStops, _vtRampRgbA)
         const alpha = Math.round(cellCov * (0.78 + 0.18 * Math.pow(overT, 0.55)) * 255)
         if (alpha > 0) {
           data[byteOff] = _vtRampRgbA[0]
@@ -936,7 +876,7 @@ function writeVtSixToImageData(
       if (val + eps >= nearFrac) {
         const nearSpan = Math.max(1e-4, targetFrac - nearFrac)
         const nearT = Math.max(0, Math.min(1, (val - nearFrac) / nearSpan))
-        sampleRampInto(nearT, VT_LVT_NEAR_STOPS, _vtRampRgbA)
+        sampleColorRampInto(nearT, VT_LVT_NEAR_STOPS, _vtRampRgbA)
         const baseAlpha = filterMode === 'near' ? 0.60 : 0.52
         const alpha = Math.round(cellCov * (baseAlpha + 0.22 * nearT) * 255)
         if (alpha > 0) {
@@ -971,7 +911,7 @@ function writeVtSixToImageData(
             : hvtLlp
     if (val < 0.01) return
     const intensity = Math.max(0, Math.min(1, val / 0.80))
-    sampleRampInto(intensity, SINGLE_VT_RAMPS[focusClass].stops, _vtRampRgbA)
+    sampleColorRampInto(intensity, SINGLE_VT_RAMPS[focusClass].stops, _vtRampRgbA)
     const alpha = Math.round(cellCov * (0.20 + 0.72 * Math.pow(intensity, 0.55)) * 255)
     if (alpha > 0) {
       data[byteOff] = _vtRampRgbA[0]
@@ -989,8 +929,8 @@ function writeVtSixToImageData(
     if (totLvt + eps >= targetFrac) {
       const overSpan = Math.max(0.01, hiFrac - targetFrac)
       const overT = hiFrac > targetFrac + eps ? Math.max(0, Math.min(1, (totLvt - targetFrac) / overSpan)) : 1
-      sampleRampInto(overT, VT_LVT_OVER_STOPS, _vtRampRgbA)
-      sampleRampInto(overT, VT_LVT_LLP_OVER_STOPS, _vtRampRgbB)
+      sampleColorRampInto(overT, VT_LVT_OVER_STOPS, _vtRampRgbA)
+      sampleColorRampInto(overT, VT_LVT_LLP_OVER_STOPS, _vtRampRgbB)
       const alpha = Math.round(cellCov * (0.78 + 0.18 * Math.pow(overT, 0.55)) * 255)
       if (alpha > 0) {
         data[byteOff] = Math.round(lerp(_vtRampRgbB[0], _vtRampRgbA[0], regShare))
@@ -1037,7 +977,7 @@ function writeVtSixToImageData(
   if (totLvt + eps >= targetFrac) {
     const overSpan = Math.max(0.01, hiFrac - targetFrac)
     const overT = hiFrac > targetFrac + eps ? Math.max(0, Math.min(1, (totLvt - targetFrac) / overSpan)) : 1
-    sampleRampInto(overT, VT_LVT_OVER_STOPS, _vtRampRgbA)
+    sampleColorRampInto(overT, VT_LVT_OVER_STOPS, _vtRampRgbA)
     const alpha = Math.round(cellCov * (0.78 + 0.18 * Math.pow(overT, 0.55)) * 255)
     if (alpha > 0) {
       data[byteOff] = _vtRampRgbA[0]
@@ -1053,7 +993,7 @@ function writeVtSixToImageData(
   if (totLvt + eps >= nearFrac) {
     const nearSpan = Math.max(1e-4, targetFrac - nearFrac)
     const nearT = Math.max(0, Math.min(1, (totLvt - nearFrac) / nearSpan))
-    sampleRampInto(nearT, VT_LVT_NEAR_STOPS, _vtRampRgbA)
+    sampleColorRampInto(nearT, VT_LVT_NEAR_STOPS, _vtRampRgbA)
     const baseAlpha = filterMode === 'near' ? 0.60 : 0.52
     const alpha = Math.round(cellCov * (baseAlpha + 0.22 * nearT) * 255)
     if (alpha > 0) {
@@ -1069,7 +1009,7 @@ function writeVtSixToImageData(
 
   const nonLvt = totRvt + totHvt
   const rvtShare = nonLvt > 1e-4 ? Math.max(0, Math.min(1, totRvt / nonLvt)) : 0.5
-  sampleRampInto(rvtShare, VT_COOL_STOPS, _vtRampRgbA)
+  sampleColorRampInto(rvtShare, VT_COOL_STOPS, _vtRampRgbA)
   const lvtRatio = nearFrac > 1e-4 ? Math.max(0, Math.min(1, totLvt / nearFrac)) : 0
   const warmMix = lvtRatio > 0.25 ? ((lvtRatio - 0.25) / 0.75) * 0.34 : 0
   const alpha = Math.round(cellCov * (0.26 + 0.22 * lvtRatio) * 255)
@@ -1407,61 +1347,69 @@ function getOrPrepareVtSpatialField(
     return field
   }
 
+  const commitVtOccField = (
+    source: 'def_vt_grid' | 'csv_hierarchy',
+    hasLlp: boolean,
+    outW: number,
+    outH: number,
+    populate: (
+      pushOcc: (
+        byteOff: number,
+        lvR: number,
+        rvR: number,
+        hvR: number,
+        lvL: number,
+        rvL: number,
+        hvL: number,
+        cellCov: number,
+      ) => void,
+    ) => void,
+  ): PreparedVtSpatialField => {
+    const cap = outW * outH
+    const occByteOff = new Uint32Array(cap)
+    const occLvtReg = new Uint16Array(cap)
+    const occRvtReg = new Uint16Array(cap)
+    const occHvtReg = new Uint16Array(cap)
+    const occLvtLlp = new Uint16Array(cap)
+    const occRvtLlp = new Uint16Array(cap)
+    const occHvtLlp = new Uint16Array(cap)
+    const occCellCov = new Uint16Array(cap)
+    let occCount = 0
+    populate((byteOff, lvR, rvR, hvR, lvL, rvL, hvL, cellCov) => {
+      if (Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL) < 0.01) return
+      occByteOff[occCount] = byteOff
+      occLvtReg[occCount] = Math.round(lvR * 65535)
+      occRvtReg[occCount] = Math.round(rvR * 65535)
+      occHvtReg[occCount] = Math.round(hvR * 65535)
+      occLvtLlp[occCount] = Math.round(lvL * 65535)
+      occRvtLlp[occCount] = Math.round(rvL * 65535)
+      occHvtLlp[occCount] = Math.round(hvL * 65535)
+      occCellCov[occCount] = Math.round(cellCov * 65535)
+      occCount += 1
+    })
+    return commitField(
+      source,
+      hasLlp,
+      outW,
+      outH,
+      occCount,
+      occByteOff,
+      occLvtReg,
+      occRvtReg,
+      occHvtReg,
+      occLvtLlp,
+      occRvtLlp,
+      occHvtLlp,
+      occCellCov,
+    )
+  }
+
   // Path A: Exact spatial std-cell-only VT grids extracted from DEF/LEF, masked to high-res cell_pack footprint
   if (useDefPath) {
-    const sampleVtSixAtNorm = (nx: number, ny: number): [number, number, number, number, number, number] => {
-      const fx = nx * g - 0.5
-      const fy = ny * g - 0.5
-      const xA = Math.max(0, Math.min(g - 1, Math.floor(fx)))
-      const xB = Math.max(0, Math.min(g - 1, xA + 1))
-      const yA = Math.max(0, Math.min(g - 1, Math.floor(fy)))
-      const yB = Math.max(0, Math.min(g - 1, yA + 1))
-      const tx = Math.max(0, Math.min(1, fx - xA))
-      const ty = Math.max(0, Math.min(1, fy - yA))
-      const corners: [number, number][] = [
-        [yA * g + xA, (1 - tx) * (1 - ty)],
-        [yA * g + xB, tx * (1 - ty)],
-        [yB * g + xA, (1 - tx) * ty],
-        [yB * g + xB, tx * ty],
-      ]
-      let wSum = 0
-      let lSum = 0
-      let rSum = 0
-      let hSum = 0
-      let llSum = 0
-      let rlSum = 0
-      let hlSum = 0
-      for (const [ti, bw] of corners) {
-        const lv = rawLvt ? Math.max(0, Math.min(1, (Number(rawLvt[ti]) || 0) / 100)) : 0
-        const rv = rawRvt ? Math.max(0, Math.min(1, (Number(rawRvt[ti]) || 0) / 100)) : 0
-        const hv = rawHvt ? Math.max(0, Math.min(1, (Number(rawHvt[ti]) || 0) / 100)) : 0
-        const llv = rawLvtLlp ? Math.max(0, Math.min(1, (Number(rawLvtLlp[ti]) || 0) / 100)) : 0
-        const rlv = rawRvtLlp ? Math.max(0, Math.min(1, (Number(rawRvtLlp[ti]) || 0) / 100)) : 0
-        const hlv = rawHvtLlp ? Math.max(0, Math.min(1, (Number(rawHvtLlp[ti]) || 0) / 100)) : 0
-        const vtSum = lv + rv + hv + llv + rlv + hlv
-        const dens = hasCoarseDensity ? Math.max(0, Math.min(1, (Number(scene.density_grid[ti]) || 0) / 100)) : (vtSum > 0 ? 1 : 0)
-        // Skip empty / macro-only tiles so they never dilute neighboring std-cell ratios
-        if (dens <= 0 && vtSum <= 0) continue
-        const w = bw * Math.max(0.02, dens)
-        lSum += lv * w
-        rSum += rv * w
-        hSum += hv * w
-        llSum += llv * w
-        rlSum += rlv * w
-        hlSum += hlv * w
-        wSum += w
-      }
-      if (wSum <= 0) return [0, 0, 0, 0, 0, 0]
-      const invW = 1 / wSum
-      return [
-        Math.max(0, Math.min(1, lSum * invW)),
-        Math.max(0, Math.min(1, rSum * invW)),
-        Math.max(0, Math.min(1, hSum * invW)),
-        Math.max(0, Math.min(1, llSum * invW)),
-        Math.max(0, Math.min(1, rlSum * invW)),
-        Math.max(0, Math.min(1, hlSum * invW)),
-      ]
-    }
+    const vtChannels = [rawLvt, rawRvt, rawHvt, rawLvtLlp, rawRvtLlp, rawHvtLlp] as const
+    const coarseDensityRef = hasCoarseDensity ? scene.density_grid : null
+    const sampleVtSixAtNorm = (nx: number, ny: number): [number, number, number, number, number, number] =>
+      sampleCoarseBilinearChannels(vtChannels, g, nx, ny, coarseDensityRef, 100, [0, 0, 0, 0, 0, 0])
 
     const binUtil = cellPackRaster
       ? rasterToBins(cellPackRaster, scene.die_bbox, cols, rows)
@@ -1499,74 +1447,22 @@ function getOrPrepareVtSpatialField(
 
     if (cellPackRaster) {
       const { buf, rw, rh, x0: pDieX0, y0: pDieY0, w: pDieW, h: pDieH } = cellPackRaster
-      const maxOutLong = 1024
-      const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
-      const outW = Math.max(1, Math.round(rw * scale))
-      const outH = Math.max(1, Math.round(rh * scale))
-      const cap = outW * outH
-      const occByteOff = new Uint32Array(cap)
-      const occLvtReg = new Uint16Array(cap)
-      const occRvtReg = new Uint16Array(cap)
-      const occHvtReg = new Uint16Array(cap)
-      const occLvtLlp = new Uint16Array(cap)
-      const occRvtLlp = new Uint16Array(cap)
-      const occHvtLlp = new Uint16Array(cap)
-      const occCellCov = new Uint16Array(cap)
-      let occCount = 0
-      const invOutW = dw / outW
-      const invOutH = dh / outH
-      const invPDieW = rw / pDieW
-      const invPDieH = rh / pDieH
-
-      for (let oy = 0; oy < outH; oy++) {
-        const wy = y0 + (outH - 0.5 - oy) * invOutH
-        const ry = Math.floor((wy - pDieY0) * invPDieH)
-        if (ry < 0 || ry >= rh) continue
-        const ny = (wy - y0) / dh
-        const rRow = ry * rw
-        const dstRow = oy * outW
-        for (let ox = 0; ox < outW; ox++) {
-          const wx = x0 + (ox + 0.5) * invOutW
-          const rx = Math.floor((wx - pDieX0) * invPDieW)
-          if (rx < 0 || rx >= rw) continue
-          const cov = buf[rRow + rx]
-          if (cov <= 0.015) continue
-          const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm((wx - x0) / dw, ny)
-          if (Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL) < 0.01) continue
-          const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-          occByteOff[occCount] = (dstRow + ox) * 4
-          occLvtReg[occCount] = Math.round(lvR * 65535)
-          occRvtReg[occCount] = Math.round(rvR * 65535)
-          occHvtReg[occCount] = Math.round(hvR * 65535)
-          occLvtLlp[occCount] = Math.round(lvL * 65535)
-          occRvtLlp[occCount] = Math.round(rvL * 65535)
-          occHvtLlp[occCount] = Math.round(hvL * 65535)
-          occCellCov[occCount] = Math.round(cellCov * 65535)
-          occCount += 1
-        }
-      }
-      return commitField('def_vt_grid', hasDefLlpGrid, outW, outH, occCount, occByteOff, occLvtReg, occRvtReg, occHvtReg, occLvtLlp, occRvtLlp, occHvtLlp, occCellCov)
+      const { outW, outH } = computeMaskedRasterDims(rw, rh)
+      return commitVtOccField('def_vt_grid', hasDefLlpGrid, outW, outH, pushOcc => {
+        forEachMaskedDieRasterPixel(
+          { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: buf },
+          (byteOff, _rx, _ry, nx, ny, _wx, _wy, _cov, cellCov) => {
+            const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm(nx, ny)
+            pushOcc(byteOff, lvR, rvR, hvR, lvL, rvL, hvL, cellCov)
+          },
+        )
+      })
     }
 
-    const outW = cols * 4
-    const outH = rows * 4
-    const cap = outW * outH
-    const occByteOff = new Uint32Array(cap)
-    const occLvtReg = new Uint16Array(cap)
-    const occRvtReg = new Uint16Array(cap)
-    const occHvtReg = new Uint16Array(cap)
-    const occLvtLlp = new Uint16Array(cap)
-    const occRvtLlp = new Uint16Array(cap)
-    const occHvtLlp = new Uint16Array(cap)
-    const occCellCov = new Uint16Array(cap)
-    let occCount = 0
-    for (let oy = 0; oy < outH; oy++) {
-      const ny = (outH - 0.5 - oy) / outH
-      const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
-      const dstRow = oy * outW
-      for (let ox = 0; ox < outW; ox++) {
-        const nx = (ox + 0.5) / outW
+    return commitVtOccField('def_vt_grid', hasDefLlpGrid, cols * 4, rows * 4, pushOcc => {
+      forEachUpsampledCoarsePixel(cols, rows, (byteOff, nx, ny) => {
         const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
+        const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
         const ti = nearY * g + nearX
         const nearDens = hasCoarseDensity ? (Number(scene.density_grid[ti]) || 0) / 100 : 1
         const nearVtSum = (
@@ -1577,21 +1473,11 @@ function getOrPrepareVtSpatialField(
           + (Number(rawRvtLlp?.[ti]) || 0)
           + (Number(rawHvtLlp?.[ti]) || 0)
         ) / 100
-        if (nearDens < 0.03 && nearVtSum < 0.01) continue
+        if (nearDens < 0.03 && nearVtSum < 0.01) return
         const [lvR, rvR, hvR, lvL, rvL, hvL] = sampleVtSixAtNorm(nx, ny)
-        if (Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL) < 0.01) continue
-        occByteOff[occCount] = (dstRow + ox) * 4
-        occLvtReg[occCount] = Math.round(lvR * 65535)
-        occRvtReg[occCount] = Math.round(rvR * 65535)
-        occHvtReg[occCount] = Math.round(hvR * 65535)
-        occLvtLlp[occCount] = Math.round(lvL * 65535)
-        occRvtLlp[occCount] = Math.round(rvL * 65535)
-        occHvtLlp[occCount] = Math.round(hvL * 65535)
-        occCellCov[occCount] = 65535
-        occCount += 1
-      }
-    }
-    return commitField('def_vt_grid', hasDefLlpGrid, outW, outH, occCount, occByteOff, occLvtReg, occRvtReg, occHvtReg, occLvtLlp, occRvtLlp, occHvtLlp, occCellCov)
+        pushOcc(byteOff, lvR, rvR, hvR, lvL, rvL, hvL, 1.0)
+      })
+    })
   }
 
   // Path B: Fallback using linked Area/Power CSV hierarchy Vth (logic_area / std-cell-only basis, full 6-class incl. LLP)
@@ -1729,70 +1615,34 @@ function getOrPrepareVtSpatialField(
 
       const halfW = Math.max(1, Math.floor(((binUmW / pDieW) * rw) / 4))
       const halfH = Math.max(1, Math.floor(((binUmH / pDieH) * rh) / 4))
-      const maxOutLong = 1024
-      const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
-      const outW = Math.max(1, Math.round(rw * scale))
-      const outH = Math.max(1, Math.round(rh * scale))
-      const cap = outW * outH
-      const occByteOff = new Uint32Array(cap)
-      const occLvtReg = new Uint16Array(cap)
-      const occRvtReg = new Uint16Array(cap)
-      const occHvtReg = new Uint16Array(cap)
-      const occLvtLlp = new Uint16Array(cap)
-      const occRvtLlp = new Uint16Array(cap)
-      const occHvtLlp = new Uint16Array(cap)
-      const occCellCov = new Uint16Array(cap)
-      let occCount = 0
-      const invOutW = dw / outW
-      const invOutH = dh / outH
-      const invPDieW = rw / pDieW
-      const invPDieH = rh / pDieH
-
-      for (let oy = 0; oy < outH; oy++) {
-        const wy = y0 + (outH - 0.5 - oy) * invOutH
-        const ry = Math.floor((wy - pDieY0) * invPDieH)
-        if (ry < 0 || ry >= rh) continue
-        const rRow = ry * rw
-        const sy0 = Math.max(0, ry - halfH)
-        const sy1 = Math.min(rh - 1, ry + halfH)
-        const satRow0 = sy0 * satW
-        const satRow1 = (sy1 + 1) * satW
-        const dstRow = oy * outW
-        for (let ox = 0; ox < outW; ox++) {
-          const wx = x0 + (ox + 0.5) * invOutW
-          const rx = Math.floor((wx - pDieX0) * invPDieW)
-          if (rx < 0 || rx >= rw) continue
-          const cov = totBuf[rRow + rx]
-          if (cov <= 0.015) continue
-          const sx0 = Math.max(0, rx - halfW)
-          const sx1 = Math.min(rw - 1, rx + halfW)
-          const c11 = satRow1 + sx1 + 1
-          const c01 = satRow0 + sx1 + 1
-          const c10 = satRow1 + sx0
-          const c00 = satRow0 + sx0
-          const sumT = satTot[c11] - satTot[c01] - satTot[c10] + satTot[c00]
-          if (sumT <= 1e-6) continue
-          const invSumT = 1 / sumT
-          const lvR = Math.max(0, Math.min(1, (satL[c11] - satL[c01] - satL[c10] + satL[c00]) * invSumT))
-          const rvR = Math.max(0, Math.min(1, (satR[c11] - satR[c01] - satR[c10] + satR[c00]) * invSumT))
-          const hvR = Math.max(0, Math.min(1, (satH[c11] - satH[c01] - satH[c10] + satH[c00]) * invSumT))
-          const lvL = Math.max(0, Math.min(1, (satLL[c11] - satLL[c01] - satLL[c10] + satLL[c00]) * invSumT))
-          const rvL = Math.max(0, Math.min(1, (satRL[c11] - satRL[c01] - satRL[c10] + satRL[c00]) * invSumT))
-          const hvL = Math.max(0, Math.min(1, (satHL[c11] - satHL[c01] - satHL[c10] + satHL[c00]) * invSumT))
-          if (Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL) < 0.01) continue
-          const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-          occByteOff[occCount] = (dstRow + ox) * 4
-          occLvtReg[occCount] = Math.round(lvR * 65535)
-          occRvtReg[occCount] = Math.round(rvR * 65535)
-          occHvtReg[occCount] = Math.round(hvR * 65535)
-          occLvtLlp[occCount] = Math.round(lvL * 65535)
-          occRvtLlp[occCount] = Math.round(rvL * 65535)
-          occHvtLlp[occCount] = Math.round(hvL * 65535)
-          occCellCov[occCount] = Math.round(cellCov * 65535)
-          occCount += 1
-        }
-      }
-      return commitField('csv_hierarchy', csv.hasLlp, outW, outH, occCount, occByteOff, occLvtReg, occRvtReg, occHvtReg, occLvtLlp, occRvtLlp, occHvtLlp, occCellCov)
+      const { outW, outH } = computeMaskedRasterDims(rw, rh)
+      return commitVtOccField('csv_hierarchy', csv.hasLlp, outW, outH, pushOcc => {
+        forEachMaskedDieRasterPixel(
+          { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: totBuf },
+          (byteOff, rx, ry, _nx, _ny, _wx, _wy, _cov, cellCov) => {
+            const sy0 = Math.max(0, ry - halfH)
+            const sy1 = Math.min(rh - 1, ry + halfH)
+            const satRow0 = sy0 * satW
+            const satRow1 = (sy1 + 1) * satW
+            const sx0 = Math.max(0, rx - halfW)
+            const sx1 = Math.min(rw - 1, rx + halfW)
+            const c11 = satRow1 + sx1 + 1
+            const c01 = satRow0 + sx1 + 1
+            const c10 = satRow1 + sx0
+            const c00 = satRow0 + sx0
+            const sumT = satTot[c11] - satTot[c01] - satTot[c10] + satTot[c00]
+            if (sumT <= 1e-6) return
+            const invSumT = 1 / sumT
+            const lvR = Math.max(0, Math.min(1, (satL[c11] - satL[c01] - satL[c10] + satL[c00]) * invSumT))
+            const rvR = Math.max(0, Math.min(1, (satR[c11] - satR[c01] - satR[c10] + satR[c00]) * invSumT))
+            const hvR = Math.max(0, Math.min(1, (satH[c11] - satH[c01] - satH[c10] + satH[c00]) * invSumT))
+            const lvL = Math.max(0, Math.min(1, (satLL[c11] - satLL[c01] - satLL[c10] + satLL[c00]) * invSumT))
+            const rvL = Math.max(0, Math.min(1, (satRL[c11] - satRL[c01] - satRL[c10] + satRL[c00]) * invSumT))
+            const hvL = Math.max(0, Math.min(1, (satHL[c11] - satHL[c01] - satHL[c10] + satHL[c00]) * invSumT))
+            pushOcc(byteOff, lvR, rvR, hvR, lvL, rvL, hvL, cellCov)
+          },
+        )
+      })
     }
   }
 
@@ -1852,45 +1702,20 @@ function getOrPrepareVtSpatialField(
   }
   if (!anyBin) return null
 
-  const outW = cols * 4
-  const outH = rows * 4
-  const cap = outW * outH
-  const occByteOff = new Uint32Array(cap)
-  const occLvtReg = new Uint16Array(cap)
-  const occRvtReg = new Uint16Array(cap)
-  const occHvtReg = new Uint16Array(cap)
-  const occLvtLlp = new Uint16Array(cap)
-  const occRvtLlp = new Uint16Array(cap)
-  const occHvtLlp = new Uint16Array(cap)
-  const occCellCov = new Uint16Array(cap)
-  let occCount = 0
-  for (let oy = 0; oy < outH; oy++) {
-    const ny = (outH - 0.5 - oy) / outH
-    const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
-    const dstRow = oy * outW
-    for (let ox = 0; ox < outW; ox++) {
-      const nx = (ox + 0.5) / outW
-      const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
-      const bi = by * cols + bx
-      const lvR = lvtRegBins[bi]
-      const rvR = rvtRegBins[bi]
-      const hvR = hvtRegBins[bi]
-      const lvL = lvtLlpBins[bi]
-      const rvL = rvtLlpBins[bi]
-      const hvL = hvtLlpBins[bi]
-      if (Math.min(1, lvR + lvL) + Math.min(1, rvR + rvL) + Math.min(1, hvR + hvL) < 0.01) continue
-      occByteOff[occCount] = (dstRow + ox) * 4
-      occLvtReg[occCount] = Math.round(lvR * 65535)
-      occRvtReg[occCount] = Math.round(rvR * 65535)
-      occHvtReg[occCount] = Math.round(hvR * 65535)
-      occLvtLlp[occCount] = Math.round(lvL * 65535)
-      occRvtLlp[occCount] = Math.round(rvL * 65535)
-      occHvtLlp[occCount] = Math.round(hvL * 65535)
-      occCellCov[occCount] = 65535
-      occCount += 1
-    }
-  }
-  return commitField('csv_hierarchy', csv.hasLlp, outW, outH, occCount, occByteOff, occLvtReg, occRvtReg, occHvtReg, occLvtLlp, occRvtLlp, occHvtLlp, occCellCov)
+  return commitVtOccField('csv_hierarchy', csv.hasLlp, cols * 4, rows * 4, pushOcc => {
+    forEachUpsampledCoarsePixel(cols, rows, (byteOff, _nx, _ny, _bx, _by, bi) => {
+      pushOcc(
+        byteOff,
+        lvtRegBins[bi],
+        rvtRegBins[bi],
+        hvtRegBins[bi],
+        lvtLlpBins[bi],
+        rvtLlpBins[bi],
+        hvtLlpBins[bi],
+        1.0,
+      )
+    })
+  })
 }
 
 function computeUnifiedVtMap(
@@ -2067,24 +1892,6 @@ function computeUnifiedVtMap(
   }
 }
 
-function sampleRampRgb(stops: [number, number, number, number][], t: number): [number, number, number] {
-  const clamped = Math.max(0, Math.min(1, t))
-  for (let i = 0; i < stops.length - 1; i++) {
-    const [t0, r0, g0, b0] = stops[i]
-    const [t1, r1, g1, b1] = stops[i + 1]
-    if (clamped >= t0 && clamped <= t1) {
-      const f = t1 > t0 ? (clamped - t0) / (t1 - t0) : 0
-      return [
-        Math.round(r0 + (r1 - r0) * f),
-        Math.round(g0 + (g1 - g0) * f),
-        Math.round(b0 + (b1 - b0) * f),
-      ]
-    }
-  }
-  const last = stops[stops.length - 1]
-  return [last[1], last[2], last[3]]
-}
-
 function computePpaSpatialMap(
   mode: 'power_density' | 'ppa_area_delta' | 'ppa_power_delta',
   scene: FloorplanScene,
@@ -2253,40 +2060,19 @@ function computePpaSpatialMap(
   }
   if (!anyBin) return null
 
-  const outW = cols * 4
-  const outH = rows * 4
-  const canvas = document.createElement('canvas')
-  canvas.width = outW
-  canvas.height = outH
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
-  const img = ctx.createImageData(outW, outH)
-  const data = img.data
-  for (let oy = 0; oy < outH; oy++) {
-    const ny = (outH - 0.5 - oy) / outH
-    const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
-    const dstRow = oy * outW
-    for (let ox = 0; ox < outW; ox++) {
-      const nx = (ox + 0.5) / outW
-      const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
-      const bi = by * cols + bx
-      if (wSum[bi] <= 0) continue
-      const v = grid[bi]
-      const [r, g, b] = sampleRampRgb(meta.stops, v)
-      const alpha = mode === 'power_density'
-        ? Math.round(90 + v * 145)
-        : Math.round(70 + Math.abs(v - 0.5) * 2 * 165)
-      const o = (dstRow + ox) * 4
-      data[o] = r
-      data[o + 1] = g
-      data[o + 2] = b
-      data[o + 3] = alpha
-    }
-  }
-  ctx.putImageData(img, 0, 0)
+  const dataUrl = rasterizeUpsampledCoarseToDataUrl(cols, rows, (_nx, _ny, _bx, _by, bi) => {
+    if (wSum[bi] <= 0) return null
+    const v = grid[bi]
+    const [r, g, b] = sampleColorRamp(v, meta.stops)
+    const alpha = mode === 'power_density'
+      ? Math.round(90 + v * 145)
+      : Math.round(70 + Math.abs(v - 0.5) * 2 * 165)
+    return [r, g, b, alpha]
+  })
+  if (!dataUrl) return null
   return {
     mode,
-    dataUrl: canvas.toDataURL('image/png'),
+    dataUrl,
     cols,
     rows,
     grid,
@@ -2462,7 +2248,7 @@ export function computeDensityMap(
   }
 
   // 3. Render smooth continuous thermal map strictly masked to real occupied cell footprint (zero blur spill)
-  const canvas = document.createElement('canvas')
+  let dataUrl: string | null = null
   if (rasterSum && rw > 0 && rh > 0) {
     // High-res sliding-window integral image over exact std-cell coverage:
     // - smooth continuous thermal gradient (no blocky bin squares)
@@ -2485,120 +2271,65 @@ export function computeDensityMap(
     const halfW = Math.floor(winPxW / 2)
     const halfH = Math.floor(winPxH / 2)
 
-    const maxOutLong = 1024
-    const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
-    const outW = Math.max(1, Math.round(rw * scale))
-    const outH = Math.max(1, Math.round(rh * scale))
-    canvas.width = outW
-    canvas.height = outH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return null
-    const img = ctx.createImageData(outW, outH)
-    const data = img.data
-
-    const invOutW = dw / outW
-    const invOutH = dh / outH
-    const invPDieW = rw / pDieW
-    const invPDieH = rh / pDieH
-
-    for (let oy = 0; oy < outH; oy++) {
-      const wy = y0 + (outH - 0.5 - oy) * invOutH
-      const ry = Math.floor((wy - pDieY0) * invPDieH)
-      if (ry < 0 || ry >= rh) continue
-      const rRow = ry * rw
-      const sy0 = Math.max(0, ry - halfH)
-      const sy1 = Math.min(rh - 1, ry + halfH)
-      const satRow0 = sy0 * satW
-      const satRow1 = (sy1 + 1) * satW
-      const winH = sy1 - sy0 + 1
-      const dstRow = oy * outW
-
-      for (let ox = 0; ox < outW; ox++) {
-        const wx = x0 + (ox + 0.5) * invOutW
-        const rx = Math.floor((wx - pDieX0) * invPDieW)
-        if (rx < 0 || rx >= rw) continue
-        const cov = rasterSum[rRow + rx]
-        if (cov <= 0.015) continue
-
+    dataUrl = rasterizeMaskedDieToDataUrl(
+      { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: rasterSum },
+      (rx, ry, _nx, _ny, _wx, _wy, _cov, cellCov) => {
+        const sy0 = Math.max(0, ry - halfH)
+        const sy1 = Math.min(rh - 1, ry + halfH)
+        const satRow0 = sy0 * satW
+        const satRow1 = (sy1 + 1) * satW
+        const winH = sy1 - sy0 + 1
         const sx0 = Math.max(0, rx - halfW)
         const sx1 = Math.min(rw - 1, rx + halfW)
         const area = (sx1 - sx0 + 1) * winH
         const sum = sat[satRow1 + sx1 + 1] - sat[satRow0 + sx1 + 1] - sat[satRow1 + sx0] + sat[satRow0 + sx0]
         const localUtil = Math.min(1.0, sum / area)
-
-        const [r, g, b] = sampleRamp(localUtil, CELL_DENSITY_STOPS)
-        const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
+        const [r, g, b] = sampleColorRamp(localUtil, CELL_DENSITY_STOPS)
         const alpha = Math.round(cellCov * (0.76 + 0.22 * Math.pow(localUtil, 0.55)) * 255)
-        const o = (dstRow + ox) * 4
-        data[o] = r
-        data[o + 1] = g
-        data[o + 2] = b
-        data[o + 3] = alpha
-      }
-    }
-    ctx.putImageData(img, 0, 0)
+        return [r, g, b, alpha]
+      },
+    )
   } else if (hasCoarseGrid) {
     // Fallback without cell pack: smooth thermal interpolation strictly gated to non-empty density_grid cells
     const g = scene.density_grid_size
-    const outW = cols * 4
-    const outH = rows * 4
-    canvas.width = outW
-    canvas.height = outH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return null
-    const img = ctx.createImageData(outW, outH)
-    const data = img.data
+    dataUrl = rasterizeUpsampledCoarseToDataUrl(cols, rows, (nx, ny) => {
+      const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
+      const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
+      const nearVal = (Number(scene.density_grid[nearY * g + nearX]) || 0) / 100
+      if (nearVal < 0.03) return null
 
-    for (let oy = 0; oy < outH; oy++) {
-      const fy = ((outH - 0.5 - oy) / outH) * g - 0.5
-      const nearY = Math.max(0, Math.min(g - 1, Math.floor(((outH - 0.5 - oy) / outH) * g)))
+      const fx = nx * g - 0.5
+      const fy = ny * g - 0.5
+      const xA = Math.max(0, Math.min(g - 1, Math.floor(fx)))
+      const xB = Math.max(0, Math.min(g - 1, xA + 1))
       const yA = Math.max(0, Math.min(g - 1, Math.floor(fy)))
       const yB = Math.max(0, Math.min(g - 1, yA + 1))
+      const tx = Math.max(0, Math.min(1, fx - xA))
       const ty = Math.max(0, Math.min(1, fy - yA))
-      const dstRow = oy * outW
 
-      for (let ox = 0; ox < outW; ox++) {
-        const nearX = Math.max(0, Math.min(g - 1, Math.floor(((ox + 0.5) / outW) * g)))
-        const nearVal = (Number(scene.density_grid[nearY * g + nearX]) || 0) / 100
-        if (nearVal < 0.03) continue
-
-        const fx = ((ox + 0.5) / outW) * g - 0.5
-        const xA = Math.max(0, Math.min(g - 1, Math.floor(fx)))
-        const xB = Math.max(0, Math.min(g - 1, xA + 1))
-        const tx = Math.max(0, Math.min(1, fx - xA))
-
-        const samples: [number, number][] = [
-          [(Number(scene.density_grid[yA * g + xA]) || 0) / 100, (1 - tx) * (1 - ty)],
-          [(Number(scene.density_grid[yA * g + xB]) || 0) / 100, tx * (1 - ty)],
-          [(Number(scene.density_grid[yB * g + xA]) || 0) / 100, (1 - tx) * ty],
-          [(Number(scene.density_grid[yB * g + xB]) || 0) / 100, tx * ty],
-        ]
-        let wSum = 0
-        let vSum = 0
-        for (const [sv, w] of samples) {
-          if (sv >= 0.03) {
-            vSum += sv * w
-            wSum += w
-          }
+      const samples: readonly [number, number][] = [
+        [(Number(scene.density_grid[yA * g + xA]) || 0) / 100, (1 - tx) * (1 - ty)],
+        [(Number(scene.density_grid[yA * g + xB]) || 0) / 100, tx * (1 - ty)],
+        [(Number(scene.density_grid[yB * g + xA]) || 0) / 100, (1 - tx) * ty],
+        [(Number(scene.density_grid[yB * g + xB]) || 0) / 100, tx * ty],
+      ]
+      let wSum = 0
+      let vSum = 0
+      for (const [sv, w] of samples) {
+        if (sv >= 0.03) {
+          vSum += sv * w
+          wSum += w
         }
-        const v = wSum > 0 ? Math.max(0, Math.min(1, vSum / wSum)) : nearVal
-        const [r, gCol, b, a] = mapGridValueToRgba(v)
-        if (a <= 0) continue
-        const o = (dstRow + ox) * 4
-        data[o] = r
-        data[o + 1] = gCol
-        data[o + 2] = b
-        data[o + 3] = a
       }
-    }
-    ctx.putImageData(img, 0, 0)
-  } else {
-    return null
+      const v = wSum > 0 ? Math.max(0, Math.min(1, vSum / wSum)) : nearVal
+      return mapGridValueToRgba(v)
+    })
   }
+  if (!dataUrl) return null
 
   return {
     mode,
-    dataUrl: canvas.toDataURL('image/png'),
+    dataUrl,
     cols,
     rows,
     grid: cellUtil,
@@ -2696,29 +2427,6 @@ export function sampleVtAtUm(
   }
 }
 
-export function sampleDriveAtUm(
-  map: ComputedDensityMap | null,
-  dieBbox: [number, number, number, number],
-  xUm: number,
-  yUm: number,
-): { sub1x: number; d1d3: number; d4Plus: number } | null {
-  if (!map?.driveBreakdown) return null
-  const [x0, y0, x1, y1] = dieBbox
-  if (xUm < x0 || xUm > x1 || yUm < y0 || yUm > y1) return null
-  const bx = Math.max(0, Math.min(map.cols - 1, Math.floor(((xUm - x0) / Math.max(1e-6, x1 - x0)) * map.cols)))
-  const by = Math.max(0, Math.min(map.rows - 1, Math.floor(((yUm - y0) / Math.max(1e-6, y1 - y0)) * map.rows)))
-  const bi = by * map.cols + bx
-  const sv = map.driveBreakdown.sub1xGrid[bi]
-  const mv = map.driveBreakdown.d1d3Grid[bi]
-  const hv = map.driveBreakdown.d4PlusGrid[bi]
-  if (sv + mv + hv <= 0.005) return null
-  return {
-    sub1x: Math.round(sv * 100),
-    d1d3: Math.round(mv * 100),
-    d4Plus: Math.round(hv * 100),
-  }
-}
-
 export const DENSITY_DELTA_GRADIENT_CSS =
   'linear-gradient(90deg, #1d4ed8 0%, #38bdf8 28%, #e2e8f0 50%, #fb923c 72%, #dc2626 100%)'
 export const DENSITY_DELTA_TICKS = ['-30%p', '-15%p', '0', '+15%p', '+30%p']
@@ -2754,7 +2462,7 @@ function mapDeltaToRgba(deltaFrac: number): [number, number, number, number] {
   const abs = Math.abs(deltaFrac)
   if (abs < 0.025) return [0, 0, 0, 0]
   const norm = Math.min(1, (abs - 0.025) / 0.275)
-  const [r, g, b] = sampleRamp(norm, deltaFrac >= 0 ? DELTA_INC_STOPS : DELTA_DEC_STOPS)
+  const [r, g, b] = sampleColorRamp(norm, deltaFrac >= 0 ? DELTA_INC_STOPS : DELTA_DEC_STOPS)
   const a = Math.round((0.36 + Math.pow(norm, 0.65) * 0.56) * 255)
   return [r, g, b, a]
 }
@@ -2909,7 +2617,7 @@ export function computeDensityDeltaMap(
     }
   }
 
-  const canvas = document.createElement('canvas')
+  let dataUrl: string | null = null
   if (usePack && curR && cmpR) {
     const satCur = buildSat(curR.buf, curR.rw, curR.rh)
     const satCmp = buildSat(cmpR.buf, cmpR.rw, cmpR.rh)
@@ -2922,110 +2630,78 @@ export function computeDensityDeltaMap(
     const halfWCmp = Math.floor(winWCmp / 2)
     const halfHCmp = Math.floor(winHCmp / 2)
 
-    const maxOutLong = 1024
-    const scale = Math.max(curR.rw, curR.rh) > maxOutLong ? maxOutLong / Math.max(curR.rw, curR.rh) : 1
-    const outW = Math.max(1, Math.round(curR.rw * scale))
-    const outH = Math.max(1, Math.round(curR.rh * scale))
-    canvas.width = outW
-    canvas.height = outH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return null
-    const img = ctx.createImageData(outW, outH)
-    const data = img.data
-
+    const { outW, outH } = computeMaskedRasterDims(curR.rw, curR.rh)
     const invOutW = dw / outW
     const invOutH = dh / outH
     const satWCur = curR.rw + 1
     const satWCmp = cmpR.rw + 1
 
-    for (let oy = 0; oy < outH; oy++) {
-      const wy = y0 + (outH - 0.5 - oy) * invOutH
-      const ryA = Math.floor(((wy - curR.y0) / curR.h) * curR.rh)
-      const ryB = Math.floor(((wy - cmpR.y0) / cmpR.h) * cmpR.rh)
-      if (ryA < 0 || ryA >= curR.rh || ryB < 0 || ryB >= cmpR.rh) continue
+    dataUrl = renderRgbaCanvasToDataUrl(outW, outH, data => {
+      for (let oy = 0; oy < outH; oy++) {
+        const wy = y0 + (outH - 0.5 - oy) * invOutH
+        const ryA = Math.floor(((wy - curR.y0) / curR.h) * curR.rh)
+        const ryB = Math.floor(((wy - cmpR.y0) / cmpR.h) * cmpR.rh)
+        if (ryA < 0 || ryA >= curR.rh || ryB < 0 || ryB >= cmpR.rh) continue
 
-      const sy0A = Math.max(0, ryA - halfHCur), sy1A = Math.min(curR.rh - 1, ryA + halfHCur)
-      const sy0B = Math.max(0, ryB - halfHCmp), sy1B = Math.min(cmpR.rh - 1, ryB + halfHCmp)
-      const rRowA = ryA * curR.rw
-      const rRowB = ryB * cmpR.rw
-      const dstRow = oy * outW
+        const sy0A = Math.max(0, ryA - halfHCur), sy1A = Math.min(curR.rh - 1, ryA + halfHCur)
+        const sy0B = Math.max(0, ryB - halfHCmp), sy1B = Math.min(cmpR.rh - 1, ryB + halfHCmp)
+        const rRowA = ryA * curR.rw
+        const rRowB = ryB * cmpR.rw
+        const dstRow = oy * outW
 
-      for (let ox = 0; ox < outW; ox++) {
-        const wx = x0 + (ox + 0.5) * invOutW
-        const rxA = Math.floor(((wx - curR.x0) / curR.w) * curR.rw)
-        const rxB = Math.floor(((wx - cmpR.x0) / cmpR.w) * cmpR.rw)
-        if (rxA < 0 || rxA >= curR.rw || rxB < 0 || rxB >= cmpR.rw) continue
-        const covA = curR.buf[rRowA + rxA]
-        const covB = cmpR.buf[rRowB + rxB]
-        const maxCov = Math.max(covA, covB)
-        if (maxCov <= 0.015) continue
+        for (let ox = 0; ox < outW; ox++) {
+          const wx = x0 + (ox + 0.5) * invOutW
+          const rxA = Math.floor(((wx - curR.x0) / curR.w) * curR.rw)
+          const rxB = Math.floor(((wx - cmpR.x0) / cmpR.w) * cmpR.rw)
+          if (rxA < 0 || rxA >= curR.rw || rxB < 0 || rxB >= cmpR.rw) continue
+          const covA = curR.buf[rRowA + rxA]
+          const covB = cmpR.buf[rRowB + rxB]
+          const maxCov = Math.max(covA, covB)
+          if (maxCov <= 0.015) continue
 
-        const sx0A = Math.max(0, rxA - halfWCur), sx1A = Math.min(curR.rw - 1, rxA + halfWCur)
-        const sumA = satCur[(sy1A + 1) * satWCur + sx1A + 1] - satCur[sy0A * satWCur + sx1A + 1] - satCur[(sy1A + 1) * satWCur + sx0A] + satCur[sy0A * satWCur + sx0A]
-        const uA = Math.min(1.0, sumA / ((sx1A - sx0A + 1) * (sy1A - sy0A + 1)))
+          const sx0A = Math.max(0, rxA - halfWCur), sx1A = Math.min(curR.rw - 1, rxA + halfWCur)
+          const sumA = satCur[(sy1A + 1) * satWCur + sx1A + 1] - satCur[sy0A * satWCur + sx1A + 1] - satCur[(sy1A + 1) * satWCur + sx0A] + satCur[sy0A * satWCur + sx0A]
+          const uA = Math.min(1.0, sumA / ((sx1A - sx0A + 1) * (sy1A - sy0A + 1)))
 
-        const sx0B = Math.max(0, rxB - halfWCmp), sx1B = Math.min(cmpR.rw - 1, rxB + halfWCmp)
-        const sumB = satCmp[(sy1B + 1) * satWCmp + sx1B + 1] - satCmp[sy0B * satWCmp + sx1B + 1] - satCmp[(sy1B + 1) * satWCmp + sx0B] + satCmp[sy0B * satWCmp + sx0B]
-        const uB = Math.min(1.0, sumB / ((sx1B - sx0B + 1) * (sy1B - sy0B + 1)))
+          const sx0B = Math.max(0, rxB - halfWCmp), sx1B = Math.min(cmpR.rw - 1, rxB + halfWCmp)
+          const sumB = satCmp[(sy1B + 1) * satWCmp + sx1B + 1] - satCmp[sy0B * satWCmp + sx1B + 1] - satCmp[(sy1B + 1) * satWCmp + sx0B] + satCmp[sy0B * satWCmp + sx0B]
+          const uB = Math.min(1.0, sumB / ((sx1B - sx0B + 1) * (sy1B - sy0B + 1)))
 
-        const [r, gCol, b, baseA] = mapDeltaToRgba(uA - uB)
-        if (baseA <= 0) continue
-        const alpha = Math.round(Math.min(1, Math.pow(Math.min(1, maxCov), 0.35)) * baseA)
-        const o = (dstRow + ox) * 4
-        data[o] = r
-        data[o + 1] = gCol
-        data[o + 2] = b
-        data[o + 3] = alpha
+          const [r, gCol, b, baseA] = mapDeltaToRgba(uA - uB)
+          if (baseA <= 0) continue
+          const alpha = Math.round(Math.min(1, Math.pow(Math.min(1, maxCov), 0.35)) * baseA)
+          const o = (dstRow + ox) * 4
+          data[o] = r
+          data[o + 1] = gCol
+          data[o + 2] = b
+          data[o + 3] = alpha
+        }
       }
-    }
-    ctx.putImageData(img, 0, 0)
+    })
   } else {
-    const outW = cols * 4
-    const outH = rows * 4
-    canvas.width = outW
-    canvas.height = outH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return null
-    const img = ctx.createImageData(outW, outH)
-    const data = img.data
-
-    for (let oy = 0; oy < outH; oy++) {
-      const fy = ((outH - 0.5 - oy) / outH) * rows - 0.5
-      const nearY = Math.max(0, Math.min(rows - 1, Math.floor(((outH - 0.5 - oy) / outH) * rows)))
+    dataUrl = rasterizeUpsampledCoarseToDataUrl(cols, rows, (nx, ny, _bx, _by, bi) => {
+      if (curBins[bi] < 0.03 && cmpBins[bi] < 0.03) return null
+      const fx = nx * cols - 0.5
+      const fy = ny * rows - 0.5
+      const xA = Math.max(0, Math.min(cols - 1, Math.floor(fx)))
+      const xB = Math.max(0, Math.min(cols - 1, xA + 1))
       const yA = Math.max(0, Math.min(rows - 1, Math.floor(fy)))
       const yB = Math.max(0, Math.min(rows - 1, yA + 1))
+      const tx = Math.max(0, Math.min(1, fx - xA))
       const ty = Math.max(0, Math.min(1, fy - yA))
-      const dstRow = oy * outW
 
-      for (let ox = 0; ox < outW; ox++) {
-        const nearX = Math.max(0, Math.min(cols - 1, Math.floor(((ox + 0.5) / outW) * cols)))
-        const nearIdx = nearY * cols + nearX
-        if (curBins[nearIdx] < 0.03 && cmpBins[nearIdx] < 0.03) continue
-
-        const fx = ((ox + 0.5) / outW) * cols - 0.5
-        const xA = Math.max(0, Math.min(cols - 1, Math.floor(fx)))
-        const xB = Math.max(0, Math.min(cols - 1, xA + 1))
-        const tx = Math.max(0, Math.min(1, fx - xA))
-
-        const d00 = curBins[yA * cols + xA] - cmpBins[yA * cols + xA]
-        const d10 = curBins[yA * cols + xB] - cmpBins[yA * cols + xB]
-        const d01 = curBins[yB * cols + xA] - cmpBins[yB * cols + xA]
-        const d11 = curBins[yB * cols + xB] - cmpBins[yB * cols + xB]
-        const delta = d00 * (1 - tx) * (1 - ty) + d10 * tx * (1 - ty) + d01 * (1 - tx) * ty + d11 * tx * ty
-        const [r, gCol, b, a] = mapDeltaToRgba(delta)
-        if (a <= 0) continue
-        const o = (dstRow + ox) * 4
-        data[o] = r
-        data[o + 1] = gCol
-        data[o + 2] = b
-        data[o + 3] = a
-      }
-    }
-    ctx.putImageData(img, 0, 0)
+      const d00 = curBins[yA * cols + xA] - cmpBins[yA * cols + xA]
+      const d10 = curBins[yA * cols + xB] - cmpBins[yA * cols + xB]
+      const d01 = curBins[yB * cols + xA] - cmpBins[yB * cols + xA]
+      const d11 = curBins[yB * cols + xB] - cmpBins[yB * cols + xB]
+      const delta = d00 * (1 - tx) * (1 - ty) + d10 * tx * (1 - ty) + d01 * (1 - tx) * ty + d11 * tx * ty
+      return mapDeltaToRgba(delta)
+    })
   }
+  if (!dataUrl) return null
 
   return {
-    dataUrl: canvas.toDataURL('image/png'),
+    dataUrl,
     cols,
     rows,
     deltaGrid,

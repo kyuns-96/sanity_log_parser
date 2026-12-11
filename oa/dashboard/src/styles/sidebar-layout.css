@@ -71,7 +71,6 @@
 
   .sidebar-layout :is(.sidebar, .ws-sidebar) .console-brand { min-width: 0; max-width: 100%; flex-shrink: 1; }
   .sidebar-layout :is(.sidebar, .ws-sidebar) .console-wordmark { grid-template-columns: minmax(0, 1fr); overflow: hidden; }
-  .sidebar-layout :is(.sidebar, .ws-sidebar) .console-brand-tagline,
   .sidebar-layout .sidebar-footer > div:not(.avatar) :is(strong, small),
   .sidebar-layout .ws-account > div :is(strong, span),
   .sidebar-layout .portal-sidebar-context > div :is(strong, small) {

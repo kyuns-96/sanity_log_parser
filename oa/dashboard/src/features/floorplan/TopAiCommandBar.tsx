@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react'
 import {
   AiCommandBarShell,
+  buildAiShellLogEntry,
   formatTelemetryBadge,
   isTransientOaAiError,
   type AiEngineSource,
@@ -160,13 +161,6 @@ export function TopAiCommandBar({
 
   const validateEnvelope = useCallback((raw: unknown) => validateTopPlanEnvelope(raw), [])
 
-  const getEnvelopeMeta = useCallback((env: TopAiPlanEnvelope) => ({
-    mode: env.mode,
-    reply: env.reply,
-    queries: env.queries,
-    actionsCount: env.actions?.length ?? 0,
-  }), [])
-
   const executeQueries = useCallback(async (queries: TopFloorplanQuery[]) => {
     const host = hostRef.current!
     const raw: TopQueryResultEntry[] = []
@@ -214,35 +208,11 @@ export function TopAiCommandBar({
       }))
     }
 
-    return {
-      id: `topcmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-      timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+    return buildAiShellLogEntry({
+      idPrefix: 'topcmd',
       input: rawInput,
-      reply: envelope.reply,
-      source: opts.source,
-      modelLabel: opts.modelLabel,
-      hopCount: opts.hopCount,
-      timingMs: opts.timingMs,
-      usage: opts.usage,
-      repaired: opts.repaired,
-      reasoningAdjusted: opts.reasoningAdjusted,
-      retries: opts.retries,
-      mode: envelope.mode,
       envelope,
-      clarification: envelope.clarification
-        ? {
-            question: envelope.clarification.question,
-            options: envelope.clarification.options,
-            allowFreeText: envelope.clarification.allow_free_text,
-          }
-        : undefined,
-      unsupported: envelope.unsupported
-        ? {
-            reasonCode: envelope.unsupported.reason_code,
-            missingRequirement: envelope.unsupported.missing_requirement,
-            alternatives: envelope.unsupported.alternatives || [],
-          }
-        : undefined,
+      meta: opts,
       applied: applied.map(item => ({
         actionType: item.type,
         label: item.label,
@@ -260,41 +230,9 @@ export function TopAiCommandBar({
         summary: q.summary,
       })),
       rawQueries: queries,
-      ...(opts.computations && opts.computations.length > 0 ? { computations: opts.computations } : {}),
       pendingConfirmations,
-      warnings: [...(opts.extraWarnings || []), ...(envelope.warnings || [])],
-    }
+    })
   }, [hostRef])
-
-  const makeActionEnvelope = useCallback(
-    (label: string, action: TopFloorplanAction): TopAiPlanEnvelope => ({
-      mode: 'execute',
-      reply: `'${label}' 선택지를 실행합니다.`,
-      actions: [action],
-    }),
-    [],
-  )
-
-  const makeReplyEnvelope = useCallback(
-    (reply: string): TopAiPlanEnvelope => ({ mode: 'reply', reply }),
-    [],
-  )
-
-  const makeErrorEnvelope = useCallback(
-    (errMsg: string, originalPrompt: string): TopAiPlanEnvelope => ({
-      mode: 'unsupported',
-      reply: `OA AI 호출 오류: ${errMsg}`,
-      unsupported: {
-        reason_code: 'capability_not_supported',
-        missing_requirement: errMsg,
-        alternatives: [
-          { label: 'OA AI 다시 시도', prompt: originalPrompt },
-          { label: '로컬 엔진으로 진단 (/diagnose)', prompt: '/diagnose' },
-        ],
-      },
-    }),
-    [],
-  )
 
   const confirmTier2 = useCallback(async (action: TopFloorplanAction) => {
     const host = hostRef.current!
@@ -423,12 +361,8 @@ export function TopAiCommandBar({
       buildContextDigest={buildContextDigest}
       interpretLocal={interpretLocal}
       validateEnvelope={validateEnvelope}
-      getEnvelopeMeta={getEnvelopeMeta}
       executeQueries={executeQueries}
       applyEnvelope={applyEnvelope}
-      makeActionEnvelope={makeActionEnvelope}
-      makeReplyEnvelope={makeReplyEnvelope}
-      makeErrorEnvelope={makeErrorEnvelope}
       confirmTier2={confirmTier2}
       describeActionShort={describeTopActionShort}
       onBindWindowAgent={bindWindowAgent}

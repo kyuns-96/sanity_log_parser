@@ -8,8 +8,6 @@
 from __future__ import annotations
 
 from hashlib import sha256
-import threading
-import time
 from typing import Any, Literal
 from uuid import UUID
 
@@ -17,6 +15,7 @@ from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.area_power.analysis import advisory_lock, existing_dedupe
+from common.area_power.db import design_artifact_table_exists as _artifact_table_exists
 from common.area_power.errors import DomainError
 from common.sanity_common import ReviewError
 from common.area_power.jsonutil import digest, dumps
@@ -52,32 +51,6 @@ def _iso(val: Any) -> str | None:
 
 def _tm_spec_dedupe_key(project_id: UUID, block_id: UUID) -> bytes:
     return digest(dumps(["tm_spec", str(project_id), str(block_id)]))
-
-
-_artifact_table_exists_cache: dict[tuple[str, str], tuple[bool, float]] = {}
-_artifact_table_exists_lock = threading.Lock()
-
-
-def _artifact_table_exists(conn: Any, schema: str) -> bool:
-    info = getattr(conn, "info", None)
-    dsn_key = str(getattr(info, "dsn", "") or "")
-    key = (dsn_key, schema)
-    now = time.monotonic()
-    with _artifact_table_exists_lock:
-        hit = _artifact_table_exists_cache.get(key)
-        if hit is not None and hit[1] > now:
-            return hit[0]
-    row = conn.execute(
-        "SELECT to_regclass(%s) IS NOT NULL AS exists",
-        (f"{schema}.di_design_artifact",),
-    ).fetchone()
-    ok = bool(row and row["exists"])
-    ttl = 300.0 if ok else 5.0
-    with _artifact_table_exists_lock:
-        if len(_artifact_table_exists_cache) >= 64:
-            _artifact_table_exists_cache.clear()
-        _artifact_table_exists_cache[key] = (ok, now + ttl)
-    return ok
 
 
 def get_timing_workspace(

@@ -145,13 +145,13 @@
 .fp-cts-stat-grid strong { font-size: 13px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); }
 .fp-cts-stat-grid strong.is-danger { color: #dc2626; }
 
-.fp-cts-clk-list, .fp-cts-bound-list, .fp-cts-macro-list {
+.fp-cts-bound-list, .fp-cts-macro-list {
   display: flex;
   flex-direction: column;
   gap: 5px;
   min-width: 0;
 }
-.fp-cts-clk-row, .fp-cts-bound-row {
+.fp-cts-bound-row {
   flex: none;
   width: 100%;
   min-width: 0;
@@ -166,8 +166,8 @@
   flex-direction: column;
   gap: 3px;
 }
-.fp-cts-clk-row:hover, .fp-cts-bound-row:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
-.fp-cts-clk-row.is-active, .fp-cts-bound-row.is-active {
+.fp-cts-bound-row:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.fp-cts-bound-row.is-active {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
 }
@@ -185,7 +185,7 @@
 .fp-cts-clk-row-top > span:first-child > :not(.fp-cts-bound-name) { flex-shrink: 0; white-space: nowrap; }
 .fp-cts-clk-row-top > .fp-pill { flex-shrink: 0; }
 .fp-cts-clk-row-top i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
-.fp-cts-clk-row small, .fp-cts-bound-row small {
+.fp-cts-bound-row small {
   display: block;
   width: 100%;
   overflow: hidden;

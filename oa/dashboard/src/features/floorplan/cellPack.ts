@@ -6,8 +6,11 @@
  * exact WebGL2 area-accumulation & 1px-border pipeline works without a backend.
  */
 
+import { decodeDafpJsonIndex, inflateZlib, PartBodyCache, unpackDafpFrame } from './binaryPackCommon'
 import { orientedSize, type CellPackSummary, type FloorplanScene } from './floorplanApi'
-import type { FetchMultiArtifactSlices, MultiArtifactSliceItem } from './packSliceClient'
+import type { FetchMultiArtifactSlices } from './packSliceClient'
+
+export { inflateZlib }
 
 export const CELL_PACK_MAGIC = 'DAFPCELL'
 export const CELL_PACK_HEADER_SIZE = 16
@@ -136,67 +139,19 @@ export type FetchArtifactBytes = (artifactId: string, signal?: AbortSignal) => P
 
 const MAX_CACHE_BYTES = 384 * 1024 * 1024 // 384 MiB client LRU cap (well under 512 MB target)
 
+const CELL_PACK_FRAME_SPEC = {
+  magic: CELL_PACK_MAGIC,
+  label: 'Cell pack',
+  allowedVersions: [1, 2],
+} as const
+
 export function unpackCellPackFrame(buf: ArrayBuffer): { artifactType: number; body: Uint8Array } {
-  if (buf.byteLength < CELL_PACK_HEADER_SIZE) {
-    throw new Error('Cell pack artifact is truncated.')
-  }
-  const view = new DataView(buf)
-  let magic = ''
-  for (let i = 0; i < 8; i++) magic += String.fromCharCode(view.getUint8(i))
-  if (magic !== CELL_PACK_MAGIC) {
-    throw new Error(`Invalid cell pack magic: ${magic}`)
-  }
-  const version = view.getUint16(8, true)
-  if (version !== 1 && version !== 2) {
-    throw new Error(`Unsupported cell pack version: ${version}`)
-  }
-  const artifactType = view.getUint16(10, true)
-  const bodyLength = view.getUint32(12, true)
-  if (bodyLength !== buf.byteLength - CELL_PACK_HEADER_SIZE) {
-    throw new Error(`Cell pack body length mismatch (${bodyLength} vs ${buf.byteLength - CELL_PACK_HEADER_SIZE}).`)
-  }
-  return { artifactType, body: new Uint8Array(buf, CELL_PACK_HEADER_SIZE, bodyLength) }
+  const { artifactType, body } = unpackDafpFrame(buf, CELL_PACK_FRAME_SPEC)
+  return { artifactType, body }
 }
 
-export async function inflateZlib(compressed: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('Browser does not support DecompressionStream("deflate").')
-  }
-  const ds = new DecompressionStream('deflate')
-  const writer = ds.writable.getWriter()
-  // Copy into a plain ArrayBuffer-backed view so TypeScript's BufferSource check is always satisfied
-  const payload = new Uint8Array(compressed.byteLength)
-  payload.set(compressed)
-  const writePromise = writer.write(payload).then(() => writer.close())
-  const chunks: Uint8Array[] = []
-  const reader = ds.readable.getReader()
-  let total = 0
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
-      chunks.push(value)
-      total += value.byteLength
-    }
-  }
-  await writePromise
-  const out = new Uint8Array(total)
-  let off = 0
-  for (const ch of chunks) {
-    out.set(ch, off)
-    off += ch.byteLength
-  }
-  return out
-}
-
-export async function decodeIndexFrame(buf: ArrayBuffer): Promise<CellPackIndex> {
-  const { artifactType, body } = unpackCellPackFrame(buf)
-  if (artifactType !== ARTIFACT_TYPE_INDEX) {
-    throw new Error('Expected cell pack index frame (artifact_type=1).')
-  }
-  const raw = await inflateZlib(body)
-  const jsonText = new TextDecoder('utf-8').decode(raw)
-  return JSON.parse(jsonText) as CellPackIndex
+export function decodeIndexFrame(buf: ArrayBuffer): Promise<CellPackIndex> {
+  return decodeDafpJsonIndex<CellPackIndex>(buf, CELL_PACK_FRAME_SPEC)
 }
 
 export function buildCellTree(nodes: CellPackNode[]): {
@@ -285,22 +240,17 @@ export class CellPackStore {
   readonly coverageMetaByNode = new Map<number, CovBlockMeta>()
   readonly chunksMetaByNode = new Map<number, ChunkBlockMeta[]>()
   readonly chunksMetaByIndex: ChunkBlockMeta[] = []
-  readonly partArtifactIds = new Map<number, string>()
-  private readonly chunkIndexByKey = new Map<string, number>()
+  readonly partArtifactIds: Map<number, string>
   private readonly chunksByGridKey = new Map<number, ChunkBlockMeta[]>()
   private readonly anchorByPath = new Map<string, PathPlacementAnchor>()
 
-  private readonly fetchBytes: FetchArtifactBytes | null
-  private readonly fetchMultiSlices: FetchMultiArtifactSlices | null
-  private readonly partCache = new Map<number, Uint8Array>()
-  private readonly partInflight = new Map<number, Promise<Uint8Array>>()
   private readonly covCache = new Map<number, DecodedCoverageBlock>()
   private readonly covInflight = new Set<number>()
   private readonly chunkCache = new Map<string, DecodedChunkBlock>()
   private readonly chunkInflight = new Set<string>()
+  private readonly parts: PartBodyCache
   private readonly pendingListeners = new Set<(pending: boolean) => void>()
   private lastNotifiedPending = false
-  private cachedBytes = 0
   private disposed = false
 
   constructor(
@@ -323,16 +273,22 @@ export class CellPackStore {
     } else {
       this.avgCellHeightUm = 1.5
     }
-    this.fetchBytes = fetchBytes
-    this.fetchMultiSlices = fetchMultiSlices ?? null
+    this.parts = new PartBodyCache({
+      frameSpec: CELL_PACK_FRAME_SPEC,
+      fetchBytes,
+      fetchMultiSlices,
+      maxCacheBytes: MAX_CACHE_BYTES,
+      headerSize: CELL_PACK_HEADER_SIZE,
+      primaryCache: this.chunkCache,
+      onPendingChange: () => this.notifyPendingLoads(),
+    })
+    this.partArtifactIds = this.parts.partArtifactIds
+    this.parts.addParts(summary?.parts)
     const built = buildCellTree(index.nodes)
     this.treeRoots = built.roots
     this.treeById = built.byId
     this.treeByPath = built.byPath
 
-    if (summary) {
-      for (const p of summary.parts) this.partArtifactIds.set(p.part_no, p.artifact_id)
-    }
     for (const blk of index.coverage.blocks) {
       const [nodeId, partNo, offset, length, bx, by, bw, bh] = blk
       this.coverageMetaByNode.set(nodeId, { nodeId, partNo, offset, length, bx, by, bw, bh })
@@ -353,7 +309,6 @@ export class CellPackStore {
         cellCount,
       }
       this.chunksMetaByIndex.push(meta)
-      this.chunkIndexByKey.set(meta.key, chunkIndex)
       const list = this.chunksMetaByNode.get(nodeId)
       if (list) list.push(meta)
       else this.chunksMetaByNode.set(nodeId, [meta])
@@ -551,26 +506,19 @@ export class CellPackStore {
     return this.anchorByPath.get(path) || null
   }
 
-  centroidForPath(path: string): [number, number] | null {
-    const a = this.anchorByPath.get(path)
-    return a ? [a.x, a.y] : null
-  }
-
   dispose(): void {
     this.disposed = true
-    this.partCache.clear()
-    this.partInflight.clear()
+    this.parts.dispose()
     this.covCache.clear()
     this.covInflight.clear()
     this.chunkCache.clear()
     this.chunkInflight.clear()
-    this.cachedBytes = 0
     this.notifyPendingLoads()
     this.pendingListeners.clear()
   }
 
   get hasPendingLoads(): boolean {
-    return this.partInflight.size > 0 || this.covInflight.size > 0 || this.chunkInflight.size > 0
+    return this.parts.hasPendingParts || this.covInflight.size > 0 || this.chunkInflight.size > 0
   }
 
   subscribePendingLoads(listener: (pending: boolean) => void): () => void {
@@ -611,10 +559,6 @@ export class CellPackStore {
     return hit
   }
 
-  getChunkIndexByKey(key: string): number {
-    return this.chunkIndexByKey.get(key) ?? -1
-  }
-
   /** Return all chunk metadata entries overlapping CAD bbox `[vx0..vx1, vy0..vy1]`. */
   visibleChunksInBbox(vx0: number, vy0: number, vx1: number, vy1: number, allowedNodes?: ReadonlySet<number> | null): ChunkBlockMeta[] {
     const [dx0, dy0] = this.index.die_bbox_dbu
@@ -642,61 +586,9 @@ export class CellPackStore {
     return out
   }
 
-  private evictIfNeeded(): void {
-    if (this.cachedBytes <= MAX_CACHE_BYTES) return
-    for (const [key, ch] of this.chunkCache) {
-      this.chunkCache.delete(key)
-      this.cachedBytes -= ch.byteSize
-      if (this.cachedBytes <= MAX_CACHE_BYTES * 0.8) break
-    }
-    if (this.cachedBytes > MAX_CACHE_BYTES) {
-      for (const [pno, body] of this.partCache) {
-        this.partCache.delete(pno)
-        this.cachedBytes -= body.byteLength
-        if (this.cachedBytes <= MAX_CACHE_BYTES * 0.8) break
-      }
-    }
-  }
-
-  private loadPartBody(partNo: number): Promise<Uint8Array> {
-    const cached = this.partCache.get(partNo)
-    if (cached) {
-      this.partCache.delete(partNo)
-      this.partCache.set(partNo, cached)
-      return Promise.resolve(cached)
-    }
-    const inflight = this.partInflight.get(partNo)
-    if (inflight) return inflight
-    const aid = this.partArtifactIds.get(partNo)
-    if (!aid || !this.fetchBytes) {
-      return Promise.reject(new Error(`Missing artifact id for cell pack part ${partNo}.`))
-    }
-    const promise = this.fetchBytes(aid)
-      .then(buf => {
-        const { artifactType, body } = unpackCellPackFrame(buf)
-        if (artifactType !== ARTIFACT_TYPE_PART) {
-          throw new Error(`Expected cell pack data part frame for part ${partNo}.`)
-        }
-        // Copy body out of full frame ArrayBuffer so header overhead isn't retained if sliced
-        const copy = new Uint8Array(body.byteLength)
-        copy.set(body)
-        this.partCache.set(partNo, copy)
-        this.cachedBytes += copy.byteLength
-        this.evictIfNeeded()
-        return copy
-      })
-      .finally(() => {
-        this.partInflight.delete(partNo)
-        this.notifyPendingLoads()
-      })
-    this.partInflight.set(partNo, promise)
-    this.notifyPendingLoads()
-    return promise
-  }
-
   /** Request L0 coverage blocks for the given node IDs; invokes `onReady` when newly decoded. */
   ensureCoverage(nodeIds: number[], onReady: () => void): void {
-    if ((!this.fetchMultiSlices && !this.fetchBytes) || this.disposed) return
+    if (!this.parts.hasFetchers || this.disposed) return
     const missing: CovBlockMeta[] = []
     for (const nid of nodeIds) {
       if (this.covCache.has(nid) || this.covInflight.has(nid)) continue
@@ -705,139 +597,26 @@ export class CellPackStore {
     }
     if (!missing.length) return
 
-    const byPart = new Map<number, CovBlockMeta[]>()
-    for (const m of missing) {
-      this.covInflight.add(m.nodeId)
-      const list = byPart.get(m.partNo)
-      if (list) list.push(m)
-      else byPart.set(m.partNo, [m])
-    }
-    this.notifyPendingLoads()
-
-    const decodeCovList = async (metas: CovBlockMeta[], slices: Uint8Array[]): Promise<boolean> => {
-      let decodedAny = false
-      const CONCURRENCY = 16
-      for (let start = 0; start < metas.length; start += CONCURRENCY) {
-        if (this.disposed) return decodedAny
-        const batch = metas.slice(start, start + CONCURRENCY)
-        await Promise.all(
-          batch.map(async (m, offsetIdx) => {
-            try {
-              const raw = await inflateZlib(slices[start + offsetIdx])
-              if (this.disposed) return
-              if (raw.byteLength === m.bw * m.bh) {
-                this.covCache.set(m.nodeId, {
-                  nodeId: m.nodeId,
-                  bx: m.bx,
-                  by: m.by,
-                  bw: m.bw,
-                  bh: m.bh,
-                  data: raw,
-                })
-                this.cachedBytes += raw.byteLength
-                decodedAny = true
-              }
-            } catch {
-              // Skip failed block
-            } finally {
-              this.covInflight.delete(m.nodeId)
-            }
-          }),
-        )
-      }
-      return decodedAny
-    }
-
-    if (this.fetchMultiSlices) {
-      const sliceItems: MultiArtifactSliceItem[] = []
-      const sliceMetas: CovBlockMeta[][] = []
-      const cachedParts: [CovBlockMeta[], Uint8Array][] = []
-
-      for (const [partNo, metas] of byPart) {
-        const cachedBody = this.partCache.get(partNo)
-        if (cachedBody) {
-          cachedParts.push([metas, cachedBody])
-          continue
-        }
-        const aid = this.partArtifactIds.get(partNo)
-        if (aid) {
-          sliceItems.push({
-            artifactId: aid,
-            slices: metas.map(m => [CELL_PACK_HEADER_SIZE + m.offset, m.length] as const),
-          })
-          sliceMetas.push(metas)
-        } else {
-          for (const m of metas) this.covInflight.delete(m.nodeId)
-        }
-      }
-
-      if (cachedParts.length > 0) {
-        const allCachedMetas = cachedParts.flatMap(([ms]) => ms)
-        const allCachedSlices = cachedParts.flatMap(([ms, body]) => ms.map(m => body.subarray(m.offset, m.offset + m.length)))
-        void decodeCovList(allCachedMetas, allCachedSlices)
-          .then(decodedAny => {
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              onReady()
-            }
-          })
-          .finally(() => {
-            for (const m of allCachedMetas) this.covInflight.delete(m.nodeId)
-            this.notifyPendingLoads()
-          })
-      }
-
-      if (sliceItems.length > 0) {
-        const flatMetas = sliceMetas.flat()
-        void this.fetchMultiSlices(sliceItems)
-          .then(async groups => {
-            if (this.disposed) return
-            const flatSlices: Uint8Array[] = []
-            for (const g of groups) {
-              for (const s of g) flatSlices.push(s)
-            }
-            const decodedAny = await decodeCovList(flatMetas, flatSlices)
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              onReady()
-            }
-          })
-          .catch(() => {
-            // Clear inflight markers in finally
-          })
-          .finally(() => {
-            for (const m of flatMetas) this.covInflight.delete(m.nodeId)
-            this.notifyPendingLoads()
-          })
-      } else if (cachedParts.length === 0) {
-        this.notifyPendingLoads()
-      }
-      return
-    }
-
-    for (const [partNo, metas] of byPart) {
-      void this.loadPartBody(partNo)
-        .then(async body => {
-          if (this.disposed) return
-          try {
-            const decodedAny = await decodeCovList(
-              metas,
-              metas.map(m => body.subarray(m.offset, m.offset + m.length)),
-            )
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              onReady()
-            }
-          } finally {
-            for (const m of metas) this.covInflight.delete(m.nodeId)
-            this.notifyPendingLoads()
-          }
+    this.parts.dispatchSliceBatch({
+      items: missing,
+      inflight: this.covInflight,
+      getKey: m => m.nodeId,
+      decodeItem: async (m, slice) => {
+        const raw = await inflateZlib(slice)
+        if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+        this.covCache.set(m.nodeId, {
+          nodeId: m.nodeId,
+          bx: m.bx,
+          by: m.by,
+          bw: m.bw,
+          bh: m.bh,
+          data: raw,
         })
-        .catch(() => {
-          for (const m of metas) this.covInflight.delete(m.nodeId)
-          this.notifyPendingLoads()
-        })
-    }
+        this.parts.addCachedBytes(raw.byteLength)
+        return true
+      },
+      onReady,
+    })
   }
 
   /** Return chunk metadata overlapping CAD viewport `[vx0..vx1, vy0..vy1]` for `nodeIds`. */
@@ -1399,165 +1178,51 @@ export class CellPackStore {
       if (!this.chunkCache.has(ch.key)) missing.push(ch)
     }
     if (!missing.length) return true
-    if ((!this.fetchMultiSlices && !this.fetchBytes) || this.disposed) return false
+    if (!this.parts.hasFetchers || this.disposed) return false
 
     const toFetch: ChunkBlockMeta[] = []
     for (const ch of missing) {
-      if (!this.chunkInflight.has(ch.key)) {
-        this.chunkInflight.add(ch.key)
-        toFetch.push(ch)
-      }
+      if (!this.chunkInflight.has(ch.key)) toFetch.push(ch)
     }
     if (!toFetch.length) return false
-    this.notifyPendingLoads()
 
-    const byPart = new Map<number, ChunkBlockMeta[]>()
-    for (const ch of toFetch) {
-      const list = byPart.get(ch.partNo)
-      if (list) list.push(ch)
-      else byPart.set(ch.partNo, [ch])
-    }
-
-    const decodeChunkList = async (metas: ChunkBlockMeta[], slices: Uint8Array[]): Promise<boolean> => {
-      let decodedAny = false
-      const CONCURRENCY = 16
-      for (let start = 0; start < metas.length; start += CONCURRENCY) {
-        if (this.disposed) return decodedAny
-        const batch = metas.slice(start, start + CONCURRENCY)
-        await Promise.all(
-          batch.map(async (ch, offsetIdx) => {
-            try {
-              const raw = await inflateZlib(slices[start + offsetIdx])
-              if (this.disposed) return
-              const n = ch.cellCount
-              if (raw.byteLength === n * 6) {
-                const n2 = n * 2
-                const xs = new Uint16Array(n)
-                const ys = new Uint16Array(n)
-                const sizeIdx = new Uint16Array(n)
-                const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
-                for (let i = 0; i < n; i++) {
-                  xs[i] = dv.getUint16(i * 2, true)
-                  ys[i] = dv.getUint16(n2 + i * 2, true)
-                  sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
-                }
-                const decoded: DecodedChunkBlock = {
-                  key: ch.key,
-                  chunkIndex: ch.chunkIndex,
-                  nodeId: ch.nodeId,
-                  cx: ch.cx,
-                  cy: ch.cy,
-                  cellCount: n,
-                  xs,
-                  ys,
-                  sizeIdx,
-                  byteSize: n * 6,
-                }
-                this.chunkCache.set(ch.key, decoded)
-                this.cachedBytes += decoded.byteSize
-                decodedAny = true
-              }
-            } catch {
-              // Skip failed chunk
-            } finally {
-              this.chunkInflight.delete(ch.key)
-            }
-          }),
-        )
-      }
-      return decodedAny
-    }
-
-    if (this.fetchMultiSlices) {
-      const sliceItems: MultiArtifactSliceItem[] = []
-      const sliceMetas: ChunkBlockMeta[][] = []
-      const cachedParts: [ChunkBlockMeta[], Uint8Array][] = []
-
-      for (const [partNo, metas] of byPart) {
-        const cachedBody = this.partCache.get(partNo)
-        if (cachedBody) {
-          cachedParts.push([metas, cachedBody])
-          continue
+    this.parts.dispatchSliceBatch({
+      items: toFetch,
+      inflight: this.chunkInflight,
+      getKey: ch => ch.key,
+      decodeItem: async (ch, slice) => {
+        const raw = await inflateZlib(slice)
+        if (this.disposed) return false
+        const n = ch.cellCount
+        if (raw.byteLength !== n * 6) return false
+        const n2 = n * 2
+        const xs = new Uint16Array(n)
+        const ys = new Uint16Array(n)
+        const sizeIdx = new Uint16Array(n)
+        const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+        for (let i = 0; i < n; i++) {
+          xs[i] = dv.getUint16(i * 2, true)
+          ys[i] = dv.getUint16(n2 + i * 2, true)
+          sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
         }
-        const aid = this.partArtifactIds.get(partNo)
-        if (aid) {
-          sliceItems.push({
-            artifactId: aid,
-            slices: metas.map(ch => [CELL_PACK_HEADER_SIZE + ch.offset, ch.length] as const),
-          })
-          sliceMetas.push(metas)
-        } else {
-          for (const ch of metas) this.chunkInflight.delete(ch.key)
+        const decoded: DecodedChunkBlock = {
+          key: ch.key,
+          chunkIndex: ch.chunkIndex,
+          nodeId: ch.nodeId,
+          cx: ch.cx,
+          cy: ch.cy,
+          cellCount: n,
+          xs,
+          ys,
+          sizeIdx,
+          byteSize: n * 6,
         }
-      }
-
-      if (cachedParts.length > 0) {
-        const allCachedMetas = cachedParts.flatMap(([ms]) => ms)
-        const allCachedSlices = cachedParts.flatMap(([ms, body]) => ms.map(ch => body.subarray(ch.offset, ch.offset + ch.length)))
-        void decodeChunkList(allCachedMetas, allCachedSlices)
-          .then(decodedAny => {
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              onReady()
-            }
-          })
-          .finally(() => {
-            for (const ch of allCachedMetas) this.chunkInflight.delete(ch.key)
-            this.notifyPendingLoads()
-          })
-      }
-
-      if (sliceItems.length > 0) {
-        const flatMetas = sliceMetas.flat()
-        void this.fetchMultiSlices(sliceItems)
-          .then(async groups => {
-            if (this.disposed) return
-            const flatSlices: Uint8Array[] = []
-            for (const g of groups) {
-              for (const s of g) flatSlices.push(s)
-            }
-            const decodedAny = await decodeChunkList(flatMetas, flatSlices)
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              onReady()
-            }
-          })
-          .catch(() => {
-            // Clear inflight markers in finally
-          })
-          .finally(() => {
-            for (const ch of flatMetas) this.chunkInflight.delete(ch.key)
-            this.notifyPendingLoads()
-          })
-      } else if (cachedParts.length === 0) {
-        this.notifyPendingLoads()
-      }
-      return false
-    }
-
-    for (const [partNo, metas] of byPart) {
-      void this.loadPartBody(partNo)
-        .then(async body => {
-          if (this.disposed) return
-          try {
-            const decodedAny = await decodeChunkList(
-              metas,
-              metas.map(ch => body.subarray(ch.offset, ch.offset + ch.length)),
-            )
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              onReady()
-            }
-          } finally {
-            for (const ch of metas) this.chunkInflight.delete(ch.key)
-            this.notifyPendingLoads()
-          }
-        })
-        .catch(() => {
-          for (const ch of metas) this.chunkInflight.delete(ch.key)
-          this.notifyPendingLoads()
-        })
-    }
+        this.chunkCache.set(ch.key, decoded)
+        this.parts.addCachedBytes(decoded.byteSize)
+        return true
+      },
+      onReady,
+    })
     return false
   }
 }

@@ -23,6 +23,23 @@ export type AtlasContextValue = {
 const AtlasContext = createContext<AtlasContextValue | null>(null)
 export const useAtlas = () => useContext(AtlasContext)
 
+const EMPTY_PROJECTS: AtlasProject[] = []
+
+export function useAtlasScopedProject() {
+  const atlas = useAtlas()!
+  const projects = atlas.catalog?.projects || EMPTY_PROJECTS
+  const [projectId, setProjectId] = useState(() => atlas.scope.projectId || projects[0]?.id || '')
+  useEffect(() => {
+    if (atlas.scope.projectId) setProjectId(atlas.scope.projectId)
+  }, [atlas.scope.projectId])
+  useEffect(() => {
+    if (!projectId && projects[0]) setProjectId(projects[0].id)
+  }, [projects, projectId])
+  const project = projects.find(p => p.id === projectId)
+  const areaProjectId = project?.area_id || ''
+  return { atlas, projects, projectId, setProjectId, project, areaProjectId }
+}
+
 export function AtlasProvider({ routeSearch, replaceRoute, children, demo = false }: { routeSearch: string; replaceRoute: (href: string) => void; children: ReactNode; demo?: boolean }) {
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()

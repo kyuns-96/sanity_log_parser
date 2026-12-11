@@ -3,12 +3,11 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { formatKoNumber as n } from '@/lib/utils'
 import PreservedSources from './PreservedSources'
 import WorkspaceReview from './WorkspaceReview'
 import { reportDisplayName, toolResultStatus, workspaceLabels as labels } from './workspaceApi'
 import type { ReviewCase, WorkspaceReport, WorkspaceSession, WorkspaceVersion } from './workspaceApi'
-
-const n = (value: number) => value.toLocaleString('ko-KR')
 
 function Status({ value }: { value: string }) {
   return <Badge variant="outline" className={`ws-status ws-status-${value.toLowerCase()}`}><i />{labels[value] || value}</Badge>

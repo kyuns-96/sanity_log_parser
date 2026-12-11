@@ -18,8 +18,6 @@
 
 import { orientedSize, type EffectiveMacroBox, type ModuleRegionSummary } from './floorplanApi'
 
-export const MODULE_TILE_GRID = 64
-
 /** Categorical palette, distinguishable on both light and dark canvases. */
 export const MODULE_PALETTE = [
   '#2f7ed8', '#e0663a', '#2a9d6f', '#c2417a', '#8a5cc7',

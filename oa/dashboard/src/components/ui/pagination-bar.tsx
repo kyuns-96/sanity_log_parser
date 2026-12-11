@@ -1,7 +1,6 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-
-const formatNumber = (value: number) => value.toLocaleString('ko-KR')
+import { formatKoNumber as n } from '@/lib/utils'
 
 export interface PaginationBarProps {
   offset: number
@@ -31,7 +30,7 @@ export function PaginationBar({
   const summary = statusText
     ?? (total === null
       ? '— / —'
-      : `${total ? `${formatNumber(offset + 1)}–${formatNumber(Math.min(offset + limit, total))}` : '0'} / ${formatNumber(total)}`)
+      : `${total ? `${n(offset + 1)}–${n(Math.min(offset + limit, total))}` : '0'} / ${n(total)}`)
   return (
     <div className={className}>
       <span>{summary}</span>

@@ -1,4 +1,3 @@
-import { type MouseEvent } from 'react'
 import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, ArrowDownToLine, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'

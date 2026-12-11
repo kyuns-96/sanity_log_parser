@@ -310,8 +310,6 @@
 :root[data-theme='dark'] .fp-cts-sinks-tbl tbody tr.is-oob td.is-pin,
 :root[data-theme='dark'] .fp-cts-sinks-tbl tbody tr.is-oob .fp-cts-pin-main .is-pin,
 :root[data-theme='dark'] .fp-cts-stat-grid strong.is-danger,
-:root[data-theme='dark'] .fp-cts-kpis .is-danger,
-:root[data-theme='dark'] .fp-cts-kpis .is-danger b,
 :root[data-theme='dark'] .fp-cts-panel-kpis .is-danger,
 :root[data-theme='dark'] .fp-cts-panel-kpis .is-danger b,
 :root[data-theme='dark'] .fp-cts-detail-grid strong.is-danger { color: #f87171; }

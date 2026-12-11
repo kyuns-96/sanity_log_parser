@@ -18,6 +18,7 @@ import type { AtlasProject } from './atlasContext'
 import type { AccessRequest, MyAccess } from '@/features/access/accessApi'
 import { accessError, requestStatus, roleLabel } from '@/features/access/accessApi'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { formatKoDateTime } from '@/lib/utils'
 
 export type ProjectPermissionStatus = 'member' | 'pending' | 'rejected' | 'read_only'
 export type ProjectFilterKind = 'all' | 'member' | 'requestable' | 'pending'
@@ -42,20 +43,6 @@ export function sanitizeAccessReason(raw: string): string {
     .replace(/[\x00-\x1f\x7f]/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim()
-}
-
-export function formatAccessTime(value?: string): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('ko-KR', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
 }
 
 function compareRequestsNewest(a: AccessRequest, b: AccessRequest): number {
@@ -864,7 +851,7 @@ export function MyAccessDialog({
                     <div className="atlas-access-list-title">
                       <strong>{proj?.name || '프로젝트 정보 없음'}</strong>
                       <span className={`atlas-access-pill ${statusClass}`}>{requestStatus[req.status]}</span>
-                      {req.created_at && <time>{formatAccessTime(req.created_at)}</time>}
+                      {req.created_at && <time>{formatKoDateTime(req.created_at, '')}</time>}
                     </div>
                     <p className="atlas-history-reason">{req.reason}</p>
                     {req.decision_reason && (

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Cable, LoaderCircle } from 'lucide-react'
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import {
@@ -15,15 +15,11 @@ import {
 } from './topCanvasHelpers'
 import {
   buildTopPlanFromScene,
-  hydrateAutoBoundSubblockWithBundle,
-  layoutInternalMacrosForSubblock,
-  resolveAllTopBuses,
-  type SubblockMacroLayoutResult,
   type TopCatalogData,
   type TopFloorplanPlan,
-  type TopSubblockBundle,
   type TopSubblockEntry,
 } from './topFloorplan'
+import { useTopSelectionSet, useTopSubblockBundles } from './useTopSubblockBundles'
 
 export interface TopBusPaneViewProps {
   areaProjectId: string
@@ -164,23 +160,21 @@ export function TopBusPaneView({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  const [bundlesByFpId, setBundlesByFpId] = useState<Record<string, TopSubblockBundle>>({})
-  const bundlesRef = useRef(bundlesByFpId)
-  bundlesRef.current = bundlesByFpId
-  const inflightBundlesRef = useRef<Record<string, Promise<TopSubblockBundle>>>({})
-  const pendingAutoHydrateRef = useRef<Map<string, { fpVersionId: string; source: 'scene' | 'blank' }>>(new Map())
-
-  const [selectedInst, setSelectedInstState] = useState('')
-  const [selectedSet, setSelectedSetState] = useState<Set<string>>(() => new Set())
-  const setSelectedInst = useCallback((inst: string) => {
-    setSelectedInstState(inst)
-    setSelectedSetState(inst ? new Set([inst]) : new Set())
-  }, [])
-  const handleSelectedSetChange = useCallback((next: Set<string>, primary?: string) => {
-    setSelectedSetState(new Set(next))
-    const nextPrimary = primary !== undefined ? primary : (Array.from(next)[0] || '')
-    setSelectedInstState(nextPrimary)
-  }, [])
+  const {
+    bundlesByFpId,
+    pendingAutoHydrateRef,
+    prepareAutoBoundPlan,
+    resolvedBuses,
+    macroLayoutsByInst,
+  } = useTopSubblockBundles({
+    plan,
+    setPlan,
+    authRequest,
+    demo,
+    catalog,
+    processName,
+  })
+  const { selectedInst, selectedSet, setSelectedInst, handleSelectedSetChange } = useTopSelectionSet()
 
   const [tool, setTool] = useState<TopCanvasTool>('bus')
   const [layers, setLayers] = useState<TopCanvasLayers>(() => ({
@@ -194,33 +188,6 @@ export function TopBusPaneView({
   const [hoveredBusId, setHoveredBusId] = useState('')
   const [focusConnectedOnly, setFocusConnectedOnly] = useState(true)
   const [fitSeq, setFitSeq] = useState(0)
-
-  const fetchSubblockBundle = useCallback(
-    async (fpVersionId: string): Promise<TopSubblockBundle> => {
-      const cached = bundlesRef.current[fpVersionId]
-      if (cached) return cached
-      const existing = inflightBundlesRef.current[fpVersionId]
-      if (existing) return existing
-      const qs = processName ? `?process=${encodeURIComponent(processName)}` : ''
-      const req = floorplanRequest<TopSubblockBundle>(
-        authRequest,
-        demo,
-        catalog,
-        `/versions/${encodeURIComponent(fpVersionId)}/top-subblock-bundle${qs}`,
-      )
-        .then(data => {
-          bundlesRef.current = { ...bundlesRef.current, [fpVersionId]: data }
-          setBundlesByFpId(prev => ({ ...prev, [fpVersionId]: data }))
-          return data
-        })
-        .finally(() => {
-          delete inflightBundlesRef.current[fpVersionId]
-        })
-      inflightBundlesRef.current[fpVersionId] = req
-      return req
-    },
-    [authRequest, demo, catalog, processName],
-  )
 
   // Load TOP catalog -> resolve saved TOP plan or TOP DEF scene
   useEffect(() => {
@@ -282,25 +249,7 @@ export function TopBusPaneView({
         }
 
         if (resolved && fromScene) {
-          const nextSubblocks = resolved.subblocks.map(sb => {
-            if (sb.kind !== 'subblock' || sb.mode !== 'real_db' || !sb.bound_fp_version_id) return sb
-            const cachedBundle = bundlesRef.current[sb.bound_fp_version_id]
-            if (cachedBundle) {
-              return hydrateAutoBoundSubblockWithBundle(
-                sb,
-                cachedBundle,
-                'scene',
-                resolved!.die_width_um,
-                resolved!.die_height_um,
-              )
-            }
-            pendingAutoHydrateRef.current.set(sb.inst_name, {
-              fpVersionId: sb.bound_fp_version_id,
-              source: 'scene',
-            })
-            return sb
-          })
-          resolved = { ...resolved, subblocks: nextSubblocks }
+          resolved = prepareAutoBoundPlan(resolved, 'scene')
         }
 
         setPlan(resolved)
@@ -317,7 +266,7 @@ export function TopBusPaneView({
       alive = false
       ctrl.abort()
     }
-  }, [areaProjectId, processName, demo, catalog, authRequest])
+  }, [areaProjectId, processName, demo, catalog, authRequest, pendingAutoHydrateRef, prepareAutoBoundPlan])
 
   // Auto-select the current sub-block whenever plan or target block changes
   useEffect(() => {
@@ -336,51 +285,6 @@ export function TopBusPaneView({
     if (!matched) setFitSeq(s => s + 1)
   }, [plan, targetBlockId, targetBlockName, targetDesignName, setSelectedInst])
 
-  // Preload real_db sub-block bundles
-  useEffect(() => {
-    if (!plan) return
-    for (const sb of plan.subblocks) {
-      if (sb.mode === 'real_db' && sb.bound_fp_version_id && !bundlesRef.current[sb.bound_fp_version_id]) {
-        void fetchSubblockBundle(sb.bound_fp_version_id).catch(() => undefined)
-      }
-    }
-  }, [plan, fetchSubblockBundle])
-
-  // Hydrate freshly auto-bound sub-blocks once bundles arrive
-  useEffect(() => {
-    if (pendingAutoHydrateRef.current.size === 0) return
-    setPlan(cur => {
-      if (!cur) return cur
-      let changed = false
-      const nextSubblocks = cur.subblocks.map(sb => {
-        const pending = pendingAutoHydrateRef.current.get(sb.inst_name)
-        if (!pending) return sb
-        if (sb.mode !== 'real_db' || sb.bound_fp_version_id !== pending.fpVersionId) {
-          pendingAutoHydrateRef.current.delete(sb.inst_name)
-          return sb
-        }
-        const bundle = bundlesByFpId[pending.fpVersionId]
-        if (!bundle) return sb
-        pendingAutoHydrateRef.current.delete(sb.inst_name)
-        const hydrated = hydrateAutoBoundSubblockWithBundle(
-          sb,
-          bundle,
-          pending.source,
-          cur.die_width_um,
-          cur.die_height_um,
-        )
-        if (hydrated !== sb) changed = true
-        return hydrated
-      })
-      return changed ? { ...cur, subblocks: nextSubblocks } : cur
-    })
-  }, [bundlesByFpId])
-
-  const resolvedBuses = useMemo(
-    () => (plan ? resolveAllTopBuses(plan, bundlesByFpId) : []),
-    [plan, bundlesByFpId],
-  )
-
   // Notify parent of resolved TOP bus colors so block-level bus instances can share the same color palette
   useEffect(() => {
     if (!onResolvedBusColors) return
@@ -394,33 +298,6 @@ export function TopBusPaneView({
     }
     onResolvedBusColors(colorMap)
   }, [resolvedBuses, selectedInst, onResolvedBusColors])
-
-  const macroLayoutCacheRef = useRef<Map<string, { key: string; bundle: TopSubblockBundle; result: SubblockMacroLayoutResult }>>(new Map())
-  const macroLayoutsByInst = useMemo(() => {
-    const out: Record<string, SubblockMacroLayoutResult> = {}
-    if (!plan) return out
-    const cache = macroLayoutCacheRef.current
-    const activeIds = new Set<string>()
-    for (const sb of plan.subblocks) {
-      activeIds.add(sb.inst_name)
-      const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
-      if (!bundle || bundle.macros.length === 0) continue
-      const polyKey = sb.polygon ? sb.polygon.map(p => `${p[0]},${p[1]}`).join(';') : ''
-      const key = `${sb.mode}|${sb.bound_fp_version_id || ''}|${sb.width}|${sb.height}|${sb.core_margin_um || 0}|${polyKey}`
-      const hit = cache.get(sb.inst_name)
-      if (hit && hit.key === key && hit.bundle === bundle) {
-        out[sb.inst_name] = hit.result
-      } else {
-        const result = layoutInternalMacrosForSubblock(sb, bundle)
-        cache.set(sb.inst_name, { key, bundle, result })
-        out[sb.inst_name] = result
-      }
-    }
-    for (const k of cache.keys()) {
-      if (!activeIds.has(k)) cache.delete(k)
-    }
-    return out
-  }, [plan, bundlesByFpId])
 
   if (error) {
     return (

@@ -13,12 +13,6 @@ export interface MultiArtifactSliceItem {
   slices: readonly ArtifactByteSlice[]
 }
 
-export type FetchArtifactSlices = (
-  artifactId: string,
-  slices: readonly ArtifactByteSlice[],
-  signal?: AbortSignal,
-) => Promise<Uint8Array[]>
-
 export type FetchMultiArtifactSlices = (
   items: readonly MultiArtifactSliceItem[],
   signal?: AbortSignal,
@@ -166,14 +160,5 @@ export function createMultiArtifactSliceFetcher(request: AuthBlobRequestFn): Fet
     }
     await Promise.all(Array.from({ length: maxConcurrency }, () => worker()))
     return results
-  }
-}
-
-export function createArtifactBatchedSliceFetcher(request: AuthBlobRequestFn): FetchArtifactSlices {
-  const multi = createMultiArtifactSliceFetcher(request)
-  return async (artifactId: string, slices: readonly ArtifactByteSlice[], signal?: AbortSignal): Promise<Uint8Array[]> => {
-    if (!slices.length) return []
-    const [out] = await multi([{ artifactId, slices }], signal)
-    return out
   }
 }

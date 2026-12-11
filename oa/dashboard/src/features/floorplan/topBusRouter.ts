@@ -507,46 +507,6 @@ function computePolylineLength(pts: [number, number][]): number {
 }
 
 /**
- * Sample an anchor point (in SVG coordinates) at fraction `labelT` (`0..1`) of a
- * routed world-coordinate polyline.
- */
-export function sampleRoutedPathAnchor(
-  pointsWorld: [number, number][],
-  dieH: number,
-  labelT = 0.5,
-): { midX: number; midY: number } {
-  if (pointsWorld.length === 0) return { midX: 0, midY: 0 }
-  if (pointsWorld.length === 1) {
-    return { midX: pointsWorld[0][0], midY: dieH - pointsWorld[0][1] }
-  }
-  const segLens: number[] = []
-  let total = 0
-  for (let i = 1; i < pointsWorld.length; i++) {
-    const l =
-      Math.abs(pointsWorld[i][0] - pointsWorld[i - 1][0]) +
-      Math.abs(pointsWorld[i][1] - pointsWorld[i - 1][1])
-    segLens.push(l)
-    total += l
-  }
-  if (total <= 1e-6) {
-    return { midX: pointsWorld[0][0], midY: dieH - pointsWorld[0][1] }
-  }
-  const target = total * clamp(labelT, 0, 1)
-  let acc = 0
-  for (let i = 0; i < segLens.length; i++) {
-    if (acc + segLens[i] >= target && segLens[i] > 0) {
-      const t = (target - acc) / segLens[i]
-      const wx = pointsWorld[i][0] + (pointsWorld[i + 1][0] - pointsWorld[i][0]) * t
-      const wy = pointsWorld[i][1] + (pointsWorld[i + 1][1] - pointsWorld[i][1]) * t
-      return { midX: wx, midY: dieH - wy }
-    }
-    acc += segLens[i]
-  }
-  const last = pointsWorld[pointsWorld.length - 1]
-  return { midX: last[0], midY: dieH - last[1] }
-}
-
-/**
  * Crossing-minimizing river-routing order for parallel runs sharing a channel:
  *  - Low-side U-turns (`sideBias < 0`): shortest nested loops closest to low wall.
  *  - Through-runs (`sideBias === 0`): ordered by slope/midpoint to minimize pairwise crossings.
@@ -3439,7 +3399,7 @@ export function routeTopBusesInFreeSpace(params: {
   }
 
   for (const draft of drafts) {
-    const { bus, sSide, dSide, cells, usedSolidFallback } = draft
+    const { bus, sSide, dSide, cells } = draft
     const S = bus.srcWorld
     const D = bus.dstWorld
     const sH = sSide === 'L' || sSide === 'R'

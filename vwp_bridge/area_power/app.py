@@ -18,12 +18,18 @@ from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException
 
+from common.area_power.catalog import register_version, resolve_catalog
 from common.area_power.config import Settings
 from common.area_power.db import Database
 from common.area_power.errors import ConfigurationError, DomainError
 from common.area_power.jsonutil import loads, public
 from common.area_power.models import UploadMetadata
-from vwp_bridge.area_power.catalog import register_version, resolve_catalog
+from common.timing.ingest import (
+    TimingPackIngestInput,
+    TimingSummaryIngestInput,
+    ingest_timing_pack,
+    ingest_timing_summary,
+)
 from vwp_bridge.area_power.circuit_ingest import (
     CircuitCasMissingInput,
     CircuitCasPartInput,
@@ -56,12 +62,6 @@ from vwp_bridge.area_power.floorplan_ingest import (
     ingest_floorplan_routing_pack,
 )
 from vwp_bridge.area_power.ingest import ingest_upload
-from vwp_bridge.area_power.timing_ingest import (
-    TimingPackIngestInput,
-    TimingSummaryIngestInput,
-    ingest_timing_pack,
-    ingest_timing_summary,
-)
 from vwp_bridge.area_power.worker import ProcessingWorker
 
 logger = logging.getLogger(__name__)
@@ -321,172 +321,88 @@ def create_app(settings=None, db=None) -> FastAPI:
                 chunks.append(chunk)
             return metadata_json, filename, b"".join(chunks)
 
-    @app.post("/api/area-power/floorplans", status_code=201)
-    async def upload_floorplan(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _FLOORPLAN_METADATA_LIMIT)
-        try:
-            body = FloorplanIngestInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Floorplan metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_floorplan, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
+    def _register_multipart_route(
+        path: str,
+        name: str,
+        model_cls: type[BaseModel],
+        handler,
+        invalid_msg: str,
+        *,
+        meta_limit: int = _METADATA_LIMIT,
+        status_code: int = 201,
+    ) -> None:
+        async def _endpoint(request: Request):
+            metadata_json, filename, raw_bytes = await _read_multipart_upload(request, meta_limit)
+            try:
+                body = model_cls.model_validate(loads(metadata_json))
+            except (ValueError, TypeError, ValidationError) as exc:
+                raise DomainError(invalid_msg, code="invalid_metadata") from exc
+            result = await run_in_threadpool(handler, db, settings, raw_bytes, filename, body, "vwp_server")
+            return JSONResponse(public(result), status_code=status_code)
 
-    @app.post("/api/area-power/floorplans/attachments", status_code=201)
-    async def upload_floorplan_attachment(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = FloorplanAttachmentInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Attachment metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_floorplan_attachment, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
+        _endpoint.__name__ = name
+        app.post(path, status_code=status_code)(_endpoint)
 
-    @app.post("/api/area-power/floorplans/cell-pack", status_code=201)
-    async def upload_floorplan_cell_pack(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = FloorplanCellPackInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Cell pack metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_floorplan_cell_pack, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
+    def _register_json_route(
+        path: str,
+        name: str,
+        model_cls: type[BaseModel],
+        handler,
+        invalid_msg: str,
+        *,
+        body_limit: int = _FLOORPLAN_METADATA_LIMIT,
+        too_large_msg: str,
+        too_large_code: str,
+        status_code: int,
+        include_actor: bool = False,
+    ) -> None:
+        async def _endpoint(request: Request):
+            raw = await request.body()
+            if len(raw) > body_limit:
+                raise DomainError(too_large_msg, code=too_large_code, status_code=413)
+            try:
+                body = model_cls.model_validate(loads(raw.decode("utf-8")))
+            except (ValueError, TypeError, ValidationError) as exc:
+                raise DomainError(invalid_msg, code="invalid_metadata") from exc
+            args = (db, settings, body, "vwp_server") if include_actor else (db, settings, body)
+            result = await run_in_threadpool(handler, *args)
+            return JSONResponse(public(result), status_code=status_code)
 
-    @app.post("/api/area-power/floorplans/cell-name-pack", status_code=201)
-    async def upload_floorplan_cell_name_pack(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = FloorplanCellNamePackInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Cell name pack metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_floorplan_cell_name_pack, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
+        _endpoint.__name__ = name
+        app.post(path, status_code=status_code)(_endpoint)
 
-    @app.post("/api/area-power/floorplans/pin-pack", status_code=201)
-    async def upload_floorplan_pin_pack(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = FloorplanPinPackInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Pin pack metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_floorplan_pin_pack, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
+    for path, name, model_cls, handler, invalid_msg, meta_lim in (
+        ("/api/area-power/floorplans", "upload_floorplan", FloorplanIngestInput, ingest_floorplan, "Floorplan metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
+        ("/api/area-power/floorplans/attachments", "upload_floorplan_attachment", FloorplanAttachmentInput, ingest_floorplan_attachment, "Attachment metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/cell-pack", "upload_floorplan_cell_pack", FloorplanCellPackInput, ingest_floorplan_cell_pack, "Cell pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/cell-name-pack", "upload_floorplan_cell_name_pack", FloorplanCellNamePackInput, ingest_floorplan_cell_name_pack, "Cell name pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/pin-pack", "upload_floorplan_pin_pack", FloorplanPinPackInput, ingest_floorplan_pin_pack, "Pin pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/cts-pack", "upload_floorplan_cts_pack", FloorplanCtsPackInput, ingest_floorplan_cts_pack, "CTS pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/routing-pack", "upload_floorplan_routing_pack", FloorplanRoutingPackInput, ingest_floorplan_routing_pack, "Routing pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/chunks/batch", "upload_floorplan_cas_chunks_batch", FloorplanCasBatchInput, ingest_floorplan_cas_chunks_batch, "CAS chunk batch metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/net-route-pack", "upload_floorplan_net_route_pack", FloorplanNetRoutePackInput, ingest_floorplan_net_route_pack, "Net-route pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/circuit/chunks", "upload_circuit_cas_chunk", CircuitCasPartInput, ingest_circuit_cas_part, "Circuit CAS part metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/circuit/netlist-pack", "upload_circuit_netlist_pack", CircuitPackIndexInput, ingest_circuit_netlist_pack, "Circuit netlist pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/circuit/sdc-pack", "upload_circuit_sdc_pack", CircuitPackIndexInput, ingest_circuit_sdc_pack, "Circuit SDC pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/timing/pack", "upload_timing_pack", TimingPackIngestInput, ingest_timing_pack, "Timing pack metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
+    ):
+        _register_multipart_route(path, name, model_cls, handler, invalid_msg, meta_limit=meta_lim)
 
-    @app.post("/api/area-power/floorplans/cts-pack", status_code=201)
-    async def upload_floorplan_cts_pack(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = FloorplanCtsPackInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("CTS pack metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_floorplan_cts_pack, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
-
-    @app.post("/api/area-power/floorplans/routing-pack", status_code=201)
-    async def upload_floorplan_routing_pack(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = FloorplanRoutingPackInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Routing pack metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_floorplan_routing_pack, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
-
-    @app.post("/api/area-power/floorplans/chunks/missing", status_code=200)
-    async def check_floorplan_cas_chunks_missing(request: Request):
-        raw = await request.body()
-        if len(raw) > _FLOORPLAN_METADATA_LIMIT:
-            raise DomainError("CAS missing-chunks request exceeds 4 MiB limit.", code="payload_too_large", status_code=413)
-        try:
-            body = FloorplanCasMissingInput.model_validate(loads(raw.decode("utf-8")))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("CAS missing-chunks metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(check_missing_floorplan_cas_chunks, db, settings, body)
-        return JSONResponse(public(result), status_code=200)
-
-    @app.post("/api/area-power/floorplans/chunks/batch", status_code=201)
-    async def upload_floorplan_cas_chunks_batch(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = FloorplanCasBatchInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("CAS chunk batch metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(
-            ingest_floorplan_cas_chunks_batch, db, settings, raw_bytes, filename, body, "vwp_server"
+    for path, name, model_cls, handler, invalid_msg, too_large_msg, too_large_code, status_code, inc_actor in (
+        ("/api/area-power/floorplans/chunks/missing", "check_floorplan_cas_chunks_missing", FloorplanCasMissingInput, check_missing_floorplan_cas_chunks, "CAS missing-chunks metadata is invalid.", "CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
+        ("/api/area-power/circuit/chunks/missing", "check_circuit_cas_chunks_missing", CircuitCasMissingInput, check_missing_circuit_cas_chunks, "Circuit CAS missing-chunks metadata is invalid.", "Circuit CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
+        ("/api/area-power/timing/summary", "upload_timing_summary", TimingSummaryIngestInput, ingest_timing_summary, "Timing summary payload is invalid.", "Timing summary exceeds the size limit.", "file_too_large", 201, True),
+    ):
+        _register_json_route(
+            path,
+            name,
+            model_cls,
+            handler,
+            invalid_msg,
+            too_large_msg=too_large_msg,
+            too_large_code=too_large_code,
+            status_code=status_code,
+            include_actor=inc_actor,
         )
-        return JSONResponse(public(result), status_code=201)
-
-    @app.post("/api/area-power/floorplans/net-route-pack", status_code=201)
-    async def upload_floorplan_net_route_pack(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = FloorplanNetRoutePackInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Net-route pack metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_floorplan_net_route_pack, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
-
-    @app.post("/api/area-power/circuit/chunks/missing", status_code=200)
-    async def check_circuit_cas_chunks_missing(request: Request):
-        raw = await request.body()
-        if len(raw) > _FLOORPLAN_METADATA_LIMIT:
-            raise DomainError("Circuit CAS missing-chunks request exceeds 4 MiB limit.", code="payload_too_large", status_code=413)
-        try:
-            body = CircuitCasMissingInput.model_validate(loads(raw.decode("utf-8")))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Circuit CAS missing-chunks metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(check_missing_circuit_cas_chunks, db, settings, body)
-        return JSONResponse(public(result), status_code=200)
-
-    @app.post("/api/area-power/circuit/chunks", status_code=201)
-    async def upload_circuit_cas_chunk(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = CircuitCasPartInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Circuit CAS part metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_circuit_cas_part, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
-
-    @app.post("/api/area-power/circuit/netlist-pack", status_code=201)
-    async def upload_circuit_netlist_pack(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = CircuitPackIndexInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Circuit netlist pack metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_circuit_netlist_pack, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
-
-    @app.post("/api/area-power/circuit/sdc-pack", status_code=201)
-    async def upload_circuit_sdc_pack(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _METADATA_LIMIT)
-        try:
-            body = CircuitPackIndexInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Circuit SDC pack metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_circuit_sdc_pack, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
-
-    @app.post("/api/area-power/timing/summary", status_code=201)
-    async def upload_timing_summary(request: Request):
-        raw = await request.body()
-        if len(raw) > _FLOORPLAN_METADATA_LIMIT:
-            raise DomainError("Timing summary exceeds the size limit.", code="file_too_large", status_code=413)
-        try:
-            body = TimingSummaryIngestInput.model_validate(loads(raw))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Timing summary payload is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_timing_summary, db, settings, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
-
-    @app.post("/api/area-power/timing/pack", status_code=201)
-    async def upload_timing_pack(request: Request):
-        metadata_json, filename, raw_bytes = await _read_multipart_upload(request, _FLOORPLAN_METADATA_LIMIT)
-        try:
-            body = TimingPackIngestInput.model_validate(loads(metadata_json))
-        except (ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Timing pack metadata is invalid.", code="invalid_metadata") from exc
-        result = await run_in_threadpool(ingest_timing_pack, db, settings, raw_bytes, filename, body, "vwp_server")
-        return JSONResponse(public(result), status_code=201)
 
     return app

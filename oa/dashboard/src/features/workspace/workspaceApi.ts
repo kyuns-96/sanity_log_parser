@@ -178,3 +178,28 @@ export function reportDisplayName(report: WorkspaceReport) {
   const label = report.item_id || report.rule || report.family
   return at && Number.isFinite(at.getTime()) ? `${label} · ${at.toLocaleString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })} 제출` : label
 }
+
+export function handleWorkspaceFailure(
+  error: unknown,
+  opts: {
+    alive: boolean
+    onExpired: () => void
+    setError: (msg: string) => void
+    conflictMessage: string
+    fallbackMessage: string
+  },
+): void {
+  if (error instanceof DOMException && error.name === 'AbortError') return
+  if (error instanceof WorkspaceError && error.code === 'UNAUTHORIZED') {
+    opts.onExpired()
+    return
+  }
+  if (!opts.alive) return
+  opts.setError(
+    error instanceof WorkspaceError && error.code === 'REVISION_CONFLICT'
+      ? opts.conflictMessage
+      : error instanceof Error
+        ? error.message
+        : opts.fallbackMessage,
+  )
+}

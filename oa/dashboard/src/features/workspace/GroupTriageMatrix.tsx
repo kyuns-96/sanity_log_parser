@@ -4,9 +4,9 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { formatKoNumber as n } from '@/lib/utils'
 import type { GroupBrief, Judgment, ReportDiff } from './workspaceApi'
 
-const n = (value: number) => value.toLocaleString('ko-KR')
 const statusLabels: Record<string, string> = { PENDING: '미검토', STALE: '재검토', PASS: 'PASS', FAIL: 'FAIL', DEFER: '보류' }
 
 export type BulkHumanJudgmentInput = {

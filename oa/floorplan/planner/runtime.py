@@ -18,7 +18,7 @@ from common.area_power.errors import DomainError
 from common.sanity_ai_reasoning import ReasoningSettings
 from common.sanity_common import ReviewError, canonical_json
 from common.sanity_db import Database as HostDatabase
-from oa.sanity_ai_connections import ConnectionStore, is_vwp
+from oa.sanity_ai_connections import ConnectionStore, resolve_oa_direct_advisor
 from oa.sanity_ai_model import OAAdvisor, OASettings
 
 from ..ai_python_sandbox import MAX_CODE_CHARS as PY_MAX_CODE_CHARS
@@ -214,45 +214,20 @@ def resolve_oa_floorplan_advisor(
     Caller MUST exit the DB transaction BEFORE invoking ``advisor.infer_json(...)``.
     """
     user_id = getattr(identity, "user_id", "")
-    auth_method = getattr(identity, "auth_method", None)
+    is_sso = getattr(identity, "auth_method", None) == "sso"
     db, handle = _host_db_for_identity(identity)
     try:
-        store = ConnectionStore(db)
-        if connection_id:
-            if auth_method != "sso":
-                raise ReviewError("AI_AUTHENTICATED_REQUEST_REQUIRED", "SSO authentication is required for managed AI connections")
-            value = store.get(connection_id)
-            if is_vwp(value["config"]):
-                raise ReviewError("AI_OA_CONNECTION_REQUIRED", "Interactive Floorplan AI requires an OA direct AI connection")
-            store.authorize_user(connection_id, user_id)
-            advisor = store.advisor(connection_id, model_id)
-            token, _ = store.tokens(value).get_token(user_id)
-            return advisor.with_user_token(token)
-
-        if auth_method == "sso":
-            oa_conns = [c for c in store.user_connections(user_id, include_disabled=False) if c.get("execution_site") != "vwp"]
-            ready = next((c for c in oa_conns if c.get("credential_ready")), None)
-            if ready is not None:
-                cid = ready["id"]
-                value = store.get(cid)
-                chosen_model = model_id if (model_id and model_id in ready["models"]) else ready["model"]
-                advisor = store.advisor(cid, chosen_model)
-                token, _ = store.tokens(value).get_token(user_id)
-                return advisor.with_user_token(token)
-            if oa_conns:
-                err = oa_conns[0].get("credential_error") or "AI_USER_TOKEN_REQUIRED"
-                raise ReviewError(err, "Register or refresh your personal AI token for the OA connection")
-
-        default_adv = store.default_advisor(model_id)
-        if default_adv is None:
-            raise ReviewError("AI_NOT_CONFIGURED", "No OA direct AI connection is configured")
-        if default_adv.settings.token_source == "user":
-            if auth_method != "sso":
-                raise ReviewError("AI_AUTHENTICATED_REQUEST_REQUIRED", "SSO authentication is required for user AI tokens")
-            from oa.sanity_ai_tokens import UserTokenStore
-            token, _ = UserTokenStore(db, store.settings).get_token(user_id)
-            return default_adv.with_user_token(token)
-        return default_adv
+        advisor = resolve_oa_direct_advisor(
+            db,
+            user_id=user_id,
+            is_sso=is_sso,
+            connection_id=connection_id,
+            model_id=model_id,
+            required=True,
+            feature_label="Interactive Floorplan AI",
+        )
+        assert advisor is not None
+        return advisor
     finally:
         _close_host_db(handle)
 

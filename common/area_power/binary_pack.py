@@ -29,13 +29,26 @@ import csv
 import gzip
 import io
 import json
-import lzma
 import re
 import struct
-import zlib
 from typing import Any
 
 from common.area_power.errors import DomainError
+from common.binary_codec import (
+    BinaryCodecError,
+    CODEC_LZMA,
+    CODEC_ZLIB,
+    compress_zlib_best,
+    decode_front_coded,
+    decompress_zlib_or_lzma_bounded,
+    encode_front_coded,
+    read_bytes,
+    read_uvar,
+    write_bytes,
+    write_uvar,
+    zz_dec,
+    zz_enc,
+)
 
 DAAP_MAGIC = b"DAAP1\x00\x01\x00"
 # magic(8), version(u8), mode(u8), codec(u8), flags(u8), uncompressed_csv_len(u32)
@@ -46,8 +59,8 @@ DAAP_VERSION = 1
 DAAP_MODE_STANDALONE = 1
 DAAP_MODE_POWER_LAYER = 2
 
-DAAP_CODEC_ZLIB = 1
-DAAP_CODEC_LZMA = 2
+DAAP_CODEC_ZLIB = CODEC_ZLIB
+DAAP_CODEC_LZMA = CODEC_LZMA
 
 DAAP_FLAG_BOM = 1 << 0
 DAAP_FLAG_CRLF = 1 << 1
@@ -100,91 +113,34 @@ def is_daap_power_layer(data: bytes | memoryview | None) -> bool:
     return ver == DAAP_VERSION and mode == DAAP_MODE_POWER_LAYER
 
 
-# ── Compact Varint & Stream Helpers ──────────────────────────────────────────
+# ── Compact Varint, Front-Coded & Compression Wrappers ───────────────────────
 
-
-def _write_uvarint(buf: bytearray, val: int) -> None:
-    while val >= 0x80:
-        buf.append((val & 0x7F) | 0x80)
-        val >>= 7
-    buf.append(val)
+_write_uvarint = write_uvar
+_zigzag_enc = zz_enc
+_zigzag_dec = zz_dec
+_write_bytes = write_bytes
+_encode_front_coded = encode_front_coded
 
 
 def _read_uvarint(view: memoryview, pos: int) -> tuple[int, int]:
-    shift = 0
-    val = 0
-    n = len(view)
-    while pos < n:
-        b = view[pos]
-        pos += 1
-        val |= (b & 0x7F) << shift
-        if b < 0x80:
-            return val, pos
-        shift += 7
-        if shift > 70:
-            raise DomainError("Corrupt DAAP1 varint.", code="invalid_csv")
-    raise DomainError("Truncated DAAP1 varint.", code="invalid_csv")
-
-
-def _zigzag_enc(val: int) -> int:
-    return (val << 1) if val >= 0 else ((-val) << 1) - 1
-
-
-def _zigzag_dec(val: int) -> int:
-    return (val >> 1) if (val & 1) == 0 else -((val >> 1) + 1)
-
-
-def _write_bytes(buf: bytearray, payload: bytes) -> None:
-    _write_uvarint(buf, len(payload))
-    buf.extend(payload)
+    try:
+        return read_uvar(view, pos)
+    except BinaryCodecError as exc:
+        raise DomainError(f"{exc} (DAAP1).", code="invalid_csv") from exc
 
 
 def _read_bytes(view: memoryview, pos: int) -> tuple[bytes, int]:
-    length, pos = _read_uvarint(view, pos)
-    end = pos + length
-    if end > len(view):
-        raise DomainError("Truncated DAAP1 byte slice.", code="invalid_csv")
-    return bytes(view[pos:end]), end
-
-
-# ── Front-Coded String Column ────────────────────────────────────────────────
-
-
-def _encode_front_coded(strings: list[str]) -> bytes:
-    out = bytearray()
-    prev = b""
-    for s in strings:
-        raw = s.encode("utf-8")
-        limit = min(len(prev), len(raw))
-        lcp = 0
-        while lcp < limit and prev[lcp] == raw[lcp]:
-            lcp += 1
-        suffix = raw[lcp:]
-        _write_uvarint(out, lcp)
-        _write_uvarint(out, len(suffix))
-        out.extend(suffix)
-        prev = raw
-    return bytes(out)
+    try:
+        return read_bytes(view, pos)
+    except BinaryCodecError as exc:
+        raise DomainError(f"{exc} (DAAP1).", code="invalid_csv") from exc
 
 
 def _decode_front_coded(data: bytes, count: int) -> list[str]:
-    view = memoryview(data)
-    pos = 0
-    prev = b""
-    result: list[str] = []
-    for _ in range(count):
-        lcp, pos = _read_uvarint(view, pos)
-        slen, pos = _read_uvarint(view, pos)
-        end = pos + slen
-        if lcp > len(prev) or end > len(view):
-            raise DomainError("Corrupt DAAP1 front-coded path stream.", code="invalid_csv")
-        cur = prev[:lcp] + bytes(view[pos:end])
-        pos = end
-        result.append(cur.decode("utf-8"))
-        prev = cur
-    if pos != len(view):
-        raise DomainError("Trailing bytes in DAAP1 front-coded path stream.", code="invalid_csv")
-    return result
+    try:
+        return decode_front_coded(data, count)
+    except BinaryCodecError as exc:
+        raise DomainError(f"{exc} (DAAP1).", code="invalid_csv") from exc
 
 
 # ── Exact Lossless Decimal Column Codec ──────────────────────────────────────
@@ -380,32 +336,14 @@ def _decode_numeric_column(
 
 # ── Compression Helpers ──────────────────────────────────────────────────────
 
-
-def _compress_best(raw: bytes) -> tuple[int, bytes]:
-    # Use pure-C zlib for minimal OA server decode CPU and 32 KiB decompressor RAM
-    # while keeping DAAP_CODEC_LZMA readable in `_decompress_bounded` for backward compat.
-    return DAAP_CODEC_ZLIB, zlib.compress(raw, level=6)
+_compress_best = compress_zlib_best
 
 
 def _decompress_bounded(codec: int, body: bytes, max_body_bytes: int) -> bytes:
     try:
-        if codec == DAAP_CODEC_ZLIB:
-            dec = zlib.decompressobj()
-            out = dec.decompress(body, max_body_bytes + 1)
-            if len(out) > max_body_bytes or not dec.eof or dec.unused_data or dec.unconsumed_tail:
-                raise DomainError("Corrupt or oversized DAAP1 zlib stream.", code="invalid_csv")
-            return out
-        if codec == DAAP_CODEC_LZMA:
-            dec = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
-            out = dec.decompress(body, max_length=max_body_bytes + 1)
-            if len(out) > max_body_bytes or not dec.eof or dec.unused_data:
-                raise DomainError("Corrupt or oversized DAAP1 lzma stream.", code="invalid_csv")
-            return out
-    except DomainError:
-        raise
-    except (OSError, EOFError, ValueError, zlib.error, lzma.LZMAError) as exc:
-        raise DomainError("Invalid DAAP1 compressed body.", code="invalid_csv") from exc
-    raise DomainError("Unsupported DAAP1 codec.", code="invalid_csv")
+        return decompress_zlib_or_lzma_bounded(codec, body, max_body_bytes)
+    except BinaryCodecError as exc:
+        raise DomainError(f"{exc} (DAAP1).", code="invalid_csv") from exc
 
 
 # ── CSV Formatting & Parsing Helpers ─────────────────────────────────────────

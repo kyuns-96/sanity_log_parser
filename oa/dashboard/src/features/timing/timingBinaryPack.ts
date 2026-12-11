@@ -2,6 +2,7 @@
  * Pure browser-side `DATIM1` v1 binary pack decoder using native `DecompressionStream('gzip')`.
  * Keeps OA server CPU/RAM at ~0% while decoding 50k+ violating endpoints in milliseconds on client.
  */
+import { inflateGzip } from '../floorplan/binaryPackCommon'
 import type {
   DecodedTimingEndpoint,
   DecodedTimingPack,
@@ -13,15 +14,6 @@ import type {
 const DATIM_MAGIC = [0x44, 0x41, 0x54, 0x49, 0x4d, 0x31, 0x00, 0x01] // "DATIM1\0\x01"
 const DATIM_HEADER_SIZE = 16
 const textDecoder = new TextDecoder('utf-8', { fatal: true })
-
-async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('이 브라우저는 DecompressionStream(gzip)을 지원하지 않습니다.')
-  }
-  const stream = new Blob([compressed.slice().buffer]).stream().pipeThrough(new DecompressionStream('gzip'))
-  const buf = await new Response(stream).arrayBuffer()
-  return new Uint8Array(buf)
-}
 
 function readUvar(bytes: Uint8Array, pos: number): [number, number] {
   let shift = 0
@@ -121,7 +113,7 @@ export async function decodeDatimPack(buffer: ArrayBuffer): Promise<DecodedTimin
   const declaredLen = view.getUint32(12, true)
   if (codec !== 1) throw new Error(`지원하지 않는 DATIM1 코덱입니다: ${codec}`)
 
-  const rawBody = await gunzipBytes(bytes.subarray(DATIM_HEADER_SIZE))
+  const rawBody = await inflateGzip(bytes.subarray(DATIM_HEADER_SIZE))
   if (rawBody.length !== declaredLen) {
     throw new Error(`DATIM1 압축 해제 크기 불일치 (${rawBody.length} != ${declaredLen})`)
   }

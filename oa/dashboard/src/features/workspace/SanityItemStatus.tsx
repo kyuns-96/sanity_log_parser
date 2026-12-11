@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Layers3, Search, TriangleAlert } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { formatKoNumber as n } from '@/lib/utils'
 import type { WorkspaceItemGroup, WorkspaceReport } from './workspaceApi'
 import { workspaceLabels } from './workspaceApi'
 import { formatFamilyLabel, SANITY_DOMAIN_META } from './sanityItemRegistry'
@@ -10,7 +11,6 @@ import {
   type SanityItemRow, type StatusTone,
 } from './sanityReviewStatus'
 
-const n = (value: number) => value.toLocaleString('ko-KR')
 // Item filters help once the table no longer fits at a glance.
 const ITEM_FILTER_MIN = 8
 const TOOL_RESULTS = ['FAIL', 'PASS', 'UNKNOWN'] as const

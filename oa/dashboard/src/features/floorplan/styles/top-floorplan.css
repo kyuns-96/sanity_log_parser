@@ -316,7 +316,7 @@
 .fp-top-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .fp-top-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
 
-.fp-top-inspector label:not(.fp-top-check-row):not(.fp-top-layer-row) {
+.fp-top-inspector label:not(.fp-top-check-row) {
   display: flex;
   flex-direction: column;
   gap: 3px;

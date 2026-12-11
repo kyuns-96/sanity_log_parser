@@ -8,25 +8,7 @@ Only decision inputs and selected audit fields are illustrated.
 from copy import deepcopy
 
 from common.sanity_common import digest
-from common.sanity_integration_contracts import CollectionPlan
 from common.sanity_review_advice import report_facts
-
-
-def collection_plan_example() -> CollectionPlan:
-    return {
-        "schema_version": 1,
-        "run": {"run_id": "synthetic-run", "project": "synthetic-project",
-                "design": "synthetic-block", "stage": "sanity",
-                "tool": "synthetic", "tool_version": "1"},
-        "inventory": {
-            "confirmed": False, "source": "synthetic-inventory-source", "version": "1",
-            "units": [{"review_unit_id": "synthetic-unit", "item_id": "synthetic_item",
-                       "report": "reports/check.txt", "parser": "synthetic_text_v1",
-                       "rule_version": "1", "condition": {"mode": "M1"},
-                       "identity_fields": ["object", "check_point", "mode"],
-                       "execution_status": "COMPLETED", "applicable": True, "exclusion": None}],
-        },
-    }
 
 
 def _context(prefix):

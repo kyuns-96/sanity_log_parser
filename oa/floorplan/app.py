@@ -2,9 +2,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date, datetime
-from decimal import Decimal
-from math import isfinite
 import time
 from typing import Any, Literal
 from uuid import UUID
@@ -21,7 +18,7 @@ from common.floorplan import ConfluenceNotConfigured, ConfluencePublishError
 from common.sanity_common import ReviewError
 from common.sanity_db import Database as HostDatabase
 from oa.area_power.access import AreaAccess
-from oa.area_power.app import SafeAreaRoute
+from oa.area_power.app import SafeAreaRoute, build_member_area_service, numeric_json
 from oa.area_power.service import Service
 from oa.confluence_pat_store import ConfluencePatStore
 from oa.sanity_access import require_mutation_request
@@ -168,26 +165,22 @@ def _close_pat_context(ctx) -> None:
             host.__exit__(None, None, None)
 
 
-@contextmanager
-def _preset_store_context(identity: object):
-    store = getattr(identity, "access", None)
-    if store is not None:
-        yield ChecklistPresetStore(store.db)
-        return
-    with HostDatabase("oa") as host:
-        with host.transaction():
-            yield ChecklistPresetStore(host)
+def _make_ws_store_dep(store_cls):
+    @contextmanager
+    def _dep(identity: object):
+        store = getattr(identity, "access", None)
+        if store is not None:
+            yield store_cls(store.db)
+            return
+        with HostDatabase("oa") as host:
+            with host.transaction():
+                yield store_cls(host)
+
+    return _dep
 
 
-@contextmanager
-def _viewer_preset_store_context(identity: object):
-    store = getattr(identity, "access", None)
-    if store is not None:
-        yield ViewerPresetStore(store.db)
-        return
-    with HostDatabase("oa") as host:
-        with host.transaction():
-            yield ViewerPresetStore(host)
+_preset_store_context = _make_ws_store_dep(ChecklistPresetStore)
+_viewer_preset_store_context = _make_ws_store_dep(ViewerPresetStore)
 
 
 def _can_manage_shared_presets(identity: object) -> bool:
@@ -197,44 +190,15 @@ def _can_manage_shared_presets(identity: object) -> bool:
     return bool(store is not None and store.is_admin(identity.user_id))
 
 
-def _floorplan_json(value: Any) -> Any:
-    """Serialize Floorplan payloads preserving real JSON numbers (not Decimal strings) for SVG/CAD geometry."""
-    if isinstance(value, Decimal):
-        if not value.is_finite():
-            raise DomainError("Non-finite numeric value in Floorplan payload.", code="invalid_number", status_code=500)
-        f = float(value)
-        return int(f) if f.is_integer() and value == int(f) else f
-    if isinstance(value, float):
-        if not isfinite(value):
-            raise DomainError("Non-finite float value in Floorplan payload.", code="invalid_number", status_code=500)
-        return value
-    if isinstance(value, UUID):
-        return str(value)
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return bytes(value).hex()
-    if isinstance(value, dict):
-        return {str(k): _floorplan_json(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_floorplan_json(v) for v in value]
-    return value
-
-
 def create_floorplan_router(authorized_dependency, authenticated_dependency=None):
     router = APIRouter(prefix="/api/floorplan", route_class=SafeAreaRoute)
     authorization_scope = contextmanager(authorized_dependency) if authenticated_dependency is not None else None
 
     def json_resp(value, status_code: int = 200) -> JSONResponse:
-        return JSONResponse(_floorplan_json(value), status_code=status_code)
+        return JSONResponse(numeric_json(value), status_code=status_code)
 
     def context(request: Request, identity=Depends(authorized_dependency, scope="function")):
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            require_mutation_request(request)
-        perm = AreaAccess(identity)
-        if not perm.development and not perm.projects:
-            raise DomainError("Project membership is required.", code="forbidden", status_code=403)
-        return Service(AreaDatabase(Settings.from_env()), perm), identity
+        return build_member_area_service(request, identity)
 
     @router.get("/pat")
     def pat_status_route(ctx=Depends(context)):

@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { AlertTriangle, Eye, EyeOff, Pencil, ShieldAlert, Trash2 } from 'lucide-react'
+import { AlertTriangle, Eye, EyeOff, Pencil, Trash2 } from 'lucide-react'
 import type { ProcessDefinition } from '@/features/access/accessApi'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { ForceDeleteKillSwitchSection } from './ForceDeleteKillSwitchSection'
 import ProjectProcessField from './ProjectProcessField'
 
 export type ManagedProject = {
@@ -308,55 +309,21 @@ export default function ProjectManageDialog({
                       </Button>
                     </div>
 
-                    {!preview.kill_switch_allowed ? (
-                      <div className="rounded-md border border-border bg-muted/40 p-3 text-xs">
-                        서버 설정(<code>ATLAS_DISABLE_FORCE_PROJECT_DELETE</code>)에 의해 강제 삭제(Kill Switch)가 비활성화되어 있습니다.
-                      </div>
-                    ) : (
-                      <div className="rounded-md border border-destructive/50 bg-destructive/5 p-3 space-y-3">
-                        <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-destructive">
-                          <input
-                            type="checkbox"
-                            checked={killSwitchOn}
-                            disabled={busy}
-                            onChange={e => { setKillSwitchOn(e.target.checked); setError('') }}
-                          />
-                          <ShieldAlert size={15} />
-                          Kill Switch: 하위 데이터 포함 강제 완전 삭제 활성화
-                        </label>
-                        {killSwitchOn && (
-                          <div className="space-y-2 text-xs">
-                            <p className="text-destructive">
-                              주의: 이 프로젝트의 블록·버전·로그·리뷰·Area/Power CSV 및 권한까지 모두 영구 삭제되며 복구할 수 없습니다.
-                              {preview.counts.external_area_refs > 0 && ` 다른 프로젝트의 기준 참조 ${preview.counts.external_area_refs}건도 함께 정리됩니다.`}
-                            </p>
-                            <label>
-                              확인용 프로젝트 이름 (<strong>{preview.name}</strong>)
-                              <Input
-                                aria-label="강제 삭제 확인용 프로젝트 이름"
-                                value={confirmName}
-                                disabled={busy}
-                                placeholder={preview.name}
-                                onChange={e => setConfirmName(e.target.value)}
-                              />
-                            </label>
-                            <label>
-                              강제 삭제 사유 (필수)
-                              <Textarea
-                                aria-label="강제 삭제 사유"
-                                value={deleteReason}
-                                required
-                                maxLength={1000}
-                                rows={2}
-                                disabled={busy}
-                                placeholder="예: 잘못 생성된 테스트 프로젝트 및 더미 데이터 일괄 정리"
-                                onChange={e => setDeleteReason(e.target.value)}
-                              />
-                            </label>
-                          </div>
-                        )}
-                      </div>
-                    )}
+                    <ForceDeleteKillSwitchSection
+                      killSwitchAllowed={preview.kill_switch_allowed}
+                      killSwitchOn={killSwitchOn}
+                      onKillSwitchChange={checked => { setKillSwitchOn(checked); setError('') }}
+                      busy={busy}
+                      checkboxLabel="Kill Switch: 하위 데이터 포함 강제 완전 삭제 활성화"
+                      warningText={`주의: 이 프로젝트의 블록·버전·로그·리뷰·Area/Power CSV 및 권한까지 모두 영구 삭제되며 복구할 수 없습니다.${preview.counts.external_area_refs > 0 ? ` 다른 프로젝트의 기준 참조 ${preview.counts.external_area_refs}건도 함께 정리됩니다.` : ''}`}
+                      entityLabel="프로젝트"
+                      targetName={preview.name}
+                      confirmName={confirmName}
+                      onConfirmNameChange={setConfirmName}
+                      reason={deleteReason}
+                      onReasonChange={setDeleteReason}
+                      reasonPlaceholder="예: 잘못 생성된 테스트 프로젝트 및 더미 데이터 일괄 정리"
+                    />
                   </>
                 )}
               </>

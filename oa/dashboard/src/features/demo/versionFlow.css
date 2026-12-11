@@ -70,15 +70,9 @@
 .vf-version-fields dt { font-size: var(--text-data); color: var(--vf-muted); margin-bottom: 5px; }
 .vf-version-fields dd { margin: 0; overflow-wrap: anywhere; font-size: var(--text-body); }
 .vf-version-fields dd.vf-revision { font-size: var(--text-body); }
-.vf-scope-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 15px; margin-bottom: 15px; }
-.vf-block-tabs, .vf-stage-tabs { display: flex; gap: 8px; }
-.vf-block-tabs button { display: flex; align-items: center; justify-content: center; gap: 7px; padding: 10px 16px; border: 1px solid var(--vf-line) !important; border-radius: 7px; background: var(--surface); font-size: var(--text-body); color: var(--text-muted); }
-.vf-block-tabs button[aria-pressed="true"] { background: var(--surface-soft); border-color: var(--accent-line) !important; color: var(--accent); }
-.vf-stage-tabs { padding: 4px; border-radius: 8px; background: var(--surface-soft); }
+.vf-stage-tabs { display: flex; gap: 8px; padding: 4px; border-radius: 8px; background: var(--surface-soft); }
 .vf-stage-tabs button { border-radius: 5px; padding: 7px 14px; background: transparent; color: var(--text-muted); font-size: var(--text-data); }
 .vf-stage-tabs button[aria-pressed="true"] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 4px #252c280b; }
-.vf-related-set { padding: 17px 21px; margin-bottom: 18px; border: 1px solid var(--vf-line); border-radius: 9px; background: var(--surface); }
-.vf-related-set h2 { font-size: var(--text-body); font-weight: 550; margin-bottom: 12px; }
 .vf-eco-table { min-width: 475px; }
 .vf-eco-table thead th:first-child { width: 34%; }
 .vf-eco-table tbody th button { min-height: 59px; }
@@ -166,12 +160,8 @@
   .vf-por-context header { margin-bottom: 12px; }
   .vf-version-fields { grid-template-columns: 1fr; gap: 12px; }
   .vf-version-fields dd.vf-revision { font-size: var(--text-data); }
-  .vf-scope-toolbar { flex-wrap: wrap; gap: 12px; }
-  .vf-block-tabs { width: 100%; gap: 7px; }
-  .vf-block-tabs button { flex: 1; padding: 9px 12px; }
   .vf-stage-tabs { width: 100%; }
   .vf-stage-tabs button { flex: 1; }
-  .vf-related-set { padding: 15px; }
   .vf-panel-heading [data-slot="button"] { font-size: var(--text-data); padding-inline: 8px; }
   .vf-panel-heading [data-slot="button"] svg { width: 12px; }
   .vf-run-row { padding: 14px; }

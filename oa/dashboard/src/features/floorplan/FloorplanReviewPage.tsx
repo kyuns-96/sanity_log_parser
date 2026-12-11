@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LoaderCircle, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { useAtlas } from '@/features/atlas/atlasContext'
+import { useAtlasScopedProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type ViewerTabItem } from './FloorplanCanvas'
 import { type InspectorTab } from './FloorplanInspector'
@@ -36,7 +36,7 @@ import {
 } from './boundCommands'
 import { blockageBbox } from './canvas/blockageModel'
 import './floorplan.css'
-import { allocateNextWindowTitle, createInitialWindowTab, normalizeChecklistViewsMap, type ViewerTabRecord } from './page/pageHelpers'
+import { allocateNextWindowTitle, createInitialWindowTab, normalizeChecklistViewsMap, useMeasuredStageBounds, type ViewerTabRecord } from './page/pageHelpers'
 import { type OffscreenCaptureHostHandle } from './page/OffscreenCaptureHost'
 import {
   buildDefaultChecklistViewForItem,
@@ -53,20 +53,8 @@ import { FloorplanWorkspaceGridView } from './page/FloorplanWorkspaceGridView'
 import { FloorplanReviewDialogs } from './page/FloorplanReviewDialogs'
 
 export default function FloorplanReviewPage() {
-  const atlas = useAtlas()!
+  const { atlas, projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
-  const projects = atlas.catalog?.projects || []
-
-  const [projectId, setProjectId] = useState(() => atlas.scope.projectId || projects[0]?.id || '')
-  useEffect(() => {
-    if (atlas.scope.projectId) setProjectId(atlas.scope.projectId)
-  }, [atlas.scope.projectId])
-  useEffect(() => {
-    if (!projectId && projects[0]) setProjectId(projects[0].id)
-  }, [projects, projectId])
-
-  const project = projects.find(p => p.id === projectId)
-  const areaProjectId = project?.area_id || ''
   const blocks = project?.blocks || []
 
   const [selectedBlockId, setSelectedBlockId] = useState('')
@@ -1805,12 +1793,9 @@ export default function FloorplanReviewPage() {
   const isAutoWideInspector = isCtsPanelActive && (activeFocusedCtsPanelTab === 'sinks' || activeFocusedCtsPanelTab === 'tree')
 
   const {
-    customInspectorWidth,
     setCustomInspectorWidth,
     inspectorResizing,
-    workspaceGridEl,
     setWorkspaceGridEl,
-    isUltraWideViewport,
     maxInspectorWidth,
     effectiveInspectorWidth,
     isInspectorWide,
@@ -2204,9 +2189,7 @@ export default function FloorplanReviewPage() {
   const [aiCommandCollapsed, setAiCommandCollapsed] = useState(true)
   const [aiFocusSignal, setAiFocusSignal] = useState(0)
   const [aiInteracting, setAiInteracting] = useState(false)
-  const [aiStageBounds, setAiStageBounds] = useState({ w: 1000, h: 680, topInset: 85, bottomInset: 32 })
   const workspaceGridRef = useRef<HTMLDivElement>(null)
-  const [fullscreenBounds, setFullscreenBounds] = useState({ w: 1280, h: 800, topInset: 85, bottomInset: 32 })
 
   const bringFloatingPanelToFront = useCallback((panel: 'cts' | 'pt' | 'mod' | 'nav' | 'ai') => {
     setFloatingZOrder(prev => (prev[prev.length - 1] === panel ? prev : [...prev.filter(p => p !== panel), panel]))
@@ -2258,7 +2241,11 @@ export default function FloorplanReviewPage() {
   }, [bringFloatingPanelToFront])
 
   useLayoutEffect(() => {
-    if (!isFullscreen) return
+    if (!isFullscreen) {
+      setFloatingNavRightSpan(0)
+      setFloatingNavInteracting(false)
+      return
+    }
     document.documentElement.classList.add('fp-fullscreen-open')
     return () => {
       document.documentElement.classList.remove('fp-fullscreen-open')
@@ -2271,108 +2258,23 @@ export default function FloorplanReviewPage() {
     }
   }, [isFullscreen, detail])
 
-  useLayoutEffect(() => {
-    if (!isFullscreen) {
-      setFloatingNavRightSpan(0)
-      setFloatingNavInteracting(false)
-      return
-    }
-    const ws = workspaceGridRef.current
-    if (!ws) return
-    const sync = () => {
-      const wsRect = ws.getBoundingClientRect()
-      const w = Math.max(1, Math.round(wsRect.width))
-      const h = Math.max(1, Math.round(wsRect.height))
-      let topInset = isSplit ? 42 : 85
-      let bottomInset = isSplit ? 0 : 32
-      if (isSplit) {
-        // In split mode, span all panes inside fp-split-host (below fp-split-bar)
-        // instead of clamping to only the first pane's .fp-svg-stage.
-        const hostEl = splitHostRef.current
-        if (hostEl) {
-          const hostRect = hostEl.getBoundingClientRect()
-          if (hostRect.height > 0) {
-            topInset = Math.max(0, Math.round(hostRect.top - wsRect.top))
-            bottomInset = Math.max(0, Math.round(wsRect.bottom - hostRect.bottom))
-          }
-        }
-      } else {
-        const stageEl = ws.querySelector<HTMLElement>('.fp-svg-stage')
-        if (stageEl) {
-          const stRect = stageEl.getBoundingClientRect()
-          if (stRect.height > 0) {
-            topInset = Math.max(0, Math.round(stRect.top - wsRect.top))
-            bottomInset = Math.max(0, Math.round(wsRect.bottom - stRect.bottom))
-          }
-        }
-      }
-      setFullscreenBounds(prev => (
-        prev.w === w && prev.h === h && prev.topInset === topInset && prev.bottomInset === bottomInset
-          ? prev
-          : { w, h, topInset, bottomInset }
-      ))
-    }
-    sync()
-    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(sync) : 0
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
-    ro?.observe(ws)
-    const boundEl = isSplit ? splitHostRef.current : ws.querySelector<HTMLElement>('.fp-svg-stage')
-    if (boundEl) ro?.observe(boundEl)
-    window.addEventListener('resize', sync)
-    return () => {
-      if (raf) cancelAnimationFrame(raf)
-      ro?.disconnect()
-      window.removeEventListener('resize', sync)
-    }
-  }, [isFullscreen, isSplit, showTopPlannerWorkspace, workspacePending, detailPending, primaryPaneMode, detail?.scene])
+  const fullscreenBounds = useMeasuredStageBounds(
+    workspaceGridRef,
+    splitHostRef,
+    isSplit,
+    { w: 1280, h: 800, topInset: 85, bottomInset: 32 },
+    isFullscreen,
+    [showTopPlannerWorkspace, workspacePending, detailPending, primaryPaneMode, detail?.scene],
+  )
 
-  useLayoutEffect(() => {
-    const host = splitWorkspaceRef.current
-    if (!host) return
-    const sync = () => {
-      const hostRect = host.getBoundingClientRect()
-      const w = Math.max(1, Math.round(hostRect.width))
-      const h = Math.max(1, Math.round(hostRect.height))
-      let topInset = isSplit ? 42 : 85
-      let bottomInset = isSplit ? 0 : 32
-      if (isSplit) {
-        const inner = splitHostRef.current
-        if (inner) {
-          const ir = inner.getBoundingClientRect()
-          if (ir.height > 0) {
-            topInset = Math.max(0, Math.round(ir.top - hostRect.top))
-            bottomInset = Math.max(0, Math.round(hostRect.bottom - ir.bottom))
-          }
-        }
-      } else {
-        const stageEl = host.querySelector<HTMLElement>('.fp-svg-stage')
-        if (stageEl) {
-          const stRect = stageEl.getBoundingClientRect()
-          if (stRect.height > 0) {
-            topInset = Math.max(0, Math.round(stRect.top - hostRect.top))
-            bottomInset = Math.max(0, Math.round(hostRect.bottom - stRect.bottom))
-          }
-        }
-      }
-      setAiStageBounds(prev => (
-        prev.w === w && prev.h === h && prev.topInset === topInset && prev.bottomInset === bottomInset
-          ? prev
-          : { w, h, topInset, bottomInset }
-      ))
-    }
-    sync()
-    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(sync) : 0
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
-    ro?.observe(host)
-    const innerBound = isSplit ? splitHostRef.current : host.querySelector<HTMLElement>('.fp-svg-stage')
-    if (innerBound) ro?.observe(innerBound)
-    window.addEventListener('resize', sync)
-    return () => {
-      if (raf) cancelAnimationFrame(raf)
-      ro?.disconnect()
-      window.removeEventListener('resize', sync)
-    }
-  }, [isFullscreen, isSplit, showTopPlannerWorkspace, workspacePending, detailPending, primaryPaneMode, detail?.scene, effectiveInspectorWidth])
+  const aiStageBounds = useMeasuredStageBounds(
+    splitWorkspaceRef,
+    splitHostRef,
+    isSplit,
+    { w: 1000, h: 680, topInset: 85, bottomInset: 32 },
+    true,
+    [isFullscreen, showTopPlannerWorkspace, workspacePending, detailPending, primaryPaneMode, detail?.scene, effectiveInspectorWidth],
+  )
 
   const primaryContextText = useMemo(() => {
     const parts: string[] = []

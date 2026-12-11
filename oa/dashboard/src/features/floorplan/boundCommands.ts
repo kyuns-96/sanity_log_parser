@@ -6,6 +6,7 @@
 import {
   macroWorldPolygon,
   pointInPolygon,
+  polygonArea,
   type EffectiveMacroBox,
   type FloorplanScene,
 } from './floorplanApi'
@@ -134,18 +135,6 @@ export function rectToPolygon(x0: number, y0: number, x1: number, y1: number): [
   ]
 }
 
-export function polygonAreaUm2(pts: [number, number][]): number {
-  const n = pts.length
-  if (n < 3) return 0
-  let sum = 0
-  for (let i = 0; i < n; i++) {
-    const [x1, y1] = pts[i]
-    const [x2, y2] = pts[(i + 1) % n]
-    sum += x1 * y2 - x2 * y1
-  }
-  return Math.abs(sum) * 0.5
-}
-
 export function isAxisAlignedRect(pts: [number, number][]): [number, number, number, number] | null {
   if (pts.length !== 4) return null
   let minX = Infinity
@@ -167,7 +156,7 @@ export function isAxisAlignedRect(pts: [number, number][]): [number, number, num
     const onY = Math.abs(y - minY) <= eps || Math.abs(y - maxY) <= eps
     if (!onX || !onY) return null
   }
-  const area = polygonAreaUm2(pts)
+  const area = polygonArea(pts)
   if (Math.abs(area - w * h) > Math.max(1e-2, w * h * 1e-3)) return null
   return [roundCoord(minX), roundCoord(minY), roundCoord(maxX), roundCoord(maxY)]
 }
@@ -202,7 +191,7 @@ export function boundBbox(bound: Pick<UserFloorplanBound, 'points' | 'extra_poly
 
 export function boundAreaUm2(bound: Pick<UserFloorplanBound, 'points' | 'extra_polygons'>): number {
   let total = 0
-  for (const poly of allBoundPolygons(bound)) total += polygonAreaUm2(poly)
+  for (const poly of allBoundPolygons(bound)) total += polygonArea(poly)
   return total
 }
 
@@ -506,7 +495,7 @@ function parseFlatCoords(nums: number[]): [number, number][] | null {
     const pts: [number, number][] = []
     for (let i = 0; i < nums.length; i += 2) pts.push([nums[i], nums[i + 1]])
     const clean = dedupPolygon(pts)
-    return clean.length >= 3 && polygonAreaUm2(clean) > 1e-4 ? clean : null
+    return clean.length >= 3 && polygonArea(clean) > 1e-4 ? clean : null
   }
   return null
 }
@@ -564,7 +553,7 @@ function parseCoordinateValue(raw: string): [number, number][][] {
     }
     if (pairPts.length >= 3) {
       const clean = dedupPolygon(pairPts)
-      if (clean.length >= 3 && polygonAreaUm2(clean) > 1e-4) return [clean]
+      if (clean.length >= 3 && polygonArea(clean) > 1e-4) return [clean]
     }
     return []
   }

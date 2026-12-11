@@ -1,15 +1,12 @@
 """PostgreSQL-only connections and directional queues; no DDL or local fallback."""
 from __future__ import annotations
 
-import atexit
 from contextlib import contextmanager
 import hashlib
 import os
-import select
-import threading
-import time
 import uuid
 
+from common.conn_pool import LifoConnectionPool, socket_looks_dead
 from common.sanity_common import ReviewError, canonical_json
 from common.sanity_config import load_environment, access_mode, database_privilege_mode, postgres_parameters
 
@@ -24,10 +21,7 @@ except ImportError:
     connect = None
 
 _DEFAULT_CONNECT = connect
-_SANITY_POOL_LOCK = threading.Lock()
-_SANITY_POOL: dict[tuple[str, bytes, int], list[tuple[object, float]]] = {}
-_SANITY_POOL_MAX_IDLE = 8
-_SANITY_POOL_MAX_AGE_SEC = 60.0
+_SANITY_POOL = LifoConnectionPool(max_idle=8, max_age_sec=60.0, max_keys=16)
 
 
 def _sanity_pool_enabled() -> bool:
@@ -38,17 +32,6 @@ def _sanity_pool_enabled() -> bool:
     )
 
 
-def _socket_looks_dead(conn) -> bool:
-    try:
-        fd = conn.fileno()
-        if fd < 0:
-            return True
-        readable, _, _ = select.select([fd], [], [], 0)
-        return bool(readable)
-    except Exception:
-        return True
-
-
 def _sanity_conn_idle(conn) -> bool:
     if conn is None or conn.closed:
         return False
@@ -56,77 +39,15 @@ def _sanity_conn_idle(conn) -> bool:
         return False
     if _pg2_ext is not None and conn.get_transaction_status() != _pg2_ext.TRANSACTION_STATUS_IDLE:
         return False
-    return not _socket_looks_dead(conn)
+    return not socket_looks_dead(conn)
 
 
 def _checkout_sanity_conn(pool_key: tuple[str, bytes, int]):
-    if not _sanity_pool_enabled():
-        return None
-    now = time.monotonic()
-    stale = []
-    chosen = None
-    with _SANITY_POOL_LOCK:
-        bucket = _SANITY_POOL.get(pool_key)
-        if bucket:
-            while bucket:
-                conn, returned_at = bucket.pop()
-                if (now - returned_at) <= _SANITY_POOL_MAX_AGE_SEC and _sanity_conn_idle(conn):
-                    chosen = conn
-                    break
-                stale.append(conn)
-            if not bucket:
-                _SANITY_POOL.pop(pool_key, None)
-    for c in stale:
-        try:
-            c.close()
-        except Exception:
-            pass
-    return chosen
+    return _SANITY_POOL.checkout(pool_key, enabled=_sanity_pool_enabled(), is_idle=_sanity_conn_idle)
 
 
 def _checkin_sanity_conn(pool_key: tuple[str, bytes, int], conn) -> None:
-    if conn is None or conn.closed:
-        return
-    if not _sanity_pool_enabled() or not _sanity_conn_idle(conn):
-        try:
-            conn.close()
-        except Exception:
-            pass
-        return
-    now = time.monotonic()
-    dropped = None
-    with _SANITY_POOL_LOCK:
-        if len(_SANITY_POOL) > 16 and pool_key not in _SANITY_POOL:
-            old_key = next(iter(_SANITY_POOL))
-            for oc, _ in _SANITY_POOL.pop(old_key, []):
-                try:
-                    oc.close()
-                except Exception:
-                    pass
-        bucket = _SANITY_POOL.setdefault(pool_key, [])
-        if len(bucket) >= _SANITY_POOL_MAX_IDLE:
-            dropped = bucket.pop(0)[0]
-        bucket.append((conn, now))
-    if dropped is not None:
-        try:
-            dropped.close()
-        except Exception:
-            pass
-
-
-def _close_sanity_pool() -> None:
-    with _SANITY_POOL_LOCK:
-        buckets = list(_SANITY_POOL.values())
-        _SANITY_POOL.clear()
-    for bucket in buckets:
-        for conn, _ in bucket:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
-atexit.register(_close_sanity_pool)
+    _SANITY_POOL.checkin(pool_key, conn, enabled=_sanity_pool_enabled(), is_idle=_sanity_conn_idle)
 
 TABLES = {"vwp": "sanity_vwp_data", "oa": "sanity_oa_data",
           "vwp_to_oa": "sanity_vwp_to_oa", "oa_to_vwp": "sanity_oa_to_vwp"}

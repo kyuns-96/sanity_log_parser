@@ -23,6 +23,7 @@ import {
   transformLocalPoint,
   type EffectiveMacroBox,
 } from './floorplanApi'
+import { clearGlOr2dCanvas, growFloat32Staging, hexToRgbTuple, linkProgram } from './glUtils'
 import {
   CODE_TO_ORIENT,
   PIN_TEMPLATE_NONE,
@@ -166,14 +167,6 @@ void main() {
   o_color = v_rgba;
 }
 `
-
-function hexToRgb(hex: string): [number, number, number] {
-  const c = hex.replace('#', '')
-  if (c.length >= 6) {
-    return [parseInt(c.slice(0, 2), 16) / 255, parseInt(c.slice(2, 4), 16) / 255, parseInt(c.slice(4, 6), 16) / 255]
-  }
-  return [0.22, 0.56, 0.92]
-}
 
 function directionColorHex(directionCode: number, useCode: number): string {
   if (useCode === 1) return '#a855f7' // CLOCK
@@ -415,35 +408,6 @@ function getCachedTemplatePoly(sh: DecodedPinShape): CachedTemplatePoly {
   return entry
 }
 
-function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
-  const sh = gl.createShader(type)!
-  gl.shaderSource(sh, src)
-  gl.compileShader(sh)
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(sh) || 'pin shader compile error'
-    gl.deleteShader(sh)
-    throw new Error(log)
-  }
-  return sh
-}
-
-function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): WebGLProgram {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc)
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc)
-  const prog = gl.createProgram()!
-  gl.attachShader(prog, vs)
-  gl.attachShader(prog, fs)
-  gl.linkProgram(prog)
-  gl.deleteShader(vs)
-  gl.deleteShader(fs)
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(prog) || 'pin program link error'
-    gl.deleteProgram(prog)
-    throw new Error(log)
-  }
-  return prog
-}
-
 interface PinGlState {
   gl: WebGL2RenderingContext
   rectProg: WebGLProgram
@@ -565,74 +529,7 @@ export class PinOverlayRenderer {
   clear(): void {
     this.lastRenderedRectCount = 0
     this.lastRenderedTriCount = 0
-    if (this.glState) {
-      const { gl } = this.glState
-      gl.clearColor(0, 0, 0, 0)
-      gl.clear(gl.COLOR_BUFFER_BIT)
-    } else {
-      const ctx = this.canvas.getContext('2d')
-      if (ctx) ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
-    }
-  }
-
-  private ensureRectCapacity(instancesNeeded: number): void {
-    const floatsNeeded = instancesNeeded * 8
-    if (this.rectStaging.length >= floatsNeeded) return
-    let next = this.rectStaging.length
-    while (next < floatsNeeded) next *= 2
-    const expanded = new Float32Array(next)
-    expanded.set(this.rectStaging)
-    this.rectStaging = expanded
-  }
-
-  private ensureTriCapacity(vertsNeeded: number): void {
-    const floatsNeeded = vertsNeeded * 6
-    if (this.triStaging.length >= floatsNeeded) return
-    let next = this.triStaging.length
-    while (next < floatsNeeded) next *= 2
-    const expanded = new Float32Array(next)
-    expanded.set(this.triStaging)
-    this.triStaging = expanded
-  }
-
-  private ensureEdgeCapacity(vertsNeeded: number): void {
-    const floatsNeeded = vertsNeeded * 6
-    if (this.edgeStaging.length >= floatsNeeded) return
-    let next = this.edgeStaging.length
-    while (next < floatsNeeded) next *= 2
-    const expanded = new Float32Array(next)
-    expanded.set(this.edgeStaging)
-    this.edgeStaging = expanded
-  }
-
-  private ensureHighlightCapacity(instancesNeeded: number): void {
-    const floatsNeeded = instancesNeeded * 8
-    if (this.highlightStaging.length >= floatsNeeded) return
-    let next = this.highlightStaging.length
-    while (next < floatsNeeded) next *= 2
-    const expanded = new Float32Array(next)
-    expanded.set(this.highlightStaging)
-    this.highlightStaging = expanded
-  }
-
-  private ensureHlTriCapacity(vertsNeeded: number): void {
-    const floatsNeeded = vertsNeeded * 6
-    if (this.hlTriStaging.length >= floatsNeeded) return
-    let next = this.hlTriStaging.length
-    while (next < floatsNeeded) next *= 2
-    const expanded = new Float32Array(next)
-    expanded.set(this.hlTriStaging)
-    this.hlTriStaging = expanded
-  }
-
-  private ensureHlOutlineTriCapacity(vertsNeeded: number): void {
-    const floatsNeeded = vertsNeeded * 6
-    if (this.hlOutlineTriStaging.length >= floatsNeeded) return
-    let next = this.hlOutlineTriStaging.length
-    while (next < floatsNeeded) next *= 2
-    const expanded = new Float32Array(next)
-    expanded.set(this.hlOutlineTriStaging)
-    this.hlOutlineTriStaging = expanded
+    clearGlOr2dCanvas(this.canvas, this.glState?.gl)
   }
 
   render(pinStore: PinPackStore | null, params: PinRenderParams): void {
@@ -664,13 +561,13 @@ export class PinOverlayRenderer {
     const colorMode = params.colorMode
 
     // Precompute layer color table
-    const layerRgb: [number, number, number][] = pinStore.index.pin_layers.map((nm, idx) => hexToRgb(metalColorHex(nm, idx)))
+    const layerRgb: [number, number, number][] = pinStore.index.pin_layers.map((nm, idx) => hexToRgbTuple(metalColorHex(nm, idx)))
     const dirRgb: Record<string, [number, number, number]> = {
-      in: hexToRgb(directionColorHex(0, 0)),
-      out: hexToRgb(directionColorHex(1, 0)),
-      io: hexToRgb(directionColorHex(2, 0)),
-      ft: hexToRgb(directionColorHex(3, 0)),
-      clk: hexToRgb(directionColorHex(0, 1)),
+      in: hexToRgbTuple(directionColorHex(0, 0)),
+      out: hexToRgbTuple(directionColorHex(1, 0)),
+      io: hexToRgbTuple(directionColorHex(2, 0)),
+      ft: hexToRgbTuple(directionColorHex(3, 0)),
+      clk: hexToRgbTuple(directionColorHex(0, 1)),
     }
 
     const pickColor = (layerIdx: number, dirCode: number, useCode: number): [number, number, number] => {
@@ -696,7 +593,7 @@ export class PinOverlayRenderer {
 
     const pushRect = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number, a: number) => {
       if (rectCount >= MAX_RECTS) return
-      this.ensureRectCapacity(rectCount + 1)
+      this.rectStaging = growFloat32Staging(this.rectStaging, (rectCount + 1) * 8)
       const off = rectCount * 8
       // Convert to camera-relative SVG coordinates in Float64 before storing into Float32Array
       this.rectStaging[off] = x0 - vbX
@@ -752,7 +649,7 @@ export class PinOverlayRenderer {
                 tmpPoly[k * 2 + 1] = -wy - vbY
               }
               const tris = cached.tris
-              this.ensureTriCapacity(triVertCount + tris.length)
+              this.triStaging = growFloat32Staging(this.triStaging, (triVertCount + tris.length) * 6)
               for (let t = 0; t < tris.length; t++) {
                 const vi = tris[t]
                 const off = triVertCount * 6
@@ -770,7 +667,7 @@ export class PinOverlayRenderer {
                 const eg = g * 0.72
                 const eb = b * 0.72
                 const ea = Math.min(1.0, alpha * 1.05)
-                this.ensureEdgeCapacity(edgeVertCount + edges.length)
+                this.edgeStaging = growFloat32Staging(this.edgeStaging, (edgeVertCount + edges.length) * 6)
                 for (let e = 0; e < edges.length; e++) {
                   const vi = edges[e]
                   const off = edgeVertCount * 6
@@ -863,7 +760,7 @@ export class PinOverlayRenderer {
     let hlOutlineTriVertCount = 0
     if (matchedPins.length > 0) {
       const pushHlRect = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number, a: number) => {
-        this.ensureHighlightCapacity(hlCount + 1)
+        this.highlightStaging = growFloat32Staging(this.highlightStaging, (hlCount + 1) * 8)
         const off = hlCount * 8
         this.highlightStaging[off] = x0 - vbX
         this.highlightStaging[off + 1] = -y1 - vbY
@@ -899,7 +796,7 @@ export class PinOverlayRenderer {
         const ey = uy * halfUm
         const x0 = ax - ex, y0 = ay - ey
         const x1 = bx + ex, y1 = by + ey
-        this.ensureHlOutlineTriCapacity(hlOutlineTriVertCount + 6)
+        this.hlOutlineTriStaging = growFloat32Staging(this.hlOutlineTriStaging, (hlOutlineTriVertCount + 6) * 6)
         const buf = this.hlOutlineTriStaging
         let off = hlOutlineTriVertCount * 6
         const writeV = (vx: number, vy: number) => {
@@ -933,7 +830,7 @@ export class PinOverlayRenderer {
             : mp.direction === 'INPUT'
               ? '#2563eb'
               : '#f59e0b'
-        const [r, g, b] = hexToRgb(hex)
+        const [r, g, b] = hexToRgbTuple(hex)
         const strokeAlpha = isFocused ? 1.0 : 0.94
         const fillAlpha = isFocused ? 0.42 : 0.26
         const outlineHalfUm = (isFocused ? 1.45 : 0.95) / Math.max(1e-4, pxPerUm)
@@ -983,7 +880,7 @@ export class PinOverlayRenderer {
                 tmpPoly[k * 2 + 1] = -wy - vbY
               }
               const tris = cached.tris
-              this.ensureHlTriCapacity(hlTriVertCount + tris.length)
+              this.hlTriStaging = growFloat32Staging(this.hlTriStaging, (hlTriVertCount + tris.length) * 6)
               for (let t = 0; t < tris.length; t++) {
                 const vi = tris[t]
                 const off = hlTriVertCount * 6

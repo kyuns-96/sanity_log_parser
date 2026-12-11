@@ -15,7 +15,8 @@ import zlib
 from typing import Any, Sequence
 
 from common.area_power.errors import DomainError
-from common.timing.models import TimingEndpointRow, TimingPathStage, TimingPathTrace
+from common.binary_codec import encode_front_coded, write_bytes, write_uvar, zz_enc
+from common.timing.models import TimingEndpointRow, TimingPathTrace
 
 DATIM_MAGIC = b"DATIM1\x00\x01"
 DATIM_HEADER = struct.Struct("<8sBBHI")  # magic(8), kind(1), codec(1), flags(2), uncompressed_len(4)
@@ -34,110 +35,11 @@ def is_datim_pack(data: bytes) -> bool:
     return len(data) >= DATIM_HEADER_SIZE and data[:8] == DATIM_MAGIC
 
 
-def _w_uvar(buf: bytearray, val: int) -> None:
-    if val < 0:
-        raise ValueError("uvarint requires non-negative integer")
-    while val >= 0x80:
-        buf.append((val & 0x7F) | 0x80)
-        val >>= 7
-    buf.append(val)
-
-
-def _r_uvar(view: memoryview, pos: int) -> tuple[int, int]:
-    shift = 0
-    val = 0
-    n = len(view)
-    while pos < n:
-        b = view[pos]
-        pos += 1
-        val |= (b & 0x7F) << shift
-        if b < 0x80:
-            return val, pos
-        shift += 7
-        if shift > 63:
-            raise DomainError("Corrupt DATIM1 varint.", code="invalid_timing_pack", status_code=422)
-    raise DomainError("Truncated DATIM1 varint.", code="invalid_timing_pack", status_code=422)
-
-
-def _zz_enc(v: int) -> int:
-    return (v << 1) if v >= 0 else ((-v) << 1) - 1
-
-
-def _zz_dec(v: int) -> int:
-    return (v >> 1) if (v & 1) == 0 else -((v >> 1) + 1)
-
-
-def _w_bytes(buf: bytearray, payload: bytes) -> None:
-    _w_uvar(buf, len(payload))
-    buf.extend(payload)
-
-
-def _r_bytes(view: memoryview, pos: int) -> tuple[bytes, int]:
-    length, pos = _r_uvar(view, pos)
-    end = pos + length
-    if end > len(view):
-        raise DomainError("Truncated DATIM1 byte slice.", code="invalid_timing_pack", status_code=422)
-    return bytes(view[pos:end]), end
-
-
-def _encode_front_coded(strings: Sequence[str]) -> bytes:
-    out = bytearray()
-    prev = b""
-    for s in strings:
-        raw = s.encode("utf-8")
-        limit = min(len(prev), len(raw))
-        lcp = 0
-        while lcp < limit and prev[lcp] == raw[lcp]:
-            lcp += 1
-        suffix = raw[lcp:]
-        _w_uvar(out, lcp)
-        _w_uvar(out, len(suffix))
-        out.extend(suffix)
-        prev = raw
-    return bytes(out)
-
-
-def _decode_front_coded(data: bytes, count: int) -> list[str]:
-    view = memoryview(data)
-    pos = 0
-    prev = b""
-    out: list[str] = []
-    for _ in range(count):
-        lcp, pos = _r_uvar(view, pos)
-        slen, pos = _r_uvar(view, pos)
-        end = pos + slen
-        if lcp > len(prev) or end > len(view):
-            raise DomainError("Corrupt DATIM1 front-coded string column.", code="invalid_timing_pack", status_code=422)
-        cur = prev[:lcp] + bytes(view[pos:end])
-        pos = end
-        prev = cur
-        try:
-            out.append(cur.decode("utf-8"))
-        except UnicodeDecodeError as exc:
-            raise DomainError("Invalid UTF-8 inside DATIM1 string column.", code="invalid_timing_pack", status_code=422) from exc
-    if pos != len(view):
-        raise DomainError("Trailing bytes in DATIM1 front-coded column.", code="invalid_timing_pack", status_code=422)
-    return out
-
-
 def _w_uvar_col(buf: bytearray, vals: Sequence[int]) -> None:
     col = bytearray()
     for v in vals:
-        _w_uvar(col, v)
-    _w_bytes(buf, bytes(col))
-
-
-def _r_uvar_col(view: memoryview, pos: int, count: int) -> tuple[list[int], int]:
-    raw, pos = _r_bytes(view, pos)
-    cv = memoryview(raw)
-    cp = 0
-    out: list[int] = []
-    for _ in range(count):
-        v, cp = _r_uvar(cv, cp)
-        out.append(v)
-    if cp != len(cv):
-        raise DomainError("Trailing bytes in DATIM1 uvar column.", code="invalid_timing_pack", status_code=422)
-    return out, pos
+        write_uvar(col, v)
+    write_bytes(buf, bytes(col))
 
 
 def _w_svar_col(buf: bytearray, vals: Sequence[int], *, delta: bool = False) -> None:
@@ -145,29 +47,11 @@ def _w_svar_col(buf: bytearray, vals: Sequence[int], *, delta: bool = False) -> 
     prev = 0
     for v in vals:
         if delta:
-            _w_uvar(col, _zz_enc(v - prev))
+            write_uvar(col, zz_enc(v - prev))
             prev = v
         else:
-            _w_uvar(col, _zz_enc(v))
-    _w_bytes(buf, bytes(col))
-
-
-def _r_svar_col(view: memoryview, pos: int, count: int, *, delta: bool = False) -> tuple[list[int], int]:
-    raw, pos = _r_bytes(view, pos)
-    cv = memoryview(raw)
-    cp = 0
-    out: list[int] = []
-    prev = 0
-    for _ in range(count):
-        z, cp = _r_uvar(cv, cp)
-        v = _zz_dec(z)
-        if delta:
-            v = prev + v
-            prev = v
-        out.append(v)
-    if cp != len(cv):
-        raise DomainError("Trailing bytes in DATIM1 svar column.", code="invalid_timing_pack", status_code=422)
-    return out, pos
+            write_uvar(col, zz_enc(v))
+    write_bytes(buf, bytes(col))
 
 
 def _ps_to_i(v: float) -> int:
@@ -175,24 +59,12 @@ def _ps_to_i(v: float) -> int:
     return int(round(v * 10.0))
 
 
-def _i_to_ps(v: int) -> float:
-    return round(v / 10.0, 1)
-
-
 def _ff_to_i(v: float) -> int:
     return max(0, int(round(v * 10.0)))
 
 
-def _i_to_ff(v: int) -> float:
-    return round(v / 10.0, 1)
-
-
 def _um_to_nm(v: float) -> int:
     return int(round(v * 1000.0))
-
-
-def _nm_to_um(v: int) -> float:
-    return round(v / 1000.0, 3)
 
 
 def encode_timing_pack(
@@ -326,8 +198,8 @@ def encode_timing_pack(
     body.extend(meta_bytes)
 
     if sorted_eps:
-        _w_bytes(body, _encode_front_coded(ep_starts))
-        _w_bytes(body, _encode_front_coded(ep_ends))
+        write_bytes(body, encode_front_coded(ep_starts))
+        write_bytes(body, encode_front_coded(ep_ends))
         _w_uvar_col(body, ep_sc)
         _w_uvar_col(body, ep_ct)
         _w_uvar_col(body, ep_pg)
@@ -347,9 +219,9 @@ def encode_timing_pack(
     if remapped_traces:
         _w_uvar_col(body, tr_ep_indices)
         _w_uvar_col(body, tr_counts)
-        _w_bytes(body, _encode_front_coded(st_pins))
+        write_bytes(body, encode_front_coded(st_pins))
         _w_uvar_col(body, st_refs)
-        _w_bytes(body, bytes(st_flags))
+        write_bytes(body, bytes(st_flags))
         _w_svar_col(body, st_cdly)
         _w_svar_col(body, st_ndly)
         _w_svar_col(body, st_arr)
@@ -405,121 +277,3 @@ def unpack_timing_pack_header(data: bytes) -> dict[str, Any]:
     if not isinstance(meta, dict) or meta.get("schema") != 1:
         raise DomainError("Unsupported DATIM1 schema version.", code="invalid_timing_pack", status_code=422)
     return {"kind": kind, "uncompressed_bytes": declared_len, "compressed_bytes": len(data), "meta": meta, "_raw_body": raw_body, "_body_offset": 4 + meta_len}
-
-
-def decode_timing_pack(data: bytes) -> dict[str, Any]:
-    """Decode a `DATIM1` v1 binary pack into exact `endpoints` and `traces` Python dicts."""
-    info = unpack_timing_pack_header(data)
-    meta = info["meta"]
-    view = memoryview(info["_raw_body"])
-    pos = info["_body_offset"]
-
-    scenarios: list[str] = meta["scenarios"]
-    check_types: list[str] = meta["check_types"]
-    path_groups: list[str] = meta["path_groups"]
-    clocks: list[str] = meta["clocks"]
-    cell_refs: list[str] = meta["cell_refs"]
-    ep_count = int(meta["endpoint_count"])
-    tr_count = int(meta["trace_count"])
-    total_stages = int(meta["total_stages"])
-    xy_count = int(meta["xy_stage_count"])
-
-    endpoints: list[dict[str, Any]] = []
-    if ep_count > 0:
-        starts_b, pos = _r_bytes(view, pos)
-        ends_b, pos = _r_bytes(view, pos)
-        ep_starts = _decode_front_coded(starts_b, ep_count)
-        ep_ends = _decode_front_coded(ends_b, ep_count)
-        ep_sc, pos = _r_uvar_col(view, pos, ep_count)
-        ep_ct, pos = _r_uvar_col(view, pos, ep_count)
-        ep_pg, pos = _r_uvar_col(view, pos, ep_count)
-        ep_lclk, pos = _r_uvar_col(view, pos, ep_count)
-        ep_cclk, pos = _r_uvar_col(view, pos, ep_count)
-        ep_slack, pos = _r_svar_col(view, pos, ep_count, delta=True)
-        ep_arr, pos = _r_svar_col(view, pos, ep_count)
-        ep_req, pos = _r_svar_col(view, pos, ep_count)
-        ep_cdly, pos = _r_svar_col(view, pos, ep_count)
-        ep_ndly, pos = _r_svar_col(view, pos, ep_count)
-        ep_skew, pos = _r_svar_col(view, pos, ep_count)
-        ep_unc, pos = _r_svar_col(view, pos, ep_count)
-        ep_crpr, pos = _r_svar_col(view, pos, ep_count)
-        ep_depth, pos = _r_uvar_col(view, pos, ep_count)
-        ep_tidx, pos = _r_uvar_col(view, pos, ep_count)
-        for i in range(ep_count):
-            endpoints.append({
-                "scenario": scenarios[ep_sc[i]],
-                "check_type": check_types[ep_ct[i]],
-                "path_group": path_groups[ep_pg[i]],
-                "startpoint": ep_starts[i],
-                "endpoint": ep_ends[i],
-                "launch_clock": clocks[ep_lclk[i] - 1] if ep_lclk[i] > 0 else "",
-                "capture_clock": clocks[ep_cclk[i] - 1] if ep_cclk[i] > 0 else "",
-                "slack_ps": _i_to_ps(ep_slack[i]),
-                "arrival_ps": _i_to_ps(ep_arr[i]),
-                "required_ps": _i_to_ps(ep_req[i]),
-                "cell_delay_ps": _i_to_ps(ep_cdly[i]),
-                "net_delay_ps": _i_to_ps(ep_ndly[i]),
-                "skew_ps": _i_to_ps(ep_skew[i]),
-                "uncertainty_ps": _i_to_ps(ep_unc[i]),
-                "crpr_ps": _i_to_ps(ep_crpr[i]),
-                "logic_depth": ep_depth[i],
-                "trace_index": ep_tidx[i] - 1 if ep_tidx[i] > 0 else None,
-            })
-
-    traces: list[dict[str, Any]] = []
-    if tr_count > 0:
-        tr_ep_idx, pos = _r_uvar_col(view, pos, tr_count)
-        tr_counts, pos = _r_uvar_col(view, pos, tr_count)
-        pins_b, pos = _r_bytes(view, pos)
-        st_pins = _decode_front_coded(pins_b, total_stages)
-        st_refs, pos = _r_uvar_col(view, pos, total_stages)
-        flags_b, pos = _r_bytes(view, pos)
-        if len(flags_b) != total_stages:
-            raise DomainError("Corrupt DATIM1 stage flags length.", code="invalid_timing_pack", status_code=422)
-        st_cdly, pos = _r_svar_col(view, pos, total_stages)
-        st_ndly, pos = _r_svar_col(view, pos, total_stages)
-        st_arr, pos = _r_svar_col(view, pos, total_stages)
-        st_tran, pos = _r_uvar_col(view, pos, total_stages)
-        st_cap, pos = _r_uvar_col(view, pos, total_stages)
-        st_fo, pos = _r_uvar_col(view, pos, total_stages)
-        st_xs: list[int] = []
-        st_ys: list[int] = []
-        if xy_count > 0:
-            st_xs, pos = _r_svar_col(view, pos, xy_count, delta=True)
-            st_ys, pos = _r_svar_col(view, pos, xy_count, delta=True)
-        si = 0
-        xyi = 0
-        for ti in range(tr_count):
-            cnt = tr_counts[ti]
-            stages: list[dict[str, Any]] = []
-            for _ in range(cnt):
-                fl = flags_b[si]
-                has_xy = bool(fl & 2)
-                x_um = _nm_to_um(st_xs[xyi]) if has_xy else None
-                y_um = _nm_to_um(st_ys[xyi]) if has_xy else None
-                if has_xy:
-                    xyi += 1
-                stages.append({
-                    "pin": st_pins[si],
-                    "cell_ref": cell_refs[st_refs[si] - 1] if st_refs[si] > 0 else "",
-                    "cell_delay_ps": _i_to_ps(st_cdly[si]),
-                    "net_delay_ps": _i_to_ps(st_ndly[si]),
-                    "arrival_ps": _i_to_ps(st_arr[si]),
-                    "tran_ps": _i_to_ps(st_tran[si]),
-                    "cap_ff": _i_to_ff(st_cap[si]),
-                    "fanout": st_fo[si],
-                    "is_clock_path": bool(fl & 1),
-                    "is_rising": bool(fl & 4),
-                    "x_um": x_um,
-                    "y_um": y_um,
-                })
-                si += 1
-            traces.append({"endpoint_index": tr_ep_idx[ti], "stages": stages})
-
-    if pos != len(view):
-        raise DomainError("Trailing bytes in DATIM1 body.", code="invalid_timing_pack", status_code=422)
-    return {
-        "meta": meta,
-        "endpoints": endpoints,
-        "traces": traces,
-    }

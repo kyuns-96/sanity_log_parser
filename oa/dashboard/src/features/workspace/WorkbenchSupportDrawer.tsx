@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Layers3 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { PaginationBar } from '@/components/ui/pagination-bar'
+import { formatKoNumber as n } from '@/lib/utils'
 import AiModelSelect from '@/features/ai/AiModelSelect'
 import CaseSource from './CaseSource'
 import Records from './Records'
@@ -9,7 +10,6 @@ import WorkspaceReview from './WorkspaceReview'
 import { workspaceLabels as labels, workspaceRequest as request, workspaceTime as time } from './workspaceApi'
 import type { ClusterBrief, CodexCapability, PageResult, PipelineTask, WorkbenchView, WorkspaceSession } from './workspaceApi'
 
-const n = (value: number) => value.toLocaleString('ko-KR')
 const actions: Record<string, string> = { PROPOSE: '분류 초안', EDIT: '구성 수정', CONFIRM: '분류 확정', WITHDRAW: '확정 해제' }
 const activeTask = (task: PipelineTask | null) => !!task && ['PENDING', 'RUNNING', 'FAILED', 'STALE'].includes(task.status)
 

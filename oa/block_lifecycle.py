@@ -31,55 +31,35 @@ def _find_area_block_id(area_db, aconn, block_id: str):
     return row["id"] if row else None
 
 
+def _block_artifact_where(area_bid, block_id: str, project_id: str | None) -> tuple[sql.SQL, tuple[Any, ...]]:
+    if area_bid is not None and project_id:
+        return (
+            sql.SQL("area_block_id=%s OR block_id=%s OR (project_id=%s AND block_id=%s)"),
+            (area_bid, str(area_bid), project_id, block_id),
+        )
+    if area_bid is not None:
+        return (
+            sql.SQL("area_block_id=%s OR block_id=ANY(%s)"),
+            (area_bid, [block_id, str(area_bid)]),
+        )
+    if project_id:
+        return sql.SQL("project_id=%s AND block_id=%s"), (project_id, block_id)
+    return sql.SQL("block_id=%s"), (block_id,)
+
+
 def _count_block_design_artifacts(area_db, aconn, block_id: str, area_bid, *, project_id: str | None = None) -> int:
     if not _design_artifact_table_exists(area_db, aconn):
         return 0
     art_tbl = sql.Identifier(area_db.settings.db_schema, "di_design_artifact")
-    if area_bid is not None and project_id:
-        row = aconn.execute(
-            sql.SQL("SELECT count(*) AS n FROM {} WHERE area_block_id=%s OR block_id=%s OR (project_id=%s AND block_id=%s)").format(art_tbl),
-            (area_bid, str(area_bid), project_id, block_id),
-        ).fetchone()
-    elif area_bid is not None:
-        row = aconn.execute(
-            sql.SQL("SELECT count(*) AS n FROM {} WHERE area_block_id=%s OR block_id=ANY(%s)").format(art_tbl),
-            (area_bid, [block_id, str(area_bid)]),
-        ).fetchone()
-    elif project_id:
-        row = aconn.execute(
-            sql.SQL("SELECT count(*) AS n FROM {} WHERE project_id=%s AND block_id=%s").format(art_tbl),
-            (project_id, block_id),
-        ).fetchone()
-    else:
-        row = aconn.execute(
-            sql.SQL("SELECT count(*) AS n FROM {} WHERE block_id=%s").format(art_tbl),
-            (block_id,),
-        ).fetchone()
+    clause, params = _block_artifact_where(area_bid, block_id, project_id)
+    row = aconn.execute(sql.SQL("SELECT count(*) AS n FROM {} WHERE {}").format(art_tbl, clause), params).fetchone()
     return int(row["n"]) if row else 0
 
 
 def _delete_block_design_artifacts(area_db, aconn, block_id: str, area_bid, *, project_id: str | None = None) -> int:
     art_tbl = sql.Identifier(area_db.settings.db_schema, "di_design_artifact")
-    if area_bid is not None and project_id:
-        cur = aconn.execute(
-            sql.SQL("DELETE FROM {} WHERE area_block_id=%s OR block_id=%s OR (project_id=%s AND block_id=%s)").format(art_tbl),
-            (area_bid, str(area_bid), project_id, block_id),
-        )
-    elif area_bid is not None:
-        cur = aconn.execute(
-            sql.SQL("DELETE FROM {} WHERE area_block_id=%s OR block_id=ANY(%s)").format(art_tbl),
-            (area_bid, [block_id, str(area_bid)]),
-        )
-    elif project_id:
-        cur = aconn.execute(
-            sql.SQL("DELETE FROM {} WHERE project_id=%s AND block_id=%s").format(art_tbl),
-            (project_id, block_id),
-        )
-    else:
-        cur = aconn.execute(
-            sql.SQL("DELETE FROM {} WHERE block_id=%s").format(art_tbl),
-            (block_id,),
-        )
+    clause, params = _block_artifact_where(area_bid, block_id, project_id)
+    cur = aconn.execute(sql.SQL("DELETE FROM {} WHERE {}").format(art_tbl, clause), params)
     return int(cur.rowcount or 0)
 
 

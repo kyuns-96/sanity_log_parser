@@ -16,7 +16,6 @@ import os
 import re
 import struct
 import threading
-import time
 from typing import Any, Literal, Sequence
 from uuid import UUID, uuid4
 
@@ -25,9 +24,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from common.area_power.analysis import advisory_lock, existing_dedupe
 from common.area_power.csv_input import _unpack as unpack_area_csv_bytes
+from common.area_power.db import design_artifact_table_exists as _artifact_table_exists
 from common.area_power.errors import DomainError
 from common.sanity_common import ReviewError
-from common.area_power.jsonutil import digest, dumps
+from common.area_power.jsonutil import digest
 from common.area_power.layered_csv import load_base_upload
 from common.design_steps import (
     catalog_series_key,
@@ -42,8 +42,6 @@ from common.design_steps import (
 from common.floorplan import (
     ConfluenceAttachment,
     ConfluenceCreateRequest,
-    ConfluenceNotConfigured,
-    ConfluencePublishError,
     DatapathFlow,
     FloorplanScene,
     MacroOverride,
@@ -282,30 +280,9 @@ class ConfluencePublishOptionsInput(BaseModel):
     user_bounds_summary: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
 
 
-_artifact_table_exists_cache: dict[tuple[str, str], tuple[bool, float]] = {}
-_artifact_table_exists_lock = threading.Lock()
 _INTERNAL_PACK_VIEW_REGEX = (
     r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|cts_pack|routing_pack|net_route_pack|cas_chunk):"
 )
-
-
-def _artifact_table_exists(conn: Any, schema: str) -> bool:
-    info = getattr(conn, "info", None)
-    dsn_key = str(getattr(info, "dsn", "") or "")
-    key = (dsn_key, schema)
-    now = time.monotonic()
-    with _artifact_table_exists_lock:
-        hit = _artifact_table_exists_cache.get(key)
-        if hit is not None and hit[1] > now:
-            return hit[0]
-    row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
-    ok = bool(row and row["ok"])
-    ttl = 300.0 if ok else 5.0
-    with _artifact_table_exists_lock:
-        if len(_artifact_table_exists_cache) >= 64:
-            _artifact_table_exists_cache.clear()
-        _artifact_table_exists_cache[key] = (ok, now + ttl)
-    return ok
 
 
 def _load_checklist_template(service: Any, conn: Any, project_id: UUID) -> dict[str, Any]:

@@ -36,6 +36,44 @@ const KIND_SHORT: Record<'std' | 'ff' | 'lat', string> = {
 const PRESET_HEX_SET = new Set(CELL_PAINT_PALETTE.map(p => p.hex.toLowerCase()))
 const COLOR_PICKER_COMMIT_IDLE_MS = 240
 
+function PaintedColorChips({
+  groups,
+  onSelectPaintedColor,
+  onClearPaintedColor,
+}: {
+  groups: readonly { color: string; count: number }[]
+  onSelectPaintedColor: (color: string, focus?: boolean) => void
+  onClearPaintedColor: (color: string) => void
+}) {
+  return (
+    <>
+      {groups.map(grp => (
+        <span key={grp.color} className="fp-cell-painted-chip">
+          <button
+            type="button"
+            className="fp-cell-painted-chip-main"
+            title={`이 색으로 칠해진 ${grp.count.toLocaleString()}개 셀 선택 (더블클릭: 위치로 이동)`}
+            onClick={() => onSelectPaintedColor(grp.color, false)}
+            onDoubleClick={() => onSelectPaintedColor(grp.color, true)}
+          >
+            <i style={{ backgroundColor: grp.color }} aria-hidden="true" />
+            <span>{grp.count.toLocaleString()}</span>
+          </button>
+          <button
+            type="button"
+            className="fp-cell-painted-chip-x"
+            aria-label="이 색상 색칠 지우기"
+            title="이 색상 색칠 해제"
+            onClick={() => onClearPaintedColor(grp.color)}
+          >
+            <X size={9} aria-hidden="true" />
+          </button>
+        </span>
+      ))}
+    </>
+  )
+}
+
 export function CellSelectionBar({
   cellHoverZoomReady,
   cellSelectMode,
@@ -359,29 +397,11 @@ export function CellSelectionBar({
                 <Paintbrush size={11} aria-hidden="true" />
                 색칠 <b>{paintedCount.toLocaleString()}</b>
               </span>
-              {paintedGroups.map(grp => (
-                <span key={grp.color} className="fp-cell-painted-chip">
-                  <button
-                    type="button"
-                    className="fp-cell-painted-chip-main"
-                    title={`이 색으로 칠해진 ${grp.count.toLocaleString()}개 셀 선택 (더블클릭: 위치로 이동)`}
-                    onClick={() => onSelectPaintedColor(grp.color, false)}
-                    onDoubleClick={() => onSelectPaintedColor(grp.color, true)}
-                  >
-                    <i style={{ backgroundColor: grp.color }} aria-hidden="true" />
-                    <span>{grp.count.toLocaleString()}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="fp-cell-painted-chip-x"
-                    aria-label="이 색상 색칠 지우기"
-                    title="이 색상 색칠 해제"
-                    onClick={() => onClearPaintedColor(grp.color)}
-                  >
-                    <X size={9} aria-hidden="true" />
-                  </button>
-                </span>
-              ))}
+              <PaintedColorChips
+                groups={paintedGroups}
+                onSelectPaintedColor={onSelectPaintedColor}
+                onClearPaintedColor={onClearPaintedColor}
+              />
               <button
                 type="button"
                 className="fp-cell-bar-btn is-danger"
@@ -402,29 +422,11 @@ export function CellSelectionBar({
             색칠됨 <b>{paintedCount.toLocaleString()}</b>개
           </span>
           <div className="fp-cell-painted-chips">
-            {paintedGroups.map(grp => (
-              <span key={grp.color} className="fp-cell-painted-chip">
-                <button
-                  type="button"
-                  className="fp-cell-painted-chip-main"
-                  title={`이 색으로 칠해진 ${grp.count.toLocaleString()}개 셀 선택 (더블클릭: 위치로 이동)`}
-                  onClick={() => onSelectPaintedColor(grp.color, false)}
-                  onDoubleClick={() => onSelectPaintedColor(grp.color, true)}
-                >
-                  <i style={{ backgroundColor: grp.color }} aria-hidden="true" />
-                  <span>{grp.count.toLocaleString()}</span>
-                </button>
-                <button
-                  type="button"
-                  className="fp-cell-painted-chip-x"
-                  aria-label="이 색상 색칠 지우기"
-                  title="이 색상 색칠 해제"
-                  onClick={() => onClearPaintedColor(grp.color)}
-                >
-                  <X size={9} aria-hidden="true" />
-                </button>
-              </span>
-            ))}
+            <PaintedColorChips
+              groups={paintedGroups}
+              onSelectPaintedColor={onSelectPaintedColor}
+              onClearPaintedColor={onClearPaintedColor}
+            />
           </div>
           <button
             type="button"

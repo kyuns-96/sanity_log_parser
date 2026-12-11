@@ -6,11 +6,17 @@
  * Uses native `DecompressionStream('deflate')` with zero external libraries.
  */
 
+import { decodeDafpJsonIndex, inflateZlib, PartBodyCache } from './binaryPackCommon'
 import type { FloorplanScene } from './floorplanApi'
 import type { FetchMultiArtifactSlices } from './packSliceClient'
 
 export const ROUTING_PACK_MAGIC = 'DAFPRTG1'
 export const ROUTING_HEADER_SIZE = 16
+
+const ROUTING_PACK_FRAME_SPEC = {
+  magic: ROUTING_PACK_MAGIC,
+  label: 'Routing pack',
+} as const
 
 export const ROUTING_DENSITY_GRADIENT_CSS =
   'linear-gradient(90deg, #1d4ed8 0%, #06b6d4 25%, #10b981 50%, #facc15 72%, #f97316 88%, #dc2626 96%, #c026d3 100%)'
@@ -105,12 +111,8 @@ export class RoutingPackStore {
   readonly gridsByLayerId: Map<number, Uint8Array>
   readonly layerById: Map<number, RoutingLayerSummary>
   private readonly dataUrlCache = new Map<string, string>()
-  private readonly partArtifactIds = new Map<number, string>()
-  private readonly partBodies = new Map<number, Uint8Array>()
-  private readonly partInflight = new Map<number, Promise<Uint8Array>>()
+  private readonly parts: PartBodyCache
   private readonly layerInflight = new Set<number>()
-  private readonly fetchBinary: FetchRoutingBinary | null
-  private readonly fetchMultiSlices: FetchMultiArtifactSlices | null
   private disposed = false
 
   constructor(
@@ -126,20 +128,21 @@ export class RoutingPackStore {
     this.index = index
     this.gridsByLayerId = gridsByLayerId
     this.layerById = new Map(index.layers.map(l => [l.id, l]))
-    this.fetchBinary = opts?.fetchBinary ?? null
-    this.fetchMultiSlices = opts?.fetchMultiSlices ?? null
-    if (opts?.summary) {
-      for (const p of opts.summary.parts) this.partArtifactIds.set(p.part_no, p.artifact_id)
-    }
+    this.parts = new PartBodyCache({
+      frameSpec: ROUTING_PACK_FRAME_SPEC,
+      fetchBytes: opts?.fetchBinary ?? null,
+      fetchMultiSlices: opts?.fetchMultiSlices ?? null,
+      headerSize: ROUTING_HEADER_SIZE,
+    })
+    this.parts.addParts(opts?.summary?.parts)
     if (opts?.preloadedParts) {
-      for (const [k, v] of opts.preloadedParts) this.partBodies.set(k, v)
+      for (const [k, v] of opts.preloadedParts) this.parts.setPreloadedPart(k, v, false)
     }
   }
 
   dispose(): void {
     this.disposed = true
-    this.partBodies.clear()
-    this.partInflight.clear()
+    this.parts.dispose()
     this.layerInflight.clear()
     this.dataUrlCache.clear()
   }
@@ -153,54 +156,14 @@ export class RoutingPackStore {
     return this.gridsByLayerId.get(layerId) ?? null
   }
 
-  private loadPartBody(partNo: number, signal?: AbortSignal): Promise<Uint8Array> {
-    const cached = this.partBodies.get(partNo)
-    if (cached) return Promise.resolve(cached)
-    const inflight = this.partInflight.get(partNo)
-    if (inflight) return inflight
-    const aid = this.partArtifactIds.get(partNo)
-    if (!aid || !this.fetchBinary) {
-      return Promise.reject(new Error(`Missing artifact for routing pack part ${partNo}`))
-    }
-    const p = this.fetchBinary(aid, signal)
-      .then(buf => {
-        const body = parseFrame(buf, 2)
-        const copy = new Uint8Array(body.byteLength)
-        copy.set(body)
-        if (!this.disposed) this.partBodies.set(partNo, copy)
-        return copy
-      })
-      .finally(() => {
-        this.partInflight.delete(partNo)
-      })
-    this.partInflight.set(partNo, p)
-    return p
-  }
-
   /** Decode a single requested layer on demand (zero cost for untouched metal layers). */
   async preloadLayer(layerId: number, signal?: AbortSignal): Promise<Uint8Array | null> {
     const layer = this.layerById.get(layerId) ?? this.index.layers[0]
     if (!layer) return null
     const existing = this.gridsByLayerId.get(layer.id)
     if (existing) return existing
-    let sliceBytes: Uint8Array
-    const aid = this.partArtifactIds.get(layer.part_no)
-    const cachedPart = this.partBodies.get(layer.part_no)
-    if (cachedPart) {
-      sliceBytes = cachedPart.subarray(layer.offset, layer.offset + layer.length)
-    } else if (this.fetchMultiSlices && aid) {
-      const [[sl]] = await this.fetchMultiSlices(
-        [{ artifactId: aid, slices: [[ROUTING_HEADER_SIZE + layer.offset, layer.length]] }],
-        signal,
-      )
-      sliceBytes = sl
-    } else if (this.fetchBinary) {
-      const pBody = await this.loadPartBody(layer.part_no, signal)
-      sliceBytes = pBody.subarray(layer.offset, layer.offset + layer.length)
-    } else {
-      return null
-    }
-    if (this.disposed) return null
+    const sliceBytes = await this.parts.loadSlice(layer.part_no, layer.offset, layer.length, signal)
+    if (!sliceBytes || this.disposed) return null
     const delta = await inflateZlib(sliceBytes)
     if (this.disposed) return null
     if (delta.byteLength !== this.index.grid_cols * this.index.grid_rows) return null
@@ -215,7 +178,7 @@ export class RoutingPackStore {
     if (!layer) return false
     if (this.gridsByLayerId.has(layer.id)) return true
     if (this.disposed || this.layerInflight.has(layer.id)) return false
-    if (!this.fetchMultiSlices && !this.fetchBinary && !this.partBodies.has(layer.part_no)) return false
+    if (!this.parts.hasFetchers && !this.parts.hasPart(layer.part_no)) return false
     this.layerInflight.add(layer.id)
     void this.preloadLayer(layer.id)
       .then(grid => {
@@ -337,44 +300,6 @@ function buildRoutingLutU32(emphasize: boolean): Uint32Array {
 const ROUTING_LUT_NORM_U32 = buildRoutingLutU32(false)
 const ROUTING_LUT_EMPH_U32 = buildRoutingLutU32(true)
 
-async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
-  const ds = new DecompressionStream('deflate')
-  const writer = ds.writable.getWriter()
-  void writer.write(new Uint8Array(bytes)).then(() => writer.close())
-  const chunks: Uint8Array[] = []
-  const reader = ds.readable.getReader()
-  let total = 0
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    if (value) {
-      chunks.push(value)
-      total += value.byteLength
-    }
-  }
-  const out = new Uint8Array(total)
-  let off = 0
-  for (const ch of chunks) {
-    out.set(ch, off)
-    off += ch.byteLength
-  }
-  return out
-}
-
-function parseFrame(buf: ArrayBuffer, expectedType: 1 | 2): Uint8Array {
-  if (buf.byteLength < ROUTING_HEADER_SIZE) throw new Error('Routing pack frame truncated')
-  const view = new DataView(buf)
-  const magic = String.fromCharCode(...new Uint8Array(buf, 0, 8))
-  if (magic !== ROUTING_PACK_MAGIC) throw new Error(`Invalid routing pack magic: ${magic}`)
-  const version = view.getUint16(8, true)
-  const atype = view.getUint16(10, true)
-  const bodyLen = view.getUint32(12, true)
-  if (version !== 1 || atype !== expectedType || bodyLen !== buf.byteLength - ROUTING_HEADER_SIZE) {
-    throw new Error('Routing pack frame header mismatch')
-  }
-  return new Uint8Array(buf, ROUTING_HEADER_SIZE, bodyLen)
-}
-
 function decodeRowDeltaU8(delta: Uint8Array, cols: number, rows: number): Uint8Array {
   const out = new Uint8Array(cols * rows)
   for (let y = 0; y < rows; y++) {
@@ -400,9 +325,7 @@ export async function loadRoutingPackStore(
   opts?: { initialLayerId?: number; fetchMultiSlices?: FetchMultiArtifactSlices | null },
 ): Promise<RoutingPackStore> {
   const idxBuf = await fetchBinary(summary.index_artifact_id, signal)
-  const idxBody = parseFrame(idxBuf, 1)
-  const idxJsonBytes = await inflateZlib(idxBody)
-  const index = JSON.parse(new TextDecoder().decode(idxJsonBytes)) as RoutingPackIndex
+  const index = await decodeDafpJsonIndex<RoutingPackIndex>(idxBuf, ROUTING_PACK_FRAME_SPEC)
 
   const store = new RoutingPackStore(index, new Map<number, Uint8Array>(), {
     summary,

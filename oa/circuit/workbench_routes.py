@@ -6,12 +6,10 @@ Mounted on both:
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
 from typing import Any, Callable, Literal
 
 from fastapi import Depends, Query
 
-from common.sanity_common import ReviewError
 from oa.circuit.ai_analyzer import SchematicAiAnalysisInput, analyze_cone_with_ai
 from oa.circuit.service import (
     CircuitBundle,
@@ -79,51 +77,17 @@ def _resolve_oa_advisor_optional(
     model_id: str | None = None,
 ) -> Any:
     """Resolve an OA-direct `OAAdvisor` if configured; return None cleanly when unconfigured."""
-    try:
-        from oa.sanity_ai_connections import ConnectionStore, is_vwp
+    from oa.sanity_ai_connections import resolve_oa_direct_advisor
 
-        store = ConnectionStore(host_db)
-        if connection_id:
-            if not is_sso:
-                raise ReviewError("AI_AUTHENTICATED_REQUEST_REQUIRED", "SSO authentication is required for managed AI connections")
-            value = store.get(connection_id)
-            if is_vwp(value["config"]):
-                raise ReviewError("AI_OA_CONNECTION_REQUIRED", "Interactive schematic AI requires an OA direct connection")
-            store.authorize_user(connection_id, user_id)
-            advisor = store.advisor(connection_id, model_id)
-            token, _ = store.tokens(value).get_token(user_id)
-            return advisor.with_user_token(token)
-
-        if is_sso:
-            oa_conns = [c for c in store.user_connections(user_id, include_disabled=False) if c.get("execution_site") != "vwp"]
-            ready = next((c for c in oa_conns if c.get("credential_ready")), None)
-            if ready is not None:
-                cid = ready["id"]
-                value = store.get(cid)
-                chosen = model_id if (model_id and model_id in ready["models"]) else ready["model"]
-                advisor = store.advisor(cid, chosen)
-                token, _ = store.tokens(value).get_token(user_id)
-                return advisor.with_user_token(token)
-
-        default_adv = store.default_advisor(model_id)
-        if default_adv is None:
-            return None
-        if default_adv.settings.token_source == "user":
-            if not is_sso:
-                return None
-            from oa.sanity_ai_tokens import UserTokenStore
-
-            token, _ = UserTokenStore(host_db, store.settings).get_token(user_id)
-            return default_adv.with_user_token(token)
-        return default_adv
-    except ReviewError as exc:
-        if connection_id:
-            raise
-        if exc.code in ("AI_NOT_CONFIGURED", "AI_USER_TOKEN_REQUIRED", "AI_TOKEN_STORE_NOT_CONFIGURED"):
-            return None
-        return None
-    except Exception:
-        return None
+    return resolve_oa_direct_advisor(
+        host_db,
+        user_id=user_id,
+        is_sso=is_sso,
+        connection_id=connection_id,
+        model_id=model_id,
+        required=False,
+        feature_label="Interactive schematic AI",
+    )
 
 
 def register_circuit_routes(

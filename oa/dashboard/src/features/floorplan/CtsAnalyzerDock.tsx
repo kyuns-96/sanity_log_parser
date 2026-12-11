@@ -71,6 +71,7 @@ import {
 import {
   buildHorizontalCtsTreeLayout,
   computeNiceLatencyTicks,
+  computeTreeMidpointYSlots,
   DEFAULT_CTS_TREE_LEAF_BUDGET,
   formatLatencyTick,
   MAX_CTS_TREE_NODES,
@@ -496,38 +497,12 @@ export function CtsAnalyzerDock({
     const padX = 10
     const padY = 10
 
-    let leafCursor = 0
-    const ySlotById = new Map<number, number>()
-    const visited = new Set<number>()
-
-    const placeY = (cid: number): number => {
-      if (visited.has(cid)) return ySlotById.get(cid) ?? 0
-      visited.add(cid)
-      const kids = store.primaryChildClockIdsById.get(cid) || []
-      if (kids.length === 0) {
-        const slot = leafCursor++
-        ySlotById.set(cid, slot)
-        return slot
-      }
-      let first = Infinity
-      let last = -Infinity
-      for (const ch of kids) {
-        const s = placeY(ch)
-        if (s < first) first = s
-        if (s > last) last = s
-      }
-      const mid = (first + last) * 0.5
-      ySlotById.set(cid, mid)
-      return mid
-    }
-
-    for (const rid of store.rootClockIds) {
-      placeY(rid)
-      leafCursor += 0.3 // subtle visual gap between separate Root Master families
-    }
-    for (const ck of store.index.clocks) {
-      if (!visited.has(ck.id)) placeY(ck.id)
-    }
+    const { ySlotById, leafCursor } = computeTreeMidpointYSlots({
+      roots: store.rootClockIds,
+      allNodeIds: store.index.clocks.map(ck => ck.id),
+      getChildren: cid => store.primaryChildClockIdsById.get(cid),
+      rootGap: 0.3, // subtle visual gap between separate Root Master families
+    })
 
     let maxDepth = 0
     const cards: DomainCardLayout[] = []

@@ -26,7 +26,6 @@ export const mailDeliverySchema = z.object({
   rejected_recipients: z.array(z.string()).optional(),
   error: z.unknown().nullish(),
 }).passthrough()
-export type MailDelivery = z.infer<typeof mailDeliverySchema>
 
 export const trackingCornerStatusSchema = z.object({
   slot_id: optionalText,
@@ -159,7 +158,6 @@ export const sentReportSchema = z.object({
   html_body: optionalText,
   snapshot: loose,
 }).passthrough()
-export type SentReport = z.infer<typeof sentReportSchema>
 
 export const liveRoundReportsSchema = z.object({
   round_id: z.string(),
@@ -181,7 +179,6 @@ export const liveRoundReportsSchema = z.object({
     snapshot: loose,
   })),
 }).passthrough()
-export type LiveRoundReports = z.infer<typeof liveRoundReportsSchema>
 
 export const trackingReportsSchema = z.object({
   project_id: z.string(),

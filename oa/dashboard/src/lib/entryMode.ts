@@ -9,6 +9,5 @@ const initialDemo = new URLSearchParams(initialSearch).get('demo') === '1'
 const productionDocument = typeof location !== 'undefined' && initialPath === '/' && !initialDemo
 
 export const entryApplicationPath = () => initialPath
-export const entrySearch = () => initialSearch
 export const entryDemoEnabled = () => initialDemo
 export const productionWorkbench = () => productionDocument

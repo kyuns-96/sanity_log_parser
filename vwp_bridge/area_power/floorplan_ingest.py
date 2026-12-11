@@ -81,23 +81,12 @@ from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK
     TEMP_RECORD_TYPE,
     is_temp_fallback_enabled,
     should_write_temp_fallback,
-    temp_archive_previous_cell_name_packs,
-    temp_archive_previous_cell_packs,
-    temp_archive_previous_cts_packs,
-    temp_archive_previous_net_route_packs,
-    temp_archive_previous_pin_packs,
-    temp_archive_previous_routing_packs,
+    temp_archive_previous_packs,
     temp_find_reusable_pack_part,
     temp_get_artifact,
-    temp_list_cell_name_pack_parts,
-    temp_list_cell_pack_parts,
-    temp_list_cts_pack_parts,
-    temp_list_pin_pack_parts,
-    temp_list_routing_pack_parts,
+    temp_list_pack_parts,
 )
 from common.floorplan.artifact_store import (
-    _match_stage_area_upload,
-    _prune_archived_vector_masters,
     get_pack_keep_archived,
     insert_design_artifact_row,
     resolve_floorplan_scope,
@@ -755,13 +744,6 @@ def _resolve_pack_parts_for_index(
     label: str,
 ) -> dict[int, dict[str, Any]]:
     """Resolve every part referenced by `index_parts` from active rows (preferring `pack_id`, else SHA-matched reuse)."""
-    temp_listers = {
-        "cell_pack": temp_list_cell_pack_parts,
-        "cell_name_pack": temp_list_cell_name_pack_parts,
-        "pin_pack": temp_list_pin_pack_parts,
-        "cts_pack": temp_list_cts_pack_parts,
-        "routing_pack": temp_list_routing_pack_parts,
-    }
     raw_rows: list[dict[str, Any]] = []
     if not use_temp:
         tbl = sql.Identifier(schema, "di_design_artifact")
@@ -788,12 +770,14 @@ def _resolve_pack_parts_for_index(
                 "byte_length": int(pr["byte_length"]),
             })
     else:
-        raw_rows = temp_listers[pack_prefix](
+        raw_rows = temp_list_pack_parts(
             conn,
             schema,
             native_project_id=native_project_id,
             native_block_id=native_block_id,
             version_tag=version_tag,
+            artifact_kind=artifact_kind,
+            pack_prefix=pack_prefix,
             pack_id=None,
             design_stage=stage_db,
         )
@@ -945,20 +929,14 @@ def _archive_and_prune_superseded_packs(
             except psycopg.errors.InsufficientPrivilege as exc:
                 LOG.warning("Skipped pruning archived %s rows in di_design_artifact: %s", pack_prefix, type(exc).__name__)
 
-    temp_archivers = {
-        "cell_pack": temp_archive_previous_cell_packs,
-        "cell_name_pack": temp_archive_previous_cell_name_packs,
-        "pin_pack": temp_archive_previous_pin_packs,
-        "cts_pack": temp_archive_previous_cts_packs,
-        "routing_pack": temp_archive_previous_routing_packs,
-        "net_route_pack": temp_archive_previous_net_route_packs,
-    }
-    temp_res = temp_archivers[pack_prefix](
+    temp_res = temp_archive_previous_packs(
         conn,
         schema,
         native_project_id=native_project_id,
         native_block_id=native_block_id,
         version_tag=version_tag,
+        artifact_kind=artifact_kind,
+        pack_prefix=pack_prefix,
         keep_pack_id=keep_pack_id,
         actor=actor,
         design_stage=stage_db,

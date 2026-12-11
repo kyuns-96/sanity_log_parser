@@ -21,7 +21,7 @@ import { extractPtLookupCandidates, resolvePtTimingPaths, type PtTimingPath, typ
 import type { CellKindFilter, CellNamePackStore, ResolvedCellNameEntry } from './cellNamePack'
 import { type BoundContainmentSummary, type UserFloorplanBound } from './boundCommands'
 
-import { ARROW_PAN_HOLD_DELAY_MS, BIST_PILL_PREFIX, DEFAULT_CANVAS_LAYERS, EMPTY_OFFSET_MAP, EMPTY_RULERS, KIND_ORDER, LAYER_ITEMS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type ActiveChecklistBanner, type ArrowKey, type CanvasAuxStateSnapshot, type CanvasCameraSnapshot, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CellLabelMode, type DragState, type Guide, type HoveredCellInfo, type LayerKey, type StageContextMenuTarget, type ViewerTabItem, type VisiblePinEntry } from './canvas/types'
+import { ARROW_PAN_HOLD_DELAY_MS, BIST_PILL_PREFIX, DEFAULT_CANVAS_LAYERS, EMPTY_OFFSET_MAP, EMPTY_RULERS, KIND_ORDER, LAYER_ITEMS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type ActiveChecklistBanner, type ArrowKey, type CanvasCameraSnapshot, type CanvasCaptureFn, type CanvasHandle, type CanvasTool, type CanvasViewState, type CellLabelMode, type DragState, type Guide, type HoveredCellInfo, type LayerKey, type StageContextMenuTarget, type ViewerTabItem, type VisiblePinEntry } from './canvas/types'
 import { niceStep, round2, scrollOffset } from './canvas/helpers'
 import { computeCellLabelLayout, computeGroupFlowOverlay } from './canvas/flowLabelLayout'
 import { captureFloorplanCanvasSnapshot } from './canvas/canvasCapture'
@@ -1724,34 +1724,32 @@ export function FloorplanCanvas({
     flowDragCleanupRef.current?.()
   }, [])
 
-  function startPillDrag(
+  function startFlowOffsetDrag(
     e: React.MouseEvent,
-    item: { key: string; rawAx: number; rawAy: number; px: number; py: number; pillW: number; pillH: number },
+    opts: {
+      kind: 'pill' | 'arc'
+      id: string
+      origDxUm: number
+      origDyUm: number
+      thresholdPx: number
+      offsetKey: 'groupPillOffsets' | 'groupFlowArcOffsets'
+      setOffsets: React.Dispatch<React.SetStateAction<Record<string, [number, number]>>>
+      trackDragMoved: boolean
+      prepareHover: () => void
+    },
   ) {
     if (e.button !== 0 || tool !== 'inspect') return
     e.stopPropagation()
     e.preventDefault()
     flowDragCleanupRef.current?.()
     pendingFlowHoverSyncRef.current = null
-    flowDragRef.current = { kind: 'pill', id: item.key }
+    flowDragRef.current = { kind: opts.kind, id: opts.id }
     if (hoveredName) setHoveredName('')
     clearHoveredCell()
-    if (hoveredFlowSegId) setHoveredFlowSegId('')
-    if (item.key.startsWith(BIST_PILL_PREFIX)) {
-      const bName = item.key.slice(BIST_PILL_PREFIX.length)
-      if (hoveredModule) setHoveredModule('')
-      if (hoveredBistGroup !== bName) setHoveredBistGroup(bName)
-    } else {
-      if (hoveredBistGroup) setHoveredBistGroup('')
-      if (hoveredModule !== item.key) setHoveredModule(item.key)
-    }
+    opts.prepareHover()
 
     const startX = e.clientX
     const startY = e.clientY
-    const placedCx = item.px + item.pillW * 0.5
-    const placedCy = item.py + item.pillH * 0.5
-    const origDxUm = (placedCx - item.rawAx) * k
-    const origDyUm = -(placedCy - item.rawAy) * k
     const kSnap = k
     let moved = false
     let finalOffset: [number, number] | null = null
@@ -1759,21 +1757,21 @@ export function FloorplanCanvas({
     const onMove = (ev: globalThis.MouseEvent) => {
       const dxPx = ev.clientX - startX
       const dyPx = ev.clientY - startY
-      if (!moved && Math.hypot(dxPx, dyPx) < 4) return
+      if (!moved && Math.hypot(dxPx, dyPx) < opts.thresholdPx) return
       if (!moved) {
         moved = true
-        flowDragMovedRef.current = true
-        setDraggingFlowId(item.key)
+        if (opts.trackDragMoved) flowDragMovedRef.current = true
+        setDraggingFlowId(opts.id)
       }
-      const nextDx = round2(origDxUm + dxPx * kSnap)
-      const nextDy = round2(origDyUm - dyPx * kSnap)
+      const nextDx = round2(opts.origDxUm + dxPx * kSnap)
+      const nextDy = round2(opts.origDyUm - dyPx * kSnap)
       if (!Number.isFinite(nextDx) || !Number.isFinite(nextDy)) return
       finalOffset = [nextDx, nextDy]
-      const nextOffsets = { ...(currentViewStateRef.current.groupPillOffsets || {}), [item.key]: finalOffset }
-      currentViewStateRef.current = { ...currentViewStateRef.current, groupPillOffsets: nextOffsets }
-      setGroupPillOffsets(prev => ({
+      const nextOffsets = { ...(currentViewStateRef.current[opts.offsetKey] || {}), [opts.id]: finalOffset }
+      currentViewStateRef.current = { ...currentViewStateRef.current, [opts.offsetKey]: nextOffsets }
+      opts.setOffsets(prev => ({
         ...prev,
-        [item.key]: finalOffset!,
+        [opts.id]: finalOffset!,
       }))
     }
     const detach = () => {
@@ -1786,15 +1784,17 @@ export function FloorplanCanvas({
     const cleanup = () => {
       detach()
       pendingFlowHoverSyncRef.current = null
-      flowDragMovedRef.current = false
+      if (opts.trackDragMoved) flowDragMovedRef.current = false
     }
     const commitIfMoved = () => {
       if (moved && finalOffset) {
-        const nextOffsets = { ...(currentViewStateRef.current.groupPillOffsets || {}), [item.key]: finalOffset }
-        const nextState: CanvasViewState = { ...currentViewStateRef.current, groupPillOffsets: nextOffsets }
+        const nextOffsets = { ...(currentViewStateRef.current[opts.offsetKey] || {}), [opts.id]: finalOffset }
+        const nextState: CanvasViewState = { ...currentViewStateRef.current, [opts.offsetKey]: nextOffsets }
         currentViewStateRef.current = nextState
         emitViewStateNow(nextState)
-        window.setTimeout(() => { flowDragMovedRef.current = false }, 0)
+        if (opts.trackDragMoved) {
+          window.setTimeout(() => { flowDragMovedRef.current = false }, 0)
+        }
       }
     }
     const onUp = (ev: globalThis.MouseEvent) => {
@@ -1812,7 +1812,7 @@ export function FloorplanCanvas({
       detach()
       pendingFlowHoverSyncRef.current = null
       commitIfMoved()
-      flowDragMovedRef.current = false
+      if (opts.trackDragMoved) flowDragMovedRef.current = false
       setDraggingFlowId('')
       setHoveredModule('')
       setHoveredBistGroup('')
@@ -1825,92 +1825,53 @@ export function FloorplanCanvas({
     window.addEventListener('blur', onBlur)
   }
 
+  function startPillDrag(
+    e: React.MouseEvent,
+    item: { key: string; rawAx: number; rawAy: number; px: number; py: number; pillW: number; pillH: number },
+  ) {
+    const placedCx = item.px + item.pillW * 0.5
+    const placedCy = item.py + item.pillH * 0.5
+    startFlowOffsetDrag(e, {
+      kind: 'pill',
+      id: item.key,
+      origDxUm: (placedCx - item.rawAx) * k,
+      origDyUm: -(placedCy - item.rawAy) * k,
+      thresholdPx: 4,
+      offsetKey: 'groupPillOffsets',
+      setOffsets: setGroupPillOffsets,
+      trackDragMoved: true,
+      prepareHover: () => {
+        if (hoveredFlowSegId) setHoveredFlowSegId('')
+        if (item.key.startsWith(BIST_PILL_PREFIX)) {
+          const bName = item.key.slice(BIST_PILL_PREFIX.length)
+          if (hoveredModule) setHoveredModule('')
+          if (hoveredBistGroup !== bName) setHoveredBistGroup(bName)
+        } else {
+          if (hoveredBistGroup) setHoveredBistGroup('')
+          if (hoveredModule !== item.key) setHoveredModule(item.key)
+        }
+      },
+    })
+  }
+
   function startArcDrag(
     e: React.MouseEvent,
     seg: { id: string; baseMx: number; baseMy: number; mx: number; my: number },
   ) {
-    if (e.button !== 0 || tool !== 'inspect') return
-    e.stopPropagation()
-    e.preventDefault()
-    flowDragCleanupRef.current?.()
-    pendingFlowHoverSyncRef.current = null
-    flowDragRef.current = { kind: 'arc', id: seg.id }
-    if (hoveredName) setHoveredName('')
-    clearHoveredCell()
-    if (hoveredModule) setHoveredModule('')
-    if (hoveredFlowSegId !== seg.id) setHoveredFlowSegId(seg.id)
-
-    const startX = e.clientX
-    const startY = e.clientY
-    const origDxUm = (seg.mx - seg.baseMx) * k
-    const origDyUm = -(seg.my - seg.baseMy) * k
-    const kSnap = k
-    let moved = false
-    let finalOffset: [number, number] | null = null
-
-    const onMove = (ev: globalThis.MouseEvent) => {
-      const dxPx = ev.clientX - startX
-      const dyPx = ev.clientY - startY
-      if (!moved && Math.hypot(dxPx, dyPx) < 3) return
-      if (!moved) {
-        moved = true
-        setDraggingFlowId(seg.id)
-      }
-      const nextDx = round2(origDxUm + dxPx * kSnap)
-      const nextDy = round2(origDyUm - dyPx * kSnap)
-      if (!Number.isFinite(nextDx) || !Number.isFinite(nextDy)) return
-      finalOffset = [nextDx, nextDy]
-      const nextOffsets = { ...(currentViewStateRef.current.groupFlowArcOffsets || {}), [seg.id]: finalOffset }
-      currentViewStateRef.current = { ...currentViewStateRef.current, groupFlowArcOffsets: nextOffsets }
-      setGroupFlowArcOffsets(prev => ({
-        ...prev,
-        [seg.id]: finalOffset!,
-      }))
-    }
-    const detach = () => {
-      window.removeEventListener('mousemove', onMove)
-      window.removeEventListener('mouseup', onUp)
-      window.removeEventListener('blur', onBlur)
-      if (flowDragCleanupRef.current === cleanup) flowDragCleanupRef.current = null
-      flowDragRef.current = null
-    }
-    const cleanup = () => {
-      detach()
-      pendingFlowHoverSyncRef.current = null
-    }
-    const commitIfMoved = () => {
-      if (moved && finalOffset) {
-        const nextOffsets = { ...(currentViewStateRef.current.groupFlowArcOffsets || {}), [seg.id]: finalOffset }
-        const nextState: CanvasViewState = { ...currentViewStateRef.current, groupFlowArcOffsets: nextOffsets }
-        currentViewStateRef.current = nextState
-        emitViewStateNow(nextState)
-      }
-    }
-    const onUp = (ev: globalThis.MouseEvent) => {
-      detach()
-      commitIfMoved()
-      if (stageRef.current?.classList.contains('is-flow-dragging')) {
-        pendingFlowHoverSyncRef.current = { x: ev.clientX, y: ev.clientY }
-        setDraggingFlowId('')
-      } else {
-        setDraggingFlowId('')
-        syncFlowHoverAt(ev.clientX, ev.clientY)
-      }
-    }
-    const onBlur = () => {
-      detach()
-      pendingFlowHoverSyncRef.current = null
-      commitIfMoved()
-      setDraggingFlowId('')
-      setHoveredModule('')
-      setHoveredBistGroup('')
-      setHoveredFlowSegId('')
-      setHoveredName('')
-    }
-    flowDragCleanupRef.current = cleanup
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    window.addEventListener('blur', onBlur)
+    startFlowOffsetDrag(e, {
+      kind: 'arc',
+      id: seg.id,
+      origDxUm: (seg.mx - seg.baseMx) * k,
+      origDyUm: -(seg.my - seg.baseMy) * k,
+      thresholdPx: 3,
+      offsetKey: 'groupFlowArcOffsets',
+      setOffsets: setGroupFlowArcOffsets,
+      trackDragMoved: false,
+      prepareHover: () => {
+        if (hoveredModule) setHoveredModule('')
+        if (hoveredFlowSegId !== seg.id) setHoveredFlowSegId(seg.id)
+      },
+    })
   }
 
   // Expose live high-DPI canvas snapshot capture (SVG + WebGL2 Cell View + Hard Macro colors + labels)
@@ -1955,66 +1916,7 @@ export function FloorplanCanvas({
     showUserBoundViolations: Boolean(showUserBoundViolations),
   }, opts)
 
-  const canvasAuxRef = useRef({
-    vtFilterMode,
-    vtSplitLlp,
-    vtFocusClass,
-    effectiveTargetLvtPct,
-    targetLvtPct: targetLvtPct ?? null,
-    driveFocusBucket,
-    driveMinPct,
-    driveRelativeScale,
-    driveExcludeClock,
-    driveShowHotspots,
-    hasVtData,
-    hasDriveData,
-    routingLayerId,
-    routingMinPct,
-    modLegendOpen,
-    ctsLegendOpen,
-    ptPanelOpen,
-    ptShowWaypoints,
-    ptPathsCount: ptPaths.length,
-    resolvedPtPaths,
-    visiblePtPaths,
-    dw,
-    dh,
-    baseW,
-    baseH,
-    centerX,
-    centerY,
-    rulerSubMode,
-    rulerAutoChop,
-    rulerChannelsOnly,
-    rulerSnapOn,
-    rulerManhattan,
-    showPhysicalPins,
-    pinColorMode,
-    netRouteEnabled,
-    netRouteMode,
-    netRouteShowVias,
-    netRouteOpacity,
-    netRouteShowDiffContext,
-    netRouteLayerMask,
-    netRouteSearchQuery,
-    netRouteSearchKind,
-    cellSelectMode,
-    snapEnabled,
-    snapUm,
-    moduleLayers,
-    onToggleModuleLayer,
-    setVtSplitLlp,
-    setVtTargetDraftPct,
-    resetAllFlowOffsets,
-    handleApplyPtPaths,
-    clearAllPtPaths,
-    removePtPath,
-    togglePtPathVisibility,
-    focusPtCoord,
-    undoRulers,
-    onOnlyChangedTclChange,
-  })
-  canvasAuxRef.current = {
+  const canvasAuxSnapshot = {
     vtFilterMode,
     vtSplitLlp,
     vtFocusClass,
@@ -2073,6 +1975,8 @@ export function FloorplanCanvas({
     undoRulers,
     onOnlyChangedTclChange,
   }
+  const canvasAuxRef = useRef(canvasAuxSnapshot)
+  canvasAuxRef.current = canvasAuxSnapshot
 
   const canvasOpsRef = useRef<{
     ctsLongestPaths: readonly CtsClockLongestPath[]
@@ -2083,7 +1987,6 @@ export function FloorplanCanvas({
     runNetRouteSearch: (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => void
     matchedNetPinsSummary: MatchedNetPinsSummary | null
     focusMatchedPin: (mp: MatchedNetPin) => void
-    pinPackStore: PinPackStore | null | undefined
     clearCellSelection: (syncExternal?: boolean) => void
     paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void
     unpaintSelectedCells: () => void
@@ -3121,7 +3024,6 @@ export function FloorplanCanvas({
     runNetRouteSearch,
     matchedNetPinsSummary,
     focusMatchedPin,
-    pinPackStore,
     clearCellSelection,
     paintSelectedCells,
     unpaintSelectedCells,

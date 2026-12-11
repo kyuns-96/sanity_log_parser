@@ -21,7 +21,6 @@ import {
   extractCongestionZones,
   extractMacroPinProfiles,
   findModuleAffinityPoint,
-  idealWallForPinSide,
   type CongestionZone,
   type MacroPinProfile,
   type PlacementOptimizeTarget,

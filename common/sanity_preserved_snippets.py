@@ -9,12 +9,12 @@ anchored to real `pe-...` segment IDs with full coverage metadata.
 from __future__ import annotations
 
 import re
+from typing import Sequence
 
 from common.sanity_common import digest
 
 _QUOTED = re.compile(r"'([^']{2,160})'")
 _HIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$\[\]]*(?:/[A-Za-z0-9_$\[\]]+)+")
-_IDENT = re.compile(r"[A-Za-z][A-Za-z0-9_/-]{2,120}")
 _STOPWORDS = frozenset((
     "clock", "pin", "port", "net", "cell", "design", "mode", "scenario", "violation",
     "violations", "warning", "error", "info", "fatal", "object", "source", "target",
@@ -66,6 +66,65 @@ def collect_record_anchors(records: list[dict], *, max_anchors: int = 64) -> lis
     return ranked
 
 
+def best_anchor_window(
+    text: str,
+    ranked_lowers: Sequence[str],
+    *,
+    context_lines: int = 3,
+) -> tuple[int, int, int, int, int] | None:
+    """Return `(best_score, win_lo, win_hi, lo_idx, hi_idx)` for the highest-scoring anchor line, or `None`."""
+    if not text or not ranked_lowers:
+        return None
+    low_text = text.lower()
+    matched_toks = [tok for tok in ranked_lowers if tok in low_text]
+    if not matched_toks:
+        return None
+    best_score = 0
+    best_ls = -1
+    best_le = -1
+    seen_ls: set[int] = set()
+    for tok in matched_toks:
+        pos = low_text.find(tok)
+        per_tok = 0
+        while pos != -1 and len(seen_ls) < 16 and per_tok < 4:
+            ls = low_text.rfind("\n", 0, pos) + 1
+            le = low_text.find("\n", pos + len(tok))
+            if le == -1:
+                le = len(low_text)
+            if ls not in seen_ls:
+                seen_ls.add(ls)
+                line_low = low_text[ls:le]
+                hits = sum(1 for t in matched_toks if t in line_low)
+                if hits > best_score:
+                    best_score = hits
+                    best_ls = ls
+                    best_le = le
+            per_tok += 1
+            pos = low_text.find(tok, le + 1)
+        if len(seen_ls) >= 16:
+            break
+    if best_score <= 0 or best_ls < 0:
+        return None
+    center_idx = text.count("\n", 0, best_ls)
+    win_lo = best_ls
+    lo_idx = center_idx
+    for _ in range(context_lines):
+        if win_lo <= 0:
+            break
+        win_lo = text.rfind("\n", 0, win_lo - 1) + 1
+        lo_idx -= 1
+    win_hi = best_le
+    hi_idx = center_idx
+    tlen = len(text)
+    for _ in range(context_lines):
+        if win_hi + 1 >= tlen:
+            break
+        next_nl = text.find("\n", win_hi + 1)
+        win_hi = tlen if next_nl == -1 else next_nl
+        hi_idx += 1
+    return best_score, win_lo, win_hi, lo_idx, hi_idx
+
+
 def extract_relevant_snippets(
     segments: list[dict],
     records: list[dict],
@@ -94,55 +153,10 @@ def extract_relevant_snippets(
 
     for seg in segments:
         text = seg.get("text") or ""
-        if not text or not ranked_lowers:
+        win = best_anchor_window(text, ranked_lowers, context_lines=context_lines)
+        if win is None:
             continue
-        low_text = text.lower()
-        matched_toks = [tok for tok in ranked_lowers if tok in low_text]
-        if not matched_toks:
-            continue
-        best_score = 0
-        best_ls = -1
-        best_le = -1
-        seen_ls: set[int] = set()
-        for tok in matched_toks:
-            pos = low_text.find(tok)
-            per_tok = 0
-            while pos != -1 and len(seen_ls) < 16 and per_tok < 4:
-                ls = low_text.rfind("\n", 0, pos) + 1
-                le = low_text.find("\n", pos + len(tok))
-                if le == -1:
-                    le = len(low_text)
-                if ls not in seen_ls:
-                    seen_ls.add(ls)
-                    line_low = low_text[ls:le]
-                    hits = sum(1 for t in matched_toks if t in line_low)
-                    if hits > best_score:
-                        best_score = hits
-                        best_ls = ls
-                        best_le = le
-                per_tok += 1
-                pos = low_text.find(tok, le + 1)
-            if len(seen_ls) >= 16:
-                break
-        if best_score <= 0 or best_ls < 0:
-            continue
-        center_idx = text.count("\n", 0, best_ls)
-        win_lo = best_ls
-        lo_idx = center_idx
-        for _ in range(context_lines):
-            if win_lo <= 0:
-                break
-            win_lo = text.rfind("\n", 0, win_lo - 1) + 1
-            lo_idx -= 1
-        win_hi = best_le
-        hi_idx = center_idx
-        tlen = len(text)
-        for _ in range(context_lines):
-            if win_hi + 1 >= tlen:
-                break
-            next_nl = text.find("\n", win_hi + 1)
-            win_hi = tlen if next_nl == -1 else next_nl
-            hi_idx += 1
+        best_score, win_lo, win_hi, lo_idx, hi_idx = win
         snippet_lines = [line.strip() for line in text[win_lo:win_hi].splitlines() if line.strip()]
         label = seg.get("source_id") or seg.get("display_name") or seg["id"]
         line_start = seg.get("line_start") or 1

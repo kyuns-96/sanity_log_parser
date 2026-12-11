@@ -2,24 +2,15 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date, datetime
-from decimal import Decimal
-from math import isfinite
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from common.area_power.config import Settings
-from common.area_power.db import Database as AreaDatabase
-from common.area_power.errors import DomainError
 from common.sanity_db import Database as HostDatabase
 from common.timing import TimingSpecInput
-from oa.area_power.access import AreaAccess
-from oa.area_power.app import SafeAreaRoute
-from oa.area_power.service import Service
-from oa.sanity_access import require_mutation_request
+from oa.area_power.app import SafeAreaRoute, build_member_area_service, numeric_json
 from oa.timing.service import (
     TimingSdcLookupInput,
     TimingWebUploadInput,
@@ -32,42 +23,14 @@ from oa.timing.service import (
 )
 
 
-def _timing_json(value: Any) -> Any:
-    if isinstance(value, Decimal):
-        if not value.is_finite():
-            raise DomainError("Non-finite numeric value in Timing payload.", code="invalid_number", status_code=500)
-        f = float(value)
-        return int(f) if f.is_integer() and value == int(f) else f
-    if isinstance(value, float):
-        if not isfinite(value):
-            raise DomainError("Non-finite float in Timing payload.", code="invalid_number", status_code=500)
-        return value
-    if isinstance(value, UUID):
-        return str(value)
-    if isinstance(value, (datetime, date)):
-        return value.isoformat()
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return bytes(value).hex()
-    if isinstance(value, dict):
-        return {str(k): _timing_json(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_timing_json(v) for v in value]
-    return value
-
-
 def create_timing_router(authorized_dependency, authenticated_dependency=None):
     router = APIRouter(prefix="/api/timing", route_class=SafeAreaRoute)
 
     def json_resp(value: Any, status_code: int = 200) -> JSONResponse:
-        return JSONResponse(_timing_json(value), status_code=status_code)
+        return JSONResponse(numeric_json(value), status_code=status_code)
 
     def context(request: Request, identity=Depends(authorized_dependency, scope="function")):
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            require_mutation_request(request)
-        perm = AreaAccess(identity)
-        if not perm.development and not perm.projects:
-            raise DomainError("Project membership is required.", code="forbidden", status_code=403)
-        return Service(AreaDatabase(Settings.from_env()), perm), identity
+        return build_member_area_service(request, identity)
 
     @contextmanager
     def _host_db(identity: object):

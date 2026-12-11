@@ -4,6 +4,7 @@ import { Bell, BellOff, CheckCircle2, Clock, Mail, RefreshCw, Send, TriangleAler
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { formatKoDateTime } from '@/lib/utils'
 import { accessError } from './accessApi'
 import type {
   AccessApi,
@@ -35,20 +36,6 @@ function parseRecipientTokens(raw: string): string[] {
 function sameRecipients(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false
   return a.every((item, idx) => item === b[idx])
-}
-
-function formatDateTime(value: string | null): string {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('ko-KR', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
 }
 
 function deliveryStatusMeta(delivery: AccessNotificationDelivery): { label: string; className: string } {
@@ -360,7 +347,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
               </div>
               {data.revision > 0 && (
                 <span className="an-meta">
-                  마지막 저장: {updatedByLabel} · {formatDateTime(data.updated_at)}
+                  마지막 저장: {updatedByLabel} · {formatKoDateTime(data.updated_at)}
                 </span>
               )}
             </div>
@@ -410,7 +397,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                             {title}
                           </strong>
                           <span>
-                            {summarizeRecipients(item.recipients)} · {formatDateTime(item.created_at)}
+                            {summarizeRecipients(item.recipients)} · {formatKoDateTime(item.created_at)}
                           </span>
                           {item.error && (
                             <span className="an-delivery-error">

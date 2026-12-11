@@ -41,10 +41,6 @@ def _normalize_tag(tag: str | None) -> str | None:
     return cleaned or None
 
 
-def _normalize_orientation(orientation: str | None) -> str | None:
-    return _normalize_tag(orientation)
-
-
 def _coerce_single_entry(item: Any) -> ViaLayerResolution | None:
     if isinstance(item, ViaLayerResolution):
         fl = item.from_layer.strip()

@@ -35,6 +35,7 @@ import {
 } from './ctsPack'
 
 import type { CtsLongestPathSinkScale } from './canvas/ctsLongestPath'
+import { clearGlOr2dCanvas, hexToRgbTuple, linkProgram, loseGlContextSafely } from './glUtils'
 
 export interface CtsRenderParams {
   width: number
@@ -54,51 +55,7 @@ export interface CtsRenderParams {
   focusedLongestClockId?: number | null
 }
 
-function hexToRgb(hex: string): [number, number, number] {
-  const c = hex.replace('#', '')
-  if (c.length >= 6) {
-    return [parseInt(c.slice(0, 2), 16) / 255, parseInt(c.slice(2, 4), 16) / 255, parseInt(c.slice(4, 6), 16) / 255]
-  }
-  return [0.15, 0.45, 0.88]
-}
-
-/** Shared timing-range helper used by cell outlines, macro outlines, and Sink Pins table (P2..P98 percentile scaled). */
-export function resolveCtsTimingBounds(store: CtsPackStore, activeClockIds: Set<number> | null): {
-  minLat: number
-  latSpan: number
-  maxAbsSkew: number
-  minSlew: number
-  maxSlew: number
-  slewSpan: number
-} {
-  if (activeClockIds === null) {
-    const ts = store.resolveTimingScale({ clockId: null, includeDerivedClocks: true })
-    return {
-      minLat: ts.minLat,
-      latSpan: ts.latSpan,
-      maxAbsSkew: ts.maxAbsSkew,
-      minSlew: ts.minSlew,
-      maxSlew: ts.maxSlew,
-      slewSpan: ts.slewSpan,
-    }
-  }
-  const activeClocks = store.index.clocks.filter(c => activeClockIds.has(c.id))
-  let minLat = Infinity
-  let maxLat = -Infinity
-  let maxAbsSkew = 20
-  let maxSlew = 40
-  for (const c of activeClocks) {
-    if (c.min_latency_ps !== null && c.min_latency_ps < minLat) minLat = c.min_latency_ps
-    if (c.max_latency_ps !== null && c.max_latency_ps > maxLat) maxLat = c.max_latency_ps
-    if (c.global_skew_ps !== null && c.global_skew_ps * 0.6 > maxAbsSkew) maxAbsSkew = c.global_skew_ps * 0.6
-    if (c.max_slew_ps !== null && c.max_slew_ps > maxSlew) maxSlew = c.max_slew_ps
-  }
-  if (!Number.isFinite(minLat) || !Number.isFinite(maxLat) || maxLat <= minLat) {
-    minLat = 0
-    maxLat = 100
-  }
-  return { minLat, latSpan: Math.max(1, maxLat - minLat), maxAbsSkew, minSlew: 0, maxSlew, slewSpan: Math.max(1, maxSlew) }
-}
+const hexToRgb = (hex: string): [number, number, number] => hexToRgbTuple(hex, [0.15, 0.45, 0.88])
 
 function resolveColorClockId(store: CtsPackStore, view: CtsViewState, rawClockId: number): number {
   if (view.clockId !== null && store.clockSetById.has(rawClockId)) {
@@ -268,35 +225,6 @@ void main() {
 }
 `
 
-function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
-  const sh = gl.createShader(type)!
-  gl.shaderSource(sh, src)
-  gl.compileShader(sh)
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(sh) || 'shader error'
-    gl.deleteShader(sh)
-    throw new Error(log)
-  }
-  return sh
-}
-
-function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): WebGLProgram {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc)
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc)
-  const prog = gl.createProgram()!
-  gl.attachShader(prog, vs)
-  gl.attachShader(prog, fs)
-  gl.linkProgram(prog)
-  gl.deleteShader(vs)
-  gl.deleteShader(fs)
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(prog) || 'link error'
-    gl.deleteProgram(prog)
-    throw new Error(log)
-  }
-  return prog
-}
-
 interface GlState {
   gl: WebGL2RenderingContext
   wireProg: WebGLProgram
@@ -391,19 +319,12 @@ export class CtsOverlayRenderer {
     gl.deleteVertexArray(st.boxVao)
     gl.deleteProgram(st.wireProg)
     gl.deleteProgram(st.boxProg)
-    try { gl.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* ignore */ }
+    loseGlContextSafely(gl)
     this.glState = null
   }
 
   clear(): void {
-    if (this.glState) {
-      const { gl } = this.glState
-      gl.clearColor(0, 0, 0, 0)
-      gl.clear(gl.COLOR_BUFFER_BIT)
-    } else {
-      const ctx = this.canvas.getContext('2d')
-      if (ctx) ctx.clearRect(0, 0, this.canvas.width, this.canvas.height)
-    }
+    clearGlOr2dCanvas(this.canvas, this.glState?.gl)
   }
 
   render(store: CtsPackStore, params: CtsRenderParams): void {

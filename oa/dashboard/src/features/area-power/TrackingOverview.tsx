@@ -45,6 +45,66 @@ function RevisionText({ value }: { value: string }) {
   )
 }
 
+function TrackingVersionCell({
+  scopeLabel,
+  scopeTag,
+  muted,
+  version,
+  emptyHint,
+}: {
+  scopeLabel: string
+  scopeTag?: string
+  muted?: boolean
+  version: ResolvedVersionMeta | null
+  emptyHint: string
+}) {
+  return (
+    <td className="tracking-ver-cell">
+      <div className="tracking-ver-box">
+        <div className="tracking-ver-scope" title={scopeLabel}>
+          <span className={muted ? 'text-muted' : ''}>{scopeLabel}</span>
+          {scopeTag && <span className="tracking-scope-tag">{scopeTag}</span>}
+          {version?.isPor && <span className="tracking-por-pill">PoR</span>}
+        </div>
+        {!version || (!version.netVer && !version.revision) ? (
+          emptyHint ? <div className="tracking-ver-empty">{emptyHint}</div> : null
+        ) : (
+          <dl className="tracking-ver-meta">
+            <dt className="k-net">NET_VER</dt>
+            <dd className="v-net">
+              <strong>{version.netVer || '—'}</strong>
+              {version.layout && <span className="tracking-layout-pill">{version.layout}</span>}
+            </dd>
+            <dt className="k-eco">ECO_NUM</dt>
+            <dd className="v-eco">
+              {version.ecos.length > 0
+                ? version.ecos.map(eco => <span key={eco} className="tracking-eco-pill">{eco}</span>)
+                : <span className="text-muted">—</span>}
+            </dd>
+            <dt className="k-rev">REVISION</dt>
+            <dd className="v-rev">{version.revision ? <RevisionText value={version.revision} /> : <span className="text-muted">대기</span>}</dd>
+          </dl>
+        )}
+      </div>
+    </td>
+  )
+}
+
+function CornerMetricsLines({ corners }: { corners: TrackingBlockRow['corners'] }) {
+  return (
+    <div className="tracking-metric-lines">
+      {corners.map(c => (
+        <small key={c.corner_id}>
+          <strong>{c.corner_label}</strong>
+          {c.logic_area_delta_pct ? ` Logic ${formatSignedPct(c.logic_area_delta_pct)}` : ''}
+          {c.power_current_mw ? ` · Power ${format(c.power_current_mw)} mW` : ''}
+          {c.power_delta_pct ? ` (${formatSignedPct(c.power_delta_pct)})` : ''}
+        </small>
+      ))}
+    </div>
+  )
+}
+
 interface TrackingOverviewProps {
   auth: Auth
   project: AtlasProject
@@ -194,29 +254,6 @@ export function TrackingOverview({
   }, [project.blocks, projectUploads])
 
   const uploadById = useMemo(() => new Map(uploads.map(u => [u.id, u])), [uploads])
-
-  function renderVersionMeta(meta: ResolvedVersionMeta | null, emptyText: string) {
-    if (!meta || (!meta.netVer && !meta.revision)) {
-      return emptyText ? <div className="tracking-ver-empty">{emptyText}</div> : null
-    }
-    return (
-      <dl className="tracking-ver-meta">
-        <dt className="k-net">NET_VER</dt>
-        <dd className="v-net">
-          <strong>{meta.netVer || '—'}</strong>
-          {meta.layout && <span className="tracking-layout-pill">{meta.layout}</span>}
-        </dd>
-        <dt className="k-eco">ECO_NUM</dt>
-        <dd className="v-eco">
-          {meta.ecos.length > 0
-            ? meta.ecos.map(eco => <span key={eco} className="tracking-eco-pill">{eco}</span>)
-            : <span className="text-muted">—</span>}
-        </dd>
-        <dt className="k-rev">REVISION</dt>
-        <dd className="v-rev">{meta.revision ? <RevisionText value={meta.revision} /> : <span className="text-muted">대기</span>}</dd>
-      </dl>
-    )
-  }
 
   useEffect(() => {
     if (!mailSnapshotId) {
@@ -427,25 +464,18 @@ export function TrackingOverview({
                         </div>
                         {row.post_top_mail_revised && <div className="tracking-tags"><Badge value="발송 후 수정" /></div>}
                       </td>
-                      <td className="tracking-ver-cell">
-                        <div className="tracking-ver-box">
-                          <div className="tracking-ver-scope" title={baseInfo.label}>
-                            <span className={baseInfo.configured ? '' : 'text-muted'}>{baseInfo.label}</span>
-                            {baseInfo.scopeTag && <span className="tracking-scope-tag">{baseInfo.scopeTag}</span>}
-{baseInfo.version?.isPor && <span className="tracking-por-pill">PoR</span>}
-                          </div>
-                          {renderVersionMeta(baseInfo.version, baseInfo.emptyHint)}
-                        </div>
-                      </td>
-                      <td className="tracking-ver-cell">
-                        <div className="tracking-ver-box">
-                          <div className="tracking-ver-scope" title={currentScope}>
-                            <span>{currentScope}</span>
-                            {currentMeta.isPor && <span className="tracking-por-pill">PoR</span>}
-                          </div>
-                          {renderVersionMeta(currentMeta, '리비전 대기')}
-                        </div>
-                      </td>
+                      <TrackingVersionCell
+                        scopeLabel={baseInfo.label}
+                        scopeTag={baseInfo.scopeTag}
+                        muted={!baseInfo.configured}
+                        version={baseInfo.version}
+                        emptyHint={baseInfo.emptyHint}
+                      />
+                      <TrackingVersionCell
+                        scopeLabel={currentScope}
+                        version={currentMeta}
+                        emptyHint="리비전 대기"
+                      />
                       <td>
                         <div className="tracking-corner-chips">
                           {row.corners.map(c => c.comparison_id ? (
@@ -480,16 +510,7 @@ export function TrackingOverview({
                             </div>
                           )}
                           {completedCornerMetrics.length > 0 ? (
-                            <div className="tracking-metric-lines">
-                              {completedCornerMetrics.map(c => (
-                                <small key={c.corner_id}>
-                                  <strong>{c.corner_label}</strong>
-                                  {c.logic_area_delta_pct ? ` Logic ${formatSignedPct(c.logic_area_delta_pct)}` : ''}
-                                  {c.power_current_mw ? ` · Power ${format(c.power_current_mw)} mW` : ''}
-                                  {c.power_delta_pct ? ` (${formatSignedPct(c.power_delta_pct)})` : ''}
-                                </small>
-                              ))}
-                            </div>
+                            <CornerMetricsLines corners={completedCornerMetrics} />
                           ) : !row.is_full_chip || typ.current_mw == null ? (
                             <small className="text-muted">분석 결과 대기</small>
                           ) : null}
@@ -549,25 +570,19 @@ export function TrackingOverview({
                               <span className="tracking-skip-pill">{keptNet ? `제외 · ${keptNet} 유지` : '이번 회차 제외'}</span>
                             </div>
                           </td>
-                          <td className="tracking-ver-cell">
-                            <div className="tracking-ver-box">
-                              <div className="tracking-ver-scope" title={baseInfo.label}>
-                                <span className={baseInfo.configured ? '' : 'text-muted'}>{baseInfo.label}</span>
-                                {baseInfo.scopeTag && <span className="tracking-scope-tag">{baseInfo.scopeTag}</span>}
-                                {baseInfo.version?.isPor && <span className="tracking-por-pill">PoR</span>}
-                              </div>
-                              {renderVersionMeta(baseInfo.version, baseInfo.emptyHint)}
-                            </div>
-                          </td>
-                          <td className="tracking-ver-cell">
-                            <div className="tracking-ver-box">
-                              <div className="tracking-ver-scope" title={currentScope}>
-                                <span className={currentMeta ? '' : 'text-muted'}>{currentScope}</span>
-                                {currentMeta?.isPor && <span className="tracking-por-pill">PoR</span>}
-                              </div>
-                              {renderVersionMeta(currentMeta, '이전 추적 이력 없음')}
-                            </div>
-                          </td>
+                          <TrackingVersionCell
+                            scopeLabel={baseInfo.label}
+                            scopeTag={baseInfo.scopeTag}
+                            muted={!baseInfo.configured}
+                            version={baseInfo.version}
+                            emptyHint={baseInfo.emptyHint}
+                          />
+                          <TrackingVersionCell
+                            scopeLabel={currentScope}
+                            muted={!currentMeta}
+                            version={currentMeta}
+                            emptyHint="이전 추적 이력 없음"
+                          />
                           <td>
                             <div className="tracking-corner-chips">
                               {row.corners.length > 0 ? row.corners.map(c => (
@@ -580,16 +595,7 @@ export function TrackingOverview({
                           <td>
                             <div className="tracking-cell-stack">
                               {completedCornerMetrics.length > 0 ? (
-                                <div className="tracking-metric-lines">
-                                  {completedCornerMetrics.map(c => (
-                                    <small key={c.corner_id}>
-                                      <strong>{c.corner_label}</strong>
-                                      {c.logic_area_delta_pct ? ` Logic ${formatSignedPct(c.logic_area_delta_pct)}` : ''}
-                                      {c.power_current_mw ? ` · Power ${format(c.power_current_mw)} mW` : ''}
-                                      {c.power_delta_pct ? ` (${formatSignedPct(c.power_delta_pct)})` : ''}
-                                    </small>
-                                  ))}
-                                </div>
+                                <CornerMetricsLines corners={completedCornerMetrics} />
                               ) : (
                                 <small className="text-muted">{keptNet ? `${keptNet} 분석 결과 없음` : '이전 이력 없음'}</small>
                               )}
@@ -653,25 +659,19 @@ export function TrackingOverview({
                             {isFc && <span className="side-tag">Full-chip</span>}
                           </div>
                         </td>
-                        <td className="tracking-ver-cell">
-                          <div className="tracking-ver-box">
-                            <div className="tracking-ver-scope" title={baseInfo.label}>
-                              <span className={baseInfo.configured ? '' : 'text-muted'}>{baseInfo.label}</span>
-                              {baseInfo.scopeTag && <span className="tracking-scope-tag">{baseInfo.scopeTag}</span>}
-{baseInfo.version?.isPor && <span className="tracking-por-pill">PoR</span>}
-                            </div>
-                            {renderVersionMeta(baseInfo.version, baseInfo.emptyHint)}
-                          </div>
-                        </td>
-                        <td className="tracking-ver-cell">
-                          <div className="tracking-ver-box">
-                            <div className="tracking-ver-scope" title={currentScope}>
-                              <span className={latest?.version ? '' : 'text-muted'}>{currentScope}</span>
-                              {latest?.version?.isPor && <span className="tracking-por-pill">PoR</span>}
-                            </div>
-                            {renderVersionMeta(latest?.version || null, '업로드 없음')}
-                          </div>
-                        </td>
+                        <TrackingVersionCell
+                          scopeLabel={baseInfo.label}
+                          scopeTag={baseInfo.scopeTag}
+                          muted={!baseInfo.configured}
+                          version={baseInfo.version}
+                          emptyHint={baseInfo.emptyHint}
+                        />
+                        <TrackingVersionCell
+                          scopeLabel={currentScope}
+                          muted={!latest?.version}
+                          version={latest?.version || null}
+                          emptyHint="업로드 없음"
+                        />
                         <td>
                           <div className="tracking-corner-chips is-grid">
                             {latest?.corners.length ? (

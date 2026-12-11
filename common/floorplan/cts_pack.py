@@ -26,10 +26,14 @@ import zlib
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.area_power.errors import DomainError
+from ._pack_common import (
+    PACK_FRAME_HEADER as CTS_PACK_HEADER,
+    PACK_FRAME_HEADER_SIZE as CTS_PACK_HEADER_SIZE,
+    PackFrameSpec,
+    is_printable_ascii as _is_printable,
+)
 
 CTS_PACK_MAGIC = b"DAFPCTS1"
-CTS_PACK_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), artifact_type(u16), body_length(u32)
-CTS_PACK_HEADER_SIZE = CTS_PACK_HEADER.size  # 16 bytes
 
 CTS_PACK_FORMAT = "design-atlas.fp-cts"
 CTS_PACK_FORMAT_VERSION = 1
@@ -39,6 +43,17 @@ CTS_ARTIFACT_TYPE_PART = 2
 MAX_CTS_PACK_ARTIFACT_BYTES = 3_670_016  # 3.5 MiB
 MAX_CTS_PACK_BODY_BYTES = MAX_CTS_PACK_ARTIFACT_BYTES - CTS_PACK_HEADER_SIZE
 MAX_CTS_INDEX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024  # 16 MiB zip-bomb guard
+
+_CTS_FRAME_SPEC = PackFrameSpec(
+    magic=CTS_PACK_MAGIC,
+    label="CTS pack",
+    max_artifact_bytes=MAX_CTS_PACK_ARTIFACT_BYTES,
+    invalid_code="invalid_cts_pack",
+    too_large_code="cts_pack_too_large",
+    inflate_overflow_code="invalid_cts_pack",
+    inflate_overflow_status=422,
+    require_eof=True,
+)
 MAX_CTS_BLOCK_ITEMS = 120_000  # Keeps every compressed SoA block safely below 3.5 MiB
 MAX_CTS_SINK_NAME_LEN = 512
 TARGET_RAW_BYTES_PER_SINK_NAME_BLOCK = 2 * 1024 * 1024  # Flush sink_names block early for long paths
@@ -90,10 +105,6 @@ CTS_ROUTE_FLAG_TRUNK = 1 << 0
 CTS_ROUTE_FLAG_LEAF = 1 << 1
 CTS_ROUTE_FLAG_NDR = 1 << 2
 CTS_ROUTE_FLAG_SHIELD = 1 << 3
-
-
-def _is_printable(value: str) -> bool:
-    return all(ord(ch) >= 32 and ord(ch) != 127 for ch in value)
 
 
 def _sanitize_sink_name(value: str) -> str:
@@ -416,54 +427,19 @@ class BuiltCtsPack:
 
 
 def pack_cts_frame(artifact_type: int, body: bytes) -> bytes:
-    if artifact_type not in (CTS_ARTIFACT_TYPE_INDEX, CTS_ARTIFACT_TYPE_PART):
-        raise ValueError(f"Invalid CTS pack artifact_type: {artifact_type}")
-    if len(body) > MAX_CTS_PACK_BODY_BYTES:
-        raise DomainError(
-            f"CTS pack artifact exceeds 3.5 MiB limit ({len(body) + CTS_PACK_HEADER_SIZE} bytes).",
-            code="cts_pack_too_large",
-            status_code=413,
-        )
-    return CTS_PACK_HEADER.pack(CTS_PACK_MAGIC, CTS_PACK_FORMAT_VERSION, artifact_type, len(body)) + body
+    return _CTS_FRAME_SPEC.pack(artifact_type, body)
 
 
 def unpack_cts_frame(raw: bytes) -> tuple[int, int, bytes]:
-    if len(raw) < CTS_PACK_HEADER_SIZE:
-        raise DomainError("CTS pack artifact is truncated.", code="invalid_cts_pack", status_code=422)
-    if len(raw) > MAX_CTS_PACK_ARTIFACT_BYTES:
-        raise DomainError("CTS pack artifact exceeds 3.5 MiB limit.", code="cts_pack_too_large", status_code=413)
-    magic, version, atype, body_len = CTS_PACK_HEADER.unpack_from(raw, 0)
-    if magic != CTS_PACK_MAGIC:
-        raise DomainError("Invalid CTS pack magic header.", code="invalid_cts_pack", status_code=422)
-    if version != CTS_PACK_FORMAT_VERSION:
-        raise DomainError(f"Unsupported CTS pack format_version {version}.", code="invalid_cts_pack", status_code=422)
-    if atype not in (CTS_ARTIFACT_TYPE_INDEX, CTS_ARTIFACT_TYPE_PART):
-        raise DomainError("Invalid CTS pack artifact type.", code="invalid_cts_pack", status_code=422)
-    if body_len != len(raw) - CTS_PACK_HEADER_SIZE:
-        raise DomainError("CTS pack body length mismatch.", code="invalid_cts_pack", status_code=422)
-    return version, atype, raw[CTS_PACK_HEADER_SIZE:]
-
-
-def _decompress_bounded(data: bytes, max_bytes: int) -> bytes:
-    decomp = zlib.decompressobj()
-    out = decomp.decompress(data, max_bytes + 1)
-    if len(out) > max_bytes or not decomp.eof:
-        raise DomainError("CTS pack block exceeds decompression limit.", code="invalid_cts_pack", status_code=422)
-    return out + decomp.flush()
+    return _CTS_FRAME_SPEC.unpack(raw)
 
 
 def decode_cts_index_artifact(raw: bytes) -> CtsPackIndex:
-    _, atype, body = unpack_cts_frame(raw)
-    if atype != CTS_ARTIFACT_TYPE_INDEX:
-        raise DomainError("Expected CTS pack index artifact.", code="invalid_cts_pack", status_code=422)
-    try:
-        unpacked = _decompress_bounded(body, MAX_CTS_INDEX_UNCOMPRESSED_BYTES)
-        parsed = json.loads(unpacked.decode("utf-8"))
-        return CtsPackIndex.model_validate(parsed)
-    except DomainError:
-        raise
-    except Exception as exc:
-        raise DomainError(f"Invalid CTS pack index payload: {exc}", code="invalid_cts_pack", status_code=422) from exc
+    return _CTS_FRAME_SPEC.decode_index(
+        raw,
+        CtsPackIndex,
+        max_uncompressed_bytes=MAX_CTS_INDEX_UNCOMPRESSED_BYTES,
+    )
 
 
 def _arr_to_le_bytes(arr: array) -> bytes:
@@ -472,15 +448,6 @@ def _arr_to_le_bytes(arr: array) -> bytes:
         cp.byteswap()
         return cp.tobytes()
     return arr.tobytes()
-
-
-def _le_bytes_to_arr(typecode: str, buf: memoryview, offset: int, count: int) -> tuple[array, int]:
-    arr = array(typecode)
-    nbytes = count * arr.itemsize
-    arr.frombytes(buf[offset : offset + nbytes])
-    if sys.byteorder != "little" and arr.itemsize > 1:
-        arr.byteswap()
-    return arr, offset + nbytes
 
 
 def encode_cts_nodes_block(rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int, int, int, int]]) -> tuple[bytes, int]:
@@ -540,23 +507,6 @@ def encode_cts_nodes_block(rows: list[tuple[int, int, int, int, int, int, int, i
     return zlib.compress(raw, level=6), len(raw)
 
 
-def decode_cts_nodes_block(comp: bytes) -> dict[str, array]:
-    raw = _decompress_bounded(comp, 32 * 1024 * 1024)
-    mv = memoryview(raw)
-    (n,) = struct.unpack_from("<I", mv, 0)
-    off = 4
-    out: dict[str, array] = {}
-    for key, tc in (
-        ("node_id", "I"), ("parent_id", "i"), ("arrival_0p1ps", "i"), ("sink_count", "I"),
-        ("clock_id", "H"), ("skew_group_id", "H"), ("x_q", "H"), ("y_q", "H"),
-        ("slew_0p1ps", "H"), ("fanout", "H"), ("bound_id", "H"),
-        ("depth", "B"), ("role", "B"), ("flags", "B"),
-    ):
-        arr, off = _le_bytes_to_arr(tc, mv, off, n)
-        out[key] = arr
-    return out
-
-
 def encode_cts_sinks_block(rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]]) -> tuple[bytes, int]:
     """Encode clock sink pins (alignment-ordered SoA) into zlib bytes.
 
@@ -605,23 +555,6 @@ def encode_cts_sinks_block(rows: list[tuple[int, int, int, int, int, int, int, i
     return zlib.compress(raw, level=6), len(raw)
 
 
-def decode_cts_sinks_block(comp: bytes) -> dict[str, array]:
-    raw = _decompress_bounded(comp, 32 * 1024 * 1024)
-    mv = memoryview(raw)
-    (n,) = struct.unpack_from("<I", mv, 0)
-    off = 4
-    out: dict[str, array] = {}
-    for key, tc in (
-        ("parent_node_id", "i"), ("arrival_0p1ps", "i"),
-        ("clock_id", "H"), ("skew_group_id", "H"), ("x_q", "H"), ("y_q", "H"),
-        ("skew_0p1ps", "h"), ("slew_0p1ps", "H"), ("bound_id", "H"),
-        ("depth", "B"), ("flags", "B"),
-    ):
-        arr, off = _le_bytes_to_arr(tc, mv, off, n)
-        out[key] = arr
-    return out
-
-
 def encode_cts_routes_block(rows: list[tuple[int, int, int, int, int, int, int, int, int]]) -> tuple[bytes, int]:
     """Encode clock routed wire segments (alignment-ordered SoA) into zlib bytes.
 
@@ -662,21 +595,6 @@ def encode_cts_routes_block(rows: list[tuple[int, int, int, int, int, int, int, 
     return zlib.compress(raw, level=6), len(raw)
 
 
-def decode_cts_routes_block(comp: bytes) -> dict[str, array]:
-    raw = _decompress_bounded(comp, 32 * 1024 * 1024)
-    mv = memoryview(raw)
-    (n,) = struct.unpack_from("<I", mv, 0)
-    off = 4
-    out: dict[str, array] = {}
-    for key, tc in (
-        ("clock_id", "H"), ("x0_q", "H"), ("y0_q", "H"), ("x1_q", "H"), ("y1_q", "H"),
-        ("depth", "B"), ("layer_idx", "B"), ("width_idx", "B"), ("flags", "B"),
-    ):
-        arr, off = _le_bytes_to_arr(tc, mv, off, n)
-        out[key] = arr
-    return out
-
-
 def encode_cts_sink_names_block(names: list[str]) -> tuple[bytes, int]:
     """Encode front-coded UTF-8 sink instance names (1-to-1 with `sinks` order) into zlib bytes.
 
@@ -710,32 +628,6 @@ def encode_cts_sink_names_block(names: list[str]) -> tuple[bytes, int]:
         prev = cur
     raw = bytes(out)
     return zlib.compress(raw, level=6), len(raw)
-
-
-def decode_cts_sink_names_block(comp: bytes) -> list[str]:
-    raw = _decompress_bounded(comp, 32 * 1024 * 1024)
-    mv = memoryview(raw)
-    if len(mv) < 4:
-        raise DomainError("Truncated CTS sink_names block.", code="invalid_cts_pack", status_code=422)
-    (n,) = struct.unpack_from("<I", mv, 0)
-    off = 4
-    names: list[str] = []
-    prev = b""
-    for _ in range(n):
-        if off + 4 > len(mv):
-            raise DomainError("Truncated CTS sink_names entry.", code="invalid_cts_pack", status_code=422)
-        plen, slen = struct.unpack_from("<HH", mv, off)
-        off += 4
-        if plen == 0 and slen == 0:
-            names.append("")
-            continue
-        if plen > len(prev) or off + slen > len(mv):
-            raise DomainError("Corrupt CTS sink_names entry.", code="invalid_cts_pack", status_code=422)
-        cur = prev[:plen] + bytes(mv[off : off + slen])
-        off += slen
-        prev = cur
-        names.append(cur.decode("utf-8", errors="replace"))
-    return names
 
 
 def build_cts_pack_artifacts(

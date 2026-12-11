@@ -6,7 +6,7 @@ Zero-DDL storage contracts:
 """
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -149,14 +149,3 @@ class TimingSpecInput(_StrictModel):
     max_fanout_limit_count: int = Field(default=0, ge=0)
     mpw_limit_count: int = Field(default=0, ge=0)
     notes: str = Field(default="", max_length=1000)
-
-
-class TimingIngestSummaryPayload(_StrictModel):
-    """Tier 1 QoR summary payload submitted via VWP CLI or Web API."""
-
-    tool_name: str = Field(default="primetime", min_length=1, max_length=100)
-    tool_version: str | None = Field(default=None, max_length=100)
-    time_unit: Literal["ps", "ns"] = "ps"
-    qor_rows: list[TimingPathGroupQor] = Field(default_factory=list, max_length=20000)
-    drv_rows: list[TimingDrvSummary] = Field(default_factory=list, max_length=2000)
-    metadata: dict[str, Any] = Field(default_factory=dict)

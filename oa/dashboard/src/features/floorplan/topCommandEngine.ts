@@ -43,6 +43,7 @@ import {
   type TopCanvasLayers,
   type TopCanvasTool,
 } from './topCanvasHelpers'
+import { compileWildcardMatcher } from './command/engineTypesAndMatchers'
 
 export interface TopCommandHost {
   getPlan: () => TopFloorplanPlan | null
@@ -128,16 +129,6 @@ function round1(v: number): number {
   return Math.round(v * 10) / 10
 }
 
-function wildcardMatch(text: string, pattern: string): boolean {
-  const p = pattern.trim()
-  if (!p || p === '*') return true
-  if (p.includes('*') || p.includes('?')) {
-    const escaped = p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
-    return new RegExp(`^${escaped}$`, 'i').test(text)
-  }
-  return text.toLowerCase().includes(p.toLowerCase())
-}
-
 function resolveSubblock(plan: TopFloorplanPlan, query: string): { exact?: TopSubblockEntry; matches: TopSubblockEntry[] } {
   const q = query.trim().toLowerCase()
   if (!q) return { matches: [] }
@@ -149,10 +140,11 @@ function resolveSubblock(plan: TopFloorplanPlan, query: string): { exact?: TopSu
       || sb.master.toLowerCase() === q,
   )
   if (exactStripped) return { exact: exactStripped, matches: [exactStripped] }
+  const match = compileWildcardMatcher(query)
   const matches = plan.subblocks.filter(
-    sb => wildcardMatch(sb.inst_name, query)
-      || wildcardMatch(sb.master, query)
-      || (sb.bound_block_name ? wildcardMatch(sb.bound_block_name, query) : false),
+    sb => match(sb.inst_name)
+      || match(sb.master)
+      || (sb.bound_block_name ? match(sb.bound_block_name) : false),
   )
   return { exact: matches.length === 1 ? matches[0] : undefined, matches }
 }
@@ -394,8 +386,9 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
 
     case 'query.top_blocks': {
       const collisions = evaluateTopPlanCollisions(plan)
+      const patMatch = query.pattern ? compileWildcardMatcher(query.pattern) : null
       const items = plan.subblocks
-        .filter(sb => !query.pattern || wildcardMatch(sb.inst_name, query.pattern) || wildcardMatch(sb.master, query.pattern))
+        .filter(sb => !patMatch || patMatch(sb.inst_name) || patMatch(sb.master))
         .map(sb => {
           const util = computeSubblockUtil(sb)
           const mLayout = macroLayouts[sb.inst_name]
@@ -435,10 +428,11 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
     }
 
     case 'query.top_buses': {
+      const instMatch = query.inst ? compileWildcardMatcher(query.inst) : null
       const items = resolvedBuses
         .filter(b => {
           if (query.protocol && query.protocol !== 'ALL' && b.link.protocol !== query.protocol) return false
-          if (query.inst && !wildcardMatch(b.link.src_inst, query.inst) && !wildcardMatch(b.link.dst_inst, query.inst)) return false
+          if (instMatch && !instMatch(b.link.src_inst) && !instMatch(b.link.dst_inst)) return false
           if (query.onlyDetour && b.facing !== 'detour') return false
           return true
         })
@@ -464,8 +458,9 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
     }
 
     case 'query.top_catalog': {
+      const patMatch = query.pattern ? compileWildcardMatcher(query.pattern) : null
       const blocks = (catalog?.blocks || [])
-        .filter(b => !query.pattern || wildcardMatch(b.block_name, query.pattern))
+        .filter(b => !patMatch || patMatch(b.block_name))
         .slice(0, 24)
         .map(b => ({
           block_id: b.block_id,
@@ -668,9 +663,10 @@ export async function executeTopActions(
 
         case 'top.select_saved_plan': {
           const plans = catalog?.top_plans || []
+          const titleMatch = action.planTitle ? compileWildcardMatcher(action.planTitle) : null
           const found = plans.find(
             tp => (action.planId && tp.id === action.planId)
-              || (action.planTitle && wildcardMatch(tp.title, action.planTitle)),
+              || (titleMatch ? titleMatch(tp.title) : false),
           )
           if (!found?.id) {
             skipped.push({ type: action.type, label, detail: '일치하는 저장 계획을 찾지 못했습니다.' })
@@ -1022,12 +1018,13 @@ export async function executeTopActions(
               skipped.push({ type: action.type, label, detail: '실제 DB로 교체 가능한 잠금 해제 Sub-block이 없습니다.' })
               break
             }
+            const verMatch = action.fpVer ? compileWildcardMatcher(action.fpVer) : null
             const pairs: Array<{ instName: string; blockId: string; blockName: string; fpVersionId: string; fpVer: string }> = []
             for (const sb of candidates) {
               const matchedBlock = matchTopCatalogBlock(sb.inst_name, sb.bound_block_name || sb.master, blocks)
               const matchedVer = matchedBlock
-                ? (action.fpVer
-                    ? matchedBlock.fp_versions.find(v => wildcardMatch(v.fp_ver, action.fpVer!))
+                ? (verMatch
+                    ? matchedBlock.fp_versions.find(v => verMatch(v.fp_ver))
                     : matchedBlock.fp_versions[0])
                 : undefined
               if (matchedBlock && matchedVer) {
@@ -1070,9 +1067,10 @@ export async function executeTopActions(
             break
           }
           const searchKey = action.blockName || sb.bound_block_name || sb.master || sb.inst_name.replace(/^u_/i, '')
+          const keyMatch = compileWildcardMatcher(searchKey)
           let matchedBlock = blocks.find(b => b.block_name.toLowerCase() === searchKey.toLowerCase())
             || matchTopCatalogBlock(sb.inst_name, searchKey, blocks)
-            || blocks.find(b => wildcardMatch(b.block_name, searchKey))
+            || blocks.find(b => keyMatch(b.block_name))
           if (!matchedBlock && action.fpVersionId) {
             matchedBlock = blocks.find(b => b.fp_versions.some(v => v.id === action.fpVersionId))
           }
@@ -1080,10 +1078,11 @@ export async function executeTopActions(
             skipped.push({ type: action.type, label, detail: `카탈로그에서 '${searchKey}' 실제 Floorplan DB를 찾지 못했습니다.` })
             break
           }
+          const fpVerMatch = action.fpVer ? compileWildcardMatcher(action.fpVer) : null
           const matchedVer = action.fpVersionId
             ? matchedBlock.fp_versions.find(v => v.id === action.fpVersionId)
-            : action.fpVer
-              ? matchedBlock.fp_versions.find(v => wildcardMatch(v.fp_ver, action.fpVer!))
+            : fpVerMatch
+              ? matchedBlock.fp_versions.find(v => fpVerMatch(v.fp_ver))
               : matchedBlock.fp_versions[0]
           if (!matchedVer) {
             skipped.push({ type: action.type, label, detail: `${matchedBlock.block_name}에서 일치하는 버전을 찾지 못했습니다.` })
@@ -1339,10 +1338,11 @@ export async function executeConfirmedTopTier2Action(
     }
     const catalog = host.getCatalog()
     const currentPlan = host.getPlan()
+    const titleMatch = action.planTitle ? compileWildcardMatcher(action.planTitle) : null
     const target = action.planId
       ? catalog?.top_plans.find(tp => tp.id === action.planId)
-      : action.planTitle
-        ? catalog?.top_plans.find(tp => wildcardMatch(tp.title, action.planTitle!))
+      : titleMatch
+        ? catalog?.top_plans.find(tp => titleMatch(tp.title))
         : currentPlan?.id
           ? catalog?.top_plans.find(tp => tp.id === currentPlan.id)
           : undefined

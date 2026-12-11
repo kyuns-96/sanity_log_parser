@@ -3,11 +3,9 @@ import type { TopCatalogData, TopFloorplanPlan, TopSubblockBundle } from '../top
 import { compareStageKeys, type DesignStep, getStageSpec, normalizeDesignStep } from '../designSteps'
 import {
   summarizeChecklistViewsClient,
-  type ChecklistCopiedFrom,
   type ChecklistPreset,
   type ChecklistPresetScope,
   type ChecklistPresetsResponse,
-  type DataChainGroupRule,
   type ReusableProjectSource,
   type ReusableReviewSettingsResponse,
   type ReusableSourcesResponse,
@@ -23,53 +21,39 @@ import {
 } from '../viewerPresets'
 import {
   AHB_CHECKLIST_ITEM_ID,
-  BIST_CHECKLIST_ITEM_ID,
-  BIST_PALETTE,
   CMU_CHECKLIST_ITEM_ID,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
   DEFAULT_TOP_CHECKLIST_ITEMS,
   type AhbSramEntry,
   type CellPackSummary,
-  type ChecklistTemplateItem,
   type ChecklistVerdict,
   type ChecklistViewConfig,
   type ConfluenceInstanceSummary,
-  type ConfluencePreviewData,
   type ConfluencePublishOptions,
-  type ConfluenceTargetConfig,
   type ConfluenceUserBoundSummary,
-  type DatapathFlow,
-  type FloorplanMetricsData,
   type FloorplanScene,
   type FloorplanVersionDetail,
   type FloorplanVersionSummary,
   type FloorplanWorkspaceData,
   type MacroOverride,
   type PlacementProposal,
-  type ReviewPin,
-  type SiblingStepSummary,
-  type StepKpiSummary,
 } from './types'
 import type { CtsClockSummary, CtsPackSummary } from '../ctsPack'
 import type { UserFloorplanBound } from '../boundCommands'
-import { evaluateSandboxState, generateClientTcl } from './geometry'
 import {
-  DEMO_STEP_PROFILE,
   buildDemoScene,
   demoState,
   ensureDemoPresets,
   ensureDemoViewerPresets,
   getDemoStageProfile,
-  withDemoModuleBins,
 } from './demoScene'
 
 export async function handleDemoFloorplanRequest<T>(
   catalog: AtlasCatalog | null,
   path: string,
   body?: Record<string, unknown>,
-  normalizeViewConfig?: (raw: ChecklistViewConfig) => ChecklistViewConfig,
+  _normalizeViewConfig?: (raw: ChecklistViewConfig) => ChecklistViewConfig,
 ): Promise<T> {
-  const _normalizeView = normalizeViewConfig || ((v: ChecklistViewConfig) => v)
   // Synthetic memory demo handler
   ensureDemoPresets()
   ensureDemoViewerPresets()

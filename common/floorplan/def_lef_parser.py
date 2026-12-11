@@ -18,12 +18,11 @@ import os
 from pathlib import Path
 import re
 import sys
-from typing import Any, Literal
+from typing import Any
 
 from .cell_name_pack import BuiltCellNamePack
 from .cell_pack import (
     BuiltCellPack,
-    CHUNK_GRID_SIZE,
     MAX_HIER_DEPTH,
     MAX_NODE_DEPTH,
     compute_chunk_quantization,
@@ -35,19 +34,15 @@ from .classifier import (
     FloorplanMacroClassifier,
 )
 from .def_cell_pack_collector import (
-    MAX_MOD_SAMPLES,
-    MODULE_TILE_COUNT,
     MODULE_TILE_GRID,
     _CellNameCollector,
     _CellPackCollector,
     _FastModAcc,
     _finalize_cell_and_pin_pack,
     _finalize_cell_name_pack,
-    _finalize_cell_pack,
 )
 from .pin_pack import BuiltPinPack
 from .def_components_parser import (
-    COMP_BLOCK_BYTES,
     _END_SEC_RES,
     _FORK_CTX,
     _MbistMasterIndex,
@@ -65,10 +60,7 @@ from .def_components_parser import (
     _process_components_block,
 )
 from .def_mbist_extractor import (
-    MBIST_MAX_FANOUT_DEPTH,
-    MBIST_MAX_INTERMEDIATE_FANOUT,
     MBIST_STREAM_BLOCK_BYTES,
-    PARALLEL_NETS_MIN_BYTES,
     _NETS_FORK_CTX,
     _compile_mbist_ctrl_re,
     _compute_bist_summary,
@@ -94,11 +86,7 @@ from .models import (
     ModuleRegionSummary,
     PinMarker,
     RegionBox,
-    TopBusLink,
-    ensure_ccw,
-    oriented_size,
     polygon_area,
-    simplify_polygon,
 )
 
 PARALLEL_DEF_MIN_BYTES = 8 * 1024 * 1024  # Use fork workers for >= 8 MiB uncompressed DEF
@@ -1334,151 +1322,3 @@ def parse_def_with_all_packs(
         },
     )
     return scene, built_cell_pack, built_cell_name_pack, built_pin_pack
-
-
-def parse_def_with_packs(
-    def_path: Path,
-    lef_macros: dict[str, dict[str, Any]],
-    *,
-    fp_ver: str,
-    prev_fp_ver: str | None = None,
-    design_stage: str | None = None,
-    tool_name: str | None = None,
-    net_ver: str | None = None,
-    revision: str | None = None,
-    layout: str | None = None,
-    eco_num: str | None = None,
-    scope_kind: str = "subblock",
-    bist_map: dict[str, dict[str, str | None] | str] | None = None,
-    macro_classifier: FloorplanMacroClassifier | None = None,
-    cell_classifier: FloorplanCellClassifier | None = None,
-    hierarchy_separator: str = "/",
-    grid_size: int = 64,
-    workers: int | None = None,
-    include_cell_pack: bool = True,
-    include_cell_name_pack: bool = True,
-    cell_hier_depth: int = 2,
-    auto_detect_bist: bool = True,
-) -> tuple[FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None]:
-    """Backward-compatible DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None)`."""
-    scene, built_cell_pack, built_cell_name_pack, _ = parse_def_with_all_packs(
-        def_path,
-        lef_macros,
-        fp_ver=fp_ver,
-        prev_fp_ver=prev_fp_ver,
-        design_stage=design_stage,
-        tool_name=tool_name,
-        net_ver=net_ver,
-        revision=revision,
-        layout=layout,
-        eco_num=eco_num,
-        scope_kind=scope_kind,
-        bist_map=bist_map,
-        macro_classifier=macro_classifier,
-        cell_classifier=cell_classifier,
-        hierarchy_separator=hierarchy_separator,
-        grid_size=grid_size,
-        workers=workers,
-        include_cell_pack=include_cell_pack,
-        include_cell_name_pack=include_cell_name_pack,
-        include_pin_pack=False,
-        cell_hier_depth=cell_hier_depth,
-        auto_detect_bist=auto_detect_bist,
-    )
-    return scene, built_cell_pack, built_cell_name_pack
-
-
-def parse_def_with_cell_pack(
-    def_path: Path,
-    lef_macros: dict[str, dict[str, Any]],
-    *,
-    fp_ver: str,
-    prev_fp_ver: str | None = None,
-    design_stage: str | None = None,
-    tool_name: str | None = None,
-    net_ver: str | None = None,
-    revision: str | None = None,
-    layout: str | None = None,
-    eco_num: str | None = None,
-    scope_kind: str = "subblock",
-    bist_map: dict[str, dict[str, str | None] | str] | None = None,
-    macro_classifier: FloorplanMacroClassifier | None = None,
-    cell_classifier: FloorplanCellClassifier | None = None,
-    hierarchy_separator: str = "/",
-    grid_size: int = 64,
-    workers: int | None = None,
-    include_cell_pack: bool = True,
-    cell_hier_depth: int = 2,
-    auto_detect_bist: bool = True,
-) -> tuple[FloorplanScene, BuiltCellPack | None]:
-    """Backward-compatible DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None)`."""
-    scene, built_cell_pack, _ = parse_def_with_packs(
-        def_path,
-        lef_macros,
-        fp_ver=fp_ver,
-        prev_fp_ver=prev_fp_ver,
-        design_stage=design_stage,
-        tool_name=tool_name,
-        net_ver=net_ver,
-        revision=revision,
-        layout=layout,
-        eco_num=eco_num,
-        scope_kind=scope_kind,
-        bist_map=bist_map,
-        macro_classifier=macro_classifier,
-        cell_classifier=cell_classifier,
-        hierarchy_separator=hierarchy_separator,
-        grid_size=grid_size,
-        workers=workers,
-        include_cell_pack=include_cell_pack,
-        include_cell_name_pack=False,
-        cell_hier_depth=cell_hier_depth,
-        auto_detect_bist=auto_detect_bist,
-    )
-    return scene, built_cell_pack
-
-
-def parse_def_to_scene(
-    def_path: Path,
-    lef_macros: dict[str, dict[str, Any]],
-    *,
-    fp_ver: str,
-    prev_fp_ver: str | None = None,
-    design_stage: str | None = None,
-    tool_name: str | None = None,
-    net_ver: str | None = None,
-    revision: str | None = None,
-    layout: str | None = None,
-    eco_num: str | None = None,
-    scope_kind: str = "subblock",
-    bist_map: dict[str, dict[str, str | None] | str] | None = None,
-    macro_classifier: FloorplanMacroClassifier | None = None,
-    cell_classifier: FloorplanCellClassifier | None = None,
-    hierarchy_separator: str = "/",
-    grid_size: int = 64,
-    workers: int | None = None,
-    auto_detect_bist: bool = True,
-) -> FloorplanScene:
-    """Backward-compatible DEF(.gz) + LEF scene extractor returning `FloorplanScene` only."""
-    scene, _ = parse_def_with_cell_pack(
-        def_path,
-        lef_macros,
-        fp_ver=fp_ver,
-        prev_fp_ver=prev_fp_ver,
-        design_stage=design_stage,
-        tool_name=tool_name,
-        net_ver=net_ver,
-        revision=revision,
-        layout=layout,
-        eco_num=eco_num,
-        scope_kind=scope_kind,
-        bist_map=bist_map,
-        macro_classifier=macro_classifier,
-        cell_classifier=cell_classifier,
-        hierarchy_separator=hierarchy_separator,
-        grid_size=grid_size,
-        workers=workers,
-        include_cell_pack=False,
-        auto_detect_bist=auto_detect_bist,
-    )
-    return scene

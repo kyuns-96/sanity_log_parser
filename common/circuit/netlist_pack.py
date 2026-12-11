@@ -34,21 +34,17 @@ from .cell_meta import (
     PIN_DIR_TO_CODE,
     PIN_ROLE_TO_CODE,
 )
+from .storage_keys import CIRCUIT_FRAME_HEADER_SIZE, pack_circuit_frame, unpack_circuit_frame
 from .verilog_parser import ElaboratedNetlist
 
 NETLIST_PACK_MAGIC = b"DAFPNETL"
-NETLIST_PACK_HEADER = struct.Struct("<8sHHI")
-NETLIST_PACK_HEADER_SIZE = NETLIST_PACK_HEADER.size
+NETLIST_PACK_HEADER_SIZE = CIRCUIT_FRAME_HEADER_SIZE
 NETLIST_PACK_FORMAT = "design-atlas.circuit-netlist"
 NETLIST_PACK_FORMAT_VERSION = 1
 
 NETLIST_ARTIFACT_TYPE_INDEX = 1
 NETLIST_ARTIFACT_TYPE_PART = 2
 MAX_PART_BYTES = 3_400_000  # strictly <= 3.5 MiB artifact budget
-
-# Sentinel node-ref bit for top-level ports in CSR driver/load arrays:
-# Non-negative int >= 0 -> instance_id; negative int -(port_id + 1) -> port_id
-PORT_NODE_SENTINEL = -1
 
 
 class NetlistPartRef(BaseModel):
@@ -88,23 +84,16 @@ class NetlistPackIndex(BaseModel):
 
 
 def pack_netlist_frame(artifact_type: int, body: bytes) -> bytes:
-    return NETLIST_PACK_HEADER.pack(
-        NETLIST_PACK_MAGIC, NETLIST_PACK_FORMAT_VERSION, artifact_type, len(body)
-    ) + body
+    return pack_circuit_frame(NETLIST_PACK_MAGIC, NETLIST_PACK_FORMAT_VERSION, artifact_type, body)
 
 
 def unpack_netlist_frame(raw: bytes) -> tuple[int, int, bytes]:
-    if len(raw) < NETLIST_PACK_HEADER_SIZE:
-        raise ValueError("Netlist pack frame is truncated.")
-    magic, version, artifact_type, body_len = NETLIST_PACK_HEADER.unpack_from(raw, 0)
-    if magic != NETLIST_PACK_MAGIC:
-        raise ValueError("Invalid netlist pack magic header.")
-    if version != NETLIST_PACK_FORMAT_VERSION:
-        raise ValueError(f"Unsupported netlist pack version {version}.")
-    body = raw[NETLIST_PACK_HEADER_SIZE:]
-    if len(body) != body_len:
-        raise ValueError("Netlist pack frame body length mismatch.")
-    return version, artifact_type, body
+    return unpack_circuit_frame(
+        raw,
+        expected_magic=NETLIST_PACK_MAGIC,
+        expected_version=NETLIST_PACK_FORMAT_VERSION,
+        label="Netlist",
+    )
 
 
 def _encode_front_coded_strings(items: list[str]) -> bytes:

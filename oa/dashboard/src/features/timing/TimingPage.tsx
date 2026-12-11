@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Clock, Cpu, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
-import { useAtlas } from '@/features/atlas/atlasContext'
+import { useAtlasScopedProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -24,20 +24,8 @@ import './timing.css'
 type TimingTab = 'qor' | 'endpoints' | 'trend'
 
 export default function TimingPage() {
-  const atlas = useAtlas()!
+  const { atlas, projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
-  const projects = atlas.catalog?.projects || []
-
-  const [projectId, setProjectId] = useState(() => atlas.scope.projectId || projects[0]?.id || '')
-  useEffect(() => {
-    if (atlas.scope.projectId) setProjectId(atlas.scope.projectId)
-  }, [atlas.scope.projectId])
-  useEffect(() => {
-    if (!projectId && projects[0]) setProjectId(projects[0].id)
-  }, [projects, projectId])
-
-  const project = projects.find(p => p.id === projectId)
-  const areaProjectId = project?.area_id || ''
 
   const [workspace, setWorkspace] = useState<TimingWorkspaceResponse | null>(null)
   const [selectedBlockId, setSelectedBlockId] = useState('')

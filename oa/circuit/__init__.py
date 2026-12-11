@@ -3,7 +3,6 @@ from .ai_analyzer import SchematicAiAnalysisInput, analyze_cone_deterministic, a
 from .service import (
     CircuitBundle,
     CircuitConeRequest,
-    clear_circuit_cache,
     get_circuit_status,
     load_circuit_bundle,
     open_circuit_db_connection,
@@ -17,7 +16,6 @@ __all__ = [
     "SchematicAiAnalysisInput",
     "analyze_cone_deterministic",
     "analyze_cone_with_ai",
-    "clear_circuit_cache",
     "get_circuit_status",
     "load_circuit_bundle",
     "open_circuit_db_connection",

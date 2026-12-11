@@ -77,21 +77,6 @@ def project_meta_overrides(db) -> dict[str, dict[str, Any]]:
     return result
 
 
-def project_hidden_overrides(db) -> dict[str, dict[str, Any]]:
-    rows = db.execute(
-        "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s "
-        "ORDER BY COALESCE((payload->>'revision')::bigint, 0) ASC, created_at ASC, record_id ASC",
-        (PHIDE_PREFIX + "%",),
-    ).fetchall()
-    result: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        p = row["payload"] or {}
-        pid = p.get("project_id")
-        if pid and isinstance(p.get("hidden"), bool):
-            result[pid] = p
-    return result
-
-
 def _project_meta_and_hidden_overrides(db) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     rows = db.execute(
         "SELECT workspace_key, payload FROM {oa} WHERE record_type='WS_CONFIG' "
