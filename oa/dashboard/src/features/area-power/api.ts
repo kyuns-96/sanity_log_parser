@@ -4,7 +4,6 @@ import { z } from 'zod'
 export type Payload = Record<string, unknown>
 export interface Auth {
   actor: string
-  demo?: boolean
   request: <T>(path: string, body?: Payload | string, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<T>
 }
 export interface Filters { project_id: string; version_id: string; block_id: string; snapshot_id: string }

@@ -17,8 +17,8 @@ export function AreaTrackingAdmin() {
   const atlas = useAtlas()
   const action = useAction()
   const auth = useMemo<Auth>(
-    () => ({ actor: host.session?.reviewer || '', request: host.request, demo: atlas?.demo }),
-    [host.session?.reviewer, host.request, atlas?.demo],
+    () => ({ actor: host.session?.reviewer || '', request: host.request }),
+    [host.session?.reviewer, host.request],
   )
 
   const [fallbackCatalog, setFallbackCatalog] = useState<AtlasCatalog | null>(null)

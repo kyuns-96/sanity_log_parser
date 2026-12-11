@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Cable, LoaderCircle } from 'lucide-react'
-import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import {
   floorplanRequest,
   type FloorplanVersionDetail,
@@ -28,8 +27,6 @@ export interface TopBusPaneViewProps {
   targetBlockId?: string
   targetBlockName?: string
   targetDesignName?: string
-  demo: boolean
-  catalog: AtlasCatalog | null
   authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
   onSwitchToLayout?: () => void
   onResolvedBusColors?: (colorByBusName: Record<string, string>) => void
@@ -150,8 +147,6 @@ export function TopBusPaneView({
   targetBlockId,
   targetBlockName,
   targetDesignName,
-  demo,
-  catalog,
   authRequest,
   onSwitchToLayout,
   onResolvedBusColors,
@@ -170,8 +165,6 @@ export function TopBusPaneView({
     plan,
     setPlan,
     authRequest,
-    demo,
-    catalog,
     processName,
   })
   const { selectedInst, selectedSet, setSelectedInst, handleSelectedSetChange } = useTopSelectionSet()
@@ -191,7 +184,7 @@ export function TopBusPaneView({
 
   // Load TOP catalog -> resolve saved TOP plan or TOP DEF scene
   useEffect(() => {
-    if (!areaProjectId && !demo) {
+    if (!areaProjectId) {
       setPlan(null)
       setLoading(false)
       setError('')
@@ -203,15 +196,13 @@ export function TopBusPaneView({
     setError('')
     pendingAutoHydrateRef.current.clear()
 
-    const pid = areaProjectId || 'demo-proj'
+    const pid = areaProjectId
     const qs = processName ? `?process=${encodeURIComponent(processName)}` : ''
 
     ;(async () => {
       try {
         const topCat = await floorplanRequest<TopCatalogData>(
           authRequest,
-          demo,
-          catalog,
           `/projects/${encodeURIComponent(pid)}/top-catalog${qs}`,
           undefined,
           ctrl.signal,
@@ -232,8 +223,6 @@ export function TopBusPaneView({
         if (!resolved && latestTopFp) {
           const detail = await floorplanRequest<FloorplanVersionDetail>(
             authRequest,
-            demo,
-            catalog,
             `/versions/${encodeURIComponent(latestTopFp.id)}`,
             undefined,
             ctrl.signal,
@@ -266,7 +255,7 @@ export function TopBusPaneView({
       alive = false
       ctrl.abort()
     }
-  }, [areaProjectId, processName, demo, catalog, authRequest, pendingAutoHydrateRef, prepareAutoBoundPlan])
+  }, [areaProjectId, processName, authRequest, pendingAutoHydrateRef, prepareAutoBoundPlan])
 
   // Auto-select the current sub-block whenever plan or target block changes
   useEffect(() => {

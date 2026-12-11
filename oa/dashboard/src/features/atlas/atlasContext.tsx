@@ -14,7 +14,7 @@ export type UnboundArea = { id: string; project_id?: string | null; block_id?: s
 export type AtlasCatalog = { processes?: ProcessDefinition[]; product: string; local_mode: boolean; can_manage_catalog: boolean; area_enabled: boolean; area_status?: string; area_error?: string; projects: AtlasProject[]; unbound_area?: { projects: UnboundArea[]; blocks: UnboundArea[]; versions: UnboundArea[] }; bindable_area?: { projects: UnboundArea[]; blocks: UnboundArea[]; versions: UnboundArea[] } }
 export type AreaScope = { project_id: string; block_id: string | null; version_id: string | null; area_project_id: string; area_block_id: string | null; area_version_id: string | null }
 export type AtlasContextValue = {
-  demo: boolean; catalog: AtlasCatalog | null; scope: AtlasScope; routeSearch: string; loading: boolean; error: string;
+  catalog: AtlasCatalog | null; scope: AtlasScope; routeSearch: string; loading: boolean; error: string;
   includeHidden: boolean; setIncludeHidden: (value: boolean) => void;
   project?: AtlasProject; block?: AtlasBlock; version?: AtlasVersion; netVer: string; areaScope: AreaScope | null;
   reload: () => Promise<void>; selectScope: (scope: AtlasScope) => Promise<void>; selectNetVer: (netVer: string) => Promise<void>; href: (path: string) => string;
@@ -40,7 +40,7 @@ export function useAtlasScopedProject() {
   return { atlas, projects, projectId, setProjectId, project, areaProjectId }
 }
 
-export function AtlasProvider({ routeSearch, replaceRoute, children, demo = false }: { routeSearch: string; replaceRoute: (href: string) => void; children: ReactNode; demo?: boolean }) {
+export function AtlasProvider({ routeSearch, replaceRoute, children }: { routeSearch: string; replaceRoute: (href: string) => void; children: ReactNode }) {
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()
   const [catalog, setCatalog] = useState<AtlasCatalog | null>(null)
@@ -85,12 +85,11 @@ export function AtlasProvider({ routeSearch, replaceRoute, children, demo = fals
   }, [project, block, version, scope.blockId, scope.versionId])
   const href = useCallback((path: string) => {
     const target = new URL(appUrl(path), location.origin)
-    if (demo) target.searchParams.set('demo', '1')
     for (const [key, value] of Object.entries({ project: scope.projectId, block: scope.blockId, version: scope.versionId })) {
       if (value) target.searchParams.set(key, value); else target.searchParams.delete(key)
     }
     return target.pathname + target.search
-  }, [scope.projectId, scope.blockId, scope.versionId, demo])
+  }, [scope.projectId, scope.blockId, scope.versionId])
   const selectScope = useCallback(async (next: AtlasScope) => {
     if (next.projectId !== scope.projectId || next.blockId !== scope.blockId) setNetSelection({ projectId: '', blockId: '', netVer: '' })
     const target = new URL(location.href)
@@ -104,5 +103,5 @@ export function AtlasProvider({ routeSearch, replaceRoute, children, demo = fals
     setNetSelection({ projectId: scope.projectId, blockId: scope.blockId, netVer: next })
     await selectScope({ projectId: scope.projectId, blockId: scope.blockId, versionId: '' })
   }, [selectScope, scope.projectId, scope.blockId])
-  return <AtlasContext value={{ demo, catalog, scope, routeSearch, includeHidden, setIncludeHidden, project, block, version, netVer, areaScope, loading, error, reload, selectScope, selectNetVer, href, replaceRoute }}>{children}</AtlasContext>
+  return <AtlasContext value={{ catalog, scope, routeSearch, includeHidden, setIncludeHidden, project, block, version, netVer, areaScope, loading, error, reload, selectScope, selectNetVer, href, replaceRoute }}>{children}</AtlasContext>
 }

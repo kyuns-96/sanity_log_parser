@@ -1,19 +1,17 @@
 import { useEffect, type Dispatch, type SetStateAction } from 'react'
 import { type CtsPanelTab } from '../CtsAnalyzerDock'
 import { type DensityMapMode } from '../densityMap'
-import { buildDemoCellPackStore, loadCellPackStore, type CellPackStore } from '../cellPack'
+import { loadCellPackStore, type CellPackStore } from '../cellPack'
 import {
-  buildDemoCellNamePackStore,
   loadCellNamePackStore,
   type CellKindFilter,
   type CellNamePackStore,
   type ResolvedCellNameEntry,
 } from '../cellNamePack'
-import { buildDemoPinPackStore, loadPinPackStore, type PinPackStore } from '../pinPack'
-import { buildDemoRoutingPackStore, loadRoutingPackStore, type RoutingPackStore } from '../routingPack'
+import { loadPinPackStore, type PinPackStore } from '../pinPack'
+import { loadRoutingPackStore, type RoutingPackStore } from '../routingPack'
 import {
   DEFAULT_CTS_VIEW_STATE,
-  buildDemoCtsPackStore,
   loadCtsPackStore,
   type CtsPackStore,
   type CtsViewState,
@@ -98,7 +96,6 @@ function loadDisposableAsync<T extends { dispose: () => void }>(
 }
 
 export interface UseCoreFloorplanPackLoadersParams {
-  demo: boolean
   request: AuthRequestFn
   detail: FloorplanVersionDetail | null
   cellPackStore: CellPackStore | null
@@ -118,11 +115,9 @@ export interface UseCoreFloorplanPackLoadersParams {
   activeDensityMap: DensityMapMode
   extraRoutingNeed?: boolean
   setRoutingPackStore: Dispatch<SetStateAction<RoutingPackStore | null>>
-  requireCellPackSummaryInDemo?: boolean
 }
 
 export function useCoreFloorplanPackLoaders({
-  demo,
   request,
   detail,
   cellPackStore,
@@ -142,25 +137,15 @@ export function useCoreFloorplanPackLoaders({
   activeDensityMap,
   extraRoutingNeed = false,
   setRoutingPackStore,
-  requireCellPackSummaryInDemo = true,
 }: UseCoreFloorplanPackLoadersParams) {
   useEffect(() => {
     const cp = detail?.cell_pack
     const sc = detail?.scene
-    if (!sc || (requireCellPackSummaryInDemo ? !cp : (!demo && !cp))) {
+    if (!sc || !cp) {
       setCellPackLoading(false)
       replaceDisposable(setCellPackStore, null)
       return
     }
-    if (demo) {
-      setCellPackLoading(false)
-      const demoStore = buildDemoCellPackStore(sc)
-      replaceDisposable(setCellPackStore, demoStore)
-      return () => {
-        demoStore.dispose()
-      }
-    }
-    if (!cp) return
     const fetchBytes = createArtifactBytesFetcher(request)
     const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
     return loadDisposableAsync(
@@ -168,7 +153,7 @@ export function useCoreFloorplanPackLoaders({
       sig => loadCellPackStore(cp, fetchBytes, sig, fetchMultiSlices),
       setCellPackLoading,
     )
-  }, [demo, request, detail?.cell_pack, detail?.scene, requireCellPackSummaryInDemo])
+  }, [request, detail?.cell_pack, detail?.scene])
 
   useEffect(() => {
     if (!cellPackStore) {
@@ -212,23 +197,15 @@ export function useCoreFloorplanPackLoaders({
     }
   }, [cellPackStore])
 
-  const demoCellPackStore = demo ? cellPackStore : null
-
   useEffect(() => {
     const cnp = detail?.cell_name_pack
     const sc = detail?.scene
     setHighlightedCell(null)
     setCellKindFilter('all')
-    if (!sc || (!demo && !cnp)) {
+    if (!sc || !cnp) {
       replaceDisposable(setCellNamePackStore, null)
       return
     }
-    if (demo) {
-      const demoNames = buildDemoCellNamePackStore(sc, demoCellPackStore)
-      replaceDisposable(setCellNamePackStore, demoNames)
-      return () => demoNames.dispose()
-    }
-    if (!cnp) return
     const fetchBytes = createArtifactBytesFetcher(request)
     const fetchSlice = createArtifactSliceFetcher(request)
     const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
@@ -236,32 +213,22 @@ export function useCoreFloorplanPackLoaders({
       setCellNamePackStore,
       sig => loadCellNamePackStore(cnp, fetchBytes, fetchSlice, sig, fetchMultiSlices),
     )
-  }, [demo, request, detail?.cell_name_pack, detail?.scene, demoCellPackStore])
+  }, [request, detail?.cell_name_pack, detail?.scene])
 
   useEffect(() => {
     const pp = detail?.pin_pack
     const sc = detail?.scene
-    if (!sc || (!demo && !pp)) {
+    if (!sc || !pp) {
       replaceDisposable(setPinPackStore, null)
       return
     }
-    if (demo) {
-      if (!pp) {
-        replaceDisposable(setPinPackStore, null)
-        return
-      }
-      const demoPins = buildDemoPinPackStore(sc, demoCellPackStore)
-      replaceDisposable(setPinPackStore, demoPins)
-      return () => demoPins.dispose()
-    }
-    if (!pp) return
     const fetchBytes = createArtifactBytesFetcher(request)
     const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
     return loadDisposableAsync(
       setPinPackStore,
       sig => loadPinPackStore(pp, fetchBytes, sig, fetchMultiSlices),
     )
-  }, [demo, request, detail?.pin_pack, detail?.scene, demoCellPackStore])
+  }, [request, detail?.pin_pack, detail?.scene])
 
   useEffect(() => {
     const sc = detail?.scene
@@ -271,14 +238,6 @@ export function useCoreFloorplanPackLoaders({
     if (!sc || !ctsSummary) {
       setCtsPackLoading(false)
       setCtsPackStore(null)
-      return
-    }
-    if (demo) {
-      setCtsPackLoading(false)
-      const demoStore = buildDemoCtsPackStore(sc)
-      setCtsPackStore(demoStore)
-      const rec = demoStore.getRecommendedColorMode()
-      setCtsView(prev => (!prev.enabled && prev.colorBy === 'depth' ? { ...prev, colorBy: rec } : prev))
       return
     }
     const ctrl = new AbortController()
@@ -302,14 +261,14 @@ export function useCoreFloorplanPackLoaders({
     return () => {
       ctrl.abort()
     }
-  }, [demo, request, detail?.cts_pack, detail?.scene])
+  }, [request, detail?.cts_pack, detail?.scene])
 
   useEffect(() => {
     setRoutingPackRequested(false)
   }, [detail?.routing_pack?.pack_id])
 
   const routingPackNeeded = Boolean(
-    detail?.routing_pack && (demo || routingPackRequested || activeDensityMap === 'routing_density' || extraRoutingNeed),
+    detail?.routing_pack && (routingPackRequested || activeDensityMap === 'routing_density' || extraRoutingNeed),
   )
 
   useEffect(() => {
@@ -319,24 +278,19 @@ export function useCoreFloorplanPackLoaders({
       replaceDisposable(setRoutingPackStore, null)
       return
     }
-    if (demo) {
-      replaceDisposable(setRoutingPackStore, buildDemoRoutingPackStore(sc, rtgSummary.grid_cols || 512))
-      return
-    }
     const fetchBytes = createArtifactBytesFetcher(request)
     const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
     return loadDisposableAsync(
       setRoutingPackStore,
       sig => loadRoutingPackStore(rtgSummary, fetchBytes, sig, { fetchMultiSlices }),
     )
-  }, [demo, request, detail?.routing_pack, detail?.scene, routingPackNeeded])
+  }, [request, detail?.routing_pack, detail?.scene, routingPackNeeded])
 }
 
 export interface UseFloorplanPackLoadersParams {
   detail: FloorplanVersionDetail | null
   setCellPackLoading: Dispatch<SetStateAction<boolean>>
   setCellPackStore: Dispatch<SetStateAction<CellPackStore | null>>
-  atlas: import("@/features/atlas/atlasContext").AtlasContextValue
   auth: import("@/features/auth/useDashboardAuth").DashboardAuth
   cellPackStore: CellPackStore | null
   setCellPackStreaming: Dispatch<SetStateAction<boolean>>
@@ -366,7 +320,6 @@ export function useFloorplanPackLoaders({
   detail,
   setCellPackLoading,
   setCellPackStore,
-  atlas,
   auth,
   cellPackStore,
   setCellPackStreaming,
@@ -392,7 +345,6 @@ export function useFloorplanPackLoaders({
   setRoutingPackStore,
 }: UseFloorplanPackLoadersParams) {
   useCoreFloorplanPackLoaders({
-    demo: atlas.demo,
     request: auth.request,
     detail,
     cellPackStore,
@@ -416,7 +368,6 @@ export function useFloorplanPackLoaders({
     activeDensityMap,
     extraRoutingNeed: publishOpen,
     setRoutingPackStore,
-    requireCellPackSummaryInDemo: true,
   })
 
   useEffect(() => {
@@ -432,13 +383,6 @@ export function useFloorplanPackLoaders({
       replaceDisposable(setCompareCellPackStore, null)
       return
     }
-    if (atlas.demo) {
-      const demoStore = buildDemoCellPackStore(cmpScene)
-      replaceDisposable(setCompareCellPackStore, demoStore)
-      return () => {
-        demoStore.dispose()
-      }
-    }
     if (!cmpPack) {
       replaceDisposable(setCompareCellPackStore, null)
       return
@@ -449,5 +393,5 @@ export function useFloorplanPackLoaders({
       setCompareCellPackStore,
       sig => loadCellPackStore(cmpPack, fetchBytes, sig, fetchMultiSlices),
     )
-  }, [atlas.demo, auth.request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
+  }, [auth.request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
 }

@@ -1,5 +1,5 @@
 // Synthetic browser/server fixture for mode navigation. No company SDK, DB, or model.
-import { makeWorkspaceDemo } from '../../src/features/demo/workspaceDemo'
+import { makeWorkspaceDemo } from './demo/workspaceDemo'
 import { WorkspaceError } from '../../src/features/workspace/workspaceApi'
 import type { WorkspaceSession } from '../../src/features/workspace/workspaceApi'
 

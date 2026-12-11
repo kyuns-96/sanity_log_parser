@@ -356,9 +356,7 @@ def create_app(*, origins, static_dir=None, codex_service=None, mock_report_ids=
             return FileResponse(static_dir / "index.html", headers={"Cache-Control": "no-cache"})
 
         @app.get("/")
-        def home(request: Request):
-            if request.query_params.get("demo") == "1":
-                return FileResponse(static_dir / "index.html", headers={"Cache-Control": "no-cache"})
+        def home():
             return RedirectResponse("/workspace", status_code=307)
 
         # No legacy business API is enabled through this test deployment.

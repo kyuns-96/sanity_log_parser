@@ -8,7 +8,6 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from 'react'
-import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import { floorplanRequest } from './floorplanApi'
 import {
   hydrateAutoBoundSubblockWithBundle,
@@ -44,8 +43,6 @@ export interface UseTopSubblockBundlesOptions {
   setPlan: Dispatch<SetStateAction<TopFloorplanPlan | null>>
   planRef?: MutableRefObject<TopFloorplanPlan | null>
   authRequest: Parameters<typeof floorplanRequest>[0]
-  demo: boolean
-  catalog: AtlasCatalog | null
   processName?: string | null
   onLoadingFpIdChange?: Dispatch<SetStateAction<string>>
 }
@@ -55,8 +52,6 @@ export function useTopSubblockBundles({
   setPlan,
   planRef,
   authRequest,
-  demo,
-  catalog,
   processName,
   onLoadingFpIdChange,
 }: UseTopSubblockBundlesOptions) {
@@ -76,8 +71,6 @@ export function useTopSubblockBundles({
       const qs = processName ? `?process=${encodeURIComponent(processName)}` : ''
       const req = floorplanRequest<TopSubblockBundle>(
         authRequest,
-        demo,
-        catalog,
         `/versions/${encodeURIComponent(fpVersionId)}/top-subblock-bundle${qs}`,
       )
         .then(data => {
@@ -92,7 +85,7 @@ export function useTopSubblockBundles({
       inflightBundlesRef.current[fpVersionId] = req
       return req
     },
-    [authRequest, demo, catalog, processName, onLoadingFpIdChange],
+    [authRequest, processName, onLoadingFpIdChange],
   )
 
   const prepareAutoBoundPlan = useCallback(

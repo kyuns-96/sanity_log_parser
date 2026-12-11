@@ -3,7 +3,7 @@ import { type CellKindFilter, type ResolvedCellNameEntry } from '../cellNamePack
 import { CTS_SINK_FLAG_MACRO_CLK } from '../ctsPack'
 import { resolveLegacyCtsSinkNames } from '../ctsLegacySinkNames'
 import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
-import { buildDemoNetRouteRenderBuffer, fetchNetRouteDiffBinary } from '../netRoutePack'
+import { fetchNetRouteDiffBinary } from '../netRoutePack'
 import { MAX_QUERY_LIMIT, type FloorplanQuery } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
 import { runFloorplanQuery } from './queryRunnerSync'
@@ -363,30 +363,6 @@ async function runGetNetsQueryAsync(
     const remaining = limit - rows.length
     if (!pane.hasNetRoutePack) {
       signalPackMissing = true
-    } else if (host.demo) {
-      const literalPrefix = (query.pattern || '').replace(/[*?].*$/, '').trim()
-      const buf = buildDemoNetRouteRenderBuffer(pane.scene.die_bbox, 'routes', {
-        bboxUm: query.bbox,
-        prefix: literalPrefix || undefined,
-      })
-      const names = (buf.meta.sample_nets || []).filter(n => !matcher || matcher(n)).slice(0, remaining)
-      const [dx0, dy0, dx1, dy1] = query.bbox ?? pane.scene.die_bbox
-      const cx = Number(((dx0 + dx1) * 0.5).toFixed(1))
-      const cy = Number(((dy0 + dy1) * 0.5).toFixed(1))
-      const demoLayers = query.layer ? [query.layer.toUpperCase()] : buf.meta.metal_layers.slice(1, 5)
-      for (const nm of names) {
-        signalCount++
-        rows.push({
-          name: nm,
-          net_type: 'signal',
-          layers: demoLayers.join(','),
-          center: [cx, cy],
-          bbox: [Number(dx0.toFixed(1)), Number(dy0.toFixed(1)), Number(dx1.toFixed(1)), Number(dy1.toFixed(1))],
-        })
-        if (focusTargets.length < 8) {
-          focusTargets.push({ label: nm, bbox: [dx0, dy0, dx1, dy1], paneId: pane.paneId })
-        }
-      }
     } else if (host.authRequest && pane.fpId) {
       try {
         const rawPat = (query.pattern || '').trim()
@@ -667,7 +643,7 @@ async function runNetRoutesDiffQueryAsync(
   }
   const fpId = pane.fpId || host.selectedFpId
   const cmpId = host.compareFpId
-  if (!host.demo && (!fpId || !cmpId || !host.authRequest)) {
+  if (!fpId || !cmpId || !host.authRequest) {
     return {
       queryType: query.type,
       title: 'Net Routes ECO Diff',
@@ -676,15 +652,13 @@ async function runNetRoutesDiffQueryAsync(
     }
   }
   try {
-    const buf = host.demo
-      ? buildDemoNetRouteRenderBuffer(pane.scene.die_bbox, 'diff')
-      : await fetchNetRouteDiffBinary(
-          host.authRequest!,
-          fpId,
-          cmpId,
-          { maxChangedNets: 500, maxSegments: 60_000, includeVias: false },
-          signal,
-        )
+    const buf = await fetchNetRouteDiffBinary(
+      host.authRequest,
+      fpId,
+      cmpId,
+      { maxChangedNets: 500, maxSegments: 60_000, includeVias: false },
+      signal,
+    )
     let nets = buf.meta.changed_nets || []
     if (query.statusFilter && query.statusFilter !== 'all') {
       nets = nets.filter(n => n.status === query.statusFilter)

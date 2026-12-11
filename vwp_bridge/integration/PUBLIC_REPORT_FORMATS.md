@@ -76,14 +76,9 @@ TOP 3명은 각자의 프로젝트를, 나머지 7명은 배정 블록을 조회
 
 ```bash
 .venv/bin/python tools/build_public_preview.py --pg-bin /path/to/postgresql/bin --count 1000
-cd oa/dashboard
-npm ci
-npm run build
-npm run dev
 ```
 
-주소: `http://127.0.0.1:5173/?demo=1&dataset=reports`.
-배포된 static `dist/`에서도 같은 query를 사용한다. 신규 개발 포트가 필요하면 `npm run dev -- --port 5188`처럼 지정한다.
+생성 결과는 JSON 파일이며 Git에 포함하지 않는다. 이를 보여 주던 브라우저 미리보기 화면은 제거되었다.
 
 생성기는 매번 새 로컬 소켓/SCRAM PostgreSQL 인스턴스와 제한된 VWP/OA 계정을 사용한다.
 `collect → 초기 파서 → VWP evidence/DB queue → OA 수신/저장 → DB 재조회`를 실행하고 원래 payload와 저장 payload가 같은지 확인한다.

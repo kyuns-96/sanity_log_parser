@@ -16,7 +16,6 @@ export interface UseViewerPresetsAndReuseParams {
   activeIsTop: boolean
   checklistVerdicts: ChecklistVerdict[]
   auth: import("@/features/auth/useDashboardAuth").DashboardAuth
-  atlas: import("@/features/atlas/atlasContext").AtlasContextValue
   setWorkspace: import("react").Dispatch<import("react").SetStateAction<FloorplanWorkspaceData | null>>
   checklistViews: Record<string, ChecklistViewConfig[]>
   customViews: ChecklistViewConfig[]
@@ -67,7 +66,6 @@ export function useViewerPresetsAndReuse({
   activeIsTop,
   checklistVerdicts,
   auth,
-  atlas,
   setWorkspace,
   checklistViews,
   customViews,
@@ -148,8 +146,6 @@ export function useViewerPresetsAndReuse({
       if (report.templateApplied) {
         const savedTpl = await floorplanRequest<FloorplanWorkspaceData['checklist_template']>(
           auth.request,
-          atlas.demo,
-          atlas.catalog,
           `/projects/${encodeURIComponent(workspace.project_id)}/checklist-template`,
           {
             top_items: nextTop,
@@ -252,7 +248,7 @@ export function useViewerPresetsAndReuse({
 
     // 3) Optionally persist review right away with the freshly rebound state
     if (payload.saveReviewAfter && selectedFpId) {
-      await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(selectedFpId)}/review`, {
+      await floorplanRequest(auth.request, `/versions/${encodeURIComponent(selectedFpId)}/review`, {
         overall_verdict: overallVerdict,
         summary_note: summaryNote,
         checklist: checklistVerdicts,
@@ -350,8 +346,6 @@ export function useViewerPresetsAndReuse({
 
     const res = await floorplanRequest<{ preset: ViewerPreset; revision: number }>(
       auth.request,
-      atlas.demo,
-      atlas.catalog,
       '/viewer-presets',
       {
         scope: input.scope,
@@ -382,8 +376,6 @@ export function useViewerPresetsAndReuse({
   async function handleDeleteViewerPreset(preset: ViewerPreset): Promise<void> {
     await floorplanRequest(
       auth.request,
-      atlas.demo,
-      atlas.catalog,
       `/viewer-presets/${encodeURIComponent(preset.id)}/delete`,
       { scope: preset.scope },
     )

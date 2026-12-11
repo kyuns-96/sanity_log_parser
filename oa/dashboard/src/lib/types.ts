@@ -1,7 +1,6 @@
 export type Coverage = { expected: number; reviewed: number; approved_na: number; unresolved: number; missing: number; review_status: string; check_status: string; global_blockers: string[] }
 export type Decision = { review_unit_id?: string; unit_id?: string; reviewer: string; conclusion: string; reason: string; reviewed_at?: string }
-export type DemoReport = { summary: string; text: string | null; sources: { title: string; url: string; section: string }[] }
-export type Unit = { review_unit_id: string; item_id: string; report: string; check_status: string; parse_status: string; execution_status: string; applicable: boolean; analysis_ready: boolean; blockers: string[]; record_count: number; evaluated_count: number; rule_version: string; parser?: string; evaluation?: Record<string, unknown>; condition?: Record<string, unknown>; identity_fields?: string[]; decision?: Decision | null; demo_report?: DemoReport }
+export type Unit = { review_unit_id: string; item_id: string; report: string; check_status: string; parse_status: string; execution_status: string; applicable: boolean; analysis_ready: boolean; blockers: string[]; record_count: number; evaluated_count: number; rule_version: string; parser?: string; evaluation?: Record<string, unknown>; condition?: Record<string, unknown>; identity_fields?: string[]; decision?: Decision | null }
 export type Bundle = { bundle_id: string; project: string; design?: string; run_id: string; created_at: string; review_revision: number; coverage: Coverage }
 export type ResourcePermissions = { can_review: boolean; can_cluster: boolean; can_request_evidence: boolean; can_receive_evidence: boolean }
 export type Detail = { bundle_id: string; run: { run_id: string; project: string; design: string; stage: string; tool: string; tool_version: string }; review_revision: number; coverage: Coverage; units: Unit[]; unit_total: number; unit_offset: number; unit_limit: number; history: { revision: number; actor: string; decisions: Decision[] }[]; history_total: number; context: { ai: { status: string } }; permissions?: ResourcePermissions }
@@ -11,5 +10,4 @@ export type EvidenceRequest = { request_id: string; review_unit_id: string; reco
 export type Evidence = { result: string; records: { record_id: string; raw: string; raw_truncated: boolean }[]; record_count: number }
 export type Page<T> = { items: T[]; total: number; offset: number; limit: number }
 export type AuthConfig = { mode: 'local_token' | 'sso'; login_url: '/auth/login' | null; logout_url: '/auth/logout' | null; logout_method: 'POST' | null }
-// Identity fields are optional only for existing browser-demo fixtures.
 export type Session = { user_id?: string; reviewer: string; auth_method?: 'local_token' | 'sso'; authorization_ready?: boolean; is_admin?: boolean; can_read_business?: boolean; can_receive?: boolean; access_mode: string; writable: boolean; notice: string }

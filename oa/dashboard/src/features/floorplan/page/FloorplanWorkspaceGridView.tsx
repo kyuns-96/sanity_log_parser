@@ -701,8 +701,6 @@ export function FloorplanWorkspaceGridView({
                     targetBlockId={selectedBlockId}
                     targetBlockName={blocks.find(b => (b.area_id || b.id) === selectedBlockId)?.name || ''}
                     targetDesignName={detail?.fp_version.design_name || ''}
-                    demo={atlas.demo}
-                    catalog={atlas.catalog}
                     authRequest={auth.request}
                     onSwitchToLayout={() => setPrimaryPaneMode('layout')}
                     onResolvedBusColors={onTopBusResolvedColors}
@@ -809,7 +807,6 @@ export function FloorplanWorkspaceGridView({
                     netRoutePackSummary={detail.net_route_pack ?? null}
                     compareHasNetRoutePack={Boolean(detail.compare_fp_version?.net_route_pack || detail.compare_fp_version?.has_net_route_pack)}
                     authRequest={auth.request}
-                    demoMode={atlas.demo}
                     ctsView={ctsView}
                     onCtsViewChange={handleCtsViewChange}
                     ctsDockOpen={!isSecondaryFocused && isCtsPanelActive && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree') && !(isFullscreen && floatingNavCollapsed)}
@@ -983,8 +980,6 @@ export function FloorplanWorkspaceGridView({
                       isFullscreen={isFullscreen}
                       floatingNavCollapsed={floatingNavCollapsed}
                       projects={projects}
-                      demo={atlas.demo}
-                      catalog={atlas.catalog}
                       authRequest={auth.request}
                       initialSource={initSrc}
                       onFocus={() => focusPane(leaf.paneId)}
@@ -1035,7 +1030,6 @@ export function FloorplanWorkspaceGridView({
                 onFocus={() => bringFloatingPanelToFront('ai')}
                 onInteractingChange={setAiInteracting}
                 authRequest={auth.request}
-                demo={atlas.demo}
                 areaProjectId={areaProjectId || undefined}
                 hasCtsPack={Boolean(isSecondaryFocused ? focusedSecondaryBinding!.ctsPackStore : ctsPackStore)}
                 hasRoutingPack={Boolean(detail?.routing_pack || routingPackStore)}

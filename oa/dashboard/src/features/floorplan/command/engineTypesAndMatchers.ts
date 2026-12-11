@@ -108,7 +108,6 @@ export interface FloorplanCommandHost {
   blockName: string
   isTop: boolean
   canWrite: boolean
-  demo?: boolean
   authRequest?: <T>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<T>
   detail: FloorplanVersionDetail | null
   versions: FloorplanVersionSummary[]
@@ -774,7 +773,7 @@ export function resolveVersionByStepOrId(
   }
   if (best) return { id: best.id, label: best.label }
 
-  // Fallback: sibling_steps that might not be in host.versions (e.g. demo or synthetic payloads)
+  // Fallback: sibling_steps that might not be in host.versions (e.g. synthetic payloads)
   const siblings = host.detail?.sibling_steps || []
   for (const st of siblings) {
     const stage = (st.step || '').toLowerCase()

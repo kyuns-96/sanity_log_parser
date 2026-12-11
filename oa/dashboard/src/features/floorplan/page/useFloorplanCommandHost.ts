@@ -62,7 +62,6 @@ export interface UseFloorplanCommandHostParams {
   selectedBlock: import("@/features/atlas/atlasContext").AtlasBlock | undefined
   activeIsTop: boolean
   canWrite: boolean
-  atlas: import("@/features/atlas/atlasContext").AtlasContextValue
   auth: import("@/features/auth/useDashboardAuth").DashboardAuth
   workspace: FloorplanWorkspaceData | null
   compareFpId: string
@@ -225,7 +224,6 @@ export function useFloorplanCommandHost({
   selectedBlock,
   activeIsTop,
   canWrite,
-  atlas,
   auth,
   workspace,
   compareFpId,
@@ -405,7 +403,6 @@ export function useFloorplanCommandHost({
     blockName: selectedBlock?.name || '',
     isTop: activeIsTop,
     canWrite,
-    demo: atlas.demo,
     authRequest: auth.request,
     detail,
     versions: workspace?.versions || [],

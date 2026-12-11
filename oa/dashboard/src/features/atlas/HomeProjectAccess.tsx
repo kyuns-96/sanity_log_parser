@@ -133,7 +133,6 @@ export function HomeAccessSummaryBar({
   error,
   counts,
   isAdmin,
-  demo,
   activeFilter,
   onFilterChange,
   onOpenHistory,
@@ -145,7 +144,6 @@ export function HomeAccessSummaryBar({
   error: string
   counts: ReturnType<typeof buildProjectAccessState>['counts']
   isAdmin: boolean
-  demo: boolean
   activeFilter: ProjectFilterKind
   onFilterChange: (next: ProjectFilterKind) => void
   onOpenHistory: (tab?: 'grants' | 'requests') => void
@@ -198,7 +196,6 @@ export function HomeAccessSummaryBar({
           <div className="atlas-access-bar-copy">
             <div className="atlas-access-bar-title-row">
               <strong>{headline}</strong>
-              {demo && <span className="atlas-access-pill is-neutral">합성 데모</span>}
               {hasProjects && (
                 <div className="atlas-access-chips" role="group" aria-label="내 권한 요약">
                   <span className="atlas-access-pill is-neutral">배정 프로젝트 0개</span>
@@ -327,7 +324,6 @@ export function PermissionRequestDialog({
   initialProjectId,
   requestableEntries,
   excludedCount,
-  demo,
   submitRequest,
   onAccessUpdated,
   onClose,
@@ -336,7 +332,6 @@ export function PermissionRequestDialog({
   initialProjectId: string | null
   requestableEntries: ProjectAccessEntry[]
   excludedCount: number
-  demo: boolean
   submitRequest: (projectId: string, requestId: string, reason: string) => Promise<MyAccess>
   onAccessUpdated?: (latestAccess: MyAccess) => void
   onClose: () => void
@@ -457,9 +452,7 @@ export function PermissionRequestDialog({
               : '프로젝트 멤버 권한 신청'}
           </DialogTitle>
           <DialogDescription>
-            {demo
-              ? '합성 데모(현재 탭 메모리)에서 권한 신청 흐름을 체험합니다. 실제 서버나 권한에는 반영되지 않습니다.'
-              : '승인되면 선택한 프로젝트의 모든 블록에서 Floorplan·Area/Power·Timing·Sanity 자료 조회 및 검토·수정을 수행할 수 있습니다.'}
+            승인되면 선택한 프로젝트의 모든 블록에서 Floorplan·Area/Power·Timing·Sanity 자료 조회 및 검토·수정을 수행할 수 있습니다.
           </DialogDescription>
         </DialogHeader>
 
@@ -651,7 +644,6 @@ export function MyAccessDialog({
   reviewer,
   userId,
   isAdmin,
-  demo,
   projects,
   myAccess,
   accessState,
@@ -667,7 +659,6 @@ export function MyAccessDialog({
   reviewer: string
   userId: string
   isAdmin: boolean
-  demo: boolean
   projects: AtlasProject[]
   myAccess: MyAccess | null
   accessState: ReturnType<typeof buildProjectAccessState>
@@ -743,7 +734,7 @@ export function MyAccessDialog({
             <div>
               <DialogTitle>내 권한 · 신청 현황</DialogTitle>
               <DialogDescription>
-                <strong>{reviewer}</strong>{userId && <> <code>{userId}</code></>} · {demo ? '합성 데모 계정' : isAdmin ? '서비스 관리자' : 'SSO 계정'}
+                <strong>{reviewer}</strong>{userId && <> <code>{userId}</code></>} · {isAdmin ? '서비스 관리자' : 'SSO 계정'}
               </DialogDescription>
             </div>
             <button
@@ -888,7 +879,7 @@ export function MyAccessDialog({
 
         <div className="atlas-access-dialog-footer">
           <div className="atlas-actions">
-            {isAdmin && !demo && (
+            {isAdmin && (
               <button type="button" className="atlas-button secondary" onClick={() => { onClose(); onOpenAdmin() }}>
                 <Settings2 size={14} />서비스 · 권한 관리
               </button>

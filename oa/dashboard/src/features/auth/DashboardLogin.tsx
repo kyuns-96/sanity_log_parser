@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowRight, LoaderCircle, LockKeyhole, LogOut, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react'
+import { ArrowRight, LoaderCircle, LockKeyhole, LogOut, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
@@ -48,11 +48,6 @@ export function DashboardLogin({ config, session, checking, signingOut, error, a
           </> : null}
         {!checking && (session || !config || config.mode === 'sso') && <Button className="w-full" variant="outline" disabled={signingOut} onClick={onRetry}><RefreshCw />연결 상태 다시 확인</Button>}
         </div>
-        {!session && <>
-          <div className="login-divider"><span>데모</span></div>
-          <Button variant="outline" className="w-full" onClick={() => location.assign(appUrl('/?demo=1'))}><Sparkles />데모 열기</Button>
-          <p className="tiny">합성 데이터만 사용하며 실제 데이터에는 반영되지 않습니다.</p>
-        </>}
       </div>
     </main>
   </div>

@@ -249,13 +249,12 @@ export default function VersionInventoryPage() {
     url.searchParams.set('block', item.block_id)
     url.searchParams.set('version', item.version_id)
     if (step) url.searchParams.set('step', step)
-    if (atlas.demo) url.searchParams.set('demo', '1')
     await navigate(url.pathname + url.search, auth.session?.user_id).catch(cause => setError(String(cause)))
   }
 
   const currentProject = projects.find(p => p.id === selectedProjectId)
   const blocks = currentProject?.blocks || []
-  const isSSO = auth.session?.auth_method === 'sso' && !atlas.demo
+  const isSSO = auth.session?.auth_method === 'sso'
   const canWrite = Boolean(data?.project.can_write || data?.project.can_manage)
   const logsPage = catalog?.local_mode ? 'review' : 'workbench'
 
@@ -546,7 +545,7 @@ export default function VersionInventoryPage() {
                                           <Button size="sm" variant="ghost" aria-label="원본 gzip 다운로드" onClick={() => void downloadUpload(u)}>
                                             <Download size={14} />
                                           </Button>
-                                          {canWrite && !atlas.demo && (
+                                          {canWrite && (
                                             <Button size="sm" variant="ghost" aria-label="Area 기준 CSV 삭제" onClick={() => setDeletingUpload(u)}>
                                               <Trash2 size={14} />
                                             </Button>
@@ -585,7 +584,7 @@ export default function VersionInventoryPage() {
                                           <Button size="sm" variant="ghost" aria-label="병합 CSV gzip 다운로드" onClick={() => void downloadUpload(u)}>
                                             <Download size={14} />
                                           </Button>
-                                          {canWrite && !atlas.demo && (
+                                          {canWrite && (
                                             <Button size="sm" variant="ghost" aria-label="Power 레이어 CSV 삭제" onClick={() => setDeletingUpload(u)}>
                                               <Trash2 size={14} />
                                             </Button>

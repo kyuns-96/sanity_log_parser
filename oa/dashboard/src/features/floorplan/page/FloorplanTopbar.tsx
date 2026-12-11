@@ -35,7 +35,6 @@ export interface CompareKpiDelta {
 
 export interface FloorplanTopbarProps {
   atlas: {
-    demo: boolean
     scope: { projectId: string; blockId: string; versionId: string }
     selectScope: (next: { projectId: string; blockId: string; versionId: string }) => Promise<void> | void
   }
@@ -140,7 +139,7 @@ export function FloorplanTopbar({
     : []
   const activeStageItem = stageItems.find(item => item.isActive)
   const showReuseItem = Boolean(workspace && !showTopPlannerWorkspace)
-  const showTopReviewItem = Boolean(!activeIsTop && blankTopSpec === null && project && (areaProjectId || atlas.demo))
+  const showTopReviewItem = Boolean(!activeIsTop && blankTopSpec === null && project && areaProjectId)
   const openTopPlanner = () => {
     if (isSplit) handleUnsplitAll()
     setTopReviewMode('planner')
@@ -387,7 +386,7 @@ export function FloorplanTopbar({
                 임시 DB 우회 모드
               </Badge>
             )}
-            {(activeIsTop || blankTopSpec !== null) && project && (areaProjectId || atlas.demo) && (
+            {(activeIsTop || blankTopSpec !== null) && project && areaProjectId && (
               <div className="fp-top-mode-toggle" role="group" aria-label="TOP 뷰 모드 전환">
                 <button
                   type="button"

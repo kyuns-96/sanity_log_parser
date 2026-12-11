@@ -351,7 +351,6 @@ export interface AiCommandBarShellProps<
   onFocus?: () => void
   onInteractingChange?: (interacting: boolean) => void
   authRequest: FloorplanAuthRequestFn
-  demo: boolean
   areaProjectId?: string
   canWrite: boolean
   targetBadge: ReactNode
@@ -510,7 +509,6 @@ export function AiCommandBarShell<
   onFocus,
   onInteractingChange,
   authRequest,
-  demo,
   areaProjectId,
   canWrite,
   targetBadge,
@@ -612,19 +610,7 @@ export function AiCommandBarShell<
   const feedRef = useRef<HTMLDivElement | null>(null)
   const abortCtrlRef = useRef<AbortController | null>(null)
 
-  const loadOaModels = useCallback(async (opts?: { force?: boolean }) => {
-    if (demo && !opts?.force) {
-      setModelsInfo({
-        available: false,
-        connections: [],
-        default_connection_id: null,
-        default_model_id: null,
-        legacy_env_ready: false,
-        legacy_models: [],
-        notice: 'AI_NOT_CONFIGURED',
-      })
-      return
-    }
+  const loadOaModels = useCallback(async () => {
     setModelsLoading(true)
     try {
       const info = await authRequest<OaFloorplanModelsResponse>('/api/floorplan/ai/models')
@@ -653,7 +639,7 @@ export function AiCommandBarShell<
     } finally {
       setModelsLoading(false)
     }
-  }, [authRequest, demo])
+  }, [authRequest])
 
   useEffect(() => {
     void loadOaModels()
@@ -1145,7 +1131,7 @@ export function AiCommandBarShell<
         if (collapsed) onToggleCollapse()
         requestAnimationFrame(() => textareaRef.current?.focus())
       },
-      refreshOaModels: () => loadOaModels({ force: true }),
+      refreshOaModels: () => loadOaModels(),
     })
     return () => {
       onBindWindowAgent(null)
@@ -1313,18 +1299,16 @@ export function AiCommandBarShell<
               </>
             )}
 
-            {!demo && (
-              <button
-                type="button"
-                className="fp-ai-mini-btn"
-                disabled={modelsLoading || busy}
-                title="OA AI 모델 목록 새로고침"
-                aria-label="OA AI 모델 목록 새로고침"
-                onClick={() => void loadOaModels({ force: true })}
-              >
-                <RefreshCw size={11} className={modelsLoading ? 'spin' : undefined} aria-hidden="true" />
-              </button>
-            )}
+            <button
+              type="button"
+              className="fp-ai-mini-btn"
+              disabled={modelsLoading || busy}
+              title="OA AI 모델 목록 새로고침"
+              aria-label="OA AI 모델 목록 새로고침"
+              onClick={() => void loadOaModels()}
+            >
+              <RefreshCw size={11} className={modelsLoading ? 'spin' : undefined} aria-hidden="true" />
+            </button>
           </div>
 
           <div className="fp-ai-subbar-actions">

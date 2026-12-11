@@ -173,7 +173,7 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
   }
 
   async function saveHumanFeedback(item: TriageItem, patch: { verdict_override?: 'expected' | 'unexpected' | 'needs_review' | 'minor' | null; excluded_from_mail?: boolean; note?: string }) {
-    if (!item.id || !canWrite || auth.demo) return
+    if (!item.id || !canWrite) return
     const prev = object(item.human_review)
     const nextOverride = patch.verdict_override !== undefined ? patch.verdict_override : ((text(prev.verdict_override) || null) as 'expected' | 'unexpected' | 'needs_review' | 'minor' | null)
     const nextExcluded = patch.excluded_from_mail !== undefined ? patch.excluded_from_mail : Boolean(prev.excluded_from_mail)
@@ -270,7 +270,7 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
             <MapPin size={12} />도면
           </Button>
         )}
-        {canWrite && !auth.demo && item.id && dispVerdict !== 'expected' && (
+        {canWrite && item.id && dispVerdict !== 'expected' && (
           <Button variant="ghost" size="xs" onClick={() => void action.run(() => saveHumanFeedback(item, { verdict_override: 'expected' }), '사람 확정(설명됨)으로 저장했습니다.')} title="확인 완료 — 설명됨으로 확정">
             <Check size={12} />설명됨 확정
           </Button>
@@ -290,7 +290,6 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
       {canWrite && selectedRun?.can_delete && <AnalysisDelete key={runId} auth={auth} id={runId} active={isActive}
         onDeleted={() => { setRunId(''); setResult(null); onItems([]); setHistoryVersion(v => v + 1) }} />}
     </div>
-    {auth.demo && <p className="notice">합성 데모는 AI와 메일을 호출하지 않습니다. 후보 선별만 보여 주고 판정은 모두 확인 필요로 남깁니다.</p>}
     {!canWrite && <p className="notice">조회 전용 · AI 분석 실행과 메일 발송에는 프로젝트 멤버 권한이 필요합니다.</p>}
     {action.feedback}
     {loadError && <div className="notice error" role="alert">{loadError}</div>}

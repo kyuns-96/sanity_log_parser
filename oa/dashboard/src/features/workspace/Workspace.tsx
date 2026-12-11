@@ -20,7 +20,6 @@ import { productionWorkbench, reportDisplayName, WorkspaceError, toolResultStatu
 import type { ReviewCase, WorkspaceEvent, WorkspaceOverview, WorkspacePor, WorkspaceReport, WorkspaceReports, WorkspaceSession, WorkspaceVersion, WorkspaceVersions } from './workspaceApi'
 import AIJobsButton from '@/features/ai/AIJobsButton'
 import WorkspaceWorkbench from './WorkspaceWorkbench'
-import WorkspaceDemoBanner from './WorkspaceDemoBanner'
 import { WorkspaceReportDialog } from './WorkspaceReportDialog'
 import PersonalAiToken from '@/features/ai/PersonalAiToken'
 import SubmissionIntake from './SubmissionIntake'
@@ -98,23 +97,18 @@ export default function Workspace({ routeSearch, initialSession }: { routeSearch
     finally { setBusy(false) }
   }
   if (checking) return atlas ? <Loading /> : <div className="ws-session-loading ws-studio-session"><WorkspaceBrand /><Loading /></div>
-  if (session) return <WorkspacePage key={session.user.id} session={session} routeSearch={atlas?.routeSearch ?? routeSearch} onDemoAccount={async username => {
-    const value = await request<WorkspaceSession>('/demo/account', { body: { username } })
-    history.replaceState(null, '', `${location.pathname}?demo=1`)
-    setSession(value)
-  }} onExpired={() => { setSession(null); setError('로그인 세션이 만료되었습니다. 다시 연결해 주세요.') }} onLogout={() => { setSession(null); setError('') }} />
+  if (session) return <WorkspacePage key={session.user.id} session={session} routeSearch={atlas?.routeSearch ?? routeSearch} onExpired={() => { setSession(null); setError('로그인 세션이 만료되었습니다. 다시 연결해 주세요.') }} onLogout={() => { setSession(null); setError('') }} />
   if (atlas) return <section className="ws-empty"><h1>Sanity 검토에 연결할 수 없습니다.</h1><p role="alert">{error || '운영 Sanity 검토는 권한이 확인된 SSO 세션이 필요합니다. 로컬 토큰은 지원하지 않습니다.'}</p><Button asChild><a href={appUrl('/')}>홈에서 프로젝트·권한 확인<ArrowRight size={15} /></a></Button></section>
   if (production) return <div className="ws-session-loading ws-studio-session"><WorkspaceBrand /><h1>AI 검토 워크스페이스</h1><p role="alert">{error || 'SSO 로그인 후 접근할 수 있습니다.'}</p><Button asChild><a href={appUrl('/')}>포털에서 로그인·권한 확인<ArrowRight size={15} /></a></Button></div>
   return <div className="ws-login ws-studio-login">
     <section className="ws-login-story"><WorkspaceBrand /><div><Badge variant="outline">AI 검토 워크스페이스</Badge><h1>분류부터 판정까지,<br />근거를 이어갑니다.</h1><p>AI의 제안을 검토하고 사람이 확정한 판단을<br />다음 보고서의 참고 사례로 쌓습니다.</p><div className="ws-login-steps"><span><b>01</b>로그 분류</span><span><b>02</b>그룹별 판정</span><span><b>03</b>사람의 확정</span></div></div><small>합성 검사 자료 · 독립 테스트 환경</small></section>
-    <main className="ws-login-main"><div className="color-mode-login"><ColorModeControl /></div><div className="ws-login-form"><Badge variant="secondary">테스트 환경</Badge><h2>워크스페이스에 로그인</h2><p>배정된 프로젝트와 블록의 검사 결과를 확인합니다.</p>{error && <p className="ws-error" role="alert">{error}</p>}<form onSubmit={login}><label htmlFor="ws-username">사용자 ID</label><Input id="ws-username" autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} required /><label htmlFor="ws-password">비밀번호</label><Input id="ws-password" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /><Button type="submit" disabled={busy || !password}>{busy ? '연결 중…' : '로그인'}<ArrowRight /></Button></form><details className="ws-account-help"><summary>테스트 계정 안내 <ChevronDown size={14} /></summary><p>공용 테스트 비밀번호 <code>sanity-workspace</code></p><dl><div><dt>user04 · 정민수</dt><dd>Atlas CPU · Cygnus GPU 담당</dd></div><div><dt>user01 · 이서연</dt><dd>Atlas TOP · 모든 블록 조회</dd></div><div><dt>user02 / user03</dt><dd>Boreal / Cygnus TOP</dd></div><div><dt>user05 ~ user10</dt><dd>각 배정 블록 담당자</dd></div></dl></details><Button variant="outline" className="ws-login-demo" onClick={() => location.assign(appUrl('/workspace?demo=1'))}>데모 둘러보기<ArrowRight size={15} /></Button><p className="ws-login-note">계정과 검사 자료는 예시입니다.<br />이 환경의 PoR과 변경 이력은 서버에 저장됩니다.</p></div><footer>테스트 로그인 · 운영 SSO와 별도 환경</footer></main>
+    <main className="ws-login-main"><div className="color-mode-login"><ColorModeControl /></div><div className="ws-login-form"><Badge variant="secondary">테스트 환경</Badge><h2>워크스페이스에 로그인</h2><p>배정된 프로젝트와 블록의 검사 결과를 확인합니다.</p>{error && <p className="ws-error" role="alert">{error}</p>}<form onSubmit={login}><label htmlFor="ws-username">사용자 ID</label><Input id="ws-username" autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} required /><label htmlFor="ws-password">비밀번호</label><Input id="ws-password" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /><Button type="submit" disabled={busy || !password}>{busy ? '연결 중…' : '로그인'}<ArrowRight /></Button></form><details className="ws-account-help"><summary>테스트 계정 안내 <ChevronDown size={14} /></summary><p>공용 테스트 비밀번호 <code>sanity-workspace</code></p><dl><div><dt>user04 · 정민수</dt><dd>Atlas CPU · Cygnus GPU 담당</dd></div><div><dt>user01 · 이서연</dt><dd>Atlas TOP · 모든 블록 조회</dd></div><div><dt>user02 / user03</dt><dd>Boreal / Cygnus TOP</dd></div><div><dt>user05 ~ user10</dt><dd>각 배정 블록 담당자</dd></div></dl></details><p className="ws-login-note">계정과 검사 자료는 예시입니다.<br />이 환경의 PoR과 변경 이력은 서버에 저장됩니다.</p></div><footer>테스트 로그인 · 운영 SSO와 별도 환경</footer></main>
   </div>
 }
 
-function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccount }: { session: WorkspaceSession; routeSearch?: string; onExpired: () => void; onLogout: () => void; onDemoAccount: (username: string) => Promise<void> }) {
+function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session: WorkspaceSession; routeSearch?: string; onExpired: () => void; onLogout: () => void }) {
   const navigateDashboard = useDashboardNavigation()
   const atlas = useAtlas()
-  const demo = session.environment === 'MEMORY_DEMO'
   const production = session.environment === 'PRODUCTION_SSO'
   const initial = useRef(new URLSearchParams(routeSearch ?? location.search))
   const [appliedRouteSearch, setAppliedRouteSearch] = useState(routeSearch)
@@ -313,9 +307,8 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
       if (value) params.set(key, value); else params.delete(key)
     }
     if (itemId !== null) params.set('item', itemId)
-    if (demo) params.set('demo', '1')
     if (production) params.set('page', 'workbench')
-    const href = `${production ? appUrl('/') : demo ? location.pathname : appUrl('/workspace')}?${params}`
+    const href = `${production ? appUrl('/') : appUrl('/workspace')}?${params}`
     if (atlas) {
       if (href !== location.pathname + location.search) atlas.replaceRoute(href)
     } else history.replaceState(null, '', href)
@@ -332,7 +325,6 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
       closeMobile()
       const params = new URLSearchParams({ page: 'workbench', tab: 'overview' })
       if (id) params.set('project', id)
-      if (demo) params.set('demo', '1')
       void navigateDashboard(`${appUrl('/')}?${params}`, session.user.id).catch(handleError)
       return
     }
@@ -350,7 +342,6 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
       } else {
         params.set('tab', 'overview')
       }
-      if (demo) params.set('demo', '1')
       void navigateDashboard(`${appUrl('/')}?${params}`, session.user.id).catch(handleError)
       return
     }
@@ -442,7 +433,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
     setWorkbenchId(''); setItemId(id); setFamily(''); setStatus(''); setSearch(''); setOffset(0); setReportsLoading(true)
   }
   async function logout() {
-    if (demo || production) { location.assign(appUrl('/')); return }
+    if (production) { location.assign(appUrl('/')); return }
     try { await request('/logout', { body: {}, csrf: session.csrf }); onLogout() } catch (e) { handleError(e) }
   }
   async function openReport(id: string) {
@@ -477,8 +468,8 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
       </div>)}</nav>
       <div className="ws-sidebar-bottom">
         <div className="ws-studio-account ws-account"><span className="ws-avatar">{session.user.name.slice(-2)}</span><div><strong>{session.user.name}</strong><span>{production ? session.user.role === 'MEMBER' ? '프로젝트 멤버' : '조회 전용' : session.user.role} · {session.user.username}</span></div></div>
-        <span className="ws-environment">{production ? '운영 · SSO 연결' : demo ? '합성 데모 · 메모리 저장' : '테스트 · 서버 저장'}</span>
-        <div className="ws-studio-sidebar-actions"><button className="ws-collapse" onClick={() => setCollapsed(value => !value)} aria-label={collapsed ? '메뉴 펼치기' : '메뉴 접기'} aria-expanded={!collapsed}><ChevronLeft size={16} /><span>메뉴 접기</span></button><button className="ws-logout" onClick={logout}><LogOut size={16} /><span>{production ? '포털로 돌아가기' : demo ? '데모 종료' : '로그아웃'}</span></button></div>
+        <span className="ws-environment">{production ? '운영 · SSO 연결' : '테스트 · 서버 저장'}</span>
+        <div className="ws-studio-sidebar-actions"><button className="ws-collapse" onClick={() => setCollapsed(value => !value)} aria-label={collapsed ? '메뉴 펼치기' : '메뉴 접기'} aria-expanded={!collapsed}><ChevronLeft size={16} /><span>메뉴 접기</span></button><button className="ws-logout" onClick={logout}><LogOut size={16} /><span>{production ? '포털로 돌아가기' : '로그아웃'}</span></button></div>
       </div>
       {!collapsed && !isMobile && <SidebarResizer layout={sidebarLayout} />}
     </aside>}
@@ -487,10 +478,9 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
         <div className="ws-studio-header-brand">{reviewing ? <WorkspaceBrand /> : <><button ref={triggerRef} className="ws-mobile-trigger" aria-label="메뉴 열기" aria-expanded={mobile} onClick={() => setMobile(true)}><Menu size={20} /></button><span>워크스페이스</span></>}</div>
         <nav className="ws-studio-breadcrumb" aria-label="현재 작업 경로"><button onClick={() => chooseProject(projectId)}>{project?.name || '내 프로젝트'}</button>{view !== 'overview' && block && <><ChevronRight size={12} /><button onClick={() => chooseBlock(block.id)}>{block.name}</button></>}{reviewing && version && <><ChevronRight size={12} /><span>{version.net_ver}</span><Badge variant="outline">{version.layout}</Badge></>}</nav>
         <ModuleNavigation production={production} />
-        <div className="ws-studio-header-user"><ColorModeControl />{production && <PersonalAiToken key={session.user.id} />}{reviewing && <Button variant="ghost" size="sm" aria-label="검사 대장으로 돌아가기" onClick={() => { setWorkbenchId(''); setRefresh(value => value + 1) }}><ArrowLeft size={14} /><span>검사 대장</span></Button>}<span className="ws-connected"><i />{production ? 'SSO 연결' : demo ? '데모 환경' : '테스트 환경'}</span><span className="ws-avatar ws-avatar-small">{session.user.name.slice(-2)}</span><span className="ws-studio-user-name">{session.user.name}</span></div>
+        <div className="ws-studio-header-user"><ColorModeControl />{production && <PersonalAiToken key={session.user.id} />}{reviewing && <Button variant="ghost" size="sm" aria-label="검사 대장으로 돌아가기" onClick={() => { setWorkbenchId(''); setRefresh(value => value + 1) }}><ArrowLeft size={14} /><span>검사 대장</span></Button>}<span className="ws-connected"><i />{production ? 'SSO 연결' : '테스트 환경'}</span><span className="ws-avatar ws-avatar-small">{session.user.name.slice(-2)}</span><span className="ws-studio-user-name">{session.user.name}</span></div>
       </header>}
       <main id="ws-main" className={`ws-main${reviewing ? ' ws-main-reviewing' : ''}`} tabIndex={-1}>
-        {demo && !atlas && <WorkspaceDemoBanner session={session} onAccount={onDemoAccount} />}
         {atlas && reviewing && <Button variant="ghost" size="sm" aria-label="검사 대장으로 돌아가기" onClick={() => { setWorkbenchId(''); setRefresh(value => value + 1) }}><ArrowLeft size={14} />검사 대장</Button>}
         {!reviewing && atlas && <div className="ws-heading ws-studio-content-heading ws-heading-inline"><div><h1>Sanity 검토</h1><nav className="ws-view-tabs" aria-label="Sanity 검토 기능">{[{ id: 'overview', label: '프로젝트 현황' }, { id: 'reports', label: '검사 대장' }, { id: 'history', label: 'PoR 변경 이력' }].map(item => <button key={item.id} aria-current={view === item.id ? 'page' : undefined} aria-pressed={view === item.id} onClick={() => setView(item.id)}>{item.label}</button>)}</nav></div><div className="ws-heading-actions">{production && <AIJobsButton />}<Button variant="outline" size="sm" onClick={() => { setError(''); setRefresh(value => value + 1) }}><RefreshCw size={14} />새로고침</Button></div></div>}
         {!reviewing && !atlas && <div className="ws-heading ws-studio-content-heading"><div><span className="eyebrow">{view === 'overview' ? '프로젝트' : view === 'history' ? '기준 버전 이력' : 'Sanity 검토'}</span><h1>{view === 'overview' ? `${project?.name || session.user.name} 프로젝트` : view === 'history' ? 'PoR 변경 이력' : `${block?.name || '블록'} · Sanity 검토 현황`}</h1><p>{view === 'overview' ? '담당 블록의 기준 버전과 Sanity 검사 현황을 확인합니다.' : view === 'history' ? '기준 버전의 변경 사유와 확정자를 확인합니다.' : '버전과 Sanity 항목을 선택하고 보고서 검토를 시작하세요.'}</p></div><div className="ws-heading-actions">{production && <AIJobsButton />}<Button variant="outline" size="sm" onClick={() => { setError(''); setRefresh(value => value + 1) }}><RefreshCw size={14} />새로고침</Button></div></div>}
@@ -517,7 +507,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
             {production && view === 'reports' && !reviewing && block && <SubmissionIntake key={blockId} blockId={blockId} refresh={refresh} onComplete={() => setRefresh(value => value + 1)} />}
             {atlas && !block ? <div className="ws-empty"><Layers3 /><h3>{blockId ? '선택한 블록의 로그를 조회할 수 없습니다.' : '조회할 블록을 선택해 주세요.'}</h3><p>위에서 블록을 선택하거나 프로젝트 현황에서 블록을 열어 주세요.</p></div> : !versions || !block ? readErrors.versions ? <div className="ws-empty"><Layers3 /><h3>블록 버전을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <Loading lines={4} /> : !version ? <div className="ws-empty"><FileSearch /><h3>{atlas ? versions.items.length ? versionId ? '선택한 버전의 로그를 조회할 수 없습니다.' : '조회할 버전을 선택해 주세요.' : '수신된 버전이 아직 없습니다.' : '수신된 버전이 아직 없습니다.'}</h3><p>{atlas ? versions.items.length ? 'PoR이나 첫 버전을 자동으로 선택하지 않습니다. 위에서 조회할 NET_VER · REVISION · ECO_NUM을 선택해 주세요.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.'}</p></div> : <>
               {!reviewing && view === 'history' && <PorSummary por={versions.por} />}
-              {view === 'history' ? <section className="ws-panel"><header className="ws-panel-header"><div><h2>{block.name} · 변경 기록</h2><p>{demo ? '현재 탭에 저장된 데모 지정 이력' : '최신 50건 · 서버에 저장된 지정 이력'}</p></div><span className="ws-caption">현재 개정 {por?.revision}</span></header>{events.length ? <ol className="ws-history">{events.map(event => <li key={event.id}><div className="ws-history-marker"><Check size={13} /></div><div><header><strong>{event.actor.name}</strong><span>{time(event.at)} · 개정 {event.revision}</span></header><h3>{event.version.net_ver}<span>{event.version.layout}</span></h3><code>{event.version.revision}</code><p>{event.reason}</p></div></li>)}</ol> : readErrors.history ? <div className="ws-empty"><History /><h3>PoR 변경 이력을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <div className="ws-empty"><History /><h3>아직 PoR 지정 이력이 없습니다.</h3><p>{production ? '프로젝트 멤버가 버전을 지정하면 이곳에 기록됩니다.' : '블록 담당자가 버전을 지정하면 이곳에 기록됩니다.'}</p><Button variant="outline" onClick={() => setView('reports')}>버전 목록 보기<ArrowRight size={14} /></Button></div>}</section> : <>
+              {view === 'history' ? <section className="ws-panel"><header className="ws-panel-header"><div><h2>{block.name} · 변경 기록</h2><p>최신 50건 · 서버에 저장된 지정 이력</p></div><span className="ws-caption">현재 개정 {por?.revision}</span></header>{events.length ? <ol className="ws-history">{events.map(event => <li key={event.id}><div className="ws-history-marker"><Check size={13} /></div><div><header><strong>{event.actor.name}</strong><span>{time(event.at)} · 개정 {event.revision}</span></header><h3>{event.version.net_ver}<span>{event.version.layout}</span></h3><code>{event.version.revision}</code><p>{event.reason}</p></div></li>)}</ol> : readErrors.history ? <div className="ws-empty"><History /><h3>PoR 변경 이력을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <div className="ws-empty"><History /><h3>아직 PoR 지정 이력이 없습니다.</h3><p>{production ? '프로젝트 멤버가 버전을 지정하면 이곳에 기록됩니다.' : '블록 담당자가 버전을 지정하면 이곳에 기록됩니다.'}</p><Button variant="outline" onClick={() => setView('reports')}>버전 목록 보기<ArrowRight size={14} /></Button></div>}</section> : <>
                 {!reviewing && <>{!atlas && <section className="ws-version-bar ws-studio-version-toolbar" aria-label="조회할 버전 선택"><div className="ws-layout-toggle" role="group" aria-label="Layout 단계">{(['PRE', 'POST'] as const).map(layout => <button key={layout} disabled={!versions.items.some(item => item.layout === layout && item.net_ver === version.net_ver)} aria-pressed={version.layout === layout} onClick={() => { const next = versions.items.find(item => item.layout === layout && item.net_ver === version.net_ver); if (next) chooseVersion(next.id) }}>{layout}</button>)}</div><label>NET_VER · REVISION<select aria-label="조회 버전" value={versionId} onChange={e => chooseVersion(e.target.value)}>{versions.items.filter(item => item.layout === version.layout).map(item => <option value={item.id} key={item.id}>{[item.net_ver, item.revision, item.eco_num].filter(Boolean).join(' · ')}</option>)}</select></label>{version.layout === 'POST' && <label>ECO<select aria-label="조회 ECO" value={eco} onChange={e => { resetSelection(); setEco(e.target.value); setReports(null) }}>{version.ecos.map(value => <option key={value || '__none'} value={value || ''}>{value || 'ECO 없음'}</option>)}</select></label>}</section>}
                 <div className="ws-version-comparison"><PorSummary por={versions.por} /><section className="ws-version-context"><div><span className="ws-caption">조회 중인 버전</span><h2>{version.net_ver}<span>{version.layout}{eco || version.eco_num ? ` / ${eco || version.eco_num}` : ''}</span>{isPor && <b className="ws-por-tag"><Check size={12} />현재 PoR</b>}</h2><code>{version.revision}</code></div><span className="ws-readonly">{isPor ? '현재 PoR 버전입니다.' : <>PoR 지정은 <a href={atlas ? atlas.href('/') : appUrl('/')}>홈 · 프로젝트</a>에서 합니다.</>}</span>{production && versions.can_assign_por && <WorkspaceRemoval key={version.id} base={`/blocks/${blockId}/versions/${version.id}`} title={`${version.net_ver} · ${version.revision} · ${version.layout}`} kind="버전" onRemoved={() => { setWorkbenchId(''); if (atlas) { void atlas.selectScope({ projectId, blockId, versionId: '' }).then(atlas.reload).catch(handleError) } else setVersionId(''); setVersions(null); setReports(null); setNotice('버전과 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setVersions(null); setReports(null); setRefresh(v => v + 1) }} />}</section></div></>}
                 {!reports ? reportsLoading || !readErrors.reports ? <Loading /> : <div className="ws-empty"><FileSearch /><h3>검사 대장을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <>
@@ -554,7 +544,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
             </>}
           </>}
         </>}
-        <footer className="ws-footer"><span>Design Atlas · {production ? 'Sanity 검토' : demo ? '워크스페이스 데모' : '테스트 워크스페이스'}</span><span>{production ? 'SSO 권한 적용 · 사람 확정 사례 축적' : demo ? '합성 검사 자료 · AI 호출 없음 · 새로고침 시 초기화' : 'SSO 미연결 · 예시 검사 자료 · PoR 서버 저장'}</span></footer>
+        <footer className="ws-footer"><span>Design Atlas · {production ? 'Sanity 검토' : '테스트 워크스페이스'}</span><span>{production ? 'SSO 권한 적용 · 사람 확정 사례 축적' : 'SSO 미연결 · 예시 검사 자료 · PoR 서버 저장'}</span></footer>
       </main>
     </div>
     <WorkspaceReportDialog

@@ -34,7 +34,7 @@ export function Uploads({ auth, access, uploads, records, filters, canWrite = fa
   const scoped = uploads.filter(row => row.project_id === filters.project_id)
   const detailProject = atlas.catalog?.projects.find(project => project.area_id === detail?.project_id)
   const detailBlock = detailProject?.blocks.find(block => block.area_id === detail?.block_id)
-  const allowDelete = (canWrite || Boolean(atlas.catalog?.can_manage_catalog)) && !auth.demo
+  const allowDelete = (canWrite || Boolean(atlas.catalog?.can_manage_catalog)) 
   async function download(upload: Upload) {
     const blob = await auth.request<Blob>(`/api/area-power/uploads/${encodeURIComponent(upload.id)}/download`, undefined, 'blob')
     const url = URL.createObjectURL(blob)
@@ -103,7 +103,6 @@ function UploadDeleteModal({ auth, upload, onClose, onDeleted }: { auth: Auth; u
 }
 function MetadataBuilder({ access, records, filters, onClose }: { access: AreaAccess; records: TrackingRecord[]; filters: Filters; onClose: () => void }) {
   const atlas = useAtlas()!
-  const demo = atlas.demo
   const [scope, setScope] = useState(filters)
   const projects = records.filter(row => row.record_type === 'project')
   const blocks = records.filter(row => row.record_type === 'block' && row.project_id === scope.project_id)
@@ -125,14 +124,14 @@ function MetadataBuilder({ access, records, filters, onClose }: { access: AreaAc
   const [tolerances, setTolerances] = useState('{}')
   const [output, setOutput] = useState('')
   const action = useAction()
-  return <Modal title={demo ? '합성 업로드 JSON 예시 · 실제 VWP 전송 금지' : 'PC CLI용 업로드 메타데이터'} onClose={onClose}><form onSubmit={event => prevent(event, () => action.run(async () => {
+  return <Modal title="PC CLI용 업로드 메타데이터" onClose={onClose}><form onSubmit={event => prevent(event, () => action.run(async () => {
     if (!projects.some(row => row.id === scope.project_id) || !blocks.some(row => row.id === scope.block_id) || !versions.some(row => row.id === scope.version_id)) throw new Error('이 창에서 연결된 프로젝트·Block·버전을 선택하세요.')
     if (!ecoNum.trim()) throw new Error('ECO_NUM은 모든 업로드에 필수입니다.')
     const toleranceValues = jsonObject(tolerances)
     if (Object.keys(toleranceValues).some(key => !['pct_tolerance', 'power_tolerance_mw'].includes(key))) throw new Error('허용 오차는 pct_tolerance / power_tolerance_mw만 허용합니다.')
     setOutput(pretty({ project_id: scope.project_id, version_id: scope.version_id, block_id: scope.block_id, ...(scope.snapshot_id ? { snapshot_id: scope.snapshot_id } : {}), eco_num: ecoNum.trim(), execution_name: execution, design_stage: stage, hierarchy_separator: separator, area_unit: 'um2', ...Object.fromEntries(Object.entries(optional).filter(([, value]) => value)), constraint_context: jsonObject(context), analysis_conditions: jsonObject(conditions), ...toleranceValues }))
-  }, demo ? '합성 UUID의 JSON 예시입니다. 실제 VWP로 전송하지 마세요.' : '메타데이터를 생성했습니다. PC의 vwp CLI에 JSON 파일로 전달하세요.'))}>
-    <p className="muted">{demo ? '합성 범위의 형식 예시이며 실제 VWP 전송에는 사용할 수 없습니다.' : '선택한 프로젝트·블록·버전의 연결값과 고정 Area 단위(µm²)는 자동으로 포함합니다. Area 전용 CSV(61컬럼)는 코너/Power를 생략할 수 있고, Power 전용 CSV(26컬럼)나 동일 Area의 85컬럼 CSV는 최신 Area 기준에 Power 레이어로 자동 연결되어 중복 저장을 방지합니다.'}{access.local_mode && ' 명시적 로컬 인증이며 회사 SSO를 대신하지 않습니다.'}</p>
+  }, '메타데이터를 생성했습니다. PC의 vwp CLI에 JSON 파일로 전달하세요.'))}>
+    <p className="muted">{'선택한 프로젝트·블록·버전의 연결값과 고정 Area 단위(µm²)는 자동으로 포함합니다. Area 전용 CSV(61컬럼)는 코너/Power를 생략할 수 있고, Power 전용 CSV(26컬럼)나 동일 Area의 85컬럼 CSV는 최신 Area 기준에 Power 레이어로 자동 연결되어 중복 저장을 방지합니다.'}{access.local_mode && ' 명시적 로컬 인증이며 회사 SSO를 대신하지 않습니다.'}</p>
     <div className="form-grid"><Field label="업로드 프로젝트"><select required value={scope.project_id} onChange={event => { setScope({ project_id: event.target.value, block_id: '', version_id: '', snapshot_id: '' }); setEcoNum(''); setOutput('') }}><option value="">프로젝트 선택</option>{projects.map(row => <option key={row.id} value={row.id}>{nameOf(row)}</option>)}</select></Field><Field label="업로드 Block"><select required disabled={!scope.project_id} value={scope.block_id} onChange={event => { setScope({ ...scope, block_id: event.target.value, version_id: '', snapshot_id: '' }); setEcoNum(''); setOutput('') }}><option value="">Block 선택</option>{blocks.map(row => <option key={row.id} value={row.id}>{nameOf(row)}</option>)}</select></Field><Field label="NET_VER · REVISION · ECO"><select required disabled={!scope.block_id} value={scope.version_id} onChange={event => { const nextVid = event.target.value; setScope({ ...scope, version_id: nextVid, snapshot_id: '' }); setEcoNum(resolveVersionEco(nextVid)); setOutput('') }}><option value="">버전 선택</option>{versions.map(row => <option key={row.id} value={row.id}>{nameOf(row)}</option>)}</select></Field></div>
     <Field label="기존 Snapshot 선택 (선택)" hint="비워두면 Area가 동일할 때 최신 기준에 자동 연결하고, Area가 변경되면 새 snapshot을 생성합니다."><select value={scope.snapshot_id} onChange={event => { setScope({ ...scope, snapshot_id: event.target.value }); setOutput('') }}><option value="">자동 연결 / 새 snapshot 생성</option><RecordOptions records={records.filter(row => row.record_type === 'snapshot' && row.project_id === scope.project_id && row.version_id === scope.version_id && row.block_id === scope.block_id)} /></select></Field>
     <div className="form-grid"><Field label="ECO_NUM"><input required maxLength={100} placeholder="예: eco00 / eco01" value={ecoNum} onChange={event => setEcoNum(event.target.value)} /></Field><Field label="구현 / 분석 실행 이름"><input required value={execution} onChange={event => setExecution(event.target.value)} /></Field><Field label="설계 단계"><input required value={stage} onChange={event => setStage(event.target.value)} /></Field><Field label="Hierarchy 구분자" hint="파일의 실제 경로 구분자 문자열"><input required value={separator} onChange={event => setSeparator(event.target.value)} /></Field>{Object.entries(optional).map(([key, value]) => <Field key={key} label={`${key} (선택)`}><input value={value} onChange={event => setOptional({ ...optional, [key]: event.target.value })} /></Field>)}</div>

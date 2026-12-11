@@ -40,7 +40,7 @@ export function MappingSuggestions({ auth, current, baseline, mapping, draft, ma
   const [historyId, setHistoryId] = useState('')
   const [historyError, setHistoryError] = useState('')
   useEffect(() => {
-    if (auth.demo || disabled) return
+    if (disabled) return
     const controller = new AbortController()
     const query = new URLSearchParams({ current_upload_id: current, baseline_upload_id: baseline })
     request(auth, '/mapping-proposals?' + query, historySchema, undefined, controller.signal).then(value => {
@@ -136,9 +136,8 @@ export function MappingSuggestions({ auth, current, baseline, mapping, draft, ma
         <option value="">전체 깊이{maxAvailableDepth ? ` (최대 ${maxAvailableDepth})` : ''}</option>
         {depthChoices.map(depth => <option key={depth} value={String(depth)}>depth {depth} 이하{depth === 1 ? ' (최상위 블록)' : ''}</option>)}
       </select></label>
-      <Button variant="outline" disabled={disabled || action.busy || checking || !!result || !!run || auth.demo} onClick={() => action.run(start, '')}>AI 매핑 제안 분석</Button>
-      {!run && !checking && !auth.demo && <small>VWP에서 지정한 depth까지의 미대응 경로를 분석합니다. 하위가 동일하면 subtree 규칙으로 자동 묶고, 선택한 제안과 작성 중인 규칙을 함께 저장합니다.</small>}
-      {auth.demo && <small>합성 데모에서는 VWP 모델을 호출하지 않습니다.</small>}
+      <Button variant="outline" disabled={disabled || action.busy || checking || !!result || !!run} onClick={() => action.run(start, '')}>AI 매핑 제안 분석</Button>
+      {!run && !checking && <small>VWP에서 지정한 depth까지의 미대응 경로를 분석합니다. 하위가 동일하면 subtree 규칙으로 자동 묶고, 선택한 제안과 작성 중인 규칙을 함께 저장합니다.</small>}
       {message && <span role="status">{message}</span>}
       {run && !checking && !result && <Button variant="outline" onClick={() => { setChecking(true); setPoll(n => n + 1) }}>결과 다시 조회</Button>}
     </div>{action.feedback}
@@ -148,7 +147,7 @@ export function MappingSuggestions({ auth, current, baseline, mapping, draft, ma
       {historyId && historyId !== run && <Button variant="outline" size="sm" disabled={checking} onClick={() => {
         setRun(historyId); setResult(null); setSelected(new Set()); setChecking(true); setMessage(''); setFilter(''); setPage(0); setHeldPage(0)
       }}>이력 열기</Button>}
-      {historyId && !auth.demo && <AnalysisDelete key={historyId} auth={auth} id={historyId} mapping active={history.some(row => row.id === historyId && ['queued','running'].includes(row.state))}
+      {historyId && <AnalysisDelete key={historyId} auth={auth} id={historyId} mapping active={history.some(row => row.id === historyId && ['queued','running'].includes(row.state))}
         onDeleted={ids => {
           if (ids.includes(run)) { setRun(''); setResult(null); setChecking(false); setSelected(new Set()); setMessage(''); requestId.current = '' }
           setHistory(rows => rows.filter(row => !ids.includes(row.id))); setHistoryId(''); setHistoryVersion(v => v + 1)
