@@ -25,4 +25,4 @@ USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK NONE
 ENTRYPOINT []
-CMD ["python3", "-m", "uvicorn", "oa.sso_app:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log", "--no-proxy-headers", "--log-level", "critical"]
+CMD ["python3", "-m", "oa.serve"]

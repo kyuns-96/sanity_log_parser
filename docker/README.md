@@ -16,6 +16,7 @@ common/
 
 - **베이스 이미지**: 통합 Area/Power를 지원하는 Python 3.11 이상, pip, Node 20.18과 npm이 들어 있는 승인된 이미지. `OA_BASE_IMAGE` 빌드 인자로 지정한다. CI가 빌드 인자를 지원하지 않으면 Dockerfile의 `FROM ${OA_BASE_IMAGE}` 한 줄을 실제 사내 이미지로 교체한다. 기본 `sanity-oa-base:local`은 현장에서 준비할 이미지 이름이며 제공된 이미지가 아니다.
 - **실행 포트**: `8080`. 사내 Nginx의 upstream을 이 컨테이너의 8080으로 연결하고 `/`, `/api/`, `/auth/`를 같은 서비스에 전달한다.
+- **`OA_WEB_WORKERS` 실행 환경변수(선택)**: 요청을 처리하는 uvicorn 프로세스 수. 미지정은 1개(기존 동작), `auto`는 `min(4, CPU 수)`, 정수는 1~8이다. 프로세스마다 앱 전체를 따로 import하므로 메모리가 대략 개수에 비례해 늘어난다. 한 프로세스의 실제 RSS를 측정해 컨테이너 메모리 한도 안에서 정한다. 프로세스끼리 메모리를 공유하지 않으므로 **1보다 크게 올리기 전에** 회사 SSO의 로그인 state/세션 저장소가 프로세스 간에 공유되는지 확인한다(요청마다 다른 프로세스가 받아도 로그인·callback·세션 검증이 성공해야 한다). 프로세스마다 DB 연결 풀이 따로 있어 DB 동시 연결은 개수에 비례해 늘 수 있으므로 DB `max_connections`도 확인한다. 서비스 시작 시 Area/Power 범위 동기화는 DB advisory lock으로 직렬화된다.
 - **`OA_ALLOWED_HOSTS` 실행 환경변수**: 실제 서비스 도메인/IP를 쉼표로 구분한다. URL, 포트, 와일드카드는 넣지 않는다. 미지정 시 localhost만 허용한다. `127.0.0.1`은 상태 확인용으로 항상 허용된다. 앞단 Nginx와 OA에 같은 정확한 서비스 호스트를 설정하고 공개 Host·포트와 Origin을 그대로 전달한다. Origin 비교를 피하려고 Host를 내부 주소로 바꾸거나 Origin을 삭제하지 않는다.
 - **DB·SSO 설정**: [OA 설정 예제](../oa/.env.example)의 기존 키와 회사 SDK 설정을 CI의 비공개 실행 환경으로 주입한다. 비밀번호·토큰·인증서·패키지 저장소 인증 설정을 Dockerfile이나 Git에 넣지 않는다. 사내 npm/pip 저장소와 CA는 승인된 베이스 이미지/CI 구성을 사용한다. TLS 검증은 끄지 않는다.
 - **선택형 Area/Power**: [모듈 환경 예제](../docs/area_power/.env.example)의 OA용 `AREA_POWER_ENABLED`, `AREA_POWER_DB_DSN`, `AREA_POWER_DB_SCHEMA`를 추가 주입한다. 같은 앱의 `/api/area-power/*`를 사용하며 두 테이블은 사용자가 별도 신청한 기존 계약이다. VWP 업로드·수치/AI worker는 이 OA 이미지에 포함하거나 실행하지 않는다. 메일 worker는 OA 관리 프로세스로 별도 실행한다.
