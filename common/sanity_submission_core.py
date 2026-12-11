@@ -17,6 +17,34 @@ SOURCE_KEYS = {
 }
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
+CANONICAL_PROJECT_ID = re.compile(r"project-[0-9a-f]{64}\Z")
+CANONICAL_BLOCK_ID = re.compile(r"block-[0-9a-f]{64}\Z")
+
+
+def catalog_name_id(kind, name, project_id=None):
+    """Exact normalized names, unambiguous UTF-8 canonical JSON, native-safe IDs."""
+    if kind == "WS_PROJECT":
+        return "project-" + digest(["atlas-project-v1", name])
+    if kind == "WS_BLOCK" and project_id is not None:
+        return "block-" + digest(["atlas-block-v1", project_id, name])
+    raise ReviewError("INVALID_REQUEST", "Invalid catalog identity scope")
+
+
+def is_canonical_project_id(value):
+    return isinstance(value, str) and bool(CANONICAL_PROJECT_ID.fullmatch(value))
+
+
+def is_canonical_block_id(value):
+    return isinstance(value, str) and bool(CANONICAL_BLOCK_ID.fullmatch(value))
+
+
+def canonical_catalog_scope(project_key, block_key):
+    """Derive canonical OA WS_PROJECT/WS_BLOCK IDs from names while preserving canonical IDs."""
+    raw_project = project_key.strip()
+    raw_block = block_key.strip()
+    pid = raw_project if is_canonical_project_id(raw_project) else catalog_name_id("WS_PROJECT", raw_project)
+    bid = raw_block if is_canonical_block_id(raw_block) else catalog_name_id("WS_BLOCK", raw_block, pid)
+    return pid, bid
 
 
 def check(value, code="INVALID_SUBMISSION", message="Invalid submission contract"):

@@ -141,11 +141,14 @@ def scope_digest(plan):
     return digest(value)
 
 
-def validate_collection(c):
+def validate_collection(c, *, require_identifiers=True):
     check(isinstance(c, dict) and set(c) == COLLECTION_KEYS)
     for key in COLLECTION_KEYS - {"target_eco", "pre_revision", "layout"}:
         check(text(c[key]))
-    identifier(c["project_key"]); identifier(c["block_key"])
+    if require_identifiers:
+        identifier(c["project_key"]); identifier(c["block_key"])
+    else:
+        check(text(c["project_key"], 100) and text(c["block_key"], 100))
     check(c["layout"] in ("PRE", "POST"))
     check((c["layout"] == "PRE" and (c["target_eco"] is None or text(c["target_eco"], 100)) and c["pre_revision"] is None)
           or (c["layout"] == "POST" and text(c["target_eco"], 100)
@@ -156,7 +159,7 @@ def validate_collection(c):
 def validate_plan(plan):
     check(isinstance(plan, dict) and set(plan) == {"schema_version", "collection", "inventory", "approval"})
     check(type(plan["schema_version"]) is int and plan["schema_version"] in (2, 3, 4), "UNSUPPORTED_SOURCE_SCHEMA")
-    c = validate_collection(plan['collection'])
+    c = validate_collection(plan['collection'], require_identifiers=False)
     inv = plan["inventory"]
     keys = {"confirmed", "source", "version", "units"}
     if plan['schema_version'] >= 3:

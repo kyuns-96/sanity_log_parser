@@ -8,6 +8,7 @@ and reusable after an interrupted request, never accepted as a finished file.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
 import hashlib
 import os
 from pathlib import Path
@@ -16,9 +17,9 @@ import shutil
 import tempfile
 import zlib
 
-from common.sanity_common import canonical_json, digest
+from common.sanity_common import ReviewError, canonical_json, digest
 from common.sanity_db import Database, json_value, lock_key, stable_uuid
-from common.sanity_submission import HEX, check, submission_receipt, submission_uuid
+from common.sanity_submission import HEX, check, identifier, submission_receipt, submission_uuid
 from common.sanity_submission_files import (directory, validate_submission, verify_bundle, write_json_file)
 from common.sanity_submission_https import validate_https_config
 from common.sanity_submission_intake import PENDING_BLOCKER, unverified
@@ -135,6 +136,27 @@ def _decode_raw_chunk_row(row, sha):
           and hashlib.sha256(raw).hexdigest() == sha,
           'RAW_SOURCE_CORRUPT')
     return raw, length
+
+
+def _submission_payload_matches(saved_payload, raw_submission, node_id):
+    expected = {**raw_submission, 'node_id': node_id}
+    if saved_payload == expected:
+        return True
+    if not (isinstance(saved_payload, dict) and unverified(raw_submission['actor'])):
+        return False
+    saved_plan = saved_payload.get('plan')
+    saved_col = saved_plan.get('collection') if isinstance(saved_plan, dict) else None
+    if not isinstance(saved_col, dict):
+        return False
+    pid, bid = saved_col.get('project_key'), saved_col.get('block_key')
+    try:
+        identifier(pid); identifier(bid)
+    except ReviewError:
+        return False
+    normalized = copy.deepcopy(expected)
+    normalized['plan']['collection']['project_key'] = pid
+    normalized['plan']['collection']['block_key'] = bid
+    return saved_payload == normalized
 
 
 def raw_id(kind, key):
@@ -298,7 +320,7 @@ class RawSourceStore:
                   'blockers':[PENDING_BLOCKER] if unverified(value['submission']['actor']) else [],'workspace_links':[]}
         saved = self.db.execute("SELECT * FROM {vwp} WHERE record_type='SUBMISSION' AND entity_key=%s",(sid,)).fetchone()
         if saved:
-            check(saved['payload'] == {**value['submission'],'node_id':self.node_id},'RAW_SOURCE_CORRUPT')
+            check(_submission_payload_matches(saved['payload'], value['submission'], self.node_id), 'RAW_SOURCE_CORRUPT')
             if row['status'] == 'VWP_UPLOADED':
                 result.update(submission_receipt(saved))
         result.update(content_sha256=value['submission']['content_sha256'],received_files=received,
