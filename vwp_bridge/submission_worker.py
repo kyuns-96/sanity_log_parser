@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 import os
 from pathlib import Path
+import signal
 import sys
+import time
 
 from common.sanity_common import ReviewError, canonical_json, digest, pack_json
 from common.sanity_db import Database, Queue, lock_key
@@ -20,6 +23,13 @@ from common.sanity_submission_store import SubmissionStore
 from common.sanity_shared_sources import GATE
 from common.sanity_submission_intake import (UnverifiedSubmitter, PENDING_BLOCKER,
     require_pending_plan, tokenless, unverified)
+from vwp_bridge.concurrency import (
+    CORPORATE_REGISTRY_FACTORY,
+    MAX_PARSE_WORKERS,
+    MAX_SUBMISSION_WORKERS,
+    resolve_worker_count,
+    spawn_context,
+)
 from vwp_bridge.submission_analysis import build_transfer
 
 
@@ -89,8 +99,10 @@ def normalize_catalog_scope(incoming, manifest):
 
 
 class SubmissionWorker:
-    def __init__(self, db, config, authority, registry):
+    def __init__(self, db, config, authority, registry, *, parse_workers=None, registry_factory=None):
         self.db, self.config, self.authority, self.registry = db, config, authority, registry
+        self.parse_workers = parse_workers
+        self.registry_factory = registry_factory
         self.store = SubmissionStore(db)
         self.https = config.get('transport') == 'https'
         self.database_storage = config.get('storage') == 'postgresql'
@@ -256,12 +268,13 @@ class SubmissionWorker:
                 self.store.state(sid,'DB_QUEUED',{**current['state'],'next_publish':position+1})
         return self.store.get('SUBMISSION',sid)
 
-    def process(self, ready, actor, *, submission_id=None):
+    def process(self, ready, actor, *, submission_id=None, _lock_held=False):
         sid = submission_uuid(submission_id or ready.name.removesuffix('.ready'))
         token = lock_key('submission-v2-'+sid)
-        locked = self.db.conn.execute('SELECT pg_try_advisory_lock(%s) AS locked',(token,)).fetchone()['locked']
-        if not locked:
-            return False
+        if not _lock_held:
+            locked = self.db.conn.execute('SELECT pg_try_advisory_lock(%s) AS locked',(token,)).fetchone()['locked']
+            if not locked:
+                return False
         try:
             incoming, manifest = verify_bundle(ready)
             check(incoming['submission_id'] == sid and incoming['actor'] == actor.actor,'FORBIDDEN')
@@ -284,7 +297,17 @@ class SubmissionWorker:
                 with self.db.transaction():
                     row = self.store.state(sid,'PARSING',row['state'])
                 self.write_receipt(row)
-                build_transfer(self.db,self.store,incoming,manifest,output/'snapshot',confirmed=confirmed,registry=self.registry)
+                build_transfer(
+                    self.db,
+                    self.store,
+                    incoming,
+                    manifest,
+                    output/'snapshot',
+                    confirmed=confirmed,
+                    registry=self.registry,
+                    parse_workers=self.parse_workers,
+                    registry_factory=self.registry_factory,
+                )
                 verify_snapshot(output/'snapshot')
             row = self.publish(sid)
             self.write_receipt(row)
@@ -308,7 +331,8 @@ class SubmissionWorker:
                     self.write_receipt(row)
             raise
         finally:
-            self.db.conn.execute('SELECT pg_advisory_unlock(%s)',(token,))
+            if not _lock_held:
+                self.db.conn.execute('SELECT pg_advisory_unlock(%s)',(token,))
 
     def _reject_unaccepted_raw(self, sid, exc_code):
         """Record a terminal REJECTED SUBMISSION when a permanent raw failure happens before accept()."""
@@ -336,28 +360,37 @@ class SubmissionWorker:
         while receipts < 100 and self.receive_receipt():
             receipts += 1
         if self.database_storage:
+            fetch_limit = min(100, max(limit, limit * 2))
             rows = self.db.execute("SELECT r.entity_key,r.payload#>'{{request,submission,actor}}' AS actor "
                 "FROM {vwp} r LEFT JOIN {vwp} s ON s.record_type='SUBMISSION' "
                 "AND s.entity_key=substring(r.entity_key from 6) WHERE r.record_type='RAW_SUBMISSION' "
                 "AND r.status='VWP_UPLOADED' AND r.payload->>'node_id'=%s AND (s.record_id IS NULL "
                 "OR s.status IN ('VWP_ACCEPTED','PARSING') OR (s.status='DB_QUEUED' "
                 "AND (s.state->>'next_publish')::int < (s.state->>'message_count')::int)) "
-                "ORDER BY r.created_at,r.entity_key LIMIT %s",(self.config['node_id'],limit)).fetchall()
+                "ORDER BY r.created_at,r.entity_key LIMIT %s",(self.config['node_id'],fetch_limit)).fetchall()
             processed = 0
             errors = []
             permanent_pre = {'SUBMISSION_TEMP_LIMIT','RAW_SOURCE_CORRUPT','RAW_SOURCE_INCOMPLETE',
                              'FILE_INTEGRITY','INVALID_SUBMISSION','INVALID_PLAN','INVALID_JSON','FORBIDDEN',
                              'PRESERVED_SOURCE_MISMATCH','SUBMISSION_LIMIT','SIZE_LIMIT','SOURCE_SCOPE_MISMATCH'}
             for row in rows:
+                if processed >= limit:
+                    break
                 sid = submission_uuid(row['entity_key'][5:])
+                token = lock_key('submission-v2-' + sid)
+                locked = self.db.conn.execute('SELECT pg_try_advisory_lock(%s) AS locked', (token,)).fetchone()['locked']
+                if not locked:
+                    continue
                 try:
                     actor = self.stored_actor(row['actor'])
                     with self.raw.materialize(sid) as bundle:
-                        processed += bool(self.process(bundle,actor,submission_id=sid))
+                        processed += bool(self.process(bundle,actor,submission_id=sid,_lock_held=True))
                 except ReviewError as exc:
                     if exc.code in permanent_pre or exc.code.startswith('PARSER_'):
                         self._reject_unaccepted_raw(sid, exc.code)
                     errors.append(exc)
+                finally:
+                    self.db.conn.execute('SELECT pg_advisory_unlock(%s)', (token,))
             if processed == 0 and receipts == 0 and errors:
                 raise errors[0]
             return {'status':'SUBMISSIONS_PROCESSED' if processed or receipts else 'NO_MESSAGE',
@@ -412,19 +445,175 @@ class SubmissionWorker:
                 'processed':processed,'receipts':receipts}
 
 
+def _worker_process_entry(config_path, once, interval, parse_workers, result_queue=None):
+    def _handle_term(_signum, _frame):
+        raise KeyboardInterrupt()
+
+    signal.signal(signal.SIGTERM, _handle_term)
+    try:
+        from vwp_bridge.integration.corporate_submission import CorporateSubmissionAuthority
+        from vwp_bridge.integration.corporate_parsers import create_parser_registry
+        from common.sanity_workers import poll
+
+        config = load_config(config_path, bridge=True)
+        with Database('vwp') as db:
+            worker = SubmissionWorker(
+                db,
+                config,
+                CorporateSubmissionAuthority(),
+                create_parser_registry(),
+                parse_workers=parse_workers,
+                registry_factory=CORPORATE_REGISTRY_FACTORY,
+            )
+            outcome = poll(worker.once, once, interval)
+            if result_queue is not None:
+                result_queue.put(('ok', outcome))
+    except ReviewError as exc:
+        if result_queue is not None:
+            result_queue.put(('error', exc.code))
+        else:
+            print('code=' + exc.code, file=sys.stderr, flush=True)
+        raise SystemExit(2)
+    except (OSError, ValueError, TypeError):
+        if result_queue is not None:
+            result_queue.put(('error', 'SUBMISSION_IO_ERROR'))
+        else:
+            print('code=SUBMISSION_IO_ERROR', file=sys.stderr, flush=True)
+        raise SystemExit(2)
+
+
+def _terminate_children(children):
+    for proc in children:
+        if proc.is_alive():
+            proc.terminate()
+    deadline = time.monotonic() + 15.0
+    for proc in children:
+        remaining = max(0.0, deadline - time.monotonic())
+        proc.join(timeout=remaining)
+    for proc in children:
+        if proc.is_alive():
+            proc.kill()
+            proc.join(timeout=2.0)
+
+
+def _run_multi_workers(config_path, *, workers, parse_workers, once, interval):
+    ctx = spawn_context()
+    result_queue = ctx.Queue() if once else None
+    children = [
+        ctx.Process(
+            target=_worker_process_entry,
+            args=(config_path, once, interval, parse_workers, result_queue),
+            name=f'vwp-submission-worker-{idx}',
+        )
+        for idx in range(workers)
+    ]
+    stopping = False
+
+    def _on_signal(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    prev_term = signal.signal(signal.SIGTERM, _on_signal)
+    prev_int = signal.signal(signal.SIGINT, _on_signal)
+    try:
+        for proc in children:
+            proc.start()
+        if once:
+            for proc in children:
+                proc.join()
+            processed = 0
+            receipts = 0
+            failed = 0
+            error_codes = []
+            for _ in range(len(children)):
+                if result_queue is None:
+                    break
+                try:
+                    kind, payload = result_queue.get(timeout=0.5)
+                except Exception:
+                    break
+                if kind == 'ok':
+                    processed += int(payload.get('processed', 0))
+                    receipts += int(payload.get('receipts', 0))
+                    failed += int(payload.get('failed', 0))
+                else:
+                    error_codes.append(payload)
+            crashed = [proc.exitcode for proc in children if proc.exitcode not in (0, 2)]
+            if crashed and processed == 0 and receipts == 0 and not error_codes:
+                print('code=SUBMISSION_WORKER_FAILED', file=sys.stderr)
+                return 2
+            if processed == 0 and receipts == 0 and error_codes:
+                print('code=' + error_codes[0], file=sys.stderr)
+                return 2
+            summary = {
+                'status': 'SUBMISSIONS_PROCESSED' if processed or receipts else 'NO_MESSAGE',
+                'processed': processed,
+                'receipts': receipts,
+                'workers': workers,
+                **({'failed': failed + len(error_codes) + len(crashed)} if (failed or error_codes or crashed) else {}),
+            }
+            print(json.dumps(summary))
+            return 0
+
+        while not stopping:
+            for proc in children:
+                if not proc.is_alive():
+                    code = proc.exitcode
+                    _terminate_children(children)
+                    return code if code not in (0, None) else 0
+            time.sleep(0.5)
+        _terminate_children(children)
+        return 0
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+        if result_queue is not None:
+            result_queue.close()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',default='/etc/sanity/vwp-bridge-submit.json')
     parser.add_argument('--once',action='store_true')
     parser.add_argument('--interval',type=int,default=2)
+    parser.add_argument('--workers',type=int,default=None,help='Concurrent submission worker processes')
+    parser.add_argument('--parse-workers',type=int,default=None,help='Parallel unit-parsing processes per submission')
     args = parser.parse_args(argv)
     try:
         from vwp_bridge.integration.corporate_submission import CorporateSubmissionAuthority
         from vwp_bridge.integration.corporate_parsers import create_parser_registry
         from common.sanity_workers import poll
+        workers = resolve_worker_count(
+            args.workers,
+            'VWP_SUBMISSION_WORKERS',
+            default_cap=2,
+            maximum=MAX_SUBMISSION_WORKERS,
+        )
+        parse_workers = resolve_worker_count(
+            args.parse_workers,
+            'VWP_PARSE_WORKERS',
+            default_cap=4,
+            maximum=MAX_PARSE_WORKERS,
+            divisor=workers,
+        )
         config = load_config(args.config,bridge=True)
+        if workers > 1:
+            return _run_multi_workers(
+                args.config,
+                workers=workers,
+                parse_workers=parse_workers,
+                once=args.once,
+                interval=args.interval,
+            )
         with Database('vwp') as db:
-            worker = SubmissionWorker(db,config,CorporateSubmissionAuthority(),create_parser_registry())
+            worker = SubmissionWorker(
+                db,
+                config,
+                CorporateSubmissionAuthority(),
+                create_parser_registry(),
+                parse_workers=parse_workers,
+                registry_factory=CORPORATE_REGISTRY_FACTORY,
+            )
             print(poll(worker.once,args.once,args.interval))
         return 0
     except ReviewError as exc:

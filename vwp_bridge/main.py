@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import csv
 from decimal import Decimal, InvalidOperation
+import gzip
 import json
 from pathlib import Path
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common.sanity_common import (
@@ -25,9 +28,48 @@ from common.sanity_common import (
     validate_schema1_run_and_inventory,
 )
 from common.sanity_db import Database
+from vwp_bridge.concurrency import (
+    MAX_PARSE_WORKERS,
+    prepare_registry_spec,
+    resolve_worker_count,
+    restore_registry,
+    spawn_context,
+)
 from vwp_bridge.sanity_evidence import PgEvidence, PRODUCER_VERSION
-from common.sanity_parsers import ParseContext, ParserRegistry, checked_records, extraction_reasons, NOT_PERFORMED
+from common.sanity_parsers import ParseContext, ParserError, ParserRegistry, checked_records, extraction_reasons, NOT_PERFORMED
 from common.sanity_submission import AI_INPUT_KEYS
+
+_MAIN_WORKER_REGISTRY: ParserRegistry | None = None
+
+
+class _SpoolEvidence:
+    """Bounded gzip spool sink used by parallel offline analyze workers."""
+
+    def __init__(self, run, stream):
+        self.run = run
+        self._stream = stream
+
+    def record(self, unit, file, index, fields, raw, location, status, reasons):
+        self._stream.write(json.dumps([index, fields, raw, location, status, reasons], separators=(",", ":")))
+        self._stream.write("\n")
+
+
+def _init_main_worker(registry_spec):
+    global _MAIN_WORKER_REGISTRY
+    _MAIN_WORKER_REGISTRY = restore_registry(registry_spec)
+
+
+def _analyze_unit_to_spool(task):
+    index, run, unit, source, root_str, spool_path_str = task
+    try:
+        with gzip.open(spool_path_str, "wt", encoding="utf-8", compresslevel=1) as stream:
+            spool = _SpoolEvidence(run, stream)
+            result = analyze_unit(unit, source, Path(root_str), spool, _MAIN_WORKER_REGISTRY)
+        return index, True, (result, spool_path_str)
+    except ParserError as exc:
+        return index, False, ("ParserError", exc.code, str(exc))
+    except ReviewError as exc:
+        return index, False, ("ReviewError", exc.code, str(exc))
 
 HEADER = ["object", "check_point", "mode", "code", "severity", "observed", "unit"]
 JSON_LIMIT = 16 * 1024 * 1024
@@ -360,7 +402,7 @@ def analyze_unit(unit, source, root, evidence, parser_registry=None):
     return result
 
 
-def analyze(input_path, *, parser_registry=None):
+def analyze(input_path, *, parser_registry=None, workers=None, registry_factory=None):
     input_path = Path(input_path)
     manifest = read_json(input_path)
     root = input_path.resolve().parent
@@ -368,15 +410,58 @@ def analyze(input_path, *, parser_registry=None):
     if parser_registry is not None:
         require(isinstance(parser_registry, ParserRegistry), "PARSER_REGISTRATION_ERROR", "Invalid parser registry")
     parser_contract = (parser_registry or ParserRegistry()).contract(manifest["run"], manifest["inventory"]["units"])
+    eff_workers = resolve_worker_count(workers, "VWP_PARSE_WORKERS", default_cap=4, maximum=MAX_PARSE_WORKERS)
     with Database("vwp") as db:
         evidence = Evidence(db, manifest, parser_contract=parser_contract)
         inventory = manifest["inventory"]
         units = sorted(inventory["units"], key=lambda unit: unit["review_unit_id"])
+        parseable = sum(1 for unit in units if unit.get("applicable") and files.get(unit["report"]) is not None)
+        registry_spec = (
+            prepare_registry_spec(parser_registry, registry_factory)
+            if __name__ == "vwp_bridge.main" and eff_workers > 1 and parseable >= 2
+            else None
+        )
         results = []
-        for unit in units:
-            result = analyze_unit(unit, files.get(unit["report"]), root, evidence, parser_registry)
-            evidence.unit_result(result)
-            results.append(result)
+        if registry_spec is not None:
+            with tempfile.TemporaryDirectory(prefix="sanity-analyze-spool-") as spool_dir:
+                tasks = [
+                    (
+                        idx,
+                        manifest["run"],
+                        unit,
+                        files.get(unit["report"]),
+                        str(root),
+                        str(Path(spool_dir) / f"unit_{idx}.jsonl.gz"),
+                    )
+                    for idx, unit in enumerate(units)
+                ]
+                with ProcessPoolExecutor(
+                    max_workers=min(eff_workers, len(units)),
+                    mp_context=spawn_context(),
+                    initializer=_init_main_worker,
+                    initargs=(registry_spec,),
+                ) as pool:
+                    completed = list(pool.map(_analyze_unit_to_spool, tasks))
+                for idx, (_, ok, payload_or_err) in enumerate(completed):
+                    if not ok:
+                        kind, code, message = payload_or_err
+                        if kind == "ParserError":
+                            raise ParserError(code)
+                        raise ReviewError(code, message)
+                    result, spool_path_str = payload_or_err
+                    unit = units[idx]
+                    source = files.get(unit["report"])
+                    with gzip.open(spool_path_str, "rt", encoding="utf-8") as stream:
+                        for line in stream:
+                            rec_index, fields, raw, location, status, reasons = json.loads(line)
+                            evidence.record(unit, source, rec_index, fields, raw, location, status, reasons)
+                    evidence.unit_result(result)
+                    results.append(result)
+        else:
+            for unit in units:
+                result = analyze_unit(unit, files.get(unit["report"]), root, evidence, parser_registry)
+                evidence.unit_result(result)
+                results.append(result)
         global_blockers = []
         if inventory.get("confirmed") is not True:
             global_blockers.append("INVENTORY_UNCONFIRMED")
@@ -405,11 +490,12 @@ def analyze(input_path, *, parser_registry=None):
     return payload, receipt
 
 
-def main(argv=None, parser_registry=None):
+def main(argv=None, parser_registry=None, *, registry_factory=None):
     parser = argparse.ArgumentParser(description="VWP parser and PostgreSQL evidence/transport bridge")
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("analyze")
     command.add_argument("--input", required=True)
+    command.add_argument("--workers", type=int, default=None, help="Parallel worker processes for unit parsing")
     respond = commands.add_parser("respond", help="handle a specific OA evidence request through PostgreSQL")
     respond.add_argument("--request-id", required=True)
     respond.add_argument("--reject", action="store_true", help="record a final export rejection")
@@ -426,7 +512,12 @@ def main(argv=None, parser_registry=None):
             from vwp_bridge.sanity_exchange import respond_evidence
             print(json.dumps(respond_evidence(args.request_id, not args.reject), sort_keys=True))
             return 0
-        payload, receipt = analyze(args.input, parser_registry=parser_registry)
+        payload, receipt = analyze(
+            args.input,
+            parser_registry=parser_registry,
+            workers=args.workers,
+            registry_factory=registry_factory,
+        )
         print(json.dumps({"status": "ENQUEUED", **receipt, "units": len(payload["review_units"]),
                           "groups": len(payload["finding_groups"])}, sort_keys=True))
         return 0

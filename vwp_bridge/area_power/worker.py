@@ -6,6 +6,7 @@ already underway and its job; forced termination does not recover running jobs.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -255,12 +256,13 @@ class ProcessingWorker:
     def __init__(self, db, settings):
         self.db = db
         self.settings = settings
-        self.owner = 'vwp-server:' + str(uuid4())
+        self.owner = f'vwp-server:{os.getpid()}:{uuid4()}'
         self._stopping = threading.Event()
         self._started = threading.Event()
         self._failed = threading.Event()
         self._claim_lock = threading.Lock()
         self._current_job_kind: str | None = None
+        self._heartbeat_jitter = (os.getpid() % 11) * 0.25
         self._thread = threading.Thread(target=self._run, name='area-power-processing', daemon=False)
         self._heartbeat_thread = threading.Thread(target=self._heartbeat_loop, name='area-power-heartbeat', daemon=True)
 
@@ -283,9 +285,10 @@ class ProcessingWorker:
 
     def _heartbeat_loop(self):
         self._started.wait()
+        interval = self.HEARTBEAT_SECONDS + self._heartbeat_jitter
         while not self._stopping.is_set() and not self._failed.is_set() and self._thread.is_alive():
             self._touch_heartbeat()
-            if self._stopping.wait(self.HEARTBEAT_SECONDS):
+            if self._stopping.wait(interval):
                 return
 
     def _claim_job(self):
