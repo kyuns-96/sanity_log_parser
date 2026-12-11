@@ -303,7 +303,7 @@ export interface DashboardAuth {
 }
 export const DashboardAuthContext = createContext<DashboardAuth | null>(null)
 
-/** The router owns one identity; standalone explicit demos keep their existing boundary. */
+/** The router owns one identity; standalone screens keep their own auth boundary. */
 export function useDashboardAuth(enabled: boolean, initial?: DashboardAuthSnapshot): DashboardAuth {
   const shared = useContext(DashboardAuthContext)
   const local = useDashboardAuthState(enabled && !shared, initial)

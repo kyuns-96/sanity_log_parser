@@ -79,14 +79,14 @@ Sanity의 VWP-bridge와 OA 업무 데이터 전달은 기존 PostgreSQL 네 테�
 
 ## 빠르게 화면 보기
 
-회사 DB·SSO·모델 없이 합성 화면을 확인할 수 있습니다. Node.js는 [`oa/dashboard/.nvmrc`](oa/dashboard/.nvmrc)의 **20.18.0**을 기준으로 하며, 의존성은 lockfile로 고정합니다.
+회사 SSO·모델 없이 합성 검증 앱으로 화면을 확인할 수 있습니다. Node.js는 [`oa/dashboard/.nvmrc`](oa/dashboard/.nvmrc)의 **20.18.0**을 기준으로 하며, 의존성은 lockfile로 고정합니다.
 
 ```bash
 npm --prefix oa/dashboard ci
 npm --prefix oa/dashboard run dev
 ```
 
-브라우저에서 **http://127.0.0.1:5173/?demo=1** 에 접속합니다. 데모의 검토 데이터 변경은 탭 메모리에만 보관하고 새로고침하면 초기화합니다. 테마·사이드바 폭 같은 화면 설정은 브라우저에 별도로 저장합니다. 별도의 API 서버나 모델 인증값은 필요하지 않습니다. 운영 접속 오류를 데모로 자동 대체하지 않습니다.
+개발 서버는 `/api`를 로컬 `127.0.0.1:8000`으로 전달합니다. 화면을 확인하려면 [합성 검증 앱](oa/WORKSPACE.md)을 먼저 실행한 뒤 브라우저에서 **http://127.0.0.1:5173/** 에 접속합니다. 별도의 모델 인증값은 필요하지 않습니다. 테마·사이드바 폭 같은 화면 설정은 브라우저에 별도로 저장합니다.
 
 운영 SSO 화면은 `/?page=workbench`, 업무 API는 `/api/workbench/*`입니다. `/workspace`는 [별도로 실행하는 합성 검증 앱](oa/WORKSPACE.md)이며 운영에 자동 마운트하지 않습니다. 기존 번들 검토·CLI와 합성 자료 예시는 [화면 안내](oa/dashboard/README.md)와 [개발 도구](devtools/README.md)를 참고하세요.
 

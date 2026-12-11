@@ -57,7 +57,6 @@ export interface FloorplanAiCommandBarProps {
   onFocus: () => void
   onInteractingChange?: (interacting: boolean) => void
   authRequest: FloorplanAuthRequestFn
-  demo: boolean
   areaProjectId?: string
   hasCtsPack: boolean
   hasRoutingPack: boolean
@@ -99,7 +98,6 @@ export function FloorplanAiCommandBar({
   onFocus,
   onInteractingChange,
   authRequest,
-  demo,
   areaProjectId,
   hasCtsPack,
   hasRoutingPack,
@@ -380,7 +378,6 @@ export function FloorplanAiCommandBar({
       onFocus={onFocus}
       onInteractingChange={onInteractingChange}
       authRequest={authRequest}
-      demo={demo}
       areaProjectId={areaProjectId}
       canWrite={canWrite}
       targetBadge={

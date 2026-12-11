@@ -59,7 +59,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 .unit-detail { padding: 23px; }
 .finding { border-radius: 8px; }
 .detail-foot, .workspace-footer { font-size: var(--text-caption); }
-.demo-banner, .ws-demo-banner { background: var(--surface); border-color: var(--line); color: var(--text-secondary); }
 .login-page { background: var(--surface); }
 .login-decoration { background: var(--surface-soft); }
 .login-decoration h1 { font-size: clamp(36px, 3.5vw, 49px); font-weight: 600; letter-spacing: -1.7px; }
@@ -120,11 +119,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 .ws-studio-workbench-open .ws-main.ws-main-reviewing { max-width: none; padding: 0 20px 16px; }
 .ws-studio-workbench-open .ws-topbar { padding-inline: 24px; }
 .ws-studio-workbench-open .ws-studio-breadcrumb { margin-left: 20px; }
-.ws-studio-workbench-open .ws-demo-banner { padding: 9px 13px; margin: 12px 0 0; border-radius: 7px; }
-.ws-studio-workbench-open .ws-demo-mark { width: 28px; height: 28px; }
-.ws-studio-workbench-open .ws-demo-description p { font-size: var(--text-data); }
-.ws-studio-workbench-open .ws-demo-controls select { min-height: 32px; }
-.ws-studio-workbench-open .ws-demo-links > summary { min-height: 32px; }
 .ws-studio-workbench-open .ws-footer { margin-top: 12px; padding-top: 12px; }
 .ws-studio-login, .ws-login { background: var(--surface); }
 .ws-login-story { background: var(--surface-soft); }
@@ -238,9 +232,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
   .ws-studio-workbench-open .ws-main.ws-main-reviewing { padding: 0 10px 14px; }
   .ws-studio-workbench-open .ws-topbar { flex-wrap: wrap; }
   .ws-studio-workbench-open .ws-studio-breadcrumb { margin-left: 0; flex-wrap: wrap; }
-  .ws-studio-workbench-open .ws-demo-banner { padding: 10px; gap: 10px; }
-  .ws-studio-workbench-open .ws-demo-description { flex-basis: 100%; }
-  .ws-studio-workbench-open .ws-demo-controls { width: 100%; }
   .ws-studio-workbench-open .ws-studio-breadcrumb { flex: 1; gap: 6px; font-size: var(--text-caption); }
   .ws-studio-workbench-open .ws-studio-breadcrumb > button { font-size: var(--text-caption); }
   .ws-login-story { padding: 23px; }

@@ -474,7 +474,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
       {detailError && <div className="notice error" role="alert">{detailError}</div>}
       {[['현재', currentHierarchy.error], ['기준', beforeHierarchy.error]].filter(([, error]) => error).map(([side, error]) => <div className="notice error" role="alert" key={side}>{side} 경로 조회 실패 · {error}<Button variant="outline" onClick={() => setDetailRefresh(value => value + 1)}>경로 다시 조회</Button></div>)}
       {(currentHierarchy.loading || beforeHierarchy.loading) && <p role="status"><LoaderCircle size={16} className="spin" />선택한 실행의 hierarchy 조회 중…</p>}
-      {comparisonId && detail?.comparison.state === 'completed' && !!displayedBaselineId && (referenceComparison || props.auth.demo) && <TriagePanel auth={props.auth} comparisonId={comparisonId} canWrite={project.can_write} labels={triageLabels} onItems={setTriageItems} onLocate={locateItem} onOpenFloorplan={hier => {
+      {comparisonId && detail?.comparison.state === 'completed' && !!displayedBaselineId && referenceComparison && <TriagePanel auth={props.auth} comparisonId={comparisonId} canWrite={project.can_write} labels={triageLabels} onItems={setTriageItems} onLocate={locateItem} onOpenFloorplan={hier => {
         const params = new URLSearchParams({ page: 'floorplan', project: project.id })
         const blkId = currentBlock?.id || project.blocks.find(b => b.area_id === displayedCurrent?.block_id)?.id
         const verId = currentVersion?.id || project.blocks.flatMap(b => b.versions).find(v => v.area_id === displayedCurrent?.version_id)?.id

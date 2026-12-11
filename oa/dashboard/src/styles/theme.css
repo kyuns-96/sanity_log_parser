@@ -151,13 +151,6 @@ pre, code, .cluster-id, .identity-tags, .run-name, .detail-header h2 { font-fami
 .workspace { max-width: 1640px; padding: 28px 36px 24px; }
 .page-heading { margin: 25px 0 30px; }
 .heading-actions [data-slot='button'] { height: 40px; padding-inline: 15px; }
-.demo-banner { background: var(--surface-soft); border-color: var(--line); color: var(--text-secondary); padding: 12px 16px; gap: 10px; font-size: var(--text-body); }
-.demo-banner strong { color: var(--ink); }
-.demo-banner > svg { color: var(--accent); }
-.demo-banner button { font-size: var(--text-data); color: var(--text-muted); min-height: 32px; }
-.demo-navigation { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-left: auto; }
-.demo-switch { font-size: var(--text-data); color: var(--accent); text-decoration: none; border-bottom: 1px solid var(--accent-line); }
-.demo-switch:hover { border-color: var(--accent); }
 .session-notice { font-size: var(--text-data); margin: -8px 0 20px; color: var(--text-muted); }
 .stats-grid { gap: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; margin-bottom: 28px; }
 .stat-card { border: 0; border-right: 1px solid var(--line-soft); border-radius: 0; box-shadow: none; background: transparent; }
@@ -309,11 +302,6 @@ select { font-size: var(--text-body); padding: 8px 11px; color: var(--ink); }
   .page-heading .eyebrow { font-size: var(--text-caption); }
   .heading-actions { flex-direction: row; width: 100%; }
   .heading-actions [data-slot='button'] { min-height: 42px; flex: 1; font-size: var(--text-body); }
-  .demo-banner { padding: 12px; font-size: var(--text-data); align-items: start; }
-  .demo-banner > svg { display: none; }
-  .demo-banner > span { flex: 1; min-width: 180px; }
-  .demo-navigation { width: 100%; order: 3; margin-left: 0; padding-top: 9px; border-top: 1px solid var(--line); gap: 10px; }
-  .demo-banner button { min-height: 26px; font-size: var(--text-data); }
   .session-notice { margin-bottom: 16px; font-size: var(--text-caption); align-items: start; }
   .session-notice svg { flex-shrink: 0; margin-top: 3px; }
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0; margin-bottom: 22px; }

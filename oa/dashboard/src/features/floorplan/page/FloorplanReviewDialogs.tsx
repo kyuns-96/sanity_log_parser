@@ -80,7 +80,6 @@ export interface FloorplanReviewDialogsProps {
   activeInstancesSummary: ConfluenceInstanceSummary[]
   canWrite: boolean
   auth: import("@/features/auth/useDashboardAuth").DashboardAuth
-  atlas: import("@/features/atlas/atlasContext").AtlasContextValue
   loadWorkspace: (signal?: AbortSignal) => Promise<void>
   loadDetail: (fpId: string, signal?: AbortSignal, opts?: { forceReviewReset?: boolean; }) => Promise<void>
   reuseOpen: boolean
@@ -158,7 +157,6 @@ export function FloorplanReviewDialogs({
   activeInstancesSummary,
   canWrite,
   auth,
-  atlas,
   loadWorkspace,
   loadDetail,
   reuseOpen,
@@ -266,7 +264,7 @@ export function FloorplanReviewDialogs({
           siblingSteps={detail.sibling_steps || []}
           canWrite={canWrite}
           onSaveTargetConfig={async (scope, spaceKey, urlOrId) => {
-            await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/projects/${encodeURIComponent(workspace.project_id)}/confluence-config`, {
+            await floorplanRequest(auth.request, `/projects/${encodeURIComponent(workspace.project_id)}/confluence-config`, {
               block_id: scope === 'block' ? selectedBlockId : null,
               space_key: spaceKey,
               parent_url_or_id: urlOrId,
@@ -275,15 +273,15 @@ export function FloorplanReviewDialogs({
           }}
           onSavePat={async token => {
             if (token === null) {
-              await floorplanRequest(auth.request, atlas.demo, atlas.catalog, '/pat/remove', { expected_revision: workspace.confluence_pat.revision })
+              await floorplanRequest(auth.request, '/pat/remove', { expected_revision: workspace.confluence_pat.revision })
             } else {
-              await floorplanRequest(auth.request, atlas.demo, atlas.catalog, '/pat', { token, expected_revision: workspace.confluence_pat.revision })
+              await floorplanRequest(auth.request, '/pat', { token, expected_revision: workspace.confluence_pat.revision })
             }
             await loadWorkspace()
           }}
-          onPreview={opts => floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-preview`, opts as unknown as Record<string, unknown>)}
+          onPreview={opts => floorplanRequest(auth.request, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-preview`, opts as unknown as Record<string, unknown>)}
           onPublish={async opts => {
-            await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-publish`, opts as unknown as Record<string, unknown>)
+            await floorplanRequest(auth.request, `/versions/${encodeURIComponent(detail.fp_version.id)}/confluence-publish`, opts as unknown as Record<string, unknown>)
             await loadDetail(detail.fp_version.id, undefined, { forceReviewReset: true })
           }}
         />
@@ -295,8 +293,6 @@ export function FloorplanReviewDialogs({
           onOpenChange={setReuseOpen}
           initialTab={reuseInitialTab}
           authRequest={auth.request}
-          demo={atlas.demo}
-          catalog={atlas.catalog}
           currentProjectId={workspace.project_id}
           currentProjectName={project?.name || workspace.project_name}
           currentBlockName={selectedBlock?.name || ''}

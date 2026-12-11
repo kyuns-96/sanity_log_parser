@@ -39,7 +39,7 @@ const navigationGroups: { id: string; title: string; links: NavigationLink[] }[]
   ] },
 ]
 const links = navigationGroups.flatMap(group => group.links)
-export default function AtlasShell({ children, demoToolbar, navigatingPage }: { children: ReactNode; demoToolbar?: ReactNode; navigatingPage?: string | null }) {
+export default function AtlasShell({ children, navigatingPage }: { children: ReactNode; navigatingPage?: string | null }) {
   const atlas = useAtlas()!
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()
@@ -92,7 +92,7 @@ export default function AtlasShell({ children, demoToolbar, navigatingPage }: { 
   const logout = async () => { if (await auth.logout()) await navigate('/', undefined, true) }
   if (!auth.session || auth.session.auth_method === 'sso' && !auth.session.authorization_ready) return <DashboardLogin config={auth.config} session={auth.session} checking={auth.checking} signingOut={auth.signingOut} error={auth.error} accountProblem={auth.accountProblem} onToken={auth.loginWithToken} onRetry={auth.retry} onLogout={logout} />
   const isAdmin = auth.session.is_admin
-  const canReadBusiness = atlas.demo || auth.session.auth_method !== 'sso' || auth.session.can_read_business === true
+  const canReadBusiness = auth.session.auth_method !== 'sso' || auth.session.can_read_business === true
   const visibleNavGroups = canReadBusiness
     ? navigationGroups
     : navigationGroups
@@ -103,8 +103,8 @@ export default function AtlasShell({ children, demoToolbar, navigatingPage }: { 
   const current = links.find(link => link.page === page)
   const pageTitle = current?.title || (page === 'admin' ? '서비스 · 권한 관리' : '홈 · 프로젝트')
   const sidebarToggleLabel = isSidebarCollapsed ? '사이드바 펼치기' : '사이드바 접기'
-  const modeLabel = atlas.demo ? '합성 데모 · 탭 메모리' : auth.session.auth_method === 'local_token' ? '실제 로컬 모드 · 데모 아님' : '회사 SSO · 권한 적용'
-  const logoutLabel = atlas.demo ? '데모 종료' : '로그아웃'
+  const modeLabel = auth.session.auth_method === 'local_token' ? '로컬 모드' : '회사 SSO · 권한 적용'
+  const logoutLabel = '로그아웃'
   const go = (path: string) => { close(); hideRailTooltip(); setError(''); void navigate(atlas.href(path), auth.session?.user_id).catch(cause => setError(cause instanceof Error ? cause.message : '화면을 열지 못했습니다.')) }
   return <div className={`atlas-shell${isSidebarCollapsed ? ' is-sidebar-collapsed' : ''}`} data-page={page}><a className="skip-link" href="#atlas-content">본문으로 건너뛰기</a>
     {mobile && <button className="atlas-scrim" aria-label="메뉴 닫기" onClick={close} />}
@@ -162,7 +162,6 @@ export default function AtlasShell({ children, demoToolbar, navigatingPage }: { 
       </div>
     )}
     <div className="atlas-body" inert={isMobile && mobile}><header className="atlas-header"><div><button className="atlas-mobile" ref={triggerRef} onClick={() => setMobile(true)} aria-label="메뉴 열기" aria-expanded={mobile} aria-controls="atlas-menu"><Menu size={21} /></button><strong>{pageTitle}</strong></div></header>
-      {demoToolbar}
       {(error || atlas.error) && <div className="atlas-message error" role="alert">{error || atlas.error}</div>}
       {atlas.scope.projectId && atlas.catalog && !atlas.project && <div className="atlas-message error" role="alert">이 프로젝트는 현재 카탈로그에 없거나 접근 권한이 없습니다. 다른 범위를 선택하세요.</div>}
       {atlas.project && atlas.scope.blockId && !atlas.block && <div className="atlas-message error" role="alert">선택한 블록이 이 프로젝트 범위에 없습니다.</div>}

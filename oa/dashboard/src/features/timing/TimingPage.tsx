@@ -5,7 +5,6 @@ import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { decodeDatimPack } from './timingBinaryPack'
-import { buildDemoSdcSnippets, buildDemoTimingWorkspace } from './timingDemo'
 import { TimingQorMatrix } from './TimingQorMatrix'
 import { TimingEndpointsAndTrace } from './TimingEndpointsAndTrace'
 import { TimingTrendCompare } from './TimingTrendCompare'
@@ -24,7 +23,7 @@ import './timing.css'
 type TimingTab = 'qor' | 'endpoints' | 'trend'
 
 export default function TimingPage() {
-  const { atlas, projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
+  const { projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
 
   const [workspace, setWorkspace] = useState<TimingWorkspaceResponse | null>(null)
@@ -47,14 +46,7 @@ export default function TimingPage() {
   const [packLoading, setPackLoading] = useState(false)
   const [packError, setPackError] = useState('')
 
-  const demoBundle = useMemo(() => (atlas.demo ? buildDemoTimingWorkspace() : null), [atlas.demo])
-
   const loadWorkspace = useCallback(async () => {
-    if (atlas.demo && demoBundle) {
-      setWorkspace(demoBundle.workspace)
-      setError('')
-      return
-    }
     if (!areaProjectId) {
       setWorkspace(null)
       setDetail(null)
@@ -72,7 +64,7 @@ export default function TimingPage() {
     } finally {
       setLoading(false)
     }
-  }, [atlas.demo, demoBundle, areaProjectId, auth.request])
+  }, [areaProjectId, auth.request])
 
   useEffect(() => {
     void loadWorkspace()
@@ -111,10 +103,6 @@ export default function TimingPage() {
       setDetail(null)
       return
     }
-    if (atlas.demo && demoBundle) {
-      setDetail(demoBundle.detailsById[selectedVersionId] || null)
-      return
-    }
     let cancelled = false
     setLoading(true)
     void auth.request<TimingVersionDetail>(`/api/timing/versions/${encodeURIComponent(selectedVersionId)}`)
@@ -122,22 +110,17 @@ export default function TimingPage() {
       .catch(e => { if (!cancelled) setError(e instanceof Error ? e.message : '버전 상세 조회 실패') })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [selectedVersionId, atlas.demo, demoBundle, auth.request])
+  }, [selectedVersionId, auth.request])
 
   const loadPackByArtifactId = useCallback(async (artifactId: string): Promise<DecodedTimingPack> => {
     const cached = packCacheRef.current.get(artifactId)
     if (cached) return cached
-    if (atlas.demo && demoBundle && demoBundle.packsByArtifactId[artifactId]) {
-      const p = demoBundle.packsByArtifactId[artifactId]
-      packCacheRef.current.set(artifactId, p)
-      return p
-    }
     const blob = await auth.request<Blob>(`/api/timing/artifacts/${encodeURIComponent(artifactId)}/content`, undefined, 'blob')
     const buf = await blob.arrayBuffer()
     const decoded = await decodeDatimPack(buf)
     packCacheRef.current.set(artifactId, decoded)
     return decoded
-  }, [atlas.demo, demoBundle, auth.request])
+  }, [auth.request])
 
   // Load current version's DATIM1 pack when endpoints or trend tab is active
   useEffect(() => {
@@ -181,18 +164,6 @@ export default function TimingPage() {
   const blockSpec = selectedBlockId ? workspace?.specs[selectedBlockId]?.spec ?? null : null
 
   async function handleSaveSpec(spec: TimingSpec) {
-    if (atlas.demo) {
-      if (workspace && selectedBlockId) {
-        setWorkspace({
-          ...workspace,
-          specs: {
-            ...workspace.specs,
-            [selectedBlockId]: { id: 'demo-spec', block_id: selectedBlockId, revision: 2, spec },
-          },
-        })
-      }
-      return
-    }
     if (!areaProjectId || !selectedBlockId) return
     await auth.request(`/api/timing/projects/${encodeURIComponent(areaProjectId)}/blocks/${encodeURIComponent(selectedBlockId)}/spec`, {
       method: 'POST',
@@ -212,9 +183,6 @@ export default function TimingPage() {
     qor_csv?: string
     timing_report_text?: string
   }) {
-    if (atlas.demo) {
-      throw new Error('합성 데모 모드에서는 DB 업로드를 지원하지 않습니다. 실제 환경에서 사용하세요.')
-    }
     if (!areaProjectId || !project || !selectedBlock) return
     await auth.request(`/api/timing/projects/${encodeURIComponent(areaProjectId)}/web-upload`, {
       method: 'POST',
@@ -229,9 +197,6 @@ export default function TimingPage() {
   }
 
   async function handleLookupSdc(ep: DecodedTimingEndpoint): Promise<{ available: boolean; snippets: TimingSdcSnippet[]; reason?: string }> {
-    if (atlas.demo) {
-      return { available: true, snippets: buildDemoSdcSnippets(ep) }
-    }
     if (!detail) return { available: false, snippets: [] }
     return auth.request(`/api/timing/versions/${encodeURIComponent(detail.id)}/sdc-snippets`, {
       method: 'POST',
@@ -253,7 +218,6 @@ export default function TimingPage() {
         <div className="tm-title-group">
           <div className="tm-title-row">
             <h1><Clock size={20} /> Timing · STA 분석</h1>
-            {atlas.demo && <Badge variant="secondary">합성 데모 · 5단계 MCMM</Badge>}
             {detail?.timing_pack && (
               <Badge variant="outline" title="DATIM1 압축 바이너리 팩 · 브라우저 로컬 해제">
                 DATIM1 {(detail.timing_pack.compressed_bytes / 1024).toFixed(1)} KB ({detail.timing_pack.endpoint_count.toLocaleString()} EP / {detail.timing_pack.trace_count} Trace)
@@ -266,7 +230,7 @@ export default function TimingPage() {
         </div>
 
         <div className="tm-toolbar">
-          {!atlas.demo && projects.length > 0 && (
+          {projects.length > 0 && (
             <select
               className="tm-select"
               aria-label="프로젝트 선택"
@@ -435,7 +399,7 @@ export default function TimingPage() {
         onOpenChange={setUploadDialogOpen}
         projectName={workspace?.project_name || project?.name || 'PROJECT'}
         blockName={selectedBlock?.name || 'BLOCK'}
-        canWebUpload={Boolean(workspace?.can_write && !atlas.demo)}
+        canWebUpload={Boolean(workspace?.can_write)}
         onWebUpload={handleWebUpload}
       />
     </main>

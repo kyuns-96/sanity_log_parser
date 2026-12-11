@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import type { ResponseFormat } from '@/lib/fetchJson'
-import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import { floorplanRequest, type FloorplanScene } from './floorplanApi'
 import { TopFloorplanCanvas } from './TopFloorplanCanvas'
 import { TopFloorplanInspector, type TopInspectorTab } from './TopFloorplanInspector'
@@ -30,8 +29,6 @@ interface TopFloorplanWorkspaceProps {
   processName?: string | null
   baseScene: FloorplanScene | null
   baseFpVersionId: string | null
-  demo: boolean
-  catalog: AtlasCatalog | null
   authRequest: <T>(path: string, body?: Record<string, unknown> | string, plain?: ResponseFormat, signal?: AbortSignal) => Promise<T>
   canWrite: boolean
   initialBlankSpec?: { dieW: number; dieH: number; populate: boolean } | null
@@ -47,8 +44,6 @@ export function TopFloorplanWorkspace({
   processName,
   baseScene,
   baseFpVersionId,
-  demo,
-  catalog,
   authRequest,
   canWrite,
   initialBlankSpec,
@@ -79,8 +74,6 @@ export function TopFloorplanWorkspace({
     setPlan,
     planRef,
     authRequest,
-    demo,
-    catalog,
     processName,
     onLoadingFpIdChange: setLoadingBundleFpId,
   })
@@ -156,16 +149,14 @@ export function TopFloorplanWorkspace({
 
   const loadTopCatalog = useCallback(
     async (signal?: AbortSignal): Promise<TopCatalogData | null> => {
-      if (!areaProjectId && !demo) return null
-      const pid = areaProjectId || 'demo-proj'
+      if (!areaProjectId) return null
+      const pid = areaProjectId
       const catKey = `${pid}::${processName || ''}`
       setCatalogLoading(true)
       try {
         const qs = processName ? `?process=${encodeURIComponent(processName)}` : ''
         const data = await floorplanRequest<TopCatalogData>(
           authRequest,
-          demo,
-          catalog,
           `/projects/${encodeURIComponent(pid)}/top-catalog${qs}`,
           undefined,
           signal,
@@ -185,7 +176,7 @@ export function TopFloorplanWorkspace({
         }
       }
     },
-    [areaProjectId, demo, catalog, authRequest, processName, onError],
+    [areaProjectId, authRequest, processName, onError],
   )
 
   useEffect(() => {
@@ -196,7 +187,7 @@ export function TopFloorplanWorkspace({
 
   // Initialize active plan when catalog or baseScene loads
   useEffect(() => {
-    const expectedCatKey = `${areaProjectId || 'demo-proj'}::${processName || ''}`
+    const expectedCatKey = `${areaProjectId}::${processName || ''}`
     if (catalogLoading || loadedCatalogKey !== expectedCatKey) return
     const initKey = `${areaProjectId}::${baseFpVersionId || 'blank'}::${initialBlankSpec ? `${initialBlankSpec.dieW}x${initialBlankSpec.dieH}x${initialBlankSpec.populate ? 1 : 0}` : ''}`
     if (initializedKeyRef.current === initKey && planRef.current) return
@@ -392,7 +383,11 @@ export function TopFloorplanWorkspace({
     if (!curPlan) return
     setSavingPlan(true)
     try {
-      const pid = areaProjectId || 'demo-proj'
+      if (!areaProjectId) {
+        onError?.('프로젝트 연결 정보가 없어 TOP 계획을 저장할 수 없습니다.')
+        return
+      }
+      const pid = areaProjectId
       const body = {
         plan_id: curPlan.id || null,
         base_fp_version_id: curPlan.base_fp_version_id || null,
@@ -408,8 +403,6 @@ export function TopFloorplanWorkspace({
       }
       const saved = await floorplanRequest<TopFloorplanPlan>(
         authRequest,
-        demo,
-        catalog,
         `/projects/${encodeURIComponent(pid)}/top-plans`,
         body,
       )
@@ -424,15 +417,13 @@ export function TopFloorplanWorkspace({
     } finally {
       setSavingPlan(false)
     }
-  }, [areaProjectId, projectName, authRequest, demo, catalog, loadTopCatalog, onNotify, onError])
+  }, [areaProjectId, projectName, authRequest, loadTopCatalog, onNotify, onError])
 
   const handleDeletePlan = useCallback(
     async (planId: string) => {
       try {
         await floorplanRequest(
           authRequest,
-          demo,
-          catalog,
           `/top-plans/${encodeURIComponent(planId)}/delete`,
           {},
         )
@@ -454,7 +445,7 @@ export function TopFloorplanWorkspace({
         onError?.(err instanceof Error ? err.message : 'TOP 계획 삭제 실패')
       }
     },
-    [authRequest, demo, catalog, loadTopCatalog, baseScene, baseFpVersionId, projectName, prepareAutoBoundPlan, onNotify, onError],
+    [authRequest, loadTopCatalog, baseScene, baseFpVersionId, projectName, prepareAutoBoundPlan, onNotify, onError],
   )
 
   const handleSelectSavedPlan = useCallback(
@@ -701,7 +692,6 @@ export function TopFloorplanWorkspace({
         workspaceSize={workspaceSize}
         inspectorWidth={isFullscreen ? 0 : effectiveInspectorWidth}
         authRequest={authRequest}
-        demo={demo}
         areaProjectId={areaProjectId}
         canWrite={canWrite}
         canUndo={historyPast.length > 0}

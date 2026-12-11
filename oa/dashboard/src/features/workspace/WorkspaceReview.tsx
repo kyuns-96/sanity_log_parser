@@ -24,7 +24,6 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   compact?: boolean; version?: WorkspaceVersion
 }) {
   const base = `/blocks/${report.block_id}/versions/${report.version_id}/reports/${report.id}${group ? `/groups/${group.id}` : ''}`
-  const demo = session.environment === 'MEMORY_DEMO'
   const production = session.environment === 'PRODUCTION_SSO'
   const query = compact ? '?compact=true' : ''
   const inputId = useId()
@@ -191,9 +190,9 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
     {!data.current_stale && data.current?.exception && <div className="ws-review-current-exception" aria-label="현재 확정된 규칙 예외"><ExceptionEvidence value={data.current.exception} /></div>}
     {production && group && data.current && <EvidenceSharing key={`evidence:${data.current.id}:${group.cluster_revision}`} base={base} stage="REVIEW" disabled={!!busy || aiRunning} onError={fail} />}
     <section className="ws-review-advice ws-studio-ai-card" aria-label="AI review와 누적 기준 제안">
-      <header className="ws-studio-ai-title"><div><h4><Sparkles size={16} />AI 판정 제안</h4>{(!production || !group || !data.can_review || !data.ai?.enabled) && <p>{production ? group ? data.ai?.enabled ? `OA AI · ${modelId}` : 'OA AI 연결 설정이 필요합니다.' : '분류 확정 후 각 그룹에서 AI 판정을 요청하세요.' : demo ? '합성 데모 · AI 호출 없음' : '사내 AI 미연결 · 확정 사례 참고 엔진'}</p>}</div>
+      <header className="ws-studio-ai-title"><div><h4><Sparkles size={16} />AI 판정 제안</h4>{(!production || !group || !data.can_review || !data.ai?.enabled) && <p>{production ? group ? data.ai?.enabled ? `OA AI · ${modelId}` : 'OA AI 연결 설정이 필요합니다.' : '분류 확정 후 각 그룹에서 AI 판정을 요청하세요.' : '사내 AI 미연결 · 확정 사례 참고 엔진'}</p>}</div>
         {production && group && data.can_review && <AiModelSelect ai={data.ai} connectionValue={connectionId} onConnectionChange={chooseConnection} value={modelId} onChange={setSelectedModel} disabled={!!busy || aiRunning} label="판정 AI 모델" />}
-        <Button variant="outline" size="sm" onClick={propose} disabled={demo || !!busy || !data.can_review || production && (!group || !choice?.available || aiRunning || recoverableUnknown)}><RefreshCw size={14} className={aiRunning ? 'ws-spin' : undefined} />{production ? aiRunning || busy === 'proposal' ? 'AI 판정 중…' : 'AI 판정 받기' : busy === 'proposal' ? '기준 확인 중…' : '판정 제안 받기'}</Button>
+        <Button variant="outline" size="sm" onClick={propose} disabled={!!busy || !data.can_review || production && (!group || !choice?.available || aiRunning || recoverableUnknown)}><RefreshCw size={14} className={aiRunning ? 'ws-spin' : undefined} />{production ? aiRunning || busy === 'proposal' ? 'AI 판정 중…' : 'AI 판정 받기' : busy === 'proposal' ? '기준 확인 중…' : '판정 제안 받기'}</Button>
       </header>
       {production && data.can_review && data.ai?.enabled && !data.ai.supported && <p className="ws-notice">분류 확정과 전체 로그·필수 근거의 준비 상태를 확인해 주세요.</p>}
       <WorkspaceAiNotices production={production} ai={data.ai} choice={choice} stage="판정" />
@@ -209,7 +208,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
       {production && data.ai?.job && <UnknownBatchRecovery job={data.ai.job} disabled={!data.can_review || !!busy} onAccessDenied={() => { bumpEpoch(); setData(null) }} onRefresh={() => { bumpEpoch(); void reload().catch(fail) }} />}
       {proposal ? <div className="ws-review-proposal ws-studio-ai-result">
         <PreservedCitations files={report.preserved_sources} citations={proposal.model_metadata?.preserved_citations} sources={proposal.model_metadata?.preserved_citation_sources} target="review" />
-        <div className="ws-studio-ai-verdict"><Badge variant="outline" className={`ws-status ws-status-${proposal.conclusion.toLowerCase()}`}>제안 {labels[proposal.conclusion]}</Badge><span>{demo ? '합성 AI 판정 예시 · AI 호출 없음' : proposal.model_called ? `AI 모델 · ${proposal.model_metadata ? aiExecutionLabel(proposal.model_metadata) : proposal.advisor}` : '확정 기준 참고 엔진'} · {time(proposal.at)}</span></div>
+        <div className="ws-studio-ai-verdict"><Badge variant="outline" className={`ws-status ws-status-${proposal.conclusion.toLowerCase()}`}>제안 {labels[proposal.conclusion]}</Badge><span>{proposal.model_called ? `AI 모델 · ${proposal.model_metadata ? aiExecutionLabel(proposal.model_metadata) : proposal.advisor}` : '확정 기준 참고 엔진'} · {time(proposal.at)}</span></div>
         <RationaleDisclosure key={`proposal-reason:${proposal.id}`} label="AI 판정 근거" reason={proposal.reason} />
         {data.current?.proposal_id === proposal.id ? <p className="ws-muted">이 제안에 대한 사용자 판정을 {labels[data.current.conclusion]}로 저장했습니다. 수정 내역은 아래 이력에서 확인할 수 있습니다.</p> : proposal.stale && <p className="ws-error">판정 또는 참고 기준이 변경되었습니다. 제안을 다시 받아 주세요.</p>}
         <div className="ws-studio-ai-references">
@@ -218,7 +217,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
           {proposal.references.length > 0 && <details><summary>{production ? 'AI가 인용한 공유 확정 사례' : '참고한 확정 기준'} {proposal.references.length}건</summary>{production && <p className="ws-muted">과거 확정 근거를 참고하며 원문은 기존 조회 권한을 따릅니다.</p>}{proposal.references.map(reference => <CaseEvidence key={reference.id} value={reference} report={report} version={version} />)}</details>}
         </div>
         <div className="ws-studio-ai-apply"><small>사용자 판정 저장 시 확정됩니다.</small>{data.can_review && <Button variant="outline" size="sm" disabled={!!busy || !!proposal.stale || aiRunning} onClick={() => { edit(); setConclusion(proposal.conclusion); setReason(proposal.reason); setReasonEditing(true); setProposalId(proposal.id); if (proposal.conclusion === 'DEFER') setExceptionEnabled(false) }}><Check size={14} />제안 적용</Button>}</div>
-      </div> : <p className="ws-studio-empty-note">{demo ? '원문을 확인하고 최종 판정과 근거를 작성하세요.' : 'AI 판정을 받거나 직접 사용자 판정을 기록하세요.'}</p>}
+      </div> : <p className="ws-studio-empty-note">AI 판정을 받거나 직접 사용자 판정을 기록하세요.</p>}
     </section>
     {data.can_review ? <form className="ws-human-review ws-studio-human-form" onSubmit={save} aria-label="사용자 판정 기록">
       <div className="ws-studio-form-heading"><h4><UserRound size={16} />사용자 판정</h4><span>최종 확정</span></div>

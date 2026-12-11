@@ -9,7 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { Cable, Columns2, GitBranch, LayoutGrid, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
-import type { AtlasCatalog, AtlasProject } from '@/features/atlas/atlasContext'
+import type { AtlasProject } from '@/features/atlas/atlasContext'
 import {
   FloorplanCanvas,
   type CanvasCameraSnapshot,
@@ -572,8 +572,6 @@ interface SecondarySplitPaneProps {
   isFullscreen: boolean
   floatingNavCollapsed: boolean
   projects: AtlasProject[]
-  demo: boolean
-  catalog: AtlasCatalog | null
   authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
   initialSource: PaneDbSource
   onFocus: () => void
@@ -599,8 +597,6 @@ export function SecondarySplitPane({
   isFullscreen,
   floatingNavCollapsed,
   projects,
-  demo,
-  catalog,
   authRequest,
   initialSource,
   onFocus,
@@ -683,7 +679,7 @@ export function SecondarySplitPane({
 
   const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId)
   const isTopBlock = Boolean(project && selectedBlock && selectedBlock.name.trim() === project.name.trim())
-  const paneProjectKey = workspace?.project_id || areaProjectId || project?.id || 'demo'
+  const paneProjectKey = workspace?.project_id || areaProjectId || project?.id || 'none'
   const paneTargetOverrideKey = selectedBlockId ? `${paneProjectKey}::${selectedBlockId}` : ''
   const paneTargetLvtPct: number | null =
     paneTargetOverrideKey && blockTargetOverrides && Object.prototype.hasOwnProperty.call(blockTargetOverrides, paneTargetOverrideKey)
@@ -710,7 +706,7 @@ export function SecondarySplitPane({
   // Load workspace for this pane's (projectId, selectedBlockId)
   useEffect(() => {
     if (paneMode === 'top_bus') return
-    if (!areaProjectId && !demo) {
+    if (!areaProjectId) {
       setWorkspace(null)
       setDetail(null)
       setWsLoading(false)
@@ -719,12 +715,10 @@ export function SecondarySplitPane({
     const ctrl = new AbortController()
     setWsLoading(true)
     setError('')
-    const targetProj = areaProjectId || project?.id || 'demo'
+    const targetProj = areaProjectId
     const qs = selectedBlockId ? `?block_id=${encodeURIComponent(selectedBlockId)}` : ''
     void floorplanRequest<FloorplanWorkspaceData>(
       authRequest,
-      demo,
-      catalog,
       `/projects/${encodeURIComponent(targetProj)}/workspace${qs}`,
       undefined,
       ctrl.signal,
@@ -780,7 +774,7 @@ export function SecondarySplitPane({
         if (!ctrl.signal.aborted) setWsLoading(false)
       })
     return () => ctrl.abort()
-  }, [areaProjectId, authRequest, catalog, demo, paneMode, project?.id, selectedBlockId])
+  }, [areaProjectId, authRequest, paneMode, project?.id, selectedBlockId])
 
   // Load version detail for selectedFpId
   useEffect(() => {
@@ -806,8 +800,6 @@ export function SecondarySplitPane({
     const qs = params.toString() ? `?${params.toString()}` : ''
     void floorplanRequest<FloorplanVersionDetail>(
       authRequest,
-      demo,
-      catalog,
       `/versions/${encodeURIComponent(selectedFpId)}${qs}`,
       undefined,
       ctrl.signal,
@@ -817,7 +809,7 @@ export function SecondarySplitPane({
         const sameFp = loadedFpIdRef.current === selectedFpId
         loadedFpIdRef.current = selectedFpId
         setDetail(d)
-        if (!demo && d.scene) {
+        if (d.scene) {
           if (d.cell_pack) setCellPackLoading(true)
           if (d.cts_pack) setCtsPackLoading(true)
         }
@@ -846,10 +838,9 @@ export function SecondarySplitPane({
         }
       })
     return () => ctrl.abort()
-  }, [authRequest, catalog, demo, paneMode, project?.process, selectedFpId, selectedUploadId])
+  }, [authRequest, paneMode, project?.process, selectedFpId, selectedUploadId])
 
   useCoreFloorplanPackLoaders({
-    demo,
     request: authRequest,
     detail,
     cellPackStore,
@@ -872,7 +863,6 @@ export function SecondarySplitPane({
     routingPackRequested,
     activeDensityMap,
     setRoutingPackStore,
-    requireCellPackSummaryInDemo: false,
   })
 
   const activeIsTop = detail ? detail.fp_version.scope_kind === 'top' : isTopBlock
@@ -1389,8 +1379,6 @@ export function SecondarySplitPane({
           targetBlockId={effectiveTopBusTargetId}
           targetBlockName={effectiveTopBusTargetName}
           targetDesignName={effectiveTopBusTargetDesign}
-          demo={demo}
-          catalog={catalog}
           authRequest={authRequest}
           onSwitchToLayout={() => setPaneMode('layout')}
           onResolvedBusColors={onTopBusResolvedColors}
@@ -1492,7 +1480,6 @@ export function SecondarySplitPane({
           fpVersionId={detail.fp_version.id}
           netRoutePackSummary={detail.net_route_pack ?? null}
           authRequest={authRequest}
-          demoMode={demo}
           ctsView={ctsView}
           onCtsViewChange={handleCtsViewChange}
           ctsDockOpen={isFocused && inspectorTab === 'cts' && (ctsPanelTab === 'sinks' || ctsPanelTab === 'tree') && !(isFullscreen && floatingNavCollapsed)}

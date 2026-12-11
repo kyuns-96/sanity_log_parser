@@ -19,7 +19,7 @@ type Candidate = { group_id: string; identity: Record<string, unknown>; source_b
 type Member = { record_id: string; group_id: string | null; previous_group_id: string | null; membership_changed: boolean;
   check_status: string; method: string; reason: string; fields: Record<string, unknown>; candidates: Candidate[] }
 
-export function ClusterPanel({ api, bundle, units, writable, demo }: { api: Api; bundle: string; units: Unit[]; writable: boolean; demo: boolean }) {
+export function ClusterPanel({ api, bundle, units, writable }: { api: Api; bundle: string; units: Unit[]; writable: boolean }) {
   const [unit, setUnit] = useState(units.find(u => u.applicable)?.review_unit_id || '')
   const [view, setView] = useState<View | null>(null)
   const [jobId, setJobId] = useState('')
@@ -44,22 +44,22 @@ export function ClusterPanel({ api, bundle, units, writable, demo }: { api: Api;
   const locked = busy || !writable
   const message = (e: unknown) => setError(e instanceof Error ? e.message : '요청 실패')
   useEffect(() => {
-    if (demo || !unit) return
+    if (!unit) return
     let current = true
     setView(null)
     api<View>(`${base}?offset=${jobsOffset}&limit=20`).then(v => {
       if (current) { setView(v); setJobId(old => v.jobs.some(j => j.job_id === old) ? old : v.jobs[0]?.job_id || '') }
     }).catch(e => { if (current) message(e) })
     return () => { current = false }
-  }, [api, base, unit, demo, jobsOffset, tick])
+  }, [api, base, unit, jobsOffset, tick])
   useEffect(() => {
-    if (demo || !jobId) return
+    if (!jobId) return
     let current = true
     setMembers(null)
     api<Page<Member>>(`${base}/${encodeURIComponent(jobId)}/members?offset=${offset}&limit=20&filter=${filter}${group ? `&group_id=${encodeURIComponent(group)}` : ''}`)
       .then(v => { if (current) setMembers(v) }).catch(e => { if (current) message(e) })
     return () => { current = false }
-  }, [api, base, demo, jobId, offset, filter, group, tick])
+  }, [api, base, jobId, offset, filter, group, tick])
   async function command(path: string, body: Record<string, unknown>, idempotent = true) {
     const key = JSON.stringify([path, body])
     if (idempotent && !retries.current.has(key)) retries.current.set(key, crypto.randomUUID())
@@ -83,7 +83,6 @@ export function ClusterPanel({ api, bundle, units, writable, demo }: { api: Api;
   function requestEvidence(bid: string, uid: string, ids: string[]) {
     void command(`/api/bundles/${encodeURIComponent(bid)}/evidence`, { unit_id: uid, record_ids: ids, reason: reason || '분류 후보 원문 확인' })
   }
-  if (demo) return <div className="tab-intro"><h3>AI 분류 작업</h3><p>데모에서는 AI를 호출하지 않습니다. 실제 DB 연결과 VWP 작업자 설정 후 사용할 수 있습니다.</p></div>
   return <section className="cluster-panel">
     <div className="tab-intro"><h3>AI와 함께 분류하기</h3><p>VWP가 규칙을 제안하고 전체 기록에 시험 적용합니다. 사람의 분류 확정과 sanity 검토는 별개입니다.</p></div>
     <label>점검 항목 (현재 대장 페이지)<select aria-label="분류 점검 항목" value={unit} disabled={busy} onChange={e => {

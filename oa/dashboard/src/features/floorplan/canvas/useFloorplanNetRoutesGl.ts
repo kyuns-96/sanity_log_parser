@@ -3,7 +3,6 @@ import { type EffectiveMacroBox, type FloorplanScene, type NetRoutePackSummary }
 import type { CellPackStore } from '../cellPack'
 import { NetRouteOverlayRenderer } from '../netRouteGl'
 import {
-  buildDemoNetRouteRenderBuffer,
   fetchNetRouteBinary,
   fetchNetRouteDiffBinary,
   type NetRouteOverlayMode,
@@ -20,7 +19,6 @@ export interface UseFloorplanNetRoutesGlParams {
   netRouteMode: NetRouteOverlayMode
   vbW: number
   netRouteForceViewport: boolean
-  demoMode: boolean
   fpVersionId: string | null
   compareFpVersionId: string | null
   compareHasNetRoutePack: boolean
@@ -83,7 +81,6 @@ export function useFloorplanNetRoutesGl({
   netRouteMode,
   vbW,
   netRouteForceViewport,
-  demoMode,
   fpVersionId,
   compareFpVersionId,
   compareHasNetRoutePack,
@@ -140,7 +137,7 @@ export function useFloorplanNetRoutesGl({
 }: UseFloorplanNetRoutesGlParams) {
   const netRouteLodMaxWidthUm = Math.min(360, Math.max(120, dw * 0.35))
   const netRouteZoomedOutForAutoLod = netRouteMode === 'viewport' && vbW > netRouteLodMaxWidthUm && !netRouteForceViewport
-  const netRouteCanRunDiff = Boolean(demoMode || (fpVersionId && compareFpVersionId && compareHasNetRoutePack))
+  const netRouteCanRunDiff = Boolean(fpVersionId && compareFpVersionId && compareHasNetRoutePack)
 
   const netRouteTelemetryTimerRef = useRef<number | null>(null)
   const pinMatchTimerRef = useRef<number | null>(null)
@@ -207,13 +204,6 @@ export function useFloorplanNetRoutesGl({
     setNetRouteLoading(true)
     setNetRouteError(null)
 
-    if (demoMode) {
-      const anchorPins = pinPackStore?.sampleAnchorPinsInBbox(scene.die_bbox, cellPackStore, sandbox.effectiveMacros, 48)
-      const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'routes', { prefix: q, anchorPins })
-      setNetRouteBuffer(demoBuf)
-      setNetRouteLoading(false)
-      return
-    }
     if (!fpVersionId || !authRequest) {
       setNetRouteLoading(false)
       setNetRouteError('인증 클라이언트를 사용할 수 없습니다.')
@@ -311,15 +301,6 @@ export function useFloorplanNetRoutesGl({
       ]
       setNetRouteLoading(true)
       setNetRouteError(null)
-      if (demoMode) {
-        const anchorPins = pinPackStore?.sampleAnchorPinsInBbox(reqBox, cellPackStore, sandbox.effectiveMacros, 48)
-        const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'routes', { bboxUm: reqBox, anchorPins })
-        netRouteFetchedBoxRef.current = reqBox
-        netRouteFetchedViasRef.current = true
-        setNetRouteBuffer(demoBuf)
-        setNetRouteLoading(false)
-        return
-      }
       if (!fpVersionId || !authRequest) {
         setNetRouteLoading(false)
         return
@@ -368,8 +349,7 @@ export function useFloorplanNetRoutesGl({
     y0,
     x1,
     y1,
-    demoMode,
-    fpVersionId,
+      fpVersionId,
     authRequest,
     scene.die_bbox,
   ])
@@ -387,13 +367,6 @@ export function useFloorplanNetRoutesGl({
     setNetRouteLoading(true)
     setNetRouteError(null)
 
-    if (demoMode) {
-      const anchorPins = pinPackStore?.sampleAnchorPinsInBbox(scene.die_bbox, cellPackStore, sandbox.effectiveMacros, 32)
-      const demoBuf = buildDemoNetRouteRenderBuffer(scene.die_bbox, 'diff', { anchorPins })
-      setNetRouteBuffer(demoBuf)
-      setNetRouteLoading(false)
-      return
-    }
     if (!fpVersionId || !compareFpVersionId || !authRequest) {
       setNetRouteLoading(false)
       return
@@ -411,7 +384,7 @@ export function useFloorplanNetRoutesGl({
         setNetRouteLoading(false)
       })
     return () => ac.abort()
-  }, [netRouteEnabled, netRoutePackSummary, netRouteMode, netRouteCanRunDiff, demoMode, fpVersionId, compareFpVersionId, authRequest, scene.die_bbox, netRouteDiffTick])
+  }, [netRouteEnabled, netRoutePackSummary, netRouteMode, netRouteCanRunDiff, fpVersionId, compareFpVersionId, authRequest, scene.die_bbox, netRouteDiffTick])
 
   // Pure GPU draw on every camera/uniform change (zero VBO rebuild during pan/zoom)
   useLayoutEffect(() => {

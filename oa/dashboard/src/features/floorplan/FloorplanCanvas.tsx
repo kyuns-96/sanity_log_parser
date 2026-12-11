@@ -87,7 +87,6 @@ interface FloorplanCanvasProps {
   netRoutePackSummary?: NetRoutePackSummary | null
   compareHasNetRoutePack?: boolean
   authRequest?: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
-  demoMode?: boolean
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
   ctsDockOpen?: boolean
@@ -214,7 +213,6 @@ export function FloorplanCanvas({
   netRoutePackSummary = null,
   compareHasNetRoutePack = false,
   authRequest,
-  demoMode = false,
   ctsView,
   onCtsViewChange,
   ctsDockOpen = false,
@@ -2306,7 +2304,6 @@ export function FloorplanCanvas({
     netRouteMode,
     vbW,
     netRouteForceViewport,
-    demoMode,
     fpVersionId,
     compareFpVersionId,
     compareHasNetRoutePack,

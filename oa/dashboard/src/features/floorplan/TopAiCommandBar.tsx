@@ -66,7 +66,6 @@ export interface TopAiCommandBarProps {
   workspaceSize: { w: number; h: number }
   inspectorWidth?: number
   authRequest: FloorplanAuthRequestFn
-  demo: boolean
   areaProjectId?: string
   canWrite?: boolean
   canUndo: boolean
@@ -104,7 +103,6 @@ export function TopAiCommandBar({
   workspaceSize,
   inspectorWidth,
   authRequest,
-  demo,
   areaProjectId,
   canWrite = true,
   canUndo,
@@ -345,7 +343,6 @@ export function TopAiCommandBar({
       onToggleCollapse={() => setCollapsed(v => !v)}
       focusSignal={focusSignal}
       authRequest={authRequest}
-      demo={demo}
       areaProjectId={areaProjectId}
       canWrite={canWrite}
       targetBadge={<span className="fp-ai-target-pill">{targetText}</span>}

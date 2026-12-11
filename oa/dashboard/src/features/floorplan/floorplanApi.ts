@@ -1,11 +1,9 @@
-import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import { normalizeDensityMapMode } from './densityMap'
 import type {
   ChecklistViewConfig,
   FloorplanScene,
   FloorplanVersionDetail,
 } from './api/types'
-import { handleDemoFloorplanRequest } from './api/demoRouter'
 
 export * from './api/types'
 export * from './api/detectors'
@@ -135,145 +133,138 @@ function normalizeViewConfig(raw: ChecklistViewConfig): ChecklistViewConfig {
 
 export async function floorplanRequest<T>(
   authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>,
-  demo: boolean,
-  catalog: AtlasCatalog | null,
   path: string,
   body?: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<T> {
-  if (!demo) {
-    const res = await authRequest<T>(`/api/floorplan${path}`, body, false, signal)
-    // Defensively coerce all numeric CAD coordinates so stringified numbers never concatenate in SVG math
-    if (res && typeof res === 'object' && 'die_bbox' in (res as Record<string, unknown>) && 'macros' in (res as Record<string, unknown>) && !('scene' in (res as Record<string, unknown>))) {
-      const b = res as unknown as {
-        die_bbox?: unknown[]
-        die_polygon?: unknown[][]
-        macros?: Array<Record<string, unknown>>
-        pins?: Array<Record<string, unknown>>
-      }
-      if (Array.isArray(b.die_bbox) && b.die_bbox.length >= 4) {
-        b.die_bbox = [toNum(b.die_bbox[0]), toNum(b.die_bbox[1]), toNum(b.die_bbox[2]), toNum(b.die_bbox[3])]
-      }
-      if (Array.isArray(b.die_polygon)) {
-        b.die_polygon = b.die_polygon.map(pt => [toNum(pt[0]), toNum(pt[1])])
-      }
-      if (Array.isArray(b.macros)) {
-        b.macros = b.macros.map(m => {
-          const h = Array.isArray(m.halo_um) && m.halo_um.length >= 4 ? m.halo_um : [0, 0, 0, 0]
-          const poly = Array.isArray(m.polygon) && m.polygon.length >= 3
-            ? m.polygon.map((pt: unknown) => [toNum((pt as unknown[])[0]), toNum((pt as unknown[])[1])])
-            : null
-          return {
-            ...m,
-            llx: toNum(m.llx),
-            lly: toNum(m.lly),
-            width: toNum(m.width, 40),
-            height: toNum(m.height, 40),
-            halo_um: [toNum(h[0]), toNum(h[1]), toNum(h[2]), toNum(h[3])],
-            polygon: poly,
-          }
-        })
-      }
-      if (Array.isArray(b.pins)) {
-        b.pins = b.pins.map(p => ({ ...p, x: toNum(p.x), y: toNum(p.y) }))
-      }
+  const res = await authRequest<T>(`/api/floorplan${path}`, body, false, signal)
+  // Defensively coerce all numeric CAD coordinates so stringified numbers never concatenate in SVG math
+  if (res && typeof res === 'object' && 'die_bbox' in (res as Record<string, unknown>) && 'macros' in (res as Record<string, unknown>) && !('scene' in (res as Record<string, unknown>))) {
+    const b = res as unknown as {
+      die_bbox?: unknown[]
+      die_polygon?: unknown[][]
+      macros?: Array<Record<string, unknown>>
+      pins?: Array<Record<string, unknown>>
     }
-    if (res && typeof res === 'object' && 'scene' in (res as Record<string, unknown>)) {
-      const det = res as unknown as FloorplanVersionDetail
-      det.scene = normalizeScene(det.scene)
-      det.compare_scene = normalizeScene(det.compare_scene)
-      if (det.cell_pack) {
-        det.cell_pack = {
-          ...det.cell_pack,
-          format_version: toNum(det.cell_pack.format_version, 1),
-          cell_count: toNum(det.cell_pack.cell_count, 0),
-          ff_count: toNum(det.cell_pack.ff_count, 0),
-          lat_count: toNum(det.cell_pack.lat_count, 0),
-          total_bytes: toNum(det.cell_pack.total_bytes, 0),
-          hier_depth: toNum(det.cell_pack.hier_depth, 2),
-          parts: (det.cell_pack.parts || []).map(p => ({
-            ...p,
-            part_no: toNum(p.part_no, 0),
-            byte_length: toNum(p.byte_length, 0),
-          })),
-        }
-      }
-      if (det.cell_name_pack) {
-        det.cell_name_pack = {
-          ...det.cell_name_pack,
-          format_version: toNum(det.cell_name_pack.format_version, 1),
-          cell_count: toNum(det.cell_name_pack.cell_count, 0),
-          ff_count: toNum(det.cell_name_pack.ff_count, 0),
-          lat_count: toNum(det.cell_name_pack.lat_count, 0),
-          std_count: toNum(det.cell_name_pack.std_count, 0),
-          parent_count: toNum(det.cell_name_pack.parent_count, 0),
-          block_count: toNum(det.cell_name_pack.block_count, 0),
-          total_bytes: toNum(det.cell_name_pack.total_bytes, 0),
-          parts: (det.cell_name_pack.parts || []).map(p => ({
-            ...p,
-            part_no: toNum(p.part_no, 0),
-            byte_length: toNum(p.byte_length, 0),
-          })),
-        }
-      }
-      if (det.pin_pack) {
-        det.pin_pack = {
-          ...det.pin_pack,
-          format_version: toNum(det.pin_pack.format_version, 1),
-          template_count: toNum(det.pin_pack.template_count, 0),
-          pin_count: toNum(det.pin_pack.pin_count, 0),
-          rect_count: toNum(det.pin_pack.rect_count, 0),
-          poly_count: toNum(det.pin_pack.poly_count, 0),
-          std_cell_count: toNum(det.pin_pack.std_cell_count, 0),
-          mapped_cell_count: toNum(det.pin_pack.mapped_cell_count, 0),
-          macro_count: toNum(det.pin_pack.macro_count, 0),
-          mapped_macro_count: toNum(det.pin_pack.mapped_macro_count, 0),
-          total_bytes: toNum(det.pin_pack.total_bytes, 0),
-          pin_layers: Array.isArray(det.pin_pack.pin_layers) ? det.pin_pack.pin_layers.map(String) : [],
-          parts: (det.pin_pack.parts || []).map(p => ({
-            ...p,
-            part_no: toNum(p.part_no, 0),
-            byte_length: toNum(p.byte_length, 0),
-          })),
-        }
-      }
-      if (det.review) {
-        det.review.review_pins = (det.review.review_pins || []).map(p => ({ ...p, number: toNum(p.number, 1), x: toNum(p.x), y: toNum(p.y) }))
-        det.review.datapaths = (det.review.datapaths || []).map(dp => ({
-          ...dp,
-          waypoints: (dp.waypoints || []).map(wp => ({ ...wp, x: toNum(wp.x), y: toNum(wp.y) })),
-        }))
-        if (det.review.checklist_views && typeof det.review.checklist_views === 'object') {
-          const normalizedViews: Record<string, ChecklistViewConfig[]> = {}
-          for (const [itemId, list] of Object.entries(det.review.checklist_views)) {
-            if (Array.isArray(list)) {
-              normalizedViews[itemId] = list.map(normalizeViewConfig)
-            }
-          }
-          det.review.checklist_views = normalizedViews
-        }
-        if (Array.isArray(det.review.custom_views)) {
-          det.review.custom_views = det.review.custom_views.map(normalizeViewConfig)
-        }
-      }
-      if (det.proposals) {
-        det.proposals = det.proposals.map(prop => ({
-          ...prop,
-          changed_count: toNum(prop.changed_count),
-          out_of_bounds_count: toNum(prop.out_of_bounds_count),
-          overlap_count: toNum(prop.overlap_count),
-          overrides: (prop.overrides || []).map(ov => ({
-            ...ov,
-            llx: toNum(ov.llx),
-            lly: toNum(ov.lly),
-            halo_um: ov.halo_um ? [toNum(ov.halo_um[0]), toNum(ov.halo_um[1]), toNum(ov.halo_um[2]), toNum(ov.halo_um[3])] : ov.halo_um,
-          })),
-        }))
-      }
+    if (Array.isArray(b.die_bbox) && b.die_bbox.length >= 4) {
+      b.die_bbox = [toNum(b.die_bbox[0]), toNum(b.die_bbox[1]), toNum(b.die_bbox[2]), toNum(b.die_bbox[3])]
     }
-    return res
+    if (Array.isArray(b.die_polygon)) {
+      b.die_polygon = b.die_polygon.map(pt => [toNum(pt[0]), toNum(pt[1])])
+    }
+    if (Array.isArray(b.macros)) {
+      b.macros = b.macros.map(m => {
+        const h = Array.isArray(m.halo_um) && m.halo_um.length >= 4 ? m.halo_um : [0, 0, 0, 0]
+        const poly = Array.isArray(m.polygon) && m.polygon.length >= 3
+          ? m.polygon.map((pt: unknown) => [toNum((pt as unknown[])[0]), toNum((pt as unknown[])[1])])
+          : null
+        return {
+          ...m,
+          llx: toNum(m.llx),
+          lly: toNum(m.lly),
+          width: toNum(m.width, 40),
+          height: toNum(m.height, 40),
+          halo_um: [toNum(h[0]), toNum(h[1]), toNum(h[2]), toNum(h[3])],
+          polygon: poly,
+        }
+      })
+    }
+    if (Array.isArray(b.pins)) {
+      b.pins = b.pins.map(p => ({ ...p, x: toNum(p.x), y: toNum(p.y) }))
+    }
   }
-
-
-  return handleDemoFloorplanRequest<T>(catalog, path, body, normalizeViewConfig)
+  if (res && typeof res === 'object' && 'scene' in (res as Record<string, unknown>)) {
+    const det = res as unknown as FloorplanVersionDetail
+    det.scene = normalizeScene(det.scene)
+    det.compare_scene = normalizeScene(det.compare_scene)
+    if (det.cell_pack) {
+      det.cell_pack = {
+        ...det.cell_pack,
+        format_version: toNum(det.cell_pack.format_version, 1),
+        cell_count: toNum(det.cell_pack.cell_count, 0),
+        ff_count: toNum(det.cell_pack.ff_count, 0),
+        lat_count: toNum(det.cell_pack.lat_count, 0),
+        total_bytes: toNum(det.cell_pack.total_bytes, 0),
+        hier_depth: toNum(det.cell_pack.hier_depth, 2),
+        parts: (det.cell_pack.parts || []).map(p => ({
+          ...p,
+          part_no: toNum(p.part_no, 0),
+          byte_length: toNum(p.byte_length, 0),
+        })),
+      }
+    }
+    if (det.cell_name_pack) {
+      det.cell_name_pack = {
+        ...det.cell_name_pack,
+        format_version: toNum(det.cell_name_pack.format_version, 1),
+        cell_count: toNum(det.cell_name_pack.cell_count, 0),
+        ff_count: toNum(det.cell_name_pack.ff_count, 0),
+        lat_count: toNum(det.cell_name_pack.lat_count, 0),
+        std_count: toNum(det.cell_name_pack.std_count, 0),
+        parent_count: toNum(det.cell_name_pack.parent_count, 0),
+        block_count: toNum(det.cell_name_pack.block_count, 0),
+        total_bytes: toNum(det.cell_name_pack.total_bytes, 0),
+        parts: (det.cell_name_pack.parts || []).map(p => ({
+          ...p,
+          part_no: toNum(p.part_no, 0),
+          byte_length: toNum(p.byte_length, 0),
+        })),
+      }
+    }
+    if (det.pin_pack) {
+      det.pin_pack = {
+        ...det.pin_pack,
+        format_version: toNum(det.pin_pack.format_version, 1),
+        template_count: toNum(det.pin_pack.template_count, 0),
+        pin_count: toNum(det.pin_pack.pin_count, 0),
+        rect_count: toNum(det.pin_pack.rect_count, 0),
+        poly_count: toNum(det.pin_pack.poly_count, 0),
+        std_cell_count: toNum(det.pin_pack.std_cell_count, 0),
+        mapped_cell_count: toNum(det.pin_pack.mapped_cell_count, 0),
+        macro_count: toNum(det.pin_pack.macro_count, 0),
+        mapped_macro_count: toNum(det.pin_pack.mapped_macro_count, 0),
+        total_bytes: toNum(det.pin_pack.total_bytes, 0),
+        pin_layers: Array.isArray(det.pin_pack.pin_layers) ? det.pin_pack.pin_layers.map(String) : [],
+        parts: (det.pin_pack.parts || []).map(p => ({
+          ...p,
+          part_no: toNum(p.part_no, 0),
+          byte_length: toNum(p.byte_length, 0),
+        })),
+      }
+    }
+    if (det.review) {
+      det.review.review_pins = (det.review.review_pins || []).map(p => ({ ...p, number: toNum(p.number, 1), x: toNum(p.x), y: toNum(p.y) }))
+      det.review.datapaths = (det.review.datapaths || []).map(dp => ({
+        ...dp,
+        waypoints: (dp.waypoints || []).map(wp => ({ ...wp, x: toNum(wp.x), y: toNum(wp.y) })),
+      }))
+      if (det.review.checklist_views && typeof det.review.checklist_views === 'object') {
+        const normalizedViews: Record<string, ChecklistViewConfig[]> = {}
+        for (const [itemId, list] of Object.entries(det.review.checklist_views)) {
+          if (Array.isArray(list)) {
+            normalizedViews[itemId] = list.map(normalizeViewConfig)
+          }
+        }
+        det.review.checklist_views = normalizedViews
+      }
+      if (Array.isArray(det.review.custom_views)) {
+        det.review.custom_views = det.review.custom_views.map(normalizeViewConfig)
+      }
+    }
+    if (det.proposals) {
+      det.proposals = det.proposals.map(prop => ({
+        ...prop,
+        changed_count: toNum(prop.changed_count),
+        out_of_bounds_count: toNum(prop.out_of_bounds_count),
+        overlap_count: toNum(prop.overlap_count),
+        overrides: (prop.overrides || []).map(ov => ({
+          ...ov,
+          llx: toNum(ov.llx),
+          lly: toNum(ov.lly),
+          halo_um: ov.halo_um ? [toNum(ov.halo_um[0]), toNum(ov.halo_um[1]), toNum(ov.halo_um[2]), toNum(ov.halo_um[3])] : ov.halo_um,
+        })),
+      }))
+    }
+  }
+  return res
 }

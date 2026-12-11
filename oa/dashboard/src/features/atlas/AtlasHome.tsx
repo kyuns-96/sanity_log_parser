@@ -41,11 +41,8 @@ export default function AtlasHome() {
 
   const catalog = atlas.catalog
   const canWrite = !!atlas.project?.can_write
-  const canReadBusiness = atlas.demo || auth.session?.auth_method !== 'sso' || auth.session?.can_read_business === true
-  const accessEnabled = Boolean(
-    atlas.demo
-    || (auth.session?.auth_method === 'sso' && auth.session.authorization_ready === true),
-  )
+  const canReadBusiness = auth.session?.auth_method !== 'sso' || auth.session?.can_read_business === true
+  const accessEnabled = Boolean(auth.session?.auth_method === 'sso' && auth.session.authorization_ready === true)
   const open = (path: string) => { void navigate(atlas.href(path), auth.session?.user_id).catch(cause => setError(String(cause))) }
   const logsPath = catalog?.local_mode ? '/?page=review' : '/?page=workbench'
   const select = (scope: { projectId: string; blockId: string; versionId: string }) => { setError(''); void atlas.selectScope(scope).catch(cause => setError(cause instanceof Error ? cause.message : String(cause))) }
@@ -197,7 +194,6 @@ export default function AtlasHome() {
         error={accessLoadError}
         counts={accessState.counts}
         isAdmin={auth.session?.is_admin === true}
-        demo={atlas.demo}
         activeFilter={projectFilter}
         onFilterChange={setProjectFilter}
         onOpenHistory={initialTab => setHistoryDialog({ initialTab: initialTab || 'grants' })}
@@ -364,7 +360,7 @@ export default function AtlasHome() {
         </button></li> })}</ul>}
       </div>
     </section>
-    {atlas.project && !atlas.demo && canReadBusiness && (!accessEnabled || selectedProjectEntry?.status === 'member') && (
+    {atlas.project && canReadBusiness && (!accessEnabled || selectedProjectEntry?.status === 'member') && (
       <BlockUploadStatus
         key={atlas.project.id}
         projectId={atlas.project.id}
@@ -414,7 +410,6 @@ export default function AtlasHome() {
         initialProjectId={requestDialog.initialProjectId}
         requestableEntries={accessState.requestableEntries}
         excludedCount={Math.max(0, accessState.counts.total - accessState.counts.requestable)}
-        demo={atlas.demo}
         submitRequest={submitAccessRequest}
         onAccessUpdated={latest => setMyAccess(latest)}
         onClose={() => setRequestDialog(null)}
@@ -436,7 +431,6 @@ export default function AtlasHome() {
         reviewer={auth.session.reviewer}
         userId={auth.session.user_id || myAccess?.user_id || ''}
         isAdmin={auth.session.is_admin === true}
-        demo={atlas.demo}
         projects={homeProjects}
         myAccess={myAccess}
         accessState={accessState}
@@ -537,7 +531,7 @@ function CatalogForm({ kind, onClose, onCreated }: { kind: 'project' | 'block'; 
     finally { setBusy(false) }
   }
   const commonNameHint = '같은 프로젝트 이름은 같은 프로젝트이며, 같은 프로젝트의 같은 블록 이름은 기존 블록을 사용합니다. 앞뒤 공백만 제거하고 대소문자와 내부 공백은 구분합니다.'
-  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}><DialogContent className="atlas-modal" showCloseButton={!busy}><DialogHeader><DialogTitle>{kind === 'project' ? '공통 프로젝트 등록' : '공통 블록 등록'}</DialogTitle><DialogDescription>{atlas.demo ? '현재 탭의 합성 카탈로그에 저장합니다. 실제 DB나 권한에는 반영하지 않으며 새로고침 시 초기화됩니다.' : '실제 공통 카탈로그에 저장합니다. 기존 분석 데이터와 인증 권한은 유지됩니다.'}</DialogDescription></DialogHeader><form onSubmit={submit}>
+  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}><DialogContent className="atlas-modal" showCloseButton={!busy}><DialogHeader><DialogTitle>{kind === 'project' ? '공통 프로젝트 등록' : '공통 블록 등록'}</DialogTitle><DialogDescription>실제 공통 카탈로그에 저장합니다. 기존 분석 데이터와 인증 권한은 유지됩니다.</DialogDescription></DialogHeader><form onSubmit={submit}>
     {kind === 'project' ? (
       <ProjectCreateFields
         autoFocus

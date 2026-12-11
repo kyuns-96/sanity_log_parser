@@ -101,7 +101,7 @@ export function AtlasRouteSurface({ page }: { page: AccessPage }) {
   }
 
   if (page === 'review' && !legacyReview) {
-    return <AtlasReports onLegacy={() => setLegacyReview(true)} canWorkbench={(readySSO || atlas.demo) && canRead} />
+    return <AtlasReports onLegacy={() => setLegacyReview(true)} canWorkbench={readySSO && canRead} />
   }
 
   return <App routePage="review" initialLegacy onExitLegacy={() => setLegacyReview(false)} />

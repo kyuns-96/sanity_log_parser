@@ -22,7 +22,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import type { AtlasCatalog } from '@/features/atlas/atlasContext'
 import {
   floorplanRequest,
   type AhbSramEntry,
@@ -101,8 +100,6 @@ interface ChecklistReuseDialogProps {
   onOpenChange: (open: boolean) => void
   initialTab?: ReuseDialogTab
   authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
-  demo: boolean
-  catalog: AtlasCatalog | null
   currentProjectId: string
   currentProjectName: string
   currentBlockName: string
@@ -158,8 +155,6 @@ export function ChecklistReuseDialog({
   onOpenChange,
   initialTab = 'project',
   authRequest,
-  demo,
-  catalog,
   currentProjectId,
   currentProjectName,
   currentBlockName,
@@ -249,7 +244,7 @@ export function ChecklistReuseDialog({
     try {
       const qs = currentProjectId ? `?target_project_id=${encodeURIComponent(currentProjectId)}` : ''
       const res = await floorplanRequest<ReusableSourcesResponse>(
-        authRequest, demo, catalog, `/checklist-reuse/sources${qs}`,
+        authRequest, `/checklist-reuse/sources${qs}`,
       )
       setSources(res.projects || [])
       const preferred =
@@ -265,14 +260,14 @@ export function ChecklistReuseDialog({
     } finally {
       setSourcesLoading(false)
     }
-  }, [authRequest, demo, catalog, currentProjectId])
+  }, [authRequest, currentProjectId])
 
   const loadPresets = useCallback(async () => {
     setPresetsLoading(true)
     setError('')
     try {
       const res = await floorplanRequest<ChecklistPresetsResponse>(
-        authRequest, demo, catalog, '/checklist-presets',
+        authRequest, '/checklist-presets',
       )
       setPersonalPresets(res.personal || [])
       setSharedPresets(res.shared || [])
@@ -282,7 +277,7 @@ export function ChecklistReuseDialog({
     } finally {
       setPresetsLoading(false)
     }
-  }, [authRequest, demo, catalog])
+  }, [authRequest])
 
   useEffect(() => {
     if (!open) return
@@ -325,7 +320,7 @@ export function ChecklistReuseDialog({
     const ctrl = new AbortController()
     setLoadingVerSettings(true)
     void floorplanRequest<ReusableReviewSettingsResponse>(
-      authRequest, demo, catalog, `/versions/${encodeURIComponent(selectedSourceVerId)}/reusable-settings`, undefined, ctrl.signal,
+      authRequest, `/versions/${encodeURIComponent(selectedSourceVerId)}/reusable-settings`, undefined, ctrl.signal,
     )
       .then(res => {
         if (!ctrl.signal.aborted) setLoadedSourceSettings(res)
@@ -337,7 +332,7 @@ export function ChecklistReuseDialog({
         if (!ctrl.signal.aborted) setLoadingVerSettings(false)
       })
     return () => ctrl.abort()
-  }, [open, selectedSourceVerId, authRequest, demo, catalog])
+  }, [open, selectedSourceVerId, authRequest])
 
   // Live preview of current settings summary (for Save as Preset / JSON export)
   const currentSettingsSummary = useMemo(
@@ -427,7 +422,7 @@ export function ChecklistReuseDialog({
     setError('')
     setPresetNotice('')
     try {
-      await floorplanRequest(authRequest, demo, catalog, '/checklist-presets', {
+      await floorplanRequest(authRequest, '/checklist-presets', {
         scope: saveScope,
         name: trimmedName,
         description: saveDesc.trim(),
@@ -464,7 +459,7 @@ export function ChecklistReuseDialog({
     setPresetNotice('')
     try {
       await floorplanRequest(
-        authRequest, demo, catalog, `/checklist-presets/${encodeURIComponent(preset.id)}/delete`, { scope: preset.scope },
+        authRequest, `/checklist-presets/${encodeURIComponent(preset.id)}/delete`, { scope: preset.scope },
       )
       setPresetNotice(`프리셋 '${preset.name}'을 삭제했습니다.`)
       await loadPresets()

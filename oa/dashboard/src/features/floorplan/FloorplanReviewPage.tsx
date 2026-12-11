@@ -267,15 +267,15 @@ export default function FloorplanReviewPage() {
   }, [])
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
-    if (!areaProjectId && !atlas.demo) {
+    if (!areaProjectId) {
       setWorkspace(null); setDetail(null); setLoading(false)
       return
     }
     setLoading(true); setError('')
     try {
-      const targetProj = areaProjectId || project?.id || 'demo'
+      const targetProj = areaProjectId
       const qs = selectedBlockId ? `?block_id=${encodeURIComponent(selectedBlockId)}` : ''
-      const ws = await floorplanRequest<FloorplanWorkspaceData>(auth.request, atlas.demo, atlas.catalog, `/projects/${encodeURIComponent(targetProj)}/workspace${qs}`, undefined, signal)
+      const ws = await floorplanRequest<FloorplanWorkspaceData>(auth.request, `/projects/${encodeURIComponent(targetProj)}/workspace${qs}`, undefined, signal)
       if (signal?.aborted) return
       setWorkspace(ws)
       if (ws.versions.length > 0) {
@@ -323,7 +323,7 @@ export default function FloorplanReviewPage() {
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
-  }, [areaProjectId, atlas.demo, atlas.catalog, auth.request, project?.id, selectedBlockId])
+  }, [areaProjectId, auth.request, project?.id, selectedBlockId])
 
   useEffect(() => {
     const ctrl = new AbortController()
@@ -335,7 +335,7 @@ export default function FloorplanReviewPage() {
     setViewerPresetsLoading(true)
     try {
       const res = await floorplanRequest<ViewerPresetsResponse>(
-        auth.request, atlas.demo, atlas.catalog, '/viewer-presets', undefined, signal,
+        auth.request, '/viewer-presets', undefined, signal,
       )
       if (signal?.aborted) return
       setPersonalViewerPresets(res.personal || [])
@@ -346,14 +346,14 @@ export default function FloorplanReviewPage() {
     } finally {
       if (!signal?.aborted) setViewerPresetsLoading(false)
     }
-  }, [auth.request, atlas.demo, atlas.catalog])
+  }, [auth.request])
 
   useEffect(() => {
-    if (!atlas.demo && !atlas.catalog) return
+    if (!atlas.catalog) return
     const ctrl = new AbortController()
     void loadViewerPresets(ctrl.signal)
     return () => ctrl.abort()
-  }, [atlas.demo, atlas.catalog, loadViewerPresets])
+  }, [atlas.catalog, loadViewerPresets])
 
   const loadDetail = useCallback(async (fpId: string, signal?: AbortSignal, opts?: { forceReviewReset?: boolean }) => {
     if (!fpId) {
@@ -373,12 +373,12 @@ export default function FloorplanReviewPage() {
       if (selectedUploadId) params.set('area_upload_id', selectedUploadId)
       if (project?.process) params.set('process', project.process)
       const qs = params.toString() ? `?${params.toString()}` : ''
-      const d = await floorplanRequest<FloorplanVersionDetail>(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(fpId)}${qs}`, undefined, signal)
+      const d = await floorplanRequest<FloorplanVersionDetail>(auth.request, `/versions/${encodeURIComponent(fpId)}${qs}`, undefined, signal)
       if (signal?.aborted || detailReqSeqRef.current !== reqSeq) return
       const preserveReviewState = !opts?.forceReviewReset && loadedFpIdRef.current === fpId
       loadedFpIdRef.current = fpId
       setDetail(d)
-      if (!atlas.demo && d.scene) {
+      if (d.scene) {
         if (d.cell_pack) setCellPackLoading(true)
         if (d.cts_pack) setCtsPackLoading(true)
       }
@@ -426,7 +426,7 @@ export default function FloorplanReviewPage() {
         setDetailLoading(false)
       }
     }
-  }, [auth.request, atlas.demo, atlas.catalog, compareFpId, selectedUploadId, project?.process, cancelPendingViewTransition, commitViewerTabs])
+  }, [auth.request, compareFpId, selectedUploadId, project?.process, cancelPendingViewTransition, commitViewerTabs])
 
   useEffect(() => {
     if (!selectedFpId) {
@@ -480,7 +480,7 @@ export default function FloorplanReviewPage() {
       const flushed = buildFlushedViews()
       if (flushed.checklistViews !== checklistViews) setChecklistViews(flushed.checklistViews)
       if (flushed.customViews !== customViews) setCustomViews(flushed.customViews)
-      await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(selectedFpId)}/review`, {
+      await floorplanRequest(auth.request, `/versions/${encodeURIComponent(selectedFpId)}/review`, {
         overall_verdict: overallVerdict,
         summary_note: summaryNote,
         checklist: checklistVerdicts,
@@ -505,14 +505,14 @@ export default function FloorplanReviewPage() {
       ? { top_items: items, subblock_items: workspace.checklist_template.subblock_items }
       : { top_items: workspace.checklist_template.top_items, subblock_items: items }
     const saved = await floorplanRequest<FloorplanWorkspaceData['checklist_template']>(
-      auth.request, atlas.demo, atlas.catalog, `/projects/${encodeURIComponent(workspace.project_id)}/checklist-template`, body,
+      auth.request, `/projects/${encodeURIComponent(workspace.project_id)}/checklist-template`, body,
     )
     setWorkspace(prev => prev ? { ...prev, checklist_template: saved } : prev)
   }
 
   async function handleSaveProposal(title: string, note: string) {
     if (!selectedFpId || !overrides.size) return
-    await floorplanRequest(auth.request, atlas.demo, atlas.catalog, `/versions/${encodeURIComponent(selectedFpId)}/proposals`, {
+    await floorplanRequest(auth.request, `/versions/${encodeURIComponent(selectedFpId)}/proposals`, {
       title,
       note,
       overrides: [...overrides.values()],
@@ -541,7 +541,6 @@ export default function FloorplanReviewPage() {
     detail,
     setCellPackLoading,
     setCellPackStore,
-    atlas,
     auth,
     cellPackStore,
     setCellPackStreaming,
@@ -611,7 +610,7 @@ export default function FloorplanReviewPage() {
 
   // Load PPA comparison/triage/tracking context for the active fp_version
   useEffect(() => {
-    if (!selectedFpId || atlas.demo) {
+    if (!selectedFpId) {
       setPpaContext(null)
       return
     }
@@ -632,7 +631,7 @@ export default function FloorplanReviewPage() {
         if (!ctrl.signal.aborted) setPpaContext(null)
       })
     return () => ctrl.abort()
-  }, [auth.request, atlas.demo, selectedFpId])
+  }, [auth.request, selectedFpId])
 
   function resolveSpatialHierPath(rawPath: string): { resolvedPath: string | null; bbox: [number, number, number, number] | null; rolledUp: boolean } {
     const rootPrefix = (detail?.metrics?.root_path || ppaContext?.root_delta?.root_path || '').replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
@@ -1722,7 +1721,6 @@ export default function FloorplanReviewPage() {
     activeIsTop,
     checklistVerdicts,
     auth,
-    atlas,
     setWorkspace,
     checklistViews,
     customViews,
@@ -1773,7 +1771,7 @@ export default function FloorplanReviewPage() {
   const showTopPlannerWorkspace = Boolean(
     !isSplit &&
     project &&
-    (areaProjectId || atlas.demo) &&
+    areaProjectId &&
     (blankTopSpec !== null || (activeIsTop && topReviewMode === 'planner' && Boolean(detail?.scene))),
   )
   const paneOrderById = useMemo(
@@ -1817,7 +1815,7 @@ export default function FloorplanReviewPage() {
   const [vtSplitLlp, setVtSplitLlp] = useState<boolean>(false)
   const [primaryVtTargetDraft, setPrimaryVtTargetDraft] = useState<number | null>(null)
   const [blockTargetOverrides, setBlockTargetOverrides] = useState<Record<string, number | null>>({})
-  const primaryProjectKey = workspace?.project_id || areaProjectId || project?.id || 'demo'
+  const primaryProjectKey = workspace?.project_id || areaProjectId || project?.id || 'none'
   const primaryTargetOverrideKey = selectedBlockId ? `${primaryProjectKey}::${selectedBlockId}` : ''
   useEffect(() => {
     setPrimaryVtTargetDraft(null)
@@ -1831,8 +1829,6 @@ export default function FloorplanReviewPage() {
     if (!targetProjId || !targetBlkId) return
     const saved = await floorplanRequest<{ block_id: string; target_lvt_pct: number | null }>(
       auth.request,
-      atlas.demo,
-      atlas.catalog,
       `/projects/${encodeURIComponent(targetProjId)}/block-settings`,
       { block_id: targetBlkId, target_lvt_pct: nextVal },
     )
@@ -1850,7 +1846,7 @@ export default function FloorplanReviewPage() {
           }
         : prev
     ))
-  }, [auth.request, atlas.demo, atlas.catalog])
+  }, [auth.request])
 
   const handleSavePrimaryTargetLvt = useCallback(async (nextVal: number | null) => {
     if (!selectedBlockId || !canWrite) return
@@ -2069,7 +2065,7 @@ export default function FloorplanReviewPage() {
   }, [cellPackStore])
 
   const catalogLoading = Boolean(atlas.loading && !atlas.catalog)
-  const workspacePending = loading || Boolean(project && (areaProjectId || atlas.demo) && !workspace && !error)
+  const workspacePending = loading || Boolean(project && areaProjectId && !workspace && !error)
   const detailPending = detailLoading || Boolean(selectedFpId && !error && (!detail || detail.fp_version.id !== selectedFpId))
   const cellBusy = cellPackLoading || cellPackStreaming
   const ctsBusy = ctsPackLoading
@@ -2639,7 +2635,6 @@ export default function FloorplanReviewPage() {
     selectedBlock,
     activeIsTop,
     canWrite,
-    atlas,
     auth,
     workspace,
     compareFpId,
@@ -2840,7 +2835,7 @@ export default function FloorplanReviewPage() {
           <h2>프로젝트를 선택하세요</h2>
           <p>프로젝트와 블록을 선택하면 버전(NET_VER · Revision · ECO_NUM)별 도면, Cell Density, CTS, Memory BIST, Area·LVT 지표를 함께 검토할 수 있습니다.</p>
         </section>
-      ) : !areaProjectId && !atlas.demo ? (
+      ) : !areaProjectId ? (
         <section className="fp-empty-state">
           <h2>Area/Power 워크스페이스 연결 필요</h2>
           <p>홈 또는 Area · Power 비교 화면에서 이 프로젝트를 Area/Power 카탈로그에 먼저 연결한 뒤 VWP에서 Floorplan 데이터를 업로드하세요.</p>
@@ -2852,8 +2847,6 @@ export default function FloorplanReviewPage() {
           processName={project.process}
           baseScene={activeIsTop ? (detail?.scene || null) : null}
           baseFpVersionId={activeIsTop ? (selectedFpId || null) : null}
-          demo={atlas.demo}
-          catalog={atlas.catalog}
           authRequest={auth.request}
           canWrite={canWrite}
           initialBlankSpec={blankTopSpec}
@@ -3238,7 +3231,6 @@ export default function FloorplanReviewPage() {
         activeInstancesSummary={activeInstancesSummary}
         canWrite={canWrite}
         auth={auth}
-        atlas={atlas}
         loadWorkspace={loadWorkspace}
         loadDetail={loadDetail}
         reuseOpen={reuseOpen}

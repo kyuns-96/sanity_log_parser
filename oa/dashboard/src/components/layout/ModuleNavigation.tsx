@@ -1,7 +1,7 @@
 import { ArrowUpRight } from 'lucide-react'
 import { appUrl } from '@/lib/appUrl'
 
-/** Explicit demos leave synthetic data behind when opening the real product. */
+/** Non-production (test) environments link back to the real service. */
 export function ModuleNavigation({ production = true }: { production?: boolean }) {
   if (production) return null
   return <nav className="module-navigation" aria-label="실제 서비스">

@@ -36,7 +36,6 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   reportId: string; blockId: string; versionId: string; session: WorkspaceSession; context?: { projectName?: string; blockName?: string; porLabel?: string }; siblingReports?: WorkspaceReport[]; onSelectReport?: (reportId: string) => void; onBack: () => void; onExpired: () => void; onChanged: (value: WorkbenchView) => void
 }) {
   const base = `/blocks/${blockId}/versions/${versionId}/reports/${reportId}`
-  const demo = session.environment === 'MEMORY_DEMO'
   const production = session.environment === 'PRODUCTION_SSO'
   const inputId = useId()
   const [data, setData] = useState<WorkbenchView | null>(null)
@@ -172,15 +171,6 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const writable = !!data?.can_edit && !busy && !groupNavigating && !historyEvent && !activeTask(data.task) && !aiRunning
   const drag = useLogDrag({ scope: panel, enabled: writable && step === 1 && !editor && !dirtyRationale, revision: data?.revision ?? -1, onDrop: moveLogs })
 
-  async function downloadDemoSource() {
-    try {
-      const report = await request<{ raw_report: string | null }>(base)
-      if (!report.raw_report) return
-      const url = URL.createObjectURL(new Blob([report.raw_report], { type: 'text/plain;charset=utf-8' }))
-      const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${reportId}.rpt`; anchor.click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-    } catch (value) { fail(value) }
-  }
   function beginJudgment() { setMergeMode(false); setSelectedGroups(new Map()); setGroupSearch(''); setGroupOffset(0); setFilter(''); setStep(2) }
   useEffect(() => {
     alive.current = true
@@ -696,7 +686,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
             <Button variant="ghost" size="icon-sm" aria-label="다음 보고서" disabled={busy || siblingIndex < 0 || siblingIndex >= siblingReports.length - 1} onClick={() => siblingIndex >= 0 && siblingIndex < siblingReports.length - 1 && onSelectReport(siblingReports[siblingIndex + 1].id)}><ChevronRight size={15} /></Button>
           </div>
         )}
-        {demo ? <Button variant="ghost" className="ws-source-download" disabled={!data.record_count} onClick={downloadDemoSource}><Download size={16} />예시 원문 내려받기</Button> : data.report.source_storage === 'PARTS_V2' ? <span className="ws-muted">원본 파일은 VWP에 보관 · 추출 로그는 아래에서 조회</span> : <a className="ws-source-download" href={appUrl(`${workspaceApiBase()}${base}/source`)}><Download size={16} />원본 내려받기</a>}
+        {data.report.source_storage === 'PARTS_V2' ? <span className="ws-muted">원본 파일은 VWP에 보관 · 추출 로그는 아래에서 조회</span> : <a className="ws-source-download" href={appUrl(`${workspaceApiBase()}${base}/source`)}><Download size={16} />원본 내려받기</a>}
       </div>
     </header>
     <div className="ws-workbench-toolbar">

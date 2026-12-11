@@ -145,12 +145,6 @@ export const aiJobMessage = (job: CodexJob) => {
 }
 
 export async function workspaceRequest<T>(path: string, options: { body?: unknown; csrf?: string; signal?: AbortSignal } = {}): Promise<T> {
-  // Explicit opt-in only. Server/authentication failures never select the demo.
-  if (!productionWorkbench() && new URLSearchParams(location.search).get('demo') === '1') {
-    const { workspaceDemoRequest } = await import('@/features/demo/workspaceDemo')
-    options.signal?.throwIfAborted()
-    return workspaceDemoRequest<T>(path, options)
-  }
   return fetchJson<T, WorkspaceError>(appUrl(`${workspaceApiBase()}${path}`), {
     body: options.body,
     signal: options.signal,
