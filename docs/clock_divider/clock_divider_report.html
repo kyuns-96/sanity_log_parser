@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>보고서: 1~3.5 분주 지원 Clock Divider 검토</title>
+<style>
+  :root{--ink:#1d2433;--mute:#5d6678;--line:#dfe3ea;--bg:#f6f7f9;--card:#fff;--accent:#1f5fbf;--warn:#b4570a;--ok:#1b7a4b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 -apple-system,"Pretendard","Noto Sans KR","Malgun Gothic","Segoe UI",sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding:40px 24px 80px}
+  header{border-bottom:2px solid var(--ink);padding-bottom:16px;margin-bottom:28px}
+  header h1{margin:0 0 6px;font-size:26px;letter-spacing:-.01em}
+  header .meta{color:var(--mute);font-size:13px}
+  section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:22px 26px;margin-bottom:18px}
+  h2{margin:0 0 12px;font-size:17px;display:flex;align-items:center;gap:10px}
+  h2 .n{background:var(--ink);color:#fff;border-radius:50%;width:24px;height:24px;display:inline-grid;place-items:center;font-size:13px}
+  .conclusion{border-left:5px solid var(--accent);background:#eef3fb}
+  .conclusion p{margin:6px 0;font-size:16px}
+  ul{margin:6px 0;padding-left:20px} li{margin:4px 0}
+  table{border-collapse:collapse;width:100%;font-size:14px}
+  th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:center}
+  th{background:#f0f2f6;font-weight:600}
+  td.l,th.l{text-align:left}
+  .tag{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:600}
+  .t-ok{background:#e3f4ea;color:var(--ok)} .t-w{background:#fdecd9;color:var(--warn)}
+  code{background:#eef0f4;padding:1px 6px;border-radius:4px;font-size:13px}
+  pre{background:#171c28;color:#e6e9f0;padding:14px 16px;border-radius:8px;overflow:auto;font-size:12.5px;line-height:1.55}
+  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0;font-size:13px}
+  .box{border:1.5px solid var(--ink);border-radius:6px;padding:7px 11px;background:#fff;text-align:center}
+  .box small{display:block;color:var(--mute);font-size:11px}
+  .arrow{color:var(--mute)}
+  .wave{overflow-x:auto}
+  .wave svg{display:block}
+  .note{color:var(--mute);font-size:13px}
+  @media print{body{background:#fff}section{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>1 ~ 3.5 분주 지원 Clock Divider 검토 보고</h1>
+  <div class="meta">작성일 2026-12-11 · 주제: 정수 및 N+0.5 분주를 하나의 분주기로 선택 지원 · 상태: 설계안 완료, 시뮬레이션 미실시</div>
+</header>
+
+<section class="conclusion">
+  <h2><span class="n">1</span>결론</h2>
+  <p><b>가능합니다.</b> 1, 1.5, 2, 2.5, 3, 3.5 분주를 <code>sel</code> 하나로 고르는 분주기를 구성할 수 있습니다.</p>
+  <p>입력 클럭의 <b>상승·하강 에지를 모두 사용</b>하면 반 사이클 단위로 출력 에지를 만들 수 있습니다.</p>
+  <p>단, N+0.5 분주는 <b>duty가 50%가 되지 않고</b>(33~43%), 반 사이클 경로와 STA·CTS 관리 부담이 생깁니다.</p>
+</section>
+
+<section>
+  <h2><span class="n">2</span>지원 비율과 출력 특성</h2>
+  <table>
+    <tr><th>분주비</th><th>M (= 2×비율)</th><th>하이 : 로우<br><span class="note">(입력 반 사이클)</span></th><th>duty</th><th>비고</th></tr>
+    <tr><td>1</td><td>2</td><td>1 : 1</td><td>50%</td><td><span class="tag t-ok">정수</span> 플롭·XOR 지연 있음</td></tr>
+    <tr><td>1.5</td><td>3</td><td>1 : 2</td><td>33%</td><td><span class="tag t-w">반 사이클</span></td></tr>
+    <tr><td>2</td><td>4</td><td>2 : 2</td><td>50%</td><td><span class="tag t-ok">정수</span></td></tr>
+    <tr><td>2.5</td><td>5</td><td>2 : 3</td><td>40%</td><td><span class="tag t-w">반 사이클</span></td></tr>
+    <tr><td>3</td><td>6</td><td>3 : 3</td><td>50%</td><td><span class="tag t-ok">정수</span> negedge 사용</td></tr>
+    <tr><td>3.5</td><td>7</td><td>3 : 4</td><td>43%</td><td><span class="tag t-w">반 사이클</span></td></tr>
+  </table>
+  <p class="note">출력 주기는 매번 일정합니다. N과 N+1을 번갈아 내는 평균 분주가 아니므로 주기 지터가 없습니다.</p>
+</section>
+
+<section>
+  <h2><span class="n">3</span>동작 원리</h2>
+  <div class="flow">
+    <div class="box">posedge 플롭 <code>tp</code><small>posedge에서만 토글</small></div>
+    <span class="arrow">⊕ XOR</span>
+    <div class="box">negedge 플롭 <code>tn</code><small>negedge에서만 토글</small></div>
+    <span class="arrow">→</span>
+    <div class="box"><b>clk_out</b><small>임의의 반 틱에서 토글 가능</small></div>
+  </div>
+  <ul>
+    <li>입력의 모든 에지를 1틱으로 세고, <b>tick mod M 이 0 또는 H(= M/2의 내림)</b>일 때 출력을 토글합니다.</li>
+    <li>홀수 M은 상승 에지가 posedge와 negedge에 번갈아 나옵니다.</li>
+    <li>두 플롭은 서로 다른 에지에서만 바뀌므로 XOR에서 동시 토글 글리치가 생기지 않습니다.</li>
+    <li>negedge 쪽 인에이블은 posedge에서 미리 레지스터에 저장해 반 사이클 경로를 플롭→XOR 하나로 줄였습니다.</li>
+  </ul>
+</section>
+
+<section>
+  <h2><span class="n">4</span>비율별 파형 (입력 7주기 구간)</h2>
+  <div class="wave" id="wave"></div>
+  <p class="note">위에서 아래로: 입력 clk, 분주비 1, 1.5, 2, 2.5, 3, 3.5. 점선은 입력 주기 경계입니다.</p>
+</section>
+
+<section>
+  <h2><span class="n">5</span>리스크와 제약</h2>
+  <table>
+    <tr><th class="l">항목</th><th class="l">내용</th><th class="l">대응</th></tr>
+    <tr><td class="l">duty</td><td class="l">N+0.5 분주는 33~43%, 50% 불가</td><td class="l">하이를 더 길게(올림) 선택 가능. 50%가 필수면 PLL 사용</td></tr>
+    <tr><td class="l">전환 시 글리치</td><td class="l"><code>sel</code>을 동작 중 변경하면 위상이 어긋남</td><td class="l">출력 게이팅 후 reset 또는 handshake로 전환</td></tr>
+    <tr><td class="l">반 사이클 타이밍</td><td class="l">negedge 경로 setup 여유가 0.5 Tin</td><td class="l">에지별 uncertainty, min pulse width 검사</td></tr>
+    <tr><td class="l">입력 duty 민감도</td><td class="l">입력 duty 변동이 출력 주기 균일성에 영향</td><td class="l">입력 duty 스펙 확인 후 마진 반영</td></tr>
+    <tr><td class="l">CTS</td><td class="l">posedge·negedge 혼재, 출력이 XOR을 거침</td><td class="l">분주기를 계층·하드 매크로로 고정, 출력 이후 트리 별도 밸런싱</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2><span class="n">6</span>STA 적용</h2>
+  <ul>
+    <li><code>-divide_by</code>는 정수만 받으므로 <code>-edges {1, 1+H, 1+M}</code>로 generated clock을 정의합니다.</li>
+    <li>예: 2.5분주(M=5, H=2) → <code>-edges {1 3 6}</code></li>
+    <li><code>sel</code>은 <code>set_case_analysis</code>로 모드를 나누거나, 6개 클럭을 <code>-add</code>로 붙이고 <code>-physically_exclusive</code>로 묶습니다.</li>
+    <li>반 사이클 경로에는 에지별 duty 마진을 주고 <code>report_min_pulse_width</code>로 검사합니다.</li>
+    <li>전환 순간은 STA 범위 밖이므로 설계 규칙과 시뮬레이션으로 보완합니다.</li>
+  </ul>
+<pre>create_generated_clock -name gclk_2p5 -source [get_ports clk] \
+  -edges {1 3 6} [get_pins u_div/xor_out]</pre>
+</section>
+
+<section>
+  <h2><span class="n">7</span>검증 상태와 후속 조치</h2>
+  <ul>
+    <li><span class="tag t-ok">완료</span> RTL 설계안 작성, 분주비 1.5(M=3)의 한 superperiod를 손으로 추적해 확인</li>
+    <li><span class="tag t-w">미실시</span> 6개 분주비 전체 시뮬레이션, 게이트 레벨·타이밍 검증</li>
+    <li><span class="tag t-w">미확인</span> 사용 EDA 툴이 레지스터를 거친 XOR 출력에서 <code>-edges</code> generated clock을 올바르게 전파하는지</li>
+  </ul>
+  <p><b>제안 일정(순서):</b> ① testbench로 6개 분주비 시뮬레이션 → ② SDC 작성과 STA 툴 동작 확인 → ③ CTS 방식(하드 매크로 여부) 결정 → ④ 전환 절차(게이팅·reset) 확정</p>
+  <p class="note">분주비 요구가 고정이고 duty 50%가 필요하면 PLL 출력 분주 사용을 권장합니다. 이 분주기는 PLL 없이 여러 비율을 선택해야 할 때 적합합니다.</p>
+</section>
+
+<section>
+  <h2><span class="n">8</span>duty와 crosstalk</h2>
+  <p class="note">아래는 일반적인 SI(signal integrity) 원리를 이 분주기에 적용한 정리입니다. 정량 값은 사용 공정·툴의 SI 분석 결과로 확인해야 합니다.</p>
+  <table>
+    <tr><th class="l">현상</th><th class="l">duty와의 관계</th><th class="l">영향</th></tr>
+    <tr><td class="l">클럭 네트가 victim일 때 에지별 delta delay</td><td class="l">상승·하강 에지의 aggressor 정렬이 달라 지연 변화가 다름 → 펄스 폭 <code>PW' = PW + (Δt_fall − Δt_rise)</code></td><td class="l">duty 왜곡, 좁은 위상 더 축소</td></tr>
+    <tr><td class="l">좁은 위상의 런트 펄스·이중 클로킹 위험</td><td class="l">duty가 낮을수록(1.5분주 33%) 짧은 위상이 입력 반 주기(0.5 Tin)까지 줄어 노이즈 범프의 영향이 커짐</td><td class="l">min pulse width 위반, 오동작</td></tr>
+    <tr><td class="l">N+0.5 분주 고유 효과</td><td class="l">출력 상승 에지가 입력 posedge와 negedge에서 번갈아 파생 → 입력 클럭 네트 crosstalk로 posedge/negedge 간격이 변하면 출력 주기가 번갈아 길고 짧아짐</td><td class="l">평균 주기는 유지, 주기 단위 지터 증가</td></tr>
+    <tr><td class="l">반 사이클 경로</td><td class="l">setup 여유 0.5 Tin에서 crosstalk delta가 그대로 차감</td><td class="l">입력이 빠를수록 병목</td></tr>
+    <tr><td class="l">클럭이 aggressor일 때</td><td class="l">활동도 1. 비정수 분주 출력은 에지 간격이 균일하지 않아(예: 2.5분주 1.0/1.5 Tin) 스위칭 윈도 해석이 균일 클럭과 다를 수 있음</td><td class="l">인접 데이터·클럭 네트에 노이즈. 툴의 윈도 처리 방식 확인 필요</td></tr>
+  </table>
+  <p><b>대응</b></p>
+  <ul>
+    <li>클럭 네트 NDR(넓은 폭·넓은 간격)과 shielding을 적용합니다. 분주기 출력 네트와 입력 클럭 네트를 우선합니다.</li>
+    <li>클럭 배선은 짧게 하고 드라이버를 충분히 키워 slew를 낮춥니다. 데이터 aggressor와는 격리합니다.</li>
+    <li>SI-aware STA로 delta delay를 확인하고, 에지별 duty 마진과 별도로 관리합니다. (SI 마진과 duty 마진을 한 uncertainty로 합치면 근거 추적이 어렵습니다.)</li>
+    <li>리프에서 <code>report_min_pulse_width</code>를 모드별로 확인합니다. 분주비 1과 1.5가 가장 좁은 위상(입력 반 주기)이라 최악입니다. SI delta를 이 검사에 반영하는 옵션이 있는지 툴 매뉴얼로 확인하세요.</li>
+  </ul>
+</section>
+
+<section>
+  <h2><span class="n">9</span>CTS 방법론</h2>
+  <p class="note">툴별 명령 이름은 다르므로 아래는 방법론 수준으로 정리했습니다. 구체 명령은 사용 툴에서 확인이 필요합니다.</p>
+  <table>
+    <tr><th class="l">단계</th><th class="l">내용</th><th class="l">이유</th></tr>
+    <tr><td class="l">1. 제약 정의</td><td class="l">6개 분주비의 generated clock(<code>-edges</code>)과 exclusive 그룹을 CTS 전에 확정</td><td class="l">CTS가 분주기 출력을 별도 클럭 루트로 인식해야 함</td></tr>
+    <tr><td class="l">2. 분주기 배치</td><td class="l"><code>tp</code>, <code>tn</code>, XOR을 한 클러스터로 모아 하드 매크로 또는 <code>dont_touch</code> 계층으로 고정</td><td class="l"><code>tp</code>·<code>tn</code> 클럭 핀 skew가 곧 출력 에지 오차가 됨</td></tr>
+    <tr><td class="l">3. 서브 트리 루트 지정</td><td class="l">XOR 출력을 서브 트리의 루트로 지정. 플롭 Q를 거치므로 툴이 자동으로 이어 주지 않을 수 있음</td><td class="l">분주 클럭의 싱크가 트리에서 빠지는 것을 방지</td></tr>
+    <tr><td class="l">4. latency 밸런싱</td><td class="l">원본 클럭 싱크와 분주 클럭 싱크 사이에 데이터가 오가면 두 도메인의 리프 latency를 맞춤. 분주기 지연(clk→Q+XOR)만큼 원본 쪽에 보상하거나 분주기를 트리 앞쪽에 둠</td><td class="l">동기 도메인 간 setup/hold 균형</td></tr>
+    <tr><td class="l">5. 셀 선택</td><td class="l">rise/fall이 균형 잡힌 클럭 전용 버퍼 사용. 분주 출력 트리에 인버터 사용 최소화</td><td class="l">트리가 만드는 duty 왜곡 방지</td></tr>
+    <tr><td class="l">6. 배선 보호</td><td class="l">NDR + shielding(8장)</td><td class="l">crosstalk로 인한 duty·지터 억제</td></tr>
+    <tr><td class="l">7. 다중 모드 검증</td><td class="l">모드(분주비)별로 latency·skew·최소 펄스 폭 확인</td><td class="l">모드마다 클럭 파형이 달라짐</td></tr>
+  </table>
+  <p><b>CRPR 주의</b></p>
+  <ul>
+    <li>원본 클럭 플롭에서 분주 클럭 플롭으로 가는 경로는 분주기 입력 지점까지만 클럭 경로가 공통입니다. 그 뒤는 분주기 플롭의 clk→Q를 지나므로 공통 경로 pessimism이 제거되지 않을 수 있습니다.</li>
+    <li>OCV derate가 분주기 이후 구간에 크게 적용되면 도메인 간 경로가 불리해집니다. 분리 지점 이후의 가지를 짧게 유지하는 쪽이 유리합니다.</li>
+  </ul>
+  <p><b>CTS 후 확인 목록</b></p>
+  <ul>
+    <li>원본·분주 도메인별 latency와 skew, 도메인 간 skew</li>
+    <li><code>tp</code>·<code>tn</code> 클럭 핀 도착 시간 차이</li>
+    <li>리프 min pulse width (모드별, 특히 분주비 1과 1.5)</li>
+    <li>클럭 네트 SI delta delay와 noise 보고</li>
+    <li>반 사이클 경로 setup/hold</li>
+  </ul>
+</section>
+
+</div>
+
+<script>
+(function(){
+  var cfg=[1,1.5,2,2.5,3,3.5];
+  var ticks=14, tw=34, left=70, h=16, gap=30, top=14;
+  var rows=[{label:'입력 clk'}].concat(cfg.map(function(r){return {label:'/'+r,M:2*r}}));
+  var W=left+ticks*tw+10, H=top+rows.length*(h+gap);
+  var s='<svg xmlns="http://www.w3.org/2000/svg" width="'+W+'" height="'+H+'" font-family="sans-serif" font-size="12">';
+  for(var c=0;c<=7;c++){var x=left+c*2*tw;s+='<line x1="'+x+'" y1="6" x2="'+x+'" y2="'+(H-6)+'" stroke="#c9cfda" stroke-dasharray="3 4"/>';}
+  rows.forEach(function(r,i){
+    var y=top+i*(h+gap), hi=y, lo=y+h, d='', color=i==0?'#7a8397':'#1f5fbf';
+    var x0=left;
+    if(i==0){
+      d='M'+x0+' '+hi;
+      for(var t=0;t<ticks;t++){var x=left+t*tw;var l=(t%2==0)?hi:lo;
+        if(t>0)d+=' L'+x+' '+(t%2==0?lo:hi)+' L'+x+' '+l;
+        d+=' L'+(x+tw)+' '+l;}
+    }else{
+      var H2=Math.floor(r.M/2), state=1;
+      var evAt=function(t){var m=t%r.M;return m==0||m==H2;};
+      d='M'+x0+' '+hi; var cur=hi;
+      for(var t=0;t<ticks;t++){
+        var x=left+t*tw;
+        if(evAt(t)){ if(t>0){state=1-state;} var ny=state?hi:lo; if(t>0)d+=' L'+x+' '+cur+' L'+x+' '+ny; cur=ny; }
+        d+=' L'+(x+tw)+' '+cur;
+      }
+    }
+    s+='<text x="6" y="'+(y+h-2)+'" fill="#1d2433">'+r.label+'</text>';
+    s+='<path d="'+d+'" fill="none" stroke="'+color+'" stroke-width="2"/>';
+  });
+  s+='</svg>';
+  document.getElementById('wave').innerHTML=s;
+})();
+</script>
+</body>
+</html>
