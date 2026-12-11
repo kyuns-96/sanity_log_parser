@@ -935,7 +935,11 @@ export function TopFloorplanCanvas({
     }
   }
 
-  const startResizeSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry, handle: ResizeHandleKey) => {
+  const beginSubblockPointerDrag = (
+    e: ReactPointerEvent,
+    sb: TopSubblockEntry,
+    extra: Pick<DragState, 'kind' | 'handle' | 'edgeIndex' | 'vertexIndex'>,
+  ) => {
     setHoveredTarget(null)
     if (tool !== 'place' && tool !== 'polygon') return
     if (e.button !== 0) return
@@ -945,67 +949,27 @@ export function TopFloorplanCanvas({
     ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
     basePlanBeforeDragRef.current = planRef.current
     dragRef.current = {
-      kind: 'resize',
+      ...extra,
       pointerId: e.pointerId,
       startClientX: e.clientX,
       startClientY: e.clientY,
       startPanX: panX,
       startPanY: panY,
       instName: sb.inst_name,
-      handle,
       origSb: sb,
       origWorldBbox: subblockWorldBbox(sb),
       moved: false,
     }
   }
 
-  const startDragPolyEdge = (e: ReactPointerEvent, sb: TopSubblockEntry, edgeIndex: number) => {
-    setHoveredTarget(null)
-    if (tool !== 'place' && tool !== 'polygon') return
-    if (e.button !== 0) return
-    e.stopPropagation()
-    setContextMenu(null)
-    if (sb.locked || sb.kind !== 'subblock') return
-    ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
-    basePlanBeforeDragRef.current = planRef.current
-    dragRef.current = {
-      kind: 'poly-edge',
-      pointerId: e.pointerId,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      startPanX: panX,
-      startPanY: panY,
-      instName: sb.inst_name,
-      edgeIndex,
-      origSb: sb,
-      origWorldBbox: subblockWorldBbox(sb),
-      moved: false,
-    }
-  }
+  const startResizeSubblock = (e: ReactPointerEvent, sb: TopSubblockEntry, handle: ResizeHandleKey) =>
+    beginSubblockPointerDrag(e, sb, { kind: 'resize', handle })
 
-  const startDragPolyVertex = (e: ReactPointerEvent, sb: TopSubblockEntry, vertexIndex: number) => {
-    setHoveredTarget(null)
-    if (tool !== 'place' && tool !== 'polygon') return
-    if (e.button !== 0) return
-    e.stopPropagation()
-    setContextMenu(null)
-    if (sb.locked || sb.kind !== 'subblock') return
-    ;(stageRef.current as Element)?.setPointerCapture?.(e.pointerId)
-    basePlanBeforeDragRef.current = planRef.current
-    dragRef.current = {
-      kind: 'poly-vertex',
-      pointerId: e.pointerId,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      startPanX: panX,
-      startPanY: panY,
-      instName: sb.inst_name,
-      vertexIndex,
-      origSb: sb,
-      origWorldBbox: subblockWorldBbox(sb),
-      moved: false,
-    }
-  }
+  const startDragPolyEdge = (e: ReactPointerEvent, sb: TopSubblockEntry, edgeIndex: number) =>
+    beginSubblockPointerDrag(e, sb, { kind: 'poly-edge', edgeIndex })
+
+  const startDragPolyVertex = (e: ReactPointerEvent, sb: TopSubblockEntry, vertexIndex: number) =>
+    beginSubblockPointerDrag(e, sb, { kind: 'poly-vertex', vertexIndex })
 
   const openEdgeContextMenu = (e: ReactMouseEvent, sb: TopSubblockEntry, edgeIndex: number) => {
     e.preventDefault()

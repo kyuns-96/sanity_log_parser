@@ -1,6 +1,5 @@
 /** Code-server strips /proxy/<port> (or /absproxy/<port>) before serving OA. */
 const proxyPrefix = typeof location === 'undefined' ? '' : location.pathname.match(/^(.*\/(?:absproxy|proxy)\/\d+)(?=\/|$)/)?.[1] ?? ''
-export const appRoot = `${proxyPrefix}/`
 
 export function appUrl(path: string): string {
   if (!path.startsWith('/') || path.startsWith('//')) return path

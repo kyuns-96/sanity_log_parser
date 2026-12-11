@@ -5,6 +5,7 @@
  * Uses native `DecompressionStream('deflate')` with zero external libraries.
  */
 
+import { DAFP_ARTIFACT_TYPE_PART, decodeDafpJsonIndex, inflateZlib, unpackDafpFrame } from './binaryPackCommon'
 import type { FloorplanScene } from './floorplanApi'
 
 export const CTS_PACK_MAGIC = 'DAFPCTS1'
@@ -21,13 +22,9 @@ export const CTS_ROLE_INV = 2
 export const CTS_ROLE_ICG = 3
 export const CTS_ROLE_MUX = 4
 export const CTS_ROLE_DIV = 5
-export const CTS_ROLE_LOGIC = 6
 
 export const CTS_ROLE_LABELS: readonly string[] = ['Root', 'BUF', 'INV', 'ICG', 'MUX', 'DIV', 'Logic']
-export const CTS_ROLE_COLORS: readonly string[] = ['#1e3a8a', '#2563eb', '#0891b2', '#9333ea', '#d97706', '#059669', '#64748b']
 
-export const CTS_NODE_FLAG_RECONVERGENT = 1 << 0
-export const CTS_NODE_FLAG_OUT_OF_BOUND = 1 << 1
 export const CTS_NODE_FLAG_SLEW_VIOL = 1 << 2
 
 export const CTS_SINK_FLAG_MACRO_CLK = 1 << 0
@@ -1179,11 +1176,6 @@ export class CtsPackStore {
     return chain.reverse()
   }
 
-  isClockSdc(clockId: number): boolean {
-    const ck = this.clockById.get(clockId)
-    return Boolean(ck && (ck.clock_origin === undefined || ck.clock_origin === 'sdc'))
-  }
-
   isClockInferred(clockId: number): boolean {
     const ck = this.clockById.get(clockId)
     return Boolean(ck?.clock_origin && ck.clock_origin.startsWith('inferred_'))
@@ -2175,43 +2167,10 @@ export function divergingSkewRgb(normRaw: number, darkMode = false): [number, nu
   return [0.09 + (0.88 - 0.09) * f, 0.64 + (0.14 - 0.64) * f, 0.45 + (0.14 - 0.45) * f]
 }
 
-async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
-  const ds = new DecompressionStream('deflate')
-  const writer = ds.writable.getWriter()
-  void writer.write(new Uint8Array(bytes)).then(() => writer.close())
-  const chunks: Uint8Array[] = []
-  const reader = ds.readable.getReader()
-  let total = 0
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    if (value) {
-      chunks.push(value)
-      total += value.byteLength
-    }
-  }
-  const out = new Uint8Array(total)
-  let off = 0
-  for (const ch of chunks) {
-    out.set(ch, off)
-    off += ch.byteLength
-  }
-  return out
-}
-
-function parseFrame(buf: ArrayBuffer, expectedType: 1 | 2): Uint8Array {
-  if (buf.byteLength < CTS_HEADER_SIZE) throw new Error('CTS pack frame truncated')
-  const view = new DataView(buf)
-  const magic = String.fromCharCode(...new Uint8Array(buf, 0, 8))
-  if (magic !== CTS_PACK_MAGIC) throw new Error(`Invalid CTS pack magic: ${magic}`)
-  const version = view.getUint16(8, true)
-  const atype = view.getUint16(10, true)
-  const bodyLen = view.getUint32(12, true)
-  if (version !== 1 || atype !== expectedType || bodyLen !== buf.byteLength - CTS_HEADER_SIZE) {
-    throw new Error('CTS pack frame header mismatch')
-  }
-  return new Uint8Array(buf, CTS_HEADER_SIZE, bodyLen)
-}
+const CTS_PACK_FRAME_SPEC = {
+  magic: CTS_PACK_MAGIC,
+  label: 'CTS pack',
+} as const
 
 function dequant(q: number, lo: number, span: number): number {
   return lo + (q / 65535) * span
@@ -2275,9 +2234,7 @@ export async function loadCtsPackStore(
   signal?: AbortSignal,
 ): Promise<CtsPackStore> {
   const idxBuf = await fetchBinary(summary.index_artifact_id, signal)
-  const idxBody = parseFrame(idxBuf, 1)
-  const idxJsonBytes = await inflateZlib(idxBody)
-  const index = JSON.parse(new TextDecoder().decode(idxJsonBytes)) as CtsPackIndex
+  const index = await decodeDafpJsonIndex<CtsPackIndex>(idxBuf, CTS_PACK_FRAME_SPEC)
 
   const partBodies = new Map<number, Uint8Array>()
   const parts = summary.parts
@@ -2291,7 +2248,10 @@ export async function loadCtsPackStore(
         if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
         const p = parts[idx]
         const pBuf = await fetchBinary(p.artifact_id, signal)
-        partBodies.set(p.part_no, parseFrame(pBuf, 2))
+        partBodies.set(
+          p.part_no,
+          unpackDafpFrame(pBuf, { ...CTS_PACK_FRAME_SPEC, expectedArtifactType: DAFP_ARTIFACT_TYPE_PART }).body,
+        )
       }
     }
     await Promise.all(Array.from({ length: maxConcurrency }, () => worker()))

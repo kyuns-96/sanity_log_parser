@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircuitBoard, Download, FolderTree, GitCompareArrows, GitMerge, GripVertical, Layers3, LayoutList, LoaderCircle, Pencil, Plus, RefreshCw, Sparkles, TableProperties, X } from 'lucide-react'
 import { appUrl } from '@/lib/appUrl'
+import { formatKoNumber as n } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -20,15 +21,14 @@ import EvidenceSharing from './EvidenceSharing'
 import PreservedSources, { PreservedCitations } from './PreservedSources'
 import { NEW_LOG_GROUP, useLogDrag } from './useLogDrag'
 import type { LogMove } from './useLogDrag'
-import { reportDisplayName, aiJobMessage, aiValidationMessage, aiExecutionLabel, workspaceApiBase, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
+import { reportDisplayName, aiJobMessage, aiValidationMessage, aiExecutionLabel, handleWorkspaceFailure, workspaceApiBase, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
 import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, BulkSaveResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ReportDiff, WorkbenchView, WorkspaceReport, WorkspaceSession } from './workspaceApi'
-import { extractRecordCode, extractRecordTarget, formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
+import { extractRecordTarget, formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
 import { GroupAnatomyCard, type FacetSplitRequest } from './GroupAnatomyCard'
 import { GroupTriageMatrix, type BulkHumanJudgmentInput } from './GroupTriageMatrix'
 import { GcaSchematicDrawer } from './schematic/GcaSchematicDrawer'
 import './workspace-addons.css'
 
-const n = (value: number) => value.toLocaleString('ko-KR')
 const activeTask = (task: PipelineTask | null) => !!task && ['PENDING', 'RUNNING', 'FAILED', 'STALE'].includes(task.status)
 const statusLabels: Record<string, string> = { PENDING: '미검토', STALE: '재검토', PASS: 'PASS', FAIL: 'FAIL', DEFER: '보류' }
 
@@ -104,13 +104,13 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const newGroup = useRef<string | null>(null)
   const lastRevision = useRef(-1)
 
-  function fail(value: unknown) {
-    if (value instanceof DOMException && value.name === 'AbortError') return
-    if (value instanceof WorkspaceError && value.code === 'UNAUTHORIZED') { onExpired(); return }
-    if (alive.current) setError(value instanceof WorkspaceError && value.code === 'REVISION_CONFLICT'
-      ? '분류 개정이 변경되었습니다. 최신 구성을 다시 조회하고 수정 내용을 확인하세요.'
-      : value instanceof Error ? value.message : '작업을 완료하지 못했습니다.')
-  }
+  const fail = (err: unknown) => handleWorkspaceFailure(err, {
+    alive: alive.current,
+    onExpired,
+    setError,
+    conflictMessage: '분류 개정이 변경되었습니다. 최신 구성을 다시 조회하고 수정 내용을 확인하세요.',
+    fallbackMessage: '작업을 완료하지 못했습니다.',
+  })
   function initialize(value: WorkbenchView) {
     const revChanged = lastRevision.current !== value.revision
     if (revChanged) {

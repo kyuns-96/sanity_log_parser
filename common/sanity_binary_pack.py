@@ -28,11 +28,25 @@ from __future__ import annotations
 
 import hashlib
 import json
-import lzma
 import math
 import struct
-import zlib
 from typing import Any
+
+from common.binary_codec import (
+    BinaryCodecError,
+    CODEC_LZMA,
+    CODEC_ZLIB,
+    compress_zlib_best,
+    decode_front_coded,
+    decompress_zlib_or_lzma_bounded,
+    encode_front_coded,
+    read_bytes,
+    read_uvar,
+    write_bytes,
+    write_uvar,
+    zz_dec,
+    zz_enc,
+)
 
 DASAN_MAGIC = b"DASAN1\x01\x00"
 # magic(8), version(u8), kind(u8), codec(u8), reserved(u8), uncompressed_json_len(u32)
@@ -45,8 +59,8 @@ DASAN_KIND_PRESERVED_TEXT_PART = 2
 DASAN_KIND_EVIDENCE_PAGE = 3
 DASAN_KIND_GENERIC_LZMA = 4
 
-DASAN_CODEC_ZLIB = 1
-DASAN_CODEC_LZMA = 2
+DASAN_CODEC_ZLIB = CODEC_ZLIB
+DASAN_CODEC_LZMA = CODEC_LZMA
 
 _STATUS_TO_CODE = {"PASS": 0, "FAIL": 1, "UNKNOWN": 2}
 _CODE_TO_STATUS = ("PASS", "FAIL", "UNKNOWN")
@@ -123,49 +137,25 @@ def _loads_strict(raw: bytes) -> Any:
 
 # ── Varint & Framing Primitives ──────────────────────────────────────────────
 
-
-def _w_uvar(buf: bytearray, val: int) -> None:
-    while val >= 0x80:
-        buf.append((val & 0x7F) | 0x80)
-        val >>= 7
-    buf.append(val)
+_w_uvar = write_uvar
+_zz_enc = zz_enc
+_zz_dec = zz_dec
+_w_bytes = write_bytes
+_compress_best = compress_zlib_best
 
 
 def _r_uvar(view: memoryview, pos: int) -> tuple[int, int]:
-    shift = 0
-    val = 0
-    n = len(view)
-    while pos < n:
-        b = view[pos]
-        pos += 1
-        val |= (b & 0x7F) << shift
-        if b < 0x80:
-            return val, pos
-        shift += 7
-        if shift > 70:
-            raise BinaryPackError("BUNDLE_READ_ERROR", "Corrupt DASAN1 varint")
-    raise BinaryPackError("BUNDLE_READ_ERROR", "Truncated DASAN1 varint")
-
-
-def _zz_enc(v: int) -> int:
-    return (v << 1) if v >= 0 else ((-v) << 1) - 1
-
-
-def _zz_dec(v: int) -> int:
-    return (v >> 1) if (v & 1) == 0 else -((v >> 1) + 1)
-
-
-def _w_bytes(buf: bytearray, payload: bytes) -> None:
-    _w_uvar(buf, len(payload))
-    buf.extend(payload)
+    try:
+        return read_uvar(view, pos)
+    except BinaryCodecError as exc:
+        raise BinaryPackError("BUNDLE_READ_ERROR", str(exc)) from exc
 
 
 def _r_bytes(view: memoryview, pos: int) -> tuple[bytes, int]:
-    length, pos = _r_uvar(view, pos)
-    end = pos + length
-    if end > len(view):
-        raise BinaryPackError("BUNDLE_READ_ERROR", "Truncated DASAN1 slice")
-    return bytes(view[pos:end]), end
+    try:
+        return read_bytes(view, pos)
+    except BinaryCodecError as exc:
+        raise BinaryPackError("BUNDLE_READ_ERROR", str(exc)) from exc
 
 
 def _w_str(buf: bytearray, text: str) -> None:
@@ -180,31 +170,11 @@ def _r_str(view: memoryview, pos: int) -> tuple[str, int]:
         raise BinaryPackError("BUNDLE_READ_ERROR", "Invalid UTF-8 in DASAN1") from exc
 
 
-def _compress_best(raw: bytes) -> tuple[int, bytes]:
-    # Use pure-C zlib (level 6) for fast, low-memory OA decompression (~32 KiB window RAM);
-    # DASAN_CODEC_LZMA remains supported in `_decompress_bounded` for backward compatibility.
-    return DASAN_CODEC_ZLIB, zlib.compress(raw, level=6)
-
-
 def _decompress_bounded(codec: int, payload: bytes, max_len: int) -> bytes:
     try:
-        if codec == DASAN_CODEC_ZLIB:
-            dec = zlib.decompressobj()
-            out = dec.decompress(payload, max_len + 1)
-            if len(out) > max_len or not dec.eof or dec.unused_data or dec.unconsumed_tail:
-                raise BinaryPackError("BUNDLE_READ_ERROR", "Corrupt or oversized DASAN1 zlib stream")
-            return out
-        if codec == DASAN_CODEC_LZMA:
-            dec = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
-            out = dec.decompress(payload, max_length=max_len + 1)
-            if len(out) > max_len or not dec.eof or dec.unused_data:
-                raise BinaryPackError("BUNDLE_READ_ERROR", "Corrupt or oversized DASAN1 lzma stream")
-            return out
-    except BinaryPackError:
-        raise
-    except (OSError, EOFError, ValueError, zlib.error, lzma.LZMAError) as exc:
-        raise BinaryPackError("BUNDLE_READ_ERROR", "Failed to decompress DASAN1 payload") from exc
-    raise BinaryPackError("BUNDLE_READ_ERROR", "Unsupported DASAN1 codec")
+        return decompress_zlib_or_lzma_bounded(codec, payload, max_len)
+    except BinaryCodecError as exc:
+        raise BinaryPackError("BUNDLE_READ_ERROR", str(exc)) from exc
 
 
 # ── Columnar Fields Codec (Shared by Kind 1 & Kind 3) ────────────────────────
@@ -262,22 +232,8 @@ def _encode_fields_columnar(fields_list: list[dict[str, Any]], raw_list: list[st
 
         all_str = all(isinstance(v, str) for _, v in col_vals)
         if all_str and k in _FRONT_CODED_FIELD_KEYS:
-            # Front-coded UTF-8 path stream
             out.append(_FTAG_STR_FRONT)
-            prev = b""
-            fc_buf = bytearray()
-            for _, v in col_vals:
-                vb = v.encode("utf-8")
-                lim = min(len(prev), len(vb))
-                lcp = 0
-                while lcp < lim and prev[lcp] == vb[lcp]:
-                    lcp += 1
-                suf = vb[lcp:]
-                _w_uvar(fc_buf, lcp)
-                _w_uvar(fc_buf, len(suf))
-                fc_buf.extend(suf)
-                prev = vb
-            _w_bytes(out, bytes(fc_buf))
+            _w_bytes(out, encode_front_coded([v for _, v in col_vals]))
             continue
 
         if all_str:
@@ -302,22 +258,8 @@ def _encode_fields_columnar(fields_list: list[dict[str, Any]], raw_list: list[st
                     _w_uvar(idx_buf, idx)
                 _w_bytes(out, bytes(idx_buf))
                 continue
-            # High cardinality strings: front-code
             out.append(_FTAG_STR_FRONT)
-            prev = b""
-            fc_buf = bytearray()
-            for _, v in col_vals:
-                vb = v.encode("utf-8")
-                lim = min(len(prev), len(vb))
-                lcp = 0
-                while lcp < lim and prev[lcp] == vb[lcp]:
-                    lcp += 1
-                suf = vb[lcp:]
-                _w_uvar(fc_buf, lcp)
-                _w_uvar(fc_buf, len(suf))
-                fc_buf.extend(suf)
-                prev = vb
-            _w_bytes(out, bytes(fc_buf))
+            _w_bytes(out, encode_front_coded([v for _, v in col_vals]))
             continue
 
         # General JSON values (ints, bools, nulls, lists, dicts, mixed)
@@ -390,21 +332,12 @@ def _decode_fields_columnar(data: bytes, raw_list: list[str]) -> list[dict[str, 
                 raise BinaryPackError("BUNDLE_READ_ERROR", "Trailing bytes in DASAN1 dict stream")
         elif tag == _FTAG_STR_FRONT:
             fc_b, pos = _r_bytes(view, pos)
-            fview = memoryview(fc_b)
-            fpos = 0
-            prev = b""
-            for r_idx in rows_for_k:
-                lcp, fpos = _r_uvar(fview, fpos)
-                slen, fpos = _r_uvar(fview, fpos)
-                end = fpos + slen
-                if lcp > len(prev) or end > len(fview):
-                    raise BinaryPackError("BUNDLE_READ_ERROR", "Corrupt DASAN1 front-coded field")
-                cur = prev[:lcp] + bytes(fview[fpos:end])
-                fpos = end
-                fields_list[r_idx][k] = cur.decode("utf-8")
-                prev = cur
-            if fpos != len(fview):
-                raise BinaryPackError("BUNDLE_READ_ERROR", "Trailing bytes in DASAN1 front-coded field")
+            try:
+                decoded_strs = decode_front_coded(fc_b, cnt)
+            except BinaryCodecError as exc:
+                raise BinaryPackError("BUNDLE_READ_ERROR", str(exc)) from exc
+            for r_idx, s_val in zip(rows_for_k, decoded_strs):
+                fields_list[r_idx][k] = s_val
         elif tag == _FTAG_JSON:
             jb, pos = _r_bytes(view, pos)
             vals = _loads_strict(jb)

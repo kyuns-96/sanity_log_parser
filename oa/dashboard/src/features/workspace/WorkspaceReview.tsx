@@ -13,7 +13,7 @@ import RationaleDisclosure from './RationaleDisclosure'
 import { PreservedCitations } from './PreservedSources'
 import { WorkspaceAiNotices } from './WorkspaceAiNotices'
 import { useWorkspaceAiController } from './useWorkspaceAiController'
-import { aiJobMessage, aiExecutionLabel, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request, workspaceTime as time } from './workspaceApi'
+import { aiJobMessage, aiExecutionLabel, handleWorkspaceFailure, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request, workspaceTime as time } from './workspaceApi'
 import type { CodexJob, Judgment, ReportReview, ReviewCase, WorkspaceReport, WorkspaceSession, WorkspaceVersion } from './workspaceApi'
 
 const factNames: Record<string, string> = { rule: '검사 규칙', mode: '모드', object: '대상', check_point: '검사 지점', severity: '심각도', code: '메시지 코드', design: '설계' }
@@ -46,13 +46,13 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   const adviceKey = useRef('')
   const alive = useRef(true)
 
-  function fail(error: unknown) {
-    if (error instanceof DOMException && error.name === 'AbortError') return
-    if (error instanceof WorkspaceError && error.code === 'UNAUTHORIZED') { onExpired(); return }
-    if (alive.current) setError(error instanceof WorkspaceError && error.code === 'REVISION_CONFLICT'
-      ? '다른 검토자가 판정을 변경했습니다. 최신 판정과 이력을 확인한 뒤 저장해 주세요.'
-      : error instanceof Error ? error.message : '검토 정보를 불러오지 못했습니다.')
-  }
+  const fail = (err: unknown) => handleWorkspaceFailure(err, {
+    alive: alive.current,
+    onExpired,
+    setError,
+    conflictMessage: '다른 검토자가 판정을 변경했습니다. 최신 판정과 이력을 확인한 뒤 저장해 주세요.',
+    fallbackMessage: '검토 정보를 불러오지 못했습니다.',
+  })
   function initialize(value: ReportReview) {
     setData(value)
     const current = value.current_stale ? null : value.current

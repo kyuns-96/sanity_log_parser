@@ -729,7 +729,6 @@ body.fp-tab-dragging * {
 .fp-vt-cls-btn:hover { border-color: var(--accent-line); color: var(--ink); }
 .fp-vt-cls-btn.is-active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .fp-vt-kpi-dot { display: inline-block; width: 7px; height: 7px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
-.fp-vt-target-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 0 1px; font-size: 10.5px; color: var(--text-secondary); }
 .fp-vt-target-lbl { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; white-space: nowrap; }
 .fp-vt-target-default-tag { font-style: normal; padding: 0 4px; border-radius: 3px; background: var(--surface-soft); border: 1px solid var(--line); font-size: 9px; font-weight: 600; color: var(--text-muted); }
 .fp-vt-target-preview-tag { font-style: normal; padding: 0 4px; border-radius: 3px; background: rgb(234 88 12 / 12%); border: 1px solid rgb(234 88 12 / 34%); font-size: 9px; font-weight: 700; color: #ea580c; }
@@ -993,7 +992,7 @@ body.fp-tab-dragging * {
 .fp-region-label.is-warn { fill: var(--fp-warn); }
 
 /* Label halo keeps text legible where it crosses lines or hatching. */
-.fp-region-label, .fp-module-label, .fp-pin-label, .fp-waypoint-label { paint-order: stroke; stroke: var(--fp-die); stroke-width: 3px; stroke-linejoin: round; }
+.fp-region-label, .fp-pin-label, .fp-waypoint-label { paint-order: stroke; stroke: var(--fp-die); stroke-width: 3px; stroke-linejoin: round; }
 
 .fp-macro-name { font-family: var(--font-mono); font-size: var(--text-caption); font-weight: 600; fill: var(--ink); }
 .fp-macro-master { font-family: var(--font-mono); font-size: var(--text-micro); fill: var(--text-muted); }
@@ -1344,7 +1343,6 @@ body.fp-tab-dragging * {
 .fp-vth-llp-row b { color: var(--foreground); font-weight: 700; }
 .fp-vth-llp-sum { font-style: normal; font-size: 10px; color: var(--muted-foreground); white-space: nowrap; }
 .fp-vth-target-block { display: flex; flex-direction: column; gap: 3px; padding-top: 6px; border-top: 1px solid var(--border); }
-.fp-vth-target-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .fp-vth-target-hint { font-size: 10.5px; color: var(--muted-foreground); font-family: var(--font-mono); }
 .fp-vth-heatmap-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
 .fp-vth-heatmap-lbl { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); color: var(--muted-foreground); font-weight: 600; white-space: nowrap; }
@@ -1385,8 +1383,8 @@ body.fp-tab-dragging * {
 .fp-tpl-toggle-list { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .fp-tpl-check { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-caption); cursor: pointer; }
 
-.fp-checklist-rows, .fp-pin-list { display: flex; flex-direction: column; gap: 7px; }
-.fp-check-item, .fp-pin-item { display: flex; flex-direction: column; gap: 6px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); transition: border-color .14s ease, box-shadow .14s ease; }
+.fp-pin-list { display: flex; flex-direction: column; gap: 7px; }
+.fp-pin-item { display: flex; flex-direction: column; gap: 6px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); transition: border-color .14s ease, box-shadow .14s ease; }
 .fp-view-strip { display: flex; flex-direction: column; gap: 5px; padding: 6px 7px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--surface-soft); }
 .fp-view-tabs { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
 .fp-view-chip { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; background: var(--card); overflow: hidden; }
@@ -1402,7 +1400,7 @@ body.fp-tab-dragging * {
 .fp-pin-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .fp-check-top small { display: block; font-size: var(--text-micro); color: var(--muted-foreground); margin-top: 2px; line-height: 1.4; }
 .fp-check-top select { height: 26px; padding: 0 6px; border: 1px solid var(--border); border-radius: 5px; font-size: var(--text-micro); font-weight: 700; flex: none; }
-.fp-check-item input[type="text"], .fp-pin-item input[type="text"] { height: 27px; padding: 0 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--foreground); font-size: var(--text-caption); }
+.fp-pin-item input[type="text"] { height: 27px; padding: 0 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--background); color: var(--foreground); font-size: var(--text-caption); }
 .fp-card-sub { display: block; margin-top: 2px; font-size: var(--text-micro); color: var(--text-muted); font-weight: 400; line-height: 1.4; }
 .fp-muted-note { font-size: var(--text-micro); color: var(--text-muted); line-height: 1.4; }
 .fp-conf-preview-pane .fp-muted-note { padding: 18px; margin: 0; font-size: var(--text-caption); }
@@ -1783,7 +1781,7 @@ button.fp-display-option:disabled { opacity: .4; cursor: default; }
 .fp-cts-longest-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 7; overflow: visible; }
 
 .fp-cts-tb-group { display: inline-flex; align-items: center; gap: 4px; }
-.fp-cts-tb-btn.is-on, .fp-cts-dock-btn.is-on, .fp-cts-target-trigger.is-on {
+.fp-cts-dock-btn.is-on, .fp-cts-target-trigger.is-on {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--accent);

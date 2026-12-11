@@ -15,18 +15,17 @@ from dataclasses import dataclass
 import fnmatch
 import gzip
 from hashlib import sha256
-import json
 from pathlib import Path
 import re
-import struct
 from typing import Any, Literal
 import zlib
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .storage_keys import CIRCUIT_FRAME_HEADER_SIZE, pack_circuit_frame, unpack_circuit_frame
+
 SDC_PACK_MAGIC = b"DAFPSDC1"
-SDC_PACK_HEADER = struct.Struct("<8sHHI")
-SDC_PACK_HEADER_SIZE = SDC_PACK_HEADER.size
+SDC_PACK_HEADER_SIZE = CIRCUIT_FRAME_HEADER_SIZE
 SDC_PACK_FORMAT = "design-atlas.circuit-sdc"
 SDC_PACK_FORMAT_VERSION = 1
 
@@ -176,21 +175,16 @@ class SdcPackIndex(BaseModel):
 
 
 def pack_sdc_frame(artifact_type: int, body: bytes) -> bytes:
-    return SDC_PACK_HEADER.pack(SDC_PACK_MAGIC, SDC_PACK_FORMAT_VERSION, artifact_type, len(body)) + body
+    return pack_circuit_frame(SDC_PACK_MAGIC, SDC_PACK_FORMAT_VERSION, artifact_type, body)
 
 
 def unpack_sdc_frame(raw: bytes) -> tuple[int, int, bytes]:
-    if len(raw) < SDC_PACK_HEADER_SIZE:
-        raise ValueError("SDC pack frame is truncated.")
-    magic, version, artifact_type, body_len = SDC_PACK_HEADER.unpack_from(raw, 0)
-    if magic != SDC_PACK_MAGIC:
-        raise ValueError("Invalid SDC pack magic header.")
-    if version != SDC_PACK_FORMAT_VERSION:
-        raise ValueError(f"Unsupported SDC pack version {version}.")
-    body = raw[SDC_PACK_HEADER_SIZE:]
-    if len(body) != body_len:
-        raise ValueError("SDC pack frame body length mismatch.")
-    return version, artifact_type, body
+    return unpack_circuit_frame(
+        raw,
+        expected_magic=SDC_PACK_MAGIC,
+        expected_version=SDC_PACK_FORMAT_VERSION,
+        label="SDC",
+    )
 
 
 def _tokenize_tcl_command(cmd: str) -> list[str]:

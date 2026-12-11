@@ -2,11 +2,10 @@ import type { ModuleLayer } from '../moduleContours'
 import type { ColorBy } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
 import type { CtsPackStore, CtsViewState } from '../ctsPack'
-import {
-  BIST_PILL_PREFIX,
-  type BistVisualGroup,
-  type CellLabelMode,
-  type CellLegendItem,
+import type {
+  BistVisualGroup,
+  CellLabelMode,
+  CellLegendItem,
 } from './types'
 import {
   clipRayToNodeBoundary,

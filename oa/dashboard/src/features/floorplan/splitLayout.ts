@@ -58,11 +58,6 @@ export function countPanes(root: SplitNode): number {
   return countPanes(root.first) + countPanes(root.second)
 }
 
-export function hasPaneId(root: SplitNode, paneId: string): boolean {
-  if (root.kind === 'leaf') return root.paneId === paneId
-  return hasPaneId(root.first, paneId) || hasPaneId(root.second, paneId)
-}
-
 export function allocateNextPaneId(root: SplitNode): string {
   const used = new Set(listPaneIds(root))
   let idx = 2

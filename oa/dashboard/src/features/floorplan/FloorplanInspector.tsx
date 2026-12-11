@@ -54,7 +54,6 @@ import type {
 import {
   computeDriveModuleRankings,
   computeVtTargetThresholds,
-  DEFAULT_VT_TARGET_LVT_PCT,
   DENSITY_MAP_META,
   formatVtPct,
   hasDriveHeatmapData,

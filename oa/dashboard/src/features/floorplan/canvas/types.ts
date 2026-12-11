@@ -156,28 +156,30 @@ export interface CanvasHandle {
     undo?: boolean
     removeIndex?: number
   }) => { ok: boolean; detail: string }
-  controlPtTiming: (cmd: {
-    action:
-      | 'fit_all'
-      | 'select'
-      | 'toggle_waypoints'
-      | 'color_hierarchies'
-      | 'open_panel'
-      | 'close_panel'
-      | 'open_import'
-      | 'import_text'
-      | 'toggle_path'
-      | 'remove_path'
-      | 'clear_all'
-      | 'focus_stage'
-    pathId?: string
-    showWaypoints?: boolean
-    reportText?: string
-    importMode?: 'replace' | 'append'
-    stageIndex?: number
-  }) => { ok: boolean; detail: string }
+  controlPtTiming: (cmd: PtTimingControlCommand) => { ok: boolean; detail: string }
   getPtPaths: () => ResolvedPtTimingPath[]
   getCanvasAuxState: () => CanvasAuxStateSnapshot
+}
+
+export interface PtTimingControlCommand {
+  action:
+    | 'fit_all'
+    | 'select'
+    | 'toggle_waypoints'
+    | 'color_hierarchies'
+    | 'open_panel'
+    | 'close_panel'
+    | 'open_import'
+    | 'import_text'
+    | 'toggle_path'
+    | 'remove_path'
+    | 'clear_all'
+    | 'focus_stage'
+  pathId?: string
+  showWaypoints?: boolean
+  reportText?: string
+  importMode?: 'replace' | 'append'
+  stageIndex?: number
 }
 
 export interface ActiveChecklistBanner {

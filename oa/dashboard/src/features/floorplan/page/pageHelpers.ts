@@ -1,3 +1,4 @@
+import { useLayoutEffect, useState, type RefObject } from 'react'
 import type { InspectorTab } from '../FloorplanInspector'
 import type { CtsPanelTab } from '../CtsAnalyzerDock'
 import {
@@ -90,5 +91,61 @@ export function allocateNextWindowTitle(tabs: ViewerTabRecord[]): string {
   let n = 1
   while (used.has(n)) n += 1
   return `Window ${n}`
+}
+
+export interface MeasuredStageBounds {
+  w: number
+  h: number
+  topInset: number
+  bottomInset: number
+}
+
+export function useMeasuredStageBounds(
+  containerRef: RefObject<HTMLElement | null>,
+  splitHostRef: RefObject<HTMLElement | null>,
+  isSplit: boolean,
+  initial: MeasuredStageBounds,
+  enabled: boolean,
+  deps: readonly unknown[],
+): MeasuredStageBounds {
+  const [bounds, setBounds] = useState<MeasuredStageBounds>(initial)
+  useLayoutEffect(() => {
+    if (!enabled) return
+    const host = containerRef.current
+    if (!host) return
+    const sync = () => {
+      const hostRect = host.getBoundingClientRect()
+      const w = Math.max(1, Math.round(hostRect.width))
+      const h = Math.max(1, Math.round(hostRect.height))
+      let topInset = isSplit ? 42 : 85
+      let bottomInset = isSplit ? 0 : 32
+      const inner = isSplit ? splitHostRef.current : host.querySelector<HTMLElement>('.fp-svg-stage')
+      if (inner) {
+        const ir = inner.getBoundingClientRect()
+        if (ir.height > 0) {
+          topInset = Math.max(0, Math.round(ir.top - hostRect.top))
+          bottomInset = Math.max(0, Math.round(hostRect.bottom - ir.bottom))
+        }
+      }
+      setBounds(prev => (
+        prev.w === w && prev.h === h && prev.topInset === topInset && prev.bottomInset === bottomInset
+          ? prev
+          : { w, h, topInset, bottomInset }
+      ))
+    }
+    sync()
+    const raf = typeof requestAnimationFrame !== 'undefined' ? requestAnimationFrame(sync) : 0
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
+    ro?.observe(host)
+    const innerBound = isSplit ? splitHostRef.current : host.querySelector<HTMLElement>('.fp-svg-stage')
+    if (innerBound) ro?.observe(innerBound)
+    window.addEventListener('resize', sync)
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      ro?.disconnect()
+      window.removeEventListener('resize', sync)
+    }
+  }, [enabled, isSplit, containerRef, splitHostRef, ...deps])
+  return bounds
 }
 

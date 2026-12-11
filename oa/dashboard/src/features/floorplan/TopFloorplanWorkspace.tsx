@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import type { ResponseFormat } from '@/lib/fetchJson'
 import type { AtlasCatalog } from '@/features/atlas/atlasContext'
@@ -18,15 +18,11 @@ import { INSPECTOR_MIN_WIDTH } from './page/pageHelpers'
 import {
   buildBlankTopPlan,
   buildTopPlanFromScene,
-  hydrateAutoBoundSubblockWithBundle,
-  layoutInternalMacrosForSubblock,
-  resolveAllTopBuses,
-  type SubblockMacroLayoutResult,
   type TopBusProtocol,
   type TopCatalogData,
   type TopFloorplanPlan,
-  type TopSubblockBundle,
 } from './topFloorplan'
+import { useTopSelectionSet, useTopSubblockBundles } from './useTopSubblockBundles'
 
 interface TopFloorplanWorkspaceProps {
   areaProjectId: string
@@ -70,24 +66,25 @@ export function TopFloorplanWorkspace({
   const [isDirty, setIsDirty] = useState(false)
   const [savingPlan, setSavingPlan] = useState(false)
 
-  const [bundlesByFpId, setBundlesByFpId] = useState<Record<string, TopSubblockBundle>>({})
   const [loadingBundleFpId, setLoadingBundleFpId] = useState('')
-  const bundlesRef = useRef(bundlesByFpId)
-  bundlesRef.current = bundlesByFpId
-  const inflightBundlesRef = useRef<Record<string, Promise<TopSubblockBundle>>>({})
-  const pendingAutoHydrateRef = useRef<Map<string, { fpVersionId: string; source: 'scene' | 'blank' }>>(new Map())
-
-  const [selectedInst, setSelectedInstState] = useState('')
-  const [selectedSet, setSelectedSetState] = useState<Set<string>>(() => new Set())
-  const setSelectedInst = useCallback((inst: string) => {
-    setSelectedInstState(inst)
-    setSelectedSetState(inst ? new Set([inst]) : new Set())
-  }, [])
-  const handleSelectedSetChange = useCallback((next: Set<string>, primary?: string) => {
-    setSelectedSetState(new Set(next))
-    const nextPrimary = primary !== undefined ? primary : (Array.from(next)[0] || '')
-    setSelectedInstState(nextPrimary)
-  }, [])
+  const {
+    bundlesByFpId,
+    pendingAutoHydrateRef,
+    fetchSubblockBundle,
+    prepareAutoBoundPlan,
+    resolvedBuses,
+    macroLayoutsByInst,
+  } = useTopSubblockBundles({
+    plan,
+    setPlan,
+    planRef,
+    authRequest,
+    demo,
+    catalog,
+    processName,
+    onLoadingFpIdChange: setLoadingBundleFpId,
+  })
+  const { selectedInst, selectedSet, setSelectedInst, handleSelectedSetChange } = useTopSelectionSet()
 
   const [topTool, setTopTool] = useState<TopCanvasTool>('inspect')
   const [topLayers, setTopLayers] = useState<TopCanvasLayers>(DEFAULT_TOP_CANVAS_LAYERS)
@@ -156,64 +153,6 @@ export function TopFloorplanWorkspace({
     obs.observe(el)
     return () => obs.disconnect()
   }, [plan !== null])
-
-  const fetchSubblockBundle = useCallback(
-    async (fpVersionId: string): Promise<TopSubblockBundle> => {
-      const cached = bundlesRef.current[fpVersionId]
-      if (cached) return cached
-      const existingInflight = inflightBundlesRef.current[fpVersionId]
-      if (existingInflight) return existingInflight
-      setLoadingBundleFpId(fpVersionId)
-      const qs = processName ? `?process=${encodeURIComponent(processName)}` : ''
-      const req = floorplanRequest<TopSubblockBundle>(
-        authRequest,
-        demo,
-        catalog,
-        `/versions/${encodeURIComponent(fpVersionId)}/top-subblock-bundle${qs}`,
-      )
-        .then(data => {
-          bundlesRef.current = { ...bundlesRef.current, [fpVersionId]: data }
-          setBundlesByFpId(prev => ({ ...prev, [fpVersionId]: data }))
-          return data
-        })
-        .finally(() => {
-          delete inflightBundlesRef.current[fpVersionId]
-          setLoadingBundleFpId(prev => (prev === fpVersionId ? '' : prev))
-        })
-      inflightBundlesRef.current[fpVersionId] = req
-      return req
-    },
-    [authRequest, demo, catalog, processName],
-  )
-
-  const prepareAutoBoundPlan = useCallback(
-    (rawPlan: TopFloorplanPlan, source: 'scene' | 'blank'): TopFloorplanPlan => {
-      pendingAutoHydrateRef.current.clear()
-      let changed = false
-      const nextSubblocks = rawPlan.subblocks.map(sb => {
-        if (sb.kind !== 'subblock' || sb.mode !== 'real_db' || !sb.bound_fp_version_id) return sb
-        const cachedBundle = bundlesRef.current[sb.bound_fp_version_id]
-        if (cachedBundle) {
-          const hydrated = hydrateAutoBoundSubblockWithBundle(
-            sb,
-            cachedBundle,
-            source,
-            rawPlan.die_width_um,
-            rawPlan.die_height_um,
-          )
-          if (hydrated !== sb) changed = true
-          return hydrated
-        }
-        pendingAutoHydrateRef.current.set(sb.inst_name, {
-          fpVersionId: sb.bound_fp_version_id,
-          source,
-        })
-        return sb
-      })
-      return changed ? { ...rawPlan, subblocks: nextSubblocks } : rawPlan
-    },
-    [],
-  )
 
   const loadTopCatalog = useCallback(
     async (signal?: AbortSignal): Promise<TopCatalogData | null> => {
@@ -296,50 +235,7 @@ export function TopFloorplanWorkspace({
     setSelectedInst(initial.subblocks[0]?.inst_name || '')
     setSelectedBusId('')
     setFocusTarget(null)
-  }, [catalogLoading, loadedCatalogKey, areaProjectId, processName, baseFpVersionId, baseScene, topCatalog, projectName, initialBlankSpec, prepareAutoBoundPlan])
-
-  // Automatically preload any bound real DB bundles present in the active plan
-  useEffect(() => {
-    if (!plan) return
-    for (const sb of plan.subblocks) {
-      if (sb.mode === 'real_db' && sb.bound_fp_version_id && !bundlesRef.current[sb.bound_fp_version_id]) {
-        void fetchSubblockBundle(sb.bound_fp_version_id).catch(() => undefined)
-      }
-    }
-  }, [plan, fetchSubblockBundle])
-
-  // Silently hydrate freshly auto-bound sub-blocks (e.g., non-rect die_polygon / exact DB bbox) once bundles arrive
-  useEffect(() => {
-    if (pendingAutoHydrateRef.current.size === 0) return
-    const cur = planRef.current
-    if (!cur) return
-    let changed = false
-    const nextSubblocks = cur.subblocks.map(sb => {
-      const pending = pendingAutoHydrateRef.current.get(sb.inst_name)
-      if (!pending) return sb
-      if (sb.mode !== 'real_db' || sb.bound_fp_version_id !== pending.fpVersionId) {
-        pendingAutoHydrateRef.current.delete(sb.inst_name)
-        return sb
-      }
-      const bundle = bundlesByFpId[pending.fpVersionId]
-      if (!bundle) return sb
-      pendingAutoHydrateRef.current.delete(sb.inst_name)
-      const hydrated = hydrateAutoBoundSubblockWithBundle(
-        sb,
-        bundle,
-        pending.source,
-        cur.die_width_um,
-        cur.die_height_um,
-      )
-      if (hydrated !== sb) changed = true
-      return hydrated
-    })
-    if (changed) {
-      const nextPlan = { ...cur, subblocks: nextSubblocks }
-      planRef.current = nextPlan
-      setPlan(nextPlan)
-    }
-  }, [bundlesByFpId])
+  }, [catalogLoading, loadedCatalogKey, areaProjectId, processName, baseFpVersionId, baseScene, topCatalog, projectName, initialBlankSpec, prepareAutoBoundPlan, pendingAutoHydrateRef, setSelectedInst])
 
   const dropModifiedAutoHydrateTargets = useCallback((prev: TopFloorplanPlan | null, next: TopFloorplanPlan) => {
     if (pendingAutoHydrateRef.current.size === 0 || !prev) return
@@ -605,39 +501,7 @@ export function TopFloorplanWorkspace({
     setSelectedBusId('')
     setFocusTarget(null)
     onNotify?.('현재 TOP DEF 기준으로 레이아웃과 버스 연결을 초기화했습니다.')
-  }, [baseScene, baseFpVersionId, topCatalog, prepareAutoBoundPlan, commitPlanChange, onNotify])
-
-  const resolvedBuses = useMemo(
-    () => (plan ? resolveAllTopBuses(plan, bundlesByFpId) : []),
-    [plan, bundlesByFpId],
-  )
-
-  const macroLayoutCacheRef = useRef<Map<string, { key: string; bundle?: TopSubblockBundle; result: SubblockMacroLayoutResult }>>(new Map())
-  const macroLayoutsByInst = useMemo(() => {
-    const out: Record<string, SubblockMacroLayoutResult> = {}
-    if (!plan) return out
-    const cache = macroLayoutCacheRef.current
-    const activeIds = new Set<string>()
-    for (const sb of plan.subblocks) {
-      activeIds.add(sb.inst_name)
-      const bundle = sb.mode === 'real_db' && sb.bound_fp_version_id ? bundlesByFpId[sb.bound_fp_version_id] : undefined
-      if (!bundle || bundle.macros.length === 0) continue
-      const polyKey = sb.polygon ? sb.polygon.map(p => `${p[0]},${p[1]}`).join(';') : ''
-      const key = `${sb.mode}|${sb.bound_fp_version_id || ''}|${sb.width}|${sb.height}|${sb.core_margin_um || 0}|${polyKey}`
-      const hit = cache.get(sb.inst_name)
-      if (hit && hit.key === key && hit.bundle === bundle) {
-        out[sb.inst_name] = hit.result
-      } else {
-        const result = layoutInternalMacrosForSubblock(sb, bundle)
-        cache.set(sb.inst_name, { key, bundle, result })
-        out[sb.inst_name] = result
-      }
-    }
-    for (const k of cache.keys()) {
-      if (!activeIds.has(k)) cache.delete(k)
-    }
-    return out
-  }, [plan, bundlesByFpId])
+  }, [baseScene, baseFpVersionId, topCatalog, prepareAutoBoundPlan, commitPlanChange, onNotify, setSelectedInst])
 
   topCommandHostRef.current = {
     getPlan: () => planRef.current,

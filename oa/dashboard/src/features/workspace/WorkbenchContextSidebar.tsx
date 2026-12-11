@@ -1,11 +1,10 @@
 import { ArrowLeft, FileText, FolderTree, GitBranch, ShieldCheck } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { formatKoNumber as n } from '@/lib/utils'
 import { reportDisplayName, toolResultStatus, workspaceLabels as labels } from './workspaceApi'
 import type { WorkbenchView } from './workspaceApi'
 import { formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
-
-const n = (value: number) => value.toLocaleString('ko-KR')
 
 interface WorkbenchContextSidebarProps {
   data: WorkbenchView

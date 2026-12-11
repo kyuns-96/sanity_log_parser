@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import dataclass
 import gzip
 from hashlib import sha256
 import json
@@ -558,119 +559,108 @@ def _upload_standard_pack(
     return 0
 
 
-def _load_cell_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCellPack:
-    return _load_standard_pack_dir(
-        pack_dir,
+@dataclass(frozen=True, slots=True)
+class _PackIoSpec:
+    key: str
+    ext: str
+    load_dir: Callable[..., Any]
+    align_identity: Callable[..., Any]
+
+
+def _make_standard_pack_io_spec(
+    *,
+    key: str,
+    ext: str,
+    label: str,
+    decode_index: Callable[[bytes], Any],
+    unpack_part_type: Callable[[bytes], int],
+    part_type: int,
+    pack_index_frame: Callable[[bytes, Any], bytes],
+    pack_cls: Callable[..., Any],
+) -> _PackIoSpec:
+    def _loader(pack_dir: Path, *, expected_index_sha: str | None = None) -> Any:
+        return _load_standard_pack_dir(
+            pack_dir,
+            ext=ext,
+            label=label,
+            decode_index=decode_index,
+            unpack_part_type=unpack_part_type,
+            part_type=part_type,
+            pack_cls=pack_cls,
+            expected_index_sha=expected_index_sha,
+        )
+
+    def _aligner(pack: Any, *, fp_ver: str, design_stage: str | None) -> Any:
+        return _align_standard_pack_identity(
+            pack,
+            fp_ver=fp_ver,
+            design_stage=design_stage,
+            pack_index_frame=pack_index_frame,
+            pack_cls=pack_cls,
+        )
+
+    return _PackIoSpec(key=key, ext=ext, load_dir=_loader, align_identity=_aligner)
+
+
+_PACK_IO_SPECS: tuple[_PackIoSpec, ...] = (
+    _make_standard_pack_io_spec(
+        key="cell_pack",
         ext="fpcell",
         label="Cell pack",
         decode_index=decode_index_artifact,
         unpack_part_type=lambda b: unpack_frame(b)[0],
         part_type=ARTIFACT_TYPE_PART,
+        pack_index_frame=lambda payload, idx: pack_frame(ARTIFACT_TYPE_INDEX, payload, format_version=idx.format_version),
         pack_cls=BuiltCellPack,
-        expected_index_sha=expected_index_sha,
-    )
-
-
-def _load_cell_name_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCellNamePack:
-    return _load_standard_pack_dir(
-        pack_dir,
+    ),
+    _make_standard_pack_io_spec(
+        key="cell_name_pack",
         ext="fpname",
         label="Cell name pack",
         decode_index=decode_cell_name_index_artifact,
         unpack_part_type=lambda b: unpack_cell_name_frame(b)[1],
         part_type=CELL_NAME_ARTIFACT_TYPE_PART,
+        pack_index_frame=lambda payload, _idx: pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_INDEX, payload),
         pack_cls=BuiltCellNamePack,
-        expected_index_sha=expected_index_sha,
-    )
-
-
-def _load_pin_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltPinPack:
-    return _load_standard_pack_dir(
-        pack_dir,
+    ),
+    _make_standard_pack_io_spec(
+        key="pin_pack",
         ext="fppin",
         label="Pin pack",
         decode_index=decode_pin_index_artifact,
         unpack_part_type=lambda b: unpack_pin_frame(b)[1],
         part_type=PIN_ARTIFACT_TYPE_PART,
-        pack_cls=BuiltPinPack,
-        expected_index_sha=expected_index_sha,
-    )
-
-
-def _align_pin_pack_identity(pack: BuiltPinPack, *, fp_ver: str, design_stage: str | None) -> BuiltPinPack:
-    return _align_standard_pack_identity(
-        pack,
-        fp_ver=fp_ver,
-        design_stage=design_stage,
         pack_index_frame=lambda payload, _idx: pack_pin_frame(PIN_ARTIFACT_TYPE_INDEX, payload),
         pack_cls=BuiltPinPack,
-    )
-
-
-def _load_cts_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltCtsPack:
-    return _load_standard_pack_dir(
-        pack_dir,
+    ),
+    _make_standard_pack_io_spec(
+        key="cts_pack",
         ext="fpcts",
         label="CTS pack",
         decode_index=decode_cts_index_artifact,
         unpack_part_type=lambda b: unpack_cts_frame(b)[1],
         part_type=CTS_ARTIFACT_TYPE_PART,
+        pack_index_frame=lambda payload, _idx: pack_cts_frame(CTS_ARTIFACT_TYPE_INDEX, payload),
         pack_cls=BuiltCtsPack,
-        expected_index_sha=expected_index_sha,
-    )
-
-
-def _load_routing_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltRoutingPack:
-    return _load_standard_pack_dir(
-        pack_dir,
+    ),
+    _make_standard_pack_io_spec(
+        key="routing_pack",
         ext="fprtg",
         label="Routing pack",
         decode_index=decode_routing_index_artifact,
         unpack_part_type=lambda b: unpack_routing_frame(b)[1],
         part_type=ROUTING_ARTIFACT_TYPE_PART,
-        pack_cls=BuiltRoutingPack,
-        expected_index_sha=expected_index_sha,
-    )
-
-
-def _align_cell_pack_identity(pack: BuiltCellPack, *, fp_ver: str, design_stage: str | None) -> BuiltCellPack:
-    return _align_standard_pack_identity(
-        pack,
-        fp_ver=fp_ver,
-        design_stage=design_stage,
-        pack_index_frame=lambda payload, idx: pack_frame(ARTIFACT_TYPE_INDEX, payload, format_version=idx.format_version),
-        pack_cls=BuiltCellPack,
-    )
-
-
-def _align_cell_name_pack_identity(pack: BuiltCellNamePack, *, fp_ver: str, design_stage: str | None) -> BuiltCellNamePack:
-    return _align_standard_pack_identity(
-        pack,
-        fp_ver=fp_ver,
-        design_stage=design_stage,
-        pack_index_frame=lambda payload, _idx: pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_INDEX, payload),
-        pack_cls=BuiltCellNamePack,
-    )
-
-
-def _align_cts_pack_identity(pack: BuiltCtsPack, *, fp_ver: str, design_stage: str | None) -> BuiltCtsPack:
-    return _align_standard_pack_identity(
-        pack,
-        fp_ver=fp_ver,
-        design_stage=design_stage,
-        pack_index_frame=lambda payload, _idx: pack_cts_frame(CTS_ARTIFACT_TYPE_INDEX, payload),
-        pack_cls=BuiltCtsPack,
-    )
-
-
-def _align_routing_pack_identity(pack: BuiltRoutingPack, *, fp_ver: str, design_stage: str | None) -> BuiltRoutingPack:
-    return _align_standard_pack_identity(
-        pack,
-        fp_ver=fp_ver,
-        design_stage=design_stage,
         pack_index_frame=lambda payload, _idx: pack_routing_frame(ROUTING_ARTIFACT_TYPE_INDEX, payload),
         pack_cls=BuiltRoutingPack,
-    )
+    ),
+    _PackIoSpec(
+        key="net_route_pack",
+        ext="fpnet",
+        load_dir=_load_net_route_pack_dir,
+        align_identity=_align_net_route_pack_identity,
+    ),
+)
+_PACK_IO_BY_KEY: dict[str, _PackIoSpec] = {sp.key: sp for sp in _PACK_IO_SPECS}
 
 
 def _load_bundle_dir(
@@ -701,12 +691,15 @@ def _load_bundle_dir(
     identity: dict[str, Any] = {}
     svg_bytes: bytes | None = None
     scene_dict: dict[str, Any] | None = None
-    cell_pack: BuiltCellPack | None = None
-    cell_name_pack: BuiltCellNamePack | None = None
-    pin_pack: BuiltPinPack | None = None
-    cts_pack: BuiltCtsPack | None = None
-    routing_pack: BuiltRoutingPack | None = None
-    net_route_pack: BuiltNetRoutePack | None = None
+    want_by_key = {
+        "cell_pack": want_cell_pack,
+        "cell_name_pack": want_cell_name_pack,
+        "pin_pack": want_pin_pack,
+        "cts_pack": want_cts_pack,
+        "routing_pack": want_routing_pack,
+        "net_route_pack": want_net_route_pack,
+    }
+    loaded_packs: dict[str, Any] = {sp.key: None for sp in _PACK_IO_SPECS}
     attachments: list[tuple[str, str, str, str, bytes]] = []
 
     manifest_path = bundle_dir / BUNDLE_MANIFEST_FILENAME
@@ -741,42 +734,13 @@ def _load_bundle_dir(
                     raise ValueError(f"Bundle scene JSON SHA-256 mismatch: {scene_p}")
                 scene_dict = FloorplanScene.model_validate(loads(scene_raw.decode("utf-8"))).model_dump(mode="python")
 
-        cp_meta = manifest.get("cell_pack")
-        if want_cell_pack and isinstance(cp_meta, dict) and isinstance(cp_meta.get("dir"), str):
-            cell_pack = _load_cell_pack_dir(
-                _safe_bundle_path(bundle_dir, cp_meta["dir"]),
-                expected_index_sha=cp_meta.get("index_sha256"),
-            )
-        cnp_meta = manifest.get("cell_name_pack")
-        if want_cell_name_pack and isinstance(cnp_meta, dict) and isinstance(cnp_meta.get("dir"), str):
-            cell_name_pack = _load_cell_name_pack_dir(
-                _safe_bundle_path(bundle_dir, cnp_meta["dir"]),
-                expected_index_sha=cnp_meta.get("index_sha256"),
-            )
-        pp_meta = manifest.get("pin_pack")
-        if want_pin_pack and isinstance(pp_meta, dict) and isinstance(pp_meta.get("dir"), str):
-            pin_pack = _load_pin_pack_dir(
-                _safe_bundle_path(bundle_dir, pp_meta["dir"]),
-                expected_index_sha=pp_meta.get("index_sha256"),
-            )
-        cts_meta = manifest.get("cts_pack")
-        if want_cts_pack and isinstance(cts_meta, dict) and isinstance(cts_meta.get("dir"), str):
-            cts_pack = _load_cts_pack_dir(
-                _safe_bundle_path(bundle_dir, cts_meta["dir"]),
-                expected_index_sha=cts_meta.get("index_sha256"),
-            )
-        rtg_meta = manifest.get("routing_pack")
-        if want_routing_pack and isinstance(rtg_meta, dict) and isinstance(rtg_meta.get("dir"), str):
-            routing_pack = _load_routing_pack_dir(
-                _safe_bundle_path(bundle_dir, rtg_meta["dir"]),
-                expected_index_sha=rtg_meta.get("index_sha256"),
-            )
-        nr_meta = manifest.get("net_route_pack")
-        if want_net_route_pack and isinstance(nr_meta, dict) and isinstance(nr_meta.get("dir"), str):
-            net_route_pack = _load_net_route_pack_dir(
-                _safe_bundle_path(bundle_dir, nr_meta["dir"]),
-                expected_index_sha=nr_meta.get("index_sha256"),
-            )
+        for sp in _PACK_IO_SPECS:
+            pmeta = manifest.get(sp.key)
+            if want_by_key[sp.key] and isinstance(pmeta, dict) and isinstance(pmeta.get("dir"), str):
+                loaded_packs[sp.key] = sp.load_dir(
+                    _safe_bundle_path(bundle_dir, pmeta["dir"]),
+                    expected_index_sha=pmeta.get("index_sha256"),
+                )
         raw_atts = manifest.get("attachments")
         if isinstance(raw_atts, list):
             for att in raw_atts:
@@ -796,7 +760,18 @@ def _load_bundle_dir(
                     str(att.get("original_filename") or att_p.name),
                     att_bytes,
                 ))
-        return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, pin_pack, cts_pack, routing_pack, net_route_pack, attachments
+        return (
+            identity,
+            svg_bytes,
+            scene_dict,
+            loaded_packs["cell_pack"],
+            loaded_packs["cell_name_pack"],
+            loaded_packs["pin_pack"],
+            loaded_packs["cts_pack"],
+            loaded_packs["routing_pack"],
+            loaded_packs["net_route_pack"],
+            attachments,
+        )
 
     # No manifest.json: auto-detect raw `--dry-run-*` artifacts directly in `bundle_dir` or standard subdirs
     svg_p = bundle_dir / "overview.svg"
@@ -808,38 +783,26 @@ def _load_bundle_dir(
         reject_raw_def_or_lef(scene_raw, scene_p.name)
         scene_dict = FloorplanScene.model_validate(loads(scene_raw.decode("utf-8"))).model_dump(mode="python")
 
-    if want_cell_pack:
-        if (bundle_dir / "index.fpcell").is_file():
-            cell_pack = _load_cell_pack_dir(bundle_dir)
-        elif (bundle_dir / "cell_pack" / "index.fpcell").is_file():
-            cell_pack = _load_cell_pack_dir(bundle_dir / "cell_pack")
-    if want_cell_name_pack:
-        if (bundle_dir / "index.fpname").is_file():
-            cell_name_pack = _load_cell_name_pack_dir(bundle_dir)
-        elif (bundle_dir / "cell_name_pack" / "index.fpname").is_file():
-            cell_name_pack = _load_cell_name_pack_dir(bundle_dir / "cell_name_pack")
-    if want_pin_pack:
-        if (bundle_dir / "index.fppin").is_file():
-            pin_pack = _load_pin_pack_dir(bundle_dir)
-        elif (bundle_dir / "pin_pack" / "index.fppin").is_file():
-            pin_pack = _load_pin_pack_dir(bundle_dir / "pin_pack")
-    if want_cts_pack:
-        if (bundle_dir / "index.fpcts").is_file():
-            cts_pack = _load_cts_pack_dir(bundle_dir)
-        elif (bundle_dir / "cts_pack" / "index.fpcts").is_file():
-            cts_pack = _load_cts_pack_dir(bundle_dir / "cts_pack")
-    if want_routing_pack:
-        if (bundle_dir / "index.fprtg").is_file():
-            routing_pack = _load_routing_pack_dir(bundle_dir)
-        elif (bundle_dir / "routing_pack" / "index.fprtg").is_file():
-            routing_pack = _load_routing_pack_dir(bundle_dir / "routing_pack")
-    if want_net_route_pack:
-        if (bundle_dir / "index.fpnet").is_file():
-            net_route_pack = _load_net_route_pack_dir(bundle_dir)
-        elif (bundle_dir / "net_route_pack" / "index.fpnet").is_file():
-            net_route_pack = _load_net_route_pack_dir(bundle_dir / "net_route_pack")
+    for sp in _PACK_IO_SPECS:
+        if not want_by_key[sp.key]:
+            continue
+        if (bundle_dir / f"index.{sp.ext}").is_file():
+            loaded_packs[sp.key] = sp.load_dir(bundle_dir)
+        elif (bundle_dir / sp.key / f"index.{sp.ext}").is_file():
+            loaded_packs[sp.key] = sp.load_dir(bundle_dir / sp.key)
 
-    return identity, svg_bytes, scene_dict, cell_pack, cell_name_pack, pin_pack, cts_pack, routing_pack, net_route_pack, attachments
+    return (
+        identity,
+        svg_bytes,
+        scene_dict,
+        loaded_packs["cell_pack"],
+        loaded_packs["cell_name_pack"],
+        loaded_packs["pin_pack"],
+        loaded_packs["cts_pack"],
+        loaded_packs["routing_pack"],
+        loaded_packs["net_route_pack"],
+        attachments,
+    )
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1159,17 +1122,17 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 attachments_to_upload.extend(bundle_atts)
             if args.upload_cell_pack:
-                built_cell_pack = _load_cell_pack_dir(args.upload_cell_pack)
+                built_cell_pack = _PACK_IO_BY_KEY["cell_pack"].load_dir(args.upload_cell_pack)
             if args.upload_cell_name_pack:
-                built_cell_name_pack = _load_cell_name_pack_dir(args.upload_cell_name_pack)
+                built_cell_name_pack = _PACK_IO_BY_KEY["cell_name_pack"].load_dir(args.upload_cell_name_pack)
             if args.upload_pin_pack:
-                built_pin_pack = _load_pin_pack_dir(args.upload_pin_pack)
+                built_pin_pack = _PACK_IO_BY_KEY["pin_pack"].load_dir(args.upload_pin_pack)
             if args.upload_cts_pack:
-                built_cts_pack = _load_cts_pack_dir(args.upload_cts_pack)
+                built_cts_pack = _PACK_IO_BY_KEY["cts_pack"].load_dir(args.upload_cts_pack)
             if args.upload_routing_pack:
-                built_routing_pack = _load_routing_pack_dir(args.upload_routing_pack)
+                built_routing_pack = _PACK_IO_BY_KEY["routing_pack"].load_dir(args.upload_routing_pack)
             if args.upload_net_route_pack:
-                built_net_route_pack = _load_net_route_pack_dir(args.upload_net_route_pack)
+                built_net_route_pack = _PACK_IO_BY_KEY["net_route_pack"].load_dir(args.upload_net_route_pack)
             for spec in args.extra_images:
                 attachments_to_upload.append(_parse_extra_image_spec(spec))
         except Exception as exc:
@@ -1255,17 +1218,17 @@ def main(argv: list[str] | None = None) -> int:
             if eco_num_s is not None:
                 scene_dict["eco_num"] = eco_num_s
         if built_cell_pack is not None:
-            built_cell_pack = _align_cell_pack_identity(built_cell_pack, fp_ver=version_label_tag, design_stage=stage_key)
+            built_cell_pack = _PACK_IO_BY_KEY["cell_pack"].align_identity(built_cell_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_cell_name_pack is not None:
-            built_cell_name_pack = _align_cell_name_pack_identity(built_cell_name_pack, fp_ver=version_label_tag, design_stage=stage_key)
+            built_cell_name_pack = _PACK_IO_BY_KEY["cell_name_pack"].align_identity(built_cell_name_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_pin_pack is not None:
-            built_pin_pack = _align_pin_pack_identity(built_pin_pack, fp_ver=version_label_tag, design_stage=stage_key)
+            built_pin_pack = _PACK_IO_BY_KEY["pin_pack"].align_identity(built_pin_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_cts_pack is not None:
-            built_cts_pack = _align_cts_pack_identity(built_cts_pack, fp_ver=version_label_tag, design_stage=stage_key)
+            built_cts_pack = _PACK_IO_BY_KEY["cts_pack"].align_identity(built_cts_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_routing_pack is not None:
-            built_routing_pack = _align_routing_pack_identity(built_routing_pack, fp_ver=version_label_tag, design_stage=stage_key)
+            built_routing_pack = _PACK_IO_BY_KEY["routing_pack"].align_identity(built_routing_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_net_route_pack is not None:
-            built_net_route_pack = _align_net_route_pack_identity(built_net_route_pack, fp_ver=version_label_tag, design_stage=stage_key)
+            built_net_route_pack = _PACK_IO_BY_KEY["net_route_pack"].align_identity(built_net_route_pack, fp_ver=version_label_tag, design_stage=stage_key)
 
     prelim_stats: dict[str, Any] = {}
     bench_metrics: dict[str, Any] = {}

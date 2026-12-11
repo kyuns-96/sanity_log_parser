@@ -6,6 +6,7 @@ import {
 import {
   computeChopSegments,
   getRulerLegs,
+  polygonBbox,
   type Pt,
   type RulerItem,
   type RulerObstacle,
@@ -83,20 +84,6 @@ export const TOP_TOOL_HINT: Record<TopCanvasTool, string> = {
 
 function round1(v: number): number {
   return Math.round(v * 10) / 10
-}
-
-function polyBbox(pts: Pt[]): [number, number, number, number] {
-  let minX = Infinity
-  let minY = Infinity
-  let maxX = -Infinity
-  let maxY = -Infinity
-  for (const [x, y] of pts) {
-    if (x < minX) minX = x
-    if (y < minY) minY = y
-    if (x > maxX) maxX = x
-    if (y > maxY) maxY = y
-  }
-  return [minX, minY, maxX, maxY]
 }
 
 export function selectTopSubblocksByFilter(
@@ -291,16 +278,16 @@ export function buildTopRulerObstacles(
   const diePts: Pt[] = plan.die_polygon && plan.die_polygon.length >= 3
     ? (plan.die_polygon as Pt[])
     : [[0, 0], [dieW, 0], [dieW, dieH], [0, dieH]]
-  out.push({ kind: 'die', name: 'DIE', points: diePts, bbox: polyBbox(diePts) })
+  out.push({ kind: 'die', name: 'DIE', points: diePts, bbox: polygonBbox(diePts) })
 
   for (const sb of plan.subblocks) {
     const pts = subblockWorldPolygon(sb) as Pt[]
     if (pts.length < 3) continue
-    out.push({ kind: 'macro', name: sb.inst_name, points: pts, bbox: polyBbox(pts) })
+    out.push({ kind: 'macro', name: sb.inst_name, points: pts, bbox: polygonBbox(pts) })
     if (includeHalo && sb.halo_um.some(v => v > 0)) {
       const hPts = offsetPolygonHalo(pts, sb.halo_um) as Pt[]
       if (hPts.length >= 3) {
-        out.push({ kind: 'halo', name: `${sb.inst_name} halo`, points: hPts, bbox: polyBbox(hPts) })
+        out.push({ kind: 'halo', name: `${sb.inst_name} halo`, points: hPts, bbox: polygonBbox(hPts) })
       }
     }
   }

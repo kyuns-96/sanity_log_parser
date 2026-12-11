@@ -92,7 +92,8 @@ function round2(v: number): number {
   return Number(v.toFixed(2))
 }
 
-function polyBbox(pts: Pt[]): [number, number, number, number] {
+export function polygonBbox(pts: readonly Pt[]): [number, number, number, number] {
+  if (!pts.length) return [0, 0, 0, 0]
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
@@ -136,17 +137,17 @@ export function buildRulerObstacles(
   const out: RulerObstacle[] = []
   if (scene.die_polygon.length >= 3) {
     const pts = scene.die_polygon as Pt[]
-    out.push({ kind: 'die', name: 'DIE', points: pts, bbox: polyBbox(pts) })
+    out.push({ kind: 'die', name: 'DIE', points: pts, bbox: polygonBbox(pts) })
   }
   for (const m of effectiveMacros) {
     const pts = macroWorldPolygon(m) as Pt[]
     if (pts.length < 3) continue
     const shortName = m.inst_name.split('/').pop() || m.inst_name
-    out.push({ kind: 'macro', name: shortName, points: pts, bbox: polyBbox(pts) })
+    out.push({ kind: 'macro', name: shortName, points: pts, bbox: polygonBbox(pts) })
     if (opts?.includeHalo && m.halo_um.some(v => v > 0)) {
       const hPts = offsetPolygonHalo(pts, m.halo_um) as Pt[]
       if (hPts.length >= 3) {
-        out.push({ kind: 'halo', name: `${shortName} halo`, points: hPts, bbox: polyBbox(hPts) })
+        out.push({ kind: 'halo', name: `${shortName} halo`, points: hPts, bbox: polygonBbox(hPts) })
       }
     }
   }
@@ -155,14 +156,14 @@ export function buildRulerObstacles(
       for (const blk of opts.effectiveBlockages) {
         if (blk.deleted || blk.points.length < 3) continue
         const pts = blk.points as Pt[]
-        out.push({ kind: 'blockage', name: blk.name, points: pts, bbox: polyBbox(pts) })
+        out.push({ kind: 'blockage', name: blk.name, points: pts, bbox: polygonBbox(pts) })
       }
     } else {
       for (const reg of scene.regions) {
         if (reg.kind !== 'blockage' && reg.kind !== 'soft_blockage') continue
         if (reg.points.length < 3) continue
         const pts = reg.points as Pt[]
-        out.push({ kind: 'blockage', name: reg.name, points: pts, bbox: polyBbox(pts) })
+        out.push({ kind: 'blockage', name: reg.name, points: pts, bbox: polygonBbox(pts) })
       }
     }
   }
@@ -329,29 +330,6 @@ export function constrainRulerEndOnAxis(
       : { x: round2(x1), y: round2(hit.val), snapped: true, kind: hit.kind, label: hit.label }
   }
   return { x: round2(candX), y: round2(candY), snapped: false, kind: 'none' }
-}
-
-/**
- * Constrain ruler end-point relative to start-point:
- * - In orthogonal mode, locks to H or V axis and snaps the moving axis cleanly to intersecting edges.
- * - In free-angle mode, uses general 2D corner/edge snapping.
- */
-export function constrainRulerEnd(
-  x1: number,
-  y1: number,
-  rawX: number,
-  rawY: number,
-  ortho: boolean,
-  snapOn: boolean,
-  obstacles: RulerObstacle[],
-  rulers: RulerItem[],
-  thresholdUm: number,
-): RulerSnapResult {
-  if (!ortho) {
-    return snapRulerPoint(rawX, rawY, obstacles, rulers, thresholdUm, snapOn)
-  }
-  const axis: 'x' | 'y' = Math.abs(rawX - x1) >= Math.abs(rawY - y1) ? 'x' : 'y'
-  return constrainRulerEndOnAxis(x1, y1, rawX, rawY, axis, snapOn, obstacles, rulers, thresholdUm)
 }
 
 /**

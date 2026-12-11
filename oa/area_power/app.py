@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from contextlib import contextmanager
+from datetime import date, datetime
 from decimal import Decimal
 import json as _json
 import logging
+from math import isfinite
 import threading
 import traceback
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -121,6 +123,77 @@ class SafeAreaRoute(APIRoute):
                           type(exc).__name__, missing, '; '.join(frames))
                 raise
         return safe
+
+
+def numeric_json(value: Any) -> Any:
+    """Serialize domain payloads preserving real JSON numbers (not Decimal strings) for SVG/CAD/Timing UI."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise DomainError("Non-finite numeric value in payload.", code="invalid_number", status_code=500)
+        f = float(value)
+        return int(f) if f.is_integer() and value == int(f) else f
+    if isinstance(value, float):
+        if not isfinite(value):
+            raise DomainError("Non-finite float value in payload.", code="invalid_number", status_code=500)
+        return value
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    if isinstance(value, dict):
+        return {str(k): numeric_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [numeric_json(v) for v in value]
+    return value
+
+
+def _numeric_json_default(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise DomainError("Non-finite numeric value in payload.", code="invalid_number", status_code=500)
+        f = float(value)
+        return int(f) if f.is_integer() and value == int(f) else f
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value).hex()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def numeric_json_dumps(value: Any) -> bytes:
+    """Single-pass C-extension JSON serializer preserving real JSON numbers for SVG/CAD/Timing UI."""
+    try:
+        return _json.dumps(
+            value,
+            default=_numeric_json_default,
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    except ValueError:
+        raise DomainError("Non-finite float value in payload.", code="invalid_number", status_code=500) from None
+    except TypeError:
+        return _json.dumps(
+            numeric_json(value),
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+
+def build_member_area_service(request: Request, identity: Any) -> tuple[Service, Any]:
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        from oa.sanity_access import require_mutation_request
+
+        require_mutation_request(request)
+    perm = AreaAccess(identity)
+    if not perm.development and not perm.projects:
+        raise DomainError("Project membership is required.", code="forbidden", status_code=403)
+    return Service(Database(Settings.from_env()), perm), identity
 
 
 def create_area_power_router(authorized_dependency, authenticated_dependency):

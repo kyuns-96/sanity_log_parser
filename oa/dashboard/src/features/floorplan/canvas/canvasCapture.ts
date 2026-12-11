@@ -47,7 +47,6 @@ import {
   type PlacedLabelBox,
   type RouteScreenSegment,
 } from './CtsLongestPathOverlay'
-import { hexWithAlpha } from './helpers'
 
 export type CanvasDensityMapResult = ReturnType<typeof computeDensityMap>
 export type CanvasRoutingHeatmapResult = RenderedRoutingHeatmap

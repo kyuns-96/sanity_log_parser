@@ -15,8 +15,13 @@
 import type { FloorplanMetricsData, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 import type { ComputedDensityMap } from './densityMap'
+import {
+  rasterizeMaskedDieToDataUrl,
+  rasterizeUpsampledCoarseToDataUrl,
+  sampleCoarseBilinear,
+  sampleColorRamp,
+} from './heatmapRasterCommon'
 
-export type DriveBucketKey = 'sub1x' | 'd1_d3' | 'd4_plus'
 export type DriveFocusBucket =
   | 'all'
   | 'mean'
@@ -302,17 +307,6 @@ export const DRIVE_FOCUS_ORDER: readonly DriveFocusBucket[] = [
   'delta',
 ]
 
-export const ALL_DRIVE_FOCUS_BUCKETS: readonly DriveFocusBucket[] = [
-  'all',
-  'mean',
-  'sub1x',
-  'd1_d3',
-  'd4_plus',
-  'd8_plus',
-  'lvt_x_drive',
-  'delta',
-]
-
 export const DRIVE_FOCUS_META: Record<DriveFocusBucket, DriveFocusMeta> = {
   all: {
     bucket: 'all',
@@ -461,20 +455,6 @@ interface CsvDriveRichEntry {
 
 function lerpNum(a: number, b: number, t: number): number {
   return a + (b - a) * t
-}
-
-function sampleDriveRamp(t: number, stops: [number, number, number, number][]): [number, number, number] {
-  const c = Math.max(0, Math.min(1, t))
-  for (let i = 0; i < stops.length - 1; i++) {
-    const [t0, r0, g0, b0] = stops[i]
-    const [t1, r1, g1, b1] = stops[i + 1]
-    if (c <= t1 || i === stops.length - 2) {
-      const f = t1 > t0 ? Math.max(0, Math.min(1, (c - t0) / (t1 - t0))) : 0
-      return [Math.round(lerpNum(r0, r1, f)), Math.round(lerpNum(g0, g1, f)), Math.round(lerpNum(b0, b1, f))]
-    }
-  }
-  const last = stops[stops.length - 1]
-  return [last[1], last[2], last[3]]
 }
 
 function estimateMeanXFromFractions(
@@ -720,7 +700,7 @@ function mapDrivePixelToRgba(
     if (meanX <= 0.05 || (minX > 0 && meanX + 1e-4 < minX)) return [0, 0, 0, 0]
     const span = Math.max(0.4, scale.meanHighX - scale.meanLowX)
     const t = Math.max(0, Math.min(1, (meanX - scale.meanLowX) / span))
-    const [r, g, b] = sampleDriveRamp(t, DRIVE_MEAN_X_STOPS)
+    const [r, g, b] = sampleColorRamp(t, DRIVE_MEAN_X_STOPS)
     const alpha = Math.round(cellCov * (0.48 + 0.48 * Math.pow(t, 0.52)) * 255)
     return [r, g, b, alpha]
   }
@@ -728,7 +708,7 @@ function mapDrivePixelToRgba(
   if (focusBucket === 'd8_plus') {
     if (d8Plus <= 0.002 || (minFrac > 0 && d8Plus + 1e-6 < minFrac)) return [0, 0, 0, 0]
     const t = Math.max(0, Math.min(1, d8Plus / Math.max(0.05, scale.singleHigh)))
-    const [r, g, b] = sampleDriveRamp(t, DRIVE_D8_STOPS)
+    const [r, g, b] = sampleColorRamp(t, DRIVE_D8_STOPS)
     const alpha = Math.round(cellCov * (0.48 + 0.48 * Math.pow(t, 0.50)) * 255)
     return [r, g, b, alpha]
   }
@@ -736,7 +716,7 @@ function mapDrivePixelToRgba(
   if (focusBucket === 'sub1x') {
     if (sub1x <= 0.005 || (minFrac > 0 && sub1x + 1e-6 < minFrac)) return [0, 0, 0, 0]
     const t = Math.max(0, Math.min(1, sub1x / Math.max(0.10, scale.singleHigh)))
-    const [r, g, b] = sampleDriveRamp(t, DRIVE_SUB1X_FOCUS_STOPS)
+    const [r, g, b] = sampleColorRamp(t, DRIVE_SUB1X_FOCUS_STOPS)
     const alpha = Math.round(cellCov * (0.44 + 0.52 * Math.pow(t, 0.55)) * 255)
     return [r, g, b, alpha]
   }
@@ -745,7 +725,7 @@ function mapDrivePixelToRgba(
     if (d1d3 <= 0.005 || (minFrac > 0 && d1d3 + 1e-6 < minFrac)) return [0, 0, 0, 0]
     const span = Math.max(0.20, scale.singleHigh - scale.singleLow)
     const t = Math.max(0, Math.min(1, (d1d3 - scale.singleLow) / span))
-    const [r, g, b] = sampleDriveRamp(t, DRIVE_D1_D3_FOCUS_STOPS)
+    const [r, g, b] = sampleColorRamp(t, DRIVE_D1_D3_FOCUS_STOPS)
     const alpha = Math.round(cellCov * (0.42 + 0.54 * Math.pow(t, 0.55)) * 255)
     return [r, g, b, alpha]
   }
@@ -754,7 +734,7 @@ function mapDrivePixelToRgba(
     if (d4Plus <= 0.005 || (minFrac > 0 && d4Plus + 1e-6 < minFrac)) return [0, 0, 0, 0]
     const floor = Math.min(0.03, scale.singleHigh * 0.08)
     const t = Math.max(0, Math.min(1, (d4Plus - floor) / Math.max(0.08, scale.singleHigh - floor)))
-    const [r, g, b] = sampleDriveRamp(t, DRIVE_HIGH_STOPS)
+    const [r, g, b] = sampleColorRamp(t, DRIVE_HIGH_STOPS)
     const alpha = Math.round(cellCov * (0.48 + 0.48 * Math.pow(t, 0.52)) * 255)
     return [r, g, b, alpha]
   }
@@ -798,7 +778,7 @@ function mapDrivePixelToRgba(
     if (absD < cut) return [0, 0, 0, 0]
     const clamped = Math.max(-20, Math.min(20, deltaD4Pct))
     const t = (clamped + 20) / 40
-    const [r, g, b] = sampleDriveRamp(t, DRIVE_DELTA_STOPS)
+    const [r, g, b] = sampleColorRamp(t, DRIVE_DELTA_STOPS)
     const alpha = Math.round(cellCov * (0.48 + 0.46 * Math.min(1, absD / 16)) * 255)
     return [r, g, b, alpha]
   }
@@ -807,7 +787,7 @@ function mapDrivePixelToRgba(
   if (minFrac > 0) {
     if (d4Plus + 1e-6 < minFrac) return [0, 0, 0, 0]
     const hotT = Math.max(0, Math.min(1, (d4Plus - Math.min(minFrac, scale.hotStart)) / Math.max(0.10, scale.hotCeiling - Math.min(minFrac, scale.hotStart))))
-    const [r, g, b] = sampleDriveRamp(hotT, DRIVE_HIGH_STOPS)
+    const [r, g, b] = sampleColorRamp(hotT, DRIVE_HIGH_STOPS)
     const alpha = Math.round(cellCov * (0.64 + 0.32 * Math.pow(hotT, 0.50)) * 255)
     return [r, g, b, alpha]
   }
@@ -815,14 +795,14 @@ function mapDrivePixelToRgba(
     const nonHigh = sub1x + d1d3
     const subShare = nonHigh > 1e-4 ? Math.max(0, Math.min(1, sub1x / nonHigh)) : 0
     const coolPos = 1 - Math.max(0, Math.min(1, subShare / 0.38))
-    const [r, g, b] = sampleDriveRamp(coolPos, DRIVE_COOL_STOPS)
+    const [r, g, b] = sampleColorRamp(coolPos, DRIVE_COOL_STOPS)
     const fadeStart = scale.hotStart * 0.78
     const coolFade = d4Plus <= fadeStart ? 1 : Math.max(0.72, 1 - ((d4Plus - fadeStart) / Math.max(0.01, scale.hotStart - fadeStart)) * 0.28)
     const alpha = Math.round(cellCov * 0.48 * coolFade * 255)
     return [r, g, b, alpha]
   }
   const hotT = Math.max(0, Math.min(1, (d4Plus - scale.hotStart) / Math.max(0.08, scale.hotCeiling - scale.hotStart)))
-  const [r, g, b] = sampleDriveRamp(hotT, DRIVE_HIGH_STOPS)
+  const [r, g, b] = sampleColorRamp(hotT, DRIVE_HIGH_STOPS)
   const alpha = Math.round(cellCov * (0.56 + 0.42 * Math.pow(hotT, 0.52)) * 255)
   return [r, g, b, alpha]
 }
@@ -1345,45 +1325,6 @@ function buildDynamicTicksAndMeanMarker(
   const meanVal = focusBucket === 'sub1x' ? meanSub1x : focusBucket === 'd1_d3' ? meanD1d3 : focusBucket === 'd8_plus' ? meanD8 : meanD4
   const marker = span > 0 ? Math.max(2, Math.min(98, Math.round(((meanVal - lo) / span) * 100))) : null
   return { dynamicTicks: ticks, meanMarkerPct: marker }
-}
-
-/**
- * Sample bilinear normalized grid value from a coarse `g x g` array (optional density weighting).
- */
-function sampleCoarseBilinear(
-  arr: readonly number[] | null | undefined,
-  g: number,
-  nx: number,
-  ny: number,
-  densityGrid: readonly number[] | null,
-  denom: number,
-): number {
-  if (!arr || arr.length !== g * g || g <= 0) return 0
-  const fx = nx * g - 0.5
-  const fy = ny * g - 0.5
-  const xA = Math.max(0, Math.min(g - 1, Math.floor(fx)))
-  const xB = Math.max(0, Math.min(g - 1, xA + 1))
-  const yA = Math.max(0, Math.min(g - 1, Math.floor(fy)))
-  const yB = Math.max(0, Math.min(g - 1, yA + 1))
-  const tx = Math.max(0, Math.min(1, fx - xA))
-  const ty = Math.max(0, Math.min(1, fy - yA))
-  const corners: [number, number][] = [
-    [yA * g + xA, (1 - tx) * (1 - ty)],
-    [yA * g + xB, tx * (1 - ty)],
-    [yB * g + xA, (1 - tx) * ty],
-    [yB * g + xB, tx * ty],
-  ]
-  let wSum = 0
-  let vSum = 0
-  for (const [ti, bw] of corners) {
-    const val = (Number(arr[ti]) || 0) / denom
-    const dens = densityGrid ? Math.max(0, Math.min(1, (Number(densityGrid[ti]) || 0) / 100)) : (val > 0 ? 1 : 0)
-    if (dens <= 0 && val <= 0) continue
-    const w = bw * Math.max(0.02, dens)
-    vSum += val * w
-    wSum += w
-  }
-  return wSum > 0 ? vSum / wSum : 0
 }
 
 export function computeDriveStrengthMap(
@@ -1913,39 +1854,12 @@ export function computeDriveStrengthMap(
   }
 
   // Step 5: Render high-res masked PNG overlay
-  const canvas = document.createElement('canvas')
+  let dataUrl: string | null = null
   if (hasDefDriveGrid && cellPackRaster) {
     const { buf, rw, rh, x0: pDieX0, y0: pDieY0, w: pDieW, h: pDieH } = cellPackRaster
-    const maxOutLong = 1024
-    const sc = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
-    const outW = Math.max(1, Math.round(rw * sc))
-    const outH = Math.max(1, Math.round(rh * sc))
-    canvas.width = outW
-    canvas.height = outH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return null
-    const img = ctx.createImageData(outW, outH)
-    const data = img.data
-    const invOutW = dw / outW
-    const invOutH = dh / outH
-    const invPDieW = rw / pDieW
-    const invPDieH = rh / pDieH
-
-    for (let oy = 0; oy < outH; oy++) {
-      const wy = y0 + (outH - 0.5 - oy) * invOutH
-      const ry = Math.floor((wy - pDieY0) * invPDieH)
-      if (ry < 0 || ry >= rh) continue
-      const ny = (wy - y0) / dh
-      const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
-      const rRow = ry * rw
-      const dstRow = oy * outW
-      for (let ox = 0; ox < outW; ox++) {
-        const wx = x0 + (ox + 0.5) * invOutW
-        const rx = Math.floor((wx - pDieX0) * invPDieW)
-        if (rx < 0 || rx >= rw) continue
-        const cov = buf[rRow + rx]
-        if (cov <= 0.015) continue
-        const nx = (wx - x0) / dw
+    dataUrl = rasterizeMaskedDieToDataUrl(
+      { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: buf },
+      (_rx, _ry, nx, ny, _wx, _wy, _cov, cellCov) => {
         let sv = sampleCoarseBilinear(rawSub1x, g, nx, ny, coarseDensityRef, 100)
         let mv = sampleCoarseBilinear(rawD1d3, g, nx, ny, coarseDensityRef, 100)
         const hv = Math.max(0, Math.min(1, sampleCoarseBilinear(rawD4Plus, g, nx, ny, coarseDensityRef, 100)))
@@ -1954,12 +1868,14 @@ export function computeDriveStrengthMap(
           const rem = Math.max(0, 1 - hv)
           if (nonH > 1e-4) {
             const k = rem / nonH
-            sv *= k; mv *= k
+            sv *= k
+            mv *= k
           }
         }
         const d8v = hasD8Data ? Math.min(hv, Math.max(0, sampleCoarseBilinear(rawD8Plus, g, nx, ny, coarseDensityRef, 100))) : 0
         const rawMx = hasExactMeanX ? sampleCoarseBilinear(rawMeanX10, g, nx, ny, coarseDensityRef, 10) : 0
         const mx = rawMx > 0.1 ? rawMx : estimateMeanXFromFractions(sv, mv, hv, hasD8Data ? d8v : null)
+        const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
         const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
         const bi = by * cols + bx
         const lv = hasDefLvt
@@ -1968,113 +1884,60 @@ export function computeDriveStrengthMap(
         const dd = hasDeltaData && cmpRawD4
           ? (hv - sampleCoarseBilinear(cmpRawD4, cg, nx, ny, cmpDensityRef, 100)) * 100
           : null
-        const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-        const [r, gCol, b, alpha] = mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, dd, cellCov, focusBucket, minPct, scale)
-        if (alpha <= 0) continue
-        const o = (dstRow + ox) * 4
-        data[o] = r; data[o + 1] = gCol; data[o + 2] = b; data[o + 3] = alpha
-      }
-    }
-    ctx.putImageData(img, 0, 0)
+        return mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, dd, cellCov, focusBucket, minPct, scale)
+      },
+    )
   } else if (csvHighRes) {
     const { rw, rh, pDieX0, pDieY0, pDieW, pDieH, totBuf, satW, satTot, satS, satM, satH, satD8, satX, halfW, halfH } = csvHighRes
-    const maxOutLong = 1024
-    const sc = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
-    const outW = Math.max(1, Math.round(rw * sc))
-    const outH = Math.max(1, Math.round(rh * sc))
-    canvas.width = outW
-    canvas.height = outH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return null
-    const img = ctx.createImageData(outW, outH)
-    const data = img.data
-    const invOutW = dw / outW
-    const invOutH = dh / outH
-    const invPDieW = rw / pDieW
-    const invPDieH = rh / pDieH
-
-    for (let oy = 0; oy < outH; oy++) {
-      const wy = y0 + (outH - 0.5 - oy) * invOutH
-      const ry = Math.floor((wy - pDieY0) * invPDieH)
-      if (ry < 0 || ry >= rh) continue
-      const by = Math.max(0, Math.min(rows - 1, Math.floor(((wy - y0) / dh) * rows)))
-      const rRow = ry * rw
-      const sy0 = Math.max(0, ry - halfH)
-      const sy1 = Math.min(rh - 1, ry + halfH)
-      const satRow0 = sy0 * satW
-      const satRow1 = (sy1 + 1) * satW
-      const dstRow = oy * outW
-      for (let ox = 0; ox < outW; ox++) {
-        const wx = x0 + (ox + 0.5) * invOutW
-        const rx = Math.floor((wx - pDieX0) * invPDieW)
-        if (rx < 0 || rx >= rw) continue
-        const cov = totBuf[rRow + rx]
-        if (cov <= 0.015) continue
+    dataUrl = rasterizeMaskedDieToDataUrl(
+      { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: totBuf },
+      (rx, ry, nx, ny, _wx, _wy, _cov, cellCov) => {
+        const sy0 = Math.max(0, ry - halfH)
+        const sy1 = Math.min(rh - 1, ry + halfH)
+        const satRow0 = sy0 * satW
+        const satRow1 = (sy1 + 1) * satW
         const sx0 = Math.max(0, rx - halfW)
         const sx1 = Math.min(rw - 1, rx + halfW)
         const sumT = satTot[satRow1 + sx1 + 1] - satTot[satRow0 + sx1 + 1] - satTot[satRow1 + sx0] + satTot[satRow0 + sx0]
-        if (sumT <= 1e-6) continue
+        if (sumT <= 1e-6) return null
         const invT = 1 / sumT
         const sv = Math.max(0, Math.min(1, (satS[satRow1 + sx1 + 1] - satS[satRow0 + sx1 + 1] - satS[satRow1 + sx0] + satS[satRow0 + sx0]) * invT))
         const mv = Math.max(0, Math.min(1, (satM[satRow1 + sx1 + 1] - satM[satRow0 + sx1 + 1] - satM[satRow1 + sx0] + satM[satRow0 + sx0]) * invT))
         const hv = Math.max(0, Math.min(1, (satH[satRow1 + sx1 + 1] - satH[satRow0 + sx1 + 1] - satH[satRow1 + sx0] + satH[satRow0 + sx0]) * invT))
         const d8v = Math.max(0, Math.min(hv, (satD8[satRow1 + sx1 + 1] - satD8[satRow0 + sx1 + 1] - satD8[satRow1 + sx0] + satD8[satRow0 + sx0]) * invT))
         const mx = Math.max(0.5, Math.min(32, (satX[satRow1 + sx1 + 1] - satX[satRow0 + sx1 + 1] - satX[satRow1 + sx0] + satX[satRow0 + sx0]) * invT))
-        const bx = Math.max(0, Math.min(cols - 1, Math.floor(((wx - x0) / dw) * cols)))
-        const lv = lvtBins ? lvtBins[by * cols + bx] : null
-        const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
-        const [r, gCol, b, alpha] = mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, null, cellCov, focusBucket, minPct, scale)
-        if (alpha <= 0) continue
-        const o = (dstRow + ox) * 4
-        data[o] = r; data[o + 1] = gCol; data[o + 2] = b; data[o + 3] = alpha
-      }
-    }
-    ctx.putImageData(img, 0, 0)
-  } else {
-    const outW = cols * 4
-    const outH = rows * 4
-    canvas.width = outW
-    canvas.height = outH
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return null
-    const img = ctx.createImageData(outW, outH)
-    const data = img.data
-    for (let oy = 0; oy < outH; oy++) {
-      const ny = (outH - 0.5 - oy) / outH
-      const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
-      const dstRow = oy * outW
-      for (let ox = 0; ox < outW; ox++) {
-        const nx = (ox + 0.5) / outW
+        const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
         const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
-        const bi = by * cols + bx
-        if (hasDefDriveGrid) {
-          const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
-          const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
-          const ti = nearY * g + nearX
-          const nearDens = hasCoarseDensity ? (Number(scene.density_grid[ti]) || 0) / 100 : 1
-          const nearSum = ((Number(rawSub1x?.[ti]) || 0) + (Number(rawD1d3?.[ti]) || 0) + (Number(rawD4Plus?.[ti]) || 0)) / 100
-          if (nearDens < 0.03 && nearSum < 0.01) continue
-        }
-        const [r, gCol, b, alpha] = mapDrivePixelToRgba(
-          sub1xBins[bi],
-          d1d3Bins[bi],
-          d4PlusBins[bi],
-          d8PlusBins[bi],
-          meanXBins[bi],
-          lvtBins ? lvtBins[bi] : null,
-          deltaD4Bins ? deltaD4Bins[bi] : null,
-          1.0,
-          focusBucket,
-          minPct,
-          scale,
-        )
-        if (alpha <= 0) continue
-        const o = (dstRow + ox) * 4
-        data[o] = r; data[o + 1] = gCol; data[o + 2] = b; data[o + 3] = alpha
+        const lv = lvtBins ? lvtBins[by * cols + bx] : null
+        return mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, null, cellCov, focusBucket, minPct, scale)
+      },
+    )
+  } else {
+    dataUrl = rasterizeUpsampledCoarseToDataUrl(cols, rows, (nx, ny, _bx, _by, bi) => {
+      if (hasDefDriveGrid) {
+        const nearX = Math.max(0, Math.min(g - 1, Math.floor(nx * g)))
+        const nearY = Math.max(0, Math.min(g - 1, Math.floor(ny * g)))
+        const ti = nearY * g + nearX
+        const nearDens = hasCoarseDensity ? (Number(scene.density_grid[ti]) || 0) / 100 : 1
+        const nearSum = ((Number(rawSub1x?.[ti]) || 0) + (Number(rawD1d3?.[ti]) || 0) + (Number(rawD4Plus?.[ti]) || 0)) / 100
+        if (nearDens < 0.03 && nearSum < 0.01) return null
       }
-    }
-    ctx.putImageData(img, 0, 0)
+      return mapDrivePixelToRgba(
+        sub1xBins[bi],
+        d1d3Bins[bi],
+        d4PlusBins[bi],
+        d8PlusBins[bi],
+        meanXBins[bi],
+        lvtBins ? lvtBins[bi] : null,
+        deltaD4Bins ? deltaD4Bins[bi] : null,
+        1.0,
+        focusBucket,
+        minPct,
+        scale,
+      )
+    })
   }
+  if (!dataUrl) return null
 
   // Step 6: Extract spatial hotspots Top-5 & per-module rankings
   const hotspots = sourceDetail === 'csv_root_uniform'
@@ -2159,7 +2022,7 @@ export function computeDriveStrengthMap(
 
   return {
     mode: 'drive_strength',
-    dataUrl: canvas.toDataURL('image/png'),
+    dataUrl,
     cols,
     rows,
     grid: activeGrid,

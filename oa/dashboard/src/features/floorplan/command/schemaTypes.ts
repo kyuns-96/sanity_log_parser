@@ -1,6 +1,7 @@
 /** Floorplan AI Command DSL types & union definitions. */
 import aiCommandCatalog from './aiCommandCatalog.json'
 import type { CanvasLayerKey, CanvasTool } from '../FloorplanCanvas'
+import type { PtTimingControlCommand } from '../canvas/types'
 import type { BlockageKind, ColorBy, Orient } from '../floorplanApi'
 import type { DensityMapMode, DriveFocusBucket, VtFilterMode, VtFocusClass } from '../densityMap'
 import type { CtsColorMode, CtsRouteColorMode } from '../ctsPack'
@@ -242,28 +243,7 @@ export type FloorplanAction =
       removeIndex?: number
       pane?: PaneTarget
     }
-  | {
-      type: 'pt.control'
-      action:
-        | 'fit_all'
-        | 'select'
-        | 'toggle_waypoints'
-        | 'color_hierarchies'
-        | 'open_panel'
-        | 'close_panel'
-        | 'open_import'
-        | 'import_text'
-        | 'toggle_path'
-        | 'remove_path'
-        | 'clear_all'
-        | 'focus_stage'
-      pathId?: string
-      showWaypoints?: boolean
-      reportText?: string
-      importMode?: 'replace' | 'append'
-      stageIndex?: number
-      pane?: PaneTarget
-    }
+  | ({ type: 'pt.control'; pane?: PaneTarget } & PtTimingControlCommand)
   | {
       type: 'ppa.highlight_findings'
       verdicts?: ('unexpected' | 'needs_review' | 'expected' | 'minor')[]

@@ -128,7 +128,7 @@ pre, code, .cluster-id, .identity-tags, .run-name, .detail-header h2 { font-fami
 .sidebar-is-collapsed { --sidebar-width: 80px; }
 .sidebar-is-collapsed .sidebar { padding-inline: 16px; }
 .sidebar-is-collapsed .sidebar .console-brand { margin-left: 6px; }
-.sidebar-is-collapsed :is(.console-wordmark, .workspace-picker, .nav-label, .sidebar-info, .sidebar-toggle > span, .sidebar-footer > div) { display: none; }
+.sidebar-is-collapsed :is(.console-wordmark, .workspace-picker, .nav-label, .sidebar-toggle > span, .sidebar-footer > div) { display: none; }
 .sidebar-is-collapsed .sidebar nav { margin-top: 38px; }
 .sidebar-is-collapsed .sidebar nav button { position: relative; width: 48px; padding: 0; justify-content: center; }
 .sidebar-is-collapsed .sidebar nav button .nav-text { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
@@ -137,11 +137,10 @@ pre, code, .cluster-id, .identity-tags, .run-name, .detail-header h2 { font-fami
 .sidebar-is-collapsed .sidebar-toggle { margin: auto 0 10px; padding-inline: 0; justify-content: center; width: 48px; }
 .sidebar-is-collapsed .sidebar-footer { justify-content: center; padding-inline: 0; }
 .sidebar-is-collapsed .sidebar-footer button { margin-left: 0; width: 44px; min-height: 44px; display: grid; place-items: center; }
-.sidebar-info, .sidebar-footer { border-color: var(--line); }
-.sidebar-info { margin: auto 10px 24px; padding-top: 22px; }
-.sidebar-info strong, .sidebar-footer strong { color: var(--ink); }
-.sidebar-info p, .sidebar-footer small { color: var(--text-muted); font-size: var(--text-data); }
-.sidebar-info > div, .sidebar-info > svg, .sidebar-footer button { color: var(--accent); }
+.sidebar-footer { border-color: var(--line); }
+.sidebar-footer strong { color: var(--ink); }
+.sidebar-footer small { color: var(--text-muted); font-size: var(--text-data); }
+.sidebar-footer button { color: var(--accent); }
 .avatar { border-radius: 9px; border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .sidebar-footer .avatar { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .main-shell { margin-left: var(--sidebar-width); width: calc(100% - var(--sidebar-width)); }
@@ -262,12 +261,6 @@ select { font-size: var(--text-body); padding: 8px 11px; color: var(--ink); }
 .login-decoration h1 { font-size: clamp(38px, 4vw, 56px); line-height: 1.4; letter-spacing: -2px; font-weight: 550; margin: 24px 0; }
 .login-decoration p { color: var(--text-secondary); font-size: 15px; line-height: 1.9; }
 .login-decoration > span { color: var(--text-muted); font-size: var(--text-caption); }
-.login-process { list-style: none; padding: 0; margin: 44px 0 0; max-width: 390px; border-top: 1px solid var(--line); }
-.login-process li { display: flex; align-items: center; gap: 22px; border-bottom: 1px solid var(--line); padding: 15px 0; }
-.login-process li > span:first-child { color: var(--accent); font-family: var(--font-mono); font-size: var(--text-data); }
-.login-process strong { display: block; font-size: var(--text-body); font-weight: 600; }
-.login-process small { display: block; font-size: var(--text-data); color: var(--text-muted); margin-top: 3px; }
-.login-process svg { margin-left: auto; color: var(--accent); width: 18px; }
 .login-main { padding: 56px; }
 .login-box { max-width: 360px; }
 .login-mark { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); border-radius: 8px; margin-bottom: 28px; }
@@ -279,7 +272,6 @@ select { font-size: var(--text-body); padding: 8px 11px; color: var(--ink); }
 .security-note { font-size: var(--text-data) !important; }
 .login-divider { font-size: var(--text-data); }
 .login-box > .tiny { font-size: var(--text-data); line-height: 1.8; }
-.login-foot { font-size: var(--text-caption); }
 @media (min-width: 1600px) { .workspace { padding-inline: 44px; } .content-grid { grid-template-columns: 264px minmax(0, 1fr); } }
 @media (max-width: 1190px) {
   :root { --sidebar-width: 208px; }
@@ -380,7 +372,6 @@ select { font-size: var(--text-body); padding: 8px 11px; color: var(--ink); }
   .login-decoration .console-brand { align-self: center; }
   .login-main { padding: 38px 26px 76px; }
   .login-box h2 { font-size: 27px; }
-  .login-foot { font-size: var(--text-micro); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .page-heading, .login-box { animation: workspace-enter 400ms ease-out both; }

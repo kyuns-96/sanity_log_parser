@@ -27,8 +27,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 .console-brand { gap: 8px; }
 .console-wordmark { min-width: 0; display: grid; gap: 3px; line-height: 1.1; letter-spacing: 0; }
 .console-brand-name { display: flex; align-items: center; gap: 4px; white-space: nowrap; color: var(--ink); font-size: 17px; font-weight: 700; letter-spacing: -.45px; }
-.console-brand-ai { display: inline-flex; align-items: center; padding: 2px 4px; border-radius: 4px; background: var(--ai-soft); color: var(--ai); font-size: var(--text-micro); font-weight: 700; letter-spacing: 0; line-height: 1; }
-.console-wordmark > .console-brand-tagline { display: block; margin: 0; color: var(--text-muted); white-space: nowrap; font-size: var(--text-micro); font-weight: 500; letter-spacing: 0; line-height: 1.25; }
 .eyebrow { font-family: var(--font-sans); color: var(--text-muted); font-size: var(--text-caption); letter-spacing: 1.15px; font-weight: 600; }
 .page-heading h1 { font-size: clamp(25px, 2.3vw, 31px); line-height: 1.4; letter-spacing: -.8px; font-weight: 650; }
 .page-heading p { font-size: var(--text-body); }
@@ -37,7 +35,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 .workspace-picker { margin: 28px 0 26px; padding: 11px 12px; background: var(--surface); border-radius: 7px; }
 .sidebar nav button { min-height: 44px; border-radius: 6px; font-size: var(--text-body); }
 .sidebar nav button.nav-active { color: var(--ink); background: var(--accent-soft); }
-.sidebar-info { padding-top: 18px; margin-bottom: 20px; }
 .topbar { height: 59px; background: var(--surface); padding-inline: 28px; }
 .workspace { max-width: 1680px; padding: 26px 28px 24px; }
 .page-heading { margin: 20px 0 26px; }
@@ -114,11 +111,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 .ws-studio-workspace .ws-report-toolbar { padding: 12px 18px; }
 .ws-studio-workspace .ws-report-filters select { min-height: 36px; border-radius: 7px; font-size: var(--text-data); }
 .ws-studio-workspace .ws-item-catalog { border-radius: 9px; }
-.ws-studio-workspace .ws-item-picker > button { border-radius: 8px; }
-.ws-studio-workspace .ws-item-picker > button[aria-pressed='true'] { background: var(--accent-soft); border-color: var(--accent-line); }
-.ws-studio-workspace .ws-item-title strong { color: var(--ink); }
-.ws-studio-workspace .ws-report-start-guide { padding-block: 10px; }
-.ws-studio-workspace .ws-report-start-guide h2 { font-size: 15px; }
 .ws-studio-workspace .ws-status { font-size: var(--text-caption); border-radius: 4px; padding: 3px 7px; }
 .ws-studio-workspace .ws-status-complete { color: var(--text-secondary); background: var(--surface-recessed); }
 .ws-studio-workspace .ws-pagination { padding: 12px 18px; }
@@ -157,9 +149,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 .am-list > li > div > span { font-size: var(--text-body); }
 .am-list strong code { font-size: var(--text-caption); }
 .am-admin-note { background: var(--surface); color: var(--text-secondary); border-color: var(--line); }
-.am-studio-page-title { display: flex; gap: 13px; align-items: center; }
-.am-studio-heading-icon { display: grid; place-items: center; width: 41px; height: 41px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; color: var(--text-secondary); }
-.am-studio-title-context { color: var(--text-muted); font-size: var(--text-data); }
 .portal-sidebar-context { display: flex; align-items: center; gap: 9px; margin: 27px 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
 .portal-sidebar-context > div { min-width: 0; }
 .portal-sidebar-context strong { display: block; font-size: var(--text-data); font-weight: 600; color: var(--ink); }
@@ -181,7 +170,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 .access-session-badge { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); background: var(--surface-soft); border-color: var(--line); font-size: var(--text-caption); padding: 4px 7px; }
 .studio-access .am-main { max-width: 1440px; padding: 29px 28px 45px; }
 .studio-access .sidebar-footer strong { color: var(--ink); }
-.login-platform-badge { display: inline-flex; gap: 6px; align-items: center; color: var(--text-secondary); background: var(--surface); border-color: var(--line); font-size: var(--text-caption); font-weight: 500; }
 .ws-studio-workspace .ws-studio-sidebar-header { margin-bottom: 30px; }
 .ws-studio-workspace .ws-studio-task-nav { margin-bottom: 0; }
 .ws-studio-workspace .ws-studio-project-node > button { width: 100%; min-height: 44px; }
@@ -202,11 +190,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 .ws-studio-breadcrumb > svg { flex-shrink: 0; color: var(--text-muted); }
 .ws-studio-breadcrumb > [data-slot='badge'] { border-color: var(--line); background: var(--surface-soft); color: var(--text-secondary); font-size: var(--text-micro); padding: 2px 6px; }
 .ws-studio-user-name { color: var(--text-secondary); font-size: var(--text-data); }
-.ws-studio-workspace .ws-studio-item-tabs { display: flex; gap: 9px; overflow-x: auto; padding: 3px; }
-.ws-studio-workspace .ws-studio-item-tabs > button { flex: 1 0 135px; min-width: 135px; max-width: 280px; min-height: 62px; padding: 10px 13px; }
-.ws-studio-workspace .ws-studio-item-tabs .ws-item-title { align-items: center; gap: 12px; }
-.ws-studio-workspace .ws-studio-item-tabs .ws-item-title > [data-slot='badge'] { padding: 2px 6px; color: var(--text-secondary); background: var(--surface-recessed); border-color: var(--line); font-size: var(--text-caption); }
-.ws-studio-workspace .ws-studio-item-tabs .ws-item-stats { font-size: var(--text-caption); }
 /* The class sits on the list itself in the report dialog, so match both placements. */
 .ws-studio-dialog-tabs[data-slot='tabs-list'], .ws-studio-dialog-tabs [data-slot='tabs-list'] { width: 100%; min-height: 39px; padding: 0; gap: 22px; background: transparent; border-bottom: 1px solid var(--line); border-radius: 0; justify-content: flex-start; }
 .ws-studio-dialog-tabs [data-slot='tabs-trigger'] { flex: 0 0 auto; padding: 10px 2px; font-size: var(--text-body); border: 0; border-bottom: 2px solid transparent; border-radius: 0; box-shadow: none; background: transparent; color: var(--text-muted); }
@@ -295,7 +278,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
   .atlas-shell .ws-por-summary code { margin-top:4px; }
   .atlas-shell .ws-studio-workspace .ws-version-context h2 { font-size:16px; margin:2px 0; }
   .atlas-shell .ws-version-context [data-slot='button'] { min-height:30px; height:auto; padding-block:5px; }
-  .atlas-shell .ws-report-counts { flex-wrap:wrap; align-items:center; gap:6px 20px; padding:6px 3px; }
   /* 1080p density: keep the page chrome short so the report table starts above the fold. */
   .atlas-shell .ws-studio-workspace .ws-main:not(.ws-main-reviewing) { max-width:none; padding:18px 30px 20px; }
   .atlas-shell .ws-studio-workspace .ws-block-strip { margin-bottom:12px; }
@@ -311,12 +293,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
   .atlas-shell .ws-version-context > div > .ws-caption { flex-basis:100%; }
   .atlas-shell .ws-item-catalog { margin-bottom:10px; }
   .atlas-shell .ws-item-heading { margin-bottom:6px; }
-  .atlas-shell .ws-studio-workspace .ws-studio-item-tabs > button { min-height:56px; padding:8px 13px; }
-  .atlas-shell .ws-studio-item-tabs .ws-item-stats { margin-top:6px; }
-  .atlas-shell .ws-studio-workspace .ws-report-start-guide { padding-block:4px; margin-bottom:4px; }
-  .atlas-shell .ws-report-start-guide > div { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 14px; }
-  .atlas-shell .ws-studio-workspace .ws-report-start-guide h2 { margin:0; }
-  .atlas-shell .ws-report-start-guide p { line-height:1.5; }
   .atlas-shell .ws-studio-workspace .ws-report-toolbar { padding:8px 16px; }
   .atlas-shell .ws-report-toolbar > div:first-child { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 12px; min-width:0; }
   .atlas-shell .ws-studio-workspace th { padding-block:8px; }

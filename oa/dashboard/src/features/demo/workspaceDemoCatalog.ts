@@ -277,7 +277,8 @@ export function makeWorkspaceDemoCatalog(state: {
     if (porMatch) {
       const bid = decodeURIComponent(porMatch[1])
       const bodyFields = input(body, ['project_id', 'version_id', 'expected_revision', 'request_id', 'reason'])
-      const pid = id(bodyFields.project_id), vid = id(bodyFields.version_id), reason = text(bodyFields.reason, 500)
+      const pid = id(bodyFields.project_id), vid = id(bodyFields.version_id)
+      text(bodyFields.reason, 500)
       const { block, version } = scope(pid, bid, vid)
       if (bodyFields.expected_revision !== block!.por.revision) return fail('REVISION_CONFLICT')
       if (block!.por.version?.id === vid) return fail('POR_UNCHANGED')

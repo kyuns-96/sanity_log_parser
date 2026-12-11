@@ -28,13 +28,17 @@ import zlib
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.area_power.errors import DomainError
+from ._pack_common import (
+    PACK_FRAME_HEADER as CELL_NAME_PACK_HEADER,
+    PACK_FRAME_HEADER_SIZE as CELL_NAME_PACK_HEADER_SIZE,
+    PackFrameSpec,
+    is_printable_ascii as _is_printable_text,
+)
 from ._rust_accel import get_rust_accel
 from .classifier import CELL_KIND_FF, CELL_KIND_LAT, CELL_KIND_STD
 from .cts_pack import dequantize_coord_u16, quantize_coord_u16
 
 CELL_NAME_PACK_MAGIC = b"DAFPNAME"
-CELL_NAME_PACK_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), artifact_type(u16), body_length(u32)
-CELL_NAME_PACK_HEADER_SIZE = CELL_NAME_PACK_HEADER.size  # 16 bytes
 CELL_NAME_BLOCK_HEADER = struct.Struct("<III")  # n_cells(u32), n_parents(u32), flags(u32)
 
 CELL_NAME_PACK_FORMAT = "design-atlas.fp-cell-names"
@@ -45,15 +49,18 @@ CELL_NAME_ARTIFACT_TYPE_PART = 2
 MAX_CELL_NAME_PACK_ARTIFACT_BYTES = 3_670_016  # 3.5 MiB (fits di_design_artifact & 4 MiB temp fallback)
 MAX_CELL_NAME_PACK_BODY_BYTES = MAX_CELL_NAME_PACK_ARTIFACT_BYTES - CELL_NAME_PACK_HEADER_SIZE
 MAX_CELL_NAME_INDEX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024  # 32 MiB zip-bomb guard
-MAX_CELL_NAME_BLOCK_UNCOMPRESSED_BYTES = 16 * 1024 * 1024  # 16 MiB per-block inflate guard
 
 MAX_CELLS_PER_NAME_BLOCK = 32_768
 MAX_PARENTS_PER_NAME_BLOCK = 4_096
 TARGET_RAW_BYTES_PER_NAME_BLOCK = 2 * 1024 * 1024  # Flush block early if long names exceed 2 MiB raw
 
-
-def _is_printable_text(value: str) -> bool:
-    return all(ord(ch) >= 32 and ord(ch) != 127 for ch in value)
+_CELL_NAME_FRAME_SPEC = PackFrameSpec(
+    magic=CELL_NAME_PACK_MAGIC,
+    label="Cell name pack",
+    max_artifact_bytes=MAX_CELL_NAME_PACK_ARTIFACT_BYTES,
+    invalid_code="invalid_cell_name_pack",
+    too_large_code="file_too_large",
+)
 
 
 def _arr_to_le_bytes(arr: array) -> bytes:
@@ -171,78 +178,20 @@ class BuiltCellNamePack:
         return len(self.index_bytes) + sum(len(pb) for _, pb, _ in self.parts)
 
 
-@dataclass(slots=True)
-class DecodedCellNameBlock:
-    parents: list[str]
-    parent_counts: list[int]
-    leaves: list[str]
-    x_q: array
-    y_q: array
-    kinds: bytearray  # 1 byte per cell (0=std, 1=ff, 2=lat)
-
-
 def pack_cell_name_frame(artifact_type: int, body: bytes) -> bytes:
-    if artifact_type not in (CELL_NAME_ARTIFACT_TYPE_INDEX, CELL_NAME_ARTIFACT_TYPE_PART):
-        raise ValueError(f"Unsupported cell name pack artifact_type: {artifact_type}")
-    frame = CELL_NAME_PACK_HEADER.pack(CELL_NAME_PACK_MAGIC, CELL_NAME_PACK_FORMAT_VERSION, artifact_type, len(body)) + body
-    if len(frame) > MAX_CELL_NAME_PACK_ARTIFACT_BYTES:
-        raise DomainError(
-            f"Cell name pack artifact exceeds 3.5 MiB limit ({len(frame)} bytes).",
-            code="file_too_large",
-            status_code=413,
-        )
-    return frame
+    return _CELL_NAME_FRAME_SPEC.pack(artifact_type, body)
 
 
 def unpack_cell_name_frame(data: bytes) -> tuple[int, int, bytes]:
-    if not data or len(data) < CELL_NAME_PACK_HEADER_SIZE:
-        raise DomainError("Cell name pack artifact is truncated.", code="invalid_cell_name_pack", status_code=422)
-    if len(data) > MAX_CELL_NAME_PACK_ARTIFACT_BYTES:
-        raise DomainError("Cell name pack artifact exceeds 3.5 MiB limit.", code="file_too_large", status_code=413)
-    magic, version, artifact_type, body_len = CELL_NAME_PACK_HEADER.unpack_from(data, 0)
-    if magic != CELL_NAME_PACK_MAGIC:
-        raise DomainError("Invalid cell name pack magic header.", code="invalid_cell_name_pack", status_code=422)
-    if version != CELL_NAME_PACK_FORMAT_VERSION:
-        raise DomainError(
-            f"Unsupported cell name pack format_version={version}.",
-            code="invalid_cell_name_pack",
-            status_code=422,
-        )
-    if artifact_type not in (CELL_NAME_ARTIFACT_TYPE_INDEX, CELL_NAME_ARTIFACT_TYPE_PART):
-        raise DomainError(
-            f"Invalid cell name pack artifact_type={artifact_type}.",
-            code="invalid_cell_name_pack",
-            status_code=422,
-        )
-    if body_len != len(data) - CELL_NAME_PACK_HEADER_SIZE:
-        raise DomainError("Cell name pack body_length header mismatch.", code="invalid_cell_name_pack", status_code=422)
-    return version, artifact_type, data[CELL_NAME_PACK_HEADER_SIZE:]
-
-
-def _bounded_inflate(compressed: bytes, max_bytes: int) -> bytes:
-    dobj = zlib.decompressobj()
-    try:
-        out = dobj.decompress(compressed, max_bytes + 1)
-        if len(out) > max_bytes or dobj.unconsumed_tail:
-            raise DomainError("Cell name pack compressed payload exceeds safety limit.", code="file_too_large", status_code=413)
-        tail = dobj.flush(max_bytes - len(out) + 1)
-        if len(out) + len(tail) > max_bytes:
-            raise DomainError("Cell name pack compressed payload exceeds safety limit.", code="file_too_large", status_code=413)
-        return out + tail
-    except zlib.error as exc:
-        raise DomainError("Cell name pack zlib stream is corrupt.", code="invalid_cell_name_pack", status_code=422) from exc
+    return _CELL_NAME_FRAME_SPEC.unpack(data)
 
 
 def decode_cell_name_index_artifact(data: bytes) -> CellNamePackIndex:
-    _, artifact_type, body = unpack_cell_name_frame(data)
-    if artifact_type != CELL_NAME_ARTIFACT_TYPE_INDEX:
-        raise DomainError("Expected cell name pack index artifact (artifact_type=1).", code="invalid_cell_name_pack", status_code=422)
-    raw_json = _bounded_inflate(body, MAX_CELL_NAME_INDEX_UNCOMPRESSED_BYTES)
-    try:
-        parsed = json.loads(raw_json.decode("utf-8"))
-        return CellNamePackIndex.model_validate(parsed)
-    except Exception as exc:
-        raise DomainError(f"Cell name pack index schema validation failed: {exc}", code="invalid_cell_name_pack", status_code=422) from exc
+    return _CELL_NAME_FRAME_SPEC.decode_index(
+        data,
+        CellNamePackIndex,
+        max_uncompressed_bytes=MAX_CELL_NAME_INDEX_UNCOMPRESSED_BYTES,
+    )
 
 
 def _common_prefix_len(a: bytes, b: bytes, max_len: int) -> int:
@@ -342,73 +291,6 @@ def encode_cell_name_block(
         bytes(kind_packed),
     ])
     return zlib.compress(raw, level=compress_level), len(raw), n_cells, ff_count, lat_count, (min_x, min_y, max_x, max_y)
-
-
-def decode_cell_name_block(compressed: bytes) -> DecodedCellNameBlock:
-    """Decode one compressed `DAFPNAME` v1 block back into parents, counts, leaves, coords, and cell kinds."""
-    raw = _bounded_inflate(compressed, MAX_CELL_NAME_BLOCK_UNCOMPRESSED_BYTES)
-    if len(raw) < CELL_NAME_BLOCK_HEADER.size:
-        raise DomainError("Cell name block header is truncated.", code="invalid_cell_name_pack", status_code=422)
-    mv = memoryview(raw)
-    n_cells, n_parents, _ = CELL_NAME_BLOCK_HEADER.unpack_from(mv, 0)
-    off = CELL_NAME_BLOCK_HEADER.size
-
-    parents: list[str] = []
-    prev_p = b""
-    for _ in range(n_parents):
-        lcp_p, suf_len = struct.unpack_from("<HH", mv, off)
-        off += 4
-        suf_p = bytes(mv[off : off + suf_len])
-        off += suf_len
-        cur_p = prev_p[:lcp_p] + suf_p
-        parents.append(cur_p.decode("utf-8", "replace"))
-        prev_p = cur_p
-
-    counts = array("I")
-    cnt_bytes = n_parents * 4
-    counts.frombytes(mv[off : off + cnt_bytes])
-    if sys.byteorder != "little":
-        counts.byteswap()
-    off += cnt_bytes
-    parent_counts = list(counts)
-
-    leaves: list[str] = []
-    for cnt in parent_counts:
-        prev_l = b""
-        for _ in range(cnt):
-            lcp_l, suf_len = struct.unpack_from("<BH", mv, off)
-            off += 3
-            suf_l = bytes(mv[off : off + suf_len])
-            off += suf_len
-            cur_l = prev_l[:lcp_l] + suf_l
-            leaves.append(cur_l.decode("utf-8", "replace"))
-            prev_l = cur_l
-
-    coord_bytes = n_cells * 2
-    xs = array("H")
-    xs.frombytes(mv[off : off + coord_bytes])
-    off += coord_bytes
-    ys = array("H")
-    ys.frombytes(mv[off : off + coord_bytes])
-    off += coord_bytes
-    if sys.byteorder != "little":
-        xs.byteswap()
-        ys.byteswap()
-
-    kind_len = (n_cells + 3) // 4
-    kind_packed = mv[off : off + kind_len]
-    kinds = bytearray(n_cells)
-    for i in range(n_cells):
-        kinds[i] = (kind_packed[i >> 2] >> ((i & 3) * 2)) & 3
-
-    return DecodedCellNameBlock(
-        parents=parents,
-        parent_counts=parent_counts,
-        leaves=leaves,
-        x_q=xs,
-        y_q=ys,
-        kinds=kinds,
-    )
 
 
 def _fork_encode_name_block(
@@ -672,11 +554,9 @@ __all__ = [
     "CellNamePackIndex",
     "CellNamePackTotals",
     "CellNamePartRef",
-    "DecodedCellNameBlock",
     "MAX_CELLS_PER_NAME_BLOCK",
     "MAX_CELL_NAME_PACK_ARTIFACT_BYTES",
     "build_cell_name_pack_from_parent_stream",
-    "decode_cell_name_block",
     "decode_cell_name_index_artifact",
     "dequantize_coord_u16",
     "encode_cell_name_block",

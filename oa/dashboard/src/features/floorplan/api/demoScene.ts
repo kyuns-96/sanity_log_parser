@@ -1,34 +1,22 @@
-import type {
-  BlockFloorplanSettings,
-  ChecklistTemplateItem,
-  ChecklistVerdict,
-  ChecklistViewConfig,
-  ConfluenceTargetConfig,
-  DatapathFlow,
-  FloorplanScene,
-  FloorplanVersionDetail,
-  FloorplanWorkspaceData,
-  MacroBox,
-  ModuleRegionSummary,
-  PlacementProposal,
-  ReviewPin,
-} from './types'
 import {
-  BIST_CHECKLIST_ITEM_ID,
-  BIST_PALETTE,
-  CMU_CHECKLIST_ITEM_ID,
   DEFAULT_SUBBLOCK_CHECKLIST_ITEMS,
   DEFAULT_TOP_CHECKLIST_ITEMS,
+  type BlockFloorplanSettings,
+  type ChecklistTemplateItem,
+  type ChecklistViewConfig,
+  type ConfluenceTargetConfig,
+  type FloorplanScene,
+  type FloorplanVersionDetail,
+  type FloorplanWorkspaceData,
+  type ModuleRegionSummary,
+  type PlacementProposal,
 } from './types'
 import { orientedSize } from './geometry'
 import type { DesignStep } from '../designSteps'
-import type { UserFloorplanBound } from '../boundCommands'
 import type { TopFloorplanPlan } from '../topFloorplan'
 import {
   summarizeChecklistViewsClient,
-  type ChecklistCopiedFrom,
   type ChecklistPreset,
-  type DataChainGroupRule,
 } from '../checklistReuse'
 import {
   summarizeViewerPresetViews,
@@ -304,7 +292,7 @@ export function ensureDemoViewerPresets() {
   demoState.personalViewerPresets = []
 }
 
-export const DEMO_STEP_PROFILE: Record<string, {
+const DEMO_STEP_PROFILE: Record<string, {
   cellScale: number
   densityBoost: number
   ctsAreaPct: number
@@ -743,7 +731,7 @@ function encodeDemoSamplePoints(points: [number, number][], dieBbox: [number, nu
   return typeof btoa === 'function' ? btoa(bin) : ''
 }
 
-export function withDemoModuleBins(scene: FloorplanScene): ModuleRegionSummary[] {
+function withDemoModuleBins(scene: FloorplanScene): ModuleRegionSummary[] {
   const [x0, y0, x1, y1] = scene.die_bbox
   const g = 64
   const tw = (x1 - x0) / g

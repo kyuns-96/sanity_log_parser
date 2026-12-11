@@ -2,10 +2,9 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FileCode2, LoaderCircle, Scissors, Sparkles } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { formatKoNumber as n } from '@/lib/utils'
 import { workspaceRequest as request } from './workspaceApi'
 import type { GroupAnatomy, GroupAnatomyFacet } from './workspaceApi'
-
-const n = (value: number) => value.toLocaleString('ko-KR')
 
 export type FacetSplitRequest = {
   kind: 'hierarchy' | 'pattern' | 'code' | 'mode' | 'severity'

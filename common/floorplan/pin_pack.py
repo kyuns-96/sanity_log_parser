@@ -31,10 +31,16 @@ import zlib
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.area_power.errors import DomainError
+from ._pack_common import (
+    PACK_FRAME_HEADER as PIN_PACK_HEADER,
+    PACK_FRAME_HEADER_SIZE as PIN_PACK_HEADER_SIZE,
+    PackFrameSpec,
+    encode_svarints as _encode_svarints,
+    encode_uvarints as _encode_uvarints,
+    is_printable_ascii as _is_printable_text,
+)
 
 PIN_PACK_MAGIC = b"DAFPPIN1"
-PIN_PACK_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), artifact_type(u16), body_length(u32)
-PIN_PACK_HEADER_SIZE = PIN_PACK_HEADER.size  # 16 bytes
 
 PIN_TEMPLATE_BLOCK_MAGIC = b"PINT"
 PIN_TEMPLATE_BLOCK_VERSION = 1
@@ -49,7 +55,14 @@ PIN_ARTIFACT_TYPE_PART = 2
 MAX_PIN_PACK_ARTIFACT_BYTES = 3_670_016  # 3.5 MiB (fits di_design_artifact & 4 MiB temp fallback)
 MAX_PIN_PACK_BODY_BYTES = MAX_PIN_PACK_ARTIFACT_BYTES - PIN_PACK_HEADER_SIZE
 MAX_PIN_INDEX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
-MAX_PIN_BLOCK_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
+
+_PIN_FRAME_SPEC = PackFrameSpec(
+    magic=PIN_PACK_MAGIC,
+    label="Pin pack",
+    max_artifact_bytes=MAX_PIN_PACK_ARTIFACT_BYTES,
+    invalid_code="invalid_pin_pack",
+    too_large_code="file_too_large",
+)
 
 PIN_TEMPLATE_NONE = 0xFFFF
 MAX_PIN_TEMPLATES = 65_534
@@ -94,91 +107,6 @@ ORIENT_TO_CODE: dict[str, int] = {
     "FW": 7,
 }
 CODE_TO_ORIENT: tuple[str, ...] = ("N", "S", "E", "W", "FN", "FS", "FE", "FW")
-
-
-def _is_printable_text(value: str) -> bool:
-    return all(ord(ch) >= 32 and ord(ch) != 127 for ch in value)
-
-
-def _encode_uvarints(values: Sequence[int]) -> bytes:
-    out = bytearray()
-    append = out.append
-    for v in values:
-        if v < 0:
-            raise ValueError(f"uvarint cannot encode negative value {v}")
-        while v >= 0x80:
-            append((v & 0x7F) | 0x80)
-            v >>= 7
-        append(v)
-    return bytes(out)
-
-
-def _encode_svarints(values: Sequence[int]) -> bytes:
-    out = bytearray()
-    append = out.append
-    for v in values:
-        u = (v << 1) if v >= 0 else ((-v << 1) - 1)
-        while u >= 0x80:
-            append((u & 0x7F) | 0x80)
-            u >>= 7
-        append(u)
-    return bytes(out)
-
-
-def _decode_uvarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[list[int], int]:
-    out: list[int] = [0] * count
-    n = len(buf)
-    for i in range(count):
-        if pos >= n:
-            raise DomainError("Truncated uvarint stream in DAFPPIN1.", code="invalid_pin_pack", status_code=422)
-        b = buf[pos]
-        pos += 1
-        if b < 0x80:
-            out[i] = b
-            continue
-        val = b & 0x7F
-        shift = 7
-        while True:
-            if pos >= n:
-                raise DomainError("Truncated uvarint stream in DAFPPIN1.", code="invalid_pin_pack", status_code=422)
-            b = buf[pos]
-            pos += 1
-            val |= (b & 0x7F) << shift
-            if b < 0x80:
-                break
-            shift += 7
-            if shift > 63:
-                raise DomainError("Corrupt uvarint overflow in DAFPPIN1.", code="invalid_pin_pack", status_code=422)
-        out[i] = val
-    return out, pos
-
-
-def _decode_svarints(buf: bytes | memoryview, pos: int, count: int) -> tuple[list[int], int]:
-    out: list[int] = [0] * count
-    n = len(buf)
-    for i in range(count):
-        if pos >= n:
-            raise DomainError("Truncated svarint stream in DAFPPIN1.", code="invalid_pin_pack", status_code=422)
-        b = buf[pos]
-        pos += 1
-        if b < 0x80:
-            out[i] = (b >> 1) ^ -(b & 1)
-            continue
-        u = b & 0x7F
-        shift = 7
-        while True:
-            if pos >= n:
-                raise DomainError("Truncated svarint stream in DAFPPIN1.", code="invalid_pin_pack", status_code=422)
-            b = buf[pos]
-            pos += 1
-            u |= (b & 0x7F) << shift
-            if b < 0x80:
-                break
-            shift += 7
-            if shift > 63:
-                raise DomainError("Corrupt svarint overflow in DAFPPIN1.", code="invalid_pin_pack", status_code=422)
-        out[i] = (u >> 1) ^ -(u & 1)
-    return out, pos
 
 
 # ── Pydantic Index Schema ────────────────────────────────────────────────────
@@ -266,33 +194,6 @@ class PinPackIndex(BaseModel):
 # ── Data Containers ──────────────────────────────────────────────────────────
 
 
-@dataclass(frozen=True, slots=True)
-class DecodedPinShape:
-    layer_idx: int
-    layer: str
-    is_polygon: bool
-    # For RECT: (x0_um, y0_um, x1_um, y1_um); for POLYGON: (x0_um, y0_um, x1_um, y1_um, ...)
-    coords_um: tuple[float, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class DecodedPinDef:
-    name: str
-    direction: str
-    use: str
-    direction_code: int
-    use_code: int
-    shapes: tuple[DecodedPinShape, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class DecodedPinTemplate:
-    template_id: int
-    width_um: float
-    height_um: float
-    pins: tuple[DecodedPinDef, ...]
-
-
 @dataclass(slots=True)
 class BuiltPinPack:
     index: PinPackIndex
@@ -310,62 +211,22 @@ class BuiltPinPack:
 
 
 def pack_pin_frame(artifact_type: int, body: bytes) -> bytes:
-    if artifact_type not in (PIN_ARTIFACT_TYPE_INDEX, PIN_ARTIFACT_TYPE_PART):
-        raise ValueError(f"Unsupported pin pack artifact_type: {artifact_type}")
-    frame = PIN_PACK_HEADER.pack(PIN_PACK_MAGIC, PIN_PACK_FORMAT_VERSION, artifact_type, len(body)) + body
-    if len(frame) > MAX_PIN_PACK_ARTIFACT_BYTES:
-        raise DomainError(
-            f"Pin pack artifact exceeds 3.5 MiB limit ({len(frame)} bytes).",
-            code="file_too_large",
-            status_code=413,
-        )
-    return frame
+    return _PIN_FRAME_SPEC.pack(artifact_type, body)
 
 
 def unpack_pin_frame(data: bytes) -> tuple[int, int, bytes]:
-    if not data or len(data) < PIN_PACK_HEADER_SIZE:
-        raise DomainError("Pin pack artifact is truncated.", code="invalid_pin_pack", status_code=422)
-    if len(data) > MAX_PIN_PACK_ARTIFACT_BYTES:
-        raise DomainError("Pin pack artifact exceeds 3.5 MiB limit.", code="file_too_large", status_code=413)
-    magic, version, artifact_type, body_len = PIN_PACK_HEADER.unpack_from(data, 0)
-    if magic != PIN_PACK_MAGIC:
-        raise DomainError("Invalid pin pack magic header.", code="invalid_pin_pack", status_code=422)
-    if version != PIN_PACK_FORMAT_VERSION:
-        raise DomainError(f"Unsupported pin pack format_version={version}.", code="invalid_pin_pack", status_code=422)
-    if artifact_type not in (PIN_ARTIFACT_TYPE_INDEX, PIN_ARTIFACT_TYPE_PART):
-        raise DomainError(f"Invalid pin pack artifact_type={artifact_type}.", code="invalid_pin_pack", status_code=422)
-    if body_len != len(data) - PIN_PACK_HEADER_SIZE:
-        raise DomainError("Pin pack body_length header mismatch.", code="invalid_pin_pack", status_code=422)
-    return version, artifact_type, data[PIN_PACK_HEADER_SIZE:]
-
-
-def _bounded_inflate(compressed: bytes, max_bytes: int) -> bytes:
-    dobj = zlib.decompressobj()
-    try:
-        out = dobj.decompress(compressed, max_bytes + 1)
-        if len(out) > max_bytes or dobj.unconsumed_tail:
-            raise DomainError("Pin pack compressed payload exceeds safety limit.", code="file_too_large", status_code=413)
-        tail = dobj.flush(max_bytes - len(out) + 1)
-        if len(out) + len(tail) > max_bytes:
-            raise DomainError("Pin pack compressed payload exceeds safety limit.", code="file_too_large", status_code=413)
-        return out + tail
-    except zlib.error as exc:
-        raise DomainError("Pin pack zlib stream is corrupt.", code="invalid_pin_pack", status_code=422) from exc
+    return _PIN_FRAME_SPEC.unpack(data)
 
 
 def decode_pin_index_artifact(data: bytes) -> PinPackIndex:
-    _, artifact_type, body = unpack_pin_frame(data)
-    if artifact_type != PIN_ARTIFACT_TYPE_INDEX:
-        raise DomainError("Expected pin pack index artifact (artifact_type=1).", code="invalid_pin_pack", status_code=422)
-    raw_json = _bounded_inflate(body, MAX_PIN_INDEX_UNCOMPRESSED_BYTES)
-    try:
-        parsed = json.loads(raw_json.decode("utf-8"))
-        return PinPackIndex.model_validate(parsed)
-    except Exception as exc:
-        raise DomainError(f"Pin pack index schema validation failed: {exc}", code="invalid_pin_pack", status_code=422) from exc
+    return _PIN_FRAME_SPEC.decode_index(
+        data,
+        PinPackIndex,
+        max_uncompressed_bytes=MAX_PIN_INDEX_UNCOMPRESSED_BYTES,
+    )
 
 
-# ── Chunk Block Encoder / Decoder (1:1 aligned with DAFPCELL chunks) ─────────
+# ── Chunk Block Encoder (1:1 aligned with DAFPCELL chunks) ───────────────────
 
 
 def encode_pin_chunk_block(
@@ -395,27 +256,7 @@ def encode_pin_chunk_block(
     return zlib.compress(raw, level=compress_level), len(raw)
 
 
-def decode_pin_chunk_block(compressed: bytes, expected_count: int) -> tuple[array, bytearray]:
-    """Decode one `DAFPPIN1` chunk block back into `(template_ids: array('H'), orients: bytearray)`."""
-    n = expected_count
-    expected_bytes = n * 2 + ((n + 1) >> 1)
-    raw = _bounded_inflate(compressed, expected_bytes)
-    if len(raw) != expected_bytes:
-        raise DomainError("Decoded pin chunk block byte length mismatch.", code="invalid_pin_pack", status_code=422)
-    t_bytes = n * 2
-    tids = array("H")
-    tids.frombytes(raw[:t_bytes])
-    if sys.byteorder != "little":
-        tids.byteswap()
-    packed = raw[t_bytes:]
-    orients = bytearray(n)
-    for i in range(n):
-        b = packed[i >> 1]
-        orients[i] = (b >> 4) & 0x07 if (i & 1) else (b & 0x07)
-    return tids, orients
-
-
-# ── Template Table Canonicalizer, Encoder & Decoder (`PINT` v1) ──────────────
+# ── Template Table Canonicalizer & Encoder (`PINT` v1) ───────────────────────
 
 
 def _natural_layer_sort_key(name: str) -> tuple[int, str]:
@@ -658,136 +499,6 @@ def encode_pin_templates_block(
     return zlib.compress(raw, level=compress_level), len(raw), p_cnt, r_cnt, k_cnt
 
 
-def decode_pin_templates_block(
-    compressed: bytes,
-    index: PinPackIndex,
-) -> list[DecodedPinTemplate]:
-    """Decode a zlib-compressed `PINT` v1 template table block into `DecodedPinTemplate` list."""
-    raw = _bounded_inflate(compressed, MAX_PIN_BLOCK_UNCOMPRESSED_BYTES)
-    mv = memoryview(raw)
-    if len(mv) < PIN_TEMPLATE_BLOCK_HEADER.size:
-        raise DomainError("Truncated DAFPPIN1 template block header.", code="invalid_pin_pack", status_code=422)
-    magic, ver, t_cnt, p_cnt, r_cnt, k_cnt = PIN_TEMPLATE_BLOCK_HEADER.unpack_from(mv, 0)
-    if magic != PIN_TEMPLATE_BLOCK_MAGIC or ver != PIN_TEMPLATE_BLOCK_VERSION:
-        raise DomainError("Corrupt DAFPPIN1 template block header.", code="invalid_pin_pack", status_code=422)
-    pos = PIN_TEMPLATE_BLOCK_HEADER.size
-
-    name_cnt_l, pos = _decode_uvarints(mv, pos, 1)
-    name_cnt = name_cnt_l[0]
-    pin_names: list[str] = []
-    if name_cnt:
-        name_lens, pos = _decode_uvarints(mv, pos, name_cnt)
-        for ln in name_lens:
-            if pos + ln > len(mv):
-                raise DomainError("Truncated pin name table in DAFPPIN1.", code="invalid_pin_pack", status_code=422)
-            pin_names.append(bytes(mv[pos : pos + ln]).decode("utf-8", "replace"))
-            pos += ln
-
-    tmpl_widths, pos = _decode_uvarints(mv, pos, t_cnt) if t_cnt else ([], pos)
-    tmpl_heights, pos = _decode_uvarints(mv, pos, t_cnt) if t_cnt else ([], pos)
-    tmpl_pin_counts, pos = _decode_uvarints(mv, pos, t_cnt) if t_cnt else ([], pos)
-
-    pin_name_ids, pos = _decode_uvarints(mv, pos, p_cnt) if p_cnt else ([], pos)
-    if pos + p_cnt > len(mv):
-        raise DomainError("Truncated pin_flags in DAFPPIN1.", code="invalid_pin_pack", status_code=422)
-    pin_flags = bytes(mv[pos : pos + p_cnt])
-    pos += p_cnt
-    pin_shape_counts, pos = _decode_uvarints(mv, pos, p_cnt) if p_cnt else ([], pos)
-
-    s_cnt = r_cnt + k_cnt
-    if pos + s_cnt > len(mv):
-        raise DomainError("Truncated shape_meta in DAFPPIN1.", code="invalid_pin_pack", status_code=422)
-    shape_meta = bytes(mv[pos : pos + s_cnt])
-    pos += s_cnt
-
-    rect_x0, pos = _decode_svarints(mv, pos, r_cnt) if r_cnt else ([], pos)
-    rect_y0, pos = _decode_svarints(mv, pos, r_cnt) if r_cnt else ([], pos)
-    rect_w, pos = _decode_uvarints(mv, pos, r_cnt) if r_cnt else ([], pos)
-    rect_h, pos = _decode_uvarints(mv, pos, r_cnt) if r_cnt else ([], pos)
-
-    poly_pt_counts, pos = _decode_uvarints(mv, pos, k_cnt) if k_cnt else ([], pos)
-    total_poly_pts = sum(poly_pt_counts)
-    poly_dx, pos = _decode_svarints(mv, pos, total_poly_pts) if total_poly_pts else ([], pos)
-    poly_dy, pos = _decode_svarints(mv, pos, total_poly_pts) if total_poly_pts else ([], pos)
-
-    scale = index.coord_gcd_dbu / index.dbu
-    layers = index.pin_layers
-
-    templates: list[DecodedPinTemplate] = []
-    pi = 0
-    si = 0
-    ri = 0
-    ki = 0
-    pv = 0
-    for ti in range(t_cnt):
-        pc = tmpl_pin_counts[ti]
-        pins_out: list[DecodedPinDef] = []
-        for _ in range(pc):
-            if pi >= p_cnt:
-                raise DomainError("Pin count mismatch in DAFPPIN1 template block.", code="invalid_pin_pack", status_code=422)
-            nid = pin_name_ids[pi]
-            pname = pin_names[nid] if 0 <= nid < len(pin_names) else f"P{pi}"
-            fl = pin_flags[pi]
-            dcode = fl & 3
-            ucode = (fl >> 2) & 3
-            sc = pin_shape_counts[pi]
-            pi += 1
-            shapes_out: list[DecodedPinShape] = []
-            for _ in range(sc):
-                if si >= s_cnt:
-                    raise DomainError("Shape count mismatch in DAFPPIN1 template block.", code="invalid_pin_pack", status_code=422)
-                sm = shape_meta[si]
-                si += 1
-                lidx = sm & 0x7F
-                is_poly = bool(sm & 0x80)
-                lname = layers[lidx] if lidx < len(layers) else f"L{lidx}"
-                if not is_poly:
-                    x0_q = rect_x0[ri]
-                    y0_q = rect_y0[ri]
-                    w_q = rect_w[ri]
-                    h_q = rect_h[ri]
-                    ri += 1
-                    coords_um = (
-                        round(x0_q * scale, 5),
-                        round(y0_q * scale, 5),
-                        round((x0_q + w_q) * scale, 5),
-                        round((y0_q + h_q) * scale, 5),
-                    )
-                    shapes_out.append(DecodedPinShape(lidx, lname, False, coords_um))
-                else:
-                    npts = poly_pt_counts[ki]
-                    ki += 1
-                    pts: list[float] = []
-                    cx = 0
-                    cy = 0
-                    for _ in range(npts):
-                        cx += poly_dx[pv]
-                        cy += poly_dy[pv]
-                        pv += 1
-                        pts.append(round(cx * scale, 5))
-                        pts.append(round(cy * scale, 5))
-                    shapes_out.append(DecodedPinShape(lidx, lname, True, tuple(pts)))
-            pins_out.append(
-                DecodedPinDef(
-                    name=pname,
-                    direction=PIN_DIR_FROM_CODE[dcode],
-                    use=PIN_USE_FROM_CODE[ucode],
-                    direction_code=dcode,
-                    use_code=ucode,
-                    shapes=tuple(shapes_out),
-                )
-            )
-        templates.append(
-            DecodedPinTemplate(
-                template_id=ti,
-                width_um=round(tmpl_widths[ti] * scale, 5),
-                height_um=round(tmpl_heights[ti] * scale, 5),
-                pins=tuple(pins_out),
-            )
-        )
-    return templates
-
-
 # ── Pack Assembler ───────────────────────────────────────────────────────────
 
 
@@ -917,9 +628,6 @@ def build_pin_pack_artifacts(
 __all__ = [
     "BuiltPinPack",
     "CODE_TO_ORIENT",
-    "DecodedPinDef",
-    "DecodedPinShape",
-    "DecodedPinTemplate",
     "MAX_PIN_LAYERS",
     "MAX_PIN_PACK_ARTIFACT_BYTES",
     "MAX_PIN_TEMPLATES",
@@ -950,9 +658,7 @@ __all__ = [
     "PinPackTotals",
     "build_canonical_pin_templates",
     "build_pin_pack_artifacts",
-    "decode_pin_chunk_block",
     "decode_pin_index_artifact",
-    "decode_pin_templates_block",
     "encode_pin_chunk_block",
     "encode_pin_templates_block",
     "pack_pin_frame",

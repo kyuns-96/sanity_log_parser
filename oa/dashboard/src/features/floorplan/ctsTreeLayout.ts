@@ -136,6 +136,48 @@ export interface BuildHorizontalTreeArgs {
   maxLeaves?: number
 }
 
+export function computeTreeMidpointYSlots(opts: {
+  roots: Iterable<number>
+  allNodeIds: Iterable<number>
+  getChildren: (id: number) => readonly number[] | undefined
+  rootGap?: number
+}): { ySlotById: Map<number, number>; leafCursor: number } {
+  const ySlotById = new Map<number, number>()
+  const yVisited = new Set<number>()
+  const rootGap = opts.rootGap ?? 0
+  let leafCursor = 0
+
+  const placeY = (nid: number): number => {
+    if (yVisited.has(nid)) return ySlotById.get(nid) ?? 0
+    yVisited.add(nid)
+    const kids = (opts.getChildren(nid) || []).filter(k => !yVisited.has(k))
+    if (kids.length === 0) {
+      const slot = leafCursor++
+      ySlotById.set(nid, slot)
+      return slot
+    }
+    let first = Infinity
+    let last = -Infinity
+    for (const ch of kids) {
+      const sSlot = placeY(ch)
+      if (sSlot < first) first = sSlot
+      if (sSlot > last) last = sSlot
+    }
+    const mid = (first + last) * 0.5
+    ySlotById.set(nid, mid)
+    return mid
+  }
+
+  for (const r of opts.roots) {
+    placeY(r)
+    if (rootGap !== 0) leafCursor += rootGap
+  }
+  for (const nid of opts.allNodeIds) {
+    if (!yVisited.has(nid)) placeY(nid)
+  }
+  return { ySlotById, leafCursor }
+}
+
 export function buildHorizontalCtsTreeLayout({
   store,
   effectiveClockId,
@@ -816,35 +858,11 @@ export function buildHorizontalCtsTreeLayout({
     if (kids.length > 1) kids.sort(compareSiblings)
   }
 
-  const ySlotById = new Map<number, number>()
-  const yVisited = new Set<number>()
-  let leafCursor = 0
-  const placeY = (nid: number): number => {
-    if (yVisited.has(nid)) return ySlotById.get(nid) ?? 0
-    yVisited.add(nid)
-    const kids = (keptChildrenById.get(nid) || []).filter(k => !yVisited.has(k))
-    if (kids.length === 0) {
-      const slot = leafCursor++
-      ySlotById.set(nid, slot)
-      return slot
-    }
-    let first = Infinity
-    let last = -Infinity
-    for (const ch of kids) {
-      const sSlot = placeY(ch)
-      if (sSlot < first) first = sSlot
-      if (sSlot > last) last = sSlot
-    }
-    const mid = (first + last) * 0.5
-    ySlotById.set(nid, mid)
-    return mid
-  }
-  for (const r of keptRoots) {
-    placeY(r)
-  }
-  for (const nid of keptOrder) {
-    if (!yVisited.has(nid)) placeY(nid)
-  }
+  const { ySlotById, leafCursor } = computeTreeMidpointYSlots({
+    roots: keptRoots,
+    allNodeIds: keptOrder,
+    getChildren: nid => keptChildrenById.get(nid),
+  })
 
   // 9. Compute exact X-axis bounds (Latency ps OR Logic Levels).
   const displayMaxDepth = Math.max(nodeMinDepth + 1, nodeMaxDepth + (showSinkBands ? 1 : 0))

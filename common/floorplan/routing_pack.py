@@ -14,7 +14,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-import struct
 from typing import Literal
 from uuid import UUID
 import zlib
@@ -22,10 +21,14 @@ import zlib
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.area_power.errors import DomainError
+from ._pack_common import (
+    PACK_FRAME_HEADER as ROUTING_PACK_HEADER,
+    PACK_FRAME_HEADER_SIZE as ROUTING_PACK_HEADER_SIZE,
+    PackFrameSpec,
+    is_printable_ascii as _is_printable,
+)
 
 ROUTING_PACK_MAGIC = b"DAFPRTG1"
-ROUTING_PACK_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), artifact_type(u16), body_length(u32)
-ROUTING_PACK_HEADER_SIZE = ROUTING_PACK_HEADER.size  # 16 bytes
 
 ROUTING_PACK_FORMAT = "design-atlas.fp-routing"
 ROUTING_PACK_FORMAT_VERSION = 1
@@ -39,11 +42,17 @@ MAX_ROUTING_GRID_SIZE = 1024
 MAX_ROUTING_PACK_ARTIFACT_BYTES = 3_670_016  # 3.5 MiB
 MAX_ROUTING_PACK_BODY_BYTES = MAX_ROUTING_PACK_ARTIFACT_BYTES - ROUTING_PACK_HEADER_SIZE
 MAX_ROUTING_INDEX_UNCOMPRESSED_BYTES = 8 * 1024 * 1024
-MAX_ROUTING_LAYER_UNCOMPRESSED_BYTES = MAX_ROUTING_GRID_SIZE * MAX_ROUTING_GRID_SIZE + 64
 
-
-def _is_printable(value: str) -> bool:
-    return all(ord(ch) >= 32 and ord(ch) != 127 for ch in value)
+_ROUTING_FRAME_SPEC = PackFrameSpec(
+    magic=ROUTING_PACK_MAGIC,
+    label="Routing pack",
+    max_artifact_bytes=MAX_ROUTING_PACK_ARTIFACT_BYTES,
+    invalid_code="invalid_routing_pack",
+    too_large_code="routing_pack_too_large",
+    inflate_overflow_code="invalid_routing_pack",
+    inflate_overflow_status=422,
+    require_eof=True,
+)
 
 
 class RoutingLayerSummary(BaseModel):
@@ -149,58 +158,19 @@ class BuiltRoutingPack:
 
 
 def pack_routing_frame(artifact_type: int, body: bytes) -> bytes:
-    if artifact_type not in (ROUTING_ARTIFACT_TYPE_INDEX, ROUTING_ARTIFACT_TYPE_PART):
-        raise ValueError(f"Invalid routing pack artifact_type: {artifact_type}")
-    if len(body) > MAX_ROUTING_PACK_BODY_BYTES:
-        raise DomainError(
-            f"Routing pack artifact exceeds 3.5 MiB limit ({len(body) + ROUTING_PACK_HEADER_SIZE} bytes).",
-            code="routing_pack_too_large",
-            status_code=413,
-        )
-    return ROUTING_PACK_HEADER.pack(ROUTING_PACK_MAGIC, ROUTING_PACK_FORMAT_VERSION, artifact_type, len(body)) + body
+    return _ROUTING_FRAME_SPEC.pack(artifact_type, body)
 
 
 def unpack_routing_frame(raw: bytes) -> tuple[int, int, bytes]:
-    if len(raw) < ROUTING_PACK_HEADER_SIZE:
-        raise DomainError("Routing pack artifact is truncated.", code="invalid_routing_pack", status_code=422)
-    if len(raw) > MAX_ROUTING_PACK_ARTIFACT_BYTES:
-        raise DomainError("Routing pack artifact exceeds 3.5 MiB limit.", code="routing_pack_too_large", status_code=413)
-    magic, version, atype, body_len = ROUTING_PACK_HEADER.unpack_from(raw, 0)
-    if magic != ROUTING_PACK_MAGIC:
-        raise DomainError("Invalid routing pack magic header.", code="invalid_routing_pack", status_code=422)
-    if version != ROUTING_PACK_FORMAT_VERSION:
-        raise DomainError(
-            f"Unsupported routing pack format_version {version}.",
-            code="invalid_routing_pack",
-            status_code=422,
-        )
-    if atype not in (ROUTING_ARTIFACT_TYPE_INDEX, ROUTING_ARTIFACT_TYPE_PART):
-        raise DomainError("Invalid routing pack artifact type.", code="invalid_routing_pack", status_code=422)
-    if body_len != len(raw) - ROUTING_PACK_HEADER_SIZE:
-        raise DomainError("Routing pack body length mismatch.", code="invalid_routing_pack", status_code=422)
-    return version, atype, raw[ROUTING_PACK_HEADER_SIZE:]
-
-
-def _decompress_bounded(data: bytes, max_bytes: int) -> bytes:
-    decomp = zlib.decompressobj()
-    out = decomp.decompress(data, max_bytes + 1)
-    if len(out) > max_bytes or not decomp.eof:
-        raise DomainError("Routing pack block exceeds decompression limit.", code="invalid_routing_pack", status_code=422)
-    return out + decomp.flush()
+    return _ROUTING_FRAME_SPEC.unpack(raw)
 
 
 def decode_routing_index_artifact(raw: bytes) -> RoutingPackIndex:
-    _, atype, body = unpack_routing_frame(raw)
-    if atype != ROUTING_ARTIFACT_TYPE_INDEX:
-        raise DomainError("Expected routing pack index artifact.", code="invalid_routing_pack", status_code=422)
-    try:
-        unpacked = _decompress_bounded(body, MAX_ROUTING_INDEX_UNCOMPRESSED_BYTES)
-        parsed = json.loads(unpacked.decode("utf-8"))
-        return RoutingPackIndex.model_validate(parsed)
-    except DomainError:
-        raise
-    except Exception as exc:
-        raise DomainError(f"Invalid routing pack index payload: {exc}", code="invalid_routing_pack", status_code=422) from exc
+    return _ROUTING_FRAME_SPEC.decode_index(
+        raw,
+        RoutingPackIndex,
+        max_uncompressed_bytes=MAX_ROUTING_INDEX_UNCOMPRESSED_BYTES,
+    )
 
 
 def encode_routing_layer_u8(grid: bytes | bytearray, cols: int, rows: int) -> bytes:
@@ -217,26 +187,6 @@ def encode_routing_layer_u8(grid: bytes | bytearray, cols: int, rows: int) -> by
             delta[off + x] = (cur - prev) & 0xFF
             prev = cur
     return zlib.compress(bytes(delta), level=6)
-
-
-def decode_routing_layer_u8(comp: bytes, cols: int, rows: int) -> bytearray:
-    """Inflate and reverse row-wise Sub-delta filter into a `cols * rows` u8 raster."""
-    expected = cols * rows
-    delta = _decompress_bounded(comp, min(MAX_ROUTING_LAYER_UNCOMPRESSED_BYTES, expected + 64))
-    if len(delta) != expected:
-        raise DomainError(
-            f"Routing layer payload size mismatch: expected {expected}, got {len(delta)}.",
-            code="invalid_routing_pack",
-            status_code=422,
-        )
-    out = bytearray(expected)
-    for y in range(rows):
-        off = y * cols
-        acc = 0
-        for x in range(cols):
-            acc = (acc + delta[off + x]) & 0xFF
-            out[off + x] = acc
-    return out
 
 
 def compute_u8_grid_stats(grid: bytes | bytearray) -> tuple[int, float, int, int, int]:

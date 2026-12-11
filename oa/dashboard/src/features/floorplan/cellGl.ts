@@ -16,6 +16,7 @@
  */
 
 import type { CellPackIndex, CellPackStore, ChunkBlockMeta, DecodedChunkBlock, DecodedCoverageBlock } from './cellPack'
+import { clearGlOr2dCanvas, hexToRgbTuple, linkProgram, loseGlContextSafely } from './glUtils'
 
 export type CellRenderMode = 'idle' | 'coverage' | 'cells'
 
@@ -53,25 +54,6 @@ export interface CellRenderParams {
   kindMask?: number
   layers: CellHighlightLayer[]
   onDataReady: () => void
-}
-
-function hexToRgb(hex: string): [number, number, number] {
-  const clean = hex.replace('#', '')
-  if (clean.length === 3) {
-    return [
-      parseInt(clean[0] + clean[0], 16) / 255,
-      parseInt(clean[1] + clean[1], 16) / 255,
-      parseInt(clean[2] + clean[2], 16) / 255,
-    ]
-  }
-  if (clean.length >= 6) {
-    return [
-      parseInt(clean.slice(0, 2), 16) / 255,
-      parseInt(clean.slice(2, 4), 16) / 255,
-      parseInt(clean.slice(4, 6), 16) / 255,
-    ]
-  }
-  return [0.18, 0.5, 0.85]
 }
 
 // ── Shaders (GLSL ES 3.00) ────────────────────────────────────────────────────
@@ -341,37 +323,6 @@ void main() {
 }
 `
 
-function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader {
-  const sh = gl.createShader(type)
-  if (!sh) throw new Error('Failed to create WebGL shader.')
-  gl.shaderSource(sh, src)
-  gl.compileShader(sh)
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(sh) || 'unknown'
-    gl.deleteShader(sh)
-    throw new Error(`Shader compile error: ${log}`)
-  }
-  return sh
-}
-
-function linkProgram(gl: WebGL2RenderingContext, vsSrc: string, fsSrc: string): WebGLProgram {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc)
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc)
-  const prog = gl.createProgram()
-  if (!prog) throw new Error('Failed to create WebGL program.')
-  gl.attachShader(prog, vs)
-  gl.attachShader(prog, fs)
-  gl.linkProgram(prog)
-  gl.deleteShader(vs)
-  gl.deleteShader(fs)
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(prog) || 'unknown'
-    gl.deleteProgram(prog)
-    throw new Error(`Program link error: ${log}`)
-  }
-  return prog
-}
-
 interface GpuChunkEntry {
   vao: WebGLVertexArrayObject
   bufX: WebGLBuffer
@@ -487,10 +438,6 @@ export class CellPlacementRenderer {
     }
   }
 
-  get backend(): 'webgl2' | 'canvas2d' {
-    return this.useWebGl ? 'webgl2' : 'canvas2d'
-  }
-
   private initGl(gl: WebGL2RenderingContext): void {
     this.progCellAccum = linkProgram(gl, CELL_ACCUM_VS, CELL_ACCUM_FS)
     this.progCovAccum = linkProgram(gl, COV_ACCUM_VS, COV_ACCUM_FS)
@@ -585,7 +532,7 @@ export class CellPlacementRenderer {
       if (this.progBlur) gl.deleteProgram(this.progBlur)
       if (this.progComposite) gl.deleteProgram(this.progComposite)
       if (this.progCellBorder) gl.deleteProgram(this.progCellBorder)
-      try { gl.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* ignore */ }
+      loseGlContextSafely(gl)
     }
     this.gl = null
     this.ctx2d = null
@@ -740,15 +687,7 @@ export class CellPlacementRenderer {
 
     const hasBg = Boolean(backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005)
     if (!store || (!layers.length && !hasBg) || !(k > 0)) {
-      if (this.gl) {
-        this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null)
-        this.gl.viewport(0, 0, fbW, fbH)
-        this.gl.clearColor(0, 0, 0, 0)
-        this.gl.clear(this.gl.COLOR_BUFFER_BIT)
-      } else if (this.ctx2d) {
-        this.ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0)
-        this.ctx2d.clearRect(0, 0, width, height)
-      }
+      clearGlOr2dCanvas(this.canvas, this.gl, this.ctx2d)
       return 'idle'
     }
 
@@ -839,7 +778,7 @@ export class CellPlacementRenderer {
     }
 
     for (const pass of passes) {
-      const [cr, cg, cb] = hexToRgb(pass.color)
+      const [cr, cg, cb] = hexToRgbTuple(pass.color, [0.18, 0.5, 0.85])
       const opacity = pass.opacity
 
       const hasCellKinds = store.hasCellKinds
@@ -1144,7 +1083,7 @@ export class CellPlacementRenderer {
     const kindMask = params.kindMask ?? 7
     const isKindFiltered = hasCellKinds && (kindMask & 7) !== 7
     for (const pass of passes) {
-      const [cr, cg, cb] = hexToRgb(pass.color)
+      const [cr, cg, cb] = hexToRgbTuple(pass.color, [0.18, 0.5, 0.85])
       const r8 = Math.round(cr * 255)
       const g8 = Math.round(cg * 255)
       const b8 = Math.round(cb * 255)

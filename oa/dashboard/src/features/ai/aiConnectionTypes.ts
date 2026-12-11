@@ -8,4 +8,3 @@ export type VwpConnectionEntry = { id: string; revision: number; config: VwpConn
 export type ManagedConnection = OAConnectionEntry | VwpConnectionEntry
 export type VwpProfile = { id: string; label: string; api: 'chat_completions' | 'responses'; models: string[]; auth_mode: string; token_source?: 'user'; timeout: number; max_input_bytes: number; max_output_bytes: number; sha256: string }
 export const isVwpConnection = (entry: ManagedConnection): entry is VwpConnectionEntry => entry.config.execution_site === 'vwp'
-export const defaultBatch = (): BatchConfig => ({ enabled: false, tokenizer_mode: 'utf8_bytes', tokenizer_sha256: '', context_tokens: 131072, input_tokens: 65536, output_tokens: 8192, overhead_tokens: 1024, output_parameter: 'max_tokens', max_records: 200, merge_groups: 20, max_calls: 20000, max_rounds: 8, deadline_seconds: 86400, max_concurrency: 8 })

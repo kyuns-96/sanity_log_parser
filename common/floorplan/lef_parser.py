@@ -284,6 +284,119 @@ def _rectilinear_union_outer_loops(
     return loops
 
 
+def _parse_lef_layer_geometries(
+    chunk: bytes,
+    layers_map: dict[str, tuple[list[tuple[float, float, float, float]], list[list[tuple[float, float]]]]],
+    *,
+    ox: float,
+    oy: float,
+    uppercase_layers: bool,
+    max_rects: int,
+    max_polys: int,
+) -> None:
+    """Parse `LAYER` / `RECT [MASK n] [ITERATE] ... [DO nx BY ny STEP sdx sdy]` / `POLYGON ...` statements."""
+    cur_layer = ""
+    for raw_st in chunk.split(b";"):
+        toks = raw_st.split()
+        if not toks:
+            continue
+        kw = toks[0].upper()
+        if kw == b"LAYER" and len(toks) >= 2:
+            lname = toks[1].decode("utf-8", "replace").strip()
+            if uppercase_layers:
+                lname = lname.upper()
+            cur_layer = lname
+            if cur_layer and cur_layer not in layers_map:
+                layers_map[cur_layer] = ([], [])
+            continue
+        if not cur_layer:
+            continue
+        rects, polys = layers_map[cur_layer]
+        if kw == b"RECT":
+            idx = 1
+            while idx < len(toks):
+                t_up = toks[idx].upper()
+                if t_up == b"MASK":
+                    idx += 2
+                elif t_up == b"ITERATE":
+                    idx += 1
+                else:
+                    break
+            if idx + 4 > len(toks):
+                continue
+            try:
+                x1 = float(toks[idx]) + ox
+                y1 = float(toks[idx + 1]) + oy
+                x2 = float(toks[idx + 2]) + ox
+                y2 = float(toks[idx + 3]) + oy
+            except ValueError:
+                continue
+            rx0, rx1 = (x1, x2) if x1 <= x2 else (x2, x1)
+            ry0, ry1 = (y1, y2) if y1 <= y2 else (y2, y1)
+            idx += 4
+            nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
+            if (
+                idx + 6 < len(toks)
+                and toks[idx].upper() == b"DO"
+                and toks[idx + 2].upper() == b"BY"
+                and toks[idx + 4].upper() == b"STEP"
+            ):
+                try:
+                    nx_rep = max(1, min(64, int(toks[idx + 1])))
+                    ny_rep = max(1, min(64, int(toks[idx + 3])))
+                    sdx = float(toks[idx + 5])
+                    sdy = float(toks[idx + 6])
+                except ValueError:
+                    nx_rep, ny_rep = 1, 1
+            if len(rects) + nx_rep * ny_rep <= max_rects:
+                for ix_r in range(nx_rep):
+                    dx_r = ix_r * sdx
+                    for iy_r in range(ny_rep):
+                        dy_r = iy_r * sdy
+                        rects.append((rx0 + dx_r, ry0 + dy_r, rx1 + dx_r, ry1 + dy_r))
+        elif kw == b"POLYGON":
+            idx = 1
+            while idx < len(toks):
+                t_up = toks[idx].upper()
+                if t_up == b"MASK":
+                    idx += 2
+                elif t_up == b"ITERATE":
+                    idx += 1
+                else:
+                    break
+            nums: list[float] = []
+            while idx < len(toks):
+                if toks[idx].upper() == b"DO":
+                    break
+                try:
+                    nums.append(float(toks[idx]))
+                except ValueError:
+                    break
+                idx += 1
+            if len(nums) >= 6:
+                base_pts = [(nums[k] + ox, nums[k + 1] + oy) for k in range(0, len(nums) - 1, 2)]
+                nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
+                if (
+                    idx + 6 < len(toks)
+                    and toks[idx].upper() == b"DO"
+                    and toks[idx + 2].upper() == b"BY"
+                    and toks[idx + 4].upper() == b"STEP"
+                ):
+                    try:
+                        nx_rep = max(1, min(16, int(toks[idx + 1])))
+                        ny_rep = max(1, min(16, int(toks[idx + 3])))
+                        sdx = float(toks[idx + 5])
+                        sdy = float(toks[idx + 6])
+                    except ValueError:
+                        nx_rep, ny_rep = 1, 1
+                if len(polys) + nx_rep * ny_rep <= max_polys:
+                    for ix_r in range(nx_rep):
+                        dx_r = ix_r * sdx
+                        for iy_r in range(ny_rep):
+                            dy_r = iy_r * sdy
+                            polys.append([(px + dx_r, py + dy_r) for px, py in base_pts])
+
+
 def _parse_lef_obs_layers(
     body: bytes,
     ox: float,
@@ -302,93 +415,15 @@ def _parse_lef_obs_layers(
             break
         obs_chunk = body[om.end() : em.start()]
         pos = em.end()
-
-        cur_layer = ""
-        for raw_st in obs_chunk.split(b";"):
-            toks = raw_st.split()
-            if not toks:
-                continue
-            kw = toks[0].upper()
-            if kw == b"LAYER" and len(toks) >= 2:
-                cur_layer = toks[1].decode("ascii", "replace").upper()
-                layers.setdefault(cur_layer, ([], []))
-                continue
-            if not cur_layer:
-                continue
-            rects, polys = layers[cur_layer]
-            if kw == b"RECT":
-                idx = 1
-                while idx < len(toks):
-                    t_up = toks[idx].upper()
-                    if t_up == b"MASK":
-                        idx += 2
-                    elif t_up == b"ITERATE":
-                        idx += 1
-                    else:
-                        break
-                if idx + 4 > len(toks):
-                    continue
-                try:
-                    x1 = float(toks[idx]) + ox
-                    y1 = float(toks[idx + 1]) + oy
-                    x2 = float(toks[idx + 2]) + ox
-                    y2 = float(toks[idx + 3]) + oy
-                except ValueError:
-                    continue
-                rx0, rx1 = (x1, x2) if x1 <= x2 else (x2, x1)
-                ry0, ry1 = (y1, y2) if y1 <= y2 else (y2, y1)
-                idx += 4
-                nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
-                if idx + 6 < len(toks) and toks[idx].upper() == b"DO" and toks[idx + 2].upper() == b"BY" and toks[idx + 4].upper() == b"STEP":
-                    try:
-                        nx_rep = max(1, min(64, int(toks[idx + 1])))
-                        ny_rep = max(1, min(64, int(toks[idx + 3])))
-                        sdx = float(toks[idx + 5])
-                        sdy = float(toks[idx + 6])
-                    except ValueError:
-                        nx_rep, ny_rep = 1, 1
-                if len(rects) + nx_rep * ny_rep <= 4000:
-                    for ix_r in range(nx_rep):
-                        dx_r = ix_r * sdx
-                        for iy_r in range(ny_rep):
-                            dy_r = iy_r * sdy
-                            rects.append((rx0 + dx_r, ry0 + dy_r, rx1 + dx_r, ry1 + dy_r))
-            elif kw == b"POLYGON":
-                idx = 1
-                while idx < len(toks):
-                    t_up = toks[idx].upper()
-                    if t_up == b"MASK":
-                        idx += 2
-                    elif t_up == b"ITERATE":
-                        idx += 1
-                    else:
-                        break
-                nums: list[float] = []
-                while idx < len(toks):
-                    if toks[idx].upper() == b"DO":
-                        break
-                    try:
-                        nums.append(float(toks[idx]))
-                    except ValueError:
-                        break
-                    idx += 1
-                if len(nums) >= 6:
-                    base_pts = [(nums[k] + ox, nums[k + 1] + oy) for k in range(0, len(nums) - 1, 2)]
-                    nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
-                    if idx + 6 < len(toks) and toks[idx].upper() == b"DO" and toks[idx + 2].upper() == b"BY" and toks[idx + 4].upper() == b"STEP":
-                        try:
-                            nx_rep = max(1, min(16, int(toks[idx + 1])))
-                            ny_rep = max(1, min(16, int(toks[idx + 3])))
-                            sdx = float(toks[idx + 5])
-                            sdy = float(toks[idx + 6])
-                        except ValueError:
-                            nx_rep, ny_rep = 1, 1
-                    if len(polys) + nx_rep * ny_rep <= 512:
-                        for ix_r in range(nx_rep):
-                            dx_r = ix_r * sdx
-                            for iy_r in range(ny_rep):
-                                dy_r = iy_r * sdy
-                                polys.append([(px + dx_r, py + dy_r) for px, py in base_pts])
+        _parse_lef_layer_geometries(
+            obs_chunk,
+            layers,
+            ox=ox,
+            oy=oy,
+            uppercase_layers=True,
+            max_rects=4000,
+            max_polys=512,
+        )
     return layers
 
 
@@ -588,104 +623,15 @@ def _extract_lef_pin_ports_geometry(
         chunk_end = em.start() if em is not None else p_end
         port_chunk = data[pm.end() : chunk_end]
         pos = em.end() if em is not None else p_end
-
-        cur_layer = ""
-        for raw_st in port_chunk.split(b";"):
-            toks = raw_st.split()
-            if not toks:
-                continue
-            kw = toks[0].upper()
-            if kw == b"LAYER" and len(toks) >= 2:
-                cur_layer = toks[1].decode("utf-8", "replace").strip()
-                if cur_layer and cur_layer not in layers_map:
-                    layers_map[cur_layer] = ([], [])
-                continue
-            if not cur_layer:
-                continue
-            rects, polys = layers_map[cur_layer]
-            if kw == b"RECT":
-                idx = 1
-                while idx < len(toks):
-                    t_up = toks[idx].upper()
-                    if t_up == b"MASK":
-                        idx += 2
-                    elif t_up == b"ITERATE":
-                        idx += 1
-                    else:
-                        break
-                if idx + 4 > len(toks):
-                    continue
-                try:
-                    x1 = float(toks[idx]) + ox
-                    y1 = float(toks[idx + 1]) + oy
-                    x2 = float(toks[idx + 2]) + ox
-                    y2 = float(toks[idx + 3]) + oy
-                except ValueError:
-                    continue
-                rx0, rx1 = (x1, x2) if x1 <= x2 else (x2, x1)
-                ry0, ry1 = (y1, y2) if y1 <= y2 else (y2, y1)
-                idx += 4
-                nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
-                if (
-                    idx + 6 < len(toks)
-                    and toks[idx].upper() == b"DO"
-                    and toks[idx + 2].upper() == b"BY"
-                    and toks[idx + 4].upper() == b"STEP"
-                ):
-                    try:
-                        nx_rep = max(1, min(64, int(toks[idx + 1])))
-                        ny_rep = max(1, min(64, int(toks[idx + 3])))
-                        sdx = float(toks[idx + 5])
-                        sdy = float(toks[idx + 6])
-                    except ValueError:
-                        nx_rep, ny_rep = 1, 1
-                if len(rects) + nx_rep * ny_rep <= 2048:
-                    for ix_r in range(nx_rep):
-                        dx_r = ix_r * sdx
-                        for iy_r in range(ny_rep):
-                            dy_r = iy_r * sdy
-                            rects.append((rx0 + dx_r, ry0 + dy_r, rx1 + dx_r, ry1 + dy_r))
-            elif kw == b"POLYGON":
-                idx = 1
-                while idx < len(toks):
-                    t_up = toks[idx].upper()
-                    if t_up == b"MASK":
-                        idx += 2
-                    elif t_up == b"ITERATE":
-                        idx += 1
-                    else:
-                        break
-                nums: list[float] = []
-                while idx < len(toks):
-                    if toks[idx].upper() == b"DO":
-                        break
-                    try:
-                        nums.append(float(toks[idx]))
-                    except ValueError:
-                        break
-                    idx += 1
-                if len(nums) >= 6:
-                    base_pts = [(nums[k] + ox, nums[k + 1] + oy) for k in range(0, len(nums) - 1, 2)]
-                    nx_rep, ny_rep, sdx, sdy = 1, 1, 0.0, 0.0
-                    if (
-                        idx + 6 < len(toks)
-                        and toks[idx].upper() == b"DO"
-                        and toks[idx + 2].upper() == b"BY"
-                        and toks[idx + 4].upper() == b"STEP"
-                    ):
-                        try:
-                            nx_rep = max(1, min(16, int(toks[idx + 1])))
-                            ny_rep = max(1, min(16, int(toks[idx + 3])))
-                            sdx = float(toks[idx + 5])
-                            sdy = float(toks[idx + 6])
-                        except ValueError:
-                            nx_rep, ny_rep = 1, 1
-                    if len(polys) + nx_rep * ny_rep <= 512:
-                        for ix_r in range(nx_rep):
-                            dx_r = ix_r * sdx
-                            for iy_r in range(ny_rep):
-                                dy_r = iy_r * sdy
-                                polys.append([(px + dx_r, py + dy_r) for px, py in base_pts])
+        _parse_lef_layer_geometries(
+            port_chunk,
+            layers_map,
+            ox=ox,
+            oy=oy,
+            uppercase_layers=False,
+            max_rects=2048,
+            max_polys=256,
+        )
 
     return [(lname, r, p) for lname, (r, p) in layers_map.items() if r or p]
 

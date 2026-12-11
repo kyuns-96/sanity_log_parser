@@ -207,6 +207,100 @@ export interface AiShellWindowBridge<TEntry, TEnvelope> {
   refreshOaModels: () => Promise<void>
 }
 
+export interface EnvelopeWithStandardFields<TAction = unknown> {
+  mode: 'execute' | 'query' | 'clarify' | 'unsupported' | 'reply'
+  reply: string
+  warnings?: string[]
+  clarification?: {
+    question: string
+    options: AiShellClarifyOption<TAction>[]
+    allowFreeText?: boolean
+    allow_free_text?: boolean
+  }
+  unsupported?: {
+    reasonCode?: FloorplanUnsupportedReasonCode
+    reason_code?: FloorplanUnsupportedReasonCode
+    missingRequirement?: string
+    missing_requirement?: string
+    alternatives?: FloorplanUnsupportedAlternative[]
+  }
+}
+
+export function buildAiShellLogEntry<
+  TAction,
+  TEnvelope extends EnvelopeWithStandardFields<TAction>,
+  TQueryRaw,
+>(params: {
+  idPrefix?: string
+  input: string
+  envelope: TEnvelope
+  replyOverride?: string
+  meta: AiShellApplyMeta<TQueryRaw>
+  applied?: AiShellTraceItem[]
+  skipped?: AiShellTraceItem[]
+  queryCards?: AiShellQueryCard[]
+  rawQueries?: TQueryRaw[]
+  pendingConfirmations?: AiShellPendingConfirmation<TAction>[]
+  undoSnapshotId?: string
+  capturedSnapshotDataUrl?: string
+}): AiShellLogEntry<TAction, TEnvelope, TQueryRaw> {
+  const {
+    idPrefix = 'cmd',
+    input,
+    envelope,
+    replyOverride,
+    meta,
+    applied = [],
+    skipped = [],
+    queryCards = [],
+    rawQueries = [],
+    pendingConfirmations = [],
+    undoSnapshotId,
+    capturedSnapshotDataUrl,
+  } = params
+  const clar = envelope.clarification
+  const unsup = envelope.unsupported
+  return {
+    id: `${idPrefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+    input,
+    reply: replyOverride ?? envelope.reply,
+    source: meta.source,
+    modelLabel: meta.modelLabel,
+    hopCount: meta.hopCount,
+    timingMs: meta.timingMs,
+    usage: meta.usage,
+    repaired: meta.repaired,
+    reasoningAdjusted: meta.reasoningAdjusted,
+    retries: meta.retries,
+    mode: envelope.mode,
+    envelope,
+    clarification: clar
+      ? {
+          question: clar.question,
+          options: clar.options,
+          allowFreeText: clar.allowFreeText ?? clar.allow_free_text,
+        }
+      : undefined,
+    unsupported: unsup
+      ? {
+          reasonCode: (unsup.reasonCode ?? unsup.reason_code) || 'capability_not_supported',
+          missingRequirement: (unsup.missingRequirement ?? unsup.missing_requirement) || '',
+          alternatives: unsup.alternatives || [],
+        }
+      : undefined,
+    applied,
+    skipped,
+    queryCards,
+    rawQueries,
+    ...(meta.computations && meta.computations.length > 0 ? { computations: meta.computations } : {}),
+    pendingConfirmations,
+    warnings: [...(meta.extraWarnings || []), ...(envelope.warnings || [])],
+    ...(undoSnapshotId !== undefined ? { undoSnapshotId } : {}),
+    ...(capturedSnapshotDataUrl !== undefined ? { capturedSnapshotDataUrl } : {}),
+  }
+}
+
 export interface AiCommandBarShellProps<
   TAction,
   TEnvelope,
@@ -277,7 +371,7 @@ export interface AiCommandBarShellProps<
     latestClarification: AiShellClarification<TAction> | null,
   ) => AiShellLocalResult<TEnvelope, TQueryRaw>
   validateEnvelope: (raw: unknown) => { ok: true; envelope: TEnvelope } | { ok: false; error: string }
-  getEnvelopeMeta: (envelope: TEnvelope) => {
+  getEnvelopeMeta?: (envelope: TEnvelope) => {
     mode: 'execute' | 'query' | 'clarify' | 'unsupported' | 'reply'
     reply: string
     queries?: TQuery[]
@@ -293,9 +387,9 @@ export interface AiCommandBarShellProps<
     envelope: TEnvelope,
     meta: AiShellApplyMeta<TQueryRaw>,
   ) => Promise<AiShellLogEntry<TAction, TEnvelope, TQueryRaw> | null>
-  makeActionEnvelope: (label: string, action: TAction) => TEnvelope
-  makeReplyEnvelope: (reply: string) => TEnvelope
-  makeErrorEnvelope: (errMsg: string, originalPrompt: string) => TEnvelope
+  makeActionEnvelope?: (label: string, action: TAction) => TEnvelope
+  makeReplyEnvelope?: (reply: string) => TEnvelope
+  makeErrorEnvelope?: (errMsg: string, originalPrompt: string) => TEnvelope
   confirmTier2: (action: TAction) => Promise<{ ok: boolean; detail: string }>
   describeActionShort: (action: TAction) => string
   onFocusQueryTarget?: (target: AiShellFocusTarget) => void
@@ -366,7 +460,12 @@ export function formatAiNoticeLabel(notice?: string | null): string {
   return 'OA AI 미설정'
 }
 
-export function AiCommandBarShell<TAction, TEnvelope, TQuery, TQueryRaw>({
+export function AiCommandBarShell<
+  TAction,
+  TEnvelope extends EnvelopeWithStandardFields<TAction>,
+  TQuery,
+  TQueryRaw,
+>({
   storageKey,
   workspaceMode,
   ariaLabel,
@@ -428,18 +527,70 @@ export function AiCommandBarShell<TAction, TEnvelope, TQuery, TQueryRaw>({
   buildContextDigest,
   interpretLocal,
   validateEnvelope,
-  getEnvelopeMeta,
+  getEnvelopeMeta: getEnvelopeMetaProp,
   executeQueries,
   applyEnvelope,
-  makeActionEnvelope,
-  makeReplyEnvelope,
-  makeErrorEnvelope,
+  makeActionEnvelope: makeActionEnvelopeProp,
+  makeReplyEnvelope: makeReplyEnvelopeProp,
+  makeErrorEnvelope: makeErrorEnvelopeProp,
   confirmTier2,
   describeActionShort,
   onFocusQueryTarget,
   onHandleLocalUndo,
   onBindWindowAgent,
 }: AiCommandBarShellProps<TAction, TEnvelope, TQuery, TQueryRaw>) {
+  const getEnvelopeMeta = useCallback(
+    (envelope: TEnvelope) => {
+      if (getEnvelopeMetaProp) return getEnvelopeMetaProp(envelope)
+      const std = envelope as unknown as {
+        mode: 'execute' | 'query' | 'clarify' | 'unsupported' | 'reply'
+        reply: string
+        queries?: TQuery[]
+        actions?: TAction[]
+      }
+      return {
+        mode: std.mode,
+        reply: std.reply,
+        queries: std.queries,
+        actionsCount: std.actions?.length ?? 0,
+      }
+    },
+    [getEnvelopeMetaProp],
+  )
+  const makeActionEnvelope = useCallback(
+    (label: string, action: TAction): TEnvelope => (
+      makeActionEnvelopeProp
+        ? makeActionEnvelopeProp(label, action)
+        : ({ mode: 'execute', reply: `'${label}' 선택지를 실행합니다.`, actions: [action] } as unknown as TEnvelope)
+    ),
+    [makeActionEnvelopeProp],
+  )
+  const makeReplyEnvelope = useCallback(
+    (reply: string): TEnvelope => (
+      makeReplyEnvelopeProp
+        ? makeReplyEnvelopeProp(reply)
+        : ({ mode: 'reply', reply } as unknown as TEnvelope)
+    ),
+    [makeReplyEnvelopeProp],
+  )
+  const makeErrorEnvelope = useCallback(
+    (errMsg: string, originalPrompt: string): TEnvelope => {
+      if (makeErrorEnvelopeProp) return makeErrorEnvelopeProp(errMsg, originalPrompt)
+      const alternatives = [
+        { label: 'OA AI 다시 시도', prompt: originalPrompt },
+        { label: fallbackAltLabel, prompt: fallbackAltPrompt },
+      ]
+      const unsupported = workspaceMode === 'top_planner'
+        ? { reason_code: 'capability_not_supported', missing_requirement: errMsg, alternatives }
+        : { reasonCode: 'capability_not_supported', missingRequirement: errMsg, alternatives }
+      return {
+        mode: 'unsupported',
+        reply: `OA AI 호출 오류: ${errMsg}`,
+        unsupported,
+      } as unknown as TEnvelope
+    },
+    [makeErrorEnvelopeProp, fallbackAltLabel, fallbackAltPrompt, workspaceMode],
+  )
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [liveThinking, setLiveThinking] = useState<AiLiveThinkingState | null>(null)
@@ -749,22 +900,12 @@ export function AiCommandBarShell<TAction, TEnvelope, TQuery, TQueryRaw>({
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError' && !timedOut) {
-        const cancelEnv = makeReplyEnvelope('OA AI 요청을 취소했습니다.')
-        appendEntry({
-          id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-          timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+        appendEntry(buildAiShellLogEntry({
           input: text,
-          reply: 'OA AI 요청을 취소했습니다.',
-          source: 'oa_ai',
-          modelLabel,
-          mode: 'reply',
-          envelope: cancelEnv,
-          applied: [],
-          skipped: [],
-          queryCards: [],
+          envelope: makeReplyEnvelope('OA AI 요청을 취소했습니다.'),
+          meta: { source: 'oa_ai', modelLabel },
           rawQueries: accumulatedQueries,
-          pendingConfirmations: [],
-        })
+        }))
         return
       }
       const errMsg = timedOut
@@ -788,30 +929,12 @@ export function AiCommandBarShell<TAction, TEnvelope, TQuery, TQueryRaw>({
         }
       }
 
-      const errEnv = makeErrorEnvelope(errMsg, text)
-      appendEntry({
-        id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-        timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+      appendEntry(buildAiShellLogEntry({
         input: text,
-        reply: `OA AI 호출 오류: ${errMsg}`,
-        source: 'oa_ai',
-        modelLabel,
-        mode: 'unsupported',
-        envelope: errEnv,
-        unsupported: {
-          reasonCode: 'capability_not_supported',
-          missingRequirement: errMsg,
-          alternatives: [
-            { label: 'OA AI 다시 시도', prompt: text },
-            { label: fallbackAltLabel, prompt: fallbackAltPrompt },
-          ],
-        },
-        applied: [],
-        skipped: [],
-        queryCards: [],
+        envelope: makeErrorEnvelope(errMsg, text),
+        meta: { source: 'oa_ai', modelLabel },
         rawQueries: accumulatedQueries,
-        pendingConfirmations: [],
-      })
+      }))
     } finally {
       window.clearTimeout(timeoutId)
       if (abortCtrlRef.current === ctrl) abortCtrlRef.current = null
@@ -871,20 +994,12 @@ export function AiCommandBarShell<TAction, TEnvelope, TQuery, TQueryRaw>({
           try {
             if (fast.isUndoRequest && onHandleLocalUndo) {
               const undoReply = onHandleLocalUndo(text, fast)
-              appendEntry({
-                id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-                timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+              appendEntry(buildAiShellLogEntry({
                 input: text,
-                reply: undoReply,
-                source: 'local',
-                mode: fast.mode,
                 envelope: fast.envelope,
-                applied: [],
-                skipped: [],
-                queryCards: [],
-                rawQueries: [],
-                pendingConfirmations: [],
-              })
+                replyOverride: undoReply,
+                meta: { source: 'local' },
+              }))
             } else {
               await applyAndRecord(text, fast.envelope, {
                 source: 'local',
@@ -906,20 +1021,12 @@ export function AiCommandBarShell<TAction, TEnvelope, TQuery, TQueryRaw>({
       const interpreted = interpretLocal(text, latestClarification)
       if (interpreted.isUndoRequest && onHandleLocalUndo) {
         const undoReply = onHandleLocalUndo(text, interpreted)
-        appendEntry({
-          id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-          timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+        appendEntry(buildAiShellLogEntry({
           input: text,
-          reply: undoReply,
-          source: 'local',
-          mode: interpreted.mode,
           envelope: interpreted.envelope,
-          applied: [],
-          skipped: [],
-          queryCards: [],
-          rawQueries: [],
-          pendingConfirmations: [],
-        })
+          replyOverride: undoReply,
+          meta: { source: 'local' },
+        }))
         return
       }
       await applyAndRecord(text, interpreted.envelope, {

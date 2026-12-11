@@ -1,4 +1,5 @@
 """Administrator-owned inference connections; encrypted secrets and immutable revisions."""
+from __future__ import annotations
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -370,3 +371,64 @@ class ConnectionStore:
         value['sha256'] = digest(value)
         write_revisioned_ws_config(self.db, PREFIX + connection_id + '.', revision, value)
         return {'id':connection_id,'revision':revision,'deleted':True}
+
+
+def resolve_oa_direct_advisor(
+    db,
+    *,
+    user_id: str,
+    is_sso: bool,
+    connection_id: str | None = None,
+    model_id: str | None = None,
+    required: bool = True,
+    feature_label: str = "Interactive AI",
+) -> OAAdvisor | None:
+    """Resolve and credential-bind an OA-direct ``OAAdvisor`` (or ``None`` when ``required=False``)."""
+    try:
+        store = ConnectionStore(db)
+        if connection_id:
+            if not is_sso:
+                raise ReviewError("AI_AUTHENTICATED_REQUEST_REQUIRED", "SSO authentication is required for managed AI connections")
+            value = store.get(connection_id)
+            if is_vwp(value["config"]):
+                raise ReviewError("AI_OA_CONNECTION_REQUIRED", f"{feature_label} requires an OA direct AI connection")
+            store.authorize_user(connection_id, user_id)
+            advisor = store.advisor(connection_id, model_id)
+            token, _ = store.tokens(value).get_token(user_id)
+            return advisor.with_user_token(token)
+
+        if is_sso and db is not None:
+            oa_conns = [c for c in store.user_connections(user_id, include_disabled=False) if c.get("execution_site") != "vwp"]
+            ready = next((c for c in oa_conns if c.get("credential_ready")), None)
+            if ready is not None:
+                cid = ready["id"]
+                value = store.get(cid)
+                chosen_model = model_id if (model_id and model_id in ready["models"]) else ready["model"]
+                advisor = store.advisor(cid, chosen_model)
+                token, _ = store.tokens(value).get_token(user_id)
+                return advisor.with_user_token(token)
+            if required and oa_conns:
+                err = oa_conns[0].get("credential_error") or "AI_USER_TOKEN_REQUIRED"
+                raise ReviewError(err, "Register or refresh your personal AI token for the OA connection")
+
+        default_adv = store.default_advisor(model_id)
+        if default_adv is None:
+            if not required:
+                return None
+            raise ReviewError("AI_NOT_CONFIGURED", "No OA direct AI connection is configured")
+        if default_adv.settings.token_source == "user":
+            if not is_sso:
+                if not required:
+                    return None
+                raise ReviewError("AI_AUTHENTICATED_REQUEST_REQUIRED", "SSO authentication is required for user AI tokens")
+            token, _ = UserTokenStore(db, store.settings).get_token(user_id)
+            return default_adv.with_user_token(token)
+        return default_adv
+    except ReviewError:
+        if required or connection_id:
+            raise
+        return None
+    except Exception:
+        if required:
+            raise
+        return None

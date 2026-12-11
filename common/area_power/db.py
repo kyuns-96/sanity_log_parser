@@ -1,11 +1,8 @@
-import atexit
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 import hashlib
 import os
 import re
-import select
-import socket
 import threading
 import time
 from typing import Any
@@ -16,6 +13,7 @@ from psycopg import pq, sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb, set_json_dumps, set_json_loads
 
+from common.conn_pool import LifoConnectionPool, socket_looks_dead
 from .config import Settings
 from .errors import ConfigurationError, DomainError
 from .jsonutil import digest, dumps, loads
@@ -38,10 +36,7 @@ def _where(filters):
     return sql.SQL(" AND ").join(clauses) if clauses else sql.SQL("TRUE"), list(active.values())
 
 
-_CONN_POOL_LOCK = threading.Lock()
-_CONN_POOL: dict[tuple[bytes, int], list[tuple[Any, float]]] = {}
-_CONN_POOL_MAX_IDLE = 8
-_CONN_POOL_MAX_AGE_SEC = 60.0
+_CONN_POOL = LifoConnectionPool(max_idle=8, max_age_sec=60.0, max_keys=16)
 _DEFAULT_PSYCOPG_CONNECT = psycopg.connect
 
 
@@ -52,115 +47,51 @@ def _pool_enabled() -> bool:
     )
 
 
-def _socket_looks_dead(conn) -> bool:
-    try:
-        fd = conn.fileno()
-        if fd < 0:
-            return True
-        readable, _, _ = select.select([fd], [], [], 0)
-        if not readable:
-            return False
-        # Distinguish peer FIN/EOF from benign TLS 1.3 NewSessionTicket records sitting in the recv buffer.
-        dup_fd = os.dup(fd)
-        try:
-            sock = socket.socket(fileno=dup_fd)
-        except Exception:
-            os.close(dup_fd)
-            return True
-        try:
-            peek = sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
-            return len(peek) == 0
-        except BlockingIOError:
-            return False
-        finally:
-            sock.close()
-    except Exception:
-        return True
-
-
 def _pool_key(dsn: str) -> tuple[bytes, int]:
     return (hashlib.sha256(dsn.encode("utf-8")).digest(), os.getpid())
 
 
+def _area_conn_idle(conn: Any) -> bool:
+    return (
+        conn is not None
+        and not conn.closed
+        and conn.info.transaction_status == pq.TransactionStatus.IDLE
+        and not socket_looks_dead(conn)
+    )
+
+
 def _checkout_pooled_conn(dsn: str):
-    if not _pool_enabled():
-        return None
-    key = _pool_key(dsn)
-    now = time.monotonic()
-    stale: list[Any] = []
-    chosen = None
-    with _CONN_POOL_LOCK:
-        bucket = _CONN_POOL.get(key)
-        if bucket:
-            while bucket:
-                conn, returned_at = bucket.pop()
-                if (
-                    not conn.closed
-                    and (now - returned_at) <= _CONN_POOL_MAX_AGE_SEC
-                    and conn.info.transaction_status == pq.TransactionStatus.IDLE
-                    and not _socket_looks_dead(conn)
-                ):
-                    chosen = conn
-                    break
-                stale.append(conn)
-            if not bucket:
-                _CONN_POOL.pop(key, None)
-    for c in stale:
-        try:
-            c.close()
-        except Exception:
-            pass
-    return chosen
+    return _CONN_POOL.checkout(_pool_key(dsn), enabled=_pool_enabled(), is_idle=_area_conn_idle)
 
 
 def _checkin_pooled_conn(dsn: str, conn) -> None:
-    if conn is None or conn.closed:
-        return
-    if (
-        not _pool_enabled()
-        or conn.info.transaction_status != pq.TransactionStatus.IDLE
-        or _socket_looks_dead(conn)
-    ):
-        try:
-            conn.close()
-        except Exception:
-            pass
-        return
-    key = _pool_key(dsn)
+    _CONN_POOL.checkin(_pool_key(dsn), conn, enabled=_pool_enabled(), is_idle=_area_conn_idle)
+
+
+_ARTIFACT_TABLE_CACHE: dict[tuple[str, str], tuple[bool, float]] = {}
+_ARTIFACT_TABLE_LOCK = threading.Lock()
+
+
+def design_artifact_table_exists(conn: Any, schema: str) -> bool:
+    info = getattr(conn, "info", None)
+    dsn_key = str(getattr(info, "dsn", "") or "")
+    key = (dsn_key, schema)
     now = time.monotonic()
-    dropped = None
-    with _CONN_POOL_LOCK:
-        if len(_CONN_POOL) > 16 and key not in _CONN_POOL:
-            old_key = next(iter(_CONN_POOL))
-            for oc, _ in _CONN_POOL.pop(old_key, []):
-                try:
-                    oc.close()
-                except Exception:
-                    pass
-        bucket = _CONN_POOL.setdefault(key, [])
-        if len(bucket) >= _CONN_POOL_MAX_IDLE:
-            dropped = bucket.pop(0)[0]
-        bucket.append((conn, now))
-    if dropped is not None:
-        try:
-            dropped.close()
-        except Exception:
-            pass
-
-
-def _close_conn_pool() -> None:
-    with _CONN_POOL_LOCK:
-        buckets = list(_CONN_POOL.values())
-        _CONN_POOL.clear()
-    for bucket in buckets:
-        for conn, _ in bucket:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
-atexit.register(_close_conn_pool)
+    with _ARTIFACT_TABLE_LOCK:
+        hit = _ARTIFACT_TABLE_CACHE.get(key)
+        if hit is not None and hit[1] > now:
+            return hit[0]
+    row = conn.execute(
+        "SELECT to_regclass(%s) IS NOT NULL AS ok",
+        (f"{schema}.di_design_artifact",),
+    ).fetchone()
+    ok = bool(row["ok"] if hasattr(row, "keys") else row[0]) if row else False
+    ttl = 300.0 if ok else 5.0
+    with _ARTIFACT_TABLE_LOCK:
+        if len(_ARTIFACT_TABLE_CACHE) >= 64:
+            _ARTIFACT_TABLE_CACHE.clear()
+        _ARTIFACT_TABLE_CACHE[key] = (ok, now + ttl)
+    return ok
 
 
 def _open_area_conn(dsn: str):

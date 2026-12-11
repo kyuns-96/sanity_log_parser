@@ -7,8 +7,8 @@ import { handleDemoCircuitRequest } from './workspaceDemoCircuit'
 import type { DemoBlock, DemoProject, DemoVersion } from './workspaceDemoCatalog'
 import type {
   ClusterBrief, ClusterEvent, GroupBrief, GroupOutcome, GroupRationale, Judgment, PipelineGroup, PipelineTask, ReviewState,
-  RationaleContent, ReviewCase, ReviewException, ReviewProposal, WorkspaceEvent, WorkspacePor, WorkspaceRecord,
-  WorkspaceReport, WorkspaceSession, WorkspaceUser, WorkspaceVersion, WorkbenchView,
+  RationaleContent, ReviewCase, ReviewException, ReviewProposal, WorkspacePor, WorkspaceRecord,
+  WorkspaceReport, WorkspaceSession, WorkspaceVersion, WorkbenchView,
 } from '@/features/workspace/workspaceApi'
 
 type Snapshot = { event: ClusterEvent; rationales: Record<string, GroupRationale> }

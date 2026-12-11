@@ -258,7 +258,6 @@ export interface ChecklistViewConfig {
 export const BIST_CHECKLIST_ITEM_ID = 'chk_bist_group_mem'
 export const CMU_CHECKLIST_ITEM_ID = 'chk_cmu_clock_skew'
 export const AHB_CHECKLIST_ITEM_ID = 'chk_async_ahb_sram'
-export const MACRO_SCREENSHOT_CHECKLIST_ITEM_ID = 'chk_macro_screenshots'
 
 export interface CmuHierarchyTreeNode {
   node: { name: string; path: string; depth: number }

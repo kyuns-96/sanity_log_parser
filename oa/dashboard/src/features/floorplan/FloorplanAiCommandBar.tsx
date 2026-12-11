@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type RefObject } from 'react'
 import {
   AiCommandBarShell,
+  buildAiShellLogEntry,
   formatTelemetryBadge,
   isTransientOaAiError,
   type AiEngineSource,
@@ -13,7 +14,6 @@ import {
   type OaFloorplanConnectionChoice,
   type OaFloorplanModelsResponse,
 } from './AiCommandBarShell'
-import type { AiComputationRecord } from './aiCommandStream'
 import {
   describeActionShort,
   validatePlanEnvelope,
@@ -44,35 +44,6 @@ export {
   type FloorplanAuthRequestFn,
   type OaFloorplanConnectionChoice,
   type OaFloorplanModelsResponse,
-}
-
-export interface AiCommandLogEntry {
-  id: string
-  timestamp: string
-  input: string
-  reply: string
-  source: AiEngineSource
-  modelLabel?: string
-  hopCount?: number
-  timingMs?: { auth_ms?: number; llm_ms?: number; total_ms?: number }
-  usage?: Record<string, number>
-  repaired?: boolean
-  reasoningAdjusted?: string | null
-  retries?: number
-  envelope: FloorplanAiPlanEnvelope
-  applied: ActionTraceItem[]
-  skipped: ActionTraceItem[]
-  queries: QueryResultEntry[]
-  computations?: AiComputationRecord[]
-  pendingConfirmations: {
-    action: FloorplanAction
-    status: 'pending' | 'confirmed' | 'cancelled' | 'error'
-    detail?: string
-  }[]
-  warnings?: string[]
-  undoSnapshotId?: string
-  capturedSnapshotDataUrl?: string
-  clarifyResolved?: boolean
 }
 
 export interface FloorplanAiCommandBarProps {
@@ -197,13 +168,6 @@ export function FloorplanAiCommandBar({
     return { ok: true as const, envelope: res.value }
   }, [])
 
-  const getEnvelopeMeta = useCallback((env: FloorplanAiPlanEnvelope) => ({
-    mode: env.mode,
-    reply: env.reply,
-    queries: env.queries,
-    actionsCount: env.actions?.length ?? 0,
-  }), [])
-
   const executeQueries = useCallback(async (queries: FloorplanQuery[], signal?: AbortSignal) => {
     const host = hostRef.current!
     const raw: QueryResultEntry[] = []
@@ -262,35 +226,10 @@ export function FloorplanAiCommandBar({
       }
     }
 
-    return {
-      id: `cmd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
-      timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+    return buildAiShellLogEntry({
       input: rawInput,
-      reply: envelope.reply,
-      source: opts.source,
-      modelLabel: opts.modelLabel,
-      hopCount: opts.hopCount,
-      timingMs: opts.timingMs,
-      usage: opts.usage,
-      repaired: opts.repaired,
-      reasoningAdjusted: opts.reasoningAdjusted,
-      retries: opts.retries,
-      mode: envelope.mode,
       envelope,
-      clarification: envelope.clarification
-        ? {
-            question: envelope.clarification.question,
-            options: envelope.clarification.options,
-            allowFreeText: envelope.clarification.allowFreeText,
-          }
-        : undefined,
-      unsupported: envelope.unsupported
-        ? {
-            reasonCode: envelope.unsupported.reasonCode,
-            missingRequirement: envelope.unsupported.missingRequirement,
-            alternatives: envelope.unsupported.alternatives,
-          }
-        : undefined,
+      meta: opts,
       applied: applied.map(item => ({
         label: item.label,
         detail: item.detail,
@@ -317,43 +256,11 @@ export function FloorplanAiCommandBar({
         preferRawJson: q.queryType === 'query.context',
       })),
       rawQueries: queries,
-      ...(opts.computations && opts.computations.length > 0 ? { computations: opts.computations } : {}),
       pendingConfirmations,
-      warnings: [...(opts.extraWarnings || []), ...(envelope.warnings || [])],
       undoSnapshotId,
       capturedSnapshotDataUrl,
-    }
+    })
   }, [hostRef])
-
-  const makeActionEnvelope = useCallback(
-    (label: string, action: FloorplanAction): FloorplanAiPlanEnvelope => ({
-      mode: 'execute',
-      reply: `'${label}' 선택지를 실행합니다.`,
-      actions: [action],
-    }),
-    [],
-  )
-
-  const makeReplyEnvelope = useCallback(
-    (reply: string): FloorplanAiPlanEnvelope => ({ mode: 'reply', reply }),
-    [],
-  )
-
-  const makeErrorEnvelope = useCallback(
-    (errMsg: string, originalPrompt: string): FloorplanAiPlanEnvelope => ({
-      mode: 'unsupported',
-      reply: `OA AI 호출 오류: ${errMsg}`,
-      unsupported: {
-        reasonCode: 'capability_not_supported',
-        missingRequirement: errMsg,
-        alternatives: [
-          { label: 'OA AI 다시 시도', prompt: originalPrompt },
-          { label: '로컬 엔진 도움말 (/help)', prompt: '/help' },
-        ],
-      },
-    }),
-    [],
-  )
 
   const confirmTier2 = useCallback(async (action: FloorplanAction) => {
     const host = hostRef.current!
@@ -491,12 +398,8 @@ export function FloorplanAiCommandBar({
       buildContextDigest={buildContextDigest}
       interpretLocal={interpretLocal}
       validateEnvelope={validateEnvelope}
-      getEnvelopeMeta={getEnvelopeMeta}
       executeQueries={executeQueries}
       applyEnvelope={applyEnvelope}
-      makeActionEnvelope={makeActionEnvelope}
-      makeReplyEnvelope={makeReplyEnvelope}
-      makeErrorEnvelope={makeErrorEnvelope}
       confirmTier2={confirmTier2}
       describeActionShort={describeActionShort}
       onFocusQueryTarget={handleFocusQueryTarget}

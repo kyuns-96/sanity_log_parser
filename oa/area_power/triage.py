@@ -14,11 +14,7 @@ from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from common.area_power.analysis import observation_view
-from common.area_power.atlas_bindings import (
-    BINDING_PREFIX,
-    collect_applicable_triage_inputs,
-    resolve_area_version_info,
-)
+from common.area_power.atlas_bindings import collect_applicable_triage_inputs
 from common.area_power.errors import DomainError
 from common.area_power.models import COMPARISON_FORMAT
 from common.area_power.triage import BATCH_SIZE, ENGINE, MAX_ITEMS, Thresholds, select_items, side_context
@@ -65,26 +61,6 @@ class TriageMailInput(Input):
 def _host_db(service):
     store = getattr(getattr(service.access, 'actor', None), 'access', None)
     return getattr(store, 'db', None)
-
-
-def net_vers(service, versions, block_id) -> dict[str, str | None]:
-    """NET_VER of each Area version through explicit version payload or shared catalog; None when unlinked."""
-    host = _host_db(service)
-    bindings = None
-    if host is not None:
-        bindings = [
-            row['payload']
-            for row in host.execute(
-                "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s",
-                (BINDING_PREFIX + '%',),
-            ).fetchall()
-        ]
-    return {
-        str(version['id']): resolve_area_version_info(
-            service.db, None, version, block_id, host_db=host, cached_bindings=bindings
-        ).get('net_ver')
-        for version in versions
-    }
 
 
 def triage_context(service, conn, comparison) -> dict:

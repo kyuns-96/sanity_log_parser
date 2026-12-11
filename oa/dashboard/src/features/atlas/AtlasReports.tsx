@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { PaginationBar } from '@/components/ui/pagination-bar'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { appUrl } from '@/lib/appUrl'
+import { formatKoNumber as n } from '@/lib/utils'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { formatRevisionLabel } from '@/lib/versionUtils'
 import type { Page } from '@/lib/types'
@@ -18,7 +19,6 @@ type AtlasReport = {
   source_storage?: string; [key: string]: unknown;
 }
 
-const number = (v: number) => v.toLocaleString('ko-KR')
 const textStatus: Record<string, string> = {
   PASS: 'PASS', FAIL: 'FAIL', UNKNOWN: '판정 보류', NOT_APPLICABLE: '해당 없음', COMPLETE: '완료',
   COMPLETED: '완료', INCOMPLETE: '미완료', MISSING: '누락', PARTIAL: '일부 해석', UNSUPPORTED: '미지원',
@@ -105,17 +105,17 @@ export function AtlasReports({ onLegacy, canWorkbench }: { onLegacy: () => void;
     {error && <p className="error-banner" role="alert">{error}</p>}
     {!projectId || !blockId || !versionId ? <Empty>위에서 프로젝트·블록·NET_VER·REVISION을 선택하면 해당 버전에 수신된 로그를 조회합니다.</Empty> : loading ? <LoadingDetail /> : error ? null : <>
       <div className={`ledger-split${selected ? ' has-detail' : ''}`}>
-      <section className="detail-panel"><div className="section-heading"><h2>수신된 보고서 <span>{number(reports.total)}</span></h2></div>
+      <section className="detail-panel"><div className="section-heading"><h2>수신된 보고서 <span>{n(reports.total)}</span></h2></div>
         {reports.items.length ? <Table className="ledger-table"><TableHeader><TableRow><TableHead>보고서</TableHead><TableHead>Sanity 항목</TableHead><TableHead>검사 결과</TableHead><TableHead className="numeric">기록 수</TableHead><TableHead /></TableRow></TableHeader><TableBody>{reports.items.map(report => {
           const meta = getSanityItemMeta(report.item_id, report.family ? [report.family] : [])
-          return <TableRow key={report.id} className={selected?.id === report.id ? 'selected-row' : ''} aria-selected={selected?.id === report.id} onClick={() => setSelected(report)}><TableCell><strong className="ledger-report-id" title={report.id}>{report.id}</strong></TableCell><TableCell title={report.item_id || undefined}>{report.item_id ? meta.title : '항목 미분류'}{!(report.item_id && report.family && meta.title.toLowerCase().includes(formatFamilyLabel(report.family).toLowerCase())) && <small>{report.family ? formatFamilyLabel(report.family) : '도구 미분류'}</small>}</TableCell><TableCell>{report.check_status ? <Status value={report.check_status} /> : '미제공'}</TableCell><TableCell className="numeric">{report.record_count === undefined ? '미제공' : number(report.record_count)}</TableCell><TableCell><Button variant="ghost" size="sm" aria-label={`${report.id} 수신 내용 보기`} onClick={event => { event.stopPropagation(); setSelected(report) }}>보기</Button></TableCell></TableRow>})}</TableBody></Table> : <Empty>선택한 범위에 수신된 로그가 없습니다. 버전 선언이나 수치 분석 준비만으로 로그가 생성되지는 않습니다.</Empty>}
+          return <TableRow key={report.id} className={selected?.id === report.id ? 'selected-row' : ''} aria-selected={selected?.id === report.id} onClick={() => setSelected(report)}><TableCell><strong className="ledger-report-id" title={report.id}>{report.id}</strong></TableCell><TableCell title={report.item_id || undefined}>{report.item_id ? meta.title : '항목 미분류'}{!(report.item_id && report.family && meta.title.toLowerCase().includes(formatFamilyLabel(report.family).toLowerCase())) && <small>{report.family ? formatFamilyLabel(report.family) : '도구 미분류'}</small>}</TableCell><TableCell>{report.check_status ? <Status value={report.check_status} /> : '미제공'}</TableCell><TableCell className="numeric">{report.record_count === undefined ? '미제공' : n(report.record_count)}</TableCell><TableCell><Button variant="ghost" size="sm" aria-label={`${report.id} 수신 내용 보기`} onClick={event => { event.stopPropagation(); setSelected(report) }}>보기</Button></TableCell></TableRow>})}</TableBody></Table> : <Empty>선택한 범위에 수신된 로그가 없습니다. 버전 선언이나 수치 분석 준비만으로 로그가 생성되지는 않습니다.</Empty>}
         <PaginationBar offset={offset} total={reports.total} limit={25} onChange={setOffset} />
       </section>
       {selected && <section className="detail-panel ledger-detail" ref={detailRef} aria-label={`${selected.id} 수신 내용`}><div className="detail-header"><div><h2>{selected.id}</h2><p>{atlas?.demo ? '현재 탭의 합성 보고서 payload입니다. 실제 서버나 DB에서 읽은 자료가 아닙니다.' : '서버에 저장된 보고서의 검사 정보입니다. 분할 저장된 원본은 이 목록 API에서 펼치지 않습니다.'}</p></div><Button variant="ghost" onClick={() => setSelected(null)}>닫기</Button></div><div className="unit-detail"><dl className="ledger-facts">{[
           ['Sanity 항목', selected.item_id ? `${getSanityItemMeta(selected.item_id, selected.family ? [selected.family] : []).title} (${selected.item_id})` : '항목 미분류'],
           ['도구', selected.family ? formatFamilyLabel(selected.family) : '도구 미분류'],
           ['검사 결과', selected.check_status ? textStatus[selected.check_status] || selected.check_status : '미제공'],
-          ['기록 수', selected.record_count === undefined ? '미제공' : number(selected.record_count)],
+          ['기록 수', selected.record_count === undefined ? '미제공' : n(selected.record_count)],
           ['ECO', selected.eco || '해당 없음'],
           ...(selected.source_storage ? [['저장 방식', selected.source_storage]] : []),
         ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><details className="ledger-raw"><summary>전체 수신 필드(JSON)</summary><pre>{JSON.stringify(Object.fromEntries(Object.entries(selected).filter(([key]) => key !== 'project_id' && key !== 'block_id')), null, 2)}</pre></details>{canWorkbench ? <Button onClick={() => openWorkbench(selected)}><FileSearch size={16} />Sanity 검토 열기</Button> : <p className="session-notice">운영 Sanity 검토는 권한이 확인된 SSO 세션에서만 지원합니다. 로컬 토큰에서 데모로 대체하지 않습니다.</p>}</div></section>}

@@ -9,14 +9,14 @@
  *   on demand via `?offset=...&length=...`, keeping client RAM under a strict 64 MiB LRU cap.
  */
 
-import { inflateZlib, type CellPackStore } from './cellPack'
+import { decodeDafpJsonIndex, inflateZlib, unpackDafpFrame } from './binaryPackCommon'
+import type { CellPackStore } from './cellPack'
 import type { FloorplanScene } from './floorplanApi'
 import type { FetchMultiArtifactSlices, MultiArtifactSliceItem } from './packSliceClient'
 
 export const CELL_NAME_PACK_MAGIC = 'DAFPNAME'
 export const CELL_NAME_PACK_HEADER_SIZE = 16
 export const CELL_NAME_ARTIFACT_TYPE_INDEX = 1
-export const CELL_NAME_ARTIFACT_TYPE_PART = 2
 
 export type CellNameKind = 'std' | 'ff' | 'lat'
 export type CellKindFilter = 'all' | CellNameKind | 'seq'
@@ -180,35 +180,18 @@ export function formatCellFullPath(parentPath: string, leafName: string, sep = '
   return parentPath ? `${parentPath}${sep}${leafName}` : leafName
 }
 
+const CELL_NAME_FRAME_SPEC = {
+  magic: CELL_NAME_PACK_MAGIC,
+  label: 'Cell name pack',
+} as const
+
 export function unpackCellNameFrame(buf: ArrayBuffer): { artifactType: number; body: Uint8Array } {
-  if (buf.byteLength < CELL_NAME_PACK_HEADER_SIZE) {
-    throw new Error('Cell name pack artifact is truncated.')
-  }
-  const view = new DataView(buf)
-  let magic = ''
-  for (let i = 0; i < 8; i++) magic += String.fromCharCode(view.getUint8(i))
-  if (magic !== CELL_NAME_PACK_MAGIC) {
-    throw new Error(`Invalid cell name pack magic: ${magic}`)
-  }
-  const version = view.getUint16(8, true)
-  if (version !== 1) {
-    throw new Error(`Unsupported cell name pack version: ${version}`)
-  }
-  const artifactType = view.getUint16(10, true)
-  const bodyLength = view.getUint32(12, true)
-  if (bodyLength !== buf.byteLength - CELL_NAME_PACK_HEADER_SIZE) {
-    throw new Error('Cell name pack body length mismatch.')
-  }
-  return { artifactType, body: new Uint8Array(buf, CELL_NAME_PACK_HEADER_SIZE, bodyLength) }
+  const { artifactType, body } = unpackDafpFrame(buf, CELL_NAME_FRAME_SPEC)
+  return { artifactType, body }
 }
 
-export async function decodeCellNameIndexFrame(buf: ArrayBuffer): Promise<CellNamePackIndex> {
-  const { artifactType, body } = unpackCellNameFrame(buf)
-  if (artifactType !== CELL_NAME_ARTIFACT_TYPE_INDEX) {
-    throw new Error('Expected cell name pack index frame (artifact_type=1).')
-  }
-  const raw = await inflateZlib(body)
-  return JSON.parse(textDecoder.decode(raw)) as CellNamePackIndex
+export function decodeCellNameIndexFrame(buf: ArrayBuffer): Promise<CellNamePackIndex> {
+  return decodeDafpJsonIndex<CellNamePackIndex>(buf, CELL_NAME_FRAME_SPEC)
 }
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1

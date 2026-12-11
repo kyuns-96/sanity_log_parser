@@ -1084,35 +1084,7 @@ export function SecondarySplitPane({
   }, [detail?.fp_version?.id, detail?.scene, detail?.routing_pack, detail?.cts_pack, routingPackStore, ctsPackStore, detailLoadSeq])
 
   // Register lightweight controller ref in parent
-  const stateRef = useRef({
-    paneMode,
-    projectId,
-    selectedBlockId,
-    selectedFpId,
-    paneNumber,
-    contextText,
-    scene: detail?.scene || null,
-    metrics: detail?.metrics || null,
-    cellPackStore,
-    cellNamePackStore,
-    pinPackStore,
-    hasNetRoutePack: Boolean(detail?.net_route_pack),
-    hasRoutingPack: Boolean(detail?.routing_pack),
-    ctsPackStore,
-    routingPackStore,
-    activeDensityMap,
-    colorBy,
-    moduleLayers,
-    selectedInst,
-    selectedModule,
-    cellKindFilter,
-    ctsView,
-    inspectorTab,
-    ctsPanelTab,
-    handleCtsViewChange,
-    handleInspectorTabChange,
-  })
-  stateRef.current = {
+  const paneSnapshot = {
     paneMode,
     projectId,
     selectedBlockId,
@@ -1140,6 +1112,8 @@ export function SecondarySplitPane({
     handleCtsViewChange,
     handleInspectorTabChange,
   }
+  const stateRef = useRef(paneSnapshot)
+  stateRef.current = paneSnapshot
 
   useEffect(() => {
     onRegisterController(paneId, {

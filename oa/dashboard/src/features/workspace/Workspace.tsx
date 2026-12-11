@@ -8,6 +8,7 @@ import { PaginationBar } from '@/components/ui/pagination-bar'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ModuleNavigation } from '@/components/layout/ModuleNavigation'
 import { appUrl } from '@/lib/appUrl'
+import { formatKoNumber as n } from '@/lib/utils'
 import { formatVersionLabel } from '@/lib/versionUtils'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
 import { SidebarModeSwitch } from '@/components/layout/SidebarModeSwitch'
@@ -28,7 +29,6 @@ import { ReportReviewState, SanityItemStatusTable } from './SanityItemStatus'
 import { formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
 import './workspace.css'
 
-const n = (value: number) => value.toLocaleString('ko-KR')
 const itemName = (id: string, families?: string[]) => getSanityItemMeta(id, families).title
 const readLabels = { overview: '프로젝트 현황', versions: '블록 버전', reports: 'Sanity 검사 대장', history: 'PoR 변경 이력' }
 function Status({ value }: { value: string }) { return <Badge variant="outline" className={`ws-status ws-status-${value.toLowerCase()}`}><i />{labels[value] || value}</Badge> }

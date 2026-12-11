@@ -110,11 +110,6 @@ export function normalizeDesignStep(raw?: string | null): DesignStep | null {
   return normalizeKnownStage(trimmed) ?? trimmed
 }
 
-export function isCorePnrStep(step?: string | null): boolean {
-  const canon = normalizeKnownStage(step)
-  return Boolean(canon && canon in DESIGN_STEP_BY_KEY)
-}
-
 export function designStepOrder(step?: string | null): number {
   if (!step || typeof step !== 'string' || !step.trim()) return 999
   const canon = normalizeKnownStage(step)

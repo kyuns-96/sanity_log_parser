@@ -4,10 +4,17 @@ import copy
 import base64
 import hashlib
 import json
-import lzma
 import threading
 import zlib
 
+from common.binary_codec import (
+    BinaryCodecError,
+    CODEC_LZMA,
+    CODEC_ZLIB,
+    decompress_zlib_or_lzma_bounded,
+    read_uvar,
+    write_uvar,
+)
 from common.sanity_clustering import check
 from common.sanity_common import canonical_json, digest, ReviewError
 
@@ -29,26 +36,14 @@ def bucket(key):
     return hashlib.sha256(key.encode()).hexdigest()[:2]
 
 
-def _w_uvar(buf: bytearray, val: int) -> None:
-    while val >= 0x80:
-        buf.append((val & 0x7F) | 0x80)
-        val >>= 7
-    buf.append(val)
+_w_uvar = write_uvar
 
 
 def _r_uvar(view: memoryview, pos: int) -> tuple[int, int]:
-    shift = 0
-    val = 0
-    n = len(view)
-    while pos < n:
-        b = view[pos]
-        pos += 1
-        val |= (b & 0x7F) << shift
-        if b < 0x80:
-            return val, pos
-        shift += 7
-        check(shift <= 70, "STATE_CORRUPT")
-    check(False, "STATE_CORRUPT")
+    try:
+        return read_uvar(view, pos)
+    except BinaryCodecError:
+        raise ReviewError("STATE_CORRUPT", "Invalid varint in group membership stream") from None
 
 
 def _pack_group_members(event, report=None):
@@ -164,15 +159,13 @@ def _unpack_group_members(event):
             return {**{k: v for k, v in event.items() if k not in GROUP_PACKED_KEYS}, "groups": restored_groups}
     try:
         if packed.startswith("lzma:"):
-            raw_comp = base64.b64decode(packed[5:], validate=True)
-            dec = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
-            raw_blob = dec.decompress(raw_comp, max_length=MAX_RATIONALE_BYTES + 1)
-            check(len(raw_blob) <= MAX_RATIONALE_BYTES and dec.eof and not dec.unused_data, "STATE_CORRUPT")
+            raw_blob = decompress_zlib_or_lzma_bounded(
+                CODEC_LZMA, base64.b64decode(packed[5:], validate=True), MAX_RATIONALE_BYTES
+            )
         elif packed.startswith("zlib:"):
-            raw_comp = base64.b64decode(packed[5:], validate=True)
-            dec = zlib.decompressobj()
-            raw_blob = dec.decompress(raw_comp, MAX_RATIONALE_BYTES + 1)
-            check(len(raw_blob) <= MAX_RATIONALE_BYTES and dec.eof and not dec.unused_data and not dec.unconsumed_tail, "STATE_CORRUPT")
+            raw_blob = decompress_zlib_or_lzma_bounded(
+                CODEC_ZLIB, base64.b64decode(packed[5:], validate=True), MAX_RATIONALE_BYTES
+            )
         else:
             check(False, "STATE_CORRUPT")
         obj = json.loads(raw_blob)
@@ -182,7 +175,7 @@ def _unpack_group_members(event):
         idx_bytes = base64.b64decode(obj["idx"], validate=True)
     except ReviewError:
         raise
-    except (ValueError, TypeError, zlib.error, lzma.LZMAError, UnicodeError):
+    except (ValueError, TypeError, zlib.error, UnicodeError):
         raise ReviewError("STATE_CORRUPT", "Invalid stored group membership chunk") from None
 
     iview = memoryview(idx_bytes)
@@ -255,10 +248,9 @@ def pack(event, *, report=None):
 def unpack_chunk(value):
     try:
         check(isinstance(value, str) and len(value) <= MAX_RATIONALE_BYTES, "STATE_CORRUPT")
-        decoder = zlib.decompressobj()
-        raw = decoder.decompress(base64.b64decode(value, validate=True), MAX_RATIONALE_BYTES+1)
-        check(len(raw) <= MAX_RATIONALE_BYTES and decoder.eof
-              and not decoder.unused_data and not decoder.unconsumed_tail, "STATE_CORRUPT")
+        raw = decompress_zlib_or_lzma_bounded(
+            CODEC_ZLIB, base64.b64decode(value, validate=True), MAX_RATIONALE_BYTES
+        )
         rows = json.loads(raw)
         check(isinstance(rows, dict), "STATE_CORRUPT")
         return rows, len(raw)

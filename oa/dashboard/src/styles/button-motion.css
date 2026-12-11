@@ -36,8 +36,6 @@ html.studio-system :is(button, [data-slot='button'], a[role='button'], a.ws-sour
     .ws-workbench-group-list *,
     .ws-layout-toggle *,
     .ws-block-strip *,
-    .ws-item-picker *,
-    .ws-pipeline-group-picker *,
     .vf-stage-tabs *,
     .ws-log-grip,
     .ws-backdrop,

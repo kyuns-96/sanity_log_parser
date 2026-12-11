@@ -18,7 +18,6 @@ import json
 import math
 import multiprocessing as mp
 import os
-import struct
 import sys
 from typing import Any, Literal
 from uuid import UUID
@@ -27,11 +26,15 @@ import zlib
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.area_power.errors import DomainError
+from ._pack_common import (
+    PACK_FRAME_HEADER as CELL_PACK_HEADER,
+    PACK_FRAME_HEADER_SIZE as CELL_PACK_HEADER_SIZE,
+    PackFrameSpec,
+    is_printable_ascii as _is_printable_text,
+)
 from ._rust_accel import get_rust_accel
 
 CELL_PACK_MAGIC = b"DAFPCELL"
-CELL_PACK_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), artifact_type(u16), body_length(u32)
-CELL_PACK_HEADER_SIZE = CELL_PACK_HEADER.size  # 16 bytes
 
 CELL_PACK_FORMAT = "design-atlas.fp-cells"
 CELL_PACK_FORMAT_VERSION = 2
@@ -55,9 +58,15 @@ MAX_HIER_DEPTH = 8
 MAX_NODE_DEPTH = 16
 COVERAGE_LONG_SIDE = 1024
 
-
-def _is_printable_text(value: str) -> bool:
-    return all(ord(ch) >= 32 and ord(ch) != 127 for ch in value)
+_CELL_FRAME_SPEC = PackFrameSpec(
+    magic=CELL_PACK_MAGIC,
+    label="Cell pack",
+    max_artifact_bytes=MAX_CELL_PACK_ARTIFACT_BYTES,
+    invalid_code="invalid_cell_pack",
+    too_large_code="file_too_large",
+    default_version=1,
+    supported_versions=CELL_PACK_SUPPORTED_VERSIONS,
+)
 
 
 class CellPackNode(BaseModel):
@@ -213,73 +222,24 @@ def compute_chunk_quantization(
 
 
 def pack_frame(artifact_type: int, body: bytes, *, format_version: int = 1) -> bytes:
-    if artifact_type not in (ARTIFACT_TYPE_INDEX, ARTIFACT_TYPE_PART):
-        raise ValueError(f"Unsupported artifact_type: {artifact_type}")
-    if format_version not in CELL_PACK_SUPPORTED_VERSIONS:
-        raise ValueError(f"Unsupported cell pack format_version: {format_version}")
-    frame = CELL_PACK_HEADER.pack(CELL_PACK_MAGIC, format_version, artifact_type, len(body)) + body
-    if len(frame) > MAX_CELL_PACK_ARTIFACT_BYTES:
-        raise DomainError(
-            f"Cell pack artifact exceeds 3.5 MiB limit ({len(frame)} bytes).",
-            code="file_too_large",
-            status_code=413,
-        )
-    return frame
+    return _CELL_FRAME_SPEC.pack(artifact_type, body, format_version=format_version)
 
 
 def unpack_frame_ex(data: bytes) -> tuple[int, int, bytes]:
-    if not data or len(data) < CELL_PACK_HEADER_SIZE:
-        raise DomainError("Cell pack artifact is truncated.", code="invalid_cell_pack", status_code=422)
-    if len(data) > MAX_CELL_PACK_ARTIFACT_BYTES:
-        raise DomainError("Cell pack artifact exceeds 3.5 MiB limit.", code="file_too_large", status_code=413)
-    magic, version, artifact_type, body_len = CELL_PACK_HEADER.unpack_from(data, 0)
-    if magic != CELL_PACK_MAGIC:
-        raise DomainError("Invalid cell pack magic header.", code="invalid_cell_pack", status_code=422)
-    if version not in CELL_PACK_SUPPORTED_VERSIONS:
-        raise DomainError(f"Unsupported cell pack format_version={version}.", code="invalid_cell_pack", status_code=422)
-    if artifact_type not in (ARTIFACT_TYPE_INDEX, ARTIFACT_TYPE_PART):
-        raise DomainError(f"Invalid cell pack artifact_type={artifact_type}.", code="invalid_cell_pack", status_code=422)
-    if body_len != len(data) - CELL_PACK_HEADER_SIZE:
-        raise DomainError("Cell pack body_length header mismatch.", code="invalid_cell_pack", status_code=422)
-    return version, artifact_type, data[CELL_PACK_HEADER_SIZE:]
+    return _CELL_FRAME_SPEC.unpack(data)
 
 
 def unpack_frame(data: bytes) -> tuple[int, bytes]:
-    _, artifact_type, body = unpack_frame_ex(data)
+    _, artifact_type, body = _CELL_FRAME_SPEC.unpack(data)
     return artifact_type, body
 
 
-def _bounded_inflate(compressed: bytes, max_bytes: int) -> bytes:
-    dobj = zlib.decompressobj()
-    try:
-        out = dobj.decompress(compressed, max_bytes + 1)
-        if len(out) > max_bytes or dobj.unconsumed_tail:
-            raise DomainError("Cell pack compressed payload exceeds safety limit.", code="file_too_large", status_code=413)
-        tail = dobj.flush(max_bytes - len(out) + 1)
-        if len(out) + len(tail) > max_bytes:
-            raise DomainError("Cell pack compressed payload exceeds safety limit.", code="file_too_large", status_code=413)
-        return out + tail
-    except zlib.error as exc:
-        raise DomainError("Cell pack zlib stream is corrupt.", code="invalid_cell_pack", status_code=422) from exc
-
-
 def decode_index_artifact(data: bytes) -> CellPackIndex:
-    frame_ver, artifact_type, body = unpack_frame_ex(data)
-    if artifact_type != ARTIFACT_TYPE_INDEX:
-        raise DomainError("Expected cell pack index artifact (artifact_type=1).", code="invalid_cell_pack", status_code=422)
-    raw_json = _bounded_inflate(body, MAX_INDEX_UNCOMPRESSED_BYTES)
-    try:
-        parsed = json.loads(raw_json.decode("utf-8"))
-        idx = CellPackIndex.model_validate(parsed)
-    except Exception as exc:
-        raise DomainError(f"Cell pack index schema validation failed: {exc}", code="invalid_cell_pack", status_code=422) from exc
-    if idx.format_version != frame_ver:
-        raise DomainError(
-            f"Cell pack header format_version={frame_ver} does not match index format_version={idx.format_version}.",
-            code="invalid_cell_pack",
-            status_code=422,
-        )
-    return idx
+    return _CELL_FRAME_SPEC.decode_index(
+        data,
+        CellPackIndex,
+        max_uncompressed_bytes=MAX_INDEX_UNCOMPRESSED_BYTES,
+    )
 
 
 def encode_chunk_block(xs: array, ys: array, sids: array, *, compress_level: int = 6) -> bytes:
@@ -351,25 +311,6 @@ def encode_chunk_block_with_pins(
     cell_bytes = zlib.compress(cell_raw, level=compress_level)
     pin_bytes, pin_raw_len = encode_pin_chunk_block(st, so, compress_level=compress_level)
     return cell_bytes, pin_bytes, pin_raw_len
-
-
-def decode_chunk_block(compressed: bytes, expected_count: int) -> tuple[array, array, array]:
-    expected_bytes = expected_count * 6
-    raw = _bounded_inflate(compressed, expected_bytes)
-    if len(raw) != expected_bytes:
-        raise DomainError("Decoded chunk block byte length mismatch.", code="invalid_cell_pack", status_code=422)
-    n2 = expected_count * 2
-    xs = array("H")
-    ys = array("H")
-    sids = array("H")
-    xs.frombytes(raw[:n2])
-    ys.frombytes(raw[n2 : n2 * 2])
-    sids.frombytes(raw[n2 * 2 :])
-    if sys.byteorder != "little":
-        xs.byteswap()
-        ys.byteswap()
-        sids.byteswap()
-    return xs, ys, sids
 
 
 def _compute_node_coverage_block(

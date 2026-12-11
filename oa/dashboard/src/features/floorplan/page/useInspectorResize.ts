@@ -191,12 +191,9 @@ export function useInspectorResize(params: {
   }, [])
 
   return {
-    customInspectorWidth,
     setCustomInspectorWidth,
     inspectorResizing,
-    workspaceGridEl,
     setWorkspaceGridEl,
-    isUltraWideViewport,
     maxInspectorWidth,
     effectiveInspectorWidth,
     isInspectorWide,
