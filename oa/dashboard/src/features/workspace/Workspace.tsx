@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, FileSearch, FolderKanban, History, Layers3, LogOut, Menu, RefreshCw, Search, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -9,7 +9,8 @@ import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ModuleNavigation } from '@/components/layout/ModuleNavigation'
 import { appUrl } from '@/lib/appUrl'
 import { formatKoNumber as n } from '@/lib/utils'
-import { formatVersionLabel } from '@/lib/versionUtils'
+import { formatEcoOptionLabel, groupVersionsByRevision, revisionGroupKey } from '@/lib/versionUtils'
+import { compareStageKeys } from '@/features/floorplan/designSteps'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
 import { SidebarModeSwitch } from '@/components/layout/SidebarModeSwitch'
 import { SidebarResizer, useSidebarLayout } from '@/components/layout/SidebarResizer'
@@ -17,7 +18,7 @@ import { modeUrl, useDashboardNavigation, useDashboardSidebarState } from '@/lib
 import { useWorkspaceNavigation } from './useWorkspaceNavigation'
 import { useAtlas } from '@/features/atlas/atlasContext'
 import { productionWorkbench, reportDisplayName, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request, workspaceTime as time } from './workspaceApi'
-import type { ReviewCase, WorkspaceEvent, WorkspaceOverview, WorkspacePor, WorkspaceReport, WorkspaceReports, WorkspaceSession, WorkspaceVersions } from './workspaceApi'
+import type { ReviewCase, WorkspaceEvent, WorkspaceOverview, WorkspacePor, WorkspaceReport, WorkspaceReports, WorkspaceSession, WorkspaceVersion, WorkspaceVersions } from './workspaceApi'
 import AIJobsButton from '@/features/ai/AIJobsButton'
 import WorkspaceWorkbench from './WorkspaceWorkbench'
 import WorkspaceDemoBanner from './WorkspaceDemoBanner'
@@ -31,6 +32,46 @@ import './workspace.css'
 
 const itemName = (id: string, families?: string[]) => getSanityItemMeta(id, families).title
 const readLabels = { overview: '프로젝트 현황', versions: '블록 버전', reports: 'Sanity 검사 대장', history: 'PoR 변경 이력' }
+
+type WorkspaceEcoOption = {
+  key: string
+  versionId: string
+  eco: string
+  label: string
+  sortKey: string
+}
+
+function buildWorkspaceEcoOptions(revVersions: WorkspaceVersion[], porVersionId?: string | null): WorkspaceEcoOption[] {
+  const options: WorkspaceEcoOption[] = []
+  for (const item of revVersions) {
+    const isPorVer = Boolean(porVersionId && item.id === porVersionId)
+    const receivedEcos = item.ecos || []
+    if (receivedEcos.length > 1) {
+      for (const ecoItem of receivedEcos) {
+        const ecoVal = ecoItem || ''
+        options.push({
+          key: `${item.id}\0${ecoVal}`,
+          versionId: item.id,
+          eco: ecoVal,
+          label: formatEcoOptionLabel(ecoVal ? [ecoVal] : [], isPorVer),
+          sortKey: ecoVal,
+        })
+      }
+    } else {
+      const ecoVal = receivedEcos[0] || ''
+      const displayEco = item.eco_num?.trim() || ecoVal
+      options.push({
+        key: `${item.id}\0${ecoVal}`,
+        versionId: item.id,
+        eco: ecoVal,
+        label: formatEcoOptionLabel(displayEco ? [displayEco] : [], isPorVer),
+        sortKey: displayEco,
+      })
+    }
+  }
+  options.sort((a, b) => compareStageKeys(a.sortKey, b.sortKey))
+  return options
+}
 function Status({ value }: { value: string }) { return <Badge variant="outline" className={`ws-status ws-status-${value.toLowerCase()}`}><i />{labels[value] || value}</Badge> }
 function Loading({ lines = 3 }: { lines?: number }) { return <div className="ws-skeleton" aria-label="불러오는 중" role="status">{Array.from({ length: lines }, (_, i) => <span key={i} />)}</div> }
 
@@ -82,6 +123,8 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
   const [projectId, setProjectId] = useState(initial.current.get('project') || '')
   const [blockId, setBlockId] = useState(initial.current.get('block') || '')
   const [versionId, setVersionId] = useState(initial.current.get('version') || '')
+  const [selectedNetVer, setSelectedNetVer] = useState('')
+  const [selectedRevKey, setSelectedRevKey] = useState('')
   const [eco, setEco] = useState(initial.current.get('eco') || '')
   const [view, setView] = useState(['overview', 'reports', 'history'].includes(initial.current.get('tab') || '')
     ? initial.current.get('tab')! : initial.current.get('block') ? 'reports' : 'overview')
@@ -121,6 +164,33 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
   const version = versions?.items.find(version => version.id === versionId)
   const por = versions?.por
   const isPor = !!version && por?.version?.id === version.id
+  const versionItems = versions?.items || []
+  const netVersions = useMemo(
+    () => [...new Set(versionItems.map(item => item.net_ver))],
+    [versionItems],
+  )
+  const activeNetVer = version?.net_ver ?? (netVersions.includes(selectedNetVer) ? selectedNetVer : '')
+  const netMatchedVersions = useMemo(
+    () => (activeNetVer ? versionItems.filter(item => item.net_ver === activeNetVer) : []),
+    [versionItems, activeNetVer],
+  )
+  const revisionGroups = useMemo(
+    () => groupVersionsByRevision(netMatchedVersions),
+    [netMatchedVersions],
+  )
+  const activeRevKey = version
+    ? revisionGroupKey(version)
+    : (revisionGroups.some(group => group.key === selectedRevKey) ? selectedRevKey : '')
+  const ecoOptions = useMemo(() => {
+    const revVersions = revisionGroups.find(group => group.key === activeRevKey)?.versions || []
+    return buildWorkspaceEcoOptions(revVersions, por?.version?.id)
+  }, [revisionGroups, activeRevKey, por?.version?.id])
+  const activeEcoOptionKey = useMemo(() => {
+    if (!version) return ''
+    const exact = ecoOptions.find(opt => opt.versionId === version.id && opt.eco === eco)
+    if (exact) return exact.key
+    return ecoOptions.find(opt => opt.versionId === version.id)?.key || ''
+  }, [version, ecoOptions, eco])
   const selectedItem = reports?.groups.find(group => group.item_id === itemId)
   const handleError = useCallback((e: unknown, resource?: keyof typeof readLabels) => {
     if (e instanceof DOMException && e.name === 'AbortError') return
@@ -141,6 +211,9 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
     const scopeChanged = nextProject !== projectId || nextBlock !== blockId || nextVersion !== versionId || nextEco !== eco || nextItem !== itemId
     if (scopeChanged) {
       resetSelection(); setReports(null)
+      if (nextProject !== projectId || nextBlock !== blockId) {
+        setSelectedNetVer(''); setSelectedRevKey('')
+      }
       if (nextBlock !== blockId) setVersions(null)
       setProjectId(nextProject); setBlockId(nextBlock); setVersionId(nextVersion); setEco(nextEco); setItemId(nextItem)
     }
@@ -180,6 +253,11 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
     }).catch(e => { if (!controller.signal.aborted) handleError(e, 'versions') })
     return () => controller.abort()
   }, [blockId, refresh, !!block])
+  useEffect(() => {
+    if (!version) return
+    setSelectedNetVer(version.net_ver)
+    setSelectedRevKey(revisionGroupKey(version))
+  }, [version?.id, version?.net_ver, version?.revision, version?.layout])
   useEffect(() => {
     if (!version) return
     const selectedEco = version.ecos.find(item => (item || '') === eco)
@@ -255,6 +333,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
     setItemId(null); setFamily(''); setStatus(''); setSearch(''); setOffset(0); requestId.current = null
   }
   function chooseProject(id: string) {
+    setSelectedNetVer(''); setSelectedRevKey('')
     if (atlas) {
       closeMobile()
       const params = new URLSearchParams({ page: 'workbench', tab: 'overview' })
@@ -266,6 +345,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
     resetSelection(); setProjectId(id); setBlockId(''); setVersionId(''); setVersions(null); setReports(null); setEco(''); setView('overview'); closeMobile()
   }
   function chooseBlock(id: string) {
+    if (id !== blockId) { setSelectedNetVer(''); setSelectedRevKey('') }
     if (atlas) {
       closeMobile()
       const params = new URLSearchParams({ page: 'workbench', project: projectId })
@@ -291,6 +371,76 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
       return
     }
     resetSelection(); setVersionId(id); setReports(null); setEco(versions?.items.find(version => version.id === id)?.ecos[0] || '')
+  }
+  function applyAtlasVersionSelection(nextVersionId: string, nextEco = '') {
+    if (!atlas) return
+    if (!nextVersionId) {
+      void atlas.selectScope({ projectId, blockId, versionId: '' }).catch(handleError)
+      return
+    }
+    if (nextVersionId === versionId) {
+      if (nextEco !== eco) {
+        resetSelection()
+        setEco(nextEco)
+        setReports(null)
+      }
+      return
+    }
+    if (!nextEco) {
+      void atlas.selectScope({ projectId, blockId, versionId: nextVersionId }).catch(handleError)
+      return
+    }
+    const target = new URL(location.href)
+    for (const [key, value] of Object.entries({ project: projectId, block: blockId, version: nextVersionId, eco: nextEco })) {
+      if (value) target.searchParams.set(key, value); else target.searchParams.delete(key)
+    }
+    for (const key of ['review', 'item', 'snapshot']) target.searchParams.delete(key)
+    void navigateDashboard(target.pathname + target.search, session.user.id).catch(handleError)
+  }
+  function chooseNetVer(nextNetVer: string) {
+    setSelectedNetVer(nextNetVer)
+    if (!nextNetVer) {
+      setSelectedRevKey('')
+      if (versionId) applyAtlasVersionSelection('')
+      return
+    }
+    const matching = versionItems.filter(item => item.net_ver === nextNetVer)
+    const groups = groupVersionsByRevision(matching)
+    if (groups.length === 1) {
+      const onlyGroup = groups[0]
+      setSelectedRevKey(onlyGroup.key)
+      const groupEcos = buildWorkspaceEcoOptions(onlyGroup.versions, por?.version?.id)
+      if (groupEcos.length === 1) {
+        applyAtlasVersionSelection(groupEcos[0].versionId, groupEcos[0].eco)
+        return
+      }
+    } else {
+      setSelectedRevKey('')
+    }
+    if (versionId) applyAtlasVersionSelection('')
+  }
+  function chooseRevKey(nextRevKey: string) {
+    setSelectedRevKey(nextRevKey)
+    if (!nextRevKey) {
+      if (versionId) applyAtlasVersionSelection('')
+      return
+    }
+    const group = revisionGroups.find(item => item.key === nextRevKey)
+    const groupEcos = buildWorkspaceEcoOptions(group?.versions || [], por?.version?.id)
+    if (groupEcos.length === 1) {
+      applyAtlasVersionSelection(groupEcos[0].versionId, groupEcos[0].eco)
+      return
+    }
+    if (versionId) applyAtlasVersionSelection('')
+  }
+  function chooseEcoOption(optionKey: string) {
+    if (!optionKey) {
+      if (versionId) applyAtlasVersionSelection('')
+      return
+    }
+    const option = ecoOptions.find(item => item.key === optionKey)
+    if (!option) return
+    applyAtlasVersionSelection(option.versionId, option.eco)
   }
   function chooseItem(id: string | null) {
     if (id === itemId) return
@@ -368,8 +518,9 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
             <div className="atlas-scope-fields">
               <label>프로젝트<select aria-label="조회 프로젝트" value={projectId} onChange={e => chooseProject(e.target.value)}><option value="">프로젝트 선택</option>{overview.projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
               <label>블록<select aria-label="조회 블록" disabled={!project} value={blockId} onChange={e => chooseBlock(e.target.value)}><option value="">블록 선택</option>{project?.blocks.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-              <label>버전<select aria-label="조회 버전" disabled={!block || !versions?.items.length} value={versionId} onChange={e => chooseVersion(e.target.value)}><option value="">{block && versions && !versions.items.length ? '수신된 버전 없음' : '버전 선택'}</option>{versions?.items.map(item => <option key={item.id} value={item.id}>{formatVersionLabel(item)}</option>)}</select></label>
-              {version?.layout === 'POST' && <label>ECO<select aria-label="조회 ECO" value={eco} onChange={e => { resetSelection(); setEco(e.target.value); setReports(null) }}>{version.ecos.map(value => <option key={value || '__none'} value={value || ''}>{value || 'ECO 없음'}</option>)}</select></label>}
+              <label>NET_VER<select aria-label="조회 NET_VER" disabled={!block || !netVersions.length} value={activeNetVer} onChange={e => chooseNetVer(e.target.value)}><option value="">{block && versions && !versionItems.length ? '수신된 버전 없음' : 'NET_VER 선택'}</option>{netVersions.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+              <label>REVISION<select aria-label="조회 REVISION" disabled={!block || !activeNetVer} value={activeRevKey} onChange={e => chooseRevKey(e.target.value)}><option value="">REVISION 선택</option>{revisionGroups.map(group => <option key={group.key} value={group.key}>{group.label}</option>)}</select></label>
+              <label>ECO_NUM<select aria-label="조회 ECO_NUM" disabled={!block || !activeNetVer || !activeRevKey} value={activeEcoOptionKey} onChange={e => chooseEcoOption(e.target.value)}><option value="">ECO_NUM 선택</option>{ecoOptions.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
             </div>
           </section>
         )}
@@ -383,7 +534,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
           </> : <>
             {!atlas && !reviewing && <div className="ws-block-strip" aria-label="담당 블록 선택">{project.blocks.map(item => <button key={item.id} aria-pressed={blockId === item.id} onClick={() => chooseBlock(item.id)}><Layers3 size={15} />{item.name}</button>)}</div>}
             {production && view === 'reports' && !reviewing && block && <SubmissionIntake key={blockId} blockId={blockId} refresh={refresh} onComplete={() => setRefresh(value => value + 1)} />}
-            {atlas && !block ? <div className="ws-empty"><Layers3 /><h3>{blockId ? '선택한 블록의 로그를 조회할 수 없습니다.' : '조회할 블록을 선택해 주세요.'}</h3><p>위에서 블록을 선택하거나 프로젝트 현황에서 블록을 열어 주세요.</p></div> : !versions || !block ? readErrors.versions ? <div className="ws-empty"><Layers3 /><h3>블록 버전을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <Loading lines={4} /> : !version ? <div className="ws-empty"><FileSearch /><h3>{atlas ? versions.items.length ? versionId ? '선택한 버전의 로그를 조회할 수 없습니다.' : '조회할 버전을 선택해 주세요.' : '수신된 버전이 아직 없습니다.' : '수신된 버전이 아직 없습니다.'}</h3><p>{atlas ? versions.items.length ? 'PoR이나 첫 버전을 자동으로 선택하지 않습니다. 위에서 조회할 버전을 선택해 주세요.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.'}</p></div> : <>
+            {atlas && !block ? <div className="ws-empty"><Layers3 /><h3>{blockId ? '선택한 블록의 로그를 조회할 수 없습니다.' : '조회할 블록을 선택해 주세요.'}</h3><p>위에서 블록을 선택하거나 프로젝트 현황에서 블록을 열어 주세요.</p></div> : !versions || !block ? readErrors.versions ? <div className="ws-empty"><Layers3 /><h3>블록 버전을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <Loading lines={4} /> : !version ? <div className="ws-empty"><FileSearch /><h3>{atlas ? versions.items.length ? versionId ? '선택한 버전의 로그를 조회할 수 없습니다.' : '조회할 버전을 선택해 주세요.' : '수신된 버전이 아직 없습니다.' : '수신된 버전이 아직 없습니다.'}</h3><p>{atlas ? versions.items.length ? 'PoR이나 첫 버전을 자동으로 선택하지 않습니다. 위에서 조회할 NET_VER · REVISION · ECO_NUM을 선택해 주세요.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.'}</p></div> : <>
               {!reviewing && view === 'history' && <PorSummary por={versions.por} canAssign={versions.can_assign_por} />}
               {view === 'history' ? <section className="ws-panel"><header className="ws-panel-header"><div><h2>{block.name} · 변경 기록</h2><p>{demo ? '현재 탭에 저장된 데모 지정 이력' : '최신 50건 · 서버에 저장된 지정 이력'}</p></div><span className="ws-caption">현재 개정 {por?.revision}</span></header>{events.length ? <ol className="ws-history">{events.map(event => <li key={event.id}><div className="ws-history-marker"><Check size={13} /></div><div><header><strong>{event.actor.name}</strong><span>{time(event.at)} · 개정 {event.revision}</span></header><h3>{event.version.net_ver}<span>{event.version.layout}</span></h3><code>{event.version.revision}</code><p>{event.reason}</p></div></li>)}</ol> : readErrors.history ? <div className="ws-empty"><History /><h3>PoR 변경 이력을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <div className="ws-empty"><History /><h3>아직 PoR 지정 이력이 없습니다.</h3><p>{production ? '프로젝트 멤버가 버전을 지정하면 이곳에 기록됩니다.' : '블록 담당자가 버전을 지정하면 이곳에 기록됩니다.'}</p><Button variant="outline" onClick={() => setView('reports')}>버전 목록 보기<ArrowRight size={14} /></Button></div>}</section> : <>
                 {!reviewing && <>{!atlas && <section className="ws-version-bar ws-studio-version-toolbar" aria-label="조회할 버전 선택"><div className="ws-layout-toggle" role="group" aria-label="Layout 단계">{(['PRE', 'POST'] as const).map(layout => <button key={layout} disabled={!versions.items.some(item => item.layout === layout && item.net_ver === version.net_ver)} aria-pressed={version.layout === layout} onClick={() => { const next = versions.items.find(item => item.layout === layout && item.net_ver === version.net_ver); if (next) chooseVersion(next.id) }}>{layout}</button>)}</div><label>NET_VER · REVISION<select aria-label="조회 버전" value={versionId} onChange={e => chooseVersion(e.target.value)}>{versions.items.filter(item => item.layout === version.layout).map(item => <option value={item.id} key={item.id}>{[item.net_ver, item.revision, item.eco_num].filter(Boolean).join(' · ')}</option>)}</select></label>{version.layout === 'POST' && <label>ECO<select aria-label="조회 ECO" value={eco} onChange={e => { resetSelection(); setEco(e.target.value); setReports(null) }}>{version.ecos.map(value => <option key={value || '__none'} value={value || ''}>{value || 'ECO 없음'}</option>)}</select></label>}</section>}
@@ -444,5 +595,5 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout, onDemoAccoun
 }
 
 function PorSummary({ por, canAssign }: { por: WorkspacePor; canAssign: boolean }) {
-  return <section className="ws-por-summary" aria-label="블록의 현재 PoR"><div className="ws-por-summary-label"><Layers3 size={18} /><span>현재 PoR</span><small>개정 {por.revision}</small></div><div>{por.version ? <><strong>{por.version.net_ver}<span>{por.version.layout}</span></strong><code>{por.version.revision}</code></> : <><strong>아직 지정하지 않았습니다.</strong><p>{canAssign ? '아래에서 버전을 선택하고 이 블록의 PoR로 지정하세요.' : '권한이 있는 검토자가 기준 버전을 지정하면 이곳에 표시됩니다.'}</p></>}</div><div className="ws-por-assignee"><span>{por.assigned_by?.name || '지정 대기'}</span><small>{time(por.assigned_at)}</small></div></section>
+  return <section className="ws-por-summary" aria-label="블록의 현재 PoR"><div className="ws-por-summary-label"><Layers3 size={18} /><span>현재 PoR</span><small>개정 {por.revision}</small></div><div>{por.version ? <><strong>{por.version.net_ver}<span>{por.version.layout}{por.version.eco_num ? ` / ${por.version.eco_num}` : ''}</span></strong><code>{por.version.revision}</code></> : <><strong>아직 지정하지 않았습니다.</strong><p>{canAssign ? '아래에서 버전을 선택하고 이 블록의 PoR로 지정하세요.' : '권한이 있는 검토자가 기준 버전을 지정하면 이곳에 표시됩니다.'}</p></>}</div><div className="ws-por-assignee"><span>{por.assigned_by?.name || '지정 대기'}</span><small>{time(por.assigned_at)}</small></div></section>
 }
