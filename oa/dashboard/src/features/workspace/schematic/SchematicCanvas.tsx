@@ -18,47 +18,55 @@ type Props = {
 
 function wireStroke(edge: SchematicEdge, highlighted: boolean): { color: string; dash?: string; width: number } {
   if (edge.signal_state === 'blocked') {
-    return { color: '#dc2626', dash: '6 4', width: highlighted ? 3.2 : 2.3 }
+    return { color: 'var(--sch-blocked)', dash: '6 4', width: highlighted ? 3.2 : 2.3 }
   }
   if (highlighted) {
-    return { color: '#e11d48', width: 3 }
+    return { color: 'var(--sch-ai)', width: 3 }
   }
   if (edge.signal_state === 'clock') {
-    return { color: '#0284c7', width: 2.2 }
+    return { color: 'var(--sch-clock)', width: 2.2 }
   }
   if (edge.signal_state === 'constant_0' || edge.signal_state === 'constant_1') {
-    return { color: '#d97706', width: 2.1 }
+    return { color: 'var(--sch-const)', width: 2.1 }
   }
-  return { color: '#475569', width: 1.7 }
+  return { color: 'var(--sch-wire)', width: 1.7 }
 }
 
-function nodeColors(kind: string): { fill: string; stroke: string; badgeBg: string; text: string } {
+const NODE_COLORS = {
+  fill: 'var(--nk-fill)',
+  stroke: 'var(--nk-stroke)',
+  badgeBg: 'var(--nk-badge)',
+  text: 'var(--nk-text)',
+}
+
+/** 노드 종류 → 팔레트 클래스(schematic.css의 .sch-k-*). 라이트/다크 색은 CSS가 결정한다. */
+function nodeKindClass(kind: string): string {
   switch (kind) {
     case 'PORT_IN':
-      return { fill: '#ecfeff', stroke: '#0891b2', badgeBg: '#cffafe', text: '#155e75' }
+      return 'sch-k-portin'
     case 'PORT_OUT':
     case 'PORT_INOUT':
-      return { fill: '#f0fdf4', stroke: '#16a34a', badgeBg: '#dcfce7', text: '#166534' }
+      return 'sch-k-portout'
     case 'MUX':
-      return { fill: '#fffbeb', stroke: '#d97706', badgeBg: '#fef3c7', text: '#92400e' }
+      return 'sch-k-mux'
     case 'ICG':
-      return { fill: '#eff6ff', stroke: '#2563eb', badgeBg: '#dbeafe', text: '#1e40af' }
+      return 'sch-k-icg'
     case 'FF':
     case 'LATCH':
-      return { fill: '#f5f3ff', stroke: '#7c3aed', badgeBg: '#ede9fe', text: '#5b21b6' }
+      return 'sch-k-ff'
     case 'BUF_CHAIN':
-      return { fill: '#f8fafc', stroke: '#64748b', badgeBg: '#e2e8f0', text: '#334155' }
+      return 'sch-k-chain'
     case 'TIE_HI':
     case 'TIE_LO':
-      return { fill: '#fef3c7', stroke: '#b45309', badgeBg: '#fde68a', text: '#78350f' }
+      return 'sch-k-tie'
     case 'MACRO':
-      return { fill: '#fdf2f8', stroke: '#be185d', badgeBg: '#fce7f3', text: '#831843' }
+      return 'sch-k-macro'
     default:
-      return { fill: '#ffffff', stroke: '#475569', badgeBg: '#f1f5f9', text: '#1e293b' }
+      return 'sch-k-default'
   }
 }
 
-function renderGateShape(item: LaidOutNode, colors: ReturnType<typeof nodeColors>, strokeColor: string, strokeWidth: number) {
+function renderGateShape(item: LaidOutNode, colors: typeof NODE_COLORS, strokeColor: string, strokeWidth: number) {
   const { node, x, y, width: w, height: h } = item
   const k = node.logic_kind
 
@@ -93,7 +101,7 @@ function renderGateShape(item: LaidOutNode, colors: ReturnType<typeof nodeColors
     return (
       <g>
         <rect x={x} y={y} width={bodyW} height={h} rx={6} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} />
-        {k === 'INV' && <circle cx={x + w - r} cy={y + h / 2} r={r} fill="#ffffff" stroke={strokeColor} strokeWidth={strokeWidth} />}
+        {k === 'INV' && <circle cx={x + w - r} cy={y + h / 2} r={r} fill="var(--sch-inv-bubble)" stroke={strokeColor} strokeWidth={strokeWidth} />}
       </g>
     )
   }
@@ -216,22 +224,22 @@ export function SchematicCanvas({
       >
         <defs>
           <pattern id="sch-grid-dots" width="24" height="24" patternUnits="userSpaceOnUse">
-            <circle cx="1.5" cy="1.5" r="1" fill="#e2e8f0" />
+            <circle cx="1.5" cy="1.5" r="1" fill="var(--sch-grid-dot)" />
           </pattern>
           <marker id="sch-arrow-active" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 0 1 L 7 4 L 0 7 z" fill="#475569" />
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--sch-wire)" />
           </marker>
           <marker id="sch-arrow-clock" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 0 1 L 7 4 L 0 7 z" fill="#0284c7" />
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--sch-clock)" />
           </marker>
           <marker id="sch-arrow-const" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 0 1 L 7 4 L 0 7 z" fill="#d97706" />
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--sch-const)" />
           </marker>
           <marker id="sch-arrow-blocked" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 0 1 L 7 4 L 0 7 z" fill="#dc2626" />
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--sch-blocked)" />
           </marker>
           <marker id="sch-arrow-ai" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-            <path d="M 0 1 L 7 4 L 0 7 z" fill="#e11d48" />
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--sch-ai)" />
           </marker>
         </defs>
 
@@ -273,22 +281,22 @@ export function SchematicCanvas({
                   </path>
                   {e.signal_state === 'blocked' && (
                     <g transform={`translate(${routed.midX}, ${routed.midY})`}>
-                      <circle r={9} fill="#fef2f2" stroke="#dc2626" strokeWidth={1.8} />
-                      <text textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700} fill="#dc2626">
+                      <circle r={9} fill="var(--sch-red-bg)" stroke="var(--sch-blocked)" strokeWidth={1.8} />
+                      <text textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700} fill="var(--sch-blocked)">
                         ✕
                       </text>
                     </g>
                   )}
                   {(e.signal_state === 'constant_0' || e.signal_state === 'constant_1') && (
                     <g transform={`translate(${routed.midX}, ${routed.midY})`}>
-                      <rect x={-12} y={-8} width={24} height={15} rx={4} fill="#fef3c7" stroke="#d97706" strokeWidth={1.1} />
-                      <text textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="#92400e">
+                      <rect x={-12} y={-8} width={24} height={15} rx={4} fill="var(--sch-const-bg)" stroke="var(--sch-const)" strokeWidth={1.1} />
+                      <text textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="var(--sch-const-text)">
                         ={e.const_val}
                       </text>
                     </g>
                   )}
                   {!shortNet.startsWith('__CONST_') && (
-                    <text x={routed.labelX} y={routed.labelY} fontSize={9.5} fill="#64748b" className="sch-net-label">
+                    <text x={routed.labelX} y={routed.labelY} fontSize={9.5} fill="var(--sch-text-muted)" className="sch-net-label">
                       {shortNet.length > 18 ? `${shortNet.slice(0, 17)}…` : shortNet}
                     </text>
                   )}
@@ -301,11 +309,11 @@ export function SchematicCanvas({
           <g className="sch-nodes-layer">
             {layout.nodes.map(item => {
               const { node, x, y, width: w, height: h, anchors } = item
-              const colors = nodeColors(node.logic_kind)
+              const colors = NODE_COLORS
               const isSelected = selectedNodeId === node.id
               const isAiRoot = aiRootNodeId === node.id
               const isAiHl = highlightedNodes.has(node.id)
-              const strokeColor = isAiRoot || isAiHl ? '#e11d48' : isSelected ? '#0f172a' : node.is_focus ? '#7c3aed' : colors.stroke
+              const strokeColor = isAiRoot || isAiHl ? 'var(--sch-ai)' : isSelected ? 'var(--sch-sel)' : node.is_focus ? 'var(--sch-focus)' : colors.stroke
               const strokeWidth = isAiRoot || isAiHl || isSelected ? 2.8 : node.is_focus ? 2.4 : 1.6
               const isPort = node.logic_kind.startsWith('PORT_')
               const isChain = node.logic_kind === 'BUF_CHAIN'
@@ -314,7 +322,7 @@ export function SchematicCanvas({
                 <g
                   key={node.id}
                   data-sch-node={node.id}
-                  className={`sch-node${isSelected ? ' sch-node-selected' : ''}${isAiRoot || isAiHl ? ' sch-node-ai-hl' : ''}`}
+                  className={`sch-node ${nodeKindClass(node.logic_kind)}${isSelected ? ' sch-node-selected' : ''}${isAiRoot || isAiHl ? ' sch-node-ai-hl' : ''}`}
                   style={{ cursor: 'pointer' }}
                   onClick={() => onSelectNode(node.id)}
                   onDoubleClick={() => onDoubleClickNode?.(node)}
@@ -327,7 +335,7 @@ export function SchematicCanvas({
                       height={h + 10}
                       rx={10}
                       fill="none"
-                      stroke={isAiRoot || isAiHl ? '#fb7185' : '#a78bfa'}
+                      stroke={isAiRoot || isAiHl ? 'var(--sch-ai-halo)' : 'var(--sch-focus-halo)'}
                       strokeWidth={2}
                       strokeDasharray={isAiRoot ? undefined : '4 3'}
                       opacity={0.9}
@@ -340,24 +348,24 @@ export function SchematicCanvas({
                   <g transform={`translate(${x}, ${y - 9})`}>
                     {isAiRoot && (
                       <g transform="translate(0, -14)">
-                        <rect x={0} y={0} width={66} height={16} rx={4} fill="#e11d48" />
-                        <text x={33} y={8} textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="#ffffff">
+                        <rect x={0} y={0} width={66} height={16} rx={4} fill="var(--sch-ai)" />
+                        <text x={33} y={8} textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="var(--sch-on-accent)">
                           AI 핵심원인
                         </text>
                       </g>
                     )}
                     {!isAiRoot && node.is_root_cause && (
                       <g transform="translate(0, -14)">
-                        <rect x={0} y={0} width={64} height={16} rx={4} fill="#ea580c" />
-                        <text x={32} y={8} textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="#ffffff">
+                        <rect x={0} y={0} width={64} height={16} rx={4} fill="var(--sch-root)" />
+                        <text x={32} y={8} textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="var(--sch-on-accent)">
                           공통 원인
                         </text>
                       </g>
                     )}
                     {node.is_focus && (
                       <g transform={`translate(${isAiRoot || node.is_root_cause ? 70 : 0}, -14)`}>
-                        <rect x={0} y={0} width={54} height={16} rx={4} fill="#7c3aed" />
-                        <text x={27} y={8} textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="#ffffff">
+                        <rect x={0} y={0} width={54} height={16} rx={4} fill="var(--sch-focus)" />
+                        <text x={27} y={8} textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="var(--sch-on-accent)">
                           위반 대상
                         </text>
                       </g>
@@ -382,7 +390,7 @@ export function SchematicCanvas({
                       <text x={x + 38} y={y + 18} fontSize={11} fontWeight={700} fill={colors.text}>
                         {node.short_name}
                       </text>
-                      <text x={x + 38} y={y + 33} fontSize={9.5} fill="#64748b">
+                      <text x={x + 38} y={y + 33} fontSize={9.5} fill="var(--sch-text-muted)">
                         더블클릭으로 펼치기
                       </text>
                     </g>
@@ -392,10 +400,10 @@ export function SchematicCanvas({
                       <text x={x + 12} y={y + 13.5} dominantBaseline="central" fontSize={9} fontWeight={700} fill={colors.text}>
                         {node.logic_kind}
                       </text>
-                      <text x={x + w / 2} y={y + h / 2 - 2} textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700} fill="#0f172a">
+                      <text x={x + w / 2} y={y + h / 2 - 2} textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700} fill="var(--sch-text)">
                         {node.short_name.length > 16 ? `${node.short_name.slice(0, 15)}…` : node.short_name}
                       </text>
-                      <text x={x + w / 2} y={y + h / 2 + 12} textAnchor="middle" fontSize={9} fill="#64748b">
+                      <text x={x + w / 2} y={y + h / 2 + 12} textAnchor="middle" fontSize={9} fill="var(--sch-text-muted)">
                         {node.master.length > 18 ? `${node.master.slice(0, 17)}…` : node.master}
                       </text>
                     </g>
@@ -407,14 +415,14 @@ export function SchematicCanvas({
                     [...anchors.values()].map(anc => {
                       const isClock = anc.pin.role === 'CLOCK'
                       const isBlocked = !!anc.pin.blocked_reason
-                      const dotColor = isBlocked ? '#dc2626' : isClock ? '#0284c7' : '#334155'
+                      const dotColor = isBlocked ? 'var(--sch-blocked)' : isClock ? 'var(--sch-clock)' : 'var(--sch-pin-dot)'
                       return (
                         <g key={anc.pin.name}>
                           {isClock && anc.side === 'left' ? (
                             <polygon
                               points={`${anc.x},${anc.y - 5} ${anc.x + 8},${anc.y} ${anc.x},${anc.y + 5}`}
-                              fill="#e0f2fe"
-                              stroke="#0284c7"
+                              fill="var(--sch-sky-bg)"
+                              stroke="var(--sch-clock)"
                               strokeWidth={1.3}
                             />
                           ) : (
@@ -427,7 +435,7 @@ export function SchematicCanvas({
                             dominantBaseline="central"
                             fontSize={9}
                             fontWeight={isBlocked || isClock ? 700 : 500}
-                            fill={isBlocked ? '#dc2626' : isClock ? '#0369a1' : '#475569'}
+                            fill={isBlocked ? 'var(--sch-blocked)' : isClock ? 'var(--sch-clock-text)' : 'var(--sch-pin-text)'}
                           >
                             {anc.pin.name}
                           </text>
@@ -439,16 +447,16 @@ export function SchematicCanvas({
                   {node.sdc_badges.slice(0, 2).map((badge, idx) => {
                     const bg =
                       badge.kind === 'case_analysis' || badge.kind === 'disable_timing'
-                        ? '#fee2e2'
+                        ? 'var(--sch-red-chip-bg)'
                         : badge.kind === 'clock' || badge.kind === 'generated_clock'
-                          ? '#e0f2fe'
-                          : '#f1f5f9'
+                          ? 'var(--sch-sky-bg)'
+                          : 'var(--sch-hover)'
                     const fg =
                       badge.kind === 'case_analysis' || badge.kind === 'disable_timing'
-                        ? '#b91c1c'
+                        ? 'var(--sch-red-text)'
                         : badge.kind === 'clock' || badge.kind === 'generated_clock'
-                          ? '#0369a1'
-                          : '#334155'
+                          ? 'var(--sch-sky-fg)'
+                          : 'var(--sch-text-2)'
                     const label = badge.label.length > 22 ? `${badge.label.slice(0, 21)}…` : badge.label
                     const bw = Math.max(66, Math.min(156, label.length * 6.2 + 12))
                     return (
