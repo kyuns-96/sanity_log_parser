@@ -31,6 +31,7 @@ import { type BlockageTransformDraft, type HaloResizeDraft } from './canvas/Bloc
 import { resolveEffectiveBlockages } from './canvas/blockageModel'
 import { type PaintedCellItem, type SelectedCellItem } from './canvas/cellPaintOverlay'
 import { useFloorplanImperativeHandle } from './canvas/useFloorplanImperativeHandle'
+import { useFloorplanGlLifecycle } from './canvas/useFloorplanGlLifecycle'
 import { useFloorplanNetRoutesGl } from './canvas/useFloorplanNetRoutesGl'
 import { useFloorplanPackGlRenderers } from './canvas/useFloorplanPackGlRenderers'
 import { useFloorplanCellSelection } from './canvas/useFloorplanCellSelection'
@@ -315,6 +316,26 @@ export function FloorplanCanvas({
   const ctsRendererRef = useRef<CtsOverlayRenderer | null>(null)
   const netRouteGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const netRouteRendererRef = useRef<NetRouteOverlayRenderer | null>(null)
+  const disposeAllGlRenderers = useCallback(() => {
+    cellRendererRef.current?.dispose()
+    cellRendererRef.current = null
+    pinRendererRef.current?.dispose()
+    pinRendererRef.current = null
+    ctsRendererRef.current?.dispose()
+    ctsRendererRef.current = null
+    netRouteRendererRef.current?.dispose()
+    netRouteRendererRef.current = null
+  }, [])
+  const isOffscreenCapture = Boolean(captureStageSize)
+  const { glHibernated, glCanvasEpoch, wakeGlIfHibernated } = useFloorplanGlLifecycle({
+    isOffscreenCapture,
+    hasCellPack: Boolean(cellPackStore),
+    disposeAllGlRenderers,
+    cellGlCanvasRef,
+    pinGlCanvasRef,
+    ctsGlCanvasRef,
+    netRouteGlCanvasRef,
+  })
   const netRouteAbortRef = useRef<AbortController | null>(null)
   const netRouteFetchedBoxRef = useRef<[number, number, number, number] | null>(null)
   const netRouteFetchedViasRef = useRef(false)
@@ -345,7 +366,6 @@ export function FloorplanCanvas({
   const [focusedMatchedPinId, setFocusedMatchedPinId] = useState<string | null>(null)
   const [pinPackRev, setPinPackRev] = useState(0)
   const pinPackRevRafRef = useRef<number | null>(null)
-  const isOffscreenCapture = Boolean(captureStageSize)
   const schedulePinPackRev = useCallback(() => {
     if (isOffscreenCapture || typeof window === 'undefined') {
       setPinPackRev(v => v + 1)
@@ -1915,18 +1935,20 @@ export function FloorplanCanvas({
 
   // Expose live high-DPI canvas snapshot capture (SVG + WebGL2 Cell View + Hard Macro colors + labels)
   const captureFnRef = useRef<CanvasCaptureFn>(async () => null)
-  captureFnRef.current = opts => captureFloorplanCanvasSnapshot({
-    svg: svgRef.current,
-    stage: stageRef.current,
-    cellGlCanvas: cellGlCanvasRef.current,
-    cellPaintCanvas: cellPaintCanvasRef.current,
-    hasCellPaintOverlay: paintedCells.size > 0 || selectedCells.size > 0 || Boolean(highlightedCell),
-    detailCanvas: detailCanvasRef.current,
-    ctsGlCanvas: ctsGlCanvasRef.current,
-    onBeforeGlComposite: () => {
-      cellRendererRef.current?.redrawLast()
-      ctsRendererRef.current?.redrawLast()
-    },
+  captureFnRef.current = async opts => {
+    await wakeGlIfHibernated()
+    return captureFloorplanCanvasSnapshot({
+      svg: svgRef.current,
+      stage: stageRef.current,
+      cellGlCanvas: cellGlCanvasRef.current,
+      cellPaintCanvas: cellPaintCanvasRef.current,
+      hasCellPaintOverlay: paintedCells.size > 0 || selectedCells.size > 0 || Boolean(highlightedCell),
+      detailCanvas: detailCanvasRef.current,
+      ctsGlCanvas: ctsGlCanvasRef.current,
+      onBeforeGlComposite: () => {
+        cellRendererRef.current?.redrawLast()
+        ctsRendererRef.current?.redrawLast()
+      },
     stageSize,
     ctsPackStore,
     ctsView,
@@ -1954,10 +1976,11 @@ export function FloorplanCanvas({
     cellPackStore,
     layers,
     cellHighlightLayers,
-    userBounds: userBounds ?? [],
-    boundAnalyses: boundAnalyses ?? new Map(),
-    showUserBoundViolations: Boolean(showUserBoundViolations),
-  }, opts)
+      userBounds: userBounds ?? [],
+      boundAnalyses: boundAnalyses ?? new Map(),
+      showUserBoundViolations: Boolean(showUserBoundViolations),
+    }, opts)
+  }
 
   const canvasAuxRef = useRef({
     vtFilterMode,
@@ -2183,15 +2206,6 @@ export function FloorplanCanvas({
     paintedCellsRef,
   })
 
-  useEffect(() => {
-    return () => {
-      cellRendererRef.current?.dispose()
-      cellRendererRef.current = null
-      ctsRendererRef.current?.dispose()
-      ctsRendererRef.current = null
-    }
-  }, [])
-
   const ctsActive = Boolean(ctsPackStore && ctsView?.enabled)
   const ctsBoundByName = useMemo(
     () => (ctsPackStore ? new Map(ctsPackStore.index.bounds.map(b => [b.name, b])) : null),
@@ -2343,6 +2357,7 @@ export function FloorplanCanvas({
   }, [isOffscreenCapture, ctsPackStore, cellNamePackStore, cellPackStore, ctsView?.enabled, ctsView?.selectedSinkIdx, ctsLongestSinksActive, ctsHoveredSinkIdx, ctsLongestPaths])
 
   useLayoutEffect(() => {
+    if (glHibernated) return
     const canvas = ctsGlCanvasRef.current
     if (!canvas) return
     if (!ctsPackStore || !ctsView || (!ctsView.enabled && !ctsLongestSinksActive)) {
@@ -2369,7 +2384,7 @@ export function FloorplanCanvas({
       longestPathSinkScale: ctsLongestPathSinkScale,
       focusedLongestClockId,
     })
-  }, [ctsPackStore, ctsView, ctsLongestSinksActive, ctsLongestPathSinkClockMap, ctsLongestPathSinkScale, focusedLongestClockId, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom, isDarkTheme])
+  }, [ctsPackStore, ctsView, ctsLongestSinksActive, ctsLongestPathSinkClockMap, ctsLongestPathSinkScale, focusedLongestClockId, ctsSubtreeNodeIds, ctsHoveredNodeId, ctsHoveredSinkIdx, stageSize.w, stageSize.h, vbX, vbY, vbW, vbH, view.zoom, isDarkTheme, glHibernated, glCanvasEpoch])
 
   // ── Data Routes (DAFPNET1) WebGL2 overlay lifecycle, LOD loader & GPU draw ──
   const {
@@ -2382,6 +2397,8 @@ export function FloorplanCanvas({
     netRouteLodMaxWidthUm,
     focusNetRouteBbox,
   } = useFloorplanNetRoutesGl({
+    glHibernated,
+    glCanvasEpoch,
     dw,
     netRouteMode,
     vbW,
@@ -2523,6 +2540,8 @@ export function FloorplanCanvas({
     pinMarkerScale,
     highlightedCellResolution,
   } = useFloorplanPackGlRenderers({
+    glHibernated,
+    glCanvasEpoch,
     cellPackStore,
     cellRendererRef,
     setCellRenderMode,
@@ -3521,6 +3540,8 @@ export function FloorplanCanvas({
 
         <FloorplanStageOverlays
           cellPackStore={cellPackStore}
+          glHibernated={glHibernated}
+          glCanvasEpoch={glCanvasEpoch}
           cellGlCanvasRef={cellGlCanvasRef}
           detailCanvasRef={detailCanvasRef}
           cellPaintCanvasRef={cellPaintCanvasRef}

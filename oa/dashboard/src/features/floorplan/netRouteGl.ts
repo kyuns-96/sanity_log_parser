@@ -669,9 +669,11 @@ export class NetRouteOverlayRenderer {
   private lastRenderData: NetRouteRenderBuffer | null = null
   private lastRenderParams: NetRouteRenderParams | null = null
   public lastDrawMs = 0
+  private contextLost = false
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
+    let hadWebGlBinding = false
     try {
       const gl = canvas.getContext('webgl2', {
         alpha: true,
@@ -684,6 +686,11 @@ export class NetRouteOverlayRenderer {
       })
       if (!gl) {
         this.use2d = true
+        return
+      }
+      hadWebGlBinding = true
+      if (gl.isContextLost()) {
+        this.contextLost = true
         return
       }
       const multiDrawInstancedExt = gl.getExtension(
@@ -759,16 +766,21 @@ export class NetRouteOverlayRenderer {
         },
       }
     } catch {
-      this.use2d = true
+      this.use2d = !hadWebGlBinding
+      if (hadWebGlBinding) this.contextLost = true
     }
   }
 
   public isWebGl2(): boolean {
-    return this.glState !== null && !this.use2d
+    return this.glState !== null && !this.use2d && !this.contextLost
   }
 
   public clear(): void {
     this.lastRenderData = null
+    if (this.contextLost || (this.glState && this.glState.gl.isContextLost())) {
+      this.contextLost = true
+      return
+    }
     if (this.glState) {
       const { gl } = this.glState
       gl.viewport(0, 0, this.canvas.width, this.canvas.height)
@@ -893,6 +905,10 @@ export class NetRouteOverlayRenderer {
   public render(data: NetRouteRenderBuffer | null, params: NetRouteRenderParams): void {
     this.lastRenderData = data
     this.lastRenderParams = params
+    if (this.contextLost || (this.glState && this.glState.gl.isContextLost())) {
+      this.contextLost = true
+      return
+    }
     const t0 = performance.now()
     let dpr = Math.min(2, window.devicePixelRatio || 1)
     let fbW = Math.max(1, Math.round(params.width * dpr))
@@ -1185,16 +1201,22 @@ export class NetRouteOverlayRenderer {
   public dispose(): void {
     this.lastRenderData = null
     this.lastRenderParams = null
-    if (!this.glState) return
-    const { gl, wireProg, viaProg, wireVao, wireBuf, viaVao, viaBuf } = this.glState
-    gl.deleteBuffer(wireBuf)
-    gl.deleteBuffer(viaBuf)
-    gl.deleteVertexArray(wireVao)
-    gl.deleteVertexArray(viaVao)
-    gl.deleteProgram(wireProg)
-    gl.deleteProgram(viaProg)
-    try { gl.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* ignore */ }
-    this.glState = null
+    if (this.glState) {
+      const { gl, wireProg, viaProg, wireVao, wireBuf, viaVao, viaBuf } = this.glState
+      gl.deleteBuffer(wireBuf)
+      gl.deleteBuffer(viaBuf)
+      gl.deleteVertexArray(wireVao)
+      gl.deleteVertexArray(viaVao)
+      gl.deleteProgram(wireProg)
+      gl.deleteProgram(viaProg)
+      try { gl.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* ignore */ }
+      this.glState = null
+    }
+    try {
+      this.canvas.width = 0
+      this.canvas.height = 0
+    } catch { /* ignore */ }
+    this.contextLost = true
     this.uploadedBuffer = null
     this.wireBuckets = []
     this.viaBuckets = []

@@ -6,6 +6,7 @@ import { fetchJson, parseApiResponse, type ResponseFormat } from '@/lib/fetchJso
 import { clearSliceCache, setSliceCacheUser } from '@/features/floorplan/sliceCacheIdb'
 
 const AUTH_MODE_HINT_KEY = 'atlas-auth-mode-hint'
+const BOOT_AUTH_TIMEOUT_MS = 15_000
 
 function readAuthModeHint(): string {
   try {
@@ -73,6 +74,11 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
   useEffect(() => {
     if (!enabled) return
     const controller = new AbortController()
+    let timedOut = false
+    const bootTimer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, BOOT_AUTH_TIMEOUT_MS)
     pending.current.add(controller)
     setChecking(true); setError('')
 
@@ -92,7 +98,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
     void (async () => {
       try {
         const cfg = await configPromise
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted && !timedOut) return
         if (!validAuthConfig(cfg)) {
           writeAuthModeHint('')
           throw new DashboardRequestError('AUTH_CONFIG', 503)
@@ -102,13 +108,13 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
           bootSessionHandledForConfig.current = cfg
           setConfig(cfg)
           const sessOutcome = await speculativeSession
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted && !timedOut) return
           if (sessOutcome.ok) {
             if (sessOutcome.value.auth_method !== cfg.mode) throw new DashboardRequestError('AUTH_INVALID_RESULT', 503)
             setSession(sessOutcome.value); setError(''); setAccountProblem(false)
           } else {
             const err = sessOutcome.err
-            if (err instanceof DOMException && err.name === 'AbortError') return
+            if (!timedOut && err instanceof DOMException && err.name === 'AbortError') return
             setSession(null); setToken('')
             setAccountProblem(err instanceof DashboardRequestError && (err.code === 'ACCOUNT_NOT_LINKED' || err.code === 'ACCOUNT_DISABLED'))
             setError(err instanceof DashboardRequestError && err.status === 401 ? '' : message(err))
@@ -118,16 +124,20 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
           setConfig(cfg)
         }
       } catch (err) {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted || timedOut) {
           setError(message(err))
           setChecking(false)
         }
       } finally {
+        clearTimeout(bootTimer)
         pending.current.delete(controller)
       }
     })()
 
-    return () => controller.abort()
+    return () => {
+      clearTimeout(bootTimer)
+      controller.abort()
+    }
   }, [enabled, retryCount])
 
   useEffect(() => () => abortRequests(), [enabled, abortRequests])
@@ -206,18 +216,31 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
     if (bootSessionHandledForConfig.current === config) return
     if (config.mode === 'local_token' && !token) { setChecking(false); return }
     let active = true
+    let timedOut = false
+    const controller = new AbortController()
+    const bootTimer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, BOOT_AUTH_TIMEOUT_MS)
     setChecking(true)
-    request<Session>('/api/session').then(value => {
+    request<Session>('/api/session', undefined, false, controller.signal).then(value => {
       if (!active) return
       if (value.auth_method !== config.mode) throw new DashboardRequestError('AUTH_INVALID_RESULT', 503)
       setSession(value); setError(''); setAccountProblem(false)
     }).catch(error => {
-      if (!active || error instanceof DOMException && error.name === 'AbortError') return
+      if (!active || (!timedOut && error instanceof DOMException && error.name === 'AbortError')) return
       setSession(null); setToken('')
       setAccountProblem(error instanceof DashboardRequestError && (error.code === 'ACCOUNT_NOT_LINKED' || error.code === 'ACCOUNT_DISABLED'))
       setError(config.mode === 'sso' && error instanceof DashboardRequestError && error.status === 401 ? '' : message(error))
-    }).finally(() => { if (active) setChecking(false) })
-    return () => { active = false }
+    }).finally(() => {
+      clearTimeout(bootTimer)
+      if (active) setChecking(false)
+    })
+    return () => {
+      active = false
+      clearTimeout(bootTimer)
+      controller.abort()
+    }
   }, [enabled, config, token, request])
 
   const loginWithToken = (value: string) => {
