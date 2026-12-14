@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>2. Sanity 검토 · AI 판단 및 회로도 가이드 | Design Atlas</title>
+<!-- Confluence 권장 페이지 제목: 2. Sanity 검토 · AI 판단 및 회로도 가이드 | Confluence HTML 매크로({html})에 전체를 그대로 붙여넣으세요. (인라인 스크립트 미사용, GitHub Raw 이미지 자동 로드) -->
+<style>
+  html { scroll-behavior: smooth; }
+  .da-tutorial {
+    --da-ink: #172033;
+    --da-mute: #526077;
+    --da-line: #d6deeb;
+    --da-bg: #eef2f7;
+    --da-card: #ffffff;
+    --da-soft: #f6f8fc;
+    --da-accent: #1d5bbf;
+    --da-accent-bg: #eaf1fe;
+    --da-accent-line: #bfd3f8;
+    --da-code-bg: #121826;
+    box-sizing: border-box;
+    background: var(--da-bg);
+    color: var(--da-ink);
+    font: 14.5px/1.62 "Pretendard", "Noto Sans KR", "Malgun Gothic", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    word-break: keep-all;
+    padding: 20px 24px 56px;
+    border-radius: 10px;
+  }
+  .da-tutorial *, .da-tutorial *::before, .da-tutorial *::after { box-sizing: border-box; }
+  .da-tutorial .da-suite-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: 1860px;
+    margin: 0 auto 16px;
+    background: var(--da-card);
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    padding: 9px 12px;
+  }
+  .da-tutorial .da-suite-tab {
+    padding: 5px 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--da-mute);
+    text-decoration: none;
+    border: 1px solid transparent;
+  }
+  .da-tutorial .da-suite-tab:hover {
+    background: var(--da-soft);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-suite-tab.is-active {
+    background: var(--da-accent-bg);
+    border-color: var(--da-accent-line);
+    color: var(--da-accent);
+  }
+  .da-tutorial .da-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 24px;
+    max-width: 1860px;
+    margin: 0 auto;
+    align-items: start;
+  }
+  .da-tutorial .da-main { min-width: 0; }
+  .da-tutorial .da-toc {
+    position: sticky;
+    top: 52px;
+    background: var(--da-card);
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    padding: 14px 12px;
+    max-height: calc(100vh - 68px);
+    overflow-y: auto;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+  }
+  .da-tutorial .da-toc-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 6px 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--da-line);
+  }
+  .da-tutorial .da-toc-title {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--da-ink);
+  }
+  .da-tutorial .da-toc-top {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--da-accent);
+    background: var(--da-accent-bg);
+    padding: 2px 8px;
+    border-radius: 999px;
+    text-decoration: none;
+  }
+  .da-tutorial .da-toc-pages {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--da-line);
+  }
+  .da-tutorial .da-toc-page {
+    display: block;
+    padding: 4px 7px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--da-mute);
+    background: var(--da-soft);
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .da-tutorial .da-toc-page:hover {
+    background: var(--da-accent-bg);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-toc-page.is-active {
+    background: #172033;
+    color: #ffffff;
+  }
+  .da-tutorial .da-toc-group { margin-bottom: 5px; }
+  .da-tutorial .da-toc-ch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--da-ink);
+    text-decoration: none;
+    line-height: 1.35;
+  }
+  .da-tutorial .da-toc-ch:hover {
+    background: var(--da-accent-bg);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-toc-cnt {
+    flex: none;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--da-mute);
+    background: #eef2f7;
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+  .da-tutorial .da-toc-subs {
+    margin: 2px 0 6px 10px;
+    padding-left: 8px;
+    border-left: 2px solid #e2e8f0;
+  }
+  .da-tutorial .da-toc-sub {
+    display: block;
+    padding: 3.5px 7px;
+    font-size: 12px;
+    line-height: 1.36;
+    color: var(--da-mute);
+    text-decoration: none;
+    border-radius: 5px;
+    font-weight: 500;
+  }
+  .da-tutorial .da-toc-sub:hover {
+    background: var(--da-accent-bg);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-hero {
+    background: #172033;
+    color: #ffffff;
+    border-radius: 10px;
+    padding: 22px 26px;
+    margin-bottom: 14px;
+  }
+  .da-tutorial .da-hero-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  .da-tutorial .da-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    color: #dbeafe;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .da-tutorial .da-hero h1 {
+    margin: 0 0 10px;
+    font-size: 24px;
+    line-height: 1.3;
+    color: #ffffff;
+  }
+  .da-tutorial .da-intro-list {
+    margin: 0;
+    padding-left: 18px;
+    color: #d5deef;
+    font-size: 13.5px;
+  }
+  .da-tutorial .da-intro-list li { margin: 3px 0; }
+  .da-tutorial .da-intro-list a { color: #93c5fd; }
+  .da-tutorial .da-intro-list .da-code {
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+  }
+  .da-tutorial .da-feat-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin: 10px 0 6px;
+  }
+  .da-tutorial .da-feat-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 16px 18px;
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    background: var(--da-soft);
+    color: var(--da-ink);
+    text-decoration: none;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .da-tutorial .da-feat-card:hover {
+    border-color: var(--da-accent);
+    background: #ffffff;
+    text-decoration: none;
+  }
+  .da-tutorial .da-feat-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .da-tutorial .da-feat-num {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--da-accent-bg);
+    color: var(--da-accent);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .da-tutorial .da-feat-card h3 {
+    margin: 0 0 6px;
+    font-size: 16px;
+    color: #0f172a;
+  }
+  .da-tutorial .da-feat-card p {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--da-mute);
+    line-height: 1.5;
+  }
+  .da-tutorial .da-feat-go {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--da-accent);
+  }
+  .da-tutorial .da-quickbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    background: var(--da-card);
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    padding: 11px 15px;
+    margin-bottom: 18px;
+  }
+  .da-tutorial .da-quickbar-lbl {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--da-mute);
+    margin-right: 4px;
+  }
+  .da-tutorial .da-chip-link {
+    display: inline-block;
+    padding: 4px 10px;
+    border: 1px solid var(--da-line);
+    border-radius: 999px;
+    background: var(--da-soft);
+    color: var(--da-ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .da-tutorial .da-chip-link:hover {
+    background: var(--da-accent-bg);
+    border-color: var(--da-accent-line);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-sec {
+    background: var(--da-card);
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    padding: 20px 24px;
+    margin-bottom: 18px;
+    scroll-margin-top: 56px;
+  }
+  .da-tutorial .da-sec-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .da-tutorial .da-sec-head > h2 {
+    margin: 0;
+    font-size: 18.5px;
+    color: var(--da-ink);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .da-tutorial .da-sec-bar {
+    display: inline-block;
+    width: 4px;
+    height: 18px;
+    border-radius: 2px;
+    background: var(--da-accent);
+    flex: none;
+  }
+  .da-tutorial .da-sec-jumps, .da-tutorial .da-sec-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .da-tutorial .da-sec-foot {
+    justify-content: flex-end;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #e6ecf5;
+  }
+  .da-tutorial .da-step-btn {
+    display: inline-block;
+    padding: 3px 10px;
+    border: 1px solid var(--da-line);
+    border-radius: 6px;
+    background: #ffffff;
+    color: var(--da-mute);
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .da-tutorial .da-step-btn:hover {
+    background: var(--da-accent-bg);
+    border-color: var(--da-accent-line);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-step-btn.is-top {
+    background: var(--da-soft);
+    color: var(--da-accent);
+  }
+  .da-tutorial .da-sub-list {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 14px;
+    margin-top: 12px;
+  }
+  .da-tutorial .da-card {
+    background: var(--da-soft);
+    border: 1px solid var(--da-line);
+    border-radius: 8px;
+    padding: 15px 18px;
+    scroll-margin-top: 56px;
+  }
+  .da-tutorial .da-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .da-tutorial .da-card-head > h3 {
+    margin: 0;
+    font-size: 15.5px;
+    color: #0f172a;
+  }
+  .da-tutorial .da-card-top {
+    flex: none;
+    font-size: 11.5px;
+    color: var(--da-mute);
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .da-tutorial p { margin: 6px 0 8px; }
+  .da-tutorial ul, .da-tutorial ol { margin: 6px 0 10px; padding-left: 20px; }
+  .da-tutorial li { margin: 3px 0; }
+  .da-tutorial a { color: var(--da-accent); text-decoration: none; font-weight: 600; }
+  .da-tutorial a:hover { text-decoration: underline; }
+  .da-tutorial .da-ui {
+    display: inline-block;
+    padding: 0 6px;
+    margin: 0 1px;
+    border: 1px solid #c5d2e6;
+    border-radius: 5px;
+    background: #ffffff;
+    color: #0f172a;
+    font-weight: 600;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .da-tutorial .da-code, .da-tutorial code {
+    font-family: "Geist Mono", "JetBrains Mono", "D2Coding", Consolas, monospace;
+    font-size: 12.5px;
+    background: #e9eef6;
+    color: #162033;
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+  .da-tutorial .da-pre {
+    background: var(--da-code-bg);
+    color: #e5ecf6;
+    padding: 12px 15px;
+    border-radius: 8px;
+    overflow-x: auto;
+    margin: 8px 0 12px;
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .da-tutorial .da-pre code {
+    background: transparent;
+    color: inherit;
+    padding: 0;
+  }
+  .da-tutorial .da-click {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin: 8px 0;
+    padding: 8px 12px;
+    background: var(--da-accent-bg);
+    border: 1px solid var(--da-accent-line);
+    border-left: 4px solid var(--da-accent);
+    border-radius: 6px;
+    font-size: 13.5px;
+  }
+  .da-tutorial .da-click > strong {
+    flex: none;
+    color: #163e8c;
+    font-size: 12px;
+    background: #dbeafe;
+    padding: 1px 7px;
+    border-radius: 4px;
+  }
+  .da-tutorial .da-callout {
+    margin: 10px 0;
+    padding: 10px 14px;
+    background: #fff8eb;
+    border: 1px solid #f2d7a6;
+    border-left: 4px solid #d97706;
+    border-radius: 6px;
+    font-size: 13.5px;
+  }
+  .da-tutorial .da-media {
+    margin: 8px 0 10px;
+    padding: 8px;
+    background: #ffffff;
+    border: 1px solid var(--da-line);
+    border-radius: 8px;
+  }
+  .da-tutorial .da-media img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 5px;
+  }
+  .da-tutorial .da-tbl-wrap { overflow-x: auto; margin: 8px 0 12px; }
+  .da-tutorial table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    background: #ffffff;
+  }
+  .da-tutorial th, .da-tutorial td {
+    border: 1px solid var(--da-line);
+    padding: 8px 11px;
+    text-align: left;
+    vertical-align: top;
+  }
+  .da-tutorial th {
+    background: #f1f5fb;
+    font-weight: 700;
+    color: #24324a;
+    white-space: nowrap;
+  }
+  @media print {
+    .da-tutorial { background: #ffffff; padding: 0; }
+    .da-tutorial .da-toc, .da-tutorial .da-suite-nav, .da-tutorial .da-quickbar, .da-tutorial .da-sec-jumps, .da-tutorial .da-sec-foot { display: none; }
+    .da-tutorial .da-layout { display: block; }
+    .da-tutorial .da-sec, .da-tutorial .da-card { break-inside: avoid; }
+  }
+</style>
+</head>
+<body style="margin:0;background:#eef2f7;">
+<div id="da-top" class="da-tutorial">
+  <nav class="da-suite-nav" aria-label="전체 가이드 페이지 이동">
+    <a class="da-suite-tab" href="00_main.html">메인 · 시작하기</a><a class="da-suite-tab" href="01_versions.html">1. 버전 · 업로드</a><a class="da-suite-tab is-active" href="02_sanity.html">2. Sanity · 회로도</a><a class="da-suite-tab" href="03_area_power.html">3. Area · Power</a><a class="da-suite-tab" href="04_timing.html">4. Timing · STA</a><a class="da-suite-tab" href="05_floorplan.html">5. Floorplan 리뷰</a><a class="da-suite-tab" href="06_top_planning.html">6. TOP Planning</a>
+  </nav>
+  <div class="da-layout">
+    <main class="da-main">
+      <header class="da-hero">
+        <div class="da-hero-top">
+          <span class="da-badge">2. Sanity · 회로도</span>
+          <span class="da-badge">1920×1080 Desktop · GitHub 이미지 연동</span>
+        </div>
+        <h1>2. Sanity 검토 · AI 판단 및 회로도 가이드</h1>
+        <ul class="da-intro-list"><li>화면 경로: 왼쪽 사이드바 <span class="da-ui">Sanity 검토』 (<code class="da-code">/?page=workbench</code>) · 『Sanity 수신 대장</span> (<code class="da-code">/?page=review</code>).</li><li>핵심 목표: <strong>AI의 초기 로그 분류·그룹 판정 제안과 사람의 확정 근거를 DB에 축적해 다음 보고서 판단에 활용</strong>합니다.</li></ul>
+      </header>
+      <nav class="da-quickbar" aria-label="빠른 챕터 이동">
+        <span class="da-quickbar-lbl">이 페이지 목차</span>
+        <a class="da-chip-link" href="#sec-0">1. 보고서 접수 확인과 검사 대장 진입</a><a class="da-chip-link" href="#sec-1">2. 2단계 AI · 사람 협업 판단 순환</a><a class="da-chip-link" href="#sec-2">3. GCA 게이트 레벨 회로도 및 AI 원인 분석</a>
+      </nav>
+      <section id="sec-0" class="da-sec">
+<div class="da-sec-head">
+<h2><span class="da-sec-bar"></span>1. 보고서 접수 확인과 검사 대장 진입</h2>
+<div class="da-sec-jumps"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-1">2. 2단계 AI · 사람 협업 판단 순환 →</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</div>
+<div class="da-sub-list">
+<article id="sec-0-1" class="da-card">
+<div class="da-card-head"><h3>1-1. Sanity 수신 대장 조회 및 범위 확정</h3><a class="da-card-top" href="#sec-0">↑ 장 상단</a></div>
+<figure class="da-media"><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-01-intake-ledger.gif" alt="da-02-01-intake-ledger.gif" loading="lazy" /></figure>
+<div class="da-click"><strong>클릭</strong><span>왼쪽 사이드바 <span class="da-ui">Sanity 수신 대장</span> → 프로젝트·블록·<code class="da-code">NET_VER</code>·<code class="da-code">REVISION</code> 선택 → 보고서 행 클릭</span></div>
+<p class="da-desc"><strong>설명:</strong> 제출된 Sanity 보고서의 점검 항목·도구·원본 검사 결과·레코드 수·ECO 요약과 파싱 필드를 오른쪽 상세 패널에서 확인합니다. 토큰 없이 접수된 제출 묶음은 현재 블록 OWNER가 예상 범위·누락·제외 사유를 확정한 뒤 공개됩니다.</p>
+</article>
+<article id="sec-0-2" class="da-card">
+<div class="da-card-head"><h3>1-2. 검사 대장과 항목별 검토 현황</h3><a class="da-card-top" href="#sec-0">↑ 장 상단</a></div>
+<figure class="da-media"><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-02-workbench-ledger.gif" alt="da-02-02-workbench-ledger.gif" loading="lazy" /></figure>
+<div class="da-click"><strong>클릭</strong><span>왼쪽 사이드바 <span class="da-ui">Sanity 검토』 → 『검사 대장</span> 탭 → <code class="da-code">NET_VER</code> · <code class="da-code">REVISION</code> · <code class="da-code">ECO</code> 선택 → <span class="da-ui">Sanity 항목 현황』 행 클릭 → 보고서 표 우측 『검토 시작</span> (진행 중 AI 작업 조회는 상단 <span class="da-ui">내 AI 작업</span>)</span></div>
+<p class="da-desc"><strong>설명:</strong> <span class="da-ui">Sanity 항목 현황』 표는 각 항목의 진행 상태(<code class="da-code">미제출</code> · <code class="da-code">시작 전</code> · <code class="da-code">검토 중</code> · <code class="da-code">재검토 필요</code> · <code class="da-code">검토 완료</code>), 도구 결과, 사람 확정 판정 비율을 한 줄 막대로 요약합니다. 항목을 눌러 보고서를 고른 뒤 『검토 시작</span>으로 워크벤치에 진입합니다.</p>
+</article>
+</div>
+<div class="da-sec-foot"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-1">2. 2단계 AI · 사람 협업 판단 순환 →</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</section><section id="sec-1" class="da-sec">
+<div class="da-sec-head">
+<h2><span class="da-sec-bar"></span>2. 2단계 AI · 사람 협업 판단 순환</h2>
+<div class="da-sec-jumps"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-0">← 1. 보고서 접수 확인과 검사 대장 진입</a><a class="da-step-btn" href="#sec-2">3. GCA 게이트 레벨 회로도 및 AI 원인 분석 →</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</div>
+<div class="da-sub-list">
+<article id="sec-1-1" class="da-card">
+<div class="da-card-head"><h3>2-1. 1단계: AI 초기 로그 분류와 사람의 그룹 확정</h3><a class="da-card-top" href="#sec-1">↑ 장 상단</a></div>
+<figure class="da-media"><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-03-ai-clustering.gif" alt="da-02-03-ai-clustering.gif" loading="lazy" /></figure>
+<div class="da-click"><strong>클릭</strong><span><span class="da-ui">AI로 그룹 만들기』(재실행은 『AI로 그룹 다시 만들기</span>) → 그룹 선택·로그 이동/분리/병합 및 <span class="da-ui">근거 수정』 → 상단 『분류 확정 · 판정 시작</span></span></div>
+<p class="da-desc"><strong>설명:</strong> 전체 파싱 로그와 관련 확정 사례를 분석해 AI가 초기 그룹·이름·요약·상세 분류 근거(&quot;왜 함께 묶었는가&quot;)를 제안합니다. 담당자는 대표 로그(<code class="da-code">원문 보기</code>)를 대조하며 구성을 조정하고 <span class="da-ui">분류 확정 · 판정 시작</span>으로 1단계를 확정합니다.</p>
+</article>
+<article id="sec-1-2" class="da-card">
+<div class="da-card-head"><h3>2-2. 2단계: 그룹별 AI 판정 제안과 규칙 예외 기록</h3><a class="da-card-top" href="#sec-1">↑ 장 상단</a></div>
+<figure class="da-media"><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-04-group-judgment.gif" alt="da-02-04-group-judgment.gif" loading="lazy" /></figure>
+<div class="da-click"><strong>클릭</strong><span>확정 그룹 선택 → 오른쪽 <span class="da-ui">AI 판정 제안』 확인 → 최종 판정(<code class="da-code">PASS</code> / <code class="da-code">FAIL</code> / <code class="da-code">보류</code>) 및 판정 근거 입력 → 필요 시 『이번 판정을 규칙 예외로 기록</span> 체크 후 저장</span></div>
+<p class="da-desc"><strong>설명:</strong> 확정 그룹 전체 근거와 승인된 점검 기준·과거 확정 사례(FAIL 반례 포함)를 바탕으로 AI가 판정과 이유를 제안합니다. 특정 설계 조건에서 일반 규칙과 다르게 허용한 경우에는 <strong><span class="da-ui">이번 판정을 규칙 예외로 기록</span></strong>을 켜 <strong>대상 규칙 · 예외 사유 · 성립 조건</strong>을 함께 남깁니다(보류에는 예외를 기록하지 않음).</p>
+</article>
+<article id="sec-1-3" class="da-card">
+<div class="da-card-head"><h3>2-3. 확정 근거를 다음 AI 판단에 등록하기</h3><a class="da-card-top" href="#sec-1">↑ 장 상단</a></div>
+<figure class="da-media"><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-05-evidence-toggle.gif" alt="da-02-05-evidence-toggle.gif" loading="lazy" /></figure>
+<div class="da-click"><strong>클릭</strong><span>확정된 그룹의 <span class="da-ui">분류 근거 AI 등록』 / 『판정 근거 AI 등록</span> 슬라이드 스위치 켜기</span></div>
+<p class="da-desc"><strong>설명:</strong> 두 스위치의 기본값은 꺼짐이며, <strong>사용자가 직접 스위치를 켠 확정 근거만</strong> 다른 블록·버전·ECO 보고서의 AI 참고 후보로 공유됩니다. 공유 시에도 과거 로그 원문(<code class="da-code">raw</code>)은 제외하고 사람이 확정한 그룹명·근거·판정·예외 조건·출처만 공유 지식 DTO로 안전하게 전달합니다.</p>
+</article>
+</div>
+<div class="da-sec-foot"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-0">← 1. 보고서 접수 확인과 검사 대장 진입</a><a class="da-step-btn" href="#sec-2">3. GCA 게이트 레벨 회로도 및 AI 원인 분석 →</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</section><section id="sec-2" class="da-sec">
+<div class="da-sec-head">
+<h2><span class="da-sec-bar"></span>3. GCA 게이트 레벨 회로도 및 AI 원인 분석</h2>
+<div class="da-sec-jumps"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-1">← 2. 2단계 AI · 사람 협업 판단 순환</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</div>
+<div class="da-sub-list">
+<article id="sec-2-1" class="da-card">
+<div class="da-card-head"><h3>3-1. 선택 로그 회로도 추적과 AI 회로도 분석</h3><a class="da-card-top" href="#sec-2">↑ 장 상단</a></div>
+<figure class="da-media"><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-06-gca-schematic.gif" alt="da-02-06-gca-schematic.gif" loading="lazy" /></figure>
+<div class="da-click"><strong>클릭</strong><span>로그 행 선택 → 하단 <span class="da-ui">원문 보기』 툴바의 『이 로그 회로도</span> → <span class="da-ui">GCA 회로도 · Netlist/SDC 분석』 창에서 상단 『AI 회로도 분석</span> 클릭</span></div>
+<p class="da-desc"><strong>설명:</strong> 회로도 팩(<code class="da-code">vwp.circuit</code>)이 적재된 버전에서는 위반 로그의 게이트 레벨 팬인·팬아웃 콘을 인터랙티브 회로도(라이트/다크 모드 완벽 연동)로 즉시 열어 확인합니다. <strong><span class="da-ui">AI 회로도 분석</span></strong>을 실행하면 게이트 연결·버퍼 축약 경로·SDC <code class="da-code">set_case_analysis</code> 차단 지점과 공통 상류 원인을 종합해 문제 노드를 강조하고 권장 조치를 제안합니다.</p>
+</article>
+</div>
+<div class="da-sec-foot"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-1">← 2. 2단계 AI · 사람 협업 판단 순환</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</section>
+    </main>
+    <aside class="da-toc" aria-label="오른쪽 빠른 네비게이션">
+      <div class="da-toc-head">
+        <h4 class="da-toc-title">가이드 페이지 · 목차</h4>
+        <a class="da-toc-top" href="#da-top">▲ 맨 위</a>
+      </div>
+      <div class="da-toc-pages">
+        <a class="da-toc-page" href="00_main.html">메인 · 시작하기</a><a class="da-toc-page" href="01_versions.html">1. 버전 · 업로드</a><a class="da-toc-page is-active" href="02_sanity.html">2. Sanity · 회로도</a><a class="da-toc-page" href="03_area_power.html">3. Area · Power</a><a class="da-toc-page" href="04_timing.html">4. Timing · STA</a><a class="da-toc-page" href="05_floorplan.html">5. Floorplan 리뷰</a><a class="da-toc-page" href="06_top_planning.html">6. TOP Planning</a>
+      </div>
+      <div class="da-toc-group"><a class="da-toc-ch" href="#sec-0"><span>1. 보고서 접수 확인과 검사 대장 진입</span><span class="da-toc-cnt">2</span></a><div class="da-toc-subs"><a class="da-toc-sub" href="#sec-0-1">1-1. Sanity 수신 대장 조회 및 범위 확정</a><a class="da-toc-sub" href="#sec-0-2">1-2. 검사 대장과 항목별 검토 현황</a></div></div><div class="da-toc-group"><a class="da-toc-ch" href="#sec-1"><span>2. 2단계 AI · 사람 협업 판단 순환</span><span class="da-toc-cnt">3</span></a><div class="da-toc-subs"><a class="da-toc-sub" href="#sec-1-1">2-1. 1단계: AI 초기 로그 분류와 사람의 그룹 확정</a><a class="da-toc-sub" href="#sec-1-2">2-2. 2단계: 그룹별 AI 판정 제안과 규칙 예외 기록</a><a class="da-toc-sub" href="#sec-1-3">2-3. 확정 근거를 다음 AI 판단에 등록하기</a></div></div><div class="da-toc-group"><a class="da-toc-ch" href="#sec-2"><span>3. GCA 게이트 레벨 회로도 및 AI 원인 분석</span><span class="da-toc-cnt">1</span></a><div class="da-toc-subs"><a class="da-toc-sub" href="#sec-2-1">3-1. 선택 로그 회로도 추적과 AI 회로도 분석</a></div></div>
+    </aside>
+  </div>
+</div>
+</body>
+</html>

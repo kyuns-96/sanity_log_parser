@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>1. 버전 · 자료 현황 및 VWP 업로드 가이드 | Design Atlas</title>
+<!-- Confluence 권장 페이지 제목: 1. 버전 · 자료 현황 및 VWP 업로드 가이드 | Confluence HTML 매크로({html})에 전체를 그대로 붙여넣으세요. (인라인 스크립트 미사용, GitHub Raw 이미지 자동 로드) -->
+<style>
+  html { scroll-behavior: smooth; }
+  .da-tutorial {
+    --da-ink: #172033;
+    --da-mute: #526077;
+    --da-line: #d6deeb;
+    --da-bg: #eef2f7;
+    --da-card: #ffffff;
+    --da-soft: #f6f8fc;
+    --da-accent: #1d5bbf;
+    --da-accent-bg: #eaf1fe;
+    --da-accent-line: #bfd3f8;
+    --da-code-bg: #121826;
+    box-sizing: border-box;
+    background: var(--da-bg);
+    color: var(--da-ink);
+    font: 14.5px/1.62 "Pretendard", "Noto Sans KR", "Malgun Gothic", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    word-break: keep-all;
+    padding: 20px 24px 56px;
+    border-radius: 10px;
+  }
+  .da-tutorial *, .da-tutorial *::before, .da-tutorial *::after { box-sizing: border-box; }
+  .da-tutorial .da-suite-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: 1860px;
+    margin: 0 auto 16px;
+    background: var(--da-card);
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    padding: 9px 12px;
+  }
+  .da-tutorial .da-suite-tab {
+    padding: 5px 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--da-mute);
+    text-decoration: none;
+    border: 1px solid transparent;
+  }
+  .da-tutorial .da-suite-tab:hover {
+    background: var(--da-soft);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-suite-tab.is-active {
+    background: var(--da-accent-bg);
+    border-color: var(--da-accent-line);
+    color: var(--da-accent);
+  }
+  .da-tutorial .da-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 24px;
+    max-width: 1860px;
+    margin: 0 auto;
+    align-items: start;
+  }
+  .da-tutorial .da-main { min-width: 0; }
+  .da-tutorial .da-toc {
+    position: sticky;
+    top: 52px;
+    background: var(--da-card);
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    padding: 14px 12px;
+    max-height: calc(100vh - 68px);
+    overflow-y: auto;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+  }
+  .da-tutorial .da-toc-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 6px 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--da-line);
+  }
+  .da-tutorial .da-toc-title {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--da-ink);
+  }
+  .da-tutorial .da-toc-top {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--da-accent);
+    background: var(--da-accent-bg);
+    padding: 2px 8px;
+    border-radius: 999px;
+    text-decoration: none;
+  }
+  .da-tutorial .da-toc-pages {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--da-line);
+  }
+  .da-tutorial .da-toc-page {
+    display: block;
+    padding: 4px 7px;
+    border-radius: 5px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--da-mute);
+    background: var(--da-soft);
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .da-tutorial .da-toc-page:hover {
+    background: var(--da-accent-bg);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-toc-page.is-active {
+    background: #172033;
+    color: #ffffff;
+  }
+  .da-tutorial .da-toc-group { margin-bottom: 5px; }
+  .da-tutorial .da-toc-ch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--da-ink);
+    text-decoration: none;
+    line-height: 1.35;
+  }
+  .da-tutorial .da-toc-ch:hover {
+    background: var(--da-accent-bg);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-toc-cnt {
+    flex: none;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--da-mute);
+    background: #eef2f7;
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+  .da-tutorial .da-toc-subs {
+    margin: 2px 0 6px 10px;
+    padding-left: 8px;
+    border-left: 2px solid #e2e8f0;
+  }
+  .da-tutorial .da-toc-sub {
+    display: block;
+    padding: 3.5px 7px;
+    font-size: 12px;
+    line-height: 1.36;
+    color: var(--da-mute);
+    text-decoration: none;
+    border-radius: 5px;
+    font-weight: 500;
+  }
+  .da-tutorial .da-toc-sub:hover {
+    background: var(--da-accent-bg);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-hero {
+    background: #172033;
+    color: #ffffff;
+    border-radius: 10px;
+    padding: 22px 26px;
+    margin-bottom: 14px;
+  }
+  .da-tutorial .da-hero-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  .da-tutorial .da-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    color: #dbeafe;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .da-tutorial .da-hero h1 {
+    margin: 0 0 10px;
+    font-size: 24px;
+    line-height: 1.3;
+    color: #ffffff;
+  }
+  .da-tutorial .da-intro-list {
+    margin: 0;
+    padding-left: 18px;
+    color: #d5deef;
+    font-size: 13.5px;
+  }
+  .da-tutorial .da-intro-list li { margin: 3px 0; }
+  .da-tutorial .da-intro-list a { color: #93c5fd; }
+  .da-tutorial .da-intro-list .da-code {
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+  }
+  .da-tutorial .da-feat-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin: 10px 0 6px;
+  }
+  .da-tutorial .da-feat-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 16px 18px;
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    background: var(--da-soft);
+    color: var(--da-ink);
+    text-decoration: none;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+  .da-tutorial .da-feat-card:hover {
+    border-color: var(--da-accent);
+    background: #ffffff;
+    text-decoration: none;
+  }
+  .da-tutorial .da-feat-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+  }
+  .da-tutorial .da-feat-num {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--da-accent-bg);
+    color: var(--da-accent);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .da-tutorial .da-feat-card h3 {
+    margin: 0 0 6px;
+    font-size: 16px;
+    color: #0f172a;
+  }
+  .da-tutorial .da-feat-card p {
+    margin: 0 0 12px;
+    font-size: 13px;
+    color: var(--da-mute);
+    line-height: 1.5;
+  }
+  .da-tutorial .da-feat-go {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--da-accent);
+  }
+  .da-tutorial .da-quickbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    background: var(--da-card);
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    padding: 11px 15px;
+    margin-bottom: 18px;
+  }
+  .da-tutorial .da-quickbar-lbl {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--da-mute);
+    margin-right: 4px;
+  }
+  .da-tutorial .da-chip-link {
+    display: inline-block;
+    padding: 4px 10px;
+    border: 1px solid var(--da-line);
+    border-radius: 999px;
+    background: var(--da-soft);
+    color: var(--da-ink);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .da-tutorial .da-chip-link:hover {
+    background: var(--da-accent-bg);
+    border-color: var(--da-accent-line);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-sec {
+    background: var(--da-card);
+    border: 1px solid var(--da-line);
+    border-radius: 10px;
+    padding: 20px 24px;
+    margin-bottom: 18px;
+    scroll-margin-top: 56px;
+  }
+  .da-tutorial .da-sec-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .da-tutorial .da-sec-head > h2 {
+    margin: 0;
+    font-size: 18.5px;
+    color: var(--da-ink);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .da-tutorial .da-sec-bar {
+    display: inline-block;
+    width: 4px;
+    height: 18px;
+    border-radius: 2px;
+    background: var(--da-accent);
+    flex: none;
+  }
+  .da-tutorial .da-sec-jumps, .da-tutorial .da-sec-foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .da-tutorial .da-sec-foot {
+    justify-content: flex-end;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid #e6ecf5;
+  }
+  .da-tutorial .da-step-btn {
+    display: inline-block;
+    padding: 3px 10px;
+    border: 1px solid var(--da-line);
+    border-radius: 6px;
+    background: #ffffff;
+    color: var(--da-mute);
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .da-tutorial .da-step-btn:hover {
+    background: var(--da-accent-bg);
+    border-color: var(--da-accent-line);
+    color: var(--da-accent);
+    text-decoration: none;
+  }
+  .da-tutorial .da-step-btn.is-top {
+    background: var(--da-soft);
+    color: var(--da-accent);
+  }
+  .da-tutorial .da-sub-list {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 14px;
+    margin-top: 12px;
+  }
+  .da-tutorial .da-card {
+    background: var(--da-soft);
+    border: 1px solid var(--da-line);
+    border-radius: 8px;
+    padding: 15px 18px;
+    scroll-margin-top: 56px;
+  }
+  .da-tutorial .da-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .da-tutorial .da-card-head > h3 {
+    margin: 0;
+    font-size: 15.5px;
+    color: #0f172a;
+  }
+  .da-tutorial .da-card-top {
+    flex: none;
+    font-size: 11.5px;
+    color: var(--da-mute);
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .da-tutorial p { margin: 6px 0 8px; }
+  .da-tutorial ul, .da-tutorial ol { margin: 6px 0 10px; padding-left: 20px; }
+  .da-tutorial li { margin: 3px 0; }
+  .da-tutorial a { color: var(--da-accent); text-decoration: none; font-weight: 600; }
+  .da-tutorial a:hover { text-decoration: underline; }
+  .da-tutorial .da-ui {
+    display: inline-block;
+    padding: 0 6px;
+    margin: 0 1px;
+    border: 1px solid #c5d2e6;
+    border-radius: 5px;
+    background: #ffffff;
+    color: #0f172a;
+    font-weight: 600;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .da-tutorial .da-code, .da-tutorial code {
+    font-family: "Geist Mono", "JetBrains Mono", "D2Coding", Consolas, monospace;
+    font-size: 12.5px;
+    background: #e9eef6;
+    color: #162033;
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+  .da-tutorial .da-pre {
+    background: var(--da-code-bg);
+    color: #e5ecf6;
+    padding: 12px 15px;
+    border-radius: 8px;
+    overflow-x: auto;
+    margin: 8px 0 12px;
+    font-size: 12.5px;
+    line-height: 1.55;
+  }
+  .da-tutorial .da-pre code {
+    background: transparent;
+    color: inherit;
+    padding: 0;
+  }
+  .da-tutorial .da-click {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin: 8px 0;
+    padding: 8px 12px;
+    background: var(--da-accent-bg);
+    border: 1px solid var(--da-accent-line);
+    border-left: 4px solid var(--da-accent);
+    border-radius: 6px;
+    font-size: 13.5px;
+  }
+  .da-tutorial .da-click > strong {
+    flex: none;
+    color: #163e8c;
+    font-size: 12px;
+    background: #dbeafe;
+    padding: 1px 7px;
+    border-radius: 4px;
+  }
+  .da-tutorial .da-callout {
+    margin: 10px 0;
+    padding: 10px 14px;
+    background: #fff8eb;
+    border: 1px solid #f2d7a6;
+    border-left: 4px solid #d97706;
+    border-radius: 6px;
+    font-size: 13.5px;
+  }
+  .da-tutorial .da-media {
+    margin: 8px 0 10px;
+    padding: 8px;
+    background: #ffffff;
+    border: 1px solid var(--da-line);
+    border-radius: 8px;
+  }
+  .da-tutorial .da-media img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 5px;
+  }
+  .da-tutorial .da-tbl-wrap { overflow-x: auto; margin: 8px 0 12px; }
+  .da-tutorial table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+    background: #ffffff;
+  }
+  .da-tutorial th, .da-tutorial td {
+    border: 1px solid var(--da-line);
+    padding: 8px 11px;
+    text-align: left;
+    vertical-align: top;
+  }
+  .da-tutorial th {
+    background: #f1f5fb;
+    font-weight: 700;
+    color: #24324a;
+    white-space: nowrap;
+  }
+  @media print {
+    .da-tutorial { background: #ffffff; padding: 0; }
+    .da-tutorial .da-toc, .da-tutorial .da-suite-nav, .da-tutorial .da-quickbar, .da-tutorial .da-sec-jumps, .da-tutorial .da-sec-foot { display: none; }
+    .da-tutorial .da-layout { display: block; }
+    .da-tutorial .da-sec, .da-tutorial .da-card { break-inside: avoid; }
+  }
+</style>
+</head>
+<body style="margin:0;background:#eef2f7;">
+<div id="da-top" class="da-tutorial">
+  <nav class="da-suite-nav" aria-label="전체 가이드 페이지 이동">
+    <a class="da-suite-tab" href="00_main.html">메인 · 시작하기</a><a class="da-suite-tab is-active" href="01_versions.html">1. 버전 · 업로드</a><a class="da-suite-tab" href="02_sanity.html">2. Sanity · 회로도</a><a class="da-suite-tab" href="03_area_power.html">3. Area · Power</a><a class="da-suite-tab" href="04_timing.html">4. Timing · STA</a><a class="da-suite-tab" href="05_floorplan.html">5. Floorplan 리뷰</a><a class="da-suite-tab" href="06_top_planning.html">6. TOP Planning</a>
+  </nav>
+  <div class="da-layout">
+    <main class="da-main">
+      <header class="da-hero">
+        <div class="da-hero-top">
+          <span class="da-badge">1. 버전 · 업로드</span>
+          <span class="da-badge">1920×1080 Desktop · GitHub 이미지 연동</span>
+        </div>
+        <h1>1. 버전 · 자료 현황 및 VWP 업로드 가이드</h1>
+        <ul class="da-intro-list"><li>화면 경로: 왼쪽 사이드바 <span class="da-ui">버전 · 자료 현황</span> (<code class="da-code">/?page=versions</code>) 및 사내 VWP CLI.</li><li>로그인·권한 신청·기본 범위 선택은 <a href="00_main.html">메인 가이드</a>를 먼저 참고하세요.</li></ul>
+      </header>
+      <nav class="da-quickbar" aria-label="빠른 챕터 이동">
+        <span class="da-quickbar-lbl">이 페이지 목차</span>
+        <a class="da-chip-link" href="#sec-0">1. 버전별 적재 현황 조회와 정리</a><a class="da-chip-link" href="#sec-1">2. VWP 자료 제출 · 업로드 CLI</a>
+      </nav>
+      <section id="sec-0" class="da-sec">
+<div class="da-sec-head">
+<h2><span class="da-sec-bar"></span>1. 버전별 적재 현황 조회와 정리</h2>
+<div class="da-sec-jumps"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-1">2. VWP 자료 제출 · 업로드 CLI →</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</div>
+<div class="da-sub-list">
+<article id="sec-0-1" class="da-card">
+<div class="da-card-head"><h3>1-1. 자료 종류별 상태 필터와 검색</h3><a class="da-card-top" href="#sec-0">↑ 장 상단</a></div>
+<figure class="da-media"><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-01-01-version-filter.gif" alt="da-01-01-version-filter.gif" loading="lazy" /></figure>
+<div class="da-click"><strong>클릭</strong><span>왼쪽 사이드바 <span class="da-ui">버전 · 자료 현황』 → 프로젝트·블록 선택 → 검색창(<code class="da-code">NET_VER / REV / ECO / 블록</code>) 또는 상태 필터(『전체</span> · <span class="da-ui">PoR』 · 『Sanity</span> · <span class="da-ui">Area』 · 『Power</span> · <span class="da-ui">Timing』 · 『Floorplan</span> · <span class="da-ui">빈 버전</span>)</span></div>
+<p class="da-desc"><strong>설명:</strong> 블록별로 흩어진 모든 버전의 <strong>Sanity 보고서(PASS/WARN/FAIL 건수)</strong>, <strong>Area 기준</strong>, <strong>Power 코너</strong>, <strong>Timing (STA)</strong>, <strong>Floorplan (물리 Step)</strong> 적재 상태와 최근 갱신 시각을 한 표에서 대조합니다. 각 행 오른쪽 <span class="da-ui">빠른 이동</span> 버튼으로 원하는 버전의 검토·분석 화면을 바로 열 수 있습니다.</p>
+</article>
+<article id="sec-0-2" class="da-card">
+<div class="da-card-head"><h3>1-2. 행 펼쳐 원본 CSV 내려받기 · 개별 자료 삭제</h3><a class="da-card-top" href="#sec-0">↑ 장 상단</a></div>
+<figure class="da-media"><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-01-02-version-expand.gif" alt="da-01-02-version-expand.gif" loading="lazy" /></figure>
+<div class="da-click"><strong>클릭</strong><span>버전 행 클릭(펼치기) → <strong>Area 기준 CSV</strong> · <strong>Power 레이어 CSV</strong> · <strong>Sanity 보고서</strong> 카드에서 다운로드 또는 삭제</span></div>
+<p class="da-desc"><strong>설명:</strong> 버전 행을 펼치면 적재된 세부 파일 카드 3종이 나타납니다. 원본·병합 <code class="da-code">.csv.gz</code> 파일을 내려받거나 잘못 올린 개별 보고서·CSV·빈 버전을 정리할 수 있습니다. 참조 중인 비교나 Power 레이어가 있는 경우 연쇄 삭제 범위를 먼저 확인한 뒤 처리합니다(프로젝트 쓰기 권한 및 DB 삭제 권한 필요).</p>
+</article>
+</div>
+<div class="da-sec-foot"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-1">2. VWP 자료 제출 · 업로드 CLI →</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</section><section id="sec-1" class="da-sec">
+<div class="da-sec-head">
+<h2><span class="da-sec-bar"></span>2. VWP 자료 제출 · 업로드 CLI</h2>
+<div class="da-sec-jumps"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-0">← 1. 버전별 적재 현황 조회와 정리</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</div>
+<p>설계 원본이 있는 사내 VWP 환경에서 아래 표준 CLI로 검증·압축된 결과만 중앙 VWP-bridge / DB로 제출합니다. 사용자에게 DB 계정이나 공용 모델 토큰을 배포하지 않습니다.</p>
+<div class="da-sub-list">
+<article id="sec-1-1" class="da-card">
+<div class="da-card-head"><h3>2-1. 업무별 VWP 업로드 명령 확인</h3><a class="da-card-top" href="#sec-1">↑ 장 상단</a></div>
+<figure class="da-media"><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-06-01-vwp-cli.png" alt="da-06-01-vwp-cli.png" loading="lazy" /></figure>
+<p class="da-desc"><strong>설명:</strong> 화면 상단 <span class="da-ui">업로드 / CLI</span> 대화상자 또는 아래 표의 명령으로 각 업무 데이터를 적재합니다.</p>
+<div class="da-tbl-wrap"><table><thead><tr><th>연결 기능 페이지</th><th>VWP 실행 명령</th><th>적재 데이터 및 보안 원칙</th></tr></thead><tbody><tr><td><a href="02_sanity.html">Sanity 검토 · 수신 대장</a></td><td><code class="da-code">bin/sanity submit</code> / <code class="da-code">status</code> / <code class="da-code">retry</code></td><td>완료된 Sanity 보고서 HTTPS 제출, 원본 분할 보관·파싱·해시 검증</td></tr><tr><td><a href="02_sanity.html">GCA 회로도 분석</a></td><td><code class="da-code">python -m vwp.circuit --netlist ... --sdc ...</code></td><td>위반 로그 추적용 압축 게이트 레벨 회로도·SDC 인덱스 팩 업로드</td></tr><tr><td><a href="03_area_power.html">Area · Power 비교</a></td><td><code class="da-code">bin/area-power --config upload.json</code> (<code class="da-code">python -m vwp.area_power</code>)</td><td>61컬럼 Area CSV(<code class="da-code">um2</code>) 및 26/85컬럼 Power CSV 검증·중복 방지 적재</td></tr><tr><td><a href="04_timing.html">Timing · STA 분석</a></td><td><code class="da-code">bin/timing</code></td><td>PrimeTime / Tempus / Innovus QoR·경로를 <code class="da-code">DATIM1</code> 압축 팩으로 추출·적재</td></tr><tr><td><a href="05_floorplan.html">Floorplan 리뷰</a> · <a href="06_top_planning.html">TOP Planning</a></td><td><code class="da-code">python -m vwp.floorplan</code></td><td>원본 DEF/LEF 반출 없이 매크로·표준 셀·핀·배선·CTS 바이너리 팩만 추출·적재</td></tr></tbody></table></div>
+</article>
+</div>
+<div class="da-sec-foot"><a class="da-step-btn" href="00_main.html">← 메인 가이드</a><a class="da-step-btn" href="#sec-0">← 1. 버전별 적재 현황 조회와 정리</a><a class="da-step-btn is-top" href="#da-top">↑ 맨 위로</a></div>
+</section>
+    </main>
+    <aside class="da-toc" aria-label="오른쪽 빠른 네비게이션">
+      <div class="da-toc-head">
+        <h4 class="da-toc-title">가이드 페이지 · 목차</h4>
+        <a class="da-toc-top" href="#da-top">▲ 맨 위</a>
+      </div>
+      <div class="da-toc-pages">
+        <a class="da-toc-page" href="00_main.html">메인 · 시작하기</a><a class="da-toc-page is-active" href="01_versions.html">1. 버전 · 업로드</a><a class="da-toc-page" href="02_sanity.html">2. Sanity · 회로도</a><a class="da-toc-page" href="03_area_power.html">3. Area · Power</a><a class="da-toc-page" href="04_timing.html">4. Timing · STA</a><a class="da-toc-page" href="05_floorplan.html">5. Floorplan 리뷰</a><a class="da-toc-page" href="06_top_planning.html">6. TOP Planning</a>
+      </div>
+      <div class="da-toc-group"><a class="da-toc-ch" href="#sec-0"><span>1. 버전별 적재 현황 조회와 정리</span><span class="da-toc-cnt">2</span></a><div class="da-toc-subs"><a class="da-toc-sub" href="#sec-0-1">1-1. 자료 종류별 상태 필터와 검색</a><a class="da-toc-sub" href="#sec-0-2">1-2. 행 펼쳐 원본 CSV 내려받기 · 개별 자료 삭제</a></div></div><div class="da-toc-group"><a class="da-toc-ch" href="#sec-1"><span>2. VWP 자료 제출 · 업로드 CLI</span><span class="da-toc-cnt">1</span></a><div class="da-toc-subs"><a class="da-toc-sub" href="#sec-1-1">2-1. 업무별 VWP 업로드 명령 확인</a></div></div>
+    </aside>
+  </div>
+</div>
+</body>
+</html>

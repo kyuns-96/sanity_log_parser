@@ -192,8 +192,8 @@ mock 실행기는 CPU 가용량에 맞춰 최대 4개의 작업자 DB를 만들�
 
 | 문서 | 내용 |
 |---|---|
-| [Design Atlas 전체 사용 가이드](docs/tutorial/CONFLUENCE_GUIDE.md) ([HTML](docs/tutorial/design_atlas_tutorial.html) · [Confluence Storage XHTML](docs/tutorial/design_atlas_tutorial_storage_xhtml.html)) | 홈·버전 현황·Sanity AI 분류/판정/회로도·Area/Power·Timing·Floorplan·VWP CLI 사용 튜토리얼 |
-| [Floorplan · TOP Planning 사용 가이드](docs/floorplan/tutorial/CONFLUENCE_DRAFT.md) ([HTML](docs/floorplan/tutorial/floorplan_tutorial.html) · [Confluence Storage XHTML](docs/floorplan/tutorial/floorplan_tutorial_storage_xhtml.html)) | Floorplan 리뷰·오버레이·CTS·Macro 배치·체크리스트 Confluence 게시·TOP Planning·AI 커맨드 상세 튜토리얼 |
+| [Design Atlas 사용 가이드 (메인 + 기능별 6페이지)](docs/tutorial/CONFLUENCE_GUIDE.md) ([메인 HTML](docs/tutorial/pages/00_main.html) · [메인 Storage XHTML](docs/tutorial/pages_storage_xhtml/00_main_storage_xhtml.html)) | 로그인·권한·기본 홈 메인 페이지 + 버전/CLI·Sanity/회로도·Area/Power·Timing·Floorplan·TOP 기능별 Confluence HTML/XHTML 및 GIF |
+| [Floorplan · TOP Planning 원고](docs/floorplan/tutorial/CONFLUENCE_DRAFT.md) ([Floorplan HTML](docs/tutorial/pages/05_floorplan.html) · [TOP HTML](docs/tutorial/pages/06_top_planning.html)) | Floorplan 리뷰·오버레이·CTS·Macro 배치·체크리스트 Confluence 게시·TOP Planning·AI 커맨드 상세 튜토리얼 |
 | [AI 판단 설계](AI_DECISION_DESIGN.md) | 초기 판단·확정 사례 검색·피드백·품질 수용 기준 |
 | [AI 참고 근거 등록](oa/AI_EVIDENCE.md) | 기본 미등록·그룹별 분류/판정 스위치·선택한 근거만 공유·등록 해제 |
 | [AI 실행 계약](oa/AI_RUNTIME.md) / [VWP 작업자](vwp_bridge/AI_WORKER.md) | 모델·인증·개인 토큰·작업·프로필·현황·재시도·복구 |
