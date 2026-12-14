@@ -1,6 +1,7 @@
 # Design Atlas 전체 사용 가이드 — Confluence 가이드 v1
 
 - 작성: 2026-12-14 / 기준 코드: `origin/main` (`e8f9379`). 『 』 안의 버튼·메뉴·탭 이름은 실제 화면 UI 문구입니다.
+- Confluence 바로 붙여넣기용 파일: `<>` 소스 편집기(Storage XHTML)는 [design_atlas_tutorial_storage_xhtml.html](design_atlas_tutorial_storage_xhtml.html), `{html}` 매크로 및 브라우저 단독 열람은 [design_atlas_tutorial.html](design_atlas_tutorial.html)을 사용하세요.
 - 대상 독자: RTL · P&R · STA · PPA 검토를 수행하는 Designer, 블록/TOP 오너, 프로젝트 관리자 (데스크톱 `1920×1080` 기준).
 - Floorplan 도면·CTS·Macro 배치·체크리스트·TOP Planning의 세부 조작 50여 가지는 [Floorplan 리뷰 · TOP Planning 상세 가이드](../floorplan/tutorial/CONFLUENCE_DRAFT.md)에 별도 수록되어 있습니다.
 
