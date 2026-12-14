@@ -9,9 +9,9 @@ from uuid import uuid4
 from psycopg import sql
 from psycopg.errors import InsufficientPrivilege
 
-from common.area_power.atlas_bindings import BINDING_PREFIX
+from common.area_power.atlas_bindings import BINDING_PREFIX, VERSION_META_PREFIX
 from common.sanity_common import ReviewError
-from common.sanity_db import lock_key
+from common.sanity_db import lock_key, uuid_value
 from oa.sanity_workspace_core import WorkspaceCoreStore, record_id
 
 PMETA_PREFIX = "atlas.pmeta."
@@ -60,6 +60,284 @@ def _design_artifact_delete_available(area_db, aconn) -> bool:
         (area_db.settings.db_schema,),
     ).fetchone()
     return bool(row and row["allowed"])
+
+
+def _cas_chunk_table_exists(area_db, aconn) -> bool:
+    row = aconn.execute(
+        "SELECT to_regclass(quote_ident(%s)||'.di_design_cas_chunk') IS NOT NULL AS present",
+        (area_db.settings.db_schema,),
+    ).fetchone()
+    return bool(row and row["present"])
+
+
+def _cas_chunk_delete_available(area_db, aconn) -> bool:
+    row = aconn.execute(
+        "SELECT has_table_privilege(current_user, quote_ident(%s)||'.di_design_cas_chunk', 'DELETE') AS allowed",
+        (area_db.settings.db_schema,),
+    ).fetchone()
+    return bool(row and row["allowed"])
+
+
+def _cas_chunk_table(area_db):
+    return sql.Identifier(area_db.settings.db_schema, "di_design_cas_chunk")
+
+
+def _invalidate_area_caches() -> None:
+    try:
+        from common.area_power.analysis import observations as obs_mod
+        with obs_mod._VIEW_LOCK:
+            obs_mod._VIEW_CACHE.clear()
+    except Exception:
+        pass
+    try:
+        from oa.circuit import service as circuit_mod
+        with circuit_mod._CACHE_LOCK:
+            circuit_mod._CIRCUIT_CACHE.clear()
+    except Exception:
+        pass
+
+
+def _expand_upload_dependencies(aconn, csv_tbl, rec_tbl, initial_upload_ids: list[Any]) -> list[Any]:
+    """Expand upload IDs to include dependent power layers and snapshot siblings."""
+    seen: list[Any] = []
+    seen_set: set[Any] = set()
+    frontier: list[Any] = []
+    for uid in initial_upload_ids:
+        if uid is not None and uid not in seen_set:
+            seen_set.add(uid)
+            seen.append(uid)
+            frontier.append(uid)
+    while frontier:
+        f_strs = [str(x) for x in frontier]
+        new_ids: list[Any] = []
+        dep_rows = aconn.execute(
+            sql.SQL("SELECT id FROM {} WHERE input_contract->>'base_upload_id'=ANY(%s)").format(csv_tbl),
+            (f_strs,),
+        ).fetchall()
+        for r in dep_rows:
+            if r["id"] not in seen_set:
+                seen_set.add(r["id"])
+                seen.append(r["id"])
+                new_ids.append(r["id"])
+        snap_rows = aconn.execute(
+            sql.SQL(
+                "SELECT DISTINCT c.snapshot_id FROM {} c "
+                "JOIN {} s ON s.record_type='snapshot' AND s.upload_id=c.id "
+                "WHERE c.id=ANY(%s) AND c.snapshot_id IS NOT NULL"
+            ).format(csv_tbl, rec_tbl),
+            (frontier,),
+        ).fetchall()
+        snap_ids = [r["snapshot_id"] for r in snap_rows if r.get("snapshot_id") is not None]
+        if snap_ids:
+            sib_rows = aconn.execute(
+                sql.SQL("SELECT id FROM {} WHERE snapshot_id=ANY(%s)").format(csv_tbl),
+                (snap_ids,),
+            ).fetchall()
+            for r in sib_rows:
+                if r["id"] not in seen_set:
+                    seen_set.add(r["id"])
+                    seen.append(r["id"])
+                    new_ids.append(r["id"])
+        frontier = new_ids
+    return seen
+
+
+def _collect_upload_referencing_records(
+    aconn, rec_tbl, upload_ids: list[Any]
+) -> tuple[set[Any], list[dict[str, Any]]]:
+    """Collect tracking records referencing `upload_ids` and pinned `tracking_block_config` rows."""
+    if not upload_ids:
+        return set(), []
+    upload_strs = [str(x) for x in upload_ids]
+    direct_rows = aconn.execute(
+        sql.SQL(
+            "SELECT id FROM {} WHERE upload_id=ANY(%s) OR baseline_upload_id=ANY(%s) "
+            "OR (record_type='comparison' AND ("
+            "payload->'request'->>'current_upload_id'=ANY(%s) "
+            "OR payload->'request'->>'baseline_upload_id'=ANY(%s) "
+            "OR EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(payload->'request'->'power_pairs', '[]'::jsonb)) elem "
+            "WHERE elem->>'current_upload_id'=ANY(%s) OR elem->>'baseline_upload_id'=ANY(%s)))) "
+            "OR (record_type='tracking_slot' AND ("
+            "payload->>'upload_id'=ANY(%s) "
+            "OR payload->>'latest_upload_id'=ANY(%s) "
+            "OR payload->>'baseline_upload_id'=ANY(%s)))"
+        ).format(rec_tbl),
+        (
+            upload_ids, upload_ids,
+            upload_strs, upload_strs,
+            upload_strs, upload_strs,
+            upload_strs, upload_strs, upload_strs,
+        ),
+    ).fetchall()
+    pinned_configs = aconn.execute(
+        sql.SQL(
+            "SELECT id, entity_id, payload FROM ("
+            "SELECT DISTINCT ON (record_type, entity_id) id, entity_id, payload FROM {} "
+            "WHERE record_type='tracking_block_config' ORDER BY record_type, entity_id, revision DESC"
+            ") latest_cfg "
+            "WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(payload->'approved_baselines', '[]'::jsonb)) elem "
+            "WHERE elem->>'upload_id'=ANY(%s))"
+        ).format(rec_tbl),
+        (upload_strs,),
+    ).fetchall()
+    return {r["id"] for r in direct_rows}, pinned_configs
+
+
+def _prune_approved_baselines(
+    area_db,
+    aconn,
+    pinned_configs: list[dict[str, Any]],
+    removed_upload_ids: list[Any],
+    actor_id: str,
+    *,
+    exclude_ids: set[Any] | frozenset[Any] = frozenset(),
+) -> None:
+    if not pinned_configs or not removed_upload_ids:
+        return
+    removed_strs = {str(x) for x in removed_upload_ids}
+    for cfg in pinned_configs:
+        if cfg["id"] in exclude_ids:
+            continue
+        payload = dict(cfg["payload"] or {})
+        baselines = [
+            item for item in (payload.get("approved_baselines") or [])
+            if str(item.get("upload_id")) not in removed_strs
+        ]
+        payload["approved_baselines"] = baselines
+        area_db.update_record(aconn, cfg["id"], actor_id, payload=payload)
+
+
+def _delete_ai_job_configs_for_reports(db, report_ids: list[str]) -> None:
+    """Remove all AI job WS_CONFIG records (including batch/live/resume/unknown) and evidence choices for reports."""
+    if not report_ids:
+        return
+    job_rows = db.execute(
+        "SELECT DISTINCT payload->'data'->'command'->>'request_id' AS id FROM {oa} "
+        "WHERE record_type='WS_CONFIG' AND payload->>'namespace' IN ('oa-ai-v1','oa-ai-submission-v1') "
+        "AND payload->'data'->'command'->>'report_id'=ANY(%s)",
+        (report_ids,),
+    ).fetchall()
+    db.execute(
+        "DELETE FROM {oa} WHERE record_type='WS_CONFIG' AND payload->>'namespace'=%s "
+        "AND payload->>'report_id'=ANY(%s)",
+        ("ai-evidence-choice-v1", report_ids),
+    )
+    job_ids = sorted({str(r["id"]) for r in job_rows if r.get("id")})
+    for jid in job_ids:
+        db.execute(
+            "DELETE FROM {oa} WHERE record_type='WS_CONFIG' AND ("
+            "(workspace_key LIKE %s AND payload->>'namespace'=%s) OR "
+            "(workspace_key LIKE %s AND payload->>'namespace'=%s) OR "
+            "(workspace_key LIKE %s AND payload->>'namespace'=%s) OR "
+            "(workspace_key LIKE %s AND payload->>'namespace'=%s) OR "
+            "(workspace_key LIKE %s AND payload->>'namespace'=%s AND payload->>'job_id'=%s) OR "
+            "(workspace_key LIKE %s AND payload->>'namespace'=%s AND payload->>'job_id'=%s))",
+            (
+                "ai1.job." + jid + ".%", "oa-ai-v1",
+                "ai2." + jid + ".%", "oa-ai-batch-v1",
+                "ai.live." + jid + ".%", "ai-live-v1",
+                "ai.intent." + jid + ".%", "oa-ai-submission-v1",
+                "ai.resume.%", "oa-ai-resume-v1", jid,
+                "ai.unknown.%", "oa-ai-unknown-recovery-v1", jid,
+            ),
+        )
+
+
+def _cleanup_vwp_scope_if_available(
+    db,
+    *,
+    submission_ids: list[str],
+    report_payloads: list[dict[str, Any]],
+    block_ids: list[str] = (),
+    project_ids: list[str] = (),
+) -> None:
+    """Clean matching VWP private/queue rows when the current DB login has single-account DELETE privileges."""
+    from oa.sanity_workspace_removal import available as vwp_delete_available
+    if not vwp_delete_available(db):
+        return
+    sids: set[str] = {str(s) for s in submission_ids if s}
+    if block_ids:
+        rows = db.execute(
+            "SELECT entity_key FROM {vwp} WHERE record_type='SUBMISSION' "
+            "AND payload->'plan'->'collection'->>'block_key'=ANY(%s)",
+            (list(block_ids),),
+        ).fetchall()
+        sids.update(str(r["entity_key"]) for r in rows if r.get("entity_key"))
+        raw_rows = db.execute(
+            "SELECT payload#>>'{{request,submission,submission_id}}' AS sid FROM {vwp} "
+            "WHERE record_type='RAW_SUBMISSION' AND btrim(payload#>>'{{request,submission,plan,collection,block_key}}')=ANY(%s)",
+            (list(block_ids),),
+        ).fetchall()
+        sids.update(str(r["sid"]) for r in raw_rows if r.get("sid"))
+    if project_ids:
+        rows = db.execute(
+            "SELECT entity_key FROM {vwp} WHERE record_type='SUBMISSION' "
+            "AND payload->'plan'->'collection'->>'project_key'=ANY(%s)",
+            (list(project_ids),),
+        ).fetchall()
+        sids.update(str(r["entity_key"]) for r in rows if r.get("entity_key"))
+        raw_rows = db.execute(
+            "SELECT payload#>>'{{request,submission,submission_id}}' AS sid FROM {vwp} "
+            "WHERE record_type='RAW_SUBMISSION' AND btrim(payload#>>'{{request,submission,plan,collection,project_key}}')=ANY(%s)",
+            (list(project_ids),),
+        ).fetchall()
+        sids.update(str(r["sid"]) for r in raw_rows if r.get("sid"))
+
+    analyses = {r["analysis_id"] for r in report_payloads if r.get("analysis_id")}
+    executions = {r["execution_id"] for r in report_payloads if r.get("execution_id")}
+    chunks: set[str] = set()
+    sid_list = sorted(sids)
+    if sid_list:
+        raw_files = db.execute(
+            "SELECT record_id, payload FROM {vwp} WHERE record_type='RAW_FILE' AND payload->>'submission_id'=ANY(%s)",
+            (sid_list,),
+        ).fetchall()
+        for rf in raw_files:
+            chunks.update((rf.get("payload") or {}).get("chunks") or ())
+        if raw_files:
+            db.execute("DELETE FROM {vwp} WHERE record_id=ANY(%s)", ([r["record_id"] for r in raw_files],))
+        db.execute(
+            "DELETE FROM {vwp} WHERE (record_type='RAW_SUBMISSION' AND entity_key=ANY(%s)) "
+            "OR (record_type='SUBMISSION' AND entity_key=ANY(%s)) "
+            "OR (record_type='SOURCE_OUTBOX' AND payload->>'submission_id'=ANY(%s))",
+            (["raws." + s for s in sid_list], sid_list, sid_list),
+        )
+        db.execute(
+            "DELETE FROM {oa_to_vwp} WHERE message_type='SOURCE_RECEIPT' AND payload->>'submission_id'=ANY(%s)",
+            (sid_list,),
+        )
+    if executions:
+        run_rows = db.execute(
+            "SELECT record_id FROM {vwp} WHERE record_type='RUN' AND payload->'run'->>'run_id'=ANY(%s)",
+            (list(executions),),
+        ).fetchall()
+        analyses.update(str(r["record_id"]) for r in run_rows)
+    if analyses or executions:
+        analysis_uuids = [uuid_value(v) for v in analyses]
+        db.execute(
+            "DELETE FROM {vwp} WHERE analysis_id=ANY(%s) OR (record_type='SOURCE_RUN' AND entity_key=ANY(%s))",
+            (analysis_uuids, list(executions)),
+        )
+    if chunks:
+        db.execute(
+            "DELETE FROM {vwp} c WHERE c.record_type='RAW_CHUNK' AND c.entity_key=ANY(%s) "
+            "AND NOT EXISTS(SELECT 1 FROM {vwp} f WHERE f.record_type='RAW_FILE' "
+            "AND f.payload->'chunks' ? (c.payload->>'sha256'))",
+            (["rawc." + sha for sha in chunks],),
+        )
+    if sid_list:
+        from common.sanity_shared_sources import SharedSourcePackets
+        has_shared = SharedSourcePackets(db).enabled
+        sql_q = (
+            "DELETE FROM {vwp_to_oa} q WHERE q.correlation_id=ANY(%s) "
+            "AND q.message_type IN ('SOURCE_MANIFEST','SOURCE_PART','SOURCE_COMMIT')"
+        )
+        if has_shared:
+            sql_q += (
+                " AND NOT EXISTS(SELECT 1 FROM {oa} o WHERE o.source_packet_ref=q.message_id)"
+                " AND NOT EXISTS(SELECT 1 FROM {vwp} v WHERE v.source_packet_ref=q.message_id)"
+            )
+        db.execute(sql_q, (sid_list,))
 
 
 def project_meta_overrides(db) -> dict[str, dict[str, Any]]:
@@ -302,10 +580,42 @@ def _count_project_design_artifacts(area_db, aconn, project_id: str, area_pid) -
     return int(row["n"]) if row else 0
 
 
+def _count_project_cas_chunks(area_db, aconn, project_id: str, area_pid) -> int:
+    if not _cas_chunk_table_exists(area_db, aconn):
+        return 0
+    cas_tbl = _cas_chunk_table(area_db)
+    if area_pid is not None:
+        row = aconn.execute(
+            sql.SQL("SELECT count(*) AS n FROM {} WHERE project_id=ANY(%s) OR area_project_id=%s").format(cas_tbl),
+            ([project_id, str(area_pid)], area_pid),
+        ).fetchone()
+    else:
+        row = aconn.execute(
+            sql.SQL("SELECT count(*) AS n FROM {} WHERE project_id=%s").format(cas_tbl),
+            (project_id,),
+        ).fetchone()
+    return int(row["n"]) if row else 0
+
+
+def _delete_project_cas_chunks(area_db, aconn, project_id: str, area_pid) -> int:
+    cas_tbl = _cas_chunk_table(area_db)
+    if area_pid is not None:
+        cur = aconn.execute(
+            sql.SQL("DELETE FROM {} WHERE project_id=ANY(%s) OR area_project_id=%s").format(cas_tbl),
+            ([project_id, str(area_pid)], area_pid),
+        )
+    else:
+        cur = aconn.execute(
+            sql.SQL("DELETE FROM {} WHERE project_id=%s").format(cas_tbl),
+            (project_id,),
+        )
+    return int(cur.rowcount or 0)
+
+
 def _area_counts(project_id: str) -> dict[str, Any]:
     empty = {
         "linked": False, "area_project_id": None,
-        "uploads": 0, "records": 0, "design_artifacts": 0, "external_refs": 0,
+        "uploads": 0, "records": 0, "design_artifacts": 0, "cas_chunks": 0, "external_refs": 0,
         "delete_available": True,
     }
     try:
@@ -318,15 +628,22 @@ def _area_counts(project_id: str) -> dict[str, Any]:
         with area_db.connect() as aconn:
             area_pid = _find_area_project_id(area_db, aconn, project_id)
             design_artifacts = _count_project_design_artifacts(area_db, aconn, project_id, area_pid)
+            cas_chunks = _count_project_cas_chunks(area_db, aconn, project_id, area_pid)
             art_can_del = _design_artifact_delete_available(area_db, aconn) if design_artifacts > 0 else True
+            cas_can_del = _cas_chunk_delete_available(area_db, aconn) if cas_chunks > 0 else True
             if area_pid is None:
-                return {**empty, "design_artifacts": design_artifacts, "delete_available": art_can_del}
+                return {
+                    **empty,
+                    "design_artifacts": design_artifacts,
+                    "cas_chunks": cas_chunks,
+                    "delete_available": art_can_del and cas_can_del,
+                }
             csv_tbl = area_db.table("di_area_power_csv")
             rec_tbl = area_db.table("di_area_power_tracking_record")
             uploads = aconn.execute(sql.SQL("SELECT count(*) AS n FROM {} WHERE project_id=%s").format(csv_tbl), (area_pid,)).fetchone()["n"]
             records = aconn.execute(
-                sql.SQL("SELECT count(*) AS n FROM {} WHERE project_id=%s AND id <> %s").format(rec_tbl),
-                (area_pid, area_pid),
+                sql.SQL("SELECT count(*) AS n FROM {} WHERE (project_id=%s AND id <> %s) OR (record_type IN ('fp_cas_chunk_tmp','fp_temp_artifact') AND payload->>'project_id'=%s)").format(rec_tbl),
+                (area_pid, area_pid, project_id),
             ).fetchone()["n"]
             ext_upload_refs = aconn.execute(
                 sql.SQL(
@@ -336,13 +653,14 @@ def _area_counts(project_id: str) -> dict[str, Any]:
                 ).format(rec_tbl, csv_tbl),
                 (area_pid, area_pid, str(area_pid)),
             ).fetchone()["n"]
-            can_del = _area_delete_available(area_db, aconn) and art_can_del
+            can_del = _area_delete_available(area_db, aconn) and art_can_del and cas_can_del
             return {
                 "linked": True,
                 "area_project_id": str(area_pid),
                 "uploads": int(uploads),
                 "records": int(records),
                 "design_artifacts": design_artifacts,
+                "cas_chunks": cas_chunks,
                 "external_refs": int(ext_upload_refs),
                 "delete_available": can_del,
             }
@@ -381,12 +699,12 @@ def project_delete_preview(db, project_id: str, *, area_enabled: bool = False) -
     submissions = by_type.get("WS_SUBMISSION", 0)
     area = _area_counts(project_id) if area_enabled else {
         "linked": False, "area_project_id": None,
-        "uploads": 0, "records": 0, "design_artifacts": 0, "external_refs": 0, "delete_available": True,
+        "uploads": 0, "records": 0, "design_artifacts": 0, "cas_chunks": 0, "external_refs": 0, "delete_available": True,
     }
 
-    is_empty = (blocks + versions + reports + submissions + reviews + area["uploads"] + area["records"] + area["design_artifacts"]) == 0
+    is_empty = (blocks + versions + reports + submissions + reviews + area["uploads"] + area["records"] + area["design_artifacts"] + area["cas_chunks"]) == 0
     oa_del = oa_delete_available(db)
-    delete_available = oa_del and (area["delete_available"] if (area["linked"] or area["design_artifacts"] > 0) else True)
+    delete_available = oa_del and (area["delete_available"] if (area["linked"] or area["design_artifacts"] > 0 or area["cas_chunks"] > 0) else True)
     kill_switch_allowed = not force_delete_disabled_by_env()
 
     blockers: list[str] = []
@@ -467,6 +785,7 @@ def _purge_area_project(project_id: str, actor_id: str) -> dict[str, int]:
     try:
         area_db = AreaDatabase()
         with area_db.connect() as aconn:
+            aconn.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("design-atlas-area-bindings"),))
             area_pid = _find_area_project_id(area_db, aconn, project_id)
             deleted_artifacts = 0
             if _design_artifact_table_exists(area_db, aconn):
@@ -486,7 +805,15 @@ def _purge_area_project(project_id: str, actor_id: str) -> dict[str, int]:
                             (project_id,),
                         )
                     deleted_artifacts = int(cur.rowcount or 0)
+            if _cas_chunk_table_exists(area_db, aconn):
+                cas_count = _count_project_cas_chunks(area_db, aconn, project_id, area_pid)
+                if cas_count > 0:
+                    if not _cas_chunk_delete_available(area_db, aconn):
+                        raise ReviewError("DATA_DELETE_NOT_CONFIGURED", "CAS chunk table DELETE permission is unavailable")
+                    _delete_project_cas_chunks(area_db, aconn, project_id, area_pid)
             if area_pid is None:
+                if deleted_artifacts > 0:
+                    _invalidate_area_caches()
                 return {"uploads": 0, "records": 0, "design_artifacts": deleted_artifacts}
             if not _area_delete_available(area_db, aconn):
                 raise ReviewError("DATA_DELETE_NOT_CONFIGURED", "Area/Power table DELETE permission is unavailable")
@@ -502,25 +829,33 @@ def _purge_area_project(project_id: str, actor_id: str) -> dict[str, int]:
                 new_payload = {**(proj["payload"] or {}), "baseline_project_id": None}
                 area_db.update_record(aconn, proj["id"], actor_id, expected_row_version=proj["row_version"], payload=new_payload)
 
-            upload_ids = [
+            initial_uploads = [
                 r["id"]
                 for r in aconn.execute(sql.SQL("SELECT id FROM {} WHERE project_id=%s").format(csv_tbl), (area_pid,)).fetchall()
             ]
+            upload_ids = _expand_upload_dependencies(aconn, csv_tbl, rec_tbl, initial_uploads)
+            upload_ref_ids, pinned_configs = _collect_upload_referencing_records(aconn, rec_tbl, upload_ids)
             target_ids = {
                 r["id"]
                 for r in aconn.execute(
                     sql.SQL(
-                        "SELECT id FROM {} WHERE project_id=%s OR id=%s OR upload_id=ANY(%s) OR baseline_upload_id=ANY(%s)"
+                        "SELECT id FROM {} WHERE project_id=%s OR id=%s "
+                        "OR (record_type='change' AND payload->>'baseline_project_id'=%s) "
+                        "OR (record_type IN ('fp_cas_chunk_tmp','fp_temp_artifact') AND payload->>'project_id'=%s)"
                     ).format(rec_tbl),
-                    (area_pid, area_pid, upload_ids, upload_ids),
+                    (area_pid, area_pid, str(area_pid), project_id),
                 ).fetchall()
-            }
+            } | upload_ref_ids
+            _prune_approved_baselines(area_db, aconn, pinned_configs, upload_ids, actor_id, exclude_ids=target_ids)
             deleted_uploads, deleted_records = _delete_area_records_and_uploads(aconn, rec_tbl, csv_tbl, target_ids, upload_ids)
+            _invalidate_area_caches()
             return {"uploads": deleted_uploads, "records": deleted_records, "design_artifacts": deleted_artifacts}
     except InsufficientPrivilege as exc:
         raise ReviewError("DATA_DELETE_NOT_CONFIGURED", "Area/Power table DELETE permission is unavailable") from exc
-    except (ConfigurationError, DomainError):
+    except ConfigurationError:
         return {"uploads": 0, "records": 0, "design_artifacts": 0}
+    except DomainError as exc:
+        raise ReviewError("DATABASE_ERROR", "Area/Power project cleanup failed") from exc
 
 
 def delete_project(
@@ -563,14 +898,28 @@ def delete_project(
 
     block_rows = db.execute("SELECT record_id, workspace_key FROM {oa} WHERE record_type='WS_BLOCK' AND workspace_project_ref=%s", (pref,)).fetchall()
     version_rows = db.execute("SELECT record_id, workspace_key FROM {oa} WHERE record_type='WS_VERSION' AND workspace_project_ref=%s", (pref,)).fetchall()
-    report_rows = db.execute("SELECT record_id, workspace_key FROM {oa} WHERE record_type='WS_REPORT' AND workspace_project_ref=%s", (pref,)).fetchall()
+    report_rows = db.execute(
+        "SELECT record_id, workspace_key, payload-'records'-'raw_report' AS payload FROM {oa} WHERE record_type='WS_REPORT' AND workspace_project_ref=%s",
+        (pref,),
+    ).fetchall()
+    submission_rows = db.execute(
+        "SELECT workspace_key FROM {oa} WHERE record_type='WS_SUBMISSION' AND workspace_project_ref=%s", (pref,),
+    ).fetchall()
+    binding_rows = db.execute(
+        "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s AND payload->>'project_id'=%s",
+        (BINDING_PREFIX + "%", project_id),
+    ).fetchall()
     block_refs = [r["record_id"] for r in block_rows]
+    block_ids = [r["workspace_key"] for r in block_rows]
     version_refs = [r["record_id"] for r in version_rows]
-    version_ids = [r["workspace_key"] for r in version_rows]
+    all_version_ids = sorted({
+        *(r["workspace_key"] for r in version_rows),
+        *((r["payload"] or {}).get("version_id") for r in binding_rows if (r["payload"] or {}).get("version_id")),
+    })
     report_refs = [r["record_id"] for r in report_rows]
     report_ids = [r["workspace_key"] for r in report_rows]
-
-    area_deleted = _purge_area_project(project_id, actor_id) if area_enabled else {"uploads": 0, "records": 0, "design_artifacts": 0}
+    report_payloads = [r["payload"] or {} for r in report_rows]
+    submission_ids = [r["workspace_key"] for r in submission_rows]
 
     # Append PROJECT_DELETE event while WS_PROJECT is still present so _validate_registry() passes,
     # then physically delete WS_PROJECT and children in the same transaction.
@@ -579,12 +928,7 @@ def delete_project(
 
     try:
         if report_ids:
-            db.execute(
-                "DELETE FROM {oa} WHERE record_type='WS_CONFIG' AND ("
-                "(payload->>'namespace'='ai-evidence-choice-v1' AND payload->>'report_id'=ANY(%s)) OR "
-                "(payload->>'namespace' IN ('oa-ai-v1','oa-ai-submission-v1') AND payload->'data'->'command'->>'report_id'=ANY(%s)))",
-                (report_ids, report_ids),
-            )
+            _delete_ai_job_configs_for_reports(db, report_ids)
             db.execute(
                 "DELETE FROM {oa} WHERE record_type=ANY(%s) "
                 "AND (workspace_review_report_ref=ANY(%s) OR workspace_pipeline_report_ref=ANY(%s))",
@@ -608,10 +952,10 @@ def delete_project(
                 BINDING_PREFIX + "%", project_id,
             ),
         )
-        if version_ids:
+        if all_version_ids:
             db.execute(
                 "DELETE FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key=ANY(%s)",
-                (["atlas.version." + vid for vid in version_ids],),
+                ([VERSION_META_PREFIX + vid for vid in all_version_ids],),
             )
         # Delete child rows + WS_PROJECT in a single statement so self-referencing FKs resolve atomically.
         db.execute(
@@ -619,8 +963,18 @@ def delete_project(
             "OR workspace_block_ref=ANY(%s) OR workspace_version_ref=ANY(%s)",
             (pref, pref, block_refs, version_refs),
         )
+        _cleanup_vwp_scope_if_available(
+            db,
+            submission_ids=submission_ids,
+            report_payloads=report_payloads,
+            block_ids=block_ids,
+            project_ids=[project_id],
+        )
     except InsufficientPrivilege as exc:
         raise ReviewError("DATA_DELETE_NOT_CONFIGURED", "DB 계정에 DELETE 권한이 없어 완전 삭제할 수 없습니다.") from exc
+
+    # Run Area/Power & Design Artifact purge AFTER OA deletes succeed so any Area failure rolls back OA cleanly.
+    area_deleted = _purge_area_project(project_id, actor_id) if area_enabled else {"uploads": 0, "records": 0, "design_artifacts": 0}
 
     return {
         "status": "DELETED",
