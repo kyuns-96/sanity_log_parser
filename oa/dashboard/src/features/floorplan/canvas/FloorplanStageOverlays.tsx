@@ -695,33 +695,32 @@ export function FloorplanStageOverlays({
 
         {!glHibernated && (
           <>
-            <canvas
-              key={`pin-gl-${glCanvasEpoch}`}
-              ref={pinGlCanvasRef}
-              className="fp-detail-canvas fp-pin-gl-canvas"
-              style={{
-                display: pinPackStore && (showPhysicalPins || (netRouteEnabled && Boolean(matchedNetPinsSummary?.items.length)))
-                  ? 'block'
-                  : 'none',
-              }}
-              aria-hidden="true"
-            />
+            {pinPackStore && (showPhysicalPins || (netRouteEnabled && Boolean(matchedNetPinsSummary?.items.length))) && (
+              <canvas
+                key={`pin-gl-${glCanvasEpoch}`}
+                ref={pinGlCanvasRef}
+                className="fp-detail-canvas fp-pin-gl-canvas"
+                aria-hidden="true"
+              />
+            )}
 
-            <canvas
-              key={`cts-gl-${glCanvasEpoch}`}
-              ref={ctsGlCanvasRef}
-              className="fp-detail-canvas fp-cts-gl-canvas"
-              style={{ display: ctsPackStore && (ctsView?.enabled || ctsLongestSinksActive) ? 'block' : 'none' }}
-              aria-hidden="true"
-            />
+            {ctsPackStore && (ctsView?.enabled || ctsLongestSinksActive) && (
+              <canvas
+                key={`cts-gl-${glCanvasEpoch}`}
+                ref={ctsGlCanvasRef}
+                className="fp-detail-canvas fp-cts-gl-canvas"
+                aria-hidden="true"
+              />
+            )}
 
-            <canvas
-              key={`netroute-gl-${glCanvasEpoch}`}
-              ref={netRouteGlCanvasRef}
-              className="fp-detail-canvas fp-netroute-gl-canvas"
-              style={{ display: netRouteEnabled && netRoutePackSummary ? 'block' : 'none' }}
-              aria-hidden="true"
-            />
+            {netRouteEnabled && netRoutePackSummary && (
+              <canvas
+                key={`netroute-gl-${glCanvasEpoch}`}
+                ref={netRouteGlCanvasRef}
+                className="fp-detail-canvas fp-netroute-gl-canvas"
+                aria-hidden="true"
+              />
+            )}
           </>
         )}
 

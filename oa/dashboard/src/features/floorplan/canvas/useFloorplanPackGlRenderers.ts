@@ -213,11 +213,16 @@ export function useFloorplanPackGlRenderers({
   // WebGL2 physical pin geometry & Net↔Pin match overlay renderer (`DAFPPIN1` v1)
   useLayoutEffect(() => {
     if (glHibernated) return
-    const canvas = pinGlCanvasRef.current
-    if (!canvas) return
     const activeMatched = netRouteEnabled ? (matchedNetPinsSummary?.items ?? []) : []
     if (!pinPackStore || (!showPhysicalPins && activeMatched.length === 0)) {
-      pinRendererRef.current?.clear()
+      pinRendererRef.current?.dispose()
+      pinRendererRef.current = null
+      return
+    }
+    const canvas = pinGlCanvasRef.current
+    if (!canvas) {
+      pinRendererRef.current?.dispose()
+      pinRendererRef.current = null
       return
     }
     if (!pinRendererRef.current) {
