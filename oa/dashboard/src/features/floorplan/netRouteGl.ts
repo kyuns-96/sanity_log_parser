@@ -641,7 +641,6 @@ export class NetRouteOverlayRenderer {
         stencil: false,
         preserveDrawingBuffer: false,
         premultipliedAlpha: true,
-        powerPreference: 'high-performance',
       })
       if (!gl) {
         this.use2d = true

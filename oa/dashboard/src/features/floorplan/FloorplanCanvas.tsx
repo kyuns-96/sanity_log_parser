@@ -2259,10 +2259,15 @@ export function FloorplanCanvas({
 
   useLayoutEffect(() => {
     if (glHibernated) return
-    const canvas = ctsGlCanvasRef.current
-    if (!canvas) return
     if (!ctsPackStore || !ctsView || (!ctsView.enabled && !ctsLongestSinksActive)) {
-      ctsRendererRef.current?.clear()
+      ctsRendererRef.current?.dispose()
+      ctsRendererRef.current = null
+      return
+    }
+    const canvas = ctsGlCanvasRef.current
+    if (!canvas) {
+      ctsRendererRef.current?.dispose()
+      ctsRendererRef.current = null
       return
     }
     if (!ctsRendererRef.current) {

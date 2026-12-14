@@ -480,10 +480,15 @@ export function useFloorplanNetRoutesGl({
   // Pure GPU draw on every camera/uniform change (zero VBO rebuild during pan/zoom)
   useLayoutEffect(() => {
     if (glHibernated) return
-    const canvas = netRouteGlCanvasRef.current
-    if (!canvas) return
     if (!netRouteEnabled || !netRoutePackSummary) {
-      netRouteRendererRef.current?.clear()
+      netRouteRendererRef.current?.dispose()
+      netRouteRendererRef.current = null
+      return
+    }
+    const canvas = netRouteGlCanvasRef.current
+    if (!canvas) {
+      netRouteRendererRef.current?.dispose()
+      netRouteRendererRef.current = null
       return
     }
     if (!netRouteRendererRef.current) {

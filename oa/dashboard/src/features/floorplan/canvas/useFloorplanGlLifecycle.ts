@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 /**
  * Release active WebGL2 contexts and GPU VRAM buffers when a Floorplan tab sits
- * hidden or unattended (e.g., left open overnight before corporate browser
- * auto-close), on page unload/freeze, and recover cleanly from OS GPU resets
- * (`webglcontextlost`) or React `<Activity mode="hidden">` remounts.
+ * hidden, frozen (Edge Sleeping Tabs), or unattended, and recover cleanly from OS GPU
+ * resets (`webglcontextlost`) or React `<Activity mode="hidden">` remounts.
+ *
+ * Avoids synchronous `WEBGL_lose_context.loseContext()` inside `beforeunload` /
+ * non-persisted `pagehide` so browser teardown never stalls the shared GPU process.
  */
 
 const HIDDEN_GPU_HIBERNATE_MS = 2 * 60 * 1000 // 2 minutes hidden
@@ -141,9 +143,16 @@ export function useFloorplanGlLifecycle({
       }
     }
 
-    const onUnloadLike = () => {
+    const onFreeze = () => {
       clearHiddenTimer()
-      disposeRef.current()
+      enterHibernation()
+    }
+
+    const onPageHide = (event: PageTransitionEvent) => {
+      clearHiddenTimer()
+      if (event.persisted) {
+        enterHibernation()
+      }
     }
 
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -159,9 +168,8 @@ export function useFloorplanGlLifecycle({
     }, IDLE_CHECK_INTERVAL_MS)
 
     document.addEventListener('visibilitychange', onVisibilityChange, { passive: true })
-    document.addEventListener('freeze', onUnloadLike, { passive: true })
-    window.addEventListener('pagehide', onUnloadLike, { passive: true })
-    window.addEventListener('beforeunload', onUnloadLike, { passive: true })
+    document.addEventListener('freeze', onFreeze, { passive: true })
+    window.addEventListener('pagehide', onPageHide, { passive: true })
     window.addEventListener('pointerdown', onUserActivity, { passive: true })
     window.addEventListener('pointermove', onUserActivity, { passive: true })
     window.addEventListener('wheel', onUserActivity, { passive: true })
@@ -172,9 +180,8 @@ export function useFloorplanGlLifecycle({
       clearHiddenTimer()
       clearInterval(idleInterval)
       document.removeEventListener('visibilitychange', onVisibilityChange)
-      document.removeEventListener('freeze', onUnloadLike)
-      window.removeEventListener('pagehide', onUnloadLike)
-      window.removeEventListener('beforeunload', onUnloadLike)
+      document.removeEventListener('freeze', onFreeze)
+      window.removeEventListener('pagehide', onPageHide)
       window.removeEventListener('pointerdown', onUserActivity)
       window.removeEventListener('pointermove', onUserActivity)
       window.removeEventListener('wheel', onUserActivity)
@@ -183,16 +190,19 @@ export function useFloorplanGlLifecycle({
     }
   }, [isOffscreenCapture, enterHibernation, wakeFromHibernation])
 
-  // Recover cleanly from OS / GPU driver resets (D3D11 TDR, overnight sleep/wake, RDP/VDI reconnect)
+  // Recover cleanly from OS / GPU driver resets (D3D11 TDR, overnight sleep/wake, RDP/VDI reconnect),
+  // including overlay canvases (pin / cts / netRoute) mounted conditionally on demand.
+  const attachedCanvasesRef = useRef<Set<HTMLCanvasElement>>(new Set())
+  const contextHandlersRef = useRef<{
+    onContextLost: (event: Event) => void
+    onContextRestored: (event: Event) => void
+  } | null>(null)
+
   useEffect(() => {
-    if (glHibernated || typeof window === 'undefined') return
-    const canvases = [
-      cellGlCanvasRef.current,
-      pinGlCanvasRef.current,
-      ctsGlCanvasRef.current,
-      netRouteGlCanvasRef.current,
-    ].filter((c): c is HTMLCanvasElement => c !== null)
-    if (!canvases.length) return
+    if (glHibernated || typeof window === 'undefined') {
+      contextHandlersRef.current = null
+      return
+    }
 
     let restoreTimer: ReturnType<typeof setTimeout> | null = null
     const scheduleRemount = (delayMs: number) => {
@@ -208,7 +218,18 @@ export function useFloorplanGlLifecycle({
       }, delayMs)
     }
 
+    const isActiveCanvas = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLCanvasElement) || !target.isConnected) return false
+      return (
+        target === cellGlCanvasRef.current
+        || target === pinGlCanvasRef.current
+        || target === ctsGlCanvasRef.current
+        || target === netRouteGlCanvasRef.current
+      )
+    }
+
     const onContextLost = (event: Event) => {
+      if (!isActiveCanvas(event.currentTarget)) return
       event.preventDefault()
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !isOffscreenCapture) {
         enterHibernation()
@@ -218,22 +239,61 @@ export function useFloorplanGlLifecycle({
       scheduleRemount(350)
     }
 
-    const onContextRestored = () => {
+    const onContextRestored = (event: Event) => {
+      if (!isActiveCanvas(event.currentTarget)) return
       scheduleRemount(32)
     }
 
-    for (const c of canvases) {
+    contextHandlersRef.current = { onContextLost, onContextRestored }
+    const attached = attachedCanvasesRef.current
+    const current = [
+      cellGlCanvasRef.current,
+      pinGlCanvasRef.current,
+      ctsGlCanvasRef.current,
+      netRouteGlCanvasRef.current,
+    ].filter((c): c is HTMLCanvasElement => c !== null)
+    for (const c of current) {
       c.addEventListener('webglcontextlost', onContextLost)
       c.addEventListener('webglcontextrestored', onContextRestored)
+      attached.add(c)
     }
+
     return () => {
       if (restoreTimer !== null) clearTimeout(restoreTimer)
-      for (const c of canvases) {
+      for (const c of attached) {
         c.removeEventListener('webglcontextlost', onContextLost)
         c.removeEventListener('webglcontextrestored', onContextRestored)
       }
+      attached.clear()
+      contextHandlersRef.current = null
     }
   }, [glHibernated, glCanvasEpoch, hasCellPack, isOffscreenCapture, enterHibernation, cellGlCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef])
+
+  // Keep context-loss listeners synced when conditional overlay canvases mount or unmount.
+  useEffect(() => {
+    const handlers = contextHandlersRef.current
+    if (!handlers || glHibernated) return
+    const attached = attachedCanvasesRef.current
+    const currentSet = new Set<HTMLCanvasElement>()
+    const refs = [cellGlCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef]
+    for (const ref of refs) {
+      const c = ref.current
+      if (!c) continue
+      currentSet.add(c)
+      if (!attached.has(c)) {
+        c.addEventListener('webglcontextlost', handlers.onContextLost)
+        c.addEventListener('webglcontextrestored', handlers.onContextRestored)
+        attached.add(c)
+      }
+    }
+    for (const c of Array.from(attached)) {
+      if (!currentSet.has(c)) {
+        c.removeEventListener('webglcontextlost', handlers.onContextLost)
+        c.removeEventListener('webglcontextrestored', handlers.onContextRestored)
+        attached.delete(c)
+      }
+    }
+  })
 
   return { glHibernated, glCanvasEpoch, wakeGlIfHibernated }
 }

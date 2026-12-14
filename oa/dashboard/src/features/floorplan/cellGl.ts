@@ -424,7 +424,6 @@ export class CellPlacementRenderer {
         depth: false,
         stencil: false,
         preserveDrawingBuffer: false,
-        powerPreference: 'high-performance',
       })
       if (gl) {
         hadWebGlBinding = true
