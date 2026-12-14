@@ -1,0 +1,37 @@
+<ac:layout>
+<ac:layout-section ac:type="two_right_sidebar">
+<ac:layout-cell>
+<p><ac:link><ri:page ri:content-title="Design Atlas 사용 가이드"/><ac:plain-text-link-body><![CDATA[메인]]></ac:plain-text-link-body></ac:link> | <ac:link><ri:page ri:content-title="1. 버전 · 자료 현황 및 VWP 업로드 가이드"/><ac:plain-text-link-body><![CDATA[1. 버전 · 업로드]]></ac:plain-text-link-body></ac:link> | <ac:link><ri:page ri:content-title="2. Sanity 검토 · AI 판단 및 회로도 가이드"/><ac:plain-text-link-body><![CDATA[2. Sanity · 회로도]]></ac:plain-text-link-body></ac:link> | <strong>3. Area · Power</strong> | <ac:link><ri:page ri:content-title="4. Timing · STA 분석 가이드"/><ac:plain-text-link-body><![CDATA[4. Timing · STA]]></ac:plain-text-link-body></ac:link> | <ac:link><ri:page ri:content-title="5. Floorplan 리뷰 가이드"/><ac:plain-text-link-body><![CDATA[5. Floorplan 리뷰]]></ac:plain-text-link-body></ac:link> | <ac:link><ri:page ri:content-title="6. TOP Planning 가이드"/><ac:plain-text-link-body><![CDATA[6. TOP Planning]]></ac:plain-text-link-body></ac:link></p>
+<ul><li>화면 경로: 왼쪽 사이드바 <strong>Area · Power 비교</strong> (<code>/?page=area-power</code>).</li><li>CSV 적재 현황 조회와 VWP 업로드 명령은 <ac:link><ri:page ri:content-title="1. 버전 · 자료 현황 및 VWP 업로드 가이드"/><ac:plain-text-link-body><![CDATA[1. 버전 · 자료 현황 및 VWP 업로드 가이드]]></ac:plain-text-link-body></ac:link>를 참고하세요.</li></ul>
+<h2>1. 기준 프로젝트 · Gate Count · 트래킹 현황</h2>
+<h3>1-1. 기준 프로젝트(A→B)와 Area / Gate Count 전환</h3>
+<p>프로젝트에 저장한 단일 기준 프로젝트(<code>A→B</code>) 또는 동일 블록의 이전 버전을 기준으로 삼아 수치 변화를 비교합니다. 프로젝트 공정(NAND2_D1 단위 면적, <code>µm²</code>)이 등록되어 있으면 스위치 하나로 모든 면적 수치와 <code>Δ</code> · <code>Δ%</code>를 <strong>Area(<code>µm²</code>)</strong>와 공정 정규화 <strong>Gate Count(<code>GE</code>)</strong>로 전환합니다.</p>
+<p>메뉴 경로: 상단 기준 프로젝트 확인/변경 → Instance 비교 표 제목 옆 <strong>Area</strong> / <strong>Gate Count</strong> 스위치 전환</p>
+<p><ac:image ac:width="760"><ri:url ri:value="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-03-01-baseline-gatecount.gif"/></ac:image></p>
+<h3>1-2. 프로젝트 트래킹 현황과 발송 리포트</h3>
+<p><strong>프로젝트 현황</strong> 탭에서 전체 블록의 버전·라운드별 면적·전력 추이와 목표 기대치 대비 증감을 점검하고, <strong>발송 리포트</strong> 탭에서 발송된 요약 메일 리포트를 그대로 다시 확인합니다.</p>
+<p>메뉴 경로: <strong>프로젝트 현황</strong> 탭(블록별 트래킹 라운드·기대값 대비 변화 확인) ↔ <strong>발송 리포트</strong> 탭(발송된 리포트 스냅샷 열람)</p>
+<p><ac:image ac:width="760"><ri:url ri:value="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-03-02-tracking-overview.gif"/></ac:image></p>
+<h2>2. 계층 직접 비교와 AI 변화량 Triage</h2>
+<h3>2-1. 직접 비교 선택과 구조 대응 매핑</h3>
+<p>양쪽 실행 파일을 명시적으로 골라 비교합니다. 설계 리팩터링으로 모듈 계층 경로가 달라진 경우에는 비교 전 <strong>구조 대응 · AI 자동 매핑 설정</strong>에서 <code>node</code> / <code>subtree</code> 매핑 규칙을 등록하거나 CSV로 가져와 정확한 대응 비교를 수행합니다.</p>
+<p>메뉴 경로: <strong>직접 비교</strong> 탭 → 양쪽 <code>Block → NET_VER → REVISION → Corner → 실행 파일</code> 선택 → 필요 시 <strong>구조 대응 · AI 자동 매핑 설정 (다른 Block / hierarchy 연결)</strong> 펼치기 → <strong>비교 실행</strong></p>
+<p><ac:image ac:width="760"><ri:url ri:value="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-03-03-direct-compare.gif"/></ac:image></p>
+<h3>2-2. Hierarchy Browser Meld식 좌우 비교</h3>
+<p><strong>기준(왼쪽) · 변화율(가운데 <code>Δ%</code> / 비율 <code>Δ%p</code> 막대) · 현재(오른쪽)</strong>가 같은 행을 공유해 양쪽 계층이 동시에 펼쳐집니다. <strong>열 선택</strong>에서 Vth(LLP 포함)·Power 세부 성분·Drive·Cell 수 등 최대 14개 지표를 고르고, <strong>크게 보기</strong>로 표만 화면 전체에 띄워 집중 검토합니다.</p>
+<p>메뉴 경로: 비교 표 가지 펼치기(<code>↑↓←→</code> 이동, <code>Alt+↑↓</code> 다음 차이 이동) → <strong>열 선택 · N</strong> → <code>Area ≥</code> 임계값 조절 → <strong>크게 보기</strong> (<code>Esc</code> 복귀)</p>
+<p><ac:image ac:width="760"><ri:url ri:value="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-03-04-hierarchy-meld.gif"/></ac:image></p>
+<h3>2-3. AI 변화량 Triage 분석과 요약 메일 발송</h3>
+<p>변경 메모와 주요 관심 경로를 참고해 <strong>AI 분석</strong>이 유의미한 계층 변화를 <strong>이상 · 확인 필요 · 주요 instance · 설명됨</strong>으로 자동 분류합니다. 항목을 누르면 표에서 해당 인스턴스까지 자동 확장·선택되며, 검토 후 <strong>메일 보내기</strong>로 팀 요약 메일을 발송합니다. 물리 배치 위치까지 대조하려면 <ac:link><ri:page ri:content-title="5. Floorplan 리뷰 가이드"/><ac:plain-text-link-body><![CDATA[5. Floorplan 리뷰 가이드]]></ac:plain-text-link-body></ac:link>의 <code>PPA Area/Power Δ%</code> 히트맵과 함께 확인하세요.</p>
+<p>메뉴 경로: <strong>AI 분석용 메모 · 주요 instance</strong> 작성·저장 → <strong>AI 분석</strong> 실행 → 분류된 항목 클릭해 표 위치 자동 포커스 → <strong>메일 보내기</strong></p>
+<p><ac:image ac:width="760"><ri:url ri:value="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-03-05-ai-triage-mail.gif"/></ac:image></p>
+<p>이전: <ac:link><ri:page ri:content-title="2. Sanity 검토 · AI 판단 및 회로도 가이드"/><ac:plain-text-link-body><![CDATA[2. Sanity 검토 · AI 판단 및 회로도 가이드]]></ac:plain-text-link-body></ac:link> | 다음: <ac:link><ri:page ri:content-title="4. Timing · STA 분석 가이드"/><ac:plain-text-link-body><![CDATA[4. Timing · STA 분석 가이드]]></ac:plain-text-link-body></ac:link></p>
+</ac:layout-cell>
+<ac:layout-cell>
+<p><strong>이 페이지</strong></p>
+<ac:structured-macro ac:name="toc" ac:schema-version="1"><ac:parameter ac:name="minLevel">2</ac:parameter><ac:parameter ac:name="maxLevel">3</ac:parameter></ac:structured-macro>
+<p><strong>가이드 목록</strong></p>
+<ul><li><ac:link><ri:page ri:content-title="Design Atlas 사용 가이드"/><ac:plain-text-link-body><![CDATA[메인 · 시작하기]]></ac:plain-text-link-body></ac:link></li><li><ac:link><ri:page ri:content-title="1. 버전 · 자료 현황 및 VWP 업로드 가이드"/><ac:plain-text-link-body><![CDATA[1. 버전 · 업로드]]></ac:plain-text-link-body></ac:link></li><li><ac:link><ri:page ri:content-title="2. Sanity 검토 · AI 판단 및 회로도 가이드"/><ac:plain-text-link-body><![CDATA[2. Sanity · 회로도]]></ac:plain-text-link-body></ac:link></li><li><strong>3. Area · Power</strong></li><li><ac:link><ri:page ri:content-title="4. Timing · STA 분석 가이드"/><ac:plain-text-link-body><![CDATA[4. Timing · STA]]></ac:plain-text-link-body></ac:link></li><li><ac:link><ri:page ri:content-title="5. Floorplan 리뷰 가이드"/><ac:plain-text-link-body><![CDATA[5. Floorplan 리뷰]]></ac:plain-text-link-body></ac:link></li><li><ac:link><ri:page ri:content-title="6. TOP Planning 가이드"/><ac:plain-text-link-body><![CDATA[6. TOP Planning]]></ac:plain-text-link-body></ac:link></li></ul>
+</ac:layout-cell>
+</ac:layout-section>
+</ac:layout>
