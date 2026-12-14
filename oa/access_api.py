@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import logging
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
@@ -101,6 +102,30 @@ class AccessNotificationTestCommand(AccessCommand):
     pass
 
 
+def _verified_request_origin(request: Request) -> str | None:
+    """Return validated http(s) Origin matching Host as fallback server URL for mail CTA links."""
+    origin = (request.headers.get("origin") or "").strip()
+    if not origin:
+        return None
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return None
+    host = (request.headers.get("host") or "").strip()
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or (host and parsed.netloc.lower() != host.lower())
+    ):
+        return None
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
 @contextmanager
 def _access(actor, *, write=False):
     configured = administrator_id(load_environment())
@@ -191,6 +216,7 @@ def create_access_router(authenticated_dependency):
                         "reason": body.reason,
                         "requested_at": recorded.get("created_at") or "",
                         "pending_count": pending_count,
+                        "dashboard_url": _verified_request_origin(request),
                     }
         if mail_ctx is not None:
             try_enqueue_access_request_mail(area_enabled=area_on, **mail_ctx)
@@ -250,6 +276,7 @@ def create_access_router(authenticated_dependency):
             recipients=config["recipients"],
             admin_user_id=actor.user_id,
             admin_display_name=identity["display_name"],
+            dashboard_url=_verified_request_origin(request),
         )
 
     @router.post("/api/admin/projects")
@@ -399,6 +426,7 @@ def create_access_router(authenticated_dependency):
                             "request_reason": str(prior_request.get("reason") or ""),
                             "decision_reason": body.reason,
                             "decided_at": str(decision_event.get("created_at") or ""),
+                            "dashboard_url": _verified_request_origin(request),
                         }
         if mail_ctx is not None:
             try_enqueue_access_decision_mail(area_enabled=area_on, **mail_ctx)

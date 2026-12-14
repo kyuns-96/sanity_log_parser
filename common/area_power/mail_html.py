@@ -275,12 +275,19 @@ def data_table(
 
 
 def cta_block(*, label: str, url: str | None, fallback_path: str | None = None, note: str = "") -> str:
-    """Render a bulletproof table button when url is available, else a clean path reference box."""
+    """Render a bulletproof table button and clickable server URL when url is available."""
     if url:
         note_html = (
             f'<div style="margin-top:8px;font-family:{FONT_SANS};font-size:11.5px;color:#64748b;">{esc(note)}</div>'
             if note
             else ""
+        )
+        direct_url_html = (
+            f'<div style="margin-top:10px;font-family:{FONT_SANS};font-size:11.5px;color:#475569;line-height:1.5;">'
+            f'직접 접속 주소:&nbsp;'
+            f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer" '
+            f'style="font-family:{FONT_MONO};font-size:11.5px;color:#1d4ed8;text-decoration:underline;word-break:break-all;">'
+            f'{esc(url)}</a></div>'
         )
         return (
             f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
@@ -291,7 +298,7 @@ def cta_block(*, label: str, url: str | None, fallback_path: str | None = None, 
             f'<a href="{esc(url)}" target="_blank" rel="noopener noreferrer" '
             f'style="display:inline-block;padding:9px 18px;font-family:{FONT_SANS};font-size:13px;'
             f'font-weight:700;color:#ffffff;text-decoration:none;">{esc(label)}</a>'
-            f'</td></tr></table>{note_html}'
+            f'</td></tr></table>{direct_url_html}{note_html}'
             f'</td></tr></table>'
         )
     if fallback_path:

@@ -395,6 +395,7 @@ def enqueue_access_request_mail(
     reason: str,
     requested_at: str,
     pending_count: int,
+    dashboard_url: str | None = None,
 ) -> dict[str, Any]:
     """Idempotently record and enqueue one access-request notification mail job."""
     from common.area_power.jsonutil import digest
@@ -415,6 +416,7 @@ def enqueue_access_request_mail(
         "reason": str(reason),
         "requested_at": str(requested_at),
         "pending_count": int(pending_count),
+        "dashboard_url": dashboard_url or None,
     }
     with area_db.connect() as conn:
         area_db.advisory_lock(conn, mkey)
@@ -474,6 +476,7 @@ def enqueue_access_decision_mail(
     request_reason: str,
     decision_reason: str,
     decided_at: str,
+    dashboard_url: str | None = None,
 ) -> dict[str, Any]:
     """Idempotently record and enqueue one requester decision-result mail job."""
     from common.area_power.jsonutil import digest
@@ -501,6 +504,7 @@ def enqueue_access_decision_mail(
         "request_reason": str(request_reason),
         "decision_reason": str(decision_reason),
         "decided_at": str(decided_at),
+        "dashboard_url": dashboard_url or None,
     }
     with area_db.connect() as conn:
         area_db.advisory_lock(conn, mkey)
@@ -554,6 +558,7 @@ def enqueue_access_notification_test_mail(
     recipients: Sequence[str],
     admin_user_id: str,
     admin_display_name: str,
+    dashboard_url: str | None = None,
     recent_limit: int = 8,
 ) -> dict[str, Any]:
     """Explicit admin-triggered test notification mail."""
@@ -582,6 +587,7 @@ def enqueue_access_notification_test_mail(
             "reason": "",
             "requested_at": _iso_now(),
             "pending_count": None,
+            "dashboard_url": dashboard_url or None,
         }
         with area_db.connect() as conn:
             mail_rec = area_db.insert_record(
