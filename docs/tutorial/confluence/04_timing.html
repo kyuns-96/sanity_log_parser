@@ -1,0 +1,73 @@
+<style>.dag{--ink:#1f2328;--sub:#59636e;--mute:#818b98;--line:#d8dee4;--soft:#f6f8fa;--link:#0b5cad;
+  color:var(--ink);font:15px/1.7 "Pretendard","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",-apple-system,"Segoe UI",sans-serif;
+  word-break:keep-all;max-width:1240px;margin:0 auto;padding:4px 0 40px;text-align:left}
+.dag *{box-sizing:border-box}
+.dag a{color:var(--link);text-decoration:none}
+.dag a:hover{text-decoration:underline}
+.dag p,.dag ul,.dag ol,.dag table,.dag figure,.dag h2,.dag h3{margin:0;padding:0}
+.dag code{font:0.86em/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--soft);padding:.12em .36em;border-radius:3px;color:var(--ink)}
+.dag b.ui{font-weight:600}
+.dag .pages{display:flex;flex-wrap:wrap;gap:4px 22px;padding:0 0 12px;border-bottom:1px solid var(--line);font-size:13.5px}
+.dag .pages a{color:var(--sub)}
+.dag .pages a:hover{color:var(--ink)}
+.dag .pages span{color:var(--ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--ink)}
+.dag .lead{margin:26px 0 0;display:grid;grid-template-columns:max-content 1fr;gap:6px 22px;font-size:14.5px}
+.dag .lead dt{color:var(--mute)}
+.dag .lead dd{margin:0}
+.dag .body{display:grid;grid-template-columns:minmax(0,1fr) 232px;gap:56px;margin-top:8px;align-items:start}
+.dag section{padding:34px 0 6px;border-top:1px solid var(--line);margin-top:34px}
+.dag section:first-child{border-top:0;margin-top:0}
+.dag h2{font-size:22px;line-height:1.35;font-weight:700;letter-spacing:-.01em}
+.dag h3{font-size:17px;line-height:1.4;font-weight:650;margin-top:34px}
+.dag .num{display:inline-block;min-width:1.7em;color:var(--mute);font-weight:500;font-variant-numeric:tabular-nums}
+.dag h3 .num{min-width:2.7em}
+.dag .step>p,.dag section>p{margin-top:10px}
+.dag ul,.dag ol{margin-top:10px;padding-left:1.4em}
+.dag li{margin:3px 0}
+.dag .path{margin-top:12px;font-size:14px;color:var(--sub)}
+.dag .path .k{display:inline-block;width:3.2em;color:var(--mute);font-size:12.5px}
+.dag .path b.ui{color:var(--ink)}
+.dag figure{margin-top:16px}
+.dag figure img{display:block;width:100%;max-width:960px;height:auto;border:1px solid var(--line);border-radius:4px;background:#fff}
+.dag figcaption{margin-top:7px;font-size:12.5px;color:var(--mute)}
+.dag table{margin-top:14px;border-collapse:collapse;width:100%;font-size:14px}
+.dag th{text-align:left;font-weight:600;color:var(--sub);border-bottom:1px solid var(--ink);padding:7px 14px 7px 0;white-space:nowrap}
+.dag td{border-bottom:1px solid var(--line);padding:9px 14px 9px 0;vertical-align:top}
+.dag .note{margin-top:14px;padding:12px 16px;background:var(--soft);border-radius:4px;font-size:14px}
+.dag .index{list-style:none;padding:0;margin-top:14px;border-top:1px solid var(--line)}
+.dag .index li{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:0 10px;padding:14px 0;margin:0;border-bottom:1px solid var(--line)}
+.dag .index .i{color:var(--mute);font-variant-numeric:tabular-nums;padding-top:1px}
+.dag .index .t{font-weight:600;font-size:15.5px}
+.dag .index .r{margin-left:10px;font-size:13px;color:var(--mute)}
+.dag .index .d{grid-column:2;color:var(--sub);font-size:14px;margin-top:2px}
+.dag aside{position:sticky;top:64px;max-height:calc(100vh - 84px);overflow-y:auto;font-size:13.5px;line-height:1.5;padding-top:30px}
+.dag aside .h{font-size:12px;color:var(--mute);margin:0 0 8px;letter-spacing:.02em}
+.dag aside ul{list-style:none;margin:0;padding:0 0 0 12px;border-left:1px solid var(--line)}
+.dag aside li{margin:0 0 7px}
+.dag aside li li{margin:5px 0 0}
+.dag aside ul ul{border:0;padding-left:12px;margin-top:5px}
+.dag aside a{color:var(--sub)}
+.dag aside a:hover{color:var(--ink);text-decoration:none}
+.dag aside ul ul a{color:var(--mute);font-size:13px}
+.dag aside .g{margin-top:26px}
+.dag aside .cur{color:var(--ink);font-weight:600}
+.dag .pager{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:48px;padding-top:20px;border-top:1px solid var(--line)}
+.dag .pager a{display:block;padding:12px 16px;border:1px solid var(--line);border-radius:4px;color:var(--ink)}
+.dag .pager a:hover{border-color:var(--sub);text-decoration:none}
+.dag .pager small{display:block;color:var(--mute);font-size:12px}
+.dag .pager .nx{text-align:right;grid-column:2}
+.dag .top{display:inline-block;margin-top:18px;font-size:12.5px;color:var(--mute)}
+@media (max-width:1100px){.dag .body{grid-template-columns:1fr}.dag aside{display:none}}</style>
+<div class="dag" id="dag-top">
+<nav class="pages"><a href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C">개요</a><a href="/display/SPACEKEY/1.+%EB%B2%84%EC%A0%84+%C2%B7+%EC%9E%90%EB%A3%8C+%ED%98%84%ED%99%A9+%EB%B0%8F+VWP+%EC%97%85%EB%A1%9C%EB%93%9C+%EA%B0%80%EC%9D%B4%EB%93%9C">버전 · 자료 현황 및 VWP 업로드</a><a href="/display/SPACEKEY/2.+Sanity+%EA%B2%80%ED%86%A0+%C2%B7+AI+%ED%8C%90%EB%8B%A8+%EB%B0%8F+%ED%9A%8C%EB%A1%9C%EB%8F%84+%EA%B0%80%EC%9D%B4%EB%93%9C">Sanity 검토 · AI 판단 및 회로도</a><a href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C">Area · Power 비교 · 트래킹</a><span>Timing · STA 분석</span><a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">Floorplan 리뷰</a><a href="/display/SPACEKEY/6.+TOP+Planning+%EA%B0%80%EC%9D%B4%EB%93%9C">TOP Planning</a></nav>
+<dl class="lead"><dt>화면 경로</dt><dd>왼쪽 사이드바 <b class="ui">Timing · STA 분석</b> (<code>/?page=timing</code>).</dd><dt>안내</dt><dd><code>DATIM1</code> 압축 바이너리 팩을 브라우저에서 직접 해제해 OA 서버 부하 없이 MCMM QoR · 위반 경로 · ECO 추이를 분석합니다.</dd></dl>
+<div class="body">
+<main>
+<section id="dag-s1"><h2><span class="num">1</span>핵심 Timing KPI와 시나리오 QoR 매트릭스</h2><div class="step" id="dag-s1-1"><h3><span class="num">1-1</span>5대 핵심 Timing KPI 리본과 Spec 판정</h3><p>상단 KPI 카드 5개에서 현재 버전의 타이밍 건전성을 읽습니다.</p><ol><li><strong>Setup WNS / TNS</strong>: 최악 Setup Slack(<code>ps</code>), 총 위반 합계(TNS), 위반 엔드포인트 수(NVP)</li><li><strong>Hold WNS / NVP</strong>: 최악 Hold Slack(<code>ps</code>), Hold TNS 및 NVP</li><li><strong>유효 주파수 (Eff / Target)</strong>: 달성 유효 주파수(<code>MHz</code>)와 목표 주파수·시나리오 수</li><li><strong>DRV (<code>Tran / Cap / FO / MPW</code>)</strong>: Transition · Capacitance · Fanout · Min Pulse Width 위반 건수</li><li><strong>목표 Spec 판정</strong>: 블록 목표 Spec 대비 자동 <code>PASS</code> / <code>FAIL</code> 판정과 위반 항목 수</li></ol><p class="path"><span class="k">경로</span>상단 프로젝트 · 블록 · <code>버전 · Stage</code> 선택 (목표 기준 편집은 <b class="ui">Spec 설정</b>, CLI 안내는 <b class="ui">업로드 / CLI</b>)</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-04-01-timing-kpi.png" alt="그림 1-1" loading="lazy"><figcaption>그림 1-1 · 화면</figcaption></figure></div><div class="step" id="dag-s1-2"><h3><span class="num">1-2</span>QoR · 시나리오 매트릭스에서 위반 경로로 점프</h3><p>멀티코너·멀티모드 시나리오와 Path Group(<code>reg2reg</code>, <code>mem2reg</code> 등)별 Setup/Hold WNS·TNS·위반 수를 매트릭스로 대조합니다. 행을 클릭하면 해당 시나리오·Path Group 필터가 자동 적용된 채 엔드포인트 추적 탭으로 바로 넘어갑니다.</p><p class="path"><span class="k">경로</span><b class="ui">QoR · 시나리오 매트릭스</b> 탭 → 위반이 집중된 시나리오(Mode · Corner) × Path Group 행 클릭</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-04-02-qor-matrix.gif" alt="그림 1-2" loading="lazy"><figcaption>그림 1-2 · 동작 녹화</figcaption></figure></div></section>
+<section id="dag-s2"><h2><span class="num">2</span>위반 엔드포인트 Path Trace와 ECO 추이 비교</h2><div class="step" id="dag-s2-1"><h3><span class="num">2-1</span>위반 엔드포인트 · Stage Delay Breakdown · SDC 연계</h3><p>개별 위반 엔드포인트의 Startpoint · Endpoint · Launch/Capture Clock · Slack을 조회하고, 선택 경로의 단계별 지연 구성(Logic / Net / Clock / Uncertainty)과 관련 SDC 타이밍 제약을 함께 확인합니다. 물리 도면 위에서 경로를 보려면 <a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">5. Floorplan 리뷰 가이드</a>의 <code>4-8. PT Timing</code> 오버레이를 함께 활용하세요.</p><p class="path"><span class="k">경로</span><b class="ui">위반 엔드포인트 · Path Trace (N)</b> 탭 → 엔드포인트 행 클릭 → Stage Delay Breakdown 및 SDC 제약 스니펫 확인</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-04-03-endpoints-trace.gif" alt="그림 2-1" loading="lazy"><figcaption>그림 2-1 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s2-2"><h3><span class="num">2-2</span>Stage · ECO 추이 &amp; PPA Diff</h3><p><code>place → cts → route → eco01 → eco02</code> 단계 전반의 WNS · TNS · NVP · DRV 개선 추이와 면적·전력(PPA) 변화를 비교하고, 기준 버전 대비 새로 발생하거나 해소된 엔드포인트 차이를 추적합니다.</p><p class="path"><span class="k">경로</span><b class="ui">Stage · ECO 추이 &amp; PPA Diff (N)</b> 탭 → 기준(Baseline) 버전 선택</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-04-04-timing-trend.gif" alt="그림 2-2" loading="lazy"><figcaption>그림 2-2 · 동작 녹화</figcaption></figure></div></section>
+<a class="top" href="#dag-top">맨 위로</a>
+</main>
+<aside><p class="h">이 페이지</p><ul><li><a href="#dag-s1">핵심 Timing KPI와 시나리오 QoR 매트릭스</a><ul><li><a href="#dag-s1-1">1-1 5대 핵심 Timing KPI 리본과 Spec 판정</a></li><li><a href="#dag-s1-2">1-2 QoR · 시나리오 매트릭스에서 위반 경로로 점프</a></li></ul></li><li><a href="#dag-s2">위반 엔드포인트 Path Trace와 ECO 추이 비교</a><ul><li><a href="#dag-s2-1">2-1 위반 엔드포인트 · Stage Delay Breakdown · SDC 연계</a></li><li><a href="#dag-s2-2">2-2 Stage · ECO 추이 &amp; PPA Diff</a></li></ul></li></ul><p class="h g">가이드</p><ul><li><a href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C">메인 · 시작하기</a></li><li><a href="/display/SPACEKEY/1.+%EB%B2%84%EC%A0%84+%C2%B7+%EC%9E%90%EB%A3%8C+%ED%98%84%ED%99%A9+%EB%B0%8F+VWP+%EC%97%85%EB%A1%9C%EB%93%9C+%EA%B0%80%EC%9D%B4%EB%93%9C">1. 버전 · 업로드</a></li><li><a href="/display/SPACEKEY/2.+Sanity+%EA%B2%80%ED%86%A0+%C2%B7+AI+%ED%8C%90%EB%8B%A8+%EB%B0%8F+%ED%9A%8C%EB%A1%9C%EB%8F%84+%EA%B0%80%EC%9D%B4%EB%93%9C">2. Sanity · 회로도</a></li><li><a href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C">3. Area · Power</a></li><li><span class="cur">4. Timing · STA</span></li><li><a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">5. Floorplan 리뷰</a></li><li><a href="/display/SPACEKEY/6.+TOP+Planning+%EA%B0%80%EC%9D%B4%EB%93%9C">6. TOP Planning</a></li></ul></aside>
+</div>
+<nav class="pager"><a class="pv" href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C"><small>이전</small>3. Area · Power 비교 · 트래킹 가이드</a><a class="nx" href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C"><small>다음</small>5. Floorplan 리뷰 가이드</a></nav>
+</div>
