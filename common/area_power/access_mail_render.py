@@ -175,16 +175,17 @@ def _render_request_html(
     if request_id:
         rows.append(("요청 ID", f'<span style="font-family:{FONT_MONO};font-size:11.5px;color:#475569;">{esc(request_id)}</span>'))
 
-    body_parts = [
-        meta_table(rows),
-        callout("신청 사유", [_multiline_html(reason or "(사유 없음)")], tone="info"),
+    body_parts = [meta_table(rows)]
+    if reason:
+        body_parts.append(callout("신청 사유", [_multiline_html(reason)], tone="info"))
+    body_parts.append(
         cta_block(
             label="관리자 화면에서 승인 · 거절하기",
             url=admin_url,
             fallback_path=ADMIN_RELATIVE_PATH,
             note="Design Atlas 관리자 화면(/?page=admin) → 프로젝트·권한 탭의 ‘승인 대기’ 목록에서 처리할 수 있습니다.",
-        ),
-    ]
+        )
+    )
     return render_email_shell(
         preheader=f"{requester_label}님이 {project_name} 프로젝트 수정 권한을 신청했습니다.",
         category="ACCESS REQUEST",
@@ -266,7 +267,11 @@ def _render_decision_html(
             if approved
             else (
                 f"<strong>{esc(project_name)}</strong> 프로젝트의 멤버 권한 신청이 거절되었습니다. "
-                "아래 관리자 안내 사유를 확인한 뒤 필요하면 권한을 다시 요청해 주세요."
+                + (
+                    "아래 관리자 안내 사유를 확인한 뒤 필요하면 권한을 다시 요청해 주세요."
+                    if decision_reason
+                    else "필요한 경우 내 프로젝트·권한 화면에서 다시 요청하거나 관리자에게 문의해 주세요."
+                )
             )
         ],
         tone="success" if approved else "danger",
@@ -275,12 +280,15 @@ def _render_decision_html(
     body_parts = [
         summary_callout,
         meta_table(rows),
-        callout(
-            "관리자 승인 메모" if approved else "관리자 거절 사유",
-            [_multiline_html(decision_reason or "(사유 없음)")],
-            tone="info" if approved else "warning",
-        ),
     ]
+    if decision_reason:
+        body_parts.append(
+            callout(
+                "관리자 승인 메모" if approved else "관리자 거절 사유",
+                [_multiline_html(decision_reason)],
+                tone="info" if approved else "warning",
+            )
+        )
     if request_reason:
         body_parts.append(
             callout("내 신청 사유", [_multiline_html(request_reason)], tone="neutral")
@@ -364,11 +372,12 @@ def _render_decision_mail(
     ]
     if request_id:
         lines.append(f"요청 ID: {request_id}")
-    lines += [
-        "",
-        "■ 관리자 승인 메모" if approved else "■ 관리자 거절 사유",
-        decision_reason or "(사유 없음)",
-    ]
+    if decision_reason:
+        lines += [
+            "",
+            "■ 관리자 승인 메모" if approved else "■ 관리자 거절 사유",
+            decision_reason,
+        ]
     if request_reason:
         lines += [
             "",
@@ -386,7 +395,7 @@ def _render_decision_mail(
         (
             "이미 Design Atlas가 열려 있다면 화면을 새로고침하면 부여된 프로젝트가 바로 표시됩니다."
             if approved
-            else "필요한 경우 사유를 확인한 뒤 내 프로젝트·권한 화면에서 다시 신청해 주세요."
+            else "필요한 경우 내 프로젝트·권한 화면에서 다시 신청하거나 관리자에게 문의해 주세요."
         ),
     ]
     text_body = cap_text_body("\n".join(lines))
@@ -474,10 +483,13 @@ def render_access_request_mail(
         lines.append(f"현재 승인 대기 요청: {pending_count}건")
     if request_id:
         lines.append(f"요청 ID: {request_id}")
+    if reason:
+        lines += [
+            "",
+            "■ 신청 사유",
+            reason,
+        ]
     lines += [
-        "",
-        "■ 신청 사유",
-        reason or "(사유 없음)",
         "",
         f"관리자 화면에서 승인 · 거절하기: {admin_url or ADMIN_RELATIVE_PATH}",
         "",

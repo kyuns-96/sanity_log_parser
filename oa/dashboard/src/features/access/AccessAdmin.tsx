@@ -3,7 +3,6 @@ import type { FormEvent } from 'react'
 import { Check, Eye, EyeOff, FolderKanban, GitCompareArrows, Pencil, Plus, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { AccessLayout } from './AccessWelcome'
 import AIConnectionsAdmin from '@/features/ai/AIConnectionsAdmin'
@@ -37,7 +36,6 @@ export default function AccessAdmin(props: AccessScreenProps) {
   const [projectRequest, setProjectRequest] = useState(() => crypto.randomUUID())
   const [blockRequest, setBlockRequest] = useState(() => crypto.randomUUID())
   const [decision, setDecision] = useState<Decision | null>(null)
-  const [reason, setReason] = useState('')
   const [commandId, setCommandId] = useState(() => crypto.randomUUID())
   const [includeHidden, setIncludeHidden] = useState(true)
   const [managing, setManaging] = useState<{ project: AccessProject; tab: 'edit' | 'visibility' | 'delete' } | null>(null)
@@ -80,14 +78,14 @@ export default function AccessAdmin(props: AccessScreenProps) {
       setNotice(`블록을 등록했습니다.${formatCatalogAreaNotice(result.area_prepared, 'admin')}`)
     })
   }
-  function openDecision(value: Decision) { setDecision(value); setReason(''); setCommandId(crypto.randomUUID()); setError('') }
+  function openDecision(value: Decision) { setDecision(value); setCommandId(crypto.randomUUID()); setError('') }
   function decide(event: FormEvent) {
     event.preventDefault()
-    if (!decision || !access || !reason.trim()) return
+    if (!decision || !access) return
     void command(async () => {
       const expected_revision = access.revision
-      if (decision.kind === 'request') await api(`/api/admin/requests/${encodeURIComponent(decision.value.request_id)}/decision`, { command_id: commandId, decision: decision.decision, reason: reason.trim(), expected_revision })
-      else await api(`/api/admin/grants/${encodeURIComponent(decision.value.grant_id)}/revoke`, { command_id: commandId, reason: reason.trim(), expected_revision })
+      if (decision.kind === 'request') await api(`/api/admin/requests/${encodeURIComponent(decision.value.request_id)}/decision`, { command_id: commandId, decision: decision.decision, reason: '', expected_revision })
+      else await api(`/api/admin/grants/${encodeURIComponent(decision.value.grant_id)}/revoke`, { command_id: commandId, reason: '', expected_revision })
       setDecision(null); await refresh(); setNotice('권한 변경을 저장했습니다.')
     })
   }
@@ -112,7 +110,7 @@ export default function AccessAdmin(props: AccessScreenProps) {
     <p className="am-admin-note"><ShieldCheck size={17} />관리자는 등록과 권한을 관리합니다. 검토·수정이 필요하면 본인의 프로젝트 멤버 권한도 승인해 주세요.</p>
     <div className="am-section-heading"><h2>승인 대기 <span>{pending.length}건</span></h2><Button variant="outline" size="sm" disabled={busy || loading} onClick={() => void command(refresh)}><RefreshCw size={15} />관리 상태 새로고침</Button></div>
     {loading ? <p role="status" className="am-loading">프로젝트와 권한 요청을 확인하고 있습니다.</p> : <>
-      <section className="am-panel" aria-label="승인 대기 요청">{pending.length ? <ul className="am-list am-admin-requests">{pending.map(request => <li key={request.request_id}><div><strong>{userName(request.user_id)}{request.user_id === props.session.user_id && <Badge variant="secondary" className="am-self">내 요청</Badge>}</strong><span>{scopeName(catalog, request)} · {roleLabel(request.role)}</span><p>{request.reason}</p></div><div className="am-row-actions"><Button variant="outline" size="sm" disabled={busy} onClick={() => openDecision({ kind: 'request', value: request, decision: 'REJECT' })}><X size={14} />거절</Button><Button size="sm" disabled={busy} onClick={() => openDecision({ kind: 'request', value: request, decision: 'APPROVE' })}><Check size={14} />승인</Button></div></li>)}</ul> : <div className="am-empty am-empty-small"><Check size={25} /><p>승인을 기다리는 요청이 없습니다.</p></div>}</section>
+      <section className="am-panel" aria-label="승인 대기 요청">{pending.length ? <ul className="am-list am-admin-requests">{pending.map(request => <li key={request.request_id}><div><strong>{userName(request.user_id)}{request.user_id === props.session.user_id && <Badge variant="secondary" className="am-self">내 요청</Badge>}</strong><span>{scopeName(catalog, request)} · {roleLabel(request.role)}</span>{request.reason && <p>{request.reason}</p>}</div><div className="am-row-actions"><Button variant="outline" size="sm" disabled={busy} onClick={() => openDecision({ kind: 'request', value: request, decision: 'REJECT' })}><X size={14} />거절</Button><Button size="sm" disabled={busy} onClick={() => openDecision({ kind: 'request', value: request, decision: 'APPROVE' })}><Check size={14} />승인</Button></div></li>)}</ul> : <div className="am-empty am-empty-small"><Check size={25} /><p>승인을 기다리는 요청이 없습니다.</p></div>}</section>
       {access?.notifications && <AccessNotificationSettings api={api} initialData={access.notifications} users={access.users} />}
       {access && <UserGrants access={access} catalog={catalog} busy={busy} onRevoke={value => openDecision({ kind: 'revoke', value })} />}
       <div className="am-columns am-admin-columns"><section className="am-panel"><div className="am-panel-heading"><div><h2>프로젝트 등록</h2><p className="studio-section-description">프로젝트를 만든 뒤 담당 블록을 추가하세요.</p></div><FolderKanban size={18} /></div><form className="am-form" onSubmit={createProject}>
@@ -190,7 +188,7 @@ export default function AccessAdmin(props: AccessScreenProps) {
       </section>
       {completed.length > 0 && <section className="am-panel"><div className="am-panel-heading"><h2>처리한 요청</h2><span>{completed.length}건</span></div><ul className="am-list">{completed.map(request => <li key={request.request_id}><div><strong>{userName(request.user_id)}</strong><span>{scopeName(catalog, request)} · {roleLabel(request.role)}</span>{request.decision_reason && <p>{request.decision_reason}</p>}</div><Badge variant="outline" className={`am-status am-status-${request.status.toLowerCase()}`}>{requestStatus[request.status]}</Badge></li>)}</ul></section>}
     </>}
-    <Dialog open={!!decision} onOpenChange={open => { if (!open && !busy) setDecision(null) }}><DialogContent><DialogHeader><DialogTitle>{decision?.kind === 'revoke' ? '권한 회수' : decision?.decision === 'APPROVE' ? '권한 요청 승인' : '권한 요청 거절'}</DialogTitle><DialogDescription>{decision && `${userName(decision.value.user_id)} (${decision.value.user_id}) · ${scopeName(catalog, decision.value)} · ${roleLabel(decision.value.role)}`}{decision && <span className="block mt-2">{decision.kind === 'revoke' ? '이 프로젝트의 조회·검토·수정 권한을 모두 회수합니다.' : decision.decision === 'APPROVE' ? '승인하면 이 프로젝트의 모든 블록을 조회·검토·수정할 수 있습니다.' : '이 프로젝트의 멤버 참여 요청을 거절합니다.'}</span>}</DialogDescription></DialogHeader><form className="am-form am-dialog-form" onSubmit={decide}>{error && <p className="am-error" role="alert">{error}</p>}<label>처리 사유<Textarea aria-label="처리 사유" value={reason} required rows={3} maxLength={1000} disabled={busy} onChange={event => { setReason(event.target.value); setCommandId(crypto.randomUUID()) }} /></label><DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={() => setDecision(null)}>취소</Button><Button type="submit" disabled={busy || !reason.trim()}>{busy ? '저장 중…' : decision?.kind === 'revoke' ? '회수 확정' : decision?.decision === 'APPROVE' ? '승인 확정' : '거절 확정'}</Button></DialogFooter></form></DialogContent></Dialog>
+    <Dialog open={!!decision} onOpenChange={open => { if (!open && !busy) setDecision(null) }}><DialogContent><DialogHeader><DialogTitle>{decision?.kind === 'revoke' ? '권한 회수' : decision?.decision === 'APPROVE' ? '권한 요청 승인' : '권한 요청 거절'}</DialogTitle><DialogDescription>{decision && `${userName(decision.value.user_id)} (${decision.value.user_id}) · ${scopeName(catalog, decision.value)} · ${roleLabel(decision.value.role)}`}{decision && <span className="block mt-2">{decision.kind === 'revoke' ? '이 프로젝트의 조회·검토·수정 권한을 모두 회수합니다.' : decision.decision === 'APPROVE' ? '승인하면 이 프로젝트의 모든 블록을 조회·검토·수정할 수 있습니다.' : '이 프로젝트의 멤버 참여 요청을 거절합니다.'}</span>}</DialogDescription></DialogHeader><form className="am-form am-dialog-form" onSubmit={decide}>{error && <p className="am-error" role="alert">{error}</p>}<DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={() => setDecision(null)}>취소</Button><Button type="submit" disabled={busy}>{busy ? '저장 중…' : decision?.kind === 'revoke' ? '회수 확정' : decision?.decision === 'APPROVE' ? '승인 확정' : '거절 확정'}</Button></DialogFooter></form></DialogContent></Dialog>
     {managing && (
       <ProjectManageDialog
         project={managing.project}

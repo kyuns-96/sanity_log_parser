@@ -3,7 +3,6 @@ import type { FormEvent, ReactNode } from 'react'
 import { ArrowRight, CheckCircle2, ChevronRight, Clock3, FileCheck2, FolderKanban, Layers3, LogOut, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings2, ShieldCheck, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { Textarea } from '@/components/ui/textarea'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
 import { ModuleNavigation } from '@/components/layout/ModuleNavigation'
 import { ColorModeControl } from '@/components/layout/ColorModeControl'
@@ -75,7 +74,6 @@ export default function AccessWelcome(props: AccessScreenProps) {
   const [catalog, setCatalog] = useState<AccessCatalog>({ projects: [], blocks: [] })
   const [mine, setMine] = useState<MyAccess | null>(null)
   const [projectId, setProjectId] = useState('')
-  const [reason, setReason] = useState('')
   const [requestId, setRequestId] = useState(() => crypto.randomUUID())
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -102,12 +100,12 @@ export default function AccessWelcome(props: AccessScreenProps) {
   const edited = () => { setRequestId(crypto.randomUUID()); setNotice('') }
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!projectId || !reason.trim()) return
+    if (!projectId) return
     setBusy(true); setError(''); setNotice('')
     try {
-      await api('/api/access/requests', { request_id: requestId, role: 'MEMBER', project_id: projectId, block_id: null, reason: reason.trim() })
+      await api('/api/access/requests', { request_id: requestId, role: 'MEMBER', project_id: projectId, block_id: null, reason: '' })
       setMine(await api<MyAccess>('/api/access/me'))
-      setReason(''); setRequestId(crypto.randomUUID()); setNotice('권한을 요청했습니다. 아래에서 승인 상태를 확인할 수 있습니다.')
+      setRequestId(crypto.randomUUID()); setNotice('권한을 요청했습니다. 아래에서 승인 상태를 확인할 수 있습니다.')
     } catch (error) { setError(accessError(error)) }
     finally { setBusy(false) }
   }
@@ -119,12 +117,11 @@ export default function AccessWelcome(props: AccessScreenProps) {
       <section className="am-panel"><div className="am-panel-heading"><div><h2>권한 요청</h2><p className="studio-section-description">프로젝트의 검토·수정 권한을 관리자에게 요청하세요.</p></div><Badge variant="secondary">신규 요청</Badge></div>
         {!catalog.projects.length ? <div className="am-empty"><FolderKanban size={28} /><h3>아직 등록된 프로젝트가 없습니다</h3><p>관리자가 프로젝트를 등록하면 멤버 권한을 요청할 수 있습니다.</p>{props.session.is_admin && <Button onClick={() => props.onNavigate('admin')}>프로젝트 등록하기<ArrowRight size={15} /></Button>}</div> : <form className="am-form" onSubmit={submit}>
           <label>프로젝트<select className="studio-native-select" aria-label="프로젝트" value={projectId} required disabled={busy} onChange={event => { setProjectId(event.target.value); edited() }}><option value="">프로젝트를 선택하세요</option>{catalog.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-          <label>요청 사유<Textarea aria-label="요청 사유" value={reason} onChange={event => { setReason(event.target.value); edited() }} rows={3} maxLength={1000} required disabled={busy} placeholder="담당 업무와 필요한 권한을 적어 주세요." /></label>
-          <Button type="submit" disabled={busy || !projectId || !reason.trim()}>{busy ? '처리 중…' : '권한 요청 보내기'}<ArrowRight size={15} /></Button>
+          <Button type="submit" disabled={busy || !projectId}>{busy ? '처리 중…' : '권한 요청 보내기'}<ArrowRight size={15} /></Button>
         </form>}
       </section>
       <div className="am-stack"><section className="am-panel"><div className="am-panel-heading"><h2>내 프로젝트 권한</h2><Badge variant="secondary">{mine?.grants.length || 0}개</Badge></div>{mine?.grants.length ? <ul className="am-list">{mine.grants.map(grant => <li key={grant.grant_id}><div><strong>{scopeName(catalog, grant)}</strong><span>{roleLabel(grant.role)}</span></div><ShieldCheck size={18} /></li>)}</ul> : <div className="am-empty am-empty-small"><ShieldCheck size={25} /><h3>아직 승인된 프로젝트 권한이 없습니다</h3><p>승인된 프로젝트의 설계 자료만 조회할 수 있습니다. 담당 프로젝트의 멤버 권한을 요청하세요.</p></div>}{(mine?.grants.length || 0) > 0 && <div className="am-panel-footer"><Button onClick={() => { void onRefreshSession().then(() => props.onNavigate('review')).catch(error => setError(accessError(error))) }}>검토 대장 열기<ArrowRight size={15} /></Button></div>}</section>
-        <section className="am-panel"><div className="am-panel-heading"><h2>내 요청 현황</h2><Badge variant="secondary">{mine?.requests.length || 0}건</Badge></div>{mine?.requests.length ? <ul className="am-list am-request-list">{mine.requests.map(request => <li key={request.request_id}><div><div className="am-request-title"><strong>{scopeName(catalog, request)}</strong><Badge variant="outline" className={`am-status am-status-${request.status.toLowerCase()}`}>{requestStatus[request.status]}</Badge></div><span>{roleLabel(request.role)}</span><p>{request.reason}</p>{request.decision_reason && <p className="am-decision-note">관리자 답변: {request.decision_reason}</p>}</div></li>)}</ul> : <div className="am-empty am-empty-small"><Clock3 size={24} /><p>보낸 권한 요청이 없습니다.</p></div>}</section>
+        <section className="am-panel"><div className="am-panel-heading"><h2>내 요청 현황</h2><Badge variant="secondary">{mine?.requests.length || 0}건</Badge></div>{mine?.requests.length ? <ul className="am-list am-request-list">{mine.requests.map(request => <li key={request.request_id}><div><div className="am-request-title"><strong>{scopeName(catalog, request)}</strong><Badge variant="outline" className={`am-status am-status-${request.status.toLowerCase()}`}>{requestStatus[request.status]}</Badge></div><span>{roleLabel(request.role)}</span>{request.reason && <p>{request.reason}</p>}{request.decision_reason && <p className="am-decision-note">관리자 답변: {request.decision_reason}</p>}</div></li>)}</ul> : <div className="am-empty am-empty-small"><Clock3 size={24} /><p>보낸 권한 요청이 없습니다.</p></div>}</section>
       </div>
     </div>}
   </AccessLayout>

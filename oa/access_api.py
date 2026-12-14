@@ -69,24 +69,27 @@ class BlockCommand(AccessCommand):
     name: Name
 
 
+OptionalReason = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000, pattern=r"^[^\x00-\x1f\x7f]*$")]
+
+
 class PermissionCommand(AccessCommand):
     request_id: UUID
     role: Literal["MEMBER", "TOP", "OWNER"]
     project_id: Identifier
     block_id: Identifier | None = None
-    reason: str = Field(min_length=1, max_length=2000)
+    reason: OptionalReason = ""
 
 
 class DecisionCommand(AccessCommand):
     command_id: UUID
     decision: Literal["APPROVE", "REJECT"]
-    reason: str = Field(min_length=1, max_length=2000)
+    reason: OptionalReason = ""
     expected_revision: int = Field(ge=0, strict=True)
 
 
 class RevokeCommand(AccessCommand):
     command_id: UUID
-    reason: str = Field(min_length=1, max_length=2000)
+    reason: OptionalReason = ""
     expected_revision: int = Field(ge=0, strict=True)
 
 
