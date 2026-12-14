@@ -429,13 +429,16 @@ def render_access_request_mail(
     dashboard_url: str | None = None,
 ) -> tuple[str, str, str]:
     """Render (subject, text_body, html_body) for one access_request_mail record payload."""
+    effective_dashboard_url = dashboard_url or (
+        payload.get("dashboard_url") if isinstance(payload.get("dashboard_url"), str) else None
+    )
     kind = str(payload.get("kind") or "access_request").strip()
     if kind == "test":
-        return _render_test_mail(payload, dashboard_url=dashboard_url)
+        return _render_test_mail(payload, dashboard_url=effective_dashboard_url)
     if kind == "access_approved":
-        return _render_decision_mail(payload, approved=True, dashboard_url=dashboard_url)
+        return _render_decision_mail(payload, approved=True, dashboard_url=effective_dashboard_url)
     if kind == "access_rejected":
-        return _render_decision_mail(payload, approved=False, dashboard_url=dashboard_url)
+        return _render_decision_mail(payload, approved=False, dashboard_url=effective_dashboard_url)
 
     requester_name = str(payload.get("requester_display_name") or "").strip()
     requester_id = str(payload.get("requester_user_id") or "").strip()
@@ -452,7 +455,7 @@ def render_access_request_mail(
     requested_at = _format_kst_timestamp(payload.get("requested_at"))
     raw_pending = payload.get("pending_count")
     pending_count = raw_pending if type(raw_pending) is int and raw_pending >= 1 else None
-    admin_url = safe_dashboard_url(dashboard_url, ADMIN_RELATIVE_PATH)
+    admin_url = safe_dashboard_url(effective_dashboard_url, ADMIN_RELATIVE_PATH)
 
     subject = format_mail_subject(
         "[Design Atlas]",
