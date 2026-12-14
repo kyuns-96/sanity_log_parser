@@ -136,8 +136,50 @@ export function useFloorplanNetRoutesGl({
   cellKindFilter,
 }: UseFloorplanNetRoutesGlParams) {
   const netRouteLodMaxWidthUm = Math.min(360, Math.max(120, dw * 0.35))
-  const netRouteZoomedOutForAutoLod = netRouteMode === 'viewport' && vbW > netRouteLodMaxWidthUm && !netRouteForceViewport
+  const netRouteLodExitWidthUm = netRouteLodMaxWidthUm * 1.15
+  const wasInAutoLodRangeRef = useRef(false)
+  const forcedAtVbWRef = useRef<number | null>(null)
+  const netRouteFetchedViewRef = useRef<[number, number, number, number] | null>(null)
+  const netRouteFetchedTruncatedRef = useRef(false)
+
+  // Hysteresis around Auto-LOD boundary avoids flicker/reload chatter when wheel-zooming near threshold
+  const withinAutoLodRange =
+    vbW <= netRouteLodMaxWidthUm
+      ? true
+      : vbW > netRouteLodExitWidthUm
+        ? false
+        : wasInAutoLodRangeRef.current
+  const netRouteZoomedOutForAutoLod = netRouteMode === 'viewport' && !withinAutoLodRange && !netRouteForceViewport
   const netRouteCanRunDiff = Boolean(fpVersionId && compareFpVersionId && compareHasNetRoutePack)
+
+  useEffect(() => {
+    wasInAutoLodRangeRef.current = netRouteEnabled && netRouteMode === 'viewport' && withinAutoLodRange
+  }, [netRouteEnabled, netRouteMode, withinAutoLodRange])
+
+  // Auto-release one-shot forceViewport once user zooms into normal Auto-LOD range,
+  // zooms significantly further out than where force load was triggered, or closes/leaves viewport mode.
+  useEffect(() => {
+    if (!netRouteEnabled || netRouteMode !== 'viewport') {
+      forcedAtVbWRef.current = null
+      if (netRouteForceViewport) setNetRouteForceViewport(false)
+      return
+    }
+    if (!netRouteForceViewport) {
+      forcedAtVbWRef.current = null
+      return
+    }
+    if (vbW <= netRouteLodMaxWidthUm) {
+      forcedAtVbWRef.current = null
+      setNetRouteForceViewport(false)
+      return
+    }
+    if (forcedAtVbWRef.current === null) {
+      forcedAtVbWRef.current = vbW
+    } else if (vbW > forcedAtVbWRef.current * 1.35) {
+      forcedAtVbWRef.current = null
+      setNetRouteForceViewport(false)
+    }
+  }, [netRouteEnabled, netRouteMode, netRouteForceViewport, vbW, netRouteLodMaxWidthUm, setNetRouteForceViewport])
 
   const netRouteTelemetryTimerRef = useRef<number | null>(null)
   const pinMatchTimerRef = useRef<number | null>(null)
@@ -169,7 +211,11 @@ export function useFloorplanNetRoutesGl({
   useEffect(() => {
     netRouteAbortRef.current?.abort()
     netRouteFetchedBoxRef.current = null
+    netRouteFetchedViewRef.current = null
+    netRouteFetchedTruncatedRef.current = false
     netRouteFetchedViasRef.current = false
+    wasInAutoLodRangeRef.current = false
+    forcedAtVbWRef.current = null
     netRouteClientCacheRef.current = []
     setNetRouteBuffer(null)
     setNetRouteError(null)
@@ -235,10 +281,28 @@ export function useFloorplanNetRoutesGl({
 
   // Viewport auto-LOD debounced loader + client LRU viewport cache
   useEffect(() => {
-    if (!netRouteEnabled || !netRoutePackSummary || netRouteMode !== 'viewport') return
+    if (!netRouteEnabled) {
+      netRouteAbortRef.current?.abort()
+      netRouteFetchedBoxRef.current = null
+      netRouteFetchedViewRef.current = null
+      netRouteFetchedTruncatedRef.current = false
+      netRouteFetchedViasRef.current = false
+      setNetRouteLoading(false)
+      return
+    }
+    if (!netRoutePackSummary) return
+    if (netRouteMode !== 'viewport') {
+      netRouteFetchedBoxRef.current = null
+      netRouteFetchedViewRef.current = null
+      netRouteFetchedTruncatedRef.current = false
+      netRouteFetchedViasRef.current = false
+      return
+    }
     if (netRouteZoomedOutForAutoLod) {
       netRouteAbortRef.current?.abort()
       netRouteFetchedBoxRef.current = null
+      netRouteFetchedViewRef.current = null
+      netRouteFetchedTruncatedRef.current = false
       netRouteFetchedViasRef.current = false
       setNetRouteBuffer(null)
       setNetRouteLoading(false)
@@ -249,29 +313,46 @@ export function useFloorplanNetRoutesGl({
     const cadY0 = -(vbY + vbH)
     const cadY1 = -vbY
 
-    // Skip server refetch if camera stayed inside the 15% overscanned bbox already in GPU VBO
-    // (when the loaded buffer was not truncated, zooming in deeper already has 100% of routes in GPU).
+    // Skip server refetch when complete (non-truncated) GPU data already covers the viewport.
+    // For truncated (cap-hit) buffers, only suppress micro pan/zoom chatter so panning to another
+    // area or zooming in meaningfully always triggers a fresh fetch for the new viewport.
     const prev = netRouteFetchedBoxRef.current
+    const prevView = netRouteFetchedViewRef.current
+    const prevTruncated = Boolean(prev && (netRouteFetchedTruncatedRef.current || netRouteBuffer?.truncated))
     if (
       prev
       && netRouteBuffer
       && netRouteBuffer.meta.mode === 'routes'
       && (!wantViewportVias || netRouteFetchedViasRef.current)
-      && cadX0 >= prev[0] && cadX1 <= prev[2] && cadY0 >= prev[1] && cadY1 <= prev[3]
-      && (!netRouteBuffer.truncated || (prev[2] - prev[0]) <= vbW * 2.1)
     ) {
-      return
+      if (!prevTruncated) {
+        if (cadX0 >= prev[0] && cadX1 <= prev[2] && cadY0 >= prev[1] && cadY1 <= prev[3]) {
+          return
+        }
+      } else if (prevView) {
+        const prevW = Math.max(1e-4, prevView[2] - prevView[0])
+        const prevH = Math.max(1e-4, prevView[3] - prevView[1])
+        const prevCx = (prevView[0] + prevView[2]) * 0.5
+        const prevCy = (prevView[1] + prevView[3]) * 0.5
+        const curCx = (cadX0 + cadX1) * 0.5
+        const curCy = (cadY0 + cadY1) * 0.5
+        const smallPan = Math.abs(curCx - prevCx) <= prevW * 0.15 && Math.abs(curCy - prevCy) <= prevH * 0.15
+        const smallZoom = vbW >= prevW * 0.8 && vbW <= prevW * 1.2
+        if (smallPan && smallZoom) {
+          return
+        }
+      }
     }
 
-    // Client-side LRU cache hit for instant 0ms pan-back / zoom-in
+    // Client-side LRU cache hit for instant 0ms pan-back / zoom-in (complete, non-truncated buffers only)
     const cache = netRouteClientCacheRef.current
     for (let i = 0; i < cache.length; i++) {
       const entry = cache[i]
+      if (entry.buf.truncated) continue
       const eb = entry.box
       if (
         (!wantViewportVias || entry.includeVias)
         && cadX0 >= eb[0] && cadX1 <= eb[2] && cadY0 >= eb[1] && cadY1 <= eb[3]
-        && (!entry.buf.truncated || (eb[2] - eb[0]) <= vbW * 2.1)
       ) {
         netRouteAbortRef.current?.abort()
         if (i > 0) {
@@ -279,6 +360,8 @@ export function useFloorplanNetRoutesGl({
           cache.unshift(entry)
         }
         netRouteFetchedBoxRef.current = entry.box
+        netRouteFetchedViewRef.current = [cadX0, cadY0, cadX1, cadY1]
+        netRouteFetchedTruncatedRef.current = false
         netRouteFetchedViasRef.current = entry.includeVias
         setNetRouteBuffer(entry.buf)
         setNetRouteLoading(false)
@@ -291,8 +374,11 @@ export function useFloorplanNetRoutesGl({
       netRouteAbortRef.current?.abort()
       const ac = new AbortController()
       netRouteAbortRef.current = ac
-      const padX = vbW * 0.25
-      const padY = vbH * 0.25
+      const viewBox: [number, number, number, number] = [cadX0, cadY0, cadX1, cadY1]
+      // Avoid spending the 200K segment cap on off-screen overscan when already hitting cap or force-loading
+      const padRatio = (prevTruncated || netRouteForceViewport) ? 0.05 : 0.25
+      const padX = vbW * padRatio
+      const padY = vbH * padRatio
       const reqBox: [number, number, number, number] = [
         Math.max(x0, cadX0 - padX),
         Math.max(y0, cadY0 - padY),
@@ -320,10 +406,14 @@ export function useFloorplanNetRoutesGl({
         .then(buf => {
           if (!ac.signal.aborted) {
             netRouteFetchedBoxRef.current = reqBox
+            netRouteFetchedViewRef.current = viewBox
+            netRouteFetchedTruncatedRef.current = buf.truncated
             netRouteFetchedViasRef.current = wantViewportVias
-            const lru = netRouteClientCacheRef.current
-            lru.unshift({ box: reqBox, includeVias: wantViewportVias, buf })
-            if (lru.length > 12) lru.length = 12
+            if (!buf.truncated) {
+              const lru = netRouteClientCacheRef.current
+              lru.unshift({ box: reqBox, includeVias: wantViewportVias, buf })
+              if (lru.length > 12) lru.length = 12
+            }
             setNetRouteBuffer(buf)
             setNetRouteLoading(false)
           }
@@ -340,6 +430,7 @@ export function useFloorplanNetRoutesGl({
     netRoutePackSummary,
     netRouteMode,
     netRouteZoomedOutForAutoLod,
+    netRouteForceViewport,
     wantViewportVias,
     vbX,
     vbY,
@@ -349,7 +440,7 @@ export function useFloorplanNetRoutesGl({
     y0,
     x1,
     y1,
-      fpVersionId,
+    fpVersionId,
     authRequest,
     scene.die_bbox,
   ])
