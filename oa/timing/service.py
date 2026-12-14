@@ -111,12 +111,30 @@ def get_timing_workspace(
 
         tm_rows = conn.execute(
             sql.SQL(
-                "SELECT id, block_id, version_id, revision, payload, created_at, updated_at FROM {} "
+                "SELECT * FROM {} "
                 "WHERE record_type='tm_summary' AND project_id=%s AND state <> 'archived'" + block_clause +
                 " ORDER BY updated_at DESC, id DESC"
             ).format(tr_tbl),
             tuple(params),
         ).fetchall()
+        if getattr(service, "access", None) is not None and tm_rows:
+            prefetch = getattr(service.db, "prefetch_references", None)
+            if prefetch is not None:
+                prefetch(conn, tm_rows, upload=False)
+            visible_tm_rows = []
+            for tr in tm_rows:
+                try:
+                    service.authorize(conn, tr, write=False)
+                except ReviewError as exc:
+                    if exc.code != "RESOURCE_NOT_FOUND":
+                        raise
+                    continue
+                except DomainError as exc:
+                    if exc.code != "not_found":
+                        raise
+                    continue
+                visible_tm_rows.append(tr)
+            tm_rows = visible_tm_rows
 
         # Fetch latest Area/Power root_summary per version for unified PPA correlation!
         ap_rows = conn.execute(

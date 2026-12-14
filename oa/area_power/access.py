@@ -6,11 +6,14 @@ independent; an embedded/frozen row never constitutes an authorization grant.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import logging
 from uuid import UUID
 
 from common.area_power.atlas_bindings import BINDING_NAMESPACE, BINDING_PREFIX
 from common.area_power.errors import DomainError
 from common.sanity_common import ReviewError
+
+logger = logging.getLogger(__name__)
 
 
 RECORD_REFERENCES = {
@@ -166,17 +169,39 @@ class AreaAccess:
             (BINDING_PREFIX + "%",)).fetchall()
         for row in rows:
             binding = row["payload"]
+            if not isinstance(binding, dict):
+                logger.warning("Ignoring malformed area version binding payload")
+                continue
             project_id, block_id = binding.get("project_id"), binding.get("block_id")
             if project_id not in self.projects:
                 continue
+            # Fail-closed per binding: skip orphaned or mismatched bindings so they never
+            # grant access to their target version, without breaking unrelated projects/blocks.
             if binding.get("namespace") != BINDING_NAMESPACE or self.blocks.get(block_id) != project_id:
-                hidden()
-            if (row["native_id"] is None or row["workspace_project_ref"] != record_id("WS_PROJECT", project_id)
+                logger.warning(
+                    "Ignoring orphaned/mismatched area version binding for project=%s block=%s version=%s",
+                    project_id, block_id, binding.get("version_id"),
+                )
+                continue
+            native_payload = row["native_payload"]
+            if (row["native_id"] is None or not isinstance(native_payload, dict)
+                    or row["workspace_project_ref"] != record_id("WS_PROJECT", project_id)
                     or row["workspace_block_ref"] != record_id("WS_BLOCK", block_id)
-                    or row["native_payload"].get("project_id") != project_id or row["native_payload"].get("block_id") != block_id):
-                hidden()
-            key = str(identifier(binding.get("area_version_id")))
-            bindings.setdefault(key, []).append(binding)
+                    or native_payload.get("project_id") != project_id
+                    or native_payload.get("block_id") != block_id):
+                logger.warning(
+                    "Ignoring dangling area version binding for missing/mismatched WS_VERSION project=%s block=%s version=%s",
+                    project_id, block_id, binding.get("version_id"),
+                )
+                continue
+            area_vid = _try_uuid(binding.get("area_version_id"))
+            if area_vid is None:
+                logger.warning(
+                    "Ignoring area version binding with invalid area_version_id for project=%s block=%s version=%s",
+                    project_id, block_id, binding.get("version_id"),
+                )
+                continue
+            bindings.setdefault(str(area_vid), []).append(binding)
         self._version_bindings = bindings
         return bindings
 
