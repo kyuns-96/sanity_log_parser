@@ -39,6 +39,14 @@ services:
     ports:
       - "8080:8080"
 
+  # Optional dedicated OA mail worker (set OA_MAIL_WORKER=false on `oa` when running separately).
+  oa-mail-worker:
+    <<: *oa
+    profiles: [mail]
+    command: [python, -m, oa.mail_app]
+    healthcheck:
+      disable: true
+
   # V2 source submission receiver consuming SOURCE_MANIFEST/SOURCE_PART/SOURCE_COMMIT.
   oa-submission-receiver:
     <<: *oa

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import socket
+import threading
 import time
 from datetime import datetime, timezone
 from collections.abc import Callable, Sequence
@@ -307,8 +309,12 @@ def main(*, sender_factory: Callable[[], MailSender], argv: Sequence[str] | None
     owner = f"oa-mail:{socket.gethostname()}:{uuid4()}"
     interval = args.poll_seconds if args.poll_seconds is not None else settings.worker_poll_seconds
     logging.basicConfig(level=logging.INFO)
+    stop = threading.Event()
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: stop.set())
     last_heartbeat = 0.0
-    while True:
+    while not stop.is_set():
         now_mono = time.monotonic()
         if hasattr(db, "touch_worker_heartbeat") and (last_heartbeat == 0.0 or now_mono - last_heartbeat >= 30.0):
             try:
@@ -326,7 +332,8 @@ def main(*, sender_factory: Callable[[], MailSender], argv: Sequence[str] | None
         if args.once:
             return 0
         if not handled:
-            time.sleep(interval)
+            stop.wait(interval)
+    return 0
 
 
 if __name__ == "__main__":

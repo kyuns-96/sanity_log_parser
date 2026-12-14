@@ -82,4 +82,5 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["python", "-c", "import http.client,sys; c=http.client.HTTPConnection('127.0.0.1',8080,timeout=3); c.request('GET','/api/health'); sys.exit(0 if c.getresponse().status==200 else 1)"]
 ENTRYPOINT []
+# Runs nginx:8080, loopback oa.sso_app, and (when configured) one supervised oa.mail_app worker.
 CMD ["python", "-m", "oa.docker.start"]

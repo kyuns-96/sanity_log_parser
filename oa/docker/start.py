@@ -1,4 +1,4 @@
-"""Run nginx:8080 and the unchanged loopback SSO app as one container service."""
+"""Run nginx:8080, the unchanged loopback SSO app, and optional mail worker."""
 from __future__ import annotations
 
 import os
@@ -7,13 +7,13 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT.parents[1]) not in sys.path:
     sys.path.insert(0, str(ROOT.parents[1]))
 
 from oa.sanity_hosts import DEFAULT_HOSTS, HOST_LABEL, allowed_hosts
+from oa.serve import mail_worker_command, run_supervised, should_run_mail_worker, stop_processes
 
 RUNTIME = Path("/tmp/sanity-nginx")
 
@@ -34,40 +34,11 @@ def render_config(hosts: str, *, runtime: Path = RUNTIME) -> None:
 
 
 def stop_services(children, *, timeout: float = 10) -> None:
-    for child in children:
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    deadline = time.monotonic() + timeout
-    for child in children:
-        try:
-            child.wait(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            child.wait()
+    stop_processes(children, timeout=timeout)
 
 
-def run_services(commands, stop: threading.Event) -> int:
-    children = []
-    try:
-        for command in commands:
-            if stop.is_set():
-                return 0
-            children.append(subprocess.Popen(command, start_new_session=True))
-        while not stop.wait(0.2):
-            if any(child.poll() is not None for child in children):
-                print("code=CONTAINER_PROCESS_EXITED", file=sys.stderr, flush=True)
-                return 1
-        return 0
-    except OSError:
-        print("code=CONTAINER_START_FAILED", file=sys.stderr, flush=True)
-        return 1
-    finally:
-        stop_services(children)
+def run_services(commands, stop: threading.Event, *, mail_command=None) -> int:
+    return run_supervised(commands, stop, mail_command=mail_command, popen=subprocess.Popen)
 
 
 def main() -> int:
@@ -75,6 +46,7 @@ def main() -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
     try:
+        mail_cmd = mail_worker_command() if should_run_mail_worker(os.environ) else None
         render_config(os.environ.get("OA_ALLOWED_HOSTS", DEFAULT_HOSTS))
         checked = subprocess.run(
             ["nginx", "-e", "stderr", "-t", "-q", "-c", str(ROOT / "nginx-main.conf")],
@@ -86,10 +58,17 @@ def main() -> int:
     except (OSError, ValueError, subprocess.TimeoutExpired):
         print("code=CONTAINER_CONFIG", file=sys.stderr)
         return 2
-    return run_services([
-        [sys.executable, "-m", "oa.sso_app"],
-        ["nginx", "-e", "stderr", "-c", str(ROOT / "nginx-main.conf"), "-g", "daemon off;"],
-    ], stop)
+    except SystemExit as exc:
+        print(str(exc) or "code=CONTAINER_CONFIG", file=sys.stderr)
+        return 2
+    return run_services(
+        [
+            [sys.executable, "-m", "oa.sso_app"],
+            ["nginx", "-e", "stderr", "-c", str(ROOT / "nginx-main.conf"), "-g", "daemon off;"],
+        ],
+        stop,
+        mail_command=mail_cmd,
+    )
 
 
 if __name__ == "__main__":
