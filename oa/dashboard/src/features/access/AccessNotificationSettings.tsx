@@ -15,6 +15,21 @@ import type {
 
 const MAX_RECIPIENTS = 20
 const SIMPLE_EMAIL_PATTERN = /^[^\s@,;<>()[\]\\"]+@[^\s@,;<>()[\]\\"]+$/
+const MAIL_DOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
+
+function normalizeDomainInput(raw: string): string {
+  const trimmed = raw.trim()
+  const withoutAt = trimmed.startsWith('@') ? trimmed.slice(1).trim() : trimmed
+  return withoutAt.toLowerCase()
+}
+
+function deliveryTitle(item: AccessNotificationDelivery): string {
+  if (item.kind === 'test') return '테스트 메일'
+  const subject = `${item.project_name || '프로젝트'} · ${item.requester_display_name || item.requester_user_id || '사용자'}`
+  if (item.kind === 'access_approved') return `[승인 완료] ${subject}`
+  if (item.kind === 'access_rejected') return `[신청 거절] ${subject}`
+  return `[신청 알림] ${subject}`
+}
 
 function parseRecipientTokens(raw: string): string[] {
   const tokens = raw
@@ -71,9 +86,15 @@ type Props = {
 export default function AccessNotificationSettings({ api, initialData, users }: Props) {
   const inputId = useId()
   const toggleId = useId()
+  const decisionToggleId = useId()
+  const domainInputId = useId()
   const [data, setData] = useState<AccessNotificationSettingsData>(initialData)
   const [enabled, setEnabled] = useState(initialData.enabled)
   const [recipientsText, setRecipientsText] = useState(initialData.recipients.join(', '))
+  const [notifyRequesterOnDecision, setNotifyRequesterOnDecision] = useState(
+    initialData.notify_requester_on_decision ?? true,
+  )
+  const [userMailDomain, setUserMailDomain] = useState(initialData.user_mail_domain ?? '')
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -90,6 +111,8 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
     setData(initialData)
     setEnabled(initialData.enabled)
     setRecipientsText(initialData.recipients.join(', '))
+    setNotifyRequesterOnDecision(initialData.notify_requester_on_decision ?? true)
+    setUserMailDomain(initialData.user_mail_domain ?? '')
   }, [initialData])
 
   const load = useCallback(async (keepDraft = false) => {
@@ -101,6 +124,8 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
       if (!keepDraft) {
         setEnabled(next.enabled)
         setRecipientsText(next.recipients.join(', '))
+        setNotifyRequesterOnDecision(next.notify_requester_on_decision ?? true)
+        setUserMailDomain(next.user_mail_domain ?? '')
       }
       setError('')
     } catch (cause) {
@@ -117,9 +142,29 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
   )
   const tooManyRecipients = parsedRecipients.length > MAX_RECIPIENTS
   const savedRecipients = data.recipients
-  const dirty = enabled !== data.enabled || !sameRecipients(parsedRecipients, savedRecipients)
+  const savedNotifyDecision = data.notify_requester_on_decision ?? true
+  const savedDomain = data.user_mail_domain ?? ''
+  const normalizedDomain = useMemo(() => normalizeDomainInput(userMailDomain), [userMailDomain])
+  const invalidDomain = normalizedDomain.length > 0 && (
+    normalizedDomain.length > 253 || !MAIL_DOMAIN_PATTERN.test(normalizedDomain)
+  )
+  const dirty = (
+    enabled !== data.enabled
+    || !sameRecipients(parsedRecipients, savedRecipients)
+    || notifyRequesterOnDecision !== savedNotifyDecision
+    || normalizedDomain !== savedDomain
+  )
   const missingRecipientsWhenEnabled = enabled && parsedRecipients.length === 0
-  const canSave = !loading && !busy && !testing && dirty && !invalidRecipients.length && !tooManyRecipients && !missingRecipientsWhenEnabled
+  const canSave = (
+    !loading
+    && !busy
+    && !testing
+    && dirty
+    && !invalidRecipients.length
+    && !tooManyRecipients
+    && !missingRecipientsWhenEnabled
+    && !invalidDomain
+  )
   const canSendTest = !loading && !busy && !testing && !dirty && savedRecipients.length > 0 && data.mail_queue.available
 
   const updatedByLabel = useMemo(() => {
@@ -145,16 +190,16 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
       const saved = await api<AccessNotificationSettingsData>('/api/admin/access/notifications', {
         enabled,
         recipients: parsedRecipients,
+        notify_requester_on_decision: notifyRequesterOnDecision,
+        user_mail_domain: normalizedDomain || null,
         expected_revision: data.revision,
       })
       setData(saved)
       setEnabled(saved.enabled)
       setRecipientsText(saved.recipients.join(', '))
-      setNotice(
-        saved.enabled
-          ? `권한 신청 알림 메일을 켰습니다. (${saved.recipients.length}명 수신)`
-          : '권한 신청 알림 메일을 껐습니다.',
-      )
+      setNotifyRequesterOnDecision(saved.notify_requester_on_decision ?? true)
+      setUserMailDomain(saved.user_mail_domain ?? '')
+      setNotice('권한 알림 메일 설정을 저장했습니다.')
     } catch (cause) {
       setError(accessError(cause))
     } finally {
@@ -180,15 +225,16 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
 
   const queue = data?.mail_queue
   const deliveries = data?.recent_deliveries ?? []
+  const hasEffectiveDomain = Boolean(normalizedDomain || queue?.env_user_mail_domain_configured)
 
   return (
     <section className="am-panel an-panel" aria-label="권한 신청 알림 메일 설정">
       <div className="am-panel-heading">
         <div className="an-heading-title">
           <div>
-            <h2>권한 신청 알림 메일</h2>
+            <h2>권한 신청 · 승인 알림 메일</h2>
             <p className="studio-section-description">
-              사용자가 프로젝트 수정 권한을 신청하면 지정한 이메일로 즉시 알림을 보냅니다.
+              권한 신청 시 관리자에게 알림을 보내고, 승인·거절 시 신청자(<code>사내ID@도메인</code>)에게 결과를 자동 발송합니다.
             </p>
           </div>
         </div>
@@ -199,7 +245,21 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
               className={`am-status ${data.enabled ? 'am-status-approved' : ''}`}
             >
               {data.enabled ? <Bell size={12} aria-hidden="true" /> : <BellOff size={12} aria-hidden="true" />}
-              {data.enabled ? `알림 켜짐 · ${savedRecipients.length}명` : '알림 꺼짐'}
+              {data.enabled ? `관리자 알림 켜짐 · ${savedRecipients.length}명` : '관리자 알림 꺼짐'}
+            </Badge>
+          )}
+          {data && (
+            <Badge
+              variant="outline"
+              className={`am-status ${
+                savedNotifyDecision
+                  ? (savedDomain || queue?.env_user_mail_domain_configured ? 'am-status-approved' : 'am-status-pending')
+                  : ''
+              }`}
+            >
+              {savedNotifyDecision
+                ? (savedDomain || queue?.env_user_mail_domain_configured ? '결과 메일 켜짐' : '결과 메일 · 도메인 필요')
+                : '결과 메일 꺼짐'}
             </Badge>
           )}
           {queue && (
@@ -311,6 +371,69 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
               </p>
             )}
 
+            <div className="an-subsection">
+              <label className="an-toggle-row" htmlFor={decisionToggleId}>
+                <input
+                  id={decisionToggleId}
+                  type="checkbox"
+                  checked={notifyRequesterOnDecision}
+                  disabled={busy || testing}
+                  onChange={event => {
+                    setNotifyRequesterOnDecision(event.target.checked)
+                    setError('')
+                    setNotice('')
+                  }}
+                />
+                <span>
+                  <strong>승인 · 거절 시 신청자에게 결과 메일 자동 발송</strong>
+                  <small>
+                    관리자가 권한 요청을 승인하거나 거절하면 신청자의 사내 ID에 아래 도메인을 붙여
+                    (<code>사내ID@도메인</code>) 승인·거절 결과와 처리 사유를 즉시 메일로 보냅니다.
+                  </small>
+                </span>
+              </label>
+
+              <label htmlFor={domainInputId}>
+                신청자 사내 이메일 도메인
+                <Input
+                  id={domainInputId}
+                  type="text"
+                  value={userMailDomain}
+                  disabled={busy || testing}
+                  placeholder={queue?.env_user_mail_domain_configured ? '서버 환경변수 도메인 사용 중 (필요 시 덮어쓰기)' : 'company.com'}
+                  aria-invalid={invalidDomain}
+                  onChange={event => {
+                    setUserMailDomain(event.target.value)
+                    setError('')
+                    setNotice('')
+                  }}
+                />
+                <small>
+                  <code>@</code> 없이 도메인만 입력해도 됩니다 (예: <code>company.com</code>). 비워 두면 OA 서버 환경변수
+                  <code>ACCESS_MAIL_USER_DOMAIN</code>을 사용합니다.
+                </small>
+              </label>
+
+              {invalidDomain && (
+                <p className="an-inline-warn" role="alert">
+                  <TriangleAlert size={14} aria-hidden="true" />
+                  이메일 도메인 형식을 확인해 주세요. (예: company.com)
+                </p>
+              )}
+              {notifyRequesterOnDecision && !invalidDomain && !hasEffectiveDomain && (
+                <p className="an-hint">
+                  <TriangleAlert size={14} aria-hidden="true" />
+                  도메인이 아직 설정되지 않았습니다. 위 도메인을 입력해 저장하거나 OA 서버 환경변수
+                  <code>ACCESS_MAIL_USER_DOMAIN</code>을 설정해야 신청자에게 결과 메일이 발송됩니다.
+                </p>
+              )}
+              {notifyRequesterOnDecision && !normalizedDomain && queue?.env_user_mail_domain_configured && (
+                <p className="an-hint">
+                  서버 환경변수(<code>ACCESS_MAIL_USER_DOMAIN</code>)에 설정된 도메인으로 신청자 결과 메일을 발송합니다.
+                </p>
+              )}
+            </div>
+
             <div className="an-actions-bar">
               <div className="an-actions-buttons">
                 <Button type="submit" disabled={!canSave}>
@@ -385,10 +508,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                 <ul className="an-delivery-list">
                   {deliveries.map(item => {
                     const meta = deliveryStatusMeta(item)
-                    const isTest = item.kind === 'test'
-                    const title = isTest
-                      ? '테스트 메일'
-                      : `${item.project_name || '프로젝트'} · ${item.requester_display_name || item.requester_user_id || '사용자'}`
+                    const title = deliveryTitle(item)
                     return (
                       <li key={item.mail_id}>
                         <div className="an-delivery-main">

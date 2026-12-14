@@ -24,6 +24,8 @@ from .mail_html import (
 )
 
 ADMIN_RELATIVE_PATH = "/?page=admin"
+HOME_RELATIVE_PATH = "/"
+WELCOME_RELATIVE_PATH = "/?page=welcome"
 ROLE_DISPLAY_LABEL = "프로젝트 멤버 (조회 · 검토 · 수정)"
 
 
@@ -197,6 +199,230 @@ def _render_request_html(
     )
 
 
+def _render_decision_html(
+    *,
+    approved: bool,
+    requester_name: str,
+    requester_id: str,
+    decider_name: str,
+    decider_id: str,
+    project_name: str,
+    project_id: str,
+    decision_reason: str,
+    request_reason: str,
+    request_id: str,
+    decided_at: str,
+    target_url: str | None,
+) -> str:
+    requester_label = (
+        f"{requester_name} ({requester_id})"
+        if requester_name and requester_id and requester_name != requester_id
+        else (requester_name or requester_id or "—")
+    )
+    requester_html = (
+        f'<strong>{esc(requester_name)}</strong> '
+        f'<span style="font-family:{FONT_MONO};color:#64748b;font-size:11.5px;">({esc(requester_id)})</span>'
+        if requester_name and requester_id and requester_name != requester_id
+        else f"<strong>{esc(requester_label)}</strong>"
+    )
+    decider_label = (
+        f"{decider_name} ({decider_id})"
+        if decider_name and decider_id and decider_name != decider_id
+        else (decider_name or decider_id or "관리자")
+    )
+    decider_html = (
+        f'<strong>{esc(decider_name)}</strong> '
+        f'<span style="font-family:{FONT_MONO};color:#64748b;font-size:11.5px;">({esc(decider_id)})</span>'
+        if decider_name and decider_id and decider_name != decider_id
+        else esc(decider_label)
+    )
+    project_html = (
+        f'<strong>{esc(project_name)}</strong> '
+        f'<span style="font-family:{FONT_MONO};color:#64748b;font-size:11.5px;">({esc(project_id)})</span>'
+        if project_id and project_id != project_name
+        else f"<strong>{esc(project_name)}</strong>"
+    )
+
+    rows: list[tuple[str, str]] = [
+        ("신청자", requester_html),
+        ("대상 프로젝트", project_html),
+        (
+            "부여 권한" if approved else "요청 권한",
+            f"{pill('프로젝트 멤버', 'success' if approved else 'neutral')}&nbsp;&nbsp;조회 · 검토 · 수정",
+        ),
+        ("승인자" if approved else "처리 관리자", decider_html),
+        ("승인 시각" if approved else "처리 시각", f'<span style="font-family:{FONT_MONO};">{esc(decided_at)}</span>'),
+    ]
+    if request_id:
+        rows.append(("요청 ID", f'<span style="font-family:{FONT_MONO};font-size:11.5px;color:#475569;">{esc(request_id)}</span>'))
+
+    summary_callout = callout(
+        "프로젝트 멤버 권한이 승인되었습니다" if approved else "프로젝트 멤버 권한 신청이 거절되었습니다",
+        [
+            (
+                f"<strong>{esc(project_name)}</strong> 프로젝트의 조회 · 검토 · 수정 권한이 부여되었습니다. "
+                "지금 바로 Design Atlas에 접속해 해당 프로젝트의 설계 자료를 확인할 수 있습니다."
+            )
+            if approved
+            else (
+                f"<strong>{esc(project_name)}</strong> 프로젝트의 멤버 권한 신청이 거절되었습니다. "
+                "아래 관리자 안내 사유를 확인한 뒤 필요하면 권한을 다시 요청해 주세요."
+            )
+        ],
+        tone="success" if approved else "danger",
+    )
+
+    body_parts = [
+        summary_callout,
+        meta_table(rows),
+        callout(
+            "관리자 승인 메모" if approved else "관리자 거절 사유",
+            [_multiline_html(decision_reason or "(사유 없음)")],
+            tone="info" if approved else "warning",
+        ),
+    ]
+    if request_reason:
+        body_parts.append(
+            callout("내 신청 사유", [_multiline_html(request_reason)], tone="neutral")
+        )
+    body_parts.append(
+        cta_block(
+            label="Design Atlas에서 프로젝트 열기" if approved else "내 프로젝트·권한 확인하기",
+            url=target_url,
+            fallback_path=HOME_RELATIVE_PATH if approved else WELCOME_RELATIVE_PATH,
+            note=(
+                "이미 Design Atlas가 열려 있다면 화면을 새로고침하면 부여된 프로젝트가 바로 표시됩니다."
+                if approved
+                else "내 프로젝트·권한 화면(/?page=welcome)에서 처리 이력을 확인하거나 다시 요청할 수 있습니다."
+            ),
+        )
+    )
+
+    return render_email_shell(
+        preheader=(
+            f"{project_name} 프로젝트 멤버 권한이 승인되었습니다."
+            if approved
+            else f"{project_name} 프로젝트 멤버 권한 신청이 거절되었습니다."
+        ),
+        category="ACCESS APPROVED" if approved else "ACCESS REJECTED",
+        title="프로젝트 권한 승인 완료" if approved else "프로젝트 권한 신청 거절 안내",
+        subtitle=f"{project_name} · 프로젝트 멤버 권한 {'승인' if approved else '거절'}",
+        header_badges=[pill("승인 완료", "dark_success") if approved else pill("신청 거절", "dark_danger")],
+        body_html="".join(body_parts),
+        footer_notes=[
+            "이 메일은 Design Atlas 관리자가 권한 요청을 처리함에 따라 신청자에게 자동 발송되었습니다.",
+            "문의 사항이 있으면 처리 관리자 또는 Design Atlas 운영 담당자에게 연락해 주세요.",
+        ],
+    )
+
+
+def _render_decision_mail(
+    payload: dict[str, Any],
+    *,
+    approved: bool,
+    dashboard_url: str | None = None,
+) -> tuple[str, str, str]:
+    requester_name = str(payload.get("requester_display_name") or "").strip()
+    requester_id = str(payload.get("requester_user_id") or "").strip()
+    requester_full = (
+        f"{requester_name} ({requester_id})"
+        if requester_name and requester_id and requester_name != requester_id
+        else (requester_name or requester_id or "사용자")
+    )
+    decider_name = str(payload.get("decided_by_display_name") or "").strip()
+    decider_id = str(payload.get("decided_by_user_id") or "").strip()
+    decider_full = (
+        f"{decider_name} ({decider_id})"
+        if decider_name and decider_id and decider_name != decider_id
+        else (decider_name or decider_id or "관리자")
+    )
+    project_name = str(payload.get("project_name") or payload.get("project_id") or "프로젝트").strip()
+    project_id = str(payload.get("project_id") or "").strip()
+    decision_reason = str(payload.get("decision_reason") or "").strip()
+    request_reason = str(payload.get("request_reason") or "").strip()
+    request_id = str(payload.get("request_id") or "").strip()
+    decided_at = _format_kst_timestamp(payload.get("decided_at"))
+    rel_path = HOME_RELATIVE_PATH if approved else WELCOME_RELATIVE_PATH
+    target_url = safe_dashboard_url(dashboard_url, rel_path)
+
+    subject = format_mail_subject(
+        "[Design Atlas]",
+        f"권한 승인 완료 · {project_name}" if approved else f"권한 신청 거절 안내 · {project_name}",
+    )
+    lines = [
+        (
+            f"Design Atlas의 {project_name} 프로젝트 멤버 권한이 승인되었습니다."
+            if approved
+            else f"Design Atlas의 {project_name} 프로젝트 멤버 권한 신청이 거절되었습니다."
+        ),
+        "",
+        f"신청자: {requester_full}",
+        f"대상 프로젝트: {project_name}" + (f" ({project_id})" if project_id and project_id != project_name else ""),
+        f"{'부여 권한' if approved else '요청 권한'}: {ROLE_DISPLAY_LABEL}",
+        f"{'승인자' if approved else '처리 관리자'}: {decider_full}",
+        f"{'승인 시각' if approved else '처리 시각'}: {decided_at}",
+    ]
+    if request_id:
+        lines.append(f"요청 ID: {request_id}")
+    lines += [
+        "",
+        "■ 관리자 승인 메모" if approved else "■ 관리자 거절 사유",
+        decision_reason or "(사유 없음)",
+    ]
+    if request_reason:
+        lines += [
+            "",
+            "■ 내 신청 사유",
+            request_reason,
+        ]
+    lines += [
+        "",
+        (
+            f"Design Atlas 열기: {target_url or HOME_RELATIVE_PATH}"
+            if approved
+            else f"내 프로젝트·권한 확인하기: {target_url or WELCOME_RELATIVE_PATH}"
+        ),
+        "",
+        (
+            "이미 Design Atlas가 열려 있다면 화면을 새로고침하면 부여된 프로젝트가 바로 표시됩니다."
+            if approved
+            else "필요한 경우 사유를 확인한 뒤 내 프로젝트·권한 화면에서 다시 신청해 주세요."
+        ),
+    ]
+    text_body = cap_text_body("\n".join(lines))
+
+    html_body = _render_decision_html(
+        approved=approved,
+        requester_name=requester_name,
+        requester_id=requester_id,
+        decider_name=decider_name,
+        decider_id=decider_id,
+        project_name=project_name,
+        project_id=project_id,
+        decision_reason=decision_reason,
+        request_reason=request_reason,
+        request_id=request_id,
+        decided_at=decided_at,
+        target_url=target_url,
+    )
+    if utf8_len(html_body) > MAIL_MAX_HTML_BODY_BYTES:
+        html_body = _render_decision_html(
+            approved=approved,
+            requester_name=requester_name,
+            requester_id=requester_id,
+            decider_name=decider_name,
+            decider_id=decider_id,
+            project_name=project_name,
+            project_id=project_id,
+            decision_reason=truncate_utf8_bytes(decision_reason, 4096),
+            request_reason=truncate_utf8_bytes(request_reason, 2048),
+            request_id=request_id,
+            decided_at=decided_at,
+            target_url=target_url,
+        )
+    return subject, text_body, html_body
+
+
 def render_access_request_mail(
     payload: dict[str, Any],
     *,
@@ -206,6 +432,10 @@ def render_access_request_mail(
     kind = str(payload.get("kind") or "access_request").strip()
     if kind == "test":
         return _render_test_mail(payload, dashboard_url=dashboard_url)
+    if kind == "access_approved":
+        return _render_decision_mail(payload, approved=True, dashboard_url=dashboard_url)
+    if kind == "access_rejected":
+        return _render_decision_mail(payload, approved=False, dashboard_url=dashboard_url)
 
     requester_name = str(payload.get("requester_display_name") or "").strip()
     requester_id = str(payload.get("requester_user_id") or "").strip()
