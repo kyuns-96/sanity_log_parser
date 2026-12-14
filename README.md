@@ -27,6 +27,8 @@ Design Atlas는 공통 프로젝트·블록·버전을 기준으로 로그 검�
 | 버전 · 자료 현황 | 좌측 `버전 · 자료 현황`(`/?page=versions`)에서 프로젝트·블록별 모든 버전의 Sanity 보고서(PASS/WARN/FAIL)·Area 기준·Power 레이어 코너 적재 현황을 한 테이블로 조회하고, 행을 펼쳐 보고서/CSV 개별 삭제·다운로드·PoR 지정·버전 삭제를 바로 수행합니다. |
 | 원본·근거 보존 | HTTPS 제출, 원본의 VWP private DB 보관, item별 파싱, 원문 위치·해시 검증을 연결합니다. 선택형 무손실 압축·근거 페이지·공유 본문 저장을 지원합니다. |
 | 프로젝트 비교 | 프로젝트 A에 저장한 단일 기준 B를 사용해 양쪽 Block·NET_VER·REVISION·corner와 정확한 CSV 실행을 선택하고 hierarchy instance별 Area/Power·Δ·%를 표시합니다. Area 전용 CSV(61컬럼, `um2` 고정)와 26컬럼 Power 전용 CSV·85→26 자동 계층 분리 저장 및 중복 적재 방지를 지원합니다. |
+| Timing · STA 분석 | 좌측 `Timing · STA 분석`(`/?page=timing`)에서 `DATIM1` 압축 바이너리 팩을 브라우저에서 해제해 MCMM QoR·시나리오 매트릭스, 위반 엔드포인트 Stage Delay Breakdown·SDC 스니펫 연계, Stage·ECO 추이 및 PPA Diff를 분석합니다. |
+| Floorplan 리뷰 · TOP Planning | 좌측 `Floorplan 리뷰`(`/?page=floorplan`)에서 PnR·ECO 단계별 매크로·표준 셀·히트맵(밀도/Vth/Drive/Power/PPA Δ%)·배선·물리 핀·CTS 클럭 트리·PT Timing을 검토하고, Macro 배치 샌드박스·TOP Planning(Sub-block 폴리곤·버스 WL·What-if)·팀 체크리스트 Confluence 게시·AI 커맨드(Python 계산 샌드박스 포함)를 제공합니다. |
 
 AI 제안은 사람이 확정한 결과와 구분합니다. 과거 사례가 없는 첫 report도 현재 로그와 확인된 기준으로 판단할 수 있어야 하며, 모델 호출 성공만으로 판단 품질 검증을 대신하지 않습니다.
 
@@ -190,6 +192,8 @@ mock 실행기는 CPU 가용량에 맞춰 최대 4개의 작업자 DB를 만들�
 
 | 문서 | 내용 |
 |---|---|
+| [Design Atlas 전체 사용 가이드](docs/tutorial/CONFLUENCE_GUIDE.md) ([HTML](docs/tutorial/design_atlas_tutorial.html) · [Confluence Storage XHTML](docs/tutorial/design_atlas_tutorial_storage_xhtml.html)) | 홈·버전 현황·Sanity AI 분류/판정/회로도·Area/Power·Timing·Floorplan·VWP CLI 사용 튜토리얼 |
+| [Floorplan · TOP Planning 사용 가이드](docs/floorplan/tutorial/CONFLUENCE_DRAFT.md) ([HTML](docs/floorplan/tutorial/floorplan_tutorial.html) · [Confluence Storage XHTML](docs/floorplan/tutorial/floorplan_tutorial_storage_xhtml.html)) | Floorplan 리뷰·오버레이·CTS·Macro 배치·체크리스트 Confluence 게시·TOP Planning·AI 커맨드 상세 튜토리얼 |
 | [AI 판단 설계](AI_DECISION_DESIGN.md) | 초기 판단·확정 사례 검색·피드백·품질 수용 기준 |
 | [AI 참고 근거 등록](oa/AI_EVIDENCE.md) | 기본 미등록·그룹별 분류/판정 스위치·선택한 근거만 공유·등록 해제 |
 | [AI 실행 계약](oa/AI_RUNTIME.md) / [VWP 작업자](vwp_bridge/AI_WORKER.md) | 모델·인증·개인 토큰·작업·프로필·현황·재시도·복구 |
@@ -217,10 +221,6 @@ set -a && source .env.integrated.local && set +a
 .venv-integrated/bin/python -m uvicorn oa.dashboard_api:app --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
 ```
 
-현재 저장소는 `/home/coder/workspace/design_atlas`다. code-server 접속 주소는 **http://127.0.0.1:8080/login?to=%2Fproxy%2F8000%2F** 이며 로그인 후 공통 홈으로 복귀한다. code-server 인증은 해제하지 않는다. 기준 설정에는 프로젝트만 필요하고, CSV 업로드에는 공통 블록·네이티브 버전의 **수치 범위 준비**로 연결한 실제 Area UUID가 필요하다. 기존 데이터는 이름으로 합치지 않고 로컬 운영자가 정확한 UUID를 지정해 연결한다. 상세 API·worker·환경변수·두 테이블 계약은 [프로젝트 비교 안내](area_power/README.md)를 따른다.
+현재 저장소는 `/home/coder/workspace/design_atlas`다. code-server 접속 주소는 **http://127.0.0.1:8080/login?to=%2Fproxy%2F8000%2F** 이며 로그인 후 공통 홈으로 복귀한다. code-server 인증은 해제하지 않는다. 기준 설정에는 프로젝트만 필요하고, CSV 업로드에는 공통 블록·네이티브 버전의 **수치 범위 준비**로 연결한 실제 Area UUID가 필요하다. 기존 데이터는 이름으로 합치지 않고 로컬 운영자가 정확한 UUID를 지정해 연결한다. 상세 API·worker·환경변수·두 테이블 계약은 [프로젝트 비교 안내](docs/area_power/README.md)를 따른다.
 
-사용자 PC→중앙 VWP의 Area CSV 업로드/상태 조회는 추가 인증 없이 사내 도달성을 신뢰한다. 업로드 토큰·수동 actor 옵션/환경변수는 제거했으며 출처는 기술적 수신 서비스 `vwp_server`로 기록한다(인증된 사용자 귀속 아님). OA 비교·다운로드 조회는 활성 로그인과 유효한 scope/binding을 검사하고 쓰기는 프로젝트 배정을 요구한다. 기존 PC launcher의 제거 대상과 실행법은 [업로드 안내](area_power/README.md#csv-업로드)를 따른다.
-
-### 통합 합성 데모
-
-**[Design Atlas 데모](http://127.0.0.1:8080/login?to=%2Fproxy%2F8000%2F%3Fdemo%3D1)** 는 실제 앱과 같은 공통 홈·메뉴·범위 선택과 로그·Area/Power 화면을 사용한다. 기존 데모 창은 새로고침한다. 선택·비교·revision·알림 상태는 탭 메모리에만 적용하며 초기화/새로고침 시 사라진다. 실제 DB·SSO·VWP·AI·메일은 호출하지 않는다. 자세한 동작과 경계는 [Dashboard 안내](oa/dashboard/README.md#통합-합성-데모)를 따른다.
+사용자 PC→중앙 VWP의 Area CSV 업로드/상태 조회는 추가 인증 없이 사내 도달성을 신뢰한다. 업로드 토큰·수동 actor 옵션/환경변수는 제거했으며 출처는 기술적 수신 서비스 `vwp_server`로 기록한다(인증된 사용자 귀속 아님). OA 비교·다운로드 조회는 활성 로그인과 유효한 프로젝트 멤버십·scope/binding을 검사하고 쓰기는 프로젝트 수정 권한을 요구한다. 기존 PC launcher의 제거 대상과 실행법은 [업로드 안내](docs/area_power/README.md#csv-업로드)를 따른다.
