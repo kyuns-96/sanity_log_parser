@@ -85,7 +85,7 @@ Nginx는 기존 OA 앱으로 `/`, `/api/*`, `/auth/*`를 전달한다. `proxy_se
 
 SSO 변경 API는 JSON·`X-Sanity-Request: 1`을 요구하며, 제공된 Origin의 호스트·포트와 공개 Host를 비교한다. Fetch Metadata와 쿠키 SameSite는 추가 방어로 유지한다. `/auth/logout`의 Origin/Referer 검증도 유지하며 전역 헤더 삭제로 우회하지 않는다. 반영 후 정상 공개 Host·Origin의 POST, 다른 Origin·미허용 Host·잘못된 포트의 거부와 loopback health를 합성 입력으로 확인한다. 원본 설정·테스트·문서 수정은 외부 설계 AI 담당이며 배포 환경 AI는 승인된 Host 설정과 현장 검증만 수행한다.
 
-`start.py`는 두 프로세스를 함께 관리한다. 하나가 종료되면 다른 프로세스도 정리하고 컨테이너를 실패로 종료한다. Docker 종료 신호는 두 프로세스 그룹에 전달되며 제한 시간 후 강제 정리한다. 요청 URL/토큰이 로그로 남지 않도록 Nginx/uvicorn access log를 끈다.
+`start.py`는 Nginx와 OA 앱 두 필수 프로세스를 함께 관리하며, `AREA_POWER_ENABLED=true`와 Area DB DSN/스키마가 설정된 경우(`OA_MAIL_WORKER` 기본값 `auto`, 또는 `true`) `python -m oa.mail_app` 메일 워커 1개 프로세스도 함께 감독한다. 필수 프로세스(Nginx/OA 앱) 중 하나가 종료되면 다른 프로세스도 정리하고 컨테이너를 실패로 종료한다. 메일 워커는 사내 메일 어댑터 미연결(종료 코드 2) 시 웹 서버에 영향을 주지 않고 중단되며, 일시 오류 시 지수 백오프로 재시작한다. 별도 컨테이너(`--profile mail`의 `oa-mail-worker`)로 분리 실행할 때는 `oa`에 `OA_MAIL_WORKER=false`를 지정한다. Docker 종료 신호는 실행 중인 모든 프로세스 그룹에 전달되며 제한 시간 후 강제 정리한다. 요청 URL/토큰이 로그로 남지 않도록 Nginx/uvicorn access log를 끈다.
 
 상태 확인은 Nginx→OA의 `/api/health` 경로만 검사한다. **DB·SSO·업무 권한 검증 성공을 의미하지 않는다.** 인증 어댑터 미구현 시 `/api/session`의 `AUTH_SSO_NOT_CONFIGURED`, SSO 업무 범위 미연결 시 `AUTHORIZATION_NOT_IMPLEMENTED`가 유지된다. 데모·로컬 토큰으로 자동 전환하지 않는다.
 

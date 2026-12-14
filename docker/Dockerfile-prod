@@ -25,4 +25,6 @@ USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK NONE
 ENTRYPOINT []
+# Runs the uvicorn web server and (when Area/Power DB is configured, or OA_MAIL_WORKER=true)
+# supervises one co-located `python3 -m oa.mail_app` mail worker process.
 CMD ["python3", "-m", "oa.serve"]
