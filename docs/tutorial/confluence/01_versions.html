@@ -1,0 +1,73 @@
+<style>.dag{--ink:#1f2328;--sub:#59636e;--mute:#818b98;--line:#d8dee4;--soft:#f6f8fa;--link:#0b5cad;
+  color:var(--ink);font:15px/1.7 "Pretendard","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",-apple-system,"Segoe UI",sans-serif;
+  word-break:keep-all;max-width:1240px;margin:0 auto;padding:4px 0 40px;text-align:left}
+.dag *{box-sizing:border-box}
+.dag a{color:var(--link);text-decoration:none}
+.dag a:hover{text-decoration:underline}
+.dag p,.dag ul,.dag ol,.dag table,.dag figure,.dag h2,.dag h3{margin:0;padding:0}
+.dag code{font:0.86em/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--soft);padding:.12em .36em;border-radius:3px;color:var(--ink)}
+.dag b.ui{font-weight:600}
+.dag .pages{display:flex;flex-wrap:wrap;gap:4px 22px;padding:0 0 12px;border-bottom:1px solid var(--line);font-size:13.5px}
+.dag .pages a{color:var(--sub)}
+.dag .pages a:hover{color:var(--ink)}
+.dag .pages span{color:var(--ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--ink)}
+.dag .lead{margin:26px 0 0;display:grid;grid-template-columns:max-content 1fr;gap:6px 22px;font-size:14.5px}
+.dag .lead dt{color:var(--mute)}
+.dag .lead dd{margin:0}
+.dag .body{display:grid;grid-template-columns:minmax(0,1fr) 232px;gap:56px;margin-top:8px;align-items:start}
+.dag section{padding:34px 0 6px;border-top:1px solid var(--line);margin-top:34px}
+.dag section:first-child{border-top:0;margin-top:0}
+.dag h2{font-size:22px;line-height:1.35;font-weight:700;letter-spacing:-.01em}
+.dag h3{font-size:17px;line-height:1.4;font-weight:650;margin-top:34px}
+.dag .num{display:inline-block;min-width:1.7em;color:var(--mute);font-weight:500;font-variant-numeric:tabular-nums}
+.dag h3 .num{min-width:2.7em}
+.dag .step>p,.dag section>p{margin-top:10px}
+.dag ul,.dag ol{margin-top:10px;padding-left:1.4em}
+.dag li{margin:3px 0}
+.dag .path{margin-top:12px;font-size:14px;color:var(--sub)}
+.dag .path .k{display:inline-block;width:3.2em;color:var(--mute);font-size:12.5px}
+.dag .path b.ui{color:var(--ink)}
+.dag figure{margin-top:16px}
+.dag figure img{display:block;width:100%;max-width:960px;height:auto;border:1px solid var(--line);border-radius:4px;background:#fff}
+.dag figcaption{margin-top:7px;font-size:12.5px;color:var(--mute)}
+.dag table{margin-top:14px;border-collapse:collapse;width:100%;font-size:14px}
+.dag th{text-align:left;font-weight:600;color:var(--sub);border-bottom:1px solid var(--ink);padding:7px 14px 7px 0;white-space:nowrap}
+.dag td{border-bottom:1px solid var(--line);padding:9px 14px 9px 0;vertical-align:top}
+.dag .note{margin-top:14px;padding:12px 16px;background:var(--soft);border-radius:4px;font-size:14px}
+.dag .index{list-style:none;padding:0;margin-top:14px;border-top:1px solid var(--line)}
+.dag .index li{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:0 10px;padding:14px 0;margin:0;border-bottom:1px solid var(--line)}
+.dag .index .i{color:var(--mute);font-variant-numeric:tabular-nums;padding-top:1px}
+.dag .index .t{font-weight:600;font-size:15.5px}
+.dag .index .r{margin-left:10px;font-size:13px;color:var(--mute)}
+.dag .index .d{grid-column:2;color:var(--sub);font-size:14px;margin-top:2px}
+.dag aside{position:sticky;top:64px;max-height:calc(100vh - 84px);overflow-y:auto;font-size:13.5px;line-height:1.5;padding-top:30px}
+.dag aside .h{font-size:12px;color:var(--mute);margin:0 0 8px;letter-spacing:.02em}
+.dag aside ul{list-style:none;margin:0;padding:0 0 0 12px;border-left:1px solid var(--line)}
+.dag aside li{margin:0 0 7px}
+.dag aside li li{margin:5px 0 0}
+.dag aside ul ul{border:0;padding-left:12px;margin-top:5px}
+.dag aside a{color:var(--sub)}
+.dag aside a:hover{color:var(--ink);text-decoration:none}
+.dag aside ul ul a{color:var(--mute);font-size:13px}
+.dag aside .g{margin-top:26px}
+.dag aside .cur{color:var(--ink);font-weight:600}
+.dag .pager{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:48px;padding-top:20px;border-top:1px solid var(--line)}
+.dag .pager a{display:block;padding:12px 16px;border:1px solid var(--line);border-radius:4px;color:var(--ink)}
+.dag .pager a:hover{border-color:var(--sub);text-decoration:none}
+.dag .pager small{display:block;color:var(--mute);font-size:12px}
+.dag .pager .nx{text-align:right;grid-column:2}
+.dag .top{display:inline-block;margin-top:18px;font-size:12.5px;color:var(--mute)}
+@media (max-width:1100px){.dag .body{grid-template-columns:1fr}.dag aside{display:none}}</style>
+<div class="dag" id="dag-top">
+<nav class="pages"><a href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C">개요</a><span>버전 · 자료 현황 및 VWP 업로드</span><a href="/display/SPACEKEY/2.+Sanity+%EA%B2%80%ED%86%A0+%C2%B7+AI+%ED%8C%90%EB%8B%A8+%EB%B0%8F+%ED%9A%8C%EB%A1%9C%EB%8F%84+%EA%B0%80%EC%9D%B4%EB%93%9C">Sanity 검토 · AI 판단 및 회로도</a><a href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C">Area · Power 비교 · 트래킹</a><a href="/display/SPACEKEY/4.+Timing+%C2%B7+STA+%EB%B6%84%EC%84%9D+%EA%B0%80%EC%9D%B4%EB%93%9C">Timing · STA 분석</a><a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">Floorplan 리뷰</a><a href="/display/SPACEKEY/6.+TOP+Planning+%EA%B0%80%EC%9D%B4%EB%93%9C">TOP Planning</a></nav>
+<dl class="lead"><dt>화면 경로</dt><dd>왼쪽 사이드바 <b class="ui">버전 · 자료 현황</b> (<code>/?page=versions</code>) 및 사내 VWP CLI.</dd><dt>안내</dt><dd>로그인·권한 신청·기본 범위 선택은 <a href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C">메인 가이드</a>를 먼저 참고하세요.</dd></dl>
+<div class="body">
+<main>
+<section id="dag-s1"><h2><span class="num">1</span>버전별 적재 현황 조회와 정리</h2><div class="step" id="dag-s1-1"><h3><span class="num">1-1</span>자료 종류별 상태 필터와 검색</h3><p>블록별로 흩어진 모든 버전의 <strong>Sanity 보고서(PASS/WARN/FAIL 건수)</strong>, <strong>Area 기준</strong>, <strong>Power 코너</strong>, <strong>Timing (STA)</strong>, <strong>Floorplan (물리 Step)</strong> 적재 상태와 최근 갱신 시각을 한 표에서 대조합니다. 각 행 오른쪽 <b class="ui">빠른 이동</b> 버튼으로 원하는 버전의 검토·분석 화면을 바로 열 수 있습니다.</p><p class="path"><span class="k">경로</span>왼쪽 사이드바 <b class="ui">버전 · 자료 현황</b> → 프로젝트·블록 선택 → 검색창(<code>NET_VER / REV / ECO / 블록</code>) 또는 상태 필터(<b class="ui">전체</b> · <b class="ui">PoR</b> · <b class="ui">Sanity</b> · <b class="ui">Area</b> · <b class="ui">Power</b> · <b class="ui">Timing</b> · <b class="ui">Floorplan</b> · <b class="ui">빈 버전</b>)</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-01-01-version-filter.gif" alt="그림 1-1" loading="lazy"><figcaption>그림 1-1 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s1-2"><h3><span class="num">1-2</span>행 펼쳐 원본 CSV 내려받기 · 개별 자료 삭제</h3><p>버전 행을 펼치면 적재된 세부 파일 카드 3종이 나타납니다. 원본·병합 <code>.csv.gz</code> 파일을 내려받거나 잘못 올린 개별 보고서·CSV·빈 버전을 정리할 수 있습니다. 참조 중인 비교나 Power 레이어가 있는 경우 연쇄 삭제 범위를 먼저 확인한 뒤 처리합니다(프로젝트 쓰기 권한 및 DB 삭제 권한 필요).</p><p class="path"><span class="k">경로</span>버전 행 클릭(펼치기) → <strong>Area 기준 CSV</strong> · <strong>Power 레이어 CSV</strong> · <strong>Sanity 보고서</strong> 카드에서 다운로드 또는 삭제</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-01-02-version-expand.gif" alt="그림 1-2" loading="lazy"><figcaption>그림 1-2 · 동작 녹화</figcaption></figure></div></section>
+<section id="dag-s2"><h2><span class="num">2</span>VWP 자료 제출 · 업로드 CLI</h2><p>설계 원본이 있는 사내 VWP 환경에서 아래 표준 CLI로 검증·압축된 결과만 중앙 VWP-bridge / DB로 제출합니다. 사용자에게 DB 계정이나 공용 모델 토큰을 배포하지 않습니다.</p><div class="step" id="dag-s2-1"><h3><span class="num">2-1</span>업무별 VWP 업로드 명령 확인</h3><p>화면 상단 <b class="ui">업로드 / CLI</b> 대화상자 또는 아래 표의 명령으로 각 업무 데이터를 적재합니다.</p><table><thead><tr><th>연결 기능 페이지</th><th>VWP 실행 명령</th><th>적재 데이터 및 보안 원칙</th></tr></thead><tbody><tr><td><a href="/display/SPACEKEY/2.+Sanity+%EA%B2%80%ED%86%A0+%C2%B7+AI+%ED%8C%90%EB%8B%A8+%EB%B0%8F+%ED%9A%8C%EB%A1%9C%EB%8F%84+%EA%B0%80%EC%9D%B4%EB%93%9C">Sanity 검토 · 수신 대장</a></td><td><code>bin/sanity submit</code> / <code>status</code> / <code>retry</code></td><td>완료된 Sanity 보고서 HTTPS 제출, 원본 분할 보관·파싱·해시 검증</td></tr><tr><td><a href="/display/SPACEKEY/2.+Sanity+%EA%B2%80%ED%86%A0+%C2%B7+AI+%ED%8C%90%EB%8B%A8+%EB%B0%8F+%ED%9A%8C%EB%A1%9C%EB%8F%84+%EA%B0%80%EC%9D%B4%EB%93%9C">GCA 회로도 분석</a></td><td><code>python -m vwp.circuit --netlist ... --sdc ...</code></td><td>위반 로그 추적용 압축 게이트 레벨 회로도·SDC 인덱스 팩 업로드</td></tr><tr><td><a href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C">Area · Power 비교</a></td><td><code>bin/area-power --config upload.json</code> (<code>python -m vwp.area_power</code>)</td><td>61컬럼 Area CSV(<code>um2</code>) 및 26/85컬럼 Power CSV 검증·중복 방지 적재</td></tr><tr><td><a href="/display/SPACEKEY/4.+Timing+%C2%B7+STA+%EB%B6%84%EC%84%9D+%EA%B0%80%EC%9D%B4%EB%93%9C">Timing · STA 분석</a></td><td><code>bin/timing</code></td><td>PrimeTime / Tempus / Innovus QoR·경로를 <code>DATIM1</code> 압축 팩으로 추출·적재</td></tr><tr><td><a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">Floorplan 리뷰</a> · <a href="/display/SPACEKEY/6.+TOP+Planning+%EA%B0%80%EC%9D%B4%EB%93%9C">TOP Planning</a></td><td><code>python -m vwp.floorplan</code></td><td>원본 DEF/LEF 반출 없이 매크로·표준 셀·핀·배선·CTS 바이너리 팩만 추출·적재</td></tr></tbody></table><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-06-01-vwp-cli.png" alt="그림 2-1" loading="lazy"><figcaption>그림 2-1 · 화면</figcaption></figure></div></section>
+<a class="top" href="#dag-top">맨 위로</a>
+</main>
+<aside><p class="h">이 페이지</p><ul><li><a href="#dag-s1">버전별 적재 현황 조회와 정리</a><ul><li><a href="#dag-s1-1">1-1 자료 종류별 상태 필터와 검색</a></li><li><a href="#dag-s1-2">1-2 행 펼쳐 원본 CSV 내려받기 · 개별 자료 삭제</a></li></ul></li><li><a href="#dag-s2">VWP 자료 제출 · 업로드 CLI</a><ul><li><a href="#dag-s2-1">2-1 업무별 VWP 업로드 명령 확인</a></li></ul></li></ul><p class="h g">가이드</p><ul><li><a href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C">메인 · 시작하기</a></li><li><span class="cur">1. 버전 · 업로드</span></li><li><a href="/display/SPACEKEY/2.+Sanity+%EA%B2%80%ED%86%A0+%C2%B7+AI+%ED%8C%90%EB%8B%A8+%EB%B0%8F+%ED%9A%8C%EB%A1%9C%EB%8F%84+%EA%B0%80%EC%9D%B4%EB%93%9C">2. Sanity · 회로도</a></li><li><a href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C">3. Area · Power</a></li><li><a href="/display/SPACEKEY/4.+Timing+%C2%B7+STA+%EB%B6%84%EC%84%9D+%EA%B0%80%EC%9D%B4%EB%93%9C">4. Timing · STA</a></li><li><a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">5. Floorplan 리뷰</a></li><li><a href="/display/SPACEKEY/6.+TOP+Planning+%EA%B0%80%EC%9D%B4%EB%93%9C">6. TOP Planning</a></li></ul></aside>
+</div>
+<nav class="pager"><a class="pv" href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C"><small>이전</small>Design Atlas 사용 가이드</a><a class="nx" href="/display/SPACEKEY/2.+Sanity+%EA%B2%80%ED%86%A0+%C2%B7+AI+%ED%8C%90%EB%8B%A8+%EB%B0%8F+%ED%9A%8C%EB%A1%9C%EB%8F%84+%EA%B0%80%EC%9D%B4%EB%93%9C"><small>다음</small>2. Sanity 검토 · AI 판단 및 회로도 가이드</a></nav>
+</div>

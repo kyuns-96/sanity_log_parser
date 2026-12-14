@@ -1,0 +1,74 @@
+<style>.dag{--ink:#1f2328;--sub:#59636e;--mute:#818b98;--line:#d8dee4;--soft:#f6f8fa;--link:#0b5cad;
+  color:var(--ink);font:15px/1.7 "Pretendard","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",-apple-system,"Segoe UI",sans-serif;
+  word-break:keep-all;max-width:1240px;margin:0 auto;padding:4px 0 40px;text-align:left}
+.dag *{box-sizing:border-box}
+.dag a{color:var(--link);text-decoration:none}
+.dag a:hover{text-decoration:underline}
+.dag p,.dag ul,.dag ol,.dag table,.dag figure,.dag h2,.dag h3{margin:0;padding:0}
+.dag code{font:0.86em/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--soft);padding:.12em .36em;border-radius:3px;color:var(--ink)}
+.dag b.ui{font-weight:600}
+.dag .pages{display:flex;flex-wrap:wrap;gap:4px 22px;padding:0 0 12px;border-bottom:1px solid var(--line);font-size:13.5px}
+.dag .pages a{color:var(--sub)}
+.dag .pages a:hover{color:var(--ink)}
+.dag .pages span{color:var(--ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--ink)}
+.dag .lead{margin:26px 0 0;display:grid;grid-template-columns:max-content 1fr;gap:6px 22px;font-size:14.5px}
+.dag .lead dt{color:var(--mute)}
+.dag .lead dd{margin:0}
+.dag .body{display:grid;grid-template-columns:minmax(0,1fr) 232px;gap:56px;margin-top:8px;align-items:start}
+.dag section{padding:34px 0 6px;border-top:1px solid var(--line);margin-top:34px}
+.dag section:first-child{border-top:0;margin-top:0}
+.dag h2{font-size:22px;line-height:1.35;font-weight:700;letter-spacing:-.01em}
+.dag h3{font-size:17px;line-height:1.4;font-weight:650;margin-top:34px}
+.dag .num{display:inline-block;min-width:1.7em;color:var(--mute);font-weight:500;font-variant-numeric:tabular-nums}
+.dag h3 .num{min-width:2.7em}
+.dag .step>p,.dag section>p{margin-top:10px}
+.dag ul,.dag ol{margin-top:10px;padding-left:1.4em}
+.dag li{margin:3px 0}
+.dag .path{margin-top:12px;font-size:14px;color:var(--sub)}
+.dag .path .k{display:inline-block;width:3.2em;color:var(--mute);font-size:12.5px}
+.dag .path b.ui{color:var(--ink)}
+.dag figure{margin-top:16px}
+.dag figure img{display:block;width:100%;max-width:960px;height:auto;border:1px solid var(--line);border-radius:4px;background:#fff}
+.dag figcaption{margin-top:7px;font-size:12.5px;color:var(--mute)}
+.dag table{margin-top:14px;border-collapse:collapse;width:100%;font-size:14px}
+.dag th{text-align:left;font-weight:600;color:var(--sub);border-bottom:1px solid var(--ink);padding:7px 14px 7px 0;white-space:nowrap}
+.dag td{border-bottom:1px solid var(--line);padding:9px 14px 9px 0;vertical-align:top}
+.dag .note{margin-top:14px;padding:12px 16px;background:var(--soft);border-radius:4px;font-size:14px}
+.dag .index{list-style:none;padding:0;margin-top:14px;border-top:1px solid var(--line)}
+.dag .index li{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:0 10px;padding:14px 0;margin:0;border-bottom:1px solid var(--line)}
+.dag .index .i{color:var(--mute);font-variant-numeric:tabular-nums;padding-top:1px}
+.dag .index .t{font-weight:600;font-size:15.5px}
+.dag .index .r{margin-left:10px;font-size:13px;color:var(--mute)}
+.dag .index .d{grid-column:2;color:var(--sub);font-size:14px;margin-top:2px}
+.dag aside{position:sticky;top:64px;max-height:calc(100vh - 84px);overflow-y:auto;font-size:13.5px;line-height:1.5;padding-top:30px}
+.dag aside .h{font-size:12px;color:var(--mute);margin:0 0 8px;letter-spacing:.02em}
+.dag aside ul{list-style:none;margin:0;padding:0 0 0 12px;border-left:1px solid var(--line)}
+.dag aside li{margin:0 0 7px}
+.dag aside li li{margin:5px 0 0}
+.dag aside ul ul{border:0;padding-left:12px;margin-top:5px}
+.dag aside a{color:var(--sub)}
+.dag aside a:hover{color:var(--ink);text-decoration:none}
+.dag aside ul ul a{color:var(--mute);font-size:13px}
+.dag aside .g{margin-top:26px}
+.dag aside .cur{color:var(--ink);font-weight:600}
+.dag .pager{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:48px;padding-top:20px;border-top:1px solid var(--line)}
+.dag .pager a{display:block;padding:12px 16px;border:1px solid var(--line);border-radius:4px;color:var(--ink)}
+.dag .pager a:hover{border-color:var(--sub);text-decoration:none}
+.dag .pager small{display:block;color:var(--mute);font-size:12px}
+.dag .pager .nx{text-align:right;grid-column:2}
+.dag .top{display:inline-block;margin-top:18px;font-size:12.5px;color:var(--mute)}
+@media (max-width:1100px){.dag .body{grid-template-columns:1fr}.dag aside{display:none}}</style>
+<div class="dag" id="dag-top">
+<nav class="pages"><a href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C">개요</a><a href="/display/SPACEKEY/1.+%EB%B2%84%EC%A0%84+%C2%B7+%EC%9E%90%EB%A3%8C+%ED%98%84%ED%99%A9+%EB%B0%8F+VWP+%EC%97%85%EB%A1%9C%EB%93%9C+%EA%B0%80%EC%9D%B4%EB%93%9C">버전 · 자료 현황 및 VWP 업로드</a><a href="/display/SPACEKEY/2.+Sanity+%EA%B2%80%ED%86%A0+%C2%B7+AI+%ED%8C%90%EB%8B%A8+%EB%B0%8F+%ED%9A%8C%EB%A1%9C%EB%8F%84+%EA%B0%80%EC%9D%B4%EB%93%9C">Sanity 검토 · AI 판단 및 회로도</a><a href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C">Area · Power 비교 · 트래킹</a><a href="/display/SPACEKEY/4.+Timing+%C2%B7+STA+%EB%B6%84%EC%84%9D+%EA%B0%80%EC%9D%B4%EB%93%9C">Timing · STA 분석</a><a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">Floorplan 리뷰</a><span>TOP Planning</span></nav>
+<dl class="lead"><dt>화면 경로</dt><dd>왼쪽 사이드바 <b class="ui">Floorplan 리뷰</b> (<code>/?page=floorplan</code>) → <code>(TOP)</code> 블록 선택 후 <b class="ui">TOP 플래닝 · Bus/Util</b> (또는 상단 <b class="ui">⋯</b> → <b class="ui">TOP 전용 검토</b>).</dd><dt>안내</dt><dd>하위 블록(Sub-block) 내부 매크로·표준 셀·CTS·체크리스트 리뷰는 <a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">5. Floorplan 리뷰 가이드</a>를 참고하세요.</dd></dl>
+<div class="body">
+<main>
+<section id="dag-s1"><h2><span class="num">1</span>TOP 화면 진입과 버스 · 블록 탐색</h2><div class="step" id="dag-s1-1"><h3><span class="num">1-1</span>TOP Planning 열기와 뷰 전환</h3><p>칩 전체(TOP)에서 하위 블록(Sub-block) 사각형과 상위 버스 연결선을 보며, 상단 요약 칩에서 Die 크기, <b class="ui">배치 점유 / 채널 여유</b>, <b class="ui">가중 Std Util</b>(초록 적정 · 주황 주의 · 빨강 과밀), <b class="ui">Bus 개수 · WL</b>을 실시간 확인합니다.</p><p class="path"><span class="k">경로</span>상단 대상 = <code>(TOP)</code> 블록 선택 → 우측 상단 <b class="ui">TOP 플래닝 · Bus/Util</b> (일반 도면 복귀는 <b class="ui">도면 · CTS · 체크리스트</b>)</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-10-01-open.gif" alt="그림 1-1" loading="lazy"><figcaption>그림 1-1 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s1-2"><h3><span class="num">1-2</span>선택한 블록의 연결 버스만 보기</h3><p>선택한 블록과 연결된 <code>AHB</code> / <code>AXI</code> / <code>APB</code> / <code>CLK</code> 버스만 선명하게 남기고 나머지는 흐리게 처리하며, 오른쪽 패널에서 프로토콜별 버스 폭과 배선 길이(WL)를 점검합니다.</p><p class="path"><span class="k">경로</span>블록 클릭 → 툴바 <b class="ui">연결 버스만</b> → 오른쪽 <b class="ui">Port / Bus (N)</b> 탭</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-10-02-bus.gif" alt="그림 1-2" loading="lazy"><figcaption>그림 1-2 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s1-3"><h3><span class="num">1-3</span>블록 · 내부 매크로 호버 정보</h3><p>말풍선 팝오버로 소속 블록·연결 버전·좌표·크기·면적·방향·Std Util 상태를 확인합니다.</p><p class="path"><span class="k">경로</span>블록 또는 내부 고정 매크로 위에 마우스 올리기</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-10-03-hover.gif" alt="그림 1-3" loading="lazy"><figcaption>그림 1-3 · 동작 녹화</figcaption></figure></div></section>
+<section id="dag-s2"><h2><span class="num">2</span>블록 배치 · 폴리곤 편집 · What-if 계획</h2><div class="step" id="dag-s2-1"><h3><span class="num">2-1</span>블록 이동과 크기 조절</h3><p>기본 <b class="ui">선택</b> 모드는 읽기 전용이라 실수로 움직이지 않으며, <b class="ui">배치</b> 모드에서 블록 정렬·방향 전환·채널 간격 맞춤과 핸들 리사이즈를 수행합니다.</p><p class="path"><span class="k">경로</span>툴바 <b class="ui">배치</b> → 블록 드래그 이동 / 파란 핸들 드래그로 크기 조절 (<code>Esc</code>로 읽기 전용 <b class="ui">선택</b> 복귀)</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-10-04-move-resize.gif" alt="그림 2-1" loading="lazy"><figcaption>그림 2-1 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s2-2"><h3><span class="num">2-2</span>직교 다각형(폴리곤 · L자 깎기) 모양 편집</h3><p>내부 고정 매크로를 침범하지 않도록 블록을 L자·T자 다각형으로 다듬으며, 면적 변화에 따른 <strong>Std Util(%)</strong>이 재계산됩니다.</p><p class="path"><span class="k">경로</span>툴바 <b class="ui">폴리곤</b> → 블록 클릭 → 변/꼭짓점 드래그 또는 <b class="ui">L자 자동 깎기</b> (변 더블클릭 = 꼭짓점 추가, 우클릭 = 삭제)</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-10-05-polygon.gif" alt="그림 2-2" loading="lazy"><figcaption>그림 2-2 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s2-3"><h3><span class="num">2-3</span>블록 간 채널 간격 측정</h3><p>자동 Chop 기능으로 블록 경계마다 구간을 쪼개어 각 배선 채널의 여유 폭(µm)을 정확히 측정합니다.</p><p class="path"><span class="k">경로</span>툴바 <b class="ui">자</b>(단축키 <code>K</code>) → 여러 블록을 가로질러 드래그 (전체 삭제 <code>Shift+K</code>)</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-10-06-ruler.gif" alt="그림 2-3" loading="lazy"><figcaption>그림 2-3 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s2-4"><h3><span class="num">2-4</span>DEF 없이 백지에서 What-if 계획 시작하기</h3><p>아직 TOP DEF가 없는 초기 단계에서도 원하는 Die 크기만으로 빈 계획을 만들고 하위 블록 및 <code>Black-box</code>(<b class="ui">Black-box 추가</b>)를 자유롭게 배치해 봅니다.</p><p class="path"><span class="k">경로</span>오른쪽 패널 상단 <b class="ui">백지 TOP</b> → <code>Die W (µm)</code> · <code>Die H (µm)</code> 입력 및 <b class="ui">프로젝트 하위 블록 자동 배치</b> 체크 → <b class="ui">생성</b> (원래 배치 복귀는 <b class="ui">DEF 기준</b>)</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-10-07-blank.gif" alt="그림 2-4" loading="lazy"><figcaption>그림 2-4 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s2-5"><h3><span class="num">2-5</span>계획 저장 · 불러오기 · Innovus/ICC2 Tcl 내보내기</h3><p>여러 What-if 배치안을 서버 DB에 저장해 두고 비교하거나, 확정된 블록 외곽·배치 좌표를 CSV 및 <strong>Innovus / ICC2 / Fusion Compiler Tcl</strong>로 내려받아 실제 TOP 구현에 반영합니다.</p><p class="path"><span class="k">경로</span>계획 이름 입력 후 <b class="ui">저장</b> / 오른쪽 <b class="ui">요약 · Export</b> 탭에서 <b class="ui">Util · 크기 요약 CSV</b> · <b class="ui">Innovus Tcl</b> · <b class="ui">ICC2 / FC Tcl</b></p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-10-08-save.gif" alt="그림 2-5" loading="lazy"><figcaption>그림 2-5 · 동작 녹화</figcaption></figure></div></section>
+<section id="dag-s3"><h2><span class="num">3</span>TOP AI 커맨드</h2><div class="step" id="dag-s3-1"><h3><span class="num">3-1</span>TOP AI로 버스 필터링 · 블록 진단하기</h3><p><code>&quot;전체 진단해줘&quot;</code>, <code>&quot;AXI 버스만 보여줘&quot;</code>, <code>&quot;3000x2400 백지 TOP 계획 새로 만들어줘&quot;</code>처럼 한국어 명령으로 TOP 분석과 편집을 실행합니다.</p><p class="path"><span class="k">경로</span>우하단 <b class="ui">TOP AI</b>(<code>Ctrl+K</code>) → 빠른 버튼(<b class="ui">전체 진단</b> · <b class="ui">L자 깎기</b> · <b class="ui">자동 맞춤</b> · <b class="ui">AXI 버스만</b> 등) 또는 자연어 입력</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-11-03-top.gif" alt="그림 3-1" loading="lazy"><figcaption>그림 3-1 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s3-2"><h3><span class="num">3-2</span>계획 저장·삭제 시 사용자 확인</h3><p><code>&quot;현재 계획 저장해줘&quot;</code> 같은 DB 반영 작업(Tier 2)은 항상 <strong>「확인 필요 (DB 반영 작업)」</strong> 카드를 먼저 표시해 담당자가 직접 <b class="ui">확인 후 실행</b>을 눌렀을 때만 저장됩니다.</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-11-04-confirm.gif" alt="그림 3-2" loading="lazy"><figcaption>그림 3-2 · 동작 녹화</figcaption></figure></div></section>
+<a class="top" href="#dag-top">맨 위로</a>
+</main>
+<aside><p class="h">이 페이지</p><ul><li><a href="#dag-s1">TOP 화면 진입과 버스 · 블록 탐색</a><ul><li><a href="#dag-s1-1">1-1 TOP Planning 열기와 뷰 전환</a></li><li><a href="#dag-s1-2">1-2 선택한 블록의 연결 버스만 보기</a></li><li><a href="#dag-s1-3">1-3 블록 · 내부 매크로 호버 정보</a></li></ul></li><li><a href="#dag-s2">블록 배치 · 폴리곤 편집 · What-if 계획</a><ul><li><a href="#dag-s2-1">2-1 블록 이동과 크기 조절</a></li><li><a href="#dag-s2-2">2-2 직교 다각형(폴리곤 · L자 깎기) 모양 편집</a></li><li><a href="#dag-s2-3">2-3 블록 간 채널 간격 측정</a></li><li><a href="#dag-s2-4">2-4 DEF 없이 백지에서 What-if 계획 시작하기</a></li><li><a href="#dag-s2-5">2-5 계획 저장 · 불러오기 · Innovus/ICC2 Tcl 내보내기</a></li></ul></li><li><a href="#dag-s3">TOP AI 커맨드</a><ul><li><a href="#dag-s3-1">3-1 TOP AI로 버스 필터링 · 블록 진단하기</a></li><li><a href="#dag-s3-2">3-2 계획 저장·삭제 시 사용자 확인</a></li></ul></li></ul><p class="h g">가이드</p><ul><li><a href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C">메인 · 시작하기</a></li><li><a href="/display/SPACEKEY/1.+%EB%B2%84%EC%A0%84+%C2%B7+%EC%9E%90%EB%A3%8C+%ED%98%84%ED%99%A9+%EB%B0%8F+VWP+%EC%97%85%EB%A1%9C%EB%93%9C+%EA%B0%80%EC%9D%B4%EB%93%9C">1. 버전 · 업로드</a></li><li><a href="/display/SPACEKEY/2.+Sanity+%EA%B2%80%ED%86%A0+%C2%B7+AI+%ED%8C%90%EB%8B%A8+%EB%B0%8F+%ED%9A%8C%EB%A1%9C%EB%8F%84+%EA%B0%80%EC%9D%B4%EB%93%9C">2. Sanity · 회로도</a></li><li><a href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C">3. Area · Power</a></li><li><a href="/display/SPACEKEY/4.+Timing+%C2%B7+STA+%EB%B6%84%EC%84%9D+%EA%B0%80%EC%9D%B4%EB%93%9C">4. Timing · STA</a></li><li><a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">5. Floorplan 리뷰</a></li><li><span class="cur">6. TOP Planning</span></li></ul></aside>
+</div>
+<nav class="pager"><a class="pv" href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C"><small>이전</small>5. Floorplan 리뷰 가이드</a></nav>
+</div>

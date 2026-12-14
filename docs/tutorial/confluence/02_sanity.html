@@ -1,0 +1,74 @@
+<style>.dag{--ink:#1f2328;--sub:#59636e;--mute:#818b98;--line:#d8dee4;--soft:#f6f8fa;--link:#0b5cad;
+  color:var(--ink);font:15px/1.7 "Pretendard","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",-apple-system,"Segoe UI",sans-serif;
+  word-break:keep-all;max-width:1240px;margin:0 auto;padding:4px 0 40px;text-align:left}
+.dag *{box-sizing:border-box}
+.dag a{color:var(--link);text-decoration:none}
+.dag a:hover{text-decoration:underline}
+.dag p,.dag ul,.dag ol,.dag table,.dag figure,.dag h2,.dag h3{margin:0;padding:0}
+.dag code{font:0.86em/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--soft);padding:.12em .36em;border-radius:3px;color:var(--ink)}
+.dag b.ui{font-weight:600}
+.dag .pages{display:flex;flex-wrap:wrap;gap:4px 22px;padding:0 0 12px;border-bottom:1px solid var(--line);font-size:13.5px}
+.dag .pages a{color:var(--sub)}
+.dag .pages a:hover{color:var(--ink)}
+.dag .pages span{color:var(--ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--ink)}
+.dag .lead{margin:26px 0 0;display:grid;grid-template-columns:max-content 1fr;gap:6px 22px;font-size:14.5px}
+.dag .lead dt{color:var(--mute)}
+.dag .lead dd{margin:0}
+.dag .body{display:grid;grid-template-columns:minmax(0,1fr) 232px;gap:56px;margin-top:8px;align-items:start}
+.dag section{padding:34px 0 6px;border-top:1px solid var(--line);margin-top:34px}
+.dag section:first-child{border-top:0;margin-top:0}
+.dag h2{font-size:22px;line-height:1.35;font-weight:700;letter-spacing:-.01em}
+.dag h3{font-size:17px;line-height:1.4;font-weight:650;margin-top:34px}
+.dag .num{display:inline-block;min-width:1.7em;color:var(--mute);font-weight:500;font-variant-numeric:tabular-nums}
+.dag h3 .num{min-width:2.7em}
+.dag .step>p,.dag section>p{margin-top:10px}
+.dag ul,.dag ol{margin-top:10px;padding-left:1.4em}
+.dag li{margin:3px 0}
+.dag .path{margin-top:12px;font-size:14px;color:var(--sub)}
+.dag .path .k{display:inline-block;width:3.2em;color:var(--mute);font-size:12.5px}
+.dag .path b.ui{color:var(--ink)}
+.dag figure{margin-top:16px}
+.dag figure img{display:block;width:100%;max-width:960px;height:auto;border:1px solid var(--line);border-radius:4px;background:#fff}
+.dag figcaption{margin-top:7px;font-size:12.5px;color:var(--mute)}
+.dag table{margin-top:14px;border-collapse:collapse;width:100%;font-size:14px}
+.dag th{text-align:left;font-weight:600;color:var(--sub);border-bottom:1px solid var(--ink);padding:7px 14px 7px 0;white-space:nowrap}
+.dag td{border-bottom:1px solid var(--line);padding:9px 14px 9px 0;vertical-align:top}
+.dag .note{margin-top:14px;padding:12px 16px;background:var(--soft);border-radius:4px;font-size:14px}
+.dag .index{list-style:none;padding:0;margin-top:14px;border-top:1px solid var(--line)}
+.dag .index li{display:grid;grid-template-columns:2.2em minmax(0,1fr);gap:0 10px;padding:14px 0;margin:0;border-bottom:1px solid var(--line)}
+.dag .index .i{color:var(--mute);font-variant-numeric:tabular-nums;padding-top:1px}
+.dag .index .t{font-weight:600;font-size:15.5px}
+.dag .index .r{margin-left:10px;font-size:13px;color:var(--mute)}
+.dag .index .d{grid-column:2;color:var(--sub);font-size:14px;margin-top:2px}
+.dag aside{position:sticky;top:64px;max-height:calc(100vh - 84px);overflow-y:auto;font-size:13.5px;line-height:1.5;padding-top:30px}
+.dag aside .h{font-size:12px;color:var(--mute);margin:0 0 8px;letter-spacing:.02em}
+.dag aside ul{list-style:none;margin:0;padding:0 0 0 12px;border-left:1px solid var(--line)}
+.dag aside li{margin:0 0 7px}
+.dag aside li li{margin:5px 0 0}
+.dag aside ul ul{border:0;padding-left:12px;margin-top:5px}
+.dag aside a{color:var(--sub)}
+.dag aside a:hover{color:var(--ink);text-decoration:none}
+.dag aside ul ul a{color:var(--mute);font-size:13px}
+.dag aside .g{margin-top:26px}
+.dag aside .cur{color:var(--ink);font-weight:600}
+.dag .pager{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:48px;padding-top:20px;border-top:1px solid var(--line)}
+.dag .pager a{display:block;padding:12px 16px;border:1px solid var(--line);border-radius:4px;color:var(--ink)}
+.dag .pager a:hover{border-color:var(--sub);text-decoration:none}
+.dag .pager small{display:block;color:var(--mute);font-size:12px}
+.dag .pager .nx{text-align:right;grid-column:2}
+.dag .top{display:inline-block;margin-top:18px;font-size:12.5px;color:var(--mute)}
+@media (max-width:1100px){.dag .body{grid-template-columns:1fr}.dag aside{display:none}}</style>
+<div class="dag" id="dag-top">
+<nav class="pages"><a href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C">개요</a><a href="/display/SPACEKEY/1.+%EB%B2%84%EC%A0%84+%C2%B7+%EC%9E%90%EB%A3%8C+%ED%98%84%ED%99%A9+%EB%B0%8F+VWP+%EC%97%85%EB%A1%9C%EB%93%9C+%EA%B0%80%EC%9D%B4%EB%93%9C">버전 · 자료 현황 및 VWP 업로드</a><span>Sanity 검토 · AI 판단 및 회로도</span><a href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C">Area · Power 비교 · 트래킹</a><a href="/display/SPACEKEY/4.+Timing+%C2%B7+STA+%EB%B6%84%EC%84%9D+%EA%B0%80%EC%9D%B4%EB%93%9C">Timing · STA 분석</a><a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">Floorplan 리뷰</a><a href="/display/SPACEKEY/6.+TOP+Planning+%EA%B0%80%EC%9D%B4%EB%93%9C">TOP Planning</a></nav>
+<dl class="lead"><dt>화면 경로</dt><dd>왼쪽 사이드바 <b class="ui">Sanity 검토</b> (<code>/?page=workbench</code>) · <b class="ui">Sanity 수신 대장</b> (<code>/?page=review</code>).</dd><dt>목적</dt><dd><strong>AI의 초기 로그 분류·그룹 판정 제안과 사람의 확정 근거를 DB에 축적해 다음 보고서 판단에 활용</strong>합니다.</dd></dl>
+<div class="body">
+<main>
+<section id="dag-s1"><h2><span class="num">1</span>보고서 접수 확인과 검사 대장 진입</h2><div class="step" id="dag-s1-1"><h3><span class="num">1-1</span>Sanity 수신 대장 조회 및 범위 확정</h3><p>제출된 Sanity 보고서의 점검 항목·도구·원본 검사 결과·레코드 수·ECO 요약과 파싱 필드를 오른쪽 상세 패널에서 확인합니다. 토큰 없이 접수된 제출 묶음은 현재 블록 OWNER가 예상 범위·누락·제외 사유를 확정한 뒤 공개됩니다.</p><p class="path"><span class="k">경로</span>왼쪽 사이드바 <b class="ui">Sanity 수신 대장</b> → 프로젝트·블록·<code>NET_VER</code>·<code>REVISION</code> 선택 → 보고서 행 클릭</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-01-intake-ledger.gif" alt="그림 1-1" loading="lazy"><figcaption>그림 1-1 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s1-2"><h3><span class="num">1-2</span>검사 대장과 항목별 검토 현황</h3><p><b class="ui">Sanity 항목 현황</b> 표는 각 항목의 진행 상태(<code>미제출</code> · <code>시작 전</code> · <code>검토 중</code> · <code>재검토 필요</code> · <code>검토 완료</code>), 도구 결과, 사람 확정 판정 비율을 한 줄 막대로 요약합니다. 항목을 눌러 보고서를 고른 뒤 <b class="ui">검토 시작</b>으로 워크벤치에 진입합니다.</p><p class="path"><span class="k">경로</span>왼쪽 사이드바 <b class="ui">Sanity 검토</b> → <b class="ui">검사 대장</b> 탭 → <code>NET_VER</code> · <code>REVISION</code> · <code>ECO</code> 선택 → <b class="ui">Sanity 항목 현황</b> 행 클릭 → 보고서 표 우측 <b class="ui">검토 시작</b> (진행 중 AI 작업 조회는 상단 <b class="ui">내 AI 작업</b>)</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-02-workbench-ledger.gif" alt="그림 1-2" loading="lazy"><figcaption>그림 1-2 · 동작 녹화</figcaption></figure></div></section>
+<section id="dag-s2"><h2><span class="num">2</span>2단계 AI · 사람 협업 판단 순환</h2><div class="step" id="dag-s2-1"><h3><span class="num">2-1</span>1단계: AI 초기 로그 분류와 사람의 그룹 확정</h3><p>전체 파싱 로그와 관련 확정 사례를 분석해 AI가 초기 그룹·이름·요약·상세 분류 근거(&quot;왜 함께 묶었는가&quot;)를 제안합니다. 담당자는 대표 로그(<code>원문 보기</code>)를 대조하며 구성을 조정하고 <b class="ui">분류 확정 · 판정 시작</b>으로 1단계를 확정합니다.</p><p class="path"><span class="k">경로</span><b class="ui">AI로 그룹 만들기</b>(재실행은 <b class="ui">AI로 그룹 다시 만들기</b>) → 그룹 선택·로그 이동/분리/병합 및 <b class="ui">근거 수정</b> → 상단 <b class="ui">분류 확정 · 판정 시작</b></p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-03-ai-clustering.gif" alt="그림 2-1" loading="lazy"><figcaption>그림 2-1 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s2-2"><h3><span class="num">2-2</span>2단계: 그룹별 AI 판정 제안과 규칙 예외 기록</h3><p>확정 그룹 전체 근거와 승인된 점검 기준·과거 확정 사례(FAIL 반례 포함)를 바탕으로 AI가 판정과 이유를 제안합니다. 특정 설계 조건에서 일반 규칙과 다르게 허용한 경우에는 <strong>이번 판정을 규칙 예외로 기록</strong>을 켜 <strong>대상 규칙 · 예외 사유 · 성립 조건</strong>을 함께 남깁니다(보류에는 예외를 기록하지 않음).</p><p class="path"><span class="k">경로</span>확정 그룹 선택 → 오른쪽 <b class="ui">AI 판정 제안</b> 확인 → 최종 판정(<code>PASS</code> / <code>FAIL</code> / <code>보류</code>) 및 판정 근거 입력 → 필요 시 <b class="ui">이번 판정을 규칙 예외로 기록</b> 체크 후 저장</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-04-group-judgment.gif" alt="그림 2-2" loading="lazy"><figcaption>그림 2-2 · 동작 녹화</figcaption></figure></div><div class="step" id="dag-s2-3"><h3><span class="num">2-3</span>확정 근거를 다음 AI 판단에 등록하기</h3><p>두 스위치의 기본값은 꺼짐이며, <strong>사용자가 직접 스위치를 켠 확정 근거만</strong> 다른 블록·버전·ECO 보고서의 AI 참고 후보로 공유됩니다. 공유 시에도 과거 로그 원문(<code>raw</code>)은 제외하고 사람이 확정한 그룹명·근거·판정·예외 조건·출처만 공유 지식 DTO로 전달합니다.</p><p class="path"><span class="k">경로</span>확정된 그룹의 <b class="ui">분류 근거 AI 등록</b> / <b class="ui">판정 근거 AI 등록</b> 슬라이드 스위치 켜기</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-05-evidence-toggle.gif" alt="그림 2-3" loading="lazy"><figcaption>그림 2-3 · 동작 녹화</figcaption></figure></div></section>
+<section id="dag-s3"><h2><span class="num">3</span>GCA 게이트 레벨 회로도 및 AI 원인 분석</h2><div class="step" id="dag-s3-1"><h3><span class="num">3-1</span>선택 로그 회로도 추적과 AI 회로도 분석</h3><p>회로도 팩(<code>vwp.circuit</code>)이 적재된 버전에서는 위반 로그의 게이트 레벨 팬인·팬아웃 콘을 인터랙티브 회로도(라이트/다크 모드 지원)로 열어 확인합니다. <strong>AI 회로도 분석</strong>을 실행하면 게이트 연결·버퍼 축약 경로·SDC <code>set_case_analysis</code> 차단 지점과 공통 상류 원인을 종합해 문제 노드를 강조하고 권장 조치를 제안합니다.</p><p class="path"><span class="k">경로</span>로그 행 선택 → 하단 <b class="ui">원문 보기</b> 툴바의 <b class="ui">이 로그 회로도</b> → <b class="ui">GCA 회로도 · Netlist/SDC 분석</b> 창에서 상단 <b class="ui">AI 회로도 분석</b> 클릭</p><figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/da-02-06-gca-schematic.gif" alt="그림 3-1" loading="lazy"><figcaption>그림 3-1 · 동작 녹화</figcaption></figure></div></section>
+<a class="top" href="#dag-top">맨 위로</a>
+</main>
+<aside><p class="h">이 페이지</p><ul><li><a href="#dag-s1">보고서 접수 확인과 검사 대장 진입</a><ul><li><a href="#dag-s1-1">1-1 Sanity 수신 대장 조회 및 범위 확정</a></li><li><a href="#dag-s1-2">1-2 검사 대장과 항목별 검토 현황</a></li></ul></li><li><a href="#dag-s2">2단계 AI · 사람 협업 판단 순환</a><ul><li><a href="#dag-s2-1">2-1 1단계: AI 초기 로그 분류와 사람의 그룹 확정</a></li><li><a href="#dag-s2-2">2-2 2단계: 그룹별 AI 판정 제안과 규칙 예외 기록</a></li><li><a href="#dag-s2-3">2-3 확정 근거를 다음 AI 판단에 등록하기</a></li></ul></li><li><a href="#dag-s3">GCA 게이트 레벨 회로도 및 AI 원인 분석</a><ul><li><a href="#dag-s3-1">3-1 선택 로그 회로도 추적과 AI 회로도 분석</a></li></ul></li></ul><p class="h g">가이드</p><ul><li><a href="/display/SPACEKEY/Design+Atlas+%EC%82%AC%EC%9A%A9+%EA%B0%80%EC%9D%B4%EB%93%9C">메인 · 시작하기</a></li><li><a href="/display/SPACEKEY/1.+%EB%B2%84%EC%A0%84+%C2%B7+%EC%9E%90%EB%A3%8C+%ED%98%84%ED%99%A9+%EB%B0%8F+VWP+%EC%97%85%EB%A1%9C%EB%93%9C+%EA%B0%80%EC%9D%B4%EB%93%9C">1. 버전 · 업로드</a></li><li><span class="cur">2. Sanity · 회로도</span></li><li><a href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C">3. Area · Power</a></li><li><a href="/display/SPACEKEY/4.+Timing+%C2%B7+STA+%EB%B6%84%EC%84%9D+%EA%B0%80%EC%9D%B4%EB%93%9C">4. Timing · STA</a></li><li><a href="/display/SPACEKEY/5.+Floorplan+%EB%A6%AC%EB%B7%B0+%EA%B0%80%EC%9D%B4%EB%93%9C">5. Floorplan 리뷰</a></li><li><a href="/display/SPACEKEY/6.+TOP+Planning+%EA%B0%80%EC%9D%B4%EB%93%9C">6. TOP Planning</a></li></ul></aside>
+</div>
+<nav class="pager"><a class="pv" href="/display/SPACEKEY/1.+%EB%B2%84%EC%A0%84+%C2%B7+%EC%9E%90%EB%A3%8C+%ED%98%84%ED%99%A9+%EB%B0%8F+VWP+%EC%97%85%EB%A1%9C%EB%93%9C+%EA%B0%80%EC%9D%B4%EB%93%9C"><small>이전</small>1. 버전 · 자료 현황 및 VWP 업로드 가이드</a><a class="nx" href="/display/SPACEKEY/3.+Area+%C2%B7+Power+%EB%B9%84%EA%B5%90+%C2%B7+%ED%8A%B8%EB%9E%98%ED%82%B9+%EA%B0%80%EC%9D%B4%EB%93%9C"><small>다음</small>3. Area · Power 비교 · 트래킹 가이드</a></nav>
+</div>
