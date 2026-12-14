@@ -1,7 +1,7 @@
 # Floorplan 리뷰 · TOP Planning 사용 가이드 — Confluence 가이드 v4
 
 - 개정: 2026-12-14 / 기준 코드: `origin/main` (`70ada41`). 『 』 안의 버튼·메뉴·탭 이름은 실제 화면 UI 문구입니다.
-- **Confluence HTML 매크로용 파일 (GitHub Raw GIF/PNG 링크 · 오른쪽 목차 포함)**:
+- **Confluence HTML 매크로용 파일 (GitHub Raw GIF/PNG 링크 · 상단 목차 포함)**:
   - Floorplan 리뷰 페이지: [05_floorplan.html](../../tutorial/confluence/05_floorplan.html)
   - TOP Planning 페이지: [06_top_planning.html](../../tutorial/confluence/06_top_planning.html)
   - 메인 페이지·전체 목록과 게시 방법: [Design Atlas Confluence 게시 방법](../../tutorial/CONFLUENCE_GUIDE.md)
