@@ -20,7 +20,7 @@
 | --- | --- |
 | `job_id: str` | DB 메일 job UUID |
 | `attempt_id: str` | 외부 호출 전에 DB에 기록한 발송 시도 UUID. 회사 요청 추적에 사용하며 서비스의 멱등성 보장은 아님 |
-| `recipients: tuple[str, ...]` | 중복 제거·검증된 이메일 주소. Area/Power 알림은 요청 수신자를 우선하며 없으면 OA 기본 수신자(`AREA_POWER_MAIL_RECIPIENTS`)를 사용하고, 권한 신청 알림(`access_request_mail`)은 관리자 화면에서 명시 등록한 수신자에게만 발송한다 |
+| `recipients: tuple[str, ...]` | 중복 제거·검증된 이메일 주소. Area/Power 알림은 요청 수신자를 우선하며 없으면 OA 기본 수신자(`AREA_POWER_MAIL_RECIPIENTS`)를 사용한다. 권한 알림(`access_request_mail`)은 `AREA_POWER_MAIL_RECIPIENTS`로 fallback하지 않으며, 신청 알림(`access_request`)은 관리자 화면에 등록된 수신자에게, 승인·거절 결과 메일(`access_approved`·`access_rejected`)은 신청자(`user_id@도메인`)에게만 발송한다 |
 | `subject: str` | 개행을 정리하고 UTF-8 **300바이트 이내**(`MAIL_MAX_SUBJECT_BYTES=300`)로 맞춘 Design Atlas 알림 제목 |
 | `text_body: str` | 알림·비교·지표·고정 입력·실행 조건의 텍스트 근거 (항상 채워짐, UTF-8 150KB 이내) |
 | `html_body: str \| None = None` | 인라인 CSS·테이블 기반 HTML 메일 본문(선택, UTF-8 700KB 이내 — `text_body`와 합쳐도 사내 1MB 한도 미만 유지). 값이 있으면 사내 메일 어댑터는 HTML 본문(가능하면 `multipart/alternative` 또는 HTML 콘텐츠 타입)으로 전송하고, `None`이면 `text_body`를 전송한다 |
@@ -47,7 +47,7 @@ SDK 원문 응답·오류 메시지·토큰·DSN을 receipt나 로그에 넣지 
 
 ## 설정·실행
 
-OA의 실행 환경에 `AREA_POWER_DB_DSN`, `AREA_POWER_DB_SCHEMA`와 선택적인 `AREA_POWER_MAIL_RECIPIENTS`, `AREA_POWER_DASHBOARD_URL`을 export한다. 기본 수신자는 쉼표로 구분한다. `AREA_POWER_DASHBOARD_URL`(예: `https://atlas.corp.example`)이 지정되면 HTML 메일 본문의 결과 보기 CTA 버튼이 절대 링크로 렌더링되며, 미지정 시에는 상대 경로만 안전하게 표시된다. 사내 연결 비밀은 승인된 비공개 설정에서 어댑터에 주입한다. `AREA_POWER_SMTP_*`는 더 이상 사용하지 않으며 대체 읽기/호환 alias도 없다.
+OA의 실행 환경에 `AREA_POWER_DB_DSN`, `AREA_POWER_DB_SCHEMA`와 선택적인 `AREA_POWER_MAIL_RECIPIENTS`, `AREA_POWER_DASHBOARD_URL`, `ACCESS_MAIL_USER_DOMAIN`을 export한다. 기본 수신자는 쉼표로 구분한다. `AREA_POWER_DASHBOARD_URL`(예: `https://atlas.corp.example`)이 지정되면 HTML 메일 본문의 결과 보기 CTA 버튼이 절대 링크로 렌더링되며, 미지정 시에는 상대 경로만 안전하게 표시된다. `ACCESS_MAIL_USER_DOMAIN`(예: `corp.example`, 앞 `@` 생략 가능)을 지정하거나 관리자 화면에서 사내 이메일 도메인을 저장하면 승인·거절 시 `<user_id>@<도메인>`으로 신청자에게 결과 메일이 자동 발송된다. 사내 연결 비밀은 승인된 비공개 설정에서 어댑터에 주입한다. `AREA_POWER_SMTP_*`는 더 이상 사용하지 않으며 대체 읽기/호환 alias도 없다.
 
 ```bash
 # 연결 전에도 도움말 확인 가능

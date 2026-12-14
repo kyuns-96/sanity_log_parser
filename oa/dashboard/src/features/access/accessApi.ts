@@ -12,10 +12,11 @@ export type AccessNotificationMailQueue = {
   worker_online: boolean
   worker_last_seen_at: string | null
   dashboard_url_configured: boolean
+  env_user_mail_domain_configured?: boolean
 }
 export type AccessNotificationDelivery = {
   mail_id: string
-  kind: 'access_request' | 'test' | string
+  kind: 'access_request' | 'access_approved' | 'access_rejected' | 'test' | string
   request_id: string | null
   project_name: string
   requester_user_id: string
@@ -33,6 +34,8 @@ export type AccessNotificationSettingsData = {
   revision: number
   enabled: boolean
   recipients: string[]
+  notify_requester_on_decision?: boolean
+  user_mail_domain?: string | null
   updated_by: string | null
   updated_at: string | null
   mail_queue: AccessNotificationMailQueue

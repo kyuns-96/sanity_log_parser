@@ -58,6 +58,7 @@ export const DASHBOARD_ERROR_MESSAGES: Record<string, string> = {
   BASELINE_NOT_CONFIGURED: '현재 프로젝트의 기준 프로젝트가 지정되지 않았습니다.',
   BASELINE_REQUIRED: '비교 분석을 실행하려면 기준 실행(Baseline)이 필요합니다.',
   INVALID_RECIPIENT: '메일 수신자 이메일 형식이 올바르지 않습니다.',
+  INVALID_DOMAIN: '사내 이메일 도메인 형식이 올바르지 않습니다. (예: company.com)',
   REQUIRED_CORNER_MISSING: '자동 추적을 켜려면 필수 코너를 1개 이상 지정해야 합니다.',
   TRIAGE_CANDIDATE_LIMIT: '분석 후보가 상한(400개)을 초과했습니다. 임계값(증가율/최소 면적)을 높이거나 매핑을 먼저 확인해 주세요.',
   UPLOAD_IN_USE: '이 CSV는 하위 Power 레이어, 비교 결과 또는 추적 기준 실행에서 사용 중입니다. 함께 삭제하려면 연쇄 삭제를 선택해 주세요.',

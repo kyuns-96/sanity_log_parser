@@ -15,8 +15,12 @@ from common.sanity_db import Database
 from oa.access_notifications import (
     MAX_RECIPIENTS,
     AccessNotificationStore,
+    _UNSET,
+    build_requester_email,
+    configured_user_mail_domain,
     enqueue_access_notification_test_mail,
     mail_queue_status,
+    try_enqueue_access_decision_mail,
     try_enqueue_access_request_mail,
 )
 from oa.atlas_area_sync import resolve_project_sync_metadata, try_auto_prepare_area_scope
@@ -88,6 +92,8 @@ class RevokeCommand(AccessCommand):
 class AccessNotificationCommand(AccessCommand):
     enabled: bool = Field(strict=True)
     recipients: list[str] = Field(default_factory=list, max_length=MAX_RECIPIENTS)
+    notify_requester_on_decision: bool | None = Field(default=None, strict=True)
+    user_mail_domain: str | None = Field(default=None, max_length=255)
     expected_revision: int = Field(ge=0, strict=True)
 
 
@@ -216,11 +222,14 @@ def create_access_router(authenticated_dependency):
         area_on = bool(getattr(request.app.state, "area_power_enabled", False))
         with _access(actor, write=True) as store:
             store.require_admin(actor)
+            domain_arg = body.user_mail_domain if "user_mail_domain" in body.model_fields_set else _UNSET
             config = AccessNotificationStore(store.db).save(
                 actor.user_id,
                 enabled=body.enabled,
                 recipients=body.recipients,
                 expected_revision=body.expected_revision,
+                notify_requester_on_decision=body.notify_requester_on_decision,
+                user_mail_domain=domain_arg,
             )
         return {**config, **mail_queue_status(area_enabled=area_on)}
 
@@ -340,8 +349,60 @@ def create_access_router(authenticated_dependency):
     @router.post("/api/admin/requests/{request_id}/decision")
     def decision(request_id: UUID, body: DecisionCommand, request: Request, actor=Depends(authenticated_dependency)):
         require_mutation_request(request)
+        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
+        mail_ctx = None
         with _access(actor, write=True) as store:
-            return store.decide(actor, request_id=request_id, **body.model_dump())
+            req_key = str(request_id)
+            cmd_key = str(body.command_id)
+            before_state = store.registry_state()
+            was_existing = cmd_key in before_state["commands"]
+            prior_request = before_state["requests"].get(req_key)
+            result = store.decide(actor, request_id=request_id, **body.model_dump())
+            if not was_existing and prior_request is not None:
+                notify_cfg = None
+                try:
+                    notify_cfg = AccessNotificationStore(store.db).current()
+                except ReviewError as exc:
+                    logger.warning("Access decision notification config read skipped (%s)", exc.code)
+                if notify_cfg and notify_cfg["notify_requester_on_decision"]:
+                    requester_user_id = str(prior_request.get("user_id") or "")
+                    recipient = build_requester_email(
+                        requester_user_id,
+                        configured_domain=notify_cfg.get("user_mail_domain"),
+                        env_domain=configured_user_mail_domain(),
+                    )
+                    if recipient:
+                        after_state = store.registry_state()
+                        project_id = str(prior_request.get("project_id") or "")
+                        catalog = store.catalog(include_hidden=True)
+                        project_info = next((p for p in catalog["projects"] if p["id"] == project_id), None)
+                        project_name = (
+                            (project_info or {}).get("name")
+                            or (after_state["projects"].get(project_id) or {}).get("name")
+                            or project_id
+                        )
+                        requester_identity = store.active_identity(requester_user_id, require_active=False)
+                        decider_identity = store.active_identity(actor.user_id)
+                        decision_event = after_state["commands"].get(cmd_key) or {}
+                        mail_ctx = {
+                            "recipient": recipient,
+                            "decision": body.decision,
+                            "request_id": req_key,
+                            "command_id": cmd_key,
+                            "requester_user_id": requester_user_id,
+                            "requester_display_name": requester_identity["display_name"],
+                            "decided_by_user_id": actor.user_id,
+                            "decided_by_display_name": decider_identity["display_name"],
+                            "project_id": project_id,
+                            "project_name": project_name,
+                            "role": str(prior_request.get("role") or "MEMBER"),
+                            "request_reason": str(prior_request.get("reason") or ""),
+                            "decision_reason": body.reason,
+                            "decided_at": str(decision_event.get("created_at") or ""),
+                        }
+        if mail_ctx is not None:
+            try_enqueue_access_decision_mail(area_enabled=area_on, **mail_ctx)
+        return result
 
     @router.post("/api/admin/grants/{grant_id}/revoke")
     def revoke(grant_id: UUID, body: RevokeCommand, request: Request, actor=Depends(authenticated_dependency)):
