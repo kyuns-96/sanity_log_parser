@@ -318,7 +318,7 @@ class AccessStore:
                             or block["project_id"] != data["project_id"] or block["name"] != data["name"]):
                         _error()
             elif kind == "REQUEST":
-                if set(data) != {"role", "project_id", "block_id", "reason"} or not _text(data["reason"], 2000):
+                if set(data) != {"role", "project_id", "block_id", "reason"} or not _text(data["reason"], 2000, empty=True):
                     _error()
                 self._role_scope(data["role"], data["project_id"], data["block_id"], code="AUTHORIZATION_STATE_CORRUPT")
                 if data["project_id"] not in projects or (data["block_id"] is not None and
@@ -337,7 +337,7 @@ class AccessStore:
             elif kind == "DECISION":
                 if (set(data) != {"request_id", "decision", "reason", "expected_revision"}
                         or not isinstance(data["request_id"], str) or data["decision"] not in ("APPROVE", "REJECT")
-                        or not _text(data["reason"], 2000)
+                        or not _text(data["reason"], 2000, empty=True)
                         or type(data["expected_revision"]) is not int or data["expected_revision"] != expected - 1):
                     _error()
                 request = requests.get(data["request_id"])
@@ -354,7 +354,7 @@ class AccessStore:
                         for k in ("user_id", "role", "project_id", "block_id")}}
             elif kind in ("REVOKE", "REVOKE_PROJECT"):
                 if (set(data) != {"grant_id", "reason", "expected_revision"} or not isinstance(data["grant_id"], str)
-                        or not _text(data["reason"], 2000)
+                        or not _text(data["reason"], 2000, empty=True)
                         or type(data["expected_revision"]) is not int or data["expected_revision"] != expected - 1
                         or data["grant_id"] not in grants):
                     _error()
@@ -595,10 +595,10 @@ class AccessStore:
         revision = self._append(command_id, "BLOCK", actor, data)
         return {"status": "CREATED", "project_id": project_id, "block_id": block_id, "revision": revision}
 
-    def request(self, actor, request_id, role, project_id, block_id, reason):
+    def request(self, actor, request_id, role, project_id, block_id, reason=""):
         self.require_actor(actor)
         self._role_scope(role, project_id, block_id)
-        if not _text(reason, 2000):
+        if not _text(reason, 2000, empty=True):
             _error("INVALID_REQUEST")
         command_id = _uuid(request_id)
         data = {"role": role, "project_id": project_id, "block_id": block_id, "reason": reason}
@@ -623,7 +623,7 @@ class AccessStore:
     def decide(self, actor, request_id, command_id, decision, reason, expected_revision):
         self._admin(actor)
         request_id, command_id = _uuid(request_id), _uuid(command_id)
-        if (decision not in ("APPROVE", "REJECT") or not _text(reason, 2000)
+        if (decision not in ("APPROVE", "REJECT") or not _text(reason, 2000, empty=True)
                 or type(expected_revision) is not int or expected_revision < 0):
             _error("INVALID_REQUEST")
         data = {"request_id": request_id, "decision": decision, "reason": reason, "expected_revision": expected_revision}
@@ -649,7 +649,7 @@ class AccessStore:
     def revoke(self, actor, grant_id, command_id, reason, expected_revision):
         self._admin(actor)
         grant_id, command_id = _uuid(grant_id), _uuid(command_id)
-        if not _text(reason, 2000) or type(expected_revision) is not int or expected_revision < 0:
+        if not _text(reason, 2000, empty=True) or type(expected_revision) is not int or expected_revision < 0:
             _error("INVALID_REQUEST")
         data = {"grant_id": grant_id, "reason": reason, "expected_revision": expected_revision}
         existing = self._state()["commands"].get(command_id)

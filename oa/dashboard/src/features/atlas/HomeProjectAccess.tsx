@@ -31,12 +31,6 @@ export type ProjectAccessEntry = {
   latestRequest?: AccessRequest
 }
 
-const REASON_PRESETS = [
-  '담당 프로젝트 검토·수정',
-  '블록 담당자 업무 (Sanity 검토 · PoR 지정)',
-  'TOP 리뷰 및 Area/Power · Floorplan 관리',
-] as const
-
 export function sanitizeAccessReason(raw: string): string {
   return raw
     .replace(/[\r\n\t]+/g, ' ')
@@ -346,7 +340,6 @@ export function PermissionRequestDialog({
     return requestableEntries.length === 1 ? [requestableEntries[0].project.id] : []
   })
   const [query, setQuery] = useState('')
-  const [reason, setReason] = useState('')
   const [requestIds, setRequestIds] = useState<Map<string, string>>(() => new Map())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -370,8 +363,6 @@ export function PermissionRequestDialog({
     () => (initialProjectId ? requestableEntries.find(e => e.project.id === initialProjectId) || null : null),
     [initialProjectId, requestableEntries],
   )
-
-  const cleanedReason = sanitizeAccessReason(reason)
 
   function resetIds() {
     setRequestIds(new Map())
@@ -397,7 +388,7 @@ export function PermissionRequestDialog({
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (!selectedIds.length || !cleanedReason) return
+    if (!selectedIds.length) return
     setBusy(true)
     setError('')
     setPartialNotice('')
@@ -416,7 +407,7 @@ export function PermissionRequestDialog({
     for (const pid of selectedIds) {
       const name = requestableEntries.find(e => e.project.id === pid)?.project.name || pid
       try {
-        latestAccess = await submitRequest(pid, idMap.get(pid)!, cleanedReason)
+        latestAccess = await submitRequest(pid, idMap.get(pid)!, '')
         succeededIds.push(pid)
         succeededNames.push(name)
       } catch (cause) {
@@ -581,37 +572,6 @@ export function PermissionRequestDialog({
               </div>
             )}
 
-            <div className="atlas-reason-field">
-              <div className="atlas-reason-header">
-                <label htmlFor="atlas-access-reason">요청 사유</label>
-                <span className="atlas-reason-presets" role="group" aria-label="빠른 입력 문구">
-                  {REASON_PRESETS.map(preset => (
-                    <button
-                      key={preset}
-                      type="button"
-                      className={`atlas-preset-chip${cleanedReason === preset ? ' is-selected' : ''}`}
-                      disabled={busy}
-                      onClick={() => { setReason(preset); resetIds() }}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </span>
-              </div>
-              <textarea
-                id="atlas-access-reason"
-                aria-label="요청 사유"
-                autoFocus={isSingleFocus && !expandedBatch}
-                required
-                rows={3}
-                maxLength={1000}
-                disabled={busy}
-                value={reason}
-                onChange={event => { setReason(event.target.value); resetIds() }}
-                placeholder="담당 업무와 필요한 권한 사유를 간단히 적어 주세요."
-              />
-            </div>
-
             {partialNotice && <p className="atlas-message" role="status">{partialNotice}</p>}
             {error && <p className="atlas-message error" role="alert">{error}</p>}
 
@@ -622,7 +582,7 @@ export function PermissionRequestDialog({
               <button
                 type="submit"
                 className="atlas-button"
-                disabled={busy || !selectedIds.length || !cleanedReason}
+                disabled={busy || !selectedIds.length}
               >
                 {busy
                   ? '신청 중…'
@@ -844,7 +804,7 @@ export function MyAccessDialog({
                       <span className={`atlas-access-pill ${statusClass}`}>{requestStatus[req.status]}</span>
                       {req.created_at && <time>{formatKoDateTime(req.created_at, '')}</time>}
                     </div>
-                    <p className="atlas-history-reason">{req.reason}</p>
+                    {req.reason && <p className="atlas-history-reason">{req.reason}</p>}
                     {req.decision_reason && (
                       <p className="atlas-decision-callout">
                         <strong>관리자 답변:</strong> {req.decision_reason}

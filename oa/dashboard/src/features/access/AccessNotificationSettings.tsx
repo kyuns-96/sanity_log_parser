@@ -306,7 +306,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
               />
               <span>
                 <strong>권한 신청 시 메일 알림 받기</strong>
-                <small>새 권한 신청이 접수될 때마다 아래 수신자에게 신청자·프로젝트·사유와 승인 링크를 메일로 발송합니다.</small>
+                <small>새 권한 신청이 접수될 때마다 아래 수신자에게 신청자·프로젝트 정보와 승인 링크를 메일로 발송합니다.</small>
               </span>
             </label>
 
@@ -388,7 +388,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                   <strong>승인 · 거절 시 신청자에게 결과 메일 자동 발송</strong>
                   <small>
                     관리자가 권한 요청을 승인하거나 거절하면 신청자의 사내 ID에 아래 도메인을 붙여
-                    (<code>사내ID@도메인</code>) 승인·거절 결과와 처리 사유를 즉시 메일로 보냅니다.
+                    (<code>사내ID@도메인</code>) 승인·거절 결과를 즉시 메일로 보냅니다.
                   </small>
                 </span>
               </label>
