@@ -30,6 +30,7 @@ from .catalog import (
     ALLOWED_PACK_CORNERS,
     ALLOWED_PACK_FLOWS,
     ALLOWED_PACK_SORTS,
+    ALLOWED_PMK_KINDS,
     ALLOWED_PT_ACTIONS,
     ALLOWED_SPATIAL_SIDES,
     ALLOWED_TOOLS,
@@ -249,6 +250,43 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         if raw.get("colorMode") in ("layer", "direction"):
             out["colorMode"] = raw["colorMode"]
         return out if ("enabled" in out or "colorMode" in out) else None
+
+    if action_type == "pmk.set_state":
+        _pmk_alias = {
+            "ls": "ls", "level_shifter": "ls", "levelshifter": "ls", "lvl_shft": "ls", "레벨시프터": "ls",
+            "els": "els", "enable_level_shifter": "els", "iso_ls": "els",
+            "iso": "iso", "isolation": "iso", "clamp": "iso", "아이솔레이션": "iso",
+            "aon": "aon", "always_on": "aon", "alwayson": "aon", "상시전원": "aon",
+            "ret": "ret", "retention": "ret", "rdff": "ret", "리텐션": "ret",
+            "psw": "psw", "power_switch": "psw", "powerswitch": "psw", "mtcmos": "psw", "파워스위치": "psw",
+            "other": "other", "기타": "other",
+        }
+        ev = _coerce_bool(raw.get("enabled"))
+        if ev is not None:
+            out["enabled"] = ev
+        op = _coerce_num(raw.get("opacity"))
+        if op is not None:
+            out["opacity"] = round(max(0.15, min(1.0, op)), 2)
+        tv = raw.get("types")
+        if tv is None and raw.get("kind") is not None:
+            tv = raw.get("kind")
+        if isinstance(tv, str):
+            norm = tv.strip().lower().replace("-", "_").replace(" ", "_")
+            if norm in ("all", "전체"):
+                out["types"] = "all"
+            else:
+                mapped = _pmk_alias.get(norm, norm)
+                if mapped in ALLOWED_PMK_KINDS:
+                    out["types"] = [mapped]
+        elif isinstance(tv, list):
+            cleaned: list[str] = []
+            for item in tv[:16]:
+                norm = str(item or "").strip().lower().replace("-", "_").replace(" ", "_")
+                mapped = _pmk_alias.get(norm, norm)
+                if mapped in ALLOWED_PMK_KINDS and mapped not in cleaned:
+                    cleaned.append(mapped)
+            out["types"] = cleaned
+        return out if ("enabled" in out or "types" in out or "opacity" in out) else None
 
     if action_type == "routes.set_state":
         for bk in ("enabled", "showVias", "showDiffContext", "forceViewport"):

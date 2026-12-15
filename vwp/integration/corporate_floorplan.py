@@ -5,8 +5,10 @@ Internal VWP AI allowed scope (`INTERNAL_AI_GUIDE.md` §3.18):
   under `vwp/integration/company_floorplan/`) for company-specific Hard Macro master naming, non-standard LEF
   classes, exact Hard Macro instance lists, and internal instance attributes (`power_domain`, `macro_family`, etc.).
 - Implement `create_cell_classifier()` returning a `FloorplanCellClassifier` subclass to classify non-macro
-  DEF/LEF cells and exclude filler / decap / tap / endcap / antenna / tie / spare / physical-only cells from
-  `density_grid`, `module_regions`, `std_cell_count/area`, and `DAFPCELL` cell packs.
+  DEF/LEF cells, exclude filler / decap / tap / endcap / antenna / tie / spare / physical-only cells from
+  `density_grid`, `module_regions`, `std_cell_count/area`, and `DAFPCELL` cell packs, and optionally tag
+  PMK (Power Management Kit) std-cell masters via `CellClassification(..., pmk_kind="ls"|"els"|"iso"|"aon"|"ret"|"psw"|"other")`
+  for on-demand Floorplan low-power review (`DAFPPMK1` pack; PMK cells remain included in normal std-cell totals).
 - Implement `create_cts_extractor()` returning a `FloorplanCtsExtractor` subclass to extract anonymized CTS
   clock tree topology, sink-pin latency/skew/depth, Floorplan bounds, and FULL clock routing from corporate
   Synopsys ICC2/Fusion Compiler and/or Cadence Innovus (CCOpt) run directories.

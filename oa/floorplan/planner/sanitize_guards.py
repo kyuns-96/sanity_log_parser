@@ -11,6 +11,7 @@ from .catalog import (
     ALLOWED_BLOCKAGE_KINDS,
     ALLOWED_MODES,
     ALLOWED_ORIENTS,
+    ALLOWED_PMK_KINDS,
     ALLOWED_QUERY_TYPES,
     ALLOWED_SPATIAL_SIDES,
     ALLOWED_TOP_ACTION_TYPES,
@@ -542,6 +543,40 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         if raw.get("section") in ("summary", "longest_paths", "bounds", "skew_groups"):
             out["section"] = raw["section"]
         return out
+    if qtype == "query.pmk":
+        _pmk_alias = {
+            "ls": "ls", "level_shifter": "ls", "levelshifter": "ls", "레벨시프터": "ls",
+            "els": "els", "enable_level_shifter": "els",
+            "iso": "iso", "isolation": "iso", "clamp": "iso", "아이솔레이션": "iso",
+            "aon": "aon", "always_on": "aon", "alwayson": "aon", "상시전원": "aon",
+            "ret": "ret", "retention": "ret", "rdff": "ret", "리텐션": "ret",
+            "psw": "psw", "power_switch": "psw", "powerswitch": "psw", "mtcmos": "psw", "파워스위치": "psw",
+            "other": "other", "기타": "other",
+        }
+        tv = raw.get("types")
+        if tv is None and raw.get("kind") is not None:
+            tv = raw.get("kind")
+        if isinstance(tv, str):
+            norm = tv.strip().lower().replace("-", "_").replace(" ", "_")
+            mapped = _pmk_alias.get(norm, norm)
+            if mapped in ALLOWED_PMK_KINDS:
+                out["types"] = [mapped]
+        elif isinstance(tv, list):
+            cleaned: list[str] = []
+            for item in tv[:16]:
+                norm = str(item or "").strip().lower().replace("-", "_").replace(" ", "_")
+                mapped = _pmk_alias.get(norm, norm)
+                if mapped in ALLOWED_PMK_KINDS and mapped not in cleaned:
+                    cleaned.append(mapped)
+            if cleaned:
+                out["types"] = cleaned
+        pat = _clean_str(raw.get("pattern"), 160)
+        if pat:
+            out["pattern"] = pat
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+        return out
     if qtype == "query.net_routes_diff":
         if raw.get("statusFilter") in ("all", "added", "modified", "removed"):
             out["statusFilter"] = raw["statusFilter"]
@@ -683,6 +718,7 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
     has_cts = avail.get("has_cts_pack")
     has_routing = avail.get("has_routing_pack")
     has_pins = avail.get("has_pin_pack")
+    has_pmk = avail.get("has_pmk_pack")
     has_net_routes = avail.get("has_net_route_pack")
     has_compare = avail.get("has_compare_scene")
     can_write = scope.get("can_write")
@@ -737,6 +773,18 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
                     "missing_requirement": "물리 핀 팩(DAFPPIN1)이 현재 버전에 업로드되지 않았습니다.",
                     "alternatives": [
                         {"label": "IO Pin 레이어 켜기", "prompt": "IO 핀 레이어 켜줘"},
+                    ],
+                },
+            }
+        if has_pmk is False and atype == "pmk.set_state" and act.get("enabled") is not False:
+            return {
+                "mode": "unsupported",
+                "reply": "현재 버전에 PMK 셀 팩(DAFPPMK1)이 없어 PMK 오버레이를 켤 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "PMK 셀 팩(DAFPPMK1)이 없거나 분류된 PMK 셀이 0개입니다.",
+                    "alternatives": [
+                        {"label": "Cell Density 히트맵 보기", "prompt": "Cell Density 히트맵 켜줘"},
                     ],
                 },
             }

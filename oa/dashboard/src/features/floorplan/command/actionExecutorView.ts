@@ -318,6 +318,34 @@ export async function executeViewCategoryAction(
           break
         }
 
+        case 'pmk.set_state': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let cnt = 0
+          for (const p of targets) {
+            if (!p.setPmkView) continue
+            const hasPmk = Boolean(p.hasPmkPack || p.pmkPackSummary || p.pmkPackStore)
+            if (!hasPmk && action.enabled !== false) continue
+            const cur = p.pmkView ?? { enabled: false, types: [], opacity: 0.9 }
+            const nextEnabled = action.enabled !== undefined ? action.enabled : true
+            const nextTypes = action.types === 'all'
+              ? []
+              : Array.isArray(action.types)
+                ? action.types
+                : cur.types
+            const nextOpacity = action.opacity !== undefined ? action.opacity : cur.opacity
+            if (nextEnabled) p.requestPmkPack?.()
+            p.setPmkView({ enabled: nextEnabled, types: nextTypes, opacity: nextOpacity })
+            cnt++
+          }
+          record(
+            cnt > 0,
+            cnt > 0
+              ? (action.enabled === false ? 'PMK 오버레이 끄기' : 'PMK 오버레이 설정 적용')
+              : '현재 버전에 PMK 셀 팩(DAFPPMK1)이 없습니다.',
+          )
+          break
+        }
+
         case 'routes.set_state': {
           const targets = resolveTargetPanes(host, action.pane)
           let okAny = false

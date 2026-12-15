@@ -5,6 +5,7 @@ import type { CtsPanelTab, CtsTreeGraphMode } from '../CtsAnalyzerDock'
 import type { CellPackStore } from '../cellPack'
 import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
 import type { PinPackStore } from '../pinPack'
+import type { PmkPackStore, PmkPackSummary, PmkViewState } from '../pmkPack'
 import type { PinColorMode } from '../pinGl'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import type { RoutingPackStore } from '../routingPack'
@@ -35,6 +36,12 @@ export interface PaneCommandAccessor {
   cellPackStore: CellPackStore | null
   cellNamePackStore?: CellNamePackStore | null
   pinPackStore?: PinPackStore | null
+  pmkPackStore?: PmkPackStore | null
+  pmkPackSummary?: PmkPackSummary | null
+  hasPmkPack?: boolean
+  pmkView?: PmkViewState
+  requestPmkPack?: () => void
+  setPmkView?: (next: PmkViewState) => void
   hasNetRoutePack?: boolean
   hasRoutingPack?: boolean
   requestRoutingPack?: () => void
@@ -309,6 +316,7 @@ export interface PaneUndoSnapshot {
   cellKindFilter?: CellKindFilter
   paneViewMode?: SplitPaneViewMode
   ctsView: CtsViewState
+  pmkView?: PmkViewState
   inspectorTab: InspectorTab
   ctsPanelTab: CtsPanelTab
 }

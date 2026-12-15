@@ -14,6 +14,7 @@ import { type ModuleLayer } from '../moduleContours'
 import { type CellPackStore } from '../cellPack'
 import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
 import { type PinPackStore } from '../pinPack'
+import { type PmkPackStore, type PmkViewState } from '../pmkPack'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
@@ -28,6 +29,10 @@ export interface UseFloorplanCommandHostParams {
   cellPackStore: CellPackStore | null
   cellNamePackStore: CellNamePackStore | null
   pinPackStore: PinPackStore | null
+  pmkPackStore: PmkPackStore | null
+  pmkView: PmkViewState
+  setPmkView: import("react").Dispatch<import("react").SetStateAction<PmkViewState>>
+  setPmkPackRequested: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setRoutingPackRequested: import("react").Dispatch<import("react").SetStateAction<boolean>>
   ctsPackStore: CtsPackStore | null
   routingPackStore: RoutingPackStore | null
@@ -190,6 +195,10 @@ export function useFloorplanCommandHost({
   cellPackStore,
   cellNamePackStore,
   pinPackStore,
+  pmkPackStore,
+  pmkView,
+  setPmkView,
+  setPmkPackRequested,
   setRoutingPackRequested,
   ctsPackStore,
   routingPackStore,
@@ -355,6 +364,12 @@ export function useFloorplanCommandHost({
     cellPackStore,
     cellNamePackStore,
     pinPackStore,
+    pmkPackStore,
+    pmkPackSummary: detail?.pmk_pack ?? null,
+    hasPmkPack: Boolean(detail?.pmk_pack),
+    pmkView,
+    requestPmkPack: () => setPmkPackRequested(true),
+    setPmkView: next => setPmkView(next),
     hasNetRoutePack: Boolean(detail?.net_route_pack),
     hasRoutingPack: Boolean(detail?.routing_pack),
     requestRoutingPack: () => setRoutingPackRequested(true),

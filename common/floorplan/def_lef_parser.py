@@ -42,6 +42,7 @@ from .def_cell_pack_collector import (
     _finalize_cell_name_pack,
 )
 from .pin_pack import BuiltPinPack
+from .pmk_pack import BuiltPmkPack, PmkCellCollector, build_pmk_pack, build_pmk_scene_stats
 from .def_components_parser import (
     _END_SEC_RES,
     _FORK_CTX,
@@ -127,9 +128,11 @@ def parse_def_with_all_packs(
     include_cell_pack: bool = True,
     include_cell_name_pack: bool = True,
     include_pin_pack: bool = True,
+    include_pmk_pack: bool = True,
     cell_hier_depth: int = 2,
     auto_detect_bist: bool = True,
     section_index_out: list[DefSectionIndex] | None = None,
+    pmk_pack_out: list[BuiltPmkPack] | None = None,
 ) -> tuple[FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None, BuiltPinPack | None]:
     """High-speed DEF(.gz) + LEF extractor returning `(FloorplanScene, BuiltCellPack | None, BuiltCellNamePack | None, BuiltPinPack | None)`."""
     if not (1 <= cell_hier_depth <= MAX_HIER_DEPTH):
@@ -228,6 +231,8 @@ def parse_def_with_all_packs(
     fork_cp_collectors: list[_CellPackCollector] = []
     stream_cn_collector: _CellNameCollector | None = _CellNameCollector() if include_cell_name_pack else None
     fork_cn_collectors: list[_CellNameCollector] = []
+    stream_pmk_collector: PmkCellCollector | None = PmkCellCollector() if include_pmk_pack else None
+    fork_pmk_collectors: list[PmkCellCollector] = []
     stream_seq_hashes: array | None = array("q") if auto_detect_bist else None
     stream_exc_hashes: array | None = array("q") if auto_detect_bist else None
     stream_exc_pids: array | None = array("I") if auto_detect_bist else None
@@ -358,6 +363,7 @@ def parse_def_with_all_packs(
             mod_part,
             cp_part,
             cn_part,
+            pmk_part,
             ctrl_part,
             seq_part,
             exc_h_part,
@@ -418,6 +424,8 @@ def parse_def_with_all_packs(
                 fork_cp_collectors.append(cp_part)
             if cn_part is not None and cn_part.parent_keys:
                 fork_cn_collectors.append(cn_part)
+            if pmk_part is not None and pmk_part.records:
+                fork_pmk_collectors.append(pmk_part)
             if ctrl_part:
                 controller_cells.update(ctrl_part)
             if seq_part:
@@ -461,6 +469,7 @@ def parse_def_with_all_packs(
             include_cell_pack=include_cell_pack,
             include_pin_pack=want_pin_collect,
             include_cell_name_pack=include_cell_name_pack,
+            include_pmk_pack=include_pmk_pack,
             inv_span_x_name=inv_nx,
             inv_span_y_name=inv_ny,
             chunk_span_x=c_span_x,
@@ -513,6 +522,7 @@ def parse_def_with_all_packs(
             drv_logic_d8_plus_out=drv_logic_d8_plus,
             cell_pack_collector=stream_cp_collector,
             cell_name_collector=stream_cn_collector,
+            pmk_collector=stream_pmk_collector,
             inv_span_x_name=inv_nx,
             inv_span_y_name=inv_ny,
             chunk_span_x=c_span_x,
@@ -1097,6 +1107,26 @@ def parse_def_with_all_packs(
         fork_cn_collectors.clear()
         stream_cn_collector = None
 
+    merged_pmk_collector = PmkCellCollector()
+    if stream_pmk_collector is not None and stream_pmk_collector.records:
+        merged_pmk_collector.merge_from(stream_pmk_collector)
+    for pc in fork_pmk_collectors:
+        merged_pmk_collector.merge_from(pc)
+    fork_pmk_collectors.clear()
+    stream_pmk_collector = None
+    pmk_stats = build_pmk_scene_stats(merged_pmk_collector)
+    if include_pmk_pack and merged_pmk_collector.records:
+        built_pmk_pack = build_pmk_pack(
+            merged_pmk_collector,
+            fp_ver=fp_ver,
+            design_name=design_name,
+            die_bbox_um=die_bbox,
+            hier_separator=hierarchy_separator,
+            design_stage=design_stage,
+        )
+        if built_pmk_pack is not None and pmk_pack_out is not None:
+            pmk_pack_out.append(built_pmk_pack)
+
     # Clean escaped backslashes on the <= 600 module keys once (instead of 10M times per cell)
     cleaned_mods: dict[str, _FastModAcc] = {}
     for raw_pk, acc in mod_accs.items():
@@ -1273,6 +1303,7 @@ def parse_def_with_all_packs(
             "std_cell_area_um2": round(std_cell_area, 2),
             "ignored_cell_count": ignored_cell_count,
             "macro_area_um2": round(macro_area, 2),
+            **pmk_stats,
             **(
                 {
                     "vt_area_basis": "std_cell_only",

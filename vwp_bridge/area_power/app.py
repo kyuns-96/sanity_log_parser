@@ -49,6 +49,7 @@ from vwp_bridge.area_power.floorplan_ingest import (
     FloorplanIngestInput,
     FloorplanNetRoutePackInput,
     FloorplanPinPackInput,
+    FloorplanPmkPackInput,
     FloorplanRoutingPackInput,
     check_missing_floorplan_cas_chunks,
     ingest_floorplan,
@@ -59,6 +60,7 @@ from vwp_bridge.area_power.floorplan_ingest import (
     ingest_floorplan_cts_pack,
     ingest_floorplan_net_route_pack,
     ingest_floorplan_pin_pack,
+    ingest_floorplan_pmk_pack,
     ingest_floorplan_routing_pack,
 )
 from vwp_bridge.area_power.ingest import ingest_upload
@@ -377,6 +379,7 @@ def create_app(settings=None, db=None) -> FastAPI:
         ("/api/area-power/floorplans/cell-pack", "upload_floorplan_cell_pack", FloorplanCellPackInput, ingest_floorplan_cell_pack, "Cell pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/floorplans/cell-name-pack", "upload_floorplan_cell_name_pack", FloorplanCellNamePackInput, ingest_floorplan_cell_name_pack, "Cell name pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/floorplans/pin-pack", "upload_floorplan_pin_pack", FloorplanPinPackInput, ingest_floorplan_pin_pack, "Pin pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/pmk-pack", "upload_floorplan_pmk_pack", FloorplanPmkPackInput, ingest_floorplan_pmk_pack, "PMK pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/floorplans/cts-pack", "upload_floorplan_cts_pack", FloorplanCtsPackInput, ingest_floorplan_cts_pack, "CTS pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/floorplans/routing-pack", "upload_floorplan_routing_pack", FloorplanRoutingPackInput, ingest_floorplan_routing_pack, "Routing pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/floorplans/chunks/batch", "upload_floorplan_cas_chunks_batch", FloorplanCasBatchInput, ingest_floorplan_cas_chunks_batch, "CAS chunk batch metadata is invalid.", _METADATA_LIMIT),

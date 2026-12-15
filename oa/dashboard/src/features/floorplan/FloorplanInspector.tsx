@@ -72,6 +72,14 @@ import {
   depthColorHex,
 } from './ctsPack'
 import { resolveLegacyCtsSinkNames, useCtsFallbackSinkNameVersion } from './ctsLegacySinkNames'
+import {
+  PMK_KIND_META,
+  PMK_KIND_ORDER,
+  type PmkKind,
+  type PmkPackStore,
+  type PmkPackSummary,
+  type PmkViewState,
+} from './pmkPack'
 
 export type InspectorTab = 'layout' | 'cts' | 'metrics' | 'review'
 
@@ -88,6 +96,11 @@ interface FloorplanInspectorProps {
   ctsPackLoading?: boolean
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
+  pmkPackStore?: PmkPackStore | null
+  pmkPackSummary?: PmkPackSummary | null
+  pmkPackLoading?: boolean
+  pmkView?: PmkViewState
+  onPmkViewChange?: (next: PmkViewState) => void
   inspectorTab?: InspectorTab
   onInspectorTabChange?: (next: InspectorTab) => void
   wizardStep?: number | 'summary'
@@ -316,6 +329,11 @@ export function FloorplanInspector({
   ctsPackLoading = false,
   ctsView,
   onCtsViewChange,
+  pmkPackStore = null,
+  pmkPackSummary = null,
+  pmkPackLoading = false,
+  pmkView,
+  onPmkViewChange,
   inspectorTab,
   onInspectorTabChange,
   wizardStep: wizardStepProp,
@@ -448,6 +466,8 @@ export function FloorplanInspector({
   const [cellSearchBusy, setCellSearchBusy] = useState(false)
   const [cellSearchResult, setCellSearchResult] = useState<CellNameSearchResult | null>(null)
   const [cellSearchNonce, setCellSearchNonce] = useState(0)
+  const [pmkCardOpen, setPmkCardOpen] = useState(false)
+  const [pmkQuery, setPmkQuery] = useState('')
   const [blkCardOpen, setBlkCardOpen] = useState(false)
 
   useEffect(() => {
@@ -1611,6 +1631,159 @@ export function FloorplanInspector({
               )}
             </section>
           )}
+
+          {/* Quiet Collapsible PMK (Low-Power) Cell Overlay Card — shown only when PMK cells exist */}
+          {scene && pmkPackSummary && pmkPackSummary.cell_count > 0 && onPmkViewChange && (() => {
+            const pmkState: PmkViewState = pmkView ?? { enabled: false, types: [], opacity: 0.9 }
+            const isPmkExpanded = pmkCardOpen || pmkState.enabled
+            const presentKinds = PMK_KIND_ORDER.filter(knd => (pmkPackSummary.type_counts?.[knd] ?? 0) > 0)
+            const activeSet = new Set<PmkKind>(pmkState.types.length > 0 ? pmkState.types : presentKinds)
+            const togglePmkKind = (kind: PmkKind) => {
+              if (!pmkState.enabled) {
+                onPmkViewChange({ ...pmkState, enabled: true, types: [kind] })
+                return
+              }
+              if (pmkState.types.length === 0) {
+                onPmkViewChange({ ...pmkState, enabled: true, types: [kind] })
+                return
+              }
+              const next = pmkState.types.includes(kind)
+                ? pmkState.types.filter(t => t !== kind)
+                : [...pmkState.types, kind]
+              onPmkViewChange({
+                ...pmkState,
+                enabled: true,
+                types: next.length === 0 || next.length >= presentKinds.length ? [] : next,
+              })
+            }
+            const pmkSearchMatches = pmkState.enabled && pmkPackStore && pmkQuery.trim().length > 0
+              ? pmkPackStore.queryCells({
+                  types: pmkState.types.length > 0 ? pmkState.types : undefined,
+                  pattern: pmkQuery.trim(),
+                  limit: 40,
+                })
+              : null
+            return (
+              <section className="fp-card fp-blk-card is-collapsible" aria-label="PMK Low-Power 셀 오버레이">
+                <button
+                  type="button"
+                  className="fp-blk-collapse-toggle"
+                  aria-expanded={isPmkExpanded}
+                  onClick={() => setPmkCardOpen(prev => !prev)}
+                >
+                  <span className="fp-blk-collapse-title">
+                    {isPmkExpanded
+                      ? <ChevronDown size={13} aria-hidden="true" />
+                      : <ChevronRight size={13} aria-hidden="true" />}
+                    <span>PMK · Low-Power 셀 ({pmkPackSummary.cell_count.toLocaleString()})</span>
+                  </span>
+                  <span className="fp-row-btns">
+                    {pmkState.enabled && <span className="fp-pill is-ok">표시 중</span>}
+                  </span>
+                </button>
+
+                {isPmkExpanded && (
+                  <div className="fp-blk-collapse-body">
+                    <div className="fp-row-btns" style={{ marginBottom: 8, justifyContent: 'space-between', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className={`fp-chip-toggle${pmkState.enabled ? ' is-on' : ''}`}
+                        aria-pressed={pmkState.enabled}
+                        onClick={() => onPmkViewChange({ ...pmkState, enabled: !pmkState.enabled })}
+                      >
+                        {pmkState.enabled ? 'PMK 오버레이 켜짐' : 'PMK 오버레이 켜기'}
+                      </button>
+                      {pmkState.enabled && pmkState.types.length > 0 && (
+                        <button
+                          type="button"
+                          className="fp-link-btn"
+                          onClick={() => onPmkViewChange({ ...pmkState, types: [] })}
+                        >
+                          전체 타입
+                        </button>
+                      )}
+                    </div>
+                    {pmkPackLoading && (
+                      <div className="fp-inline-loading" role="status" style={{ marginBottom: 6 }}>
+                        <LoaderCircle size={13} className="spin" aria-hidden="true" />
+                        <span>PMK 셀 팩을 불러오는 중…</span>
+                      </div>
+                    )}
+                    <div className="fp-cell-kind-bar" role="group" aria-label="PMK 타입별 필터">
+                      {presentKinds.map(kind => {
+                        const meta = PMK_KIND_META[kind]
+                        const cnt = pmkPackSummary.type_counts?.[kind] ?? 0
+                        const area = pmkPackSummary.type_summaries?.find(s => s.kind === kind)?.area_um2 ?? 0
+                        const active = pmkState.enabled && activeSet.has(kind)
+                        return (
+                          <button
+                            key={kind}
+                            type="button"
+                            className={`fp-cell-kind-chip${active ? ' is-active' : ''}`}
+                            aria-pressed={active}
+                            title={`${meta.label} · ${cnt.toLocaleString()}개 (${area.toFixed(1)} µm²)`}
+                            onClick={() => togglePmkKind(kind)}
+                            style={{ borderColor: active ? meta.color : undefined }}
+                          >
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                width: 7,
+                                height: 7,
+                                borderRadius: 2,
+                                background: meta.color,
+                                marginRight: 4,
+                              }}
+                            />
+                            {meta.shortLabel} <b>{cnt.toLocaleString()}</b>
+                          </button>
+                        )
+                      })}
+                    </div>
+                    {pmkState.enabled && pmkPackStore && (
+                      <div style={{ marginTop: 8 }}>
+                        <input
+                          type="search"
+                          className="fp-macro-search"
+                          placeholder="PMK 인스턴스 검색 (예: iso, ls, psw)…"
+                          value={pmkQuery}
+                          onChange={e => setPmkQuery(e.target.value)}
+                        />
+                        {pmkSearchMatches && (
+                          <div className="fp-compact-list" style={{ marginTop: 6, maxHeight: 160 }}>
+                            {pmkSearchMatches.items.length === 0 ? (
+                              <p className="text-muted" style={{ fontSize: 11, margin: '4px 0' }}>일치하는 PMK 셀이 없습니다.</p>
+                            ) : (
+                              pmkSearchMatches.items.map(cell => {
+                                const meta = PMK_KIND_META[cell.kind]
+                                return (
+                                  <button
+                                    key={`${cell.kind}:${cell.name}`}
+                                    type="button"
+                                    className="fp-list-row fp-macro-list-row"
+                                    title={`${meta.label}\n${cell.name}\n(${cell.x.toFixed(1)}, ${cell.y.toFixed(1)}) µm`}
+                                    onClick={() => {
+                                      onFocusCtsPoint?.(cell.x + cell.w * 0.5, cell.y + cell.h * 0.5)
+                                    }}
+                                  >
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                                      <span style={{ width: 7, height: 7, borderRadius: 2, background: meta.color, flexShrink: 0 }} />
+                                      <b style={{ fontSize: 10 }}>{meta.shortLabel}</b>
+                                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cell.name}</span>
+                                    </span>
+                                  </button>
+                                )
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )
+          })()}
 
           {/* Quiet Collapsible Halo & Blockage Editor at the very bottom */}
           {scene && (() => {
