@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Production OA container entry: web server (uvicorn) + supervised mail worker.
+"""Production OA container entry: web server (uvicorn) + supervised mail/AI workers.
 
 `OA_WEB_WORKERS` (process environment) selects how many uvicorn worker processes serve requests:
   unset / "1"  one process (previous behavior)
@@ -14,7 +14,14 @@ process memory, so the company SSO session/state storage must be shared across p
   unset / "auto"  run when AREA_POWER_ENABLED=true and Area DB DSN/schema are set (default)
   "true" / "1"    always run `python -m oa.mail_app` alongside the web server
   "false" / "0"   do not run the mail worker in this container (e.g. separate worker deployment)
-If the company mail adapter is not yet configured (exit code 2), the mail worker stops without
+
+`OA_AI_WORKER` (process environment) controls the single co-located `oa.ai_worker --site oa` process:
+  unset / "auto"  run when SANITY_ADMIN_USER_ID and OA DB settings are set (default)
+  "true" / "1"    always run `python -m oa.ai_worker --site oa` alongside the web server
+  "false" / "0"   do not run the OA AI worker in this container (e.g. separate worker deployment)
+`OA_AI_WORKER_INTERVAL` (process environment, optional): idle polling seconds (1..300, default 2).
+
+If a sidecar worker is not yet configured (exit code 2), only that worker stops without
 restarting while the web server keeps serving. Transient failures restart with exponential backoff.
 """
 from __future__ import annotations
@@ -69,6 +76,38 @@ def should_run_mail_worker(env: Mapping[str, str] | None = None) -> bool:
     raise SystemExit("code=OA_MAIL_WORKER_INVALID")
 
 
+def should_run_ai_worker(env: Mapping[str, str] | None = None) -> bool:
+    source = os.environ if env is None else env
+    raw = (source.get("OA_AI_WORKER") or "").strip().lower()
+    if raw in ("", "auto"):
+        admin = (source.get("SANITY_ADMIN_USER_ID") or "").strip()
+        if not admin:
+            return False
+        dsn = (source.get("SANITY_OA_DSN") or "").strip()
+        host = (source.get("SANITY_DB_HOST") or "").strip()
+        dbname = (source.get("SANITY_DB_NAME") or "").strip()
+        access = (source.get("SANITY_DB_ACCESS") or "").strip().lower()
+        return bool(dsn) or (bool(host) and bool(dbname)) or access == "dbaas_http"
+    if raw in _TRUTHY:
+        return True
+    if raw in _FALSY:
+        return False
+    raise SystemExit("code=OA_AI_WORKER_INVALID")
+
+
+def ai_worker_interval(raw) -> int:
+    value = (raw or "").strip()
+    if not value:
+        return 2
+    try:
+        seconds = int(value)
+    except ValueError:
+        raise SystemExit("code=OA_AI_WORKER_INTERVAL_INVALID") from None
+    if not 1 <= seconds <= 300:
+        raise SystemExit("code=OA_AI_WORKER_INTERVAL_INVALID")
+    return seconds
+
+
 def web_command(workers: int) -> list[str]:
     return [
         sys.executable,
@@ -90,6 +129,12 @@ def web_command(workers: int) -> list[str]:
 
 def mail_worker_command() -> list[str]:
     return [sys.executable, "-m", "oa.mail_app"]
+
+
+def ai_worker_command(env: Mapping[str, str] | None = None) -> list[str]:
+    source = os.environ if env is None else env
+    interval = ai_worker_interval(source.get("OA_AI_WORKER_INTERVAL"))
+    return [sys.executable, "-m", "oa.ai_worker", "--site", "oa", "--interval", str(interval)]
 
 
 def stop_processes(children: Sequence[subprocess.Popen], *, timeout: float = 10.0) -> None:
@@ -118,6 +163,7 @@ def run_supervised(
     stop: threading.Event,
     *,
     mail_command: Sequence[str] | None = None,
+    ai_command: Sequence[str] | None = None,
     popen=None,
     poll_interval: float = 0.2,
     initial_backoff: float = MAIL_BACKOFF_INITIAL,
@@ -126,81 +172,92 @@ def run_supervised(
 ) -> int:
     spawn = subprocess.Popen if popen is None else popen
     primary_children: list[subprocess.Popen] = []
-    mail_child: subprocess.Popen | None = None
-    mail_started_at = 0.0
-    mail_disabled = mail_command is None
-    next_mail_restart: float | None = None
-    backoff = initial_backoff
+    sidecars: list[dict] = []
+    for label, command in (("OA_MAIL_WORKER", mail_command), ("OA_AI_WORKER", ai_command)):
+        if command is not None:
+            sidecars.append({
+                "label": label,
+                "command": list(command),
+                "child": None,
+                "started_at": 0.0,
+                "disabled": False,
+                "next_restart": None,
+                "backoff": initial_backoff,
+            })
 
-    def start_mail() -> subprocess.Popen | None:
-        nonlocal mail_started_at, mail_disabled
-        if mail_command is None or stop.is_set():
-            return None
+    def start_sidecar(sidecar: dict) -> None:
+        if sidecar["disabled"] or stop.is_set():
+            return
         try:
-            proc = spawn(list(mail_command), start_new_session=True)
-            mail_started_at = time.monotonic()
-            return proc
+            sidecar["child"] = spawn(list(sidecar["command"]), start_new_session=True)
+            sidecar["started_at"] = time.monotonic()
         except OSError:
-            print("code=OA_MAIL_WORKER_START_FAILED", file=sys.stderr, flush=True)
-            mail_disabled = True
-            return None
+            print(f"code={sidecar['label']}_START_FAILED", file=sys.stderr, flush=True)
+            sidecar["disabled"] = True
+            sidecar["child"] = None
 
     try:
         for command in primary_commands:
             if stop.is_set():
                 return 0
             primary_children.append(spawn(list(command), start_new_session=True))
-        if not mail_disabled and not stop.is_set():
-            mail_child = start_mail()
+        for sidecar in sidecars:
+            start_sidecar(sidecar)
         while not stop.wait(poll_interval):
             if any(child.poll() is not None for child in primary_children):
                 print("code=CONTAINER_PROCESS_EXITED", file=sys.stderr, flush=True)
                 return 1
-            if not mail_disabled:
-                if mail_child is not None:
-                    rc = mail_child.poll()
+            for sidecar in sidecars:
+                if sidecar["disabled"]:
+                    continue
+                child = sidecar["child"]
+                if child is not None:
+                    rc = child.poll()
                     if rc is not None:
-                        uptime = time.monotonic() - mail_started_at
-                        mail_child = None
+                        uptime = time.monotonic() - sidecar["started_at"]
+                        sidecar["child"] = None
                         if rc == MAIL_WORKER_EXIT_NOT_CONFIGURED:
                             print(
-                                "code=OA_MAIL_WORKER_DISABLED reason=not_configured",
+                                f"code={sidecar['label']}_DISABLED reason=not_configured",
                                 file=sys.stderr,
                                 flush=True,
                             )
-                            mail_disabled = True
+                            sidecar["disabled"] = True
                         else:
                             if uptime >= reset_after:
-                                backoff = initial_backoff
+                                sidecar["backoff"] = initial_backoff
+                            backoff = sidecar["backoff"]
                             print(
-                                f"code=OA_MAIL_WORKER_EXITED exit_code={rc} restart_in={backoff:.1f}s",
+                                f"code={sidecar['label']}_EXITED exit_code={rc} restart_in={backoff:.1f}s",
                                 file=sys.stderr,
                                 flush=True,
                             )
-                            next_mail_restart = time.monotonic() + backoff
-                            backoff = min(max_backoff, backoff * 2)
-                elif next_mail_restart is not None and time.monotonic() >= next_mail_restart:
-                    next_mail_restart = None
-                    mail_child = start_mail()
+                            sidecar["next_restart"] = time.monotonic() + backoff
+                            sidecar["backoff"] = min(max_backoff, backoff * 2)
+                elif sidecar["next_restart"] is not None and time.monotonic() >= sidecar["next_restart"]:
+                    sidecar["next_restart"] = None
+                    start_sidecar(sidecar)
         return 0
     except OSError:
         print("code=CONTAINER_START_FAILED", file=sys.stderr, flush=True)
         return 1
     finally:
         all_children = list(primary_children)
-        if mail_child is not None:
-            all_children.append(mail_child)
+        for sidecar in sidecars:
+            if sidecar["child"] is not None:
+                all_children.append(sidecar["child"])
         stop_processes(all_children)
 
 
 def main() -> int:
     workers = worker_count(os.environ.get("OA_WEB_WORKERS"))
     mail_cmd = mail_worker_command() if should_run_mail_worker(os.environ) else None
+    ai_cmd = ai_worker_command(os.environ) if should_run_ai_worker(os.environ) else None
     stop = threading.Event()
     if threading.current_thread() is threading.main_thread():
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: stop.set())
-    return run_supervised([web_command(workers)], stop, mail_command=mail_cmd)
+    return run_supervised([web_command(workers)], stop, mail_command=mail_cmd, ai_command=ai_cmd)
 
 
 if __name__ == "__main__":

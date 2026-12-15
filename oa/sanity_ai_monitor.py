@@ -7,7 +7,7 @@ here. A missing observation cannot make an uncertain call safe to repeat.
 from common.sanity_common import ReviewError
 from common.sanity_vwp_ai import require
 from oa.sanity_ai_live import (
-    NAMESPACE, PREFIX, capture, heartbeat, observer, record, validate, worker_health,
+    NAMESPACE, PREFIX, capture, heartbeat, observer, record, validate, worker_health, workers_health,
 )
 from oa.sanity_ai_store import (
     deletion_available, deletion_marker, report_header as header,
@@ -114,5 +114,6 @@ class Monitor:
                 "can_delete": bool(can_delete_jobs and meta["can_review"]),
                 **({"delete_error": "AI_JOB_DELETE_NOT_CONFIGURED"} if not can_delete_jobs else {}),
                 "can_resume": bool(meta["can_review"] and meta["ready"] and meta["group_ready"] and job.get("resumable"))})
-        return {"items": items, "worker": worker_health(self.db), "server_time": self.db.execute(
+        workers = workers_health(self.db)
+        return {"items": items, "worker": workers["vwp"], "workers": workers, "server_time": self.db.execute(
             "SELECT clock_timestamp() AS now").fetchone()["now"].isoformat()}
