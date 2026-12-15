@@ -91,7 +91,7 @@ export default function BlockUploadStatus({ projectId, projectName, blocks, area
         <tbody>{rows.map(({ block, item, basis, versions }) => <tr key={block.id} className={!item ? 'is-empty' : undefined}>
           <td><button type="button" className="atlas-link-button" onClick={() => onSelectBlock(block.id)}>{block.name}</button><small>버전 {versions.length}개</small></td>
           {item ? <>
-            <td><strong>{item.net_ver}<span> {item.revision}</span></strong><small>{item.layout}{item.eco_num ? ` · ECO ${item.eco_num}` : ''}</small>{basis === 'por' ? <em className="is-por">PoR</em> : <em className="is-no-por">PoR 미지정</em>}</td>
+            <td className="atlas-block-status-version" title={[item.net_ver, item.revision, item.layout, item.eco_num && `ECO ${item.eco_num}`].filter(Boolean).join(' · ')}><strong><span>{item.net_ver}</span> <span>{item.revision}</span></strong><small>{item.layout}{item.eco_num ? ` · ECO ${item.eco_num}` : ''}</small>{basis === 'por' ? <em className="is-por">PoR</em> : <em className="is-no-por">PoR 미지정</em>}</td>
             <td><Cell ok={item.sanity.total > 0} warn={item.sanity.fail > 0} label={item.sanity.fail > 0 ? `${item.sanity.total}건 · FAIL ${item.sanity.fail}` : `${item.sanity.total}건`} />{item.sanity.missing > 0 && <small>미수신 {item.sanity.missing}</small>}</td>
             {areaEnabled && <><td><Cell ok={item.area_power.has_area} warn={item.area_power.failed_count > 0} label={item.area_power.failed_count > 0 ? `실패 ${item.area_power.failed_count}` : '업로드됨'} /></td><td><Cell ok={item.area_power.has_power} label="업로드됨" /></td></>}
             <td><Cell ok={Boolean(item.timing)} label={`시나리오 ${item.timing?.scenario_count ?? 0}`} /></td>

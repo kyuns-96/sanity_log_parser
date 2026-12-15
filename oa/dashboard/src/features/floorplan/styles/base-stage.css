@@ -889,7 +889,10 @@ body.fp-tab-dragging * {
 .fp-readout-density b { min-width: 4ch; display: inline-block; text-align: right; color: var(--accent); }
 
 .fp-compare-note { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--text-muted); }
-.fp-compare-note i { width: 10px; height: 10px; border: 1.5px dashed var(--fp-ghost); border-radius: 1px; }
+.fp-compare-note { min-width: 0; max-width: 360px; }
+.fp-compare-note-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-compare-note-suffix { flex: none; }
+.fp-compare-note i { flex: none; width: 10px; height: 10px; border: 1.5px dashed var(--fp-ghost); border-radius: 1px; }
 
 /* Hard Macro placement & ruler floating overlay sub-toolbar */
 .fp-stage-subbar {
@@ -1053,6 +1056,7 @@ body.fp-tab-dragging * {
 .fp-pop-flag { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 4px; font-size: var(--text-micro); font-weight: 600; }
 .fp-pop-flag.is-locked { background: var(--warning-soft); color: var(--warning); }
 .fp-pop-flag.is-changed { background: var(--accent-soft); color: var(--accent); }
+.fp-pop-flag.is-version { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fp-pop-flag.is-cell-layer { gap: 5px; max-width: 170px; background: var(--surface-soft); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fp-pop-flag.is-cell-layer i { flex: none; width: 7px; height: 7px; border-radius: 2px; }
 .fp-pop-flag.is-cell-bist { background: var(--warning-soft); color: var(--warning); }

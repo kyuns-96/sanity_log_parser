@@ -166,7 +166,7 @@ export function ComparisonHistoryView({
                       </div>
                     </td>
                     <td>
-                      <div className="tracking-cell-stack">
+                      <div className="tracking-cell-stack tracking-cell-ids" title={[cur.blockName, cur.netVer, cur.revision, cur.corner].filter(Boolean).join(' · ') || cur.fileName}>
                         <strong>
                           {cur.blockName || '블록 미확인'}
                           {cur.netVer ? ` · ${cur.netVer}` : ''}
@@ -178,7 +178,7 @@ export function ComparisonHistoryView({
                     </td>
                     <td>
                       {base ? (
-                        <div className="tracking-cell-stack">
+                        <div className="tracking-cell-stack tracking-cell-ids" title={[base.projectName, base.blockName, base.netVer, base.revision, base.corner].filter(Boolean).join(' · ') || base.fileName}>
                           <span>
                             {[base.projectName, base.blockName].filter(Boolean).join(' · ') || '기준 실행'}
                             {base.netVer ? ` · ${base.netVer}` : ''}

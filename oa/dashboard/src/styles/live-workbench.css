@@ -48,6 +48,9 @@
 .ws-context-version > div, .ws-context-por > div { min-width: 0; display: grid; gap: 4px; }
 .ws-context-version strong { color: var(--text-secondary); font: 500 var(--text-data)/1.8 var(--font-mono); overflow-wrap: anywhere; }
 .ws-context-version span, .ws-context-por span { font-size: var(--text-data); line-height: 1.7; overflow-wrap: anywhere; }
+/* Long NET_VER/revision/ECO identifiers stay on one line each; the title keeps the full value. */
+.ws-context-version > div { grid-template-columns: minmax(0, 1fr); }
+.ws-context-version strong, .ws-context-version span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws-context-por { padding-bottom: 18px; }
 .ws-context-por strong { color: var(--text-secondary); font-size: var(--text-data); font-weight: 500; overflow-wrap: anywhere; }
 .ws-context-file { padding: 15px 0; display: grid; gap: 6px; }

@@ -456,6 +456,9 @@
 }
 .area-power .tracking-cell-stack { display: flex; flex-direction: column; gap: 2px; }
 .area-power .tracking-cell-stack small { color: var(--text-secondary); font-size: var(--text-caption); }
+/* Version identifiers (NET_VER, revision, corner) stay one line each instead of widening the table. */
+.area-power .tracking-cell-ids { min-width: 0; max-width: 28rem; }
+.area-power .tracking-cell-ids > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .area-power .tracking-version-tag { font-family: var(--font-mono); color: var(--ink); font-weight: 550; }
 .area-power .tracking-metric-lines { display: flex; flex-direction: column; gap: 1px; font-family: var(--font-mono); }
 .area-power .tracking-verdict-summary { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
@@ -552,6 +555,8 @@
 .area-power .report-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .area-power .report-item-top strong { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-body); color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .area-power .report-item-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-caption); color: var(--text-secondary); }
+.area-power .report-item-top strong > span,.area-power .report-item-meta > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.area-power .report-item-top strong > svg,.area-power .report-item-meta > small { flex: none; }
 .area-power .report-revised-hint { color: var(--warning); font-size: var(--text-micro); font-weight: 600; }
 
 .area-power .report-detail { display: flex; flex-direction: column; gap: 14px; min-width: 0; }

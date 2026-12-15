@@ -56,6 +56,9 @@
 .submission-intake table, .submission-intake-dialog table { width: 100%; border-collapse: collapse; text-align: left; }
 .submission-intake td, .submission-intake th, .submission-intake-dialog td, .submission-intake-dialog th { padding: .65rem; border-bottom: 1px solid var(--border); vertical-align: top; }
 .submission-intake small, .submission-intake-dialog small { display: block; }
+.submission-version { display: block; max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.submission-intake-units .submission-version { max-width: 16rem; }
+.submission-intake-dialog p { overflow-wrap: anywhere; }
 .submission-intake-dialog { width: min(60rem, calc(100vw - 2rem)); max-width: 60rem; max-height: calc(100dvh - 2rem); overflow-y: auto; }
 .submission-intake-units { max-height: 21rem; overflow: auto; }
 .submission-intake-dialog pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 25rem; }

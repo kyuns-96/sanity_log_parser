@@ -18,7 +18,7 @@ export function WorkbenchContextSidebar({ data, production, context, onBack }: W
     <aside className="ws-studio-context" aria-label="프로젝트와 보고서 정보">
       <div className="ws-context-heading"><FolderTree size={16} /><h2>프로젝트</h2></div>
       <div className="ws-context-project"><strong>{context?.projectName || '프로젝트 정보 없음'}</strong><span>{context?.blockName || '블록 정보 없음'}</span></div>
-      <div className="ws-context-version"><GitBranch size={15} /><div><strong>{data.version.net_ver}</strong><span>{data.version.layout} · {data.version.revision}</span><span>ECO {data.report.eco || '해당 없음'}</span></div></div>
+      <div className="ws-context-version"><GitBranch size={15} /><div><strong title={data.version.net_ver}>{data.version.net_ver}</strong><span title={data.version.revision}>{data.version.layout} · {data.version.revision}</span><span title={data.report.eco || undefined}>ECO {data.report.eco || '해당 없음'}</span></div></div>
       <div className="ws-context-por"><ShieldCheck size={15} /><div><span>현재 PoR</span><strong>{context?.porLabel || '미지정'}</strong></div></div>
       <div className="ws-context-heading"><FileText size={16} /><h2>Sanity 보고서</h2></div>
       <div className="ws-context-file">

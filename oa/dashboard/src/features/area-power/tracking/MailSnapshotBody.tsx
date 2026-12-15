@@ -30,7 +30,7 @@ export function MailSnapshotBody({ kind, snapshot, onOpenComparison, className =
               return (
                 <tr key={text(row.block_id) || text(row.block_name)}>
                   <td>
-                    <div className="tracking-cell-stack">
+                    <div className="tracking-cell-stack tracking-cell-ids" title={text(row.revision_label) || undefined}>
                       <strong>{row.is_full_chip ? `${text(snapshot.project_name)} (Full-chip)` : text(row.block_name)}</strong>
                       {text(row.revision_label) && <small>{text(row.revision_label)}</small>}
                     </div>
@@ -59,7 +59,7 @@ export function MailSnapshotBody({ kind, snapshot, onOpenComparison, className =
                   return (
                     <tr key={`carried:${text(row.block_id) || text(row.block_name)}`} className="tracking-row-carried">
                       <td>
-                        <div className="tracking-cell-stack">
+                        <div className="tracking-cell-stack tracking-cell-ids" title={text(row.revision_label) || undefined}>
                           <strong>{row.is_full_chip ? `${text(snapshot.project_name)} (Full-chip)` : text(row.block_name)}</strong>
                           {text(row.revision_label) && <small>{text(row.revision_label)}</small>}
                         </div>

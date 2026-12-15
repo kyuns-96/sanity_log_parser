@@ -73,9 +73,12 @@
 
   :root select:not([multiple]):not([size]):not([aria-hidden='true']) {
     /* Constrain the selected text independently of the option list. A flex
-       trigger lets its anonymous text push the arrow outside narrow fields. */
+       trigger lets its anonymous text push the arrow outside narrow fields.
+       Clip at the content edge so a long value (revision, path) stops before
+       the arrow instead of running underneath it inside the end padding. */
     display: block;
-    overflow: hidden;
+    overflow: clip;
+    overflow-clip-margin: content-box;
   }
 
   :root select:not([multiple]):not([size]):not([aria-hidden='true'])::picker-icon {

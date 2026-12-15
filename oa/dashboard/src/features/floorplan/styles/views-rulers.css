@@ -1317,6 +1317,7 @@
   align-items: baseline;
   gap: 10px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 .fp-prog-title strong {
   font-size: 13px;
@@ -1324,6 +1325,11 @@
   color: var(--foreground);
 }
 .fp-prog-title span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11.5px;
   color: var(--muted-foreground);
   font-family: var(--font-mono);

@@ -176,12 +176,12 @@ export function ReportsView({ auth, areaProjectId, refreshVersion, onOpenCompari
                 <div className="report-item-top">
                   <strong>
                     {item.kind === 'tracking_top_mail' ? <Mail size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
-                    <span>{item.title}</span>
+                    <span title={item.title}>{item.title}</span>
                   </strong>
                   <Badge value={item.badge} />
                 </div>
                 <div className="report-item-meta">
-                  <span>{item.subtitle || '—'}</span>
+                  <span title={item.subtitle || undefined}>{item.subtitle || '—'}</span>
                   {item.timestamp && <small>{date(item.timestamp)}</small>}
                 </div>
                 {item.hasNewer && <small className="report-revised-hint">발송 이후 수정본 도착</small>}

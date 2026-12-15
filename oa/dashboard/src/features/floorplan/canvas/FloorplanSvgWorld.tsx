@@ -749,7 +749,7 @@ export function FloorplanSvgWorld({
           <g pointerEvents="none" className="fp-die-annot">
             <g transform={screen(x0, -y1)}>
               <text x={0} y={-10} className="fp-die-title">
-                {scene.design_name}<tspan dx={8} className="fp-die-sub">{scene.fp_ver}</tspan>
+                {scene.design_name}<tspan dx={8} className="fp-die-sub">{scene.fp_ver.length > 48 ? `${scene.fp_ver.slice(0, 47)}…` : scene.fp_ver}</tspan>
               </text>
             </g>
             {matchedAhbCount > 0 && (
