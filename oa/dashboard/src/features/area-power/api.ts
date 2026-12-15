@@ -1,5 +1,6 @@
 import { isLosslessNumber, parse, stringify } from 'lossless-json'
 import { z } from 'zod'
+import { formatKoDateTime } from '@/lib/utils'
 
 export type Payload = Record<string, unknown>
 export interface Auth {
@@ -238,7 +239,7 @@ export function cornerDecimal(value: string | null | undefined) {
 export function cornerKey(upload: Pick<Upload, 'process_label' | 'voltage_v' | 'temp_c' | 'pex'>) {
   return JSON.stringify([upload.process_label ?? null, cornerDecimal(upload.voltage_v), cornerDecimal(upload.temp_c), upload.pex ?? null])
 }
-export const date = (value?: string | null) => value ? new Date(value).toLocaleString('ko-KR', { hour12: false }) : '—'
+export const date = (value?: string | null) => formatKoDateTime(value)
 
 export const accessSchema = z.object({
   actor: z.string(), is_admin: z.boolean(), local_mode: z.boolean(),

@@ -25,6 +25,7 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { formatKoDateTime } from '@/lib/utils'
 
 type InventoryUpload = {
   id: string
@@ -145,7 +146,7 @@ type UploadDeletePreview = {
 
 type StatusFilter = 'all' | 'por' | 'sanity' | 'area' | 'power' | 'timing' | 'physical' | 'empty'
 
-const formatTime = (value?: string | null) => value ? new Date(value).toLocaleString('ko-KR', { hour12: false }) : '—'
+const formatTime = (value?: string | null) => formatKoDateTime(value)
 const formatBytes = (value?: number | null) => {
   if (value == null) return '—'
   if (value < 1024) return `${value} B`
@@ -522,7 +523,7 @@ export default function VersionInventoryPage() {
                               </div>
                             </div>
 
-                            <div className="grid gap-3 lg:grid-cols-3">
+                            <div className="grid items-start gap-3 lg:grid-cols-3">
                               <div className="rounded-md border border-border bg-background p-2.5">
                                 <div className="mb-1.5 flex items-center gap-1.5 font-medium">
                                   <FileSpreadsheet size={14} />Area 기준 ({areaBaseUploads.length})
