@@ -548,6 +548,26 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         if _clean_str(raw.get("pattern"), 200):
             out["pattern"] = _clean_str(raw.get("pattern"), 200)
         return out
+    if qtype == "query.net_route_info":
+        net_name = _clean_str(raw.get("netName") or raw.get("net_name") or raw.get("net"), 2048)
+        if net_name:
+            out["netName"] = net_name
+        x_um = _coerce_num(raw.get("xUm") if raw.get("xUm") is not None else (raw.get("x_um") if raw.get("x_um") is not None else raw.get("x")))
+        y_um = _coerce_num(raw.get("yUm") if raw.get("yUm") is not None else (raw.get("y_um") if raw.get("y_um") is not None else raw.get("y")))
+        if x_um is not None and y_um is not None and _is_finite_num(x_um) and _is_finite_num(y_um):
+            out["xUm"] = x_um
+            out["yUm"] = y_um
+        if "netName" not in out and ("xUm" not in out or "yUm" not in out):
+            return None
+        r_um = _coerce_num(raw.get("radiusUm") if raw.get("radiusUm") is not None else (raw.get("radius_um") if raw.get("radius_um") is not None else raw.get("radius")))
+        if r_um is not None and _is_finite_num(r_um) and r_um > 0:
+            out["radiusUm"] = min(50.0, float(r_um))
+        raw_layers = raw.get("layers")
+        if isinstance(raw_layers, list):
+            cleaned_layers = [s for s in (_clean_str(item, 40) for item in raw_layers[:64]) if s]
+            if cleaned_layers:
+                out["layers"] = cleaned_layers
+        return out
     if qtype == "query.route_matched_pins":
         dir_raw = _clean_str(raw.get("direction"), 40)
         if dir_raw:

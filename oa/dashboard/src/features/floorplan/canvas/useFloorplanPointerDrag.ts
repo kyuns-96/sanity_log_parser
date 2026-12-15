@@ -76,6 +76,8 @@ export interface UseFloorplanPointerDragParams {
   hoveredName: string
   setHoveredName: import("react").Dispatch<import("react").SetStateAction<string>>
   clearHoveredCell: () => void
+  probeNetRouteHover: (ux: number, uy: number) => boolean
+  clearHoveredNetRoute: () => void
   suppressContextMenuUntilRef: import("react").RefObject<number>
   spaceRef: import("react").RefObject<boolean>
   view: { zoom: number; panX: number; panY: number; }
@@ -212,6 +214,8 @@ export function useFloorplanPointerDrag({
   hoveredName,
   setHoveredName,
   clearHoveredCell,
+  probeNetRouteHover,
+  clearHoveredNetRoute,
   suppressContextMenuUntilRef,
   spaceRef,
   view,
@@ -555,6 +559,7 @@ export function useFloorplanPointerDrag({
     if (hoveredPinId !== null) setHoveredPinId(null)
     if (hoveredName) setHoveredName('')
     clearHoveredCell()
+    clearHoveredNetRoute()
     if (e.button === 0 || e.button === 1 || e.button === 2) {
       stageRef.current?.focus({ preventScroll: true })
     }
@@ -949,6 +954,7 @@ export function useFloorplanPointerDrag({
     const drag = dragRef.current
     if (!drag) {
       if (tool === 'ruler') {
+        clearHoveredNetRoute()
         const snapLimit = 10 * k
         if (rulerSubMode === 'chop') {
           const hit = findClosestRulerHit(ux, uy, rulers, Math.max(8 * k, 0.5))
@@ -970,6 +976,7 @@ export function useFloorplanPointerDrag({
       }
       if (ctsActive && ctsPackStore && ctsView?.showSinks && tool === 'inspect' && hoveredPinId === null) {
         clearHoveredCell()
+        clearHoveredNetRoute()
         const hit = ctsPackStore.findNearestSink(ux, uy, Math.max(8, 12 * k), ctsView, ctsSubtreeNodeIds)
         if (hit !== ctsHoveredSinkIdx) onCtsHoverSink?.(hit)
         if (hit !== null && stageRef.current) {
@@ -984,6 +991,7 @@ export function useFloorplanPointerDrag({
         const hit = ctsPackStore.findNearestSinkForClockMap(ux, uy, Math.max(6, 10 * k), ctsLongestPathSinkClockMap)
         if (hit !== null) {
           clearHoveredCell()
+          clearHoveredNetRoute()
           if (hit !== ctsHoveredSinkIdx) onCtsHoverSink?.(hit)
           if (stageRef.current) {
             const r = stageRef.current.getBoundingClientRect()
@@ -1000,6 +1008,7 @@ export function useFloorplanPointerDrag({
       const targetEl = e.target as Element | null
       if (targetEl?.closest('.fp-macro-node, .fp-io-pin, .fp-pt-paths-layer, .fp-drive-hs-pin')) {
         clearHoveredCell()
+        clearHoveredNetRoute()
         if (hoveredDriveBinRef.current !== -1) {
           hoveredDriveBinRef.current = -1
           setHoveredDrive(null)
@@ -1007,6 +1016,33 @@ export function useFloorplanPointerDrag({
         return
       }
       pointerRef.current = { x: e.clientX, y: e.clientY }
+      if (
+        tool === 'inspect'
+        && !ctsActive
+        && !boundDrawMode
+        && !blockageDrawKind
+        && arrowPanRef.current.keys.size === 0
+        && performance.now() >= cameraMovingUntilRef.current
+        && probeNetRouteHover(ux, uy)
+      ) {
+        clearHoveredCell()
+        if (hoveredDriveBinRef.current !== -1) {
+          hoveredDriveBinRef.current = -1
+          setHoveredDrive(null)
+        }
+        placePopover()
+        return
+      }
+      if (
+        tool !== 'inspect'
+        || ctsActive
+        || boundDrawMode
+        || blockageDrawKind
+        || arrowPanRef.current.keys.size > 0
+        || performance.now() < cameraMovingUntilRef.current
+      ) {
+        clearHoveredNetRoute()
+      }
       // Update floating Drive Strength cursor popover (O(1) bin lookup, re-renders only on bin change)
       if (
         densityMapResult?.driveBreakdown

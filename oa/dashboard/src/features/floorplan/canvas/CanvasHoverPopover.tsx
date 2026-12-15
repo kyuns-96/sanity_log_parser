@@ -6,7 +6,8 @@ import {
   polygonArea,
   type EffectiveMacroBox,
 } from '../floorplanApi'
-import { depthColorHex, type CtsPackStore, type CtsViewState } from '../ctsPack'
+import { depthColorHex, metalColorHex, type CtsPackStore, type CtsViewState } from '../ctsPack'
+import type { HoveredNetRouteInfo, NetRouteHoverDiffStatus } from './useFloorplanNetRouteHover'
 import { PT_RESOLUTION_LABEL, formatPtTime, type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import type { ResolvedInstancePins } from '../pinPack'
@@ -46,6 +47,21 @@ export interface CanvasHoverPopoverProps {
   cellSelectMode?: boolean
   canSelectCell?: boolean
   hoveredDrive?: DriveHoverDetail | null
+  hoveredNetRoute?: HoveredNetRouteInfo | null
+}
+
+const NET_ROUTE_DIFF_LABEL: Record<NetRouteHoverDiffStatus, string> = {
+  added: 'ECO 추가',
+  removed: 'ECO 삭제',
+  modified_new: 'ECO 변경 (신규)',
+  modified_old: 'ECO 변경 (이전)',
+  context: '유지 배선',
+}
+
+const NET_ROUTE_ORIENT_LABEL: Record<'H' | 'V' | 'D', string> = {
+  H: '수평 (H)',
+  V: '수직 (V)',
+  D: '사선 (D)',
 }
 
 const CELL_KIND_POPOVER_LABEL: Record<'std' | 'ff' | 'lat', string> = {
@@ -78,6 +94,7 @@ export function CanvasHoverPopover({
   cellSelectMode = false,
   canSelectCell = false,
   hoveredDrive = null,
+  hoveredNetRoute = null,
 }: CanvasHoverPopoverProps) {
   const showSinkPopover = Boolean(!hoveredPin && (ctsActive || ctsLongestSinksActive) && hoveredSinkRec && sinkTipPos)
   return (
@@ -278,7 +295,80 @@ export function CanvasHoverPopover({
           </div>
         )}
 
-        {!hovered && !hoveredPin && !hoveredPtPath && !showSinkPopover && hoveredCell && (() => {
+        {!hovered && !hoveredPin && !hoveredPtPath && !showSinkPopover && hoveredNetRoute && (() => {
+          const { hit, status, net, diffStatus, fromCompareVersion, error } = hoveredNetRoute
+          const layerColor = metalColorHex(hit.layer, hit.layerIdx)
+          return (
+            <div ref={popoverRef} className="fp-macro-popover fp-net-route-popover" role="tooltip">
+              <div className="fp-pop-head">
+                <span className="fp-pop-flag is-net-layer">
+                  <i style={{ background: layerColor }} aria-hidden="true" />
+                  {hit.layer}
+                </span>
+                <span className="fp-pop-flag is-net-orient">{NET_ROUTE_ORIENT_LABEL[hit.orientation]}</span>
+                {diffStatus && (
+                  <span className={`fp-pop-flag is-net-diff is-${diffStatus}`}>
+                    {NET_ROUTE_DIFF_LABEL[diffStatus]}
+                    {fromCompareVersion ? ' · 기준' : ''}
+                  </span>
+                )}
+                {net?.ndr_name && (
+                  <span className="fp-pop-flag is-net-ndr">NDR {net.ndr_name}</span>
+                )}
+              </div>
+              <div className="fp-pop-name">
+                {net ? (
+                  net.name
+                ) : status === 'loading' ? (
+                  <span className="fp-pop-dim">넷 정보 조회 중…</span>
+                ) : status === 'error' ? (
+                  <span className="fp-pop-dim">조회 오류{error ? ` (${error})` : ''}</span>
+                ) : (
+                  <span className="fp-pop-dim">넷 정보 미매칭</span>
+                )}
+              </div>
+              <dl className="fp-pop-grid">
+                <dt>세그먼트</dt>
+                <dd>
+                  폭 {formatCellUm(hit.widthUm)} µm · 길이 {formatCellUm(hit.lengthUm)} µm
+                </dd>
+                <dt>구간</dt>
+                <dd>
+                  ({formatUm(hit.x0)}, {formatUm(hit.y0)}) → ({formatUm(hit.x1)}, {formatUm(hit.y1)}) µm
+                </dd>
+                {net && (
+                  <>
+                    <dt>전체 넷</dt>
+                    <dd>
+                      총 {formatUm(net.total_length_um)} µm · {net.segment_count.toLocaleString()} seg · {net.via_count.toLocaleString()} via
+                    </dd>
+                  </>
+                )}
+              </dl>
+              {net && net.layers.length > 0 && (
+                <div className="fp-pop-pins" aria-label="레이어별 배선 분포">
+                  <div className="fp-pop-pins-head">
+                    <span>레이어별 배선 <b>{net.layers.length}</b>개</span>
+                  </div>
+                  <div className="fp-pop-pin-chips">
+                    {net.layers.slice(0, 8).map(ls => (
+                      <span key={ls.layer} className="fp-pop-pin-chip is-net-layer-chip">
+                        <i style={{ background: metalColorHex(ls.layer, ls.layer_idx) }} aria-hidden="true" />
+                        <b>{ls.layer}</b>
+                        <em>{formatUm(ls.length_um)}µm ({ls.segment_count})</em>
+                      </span>
+                    ))}
+                    {net.layers.length > 8 && (
+                      <span className="fp-pop-pin-chip is-more">+{net.layers.length - 8}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        })()}
+
+        {!hovered && !hoveredPin && !hoveredPtPath && !showSinkPopover && !hoveredNetRoute && hoveredCell && (() => {
           const { hit, layerColor, layerLabel, groupName, bistGroup, isHighlightedLayer, resolvedName, nameLoading, hasNamePack } = hoveredCell
           const displayKind = resolvedName?.kind ?? hit.kind
           const isSelected = isSelectedCell || Boolean(resolvedName && highlightedCell && highlightedCell.fullPath === resolvedName.fullPath)
@@ -408,7 +498,7 @@ export function CanvasHoverPopover({
           )
         })()}
 
-        {!hovered && !hoveredPin && !hoveredPtPath && !hoveredCell && !showSinkPopover && hoveredDrive && (() => {
+        {!hovered && !hoveredPin && !hoveredPtPath && !hoveredCell && !hoveredNetRoute && !showSinkPopover && hoveredDrive && (() => {
           const total = Math.max(1, hoveredDrive.sub1x + hoveredDrive.d1d3 + hoveredDrive.d4Plus)
           const scale = 100 / total
           const d8 = hoveredDrive.d8Plus ?? 0

@@ -33,6 +33,7 @@ import { type PaintedCellItem, type SelectedCellItem } from './canvas/cellPaintO
 import { useFloorplanImperativeHandle } from './canvas/useFloorplanImperativeHandle'
 import { useFloorplanGlLifecycle } from './canvas/useFloorplanGlLifecycle'
 import { useFloorplanNetRoutesGl } from './canvas/useFloorplanNetRoutesGl'
+import { useFloorplanNetRouteHover } from './canvas/useFloorplanNetRouteHover'
 import { useFloorplanPackGlRenderers } from './canvas/useFloorplanPackGlRenderers'
 import { useFloorplanCellSelection } from './canvas/useFloorplanCellSelection'
 import { useFloorplanPointerDrag } from './canvas/useFloorplanPointerDrag'
@@ -2688,6 +2689,23 @@ export function FloorplanCanvas({
   })
 
   const {
+    hoveredNetRoute,
+    probeNetRouteHover,
+    clearHoveredNetRoute,
+  } = useFloorplanNetRouteHover({
+    netRouteBuffer,
+    netRouteEnabled,
+    netRouteMode,
+    netRouteLayerMask,
+    netRouteShowDiffContext,
+    fpVersionId,
+    compareFpVersionId,
+    authRequest,
+    k,
+    isOffscreenCapture,
+  })
+
+  const {
     resolveLiveRulerEnd,
     hideMarquee,
     stopDrag,
@@ -2765,6 +2783,8 @@ export function FloorplanCanvas({
     hoveredName,
     setHoveredName,
     clearHoveredCell,
+    probeNetRouteHover,
+    clearHoveredNetRoute,
     suppressContextMenuUntilRef,
     spaceRef,
     view,
@@ -2952,6 +2972,7 @@ export function FloorplanCanvas({
     if (active) {
       setHoveredName('')
       clearHoveredCell()
+      clearHoveredNetRoute()
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
     }
@@ -2960,6 +2981,7 @@ export function FloorplanCanvas({
   function onMacroHover(e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
     clearHoveredCell()
+    clearHoveredNetRoute()
     if (hoveredDriveBinRef.current !== -1) {
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
@@ -2976,6 +2998,7 @@ export function FloorplanCanvas({
   function onPinHover(e: MouseEvent<SVGGElement>, pinEntry: VisiblePinEntry) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
     clearHoveredCell()
+    clearHoveredNetRoute()
     if (hoveredDriveBinRef.current !== -1) {
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
@@ -2992,6 +3015,7 @@ export function FloorplanCanvas({
   function onPtPathHover(e: MouseEvent<SVGElement>, pathId: string) {
     pointerRef.current = { x: e.clientX, y: e.clientY }
     clearHoveredCell()
+    clearHoveredNetRoute()
     if (hoveredDriveBinRef.current !== -1) {
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
@@ -3012,8 +3036,8 @@ export function FloorplanCanvas({
   const hoveredPtPath = hoveredPtOnCanvas && hoveredPtPathId ? visiblePtPaths.find(item => item.path.id === hoveredPtPathId) : undefined
 
   useLayoutEffect(() => {
-    if (hoveredName || hoveredPin || hoveredPtPath || hoveredCell || hoveredDrive) placePopover()
-  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id, hoveredCell?.hit.key, hoveredCell?.resolvedName?.fullPath, hoveredCell?.nameLoading, hoveredDrive?.xUm, hoveredDrive?.yUm])
+    if (hoveredName || hoveredPin || hoveredPtPath || hoveredCell || hoveredDrive || hoveredNetRoute) placePopover()
+  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id, hoveredCell?.hit.key, hoveredCell?.resolvedName?.fullPath, hoveredCell?.nameLoading, hoveredDrive?.xUm, hoveredDrive?.yUm, hoveredNetRoute?.hit.segIndex, hoveredNetRoute?.status, hoveredNetRoute?.net?.name])
 
   const focusDriveHotspot = (hs: DriveHotspotCluster) => {
     const [bx0, by0, bx1, by1] = hs.bboxUm
@@ -3329,7 +3353,7 @@ export function FloorplanCanvas({
         tabIndex={isOffscreenCapture ? undefined : -1}
         style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : (isFullscreen || fillContainer) ? undefined : { height: stageHeight }}
         onMouseEnter={isOffscreenCapture ? undefined : e => { pointerInsideRef.current = true; pointerRef.current = { x: e.clientX, y: e.clientY } }}
-        onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false; clearHoveredCell(); hoveredDriveBinRef.current = -1; setHoveredDrive(null) }}
+        onMouseLeave={isOffscreenCapture ? undefined : () => { pointerInsideRef.current = false; clearHoveredCell(); clearHoveredNetRoute(); hoveredDriveBinRef.current = -1; setHoveredDrive(null) }}
       >
         <FloorplanSvgWorld
           svgRef={svgRef}
@@ -3353,6 +3377,8 @@ export function FloorplanCanvas({
           setHoveredPtPathId={setHoveredPtPathId}
           setHoveredPtOnCanvas={setHoveredPtOnCanvas}
           clearHoveredCell={clearHoveredCell}
+          clearHoveredNetRoute={clearHoveredNetRoute}
+          hoveredNetRoute={hoveredNetRoute}
           setRulerSnapPreview={setRulerSnapPreview}
           setChopHover={setChopHover}
           setSinkTipPos={setSinkTipPos}
@@ -3590,6 +3616,7 @@ export function FloorplanCanvas({
           selectedBistGroup={selectedBistGroup}
           stageSize={stageSize}
           hoveredCell={hoveredCell}
+          hoveredNetRoute={hoveredNetRoute}
           flowDragRef={flowDragRef}
           flowDragMovedRef={flowDragMovedRef}
           currentViewStateRef={currentViewStateRef}

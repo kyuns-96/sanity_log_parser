@@ -491,6 +491,9 @@
     "query.net_routes_diff": {
       "hint": "배선 ECO Diff 조회"
     },
+    "query.net_route_info": {
+      "hint": "배선 넷 상세 조회"
+    },
     "query.route_matched_pins": {
       "hint": "배선 매칭 핀 조회"
     },

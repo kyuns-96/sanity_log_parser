@@ -44,7 +44,13 @@ from .net_route_pack import (
     finalize_net_route_pack,
     pack_net_route_frame,
 )
-from .net_route_worker import parse_def_nets_into_shards
+from .net_route_worker import (
+    _METAL_LAYER_NAME_RE,
+    _VIA_PAIR_HINT_RE,
+    _VIA_SINGLE_LAYER_HINT_RE,
+    build_metal_name_by_num,
+    parse_def_nets_into_shards,
+)
 from .routing_extractor import (
     ROUTING_CHUNK_BYTES,
     _END_NETS_B_RE,
@@ -75,9 +81,6 @@ _VIA_RECT_LAYER_RE = re.compile(
     rb"\+\s*(?:RECT|POLYGON)\s+([A-Za-z0-9_./\\-]+)\b",
     re.IGNORECASE,
 )
-_METAL_LAYER_NAME_RE = re.compile(r"^(?:M|MET|METAL|ML)\s*(\d+)$", re.IGNORECASE)
-_VIA_PAIR_HINT_RE = re.compile(r"(?:VIA|V|M)(\d+)[_-]?(?:M)?(\d+)", re.IGNORECASE)
-_VIA_SINGLE_LAYER_HINT_RE = re.compile(r"^(?:VIA|V)(\d+)(?:[^0-9]|$)", re.IGNORECASE)
 _SKIP_SEC_START_RE = re.compile(rb"(?im)^[ \t]*(COMPONENTS|SPECIALNETS)\b")
 _SKIP_SEC_END_RE = re.compile(rb"(?im)^[ \t]*END[ \t]+(COMPONENTS|SPECIALNETS)\b")
 _GZ_NETS_BLOCK_BYTES = 4 * 1024 * 1024
@@ -463,6 +466,10 @@ def format_via_resolution_log(stats: dict[str, int]) -> str:
     if hint_cmp > 0:
         hint_diff = int(stats.get("resolver_vs_hint_diff", 0))
         msg += f" | resolver_vs_hint_diff={hint_diff:,}/{hint_cmp:,} ({100.0 * hint_diff / hint_cmp:.1f}%)"
+    cont_sw = int(stats.get("continuation_switched", 0))
+    cont_un = int(stats.get("continuation_unresolved", 0))
+    if cont_sw or cont_un:
+        msg += f" | via_continuation layer_switched={cont_sw:,}, unresolved={cont_un:,}"
     return msg
 
 
@@ -486,6 +493,7 @@ def extract_def_net_routes_and_routing_pack(
     default_widths_by_layer_um: dict[str, float] | None = None,
     extra_ndr_widths_by_rule_um: dict[str, dict[str, float]] | None = None,
     via_resolver: ViaLayerResolver | None = None,
+    lef_via_layer_pairs: dict[str, tuple[str, str]] | None = None,
     def_section_index: Any | None = None,
     clock_stmts_out: list[bytes] | None = None,
     timing_out: dict[str, float] | None = None,
@@ -543,6 +551,18 @@ def extract_def_net_routes_and_routing_pack(
     # Seed metal layer order from TRACKS (canonical stack order) so layer indices stay consistent
     seed_metals: list[str] = sorted(set(tracks_h.keys()) | set(tracks_v.keys()), key=_natural_metal_sort_key)
     seed_ndrs: list[str] = sorted(ndr_widths_um.keys())
+
+    # DEF: a via inside a routing path switches the following points to the via's other layer.
+    # Parsers resolve it from DEF `VIAS` (wins) + Tech LEF `VIA` definitions, then the built-in name hint.
+    parse_via_pairs: dict[str, tuple[str, str]] = {
+        **{k: (v[0], v[1]) for k, v in (lef_via_layer_pairs or {}).items()},
+        **via_layer_pairs,
+    }
+    hint_layer_names: set[str] = set(seed_metals) | set(def_widths_exact)
+    for pa, pb in parse_via_pairs.values():
+        hint_layer_names.add(pa)
+        hint_layer_names.add(pb)
+    metal_name_by_num = build_metal_name_by_num(hint_layer_names)
 
     # Routing grid & spatial bucket parameters
     gsize = max(MIN_ROUTING_GRID_SIZE, min(MAX_ROUTING_GRID_SIZE, int(grid_size)))
@@ -604,6 +624,8 @@ def extract_def_net_routes_and_routing_pack(
         "seed_metals": seed_metals,
         "seed_ndrs": seed_ndrs,
         "coord_typecode": coord_typecode,
+        "via_layer_pairs": parse_via_pairs,
+        "metal_name_by_num": metal_name_by_num,
     }
 
     t_parse0 = time.perf_counter()
@@ -654,8 +676,12 @@ def extract_def_net_routes_and_routing_pack(
             seed_metals,
             seed_ndrs,
             eff_workers,
+            parse_via_pairs,
+            metal_name_by_num,
         )
         t_parse_sec = time.perf_counter() - t_parse0
+        via_cont_switched = sum(int(sm.get("via_cont_switched", 0)) for sm in rs_meta["shards"])
+        via_cont_unresolved = sum(int(sm.get("via_cont_unresolved", 0)) for sm in rs_meta["shards"])
 
         if clock_stmts_out is not None and rs_meta["clock_stmts"]:
             clock_stmts_out.extend(rs_meta["clock_stmts"])
@@ -693,6 +719,8 @@ def extract_def_net_routes_and_routing_pack(
             can_fork=can_fork,
         )
         t_parse_sec = time.perf_counter() - t_parse0
+        via_cont_switched = sum(sh.via_cont_switched for sh in shards)
+        via_cont_unresolved = sum(sh.via_cont_unresolved for sh in shards)
 
         # Export captured `+ USE CLOCK` raw statements in exact DEF file order for CTS
         if clock_stmts_out is not None:
@@ -949,6 +977,8 @@ def extract_def_net_routes_and_routing_pack(
                 pair_via_freq_names.setdefault((fl, tl), Counter())[eff_name] += cnt
 
     via_resolution_stats["unique_via_masters"] = len(seen_raw_via_masters)
+    via_resolution_stats["continuation_switched"] = via_cont_switched
+    via_resolution_stats["continuation_unresolved"] = via_cont_unresolved
     if via_resolution_stats["total"] > 0:
         logger.info("%s", format_via_resolution_log(via_resolution_stats))
 

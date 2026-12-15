@@ -1016,12 +1016,33 @@ class LefTechRoutingRules:
     layer_widths_um: dict[str, float] = field(default_factory=dict)
     layer_pitches_um: dict[str, float] = field(default_factory=dict)
     ndr_layer_widths_um: dict[str, dict[str, float]] = field(default_factory=dict)
+    # Via master -> (lower, upper) routing layer, from top-level and NONDEFAULTRULE `VIA` definitions
+    via_layer_pairs: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 _LEF_TECH_TOP_B_RE = re.compile(
-    rb"^[ \t]*(?:(PROPERTYDEFINITIONS)\b|(MACRO)[ \t]+([^\s;]+)|(LAYER)[ \t]+([^\s;]+)|(NONDEFAULTRULE)[ \t]+([^\s;]+))",
+    rb"^[ \t]*(?:(PROPERTYDEFINITIONS)\b|(MACRO)[ \t]+([^\s;]+)|(LAYER)[ \t]+([^\s;]+)|(NONDEFAULTRULE)[ \t]+([^\s;]+)"
+    rb"|(VIA)[ \t]+([^\s;]+)|(VIARULE)[ \t]+([^\s;]+))",
     re.IGNORECASE | re.MULTILINE,
 )
+_LEF_VIA_BLOCK_B_RE = re.compile(rb"^[ \t]*VIA[ \t]+([^\s;]+)", re.IGNORECASE | re.MULTILINE)
+_LEF_VIA_LAYER_B_RE = re.compile(rb"(?:^|[;\r\n])[ \t]*LAYER[ \t]+([^\s;]+)", re.IGNORECASE)
+_LEF_VIA_LAYERS_B_RE = re.compile(rb"(?:^|[;\r\n])[ \t]*LAYERS[ \t]+([^\s;]+)[ \t]+[^\s;]+[ \t]+([^\s;]+)", re.IGNORECASE)
+_LEF_METAL_NAME_RE = re.compile(r"^(?:M|MET|METAL|ML)\s*\d+$", re.IGNORECASE)
+
+
+def _lef_via_layer_names(body: bytes) -> list[str]:
+    """Layer names referenced by one LEF `VIA` body (`LAYER x ;` shapes or `LAYERS bot cut top ;`)."""
+    names: list[str] = []
+    lm = _LEF_VIA_LAYERS_B_RE.search(body)
+    if lm is not None:
+        for g in (lm.group(1), lm.group(2)):
+            names.append(g.decode("utf-8", "replace").strip())
+    for vm in _LEF_VIA_LAYER_B_RE.finditer(body):
+        nm = vm.group(1).decode("utf-8", "replace").strip()
+        if nm and nm not in names:
+            names.append(nm)
+    return names
 _LEF_LAYER_TYPE_ROUTING_B_RE = re.compile(
     rb"(?:^|[;\r\n])[ \t]*TYPE[ \t]+ROUTING\b",
     re.IGNORECASE,
@@ -1068,6 +1089,8 @@ def parse_lef_tech_routing_rules(lef_paths: Iterable[Path]) -> LefTechRoutingRul
     layers are skipped in <1 ms once the first `MACRO` section begins.
     """
     rules = LefTechRoutingRules()
+    routing_layers: set[str] = set()
+    raw_via_layers: dict[str, list[str]] = {}
     for path in lef_paths:
         if not path.is_file():
             continue
@@ -1118,6 +1141,7 @@ def parse_lef_tech_routing_rules(lef_paths: Iterable[Path]) -> LefTechRoutingRul
                 lname = lname_b.decode("utf-8", "replace").strip()
                 if not lname:
                     continue
+                routing_layers.add(lname)
                 wm = _LEF_LAYER_WIDTH_B_RE.search(body) or _LEF_LAYER_MINWIDTH_B_RE.search(body)
                 if wm is not None:
                     try:
@@ -1147,6 +1171,19 @@ def parse_lef_tech_routing_rules(lef_paths: Iterable[Path]) -> LefTechRoutingRul
                 pos = end_hit[1]
                 if not rname:
                     continue
+                vpos = ndr_start
+                while vpos < ndr_end:
+                    vm = _LEF_VIA_BLOCK_B_RE.search(data, vpos, ndr_end)
+                    if vm is None:
+                        break
+                    vend = _find_lef_named_end(data, vm.group(1), vm.end(), ndr_end)
+                    if vend is None:
+                        vpos = vm.end()
+                        continue
+                    vname = vm.group(1).decode("utf-8", "replace").strip()
+                    if vname:
+                        raw_via_layers.setdefault(vname, _lef_via_layer_names(data[vm.end() : vend[0]]))
+                    vpos = vend[1]
                 lpos = ndr_start
                 while lpos < ndr_end:
                     lm = _LEF_NDR_LAYER_B_RE.search(data, lpos, ndr_end)
@@ -1169,4 +1206,31 @@ def parse_lef_tech_routing_rules(lef_paths: Iterable[Path]) -> LefTechRoutingRul
                                     rules.ndr_layer_widths_um.setdefault(rname, {}).setdefault(nlname, round(w_um, 5))
                         except ValueError:
                             pass
+                continue
+            if m.group(8) is not None or m.group(10) is not None:
+                # `VIA name ... END name` (record its layers) / `VIARULE name ... END name` (skip as one block
+                # so inner `LAYER x ;` lines are never misread as top-level routing LAYER blocks)
+                is_via = m.group(8) is not None
+                bname_b = m.group(9) if is_via else m.group(11)
+                end_hit = _find_lef_named_end(data, bname_b, m.end(), scan_end)
+                if end_hit is None:
+                    pos = m.end()
+                    continue
+                if is_via:
+                    vname = bname_b.decode("utf-8", "replace").strip()
+                    if vname:
+                        raw_via_layers.setdefault(vname, _lef_via_layer_names(data[m.end() : end_hit[0]]))
+                pos = end_hit[1]
+                continue
+
+    if raw_via_layers:
+        from .routing_extractor import _natural_metal_sort_key
+
+        for vname, lnames in raw_via_layers.items():
+            metals = {
+                nm for nm in lnames if (nm in routing_layers) or (not routing_layers and _LEF_METAL_NAME_RE.match(nm))
+            }
+            if len(metals) >= 2:
+                ordered = sorted(metals, key=_natural_metal_sort_key)
+                rules.via_layer_pairs.setdefault(vname, (ordered[0], ordered[-1]))
     return rules

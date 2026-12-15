@@ -11,7 +11,7 @@ from decimal import Decimal, InvalidOperation
 import gzip
 from hashlib import sha256
 import io
-from math import isfinite
+from math import hypot, isfinite
 import os
 import re
 import struct
@@ -20,7 +20,7 @@ from typing import Any, Literal, Sequence
 from uuid import UUID, uuid4
 
 from psycopg import sql
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from common.area_power.analysis import advisory_lock, existing_dedupe
 from common.area_power.csv_input import _unpack as unpack_area_csv_bytes
@@ -1813,6 +1813,28 @@ class QueryNetRoutesBinaryInput(BaseModel):
     max_segments: int = Field(default=200_000, ge=1, le=500_000)
 
 
+class QueryNetRouteInfoInput(BaseModel):
+    """Net-route inspector lookup: exact `net_name`, or the nearest visible wire to (`x_um`, `y_um`)."""
+
+    model_config = ConfigDict(extra="forbid")
+    net_name: str | None = Field(default=None, max_length=2048)
+    x_um: float | None = None
+    y_um: float | None = None
+    radius_um: float = Field(default=0.5, gt=0.0, le=50.0)
+    layers: list[str] | None = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def _require_target(self) -> "QueryNetRouteInfoInput":
+        has_name = bool(self.net_name and self.net_name.strip())
+        has_point = self.x_um is not None and self.y_um is not None
+        if not has_name and not has_point:
+            raise ValueError("net_name or (x_um, y_um) is required.")
+        for v in (self.x_um, self.y_um):
+            if v is not None and not isfinite(v):
+                raise ValueError("x_um/y_um must be finite.")
+        return self
+
+
 def _env_mib(name: str, default_mib: int, *, min_mib: int = 16, max_mib: int = 1024) -> int:
     try:
         val = int(os.environ.get(name, str(default_mib)).strip())
@@ -2081,6 +2103,170 @@ def query_version_net_routes(
         "via_count": via_total,
         "truncated": truncated,
         "nets": nets_out,
+    }
+
+
+def _seg_point_distance_um(seg: Any, px: float, py: float) -> float:
+    dx = seg.x1_um - seg.x0_um
+    dy = seg.y1_um - seg.y0_um
+    ll = dx * dx + dy * dy
+    t = 0.0 if ll <= 0.0 else max(0.0, min(1.0, ((px - seg.x0_um) * dx + (py - seg.y0_um) * dy) / ll))
+    return hypot(seg.x0_um + t * dx - px, seg.y0_um + t * dy - py)
+
+
+def _net_route_info_summary(name: str, ndr_name: str | None, segments: list[Any], vias: list[Any]) -> dict[str, Any]:
+    """Whole-net wire statistics (per-layer length / widths, vias, bbox) for the hover inspector and AI query."""
+    by_layer: dict[str, dict[str, Any]] = {}
+    total = 0.0
+    bx0 = by0 = float("inf")
+    bx1 = by1 = float("-inf")
+    for sg in segments:
+        ln = hypot(sg.x1_um - sg.x0_um, sg.y1_um - sg.y0_um)
+        total += ln
+        ent = by_layer.get(sg.layer)
+        if ent is None:
+            ent = {"layer": sg.layer, "layer_idx": sg.layer_idx, "length_um": 0.0, "segment_count": 0, "widths_um": set()}
+            by_layer[sg.layer] = ent
+        ent["length_um"] += ln
+        ent["segment_count"] += 1
+        ent["widths_um"].add(round(sg.width_um, 5))
+        bx0 = min(bx0, sg.x0_um, sg.x1_um)
+        by0 = min(by0, sg.y0_um, sg.y1_um)
+        bx1 = max(bx1, sg.x0_um, sg.x1_um)
+        by1 = max(by1, sg.y0_um, sg.y1_um)
+    for v in vias:
+        bx0 = min(bx0, v.x_um)
+        by0 = min(by0, v.y_um)
+        bx1 = max(bx1, v.x_um)
+        by1 = max(by1, v.y_um)
+    layers_out = [
+        {
+            "layer": e["layer"],
+            "layer_idx": e["layer_idx"],
+            "length_um": round(e["length_um"], 3),
+            "segment_count": e["segment_count"],
+            "widths_um": sorted(e["widths_um"]),
+        }
+        for e in sorted(by_layer.values(), key=lambda e: e["layer_idx"])
+    ]
+    return {
+        "name": name,
+        "ndr_name": ndr_name,
+        "total_length_um": round(total, 3),
+        "segment_count": len(segments),
+        "via_count": len(vias),
+        "layers": layers_out,
+        "bbox_um": [round(bx0, 4), round(by0, 4), round(bx1, 4), round(by1, 4)] if bx0 <= bx1 else None,
+    }
+
+
+def query_version_net_route_info(
+    service: Any,
+    fp_version_id: UUID,
+    body: QueryNetRouteInfoInput,
+) -> dict[str, Any]:
+    """Net inspector: resolve an exact net or the nearest wire to a point, then summarize the whole net."""
+    schema = service.db.raw.settings.db_schema
+    with service.db.connect() as conn:
+        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
+        proj = service.db.record(conn, fp_row["project_id"], kind="project")
+        service.authorize(conn, proj, write=False)
+        index, native_pid, native_bid = _load_net_route_index_for_fp(conn, schema, fp_row)
+
+        layer_idx_filter: set[int] | None = None
+        if body.layers:
+            want_up = {ln.strip().upper() for ln in body.layers if ln and ln.strip()}
+            layer_idx_filter = {i for i, ln in enumerate(index.metal_layers) if ln.upper() in want_up}
+
+        raw_cache: dict[str, bytes] = {}
+
+        def _load(chunks: list[Any]) -> None:
+            missing = [c.sha256 for c in chunks if c.sha256 not in raw_cache]
+            if missing:
+                raw_map, _ = _load_raw_net_route_chunks(
+                    conn,
+                    schema,
+                    project_id=native_pid,
+                    block_id=native_bid,
+                    sha256_hexes=missing,
+                )
+                raw_cache.update(raw_map)
+
+        net_name = body.net_name.strip() if body.net_name and body.net_name.strip() else None
+        hit_out: dict[str, Any] | None = None
+        if net_name is None:
+            px = float(body.x_um)  # type: ignore[arg-type]
+            py = float(body.y_um)  # type: ignore[arg-type]
+            r = float(body.radius_um)
+            # Pad the candidate window by the widest known wire half-width (wide NDR / upper-metal straps)
+            widths = [*index.layer_default_widths_um, *index.taper_widths_um]
+            for rule in index.ndr_rules:
+                widths.extend(rule.layer_widths_um.values())
+                if rule.default_width_um:
+                    widths.append(rule.default_width_um)
+            pad = r + min(5.0, 0.5 * max(widths, default=0.0))
+            bbox = (px - pad, py - pad, px + pad, py + pad)
+            cand = select_chunks_for_bbox(index, bbox, layer_indices=layer_idx_filter)[:_NET_ROUTE_QUERY_CHUNK_BATCH]
+            _load(cand)
+            best_key: tuple[float, int, float] | None = None
+            for cref in cand:
+                raw_body = raw_cache.get(cref.sha256)
+                if raw_body is None:
+                    continue
+                for nr in decode_net_route_chunk(
+                    b"", index, raw_body=raw_body, bbox_um=bbox, layer_indices=layer_idx_filter, include_vias=False,
+                ):
+                    for sg in nr.segments:
+                        d = _seg_point_distance_um(sg, px, py)
+                        edge = max(0.0, d - 0.5 * sg.width_um)
+                        if edge > r:
+                            continue
+                        # Closest wire edge wins; ties go to the upper layer (drawn on top)
+                        key = (edge, -sg.layer_idx, d)
+                        if best_key is None or key < best_key:
+                            best_key = key
+                            net_name = nr.name
+                            hit_out = {
+                                "layer": sg.layer,
+                                "layer_idx": sg.layer_idx,
+                                "width_um": sg.width_um,
+                                "orientation": sg.orientation,
+                                "x0": sg.x0_um,
+                                "y0": sg.y0_um,
+                                "x1": sg.x1_um,
+                                "y1": sg.y1_um,
+                                "length_um": round(hypot(sg.x1_um - sg.x0_um, sg.y1_um - sg.y0_um), 4),
+                                "distance_um": round(d, 4),
+                            }
+
+        net_out: dict[str, Any] | None = None
+        if net_name is not None:
+            cand_n = select_chunks_for_nets(index, {net_name})[:_NET_ROUTE_QUERY_CHUNK_BATCH]
+            _load(cand_n)
+            segs: list[Any] = []
+            vias: list[Any] = []
+            ndr_name: str | None = None
+            found_any = False
+            for cref in cand_n:
+                raw_body = raw_cache.get(cref.sha256)
+                if raw_body is None:
+                    continue
+                for nr in decode_net_route_chunk(b"", index, raw_body=raw_body, target_nets={net_name}, include_vias=True):
+                    found_any = True
+                    segs.extend(nr.segments)
+                    vias.extend(nr.vias)
+                    ndr_name = ndr_name or nr.ndr_name
+            if found_any:
+                net_out = _net_route_info_summary(net_name, ndr_name, segs, vias)
+        chunks_read = len(raw_cache)
+
+    return {
+        "fp_version_id": str(fp_version_id),
+        "fp_ver": index.fp_ver,
+        "found": net_out is not None,
+        "net": net_out,
+        "hit": hit_out,
+        "chunks_read": chunks_read,
     }
 
 

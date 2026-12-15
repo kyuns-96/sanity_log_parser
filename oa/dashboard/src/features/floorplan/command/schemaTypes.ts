@@ -587,6 +587,7 @@ export type FloorplanQuery =
   | { type: 'query.blockages'; includeDeleted?: boolean; kind?: BlockageKind; limit?: number }
   | { type: 'query.cts_details'; section?: 'summary' | 'longest_paths' | 'bounds' | 'skew_groups'; limit?: number; pane?: PaneTarget }
   | { type: 'query.net_routes_diff'; statusFilter?: 'all' | 'added' | 'modified' | 'removed'; pattern?: string; limit?: number; pane?: PaneTarget }
+  | { type: 'query.net_route_info'; netName?: string; xUm?: number; yUm?: number; radiusUm?: number; layers?: string[]; pane?: PaneTarget }
   | { type: 'query.route_matched_pins'; direction?: 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU'; limit?: number; pane?: PaneTarget }
   | { type: 'query.pt_paths'; limit?: number; pane?: PaneTarget }
   | { type: 'query.review_items'; section?: 'all' | 'pins' | 'ahb' | 'datapaths' | 'verdicts' | 'blockages' }

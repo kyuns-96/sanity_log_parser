@@ -313,6 +313,31 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
       }
     }
 
+    case 'query.net_route_info': {
+      const netName = asNonEmptyString(raw.netName ?? raw.net_name, 2048)
+      const xUm = asFiniteNumber(raw.xUm ?? raw.x_um)
+      const yUm = asFiniteNumber(raw.yUm ?? raw.y_um)
+      const hasPoint = xUm !== undefined && yUm !== undefined
+      if (!netName && !hasPoint) {
+        return { ok: false, errors: ['query.net_route_info requires netName or (xUm, yUm).'] }
+      }
+      const rawRadius = asFiniteNumber(raw.radiusUm ?? raw.radius_um)
+      const radiusUm = rawRadius !== undefined && rawRadius > 0 ? Math.min(50, rawRadius) : undefined
+      const layers = asStringArray(raw.layers, 64, 40)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(netName ? { netName } : {}),
+          ...(hasPoint ? { xUm, yUm } : {}),
+          ...(radiusUm !== undefined ? { radiusUm } : {}),
+          ...(layers?.length ? { layers } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'query.route_matched_pins': {
       const VALID_DIR = new Set(['INPUT', 'OUTPUT', 'INOUT', 'FEEDTHRU'])
       const direction = typeof raw.direction === 'string' && VALID_DIR.has(raw.direction.toUpperCase())

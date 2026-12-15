@@ -1,9 +1,9 @@
-/** Async local/server EDA query runner (`get_cells`, `get_nets`, `get_pins`, `query.net_routes_diff`). */
+/** Async local/server EDA query runner (`get_cells`, `get_nets`, `get_pins`, `query.net_routes_diff`, `query.net_route_info`). */
 import { type CellKindFilter, type ResolvedCellNameEntry } from '../cellNamePack'
 import { CTS_SINK_FLAG_MACRO_CLK } from '../ctsPack'
 import { resolveLegacyCtsSinkNames } from '../ctsLegacySinkNames'
 import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
-import { fetchNetRouteDiffBinary } from '../netRoutePack'
+import { fetchNetRouteDiffBinary, fetchNetRouteInfo } from '../netRoutePack'
 import { MAX_QUERY_LIMIT, type FloorplanQuery } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
 import { runFloorplanQuery } from './queryRunnerSync'
@@ -695,6 +695,77 @@ async function runNetRoutesDiffQueryAsync(
   }
 }
 
+async function runNetRouteInfoQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'query.net_route_info' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: query.type, title: '배선 넷 상세', summary: '도면이 로드되지 않았습니다.', rows: [] }
+  }
+  const fpId = pane.fpId || host.selectedFpId
+  if (!pane.hasNetRoutePack || !fpId || !host.authRequest) {
+    return {
+      queryType: query.type,
+      title: '배선 넷 상세',
+      summary: '현재 버전에 Data Routes 팩(DAFPNET1)이 없거나 인증 클라이언트가 없습니다.',
+      rows: [],
+    }
+  }
+  try {
+    const res = await fetchNetRouteInfo(
+      host.authRequest,
+      fpId,
+      {
+        ...(query.netName ? { net_name: query.netName } : {}),
+        ...(query.xUm !== undefined && query.yUm !== undefined ? { x_um: query.xUm, y_um: query.yUm } : {}),
+        ...(query.radiusUm !== undefined ? { radius_um: query.radiusUm } : {}),
+        ...(query.layers?.length ? { layers: query.layers } : {}),
+      },
+      signal,
+    )
+    if (!res.found || !res.net) {
+      return {
+        queryType: query.type,
+        title: '배선 넷 상세',
+        summary: query.netName
+          ? `넷 '${query.netName}'의 배선을 찾지 못했습니다.`
+          : `좌표 (${query.xUm}, ${query.yUm}) µm 인근에서 배선을 찾지 못했습니다.`,
+        rows: [],
+      }
+    }
+    const net = res.net
+    return {
+      queryType: query.type,
+      title: `배선 넷 상세: ${net.name}`,
+      summary: `총 ${net.total_length_um.toFixed(2)} µm · ${net.segment_count} seg · ${net.via_count} via${net.ndr_name ? ` · NDR ${net.ndr_name}` : ''}`,
+      rows: [
+        {
+          name: net.name,
+          ndr_name: net.ndr_name,
+          total_length_um: net.total_length_um,
+          segment_count: net.segment_count,
+          via_count: net.via_count,
+          layers: net.layers,
+          bbox_um: net.bbox_um,
+          hit: res.hit,
+        },
+      ],
+      focusTargets: net.bbox_um
+        ? [{ label: net.name, bbox: net.bbox_um, paneId: pane.paneId }]
+        : undefined,
+    }
+  } catch (err) {
+    return {
+      queryType: query.type,
+      title: '배선 넷 상세',
+      summary: err instanceof Error ? err.message : '배선 넷 상세 조회 실패',
+      rows: [],
+    }
+  }
+}
+
 async function runCtsSinksQueryAsync(
   host: FloorplanCommandHost,
   query: Extract<FloorplanQuery, { type: 'query.cts_sinks' }>,
@@ -801,6 +872,7 @@ export async function runFloorplanQueryAsync(
   if (query.type === 'get_nets') return runGetNetsQueryAsync(host, query, signal)
   if (query.type === 'get_pins') return runGetPinsQueryAsync(host, query, signal)
   if (query.type === 'query.net_routes_diff') return runNetRoutesDiffQueryAsync(host, query, signal)
+  if (query.type === 'query.net_route_info') return runNetRouteInfoQueryAsync(host, query, signal)
   if (query.type === 'query.cts_sinks') return runCtsSinksQueryAsync(host, query, signal)
   if (query.type === 'query.cts_details') return runCtsDetailsQueryAsync(host, query, signal)
   return runFloorplanQuery(host, query)
