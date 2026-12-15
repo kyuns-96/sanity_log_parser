@@ -1031,7 +1031,8 @@ export function FloorplanCanvasHeader({
         {compareScene && layers.diffOverlay && (
           <span className="fp-compare-note" title={`${compareScene.fp_ver} 윤곽 비교 중`}>
             <i aria-hidden="true" />
-            {compareScene.fp_ver.includes('@') ? compareScene.fp_ver.split('@').pop()!.toUpperCase() : compareScene.fp_ver} 윤곽 비교 중
+            <span className="fp-compare-note-text">{compareScene.fp_ver.includes('@') ? compareScene.fp_ver.split('@').pop()!.toUpperCase() : compareScene.fp_ver}</span>
+            <span className="fp-compare-note-suffix">윤곽 비교 중</span>
           </span>
         )}
 

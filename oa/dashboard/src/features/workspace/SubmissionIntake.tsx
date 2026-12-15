@@ -78,7 +78,7 @@ export default function SubmissionIntake({ blockId, refresh, onComplete }: { blo
       <p>VWP에서 토큰 없이 받은 제출입니다. 로그인한 블록 담당자가 검사 범위를 확정하면 보고서를 검토할 수 있습니다.</p>
       {listing?.items.length === 0 && <p>아직 접수된 제출이 없습니다.</p>}
       {listing && listing.items.length > 0 && <div className="ws-table-scroll"><table><thead><tr><th>버전·ECO</th><th>제출자 표시 · 미확인</th><th>수신 시각</th><th>상태</th><th>상세</th></tr></thead><tbody>{listing.items.map(item => <tr key={item.id}>
-        <td>{item.scope.net_ver} / {item.scope.submission_revision}<small>{item.scope.layout} · {item.scope.target_eco || 'ECO 없음'}</small><small title={item.id}>접수 {item.id.slice(0, 8)}</small></td>
+        <td><span className="submission-version" title={`${item.scope.net_ver} / ${item.scope.submission_revision}`}>{item.scope.net_ver} / {item.scope.submission_revision}</span><small>{item.scope.layout} · {item.scope.target_eco || 'ECO 없음'}</small><small title={item.id}>접수 {item.id.slice(0, 8)}</small></td>
         <td>{item.reported_by}</td><td>{time(item.created_at)}</td><td>{stateName[item.delivery_state] || item.delivery_state}</td>
         <td><Button variant="outline" size="sm" onClick={() => open(item.id)}>범위 확인</Button></td>
       </tr>)}</tbody></table></div>}
@@ -94,7 +94,7 @@ export default function SubmissionIntake({ blockId, refresh, onComplete }: { blo
         {detail.global_blockers?.includes('UNEXPECTED_REPORTS') && <p className="ws-error">예상 목록 밖의 파일이 있습니다. 범위를 확정해도 이 차단 사유는 남습니다.</p>}
         <div className="ws-table-scroll submission-intake-units" aria-busy={loading}><table><thead><tr><th>항목·실행 조건</th><th>원천 버전</th><th>실행 / 파싱</th><th>로그 수·적용</th></tr></thead><tbody>{detail.units.map(unit => <tr key={unit.review_unit_id}>
           <td>{unit.item_id} · {unit.source.mode}<details><summary>원천·조건·제외 근거</summary><p>{unit.report}<br />{unit.source.tool} {unit.source.tool_version}<br />실행 {unit.source.execution_ref} · 순서 {unit.source.execution_order}</p><pre>{JSON.stringify({ condition: unit.condition, exclusion: unit.exclusion || null }, null, 2)}</pre></details></td>
-          <td>{unit.source.layout} · {unit.source.revision}<small>{unit.source.eco || 'ECO 없음'}</small></td><td>{unit.execution_status}<br />{unit.parse_status}{unit.blockers.length > 0 && <small>{unit.blockers.join(', ')}</small>}</td><td>{unit.record_count}건<br />{unit.applicable ? '검사 대상' : '적용 제외'}</td>
+          <td><span className="submission-version" title={unit.source.revision}>{unit.source.layout} · {unit.source.revision}</span><small>{unit.source.eco || 'ECO 없음'}</small></td><td>{unit.execution_status}<br />{unit.parse_status}{unit.blockers.length > 0 && <small>{unit.blockers.join(', ')}</small>}</td><td>{unit.record_count}건<br />{unit.applicable ? '검사 대상' : '적용 제외'}</td>
         </tr>)}</tbody></table></div>
         {detail.total_units > 50 && <div className="submission-intake-actions"><Button variant="outline" disabled={loading || busy || !unitOffset} onClick={() => setUnitOffset(v => Math.max(0, v - 50))}>이전 범위</Button><Button variant="outline" disabled={loading || busy || unitOffset + 50 >= detail.total_units} onClick={() => setUnitOffset(v => v + 50)}>다음 범위</Button></div>}
         {detail.decision && <p>처리: {detail.decision.user_id} · {time(detail.decision.confirmed_at)}<br />{detail.decision.reason}</p>}

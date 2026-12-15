@@ -18,6 +18,12 @@ interface DiffRow {
   deltaPs: number | null
 }
 
+/** Axis ticks sit ~one version apart; long identifiers keep their full value in the SVG title. */
+function shortAxisLabel(label: string | null | undefined, max = 14): string {
+  const value = label || ''
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value
+}
+
 function fmtNum(val: string | number | null | undefined, digits = 1): string {
   if (val === null || val === undefined || val === '') return '—'
   const n = Number(val)
@@ -143,7 +149,8 @@ export function TimingTrendCompare({
                   <g key={v.id}>
                     <circle cx={cx} cy={cy} r={isCurr ? 6 : 4} fill={isCurr ? '#dc2626' : '#2563eb'} />
                     <text x={cx} y={chartH - 4} textAnchor="middle" fontSize="10" fill="currentColor">
-                      {v.design_stage || v.eco_num || v.version_label}
+                      <title>{v.design_stage || v.eco_num || v.version_label}</title>
+                      {shortAxisLabel(v.design_stage || v.eco_num || v.version_label)}
                     </text>
                     <text x={cx} y={Math.max(12, cy - 9)} textAnchor="middle" fontSize="10" fill="currentColor">
                       {(v.kpi.setup_wns_ps ?? 0).toFixed(0)}ps
@@ -173,7 +180,7 @@ export function TimingTrendCompare({
               {versions.map(v => (
                 <TableRow key={v.id} className={v.id === currentId ? 'is-selected' : ''}>
                   <TableCell className="tm-mono">
-                    {v.version_label}
+                    <span className="tm-version-label" title={v.version_label}>{v.version_label}</span>
                     {v.id === currentId && <Badge variant="secondary" className="tm-ml">현재</Badge>}
                   </TableCell>
                   <TableCell className={`tm-num tm-mono ${(v.kpi.setup_wns_ps ?? 0) < 0 ? 'tm-val-warn' : 'tm-val-ok'}`}>

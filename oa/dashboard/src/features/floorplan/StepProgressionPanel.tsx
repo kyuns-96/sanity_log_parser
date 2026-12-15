@@ -48,7 +48,7 @@ export function StepProgressionPanel({
       <div className="fp-prog-head">
         <div className="fp-prog-title">
           <strong>물리 단계 · ECO 추이 요약 ({rangeText})</strong>
-          <span>{versionLabel} · {steps.length}개 단계 수집됨</span>
+          <span title={versionLabel}>{versionLabel} · {steps.length}개 단계 수집됨</span>
         </div>
         <button type="button" className="fp-prog-close" aria-label="단계 추이 패널 닫기" onClick={onClose}>
           <X size={14} aria-hidden="true" />

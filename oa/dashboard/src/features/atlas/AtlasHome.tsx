@@ -220,7 +220,7 @@ export default function AtlasHome() {
             )}
           </li>
           <li className={atlas.block ? undefined : 'is-empty'}>{atlas.block?.name || '블록 선택 전'}</li>
-          <li className={atlas.version ? undefined : 'is-empty'}>{atlas.version ? formatVersionLabel(atlas.version) : '버전 선택 전'}{isSelectedPor && <span className="atlas-por-badge"><ShieldCheck size={12} aria-hidden="true" />PoR</span>}</li>
+          <li className={atlas.version ? 'is-version' : 'is-empty'} title={atlas.version ? formatVersionLabel(atlas.version) : undefined}>{atlas.version ? <span className="atlas-selection-version">{formatVersionLabel(atlas.version)}</span> : '버전 선택 전'}{isSelectedPor && <span className="atlas-por-badge"><ShieldCheck size={12} aria-hidden="true" />PoR</span>}</li>
         </ol>
         {atlas.version && <small>{atlas.version.eco_num ? `ECO ${atlas.version.eco_num} · ` : ''}수신 ECO {atlas.version.ecos.filter(Boolean).length}개</small>}
       </div>
@@ -350,13 +350,13 @@ export default function AtlasHome() {
           )}
         </header>
         {!atlas.project ? <p className="atlas-picker-empty">프로젝트를 선택하면 블록이 표시됩니다.</p> : !atlas.project.blocks.length ? <p className="atlas-picker-empty">등록된 블록이 없습니다.</p> : <ul>{atlas.project.blocks.map(block => { const porText = blockPorLabel(block); return <li key={block.id}><button type="button" className="atlas-picker-item" aria-pressed={atlas.block?.id === block.id} onClick={() => select({ projectId: atlas.project!.id, blockId: block.id, versionId: '' })}>
-          <span className="atlas-picker-text"><strong>{block.name}</strong><small>{porText ? `PoR: ${porText} · ` : 'PoR 미지정 · '}버전 {block.versions.length}</small></span><ChevronRight size={16} />
+          <span className="atlas-picker-text"><strong>{block.name}</strong><small className="atlas-picker-meta" title={porText ? `PoR: ${porText}` : undefined}><span>{porText ? `PoR: ${porText}` : 'PoR 미지정'}</span><span>· 버전 {block.versions.length}</span></small></span><ChevronRight size={16} />
         </button></li> })}</ul>}
       </div>
       <div className="atlas-picker-column">
         <header><h2>버전{atlas.block && <span>{atlas.block.versions.length}</span>}</h2>{canWrite && atlas.block && atlas.block.versions.length > 0 && <button type="button" className="atlas-button secondary" disabled={busyAction} onClick={() => setPorOpen(true)}><ShieldCheck size={15} />PoR 지정</button>}</header>
         {!atlas.block ? <p className="atlas-picker-empty">블록을 선택하면 버전이 표시됩니다.</p> : !atlas.block.versions.length ? <p className="atlas-picker-empty">VWP에서 업로드된 버전이 없습니다. VWP에서 데이터를 업로드하면 이곳에 표시되며 PoR을 지정할 수 있습니다.</p> : <ul>{atlas.block.versions.map(version => { const isPor = version.id === selectedPorId; const receivedCount = version.ecos.filter(Boolean).length; return <li key={version.id}><button type="button" className="atlas-picker-item" aria-pressed={atlas.version?.id === version.id} onClick={() => select({ projectId: atlas.project!.id, blockId: atlas.block!.id, versionId: version.id })}>
-          <span className="atlas-picker-text"><strong className="atlas-picker-version">{version.net_ver}<span>{version.revision}</span></strong><small>{version.eco_num ? `ECO ${version.eco_num}${receivedCount ? ` · 수신 ${receivedCount}건` : ''}` : version.layout === 'POST' ? `수신 ECO ${receivedCount}개` : 'ECO 미기록'}</small></span>{isPor && <em className="is-por">PoR</em>}<em>{version.layout}</em>{atlas.version?.id === version.id && <Check size={16} />}
+          <span className="atlas-picker-text" title={formatVersionLabel(version)}><strong className="atlas-picker-version"><span>{version.net_ver}</span><span>{version.revision}</span></strong><small className="atlas-picker-meta">{version.eco_num ? <><span>ECO {version.eco_num}</span>{receivedCount ? <span>· 수신 {receivedCount}건</span> : null}</> : <span>{version.layout === 'POST' ? `수신 ECO ${receivedCount}개` : 'ECO 미기록'}</span>}</small></span>{isPor && <em className="is-por">PoR</em>}<em>{version.layout}</em>{atlas.version?.id === version.id && <Check size={16} />}
         </button></li> })}</ul>}
       </div>
     </section>

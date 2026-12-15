@@ -579,6 +579,7 @@
 }
 
 .tm-ml { margin-left: 6px; }
+.tm-version-label { display: inline-block; max-width: 28rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
 .tm-diff-pills {
   display: flex;

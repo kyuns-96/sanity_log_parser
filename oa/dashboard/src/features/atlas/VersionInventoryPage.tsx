@@ -376,19 +376,22 @@ export default function VersionInventoryPage() {
                       onClick={() => toggleRow(item)}
                     >
                       <td className="px-3 py-2.5 text-muted-foreground">{isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</td>
-                      <td className="px-3 py-2.5 font-medium">{item.block_name}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 font-medium">{item.block_name}</td>
                       <td className="px-3 py-2.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <strong>{item.net_ver}</strong>
-                          <span className="text-muted-foreground">{item.revision}</span>
-                          {item.eco_num && <Badge variant="outline">{item.eco_num}</Badge>}
+                        <div
+                          className="flex max-w-[26rem] flex-wrap items-center gap-1.5"
+                          title={[item.net_ver, item.revision, item.eco_num, item.layout].filter(Boolean).join(' · ')}
+                        >
+                          <strong className="max-w-full truncate">{item.net_ver}</strong>
+                          <span className="max-w-full truncate text-muted-foreground">{item.revision}</span>
+                          {item.eco_num && <Badge variant="outline" className="block max-w-[14rem] truncate">{item.eco_num}</Badge>}
                           <Badge variant="secondary">{item.layout}</Badge>
                           {item.is_por && <Badge className="gap-1"><ShieldCheck size={11} />PoR</Badge>}
                         </div>
                       </td>
                       <td className="px-3 py-2">
                         {item.sanity.total > 0 ? (
-                          <div className="flex flex-wrap items-center gap-1">
+                          <div className="flex items-center gap-1 whitespace-nowrap">
                             <strong>{item.sanity.total}</strong>
                             {item.sanity.pass > 0 && <Badge variant="outline">P {item.sanity.pass}</Badge>}
                             {item.sanity.warn > 0 && <Badge variant="secondary">W {item.sanity.warn}</Badge>}
@@ -478,7 +481,7 @@ export default function VersionInventoryPage() {
                           <span className="text-muted-foreground">—</span>
                         )}
                       </td>
-                      <td className="px-3 py-2 text-muted-foreground">{formatTime(item.latest_activity_at)}</td>
+                      <td className="whitespace-nowrap px-3 py-2 text-muted-foreground">{formatTime(item.latest_activity_at)}</td>
                       <td className="px-3 py-2 text-right" onClick={e => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1">
                           <Button size="sm" variant="ghost" onClick={() => void openScoped(logsPage, item)}>로그<ArrowRight size={12} /></Button>
@@ -494,7 +497,7 @@ export default function VersionInventoryPage() {
                         <td colSpan={10} className="p-3">
                           <div className="space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
-                              <div className="text-xs font-medium">
+                              <div className="min-w-0 flex-1 break-all text-xs font-medium">
                                 {item.block_name} / {item.net_ver} · {item.revision} {item.eco_num ? `(${item.eco_num})` : ''}
                               </div>
                               <div className="flex flex-wrap items-center gap-2">

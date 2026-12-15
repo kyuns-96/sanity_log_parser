@@ -126,7 +126,7 @@ export function TopFloorplanHoverPopover({
       <div className="fp-pop-head">
         <span className={`fp-kind-tag kind-${sb.kind}`}>{kindLabel}</span>
         {sb.mode === 'real_db' && sb.bound_fp_ver && (
-          <span className="fp-pop-flag is-changed">{sb.bound_fp_ver}</span>
+          <span className="fp-pop-flag is-changed is-version" title={sb.bound_fp_ver}>{sb.bound_fp_ver}</span>
         )}
         {sb.locked && (
           <span className="fp-pop-flag is-locked">
