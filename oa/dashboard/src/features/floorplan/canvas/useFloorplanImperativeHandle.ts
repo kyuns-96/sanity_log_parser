@@ -399,7 +399,7 @@ export function useFloorplanImperativeHandle({
       setFlylineState: opts => {
         const ops = canvasOpsRef.current
         if (!ops?.connectivityPackSummary && opts.enabled !== false && !opts.clear) {
-          return { ok: false, detail: '이 버전에 Connectivity (DAFPCON1) 데이터가 없습니다.' }
+          return { ok: false, detail: '이 버전에 통합 Netlist (DAFPNETL) 데이터가 없습니다.' }
         }
         if (opts.clear) ops?.clearFlylines()
         if (opts.enabled !== undefined) setFlylineEnabled(opts.enabled)

@@ -671,6 +671,8 @@ export interface ConnectivityPackSummary {
   design_stage?: string | null
   index_artifact_id: string
   cas_backend?: 'cas_table' | 'design_artifact' | 'temp_fallback'
+  source_kind?: 'verilog' | 'def'
+  has_coords?: boolean
   include_clock_nets?: boolean
   high_fanout_threshold?: number
   chunk_count: number

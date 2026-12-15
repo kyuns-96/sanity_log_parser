@@ -30,6 +30,7 @@ from common.circuit.sdc_parser import (
     unpack_sdc_frame,
 )
 from common.circuit.storage_keys import CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name, sdc_index_view_name
+from common.floorplan.net_route_pack import unpack_cas_chunk_batch
 from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
 from common.floorplan.artifact_store import insert_design_artifact_row, resolve_floorplan_scope
 
@@ -51,13 +52,17 @@ class _CircuitScopeBase(BaseModel):
 
 class CircuitCasMissingInput(_CircuitScopeBase):
     pack_family: CircuitPackFamily
-    sha256_list: list[str] = Field(min_length=1, max_length=4096)
+    sha256_list: list[str] = Field(min_length=1, max_length=100_000)
 
 
 class CircuitCasPartInput(_CircuitScopeBase):
     pack_family: CircuitPackFamily
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     part_no: int = Field(ge=0)
+
+
+class CircuitCasBatchInput(_CircuitScopeBase):
+    pack_family: CircuitPackFamily
 
 
 class CircuitPackIndexInput(_CircuitScopeBase):
@@ -220,6 +225,90 @@ def ingest_circuit_cas_part(
         "sha256": actual_sha,
         "deduplicated": bool(res.get("deduplicated")),
         "byte_length": int(res["byte_length"]),
+    }
+
+
+def ingest_circuit_cas_chunks_batch(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: CircuitCasBatchInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Store a `DAFPBAT1` batch of `DAFPNETL` / `DAFPSDC1` CAS chunks idempotently."""
+    entries = unpack_cas_chunk_batch(raw_bytes)
+    for idx_i, (sha_hex, chunk_payload) in enumerate(entries):
+        if len(chunk_payload) > MAX_CIRCUIT_PART_BYTES:
+            raise DomainError("Circuit pack part exceeds 3.5 MiB limit.", code="file_too_large", status_code=413)
+        try:
+            if body.pack_family == "netlist_pack":
+                _, atype, _ = unpack_netlist_frame(chunk_payload)
+                if atype != NETLIST_ARTIFACT_TYPE_PART:
+                    raise ValueError("Not a DAFPNETL part frame.")
+            else:
+                _, atype, _ = unpack_sdc_frame(chunk_payload)
+                if atype != SDC_ARTIFACT_TYPE_PART:
+                    raise ValueError("Not a DAFPSDC1 part frame.")
+        except ValueError as exc:
+            raise DomainError(f"Batch entry #{idx_i}: {exc}", code="invalid_circuit_pack", status_code=422) from exc
+
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        version=body.version,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+        source_namespace=body.source_namespace,
+    )
+    inserted = 0
+    deduplicated = 0
+    with db.transaction() as conn:
+        for idx_i, (sha_hex, chunk_payload) in enumerate(entries):
+            vname = cas_view_name(body.pack_family, sha_hex)
+            res = insert_design_artifact_row(
+                conn,
+                settings.db_schema,
+                artifact_id=uuid4(),
+                project_id=scope["native_project_id"],
+                block_id=scope["native_block_id"],
+                fp_ver=None,
+                version_id=CAS_SENTINEL,
+                design_stage=CAS_SENTINEL,
+                tool_name="design_atlas_circuit",
+                net_ver=None,
+                revision=None,
+                eco_num=None,
+                layout=None,
+                area_project_id=scope.get("area_project_id"),
+                area_block_id=scope.get("area_block_id"),
+                area_version_id=None,
+                area_upload_id=None,
+                artifact_kind="other",
+                view_name=vname,
+                title=f"Circuit CAS chunk ({body.pack_family})",
+                caption="",
+                metadata={"pack_family": body.pack_family, "cas_chunk": True},
+                original_filename=f"{body.pack_family}_{sha_hex[:12]}.bin",
+                mime_type="application/octet-stream",
+                width_px=None,
+                height_px=None,
+                artifact_bytes=chunk_payload,
+                thumbnail_bytes=None,
+                uploaded_by=actor,
+            )
+            if res.get("deduplicated"):
+                deduplicated += 1
+            else:
+                inserted += 1
+    return {
+        "pack_family": body.pack_family,
+        "chunk_count": len(entries),
+        "inserted_count": inserted,
+        "deduplicated_count": deduplicated,
     }
 
 

@@ -362,6 +362,13 @@ class ElaboratedNetlist:
     hierarchy_counts: dict[str, int]
     logic_kind_counts: dict[str, int]
     cell_master_counts: dict[str, int]
+    # Optional physical layout metadata populated when extracted from DEF+LEF (empty for pure Verilog)
+    source_kind: str = "verilog"
+    die_bbox_um: tuple[float, float, float, float] | None = None
+    clock_nets: set[str] = field(default_factory=set)
+    inst_coords_um: dict[str, tuple[float, float]] = field(default_factory=dict)
+    port_coords_um: dict[str, tuple[float, float]] = field(default_factory=dict)
+    pin_offsets_um: dict[tuple[str, str], tuple[float, float]] = field(default_factory=dict)
 
 
 class _UnionFind:

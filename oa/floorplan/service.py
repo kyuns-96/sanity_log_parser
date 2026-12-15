@@ -39,6 +39,9 @@ from common.design_steps import (
     scoped_view_name,
     strip_step_view_prefix,
 )
+from common.circuit import query_netlist_flylines
+from common.circuit.storage_keys import NETLIST_INDEX_VIEW
+from oa.circuit.service import load_circuit_bundle
 from common.floorplan import (
     ConfluenceAttachment,
     ConfluenceCreateRequest,
@@ -52,18 +55,15 @@ from common.floorplan import (
     NET_ROUTE_TAG_REMOVED,
     Orient,
     PinMarker,
-    ConnectivityGraph,
     ReviewPin,
     TopBusLink,
     build_confluence_storage_xhtml,
     drop_legacy_top_bus_links,
     build_standalone_review_html,
     check_placement_collisions,
-    decode_connectivity_index_artifact,
     decode_net_route_chunk,
     decode_net_route_chunk_into_arrays,
     decode_net_route_index_artifact,
-    decompress_connectivity_chunk_raw,
     decompress_net_route_chunk_raw,
     diff_net_route_indices,
     diff_net_routes_from_chunks,
@@ -73,7 +73,6 @@ from common.floorplan import (
     is_macro_modified,
     pack_net_route_render_binary,
     parse_confluence_parent_config,
-    query_connectivity_flylines,
     read_cas_chunk_bytes,
     reject_raw_def_or_lef,
     render_scene_png,
@@ -285,7 +284,7 @@ class ConfluencePublishOptionsInput(BaseModel):
 
 
 _INTERNAL_PACK_VIEW_REGEX = (
-    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|pmk_pack|cts_pack|routing_pack|net_route_pack|connectivity_pack|cas_chunk):"
+    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|pmk_pack|cts_pack|routing_pack|net_route_pack|circuit_netlist_pack|circuit_sdc_pack|cas_chunk):"
 )
 
 
@@ -1379,7 +1378,7 @@ def get_version_detail(
             "cts_pack": p.get("cts_pack"),
             "routing_pack": p.get("routing_pack"),
             "net_route_pack": p.get("net_route_pack"),
-            "connectivity_pack": p.get("connectivity_pack"),
+            "connectivity_pack": _resolve_unified_netlist_pack_summary(conn, schema, fp_row),
             "sibling_steps": sibling_steps,
             "attachments": attachments,
             "review": review or {
@@ -2009,83 +2008,100 @@ def _load_net_route_index_for_fp(conn: Any, schema: str, fp_row: dict[str, Any])
     return decoded_idx, native_pid, native_bid
 
 
-_CONNECTIVITY_GRAPH_CACHE_MAX_ITEMS = 8
-_CONNECTIVITY_GRAPH_CACHE_MAX_BYTES = _env_mib("FLOORPLAN_CONNECTIVITY_CACHE_MIB", 384, min_mib=32, max_mib=2048)
-_connectivity_graph_cache: OrderedDict[tuple[str, str], ConnectivityGraph] = OrderedDict()
-_connectivity_graph_cache_bytes = 0
-_connectivity_graph_cache_lock = threading.Lock()
+def _resolve_unified_netlist_pack_summary(conn: Any, schema: str, fp_row: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve the active unified `DAFPNETL` netlist pack summary for a Floorplan version scope.
 
-
-def _load_connectivity_graph_for_fp(conn: Any, schema: str, fp_row: dict[str, Any]) -> ConnectivityGraph:
-    global _connectivity_graph_cache_bytes
-    p = fp_row["payload"] or {}
-    connp = p.get("connectivity_pack")
-    if not isinstance(connp, dict) or not connp.get("index_artifact_id"):
-        raise DomainError(
-            "No DAFPCON1 connectivity pack is attached to this floorplan version.",
-            code="connectivity_pack_not_found",
-            status_code=404,
-        )
-    idx_uid = UUID(str(connp["index_artifact_id"]))
+    Works identically whether the netlist pack was uploaded from DEF+LEF (`vwp.floorplan`) or
+    from Gate-level Verilog (`vwp.circuit`).
+    """
+    p = fp_row.get("payload") or {}
     native_pid = str(p.get("native_project_id") or fp_row["project_id"])
     native_bid = str(p.get("native_block_id") or fp_row["block_id"])
-    cache_key = (schema, str(idx_uid))
+    native_vid = str(p.get("native_version_id") or p.get("artifact_version_id") or "")
+    net_ver = p.get("net_ver") or p.get("linked_net_ver")
+    revision = p.get("revision") or p.get("linked_revision")
+    layout = p.get("layout") or p.get("linked_layout")
 
-    with _connectivity_graph_cache_lock:
-        cached = _connectivity_graph_cache.get(cache_key)
-        if cached is not None:
-            _connectivity_graph_cache.move_to_end(cache_key)
-            return cached
-
-    idx_bytes: bytes | None = None
+    row: dict[str, Any] | None = None
     if _artifact_table_exists(conn, schema):
         tbl = sql.Identifier(schema, "di_design_artifact")
-        arow = conn.execute(
-            sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
-            (idx_uid,),
+        if native_vid:
+            row = conn.execute(
+                sql.SQL(
+                    "SELECT id, metadata, byte_length FROM {} "
+                    "WHERE project_id=%s AND block_id=%s AND version_id=%s "
+                    "AND artifact_kind='other' AND view_name=%s AND state='active' "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ).format(tbl),
+                (native_pid, native_bid, native_vid, NETLIST_INDEX_VIEW),
+            ).fetchone()
+        if row is None and net_ver and revision:
+            clauses = [
+                "project_id=%s", "block_id=%s", "artifact_kind='other'",
+                "view_name=%s", "state='active'", "net_ver=%s", "revision=%s",
+            ]
+            params: list[Any] = [native_pid, native_bid, NETLIST_INDEX_VIEW, str(net_ver), str(revision)]
+            if layout:
+                clauses.append("layout=%s")
+                params.append(str(layout))
+            row = conn.execute(
+                sql.SQL("SELECT id, metadata, byte_length FROM {} WHERE " + " AND ".join(clauses) + " ORDER BY created_at DESC LIMIT 1").format(tbl),
+                tuple(params),
+            ).fetchone()
+    if row is None and is_temp_fallback_enabled():
+        tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+        trow = conn.execute(
+            sql.SQL(
+                "SELECT id, payload FROM {} "
+                "WHERE record_type='fp_temp_artifact' AND state='active' "
+                "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                "AND payload->>'artifact_kind'='other' AND payload->>'view_name'=%s "
+                "ORDER BY created_at DESC LIMIT 1"
+            ).format(tr_tbl),
+            (native_pid, native_bid, NETLIST_INDEX_VIEW),
         ).fetchone()
-        if arow and arow.get("artifact_bytes"):
-            idx_bytes = bytes(arow["artifact_bytes"])
-    if idx_bytes is None:
-        trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
-        if trow and trow.get("state") == "active" and trow.get("artifact_bytes"):
-            idx_bytes = bytes(trow["artifact_bytes"])
-    if idx_bytes is None:
-        raise DomainError("Connectivity pack index artifact not found.", code="connectivity_pack_not_found", status_code=404)
-
-    decoded_idx = decode_connectivity_index_artifact(idx_bytes)
-    chunk_shas = [ck.sha256 for ck in decoded_idx.chunks]
-    framed_map = read_cas_chunk_bytes(
-        conn,
-        schema,
-        project_id=native_pid,
-        block_id=native_bid,
-        pack_family="connectivity",
-        sha256_hexes=chunk_shas,
-    ) if chunk_shas else {}
-
-    ordered_frames = [framed_map[sh] for sh in chunk_shas if sh in framed_map]
-    if len(ordered_frames) >= 4:
-        pool = _get_net_route_pool()
-        raw_bodies = list(pool.map(decompress_connectivity_chunk_raw, ordered_frames))
-    else:
-        raw_bodies = [decompress_connectivity_chunk_raw(fb) for fb in ordered_frames]
-
-    graph = ConnectivityGraph.from_raw_chunks(decoded_idx, raw_bodies)
-    with _connectivity_graph_cache_lock:
-        prev = _connectivity_graph_cache.pop(cache_key, None)
-        if prev is not None:
-            _connectivity_graph_cache_bytes -= prev.approx_bytes
-        _connectivity_graph_cache[cache_key] = graph
-        _connectivity_graph_cache.move_to_end(cache_key)
-        _connectivity_graph_cache_bytes += graph.approx_bytes
-        while (
-            len(_connectivity_graph_cache) > _CONNECTIVITY_GRAPH_CACHE_MAX_ITEMS
-            or (len(_connectivity_graph_cache) > 1 and _connectivity_graph_cache_bytes > _CONNECTIVITY_GRAPH_CACHE_MAX_BYTES)
-        ):
-            _, evicted = _connectivity_graph_cache.popitem(last=False)
-            _connectivity_graph_cache_bytes -= evicted.approx_bytes
-    return graph
+        if trow:
+            tp = trow.get("payload") or {}
+            row = {
+                "id": trow["id"],
+                "metadata": tp.get("metadata") or {},
+                "byte_length": int(tp.get("byte_length") or 0),
+            }
+    if row is None:
+        return None
+    meta = row.get("metadata") or {}
+    if not isinstance(meta, dict):
+        return None
+    s = meta.get("summary") or {}
+    if not isinstance(s, dict):
+        s = {}
+    lks = s.get("logic_kind_counts") if isinstance(s.get("logic_kind_counts"), dict) else {}
+    inst_cnt = int(s.get("instance_count") or 0)
+    port_cnt = int(s.get("port_count") or 0)
+    macro_cnt = int(lks.get("MACRO") or 0)
+    ff_cnt = int(lks.get("FF") or 0)
+    lat_cnt = int(lks.get("LATCH") or 0)
+    std_cnt = max(0, inst_cnt - macro_cnt - ff_cnt - lat_cnt)
+    return {
+        "pack_id": str(meta.get("pack_id") or ""),
+        "format_version": int(meta.get("format_version") or 2),
+        "design_stage": p.get("design_stage"),
+        "index_artifact_id": str(row["id"]),
+        "source_kind": str(s.get("source_kind") or "verilog"),
+        "has_coords": bool(s.get("has_coords")),
+        "chunk_count": int(meta.get("part_count") or 0),
+        "net_count": int(s.get("net_count") or 0),
+        "node_count": inst_cnt + port_cnt,
+        "macro_count": macro_cnt,
+        "ff_count": ff_cnt,
+        "lat_count": lat_cnt,
+        "std_count": std_cnt,
+        "port_count": port_cnt,
+        "pin_conn_count": int(s.get("pin_connection_count") or 0),
+        "compressed_bytes": int(row.get("byte_length") or 0),
+        "raw_bytes": 0,
+        "total_bytes": int(row.get("byte_length") or 0),
+    }
 
 
 def query_version_connectivity_flylines(
@@ -2093,16 +2109,47 @@ def query_version_connectivity_flylines(
     fp_version_id: UUID,
     body: QueryConnectivityFlylinesInput,
 ) -> dict[str, Any]:
-    """Server-side on-demand Data Flyline query over cached `DAFPCON1` bipartite CSR graph."""
+    """Server-side on-demand Data Flyline query over shared unified `DAFPNETL` NetlistGraph."""
     schema = service.db.raw.settings.db_schema
+    scene_fallback: dict[str, Any] | None = None
     with service.db.connect() as conn:
         fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
         proj = service.db.record(conn, fp_row["project_id"], kind="project")
         service.authorize(conn, proj, write=False)
-        graph = _load_connectivity_graph_for_fp(conn, schema, fp_row)
+        p = fp_row["payload"] or {}
+        native_pid = str(p.get("native_project_id") or fp_row["project_id"])
+        native_bid = str(p.get("native_block_id") or fp_row["block_id"])
+        native_vid = str(p.get("native_version_id") or p.get("artifact_version_id") or "")
+        bundle = load_circuit_bundle(
+            conn,
+            schema,
+            project_id=native_pid,
+            block_id=native_bid,
+            version_id=native_vid,
+            net_ver=p.get("net_ver") or p.get("linked_net_ver"),
+            revision=p.get("revision") or p.get("linked_revision"),
+            layout=p.get("layout") or p.get("linked_layout"),
+        )
+        if bundle.netlist_graph is None:
+            raise DomainError(
+                "No unified DAFPNETL netlist pack is attached to this floorplan version.",
+                code="connectivity_pack_not_found",
+                status_code=404,
+            )
+        if not bundle.netlist_graph.has_coords and p.get("master_artifact_id"):
+            master_aid = UUID(str(p["master_artifact_id"]))
+            if _artifact_table_exists(conn, schema):
+                tbl = sql.Identifier(schema, "di_design_artifact")
+                arow = conn.execute(sql.SQL("SELECT metadata FROM {} WHERE id=%s").format(tbl), (master_aid,)).fetchone()
+                if arow and isinstance(arow.get("metadata"), dict):
+                    scene_fallback = arow["metadata"]
+            if scene_fallback is None:
+                trow = temp_get_artifact(conn, schema, master_aid, include_bytes=False)
+                if trow and isinstance(trow.get("metadata"), dict):
+                    scene_fallback = trow["metadata"]
 
-    return query_connectivity_flylines(
-        graph,
+    return query_netlist_flylines(
+        bundle.netlist_graph,
         targets=body.targets,
         mode=body.mode,
         direction=body.direction,
@@ -2114,6 +2161,7 @@ def query_version_connectivity_flylines(
         endpoint_kinds=body.endpoint_kinds,
         min_distance_um=body.min_distance_um,
         bundle_by_module=body.bundle_by_module,
+        scene=scene_fallback,
     )
 
 

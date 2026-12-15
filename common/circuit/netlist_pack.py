@@ -1,15 +1,24 @@
-"""Compact Binary Netlist Connectivity Pack (`DAFPNETL` v1) & In-Memory Graph Engine.
+"""Unified CDC/CAS Netlist Connectivity Pack (`DAFPNETL` v2) & In-Memory Graph Engine.
 
-Architecture:
-- Follows Design Atlas's Zero-DDL artifact & CAS chunk contract: every index or binary part
-  is framed with `<8sHHI` (`DAFPNETL`, format_version=1, artifact_type, body_length) and
-  strictly <= 3.5 MiB so it stores seamlessly in `di_design_artifact` (`artifact_kind='other'`).
-- Compresses large gate-level netlists via:
-  1. Lexicographic sorting + front-coding + zlib for instance & net names (`strings` parts)
-  2. Integer string interning (u32 IDs) for cell masters, pin names, and hierarchies
-  3. Compact CSR (Compressed Sparse Row) arrays for bidirectional pin↔net connectivity
-- Exposes `NetlistGraph` for O(1)/O(log N) object lookup, glob search, and fast fanin/fanout
-  cone slicing on the OA server.
+Single Source of Truth for BOTH:
+1. **GCA Schematic / SDC / AI Cone Analysis** (`oa/circuit/` — gate logic kinds, pin roles,
+   cell masters, constant propagation, clock/control tracing).
+2. **Floorplan Review Data Flyline** (`oa/floorplan/` — Memory/FF/Latch/Combi/Port fanin/fanout
+   through combinational logic, macro pin edge offsets, live drag/orient updates).
+
+Architecture (Zero Sequential Global IDs — ECO-friendly CDC + CAS Dedup):
+- Every index or binary part is framed with `<8sHHI` (`DAFPNETL`, format_version=2, artifact_type,
+  body_length) and strictly <= 3.5 MiB so it stores seamlessly in `di_design_artifact`
+  (`artifact_kind='other'`, `view_name='cas_chunk:netlist_pack:<sha256>'`).
+- **Part `meta`**: compact JSON+zlib metadata (`top_module`, `source_kind`, optional `die_bbox_um`,
+  top-level ports with optional coordinates).
+- **Parts `cdc_chunk`**: nets are sorted lexicographically by UTF-8 `net_name` and cut at
+  deterministic Content-Defined Chunking (CDC, `blake2b(net_name)`) boundaries (48 KiB..768 KiB raw).
+  Each chunk is completely self-contained with its own local master/pin/instance tables (front-coded),
+  per-net sorted delta-varint connections, and optional quantized coordinates (`u16 x_q, y_q`) +
+  macro pin offsets (`svarint dx_q, dy_q`) when extracted from DEF+LEF.
+  Small ECO edits only alter the few chunks covering modified hierarchies; unchanged chunks keep
+  identical SHA-256 hashes and are reused across versions via CAS.
 """
 from __future__ import annotations
 
@@ -18,14 +27,23 @@ from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
 import fnmatch
-from hashlib import sha256
+from hashlib import blake2b, sha256
 import json
+import math
 import struct
-from typing import Any, Callable, Literal
+import sys
+from typing import Any, Callable, Literal, Sequence
 import zlib
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from common.floorplan._pack_common import (
+    decode_svarints as _decode_svarints,
+    decode_uvarints as _decode_uvarints,
+    encode_svarints as _encode_svarints,
+    encode_uvarints as _encode_uvarints,
+)
+from common.floorplan.cts_pack import dequantize_coord_u16, quantize_coord_u16
 from .cell_meta import (
     CODE_TO_LOGIC_KIND,
     CODE_TO_PIN_DIR,
@@ -35,31 +53,52 @@ from .cell_meta import (
     PIN_ROLE_TO_CODE,
 )
 from .storage_keys import CIRCUIT_FRAME_HEADER_SIZE, pack_circuit_frame, unpack_circuit_frame
-from .verilog_parser import ElaboratedNetlist
+from .verilog_parser import ElaboratedInstance, ElaboratedNetlist
 
 NETLIST_PACK_MAGIC = b"DAFPNETL"
 NETLIST_PACK_HEADER_SIZE = CIRCUIT_FRAME_HEADER_SIZE
 NETLIST_PACK_FORMAT = "design-atlas.circuit-netlist"
-NETLIST_PACK_FORMAT_VERSION = 1
+NETLIST_PACK_FORMAT_VERSION = 2
 
 NETLIST_ARTIFACT_TYPE_INDEX = 1
 NETLIST_ARTIFACT_TYPE_PART = 2
 MAX_PART_BYTES = 3_400_000  # strictly <= 3.5 MiB artifact budget
 
+CDC_CHUNK_BODY_MAGIC = b"NLC2"
+CDC_CHUNK_BODY_VERSION = 2
+# magic(4), ver(u16), flags(u16), net_count(u32), inst_count(u32), conn_count(u32)
+CDC_CHUNK_HEADER = struct.Struct("<4sHHIII")
+CDC_FLAG_HAS_COORDS = 1
+CDC_FLAG_HAS_PIN_OFFSETS = 2
+
+# Net flag bits (u8)
+NET_FLAG_CLOCK = 1
+NET_FLAG_CONST_SHIFT = 1  # 2 bits: 0=unknown(-1), 1=const0, 2=const1
+
+# CDC target chunk raw size estimates
+CDC_MIN_CHUNK_RAW_BYTES = 48 * 1024
+CDC_TARGET_CHUNK_RAW_BYTES = 192 * 1024
+CDC_MAX_CHUNK_RAW_BYTES = 768 * 1024
+
 
 class NetlistPartRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
     part_no: int = Field(ge=0)
-    kind: Literal["meta", "inst_names", "net_names", "cells", "csr"]
+    kind: Literal["meta", "cdc_chunk", "orphans"]
     chunk_index: int = Field(ge=0)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     byte_length: int = Field(ge=1, le=3_670_016)
     raw_byte_length: int = Field(ge=1)
+    net_count: int = Field(default=0, ge=0)
+    first_net: str = Field(default="", max_length=2048)
+    last_net: str = Field(default="", max_length=2048)
 
 
 class NetlistPackSummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
     top_module: str
+    source_kind: Literal["verilog", "def"] = "verilog"
+    has_coords: bool = False
     instance_count: int = Field(ge=0)
     net_count: int = Field(ge=0)
     port_count: int = Field(ge=0)
@@ -75,10 +114,11 @@ class NetlistPackSummary(BaseModel):
 class NetlistPackIndex(BaseModel):
     model_config = ConfigDict(extra="forbid")
     format: Literal["design-atlas.circuit-netlist"] = NETLIST_PACK_FORMAT
-    format_version: Literal[1] = NETLIST_PACK_FORMAT_VERSION
+    format_version: Literal[2] = NETLIST_PACK_FORMAT_VERSION
     pack_id: str = Field(min_length=1, max_length=128)
     design_stage: str = ""
     source_label: str = ""
+    die_bbox_um: tuple[float, float, float, float] | None = None
     summary: NetlistPackSummary
     parts: list[NetlistPartRef]
 
@@ -96,119 +136,155 @@ def unpack_netlist_frame(raw: bytes) -> tuple[int, int, bytes]:
     )
 
 
-def _encode_front_coded_strings(items: list[str]) -> bytes:
-    """Front-code a sorted list of UTF-8 strings into compact bytes."""
-    buf = bytearray()
-    buf.extend(struct.pack("<I", len(items)))
+def _arr_to_le_bytes(arr: array) -> bytes:
+    if sys.byteorder != "little" and arr.itemsize > 1:
+        cp = array(arr.typecode, arr)
+        cp.byteswap()
+        return cp.tobytes()
+    return arr.tobytes()
+
+
+def _arr_from_le_bytes(typecode: str, raw: memoryview | bytes) -> array:
+    arr = array(typecode)
+    arr.frombytes(raw)
+    if sys.byteorder != "little" and arr.itemsize > 1:
+        arr.byteswap()
+    return arr
+
+
+def _read_uvarint(buf: memoryview | bytes, pos: int) -> tuple[int, int]:
+    val = 0
+    shift = 0
+    n = len(buf)
+    while pos < n:
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if b < 0x80:
+            return val, pos
+        shift += 7
+        if shift > 63:
+            raise ValueError("Corrupted varint in DAFPNETL stream.")
+    raise ValueError("Truncated varint in DAFPNETL stream.")
+
+
+def _encode_uvarint_single(v: int) -> bytes:
+    out = bytearray()
+    while v >= 0x80:
+        out.append((v & 0x7F) | 0x80)
+        v >>= 7
+    out.append(v)
+    return bytes(out)
+
+
+def _encode_front_coded_strings(items: Sequence[str]) -> bytes:
+    out = bytearray()
     prev = b""
     for s in items:
         cur = s.encode("utf-8")
-        # Compute shared prefix up to 65535 bytes
-        max_p = min(len(prev), len(cur), 65535)
+        limit = min(len(prev), len(cur))
         p = 0
-        while p < max_p and prev[p] == cur[p]:
+        while p < limit and prev[p] == cur[p]:
             p += 1
         suffix = cur[p:]
-        buf.extend(struct.pack("<HH", p, min(len(suffix), 65535)))
-        if len(suffix) >= 65535:
-            # Extremely long name fallback: write full length as u32
-            buf[-2:] = b"\xff\xff"
-            buf.extend(struct.pack("<I", len(suffix)))
-        buf.extend(suffix)
+        v = p
+        while v >= 0x80:
+            out.append((v & 0x7F) | 0x80)
+            v >>= 7
+        out.append(v)
+        v = len(suffix)
+        while v >= 0x80:
+            out.append((v & 0x7F) | 0x80)
+            v >>= 7
+        out.append(v)
+        out.extend(suffix)
         prev = cur
-    return bytes(buf)
+    return bytes(out)
 
 
-def _decode_front_coded_strings(raw: bytes) -> list[str]:
-    if len(raw) < 4:
-        return []
-    (count,) = struct.unpack_from("<I", raw, 0)
-    off = 4
+def _decode_front_coded_strings(buf: memoryview | bytes, pos: int, count: int) -> tuple[list[str], int]:
     out: list[str] = []
     prev = b""
+    n = len(buf)
     for _ in range(count):
-        prefix_len, suffix_len = struct.unpack_from("<HH", raw, off)
-        off += 4
-        if suffix_len == 65535:
-            (suffix_len,) = struct.unpack_from("<I", raw, off)
-            off += 4
-        cur = prev[:prefix_len] + raw[off : off + suffix_len]
-        off += suffix_len
-        out.append(cur.decode("utf-8"))
+        plen, pos = _read_uvarint(buf, pos)
+        slen, pos = _read_uvarint(buf, pos)
+        if plen > len(prev) or pos + slen > n:
+            raise ValueError("Corrupted front-coded string in DAFPNETL stream.")
+        cur = prev[:plen] + bytes(buf[pos : pos + slen])
+        pos += slen
+        out.append(cur.decode("utf-8", "replace"))
         prev = cur
-    return out
+    return out, pos
 
 
-def _split_and_compress_chunks(
-    kind: Literal["meta", "inst_names", "net_names", "cells", "csr"],
-    raw_bytes: bytes,
-    start_part_no: int,
-) -> tuple[list[NetlistPartRef], list[bytes]]:
-    """Compress raw bytes into <= MAX_PART_BYTES framed parts (splitting raw payload if needed)."""
-    compressed = zlib.compress(raw_bytes, level=6)
-    if len(compressed) + NETLIST_PACK_HEADER_SIZE <= MAX_PART_BYTES:
-        frame = pack_netlist_frame(NETLIST_ARTIFACT_TYPE_PART, compressed)
-        ref = NetlistPartRef(
-            part_no=start_part_no,
-            kind=kind,
-            chunk_index=0,
-            sha256=sha256(frame).hexdigest(),
-            byte_length=len(frame),
-            raw_byte_length=len(raw_bytes),
-        )
-        return [ref], [frame]
+def _encode_string_table(items: Sequence[str]) -> bytes:
+    out = bytearray()
+    out.extend(_encode_uvarint_single(len(items)))
+    for s in items:
+        b = s.encode("utf-8")
+        out.extend(_encode_uvarint_single(len(b)))
+        out.extend(b)
+    return bytes(out)
 
-    # Split raw stream into safe pieces so each compressed frame stays well under 3.5 MiB
-    slice_size = 6_000_000
-    refs: list[NetlistPartRef] = []
-    frames: list[bytes] = []
-    pno = start_part_no
-    cidx = 0
-    off = 0
-    while off < len(raw_bytes):
-        piece = raw_bytes[off : off + slice_size]
-        comp = zlib.compress(piece, level=6)
-        while len(comp) + NETLIST_PACK_HEADER_SIZE > MAX_PART_BYTES and len(piece) > 65536:
-            piece = piece[: len(piece) // 2]
-            comp = zlib.compress(piece, level=6)
-        frame = pack_netlist_frame(NETLIST_ARTIFACT_TYPE_PART, comp)
-        refs.append(
-            NetlistPartRef(
-                part_no=pno,
-                kind=kind,
-                chunk_index=cidx,
-                sha256=sha256(frame).hexdigest(),
-                byte_length=len(frame),
-                raw_byte_length=len(piece),
-            )
-        )
-        frames.append(frame)
-        off += len(piece)
-        pno += 1
-        cidx += 1
-    return refs, frames
+
+def _decode_string_table(buf: memoryview | bytes, pos: int) -> tuple[list[str], int]:
+    count, pos = _read_uvarint(buf, pos)
+    if count > 4_000_000:
+        raise ValueError("DAFPNETL string table exceeds limit.")
+    out: list[str] = []
+    n = len(buf)
+    for _ in range(count):
+        slen, pos = _read_uvarint(buf, pos)
+        if pos + slen > n:
+            raise ValueError("Truncated string table in DAFPNETL stream.")
+        out.append(bytes(buf[pos : pos + slen]).decode("utf-8", "replace"))
+        pos += slen
+    return out, pos
+
+
+def _should_cut_netlist_chunk(net_name: str, current_raw_bytes: int) -> bool:
+    """Deterministic CDC cut on net boundaries so small ECOs only alter local chunks."""
+    if current_raw_bytes >= CDC_MAX_CHUNK_RAW_BYTES:
+        return True
+    if current_raw_bytes < CDC_MIN_CHUNK_RAW_BYTES:
+        return False
+    h = int.from_bytes(blake2b(net_name.encode("utf-8"), digest_size=8).digest(), "little")
+    if current_raw_bytes < CDC_TARGET_CHUNK_RAW_BYTES:
+        return (h & 0x3FF) == 0
+    return (h & 0xFF) == 0
+
+
+def _quantize_delta(delta_um: float, span_um: float) -> int:
+    if span_um <= 1e-6 or abs(delta_um) < 1e-6:
+        return 0
+    return int(round((delta_um / span_um) * 65535.0))
 
 
 @dataclass(frozen=True)
 class PinEndpoint:
     is_port: bool
-    node_id: int  # inst_id if not is_port, else port_id
+    node_id: int  # inst_id or port_id
     pin_name: str
-    direction: str
-    role: str
+    direction: str  # INPUT / OUTPUT / INOUT / UNKNOWN
+    role: str  # DATA_IN / DATA_OUT / CLOCK / SELECT / ENABLE / RESET / ...
     net_id: int
 
 
 @dataclass(frozen=True)
 class ResolvedTarget:
-    kind: Literal["pin", "instance", "port", "net"]
-    node_id: int  # inst_id for pin/instance, port_id for port, net_id for net
+    kind: Literal["pin", "instance", "net", "port"]
+    node_id: int  # inst_id, net_id, or port_id
     pin_name: str | None = None
     canonical_name: str = ""
 
 
 class NetlistGraph:
-    """In-memory indexed netlist graph decoded from `DAFPNETL` v1 pack."""
+    """In-memory indexed netlist graph decoded from `DAFPNETL` v2 CDC pack.
+
+    Supports both GCA Schematic cone analysis and Floorplan Data Flyline queries from a single
+    shared in-memory instance.
+    """
 
     def __init__(
         self,
@@ -231,6 +307,15 @@ class NetlistGraph:
         inst_pin_net_ids: array,  # I
         net_const_vals: array,  # b (-1 unknown, 0, 1)
         summary: NetlistPackSummary,
+        source_kind: str = "verilog",
+        die_bbox_um: tuple[float, float, float, float] | None = None,
+        has_coords: bool = False,
+        inst_x_um: array | None = None,  # f
+        inst_y_um: array | None = None,  # f
+        port_x_um: array | None = None,  # f
+        port_y_um: array | None = None,  # f
+        net_is_clock: bytearray | None = None,
+        pin_offsets_um: dict[tuple[int, int], tuple[float, float]] | None = None,  # (inst_id, pin_name_id) -> (dx, dy)
     ) -> None:
         self.top_module = top_module
         self.masters = masters
@@ -251,10 +336,22 @@ class NetlistGraph:
         self.net_const_vals = net_const_vals
         self.summary = summary
 
+        # Physical metadata (populated for DEF-sourced packs; optional for Verilog)
+        self.source_kind = source_kind
+        self.die_bbox_um = die_bbox_um
+        self.has_coords = has_coords
+        self.inst_x_um = inst_x_um if inst_x_um is not None else array("f")
+        self.inst_y_um = inst_y_um if inst_y_um is not None else array("f")
+        self.port_x_um = port_x_um if port_x_um is not None else array("f")
+        self.port_y_um = port_y_um if port_y_um is not None else array("f")
+        self.net_is_clock = net_is_clock if net_is_clock is not None else bytearray(len(net_names))
+        self.pin_offsets_um = pin_offsets_um if pin_offsets_um is not None else {}
+
         # Fast lookup dictionaries (built once on load)
         self._port_index: dict[str, int] = {name: i for i, name in enumerate(port_names)}
+        self._pin_name_to_id: dict[str, int] = {name: i for i, name in enumerate(pin_names)}
 
-        # Build net -> drivers / loads adjacency lazily or up front
+        # Build net -> drivers / loads adjacency up front
         n_nets = len(net_names)
         drivers: list[list[tuple[bool, int, str, str, str]]] = [[] for _ in range(n_nets)]
         loads: list[list[tuple[bool, int, str, str, str]]] = [[] for _ in range(n_nets)]
@@ -293,14 +390,22 @@ class NetlistGraph:
         self._net_drivers = drivers
         self._net_loads = loads
 
-    def inst_logic_kind(self, inst_id: int) -> str:
-        return CODE_TO_LOGIC_KIND.get(int(self.inst_logic_kinds[inst_id]), "UNKNOWN")
-
     def inst_master(self, inst_id: int) -> str:
         return self.masters[int(self.inst_master_ids[inst_id])]
 
+    def inst_logic_kind(self, inst_id: int) -> str:
+        return CODE_TO_LOGIC_KIND.get(int(self.inst_logic_kinds[inst_id]), "UNKNOWN")
+
     def inst_hier(self, inst_id: int) -> str:
         return self.hierarchies[int(self.inst_hier_ids[inst_id])]
+
+    def inst_pin_offset_um(self, inst_id: int, pin_name: str) -> tuple[float, float]:
+        if not self.pin_offsets_um or not pin_name:
+            return 0.0, 0.0
+        pid = self._pin_name_to_id.get(pin_name)
+        if pid is None:
+            return 0.0, 0.0
+        return self.pin_offsets_um.get((inst_id, pid), (0.0, 0.0))
 
     def inst_pins(self, inst_id: int) -> list[PinEndpoint]:
         s = int(self.inst_pin_offsets[inst_id])
@@ -358,7 +463,6 @@ class NetlistGraph:
             return None
         if q.startswith("\\"):
             q = q[1:].strip()
-        # Strip optional leading top_module/ prefix
         candidates = [q]
         if q.startswith(self.top_module + "/"):
             candidates.append(q[len(self.top_module) + 1 :])
@@ -366,12 +470,10 @@ class NetlistGraph:
             candidates.append(q.lstrip("/"))
 
         for cand in candidates:
-            # 1. Exact port match
             pid = self.find_port_id(cand)
             if pid is not None:
                 return ResolvedTarget(kind="port", node_id=pid, pin_name=self.port_names[pid], canonical_name=self.port_names[pid])
 
-            # 2. Exact instance/pin match (split at last '/')
             if "/" in cand:
                 inst_part, pin_part = cand.rsplit("/", 1)
                 iid = self.find_inst_id(inst_part)
@@ -384,20 +486,16 @@ class NetlistGraph:
                                 pin_name=ep.pin_name,
                                 canonical_name=f"{self.inst_names[iid]}/{ep.pin_name}",
                             )
-                    # Instance matched even if pin wasn't explicit
                     return ResolvedTarget(kind="instance", node_id=iid, canonical_name=self.inst_names[iid])
 
-            # 3. Exact instance match
             iid = self.find_inst_id(cand)
             if iid is not None:
                 return ResolvedTarget(kind="instance", node_id=iid, canonical_name=self.inst_names[iid])
 
-            # 4. Exact net match
             nid = self.find_net_id(cand)
             if nid is not None:
                 return ResolvedTarget(kind="net", node_id=nid, canonical_name=self.net_names[nid])
 
-        # 5. Suffix/partial fallback (e.g., GCA object without top prefix or slightly different hier)
         low = q.lower()
         if "/" in q:
             inst_part, pin_part = q.rsplit("/", 1)
@@ -471,6 +569,221 @@ class NetlistGraph:
         return results
 
 
+def _encode_cdc_chunk(
+    chunk_nets: Sequence[tuple[str, int, list[tuple[str, str, int, int, int]]]],
+    inst_by_name: dict[str, ElaboratedInstance],
+    *,
+    has_coords: bool,
+    has_pin_offsets: bool,
+    die_bbox_um: tuple[float, float, float, float] | None,
+    inst_coords_um: dict[str, tuple[float, float]],
+) -> bytes:
+    """Encode a self-contained `NLC2` CDC chunk with zero global sequential IDs.
+
+    `chunk_nets` entries: `(net_name, net_flags, [(inst_name, pin_name, dir_role_u8, dx_q, dy_q), ...])`.
+    """
+    local_inst_set: set[str] = set()
+    master_set: set[str] = set()
+    pin_set: set[str] = set()
+    for _, _, conns in chunk_nets:
+        for iname, pname, _, _, _ in conns:
+            local_inst_set.add(iname)
+            if pname:
+                pin_set.add(pname)
+
+    local_insts = sorted(local_inst_set)
+    local_inst_idx = {nm: i for i, nm in enumerate(local_insts)}
+    for nm in local_insts:
+        master_set.add(inst_by_name[nm].master)
+
+    local_masters = sorted(master_set)
+    master_idx = {m: i for i, m in enumerate(local_masters)}
+    local_pins = [""] + sorted(pin_set)
+    pin_idx = {p: i for i, p in enumerate(local_pins)}
+
+    inst_master_ids: list[int] = []
+    inst_logic_kinds = bytearray(len(local_insts))
+    inst_x_q = array("H")
+    inst_y_q = array("H")
+
+    x0, y0, x1, y1 = die_bbox_um if die_bbox_um is not None else (0.0, 0.0, 1.0, 1.0)
+    for i, nm in enumerate(local_insts):
+        ei = inst_by_name[nm]
+        inst_master_ids.append(master_idx[ei.master])
+        inst_logic_kinds[i] = LOGIC_KIND_TO_CODE.get(ei.logic_kind, 0) & 0xFF
+        if has_coords:
+            cx, cy = inst_coords_um.get(nm, (x0, y0))
+            inst_x_q.append(quantize_coord_u16(cx, x0, x1))
+            inst_y_q.append(quantize_coord_u16(cy, y0, y1))
+
+    net_names: list[str] = []
+    net_flags = bytearray(len(chunk_nets))
+    net_conn_counts: list[int] = []
+    conn_inst_deltas: list[int] = []
+    conn_pin_ids: list[int] = []
+    conn_dir_roles = bytearray()
+    conn_dx_q: list[int] = []
+    conn_dy_q: list[int] = []
+
+    for ni, (nname, nflag, conns) in enumerate(chunk_nets):
+        net_names.append(nname)
+        net_flags[ni] = nflag & 0xFF
+        # Sort canonically by (local_inst_idx, pin_idx, dir_role, dx_q, dy_q)
+        rows = [
+            (local_inst_idx[iname], pin_idx.get(pname, 0), dr & 0xFF, dx_q, dy_q)
+            for iname, pname, dr, dx_q, dy_q in conns
+        ]
+        rows.sort()
+        net_conn_counts.append(len(rows))
+        prev_iid = 0
+        for iid, pid, dr, dx_q, dy_q in rows:
+            conn_inst_deltas.append(iid - prev_iid)
+            prev_iid = iid
+            conn_pin_ids.append(pid)
+            conn_dir_roles.append(dr)
+            if has_pin_offsets:
+                conn_dx_q.append(dx_q)
+                conn_dy_q.append(dy_q)
+
+    chunk_flags = (CDC_FLAG_HAS_COORDS if has_coords else 0) | (CDC_FLAG_HAS_PIN_OFFSETS if has_pin_offsets else 0)
+    buf = bytearray()
+    buf.extend(
+        CDC_CHUNK_HEADER.pack(
+            CDC_CHUNK_BODY_MAGIC,
+            CDC_CHUNK_BODY_VERSION,
+            chunk_flags,
+            len(net_names),
+            len(local_insts),
+            len(conn_inst_deltas),
+        )
+    )
+    buf.extend(_encode_string_table(local_masters))
+    buf.extend(_encode_string_table(local_pins))
+    buf.extend(_encode_front_coded_strings(local_insts))
+    buf.extend(_encode_uvarints(inst_master_ids))
+    buf.extend(inst_logic_kinds)
+    if has_coords:
+        buf.extend(_arr_to_le_bytes(inst_x_q))
+        buf.extend(_arr_to_le_bytes(inst_y_q))
+    buf.extend(_encode_front_coded_strings(net_names))
+    buf.extend(net_flags)
+    buf.extend(_encode_uvarints(net_conn_counts))
+    buf.extend(_encode_uvarints(conn_inst_deltas))
+    buf.extend(_encode_uvarints(conn_pin_ids))
+    buf.extend(conn_dir_roles)
+    if has_pin_offsets:
+        buf.extend(_encode_svarints(conn_dx_q))
+        buf.extend(_encode_svarints(conn_dy_q))
+    return bytes(buf)
+
+
+def _decode_cdc_chunk(raw: bytes) -> dict[str, Any]:
+    if len(raw) < CDC_CHUNK_HEADER.size:
+        raise ValueError("Truncated DAFPNETL CDC chunk body.")
+    magic, ver, chunk_flags, net_count, inst_count, conn_count = CDC_CHUNK_HEADER.unpack_from(raw, 0)
+    if magic != CDC_CHUNK_BODY_MAGIC or ver != CDC_CHUNK_BODY_VERSION:
+        raise ValueError("Invalid DAFPNETL CDC chunk body header.")
+
+    mv = memoryview(raw)
+    pos = CDC_CHUNK_HEADER.size
+    has_coords = bool(chunk_flags & CDC_FLAG_HAS_COORDS)
+    has_pin_offsets = bool(chunk_flags & CDC_FLAG_HAS_PIN_OFFSETS)
+
+    local_masters, pos = _decode_string_table(mv, pos)
+    local_pins, pos = _decode_string_table(mv, pos)
+    local_insts, pos = _decode_front_coded_strings(mv, pos, inst_count)
+    inst_master_ids, pos = _decode_uvarints(mv, pos, inst_count)
+    if pos + inst_count > len(mv):
+        raise ValueError("Truncated DAFPNETL instance logic kinds.")
+    inst_logic_kinds = bytearray(mv[pos : pos + inst_count])
+    pos += inst_count
+
+    inst_x_q = array("H")
+    inst_y_q = array("H")
+    if has_coords:
+        if pos + inst_count * 4 > len(mv):
+            raise ValueError("Truncated DAFPNETL instance coordinates.")
+        inst_x_q = _arr_from_le_bytes("H", mv[pos : pos + inst_count * 2])
+        pos += inst_count * 2
+        inst_y_q = _arr_from_le_bytes("H", mv[pos : pos + inst_count * 2])
+        pos += inst_count * 2
+
+    net_names, pos = _decode_front_coded_strings(mv, pos, net_count)
+    if pos + net_count > len(mv):
+        raise ValueError("Truncated DAFPNETL net flags.")
+    net_flags = bytearray(mv[pos : pos + net_count])
+    pos += net_count
+
+    net_conn_counts, pos = _decode_uvarints(mv, pos, net_count)
+    conn_inst_deltas, pos = _decode_uvarints(mv, pos, conn_count)
+    conn_pin_ids, pos = _decode_uvarints(mv, pos, conn_count)
+    if pos + conn_count > len(mv):
+        raise ValueError("Truncated DAFPNETL connection dir/roles.")
+    conn_dir_roles = bytearray(mv[pos : pos + conn_count])
+    pos += conn_count
+
+    conn_dx_q: list[int] = []
+    conn_dy_q: list[int] = []
+    if has_pin_offsets:
+        conn_dx_q, pos = _decode_svarints(mv, pos, conn_count)
+        conn_dy_q, pos = _decode_svarints(mv, pos, conn_count)
+
+    # Reconstruct local inst indices from per-net deltas
+    conn_inst_indices = array("I")
+    cursor = 0
+    for ccnt in net_conn_counts:
+        if cursor + ccnt > conn_count:
+            raise ValueError("DAFPNETL connection count overflow.")
+        acc = 0
+        for k in range(ccnt):
+            acc += conn_inst_deltas[cursor + k]
+            if acc >= inst_count:
+                raise ValueError("DAFPNETL connection instance index out of range.")
+            conn_inst_indices.append(acc)
+        cursor += ccnt
+    if cursor != conn_count:
+        raise ValueError("DAFPNETL connection count sum mismatch.")
+
+    return {
+        "has_coords": has_coords,
+        "has_pin_offsets": has_pin_offsets,
+        "local_masters": local_masters,
+        "local_pins": local_pins,
+        "local_insts": local_insts,
+        "inst_master_ids": inst_master_ids,
+        "inst_logic_kinds": inst_logic_kinds,
+        "inst_x_q": inst_x_q,
+        "inst_y_q": inst_y_q,
+        "net_names": net_names,
+        "net_flags": net_flags,
+        "net_conn_counts": net_conn_counts,
+        "conn_inst_indices": conn_inst_indices,
+        "conn_pin_ids": conn_pin_ids,
+        "conn_dir_roles": conn_dir_roles,
+        "conn_dx_q": conn_dx_q,
+        "conn_dy_q": conn_dy_q,
+    }
+
+
+def _pack_part_frame(kind: Literal["meta", "cdc_chunk", "orphans"], chunk_index: int, part_no: int, raw: bytes, *, net_count: int = 0, first_net: str = "", last_net: str = "") -> tuple[NetlistPartRef, bytes]:
+    comp = zlib.compress(raw, level=6)
+    frame = pack_netlist_frame(NETLIST_ARTIFACT_TYPE_PART, comp)
+    if len(frame) > MAX_PART_BYTES + NETLIST_PACK_HEADER_SIZE:
+        raise ValueError(f"DAFPNETL part ({kind} #{chunk_index}) exceeds 3.5 MiB artifact budget ({len(frame)} B).")
+    ref = NetlistPartRef(
+        part_no=part_no,
+        kind=kind,
+        chunk_index=chunk_index,
+        sha256=sha256(frame).hexdigest(),
+        byte_length=len(frame),
+        raw_byte_length=len(raw),
+        net_count=net_count,
+        first_net=first_net,
+        last_net=last_net,
+    )
+    return ref, frame
+
+
 def build_netlist_pack(
     netlist: ElaboratedNetlist,
     *,
@@ -478,92 +791,75 @@ def build_netlist_pack(
     design_stage: str = "",
     source_label: str = "",
 ) -> tuple[bytes, list[bytes], NetlistPackIndex]:
-    """Encode an `ElaboratedNetlist` into framed `DAFPNETL` v1 index + binary parts."""
+    """Encode an `ElaboratedNetlist` (Verilog or DEF+LEF) into framed `DAFPNETL` v2 CDC/CAS pack."""
     sorted_insts = sorted(netlist.instances, key=lambda inst: inst.inst_name)
-    inst_names = [inst.inst_name for inst in sorted_insts]
+    inst_by_name: dict[str, ElaboratedInstance] = {inst.inst_name: inst for inst in sorted_insts}
 
-    net_set: set[str] = set(netlist.net_constants.keys())
-    for _, _, nname in netlist.ports:
-        net_set.add(nname)
-    for inst in sorted_insts:
-        for p in inst.pins:
-            net_set.add(p.net_name)
-    net_names = sorted(net_set)
-    net_to_id = {name: i for i, name in enumerate(net_names)}
+    has_coords = bool(netlist.die_bbox_um and (netlist.inst_coords_um or netlist.port_coords_um))
+    has_pin_offsets = bool(has_coords and netlist.pin_offsets_um)
+    die_bbox = netlist.die_bbox_um
+    span_x = max(die_bbox[2] - die_bbox[0], 1e-6) if die_bbox else 1.0
+    span_y = max(die_bbox[3] - die_bbox[1], 1e-6) if die_bbox else 1.0
 
-    masters = sorted({inst.master for inst in sorted_insts})
-    master_to_id = {m: i for i, m in enumerate(masters)}
+    # Group pin connections by net_name
+    net_conns: dict[str, list[tuple[str, str, int, int, int]]] = defaultdict(list)
+    net_driver_counts: dict[str, int] = defaultdict(int)
+    net_load_counts: dict[str, int] = defaultdict(int)
+    connected_insts: set[str] = set()
+    total_pin_conns = 0
 
-    pin_name_set: set[str] = set()
-    for inst in sorted_insts:
-        for p in inst.pins:
-            pin_name_set.add(p.pin_name)
-    pin_names = sorted(pin_name_set)
-    pin_to_id = {p: i for i, p in enumerate(pin_names)}
-
-    hierarchies = sorted({inst.parent_hier for inst in sorted_insts})
-    hier_to_id = {h: i for i, h in enumerate(hierarchies)}
-
-    sorted_ports = sorted(netlist.ports, key=lambda p: p[0])
-    port_names = [p[0] for p in sorted_ports]
-    port_dirs = array("B", (PIN_DIR_TO_CODE.get(p[1], 0) for p in sorted_ports))
-    port_nets = array("I", (net_to_id[p[2]] for p in sorted_ports))
-
-    inst_master_ids = array("I")
-    inst_logic_kinds = array("B")
-    inst_hier_ids = array("I")
-    inst_pin_offsets = array("I", [0])
-    inst_pin_name_ids = array("I")
-    inst_pin_dir_roles = array("B")
-    inst_pin_net_ids = array("I")
-
-    net_driver_counts = [0] * len(net_names)
-    net_load_counts = [0] * len(net_names)
-    for _, pdir, nname in sorted_ports:
-        nid = net_to_id[nname]
+    for nname in netlist.net_constants.keys():
+        net_conns.setdefault(nname, [])
+    for _, pdir, nname in netlist.ports:
+        net_conns.setdefault(nname, [])
         if pdir == "INPUT":
-            net_driver_counts[nid] += 1
+            net_driver_counts[nname] += 1
         elif pdir == "OUTPUT":
-            net_load_counts[nid] += 1
+            net_load_counts[nname] += 1
         else:
-            net_driver_counts[nid] += 1
-            net_load_counts[nid] += 1
+            net_driver_counts[nname] += 1
+            net_load_counts[nname] += 1
 
     for inst in sorted_insts:
-        inst_master_ids.append(master_to_id[inst.master])
-        inst_logic_kinds.append(LOGIC_KIND_TO_CODE.get(inst.logic_kind, 0))
-        inst_hier_ids.append(hier_to_id[inst.parent_hier])
+        iname = inst.inst_name
         for p in inst.pins:
-            nid = net_to_id[p.net_name]
+            connected_insts.add(iname)
             dcode = PIN_DIR_TO_CODE.get(p.direction, 0)
             rcode = PIN_ROLE_TO_CODE.get(p.role, 0)
-            inst_pin_name_ids.append(pin_to_id[p.pin_name])
-            inst_pin_dir_roles.append(((dcode & 0xF) << 4) | (rcode & 0xF))
-            inst_pin_net_ids.append(nid)
+            dr = ((dcode & 0xF) << 4) | (rcode & 0xF)
+            dx_q = 0
+            dy_q = 0
+            if has_pin_offsets:
+                off = netlist.pin_offsets_um.get((iname, p.pin_name))
+                if off is not None:
+                    dx_q = _quantize_delta(off[0], span_x)
+                    dy_q = _quantize_delta(off[1], span_y)
+            net_conns[p.net_name].append((iname, p.pin_name, dr, dx_q, dy_q))
+            total_pin_conns += 1
             if p.direction == "OUTPUT":
-                net_driver_counts[nid] += 1
+                net_driver_counts[p.net_name] += 1
             elif p.direction == "INOUT":
-                net_driver_counts[nid] += 1
-                net_load_counts[nid] += 1
+                net_driver_counts[p.net_name] += 1
+                net_load_counts[p.net_name] += 1
             else:
-                net_load_counts[nid] += 1
-        inst_pin_offsets.append(len(inst_pin_name_ids))
+                net_load_counts[p.net_name] += 1
 
-    net_const_vals = array("b", (netlist.net_constants.get(n, -1) for n in net_names))
+    sorted_net_names = sorted(net_conns.keys())
+    clock_nets = netlist.clock_nets
 
-    # Build summary stats for instant DB/API inspection
+    # Build summary stats
     fanout_rank = sorted(
         (
-            (net_load_counts[i], net_driver_counts[i], net_names[i])
-            for i in range(len(net_names))
-            if not net_names[i].startswith("__CONST_")
+            (net_load_counts[nm], net_driver_counts[nm], nm)
+            for nm in sorted_net_names
+            if not nm.startswith("__CONST_")
         ),
         reverse=True,
     )[:15]
     floating_count = sum(
         1
-        for i in range(len(net_names))
-        if not net_names[i].startswith("__CONST_") and (net_driver_counts[i] == 0 or net_load_counts[i] == 0)
+        for nm in sorted_net_names
+        if not nm.startswith("__CONST_") and (net_driver_counts[nm] == 0 or net_load_counts[nm] == 0)
     )
     top_hiers = [
         {"hierarchy": h, "instance_count": cnt}
@@ -573,12 +869,17 @@ def build_netlist_pack(
         {"master": m, "count": cnt}
         for m, cnt in sorted(netlist.cell_master_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:20]
     ]
+
+    sorted_ports = sorted(netlist.ports, key=lambda p: p[0])
+    source_kind_lit: Literal["verilog", "def"] = "def" if netlist.source_kind == "def" else "verilog"
     summary = NetlistPackSummary(
         top_module=netlist.top_module,
-        instance_count=len(inst_names),
-        net_count=len(net_names),
-        port_count=len(port_names),
-        pin_connection_count=len(inst_pin_name_ids),
+        source_kind=source_kind_lit,
+        has_coords=has_coords,
+        instance_count=len(sorted_insts),
+        net_count=len(sorted_net_names),
+        port_count=len(sorted_ports),
+        pin_connection_count=total_pin_conns,
         logic_kind_counts=dict(sorted(netlist.logic_kind_counts.items())),
         top_hierarchies=top_hiers,
         top_masters=top_masters,
@@ -587,55 +888,96 @@ def build_netlist_pack(
         constant_net_count=len(netlist.net_constants),
     )
 
-    # Serialize binary sections
+    parts_refs: list[NetlistPartRef] = []
+    part_frames: list[bytes] = []
+
+    # Part 0: `meta` (ports + die_bbox + top_module + source_kind)
+    ports_meta: list[list[Any]] = []
+    for pname, pdir, nname in sorted_ports:
+        row: list[Any] = [pname, PIN_DIR_TO_CODE.get(pdir, 0), nname]
+        if has_coords:
+            px, py = netlist.port_coords_um.get(pname, (0.0, 0.0))
+            row.append(round(float(px), 3))
+            row.append(round(float(py), 3))
+        ports_meta.append(row)
     meta_raw = json.dumps(
         {
             "top_module": netlist.top_module,
-            "masters": masters,
-            "pin_names": pin_names,
-            "hierarchies": hierarchies,
-            "port_names": port_names,
-            "port_dirs": list(port_dirs),
-            "port_nets": list(port_nets),
+            "source_kind": source_kind_lit,
+            "has_coords": has_coords,
+            "die_bbox_um": list(die_bbox) if die_bbox is not None else None,
+            "ports": ports_meta,
         },
         separators=(",", ":"),
     ).encode("utf-8")
+    mref, mframe = _pack_part_frame("meta", 0, 0, meta_raw)
+    parts_refs.append(mref)
+    part_frames.append(mframe)
 
-    inst_names_raw = _encode_front_coded_strings(inst_names)
-    net_names_raw = _encode_front_coded_strings(net_names)
+    # Parts 1..K: CDC chunks over canonically sorted nets
+    cdc_idx = 0
+    cur_batch: list[tuple[str, int, list[tuple[str, str, int, int, int]]]] = []
+    cur_est_bytes = 0
 
-    cells_raw = (
-        struct.pack("<II", len(inst_names), len(net_names))
-        + inst_master_ids.tobytes()
-        + inst_logic_kinds.tobytes()
-        + inst_hier_ids.tobytes()
-        + net_const_vals.tobytes()
-    )
-    csr_raw = (
-        struct.pack("<II", len(inst_pin_offsets), len(inst_pin_name_ids))
-        + inst_pin_offsets.tobytes()
-        + inst_pin_name_ids.tobytes()
-        + inst_pin_dir_roles.tobytes()
-        + inst_pin_net_ids.tobytes()
-    )
+    def _flush_cdc() -> None:
+        nonlocal cdc_idx, cur_batch, cur_est_bytes
+        if not cur_batch:
+            return
+        raw_chunk = _encode_cdc_chunk(
+            cur_batch,
+            inst_by_name,
+            has_coords=has_coords,
+            has_pin_offsets=has_pin_offsets,
+            die_bbox_um=die_bbox,
+            inst_coords_um=netlist.inst_coords_um,
+        )
+        cref, cframe = _pack_part_frame(
+            "cdc_chunk",
+            cdc_idx,
+            len(parts_refs),
+            raw_chunk,
+            net_count=len(cur_batch),
+            first_net=cur_batch[0][0],
+            last_net=cur_batch[-1][0],
+        )
+        parts_refs.append(cref)
+        part_frames.append(cframe)
+        cdc_idx += 1
+        cur_batch = []
+        cur_est_bytes = 0
 
-    parts_refs: list[NetlistPartRef] = []
-    part_frames: list[bytes] = []
-    for kind, raw in (
-        ("meta", meta_raw),
-        ("inst_names", inst_names_raw),
-        ("net_names", net_names_raw),
-        ("cells", cells_raw),
-        ("csr", csr_raw),
-    ):
-        refs, frames = _split_and_compress_chunks(kind, raw, len(parts_refs))  # type: ignore[arg-type]
-        parts_refs.extend(refs)
-        part_frames.extend(frames)
+    for nm in sorted_net_names:
+        conns = net_conns[nm]
+        cval = netlist.net_constants.get(nm, -1)
+        const_bits = 1 if cval == 0 else (2 if cval == 1 else 0)
+        nflag = (NET_FLAG_CLOCK if nm in clock_nets else 0) | (const_bits << NET_FLAG_CONST_SHIFT)
+        est = 28 + len(nm) + len(conns) * 28
+        if cur_batch and (cur_est_bytes + est > CDC_MAX_CHUNK_RAW_BYTES or _should_cut_netlist_chunk(nm, cur_est_bytes)):
+            _flush_cdc()
+        cur_batch.append((nm, nflag, conns))
+        cur_est_bytes += est
+    _flush_cdc()
+
+    # Optional `orphans` part if there are instances with zero pin connections
+    orphan_insts = [inst for inst in sorted_insts if inst.inst_name not in connected_insts]
+    if orphan_insts:
+        orphan_rows = []
+        for ei in orphan_insts:
+            row = [ei.inst_name, ei.master, LOGIC_KIND_TO_CODE.get(ei.logic_kind, 0)]
+            if has_coords:
+                cx, cy = netlist.inst_coords_um.get(ei.inst_name, (0.0, 0.0))
+                row.extend([round(float(cx), 3), round(float(cy), 3)])
+            orphan_rows.append(row)
+        orph_raw = json.dumps(orphan_rows, separators=(",", ":")).encode("utf-8")
+        oref, oframe = _pack_part_frame("orphans", 0, len(parts_refs), orph_raw)
+        parts_refs.append(oref)
+        part_frames.append(oframe)
 
     index = NetlistPackIndex(
         pack_id=pack_id,
         design_stage=design_stage,
         source_label=source_label,
+        die_bbox_um=die_bbox,
         summary=summary,
         parts=parts_refs,
     )
@@ -657,7 +999,10 @@ def decode_netlist_graph(
     load_part: Callable[[NetlistPartRef], bytes],
 ) -> NetlistGraph:
     index = decode_netlist_index(index_frame)
-    buckets: dict[str, list[tuple[int, bytes]]] = defaultdict(list)
+    meta_raw: bytes | None = None
+    cdc_chunks_ordered: list[tuple[int, bytes]] = []
+    orphan_raws: list[bytes] = []
+
     for pref in index.parts:
         frame = load_part(pref)
         if sha256(frame).hexdigest() != pref.sha256:
@@ -665,56 +1010,185 @@ def decode_netlist_graph(
         _, atype, body = unpack_netlist_frame(frame)
         if atype != NETLIST_ARTIFACT_TYPE_PART:
             raise ValueError(f"Part {pref.part_no} is not a DAFPNETL part frame.")
-        buckets[pref.kind].append((pref.chunk_index, zlib.decompress(body)))
+        raw = zlib.decompress(body)
+        if pref.kind == "meta":
+            meta_raw = raw
+        elif pref.kind == "cdc_chunk":
+            cdc_chunks_ordered.append((pref.chunk_index, raw))
+        elif pref.kind == "orphans":
+            orphan_raws.append(raw)
 
-    def join_section(kind: str) -> bytes:
-        chunks = sorted(buckets.get(kind, []), key=lambda x: x[0])
-        return b"".join(data for _, data in chunks)
+    if meta_raw is None:
+        raise ValueError("DAFPNETL pack is missing meta part.")
+    meta = json.loads(meta_raw.decode("utf-8"))
+    top_module = str(meta["top_module"])
+    source_kind = str(meta.get("source_kind") or index.summary.source_kind or "verilog")
+    has_coords = bool(meta.get("has_coords"))
+    raw_bbox = meta.get("die_bbox_um")
+    die_bbox: tuple[float, float, float, float] | None = (
+        (float(raw_bbox[0]), float(raw_bbox[1]), float(raw_bbox[2]), float(raw_bbox[3]))
+        if isinstance(raw_bbox, list) and len(raw_bbox) == 4
+        else index.die_bbox_um
+    )
+    x0, y0, x1, y1 = die_bbox if die_bbox is not None else (0.0, 0.0, 1.0, 1.0)
+    scale_x = max(x1 - x0, 1e-6) / 65535.0
+    scale_y = max(y1 - y0, 1e-6) / 65535.0
 
-    meta = json.loads(join_section("meta").decode("utf-8"))
-    inst_names = _decode_front_coded_strings(join_section("inst_names"))
-    net_names = _decode_front_coded_strings(join_section("net_names"))
+    cdc_chunks_ordered.sort(key=lambda kv: kv[0])
+    decoded_chunks = [_decode_cdc_chunk(raw) for _, raw in cdc_chunks_ordered]
 
-    cells_raw = join_section("cells")
-    n_inst, n_net = struct.unpack_from("<II", cells_raw, 0)
-    off = 8
-    inst_master_ids = array("I")
-    inst_master_ids.frombytes(cells_raw[off : off + 4 * n_inst])
-    off += 4 * n_inst
-    inst_logic_kinds = array("B")
-    inst_logic_kinds.frombytes(cells_raw[off : off + n_inst])
-    off += n_inst
-    inst_hier_ids = array("I")
-    inst_hier_ids.frombytes(cells_raw[off : off + 4 * n_inst])
-    off += 4 * n_inst
+    # Collect unique instances and nets across all CDC chunks, then sort canonically
+    # so `find_inst_id` / `find_net_id` binary search stays O(log N).
+    inst_info: dict[str, tuple[str, int, float, float]] = {}  # name -> (master, logic_kind_code, x_um, y_um)
+    net_names: list[str] = []
     net_const_vals = array("b")
-    net_const_vals.frombytes(cells_raw[off : off + n_net])
+    net_is_clock = bytearray()
 
-    csr_raw = join_section("csr")
-    n_off, n_pins = struct.unpack_from("<II", csr_raw, 0)
-    off = 8
-    inst_pin_offsets = array("I")
-    inst_pin_offsets.frombytes(csr_raw[off : off + 4 * n_off])
-    off += 4 * n_off
+    for ch in decoded_chunks:
+        l_masters = ch["local_masters"]
+        l_insts = ch["local_insts"]
+        l_mids = ch["inst_master_ids"]
+        l_lkinds = ch["inst_logic_kinds"]
+        ch_coords = ch["has_coords"]
+        l_xq = ch["inst_x_q"]
+        l_yq = ch["inst_y_q"]
+        for li, iname in enumerate(l_insts):
+            if iname not in inst_info:
+                ix = dequantize_coord_u16(l_xq[li], x0, x1) if ch_coords else 0.0
+                iy = dequantize_coord_u16(l_yq[li], y0, y1) if ch_coords else 0.0
+                inst_info[iname] = (l_masters[l_mids[li]], int(l_lkinds[li]), ix, iy)
+
+    for oraw in orphan_raws:
+        for row in json.loads(oraw.decode("utf-8")):
+            iname = str(row[0])
+            if iname not in inst_info:
+                ix = float(row[3]) if len(row) >= 5 else 0.0
+                iy = float(row[4]) if len(row) >= 5 else 0.0
+                inst_info[iname] = (str(row[1]), int(row[2]), ix, iy)
+
+    inst_names = sorted(inst_info.keys())
+    inst_to_id = {nm: i for i, nm in enumerate(inst_names)}
+
+    masters_set: set[str] = set()
+    hiers_set: set[str] = set()
+    for nm in inst_names:
+        m_name = inst_info[nm][0]
+        masters_set.add(m_name)
+        hiers_set.add(nm.rsplit("/", 1)[0] if "/" in nm else "")
+    masters = sorted(masters_set)
+    master_to_id = {m: i for i, m in enumerate(masters)}
+    hierarchies = sorted(hiers_set)
+    hier_to_id = {h: i for i, h in enumerate(hierarchies)}
+
+    inst_master_ids = array("I")
+    inst_logic_kinds = array("B")
+    inst_hier_ids = array("I")
+    inst_x_um = array("f")
+    inst_y_um = array("f")
+    for nm in inst_names:
+        m_name, lk_code, ix, iy = inst_info[nm]
+        inst_master_ids.append(master_to_id[m_name])
+        inst_logic_kinds.append(lk_code & 0xFF)
+        inst_hier_ids.append(hier_to_id[nm.rsplit("/", 1)[0] if "/" in nm else ""])
+        if has_coords:
+            inst_x_um.append(ix)
+            inst_y_um.append(iy)
+
+    # Assemble global nets & per-instance pin connections
+    pin_names: list[str] = [""]
+    pin_to_id: dict[str, int] = {"": 0}
+    inst_pin_lists: list[list[tuple[int, int, int]]] = [[] for _ in range(len(inst_names))]
+    pin_offsets_um: dict[tuple[int, int], tuple[float, float]] = {}
+
+    for ch in decoded_chunks:
+        l_insts = ch["local_insts"]
+        l_pins = ch["local_pins"]
+        ch_pin_to_global = [0] * len(l_pins)
+        for pi, pnm in enumerate(l_pins):
+            gpid = pin_to_id.get(pnm)
+            if gpid is None:
+                gpid = len(pin_names)
+                pin_to_id[pnm] = gpid
+                pin_names.append(pnm)
+            ch_pin_to_global[pi] = gpid
+
+        l_inst_to_global = [inst_to_id[nm] for nm in l_insts]
+        ch_has_off = ch["has_pin_offsets"]
+        dx_arr = ch["conn_dx_q"]
+        dy_arr = ch["conn_dy_q"]
+
+        cursor = 0
+        for ni, nname in enumerate(ch["net_names"]):
+            gnid = len(net_names)
+            net_names.append(nname)
+            nf = ch["net_flags"][ni]
+            net_is_clock.append(1 if (nf & NET_FLAG_CLOCK) else 0)
+            cbits = (nf >> NET_FLAG_CONST_SHIFT) & 0x3
+            net_const_vals.append(0 if cbits == 1 else (1 if cbits == 2 else -1))
+
+            ccnt = ch["net_conn_counts"][ni]
+            for k in range(ccnt):
+                ci = cursor + k
+                giid = l_inst_to_global[ch["conn_inst_indices"][ci]]
+                gpid = ch_pin_to_global[ch["conn_pin_ids"][ci]]
+                dr = ch["conn_dir_roles"][ci]
+                inst_pin_lists[giid].append((gpid, dr, gnid))
+                if ch_has_off:
+                    dxq = dx_arr[ci]
+                    dyq = dy_arr[ci]
+                    if dxq != 0 or dyq != 0:
+                        pin_offsets_um[(giid, gpid)] = (dxq * scale_x, dyq * scale_y)
+            cursor += ccnt
+
+    # Ensure net_names are globally sorted (chunks are already ordered lexicographically by net_name)
+    net_to_id = {nm: i for i, nm in enumerate(net_names)}
+
+    # Build flat CSR arrays for instances -> pins
+    inst_pin_offsets = array("I", [0])
     inst_pin_name_ids = array("I")
-    inst_pin_name_ids.frombytes(csr_raw[off : off + 4 * n_pins])
-    off += 4 * n_pins
     inst_pin_dir_roles = array("B")
-    inst_pin_dir_roles.frombytes(csr_raw[off : off + n_pins])
-    off += n_pins
     inst_pin_net_ids = array("I")
-    inst_pin_net_ids.frombytes(csr_raw[off : off + 4 * n_pins])
+    for plist in inst_pin_lists:
+        for gpid, dr, gnid in plist:
+            inst_pin_name_ids.append(gpid)
+            inst_pin_dir_roles.append(dr)
+            inst_pin_net_ids.append(gnid)
+        inst_pin_offsets.append(len(inst_pin_name_ids))
+
+    # Ports from meta
+    port_names: list[str] = []
+    port_dirs = array("B")
+    port_nets = array("I")
+    port_x_um = array("f")
+    port_y_um = array("f")
+    for prow in meta.get("ports") or ():
+        pname = str(prow[0])
+        pdir_code = int(prow[1]) & 0xFF
+        pnet = str(prow[2])
+        pnid = net_to_id.get(pnet)
+        if pnid is None:
+            pnid = len(net_names)
+            net_names.append(pnet)
+            net_to_id[pnet] = pnid
+            net_const_vals.append(-1)
+            net_is_clock.append(0)
+        port_names.append(pname)
+        port_dirs.append(pdir_code)
+        port_nets.append(pnid)
+        if has_coords:
+            port_x_um.append(float(prow[3]) if len(prow) >= 5 else 0.0)
+            port_y_um.append(float(prow[4]) if len(prow) >= 5 else 0.0)
 
     return NetlistGraph(
-        top_module=meta["top_module"],
-        masters=meta["masters"],
-        pin_names=meta["pin_names"],
-        hierarchies=meta["hierarchies"],
+        top_module=top_module,
+        masters=masters,
+        pin_names=pin_names,
+        hierarchies=hierarchies,
         inst_names=inst_names,
         net_names=net_names,
-        port_names=meta["port_names"],
-        port_dirs=array("B", meta["port_dirs"]),
-        port_nets=array("I", meta["port_nets"]),
+        port_names=port_names,
+        port_dirs=port_dirs,
+        port_nets=port_nets,
         inst_master_ids=inst_master_ids,
         inst_logic_kinds=inst_logic_kinds,
         inst_hier_ids=inst_hier_ids,
@@ -724,4 +1198,13 @@ def decode_netlist_graph(
         inst_pin_net_ids=inst_pin_net_ids,
         net_const_vals=net_const_vals,
         summary=index.summary,
+        source_kind=source_kind,
+        die_bbox_um=die_bbox,
+        has_coords=has_coords,
+        inst_x_um=inst_x_um,
+        inst_y_um=inst_y_um,
+        port_x_um=port_x_um,
+        port_y_um=port_y_um,
+        net_is_clock=net_is_clock,
+        pin_offsets_um=pin_offsets_um,
     )

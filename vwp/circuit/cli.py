@@ -19,9 +19,12 @@ from common.circuit import (
     CellMetaLibrary,
     build_netlist_pack,
     build_sdc_pack,
+    extract_def_elaborated_netlist,
     parse_sdc_files,
     parse_verilog_files,
 )
+from common.floorplan.lef_parser import parse_lef_macros
+from common.floorplan.net_route_pack import MAX_NET_ROUTE_BATCH_BYTES, pack_cas_chunk_batch
 
 
 def _upload_pack_cas(
@@ -47,17 +50,44 @@ def _upload_pack_cas(
     missing = set(miss_resp.json().get("missing_sha256", []))
 
     uploaded_parts = 0
-    for ref, frame in zip(part_refs, part_frames):
-        if ref.sha256 not in missing:
-            continue
-        part_meta = {**scope_meta, "pack_family": pack_family, "sha256": ref.sha256, "part_no": ref.part_no}
-        resp = client.post(
-            f"{base}/api/area-power/circuit/chunks",
-            data={"metadata": json.dumps(part_meta)},
-            files={"file": (f"{pack_family}_part_{ref.part_no:04d}.bin", frame, "application/octet-stream")},
-        )
-        resp.raise_for_status()
-        uploaded_parts += 1
+    missing_items = [(ref, frame) for ref, frame in zip(part_refs, part_frames) if ref.sha256 in missing]
+    if len(missing_items) > 1:
+        batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
+        cur_batch: list[tuple[str, bytes]] = []
+        cur_bytes = 16
+
+        def _flush_batch() -> None:
+            nonlocal cur_batch, cur_bytes, uploaded_parts
+            if not cur_batch:
+                return
+            bmeta = {**scope_meta, "pack_family": pack_family}
+            bresp = client.post(
+                f"{base}/api/area-power/circuit/chunks/batch",
+                data={"metadata": json.dumps(bmeta)},
+                files={"file": (f"{pack_family}_chunks.fpbat", pack_cas_chunk_batch(cur_batch), "application/octet-stream")},
+            )
+            bresp.raise_for_status()
+            uploaded_parts += len(cur_batch)
+            cur_batch = []
+            cur_bytes = 16
+
+        for ref, frame in missing_items:
+            elen = 36 + len(frame)
+            if cur_batch and cur_bytes + elen > batch_limit:
+                _flush_batch()
+            cur_batch.append((ref.sha256, frame))
+            cur_bytes += elen
+        _flush_batch()
+    else:
+        for ref, frame in missing_items:
+            part_meta = {**scope_meta, "pack_family": pack_family, "sha256": ref.sha256, "part_no": ref.part_no}
+            resp = client.post(
+                f"{base}/api/area-power/circuit/chunks",
+                data={"metadata": json.dumps(part_meta)},
+                files={"file": (f"{pack_family}_part_{ref.part_no:04d}.bin", frame, "application/octet-stream")},
+            )
+            resp.raise_for_status()
+            uploaded_parts += 1
 
     idx_endpoint = "netlist-pack" if pack_family == "netlist_pack" else "sdc-pack"
     idx_meta = {
@@ -82,6 +112,7 @@ def _upload_pack_cas(
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Extract and upload compressed Netlist/SDC packs for GCA Schematic & AI analysis.")
     p.add_argument("--netlist", action="append", default=[], help="Gate-level Verilog file (.v, .vg, .v.gz); repeatable.")
+    p.add_argument("--def", dest="def_path", type=Path, default=None, help="Physical DEF file (.def, .def.gz) for unified DAFPNETL v2 with coordinates.")
     p.add_argument("--sdc", action="append", default=[], help="SDC constraint file (.sdc, .sdc.gz); repeatable.")
     p.add_argument("--lef", action="append", default=[], help="Optional LEF file(s) for exact cell pin directions.")
     p.add_argument("--lib", action="append", default=[], help="Optional Liberty (.lib) file(s) for exact pin/cell roles.")
@@ -102,8 +133,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if not args.netlist and not args.sdc:
-        print("Error: specify at least one --netlist or --sdc input file.", file=sys.stderr)
+    if not args.netlist and not args.def_path and not args.sdc:
+        print("Error: specify at least one --netlist, --def, or --sdc input file.", file=sys.stderr)
         return 2
 
     out_dir = Path(args.out_dir) if args.out_dir else None
@@ -127,14 +158,24 @@ def main(argv: list[str] | None = None) -> int:
     report: dict[str, Any] = {}
     client = httpx.Client(timeout=args.timeout) if args.bridge_url else None
     try:
-        if args.netlist:
+        if args.netlist or args.def_path:
             cell_lib = CellMetaLibrary()
             if args.lef:
                 cell_lib.load_lef(args.lef)
             if args.lib:
                 cell_lib.load_liberty(args.lib)
-            elab = parse_verilog_files(args.netlist, cell_lib=cell_lib, top_module=args.top)
-            src_label = ",".join(Path(p).name for p in args.netlist)
+            if args.def_path is not None:
+                lef_macros = parse_lef_macros([Path(p) for p in args.lef], extract_pin_shapes=False) if args.lef else {}
+                elab = extract_def_elaborated_netlist(
+                    args.def_path,
+                    lef_macros=lef_macros,
+                    cell_lib=cell_lib,
+                    include_clock_nets=True,
+                )
+                src_label = args.def_path.name
+            else:
+                elab = parse_verilog_files(args.netlist, cell_lib=cell_lib, top_module=args.top)
+                src_label = ",".join(Path(p).name for p in args.netlist)
             pack_id = f"netlist-{sha256((elab.top_module + ':' + str(len(elab.instances)) + ':' + src_label).encode()).hexdigest()[:16]}"
             idx_frame, part_frames, idx = build_netlist_pack(
                 elab, pack_id=pack_id, design_stage=args.eco_num or "", source_label=src_label
