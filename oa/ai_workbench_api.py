@@ -5,7 +5,7 @@ reference-engine proposals and legacy whole-report judgments are not mounted.
 """
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import tempfile
 from typing import Annotated, Literal
@@ -17,18 +17,28 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from common.sanity_clustering import check
+from common.sanity_clustering_advice import evidence
 from common.sanity_common import ReviewError
 from common.sanity_ai_knowledge import shared_case_views
+from common.sanity_profile_clustering import build_deterministic_triage_groups
+import common.sanity_workspace_rationale as ws_rationale
+from oa.sanity_ai_cases import CaseRetriever
+from oa.sanity_ai_connections import resolve_oa_direct_advisor
+from oa.sanity_ai_profile_cluster import run_profile_ai_clustering, run_quick_group_analysis
+from oa.sanity_preserved_text import enrich
 from oa.sanity_production_workspace import ProductionWorkspaceStore
 from oa.sanity_workspace_clustering import WorkspaceClusteringStore
+from oa.sanity_workspace_diff import compute_diff
+from oa.sanity_workspace_export import build_export_deliverable
 from oa.sanity_workspace_group_review import WorkspaceGroupReviewStore
 from oa.sanity_workspace_pipeline import WorkspacePipelineStore, compact_review, event_brief
 from oa.sanity_workspace import submissions
 from oa.workspace_schemas import (
     BatchGroupAIProposal, BulkAdoptReviews, BulkEvidenceChoice, BulkSaveReviews,
-    ClusterChange, ClusterEdit, CodexProposal, GroupReviewChange, ID,
-    MoveMatchingOperation, PorChange, RationaleChange,
-    build_rationale_operation, raw_report_source_response,
+    CarryOverReviewsRequest, ClusterChange, ClusterEdit, CodexProposal,
+    GroupReviewChange, ID, MoveMatchingOperation, PorChange,
+    ProfileAIClusterRequest, QuickGroupAnalyzeRequest, QuickTriageRequest,
+    RationaleChange, build_rationale_operation, raw_report_source_response,
 )
 
 
@@ -98,15 +108,19 @@ def jobs(scope):
     return AIJobService(scope.db, scope.ws)
 
 
-def create_workbench_router(authorized_actor):
+def create_workbench_router(authorized_actor, authenticated=None):
     router = APIRouter(prefix="/api/workbench")
     report_path = "/blocks/{block_id}/versions/{version_id}/reports/{report_id}"
+    authorization_scope = contextmanager(authorized_actor) if authenticated is not None else None
 
-    def workspace(actor=Depends(authorized_actor)):
+    def _scope_from_actor(actor) -> WorkbenchScope:
         access = getattr(actor, "access", None)
         check(getattr(actor, "auth_method", None) == "sso" and access is not None,
               "FORBIDDEN", "The production workbench requires an authorized SSO identity")
         return WorkbenchScope(actor.user_id, ProductionWorkspaceStore(access.db, access))
+
+    def workspace(actor=Depends(authorized_actor)):
+        return _scope_from_actor(actor)
 
     @router.get("/session")
     def session(scope=Depends(workspace)):
@@ -354,6 +368,103 @@ def create_workbench_router(authorized_actor):
             expected_revision=expected_revision, event_id=str(event_id) if event_id else None,
         )
 
+    @router.post(report_path + "/clustering/quick-triage")
+    def cluster_quick_triage(block_id: ID, version_id: ID, report_id: ID, body: QuickTriageRequest,
+                             scope=Depends(workspace)):
+        """Zero-wait deterministic triage grouping reusing prior ECO groups + bounded patterns."""
+        pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+        context = pipeline.context(scope.user_id, block_id, version_id, report_id, write=True)
+        records = evidence(context)
+        diff = compute_diff(
+            scope.ws, scope.user_id, block_id, version_id, report_id,
+            baseline_report_id=body.baseline_report_id, include_record_map=True,
+        )
+        diff_record_status = diff.get("record_status") if diff.get("available") else None
+        advice, stats = build_deterministic_triage_groups(
+            records, context["report"],
+            diff_record_status=diff_record_status,
+            max_groups_per_rule=body.max_groups_per_rule,
+        )
+        proposed = pipeline.change(
+            scope.user_id, block_id, version_id, report_id,
+            action="PROPOSE", expected_revision=body.expected_revision,
+            request_id=body.request_id, reason=advice["reason"], prepared=advice,
+        )
+        final_ev = proposed
+        if body.auto_confirm:
+            final_ev = pipeline.change(
+                scope.user_id, block_id, version_id, report_id,
+                action="CONFIRM", expected_revision=proposed["revision"],
+                request_id=str(uuid5(body.request_id, "quick-triage-confirm")),
+                reason="즉시 자동 분류를 확정하고 트리아지 판정을 시작합니다.",
+            )
+        return {**event_brief(final_ev), "triage_stats": stats, "auto_confirmed": body.auto_confirm}
+
+    def _run_profile_ai(open_scope, block_id: str, version_id: str, report_id: str, body: ProfileAIClusterRequest):
+        with open_scope() as scope:
+            pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+            context = pipeline.context(scope.user_id, block_id, version_id, report_id, write=True)
+            _, cur_rev = pipeline.current(report_id)
+            check(cur_rev == body.expected_revision, "REVISION_CONFLICT")
+            records = evidence(context)
+            cases = pipeline.catalog(context)
+            diff = compute_diff(
+                scope.ws, scope.user_id, block_id, version_id, report_id,
+                baseline_report_id=body.baseline_report_id, include_record_map=True,
+            )
+            diff_record_status = diff.get("record_status") if diff.get("available") else None
+            advisor = resolve_oa_direct_advisor(
+                scope.db,
+                user_id=scope.user_id,
+                is_sso=True,
+                connection_id=str(body.connection_id) if body.connection_id else None,
+                model_id=body.model_id,
+                required=True,
+                feature_label="프로파일 기반 고속 AI 분류",
+            )
+            report_copy = context["report"]
+
+        # External AI calls execute completely outside DB transactions / locks.
+        advice, meta = run_profile_ai_clustering(
+            records, report_copy, advisor=advisor, cases=cases, diff_record_status=diff_record_status
+        )
+
+        with open_scope() as scope:
+            pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+            proposed = pipeline.change(
+                scope.user_id, block_id, version_id, report_id,
+                action="PROPOSE", expected_revision=body.expected_revision,
+                request_id=body.request_id, reason=advice["reason"], prepared=advice,
+            )
+            final_ev = proposed
+            if body.auto_confirm:
+                final_ev = pipeline.change(
+                    scope.user_id, block_id, version_id, report_id,
+                    action="CONFIRM", expected_revision=proposed["revision"],
+                    request_id=str(uuid5(body.request_id, "profile-ai-confirm")),
+                    reason="프로파일 기반 고속 AI 분류를 확정하고 판정을 시작합니다.",
+                )
+            return {**event_brief(final_ev), "profile_meta": meta, "auto_confirmed": body.auto_confirm}
+
+    if authenticated is not None and authorization_scope is not None:
+        @router.post(report_path + "/clustering/profile-ai")
+        def cluster_profile_ai(
+            block_id: ID, version_id: ID, report_id: ID, body: ProfileAIClusterRequest,
+            request: Request, actor=Depends(authenticated),
+        ):
+            @contextmanager
+            def _open():
+                with authorization_scope(request, actor) as scoped:
+                    yield _scope_from_actor(scoped)
+            return _run_profile_ai(_open, block_id, version_id, report_id, body)
+    else:
+        @router.post(report_path + "/clustering/profile-ai")
+        def cluster_profile_ai(
+            block_id: ID, version_id: ID, report_id: ID, body: ProfileAIClusterRequest,
+            scope=Depends(workspace),
+        ):
+            return _run_profile_ai(lambda: nullcontext(scope), block_id, version_id, report_id, body)
+
     @router.post(report_path + "/clustering/move-matching")
     def cluster_move_matching(block_id: ID, version_id: ID, report_id: ID, body: MoveMatchingOperation,
                               scope=Depends(workspace)):
@@ -373,12 +484,51 @@ def create_workbench_router(authorized_actor):
             operation["new_group_id"] = body.new_group_id
         if body.label:
             operation["label"] = body.label
-        result = event_brief(pipeline.change(
+        moved_ev = pipeline.change(
             scope.user_id, block_id, version_id, report_id, action="EDIT",
             expected_revision=body.expected_revision, request_id=body.request_id,
             reason=body.reason, operation=operation,
-        ))
-        return {**result, "moved_count": len(matched)}
+        )
+        final_ev = moved_ev
+        if body.auto_confirm:
+            context = pipeline.context(scope.user_id, block_id, version_id, report_id, write=True)
+            valid_ids = {case["id"] for case in pipeline.catalog(context)}
+            cur_ev = moved_ev
+            for grp in cur_ev["groups"]:
+                st = ws_rationale.state(cur_ev, grp, valid_ids)
+                if st in ("MISSING", "STALE"):
+                    existing_content = (cur_ev.get("rationales", {}).get(grp["id"]) or {}).get("content") or {}
+                    prev_reason = str(existing_content.get("reason") or "").strip()
+                    new_reason = (
+                        f"{prev_reason} (분리 편집 반영: {len(grp['record_ids'])}건)"
+                        if prev_reason and grp["id"] != body.new_group_id
+                        else f"{body.reason} ({len(grp['record_ids'])}건)"
+                    )[:2000]
+                    summary_text = f"분리 구성 ({len(grp['record_ids'])}건) · {grp['label']}"[:120]
+                    cur_ev = pipeline.change(
+                        scope.user_id, block_id, version_id, report_id, action="EDIT",
+                        expected_revision=cur_ev["revision"],
+                        request_id=str(uuid5(body.request_id, f"auto-rat:{grp['id']}")),
+                        reason="분리 그룹 근거 자동 갱신",
+                        rationale_operation={
+                            "kind": "SAVE",
+                            "group_id": grp["id"],
+                            "content": {
+                                "summary": summary_text,
+                                "reason": new_reason,
+                                "evidence_ids": grp["record_ids"][:5],
+                                "reference_groups": [],
+                            },
+                            "reviewed": True,
+                        },
+                    )
+            final_ev = pipeline.change(
+                scope.user_id, block_id, version_id, report_id, action="CONFIRM",
+                expected_revision=cur_ev["revision"],
+                request_id=str(uuid5(body.request_id, "auto-confirm")),
+                reason="분리 후 분류 구성을 자동 재확정했습니다.",
+            )
+        return {**event_brief(final_ev), "moved_count": len(matched), "auto_confirmed": bool(body.auto_confirm)}
 
     @router.get(report_path + "/clustering/history")
     def cluster_history(block_id: ID, version_id: ID, report_id: ID, offset: Annotated[int, Query(ge=0)] = 0,
@@ -623,6 +773,170 @@ def create_workbench_router(authorized_actor):
                     binding_sha256=ev_state["binding_sha256"], request_id=ev_req,
                 )
         return shared_case_views(compact_review(value) if compact else value)
+
+    @router.post(report_path + "/groups/review/carry-over")
+    def groups_carry_over_reviews(block_id: ID, version_id: ID, report_id: ID,
+                                  body: CarryOverReviewsRequest, scope=Depends(workspace)):
+        """1-click human-approved carry-over of unanimous prior ECO judgments for unchanged groups."""
+        from oa.sanity_ai_evidence_choices import EvidenceChoices
+        pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+        cluster, cluster_rev = pipeline.current(report_id)
+        check(cluster is not None and cluster.get("confirmed"), "CLUSTER_NOT_CONFIRMED")
+        check(cluster_rev == body.expected_cluster_revision, "REVISION_CONFLICT")
+        diff = compute_diff(
+            scope.ws, scope.user_id, block_id, version_id, report_id,
+            baseline_report_id=body.baseline_report_id,
+        )
+        check(diff.get("available") and diff.get("baseline"), "INVALID_REQUEST", "비교할 이전 기준 버전이 없습니다.")
+        base = diff["baseline"]
+        base_tag = "/".join(x for x in (base.get("net_ver") or base.get("version_id"), base.get("revision"), base.get("layout"), base.get("eco")) if x)
+        by_group = diff.get("by_group") or {}
+        allowed_conclusions = set(body.conclusions)
+        targets = [g for g in cluster["groups"]]
+        if body.group_ids is not None:
+            wanted = set(body.group_ids)
+            targets = [g for g in targets if g["id"] in wanted]
+
+        carried, skipped = [], []
+        carried_records = 0
+        choices = EvidenceChoices(scope.db, scope.ws) if body.register_evidence else None
+        for grp in targets:
+            gid = grp["id"]
+            ginfo = by_group.get(gid)
+            if not ginfo or ginfo.get("new_count", 1) > 0:
+                skipped.append({"group_id": gid, "reason": "HAS_NEW_RECORDS"})
+                continue
+            eligible = (ginfo.get("carry_over_exact_only") if body.match_mode == "EXACT"
+                        else ginfo.get("carry_over_eligible"))
+            conclusion = ginfo.get("carry_over_conclusion")
+            if not eligible or conclusion not in allowed_conclusions:
+                skipped.append({"group_id": gid, "reason": "NOT_ELIGIBLE"})
+                continue
+            prior = ginfo.get("prior_sample") or {}
+            store = WorkspaceGroupReviewStore(scope.db, gid, cluster_rev, ws=scope.ws)
+            try:
+                detail = store.view(scope.user_id, block_id, version_id, report_id)
+                current_ev = detail.get("current")
+                if not body.overwrite_existing and current_ev and not detail.get("stale") and current_ev.get("conclusion") in ("PASS", "FAIL"):
+                    skipped.append({"group_id": gid, "reason": "ALREADY_JUDGED"})
+                    continue
+                rev = detail["revision"]
+                match_label = "EXACT 100% 일치" if ginfo.get("carry_over_exact_only") else "패턴 일치"
+                prior_reason = str(prior.get("reason") or "이전 버전 확정 판정과 동일 조건").strip()
+                reason_text = f"[이전 버전 승계: {base_tag} · {match_label}] {prior_reason}"[:2000]
+                req_id = str(uuid5(body.request_id, f"carry-over:{gid}:{rev}:{conclusion}"))
+                store.save(
+                    scope.user_id, block_id, version_id, report_id,
+                    conclusion=conclusion, reason=reason_text,
+                    criteria="", conditions={}, reusable=False, compatible_versions=False,
+                    expected_revision=rev, request_id=req_id, proposal_id=None,
+                    exception=prior.get("exception"),
+                )
+                if choices is not None:
+                    ev_state = choices.view(scope.user_id, block_id, version_id, report_id, gid, "REVIEW")
+                    if ev_state.get("can_toggle") and not ev_state.get("active"):
+                        ev_req = str(uuid5(body.request_id, f"carry-over-ev:{gid}:{ev_state['revision']}"))
+                        choices.save(
+                            scope.user_id, block_id, version_id, report_id, gid, "REVIEW",
+                            enabled=True, expected_revision=ev_state["revision"],
+                            binding_sha256=ev_state["binding_sha256"], request_id=ev_req,
+                        )
+                carried.append({"group_id": gid, "conclusion": conclusion, "record_count": len(grp["record_ids"])})
+                carried_records += len(grp["record_ids"])
+            except ReviewError as exc:
+                skipped.append({"group_id": gid, "reason": exc.code})
+        return {
+            "carried": carried,
+            "skipped": skipped,
+            "carried_count": len(carried),
+            "carried_records": carried_records,
+            "skipped_count": len(skipped),
+            "baseline": base,
+        }
+
+    def _run_quick_analyze(open_scope, block_id: str, version_id: str, report_id: str, group_id: str, body: QuickGroupAnalyzeRequest):
+        with open_scope() as scope:
+            pipeline = WorkspacePipelineStore(scope.db, ws=scope.ws)
+            cluster, cluster_rev = pipeline.current(report_id)
+            check(cluster is not None, "CLUSTER_NOT_READY")
+            if body.expected_cluster_revision is not None:
+                check(cluster_rev == body.expected_cluster_revision, "REVISION_CONFLICT")
+            grp = next((g for g in cluster["groups"] if g["id"] == group_id), None)
+            check(grp is not None, "NOT_FOUND")
+            ctx = pipeline.reviews.context(scope.user_id, block_id, version_id, report_id, write=False)
+            enriched = enrich(scope.db, ctx)
+            member_ids = set(grp["record_ids"])
+            group_records = [r for r in evidence(enriched) if r["id"] in member_ids]
+            preserved_ev = enriched.get("preserved_evidence") or []
+            cases = CaseRetriever(scope.db, scope.ws).select(
+                {**enriched, "group_id": group_id, "group_snapshot": grp, "group_evidence": group_records},
+                stage="REVIEW",
+            )["cases"]
+            diff = compute_diff(
+                scope.ws, scope.user_id, block_id, version_id, report_id,
+                baseline_report_id=body.baseline_report_id,
+            )
+            diff_group_info = (diff.get("by_group") or {}).get(group_id) if diff.get("available") else None
+            advisor = resolve_oa_direct_advisor(
+                scope.db,
+                user_id=scope.user_id,
+                is_sso=True,
+                connection_id=str(body.connection_id) if body.connection_id else None,
+                model_id=body.model_id,
+                required=False,
+                feature_label="단일 그룹 빠른 AI 원인 분석",
+            )
+            report_copy = enriched["report"]
+
+        return run_quick_group_analysis(
+            grp, group_records, report_copy,
+            advisor=advisor, cases=cases,
+            preserved_evidence=preserved_ev,
+            diff_group_info=diff_group_info,
+        )
+
+    if authenticated is not None and authorization_scope is not None:
+        @router.post(report_path + "/groups/{group_id}/quick-analyze")
+        def group_quick_analyze(
+            block_id: ID, version_id: ID, report_id: ID, group_id: ID,
+            body: QuickGroupAnalyzeRequest, request: Request, actor=Depends(authenticated),
+        ):
+            @contextmanager
+            def _open():
+                with authorization_scope(request, actor) as scoped:
+                    yield _scope_from_actor(scoped)
+            return _run_quick_analyze(_open, block_id, version_id, report_id, group_id, body)
+    else:
+        @router.post(report_path + "/groups/{group_id}/quick-analyze")
+        def group_quick_analyze(
+            block_id: ID, version_id: ID, report_id: ID, group_id: ID,
+            body: QuickGroupAnalyzeRequest, scope=Depends(workspace),
+        ):
+            return _run_quick_analyze(lambda: nullcontext(scope), block_id, version_id, report_id, group_id, body)
+
+    @router.get(report_path + "/export")
+    def export_report(
+        block_id: ID, version_id: ID, report_id: ID,
+        fmt: Literal["markdown", "csv", "waiver_tcl"] = Query(default="markdown", alias="format"),
+        baseline_report_id: ID | None = None,
+        download: bool = False,
+        scope=Depends(workspace),
+    ):
+        content, media_type, filename = build_export_deliverable(
+            scope.ws, scope.user_id, block_id, version_id, report_id,
+            fmt=fmt, baseline_report_id=baseline_report_id,
+        )
+        if download:
+            return Response(
+                content.encode("utf-8"),
+                media_type=media_type,
+                headers={
+                    "Content-Disposition": f'attachment; filename="{filename}"',
+                    "Cache-Control": "private, no-store",
+                    "X-Content-Type-Options": "nosniff",
+                },
+            )
+        return {"format": fmt, "filename": filename, "content": content}
 
     @router.get(report_path + "/groups/{group_id}/review/ai")
     def group_ai_status(block_id: ID, version_id: ID, report_id: ID, group_id: ID,

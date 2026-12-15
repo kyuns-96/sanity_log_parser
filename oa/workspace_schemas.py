@@ -144,6 +144,46 @@ class MoveMatchingOperation(BaseModel):
     destination_id: ID | None = None
     new_group_id: ID | None = None
     label: Annotated[str, Field(max_length=120)] = ""
+    auto_confirm: StrictBool = False
+
+
+class QuickTriageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Annotated[StrictInt, Field(ge=0)]
+    request_id: UUID
+    baseline_report_id: ID | None = None
+    auto_confirm: StrictBool = True
+    max_groups_per_rule: Annotated[StrictInt, Field(ge=2, le=40)] = 12
+
+
+class ProfileAIClusterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Annotated[StrictInt, Field(ge=0)]
+    request_id: UUID
+    baseline_report_id: ID | None = None
+    auto_confirm: StrictBool = True
+    connection_id: UUID | None = None
+    model_id: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200)] | None = None
+
+
+class CarryOverReviewsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_cluster_revision: Annotated[StrictInt, Field(ge=1)]
+    request_id: UUID
+    baseline_report_id: ID | None = None
+    match_mode: Literal["EXACT", "EXACT_OR_PATTERN"] = "EXACT"
+    conclusions: list[Literal["PASS", "FAIL"]] = Field(default_factory=lambda: ["PASS"])
+    group_ids: Annotated[list[ID], Field(max_length=500)] | None = None
+    register_evidence: StrictBool = True
+    overwrite_existing: StrictBool = False
+
+
+class QuickGroupAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_cluster_revision: Annotated[StrictInt, Field(ge=1)] | None = None
+    baseline_report_id: ID | None = None
+    connection_id: UUID | None = None
+    model_id: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200)] | None = None
 
 
 class GroupReviewProposal(ReviewProposal):
@@ -158,6 +198,46 @@ class ClusterOperation(BaseModel):
     destination_id: ID | None = None
     new_group_id: ID | None = None
     label: Annotated[str, Field(max_length=120)] = ""
+    auto_confirm: StrictBool = False
+
+
+class QuickTriageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Annotated[StrictInt, Field(ge=0)]
+    request_id: UUID
+    baseline_report_id: ID | None = None
+    auto_confirm: StrictBool = True
+    max_groups_per_rule: Annotated[StrictInt, Field(ge=2, le=40)] = 12
+
+
+class ProfileAIClusterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: Annotated[StrictInt, Field(ge=0)]
+    request_id: UUID
+    baseline_report_id: ID | None = None
+    auto_confirm: StrictBool = True
+    connection_id: UUID | None = None
+    model_id: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200)] | None = None
+
+
+class CarryOverReviewsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_cluster_revision: Annotated[StrictInt, Field(ge=1)]
+    request_id: UUID
+    baseline_report_id: ID | None = None
+    match_mode: Literal["EXACT", "EXACT_OR_PATTERN"] = "EXACT"
+    conclusions: list[Literal["PASS", "FAIL"]] = Field(default_factory=lambda: ["PASS"])
+    group_ids: Annotated[list[ID], Field(max_length=500)] | None = None
+    register_evidence: StrictBool = True
+    overwrite_existing: StrictBool = False
+
+
+class QuickGroupAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_cluster_revision: Annotated[StrictInt, Field(ge=1)] | None = None
+    baseline_report_id: ID | None = None
+    connection_id: UUID | None = None
+    model_id: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=200)] | None = None
 
 
 class ClusterEdit(ReviewProposal):
@@ -208,7 +288,7 @@ def workbench_body_ceiling(path: str, *, default_ceiling: int) -> int:
         return 16777216
     if "/clustering" in path:
         return 4194304
-    if path.endswith(("/rationale", "/review/ai-batch", "/review/bulk-adopt", "/evidence/bulk", "/circuit/cone", "/circuit/ai-analyze")):
+    if path.endswith(("/rationale", "/review/ai-batch", "/review/bulk-adopt", "/review/carry-over", "/evidence/bulk", "/quick-analyze", "/circuit/cone", "/circuit/ai-analyze")):
         return 262144
     return default_ceiling
 

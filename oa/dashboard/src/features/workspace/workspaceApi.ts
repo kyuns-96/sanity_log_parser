@@ -15,8 +15,96 @@ export type RecordDiffInfo = { status: 'NEW' | 'CARRIED_OVER'; match_kind: 'EXAC
 export type WorkspaceRecord = { evaluation_status?: 'NOT_PERFORMED'; id: string; fields: Record<string, unknown>; check_status: string; raw: string; raw_display_truncated?: boolean; line_start: number; line_end: number; reasons?: string[]; diff?: RecordDiffInfo }
 export type DiffBaseline = { report_id: string; version_id: string; eco: string | null; net_ver: string | null; revision: string | null; layout: string | null; record_count: number; is_por: boolean; created_at: string | null }
 export type DiffRuleStat = { rule_code: string; new: number; carried_over: number; resolved: number }
-export type DiffGroupStat = { new_count: number; carried_over_count: number; status: 'NEW' | 'CARRIED_OVER' | 'MIXED'; prior_conclusions: Record<string, number>; prior_sample: RecordDiffInfo['prior'] }
-export type ReportDiff = { available: boolean; reason?: string; baselines: DiffBaseline[]; baseline: DiffBaseline | null; summary: { total: number; new: number; carried_over: number; resolved: number; exact_matches: number; pattern_matches: number }; by_rule: DiffRuleStat[]; by_group: Record<string, DiffGroupStat>; resolved_samples: { rule_code: string; mode: string; object: string; template: string; count: number; prior_judgment: RecordDiffInfo['prior'] }[] }
+export type DiffGroupStat = {
+  new_count: number
+  carried_over_count: number
+  exact_count?: number
+  pattern_count?: number
+  status: 'NEW' | 'CARRIED_OVER' | 'MIXED'
+  prior_conclusions: Record<string, number>
+  prior_sample: RecordDiffInfo['prior']
+  carry_over_eligible?: boolean
+  carry_over_pending?: boolean
+  carry_over_exact_only?: boolean
+  carry_over_conclusion?: Judgment | null
+}
+export type ReportDiff = {
+  available: boolean
+  reason?: string
+  baselines: DiffBaseline[]
+  baseline: DiffBaseline | null
+  summary: {
+    total: number
+    new: number
+    carried_over: number
+    resolved: number
+    exact_matches: number
+    pattern_matches: number
+    eligible_carry_over_groups?: number
+    eligible_carry_over_records?: number
+    eligible_exact_groups?: number
+    eligible_exact_records?: number
+  }
+  by_rule: DiffRuleStat[]
+  by_group: Record<string, DiffGroupStat>
+  resolved_samples: { rule_code: string; mode: string; object: string; template: string; count: number; prior_judgment: RecordDiffInfo['prior'] }[]
+}
+export type QuickTriageResult = {
+  id: string
+  revision: number
+  auto_confirmed: boolean
+  triage_stats: {
+    total_records: number
+    group_count: number
+    rule_count: number
+    carry_over_groups: number
+    carry_over_records: number
+    new_or_unmatched_records: number
+  }
+}
+export type ProfileAIClusterResult = {
+  id: string
+  revision: number
+  auto_confirmed: boolean
+  profile_meta: {
+    mode: string
+    model: string | null
+    ai_calls: number
+    ai_rules: number
+    simple_rules: number
+    fallback_rules: number
+    carry_over_groups: number
+    carry_over_records: number
+    group_count: number
+    total_records: number
+  }
+}
+export type CarryOverResult = {
+  carried: { group_id: string; conclusion: Judgment; record_count: number }[]
+  skipped: { group_id: string; reason: string }[]
+  carried_count: number
+  carried_records: number
+  skipped_count: number
+  baseline: DiffBaseline
+}
+export type QuickGroupAnalysis = {
+  mode: 'ai' | 'deterministic'
+  model: string | null
+  risk: 'HIGH' | 'MEDIUM' | 'LOW'
+  suggested_conclusion: Judgment
+  headline: string
+  root_cause: string
+  draft_reason: string
+  check_points: string[]
+  historical_comparison: string
+  sdc_snippet_count: number
+  ai_fallback?: boolean
+}
+export type ExportDeliverable = {
+  format: 'markdown' | 'csv' | 'waiver_tcl'
+  filename: string
+  content: string
+}
 export type BatchGroupAIResult = { queued: { group_id: string; job_id: string; status: string }[]; skipped: { group_id: string; reason: string }[]; errors: { group_id: string; code: string }[]; queued_count: number; skipped_count: number; error_count: number }
 export type BulkAdoptResult = { adopted: { group_id: string; conclusion: Judgment }[]; skipped: { group_id: string; reason: string }[]; adopted_count: number; skipped_count: number }
 export type BulkSaveResult = { saved: { group_id: string; conclusion: Judgment }[]; skipped: { group_id: string; reason: string }[]; saved_count: number; skipped_count: number }

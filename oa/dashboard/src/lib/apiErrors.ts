@@ -90,6 +90,7 @@ export const WORKSPACE_ERROR_MESSAGES: Record<string, string> = {
   SOURCE_FILE_ON_VWP: '원본 report 파일은 VWP에 보관됩니다. 로그는 검토 화면에서 확인할 수 있습니다.',
   PROPOSAL_STALE: '판정 또는 참조 기준이 변경되었습니다. 최신 기준으로 제안을 다시 받아 주세요.',
   AI_NOT_CONFIGURED: '사내 AI 검토가 아직 연결되지 않았습니다.',
+  AI_OA_CONNECTION_REQUIRED: '이 빠른 AI 기능에는 OA 직접 AI 연결이 필요합니다. VWP 전용 환경에서는 즉시 자동 정리 또는 정밀 배치 AI를 사용해 주세요.',
   AI_USER_TOKEN_REQUIRED: '화면 상단의 개인 AI 토큰에서 본인의 토큰을 등록해 주세요.',
   AI_USER_TOKEN_EXPIRED: '개인 AI 토큰이 만료됐습니다. 새 토큰으로 교체해 주세요.',
   AI_AUTH_FAILED: 'AI 인증에 실패했습니다. 개인 토큰을 확인하고 계속 실패하면 운영 담당자에게 문의해 주세요.',
