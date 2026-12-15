@@ -1,10 +1,9 @@
 # Floorplan 리뷰 · TOP Planning 사용 가이드 — Confluence 가이드 v4
 
 - 개정: 2026-12-14 / 기준 코드: `origin/main` (`70ada41`). 『 』 안의 버튼·메뉴·탭 이름은 실제 화면 UI 문구입니다.
-- **Confluence HTML 매크로용 파일 (GitHub Raw GIF/PNG 링크 · 상단 목차 포함)**:
-  - Floorplan 리뷰 페이지: [05_floorplan.html](../../tutorial/confluence/05_floorplan.html)
-  - TOP Planning 페이지: [06_top_planning.html](../../tutorial/confluence/06_top_planning.html)
-  - 메인 페이지·전체 목록과 게시 방법: [Design Atlas Confluence 게시 방법](../../tutorial/CONFLUENCE_GUIDE.md)
+- **Confluence HTML 매크로용 단일 통합 파일 (GitHub Raw GIF/PNG 링크 · 상단 탭 전환 포함)**:
+  - 전체 통합 HTML (`5. Floorplan 리뷰` · `6. TOP Planning` 탭 포함): [design_atlas_all_in_one.html](../../tutorial/confluence/design_atlas_all_in_one.html)
+  - 게시 방법: [Design Atlas Confluence 게시 방법](../../tutorial/CONFLUENCE_GUIDE.md)
 - 대상 독자: P&R을 조금 알거나 처음 접하는 Designer 및 블록/TOP 리뷰 담당자 (데스크톱 `1920×1080` 기준).
 - Design Atlas 전체 기능(홈·버전 현황·Sanity AI 검토·Area/Power 비교·Timing 분석·CLI 업로드)은 [Design Atlas 전체 사용 가이드](../../tutorial/CONFLUENCE_GUIDE.md)를 참고하세요.
 

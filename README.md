@@ -192,8 +192,8 @@ mock 실행기는 CPU 가용량에 맞춰 최대 4개의 작업자 DB를 만들�
 
 | 문서 | 내용 |
 |---|---|
-| [Design Atlas 사용 가이드 (단일 탭 통합본 + 7페이지 분할본)](docs/tutorial/CONFLUENCE_GUIDE.md) ([단일 페이지 탭 통합본](docs/tutorial/confluence/design_atlas_all_in_one.html) · [분할 원문](docs/tutorial/confluence/)) | 한 페이지 상단 버튼으로 7개 가이드를 전환하는 순수 CSS 탭 통합본 및 페이지 분할본, 83종 합성 GIF·PNG |
-| [Floorplan · TOP Planning 원고](docs/floorplan/tutorial/CONFLUENCE_DRAFT.md) ([Floorplan 원문](docs/tutorial/confluence/05_floorplan.html) · [TOP 원문](docs/tutorial/confluence/06_top_planning.html)) | Floorplan 리뷰·오버레이·CTS·Macro 배치·체크리스트 Confluence 게시·TOP Planning·AI 커맨드 상세 튜토리얼 |
+| [Design Atlas 사용 가이드 (단일 페이지 탭 통합본)](docs/tutorial/CONFLUENCE_GUIDE.md) ([HTML 원문](docs/tutorial/confluence/design_atlas_all_in_one.html)) | Confluence 1페이지 상단 버튼으로 7개 가이드를 전환하는 순수 CSS 탭 통합본 및 83종 합성 GIF·PNG |
+| [Floorplan · TOP Planning 원고](docs/floorplan/tutorial/CONFLUENCE_DRAFT.md) ([통합 가이드 HTML](docs/tutorial/confluence/design_atlas_all_in_one.html)) | Floorplan 리뷰·오버레이·CTS·Macro 배치·체크리스트 Confluence 게시·TOP Planning·AI 커맨드 상세 튜토리얼 |
 | [AI 판단 설계](AI_DECISION_DESIGN.md) | 초기 판단·확정 사례 검색·피드백·품질 수용 기준 |
 | [AI 참고 근거 등록](oa/AI_EVIDENCE.md) | 기본 미등록·그룹별 분류/판정 스위치·선택한 근거만 공유·등록 해제 |
 | [AI 실행 계약](oa/AI_RUNTIME.md) / [VWP 작업자](vwp_bridge/AI_WORKER.md) | 모델·인증·개인 토큰·작업·프로필·현황·재시도·복구 |
