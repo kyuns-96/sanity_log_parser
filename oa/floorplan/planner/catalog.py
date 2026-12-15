@@ -63,6 +63,7 @@ ALLOWED_DRIVE_FOCUS_BUCKETS = frozenset({
     "all", "mean", "sub1x", "d1_d3", "d4_plus", "d8_plus", "lvt_x_drive", "delta",
 })
 ALLOWED_CELL_KIND_FILTERS = frozenset({"all", "ff", "lat", "seq", "std"})
+ALLOWED_PMK_KINDS = frozenset({"ls", "els", "iso", "aon", "ret", "psw", "other"})
 ALLOWED_BLOCKAGE_KINDS = frozenset({"soft_blockage", "blockage", "partial_blockage"})
 ALLOWED_PT_ACTIONS = frozenset({
     "fit_all", "select", "toggle_waypoints", "color_hierarchies",

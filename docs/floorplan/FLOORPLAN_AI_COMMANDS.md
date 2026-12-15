@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (107 Actions / 23 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (108 Actions / 28 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -72,7 +72,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `camera.focus_module` — 모듈 계층 검색 및 확대 (`query`, `highlight?`)
 - `viewport.set_fullscreen` — 전체 화면 모드 ON/OFF (`enabled`)
 
-### A2. 레이어·스타일·히트맵·물리 핀·배선·표준셀 선택/필터 (14)
+### A2. 레이어·스타일·히트맵·물리 핀·PMK·배선·표준셀 선택/필터 (15)
 - `view.set_layers` — 레이어 토글 (`cellOutline`, `density`, `halo`, `bounds`, `notches`, `labels`, `pins`, `pinLabels`, `datapaths`, `reviewPins`, `diffOverlay`)
 - `view.set_color_by` — 매크로 색상 기준 (`colorBy: "kind"|"bist"`, `bistGroup?`)
 - `view.set_cell_style` — 모듈/그룹 라벨 모드 (`labelMode: "auto"|"number"|"focus"|"off"`)
@@ -81,6 +81,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `heatmap.set_delta` — 이전 버전 대비 밀도 Δ 비교 히트맵 (`enabled`, `compareStep?`, `compareFpId?`)
 - `heatmap.save_target_lvt` **(Tier 2)** — 블록 기준 Target LVT(%) DB 저장 (`targetLvtPct: 0.1..100`)
 - `pins.set_state` — 물리 핀(`DAFPPIN1`) 표시/색상 모드 (`enabled?`, `colorMode?: "layer"|"direction"`)
+- `pmk.set_state` — Low-Power PMK 셀(`DAFPPMK1`) 오버레이 표시/타입 필터 (`enabled?`, `types?: ("ls"|"els"|"iso"|"aon"|"ret"|"psw"|"other")[]|"all"`, `opacity?: 0.15..1`)
 - `routes.set_state` — 배선(`DAFPNET1`) 오버레이 상태 (`enabled?`, `mode?: "viewport"|"search"|"diff"`, `showVias?`, `opacity?`, `showDiffContext?`, `forceViewport?`, `layers?: string[]|"all"|"none"`)
 - `routes.search` — 배선 넷 검색 (`query`, `kind?: "prefix"|"exact"`, `enable?`)
 - `routes.focus_pin` — 활성 배선과 매칭된 물리 핀 포커스 (`pinId?`, `index?`, `pinName?`)
@@ -125,9 +126,9 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - AHB & Data-path(2): `ahb.manage` (T1 — `auto_detect|add|remove|clear`), `datapath.manage` (T1 — `add|remove|clear`)
 - 저장 & 외부 발행(3): `review.save` **(Tier 2)**, `proposal.save` **(Tier 2)**, `confluence.open` (T0 — 대화상자 열기 전용)
 
-### Review 조회 툴 (27 Queries)
+### Review 조회 툴 (28 Queries)
 - 통합 EDA 조회(3): `get_cells`, `get_nets`, `get_pins`
-- 도면·분석·메타 조회(24): `query.context`, `query.macros`, `query.modules`, `query.cts_clocks`, `query.cts_sinks` (`clock?`, `pattern?`, `status?`, `sortBy?`, `limit?`), `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`), `query.bounds_oob`, `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.net_route_info` (`netName?`, `xUm?`, `yUm?`, `radiusUm?`, `layers?` — 특정 넷 또는 좌표 최근접 와이어의 길이·NDR·VIA·레이어별 분포 조회), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.ppa_deltas`, `query.ppa_triage`, `query.ppa_tracking`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`, `query.placement_brief`
+- 도면·분석·메타 조회(25): `query.context`, `query.macros`, `query.modules`, `query.pmk` (`types?`, `pattern?`, `bbox?`, `limit?` — Low-Power PMK 셀 타입별 요약·인스턴스 조회), `query.cts_clocks`, `query.cts_sinks` (`clock?`, `pattern?`, `status?`, `sortBy?`, `limit?`), `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`), `query.bounds_oob`, `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.net_route_info` (`netName?`, `xUm?`, `yUm?`, `radiusUm?`, `layers?` — 특정 넷 또는 좌표 최근접 와이어의 길이·NDR·VIA·레이어별 분포 조회), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.ppa_deltas`, `query.ppa_triage`, `query.ppa_tracking`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`, `query.placement_brief`
 
 ---
 
@@ -137,6 +138,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (4)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`
+- 2026-12-15: Floorplan Low-Power PMK 셀(`DAFPPMK1` v1) 직교 분류·오버레이 추가(`classifier.py:CellClassification.pmk_kind`, `pmk_pack.py`, `pmkPack.ts`, `canvas/pmkOverlay.ts`): PMK 셀은 기존 STD 셀 집계/면적/밀도/`DAFPCELL`/`DAFPNAME`에 그대로 포함되며, 사내 VWP 어댑터(`create_cell_classifier()`)가 공정별 규칙으로 7종(`ls`/`els`/`iso`/`aon`/`ret`/`psw`/`other`)을 태깅하면 Floorplan 리뷰에서 Low-Power 검토 시에만 on-demand로 로드·시각화한다. AI 커맨드 `pmk.set_state` 및 조회 `query.pmk`와 `context_digest.available_data.has_pmk_pack`/`pmk_summary`·`active_view.pmk`를 JSON 카탈로그·TS 스키마/엔진·Python 플래너에 100% 동기화했다.
 - 2026-12-15: Floorplan Data Routes(DAFPNET1) 와이어 Hover 검사 및 `POST /api/floorplan/versions/{id}/nets/routes/info` 조회 API 추가(`netRouteHitTest.ts`, `useFloorplanNetRouteHover.ts`, `CanvasHoverPopover.tsx`, `FloorplanSvgWorld.tsx`), DEF `ROUTED` VIA continuation(`NEW` 없는 VIA 뒤 레이어 전환, LEF/DEF VIA 쌍 + 이름 힌트) Python·Rust 파서 패리티 반영, AI 조회 쿼리 `query.net_route_info`를 JSON 카탈로그·TS 스키마/엔진·Python 플래너에 100% 동기화했다.
 - 2026-12-07: `top.auto_match_buses`(포트명 자동 버스 매칭) 제거. TOP 버스 연결은 VWP 사내 `TopBusResolver`(`source="corporate"`)만 생성하며([연동 계약](../../vwp/FLOORPLAN_INTEGRATION.md)), AI는 `top_buses[].source`·`plan.bus_source_counts`로 출처를 읽고 블록 연결 확인은 `top.select_block` + `top.set_focus_connected`로 수행한다.
 - 2026-12-09: Floorplan ↔ PPA(Area/Power) 3단계 통합 연동: `heatmap.set.mode`에 `"power_density"`·`"ppa_area_delta"`·`"ppa_power_delta"`를 추가하고, Tier 0 액션 `ppa.highlight_findings`·`ppa.open_compare_split`과 조회 쿼리 `query.ppa_deltas`·`query.ppa_triage`·`query.ppa_tracking`을 단일 JSON 카탈로그(`aiCommandCatalog.json` / `ai_command_catalog.json`), TS 스키마·엔진·`contextDigest.ppa`, Python 플래너(`catalog.py`·`sanitize_review.py`·`sanitize_guards.py`·`weak_normalizer.py`·`prompts.py`)에 100% 동기화했다. `query.metrics`에 Power(Total/Leakage mW) 필드를 포함하며, `GET /api/floorplan/versions/{id}/ppa-context` 및 Area/Power → Floorplan `?hier=&comparison=` 딥링크를 제공한다.

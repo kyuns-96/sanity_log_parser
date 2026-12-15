@@ -28,6 +28,26 @@ CELL_KIND_FF = 1
 CELL_KIND_LAT = 2
 CELL_KIND_TO_CODE: dict[str, int] = {"std": CELL_KIND_STD, "ff": CELL_KIND_FF, "lat": CELL_KIND_LAT}
 CELL_KIND_FROM_CODE: tuple[CellKind, ...] = ("std", "ff", "lat")
+PmkKind = Literal["ls", "els", "iso", "aon", "ret", "psw", "other"]
+PMK_KIND_NONE = 0
+PMK_KIND_LS = 1
+PMK_KIND_ELS = 2
+PMK_KIND_ISO = 3
+PMK_KIND_AON = 4
+PMK_KIND_RET = 5
+PMK_KIND_PSW = 6
+PMK_KIND_OTHER = 7
+PMK_KIND_ORDER: tuple[PmkKind, ...] = ("ls", "els", "iso", "aon", "ret", "psw", "other")
+PMK_KIND_TO_CODE: dict[str, int] = {
+    "ls": PMK_KIND_LS,
+    "els": PMK_KIND_ELS,
+    "iso": PMK_KIND_ISO,
+    "aon": PMK_KIND_AON,
+    "ret": PMK_KIND_RET,
+    "psw": PMK_KIND_PSW,
+    "other": PMK_KIND_OTHER,
+}
+PMK_KIND_FROM_CODE: tuple[str, ...] = ("", "ls", "els", "iso", "aon", "ret", "psw", "other")
 DriveClass = Literal["sub1x", "d1_d3", "d4_plus", "other"]
 CellCategory = Literal[
     "std_cell",
@@ -99,6 +119,58 @@ _FF_MASTER_RE = re.compile(
     r"(?:^|[_\W])(?:s?e?dff|s?e?df[a-z0-9]*q|s?df[rsxb][a-z0-9]*p|fdf[a-z0-9]*q|fdf[rsnp]|fsd[npq][a-z0-9]*|mb\d*[a-z0-9]*s?dff|mb\d*[a-z0-9]*df[a-z0-9]*q|d?flop|msff|sdfr|dfr|dfs|sdfs|ff_)",
     re.IGNORECASE,
 )
+
+# Conservative vendor-neutral PMK (Power Management Kit) master-name fallback patterns.
+# Company-specific PDK naming MUST be implemented inside `FloorplanCellClassifier.classify_cell_master(..., pmk_kind=...)`.
+_PMK_ELS_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:els(?:[0-9]|[_A-Z]|$)|iso_?ls|ls_?iso|lvl_?sh(?:f|if)t?_?en|en_?lvl_?sh|level_?shift(?:er)?_?en)",
+    re.IGNORECASE,
+)
+_PMK_LS_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:lvl_?sh(?:f|if)t?|level_?shift(?:er)?|ls_?(?:h2l|l2h|hl|lh)|lsh(?:f|if)t|shft_?(?:h2l|l2h))(?:$|[_0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_PMK_ISO_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:isol(?:ation)?|iso_?(?:cell|hi|lo|high|low|clamp|and|or|buf|inv)|isocel|clamp_?(?:hi|lo|cell|0|1))(?:$|[_0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_PMK_AON_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:aon_?(?:buf|inv|cell|dly|mux|gate|tie)|always_?on|aobuf|aoinv|ao_?(?:buf|inv))(?:$|[_0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_PMK_RET_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:ret_?(?:dff|ff|lat|flop|reg)|rdff|rff_?ret|srpg|balloon_?(?:ff|lat)|retention)(?:$|[_0-9A-Za-z])",
+    re.IGNORECASE,
+)
+_PMK_PSW_MASTER_RE = re.compile(
+    r"(?:^|[_\W])(?:psw|power_?sw(?:itch)?|pwr_?sw|hdr_?sw|ftr_?sw|head(?:er)?_?sw|foot(?:er)?_?sw|mtcmos|pg_?sw)(?:$|[_0-9A-Za-z])",
+    re.IGNORECASE,
+)
+
+
+def infer_pmk_kind_from_master(master: str, lef_info: dict[str, Any] | None = None) -> PmkKind | None:
+    """Conservative vendor-neutral fallback to infer PMK cell kind from a unique master name.
+
+    Returns one of `'ls'`, `'els'`, `'iso'`, `'aon'`, `'ret'`, `'psw'`, `'other'`, or `None` for normal std cells.
+    Always overridable per-master via `FloorplanCellClassifier.classify_cell_master(..., pmk_kind=...)`.
+    """
+    _ = lef_info
+    m_str = master or ""
+    if not m_str:
+        return None
+    if _PMK_ELS_MASTER_RE.search(m_str):
+        return "els"
+    if _PMK_LS_MASTER_RE.search(m_str):
+        return "ls"
+    if _PMK_ISO_MASTER_RE.search(m_str):
+        return "iso"
+    if _PMK_AON_MASTER_RE.search(m_str):
+        return "aon"
+    if _PMK_RET_MASTER_RE.search(m_str):
+        return "ret"
+    if _PMK_PSW_MASTER_RE.search(m_str):
+        return "psw"
+    return None
 
 
 def infer_cell_kind_from_master(master: str, lef_info: dict[str, Any] | None = None) -> CellKind:
@@ -340,6 +412,12 @@ class CellClassification:
     - `drive_class`   -> optional drive strength bucket (`"sub1x"` (<1x), `"d1_d3"` (1x..3x), `"d4_plus"` (>=4x), `"other"`)
                          used ONLY for coarse anonymized 2D Drive Strength heatmap grids (`scene.drive_density_grids`);
                          never stored per-cell. When `None`, parser falls back to `infer_drive_class_from_master(master)`.
+    - `pmk_kind`      -> optional orthogonal Power Management Kit (PMK) cell tag (`"ls"` level shifter,
+                         `"els"` enable level shifter, `"iso"` isolation/clamp, `"aon"` always-on buf/inv,
+                         `"ret"` retention FF/latch, `"psw"` power switch, `"other"`). PMK cells remain included
+                         in normal std-cell counts/area/density/cell_pack and are ALSO indexed into the optional
+                         on-demand `DAFPPMK1` overlay pack for Floorplan low-power review. When `None`, parser
+                         falls back to `infer_pmk_kind_from_master(master, lef_info)`.
     """
 
     include: bool
@@ -349,6 +427,7 @@ class CellClassification:
     vt_class: VtClass | None = None
     cell_kind: CellKind | None = None
     drive_class: DriveClass | None = None
+    pmk_kind: PmkKind | None = None
 
 
 class FloorplanMacroClassifier(ABC):
@@ -537,6 +616,7 @@ class DefaultCellClassifier(FloorplanCellClassifier):
         vt = infer_vt_class_from_master(master)
         ckind = infer_cell_kind_from_master(master, lef_info)
         drv = infer_drive_class_from_master(master)
+        pmk = infer_pmk_kind_from_master(master, lef_info)
         if lef_info:
             w = float(lef_info.get("width") or 0.0) or None
             h = float(lef_info.get("height") or 0.0) or None
@@ -548,5 +628,13 @@ class DefaultCellClassifier(FloorplanCellClassifier):
                 vt_class=vt,
                 cell_kind=ckind,
                 drive_class=drv,
+                pmk_kind=pmk,
             )
-        return CellClassification(include=True, category="std_cell", vt_class=vt, cell_kind=ckind, drive_class=drv)
+        return CellClassification(
+            include=True,
+            category="std_cell",
+            vt_class=vt,
+            cell_kind=ckind,
+            drive_class=drv,
+            pmk_kind=pmk,
+        )

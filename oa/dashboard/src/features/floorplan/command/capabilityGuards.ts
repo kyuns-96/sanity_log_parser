@@ -21,6 +21,7 @@ export function guardPlanCapabilities(
     const paneHasCts = Boolean(targetPane?.ctsPackStore)
     const paneHasRouting = Boolean(targetPane?.hasRoutingPack || targetPane?.routingPackStore)
     const paneHasPins = Boolean(targetPane?.pinPackStore)
+    const paneHasPmk = Boolean(targetPane?.hasPmkPack || targetPane?.pmkPackSummary || targetPane?.pmkPackStore)
     const paneHasNetRoutes = Boolean(targetPane?.hasNetRoutePack)
 
     if (!paneHasCts && (act.type === 'cts.focus_sink' || act.type === 'cts.open_tab' || act.type === 'cts.open_tree_split' || (act.type === 'cts.set_state' && act.enabled !== false))) {
@@ -60,6 +61,19 @@ export function guardPlanCapabilities(
           missingRequirement: '현재 버전에 DAFPPIN1 물리 핀 팩이 업로드되지 않았습니다.',
           alternatives: [
             { label: 'IO Pin 레이어 켜기', prompt: 'IO 핀 레이어 켜줘' },
+          ],
+        },
+      }
+    }
+    if (!paneHasPmk && act.type === 'pmk.set_state' && act.enabled !== false) {
+      return {
+        mode: 'unsupported',
+        reply: '현재 버전에 PMK 셀 팩(DAFPPMK1)이 없어 PMK 오버레이를 표시할 수 없습니다.',
+        unsupported: {
+          reasonCode: 'data_not_loaded',
+          missingRequirement: '현재 버전에 DAFPPMK1 PMK 셀 팩이 없거나 분류된 PMK 셀이 0개입니다.',
+          alternatives: [
+            { label: 'Cell Density 히트맵 보기', prompt: 'Cell Density 히트맵 켜줘' },
           ],
         },
       }

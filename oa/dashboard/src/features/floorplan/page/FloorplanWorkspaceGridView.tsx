@@ -20,6 +20,7 @@ import { type ModuleLayer } from '../moduleContours'
 import { type CellPackStore } from '../cellPack'
 import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
 import { type PinPackStore } from '../pinPack'
+import { type PmkPackStore, type PmkViewState } from '../pmkPack'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
@@ -93,6 +94,10 @@ export interface FloorplanWorkspaceGridViewProps {
   cellPackStore: CellPackStore | null
   cellNamePackStore: CellNamePackStore | null
   pinPackStore: PinPackStore | null
+  pmkPackStore: PmkPackStore | null
+  pmkPackLoading: boolean
+  pmkView: PmkViewState
+  setPmkView: import("react").Dispatch<import("react").SetStateAction<PmkViewState>>
   cellKindFilter: CellKindFilter
   highlightedCell: ResolvedCellNameEntry | null
   setHighlightedCell: import("react").Dispatch<import("react").SetStateAction<ResolvedCellNameEntry | null>>
@@ -356,6 +361,10 @@ export function FloorplanWorkspaceGridView({
   cellPackStore,
   cellNamePackStore,
   pinPackStore,
+  pmkPackStore,
+  pmkPackLoading,
+  pmkView,
+  setPmkView,
   cellKindFilter,
   highlightedCell,
   setHighlightedCell,
@@ -784,6 +793,11 @@ export function FloorplanWorkspaceGridView({
                     cellPackStore={cellPackStore}
                     cellNamePackStore={cellNamePackStore}
                     pinPackStore={pinPackStore}
+                    pmkPackStore={pmkPackStore}
+                    pmkPackSummary={detail.pmk_pack ?? null}
+                    pmkPackLoading={pmkPackLoading}
+                    pmkView={pmkView}
+                    onPmkViewChange={setPmkView}
                     cellKindFilter={cellKindFilter}
                     highlightedCell={highlightedCell}
                     onSelectCell={setHighlightedCell}
@@ -1113,6 +1127,11 @@ export function FloorplanWorkspaceGridView({
               ctsPackLoading={isSecondaryFocused ? focusedSecondaryBinding!.ctsPackLoading : ctsBusy}
               ctsView={isSecondaryFocused ? focusedSecondaryBinding!.ctsView : ctsView}
               onCtsViewChange={isSecondaryFocused ? focusedSecondaryBinding!.onCtsViewChange : handleCtsViewChange}
+              pmkPackStore={isSecondaryFocused ? focusedSecondaryBinding!.pmkPackStore : pmkPackStore}
+              pmkPackSummary={isSecondaryFocused ? focusedSecondaryBinding!.pmkPackSummary : (detail?.pmk_pack ?? null)}
+              pmkPackLoading={isSecondaryFocused ? focusedSecondaryBinding!.pmkPackLoading : pmkPackLoading}
+              pmkView={isSecondaryFocused ? focusedSecondaryBinding!.pmkView : pmkView}
+              onPmkViewChange={isSecondaryFocused ? focusedSecondaryBinding!.onPmkViewChange : setPmkView}
               inspectorTab={isSecondaryFocused ? focusedSecondaryBinding!.inspectorTab : inspectorTab}
               onInspectorTabChange={isSecondaryFocused ? focusedSecondaryBinding!.onInspectorTabChange : handleInspectorTabChange}
               wizardStep={wizardStep}

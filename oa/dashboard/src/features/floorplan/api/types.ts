@@ -1,5 +1,6 @@
 import type { UserFloorplanBound } from '../boundCommands'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from '../ctsPack'
+import type { PmkPackSummary } from '../pmkPack'
 import type { RoutingPackSummary } from '../routingPack'
 import type { CellNamePackSummary } from '../cellNamePack'
 import type { TopBusLink, TopBusProtocol } from '../topFloorplan'
@@ -473,6 +474,7 @@ export interface StepKpiSummary {
   has_cell_pack?: boolean
   has_cell_name_pack?: boolean
   has_pin_pack?: boolean
+  has_pmk_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
   has_net_route_pack?: boolean
@@ -483,6 +485,8 @@ export interface StepKpiSummary {
   cell_pack_total_bytes?: number
   pin_pack_template_count?: number
   pin_pack_total_bytes?: number
+  pmk_cell_count?: number
+  pmk_pack_total_bytes?: number
   cts_clock_count?: number
   cts_node_count?: number
   cts_sink_count?: number
@@ -505,6 +509,7 @@ export interface SiblingStepSummary {
   has_cell_pack: boolean
   has_cell_name_pack?: boolean
   has_pin_pack?: boolean
+  has_pmk_pack?: boolean
   has_cts_pack: boolean
   has_routing_pack?: boolean
   has_net_route_pack?: boolean
@@ -542,6 +547,7 @@ export interface FloorplanVersionSummary {
   has_cell_pack?: boolean
   has_cell_name_pack?: boolean
   has_pin_pack?: boolean
+  has_pmk_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
   has_net_route_pack?: boolean
@@ -653,16 +659,17 @@ export interface NetRoutePackSummary {
   total_wirelength_um?: number
 }
 
-export type { CellNamePackSummary }
+export type { CellNamePackSummary, PmkPackSummary }
 
 export interface FloorplanVersionDetail {
   fp_version: FloorplanVersionSummary
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
-  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; pin_pack?: PinPackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null; net_route_pack?: NetRoutePackSummary | null }) | null
+  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; pin_pack?: PinPackSummary | null; pmk_pack?: PmkPackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null; net_route_pack?: NetRoutePackSummary | null }) | null
   cell_pack?: CellPackSummary | null
   cell_name_pack?: CellNamePackSummary | null
   pin_pack?: PinPackSummary | null
+  pmk_pack?: PmkPackSummary | null
   cts_pack?: CtsPackSummary | null
   routing_pack?: RoutingPackSummary | null
   net_route_pack?: NetRoutePackSummary | null

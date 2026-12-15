@@ -57,6 +57,8 @@ export interface CaptureCanvasContext {
   cellGlCanvas: HTMLCanvasElement | null
   cellPaintCanvas?: HTMLCanvasElement | null
   hasCellPaintOverlay?: boolean
+  pmkCanvas?: HTMLCanvasElement | null
+  hasPmkOverlay?: boolean
   detailCanvas: HTMLCanvasElement | null
   ctsGlCanvas: HTMLCanvasElement | null
   /** Synchronously re-renders WebGL canvases before drawImage when preserveDrawingBuffer is false. */
@@ -103,6 +105,8 @@ export async function captureFloorplanCanvasSnapshot(
     cellGlCanvas,
     cellPaintCanvas,
     hasCellPaintOverlay,
+    pmkCanvas,
+    hasPmkOverlay,
     detailCanvas,
     ctsGlCanvas,
     onBeforeGlComposite,
@@ -250,6 +254,9 @@ export async function captureFloorplanCanvasSnapshot(
       }
       if (hasCellPaintOverlay && cellPaintCanvas && cellPaintCanvas.width > 0 && cellPaintCanvas.height > 0) {
         ctx.drawImage(cellPaintCanvas, 0, 0, outW, stageOutH)
+      }
+      if (hasPmkOverlay && pmkCanvas && pmkCanvas.width > 0 && pmkCanvas.height > 0) {
+        ctx.drawImage(pmkCanvas, 0, 0, outW, stageOutH)
       }
       const hasCtsGlDraw = Boolean(
         ctsPackStore

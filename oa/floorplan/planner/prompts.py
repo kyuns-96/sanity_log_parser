@@ -42,6 +42,7 @@ _REVIEW_CORE_PROMPT = """Floorplan Review 뷰어 제어 AI. 설명·마크다운
 _REVIEW_PINS_ROUTES_CELLS_SECTION = """
 물리 핀·배선·표준셀 필터/선택 Actions:
 - pins.set_state{enabled?,colorMode?:"layer"|"direction"} (has_pin_pack=true)
+- pmk.set_state{enabled?,types?:["ls"|"els"|"iso"|"aon"|"ret"|"psw"|"other"]|"all",opacity?:0.15..1} (has_pmk_pack=true, Low-Power PMK 셀 오버레이)
 - routes.set_state{enabled?,mode?:"viewport"|"search"|"diff",showVias?,opacity?:0.1..1,showDiffContext?,forceViewport?,layers?:["M1",...]|"all"|"none"}, routes.search{query,kind?:"prefix"|"exact",enable?}, routes.focus_pin{pinId?,index?,pinName?} (has_net_route_pack=true)
 - cells.set_filter{kind:"all"|"ff"|"lat"|"seq"|"std"}, cells.select{mode?:"replace"|"add"|"clear",names?:[...],pattern?,cellType?:"all"|"ff"|"lat"|"seq"|"normal",bbox?:[x0,y0,x1,y1],limit?,focus?,selectMode?}, cells.clear_highlight{}"""
 
@@ -80,7 +81,7 @@ _REVIEW_QUERY_SECTION = """
 1) get_cells{pattern?,cellType?:"all"|"macro"|"sram"|"ff"|"lat"|"seq"|"normal",module?,side?,bbox?,near?,radiusUm?,master?,bistGroup?,limit?:1..80}
 2) get_nets{pattern?,netType?:"all"|"signal"|"clock"|"bus",layer?,bbox?,limit?}
 3) get_pins{pattern?,cell?,pinScope?:"all"|"port"|"macro"|"cell",direction?,side?,layer?,bbox?,limit?}
-4) 도면/분석 조회: query.context{}, query.macros{pattern?,master?,kind?,bistGroup?,side?,bbox?,sortBy?,limit?}, query.modules{pattern?,parentPath?,maxDepth?,sortBy?,limit?}, query.cts_clocks{pattern?,limit?}, query.cts_sinks{clock?,pattern?,status?,sortBy?,limit?}, query.cts_details{section?:"summary"|"longest_paths"|"bounds"|"skew_groups",limit?}, query.hotspots{mode:"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"|"density_delta",routingLayer?,thresholdPct?,topN?}, query.bounds_oob{limit?}, query.blockages{includeDeleted?,kind?,limit?}, query.net_routes_diff{statusFilter?,pattern?,limit?}, query.net_route_info{netName?,xUm?,yUm?,radiusUm?,layers?}, query.route_matched_pins{direction?,limit?}, query.pt_paths{limit?}, query.review_items{section?:"all"|"pins"|"ahb"|"datapaths"|"verdicts"|"blockages"}, query.workspace_catalog{section?:"all"|"projects"|"presets"|"uploads"}, query.metrics{pattern?,limit?}, query.ppa_deltas{pattern?,metric?:"power"|"area",limit?}, query.ppa_triage{verdict?:"all"|"unexpected"|"needs_review"|"expected"|"minor",limit?}, query.ppa_tracking{}, query.steps{}, query.versions{pattern?,limit?}, query.checklist_views{itemQuery?}, query.sandbox_drc{}, query.placement_brief{}"""
+4) 도면/분석 조회: query.context{}, query.macros{pattern?,master?,kind?,bistGroup?,side?,bbox?,sortBy?,limit?}, query.modules{pattern?,parentPath?,maxDepth?,sortBy?,limit?}, query.pmk{types?:["ls"|"els"|"iso"|"aon"|"ret"|"psw"|"other"],pattern?,bbox?,limit?}, query.cts_clocks{pattern?,limit?}, query.cts_sinks{clock?,pattern?,status?,sortBy?,limit?}, query.cts_details{section?:"summary"|"longest_paths"|"bounds"|"skew_groups",limit?}, query.hotspots{mode:"cell_fc"|"vt_ratio"|"drive_strength"|"routing_density"|"density_delta",routingLayer?,thresholdPct?,topN?}, query.bounds_oob{limit?}, query.blockages{includeDeleted?,kind?,limit?}, query.net_routes_diff{statusFilter?,pattern?,limit?}, query.net_route_info{netName?,xUm?,yUm?,radiusUm?,layers?}, query.route_matched_pins{direction?,limit?}, query.pt_paths{limit?}, query.review_items{section?:"all"|"pins"|"ahb"|"datapaths"|"verdicts"|"blockages"}, query.workspace_catalog{section?:"all"|"projects"|"presets"|"uploads"}, query.metrics{pattern?,limit?}, query.ppa_deltas{pattern?,metric?:"power"|"area",limit?}, query.ppa_triage{verdict?:"all"|"unexpected"|"needs_review"|"expected"|"minor",limit?}, query.ppa_tracking{}, query.steps{}, query.versions{pattern?,limit?}, query.checklist_views{itemQuery?}, query.sandbox_drc{}, query.placement_brief{}"""
 
 _COMPUTE_SECTION = """
 계산 툴 (면적·거리·합계·평균·비율·Util·개수·좌표 산출 등 숫자 계산은 암산하지 말고 반드시 사용):
@@ -141,7 +142,7 @@ query.top_diagnose{}, query.top_blocks{pattern?,onlyIssues?:bool}, query.top_bus
 
 _RE_CTS_INTENT = re.compile(r"cts|clock|클럭|sink|싱크|skew|스큐|latency|레이턴시|slew|트리|tree|ndr|shield|icg|subtree|최장", re.I)
 _RE_PINS_ROUTES_CELLS_INTENT = re.compile(
-    r"pin|핀|route|배선|넷|net|via|비아|cell|셀|ff|플립플롭|latch|래치|선택|select|filter|필터|eco\s*diff",
+    r"pin|핀|route|배선|넷|net|via|비아|cell|셀|ff|플립플롭|latch|래치|선택|select|filter|필터|eco\s*diff|pmk|level\s*shift|레벨\s*시프터|isolation|아이솔레이션|always\s*on|aon|retention|리텐션|power\s*switch|파워\s*스위치|저전력|low\s*power",
     re.I,
 )
 _RE_BOUND_INTENT = re.compile(
@@ -199,7 +200,7 @@ def build_floorplan_planner_prompt(
 
     parts = [_REVIEW_CORE_PROMPT]
     msg = message or ""
-    if hop > 0 or avail.get("has_pin_pack") or avail.get("has_net_route_pack") or _RE_PINS_ROUTES_CELLS_INTENT.search(msg):
+    if hop > 0 or avail.get("has_pin_pack") or avail.get("has_pmk_pack") or avail.get("has_net_route_pack") or _RE_PINS_ROUTES_CELLS_INTENT.search(msg):
         parts.append(_REVIEW_PINS_ROUTES_CELLS_SECTION)
     has_cts = avail.get("has_cts_pack")
     if has_cts is not False or _RE_CTS_INTENT.search(msg):

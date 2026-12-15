@@ -54,6 +54,9 @@ from common.floorplan import (
     PIN_ARTIFACT_TYPE_INDEX,
     PIN_ARTIFACT_TYPE_PART,
     PIN_PACK_FORMAT_VERSION,
+    PMK_ARTIFACT_TYPE_INDEX,
+    PMK_ARTIFACT_TYPE_PART,
+    PMK_PACK_FORMAT_VERSION,
     ROUTING_ARTIFACT_TYPE_INDEX,
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
@@ -62,6 +65,7 @@ from common.floorplan import (
     decode_index_artifact,
     decode_net_route_index_artifact,
     decode_pin_index_artifact,
+    decode_pmk_index_artifact,
     decode_routing_index_artifact,
     find_cas_artifact_parts,
     find_existing_cas_chunks,
@@ -75,6 +79,7 @@ from common.floorplan import (
     unpack_frame_ex,
     unpack_net_route_frame,
     unpack_pin_frame,
+    unpack_pmk_frame,
     unpack_routing_frame,
 )
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
@@ -213,6 +218,14 @@ def is_pin_pack_enabled() -> bool:
     return _env_flag_enabled("FLOORPLAN_PIN_PACK")
 
 
+class FloorplanPmkPackInput(_StandardPackInputBase):
+    format_version: Literal[1] = PMK_PACK_FORMAT_VERSION
+
+
+def is_pmk_pack_enabled() -> bool:
+    return _env_flag_enabled("FLOORPLAN_PMK_PACK")
+
+
 class FloorplanCtsPackInput(_StandardPackInputBase):
     format_version: Literal[1] = CTS_PACK_FORMAT_VERSION
 
@@ -230,12 +243,12 @@ def is_routing_pack_enabled() -> bool:
 
 
 class FloorplanCasMissingInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"] = "net_route"
+    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack"] = "net_route"
     sha256s: list[str] = Field(default_factory=list, max_length=100_000)
 
 
 class FloorplanCasBatchInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"] = "net_route"
+    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack"] = "net_route"
 
 
 class FloorplanNetRoutePackInput(_VersionScopeBase):
@@ -390,6 +403,7 @@ def ingest_floorplan(
         existing_cp = (existing_fp["payload"] or {}).get("cell_pack") if (existing_fp and art["deduplicated"]) else None
         existing_cnp = (existing_fp["payload"] or {}).get("cell_name_pack") if (existing_fp and art["deduplicated"]) else None
         existing_pp = (existing_fp["payload"] or {}).get("pin_pack") if (existing_fp and art["deduplicated"]) else None
+        existing_pmk = (existing_fp["payload"] or {}).get("pmk_pack") if (existing_fp and art["deduplicated"]) else None
         existing_cts = (existing_fp["payload"] or {}).get("cts_pack") if (existing_fp and art["deduplicated"]) else None
         existing_rtg = (existing_fp["payload"] or {}).get("routing_pack") if (existing_fp and art["deduplicated"]) else None
         existing_nrp = (existing_fp["payload"] or {}).get("net_route_pack") if (existing_fp and art["deduplicated"]) else None
@@ -406,6 +420,12 @@ def ingest_floorplan(
                 has_pin_pack=True,
                 pin_pack_template_count=int(existing_pp.get("template_count") or 0),
                 pin_pack_total_bytes=int(existing_pp.get("total_bytes") or 0),
+            )
+        if isinstance(existing_pmk, dict):
+            step_kpi.update(
+                has_pmk_pack=True,
+                pmk_cell_count=int(existing_pmk.get("cell_count") or 0),
+                pmk_pack_total_bytes=int(existing_pmk.get("total_bytes") or 0),
             )
         if isinstance(existing_rtg, dict):
             step_kpi.update(
@@ -448,6 +468,7 @@ def ingest_floorplan(
             "cell_pack": existing_cp,
             "cell_name_pack": existing_cnp,
             "pin_pack": existing_pp,
+            "pmk_pack": existing_pmk,
             "cts_pack": existing_cts,
             "routing_pack": existing_rtg,
             "net_route_pack": existing_nrp,
@@ -1337,6 +1358,23 @@ def _pin_pack_extra_and_kpi(parsed_index: Any, base: dict[str, Any]) -> tuple[di
     return extra, kpi
 
 
+def _pmk_pack_extra_and_kpi(parsed_index: Any, base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    type_counts = {ts.kind: int(ts.count) for ts in parsed_index.type_summaries}
+    extra = {
+        "cell_count": parsed_index.totals.cell_count,
+        "area_um2": parsed_index.totals.area_um2,
+        "block_count": len(parsed_index.blocks),
+        "type_counts": type_counts,
+        "type_summaries": [ts.model_dump(mode="python") for ts in parsed_index.type_summaries],
+    }
+    kpi = {
+        "has_pmk_pack": True,
+        "pmk_cell_count": int(extra["cell_count"]),
+        "pmk_pack_total_bytes": int(base["total_bytes"]),
+    }
+    return extra, kpi
+
+
 def _cts_pack_extra_and_kpi(parsed_index: Any, _base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     extra = {
         "source_tool": parsed_index.source_tool,
@@ -1443,6 +1481,23 @@ _PIN_PACK_SPEC = _StandardPackIngestSpec(
     payload_key="pin_pack",
     build_extra_summary_and_kpi=_pin_pack_extra_and_kpi,
 )
+_PMK_PACK_SPEC = _StandardPackIngestSpec(
+    is_enabled=lambda: is_pmk_pack_enabled(),
+    disabled_code="pmk_pack_disabled",
+    unpack_frame=lambda b: unpack_pmk_frame(b),
+    part_frame_type=PMK_ARTIFACT_TYPE_PART,
+    index_frame_type=PMK_ARTIFACT_TYPE_INDEX,
+    decode_index=lambda b: decode_pmk_index_artifact(b),
+    pack_prefix="pmk_pack",
+    artifact_kind="placement",
+    label="PMK pack",
+    label_lower="PMK pack",
+    title_prefix="PMK cell pack",
+    invalid_code="invalid_pmk_pack",
+    incomplete_code="pmk_pack_incomplete",
+    payload_key="pmk_pack",
+    build_extra_summary_and_kpi=_pmk_pack_extra_and_kpi,
+)
 _CTS_PACK_SPEC = _StandardPackIngestSpec(
     is_enabled=lambda: is_cts_pack_enabled(),
     disabled_code="cts_pack_disabled",
@@ -1514,6 +1569,18 @@ def ingest_floorplan_pin_pack(
     return _ingest_standard_floorplan_pack(_PIN_PACK_SPEC, db, settings, raw_bytes, filename, body, actor)
 
 
+def ingest_floorplan_pmk_pack(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: FloorplanPmkPackInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Validate and persist one `DAFPPMK1` v1 part or index artifact, activating atomically on index arrival."""
+    return _ingest_standard_floorplan_pack(_PMK_PACK_SPEC, db, settings, raw_bytes, filename, body, actor)
+
+
 def ingest_floorplan_cts_pack(
     db: Any,
     settings: Any,
@@ -1542,6 +1609,7 @@ _STANDARD_PACK_SPECS_BY_FAMILY: dict[str, _StandardPackIngestSpec] = {
     "cell_pack": _CELL_PACK_SPEC,
     "cell_name_pack": _CELL_NAME_PACK_SPEC,
     "pin_pack": _PIN_PACK_SPEC,
+    "pmk_pack": _PMK_PACK_SPEC,
     "cts_pack": _CTS_PACK_SPEC,
     "routing_pack": _ROUTING_PACK_SPEC,
 }
@@ -1894,7 +1962,7 @@ def _collect_referenced_fp_artifact_ids(conn: Any, schema: str) -> list[UUID]:
         if not isinstance(payload, dict):
             continue
         _add(payload.get("master_artifact_id"))
-        for pack_key in ("cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack", "net_route_pack"):
+        for pack_key in ("cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack", "net_route_pack"):
             pk = payload.get(pack_key)
             if not isinstance(pk, dict):
                 continue
@@ -2011,6 +2079,7 @@ def prune_archived_floorplan_artifacts(
             f"WHEN {view_expr} LIKE 'cell_pack:%%' OR {view_expr} LIKE '%%:cell_pack:%%' THEN 'cell_pack'",
             f"WHEN {view_expr} LIKE 'cell_name_pack:%%' OR {view_expr} LIKE '%%:cell_name_pack:%%' THEN 'cell_name_pack'",
             f"WHEN {view_expr} LIKE 'pin_pack:%%' OR {view_expr} LIKE '%%:pin_pack:%%' THEN 'pin_pack'",
+            f"WHEN {view_expr} LIKE 'pmk_pack:%%' OR {view_expr} LIKE '%%:pmk_pack:%%' THEN 'pmk_pack'",
             f"WHEN {view_expr} LIKE 'cts_pack:%%' OR {view_expr} LIKE '%%:cts_pack:%%' THEN 'cts_pack'",
             f"WHEN {view_expr} LIKE 'routing_pack:%%' OR {view_expr} LIKE '%%:routing_pack:%%' THEN 'routing_pack'",
             f"WHEN {view_expr} LIKE 'net_route_pack:%%' OR {view_expr} LIKE '%%:net_route_pack:%%' THEN 'net_route_pack'",

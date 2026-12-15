@@ -232,6 +232,29 @@ export async function floorplanRequest<T>(
         })),
       }
     }
+    if (det.pmk_pack) {
+      det.pmk_pack = {
+        ...det.pmk_pack,
+        format_version: toNum(det.pmk_pack.format_version, 1),
+        cell_count: toNum(det.pmk_pack.cell_count, 0),
+        area_um2: toNum(det.pmk_pack.area_um2, 0),
+        block_count: toNum(det.pmk_pack.block_count, 0),
+        total_bytes: toNum(det.pmk_pack.total_bytes, 0),
+        type_counts: det.pmk_pack.type_counts && typeof det.pmk_pack.type_counts === 'object' ? det.pmk_pack.type_counts : {},
+        type_summaries: Array.isArray(det.pmk_pack.type_summaries)
+          ? det.pmk_pack.type_summaries.map(ts => ({
+              ...ts,
+              count: toNum(ts.count, 0),
+              area_um2: toNum(ts.area_um2, 0),
+            }))
+          : [],
+        parts: (det.pmk_pack.parts || []).map(p => ({
+          ...p,
+          part_no: toNum(p.part_no, 0),
+          byte_length: toNum(p.byte_length, 0),
+        })),
+      }
+    }
     if (det.review) {
       det.review.review_pins = (det.review.review_pins || []).map(p => ({ ...p, number: toNum(p.number, 1), x: toNum(p.x), y: toNum(p.y) }))
       det.review.datapaths = (det.review.datapaths || []).map(dp => ({

@@ -9,6 +9,7 @@ import {
   type ResolvedCellNameEntry,
 } from '../cellNamePack'
 import { loadPinPackStore, type PinPackStore } from '../pinPack'
+import { DEFAULT_PMK_VIEW_STATE, loadPmkPackStore, type PmkPackStore, type PmkViewState } from '../pmkPack'
 import { loadRoutingPackStore, type RoutingPackStore } from '../routingPack'
 import {
   DEFAULT_CTS_VIEW_STATE,
@@ -106,6 +107,12 @@ export interface UseCoreFloorplanPackLoadersParams {
   setCellKindFilter: Dispatch<SetStateAction<CellKindFilter>>
   setCellNamePackStore: Dispatch<SetStateAction<CellNamePackStore | null>>
   setPinPackStore: Dispatch<SetStateAction<PinPackStore | null>>
+  pmkView?: PmkViewState
+  setPmkView?: Dispatch<SetStateAction<PmkViewState>>
+  pmkPackRequested?: boolean
+  setPmkPackRequested?: Dispatch<SetStateAction<boolean>>
+  setPmkPackLoading?: Dispatch<SetStateAction<boolean>>
+  setPmkPackStore?: Dispatch<SetStateAction<PmkPackStore | null>>
   setCtsView: Dispatch<SetStateAction<CtsViewState>>
   setCtsPackLoading: Dispatch<SetStateAction<boolean>>
   setCtsPackStore: Dispatch<SetStateAction<CtsPackStore | null>>
@@ -128,6 +135,12 @@ export function useCoreFloorplanPackLoaders({
   setCellKindFilter,
   setCellNamePackStore,
   setPinPackStore,
+  pmkView,
+  setPmkView,
+  pmkPackRequested = false,
+  setPmkPackRequested,
+  setPmkPackLoading,
+  setPmkPackStore,
   setCtsView,
   setCtsPackLoading,
   setCtsPackStore,
@@ -267,6 +280,31 @@ export function useCoreFloorplanPackLoaders({
     setRoutingPackRequested(false)
   }, [detail?.routing_pack?.pack_id])
 
+  useEffect(() => {
+    setPmkPackRequested?.(false)
+    setPmkView?.({ ...DEFAULT_PMK_VIEW_STATE })
+  }, [detail?.pmk_pack?.pack_id])
+
+  const pmkPackNeeded = Boolean(detail?.pmk_pack && (pmkPackRequested || pmkView?.enabled))
+
+  useEffect(() => {
+    if (!setPmkPackStore) return
+    const sc = detail?.scene
+    const pmkSummary = detail?.pmk_pack
+    if (!sc || !pmkSummary || !pmkPackNeeded) {
+      setPmkPackLoading?.(false)
+      replaceDisposable(setPmkPackStore, null)
+      return
+    }
+    const fetchBytes = createArtifactBytesFetcher(request)
+    const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
+    return loadDisposableAsync(
+      setPmkPackStore,
+      sig => loadPmkPackStore(pmkSummary, fetchBytes, sig, { fetchMultiSlices }),
+      setPmkPackLoading,
+    )
+  }, [request, detail?.pmk_pack, detail?.scene, pmkPackNeeded, setPmkPackStore, setPmkPackLoading])
+
   const routingPackNeeded = Boolean(
     detail?.routing_pack && (routingPackRequested || activeDensityMap === 'routing_density' || extraRoutingNeed),
   )
@@ -298,6 +336,12 @@ export interface UseFloorplanPackLoadersParams {
   setCellKindFilter: Dispatch<SetStateAction<CellKindFilter>>
   setCellNamePackStore: Dispatch<SetStateAction<CellNamePackStore | null>>
   setPinPackStore: Dispatch<SetStateAction<PinPackStore | null>>
+  pmkView?: PmkViewState
+  setPmkView?: Dispatch<SetStateAction<PmkViewState>>
+  pmkPackRequested?: boolean
+  setPmkPackRequested?: Dispatch<SetStateAction<boolean>>
+  setPmkPackLoading?: Dispatch<SetStateAction<boolean>>
+  setPmkPackStore?: Dispatch<SetStateAction<PmkPackStore | null>>
   compareFpId: string
   selectedFpId: string
   setDensityDeltaOn: Dispatch<SetStateAction<boolean>>
@@ -327,6 +371,12 @@ export function useFloorplanPackLoaders({
   setCellKindFilter,
   setCellNamePackStore,
   setPinPackStore,
+  pmkView,
+  setPmkView,
+  pmkPackRequested,
+  setPmkPackRequested,
+  setPmkPackLoading,
+  setPmkPackStore,
   compareFpId,
   selectedFpId,
   setDensityDeltaOn,
@@ -355,6 +405,12 @@ export function useFloorplanPackLoaders({
     setCellKindFilter,
     setCellNamePackStore,
     setPinPackStore,
+    pmkView,
+    setPmkView,
+    pmkPackRequested,
+    setPmkPackRequested,
+    setPmkPackLoading,
+    setPmkPackStore,
     setCtsView,
     setCtsPackLoading,
     setCtsPackStore,
