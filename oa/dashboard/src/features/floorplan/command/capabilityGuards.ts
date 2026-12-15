@@ -22,6 +22,7 @@ export function guardPlanCapabilities(
     const paneHasRouting = Boolean(targetPane?.hasRoutingPack || targetPane?.routingPackStore)
     const paneHasPins = Boolean(targetPane?.pinPackStore)
     const paneHasNetRoutes = Boolean(targetPane?.hasNetRoutePack)
+    const paneHasConnectivity = Boolean(targetPane?.hasConnectivityPack)
 
     if (!paneHasCts && (act.type === 'cts.focus_sink' || act.type === 'cts.open_tab' || act.type === 'cts.open_tree_split' || (act.type === 'cts.set_state' && act.enabled !== false))) {
       return {
@@ -73,6 +74,19 @@ export function guardPlanCapabilities(
           missingRequirement: '현재 버전에 DAFPNET1 배선 팩이 업로드되지 않았습니다.',
           alternatives: [
             { label: 'Routing 혼잡도 히트맵 보기', prompt: 'Routing 혼잡도 히트맵 켜줘' },
+          ],
+        },
+      }
+    }
+    if (!paneHasConnectivity && act.type === 'flyline.set_state' && act.enabled !== false && !act.clear) {
+      return {
+        mode: 'unsupported',
+        reply: '현재 버전에 Connectivity 팩(DAFPCON1)이 없어 Data Flyline을 표시할 수 없습니다.',
+        unsupported: {
+          reasonCode: 'data_not_loaded',
+          missingRequirement: '현재 버전에 DAFPCON1 Connectivity 팩이 업로드되지 않았습니다.',
+          alternatives: [
+            { label: '모듈 전체 색칠', prompt: '모듈 전체 색칠해줘' },
           ],
         },
       }

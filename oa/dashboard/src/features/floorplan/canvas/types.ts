@@ -3,6 +3,8 @@ import type {
   BlockageKind,
   CapturedCanvasSnapshot,
   ColorBy,
+  FlylineDirection,
+  FlylineMode,
   MacroBox,
   MacroOverride,
   ModuleRegionSummary,
@@ -81,6 +83,17 @@ export interface CanvasAuxStateSnapshot {
   netRouteSearchQuery: string
   netRouteSearchKind: 'prefix' | 'exact'
   netRouteMatchedPinCount: number
+  flylineEnabled: boolean
+  flylineMode: FlylineMode
+  flylineDirection: FlylineDirection
+  flylineMaxFanout: number
+  flylineMaxDepth: number
+  flylineBundleByModule: boolean
+  flylineMinDistanceUm: number
+  flylinePinnedTargets: string[] | null
+  flylineShownLines: number
+  flylineFaninCount: number
+  flylineFanoutCount: number
   cellSelectMode: boolean
   selectedCellsCount: number
   paintedCellsCount: number
@@ -124,6 +137,17 @@ export interface CanvasHandle {
     layers?: string[] | 'all' | 'none'
   }) => { ok: boolean; detail: string }
   searchNetRoutes: (query: string, kind?: 'prefix' | 'exact', enable?: boolean) => { ok: boolean; detail: string }
+  setFlylineState: (opts: {
+    enabled?: boolean
+    mode?: FlylineMode
+    direction?: FlylineDirection
+    maxFanout?: number
+    maxDepth?: number
+    bundleByModule?: boolean
+    minDistanceUm?: number
+    targets?: string[] | null
+    clear?: boolean
+  }) => { ok: boolean; detail: string }
   getMatchedNetPins: () => MatchedNetPin[]
   focusMatchedNetPin: (opts: { pinId?: string; index?: number; pinName?: string }) => { ok: boolean; detail: string }
   controlCellsSelection: (cmd: {

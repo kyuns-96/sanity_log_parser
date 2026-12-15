@@ -340,6 +340,30 @@ export async function executeViewCategoryAction(
           break
         }
 
+        case 'flyline.set_state': {
+          const targets = resolveTargetPanes(host, action.pane)
+          let okAny = false
+          let lastMsg = '대상 캔버스 없음'
+          for (const p of targets) {
+            if (!p.canvasHandle) continue
+            const res = p.canvasHandle.setFlylineState({
+              enabled: action.enabled,
+              mode: action.mode,
+              direction: action.direction,
+              maxFanout: action.maxFanout,
+              maxDepth: action.maxDepth,
+              bundleByModule: action.bundleByModule,
+              minDistanceUm: action.minDistanceUm,
+              targets: action.targets,
+              clear: action.clear,
+            })
+            lastMsg = res.detail
+            if (res.ok) okAny = true
+          }
+          record(okAny, lastMsg)
+          break
+        }
+
         case 'routes.search': {
           const pane = resolveTargetPanes(host, action.pane)[0]
           if (!pane?.canvasHandle) {

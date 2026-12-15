@@ -1479,6 +1479,7 @@ export function SecondarySplitPane({
           onRequestRoutingPack={() => setRoutingPackRequested(true)}
           fpVersionId={detail.fp_version.id}
           netRoutePackSummary={detail.net_route_pack ?? null}
+          connectivityPackSummary={detail.connectivity_pack ?? null}
           authRequest={authRequest}
           ctsView={ctsView}
           onCtsViewChange={handleCtsViewChange}

@@ -43,6 +43,9 @@ from common.floorplan import (
     CELL_NAME_ARTIFACT_TYPE_PART,
     CELL_NAME_PACK_FORMAT_VERSION,
     CELL_PACK_FORMAT_VERSION,
+    CONNECTIVITY_ARTIFACT_TYPE_CHUNK,
+    CONNECTIVITY_ARTIFACT_TYPE_INDEX,
+    CONNECTIVITY_PACK_FORMAT_VERSION,
     CTS_ARTIFACT_TYPE_INDEX,
     CTS_ARTIFACT_TYPE_PART,
     CTS_PACK_FORMAT_VERSION,
@@ -58,6 +61,7 @@ from common.floorplan import (
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
     decode_cell_name_index_artifact,
+    decode_connectivity_index_artifact,
     decode_cts_index_artifact,
     decode_index_artifact,
     decode_net_route_index_artifact,
@@ -71,6 +75,7 @@ from common.floorplan import (
     render_scene_png,
     unpack_cas_chunk_batch,
     unpack_cell_name_frame,
+    unpack_connectivity_frame,
     unpack_cts_frame,
     unpack_frame_ex,
     unpack_net_route_frame,
@@ -230,12 +235,12 @@ def is_routing_pack_enabled() -> bool:
 
 
 class FloorplanCasMissingInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"] = "net_route"
+    pack_family: Literal["net_route", "connectivity", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"] = "net_route"
     sha256s: list[str] = Field(default_factory=list, max_length=100_000)
 
 
 class FloorplanCasBatchInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"] = "net_route"
+    pack_family: Literal["net_route", "connectivity", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"] = "net_route"
 
 
 class FloorplanNetRoutePackInput(_VersionScopeBase):
@@ -247,6 +252,17 @@ class FloorplanNetRoutePackInput(_VersionScopeBase):
 
 def is_net_route_pack_enabled() -> bool:
     return _env_flag_enabled("FLOORPLAN_NET_ROUTE_PACK")
+
+
+class FloorplanConnectivityPackInput(_VersionScopeBase):
+    pack_id: str = Field(min_length=1, max_length=80)
+    chunk_count: int = Field(ge=0, le=100_000)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    format_version: Literal[1] = CONNECTIVITY_PACK_FORMAT_VERSION
+
+
+def is_connectivity_pack_enabled() -> bool:
+    return _env_flag_enabled("FLOORPLAN_CONNECTIVITY_PACK")
 
 
 def _version_record_dedupe_key(area_project_id: UUID, area_block_id: UUID, area_version_id: UUID) -> bytes:
@@ -393,6 +409,7 @@ def ingest_floorplan(
         existing_cts = (existing_fp["payload"] or {}).get("cts_pack") if (existing_fp and art["deduplicated"]) else None
         existing_rtg = (existing_fp["payload"] or {}).get("routing_pack") if (existing_fp and art["deduplicated"]) else None
         existing_nrp = (existing_fp["payload"] or {}).get("net_route_pack") if (existing_fp and art["deduplicated"]) else None
+        existing_connp = (existing_fp["payload"] or {}).get("connectivity_pack") if (existing_fp and art["deduplicated"]) else None
         step_kpi = compute_scene_step_kpi(scene_payload, cell_pack=existing_cp, cts_pack=existing_cts)
         if isinstance(existing_cnp, dict):
             step_kpi.update(
@@ -451,6 +468,7 @@ def ingest_floorplan(
             "cts_pack": existing_cts,
             "routing_pack": existing_rtg,
             "net_route_pack": existing_nrp,
+            "connectivity_pack": existing_connp,
             "step_kpi": step_kpi,
         }
         if existing_fp is not None:
@@ -1552,6 +1570,10 @@ def _require_cas_pack_family_enabled(pack_family: str) -> None:
         if not is_net_route_pack_enabled():
             raise DomainError("Floorplan net-route pack ingestion is disabled.", code="net_route_pack_disabled", status_code=503)
         return
+    if pack_family == "connectivity":
+        if not is_connectivity_pack_enabled():
+            raise DomainError("Floorplan connectivity pack ingestion is disabled.", code="connectivity_pack_disabled", status_code=503)
+        return
     spec = _STANDARD_PACK_SPECS_BY_FAMILY.get(pack_family)
     if spec is None:
         raise DomainError(f"Unsupported CAS pack_family '{pack_family}'.", code="invalid_pack_family", status_code=422)
@@ -1621,6 +1643,14 @@ def ingest_floorplan_cas_chunks_batch(
                 raise DomainError(
                     "CAS net_route batch entry is not a DAFPNET1 chunk artifact.",
                     code="invalid_net_route_pack",
+                    status_code=422,
+                )
+        elif body.pack_family == "connectivity":
+            _, atype, codec_code, _ = unpack_connectivity_frame(chunk_payload)
+            if atype != CONNECTIVITY_ARTIFACT_TYPE_CHUNK:
+                raise DomainError(
+                    "CAS connectivity batch entry is not a DAFPCON1 chunk artifact.",
+                    code="invalid_connectivity_pack",
                     status_code=422,
                 )
         elif std_spec is not None:
@@ -1863,6 +1893,197 @@ def ingest_floorplan_net_route_pack(
         }
 
 
+def ingest_floorplan_connectivity_pack(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: FloorplanConnectivityPackInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Step 3: Validate and commit a `DAFPCON1` v1 index manifest after verifying all referenced CAS chunks exist."""
+    if not is_connectivity_pack_enabled():
+        raise DomainError("Floorplan connectivity pack ingestion is disabled.", code="connectivity_pack_disabled", status_code=503)
+
+    reject_raw_def_or_lef(raw_bytes, filename)
+    _, frame_type, _, _ = unpack_connectivity_frame(raw_bytes)
+    if frame_type != CONNECTIVITY_ARTIFACT_TYPE_INDEX:
+        raise DomainError("Expected DAFPCON1 index artifact.", code="invalid_connectivity_pack", status_code=422)
+
+    digest_bytes = sha256(raw_bytes).digest()
+    actual_sha = digest_bytes.hex()
+    if actual_sha != body.sha256:
+        raise DomainError("Connectivity pack SHA-256 checksum mismatch.", code="sha256_mismatch", status_code=422)
+
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        version=body.version,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+        source_namespace=body.source_namespace,
+    )
+    stage = scope["stage"]
+    stage_db = stage or ""
+    fp_ver_tag = format_catalog_fp_ver(
+        net_ver=scope["net_ver"],
+        revision=scope["revision"],
+        layout=scope["layout"],
+        eco_num=scope["eco_num"],
+    )
+
+    parsed_index = decode_connectivity_index_artifact(raw_bytes)
+    if parsed_index.pack_id != body.pack_id:
+        raise DomainError("Connectivity pack index pack_id does not match metadata.", code="invalid_connectivity_pack", status_code=422)
+    if parsed_index.fp_ver != fp_ver_tag:
+        raise DomainError("Connectivity pack index version label does not match resolved catalog version.", code="invalid_connectivity_pack", status_code=422)
+    if (parsed_index.design_stage or "") != stage_db:
+        raise DomainError("Connectivity pack index design_stage does not match resolved eco_num stage.", code="invalid_connectivity_pack", status_code=422)
+    if len(parsed_index.chunks) != body.chunk_count:
+        raise DomainError("Connectivity pack index chunk_count does not match metadata.", code="invalid_connectivity_pack", status_code=422)
+
+    view_name = f"connectivity_pack:{body.pack_id}:index"
+    fp_key = _version_record_dedupe_key(scope["area_project_id"], scope["area_block_id"], scope["area_version_id"])
+    version_tag = scope["native_version_id"]
+    art_meta = {
+        "fp_ver": fp_ver_tag,
+        "design_stage": stage,
+        "pack_id": body.pack_id,
+        "artifact_type": "index",
+        "chunk_count": len(parsed_index.chunks),
+        "format_version": body.format_version,
+        "sha256": actual_sha,
+    }
+
+    with db.connect() as conn:
+        advisory_lock(conn, fp_key)
+        existing_fp = existing_dedupe(db, conn, "fp_version", fp_key, lock=True)
+        if existing_fp is None:
+            raise DomainError(
+                "Master scene for this catalog version must be uploaded before connectivity pack artifacts.",
+                code="fp_version_not_found",
+                status_code=409,
+            )
+
+        schema = settings.db_schema
+        chunk_shas = [c.sha256 for c in parsed_index.chunks]
+        cas_backend, existing_chunks = find_existing_cas_chunks(
+            conn,
+            schema,
+            project_id=scope["native_project_id"],
+            block_id=scope["native_block_id"],
+            pack_family="connectivity",
+            sha256_hexes=chunk_shas,
+        )
+        missing_shas = [h for h in chunk_shas if h not in existing_chunks]
+        if missing_shas:
+            raise DomainError(
+                f"Connectivity pack is missing {len(missing_shas)} CAS chunk(s); upload missing chunks via /chunks/batch first.",
+                code="connectivity_pack_incomplete",
+                status_code=409,
+            )
+
+        tbl_exists_row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+        table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
+        use_temp = should_write_temp_fallback(table_exists)
+
+        reused_idx = _find_or_reactivate_pack_index(
+            conn,
+            schema,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="routing",
+            view_name=view_name,
+            digest_bytes=digest_bytes,
+        )
+        art = reused_idx if reused_idx is not None else _insert_pack_artifact_row(
+            conn, schema, scope=scope, fp_ver_tag=fp_ver_tag, version_tag=version_tag, stage=stage,
+            tool_name=body.tool_name, artifact_kind="routing", view_name=view_name,
+            title=f"Connectivity pack index ({fp_ver_tag})", metadata=art_meta,
+            filename=filename, raw_bytes=raw_bytes, actor=actor,
+        )
+
+        prune_res = _archive_and_prune_superseded_packs(
+            conn,
+            schema,
+            table_exists=table_exists,
+            use_temp=use_temp,
+            native_project_id=scope["native_project_id"],
+            native_block_id=scope["native_block_id"],
+            version_tag=version_tag,
+            stage_db=stage_db,
+            artifact_kind="routing",
+            pack_prefix="connectivity_pack",
+            keep_pack_id=body.pack_id,
+            keep_ids=[art["id"]],
+            actor=actor,
+        )
+
+        t = parsed_index.totals
+        connectivity_pack_summary = {
+            "pack_id": body.pack_id,
+            "format_version": parsed_index.format_version,
+            "design_stage": stage,
+            "index_artifact_id": str(art["id"]),
+            "cas_backend": cas_backend,
+            "include_clock_nets": parsed_index.include_clock_nets,
+            "high_fanout_threshold": parsed_index.high_fanout_threshold,
+            "chunk_count": t.chunk_count,
+            "net_count": t.net_count,
+            "node_count": t.node_count,
+            "macro_count": t.macro_count,
+            "ff_count": t.ff_count,
+            "lat_count": t.lat_count,
+            "std_count": t.std_count,
+            "port_count": t.port_count,
+            "pin_conn_count": t.pin_conn_count,
+            "compressed_bytes": t.compressed_bytes,
+            "raw_bytes": t.raw_bytes,
+            "index_bytes": len(raw_bytes),
+            "total_bytes": len(raw_bytes) + t.compressed_bytes,
+        }
+        updated_payload = dict(existing_fp["payload"] or {})
+        updated_payload["connectivity_pack"] = connectivity_pack_summary
+        prev_kpi = dict(updated_payload.get("step_kpi") or {})
+        prev_kpi.update(
+            has_connectivity_pack=True,
+            connectivity_net_count=int(t.net_count),
+            connectivity_node_count=int(t.node_count),
+            connectivity_chunk_count=int(t.chunk_count),
+        )
+        updated_payload["step_kpi"] = prev_kpi
+        db.update_record(
+            conn,
+            existing_fp["id"],
+            actor,
+            version_id=existing_fp["version_id"],
+            upload_id=existing_fp["upload_id"],
+            payload=updated_payload,
+        )
+        return {
+            "fp_version_id": existing_fp["id"],
+            "version_id": scope["area_version_id"],
+            "eco_num": scope["eco_num"],
+            "stage": stage,
+            "fp_ver": fp_ver_tag,
+            "artifact_id": art["id"],
+            "pack_id": body.pack_id,
+            "cas_backend": cas_backend,
+            "artifact_type": "index",
+            "activated": True,
+            "deduplicated": art["deduplicated"],
+            "pruned_count": prune_res["pruned_count"],
+            "pruned_bytes": prune_res["pruned_bytes"],
+            "connectivity_pack": connectivity_pack_summary,
+        }
+
+
 def _collect_referenced_fp_artifact_ids(conn: Any, schema: str) -> list[UUID]:
     """Collect every artifact UUID currently referenced by any non-archived `fp_version` record."""
     tr_exists = conn.execute(
@@ -1894,7 +2115,7 @@ def _collect_referenced_fp_artifact_ids(conn: Any, schema: str) -> list[UUID]:
         if not isinstance(payload, dict):
             continue
         _add(payload.get("master_artifact_id"))
-        for pack_key in ("cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack", "net_route_pack"):
+        for pack_key in ("cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack", "net_route_pack", "connectivity_pack"):
             pk = payload.get(pack_key)
             if not isinstance(pk, dict):
                 continue
@@ -1963,6 +2184,17 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
                 except Exception:
                     pass
 
+        connp = payload.get("connectivity_pack")
+        if isinstance(connp, dict) and connp.get("index_artifact_id"):
+            idx_bytes = _load_idx_bytes(connp["index_artifact_id"])
+            if idx_bytes is not None:
+                try:
+                    cidx = decode_connectivity_index_artifact(idx_bytes)
+                    for ck in cidx.chunks:
+                        referenced.add((pid, bid, "connectivity", ck.sha256))
+                except Exception:
+                    pass
+
         for pfamily, pspec in _STANDARD_PACK_SPECS_BY_FAMILY.items():
             pinfo = payload.get(pspec.payload_key)
             if not isinstance(pinfo, dict) or not pinfo.get("index_artifact_id"):
@@ -2014,6 +2246,7 @@ def prune_archived_floorplan_artifacts(
             f"WHEN {view_expr} LIKE 'cts_pack:%%' OR {view_expr} LIKE '%%:cts_pack:%%' THEN 'cts_pack'",
             f"WHEN {view_expr} LIKE 'routing_pack:%%' OR {view_expr} LIKE '%%:routing_pack:%%' THEN 'routing_pack'",
             f"WHEN {view_expr} LIKE 'net_route_pack:%%' OR {view_expr} LIKE '%%:net_route_pack:%%' THEN 'net_route_pack'",
+            f"WHEN {view_expr} LIKE 'connectivity_pack:%%' OR {view_expr} LIKE '%%:connectivity_pack:%%' THEN 'connectivity_pack'",
         ]
         if include_vector_master:
             cases.append(

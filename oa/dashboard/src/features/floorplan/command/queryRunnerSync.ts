@@ -884,6 +884,15 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
     }
 
+    case 'query.flylines': {
+      return {
+        queryType: query.type,
+        title: 'Data Flyline 연결 조회',
+        summary: '비동기 Flyline 조회(runFloorplanQueryAsync)로 실행하세요.',
+        rows: [],
+      }
+    }
+
     case 'query.route_matched_pins': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       const items = pane?.canvasHandle?.getMatchedNetPins() || []

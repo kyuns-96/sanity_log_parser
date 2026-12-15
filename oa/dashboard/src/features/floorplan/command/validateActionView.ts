@@ -336,6 +336,32 @@ export function validateViewCategoryAction(
       return { ok: true, value: out, errors: [] }
     }
 
+    case 'flyline.set_state': {
+      const out: Extract<FloorplanAction, { type: 'flyline.set_state' }> = { type }
+      if (pane !== undefined) out.pane = pane
+      const enabled = asBoolean(raw.enabled)
+      if (enabled !== undefined) out.enabled = enabled
+      if (raw.mode === 'through_combi' || raw.mode === 'direct_1hop' || raw.mode === 'multi_hop') out.mode = raw.mode
+      if (raw.direction === 'both' || raw.direction === 'fanin' || raw.direction === 'fanout') out.direction = raw.direction
+      const maxFanout = asFiniteNumber(raw.maxFanout ?? raw.max_fanout)
+      if (maxFanout !== undefined) out.maxFanout = Math.max(1, Math.min(1024, Math.round(maxFanout)))
+      const maxDepth = asFiniteNumber(raw.maxDepth ?? raw.max_depth)
+      if (maxDepth !== undefined) out.maxDepth = Math.max(1, Math.min(32, Math.round(maxDepth)))
+      const bundle = asBoolean(raw.bundleByModule ?? raw.bundle_by_module)
+      if (bundle !== undefined) out.bundleByModule = bundle
+      const minDist = asFiniteNumber(raw.minDistanceUm ?? raw.min_distance_um)
+      if (minDist !== undefined) out.minDistanceUm = Math.max(0, minDist)
+      if (raw.targets === null) {
+        out.targets = null
+      } else {
+        const tgts = asStringArray(raw.targets, 200, 512)
+        if (tgts?.length) out.targets = tgts
+      }
+      const clear = asBoolean(raw.clear)
+      if (clear !== undefined) out.clear = clear
+      return { ok: true, value: out, errors: [] }
+    }
+
     case 'routes.search': {
       const query = asNonEmptyString(raw.query, 200)
       if (!query) return { ok: false, errors: ['routes.search requires non-empty query.'] }

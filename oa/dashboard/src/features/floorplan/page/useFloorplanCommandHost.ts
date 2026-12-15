@@ -356,6 +356,7 @@ export function useFloorplanCommandHost({
     cellNamePackStore,
     pinPackStore,
     hasNetRoutePack: Boolean(detail?.net_route_pack),
+    hasConnectivityPack: Boolean(detail?.connectivity_pack),
     hasRoutingPack: Boolean(detail?.routing_pack),
     requestRoutingPack: () => setRoutingPackRequested(true),
     ctsPackStore,

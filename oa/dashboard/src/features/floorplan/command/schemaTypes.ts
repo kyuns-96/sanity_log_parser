@@ -108,6 +108,19 @@ export type FloorplanAction =
     }
   | { type: 'routes.search'; query: string; kind?: 'prefix' | 'exact'; enable?: boolean; pane?: PaneTarget }
   | { type: 'routes.focus_pin'; pinId?: string; index?: number; pinName?: string; pane?: PaneTarget }
+  | {
+      type: 'flyline.set_state'
+      enabled?: boolean
+      mode?: 'through_combi' | 'direct_1hop' | 'multi_hop'
+      direction?: 'both' | 'fanin' | 'fanout'
+      maxFanout?: number
+      maxDepth?: number
+      bundleByModule?: boolean
+      minDistanceUm?: number
+      targets?: string[] | null
+      clear?: boolean
+      pane?: PaneTarget
+    }
   | { type: 'cells.set_filter'; kind: CellKindFilter; pane?: PaneTarget }
   | {
       type: 'cells.select'
@@ -588,6 +601,18 @@ export type FloorplanQuery =
   | { type: 'query.cts_details'; section?: 'summary' | 'longest_paths' | 'bounds' | 'skew_groups'; limit?: number; pane?: PaneTarget }
   | { type: 'query.net_routes_diff'; statusFilter?: 'all' | 'added' | 'modified' | 'removed'; pattern?: string; limit?: number; pane?: PaneTarget }
   | { type: 'query.net_route_info'; netName?: string; xUm?: number; yUm?: number; radiusUm?: number; layers?: string[]; pane?: PaneTarget }
+  | {
+      type: 'query.flylines'
+      targets?: string[]
+      mode?: 'through_combi' | 'direct_1hop' | 'multi_hop'
+      direction?: 'both' | 'fanin' | 'fanout'
+      maxFanout?: number
+      maxDepth?: number
+      bundleByModule?: boolean
+      minDistanceUm?: number
+      limit?: number
+      pane?: PaneTarget
+    }
   | { type: 'query.route_matched_pins'; direction?: 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU'; limit?: number; pane?: PaneTarget }
   | { type: 'query.pt_paths'; limit?: number; pane?: PaneTarget }
   | { type: 'query.review_items'; section?: 'all' | 'pins' | 'ahb' | 'datapaths' | 'verdicts' | 'blockages' }

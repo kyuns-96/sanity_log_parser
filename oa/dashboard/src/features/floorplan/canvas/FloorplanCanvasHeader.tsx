@@ -1,7 +1,7 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu, Popover } from 'radix-ui'
-import { Activity, Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, X } from 'lucide-react'
-import { type BlockageKind, type ColorBy, type EditableBlockage, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
+import { Activity, Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
+import { type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type CtsClockLongestPath } from './ctsLongestPath'
 import { CtsTargetClockMenu } from './CtsTargetClockMenu'
@@ -122,6 +122,9 @@ export interface FloorplanCanvasHeaderProps {
   netRoutePackSummary: NetRoutePackSummary | null
   netRouteEnabled: boolean
   setNetRouteEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  connectivityPackSummary: ConnectivityPackSummary | null
+  flylineEnabled: boolean
+  setFlylineEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
   pinPackStore: PinPackStore | null
   showPhysicalPins: boolean
   setShowPhysicalPins: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -227,6 +230,9 @@ export function FloorplanCanvasHeader({
   netRoutePackSummary,
   netRouteEnabled,
   setNetRouteEnabled,
+  connectivityPackSummary,
+  flylineEnabled,
+  setFlylineEnabled,
   pinPackStore,
   showPhysicalPins,
   setShowPhysicalPins,
@@ -782,6 +788,23 @@ export function FloorplanCanvasHeader({
                   <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
                 </DropdownMenu.CheckboxItem>
               )}
+              {connectivityPackSummary && (
+                <DropdownMenu.CheckboxItem
+                  className="fp-layer-option"
+                  checked={flylineEnabled}
+                  onCheckedChange={checked => setFlylineEnabled(checked === true)}
+                  title={`Memory/FF/Combi 클릭 시 Data Flyline 표시 (${connectivityPackSummary.net_count.toLocaleString()} nets · ${connectivityPackSummary.node_count.toLocaleString()} nodes)`}
+                >
+                  <Waypoints size={14} aria-hidden="true" className="fp-analysis-ico" />
+                  <span>Data Flyline</span>
+                  <span className="fp-menu-count">
+                    {connectivityPackSummary.net_count >= 10_000
+                      ? `${Math.round(connectivityPackSummary.net_count / 1000)}K`
+                      : connectivityPackSummary.net_count}
+                  </span>
+                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
+                </DropdownMenu.CheckboxItem>
+              )}
               {pinPackStore && (
                 <DropdownMenu.CheckboxItem
                   className="fp-layer-option"
@@ -852,6 +875,16 @@ export function FloorplanCanvasHeader({
             <Layers size={13} aria-hidden="true" />
             <span>Data Routes</span>
             <button type="button" className="fp-preset-x" aria-label="Data Routes 끄기" onClick={() => setNetRouteEnabled(false)}>
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {flylineEnabled && connectivityPackSummary && (
+          <div className="fp-density-chip fp-analysis-chip" title="Data Flyline 표시 중 (셀/매크로 클릭)">
+            <Waypoints size={13} aria-hidden="true" />
+            <span>Data Flyline</span>
+            <button type="button" className="fp-preset-x" aria-label="Data Flyline 끄기" onClick={() => setFlylineEnabled(false)}>
               <X size={12} aria-hidden="true" />
             </button>
           </div>

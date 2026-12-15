@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
-import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetMap, type BlockageKind, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
+import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetMap, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
 import { getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ModuleLayer, type PreparedModuleRegion } from './moduleContours'
 import type { CellPackStore } from './cellPack'
 import { areCellsDistinguishable, CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
@@ -34,6 +34,7 @@ import { useFloorplanImperativeHandle } from './canvas/useFloorplanImperativeHan
 import { useFloorplanGlLifecycle } from './canvas/useFloorplanGlLifecycle'
 import { useFloorplanNetRoutesGl } from './canvas/useFloorplanNetRoutesGl'
 import { useFloorplanNetRouteHover } from './canvas/useFloorplanNetRouteHover'
+import { useFloorplanFlylines } from './canvas/useFloorplanFlylines'
 import { useFloorplanPackGlRenderers } from './canvas/useFloorplanPackGlRenderers'
 import { useFloorplanCellSelection } from './canvas/useFloorplanCellSelection'
 import { useFloorplanPointerDrag } from './canvas/useFloorplanPointerDrag'
@@ -86,6 +87,7 @@ interface FloorplanCanvasProps {
   fpVersionId?: string | null
   compareFpVersionId?: string | null
   netRoutePackSummary?: NetRoutePackSummary | null
+  connectivityPackSummary?: ConnectivityPackSummary | null
   compareHasNetRoutePack?: boolean
   authRequest?: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
   ctsView?: CtsViewState
@@ -212,6 +214,7 @@ export function FloorplanCanvas({
   fpVersionId = null,
   compareFpVersionId = null,
   netRoutePackSummary = null,
+  connectivityPackSummary = null,
   compareHasNetRoutePack = false,
   authRequest,
   ctsView,
@@ -757,6 +760,40 @@ export function FloorplanCanvas({
   const [selectedCells, setSelectedCells] = useState<Map<string, SelectedCellItem>>(() => new Map())
   const selectedCellsRef = useRef<Map<string, SelectedCellItem>>(selectedCells)
   selectedCellsRef.current = selectedCells
+  const {
+    flylineEnabled,
+    setFlylineEnabled,
+    flylineMode,
+    setFlylineMode,
+    flylineDirection,
+    setFlylineDirection,
+    flylineMaxFanout,
+    setFlylineMaxFanout,
+    flylineMaxDepth,
+    setFlylineMaxDepth,
+    flylineBundleByModule,
+    setFlylineBundleByModule,
+    flylineMinDistanceUm,
+    setFlylineMinDistanceUm,
+    flylinePinnedTargets,
+    setFlylinePinnedTargets,
+    togglePinTargets: toggleFlylinePinTargets,
+    clearFlylines,
+    activeTargets: flylineActiveTargets,
+    flylineData,
+    flylineLoading,
+    flylineError,
+    flylineHoverIndex,
+    setFlylineHoverIndex,
+  } = useFloorplanFlylines({
+    fpVersionId,
+    authRequest,
+    connectivityPackSummary,
+    selectedInst,
+    selectedSet,
+    selectedCells,
+    highlightedCell,
+  })
   const [selectionTruncated, setSelectionTruncated] = useState(false)
   const [paintedCells, setPaintedCells] = useState<Map<string, PaintedCellItem>>(() => new Map())
   const paintedCellsRef = useRef<Map<string, PaintedCellItem>>(paintedCells)
@@ -1985,6 +2022,17 @@ export function FloorplanCanvas({
     netRouteLayerMask,
     netRouteSearchQuery,
     netRouteSearchKind,
+    flylineEnabled,
+    flylineMode,
+    flylineDirection,
+    flylineMaxFanout,
+    flylineMaxDepth,
+    flylineBundleByModule,
+    flylineMinDistanceUm,
+    flylinePinnedTargets,
+    flylineShownLines: flylineData?.stats.shown_lines ?? 0,
+    flylineFaninCount: flylineData?.stats.total_fanin ?? 0,
+    flylineFanoutCount: flylineData?.stats.total_fanout ?? 0,
     cellSelectMode,
     snapEnabled,
     snapUm,
@@ -2008,6 +2056,7 @@ export function FloorplanCanvas({
     ctsLongestPaths: readonly CtsClockLongestPath[]
     fitLongestPaths: (targets: readonly CtsClockLongestPath[]) => void
     netRoutePackSummary: NetRoutePackSummary | null | undefined
+    connectivityPackSummary: ConnectivityPackSummary | null | undefined
     netRouteBuffer: NetRouteRenderBuffer | null
     netRouteCanRunDiff: boolean
     runNetRouteSearch: (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => void
@@ -2021,6 +2070,7 @@ export function FloorplanCanvas({
     selectPaintedColorGroup: (color: string, focus?: boolean) => void
     clearPaintedColorGroup: (color: string) => void
     clearAllPaintedCells: () => void
+    clearFlylines: () => void
     rulerObstacles: ReturnType<typeof buildRulerObstacles>
     undo: () => void
     redo: () => void
@@ -2082,6 +2132,14 @@ export function FloorplanCanvas({
     setNetRouteLayerMask,
     setNetRouteSearchQuery,
     setNetRouteSearchKind,
+    setFlylineEnabled,
+    setFlylineMode,
+    setFlylineDirection,
+    setFlylineMaxFanout,
+    setFlylineMaxDepth,
+    setFlylineBundleByModule,
+    setFlylineMinDistanceUm,
+    setFlylinePinnedTargets,
     setCellSelectMode,
     selectedCellsRef,
     setSelectedCells,
@@ -3092,6 +3150,7 @@ export function FloorplanCanvas({
     ctsLongestPaths,
     fitLongestPaths,
     netRoutePackSummary,
+    connectivityPackSummary,
     netRouteBuffer,
     netRouteCanRunDiff,
     runNetRouteSearch,
@@ -3105,6 +3164,7 @@ export function FloorplanCanvas({
     selectPaintedColorGroup,
     clearPaintedColorGroup,
     clearAllPaintedCells,
+    clearFlylines,
     rulerObstacles,
     undo,
     redo,
@@ -3213,6 +3273,7 @@ export function FloorplanCanvas({
   const analysisOnCount = [
     routingDensityOn,
     netRouteEnabled && Boolean(netRoutePackSummary),
+    flylineEnabled && Boolean(connectivityPackSummary),
     showPhysicalPins && Boolean(pinPackStore),
     ctsActive,
     ptTimingOn,
@@ -3312,6 +3373,9 @@ export function FloorplanCanvas({
         netRoutePackSummary={netRoutePackSummary}
         netRouteEnabled={netRouteEnabled}
         setNetRouteEnabled={setNetRouteEnabled}
+        connectivityPackSummary={connectivityPackSummary}
+        flylineEnabled={flylineEnabled}
+        setFlylineEnabled={setFlylineEnabled}
         pinPackStore={pinPackStore}
         showPhysicalPins={showPhysicalPins}
         setShowPhysicalPins={setShowPhysicalPins}
@@ -3485,6 +3549,27 @@ export function FloorplanCanvas({
           ctsView={ctsView}
           netRouteGlCanvasRef={netRouteGlCanvasRef}
           netRoutePackSummary={netRoutePackSummary}
+          connectivityPackSummary={connectivityPackSummary}
+          flylineEnabled={flylineEnabled}
+          setFlylineEnabled={setFlylineEnabled}
+          flylineMode={flylineMode}
+          setFlylineMode={setFlylineMode}
+          flylineDirection={flylineDirection}
+          setFlylineDirection={setFlylineDirection}
+          flylineMaxFanout={flylineMaxFanout}
+          setFlylineMaxFanout={setFlylineMaxFanout}
+          flylineBundleByModule={flylineBundleByModule}
+          setFlylineBundleByModule={setFlylineBundleByModule}
+          flylinePinnedTargets={flylinePinnedTargets}
+          toggleFlylinePinTargets={toggleFlylinePinTargets}
+          flylineActiveTargets={flylineActiveTargets}
+          flylineData={flylineData}
+          flylineLoading={flylineLoading}
+          flylineError={flylineError}
+          flylineHoverIndex={flylineHoverIndex}
+          setFlylineHoverIndex={setFlylineHoverIndex}
+          stageWidth={stageSize.w}
+          stageHeight={stageSize.h}
           ctsLongestPaths={ctsLongestPaths}
           focusedLongestClockId={focusedLongestClockId}
           setFocusedLongestClockId={setFocusedLongestClockId}

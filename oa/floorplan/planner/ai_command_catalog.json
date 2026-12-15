@@ -90,6 +90,10 @@
       "tier": 0,
       "hint": "배선 매칭 핀 포커스"
     },
+    "flyline.set_state": {
+      "tier": 0,
+      "hint": "Data Flyline 설정"
+    },
     "cells.set_filter": {
       "tier": 0,
       "hint": "셀 종류 필터"
@@ -496,6 +500,9 @@
     },
     "query.route_matched_pins": {
       "hint": "배선 매칭 핀 조회"
+    },
+    "query.flylines": {
+      "hint": "Data Flyline 연결 조회"
     },
     "query.pt_paths": {
       "hint": "PT 타이밍 경로 조회"
