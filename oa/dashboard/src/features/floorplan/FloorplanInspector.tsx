@@ -466,7 +466,6 @@ export function FloorplanInspector({
   const [cellSearchBusy, setCellSearchBusy] = useState(false)
   const [cellSearchResult, setCellSearchResult] = useState<CellNameSearchResult | null>(null)
   const [cellSearchNonce, setCellSearchNonce] = useState(0)
-  const [pmkCardOpen, setPmkCardOpen] = useState(false)
   const [pmkQuery, setPmkQuery] = useState('')
   const [blkCardOpen, setBlkCardOpen] = useState(false)
 
@@ -1364,175 +1363,346 @@ export function FloorplanInspector({
             </div>
           </section>
 
-          {!isTop && (
-            <section className="fp-card">
-              <div className="fp-card-head">
-                <h4>Instance별 물리 위치 확인 (Std-cell 계층){moduleLayers.length > 0 && <span className="fp-mod-count">{moduleLayers.length}개 표시</span>}</h4>
-                <div className="fp-row-btns">
-                  {cellPackStore && onToggleAllInstances && (
-                    <button type="button" className="fp-link-btn" onClick={onToggleAllInstances} title="모든 1단계 Instance를 서로 다른 색으로 한꺼번에 표시/해제 (Innovus color-by-hierarchy)">
-                      전체 색칠
-                    </button>
-                  )}
-                  {moduleLayers.length > 0 && <button type="button" className="fp-link-btn" onClick={onClearModuleLayers}>모두 해제</button>}
+          {(() => {
+            const hasPmk = Boolean(scene && pmkPackSummary && pmkPackSummary.cell_count > 0 && onPmkViewChange)
+            if (isTop && !hasPmk) return null
+            const pmkState: PmkViewState = pmkView ?? { enabled: false, types: [], opacity: 0.9 }
+            const presentPmkKinds = hasPmk && pmkPackSummary
+              ? PMK_KIND_ORDER.filter(knd => (pmkPackSummary.type_counts?.[knd] ?? 0) > 0)
+              : []
+            const activePmkSet = new Set<PmkKind>(pmkState.types.length > 0 ? pmkState.types : presentPmkKinds)
+            const togglePmkKind = (kind: PmkKind) => {
+              if (!onPmkViewChange) return
+              if (!pmkState.enabled) {
+                onPmkViewChange({ ...pmkState, enabled: true, types: [kind] })
+                return
+              }
+              if (pmkState.types.length === 0) {
+                onPmkViewChange({ ...pmkState, enabled: true, types: [kind] })
+                return
+              }
+              const next = pmkState.types.includes(kind)
+                ? pmkState.types.filter(t => t !== kind)
+                : [...pmkState.types, kind]
+              onPmkViewChange({
+                ...pmkState,
+                enabled: true,
+                types: next.length === 0 || next.length >= presentPmkKinds.length ? [] : next,
+              })
+            }
+            const pmkSearchMatches = hasPmk && pmkState.enabled && pmkPackStore && pmkQuery.trim().length > 0
+              ? pmkPackStore.queryCells({
+                  types: pmkState.types.length > 0 ? pmkState.types : undefined,
+                  pattern: pmkQuery.trim(),
+                  limit: 40,
+                })
+              : null
+            return (
+              <section className="fp-card">
+                <div className="fp-card-head">
+                  <h4>
+                    {!isTop ? (
+                      <>
+                        Instance별 물리 위치 확인 (Std-cell 계층)
+                        {moduleLayers.length > 0 && <span className="fp-mod-count">{moduleLayers.length}개 표시</span>}
+                      </>
+                    ) : (
+                      <>
+                        Instance별 물리 위치 확인 (PMK · Low-Power)
+                        {pmkPackSummary && <span className="fp-mod-count">{pmkPackSummary.cell_count.toLocaleString()}</span>}
+                      </>
+                    )}
+                  </h4>
+                  <div className="fp-row-btns">
+                    {!isTop ? (
+                      <>
+                        {cellPackStore && onToggleAllInstances && (
+                          <button type="button" className="fp-link-btn" onClick={onToggleAllInstances} title="모든 1단계 Instance를 서로 다른 색으로 한꺼번에 표시/해제 (Innovus color-by-hierarchy)">
+                            전체 색칠
+                          </button>
+                        )}
+                        {moduleLayers.length > 0 && <button type="button" className="fp-link-btn" onClick={onClearModuleLayers}>모두 해제</button>}
+                      </>
+                    ) : (
+                      <>
+                        {pmkState.enabled && pmkState.types.length > 0 && onPmkViewChange && (
+                          <button
+                            type="button"
+                            className="fp-link-btn"
+                            onClick={() => onPmkViewChange({ ...pmkState, types: [] })}
+                          >
+                            전체 타입
+                          </button>
+                        )}
+                        {onPmkViewChange && (
+                          <button
+                            type="button"
+                            className={`fp-chip-toggle${pmkState.enabled ? ' is-on' : ''}`}
+                            aria-pressed={pmkState.enabled}
+                            onClick={() => onPmkViewChange({ ...pmkState, enabled: !pmkState.enabled })}
+                          >
+                            {pmkState.enabled ? '표시 중' : '표시'}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-              {cellPackStore ? (
-                <>
-                  {(cellPackStore.hasCellKinds || cellNamePackStore) && onCellKindFilterChange && (() => {
-                    const totals = cellNamePackStore?.index.totals
-                    const totalCnt = totals?.cell_count ?? cellPackStore.index.totals.cell_count
-                    const ffCnt = totals?.ff_count ?? (cellPackStore.index.totals.ff_count ?? 0)
-                    const latCnt = totals?.lat_count ?? (cellPackStore.index.totals.lat_count ?? 0)
-                    const stdCnt = totals?.std_count ?? Math.max(0, totalCnt - ffCnt - latCnt)
-                    return (
-                      <div className="fp-cell-kind-bar" role="group" aria-label="Cell 종류 필터">
-                        <button
-                          type="button"
-                          className={`fp-cell-kind-chip${cellKindFilter === 'all' ? ' is-active' : ''}`}
-                          aria-pressed={cellKindFilter === 'all'}
-                          onClick={() => onCellKindFilterChange('all')}
-                        >
-                          전체 <b>{totalCnt.toLocaleString()}</b>
-                        </button>
-                        <button
-                          type="button"
-                          className={`fp-cell-kind-chip is-ff${cellKindFilter === 'ff' ? ' is-active' : ''}`}
-                          aria-pressed={cellKindFilter === 'ff'}
-                          onClick={() => onCellKindFilterChange('ff')}
-                        >
-                          FF <b>{ffCnt.toLocaleString()}</b>
-                        </button>
-                        <button
-                          type="button"
-                          className={`fp-cell-kind-chip is-lat${cellKindFilter === 'lat' ? ' is-active' : ''}`}
-                          aria-pressed={cellKindFilter === 'lat'}
-                          onClick={() => onCellKindFilterChange('lat')}
-                        >
-                          LAT <b>{latCnt.toLocaleString()}</b>
-                        </button>
-                        <button
-                          type="button"
-                          className={`fp-cell-kind-chip is-seq${cellKindFilter === 'seq' ? ' is-active' : ''}`}
-                          aria-pressed={cellKindFilter === 'seq'}
-                          title="Sequential 전체 (FF + Latch)"
-                          onClick={() => onCellKindFilterChange('seq')}
-                        >
-                          FF+LAT <b>{(ffCnt + latCnt).toLocaleString()}</b>
-                        </button>
-                        <button
-                          type="button"
-                          className={`fp-cell-kind-chip is-std${cellKindFilter === 'std' ? ' is-active' : ''}`}
-                          aria-pressed={cellKindFilter === 'std'}
-                          onClick={() => onCellKindFilterChange('std')}
-                        >
-                          일반 <b>{stdCnt.toLocaleString()}</b>
-                        </button>
-                      </div>
-                    )
-                  })()}
-                  <input
-                    type="search"
-                    className="fp-macro-search"
-                    placeholder="Instance 계층 검색…"
-                    value={treeQuery}
-                    onChange={e => setTreeQuery(e.target.value)}
-                  />
-                  <div className="fp-compact-list fp-tree-list">
-                    {(() => {
-                      const q = treeQuery.trim().toLowerCase()
-                      const matches = (t: CellTreeNode): boolean =>
-                        !q || t.node.path.toLowerCase().includes(q) || t.children.some(matches)
-                      const fmtArea = (a: number) => (a >= 1_000_000 ? `${(a / 1_000_000).toFixed(2)} mm²` : a >= 1000 ? `${(a / 1000).toFixed(1)}k µm²` : `${Math.round(a)} µm²`)
-                      const renderNode = (t: CellTreeNode): ReactNode => {
-                        if (!matches(t)) return null
-                        const hasChildren = t.children.length > 0
-                        const isExpanded = Boolean(q) || expandedNodes.has(t.node.path)
-                        const layer = moduleLayers.find(l => l.path === t.node.path)
-                        const focused = Boolean(layer && selectedModule === t.node.path)
-                        return (
-                          <div key={t.node.path} className="fp-tree-node">
-                            <div
-                              className={`fp-tree-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
-                              style={{ paddingLeft: `${Math.min(4, Math.max(0, t.node.depth - 1)) * 12 + 4}px`, ...(layer ? { borderColor: layer.color } : {}) }}
-                            >
-                              {hasChildren ? (
+                {!isTop && (cellPackStore ? (
+                  <>
+                    {(cellPackStore.hasCellKinds || cellNamePackStore) && onCellKindFilterChange && (() => {
+                      const totals = cellNamePackStore?.index.totals
+                      const totalCnt = totals?.cell_count ?? cellPackStore.index.totals.cell_count
+                      const ffCnt = totals?.ff_count ?? (cellPackStore.index.totals.ff_count ?? 0)
+                      const latCnt = totals?.lat_count ?? (cellPackStore.index.totals.lat_count ?? 0)
+                      const stdCnt = totals?.std_count ?? Math.max(0, totalCnt - ffCnt - latCnt)
+                      return (
+                        <div className="fp-cell-kind-bar" role="group" aria-label="Cell 종류 필터">
+                          <button
+                            type="button"
+                            className={`fp-cell-kind-chip${cellKindFilter === 'all' ? ' is-active' : ''}`}
+                            aria-pressed={cellKindFilter === 'all'}
+                            onClick={() => onCellKindFilterChange('all')}
+                          >
+                            전체 <b>{totalCnt.toLocaleString()}</b>
+                          </button>
+                          <button
+                            type="button"
+                            className={`fp-cell-kind-chip is-ff${cellKindFilter === 'ff' ? ' is-active' : ''}`}
+                            aria-pressed={cellKindFilter === 'ff'}
+                            onClick={() => onCellKindFilterChange('ff')}
+                          >
+                            FF <b>{ffCnt.toLocaleString()}</b>
+                          </button>
+                          <button
+                            type="button"
+                            className={`fp-cell-kind-chip is-lat${cellKindFilter === 'lat' ? ' is-active' : ''}`}
+                            aria-pressed={cellKindFilter === 'lat'}
+                            onClick={() => onCellKindFilterChange('lat')}
+                          >
+                            LAT <b>{latCnt.toLocaleString()}</b>
+                          </button>
+                          <button
+                            type="button"
+                            className={`fp-cell-kind-chip is-seq${cellKindFilter === 'seq' ? ' is-active' : ''}`}
+                            aria-pressed={cellKindFilter === 'seq'}
+                            title="Sequential 전체 (FF + Latch)"
+                            onClick={() => onCellKindFilterChange('seq')}
+                          >
+                            FF+LAT <b>{(ffCnt + latCnt).toLocaleString()}</b>
+                          </button>
+                          <button
+                            type="button"
+                            className={`fp-cell-kind-chip is-std${cellKindFilter === 'std' ? ' is-active' : ''}`}
+                            aria-pressed={cellKindFilter === 'std'}
+                            onClick={() => onCellKindFilterChange('std')}
+                          >
+                            일반 <b>{stdCnt.toLocaleString()}</b>
+                          </button>
+                        </div>
+                      )
+                    })()}
+                    <input
+                      type="search"
+                      className="fp-macro-search"
+                      placeholder="Instance 계층 검색…"
+                      value={treeQuery}
+                      onChange={e => setTreeQuery(e.target.value)}
+                    />
+                    <div className="fp-compact-list fp-tree-list">
+                      {(() => {
+                        const q = treeQuery.trim().toLowerCase()
+                        const matches = (t: CellTreeNode): boolean =>
+                          !q || t.node.path.toLowerCase().includes(q) || t.children.some(matches)
+                        const fmtArea = (a: number) => (a >= 1_000_000 ? `${(a / 1_000_000).toFixed(2)} mm²` : a >= 1000 ? `${(a / 1000).toFixed(1)}k µm²` : `${Math.round(a)} µm²`)
+                        const renderNode = (t: CellTreeNode): ReactNode => {
+                          if (!matches(t)) return null
+                          const hasChildren = t.children.length > 0
+                          const isExpanded = Boolean(q) || expandedNodes.has(t.node.path)
+                          const layer = moduleLayers.find(l => l.path === t.node.path)
+                          const focused = Boolean(layer && selectedModule === t.node.path)
+                          return (
+                            <div key={t.node.path} className="fp-tree-node">
+                              <div
+                                className={`fp-tree-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
+                                style={{ paddingLeft: `${Math.min(4, Math.max(0, t.node.depth - 1)) * 12 + 4}px`, ...(layer ? { borderColor: layer.color } : {}) }}
+                              >
+                                {hasChildren ? (
+                                  <button
+                                    type="button"
+                                    className="fp-tree-chevron"
+                                    aria-label={isExpanded ? `${t.node.name} 접기` : `${t.node.name} 펼치기`}
+                                    onClick={() => setExpandedNodes(prev => {
+                                      const next = new Set(prev)
+                                      if (next.has(t.node.path)) next.delete(t.node.path)
+                                      else next.add(t.node.path)
+                                      return next
+                                    })}
+                                  >
+                                    {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                  </button>
+                                ) : (
+                                  <span className="fp-tree-spacer" aria-hidden="true" />
+                                )}
                                 <button
                                   type="button"
-                                  className="fp-tree-chevron"
-                                  aria-label={isExpanded ? `${t.node.name} 접기` : `${t.node.name} 펼치기`}
-                                  onClick={() => setExpandedNodes(prev => {
-                                    const next = new Set(prev)
-                                    if (next.has(t.node.path)) next.delete(t.node.path)
-                                    else next.add(t.node.path)
-                                    return next
-                                  })}
+                                  aria-pressed={Boolean(layer)}
+                                  className="fp-tree-btn"
+                                  onClick={() => onToggleModuleLayer(t.node.path)}
+                                  title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)})`}
                                 >
-                                  {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                  <span className="fp-mod-name">
+                                    <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
+                                    <strong>{t.node.name}</strong>
+                                  </span>
+                                  <small className="fp-tree-meta">{t.subtreeCellCount.toLocaleString()} · {fmtArea(t.subtreeAreaUm2)}</small>
                                 </button>
-                              ) : (
-                                <span className="fp-tree-spacer" aria-hidden="true" />
-                              )}
-                              <button
-                                type="button"
-                                aria-pressed={Boolean(layer)}
-                                className="fp-tree-btn"
-                                onClick={() => onToggleModuleLayer(t.node.path)}
-                                title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)})`}
-                              >
-                                <span className="fp-mod-name">
-                                  <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
-                                  <strong>{t.node.name}</strong>
-                                </span>
-                                <small className="fp-tree-meta">{t.subtreeCellCount.toLocaleString()} · {fmtArea(t.subtreeAreaUm2)}</small>
-                              </button>
+                              </div>
+                              {hasChildren && isExpanded && t.children.map(renderNode)}
                             </div>
-                            {hasChildren && isExpanded && t.children.map(renderNode)}
-                          </div>
-                        )
-                      }
-                      const rendered = cellPackStore.treeRoots.map(renderNode).filter(Boolean)
-                      return rendered.length ? rendered : <small className="text-muted">일치하는 계층이 없습니다.</small>
-                    })()}
+                          )
+                        }
+                        const rendered = cellPackStore.treeRoots.map(renderNode).filter(Boolean)
+                        return rendered.length ? rendered : <small className="text-muted">일치하는 계층이 없습니다.</small>
+                      })()}
+                    </div>
+                  </>
+                ) : cellPackLoading ? (
+                  <div className="fp-inline-loading" role="status">
+                    <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                    <span>Std-Cell 계층 데이터를 DB에서 불러오는 중…</span>
                   </div>
-                </>
-              ) : cellPackLoading ? (
-                <div className="fp-inline-loading" role="status">
-                  <LoaderCircle size={14} className="spin" aria-hidden="true" />
-                  <span>Std-Cell 계층 데이터를 DB에서 불러오는 중…</span>
-                </div>
-              ) : (
-                <div className="fp-compact-list">
-                  {(scene?.module_regions || []).map(mr => {
-                    const layer = moduleLayers.find(l => l.path === mr.hier_path)
-                    const focused = Boolean(layer && selectedModule === mr.hier_path)
-                    const areaText = mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : `${Math.round(mr.area_um2)}`
-                    return (
-                      <button
-                        key={mr.hier_path}
-                        type="button"
-                        aria-pressed={Boolean(layer)}
-                        className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
-                        style={layer ? { borderColor: layer.color } : undefined}
-                        onClick={() => onToggleModuleLayer(mr.hier_path)}
-                        title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — ${layer ? '도면에서 숨기기' : '도면에 표시'}`}
-                      >
-                        <span className="fp-macro-row-top">
-                          <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
-                          <HierPathText path={mr.hier_path} />
+                ) : (
+                  <div className="fp-compact-list">
+                    {(scene?.module_regions || []).map(mr => {
+                      const layer = moduleLayers.find(l => l.path === mr.hier_path)
+                      const focused = Boolean(layer && selectedModule === mr.hier_path)
+                      const areaText = mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : `${Math.round(mr.area_um2)}`
+                      return (
+                        <button
+                          key={mr.hier_path}
+                          type="button"
+                          aria-pressed={Boolean(layer)}
+                          className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
+                          style={layer ? { borderColor: layer.color } : undefined}
+                          onClick={() => onToggleModuleLayer(mr.hier_path)}
+                          title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — ${layer ? '도면에서 숨기기' : '도면에 표시'}`}
+                        >
+                          <span className="fp-macro-row-top">
+                            <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
+                            <HierPathText path={mr.hier_path} />
+                          </span>
+                          <span className="fp-macro-row-sub">
+                            <small className="fp-macro-row-master">{mr.cell_count.toLocaleString()} cells · {areaText} µm²</small>
+                            <code className="fp-coord-val">({mr.cx}, {mr.cy})</code>
+                          </span>
+                        </button>
+                      )
+                    })}
+                    {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
+                  </div>
+                ))}
+                {hasPmk && pmkPackSummary && onPmkViewChange && (
+                  <div className={`fp-pmk-subsection${!isTop ? ' has-divider' : ''}`} aria-label="PMK Low-Power 셀 오버레이">
+                    {!isTop && (
+                      <div className="fp-pmk-subhead">
+                        <span className="fp-pmk-subtitle">
+                          PMK · Low-Power
+                          <span className="fp-mod-count">{pmkPackSummary.cell_count.toLocaleString()}</span>
                         </span>
-                        <span className="fp-macro-row-sub">
-                          <small className="fp-macro-row-master">{mr.cell_count.toLocaleString()} cells · {areaText} µm²</small>
-                          <code className="fp-coord-val">({mr.cx}, {mr.cy})</code>
-                        </span>
-                      </button>
-                    )
-                  })}
-                  {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
-                </div>
-              )}
-            </section>
-          )}
+                        <div className="fp-row-btns">
+                          {pmkState.enabled && pmkState.types.length > 0 && (
+                            <button
+                              type="button"
+                              className="fp-link-btn"
+                              onClick={() => onPmkViewChange({ ...pmkState, types: [] })}
+                            >
+                              전체 타입
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`fp-chip-toggle${pmkState.enabled ? ' is-on' : ''}`}
+                            aria-pressed={pmkState.enabled}
+                            onClick={() => onPmkViewChange({ ...pmkState, enabled: !pmkState.enabled })}
+                          >
+                            {pmkState.enabled ? '표시 중' : '표시'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {pmkPackLoading && (
+                      <div className="fp-inline-loading" role="status">
+                        <LoaderCircle size={13} className="spin" aria-hidden="true" />
+                        <span>PMK 셀 팩을 불러오는 중…</span>
+                      </div>
+                    )}
+                    <div className="fp-cell-kind-bar" role="group" aria-label="PMK 타입별 필터">
+                      {presentPmkKinds.map(kind => {
+                        const meta = PMK_KIND_META[kind]
+                        const cnt = pmkPackSummary.type_counts?.[kind] ?? 0
+                        const area = pmkPackSummary.type_summaries?.find(s => s.kind === kind)?.area_um2 ?? 0
+                        const active = pmkState.enabled && activePmkSet.has(kind)
+                        return (
+                          <button
+                            key={kind}
+                            type="button"
+                            className={`fp-cell-kind-chip${active ? ' is-active' : ''}`}
+                            aria-pressed={active}
+                            title={`${meta.label} · ${cnt.toLocaleString()}개 (${area.toFixed(1)} µm²)`}
+                            onClick={() => togglePmkKind(kind)}
+                            style={{ borderColor: active ? meta.color : undefined }}
+                          >
+                            <span className="fp-pmk-swatch" style={{ background: meta.color }} aria-hidden="true" />
+                            {meta.shortLabel} <b>{cnt.toLocaleString()}</b>
+                          </button>
+                        )
+                      })}
+                    </div>
+                    {pmkState.enabled && pmkPackStore && (
+                      <div className="fp-pmk-search">
+                        <input
+                          type="search"
+                          className="fp-macro-search"
+                          placeholder="PMK 인스턴스 검색 (예: iso, ls, psw)…"
+                          value={pmkQuery}
+                          onChange={e => setPmkQuery(e.target.value)}
+                        />
+                        {pmkSearchMatches && (
+                          <div className="fp-compact-list fp-pmk-search-list">
+                            {pmkSearchMatches.items.length === 0 ? (
+                              <small className="text-muted">일치하는 PMK 셀이 없습니다.</small>
+                            ) : (
+                              pmkSearchMatches.items.map(cell => {
+                                const meta = PMK_KIND_META[cell.kind]
+                                return (
+                                  <button
+                                    key={`${cell.kind}:${cell.name}`}
+                                    type="button"
+                                    className="fp-list-row fp-macro-list-row"
+                                    title={`${meta.label}\n${cell.name}\n(${cell.x.toFixed(1)}, ${cell.y.toFixed(1)}) µm`}
+                                    onClick={() => {
+                                      onFocusCtsPoint?.(cell.x + cell.w * 0.5, cell.y + cell.h * 0.5)
+                                    }}
+                                  >
+                                    <span className="fp-pmk-match-row">
+                                      <span className="fp-pmk-swatch" style={{ background: meta.color }} aria-hidden="true" />
+                                      <b className="fp-pmk-match-kind">{meta.shortLabel}</b>
+                                      <span className="fp-pmk-match-name">{cell.name}</span>
+                                    </span>
+                                  </button>
+                                )
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )
+          })()}
 
           {!isTop && cellNamePackStore && (
             <section className="fp-card">
@@ -1631,159 +1801,6 @@ export function FloorplanInspector({
               )}
             </section>
           )}
-
-          {/* Quiet Collapsible PMK (Low-Power) Cell Overlay Card — shown only when PMK cells exist */}
-          {scene && pmkPackSummary && pmkPackSummary.cell_count > 0 && onPmkViewChange && (() => {
-            const pmkState: PmkViewState = pmkView ?? { enabled: false, types: [], opacity: 0.9 }
-            const isPmkExpanded = pmkCardOpen || pmkState.enabled
-            const presentKinds = PMK_KIND_ORDER.filter(knd => (pmkPackSummary.type_counts?.[knd] ?? 0) > 0)
-            const activeSet = new Set<PmkKind>(pmkState.types.length > 0 ? pmkState.types : presentKinds)
-            const togglePmkKind = (kind: PmkKind) => {
-              if (!pmkState.enabled) {
-                onPmkViewChange({ ...pmkState, enabled: true, types: [kind] })
-                return
-              }
-              if (pmkState.types.length === 0) {
-                onPmkViewChange({ ...pmkState, enabled: true, types: [kind] })
-                return
-              }
-              const next = pmkState.types.includes(kind)
-                ? pmkState.types.filter(t => t !== kind)
-                : [...pmkState.types, kind]
-              onPmkViewChange({
-                ...pmkState,
-                enabled: true,
-                types: next.length === 0 || next.length >= presentKinds.length ? [] : next,
-              })
-            }
-            const pmkSearchMatches = pmkState.enabled && pmkPackStore && pmkQuery.trim().length > 0
-              ? pmkPackStore.queryCells({
-                  types: pmkState.types.length > 0 ? pmkState.types : undefined,
-                  pattern: pmkQuery.trim(),
-                  limit: 40,
-                })
-              : null
-            return (
-              <section className="fp-card fp-blk-card is-collapsible" aria-label="PMK Low-Power 셀 오버레이">
-                <button
-                  type="button"
-                  className="fp-blk-collapse-toggle"
-                  aria-expanded={isPmkExpanded}
-                  onClick={() => setPmkCardOpen(prev => !prev)}
-                >
-                  <span className="fp-blk-collapse-title">
-                    {isPmkExpanded
-                      ? <ChevronDown size={13} aria-hidden="true" />
-                      : <ChevronRight size={13} aria-hidden="true" />}
-                    <span>PMK · Low-Power 셀 ({pmkPackSummary.cell_count.toLocaleString()})</span>
-                  </span>
-                  <span className="fp-row-btns">
-                    {pmkState.enabled && <span className="fp-pill is-ok">표시 중</span>}
-                  </span>
-                </button>
-
-                {isPmkExpanded && (
-                  <div className="fp-blk-collapse-body">
-                    <div className="fp-row-btns" style={{ marginBottom: 8, justifyContent: 'space-between', alignItems: 'center' }}>
-                      <button
-                        type="button"
-                        className={`fp-chip-toggle${pmkState.enabled ? ' is-on' : ''}`}
-                        aria-pressed={pmkState.enabled}
-                        onClick={() => onPmkViewChange({ ...pmkState, enabled: !pmkState.enabled })}
-                      >
-                        {pmkState.enabled ? 'PMK 오버레이 켜짐' : 'PMK 오버레이 켜기'}
-                      </button>
-                      {pmkState.enabled && pmkState.types.length > 0 && (
-                        <button
-                          type="button"
-                          className="fp-link-btn"
-                          onClick={() => onPmkViewChange({ ...pmkState, types: [] })}
-                        >
-                          전체 타입
-                        </button>
-                      )}
-                    </div>
-                    {pmkPackLoading && (
-                      <div className="fp-inline-loading" role="status" style={{ marginBottom: 6 }}>
-                        <LoaderCircle size={13} className="spin" aria-hidden="true" />
-                        <span>PMK 셀 팩을 불러오는 중…</span>
-                      </div>
-                    )}
-                    <div className="fp-cell-kind-bar" role="group" aria-label="PMK 타입별 필터">
-                      {presentKinds.map(kind => {
-                        const meta = PMK_KIND_META[kind]
-                        const cnt = pmkPackSummary.type_counts?.[kind] ?? 0
-                        const area = pmkPackSummary.type_summaries?.find(s => s.kind === kind)?.area_um2 ?? 0
-                        const active = pmkState.enabled && activeSet.has(kind)
-                        return (
-                          <button
-                            key={kind}
-                            type="button"
-                            className={`fp-cell-kind-chip${active ? ' is-active' : ''}`}
-                            aria-pressed={active}
-                            title={`${meta.label} · ${cnt.toLocaleString()}개 (${area.toFixed(1)} µm²)`}
-                            onClick={() => togglePmkKind(kind)}
-                            style={{ borderColor: active ? meta.color : undefined }}
-                          >
-                            <span
-                              style={{
-                                display: 'inline-block',
-                                width: 7,
-                                height: 7,
-                                borderRadius: 2,
-                                background: meta.color,
-                                marginRight: 4,
-                              }}
-                            />
-                            {meta.shortLabel} <b>{cnt.toLocaleString()}</b>
-                          </button>
-                        )
-                      })}
-                    </div>
-                    {pmkState.enabled && pmkPackStore && (
-                      <div style={{ marginTop: 8 }}>
-                        <input
-                          type="search"
-                          className="fp-macro-search"
-                          placeholder="PMK 인스턴스 검색 (예: iso, ls, psw)…"
-                          value={pmkQuery}
-                          onChange={e => setPmkQuery(e.target.value)}
-                        />
-                        {pmkSearchMatches && (
-                          <div className="fp-compact-list" style={{ marginTop: 6, maxHeight: 160 }}>
-                            {pmkSearchMatches.items.length === 0 ? (
-                              <p className="text-muted" style={{ fontSize: 11, margin: '4px 0' }}>일치하는 PMK 셀이 없습니다.</p>
-                            ) : (
-                              pmkSearchMatches.items.map(cell => {
-                                const meta = PMK_KIND_META[cell.kind]
-                                return (
-                                  <button
-                                    key={`${cell.kind}:${cell.name}`}
-                                    type="button"
-                                    className="fp-list-row fp-macro-list-row"
-                                    title={`${meta.label}\n${cell.name}\n(${cell.x.toFixed(1)}, ${cell.y.toFixed(1)}) µm`}
-                                    onClick={() => {
-                                      onFocusCtsPoint?.(cell.x + cell.w * 0.5, cell.y + cell.h * 0.5)
-                                    }}
-                                  >
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                                      <span style={{ width: 7, height: 7, borderRadius: 2, background: meta.color, flexShrink: 0 }} />
-                                      <b style={{ fontSize: 10 }}>{meta.shortLabel}</b>
-                                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cell.name}</span>
-                                    </span>
-                                  </button>
-                                )
-                              })
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </section>
-            )
-          })()}
 
           {/* Quiet Collapsible Halo & Blockage Editor at the very bottom */}
           {scene && (() => {
