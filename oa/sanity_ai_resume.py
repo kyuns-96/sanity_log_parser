@@ -35,9 +35,11 @@ def validate_resume(service, previous, status, data):
               and step.get('resume') == {'request_id': data.get('resume_request_id'),
                                        'actor_id': previous['data']['command']['user_id']}, 'AI_JOB_CORRUPT')
         before, before_ref = ledger.get(f'step.{sequence - 1:08d}')
+        expected_state = {**{k: v for k, v in before['state'].items() if k != 'retry_feedback'},
+                          'child_retries': 0, 'retry_after': None}
         check(isinstance(before, dict) and isinstance(before.get('state'), dict)
               and before.get('status') == 'READY' and step.get('previous_sha256') == before_ref['sha256']
-              and step.get('state') == {**before['state'], 'child_retries': 0, 'retry_after': None}, 'AI_JOB_CORRUPT')
+              and step.get('state') == expected_state, 'AI_JOB_CORRUPT')
         ready = step.get('status') == 'READY'
     else:
         check(checkpoint is None, 'AI_JOB_CORRUPT')
@@ -65,7 +67,9 @@ def resume(service, user_id, job_id, request_id):
     if batch:
         # Reset this child's per-cycle retries only. Global failed_calls and all
         # completed result references remain bound to the original job.
-        _, checkpoint = ledger.step(step, ref, 'READY', {**step['state'], 'child_retries': 0, 'retry_after': None},
+        reset_state = {**{k: v for k, v in step['state'].items() if k != 'retry_feedback'},
+                       'child_retries': 0, 'retry_after': None}
+        _, checkpoint = ledger.step(step, ref, 'READY', reset_state,
                                     resume={'request_id': request_id, 'actor_id': user_id})
     return append_recovered_job_event(
         service,

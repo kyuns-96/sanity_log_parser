@@ -7,7 +7,7 @@ from common.sanity_ai_projection import source_policy_pin
 from common.sanity_ai_retry import MAX_RESUMES, MAX_RETRIES, valid_receipt
 from common.sanity_clustering import check
 from common.sanity_common import ReviewError, digest
-from common.sanity_validation_diagnostics import sanitize_validation_failure
+from common.sanity_validation_diagnostics import valid_validation_failure
 from oa.sanity_ai_store import JOB_TERMINAL as TERMINAL, error_code, parse_timestamp
 
 
@@ -93,8 +93,7 @@ def validate_job_data(event):
     if "retry_count" in data: check(type(data["retry_count"]) is int and 0 <= data["retry_count"] <= MAX_RETRIES, "AI_JOB_CORRUPT")
     if "retry_failure" in data: check(valid_receipt(data["retry_failure"]), "AI_JOB_CORRUPT")
     if 'validation_failure' in data:
-        check(data['validation_failure'] is not None and data.get('error') == 'INVALID_RATIONALE'
-              and sanitize_validation_failure(data['validation_failure']) == data['validation_failure'], 'AI_JOB_CORRUPT')
+        check(valid_validation_failure(data.get('error'), data['validation_failure']), 'AI_JOB_CORRUPT')
     if 'unknown_reason' in data:
         check(event['status'] == 'UNKNOWN' and data['unknown_reason'] in
               ('READ_TIMEOUT', 'WRITE_TIMEOUT', 'TRANSPORT_ERROR', 'RESPONSE_DEADLINE', 'WORKER_LOST', 'RESERVED_EXPIRED'), 'AI_JOB_CORRUPT')

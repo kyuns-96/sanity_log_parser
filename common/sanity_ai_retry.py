@@ -4,10 +4,16 @@ from __future__ import annotations
 from datetime import timedelta
 
 from common.sanity_common import ReviewError
-from common.sanity_validation_diagnostics import sanitize_validation_failure
+from common.sanity_validation_diagnostics import (
+    DIAGNOSTIC_ERRORS,
+    build_retry_feedback,
+    sanitize_validation_failure,
+    valid_validation_failure,
+)
 
 MAX_RETRIES = 5
 MAX_RESUMES = 20
+SPLIT_AFTER_FAILURES = 2
 HTTP_RETRYABLE = frozenset((429, 500, 502, 503, 504))
 INVALID_REPLIES = frozenset((
     "INVALID_JSON", "INVALID_AI_RESPONSE", "AI_VWP_PROTOCOL", "INVALID_PARTITION",
@@ -15,13 +21,23 @@ INVALID_REPLIES = frozenset((
     "AI_BATCH_COVERAGE", "INVALID_PRESERVED_CITATION", "AI_BATCH_UNRESOLVED",
     "AI_BATCH_CONFLICT", "CASE_LIMIT",
 ))
+SPLITTABLE_ERRORS = frozenset((
+    "INVALID_PARTITION", "INVALID_AI_RESPONSE", "INVALID_JSON",
+    "INVALID_ADVICE", "INVALID_RATIONALE", "RULE_CODE_CONFLICT",
+))
 
 
 def validation_failure(error):
     """Only the allowlisted structural diagnostic may cross a job boundary."""
-    if not isinstance(error, ReviewError) or error.code != "INVALID_RATIONALE":
+    if not isinstance(error, ReviewError) or error.code not in DIAGNOSTIC_ERRORS:
         return None
-    return sanitize_validation_failure(getattr(error, "validation_failure", None))
+    detail = sanitize_validation_failure(getattr(error, "validation_failure", None))
+    return detail if valid_validation_failure(error.code, detail) else None
+
+
+def retry_feedback(error):
+    """Return bounded, non-content corrective feedback for a retryable model failure."""
+    return build_retry_feedback(error)
 
 
 def annotate(error, attempt):

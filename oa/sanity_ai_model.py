@@ -32,7 +32,9 @@ from common.sanity_ai_projection import (
 from common.sanity_ai_reasoning import ReasoningSettings
 from common.sanity_ai_retry import annotate
 from common.sanity_clustering import check
-from common.sanity_clustering_advice import evidence, identity_fields_valid, validate_clustering_advice
+from common.sanity_clustering_advice import (
+    evidence, identity_fields_valid, normalize_clustering_reply, validate_clustering_advice,
+)
 from common.sanity_common import ReviewError, canonical_json, decode_json, digest
 from common.sanity_preserved_ai import (
     available as preserved_available, evidence as preserved_evidence, model_metadata, split_reply,
@@ -780,6 +782,9 @@ class OAAdvisor:
             if policy is not None: instruction, version = projection_instruction(policy, instruction, version)
             value, metadata = self._call(packet, instruction, version, attempt)
             value, citations = split_reply(value, context)
+            value, citations = normalize_clustering_reply(
+                value, model_context["report"]["records"], citations=citations
+            )
             advice = validate_clustering_advice(value, model_context, cases, require_rationales=True)
             if policy is not None:
                 advice = validate_clustering_advice(restore_clustering(advice, aliases), context, cases, require_rationales=True)

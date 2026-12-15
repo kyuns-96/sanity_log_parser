@@ -73,10 +73,12 @@ def validate_recovery(service, previous, status, data):
     check(type(sequence) is int and sequence > 1 and checkpoint['key'] == f'step.{sequence:08d}', 'AI_JOB_CORRUPT')
     before, ref = ledger.get(f'step.{sequence - 1:08d}')
     check(recovery_info(previous, before, ref) is not None, 'AI_JOB_CORRUPT')
+    expected_state = {**{k: v for k, v in before['state'].items() if k != 'retry_feedback'},
+                      'unknown_calls': before['state'].get('unknown_calls', 0) + 1,
+                      'child_retries': 0, 'retry_after': None}
     check(isinstance(before, dict) and before.get('status') == 'RESERVED' and isinstance(before.get('state'), dict)
           and after.get('status') == 'READY' and after.get('previous_sha256') == ref['sha256']
-          and after.get('state') == {**before['state'], 'unknown_calls': before['state'].get('unknown_calls', 0) + 1,
-                                  'child_retries': 0, 'retry_after': None}
+          and after.get('state') == expected_state
           and after.get('unknown_resolution') == {'actor_id': data['resumed_by'], 'request_id': data['resume_request_id'],
               'event_sha256': previous['sha256'], 'step_sha256': ref['sha256'], 'call_token': before.get('call_token'),
               'input_sha256': before.get('input_sha256'), 'acknowledge_duplicate': True}, 'AI_JOB_CORRUPT')
@@ -108,7 +110,8 @@ def retry_unknown(service, user_id, job_id, request_id, expected_event_sha256, e
     advisor = service._job_advisor(event)
     check(advisor.describe()['config_sha256'] == event['data']['pins']['config_sha256'], 'AI_CONFIG_CHANGED')
     check(attempts(step['state']) + 1 < advisor.settings.batch.max_calls, 'AI_BATCH_LIMIT')
-    state = {**step['state'], 'unknown_calls': step['state'].get('unknown_calls', 0) + 1, 'child_retries': 0, 'retry_after': None}
+    state = {**{k: v for k, v in step['state'].items() if k != 'retry_feedback'},
+             'unknown_calls': step['state'].get('unknown_calls', 0) + 1, 'child_retries': 0, 'retry_after': None}
     resolution = {'actor_id': user_id, 'request_id': request_id, 'event_sha256': event['sha256'],
         'step_sha256': ref['sha256'], 'call_token': step['call_token'], 'input_sha256': step['input_sha256'],
         'acknowledge_duplicate': True}

@@ -6,12 +6,13 @@ import time
 from uuid import uuid4
 
 from common.sanity_ai_retry import (
-    MAX_RETRIES, receipt as failure_receipt, resumable, retry_at, valid_receipt, validation_failure,
+    MAX_RETRIES, SPLIT_AFTER_FAILURES, SPLITTABLE_ERRORS,
+    receipt as failure_receipt, resumable, retry_at, retry_feedback, valid_receipt, validation_failure,
 )
 from common.sanity_common import ReviewError, digest
 from common.sanity_preserved_ai import available
 from common.sanity_submission import check
-from common.sanity_validation_diagnostics import sanitize_validation_failure
+from common.sanity_validation_diagnostics import DIAGNOSTIC_ERRORS, valid_validation_failure
 from oa.sanity_ai_ledger import (
     Ledger, MAX_BYTES, NAMESPACE, attempts, bind_preserved, build_batch_model,
     finish_round, prepare_batch_run, record_plan,
@@ -48,14 +49,16 @@ def public(service, event):
         'retry_count': state.get('failed_calls', 0), 'child_retries': state.get('child_retries', 0),
         'retry_limit': MAX_RETRIES, 'retry_after': state.get('retry_after')}
     value['progress']['unknown_calls'] = state.get('unknown_calls', 0)
+    if state.get('split_count'):
+        value['progress']['split_count'] = state['split_count']
     recovery = recovery_info(event, step, step_ref)
     if recovery is not None: value['unknown_recovery'] = recovery
     value.update(display_metrics(event, state, phase=value['progress']['phase']))
     proof = (step.get('failure', {}).get('receipt', {}) if step else {})
     diagnostic = step.get('failure', {}).get('validation_failure') if step else None
     if diagnostic is not None and (event['status'] == 'RUNNING' or
-                                  event['status'] == 'FAILED' and event['data'].get('error') == 'INVALID_RATIONALE'):
-        check(proof.get('error') == 'INVALID_RATIONALE' and sanitize_validation_failure(diagnostic) == diagnostic, 'AI_BATCH_CORRUPT')
+                                  event['status'] == 'FAILED' and event['data'].get('error') in DIAGNOSTIC_ERRORS):
+        check(valid_validation_failure(proof.get('error'), diagnostic), 'AI_BATCH_CORRUPT')
         value['validation_failure'] = diagnostic
     if state.get('retry_after') and valid_receipt(proof):
         value['progress']['retry_error'] = proof['error']
@@ -122,9 +125,10 @@ def run_step(open_service, job_id, *, now=None):
                 return public(service, service._failed(event, ReviewError('AI_BATCH_DEADLINE', 'Overall batch deadline exceeded'), status='FAILED'))
             if state.get('retry_after') and parse_timestamp(state['retry_after']) > current: return public(service, event)
             manifest = ledger.round(state['round'])
-            if state['index'] == manifest['count']:
+            round_total = state.get('round_total', manifest['count'])
+            if state['index'] == round_total:
                 return public(service, finish_round(service, event, ledger, model, step, ref))
-            check(state['index'] < manifest['count'], 'AI_BATCH_CORRUPT')
+            check(state['index'] < round_total, 'AI_BATCH_CORRUPT')
             descriptor = ledger.descriptor(state)
             nodes = ledger.nodes(descriptor['node_refs']) if 'node_refs' in descriptor else None
             if nodes is not None and len(nodes) == 1:
@@ -132,9 +136,10 @@ def run_step(open_service, job_id, *, now=None):
                 ledger.step(step, ref, 'READY', {**state, 'index': state['index'] + 1, 'nodes': state['nodes'] + 1}, result=result)
                 return public(service, event)
             check(attempts(state) < model.settings.max_calls, 'AI_BATCH_LIMIT')
-            prepared_call = model.prepare(descriptor, nodes)
+            prepared_call = model.prepare(descriptor, nodes, retry_feedback=state.get('retry_feedback'))
             request_bytes = prepared_call[1][0]
-            state = {**state, 'retry_after': None}
+            state = {k: v for k, v in state.items() if k != 'retry_feedback'}
+            state['retry_after'] = None
             token = str(uuid4()); deadline = (current + timedelta(seconds=model.advisor.settings.timeout + 60)).isoformat()
             with service.db.transaction():
                 if not reserve(service, event['job_id'], token, deadline): return public(service, event)
@@ -173,11 +178,46 @@ def run_step(open_service, job_id, *, now=None):
             proof = failure_receipt(failure) if current['data'].get('fail_safe') else None
             if proof is not None:
                 failed = state.get('failed_calls', 0) + 1
+                failures_so_far = state.get('child_retries', 0) + 1
+                diagnostic = validation_failure(failure)
+                round_total = state.get('round_total', ledger.round(state['round'])['count'])
+                should_split = (
+                    proof['error'] in SPLITTABLE_ERRORS
+                    and failures_so_far >= SPLIT_AFTER_FAILURES
+                    and model.can_split(descriptor)
+                    and attempts(state) + 1 + 2 <= model.settings.max_calls
+                    and round_total + 2 <= model.settings.max_calls
+                )
+                if should_split:
+                    left_desc, right_desc = model.split_descriptor(descriptor)
+                    split_ref, split_result_ref = ledger.record_split(
+                        state['round'], state['index'], descriptor,
+                        round_total, left_desc, round_total + 1, right_desc,
+                    )
+                    next_state = {
+                        **{k: v for k, v in state.items() if k != 'retry_feedback'},
+                        'index': state['index'] + 1, 'round_total': round_total + 2,
+                        'failed_calls': failed, 'child_retries': 0, 'retry_after': None,
+                        'split_count': state.get('split_count', 0) + 1,
+                    }
+                    ledger.step(
+                        step, ref, 'READY', next_state, result=split_result_ref,
+                        failure={'call_token': step['call_token'], 'input_sha256': step['input_sha256'],
+                                 'receipt': proof, 'split': split_ref,
+                                 **({'validation_failure': diagnostic} if diagnostic is not None else {})},
+                    )
+                    return public(service, current)
                 can_retry = state.get('child_retries', 0) < MAX_RETRIES and attempts(state) + 1 < model.settings.max_calls
                 retries = state.get('child_retries', 0) + (1 if can_retry else 0)
-                diagnostic = validation_failure(failure)
-                ledger.step(step, ref, 'READY', {**state, 'child_retries': retries, 'failed_calls': failed,
-                    'retry_after': retry_at(_ai_store.db_now(service.db), retries, failure) if can_retry else None},
+                feedback = retry_feedback(failure) if can_retry else None
+                next_state = {
+                    **{k: v for k, v in state.items() if k != 'retry_feedback'},
+                    'child_retries': retries, 'failed_calls': failed,
+                    'retry_after': retry_at(_ai_store.db_now(service.db), retries, failure) if can_retry else None,
+                }
+                if feedback is not None:
+                    next_state['retry_feedback'] = feedback
+                ledger.step(step, ref, 'READY', next_state,
                     failure={'call_token': step['call_token'], 'input_sha256': step['input_sha256'], 'receipt': proof,
                              **({'validation_failure': diagnostic} if diagnostic is not None else {})})
                 if can_retry: return public(service, current)
