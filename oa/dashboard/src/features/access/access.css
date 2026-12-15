@@ -27,6 +27,8 @@
 .am-list li > div > span { display: block; font-size: var(--text-body); color: var(--text-muted); margin-top: 3px; }
 .am-list p { color: var(--text-secondary); font-size: var(--text-body); margin: 8px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .am-list svg { color: var(--accent); flex-shrink: 0; }
+/* Icons inside buttons follow the button text; an accent icon disappears on the accent (primary) button. */
+.am-list [data-slot='button'] svg { color: currentColor; }
 .am-panel-footer { padding: 16px 22px; border-top: 1px solid var(--line-soft); }
 .am-request-title { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
 .am-status { flex-shrink: 0; display: inline-block; font-size: var(--text-caption); line-height: 1.5; padding: 3px 7px; border-radius: 4px; background: var(--surface-soft); color: var(--text-secondary); }

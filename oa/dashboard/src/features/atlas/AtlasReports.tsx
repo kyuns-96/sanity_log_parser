@@ -121,6 +121,6 @@ export function AtlasReports({ onLegacy, canWorkbench }: { onLegacy: () => void;
         ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl><details className="ledger-raw"><summary>전체 수신 필드(JSON)</summary><pre>{JSON.stringify(Object.fromEntries(Object.entries(selected).filter(([key]) => key !== 'project_id' && key !== 'block_id')), null, 2)}</pre></details>{canWorkbench ? <Button onClick={() => openWorkbench(selected)}><FileSearch size={16} />Sanity 검토 열기</Button> : <p className="session-notice">운영 Sanity 검토는 권한이 확인된 SSO 세션에서만 지원합니다. 로컬 토큰에서 데모로 대체하지 않습니다.</p>}</div></section>}
       </div>
     </>}
-    <footer className="workspace-footer"><span>Design Atlas <b>/</b> Sanity 검토</span><span>수신된 원본과 검토 권한을 그대로 유지합니다.</span></footer>
+    <footer className="workspace-footer"><span>Design Atlas <b>/</b> Sanity 수신 대장</span><span>수신된 원본과 검토 권한을 그대로 유지합니다.</span></footer>
   </main>
 }

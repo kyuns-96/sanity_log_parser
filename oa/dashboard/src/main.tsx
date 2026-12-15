@@ -16,6 +16,9 @@ import '@/styles/sidebar-layout.css'
 import '@/features/area-power/styles.css'
 import '@/styles/module-navigation.css'
 import '@/styles/atlas.css'
+// Access-form classes (am-*) are also used by home/version dialogs; load after the global overrides,
+// matching the order the admin chunk always had.
+import '@/features/access/access.css'
 
 const App = React.lazy(() => import('@/features/review/BundleReviewApp'))
 const Workspace = React.lazy(() => import('@/features/workspace/Workspace'))
