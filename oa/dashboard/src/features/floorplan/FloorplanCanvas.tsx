@@ -107,7 +107,7 @@ interface FloorplanCanvasProps {
   ctsHoveredSinkIdx?: number | null
   onCtsHoverSink?: (sinkIdx: number | null) => void
   bottomDock?: ReactNode
-  /** '표시 ▾' 메뉴의 '뷰 프리셋' 탭 본문. onClose로 메뉴를 닫는다. */
+  /** '보기 ▾' 메뉴의 '뷰 프리셋' 탭 본문. onClose로 메뉴를 닫는다. */
   renderViewerPresetPanel?: (onClose: () => void) => ReactNode
   viewerPresetCount?: number
   stageLoading?: boolean
@@ -3271,7 +3271,7 @@ export function FloorplanCanvas({
       return next
     })
   }
-  // '분석 보기 ▾' 단일 진입점 — 켠 오버레이만 툴바 칩으로 노출한다.
+  // '보기 ▾' 단일 진입점(Heatmap·레이어·분석 오버레이) — 켠 오버레이만 툴바 칩으로 노출한다.
   const hasRoutingPack = Boolean(routingPackStore || routingPackSummary)
   const routingGridCols = routingPackStore?.index.grid_cols ?? routingPackSummary?.grid_cols ?? 512
   const routingGridRows = routingPackStore?.index.grid_rows ?? routingPackSummary?.grid_rows ?? 512
@@ -3297,15 +3297,6 @@ export function FloorplanCanvas({
   }
   const canToggleCts = Boolean(ctsPackStore && ctsView && onCtsViewChange)
   const densityDeltaAvailable = Boolean(compareScene && !ctsActive && onDensityDeltaChange)
-  const analysisOnCount = [
-    routingDensityOn,
-    netRouteEnabled && Boolean(netRoutePackSummary),
-    flylineEnabled && Boolean(connectivityPackSummary),
-    showPhysicalPins && Boolean(pinPackStore),
-    ctsActive,
-    ptTimingOn,
-    densityDeltaAvailable && densityDeltaOn,
-  ].filter(Boolean).length
   const modLegendZIndex = floatingPanelZIndex?.mod ?? (frontLegend === 'mod' ? 14 : 13)
   const ctsLegendZIndex = floatingPanelZIndex?.cts ?? (frontLegend === 'cts' ? 14 : 13)
   const ptLegendZIndex = floatingPanelZIndex?.pt ?? (frontLegend === 'pt' ? 15 : 13)
@@ -3393,7 +3384,6 @@ export function FloorplanCanvas({
         densityMapResult={densityMapResult}
         driveFocusBucket={driveFocusBucket}
         densityDeltaOn={densityDeltaOn}
-        analysisOnCount={analysisOnCount}
         routingDensityOn={routingDensityOn}
         toggleRoutingDensity={toggleRoutingDensity}
         routingMetalCount={routingMetalCount}

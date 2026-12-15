@@ -38,7 +38,7 @@ interface ViewerPresetMenuProps {
   onApplyPreset: (preset: ViewerPreset, mode: ViewerPresetApplyMode, preserveCamera: boolean) => void
   onDeletePreset: (preset: ViewerPreset) => Promise<void>
   onOpenManager: () => void
-  /** 'panel': 다른 팝오버(예: 도면 '표시 ▾') 안에 본문만 렌더링한다. */
+  /** 'panel': 다른 팝오버(예: 도면 '보기 ▾') 안에 본문만 렌더링한다. */
   variant?: 'popover' | 'panel'
   /** panel 변형에서 적용·관리 이동 후 바깥 팝오버를 닫는다. */
   onClose?: () => void

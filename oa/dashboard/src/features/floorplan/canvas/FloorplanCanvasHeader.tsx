@@ -1,6 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu, Popover } from 'radix-ui'
-import { Activity, Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
+import { Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
 import { type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type CtsClockLongestPath } from './ctsLongestPath'
@@ -15,7 +15,7 @@ import { DENSITY_MODE_ORDER, type ActiveChecklistBanner, type CanvasLayerKey, ty
 import { DensitySwatch, LayerSwatch } from './helpers'
 import { BLOCKAGE_KIND_META } from './blockageModel'
 
-/** '표시 ▾' 팝오버의 레이어·색상·Heatmap 항목 (팝오버 안 뷰 프리셋 입력과 함께 쓰기 위해 일반 버튼으로 구성). */
+/** '보기 ▾' 팝오버의 색상·Heatmap·레이어·분석 오버레이 항목 (팝오버 안 뷰 프리셋 입력과 함께 쓰기 위해 일반 버튼으로 구성). */
 function DisplayMenuOption({
   kind,
   checked,
@@ -24,6 +24,7 @@ function DisplayMenuOption({
   onClick,
   swatch,
   label,
+  meta,
 }: {
   kind: 'radio' | 'checkbox'
   checked: boolean
@@ -32,6 +33,7 @@ function DisplayMenuOption({
   onClick: () => void
   swatch: ReactNode
   label: string
+  meta?: string
 }) {
   return (
     <button
@@ -47,9 +49,14 @@ function DisplayMenuOption({
     >
       {swatch}
       <span>{label}</span>
+      {meta && <span className="fp-menu-count fp-display-meta">{meta}</span>}
       {checked && <span className="fp-layer-check"><Check size={14} aria-hidden="true" /></span>}
     </button>
   )
+}
+
+function compactCount(n: number): string {
+  return n >= 10_000 ? `${Math.round(n / 1000)}K` : String(n)
 }
 
 export interface FloorplanCanvasHeaderProps {
@@ -115,7 +122,6 @@ export interface FloorplanCanvasHeaderProps {
   densityMapResult: import("../densityMap").ComputedDensityMap | null
   driveFocusBucket: DriveFocusBucket
   densityDeltaOn: boolean
-  analysisOnCount: number
   routingDensityOn: boolean
   toggleRoutingDensity: () => void
   routingMetalCount: number
@@ -223,7 +229,6 @@ export function FloorplanCanvasHeader({
   densityMapResult,
   driveFocusBucket,
   densityDeltaOn,
-  analysisOnCount,
   routingDensityOn,
   toggleRoutingDensity,
   routingMetalCount,
@@ -267,6 +272,27 @@ export function FloorplanCanvasHeader({
   compareScene,
   hasViewerTabbar,
 }: FloorplanCanvasHeaderProps) {
+  // Heatmap은 densityMap 모드와 밀도 증감(Δ) 중 하나만 켠다. Routing Density는 CTS와도 배타적이다.
+  const pickHeatmap = (mode: DensityMapMode) => {
+    if (mode === 'routing_density') {
+      if (!routingDensityOn) toggleRoutingDensity()
+      return
+    }
+    if (densityDeltaOn) onDensityDeltaChange?.(false)
+    selectDensityMap(mode)
+  }
+  const pickDensityDelta = () => {
+    if (densityDeltaOn || !onDensityDeltaChange) return
+    selectDensityMap('off')
+    onDensityDeltaChange(true)
+  }
+  const overlaysOn = [
+    netRouteEnabled && Boolean(netRoutePackSummary),
+    flylineEnabled && Boolean(connectivityPackSummary),
+    showPhysicalPins && Boolean(pinPackStore),
+    ctsActive,
+    ptTimingOn,
+  ].filter(Boolean).length
   return (
     <>
       {!isOffscreenCapture && (
@@ -592,22 +618,27 @@ export function FloorplanCanvasHeader({
           }}
         >
           <Popover.Trigger asChild>
-            <button type="button" className="fp-menu-trigger" title="표시 레이어 · 색상 기준 · Heatmap · 뷰 프리셋">
-              <Layers size={14} aria-hidden="true" />표시<span className="fp-menu-count">{layersOn}/{layerItems.length}</span>
+            <button
+              type="button"
+              className={`fp-menu-trigger fp-view-trigger${overlaysOn > 0 ? ' is-on' : ''}`}
+              title="색상 기준 · Heatmap · 표시 레이어 · 분석 오버레이(Routing · Data Routes · Pins · CTS · PT Timing) · 뷰 프리셋"
+            >
+              <Layers size={14} aria-hidden="true" />보기<span className="fp-menu-count">{layersOn}/{layerItems.length}</span>
+              {overlaysOn > 0 && <span className="fp-menu-count fp-view-overlay-count" title={`분석 오버레이 ${overlaysOn}개 켜짐`}>+{overlaysOn}</span>}
               <ChevronDown size={13} aria-hidden="true" />
             </button>
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Content className="fp-layer-menu fp-display-menu" align="start" sideOffset={6} collisionPadding={12}>
               {renderViewerPresetPanel && (
-                <div className="fp-display-tabs" role="tablist" aria-label="표시 메뉴">
+                <div className="fp-display-tabs" role="tablist" aria-label="보기 메뉴">
                   <button
                     type="button"
                     role="tab"
                     aria-selected={displayMenuTab === 'layers'}
                     onClick={() => setDisplayMenuTab('layers')}
                   >
-                    레이어 · 색상
+                    레이어 · 분석
                   </button>
                   <button
                     type="button"
@@ -627,86 +658,162 @@ export function FloorplanCanvasHeader({
                 })
               ) : (
                 <div className="fp-display-layers" role={renderViewerPresetPanel ? 'tabpanel' : undefined}>
-                  <div className="fp-layer-menu-label">색상 기준</div>
-                  {([
-                    ['kind', '매크로 종류', true],
-                    ['bist', 'BIST 그룹', scene.bist_summary.length > 0],
-                  ] as const).map(([value, label, enabled]) => (
-                    <DisplayMenuOption
-                      key={value}
-                      kind="radio"
-                      checked={colorBy === value}
-                      disabled={!enabled}
-                      onClick={() => onColorByChange(value as ColorBy)}
-                      swatch={(
-                        <svg className="fp-layer-swatch" viewBox="0 0 16 16" aria-hidden="true">
-                          {value === 'kind' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-box" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-macro" /></>}
-                          {value === 'bist' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-b1" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-b2" /></>}
-                        </svg>
-                      )}
-                      label={label}
-                    />
-                  ))}
-                  <div className="fp-layer-sep" />
-                  <div className="fp-layer-menu-label">Std-Cell Heatmap</div>
-                  {DENSITY_MODE_ORDER.map(mode => {
-                    const meta = DENSITY_MAP_META[mode]
-                    const vtMissing = isVtDensityMapMode(mode) && !hasVtData
-                    const driveMissing = isDriveDensityMapMode(mode) && !hasDriveData
-                    const powerMissing = isPowerDensityMapMode(mode) && !hasPowerData
-                    const areaDeltaMissing = mode === 'ppa_area_delta' && !hasPpaAreaDelta
-                    const powerDeltaMissing = mode === 'ppa_power_delta' && !hasPpaPowerDelta
-                    const routingMissing = mode === 'routing_density' && !hasRoutingPack
-                    const missing = vtMissing || driveMissing || powerMissing || areaDeltaMissing || powerDeltaMissing
-                    const label = mode === 'routing_density' && hasRoutingPack
-                      ? `Routing Density (${routingGridCols}×${routingGridRows})`
-                      : `${meta.label}${missing ? ' (없음)' : ''}`
-                    return (
+                  <div className="fp-display-col">
+                    <div className="fp-layer-menu-label">색상 기준</div>
+                    {([
+                      ['kind', '매크로 종류', true],
+                      ['bist', 'BIST 그룹', scene.bist_summary.length > 0],
+                    ] as const).map(([value, label, enabled]) => (
                       <DisplayMenuOption
-                        key={mode}
+                        key={value}
                         kind="radio"
-                        checked={densityMap === mode}
-                        disabled={missing || routingMissing}
-                        title={
-                          vtMissing
-                            ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
-                            : driveMissing
-                              ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
-                              : powerMissing
-                                ? 'Power 컬럼이 포함된 CSV 연결 시 표시됩니다'
-                                : (areaDeltaMissing || powerDeltaMissing)
-                                  ? 'Area · Power 비교 결과 연결 시 표시됩니다'
-                                  : undefined
-                        }
-                        onClick={() => selectDensityMap(mode)}
-                        swatch={<DensitySwatch mode={mode} />}
+                        checked={colorBy === value}
+                        disabled={!enabled}
+                        onClick={() => onColorByChange(value as ColorBy)}
+                        swatch={(
+                          <svg className="fp-layer-swatch" viewBox="0 0 16 16" aria-hidden="true">
+                            {value === 'kind' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-box" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-macro" /></>}
+                            {value === 'bist' && <><rect x="1.5" y="1.5" width="6" height="6" className="sw-b1" /><rect x="8.5" y="8.5" width="6" height="6" className="sw-b2" /></>}
+                          </svg>
+                        )}
                         label={label}
                       />
-                    )
-                  })}
-                  <div className="fp-layer-sep" />
-                  <div className="fp-layer-menu-label">표시 레이어</div>
-                  {layerItems.map(item => (
+                    ))}
+                    <div className="fp-layer-sep" />
+                    <div className="fp-layer-menu-label">Heatmap (하나만 선택)</div>
+                    {DENSITY_MODE_ORDER.map(mode => {
+                      const meta = DENSITY_MAP_META[mode]
+                      const vtMissing = isVtDensityMapMode(mode) && !hasVtData
+                      const driveMissing = isDriveDensityMapMode(mode) && !hasDriveData
+                      const powerMissing = isPowerDensityMapMode(mode) && !hasPowerData
+                      const areaDeltaMissing = mode === 'ppa_area_delta' && !hasPpaAreaDelta
+                      const powerDeltaMissing = mode === 'ppa_power_delta' && !hasPpaPowerDelta
+                      const routingMissing = mode === 'routing_density' && !hasRoutingPack
+                      const missing = vtMissing || driveMissing || powerMissing || areaDeltaMissing || powerDeltaMissing
+                      const label = mode === 'routing_density' && hasRoutingPack
+                        ? `Routing Density (${routingGridCols}×${routingGridRows})`
+                        : `${meta.label}${missing ? ' (없음)' : ''}`
+                      return (
+                        <DisplayMenuOption
+                          key={mode}
+                          kind="radio"
+                          checked={!densityDeltaOn && densityMap === mode}
+                          disabled={missing || routingMissing}
+                          title={
+                            vtMissing
+                              ? 'DEF VT 그리드 또는 Area CSV 연결 시 표시됩니다'
+                              : driveMissing
+                                ? 'DEF Drive 그리드 또는 Area CSV 연결 시 표시됩니다'
+                                : powerMissing
+                                  ? 'Power 컬럼이 포함된 CSV 연결 시 표시됩니다'
+                                  : (areaDeltaMissing || powerDeltaMissing)
+                                    ? 'Area · Power 비교 결과 연결 시 표시됩니다'
+                                    : mode === 'routing_density' && hasRoutingPack
+                                      ? `고해상도 Routing Density (${routingGridCols}×${routingGridRows} · ${routingMetalCount} 메탈 레이어) · 켜면 CTS가 꺼집니다`
+                                      : undefined
+                          }
+                          onClick={() => pickHeatmap(mode)}
+                          swatch={<DensitySwatch mode={mode} />}
+                          label={label}
+                        />
+                      )
+                    })}
+                    {compareScene && onDensityDeltaChange && (
+                      <DisplayMenuOption
+                        kind="radio"
+                        checked={densityDeltaOn}
+                        disabled={ctsActive}
+                        title={ctsActive ? 'CTS Clock Tree를 끄면 사용할 수 있습니다' : '비교 대상 대비 Std-cell 밀도 증감(현재 − 비교) 히트맵'}
+                        onClick={pickDensityDelta}
+                        swatch={<span className="fp-analysis-ico fp-analysis-delta" aria-hidden="true">Δ</span>}
+                        label="밀도 증감 (비교 대상 대비)"
+                      />
+                    )}
+                  </div>
+                  <div className="fp-display-col">
+                    <div className="fp-layer-menu-label">표시 레이어</div>
+                    {layerItems.map(item => (
+                      <DisplayMenuOption
+                        key={item.key}
+                        kind="checkbox"
+                        checked={layers[item.key]}
+                        onClick={() => {
+                          const on = !layers[item.key]
+                          setLayers(prev => {
+                            if (item.key === 'pinLabels' && on && !prev.pins) {
+                              return { ...prev, pins: true, pinLabels: true }
+                            }
+                            if (item.key === 'pins' && !on && prev.pinLabels) {
+                              return { ...prev, pins: false, pinLabels: false }
+                            }
+                            return { ...prev, [item.key]: on }
+                          })
+                        }}
+                        swatch={<LayerSwatch layer={item.key} />}
+                        label={item.label}
+                      />
+                    ))}
+                    <div className="fp-layer-sep" />
+                    <div className="fp-layer-menu-label">분석 오버레이</div>
+                    {netRoutePackSummary && (
+                      <DisplayMenuOption
+                        kind="checkbox"
+                        checked={netRouteEnabled}
+                        onClick={() => setNetRouteEnabled(v => !v)}
+                        title={`WebGL2 데이터 배선 · ECO Diff 뷰어 (${netRoutePackSummary.net_count.toLocaleString()} nets · ${netRoutePackSummary.segment_count.toLocaleString()} segs)`}
+                        swatch={<Layers size={14} aria-hidden="true" className="fp-analysis-ico" />}
+                        label="Data Routes"
+                        meta={compactCount(netRoutePackSummary.net_count)}
+                      />
+                    )}
+                    {connectivityPackSummary && (
+                      <DisplayMenuOption
+                        kind="checkbox"
+                        checked={flylineEnabled}
+                        onClick={() => setFlylineEnabled(v => !v)}
+                        title={`Memory/FF/Combi 클릭 시 Data Flyline 표시 (${connectivityPackSummary.net_count.toLocaleString()} nets · ${connectivityPackSummary.node_count.toLocaleString()} nodes)`}
+                        swatch={<Waypoints size={14} aria-hidden="true" className="fp-analysis-ico" />}
+                        label="Data Flyline"
+                        meta={compactCount(connectivityPackSummary.net_count)}
+                      />
+                    )}
+                    {pinPackStore && (
+                      <DisplayMenuOption
+                        kind="checkbox"
+                        checked={showPhysicalPins}
+                        onClick={() => setShowPhysicalPins(v => !v)}
+                        title={`물리 핀 형상 오버레이 (DAFPPIN1 · ${pinPackStore.index.totals.template_count.toLocaleString()} templates · ${pinPackStore.index.totals.pin_count.toLocaleString()} pins)`}
+                        swatch={<Cpu size={14} aria-hidden="true" className="fp-analysis-ico" />}
+                        label="물리 핀 (Pins)"
+                        meta={String(pinPackStore.index.totals.template_count)}
+                      />
+                    )}
+                    {canToggleCts && ctsPackStore && ctsView && onCtsViewChange && (
+                      <DisplayMenuOption
+                        kind="checkbox"
+                        checked={ctsView.enabled}
+                        onClick={() => onCtsViewChange({ ...ctsView, enabled: !ctsView.enabled })}
+                        title="Clock Tree 오버레이(Depth별 색칠 · Sink-Pin · Clock Routing · Bounds) · 켜면 Heatmap이 가려집니다"
+                        swatch={<GitBranch size={14} aria-hidden="true" className="fp-analysis-ico" />}
+                        label="CTS · Clock Tree"
+                        meta={String(ctsPackStore.index.totals.clock_count)}
+                      />
+                    )}
                     <DisplayMenuOption
-                      key={item.key}
                       kind="checkbox"
-                      checked={layers[item.key]}
+                      checked={ptTimingOn}
                       onClick={() => {
-                        const on = !layers[item.key]
-                        setLayers(prev => {
-                          if (item.key === 'pinLabels' && on && !prev.pins) {
-                            return { ...prev, pins: true, pinLabels: true }
-                          }
-                          if (item.key === 'pins' && !on && prev.pinLabels) {
-                            return { ...prev, pins: false, pinLabels: false }
-                          }
-                          return { ...prev, [item.key]: on }
-                        })
+                        if (ptPaths.length === 0) setDisplayMenuOpen(false)
+                        openPtTiming()
                       }}
-                      swatch={<LayerSwatch layer={item.key} />}
-                      label={item.label}
+                      title={ptPaths.length > 0
+                        ? 'PrimeTime Timing 경로 패널 열기/닫기'
+                        : 'PrimeTime Timing Report를 붙여넣어 도면에 Start → End 경로를 표시합니다'}
+                      swatch={<Route size={14} aria-hidden="true" className="fp-analysis-ico" />}
+                      label="PT Timing"
+                      meta={ptPaths.length > 0 ? `${visiblePtPaths.length}/${ptPaths.length}` : '리포트 불러오기'}
                     />
-                  ))}
+                  </div>
                 </div>
               )}
             </Popover.Content>
@@ -742,123 +849,6 @@ export function FloorplanCanvasHeader({
             </button>
           </div>
         )}
-
-        <DropdownMenu.Root modal={false}>
-          <DropdownMenu.Trigger asChild>
-            <button
-              type="button"
-              className={`fp-menu-trigger fp-analysis-trigger${analysisOnCount > 0 ? ' is-on' : ''}`}
-              title="Routing · Data Routes · 물리 핀(Pins) · CTS Clock Tree · PT Timing 분석 오버레이를 한 곳에서 켜고 끕니다"
-            >
-              <Activity size={14} aria-hidden="true" />분석 보기
-              {analysisOnCount > 0 && <span className="fp-menu-count">{analysisOnCount}</span>}
-              <ChevronDown size={13} aria-hidden="true" />
-            </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content className="fp-layer-menu fp-analysis-menu" align="start" sideOffset={6} collisionPadding={12}>
-              <DropdownMenu.Label className="fp-layer-menu-label">분석 오버레이</DropdownMenu.Label>
-              {hasRoutingPack && (
-                <DropdownMenu.CheckboxItem
-                  className="fp-layer-option"
-                  checked={routingDensityOn}
-                  onCheckedChange={toggleRoutingDensity}
-                  title={`고해상도 Routing Density (${routingGridCols}×${routingGridRows} · ${routingMetalCount} 메탈 레이어)`}
-                >
-                  <Route size={14} aria-hidden="true" className="fp-analysis-ico" />
-                  <span>Routing Density</span>
-                  <span className="fp-menu-count">{routingGridCols}² · {routingMetalCount}L</span>
-                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
-                </DropdownMenu.CheckboxItem>
-              )}
-              {netRoutePackSummary && (
-                <DropdownMenu.CheckboxItem
-                  className="fp-layer-option"
-                  checked={netRouteEnabled}
-                  onCheckedChange={checked => setNetRouteEnabled(checked === true)}
-                  title={`WebGL2 데이터 배선 · ECO Diff 뷰어 (${netRoutePackSummary.net_count.toLocaleString()} nets · ${netRoutePackSummary.segment_count.toLocaleString()} segs)`}
-                >
-                  <Layers size={14} aria-hidden="true" className="fp-analysis-ico" />
-                  <span>Data Routes</span>
-                  <span className="fp-menu-count">
-                    {netRoutePackSummary.net_count >= 10_000
-                      ? `${Math.round(netRoutePackSummary.net_count / 1000)}K`
-                      : netRoutePackSummary.net_count}
-                  </span>
-                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
-                </DropdownMenu.CheckboxItem>
-              )}
-              {connectivityPackSummary && (
-                <DropdownMenu.CheckboxItem
-                  className="fp-layer-option"
-                  checked={flylineEnabled}
-                  onCheckedChange={checked => setFlylineEnabled(checked === true)}
-                  title={`Memory/FF/Combi 클릭 시 Data Flyline 표시 (${connectivityPackSummary.net_count.toLocaleString()} nets · ${connectivityPackSummary.node_count.toLocaleString()} nodes)`}
-                >
-                  <Waypoints size={14} aria-hidden="true" className="fp-analysis-ico" />
-                  <span>Data Flyline</span>
-                  <span className="fp-menu-count">
-                    {connectivityPackSummary.net_count >= 10_000
-                      ? `${Math.round(connectivityPackSummary.net_count / 1000)}K`
-                      : connectivityPackSummary.net_count}
-                  </span>
-                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
-                </DropdownMenu.CheckboxItem>
-              )}
-              {pinPackStore && (
-                <DropdownMenu.CheckboxItem
-                  className="fp-layer-option"
-                  checked={showPhysicalPins}
-                  onCheckedChange={checked => setShowPhysicalPins(checked === true)}
-                  title={`물리 핀 형상 오버레이 (DAFPPIN1 · ${pinPackStore.index.totals.template_count.toLocaleString()} templates · ${pinPackStore.index.totals.pin_count.toLocaleString()} pins)`}
-                >
-                  <Cpu size={14} aria-hidden="true" className="fp-analysis-ico" />
-                  <span>물리 핀 (Pins)</span>
-                  <span className="fp-menu-count">{pinPackStore.index.totals.template_count}</span>
-                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
-                </DropdownMenu.CheckboxItem>
-              )}
-              {canToggleCts && ctsPackStore && ctsView && onCtsViewChange && (
-                <DropdownMenu.CheckboxItem
-                  className="fp-layer-option"
-                  checked={ctsView.enabled}
-                  onCheckedChange={checked => onCtsViewChange({ ...ctsView, enabled: checked === true })}
-                  title="Clock Tree 오버레이(Depth별 색칠 · Sink-Pin · Clock Routing · Bounds)"
-                >
-                  <GitBranch size={14} aria-hidden="true" className="fp-analysis-ico" />
-                  <span>CTS · Clock Tree</span>
-                  <span className="fp-menu-count">{ctsPackStore.index.totals.clock_count}</span>
-                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
-                </DropdownMenu.CheckboxItem>
-              )}
-              <DropdownMenu.CheckboxItem
-                className="fp-layer-option"
-                checked={ptTimingOn}
-                onCheckedChange={openPtTiming}
-                title={ptPaths.length > 0
-                  ? 'PrimeTime Timing 경로 패널 열기/닫기'
-                  : 'PrimeTime Timing Report를 붙여넣어 도면에 Start → End 경로를 표시합니다'}
-              >
-                <Route size={14} aria-hidden="true" className="fp-analysis-ico" />
-                <span>PT Timing</span>
-                <span className="fp-menu-count">{ptPaths.length > 0 ? `${visiblePtPaths.length}/${ptPaths.length}` : '리포트 불러오기'}</span>
-                <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
-              </DropdownMenu.CheckboxItem>
-              {densityDeltaAvailable && onDensityDeltaChange && (
-                <DropdownMenu.CheckboxItem
-                  className="fp-layer-option"
-                  checked={densityDeltaOn}
-                  onCheckedChange={checked => onDensityDeltaChange(checked === true)}
-                  title="비교 대상 대비 Std-cell 밀도 증감(현재 − 비교) 히트맵"
-                >
-                  <span className="fp-analysis-ico fp-analysis-delta" aria-hidden="true">Δ</span>
-                  <span>밀도 증감 (비교 대상 대비)</span>
-                  <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
-                </DropdownMenu.CheckboxItem>
-              )}
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
 
         {routingDensityOn && hasRoutingPack && (
           <div className="fp-density-chip fp-analysis-chip" title="Routing Density 표시 중">
