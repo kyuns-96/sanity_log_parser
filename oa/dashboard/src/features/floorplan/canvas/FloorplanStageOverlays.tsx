@@ -26,6 +26,7 @@ import { IconButton, formatLength } from './helpers'
 import { FloatingCtsAndPtPanels } from './FloatingCtsAndPtPanels'
 import { DensityHudOverlay } from './DensityHudOverlay'
 import { CanvasHoverPopover } from './CanvasHoverPopover'
+import type { HoveredNetRouteInfo } from './useFloorplanNetRouteHover'
 import { UserBoundsOverlay } from './UserBoundsOverlay'
 import {
   BlockageAndHaloOverlay,
@@ -186,6 +187,7 @@ export interface FloorplanStageOverlaysProps {
   selectedBistGroup: string
   stageSize: { w: number; h: number; }
   hoveredCell: HoveredCellInfo | null
+  hoveredNetRoute: HoveredNetRouteInfo | null
   flowDragRef: import("react").RefObject<{ kind: "pill" | "arc"; id: string; } | null>
   flowDragMovedRef: import("react").RefObject<boolean>
   currentViewStateRef: import("react").RefObject<CanvasViewState>
@@ -494,6 +496,7 @@ export function FloorplanStageOverlays({
   selectedBistGroup,
   stageSize,
   hoveredCell,
+  hoveredNetRoute,
   flowDragRef,
   flowDragMovedRef,
   currentViewStateRef,
@@ -1503,6 +1506,7 @@ export function FloorplanStageOverlays({
           cellSelectMode={cellSelectMode}
           canSelectCell={Boolean(cellPackStore)}
           hoveredDrive={hoveredDrive}
+          hoveredNetRoute={hoveredNetRoute}
         />
 
         {stageLoading && (

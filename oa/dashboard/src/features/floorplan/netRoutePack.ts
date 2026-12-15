@@ -74,6 +74,54 @@ export interface NetRouteRenderBuffer {
   meta: NetRouteRenderMeta
 }
 
+export interface NetRouteInfoLayerStat {
+  layer: string
+  layer_idx: number
+  length_um: number
+  segment_count: number
+  widths_um: number[]
+}
+
+export interface NetRouteInfoNet {
+  name: string
+  ndr_name: string | null
+  total_length_um: number
+  segment_count: number
+  via_count: number
+  layers: NetRouteInfoLayerStat[]
+  bbox_um: [number, number, number, number] | null
+}
+
+export interface NetRouteInfoHit {
+  layer: string
+  layer_idx: number
+  width_um: number
+  orientation: 'H' | 'V' | 'D'
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+  length_um: number
+  distance_um: number
+}
+
+export interface NetRouteInfoResponse {
+  fp_version_id: string
+  fp_ver: string
+  found: boolean
+  net: NetRouteInfoNet | null
+  hit: NetRouteInfoHit | null
+  chunks_read: number
+}
+
+export interface NetRouteInfoParams {
+  net_name?: string
+  x_um?: number
+  y_um?: number
+  radius_um?: number
+  layers?: string[]
+}
+
 export interface NetRouteQueryParams {
   net_names?: string[]
   net_prefix?: string
@@ -165,6 +213,21 @@ export async function fetchNetRouteBinary(
   const buf = await blob.arrayBuffer()
   const fetchMs = performance.now() - t0
   return parseNetRouteBinary(buf, fetchMs)
+}
+
+/** Net inspector: exact net name, or the nearest wire to a point (optionally restricted to `layers`). */
+export async function fetchNetRouteInfo(
+  authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>,
+  fpVersionId: string,
+  params: NetRouteInfoParams,
+  signal?: AbortSignal,
+): Promise<NetRouteInfoResponse> {
+  return authRequest<NetRouteInfoResponse>(
+    `/api/floorplan/versions/${encodeURIComponent(fpVersionId)}/nets/routes/info`,
+    params as unknown as Record<string, unknown>,
+    undefined,
+    signal,
+  )
 }
 
 export async function fetchNetRouteDiffBinary(

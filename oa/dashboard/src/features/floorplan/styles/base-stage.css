@@ -1058,6 +1058,18 @@ body.fp-tab-dragging * {
 .fp-pop-flag.is-cell-bist { background: var(--warning-soft); color: var(--warning); }
 .fp-cell-popover { min-width: 240px; max-width: 360px; }
 .fp-cell-popover .fp-pop-head { flex-wrap: wrap; }
+.fp-net-route-popover { min-width: 250px; max-width: 380px; }
+.fp-net-route-popover .fp-pop-head { flex-wrap: wrap; }
+.fp-pop-flag.is-net-layer { gap: 5px; background: var(--surface-soft); color: var(--ink); font-family: var(--font-mono); }
+.fp-pop-flag.is-net-layer i { flex: none; width: 8px; height: 8px; border-radius: 2px; }
+.fp-pop-flag.is-net-orient { background: var(--surface-soft); color: var(--text-muted); }
+.fp-pop-flag.is-net-ndr { background: var(--warning-soft); color: var(--warning); font-family: var(--font-mono); }
+.fp-pop-flag.is-net-diff.is-added { background: var(--success-soft); color: var(--success); }
+.fp-pop-flag.is-net-diff.is-removed,
+.fp-pop-flag.is-net-diff.is-modified_old { background: var(--danger-soft, rgb(239 68 68 / 14%)); color: var(--danger, #dc2626); }
+.fp-pop-flag.is-net-diff.is-modified_new { background: var(--accent-soft); color: var(--accent); }
+.fp-pop-flag.is-net-diff.is-context { background: var(--surface-soft); color: var(--text-muted); }
+.fp-pop-pin-chip.is-net-layer-chip i { width: 6px; height: 6px; border-radius: 2px; flex: none; }
 .fp-pop-attrs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
 .fp-pop-attrs span { padding: 1px 5px; border-radius: 4px; background: var(--surface-soft); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--text-micro); }
 .fp-pop-attrs b { font-weight: 500; color: var(--ink); }

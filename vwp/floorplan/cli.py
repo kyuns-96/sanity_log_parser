@@ -1483,10 +1483,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
             tech_lef_sources = [*args.tech_lef_paths, *args.lef_paths]
             tech_rules = parse_lef_tech_routing_rules(tech_lef_sources) if tech_lef_sources else None
-            if tech_rules and (tech_rules.layer_widths_um or tech_rules.ndr_layer_widths_um):
+            if tech_rules and (tech_rules.layer_widths_um or tech_rules.ndr_layer_widths_um or tech_rules.via_layer_pairs):
                 print(
                     f"[net-route] Tech LEF widths loaded: {len(tech_rules.layer_widths_um)} metal layers, "
-                    f"{len(tech_rules.ndr_layer_widths_um)} NDR rules",
+                    f"{len(tech_rules.ndr_layer_widths_um)} NDR rules, {len(tech_rules.via_layer_pairs)} via layer pairs",
                     file=sys.stderr,
                 )
             built_net_route_pack, dual_routing_pack = extract_def_net_routes_and_routing_pack(
@@ -1502,6 +1502,7 @@ def main(argv: list[str] | None = None) -> int:
                 default_widths_by_layer_um=(tech_rules.layer_widths_um or None) if tech_rules else None,
                 extra_ndr_widths_by_rule_um=(tech_rules.ndr_layer_widths_um or None) if tech_rules else None,
                 via_resolver=via_resolver,
+                lef_via_layer_pairs=(tech_rules.via_layer_pairs or None) if tech_rules else None,
                 def_section_index=def_section_index,
                 clock_stmts_out=captured_clock_stmts,
                 timing_out=net_route_timings,

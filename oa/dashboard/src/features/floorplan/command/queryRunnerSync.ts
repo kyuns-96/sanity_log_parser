@@ -875,6 +875,15 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
     }
 
+    case 'query.net_route_info': {
+      return {
+        queryType: query.type,
+        title: '배선 넷 상세',
+        summary: '비동기 배선 넷 조회(runFloorplanQueryAsync)로 실행하세요.',
+        rows: [],
+      }
+    }
+
     case 'query.route_matched_pins': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       const items = pane?.canvasHandle?.getMatchedNetPins() || []

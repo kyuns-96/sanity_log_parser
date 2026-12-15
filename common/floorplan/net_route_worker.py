@@ -20,7 +20,7 @@ from .net_route_pack import (
     _hilbert_16,
     _merge_collinear_1d,
 )
-from .routing_extractor import _END_NETS_B_RE, _NETS_START_B_RE
+from .routing_extractor import _END_NETS_B_RE, _NETS_START_B_RE, _natural_metal_sort_key
 
 _FIRST_ROUTE_CLAUSE_RE = re.compile(rb"\+\s*(?:ROUTED|FIXED|COVER)\s+", re.IGNORECASE)
 _NET_USE_RE = re.compile(rb"\+\s*USE\s+([A-Za-z0-9_]+)", re.IGNORECASE)
@@ -33,7 +33,8 @@ _NET_ROUTE_DETAIL_RE = re.compile(
     rb"|\bTAPERRULE\s+([A-Za-z0-9_./\\-]+)"
     rb"|(\bTAPER\b)"
     rb"|(\bVIRTUAL\b)"
-    rb"|\bRECT\s*\([^)]*\)(?:\s*\([^)]*\))?"
+    rb"|\bRECT\s*\(\s*[+-]?\d+\s+[+-]?\d+\s*\)\s*\([^)]*\)"
+    rb"|\bRECT\s*\([^)]*\)"
     rb"|\bMASK\s+\d+"
     rb"|\bSTYLE\s+\d+"
     rb"|\bSHAPE\s+[A-Za-z0-9_]+"
@@ -46,6 +47,9 @@ _NET_ROUTE_DETAIL_RE = re.compile(
 )
 
 _ROUTE_START_KEYWORDS = frozenset({b"ROUTED", b"FIXED", b"COVER"})
+_METAL_LAYER_NAME_RE = re.compile(r"^(?:M|MET|METAL|ML)\s*(\d+)$", re.IGNORECASE)
+_VIA_PAIR_HINT_RE = re.compile(r"(?:VIA|V|M)(\d+)[_-]?(?:M)?(\d+)", re.IGNORECASE)
+_VIA_SINGLE_LAYER_HINT_RE = re.compile(r"^(?:VIA|V)(\d+)(?:[^0-9]|$)", re.IGNORECASE)
 _VIA_SKIP_KEYWORDS = frozenset({
     b"N", b"S", b"E", b"W", b"FN", b"FS", b"FE", b"FW",
     b"ROUTED", b"FIXED", b"COVER", b"NEW", b"TAPER", b"TAPERRULE",
@@ -57,6 +61,34 @@ _VIA_SKIP_KEYWORDS = frozenset({
 
 _GZ_NETS_BLOCK_BYTES = 2 * 1024 * 1024
 _READ_CHUNK_BYTES = 8 * 1024 * 1024
+
+
+def via_hint_layer_names(via_name: str, metal_name_by_num: dict[int, str]) -> tuple[str, str] | None:
+    """Built-in via-name hint (`VIA12`, `V2_3`, `M2M3`, `VIA4...`) -> two metal layer names, or `None`."""
+    hm = _VIA_PAIR_HINT_RE.search(via_name)
+    if hm:
+        a = metal_name_by_num.get(int(hm.group(1)))
+        b = metal_name_by_num.get(int(hm.group(2)))
+        if a is not None and b is not None and a != b:
+            return a, b
+    sm = _VIA_SINGLE_LAYER_HINT_RE.match(via_name)
+    if sm:
+        n1 = int(sm.group(1))
+        a = metal_name_by_num.get(n1)
+        b = metal_name_by_num.get(n1 + 1)
+        if a is not None and b is not None and a != b:
+            return a, b
+    return None
+
+
+def build_metal_name_by_num(layer_names: Any) -> dict[int, str]:
+    """Map metal numbers to canonical layer names (first in natural stack order wins)."""
+    out: dict[int, str] = {}
+    for nm in sorted(set(layer_names), key=_natural_metal_sort_key):
+        mm = _METAL_LAYER_NAME_RE.match(nm)
+        if mm:
+            out.setdefault(int(mm.group(1)), nm)
+    return out
 
 
 def _unescape_def_name_b(raw: bytes) -> str:
@@ -94,6 +126,8 @@ class _NetRouteWorkerShard:
     layer_grids: dict[str, array]
     layer_stats: dict[str, list[int]]
     clock_stmts: list[tuple[int, bytes]]
+    via_cont_switched: int = 0
+    via_cont_unresolved: int = 0
 
 
 def _rasterize_seg_fast(
@@ -264,6 +298,12 @@ class _NetRouteWorkerAccumulator:
         # Raw-bytes -> local_vid (-1 for skip keywords)
         self.via_b_cache: dict[bytes, int] = {kw: -1 for kw in _VIA_SKIP_KEYWORDS}
         self.via_ctx_counts: dict[tuple[int, int, int], int] = {}
+        # DEF via -> layer switch: via master -> (layer, layer) and metal-number names for the hint fallback
+        self.via_layer_pairs: dict[str, tuple[str, str]] = ctx.get("via_layer_pairs") or {}
+        self.metal_name_by_num: dict[int, str] = ctx.get("metal_name_by_num") or {}
+        self.via_pair_cache: dict[bytes, tuple[tuple[Any, ...], tuple[Any, ...]] | None] = {}
+        self.via_cont_switched = 0
+        self.via_cont_unresolved = 0
 
         coord_tc: str = ctx["coord_typecode"]
         self.names_buf = bytearray()
@@ -312,6 +352,21 @@ class _NetRouteWorkerAccumulator:
             entry = (lname, lidx, None, None)
         self.metal_b_cache[raw_b] = entry
         return entry
+
+    def _resolve_via_layer_pair(self, raw_b: bytes) -> tuple[tuple[Any, ...], tuple[Any, ...]] | None:
+        """Via master -> two metal layer entries (DEF `VIAS` / Tech LEF `VIA`, then built-in name hint)."""
+        if raw_b in self.via_pair_cache:
+            return self.via_pair_cache[raw_b]
+        vname = _unescape_def_name_b(raw_b)
+        names = self.via_layer_pairs.get(vname) or via_hint_layer_names(vname, self.metal_name_by_num)
+        res = None
+        if names is not None and names[0] != names[1]:
+            ea = self._get_metal_entry(names[0].encode("utf-8"))
+            eb = self._get_metal_entry(names[1].encode("utf-8"))
+            if ea[1] != eb[1]:
+                res = (ea, eb)
+        self.via_pair_cache[raw_b] = res
+        return res
 
     def _get_via_id(self, raw_b: bytes) -> int:
         vid = self.via_b_cache.get(raw_b)
@@ -697,6 +752,8 @@ class _NetRouteWorkerAccumulator:
             cur_taper_idx = -1
             last_via_pending_next: int | None = None
             pending_via_next_layer: tuple[int, int] | None = None
+            # DEF: routing points right after a via continue on the via's other layer
+            via_cont: tuple[int | None, int | None] | None = None
 
             if b"\\" not in route_slice:
                 # Fast whitespace-token scanner (~3-4x faster than 13-branch regex finditer)
@@ -733,6 +790,16 @@ class _NetRouteWorkerAccumulator:
                             while j < nt and toks[j] != b")":
                                 j += 1
                             i = j + 1
+                        if via_cont is not None:
+                            c_rec, c_nl = via_cont
+                            via_cont = None
+                            if c_nl is not None:
+                                self.via_cont_switched += 1
+                                if c_rec is not None:
+                                    lvid, vx, vy, vl, _ = raw_vias[c_rec]
+                                    raw_vias[c_rec] = (lvid, vx, vy, vl, c_nl)
+                            else:
+                                self.via_cont_unresolved += 1
                         last_via_pending_next = None
                         try:
                             nx = cur_x if tx == b"*" else int(tx)
@@ -781,6 +848,7 @@ class _NetRouteWorkerAccumulator:
                             lb = toks[i + 1]
                             i += 2
                             if in_routed:
+                                via_cont = None
                                 m_ent = metal_b_cache.get(lb)
                                 if m_ent is None:
                                     m_ent = get_metal(lb)
@@ -821,6 +889,7 @@ class _NetRouteWorkerAccumulator:
                                 cur_taper_idx = -1
                                 last_via_pending_next = None
                                 pending_via_next_layer = None
+                                via_cont = None
                             else:
                                 break
                         else:
@@ -830,6 +899,7 @@ class _NetRouteWorkerAccumulator:
                             cur_taper_idx = -1
                             last_via_pending_next = None
                             pending_via_next_layer = None
+                            via_cont = None
                             i = next_i
                         continue
 
@@ -843,23 +913,42 @@ class _NetRouteWorkerAccumulator:
                         vid = get_via(tok)
                     if vid is not None:
                         if vid >= 0:
-                            if keep_for_net_pack and cur_x is not None and cur_y is not None:
-                                last_via_pending_next = len(raw_vias)
-                                rv_app((vid, cur_x, cur_y, cur_lidx, -1))
+                            if cur_x is not None and cur_y is not None:
+                                c_rec = None
+                                if keep_for_net_pack:
+                                    c_rec = len(raw_vias)
+                                    last_via_pending_next = c_rec
+                                    rv_app((vid, cur_x, cur_y, cur_lidx, -1))
+                                # DEF: the via switches the current routing layer to its other layer
+                                vpair = self._resolve_via_layer_pair(tok)
+                                sw = None
+                                if vpair is not None:
+                                    if vpair[0][1] == cur_lidx:
+                                        sw = vpair[1]
+                                    elif vpair[1][1] == cur_lidx:
+                                        sw = vpair[0]
+                                if sw is not None:
+                                    cur_lname, cur_lidx, cur_grid, cur_stat = sw
+                                via_cont = (c_rec, cur_lidx if sw is not None else None)
                             i += 1
                             continue
                         # `vid == -1` means tok is a known DEF keyword or via orient!
                         tu = tok.upper()
                         if tu == b"RECT":
+                            # DEF 5.8 `RECT ( dx1 dy1 dx2 dy2 )` is ONE group and keeps the current point/layer;
+                            # only the legacy two-point `RECT ( x1 y1 ) ( x2 y2 )` form consumes a second group.
                             i += 1
-                            for _ in range(2):
-                                if i < nt and toks[i] == b"(":
+                            if i < nt and toks[i] == b"(":
+                                j = i + 1
+                                while j < nt and toks[j] != b")":
+                                    j += 1
+                                n_vals = j - (i + 1)
+                                i = j + 1
+                                if n_vals == 2 and i < nt and toks[i] == b"(":
                                     j = i + 1
                                     while j < nt and toks[j] != b")":
                                         j += 1
                                     i = j + 1
-                                else:
-                                    break
                             continue
                         if tu in (b"MASK", b"STYLE", b"SHAPE"):
                             i += 2
@@ -893,6 +982,7 @@ class _NetRouteWorkerAccumulator:
                             cur_y = None
                             last_via_pending_next = None
                             pending_via_next_layer = None
+                            via_cont = None
                             i += 1
                             continue
                         if tu == b"DO":
@@ -919,10 +1009,12 @@ class _NetRouteWorkerAccumulator:
                         cur_taper_idx = -1
                         last_via_pending_next = None
                         pending_via_next_layer = None
+                        via_cont = None
                         continue
                     g2 = m.group(2)
                     if g2 is not None:
                         if in_routed:
+                            via_cont = None
                             cur_lname, cur_lidx, cur_grid, cur_stat = get_metal(g2)
                             if last_via_pending_next is not None:
                                 pending_via_next_layer = (last_via_pending_next, cur_lidx)
@@ -954,11 +1046,22 @@ class _NetRouteWorkerAccumulator:
                         cur_y = None
                         last_via_pending_next = None
                         pending_via_next_layer = None
+                        via_cont = None
                         continue
                     gx_tok = m.group(6)
                     if gx_tok is not None:
                         if not in_routed:
                             continue
+                        if via_cont is not None:
+                            c_rec, c_nl = via_cont
+                            via_cont = None
+                            if c_nl is not None:
+                                self.via_cont_switched += 1
+                                if c_rec is not None:
+                                    lvid, vx, vy, vl, _ = raw_vias[c_rec]
+                                    raw_vias[c_rec] = (lvid, vx, vy, vl, c_nl)
+                            else:
+                                self.via_cont_unresolved += 1
                         last_via_pending_next = None
                         gy_tok = m.group(7)
                         nx = cur_x if gx_tok == b"*" else int(gx_tok)
@@ -997,11 +1100,24 @@ class _NetRouteWorkerAccumulator:
                         continue
                     g8 = m.group(8)
                     if g8 is not None:
-                        if in_routed and keep_for_net_pack and cur_x is not None and cur_y is not None:
+                        if in_routed and cur_x is not None and cur_y is not None:
                             vid = get_via(g8)
                             if vid >= 0:
-                                last_via_pending_next = len(raw_vias)
-                                raw_vias.append((vid, cur_x, cur_y, cur_lidx, -1))
+                                c_rec = None
+                                if keep_for_net_pack:
+                                    c_rec = len(raw_vias)
+                                    last_via_pending_next = c_rec
+                                    raw_vias.append((vid, cur_x, cur_y, cur_lidx, -1))
+                                vpair = self._resolve_via_layer_pair(g8)
+                                sw = None
+                                if vpair is not None:
+                                    if vpair[0][1] == cur_lidx:
+                                        sw = vpair[1]
+                                    elif vpair[1][1] == cur_lidx:
+                                        sw = vpair[0]
+                                if sw is not None:
+                                    cur_lname, cur_lidx, cur_grid, cur_stat = sw
+                                via_cont = (c_rec, cur_lidx if sw is not None else None)
                         continue
                     tok0 = s[m.start()]
                     if tok0 in (43, 59):
@@ -1011,6 +1127,7 @@ class _NetRouteWorkerAccumulator:
                         cur_taper_idx = -1
                         last_via_pending_next = None
                         pending_via_next_layer = None
+                        via_cont = None
 
             if keep_for_net_pack and (h_segs or v_segs or d_segs or raw_vias):
                 self._commit_net(net_name_utf8, ndr_id, h_segs, v_segs, d_segs, raw_vias)
@@ -1042,6 +1159,8 @@ class _NetRouteWorkerAccumulator:
             layer_grids=self.layer_grids,
             layer_stats=self.layer_stats,
             clock_stmts=self.clock_stmts,
+            via_cont_switched=self.via_cont_switched,
+            via_cont_unresolved=self.via_cont_unresolved,
         )
 
 

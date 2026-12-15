@@ -2,7 +2,8 @@ import { memo, useMemo, useRef, type MouseEvent, type RefObject } from 'react'
 import { largestInteriorRect, macroWorldPolygon, offsetPolygonHalo, orientedSize, pin1Offset, pointInPolygon, type BlockageKind, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type ReviewPin } from '../floorplanApi'
 import { moduleLayerFocusKey, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
-import { type CtsPackStore, type CtsViewState, depthColorHex } from '../ctsPack'
+import { type CtsPackStore, type CtsViewState, depthColorHex, metalColorHex } from '../ctsPack'
+import type { HoveredNetRouteInfo } from './useFloorplanNetRouteHover'
 import { type RenderedRoutingHeatmap } from '../routingPack'
 import { type ChopSegment, type RulerItem, type RulerSnapResult } from '../rulerGeometry'
 import { type ResolvedPtTimingPath } from '../ptTiming'
@@ -352,6 +353,8 @@ export interface FloorplanSvgWorldProps {
   setHoveredPtPathId: import("react").Dispatch<import("react").SetStateAction<string>>
   setHoveredPtOnCanvas: import("react").Dispatch<import("react").SetStateAction<boolean>>
   clearHoveredCell: () => void
+  clearHoveredNetRoute: () => void
+  hoveredNetRoute?: HoveredNetRouteInfo | null
   setRulerSnapPreview: import("react").Dispatch<import("react").SetStateAction<RulerSnapResult | null>>
   setChopHover: import("react").Dispatch<import("react").SetStateAction<{ rulerId: string; x: number; y: number; t: number; } | null>>
   setSinkTipPos: import("react").Dispatch<import("react").SetStateAction<{ x: number; y: number; } | null>>
@@ -463,6 +466,8 @@ export function FloorplanSvgWorld({
   setHoveredPtPathId,
   setHoveredPtOnCanvas,
   clearHoveredCell,
+  clearHoveredNetRoute,
+  hoveredNetRoute = null,
   setRulerSnapPreview,
   setChopHover,
   setSinkTipPos,
@@ -653,6 +658,7 @@ export function FloorplanSvgWorld({
             setHoveredPtPathId('')
             setHoveredPtOnCanvas(false)
             clearHoveredCell()
+            clearHoveredNetRoute()
             setRulerSnapPreview(null)
             setChopHover(null)
             setSinkTipPos(null)
@@ -1259,6 +1265,37 @@ export function FloorplanSvgWorld({
               })}
             </g>
           )}
+
+          {hoveredNetRoute && (() => {
+            const { hit } = hoveredNetRoute
+            const col = metalColorHex(hit.layer, hit.layerIdx)
+            const haloCol = isDarkTheme ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.94)'
+            const coreW = Math.max(hit.widthUm, px(2.6))
+            const haloW = coreW + px(3.2)
+            return (
+              <g pointerEvents="none" className="fp-net-route-hover-layer">
+                <line
+                  x1={hit.x0}
+                  y1={-hit.y0}
+                  x2={hit.x1}
+                  y2={-hit.y1}
+                  stroke={haloCol}
+                  strokeWidth={haloW}
+                  strokeLinecap="round"
+                />
+                <line
+                  x1={hit.x0}
+                  y1={-hit.y0}
+                  x2={hit.x1}
+                  y2={-hit.y1}
+                  stroke={col}
+                  strokeWidth={coreW}
+                  strokeLinecap="round"
+                />
+                <circle cx={hit.px} cy={-hit.py} r={px(3.5)} fill={col} stroke={haloCol} strokeWidth={px(1.5)} />
+              </g>
+            )
+          })()}
 
           <RulerOverlay
             computedRulers={computedRulers}

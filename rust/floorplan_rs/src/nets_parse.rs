@@ -82,6 +82,8 @@ pub struct ParsedShard {
     pub layer_grids: HashMap<String, Vec<u64>>,
     pub layer_stats: HashMap<String, [u64; 3]>,
     pub clock_stmts: Vec<(i64, Vec<u8>)>,
+    pub via_cont_switched: u64,
+    pub via_cont_unresolved: u64,
 }
 
 pub struct ParseConfig {
@@ -113,6 +115,10 @@ pub struct ParseConfig {
     pub die_h_q: f64,
     pub seed_metals: Vec<String>,
     pub seed_ndrs: Vec<String>,
+    /// Via master -> (layer, layer) from DEF `VIAS` + Tech LEF `VIA` definitions.
+    pub via_layer_pairs: HashMap<String, (String, String)>,
+    /// Metal number -> canonical layer name for the via-name hint fallback.
+    pub metal_name_by_num: HashMap<u32, String>,
 }
 
 fn is_via_skip_keyword(tok: &[u8]) -> bool {
@@ -167,6 +173,95 @@ fn is_via_skip_keyword(tok: &[u8]) -> bool {
         14 => eq_ignore_ascii_case(tok, b"NONDEFAULTRULE"),
         _ => false,
     }
+}
+
+fn parse_hint_num(digits: &[u8]) -> Option<u32> {
+    let mut v: u32 = 0;
+    for &d in digits {
+        v = v.checked_mul(10)?.checked_add((d - b'0') as u32)?;
+    }
+    Some(v)
+}
+
+/// Emulates `re.search(r"(?:VIA|V|M)(\d+)[_-]?(?:M)?(\d+)", name, re.I)` including backtracking order.
+fn via_pair_hint_nums(name: &[u8]) -> Option<(Option<u32>, Option<u32>)> {
+    let n = name.len();
+    let up = |i: usize| name[i].to_ascii_uppercase();
+    for start in 0..n {
+        let mut prefixes: [usize; 2] = [0, 0];
+        let mut np = 0;
+        if start + 3 <= n && up(start) == b'V' && up(start + 1) == b'I' && up(start + 2) == b'A' {
+            prefixes[np] = 3;
+            np += 1;
+        }
+        if up(start) == b'V' || up(start) == b'M' {
+            prefixes[np] = 1;
+            np += 1;
+        }
+        for &plen in &prefixes[..np] {
+            let pos = start + plen;
+            let mut run_end = pos;
+            while run_end < n && name[run_end].is_ascii_digit() {
+                run_end += 1;
+            }
+            for g1_end in (pos + 1..=run_end).rev() {
+                for use_sep in [true, false] {
+                    let mut q = g1_end;
+                    if use_sep {
+                        if q < n && (name[q] == b'_' || name[q] == b'-') {
+                            q += 1;
+                        } else {
+                            continue;
+                        }
+                    }
+                    for use_m in [true, false] {
+                        let mut r = q;
+                        if use_m {
+                            if r < n && up(r) == b'M' {
+                                r += 1;
+                            } else {
+                                continue;
+                            }
+                        }
+                        let mut e = r;
+                        while e < n && name[e].is_ascii_digit() {
+                            e += 1;
+                        }
+                        if e > r {
+                            return Some((parse_hint_num(&name[pos..g1_end]), parse_hint_num(&name[r..e])));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Emulates `re.match(r"^(?:VIA|V)(\d+)(?:[^0-9]|$)", name, re.I)`.
+fn via_single_hint_num(name: &[u8]) -> Option<Option<u32>> {
+    let n = name.len();
+    let up = |i: usize| name[i].to_ascii_uppercase();
+    let mut prefixes: [usize; 2] = [0, 0];
+    let mut np = 0;
+    if n >= 3 && up(0) == b'V' && up(1) == b'I' && up(2) == b'A' {
+        prefixes[np] = 3;
+        np += 1;
+    }
+    if n >= 1 && up(0) == b'V' {
+        prefixes[np] = 1;
+        np += 1;
+    }
+    for &plen in &prefixes[..np] {
+        let mut e = plen;
+        while e < n && name[e].is_ascii_digit() {
+            e += 1;
+        }
+        if e > plen {
+            return Some(parse_hint_num(&name[plen..e]));
+        }
+    }
+    None
 }
 
 #[inline]
@@ -452,6 +547,9 @@ struct WorkerAcc<'c> {
     via_id_by_name: FxHashMap<String, u32>,
     via_b_cache: FxHashMap<Vec<u8>, i32>,
     via_ctx_counts: FxHashMap<(u32, u32, u32), u64>,
+    via_pair_cache: FxHashMap<Vec<u8>, Option<(u32, u32)>>,
+    via_cont_switched: u64,
+    via_cont_unresolved: u64,
 
     names_blob: Vec<u8>,
     name_ends: Vec<u32>,
@@ -517,6 +615,9 @@ impl<'c> WorkerAcc<'c> {
             via_id_by_name: FxHashMap::default(),
             via_b_cache: FxHashMap::default(),
             via_ctx_counts: FxHashMap::default(),
+            via_pair_cache: FxHashMap::default(),
+            via_cont_switched: 0,
+            via_cont_unresolved: 0,
             names_blob: Vec::with_capacity(64 * 1024),
             name_ends: Vec::with_capacity(4096),
             ndr_ids: Vec::with_capacity(4096),
@@ -586,6 +687,54 @@ impl<'c> WorkerAcc<'c> {
         };
         self.via_b_cache.insert(raw.to_vec(), vid);
         vid
+    }
+
+    /// Resolve a via master to its two metal layers (local indices): DEF `VIAS` / Tech LEF `VIA`
+    /// definitions first, then the same built-in name hint the parent uses. Cached per raw token.
+    fn resolve_via_layer_pair(&mut self, raw: &[u8]) -> Option<(u32, u32)> {
+        if let Some(&hit) = self.via_pair_cache.get(raw) {
+            return hit;
+        }
+        let cfg: &ParseConfig = self.cfg;
+        let vname = unescape_def_name_str(raw);
+        let names: Option<(String, String)> = if let Some((a, b)) = cfg.via_layer_pairs.get(&vname) {
+            Some((a.clone(), b.clone()))
+        } else {
+            let vb = vname.as_bytes();
+            let by_num = |n: Option<u32>| n.and_then(|k| cfg.metal_name_by_num.get(&k).cloned());
+            let mut found: Option<(String, String)> = None;
+            if let Some((n1, n2)) = via_pair_hint_nums(vb) {
+                if let (Some(a), Some(b)) = (by_num(n1), by_num(n2)) {
+                    if a != b {
+                        found = Some((a, b));
+                    }
+                }
+            }
+            if found.is_none() {
+                if let Some(n1) = via_single_hint_num(vb) {
+                    if let (Some(a), Some(b)) = (by_num(n1), by_num(n1.and_then(|k| k.checked_add(1)))) {
+                        if a != b {
+                            found = Some((a, b));
+                        }
+                    }
+                }
+            }
+            found
+        };
+        let res = match names {
+            Some((a, b)) if a != b => {
+                let ia = self.get_or_reg_metal(a.as_bytes());
+                let ib = self.get_or_reg_metal(b.as_bytes());
+                if ia != ib {
+                    Some((ia, ib))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        self.via_pair_cache.insert(raw.to_vec(), res);
+        res
     }
 
     fn lookup_default_width(&self, lname: &str) -> Option<f64> {
@@ -1020,6 +1169,9 @@ impl<'c> WorkerAcc<'c> {
             let mut cur_taper: i32 = -1;
             let mut last_via_pending_next: Option<usize> = None;
             let mut pending_via_next_layer: Option<(usize, u32)> = None;
+            // DEF: routing points right after a via continue on the via's other layer.
+            // `Some((recorded via index, switched layer))` until the next token decides.
+            let mut via_cont: Option<(Option<usize>, Option<u32>)> = None;
 
             while i < nt {
                 let tok = toks[i];
@@ -1049,6 +1201,16 @@ impl<'c> WorkerAcc<'c> {
                             j += 1;
                         }
                         i = if j < nt { j + 1 } else { nt };
+                    }
+                    if let Some((rec_idx, sw)) = via_cont.take() {
+                        if let Some(nl) = sw {
+                            self.via_cont_switched += 1;
+                            if let Some(ri) = rec_idx {
+                                vias_tmp[ri].nl_p1 = nl + 1;
+                            }
+                        } else {
+                            self.via_cont_unresolved += 1;
+                        }
                     }
                     last_via_pending_next = None;
                     let nx = if tx == b"*" {
@@ -1129,6 +1291,7 @@ impl<'c> WorkerAcc<'c> {
                         let lb = toks[i + 1];
                         i += 2;
                         if in_routed {
+                            via_cont = None;
                             cur_lidx = self.get_or_reg_metal(lb);
                             if let Some(lv) = last_via_pending_next.take() {
                                 pending_via_next_layer = Some((lv, cur_lidx));
@@ -1165,6 +1328,7 @@ impl<'c> WorkerAcc<'c> {
                             cur_taper = -1;
                             last_via_pending_next = None;
                             pending_via_next_layer = None;
+                            via_cont = None;
                         } else {
                             break;
                         }
@@ -1175,6 +1339,7 @@ impl<'c> WorkerAcc<'c> {
                         cur_taper = -1;
                         last_via_pending_next = None;
                         pending_via_next_layer = None;
+                        via_cont = None;
                         i = next_i;
                     }
                     continue;
@@ -1186,9 +1351,21 @@ impl<'c> WorkerAcc<'c> {
                 }
 
                 if eq_ignore_ascii_case(tok, b"RECT") {
+                    // DEF 5.8: `RECT ( dx1 dy1 dx2 dy2 )` is ONE group that keeps the current point and layer,
+                    // so a following `( x y )` is a real routing point. Only the legacy two-point
+                    // `RECT ( x1 y1 ) ( x2 y2 )` form consumes a second group.
                     i += 1;
-                    for _ in 0..2 {
-                        if i < nt && toks[i] == b"(" {
+                    if i < nt && toks[i] == b"(" {
+                        let g0 = i + 1;
+                        i += 1;
+                        while i < nt && toks[i] != b")" {
+                            i += 1;
+                        }
+                        let n_vals = i - g0;
+                        if i < nt {
+                            i += 1;
+                        }
+                        if n_vals == 2 && i < nt && toks[i] == b"(" {
                             i += 1;
                             while i < nt && toks[i] != b")" {
                                 i += 1;
@@ -1196,8 +1373,6 @@ impl<'c> WorkerAcc<'c> {
                             if i < nt {
                                 i += 1;
                             }
-                        } else {
-                            break;
                         }
                     }
                     continue;
@@ -1257,6 +1432,7 @@ impl<'c> WorkerAcc<'c> {
                     cur_y = None;
                     last_via_pending_next = None;
                     pending_via_next_layer = None;
+                    via_cont = None;
                     i += 1;
                     continue;
                 }
@@ -1276,19 +1452,33 @@ impl<'c> WorkerAcc<'c> {
                 // Bare identifier -> via master name
                 let b0 = tok[0];
                 if b0.is_ascii_alphabetic() || b0 == b'_' || b0 == b'\\' {
-                    if keep_for_net_pack {
-                        if let (Some(cx), Some(cy)) = (cur_x, cur_y) {
-                            let vid = self.get_or_reg_via(tok);
-                            if vid >= 0 {
-                                last_via_pending_next = Some(vias_tmp.len());
-                                vias_tmp.push(RawVia {
-                                    local_vid: vid as u32,
-                                    vx: cx,
-                                    vy: cy,
-                                    cl: cur_lidx,
-                                    nl_p1: 0,
-                                });
+                    if let (Some(cx), Some(cy)) = (cur_x, cur_y) {
+                        if !is_via_skip_keyword(tok) {
+                            let mut rec_idx: Option<usize> = None;
+                            if keep_for_net_pack {
+                                let vid = self.get_or_reg_via(tok);
+                                if vid >= 0 {
+                                    rec_idx = Some(vias_tmp.len());
+                                    last_via_pending_next = rec_idx;
+                                    vias_tmp.push(RawVia {
+                                        local_vid: vid as u32,
+                                        vx: cx,
+                                        vy: cy,
+                                        cl: cur_lidx,
+                                        nl_p1: 0,
+                                    });
+                                }
                             }
+                            // DEF: the via switches the current routing layer to its other layer
+                            let switched = match self.resolve_via_layer_pair(tok) {
+                                Some((a, b)) if a == cur_lidx => Some(b),
+                                Some((a, b)) if b == cur_lidx => Some(a),
+                                _ => None,
+                            };
+                            if let Some(nl) = switched {
+                                cur_lidx = nl;
+                            }
+                            via_cont = Some((rec_idx, switched));
                         }
                     }
                 }
@@ -1341,6 +1531,8 @@ impl<'c> WorkerAcc<'c> {
             layer_grids,
             layer_stats,
             clock_stmts: self.clock_stmts,
+            via_cont_switched: self.via_cont_switched,
+            via_cont_unresolved: self.via_cont_unresolved,
         }
     }
 }
@@ -1467,7 +1659,9 @@ impl RsNetRouteStore {
         die_h_q,
         seed_metals,
         seed_ndrs,
-        num_threads
+        num_threads,
+        via_layer_pairs=None,
+        metal_name_by_num=None
     ))]
     pub fn parse_def_nets<'py>(
         py: Python<'py>,
@@ -1500,6 +1694,8 @@ impl RsNetRouteStore {
         seed_metals: Vec<String>,
         seed_ndrs: Vec<String>,
         num_threads: usize,
+        via_layer_pairs: Option<HashMap<String, (String, String)>>,
+        metal_name_by_num: Option<HashMap<u32, String>>,
     ) -> PyResult<(Self, Py<PyDict>)> {
         let def_widths_upper: HashMap<String, f64> = def_widths_exact
             .iter()
@@ -1544,6 +1740,8 @@ impl RsNetRouteStore {
             die_h_q,
             seed_metals,
             seed_ndrs,
+            via_layer_pairs: via_layer_pairs.unwrap_or_default(),
+            metal_name_by_num: metal_name_by_num.unwrap_or_default(),
         };
 
         let shards_res: Result<Vec<ParsedShard>, String> = py.allow_threads(|| {
@@ -1725,6 +1923,8 @@ impl RsNetRouteStore {
             let vctx: Vec<((u32, u32, u32), u64)> =
                 sh.via_ctx_counts.iter().map(|(&k, &v)| (k, v)).collect();
             sm.set_item("via_ctx_counts", vctx)?;
+            sm.set_item("via_cont_switched", sh.via_cont_switched)?;
+            sm.set_item("via_cont_unresolved", sh.via_cont_unresolved)?;
             shard_meta_list.append(sm)?;
         }
         meta.set_item("shards", shard_meta_list)?;

@@ -34,6 +34,7 @@ from .ai_planner import (
 from .preset_store import ChecklistPresetStore, ViewerPresetStore
 from .service import (
     ConfluencePublishOptionsInput,
+    QueryNetRouteInfoInput,
     QueryNetRoutesBinaryInput,
     QueryNetRoutesInput,
     ReadArtifactSlicesInput,
@@ -58,6 +59,7 @@ from .service import (
     get_workspace_overview,
     list_reusable_checklist_sources,
     preview_confluence_publish,
+    query_version_net_route_info,
     query_version_net_routes,
     query_version_net_routes_binary,
     read_artifact_binary,
@@ -278,6 +280,15 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     ):
         svc, _ = ctx
         return json_resp(query_version_net_routes(svc, fp_version_id, body))
+
+    @router.post("/versions/{fp_version_id}/nets/routes/info")
+    def query_net_route_info_route(
+        fp_version_id: UUID,
+        body: QueryNetRouteInfoInput,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(query_version_net_route_info(svc, fp_version_id, body))
 
     @router.post("/versions/{fp_version_id}/nets/routes/binary")
     def query_net_routes_binary_route(
