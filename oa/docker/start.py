@@ -1,4 +1,4 @@
-"""Run nginx:8080, the unchanged loopback SSO app, and optional mail worker."""
+"""Run nginx:8080, the unchanged loopback SSO app, and optional mail/AI workers."""
 from __future__ import annotations
 
 import os
@@ -13,7 +13,14 @@ if str(ROOT.parents[1]) not in sys.path:
     sys.path.insert(0, str(ROOT.parents[1]))
 
 from oa.sanity_hosts import DEFAULT_HOSTS, HOST_LABEL, allowed_hosts
-from oa.serve import mail_worker_command, run_supervised, should_run_mail_worker, stop_processes
+from oa.serve import (
+    ai_worker_command,
+    mail_worker_command,
+    run_supervised,
+    should_run_ai_worker,
+    should_run_mail_worker,
+    stop_processes,
+)
 
 RUNTIME = Path("/tmp/sanity-nginx")
 
@@ -37,8 +44,8 @@ def stop_services(children, *, timeout: float = 10) -> None:
     stop_processes(children, timeout=timeout)
 
 
-def run_services(commands, stop: threading.Event, *, mail_command=None) -> int:
-    return run_supervised(commands, stop, mail_command=mail_command, popen=subprocess.Popen)
+def run_services(commands, stop: threading.Event, *, mail_command=None, ai_command=None) -> int:
+    return run_supervised(commands, stop, mail_command=mail_command, ai_command=ai_command, popen=subprocess.Popen)
 
 
 def main() -> int:
@@ -47,6 +54,7 @@ def main() -> int:
         signal.signal(sig, lambda *_: stop.set())
     try:
         mail_cmd = mail_worker_command() if should_run_mail_worker(os.environ) else None
+        ai_cmd = ai_worker_command(os.environ) if should_run_ai_worker(os.environ) else None
         render_config(os.environ.get("OA_ALLOWED_HOSTS", DEFAULT_HOSTS))
         checked = subprocess.run(
             ["nginx", "-e", "stderr", "-t", "-q", "-c", str(ROOT / "nginx-main.conf")],
@@ -68,6 +76,7 @@ def main() -> int:
         ],
         stop,
         mail_command=mail_cmd,
+        ai_command=ai_cmd,
     )
 
 

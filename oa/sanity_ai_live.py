@@ -127,19 +127,30 @@ def heartbeat(db_factory=None):
             WorkspaceCoreStore(db).put("WS_SESSION", key, payload, state={"last_seen": at.isoformat()})
 
 
-def worker_health(db):
+def _site_health(db, site):
+    key = "ai.worker." + site
     row = db.execute(
         "SELECT record_id,payload,state,clock_timestamp()-updated_at AS age FROM {oa} "
-        "WHERE record_type='WS_SESSION' AND workspace_key='ai.worker.vwp'"
+        "WHERE record_type='WS_SESSION' AND workspace_key=%s",
+        (key,),
     ).fetchone()
     if row:
         require(
-            row["record_id"] == record_id("WS_SESSION", "ai.worker.vwp")
-            and row["payload"] == {"namespace": "ai-worker-v1", "site": "vwp", "expires_at": "1970-01-01T00:00:00+00:00"},
+            row["record_id"] == record_id("WS_SESSION", key)
+            and row["payload"] == {"namespace": "ai-worker-v1", "site": site, "expires_at": "1970-01-01T00:00:00+00:00"},
             "AI_MONITOR_CORRUPT",
         )
     return {
-        "site": "vwp",
+        "site": site,
         "online": bool(row and 0 <= row["age"].total_seconds() <= 90),
         "last_seen": row["state"]["last_seen"] if row else None,
     }
+
+
+def worker_health(db, site="vwp"):
+    require(site in ("oa", "vwp"), "AI_WORKER_SITE")
+    return _site_health(db, site)
+
+
+def workers_health(db):
+    return {"oa": _site_health(db, "oa"), "vwp": _site_health(db, "vwp")}

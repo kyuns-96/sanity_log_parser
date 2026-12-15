@@ -1,5 +1,5 @@
 from oa import sanity_ai_store as _ai_store
-"""Small web submissions; complete input preparation belongs to the VWP worker."""
+"""Small web submissions; complete input preparation belongs to the assigned site worker."""
 from datetime import timedelta
 import re
 
@@ -41,7 +41,7 @@ class Submissions:
             data = event["data"]
             required_keys = {"command", "target", "snapshot", "model", "config_sha256", "created_at", "worker_site", "attempts"}
             require(isinstance(data, dict) and required_keys <= set(data) <= required_keys | {"lease_until", "error", "connection_label", "cancelled_by", "credential_pin"}
-                    and isinstance(data["command"], dict) and data["command"].get("request_id") == identity and data["worker_site"] == "vwp"
+                    and isinstance(data["command"], dict) and data["command"].get("request_id") == identity and data["worker_site"] in ("oa", "vwp")
                     and type(data["attempts"]) is int and 0 <= data["attempts"] <= 2, "AI_SUBMISSION_CORRUPT")
             command = data["command"]
             command_keys = {"user_id", "block_id", "version_id", "report_id", "expected_revision", "request_id", "group_id", "expected_cluster_revision"}
@@ -92,7 +92,7 @@ class Submissions:
             "preparation_phase": event["status"], "error": data.get("error"), "model": data["model"],
             "created_at": data["created_at"], "finished_at": event["at"] if event["status"] in TERMINAL else None,
             "expected_revision": data["command"]["expected_revision"], "input_case_count": 0, "event_id": None,
-            "model_called": False, "model_attempted": False, "worker_site": "vwp",
+            "model_called": False, "model_attempted": False, "worker_site": data["worker_site"],
             "merge_iteration": 0, "current_group_count": 1 if data['command']['group_id'] is not None else None,
             **({"connection_id": data["command"]["connection_id"], "connection_label": data["connection_label"]}
                if "connection_id" in data["command"] else {})}
@@ -105,8 +105,10 @@ class Submissions:
         if target is not None:
             query += "AND payload->'data'->>'target'=%s "; params.append(target)
         if pending:
-            query += "AND (payload->>'status'='QUEUED' OR (payload->>'status'='PREPARING' " \
+            query += "AND COALESCE(payload->'data'->>'worker_site','vwp')=%s " \
+                     "AND (payload->>'status'='QUEUED' OR (payload->>'status'='PREPARING' " \
                      "AND (payload->'data'->>'lease_until')::timestamptz<=clock_timestamp())) ORDER BY (payload->'data'->>'created_at')::timestamptz,workspace_key LIMIT 1"
+            params.append(worker_site())
         else: query += "ORDER BY created_at DESC,workspace_key DESC LIMIT 1"
         row = self.db.execute(query, params).fetchone()
         return worker_load(self.service, row["payload"]["id"], self.load) if row else None
@@ -150,22 +152,22 @@ class Submissions:
         pin = self.service._vwp_credential_pin(user_id, command.get('connection_id'))
         if self.service._personal_tokens(connection_id=command.get("connection_id")):
             self.service._user_token(user_id, command.get("connection_id"))
+        site = "vwp" if model.get("execution_site") == "vwp" else "oa"
         data = {"command": command, "target": target, "snapshot": value["snapshot"], "model": model["model"],
-            "config_sha256": model["config_sha256"], "created_at": _ai_store.db_now(self.db).isoformat(), "worker_site": "vwp", "attempts": 0}
+            "config_sha256": model["config_sha256"], "created_at": _ai_store.db_now(self.db).isoformat(), "worker_site": site, "attempts": 0}
         if pin is not None: data['credential_pin'] = pin
         if connection_id: data["connection_label"] = model["connection_label"]
         return self.public(self.append(None, "QUEUED", data))
 
 
 def prepare_one(open_service, *, identity=None):
-    if worker_site() != "vwp":
-        return None
+    site = worker_site()
     with open_service() as service:
         store = Submissions(service)
         event = store.load(identity, required=False) if identity is not None else store.latest(pending=True)
-        if event is None: return None
+        if event is None or event["data"]["worker_site"] != site: return None
         service._lock(event["id"]); event = worker_load(service, event["id"], store.load)
-        if event is None: return None
+        if event is None or event["data"]["worker_site"] != site: return None
         if event["status"] not in ACTIVE: return None
         if event["status"] == "PREPARING" and parse_timestamp(event["data"]["lease_until"]) > _ai_store.db_now(service.db): return None
         if event["data"]["attempts"] >= 2:
@@ -183,7 +185,7 @@ def prepare_one(open_service, *, identity=None):
             require(service._description(data["model"], command.get("connection_id"))["config_sha256"] == data["config_sha256"], "AI_CONFIG_CHANGED")
             kwargs = {k: v for k, v in command.items() if k not in ("user_id", "block_id", "version_id", "report_id", "model_id")}
             result = service.enqueue(command["user_id"], command["block_id"], command["version_id"], command["report_id"],
-                **kwargs, model_id=data["model"], _worker_site="vwp", _requested_at=data["created_at"],
+                **kwargs, model_id=data["model"], _worker_site=data["worker_site"], _requested_at=data["created_at"],
                 _credential_pin=data.get('credential_pin'))
             store.append(event, "PREPARED", data)
             return result

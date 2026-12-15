@@ -4,7 +4,7 @@ FROM ${OA_BASE_IMAGE}
 
 USER 0
 WORKDIR /opt/work
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 OA_AI_WORKER=auto
 
 COPY oa/requirements.txt ./oa/requirements.txt
 RUN python3 -m pip install --no-cache-dir -r oa/requirements.txt
@@ -25,6 +25,7 @@ USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK NONE
 ENTRYPOINT []
-# Runs the uvicorn web server and (when Area/Power DB is configured, or OA_MAIL_WORKER=true)
-# supervises one co-located `python3 -m oa.mail_app` mail worker process.
+# Runs the uvicorn web server and supervises optional co-located workers:
+# - `python3 -m oa.mail_app` (when Area/Power DB is configured, or OA_MAIL_WORKER=true)
+# - `python3 -m oa.ai_worker --site oa` (when SANITY_ADMIN_USER_ID + OA DB are configured, or OA_AI_WORKER=true)
 CMD ["python3", "-m", "oa.serve"]

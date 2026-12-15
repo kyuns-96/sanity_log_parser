@@ -148,7 +148,7 @@ class Scheduler:
                 "FROM jobs WHERE payload->>'status' IN ('PENDING','RUNNING','RESULT_READY') "
                 "AND COALESCE(payload->'data'->>'worker_site','oa')=%s UNION ALL "
                 "SELECT payload->>'id',payload->'data'->>'created_at' FROM intents i "
-                "WHERE %s='vwp' AND payload->>'status' IN ('QUEUED','PREPARING') "
+                "WHERE COALESCE(payload->'data'->>'worker_site','vwp')=%s AND payload->>'status' IN ('QUEUED','PREPARING') "
                 "AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.payload->>'job_id'=i.payload->>'id')) candidates "
                 "WHERE NOT(id=ANY(%s)) ORDER BY submitted_at::timestamptz,id LIMIT 1",
                 ('ai1.job.%', 'ai.intent.%', self.site, self.site, list(set(exclude) | set(state['jobs'])))).fetchall()

@@ -47,6 +47,14 @@ services:
     healthcheck:
       disable: true
 
+  # Optional dedicated OA AI worker (set OA_AI_WORKER=false on `oa` when running separately).
+  oa-ai-worker:
+    <<: *oa
+    profiles: [ai]
+    command: [python, -m, oa.ai_worker, --site, oa, --interval, "2"]
+    healthcheck:
+      disable: true
+
   # V2 source submission receiver consuming SOURCE_MANIFEST/SOURCE_PART/SOURCE_COMMIT.
   oa-submission-receiver:
     <<: *oa

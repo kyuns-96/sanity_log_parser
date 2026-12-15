@@ -1,7 +1,8 @@
-"""Logical OA jobs, physically deployed on VWP; no additional HTTP server."""
+"""Run persisted OA AI jobs for the assigned worker site (oa or vwp); no additional HTTP server."""
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 import time
 import threading
@@ -16,11 +17,18 @@ from oa.sanity_ai_model import OAAdvisor, OASettings
 from oa.sanity_production_workspace import ProductionWorkspaceStore
 
 
+_CONFIG_ERROR_CODES = frozenset((
+    "AUTHORIZATION_NOT_IMPLEMENTED",
+    "AUTHORIZATION_CONFIG",
+    "AI_WORKER_SITE",
+))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run persisted OA AI jobs with complete bounded inputs")
     parser.add_argument("--once", action="store_true", help="Process at most one preparation/call/batch step and exit")
     parser.add_argument("--interval", type=int, default=2, help="Idle polling seconds (1..300, default 2)")
-    parser.add_argument("--site", choices=("oa", "vwp"), default="vwp", help="Actual worker placement; production relocation uses vwp")
+    parser.add_argument("--site", choices=("oa", "vwp"), default="vwp", help="Actual worker placement (oa or vwp)")
     args = parser.parse_args(argv)
     if not 1 <= args.interval <= 300:
         parser.error("--interval must be between 1 and 300")
@@ -41,6 +49,9 @@ def main(argv=None):
         factory=lambda:Database('oa')
         scheduler=Scheduler(factory,str(uuid4()),args.site)
         stop=threading.Event()
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(sig, lambda *_: stop.set())
         def health_loop():
             with executing_on(args.site):
                 while not stop.wait(30):
@@ -73,13 +84,13 @@ def main(argv=None):
                       on_error=lambda code:print('code='+code,file=sys.stderr,flush=True))
             return 0
     except ReviewError as error:
-        print("code=" + error.code, file=sys.stderr)
-        return 2
+        print("code=" + error.code, file=sys.stderr, flush=True)
+        return 2 if error.code in _CONFIG_ERROR_CODES else 1
     except KeyboardInterrupt:
         return 130
     except Exception:
-        print("code=AI_WORKER_FAILED", file=sys.stderr)
-        return 2
+        print("code=AI_WORKER_FAILED", file=sys.stderr, flush=True)
+        return 1
     finally:
         if "stop" in locals():stop.set()
 

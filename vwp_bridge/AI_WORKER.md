@@ -1,5 +1,7 @@
 # VWP에서 AI 작업자 실행
 
+> 2026-12-15 업데이트: OA 모델과 VWP 모델의 사내 AI 엔드포인트가 다르므로 Sanity 로그 분류·그룹 판정 작업은 선택한 연결의 `execution_site`에 따라 **OA 모델 → OA 서버의 `oa.ai_worker --site oa`**, **VWP 모델 → VWP 서버의 `oa.ai_worker --site vwp`**로 각각 분리 라우팅·실행된다. OA 컨테이너(`docker/Dockerfile-prod`, `oa/docker/Dockerfile-prod`)는 기본적으로 `OA_AI_WORKER=auto`로 OA AI 워커를 함께 감독하며, VWP 컨테이너(`vwp_bridge/docker/Dockerfile-ai-worker`)는 `--site vwp`로 VWP 모델 작업만 처리한다. 두 워커는 `ai.scheduler.runtime`의 전역 슬롯 한도를 공유하며 서로 다른 사이트의 작업은 가져가지 않는다.
+
 2026-10-30 사용자 결정: OA 서버의 자원 부족을 피하기 위해 **AI 작업자 전체를 VWP 서버로 이동**한다. 같은 DB 계정으로 양쪽 데이터에 이미 접근 가능한 기존 배포를 사용한다. 신규 SQL migration이나 OA→VWP HTTP 중계 서버는 없다. 코드의 `oa` 패키지는 작업·권한·결과의 논리적 소유자를 뜻하며 물리적 실행 서버는 VWP다.
 
 ```mermaid
@@ -36,7 +38,7 @@ VWP에서 기존 [작업자 환경 예제](ai-worker.env.example)를 참고해 �
 .venv/bin/python -m oa.ai_worker --site vwp --interval 2
 ```
 
-`--once --site vwp`는 준비/호출/배치 진행 중 **최대 한 단계**를 수행한다. 한 번 종료됐다는 사실은 작업 전체 완료를 뜻하지 않는다. `--site oa`는 기존 직접 등록 작업의 호환 실행용이다. 새 웹 요청은 `worker_site=vwp`이며 OA 작업자는 가져가지 않는다. 기존 위치 표시가 없는 작업은 현재 작업자가 예약·체크포인트 규칙에 따라 인계한다. 전환할 때 두 물리적 서버에서 같은 작업자를 계속 운영하지 않는다.
+`--once --site vwp`는 준비/호출/배치 진행 중 **최대 한 단계**를 수행한다. 한 번 종료됐다는 사실은 작업 전체 완료를 뜻하지 않는다. `--site oa`는 OA 모델(OA 연결) 작업을, `--site vwp`는 VWP 모델(VWP 연결) 작업을 각각 준비·실행하며 서로 다른 사이트의 요청이나 작업은 가져가지 않는다. 기존 위치 표시가 없는 구형 작업은 `--site oa`가 인계한다.
 
 ## 2. VWP 모델 프로필과 OA 관리 화면
 

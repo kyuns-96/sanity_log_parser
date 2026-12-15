@@ -95,7 +95,7 @@ class PreservedTextOwnerTests(unittest.TestCase):
                 workspace=lambda db:ProductionWorkspaceStore(db,AccessStore(db,ADMIN))
                 factory=lambda scope:AIJobService(scope.db,scope.ws,advisor=advisor)
                 from common.sanity_ai_execution import executing_on
-                with executing_on('vwp'),patch.dict(os.environ,{'SANITY_OA_AI_CRITERIA_FILE':str(criteria_path)}), \
+                with executing_on('oa'),patch.dict(os.environ,{'SANITY_OA_AI_CRITERIA_FILE':str(criteria_path)}), \
                      patch('oa.ai_workbench_api.jobs',side_effect=factory):
                     response=c.post(OWNER,base+'/clustering/ai',{'request_id':str(uuid.uuid4()),'expected_revision':0})
                     c.assertEqual(202,response.status_code,response.text)
