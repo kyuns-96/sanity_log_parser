@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircuitBoard, Download, FolderTree, GitCompareArrows, GitMerge, GripVertical, Layers3, LayoutList, LoaderCircle, Pencil, Plus, RefreshCw, Sparkles, TableProperties, X } from 'lucide-react'
+import { ArrowRight, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, CircuitBoard, Cpu, Download, FileDown, FolderTree, GitCompareArrows, GitMerge, GripVertical, Layers3, LayoutList, LoaderCircle, Pencil, Plus, RefreshCw, Sparkles, TableProperties, X, Zap } from 'lucide-react'
 import { appUrl } from '@/lib/appUrl'
 import { formatKoNumber as n } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -22,11 +22,12 @@ import PreservedSources, { PreservedCitations } from './PreservedSources'
 import { NEW_LOG_GROUP, useLogDrag } from './useLogDrag'
 import type { LogMove } from './useLogDrag'
 import { reportDisplayName, aiJobMessage, aiValidationMessage, aiExecutionLabel, handleWorkspaceFailure, workspaceApiBase, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
-import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, BulkSaveResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ReportDiff, WorkbenchView, WorkspaceReport, WorkspaceSession } from './workspaceApi'
+import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, BulkSaveResult, CarryOverResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ProfileAIClusterResult, QuickTriageResult, ReportDiff, WorkbenchView, WorkspaceReport, WorkspaceSession } from './workspaceApi'
 import { extractRecordTarget, formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
 import { GroupAnatomyCard, type FacetSplitRequest } from './GroupAnatomyCard'
 import { GroupTriageMatrix, type BulkHumanJudgmentInput } from './GroupTriageMatrix'
 import { GcaSchematicDrawer } from './schematic/GcaSchematicDrawer'
+import { TriageExportDialog } from './TriageExportDialog'
 import './workspace-addons.css'
 
 const activeTask = (task: PipelineTask | null) => !!task && ['PENDING', 'RUNNING', 'FAILED', 'STALE'].includes(task.status)
@@ -75,6 +76,9 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const [baselineReportId, setBaselineReportId] = useState('')
   const [newOnlyGroups, setNewOnlyGroups] = useState(false)
   const [bulkBusy, setBulkBusy] = useState('')
+  const [triageBusy, setTriageBusy] = useState<'' | 'quick' | 'profile-ai' | 'carry-over'>('')
+  const [autoConfirmTriage, setAutoConfirmTriage] = useState(true)
+  const [exportOpen, setExportOpen] = useState(false)
   const [viewMode, setViewMode] = useState<'detail' | 'matrix'>('detail')
   const [anatomyExpanded, setAnatomyExpanded] = useState(true)
   const [groupTreeMode, setGroupTreeMode] = useState(false)
@@ -168,7 +172,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const confirmed = !!data?.summary.confirmed && !activeTask(data.task) && !aiRunning
   const dirtyName = !!member?.group && groupName !== member.group.label
   const identityChanged = !!data?.current && JSON.stringify([...fields].sort()) !== JSON.stringify([...data.current.identity_fields].sort())
-  const writable = !!data?.can_edit && !busy && !groupNavigating && !historyEvent && !activeTask(data.task) && !aiRunning
+  const writable = !!data?.can_edit && !busy && !triageBusy && !groupNavigating && !historyEvent && !activeTask(data.task) && !aiRunning
   const drag = useLogDrag({ scope: panel, enabled: writable && step === 1 && !editor && !dirtyRationale, revision: data?.revision ?? -1, onDrop: moveLogs })
 
   function beginJudgment() { setMergeMode(false); setSelectedGroups(new Map()); setGroupSearch(''); setGroupOffset(0); setFilter(''); setStep(2) }
@@ -188,7 +192,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       .then(value => { if (!controller.signal.aborted) setDiff(value) })
       .catch(() => { if (!controller.signal.aborted) setDiff(null) })
     return () => controller.abort()
-  }, [base, production, baselineReportId, data?.revision])
+  }, [base, production, baselineReportId, data?.revision, data?.summary.reviewed])
 
   useEffect(() => {
     if (!data?.current) { setGroups(null); return }
@@ -478,6 +482,129 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     } catch (value) { fail(value); return false }
     finally { if (alive.current) setBulkBusy('') }
   }
+  const oaDirectConn = useMemo(() => {
+    if (choice && choice.execution_site !== 'vwp' && choice.available) {
+      const id = 'id' in choice ? choice.id : (choice.connection_id || connectionId || '')
+      const label = 'label' in choice ? choice.label : (choice.connection_label || 'OA AI')
+      return { id, model: modelId || choice.model, label }
+    }
+    const alt = (data?.ai?.connections || []).find(c => c.execution_site !== 'vwp' && c.available && c.enabled && c.credential_ready !== false)
+    if (alt) return { id: alt.id, model: alt.model, label: alt.label }
+    if (data?.ai?.enabled && data?.ai?.available && data?.ai?.execution_site !== 'vwp' && (!data?.ai?.connections || !data.ai.connections.length)) {
+      return { id: '', model: modelId || data.ai.model, label: data.ai.connection_label || 'OA AI' }
+    }
+    return null
+  }, [choice, connectionId, modelId, data?.ai])
+
+  const carryOverCounts = useMemo(() => {
+    if (!diff?.available || !diff.by_group) {
+      return { exactGroups: 0, exactRecords: 0, patternGroups: 0, patternRecords: 0 }
+    }
+    let exactGroups = 0, exactRecords = 0, patternGroups = 0, patternRecords = 0
+    for (const ginfo of Object.values(diff.by_group)) {
+      if (ginfo.carry_over_eligible && ginfo.carry_over_pending !== false && ginfo.carry_over_conclusion === 'PASS') {
+        patternGroups += 1
+        patternRecords += ginfo.carried_over_count
+        if (ginfo.carry_over_exact_only) {
+          exactGroups += 1
+          exactRecords += ginfo.carried_over_count
+        }
+      }
+    }
+    return { exactGroups, exactRecords, patternGroups, patternRecords }
+  }, [diff])
+
+  async function runQuickTriage() {
+    if (!data || !production) return
+    setTriageBusy('quick'); setError(''); setNotice('')
+    try {
+      const result = await request<QuickTriageResult>(`${base}/clustering/quick-triage`, {
+        csrf: session.csrf,
+        body: {
+          expected_revision: data.revision,
+          request_id: crypto.randomUUID(),
+          baseline_report_id: diff?.baseline?.report_id || baselineReportId || null,
+          auto_confirm: autoConfirmTriage,
+        },
+      })
+      await load()
+      if (alive.current) {
+        if (result.auto_confirmed) {
+          setStep(2)
+          if (result.triage_stats.group_count > 1) setViewMode('matrix')
+        }
+        const co = result.triage_stats.carry_over_groups
+        setNotice(
+          `즉시 자동 정리 완료: 로그 ${n(result.triage_stats.total_records)}건 → ${n(result.triage_stats.group_count)}개 그룹`
+          + (co ? ` (이전 ECO 자동 매칭 ${n(co)}그룹 · ${n(result.triage_stats.carry_over_records)}건)` : '')
+          + (result.auto_confirmed ? '. 자동 확정되어 바로 판정을 시작할 수 있습니다.' : '. 구성을 확인한 뒤 확정하세요.'),
+        )
+      }
+    } catch (value) { fail(value) }
+    finally { if (alive.current) setTriageBusy('') }
+  }
+
+  async function runProfileAI() {
+    if (!data || !production || !oaDirectConn) return
+    setTriageBusy('profile-ai'); setError(''); setNotice('')
+    try {
+      const result = await request<ProfileAIClusterResult>(`${base}/clustering/profile-ai`, {
+        csrf: session.csrf,
+        body: {
+          expected_revision: data.revision,
+          request_id: crypto.randomUUID(),
+          baseline_report_id: diff?.baseline?.report_id || baselineReportId || null,
+          auto_confirm: autoConfirmTriage,
+          ...(oaDirectConn.id ? { connection_id: oaDirectConn.id } : {}),
+          ...(oaDirectConn.model ? { model_id: oaDirectConn.model } : {}),
+        },
+      })
+      await load()
+      if (alive.current) {
+        if (result.auto_confirmed) {
+          setStep(2)
+          if (result.profile_meta.group_count > 1) setViewMode('matrix')
+        }
+        const m = result.profile_meta
+        setNotice(
+          `프로파일 AI 분류 완료: 로그 ${n(m.total_records)}건 → ${n(m.group_count)}개 그룹 (AI 호출 ${n(m.ai_calls)}회 · AI 규칙 ${n(m.ai_rules)}개`
+          + (m.carry_over_groups ? ` · 이전 ECO ${n(m.carry_over_groups)}그룹` : '')
+          + `).${result.auto_confirmed ? ' 자동 확정되어 바로 판정을 시작할 수 있습니다.' : ' 구성을 확인한 뒤 확정하세요.'}`,
+        )
+      }
+    } catch (value) { fail(value) }
+    finally { if (alive.current) setTriageBusy('') }
+  }
+
+  async function runCarryOver(matchMode: 'EXACT' | 'EXACT_OR_PATTERN') {
+    if (!data || !production || !confirmed || !diff?.available || !diff.baseline) return
+    setTriageBusy('carry-over'); setError(''); setNotice('')
+    try {
+      const result = await request<CarryOverResult>(`${base}/groups/review/carry-over`, {
+        csrf: session.csrf,
+        body: {
+          expected_cluster_revision: data.revision,
+          request_id: crypto.randomUUID(),
+          baseline_report_id: diff.baseline.report_id,
+          match_mode: matchMode,
+          conclusions: ['PASS'],
+          register_evidence: true,
+        },
+      })
+      await load()
+      setRefresh(v => v + 1)
+      if (alive.current) {
+        const baseName = [result.baseline.net_ver || result.baseline.version_id, result.baseline.revision, result.baseline.eco].filter(Boolean).join('/')
+        setNotice(
+          result.carried_count > 0
+            ? `이전 버전(${baseName})의 동일 PASS 판정 ${n(result.carried_count)}개 그룹(${n(result.carried_records)}건)을 일괄 승계·확정했습니다.${result.skipped_count ? ` (건너뜀 ${n(result.skipped_count)}건)` : ''}`
+            : `승계할 미판정 PASS 그룹이 없습니다.${result.skipped_count ? ` (이미 판정되었거나 신규/혼합 그룹 ${n(result.skipped_count)}건 건너뜀)` : ''}`,
+        )
+      }
+    } catch (value) { fail(value) }
+    finally { if (alive.current) setTriageBusy('') }
+  }
+
   async function splitGroupByFacet(req: FacetSplitRequest) {
     if (!data || !writable || !groupId) return
     const newId = `manual-${crypto.randomUUID()}`
@@ -489,9 +616,10 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     else if (req.kind === 'code') filterPayload.code = req.value
     else if (req.kind === 'mode') filterPayload.mode = req.value
     else if (req.kind === 'severity') filterPayload.severity = req.value
+    const keepConfirmed = step === 2 && confirmed
     setBusy(true); setError(''); setNotice('')
     try {
-      const res = await request<{ moved_count: number }>(`${base}/clustering/move-matching`, {
+      const res = await request<{ moved_count: number; auto_confirmed?: boolean }>(`${base}/clustering/move-matching`, {
         csrf: session.csrf,
         body: {
           expected_revision: data.revision,
@@ -501,12 +629,16 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
           ...filterPayload,
           new_group_id: newId,
           label,
+          auto_confirm: keepConfirmed,
         },
       })
       await load()
       if (alive.current) {
         setGroupId(newId)
-        setNotice(`분포 조건 “${req.label}” 일치 로그 ${n(res.moved_count)}건을 새 그룹으로 즉시 분리했습니다.`)
+        setNotice(
+          `분포 조건 “${req.label}” 일치 로그 ${n(res.moved_count)}건을 새 그룹으로 즉시 분리했습니다.`
+          + (res.auto_confirmed ? ' 다른 그룹의 기존 판정은 그대로 유지되었습니다.' : ''),
+        )
       }
     } catch (value) { fail(value) }
     finally { if (alive.current) setBusy(false) }
@@ -544,9 +676,10 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     const desc = [filters.code, filters.mode, filters.severity, filters.diffStatus, filters.search].filter(Boolean).join(' · ')
     const newId = `manual-${crypto.randomUUID()}`
     const label = `${filters.code || (chosen?.label.split('·')[0].trim() || 'FILTER')} · ${desc || '필터 분리'}`.slice(0, 120)
+    const keepConfirmed = step === 2 && confirmed
     setBusy(true); setError(''); setNotice('')
     try {
-      const res = await request<{ moved_count: number }>(`${base}/clustering/move-matching`, {
+      const res = await request<{ moved_count: number; auto_confirmed?: boolean }>(`${base}/clustering/move-matching`, {
         csrf: session.csrf,
         body: {
           expected_revision: data.revision,
@@ -561,12 +694,16 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
           baseline_report_id: diff?.baseline?.report_id || null,
           new_group_id: newId,
           label,
+          auto_confirm: keepConfirmed,
         },
       })
       await load()
       if (alive.current) {
         setGroupId(newId)
-        setNotice(`필터 일치 로그 ${n(res.moved_count)}건을 새 그룹 “${label}”(으)로 일괄 분리했습니다.`)
+        setNotice(
+          `필터 일치 로그 ${n(res.moved_count)}건을 새 그룹 “${label}”(으)로 일괄 분리했습니다.`
+          + (res.auto_confirmed ? ' 다른 그룹의 기존 판정은 그대로 유지되었습니다.' : ''),
+        )
       }
     } catch (value) { fail(value) }
     finally { if (alive.current) setBusy(false) }
@@ -664,7 +801,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   }
 
   const rationale = groupId && <GroupRationale key={`rationale:${groupId}:${data.revision}:${historyEvent}`} base={base} groupId={groupId} report={data.report} version={data.version} revision={data.revision} eventId={historyEvent} editable={step === 1 && writable} busy={busy} selected={selectedRecords} onDirty={setDirtyRationale} onError={fail} onSave={body => mutate(`/groups/${groupId}/rationale`, body, '선택 그룹의 분류 근거를 저장했습니다.', groupId)} />
-  const records = groupId && <Records key={`${groupId}:${data.revision}:${historyEvent}`} base={base} revision={data.revision} eventId={historyEvent} groupId={groupId} selectEnabled={step === 1 && writable} selected={selectedRecords} drag={step === 1 && writable ? drag : undefined} moveForRecord={selectionMove} diffAvailable={!!diff?.available} baselineReportId={diff?.baseline?.report_id} onMoveMatching={step === 1 && writable ? moveMatchingToNewGroup : undefined} onOpenSchematic={(t, r) => openSchematic(t, r)} onSelect={(ids, checked) => select(ids, checked, 'records')} onLoaded={value => { setMember(value); if (!nameEditing) setGroupName(value.group?.label || '') }} onError={fail} />
+  const records = groupId && <Records key={`${groupId}:${data.revision}:${historyEvent}`} base={base} revision={data.revision} eventId={historyEvent} groupId={groupId} selectEnabled={step === 1 && writable} selected={selectedRecords} drag={step === 1 && writable ? drag : undefined} moveForRecord={selectionMove} diffAvailable={!!diff?.available} baselineReportId={diff?.baseline?.report_id} onMoveMatching={(step === 1 || (step === 2 && confirmed)) && writable && !historyEvent ? moveMatchingToNewGroup : undefined} onOpenSchematic={(t, r) => openSchematic(t, r)} onSelect={(ids, checked) => select(ids, checked, 'records')} onLoaded={value => { setMember(value); if (!nameEditing) setGroupName(value.group?.label || '') }} onError={fail} />
   return <section ref={panel} className={`ws-panel ws-workbench ws-studio-workbench${drag.drag ? ' ws-dragging-logs' : ''}`} data-step={step} aria-label="Sanity item 순차 검토">
     <div className="ws-workbench-topline">
     <header className="ws-workbench-header">
@@ -701,8 +838,14 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         {step === 1 && confirmed && <Button disabled={transitionBlocked} onClick={beginJudgment}>{data.can_edit ? '그룹 판정 계속' : '판정 보기'}<ArrowRight size={16} /></Button>}
         {step === 1 && data.current && data.can_edit && !historyEvent && !confirmed && <Button aria-describedby={`${inputId}-confirm-hint`} disabled={confirmBlocked} onClick={() => mutate('/clustering?compact=true', { action: 'CONFIRM', reason, reusable, compatible_versions: reusable && compatible, criteria: reusable ? criteria : '' }, '전체 분류를 확정했습니다. 그룹별 사용자 판정을 저장하세요.')}>분류 확정 · 판정 시작<ArrowRight size={16} /></Button>}
         {step === 1 && !data.current && data.can_edit && !historyEvent && <>
-          {production || data.ai?.enabled && data.ai.supported ? <div className="ws-workbench-ai"><Button disabled={!writable || !data.ready || !choice?.available || dirtyName || dirtyRationale || recoverableUnknown} onClick={() => proposeAI()}>{aiRunning || aiSubmitting ? <LoaderCircle size={15} className="animate-spin" /> : <Layers3 size={15} />}{aiRunning || aiSubmitting ? 'AI 분류 중…' : 'AI로 그룹 만들기'}</Button>{(!production || !data.ai?.enabled || !data.ai.supported) && <span>{production ? !data.ai?.enabled ? 'OA AI 연결 설정 필요' : '분류 입력 상태 확인 필요' : '합성 보고서 전용'}</span>}</div> : <Button disabled={!writable || !data.ready || dirtyRationale} onClick={() => propose()}><Layers3 size={15} />그룹 초안 만들기</Button>}
+          {production ? (
+            <Button disabled={!writable || !data.ready || dirtyName || dirtyRationale} onClick={() => void runQuickTriage()}>
+              {triageBusy === 'quick' ? <LoaderCircle size={15} className="animate-spin" /> : <Zap size={15} />}
+              {triageBusy === 'quick' ? '자동 정리 중…' : '즉시 자동 정리 · 시작'}
+            </Button>
+          ) : data.ai?.enabled && data.ai.supported ? <div className="ws-workbench-ai"><Button disabled={!writable || !data.ready || !choice?.available || dirtyName || dirtyRationale || recoverableUnknown} onClick={() => proposeAI()}>{aiRunning || aiSubmitting ? <LoaderCircle size={15} className="animate-spin" /> : <Layers3 size={15} />}{aiRunning || aiSubmitting ? 'AI 분류 중…' : 'AI로 그룹 만들기'}</Button><span>합성 보고서 전용</span></div> : <Button disabled={!writable || !data.ready || dirtyRationale} onClick={() => propose()}><Layers3 size={15} />그룹 초안 만들기</Button>}
         </>}
+        {production && data.current && <Button variant="outline" size="sm" onClick={() => setExportOpen(true)}><FileDown size={15} />산출물 내보내기</Button>}
         <Button variant={schematicOpen ? 'default' : 'outline'} size="sm" onClick={() => schematicOpen ? setSchematicOpen(false) : openSchematic()}><CircuitBoard size={15} />회로도(Schematic)</Button>
         <Button variant="ghost" size="icon" aria-label="최신 구성 다시 조회" disabled={busy} onClick={() => { resetPoll(); load().catch(fail) }}><RefreshCw size={15} /></Button>
       </div>
@@ -731,8 +874,87 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     {step === 1 && blockedHint && <p className="ws-step-hint" id={`${inputId}-step-hint`}>{blockedHint}</p>}
     {step === 1 && !confirmed && !blockedHint && <span id={`${inputId}-step-hint`} className="sr-only">전체 분류를 확정한 뒤 그룹별 판정을 진행할 수 있습니다.</span>}
     {!data.can_edit && <p className="ws-step-hint">조회 전용 · 현재 분류 및 사용자 판정을 변경할 권한이 없습니다.</p>}
-    {!data.current && <section className="ws-workbench-empty"><Layers3 size={28} /><h2>분류 초안을 생성하세요</h2><p>{production || data.ai?.enabled && data.ai.supported ? 'AI가 전체 로그와 확정 사례를 바탕으로 초기 그룹과 분류 근거를 제안합니다. 첫 보고서도 과거 사례 없이 시작할 수 있습니다.' : '참고 엔진이 원본 필드와 확정 사례를 바탕으로 그룹 초안을 생성합니다. 사내 AI는 미연결 상태입니다.'}</p></section>}
-    {production && !data.ai?.enabled && <p className="ws-notice" role="status">OA AI가 아직 설정되지 않았습니다. 운영 담당자가 모델 연결을 설정한 뒤 AI 분류를 시작할 수 있습니다.</p>}
+    {!data.current && (production && data.can_edit && !historyEvent ? (
+      <section className="ws-triage-launchpad" aria-label="Sanity 검토 시작 방식 선택">
+        <header className="ws-triage-launchpad-head">
+          <div>
+            <h2>로그 {n(data.record_count)}건 — 어떻게 검토를 시작할까요?</h2>
+            <p>AI 대기 없이 0.1초 만에 자동 분류해 바로 판정하거나, 규칙별 프로파일 요약으로 빠르게 AI 분류를 받을 수 있습니다.</p>
+          </div>
+          <label className="ws-triage-autoconfirm">
+            <input type="checkbox" checked={autoConfirmTriage} disabled={!!triageBusy || busy} onChange={e => setAutoConfirmTriage(e.target.checked)} />
+            <span>분류 완료 후 자동 확정하고 바로 판정(2단계) 시작</span>
+          </label>
+        </header>
+        <div className="ws-triage-mode-grid">
+          <article className="ws-triage-mode-card is-recommended">
+            <div className="ws-triage-mode-top">
+              <span className="ws-triage-mode-icon"><Zap size={18} /></span>
+              <Badge variant="default">추천 · 즉시 0.1초</Badge>
+            </div>
+            <h3>즉시 자동 정리 &amp; 검토 시작</h3>
+            <p>이전 ECO 확정 그룹은 그대로 재사용하고, 신규 로그는 규칙·모드·계층·패턴으로 즉시 묶습니다. 대기 시간과 파티션 실패가 없습니다.</p>
+            {diff?.available && (
+              <div className="ws-triage-mode-meta">
+                이전 ECO Diff 자동 반영 · 기존 유지 {n(diff.summary.carried_over)}건 / 신규 {n(diff.summary.new)}건
+              </div>
+            )}
+            <Button
+              disabled={!writable || !data.ready || dirtyName || dirtyRationale}
+              onClick={() => void runQuickTriage()}
+            >
+              {triageBusy === 'quick' ? <LoaderCircle size={15} className="animate-spin" /> : <Zap size={15} />}
+              {triageBusy === 'quick' ? '자동 정리 중…' : autoConfirmTriage ? '즉시 분류 · 바로 판정 시작' : '즉시 분류 초안 만들기'}
+            </Button>
+          </article>
+
+          <article className="ws-triage-mode-card">
+            <div className="ws-triage-mode-top">
+              <span className="ws-triage-mode-icon"><Sparkles size={18} /></span>
+              <Badge variant="secondary">고속 AI · ~15초</Badge>
+            </div>
+            <h3>프로파일 기반 AI 스마트 분류</h3>
+            <p>복잡한 규칙만 통계·패턴 프로파일 1회 호출로 AI가 의미 그룹 규칙을 설계하고, 서버가 100% 결정적으로 배정합니다. 파티션 오류 0%.</p>
+            <div className="ws-triage-mode-meta">
+              {oaDirectConn
+                ? `OA 직접 AI 사용 · ${oaDirectConn.label} (${oaDirectConn.model})`
+                : 'OA 직접 AI 연결이 필요합니다 (VWP 전용 환경은 즉시 정리 또는 정밀 배치 사용)'}
+            </div>
+            <Button
+              variant="outline"
+              disabled={!writable || !data.ready || !oaDirectConn || dirtyName || dirtyRationale}
+              onClick={() => void runProfileAI()}
+            >
+              {triageBusy === 'profile-ai' ? <LoaderCircle size={15} className="animate-spin" /> : <Sparkles size={15} />}
+              {triageBusy === 'profile-ai' ? '프로파일 AI 분석 중…' : '프로파일 AI 분류 실행'}
+            </Button>
+          </article>
+
+          <article className="ws-triage-mode-card">
+            <div className="ws-triage-mode-top">
+              <span className="ws-triage-mode-icon"><Cpu size={18} /></span>
+              <Badge variant="outline">정밀 배치</Badge>
+            </div>
+            <h3>정밀 전체 배치 AI</h3>
+            <p>원문 로그 전체와 보존 본문(SDC)을 분할 배치로 정밀 검토합니다. 대용량 보고서는 백그라운드에서 실행됩니다.</p>
+            <div className="ws-triage-mode-meta">
+              {choice?.available ? `${('label' in choice ? choice.label : choice.connection_label) || 'AI'} · ${modelId}` : !data.ai?.enabled ? 'AI 연결 설정 필요' : 'AI 연결/토큰 상태 확인 필요'}
+            </div>
+            <Button
+              variant="outline"
+              disabled={!writable || !data.ready || !choice?.available || dirtyName || dirtyRationale || recoverableUnknown}
+              onClick={() => proposeAI()}
+            >
+              {aiRunning || aiSubmitting ? <LoaderCircle size={15} className="animate-spin" /> : <Layers3 size={15} />}
+              {aiRunning || aiSubmitting ? '배치 AI 실행 중…' : '정밀 배치 AI 시작'}
+            </Button>
+          </article>
+        </div>
+      </section>
+    ) : (
+      <section className="ws-workbench-empty"><Layers3 size={28} /><h2>분류 초안을 생성하세요</h2><p>{production || data.ai?.enabled && data.ai.supported ? 'AI가 전체 로그와 확정 사례를 바탕으로 초기 그룹과 분류 근거를 제안합니다. 첫 보고서도 과거 사례 없이 시작할 수 있습니다.' : '참고 엔진이 원본 필드와 확정 사례를 바탕으로 그룹 초안을 생성합니다. 사내 AI는 미연결 상태입니다.'}</p></section>
+    ))}
+    {production && !data.ai?.enabled && !data.current && !data.can_edit && <p className="ws-notice" role="status">OA AI가 아직 설정되지 않았습니다. 운영 담당자가 모델 연결을 설정한 뒤 AI 분류를 시작할 수 있습니다.</p>}
     <WorkspaceAiNotices production={production} ai={data.ai} choice={choice} stage="분류" />
     {production && data.can_edit && data.ai?.enabled && !data.ai.supported && <p className="ws-notice" role="status">AI 분류 요청 조건을 충족하지 못했습니다. 보고서 수신·파싱과 전체 로그의 준비 상태를 확인해 주세요.</p>}
     {pollPaused && aiRunning && <p className="ws-notice" role="status">상태 자동 조회를 잠시 멈췄습니다. 서버 작업은 계속됩니다. ‘최신 구성 다시 조회’로 상태 확인을 이어가세요.</p>}
@@ -747,7 +969,30 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         <Badge variant="secondary">기존 유지 {n(diff.summary.carried_over)}건</Badge>
         <Badge variant="outline">해소 {n(diff.summary.resolved)}건</Badge>
       </div>
-      <label className="ws-diff-toggle"><input type="checkbox" checked={newOnlyGroups} onChange={e => setNewOnlyGroups(e.target.checked)} />신규 위반 포함 그룹만 보기</label>
+      <div className="ws-diff-bar-right">
+        {confirmed && data.can_edit && !historyEvent && !data.summary.complete && carryOverCounts.exactGroups > 0 && (
+          <Button
+            variant="default"
+            size="sm"
+            disabled={busy || !!bulkBusy || !!triageBusy}
+            onClick={() => void runCarryOver('EXACT')}
+          >
+            {triageBusy === 'carry-over' ? <LoaderCircle size={14} className="animate-spin" /> : <CheckCheck size={14} />}
+            {triageBusy === 'carry-over' ? '승계 중…' : `이전 PASS 일괄 승계 (EXACT ${n(carryOverCounts.exactGroups)}그룹 · ${n(carryOverCounts.exactRecords)}건)`}
+          </Button>
+        )}
+        {confirmed && data.can_edit && !historyEvent && !data.summary.complete && carryOverCounts.patternGroups > carryOverCounts.exactGroups && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || !!bulkBusy || !!triageBusy}
+            onClick={() => void runCarryOver('EXACT_OR_PATTERN')}
+          >
+            패턴 포함 승계 ({n(carryOverCounts.patternGroups)}그룹)
+          </Button>
+        )}
+        <label className="ws-diff-toggle"><input type="checkbox" checked={newOnlyGroups} onChange={e => setNewOnlyGroups(e.target.checked)} />신규 위반 포함 그룹만 보기</label>
+      </div>
     </div>}
     {production && confirmed && data.can_edit && !historyEvent && <div className="ws-bulk-review-bar" role="region" aria-label="일괄 검토 작업">
       {step === 2 ? <>
@@ -775,7 +1020,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     {!data.ready && <p className="ws-notice">원문 수신·파싱과 필수 근거가 준비되어야 분류를 확정할 수 있습니다.</p>}
     {identityChanged && <p className="ws-notice">분류 필드를 변경했습니다. 새 초안을 생성하거나 필드를 현재 분류 기준으로 되돌린 뒤 진행하세요.</p>}
     {task && activeTask(task) && <div className="ws-workbench-task" aria-label="전체 로그 분류 진행"><div><strong>{task.status === 'FAILED' ? '분류 작업 실패' : task.status === 'STALE' ? '참조 변경 · 작업 재검토' : '전체 로그 분류 진행'}</strong><span>{n(task.processed)} / {n(task.record_count)}건</span></div><progress max={Math.max(task.record_count, 1)} value={task.processed} />{task.error && <p>{task.error} · 부분 결과는 확정되지 않았습니다.</p>}{busy && ['PENDING', 'RUNNING'].includes(task.status) ? <Button variant="outline" onClick={() => { run.current++ }}>현재 작업 뒤 일시정지</Button> : !busy && data.can_edit && activeTask(task) && <div><Button variant="outline" disabled={task.status === 'STALE'} onClick={() => propose(true)}>저장한 위치에서 이어서 처리</Button><Button variant="outline" onClick={cancelTask}>분류 작업 취소</Button></div>}</div>}
-    {step === 2 && data.summary.complete && <div className="ws-review-complete" role="status"><Check size={20} /><div><strong>{n(data.summary.total)}개 그룹의 판정을 완료했습니다.</strong><p>판정은 검토 이력으로 저장됩니다. AI 참고에는 등록한 근거만 사용합니다.</p></div><Button onClick={onBack}>보고서 목록으로<ArrowRight size={15} /></Button></div>}
+    {step === 2 && data.summary.complete && <div className="ws-review-complete" role="status"><Check size={20} /><div><strong>{n(data.summary.total)}개 그룹의 판정을 완료했습니다.</strong><p>판정은 검토 이력으로 저장됩니다. AI 참고에는 등록한 근거만 사용합니다.</p></div><div className="ws-review-complete-actions">{production && <Button variant="outline" onClick={() => setExportOpen(true)}><FileDown size={15} />산출물 내보내기</Button>}<Button onClick={onBack}>보고서 목록으로<ArrowRight size={15} /></Button></div></div>}
     {schematicOpen && (
       <GcaSchematicDrawer
         base={base}
@@ -870,7 +1115,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
             eventId={historyEvent}
             expanded={anatomyExpanded}
             onToggleExpanded={() => setAnatomyExpanded(v => !v)}
-            canSplit={step === 1 && writable && !historyEvent}
+            canSplit={(step === 1 || (step === 2 && confirmed)) && writable && !historyEvent}
             busy={busy}
             onSplitFacet={splitGroupByFacet}
           />
@@ -881,7 +1126,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       <aside className="ws-group-inspector ws-studio-decision" aria-label={step === 1 ? '분류 근거 검토' : '그룹 판정'}>
         {production && groupId && !historyEvent && <div className="ws-evidence-choice-pin"><EvidenceSharing key={`evidence:${groupId}:${data.revision}`} base={`${base}/groups/${groupId}`} stage="CLUSTER" disabled={busy || dirtyName || dirtyRationale || aiRunning} onError={fail} /></div>}
         {groupId && (step === 1 ? rationale : <>
-          {confirmed && (groupNavigating || !chosen ? <p role="status" className="ws-loading-status"><LoaderCircle size={16} className="spin" aria-hidden="true" />선택 그룹을 조회 중입니다.</p> : <><WorkspaceReview key={`${groupId}:${data.revision}`} compact report={reviewReport} version={data.version} session={session} group={{ id: groupId, cluster_revision: data.revision }} onExpired={onExpired} onSaved={() => load().catch(fail)} /><div className="ws-workbench-next"><Button variant="outline" disabled={data.summary.complete || busy || groupNavigating} onClick={nextGroup}>다음 미검토 그룹<ArrowRight size={14} /></Button></div></>)}
+          {confirmed && (groupNavigating || !chosen ? <p role="status" className="ws-loading-status"><LoaderCircle size={16} className="spin" aria-hidden="true" />선택 그룹을 조회 중입니다.</p> : <><WorkspaceReview key={`${groupId}:${data.revision}`} compact report={reviewReport} version={data.version} session={session} group={{ id: groupId, cluster_revision: data.revision }} baselineReportId={diff?.baseline?.report_id || baselineReportId || undefined} onExpired={onExpired} onSaved={() => load().catch(fail)} /><div className="ws-workbench-next"><Button variant="outline" disabled={data.summary.complete || busy || groupNavigating} onClick={nextGroup}>다음 미검토 그룹<ArrowRight size={14} /></Button></div></>)}
           <details className="ws-judgment-evidence"><summary>분류 근거</summary>{rationale}</details>
         </>)}
       </aside>
@@ -959,5 +1204,12 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         }
       }}
     />
+    {exportOpen && (
+      <TriageExportDialog
+        base={base}
+        baselineReportId={diff?.baseline?.report_id || baselineReportId || undefined}
+        onClose={() => setExportOpen(false)}
+      />
+    )}
   </section>
 }

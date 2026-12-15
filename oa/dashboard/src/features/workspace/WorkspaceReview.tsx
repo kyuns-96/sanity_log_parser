@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { BookOpen, Check, CircleHelp, History, RefreshCw, Sparkles, UserRound } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, BookOpen, Check, CircleHelp, History, LoaderCircle, RefreshCw, Sparkles, UserRound, Zap } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -14,13 +14,14 @@ import { PreservedCitations } from './PreservedSources'
 import { WorkspaceAiNotices } from './WorkspaceAiNotices'
 import { useWorkspaceAiController } from './useWorkspaceAiController'
 import { aiJobMessage, aiExecutionLabel, handleWorkspaceFailure, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request, workspaceTime as time } from './workspaceApi'
-import type { CodexJob, Judgment, ReportReview, ReviewCase, WorkspaceReport, WorkspaceSession, WorkspaceVersion } from './workspaceApi'
+import type { CodexJob, Judgment, QuickGroupAnalysis, ReportReview, ReviewCase, WorkspaceReport, WorkspaceSession, WorkspaceVersion } from './workspaceApi'
 
 const factNames: Record<string, string> = { rule: '검사 규칙', mode: '모드', object: '대상', check_point: '검사 지점', severity: '심각도', code: '메시지 코드', design: '설계' }
 
-export default function WorkspaceReview({ report, session, onSaved, onExpired, group, version, compact = false }: {
+export default function WorkspaceReview({ report, session, onSaved, onExpired, group, version, baselineReportId, compact = false }: {
   report: WorkspaceReport; session: WorkspaceSession; onSaved: (event: ReviewCase) => void; onExpired: () => void;
   group?: { id: string; cluster_revision: number }
+  baselineReportId?: string
   compact?: boolean; version?: WorkspaceVersion
 }) {
   const base = `/blocks/${report.block_id}/versions/${report.version_id}/reports/${report.id}${group ? `/groups/${group.id}` : ''}`
@@ -37,9 +38,10 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   const [exceptionRule, setExceptionRule] = useState('')
   const [exceptionReason, setExceptionReason] = useState('')
   const [exceptionConditions, setExceptionConditions] = useState('')
-  const [registerEvidence, setRegisterEvidence] = useState(false)
+  const [registerEvidence, setRegisterEvidence] = useState(true)
   const [proposalId, setProposalId] = useState<string | null>(null)
-  const [busy, setBusy] = useState<'save' | 'proposal' | 'job' | null>(null)
+  const [busy, setBusy] = useState<'save' | 'proposal' | 'job' | 'quick' | null>(null)
+  const [quickAnalysis, setQuickAnalysis] = useState<QuickGroupAnalysis | null>(null)
   const saveId = useRef<string | null>(null)
   const adviceId = useRef<string | null>(null)
   const adviceKey = useRef('')
@@ -68,6 +70,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
     setExceptionReason(current?.exception?.reason || '')
     setExceptionConditions(current?.exception?.conditions || '')
     setProposalId(null); saveId.current = null; adviceId.current = null
+    setQuickAnalysis(null)
   }
   const {
     setSelectedModel,
@@ -158,6 +161,40 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
     }
     finally { if (alive.current) setBusy(null) }
   }
+  const oaDirectConn = useMemo(() => {
+    if (choice && choice.execution_site !== 'vwp' && choice.available) {
+      const id = 'id' in choice ? choice.id : (choice.connection_id || connectionId || '')
+      return { id, model: modelId || choice.model }
+    }
+    const alt = (data?.ai?.connections || []).find(c => c.execution_site !== 'vwp' && c.available && c.enabled && c.credential_ready !== false)
+    if (alt) return { id: alt.id, model: alt.model }
+    if (data?.ai?.enabled && data?.ai?.available && data?.ai?.execution_site !== 'vwp' && (!data?.ai?.connections || !data.ai.connections.length)) {
+      return { id: '', model: modelId || data.ai.model }
+    }
+    return null
+  }, [choice, connectionId, modelId, data?.ai])
+
+  async function runQuickAnalyze() {
+    if (!data || !group || !production) return
+    setBusy('quick'); setError(''); setNotice('')
+    try {
+      const result = await request<QuickGroupAnalysis>(`${base}/quick-analyze`, {
+        csrf: session.csrf,
+        body: {
+          expected_cluster_revision: group.cluster_revision,
+          baseline_report_id: baselineReportId || null,
+          ...(oaDirectConn?.id ? { connection_id: oaDirectConn.id } : {}),
+          ...(oaDirectConn?.model ? { model_id: oaDirectConn.model } : {}),
+        },
+      })
+      if (alive.current) setQuickAnalysis(result)
+    } catch (err) {
+      fail(err)
+    } finally {
+      if (alive.current) setBusy(null)
+    }
+  }
+
   async function controlJob(action: 'cancel' | 'resume') {
     const job = data?.ai?.job
     if (!job || !production) return
@@ -189,6 +226,70 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
     {data.current && <RationaleDisclosure key={`current-reason:${data.current.id}:${!!data.current_stale}`} label={data.current_stale ? '이전 판정 근거' : '판정 근거'} reason={data.current.reason} />}
     {!data.current_stale && data.current?.exception && <div className="ws-review-current-exception" aria-label="현재 확정된 규칙 예외"><ExceptionEvidence value={data.current.exception} /></div>}
     {production && group && data.current && <EvidenceSharing key={`evidence:${data.current.id}:${group.cluster_revision}`} base={base} stage="REVIEW" disabled={!!busy || aiRunning} onError={fail} />}
+    {production && group && (
+      <section className="ws-quick-analysis-card" aria-label="빠른 AI 원인 분석 및 판정 초안">
+        <header className="ws-quick-analysis-head">
+          <div>
+            <h4><Zap size={15} />빠른 원인 분석 · 초안 작성</h4>
+            <p>{oaDirectConn ? `OA AI 1회 호출 (${oaDirectConn.model}) · Anatomy + SDC + Diff 요약` : '로컬 Anatomy + SDC + Diff 즉시 요약'}</p>
+          </div>
+          <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void runQuickAnalyze()}>
+            {busy === 'quick' ? <LoaderCircle size={14} className="spin" /> : <Zap size={14} />}
+            {busy === 'quick' ? '분석 중…' : quickAnalysis ? '다시 분석' : '빠른 분석'}
+          </Button>
+        </header>
+        {quickAnalysis && (
+          <div className="ws-quick-analysis-body">
+            <div className="ws-quick-analysis-badges">
+              <Badge variant={quickAnalysis.risk === 'HIGH' ? 'destructive' : quickAnalysis.risk === 'MEDIUM' ? 'secondary' : 'outline'}>
+                위험도 {quickAnalysis.risk}
+              </Badge>
+              <Badge variant="outline" className={`ws-status ws-status-${quickAnalysis.suggested_conclusion.toLowerCase()}`}>
+                권장 {labels[quickAnalysis.suggested_conclusion]}
+              </Badge>
+              <span className="ws-quick-analysis-meta">
+                {quickAnalysis.mode === 'ai' ? `AI · ${quickAnalysis.model || 'OA'}` : quickAnalysis.ai_fallback ? '로컬 요약 (AI 일시 폴백)' : '로컬 즉시 요약'}
+                {quickAnalysis.sdc_snippet_count > 0 ? ` · SDC ${quickAnalysis.sdc_snippet_count}건 참조` : ''}
+              </span>
+            </div>
+            <strong className="ws-quick-analysis-headline">{quickAnalysis.headline}</strong>
+            <p className="ws-quick-analysis-cause">{quickAnalysis.root_cause}</p>
+            {quickAnalysis.historical_comparison && (
+              <p className="ws-quick-analysis-history">{quickAnalysis.historical_comparison}</p>
+            )}
+            {quickAnalysis.check_points.length > 0 && (
+              <ul className="ws-quick-analysis-checks">
+                {quickAnalysis.check_points.map((pt, idx) => (
+                  <li key={idx}><AlertTriangle size={12} /><span>{pt}</span></li>
+                ))}
+              </ul>
+            )}
+            {data.can_review && (
+              <div className="ws-quick-analysis-actions">
+                <small>초안을 폼에 채운 뒤 사람이 최종 확인·저장합니다.</small>
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={!!busy || (!data.ready && quickAnalysis.suggested_conclusion !== 'DEFER')}
+                  onClick={() => {
+                    edit()
+                    setConclusion(data.ready ? quickAnalysis.suggested_conclusion : 'DEFER')
+                    setReason(quickAnalysis.draft_reason)
+                    setReasonEditing(true)
+                    setProposalId(null)
+                    if (quickAnalysis.suggested_conclusion === 'DEFER') setExceptionEnabled(false)
+                    setNotice('빠른 분석 초안을 판정 폼에 채웠습니다. 내용을 확인한 뒤 판정 저장을 누르세요.')
+                  }}
+                >
+                  <Check size={14} />초안을 판정 폼에 채우기
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    )}
     <section className="ws-review-advice ws-studio-ai-card" aria-label="AI review와 누적 기준 제안">
       <header className="ws-studio-ai-title"><div><h4><Sparkles size={16} />AI 판정 제안</h4>{(!production || !group || !data.can_review || !data.ai?.enabled) && <p>{production ? group ? data.ai?.enabled ? `OA AI · ${modelId}` : 'OA AI 연결 설정이 필요합니다.' : '분류 확정 후 각 그룹에서 AI 판정을 요청하세요.' : '사내 AI 미연결 · 확정 사례 참고 엔진'}</p>}</div>
         {production && group && data.can_review && <AiModelSelect ai={data.ai} connectionValue={connectionId} onConnectionChange={chooseConnection} value={modelId} onChange={setSelectedModel} disabled={!!busy || aiRunning} label="판정 AI 모델" />}

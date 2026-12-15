@@ -401,7 +401,7 @@ def create_app(*, auth_mode: AuthMode | None = None,
 
     app.include_router(create_bundle_router(authorized_actor, scoped_actor_type=ScopedActor))
     app.include_router(create_access_router(authenticated))
-    app.include_router(create_workbench_router(authorized_actor))
+    app.include_router(create_workbench_router(authorized_actor, authenticated))
     app.include_router(create_ai_credentials_router(authorized_actor))
     app.include_router(create_ai_connections_router(authorized_actor))
 

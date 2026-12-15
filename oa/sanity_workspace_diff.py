@@ -213,29 +213,67 @@ def compute_diff(
 
     # Per-group summary for current report's active partition (if any)
     by_group: dict[str, dict] = {}
+    eligible_carry_over_groups = 0
+    eligible_carry_over_records = 0
+    eligible_exact_groups = 0
+    eligible_exact_records = 0
     current_cluster, _ = WorkspaceClusteringStore(ws.db, ws=ws).current(report_id)
+    current_judgments = _baseline_judgments(ws.db, report_id) if current_cluster else {}
     if current_cluster and current_cluster.get("groups"):
         for grp in current_cluster["groups"]:
-            g_new = g_carried = 0
+            rids = grp.get("record_ids", [])
+            g_new = g_carried = g_exact = g_pattern = g_judged = 0
             prior_conclusions: Counter[str] = Counter()
             prior_sample = None
-            for rid in grp.get("record_ids", []):
+            for rid in rids:
                 info = record_status.get(rid)
                 if not info or info["status"] == "NEW":
                     g_new += 1
                 else:
                     g_carried += 1
+                    if info.get("match_kind") == "EXACT":
+                        g_exact += 1
+                    else:
+                        g_pattern += 1
                     prior = info.get("prior")
-                    if prior and prior.get("conclusion"):
+                    if prior and prior.get("conclusion") in ("PASS", "FAIL"):
+                        g_judged += 1
                         prior_conclusions[prior["conclusion"]] += 1
                         if prior_sample is None:
                             prior_sample = prior
+            unanimous = (
+                bool(rids)
+                and g_new == 0
+                and g_judged == len(rids)
+                and len(prior_conclusions) == 1
+            )
+            cur_j = current_judgments.get(grp["id"])
+            already_judged = bool(
+                cur_j
+                and cur_j.get("conclusion") in ("PASS", "FAIL")
+                and sorted(cur_j.get("record_ids") or []) == sorted(rids)
+            )
+            carry_pending = bool(unanimous and not already_judged)
+            carry_conclusion = next(iter(prior_conclusions)) if unanimous else None
+            carry_exact_only = bool(unanimous and g_exact == len(rids))
+            if carry_pending:
+                eligible_carry_over_groups += 1
+                eligible_carry_over_records += len(rids)
+                if carry_exact_only:
+                    eligible_exact_groups += 1
+                    eligible_exact_records += len(rids)
             by_group[grp["id"]] = {
                 "new_count": g_new,
                 "carried_over_count": g_carried,
+                "exact_count": g_exact,
+                "pattern_count": g_pattern,
                 "status": "NEW" if g_carried == 0 else "CARRIED_OVER" if g_new == 0 else "MIXED",
                 "prior_conclusions": dict(prior_conclusions),
                 "prior_sample": prior_sample,
+                "carry_over_eligible": unanimous,
+                "carry_over_pending": carry_pending,
+                "carry_over_exact_only": carry_exact_only,
+                "carry_over_conclusion": carry_conclusion,
             }
 
     by_rule = sorted(rule_stats.values(), key=lambda r: (-r["new"], -r["carried_over"], r["rule_code"]))
@@ -250,6 +288,10 @@ def compute_diff(
             "resolved": resolved_count,
             "exact_matches": exact_count,
             "pattern_matches": pattern_count,
+            "eligible_carry_over_groups": eligible_carry_over_groups,
+            "eligible_carry_over_records": eligible_carry_over_records,
+            "eligible_exact_groups": eligible_exact_groups,
+            "eligible_exact_records": eligible_exact_records,
         },
         "by_rule": by_rule,
         "by_group": by_group,
