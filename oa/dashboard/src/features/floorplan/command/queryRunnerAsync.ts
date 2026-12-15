@@ -894,7 +894,7 @@ async function runFlylinesQueryAsync(
     return {
       queryType: query.type,
       title: 'Data Flyline 연결',
-      summary: '현재 버전에 Connectivity 팩(DAFPCON1)이 업로드되지 않았습니다.',
+      summary: '현재 버전에 통합 Netlist 팩(DAFPNETL)이 업로드되지 않았습니다.',
       rows: [],
     }
   }

@@ -830,10 +830,10 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
         if has_connectivity is False and atype == "flyline.set_state" and act.get("enabled") is not False and not act.get("clear"):
             return {
                 "mode": "unsupported",
-                "reply": "현재 버전에 Connectivity 팩(DAFPCON1)이 없어 Data Flyline을 표시할 수 없습니다.",
+                "reply": "현재 버전에 Netlist 팩(DAFPNETL)이 없어 Data Flyline을 표시할 수 없습니다.",
                 "unsupported": {
                     "reason_code": "data_not_loaded",
-                    "missing_requirement": "Connectivity 팩(DAFPCON1)이 현재 버전에 업로드되지 않았습니다.",
+                    "missing_requirement": "통합 Netlist 팩(DAFPNETL)이 현재 버전에 업로드되지 않았습니다.",
                     "alternatives": [
                         {"label": "모듈 전체 색칠", "prompt": "모듈 전체 색칠해줘"},
                     ],

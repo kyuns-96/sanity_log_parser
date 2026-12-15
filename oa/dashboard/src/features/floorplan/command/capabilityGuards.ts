@@ -95,10 +95,10 @@ export function guardPlanCapabilities(
     if (!paneHasConnectivity && act.type === 'flyline.set_state' && act.enabled !== false && !act.clear) {
       return {
         mode: 'unsupported',
-        reply: '현재 버전에 Connectivity 팩(DAFPCON1)이 없어 Data Flyline을 표시할 수 없습니다.',
+        reply: '현재 버전에 통합 Netlist 팩(DAFPNETL)이 없어 Data Flyline을 표시할 수 없습니다.',
         unsupported: {
           reasonCode: 'data_not_loaded',
-          missingRequirement: '현재 버전에 DAFPCON1 Connectivity 팩이 업로드되지 않았습니다.',
+          missingRequirement: '현재 버전에 DAFPNETL Netlist 팩이 업로드되지 않았습니다.',
           alternatives: [
             { label: '모듈 전체 색칠', prompt: '모듈 전체 색칠해줘' },
           ],
