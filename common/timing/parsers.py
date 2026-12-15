@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from common.area_power.errors import DomainError
+from common.floorplan._rust_accel import get_rust_accel
 from common.timing.models import (
     ALLOWED_CHECK_TYPES,
     TimingDrvSummary,
@@ -143,6 +144,37 @@ def parse_qor_csv(data: bytes, *, default_unit: str = "ps") -> tuple[list[Timing
 
 def parse_endpoints_csv(data: bytes, *, default_unit: str = "ps", max_rows: int = 200_000) -> list[TimingEndpointRow]:
     """Parse canonical `timing_endpoints.csv[.gz]` into Tier 2 endpoint rows."""
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "parse_timing_endpoints_csv_rs"):
+        try:
+            raw_rows = rs_mod.parse_timing_endpoints_csv_rs(data, default_unit, int(max_rows))
+        except ValueError as exc:
+            msg = str(exc)
+            if "size limit" in msg.lower():
+                raise DomainError(msg, code="file_too_large", status_code=413) from exc
+            raise DomainError(msg, code="invalid_timing_input", status_code=422) from exc
+        return [
+            TimingEndpointRow.model_construct(
+                scenario=str(r[0])[:200] or "default",
+                check_type=r[1] if r[1] in ALLOWED_CHECK_TYPES else "setup",
+                path_group=str(r[2])[:160] or "reg2reg",
+                startpoint=str(r[3])[:1024] or "(input)",
+                endpoint=str(r[4])[:1024],
+                launch_clock=str(r[5])[:160],
+                capture_clock=str(r[6])[:160],
+                slack_ps=float(r[7]),
+                arrival_ps=float(r[8]),
+                required_ps=float(r[9]),
+                cell_delay_ps=float(r[10]),
+                net_delay_ps=float(r[11]),
+                skew_ps=float(r[12]),
+                uncertainty_ps=float(r[13]),
+                crpr_ps=float(r[14]),
+                logic_depth=min(65535, max(0, int(r[15]))),
+            )
+            for r in raw_rows
+        ]
+
     raw = _maybe_gunzip(data).decode("utf-8-sig")
     reader = csv.DictReader(io.StringIO(raw, newline=""))
     if not reader.fieldnames:
@@ -316,6 +348,55 @@ def parse_native_report_timing(
     max_traces: int = 500,
 ) -> tuple[list[TimingEndpointRow], list[TimingPathTrace]]:
     """Parse standard PrimeTime / ICC2 / Tempus `report_timing` output into Endpoints + Top-N Traces."""
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "parse_native_report_timing_rs"):
+        rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(text, scenario, time_unit, int(max_traces))
+        endpoints_rs = [
+            TimingEndpointRow.model_construct(
+                scenario=str(r[0])[:200] or "default",
+                check_type=r[1] if r[1] in ALLOWED_CHECK_TYPES else "setup",
+                path_group=str(r[2])[:160] or "reg2reg",
+                startpoint=str(r[3])[:1024] or "(input)",
+                endpoint=str(r[4])[:1024],
+                launch_clock=str(r[5])[:160],
+                capture_clock=str(r[6])[:160],
+                slack_ps=float(r[7]),
+                arrival_ps=float(r[8]),
+                required_ps=float(r[9]),
+                cell_delay_ps=float(r[10]),
+                net_delay_ps=float(r[11]),
+                skew_ps=float(r[12]),
+                uncertainty_ps=float(r[13]),
+                crpr_ps=float(r[14]),
+                logic_depth=min(65535, max(0, int(r[15]))),
+            )
+            for r in rs_eps
+        ]
+        traces_rs = [
+            TimingPathTrace.model_construct(
+                endpoint_index=int(ep_i),
+                stages=[
+                    TimingPathStage.model_construct(
+                        pin=str(st[0])[:1024],
+                        cell_ref=str(st[1])[:256],
+                        cell_delay_ps=float(st[2]),
+                        net_delay_ps=float(st[3]),
+                        arrival_ps=float(st[4]),
+                        tran_ps=float(st[5]),
+                        cap_ff=float(st[6]),
+                        fanout=min(65535, max(0, int(st[7]))),
+                        is_clock_path=bool(st[8]),
+                        is_rising=bool(st[9]),
+                        x_um=float(st[10]) if st[10] is not None else None,
+                        y_um=float(st[11]) if st[11] is not None else None,
+                    )
+                    for st in stages
+                ],
+            )
+            for ep_i, stages in rs_trs
+        ]
+        return endpoints_rs, traces_rs
+
     endpoints: list[TimingEndpointRow] = []
     traces: list[TimingPathTrace] = []
 

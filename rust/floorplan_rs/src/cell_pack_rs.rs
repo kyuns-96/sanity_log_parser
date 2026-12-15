@@ -18,6 +18,55 @@ fn bytes_to_u16_vec(b: &[u8]) -> Vec<u16> {
     out
 }
 
+pub(crate) fn encode_chunk_cell_only_pub(
+    xs: &[u16],
+    ys: &[u16],
+    sids: &[u16],
+    compress_level: u32,
+) -> Result<Vec<u8>, String> {
+    encode_chunk_cell_only(xs, ys, sids, compress_level)
+}
+
+pub(crate) fn encode_chunk_cell_and_pins_pub(
+    xs: &[u16],
+    ys: &[u16],
+    sids: &[u16],
+    tids: &[u16],
+    orients: &[u8],
+    compress_level: u32,
+) -> Result<(Vec<u8>, Vec<u8>, usize), String> {
+    encode_chunk_cell_and_pins(xs, ys, sids, tids, orients, compress_level)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_node_coverage_pub(
+    chunks: &[(i32, i32, &[u16], &[u16], &[u16])],
+    die_bbox_dbu: (i64, i64, i64, i64),
+    chunk_span_dbu: (i64, i64),
+    pos_quantum_dbu: i64,
+    size_table_dbu: &[(i64, i64)],
+    size_area_ratio: &[f64],
+    raster: (usize, usize),
+    compress_level: u32,
+    has_cell_kinds: bool,
+) -> Result<Option<(usize, usize, usize, usize, Vec<u8>)>, String> {
+    let owned: Vec<(i32, i32, Vec<u16>, Vec<u16>, Vec<u16>)> = chunks
+        .iter()
+        .map(|&(cx, cy, xs, ys, sids)| (cx, cy, xs.to_vec(), ys.to_vec(), sids.to_vec()))
+        .collect();
+    compute_node_coverage(
+        &owned,
+        die_bbox_dbu,
+        chunk_span_dbu,
+        pos_quantum_dbu,
+        size_table_dbu,
+        size_area_ratio,
+        raster,
+        compress_level,
+        has_cell_kinds,
+    )
+}
+
 fn encode_chunk_cell_only(xs: &[u16], ys: &[u16], sids: &[u16], compress_level: u32) -> Result<Vec<u8>, String> {
     let n = xs.len();
     if n == 0 {

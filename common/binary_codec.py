@@ -60,6 +60,15 @@ def read_bytes(view: memoryview, pos: int, *, max_shift: int = 70) -> tuple[byte
 
 
 def encode_front_coded(strings: Sequence[str]) -> bytes:
+    if len(strings) >= 64:
+        try:
+            from common.floorplan._rust_accel import get_rust_accel
+
+            rs_mod = get_rust_accel()
+            if rs_mod is not None and hasattr(rs_mod, "encode_front_coded_uvar_rs"):
+                return bytes(rs_mod.encode_front_coded_uvar_rs(list(strings)))
+        except Exception:
+            pass
     out = bytearray()
     prev = b""
     for s in strings:

@@ -14,10 +14,12 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import gzip
+import os
 from pathlib import Path
 import re
 from typing import Iterable
 
+from common.floorplan._rust_accel import get_rust_accel
 from .cell_meta import CellMetaLibrary, PinDirection
 
 
@@ -222,8 +224,8 @@ def _parse_port_header(mod: RawModule, header: str) -> None:
             mod.port_order.append(pname)
 
 
-def _parse_module_body(mod: RawModule, body: str) -> None:
-    for stmt in _split_statements(body):
+def _parse_module_statements(mod: RawModule, stmts: Iterable[str]) -> None:
+    for stmt in stmts:
         if stmt.startswith(("`", "parameter ", "localparam ", "defparam ", "specparam ")):
             continue
         dm = _DECL_RE.match(stmt)
@@ -281,6 +283,10 @@ def _parse_module_body(mod: RawModule, body: str) -> None:
                     if nm:
                         conns.append((normalize_identifier(nm.group(1)), nm.group(2).strip()))
             mod.instances.append(RawInstance(master=master, inst_name=inst_name, connections=conns))
+
+
+def _parse_module_body(mod: RawModule, body: str) -> None:
+    _parse_module_statements(mod, _split_statements(body))
 
 
 def parse_verilog_modules(text: str) -> dict[str, RawModule]:
@@ -552,16 +558,29 @@ def parse_verilog_files(
     cell_lib: CellMetaLibrary | None = None,
     *,
     top_module: str | None = None,
+    workers: int | None = None,
 ) -> ElaboratedNetlist:
+    path_list = [Path(p) for p in paths]
     merged: dict[str, RawModule] = {}
-    for raw_path in paths:
-        path = Path(raw_path)
-        if path.suffix.lower() == ".gz":
-            with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
-        else:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        merged.update(parse_verilog_modules(text))
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "prescan_verilog_files_rs") and path_list and all(p.is_file() for p in path_list):
+        eff_workers = min(workers or (os.cpu_count() or 4), 16)
+        raw_mods = rs_mod.prescan_verilog_files_rs([str(p) for p in path_list], eff_workers)
+        for mod_name, header, stmts in raw_mods:
+            norm_name = normalize_identifier(mod_name)
+            mod = RawModule(name=norm_name)
+            if header:
+                _parse_port_header(mod, header)
+            _parse_module_statements(mod, stmts)
+            merged[norm_name] = mod
+    else:
+        for path in path_list:
+            if path.suffix.lower() == ".gz":
+                with gzip.open(path, "rt", encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+            else:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            merged.update(parse_verilog_modules(text))
     return elaborate_verilog_modules(merged, cell_lib=cell_lib, top_module=top_module)
 
 

@@ -17,6 +17,7 @@ from array import array
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import os
 import struct
 import sys
 from typing import Any, Literal
@@ -31,7 +32,10 @@ from ._pack_common import (
     PACK_FRAME_HEADER_SIZE as CTS_PACK_HEADER_SIZE,
     PackFrameSpec,
     is_printable_ascii as _is_printable,
+    pack_blocks_into_cdc_parts,
+    should_cut_cdc_item,
 )
+from ._rust_accel import get_rust_accel
 
 CTS_PACK_MAGIC = b"DAFPCTS1"
 
@@ -344,7 +348,7 @@ class CtsPackIndex(BaseModel):
     bounds: list[CtsBoundSummary] = Field(default_factory=list, max_length=1000)
     macro_sinks: list[CtsMacroSink] = Field(default_factory=list, max_length=4000)
     blocks: list[CtsPackBlockRef] = Field(default_factory=list, max_length=4096)
-    parts: list[CtsPackPartRef] = Field(default_factory=list, max_length=256)
+    parts: list[CtsPackPartRef] = Field(default_factory=list, max_length=1024)
     totals: CtsPackTotals
 
     @model_validator(mode="after")
@@ -656,36 +660,47 @@ def build_cts_pack_artifacts(
     unique_sink_count: int | None = None,
     unique_macro_sink_count: int | None = None,
     unique_oob_sinks: int | None = None,
+    workers: int | None = None,
 ) -> BuiltCtsPack:
-    """Assemble validated `DAFPCTS1` v1 index + data part artifacts (each <= 3.5 MiB)."""
+    """Assemble validated `DAFPCTS1` v1 index + per-clock CDC CAS data part artifacts (each <= 3.5 MiB)."""
     explicit_pid = (pack_id or "").strip() or None
-    blocks_meta: list[CtsPackBlockRef] = []
-    part_bodies: list[bytearray] = [bytearray()]
-    uncompressed_total = 0
+    _CTS_CDC_MIN = 4_096
+    _CTS_CDC_TARGET = 12_288
+    _CTS_CDC_MAX = 32_768
 
-    def _append_block(kind: Literal["nodes", "sinks", "routes", "sink_names"], comp: bytes, item_count: int) -> None:
-        if len(comp) > MAX_CTS_PACK_BODY_BYTES:
-            raise DomainError(
-                f"Single CTS {kind} block exceeds 3.5 MiB limit ({len(comp)} bytes).",
-                code="cts_pack_too_large",
-                status_code=413,
-            )
-        cur = part_bodies[-1]
-        if cur and len(cur) + len(comp) > MAX_CTS_PACK_BODY_BYTES:
-            cur = bytearray()
-            part_bodies.append(cur)
-        part_no = len(part_bodies) - 1
-        off = len(cur)
-        cur.extend(comp)
-        blocks_meta.append(CtsPackBlockRef(kind=kind, part_no=part_no, offset=off, length=len(comp), item_count=item_count))
+    def _cdc_partition_by_clock(
+        rows: list[Any],
+        *,
+        clock_idx: int,
+        key_fn: Any,
+        max_items: int = _CTS_CDC_MAX,
+    ) -> list[tuple[int, int, int]]:
+        """Return `(clock_id, start, end)` slices isolated per `clock_id` with deterministic CDC boundaries."""
+        n = len(rows)
+        if n == 0:
+            return []
+        out: list[tuple[int, int, int]] = []
+        cur_clk = rows[0][clock_idx]
+        cur_start = 0
+        for i in range(1, n):
+            r = rows[i]
+            clk = r[clock_idx]
+            cur_len = i - cur_start
+            if clk != cur_clk or should_cut_cdc_item(key_fn(r), cur_len, _CTS_CDC_MIN, _CTS_CDC_TARGET, max_items):
+                out.append((cur_clk, cur_start, i))
+                cur_clk = clk
+                cur_start = i
+        out.append((cur_clk, cur_start, n))
+        return out
 
-    # Sort for maximum zlib locality before chunking
+    # Sort for maximum zlib locality and deterministic per-clock CDC boundaries
     sorted_nodes = sorted(node_rows, key=lambda r: (r[4], r[11], r[1], r[0]))
-    for i in range(0, len(sorted_nodes), MAX_CTS_BLOCK_ITEMS):
-        chunk = sorted_nodes[i : i + MAX_CTS_BLOCK_ITEMS]
-        comp, raw_len = encode_cts_nodes_block(chunk)
-        uncompressed_total += raw_len
-        _append_block("nodes", comp, len(chunk))
+    node_slices = _cdc_partition_by_clock(
+        sorted_nodes,
+        clock_idx=4,
+        key_fn=lambda r: f"n:{r[4]}:{r[6]}:{r[7]}:{r[11]}".encode("ascii"),
+    )
+    node_chunks = [sorted_nodes[s:e] for _, s, e in node_slices]
 
     if sink_names is not None:
         if len(sink_names) != len(sink_rows):
@@ -709,48 +724,114 @@ def build_cts_pack_artifacts(
         sorted_sinks = sorted(sink_rows, key=lambda r: (r[2], r[0], r[9], r[8]))
         sorted_sink_names = []
 
-    for i in range(0, len(sorted_sinks), MAX_CTS_BLOCK_ITEMS):
-        chunk = sorted_sinks[i : i + MAX_CTS_BLOCK_ITEMS]
-        comp, raw_len = encode_cts_sinks_block(chunk)
-        uncompressed_total += raw_len
-        _append_block("sinks", comp, len(chunk))
-
     if has_any_sink_name:
-        name_chunk: list[str] = []
-        raw_est = 4
-        for nm in sorted_sink_names:
-            est_entry = 4 + len(nm)
-            if name_chunk and (
-                len(name_chunk) >= MAX_CTS_BLOCK_ITEMS
-                or raw_est + est_entry > TARGET_RAW_BYTES_PER_SINK_NAME_BLOCK
-            ):
-                comp, raw_len = encode_cts_sink_names_block(name_chunk)
-                uncompressed_total += raw_len
-                _append_block("sink_names", comp, len(name_chunk))
-                name_chunk = []
-                raw_est = 4
-            name_chunk.append(nm)
-            raw_est += est_entry
-        if name_chunk:
-            comp, raw_len = encode_cts_sink_names_block(name_chunk)
-            uncompressed_total += raw_len
-            _append_block("sink_names", comp, len(name_chunk))
+        # Partition sinks & sink_names together per clock_id using sink_name CDC key so both stay 1:1 aligned
+        sink_slices: list[tuple[int, int, int]] = []
+        if sorted_sinks:
+            cur_clk = sorted_sinks[0][2]
+            cur_start = 0
+            cur_name_raw = 4 + 4 + len(sorted_sink_names[0])
+            for i in range(1, len(sorted_sinks)):
+                clk = sorted_sinks[i][2]
+                cur_len = i - cur_start
+                est = 4 + len(sorted_sink_names[i])
+                key_b = sorted_sink_names[i].encode("utf-8") if sorted_sink_names[i] else f"s:{clk}:{sorted_sinks[i][4]}:{sorted_sinks[i][5]}".encode("ascii")
+                if (
+                    clk != cur_clk
+                    or cur_name_raw + est > TARGET_RAW_BYTES_PER_SINK_NAME_BLOCK
+                    or should_cut_cdc_item(key_b, cur_len, _CTS_CDC_MIN, _CTS_CDC_TARGET, _CTS_CDC_MAX)
+                ):
+                    sink_slices.append((cur_clk, cur_start, i))
+                    cur_clk = clk
+                    cur_start = i
+                    cur_name_raw = 4
+                cur_name_raw += est
+            sink_slices.append((cur_clk, cur_start, len(sorted_sinks)))
+        sink_chunks = [sorted_sinks[s:e] for _, s, e in sink_slices]
+        sink_name_chunks = [sorted_sink_names[s:e] for _, s, e in sink_slices]
+    else:
+        sink_slices = _cdc_partition_by_clock(
+            sorted_sinks,
+            clock_idx=2,
+            key_fn=lambda r: f"s:{r[2]}:{r[4]}:{r[5]}:{r[9]}".encode("ascii"),
+        )
+        sink_chunks = [sorted_sinks[s:e] for _, s, e in sink_slices]
+        sink_name_chunks = []
 
     sorted_routes = sorted(route_rows, key=lambda r: (r[0], r[6], r[5], r[8], r[1], r[2]))
-    for i in range(0, len(sorted_routes), MAX_CTS_BLOCK_ITEMS):
-        chunk = sorted_routes[i : i + MAX_CTS_BLOCK_ITEMS]
-        comp, raw_len = encode_cts_routes_block(chunk)
-        uncompressed_total += raw_len
-        _append_block("routes", comp, len(chunk))
+    route_slices = _cdc_partition_by_clock(
+        sorted_routes,
+        clock_idx=0,
+        key_fn=lambda r: f"r:{r[0]}:{r[6]}:{r[1]}:{r[2]}:{r[3]}:{r[4]}".encode("ascii"),
+    )
+    route_chunks = [sorted_routes[s:e] for _, s, e in route_slices]
+
+    # Parallel block encoding via Rust Rayon (transparent Python fallback)
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "encode_cts_blocks_rs"):
+        eff_workers = min(workers or (os.cpu_count() or 4), 16)
+        enc_nodes, enc_sinks, enc_snames, enc_routes = rs_mod.encode_cts_blocks_rs(
+            node_chunks,
+            sink_chunks,
+            sink_name_chunks,
+            route_chunks,
+            6,
+            eff_workers,
+        )
+    else:
+        enc_nodes = [encode_cts_nodes_block(ch) for ch in node_chunks]
+        enc_sinks = [encode_cts_sinks_block(ch) for ch in sink_chunks]
+        enc_snames = [encode_cts_sink_names_block(ch) for ch in sink_name_chunks]
+        enc_routes = [encode_cts_routes_block(ch) for ch in route_chunks]
+
+    # Collect (kind, clock_id, block_idx_in_kind, comp_bytes, item_count)
+    staged: list[tuple[Literal["nodes", "sinks", "routes", "sink_names"], int, int, bytes, int]] = []
+    uncompressed_total = 0
+    for idx, ((comp, raw_len), (clk, s, e)) in enumerate(zip(enc_nodes, node_slices)):
+        cb = bytes(comp)
+        if len(cb) > MAX_CTS_PACK_BODY_BYTES:
+            raise DomainError(f"Single CTS nodes block exceeds 3.5 MiB limit ({len(cb)} bytes).", code="cts_pack_too_large", status_code=413)
+        uncompressed_total += int(raw_len)
+        staged.append(("nodes", clk, idx, cb, e - s))
+    for idx, ((comp, raw_len), (clk, s, e)) in enumerate(zip(enc_sinks, sink_slices)):
+        cb = bytes(comp)
+        if len(cb) > MAX_CTS_PACK_BODY_BYTES:
+            raise DomainError(f"Single CTS sinks block exceeds 3.5 MiB limit ({len(cb)} bytes).", code="cts_pack_too_large", status_code=413)
+        uncompressed_total += int(raw_len)
+        staged.append(("sinks", clk, idx, cb, e - s))
+    for idx, ((comp, raw_len), (clk, s, e)) in enumerate(zip(enc_snames, sink_slices)):
+        cb = bytes(comp)
+        if len(cb) > MAX_CTS_PACK_BODY_BYTES:
+            raise DomainError(f"Single CTS sink_names block exceeds 3.5 MiB limit ({len(cb)} bytes).", code="cts_pack_too_large", status_code=413)
+        uncompressed_total += int(raw_len)
+        staged.append(("sink_names", clk, idx, cb, e - s))
+    for idx, ((comp, raw_len), (clk, s, e)) in enumerate(zip(enc_routes, route_slices)):
+        cb = bytes(comp)
+        if len(cb) > MAX_CTS_PACK_BODY_BYTES:
+            raise DomainError(f"Single CTS routes block exceeds 3.5 MiB limit ({len(cb)} bytes).", code="cts_pack_too_large", status_code=413)
+        uncompressed_total += int(raw_len)
+        staged.append(("routes", clk, idx, cb, e - s))
+
+    # Pack into per-clock CDC CAS parts (1 block = 1 CAS part when <= 1024 blocks so untouched clocks reuse 100%)
+    blocks_meta: list[CtsPackBlockRef] = []
+    part_bodies: list[bytes] = []
+    if len(staged) <= 1024:
+        for pno, (kind, _clk, _bi, cb, cnt) in enumerate(staged):
+            part_bodies.append(cb)
+            blocks_meta.append(CtsPackBlockRef(kind=kind, part_no=pno, offset=0, length=len(cb), item_count=cnt))
+    else:
+        locs, part_bodies = pack_blocks_into_cdc_parts(
+            [(f"{kind}:{clk}", f"{kind}:{clk}:{bi}", cb) for kind, clk, bi, cb, _cnt in staged],
+            max_part_body_bytes=MAX_CTS_PACK_BODY_BYTES,
+            max_parts=1024,
+        )
+        for (kind, _clk, _bi, _cb, cnt), (pno, off, blen) in zip(staged, locs):
+            blocks_meta.append(CtsPackBlockRef(kind=kind, part_no=pno, offset=off, length=blen, item_count=cnt))
 
     parts_framed: list[tuple[int, bytes, str]] = []
     part_refs: list[CtsPackPartRef] = []
-    for pno, body_ba in enumerate(part_bodies):
-        if not body_ba:
-            if pno == 0 and len(part_bodies) == 1 and not blocks_meta:
-                continue
-            continue
-        framed = pack_cts_frame(CTS_ARTIFACT_TYPE_PART, bytes(body_ba))
+    for pno, body_b in enumerate(part_bodies):
+        framed = pack_cts_frame(CTS_ARTIFACT_TYPE_PART, body_b)
         sha = sha256(framed).hexdigest()
         parts_framed.append((pno, framed, sha))
         part_refs.append(CtsPackPartRef(part_no=pno, sha256=sha, byte_length=len(framed)))

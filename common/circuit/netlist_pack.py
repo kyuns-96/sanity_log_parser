@@ -30,6 +30,7 @@ import fnmatch
 from hashlib import blake2b, sha256
 import json
 import math
+import os
 import struct
 import sys
 from typing import Any, Callable, Literal, Sequence
@@ -42,7 +43,9 @@ from common.floorplan._pack_common import (
     decode_uvarints as _decode_uvarints,
     encode_svarints as _encode_svarints,
     encode_uvarints as _encode_uvarints,
+    should_cut_cdc_item,
 )
+from common.floorplan._rust_accel import get_rust_accel
 from common.floorplan.cts_pack import dequantize_coord_u16, quantize_coord_u16
 from .cell_meta import (
     CODE_TO_LOGIC_KIND,
@@ -784,12 +787,45 @@ def _pack_part_frame(kind: Literal["meta", "cdc_chunk", "orphans"], chunk_index:
     return ref, frame
 
 
+def _pack_orphan_rows_cdc(
+    orphan_rows: list[list[Any]],
+    parts_refs: list[NetlistPartRef],
+    part_frames: list[bytes],
+) -> None:
+    """Pack orphan instance rows into ECO-stable CDC chunks (<= 4096 rows per chunk)."""
+    if not orphan_rows:
+        return
+    if len(orphan_rows) <= 4096:
+        orph_raw = json.dumps(orphan_rows, separators=(",", ":")).encode("utf-8")
+        oref, oframe = _pack_part_frame("orphans", 0, len(parts_refs), orph_raw)
+        parts_refs.append(oref)
+        part_frames.append(oframe)
+        return
+    chunk_idx = 0
+    cur: list[list[Any]] = []
+    for row in orphan_rows:
+        if cur and should_cut_cdc_item(str(row[0]).encode("utf-8"), len(cur), 1024, 2048, 4096):
+            orph_raw = json.dumps(cur, separators=(",", ":")).encode("utf-8")
+            oref, oframe = _pack_part_frame("orphans", chunk_idx, len(parts_refs), orph_raw)
+            parts_refs.append(oref)
+            part_frames.append(oframe)
+            chunk_idx += 1
+            cur = []
+        cur.append(row)
+    if cur:
+        orph_raw = json.dumps(cur, separators=(",", ":")).encode("utf-8")
+        oref, oframe = _pack_part_frame("orphans", chunk_idx, len(parts_refs), orph_raw)
+        parts_refs.append(oref)
+        part_frames.append(oframe)
+
+
 def build_netlist_pack(
     netlist: ElaboratedNetlist,
     *,
     pack_id: str,
     design_stage: str = "",
     source_label: str = "",
+    workers: int | None = None,
 ) -> tuple[bytes, list[bytes], NetlistPackIndex]:
     """Encode an `ElaboratedNetlist` (Verilog or DEF+LEF) into framed `DAFPNETL` v2 CDC/CAS pack."""
     sorted_insts = sorted(netlist.instances, key=lambda inst: inst.inst_name)
@@ -914,51 +950,92 @@ def build_netlist_pack(
     parts_refs.append(mref)
     part_frames.append(mframe)
 
-    # Parts 1..K: CDC chunks over canonically sorted nets
-    cdc_idx = 0
-    cur_batch: list[tuple[str, int, list[tuple[str, str, int, int, int]]]] = []
-    cur_est_bytes = 0
-
-    def _flush_cdc() -> None:
-        nonlocal cdc_idx, cur_batch, cur_est_bytes
-        if not cur_batch:
-            return
-        raw_chunk = _encode_cdc_chunk(
-            cur_batch,
-            inst_by_name,
-            has_coords=has_coords,
-            has_pin_offsets=has_pin_offsets,
-            die_bbox_um=die_bbox,
-            inst_coords_um=netlist.inst_coords_um,
+    # Parts 1..K: CDC chunks over canonically sorted nets (Rust Rayon or Python fallback)
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "encode_netlist_cdc_chunks_rs") and sorted_net_names:
+        eff_workers = min(workers or (os.cpu_count() or 4), 16)
+        rs_nets: list[tuple[str, int, list[tuple[str, str, int, int, int]]]] = []
+        for nm in sorted_net_names:
+            cval = netlist.net_constants.get(nm, -1)
+            const_bits = 1 if cval == 0 else (2 if cval == 1 else 0)
+            nflag = (NET_FLAG_CLOCK if nm in clock_nets else 0) | (const_bits << NET_FLAG_CONST_SHIFT)
+            rs_nets.append((nm, nflag, net_conns[nm]))
+        rs_inst_meta: dict[str, tuple[str, int, float, float]] = {}
+        for iname in connected_insts:
+            ei = inst_by_name.get(iname)
+            mname = ei.master if ei is not None else "UNKNOWN"
+            lk_c = LOGIC_KIND_TO_CODE.get(ei.logic_kind, 0) if ei is not None else 0
+            cx, cy = netlist.inst_coords_um.get(iname, (0.0, 0.0)) if has_coords else (0.0, 0.0)
+            rs_inst_meta[iname] = (mname, lk_c, float(cx), float(cy))
+        rs_chunks = rs_mod.encode_netlist_cdc_chunks_rs(
+            rs_nets,
+            rs_inst_meta,
+            bool(has_coords),
+            bool(has_pin_offsets),
+            die_bbox if die_bbox is not None else (0.0, 0.0, 1.0, 1.0),
+            eff_workers,
         )
-        cref, cframe = _pack_part_frame(
-            "cdc_chunk",
-            cdc_idx,
-            len(parts_refs),
-            raw_chunk,
-            net_count=len(cur_batch),
-            first_net=cur_batch[0][0],
-            last_net=cur_batch[-1][0],
-        )
-        parts_refs.append(cref)
-        part_frames.append(cframe)
-        cdc_idx += 1
-        cur_batch = []
+        for cidx, framed_b, sha_s, raw_len, ncnt, fnm, lnm in rs_chunks:
+            fb = bytes(framed_b)
+            parts_refs.append(
+                NetlistPartRef(
+                    part_no=len(parts_refs),
+                    kind="cdc_chunk",
+                    chunk_index=int(cidx),
+                    sha256=str(sha_s),
+                    byte_length=len(fb),
+                    raw_byte_length=int(raw_len),
+                    net_count=int(ncnt),
+                    first_net=str(fnm)[:256],
+                    last_net=str(lnm)[:256],
+                )
+            )
+            part_frames.append(fb)
+    else:
+        cdc_idx = 0
+        cur_batch: list[tuple[str, int, list[tuple[str, str, int, int, int]]]] = []
         cur_est_bytes = 0
 
-    for nm in sorted_net_names:
-        conns = net_conns[nm]
-        cval = netlist.net_constants.get(nm, -1)
-        const_bits = 1 if cval == 0 else (2 if cval == 1 else 0)
-        nflag = (NET_FLAG_CLOCK if nm in clock_nets else 0) | (const_bits << NET_FLAG_CONST_SHIFT)
-        est = 28 + len(nm) + len(conns) * 28
-        if cur_batch and (cur_est_bytes + est > CDC_MAX_CHUNK_RAW_BYTES or _should_cut_netlist_chunk(nm, cur_est_bytes)):
-            _flush_cdc()
-        cur_batch.append((nm, nflag, conns))
-        cur_est_bytes += est
-    _flush_cdc()
+        def _flush_cdc() -> None:
+            nonlocal cdc_idx, cur_batch, cur_est_bytes
+            if not cur_batch:
+                return
+            raw_chunk = _encode_cdc_chunk(
+                cur_batch,
+                inst_by_name,
+                has_coords=has_coords,
+                has_pin_offsets=has_pin_offsets,
+                die_bbox_um=die_bbox,
+                inst_coords_um=netlist.inst_coords_um,
+            )
+            cref, cframe = _pack_part_frame(
+                "cdc_chunk",
+                cdc_idx,
+                len(parts_refs),
+                raw_chunk,
+                net_count=len(cur_batch),
+                first_net=cur_batch[0][0],
+                last_net=cur_batch[-1][0],
+            )
+            parts_refs.append(cref)
+            part_frames.append(cframe)
+            cdc_idx += 1
+            cur_batch = []
+            cur_est_bytes = 0
 
-    # Optional `orphans` part if there are instances with zero pin connections
+        for nm in sorted_net_names:
+            conns = net_conns[nm]
+            cval = netlist.net_constants.get(nm, -1)
+            const_bits = 1 if cval == 0 else (2 if cval == 1 else 0)
+            nflag = (NET_FLAG_CLOCK if nm in clock_nets else 0) | (const_bits << NET_FLAG_CONST_SHIFT)
+            est = 28 + len(nm) + len(conns) * 28
+            if cur_batch and (cur_est_bytes + est > CDC_MAX_CHUNK_RAW_BYTES or _should_cut_netlist_chunk(nm, cur_est_bytes)):
+                _flush_cdc()
+            cur_batch.append((nm, nflag, conns))
+            cur_est_bytes += est
+        _flush_cdc()
+
+    # Optional `orphans` part(s) with CDC chunking when large
     orphan_insts = [inst for inst in sorted_insts if inst.inst_name not in connected_insts]
     if orphan_insts:
         orphan_rows = []
@@ -968,16 +1045,104 @@ def build_netlist_pack(
                 cx, cy = netlist.inst_coords_um.get(ei.inst_name, (0.0, 0.0))
                 row.extend([round(float(cx), 3), round(float(cy), 3)])
             orphan_rows.append(row)
-        orph_raw = json.dumps(orphan_rows, separators=(",", ":")).encode("utf-8")
-        oref, oframe = _pack_part_frame("orphans", 0, len(parts_refs), orph_raw)
-        parts_refs.append(oref)
-        part_frames.append(oframe)
+        _pack_orphan_rows_cdc(orphan_rows, parts_refs, part_frames)
 
     index = NetlistPackIndex(
         pack_id=pack_id,
         design_stage=design_stage,
         source_label=source_label,
         die_bbox_um=die_bbox,
+        summary=summary,
+        parts=parts_refs,
+    )
+    index_body = zlib.compress(index.model_dump_json().encode("utf-8"), level=6)
+    index_frame = pack_netlist_frame(NETLIST_ARTIFACT_TYPE_INDEX, index_body)
+    return index_frame, part_frames, index
+
+
+def assemble_netlist_pack_from_rust(
+    rs_out: dict[str, Any],
+    *,
+    pack_id: str,
+    design_stage: str = "",
+    source_label: str = "",
+) -> tuple[bytes, list[bytes], NetlistPackIndex]:
+    """Wrap pre-encoded Rust `build_def_netlist_pack_rs` CDC parts into `(index_frame, part_frames, index)`."""
+    has_coords = bool(rs_out["has_coords"])
+    die_bbox = tuple(float(v) for v in rs_out["die_bbox_um"]) if rs_out.get("die_bbox_um") is not None else None
+    top_module = str(rs_out["top_module"])
+    summary = NetlistPackSummary(
+        top_module=top_module,
+        source_kind="def",
+        has_coords=has_coords,
+        instance_count=int(rs_out["instance_count"]),
+        net_count=int(rs_out["net_count"]),
+        port_count=int(rs_out["port_count"]),
+        pin_connection_count=int(rs_out["pin_connection_count"]),
+        logic_kind_counts={str(k): int(v) for k, v in rs_out["logic_kind_counts"]},
+        top_hierarchies=[{"hierarchy": str(h), "instance_count": int(c)} for h, c in rs_out["top_hierarchies"]],
+        top_masters=[{"master": str(m), "count": int(c)} for m, c in rs_out["top_masters"]],
+        high_fanout_nets=[{"net": str(nm), "fanout": int(fo), "drivers": int(dr)} for nm, fo, dr in rs_out["high_fanout_nets"]],
+        floating_net_count=int(rs_out["floating_net_count"]),
+        constant_net_count=0,
+    )
+    parts_refs: list[NetlistPartRef] = []
+    part_frames: list[bytes] = []
+
+    ports_meta: list[list[Any]] = []
+    for pname, pdir_c, nname, px, py in rs_out["ports_meta"]:
+        row: list[Any] = [str(pname), int(pdir_c), str(nname)]
+        if has_coords:
+            row.append(round(float(px), 3))
+            row.append(round(float(py), 3))
+        ports_meta.append(row)
+    meta_raw = json.dumps(
+        {
+            "top_module": top_module,
+            "source_kind": "def",
+            "has_coords": has_coords,
+            "die_bbox_um": list(die_bbox) if die_bbox is not None else None,
+            "ports": ports_meta,
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    mref, mframe = _pack_part_frame("meta", 0, 0, meta_raw)
+    parts_refs.append(mref)
+    part_frames.append(mframe)
+
+    for _kind, cidx, framed_b, sha_s, raw_len, ncnt, fnm, lnm in rs_out["cdc_parts"]:
+        fb = bytes(framed_b)
+        parts_refs.append(
+            NetlistPartRef(
+                part_no=len(parts_refs),
+                kind="cdc_chunk",
+                chunk_index=int(cidx),
+                sha256=str(sha_s),
+                byte_length=len(fb),
+                raw_byte_length=int(raw_len),
+                net_count=int(ncnt),
+                first_net=str(fnm)[:256],
+                last_net=str(lnm)[:256],
+            )
+        )
+        part_frames.append(fb)
+
+    raw_orphans = rs_out.get("orphan_rows") or []
+    if raw_orphans:
+        orphan_rows: list[list[Any]] = []
+        for iname, mname, lk_c, cx, cy in raw_orphans:
+            orow: list[Any] = [str(iname), str(mname), int(lk_c)]
+            if has_coords:
+                orow.append(round(float(cx), 3))
+                orow.append(round(float(cy), 3))
+            orphan_rows.append(orow)
+        _pack_orphan_rows_cdc(orphan_rows, parts_refs, part_frames)
+
+    index = NetlistPackIndex(
+        pack_id=pack_id,
+        design_stage=design_stage,
+        source_label=source_label,
+        die_bbox_um=die_bbox,  # type: ignore[arg-type]
         summary=summary,
         parts=parts_refs,
     )

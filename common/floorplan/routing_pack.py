@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import os
 from typing import Literal
 from uuid import UUID
 import zlib
@@ -27,6 +28,7 @@ from ._pack_common import (
     PackFrameSpec,
     is_printable_ascii as _is_printable,
 )
+from ._rust_accel import get_rust_accel
 
 ROUTING_PACK_MAGIC = b"DAFPRTG1"
 
@@ -247,19 +249,43 @@ def build_routing_pack_artifacts(
     raw_layers: list[RawRoutingLayerGrid],
     design_stage: str | None = None,
     pack_id: str | None = None,
+    workers: int | None = None,
 ) -> BuiltRoutingPack:
-    """Assemble validated `DAFPRTG1` v1 index + data part artifacts (each <= 3.5 MiB)."""
+    """Assemble validated `DAFPRTG1` v1 index + 1-layer-per-CAS-part artifacts (each <= 3.5 MiB)."""
     explicit_pid = (pack_id or "").strip() or None
     x0, y0, x1, y1 = die_bbox_um
     bin_um_w = round(max(1e-6, (x1 - x0) / max(1, grid_cols)), 4)
     bin_um_h = round(max(1e-6, (y1 - y0) / max(1, grid_rows)), 4)
 
-    part_bodies: list[bytearray] = [bytearray()]
+    capped_layers = raw_layers[:64]
+    rs_mod = get_rust_accel()
+    encoded_layers: list[tuple[bytes, int, float, int, int, int]]
+    if rs_mod is not None and hasattr(rs_mod, "encode_routing_layers_rs") and capped_layers:
+        eff_workers = min(workers or (os.cpu_count() or 4), 16)
+        rs_res = rs_mod.encode_routing_layers_rs(
+            [bytes(rl.grid_u8) for rl in capped_layers],
+            grid_cols,
+            grid_rows,
+            6,
+            eff_workers,
+        )
+        encoded_layers = [
+            (bytes(c), int(pk), float(mn), int(p95), int(hot), int(ovf))
+            for c, pk, mn, p95, hot, ovf in rs_res
+        ]
+    else:
+        encoded_layers = [
+            (encode_routing_layer_u8(rl.grid_u8, grid_cols, grid_rows), *compute_u8_grid_stats(rl.grid_u8))
+            for rl in capped_layers
+        ]
+
+    # 1 layer = 1 CAS part so untouched metal layers deduplicate 100% across metal ECOs!
+    parts_framed: list[tuple[int, bytes, str]] = []
+    part_refs: list[RoutingPackPartRef] = []
     layer_summaries: list[RoutingLayerSummary] = []
     uncompressed_total = 0
 
-    for idx, rl in enumerate(raw_layers[:64]):
-        comp = encode_routing_layer_u8(rl.grid_u8, grid_cols, grid_rows)
+    for idx, (rl, (comp, peak, mean, p95, hotspot, overflow)) in enumerate(zip(capped_layers, encoded_layers)):
         uncompressed_total += len(rl.grid_u8)
         if len(comp) > MAX_ROUTING_PACK_BODY_BYTES:
             raise DomainError(
@@ -267,14 +293,11 @@ def build_routing_pack_artifacts(
                 code="routing_pack_too_large",
                 status_code=413,
             )
-        cur = part_bodies[-1]
-        if cur and len(cur) + len(comp) > MAX_ROUTING_PACK_BODY_BYTES:
-            cur = bytearray()
-            part_bodies.append(cur)
-        part_no = len(part_bodies) - 1
-        off = len(cur)
-        cur.extend(comp)
-        peak, mean, p95, hotspot, overflow = compute_u8_grid_stats(rl.grid_u8)
+        part_no = len(parts_framed)
+        framed = pack_routing_frame(ROUTING_ARTIFACT_TYPE_PART, comp)
+        sha = sha256(framed).hexdigest()
+        parts_framed.append((part_no, framed, sha))
+        part_refs.append(RoutingPackPartRef(part_no=part_no, sha256=sha, byte_length=len(framed)))
         layer_summaries.append(RoutingLayerSummary(
             id=idx,
             name=rl.name[:64],
@@ -289,20 +312,10 @@ def build_routing_pack_artifacts(
             hotspot_bins=hotspot,
             overflow_bins=overflow,
             part_no=part_no,
-            offset=off,
+            offset=0,
             length=len(comp),
             encoding="delta_zlib_u8",
         ))
-
-    parts_framed: list[tuple[int, bytes, str]] = []
-    part_refs: list[RoutingPackPartRef] = []
-    for pno, body_ba in enumerate(part_bodies):
-        if not body_ba:
-            continue
-        framed = pack_routing_frame(ROUTING_ARTIFACT_TYPE_PART, bytes(body_ba))
-        sha = sha256(framed).hexdigest()
-        parts_framed.append((pno, framed, sha))
-        part_refs.append(RoutingPackPartRef(part_no=pno, sha256=sha, byte_length=len(framed)))
 
     metal_layers = [l for l in layer_summaries if l.kind == "metal"]
     all_layer = next((l for l in layer_summaries if l.kind == "all"), None)

@@ -38,7 +38,9 @@ from ._pack_common import (
     encode_svarints as _encode_svarints,
     encode_uvarints as _encode_uvarints,
     is_printable_ascii as _is_printable_text,
+    pack_blocks_into_cdc_parts,
 )
+from ._rust_accel import get_rust_accel
 
 PIN_PACK_MAGIC = b"DAFPPIN1"
 
@@ -281,16 +283,33 @@ def build_canonical_pin_templates(
     lef_macros: dict[str, dict[str, Any]],
     *,
     dbu: int,
+    seed_core_masters: bool = False,
 ) -> tuple[list[str], int, list[_CanonTemplate], dict[str, int]]:
     """Canonicalize & deduplicate LEF pin geometries across `used_masters` with zero master-name leakage.
 
     Identical-footprint Vth/drive variants merge into ONE anonymous `template_id`.
+    When `seed_core_masters=True`, all LEF `CLASS CORE` masters are seeded first in deterministic
+    canonical order before any non-CORE Hard Macro masters so ECO std-cell additions NEVER shift
+    existing `template_id`s across CAS parts.
     Returns `(pin_layers, coord_gcd_dbu, canonical_templates_dbu, master_to_template_id)`.
     """
+    used_set = {m for m in used_masters if m}
+    core_masters: list[str] = []
+    extra_masters: list[str] = []
+    if seed_core_masters:
+        for m, info in lef_macros.items():
+            if str(info.get("class") or "CORE").upper() == "CORE" and info.get("pin_shapes"):
+                core_masters.append(m)
+        core_masters.sort()
+        core_set = set(core_masters)
+        extra_masters = sorted(m for m in used_set if m not in core_set)
+        layer_scan_masters = core_masters + extra_masters
+    else:
+        layer_scan_masters = sorted(used_set)
+
     layer_names_set: set[str] = set()
-    used_unique = sorted({m for m in used_masters if m})
-    for m in used_unique:
-        info = lef_macros.get(m)
+    layer_src = lef_macros.values() if seed_core_masters else (lef_macros.get(m) for m in layer_scan_masters)
+    for info in layer_src:
         if not info:
             continue
         for _pname, _dcode, _ucode, layer_groups in info.get("pin_shapes") or ():
@@ -301,61 +320,77 @@ def build_canonical_pin_templates(
     pin_layers = sorted(layer_names_set, key=_natural_layer_sort_key)[:MAX_PIN_LAYERS]
     layer_to_idx = {nm: i for i, nm in enumerate(pin_layers)}
 
-    template_key_to_masters: dict[_CanonTemplate, list[str]] = {}
-    for m in used_unique:
-        info = lef_macros.get(m)
-        if not info:
-            continue
-        raw_pins = info.get("pin_shapes")
-        if not raw_pins:
-            continue
-        w_dbu = max(1, int(round(float(info.get("width") or 0.0) * dbu)))
-        h_dbu = max(1, int(round(float(info.get("height") or 0.0) * dbu)))
-        canon_pins: list[_CanonPin] = []
-        for pname, dcode, ucode, layer_groups in raw_pins:
-            clean_pname = str(pname).strip()[:256]
-            if not clean_pname or not _is_printable_text(clean_pname):
+    def _canonicalize_group(masters_list: Sequence[str]) -> dict[_CanonTemplate, list[str]]:
+        tmap: dict[_CanonTemplate, list[str]] = {}
+        for m in masters_list:
+            info = lef_macros.get(m)
+            if not info:
                 continue
-            shapes: list[_CanonPinShape] = []
-            for lname, rects, polys in layer_groups:
-                lidx = layer_to_idx.get(lname)
-                if lidx is None:
+            raw_pins = info.get("pin_shapes")
+            if not raw_pins:
+                continue
+            w_dbu = max(1, int(round(float(info.get("width") or 0.0) * dbu)))
+            h_dbu = max(1, int(round(float(info.get("height") or 0.0) * dbu)))
+            canon_pins: list[_CanonPin] = []
+            for pname, dcode, ucode, layer_groups in raw_pins:
+                clean_pname = str(pname).strip()[:256]
+                if not clean_pname or not _is_printable_text(clean_pname):
                     continue
-                for x0, y0, x1, y1 in rects:
-                    ix0 = int(round(x0 * dbu))
-                    iy0 = int(round(y0 * dbu))
-                    ix1 = int(round(x1 * dbu))
-                    iy1 = int(round(y1 * dbu))
-                    if ix1 < ix0:
-                        ix0, ix1 = ix1, ix0
-                    if iy1 < iy0:
-                        iy0, iy1 = iy1, iy0
-                    if ix1 > ix0 or iy1 > iy0:
-                        shapes.append((lidx, False, (ix0, iy0, ix1, iy1)))
-                for poly in polys:
-                    if len(poly) < 3:
+                shapes: list[_CanonPinShape] = []
+                for lname, rects, polys in layer_groups:
+                    lidx = layer_to_idx.get(lname)
+                    if lidx is None:
                         continue
-                    flat: list[int] = []
-                    for px, py in poly:
-                        flat.append(int(round(px * dbu)))
-                        flat.append(int(round(py * dbu)))
-                    shapes.append((lidx, True, tuple(flat)))
-            if not shapes:
+                    for x0, y0, x1, y1 in rects:
+                        ix0 = int(round(x0 * dbu))
+                        iy0 = int(round(y0 * dbu))
+                        ix1 = int(round(x1 * dbu))
+                        iy1 = int(round(y1 * dbu))
+                        if ix1 < ix0:
+                            ix0, ix1 = ix1, ix0
+                        if iy1 < iy0:
+                            iy0, iy1 = iy1, iy0
+                        if ix1 > ix0 or iy1 > iy0:
+                            shapes.append((lidx, False, (ix0, iy0, ix1, iy1)))
+                    for poly in polys:
+                        if len(poly) < 3:
+                            continue
+                        flat: list[int] = []
+                        for px, py in poly:
+                            flat.append(int(round(px * dbu)))
+                            flat.append(int(round(py * dbu)))
+                        shapes.append((lidx, True, tuple(flat)))
+                if not shapes:
+                    continue
+                shapes.sort()
+                canon_pins.append((clean_pname, int(dcode) & 3, int(ucode) & 3, tuple(shapes)))
+            if not canon_pins:
                 continue
-            shapes.sort()
-            canon_pins.append((clean_pname, int(dcode) & 3, int(ucode) & 3, tuple(shapes)))
-        if not canon_pins:
-            continue
-        canon_pins.sort()
-        tkey: _CanonTemplate = (w_dbu, h_dbu, tuple(canon_pins))
-        template_key_to_masters.setdefault(tkey, []).append(m)
+            canon_pins.sort()
+            tkey: _CanonTemplate = (w_dbu, h_dbu, tuple(canon_pins))
+            tmap.setdefault(tkey, []).append(m)
+        return tmap
 
-    # Sort deduplicated templates strictly by canonical geometric key (100% master-name independent)
-    sorted_templates = sorted(template_key_to_masters.keys())[:MAX_PIN_TEMPLATES]
-    master_to_tid: dict[str, int] = {}
-    for tid, tkey in enumerate(sorted_templates):
-        for m in template_key_to_masters[tkey]:
-            master_to_tid[m] = tid
+    if seed_core_masters:
+        core_tmap = _canonicalize_group(core_masters)
+        extra_tmap = _canonicalize_group(extra_masters)
+        sorted_core = sorted(core_tmap.keys())
+        core_key_set = set(sorted_core)
+        sorted_extra = [tk for tk in sorted(extra_tmap.keys()) if tk not in core_key_set]
+        sorted_templates = (sorted_core + sorted_extra)[:MAX_PIN_TEMPLATES]
+        master_to_tid: dict[str, int] = {}
+        for tid, tkey in enumerate(sorted_templates):
+            for m in core_tmap.get(tkey, ()):
+                master_to_tid[m] = tid
+            for m in extra_tmap.get(tkey, ()):
+                master_to_tid[m] = tid
+    else:
+        template_key_to_masters = _canonicalize_group(layer_scan_masters)
+        sorted_templates = sorted(template_key_to_masters.keys())[:MAX_PIN_TEMPLATES]
+        master_to_tid = {}
+        for tid, tkey in enumerate(sorted_templates):
+            for m in template_key_to_masters[tkey]:
+                master_to_tid[m] = tid
 
     # Compute lossless global coordinate GCD across all widths, heights, and pin coordinates
     coord_gcd = 0
@@ -393,6 +428,15 @@ def encode_pin_templates_block(
     Returns `(compressed_bytes, raw_bytes_len, total_pins, total_rects, total_polys)`.
     """
     g = max(1, int(coord_gcd_dbu))
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "encode_pin_templates_rs"):
+        comp, raw_len, p_cnt, r_cnt, k_cnt = rs_mod.encode_pin_templates_rs(
+            templates_dbu,
+            g,
+            int(compress_level),
+        )
+        return bytes(comp), int(raw_len), int(p_cnt), int(r_cnt), int(k_cnt)
+
     pin_name_set: set[str] = set()
     for _w, _h, pins in templates_dbu:
         for pn, _dc, _uc, _shapes in pins:
@@ -518,8 +562,9 @@ def build_pin_pack_artifacts(
     design_stage: str | None = None,
     pack_id: str | None = None,
     compress_level: int = 6,
+    node_paths: dict[int, str] | None = None,
 ) -> BuiltPinPack | None:
-    """Assemble validated `DAFPPIN1` v1 index + data part artifacts (each <= 3.5 MiB)."""
+    """Assemble validated `DAFPPIN1` v1 index + ECO-stable CDC data part artifacts (each <= 3.5 MiB)."""
     if not templates_dbu:
         return None
     explicit_pid = (pack_id or "").strip() or None
@@ -529,49 +574,53 @@ def build_pin_pack_artifacts(
         coord_gcd_dbu=coord_gcd_dbu,
         compress_level=compress_level,
     )
+    if len(tmpl_comp) > MAX_PIN_PACK_BODY_BYTES:
+        raise DomainError(
+            f"Single pin pack templates block ({len(tmpl_comp)} bytes) exceeds 3.5 MiB part body limit.",
+            code="file_too_large",
+            status_code=413,
+        )
 
-    part_buffers: list[bytearray] = []
-    cur_buf = bytearray()
+    # 1. Dedicated part_no=0 for templates_block so std-cell chunk edits never invalidate templates CAS
+    tmpl_ref = (0, 0, len(tmpl_comp))
+    part_bodies: list[bytes] = [tmpl_comp]
 
-    def _append_block(block_bytes: bytes) -> tuple[int, int, int]:
-        nonlocal cur_buf
-        blen = len(block_bytes)
-        if blen > MAX_PIN_PACK_BODY_BYTES:
-            raise DomainError(
-                f"Single pin pack block ({blen} bytes) exceeds 3.5 MiB part body limit.",
-                code="file_too_large",
-                status_code=413,
-            )
-        if cur_buf and len(cur_buf) + blen > MAX_PIN_PACK_BODY_BYTES:
-            part_buffers.append(cur_buf)
-            cur_buf = bytearray()
-        pno = len(part_buffers)
-        off = len(cur_buf)
-        cur_buf.extend(block_bytes)
-        return pno, off, blen
-
-    # 1. Template table block always placed at start of part 0
-    tmpl_ref = _append_block(tmpl_comp)
-
-    # 2. Instance chunk blocks in exact 1:1 DAFPCELL chunk order
-    chunk_entries: list[tuple[int, int, int, int, int, int, int]] = []
+    # 2. Instance chunk blocks in exact 1:1 DAFPCELL order packed into CDC CAS parts (part_no >= 1)
+    pending_blocks: list[tuple[str, str, bytes]] = []
+    pending_meta: list[tuple[int, int, int, int]] = []
     std_cell_total = 0
     uncompressed_total = tmpl_raw_len
+    npath_map = node_paths or {}
     for nid, cx, cy, cbytes, raw_len, cnt in chunk_blocks:
         if cnt <= 0 or not cbytes:
             continue
-        pno, off, blen = _append_block(cbytes)
-        chunk_entries.append((nid, cx, cy, pno, off, blen, cnt))
+        if len(cbytes) > MAX_PIN_PACK_BODY_BYTES:
+            raise DomainError(
+                f"Single pin pack block ({len(cbytes)} bytes) exceeds 3.5 MiB part body limit.",
+                code="file_too_large",
+                status_code=413,
+            )
+        npath = npath_map.get(nid, str(nid))
+        pending_blocks.append((npath, f"{npath}:{cx}:{cy}", cbytes))
+        pending_meta.append((nid, cx, cy, cnt))
         std_cell_total += cnt
         uncompressed_total += raw_len
 
-    if cur_buf:
-        part_buffers.append(cur_buf)
+    chunk_entries: list[tuple[int, int, int, int, int, int, int]] = []
+    if pending_blocks:
+        locs, chunk_part_bodies = pack_blocks_into_cdc_parts(
+            pending_blocks,
+            max_part_body_bytes=MAX_PIN_PACK_BODY_BYTES,
+            max_parts=4095,
+        )
+        part_bodies.extend(chunk_part_bodies)
+        for (nid, cx, cy, cnt), (pno, off, blen) in zip(pending_meta, locs):
+            chunk_entries.append((nid, cx, cy, pno + 1, off, blen, cnt))
 
     built_parts: list[tuple[int, bytes, str]] = []
     part_refs: list[PinPackPartRef] = []
-    for pno, pbuf in enumerate(part_buffers):
-        frame = pack_pin_frame(PIN_ARTIFACT_TYPE_PART, bytes(pbuf))
+    for pno, pbuf in enumerate(part_bodies):
+        frame = pack_pin_frame(PIN_ARTIFACT_TYPE_PART, pbuf)
         digest_hex = sha256(frame).hexdigest()
         built_parts.append((pno, frame, digest_hex))
         part_refs.append(PinPackPartRef(part_no=pno, sha256=digest_hex, byte_length=len(frame)))
@@ -614,6 +663,94 @@ def build_pin_pack_artifacts(
         pid = str(UUID(bytes=sha256(b"design-atlas.pin-pack.v1:" + canonical).digest()[:16], version=5))
         index = index.model_copy(update={"pack_id": pid})
 
+    index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    index_body = zlib.compress(index_json, level=compress_level)
+    index_frame = pack_pin_frame(PIN_ARTIFACT_TYPE_INDEX, index_body)
+    return BuiltPinPack(
+        index=index,
+        index_bytes=index_frame,
+        index_sha256=sha256(index_frame).hexdigest(),
+        parts=built_parts,
+    )
+
+
+def assemble_pin_pack_from_rust(
+    *,
+    fp_ver: str,
+    design_name: str,
+    dbu: int,
+    pin_layers: list[str],
+    coord_gcd_dbu: int,
+    templates_dbu: Sequence[_CanonTemplate],
+    pin_chunks: Sequence[tuple[int, int, int, int, int, int, int]],
+    pin_parts: Sequence[tuple[int, bytes, str]],
+    macro_templates: list[int],
+    mapped_cell_count: int,
+    pin_uncompressed_bytes: int,
+    cell_pack_id: str | None = None,
+    design_stage: str | None = None,
+    pack_id: str | None = None,
+    compress_level: int = 6,
+) -> BuiltPinPack | None:
+    """Wrap dedicated `part_no=0` templates block + pre-encoded Rust CDC `DAFPPIN1` parts (`part_no >= 1`)."""
+    if not templates_dbu:
+        return None
+    explicit_pid = (pack_id or "").strip() or None
+    tmpl_comp, tmpl_raw_len, pin_cnt, rect_cnt, poly_cnt = encode_pin_templates_block(
+        templates_dbu,
+        coord_gcd_dbu=coord_gcd_dbu,
+        compress_level=compress_level,
+    )
+    tmpl_frame = pack_pin_frame(PIN_ARTIFACT_TYPE_PART, tmpl_comp)
+    tmpl_sha = sha256(tmpl_frame).hexdigest()
+    built_parts: list[tuple[int, bytes, str]] = [(0, tmpl_frame, tmpl_sha)]
+    part_refs: list[PinPackPartRef] = [
+        PinPackPartRef(part_no=0, sha256=tmpl_sha, byte_length=len(tmpl_frame))
+    ]
+    for pno, frame, digest in pin_parts:
+        f_b = bytes(frame)
+        built_parts.append((int(pno), f_b, str(digest)))
+        part_refs.append(PinPackPartRef(part_no=int(pno), sha256=str(digest), byte_length=len(f_b)))
+
+    chunk_entries = [tuple(int(v) for v in ch) for ch in pin_chunks]
+    std_cell_total = sum(ch[6] for ch in chunk_entries)
+    mapped_macro_cnt = sum(1 for tid in macro_templates if tid >= 0)
+    index = PinPackIndex(
+        format=PIN_PACK_FORMAT,
+        format_version=PIN_PACK_FORMAT_VERSION,
+        pack_id=explicit_pid or "00000000-0000-0000-0000-000000000000",
+        cell_pack_id=cell_pack_id,
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        design_name=design_name,
+        dbu=max(1, int(dbu)),
+        coord_gcd_dbu=max(1, int(coord_gcd_dbu)),
+        pin_layers=list(pin_layers),
+        templates_block=(0, 0, len(tmpl_comp)),
+        macro_templates=list(macro_templates),
+        chunks=chunk_entries,  # type: ignore[arg-type]
+        parts=part_refs,
+        totals=PinPackTotals(
+            template_count=len(templates_dbu),
+            pin_count=pin_cnt,
+            rect_count=rect_cnt,
+            poly_count=poly_cnt,
+            std_cell_count=std_cell_total,
+            mapped_cell_count=int(mapped_cell_count),
+            macro_count=len(macro_templates),
+            mapped_macro_count=mapped_macro_cnt,
+            uncompressed_bytes=tmpl_raw_len + int(pin_uncompressed_bytes),
+        ),
+    )
+    if explicit_pid is None:
+        canonical = json.dumps(
+            index.model_dump(mode="python"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        pid = str(UUID(bytes=sha256(b"design-atlas.pin-pack.v1:" + canonical).digest()[:16], version=5))
+        index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     index_body = zlib.compress(index_json, level=compress_level)
     index_frame = pack_pin_frame(PIN_ARTIFACT_TYPE_INDEX, index_body)

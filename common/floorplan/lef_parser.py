@@ -8,12 +8,15 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import deque
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 from typing import Any, Iterable
 import zlib
+
+from ._rust_accel import get_rust_accel
 
 from .models import (
     ensure_ccw,
@@ -894,10 +897,40 @@ def parse_lef_macros(
     lef_paths: Iterable[Path],
     *,
     extract_pin_shapes: bool = True,
+    workers: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Fast byte-scanning LEF macro extractor; extracts OBS outlines, PIN directions, and physical pin shapes."""
-    macros: dict[str, dict[str, Any]] = {}
-    for path in lef_paths:
+    paths = [Path(p) for p in lef_paths]
+    if not paths:
+        return {}
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "parse_lef_macros_rs") and all(p.is_file() for p in paths):
+        eff_workers = min(workers or (os.cpu_count() or 4), 16)
+        macros: dict[str, dict[str, Any]] = rs_mod.parse_lef_macros_rs(
+            [str(p) for p in paths],
+            bool(extract_pin_shapes),
+            eff_workers,
+        )
+        for entry in macros.values():
+            obs_body = entry.pop("_obs_body_rs", None)
+            has_exp_origin = bool(entry.pop("_has_explicit_origin_rs", False))
+            if obs_body:
+                orig = entry.get("origin")
+                ox, oy = (float(orig[0]), float(orig[1])) if orig else (0.0, 0.0)
+                poly = _extract_lef_macro_polygon(
+                    obs_body,
+                    float(entry["width"]),
+                    float(entry["height"]),
+                    ox,
+                    oy,
+                    has_explicit_origin=has_exp_origin,
+                )
+                if poly is not None:
+                    entry["polygon"] = poly
+        return macros
+
+    macros = {}
+    for path in paths:
         data = b"".join(_iter_raw_chunks(path))
         if b"#" in data:
             data = _COMMENT_B_RE.sub(b"", data)
@@ -1088,10 +1121,33 @@ def parse_lef_tech_routing_rules(lef_paths: Iterable[Path]) -> LefTechRoutingRul
     Earlier paths take precedence (pass `--tech-lef` before `--lef`). Pure macro LEFs without routing
     layers are skipped in <1 ms once the first `MACRO` section begins.
     """
+    paths = [Path(p) for p in lef_paths]
     rules = LefTechRoutingRules()
-    routing_layers: set[str] = set()
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "parse_lef_tech_routing_rules_rs"):
+        existing = [str(p) for p in paths if p.is_file()]
+        if not existing:
+            return rules
+        lw, lp, ndr, raw_via_layers, routing_layers_list = rs_mod.parse_lef_tech_routing_rules_rs(existing)
+        rules.layer_widths_um = lw
+        rules.layer_pitches_um = lp
+        rules.ndr_layer_widths_um = ndr
+        routing_layers = set(routing_layers_list)
+        if raw_via_layers:
+            from .routing_extractor import _natural_metal_sort_key
+
+            for vname, lnames in raw_via_layers.items():
+                metals = {
+                    nm for nm in lnames if (nm in routing_layers) or (not routing_layers and _LEF_METAL_NAME_RE.match(nm))
+                }
+                if len(metals) >= 2:
+                    ordered = sorted(metals, key=_natural_metal_sort_key)
+                    rules.via_layer_pairs.setdefault(vname, (ordered[0], ordered[-1]))
+        return rules
+
+    routing_layers = set()
     raw_via_layers: dict[str, list[str]] = {}
-    for path in lef_paths:
+    for path in paths:
         if not path.is_file():
             continue
         data = b"".join(_iter_raw_chunks(path))

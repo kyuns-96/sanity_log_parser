@@ -290,7 +290,7 @@ def read_timing_artifact_binary(
                     "SELECT a.area_project_id, a.mime_type, a.sha256, a.byte_length, to_jsonb(p) AS _proj_row "
                     "FROM {} a "
                     "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
-                    "WHERE a.id=%s AND a.artifact_kind='timing_map' AND a.state='active'"
+                    "WHERE a.id=%s AND (a.artifact_kind='timing_map' OR a.view_name LIKE 'cas_chunk:timing_pack:%%') AND a.state='active'"
                 ).format(tbl, tr_tbl),
                 (artifact_id,),
             ).fetchone()
@@ -312,7 +312,7 @@ def read_timing_artifact_binary(
                 "to_jsonb(p) AS _proj_row "
                 "FROM {} a "
                 "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
-                "WHERE a.id=%s AND a.artifact_kind='timing_map' AND a.state='active'"
+                "WHERE a.id=%s AND (a.artifact_kind='timing_map' OR a.view_name LIKE 'cas_chunk:timing_pack:%%') AND a.state='active'"
             ).format(tbl, tr_tbl),
             (artifact_id,),
         ).fetchone()

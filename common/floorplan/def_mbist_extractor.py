@@ -8,6 +8,7 @@ from __future__ import annotations
 from array import array
 from bisect import bisect_left
 from collections import deque
+from hashlib import blake2b
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import re
 import sys
 from typing import Any, Iterable
 
+from ._rust_accel import get_rust_accel
 from .classifier import MacroClassification
 from .def_components_parser import (
     COMP_BLOCK_BYTES,
@@ -681,12 +683,18 @@ def _prepare_mbist_nets_ctx(
     return ctx, target_sram_list
 
 
+def _inst_hash_blake2b(b: bytes) -> int:
+    """Deterministic 64-bit signed hash matching Rust `util::inst_hash64`."""
+    return int.from_bytes(blake2b(b, digest_size=8).digest(), "little", signed=True)
+
+
 def _solve_mbist_from_edges(
     edge_parts: list[tuple[array, array, list[tuple[int, int, bytes]]]],
     *,
     target_sram_list: list[str],
     controller_cells: dict[bytes, tuple[str, str]],
     hierarchy_separator: str,
+    inst_hash_fn: Any = None,
 ) -> dict[str, tuple[str, str]]:
     """Prune combinational graph via 1 reverse BFS from SRAMs, then run exact per-controller forward BFS."""
     pin_vocab: dict[bytes, int] = {}
@@ -743,7 +751,7 @@ def _solve_mbist_from_edges(
                 rq.append(u)
     del rev_adj
 
-    ihash = _inst_hash
+    ihash = inst_hash_fn or _inst_hash
     ctrl_seeds: dict[str, list[int]] = {}
     ctrl_to_num: dict[str, str] = {}
     for c_inst_b, (c_path, num_str) in controller_cells.items():
@@ -806,6 +814,90 @@ def _solve_mbist_from_edges(
     for s_idx, winner_ctrl in sram_winner.items():
         out[target_sram_list[s_idx]] = (group_names[winner_ctrl], winner_ctrl[:256])
     return out
+
+
+def _extract_tessent_bist_from_def_rust(
+    def_path: Path,
+    *,
+    macros: list[MacroBox],
+    controller_cells: dict[bytes, tuple[str, str]],
+    net_ranges: list[tuple[int, int]],
+    hierarchy_separator: str,
+    workers: int | None,
+    mbist_index: _MbistMasterIndex,
+    seq_hashes_bytes: bytes,
+    exc_hashes_bytes: bytes,
+    exc_pids_bytes: bytes,
+) -> dict[str, tuple[str, str]]:
+    """Rust-accelerated parallel MBIST NETS fanout scanner using deterministic blake2b instance hashes."""
+    rs_mod = get_rust_accel()
+    if rs_mod is None or not hasattr(rs_mod, "scan_def_mbist_nets_rs") or not controller_cells or not macros:
+        return {}
+    target_sram_list: list[str] = []
+    target_sram_bytes: list[bytes] = []
+    seen_srams: set[str] = set()
+    macro_seq = array("q")
+    macro_exc_h = array("q")
+    macro_exc_p = array("I")
+    for m in macros:
+        ib = m.inst_name.encode("utf-8")
+        mh = _inst_hash_blake2b(ib)
+        macro_seq.append(mh)
+        macro_exc_h.append(mh)
+        macro_exc_p.append(mbist_index.macro_pid(m.master))
+        if m.kind == "sram" and not m.bist_group and m.inst_name not in seen_srams:
+            seen_srams.add(m.inst_name)
+            target_sram_list.append(m.inst_name)
+            target_sram_bytes.append(ib)
+    if not target_sram_list:
+        return {}
+
+    if sys.byteorder != "little":
+        macro_seq.byteswap()
+        macro_exc_h.byteswap()
+        macro_exc_p.byteswap()
+    all_seq_b = seq_hashes_bytes + macro_seq.tobytes()
+    all_exc_h_b = exc_hashes_bytes + macro_exc_h.tobytes()
+    all_exc_p_b = exc_pids_bytes + macro_exc_p.tobytes()
+
+    ctrl_names = list(controller_cells.keys())
+    profiles_in = [list(p) for p in mbist_index.profiles]
+    uout_in = list(mbist_index.univ_out_upper)
+    uin_in = list(mbist_index.univ_in_upper)
+    eff_workers = min(workers or (os.cpu_count() or 4), 16)
+
+    rs_res = rs_mod.scan_def_mbist_nets_rs(
+        str(def_path),
+        list(net_ranges),
+        target_sram_bytes,
+        ctrl_names,
+        all_seq_b,
+        all_exc_h_b,
+        all_exc_p_b,
+        profiles_in,
+        uout_in,
+        uin_in,
+        bool(mbist_index.default_in_univ),
+        MBIST_MAX_INTERMEDIATE_FANOUT,
+        eff_workers,
+    )
+    es = array("q")
+    ed = array("q")
+    es.frombytes(rs_res["edge_src_bytes"])
+    ed.frombytes(rs_res["edge_dst_bytes"])
+    if sys.byteorder != "little":
+        es.byteswap()
+        ed.byteswap()
+    se: list[tuple[int, int, bytes]] = [
+        (int(dh), int(s_idx), bytes(pin_up)) for dh, s_idx, pin_up in rs_res["sram_edges"]
+    ]
+    return _solve_mbist_from_edges(
+        [(es, ed, se)],
+        target_sram_list=target_sram_list,
+        controller_cells=controller_cells,
+        hierarchy_separator=hierarchy_separator,
+        inst_hash_fn=_inst_hash_blake2b,
+    )
 
 
 def _extract_tessent_bist_from_def(
