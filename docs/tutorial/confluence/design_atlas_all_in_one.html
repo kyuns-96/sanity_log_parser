@@ -380,7 +380,7 @@ sanity status 11111111-1111-4111-8111-111111111111 --wait --timeout 60</code></p
 </section>
 <section id="dag-p5-dag-s2"><h2><span class="no">2</span>화면 구성</h2>
 <div class="step" id="dag-p5-dag-s2-1"><h3><span class="no">2-1</span>전체 화면 둘러보기</h3>
-<ol class="plain"><li><strong>상단 바</strong> — 대상 · 단계 선택, <b class="ui">비교</b>, <b class="ui">단계 추이</b>, <b class="ui">⋯</b>, <b class="ui">Confluence 게시</b></li><li><strong>캔버스 툴바</strong> — Window 탭 · 분할 / <b class="ui">선택</b> · <b class="ui">자</b> · <b class="ui">Macro 배치</b> · <b class="ui">Blockage 추가</b> · <b class="ui">표시</b> · <b class="ui">분석 보기</b></li><li><strong>도면(캔버스)</strong></li><li><strong>오른쪽 패널</strong> — 탭 4개(아래 2-2)</li><li><strong>AI 커맨드</strong> — 오른쪽 아래, <kbd>Ctrl</kbd>+<kbd>K</kbd></li><li><strong>상태바</strong> — 좌표 · Die 크기 · 확대 비율</li></ol>
+<ol class="plain"><li><strong>상단 바</strong> — 대상 · 단계 선택, <b class="ui">비교</b>, <b class="ui">단계 추이</b>, <b class="ui">⋯</b>, <b class="ui">Confluence 게시</b></li><li><strong>캔버스 툴바</strong> — Window 탭 · 분할 / <b class="ui">선택</b> · <b class="ui">자</b> · <b class="ui">Macro 배치</b> · <b class="ui">Blockage 추가</b> · <b class="ui">보기</b></li><li><strong>도면(캔버스)</strong></li><li><strong>오른쪽 패널</strong> — 탭 4개(아래 2-2)</li><li><strong>AI 커맨드</strong> — 오른쪽 아래, <kbd>Ctrl</kbd>+<kbd>K</kbd></li><li><strong>상태바</strong> — 좌표 · Die 크기 · 확대 비율</li></ol>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-02-01-overview.png" alt="화면 구성" loading="lazy" /><figcaption>그림 2-1 · 화면 구성 (화면)</figcaption></figure>
 </div>
 <div class="step" id="dag-p5-dag-s2-2"><h3><span class="no">2-2</span>오른쪽 패널의 4개 탭</h3>
@@ -422,19 +422,19 @@ sanity status 11111111-1111-4111-8111-111111111111 --wait --timeout 60</code></p
 </div>
 </section>
 <section id="dag-p5-dag-s4"><h2><span class="no">4</span>분석 오버레이</h2>
-<p class="lede">셀 단위 히트맵은 <b class="ui">표시</b> 메뉴의 <strong>Std-Cell Heatmap</strong>에서, 배선 · 핀 · 클럭 · 타이밍은 <b class="ui">분석 보기</b> 메뉴에서 켭니다. 같은 메뉴를 다시 누르면 꺼집니다.</p>
+<p class="lede">히트맵과 배선 · 핀 · 클럭 · 타이밍 오버레이는 모두 툴바 <b class="ui">보기</b> 메뉴에서 켭니다. 왼쪽 열 <strong>Heatmap</strong>은 하나만, 오른쪽 열 <strong>분석 오버레이</strong>는 여러 개를 함께 켤 수 있습니다. 같은 항목을 다시 누르면 꺼집니다.</p>
 <div class="step" id="dag-p5-dag-s4-1"><h3><span class="no">4-1</span>셀 밀도 — Cell Density</h3>
-<ol class="do"><li>툴바 <b class="ui">표시</b>를 누릅니다.</li><li>Std-Cell Heatmap에서 <b class="ui">Cell Density</b>를 고릅니다.</li></ol>
+<ol class="do"><li>툴바 <b class="ui">보기</b>를 누릅니다.</li><li>Heatmap에서 <b class="ui">Cell Density</b>를 고릅니다.</li></ol>
 <p class="res"><strong>결과</strong>셀이 85% 이상 몰린 구역이 붉게 표시됩니다. 좁은 채널이나 매크로 모서리가 병목 후보입니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-04-01-cell-density.gif" alt="Cell Density" loading="lazy" /><figcaption>그림 4-1 · Cell Density (동작)</figcaption></figure>
 </div>
 <div class="step" id="dag-p5-dag-s4-2"><h3><span class="no">4-2</span>LVT 비율 — Vth Heatmap</h3>
-<ol class="do"><li>툴바 <b class="ui">표시</b>를 누릅니다.</li><li>Std-Cell Heatmap에서 <b class="ui">Vth Heatmap (LVT · RVT · HVT)</b>를 고릅니다.</li></ol>
+<ol class="do"><li>툴바 <b class="ui">보기</b>를 누릅니다.</li><li>Heatmap에서 <b class="ui">Vth Heatmap (LVT · RVT · HVT)</b>를 고릅니다.</li></ol>
 <p class="res"><strong>결과</strong>LVT 비율이 높은 구역이 표시됩니다. 범례 슬라이더로 기준 비율을 바꾸고 LVT · RVT · HVT 중 볼 등급을 고를 수 있습니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-04-02-lvt.gif" alt="Vth Heatmap" loading="lazy" /><figcaption>그림 4-2 · Vth Heatmap (동작)</figcaption></figure>
 </div>
 <div class="step" id="dag-p5-dag-s4-3"><h3><span class="no">4-3</span>구동력 — Drive Strength</h3>
-<ol class="do"><li>툴바 <b class="ui">표시</b>를 누릅니다.</li><li>Std-Cell Heatmap에서 <b class="ui">Drive Strength</b>를 고릅니다.</li></ol>
+<ol class="do"><li>툴바 <b class="ui">보기</b>를 누릅니다.</li><li>Heatmap에서 <b class="ui">Drive Strength</b>를 고릅니다.</li></ol>
 <p class="res"><strong>결과</strong>고구동(D4+) 셀이 몰린 구역과 핫스팟 모듈 순위가 나옵니다. 클럭 셀을 빼고 보려면 <b class="ui">Logic</b> 필터를 켭니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-04-03-drive.gif" alt="Drive Strength" loading="lazy" /><figcaption>그림 4-3 · Drive Strength (동작)</figcaption></figure>
 </div>
@@ -445,23 +445,23 @@ sanity status 11111111-1111-4111-8111-111111111111 --wait --timeout 60</code></p
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-04-04-power.gif" alt="Power · PPA Δ%" loading="lazy" /><figcaption>그림 4-4 · Power · PPA Δ% (동작)</figcaption></figure>
 </div>
 <div class="step" id="dag-p5-dag-s4-5"><h3><span class="no">4-5</span>배선 혼잡 — Routing Density</h3>
-<ol class="do"><li>툴바 <b class="ui">분석 보기</b>를 누릅니다.</li><li><b class="ui">Routing Density</b>를 고릅니다.</li></ol>
+<ol class="do"><li>툴바 <b class="ui">보기</b>를 누릅니다.</li><li>Heatmap에서 <b class="ui">Routing Density</b>를 고릅니다.</li></ol>
 <p class="res"><strong>결과</strong>금속층 · 방향(H · V)별 배선 혼잡도가 표시됩니다. 100%를 넘는 붉은 구역은 배선 자원이 부족한 곳입니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-04-05-routing.gif" alt="Routing Density" loading="lazy" /><figcaption>그림 4-5 · Routing Density (동작)</figcaption></figure>
 </div>
 <div class="step" id="dag-p5-dag-s4-6"><h3><span class="no">4-6</span>실제 신호 배선 — Data Routes · ECO Diff</h3>
-<ol class="do"><li>툴바 <b class="ui">분석 보기</b> → <b class="ui">Data Routes</b>를 켭니다.</li><li>제어 패널의 <b class="ui">현재 영역 강제 로드</b>를 누르면 지금 화면 영역의 배선 · 비아가 그려집니다(충분히 확대하면 자동으로 불러옵니다).</li><li><b class="ui">Net 검색</b> 탭에서 넷 이름 앞부분(예: <code>u_core/u_pipe0/</code>)을 입력하고 후보를 고릅니다.</li></ol>
+<ol class="do"><li>툴바 <b class="ui">보기</b> → 분석 오버레이 → <b class="ui">Data Routes</b>를 켭니다.</li><li>제어 패널의 <b class="ui">현재 영역 강제 로드</b>를 누르면 지금 화면 영역의 배선 · 비아가 그려집니다(충분히 확대하면 자동으로 불러옵니다).</li><li><b class="ui">Net 검색</b> 탭에서 넷 이름 앞부분(예: <code>u_core/u_pipe0/</code>)을 입력하고 후보를 고릅니다.</li></ol>
 <p class="res"><strong>결과</strong>고른 넷의 배선만 강조되고 연결된 핀 목록이 패널에 나옵니다.</p>
 <p class="tip"><strong>참고 </strong>비교 대상(<a href="#dag-p5-dag-s5-1">5-1</a>)을 고른 뒤 <b class="ui">ECO Diff</b> 탭을 열면 추가 · 삭제 · 수정된 배선만 색으로 구분됩니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-04-06-data-routes.gif" alt="Data Routes" loading="lazy" /><figcaption>그림 4-6 · Data Routes (동작)</figcaption></figure>
 </div>
 <div class="step" id="dag-p5-dag-s4-7"><h3><span class="no">4-7</span>물리 핀 — Pins</h3>
-<ol class="do"><li>툴바 <b class="ui">분석 보기</b> → <b class="ui">물리 핀 (Pins)</b>를 켭니다.</li><li>매크로 가장자리로 휠을 굴려 확대합니다.</li></ol>
+<ol class="do"><li>툴바 <b class="ui">보기</b> → 분석 오버레이 → <b class="ui">물리 핀 (Pins)</b>를 켭니다.</li><li>매크로 가장자리로 휠을 굴려 확대합니다.</li></ol>
 <p class="res"><strong>결과</strong>셀 · 매크로 핀의 실제 모양이 보입니다. 툴바 칩에서 색 기준을 메탈 레이어 ↔ 핀 방향(IN · OUT · CLK)으로 바꿉니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-04-07-pins.gif" alt="물리 핀" loading="lazy" /><figcaption>그림 4-7 · 물리 핀 (동작)</figcaption></figure>
 </div>
 <div class="step" id="dag-p5-dag-s4-8"><h3><span class="no">4-8</span>타이밍 경로 겹쳐 보기 — PT Timing</h3>
-<ol class="do"><li>툴바 <b class="ui">분석 보기</b> → <b class="ui">PT Timing</b>을 켭니다.</li><li>PrimeTime <code>report_timing</code> 결과를 붙여넣거나 <b class="ui">파일 열기</b>로 엽니다(<b class="ui">예시 넣기</b>로 연습할 수 있습니다).</li><li><b class="ui">도면에 표시</b>를 누릅니다.</li></ol>
+<ol class="do"><li>툴바 <b class="ui">보기</b> → 분석 오버레이 → <b class="ui">PT Timing</b>을 켭니다.</li><li>PrimeTime <code>report_timing</code> 결과를 붙여넣거나 <b class="ui">파일 열기</b>로 엽니다(<b class="ui">예시 넣기</b>로 연습할 수 있습니다).</li><li><b class="ui">도면에 표시</b>를 누릅니다.</li></ol>
 <p class="res"><strong>결과</strong>Startpoint → Endpoint 경로와 Slack이 도면 위에 그려집니다. 리포트는 브라우저 안에서만 읽고 서버로 보내지 않습니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-04-08-pt-timing.png" alt="PT Timing" loading="lazy" /><figcaption>그림 4-8 · PT Timing (화면)</figcaption></figure>
 </div>
@@ -473,7 +473,7 @@ sanity status 11111111-1111-4111-8111-111111111111 --wait --timeout 60</code></p
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-05-01-compare.gif" alt="비교 대상 선택" loading="lazy" /><figcaption>그림 5-1 · 비교 대상 선택 (동작)</figcaption></figure>
 </div>
 <div class="step" id="dag-p5-dag-s5-2"><h3><span class="no">5-2</span>셀 밀도 증감 히트맵</h3>
-<ol class="do"><li>비교 대상을 고른 상태에서 툴바 <b class="ui">분석 보기</b>를 누릅니다.</li><li><b class="ui">밀도 증감 (비교 대상 대비)</b>를 고릅니다.</li></ol>
+<ol class="do"><li>비교 대상을 고른 상태에서 툴바 <b class="ui">보기</b>를 누릅니다.</li><li>Heatmap에서 <b class="ui">밀도 증감 (비교 대상 대비)</b>를 고릅니다.</li></ol>
 <p class="res"><strong>결과</strong>붉은색은 셀이 늘어난 구역, 푸른색은 줄어든 구역입니다.</p>
 <figure><img src="https://raw.githubusercontent.com/kyuns-96/sanity_log_parser/main/docs/tutorial/assets/fp-05-02-delta.gif" alt="밀도 증감" loading="lazy" /><figcaption>그림 5-2 · 밀도 증감 (동작)</figcaption></figure>
 </div>
