@@ -22,9 +22,34 @@ _DESIGN_RE = re.compile(rb"^[ \t]*DESIGN[ \t]+(\S+)[ \t]*;", re.IGNORECASE | re.
 _UNITS_RE = re.compile(rb"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)", re.IGNORECASE)
 _DIEAREA_RE = re.compile(rb"DIEAREA\s*(.*?);", re.IGNORECASE | re.DOTALL)
 _DIE_PT_RE = re.compile(rb"\(\s*([+-]?\d+)\s+([+-]?\d+)\s*\)")
-_TOP_SEC_START_RE = re.compile(
-    rb"(?im)^[ \t]*(COMPONENTS|PINS|NETS|SPECIALNETS|GROUPS|REGIONS|BLOCKAGES|VIAS|TRACKS|GCELLGRID)\b"
+_END_SECTIONS: tuple[bytes, ...] = (
+    b"COMPONENTS",
+    b"PINS",
+    b"NETS",
+    b"SPECIALNETS",
+    b"GROUPS",
+    b"REGIONS",
+    b"BLOCKAGES",
+    b"VIAS",
+    b"NONDEFAULTRULES",
+    b"PROPERTYDEFINITIONS",
+    b"SCANCHAINS",
+    b"PINPROPERTIES",
+    b"SLOTS",
+    b"FILLS",
+    b"STYLES",
 )
+# Only sections with an explicit `END <SECTION>` marker in DEF 5.8.
+# Single-statement top-level declarations (`ROW`, `TRACKS`, `GCELLGRID`, `UNITS`, etc.)
+# have NO `END` marker and are skipped naturally until the next top-level section keyword.
+_TOP_SEC_START_RE = re.compile(
+    rb"(?im)^[ \t]*(" + b"|".join(_END_SECTIONS) + rb")\b"
+)
+_END_SEC_RES: dict[bytes, re.Pattern[bytes]] = {
+    kw: re.compile(rb"(?im)^[ \t]*END[ \t]+" + kw + rb"\b")
+    for kw in _END_SECTIONS
+}
+_NO_COUNT_HEADER_SECS: frozenset[bytes] = frozenset({b"PROPERTYDEFINITIONS"})
 _COMP_ENTRY_RE = re.compile(
     rb"-\s+(\S+)\s+(\S+).*?\+\s*(?:PLACED|FIXED|COVER)\s*\(\s*([+-]?\d+)\s+([+-]?\d+)\s*\)\s+([A-Z]+)",
     re.IGNORECASE | re.DOTALL,
@@ -54,88 +79,104 @@ def _unescape_def_bytes(raw: bytes) -> str:
     return raw.decode("utf-8", "replace").strip()
 
 
+def _trim_tail_preserve_line_boundary(buf: bytearray, keep: int = 256) -> None:
+    """Drop processed prefix while never exposing a mid-line byte at offset 0."""
+    if len(buf) <= keep:
+        return
+    last_nl = buf.rfind(b"\n")
+    if last_nl > 0:
+        del buf[:last_nl]
+    if len(buf) > keep + 1:
+        del buf[: len(buf) - keep]
+        buf[0:0] = b"#"
+
+
 def _iter_def_section_statements(def_path: Path, target_sections: frozenset[bytes]) -> Any:
     current_sec: bytes | None = None
-    end_marker: bytes | None = None
+    end_re: re.Pattern[bytes] | None = None
     buf = bytearray()
-    header_done = False
+    seen_design = False
+    seen_units = False
+    seen_diearea = False
 
     for chunk in _iter_raw_chunks(def_path, CHUNK_BYTES):
         buf.extend(chunk)
-        if not header_done and current_sec is None:
-            dm = _DESIGN_RE.search(buf)
-            if dm:
-                yield (b"__DESIGN__", dm.group(1))
-            um = _UNITS_RE.search(buf)
-            if um:
-                yield (b"__UNITS__", um.group(1))
-            am = _DIEAREA_RE.search(buf)
-            if am:
-                yield (b"__DIEAREA__", am.group(1))
-            if dm or um or am:
-                header_done = True
 
         while True:
             if current_sec is None:
                 m = _TOP_SEC_START_RE.search(buf)
+                if not (seen_design and seen_units and seen_diearea):
+                    header_slice = buf[: m.start()] if m else buf
+                    if not seen_design:
+                        dm = _DESIGN_RE.search(header_slice)
+                        if dm:
+                            seen_design = True
+                            yield (b"__DESIGN__", dm.group(1))
+                    if not seen_units:
+                        um = _UNITS_RE.search(header_slice)
+                        if um:
+                            seen_units = True
+                            yield (b"__UNITS__", um.group(1))
+                    if not seen_diearea:
+                        am = _DIEAREA_RE.search(header_slice)
+                        if am:
+                            seen_diearea = True
+                            yield (b"__DIEAREA__", am.group(1))
                 if not m:
-                    if len(buf) > 128:
-                        del buf[:-128]
+                    if not seen_diearea and len(buf) < 65536 and b"DIEAREA" in buf.upper():
+                        break
+                    _trim_tail_preserve_line_boundary(buf)
                     break
                 sec_kw = m.group(1).upper()
-                nl = buf.find(b"\n", m.end())
-                if nl < 0:
+                if sec_kw in _NO_COUNT_HEADER_SECS:
+                    hdr_end = buf.find(b"\n", m.end())
+                else:
+                    # DEF section headers end with `;` (e.g. `COMPONENTS 12345 ;`)
+                    semi_pos = buf.find(b";", m.end())
+                    nl_pos = buf.find(b"\n", m.end())
+                    if semi_pos >= 0 and (nl_pos < 0 or semi_pos < nl_pos):
+                        hdr_end = semi_pos
+                    else:
+                        hdr_end = nl_pos
+                if hdr_end < 0:
                     del buf[: m.start()]
                     break
-                del buf[: nl + 1]
-                if sec_kw in target_sections:
-                    current_sec = sec_kw
-                    end_marker = b"END " + sec_kw
-                else:
-                    current_sec = b"__SKIP__"
-                    end_marker = b"END " + sec_kw
+                del buf[: hdr_end + 1]
+                end_re = _END_SEC_RES[sec_kw]
+                current_sec = sec_kw if sec_kw in target_sections else b"__SKIP__"
                 continue
 
             if current_sec == b"__SKIP__":
-                assert end_marker is not None
-                ep = buf.find(end_marker)
-                if ep < 0:
-                    low_ep = buf.lower().find(end_marker.lower())
-                    if low_ep < 0:
-                        if len(buf) > 64:
-                            del buf[:-64]
-                        break
-                    ep = low_ep
-                nl = buf.find(b"\n", ep)
+                assert end_re is not None
+                em = end_re.search(buf)
+                if not em:
+                    _trim_tail_preserve_line_boundary(buf)
+                    break
+                nl = buf.find(b"\n", em.end())
                 if nl < 0:
-                    del buf[:ep]
+                    del buf[: em.start()]
                     break
                 del buf[: nl + 1]
                 current_sec = None
-                end_marker = None
+                end_re = None
                 continue
 
             semi = buf.find(b";")
-            assert end_marker is not None
-            ep = buf.find(end_marker)
-            if ep >= 0 and (semi < 0 or ep < semi):
-                nl = buf.find(b"\n", ep)
+            assert end_re is not None
+            em = end_re.search(buf)
+            if em and (semi < 0 or em.start() < semi):
+                nl = buf.find(b"\n", em.end())
                 if nl < 0:
+                    del buf[: em.end()]
+                    current_sec = None
+                    end_re = None
                     break
                 del buf[: nl + 1]
                 current_sec = None
-                end_marker = None
+                end_re = None
                 continue
 
             if semi < 0:
-                low_ep = buf.lower().find(end_marker.lower())
-                if low_ep >= 0:
-                    nl = buf.find(b"\n", low_ep)
-                    if nl >= 0:
-                        del buf[: nl + 1]
-                        current_sec = None
-                        end_marker = None
-                        continue
                 break
 
             stmt = bytes(buf[:semi])
@@ -143,9 +184,17 @@ def _iter_def_section_statements(def_path: Path, target_sections: frozenset[byte
             yield (current_sec, stmt)
 
     if current_sec and current_sec != b"__SKIP__" and buf:
-        semi = buf.find(b";")
-        if semi >= 0:
-            yield (current_sec, bytes(buf[:semi]))
+        while True:
+            semi = buf.find(b";")
+            assert end_re is not None
+            em = end_re.search(buf)
+            if em and (semi < 0 or em.start() < semi):
+                break
+            if semi < 0:
+                break
+            stmt = bytes(buf[:semi])
+            del buf[: semi + 1]
+            yield (current_sec, stmt)
 
 
 def extract_def_elaborated_netlist(
