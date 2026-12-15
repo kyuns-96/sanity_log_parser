@@ -481,6 +481,10 @@ export interface StepKpiSummary {
   net_route_net_count?: number
   net_route_segment_count?: number
   net_route_chunk_count?: number
+  has_connectivity_pack?: boolean
+  connectivity_net_count?: number
+  connectivity_node_count?: number
+  connectivity_chunk_count?: number
   cell_pack_cell_count?: number
   cell_pack_total_bytes?: number
   pin_pack_template_count?: number
@@ -513,6 +517,7 @@ export interface SiblingStepSummary {
   has_cts_pack: boolean
   has_routing_pack?: boolean
   has_net_route_pack?: boolean
+  has_connectivity_pack?: boolean
   linked_area_upload_id?: string | null
   step_kpi?: StepKpiSummary | null
   updated_at?: string | null
@@ -554,6 +559,7 @@ export interface FloorplanVersionSummary {
   net_route_net_count?: number
   net_route_segment_count?: number
   net_route_chunk_count?: number
+  has_connectivity_pack?: boolean
   overall_verdict: 'PENDING' | 'PASS' | 'WARN' | 'ACTION'
   open_action_pins: number
   created_at?: string
@@ -659,13 +665,124 @@ export interface NetRoutePackSummary {
   total_wirelength_um?: number
 }
 
+export interface ConnectivityPackSummary {
+  pack_id: string
+  format_version: number
+  design_stage?: string | null
+  index_artifact_id: string
+  cas_backend?: 'cas_table' | 'design_artifact' | 'temp_fallback'
+  include_clock_nets?: boolean
+  high_fanout_threshold?: number
+  chunk_count: number
+  net_count: number
+  node_count: number
+  macro_count: number
+  ff_count: number
+  lat_count: number
+  std_count: number
+  port_count: number
+  pin_conn_count: number
+  compressed_bytes: number
+  raw_bytes: number
+  index_bytes?: number
+  total_bytes: number
+}
+
+export type FlylineMode = 'through_combi' | 'direct_1hop' | 'multi_hop'
+export type FlylineDirection = 'both' | 'fanin' | 'fanout'
+export type FlylineNodeKind = 'macro' | 'ff' | 'lat' | 'std' | 'port'
+
+export interface FlylineTargetNode {
+  name: string
+  kind: FlylineNodeKind
+  x_um: number
+  y_um: number
+}
+
+export interface FlylineSegment {
+  direction: 'fanin' | 'fanout'
+  src_name: string
+  src_kind: FlylineNodeKind
+  src_x_um: number
+  src_y_um: number
+  src_pin: string
+  src_pin_dx_um: number
+  src_pin_dy_um: number
+  dst_name: string
+  dst_kind: FlylineNodeKind
+  dst_x_um: number
+  dst_y_um: number
+  dst_pin: string
+  dst_pin_dx_um: number
+  dst_pin_dy_um: number
+  hops: number
+  net_name: string
+  distance_um: number
+  weight: number
+}
+
+export interface FlylineBundle {
+  direction: 'fanin' | 'fanout'
+  target_name: string
+  group_name: string
+  src_x_um: number
+  src_y_um: number
+  dst_x_um: number
+  dst_y_um: number
+  count: number
+  avg_distance_um: number
+  max_distance_um: number
+  sample_nets: string[]
+}
+
+export interface FlylineQueryStats {
+  total_fanin: number
+  total_fanout: number
+  shown_lines: number
+  total_lines: number
+  truncated: boolean
+  skipped_high_fanout_nets: number
+  skipped_clock_nets: number
+  unique_fanin_endpoints: number
+  unique_fanout_endpoints: number
+  max_distance_um: number
+  avg_distance_um: number
+  query_ms: number
+}
+
+export interface FlylineQueryParams {
+  targets: string[]
+  mode?: FlylineMode
+  direction?: FlylineDirection
+  max_depth?: number
+  max_fanout?: number
+  max_lines?: number
+  include_clock?: boolean
+  include_port?: boolean
+  endpoint_kinds?: FlylineNodeKind[] | null
+  min_distance_um?: number
+  bundle_by_module?: boolean
+}
+
+export interface FlylineQueryResponse {
+  mode: FlylineMode
+  direction: FlylineDirection
+  max_depth: number
+  max_fanout: number
+  resolved_targets: FlylineTargetNode[]
+  missing_targets: string[]
+  lines: FlylineSegment[]
+  bundles: FlylineBundle[]
+  stats: FlylineQueryStats
+}
+
 export type { CellNamePackSummary, PmkPackSummary }
 
 export interface FloorplanVersionDetail {
   fp_version: FloorplanVersionSummary
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
-  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; pin_pack?: PinPackSummary | null; pmk_pack?: PmkPackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null; net_route_pack?: NetRoutePackSummary | null }) | null
+  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; pin_pack?: PinPackSummary | null; pmk_pack?: PmkPackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null; net_route_pack?: NetRoutePackSummary | null; connectivity_pack?: ConnectivityPackSummary | null }) | null
   cell_pack?: CellPackSummary | null
   cell_name_pack?: CellNamePackSummary | null
   pin_pack?: PinPackSummary | null
@@ -673,6 +790,7 @@ export interface FloorplanVersionDetail {
   cts_pack?: CtsPackSummary | null
   routing_pack?: RoutingPackSummary | null
   net_route_pack?: NetRoutePackSummary | null
+  connectivity_pack?: ConnectivityPackSummary | null
   sibling_steps?: SiblingStepSummary[]
   attachments: { id: string; artifact_kind: string; view_name: string; title: string; caption: string; mime_type: string; byte_length: number; created_at?: string }[]
   review: {

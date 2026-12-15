@@ -4,6 +4,7 @@ import { CTS_SINK_FLAG_MACRO_CLK } from '../ctsPack'
 import { resolveLegacyCtsSinkNames } from '../ctsLegacySinkNames'
 import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
 import { fetchNetRouteDiffBinary, fetchNetRouteInfo } from '../netRoutePack'
+import { fetchConnectivityFlylines } from '../flylinePack'
 import { MAX_QUERY_LIMIT, type FloorplanQuery } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
 import { runFloorplanQuery } from './queryRunnerSync'
@@ -873,7 +874,80 @@ export async function runFloorplanQueryAsync(
   if (query.type === 'get_pins') return runGetPinsQueryAsync(host, query, signal)
   if (query.type === 'query.net_routes_diff') return runNetRoutesDiffQueryAsync(host, query, signal)
   if (query.type === 'query.net_route_info') return runNetRouteInfoQueryAsync(host, query, signal)
+  if (query.type === 'query.flylines') return runFlylinesQueryAsync(host, query, signal)
   if (query.type === 'query.cts_sinks') return runCtsSinksQueryAsync(host, query, signal)
   if (query.type === 'query.cts_details') return runCtsDetailsQueryAsync(host, query, signal)
   return runFloorplanQuery(host, query)
+}
+
+async function runFlylinesQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'query.flylines' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: query.type, title: 'Data Flyline 연결', summary: '도면이 로드되지 않았습니다.', rows: [] }
+  }
+  const fpId = pane.fpId || host.selectedFpId
+  if (!pane.hasConnectivityPack || !fpId || !host.authRequest) {
+    return {
+      queryType: query.type,
+      title: 'Data Flyline 연결',
+      summary: '현재 버전에 Connectivity 팩(DAFPCON1)이 업로드되지 않았습니다.',
+      rows: [],
+    }
+  }
+  const targets = query.targets?.length
+    ? query.targets
+    : (host.selectedSet.size > 0
+      ? [...host.selectedSet]
+      : (pane.selectedInst ? [pane.selectedInst] : []))
+  if (!targets.length) {
+    return {
+      queryType: query.type,
+      title: 'Data Flyline 연결',
+      summary: '조회할 대상(Memory/FF/Combi/Port)을 지정하거나 먼저 선택하세요.',
+      rows: [],
+    }
+  }
+  try {
+    const res = await fetchConnectivityFlylines(
+      host.authRequest,
+      fpId,
+      {
+        targets: targets.slice(0, 200),
+        mode: query.mode ?? 'through_combi',
+        direction: query.direction ?? 'both',
+        max_fanout: query.maxFanout ?? 64,
+        max_depth: query.maxDepth ?? 16,
+        max_lines: Math.min(600, Math.max(20, (query.limit ?? 30) * 2)),
+        bundle_by_module: query.bundleByModule ?? false,
+        min_distance_um: query.minDistanceUm ?? 0,
+      },
+      signal,
+    )
+    const limit = Math.min(200, query.limit ?? 30)
+    return {
+      queryType: query.type,
+      title: `Data Flyline (${res.mode} · ${res.direction})`,
+      summary: `대상 ${res.resolved_targets.length}개 · Fanin ${res.stats.total_fanin} (${res.stats.unique_fanin_endpoints} ep) · Fanout ${res.stats.total_fanout} (${res.stats.unique_fanout_endpoints} ep) · 최대 ${res.stats.max_distance_um.toFixed(1)}µm / 평균 ${res.stats.avg_distance_um.toFixed(1)}µm`,
+      rows: res.lines.slice(0, limit).map(ln => ({
+        direction: ln.direction,
+        src_name: ln.src_name,
+        src_kind: ln.src_kind,
+        src_pin: ln.src_pin,
+        dst_name: ln.dst_name,
+        dst_kind: ln.dst_kind,
+        dst_pin: ln.dst_pin,
+        hops: ln.hops,
+        net_name: ln.net_name,
+        distance_um: ln.distance_um,
+        weight: ln.weight,
+      })),
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return { queryType: query.type, title: 'Data Flyline 연결', summary: `Flyline 조회 실패: ${msg}`, rows: [] }
+  }
 }

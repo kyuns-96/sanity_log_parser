@@ -112,6 +112,16 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
         if (!ps.auxState.netRouteEnabled) {
           pane.canvasHandle.setNetRoutesState({ enabled: false })
         }
+        pane.canvasHandle.setFlylineState({
+          enabled: ps.auxState.flylineEnabled,
+          mode: ps.auxState.flylineMode,
+          direction: ps.auxState.flylineDirection,
+          maxFanout: ps.auxState.flylineMaxFanout,
+          maxDepth: ps.auxState.flylineMaxDepth,
+          bundleByModule: ps.auxState.flylineBundleByModule,
+          minDistanceUm: ps.auxState.flylineMinDistanceUm,
+          targets: ps.auxState.flylinePinnedTargets,
+        })
         pane.canvasHandle.setSandboxSnapOptions({
           enabled: ps.auxState.snapEnabled,
           gridUm: ([0, 1, 5, 10].includes(ps.auxState.snapUm) ? ps.auxState.snapUm : 5) as 0 | 1 | 5 | 10,

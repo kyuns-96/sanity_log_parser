@@ -371,6 +371,7 @@ export function useFloorplanCommandHost({
     requestPmkPack: () => setPmkPackRequested(true),
     setPmkView: next => setPmkView(next),
     hasNetRoutePack: Boolean(detail?.net_route_pack),
+    hasConnectivityPack: Boolean(detail?.connectivity_pack),
     hasRoutingPack: Boolean(detail?.routing_pack),
     requestRoutingPack: () => setRoutingPackRequested(true),
     ctsPackStore,

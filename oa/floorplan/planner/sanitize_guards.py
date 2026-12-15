@@ -603,6 +603,29 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
             if cleaned_layers:
                 out["layers"] = cleaned_layers
         return out
+    if qtype == "query.flylines":
+        raw_targets = raw.get("targets")
+        if isinstance(raw_targets, list):
+            ts = [s for s in (_clean_str(item, 512) for item in raw_targets[:200]) if s]
+            if ts:
+                out["targets"] = ts
+        if raw.get("mode") in ("through_combi", "direct_1hop", "multi_hop"):
+            out["mode"] = raw["mode"]
+        if raw.get("direction") in ("both", "fanin", "fanout"):
+            out["direction"] = raw["direction"]
+        mfo = _coerce_num(raw.get("maxFanout") if raw.get("maxFanout") is not None else raw.get("max_fanout"))
+        if mfo is not None and _is_finite_num(mfo):
+            out["maxFanout"] = max(1, min(1024, int(round(mfo))))
+        mdp = _coerce_num(raw.get("maxDepth") if raw.get("maxDepth") is not None else raw.get("max_depth"))
+        if mdp is not None and _is_finite_num(mdp):
+            out["maxDepth"] = max(1, min(32, int(round(mdp))))
+        bbm = _coerce_bool(raw.get("bundleByModule") if raw.get("bundleByModule") is not None else raw.get("bundle_by_module"))
+        if bbm is not None:
+            out["bundleByModule"] = bbm
+        mdist = _coerce_num(raw.get("minDistanceUm") if raw.get("minDistanceUm") is not None else raw.get("min_distance_um"))
+        if mdist is not None and _is_finite_num(mdist):
+            out["minDistanceUm"] = max(0.0, float(mdist))
+        return out
     if qtype == "query.route_matched_pins":
         dir_raw = _clean_str(raw.get("direction"), 40)
         if dir_raw:
@@ -720,6 +743,7 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
     has_pins = avail.get("has_pin_pack")
     has_pmk = avail.get("has_pmk_pack")
     has_net_routes = avail.get("has_net_route_pack")
+    has_connectivity = avail.get("has_connectivity_pack")
     has_compare = avail.get("has_compare_scene")
     can_write = scope.get("can_write")
     siblings = workspace.get("sibling_steps") if isinstance(workspace.get("sibling_steps"), list) else []
@@ -800,6 +824,18 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
                     "missing_requirement": "Net Routes 팩(DAFPNET1)이 현재 버전에 업로드되지 않았습니다.",
                     "alternatives": [
                         {"label": "Routing 혼잡도 히트맵 보기", "prompt": "Routing 혼잡도 히트맵 켜줘"},
+                    ],
+                },
+            }
+        if has_connectivity is False and atype == "flyline.set_state" and act.get("enabled") is not False and not act.get("clear"):
+            return {
+                "mode": "unsupported",
+                "reply": "현재 버전에 Connectivity 팩(DAFPCON1)이 없어 Data Flyline을 표시할 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "Connectivity 팩(DAFPCON1)이 현재 버전에 업로드되지 않았습니다.",
+                    "alternatives": [
+                        {"label": "모듈 전체 색칠", "prompt": "모듈 전체 색칠해줘"},
                     ],
                 },
             }

@@ -328,6 +328,36 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["index"] = max(0, int(idx))
         return out if any(k in out for k in ("pinId", "pinName", "index")) else None
 
+    if action_type == "flyline.set_state":
+        for bk in ("enabled", "clear"):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+        bbm = _coerce_bool(raw.get("bundleByModule") if raw.get("bundleByModule") is not None else raw.get("bundle_by_module"))
+        if bbm is not None:
+            out["bundleByModule"] = bbm
+        if raw.get("mode") in ("through_combi", "direct_1hop", "multi_hop"):
+            out["mode"] = raw["mode"]
+        if raw.get("direction") in ("both", "fanin", "fanout"):
+            out["direction"] = raw["direction"]
+        mfo = _coerce_num(raw.get("maxFanout") if raw.get("maxFanout") is not None else raw.get("max_fanout"))
+        if mfo is not None:
+            out["maxFanout"] = max(1, min(1024, int(round(mfo))))
+        mdp = _coerce_num(raw.get("maxDepth") if raw.get("maxDepth") is not None else raw.get("max_depth"))
+        if mdp is not None:
+            out["maxDepth"] = max(1, min(32, int(round(mdp))))
+        mdist = _coerce_num(raw.get("minDistanceUm") if raw.get("minDistanceUm") is not None else raw.get("min_distance_um"))
+        if mdist is not None:
+            out["minDistanceUm"] = max(0.0, float(mdist))
+        if "targets" in raw:
+            if raw["targets"] is None:
+                out["targets"] = None
+            elif isinstance(raw["targets"], list):
+                ts = [s for s in (_clean_str(x, 512) for x in raw["targets"][:200]) if s]
+                if ts:
+                    out["targets"] = ts
+        return out if len(out) > (2 if "pane" in out else 1) else None
+
     if action_type == "cells.set_filter":
         k = _clean_str(raw.get("kind") or raw.get("cellType"), 24)
         k_norm = {"normal": "std", "all": "all", "ff": "ff", "lat": "lat", "seq": "seq", "std": "std"}.get((k or "").lower())

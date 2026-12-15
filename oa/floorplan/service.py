@@ -52,15 +52,18 @@ from common.floorplan import (
     NET_ROUTE_TAG_REMOVED,
     Orient,
     PinMarker,
+    ConnectivityGraph,
     ReviewPin,
     TopBusLink,
     build_confluence_storage_xhtml,
     drop_legacy_top_bus_links,
     build_standalone_review_html,
     check_placement_collisions,
+    decode_connectivity_index_artifact,
     decode_net_route_chunk,
     decode_net_route_chunk_into_arrays,
     decode_net_route_index_artifact,
+    decompress_connectivity_chunk_raw,
     decompress_net_route_chunk_raw,
     diff_net_route_indices,
     diff_net_routes_from_chunks,
@@ -70,6 +73,7 @@ from common.floorplan import (
     is_macro_modified,
     pack_net_route_render_binary,
     parse_confluence_parent_config,
+    query_connectivity_flylines,
     read_cas_chunk_bytes,
     reject_raw_def_or_lef,
     render_scene_png,
@@ -281,7 +285,7 @@ class ConfluencePublishOptionsInput(BaseModel):
 
 
 _INTERNAL_PACK_VIEW_REGEX = (
-    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|pmk_pack|cts_pack|routing_pack|net_route_pack|cas_chunk):"
+    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|pmk_pack|cts_pack|routing_pack|net_route_pack|connectivity_pack|cas_chunk):"
 )
 
 
@@ -982,6 +986,7 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                 "has_cts_pack": bool(p.get("cts_pack")),
                 "has_routing_pack": bool(p.get("routing_pack")),
                 "has_net_route_pack": bool(p.get("net_route_pack")),
+                "has_connectivity_pack": bool(p.get("connectivity_pack")),
                 "overall_verdict": rev.get("overall_verdict") or "PENDING",
                 "open_action_pins": action_open,
                 "created_at": row.get("created_at"),
@@ -1144,6 +1149,7 @@ def get_version_detail(
                 "cts_pack": cp.get("cts_pack"),
                 "routing_pack": cp.get("routing_pack"),
                 "net_route_pack": cp.get("net_route_pack"),
+                "connectivity_pack": cp.get("connectivity_pack"),
                 "overall_verdict": cmp_rev.get("overall_verdict") or "PENDING",
                 "open_action_pins": sum(1 for pin in (cmp_rev.get("review_pins") or []) if pin.get("severity") == "ACTION" and not pin.get("resolved")),
             }
@@ -1297,6 +1303,7 @@ def get_version_detail(
                     "has_cts_pack": bool(sp.get("cts_pack")),
                     "has_routing_pack": bool(sp.get("routing_pack")),
                     "has_net_route_pack": bool(sp.get("net_route_pack")),
+                    "has_connectivity_pack": bool(sp.get("connectivity_pack")),
                     "linked_area_upload_id": sp.get("linked_area_upload_id"),
                     "step_kpi": sp.get("step_kpi"),
                     "updated_at": sr.get("updated_at") or sr.get("created_at"),
@@ -1372,6 +1379,7 @@ def get_version_detail(
             "cts_pack": p.get("cts_pack"),
             "routing_pack": p.get("routing_pack"),
             "net_route_pack": p.get("net_route_pack"),
+            "connectivity_pack": p.get("connectivity_pack"),
             "sibling_steps": sibling_steps,
             "attachments": attachments,
             "review": review or {
@@ -1839,6 +1847,23 @@ class QueryNetRouteInfoInput(BaseModel):
         return self
 
 
+class QueryConnectivityFlylinesInput(BaseModel):
+    """On-demand Data Flyline query for selected Macros / Flip-Flops / Latches / Combi cells / IO Ports."""
+
+    model_config = ConfigDict(extra="forbid")
+    targets: list[str] = Field(min_length=1, max_length=200)
+    mode: Literal["through_combi", "direct_1hop", "multi_hop"] = "through_combi"
+    direction: Literal["both", "fanin", "fanout"] = "both"
+    max_depth: int = Field(default=16, ge=1, le=32)
+    max_fanout: int = Field(default=64, ge=1, le=1024)
+    max_lines: int = Field(default=600, ge=10, le=3000)
+    include_clock: bool = False
+    include_port: bool = True
+    endpoint_kinds: list[Literal["macro", "ff", "lat", "std", "port"]] | None = None
+    min_distance_um: float = Field(default=0.0, ge=0.0, le=1_000_000.0)
+    bundle_by_module: bool = False
+
+
 def _env_mib(name: str, default_mib: int, *, min_mib: int = 16, max_mib: int = 1024) -> int:
     try:
         val = int(os.environ.get(name, str(default_mib)).strip())
@@ -1982,6 +2007,114 @@ def _load_net_route_index_for_fp(conn: Any, schema: str, fp_row: dict[str, Any])
         while len(_net_route_index_cache) > _NET_ROUTE_INDEX_CACHE_MAX_ITEMS:
             _net_route_index_cache.popitem(last=False)
     return decoded_idx, native_pid, native_bid
+
+
+_CONNECTIVITY_GRAPH_CACHE_MAX_ITEMS = 8
+_CONNECTIVITY_GRAPH_CACHE_MAX_BYTES = _env_mib("FLOORPLAN_CONNECTIVITY_CACHE_MIB", 384, min_mib=32, max_mib=2048)
+_connectivity_graph_cache: OrderedDict[tuple[str, str], ConnectivityGraph] = OrderedDict()
+_connectivity_graph_cache_bytes = 0
+_connectivity_graph_cache_lock = threading.Lock()
+
+
+def _load_connectivity_graph_for_fp(conn: Any, schema: str, fp_row: dict[str, Any]) -> ConnectivityGraph:
+    global _connectivity_graph_cache_bytes
+    p = fp_row["payload"] or {}
+    connp = p.get("connectivity_pack")
+    if not isinstance(connp, dict) or not connp.get("index_artifact_id"):
+        raise DomainError(
+            "No DAFPCON1 connectivity pack is attached to this floorplan version.",
+            code="connectivity_pack_not_found",
+            status_code=404,
+        )
+    idx_uid = UUID(str(connp["index_artifact_id"]))
+    native_pid = str(p.get("native_project_id") or fp_row["project_id"])
+    native_bid = str(p.get("native_block_id") or fp_row["block_id"])
+    cache_key = (schema, str(idx_uid))
+
+    with _connectivity_graph_cache_lock:
+        cached = _connectivity_graph_cache.get(cache_key)
+        if cached is not None:
+            _connectivity_graph_cache.move_to_end(cache_key)
+            return cached
+
+    idx_bytes: bytes | None = None
+    if _artifact_table_exists(conn, schema):
+        tbl = sql.Identifier(schema, "di_design_artifact")
+        arow = conn.execute(
+            sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
+            (idx_uid,),
+        ).fetchone()
+        if arow and arow.get("artifact_bytes"):
+            idx_bytes = bytes(arow["artifact_bytes"])
+    if idx_bytes is None:
+        trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
+        if trow and trow.get("state") == "active" and trow.get("artifact_bytes"):
+            idx_bytes = bytes(trow["artifact_bytes"])
+    if idx_bytes is None:
+        raise DomainError("Connectivity pack index artifact not found.", code="connectivity_pack_not_found", status_code=404)
+
+    decoded_idx = decode_connectivity_index_artifact(idx_bytes)
+    chunk_shas = [ck.sha256 for ck in decoded_idx.chunks]
+    framed_map = read_cas_chunk_bytes(
+        conn,
+        schema,
+        project_id=native_pid,
+        block_id=native_bid,
+        pack_family="connectivity",
+        sha256_hexes=chunk_shas,
+    ) if chunk_shas else {}
+
+    ordered_frames = [framed_map[sh] for sh in chunk_shas if sh in framed_map]
+    if len(ordered_frames) >= 4:
+        pool = _get_net_route_pool()
+        raw_bodies = list(pool.map(decompress_connectivity_chunk_raw, ordered_frames))
+    else:
+        raw_bodies = [decompress_connectivity_chunk_raw(fb) for fb in ordered_frames]
+
+    graph = ConnectivityGraph.from_raw_chunks(decoded_idx, raw_bodies)
+    with _connectivity_graph_cache_lock:
+        prev = _connectivity_graph_cache.pop(cache_key, None)
+        if prev is not None:
+            _connectivity_graph_cache_bytes -= prev.approx_bytes
+        _connectivity_graph_cache[cache_key] = graph
+        _connectivity_graph_cache.move_to_end(cache_key)
+        _connectivity_graph_cache_bytes += graph.approx_bytes
+        while (
+            len(_connectivity_graph_cache) > _CONNECTIVITY_GRAPH_CACHE_MAX_ITEMS
+            or (len(_connectivity_graph_cache) > 1 and _connectivity_graph_cache_bytes > _CONNECTIVITY_GRAPH_CACHE_MAX_BYTES)
+        ):
+            _, evicted = _connectivity_graph_cache.popitem(last=False)
+            _connectivity_graph_cache_bytes -= evicted.approx_bytes
+    return graph
+
+
+def query_version_connectivity_flylines(
+    service: Any,
+    fp_version_id: UUID,
+    body: QueryConnectivityFlylinesInput,
+) -> dict[str, Any]:
+    """Server-side on-demand Data Flyline query over cached `DAFPCON1` bipartite CSR graph."""
+    schema = service.db.raw.settings.db_schema
+    with service.db.connect() as conn:
+        fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
+        proj = service.db.record(conn, fp_row["project_id"], kind="project")
+        service.authorize(conn, proj, write=False)
+        graph = _load_connectivity_graph_for_fp(conn, schema, fp_row)
+
+    return query_connectivity_flylines(
+        graph,
+        targets=body.targets,
+        mode=body.mode,
+        direction=body.direction,
+        max_depth=body.max_depth,
+        max_fanout=body.max_fanout,
+        max_lines=body.max_lines,
+        include_clock=body.include_clock,
+        include_port=body.include_port,
+        endpoint_kinds=body.endpoint_kinds,
+        min_distance_um=body.min_distance_um,
+        bundle_by_module=body.bundle_by_module,
+    )
 
 
 def query_version_net_routes(

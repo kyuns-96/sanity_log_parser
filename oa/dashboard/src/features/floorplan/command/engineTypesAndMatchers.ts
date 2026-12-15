@@ -43,6 +43,7 @@ export interface PaneCommandAccessor {
   requestPmkPack?: () => void
   setPmkView?: (next: PmkViewState) => void
   hasNetRoutePack?: boolean
+  hasConnectivityPack?: boolean
   hasRoutingPack?: boolean
   requestRoutingPack?: () => void
   ctsPackStore: CtsPackStore | null
@@ -304,6 +305,14 @@ export interface PaneUndoSnapshot {
     showPhysicalPins: boolean
     pinColorMode: PinColorMode
     netRouteEnabled: boolean
+    flylineEnabled: boolean
+    flylineMode: 'through_combi' | 'direct_1hop' | 'multi_hop'
+    flylineDirection: 'both' | 'fanin' | 'fanout'
+    flylineMaxFanout: number
+    flylineMaxDepth: number
+    flylineBundleByModule: boolean
+    flylineMinDistanceUm: number
+    flylinePinnedTargets: string[] | null
     snapEnabled: boolean
     snapUm: number
   } | null

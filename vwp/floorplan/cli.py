@@ -60,6 +60,8 @@ from common.floorplan import (
     ARTIFACT_TYPE_PART,
     BuiltCellNamePack,
     BuiltCellPack,
+    BuiltConnectivityChunk,
+    BuiltConnectivityPack,
     BuiltCtsPack,
     BuiltNetRouteChunk,
     BuiltNetRoutePack,
@@ -70,6 +72,9 @@ from common.floorplan import (
     CELL_NAME_ARTIFACT_TYPE_PART,
     CELL_NAME_PACK_FORMAT_VERSION,
     CELL_PACK_FORMAT_VERSION,
+    CONNECTIVITY_ARTIFACT_TYPE_CHUNK,
+    CONNECTIVITY_ARTIFACT_TYPE_INDEX,
+    CONNECTIVITY_PACK_FORMAT_VERSION,
     CTS_ARTIFACT_TYPE_INDEX,
     CTS_ARTIFACT_TYPE_PART,
     CTS_PACK_FORMAT_VERSION,
@@ -95,6 +100,7 @@ from common.floorplan import (
     build_block_bus_instances,
     build_top_bus_links,
     decode_cell_name_index_artifact,
+    decode_connectivity_index_artifact,
     decode_cts_index_artifact,
     decode_index_artifact,
     decode_net_route_index_artifact,
@@ -103,12 +109,14 @@ from common.floorplan import (
     decode_routing_index_artifact,
     extract_and_build_cts_pack,
     extract_and_build_routing_pack,
+    extract_def_connectivity_pack,
     extract_def_net_routes_and_routing_pack,
     format_via_filter_log,
     format_via_resolution_log,
     iter_top_def_nets,
     pack_cas_chunk_batch,
     pack_cell_name_frame,
+    pack_connectivity_frame,
     pack_cts_frame,
     pack_frame,
     pack_net_route_frame,
@@ -121,6 +129,7 @@ from common.floorplan import (
     reject_raw_def_or_lef,
     render_scene_svg,
     unpack_cell_name_frame,
+    unpack_connectivity_frame,
     unpack_cts_frame,
     unpack_frame,
     unpack_net_route_frame,
@@ -418,6 +427,85 @@ def _align_net_route_pack_identity(pack: BuiltNetRoutePack, *, fp_ver: str, desi
     )
 
 
+def _write_connectivity_pack_dir(target_dir: Path, pack: BuiltConnectivityPack) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    chunks_dir = target_dir / "chunks"
+    chunks_dir.mkdir(parents=True, exist_ok=True)
+    (target_dir / "index.fpconn").write_bytes(pack.index_bytes)
+    for ck in pack.chunks:
+        cpath = chunks_dir / f"{ck.sha256}.fpconn"
+        if not cpath.is_file():
+            cpath.write_bytes(ck.frame_bytes)
+
+
+def _connectivity_pack_summary(pack_dir: Path, pack: BuiltConnectivityPack) -> dict[str, Any]:
+    return {
+        "dir": str(pack_dir),
+        "pack_id": pack.index.pack_id,
+        "design_stage": pack.index.design_stage,
+        "include_clock_nets": pack.index.include_clock_nets,
+        "chunk_count": len(pack.chunks),
+        "index_bytes": len(pack.index_bytes),
+        "total_bytes": len(pack.index_bytes) + pack.index.totals.compressed_bytes,
+        "totals": pack.index.totals.model_dump(mode="python"),
+    }
+
+
+def _load_connectivity_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> BuiltConnectivityPack:
+    idx_path = pack_dir / "index.fpconn"
+    if not idx_path.is_file():
+        raise ValueError(f"Connectivity pack index not found: {idx_path}")
+    idx_bytes = idx_path.read_bytes()
+    reject_raw_def_or_lef(idx_bytes, idx_path.name)
+    idx_sha = sha256(idx_bytes).hexdigest()
+    if expected_index_sha and idx_sha != expected_index_sha:
+        raise ValueError(f"Connectivity pack index SHA-256 mismatch: {idx_path}")
+    index = decode_connectivity_index_artifact(idx_bytes)
+    chunks_dir = pack_dir / "chunks"
+    chunks: list[BuiltConnectivityChunk] = []
+    for cref in index.chunks:
+        cpath = chunks_dir / f"{cref.sha256}.fpconn"
+        if not cpath.is_file():
+            cpath = pack_dir / f"{cref.sha256}.fpconn"
+        if not cpath.is_file():
+            raise ValueError(f"Connectivity pack chunk ({cref.sha256[:12]}) not found in {pack_dir}")
+        cbytes = cpath.read_bytes()
+        reject_raw_def_or_lef(cbytes, cpath.name)
+        _, atype, _, _ = unpack_connectivity_frame(cbytes)
+        if atype != CONNECTIVITY_ARTIFACT_TYPE_CHUNK:
+            raise ValueError(f"Connectivity pack chunk has invalid frame type: {cpath}")
+        csha = sha256(cbytes).hexdigest()
+        if len(cbytes) != cref.byte_length or csha != cref.sha256:
+            raise ValueError(f"Connectivity pack chunk checksum/size mismatch: {cpath}")
+        chunks.append(
+            BuiltConnectivityChunk(
+                sha256=csha,
+                frame_bytes=cbytes,
+                raw_byte_length=cref.raw_byte_length,
+                net_count=cref.net_count,
+                node_count=cref.node_count,
+                pin_conn_count=cref.pin_conn_count,
+                first_net=cref.first_net,
+                last_net=cref.last_net,
+            )
+        )
+    return BuiltConnectivityPack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, chunks=chunks)
+
+
+def _align_connectivity_pack_identity(pack: BuiltConnectivityPack, *, fp_ver: str, design_stage: str | None) -> BuiltConnectivityPack:
+    if pack.index.fp_ver == fp_ver and (pack.index.design_stage or "") == (design_stage or ""):
+        return pack
+    new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
+    idx_json = new_index.model_dump_json(exclude_none=False).encode("utf-8")
+    idx_frame = pack_connectivity_frame(CONNECTIVITY_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6), codec="zlib")
+    return BuiltConnectivityPack(
+        index=new_index,
+        index_bytes=idx_frame,
+        index_sha256=sha256(idx_frame).hexdigest(),
+        chunks=pack.chunks,
+    )
+
+
 _TPack = TypeVar("_TPack")
 
 
@@ -691,6 +779,12 @@ _PACK_IO_SPECS: tuple[_PackIoSpec, ...] = (
         load_dir=_load_net_route_pack_dir,
         align_identity=_align_net_route_pack_identity,
     ),
+    _PackIoSpec(
+        key="connectivity_pack",
+        ext="fpconn",
+        load_dir=_load_connectivity_pack_dir,
+        align_identity=_align_connectivity_pack_identity,
+    ),
 )
 _PACK_IO_BY_KEY: dict[str, _PackIoSpec] = {sp.key: sp for sp in _PACK_IO_SPECS}
 
@@ -705,6 +799,7 @@ def _load_bundle_dir(
     want_cts_pack: bool,
     want_routing_pack: bool,
     want_net_route_pack: bool = True,
+    want_connectivity_pack: bool = True,
 ) -> tuple[
     dict[str, Any],
     bytes | None,
@@ -716,6 +811,7 @@ def _load_bundle_dir(
     BuiltCtsPack | None,
     BuiltRoutingPack | None,
     BuiltNetRoutePack | None,
+    BuiltConnectivityPack | None,
     list[tuple[str, str, str, str, bytes]],
 ]:
     """Load either a `--dry-run-dir` bundle (`manifest.json`) or raw `--dry-run-*` pack/SVG artifacts from `bundle_dir`."""
@@ -733,6 +829,7 @@ def _load_bundle_dir(
         "cts_pack": want_cts_pack,
         "routing_pack": want_routing_pack,
         "net_route_pack": want_net_route_pack,
+        "connectivity_pack": want_connectivity_pack,
     }
     loaded_packs: dict[str, Any] = {sp.key: None for sp in _PACK_IO_SPECS}
     attachments: list[tuple[str, str, str, str, bytes]] = []
@@ -806,6 +903,7 @@ def _load_bundle_dir(
             loaded_packs["cts_pack"],
             loaded_packs["routing_pack"],
             loaded_packs["net_route_pack"],
+            loaded_packs["connectivity_pack"],
             attachments,
         )
 
@@ -838,6 +936,7 @@ def _load_bundle_dir(
         loaded_packs["cts_pack"],
         loaded_packs["routing_pack"],
         loaded_packs["net_route_pack"],
+        loaded_packs["connectivity_pack"],
         attachments,
     )
 
@@ -903,6 +1002,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Upload pre-built routing pack directory (index.fprtg + part_*.fprtg) without DEF/LEF parsing")
     p.add_argument("--upload-net-route-pack", dest="upload_net_route_pack", type=Path,
                    help="Upload pre-built DAFPNET1 net-route pack directory (index.fpnet + chunks/*.fpnet) via CAS chunk dedup")
+    p.add_argument("--upload-connectivity-pack", dest="upload_connectivity_pack", type=Path,
+                   help="Upload pre-built DAFPCON1 connectivity pack directory (index.fpconn + chunks/*.fpconn) via CAS chunk dedup")
     p.add_argument("--dry-run-svg", dest="dry_run_svg", type=Path, help="Write extracted SVG locally and exit without HTTP upload")
     p.add_argument("--cell-pack", dest="cell_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload std-cell placement pack (default: enabled)")
@@ -960,6 +1061,14 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Require vwp.integration.corporate_floorplan.create_block_bus_resolver() (sub-block bus instances)")
     p.add_argument("--dry-run-net-route-pack", dest="dry_run_net_route_pack", type=Path,
                    help="Write extracted DAFPNET1 net-route pack index/chunks locally into DIR and exit without HTTP upload")
+    p.add_argument("--connectivity-pack", dest="connectivity_pack", action=argparse.BooleanOptionalAction, default=True,
+                   help="Extract and upload CDC-chunked DAFPCON1 connectivity pack for Data Flylines with CAS dedup (default: enabled)")
+    p.add_argument("--connectivity-include-clock", dest="connectivity_include_clock", action="store_true", default=False,
+                   help="Include USE CLOCK nets in DAFPCON1 connectivity pack (default: excluded)")
+    p.add_argument("--connectivity-codec", dest="connectivity_codec", choices=("zlib", "lzma"), default="zlib",
+                   help="DAFPCON1 chunk compression codec (default: zlib)")
+    p.add_argument("--dry-run-connectivity-pack", dest="dry_run_connectivity_pack", type=Path,
+                   help="Write extracted DAFPCON1 connectivity pack index/chunks locally into DIR and exit without HTTP upload")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker processes for large uncompressed DEF parsing (default: auto)")
     p.add_argument("--url", default=os.environ.get("AREA_POWER_SERVER_URL"), help="VWP-bridge base URL (or AREA_POWER_SERVER_URL)")
     p.add_argument("--timeout", type=float, default=180.0, help="HTTP timeout seconds")
@@ -1089,6 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.upload_cts_pack
         or args.upload_routing_pack
         or args.upload_net_route_pack
+        or args.upload_connectivity_pack
     )
     is_dry_run = bool(
         args.dry_run_dir
@@ -1100,6 +1210,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
         or args.dry_run_net_route_pack
+        or args.dry_run_connectivity_pack
     )
 
     if is_upload_mode and (args.def_path or is_dry_run):
@@ -1125,6 +1236,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
         or args.dry_run_net_route_pack
+        or args.dry_run_connectivity_pack
     ) and not args.def_path:
         print("--dry-run-svg / --dry-run-*-pack options require --def.", file=sys.stderr)
         return 2
@@ -1141,6 +1253,7 @@ def main(argv: list[str] | None = None) -> int:
     built_cts_pack: BuiltCtsPack | None = None
     built_routing_pack: BuiltRoutingPack | None = None
     built_net_route_pack: BuiltNetRoutePack | None = None
+    built_connectivity_pack: BuiltConnectivityPack | None = None
     attachments_to_upload: list[tuple[str, str, str, str, bytes]] = []
 
     if is_upload_mode:
@@ -1158,6 +1271,7 @@ def main(argv: list[str] | None = None) -> int:
                     built_cts_pack,
                     built_routing_pack,
                     built_net_route_pack,
+                    built_connectivity_pack,
                     bundle_atts,
                 ) = _load_bundle_dir(
                     args.upload_dir,
@@ -1168,6 +1282,7 @@ def main(argv: list[str] | None = None) -> int:
                     want_cts_pack=bool(args.cts_pack and not args.upload_cts_pack),
                     want_routing_pack=bool(args.routing_pack and not args.upload_routing_pack),
                     want_net_route_pack=bool(args.net_route_pack and not args.upload_net_route_pack),
+                    want_connectivity_pack=bool(args.connectivity_pack and not args.upload_connectivity_pack),
                 )
                 attachments_to_upload.extend(bundle_atts)
             if args.upload_cell_pack:
@@ -1184,6 +1299,8 @@ def main(argv: list[str] | None = None) -> int:
                 built_routing_pack = _PACK_IO_BY_KEY["routing_pack"].load_dir(args.upload_routing_pack)
             if args.upload_net_route_pack:
                 built_net_route_pack = _PACK_IO_BY_KEY["net_route_pack"].load_dir(args.upload_net_route_pack)
+            if args.upload_connectivity_pack:
+                built_connectivity_pack = _PACK_IO_BY_KEY["connectivity_pack"].load_dir(args.upload_connectivity_pack)
             for spec in args.extra_images:
                 attachments_to_upload.append(_parse_extra_image_spec(spec))
         except Exception as exc:
@@ -1199,6 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
             and built_cts_pack is None
             and built_routing_pack is None
             and built_net_route_pack is None
+            and built_connectivity_pack is None
             and not attachments_to_upload
         ):
             print("No uploadable floorplan artifacts found in the specified --upload-* path(s).", file=sys.stderr)
@@ -1283,6 +1401,8 @@ def main(argv: list[str] | None = None) -> int:
             built_routing_pack = _PACK_IO_BY_KEY["routing_pack"].align_identity(built_routing_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_net_route_pack is not None:
             built_net_route_pack = _PACK_IO_BY_KEY["net_route_pack"].align_identity(built_net_route_pack, fp_ver=version_label_tag, design_stage=stage_key)
+        if built_connectivity_pack is not None:
+            built_connectivity_pack = _PACK_IO_BY_KEY["connectivity_pack"].align_identity(built_connectivity_pack, fp_ver=version_label_tag, design_stage=stage_key)
 
     prelim_stats: dict[str, Any] = {}
     bench_metrics: dict[str, Any] = {}
@@ -1575,6 +1695,22 @@ def main(argv: list[str] | None = None) -> int:
             if dual_routing_pack is not None:
                 built_routing_pack = dual_routing_pack
 
+        want_connectivity_pack = bool(args.connectivity_pack or args.dry_run_connectivity_pack)
+        if want_connectivity_pack and args.def_path is not None:
+            conn_timings: dict[str, float] = {}
+            built_connectivity_pack = extract_def_connectivity_pack(
+                args.def_path,
+                lef_macros=lef_macros,
+                scene=prelim,
+                fp_ver=version_label_tag,
+                design_stage=stage_key,
+                codec=args.connectivity_codec,
+                include_clock_nets=bool(args.connectivity_include_clock),
+                timing_out=conn_timings,
+            )
+            if built_connectivity_pack is not None:
+                bench_metrics["connectivity_sec"] = conn_timings.get("total_sec", 0.0)
+
         if want_cts_pack:
             t_cts0 = time.perf_counter()
             cts_extractor = create_cts_extractor()
@@ -1749,6 +1885,17 @@ def main(argv: list[str] | None = None) -> int:
                     "index_sha256": built_net_route_pack.index_sha256,
                 }
                 dry_summary["net_route_pack"] = _net_route_pack_summary(nr_dir, built_net_route_pack)
+            if built_connectivity_pack is not None:
+                cn_dir = bundle_dir / "connectivity_pack"
+                _write_connectivity_pack_dir(cn_dir, built_connectivity_pack)
+                manifest["connectivity_pack"] = {
+                    "dir": "connectivity_pack",
+                    "pack_id": built_connectivity_pack.index.pack_id,
+                    "chunk_count": len(built_connectivity_pack.chunks),
+                    "index": "index.fpconn",
+                    "index_sha256": built_connectivity_pack.index_sha256,
+                }
+                dry_summary["connectivity_pack"] = _connectivity_pack_summary(cn_dir, built_connectivity_pack)
             if attachments_to_upload:
                 att_dir = bundle_dir / "attachments"
                 att_dir.mkdir(parents=True, exist_ok=True)
@@ -1796,6 +1943,13 @@ def main(argv: list[str] | None = None) -> int:
                 dry_summary["net_route_pack"] = _net_route_pack_summary(args.dry_run_net_route_pack, built_net_route_pack)
             else:
                 dry_summary["net_route_pack"] = None
+        if args.dry_run_connectivity_pack:
+            args.dry_run_connectivity_pack.mkdir(parents=True, exist_ok=True)
+            if built_connectivity_pack is not None:
+                _write_connectivity_pack_dir(args.dry_run_connectivity_pack, built_connectivity_pack)
+                dry_summary["connectivity_pack"] = _connectivity_pack_summary(args.dry_run_connectivity_pack, built_connectivity_pack)
+            else:
+                dry_summary["connectivity_pack"] = None
         print(dumps(dry_summary))
         return 0
 
@@ -1954,6 +2108,100 @@ def main(argv: list[str] | None = None) -> int:
                     print(nresp.text)
             except Exception:
                 print(nresp.text)
+
+        if built_connectivity_pack is not None:
+            cn_chunks = built_connectivity_pack.chunks
+            cn_chunk_by_sha = {c.sha256: c for c in cn_chunks}
+            cn_all_shas = [c.sha256 for c in cn_chunks]
+            cn_missing_shas = cn_all_shas
+            if cn_all_shas:
+                cmresp = client.post(
+                    f"{base}/api/area-power/floorplans/chunks/missing",
+                    json={
+                        **common_identity,
+                        "pack_family": "connectivity",
+                        "sha256s": cn_all_shas,
+                    },
+                )
+                if cmresp.status_code not in (200, 201):
+                    print(cmresp.text, file=sys.stderr)
+                    return 1
+                cmdata = cmresp.json()
+                cn_missing_shas = list(cmdata.get("missing_sha256s") or [])
+
+            cn_batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
+            cn_cur_batch: list[tuple[str, bytes]] = []
+            cn_cur_batch_bytes = 16
+            cn_uploaded_cnt = 0
+            cn_uploaded_bytes = 0
+
+            def _flush_conn_cas_batch() -> int:
+                nonlocal cn_cur_batch, cn_cur_batch_bytes, cn_uploaded_cnt, cn_uploaded_bytes
+                if not cn_cur_batch:
+                    return 0
+                bpayload = pack_cas_chunk_batch(cn_cur_batch)
+                bmeta = {**common_identity, "pack_family": "connectivity"}
+                bresp = client.post(
+                    f"{base}/api/area-power/floorplans/chunks/batch",
+                    data={"metadata": dumps(bmeta)},
+                    files={"file": (f"{safe_file_stem}_conn_chunks.fpbat", bpayload, "application/octet-stream")},
+                )
+                if bresp.status_code not in (200, 201):
+                    print(bresp.text, file=sys.stderr)
+                    return 1
+                cn_uploaded_cnt += len(cn_cur_batch)
+                cn_uploaded_bytes += sum(len(b) for _, b in cn_cur_batch)
+                cn_cur_batch = []
+                cn_cur_batch_bytes = 16
+                return 0
+
+            for sh in cn_missing_shas:
+                ck = cn_chunk_by_sha.get(sh)
+                if ck is None:
+                    continue
+                entry_len = 36 + len(ck.frame_bytes)
+                if cn_cur_batch and cn_cur_batch_bytes + entry_len > cn_batch_limit:
+                    rc = _flush_conn_cas_batch()
+                    if rc != 0:
+                        return rc
+                cn_cur_batch.append((ck.sha256, ck.frame_bytes))
+                cn_cur_batch_bytes += entry_len
+            rc = _flush_conn_cas_batch()
+            if rc != 0:
+                return rc
+
+            cn_idx_meta = {
+                **common_identity,
+                "pack_id": built_connectivity_pack.index.pack_id,
+                "chunk_count": len(cn_chunks),
+                "sha256": built_connectivity_pack.index_sha256,
+                "format_version": CONNECTIVITY_PACK_FORMAT_VERSION,
+            }
+            cresp = client.post(
+                f"{base}/api/area-power/floorplans/connectivity-pack",
+                data={"metadata": dumps(cn_idx_meta)},
+                files={"file": (f"{safe_file_stem}_conn_index.fpconn", built_connectivity_pack.index_bytes, "application/octet-stream")},
+            )
+            if cresp.status_code not in (200, 201):
+                print(cresp.text, file=sys.stderr)
+                return 1
+            try:
+                cdata = cresp.json()
+                if isinstance(cdata, dict):
+                    reused_cnt = max(0, len(cn_chunks) - cn_uploaded_cnt)
+                    total_chunk_bytes = sum(len(c.frame_bytes) for c in cn_chunks)
+                    cdata["upload_dedup"] = {
+                        "total_chunks": len(cn_chunks),
+                        "uploaded_chunks": cn_uploaded_cnt,
+                        "reused_chunks": reused_cnt,
+                        "uploaded_bytes": cn_uploaded_bytes,
+                        "saved_bytes": max(0, total_chunk_bytes - cn_uploaded_bytes),
+                    }
+                    print(dumps(cdata))
+                else:
+                    print(cresp.text)
+            except Exception:
+                print(cresp.text)
 
         for kind, view_name, mime, orig_name, img_bytes in attachments_to_upload:
             att_meta = {

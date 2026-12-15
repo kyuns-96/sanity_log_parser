@@ -225,7 +225,7 @@ def temp_insert_artifact(
 
 
 _INTERNAL_PACK_VIEW_REGEX = (
-    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|cts_pack|routing_pack|net_route_pack|cas_chunk):"
+    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|cts_pack|routing_pack|net_route_pack|connectivity_pack|cas_chunk):"
 )
 
 

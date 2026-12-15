@@ -819,6 +819,7 @@ export function FloorplanWorkspaceGridView({
                     fpVersionId={detail.fp_version.id}
                     compareFpVersionId={compareFpId && compareFpId !== detail.fp_version.id ? compareFpId : null}
                     netRoutePackSummary={detail.net_route_pack ?? null}
+                    connectivityPackSummary={detail.connectivity_pack ?? null}
                     compareHasNetRoutePack={Boolean(detail.compare_fp_version?.net_route_pack || detail.compare_fp_version?.has_net_route_pack)}
                     authRequest={auth.request}
                     ctsView={ctsView}

@@ -366,6 +366,33 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
       }
     }
 
+    case 'query.flylines': {
+      const targets = asStringArray(raw.targets, 200, 512)
+      const mode = raw.mode === 'through_combi' || raw.mode === 'direct_1hop' || raw.mode === 'multi_hop' ? raw.mode : undefined
+      const direction = raw.direction === 'both' || raw.direction === 'fanin' || raw.direction === 'fanout' ? raw.direction : undefined
+      const maxFanout = asFiniteNumber(raw.maxFanout ?? raw.max_fanout)
+      const maxDepth = asFiniteNumber(raw.maxDepth ?? raw.max_depth)
+      const bundleByModule = asBoolean(raw.bundleByModule ?? raw.bundle_by_module)
+      const minDistanceUm = asFiniteNumber(raw.minDistanceUm ?? raw.min_distance_um)
+      const limit = asFiniteNumber(raw.limit)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(targets?.length ? { targets } : {}),
+          ...(mode ? { mode } : {}),
+          ...(direction ? { direction } : {}),
+          ...(maxFanout !== undefined ? { maxFanout: Math.max(1, Math.min(1024, Math.round(maxFanout))) } : {}),
+          ...(maxDepth !== undefined ? { maxDepth: Math.max(1, Math.min(32, Math.round(maxDepth))) } : {}),
+          ...(bundleByModule !== undefined ? { bundleByModule } : {}),
+          ...(minDistanceUm !== undefined ? { minDistanceUm: Math.max(0, minDistanceUm) } : {}),
+          ...(limit !== undefined ? { limit: Math.max(1, Math.min(200, Math.round(limit))) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'query.route_matched_pins': {
       const VALID_DIR = new Set(['INPUT', 'OUTPUT', 'INOUT', 'FEEDTHRU'])
       const direction = typeof raw.direction === 'string' && VALID_DIR.has(raw.direction.toUpperCase())
@@ -620,6 +647,7 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'routes.set_state': return action.enabled === false ? 'Data Routes 끄기' : `Data Routes${action.mode ? ` (${action.mode})` : ''}`
     case 'routes.search': return `넷 배선 검색 '${action.query}'`
     case 'routes.focus_pin': return `매칭 핀 포커스${action.pinName ? ` '${action.pinName}'` : ''}`
+    case 'flyline.set_state': return action.enabled === false ? 'Data Flyline 끄기' : `Data Flyline${action.mode ? ` (${action.mode})` : ''}${action.direction && action.direction !== 'both' ? ` · ${action.direction}` : ''}`
     case 'cells.set_filter': return `셀 종류 필터 (${action.kind})`
     case 'cells.select': return action.mode === 'clear' ? '셀 선택 해제' : `셀 다중 선택${action.pattern ? ` '${action.pattern}'` : ''}`
     case 'cells.clear_highlight': return '셀 하이라이트 해제'

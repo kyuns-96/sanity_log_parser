@@ -1,7 +1,7 @@
 import { useCallback } from 'react'
 import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, ArrowDownToLine, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
+import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type FlylineDirection, type FlylineMode, type FlylineQueryResponse, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
 import { type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
@@ -37,6 +37,8 @@ import {
 import { BLOCKAGE_KIND_META, allocateBlockageName, deleteUserBlockage, restoreDefBlockage, translateBlockagePoints, upsertUserBlockage } from './blockageModel'
 import { CellPillOverlay } from './CellPillOverlay'
 import { CellSelectionBar } from './CellSelectionBar'
+import { FlylineOverlay } from './FlylineOverlay'
+import { FlylineControlPanel } from './FlylineControlPanel'
 import { type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
 import { PMK_KIND_META, PMK_KIND_ORDER, type PmkKind, type PmkPackSummary, type PmkViewState } from '../pmkPack'
 
@@ -62,6 +64,27 @@ export interface FloorplanStageOverlaysProps {
   ctsView: CtsViewState | undefined
   netRouteGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
   netRoutePackSummary: NetRoutePackSummary | null
+  connectivityPackSummary: ConnectivityPackSummary | null
+  flylineEnabled: boolean
+  setFlylineEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  flylineMode: FlylineMode
+  setFlylineMode: import("react").Dispatch<import("react").SetStateAction<FlylineMode>>
+  flylineDirection: FlylineDirection
+  setFlylineDirection: import("react").Dispatch<import("react").SetStateAction<FlylineDirection>>
+  flylineMaxFanout: number
+  setFlylineMaxFanout: import("react").Dispatch<import("react").SetStateAction<number>>
+  flylineBundleByModule: boolean
+  setFlylineBundleByModule: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  flylinePinnedTargets: string[] | null
+  toggleFlylinePinTargets: () => void
+  flylineActiveTargets: string[]
+  flylineData: FlylineQueryResponse | null
+  flylineLoading: boolean
+  flylineError: string | null
+  flylineHoverIndex: number | null
+  setFlylineHoverIndex: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  stageWidth: number
+  stageHeight: number
   ctsLongestPaths: CtsClockLongestPath[]
   focusedLongestClockId: number | null
   setFocusedLongestClockId: import("react").Dispatch<import("react").SetStateAction<number | null>>
@@ -376,6 +399,27 @@ export function FloorplanStageOverlays({
   ctsView,
   netRouteGlCanvasRef,
   netRoutePackSummary,
+  connectivityPackSummary,
+  flylineEnabled,
+  setFlylineEnabled,
+  flylineMode,
+  setFlylineMode,
+  flylineDirection,
+  setFlylineDirection,
+  flylineMaxFanout,
+  setFlylineMaxFanout,
+  flylineBundleByModule,
+  setFlylineBundleByModule,
+  flylinePinnedTargets,
+  toggleFlylinePinTargets,
+  flylineActiveTargets,
+  flylineData,
+  flylineLoading,
+  flylineError,
+  flylineHoverIndex,
+  setFlylineHoverIndex,
+  stageWidth,
+  stageHeight,
   ctsLongestPaths,
   focusedLongestClockId,
   setFocusedLongestClockId,
@@ -739,6 +783,23 @@ export function FloorplanStageOverlays({
               />
             )}
           </>
+        )}
+
+        {flylineEnabled && connectivityPackSummary && (
+          <FlylineOverlay
+            enabled={flylineEnabled}
+            data={flylineData}
+            bundleByModule={flylineBundleByModule}
+            hoverIndex={flylineHoverIndex}
+            origMacros={scene.macros}
+            effectiveMacros={sandbox.effectiveMacros}
+            width={stageWidth}
+            height={stageHeight}
+            vbX={vbX}
+            vbY={vbY}
+            k={k}
+            isDarkTheme={isDarkTheme}
+          />
         )}
 
         {ctsLongestPaths.length > 0 && (
@@ -1326,6 +1387,29 @@ export function FloorplanStageOverlays({
           densityDeltaResult={densityDeltaResult}
           onDensityDeltaChange={onDensityDeltaChange}
         />
+
+        {flylineEnabled && connectivityPackSummary && (
+          <FlylineControlPanel
+            summary={connectivityPackSummary}
+            mode={flylineMode}
+            onModeChange={setFlylineMode}
+            direction={flylineDirection}
+            onDirectionChange={setFlylineDirection}
+            maxFanout={flylineMaxFanout}
+            onMaxFanoutChange={setFlylineMaxFanout}
+            bundleByModule={flylineBundleByModule}
+            onBundleByModuleChange={setFlylineBundleByModule}
+            pinnedTargets={flylinePinnedTargets}
+            onTogglePinTargets={toggleFlylinePinTargets}
+            activeTargets={flylineActiveTargets}
+            data={flylineData}
+            loading={flylineLoading}
+            error={flylineError}
+            hoverIndex={flylineHoverIndex}
+            onHoverIndexChange={setFlylineHoverIndex}
+            onClose={() => setFlylineEnabled(false)}
+          />
+        )}
 
         {netRouteEnabled && netRoutePackSummary && (
           <NetRouteOverlayPanel
