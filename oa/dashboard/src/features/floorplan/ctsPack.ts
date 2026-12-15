@@ -6,6 +6,7 @@
  */
 
 import { DAFP_ARTIFACT_TYPE_PART, decodeDafpJsonIndex, inflateZlib, unpackDafpFrame } from './binaryPackCommon'
+import type { FetchMultiArtifactSlices, MultiArtifactSliceItem } from './packSliceClient'
 
 export const CTS_PACK_MAGIC = 'DAFPCTS1'
 export const CTS_HEADER_SIZE = 16
@@ -2231,6 +2232,7 @@ export async function loadCtsPackStore(
   summary: CtsPackSummary,
   fetchBinary: (artifactId: string, signal?: AbortSignal) => Promise<ArrayBuffer>,
   signal?: AbortSignal,
+  fetchMultiSlices?: FetchMultiArtifactSlices,
 ): Promise<CtsPackStore> {
   const idxBuf = await fetchBinary(summary.index_artifact_id, signal)
   const index = await decodeDafpJsonIndex<CtsPackIndex>(idxBuf, CTS_PACK_FRAME_SPEC)
@@ -2238,22 +2240,43 @@ export async function loadCtsPackStore(
   const partBodies = new Map<number, Uint8Array>()
   const parts = summary.parts
   if (parts.length > 0) {
-    const maxConcurrency = Math.min(4, parts.length)
-    let nextIdx = 0
-    const worker = async () => {
-      while (true) {
-        const idx = nextIdx++
-        if (idx >= parts.length) return
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-        const p = parts[idx]
-        const pBuf = await fetchBinary(p.artifact_id, signal)
-        partBodies.set(
-          p.part_no,
-          unpackDafpFrame(pBuf, { ...CTS_PACK_FRAME_SPEC, expectedArtifactType: DAFP_ARTIFACT_TYPE_PART }).body,
-        )
+    let loadedViaSlices = false
+    if (fetchMultiSlices && parts.every(p => p.byte_length > CTS_HEADER_SIZE)) {
+      try {
+        const items: MultiArtifactSliceItem[] = parts.map(p => ({
+          artifactId: p.artifact_id,
+          slices: [[CTS_HEADER_SIZE, p.byte_length - CTS_HEADER_SIZE]] as const,
+        }))
+        const sliceRes = await fetchMultiSlices(items, signal)
+        for (let i = 0; i < parts.length; i++) {
+          const body = sliceRes[i]?.[0]
+          if (!body) throw new Error('Missing CTS part slice')
+          partBodies.set(parts[i].part_no, body)
+        }
+        loadedViaSlices = true
+      } catch (err) {
+        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err
+        partBodies.clear()
       }
     }
-    await Promise.all(Array.from({ length: maxConcurrency }, () => worker()))
+    if (!loadedViaSlices) {
+      const maxConcurrency = Math.min(4, parts.length)
+      let nextIdx = 0
+      const worker = async () => {
+        while (true) {
+          const idx = nextIdx++
+          if (idx >= parts.length) return
+          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+          const p = parts[idx]
+          const pBuf = await fetchBinary(p.artifact_id, signal)
+          partBodies.set(
+            p.part_no,
+            unpackDafpFrame(pBuf, { ...CTS_PACK_FRAME_SPEC, expectedArtifactType: DAFP_ARTIFACT_TYPE_PART }).body,
+          )
+        }
+      }
+      await Promise.all(Array.from({ length: maxConcurrency }, () => worker()))
+    }
   }
 
   const [x0, y0, x1, y1] = index.die_bbox_um

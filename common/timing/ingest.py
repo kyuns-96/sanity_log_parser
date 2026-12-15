@@ -28,11 +28,20 @@ from common.floorplan.artifact_store import (
     insert_design_artifact_row,
     resolve_floorplan_scope,
 )
+from common.floorplan.cas_chunk_store import (
+    CasChunkWriteItem,
+    find_cas_artifact_parts,
+    find_existing_cas_chunks,
+    put_cas_chunks_batch,
+)
+from common.floorplan.net_route_pack import unpack_cas_chunk_batch
 from common.timing import (
     TimingDrvSummary,
     TimingPathGroupQor,
     aggregate_timing_kpis,
+    is_datim2_manifest,
     unpack_timing_pack_header,
+    unpack_timing_pack_v2_manifest,
 )
 
 
@@ -72,6 +81,14 @@ class TimingPackIngestInput(_ScopeBase):
     qor_rows: list[TimingPathGroupQor] | None = Field(default=None, max_length=20000)
     drv_rows: list[TimingDrvSummary] | None = Field(default=None, max_length=2000)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class TimingCasMissingInput(_ScopeBase):
+    sha256s: list[str] = Field(default_factory=list, max_length=8_192)
+
+
+class TimingCasBatchInput(_ScopeBase):
+    pass
 
 
 def _timing_version_dedupe_key(project_id: UUID, block_id: UUID, version_id: UUID) -> bytes:
@@ -220,6 +237,107 @@ def ingest_timing_summary(
         )
 
 
+def check_missing_timing_cas_chunks(
+    db: Any,
+    settings: Any,
+    body: TimingCasMissingInput,
+) -> dict[str, Any]:
+    """Return which `timing_pack` (`DATIM2`) CAS chunk SHA-256 hashes are missing for `(project, block)`."""
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        version=body.version,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+        source_namespace=body.source_namespace,
+        register=body.register_version,
+        previous_version=body.previous_version,
+        previous_net_ver=body.previous_net_ver,
+        previous_revision=body.previous_revision,
+        previous_layout=body.previous_layout,
+        previous_eco_num=body.previous_eco_num,
+        previous_source_namespace=body.previous_source_namespace,
+        actor="system",
+    )
+    ordered = list(dict.fromkeys(s.strip().lower() for s in body.sha256s if s and len(s.strip()) == 64))
+    with db.connect() as conn:
+        backend, existing = find_existing_cas_chunks(
+            conn,
+            settings.db_schema,
+            project_id=scope["native_project_id"],
+            block_id=scope["native_block_id"],
+            pack_family="timing_pack",
+            sha256_hexes=ordered,
+        )
+    missing = [s for s in ordered if s not in existing]
+    return {
+        "pack_family": "timing_pack",
+        "backend": backend,
+        "requested_count": len(ordered),
+        "existing_count": len(ordered) - len(missing),
+        "missing_count": len(missing),
+        "missing_sha256s": missing,
+    }
+
+
+def ingest_timing_cas_chunks_batch(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: TimingCasBatchInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Validate & store a `.fpbat` batch of self-contained `DATIM1` CAS chunks under `pack_family='timing_pack'`."""
+    reject_raw_def_or_lef(raw_bytes, filename)
+    entries = unpack_cas_chunk_batch(raw_bytes)
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        version=body.version,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+        source_namespace=body.source_namespace,
+        register=body.register_version,
+        previous_version=body.previous_version,
+        previous_net_ver=body.previous_net_ver,
+        previous_revision=body.previous_revision,
+        previous_layout=body.previous_layout,
+        previous_eco_num=body.previous_eco_num,
+        previous_source_namespace=body.previous_source_namespace,
+        actor=actor,
+    )
+    items: list[CasChunkWriteItem] = []
+    for sha_hex, chunk_b in entries:
+        hinfo = unpack_timing_pack_header(chunk_b)
+        items.append(
+            CasChunkWriteItem(
+                sha256_hex=sha_hex,
+                chunk_bytes=chunk_b,
+                codec=1,
+                raw_byte_length=int(hinfo["uncompressed_bytes"]),
+            )
+        )
+    with db.connect() as conn:
+        res = put_cas_chunks_batch(
+            conn,
+            settings.db_schema,
+            project_id=scope["native_project_id"],
+            block_id=scope["native_block_id"],
+            area_project_id=scope["area_project_id"],
+            pack_family="timing_pack",
+            items=items,
+            actor=actor,
+        )
+    return {"pack_family": "timing_pack", **res}
+
+
 def ingest_timing_pack(
     db: Any,
     settings: Any,
@@ -228,12 +346,14 @@ def ingest_timing_pack(
     body: TimingPackIngestInput,
     actor: str,
 ) -> dict[str, Any]:
-    """Validate & store a `DATIM1` v1 timing pack in `di_design_artifact(artifact_kind='timing_map')` + update `tm_summary`."""
+    """Validate & store a `DATIM1` v1 or `DATIM2` v2 CDC/CAS timing pack + update `tm_summary`."""
     reject_raw_def_or_lef(raw_bytes, filename)
     actual_sha = sha256(raw_bytes).hexdigest()
     if actual_sha != body.sha256:
         raise DomainError("Timing pack SHA-256 mismatch.", code="sha256_mismatch", status_code=422)
-    header_info = unpack_timing_pack_header(raw_bytes)
+
+    is_v2 = is_datim2_manifest(raw_bytes)
+    header_info = unpack_timing_pack_v2_manifest(raw_bytes) if is_v2 else unpack_timing_pack_header(raw_bytes)
     meta = header_info["meta"]
 
     scope = resolve_floorplan_scope(
@@ -265,6 +385,59 @@ def ingest_timing_pack(
     view_name = f"timing_pack:{actual_sha[:16]}"
 
     with db.connect() as conn:
+        resolved_parts: list[dict[str, Any]] | None = None
+        if is_v2:
+            raw_parts = meta.get("parts") or []
+            needed_shas = [str(p["sha256"]).lower() for p in raw_parts]
+            cas_map = find_cas_artifact_parts(
+                conn,
+                settings.db_schema,
+                project_id=scope["native_project_id"],
+                block_id=scope["native_block_id"],
+                pack_family="timing_pack",
+                sha256_hexes=needed_shas,
+            )
+            missing_shas = [s for s in dict.fromkeys(needed_shas) if s not in cas_map]
+            if missing_shas:
+                raise DomainError(
+                    f"DATIM2 timing pack references {len(missing_shas)} missing CAS chunk(s). Upload missing chunks first.",
+                    code="missing_cas_chunks",
+                    status_code=422,
+                )
+            resolved_parts = []
+            for p in raw_parts:
+                sh = str(p["sha256"]).lower()
+                cinfo = cas_map[sh]
+                resolved_parts.append(
+                    {
+                        "part_no": int(p["part_no"]),
+                        "artifact_id": str(cinfo["id"]),
+                        "sha256": sh,
+                        "byte_length": int(p["byte_length"]),
+                        "endpoint_count": int(p.get("endpoint_count") or 0),
+                        "trace_count": int(p.get("trace_count") or 0),
+                        "scenario": str(p.get("scenario") or ""),
+                        "check_type": str(p.get("check_type") or ""),
+                        "path_group": str(p.get("path_group") or ""),
+                    }
+                )
+
+        art_meta: dict[str, Any] = {
+            "format": "DATIM2" if is_v2 else "DATIM1",
+            "format_version": 2 if is_v2 else 1,
+            "kind": header_info["kind"],
+            "sha256": actual_sha,
+            "compressed_bytes": header_info["compressed_bytes"],
+            "uncompressed_bytes": header_info["uncompressed_bytes"],
+            "endpoint_count": meta["endpoint_count"],
+            "trace_count": meta["trace_count"],
+            "scenarios": meta["scenarios"],
+            "check_types": meta["check_types"],
+            "path_groups": meta["path_groups"],
+        }
+        if resolved_parts is not None:
+            art_meta["part_count"] = len(resolved_parts)
+
         art = insert_design_artifact_row(
             conn,
             settings.db_schema,
@@ -287,19 +460,7 @@ def ingest_timing_pack(
             view_name=view_name,
             title=f"Timing pack ({meta['endpoint_count']} endpoints, {meta['trace_count']} traces)",
             caption="",
-            metadata={
-                "format": "DATIM1",
-                "format_version": 1,
-                "kind": header_info["kind"],
-                "sha256": actual_sha,
-                "compressed_bytes": header_info["compressed_bytes"],
-                "uncompressed_bytes": header_info["uncompressed_bytes"],
-                "endpoint_count": meta["endpoint_count"],
-                "trace_count": meta["trace_count"],
-                "scenarios": meta["scenarios"],
-                "check_types": meta["check_types"],
-                "path_groups": meta["path_groups"],
-            },
+            metadata=art_meta,
             original_filename=filename,
             mime_type="application/octet-stream",
             width_px=None,
@@ -308,7 +469,8 @@ def ingest_timing_pack(
             thumbnail_bytes=None,
             uploaded_by=actor,
         )
-        pack_ref = {
+        pack_ref: dict[str, Any] = {
+            "format": "DATIM2" if is_v2 else "DATIM1",
             "artifact_id": str(art["id"]),
             "sha256": actual_sha,
             "compressed_bytes": header_info["compressed_bytes"],
@@ -320,6 +482,10 @@ def ingest_timing_pack(
             "path_groups": meta["path_groups"],
             "deduplicated": bool(art["deduplicated"]),
         }
+        if resolved_parts is not None:
+            pack_ref["part_count"] = len(resolved_parts)
+            pack_ref["parts"] = resolved_parts
+
         qor_dicts = [r.model_dump(mode="python") for r in body.qor_rows] if body.qor_rows is not None else None
         drv_dicts = [r.model_dump(mode="python") for r in body.drv_rows] if body.drv_rows is not None else None
         return _upsert_timing_summary(
@@ -337,10 +503,14 @@ def ingest_timing_pack(
 
 
 __all__ = [
+    "TimingCasBatchInput",
+    "TimingCasMissingInput",
     "TimingPackIngestInput",
     "TimingSummaryIngestInput",
     "_timing_version_dedupe_key",
     "_upsert_timing_summary",
+    "check_missing_timing_cas_chunks",
+    "ingest_timing_cas_chunks_batch",
     "ingest_timing_pack",
     "ingest_timing_summary",
 ]

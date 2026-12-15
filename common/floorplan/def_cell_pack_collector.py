@@ -8,6 +8,7 @@ from array import array
 import base64
 from typing import Any
 
+from ._pack_common import compute_lef_seed_sizes_dbu
 from .cell_name_pack import (
     BuiltCellNamePack,
     build_cell_name_pack_from_parent_stream,
@@ -381,8 +382,11 @@ def _finalize_cell_and_pin_pack(
             return None, built_pin
         return None, None
 
-    # 1. Global deterministic size table (capped at MAX_SIZE_TABLE_V2 so top 2 bits carry cell_kind)
-    size_table_dbu = sorted(all_dims)[:MAX_SIZE_TABLE_V2]
+    # 1. Global ECO-stable LEF-seeded size table (capped at MAX_SIZE_TABLE_V2 so top 2 bits carry cell_kind)
+    seeded = compute_lef_seed_sizes_dbu(lef_macros, dbu, cap=MAX_SIZE_TABLE_V2)
+    seeded_set = set(seeded)
+    extra_dims = sorted(d for d in all_dims if d not in seeded_set)
+    size_table_dbu = (seeded + extra_dims)[:MAX_SIZE_TABLE_V2]
     global_size_idx = {dim: idx for idx, dim in enumerate(size_table_dbu)}
 
     # 2. Clean node paths & aggregate direct stats (including FF / LAT counts)
@@ -549,6 +553,7 @@ def _finalize_cell_and_pin_pack(
             used_masters,
             lef_macros,
             dbu=pin_dbu,
+            seed_core_masters=True,
         )
         if not templates_dbu:
             build_pins = False
@@ -634,6 +639,7 @@ def _finalize_cell_and_pin_pack(
     built_pin_pack: BuiltPinPack | None = None
     if build_pins and pin_blocks_out is not None:
         macro_tids = [master_to_tid.get(m.master, -1) for m in (macros or ())]
+        node_paths_map = {nd.id: nd.path for nd in nodes}
         built_pin_pack = build_pin_pack_artifacts(
             fp_ver=fp_ver,
             design_name=design_name,
@@ -646,6 +652,7 @@ def _finalize_cell_and_pin_pack(
             mapped_cell_count=mapped_cell_count,
             cell_pack_id=built_cell_pack.index.pack_id,
             design_stage=design_stage,
+            node_paths=node_paths_map,
         )
 
     return built_cell_pack, built_pin_pack

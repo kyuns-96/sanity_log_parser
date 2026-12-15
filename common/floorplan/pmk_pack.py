@@ -18,9 +18,10 @@ from array import array
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import os
 import struct
 import sys
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 from uuid import UUID
 import zlib
 
@@ -32,7 +33,10 @@ from ._pack_common import (
     PACK_FRAME_HEADER_SIZE as PMK_PACK_HEADER_SIZE,
     PackFrameSpec,
     is_printable_ascii as _is_printable,
+    pack_blocks_into_cdc_parts,
+    should_cut_cdc_masked,
 )
+from ._rust_accel import get_rust_accel
 from .classifier import (
     PMK_KIND_AON,
     PMK_KIND_ELS,
@@ -146,7 +150,7 @@ class PmkPackIndex(BaseModel):
     size_table_um: list[tuple[float, float]] = Field(default_factory=list, max_length=MAX_PMK_SIZE_TABLE)
     type_summaries: list[PmkTypeSummary] = Field(default_factory=list, max_length=16)
     blocks: list[PmkPackBlockRef] = Field(default_factory=list, max_length=4096)
-    parts: list[PmkPackPartRef] = Field(default_factory=list, max_length=512)
+    parts: list[PmkPackPartRef] = Field(default_factory=list, max_length=1024)
     totals: PmkPackTotals
 
     @model_validator(mode="after")
@@ -370,19 +374,37 @@ def build_pmk_pack(
     hier_separator: str = "/",
     design_stage: str | None = None,
     pack_id: str | None = None,
+    seed_size_table_um: Sequence[tuple[float, float]] | None = None,
+    workers: int | None = None,
 ) -> BuiltPmkPack | None:
-    """Deterministically pack collected PMK cells into `DAFPPMK1` v1 index + part artifacts."""
+    """Deterministically pack collected PMK cells into ECO-stable CDC `DAFPPMK1` v1 index + part artifacts."""
     if not collector.records:
         return None
 
     x0, y0, x1, y1 = die_bbox_um
     sep_b = (hier_separator or "/").encode("utf-8")
 
-    # 1. Build deterministic size table and normalized records
+    # 1. Build ECO-stable LEF-seeded size table and normalized records
     size_to_idx: dict[tuple[float, float], int] = {}
     size_table_um: list[tuple[float, float]] = []
-    # (kind_code, parent_b, leaf_b, x_q, y_q, size_idx, x_um, y_um, w_um, h_um)
-    normalized: list[tuple[int, bytes, bytes, int, int, int, float, float, float, float]] = []
+    for w_s, h_s in seed_size_table_um or ():
+        skey = (max(0.0001, round(float(w_s), 4)), max(0.0001, round(float(h_s), 4)))
+        if skey not in size_to_idx and len(size_table_um) < MAX_PMK_SIZE_TABLE:
+            size_to_idx[skey] = len(size_table_um)
+            size_table_um.append(skey)
+
+    extra_sizes: set[tuple[float, float]] = set()
+    for _pmk_code, _inst_b, _x_um, _y_um, w_um, h_um in collector.records:
+        skey = (max(0.0001, round(float(w_um), 4)), max(0.0001, round(float(h_um), 4)))
+        if skey not in size_to_idx:
+            extra_sizes.add(skey)
+    for skey in sorted(extra_sizes):
+        if len(size_table_um) < MAX_PMK_SIZE_TABLE:
+            size_to_idx[skey] = len(size_table_um)
+            size_table_um.append(skey)
+
+    # (parent_b, leaf_b, x_q, y_q, size_idx, pmk_code)
+    normalized: list[tuple[bytes, bytes, int, int, int, int]] = []
 
     type_counts: dict[str, int] = {k: 0 for k in PMK_KIND_ORDER}
     type_areas: dict[str, float] = {k: 0.0 for k in PMK_KIND_ORDER}
@@ -392,15 +414,7 @@ def build_pmk_pack(
         kind_str = PMK_KIND_FROM_CODE[pmk_code] if 1 <= pmk_code < len(PMK_KIND_FROM_CODE) else "other"
         rw = max(0.0001, round(float(w_um), 4))
         rh = max(0.0001, round(float(h_um), 4))
-        skey = (rw, rh)
-        sidx = size_to_idx.get(skey)
-        if sidx is None:
-            if len(size_table_um) < MAX_PMK_SIZE_TABLE:
-                sidx = len(size_table_um)
-                size_to_idx[skey] = sidx
-                size_table_um.append(skey)
-            else:
-                sidx = MAX_PMK_SIZE_TABLE - 1
+        sidx = size_to_idx.get((rw, rh), 0)
 
         clean_b = inst_b.strip(sep_b)
         sep_pos = clean_b.rfind(sep_b)
@@ -413,7 +427,7 @@ def build_pmk_pack(
 
         xq = quantize_coord_u16(x_um, x0, x1)
         yq = quantize_coord_u16(y_um, y0, y1)
-        normalized.append((pmk_code, parent_b, leaf_b, xq, yq, sidx, x_um, y_um, rw, rh))
+        normalized.append((parent_b, leaf_b, xq, yq, sidx, pmk_code))
 
         type_counts[kind_str] += 1
         type_areas[kind_str] += rw * rh
@@ -430,14 +444,15 @@ def build_pmk_pack(
             if y_um + rh > bb[3]:
                 bb[3] = y_um + rh
 
-    # Deterministic sort (workers=1 == workers=N)
-    normalized.sort(key=lambda r: (r[0], r[1], r[2], r[3], r[4]))
+    # Deterministic parent-first sort for cross-ECO parent-level CDC stability
+    normalized.sort()
 
-    # 2. Slice into compressed blocks and pack into <= 3.5 MiB parts
-    parts_raw_bodies: list[bytearray] = [bytearray()]
-    block_refs: list[PmkPackBlockRef] = []
-    total_uncompressed = 0
+    # 2. Cut deterministic CDC blocks on `parent_path`
+    _PMK_CDC_MIN_RAW = 32 * 1024
+    _PMK_CDC_TARGET_RAW = 128 * 1024
+    _PMK_CDC_MAX_RAW = 512 * 1024
 
+    staged_blocks: list[tuple[list[bytes], array, list[bytes], array, array, array, bytearray, dict[str, int], tuple[int, int, int, int], bytes]] = []
     b_parents: list[bytes] = []
     b_parent_map: dict[bytes, int] = {}
     b_pids = array("H")
@@ -448,28 +463,14 @@ def build_pmk_pack(
     b_kinds = bytearray()
     b_kind_counts: dict[str, int] = {}
     b_bbox = [65535, 65535, 0, 0]
-    b_raw_est = 0
+    b_raw_est = 12
 
-    def _flush_block() -> None:
-        nonlocal b_parents, b_parent_map, b_pids, b_leaves, b_xs, b_ys, b_sids, b_kinds, b_kind_counts, b_bbox, b_raw_est, total_uncompressed
+    def _stage_block() -> None:
+        nonlocal b_parents, b_parent_map, b_pids, b_leaves, b_xs, b_ys, b_sids, b_kinds, b_kind_counts, b_bbox, b_raw_est
         if not b_leaves:
             return
-        comp, raw_len = _encode_pmk_block(b_parents, b_pids, b_leaves, b_xs, b_ys, b_sids, b_kinds)
-        total_uncompressed += raw_len
-        if len(parts_raw_bodies[-1]) + len(comp) > MAX_PMK_PACK_BODY_BYTES and len(parts_raw_bodies[-1]) > 0:
-            parts_raw_bodies.append(bytearray())
-        part_no = len(parts_raw_bodies) - 1
-        offset = len(parts_raw_bodies[-1])
-        parts_raw_bodies[-1].extend(comp)
-        block_refs.append(
-            PmkPackBlockRef(
-                part_no=part_no,
-                offset=offset,
-                length=len(comp),
-                cell_count=len(b_leaves),
-                kind_counts=dict(b_kind_counts),
-                bbox_q=(b_bbox[0], b_bbox[1], b_bbox[2], b_bbox[3]),
-            )
+        staged_blocks.append(
+            (b_parents, b_pids, b_leaves, b_xs, b_ys, b_sids, b_kinds, dict(b_kind_counts), (b_bbox[0], b_bbox[1], b_bbox[2], b_bbox[3]), b_parents[0])
         )
         b_parents = []
         b_parent_map = {}
@@ -481,22 +482,27 @@ def build_pmk_pack(
         b_kinds = bytearray()
         b_kind_counts = {}
         b_bbox = [65535, 65535, 0, 0]
-        b_raw_est = 0
+        b_raw_est = 12
 
-    for pmk_code, parent_b, leaf_b, xq, yq, sidx, _x_um, _y_um, _rw, _rh in normalized:
+    for parent_b, leaf_b, xq, yq, sidx, pmk_code in normalized:
         need_new_parent = parent_b not in b_parent_map
-        if b_leaves and (
-            len(b_leaves) >= MAX_PMK_CELLS_PER_BLOCK
-            or (need_new_parent and len(b_parents) >= MAX_PMK_PARENTS_PER_BLOCK)
-            or b_raw_est >= TARGET_RAW_BYTES_PER_PMK_BLOCK
-        ):
-            _flush_block()
-            need_new_parent = True
+        est = len(leaf_b) + 13 + (len(parent_b) + 2 if need_new_parent else 0)
+        if b_leaves:
+            hit_hard = (
+                len(b_leaves) >= MAX_PMK_CELLS_PER_BLOCK
+                or (need_new_parent and len(b_parents) >= MAX_PMK_PARENTS_PER_BLOCK)
+                or b_raw_est + est > _PMK_CDC_MAX_RAW
+            )
+            hit_cdc = need_new_parent and should_cut_cdc_masked(
+                parent_b, b_raw_est, _PMK_CDC_MIN_RAW, _PMK_CDC_TARGET_RAW, _PMK_CDC_MAX_RAW, 0x1F, 0x07
+            )
+            if hit_hard or hit_cdc:
+                _stage_block()
+                need_new_parent = True
         if need_new_parent:
             pid = len(b_parents)
             b_parent_map[parent_b] = pid
             b_parents.append(parent_b)
-            b_raw_est += len(parent_b) + 2
         else:
             pid = b_parent_map[parent_b]
         b_pids.append(pid)
@@ -515,13 +521,59 @@ def build_pmk_pack(
             b_bbox[2] = xq
         if yq > b_bbox[3]:
             b_bbox[3] = yq
-        b_raw_est += len(leaf_b) + 13
-    _flush_block()
+        b_raw_est += est
+    _stage_block()
+
+    # 3. Encode all CDC blocks (Rust Rayon or Python fallback)
+    rs_mod = get_rust_accel()
+    eff_workers = min(workers or (os.cpu_count() or 4), 16)
+    encoded_pairs: list[tuple[bytes, int]]
+    if rs_mod is not None and hasattr(rs_mod, "encode_pmk_blocks_rs"):
+        rs_in = [
+            (bp, _arr_to_le_bytes(bpids), bl, _arr_to_le_bytes(bxs), _arr_to_le_bytes(bys), _arr_to_le_bytes(bsids), bytes(bk))
+            for bp, bpids, bl, bxs, bys, bsids, bk, _kc, _bb, _fp in staged_blocks
+        ]
+        encoded_pairs = [(bytes(c), int(rl)) for c, rl in rs_mod.encode_pmk_blocks_rs(rs_in, 6, eff_workers)]
+    else:
+        encoded_pairs = [
+            _encode_pmk_block(bp, bpids, bl, bxs, bys, bsids, bk)
+            for bp, bpids, bl, bxs, bys, bsids, bk, _kc, _bb, _fp in staged_blocks
+        ]
+
+    total_uncompressed = sum(rl for _, rl in encoded_pairs)
+    # 1 CDC block = 1 CAS part when <= 1024 blocks; else CDC-group
+    if len(encoded_pairs) <= 1024:
+        part_bodies = [c for c, _ in encoded_pairs]
+        locs = [(pno, 0, len(c)) for pno, (c, _) in enumerate(encoded_pairs)]
+    else:
+        cdc_in = [
+            (fp.decode("utf-8", "replace"), f"{fp.decode('utf-8', 'replace')}:{i}", encoded_pairs[i][0])
+            for i, (*_, fp) in enumerate(staged_blocks)
+        ]
+        locs, part_bodies = pack_blocks_into_cdc_parts(
+            cdc_in,
+            max_part_body_bytes=MAX_PMK_PACK_BODY_BYTES,
+            max_parts=1024,
+        )
+
+    block_refs: list[PmkPackBlockRef] = []
+    for i, (_bp, _bpids, bl, _bxs, _bys, _bsids, _bk, kc, bbq, _fp) in enumerate(staged_blocks):
+        pno, off, blen = locs[i]
+        block_refs.append(
+            PmkPackBlockRef(
+                part_no=pno,
+                offset=off,
+                length=blen,
+                cell_count=len(bl),
+                kind_counts=kc,
+                bbox_q=bbq,
+            )
+        )
 
     part_refs: list[PmkPackPartRef] = []
     built_parts: list[tuple[int, bytes, str]] = []
-    for pno, body_ba in enumerate(parts_raw_bodies):
-        framed = pack_pmk_frame(PMK_ARTIFACT_TYPE_PART, bytes(body_ba))
+    for pno, body_b in enumerate(part_bodies):
+        framed = pack_pmk_frame(PMK_ARTIFACT_TYPE_PART, body_b)
         digest = sha256(framed).hexdigest()
         part_refs.append(PmkPackPartRef(part_no=pno, sha256=digest, byte_length=len(framed)))
         built_parts.append((pno, framed, digest))
@@ -581,6 +633,125 @@ def build_pmk_pack(
         index_bytes=idx_framed,
         index_sha256=idx_sha,
         parts=built_parts,
+    )
+
+
+def assemble_pmk_pack_from_rust(
+    rs_pmk: dict[str, Any],
+    *,
+    fp_ver: str,
+    design_name: str,
+    die_bbox_um: tuple[float, float, float, float],
+    hier_separator: str = "/",
+    design_stage: str | None = None,
+    pack_id: str | None = None,
+) -> tuple[BuiltPmkPack | None, dict[str, Any]]:
+    """Wrap pre-encoded Rust CDC `DAFPPMK1` parts into `(BuiltPmkPack | None, scene_pmk_stats)`."""
+    total_cells = int(rs_pmk.get("total_cells") or 0)
+    if total_cells <= 0:
+        return None, {}
+    x0, y0, x1, y1 = die_bbox_um
+    tc_arr = rs_pmk["type_counts"]
+    ta_arr = rs_pmk["type_areas"]
+    tb_arr = rs_pmk["type_bboxes"]
+
+    counts_map: dict[str, int] = {}
+    areas_map: dict[str, float] = {}
+    type_summaries: list[PmkTypeSummary] = []
+    total_area = 0.0
+    for code in range(1, len(PMK_KIND_FROM_CODE)):
+        cnt = int(tc_arr[code])
+        if cnt <= 0:
+            continue
+        k = PMK_KIND_FROM_CODE[code]
+        a = float(ta_arr[code])
+        counts_map[k] = cnt
+        areas_map[k] = round(a, 2)
+        total_area += a
+        bb = tb_arr[code]
+        type_summaries.append(
+            PmkTypeSummary(
+                kind=k,
+                count=cnt,
+                area_um2=round(a, 2),
+                bbox_um=(round(float(bb[0]), 3), round(float(bb[1]), 3), round(float(bb[2]), 3), round(float(bb[3]), 3))
+                if bb is not None
+                else None,
+            )
+        )
+    pmk_stats: dict[str, Any] = {
+        "pmk_total_count": total_cells,
+        "pmk_total_area_um2": round(total_area, 2),
+        "pmk_counts": counts_map,
+        "pmk_area_um2": areas_map,
+    }
+
+    block_refs: list[PmkPackBlockRef] = []
+    for pno, off, blen, cnt, kc_arr, bbq in rs_pmk["blocks"]:
+        kc_dict: dict[str, int] = {}
+        for code in range(1, len(PMK_KIND_FROM_CODE)):
+            cv = int(kc_arr[code])
+            if cv > 0:
+                kc_dict[PMK_KIND_FROM_CODE[code]] = cv
+        block_refs.append(
+            PmkPackBlockRef(
+                part_no=int(pno),
+                offset=int(off),
+                length=int(blen),
+                cell_count=int(cnt),
+                kind_counts=kc_dict,
+                bbox_q=(int(bbq[0]), int(bbq[1]), int(bbq[2]), int(bbq[3])),
+            )
+        )
+
+    built_parts: list[tuple[int, bytes, str]] = [
+        (int(pno), bytes(frame), str(digest)) for pno, frame, digest in rs_pmk["parts"]
+    ]
+    part_refs = [
+        PmkPackPartRef(part_no=pno, sha256=digest, byte_length=len(frame))
+        for pno, frame, digest in built_parts
+    ]
+
+    pid_str = pack_id
+    if not pid_str:
+        h = sha256()
+        h.update(fp_ver.encode("utf-8"))
+        h.update(b"|")
+        h.update((design_stage or "").encode("utf-8"))
+        h.update(b"|")
+        for _, _, d in built_parts:
+            h.update(d.encode("ascii"))
+        pid_str = str(UUID(bytes=h.digest()[:16]))
+
+    index = PmkPackIndex(
+        pack_id=pid_str,
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        design_name=design_name,
+        hier_separator=hier_separator or "/",
+        die_bbox_um=(round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)),
+        size_table_um=[(float(w), float(h)) for w, h in rs_pmk["size_table_um"]],
+        type_summaries=type_summaries,
+        blocks=block_refs,
+        parts=part_refs,
+        totals=PmkPackTotals(
+            cell_count=total_cells,
+            area_um2=round(total_area, 2),
+            uncompressed_bytes=int(rs_pmk["uncompressed_bytes"]),
+        ),
+    )
+    idx_json = json.dumps(index.model_dump(mode="json"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    idx_comp = zlib.compress(idx_json, level=6)
+    idx_framed = pack_pmk_frame(PMK_ARTIFACT_TYPE_INDEX, idx_comp)
+    idx_sha = sha256(idx_framed).hexdigest()
+    return (
+        BuiltPmkPack(
+            index=index,
+            index_bytes=idx_framed,
+            index_sha256=idx_sha,
+            parts=built_parts,
+        ),
+        pmk_stats,
     )
 
 

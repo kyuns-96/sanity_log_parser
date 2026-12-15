@@ -1,17 +1,58 @@
 mod cell_pack_rs;
+mod cts_pack_rs;
 mod cts_scan;
+mod def_components;
+mod lef_parse;
+mod mbist_scan;
 mod net_encode;
+mod netlist_extract;
 mod nets_parse;
+mod pack_encoders;
+mod timing_rs;
 mod util;
 
 use pyo3::prelude::*;
 
 #[pymodule]
 fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // Existing NetRoute / CellPack / CTS scanners
     m.add_class::<nets_parse::RsNetRouteStore>()?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_pack_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_name_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts_scan::scan_def_components_for_cts_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts_scan::scan_def_clock_nets_rs, m)?)?;
+
+    // LEF macro & tech routing rules extractors
+    m.add_function(wrap_pyfunction!(lef_parse::parse_lef_macros_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(lef_parse::parse_lef_tech_routing_rules_rs, m)?)?;
+
+    // DEF Pass 1 section indexing + parallel COMPONENTS + direct CDC Cell/Name/Pin/PMK pack builders
+    m.add_function(wrap_pyfunction!(def_components::index_def_sections_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(def_components::scan_def_components_rs, m)?)?;
+
+    // MBIST NETS scanner & Top-DEF bus net scanner
+    m.add_function(wrap_pyfunction!(mbist_scan::scan_def_mbist_nets_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(mbist_scan::scan_top_def_nets_rs, m)?)?;
+
+    // Unified Netlist (DEF + Verilog) -> DAFPNETL v2 CDC/CAS extractor & encoder
+    m.add_function(wrap_pyfunction!(netlist_extract::build_def_netlist_pack_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(netlist_extract::encode_netlist_cdc_chunks_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(netlist_extract::prescan_verilog_files_rs, m)?)?;
+
+    // CTS clock net parser & parallel CTS block encoder
+    m.add_function(wrap_pyfunction!(cts_pack_rs::parse_cts_clock_stmts_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts_pack_rs::encode_cts_blocks_rs, m)?)?;
+
+    // Routing / PMK / Pin / DAAP1 encoders
+    m.add_function(wrap_pyfunction!(pack_encoders::encode_routing_layers_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_encoders::encode_pmk_blocks_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_encoders::encode_pin_templates_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_encoders::encode_front_coded_uvar_rs, m)?)?;
+
+    // Timing CSV / report_timing parsers + DATIM1 v1 & DATIM2 CDC/CAS encoders
+    m.add_function(wrap_pyfunction!(timing_rs::parse_timing_endpoints_csv_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(timing_rs::parse_native_report_timing_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(timing_rs::encode_timing_pack_v1_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(timing_rs::build_timing_pack_v2_cdc_rs, m)?)?;
     Ok(())
 }

@@ -2044,6 +2044,23 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
                     referenced.add((pid, bid, pfamily, pref.sha256))
             except Exception:
                 pass
+
+    # Protect active DATIM2 `timing_pack` CAS chunks referenced by active `tm_summary` records
+    tm_rows = conn.execute(
+        sql.SQL("SELECT payload FROM {} WHERE record_type='tm_summary' AND state <> 'archived'").format(tr_tbl)
+    ).fetchall()
+    for trow in tm_rows:
+        tpayload = trow.get("payload") or {}
+        if not isinstance(tpayload, dict):
+            continue
+        tpid = str(tpayload.get("native_project_id") or "")
+        tbid = str(tpayload.get("native_block_id") or "")
+        tpk = tpayload.get("timing_pack")
+        if not tpid or not tbid or not isinstance(tpk, dict):
+            continue
+        for pref in tpk.get("parts") or ():
+            if isinstance(pref, dict) and pref.get("sha256"):
+                referenced.add((tpid, tbid, "timing_pack", str(pref["sha256"]).lower()))
     return referenced
 
 

@@ -33,6 +33,9 @@ from ._pack_common import (
     PACK_FRAME_HEADER_SIZE as CELL_NAME_PACK_HEADER_SIZE,
     PackFrameSpec,
     is_printable_ascii as _is_printable_text,
+    pack_blocks_into_cdc_parts,
+    should_cut_cdc_item,
+    should_cut_cdc_masked,
 )
 from ._rust_accel import get_rust_accel
 from .classifier import CELL_KIND_FF, CELL_KIND_LAT, CELL_KIND_STD
@@ -317,9 +320,7 @@ def build_cell_name_pack_from_parent_stream(
     Memory-bounded: flushes & zlib-compresses blocks as soon as cell count, parent count, or raw byte target is hit.
     """
     explicit_pid = (pack_id or "").strip() or None
-    part_buffers: list[bytearray] = []
-    cur_part = bytearray()
-    block_refs: list[CellNameBlockRef] = []
+    encoded_blocks: list[tuple[bytes, int, int, int, tuple[int, int, int, int], str, str, str, str]] = []
 
     pending_runs: list[tuple[str, list[bytes], array, array, bytearray]] = []
     pending_cells = 0
@@ -331,22 +332,10 @@ def build_cell_name_pack_from_parent_stream(
     total_parents = 0
     total_uncompressed = 0
 
-    def _append_to_parts(comp_bytes: bytes) -> tuple[int, int, int]:
-        nonlocal cur_part
-        blen = len(comp_bytes)
-        if blen > MAX_CELL_NAME_PACK_BODY_BYTES:
-            raise DomainError(
-                f"Single cell name block ({blen} bytes) exceeds 3.5 MiB part body limit.",
-                code="file_too_large",
-                status_code=413,
-            )
-        if cur_part and len(cur_part) + blen > MAX_CELL_NAME_PACK_BODY_BYTES:
-            part_buffers.append(cur_part)
-            cur_part = bytearray()
-        pno = len(part_buffers)
-        off = len(cur_part)
-        cur_part.extend(comp_bytes)
-        return pno, off, blen
+    _NAME_CDC_MIN_RAW = 48 * 1024
+    _NAME_CDC_TARGET_RAW = 192 * 1024
+    _NAME_CDC_MAX_RAW = 512 * 1024
+    _NAME_CDC_MAX_CELLS = MAX_CELLS_PER_NAME_BLOCK
 
     eff_workers = min(workers or (os.cpu_count() or 1), 16)
     rs_mod = get_rust_accel()
@@ -371,22 +360,13 @@ def build_cell_name_pack_from_parent_stream(
     ) -> None:
         nonlocal total_cells, total_ff, total_lat, total_uncompressed
         comp, raw_len, n_cells, ff_cnt, lat_cnt, bbox_q = res
-        pno, off, blen = _append_to_parts(comp)
-        block_refs.append(
-            CellNameBlockRef(
-                part_no=pno,
-                offset=off,
-                length=blen,
-                cell_count=n_cells,
-                ff_count=ff_cnt,
-                lat_count=lat_cnt,
-                first_parent=first_p[:1024],
-                first_leaf=first_leaf[:1024],
-                last_parent=last_p[:1024],
-                last_leaf=last_leaf[:1024],
-                bbox_q=bbox_q,
+        if len(comp) > MAX_CELL_NAME_PACK_BODY_BYTES:
+            raise DomainError(
+                f"Single cell name block ({len(comp)} bytes) exceeds 3.5 MiB part body limit.",
+                code="file_too_large",
+                status_code=413,
             )
-        )
+        encoded_blocks.append((comp, n_cells, ff_cnt, lat_cnt, bbox_q, first_p, first_leaf, last_p, last_leaf))
         total_cells += n_cells
         total_ff += ff_cnt
         total_lat += lat_cnt
@@ -441,39 +421,54 @@ def build_cell_name_pack_from_parent_stream(
             if n == 0:
                 continue
             total_parents += 1
-            start = 0
-            while start < n:
-                if pending_runs and (
-                    pending_cells >= MAX_CELLS_PER_NAME_BLOCK
+            run_raw = len(parent_path) + 8 + sum(len(lb) + 10 for lb in leaves_b)
+            if pending_runs:
+                hit_hard = (
+                    pending_cells + n > _NAME_CDC_MAX_CELLS
                     or len(pending_runs) >= MAX_PARENTS_PER_NAME_BLOCK
-                    or pending_raw_est >= TARGET_RAW_BYTES_PER_NAME_BLOCK
-                ):
+                    or pending_raw_est + run_raw > _NAME_CDC_MAX_RAW
+                )
+                hit_cdc = should_cut_cdc_masked(
+                    parent_path.encode("utf-8"),
+                    pending_raw_est,
+                    _NAME_CDC_MIN_RAW,
+                    _NAME_CDC_TARGET_RAW,
+                    _NAME_CDC_MAX_RAW,
+                    0x3F,
+                    0x0F,
+                )
+                if hit_hard or hit_cdc:
                     _flush_block()
-                avail = max(1, MAX_CELLS_PER_NAME_BLOCK - pending_cells)
-                take = min(avail, n - start)
-                # Also bound by raw byte estimate (~32 B/cell + leaf bytes) so super-long MBIT names never exceed 2 MiB raw
-                if take > 2048:
-                    slice_raw = sum(len(leaves_b[i]) + 8 for i in range(start, start + take))
-                    if pending_raw_est + slice_raw > TARGET_RAW_BYTES_PER_NAME_BLOCK:
-                        if pending_runs:
-                            _flush_block()
-                            continue
-                        # Split this single parent into smaller chunks
-                        acc_raw = 0
-                        end_i = start
-                        while end_i < start + take and acc_raw < TARGET_RAW_BYTES_PER_NAME_BLOCK:
-                            acc_raw += len(leaves_b[end_i]) + 8
-                            end_i += 1
-                        take = max(1, end_i - start)
-                end = start + take
-                sub_leaves = leaves_b[start:end] if (start > 0 or end < n) else leaves_b
-                sub_xs = xs[start:end] if (start > 0 or end < n) else xs
-                sub_ys = ys[start:end] if (start > 0 or end < n) else ys
-                sub_kinds = kinds[start:end] if (start > 0 or end < n) else kinds
-                pending_runs.append((parent_path, sub_leaves, sub_xs, sub_ys, sub_kinds))
-                pending_cells += take
-                pending_raw_est += len(parent_path) + take * 16
-                start = end
+
+            if n <= _NAME_CDC_MAX_CELLS and run_raw <= _NAME_CDC_MAX_RAW:
+                pending_runs.append((parent_path, leaves_b, xs, ys, kinds))
+                pending_cells += n
+                pending_raw_est += run_raw
+            else:
+                # Huge single parent: deterministic leaf-level CDC cuts (matches Rust def_components.rs)
+                start = 0
+                while start < n:
+                    acc_cells = 0
+                    acc_raw = len(parent_path) + 8
+                    end = start
+                    while end < n:
+                        leaf_cost = len(leaves_b[end]) + 10
+                        if acc_cells > 0 and (
+                            acc_cells >= _NAME_CDC_MAX_CELLS
+                            or acc_raw + leaf_cost > _NAME_CDC_MAX_RAW
+                            or should_cut_cdc_item(leaves_b[end], acc_cells, 2048, 8192, _NAME_CDC_MAX_CELLS)
+                        ):
+                            break
+                        acc_cells += 1
+                        acc_raw += leaf_cost
+                        end += 1
+                    if end == start:
+                        end = start + 1
+                    pending_runs.append((parent_path, leaves_b[start:end], xs[start:end], ys[start:end], kinds[start:end]))
+                    pending_cells += end - start
+                    pending_raw_est += acc_raw
+                    _flush_block()
+                    start = end
 
         _flush_block()
         _drain_rs_batch()
@@ -487,13 +482,41 @@ def build_cell_name_pack_from_parent_stream(
 
     if total_cells == 0:
         return None
-    if cur_part:
-        part_buffers.append(cur_part)
+
+    # 1 CDC block = 1 CAS part when <= 2048 blocks (zero cross-ECO shift); else CDC-group into <= 2048 parts
+    block_refs: list[CellNameBlockRef] = []
+    if len(encoded_blocks) <= 2048:
+        part_bodies = [eb[0] for eb in encoded_blocks]
+        locs = [(pno, 0, len(eb[0])) for pno, eb in enumerate(encoded_blocks)]
+    else:
+        locs, part_bodies = pack_blocks_into_cdc_parts(
+            [(eb[5], f"{eb[5]}:{eb[6]}", eb[0]) for eb in encoded_blocks],
+            max_part_body_bytes=MAX_CELL_NAME_PACK_BODY_BYTES,
+            max_parts=2048,
+        )
+    for (comp, n_cells, ff_cnt, lat_cnt, bbox_q, first_p, first_leaf, last_p, last_leaf), (pno, off, blen) in zip(
+        encoded_blocks, locs
+    ):
+        block_refs.append(
+            CellNameBlockRef(
+                part_no=pno,
+                offset=off,
+                length=blen,
+                cell_count=n_cells,
+                ff_count=ff_cnt,
+                lat_count=lat_cnt,
+                first_parent=first_p[:1024],
+                first_leaf=first_leaf[:1024],
+                last_parent=last_p[:1024],
+                last_leaf=last_leaf[:1024],
+                bbox_q=bbox_q,
+            )
+        )
 
     built_parts: list[tuple[int, bytes, str]] = []
     part_refs: list[CellNamePartRef] = []
-    for pno, pbuf in enumerate(part_buffers):
-        frame = pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_PART, bytes(pbuf))
+    for pno, pbuf in enumerate(part_bodies):
+        frame = pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_PART, pbuf)
         digest_hex = sha256(frame).hexdigest()
         built_parts.append((pno, frame, digest_hex))
         part_refs.append(CellNamePartRef(part_no=pno, sha256=digest_hex, byte_length=len(frame)))
@@ -517,6 +540,88 @@ def build_cell_name_pack_from_parent_stream(
             parent_count=total_parents,
             block_count=len(block_refs),
             uncompressed_bytes=total_uncompressed,
+        ),
+    )
+    if explicit_pid is None:
+        canonical = json.dumps(
+            index.model_dump(mode="python"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        pid = str(UUID(bytes=sha256(b"design-atlas.cell-name-pack.v1:" + canonical).digest()[:16], version=5))
+        index = index.model_copy(update={"pack_id": pid})
+    index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    index_body = zlib.compress(index_json, level=compress_level)
+    index_frame = pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_INDEX, index_body)
+    return BuiltCellNamePack(
+        index=index,
+        index_bytes=index_frame,
+        index_sha256=sha256(index_frame).hexdigest(),
+        parts=built_parts,
+    )
+
+
+def assemble_cell_name_pack_from_rust(
+    rs_np: dict[str, Any],
+    *,
+    fp_ver: str,
+    design_name: str,
+    hier_separator: str,
+    die_bbox_um: tuple[float, float, float, float],
+    design_stage: str | None = None,
+    pack_id: str | None = None,
+    compress_level: int = 6,
+) -> BuiltCellNamePack | None:
+    """Wrap pre-encoded Rust CDC `DAFPNAME` v1 parts & blocks into a validated `BuiltCellNamePack`."""
+    total_cells = int(rs_np["total_cells"])
+    if total_cells <= 0:
+        return None
+    explicit_pid = (pack_id or "").strip() or None
+    block_refs = [
+        CellNameBlockRef(
+            part_no=int(b[0]),
+            offset=int(b[1]),
+            length=int(b[2]),
+            cell_count=int(b[3]),
+            ff_count=int(b[4]),
+            lat_count=int(b[5]),
+            first_parent=str(b[6])[:1024],
+            first_leaf=str(b[7])[:1024],
+            last_parent=str(b[8])[:1024],
+            last_leaf=str(b[9])[:1024],
+            bbox_q=(int(b[10][0]), int(b[10][1]), int(b[10][2]), int(b[10][3])),
+        )
+        for b in rs_np["blocks"]
+    ]
+    built_parts: list[tuple[int, bytes, str]] = [
+        (int(pno), bytes(frame), str(digest)) for pno, frame, digest in rs_np["parts"]
+    ]
+    part_refs = [
+        CellNamePartRef(part_no=pno, sha256=digest, byte_length=len(frame))
+        for pno, frame, digest in built_parts
+    ]
+    total_ff = int(rs_np["total_ff"])
+    total_lat = int(rs_np["total_lat"])
+    index = CellNamePackIndex(
+        format=CELL_NAME_PACK_FORMAT,
+        format_version=CELL_NAME_PACK_FORMAT_VERSION,
+        pack_id=explicit_pid or "00000000-0000-0000-0000-000000000000",
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        design_name=design_name,
+        hier_separator=hier_separator,
+        die_bbox_um=die_bbox_um,
+        blocks=block_refs,
+        parts=part_refs,
+        totals=CellNamePackTotals(
+            cell_count=total_cells,
+            ff_count=total_ff,
+            lat_count=total_lat,
+            std_count=total_cells - total_ff - total_lat,
+            parent_count=int(rs_np["total_parents"]),
+            block_count=len(block_refs),
+            uncompressed_bytes=int(rs_np["uncompressed_bytes"]),
         ),
     )
     if explicit_pid is None:

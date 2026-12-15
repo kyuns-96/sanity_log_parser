@@ -93,7 +93,20 @@ export interface TimingSpecEval {
   has_spec: boolean
 }
 
+export interface TimingPackPartRef {
+  part_no: number
+  artifact_id: string
+  sha256: string
+  byte_length: number
+  endpoint_count?: number
+  trace_count?: number
+  scenario?: string
+  check_type?: string
+  path_group?: string
+}
+
 export interface TimingPackRef {
+  format?: 'DATIM1' | 'DATIM2'
   artifact_id: string
   sha256: string
   compressed_bytes: number
@@ -104,6 +117,8 @@ export interface TimingPackRef {
   check_types: string[]
   path_groups: string[]
   deduplicated?: boolean
+  part_count?: number
+  parts?: TimingPackPartRef[]
 }
 
 export interface TimingLinkedPpa {

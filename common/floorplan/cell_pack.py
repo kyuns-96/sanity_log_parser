@@ -31,6 +31,7 @@ from ._pack_common import (
     PACK_FRAME_HEADER_SIZE as CELL_PACK_HEADER_SIZE,
     PackFrameSpec,
     is_printable_ascii as _is_printable_text,
+    pack_blocks_into_cdc_parts,
 )
 from ._rust_accel import get_rust_accel
 
@@ -549,25 +550,32 @@ def build_cell_pack_artifacts(
     for lst in by_node.values():
         lst.sort(key=lambda item: (item[1], item[0]))
 
-    part_buffers: list[bytearray] = []
-    cur_buf = bytearray()
+    node_path_by_id = {nd.id: nd.path for nd in nodes}
+    # Collect `(group_key, block_key, comp_bytes)` + metadata, then pack into ECO-stable CDC CAS parts
+    pending_blocks: list[tuple[str, str, bytes]] = []
+    pending_meta: list[tuple[bool, int, int, int, int, tuple[int, int, int, int]]] = []
 
-    def _append_block(block_bytes: bytes) -> tuple[int, int, int]:
-        nonlocal cur_buf
-        blen = len(block_bytes)
-        if blen > MAX_CELL_PACK_BODY_BYTES:
+    def _stage_cov(nd_id: int, bx: int, by: int, bw: int, bh: int, cbytes: bytes) -> None:
+        if len(cbytes) > MAX_CELL_PACK_BODY_BYTES:
             raise DomainError(
-                f"Single cell pack block ({blen} bytes) exceeds 3.5 MiB part body limit.",
+                f"Single cell pack block ({len(cbytes)} bytes) exceeds 3.5 MiB part body limit.",
                 code="file_too_large",
                 status_code=413,
             )
-        if cur_buf and len(cur_buf) + blen > MAX_CELL_PACK_BODY_BYTES:
-            part_buffers.append(cur_buf)
-            cur_buf = bytearray()
-        part_no = len(part_buffers)
-        offset = len(cur_buf)
-        cur_buf.extend(block_bytes)
-        return part_no, offset, blen
+        npath = node_path_by_id.get(nd_id, str(nd_id))
+        pending_blocks.append((npath, f"{npath}:cov", cbytes))
+        pending_meta.append((True, nd_id, 0, 0, 0, (bx, by, bw, bh)))
+
+    def _stage_chunk(nd_id: int, cx: int, cy: int, cnt: int, cbytes: bytes) -> None:
+        if len(cbytes) > MAX_CELL_PACK_BODY_BYTES:
+            raise DomainError(
+                f"Single cell pack block ({len(cbytes)} bytes) exceeds 3.5 MiB part body limit.",
+                code="file_too_large",
+                status_code=413,
+            )
+        npath = node_path_by_id.get(nd_id, str(nd_id))
+        pending_blocks.append((npath, f"{npath}:{cx}:{cy}", cbytes))
+        pending_meta.append((False, nd_id, cx, cy, cnt, (0, 0, 0, 0)))
 
     cov_blocks: list[tuple[int, int, int, int, int, int, int, int]] = []
     chunk_entries: list[tuple[int, int, int, int, int, int, int]] = []
@@ -623,13 +631,11 @@ def build_cell_pack_artifacts(
         for nd_id, cov_res, enc_chunks in rs_outs:
             if cov_res is not None:
                 bx, by, bw, bh, cbytes = cov_res
-                pno, off, blen = _append_block(cbytes)
-                cov_blocks.append((nd_id, pno, off, blen, bx, by, bw, bh))
+                _stage_cov(nd_id, bx, by, bw, bh, cbytes)
             for cx, cy, cbytes, cnt, pin_res in enc_chunks:
                 if pin_res is not None and pin_blocks_out is not None:
                     pin_blocks_out.append((nd_id, cx, cy, pin_res[0], pin_res[1], cnt))
-                pno, off, blen = _append_block(cbytes)
-                chunk_entries.append((nd_id, cx, cy, pno, off, blen, cnt))
+                _stage_chunk(nd_id, cx, cy, cnt, cbytes)
     else:
         can_fork = (
             eff_workers >= 2
@@ -682,13 +688,11 @@ def build_cell_pack_artifacts(
                 cov_res = cov_by_node.get(nd_id)
                 if cov_res is not None:
                     bx, by, bw, bh, cbytes = cov_res
-                    pno, off, blen = _append_block(cbytes)
-                    cov_blocks.append((nd_id, pno, off, blen, bx, by, bw, bh))
+                    _stage_cov(nd_id, bx, by, bw, bh, cbytes)
                 for cx, cy, cbytes, cnt, pin_res in encoded_by_node.get(nd_id, ()):
                     if pin_res is not None and pin_blocks_out is not None:
                         pin_blocks_out.append((nd_id, cx, cy, pin_res[0], pin_res[1], cnt))
-                    pno, off, blen = _append_block(cbytes)
-                    chunk_entries.append((nd_id, cx, cy, pno, off, blen, cnt))
+                    _stage_chunk(nd_id, cx, cy, cnt, cbytes)
         else:
             cov_buf = array("f", [0.0]) * (rw * rh)
             for nd_id in active_node_ids:
@@ -707,8 +711,7 @@ def build_cell_pack_artifacts(
                 )
                 if cov_res is not None:
                     bx, by, bw, bh, cbytes = cov_res
-                    pno, off, blen = _append_block(cbytes)
-                    cov_blocks.append((nd_id, pno, off, blen, bx, by, bw, bh))
+                    _stage_cov(nd_id, bx, by, bw, bh, cbytes)
 
                 for cx, cy, xs, ys, sids in n_chunks:
                     n = len(xs)
@@ -721,8 +724,7 @@ def build_cell_pack_artifacts(
                             pin_blocks_out.append((nd_id, cx, cy, pbytes, praw_len, n))  # type: ignore[union-attr]
                         else:
                             cbytes = encode_chunk_block(xs, ys, sids, compress_level=compress_level)
-                        pno, off, blen = _append_block(cbytes)
-                        chunk_entries.append((nd_id, cx, cy, pno, off, blen, n))
+                        _stage_chunk(nd_id, cx, cy, n, cbytes)
                     else:
                         for start in range(0, n, MAX_CHUNK_CELLS_PER_BLOCK):
                             end = min(n, start + MAX_CHUNK_CELLS_PER_BLOCK)
@@ -738,16 +740,23 @@ def build_cell_pack_artifacts(
                                 pin_blocks_out.append((nd_id, cx, cy, pbytes, praw_len, end - start))  # type: ignore[union-attr]
                             else:
                                 cbytes = encode_chunk_block(xs[start:end], ys[start:end], sids[start:end], compress_level=compress_level)
-                            pno, off, blen = _append_block(cbytes)
-                            chunk_entries.append((nd_id, cx, cy, pno, off, blen, end - start))
+                            _stage_chunk(nd_id, cx, cy, end - start, cbytes)
 
-    if cur_buf:
-        part_buffers.append(cur_buf)
+    locs, part_bodies = pack_blocks_into_cdc_parts(
+        pending_blocks,
+        max_part_body_bytes=MAX_CELL_PACK_BODY_BYTES,
+        max_parts=4096,
+    )
+    for (is_cov, nd_id, cx, cy, cnt, (bx, by, bw, bh)), (pno, off, blen) in zip(pending_meta, locs):
+        if is_cov:
+            cov_blocks.append((nd_id, pno, off, blen, bx, by, bw, bh))
+        else:
+            chunk_entries.append((nd_id, cx, cy, pno, off, blen, cnt))
 
     built_parts: list[tuple[int, bytes, str]] = []
     part_refs: list[CellPackPartRef] = []
-    for pno, pbuf in enumerate(part_buffers):
-        frame = pack_frame(ARTIFACT_TYPE_PART, bytes(pbuf), format_version=fmt_version)
+    for pno, pbuf in enumerate(part_bodies):
+        frame = pack_frame(ARTIFACT_TYPE_PART, pbuf, format_version=fmt_version)
         digest_hex = sha256(frame).hexdigest()
         built_parts.append((pno, frame, digest_hex))
         part_refs.append(CellPackPartRef(part_no=pno, sha256=digest_hex, byte_length=len(frame)))
@@ -791,6 +800,95 @@ def build_cell_pack_artifacts(
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     index_body = zlib.compress(index_json, level=compress_level)
     index_frame = pack_frame(ARTIFACT_TYPE_INDEX, index_body, format_version=fmt_version)
+    return BuiltCellPack(
+        index=index,
+        index_bytes=index_frame,
+        index_sha256=sha256(index_frame).hexdigest(),
+        parts=built_parts,
+    )
+
+
+def assemble_cell_pack_from_rust(
+    rs_cp: dict[str, Any],
+    *,
+    fp_ver: str,
+    design_name: str,
+    dbu: int,
+    die_bbox_dbu: tuple[int, int, int, int],
+    hier_separator: str,
+    hier_depth: int,
+    design_stage: str | None = None,
+    pack_id: str | None = None,
+    compress_level: int = 6,
+) -> BuiltCellPack:
+    """Wrap pre-encoded Rust CDC `DAFPCELL` v2 parts & metadata into a validated `BuiltCellPack`."""
+    explicit_pid = (pack_id or "").strip() or None
+    chunk_span_dbu, pos_quantum_dbu = compute_chunk_quantization(die_bbox_dbu)
+    nodes = [
+        CellPackNode(
+            id=int(r[0]),
+            parent=int(r[1]),
+            name=str(r[2])[:256] or "(top)",
+            path=str(r[3])[:512],
+            depth=int(r[4]),
+            cell_count=int(r[5]),
+            cell_area_um2=round(float(r[6]), 2),
+            ff_count=int(r[7]),
+            lat_count=int(r[8]),
+        )
+        for r in rs_cp["nodes"]
+    ]
+    built_parts: list[tuple[int, bytes, str]] = [
+        (int(pno), bytes(frame), str(digest)) for pno, frame, digest in rs_cp["parts"]
+    ]
+    part_refs = [
+        CellPackPartRef(part_no=pno, sha256=digest, byte_length=len(frame))
+        for pno, frame, digest in built_parts
+    ]
+    total_cells = int(rs_cp["total_cells"])
+    index = CellPackIndex(
+        format=CELL_PACK_FORMAT,
+        format_version=2,
+        pack_id=explicit_pid or "00000000-0000-0000-0000-000000000000",
+        fp_ver=fp_ver,
+        design_stage=design_stage,
+        design_name=design_name,
+        dbu=max(1, int(dbu)),
+        die_bbox_dbu=die_bbox_dbu,
+        chunk_grid=(CHUNK_GRID_SIZE, CHUNK_GRID_SIZE),
+        chunk_span_dbu=chunk_span_dbu,
+        pos_quantum_dbu=pos_quantum_dbu,
+        hier_separator=hier_separator,
+        hier_depth=hier_depth,
+        size_table_dbu=[(int(w), int(h)) for w, h in rs_cp["size_table_dbu"]],
+        nodes=nodes,
+        coverage=CellPackCoverage(
+            raster=(int(rs_cp["raster"][0]), int(rs_cp["raster"][1])),
+            pixel_um=float(rs_cp["pixel_um"]),
+            blocks=[tuple(int(v) for v in b) for b in rs_cp["cov_blocks"]],  # type: ignore[misc]
+        ),
+        chunks=[tuple(int(v) for v in ch) for ch in rs_cp["chunks"]],  # type: ignore[misc]
+        parts=part_refs,
+        totals=CellPackTotals(
+            cell_count=total_cells,
+            cell_area_um2=round(float(rs_cp["total_area"]), 2),
+            uncompressed_bytes=total_cells * 6,
+            ff_count=int(rs_cp["total_ff"]),
+            lat_count=int(rs_cp["total_lat"]),
+        ),
+    )
+    if explicit_pid is None:
+        canonical = json.dumps(
+            index.model_dump(mode="python"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        pid = str(UUID(bytes=sha256(b"design-atlas.cell-pack.v1:" + canonical).digest()[:16], version=5))
+        index = index.model_copy(update={"pack_id": pid})
+    index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    index_body = zlib.compress(index_json, level=compress_level)
+    index_frame = pack_frame(ARTIFACT_TYPE_INDEX, index_body, format_version=2)
     return BuiltCellPack(
         index=index,
         index_bytes=index_frame,

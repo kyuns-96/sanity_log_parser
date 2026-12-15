@@ -1494,17 +1494,34 @@ def extract_cts_from_def(
     is_gz = def_path.name.lower().endswith(".gz")
     eff_workers = min(workers or (os.cpu_count() or 1), 16)
 
+    def _consume_clock_stmts_batch(stmts_batch: list[bytes]) -> None:
+        if not stmts_batch:
+            return
+        rs_m = get_rust_accel()
+        if rs_m is not None and hasattr(rs_m, "parse_cts_clock_stmts_rs"):
+            parsed = rs_m.parse_cts_clock_stmts_rs(
+                stmts_batch,
+                float(dbu),
+                routing_mode != "none",
+                eff_workers,
+            )
+            for net_name, conns, segs, is_ndr, is_shield, ref_insts in parsed:
+                for ri in ref_insts:
+                    referenced_insts.add(bytes(ri))
+                clock_nets.append((net_name, conns, segs, is_ndr, is_shield))
+            return
+        for st in stmts_batch:
+            _consume_clock_stmt(st)
+
     if pre_extracted_clock_net_stmts is not None:
-        for stmt in pre_extracted_clock_net_stmts:
-            _consume_clock_stmt(stmt)
+        _consume_clock_stmts_batch(list(pre_extracted_clock_net_stmts))
     elif not is_gz and net_ranges and get_rust_accel() is not None:
         rs_stmts = get_rust_accel().scan_def_clock_nets_rs(
             str(def_path),
             list(net_ranges),
             eff_workers,
         )
-        for stmt in rs_stmts:
-            _consume_clock_stmt(stmt)
+        _consume_clock_stmts_batch(list(rs_stmts))
     elif not is_gz and net_ranges and eff_workers >= 2 and _cts_can_fork():
         total_net_bytes = sum(max(0, e - s) for s, e in net_ranges)
         sub_ranges = _split_semicolon_ranges(
@@ -3520,6 +3537,7 @@ def build_cts_pack_from_raw(
     design_stage: str | None = None,
     routing_mode: CtsRoutingMode = "full",
     extra_bounds: list[RawCtsBound] | None = None,
+    workers: int | None = None,
 ) -> BuiltCtsPack:
     """Quantize, anonymize, cross-check against Floorplan Bounds, and assemble `DAFPCTS1` v1 pack."""
     x0_die, y0_die, x1_die, y1_die = scene.die_bbox
@@ -4586,6 +4604,7 @@ def build_cts_pack_from_raw(
         unique_sink_count=len(unique_pids),
         unique_macro_sink_count=len(unique_macro_pids),
         unique_oob_sinks=len(unique_oob_pids),
+        workers=workers,
     )
 
 
@@ -5078,4 +5097,5 @@ def extract_and_build_cts_pack(
         design_stage=design_stage,
         routing_mode=routing_mode,
         extra_bounds=extra_bounds,
+        workers=workers,
     )

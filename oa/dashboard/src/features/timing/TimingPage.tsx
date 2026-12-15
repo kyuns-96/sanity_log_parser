@@ -4,7 +4,8 @@ import { useAtlasScopedProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { decodeDatimPack } from './timingBinaryPack'
+import { createMultiArtifactSliceFetcher } from '../floorplan/packSliceClient'
+import { decodeDatim2PackFromParts, decodeDatimPack } from './timingBinaryPack'
 import { TimingQorMatrix } from './TimingQorMatrix'
 import { TimingEndpointsAndTrace } from './TimingEndpointsAndTrace'
 import { TimingTrendCompare } from './TimingTrendCompare'
@@ -13,6 +14,7 @@ import type {
   DecodedTimingEndpoint,
   DecodedTimingPack,
   TimingCheckType,
+  TimingPackRef,
   TimingSdcSnippet,
   TimingSpec,
   TimingVersionDetail,
@@ -112,20 +114,55 @@ export default function TimingPage() {
     return () => { cancelled = true }
   }, [selectedVersionId, auth.request])
 
-  const loadPackByArtifactId = useCallback(async (artifactId: string): Promise<DecodedTimingPack> => {
-    const cached = packCacheRef.current.get(artifactId)
+  const loadPackByRef = useCallback(async (packRef: TimingPackRef): Promise<DecodedTimingPack> => {
+    const cached = packCacheRef.current.get(packRef.artifact_id)
     if (cached) return cached
-    const blob = await auth.request<Blob>(`/api/timing/artifacts/${encodeURIComponent(artifactId)}/content`, undefined, 'blob')
-    const buf = await blob.arrayBuffer()
-    const decoded = await decodeDatimPack(buf)
-    packCacheRef.current.set(artifactId, decoded)
+    let decoded: DecodedTimingPack
+    if (packRef.format === 'DATIM2' && packRef.parts && packRef.parts.length > 0) {
+      const parts = packRef.parts
+      let partBuffers: ArrayBuffer[] | null = null
+      try {
+        const fetchMulti = createMultiArtifactSliceFetcher(auth.request)
+        const sliceRes = await fetchMulti(
+          parts.map(p => ({ artifactId: p.artifact_id, slices: [[0, p.byte_length]] as const })),
+        )
+        partBuffers = sliceRes.map((arr, idx) => {
+          const u8 = arr[0]
+          if (!u8) throw new Error(`Missing DATIM2 chunk ${idx}`)
+          const copy = new Uint8Array(u8.byteLength)
+          copy.set(u8)
+          return copy.buffer
+        })
+      } catch {
+        partBuffers = await Promise.all(
+          parts.map(async p => {
+            const blob = await auth.request<Blob>(
+              `/api/timing/artifacts/${encodeURIComponent(p.artifact_id)}/content`,
+              undefined,
+              'blob',
+            )
+            return blob.arrayBuffer()
+          }),
+        )
+      }
+      decoded = await decodeDatim2PackFromParts(partBuffers)
+    } else {
+      const blob = await auth.request<Blob>(
+        `/api/timing/artifacts/${encodeURIComponent(packRef.artifact_id)}/content`,
+        undefined,
+        'blob',
+      )
+      const buf = await blob.arrayBuffer()
+      decoded = await decodeDatimPack(buf)
+    }
+    packCacheRef.current.set(packRef.artifact_id, decoded)
     return decoded
   }, [auth.request])
 
-  // Load current version's DATIM1 pack when endpoints or trend tab is active
+  // Load current version's DATIM1/DATIM2 pack when endpoints or trend tab is active
   useEffect(() => {
-    const artId = detail?.timing_pack?.artifact_id
-    if (!artId) {
+    const packRef = detail?.timing_pack
+    if (!packRef?.artifact_id) {
       setCurrentPack(null)
       setPackError('')
       return
@@ -134,31 +171,31 @@ export default function TimingPage() {
     let cancelled = false
     setPackLoading(true)
     setPackError('')
-    void loadPackByArtifactId(artId)
+    void loadPackByRef(packRef)
       .then(p => { if (!cancelled) setCurrentPack(p) })
-      .catch(e => { if (!cancelled) setPackError(e instanceof Error ? e.message : 'DATIM1 해제 실패') })
+      .catch(e => { if (!cancelled) setPackError(e instanceof Error ? e.message : 'DATIM 해제 실패') })
       .finally(() => { if (!cancelled) setPackLoading(false) })
     return () => { cancelled = true }
-  }, [detail?.timing_pack?.artifact_id, activeTab, loadPackByArtifactId])
+  }, [detail?.timing_pack, activeTab, loadPackByRef])
 
-  // Load baseline version's DATIM1 pack on trend tab for client-side ECO diff
+  // Load baseline version's DATIM1/DATIM2 pack on trend tab for client-side ECO diff
   useEffect(() => {
     if (activeTab !== 'trend' || !baselineVersionId) {
       setBaselinePack(null)
       return
     }
     const baseVer = blockVersions.find(v => v.id === baselineVersionId)
-    const baseArtId = baseVer?.timing_pack?.artifact_id
-    if (!baseArtId) {
+    const basePackRef = baseVer?.timing_pack
+    if (!basePackRef?.artifact_id) {
       setBaselinePack(null)
       return
     }
     let cancelled = false
-    void loadPackByArtifactId(baseArtId)
+    void loadPackByRef(basePackRef)
       .then(p => { if (!cancelled) setBaselinePack(p) })
       .catch(() => { if (!cancelled) setBaselinePack(null) })
     return () => { cancelled = true }
-  }, [activeTab, baselineVersionId, blockVersions, loadPackByArtifactId])
+  }, [activeTab, baselineVersionId, blockVersions, loadPackByRef])
 
   const selectedBlock = workspace?.blocks.find(b => b.id === selectedBlockId)
   const blockSpec = selectedBlockId ? workspace?.specs[selectedBlockId]?.spec ?? null : null
@@ -219,8 +256,8 @@ export default function TimingPage() {
           <div className="tm-title-row">
             <h1><Clock size={20} /> Timing · STA 분석</h1>
             {detail?.timing_pack && (
-              <Badge variant="outline" title="DATIM1 압축 바이너리 팩 · 브라우저 로컬 해제">
-                DATIM1 {(detail.timing_pack.compressed_bytes / 1024).toFixed(1)} KB ({detail.timing_pack.endpoint_count.toLocaleString()} EP / {detail.timing_pack.trace_count} Trace)
+              <Badge variant="outline" title={`${detail.timing_pack.format ?? 'DATIM1'} 압축 바이너리 팩 · 브라우저 로컬 해제`}>
+                {detail.timing_pack.format ?? 'DATIM1'} {(detail.timing_pack.compressed_bytes / 1024).toFixed(1)} KB ({detail.timing_pack.endpoint_count.toLocaleString()} EP / {detail.timing_pack.trace_count} Trace)
               </Badge>
             )}
           </div>

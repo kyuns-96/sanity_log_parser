@@ -6,10 +6,12 @@ so a corporate `TopBusResolver` (see `top_bus_resolver.py`) can apply company co
 from __future__ import annotations
 
 from collections.abc import Iterator
+import os
 from pathlib import Path
 import re
 from typing import Any
 
+from ._rust_accel import get_rust_accel
 from .lef_parser import _iter_raw_chunks
 from .top_bus_resolver import TOP_IO_INST
 
@@ -151,11 +153,29 @@ def iter_top_def_nets(
     def_path: Path,
     net_ranges: list[tuple[int, int]] | None = None,
     iter_chunks_fn: Any = None,
+    workers: int | None = None,
 ) -> Iterator[tuple[str, tuple[tuple[str, str], ...]]]:
     """Stream TOP DEF signal nets as `(net_name, ((inst, pin), ...))`; DEF `PIN` connections use `TOP_IO_INST`.
 
     POWER/GROUND/ANALOG nets and routing geometry are skipped. Escapes (`\\`) are removed from names.
     """
+    rs_mod = get_rust_accel()
+    if (
+        rs_mod is not None
+        and iter_chunks_fn is None
+        and not def_path.name.lower().endswith(".gz")
+        and hasattr(rs_mod, "scan_top_def_nets_rs")
+    ):
+        ranges = list(net_ranges) if net_ranges is not None else []
+        if not ranges and hasattr(rs_mod, "index_def_sections_rs"):
+            idx = rs_mod.index_def_sections_rs(str(def_path))
+            ranges = list(idx.get("net_ranges") or ())
+        if ranges:
+            eff_workers = min(workers or (os.cpu_count() or 4), 16)
+            rows = rs_mod.scan_top_def_nets_rs(str(def_path), ranges, eff_workers)
+            for net_name, conns in rows:
+                yield net_name, tuple((TOP_IO_INST if i == "PIN" else i, p) for i, p in conns)
+            return
 
     def _clean(raw: bytes) -> str:
         return raw.replace(b"\\", b"").decode("utf-8", "replace")

@@ -255,3 +255,80 @@ export async function decodeDatimPack(buffer: ArrayBuffer): Promise<DecodedTimin
     traces,
   }
 }
+
+/**
+ * Decode a chunked `DATIM2` timing pack by decoding each self-contained `DATIM1` CAS chunk in parallel
+ * and merging into a single slack-sorted `DecodedTimingPack` with remapped trace references.
+ */
+export async function decodeDatim2PackFromParts(partBuffers: readonly ArrayBuffer[]): Promise<DecodedTimingPack> {
+  const t0 = performance.now()
+  if (!partBuffers.length) {
+    return {
+      compressedBytes: 0,
+      uncompressedBytes: 0,
+      decodeMs: 0,
+      scenarios: [],
+      checkTypes: [],
+      pathGroups: [],
+      endpoints: [],
+      traces: [],
+    }
+  }
+  const decodedParts = await Promise.all(partBuffers.map(buf => decodeDatimPack(buf)))
+  const scenarioSet = new Set<string>()
+  const checkTypeSet = new Set<string>()
+  const pathGroupSet = new Set<string>()
+  let compressedBytes = 0
+  let uncompressedBytes = 0
+
+  const mergedEndpoints: DecodedTimingEndpoint[] = []
+  const mergedTraces: DecodedTimingTrace[] = []
+
+  for (const part of decodedParts) {
+    compressedBytes += part.compressedBytes
+    uncompressedBytes += part.uncompressedBytes
+    for (const s of part.scenarios) scenarioSet.add(s)
+    for (const c of part.checkTypes) checkTypeSet.add(c)
+    for (const p of part.pathGroups) pathGroupSet.add(p)
+
+    const traceBase = mergedTraces.length
+    for (const tr of part.traces) {
+      mergedTraces.push({ endpoint_index: -1, stages: tr.stages })
+    }
+    for (const ep of part.endpoints) {
+      const remappedTrace = ep.trace_index !== null ? traceBase + ep.trace_index : null
+      mergedEndpoints.push({
+        ...ep,
+        index: mergedEndpoints.length,
+        trace_index: remappedTrace,
+      })
+    }
+  }
+
+  // Sort globally by (slack_ps asc, scenario, check_type, endpoint, startpoint) to match DATIM1 order
+  mergedEndpoints.sort((a, b) => {
+    if (a.slack_ps !== b.slack_ps) return a.slack_ps - b.slack_ps
+    if (a.scenario !== b.scenario) return a.scenario < b.scenario ? -1 : 1
+    if (a.check_type !== b.check_type) return a.check_type < b.check_type ? -1 : 1
+    if (a.endpoint !== b.endpoint) return a.endpoint < b.endpoint ? -1 : 1
+    return a.startpoint < b.startpoint ? -1 : (a.startpoint > b.startpoint ? 1 : 0)
+  })
+  for (let i = 0; i < mergedEndpoints.length; i++) {
+    const ep = mergedEndpoints[i]
+    ep.index = i
+    if (ep.trace_index !== null && mergedTraces[ep.trace_index]) {
+      mergedTraces[ep.trace_index].endpoint_index = i
+    }
+  }
+
+  return {
+    compressedBytes,
+    uncompressedBytes,
+    decodeMs: Math.round((performance.now() - t0) * 10) / 10,
+    scenarios: Array.from(scenarioSet),
+    checkTypes: Array.from(checkTypeSet),
+    pathGroups: Array.from(pathGroupSet),
+    endpoints: mergedEndpoints,
+    traces: mergedTraces,
+  }
+}

@@ -6,6 +6,7 @@ can import `common.floorplan` without DB dependencies.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import blake2b
 import struct
 from typing import Any, Sequence, TypeVar
 import zlib
@@ -17,6 +18,147 @@ PACK_FRAME_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), ar
 PACK_FRAME_HEADER_SIZE = PACK_FRAME_HEADER.size  # 16 bytes
 
 _TModel = TypeVar("_TModel")
+
+
+def should_cut_cdc_masked(
+    key: bytes,
+    cur_bytes: int,
+    min_bytes: int,
+    target_bytes: int,
+    max_bytes: int,
+    mask_below_target: int = 0x3FF,
+    mask_at_target: int = 0xFF,
+) -> bool:
+    """Content-defined chunk cut predicate using deterministic 64-bit blake2b hash (matches Rust util.rs)."""
+    if cur_bytes >= max_bytes:
+        return True
+    if cur_bytes < min_bytes:
+        return False
+    h = int.from_bytes(blake2b(key, digest_size=8).digest(), "little")
+    mask = mask_below_target if cur_bytes < target_bytes else mask_at_target
+    return (h & mask) == 0
+
+
+def should_cut_cdc_item(
+    key: bytes,
+    cur_items: int,
+    min_items: int,
+    target_items: int,
+    max_items: int,
+) -> bool:
+    """Item-count content-defined chunk cut predicate using 64-bit blake2b hash (matches Rust util.rs)."""
+    if cur_items >= max_items:
+        return True
+    if cur_items < min_items:
+        return False
+    h = int.from_bytes(blake2b(key, digest_size=8).digest(), "little")
+    span = max(1, target_items - min_items)
+    denom = (4 * span) if cur_items < target_items else span
+    thresh = min(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF // denom)
+    return h < thresh
+
+
+def pack_blocks_into_cdc_parts(
+    blocks: Sequence[tuple[str, str, bytes]],
+    *,
+    max_part_body_bytes: int,
+    max_parts: int,
+    min_bytes: int = 24 * 1024,
+    target_bytes: int = 96 * 1024,
+) -> tuple[list[tuple[int, int, int]], list[bytes]]:
+    """Pack `(group_key, block_key, comp_bytes)` blocks into ECO-stable CDC-boundary part bodies.
+
+    Returns `(block_locations[(part_no, offset, length)], part_bodies[bytes])`.
+    """
+    if not blocks:
+        return [], []
+    total_bytes = sum(len(b[2]) for b in blocks)
+    if total_bytes // max(1, target_bytes) + 64 > max_parts:
+        min_b = max(min_bytes, total_bytes // max(1, max_parts // 2))
+    else:
+        min_b = min_bytes
+    target_b = min(min_b * 4, max_part_body_bytes // 2)
+    max_b = min(target_b * 4, max_part_body_bytes)
+
+    part_bufs: list[bytes] = []
+    locs: list[tuple[int, int, int]] = []
+    cur = bytearray()
+    cur_group = ""
+    for gkey, bkey, bdata in blocks:
+        blen = len(bdata)
+        if blen > max_part_body_bytes:
+            raise DomainError(
+                f"Single pack block ({blen} bytes) exceeds 3.5 MiB part body limit.",
+                code="file_too_large",
+                status_code=413,
+            )
+        if cur:
+            hit_hard = len(cur) + blen > max_part_body_bytes
+            hit_group = gkey != cur_group and (
+                len(cur) >= min_b
+                or should_cut_cdc_masked(gkey.encode("utf-8"), len(cur), min_b // 4, min_b, max_b, 0x07, 0x01)
+            )
+            hit_cdc = should_cut_cdc_masked(bkey.encode("utf-8"), len(cur), min_b, target_b, max_b, 0x0F, 0x03)
+            if hit_hard or hit_group or hit_cdc:
+                part_bufs.append(bytes(cur))
+                cur = bytearray()
+        cur_group = gkey
+        pno = len(part_bufs)
+        off = len(cur)
+        cur.extend(bdata)
+        locs.append((pno, off, blen))
+    if cur:
+        part_bufs.append(bytes(cur))
+    return locs, part_bufs
+
+
+def compute_lef_seed_sizes_dbu(
+    lef_macros: dict[str, dict[str, Any]] | None,
+    dbu: float,
+    *,
+    cap: int = 16_383,
+) -> list[tuple[int, int]]:
+    """Compute canonical ECO-stable LEF `CLASS CORE` cell sizes in DBU (unrotated + rotated)."""
+    if not lef_macros:
+        return []
+    dims: set[tuple[int, int]] = set()
+    for info in lef_macros.values():
+        mclass = str(info.get("class") or "CORE").upper()
+        if mclass != "CORE":
+            continue
+        w_um = float(info.get("width") or 0.0)
+        h_um = float(info.get("height") or 0.0)
+        if w_um <= 0.0 or h_um <= 0.0:
+            continue
+        w_i = max(1, int(round(w_um * dbu)))
+        h_i = max(1, int(round(h_um * dbu)))
+        dims.add((w_i, h_i))
+        dims.add((h_i, w_i))
+    return sorted(dims)[:cap]
+
+
+def compute_lef_seed_pmk_sizes_um(
+    lef_macros: dict[str, dict[str, Any]] | None,
+    *,
+    cap: int = 65_535,
+) -> list[tuple[float, float]]:
+    """Compute canonical ECO-stable LEF `CLASS CORE` rounded sizes in um for `DAFPPMK1`."""
+    if not lef_macros:
+        return []
+    dims: set[tuple[float, float]] = set()
+    for info in lef_macros.values():
+        mclass = str(info.get("class") or "CORE").upper()
+        if mclass != "CORE":
+            continue
+        w_um = float(info.get("width") or 0.0)
+        h_um = float(info.get("height") or 0.0)
+        if w_um <= 0.0 or h_um <= 0.0:
+            continue
+        rw = max(0.0001, round(w_um, 4))
+        rh = max(0.0001, round(h_um, 4))
+        dims.add((rw, rh))
+        dims.add((rh, rw))
+    return sorted(dims)[:cap]
 
 
 def is_printable_ascii(value: str) -> bool:

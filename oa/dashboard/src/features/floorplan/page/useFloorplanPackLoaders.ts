@@ -257,7 +257,8 @@ export function useCoreFloorplanPackLoaders({
     setCtsPackLoading(true)
     setCtsPackStore(null)
     const fetchBytes = createArtifactBytesFetcher(request)
-    void loadCtsPackStore(ctsSummary, fetchBytes, ctrl.signal)
+    const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
+    void loadCtsPackStore(ctsSummary, fetchBytes, ctrl.signal, fetchMultiSlices)
       .then(store => {
         if (!ctrl.signal.aborted) {
           setCtsPackStore(store)

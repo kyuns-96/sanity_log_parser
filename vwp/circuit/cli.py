@@ -17,9 +17,9 @@ import httpx
 
 from common.circuit import (
     CellMetaLibrary,
+    build_def_netlist_pack,
     build_netlist_pack,
     build_sdc_pack,
-    extract_def_elaborated_netlist,
     parse_sdc_files,
     parse_verilog_files,
 )
@@ -127,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source-namespace", default=None, help="Optional catalog source_namespace.")
     p.add_argument("--bridge-url", default="", help="VWP Bridge base URL (if provided, uploads packs via CAS).")
     p.add_argument("--timeout", type=float, default=120.0, help="HTTP timeout seconds.")
+    p.add_argument("--workers", type=int, default=None, help="Parallel worker threads for Rust extraction/encoding.")
     p.add_argument("--out-dir", default="", help="Optional directory to write generated binary packs & summary JSON.")
     return p
 
@@ -165,21 +166,30 @@ def main(argv: list[str] | None = None) -> int:
             if args.lib:
                 cell_lib.load_liberty(args.lib)
             if args.def_path is not None:
-                lef_macros = parse_lef_macros([Path(p) for p in args.lef], extract_pin_shapes=False) if args.lef else {}
-                elab = extract_def_elaborated_netlist(
+                lef_macros = (
+                    parse_lef_macros([Path(p) for p in args.lef], extract_pin_shapes=False, workers=args.workers)
+                    if args.lef
+                    else {}
+                )
+                src_label = args.def_path.name
+                pack_id = f"netlist-{sha256((args.def_path.stem + ':' + (args.eco_num or '') + ':' + src_label).encode()).hexdigest()[:16]}"
+                idx_frame, part_frames, idx = build_def_netlist_pack(
                     args.def_path,
+                    pack_id=pack_id,
+                    design_stage=args.eco_num or "",
+                    source_label=src_label,
                     lef_macros=lef_macros,
                     cell_lib=cell_lib,
                     include_clock_nets=True,
+                    workers=args.workers,
                 )
-                src_label = args.def_path.name
             else:
-                elab = parse_verilog_files(args.netlist, cell_lib=cell_lib, top_module=args.top)
+                elab = parse_verilog_files(args.netlist, cell_lib=cell_lib, top_module=args.top, workers=args.workers)
                 src_label = ",".join(Path(p).name for p in args.netlist)
-            pack_id = f"netlist-{sha256((elab.top_module + ':' + str(len(elab.instances)) + ':' + src_label).encode()).hexdigest()[:16]}"
-            idx_frame, part_frames, idx = build_netlist_pack(
-                elab, pack_id=pack_id, design_stage=args.eco_num or "", source_label=src_label
-            )
+                pack_id = f"netlist-{sha256((elab.top_module + ':' + str(len(elab.instances)) + ':' + src_label).encode()).hexdigest()[:16]}"
+                idx_frame, part_frames, idx = build_netlist_pack(
+                    elab, pack_id=pack_id, design_stage=args.eco_num or "", source_label=src_label, workers=args.workers
+                )
             if out_dir is not None:
                 (out_dir / "netlist_index.bin").write_bytes(idx_frame)
                 for ref, frame in zip(idx.parts, part_frames):

@@ -59,6 +59,7 @@ from common.circuit import (
     NETLIST_ARTIFACT_TYPE_INDEX,
     NETLIST_ARTIFACT_TYPE_PART,
     NetlistPackIndex,
+    build_def_netlist_pack,
     build_netlist_pack,
     decode_netlist_index,
     extract_def_elaborated_netlist,
@@ -597,6 +598,10 @@ def _upload_standard_pack(
     }
     url = f"{base}/api/area-power/floorplans/{endpoint}"
     # Check cross-version CAS for already-stored parts so unchanged ECO parts skip upload entirely.
+    total_parts = len(pack.parts)
+    total_part_bytes = sum(len(pb) for _, pb, _ in pack.parts)
+    reused_parts = 0
+    uploaded_part_bytes = total_part_bytes
     parts_to_upload = list(pack.parts)
     if pack_family and parts_to_upload:
         all_shas = [part_sha for _, _, part_sha in parts_to_upload]
@@ -611,7 +616,15 @@ def _upload_standard_pack(
             )
             if mresp.status_code in (200, 201):
                 missing_set = set(mresp.json().get("missing_sha256s") or [])
-                parts_to_upload = [item for item in parts_to_upload if item[2] in missing_set]
+                seen_up_sha: set[str] = set()
+                unique_missing: list[tuple[int, bytes, str]] = []
+                for pno, pb, psha in parts_to_upload:
+                    if psha in missing_set and psha not in seen_up_sha:
+                        seen_up_sha.add(psha)
+                        unique_missing.append((pno, pb, psha))
+                reused_parts = total_parts - len(unique_missing)
+                uploaded_part_bytes = sum(len(pb) for _, pb, _ in unique_missing)
+                parts_to_upload = unique_missing
                 if parts_to_upload:
                     batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
                     cur_batch: list[tuple[str, bytes]] = []
@@ -645,6 +658,8 @@ def _upload_standard_pack(
         except Exception:
             # Fall back to direct per-part upload against older servers.
             parts_to_upload = list(pack.parts)
+            reused_parts = 0
+            uploaded_part_bytes = total_part_bytes
 
     for part_no, part_bytes, part_sha in parts_to_upload:
         p_meta = {
@@ -675,7 +690,25 @@ def _upload_standard_pack(
     if iresp.status_code not in (200, 201):
         print(iresp.text, file=sys.stderr)
         return 1
-    print(iresp.text)
+    try:
+        out_payload = iresp.json()
+        if isinstance(out_payload, dict) and total_parts > 0:
+            saved_b = max(0, total_part_bytes - uploaded_part_bytes)
+            out_payload["upload_dedup"] = {
+                "pack_family": pack_family,
+                "total_parts": total_parts,
+                "uploaded_parts": total_parts - reused_parts,
+                "reused_parts": reused_parts,
+                "total_part_bytes": total_part_bytes,
+                "uploaded_part_bytes": uploaded_part_bytes,
+                "saved_bytes": saved_b,
+                "dedup_ratio_pct": round((saved_b / total_part_bytes) * 100.0, 1) if total_part_bytes > 0 else 0.0,
+            }
+            print(dumps(out_payload))
+        else:
+            print(iresp.text)
+    except Exception:
+        print(iresp.text)
     return 0
 
 
@@ -1432,6 +1465,7 @@ def main(argv: list[str] | None = None) -> int:
         lef_macros = parse_lef_macros(
             args.lef_paths,
             extract_pin_shapes=bool(args.pin_pack or args.dry_run_pin_pack or want_cts_pack),
+            workers=args.workers,
         )
         classifier = create_macro_classifier()
         if args.use_corporate_classifier and classifier is None:
@@ -1705,23 +1739,22 @@ def main(argv: list[str] | None = None) -> int:
         if want_netlist_pack and args.def_path is not None:
             t_nl0 = time.perf_counter()
             cell_lib = CellMetaLibrary()
-            elab = extract_def_elaborated_netlist(
+            src_label = args.def_path.name
+            seed_str = f"{version_label_tag}|{stage_key or ''}|{prelim.design_name}|{src_label}"
+            nl_pack_id = f"netlist-{sha256(seed_str.encode('utf-8')).hexdigest()[:16]}"
+            nl_idx_bytes, nl_part_frames, nl_idx = build_def_netlist_pack(
                 args.def_path,
+                pack_id=nl_pack_id,
+                design_stage=stage_key or "",
+                source_label=src_label,
                 lef_macros=lef_macros,
                 cell_lib=cell_lib,
                 scene=prelim,
+                def_section_index=def_section_index,
                 include_clock_nets=True,
+                workers=args.workers,
             )
-            if elab.instances:
-                src_label = args.def_path.name
-                seed_str = f"{version_label_tag}|{stage_key or ''}|{len(elab.instances)}|{src_label}"
-                nl_pack_id = f"netlist-{sha256(seed_str.encode('utf-8')).hexdigest()[:16]}"
-                nl_idx_bytes, nl_part_frames, nl_idx = build_netlist_pack(
-                    elab,
-                    pack_id=nl_pack_id,
-                    design_stage=stage_key or "",
-                    source_label=src_label,
-                )
+            if nl_idx.summary.instance_count > 0:
                 built_netlist_pack = _BuiltUnifiedNetlistPack(
                     index=nl_idx,
                     index_bytes=nl_idx_bytes,

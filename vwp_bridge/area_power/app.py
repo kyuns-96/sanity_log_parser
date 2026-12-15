@@ -25,8 +25,12 @@ from common.area_power.errors import ConfigurationError, DomainError
 from common.area_power.jsonutil import loads, public
 from common.area_power.models import UploadMetadata
 from common.timing.ingest import (
+    TimingCasBatchInput,
+    TimingCasMissingInput,
     TimingPackIngestInput,
     TimingSummaryIngestInput,
+    check_missing_timing_cas_chunks,
+    ingest_timing_cas_chunks_batch,
     ingest_timing_pack,
     ingest_timing_summary,
 )
@@ -390,6 +394,7 @@ def create_app(settings=None, db=None) -> FastAPI:
         ("/api/area-power/circuit/chunks/batch", "upload_circuit_cas_chunks_batch", CircuitCasBatchInput, ingest_circuit_cas_chunks_batch, "Circuit CAS chunk batch metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/circuit/netlist-pack", "upload_circuit_netlist_pack", CircuitPackIndexInput, ingest_circuit_netlist_pack, "Circuit netlist pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/circuit/sdc-pack", "upload_circuit_sdc_pack", CircuitPackIndexInput, ingest_circuit_sdc_pack, "Circuit SDC pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/timing/chunks/batch", "upload_timing_cas_chunks_batch", TimingCasBatchInput, ingest_timing_cas_chunks_batch, "Timing CAS chunk batch metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/timing/pack", "upload_timing_pack", TimingPackIngestInput, ingest_timing_pack, "Timing pack metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
     ):
         _register_multipart_route(path, name, model_cls, handler, invalid_msg, meta_limit=meta_lim)
@@ -397,6 +402,7 @@ def create_app(settings=None, db=None) -> FastAPI:
     for path, name, model_cls, handler, invalid_msg, too_large_msg, too_large_code, status_code, inc_actor in (
         ("/api/area-power/floorplans/chunks/missing", "check_floorplan_cas_chunks_missing", FloorplanCasMissingInput, check_missing_floorplan_cas_chunks, "CAS missing-chunks metadata is invalid.", "CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/circuit/chunks/missing", "check_circuit_cas_chunks_missing", CircuitCasMissingInput, check_missing_circuit_cas_chunks, "Circuit CAS missing-chunks metadata is invalid.", "Circuit CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
+        ("/api/area-power/timing/chunks/missing", "check_timing_cas_chunks_missing", TimingCasMissingInput, check_missing_timing_cas_chunks, "Timing CAS missing-chunks metadata is invalid.", "Timing CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/timing/summary", "upload_timing_summary", TimingSummaryIngestInput, ingest_timing_summary, "Timing summary payload is invalid.", "Timing summary exceeds the size limit.", "file_too_large", 201, True),
     ):
         _register_json_route(
