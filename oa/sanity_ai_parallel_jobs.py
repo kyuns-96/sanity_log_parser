@@ -12,9 +12,13 @@ import hashlib
 import time
 from uuid import uuid4
 
-from common.sanity_ai_retry import MAX_RETRIES, receipt as failure_receipt, retry_at, validation_failure
+from common.sanity_ai_retry import (
+    MAX_RETRIES, SPLIT_AFTER_FAILURES, SPLITTABLE_ERRORS,
+    receipt as failure_receipt, retry_at, retry_feedback, validation_failure,
+)
 from common.sanity_common import ReviewError, digest
 from common.sanity_submission import check
+from common.sanity_validation_diagnostics import DIAGNOSTIC_ERRORS
 from oa.sanity_ai_ledger import (
     attempts, finish_round, prepare_batch_run,
 )
@@ -99,13 +103,14 @@ def public(service, event):
         'retry_count': state.get('failed_calls', 0), 'unknown_calls': state.get('unknown_calls', 0),
         'child_retries': max((slot.get('retries', 0) for slot in wave), default=0),
         'retry_limit': MAX_RETRIES, 'retry_after': min((slot['retry_after'] for slot in retry), default=None),
+        **({'split_count': state['split_count']} if state.get('split_count') else {}),
         'cancel_requested': state.get('cancel_requested', False)}
     value.update(display_metrics(event, state, phase=value['progress']['phase']))
     value['resumable'] = bool(step and can_resume(event, state))
-    failed_diagnostics = sorted((slot for slot in wave if slot['status'] in ('RETRY', 'FAILED') and slot.get('error') == 'INVALID_RATIONALE'
+    failed_diagnostics = sorted((slot for slot in wave if slot['status'] in ('RETRY', 'FAILED') and slot.get('error') in DIAGNOSTIC_ERRORS
                                and slot.get('validation_failure') is not None), key=lambda slot: slot['index'])
     if failed_diagnostics and (event['status'] == 'RUNNING' or
-            event['status'] == 'FAILED' and event['data'].get('error') == 'INVALID_RATIONALE'):
+            event['status'] == 'FAILED' and event['data'].get('error') in DIAGNOSTIC_ERRORS):
         value['validation_failure'] = failed_diagnostics[0]['validation_failure']
     info = recovery_info(service, event) if step else None
     if info is not None:
@@ -137,7 +142,7 @@ def reserve_wave_slot(service, job_id, event, ledger, model, state, old, revisio
     # Per-call progress comes from reservation and durable outcome;
     # the HTTP thread never opens an observation DB connection.
     child.advisor.observer = None
-    prepared = child.prepare(descriptor, nodes)
+    prepared = child.prepare(descriptor, nodes, retry_feedback=old.get('retry_feedback'))
     raw = prepared[1][0]
     token = str(uuid4())
     attempt = old['attempt'] + 1
@@ -176,7 +181,7 @@ def reserve_wave_slot(service, job_id, event, ledger, model, state, old, revisio
         return state, None, False
     reservation = ledger.put(f"call.{state['round']:03d}.{old['index']:06d}.{attempt:03d}", call)
     clean = {k: v for k, v in old.items()
-             if k not in ('receipt', 'error', 'result', 'model_called', 'unknown_reason', 'validation_failure')}
+             if k not in ('receipt', 'error', 'result', 'model_called', 'unknown_reason', 'validation_failure', 'retry_feedback', 'split')}
     new = {**clean, **{k: call[k] for k in slot_keys},
            'status': 'RESERVED', 'reservation': reservation, 'retry_after': None}
     child.advisor = service._bind_advisor(child.advisor, event, token)
@@ -246,7 +251,7 @@ def execute_call(model, descriptor, nodes, prepared):
     except Exception as error: return None, error, time.monotonic() - start
 
 
-def save_outcome(open_service, job_id, slot, descriptor, revision, result, error, seconds, max_calls):
+def save_outcome(open_service, job_id, slot, descriptor, revision, result, error, seconds, max_calls, *, model=None):
     with open_service() as service:
         service._lock(job_id)
         release(service, job_id, slot['call_token'])
@@ -300,17 +305,53 @@ def save_outcome(open_service, job_id, slot, descriptor, revision, result, error
             code = error_code(error)
             if proof is not None:
                 diagnostic = validation_failure(error)
-                _outcome(ledger, slot, 'FAILURE', receipt=proof, error=code,
-                         **({'validation_failure': diagnostic} if diagnostic is not None else {}))
-                retry = slot.get('retries', 0) < MAX_RETRIES and attempts(state) + 1 < max_calls
-                number = slot.get('retries', 0) + (1 if retry else 0)
-                slot = {**slot, 'status': 'RETRY' if retry else 'FAILED', 'receipt': proof,
-                    'error': code, 'model_called': proof['model_called'], 'retries': number,
-                    'retry_after': retry_at(_ai_store.db_now(service.db), number, error) if retry else None}
-                if diagnostic is not None: slot['validation_failure'] = diagnostic
-                else: slot.pop('validation_failure', None)
-                state = {**state, 'failed_calls': state.get('failed_calls', 0) + 1}
-                if not retry and attempts(state) >= max_calls: slot['error'] = 'AI_BATCH_LIMIT'
+                failures_so_far = slot.get('retries', 0) + 1
+                reserved_other = sum(s['status'] == 'RESERVED' and s['index'] != slot['index'] for s in state['wave'])
+                round_total = state['round_total']
+                should_split = (
+                    model is not None
+                    and code in SPLITTABLE_ERRORS
+                    and failures_so_far >= SPLIT_AFTER_FAILURES
+                    and model.can_split(descriptor)
+                    and attempts(state) + 1 + reserved_other + 2 <= max_calls
+                    and round_total + 2 <= max_calls
+                )
+                if should_split:
+                    left_desc, right_desc = model.split_descriptor(descriptor)
+                    split_ref, split_result_ref = ledger.record_split(
+                        state['round'], slot['index'], descriptor,
+                        round_total, left_desc, round_total + 1, right_desc,
+                    )
+                    _outcome(
+                        ledger, slot, 'FAILURE', receipt=proof, error=code, split=split_ref,
+                        **({'validation_failure': diagnostic} if diagnostic is not None else {}),
+                    )
+                    clean_slot = {
+                        k: v for k, v in slot.items()
+                        if k not in ('receipt', 'error', 'model_called', 'unknown_reason', 'validation_failure', 'retry_feedback')
+                    }
+                    slot = {**clean_slot, 'status': 'DONE', 'result': split_result_ref, 'split': split_ref, 'retry_after': None}
+                    state = {
+                        **state,
+                        'failed_calls': state.get('failed_calls', 0) + 1,
+                        'round_total': round_total + 2,
+                        'split_count': state.get('split_count', 0) + 1,
+                    }
+                else:
+                    _outcome(ledger, slot, 'FAILURE', receipt=proof, error=code,
+                             **({'validation_failure': diagnostic} if diagnostic is not None else {}))
+                    retry = slot.get('retries', 0) < MAX_RETRIES and attempts(state) + 1 < max_calls
+                    number = slot.get('retries', 0) + (1 if retry else 0)
+                    slot = {**slot, 'status': 'RETRY' if retry else 'FAILED', 'receipt': proof,
+                        'error': code, 'model_called': proof['model_called'], 'retries': number,
+                        'retry_after': retry_at(_ai_store.db_now(service.db), number, error) if retry else None}
+                    if diagnostic is not None: slot['validation_failure'] = diagnostic
+                    else: slot.pop('validation_failure', None)
+                    feedback = retry_feedback(error) if retry else None
+                    if feedback is not None: slot['retry_feedback'] = feedback
+                    else: slot.pop('retry_feedback', None)
+                    state = {**state, 'failed_calls': state.get('failed_calls', 0) + 1}
+                    if not retry and attempts(state) >= max_calls: slot['error'] = 'AI_BATCH_LIMIT'
             elif not isinstance(error, ReviewError) or code == 'AI_OUTCOME_UNKNOWN':
                 _outcome(ledger, slot, 'UNKNOWN', error=code)
                 slot = {**slot, 'status': 'UNKNOWN', 'unknown_reason': getattr(error, 'unknown_reason', 'TRANSPORT_ERROR')}
@@ -345,13 +386,14 @@ def run_step(open_service, job_id, *, now=None):
             if wave and all(s['status'] == 'DONE' for s in wave):
                 step, ref = ledger.step(step, ref, 'READY', {**state, 'index': state['next_index'], 'wave': []})
                 state = step['state']; wave = []
-            manifest = ledger.round(state['round'])
-            if state['index'] == manifest['count']:
+            ledger.round(state['round'])
+            round_total = state['round_total']
+            if state['index'] == round_total:
                 return service.public(finish_round(service, event, ledger, model, step, ref))
             if not wave:
                 remaining = model.settings.max_calls - attempts(state)
                 check(remaining > 0, 'AI_BATCH_LIMIT')
-                stop = min(manifest['count'], state['index'] + event['data']['batch']['max_concurrency'], state['index'] + remaining)
+                stop = min(round_total, state['index'] + event['data']['batch']['max_concurrency'], state['index'] + remaining)
                 wave = [{'index': i, 'status': 'RETRY', 'attempt': 0, 'retries': 0} for i in range(state['index'], stop)]
                 state = {**state, 'wave': wave, 'next_index': stop}
             with service.db.transaction():
@@ -380,5 +422,5 @@ def run_step(open_service, job_id, *, now=None):
         for future in as_completed(futures):
             slot, descriptor, revision = futures[future]
             value, error, seconds = future.result()
-            result = save_outcome(open_service, job_id, slot, descriptor, revision, value, error, seconds, model.settings.max_calls)
+            result = save_outcome(open_service, job_id, slot, descriptor, revision, value, error, seconds, model.settings.max_calls, model=model)
         return result

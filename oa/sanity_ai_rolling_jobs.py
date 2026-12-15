@@ -54,8 +54,9 @@ def _advance(open_service, job_id, owned, model=None, revision=None, *, now=None
                 state = {**state, 'index': state['index'] + done,
                          'wave': [slot for slot in state['wave'] if slot['status'] != 'DONE']}
                 step, ref = ledger.step(step, ref, 'READY', state)
-            manifest = ledger.round(state['round'])
-            if state['index'] == manifest['count']:
+            ledger.round(state['round'])
+            round_total = state['round_total']
+            if state['index'] == round_total:
                 event = finish_round(service, event, ledger, model, step, ref)
                 return service.public(event), dispatch, model, revision
             # Pause all lanes only on gateway/transport backoff (HTTP 429/5xx or CONNECT).
@@ -76,7 +77,7 @@ def _advance(open_service, job_id, owned, model=None, revision=None, *, now=None
                                 if slot['status'] == 'RETRY'
                                 and (not slot.get('retry_after') or parse_timestamp(slot['retry_after']) <= current)), None)
                     if old is None:
-                        if len(state['wave']) >= width or state['next_index'] >= manifest['count']:
+                        if len(state['wave']) >= width or state['next_index'] >= round_total:
                             break
                     reserved = sum(slot['status'] == 'RESERVED' for slot in state['wave'])
                     if attempts(state) + reserved >= model.settings.max_calls:
@@ -127,7 +128,7 @@ def run_step(open_service, job_id, *, now=None):
                 for future in completed:
                     slot, descriptor, credential_revision = futures.pop(future)
                     value, error, seconds = future.result()
-                    result = save_outcome(open_service, job_id, slot, descriptor, credential_revision, value, error, seconds, model.settings.max_calls)
+                    result = save_outcome(open_service, job_id, slot, descriptor, credential_revision, value, error, seconds, model.settings.max_calls, model=model)
                 completed = {future for future in futures if future.done()}
             owned = {slot['call_token'] for slot, _, _ in futures.values()}
             result, dispatch, model, revision = _advance(open_service, job_id, owned, model, revision, now=now)

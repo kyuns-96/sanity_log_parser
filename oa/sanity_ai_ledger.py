@@ -11,9 +11,9 @@ from common.sanity_ai_retry import valid_receipt
 from common.sanity_common import ReviewError, digest, pack_json, unpack_json
 from common.sanity_preserved_ai import available, model_metadata, receipt
 from common.sanity_submission import check
-from common.sanity_validation_diagnostics import sanitize_validation_failure
+from common.sanity_validation_diagnostics import sanitize_retry_feedback, valid_validation_failure
 from oa import sanity_ai_store as _ai_store
-from oa.sanity_ai_batch_model import BatchModel, VERSION
+from oa.sanity_ai_batch_model import BatchModel, VERSION, valid_split_children
 from oa.sanity_ai_evidence_batch import EvidenceBatchModel
 from oa.sanity_ai_live import capture as live_capture
 from oa.sanity_ws_config import verify_ws_config_row
@@ -107,14 +107,92 @@ class Ledger:
               and all(isinstance(entry, dict) for entry in entries), 'AI_BATCH_CORRUPT')
         return manifest
 
+    def descriptor_at(self, round_number, index, *, manifest=None, get_fn=None):
+        manifest = self.round(round_number) if manifest is None else manifest
+        check(type(index) is int and 0 <= index < 1000000, 'AI_BATCH_CORRUPT')
+        loader = self.get if get_fn is None else get_fn
+        if index < manifest['count']:
+            if 'descriptors' in manifest:
+                return manifest['descriptors'][index]
+            ref = manifest['plans'][index]
+            return loader(ref['key'], ref)[0]
+        record, _ = loader(f'desc.{round_number:03d}.{index:06d}', None)
+        check(isinstance(record, dict)
+              and set(record) == {'kind', 'round', 'index', 'parent_index', 'split', 'descriptor'}
+              and record['kind'] == 'SPLIT_DESCRIPTOR'
+              and record['round'] == round_number and record['index'] == index
+              and type(record['parent_index']) is int and 0 <= record['parent_index'] < index
+              and isinstance(record['split'], dict) and set(record['split']) == {'key', 'sha256'}
+              and record['split']['key'] == f"split.{round_number:03d}.{record['parent_index']:06d}"
+              and isinstance(record['descriptor'], dict), 'AI_BATCH_CORRUPT')
+        split_body, _ = loader(record['split']['key'], record['split'])
+        check(isinstance(split_body, dict) and split_body.get('kind') == 'SPLIT'
+              and split_body.get('round') == round_number
+              and split_body.get('parent_index') == record['parent_index']
+              and any(isinstance(c, dict) and c.get('index') == index and c.get('descriptor') == record['descriptor']
+                      for c in split_body.get('children') or []), 'AI_BATCH_CORRUPT')
+        return record['descriptor']
+
     def descriptor(self, state):
         manifest = self.round(state['round'])
         index = state['index']
-        check(type(index) is int and 0 <= index < manifest['count'], 'AI_BATCH_CORRUPT')
-        if 'descriptors' in manifest:
-            return manifest['descriptors'][index]
-        ref = manifest['plans'][index]
-        return self.get(ref['key'], ref)[0]
+        total = state.get('round_total', manifest['count'])
+        check(type(total) is int and manifest['count'] <= total <= 1000000
+              and type(index) is int and 0 <= index < total, 'AI_BATCH_CORRUPT')
+        return self.descriptor_at(state['round'], index, manifest=manifest)
+
+    def record_split(self, round_number, parent_index, parent_descriptor, left_index, left_desc, right_index, right_desc):
+        check(type(round_number) is int and 0 <= round_number <= 999
+              and type(parent_index) is int and 0 <= parent_index < left_index
+              and right_index == left_index + 1
+              and valid_split_children(parent_descriptor, left_desc, right_desc), 'AI_BATCH_CORRUPT')
+        split_ref = self.put(f'split.{round_number:03d}.{parent_index:06d}', {
+            'kind': 'SPLIT', 'round': round_number, 'parent_index': parent_index,
+            'parent_descriptor_sha256': digest(parent_descriptor),
+            'children': [
+                {'index': left_index, 'descriptor': left_desc},
+                {'index': right_index, 'descriptor': right_desc},
+            ],
+        })
+        for child_index, child_desc in ((left_index, left_desc), (right_index, right_desc)):
+            self.put(f'desc.{round_number:03d}.{child_index:06d}', {
+                'kind': 'SPLIT_DESCRIPTOR', 'round': round_number, 'index': child_index,
+                'parent_index': parent_index, 'split': split_ref, 'descriptor': child_desc,
+            })
+        result_ref = self.put(f'result.{round_number:03d}.{parent_index:06d}', {
+            'nodes': [], 'metadata': None, 'split': split_ref,
+        })
+        return split_ref, result_ref
+
+    def verify_split_result(self, round_number, parent_index, result, *, get_fn=None, descriptor_fn=None):
+        loader = self.get if get_fn is None else get_fn
+        desc_loader = (lambda r, i: self.descriptor_at(r, i, get_fn=loader)) if descriptor_fn is None else descriptor_fn
+        check(isinstance(result, dict) and set(result) == {'nodes', 'metadata', 'split'}
+              and result['nodes'] == [] and result['metadata'] is None
+              and isinstance(result['split'], dict) and set(result['split']) == {'key', 'sha256'}
+              and result['split']['key'] == f'split.{round_number:03d}.{parent_index:06d}', 'AI_BATCH_CORRUPT')
+        split_ref = result['split']
+        split_body, _ = loader(split_ref['key'], split_ref)
+        check(isinstance(split_body, dict)
+              and set(split_body) == {'kind', 'round', 'parent_index', 'parent_descriptor_sha256', 'children'}
+              and split_body['kind'] == 'SPLIT' and split_body['round'] == round_number
+              and split_body['parent_index'] == parent_index
+              and isinstance(split_body['children'], list) and len(split_body['children']) == 2, 'AI_BATCH_CORRUPT')
+        parent_desc = desc_loader(round_number, parent_index)
+        check(split_body['parent_descriptor_sha256'] == digest(parent_desc), 'AI_BATCH_CORRUPT')
+        c0, c1 = split_body['children']
+        check(isinstance(c0, dict) and isinstance(c1, dict)
+              and set(c0) == {'index', 'descriptor'} and set(c1) == {'index', 'descriptor'}
+              and type(c0['index']) is int and type(c1['index']) is int
+              and parent_index < c0['index'] and c1['index'] == c0['index'] + 1
+              and valid_split_children(parent_desc, c0['descriptor'], c1['descriptor']), 'AI_BATCH_CORRUPT')
+        for child in (c0, c1):
+            rec, _ = loader(f"desc.{round_number:03d}.{child['index']:06d}", None)
+            check(isinstance(rec, dict) and rec.get('kind') == 'SPLIT_DESCRIPTOR'
+                  and rec.get('round') == round_number and rec.get('index') == child['index']
+                  and rec.get('parent_index') == parent_index and rec.get('split') == split_ref
+                  and rec.get('descriptor') == child['descriptor'], 'AI_BATCH_CORRUPT')
+        return split_body
 
     def nodes(self, refs):
         results = {}
@@ -140,13 +218,22 @@ class Ledger:
         for step, ref in self.rows('step.'):
             check(step['sequence'] == sequence + 1 and step['previous_sha256'] == previous
                   and step['status'] in ('READY', 'RESERVED'), 'AI_BATCH_CORRUPT')
+            if isinstance(step.get('state'), dict) and 'retry_feedback' in step['state']:
+                fb = step['state']['retry_feedback']
+                check(sanitize_retry_feedback(fb) == fb, 'AI_BATCH_CORRUPT')
             previous = ref['sha256']; sequence += 1
             if step['status'] == 'RESERVED':
                 check(pending is None and isinstance(step.get('input_sha256'), str), 'AI_BATCH_CORRUPT')
                 pending = step
             if step['status'] == 'READY' and step.get('result'):
                 result = self.get(step['result']['key'], step['result'])[0]
-                if result['metadata'] is not None:
+                if isinstance(result, dict) and 'split' in result:
+                    match = re.fullmatch(r'result\.(\d{3})\.(\d{6})', step['result']['key'])
+                    check(match is not None and pending is not None and 'failure' in step
+                          and step['failure'].get('split') == result['split'], 'AI_BATCH_CORRUPT')
+                    round_num, parent_idx = map(int, match.groups())
+                    self.verify_split_result(round_num, parent_idx, result)
+                elif result['metadata'] is not None:
                     check(pending is not None and result['metadata']['input_sha256'] == pending['input_sha256'], 'AI_BATCH_CORRUPT')
                     pending = None
                 else: check(pending is None, 'AI_BATCH_CORRUPT')
@@ -157,13 +244,13 @@ class Ledger:
             if step['status'] == 'READY' and 'failure' in step:
                 failure = step['failure']
                 check(pending is not None and isinstance(failure, dict)
-                    and {'call_token', 'input_sha256', 'receipt'} <= set(failure) <= {'call_token', 'input_sha256', 'receipt', 'validation_failure'}
+                    and {'call_token', 'input_sha256', 'receipt'} <= set(failure) <= {'call_token', 'input_sha256', 'receipt', 'validation_failure', 'split'}
                     and failure['call_token'] == pending['call_token'] and failure['input_sha256'] == pending['input_sha256']
                     and valid_receipt(failure['receipt']), 'AI_BATCH_CORRUPT')
                 if 'validation_failure' in failure:
-                    diagnostic = failure['validation_failure']
-                    check(diagnostic is not None and failure['receipt']['error'] == 'INVALID_RATIONALE'
-                          and sanitize_validation_failure(diagnostic) == diagnostic, 'AI_BATCH_CORRUPT')
+                    check(valid_validation_failure(failure['receipt']['error'], failure['validation_failure']), 'AI_BATCH_CORRUPT')
+                if 'split' in failure:
+                    check(step.get('result') is not None, 'AI_BATCH_CORRUPT')
                 pending = None
             if step['status'] == 'READY' and 'unknown_resolution' in step:
                 resolution = step['unknown_resolution']

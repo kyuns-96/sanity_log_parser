@@ -4,7 +4,7 @@ import re
 from common.sanity_ai_retry import valid_receipt
 from common.sanity_common import ReviewError, digest
 from common.sanity_submission import check
-from common.sanity_validation_diagnostics import sanitize_validation_failure
+from common.sanity_validation_diagnostics import sanitize_retry_feedback, valid_validation_failure
 from oa.sanity_ai_ledger import Ledger, attempts
 from oa.sanity_ai_store import JOB_PREFIX, error_code, parse_timestamp
 
@@ -40,7 +40,8 @@ def _window_transition(before, after):
     new = {slot['index']: slot for slot in after['wave']}
     removed = old.keys() - new.keys()
     added = new.keys() - old.keys()
-    check(after['next_index'] - before['next_index'] == len(added)
+    check(after['round_total'] >= before['round_total']
+          and after['next_index'] - before['next_index'] == len(added)
           and all(before['next_index'] <= index < after['next_index'] for index in added)
           and all(old[index]['status'] == 'DONE' for index in removed)
           and after['index'] == before['index'] + len(removed), 'AI_BATCH_CORRUPT')
@@ -124,7 +125,14 @@ class ParallelLedger(Ledger):
                 check(outcome.get('kind') == 'OUTCOME' and outcome.get('reservation') == call_ref
                       and outcome.get('call_token') == call['call_token'], 'AI_BATCH_CORRUPT')
                 if slot['status'] == 'DONE':
-                    check(outcome.get('status') == 'SUCCESS' and outcome.get('result') == slot.get('result'), 'AI_BATCH_CORRUPT')
+                    if 'split' in slot:
+                        check(outcome.get('status') == 'FAILURE' and outcome.get('split') == slot['split']
+                              and isinstance(slot.get('result'), dict) and set(slot['result']) == {'key', 'sha256'}, 'AI_BATCH_CORRUPT')
+                        split_res, _ = self.get(slot['result']['key'], slot['result'])
+                        check(isinstance(split_res, dict) and split_res.get('nodes') == []
+                              and split_res.get('metadata') is None and split_res.get('split') == slot['split'], 'AI_BATCH_CORRUPT')
+                    else:
+                        check(outcome.get('status') == 'SUCCESS' and outcome.get('result') == slot.get('result'), 'AI_BATCH_CORRUPT')
                 if slot['status'] == 'UNKNOWN':
                     check(outcome.get('status') == 'UNKNOWN', 'AI_BATCH_CORRUPT')
                 if slot['status'] == 'FAILED':
@@ -137,11 +145,14 @@ class ParallelLedger(Ledger):
                     check(valid_receipt(slot['receipt']) and outcome.get('receipt') == slot['receipt'], 'AI_BATCH_CORRUPT')
                 if 'validation_failure' in slot:
                     diagnostic = slot['validation_failure']
-                    check(slot['status'] in ('RETRY', 'FAILED') and slot.get('receipt', {}).get('error') == 'INVALID_RATIONALE'
-                          and diagnostic is not None and sanitize_validation_failure(diagnostic) == diagnostic
+                    check(slot['status'] in ('RETRY', 'FAILED')
+                          and valid_validation_failure(slot.get('receipt', {}).get('error'), diagnostic)
                           and outcome.get('validation_failure') == diagnostic, 'AI_BATCH_CORRUPT')
                 elif slot['status'] in ('RETRY', 'FAILED') and 'receipt' in slot:
                     check('validation_failure' not in outcome, 'AI_BATCH_CORRUPT')
+                if 'retry_feedback' in slot:
+                    check(slot['status'] == 'RETRY'
+                          and sanitize_retry_feedback(slot['retry_feedback']) == slot['retry_feedback'], 'AI_BATCH_CORRUPT')
         return step, ref
 
     def _require_unknown_ack(self, token):
@@ -200,6 +211,16 @@ class ParallelLedger(Ledger):
                 round_cache[number] = self.round(number)
             return round_cache[number]
 
+        descriptor_cache = {}
+
+        def cached_descriptor(number, index):
+            dkey = (number, index)
+            if dkey not in descriptor_cache:
+                descriptor_cache[dkey] = self.descriptor_at(
+                    number, index, manifest=cached_round(number), get_fn=cached_get
+                )
+            return descriptor_cache[dkey]
+
         last_step = None
         for step, ref in self.rows('step.'):
             check(step['sequence'] == sequence + 1 and step['previous_sha256'] == previous
@@ -241,6 +262,14 @@ class ParallelLedger(Ledger):
         check(previous is not None, 'AI_BATCH_CORRUPT')
         last_wave = last_step['state'].get('wave', [])
         calls = {ref['key']: (body, ref) for body, ref in self.rows('call.')}
+        splits = {ref['key']: (body, ref) for body, ref in self.rows('split.')}
+        descs = {ref['key']: (body, ref) for body, ref in self.rows('desc.')}
+        round_desc_counts = {}
+        for dkey, (dbody, _) in descs.items():
+            check(isinstance(dbody, dict) and dbody.get('kind') == 'SPLIT_DESCRIPTOR'
+                  and type(dbody.get('round')) is int and type(dbody.get('index')) is int
+                  and dkey == f"desc.{dbody['round']:03d}.{dbody['index']:06d}", 'AI_BATCH_CORRUPT')
+            round_desc_counts[dbody['round']] = round_desc_counts.get(dbody['round'], 0) + 1
         success = failed = unknown = 0
         unknown_tokens = set()
         result_keys = set()
@@ -249,9 +278,7 @@ class ParallelLedger(Ledger):
                 check(key.endswith('.outcome') and key[:-8] in calls, 'AI_BATCH_CORRUPT')
                 continue
             check(call.get('kind') == 'RESERVATION', 'AI_BATCH_CORRUPT')
-            manifest = cached_round(call['round'])
-            descriptor = (manifest['descriptors'][call['index']] if 'descriptors' in manifest
-                          else cached_get(manifest['plans'][call['index']]['key'], manifest['plans'][call['index']])[0])
+            descriptor = cached_descriptor(call['round'], call['index'])
             check(call['descriptor_sha256'] == digest(descriptor), 'AI_BATCH_CORRUPT')
             if key + '.outcome' not in calls:
                 check(allow_unresolved and any(slot.get('call_token') == call['call_token']
@@ -269,9 +296,10 @@ class ParallelLedger(Ledger):
             elif outcome['status'] == 'FAILURE':
                 check(valid_receipt(outcome.get('receipt')), 'AI_BATCH_CORRUPT')
                 if 'validation_failure' in outcome:
-                    diagnostic = outcome['validation_failure']
-                    check(diagnostic is not None and outcome['receipt']['error'] == 'INVALID_RATIONALE'
-                          and sanitize_validation_failure(diagnostic) == diagnostic, 'AI_BATCH_CORRUPT')
+                    check(valid_validation_failure(outcome['receipt']['error'], outcome['validation_failure']), 'AI_BATCH_CORRUPT')
+                if 'split' in outcome:
+                    sref = outcome['split']
+                    check(isinstance(sref, dict) and sref.get('key') in splits and splits[sref['key']][1] == sref, 'AI_BATCH_CORRUPT')
                 failed += 1
             elif outcome['status'] == 'UNKNOWN':
                 unknown_tokens.add(call['call_token']); unknown += 1
@@ -284,23 +312,37 @@ class ParallelLedger(Ledger):
               and approved <= unknown_tokens
               and unknown_tokens - approved == (unresolved if allow_unresolved else set()), 'AI_BATCH_CORRUPT')
         # A round reader consumes every result row. Each one must either be
-        # linked to a successful reservation or be a verified singleton bypass.
+        # linked to a successful reservation, a verified adaptive split, or a singleton bypass.
         all_results = self.rows('result.')
+        verified_splits = set()
+        verified_descs = set()
         for result, result_ref in all_results:
             key = result_ref['key']
             match = re.fullmatch(r'result\.(\d{3})\.(\d{6})', key)
             check(match is not None, 'AI_BATCH_CORRUPT')
             round_number, index = map(int, match.groups())
             manifest = cached_round(round_number)
-            check(index < manifest['count'], 'AI_BATCH_CORRUPT')
+            round_limit = manifest['count'] + round_desc_counts.get(round_number, 0)
+            check(index < round_limit, 'AI_BATCH_CORRUPT')
             if key in result_keys:
                 continue
-            descriptor = (manifest['descriptors'][index] if 'descriptors' in manifest
-                          else cached_get(manifest['plans'][index]['key'], manifest['plans'][index])[0])
+            if isinstance(result, dict) and 'split' in result:
+                split_body = self.verify_split_result(
+                    round_number, index, result, get_fn=cached_get, descriptor_fn=cached_descriptor
+                )
+                verified_splits.add(result['split']['key'])
+                for child in split_body['children']:
+                    check(manifest['count'] <= child['index'] < round_limit, 'AI_BATCH_CORRUPT')
+                    verified_descs.add(f"desc.{round_number:03d}.{child['index']:06d}")
+                result_keys.add(key)
+                continue
+            descriptor = cached_descriptor(round_number, index)
             refs = descriptor.get('node_refs')
             check(isinstance(refs, list) and len(refs) == 1 and isinstance(result, dict)
                   and set(result) == {'nodes', 'metadata'} and result['metadata'] is None
                   and result['nodes'] == self.nodes(refs), 'AI_BATCH_CORRUPT')
             result_keys.add(key)
-        check(result_keys == {ref['key'] for _, ref in all_results}, 'AI_BATCH_CORRUPT')
+        check(result_keys == {ref['key'] for _, ref in all_results}
+              and verified_splits == set(splits)
+              and verified_descs == set(descs), 'AI_BATCH_CORRUPT')
         return previous

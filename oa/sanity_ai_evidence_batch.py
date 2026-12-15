@@ -15,7 +15,7 @@ from common.sanity_common import ReviewError, digest
 from common.sanity_preserved_ai import available, evidence, model_metadata, split_reply
 from common.sanity_preserved_snippets import extract_relevant_snippets
 from common.sanity_submission import check
-from oa.sanity_ai_batch_model import BatchModel, LEAF_PROMPT, MERGE_PROMPT
+from oa.sanity_ai_batch_model import BatchModel, LEAF_PROMPT, MERGE_PROMPT, PRECLUSTER_LEAF_PROMPT
 from oa.sanity_ai_budget import EVIDENCE_BATCH_PROMPT_VERSION as VERSION
 from oa.sanity_ai_model import (
     COMMON_PROMPT, PRESERVED_PROMPT, REVIEW_PROMPT, project_context_facts,
@@ -128,13 +128,18 @@ class EvidenceBatchModel(BatchModel):
         return context
 
     def instruction(self, context, stage):
-        prompt = LEAF_PROMPT if stage == 'LEAF' else MERGE_PROMPT
-        if self.policy is not None and stage == 'LEAF':
+        if stage == 'LEAF' and self.preclustered:
+            prompt = PRECLUSTER_LEAF_PROMPT
+        else:
+            prompt = LEAF_PROMPT if stage == 'LEAF' else MERGE_PROMPT
+        if self.policy is not None and stage == 'LEAF' and not self.preclustered:
             prompt = prompt.replace('batch.record_aliases가 원본 ID와의 대응입니다. 배치 밖 원본을 배정하지 마세요.',
                                     '제공된 짧은 ID는 이번 배치의 식별자입니다. 제공되지 않은 ID를 배정하지 마세요.')
         if available(self.context): prompt += ANALYSIS_PROMPT
         elif context['report'].get('preserved_sources'): prompt += PRESERVED_PROMPT
-        version = VERSION+'.'+stage.lower()+'.rule-code-v1'
+        version = VERSION + '.' + stage.lower() + '.rule-code-v1'
+        if self.preclustered and stage == 'LEAF':
+            version += '.precluster-v1'
         return projection_instruction(self.policy, prompt, version) if self.policy is not None else (prompt, version)
 
     def citation_context(self, context):
@@ -217,10 +222,14 @@ class EvidenceBatchModel(BatchModel):
                 check(len(plan) < self.settings.max_calls, 'AI_BATCH_LIMIT')
         return plan
 
-    def leaf(self, start, stop):
-        if not self.review: return super().leaf(start,stop)
-        rows = self.records[start:stop]
-        return self.review_packet(rows, stage='REVIEW_LEAF', details={'start':start,'stop':stop})
+    def leaf(self, start, stop, record_indices=None):
+        if not self.review:
+            return super().leaf(start, stop, record_indices=record_indices)
+        rows = [self.records[i] for i in record_indices] if record_indices is not None else self.records[start:stop]
+        details = {'start': start, 'stop': stop}
+        if record_indices is not None:
+            details['record_indices'] = list(record_indices)
+        return self.review_packet(rows, stage='REVIEW_LEAF', details=details)
 
     def review_packet(self, rows, *, stage, details, nodes=None):
         context = self.model_context()
@@ -290,18 +299,18 @@ class EvidenceBatchModel(BatchModel):
     def merge_plan(self, nodes, round_number=1):
         return self.bounded_groups(nodes) if self.review else super().merge_plan(nodes, round_number)
 
-    def prepare(self, descriptor, nodes=None):
+    def prepare(self, descriptor, nodes=None, *, retry_feedback=None):
         kind = descriptor['kind']
         if kind == 'TEXT_LEAF':
-            fragment = self.fragment(descriptor['segment'],descriptor['start'],descriptor['stop'])
-            check(digest(fragment)==descriptor['fragment_sha256'], 'AI_INPUT_STALE')
+            fragment = self.fragment(descriptor['segment'], descriptor['start'], descriptor['stop'])
+            check(digest(fragment) == descriptor['fragment_sha256'], 'AI_INPUT_STALE')
             prepared = self.text_packet(fragment=fragment)
         elif kind == 'TEXT_MERGE': prepared = self.text_packet(nodes=nodes)
-        elif kind == 'REVIEW_LEAF': prepared = self.leaf(descriptor['start'],descriptor['stop'])
+        elif kind == 'REVIEW_LEAF': prepared = self.leaf(descriptor['start'], descriptor['stop'], record_indices=descriptor.get('record_indices'))
         elif kind == 'REVIEW_MERGE': prepared = self.merge(nodes)
-        else: return super().prepare(descriptor,nodes)
+        else: return super().prepare(descriptor, nodes, retry_feedback=retry_feedback)
         check(self.fits(prepared), 'AI_INPUT_LIMIT')
-        return prepared, self.advisor._request(prepared[0],prepared[1],budget=self.budget)
+        return prepared, self.advisor._request(prepared[0], prepared[1], budget=self.budget)
 
     def execute(self, descriptor, *, nodes=None, prepared_call=None):
         kind = descriptor['kind']

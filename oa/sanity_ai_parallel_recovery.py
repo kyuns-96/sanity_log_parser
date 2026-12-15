@@ -120,6 +120,7 @@ def _reset(event, state, statuses):
             slot = {**slot, 'status': 'RETRY', 'retries': 0, 'retry_after': None}
             slot.pop('receipt', None)
             slot.pop('validation_failure', None)
+            slot.pop('retry_feedback', None)
         result['wave'].append(slot)
     result['cancel_requested'] = False
     result.pop('cancelled_by', None)
@@ -172,7 +173,10 @@ def _before_after(service, previous, data):
             if slot['status'] == 'UNKNOWN':
                 check(outcome.get('status') == 'UNKNOWN', 'AI_JOB_CORRUPT')
             if slot['status'] == 'DONE':
-                check(outcome.get('status') == 'SUCCESS' and outcome.get('result') == slot.get('result'), 'AI_JOB_CORRUPT')
+                if 'split' in slot:
+                    check(outcome.get('status') == 'FAILURE' and outcome.get('split') == slot['split'], 'AI_JOB_CORRUPT')
+                else:
+                    check(outcome.get('status') == 'SUCCESS' and outcome.get('result') == slot.get('result'), 'AI_JOB_CORRUPT')
     return before, ref, after
 
 
