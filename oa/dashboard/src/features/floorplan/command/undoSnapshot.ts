@@ -23,6 +23,7 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
       cellKindFilter: p.cellKindFilter,
       paneViewMode: p.paneViewMode,
       ctsView: { ...p.ctsView },
+      ...(p.pmkView ? { pmkView: { ...p.pmkView, types: [...p.pmkView.types] } } : {}),
       inspectorTab: p.inspectorTab,
       ctsPanelTab: p.ctsPanelTab,
     })),
@@ -72,6 +73,7 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
     const pane = host.panes.find(p => p.paneId === ps.paneId)
     if (!pane) continue
     pane.setCtsView({ ...ps.ctsView })
+    if (ps.pmkView) pane.setPmkView?.({ ...ps.pmkView, types: [...ps.pmkView.types] })
     pane.setDensityMap(ps.densityMap)
     pane.setColorBy(ps.colorBy)
     pane.setModuleLayers(ps.moduleLayers.map(l => ({ ...l })))

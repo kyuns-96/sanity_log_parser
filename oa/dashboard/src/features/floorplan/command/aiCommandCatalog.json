@@ -78,6 +78,10 @@
       "tier": 0,
       "hint": "물리 핀 표시 설정"
     },
+    "pmk.set_state": {
+      "tier": 0,
+      "hint": "PMK 오버레이 설정"
+    },
     "routes.set_state": {
       "tier": 0,
       "hint": "배선 오버레이 설정"
@@ -473,6 +477,9 @@
     },
     "query.modules": {
       "hint": "모듈 조회"
+    },
+    "query.pmk": {
+      "hint": "PMK 셀 조회"
     },
     "query.cts_clocks": {
       "hint": "CTS 클럭 조회"

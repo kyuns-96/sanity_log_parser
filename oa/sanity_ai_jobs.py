@@ -258,11 +258,11 @@ class AIJobService:
             query += "AND NOT (payload->>'job_id'=ANY(%s)) "
             params.append(exclude)
         if work:
-            query += "AND COALESCE(payload->'data'->>'worker_site',%s)=%s " \
+            query += "AND COALESCE(payload->'data'->>'worker_site','oa')=%s " \
                 "AND (NOT (payload->'data' ? 'retry_after') OR (payload->'data'->>'retry_after')::timestamptz<=COALESCE(%s::timestamptz,clock_timestamp())) " \
                 "AND (payload->>'status' IN ('PENDING','RESULT_READY') OR (payload->>'status'='RUNNING' " \
                 "AND (payload->'data' ? 'batch' OR (payload->'data'->>'deadline')::timestamptz<=COALESCE(%s::timestamptz,clock_timestamp())))) ORDER BY (payload->'data'->>'created_at')::timestamptz,workspace_key LIMIT 1"
-            params.extend((worker_site(), worker_site(), now, now))
+            params.extend((worker_site(), now, now))
         else:
             query += "ORDER BY created_at DESC,workspace_key DESC LIMIT 1"
         row = self.db.execute(query, tuple(params)).fetchone()
@@ -373,11 +373,13 @@ class AIJobService:
         data = {"command": command, "target": target, "pins": pins, "retrieval": selected["metadata"],
                 "model": model["model"], "created_at": now.isoformat(), "model_called": False}
         if pin is not None: data['credential_pin'] = pin
+        expected_site = "vwp" if model.get("execution_site") == "vwp" else "oa"
         if _worker_site is not None:
-            check(_worker_site == worker_site() == "vwp", "AI_WORKER_SITE")
+            check(_worker_site in ("oa", "vwp") and _worker_site == worker_site() == expected_site, "AI_WORKER_SITE")
             data.update(worker_site=_worker_site, created_at=_requested_at or now.isoformat(), fail_safe=True,
                         total_records=len(context.get("group_evidence") or evidence(context)))
-        elif model.get("execution_site") == "vwp": data["worker_site"] = "vwp"
+        elif expected_site == "vwp":
+            data["worker_site"] = "vwp"
         if connection_id: data["connection_label"] = model["connection_label"]
         if model.get('batch', {}).get('enabled'):
             data['batch'] = {'version': 2 if group_id is not None or preserved_available(context) else 1}
@@ -549,6 +551,8 @@ def run_once(db_factory, workspace_factory, advisor, criteria_provider=None, *, 
             candidate = (service._load(job_id, required=False) if job_id is not None else
                          service._latest(work=True, now=now, exclude=excluded))
             if candidate is None: break
+            if job_id is not None and candidate["data"].get("worker_site", "oa") != worker_site():
+                return None
             if candidate['status'] == 'RUNNING' and candidate['data'].get('fail_safe') and 'batch' in candidate['data']:
                 try:
                     if candidate['data']['batch'].get('execution') in ('parallel-v1', 'parallel-v2'):

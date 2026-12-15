@@ -6,6 +6,7 @@ import type { BlockageKind, ColorBy, Orient } from '../floorplanApi'
 import type { DensityMapMode, DriveFocusBucket, VtFilterMode, VtFocusClass } from '../densityMap'
 import type { CtsColorMode, CtsRouteColorMode } from '../ctsPack'
 import type { CellKindFilter } from '../cellNamePack'
+import type { PmkKind } from '../pmkPack'
 import type { InspectorTab } from '../FloorplanInspector'
 import type { CtsPanelTab } from '../CtsAnalyzerDock'
 import type { BoundSourceTool, UserBoundType } from '../boundCommands'
@@ -95,6 +96,7 @@ export type FloorplanAction =
   | { type: 'heatmap.set_delta'; enabled: boolean; compareStep?: string; compareFpId?: string }
   | { type: 'heatmap.save_target_lvt'; targetLvtPct: number }
   | { type: 'pins.set_state'; enabled?: boolean; colorMode?: 'layer' | 'direction'; pane?: PaneTarget }
+  | { type: 'pmk.set_state'; enabled?: boolean; types?: PmkKind[] | 'all'; opacity?: number; pane?: PaneTarget }
   | {
       type: 'routes.set_state'
       enabled?: boolean
@@ -579,6 +581,14 @@ export type FloorplanQuery =
       pane?: PaneTarget
     }
   | { type: 'query.cts_clocks'; pattern?: string; limit?: number; pane?: PaneTarget }
+  | {
+      type: 'query.pmk'
+      types?: PmkKind[]
+      pattern?: string
+      bbox?: [number, number, number, number]
+      limit?: number
+      pane?: PaneTarget
+    }
   | {
       type: 'query.cts_sinks'
       clock?: string

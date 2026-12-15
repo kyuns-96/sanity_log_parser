@@ -39,6 +39,7 @@ import type {
   ResolvedCellNameEntry,
 } from './cellNamePack'
 import type { PinPackStore } from './pinPack'
+import { DEFAULT_PMK_VIEW_STATE, type PmkPackStore, type PmkPackSummary, type PmkViewState } from './pmkPack'
 import type { RoutingPackStore } from './routingPack'
 import {
   DEFAULT_CTS_VIEW_STATE,
@@ -146,6 +147,11 @@ export interface SplitPaneInspectorBinding {
   ctsPackLoading: boolean
   ctsView: CtsViewState
   onCtsViewChange: (next: CtsViewState) => void
+  pmkPackStore: PmkPackStore | null
+  pmkPackSummary: PmkPackSummary | null
+  pmkPackLoading: boolean
+  pmkView: PmkViewState
+  onPmkViewChange: (next: PmkViewState) => void
   inspectorTab: Exclude<InspectorTab, 'review'>
   onInspectorTabChange: (next: InspectorTab) => void
   onEnterHardMacroTab: () => void
@@ -636,6 +642,10 @@ export function SecondarySplitPane({
   const [cellPackStreaming, setCellPackStreaming] = useState(false)
   const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
   const [pinPackStore, setPinPackStore] = useState<PinPackStore | null>(null)
+  const [pmkPackStore, setPmkPackStore] = useState<PmkPackStore | null>(null)
+  const [pmkPackLoading, setPmkPackLoading] = useState(false)
+  const [pmkPackRequested, setPmkPackRequested] = useState(false)
+  const [pmkView, setPmkView] = useState<PmkViewState>(() => ({ ...DEFAULT_PMK_VIEW_STATE }))
   const [cellKindFilter, setCellKindFilter] = useState<CellKindFilter>('all')
   const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
@@ -851,6 +861,12 @@ export function SecondarySplitPane({
     setCellKindFilter,
     setCellNamePackStore,
     setPinPackStore,
+    pmkView,
+    setPmkView,
+    pmkPackRequested,
+    setPmkPackRequested,
+    setPmkPackLoading,
+    setPmkPackStore,
     setCtsView,
     setCtsPackLoading,
     setCtsPackStore,
@@ -1086,6 +1102,10 @@ export function SecondarySplitPane({
     cellPackStore,
     cellNamePackStore,
     pinPackStore,
+    pmkPackStore,
+    pmkPackSummary: detail?.pmk_pack ?? null,
+    hasPmkPack: Boolean(detail?.pmk_pack),
+    pmkView,
     hasNetRoutePack: Boolean(detail?.net_route_pack),
     hasRoutingPack: Boolean(detail?.routing_pack),
     ctsPackStore,
@@ -1139,6 +1159,12 @@ export function SecondarySplitPane({
           cellPackStore: s.cellPackStore,
           cellNamePackStore: s.cellNamePackStore,
           pinPackStore: s.pinPackStore,
+          pmkPackStore: s.pmkPackStore,
+          pmkPackSummary: s.pmkPackSummary,
+          hasPmkPack: s.hasPmkPack,
+          pmkView: s.pmkView,
+          requestPmkPack: () => setPmkPackRequested(true),
+          setPmkView: next => setPmkView(next),
           hasNetRoutePack: s.hasNetRoutePack,
           hasRoutingPack: s.hasRoutingPack,
           requestRoutingPack: () => setRoutingPackRequested(true),
@@ -1201,6 +1227,11 @@ export function SecondarySplitPane({
       ctsPackLoading,
       ctsView,
       onCtsViewChange: handleCtsViewChange,
+      pmkPackStore,
+      pmkPackSummary: detail?.pmk_pack ?? null,
+      pmkPackLoading,
+      pmkView,
+      onPmkViewChange: setPmkView,
       inspectorTab,
       onInspectorTabChange: handleInspectorTabChange,
       onEnterHardMacroTab: handleEnterHardMacroTab,
@@ -1258,6 +1289,10 @@ export function SecondarySplitPane({
     ctsPackLoading,
     ctsView,
     handleCtsViewChange,
+    detail?.pmk_pack,
+    pmkPackStore,
+    pmkPackLoading,
+    pmkView,
     inspectorTab,
     handleInspectorTabChange,
     handleEnterHardMacroTab,
@@ -1470,6 +1505,11 @@ export function SecondarySplitPane({
           cellPackStore={cellPackStore}
           cellNamePackStore={cellNamePackStore}
           pinPackStore={pinPackStore}
+          pmkPackStore={pmkPackStore}
+          pmkPackSummary={detail.pmk_pack ?? null}
+          pmkPackLoading={pmkPackLoading}
+          pmkView={pmkView}
+          onPmkViewChange={setPmkView}
           cellKindFilter={cellKindFilter}
           highlightedCell={highlightedCell}
           onSelectCell={setHighlightedCell}

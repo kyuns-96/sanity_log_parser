@@ -97,6 +97,14 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       has_cell_pack: Boolean(focusedPane?.cellPackStore),
       has_cell_name_pack: Boolean(focusedPane?.cellNamePackStore),
       has_pin_pack: Boolean(focusedPane?.pinPackStore),
+      has_pmk_pack: Boolean(focusedPane?.hasPmkPack || focusedPane?.pmkPackSummary || focusedPane?.pmkPackStore),
+      pmk_summary: focusedPane?.pmkPackSummary
+        ? {
+            cell_count: focusedPane.pmkPackSummary.cell_count,
+            area_um2: focusedPane.pmkPackSummary.area_um2,
+            type_counts: focusedPane.pmkPackSummary.type_counts,
+          }
+        : null,
       has_net_route_pack: Boolean(focusedPane?.hasNetRoutePack),
       has_connectivity_pack: Boolean(focusedPane?.hasConnectivityPack),
       has_cts_pack: Boolean(focusedPane?.ctsPackStore),
@@ -229,6 +237,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         ...(l.fillStyle ? { fill_style: l.fillStyle } : {}),
       })),
       cts: focusedPane?.ctsView || DEFAULT_CTS_VIEW_STATE,
+      pmk: focusedPane?.pmkView || { enabled: false, types: [], opacity: 0.9 },
       inspector_tab: focusedPane?.inspectorTab || 'layout',
       cts_panel_tab: focusedPane?.ctsPanelTab || 'overview',
       ruler_count: auxState?.rulerCount ?? 0,

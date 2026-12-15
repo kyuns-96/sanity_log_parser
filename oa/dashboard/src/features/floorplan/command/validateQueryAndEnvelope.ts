@@ -22,6 +22,7 @@ import {
   MAX_QUERY_LIMIT,
   VALID_BLOCKAGE_KINDS,
   VALID_HOTSPOT_MODES,
+  VALID_PMK_KINDS,
   VALID_SPATIAL_SIDES,
   asBbox,
   asBoolean,
@@ -199,6 +200,33 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
           ...(parentPath ? { parentPath } : {}),
           ...(maxDepth !== undefined ? { maxDepth: Math.max(1, Math.min(12, Math.trunc(maxDepth))) } : {}),
           ...(sortBy ? { sortBy } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.pmk': {
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      const bbox = asBbox(raw.bbox)
+      let types: import('../pmkPack').PmkKind[] | undefined
+      if (Array.isArray(raw.types)) {
+        const cleaned = raw.types
+          .map(x => String(x || '').trim().toLowerCase())
+          .filter((x): x is import('../pmkPack').PmkKind => VALID_PMK_KINDS.has(x as import('../pmkPack').PmkKind))
+        if (cleaned.length > 0) types = [...new Set(cleaned)]
+      } else if (typeof raw.types === 'string') {
+        const tok = raw.types.trim().toLowerCase()
+        if (VALID_PMK_KINDS.has(tok as import('../pmkPack').PmkKind)) types = [tok as import('../pmkPack').PmkKind]
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(types ? { types } : {}),
+          ...(pattern ? { pattern } : {}),
+          ...(bbox ? { bbox } : {}),
           ...(limit !== undefined ? { limit } : {}),
           ...(pane !== undefined ? { pane } : {}),
         },
@@ -611,6 +639,11 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'heatmap.set_delta': return action.enabled ? `밀도 Δ 비교${action.compareStep ? ` (${action.compareStep})` : ''}` : '밀도 Δ 끄기'
     case 'heatmap.save_target_lvt': return `목표 LVT ${action.targetLvtPct}% DB 저장 (확인 필요)`
     case 'pins.set_state': return action.enabled === false ? '물리 핀 끄기' : `물리 핀${action.colorMode ? ` (${action.colorMode})` : ''}`
+    case 'pmk.set_state': {
+      if (action.enabled === false) return 'PMK 오버레이 끄기'
+      const tag = action.types === 'all' ? '전체' : Array.isArray(action.types) && action.types.length > 0 ? action.types.map(t => t.toUpperCase()).join('/') : ''
+      return `PMK 오버레이${tag ? ` (${tag})` : ''}`
+    }
     case 'routes.set_state': return action.enabled === false ? 'Data Routes 끄기' : `Data Routes${action.mode ? ` (${action.mode})` : ''}`
     case 'routes.search': return `넷 배선 검색 '${action.query}'`
     case 'routes.focus_pin': return `매칭 핀 포커스${action.pinName ? ` '${action.pinName}'` : ''}`

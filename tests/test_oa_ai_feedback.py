@@ -220,7 +220,7 @@ class OAFeedbackCycleTests(PgTestCase):
             self.assertEqual(202, accepted.status_code, accepted.text)
             self.assertEqual("PENDING", accepted.json()["status"])
             self.assertEqual([], self.packets)
-            with executing_on("vwp"):
+            with executing_on("oa"):
                 prepared = run_once(lambda: Database("oa"), self.workspace, self.advisor)
                 self.assertEqual("PENDING", prepared["status"], prepared)
                 result = run_once(lambda: Database("oa"), self.workspace, self.advisor)
@@ -240,7 +240,7 @@ class OAFeedbackCycleTests(PgTestCase):
                 "expected_revision": 0, "expected_cluster_revision": 2, "request_id": str(uuid4()),
                 "connection_id": connection_id})
             self.assertEqual(202, requested.status_code, requested.text)
-            with executing_on("vwp"):
+            with executing_on("oa"):
                 prepared = run_once(lambda: Database("oa"), self.workspace, self.advisor)
                 self.assertEqual("PENDING", prepared["status"], prepared)
                 self.assertEqual("COMPLETED", run_once(lambda: Database("oa"), self.workspace, self.advisor)["status"])

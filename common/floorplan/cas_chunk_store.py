@@ -42,9 +42,9 @@ CAS_VERSION_SENTINEL = "__cas__"
 CAS_STAGE_SENTINEL = "__cas__"
 CAS_VIEW_PREFIX = "cas_chunk:"
 CAS_TEMP_RECORD_TYPE = "fp_cas_chunk_tmp"
-ALLOWED_CAS_PACK_FAMILIES = frozenset({"net_route", "connectivity", "cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"})
+ALLOWED_CAS_PACK_FAMILIES = frozenset({"net_route", "connectivity", "cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack"})
 # Browser-Range-addressed packs need a stable di_design_artifact.id UUID + STORAGE EXTERNAL for HTTP slice reads.
-BROWSER_RANGE_CAS_FAMILIES = frozenset({"cell_pack", "cell_name_pack", "pin_pack", "cts_pack", "routing_pack"})
+BROWSER_RANGE_CAS_FAMILIES = frozenset({"cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack"})
 MAX_CAS_CHUNK_BYTES = 16 * 1024 * 1024
 
 CasBackendKind = Literal["cas_table", "design_artifact", "temp_fallback"]

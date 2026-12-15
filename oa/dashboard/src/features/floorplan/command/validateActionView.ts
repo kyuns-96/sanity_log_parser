@@ -23,6 +23,7 @@ import type {
 import {
   MAX_PATTERNS_PER_HIGHLIGHT,
   VALID_CELL_KIND_FILTERS,
+  VALID_PMK_KINDS,
   VALID_COLOR_BY,
   VALID_COLOR_CLEAR_SCOPES,
   VALID_COLOR_FILL_STYLES,
@@ -308,6 +309,38 @@ export function validateViewCategoryAction(
           type,
           ...(enabled !== undefined ? { enabled } : {}),
           ...(colorMode !== undefined ? { colorMode } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'pmk.set_state': {
+      const enabled = asBoolean(raw.enabled)
+      const opacity = asFiniteNumber(raw.opacity)
+      let types: import('../pmkPack').PmkKind[] | 'all' | undefined
+      if (raw.types === 'all') {
+        types = 'all'
+      } else if (Array.isArray(raw.types)) {
+        const cleaned = raw.types
+          .map(x => String(x || '').trim().toLowerCase())
+          .filter((x): x is import('../pmkPack').PmkKind => VALID_PMK_KINDS.has(x as import('../pmkPack').PmkKind))
+        types = [...new Set(cleaned)]
+      } else if (typeof raw.types === 'string') {
+        const tok = raw.types.trim().toLowerCase()
+        if (tok === 'all') types = 'all'
+        else if (VALID_PMK_KINDS.has(tok as import('../pmkPack').PmkKind)) types = [tok as import('../pmkPack').PmkKind]
+      }
+      if (enabled === undefined && types === undefined && opacity === undefined) {
+        return { ok: false, errors: ['pmk.set_state requires enabled, types, or opacity.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(enabled !== undefined ? { enabled } : {}),
+          ...(types !== undefined ? { types } : {}),
+          ...(opacity !== undefined ? { opacity: Math.max(0.15, Math.min(1, opacity)) } : {}),
           ...(pane !== undefined ? { pane } : {}),
         },
         errors: [],

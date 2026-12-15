@@ -66,6 +66,7 @@ from common.floorplan import (
     BuiltNetRouteChunk,
     BuiltNetRoutePack,
     BuiltPinPack,
+    BuiltPmkPack,
     BuiltRoutingPack,
     CELL_NAME_ARTIFACT_TYPE_INDEX,
     CELL_NAME_ARTIFACT_TYPE_PART,
@@ -89,6 +90,9 @@ from common.floorplan import (
     PIN_ARTIFACT_TYPE_INDEX,
     PIN_ARTIFACT_TYPE_PART,
     PIN_PACK_FORMAT_VERSION,
+    PMK_ARTIFACT_TYPE_INDEX,
+    PMK_ARTIFACT_TYPE_PART,
+    PMK_PACK_FORMAT_VERSION,
     ROUTING_ARTIFACT_TYPE_INDEX,
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
@@ -101,6 +105,7 @@ from common.floorplan import (
     decode_index_artifact,
     decode_net_route_index_artifact,
     decode_pin_index_artifact,
+    decode_pmk_index_artifact,
     decode_routing_index_artifact,
     extract_and_build_cts_pack,
     extract_and_build_routing_pack,
@@ -116,6 +121,7 @@ from common.floorplan import (
     pack_frame,
     pack_net_route_frame,
     pack_pin_frame,
+    pack_pmk_frame,
     pack_routing_frame,
     parse_def_with_all_packs,
     parse_lef_macros,
@@ -128,6 +134,7 @@ from common.floorplan import (
     unpack_frame,
     unpack_net_route_frame,
     unpack_pin_frame,
+    unpack_pmk_frame,
     unpack_routing_frame,
 )
 from vwp.integration.corporate_floorplan import (
@@ -265,6 +272,21 @@ def _pin_pack_summary(pack_dir: Path, pack: BuiltPinPack) -> dict[str, Any]:
         "pin_layers": pack.index.pin_layers,
         "coord_gcd_dbu": pack.index.coord_gcd_dbu,
         "totals": t.model_dump(mode="python"),
+    }
+
+
+def _pmk_pack_summary(pack_dir: Path, pack: BuiltPmkPack) -> dict[str, Any]:
+    return {
+        "dir": str(pack_dir),
+        "pack_id": pack.index.pack_id,
+        "format_version": pack.index.format_version,
+        "design_stage": pack.index.design_stage,
+        "part_count": len(pack.parts),
+        "block_count": len(pack.index.blocks),
+        "index_bytes": len(pack.index_bytes),
+        "total_bytes": pack.total_bytes,
+        "type_summaries": [ts.model_dump(mode="python") for ts in pack.index.type_summaries],
+        "totals": pack.index.totals.model_dump(mode="python"),
     }
 
 
@@ -722,6 +744,16 @@ _PACK_IO_SPECS: tuple[_PackIoSpec, ...] = (
         pack_cls=BuiltPinPack,
     ),
     _make_standard_pack_io_spec(
+        key="pmk_pack",
+        ext="fppmk",
+        label="PMK pack",
+        decode_index=decode_pmk_index_artifact,
+        unpack_part_type=lambda b: unpack_pmk_frame(b)[1],
+        part_type=PMK_ARTIFACT_TYPE_PART,
+        pack_index_frame=lambda payload, _idx: pack_pmk_frame(PMK_ARTIFACT_TYPE_INDEX, payload),
+        pack_cls=BuiltPmkPack,
+    ),
+    _make_standard_pack_io_spec(
         key="cts_pack",
         ext="fpcts",
         label="CTS pack",
@@ -763,6 +795,7 @@ def _load_bundle_dir(
     want_cell_pack: bool,
     want_cell_name_pack: bool,
     want_pin_pack: bool = True,
+    want_pmk_pack: bool = True,
     want_cts_pack: bool,
     want_routing_pack: bool,
     want_net_route_pack: bool = True,
@@ -774,6 +807,7 @@ def _load_bundle_dir(
     BuiltCellPack | None,
     BuiltCellNamePack | None,
     BuiltPinPack | None,
+    BuiltPmkPack | None,
     BuiltCtsPack | None,
     BuiltRoutingPack | None,
     BuiltNetRoutePack | None,
@@ -791,6 +825,7 @@ def _load_bundle_dir(
         "cell_pack": want_cell_pack,
         "cell_name_pack": want_cell_name_pack,
         "pin_pack": want_pin_pack,
+        "pmk_pack": want_pmk_pack,
         "cts_pack": want_cts_pack,
         "routing_pack": want_routing_pack,
         "net_route_pack": want_net_route_pack,
@@ -864,6 +899,7 @@ def _load_bundle_dir(
             loaded_packs["cell_pack"],
             loaded_packs["cell_name_pack"],
             loaded_packs["pin_pack"],
+            loaded_packs["pmk_pack"],
             loaded_packs["cts_pack"],
             loaded_packs["routing_pack"],
             loaded_packs["net_route_pack"],
@@ -896,6 +932,7 @@ def _load_bundle_dir(
         loaded_packs["cell_pack"],
         loaded_packs["cell_name_pack"],
         loaded_packs["pin_pack"],
+        loaded_packs["pmk_pack"],
         loaded_packs["cts_pack"],
         loaded_packs["routing_pack"],
         loaded_packs["net_route_pack"],
@@ -957,6 +994,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Upload pre-built cell name pack directory (index.fpname + part_*.fpname) without DEF/LEF parsing")
     p.add_argument("--upload-pin-pack", dest="upload_pin_pack", type=Path,
                    help="Upload pre-built DAFPPIN1 pin pack directory (index.fppin + part_*.fppin) without DEF/LEF parsing")
+    p.add_argument("--upload-pmk-pack", dest="upload_pmk_pack", type=Path,
+                   help="Upload pre-built DAFPPMK1 PMK cell overlay pack directory (index.fppmk + part_*.fppmk) without DEF/LEF parsing")
     p.add_argument("--upload-cts-pack", dest="upload_cts_pack", type=Path,
                    help="Upload pre-built CTS pack directory (index.fpcts + part_*.fpcts) without DEF/LEF parsing")
     p.add_argument("--upload-routing-pack", dest="upload_routing_pack", type=Path,
@@ -972,6 +1011,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Extract and upload std-cell name/coord/FF-LAT-STD lookup pack (default: enabled)")
     p.add_argument("--pin-pack", dest="pin_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload anonymized DAFPPIN1 physical pin geometry + orient pack (default: enabled when LEF pins exist)")
+    p.add_argument("--pmk-pack", dest="pmk_pack", action=argparse.BooleanOptionalAction, default=True,
+                   help="Extract and upload on-demand DAFPPMK1 PMK cell overlay pack (default: enabled when PMK cells exist)")
     p.add_argument("--cell-hier-depth", dest="cell_hier_depth", type=int, default=2,
                    help=f"Std-cell hierarchy node depth for cell pack (1..{MAX_HIER_DEPTH}, default: 2)")
     p.add_argument("--dry-run-cell-pack", dest="dry_run_cell_pack", type=Path,
@@ -980,6 +1021,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Write extracted cell name pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--dry-run-pin-pack", dest="dry_run_pin_pack", type=Path,
                    help="Write extracted DAFPPIN1 pin pack index/parts locally into DIR and exit without HTTP upload")
+    p.add_argument("--dry-run-pmk-pack", dest="dry_run_pmk_pack", type=Path,
+                   help="Write extracted DAFPPMK1 PMK pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--cts-pack", dest="cts_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload anonymized CTS clock tree pack (default: enabled when CTS data/USE CLOCK exists)")
     p.add_argument("--cts-dump", dest="cts_dump", type=Path,
@@ -1151,6 +1194,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.upload_cell_pack
         or args.upload_cell_name_pack
         or args.upload_pin_pack
+        or args.upload_pmk_pack
         or args.upload_cts_pack
         or args.upload_routing_pack
         or args.upload_net_route_pack
@@ -1162,6 +1206,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_cell_pack
         or args.dry_run_cell_name_pack
         or args.dry_run_pin_pack
+        or args.dry_run_pmk_pack
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
         or args.dry_run_net_route_pack
@@ -1187,6 +1232,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_cell_pack
         or args.dry_run_cell_name_pack
         or args.dry_run_pin_pack
+        or args.dry_run_pmk_pack
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
         or args.dry_run_net_route_pack
@@ -1203,6 +1249,7 @@ def main(argv: list[str] | None = None) -> int:
     built_cell_pack: BuiltCellPack | None = None
     built_cell_name_pack: BuiltCellNamePack | None = None
     built_pin_pack: BuiltPinPack | None = None
+    built_pmk_pack: BuiltPmkPack | None = None
     built_cts_pack: BuiltCtsPack | None = None
     built_routing_pack: BuiltRoutingPack | None = None
     built_net_route_pack: BuiltNetRoutePack | None = None
@@ -1220,6 +1267,7 @@ def main(argv: list[str] | None = None) -> int:
                     built_cell_pack,
                     built_cell_name_pack,
                     built_pin_pack,
+                    built_pmk_pack,
                     built_cts_pack,
                     built_routing_pack,
                     built_net_route_pack,
@@ -1230,6 +1278,7 @@ def main(argv: list[str] | None = None) -> int:
                     want_cell_pack=bool(args.cell_pack and not args.upload_cell_pack),
                     want_cell_name_pack=bool(args.cell_name_pack and not args.upload_cell_name_pack),
                     want_pin_pack=bool(args.pin_pack and not args.upload_pin_pack),
+                    want_pmk_pack=bool(args.pmk_pack and not args.upload_pmk_pack),
                     want_cts_pack=bool(args.cts_pack and not args.upload_cts_pack),
                     want_routing_pack=bool(args.routing_pack and not args.upload_routing_pack),
                     want_net_route_pack=bool(args.net_route_pack and not args.upload_net_route_pack),
@@ -1242,6 +1291,8 @@ def main(argv: list[str] | None = None) -> int:
                 built_cell_name_pack = _PACK_IO_BY_KEY["cell_name_pack"].load_dir(args.upload_cell_name_pack)
             if args.upload_pin_pack:
                 built_pin_pack = _PACK_IO_BY_KEY["pin_pack"].load_dir(args.upload_pin_pack)
+            if args.upload_pmk_pack:
+                built_pmk_pack = _PACK_IO_BY_KEY["pmk_pack"].load_dir(args.upload_pmk_pack)
             if args.upload_cts_pack:
                 built_cts_pack = _PACK_IO_BY_KEY["cts_pack"].load_dir(args.upload_cts_pack)
             if args.upload_routing_pack:
@@ -1261,6 +1312,7 @@ def main(argv: list[str] | None = None) -> int:
             and built_cell_pack is None
             and built_cell_name_pack is None
             and built_pin_pack is None
+            and built_pmk_pack is None
             and built_cts_pack is None
             and built_routing_pack is None
             and built_net_route_pack is None
@@ -1341,6 +1393,8 @@ def main(argv: list[str] | None = None) -> int:
             built_cell_name_pack = _PACK_IO_BY_KEY["cell_name_pack"].align_identity(built_cell_name_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_pin_pack is not None:
             built_pin_pack = _PACK_IO_BY_KEY["pin_pack"].align_identity(built_pin_pack, fp_ver=version_label_tag, design_stage=stage_key)
+        if built_pmk_pack is not None:
+            built_pmk_pack = _PACK_IO_BY_KEY["pmk_pack"].align_identity(built_pmk_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_cts_pack is not None:
             built_cts_pack = _PACK_IO_BY_KEY["cts_pack"].align_identity(built_cts_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_routing_pack is not None:
@@ -1419,9 +1473,11 @@ def main(argv: list[str] | None = None) -> int:
         want_cell_pack = bool(args.cell_pack or args.dry_run_cell_pack)
         want_cell_name_pack = bool(args.cell_name_pack or args.dry_run_cell_name_pack)
         want_pin_pack = bool((args.pin_pack or args.dry_run_pin_pack) and lef_macros)
+        want_pmk_pack = bool(args.pmk_pack or args.dry_run_pmk_pack)
         t_extract0 = time.perf_counter()
         t_parse0 = t_extract0
         section_indices: list[Any] = []
+        pmk_packs_out: list[BuiltPmkPack] = []
         prelim, built_cell_pack, built_cell_name_pack, built_pin_pack = parse_def_with_all_packs(
             args.def_path,
             lef_macros,
@@ -1440,10 +1496,13 @@ def main(argv: list[str] | None = None) -> int:
             include_cell_pack=want_cell_pack,
             include_cell_name_pack=want_cell_name_pack,
             include_pin_pack=want_pin_pack,
+            include_pmk_pack=want_pmk_pack,
             cell_hier_depth=args.cell_hier_depth,
             auto_detect_bist=args.auto_bist,
             section_index_out=section_indices,
+            pmk_pack_out=pmk_packs_out,
         )
+        built_pmk_pack = pmk_packs_out[0] if pmk_packs_out else None
         def_section_index = section_indices[0] if section_indices else None
         t_parse_sec = round(time.perf_counter() - t_parse0, 3)
         rss_self_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -1774,6 +1833,7 @@ def main(argv: list[str] | None = None) -> int:
                 "cell_pack": None,
                 "cell_name_pack": None,
                 "pin_pack": None,
+                "pmk_pack": None,
                 "cts_pack": None,
                 "routing_pack": None,
                 "net_route_pack": None,
@@ -1799,6 +1859,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("cell_pack", "fpcell", built_cell_pack, _cell_pack_summary),
                 ("cell_name_pack", "fpname", built_cell_name_pack, _cell_name_pack_summary),
                 ("pin_pack", "fppin", built_pin_pack, _pin_pack_summary),
+                ("pmk_pack", "fppmk", built_pmk_pack, _pmk_pack_summary),
                 ("cts_pack", "fpcts", built_cts_pack, _cts_pack_summary),
                 ("routing_pack", "fprtg", built_routing_pack, _routing_pack_summary),
             ):
@@ -1864,6 +1925,7 @@ def main(argv: list[str] | None = None) -> int:
             (args.dry_run_cell_pack, "cell_pack", "fpcell", built_cell_pack, _cell_pack_summary),
             (args.dry_run_cell_name_pack, "cell_name_pack", "fpname", built_cell_name_pack, _cell_name_pack_summary),
             (args.dry_run_pin_pack, "pin_pack", "fppin", built_pin_pack, _pin_pack_summary),
+            (args.dry_run_pmk_pack, "pmk_pack", "fppmk", built_pmk_pack, _pmk_pack_summary),
             (args.dry_run_cts_pack, "cts_pack", "fpcts", built_cts_pack, _cts_pack_summary),
             (args.dry_run_routing_pack, "routing_pack", "fprtg", built_routing_pack, _routing_pack_summary),
         ):
@@ -1930,6 +1992,7 @@ def main(argv: list[str] | None = None) -> int:
             (built_cell_pack, "cell-pack", "fpcell", "", built_cell_pack.index.format_version if built_cell_pack is not None else 0, "cell_pack"),
             (built_cell_name_pack, "cell-name-pack", "fpname", "_names", CELL_NAME_PACK_FORMAT_VERSION, "cell_name_pack"),
             (built_pin_pack, "pin-pack", "fppin", "_pins", PIN_PACK_FORMAT_VERSION, "pin_pack"),
+            (built_pmk_pack, "pmk-pack", "fppmk", "_pmk", PMK_PACK_FORMAT_VERSION, "pmk_pack"),
             (built_cts_pack, "cts-pack", "fpcts", "_cts", CTS_PACK_FORMAT_VERSION, "cts_pack"),
             (built_routing_pack, "routing-pack", "fprtg", "_routing", ROUTING_PACK_FORMAT_VERSION, "routing_pack"),
         ):

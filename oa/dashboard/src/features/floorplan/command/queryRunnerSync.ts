@@ -194,6 +194,68 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
     }
 
+    case 'query.pmk': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const summary = pane?.pmkPackSummary ?? null
+      const store = pane?.pmkPackStore ?? null
+      if (!summary && !store) {
+        return {
+          queryType: query.type,
+          title: 'PMK 셀 조회',
+          summary: '현재 버전에 PMK 셀 팩(DAFPPMK1)이 없습니다.',
+          rows: [],
+        }
+      }
+      const typeSummaries = store?.index.type_summaries ?? summary?.type_summaries ?? []
+      const filteredTypes = query.types && query.types.length > 0
+        ? typeSummaries.filter(ts => query.types!.includes(ts.kind))
+        : typeSummaries
+      const summaryLine = filteredTypes.length > 0
+        ? filteredTypes.map(ts => `${ts.kind.toUpperCase()} ${ts.count.toLocaleString()}개 (${ts.area_um2.toFixed(1)} µm²)`).join(' · ')
+        : `전체 ${(summary?.cell_count ?? store?.index.totals.cell_count ?? 0).toLocaleString()}개`
+
+      if (!store) {
+        pane?.requestPmkPack?.()
+        return {
+          queryType: query.type,
+          title: `PMK 셀 요약 (${(summary?.cell_count ?? 0).toLocaleString()}개)`,
+          summary: `${summaryLine} (세부 인스턴스 팩 백그라운드 로드 요청됨)`,
+          rows: filteredTypes.map(ts => ({
+            kind: ts.kind,
+            count: ts.count,
+            area_um2: ts.area_um2,
+            bbox_um: ts.bbox_um ?? null,
+          })),
+        }
+      }
+
+      const res = store.queryCells({
+        types: query.types,
+        pattern: query.pattern,
+        bbox: query.bbox,
+        limit: query.limit ?? 30,
+      })
+      return {
+        queryType: query.type,
+        title: `PMK 셀 조회 (${res.totalMatched.toLocaleString()}개 일치)`,
+        summary: summaryLine,
+        rows: res.items.map(it => ({
+          name: it.name,
+          kind: it.kind,
+          x: Number(it.x.toFixed(2)),
+          y: Number(it.y.toFixed(2)),
+          w: Number(it.w.toFixed(2)),
+          h: Number(it.h.toFixed(2)),
+        })),
+        focusTargets: res.items.slice(0, 8).map(it => ({
+          label: `${it.kind.toUpperCase()}: ${it.name}`,
+          x: it.x + it.w * 0.5,
+          y: it.y + it.h * 0.5,
+          paneId: pane.paneId,
+        })),
+      }
+    }
+
     case 'query.cts_clocks': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       const store = pane?.ctsPackStore

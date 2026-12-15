@@ -40,6 +40,7 @@ import { CellSelectionBar } from './CellSelectionBar'
 import { FlylineOverlay } from './FlylineOverlay'
 import { FlylineControlPanel } from './FlylineControlPanel'
 import { type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+import { PMK_KIND_META, PMK_KIND_ORDER, type PmkKind, type PmkPackSummary, type PmkViewState } from '../pmkPack'
 
 export interface FloorplanStageOverlaysProps {
   cellPackStore: CellPackStore | null
@@ -48,6 +49,11 @@ export interface FloorplanStageOverlaysProps {
   cellGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
   detailCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
   cellPaintCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  pmkCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  pmkPackSummary?: PmkPackSummary | null
+  pmkPackLoading?: boolean
+  pmkView?: PmkViewState
+  onPmkViewChange?: (next: PmkViewState) => void
   pinGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
   pinPackStore: PinPackStore | null
   showPhysicalPins: boolean
@@ -378,6 +384,11 @@ export function FloorplanStageOverlays({
   cellGlCanvasRef,
   detailCanvasRef,
   cellPaintCanvasRef,
+  pmkCanvasRef,
+  pmkPackSummary,
+  pmkPackLoading,
+  pmkView,
+  onPmkViewChange,
   pinGlCanvasRef,
   pinPackStore,
   showPhysicalPins,
@@ -739,6 +750,9 @@ export function FloorplanStageOverlays({
         )}
 
         <canvas ref={cellPaintCanvasRef} className="fp-detail-canvas fp-cell-paint-canvas" aria-hidden="true" />
+        {pmkView?.enabled && (
+          <canvas ref={pmkCanvasRef} className="fp-detail-canvas fp-pmk-canvas" aria-hidden="true" />
+        )}
 
         {!glHibernated && (
           <>
@@ -1561,6 +1575,123 @@ export function FloorplanStageOverlays({
                     </div>
                   </div>
                 </>
+              )}
+            </div>
+          )
+        })()}
+
+        {!isOffscreenCapture && pmkView?.enabled && pmkPackSummary && (() => {
+          const presentKinds = PMK_KIND_ORDER.filter(knd => (pmkPackSummary.type_counts?.[knd] ?? 0) > 0)
+          const activeSet = new Set<PmkKind>(pmkView.types.length > 0 ? pmkView.types : presentKinds)
+          const toggleKind = (kind: PmkKind) => {
+            if (!onPmkViewChange) return
+            if (pmkView.types.length === 0) {
+              // All currently active -> focus solely on clicked kind
+              onPmkViewChange({ ...pmkView, types: [kind] })
+              return
+            }
+            const next = pmkView.types.includes(kind)
+              ? pmkView.types.filter(t => t !== kind)
+              : [...pmkView.types, kind]
+            onPmkViewChange({
+              ...pmkView,
+              types: next.length === 0 || next.length >= presentKinds.length ? [] : next,
+            })
+          }
+          return (
+            <div
+              className="fp-pmk-hud"
+              role="region"
+              aria-label="PMK Low-Power 오버레이 범례"
+              style={{
+                position: 'absolute',
+                left: 12,
+                bottom: 42,
+                zIndex: 18,
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 10px',
+                borderRadius: 8,
+                background: isDarkTheme ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.94)',
+                border: isDarkTheme ? '1px solid rgba(148, 163, 184, 0.28)' : '1px solid rgba(15, 23, 42, 0.14)',
+                boxShadow: '0 4px 14px rgba(15, 23, 42, 0.18)',
+                fontSize: 11,
+                maxWidth: 'calc(100% - 24px)',
+              }}
+            >
+              <strong style={{ fontWeight: 700, marginRight: 2 }}>
+                PMK ({pmkPackSummary.cell_count.toLocaleString()})
+              </strong>
+              {pmkPackLoading && <span style={{ opacity: 0.7 }}>로딩 중…</span>}
+              {presentKinds.map(kind => {
+                const meta = PMK_KIND_META[kind]
+                const cnt = pmkPackSummary.type_counts?.[kind] ?? 0
+                const on = activeSet.has(kind)
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => toggleKind(kind)}
+                    title={`${meta.label} (${cnt.toLocaleString()}개) — 클릭해 필터 전환`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      border: `1px solid ${on ? meta.color : 'rgba(148,163,184,0.35)'}`,
+                      background: on ? `${meta.color}22` : 'transparent',
+                      opacity: on ? 1 : 0.45,
+                      cursor: 'pointer',
+                      fontSize: 11,
+                      color: 'inherit',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: 2,
+                        background: meta.color,
+                        display: 'inline-block',
+                      }}
+                    />
+                    <span>{meta.shortLabel}</span>
+                    <b>{cnt.toLocaleString()}</b>
+                  </button>
+                )
+              })}
+              {pmkView.types.length > 0 && onPmkViewChange && (
+                <button
+                  type="button"
+                  className="fp-link-btn"
+                  onClick={() => onPmkViewChange({ ...pmkView, types: [] })}
+                  style={{ fontSize: 11 }}
+                >
+                  전체
+                </button>
+              )}
+              {onPmkViewChange && (
+                <button
+                  type="button"
+                  onClick={() => onPmkViewChange({ ...pmkView, enabled: false })}
+                  aria-label="PMK 오버레이 닫기"
+                  style={{
+                    marginLeft: 2,
+                    border: 'none',
+                    background: 'transparent',
+                    cursor: 'pointer',
+                    color: 'inherit',
+                    opacity: 0.7,
+                    fontSize: 13,
+                    lineHeight: 1,
+                    padding: '0 2px',
+                  }}
+                >
+                  ×
+                </button>
               )}
             </div>
           )

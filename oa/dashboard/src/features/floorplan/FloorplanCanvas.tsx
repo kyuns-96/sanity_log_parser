@@ -13,6 +13,8 @@ import { NetRouteOverlayRenderer } from './netRouteGl'
 import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from './netRoutePack'
 import { PinOverlayRenderer, type PinColorMode } from './pinGl'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstancePins } from './pinPack'
+import type { PmkPackStore, PmkPackSummary, PmkViewState } from './pmkPack'
+import { useFloorplanPmkOverlay } from './canvas/pmkOverlay'
 import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary } from './routingPack'
 import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasPowerHeatmapData, hasPpaDeltaHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type DriveHotspotCluster, type DriveHoverDetail, type VtFilterMode, type VtFocusClass } from './densityMap'
 import { useVtTargetEditor } from './VtTargetEditor'
@@ -66,6 +68,11 @@ interface FloorplanCanvasProps {
   cellPackStore?: CellPackStore | null
   cellNamePackStore?: CellNamePackStore | null
   pinPackStore?: PinPackStore | null
+  pmkPackStore?: PmkPackStore | null
+  pmkPackSummary?: PmkPackSummary | null
+  pmkPackLoading?: boolean
+  pmkView?: PmkViewState
+  onPmkViewChange?: (next: PmkViewState) => void
   cellKindFilter?: CellKindFilter
   highlightedCell?: ResolvedCellNameEntry | null
   onSelectCell?: (cell: ResolvedCellNameEntry | null) => void
@@ -193,6 +200,11 @@ export function FloorplanCanvas({
   cellPackStore = null,
   cellNamePackStore = null,
   pinPackStore = null,
+  pmkPackStore = null,
+  pmkPackSummary = null,
+  pmkPackLoading = false,
+  pmkView,
+  onPmkViewChange,
   cellKindFilter = 'all',
   highlightedCell = null,
   onSelectCell,
@@ -311,6 +323,7 @@ export function FloorplanCanvas({
   const detailCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellPaintCanvasRef = useRef<HTMLCanvasElement>(null)
+  const pmkCanvasRef = useRef<HTMLCanvasElement>(null)
   const pinGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const pinRendererRef = useRef<PinOverlayRenderer | null>(null)
   const cellRendererRef = useRef<CellPlacementRenderer | null>(null)
@@ -1940,6 +1953,8 @@ export function FloorplanCanvas({
       cellGlCanvas: cellGlCanvasRef.current,
       cellPaintCanvas: cellPaintCanvasRef.current,
       hasCellPaintOverlay: paintedCells.size > 0 || selectedCells.size > 0 || Boolean(highlightedCell),
+      pmkCanvas: pmkCanvasRef.current,
+      hasPmkOverlay: Boolean(pmkView?.enabled && pmkPackStore),
       detailCanvas: detailCanvasRef.current,
       ctsGlCanvas: ctsGlCanvasRef.current,
       onBeforeGlComposite: () => {
@@ -2565,6 +2580,18 @@ export function FloorplanCanvas({
     lod,
     allLegacyShapes,
     selectedModule,
+  })
+
+  useFloorplanPmkOverlay({
+    pmkCanvasRef,
+    width: stageSize.w,
+    height: stageSize.h,
+    vbX,
+    vbY,
+    k,
+    isDarkTheme,
+    pmkPackStore,
+    pmkView,
   })
 
   const activeTargets = useMemo(() => {
@@ -3539,6 +3566,11 @@ export function FloorplanCanvas({
           cellGlCanvasRef={cellGlCanvasRef}
           detailCanvasRef={detailCanvasRef}
           cellPaintCanvasRef={cellPaintCanvasRef}
+          pmkCanvasRef={pmkCanvasRef}
+          pmkPackSummary={pmkPackSummary}
+          pmkPackLoading={pmkPackLoading}
+          pmkView={pmkView}
+          onPmkViewChange={onPmkViewChange}
           pinGlCanvasRef={pinGlCanvasRef}
           pinPackStore={pinPackStore}
           showPhysicalPins={showPhysicalPins}

@@ -26,13 +26,17 @@ from .classifier import (
     FloorplanCellClassifier,
     FloorplanMacroClassifier,
     MacroClassification,
+    PMK_KIND_NONE,
+    PMK_KIND_TO_CODE,
     infer_cell_kind_from_master,
     infer_clock_cell_from_master,
     infer_drive_class_from_master,
     infer_drive_value_from_master,
+    infer_pmk_kind_from_master,
     infer_vt_class_from_master,
     sanitize_macro_attributes,
 )
+from .pmk_pack import PmkCellCollector
 from .def_cell_pack_collector import (
     MAX_MOD_SAMPLES,
     MODULE_TILE_COUNT,
@@ -261,6 +265,13 @@ def _resolve_cell_kind_code(cres: CellClassification, master: str, lef_info: dic
     return CELL_KIND_TO_CODE.get(ck, CELL_KIND_STD)
 
 
+def _resolve_pmk_code(cres: CellClassification, master: str, lef_info: dict[str, Any] | None) -> int:
+    pk = cres.pmk_kind if cres.pmk_kind is not None else infer_pmk_kind_from_master(master, lef_info)
+    if not pk:
+        return PMK_KIND_NONE
+    return PMK_KIND_TO_CODE.get(pk, PMK_KIND_NONE)
+
+
 _DRIVE_CLASS_FALLBACK_X10: dict[int, int] = {
     1: 6,   # sub1x (~0.6x)
     2: 18,  # d1_d3 (~1.8x)
@@ -296,7 +307,7 @@ def _resolve_drive_code(cres: CellClassification, master: str) -> int:
 
 def _build_mbist_master_index(
     lef_macros: dict[str, dict[str, Any]],
-    master_seed: dict[bytes, tuple[float, float, float, int, int, int, int] | MacroClassification | Literal[False]],
+    master_seed: dict[bytes, tuple[float, float, float, int, int, int, int, int] | MacroClassification | Literal[False]],
 ) -> _MbistMasterIndex:
     """Build universal combinational/sequential output pin sets and enrich std-cell `master_seed` entries."""
     profiles_list: list[frozenset[bytes]] = [_DEFAULT_OUT_PINS_B]
@@ -376,7 +387,16 @@ def _build_mbist_master_index(
         clean_master_codes[master] = mcode
         seed_val = master_seed.get(mb)
         if isinstance(seed_val, tuple):
-            master_seed[mb] = (seed_val[0], seed_val[1], seed_val[2], mcode, seed_val[4], seed_val[5], seed_val[6])
+            master_seed[mb] = (
+                seed_val[0],
+                seed_val[1],
+                seed_val[2],
+                mcode,
+                seed_val[4],
+                seed_val[5],
+                seed_val[6],
+                seed_val[7],
+            )
 
     return _MbistMasterIndex(
         profiles=tuple(profiles_list),
@@ -395,9 +415,9 @@ def _build_master_seed(
     default_classifier: DefaultMacroClassifier,
     cell_classifier: FloorplanCellClassifier | None,
     default_cell_classifier: DefaultCellClassifier,
-) -> dict[bytes, tuple[float, float, float, int, int, int, int] | MacroClassification | Literal[False]]:
-    """Pre-classify all LEF masters once into (w_um, h_um, area_um2, mbist_code, vt_code, kind_code, drv_code), MacroClassification, or False (ignored)."""
-    seed: dict[bytes, tuple[float, float, float, int, int, int, int] | MacroClassification | Literal[False]] = {}
+) -> dict[bytes, tuple[float, float, float, int, int, int, int, int] | MacroClassification | Literal[False]]:
+    """Pre-classify all LEF masters once into (w_um, h_um, area_um2, mbist_code, vt_code, kind_code, drv_code, pmk_code), MacroClassification, or False (ignored)."""
+    seed: dict[bytes, tuple[float, float, float, int, int, int, int, int] | MacroClassification | Literal[False]] = {}
     for master, info in lef_macros.items():
         mb = master.encode("utf-8")
         res = _classify_master_with_fallback(
@@ -443,6 +463,7 @@ def _build_master_seed(
                     _resolve_vt_code(cres, master),
                     _resolve_cell_kind_code(cres, master, info),
                     _resolve_drive_code(cres, master),
+                    _resolve_pmk_code(cres, master, info),
                 )
     return seed
 
@@ -450,7 +471,7 @@ def _build_master_seed(
 def _process_components_block(
     block: bytes,
     *,
-    master_cache: dict[bytes, tuple[float, float, float, int, int, int, int] | MacroClassification | Literal[False]],
+    master_cache: dict[bytes, tuple[float, float, float, int, int, int, int, int] | MacroClassification | Literal[False]],
     lef_macros: dict[str, dict[str, Any]],
     classifier: FloorplanMacroClassifier | None,
     default_classifier: DefaultMacroClassifier,
@@ -486,6 +507,7 @@ def _process_components_block(
     drv_logic_d8_plus_out: list[float] | None = None,
     cell_pack_collector: _CellPackCollector | None = None,
     cell_name_collector: _CellNameCollector | None = None,
+    pmk_collector: PmkCellCollector | None = None,
     inv_span_x_name: float = 0.0,
     inv_span_y_name: float = 0.0,
     chunk_span_x: int = 1,
@@ -611,6 +633,7 @@ def _process_components_block(
                         _resolve_vt_code(cres, clean_master_str),
                         _resolve_cell_kind_code(cres, clean_master_str, lef_info),
                         _resolve_drive_code(cres, clean_master_str),
+                        _resolve_pmk_code(cres, clean_master_str, lef_info),
                     )
             master_cache[master_b] = info
 
@@ -666,7 +689,7 @@ def _process_components_block(
             if info is False:
                 ignored_count += 1
                 continue
-            c_w_um, c_h_um, c_area, c_mcode, c_vt, c_kind, c_drv = info  # type: ignore[misc]
+            c_w_um, c_h_um, c_area, c_mcode, c_vt, c_kind, c_drv, c_pmk = info  # type: ignore[misc]
             if c_mcode and collect_mbist_state:
                 if clean_inst_cached is None:
                     clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
@@ -713,7 +736,7 @@ def _process_components_block(
                     continue
                 ix = int(xy[0])
                 iy = int(xy[1])
-                if cell_pack_collector is not None:
+                if cell_pack_collector is not None or (c_pmk and pmk_collector is not None):
                     tail = rest_b[rp + 1 :].lstrip()
                     if tail:
                         orient_code = _parse_orient_code_b(tail)
@@ -725,6 +748,12 @@ def _process_components_block(
                 ff_count += 1
             elif c_kind == CELL_KIND_LAT:
                 lat_count += 1
+            if c_pmk and pmk_collector is not None:
+                if clean_inst_cached is None:
+                    clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
+                pmk_w = c_h_um if orient_rot else c_w_um
+                pmk_h = c_w_um if orient_rot else c_h_um
+                pmk_collector.add(c_pmk, clean_inst_cached, ix / dbu, iy / dbu, pmk_w, pmk_h)
 
             gx = int((ix - die_x0_i) * inv_span_x_grid)
             if gx < 0:
@@ -966,6 +995,7 @@ _ForkWorkerResult = tuple[
     dict[bytes, _FastModAcc],
     _CellPackCollector | None,
     _CellNameCollector | None,
+    PmkCellCollector | None,
     dict[bytes, tuple[str, str]],
     array | None,
     array | None,
@@ -985,6 +1015,7 @@ def _run_fork_worker_blocks(blocks: Any) -> _ForkWorkerResult:
     include_cell_pack: bool = ctx["include_cell_pack"]
     include_pin_pack: bool = bool(ctx.get("include_pin_pack"))
     include_cell_name_pack: bool = ctx["include_cell_name_pack"]
+    include_pmk_pack: bool = bool(ctx.get("include_pmk_pack", True))
     mbist_index: _MbistMasterIndex | None = ctx["mbist_index"]
 
     macros_part: list[MacroBox] = []
@@ -1020,6 +1051,7 @@ def _run_fork_worker_blocks(blocks: Any) -> _ForkWorkerResult:
     mod_accs_part: dict[bytes, _FastModAcc] = {}
     cp_collector = _CellPackCollector(collect_pins=include_pin_pack) if include_cell_pack else None
     cn_collector = _CellNameCollector() if include_cell_name_pack else None
+    pmk_collector = PmkCellCollector() if include_pmk_pack else None
     controller_cells_part: dict[bytes, tuple[str, str]] = {}
     seq_hashes_part: array | None = array("q") if mbist_index is not None else None
     exc_hashes_part: array | None = array("q") if mbist_index is not None else None
@@ -1062,6 +1094,7 @@ def _run_fork_worker_blocks(blocks: Any) -> _ForkWorkerResult:
         "drv_logic_d8_plus_out": drv_logic_d8_plus_part,
         "cell_pack_collector": cp_collector,
         "cell_name_collector": cn_collector,
+        "pmk_collector": pmk_collector,
         "inv_span_x_name": ctx["inv_span_x_name"],
         "inv_span_y_name": ctx["inv_span_y_name"],
         "chunk_span_x": ctx["chunk_span_x"],
@@ -1116,6 +1149,7 @@ def _run_fork_worker_blocks(blocks: Any) -> _ForkWorkerResult:
         mod_accs_part,
         cp_collector,
         cn_collector,
+        pmk_collector,
         controller_cells_part,
         seq_hashes_part,
         exc_hashes_part,

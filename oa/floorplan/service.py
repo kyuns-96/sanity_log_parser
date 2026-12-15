@@ -285,7 +285,7 @@ class ConfluencePublishOptionsInput(BaseModel):
 
 
 _INTERNAL_PACK_VIEW_REGEX = (
-    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|cts_pack|routing_pack|net_route_pack|connectivity_pack|cas_chunk):"
+    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|pmk_pack|cts_pack|routing_pack|net_route_pack|connectivity_pack|cas_chunk):"
 )
 
 
@@ -982,6 +982,7 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                 "has_cell_pack": bool(p.get("cell_pack")),
                 "has_cell_name_pack": bool(p.get("cell_name_pack")),
                 "has_pin_pack": bool(p.get("pin_pack")),
+                "has_pmk_pack": bool(p.get("pmk_pack")),
                 "has_cts_pack": bool(p.get("cts_pack")),
                 "has_routing_pack": bool(p.get("routing_pack")),
                 "has_net_route_pack": bool(p.get("net_route_pack")),
@@ -1144,6 +1145,7 @@ def get_version_detail(
                 "cell_pack": cp.get("cell_pack"),
                 "cell_name_pack": cp.get("cell_name_pack"),
                 "pin_pack": cp.get("pin_pack"),
+                "pmk_pack": cp.get("pmk_pack"),
                 "cts_pack": cp.get("cts_pack"),
                 "routing_pack": cp.get("routing_pack"),
                 "net_route_pack": cp.get("net_route_pack"),
@@ -1297,6 +1299,7 @@ def get_version_detail(
                     "has_cell_pack": bool(sp.get("cell_pack")),
                     "has_cell_name_pack": bool(sp.get("cell_name_pack")),
                     "has_pin_pack": bool(sp.get("pin_pack")),
+                    "has_pmk_pack": bool(sp.get("pmk_pack")),
                     "has_cts_pack": bool(sp.get("cts_pack")),
                     "has_routing_pack": bool(sp.get("routing_pack")),
                     "has_net_route_pack": bool(sp.get("net_route_pack")),
@@ -1372,6 +1375,7 @@ def get_version_detail(
             "cell_pack": p.get("cell_pack"),
             "cell_name_pack": p.get("cell_name_pack"),
             "pin_pack": p.get("pin_pack"),
+            "pmk_pack": p.get("pmk_pack"),
             "cts_pack": p.get("cts_pack"),
             "routing_pack": p.get("routing_pack"),
             "net_route_pack": p.get("net_route_pack"),

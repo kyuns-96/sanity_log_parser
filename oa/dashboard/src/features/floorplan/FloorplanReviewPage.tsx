@@ -20,6 +20,7 @@ import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { type CellPackStore } from './cellPack'
 import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from './cellNamePack'
 import { type PinPackStore } from './pinPack'
+import { DEFAULT_PMK_VIEW_STATE, type PmkPackStore, type PmkViewState } from './pmkPack'
 import { type RoutingPackStore } from './routingPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from './ctsPack'
 import { AHB_CHECKLIST_ITEM_ID, BIST_CHECKLIST_ITEM_ID, applyMacroOrientOp, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, orientBoxInPlace, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOrientOp, type MacroOverride, type Orient, type ReviewPin } from './floorplanApi'
@@ -111,6 +112,10 @@ export default function FloorplanReviewPage() {
   const [cellPackStore, setCellPackStore] = useState<CellPackStore | null>(null)
   const [cellNamePackStore, setCellNamePackStore] = useState<CellNamePackStore | null>(null)
   const [pinPackStore, setPinPackStore] = useState<PinPackStore | null>(null)
+  const [pmkPackStore, setPmkPackStore] = useState<PmkPackStore | null>(null)
+  const [pmkPackLoading, setPmkPackLoading] = useState(false)
+  const [pmkPackRequested, setPmkPackRequested] = useState(false)
+  const [pmkView, setPmkView] = useState<PmkViewState>(() => ({ ...DEFAULT_PMK_VIEW_STATE }))
   const [cellKindFilter, setCellKindFilter] = useState<CellKindFilter>('all')
   const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
@@ -548,6 +553,12 @@ export default function FloorplanReviewPage() {
     setCellKindFilter,
     setCellNamePackStore,
     setPinPackStore,
+    pmkView,
+    setPmkView,
+    pmkPackRequested,
+    setPmkPackRequested,
+    setPmkPackLoading,
+    setPmkPackStore,
     compareFpId,
     selectedFpId,
     setDensityDeltaOn,
@@ -2601,6 +2612,10 @@ export default function FloorplanReviewPage() {
     cellPackStore,
     cellNamePackStore,
     pinPackStore,
+    pmkPackStore,
+    pmkView,
+    setPmkView,
+    setPmkPackRequested,
     setRoutingPackRequested,
     ctsPackStore,
     routingPackStore,
@@ -2975,6 +2990,10 @@ export default function FloorplanReviewPage() {
           cellPackStore={cellPackStore}
           cellNamePackStore={cellNamePackStore}
           pinPackStore={pinPackStore}
+          pmkPackStore={pmkPackStore}
+          pmkPackLoading={pmkPackLoading}
+          pmkView={pmkView}
+          setPmkView={setPmkView}
           cellKindFilter={cellKindFilter}
           highlightedCell={highlightedCell}
           setHighlightedCell={setHighlightedCell}

@@ -9,7 +9,8 @@ import UnknownBatchRecovery from './UnknownBatchRecovery'
 import './ai.css'
 
 type Job = CodexJob & { observed_at: string; phase?: string; can_cancel: boolean; can_resume?: boolean; report: { project_id: string; block_id: string; version_id: string; report_id: string; group_id: string | null; item_id: string; family: string } }
-type Snapshot = { items: Job[]; worker: { site: string; online: boolean; last_seen: string | null }; server_time: string }
+type WorkerStatus = { site: string; online: boolean; last_seen: string | null }
+type Snapshot = { items: Job[]; worker: WorkerStatus; workers?: { oa: WorkerStatus; vwp: WorkerStatus }; server_time: string }
 const phases: Record<string, string> = { QUEUED: '작업자 대기', PREPARING: '전체 입력 준비', SENDING: '서버로 요청 전송 중', SERVER_RESPONDED: '서버 응답 수신 중', RESPONSE_RECEIVED: '응답 수신 완료', VALIDATING: '응답·근거 검증', TEXT: '보존 본문 분석', TEXT_MERGE: '본문 분석 통합', CLASSIFY: '로그 분류', MERGE: '그룹 통합', REVIEW: '그룹 판정', REVIEW_MERGE: '판정 통합' }
 const statuses: Record<string, string> = { PENDING: '대기', RUNNING: '처리 중', RESULT_READY: '저장 검증', COMPLETED: '완료', FAILED: '실패', STALE: '입력 변경', UNKNOWN: '결과 확인 필요', CANCELLED: '취소' }
 const seconds = (value: number) => value < 60 ? `${Math.max(0, value).toFixed(1)}초` : `${Math.floor(value / 60)}분 ${Math.round(value % 60)}초`
@@ -153,10 +154,30 @@ export default function AIJobsDashboard() {
     } finally { setDeleting('') }
   }
   const jobs = snapshot?.items || []
+  const oaWorker = snapshot?.workers?.oa
+  const vwpWorker = snapshot?.workers?.vwp ?? snapshot?.worker
+  const workerForJob = (job: Job): WorkerStatus | undefined => {
+    const site = job.worker_site === 'oa' ? 'oa' : 'vwp'
+    return snapshot?.workers?.[site] ?? snapshot?.worker
+  }
+  const activeSites = new Set(jobs.filter(aiJobActive).map(job => (job.worker_site === 'oa' ? 'oa' : 'vwp')))
+  const offlineWarnings: { label: string; lastSeen: string | null }[] = []
+  if (snapshot) {
+    if (snapshot.workers) {
+      if (!snapshot.workers.oa.online && (activeSites.has('oa') || !snapshot.workers.vwp.online)) {
+        offlineWarnings.push({ label: 'OA', lastSeen: snapshot.workers.oa.last_seen })
+      }
+      if (!snapshot.workers.vwp.online && (activeSites.has('vwp') || !snapshot.workers.oa.online)) {
+        offlineWarnings.push({ label: 'VWP', lastSeen: snapshot.workers.vwp.last_seen })
+      }
+    } else if (!snapshot.worker.online) {
+      offlineWarnings.push({ label: 'VWP', lastSeen: snapshot.worker.last_seen })
+    }
+  }
   return <section className="ai-jobs" aria-label="AI 작업 현황">
-    <header className="ai-jobs-header"><div><span className="ai-jobs-eyebrow"><Activity size={14} />LIVE ACTIVITY</span><h2>최근 요청 <span>{jobs.filter(aiJobActive).length}개 진행 중</span></h2><p>내가 요청한 최근 작업 · 실제 처리 내역을 자동으로 갱신합니다.</p></div><div className="ai-jobs-tools"><span className={`ai-worker-health ${snapshot?.worker.online && !error ? 'online' : ''}`}><i /><Server size={13} />VWP 작업자 {error ? '확인 불가' : snapshot ? snapshot.worker.online ? '연결됨' : '응답 없음' : '확인 중'}</span><Button variant="outline" size="sm" aria-label="AI 작업 현황 새로고침" onClick={() => setReload(v => v + 1)}><RefreshCw size={14} />새로고침</Button></div></header>
+    <header className="ai-jobs-header"><div><span className="ai-jobs-eyebrow"><Activity size={14} />LIVE ACTIVITY</span><h2>최근 요청 <span>{jobs.filter(aiJobActive).length}개 진행 중</span></h2><p>내가 요청한 최근 작업 · 실제 처리 내역을 자동으로 갱신합니다.</p></div><div className="ai-jobs-tools">{oaWorker && <span className={`ai-worker-health ${oaWorker.online && !error ? 'online' : ''}`}><i /><Server size={13} />OA 작업자 {error ? '확인 불가' : oaWorker.online ? '연결됨' : '응답 없음'}</span>}<span className={`ai-worker-health ${vwpWorker?.online && !error ? 'online' : ''}`}><i /><Server size={13} />VWP 작업자 {error ? '확인 불가' : vwpWorker ? vwpWorker.online ? '연결됨' : '응답 없음' : '확인 중'}</span><Button variant="outline" size="sm" aria-label="AI 작업 현황 새로고침" onClick={() => setReload(v => v + 1)}><RefreshCw size={14} />새로고침</Button></div></header>
     {error && <p className="ai-jobs-warning" role="alert">{error}{snapshot ? ' 마지막으로 수신한 상태를 표시합니다.' : ''}</p>}
-    {snapshot && !snapshot.worker.online && <p className="ai-jobs-warning"><ShieldAlert size={15} />VWP 작업자 응답이 없습니다. 마지막 수신 {workspaceTime(snapshot.worker.last_seen)} · 요청을 중복 실행하지 말고 작업자를 확인해 주세요.</p>}
+    {offlineWarnings.map(w => <p key={w.label} className="ai-jobs-warning"><ShieldAlert size={15} />{w.label} 작업자 응답이 없습니다. 마지막 수신 {workspaceTime(w.lastSeen)} · 요청을 중복 실행하지 말고 작업자를 확인해 주세요.</p>)}
     {!snapshot && !error ? <p className="ai-jobs-empty" role="status">AI 작업 현황을 불러오는 중…</p> : !snapshot ? null : !jobs.length ? <div className="ai-jobs-empty"><Activity size={22} /><div><strong>아직 요청한 AI 작업이 없습니다.</strong><p>로그 분류나 그룹 판정을 실행하면 진행 상황이 여기에 표시됩니다.</p></div></div> : <div className="ai-jobs-grid">{jobs.map(job => {
       const active = aiJobActive(job)
       const p = job.progress
@@ -171,9 +192,10 @@ export default function AIJobsDashboard() {
       const nextRetry = job.retry_after || p?.retry_after
       const retries = p?.child_retries ?? job.retry_count ?? 0
       const retryLimit = p?.retry_limit ?? job.retry_limit
-      const moving = active && (job.status !== 'PENDING' || job.preparation_phase === 'PREPARING') && !stopping && !nextRetry && snapshot.worker.online && !error && deleting !== job.id
+      const jobWorkerOnline = Boolean(workerForJob(job)?.online)
+      const moving = active && (job.status !== 'PENDING' || job.preparation_phase === 'PREPARING') && !stopping && !nextRetry && jobWorkerOnline && !error && deleting !== job.id
       const validCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-      const rawEta = active && (!parallel || job.status === 'RUNNING') && !stopping && !nextRetry && snapshot?.worker.online && !error ? parallel ? p?.wall_stage_eta_seconds : p?.stage_eta_seconds : null
+      const rawEta = active && (!parallel || job.status === 'RUNNING') && !stopping && !nextRetry && jobWorkerOnline && !error ? parallel ? p?.wall_stage_eta_seconds : p?.stage_eta_seconds : null
       const etaBase = Date.parse(parallel ? p?.wall_measured_at || '' : job.observed_at)
       const etaAt = validMetric(rawEta) && Number.isFinite(etaBase) ? etaBase + rawEta * 1000 : null
       const elapsed = Math.max(0, ((job.finished_at ? Date.parse(job.finished_at) : clock + offset) - Date.parse(job.created_at)) / 1000)
@@ -188,7 +210,7 @@ export default function AIJobsDashboard() {
         <p className="ai-job-coverage">{p ? <>{p.completed_records.toLocaleString()} / {p.total_records.toLocaleString()}건 검토 · {p.completed_calls.toLocaleString()}회 호출 완료{roundTotal > 0 && <> · 이번 단계 {roundCompleted} / {roundTotal}</>}</> : job.total_records ? `전체 ${job.total_records.toLocaleString()}건 · 전체 응답 후 검증` : '전체 입력 준비 후 처리량을 표시합니다.'}</p>
         {parallel && p?.inflight_calls != null && p.concurrency != null && <p className="ai-job-coverage">이 작업에서 동시 처리 {p.inflight_calls} / {p.allocated_concurrency ?? p.concurrency}개{p.allocated_concurrency != null && ` · 작업 상한 ${p.concurrency}개`}{p.active_descriptors?.length ? ` · 진행 중 배치 ${p.active_descriptors.map(value => `${value.index + 1}`).join(', ')}` : ''}</p>}
         {!parallel && retryLimit != null && retries > 0 && <p className="ai-job-coverage">현재 요청 재시도 {retries} / {retryLimit}{nextRetry && <> · 다음 시도 {new Date(nextRetry).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</>}</p>}
-        <dl className="ai-job-metrics"><div><dt><Clock3 size={12} />{active ? '경과 시간' : '총 소요 시간'}</dt><dd>{seconds(elapsed)}</dd></div><div><dt title="완료된 AI 배치의 응답 시간 평균">배치당 평균</dt><dd>{measured != null ? seconds(measured) : active ? '측정 중' : '—'}</dd></div><div><dt>이번 단계 예상 종료</dt><dd>{etaAt != null ? etaAt > clock + offset ? new Date(etaAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '예상보다 지연 중' : active && !stopping ? error || !snapshot?.worker.online ? '확인 불가' : nextRetry ? '재시도 대기 중' : parallel && job.status !== 'RUNNING' ? '—' : '측정치 수집 중' : '—'}</dd></div></dl>
+        <dl className="ai-job-metrics"><div><dt><Clock3 size={12} />{active ? '경과 시간' : '총 소요 시간'}</dt><dd>{seconds(elapsed)}</dd></div><div><dt title="완료된 AI 배치의 응답 시간 평균">배치당 평균</dt><dd>{measured != null ? seconds(measured) : active ? '측정 중' : '—'}</dd></div><div><dt>이번 단계 예상 종료</dt><dd>{etaAt != null ? etaAt > clock + offset ? new Date(etaAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '예상보다 지연 중' : active && !stopping ? error || !jobWorkerOnline ? '확인 불가' : nextRetry ? '재시도 대기 중' : parallel && job.status !== 'RUNNING' ? '—' : '측정치 수집 중' : '—'}</dd></div></dl>
         <dl className="ai-job-structure"><div><dt title="현재 통합 단계의 반복 횟수">병합 iteration</dt><dd>{validCount(job.merge_iteration) ? `${job.merge_iteration}회` : '—'}</dd></div><div><dt title="진행 중에는 아직 통합하지 않은 후보 그룹도 포함합니다.">현재 그룹 수</dt><dd>{validCount(job.current_group_count) ? `${job.current_group_count.toLocaleString()}개` : '—'}</dd></div></dl>
         <p className="ai-job-note">{stopping ? '취소 요청됨 · 진행 중 응답 확인 후 종료' : nextRetry ? aiJobMessage(job) : active && p ? parallel ? p?.execution === 'parallel-v2' ? '완료된 자리에 다음 배치를 이어서 처리합니다. 예상은 현재 동시 처리와 남은 작업량을 반영하며, 이번 단계 이후 통합·검증이 남을 수 있습니다.' : '평균은 완료된 배치의 응답 시간입니다. 예상 종료는 이번 단계만 포함하며 이후 통합·검증이 남을 수 있습니다.' : '예상 시간은 이번 단계의 완료된 호출 기준입니다. 이후 통합·검증이 남을 수 있습니다.' : job.can_resume && job.resumable && ['FAILED', 'CANCELLED'].includes(job.status) ? (p ? '저장된 완료 배치를 유지하고 중단 지점부터 재개할 수 있습니다.' : '현재 입력으로 작업을 재개할 수 있습니다.') : aiJobMessage(job)}</p>
         {aiValidationMessage(job) && <p className="ai-job-note">{aiValidationMessage(job)}</p>}
