@@ -32,6 +32,7 @@ from ._pack_common import (
     PACK_FRAME_HEADER as CELL_NAME_PACK_HEADER,
     PACK_FRAME_HEADER_SIZE as CELL_NAME_PACK_HEADER_SIZE,
     PackFrameSpec,
+    compress_zlib_deterministic,
     is_printable_ascii as _is_printable_text,
     pack_blocks_into_cdc_parts,
     should_cut_cdc_item,
@@ -293,7 +294,7 @@ def encode_cell_name_block(
         _arr_to_le_bytes(all_ys),
         bytes(kind_packed),
     ])
-    return zlib.compress(raw, level=compress_level), len(raw), n_cells, ff_count, lat_count, (min_x, min_y, max_x, max_y)
+    return compress_zlib_deterministic(raw, compress_level), len(raw), n_cells, ff_count, lat_count, (min_x, min_y, max_x, max_y)
 
 
 def _fork_encode_name_block(

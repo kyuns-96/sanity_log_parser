@@ -39,6 +39,7 @@ import zlib
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.floorplan._pack_common import (
+    compress_zlib_deterministic,
     decode_svarints as _decode_svarints,
     decode_uvarints as _decode_uvarints,
     encode_svarints as _encode_svarints,
@@ -47,6 +48,11 @@ from common.floorplan._pack_common import (
 )
 from common.floorplan._rust_accel import get_rust_accel
 from common.floorplan.cts_pack import dequantize_coord_u16, quantize_coord_u16
+from common.floorplan.net_route_pack import (
+    DecodedTombstoneLayer,
+    bitset_or_bytes,
+    bitset_slice_all_dead,
+)
 from .cell_meta import (
     CODE_TO_LOGIC_KIND,
     CODE_TO_PIN_DIR,
@@ -65,7 +71,15 @@ NETLIST_PACK_FORMAT_VERSION = 2
 
 NETLIST_ARTIFACT_TYPE_INDEX = 1
 NETLIST_ARTIFACT_TYPE_PART = 2
+NETLIST_ARTIFACT_TYPE_TOMBSTONE = 3
+NETLIST_ARTIFACT_TYPE_DIGEST = 4
+NETLIST_MAX_OVERLAY_DEPTH = 4
+NETLIST_L0_PROMOTE_RATIO = 0.65
+NETLIST_LEAF_REANCHOR_RATIO = 0.08
+NETLIST_CHECKPOINT_MAX_RATIO = 0.40
 MAX_PART_BYTES = 3_400_000  # strictly <= 3.5 MiB artifact budget
+NLTB_MAGIC = b"NLTB"
+NLDG_MAGIC = b"NLDG"
 
 CDC_CHUNK_BODY_MAGIC = b"NLC2"
 CDC_CHUNK_BODY_VERSION = 2
@@ -114,6 +128,25 @@ class NetlistPackSummary(BaseModel):
     constant_net_count: int = Field(ge=0)
 
 
+class NetlistOverlayRef(BaseModel):
+    """Bounded-depth ECO overlay metadata stored on `NetlistPackIndex` (depth 1..8)."""
+
+    model_config = ConfigDict(extra="forbid")
+    parent_index_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    base_index_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    depth: int = Field(ge=1, le=8)
+    ancestor_layer_net_counts: list[int] = Field(min_length=1, max_length=8)
+    ancestor_layer_orphan_counts: list[int] = Field(min_length=1, max_length=8)
+    tombstone_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    tombstone_byte_length: int = Field(default=0, ge=0)
+    own_net_count: int = Field(ge=0)
+    own_orphan_count: int = Field(ge=0)
+    unchanged_net_count: int = Field(default=0, ge=0)
+    changed_net_count: int = Field(default=0, ge=0)
+    deleted_net_count: int = Field(default=0, ge=0)
+    parent_fp_ver: str | None = Field(default=None, max_length=256)
+
+
 class NetlistPackIndex(BaseModel):
     model_config = ConfigDict(extra="forbid")
     format: Literal["design-atlas.circuit-netlist"] = NETLIST_PACK_FORMAT
@@ -124,6 +157,165 @@ class NetlistPackIndex(BaseModel):
     die_bbox_um: tuple[float, float, float, float] | None = None
     summary: NetlistPackSummary
     parts: list[NetlistPartRef]
+    own_orphan_count: int | None = Field(default=None, ge=0)
+    overlay: NetlistOverlayRef | None = None
+
+
+def decode_netlist_tombstone_artifact(
+    frame: bytes,
+) -> tuple[list[DecodedTombstoneLayer], list[DecodedTombstoneLayer]]:
+    """Decode a `DAFPNETL` type=3 (`NLTB` v1) tombstone artifact into `(net_layers, orphan_layers)`."""
+    _, atype, body = unpack_netlist_frame(frame)
+    if atype != NETLIST_ARTIFACT_TYPE_TOMBSTONE:
+        raise ValueError("Expected DAFPNETL tombstone artifact (type=3).")
+    raw = zlib.decompress(body)
+    if len(raw) < 12 or raw[:4] != NLTB_MAGIC:
+        raise ValueError("Invalid NLTB tombstone header.")
+    ver, n_net_layers, n_orph_layers, _ = struct.unpack_from("<HHHH", raw, 4)
+    if ver != 1:
+        raise ValueError(f"Unsupported NLTB version {ver}.")
+    pos = 12
+
+    def _read_sec(count: int) -> list[DecodedTombstoneLayer]:
+        nonlocal pos
+        out: list[DecodedTombstoneLayer] = []
+        for _ in range(count):
+            if pos + 9 > len(raw):
+                raise ValueError("Truncated NLTB section.")
+            total_cnt, mode, blen = struct.unpack_from("<IBI", raw, pos)
+            pos += 9
+            if mode not in (0, 1, 2) or pos + blen > len(raw):
+                raise ValueError("Malformed NLTB layer entry.")
+            bs = raw[pos : pos + blen] if mode == 1 else None
+            pos += blen
+            if mode == 0:
+                dead_cnt = 0
+            elif mode == 2:
+                dead_cnt = int(total_cnt)
+            else:
+                dead_cnt = int.from_bytes(bs, "little").bit_count() if bs else 0
+            out.append(DecodedTombstoneLayer(net_count=int(total_cnt), dead_count=dead_cnt, mode=int(mode), bitset=bs))
+        return out
+
+    net_layers = _read_sec(n_net_layers)
+    orph_layers = _read_sec(n_orph_layers)
+    return net_layers, orph_layers
+
+
+def validate_netlist_digest_artifact(frame: bytes) -> tuple[int, int]:
+    """Validate a `DAFPNETL` type=4 (`NLDG` v1) digest shard and return `(net_count, orphan_count)`."""
+    _, atype, body = unpack_netlist_frame(frame)
+    if atype != NETLIST_ARTIFACT_TYPE_DIGEST:
+        raise ValueError("Expected DAFPNETL digest artifact (type=4).")
+    raw = zlib.decompress(body)
+    if len(raw) < 16 or raw[:4] != NLDG_MAGIC:
+        raise ValueError("Invalid NLDG digest header.")
+    ver, _, n_nets, n_orphs = struct.unpack_from("<HHII", raw, 4)
+    if ver != 1:
+        raise ValueError(f"Unsupported NLDG version {ver}.")
+    expected = 16 + (n_nets + n_orphs) * 12
+    if len(raw) != expected:
+        raise ValueError(f"NLDG payload length mismatch ({len(raw)} != {expected}).")
+    return int(n_nets), int(n_orphs)
+
+
+def select_netlist_overlay_anchor(
+    rs_store: Any,
+    *,
+    overlay_anchors: Sequence[dict[str, Any]] | None,
+    fetch_digest_shards: Callable[[Sequence[str]], list[bytes] | None] | None,
+    source_kind: str,
+    max_overlay_depth: int = NETLIST_MAX_OVERLAY_DEPTH,
+    l0_promote_ratio: float = NETLIST_L0_PROMOTE_RATIO,
+    workers: int = 4,
+) -> tuple[dict[str, Any] | None, Any | None, str]:
+    """Smart bounded-depth anchor selection for `DAFPNETL` v2 overlays (matches `net_route_pack` rules)."""
+    eff_max = max(0, min(8, int(max_overlay_depth)))
+    if eff_max <= 0 or not overlay_anchors or fetch_digest_shards is None:
+        return None, None, "no_anchors"
+    has_coords = bool(rs_store.has_coords)
+    bbox = rs_store.die_bbox_um
+    eligible: list[dict[str, Any]] = []
+    for anc in overlay_anchors:
+        if not isinstance(anc, dict):
+            continue
+        try:
+            adepth = int(anc.get("depth", 0))
+            dshas = [str(s).lower() for s in (anc.get("digest_shas") or []) if isinstance(s, str) and len(s) == 64]
+            idx_sha = str(anc.get("index_sha256") or "").lower()
+            base_sha = str(anc.get("base_index_sha256") or idx_sha).lower()
+            anc_nets = [int(x) for x in (anc.get("ancestor_layer_net_counts") or [])]
+            anc_orphs = [int(x) for x in (anc.get("ancestor_layer_orphan_counts") or [])]
+            own_nets = int(anc.get("own_net_count", -1))
+            own_orphs = int(anc.get("own_orphan_count", 0))
+            askind = str(anc.get("source_kind") or "def")
+            acoords = bool(anc.get("has_coords", False))
+            abbox = anc.get("die_bbox_um")
+        except (TypeError, ValueError):
+            continue
+        if adepth < 0 or adepth >= eff_max or not dshas or len(idx_sha) != 64 or len(base_sha) != 64 or own_nets < 0:
+            continue
+        if len(anc_nets) != adepth or len(anc_orphs) != adepth:
+            continue
+        if askind != source_kind or acoords != has_coords:
+            continue
+        if has_coords:
+            if bbox is None or not (isinstance(abbox, (list, tuple)) and len(abbox) == 4):
+                continue
+            if any(abs(float(abbox[i]) - float(bbox[i])) > 0.02 for i in range(4)):
+                continue
+        eligible.append(
+            {
+                **anc,
+                "depth": adepth,
+                "index_sha256": idx_sha,
+                "base_index_sha256": base_sha,
+                "ancestor_layer_net_counts": anc_nets,
+                "ancestor_layer_orphan_counts": anc_orphs,
+                "own_net_count": own_nets,
+                "own_orphan_count": own_orphs,
+                "digest_shas": dshas,
+            }
+        )
+    if not eligible:
+        return None, None, "no_compatible_anchors"
+
+    eligible.sort(key=lambda a: (int(a["depth"]), int(a.get("order_rank", 0))), reverse=True)
+    rs_store.compute_canonical_hashes(max(1, int(workers)))
+
+    def _eval(cand: dict[str, Any]) -> Any | None:
+        dframes = fetch_digest_shards(cand["digest_shas"])
+        if not dframes or len(dframes) != len(cand["digest_shas"]):
+            return None
+        child_anc_nets = list(cand["ancestor_layer_net_counts"]) + [int(cand["own_net_count"])]
+        child_anc_orphs = list(cand["ancestor_layer_orphan_counts"]) + [int(cand["own_orphan_count"])]
+        return rs_store.diff_against_digest_shards(dframes, child_anc_nets, child_anc_orphs)
+
+    a1 = eligible[0]
+    p1 = _eval(a1)
+    if p1 is None:
+        return None, None, "digest_fetch_failed"
+    best_a, best_p, reason = a1, p1, "deepest_anchor"
+
+    if (
+        int(a1["depth"]) == eff_max - 1
+        and eff_max >= 3
+        and float(p1.changed_ratio) > NETLIST_LEAF_REANCHOR_RATIO
+    ):
+        shallow = [a for a in eligible[1:] if int(a["depth"]) <= eff_max - 2]
+        if shallow:
+            a2 = shallow[0]
+            p2 = _eval(a2)
+            if (
+                p2 is not None
+                and float(p2.changed_ratio) < NETLIST_CHECKPOINT_MAX_RATIO
+                and float(p2.changed_ratio) <= float(p1.changed_ratio) + 0.25
+            ):
+                best_a, best_p, reason = a2, p2, "checkpoint_promote"
+
+    if float(best_p.changed_ratio) > float(l0_promote_ratio):
+        return None, None, f"l0_promote_ratio_{best_p.changed_ratio:.3f}"
+    return best_a, best_p, reason
 
 
 def pack_netlist_frame(artifact_type: int, body: bytes) -> bytes:
@@ -769,7 +961,7 @@ def _decode_cdc_chunk(raw: bytes) -> dict[str, Any]:
 
 
 def _pack_part_frame(kind: Literal["meta", "cdc_chunk", "orphans"], chunk_index: int, part_no: int, raw: bytes, *, net_count: int = 0, first_net: str = "", last_net: str = "") -> tuple[NetlistPartRef, bytes]:
-    comp = zlib.compress(raw, level=6)
+    comp = compress_zlib_deterministic(raw, 6)
     frame = pack_netlist_frame(NETLIST_ARTIFACT_TYPE_PART, comp)
     if len(frame) > MAX_PART_BYTES + NETLIST_PACK_HEADER_SIZE:
         raise ValueError(f"DAFPNETL part ({kind} #{chunk_index}) exceeds 3.5 MiB artifact budget ({len(frame)} B).")
@@ -826,6 +1018,12 @@ def build_netlist_pack(
     design_stage: str = "",
     source_label: str = "",
     workers: int | None = None,
+    overlay_anchors: Sequence[dict[str, Any]] | None = None,
+    fetch_digest_shards: Callable[[Sequence[str]], list[bytes] | None] | None = None,
+    build_digest: bool = False,
+    max_overlay_depth: int = NETLIST_MAX_OVERLAY_DEPTH,
+    l0_promote_ratio: float = NETLIST_L0_PROMOTE_RATIO,
+    overlay_extras_out: dict[str, Any] | None = None,
 ) -> tuple[bytes, list[bytes], NetlistPackIndex]:
     """Encode an `ElaboratedNetlist` (Verilog or DEF+LEF) into framed `DAFPNETL` v2 CDC/CAS pack."""
     sorted_insts = sorted(netlist.instances, key=lambda inst: inst.inst_name)
@@ -950,9 +1148,17 @@ def build_netlist_pack(
     parts_refs.append(mref)
     part_frames.append(mframe)
 
-    # Parts 1..K: CDC chunks over canonically sorted nets (Rust Rayon or Python fallback)
+    # Parts 1..K: CDC chunks + optional Bounded-Depth ECO Overlay (Rust Rayon or Python fallback)
     rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "encode_netlist_cdc_chunks_rs") and sorted_net_names:
+    orphan_insts = [inst for inst in sorted_insts if inst.inst_name not in connected_insts]
+    overlay_ref: NetlistOverlayRef | None = None
+    own_orphan_count = len(orphan_insts)
+    used_rust_overlay = False
+    if (
+        rs_mod is not None
+        and hasattr(rs_mod, "create_netlist_store_from_python_rs")
+        and (overlay_anchors or build_digest)
+    ):
         eff_workers = min(workers or (os.cpu_count() or 4), 16)
         rs_nets: list[tuple[str, int, list[tuple[str, str, int, int, int]]]] = []
         for nm in sorted_net_names:
@@ -961,6 +1167,103 @@ def build_netlist_pack(
             nflag = (NET_FLAG_CLOCK if nm in clock_nets else 0) | (const_bits << NET_FLAG_CONST_SHIFT)
             rs_nets.append((nm, nflag, net_conns[nm]))
         rs_inst_meta: dict[str, tuple[str, int, float, float]] = {}
+        for iname in connected_insts:
+            ei = inst_by_name.get(iname)
+            mname = ei.master if ei is not None else "UNKNOWN"
+            lk_c = LOGIC_KIND_TO_CODE.get(ei.logic_kind, 0) if ei is not None else 0
+            cx, cy = netlist.inst_coords_um.get(iname, (0.0, 0.0)) if has_coords else (0.0, 0.0)
+            rs_inst_meta[iname] = (mname, lk_c, float(cx), float(cy))
+        rs_orphans: list[tuple[str, str, int, float, float]] = []
+        for ei in orphan_insts:
+            cx, cy = netlist.inst_coords_um.get(ei.inst_name, (0.0, 0.0)) if has_coords else (0.0, 0.0)
+            rs_orphans.append((ei.inst_name, ei.master, LOGIC_KIND_TO_CODE.get(ei.logic_kind, 0), round(float(cx), 3), round(float(cy), 3)))
+        rs_store = rs_mod.create_netlist_store_from_python_rs(
+            netlist.top_module,
+            rs_nets,
+            rs_orphans,
+            rs_inst_meta,
+            bool(has_coords),
+            bool(has_pin_offsets),
+            die_bbox,
+        )
+        best_anc, best_plan, ov_reason = select_netlist_overlay_anchor(
+            rs_store,
+            overlay_anchors=overlay_anchors,
+            fetch_digest_shards=fetch_digest_shards,
+            source_kind=source_kind_lit,
+            max_overlay_depth=max_overlay_depth,
+            l0_promote_ratio=l0_promote_ratio,
+            workers=eff_workers,
+        )
+        eff_max = max(0, min(8, int(max_overlay_depth)))
+        new_depth = (int(best_anc["depth"]) + 1) if (best_anc is not None and best_plan is not None) else 0
+        want_dig = bool(build_digest) and (new_depth == 0 or new_depth < eff_max)
+        rs_enc = rs_store.encode_pack(best_plan, want_dig, new_depth, eff_workers)
+        for _kind, cidx, framed_b, sha_s, raw_len, ncnt, fnm, lnm in rs_enc["cdc_parts"]:
+            fb = bytes(framed_b)
+            parts_refs.append(
+                NetlistPartRef(
+                    part_no=len(parts_refs),
+                    kind="cdc_chunk",
+                    chunk_index=int(cidx),
+                    sha256=str(sha_s),
+                    byte_length=len(fb),
+                    raw_byte_length=int(raw_len),
+                    net_count=int(ncnt),
+                    first_net=str(fnm)[:256],
+                    last_net=str(lnm)[:256],
+                )
+            )
+            part_frames.append(fb)
+        enc_orphans = rs_enc.get("orphan_rows") or []
+        own_orphan_count = len(enc_orphans)
+        if enc_orphans:
+            orows_py: list[list[Any]] = []
+            for iname, mname, lk_c, cx, cy in enc_orphans:
+                orow: list[Any] = [str(iname), str(mname), int(lk_c)]
+                if has_coords:
+                    orow.extend([round(float(cx), 3), round(float(cy), 3)])
+                orows_py.append(orow)
+            _pack_orphan_rows_cdc(orows_py, parts_refs, part_frames)
+        if best_anc is not None and best_plan is not None:
+            tomb_b = bytes(best_plan.tombstone_bytes)
+            overlay_ref = NetlistOverlayRef(
+                parent_index_sha256=str(best_anc["index_sha256"]),
+                base_index_sha256=str(best_anc["base_index_sha256"]),
+                depth=new_depth,
+                ancestor_layer_net_counts=list(best_plan.ancestor_net_counts),
+                ancestor_layer_orphan_counts=list(best_plan.ancestor_orphan_counts),
+                tombstone_sha256=str(best_plan.tombstone_sha256),
+                tombstone_byte_length=len(tomb_b),
+                own_net_count=int(rs_enc["own_net_count"]),
+                own_orphan_count=int(rs_enc["own_orphan_count"]),
+                unchanged_net_count=int(best_plan.unchanged_nets),
+                changed_net_count=int(best_plan.changed_nets),
+                deleted_net_count=int(best_plan.deleted_nets),
+                parent_fp_ver=best_anc.get("fp_ver"),
+            )
+        if overlay_extras_out is not None:
+            overlay_extras_out["tombstone_sha256"] = str(best_plan.tombstone_sha256) if (best_anc is not None and best_plan is not None) else None
+            overlay_extras_out["tombstone_bytes"] = bytes(best_plan.tombstone_bytes) if (best_anc is not None and best_plan is not None) else None
+            overlay_extras_out["digest_shards"] = [(str(ds), bytes(db), int(dc)) for ds, db, dc in (rs_enc.get("digest_shards") or [])]
+            overlay_extras_out["overlay_stats"] = {
+                "mode": "overlay" if overlay_ref is not None else "base",
+                "reason": ov_reason,
+                "depth": new_depth,
+                "own_net_count": int(rs_enc["own_net_count"]),
+                "own_orphan_count": int(rs_enc["own_orphan_count"]),
+                "digest_shard_count": len(overlay_extras_out["digest_shards"]),
+            }
+        used_rust_overlay = True
+    elif rs_mod is not None and hasattr(rs_mod, "encode_netlist_cdc_chunks_rs") and sorted_net_names:
+        eff_workers = min(workers or (os.cpu_count() or 4), 16)
+        rs_nets = []
+        for nm in sorted_net_names:
+            cval = netlist.net_constants.get(nm, -1)
+            const_bits = 1 if cval == 0 else (2 if cval == 1 else 0)
+            nflag = (NET_FLAG_CLOCK if nm in clock_nets else 0) | (const_bits << NET_FLAG_CONST_SHIFT)
+            rs_nets.append((nm, nflag, net_conns[nm]))
+        rs_inst_meta = {}
         for iname in connected_insts:
             ei = inst_by_name.get(iname)
             mname = ei.master if ei is not None else "UNKNOWN"
@@ -1035,9 +1338,8 @@ def build_netlist_pack(
             cur_est_bytes += est
         _flush_cdc()
 
-    # Optional `orphans` part(s) with CDC chunking when large
-    orphan_insts = [inst for inst in sorted_insts if inst.inst_name not in connected_insts]
-    if orphan_insts:
+    # Optional `orphans` part(s) with CDC chunking when large (skip when already packed by Rust overlay)
+    if not used_rust_overlay and orphan_insts:
         orphan_rows = []
         for ei in orphan_insts:
             row = [ei.inst_name, ei.master, LOGIC_KIND_TO_CODE.get(ei.logic_kind, 0)]
@@ -1054,8 +1356,10 @@ def build_netlist_pack(
         die_bbox_um=die_bbox,
         summary=summary,
         parts=parts_refs,
+        own_orphan_count=own_orphan_count,
+        overlay=overlay_ref,
     )
-    index_body = zlib.compress(index.model_dump_json().encode("utf-8"), level=6)
+    index_body = compress_zlib_deterministic(index.model_dump_json().encode("utf-8"), 6)
     index_frame = pack_netlist_frame(NETLIST_ARTIFACT_TYPE_INDEX, index_body)
     return index_frame, part_frames, index
 
@@ -1066,6 +1370,7 @@ def assemble_netlist_pack_from_rust(
     pack_id: str,
     design_stage: str = "",
     source_label: str = "",
+    overlay: NetlistOverlayRef | None = None,
 ) -> tuple[bytes, list[bytes], NetlistPackIndex]:
     """Wrap pre-encoded Rust `build_def_netlist_pack_rs` CDC parts into `(index_frame, part_frames, index)`."""
     has_coords = bool(rs_out["has_coords"])
@@ -1128,6 +1433,7 @@ def assemble_netlist_pack_from_rust(
         part_frames.append(fb)
 
     raw_orphans = rs_out.get("orphan_rows") or []
+    own_orphan_count = len(raw_orphans)
     if raw_orphans:
         orphan_rows: list[list[Any]] = []
         for iname, mname, lk_c, cx, cy in raw_orphans:
@@ -1145,8 +1451,10 @@ def assemble_netlist_pack_from_rust(
         die_bbox_um=die_bbox,  # type: ignore[arg-type]
         summary=summary,
         parts=parts_refs,
+        own_orphan_count=own_orphan_count,
+        overlay=overlay,
     )
-    index_body = zlib.compress(index.model_dump_json().encode("utf-8"), level=6)
+    index_body = compress_zlib_deterministic(index.model_dump_json().encode("utf-8"), 6)
     index_frame = pack_netlist_frame(NETLIST_ARTIFACT_TYPE_INDEX, index_body)
     return index_frame, part_frames, index
 
@@ -1162,8 +1470,12 @@ def decode_netlist_index(index_frame: bytes) -> NetlistPackIndex:
 def decode_netlist_graph(
     index_frame: bytes,
     load_part: Callable[[NetlistPartRef], bytes],
+    *,
+    load_cas_frame: Callable[[str], bytes] | None = None,
 ) -> NetlistGraph:
     index = decode_netlist_index(index_frame)
+    if index.overlay is not None:
+        return _decode_netlist_graph_overlay(index, load_part, load_cas_frame=load_cas_frame)
     meta_raw: bytes | None = None
     cdc_chunks_ordered: list[tuple[int, bytes]] = []
     orphan_raws: list[bytes] = []
@@ -1363,6 +1675,316 @@ def decode_netlist_graph(
         inst_pin_net_ids=inst_pin_net_ids,
         net_const_vals=net_const_vals,
         summary=index.summary,
+        source_kind=source_kind,
+        die_bbox_um=die_bbox,
+        has_coords=has_coords,
+        inst_x_um=inst_x_um,
+        inst_y_um=inst_y_um,
+        port_x_um=port_x_um,
+        port_y_um=port_y_um,
+        net_is_clock=net_is_clock,
+        pin_offsets_um=pin_offsets_um,
+    )
+
+
+def _decode_netlist_graph_overlay(
+    top_index: NetlistPackIndex,
+    load_part: Callable[[NetlistPartRef], bytes],
+    *,
+    load_cas_frame: Callable[[str], bytes] | None = None,
+) -> NetlistGraph:
+    """Resolve a bounded-depth overlay `DAFPNETL` v2 chain (`L0..Ld`) into an exact `NetlistGraph`."""
+    if load_cas_frame is None:
+        raise ValueError("Overlay netlist_pack requires load_cas_frame callback to load ancestor layers.")
+
+    # 1. Walk parent_index_sha256 chain from top (depth=D) down to root (depth=0)
+    chain_rev: list[NetlistPackIndex] = [top_index]
+    tombs_net_rev: list[list[DecodedTombstoneLayer]] = []
+    tombs_orph_rev: list[list[DecodedTombstoneLayer]] = []
+    cur = top_index
+    visited: set[str] = set()
+    for _ in range(16):
+        ov = cur.overlay
+        if ov is None:
+            tombs_net_rev.append([])
+            tombs_orph_rev.append([])
+            break
+        if ov.tombstone_sha256:
+            tframe = load_cas_frame(ov.tombstone_sha256)
+            if sha256(tframe).hexdigest() != ov.tombstone_sha256:
+                raise ValueError(f"Checksum mismatch for netlist tombstone {ov.tombstone_sha256[:12]}.")
+            nlayers, olayers = decode_netlist_tombstone_artifact(tframe)
+            tombs_net_rev.append(nlayers)
+            tombs_orph_rev.append(olayers)
+        else:
+            tombs_net_rev.append([])
+            tombs_orph_rev.append([])
+        psha = ov.parent_index_sha256
+        if psha in visited:
+            raise ValueError("Cycle detected in netlist_pack overlay chain.")
+        visited.add(psha)
+        pframe = load_cas_frame(psha)
+        if sha256(pframe).hexdigest() != psha:
+            raise ValueError(f"Checksum mismatch for ancestor netlist index {psha[:12]}.")
+        cur = decode_netlist_index(pframe)
+        chain_rev.append(cur)
+
+    indices = list(reversed(chain_rev))
+    tombs_net = list(reversed(tombs_net_rev))
+    tombs_orph = list(reversed(tombs_orph_rev))
+    depth_len = len(indices)
+
+    # 2. Combine 1-bit tombstones targeting each layer k across all descendants j > k
+    def _merge_tomb_layers(layers: list[DecodedTombstoneLayer]) -> tuple[bool, bytes | None]:
+        combined_bs: bytes | None = None
+        for tl in layers:
+            if tl.mode == 2:
+                return True, None
+            if tl.mode == 1 and tl.bitset is not None:
+                combined_bs = bitset_or_bytes(combined_bs, tl.bitset)
+        return False, combined_bs
+
+    net_all_dead: list[bool] = [False] * depth_len
+    net_eff_tombs: list[bytes | None] = [None] * depth_len
+    orph_all_dead: list[bool] = [False] * depth_len
+    orph_eff_tombs: list[bytes | None] = [None] * depth_len
+    for k in range(depth_len - 1):
+        n_for_k = [tombs_net[j][k] for j in range(k + 1, depth_len) if k < len(tombs_net[j])]
+        if n_for_k:
+            dead_k, bs_k = _merge_tomb_layers(n_for_k)
+            net_all_dead[k] = dead_k
+            net_eff_tombs[k] = bs_k
+        o_for_k = [tombs_orph[j][k] for j in range(k + 1, depth_len) if k < len(tombs_orph[j])]
+        if o_for_k:
+            dead_o, bs_o = _merge_tomb_layers(o_for_k)
+            orph_all_dead[k] = dead_o
+            orph_eff_tombs[k] = bs_o
+
+    # 3. Load latest `meta` part from top_index
+    meta_raw: bytes | None = None
+    for pref in top_index.parts:
+        if pref.kind == "meta":
+            frame = load_part(pref)
+            if sha256(frame).hexdigest() != pref.sha256:
+                raise ValueError(f"Checksum mismatch for netlist meta part {pref.part_no}.")
+            _, atype, body = unpack_netlist_frame(frame)
+            if atype != NETLIST_ARTIFACT_TYPE_PART:
+                raise ValueError("Invalid netlist meta part frame.")
+            meta_raw = zlib.decompress(body)
+            break
+    if meta_raw is None:
+        raise ValueError("Overlay DAFPNETL pack is missing top meta part.")
+    meta = json.loads(meta_raw.decode("utf-8"))
+    top_module = str(meta["top_module"])
+    source_kind = str(meta.get("source_kind") or top_index.summary.source_kind or "verilog")
+    has_coords = bool(meta.get("has_coords"))
+    raw_bbox = meta.get("die_bbox_um")
+    die_bbox: tuple[float, float, float, float] | None = (
+        (float(raw_bbox[0]), float(raw_bbox[1]), float(raw_bbox[2]), float(raw_bbox[3]))
+        if isinstance(raw_bbox, list) and len(raw_bbox) == 4
+        else top_index.die_bbox_um
+    )
+    x0, y0, x1, y1 = die_bbox if die_bbox is not None else (0.0, 0.0, 1.0, 1.0)
+    scale_x = max(x1 - x0, 1e-6) / 65535.0
+    scale_y = max(y1 - y0, 1e-6) / 65535.0
+
+    # 4. Collect LIVE nets & LIVE orphans across layers 0..D (populating inst_info ONLY from live items!)
+    inst_info: dict[str, tuple[str, int, float, float]] = {}
+    # live_nets: list of (net_name, net_flags, list[(inst_name, pin_name, dr, dx_q, dy_q)])
+    live_nets: list[tuple[str, int, list[tuple[str, str, int, int, int]]]] = []
+
+    for k, idx_k in enumerate(indices):
+        is_top = k == depth_len - 1
+        # 4a. Live CDC chunks in layer k
+        if not net_all_dead[k]:
+            tomb_k = net_eff_tombs[k]
+            cdc_refs = sorted([p for p in idx_k.parts if p.kind == "cdc_chunk"], key=lambda p: p.chunk_index)
+            flat_off = 0
+            for pref in cdc_refs:
+                n_in_chunk = pref.net_count
+                if tomb_k is not None and n_in_chunk > 0 and bitset_slice_all_dead(tomb_k, flat_off, n_in_chunk):
+                    flat_off += n_in_chunk
+                    continue
+                frame = load_part(pref) if is_top else load_cas_frame(pref.sha256)
+                if sha256(frame).hexdigest() != pref.sha256:
+                    raise ValueError(f"Checksum mismatch for netlist chunk {pref.sha256[:12]}.")
+                _, atype, body = unpack_netlist_frame(frame)
+                if atype != NETLIST_ARTIFACT_TYPE_PART:
+                    raise ValueError("Invalid netlist chunk frame.")
+                ch = _decode_cdc_chunk(zlib.decompress(body))
+                l_masters = ch["local_masters"]
+                l_insts = ch["local_insts"]
+                l_mids = ch["inst_master_ids"]
+                l_lkinds = ch["inst_logic_kinds"]
+                l_pins = ch["local_pins"]
+                ch_coords = ch["has_coords"]
+                l_xq = ch["inst_x_q"]
+                l_yq = ch["inst_y_q"]
+                ch_has_off = ch["has_pin_offsets"]
+                dx_arr = ch["conn_dx_q"]
+                dy_arr = ch["conn_dy_q"]
+
+                cursor = 0
+                for ni, nname in enumerate(ch["net_names"]):
+                    ccnt = ch["net_conn_counts"][ni]
+                    flat_i = flat_off + ni
+                    if tomb_k is not None:
+                        bi = flat_i >> 3
+                        if bi < len(tomb_k) and (tomb_k[bi] & (1 << (flat_i & 7))):
+                            cursor += ccnt
+                            continue
+                    conns_out: list[tuple[str, str, int, int, int]] = []
+                    for m in range(ccnt):
+                        ci = cursor + m
+                        li = ch["conn_inst_indices"][ci]
+                        iname = l_insts[li]
+                        if iname not in inst_info or is_top:
+                            ix = dequantize_coord_u16(l_xq[li], x0, x1) if ch_coords else 0.0
+                            iy = dequantize_coord_u16(l_yq[li], y0, y1) if ch_coords else 0.0
+                            inst_info[iname] = (l_masters[l_mids[li]], int(l_lkinds[li]), ix, iy)
+                        pnm = l_pins[ch["conn_pin_ids"][ci]]
+                        dr = int(ch["conn_dir_roles"][ci])
+                        dxq = int(dx_arr[ci]) if ch_has_off else 0
+                        dyq = int(dy_arr[ci]) if ch_has_off else 0
+                        conns_out.append((iname, pnm, dr, dxq, dyq))
+                    live_nets.append((nname, int(ch["net_flags"][ni]), conns_out))
+                    cursor += ccnt
+                flat_off += len(ch["net_names"])
+
+        # 4b. Live orphan instances in layer k
+        if not orph_all_dead[k]:
+            otomb_k = orph_eff_tombs[k]
+            orph_refs = sorted([p for p in idx_k.parts if p.kind == "orphans"], key=lambda p: p.chunk_index)
+            o_flat_off = 0
+            for pref in orph_refs:
+                frame = load_part(pref) if is_top else load_cas_frame(pref.sha256)
+                if sha256(frame).hexdigest() != pref.sha256:
+                    raise ValueError(f"Checksum mismatch for netlist orphans part {pref.sha256[:12]}.")
+                _, atype, body = unpack_netlist_frame(frame)
+                if atype != NETLIST_ARTIFACT_TYPE_PART:
+                    raise ValueError("Invalid netlist orphans part frame.")
+                orows = json.loads(zlib.decompress(body).decode("utf-8"))
+                for oi, row in enumerate(orows):
+                    fi = o_flat_off + oi
+                    if otomb_k is not None:
+                        bi = fi >> 3
+                        if bi < len(otomb_k) and (otomb_k[bi] & (1 << (fi & 7))):
+                            continue
+                    iname = str(row[0])
+                    if iname not in inst_info:
+                        ix = float(row[3]) if len(row) >= 5 else 0.0
+                        iy = float(row[4]) if len(row) >= 5 else 0.0
+                        inst_info[iname] = (str(row[1]), int(row[2]), ix, iy)
+                o_flat_off += len(orows)
+
+    # 5. Sort live nets & instances canonically so O(log N) binary search matches single-layer packs 100%
+    live_nets.sort(key=lambda item: item[0])
+    inst_names = sorted(inst_info.keys())
+    inst_to_id = {nm: i for i, nm in enumerate(inst_names)}
+
+    masters_set: set[str] = set()
+    hiers_set: set[str] = set()
+    for nm in inst_names:
+        masters_set.add(inst_info[nm][0])
+        hiers_set.add(nm.rsplit("/", 1)[0] if "/" in nm else "")
+    masters = sorted(masters_set)
+    master_to_id = {m: i for i, m in enumerate(masters)}
+    hierarchies = sorted(hiers_set)
+    hier_to_id = {h: i for i, h in enumerate(hierarchies)}
+
+    inst_master_ids = array("I")
+    inst_logic_kinds = array("B")
+    inst_hier_ids = array("I")
+    inst_x_um = array("f")
+    inst_y_um = array("f")
+    for nm in inst_names:
+        m_name, lk_code, ix, iy = inst_info[nm]
+        inst_master_ids.append(master_to_id[m_name])
+        inst_logic_kinds.append(lk_code & 0xFF)
+        inst_hier_ids.append(hier_to_id[nm.rsplit("/", 1)[0] if "/" in nm else ""])
+        if has_coords:
+            inst_x_um.append(ix)
+            inst_y_um.append(iy)
+
+    net_names: list[str] = []
+    net_const_vals = array("b")
+    net_is_clock = bytearray()
+    pin_names: list[str] = [""]
+    pin_to_id: dict[str, int] = {"": 0}
+    inst_pin_lists: list[list[tuple[int, int, int]]] = [[] for _ in range(len(inst_names))]
+    pin_offsets_um: dict[tuple[int, int], tuple[float, float]] = {}
+
+    for nname, nf, conns in live_nets:
+        gnid = len(net_names)
+        net_names.append(nname)
+        net_is_clock.append(1 if (nf & NET_FLAG_CLOCK) else 0)
+        cbits = (nf >> NET_FLAG_CONST_SHIFT) & 0x3
+        net_const_vals.append(0 if cbits == 1 else (1 if cbits == 2 else -1))
+        for iname, pnm, dr, dxq, dyq in conns:
+            giid = inst_to_id[iname]
+            gpid = pin_to_id.get(pnm)
+            if gpid is None:
+                gpid = len(pin_names)
+                pin_to_id[pnm] = gpid
+                pin_names.append(pnm)
+            inst_pin_lists[giid].append((gpid, dr, gnid))
+            if dxq != 0 or dyq != 0:
+                pin_offsets_um[(giid, gpid)] = (dxq * scale_x, dyq * scale_y)
+
+    net_to_id = {nm: i for i, nm in enumerate(net_names)}
+    inst_pin_offsets = array("I", [0])
+    inst_pin_name_ids = array("I")
+    inst_pin_dir_roles = array("B")
+    inst_pin_net_ids = array("I")
+    for plist in inst_pin_lists:
+        for gpid, dr, gnid in plist:
+            inst_pin_name_ids.append(gpid)
+            inst_pin_dir_roles.append(dr)
+            inst_pin_net_ids.append(gnid)
+        inst_pin_offsets.append(len(inst_pin_name_ids))
+
+    port_names: list[str] = []
+    port_dirs = array("B")
+    port_nets = array("I")
+    port_x_um = array("f")
+    port_y_um = array("f")
+    for prow in meta.get("ports") or ():
+        pname = str(prow[0])
+        pdir_code = int(prow[1]) & 0xFF
+        pnet = str(prow[2])
+        pnid = net_to_id.get(pnet)
+        if pnid is None:
+            pnid = len(net_names)
+            net_names.append(pnet)
+            net_to_id[pnet] = pnid
+            net_const_vals.append(-1)
+            net_is_clock.append(0)
+        port_names.append(pname)
+        port_dirs.append(pdir_code)
+        port_nets.append(pnid)
+        if has_coords:
+            port_x_um.append(float(prow[3]) if len(prow) >= 5 else 0.0)
+            port_y_um.append(float(prow[4]) if len(prow) >= 5 else 0.0)
+
+    return NetlistGraph(
+        top_module=top_module,
+        masters=masters,
+        pin_names=pin_names,
+        hierarchies=hierarchies,
+        inst_names=inst_names,
+        net_names=net_names,
+        port_names=port_names,
+        port_dirs=port_dirs,
+        port_nets=port_nets,
+        inst_master_ids=inst_master_ids,
+        inst_logic_kinds=inst_logic_kinds,
+        inst_hier_ids=inst_hier_ids,
+        inst_pin_offsets=inst_pin_offsets,
+        inst_pin_name_ids=inst_pin_name_ids,
+        inst_pin_dir_roles=inst_pin_dir_roles,
+        inst_pin_net_ids=inst_pin_net_ids,
+        net_const_vals=net_const_vals,
+        summary=top_index.summary,
         source_kind=source_kind,
         die_bbox_um=die_bbox,
         has_coords=has_coords,

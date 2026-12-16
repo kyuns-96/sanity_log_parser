@@ -32,6 +32,7 @@ from ._pack_common import (
     PACK_FRAME_HEADER as PMK_PACK_HEADER,
     PACK_FRAME_HEADER_SIZE as PMK_PACK_HEADER_SIZE,
     PackFrameSpec,
+    compress_zlib_deterministic,
     is_printable_ascii as _is_printable,
     pack_blocks_into_cdc_parts,
     should_cut_cdc_masked,
@@ -289,7 +290,7 @@ def _encode_pmk_block(
     parts.append(_arr_to_le_bytes(size_indices))
     parts.append(bytes(kinds))
     raw = b"".join(parts)
-    compressed = zlib.compress(raw, level=6)
+    compressed = compress_zlib_deterministic(raw, 6)
     return compressed, len(raw)
 
 

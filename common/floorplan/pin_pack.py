@@ -35,6 +35,7 @@ from ._pack_common import (
     PACK_FRAME_HEADER as PIN_PACK_HEADER,
     PACK_FRAME_HEADER_SIZE as PIN_PACK_HEADER_SIZE,
     PackFrameSpec,
+    compress_zlib_deterministic,
     encode_svarints as _encode_svarints,
     encode_uvarints as _encode_uvarints,
     is_printable_ascii as _is_printable_text,
@@ -255,7 +256,7 @@ def encode_pin_chunk_block(
     if n & 1:
         packed_orients[n >> 1] = orients[n - 1] & 0x07
     raw = tids.tobytes() + bytes(packed_orients)
-    return zlib.compress(raw, level=compress_level), len(raw)
+    return compress_zlib_deterministic(raw, compress_level), len(raw)
 
 
 # ── Template Table Canonicalizer & Encoder (`PINT` v1) ───────────────────────
@@ -540,7 +541,7 @@ def encode_pin_templates_block(
         buf.extend(_encode_svarints(poly_dy))
 
     raw = bytes(buf)
-    return zlib.compress(raw, level=compress_level), len(raw), p_cnt, r_cnt, k_cnt
+    return compress_zlib_deterministic(raw, compress_level), len(raw), p_cnt, r_cnt, k_cnt
 
 
 # ── Pack Assembler ───────────────────────────────────────────────────────────

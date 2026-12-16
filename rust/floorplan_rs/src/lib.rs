@@ -1,3 +1,4 @@
+mod cas_delta;
 mod cell_pack_rs;
 mod cts_pack_rs;
 mod cts_scan;
@@ -7,6 +8,7 @@ mod mbist_scan;
 mod net_encode;
 mod net_overlay;
 mod netlist_extract;
+mod netlist_overlay;
 mod nets_parse;
 mod pack_encoders;
 mod timing_rs;
@@ -37,10 +39,22 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mbist_scan::scan_def_mbist_nets_rs, m)?)?;
     m.add_function(wrap_pyfunction!(mbist_scan::scan_top_def_nets_rs, m)?)?;
 
-    // Unified Netlist (DEF + Verilog) -> DAFPNETL v2 CDC/CAS extractor & encoder
+    // Unified Netlist (DEF + Verilog) -> DAFPNETL v2 CDC/CAS extractor & Bounded-Depth ECO Overlay
     m.add_function(wrap_pyfunction!(netlist_extract::build_def_netlist_pack_rs, m)?)?;
     m.add_function(wrap_pyfunction!(netlist_extract::encode_netlist_cdc_chunks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(netlist_extract::prescan_verilog_files_rs, m)?)?;
+    m.add_class::<netlist_overlay::RsNetlistStore>()?;
+    m.add_class::<netlist_overlay::RsNetlistOverlayPlan>()?;
+    m.add_function(wrap_pyfunction!(netlist_overlay::parse_def_netlist_store_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(netlist_overlay::create_netlist_store_from_python_rs, m)?)?;
+
+    // Universal DAFPDLT1 block-aware CAS binary delta + deterministic static-libz zlib/gzip
+    m.add_function(wrap_pyfunction!(cas_delta::zlib_compress_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::gzip_compress_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::compute_cas_part_sketch_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::encode_cas_delta_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::reconstruct_cas_delta_chain_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::inspect_cas_delta_header_rs, m)?)?;
 
     // CTS clock net parser & parallel CTS block encoder
     m.add_function(wrap_pyfunction!(cts_pack_rs::parse_cts_clock_stmts_rs, m)?)?;

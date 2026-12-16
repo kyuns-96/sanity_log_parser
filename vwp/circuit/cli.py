@@ -17,6 +17,7 @@ import httpx
 
 from common.circuit import (
     CellMetaLibrary,
+    NETLIST_MAX_OVERLAY_DEPTH,
     build_def_netlist_pack,
     build_netlist_pack,
     build_sdc_pack,
@@ -24,7 +25,7 @@ from common.circuit import (
     parse_verilog_files,
 )
 from common.floorplan.lef_parser import parse_lef_macros
-from common.floorplan.net_route_pack import MAX_NET_ROUTE_BATCH_BYTES, pack_cas_chunk_batch
+from common.floorplan.net_route_pack import MAX_NET_ROUTE_BATCH_BYTES, pack_cas_chunk_batch, unpack_cas_chunk_batch
 
 
 def _upload_pack_cas(
@@ -39,9 +40,14 @@ def _upload_pack_cas(
     part_frames: list[bytes],
     mode_name: str = "",
     source_label: str = "",
+    extra_cas_frames: dict[str, bytes] | None = None,
+    digest_shas: list[str] | None = None,
 ) -> dict[str, Any]:
     base = bridge_url.rstrip("/")
-    sha_list = [r.sha256 for r in part_refs]
+    frame_by_sha: dict[str, bytes] = {r.sha256: f for r, f in zip(part_refs, part_frames)}
+    if extra_cas_frames:
+        frame_by_sha.update(extra_cas_frames)
+    sha_list = list(frame_by_sha.keys())
     miss_resp = client.post(
         f"{base}/api/area-power/circuit/chunks/missing",
         json={**scope_meta, "pack_family": pack_family, "sha256_list": sha_list},
@@ -50,8 +56,8 @@ def _upload_pack_cas(
     missing = set(miss_resp.json().get("missing_sha256", []))
 
     uploaded_parts = 0
-    missing_items = [(ref, frame) for ref, frame in zip(part_refs, part_frames) if ref.sha256 in missing]
-    if len(missing_items) > 1:
+    missing_items = [(sh, frame_by_sha[sh]) for sh in sha_list if sh in missing]
+    if len(missing_items) > 1 or extra_cas_frames:
         batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
         cur_batch: list[tuple[str, bytes]] = []
         cur_bytes = 16
@@ -71,20 +77,22 @@ def _upload_pack_cas(
             cur_batch = []
             cur_bytes = 16
 
-        for ref, frame in missing_items:
+        for sh, frame in missing_items:
             elen = 36 + len(frame)
             if cur_batch and cur_bytes + elen > batch_limit:
                 _flush_batch()
-            cur_batch.append((ref.sha256, frame))
+            cur_batch.append((sh, frame))
             cur_bytes += elen
         _flush_batch()
     else:
-        for ref, frame in missing_items:
-            part_meta = {**scope_meta, "pack_family": pack_family, "sha256": ref.sha256, "part_no": ref.part_no}
+        part_no_by_sha = {r.sha256: r.part_no for r in part_refs}
+        for sh, frame in missing_items:
+            pno = part_no_by_sha.get(sh, 0)
+            part_meta = {**scope_meta, "pack_family": pack_family, "sha256": sh, "part_no": pno}
             resp = client.post(
                 f"{base}/api/area-power/circuit/chunks",
                 data={"metadata": json.dumps(part_meta)},
-                files={"file": (f"{pack_family}_part_{ref.part_no:04d}.bin", frame, "application/octet-stream")},
+                files={"file": (f"{pack_family}_part_{pno:04d}.bin", frame, "application/octet-stream")},
             )
             resp.raise_for_status()
             uploaded_parts += 1
@@ -96,6 +104,7 @@ def _upload_pack_cas(
         "sha256": sha256(index_frame).hexdigest(),
         "mode_name": mode_name,
         "source_label": source_label,
+        **({"digest_shas": list(digest_shas)} if digest_shas else {}),
     }
     idx_resp = client.post(
         f"{base}/api/area-power/circuit/{idx_endpoint}",
@@ -128,6 +137,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bridge-url", default="", help="VWP Bridge base URL (if provided, uploads packs via CAS).")
     p.add_argument("--timeout", type=float, default=120.0, help="HTTP timeout seconds.")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker threads for Rust extraction/encoding.")
+    p.add_argument("--netlist-overlay", dest="netlist_overlay", action=argparse.BooleanOptionalAction, default=True,
+                   help="Enable bounded-depth ECO overlay delta encoding for DAFPNETL v2 netlist packs (default: enabled).")
+    p.add_argument("--netlist-max-depth", dest="netlist_max_depth", type=int, default=NETLIST_MAX_OVERLAY_DEPTH,
+                   help=f"Maximum overlay chain depth for netlist packs (default: {NETLIST_MAX_OVERLAY_DEPTH}).")
     p.add_argument("--out-dir", default="", help="Optional directory to write generated binary packs & summary JSON.")
     return p
 
@@ -165,6 +178,45 @@ def main(argv: list[str] | None = None) -> int:
                 cell_lib.load_lef(args.lef)
             if args.lib:
                 cell_lib.load_liberty(args.lib)
+
+            want_nl_overlay = bool(args.netlist_overlay and int(args.netlist_max_depth) > 0)
+            nl_anchors: list[dict[str, Any]] | None = None
+            nl_fetch_fn = None
+            src_kind = "def" if args.def_path is not None else "verilog"
+            if want_nl_overlay and client is not None and scope_meta.get("project") and scope_meta.get("block"):
+                base = args.bridge_url.rstrip("/")
+                try:
+                    aresp = client.post(
+                        f"{base}/api/area-power/circuit/netlist-anchors",
+                        json={
+                            **scope_meta,
+                            "source_kind": src_kind,
+                            "has_coords": args.def_path is not None,
+                            "max_depth": int(args.netlist_max_depth),
+                        },
+                    )
+                    if aresp.status_code == 200 and aresp.json().get("anchors"):
+                        nl_anchors = list(aresp.json()["anchors"])
+
+                        def _fetch_nl(shas: list[str] | tuple[str, ...]) -> list[bytes] | None:
+                            try:
+                                fresp = client.post(
+                                    f"{base}/api/area-power/circuit/chunks/fetch",
+                                    json={**scope_meta, "pack_family": "netlist_pack", "sha256s": list(shas)},
+                                )
+                                if fresp.status_code != 200:
+                                    return None
+                                entries = dict(unpack_cas_chunk_batch(fresp.content))
+                                out_b = [entries[s] for s in shas if s in entries]
+                                return out_b if len(out_b) == len(shas) else None
+                            except Exception:
+                                return None
+
+                        nl_fetch_fn = _fetch_nl
+                except Exception:
+                    pass
+
+            nl_extras: dict[str, Any] = {}
             if args.def_path is not None:
                 lef_macros = (
                     parse_lef_macros([Path(p) for p in args.lef], extract_pin_shapes=False, workers=args.workers)
@@ -182,13 +234,27 @@ def main(argv: list[str] | None = None) -> int:
                     cell_lib=cell_lib,
                     include_clock_nets=True,
                     workers=args.workers,
+                    overlay_anchors=nl_anchors,
+                    fetch_digest_shards=nl_fetch_fn,
+                    build_digest=want_nl_overlay,
+                    max_overlay_depth=int(args.netlist_max_depth),
+                    overlay_extras_out=nl_extras,
                 )
             else:
                 elab = parse_verilog_files(args.netlist, cell_lib=cell_lib, top_module=args.top, workers=args.workers)
                 src_label = ",".join(Path(p).name for p in args.netlist)
                 pack_id = f"netlist-{sha256((elab.top_module + ':' + str(len(elab.instances)) + ':' + src_label).encode()).hexdigest()[:16]}"
                 idx_frame, part_frames, idx = build_netlist_pack(
-                    elab, pack_id=pack_id, design_stage=args.eco_num or "", source_label=src_label, workers=args.workers
+                    elab,
+                    pack_id=pack_id,
+                    design_stage=args.eco_num or "",
+                    source_label=src_label,
+                    workers=args.workers,
+                    overlay_anchors=nl_anchors,
+                    fetch_digest_shards=nl_fetch_fn,
+                    build_digest=want_nl_overlay,
+                    max_overlay_depth=int(args.netlist_max_depth),
+                    overlay_extras_out=nl_extras,
                 )
             if out_dir is not None:
                 (out_dir / "netlist_index.bin").write_bytes(idx_frame)
@@ -200,9 +266,17 @@ def main(argv: list[str] | None = None) -> int:
                 "index_bytes": len(idx_frame),
                 "part_count": len(part_frames),
                 "total_compressed_bytes": len(idx_frame) + sum(len(f) for f in part_frames),
+                "overlay_depth": idx.overlay.depth if idx.overlay is not None else 0,
                 "summary": idx.summary.model_dump(),
             }
             if client is not None:
+                extra_cas: dict[str, bytes] = {}
+                if nl_extras.get("tombstone_sha256") and nl_extras.get("tombstone_bytes"):
+                    extra_cas[str(nl_extras["tombstone_sha256"])] = bytes(nl_extras["tombstone_bytes"])
+                dshas_out: list[str] = []
+                for dsha, dbytes, _ in nl_extras.get("digest_shards") or ():
+                    extra_cas[str(dsha)] = bytes(dbytes)
+                    dshas_out.append(str(dsha))
                 report["netlist"]["upload"] = _upload_pack_cas(
                     client,
                     args.bridge_url,
@@ -213,6 +287,8 @@ def main(argv: list[str] | None = None) -> int:
                     part_refs=idx.parts,
                     part_frames=part_frames,
                     source_label=src_label,
+                    extra_cas_frames=extra_cas or None,
+                    digest_shas=dshas_out or None,
                 )
 
         if args.sdc:

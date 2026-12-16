@@ -56,8 +56,11 @@ from common.design_steps import (
 )
 from common.circuit import (
     CellMetaLibrary,
+    NETLIST_ARTIFACT_TYPE_DIGEST,
     NETLIST_ARTIFACT_TYPE_INDEX,
     NETLIST_ARTIFACT_TYPE_PART,
+    NETLIST_ARTIFACT_TYPE_TOMBSTONE,
+    NETLIST_MAX_OVERLAY_DEPTH,
     NetlistPackIndex,
     build_def_netlist_pack,
     build_netlist_pack,
@@ -541,6 +544,10 @@ class _BuiltUnifiedNetlistPack:
     index_sha256: str
     part_frames: list[bytes]
     source_label: str = ""
+    tombstone_sha256: str | None = None
+    tombstone_bytes: bytes | None = None
+    digest_shards: tuple[tuple[str, bytes, int], ...] = ()
+    overlay_stats: dict[str, Any] | None = None
 
 
 def _write_netlist_pack_dir(target_dir: Path, pack: _BuiltUnifiedNetlistPack) -> None:
@@ -552,18 +559,59 @@ def _write_netlist_pack_dir(target_dir: Path, pack: _BuiltUnifiedNetlistPack) ->
         cpath = chunks_dir / f"{ref.sha256}.fpnetl"
         if not cpath.is_file():
             cpath.write_bytes(frame)
+    if pack.tombstone_sha256 and pack.tombstone_bytes:
+        tdir = target_dir / "tombstones"
+        tdir.mkdir(parents=True, exist_ok=True)
+        tpath = tdir / f"{pack.tombstone_sha256}.fpnetl"
+        if not tpath.is_file():
+            tpath.write_bytes(pack.tombstone_bytes)
+    if pack.digest_shards:
+        ddir = target_dir / "digests"
+        ddir.mkdir(parents=True, exist_ok=True)
+        dshas: list[str] = []
+        for dsha, dbytes, _ in pack.digest_shards:
+            dpath = ddir / f"{dsha}.fpnetl"
+            if not dpath.is_file():
+                dpath.write_bytes(dbytes)
+            dshas.append(dsha)
+        ov = pack.index.overlay
+        own_nets = int(ov.own_net_count) if ov is not None else sum(p.net_count for p in pack.index.parts if p.kind == "cdc_chunk")
+        own_orphs = int(ov.own_orphan_count) if ov is not None else int(pack.index.own_orphan_count or 0)
+        anc_meta = {
+            "fp_ver": pack.index.design_stage or "",
+            "pack_id": pack.index.pack_id,
+            "index_sha256": pack.index_sha256,
+            "base_index_sha256": ov.base_index_sha256 if ov is not None else pack.index_sha256,
+            "depth": int(ov.depth) if ov is not None else 0,
+            "ancestor_layer_net_counts": list(ov.ancestor_layer_net_counts) if ov is not None else [],
+            "ancestor_layer_orphan_counts": list(ov.ancestor_layer_orphan_counts) if ov is not None else [],
+            "own_net_count": own_nets,
+            "own_orphan_count": own_orphs,
+            "source_kind": pack.index.summary.source_kind,
+            "has_coords": bool(pack.index.summary.has_coords),
+            "die_bbox_um": list(pack.index.die_bbox_um) if pack.index.die_bbox_um is not None else None,
+            "digest_shas": dshas,
+        }
+        (target_dir / "anchor_meta.json").write_text(dumps(anc_meta), encoding="utf-8")
 
 
 def _netlist_pack_summary(pack_dir: Path, pack: _BuiltUnifiedNetlistPack) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "dir": str(pack_dir),
         "pack_id": pack.index.pack_id,
         "design_stage": pack.index.design_stage,
         "part_count": len(pack.part_frames),
         "index_bytes": len(pack.index_bytes),
-        "total_bytes": len(pack.index_bytes) + sum(len(f) for f in pack.part_frames),
+        "total_bytes": len(pack.index_bytes)
+        + sum(len(f) for f in pack.part_frames)
+        + (len(pack.tombstone_bytes) if pack.tombstone_bytes else 0),
         "summary": pack.index.summary.model_dump(mode="python"),
     }
+    if pack.index.overlay is not None:
+        out["overlay"] = pack.index.overlay.model_dump(mode="python")
+    if pack.overlay_stats:
+        out["overlay_stats"] = dict(pack.overlay_stats)
+    return out
 
 
 def _load_netlist_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = None) -> _BuiltUnifiedNetlistPack:
@@ -596,12 +644,41 @@ def _load_netlist_pack_dir(pack_dir: Path, *, expected_index_sha: str | None = N
         if sha256(cbytes).hexdigest() != pref.sha256:
             raise ValueError(f"Netlist pack part {pref.part_no} checksum mismatch: {cpath}")
         part_frames.append(cbytes)
+    tomb_sha: str | None = None
+    tomb_bytes: bytes | None = None
+    if index.overlay is not None and index.overlay.tombstone_sha256:
+        tsha = index.overlay.tombstone_sha256
+        tpath = pack_dir / "tombstones" / f"{tsha}.fpnetl"
+        if not tpath.is_file():
+            tpath = pack_dir / f"{tsha}.fpnetl"
+        if not tpath.is_file():
+            raise ValueError(f"Netlist pack tombstone {tsha[:12]} not found in {pack_dir}")
+        tb = tpath.read_bytes()
+        if sha256(tb).hexdigest() != tsha:
+            raise ValueError(f"Netlist pack tombstone checksum mismatch: {tpath}")
+        tomb_sha, tomb_bytes = tsha, tb
+    digests_out: list[tuple[str, bytes, int]] = []
+    anc_file = pack_dir / "anchor_meta.json"
+    if anc_file.is_file():
+        try:
+            am = loads(anc_file.read_text(encoding="utf-8"))
+            for dsha in am.get("digest_shas") or ():
+                dp = pack_dir / "digests" / f"{dsha}.fpnetl"
+                if dp.is_file():
+                    db = dp.read_bytes()
+                    if sha256(db).hexdigest() == dsha:
+                        digests_out.append((str(dsha), db, 0))
+        except Exception:
+            pass
     return _BuiltUnifiedNetlistPack(
         index=index,
         index_bytes=idx_bytes,
         index_sha256=idx_sha,
         part_frames=part_frames,
         source_label=index.source_label,
+        tombstone_sha256=tomb_sha,
+        tombstone_bytes=tomb_bytes,
+        digest_shards=tuple(digests_out),
     )
 
 
@@ -618,6 +695,10 @@ def _align_netlist_pack_identity(pack: _BuiltUnifiedNetlistPack, *, fp_ver: str,
         index_sha256=sha256(idx_frame).hexdigest(),
         part_frames=pack.part_frames,
         source_label=pack.source_label,
+        tombstone_sha256=pack.tombstone_sha256,
+        tombstone_bytes=pack.tombstone_bytes,
+        digest_shards=pack.digest_shards,
+        overlay_stats=pack.overlay_stats,
     )
 
 
@@ -1245,6 +1326,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Write extracted DAFPNET1 net-route pack index/chunks locally into DIR and exit without HTTP upload")
     p.add_argument("--netlist-pack", "--connectivity-pack", dest="netlist_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload unified CDC/CAS DAFPNETL v2 netlist pack (for both Data Flylines & GCA Schematic; default: enabled)")
+    p.add_argument("--netlist-overlay", dest="netlist_overlay", action=argparse.BooleanOptionalAction, default=True,
+                   help="Enable bounded-depth ECO overlay delta encoding for DAFPNETL v2 netlist packs (default: enabled)")
+    p.add_argument("--netlist-max-depth", dest="netlist_max_depth", type=int, default=NETLIST_MAX_OVERLAY_DEPTH,
+                   help=f"Maximum overlay chain depth for netlist packs (default: {NETLIST_MAX_OVERLAY_DEPTH})")
+    p.add_argument("--netlist-base-dir", dest="netlist_base_dirs", action="append", type=Path, default=[],
+                   help="Optional prior local dry-run netlist_pack directory (repeatable) for offline overlay chaining")
     p.add_argument("--dry-run-netlist-pack", "--dry-run-connectivity-pack", dest="dry_run_netlist_pack", type=Path,
                    help="Write extracted unified DAFPNETL v2 netlist pack index/chunks locally into DIR and exit without HTTP upload")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker processes for large uncompressed DEF parsing (default: auto)")
@@ -1989,6 +2076,94 @@ def main(argv: list[str] | None = None) -> int:
             src_label = args.def_path.name
             seed_str = f"{version_label_tag}|{stage_key or ''}|{prelim.design_name}|{src_label}"
             nl_pack_id = f"netlist-{sha256(seed_str.encode('utf-8')).hexdigest()[:16]}"
+
+            want_nl_overlay = bool(args.netlist_overlay and int(args.netlist_max_depth) > 0)
+            nl_overlay_anchors: list[dict[str, Any]] | None = None
+            nl_fetch_digests_fn: Callable[[Sequence[str]], list[bytes] | None] | None = None
+            if want_nl_overlay and args.netlist_base_dirs:
+                local_nl_anchors: list[dict[str, Any]] = []
+                local_nl_digest_map: dict[str, Path] = {}
+                for r_idx, bdir in enumerate(args.netlist_base_dirs):
+                    am_path = bdir / "anchor_meta.json"
+                    if not am_path.is_file():
+                        continue
+                    try:
+                        am = loads(am_path.read_text(encoding="utf-8"))
+                        dshas = [str(s).lower() for s in (am.get("digest_shas") or []) if isinstance(s, str) and len(s) == 64]
+                        if not dshas:
+                            continue
+                        ok_all = True
+                        for dsha in dshas:
+                            dp = bdir / "digests" / f"{dsha}.fpnetl"
+                            if dp.is_file():
+                                local_nl_digest_map[dsha] = dp
+                            else:
+                                ok_all = False
+                                break
+                        if ok_all:
+                            am["order_rank"] = 1000 + r_idx
+                            local_nl_anchors.append(am)
+                    except Exception:
+                        pass
+                if local_nl_anchors:
+                    nl_overlay_anchors = local_nl_anchors
+                    nl_fetch_digests_fn = lambda shas: [local_nl_digest_map[s].read_bytes() for s in shas if s in local_nl_digest_map]
+            elif want_nl_overlay and not is_dry_run and args.url:
+                nl_base_url = str(args.url).rstrip("/")
+                nl_anc_body = {
+                    k: v for k, v in {
+                        "project": project_s,
+                        "block": block_s,
+                        "version": version_s,
+                        "net_ver": net_ver_s,
+                        "revision": revision_s,
+                        "layout": layout_s,
+                        "eco_num": eco_num_s,
+                        "source_namespace": source_ns_s,
+                        "source_kind": "def",
+                        "has_coords": True,
+                        "max_depth": int(args.netlist_max_depth),
+                    }.items() if v is not None
+                }
+                try:
+                    with httpx.Client(timeout=min(float(args.timeout), 60.0)) as aclient:
+                        aresp = aclient.post(f"{nl_base_url}/api/area-power/circuit/netlist-anchors", json=nl_anc_body)
+                        if aresp.status_code == 200:
+                            adata = aresp.json()
+                            if isinstance(adata, dict) and adata.get("anchors"):
+                                nl_overlay_anchors = list(adata["anchors"])
+
+                                def _fetch_remote_nl_digests(shas: Sequence[str]) -> list[bytes] | None:
+                                    fbody = {
+                                        k: v for k, v in {
+                                            "project": project_s,
+                                            "block": block_s,
+                                            "version": version_s,
+                                            "net_ver": net_ver_s,
+                                            "revision": revision_s,
+                                            "layout": layout_s,
+                                            "eco_num": eco_num_s,
+                                            "source_namespace": source_ns_s,
+                                            "pack_family": "netlist_pack",
+                                            "sha256s": list(shas),
+                                        }.items() if v is not None
+                                    }
+                                    try:
+                                        with httpx.Client(timeout=float(args.timeout)) as fclient:
+                                            fresp = fclient.post(f"{nl_base_url}/api/area-power/circuit/chunks/fetch", json=fbody)
+                                            if fresp.status_code != 200:
+                                                return None
+                                            entries = dict(unpack_cas_chunk_batch(fresp.content))
+                                            out_b = [entries[s] for s in shas if s in entries]
+                                            return out_b if len(out_b) == len(shas) else None
+                                    except Exception:
+                                        return None
+
+                                nl_fetch_digests_fn = _fetch_remote_nl_digests
+                except Exception:
+                    pass
+
+            nl_extras: dict[str, Any] = {}
             nl_idx_bytes, nl_part_frames, nl_idx = build_def_netlist_pack(
                 args.def_path,
                 pack_id=nl_pack_id,
@@ -2000,6 +2175,11 @@ def main(argv: list[str] | None = None) -> int:
                 def_section_index=def_section_index,
                 include_clock_nets=True,
                 workers=args.workers,
+                overlay_anchors=nl_overlay_anchors,
+                fetch_digest_shards=nl_fetch_digests_fn,
+                build_digest=want_nl_overlay,
+                max_overlay_depth=int(args.netlist_max_depth),
+                overlay_extras_out=nl_extras,
             )
             if nl_idx.summary.instance_count > 0:
                 built_netlist_pack = _BuiltUnifiedNetlistPack(
@@ -2008,7 +2188,19 @@ def main(argv: list[str] | None = None) -> int:
                     index_sha256=sha256(nl_idx_bytes).hexdigest(),
                     part_frames=nl_part_frames,
                     source_label=src_label,
+                    tombstone_sha256=nl_extras.get("tombstone_sha256"),
+                    tombstone_bytes=nl_extras.get("tombstone_bytes"),
+                    digest_shards=tuple(nl_extras.get("digest_shards") or ()),
+                    overlay_stats=nl_extras.get("overlay_stats"),
                 )
+                if nl_idx.overlay is not None:
+                    ov = nl_idx.overlay
+                    print(
+                        f"[netlist] Overlay d{ov.depth}<-{ov.parent_fp_ver or ov.parent_index_sha256[:12]}: "
+                        f"own_nets={ov.own_net_count}/{nl_idx.summary.net_count}, "
+                        f"tombstone={ov.tombstone_byte_length / 1024:.1f} KiB",
+                        file=sys.stderr,
+                    )
                 bench_metrics["netlist_pack_sec"] = round(time.perf_counter() - t_nl0, 3)
 
         if want_cts_pack:
@@ -2477,8 +2669,14 @@ def main(argv: list[str] | None = None) -> int:
 
         if built_netlist_pack is not None:
             nl_refs = built_netlist_pack.index.parts
-            nl_frame_by_sha = {ref.sha256: frame for ref, frame in zip(nl_refs, built_netlist_pack.part_frames)}
-            nl_all_shas = [ref.sha256 for ref in nl_refs]
+            nl_frame_by_sha: dict[str, bytes] = {ref.sha256: frame for ref, frame in zip(nl_refs, built_netlist_pack.part_frames)}
+            if built_netlist_pack.tombstone_sha256 and built_netlist_pack.tombstone_bytes:
+                nl_frame_by_sha[built_netlist_pack.tombstone_sha256] = built_netlist_pack.tombstone_bytes
+            nl_digest_shas: list[str] = []
+            for dsha, dbytes, _ in built_netlist_pack.digest_shards:
+                nl_frame_by_sha[dsha] = dbytes
+                nl_digest_shas.append(dsha)
+            nl_all_shas = list(nl_frame_by_sha.keys())
             circuit_scope = {
                 k: v for k, v in common_identity.items()
                 if k in ("project", "block", "version", "net_ver", "revision", "layout", "eco_num", "source_namespace") and v is not None
@@ -2546,6 +2744,7 @@ def main(argv: list[str] | None = None) -> int:
                 "sha256": built_netlist_pack.index_sha256,
                 "tool_name": args.tool_name or "design_atlas_floorplan",
                 "source_label": built_netlist_pack.source_label,
+                "digest_shas": nl_digest_shas,
             }
             cresp = client.post(
                 f"{base}/api/area-power/circuit/netlist-pack",
