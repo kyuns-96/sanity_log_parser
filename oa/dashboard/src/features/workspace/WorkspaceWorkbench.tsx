@@ -389,8 +389,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       const next = currentIdx >= 0 ? value.items[(currentIdx + 1) % value.items.length] : value.items[0]
       if (next.id !== groupId) setMember(null)
       setFilter('UNREVIEWED')
-      const nextIdx = value.items.findIndex(group => group.id === next.id)
-      setGroupOffset(Math.floor(Math.max(0, nextIdx) / 25) * 25)
+      setGroupOffset(0) // the filtered queue (≤100 here) fits in one 200-group page
       setGroupId(next.id)
       setNotice(value.items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다.' : '다음 미검토·보류·재검토 그룹을 선택했습니다.')
     } catch (value) { fail(value) }
@@ -410,8 +409,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       if (next.id !== groupId) setMember(null)
       setNotice(value.items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다. 분류 근거를 검토하세요.' : '다음 미검토 그룹을 선택했습니다.')
       setRationaleFilter('UNRESOLVED'); setGroupSearch('')
-      const nextIdx = value.items.findIndex(group => group.id === next.id)
-      setGroupOffset(Math.floor(Math.max(0, nextIdx) / 25) * 25)
+      setGroupOffset(0) // the filtered queue (≤100 here) fits in one 200-group page
       setGroupId(next.id)
     } catch (value) { fail(value) }
     finally { if (alive.current) setGroupNavigating(false) }
