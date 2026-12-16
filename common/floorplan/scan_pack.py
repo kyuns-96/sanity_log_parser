@@ -31,6 +31,7 @@ from ._pack_common import (
     PACK_FRAME_HEADER as SCAN_PACK_HEADER,
     PACK_FRAME_HEADER_SIZE as SCAN_PACK_HEADER_SIZE,
     PackFrameSpec,
+    compress_zlib_deterministic,
     is_printable_ascii as _is_printable,
     pack_blocks_into_cdc_parts,
 )
@@ -319,7 +320,7 @@ def encode_scan_chain_polyline(
         xs.byteswap()
         ys.byteswap()
     raw = SCAN_CHAIN_POLY_HEADER.pack(n, 1) + xs.tobytes() + ys.tobytes() + bytes(fs)
-    return zlib.compress(raw, level=6)
+    return compress_zlib_deterministic(raw, 6)
 
 
 def decode_scan_chain_polyline(

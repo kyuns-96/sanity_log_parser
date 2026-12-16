@@ -36,14 +36,18 @@ from common.timing.ingest import (
 )
 from vwp_bridge.area_power.circuit_ingest import (
     CircuitCasBatchInput,
+    CircuitCasFetchInput,
     CircuitCasMissingInput,
     CircuitCasPartInput,
+    CircuitNetlistAnchorsInput,
     CircuitPackIndexInput,
     check_missing_circuit_cas_chunks,
+    fetch_circuit_cas_digest_batch,
     ingest_circuit_cas_chunks_batch,
     ingest_circuit_cas_part,
     ingest_circuit_netlist_pack,
     ingest_circuit_sdc_pack,
+    list_circuit_netlist_anchors,
 )
 from vwp_bridge.area_power.floorplan_ingest import (
     FloorplanAttachmentInput,
@@ -410,6 +414,7 @@ def create_app(settings=None, db=None) -> FastAPI:
         ("/api/area-power/floorplans/chunks/missing", "check_floorplan_cas_chunks_missing", FloorplanCasMissingInput, check_missing_floorplan_cas_chunks, "CAS missing-chunks metadata is invalid.", "CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/floorplans/net-route-anchors", "list_floorplan_net_route_anchors", FloorplanNetRouteAnchorsInput, list_floorplan_net_route_anchors, "Net-route overlay anchor metadata is invalid.", "Anchor request exceeds 1 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/circuit/chunks/missing", "check_circuit_cas_chunks_missing", CircuitCasMissingInput, check_missing_circuit_cas_chunks, "Circuit CAS missing-chunks metadata is invalid.", "Circuit CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
+        ("/api/area-power/circuit/netlist-anchors", "list_circuit_netlist_anchors", CircuitNetlistAnchorsInput, list_circuit_netlist_anchors, "Netlist overlay anchor metadata is invalid.", "Anchor request exceeds 1 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/timing/chunks/missing", "check_timing_cas_chunks_missing", TimingCasMissingInput, check_missing_timing_cas_chunks, "Timing CAS missing-chunks metadata is invalid.", "Timing CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/timing/summary", "upload_timing_summary", TimingSummaryIngestInput, ingest_timing_summary, "Timing summary payload is invalid.", "Timing summary exceeds the size limit.", "file_too_large", 201, True),
     ):
@@ -435,6 +440,18 @@ def create_app(settings=None, db=None) -> FastAPI:
         except (UnicodeDecodeError, ValueError, TypeError, ValidationError) as exc:
             raise DomainError("CAS fetch metadata is invalid.", code="invalid_metadata", status_code=422) from exc
         batch_bytes = await run_in_threadpool(fetch_floorplan_cas_digest_batch, db, settings, parsed)
+        return Response(content=batch_bytes, media_type="application/octet-stream")
+
+    @app.post("/api/area-power/circuit/chunks/fetch")
+    async def fetch_circuit_cas_chunks(request: Request) -> Response:
+        raw = await request.body()
+        if len(raw) > _METADATA_LIMIT:
+            raise DomainError("Circuit CAS fetch request exceeds limit.", code="payload_too_large", status_code=413)
+        try:
+            parsed = CircuitCasFetchInput.model_validate(loads(raw.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Circuit CAS fetch metadata is invalid.", code="invalid_metadata", status_code=422) from exc
+        batch_bytes = await run_in_threadpool(fetch_circuit_cas_digest_batch, db, settings, parsed)
         return Response(content=batch_bytes, media_type="application/octet-stream")
 
     return app

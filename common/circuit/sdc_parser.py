@@ -22,6 +22,7 @@ import zlib
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from common.floorplan._pack_common import compress_zlib_deterministic
 from .storage_keys import CIRCUIT_FRAME_HEADER_SIZE, pack_circuit_frame, unpack_circuit_frame
 
 SDC_PACK_MAGIC = b"DAFPSDC1"
@@ -834,7 +835,7 @@ def build_sdc_pack(
     part_refs: list[SdcPackPartRef] = []
     part_frames: list[bytes] = []
 
-    comp = zlib.compress(raw_json, level=6)
+    comp = compress_zlib_deterministic(raw_json, 6)
     if len(comp) + SDC_PACK_HEADER_SIZE <= MAX_SDC_PART_BYTES:
         frame = pack_sdc_frame(SDC_ARTIFACT_TYPE_PART, comp)
         part_refs.append(
@@ -852,7 +853,7 @@ def build_sdc_pack(
         pno = 0
         while off < len(raw_json):
             piece = raw_json[off : off + slice_size]
-            c = zlib.compress(piece, level=6)
+            c = compress_zlib_deterministic(piece, 6)
             frame = pack_sdc_frame(SDC_ARTIFACT_TYPE_PART, c)
             part_refs.append(
                 SdcPackPartRef(

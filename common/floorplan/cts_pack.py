@@ -31,6 +31,7 @@ from ._pack_common import (
     PACK_FRAME_HEADER as CTS_PACK_HEADER,
     PACK_FRAME_HEADER_SIZE as CTS_PACK_HEADER_SIZE,
     PackFrameSpec,
+    compress_zlib_deterministic,
     is_printable_ascii as _is_printable,
     pack_blocks_into_cdc_parts,
     should_cut_cdc_item,
@@ -508,7 +509,7 @@ def encode_cts_nodes_block(rows: list[tuple[int, int, int, int, int, int, int, i
         _arr_to_le_bytes(role),
         _arr_to_le_bytes(flags),
     ])
-    return zlib.compress(raw, level=6), len(raw)
+    return compress_zlib_deterministic(raw, 6), len(raw)
 
 
 def encode_cts_sinks_block(rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]]) -> tuple[bytes, int]:
@@ -556,7 +557,7 @@ def encode_cts_sinks_block(rows: list[tuple[int, int, int, int, int, int, int, i
         _arr_to_le_bytes(depth),
         _arr_to_le_bytes(flags),
     ])
-    return zlib.compress(raw, level=6), len(raw)
+    return compress_zlib_deterministic(raw, 6), len(raw)
 
 
 def encode_cts_routes_block(rows: list[tuple[int, int, int, int, int, int, int, int, int]]) -> tuple[bytes, int]:
@@ -596,7 +597,7 @@ def encode_cts_routes_block(rows: list[tuple[int, int, int, int, int, int, int, 
         _arr_to_le_bytes(width_idx),
         _arr_to_le_bytes(flags),
     ])
-    return zlib.compress(raw, level=6), len(raw)
+    return compress_zlib_deterministic(raw, 6), len(raw)
 
 
 def encode_cts_sink_names_block(names: list[str]) -> tuple[bytes, int]:
@@ -631,7 +632,7 @@ def encode_cts_sink_names_block(names: list[str]) -> tuple[bytes, int]:
         out.extend(suffix)
         prev = cur
     raw = bytes(out)
-    return zlib.compress(raw, level=6), len(raw)
+    return compress_zlib_deterministic(raw, 6), len(raw)
 
 
 def build_cts_pack_artifacts(

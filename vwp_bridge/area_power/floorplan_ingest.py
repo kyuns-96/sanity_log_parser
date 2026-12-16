@@ -94,6 +94,10 @@ from common.floorplan import (
     validate_net_route_digest_artifact,
 )
 from common.floorplan.cas_chunk_store import read_cas_chunk_bytes
+from common.floorplan.cas_delta import expand_transitive_delta_references
+from common.circuit.netlist_pack import decode_netlist_index
+from common.circuit.sdc_parser import decode_sdc_index
+from common.circuit.storage_keys import CAS_SENTINEL as CIRCUIT_CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name as circuit_cas_view_name
 from common.area_power.atlas_bindings import (
     active_area_catalog_rows,
     resolve_area_only_project_and_block,
@@ -2512,6 +2516,78 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
         for pref in tpk.get("parts") or ():
             if isinstance(pref, dict) and pref.get("sha256"):
                 referenced.add((tpid, tbid, "timing_pack", str(pref["sha256"]).lower()))
+
+    # Protect active `netlist_pack` (with transitive overlay chains + digests) and `sdc_pack` CAS chunks
+    if has_art and art_tbl is not None:
+        c_rows = conn.execute(
+            sql.SQL(
+                "SELECT project_id, block_id, view_name, sha256, metadata, artifact_bytes FROM {} "
+                "WHERE artifact_kind='other' AND state <> 'archived' "
+                "AND (view_name = %s OR view_name LIKE %s)"
+            ).format(art_tbl),
+            (NETLIST_INDEX_VIEW, f"{SDC_INDEX_VIEW}%"),
+        ).fetchall()
+        visited_nl_indices: set[tuple[str, str, str]] = set()
+        for crow in c_rows:
+            cpid = str(crow.get("project_id") or "")
+            cbid = str(crow.get("block_id") or "")
+            cvn = str(crow.get("view_name") or "")
+            cbytes = crow.get("artifact_bytes")
+            cmeta = crow.get("metadata") or {}
+            if not cpid or not cbid or not cbytes:
+                continue
+            raw_b = bytes(cbytes)
+            if cvn == NETLIST_INDEX_VIEW:
+                for dsha in (cmeta.get("digest_shas") or () if isinstance(cmeta, dict) else ()):
+                    if isinstance(dsha, str) and len(dsha) == 64:
+                        referenced.add((cpid, cbid, "netlist_pack", dsha.lower()))
+                try:
+                    cur_sha = sha256(raw_b).hexdigest()
+                    referenced.add((cpid, cbid, "netlist_pack", cur_sha))
+                    cur_nl: Any = decode_netlist_index(raw_b)
+                    for _ in range(16):
+                        for pref in cur_nl.parts:
+                            referenced.add((cpid, cbid, "netlist_pack", pref.sha256))
+                        ov_nl = getattr(cur_nl, "overlay", None)
+                        if ov_nl is None:
+                            break
+                        if ov_nl.tombstone_sha256:
+                            referenced.add((cpid, cbid, "netlist_pack", ov_nl.tombstone_sha256))
+                        referenced.add((cpid, cbid, "netlist_pack", ov_nl.base_index_sha256))
+                        psha = ov_nl.parent_index_sha256
+                        referenced.add((cpid, cbid, "netlist_pack", psha))
+                        pkey = (cpid, cbid, psha)
+                        if pkey in visited_nl_indices:
+                            break
+                        visited_nl_indices.add(pkey)
+                        prow = conn.execute(
+                            sql.SQL(
+                                "SELECT artifact_bytes FROM {} WHERE project_id=%s AND block_id=%s "
+                                "AND COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
+                                "AND artifact_kind='other' AND view_name=%s AND state='active' LIMIT 1"
+                            ).format(art_tbl),
+                            (cpid, cbid, CIRCUIT_CAS_SENTINEL, CIRCUIT_CAS_SENTINEL, circuit_cas_view_name("netlist_pack", psha)),
+                        ).fetchone()
+                        if not prow or not prow.get("artifact_bytes"):
+                            break
+                        cur_nl = decode_netlist_index(bytes(prow["artifact_bytes"]))
+                except Exception:
+                    pass
+            elif cvn.startswith(SDC_INDEX_VIEW):
+                try:
+                    sidx = decode_sdc_index(raw_b)
+                    for pref in sidx.parts:
+                        referenced.add((cpid, cbid, "sdc_pack", pref.sha256))
+                except Exception:
+                    pass
+
+    # Transitively protect every DAFPDLT1 delta base artifact across all 9 delta-enabled pack families
+    expand_transitive_delta_references(
+        conn,
+        schema,
+        referenced_ids=set(),
+        referenced_cas_keys=referenced,
+    )
     return referenced
 
 
@@ -2529,7 +2605,14 @@ def prune_archived_floorplan_artifacts(
     if keep_archived < 0:
         raise ValueError("keep_archived must be >= 0")
 
-    referenced_ids = _collect_referenced_fp_artifact_ids(conn, schema)
+    referenced_id_set = set(_collect_referenced_fp_artifact_ids(conn, schema))
+    expand_transitive_delta_references(
+        conn,
+        schema,
+        referenced_ids=referenced_id_set,
+        referenced_cas_keys=set(),
+    )
+    referenced_ids = list(referenced_id_set)
     summary: dict[str, Any] = {
         "dry_run": bool(dry_run),
         "keep_archived": int(keep_archived),

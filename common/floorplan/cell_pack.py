@@ -30,6 +30,7 @@ from ._pack_common import (
     PACK_FRAME_HEADER as CELL_PACK_HEADER,
     PACK_FRAME_HEADER_SIZE as CELL_PACK_HEADER_SIZE,
     PackFrameSpec,
+    compress_zlib_deterministic,
     is_printable_ascii as _is_printable_text,
     pack_blocks_into_cdc_parts,
 )
@@ -264,7 +265,7 @@ def encode_chunk_block(xs: array, ys: array, sids: array, *, compress_level: int
         sy.byteswap()
         ss.byteswap()
     raw = sx.tobytes() + sy.tobytes() + ss.tobytes()
-    return zlib.compress(raw, level=compress_level)
+    return compress_zlib_deterministic(raw, compress_level)
 
 
 def encode_chunk_block_with_pins(
@@ -309,7 +310,7 @@ def encode_chunk_block_with_pins(
         sy.byteswap()
         ss.byteswap()
     cell_raw = sx.tobytes() + sy.tobytes() + ss.tobytes()
-    cell_bytes = zlib.compress(cell_raw, level=compress_level)
+    cell_bytes = compress_zlib_deterministic(cell_raw, compress_level)
     pin_bytes, pin_raw_len = encode_pin_chunk_block(st, so, compress_level=compress_level)
     return cell_bytes, pin_bytes, pin_raw_len
 
@@ -426,7 +427,7 @@ def _compute_node_coverage_block(
             iv = int(round(val * 255.0))
             out[(py - min_py) * bw + (px - min_px)] = 255 if iv > 255 else (1 if iv < 1 else iv)
 
-    return (min_px, min_py, bw, bh, zlib.compress(bytes(out), level=compress_level))
+    return (min_px, min_py, bw, bh, compress_zlib_deterministic(bytes(out), compress_level))
 
 
 _FORK_CELL_PACK_CTX: dict[str, Any] = {}

@@ -26,6 +26,7 @@ from ._pack_common import (
     PACK_FRAME_HEADER as ROUTING_PACK_HEADER,
     PACK_FRAME_HEADER_SIZE as ROUTING_PACK_HEADER_SIZE,
     PackFrameSpec,
+    compress_zlib_deterministic,
     is_printable_ascii as _is_printable,
 )
 from ._rust_accel import get_rust_accel
@@ -188,7 +189,7 @@ def encode_routing_layer_u8(grid: bytes | bytearray, cols: int, rows: int) -> by
             cur = grid[off + x]
             delta[off + x] = (cur - prev) & 0xFF
             prev = cur
-    return zlib.compress(bytes(delta), level=6)
+    return compress_zlib_deterministic(bytes(delta), 6)
 
 
 def compute_u8_grid_stats(grid: bytes | bytearray) -> tuple[int, float, int, int, int]:

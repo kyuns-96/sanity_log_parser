@@ -25,6 +25,7 @@ from common.circuit import (
 )
 from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
 from common.circuit.storage_keys import CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name
+from common.floorplan.cas_delta import is_cas_delta_bytes, resolve_cas_artifact_bytes
 
 _CACHE_LOCK = threading.Lock()
 _CIRCUIT_CACHE: OrderedDict[tuple[str, str, str, str, str], "CircuitBundle"] = OrderedDict()
@@ -201,7 +202,7 @@ def _load_cas_chunks_map(
         tbl = sql.Identifier(schema, "di_area_power_tracking_record")
         rows = conn.execute(
             sql.SQL(
-                "SELECT payload FROM {} "
+                "SELECT id, payload FROM {} "
                 "WHERE record_type='fp_temp_artifact' AND state='active' "
                 "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
                 "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='other' "
@@ -213,13 +214,26 @@ def _load_cas_chunks_map(
             p = r.get("payload") or {}
             vn = str(p.get("view_name") or "")
             if vn.startswith(prefix):
-                out[vn[len(prefix) :]] = _decode_bytes(p.get("artifact_bytes_b64", ""))
+                raw_b = _decode_bytes(p.get("artifact_bytes_b64", ""))
+                if is_cas_delta_bytes(raw_b):
+                    raw_b = resolve_cas_artifact_bytes(
+                        conn,
+                        schema,
+                        raw_bytes=raw_b,
+                        metadata=p.get("metadata") if isinstance(p.get("metadata"), dict) else None,
+                        artifact_id=r["id"],
+                        project_id=project_id,
+                        block_id=block_id,
+                        pack_family=pack_family,
+                        artifact_kind="other",
+                    )
+                out[vn[len(prefix) :]] = raw_b
         return out
 
     tbl = sql.Identifier(schema, "di_design_artifact")
     rows = conn.execute(
         sql.SQL(
-            "SELECT view_name, artifact_bytes FROM {} "
+            "SELECT id, view_name, artifact_bytes, metadata FROM {} "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind='other' "
             "AND view_name = ANY(%s) AND state='active'"
@@ -229,7 +243,20 @@ def _load_cas_chunks_map(
     for r in rows:
         vn = str(r.get("view_name") or "")
         if vn.startswith(prefix):
-            out[vn[len(prefix) :]] = _decode_bytes(r.get("artifact_bytes"))
+            raw_b = _decode_bytes(r.get("artifact_bytes"))
+            if is_cas_delta_bytes(raw_b):
+                raw_b = resolve_cas_artifact_bytes(
+                    conn,
+                    schema,
+                    raw_bytes=raw_b,
+                    metadata=r.get("metadata") if isinstance(r.get("metadata"), dict) else None,
+                    artifact_id=r["id"],
+                    project_id=project_id,
+                    block_id=block_id,
+                    pack_family=pack_family,
+                    artifact_kind="other",
+                )
+            out[vn[len(prefix) :]] = raw_b
     return out
 
 
@@ -302,16 +329,73 @@ def load_circuit_bundle(
     nl_idx: NetlistPackIndex | None = None
     if nl_row is not None:
         nl_idx = decode_netlist_index(nl_row["artifact_bytes"])
-        chunks = _load_cas_chunks_map(
-            conn,
-            schema,
-            project_id=project_id,
-            block_id=block_id,
-            pack_family="netlist_pack",
-            sha256_list=[p.sha256 for p in nl_idx.parts],
-            use_fallback=use_fallback,
-        )
-        nl_graph = decode_netlist_graph(nl_row["artifact_bytes"], lambda pref: chunks[pref.sha256])
+        if nl_idx.overlay is None:
+            chunks = _load_cas_chunks_map(
+                conn,
+                schema,
+                project_id=project_id,
+                block_id=block_id,
+                pack_family="netlist_pack",
+                sha256_list=[p.sha256 for p in nl_idx.parts],
+                use_fallback=use_fallback,
+            )
+            nl_graph = decode_netlist_graph(nl_row["artifact_bytes"], lambda pref: chunks[pref.sha256])
+        else:
+            # Prefetch full bounded-depth overlay chain (ancestor indices, tombstones, and parts) in minimal SQL batches
+            cas_cache: dict[str, bytes] = {}
+            need_shas: list[str] = [p.sha256 for p in nl_idx.parts]
+            cur_idx = nl_idx
+            visited_anc: set[str] = set()
+            for _ in range(16):
+                ov = cur_idx.overlay
+                if ov is None:
+                    break
+                batch_fetch: list[str] = []
+                if ov.tombstone_sha256 and ov.tombstone_sha256 not in cas_cache:
+                    batch_fetch.append(ov.tombstone_sha256)
+                psha = ov.parent_index_sha256
+                if psha in visited_anc:
+                    break
+                visited_anc.add(psha)
+                if psha not in cas_cache:
+                    batch_fetch.append(psha)
+                if batch_fetch:
+                    cas_cache.update(
+                        _load_cas_chunks_map(
+                            conn,
+                            schema,
+                            project_id=project_id,
+                            block_id=block_id,
+                            pack_family="netlist_pack",
+                            sha256_list=batch_fetch,
+                            use_fallback=use_fallback,
+                        )
+                    )
+                pframe = cas_cache.get(psha)
+                if pframe is None:
+                    break
+                cur_idx = decode_netlist_index(pframe)
+                for ap in cur_idx.parts:
+                    if ap.kind in ("cdc_chunk", "orphans"):
+                        need_shas.append(ap.sha256)
+            missing_parts = [s for s in dict.fromkeys(need_shas) if s not in cas_cache]
+            if missing_parts:
+                cas_cache.update(
+                    _load_cas_chunks_map(
+                        conn,
+                        schema,
+                        project_id=project_id,
+                        block_id=block_id,
+                        pack_family="netlist_pack",
+                        sha256_list=missing_parts,
+                        use_fallback=use_fallback,
+                    )
+                )
+            nl_graph = decode_netlist_graph(
+                nl_row["artifact_bytes"],
+                lambda pref: cas_cache[pref.sha256],
+                load_cas_frame=lambda sh: cas_cache[sh],
+            )
 
     sdc_idx_obj: SdcIndex | None = None
     sdc_pack_idx: SdcPackIndex | None = None

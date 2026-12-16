@@ -36,6 +36,15 @@ from psycopg import sql
 
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest as json_digest, dumps
+from common.floorplan.cas_delta import (
+    CAS_DELTA_MAX_DEPTH,
+    CAS_DELTA_PACK_FAMILIES,
+    is_cas_delta_bytes,
+    is_cas_delta_enabled,
+    load_delta_candidates,
+    resolve_cas_artifact_bytes,
+    try_delta_compress_for_storage,
+)
 from common.floorplan.temp_artifact_fallback import is_temp_fallback_enabled, should_write_temp_fallback
 
 CAS_VERSION_SENTINEL = "__cas__"
@@ -141,13 +150,13 @@ def find_existing_cas_chunks(
             found.add(bytes(r["sha256"]).hex())
         remaining = [h for h in remaining if h not in found]
 
-    # Tier 2: di_design_artifact zero-DDL CAS rows (Option A)
+    # Tier 2: di_design_artifact zero-DDL CAS rows (Option A, supports full & DAFPDLT1 delta rows)
     if has_art and remaining:
         tbl = sql.Identifier(schema, "di_design_artifact")
         vnames = [cas_view_name(pf, h) for h in remaining]
         rows = conn.execute(
             sql.SQL(
-                "SELECT sha256 FROM {} "
+                "SELECT COALESCE(metadata->>'sha256', encode(sha256, 'hex')) AS logical_sha FROM {} "
                 "WHERE project_id=%s AND block_id=%s "
                 "AND COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
                 "AND artifact_kind='routing' AND COALESCE(view_name,'') = ANY(%s) "
@@ -156,7 +165,9 @@ def find_existing_cas_chunks(
             (project_id, block_id, CAS_VERSION_SENTINEL, CAS_STAGE_SENTINEL, vnames),
         ).fetchall()
         for r in rows:
-            found.add(bytes(r["sha256"]).hex())
+            lsh = str(r["logical_sha"] or "").lower()
+            if lsh:
+                found.add(lsh)
         remaining = [h for h in remaining if h not in found]
 
     # Tier 3: temp_fallback tracking record
@@ -234,6 +245,25 @@ def put_cas_chunks_batch(
     deduplicated = 0
     stored_bytes = 0
     deduplicated_bytes = 0
+    delta_compressed = 0
+    delta_saved_bytes = 0
+
+    want_delta = (
+        pf in CAS_DELTA_PACK_FAMILIES
+        and write_backend in ("design_artifact", "temp_fallback")
+        and is_cas_delta_enabled()
+    )
+    delta_candidates: list[dict[str, Any]] | None = None
+    if want_delta and any(sh not in existing for sh in dedup_items):
+        delta_candidates = load_delta_candidates(
+            conn,
+            schema,
+            project_id=project_id,
+            block_id=block_id,
+            pack_family=pf,
+            artifact_kind="routing",
+            use_temp_fallback=(write_backend == "temp_fallback"),
+        )
 
     for sh, it in dedup_items.items():
         if sh in existing:
@@ -276,14 +306,32 @@ def put_cas_chunks_batch(
         elif write_backend == "design_artifact":
             tbl = sql.Identifier(schema, "di_design_artifact")
             vname = cas_view_name(pf, sh)
-            meta = {
+            payload_to_store = it.chunk_bytes
+            extra_meta: dict[str, Any] = {}
+            if want_delta:
+                payload_to_store, extra_meta = try_delta_compress_for_storage(
+                    conn,
+                    schema,
+                    project_id=project_id,
+                    block_id=block_id,
+                    pack_family=pf,
+                    logical_sha256=sh,
+                    part_bytes=it.chunk_bytes,
+                    artifact_kind="routing",
+                    use_temp_fallback=False,
+                    candidates=delta_candidates,
+                )
+            phys_digest = sha256(payload_to_store).digest() if payload_to_store is not it.chunk_bytes else digest_b
+            new_art_id = uuid4()
+            meta: dict[str, Any] = {
                 "cas": True,
                 "pack_family": pf,
                 "codec": it.codec,
                 "raw_byte_length": it.raw_byte_length,
                 "sha256": sh,
+                "logical_byte_length": len(it.chunk_bytes),
+                **extra_meta,
             }
-            # Reactivate if an archived copy somehow exists, else insert idempotently
             res = conn.execute(
                 sql.SQL(
                     "INSERT INTO {} ("
@@ -301,7 +349,7 @@ def put_cas_chunks_batch(
                     ") ON CONFLICT DO NOTHING RETURNING id"
                 ).format(tbl),
                 (
-                    uuid4(),
+                    new_art_id,
                     project_id,
                     block_id,
                     CAS_VERSION_SENTINEL,
@@ -311,15 +359,29 @@ def put_cas_chunks_batch(
                     f"CAS {pf} chunk {sh[:12]}",
                     dumps(meta),
                     f"{pf}_{sh[:16]}.chunk",
-                    digest_b,
-                    len(it.chunk_bytes),
-                    it.chunk_bytes,
+                    phys_digest,
+                    len(payload_to_store),
+                    payload_to_store,
                     actor,
                 ),
             ).fetchone()
             if res is not None:
                 stored += 1
-                stored_bytes += len(it.chunk_bytes)
+                stored_bytes += len(payload_to_store)
+                if extra_meta.get("delta_magic") == "DAFPDLT1":
+                    delta_compressed += 1
+                    delta_saved_bytes += max(0, len(it.chunk_bytes) - len(payload_to_store))
+                if delta_candidates is not None and int(meta.get("delta_depth") or 0) < CAS_DELTA_MAX_DEPTH:
+                    delta_candidates.insert(
+                        0,
+                        {
+                            "id": res["id"],
+                            "logical_sha256": sh,
+                            "logical_byte_length": len(it.chunk_bytes),
+                            "delta_depth": int(meta.get("delta_depth") or 0),
+                            "sketch": list(meta.get("sketch") or []),
+                        },
+                    )
             else:
                 deduplicated += 1
                 deduplicated_bytes += len(it.chunk_bytes)
@@ -328,6 +390,22 @@ def put_cas_chunks_batch(
             # Tier 3: temp_fallback in di_area_power_tracking_record
             tbl = sql.Identifier(schema, "di_area_power_tracking_record")
             dkey = _cas_temp_dedupe_key(project_id, block_id, pf, sh)
+            payload_to_store = it.chunk_bytes
+            extra_meta = {}
+            if want_delta:
+                payload_to_store, extra_meta = try_delta_compress_for_storage(
+                    conn,
+                    schema,
+                    project_id=project_id,
+                    block_id=block_id,
+                    pack_family=pf,
+                    logical_sha256=sh,
+                    part_bytes=it.chunk_bytes,
+                    artifact_kind="routing",
+                    use_temp_fallback=True,
+                    candidates=delta_candidates,
+                )
+            new_tmp_id = uuid4()
             payload = {
                 "cas": True,
                 "project_id": project_id,
@@ -335,10 +413,12 @@ def put_cas_chunks_batch(
                 "pack_family": pf,
                 "sha256": sh,
                 "codec": it.codec,
-                "byte_length": len(it.chunk_bytes),
+                "byte_length": len(payload_to_store),
+                "logical_byte_length": len(it.chunk_bytes),
                 "raw_byte_length": it.raw_byte_length,
-                "chunk_b64": base64.b64encode(it.chunk_bytes).decode("ascii"),
+                "chunk_b64": base64.b64encode(payload_to_store).decode("ascii"),
                 "uploaded_by": actor,
+                **extra_meta,
             }
             pjson = dumps(payload)
             p_sha = json_digest(pjson)
@@ -351,7 +431,7 @@ def put_cas_chunks_batch(
                     "ON CONFLICT (record_type, dedupe_key) WHERE state = 'active' DO NOTHING RETURNING id"
                 ).format(tbl),
                 (
-                    uuid4(),
+                    new_tmp_id,
                     CAS_TEMP_RECORD_TYPE,
                     dkey,
                     area_project_id,
@@ -363,7 +443,21 @@ def put_cas_chunks_batch(
             ).fetchone()
             if res is not None:
                 stored += 1
-                stored_bytes += len(it.chunk_bytes)
+                stored_bytes += len(payload_to_store)
+                if extra_meta.get("delta_magic") == "DAFPDLT1":
+                    delta_compressed += 1
+                    delta_saved_bytes += max(0, len(it.chunk_bytes) - len(payload_to_store))
+                if delta_candidates is not None and int(payload.get("delta_depth") or 0) < CAS_DELTA_MAX_DEPTH:
+                    delta_candidates.insert(
+                        0,
+                        {
+                            "id": res["id"],
+                            "logical_sha256": sh,
+                            "logical_byte_length": len(it.chunk_bytes),
+                            "delta_depth": int(payload.get("delta_depth") or 0),
+                            "sketch": list(payload.get("sketch") or []),
+                        },
+                    )
             else:
                 deduplicated += 1
                 deduplicated_bytes += len(it.chunk_bytes)
@@ -374,6 +468,8 @@ def put_cas_chunks_batch(
         "deduplicated": deduplicated,
         "stored_bytes": stored_bytes,
         "deduplicated_bytes": deduplicated_bytes,
+        "delta_compressed": delta_compressed,
+        "delta_saved_bytes": delta_saved_bytes,
     }
 
 
@@ -411,13 +507,14 @@ def read_cas_chunk_bytes(
             out[bytes(r["sha256"]).hex()] = bytes(r["chunk_bytes"])
         remaining = [h for h in remaining if h not in out]
 
-    # Tier 2: di_design_artifact (Option A)
+    # Tier 2: di_design_artifact (Option A, transparently reconstructs DAFPDLT1 delta rows)
     if has_art and remaining:
         tbl = sql.Identifier(schema, "di_design_artifact")
         vnames = [cas_view_name(pf, h) for h in remaining]
         rows = conn.execute(
             sql.SQL(
-                "SELECT sha256, artifact_bytes FROM {} "
+                "SELECT id, COALESCE(metadata->>'sha256', encode(sha256, 'hex')) AS logical_sha, "
+                "artifact_bytes, metadata FROM {} "
                 "WHERE project_id=%s AND block_id=%s "
                 "AND COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
                 "AND artifact_kind='routing' AND COALESCE(view_name,'') = ANY(%s) "
@@ -426,7 +523,21 @@ def read_cas_chunk_bytes(
             (project_id, block_id, CAS_VERSION_SENTINEL, CAS_STAGE_SENTINEL, vnames),
         ).fetchall()
         for r in rows:
-            out[bytes(r["sha256"]).hex()] = bytes(r["artifact_bytes"])
+            lsh = str(r["logical_sha"] or "").lower()
+            raw_b = bytes(r["artifact_bytes"])
+            if is_cas_delta_bytes(raw_b):
+                raw_b = resolve_cas_artifact_bytes(
+                    conn,
+                    schema,
+                    raw_bytes=raw_b,
+                    metadata=r.get("metadata"),
+                    artifact_id=r["id"],
+                    project_id=project_id,
+                    block_id=block_id,
+                    pack_family=pf,
+                    artifact_kind="routing",
+                )
+            out[lsh] = raw_b
         remaining = [h for h in remaining if h not in out]
 
     # Tier 3: temp_fallback
@@ -435,7 +546,7 @@ def read_cas_chunk_bytes(
         dkeys = [_cas_temp_dedupe_key(project_id, block_id, pf, h) for h in remaining]
         rows = conn.execute(
             sql.SQL(
-                "SELECT payload FROM {} "
+                "SELECT id, payload FROM {} "
                 "WHERE record_type=%s AND state='active' AND dedupe_key = ANY(%s)"
             ).format(tbl),
             (CAS_TEMP_RECORD_TYPE, dkeys),
@@ -445,7 +556,19 @@ def read_cas_chunk_bytes(
             sh = str(p.get("sha256") or "").lower()
             b64 = p.get("chunk_b64")
             if sh and isinstance(b64, str):
-                out[sh] = base64.b64decode(b64.encode("ascii"))
+                raw_b = base64.b64decode(b64.encode("ascii"))
+                if is_cas_delta_bytes(raw_b):
+                    raw_b = resolve_cas_artifact_bytes(
+                        conn,
+                        schema,
+                        raw_bytes=raw_b,
+                        metadata=p,
+                        artifact_id=r["id"],
+                        project_id=project_id,
+                        block_id=block_id,
+                        pack_family=pf,
+                    )
+                out[sh] = raw_b
 
     return out
 
@@ -473,7 +596,9 @@ def find_cas_artifact_parts(
         vnames = [cas_view_name(pf, h) for h in remaining]
         rows = conn.execute(
             sql.SQL(
-                "SELECT id, sha256, byte_length FROM {} "
+                "SELECT id, COALESCE(metadata->>'sha256', encode(sha256, 'hex')) AS logical_sha, "
+                "COALESCE((metadata->>'logical_byte_length')::bigint, byte_length) AS logical_len, "
+                "byte_length AS stored_len FROM {} "
                 "WHERE project_id=%s AND block_id=%s "
                 "AND COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
                 "AND artifact_kind='routing' AND COALESCE(view_name,'') = ANY(%s) "
@@ -482,8 +607,14 @@ def find_cas_artifact_parts(
             (project_id, block_id, CAS_VERSION_SENTINEL, CAS_STAGE_SENTINEL, vnames),
         ).fetchall()
         for r in rows:
-            sh = bytes(r["sha256"]).hex()
-            out[sh] = {"id": r["id"], "sha256_hex": sh, "byte_length": int(r["byte_length"])}
+            sh = str(r["logical_sha"] or "").lower()
+            if sh:
+                out[sh] = {
+                    "id": r["id"],
+                    "sha256_hex": sh,
+                    "byte_length": int(r["logical_len"] or r["stored_len"] or 0),
+                    "stored_byte_length": int(r["stored_len"] or 0),
+                }
         remaining = [h for h in remaining if h not in out]
 
     if has_trk and is_temp_fallback_enabled() and remaining:
@@ -491,7 +622,9 @@ def find_cas_artifact_parts(
         dkeys = [_cas_temp_dedupe_key(project_id, block_id, pf, h) for h in remaining]
         rows = conn.execute(
             sql.SQL(
-                "SELECT id, payload->>'sha256' AS sha256, (payload->>'byte_length')::bigint AS byte_length FROM {} "
+                "SELECT id, payload->>'sha256' AS sha256, "
+                "COALESCE((payload->>'logical_byte_length')::bigint, (payload->>'byte_length')::bigint) AS logical_len, "
+                "(payload->>'byte_length')::bigint AS stored_len FROM {} "
                 "WHERE record_type=%s AND state='active' AND dedupe_key = ANY(%s)"
             ).format(tbl),
             (CAS_TEMP_RECORD_TYPE, dkeys),
@@ -499,7 +632,12 @@ def find_cas_artifact_parts(
         for r in rows:
             sh = str(r["sha256"] or "").lower()
             if sh:
-                out[sh] = {"id": r["id"], "sha256_hex": sh, "byte_length": int(r["byte_length"] or 0)}
+                out[sh] = {
+                    "id": r["id"],
+                    "sha256_hex": sh,
+                    "byte_length": int(r["logical_len"] or r["stored_len"] or 0),
+                    "stored_byte_length": int(r["stored_len"] or 0),
+                }
 
     return out
 
@@ -557,12 +695,14 @@ def prune_unreferenced_cas_chunks(
                     (pid, bid, pf, dig),
                 )
 
-    # 2. Option A: di_design_artifact (__cas__ rows)
+    # 2. Option A: di_design_artifact (__cas__ rows, using logical SHA-256 so DAFPDLT1 delta rows match)
     if has_art:
         tbl = sql.Identifier(schema, "di_design_artifact")
         rows = conn.execute(
             sql.SQL(
-                "SELECT id, project_id, block_id, sha256, byte_length, metadata->>'pack_family' AS pack_family "
+                "SELECT id, project_id, block_id, view_name, "
+                "COALESCE(metadata->>'sha256', encode(sha256, 'hex')) AS logical_sha, "
+                "byte_length, metadata->>'pack_family' AS pack_family "
                 "FROM {} "
                 "WHERE COALESCE(version_id,'')=%s AND COALESCE(design_stage,'')=%s "
                 "AND view_name LIKE %s AND created_at < %s"
@@ -572,8 +712,13 @@ def prune_unreferenced_cas_chunks(
         doomed_ids: list[UUID] = []
         doomed_bytes = 0
         for r in rows:
-            sh = bytes(r["sha256"]).hex()
             pf = str(r["pack_family"] or "net_route")
+            sh = str(r["logical_sha"] or "").lower()
+            if len(sh) != 64:
+                vn = str(r.get("view_name") or "")
+                pfx = f"{CAS_VIEW_PREFIX}{pf}:"
+                if vn.startswith(pfx):
+                    sh = vn[len(pfx) :].lower()
             if (r["project_id"], r["block_id"], pf, sh) not in referenced_keys:
                 doomed_ids.append(r["id"])
                 doomed_bytes += int(r["byte_length"] or 0)
