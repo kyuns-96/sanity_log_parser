@@ -47,6 +47,7 @@ import {
   type CtsPackStore,
   type CtsViewState,
 } from './ctsPack'
+import { DEFAULT_SCAN_VIEW_STATE, type ScanPackStore, type ScanPanelTab, type ScanViewState } from './scanPack'
 import { useCoreFloorplanPackLoaders } from './page/useFloorplanPackLoaders'
 import {
   floorplanRequest,
@@ -147,6 +148,14 @@ export interface SplitPaneInspectorBinding {
   ctsPackLoading: boolean
   ctsView: CtsViewState
   onCtsViewChange: (next: CtsViewState) => void
+  scanPackStore: ScanPackStore | null
+  scanPackLoading: boolean
+  scanView: ScanViewState
+  onScanViewChange: (patch: Partial<ScanViewState> | ((prev: ScanViewState) => ScanViewState)) => void
+  scanPanelTab: ScanPanelTab
+  onScanPanelTabChange: (next: ScanPanelTab) => void
+  onFocusScanBbox: (bbox: [number, number, number, number], pad?: number) => void
+  onFocusScanPoint: (xUm: number, yUm: number, minZoom?: number) => void
   pmkPackStore: PmkPackStore | null
   pmkPackSummary: PmkPackSummary | null
   pmkPackLoading: boolean
@@ -650,6 +659,10 @@ export function SecondarySplitPane({
   const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
   const [ctsPackLoading, setCtsPackLoading] = useState(false)
+  const [scanPackStore, setScanPackStore] = useState<ScanPackStore | null>(null)
+  const [scanPackLoading, setScanPackLoading] = useState(false)
+  const [scanView, setScanView] = useState<ScanViewState>(() => ({ ...DEFAULT_SCAN_VIEW_STATE }))
+  const [scanPanelTab, setScanPanelTab] = useState<ScanPanelTab>('occ')
   const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
   const [routingPackRequested, setRoutingPackRequested] = useState(false)
   const [error, setError] = useState('')
@@ -870,6 +883,9 @@ export function SecondarySplitPane({
     setCtsView,
     setCtsPackLoading,
     setCtsPackStore,
+    setScanView,
+    setScanPackLoading,
+    setScanPackStore,
     onResetCtsUi: () => {
       setCtsPanelTab(prev => (stateRef.current.paneMode === 'cts_tree' && prev === 'sinks' ? 'sinks' : 'overview'))
       setCtsHoveredNodeId(null)
@@ -1109,6 +1125,10 @@ export function SecondarySplitPane({
     hasNetRoutePack: Boolean(detail?.net_route_pack),
     hasRoutingPack: Boolean(detail?.routing_pack),
     ctsPackStore,
+    scanPackStore,
+    hasScanPack: Boolean(detail?.scan_pack || scanPackStore),
+    scanView,
+    scanPanelTab,
     routingPackStore,
     activeDensityMap,
     colorBy,
@@ -1169,6 +1189,10 @@ export function SecondarySplitPane({
           hasRoutingPack: s.hasRoutingPack,
           requestRoutingPack: () => setRoutingPackRequested(true),
           ctsPackStore: s.ctsPackStore,
+          scanPackStore: s.scanPackStore,
+          hasScanPack: s.hasScanPack,
+          scanView: s.scanView,
+          scanPanelTab: s.scanPanelTab,
           routingPackStore: s.routingPackStore,
           canvasHandle: canvasHandleRef.current,
           activeDensityMap: s.activeDensityMap,
@@ -1190,6 +1214,8 @@ export function SecondarySplitPane({
           setPaneViewMode: next => setPaneMode(next),
           setHighlightedCell: next => setHighlightedCell(next),
           setCtsView: next => stateRef.current.handleCtsViewChange(next),
+          setScanView: patch => setScanView(prev => (typeof patch === 'function' ? patch(prev) : { ...prev, ...patch })),
+          setScanPanelTab: next => setScanPanelTab(next),
           setInspectorTab: next => stateRef.current.handleInspectorTabChange(next),
           setCtsPanelTab: next => setCtsPanelTab(next),
           switchFpId: nextFpId => setSelectedFpId(nextFpId),
@@ -1227,6 +1253,14 @@ export function SecondarySplitPane({
       ctsPackLoading,
       ctsView,
       onCtsViewChange: handleCtsViewChange,
+      scanPackStore,
+      scanPackLoading,
+      scanView,
+      onScanViewChange: patch => setScanView(prev => (typeof patch === 'function' ? patch(prev) : { ...prev, ...patch })),
+      scanPanelTab,
+      onScanPanelTabChange: setScanPanelTab,
+      onFocusScanBbox: (bbox, pad = 0.3) => canvasHandleRef.current?.focusBbox(bbox, pad),
+      onFocusScanPoint: (xUm, yUm, minZoom = 4) => canvasHandleRef.current?.focusPoint(xUm, yUm, minZoom),
       pmkPackStore,
       pmkPackSummary: detail?.pmk_pack ?? null,
       pmkPackLoading,
@@ -1289,6 +1323,10 @@ export function SecondarySplitPane({
     ctsPackLoading,
     ctsView,
     handleCtsViewChange,
+    scanPackStore,
+    scanPackLoading,
+    scanView,
+    scanPanelTab,
     detail?.pmk_pack,
     pmkPackStore,
     pmkPackLoading,
@@ -1514,6 +1552,31 @@ export function SecondarySplitPane({
           highlightedCell={highlightedCell}
           onSelectCell={setHighlightedCell}
           ctsPackStore={ctsPackStore}
+          scanPackStore={scanPackStore}
+          scanView={scanView}
+          hasScanPack={Boolean(detail.scan_pack || scanPackStore)}
+          scanDockOpen={isFocused && inspectorTab === 'scan' && !(isFullscreen && floatingNavCollapsed)}
+          onToggleScanDock={() => {
+            onFocus()
+            if (isFullscreen && floatingNavCollapsed) onOpenFloatingNav?.()
+            if (inspectorTab === 'scan' && scanView.enabled) {
+              setInspectorTab('layout')
+            } else {
+              setInspectorTab('scan')
+              if (scanPackStore) setScanView(prev => ({ ...prev, enabled: true }))
+            }
+          }}
+          onSelectScanCluster={cl => {
+            setScanView(prev => ({ ...prev, enabled: true, showOcc: true, showOccClusters: true, selectedClusterId: cl.cluster_id }))
+            canvasHandleRef.current?.focusBbox(cl.bbox_um, 0.32)
+          }}
+          onSelectScanElement={el => {
+            canvasHandleRef.current?.focusBbox(el.bbox_um, 0.35)
+          }}
+          onSelectScanHop={hop => {
+            setScanView(prev => ({ ...prev, enabled: true, highlightedHop: { chainId: hop.chain_id, hopIndex: hop.hop_index } }))
+            canvasHandleRef.current?.focusBbox([Math.min(hop.x0_um, hop.x1_um), Math.min(hop.y0_um, hop.y1_um), Math.max(hop.x0_um, hop.x1_um), Math.max(hop.y0_um, hop.y1_um)], 0.32)
+          }}
           routingPackStore={routingPackStore}
           routingPackSummary={detail.routing_pack ?? null}
           onRequestRoutingPack={() => setRoutingPackRequested(true)}

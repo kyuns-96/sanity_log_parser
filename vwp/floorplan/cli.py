@@ -78,6 +78,7 @@ from common.floorplan import (
     BuiltPinPack,
     BuiltPmkPack,
     BuiltRoutingPack,
+    BuiltScanPack,
     CELL_NAME_ARTIFACT_TYPE_INDEX,
     CELL_NAME_ARTIFACT_TYPE_PART,
     CELL_NAME_PACK_FORMAT_VERSION,
@@ -103,6 +104,9 @@ from common.floorplan import (
     ROUTING_ARTIFACT_TYPE_INDEX,
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
+    SCAN_ARTIFACT_TYPE_INDEX,
+    SCAN_ARTIFACT_TYPE_PART,
+    SCAN_PACK_FORMAT_VERSION,
     apply_bist_map_to_scene,
     build_block_bus_instances,
     build_top_bus_links,
@@ -113,12 +117,15 @@ from common.floorplan import (
     decode_pin_index_artifact,
     decode_pmk_index_artifact,
     decode_routing_index_artifact,
+    decode_scan_index_artifact,
     extract_and_build_cts_pack,
     extract_and_build_routing_pack,
+    extract_and_build_scan_pack,
     extract_def_net_routes_and_routing_pack,
     format_via_filter_log,
     format_via_resolution_log,
     iter_top_def_nets,
+    load_scan_map_file,
     pack_cas_chunk_batch,
     pack_cell_name_frame,
     pack_cts_frame,
@@ -127,6 +134,7 @@ from common.floorplan import (
     pack_pin_frame,
     pack_pmk_frame,
     pack_routing_frame,
+    pack_scan_frame,
     parse_def_with_all_packs,
     parse_lef_macros,
     parse_lef_tech_routing_rules,
@@ -139,18 +147,21 @@ from common.floorplan import (
     unpack_pin_frame,
     unpack_pmk_frame,
     unpack_routing_frame,
+    unpack_scan_frame,
 )
 from vwp.integration.corporate_floorplan import (
     CorporateBlockBusResolverNotConfigured,
     CorporateCellClassifierNotConfigured,
     CorporateClassifierNotConfigured,
     CorporateCtsExtractorNotConfigured,
+    CorporateScanResolverNotConfigured,
     CorporateTopBusResolverNotConfigured,
     CorporateViaResolverNotConfigured,
     create_block_bus_resolver,
     create_cell_classifier,
     create_cts_extractor,
     create_macro_classifier,
+    create_scan_resolver,
     create_top_bus_resolver,
     create_via_layer_resolver,
     extract_bist_groups,
@@ -298,6 +309,20 @@ def _cts_pack_summary(pack_dir: Path, pack: BuiltCtsPack) -> dict[str, Any]:
         "dir": str(pack_dir),
         "pack_id": pack.index.pack_id,
         "design_stage": pack.index.design_stage,
+        "part_count": len(pack.parts),
+        "index_bytes": len(pack.index_bytes),
+        "total_bytes": pack.total_bytes,
+        "totals": pack.index.totals.model_dump(mode="python"),
+    }
+
+
+def _scan_pack_summary(pack_dir: Path, pack: BuiltScanPack) -> dict[str, Any]:
+    return {
+        "dir": str(pack_dir),
+        "pack_id": pack.index.pack_id,
+        "design_stage": pack.index.design_stage,
+        "source_tool": pack.index.source_tool,
+        "has_scan_def": pack.index.has_scan_def,
         "part_count": len(pack.parts),
         "index_bytes": len(pack.index_bytes),
         "total_bytes": pack.total_bytes,
@@ -816,6 +841,16 @@ _PACK_IO_SPECS: tuple[_PackIoSpec, ...] = (
         pack_index_frame=lambda payload, _idx: pack_routing_frame(ROUTING_ARTIFACT_TYPE_INDEX, payload),
         pack_cls=BuiltRoutingPack,
     ),
+    _make_standard_pack_io_spec(
+        key="scan_pack",
+        ext="fpscan",
+        label="Scan pack",
+        decode_index=decode_scan_index_artifact,
+        unpack_part_type=lambda b: unpack_scan_frame(b)[1],
+        part_type=SCAN_ARTIFACT_TYPE_PART,
+        pack_index_frame=lambda payload, _idx: pack_scan_frame(SCAN_ARTIFACT_TYPE_INDEX, payload),
+        pack_cls=BuiltScanPack,
+    ),
     _PackIoSpec(
         key="net_route_pack",
         ext="fpnet",
@@ -841,6 +876,7 @@ def _load_bundle_dir(
     want_pmk_pack: bool = True,
     want_cts_pack: bool,
     want_routing_pack: bool,
+    want_scan_pack: bool = True,
     want_net_route_pack: bool = True,
     want_netlist_pack: bool = True,
 ) -> tuple[
@@ -853,6 +889,7 @@ def _load_bundle_dir(
     BuiltPmkPack | None,
     BuiltCtsPack | None,
     BuiltRoutingPack | None,
+    BuiltScanPack | None,
     BuiltNetRoutePack | None,
     _BuiltUnifiedNetlistPack | None,
     list[tuple[str, str, str, str, bytes]],
@@ -871,6 +908,7 @@ def _load_bundle_dir(
         "pmk_pack": want_pmk_pack,
         "cts_pack": want_cts_pack,
         "routing_pack": want_routing_pack,
+        "scan_pack": want_scan_pack,
         "net_route_pack": want_net_route_pack,
         "netlist_pack": want_netlist_pack,
     }
@@ -945,6 +983,7 @@ def _load_bundle_dir(
             loaded_packs["pmk_pack"],
             loaded_packs["cts_pack"],
             loaded_packs["routing_pack"],
+            loaded_packs["scan_pack"],
             loaded_packs["net_route_pack"],
             loaded_packs["netlist_pack"],
             attachments,
@@ -978,6 +1017,7 @@ def _load_bundle_dir(
         loaded_packs["pmk_pack"],
         loaded_packs["cts_pack"],
         loaded_packs["routing_pack"],
+        loaded_packs["scan_pack"],
         loaded_packs["net_route_pack"],
         loaded_packs["netlist_pack"],
         attachments,
@@ -1043,6 +1083,8 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Upload pre-built CTS pack directory (index.fpcts + part_*.fpcts) without DEF/LEF parsing")
     p.add_argument("--upload-routing-pack", dest="upload_routing_pack", type=Path,
                    help="Upload pre-built routing pack directory (index.fprtg + part_*.fprtg) without DEF/LEF parsing")
+    p.add_argument("--upload-scan-pack", dest="upload_scan_pack", type=Path,
+                   help="Upload pre-built DAFPSCAN scan review pack directory (index.fpscan + part_*.fpscan) without DEF/LEF parsing")
     p.add_argument("--upload-net-route-pack", dest="upload_net_route_pack", type=Path,
                    help="Upload pre-built DAFPNET1 net-route pack directory (index.fpnet + chunks/*.fpnet) via CAS chunk dedup")
     p.add_argument("--upload-netlist-pack", "--upload-connectivity-pack", dest="upload_netlist_pack", type=Path,
@@ -1090,6 +1132,18 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Optional local EDA congestion dump (JSON/TSV/.gz from ICC2/FC or Innovus)")
     p.add_argument("--dry-run-routing-pack", dest="dry_run_routing_pack", type=Path,
                    help="Write extracted routing density pack index/parts locally into DIR and exit without HTTP upload")
+    p.add_argument("--scan-pack", dest="scan_pack", action=argparse.BooleanOptionalAction, default=True,
+                   help="Extract and upload DAFPSCAN OCC/DFT & Scan Chain review pack (default: enabled when Scan DEF / --scan-map / corporate resolver exists)")
+    p.add_argument("--scan-def", dest="scan_def_paths", nargs="*", type=Path, default=[],
+                   help="Optional standalone Scan DEF (.scandef / .scandef.gz / .def) paths containing SCANCHAINS")
+    p.add_argument("--scan-map", dest="scan_map", type=Path,
+                   help="Optional JSON mapping DFT/Scan elements (OCC/EDT/WBR/Lockup/SIB/PSE) and optional scan_defs")
+    p.add_argument("--occ-cluster-threshold", dest="occ_cluster_threshold", type=float, default=None,
+                   help="Optional OCC inter-cluster distance threshold in microns (default: max(20um, 5%% of die diagonal))")
+    p.add_argument("--use-corporate-scan-resolver", action="store_true",
+                   help="Require vwp.integration.corporate_floorplan.create_scan_resolver()")
+    p.add_argument("--dry-run-scan-pack", dest="dry_run_scan_pack", type=Path,
+                   help="Write extracted DAFPSCAN scan pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--net-route-pack", dest="net_route_pack", action=argparse.BooleanOptionalAction, default=True,
                    help="Extract and upload CDC-chunked DAFPNET1 data-route pack with cross-version CAS dedup (default: enabled)")
     p.add_argument("--net-route-include-clock", dest="net_route_include_clock", action="store_true", default=False,
@@ -1236,6 +1290,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.upload_pmk_pack
         or args.upload_cts_pack
         or args.upload_routing_pack
+        or args.upload_scan_pack
         or args.upload_net_route_pack
         or args.upload_netlist_pack
     )
@@ -1248,6 +1303,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_pmk_pack
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
+        or args.dry_run_scan_pack
         or args.dry_run_net_route_pack
         or args.dry_run_netlist_pack
     )
@@ -1274,6 +1330,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_pmk_pack
         or args.dry_run_cts_pack
         or args.dry_run_routing_pack
+        or args.dry_run_scan_pack
         or args.dry_run_net_route_pack
         or args.dry_run_netlist_pack
     ) and not args.def_path:
@@ -1291,6 +1348,7 @@ def main(argv: list[str] | None = None) -> int:
     built_pmk_pack: BuiltPmkPack | None = None
     built_cts_pack: BuiltCtsPack | None = None
     built_routing_pack: BuiltRoutingPack | None = None
+    built_scan_pack: BuiltScanPack | None = None
     built_net_route_pack: BuiltNetRoutePack | None = None
     built_netlist_pack: _BuiltUnifiedNetlistPack | None = None
     attachments_to_upload: list[tuple[str, str, str, str, bytes]] = []
@@ -1309,6 +1367,7 @@ def main(argv: list[str] | None = None) -> int:
                     built_pmk_pack,
                     built_cts_pack,
                     built_routing_pack,
+                    built_scan_pack,
                     built_net_route_pack,
                     built_netlist_pack,
                     bundle_atts,
@@ -1320,6 +1379,7 @@ def main(argv: list[str] | None = None) -> int:
                     want_pmk_pack=bool(args.pmk_pack and not args.upload_pmk_pack),
                     want_cts_pack=bool(args.cts_pack and not args.upload_cts_pack),
                     want_routing_pack=bool(args.routing_pack and not args.upload_routing_pack),
+                    want_scan_pack=bool(args.scan_pack and not args.upload_scan_pack),
                     want_net_route_pack=bool(args.net_route_pack and not args.upload_net_route_pack),
                     want_netlist_pack=bool(args.netlist_pack and not args.upload_netlist_pack),
                 )
@@ -1336,6 +1396,8 @@ def main(argv: list[str] | None = None) -> int:
                 built_cts_pack = _PACK_IO_BY_KEY["cts_pack"].load_dir(args.upload_cts_pack)
             if args.upload_routing_pack:
                 built_routing_pack = _PACK_IO_BY_KEY["routing_pack"].load_dir(args.upload_routing_pack)
+            if args.upload_scan_pack:
+                built_scan_pack = _PACK_IO_BY_KEY["scan_pack"].load_dir(args.upload_scan_pack)
             if args.upload_net_route_pack:
                 built_net_route_pack = _PACK_IO_BY_KEY["net_route_pack"].load_dir(args.upload_net_route_pack)
             if args.upload_netlist_pack:
@@ -1354,6 +1416,7 @@ def main(argv: list[str] | None = None) -> int:
             and built_pmk_pack is None
             and built_cts_pack is None
             and built_routing_pack is None
+            and built_scan_pack is None
             and built_net_route_pack is None
             and built_netlist_pack is None
             and not attachments_to_upload
@@ -1438,6 +1501,8 @@ def main(argv: list[str] | None = None) -> int:
             built_cts_pack = _PACK_IO_BY_KEY["cts_pack"].align_identity(built_cts_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_routing_pack is not None:
             built_routing_pack = _PACK_IO_BY_KEY["routing_pack"].align_identity(built_routing_pack, fp_ver=version_label_tag, design_stage=stage_key)
+        if built_scan_pack is not None:
+            built_scan_pack = _PACK_IO_BY_KEY["scan_pack"].align_identity(built_scan_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_net_route_pack is not None:
             built_net_route_pack = _PACK_IO_BY_KEY["net_route_pack"].align_identity(built_net_route_pack, fp_ver=version_label_tag, design_stage=stage_key)
         if built_netlist_pack is not None:
@@ -1819,6 +1884,55 @@ def main(argv: list[str] | None = None) -> int:
             )
             t_route_sec = round(t_route_sec + (time.perf_counter() - t_rtg_only0), 3)
 
+        want_scan_pack = bool(args.scan_pack or args.dry_run_scan_pack or args.scan_def_paths or args.scan_map or args.use_corporate_scan_resolver)
+        t_scan_sec = 0.0
+        if want_scan_pack:
+            scan_resolver = create_scan_resolver()
+            if args.use_corporate_scan_resolver and scan_resolver is None:
+                raise CorporateScanResolverNotConfigured(
+                    "Corporate scan resolver is not configured yet. Implement vwp/integration/corporate_floorplan.py:create_scan_resolver()."
+                )
+            for sdp in args.scan_def_paths:
+                if not sdp.is_file():
+                    print(f"Scan DEF file not found: {sdp}", file=sys.stderr)
+                    return 2
+            explicit_scan_specs = []
+            scan_map_defs: list[Path] = []
+            scan_src_tool: Any = "def"
+            if args.scan_map:
+                if not args.scan_map.is_file():
+                    print(f"Scan map JSON file not found: {args.scan_map}", file=sys.stderr)
+                    return 2
+                explicit_scan_specs, scan_map_defs, scan_src_tool = load_scan_map_file(args.scan_map)
+            t_scan0 = time.perf_counter()
+            total_def_ffs = (
+                int(built_cell_pack.index.totals.ff_count)
+                if built_cell_pack is not None
+                else (int(built_cell_name_pack.index.totals.ff_count) if built_cell_name_pack is not None else None)
+            )
+            built_scan_pack = extract_and_build_scan_pack(
+                def_path=args.def_path,
+                scene=prelim,
+                fp_ver=version_label_tag,
+                design_stage=stage_key,
+                lef_macros=lef_macros,
+                scan_def_paths=[*args.scan_def_paths, *scan_map_defs],
+                explicit_specs=explicit_scan_specs,
+                source_tool=scan_src_tool,
+                resolver=scan_resolver,
+                work_dir=args.def_path.parent,
+                project=project_s,
+                block=block_s,
+                net_ver=net_ver_s,
+                revision=revision_s,
+                layout=layout_s,
+                eco_num=eco_num_s,
+                cts_pack=built_cts_pack,
+                total_def_ff_count=total_def_ffs,
+                occ_threshold_um=args.occ_cluster_threshold,
+            )
+            t_scan_sec = round(time.perf_counter() - t_scan0, 3)
+
         t_total_extract_sec = round(time.perf_counter() - t_extract0, 3)
         accel_label = "rust" if get_rust_accel() is not None else "python"
         bench_metrics.update(
@@ -1826,6 +1940,7 @@ def main(argv: list[str] | None = None) -> int:
                 "net_route_and_routing_sec": t_route_sec,
                 **({"net_route_breakdown": net_route_timings} if net_route_timings else {}),
                 "cts_pack_sec": t_cts_sec,
+                "scan_pack_sec": t_scan_sec,
                 "total_extract_sec": t_total_extract_sec,
                 "workers": args.workers or min(16, os.cpu_count() or 1),
                 "accel": accel_label,
@@ -1889,6 +2004,7 @@ def main(argv: list[str] | None = None) -> int:
                 "pmk_pack": None,
                 "cts_pack": None,
                 "routing_pack": None,
+                "scan_pack": None,
                 "net_route_pack": None,
                 "attachments": [],
             }
@@ -1915,6 +2031,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("pmk_pack", "fppmk", built_pmk_pack, _pmk_pack_summary),
                 ("cts_pack", "fpcts", built_cts_pack, _cts_pack_summary),
                 ("routing_pack", "fprtg", built_routing_pack, _routing_pack_summary),
+                ("scan_pack", "fpscan", built_scan_pack, _scan_pack_summary),
             ):
                 if pack_obj is not None:
                     p_dir = bundle_dir / key
@@ -1981,6 +2098,7 @@ def main(argv: list[str] | None = None) -> int:
             (args.dry_run_pmk_pack, "pmk_pack", "fppmk", built_pmk_pack, _pmk_pack_summary),
             (args.dry_run_cts_pack, "cts_pack", "fpcts", built_cts_pack, _cts_pack_summary),
             (args.dry_run_routing_pack, "routing_pack", "fprtg", built_routing_pack, _routing_pack_summary),
+            (args.dry_run_scan_pack, "scan_pack", "fpscan", built_scan_pack, _scan_pack_summary),
         ):
             if target_dir:
                 target_dir.mkdir(parents=True, exist_ok=True)
@@ -2048,6 +2166,7 @@ def main(argv: list[str] | None = None) -> int:
             (built_pmk_pack, "pmk-pack", "fppmk", "_pmk", PMK_PACK_FORMAT_VERSION, "pmk_pack"),
             (built_cts_pack, "cts-pack", "fpcts", "_cts", CTS_PACK_FORMAT_VERSION, "cts_pack"),
             (built_routing_pack, "routing-pack", "fprtg", "_routing", ROUTING_PACK_FORMAT_VERSION, "routing_pack"),
+            (built_scan_pack, "scan-pack", "fpscan", "_scan", SCAN_PACK_FORMAT_VERSION, "scan_pack"),
         ):
             if pack_obj is not None:
                 rc = _upload_standard_pack(

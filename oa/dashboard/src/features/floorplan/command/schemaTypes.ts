@@ -9,6 +9,7 @@ import type { CellKindFilter } from '../cellNamePack'
 import type { PmkKind } from '../pmkPack'
 import type { InspectorTab } from '../FloorplanInspector'
 import type { CtsPanelTab } from '../CtsAnalyzerDock'
+import type { ScanElementKindFilter, ScanPanelTab } from '../scanPack'
 import type { BoundSourceTool, UserBoundType } from '../boundCommands'
 import type { SplitAxis } from '../splitLayout'
 import type { ViewerPresetApplyMode } from '../viewerPresets'
@@ -212,6 +213,43 @@ export type FloorplanAction =
     }
   | { type: 'cts.open_tab'; tab: CtsPanelTab; pane?: PaneTarget }
   | { type: 'cts.open_tree_split'; axis?: SplitAxis; graphMode?: 'hierarchy' | 'latency' | 'levels' | 'hist'; pane?: PaneTarget }
+
+  // ── A4b. Scan / DFT Review (Tier 0) ──
+  | {
+      type: 'scan.set_state'
+      enabled?: boolean
+      showOcc?: boolean
+      showOccClusters?: boolean
+      showOccCtsLinks?: boolean
+      showChains?: boolean
+      showLongHops?: boolean
+      showCrossMacroOnly?: boolean
+      showDftElements?: boolean
+      elementKind?: ScanElementKindFilter
+      partition?: string | null
+      selectedChainIds?: number[] | null
+      occClusterThresholdUm?: number
+      tab?: ScanPanelTab
+      pane?: PaneTarget
+    }
+  | {
+      type: 'scan.focus_occ_cluster'
+      clusterId?: number
+      occName?: string
+      thresholdUm?: number
+      minZoom?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'scan.focus_chain'
+      chainId?: number
+      chainName?: string
+      hopIndex?: number
+      mode?: 'chain' | 'worst_hop' | 'worst_cross_macro' | 'worst_detour'
+      minZoom?: number
+      pane?: PaneTarget
+    }
+  | { type: 'scan.open_tab'; tab: ScanPanelTab; pane?: PaneTarget }
 
   // ── A5. Tabs, Split Panes, Scope, UI, Presets, Tools (Tier 0) ──
   | { type: 'tabs.create'; title?: string }
@@ -609,6 +647,28 @@ export type FloorplanQuery =
   | { type: 'query.bounds_oob'; limit?: number }
   | { type: 'query.blockages'; includeDeleted?: boolean; kind?: BlockageKind; limit?: number }
   | { type: 'query.cts_details'; section?: 'summary' | 'longest_paths' | 'bounds' | 'skew_groups'; limit?: number; pane?: PaneTarget }
+  | { type: 'query.scan_summary'; pane?: PaneTarget }
+  | { type: 'query.scan_occ_clusters'; thresholdUm?: number; onlyClustered?: boolean; limit?: number; pane?: PaneTarget }
+  | {
+      type: 'query.scan_chains'
+      partition?: string
+      pattern?: string
+      sortBy?: 'wl_desc' | 'detour_desc' | 'cross_macro_desc' | 'long_hops_desc' | 'bits_desc' | 'bits_asc'
+      crossMacroOnly?: boolean
+      minDetour?: number
+      includeLongHops?: boolean
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'query.scan_elements'
+      kind?: ScanElementKindFilter
+      pattern?: string
+      sortBy?: 'pin_dist_desc' | 'cts_dist_desc' | 'intra_span_desc' | 'nnd_asc' | 'name'
+      inMacroChannelOnly?: boolean
+      limit?: number
+      pane?: PaneTarget
+    }
   | { type: 'query.net_routes_diff'; statusFilter?: 'all' | 'added' | 'modified' | 'removed'; pattern?: string; limit?: number; pane?: PaneTarget }
   | { type: 'query.net_route_info'; netName?: string; xUm?: number; yUm?: number; radiusUm?: number; layers?: string[]; pane?: PaneTarget }
   | {

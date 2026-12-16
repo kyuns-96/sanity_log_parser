@@ -23,6 +23,7 @@ import {
   VALID_BLOCKAGE_KINDS,
   VALID_HOTSPOT_MODES,
   VALID_PMK_KINDS,
+  VALID_SCAN_ELEMENT_KINDS,
   VALID_SPATIAL_SIDES,
   asBbox,
   asBoolean,
@@ -319,6 +320,86 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
       return {
         ok: true,
         value: { type, ...(section ? { section } : {}), ...(limit !== undefined ? { limit } : {}), ...(pane !== undefined ? { pane } : {}) },
+        errors: [],
+      }
+    }
+
+    case 'query.scan_summary':
+      return { ok: true, value: { type, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+
+    case 'query.scan_occ_clusters': {
+      const th = asFiniteNumber(raw.thresholdUm ?? raw.threshold_um)
+      const onlyClustered = typeof raw.onlyClustered === 'boolean' ? raw.onlyClustered : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(th !== undefined && th > 0 ? { thresholdUm: Math.max(1, Math.min(50_000, th)) } : {}),
+          ...(onlyClustered !== undefined ? { onlyClustered } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.scan_chains': {
+      const partition = asNonEmptyString(raw.partition, 160)
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      const sortBy =
+        raw.sortBy === 'wl_desc' ||
+        raw.sortBy === 'detour_desc' ||
+        raw.sortBy === 'cross_macro_desc' ||
+        raw.sortBy === 'long_hops_desc' ||
+        raw.sortBy === 'bits_desc' ||
+        raw.sortBy === 'bits_asc'
+          ? raw.sortBy
+          : undefined
+      const crossMacroOnly = typeof raw.crossMacroOnly === 'boolean' ? raw.crossMacroOnly : undefined
+      const minDetour = asFiniteNumber(raw.minDetour ?? raw.min_detour)
+      const includeLongHops = typeof raw.includeLongHops === 'boolean' ? raw.includeLongHops : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(partition ? { partition } : {}),
+          ...(pattern ? { pattern } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(crossMacroOnly !== undefined ? { crossMacroOnly } : {}),
+          ...(minDetour !== undefined && minDetour >= 1 ? { minDetour } : {}),
+          ...(includeLongHops !== undefined ? { includeLongHops } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.scan_elements': {
+      const kind = typeof raw.kind === 'string' && VALID_SCAN_ELEMENT_KINDS.has(raw.kind as import('../scanPack').ScanElementKindFilter)
+        ? (raw.kind as import('../scanPack').ScanElementKindFilter)
+        : undefined
+      const pattern = asNonEmptyString(raw.pattern, 200)
+      const sortBy =
+        raw.sortBy === 'pin_dist_desc' ||
+        raw.sortBy === 'cts_dist_desc' ||
+        raw.sortBy === 'intra_span_desc' ||
+        raw.sortBy === 'nnd_asc' ||
+        raw.sortBy === 'name'
+          ? raw.sortBy
+          : undefined
+      const inMacroChannelOnly = typeof raw.inMacroChannelOnly === 'boolean' ? raw.inMacroChannelOnly : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(kind ? { kind } : {}),
+          ...(pattern ? { pattern } : {}),
+          ...(sortBy ? { sortBy } : {}),
+          ...(inMacroChannelOnly !== undefined ? { inMacroChannelOnly } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
         errors: [],
       }
     }
@@ -686,6 +767,14 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'cts.focus_sink': return action.pattern ? `CTS Sink (${action.pattern})` : `CTS Sink (${action.mode})`
     case 'cts.open_tab': return `CTS ${action.tab} 탭`
     case 'cts.open_tree_split': return 'CTS Tree 분할 창 열기'
+    case 'scan.set_state':
+      if (action.enabled === false) return 'Scan 오버레이 끄기'
+      return `Scan 오버레이${action.occClusterThresholdUm ? ` (임계 ${action.occClusterThresholdUm}μm)` : ''}${action.partition ? ` · ${action.partition}` : ''}`
+    case 'scan.focus_occ_cluster':
+      return action.occName ? `OCC 포커스 (${action.occName})` : action.clusterId !== undefined && action.clusterId >= 0 ? `OCC 군집 #${action.clusterId + 1} 포커스` : 'OCC 군집 포커스'
+    case 'scan.focus_chain':
+      return action.chainName ? `Scan 체인 (${action.chainName})` : `Scan 체인 (${action.mode || 'chain'})`
+    case 'scan.open_tab': return `Scan ${action.tab} 탭`
     case 'tabs.create': return `새 탭${action.title ? ` '${action.title}'` : ''}`
     case 'tabs.select': return `탭 전환`
     case 'tabs.rename': return `탭 이름 '${action.title}'`

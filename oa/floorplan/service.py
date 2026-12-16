@@ -284,7 +284,7 @@ class ConfluencePublishOptionsInput(BaseModel):
 
 
 _INTERNAL_PACK_VIEW_REGEX = (
-    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|pmk_pack|cts_pack|routing_pack|net_route_pack|circuit_netlist_pack|circuit_sdc_pack|cas_chunk):"
+    r"^(?:[^:]+:)?(cell_pack|cell_name_pack|pin_pack|pmk_pack|cts_pack|routing_pack|scan_pack|net_route_pack|circuit_netlist_pack|circuit_sdc_pack|cas_chunk):"
 )
 
 
@@ -984,6 +984,7 @@ def get_workspace_overview(service: Any, project_id: UUID, block_id: UUID | None
                 "has_pmk_pack": bool(p.get("pmk_pack")),
                 "has_cts_pack": bool(p.get("cts_pack")),
                 "has_routing_pack": bool(p.get("routing_pack")),
+                "has_scan_pack": bool(p.get("scan_pack")),
                 "has_net_route_pack": bool(p.get("net_route_pack")),
                 "has_connectivity_pack": bool(p.get("connectivity_pack")),
                 "overall_verdict": rev.get("overall_verdict") or "PENDING",
@@ -1147,6 +1148,7 @@ def get_version_detail(
                 "pmk_pack": cp.get("pmk_pack"),
                 "cts_pack": cp.get("cts_pack"),
                 "routing_pack": cp.get("routing_pack"),
+                "scan_pack": cp.get("scan_pack"),
                 "net_route_pack": cp.get("net_route_pack"),
                 "connectivity_pack": cp.get("connectivity_pack"),
                 "overall_verdict": cmp_rev.get("overall_verdict") or "PENDING",
@@ -1301,6 +1303,7 @@ def get_version_detail(
                     "has_pmk_pack": bool(sp.get("pmk_pack")),
                     "has_cts_pack": bool(sp.get("cts_pack")),
                     "has_routing_pack": bool(sp.get("routing_pack")),
+                    "has_scan_pack": bool(sp.get("scan_pack")),
                     "has_net_route_pack": bool(sp.get("net_route_pack")),
                     "has_connectivity_pack": bool(sp.get("connectivity_pack")),
                     "linked_area_upload_id": sp.get("linked_area_upload_id"),
@@ -1377,6 +1380,7 @@ def get_version_detail(
             "pmk_pack": p.get("pmk_pack"),
             "cts_pack": p.get("cts_pack"),
             "routing_pack": p.get("routing_pack"),
+            "scan_pack": p.get("scan_pack"),
             "net_route_pack": p.get("net_route_pack"),
             "connectivity_pack": _resolve_unified_netlist_pack_summary(conn, schema, fp_row),
             "sibling_steps": sibling_steps,

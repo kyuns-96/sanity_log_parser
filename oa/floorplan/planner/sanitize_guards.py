@@ -13,6 +13,7 @@ from .catalog import (
     ALLOWED_ORIENTS,
     ALLOWED_PMK_KINDS,
     ALLOWED_QUERY_TYPES,
+    ALLOWED_SCAN_ELEMENT_KINDS,
     ALLOWED_SPATIAL_SIDES,
     ALLOWED_TOP_ACTION_TYPES,
     ALLOWED_TOP_AUTOFIT_AXES,
@@ -543,6 +544,48 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         if raw.get("section") in ("summary", "longest_paths", "bounds", "skew_groups"):
             out["section"] = raw["section"]
         return out
+    if qtype == "query.scan_summary":
+        return out
+    if qtype == "query.scan_occ_clusters":
+        th = _coerce_num(raw.get("thresholdUm") if raw.get("thresholdUm") is not None else raw.get("threshold_um"))
+        if th is not None and _is_finite_num(th) and th > 0:
+            out["thresholdUm"] = round(max(1.0, min(50_000.0, float(th))), 2)
+        oc = _coerce_bool(raw.get("onlyClustered") if raw.get("onlyClustered") is not None else raw.get("only_clustered"))
+        if oc is not None:
+            out["onlyClustered"] = oc
+        return out
+    if qtype == "query.scan_chains":
+        pv = _clean_str(raw.get("partition"), 160)
+        if pv:
+            out["partition"] = pv
+        pat = _clean_str(raw.get("pattern"), 200)
+        if pat:
+            out["pattern"] = pat
+        if raw.get("sortBy") in ("wl_desc", "detour_desc", "cross_macro_desc", "long_hops_desc", "bits_desc", "bits_asc"):
+            out["sortBy"] = raw["sortBy"]
+        cmo = _coerce_bool(raw.get("crossMacroOnly") if raw.get("crossMacroOnly") is not None else raw.get("cross_macro_only"))
+        if cmo is not None:
+            out["crossMacroOnly"] = cmo
+        md = _coerce_num(raw.get("minDetour") if raw.get("minDetour") is not None else raw.get("min_detour"))
+        if md is not None and _is_finite_num(md) and md >= 1.0:
+            out["minDetour"] = round(float(md), 2)
+        ilh = _coerce_bool(raw.get("includeLongHops") if raw.get("includeLongHops") is not None else raw.get("include_long_hops"))
+        if ilh is not None:
+            out["includeLongHops"] = ilh
+        return out
+    if qtype == "query.scan_elements":
+        ek = raw.get("kind")
+        if isinstance(ek, str) and ek.strip().lower() in ALLOWED_SCAN_ELEMENT_KINDS:
+            out["kind"] = ek.strip().lower()
+        pat = _clean_str(raw.get("pattern"), 200)
+        if pat:
+            out["pattern"] = pat
+        if raw.get("sortBy") in ("pin_dist_desc", "cts_dist_desc", "intra_span_desc", "nnd_asc", "name"):
+            out["sortBy"] = raw["sortBy"]
+        imc = _coerce_bool(raw.get("inMacroChannelOnly") if raw.get("inMacroChannelOnly") is not None else raw.get("in_macro_channel_only"))
+        if imc is not None:
+            out["inMacroChannelOnly"] = imc
+        return out
     if qtype == "query.pmk":
         _pmk_alias = {
             "ls": "ls", "level_shifter": "ls", "levelshifter": "ls", "레벨시프터": "ls",
@@ -739,6 +782,7 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
     workspace = context_digest.get("workspace") if isinstance(context_digest.get("workspace"), dict) else {}
 
     has_cts = avail.get("has_cts_pack")
+    has_scan = avail.get("has_scan_pack")
     has_routing = avail.get("has_routing_pack")
     has_pins = avail.get("has_pin_pack")
     has_pmk = avail.get("has_pmk_pack")
@@ -770,6 +814,30 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
                 "unsupported": {
                     "reason_code": "data_not_loaded",
                     "missing_requirement": "CTS 팩(DAFPCTS1)이 현재 버전에 업로드되지 않았습니다.",
+                    "alternatives": [
+                        {"label": "Cell Density 히트맵 보기", "prompt": "Cell Density 히트맵 켜줘"},
+                    ],
+                },
+            }
+        if has_scan is False and atype in {"scan.focus_occ_cluster", "scan.focus_chain", "scan.open_tab"}:
+            return {
+                "mode": "unsupported",
+                "reply": "현재 버전에 Scan 팩(DAFPSCAN)이 로드되지 않아 Scan/OCC 분석을 실행할 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "Scan 팩(DAFPSCAN)이 현재 버전에 업로드되지 않았습니다.",
+                    "alternatives": [
+                        {"label": "Cell Density 히트맵 보기", "prompt": "Cell Density 히트맵 켜줘"},
+                    ],
+                },
+            }
+        if has_scan is False and atype == "scan.set_state" and act.get("enabled") is not False:
+            return {
+                "mode": "unsupported",
+                "reply": "현재 버전에 Scan 팩(DAFPSCAN)이 없어 Scan 오버레이를 켤 수 없습니다.",
+                "unsupported": {
+                    "reason_code": "data_not_loaded",
+                    "missing_requirement": "Scan 팩(DAFPSCAN)이 현재 버전에 업로드되지 않았습니다.",
                     "alternatives": [
                         {"label": "Cell Density 히트맵 보기", "prompt": "Cell Density 히트맵 켜줘"},
                     ],

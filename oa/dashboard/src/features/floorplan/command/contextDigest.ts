@@ -108,6 +108,30 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       has_net_route_pack: Boolean(focusedPane?.hasNetRoutePack),
       has_connectivity_pack: Boolean(focusedPane?.hasConnectivityPack),
       has_cts_pack: Boolean(focusedPane?.ctsPackStore),
+      has_scan_pack: Boolean(focusedPane?.hasScanPack || focusedPane?.scanPackStore),
+      scan_summary: focusedPane?.scanPackStore
+        ? (() => {
+            const st = focusedPane.scanPackStore!
+            const occ = st.getOccAnalysis(focusedPane.scanView?.occClusterThresholdUm).summary
+            const t = st.index.totals
+            return {
+              source_tool: st.index.source_tool,
+              has_scan_def: st.index.has_scan_def,
+              occ_count: occ.occ_count,
+              occ_cluster_count: occ.cluster_count,
+              occ_clustered_count: occ.clustered_occ_count,
+              occ_threshold_um: occ.default_threshold_um,
+              chain_count: t.chain_count,
+              mean_detour_ratio: t.mean_detour_ratio,
+              total_cross_macro_hops: t.total_cross_macro_hops,
+              total_long_hops: t.total_long_hops,
+              edt_count: t.edt_count,
+              wbr_count: t.wbr_count,
+              lockup_count: t.lockup_count,
+              overlay_enabled: Boolean(focusedPane.scanView?.enabled),
+            }
+          })()
+        : null,
       has_routing_pack: Boolean(focusedPane?.hasRoutingPack || focusedPane?.routingPackStore),
       has_vt_data: Boolean(auxState?.hasVtData),
       has_drive_data: Boolean(auxState?.hasDriveData),

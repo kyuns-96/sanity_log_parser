@@ -4,6 +4,8 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from './CtsAnalyzerDock'
+import { ScanAnalyzerDock } from './ScanAnalyzerDock'
+import { DEFAULT_SCAN_VIEW_STATE, type ScanPackStore, type ScanPanelTab, type ScanViewState } from './scanPack'
 import { VtTargetControl, useVtTargetEditor } from './VtTargetEditor'
 import { computeClockLongestPaths } from './canvas/ctsLongestPath'
 import { CtsTargetClockPickerBody } from './canvas/CtsTargetClockMenu'
@@ -81,7 +83,7 @@ import {
   type PmkViewState,
 } from './pmkPack'
 
-export type InspectorTab = 'layout' | 'cts' | 'metrics' | 'review'
+export type InspectorTab = 'layout' | 'cts' | 'scan' | 'metrics' | 'review'
 
 interface FloorplanInspectorProps {
   scene: FloorplanScene | null
@@ -96,6 +98,14 @@ interface FloorplanInspectorProps {
   ctsPackLoading?: boolean
   ctsView?: CtsViewState
   onCtsViewChange?: (next: CtsViewState) => void
+  scanPackStore?: ScanPackStore | null
+  scanPackLoading?: boolean
+  scanView?: ScanViewState
+  onScanViewChange?: (patch: Partial<ScanViewState> | ((prev: ScanViewState) => ScanViewState)) => void
+  scanPanelTab?: ScanPanelTab
+  onScanPanelTabChange?: (next: ScanPanelTab) => void
+  onFocusScanBbox?: (bbox: [number, number, number, number], padFactor?: number) => void
+  onFocusScanPoint?: (xUm: number, yUm: number, minZoom?: number) => void
   pmkPackStore?: PmkPackStore | null
   pmkPackSummary?: PmkPackSummary | null
   pmkPackLoading?: boolean
@@ -329,6 +339,14 @@ export function FloorplanInspector({
   ctsPackLoading = false,
   ctsView,
   onCtsViewChange,
+  scanPackStore = null,
+  scanPackLoading = false,
+  scanView = DEFAULT_SCAN_VIEW_STATE,
+  onScanViewChange,
+  scanPanelTab: scanPanelTabProp = 'occ',
+  onScanPanelTabChange,
+  onFocusScanBbox,
+  onFocusScanPoint,
   pmkPackStore = null,
   pmkPackSummary = null,
   pmkPackLoading = false,
@@ -1134,6 +1152,24 @@ export function FloorplanInspector({
           <span className="fp-tab-label">
             {((ctsPackLoading && !ctsPackStore) || pendingTab === 'cts') && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
             CTS · Clock{ctsPackStore ? ` (${ctsPackStore.index.totals.clock_count})` : ''}
+          </span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'scan'}
+          onClick={() => {
+            onCancelViewTransition?.()
+            setPendingTab(null)
+            setTab('scan')
+            if (scanPackStore && !scanView.enabled && onScanViewChange) {
+              onScanViewChange({ enabled: true })
+            }
+          }}
+        >
+          <span className="fp-tab-label">
+            {scanPackLoading && !scanPackStore && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
+            Scan{scanPackStore ? ` (${scanPackStore.index.totals.occ_count || scanPackStore.index.totals.chain_count})` : ''}
           </span>
         </button>
         <button
@@ -2482,6 +2518,21 @@ export function FloorplanInspector({
             )}
           </div>
         )
+      )}
+
+      {tab === 'scan' && (
+        <div className="fp-tab-body">
+          <ScanAnalyzerDock
+            scanPackStore={scanPackStore}
+            loading={scanPackLoading}
+            scanView={scanView}
+            activeTab={scanPanelTabProp}
+            onTabChange={next => onScanPanelTabChange?.(next)}
+            onChangeScanView={patch => onScanViewChange?.(patch)}
+            onFocusBbox={(bbox, pad) => onFocusScanBbox?.(bbox, pad)}
+            onFocusPoint={(x, y, mz) => onFocusScanPoint?.(x, y, mz)}
+          />
+        </div>
       )}
 
       {tab === 'metrics' && (

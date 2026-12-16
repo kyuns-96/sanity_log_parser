@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (111 Actions / 29 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (115 Actions / 33 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -101,6 +101,12 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `cts.open_tab` — CTS 우측 독 탭 전환 (`tab: "overview"|"sinks"|"tree"`)
 - `cts.open_tree_split` — 분할 창에 CTS 클럭 트리 뷰 열기 (`axis?: "row"|"col"`, `graphMode?: "hierarchy"|"latency"|"levels"|"hist"`)
 
+### A4b. Scan / DFT Review (4)
+- `scan.set_state` — Scan/DFT(`DAFPSCAN`) 오버레이 제어 (`enabled?`, `showOcc?`, `showOccClusters?`, `showOccCtsLinks?`, `showChains?`, `showLongHops?`, `showCrossMacroOnly?`, `showDftElements?`, `elementKind?`, `partition?`, `selectedChainIds?`, `occClusterThresholdUm?`, `tab?: "occ"|"chains"|"elements"`)
+- `scan.focus_occ_cluster` — 특정 OCC 군집(`clusterId`) 또는 OCC 인스턴스(`occName`)·전체 OCC 영역으로 확대 포커스 (`thresholdUm?`, `minZoom?`)
+- `scan.focus_chain` — 특정 Scan 체인(`chainId`/`chainName`) 또는 최악 Macro 횡단·장거리 홉(`mode?: "chain"|"worst_hop"|"worst_cross_macro"|"worst_detour"`, `hopIndex?`, `minZoom?`) 포커스
+- `scan.open_tab` — 우측 Inspector의 Scan 탭(`tab: "occ"|"chains"|"elements"`) 열기 및 오버레이 활성화
+
 ### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·PT·도구·캡처 (29)
 - 탭(5): `tabs.create`, `tabs.select`, `tabs.rename`, `tabs.close`, `tabs.reorder`
 - 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree` / `top_bus`), `split.set_ratio` (`0.2..0.8`)
@@ -127,9 +133,9 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - AHB & Data-path(2): `ahb.manage` (T1 — `auto_detect|add|remove|clear`), `datapath.manage` (T1 — `add|remove|clear`)
 - 저장 & 외부 발행(3): `review.save` **(Tier 2)**, `proposal.save` **(Tier 2)**, `confluence.open` (T0 — 대화상자 열기 전용)
 
-### Review 조회 툴 (29 Queries)
+### Review 조회 툴 (33 Queries)
 - 통합 EDA 조회(3): `get_cells`, `get_nets`, `get_pins`
-- 도면·분석·메타 조회(26): `query.context`, `query.macros`, `query.modules`, `query.pmk` (`types?`, `pattern?`, `bbox?`, `limit?` — Low-Power PMK 셀 타입별 요약·인스턴스 조회), `query.cts_clocks`, `query.cts_sinks` (`clock?`, `pattern?`, `status?`, `sortBy?`, `limit?`), `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`), `query.bounds_oob`, `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.net_route_info` (`netName?`, `xUm?`, `yUm?`, `radiusUm?`, `layers?` — 특정 넷 또는 좌표 최근접 와이어의 길이·NDR·VIA·레이어별 분포 조회), `query.flylines` (`targets?`, `mode?: "through_combi"|"direct_1hop"|"multi_hop"`, `direction?: "both"|"fanin"|"fanout"`, `maxFanout?`, `maxDepth?`, `bundleByModule?`, `minDistanceUm?`, `limit?` — Memory/FF/Latch/Combi/Port 기준 Data Flyline 연결 조회), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.ppa_deltas`, `query.ppa_triage`, `query.ppa_tracking`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`, `query.placement_brief`
+- 도면·분석·메타 조회(30): `query.context`, `query.macros`, `query.modules`, `query.pmk` (`types?`, `pattern?`, `bbox?`, `limit?` — Low-Power PMK 셀 타입별 요약·인스턴스 조회), `query.cts_clocks`, `query.cts_sinks` (`clock?`, `pattern?`, `status?`, `sortBy?`, `limit?`), `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.scan_summary` (OCC 군집·Scan Chain·EDT/WBR/Lockup KPI 요약), `query.scan_occ_clusters` (`thresholdUm?`, `onlyClustered?`, `limit?` — 임계 거리별 OCC 군집·쌍별 거리 조회), `query.scan_chains` (`partition?`, `pattern?`, `sortBy?`, `crossMacroOnly?`, `minDetour?`, `includeLongHops?`, `limit?` — Scan 체인 WL/Detour/Macro 횡단·이상 홉 조회), `query.scan_elements` (`kind?`, `pattern?`, `sortBy?`, `inMacroChannelOnly?`, `limit?` — OCC/EDT/WBR/Lockup/SIB/PSE 조회), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`), `query.bounds_oob`, `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.net_route_info` (`netName?`, `xUm?`, `yUm?`, `radiusUm?`, `layers?` — 특정 넷 또는 좌표 최근접 와이어의 길이·NDR·VIA·레이어별 분포 조회), `query.flylines` (`targets?`, `mode?: "through_combi"|"direct_1hop"|"multi_hop"`, `direction?: "both"|"fanin"|"fanout"`, `maxFanout?`, `maxDepth?`, `bundleByModule?`, `minDistanceUm?`, `limit?` — Memory/FF/Latch/Combi/Port 기준 Data Flyline 연결 조회), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.ppa_deltas`, `query.ppa_triage`, `query.ppa_tracking`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`, `query.placement_brief`
 
 ---
 
@@ -139,6 +145,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (4)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`
+- 2026-12-16: Floorplan Scan / DFT Review(`DAFPSCAN` v1) 추가(`common/floorplan/scan_resolver.py`, `scan_def_parser.py`, `scan_pack.py`, `scan_extractor.py`, `vwp/integration/corporate_floorplan.py:create_scan_resolver`, `vwp/floorplan/cli.py --scan-def/--scan-map/--use-corporate-scan-resolver`, `POST /api/area-power/floorplans/scan-pack`, `scanPack.ts`, `ScanAnalyzerDock.tsx`, `FloorplanScanOverlaySvg.tsx`): 다중 OCC Controller 간 공간 군집(실시간 임계 거리 슬라이더·경고 링·CTS 도메인 거리), 별도 Scan DEF(`SCANCHAINS`) 기반 체인 Flyline·Detour Ratio(Reorder 품질)·Hard Macro 횡단·장거리 이상 홉·Bit Balance, 사내 `FloorplanScanResolver` 태깅 기반 EDT/WBR/Lockup/SIB/PSE 배치를 지원한다. Tier 0 액션 `scan.set_state`·`scan.focus_occ_cluster`·`scan.focus_chain`·`scan.open_tab`과 조회 `query.scan_summary`·`query.scan_occ_clusters`·`query.scan_chains`·`query.scan_elements`, Inspector `'scan'` 탭, `context_digest.available_data.has_scan_pack`/`scan_summary`, 서버/클라이언트 capability 가드를 JSON 카탈로그·TS 스키마/엔진·Python 플래너에 100% 동기화했다.
 - 2026-12-15: Floorplan 리뷰 툴바의 `표시 ▾`와 `분석 보기 ▾`를 단일 `보기 ▾` 팝오버(`레이어 · 분석` / `뷰 프리셋` 탭)로 통합했다. 왼쪽 열은 색상 기준과 단일 선택 Heatmap(기존 중복이던 Routing Density와 `밀도 증감 (비교 대상 대비)` 포함), 오른쪽 열은 표시 레이어와 분석 오버레이(Data Routes · Data Flyline · 물리 핀 · CTS · PT Timing)다. UI 배치만 바뀌었고 상태 키(`densityMap`·`densityDeltaOn`·`layers`·오버레이 토글)와 상호 배타 규칙은 그대로이므로 액션/쿼리 ID·JSON 카탈로그·TS/Python 스키마·`context_digest` 변경은 없다.
 - 2026-12-15: Floorplan Data Flyline과 Circuit Netlist 업로드를 단일 **CDC/CAS 통합 Netlist Pack (`DAFPNETL` v2)**으로 통합하고 중복 `DAFPCON1` 팩 제거(`common/circuit/netlist_pack.py`, `def_netlist_extractor.py`, `flyline_query.py`, `vwp/circuit/cli.py --def`, `vwp/floorplan/cli.py --netlist-pack`, `POST /api/area-power/circuit/chunks/batch`, `oa/floorplan/service.py`). Verilog와 DEF 모두 ECO 증분 CAS 중복 제거를 공유하며, OA의 GCA Schematic과 Floorplan Data Flyline이 단일 캐시된 `NetlistGraph`를 공용 사용한다.
 - 2026-12-15: Floorplan Low-Power PMK 셀(`DAFPPMK1` v1) 직교 분류·오버레이 추가(`classifier.py:CellClassification.pmk_kind`, `pmk_pack.py`, `pmkPack.ts`, `canvas/pmkOverlay.ts`): PMK 셀은 기존 STD 셀 집계/면적/밀도/`DAFPCELL`/`DAFPNAME`에 그대로 포함되며, 사내 VWP 어댑터(`create_cell_classifier()`)가 공정별 규칙으로 7종(`ls`/`els`/`iso`/`aon`/`ret`/`psw`/`other`)을 태깅하면 Floorplan 리뷰에서 Low-Power 검토 시에만 on-demand로 로드·시각화한다. AI 커맨드 `pmk.set_state` 및 조회 `query.pmk`와 `context_digest.available_data.has_pmk_pack`/`pmk_summary`·`active_view.pmk`를 JSON 카탈로그·TS 스키마/엔진·Python 플래너에 100% 동기화했다.

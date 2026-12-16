@@ -6,6 +6,7 @@ import type { CtsColorMode, CtsRouteColorMode } from '../ctsPack'
 import type { CellKindFilter } from '../cellNamePack'
 import type { InspectorTab } from '../FloorplanInspector'
 import type { CtsPanelTab } from '../CtsAnalyzerDock'
+import type { ScanElementKindFilter, ScanPanelTab } from '../scanPack'
 import type { SplitAxis } from '../splitLayout'
 import type { ViewerPresetApplyMode } from '../viewerPresets'
 import type {
@@ -42,6 +43,8 @@ import {
   VALID_LAYERS,
   VALID_PRESET_MODES,
   VALID_PT_ACTIONS,
+  VALID_SCAN_ELEMENT_KINDS,
+  VALID_SCAN_PANEL_TABS,
   VALID_SPATIAL_SIDES,
   VALID_TOOLS,
   VALID_VT_FILTER_MODES,
@@ -702,6 +705,88 @@ export function validateViewCategoryAction(
         },
         errors: [],
       }
+    }
+
+    case 'scan.set_state': {
+      const out: Extract<FloorplanAction, { type: 'scan.set_state' }> = { type }
+      if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled
+      if (typeof raw.showOcc === 'boolean') out.showOcc = raw.showOcc
+      if (typeof raw.showOccClusters === 'boolean') out.showOccClusters = raw.showOccClusters
+      if (typeof raw.showOccCtsLinks === 'boolean') out.showOccCtsLinks = raw.showOccCtsLinks
+      if (typeof raw.showChains === 'boolean') out.showChains = raw.showChains
+      if (typeof raw.showLongHops === 'boolean') out.showLongHops = raw.showLongHops
+      if (typeof raw.showCrossMacroOnly === 'boolean') out.showCrossMacroOnly = raw.showCrossMacroOnly
+      if (typeof raw.showDftElements === 'boolean') out.showDftElements = raw.showDftElements
+      if (typeof raw.elementKind === 'string' && VALID_SCAN_ELEMENT_KINDS.has(raw.elementKind as ScanElementKindFilter)) {
+        out.elementKind = raw.elementKind as ScanElementKindFilter
+      }
+      if (raw.partition === null) out.partition = null
+      else if (asNonEmptyString(raw.partition, 160)) out.partition = asNonEmptyString(raw.partition, 160)
+      if (raw.selectedChainIds === null) out.selectedChainIds = null
+      else if (Array.isArray(raw.selectedChainIds)) {
+        const ids = raw.selectedChainIds
+          .slice(0, 128)
+          .map(v => asFiniteNumber(v))
+          .filter((v): v is number => v !== undefined && v >= 0)
+          .map(v => Math.trunc(v))
+        out.selectedChainIds = Array.from(new Set(ids))
+      }
+      const th = asFiniteNumber(raw.occClusterThresholdUm ?? raw.thresholdUm)
+      if (th !== undefined && th > 0) out.occClusterThresholdUm = Math.max(1, Math.min(50_000, th))
+      if (typeof raw.tab === 'string' && VALID_SCAN_PANEL_TABS.has(raw.tab as ScanPanelTab)) {
+        out.tab = raw.tab as ScanPanelTab
+      }
+      if (pane !== undefined) out.pane = pane
+      return { ok: true, value: out, errors: [] }
+    }
+
+    case 'scan.focus_occ_cluster': {
+      const clusterId = asFiniteNumber(raw.clusterId ?? raw.cluster_id)
+      const occName = asNonEmptyString(raw.occName ?? raw.occ_name ?? raw.name, 200)
+      const thresholdUm = asFiniteNumber(raw.thresholdUm ?? raw.occClusterThresholdUm)
+      const minZoom = asFiniteNumber(raw.minZoom)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(clusterId !== undefined ? { clusterId: Math.max(-1, Math.trunc(clusterId)) } : {}),
+          ...(occName ? { occName } : {}),
+          ...(thresholdUm !== undefined && thresholdUm > 0 ? { thresholdUm: Math.max(1, Math.min(50_000, thresholdUm)) } : {}),
+          ...(minZoom !== undefined ? { minZoom: Math.max(0.5, Math.min(1_000_000, minZoom)) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'scan.focus_chain': {
+      const chainId = asFiniteNumber(raw.chainId ?? raw.chain_id)
+      const chainName = asNonEmptyString(raw.chainName ?? raw.chain_name ?? raw.name, 200)
+      const hopIndex = asFiniteNumber(raw.hopIndex ?? raw.hop_index)
+      const mode = raw.mode === 'chain' || raw.mode === 'worst_hop' || raw.mode === 'worst_cross_macro' || raw.mode === 'worst_detour'
+        ? raw.mode
+        : undefined
+      const minZoom = asFiniteNumber(raw.minZoom)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(chainId !== undefined && chainId >= 0 ? { chainId: Math.trunc(chainId) } : {}),
+          ...(chainName ? { chainName } : {}),
+          ...(hopIndex !== undefined && hopIndex >= 0 ? { hopIndex: Math.trunc(hopIndex) } : {}),
+          ...(mode ? { mode } : (!chainId && !chainName ? { mode: 'worst_cross_macro' as const } : {})),
+          ...(minZoom !== undefined ? { minZoom: Math.max(0.5, Math.min(1_000_000, minZoom)) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'scan.open_tab': {
+      const tab: ScanPanelTab = typeof raw.tab === 'string' && VALID_SCAN_PANEL_TABS.has(raw.tab as ScanPanelTab)
+        ? (raw.tab as ScanPanelTab)
+        : 'occ'
+      return { ok: true, value: { type, tab, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
     }
 
     case 'tabs.create': {

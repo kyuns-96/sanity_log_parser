@@ -60,6 +60,9 @@ from common.floorplan import (
     ROUTING_ARTIFACT_TYPE_INDEX,
     ROUTING_ARTIFACT_TYPE_PART,
     ROUTING_PACK_FORMAT_VERSION,
+    SCAN_ARTIFACT_TYPE_INDEX,
+    SCAN_ARTIFACT_TYPE_PART,
+    SCAN_PACK_FORMAT_VERSION,
     decode_cell_name_index_artifact,
     decode_cts_index_artifact,
     decode_index_artifact,
@@ -67,6 +70,7 @@ from common.floorplan import (
     decode_pin_index_artifact,
     decode_pmk_index_artifact,
     decode_routing_index_artifact,
+    decode_scan_index_artifact,
     find_cas_artifact_parts,
     find_existing_cas_chunks,
     prune_unreferenced_cas_chunks,
@@ -81,6 +85,7 @@ from common.floorplan import (
     unpack_pin_frame,
     unpack_pmk_frame,
     unpack_routing_frame,
+    unpack_scan_frame,
 )
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     TEMP_RECORD_TYPE,
@@ -242,13 +247,21 @@ def is_routing_pack_enabled() -> bool:
     return _env_flag_enabled("FLOORPLAN_ROUTING_PACK")
 
 
+class FloorplanScanPackInput(_StandardPackInputBase):
+    format_version: Literal[1] = SCAN_PACK_FORMAT_VERSION
+
+
+def is_scan_pack_enabled() -> bool:
+    return _env_flag_enabled("FLOORPLAN_SCAN_PACK")
+
+
 class FloorplanCasMissingInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack"] = "net_route"
+    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack", "scan_pack"] = "net_route"
     sha256s: list[str] = Field(default_factory=list, max_length=100_000)
 
 
 class FloorplanCasBatchInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack"] = "net_route"
+    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack", "scan_pack"] = "net_route"
 
 
 class FloorplanNetRoutePackInput(_VersionScopeBase):
@@ -406,6 +419,7 @@ def ingest_floorplan(
         existing_pmk = (existing_fp["payload"] or {}).get("pmk_pack") if (existing_fp and art["deduplicated"]) else None
         existing_cts = (existing_fp["payload"] or {}).get("cts_pack") if (existing_fp and art["deduplicated"]) else None
         existing_rtg = (existing_fp["payload"] or {}).get("routing_pack") if (existing_fp and art["deduplicated"]) else None
+        existing_scan = (existing_fp["payload"] or {}).get("scan_pack") if (existing_fp and art["deduplicated"]) else None
         existing_nrp = (existing_fp["payload"] or {}).get("net_route_pack") if (existing_fp and art["deduplicated"]) else None
         step_kpi = compute_scene_step_kpi(scene_payload, cell_pack=existing_cp, cts_pack=existing_cts)
         if isinstance(existing_cnp, dict):
@@ -434,6 +448,14 @@ def ingest_floorplan(
                 routing_mean_pct=float(existing_rtg.get("mean_pct") or 0.0),
                 routing_hotspot_bins=int(existing_rtg.get("hotspot_bins") or 0),
                 routing_overflow_bins=int(existing_rtg.get("overflow_bins") or 0),
+            )
+        if isinstance(existing_scan, dict):
+            step_kpi.update(
+                has_scan_pack=True,
+                scan_occ_count=int(existing_scan.get("occ_count") or 0),
+                scan_occ_cluster_count=int(existing_scan.get("occ_cluster_count") or 0),
+                scan_chain_count=int(existing_scan.get("chain_count") or 0),
+                scan_cross_macro_hops=int(existing_scan.get("total_cross_macro_hops") or 0),
             )
         rec_payload = {
             "fp_ver": fp_ver_tag,
@@ -471,6 +493,7 @@ def ingest_floorplan(
             "pmk_pack": existing_pmk,
             "cts_pack": existing_cts,
             "routing_pack": existing_rtg,
+            "scan_pack": existing_scan,
             "net_route_pack": existing_nrp,
             "step_kpi": step_kpi,
         }
@@ -1429,6 +1452,37 @@ def _routing_pack_extra_and_kpi(parsed_index: Any, _base: dict[str, Any]) -> tup
     return extra, kpi
 
 
+def _scan_pack_extra_and_kpi(parsed_index: Any, _base: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    t = parsed_index.totals
+    extra = {
+        "source_tool": parsed_index.source_tool,
+        "has_scan_def": bool(parsed_index.has_scan_def),
+        "occ_count": int(t.occ_count),
+        "occ_cluster_count": int(t.occ_cluster_count),
+        "occ_clustered_count": int(t.occ_clustered_count),
+        "edt_count": int(t.edt_count),
+        "wbr_count": int(t.wbr_count),
+        "lockup_count": int(t.lockup_count),
+        "chain_count": int(t.chain_count),
+        "partition_count": int(t.partition_count),
+        "total_scan_ffs": int(t.total_scan_ffs),
+        "total_scan_bits": int(t.total_scan_bits),
+        "total_wirelength_um": float(t.total_wirelength_um),
+        "mean_detour_ratio": float(t.mean_detour_ratio),
+        "total_long_hops": int(t.total_long_hops),
+        "total_cross_macro_hops": int(t.total_cross_macro_hops),
+        "imbalance_pct": float(t.imbalance_pct),
+    }
+    kpi = {
+        "has_scan_pack": True,
+        "scan_occ_count": int(t.occ_count),
+        "scan_occ_cluster_count": int(t.occ_cluster_count),
+        "scan_chain_count": int(t.chain_count),
+        "scan_cross_macro_hops": int(t.total_cross_macro_hops),
+    }
+    return extra, kpi
+
+
 _CELL_PACK_SPEC = _StandardPackIngestSpec(
     is_enabled=lambda: is_cell_pack_enabled(),
     disabled_code="cell_pack_disabled",
@@ -1532,6 +1586,23 @@ _ROUTING_PACK_SPEC = _StandardPackIngestSpec(
     payload_key="routing_pack",
     build_extra_summary_and_kpi=_routing_pack_extra_and_kpi,
 )
+_SCAN_PACK_SPEC = _StandardPackIngestSpec(
+    is_enabled=lambda: is_scan_pack_enabled(),
+    disabled_code="scan_pack_disabled",
+    unpack_frame=lambda b: unpack_scan_frame(b),
+    part_frame_type=SCAN_ARTIFACT_TYPE_PART,
+    index_frame_type=SCAN_ARTIFACT_TYPE_INDEX,
+    decode_index=lambda b: decode_scan_index_artifact(b),
+    pack_prefix="scan_pack",
+    artifact_kind="placement",
+    label="Scan pack",
+    label_lower="scan pack",
+    title_prefix="Scan review pack",
+    invalid_code="invalid_scan_pack",
+    incomplete_code="scan_pack_incomplete",
+    payload_key="scan_pack",
+    build_extra_summary_and_kpi=_scan_pack_extra_and_kpi,
+)
 
 
 def ingest_floorplan_cell_pack(
@@ -1605,6 +1676,18 @@ def ingest_floorplan_routing_pack(
     return _ingest_standard_floorplan_pack(_ROUTING_PACK_SPEC, db, settings, raw_bytes, filename, body, actor)
 
 
+def ingest_floorplan_scan_pack(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: FloorplanScanPackInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Validate and persist one `DAFPSCAN` v1 part or index artifact, activating atomically on index arrival."""
+    return _ingest_standard_floorplan_pack(_SCAN_PACK_SPEC, db, settings, raw_bytes, filename, body, actor)
+
+
 _STANDARD_PACK_SPECS_BY_FAMILY: dict[str, _StandardPackIngestSpec] = {
     "cell_pack": _CELL_PACK_SPEC,
     "cell_name_pack": _CELL_NAME_PACK_SPEC,
@@ -1612,6 +1695,7 @@ _STANDARD_PACK_SPECS_BY_FAMILY: dict[str, _StandardPackIngestSpec] = {
     "pmk_pack": _PMK_PACK_SPEC,
     "cts_pack": _CTS_PACK_SPEC,
     "routing_pack": _ROUTING_PACK_SPEC,
+    "scan_pack": _SCAN_PACK_SPEC,
 }
 
 
@@ -1962,7 +2046,7 @@ def _collect_referenced_fp_artifact_ids(conn: Any, schema: str) -> list[UUID]:
         if not isinstance(payload, dict):
             continue
         _add(payload.get("master_artifact_id"))
-        for pack_key in ("cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack", "net_route_pack"):
+        for pack_key in ("cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack", "scan_pack", "net_route_pack"):
             pk = payload.get(pack_key)
             if not isinstance(pk, dict):
                 continue
@@ -2099,6 +2183,7 @@ def prune_archived_floorplan_artifacts(
             f"WHEN {view_expr} LIKE 'pmk_pack:%%' OR {view_expr} LIKE '%%:pmk_pack:%%' THEN 'pmk_pack'",
             f"WHEN {view_expr} LIKE 'cts_pack:%%' OR {view_expr} LIKE '%%:cts_pack:%%' THEN 'cts_pack'",
             f"WHEN {view_expr} LIKE 'routing_pack:%%' OR {view_expr} LIKE '%%:routing_pack:%%' THEN 'routing_pack'",
+            f"WHEN {view_expr} LIKE 'scan_pack:%%' OR {view_expr} LIKE '%%:scan_pack:%%' THEN 'scan_pack'",
             f"WHEN {view_expr} LIKE 'net_route_pack:%%' OR {view_expr} LIKE '%%:net_route_pack:%%' THEN 'net_route_pack'",
         ]
         if include_vector_master:

@@ -1149,6 +1149,185 @@ export async function executeViewCategoryAction(
           break
         }
 
+        /* ── A4b. Scan / DFT Review ── */
+        case 'scan.set_state': {
+          const panes = resolveTargetPanes(host, action.pane)
+          let applied = 0
+          for (const pane of panes) {
+            if (!pane.setScanView) continue
+            pane.setScanView(prev => ({
+              ...prev,
+              ...(action.enabled !== undefined ? { enabled: action.enabled } : { enabled: true }),
+              ...(action.showOcc !== undefined ? { showOcc: action.showOcc } : {}),
+              ...(action.showOccClusters !== undefined ? { showOccClusters: action.showOccClusters } : {}),
+              ...(action.showOccCtsLinks !== undefined ? { showOccCtsLinks: action.showOccCtsLinks } : {}),
+              ...(action.showChains !== undefined ? { showChains: action.showChains } : {}),
+              ...(action.showLongHops !== undefined ? { showLongHops: action.showLongHops } : {}),
+              ...(action.showCrossMacroOnly !== undefined ? { showCrossMacroOnly: action.showCrossMacroOnly } : {}),
+              ...(action.showDftElements !== undefined ? { showDftElements: action.showDftElements } : {}),
+              ...(action.elementKind !== undefined ? { elementKind: action.elementKind } : {}),
+              ...(action.partition !== undefined ? { partition: action.partition } : {}),
+              ...(action.selectedChainIds !== undefined ? { selectedChainIds: action.selectedChainIds ?? [] } : {}),
+              ...(action.occClusterThresholdUm !== undefined ? { occClusterThresholdUm: action.occClusterThresholdUm } : {}),
+            }))
+            if (action.tab) {
+              pane.setInspectorTab('scan')
+              pane.setScanPanelTab?.(action.tab)
+            }
+            applied++
+          }
+          record(applied > 0, applied > 0 ? 'Scan 오버레이 설정 적용' : '대상 창에 Scan 상태가 연결되지 않았습니다.')
+          break
+        }
+
+        case 'scan.focus_occ_cluster': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          const store = pane?.scanPackStore
+          if (!pane || !store || !pane.canvasHandle) {
+            record(false, 'Scan 팩이 로드되지 않았습니다.')
+            break
+          }
+          const th = action.thresholdUm ?? pane.scanView?.occClusterThresholdUm ?? null
+          const occRes = store.getOccAnalysis(th)
+          pane.setInspectorTab('scan')
+          pane.setScanPanelTab?.('occ')
+          if (action.occName) {
+            const matcher = compileWildcardMatcher(action.occName)
+            const hit = store.index.occ_elements.find(o => matcher(o.name) || matcher(o.hier_path))
+            if (!hit) {
+              record(false, `'${action.occName}'와 일치하는 OCC를 찾지 못했습니다.`)
+              break
+            }
+            pane.setScanView?.(prev => ({
+              ...prev,
+              enabled: true,
+              showOcc: true,
+              showOccClusters: true,
+              ...(action.thresholdUm !== undefined ? { occClusterThresholdUm: action.thresholdUm } : {}),
+            }))
+            const [x0, y0, x1, y1] = hit.bbox_um
+            if (x1 - x0 > 4 || y1 - y0 > 4) pane.canvasHandle.focusBbox(hit.bbox_um, 0.35)
+            else pane.canvasHandle.focusPoint(hit.cx_um, hit.cy_um, action.minZoom ?? 6)
+            record(true, `OCC '${hit.name}' 포커스 (최근접 OCC ${hit.nearest_peer_um ?? '-'}μm)`)
+            break
+          }
+          if (occRes.summary.clusters.length > 0 && action.clusterId !== -1) {
+            const targetCid = action.clusterId !== undefined && action.clusterId >= 0 ? action.clusterId : 0
+            const cl = occRes.summary.clusters.find(c => c.cluster_id === targetCid) || occRes.summary.clusters[0]
+            pane.setScanView?.(prev => ({
+              ...prev,
+              enabled: true,
+              showOcc: true,
+              showOccClusters: true,
+              selectedClusterId: cl.cluster_id,
+              ...(action.thresholdUm !== undefined ? { occClusterThresholdUm: action.thresholdUm } : {}),
+            }))
+            pane.canvasHandle.focusBbox(cl.bbox_um, 0.32)
+            record(true, `OCC 군집 #${cl.cluster_id + 1} 포커스 (OCC ${cl.size}개, span ${cl.span_um}μm)`)
+            break
+          }
+          if (occRes.summary.hull_bbox_um) {
+            pane.setScanView?.(prev => ({
+              ...prev,
+              enabled: true,
+              showOcc: true,
+              showOccClusters: true,
+              selectedClusterId: null,
+              ...(action.thresholdUm !== undefined ? { occClusterThresholdUm: action.thresholdUm } : {}),
+            }))
+            pane.canvasHandle.focusBbox(occRes.summary.hull_bbox_um, 0.25)
+            record(true, `전체 OCC ${occRes.summary.occ_count}개 영역 포커스 (군집 ${occRes.summary.cluster_count}개)`)
+            break
+          }
+          record(false, '표시할 OCC Controller가 없습니다.')
+          break
+        }
+
+        case 'scan.focus_chain': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          const store = pane?.scanPackStore
+          if (!pane || !store || !pane.canvasHandle) {
+            record(false, 'Scan 팩이 로드되지 않았습니다.')
+            break
+          }
+          pane.setInspectorTab('scan')
+          pane.setScanPanelTab?.('chains')
+          const mode = action.mode || (action.hopIndex !== undefined ? 'worst_hop' : 'chain')
+          if (mode === 'worst_cross_macro' || mode === 'worst_hop') {
+            const candHops = store.index.long_hops.filter(h => {
+              if (mode === 'worst_cross_macro' && !h.crosses_macro) return false
+              if (action.chainId !== undefined && h.chain_id !== action.chainId) return false
+              if (action.chainName) {
+                const m = compileWildcardMatcher(action.chainName)
+                if (!m(h.chain_name)) return false
+              }
+              if (action.hopIndex !== undefined && h.hop_index !== action.hopIndex) return false
+              return true
+            })
+            const hop = candHops[0] || store.index.long_hops[0]
+            if (hop) {
+              pane.setScanView?.(prev => ({
+                ...prev,
+                enabled: true,
+                showChains: true,
+                showLongHops: true,
+                selectedChainIds: prev.selectedChainIds.includes(hop.chain_id)
+                  ? prev.selectedChainIds
+                  : [...prev.selectedChainIds.slice(-11), hop.chain_id],
+                highlightedHop: { chainId: hop.chain_id, hopIndex: hop.hop_index },
+              }))
+              pane.canvasHandle.focusBbox(
+                [Math.min(hop.x0_um, hop.x1_um), Math.min(hop.y0_um, hop.y1_um), Math.max(hop.x0_um, hop.x1_um), Math.max(hop.y0_um, hop.y1_um)],
+                0.32,
+              )
+              record(true, `${hop.chain_name} hop #${hop.hop_index} 포커스 (${hop.manhattan_um}μm${hop.crosses_macro ? `, Macro 횡단 ${hop.crossed_macro_name || ''}` : ''})`)
+              break
+            }
+          }
+          let targetChain = action.chainId !== undefined ? store.chainById.get(action.chainId) : undefined
+          if (!targetChain && action.chainName) {
+            const m = compileWildcardMatcher(action.chainName)
+            targetChain = store.index.chains.find(c => m(c.name))
+          }
+          if (!targetChain && store.index.chains.length > 0) {
+            const sorted = store.index.chains.slice().sort((a, b) =>
+              mode === 'worst_detour'
+                ? b.detour_ratio - a.detour_ratio
+                : (b.cross_macro_hop_count - a.cross_macro_hop_count) || (b.total_wl_um - a.total_wl_um),
+            )
+            targetChain = sorted[0]
+          }
+          if (!targetChain || !targetChain.bbox_um) {
+            record(false, '포커스할 Scan 체인을 찾지 못했습니다.')
+            break
+          }
+          const cid = targetChain.id
+          pane.setScanView?.(prev => ({
+            ...prev,
+            enabled: true,
+            showChains: true,
+            selectedChainIds: prev.selectedChainIds.includes(cid) ? prev.selectedChainIds : [...prev.selectedChainIds.slice(-11), cid],
+          }))
+          pane.canvasHandle.focusBbox(targetChain.bbox_um, 0.28)
+          record(true, `Scan 체인 '${targetChain.name}' 포커스 (WL ${targetChain.total_wl_um}μm, detour ${targetChain.detour_ratio}x)`)
+          break
+        }
+
+        case 'scan.open_tab': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!pane) {
+            record(false, '대상 창을 찾지 못했습니다.')
+            break
+          }
+          pane.setInspectorTab('scan')
+          pane.setScanPanelTab?.(action.tab)
+          if (pane.scanPackStore && !pane.scanView?.enabled) {
+            pane.setScanView?.({ enabled: true })
+          }
+          record(true, `Scan '${action.tab}' 탭 열기`)
+          break
+        }
+
         /* ── A5. Tabs, Split Panes, Scope, UI, Presets, Tools ── */
         case 'tabs.create': {
           host.createWindowTab(action.title)

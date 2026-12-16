@@ -1266,7 +1266,7 @@ body.fp-tab-dragging * {
 .fp-selected-macro-kv > span > em { font-style: normal; font-weight: 600; }
 
 .fp-inspector { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--card); overflow: hidden; max-height: calc(100vh - 140px); }
-.fp-inspector-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--border); background: var(--muted); }
+.fp-inspector-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-bottom: 1px solid var(--border); background: var(--muted); }
 .fp-inspector-tabs button { padding: 8px 4px; border: 0; border-bottom: 2px solid transparent; background: transparent; font-size: 11.5px; font-weight: 650; color: var(--muted-foreground); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fp-inspector-tabs button[aria-selected="true"] { background: var(--card); color: var(--foreground); border-bottom-color: var(--accent); }
 

@@ -8,6 +8,7 @@ import type { CellKindFilter } from '../cellNamePack'
 import { PMK_KIND_ORDER, type PmkKind } from '../pmkPack'
 import type { InspectorTab } from '../FloorplanInspector'
 import type { CtsPanelTab } from '../CtsAnalyzerDock'
+import type { ScanElementKindFilter, ScanPanelTab } from '../scanPack'
 import type { BoundSourceTool, UserBoundType } from '../boundCommands'
 import type { ViewerPresetApplyMode } from '../viewerPresets'
 import type {
@@ -86,7 +87,11 @@ export const VALID_CTS_COLOR_MODES = new Set<CtsColorMode>(['depth', 'subtree', 
 export const VALID_CTS_ROUTE_MODES = new Set<CtsRouteColorMode>(['metal', 'depth', 'clock', 'trunk_leaf'])
 export const VALID_CTS_PANEL_TABS = new Set<CtsPanelTab>(['overview', 'sinks', 'tree'])
 export const VALID_CTS_GRAPH_MODES = new Set(['hierarchy', 'latency', 'levels', 'hist'])
-export const VALID_INSPECTOR_TABS = new Set<InspectorTab>(['layout', 'cts', 'metrics', 'review'])
+export const VALID_SCAN_PANEL_TABS = new Set<ScanPanelTab>(['occ', 'chains', 'elements'])
+export const VALID_SCAN_ELEMENT_KINDS = new Set<ScanElementKindFilter>([
+  'all', 'occ', 'edt', 'edt_decomp', 'edt_comp', 'wbr', 'lockup', 'sib', 'pse', 'other',
+])
+export const VALID_INSPECTOR_TABS = new Set<InspectorTab>(['layout', 'cts', 'scan', 'metrics', 'review'])
 export const VALID_TOOLS = new Set<CanvasTool>(['inspect', 'ruler', 'pin', 'sandbox'])
 export const VALID_FLOATING_PANELS = new Set(['mod', 'cts', 'pt', 'nav'])
 export const VALID_PRESET_MODES = new Set<ViewerPresetApplyMode>(['current', 'new-tab', 'replace-windows', 'append-tabs'])

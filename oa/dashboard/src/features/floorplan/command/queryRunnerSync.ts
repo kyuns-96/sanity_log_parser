@@ -830,6 +830,226 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
     }
 
+    case 'query.scan_summary': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.scanPackStore
+      if (!pane || !store) {
+        return { queryType: query.type, title: 'Scan/OCC 요약', summary: 'Scan 팩(DAFPSCAN)이 로드되지 않았습니다.', rows: [] }
+      }
+      const occRes = store.getOccAnalysis(pane.scanView?.occClusterThresholdUm)
+      const t = store.index.totals
+      return {
+        queryType: query.type,
+        title: `Scan / OCC 요약 (${store.index.source_tool.toUpperCase()})`,
+        summary: `OCC ${occRes.summary.occ_count}개 (군집 ${occRes.summary.cluster_count}개, ${occRes.summary.clustered_occ_count}개 뭉침, 임계 ${occRes.summary.default_threshold_um}μm), Scan Chain ${t.chain_count}개 (평균 Detour ${t.mean_detour_ratio}x, Macro 횡단 ${t.total_cross_macro_hops}, 장거리 ${t.total_long_hops})`,
+        rows: [
+          {
+            source_tool: store.index.source_tool,
+            has_scan_def: store.index.has_scan_def,
+            occ_count: occRes.summary.occ_count,
+            occ_cluster_count: occRes.summary.cluster_count,
+            occ_clustered_count: occRes.summary.clustered_occ_count,
+            occ_threshold_um: occRes.summary.default_threshold_um,
+            occ_min_pair_um: occRes.summary.min_pair_um,
+            occ_median_nnd_um: occRes.summary.median_nnd_um,
+            occ_spread_area_ratio: occRes.summary.spread_area_ratio,
+            chain_count: t.chain_count,
+            partition_count: t.partition_count,
+            total_scan_bits: t.total_scan_bits,
+            min_chain_bits: t.min_chain_bits,
+            max_chain_bits: t.max_chain_bits,
+            imbalance_pct: t.imbalance_pct,
+            total_wirelength_um: t.total_wirelength_um,
+            mean_detour_ratio: t.mean_detour_ratio,
+            max_hop_um: t.max_hop_um,
+            total_long_hops: t.total_long_hops,
+            total_cross_macro_hops: t.total_cross_macro_hops,
+            edt_count: t.edt_count,
+            wbr_count: t.wbr_count,
+            lockup_count: t.lockup_count,
+            sib_count: t.sib_count,
+            pse_count: t.pse_count,
+            scan_coverage_pct: t.scan_coverage_pct,
+            non_scan_ff_count: t.non_scan_ff_count,
+          },
+        ],
+      }
+    }
+
+    case 'query.scan_occ_clusters': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.scanPackStore
+      if (!pane || !store) {
+        return { queryType: query.type, title: 'OCC 군집 분석', summary: 'Scan 팩(DAFPSCAN)이 로드되지 않았습니다.', rows: [] }
+      }
+      const th = query.thresholdUm ?? pane.scanView?.occClusterThresholdUm ?? null
+      const occRes = store.getOccAnalysis(th)
+      const lim = query.limit ?? 50
+      const clusterRows = occRes.summary.clusters.slice(0, lim).map(cl => ({
+        row_kind: 'cluster',
+        cluster_id: cl.cluster_id,
+        size: cl.size,
+        span_um: cl.span_um,
+        min_pair_um: cl.min_pair_um,
+        mean_pair_um: cl.mean_pair_um,
+        cx_um: cl.cx_um,
+        cy_um: cl.cy_um,
+        bbox_um: cl.bbox_um,
+        clock_domains: cl.clock_domains,
+        occ_names: cl.occ_ids.map(id => store.occById.get(id)?.name || `OCC#${id}`),
+      }))
+      const occRows = store.index.occ_elements
+        .filter(o => !query.onlyClustered || occRes.clusterByOccId.has(o.id))
+        .slice()
+        .sort((a, b) => (a.nearest_peer_um ?? 1e9) - (b.nearest_peer_um ?? 1e9))
+        .slice(0, lim)
+        .map(o => ({
+          row_kind: 'occ',
+          id: o.id,
+          name: o.name,
+          hier_path: o.hier_path,
+          clock_domain: o.clock_domain,
+          cluster_id: occRes.clusterByOccId.get(o.id) ?? null,
+          nearest_peer_um: o.nearest_peer_um,
+          intra_span_um: o.intra_span_um,
+          cts_dist_um: o.cts_dist_um,
+          cx_um: o.cx_um,
+          cy_um: o.cy_um,
+        }))
+      return {
+        queryType: query.type,
+        title: `OCC 군집 ${occRes.summary.cluster_count}개 (임계 ${occRes.summary.default_threshold_um}μm)`,
+        summary: `총 OCC ${occRes.summary.occ_count}개 중 ${occRes.summary.clustered_occ_count}개가 ${occRes.summary.cluster_count}개 군집에 뭉침 (최소 간격 ${occRes.summary.min_pair_um ?? '-'}μm, 면적비 ${(occRes.summary.spread_area_ratio * 100).toFixed(1)}%)`,
+        rows: [...clusterRows, ...occRows].slice(0, lim),
+        focusTargets: occRes.summary.clusters.slice(0, 12).map(cl => ({
+          label: `OCC Cluster #${cl.cluster_id + 1} (${cl.size}개, ${cl.span_um}μm)`,
+          bbox: cl.bbox_um,
+          paneId: pane.paneId,
+        })),
+      }
+    }
+
+    case 'query.scan_chains': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.scanPackStore
+      if (!pane || !store) {
+        return { queryType: query.type, title: 'Scan 체인 조회', summary: 'Scan 팩(DAFPSCAN)이 로드되지 않았습니다.', rows: [] }
+      }
+      const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      let rows = store.index.chains.filter(c => {
+        if (query.partition && (c.partition || 'default') !== query.partition) return false
+        if (query.crossMacroOnly && c.cross_macro_hop_count <= 0) return false
+        if (query.minDetour !== undefined && c.detour_ratio < query.minDetour) return false
+        if (matcher && !matcher(c.name)) return false
+        return true
+      })
+      const sb = query.sortBy || 'cross_macro_desc'
+      rows = rows.slice().sort((a, b) => {
+        if (sb === 'wl_desc') return b.total_wl_um - a.total_wl_um
+        if (sb === 'detour_desc') return b.detour_ratio - a.detour_ratio
+        if (sb === 'long_hops_desc') return b.long_hop_count - a.long_hop_count
+        if (sb === 'bits_desc') return b.bit_count - a.bit_count
+        if (sb === 'bits_asc') return a.bit_count - b.bit_count
+        return (b.cross_macro_hop_count - a.cross_macro_hop_count) || (b.total_wl_um - a.total_wl_um)
+      })
+      const lim = query.limit ?? 40
+      const limited = rows.slice(0, lim)
+      const hopRows = query.includeLongHops !== false
+        ? store.index.long_hops
+            .filter(h => (!query.crossMacroOnly || h.crosses_macro) && (!matcher || matcher(h.chain_name)))
+            .slice(0, 15)
+            .map(h => ({
+              row_kind: 'long_hop',
+              chain_id: h.chain_id,
+              chain_name: h.chain_name,
+              hop_index: h.hop_index,
+              manhattan_um: h.manhattan_um,
+              crosses_macro: h.crosses_macro,
+              crossed_macro_name: h.crossed_macro_name,
+              bbox_um: [Math.min(h.x0_um, h.x1_um), Math.min(h.y0_um, h.y1_um), Math.max(h.x0_um, h.x1_um), Math.max(h.y0_um, h.y1_um)],
+            }))
+        : []
+      return {
+        queryType: query.type,
+        title: `Scan Chains (${limited.length}/${rows.length})`,
+        summary: `총 ${rows.length}개 체인 매칭 · 평균 Detour ${store.index.totals.mean_detour_ratio}x · Macro 횡단 ${store.index.totals.total_cross_macro_hops}건`,
+        rows: [
+          ...limited.map(c => ({
+            row_kind: 'chain',
+            id: c.id,
+            name: c.name,
+            partition: c.partition,
+            bit_count: c.bit_count,
+            total_wl_um: c.total_wl_um,
+            detour_ratio: c.detour_ratio,
+            max_hop_um: c.max_hop_um,
+            long_hop_count: c.long_hop_count,
+            cross_macro_hop_count: c.cross_macro_hop_count,
+          })),
+          ...hopRows,
+        ],
+        focusTargets: limited
+          .filter(c => c.bbox_um !== null)
+          .slice(0, 10)
+          .map(c => ({ label: `${c.name} (${c.detour_ratio}x, 횡단 ${c.cross_macro_hop_count})`, bbox: c.bbox_um!, paneId: pane.paneId })),
+      }
+    }
+
+    case 'query.scan_elements': {
+      const pane = resolveTargetPanes(host, query.pane)[0]
+      const store = pane?.scanPackStore
+      if (!pane || !store) {
+        return { queryType: query.type, title: 'DFT 요소 조회', summary: 'Scan 팩(DAFPSCAN)이 로드되지 않았습니다.', rows: [] }
+      }
+      const matcher = query.pattern ? compileWildcardMatcher(query.pattern) : null
+      const ek = query.kind || 'all'
+      const pool = ek === 'occ'
+        ? store.index.occ_elements
+        : ek === 'all'
+          ? [...store.index.occ_elements, ...store.index.dft_elements]
+          : store.index.dft_elements.filter(el => (ek === 'edt' ? (el.kind === 'edt' || el.kind === 'edt_decomp' || el.kind === 'edt_comp') : el.kind === ek))
+      let rows = pool.filter(el => {
+        if (query.inMacroChannelOnly && !el.in_macro_channel) return false
+        if (matcher && !matcher(el.name) && !matcher(el.hier_path)) return false
+        return true
+      })
+      const sb = query.sortBy || 'pin_dist_desc'
+      rows = rows.slice().sort((a, b) => {
+        if (sb === 'cts_dist_desc') return (b.cts_dist_um ?? -1) - (a.cts_dist_um ?? -1)
+        if (sb === 'intra_span_desc') return b.intra_span_um - a.intra_span_um
+        if (sb === 'nnd_asc') return (a.nearest_peer_um ?? 1e9) - (b.nearest_peer_um ?? 1e9)
+        if (sb === 'name') return a.name.localeCompare(b.name)
+        return (b.nearest_pin_um ?? -1) - (a.nearest_pin_um ?? -1)
+      })
+      const lim = query.limit ?? 50
+      const limited = rows.slice(0, lim)
+      return {
+        queryType: query.type,
+        title: `DFT 요소 ${limited.length}/${rows.length}`,
+        summary: `종류=${ek}, 매칭 ${rows.length}개`,
+        rows: limited.map(el => ({
+          id: el.id,
+          kind: el.kind,
+          name: el.name,
+          hier_path: el.hier_path,
+          cell_count: el.cell_count,
+          intra_span_um: el.intra_span_um,
+          nearest_pin_name: el.nearest_pin_name,
+          nearest_pin_um: el.nearest_pin_um,
+          cts_dist_um: el.cts_dist_um,
+          nearest_peer_um: el.nearest_peer_um,
+          in_macro_channel: el.in_macro_channel,
+          cx_um: el.cx_um,
+          cy_um: el.cy_um,
+        })),
+        focusTargets: limited.slice(0, 12).map(el => ({
+          label: `[${el.kind.toUpperCase()}] ${el.name}`,
+          bbox: el.bbox_um,
+          paneId: pane.paneId,
+        })),
+      }
+    }
+
     case 'query.cts_details': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       const store = pane?.ctsPackStore
