@@ -944,7 +944,7 @@ export function useFloorplanPointerDrag({
       } else if (densityMapResult?.driveBreakdown) {
         const drv = sampleDriveDetailAtUm(densityMapResult, scene.die_bbox, ux, uy)
         densityReadoutRef.current.textContent = drv !== null
-          ? `${drv.meanX.toFixed(1)}x · Sub1x ${drv.sub1x}% · D1~3 ${drv.d1d3}% · D4+ ${drv.d4Plus}%${drv.d8Plus !== null && drv.d8Plus > 0 ? ` (D8+ ${drv.d8Plus}%)` : ''}`
+          ? `D4+밀도 ${drv.d4AreaDensityPct}% (셀 ${drv.cellUtilPct}% × D4+ ${drv.d4Plus}%${drv.d8Plus !== null && drv.d8Plus > 0 ? `, D8+ ${drv.d8Plus}%` : ''}) · ${drv.meanX.toFixed(1)}x${drv.modulePowerMw !== null ? ` · ${drv.modulePowerMw}mW` : ''}`
           : '—'
       } else if (densityMapResult) {
         const d = sampleDensityAtUm(densityMapResult, scene.die_bbox, ux, uy)

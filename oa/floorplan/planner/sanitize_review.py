@@ -200,6 +200,11 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         raw_drv_bucket = raw.get("driveFocusBucket")
         if isinstance(raw_drv_bucket, str):
             drv_alias_map = {
+                "power": "all",
+                "power_load": "all",
+                "load": "all",
+                "density": "all",
+                "thermal": "all",
                 "high": "d4_plus",
                 "d4": "d4_plus",
                 "d8": "d8_plus",

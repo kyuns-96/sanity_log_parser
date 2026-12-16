@@ -642,6 +642,7 @@ export type FloorplanQuery =
       routingLayer?: string | number
       thresholdPct?: number
       topN?: number
+      sortBy?: 'impact' | 'power' | 'ratio'
       pane?: PaneTarget
     }
   | { type: 'query.bounds_oob'; limit?: number }

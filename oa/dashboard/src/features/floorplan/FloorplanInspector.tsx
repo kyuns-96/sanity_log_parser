@@ -57,11 +57,14 @@ import {
   computeDriveModuleRankings,
   computeVtTargetThresholds,
   DENSITY_MAP_META,
+  DRIVE_POWER_VERDICT_META,
   formatVtPct,
   hasDriveHeatmapData,
   hasVtHeatmapData,
+  sortDriveModuleRankings,
   VT_DETAIL_CLASS_MAP,
   type DensityMapMode,
+  type DriveModuleSortMode,
 } from './densityMap'
 import {
   CTS_SINK_FLAG_OUT_OF_BOUND,
@@ -1006,7 +1009,42 @@ export function FloorplanInspector({
     return Math.round(est * 10) / 10
   }, [scene?.stats?.drive_mean_x, drvBarTotal, drvD8PlusVal, drvSub1x, drvD1d3, drvD4ToD7, drvD8Plus, drvD4Plus])
   const drvBins = Object.entries(drv.bins || {})
-  const driveModuleRankings = useMemo(() => {
+  const [driveModSort, setDriveModSort] = useState<DriveModuleSortMode>('impact')
+  const drvClockSplit = useMemo(() => {
+    if (!scene) return null
+    const g = scene.density_grid_size
+    const expected = g > 0 ? g * g : 0
+    const dg = scene.drive_density_grids
+    if (
+      expected <= 0
+      || !dg
+      || !Array.isArray(dg.d4_plus) || dg.d4_plus.length !== expected
+      || !Array.isArray(dg.logic_d4_plus) || dg.logic_d4_plus.length !== expected
+      || !dg.logic_d4_plus.some(v => v > 0)
+    ) {
+      return null
+    }
+    const dens = scene.density_grid.length === expected ? scene.density_grid : null
+    let allSum = 0
+    let logicSum = 0
+    let wSum = 0
+    for (let i = 0; i < expected; i++) {
+      const a = Number(dg.d4_plus[i]) || 0
+      const l = Number(dg.logic_d4_plus[i]) || 0
+      const d = dens ? (Number(dens[i]) || 0) : 100
+      if (d <= 0 && a <= 0 && l <= 0) continue
+      const w = Math.max(1, d)
+      allSum += a * w
+      logicSum += l * w
+      wSum += w
+    }
+    if (wSum <= 0) return null
+    const allPct = Math.round((allSum / wSum) * 10) / 10
+    const logicPct = Math.round((logicSum / wSum) * 10) / 10
+    const clockDiffPct = Math.max(0, Math.round((allPct - logicPct) * 10) / 10)
+    return { allPct, logicPct, clockDiffPct }
+  }, [scene])
+  const driveModuleRankingsRaw = useMemo(() => {
     if (!scene || !canShowDriveHeatmap) return []
     const g = scene.density_grid_size
     const expected = g > 0 ? g * g : 0
@@ -1022,6 +1060,7 @@ export function FloorplanInspector({
     let d4Arr: Float32Array | null = null
     let d8Arr: Float32Array | null = null
     let meanXArr: Float32Array | null = null
+    let lvtArr: Float32Array | null = null
     if (hasDefGrid && dg) {
       sub1xArr = new Float32Array(expected)
       d1d3Arr = new Float32Array(expected)
@@ -1030,6 +1069,13 @@ export function FloorplanInspector({
       const hasD8 = Array.isArray(dg.d8_plus) && dg.d8_plus.length === expected && dg.d8_plus.some(v => v > 0)
       const hasMx = Array.isArray(dg.mean_x10) && dg.mean_x10.length === expected && dg.mean_x10.some(v => v > 0)
       if (hasD8) d8Arr = new Float32Array(expected)
+      const vtL = scene.vt_density_grids?.lvt
+      const vtLL = scene.vt_density_grids?.lvt_llp
+      const hasDefLvt = Boolean(
+        (Array.isArray(vtL) && vtL.length === expected && vtL.some(v => v > 0))
+        || (Array.isArray(vtLL) && vtLL.length === expected && vtLL.some(v => v > 0)),
+      )
+      if (hasDefLvt) lvtArr = new Float32Array(expected)
       for (let i = 0; i < expected; i++) {
         const s = (dg.sub1x?.[i] ?? 0) / 100
         const m = (dg.d1_d3?.[i] ?? 0) / 100
@@ -1039,6 +1085,7 @@ export function FloorplanInspector({
         d1d3Arr[i] = m
         d4Arr[i] = h
         if (d8Arr) d8Arr[i] = d8
+        if (lvtArr) lvtArr[i] = Math.min(1, ((vtL?.[i] ?? 0) + (vtLL?.[i] ?? 0)) / 100)
         const tot = s + m + h
         meanXArr[i] = hasMx && (dg.mean_x10?.[i] ?? 0) > 0
           ? (dg.mean_x10![i] / 10)
@@ -1048,7 +1095,7 @@ export function FloorplanInspector({
     return computeDriveModuleRankings(
       scene,
       metrics,
-      'd4_plus',
+      'all',
       sub1xArr,
       d1d3Arr,
       d4Arr,
@@ -1061,8 +1108,117 @@ export function FloorplanInspector({
         const n = Number(raw)
         return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : null
       },
-    ).slice(0, 5)
-  }, [scene, metrics, canShowDriveHeatmap])
+      {
+        lvtBins: lvtArr,
+        ppaContext,
+        vtTargetLvtPct: vtTargetThresholds.targetPct,
+      },
+    )
+  }, [scene, metrics, canShowDriveHeatmap, ppaContext, vtTargetThresholds.targetPct])
+  const hasDriveModulePower = useMemo(
+    () => driveModuleRankingsRaw.some(m => m.powerMw !== null),
+    [driveModuleRankingsRaw],
+  )
+  const effectiveDriveModSort: DriveModuleSortMode =
+    driveModSort === 'power' && !hasDriveModulePower ? 'impact' : driveModSort
+  const driveModuleRankings = useMemo(
+    () => sortDriveModuleRankings(driveModuleRankingsRaw, effectiveDriveModSort).slice(0, 6),
+    [driveModuleRankingsRaw, effectiveDriveModSort],
+  )
+  const rootD4PlusPct = useMemo(() => {
+    const rDrv = metrics?.root?.drive
+    if (rDrv?.drv_d4_plus_pct != null && Number.isFinite(Number(rDrv.drv_d4_plus_pct))) {
+      return Math.round(Number(rDrv.drv_d4_plus_pct) * 10) / 10
+    }
+    if (scene?.stats?.drive_d4_plus_area_pct != null && Number.isFinite(Number(scene.stats.drive_d4_plus_area_pct))) {
+      return Math.round(Number(scene.stats.drive_d4_plus_area_pct) * 10) / 10
+    }
+    return null
+  }, [metrics?.root?.drive, scene?.stats?.drive_d4_plus_area_pct])
+  const selectedDriveModuleInfo = useMemo(() => {
+    if (!activeMetricSlice.matchedPath) return null
+    const clean = activeMetricSlice.matchedPath.replace(/^\/+|\/+$/g, '').toLowerCase()
+    return driveModuleRankingsRaw.find(m => m.path.toLowerCase() === clean) ?? null
+  }, [activeMetricSlice.matchedPath, driveModuleRankingsRaw])
+  const renderDriveModuleRankingBlock = (sourceLabel: string) => {
+    if (driveModuleRankings.length === 0) return null
+    return (
+      <div className="fp-drive-mod-list" aria-label="고구동 전력 기여 모듈 랭킹">
+        <div className="fp-drive-mod-head">
+          <span>고구동 전력 기여 Top {driveModuleRankings.length}</span>
+          <div className="fp-drive-sort-mini" role="group" aria-label="모듈 정렬 기준">
+            <button
+              type="button"
+              className={effectiveDriveModSort === 'impact' ? 'is-active' : undefined}
+              title="전체 고구동(D4+) 실면적 기여도 순 (소형 wrapper 오탐 제외)"
+              onClick={() => setDriveModSort('impact')}
+            >
+              기여도
+            </button>
+            {hasDriveModulePower && (
+              <button
+                type="button"
+                className={effectiveDriveModSort === 'power' ? 'is-active' : undefined}
+                title="실제 Power(mW) 순으로 정렬해 Drive·LVT와 교차 진단"
+                onClick={() => setDriveModSort('power')}
+              >
+                Power
+              </button>
+            )}
+            <button
+              type="button"
+              className={effectiveDriveModSort === 'ratio' ? 'is-active' : undefined}
+              title="D4+ 비율(%) 순"
+              onClick={() => setDriveModSort('ratio')}
+            >
+              D4+%
+            </button>
+          </div>
+        </div>
+        {driveModuleRankings.map((mod, idx) => {
+          const vMeta = DRIVE_POWER_VERDICT_META[mod.verdict]
+          const isSelected = Boolean(
+            activeMetricSlice.matchedPath
+            && activeMetricSlice.matchedPath.replace(/^\/+|\/+$/g, '').toLowerCase() === mod.path.toLowerCase(),
+          )
+          const metricPrimary = effectiveDriveModSort === 'power' && mod.powerMw !== null
+            ? `${mod.powerMw}mW`
+            : effectiveDriveModSort === 'ratio'
+              ? `D4+ ${mod.d4PlusPct}%`
+              : mod.d4SharePct > 0
+                ? `기여 ${mod.d4SharePct}%`
+                : `D4+ ${mod.d4PlusPct}%`
+          const metricSecondary = effectiveDriveModSort === 'power'
+            ? `D4+ ${mod.d4PlusPct}%`
+            : mod.powerMw !== null
+              ? `${mod.powerMw}mW`
+              : `D4+ ${mod.d4PlusPct}%`
+          const tip = `${mod.path} (${sourceLabel})\n• 전체 D4+ 실면적 기여 ${mod.d4SharePct}% (D4+ ${mod.d4PlusPct}%${mod.d8PlusPct !== null ? ` · D8+ ${mod.d8PlusPct}%` : ''} · 평균 ${mod.meanX.toFixed(1)}x)${mod.powerMw !== null ? `\n• Power ${mod.powerMw} mW${mod.powerSharePct !== null ? ` (전체의 ${mod.powerSharePct}%)` : ''}${mod.powerDeltaMw !== null ? ` · Δ ${mod.powerDeltaMw >= 0 ? '+' : ''}${mod.powerDeltaMw} mW` : ''}` : ''}${mod.lvtPct !== null ? `\n• LVT ${mod.lvtPct}%` : ''}\n• 진단: ${vMeta.label} — ${mod.actionHint}\n(클릭 시 도면 이동 · 상세 선택)`
+          return (
+            <button
+              key={mod.path}
+              type="button"
+              className={`fp-drive-mod-row is-triage${isSelected ? ' is-selected' : ''}`}
+              title={tip}
+              onClick={() => {
+                if (onFocusModule) onFocusModule(mod.path)
+                else onSelectModule(mod.path)
+                if (mod.cxUm !== null && mod.cyUm !== null && onFocusCtsPoint) {
+                  onFocusCtsPoint(mod.cxUm, mod.cyUm)
+                }
+              }}
+            >
+              <span className="fp-drive-mod-rank">#{idx + 1}</span>
+              <span className="fp-drive-mod-name">{mod.shortName}</span>
+              <span className={`fp-drive-verdict-pill is-tone-${vMeta.tone}`}>{mod.verdictLabel}</span>
+              <span className="fp-drive-mod-sub">{metricSecondary}</span>
+              <strong className={vMeta.tone === 'hot' ? 'is-hot' : ''}>{metricPrimary}</strong>
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
 
   return (
     <aside className="fp-inspector" aria-label="Floorplan 검토 패널">
@@ -2725,9 +2881,9 @@ export function FloorplanInspector({
               <section className="fp-card">
                 <div className="fp-card-head">
                   <div>
-                    <h4>Drive Strength 분포</h4>
+                    <h4>Drive Strength · 전력 분석</h4>
                     <small className="fp-card-sub">
-                      Std-cell 전용 면적 기준{drvMeanX !== null ? ` · 평균 ${drvMeanX.toFixed(1)}x` : ''}
+                      Std-cell 면적 기준{drvMeanX !== null ? ` · 평균 ${drvMeanX.toFixed(1)}x` : ''}
                     </small>
                   </div>
                   <strong>
@@ -2739,23 +2895,45 @@ export function FloorplanInspector({
                 </div>
                 {drvBarTotal > 0 && (
                   <div className="fp-vth-bar" aria-label="Drive Strength 비율 바">
-                    {drvSub1x > 0 && <span style={{ width: `${drvSub1x * drvBarScale}%`, background: '#10b981' }} title={`Sub-1x (<D1) ${drvSub1x}%`} />}
-                    {drvD1d3 > 0 && <span style={{ width: `${drvD1d3 * drvBarScale}%`, background: '#2563eb' }} title={`D1~D3 ${drvD1d3}%`} />}
+                    {drvSub1x > 0 && <span style={{ width: `${drvSub1x * drvBarScale}%`, background: '#94a3b8' }} title={`Sub-1x (<D1) ${drvSub1x}%`} />}
+                    {drvD1d3 > 0 && <span style={{ width: `${drvD1d3 * drvBarScale}%`, background: '#64748b' }} title={`D1~D3 ${drvD1d3}%`} />}
                     {drvD4ToD7 > 0 && <span style={{ width: `${drvD4ToD7 * drvBarScale}%`, background: '#f97316' }} title={`D4~D7 ${Math.round(drvD4ToD7 * 10) / 10}%`} />}
                     {drvD8Plus > 0 && <span style={{ width: `${drvD8Plus * drvBarScale}%`, background: '#be123c' }} title={`D8+ (≥D8 초고구동) ${drvD8Plus}%`} />}
                   </div>
                 )}
                 <div className="fp-vth-legend">
-                  <span><i style={{ background: '#10b981' }} />Sub-1x {fmtMetric(drvSub1xVal, '%')}</span>
-                  <span><i style={{ background: '#2563eb' }} />D1~D3 {fmtMetric(drvD1d3Val, '%')}</span>
+                  <span><i style={{ background: '#94a3b8' }} />Sub-1x {fmtMetric(drvSub1xVal, '%')}</span>
+                  <span><i style={{ background: '#64748b' }} />D1~D3 {fmtMetric(drvD1d3Val, '%')}</span>
                   <span><i style={{ background: '#f97316' }} />D4+ {fmtMetric(drvD4PlusVal, '%')}</span>
                   {drvD8PlusVal !== null && num(drvD8PlusVal) > 0 && (
                     <span><i style={{ background: '#be123c' }} />D8+ {fmtMetric(drvD8PlusVal, '%')}</span>
                   )}
                 </div>
+                {drvClockSplit && !activeMetricSlice.matchedPath && (
+                  <div className="fp-drive-split-strip" title="DEF 공간 그리드에서 Clock 버퍼·ICG 제외 전후 D4+ 비중 비교">
+                    <span>Clock vs Logic</span>
+                    <b>전체 {drvClockSplit.allPct}% → Logic {drvClockSplit.logicPct}%</b>
+                    <em>Clock ~{drvClockSplit.clockDiffPct}%p</em>
+                  </div>
+                )}
+                {activeMetricSlice.matchedPath && rootD4PlusPct !== null && drvD4PlusVal !== null && (() => {
+                  const diff = Math.round((num(drvD4PlusVal) - rootD4PlusPct) * 10) / 10
+                  const vMeta = selectedDriveModuleInfo ? DRIVE_POWER_VERDICT_META[selectedDriveModuleInfo.verdict] : null
+                  return (
+                    <div className="fp-drive-split-strip">
+                      <span>블록 평균({rootD4PlusPct}%) 대비</span>
+                      <b className={diff >= 5 ? 'is-hot' : undefined}>{diff >= 0 ? `+${diff}` : diff}%p</b>
+                      {selectedDriveModuleInfo && vMeta && (
+                        <span className={`fp-drive-verdict-pill is-tone-${vMeta.tone}`} title={selectedDriveModuleInfo.actionHint}>
+                          기여 {selectedDriveModuleInfo.d4SharePct}% · {vMeta.shortLabel}
+                        </span>
+                      )}
+                    </div>
+                  )
+                })()}
                 {onToggleDensityMap && (
-                  <div className="fp-vth-heatmap-row" role="group" aria-label="Drive Strength Std-cell 히트맵">
-                    <span className="fp-vth-heatmap-lbl">Std-cell 히트맵</span>
+                  <div className="fp-vth-heatmap-row" role="group" aria-label="고구동 전력밀도 히트맵">
+                    <span className="fp-vth-heatmap-lbl">고구동 전력밀도 맵</span>
                     <button
                       type="button"
                       className={`fp-vth-hm-btn${activeDensityMap === 'drive_strength' ? ' is-active' : ''}`}
@@ -2763,44 +2941,17 @@ export function FloorplanInspector({
                       disabled={!canShowDriveHeatmap}
                       title={
                         canShowDriveHeatmap
-                          ? `Drive Strength 히트맵 (평균 X · D4+ · D8+ · LVT×Drive · Δ 비교 · Top-5 핫스팟) ${activeDensityMap === 'drive_strength' ? '끄기' : '보기'}`
+                          ? `고구동 전력밀도 맵 (셀밀도×D4+ 열화상 · Clock 분리 · LVT×Drive 이중병목 · 범인 모듈) ${activeDensityMap === 'drive_strength' ? '끄기' : '보기'}`
                           : 'DEF Drive 그리드 또는 Area CSV Drive 데이터가 필요합니다'
                       }
                       onClick={() => onToggleDensityMap('drive_strength')}
                     >
                       <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.drive_strength.gradientCss }} aria-hidden="true" />
-                      {activeDensityMap === 'drive_strength' ? 'Drive 히트맵 켜짐' : 'Drive 히트맵 보기'}
+                      {activeDensityMap === 'drive_strength' ? '전력밀도 맵 켜짐' : '전력밀도 맵 보기'}
                     </button>
                   </div>
                 )}
-                {driveModuleRankings.length > 0 && (
-                  <div className="fp-drive-mod-list" aria-label="고구동 상위 모듈 Top 5">
-                    <div className="fp-drive-mod-head">
-                      <span>고구동 상위 모듈 Top {driveModuleRankings.length}</span>
-                      <em>{driveModuleRankings[0].source === 'csv' ? 'CSV 계층' : 'DEF 공간 추정'}</em>
-                    </div>
-                    {driveModuleRankings.map((mod, idx) => (
-                      <button
-                        key={mod.path}
-                        type="button"
-                        className="fp-drive-mod-row"
-                        title={`${mod.path} · 평균 ${mod.meanX.toFixed(1)}x · D4+ ${mod.d4PlusPct}%${mod.d8PlusPct !== null ? ` · D8+ ${mod.d8PlusPct}%` : ''} (클릭 시 이동)`}
-                        onClick={() => {
-                          if (onFocusModule) onFocusModule(mod.path)
-                          else onSelectModule(mod.path)
-                          if (mod.cxUm !== null && mod.cyUm !== null && onFocusCtsPoint) {
-                            onFocusCtsPoint(mod.cxUm, mod.cyUm)
-                          }
-                        }}
-                      >
-                        <span className="fp-drive-mod-rank">#{idx + 1}</span>
-                        <span className="fp-drive-mod-name">{mod.shortName}</span>
-                        <span className="fp-drive-mod-x">{mod.meanX.toFixed(1)}x</span>
-                        <strong className={mod.d4PlusPct >= 20 ? 'is-hot' : ''}>D4+ {mod.d4PlusPct}%</strong>
-                      </button>
-                    ))}
-                  </div>
-                )}
+                {renderDriveModuleRankingBlock(driveModuleRankings[0]?.source === 'csv' ? 'CSV 계층' : 'DEF 공간 추정')}
                 {drvBins.length > 0 && (
                   <div className="fp-drive-bars">
                     {drvBins.map(([bin, pct]) => {
@@ -2808,9 +2959,9 @@ export function FloorplanInspector({
                       const binKey = bin.toUpperCase()
                       const barColor =
                         binKey === 'D0P5' || binKey === 'D0P7'
-                          ? '#10b981'
+                          ? '#94a3b8'
                           : binKey === 'D1' || binKey === 'D2' || binKey === 'D3'
-                            ? '#2563eb'
+                            ? '#64748b'
                             : binKey === 'OTHER'
                               ? 'var(--text-muted)'
                               : (binKey === 'D8' || binKey === 'D10' || binKey === 'D12' || binKey === 'D14' || binKey === 'D16')
@@ -2854,7 +3005,7 @@ export function FloorplanInspector({
                 <section className="fp-card">
                   <div className="fp-card-head">
                     <div>
-                      <h4>Drive Strength · Std-cell 히트맵</h4>
+                      <h4>Drive Strength · 전력 분석</h4>
                       <small className="fp-card-sub">
                         DEF 공간 그리드 기준{drvMeanX !== null ? ` · 평균 ${drvMeanX.toFixed(1)}x` : ''}
                       </small>
@@ -2864,14 +3015,14 @@ export function FloorplanInspector({
                   {drvBarTotal > 0 && (
                     <>
                       <div className="fp-vth-bar" aria-label="Drive Strength 비율 바">
-                        {drvSub1x > 0 && <span style={{ width: `${drvSub1x * drvBarScale}%`, background: '#10b981' }} />}
-                        {drvD1d3 > 0 && <span style={{ width: `${drvD1d3 * drvBarScale}%`, background: '#2563eb' }} />}
+                        {drvSub1x > 0 && <span style={{ width: `${drvSub1x * drvBarScale}%`, background: '#94a3b8' }} />}
+                        {drvD1d3 > 0 && <span style={{ width: `${drvD1d3 * drvBarScale}%`, background: '#64748b' }} />}
                         {drvD4ToD7 > 0 && <span style={{ width: `${drvD4ToD7 * drvBarScale}%`, background: '#f97316' }} />}
                         {drvD8Plus > 0 && <span style={{ width: `${drvD8Plus * drvBarScale}%`, background: '#be123c' }} />}
                       </div>
                       <div className="fp-vth-legend">
-                        <span><i style={{ background: '#10b981' }} />Sub-1x {fmtMetric(drvSub1xVal, '%')}</span>
-                        <span><i style={{ background: '#2563eb' }} />D1~D3 {fmtMetric(drvD1d3Val, '%')}</span>
+                        <span><i style={{ background: '#94a3b8' }} />Sub-1x {fmtMetric(drvSub1xVal, '%')}</span>
+                        <span><i style={{ background: '#64748b' }} />D1~D3 {fmtMetric(drvD1d3Val, '%')}</span>
                         <span><i style={{ background: '#f97316' }} />D4+ {fmtMetric(drvD4PlusVal, '%')}</span>
                         {drvD8PlusVal !== null && num(drvD8PlusVal) > 0 && (
                           <span><i style={{ background: '#be123c' }} />D8+ {fmtMetric(drvD8PlusVal, '%')}</span>
@@ -2879,9 +3030,16 @@ export function FloorplanInspector({
                       </div>
                     </>
                   )}
+                  {drvClockSplit && (
+                    <div className="fp-drive-split-strip" title="DEF 공간 그리드에서 Clock 버퍼·ICG 제외 전후 D4+ 비중 비교">
+                      <span>Clock vs Logic</span>
+                      <b>전체 {drvClockSplit.allPct}% → Logic {drvClockSplit.logicPct}%</b>
+                      <em>Clock ~{drvClockSplit.clockDiffPct}%p</em>
+                    </div>
+                  )}
                   {onToggleDensityMap && (
-                    <div className="fp-vth-heatmap-row" role="group" aria-label="Drive Strength Std-cell 히트맵">
-                      <span className="fp-vth-heatmap-lbl">Std-cell 히트맵</span>
+                    <div className="fp-vth-heatmap-row" role="group" aria-label="고구동 전력밀도 히트맵">
+                      <span className="fp-vth-heatmap-lbl">고구동 전력밀도 맵</span>
                       <button
                         type="button"
                         className={`fp-vth-hm-btn${activeDensityMap === 'drive_strength' ? ' is-active' : ''}`}
@@ -2889,38 +3047,11 @@ export function FloorplanInspector({
                         onClick={() => onToggleDensityMap('drive_strength')}
                       >
                         <span className="fp-density-mini-grad" style={{ background: DENSITY_MAP_META.drive_strength.gradientCss }} aria-hidden="true" />
-                        {activeDensityMap === 'drive_strength' ? 'Drive 히트맵 켜짐' : 'Drive 히트맵 보기'}
+                        {activeDensityMap === 'drive_strength' ? '전력밀도 맵 켜짐' : '전력밀도 맵 보기'}
                       </button>
                     </div>
                   )}
-                  {driveModuleRankings.length > 0 && (
-                    <div className="fp-drive-mod-list" aria-label="고구동 상위 모듈 Top 5">
-                      <div className="fp-drive-mod-head">
-                        <span>고구동 상위 모듈 Top {driveModuleRankings.length}</span>
-                        <em>DEF 공간 추정</em>
-                      </div>
-                      {driveModuleRankings.map((mod, idx) => (
-                        <button
-                          key={mod.path}
-                          type="button"
-                          className="fp-drive-mod-row"
-                          title={`${mod.path} · 평균 ${mod.meanX.toFixed(1)}x · D4+ ${mod.d4PlusPct}%`}
-                          onClick={() => {
-                            if (onFocusModule) onFocusModule(mod.path)
-                            else onSelectModule(mod.path)
-                            if (mod.cxUm !== null && mod.cyUm !== null && onFocusCtsPoint) {
-                              onFocusCtsPoint(mod.cxUm, mod.cyUm)
-                            }
-                          }}
-                        >
-                          <span className="fp-drive-mod-rank">#{idx + 1}</span>
-                          <span className="fp-drive-mod-name">{mod.shortName}</span>
-                          <span className="fp-drive-mod-x">{mod.meanX.toFixed(1)}x</span>
-                          <strong className={mod.d4PlusPct >= 20 ? 'is-hot' : ''}>D4+ {mod.d4PlusPct}%</strong>
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  {renderDriveModuleRankingBlock('DEF 공간 추정')}
                 </section>
               )}
               <p className="text-muted">이 블록에 연결된 Area/Power CSV가 있으면 Area · LVT · Drive 분포가 자동 표시됩니다.</p>

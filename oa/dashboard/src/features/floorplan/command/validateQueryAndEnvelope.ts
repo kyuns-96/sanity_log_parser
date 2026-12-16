@@ -282,6 +282,9 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
         : asNonEmptyString(raw.routingLayer, 48)
       const thresholdPct = asFiniteNumber(raw.thresholdPct)
       const topN = asFiniteNumber(raw.topN)
+      const sortBy = raw.sortBy === 'impact' || raw.sortBy === 'power' || raw.sortBy === 'ratio'
+        ? raw.sortBy
+        : undefined
       return {
         ok: true,
         value: {
@@ -290,6 +293,7 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
           ...(routingLayer !== undefined ? { routingLayer } : {}),
           ...(thresholdPct !== undefined ? { thresholdPct: Math.max(0, Math.min(150, thresholdPct)) } : {}),
           ...(topN !== undefined ? { topN: Math.max(1, Math.min(12, Math.trunc(topN))) } : {}),
+          ...(sortBy ? { sortBy } : {}),
           ...(pane !== undefined ? { pane } : {}),
         },
         errors: [],
@@ -710,9 +714,9 @@ export function describeActionShort(action: FloorplanAction): string {
       if (action.mode === 'drive_strength') {
         const parts: string[] = []
         if (action.driveFocusBucket && action.driveFocusBucket !== 'all') parts.push(action.driveFocusBucket)
-        if (action.driveExcludeClock) parts.push('Logic전용')
-        if (action.driveRelativeScale === false) parts.push('절대%')
-        return `Drive 히트맵${parts.length ? ` (${parts.join(' · ')})` : ''}`
+        if (action.driveExcludeClock) parts.push('Clock제외')
+        if (action.driveRelativeScale === false) parts.push('절대기준')
+        return `고구동 전력밀도 맵${parts.length ? ` (${parts.join(' · ')})` : ''}`
       }
       if (action.mode === 'routing_density') return `Routing${action.routingLayer ? ` ${action.routingLayer}` : ''}${action.routingMinPct ? ` ≥${action.routingMinPct}%` : ''}`
       return 'Cell Density'
