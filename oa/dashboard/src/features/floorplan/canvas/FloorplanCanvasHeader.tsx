@@ -155,6 +155,11 @@ export interface FloorplanCanvasHeaderProps {
   onToggleCtsDock: ((tab?: "sinks" | "tree") => void) | undefined
   ctsDockOpen: boolean
   ctsDockTab: "sinks" | "tree"
+  hasScanPack?: boolean
+  scanOverlayOn?: boolean
+  scanOccClusterCount?: number
+  scanDockOpen?: boolean
+  onToggleScanDock?: () => void
   ptPanelOpen: boolean
   togglePtPanel: () => void
   activeChecklistBanner: ActiveChecklistBanner | null
@@ -262,6 +267,11 @@ export function FloorplanCanvasHeader({
   onToggleCtsDock,
   ctsDockOpen,
   ctsDockTab,
+  hasScanPack = false,
+  scanOverlayOn = false,
+  scanOccClusterCount = 0,
+  scanDockOpen = false,
+  onToggleScanDock,
   ptPanelOpen,
   togglePtPanel,
   activeChecklistBanner,
@@ -950,6 +960,23 @@ export function FloorplanCanvasHeader({
               </>
             )}
           </div>
+        )}
+
+        {hasScanPack && onToggleScanDock && (
+          <button
+            type="button"
+            className={`fp-menu-trigger fp-cts-dock-btn${scanDockOpen || scanOverlayOn ? ' is-on' : ''}`}
+            aria-pressed={scanDockOpen || scanOverlayOn}
+            title="오른쪽 패널에서 Scan / OCC 군집 · Scan Chain 리뷰 보기"
+            onClick={onToggleScanDock}
+          >
+            <span>Scan · OCC</span>
+            {scanOccClusterCount > 0 && (
+              <span className="fp-menu-count" style={{ background: 'rgba(239,68,68,0.2)', color: '#ef4444' }}>
+                군집 {scanOccClusterCount}
+              </span>
+            )}
+          </button>
         )}
 
         {ptTimingOn && ptPaths.length > 0 && (

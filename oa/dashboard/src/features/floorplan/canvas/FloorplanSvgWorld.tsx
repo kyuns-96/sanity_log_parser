@@ -12,6 +12,8 @@ import { KIND_LABEL, PIN_MARKER_HALF, PIN_MARKER_SIZE, type CanvasLayerKey, type
 import { formatUm, hexWithAlpha, macroBox, truncate } from './helpers'
 import { PtTimingOverlay } from './PtTimingOverlay'
 import { RulerOverlay } from './RulerOverlay'
+import { FloorplanScanOverlaySvg } from './FloorplanScanOverlaySvg'
+import type { OccClusterEntry, ScanElementEntry, ScanLongHopEntry, ScanPackStore, ScanViewState } from '../scanPack'
 import { type BlockageTransformDraft } from './BlockageAndHaloOverlay'
 import { blockageBbox, isBlockageRegion } from './blockageModel'
 import { highlightedEntryToFallbackCell, type SelectedCellItem } from './cellPaintOverlay'
@@ -442,6 +444,11 @@ export interface FloorplanSvgWorldProps {
   chopHover: { rulerId: string; x: number; y: number; t: number; } | null
   chopBox: { x1: number; y1: number; x2: number; y2: number; } | null
   commitRulers: (updater: (prev: RulerItem[]) => RulerItem[]) => void
+  scanPackStore?: ScanPackStore | null
+  scanView?: ScanViewState | null
+  onSelectScanCluster?: (cl: OccClusterEntry) => void
+  onSelectScanElement?: (el: ScanElementEntry) => void
+  onSelectScanHop?: (hop: ScanLongHopEntry) => void
 }
 
 export function FloorplanSvgWorld({
@@ -555,6 +562,11 @@ export function FloorplanSvgWorld({
   chopHover,
   chopBox,
   commitRulers,
+  scanPackStore = null,
+  scanView = null,
+  onSelectScanCluster,
+  onSelectScanElement,
+  onSelectScanHop,
 }: FloorplanSvgWorldProps) {
   const macroHandlersRef = useRef<HardMacrosSvgHandlers>({
     onMacroMouseDown,
@@ -1296,6 +1308,19 @@ export function FloorplanSvgWorld({
               </g>
             )
           })()}
+
+          {scanPackStore && scanView?.enabled && (
+            <FloorplanScanOverlaySvg
+              scanPackStore={scanPackStore}
+              scanView={scanView}
+              isDarkTheme={isDarkTheme}
+              px={px}
+              screen={screen}
+              onSelectCluster={onSelectScanCluster}
+              onSelectElement={onSelectScanElement}
+              onSelectHop={onSelectScanHop}
+            />
+          )}
 
           <RulerOverlay
             computedRulers={computedRulers}

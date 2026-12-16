@@ -17,6 +17,12 @@ import {
   type CtsPackStore,
   type CtsViewState,
 } from '../ctsPack'
+import {
+  DEFAULT_SCAN_VIEW_STATE,
+  loadScanPackStore,
+  type ScanPackStore,
+  type ScanViewState,
+} from '../scanPack'
 import { type FloorplanVersionDetail } from '../floorplanApi'
 import { createMultiArtifactSliceFetcher } from '../packSliceClient'
 
@@ -117,6 +123,9 @@ export interface UseCoreFloorplanPackLoadersParams {
   setCtsPackLoading: Dispatch<SetStateAction<boolean>>
   setCtsPackStore: Dispatch<SetStateAction<CtsPackStore | null>>
   onResetCtsUi: () => void
+  setScanView?: Dispatch<SetStateAction<ScanViewState>>
+  setScanPackLoading?: Dispatch<SetStateAction<boolean>>
+  setScanPackStore?: Dispatch<SetStateAction<ScanPackStore | null>>
   setRoutingPackRequested: Dispatch<SetStateAction<boolean>>
   routingPackRequested: boolean
   activeDensityMap: DensityMapMode
@@ -145,6 +154,9 @@ export function useCoreFloorplanPackLoaders({
   setCtsPackLoading,
   setCtsPackStore,
   onResetCtsUi,
+  setScanView,
+  setScanPackLoading,
+  setScanPackStore,
   setRoutingPackRequested,
   routingPackRequested,
   activeDensityMap,
@@ -278,6 +290,25 @@ export function useCoreFloorplanPackLoaders({
   }, [request, detail?.cts_pack, detail?.scene])
 
   useEffect(() => {
+    if (!setScanPackStore) return
+    const sc = detail?.scene
+    const scanSummary = detail?.scan_pack
+    setScanView?.({ ...DEFAULT_SCAN_VIEW_STATE })
+    if (!sc || !scanSummary) {
+      setScanPackLoading?.(false)
+      replaceDisposable(setScanPackStore, null)
+      return
+    }
+    const fetchBytes = createArtifactBytesFetcher(request)
+    const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
+    return loadDisposableAsync(
+      setScanPackStore,
+      sig => loadScanPackStore(scanSummary, fetchBytes, sig, fetchMultiSlices),
+      setScanPackLoading,
+    )
+  }, [request, detail?.scan_pack, detail?.scene, setScanPackStore, setScanPackLoading, setScanView])
+
+  useEffect(() => {
     setRoutingPackRequested(false)
   }, [detail?.routing_pack?.pack_id])
 
@@ -354,6 +385,9 @@ export interface UseFloorplanPackLoadersParams {
   setCtsHoveredNodeId: Dispatch<SetStateAction<number | null>>
   setCtsPackLoading: Dispatch<SetStateAction<boolean>>
   setCtsPackStore: Dispatch<SetStateAction<CtsPackStore | null>>
+  setScanView?: Dispatch<SetStateAction<ScanViewState>>
+  setScanPackLoading?: Dispatch<SetStateAction<boolean>>
+  setScanPackStore?: Dispatch<SetStateAction<ScanPackStore | null>>
   setRoutingPackRequested: Dispatch<SetStateAction<boolean>>
   routingPackRequested: boolean
   activeDensityMap: DensityMapMode
@@ -389,6 +423,9 @@ export function useFloorplanPackLoaders({
   setCtsHoveredNodeId,
   setCtsPackLoading,
   setCtsPackStore,
+  setScanView,
+  setScanPackLoading,
+  setScanPackStore,
   setRoutingPackRequested,
   routingPackRequested,
   activeDensityMap,
@@ -415,6 +452,9 @@ export function useFloorplanPackLoaders({
     setCtsView,
     setCtsPackLoading,
     setCtsPackStore,
+    setScanView,
+    setScanPackLoading,
+    setScanPackStore,
     onResetCtsUi: () => {
       setCtsPanelTab('overview')
       setInspectorWidthOverride('auto')

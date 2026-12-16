@@ -23,6 +23,7 @@ import { type PinPackStore } from './pinPack'
 import { DEFAULT_PMK_VIEW_STATE, type PmkPackStore, type PmkViewState } from './pmkPack'
 import { type RoutingPackStore } from './routingPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from './ctsPack'
+import { DEFAULT_SCAN_VIEW_STATE, type ScanPackStore, type ScanPanelTab, type ScanViewState } from './scanPack'
 import { AHB_CHECKLIST_ITEM_ID, BIST_CHECKLIST_ITEM_ID, applyMacroOrientOp, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, orientBoxInPlace, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOrientOp, type MacroOverride, type Orient, type ReviewPin } from './floorplanApi'
 import {
   boundBbox,
@@ -119,6 +120,10 @@ export default function FloorplanReviewPage() {
   const [cellKindFilter, setCellKindFilter] = useState<CellKindFilter>('all')
   const [highlightedCell, setHighlightedCell] = useState<ResolvedCellNameEntry | null>(null)
   const [ctsPackStore, setCtsPackStore] = useState<CtsPackStore | null>(null)
+  const [scanPackStore, setScanPackStore] = useState<ScanPackStore | null>(null)
+  const [scanPackLoading, setScanPackLoading] = useState(false)
+  const [scanView, setScanView] = useState<ScanViewState>(() => ({ ...DEFAULT_SCAN_VIEW_STATE }))
+  const [scanPanelTab, setScanPanelTab] = useState<ScanPanelTab>('occ')
   const [routingPackStore, setRoutingPackStore] = useState<RoutingPackStore | null>(null)
   const [routingPackRequested, setRoutingPackRequested] = useState(false)
   const [ctsView, setCtsView] = useState<CtsViewState>(() => ({ ...DEFAULT_CTS_VIEW_STATE }))
@@ -570,6 +575,9 @@ export default function FloorplanReviewPage() {
     setCtsHoveredNodeId,
     setCtsPackLoading,
     setCtsPackStore,
+    setScanView,
+    setScanPackLoading,
+    setScanPackStore,
     setRoutingPackRequested,
     routingPackRequested,
     activeDensityMap,
@@ -2618,6 +2626,11 @@ export default function FloorplanReviewPage() {
     setPmkPackRequested,
     setRoutingPackRequested,
     ctsPackStore,
+    scanPackStore,
+    scanView,
+    scanPanelTab,
+    setScanView,
+    setScanPanelTab,
     routingPackStore,
     canvasHandleRef,
     activeDensityMap,
@@ -2959,6 +2972,12 @@ export default function FloorplanReviewPage() {
           isDbLoading={isDbLoading}
           primaryPaneMode={primaryPaneMode}
           ctsPackStore={ctsPackStore}
+          scanPackStore={scanPackStore}
+          scanPackLoading={scanPackLoading}
+          scanView={scanView}
+          onScanViewChange={patch => setScanView(prev => (typeof patch === 'function' ? patch(prev) : { ...prev, ...patch }))}
+          scanPanelTab={scanPanelTab}
+          onScanPanelTabChange={setScanPanelTab}
           detail={detail}
           setPrimaryPaneMode={setPrimaryPaneMode}
           setProjectId={setProjectId}

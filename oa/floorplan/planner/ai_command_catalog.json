@@ -138,6 +138,22 @@
       "tier": 0,
       "hint": "CTS 트리 분할 열기"
     },
+    "scan.set_state": {
+      "tier": 0,
+      "hint": "Scan 오버레이 설정"
+    },
+    "scan.focus_occ_cluster": {
+      "tier": 0,
+      "hint": "OCC 군집 포커스"
+    },
+    "scan.focus_chain": {
+      "tier": 0,
+      "hint": "Scan 체인·홉 포커스"
+    },
+    "scan.open_tab": {
+      "tier": 0,
+      "hint": "Scan 패널 열기"
+    },
     "tabs.create": {
       "tier": 0,
       "hint": "새 Window 탭 생성"
@@ -489,6 +505,18 @@
     },
     "query.cts_details": {
       "hint": "CTS 상세 조회"
+    },
+    "query.scan_summary": {
+      "hint": "Scan/OCC 요약 조회"
+    },
+    "query.scan_occ_clusters": {
+      "hint": "OCC 군집 분석 조회"
+    },
+    "query.scan_chains": {
+      "hint": "Scan 체인·이상 홉 조회"
+    },
+    "query.scan_elements": {
+      "hint": "DFT 요소(OCC/EDT/WBR) 조회"
     },
     "query.hotspots": {
       "hint": "핫스팟 조회"

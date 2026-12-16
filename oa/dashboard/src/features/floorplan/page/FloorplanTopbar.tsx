@@ -307,6 +307,7 @@ export function FloorplanTopbar({
                                   <span className="fp-stage-option-name">{item.spec.label}</span>
                                   <span className="fp-stage-option-sub">{item.row ? item.spec.titleKo : '미수집'}</span>
                                   {item.row?.has_cts_pack && <span className="fp-step-tag">CTS</span>}
+                                  {item.row?.has_scan_pack && <span className="fp-step-tag">SCAN</span>}
                                   <DropdownMenu.ItemIndicator className="fp-layer-check"><Check size={14} aria-hidden="true" /></DropdownMenu.ItemIndicator>
                                 </DropdownMenu.RadioItem>
                               ))}

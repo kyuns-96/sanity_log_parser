@@ -2,6 +2,7 @@ import type { UserFloorplanBound } from '../boundCommands'
 import type { CtsClockSummary, CtsPackSummary, CtsViewState } from '../ctsPack'
 import type { PmkPackSummary } from '../pmkPack'
 import type { RoutingPackSummary } from '../routingPack'
+import type { ScanPackSummary } from '../scanPack'
 import type { CellNamePackSummary } from '../cellNamePack'
 import type { TopBusLink, TopBusProtocol } from '../topFloorplan'
 import type { DensityMapMode } from '../densityMap'
@@ -477,6 +478,7 @@ export interface StepKpiSummary {
   has_pmk_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
+  has_scan_pack?: boolean
   has_net_route_pack?: boolean
   net_route_net_count?: number
   net_route_segment_count?: number
@@ -498,6 +500,10 @@ export interface StepKpiSummary {
   cts_worst_skew_ps?: number | null
   cts_out_of_bound_sinks?: number
   cts_routing_mode?: string | null
+  scan_occ_count?: number
+  scan_occ_cluster_count?: number
+  scan_chain_count?: number
+  scan_cross_macro_hops?: number
 }
 
 export interface SiblingStepSummary {
@@ -516,6 +522,7 @@ export interface SiblingStepSummary {
   has_pmk_pack?: boolean
   has_cts_pack: boolean
   has_routing_pack?: boolean
+  has_scan_pack?: boolean
   has_net_route_pack?: boolean
   has_connectivity_pack?: boolean
   linked_area_upload_id?: string | null
@@ -555,6 +562,7 @@ export interface FloorplanVersionSummary {
   has_pmk_pack?: boolean
   has_cts_pack?: boolean
   has_routing_pack?: boolean
+  has_scan_pack?: boolean
   has_net_route_pack?: boolean
   net_route_net_count?: number
   net_route_segment_count?: number
@@ -778,19 +786,20 @@ export interface FlylineQueryResponse {
   stats: FlylineQueryStats
 }
 
-export type { CellNamePackSummary, PmkPackSummary }
+export type { CellNamePackSummary, PmkPackSummary, ScanPackSummary }
 
 export interface FloorplanVersionDetail {
   fp_version: FloorplanVersionSummary
   scene: FloorplanScene | null
   compare_scene: FloorplanScene | null
-  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; pin_pack?: PinPackSummary | null; pmk_pack?: PmkPackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null; net_route_pack?: NetRoutePackSummary | null; connectivity_pack?: ConnectivityPackSummary | null }) | null
+  compare_fp_version?: (FloorplanVersionSummary & { cell_pack?: CellPackSummary | null; cell_name_pack?: CellNamePackSummary | null; pin_pack?: PinPackSummary | null; pmk_pack?: PmkPackSummary | null; cts_pack?: CtsPackSummary | null; routing_pack?: RoutingPackSummary | null; scan_pack?: ScanPackSummary | null; net_route_pack?: NetRoutePackSummary | null; connectivity_pack?: ConnectivityPackSummary | null }) | null
   cell_pack?: CellPackSummary | null
   cell_name_pack?: CellNamePackSummary | null
   pin_pack?: PinPackSummary | null
   pmk_pack?: PmkPackSummary | null
   cts_pack?: CtsPackSummary | null
   routing_pack?: RoutingPackSummary | null
+  scan_pack?: ScanPackSummary | null
   net_route_pack?: NetRoutePackSummary | null
   connectivity_pack?: ConnectivityPackSummary | null
   sibling_steps?: SiblingStepSummary[]

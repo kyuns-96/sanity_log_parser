@@ -17,6 +17,7 @@ import { type PinPackStore } from '../pinPack'
 import { type PmkPackStore, type PmkViewState } from '../pmkPack'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
+import { type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
 import { type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import { type ViewerTabRecord } from './pageHelpers'
@@ -35,6 +36,11 @@ export interface UseFloorplanCommandHostParams {
   setPmkPackRequested: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setRoutingPackRequested: import("react").Dispatch<import("react").SetStateAction<boolean>>
   ctsPackStore: CtsPackStore | null
+  scanPackStore: ScanPackStore | null
+  scanView: ScanViewState
+  scanPanelTab: ScanPanelTab
+  setScanView: import("react").Dispatch<import("react").SetStateAction<ScanViewState>>
+  setScanPanelTab: import("react").Dispatch<import("react").SetStateAction<ScanPanelTab>>
   routingPackStore: RoutingPackStore | null
   canvasHandleRef: import("react").RefObject<CanvasHandle | null>
   activeDensityMap: DensityMapMode
@@ -201,6 +207,11 @@ export function useFloorplanCommandHost({
   setPmkPackRequested,
   setRoutingPackRequested,
   ctsPackStore,
+  scanPackStore,
+  scanView,
+  scanPanelTab,
+  setScanView,
+  setScanPanelTab,
   routingPackStore,
   canvasHandleRef,
   activeDensityMap,
@@ -375,6 +386,12 @@ export function useFloorplanCommandHost({
     hasRoutingPack: Boolean(detail?.routing_pack),
     requestRoutingPack: () => setRoutingPackRequested(true),
     ctsPackStore,
+    scanPackStore,
+    hasScanPack: Boolean(detail?.scan_pack || scanPackStore),
+    scanView,
+    scanPanelTab,
+    setScanView: patch => setScanView(prev => (typeof patch === 'function' ? patch(prev) : { ...prev, ...patch })),
+    setScanPanelTab: next => setScanPanelTab(next),
     routingPackStore,
     canvasHandle: canvasHandleRef.current,
     activeDensityMap,

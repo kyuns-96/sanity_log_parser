@@ -71,8 +71,12 @@ ALLOWED_PT_ACTIONS = frozenset({
     "toggle_path", "remove_path", "clear_all", "focus_stage",
 })
 ALLOWED_CTS_ROUTE_COLORS = frozenset({"metal", "depth", "clock", "trunk_leaf"})
-ALLOWED_INSPECTOR_TABS = frozenset({"layout", "cts", "metrics", "review"})
+ALLOWED_INSPECTOR_TABS = frozenset({"layout", "cts", "scan", "metrics", "review"})
 ALLOWED_CTS_TABS = frozenset({"overview", "sinks", "tree"})
+ALLOWED_SCAN_TABS = frozenset({"occ", "chains", "elements"})
+ALLOWED_SCAN_ELEMENT_KINDS = frozenset({
+    "all", "occ", "edt", "edt_decomp", "edt_comp", "wbr", "lockup", "sib", "pse", "other",
+})
 ALLOWED_TOOLS = frozenset({"inspect", "ruler", "pin", "sandbox"})
 ALLOWED_ALIGN_EDGES = frozenset({"left", "right", "hcenter", "top", "bottom", "vcenter"})
 ALLOWED_ORIENTS = frozenset({"N", "S", "E", "W", "FN", "FS", "FE", "FW"})

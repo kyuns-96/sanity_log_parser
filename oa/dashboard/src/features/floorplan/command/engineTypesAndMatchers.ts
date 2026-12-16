@@ -8,6 +8,7 @@ import type { PinPackStore } from '../pinPack'
 import type { PmkPackStore, PmkPackSummary, PmkViewState } from '../pmkPack'
 import type { PinColorMode } from '../pinGl'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
+import { type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
 import type { RoutingPackStore } from '../routingPack'
 import { normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { evaluateSandboxState, orientedSize, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type FloorplanVersionDetail, type FloorplanVersionSummary, type MacroOverride, type ReviewPin } from '../floorplanApi'
@@ -47,6 +48,12 @@ export interface PaneCommandAccessor {
   hasRoutingPack?: boolean
   requestRoutingPack?: () => void
   ctsPackStore: CtsPackStore | null
+  scanPackStore?: ScanPackStore | null
+  hasScanPack?: boolean
+  scanView?: ScanViewState
+  scanPanelTab?: ScanPanelTab
+  setScanView?: (patch: Partial<ScanViewState> | ((prev: ScanViewState) => ScanViewState)) => void
+  setScanPanelTab?: (tab: ScanPanelTab) => void
   routingPackStore: RoutingPackStore | null
   canvasHandle: CanvasHandle | null
   activeDensityMap: DensityMapMode
@@ -326,6 +333,8 @@ export interface PaneUndoSnapshot {
   paneViewMode?: SplitPaneViewMode
   ctsView: CtsViewState
   pmkView?: PmkViewState
+  scanView?: ScanViewState
+  scanPanelTab?: ScanPanelTab
   inspectorTab: InspectorTab
   ctsPanelTab: CtsPanelTab
 }

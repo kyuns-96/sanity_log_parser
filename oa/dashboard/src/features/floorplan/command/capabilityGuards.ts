@@ -19,6 +19,7 @@ export function guardPlanCapabilities(
       ? (resolveTargetPanes(host, act.pane)[0] || focusedPane)
       : focusedPane
     const paneHasCts = Boolean(targetPane?.ctsPackStore)
+    const paneHasScan = Boolean(targetPane?.hasScanPack || targetPane?.scanPackStore)
     const paneHasRouting = Boolean(targetPane?.hasRoutingPack || targetPane?.routingPackStore)
     const paneHasPins = Boolean(targetPane?.pinPackStore)
     const paneHasPmk = Boolean(targetPane?.hasPmkPack || targetPane?.pmkPackSummary || targetPane?.pmkPackStore)
@@ -35,6 +36,19 @@ export function guardPlanCapabilities(
           alternatives: [
             { label: 'Cell Density 히트맵 보기', prompt: 'Cell Density 히트맵 켜줘' },
             { label: '모듈 전체 색칠', prompt: '모듈 전체 색칠해줘' },
+          ],
+        },
+      }
+    }
+    if (!paneHasScan && (act.type === 'scan.focus_occ_cluster' || act.type === 'scan.focus_chain' || act.type === 'scan.open_tab' || (act.type === 'scan.set_state' && act.enabled !== false))) {
+      return {
+        mode: 'unsupported',
+        reply: '현재 버전에 Scan 팩(DAFPSCAN)이 로드되지 않아 Scan/OCC 분석을 수행할 수 없습니다.',
+        unsupported: {
+          reasonCode: 'data_not_loaded',
+          missingRequirement: '현재 버전에 Scan 팩(DAFPSCAN)이 업로드되지 않았습니다.',
+          alternatives: [
+            { label: 'Cell Density 히트맵 보기', prompt: 'Cell Density 히트맵 켜줘' },
           ],
         },
       }

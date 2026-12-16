@@ -16,6 +16,7 @@ import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstan
 import type { PmkPackStore, PmkPackSummary, PmkViewState } from './pmkPack'
 import { useFloorplanPmkOverlay } from './canvas/pmkOverlay'
 import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary } from './routingPack'
+import type { OccClusterEntry, ScanElementEntry, ScanLongHopEntry, ScanPackStore, ScanViewState } from './scanPack'
 import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasPowerHeatmapData, hasPpaDeltaHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type DriveHotspotCluster, type DriveHoverDetail, type VtFilterMode, type VtFocusClass } from './densityMap'
 import { useVtTargetEditor } from './VtTargetEditor'
 import { buildRulerObstacles, type RulerDragGuide, type RulerItem, type RulerSnapResult } from './rulerGeometry'
@@ -88,6 +89,14 @@ interface FloorplanCanvasProps {
   vtSplitLlp?: boolean
   onVtSplitLlpChange?: (split: boolean) => void
   ctsPackStore?: CtsPackStore | null
+  scanPackStore?: ScanPackStore | null
+  scanView?: ScanViewState | null
+  hasScanPack?: boolean
+  scanDockOpen?: boolean
+  onToggleScanDock?: () => void
+  onSelectScanCluster?: (cl: OccClusterEntry) => void
+  onSelectScanElement?: (el: ScanElementEntry) => void
+  onSelectScanHop?: (hop: ScanLongHopEntry) => void
   routingPackStore?: RoutingPackStore | null
   routingPackSummary?: RoutingPackSummary | null
   onRequestRoutingPack?: () => void
@@ -220,6 +229,14 @@ export function FloorplanCanvas({
   vtSplitLlp: vtSplitLlpProp,
   onVtSplitLlpChange,
   ctsPackStore = null,
+  scanPackStore = null,
+  scanView = null,
+  hasScanPack = false,
+  scanDockOpen = false,
+  onToggleScanDock,
+  onSelectScanCluster,
+  onSelectScanElement,
+  onSelectScanHop,
   routingPackStore = null,
   routingPackSummary = null,
   onRequestRoutingPack,
@@ -3417,6 +3434,11 @@ export function FloorplanCanvas({
         onToggleCtsDock={onToggleCtsDock}
         ctsDockOpen={ctsDockOpen}
         ctsDockTab={ctsDockTab}
+        hasScanPack={hasScanPack || Boolean(scanPackStore)}
+        scanOverlayOn={Boolean(scanView?.enabled)}
+        scanOccClusterCount={scanPackStore ? scanPackStore.getOccAnalysis(scanView?.occClusterThresholdUm).summary.cluster_count : 0}
+        scanDockOpen={scanDockOpen}
+        onToggleScanDock={onToggleScanDock}
         ptPanelOpen={ptPanelOpen}
         togglePtPanel={togglePtPanel}
         activeChecklistBanner={activeChecklistBanner}
@@ -3547,6 +3569,11 @@ export function FloorplanCanvas({
           chopHover={chopHover}
           chopBox={chopBox}
           commitRulers={commitRulers}
+          scanPackStore={scanPackStore}
+          scanView={scanView}
+          onSelectScanCluster={onSelectScanCluster}
+          onSelectScanElement={onSelectScanElement}
+          onSelectScanHop={onSelectScanHop}
         />
 
         <FloorplanStageOverlays

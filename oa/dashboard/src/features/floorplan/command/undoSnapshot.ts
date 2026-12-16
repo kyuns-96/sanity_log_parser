@@ -24,6 +24,8 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
       paneViewMode: p.paneViewMode,
       ctsView: { ...p.ctsView },
       ...(p.pmkView ? { pmkView: { ...p.pmkView, types: [...p.pmkView.types] } } : {}),
+      ...(p.scanView ? { scanView: { ...p.scanView, selectedChainIds: [...p.scanView.selectedChainIds], highlightedHop: p.scanView.highlightedHop ? { ...p.scanView.highlightedHop } : null } } : {}),
+      ...(p.scanPanelTab ? { scanPanelTab: p.scanPanelTab } : {}),
       inspectorTab: p.inspectorTab,
       ctsPanelTab: p.ctsPanelTab,
     })),
@@ -74,6 +76,8 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
     if (!pane) continue
     pane.setCtsView({ ...ps.ctsView })
     if (ps.pmkView) pane.setPmkView?.({ ...ps.pmkView, types: [...ps.pmkView.types] })
+    if (ps.scanView) pane.setScanView?.({ ...ps.scanView, selectedChainIds: [...ps.scanView.selectedChainIds], highlightedHop: ps.scanView.highlightedHop ? { ...ps.scanView.highlightedHop } : null })
+    if (ps.scanPanelTab) pane.setScanPanelTab?.(ps.scanPanelTab)
     pane.setDensityMap(ps.densityMap)
     pane.setColorBy(ps.colorBy)
     pane.setModuleLayers(ps.moduleLayers.map(l => ({ ...l })))

@@ -23,6 +23,7 @@ import { type PinPackStore } from '../pinPack'
 import { type PmkPackStore, type PmkViewState } from '../pmkPack'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
+import { type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
 import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import { EMPTY_OVERRIDES_MAP, INSPECTOR_MIN_WIDTH, writeStoredInspectorWidth } from './pageHelpers'
@@ -63,6 +64,12 @@ export interface FloorplanWorkspaceGridViewProps {
   isDbLoading: boolean
   primaryPaneMode: SplitPaneViewMode
   ctsPackStore: CtsPackStore | null
+  scanPackStore: ScanPackStore | null
+  scanPackLoading: boolean
+  scanView: ScanViewState
+  onScanViewChange: (patch: Partial<ScanViewState> | ((prev: ScanViewState) => ScanViewState)) => void
+  scanPanelTab: ScanPanelTab
+  onScanPanelTabChange: (next: ScanPanelTab) => void
   detail: FloorplanVersionDetail | null
   setPrimaryPaneMode: import("react").Dispatch<import("react").SetStateAction<SplitPaneViewMode>>
   setProjectId: import("react").Dispatch<import("react").SetStateAction<string>>
@@ -330,6 +337,12 @@ export function FloorplanWorkspaceGridView({
   isDbLoading,
   primaryPaneMode,
   ctsPackStore,
+  scanPackStore,
+  scanPackLoading,
+  scanView,
+  onScanViewChange,
+  scanPanelTab,
+  onScanPanelTabChange,
   detail,
   setPrimaryPaneMode,
   setProjectId,
@@ -813,6 +826,35 @@ export function FloorplanWorkspaceGridView({
                     vtSplitLlp={vtSplitLlp}
                     onVtSplitLlpChange={setVtSplitLlp}
                     ctsPackStore={ctsPackStore}
+                    scanPackStore={scanPackStore}
+                    scanView={scanView}
+                    hasScanPack={Boolean(detail.scan_pack || scanPackStore)}
+                    scanDockOpen={!isSecondaryFocused && inspectorTab === 'scan' && !(isFullscreen && floatingNavCollapsed)}
+                    onToggleScanDock={() => {
+                      focusPane(PRIMARY_PANE_ID)
+                      if (inspectorTab === 'scan' && scanView.enabled) {
+                        handleInspectorTabChange('layout')
+                      } else {
+                        handleInspectorTabChange('scan')
+                        if (scanPackStore) onScanViewChange({ enabled: true })
+                      }
+                    }}
+                    onSelectScanCluster={cl => {
+                      focusPane(PRIMARY_PANE_ID)
+                      onScanViewChange({ enabled: true, showOcc: true, showOccClusters: true, selectedClusterId: cl.cluster_id })
+                      canvasHandleRef.current?.focusBbox(cl.bbox_um, 0.32)
+                    }}
+                    onSelectScanElement={el => {
+                      focusPane(PRIMARY_PANE_ID)
+                      const [x0, y0, x1, y1] = el.bbox_um
+                      if (x1 - x0 > 4 || y1 - y0 > 4) canvasHandleRef.current?.focusBbox(el.bbox_um, 0.35)
+                      else canvasHandleRef.current?.focusPoint(el.cx_um, el.cy_um, 6)
+                    }}
+                    onSelectScanHop={hop => {
+                      focusPane(PRIMARY_PANE_ID)
+                      onScanViewChange({ enabled: true, highlightedHop: { chainId: hop.chain_id, hopIndex: hop.hop_index } })
+                      canvasHandleRef.current?.focusBbox([Math.min(hop.x0_um, hop.x1_um), Math.min(hop.y0_um, hop.y1_um), Math.max(hop.x0_um, hop.x1_um), Math.max(hop.y0_um, hop.y1_um)], 0.32)
+                    }}
                     routingPackStore={routingPackStore}
                     routingPackSummary={detail.routing_pack ?? null}
                     onRequestRoutingPack={() => setRoutingPackRequested(true)}
@@ -1128,6 +1170,22 @@ export function FloorplanWorkspaceGridView({
               ctsPackLoading={isSecondaryFocused ? focusedSecondaryBinding!.ctsPackLoading : ctsBusy}
               ctsView={isSecondaryFocused ? focusedSecondaryBinding!.ctsView : ctsView}
               onCtsViewChange={isSecondaryFocused ? focusedSecondaryBinding!.onCtsViewChange : handleCtsViewChange}
+              scanPackStore={isSecondaryFocused ? focusedSecondaryBinding!.scanPackStore : scanPackStore}
+              scanPackLoading={isSecondaryFocused ? focusedSecondaryBinding!.scanPackLoading : scanPackLoading}
+              scanView={isSecondaryFocused ? focusedSecondaryBinding!.scanView : scanView}
+              onScanViewChange={isSecondaryFocused ? focusedSecondaryBinding!.onScanViewChange : onScanViewChange}
+              scanPanelTab={isSecondaryFocused ? focusedSecondaryBinding!.scanPanelTab : scanPanelTab}
+              onScanPanelTabChange={isSecondaryFocused ? focusedSecondaryBinding!.onScanPanelTabChange : onScanPanelTabChange}
+              onFocusScanBbox={
+                isSecondaryFocused
+                  ? focusedSecondaryBinding!.onFocusScanBbox
+                  : (bbox, pad = 0.3) => canvasHandleRef.current?.focusBbox(bbox, pad)
+              }
+              onFocusScanPoint={
+                isSecondaryFocused
+                  ? focusedSecondaryBinding!.onFocusScanPoint
+                  : (xUm, yUm, mz = 4) => canvasHandleRef.current?.focusPoint(xUm, yUm, mz)
+              }
               pmkPackStore={isSecondaryFocused ? focusedSecondaryBinding!.pmkPackStore : pmkPackStore}
               pmkPackSummary={isSecondaryFocused ? focusedSecondaryBinding!.pmkPackSummary : (detail?.pmk_pack ?? null)}
               pmkPackLoading={isSecondaryFocused ? focusedSecondaryBinding!.pmkPackLoading : pmkPackLoading}

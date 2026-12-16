@@ -32,6 +32,8 @@ from .catalog import (
     ALLOWED_PACK_SORTS,
     ALLOWED_PMK_KINDS,
     ALLOWED_PT_ACTIONS,
+    ALLOWED_SCAN_ELEMENT_KINDS,
+    ALLOWED_SCAN_TABS,
     ALLOWED_SPATIAL_SIDES,
     ALLOWED_TOOLS,
     ALLOWED_UNPLACE_SIDES,
@@ -625,6 +627,91 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["axis"] = axis
         if raw.get("graphMode") in ("hierarchy", "latency", "levels", "hist"):
             out["graphMode"] = raw["graphMode"]
+        return out
+
+    if action_type == "scan.set_state":
+        for bk in (
+            "enabled",
+            "showOcc",
+            "showOccClusters",
+            "showOccCtsLinks",
+            "showChains",
+            "showLongHops",
+            "showCrossMacroOnly",
+            "showDftElements",
+        ):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+        ek = raw.get("elementKind")
+        if isinstance(ek, str) and ek.strip().lower() in ALLOWED_SCAN_ELEMENT_KINDS:
+            out["elementKind"] = ek.strip().lower()
+        if "partition" in raw:
+            if raw.get("partition") is None:
+                out["partition"] = None
+            else:
+                pv = _clean_str(raw.get("partition"), 160)
+                if pv:
+                    out["partition"] = pv
+        if "selectedChainIds" in raw:
+            if raw.get("selectedChainIds") is None:
+                out["selectedChainIds"] = None
+            elif isinstance(raw.get("selectedChainIds"), list):
+                cids: list[int] = []
+                for item in raw["selectedChainIds"][:128]:
+                    iv = _coerce_num(item)
+                    if iv is not None and iv >= 0:
+                        ci = int(iv)
+                        if ci not in cids:
+                            cids.append(ci)
+                out["selectedChainIds"] = cids
+        th = _coerce_num(raw.get("occClusterThresholdUm") if raw.get("occClusterThresholdUm") is not None else raw.get("thresholdUm"))
+        if th is not None and _is_finite_num(th) and th > 0:
+            out["occClusterThresholdUm"] = round(max(1.0, min(50_000.0, float(th))), 2)
+        if raw.get("tab") in ALLOWED_SCAN_TABS:
+            out["tab"] = raw["tab"]
+        return out
+
+    if action_type == "scan.focus_occ_cluster":
+        cid = _coerce_num(raw.get("clusterId") if raw.get("clusterId") is not None else raw.get("cluster_id"))
+        if cid is not None and _is_finite_num(cid):
+            out["clusterId"] = max(-1, int(cid))
+        occ_name = _clean_str(raw.get("occName") or raw.get("occ_name") or raw.get("name"), 200)
+        if occ_name:
+            out["occName"] = occ_name
+        th = _coerce_num(raw.get("thresholdUm") if raw.get("thresholdUm") is not None else raw.get("occClusterThresholdUm"))
+        if th is not None and _is_finite_num(th) and th > 0:
+            out["thresholdUm"] = round(max(1.0, min(50_000.0, float(th))), 2)
+        mz = _coerce_num(raw.get("minZoom"))
+        if mz is not None and _is_finite_num(mz):
+            out["minZoom"] = max(0.5, min(1_000_000.0, mz))
+        return out
+
+    if action_type == "scan.focus_chain":
+        cid = _coerce_num(raw.get("chainId") if raw.get("chainId") is not None else raw.get("chain_id"))
+        if cid is not None and _is_finite_num(cid) and cid >= 0:
+            out["chainId"] = int(cid)
+        cname = _clean_str(raw.get("chainName") or raw.get("chain_name") or raw.get("name"), 200)
+        if cname:
+            out["chainName"] = cname
+        hidx = _coerce_num(raw.get("hopIndex") if raw.get("hopIndex") is not None else raw.get("hop_index"))
+        if hidx is not None and _is_finite_num(hidx) and hidx >= 0:
+            out["hopIndex"] = int(hidx)
+        mode = raw.get("mode")
+        if mode in ("chain", "worst_hop", "worst_cross_macro", "worst_detour"):
+            out["mode"] = mode
+        mz = _coerce_num(raw.get("minZoom"))
+        if mz is not None and _is_finite_num(mz):
+            out["minZoom"] = max(0.5, min(1_000_000.0, mz))
+        if "chainId" not in out and "chainName" not in out and "mode" not in out:
+            out["mode"] = "worst_cross_macro"
+        return out
+
+    if action_type == "scan.open_tab":
+        tab = raw.get("tab")
+        if tab not in ALLOWED_SCAN_TABS:
+            tab = "occ"
+        out["tab"] = tab
         return out
 
     if action_type == "tabs.reorder":

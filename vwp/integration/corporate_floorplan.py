@@ -23,6 +23,10 @@ Internal VWP AI allowed scope (`INTERNAL_AI_GUIDE.md` §3.18):
   authoritative sub-block internal bus instances (`BlockBusSpec`: hierarchy path, optional bus_name, protocol,
   role, pins, related_srams) for checklist #4 (Async Bridge / AHB Bus Access). Without a resolver no automatic
   bus instance highlights are produced.
+- Implement `create_scan_resolver()` returning a `FloorplanScanResolver` subclass that identifies corporate
+  DFT/Scan controllers & elements (`ScanElementSpec`: OCC, EDT decompressor/compactor, WBR, Lockup, SIB, PSE)
+  and optionally discovers standalone `.scandef` files in the local VWP run directory. Without a resolver,
+  standard DEF `SCANCHAINS` (`--scan-def` or inline DEF) and `--scan-map` still work.
 - Implement `extract_bist_groups(...)` to map extracted SRAM instances to `{bist_group, controller}`.
 - Read ONLY local files in the VWP run directory; NEVER write to a DB or upload raw DEF/LEF/netlists.
 """
@@ -34,6 +38,7 @@ from typing import Any
 from common.floorplan.block_bus_resolver import BlockBusInstanceResolver
 from common.floorplan.classifier import FloorplanCellClassifier, FloorplanMacroClassifier
 from common.floorplan.cts_extractor import FloorplanCtsExtractor
+from common.floorplan.scan_resolver import FloorplanScanResolver
 from common.floorplan.top_bus_resolver import TopBusResolver
 from common.floorplan.via_resolver import ViaLayerResolver
 
@@ -66,6 +71,10 @@ class CorporateBlockBusResolverNotConfigured(RuntimeError):
     """Raised when --use-corporate-block-bus-resolver is requested before wiring a BlockBusInstanceResolver."""
 
 
+class CorporateScanResolverNotConfigured(RuntimeError):
+    """Raised when --use-corporate-scan-resolver is requested before wiring a FloorplanScanResolver."""
+
+
 def create_macro_classifier() -> FloorplanMacroClassifier | None:
     """Return a corporate `FloorplanMacroClassifier` instance, or `None` to use built-in LEF/master classification."""
     return None
@@ -93,6 +102,11 @@ def create_top_bus_resolver() -> TopBusResolver | None:
 
 def create_block_bus_resolver() -> BlockBusInstanceResolver | None:
     """Return a corporate `BlockBusInstanceResolver` (sub-block bus instances), or `None`: scenes then carry none."""
+    return None
+
+
+def create_scan_resolver() -> FloorplanScanResolver | None:
+    """Return a corporate `FloorplanScanResolver` (OCC/EDT/WBR/Lockup + Scan DEF discovery), or `None`."""
     return None
 
 
