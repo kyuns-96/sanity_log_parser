@@ -193,46 +193,7 @@
 .ws-rule-tree-bucket > div:hover { background: var(--surface); }
 .ws-rule-tree-bucket > div > button { display: flex; gap: 8px; align-items: flex-start; text-align: left; min-width: 0; flex: 1; background: none; border: 0; padding: 8px 0; color: var(--ink); cursor: pointer; }
 
-/* --- Group Anatomy (구성 증명서) --- */
-.ws-anatomy-card { margin: 8px 14px 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; flex-shrink: 0; }
-.ws-anatomy-card.is-homogeneous { border-color: color-mix(in srgb, #059669 32%, var(--line)); }
-.ws-anatomy-card.is-mixed { border-color: color-mix(in srgb, #d97706 42%, var(--line)); }
-.ws-anatomy-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; padding: 8px 12px; border: 0; background: var(--surface-soft, rgba(148, 163, 184, 0.08)); text-align: left; cursor: pointer; color: var(--ink); }
-.ws-anatomy-header-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; flex: 1; }
-.ws-anatomy-header-left strong { font-size: var(--text-data); font-weight: 650; white-space: nowrap; }
-.ws-anatomy-badge { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); font-weight: 600; }
-.ws-anatomy-template { font-family: var(--font-mono); font-size: var(--text-micro); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
-.ws-anatomy-sdc-pill { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); }
-.ws-anatomy-toggle-hint { font-size: var(--text-micro); color: var(--text-muted); white-space: nowrap; }
-.ws-anatomy-loading { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-caption); color: var(--text-muted); }
-.ws-anatomy-body { display: grid; gap: 10px; padding: 10px 12px 12px; border-top: 1px solid var(--line-soft, var(--line)); }
-.ws-anatomy-fields-row { display: flex; flex-wrap: wrap; gap: 10px 20px; }
-.ws-anatomy-field-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ws-anatomy-sublabel { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); font-weight: 650; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.02em; }
-.ws-anatomy-chip-list { display: flex; flex-wrap: wrap; gap: 5px; }
-.ws-anatomy-fixed-chip, .ws-anatomy-vary-chip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 5px; font-size: var(--text-micro); font-family: var(--font-mono); }
-.ws-anatomy-fixed-chip { background: color-mix(in srgb, #059669 10%, var(--surface-soft)); color: var(--ink); border: 1px solid color-mix(in srgb, #059669 25%, var(--line)); }
-.ws-anatomy-vary-chip { background: var(--surface-soft, rgba(148, 163, 184, 0.12)); color: var(--text-secondary); border: 1px solid var(--line); }
-.ws-anatomy-facets { display: grid; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
-.ws-anatomy-facet-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.ws-anatomy-facet-tabs button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text-secondary); font-size: var(--text-micro); cursor: pointer; }
-.ws-anatomy-facet-tabs button[aria-selected='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); font-weight: 600; }
-.ws-anatomy-split-hint { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-micro); color: #b45309; font-weight: 500; }
-.ws-anatomy-facet-bars { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 14px; }
-.ws-anatomy-facet-bars li { display: grid; gap: 3px; }
-.ws-anatomy-facet-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: var(--text-micro); }
-.ws-anatomy-facet-label span { font-family: var(--font-mono); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.ws-anatomy-facet-label strong { font-family: var(--font-mono); color: var(--text-secondary); white-space: nowrap; }
-.ws-anatomy-facet-bar-row { display: flex; align-items: center; gap: 8px; }
-.ws-anatomy-bar-track { flex: 1; height: 6px; border-radius: 999px; background: var(--line-soft, rgba(148, 163, 184, 0.22)); overflow: hidden; }
-.ws-anatomy-bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
-.ws-anatomy-split-btn { height: 22px !important; padding: 0 7px !important; font-size: var(--text-micro) !important; gap: 3px !important; }
-.ws-anatomy-evidence-grid { display: grid; gap: 10px; padding-top: 6px; border-top: 1px dashed var(--line); }
-.ws-anatomy-evidence-grid.has-sdc { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
-.ws-anatomy-section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 5px; }
-.ws-anatomy-sample-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
-.ws-anatomy-sample-tabs button { padding: 2px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text-secondary); font-size: var(--text-micro); cursor: pointer; }
-.ws-anatomy-sample-tabs button[aria-selected='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+/* --- Group anatomy samples / preserved snippets (workbench dock) --- */
 .ws-anatomy-sample-box, .ws-anatomy-sdc-item { border: 1px solid var(--line); border-radius: 6px; background: var(--surface-soft, rgba(148, 163, 184, 0.06)); padding: 7px 9px; }
 .ws-anatomy-sample-meta, .ws-anatomy-sdc-item header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: var(--text-micro); }
 .ws-anatomy-sample-meta strong, .ws-anatomy-sdc-item header strong { font-family: var(--font-mono); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -250,7 +250,7 @@ def analyze_group_anatomy(
             "count": cnt,
             "pct": round((cnt / total) * 100),
         }
-        for key, cnt in ranked_patterns[:8]
+        for key, cnt in ranked_patterns[:20]
     ]
 
     # Select diagnostic outlier samples: dominant, rarest outlier, deepest, shallowest.
