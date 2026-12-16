@@ -786,7 +786,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [data?.current, editor, viewMode, groupId, visibleGroups, dirtyRationale, dirtyName])
+  }, [data?.current, editor, viewMode, groupId, visibleGroups, dirtyRationale, dirtyName, dock.open, dock.tab])
 
   if (!data) return <section className="ws-panel ws-workbench ws-studio-workbench"><p role={error ? 'alert' : 'status'} className="ws-loading-status">{!error && <LoaderCircle size={16} className="spin" aria-hidden="true" />}{error || '전체 입력과 현재 분류 상태를 확인하고 있습니다.'}</p><Button variant="outline" onClick={onBack}>보고서 목록</Button></section>
   const itemMeta = getSanityItemMeta(data.report.item_id, [data.report.family])
