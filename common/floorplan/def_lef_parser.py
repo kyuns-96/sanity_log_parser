@@ -926,7 +926,7 @@ def parse_def_with_all_packs(
                             cell_classifier=cell_classifier,
                             default_cell_classifier=default_cell_classifier,
                         )
-                        if cres.ignore:
+                        if not cres.include:
                             master_ignore_in.append(mb)
                             master_cache[mb] = False
                         else:

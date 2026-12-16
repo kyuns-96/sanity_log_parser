@@ -16,9 +16,20 @@
  */
 
 import type { CellPackIndex, CellPackStore, ChunkBlockMeta, DecodedChunkBlock, DecodedCoverageBlock } from './cellPack'
+import type { VtFilterMode, VtFocusClass } from './densityMap'
 import { clearGlOr2dCanvas, hexToRgbTuple, linkProgram, loseGlContextSafely } from './glUtils'
 
 export type CellRenderMode = 'idle' | 'coverage' | 'cells'
+
+export interface CellVtColorOverlay {
+  nodeIds: number[]
+  splitLlp: boolean
+  focusClass: VtFocusClass
+  filterMode: VtFilterMode
+  opacity?: number
+  /** Invoked whenever zoom-in per-cell WebGL2 Vth rendering becomes fully ready (all visible chunks drawn) or inactive. */
+  onVtCellsReady?: (ready: boolean) => void
+}
 
 export interface CellHighlightLayer {
   path: string
@@ -50,8 +61,10 @@ export interface CellRenderParams {
   blurStrength?: number
   /** Subtle global std-cell footprint/outline painted lightly across the whole die underneath highlights. */
   backgroundOutline?: CellOutlineBackground | null
-  /** Optional functional cell-kind bitmask (v2 packs): 1=STD, 2=FF, 4=LAT, 7=ALL. */
+  /** Optional functional cell-kind bitmask (v2/v3 packs): 1=STD, 2=FF, 4=LAT, 7=ALL. */
   kindMask?: number
+  /** Optional zoom-in per-cell Vth coloring overlay (DAFPCELL v3, active when k < index.coverage.pixel_um). */
+  vtColorOverlay?: CellVtColorOverlay | null
   layers: CellHighlightLayer[]
   onDataReady: () => void
 }
@@ -323,11 +336,141 @@ void main() {
 }
 `
 
+const CELL_VT_VS = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in uint a_xq;
+layout(location = 1) in uint a_yq;
+layout(location = 2) in uint a_sid;
+layout(location = 3) in uint a_attr;
+
+uniform sampler2D u_sizeTex;
+uniform vec2 u_chunkOriginUm;
+uniform float u_qUm;
+uniform vec4 u_vb;
+uniform vec2 u_viewportPx;
+uniform int u_hasCellKinds;
+uniform int u_kindMask;
+uniform int u_splitLlp;
+uniform int u_focusCode;   // 0=all, 1=lvt, 2=rvt, 3=hvt, 5=lvt_llp, 6=rvt_llp, 7=hvt_llp
+uniform int u_filterMode;  // 0=all, 1=near, 2=over
+uniform float u_opacity;
+
+out vec4 v_color;
+out vec2 v_localPx;
+out vec2 v_sizePx;
+
+void main() {
+  uint sid = (u_hasCellKinds != 0) ? (a_sid & 16383u) : a_sid;
+  if (u_hasCellKinds != 0) {
+    uint kind = (a_sid >> 14u) & 3u;
+    if (((u_kindMask >> int(kind)) & 1) == 0) {
+      v_color = vec4(0.0);
+      v_localPx = vec2(0.0);
+      v_sizePx = vec2(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+  }
+  vec2 sz = texelFetch(u_sizeTex, ivec2(int(sid & 255u), int(sid >> 8u)), 0).rg;
+  vec2 p0 = u_chunkOriginUm + vec2(float(a_xq), float(a_yq)) * u_qUm;
+  float sx0 = (p0.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float sx1 = (p0.x + sz.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float syTop = (-(p0.y + sz.y) - u_vb.y) / u_vb.w * u_viewportPx.y;
+  float syBot = (-p0.y - u_vb.y) / u_vb.w * u_viewportPx.y;
+  if (sx1 < -1.0 || sx0 > u_viewportPx.x + 1.0 || syBot < -1.0 || syTop > u_viewportPx.y + 1.0) {
+    v_color = vec4(0.0);
+    v_localPx = vec2(0.0);
+    v_sizePx = vec2(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+
+  // Extract low 4-bit vt_code and fold slvt(4)->lvt(1), slvt_llp(8)->lvt_llp(5)
+  uint rawVt = a_attr & 15u;
+  uint vt = (rawVt == 4u) ? 1u : ((rawVt == 8u) ? 5u : rawVt);
+  uint fam = (vt == 1u || vt == 5u) ? 1u : ((vt == 2u || vt == 6u) ? 2u : ((vt == 3u || vt == 7u) ? 3u : 0u));
+
+  vec3 rgb = vec3(0.580, 0.639, 0.722); // neutral slate for other(0)
+  float baseAlpha = 0.26;
+  if (u_splitLlp != 0) {
+    if (vt == 1u)      { rgb = vec3(0.918, 0.345, 0.047); baseAlpha = 0.88; } // lvt #ea580c
+    else if (vt == 5u) { rgb = vec3(0.918, 0.702, 0.031); baseAlpha = 0.88; } // lvt_llp #eab308
+    else if (vt == 2u) { rgb = vec3(0.145, 0.388, 0.922); baseAlpha = 0.82; } // rvt #2563eb
+    else if (vt == 6u) { rgb = vec3(0.024, 0.714, 0.831); baseAlpha = 0.82; } // rvt_llp #06b6d4
+    else if (vt == 3u) { rgb = vec3(0.082, 0.502, 0.239); baseAlpha = 0.80; } // hvt #15803d
+    else if (vt == 7u) { rgb = vec3(0.518, 0.800, 0.086); baseAlpha = 0.80; } // hvt_llp #84cc16
+  } else {
+    if (fam == 1u)      { rgb = vec3(0.918, 0.345, 0.047); baseAlpha = 0.88; } // LVT
+    else if (fam == 2u) { rgb = vec3(0.145, 0.388, 0.922); baseAlpha = 0.80; } // RVT
+    else if (fam == 3u) { rgb = vec3(0.082, 0.502, 0.239); baseAlpha = 0.78; } // HVT
+  }
+
+  if (u_focusCode != 0) {
+    bool matchFocus = (u_splitLlp != 0) ? (int(vt) == u_focusCode) : (int(fam) == u_focusCode);
+    if (!matchFocus) {
+      rgb = vec3(0.580, 0.639, 0.722);
+      baseAlpha = 0.14;
+    } else {
+      baseAlpha = 0.92;
+    }
+  } else if (u_filterMode != 0) {
+    if (fam != 1u) {
+      rgb = vec3(0.580, 0.639, 0.722);
+      baseAlpha = 0.14;
+    } else {
+      baseAlpha = 0.92;
+    }
+  }
+
+  float trueW = max(sx1 - sx0, 1e-6);
+  float trueH = max(syBot - syTop, 1e-6);
+  float drawW = max(trueW, 1.0);
+  float drawH = max(trueH, 1.0);
+  float areaWeight = clamp((trueW * trueH) / (drawW * drawH), 0.18, 1.0);
+  float cx = 0.5 * (sx0 + sx1);
+  float cy = 0.5 * (syTop + syBot);
+
+  vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+  float px = (cx - 0.5 * drawW) + corner.x * drawW;
+  float py = (cy - 0.5 * drawH) + corner.y * drawH;
+  v_localPx = corner * vec2(drawW, drawH);
+  v_sizePx = vec2(drawW, drawH);
+  v_color = vec4(rgb, clamp(baseAlpha * u_opacity * areaWeight, 0.0, 0.96));
+  vec2 ndc = vec2((px / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (py / u_viewportPx.y) * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`
+
+const CELL_VT_FS = `#version 300 es
+precision highp float;
+uniform float u_borderPx;
+in vec4 v_color;
+in vec2 v_localPx;
+in vec2 v_sizePx;
+out vec4 o_color;
+void main() {
+  if (v_color.a <= 0.004) discard;
+  vec3 rgb = v_color.rgb;
+  float alpha = v_color.a;
+  if (v_sizePx.y >= 4.0 && v_sizePx.x >= 3.0) {
+    float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
+    float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
+    if (min(dx, dy) <= u_borderPx) {
+      rgb *= 0.58;
+      alpha = min(0.98, alpha + 0.12);
+    }
+  }
+  o_color = vec4(rgb * alpha, alpha);
+}
+`
+
 interface GpuChunkEntry {
   vao: WebGLVertexArrayObject
   bufX: WebGLBuffer
   bufY: WebGLBuffer
   bufS: WebGLBuffer
+  bufA: WebGLBuffer | null
   count: number
   bytes: number
 }
@@ -384,6 +527,7 @@ export class CellPlacementRenderer {
   private progBlur: WebGLProgram | null = null
   private progComposite: WebGLProgram | null = null
   private progCellBorder: WebGLProgram | null = null
+  private progCellVt: WebGLProgram | null = null
   private emptyVao: WebGLVertexArrayObject | null = null
 
   private rawFbo: WebGLFramebuffer | null = null
@@ -408,6 +552,7 @@ export class CellPlacementRenderer {
   private uBlur: Record<string, WebGLUniformLocation | null> = {}
   private uComposite: Record<string, WebGLUniformLocation | null> = {}
   private uCellBorder: Record<string, WebGLUniformLocation | null> = {}
+  private uCellVt: Record<string, WebGLUniformLocation | null> = {}
   private lastRenderStore: CellPackStore | null = null
   private lastRenderParams: CellRenderParams | null = null
   private contextLost = false
@@ -450,6 +595,7 @@ export class CellPlacementRenderer {
     this.progBlur = linkProgram(gl, COMPOSITE_VS, BLUR_FS)
     this.progComposite = linkProgram(gl, COMPOSITE_VS, COMPOSITE_FS)
     this.progCellBorder = linkProgram(gl, CELL_BORDER_VS, CELL_BORDER_FS)
+    this.progCellVt = linkProgram(gl, CELL_VT_VS, CELL_VT_FS)
     this.emptyVao = gl.createVertexArray()
     this.rawFbo = gl.createFramebuffer()
     this.rawTex = gl.createTexture()
@@ -502,6 +648,20 @@ export class CellPlacementRenderer {
       alpha: gl.getUniformLocation(this.progCellBorder, 'u_alpha'),
       borderPx: gl.getUniformLocation(this.progCellBorder, 'u_borderPx'),
     }
+    this.uCellVt = {
+      sizeTex: gl.getUniformLocation(this.progCellVt, 'u_sizeTex'),
+      chunkOriginUm: gl.getUniformLocation(this.progCellVt, 'u_chunkOriginUm'),
+      qUm: gl.getUniformLocation(this.progCellVt, 'u_qUm'),
+      vb: gl.getUniformLocation(this.progCellVt, 'u_vb'),
+      viewportPx: gl.getUniformLocation(this.progCellVt, 'u_viewportPx'),
+      hasCellKinds: gl.getUniformLocation(this.progCellVt, 'u_hasCellKinds'),
+      kindMask: gl.getUniformLocation(this.progCellVt, 'u_kindMask'),
+      splitLlp: gl.getUniformLocation(this.progCellVt, 'u_splitLlp'),
+      focusCode: gl.getUniformLocation(this.progCellVt, 'u_focusCode'),
+      filterMode: gl.getUniformLocation(this.progCellVt, 'u_filterMode'),
+      opacity: gl.getUniformLocation(this.progCellVt, 'u_opacity'),
+      borderPx: gl.getUniformLocation(this.progCellVt, 'u_borderPx'),
+    }
   }
 
   private clearPackResources(): void {
@@ -513,6 +673,7 @@ export class CellPlacementRenderer {
         gl.deleteBuffer(e.bufX)
         gl.deleteBuffer(e.bufY)
         gl.deleteBuffer(e.bufS)
+        if (e.bufA) gl.deleteBuffer(e.bufA)
       }
       for (const tex of this.covTextures.values()) gl.deleteTexture(tex)
     }
@@ -538,6 +699,7 @@ export class CellPlacementRenderer {
       if (this.progBlur) gl.deleteProgram(this.progBlur)
       if (this.progComposite) gl.deleteProgram(this.progComposite)
       if (this.progCellBorder) gl.deleteProgram(this.progCellBorder)
+      if (this.progCellVt) gl.deleteProgram(this.progCellVt)
       loseGlContextSafely(gl)
     }
     try {
@@ -647,10 +809,23 @@ export class CellPlacementRenderer {
     gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_SHORT, 0, 0)
     gl.vertexAttribDivisor(2, 1)
 
+    let bufA: WebGLBuffer | null = null
+    if (ch.attrs && ch.attrs.length === ch.cellCount) {
+      bufA = gl.createBuffer()!
+      gl.bindBuffer(gl.ARRAY_BUFFER, bufA)
+      gl.bufferData(gl.ARRAY_BUFFER, ch.attrs, gl.STATIC_DRAW)
+      gl.enableVertexAttribArray(3)
+      gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_BYTE, 0, 0)
+      gl.vertexAttribDivisor(3, 1)
+    } else {
+      gl.disableVertexAttribArray(3)
+      gl.vertexAttribI4ui(3, 0, 0, 0, 0)
+    }
+
     gl.bindVertexArray(null)
     gl.bindBuffer(gl.ARRAY_BUFFER, null)
 
-    const entry: GpuChunkEntry = { vao, bufX, bufY, bufS, count: ch.cellCount, bytes: ch.byteSize }
+    const entry: GpuChunkEntry = { vao, bufX, bufY, bufS, bufA, count: ch.cellCount, bytes: ch.byteSize }
     this.gpuChunks.set(ch.key, entry)
     this.gpuChunkBytes += entry.bytes
     if (this.gpuChunkBytes > MAX_GPU_CHUNK_BYTES) {
@@ -662,6 +837,7 @@ export class CellPlacementRenderer {
         gl.deleteBuffer(old.bufX)
         gl.deleteBuffer(old.bufY)
         gl.deleteBuffer(old.bufS)
+        if (old.bufA) gl.deleteBuffer(old.bufA)
         if (this.gpuChunkBytes <= MAX_GPU_CHUNK_BYTES * 0.8) break
       }
     }
@@ -701,7 +877,10 @@ export class CellPlacementRenderer {
     }
 
     const hasBg = Boolean(backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005)
-    if (!store || (!layers.length && !hasBg) || !(k > 0)) {
+    const vtOv = params.vtColorOverlay
+    const hasVtOv = Boolean(vtOv && vtOv.nodeIds.length > 0 && store?.hasCellAttrs)
+    if (!store || (!layers.length && !hasBg && !hasVtOv) || !(k > 0)) {
+      vtOv?.onVtCellsReady?.(false)
       clearGlOr2dCanvas(this.canvas, this.gl, this.ctx2d)
       return 'idle'
     }
@@ -754,6 +933,66 @@ export class CellPlacementRenderer {
     let anyCellsDrawn = false
     let anyCoverageDrawn = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
+
+    // Pass 0 (DAFPCELL v3 zoom-in): Individual per-cell Vth coloring when k < index.coverage.pixel_um
+    let vtCellsReady = false
+    if (hasVtOv && vtOv && wantCells && this.progCellVt && this.sizeTex) {
+      const visVtMetas = store.visibleChunksForNodes(vtOv.nodeIds, vx0, vy0, vx1, vy1)
+      const visVtCells = visVtMetas.reduce((acc, m) => acc + m.cellCount, 0)
+      if (visVtMetas.length > 0 && visVtCells <= 1_200_000) {
+        store.ensureVisibleChunks(visVtMetas, onDataReady)
+        const decodedVt: DecodedChunkBlock[] = []
+        let missingVt = 0
+        for (let i = 0; i < visVtMetas.length; i++) {
+          const dec = store.getChunk(visVtMetas[i].key)
+          if (dec && dec.attrs) decodedVt.push(dec)
+          else missingVt += 1
+        }
+        if (decodedVt.length > 0 && missingVt === 0) {
+          vtCellsReady = true
+          anyCellsDrawn = true
+          const rawFocusCode =
+            vtOv.focusClass === 'lvt' ? 1
+              : vtOv.focusClass === 'rvt' ? 2
+                : vtOv.focusClass === 'hvt' ? 3
+                  : vtOv.focusClass === 'lvt_llp' ? 5
+                    : vtOv.focusClass === 'rvt_llp' ? 6
+                      : vtOv.focusClass === 'hvt_llp' ? 7
+                        : 0
+          const focusCode = vtOv.splitLlp ? rawFocusCode : (rawFocusCode >= 5 ? rawFocusCode - 4 : rawFocusCode)
+          const filterCode = vtOv.filterMode === 'over' ? 2 : vtOv.filterMode === 'near' ? 1 : 0
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+          gl.viewport(0, 0, fbW, fbH)
+          gl.enable(gl.BLEND)
+          gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+          gl.useProgram(this.progCellVt)
+          gl.activeTexture(gl.TEXTURE0)
+          gl.bindTexture(gl.TEXTURE_2D, this.sizeTex)
+          gl.uniform1i(this.uCellVt.sizeTex, 0)
+          gl.uniform1f(this.uCellVt.qUm, qUm)
+          gl.uniform4f(this.uCellVt.vb, vbX, vbY, vbW, vbH)
+          gl.uniform2f(this.uCellVt.viewportPx, fbW, fbH)
+          gl.uniform1i(this.uCellVt.hasCellKinds, store.hasCellKinds ? 1 : 0)
+          gl.uniform1i(this.uCellVt.kindMask, params.kindMask ?? 7)
+          gl.uniform1i(this.uCellVt.splitLlp, vtOv.splitLlp ? 1 : 0)
+          gl.uniform1i(this.uCellVt.focusCode, focusCode)
+          gl.uniform1i(this.uCellVt.filterMode, filterCode)
+          gl.uniform1f(this.uCellVt.opacity, Math.max(0.2, Math.min(1.0, vtOv.opacity ?? 0.92)))
+          gl.uniform1f(this.uCellVt.borderPx, Math.max(1.0, dpr))
+          for (const ch of decodedVt) {
+            const gpu = this.getOrUploadChunk(gl, ch)
+            const origX = (dx0 + ch.cx * spanX) * invDbu
+            const origY = (dy0 + ch.cy * spanY) * invDbu
+            gl.uniform2f(this.uCellVt.chunkOriginUm, origX, origY)
+            gl.bindVertexArray(gpu.vao)
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, gpu.count)
+          }
+          gl.bindVertexArray(null)
+        }
+      }
+    }
+    vtOv?.onVtCellsReady?.(vtCellsReady)
+
     const hasFocused = (layers.length > 1 && layers.some(l => l.focused)) || layers.some(l => l.dimmed)
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
 
@@ -766,7 +1005,7 @@ export class CellPlacementRenderer {
       dimBorder: boolean
     }
     const passes: RenderPassSpec[] = []
-    if (hasBg && backgroundOutline) {
+    if (hasBg && backgroundOutline && !vtCellsReady) {
       passes.push({
         nodeIds: backgroundOutline.nodeIds,
         color: backgroundOutline.color,
@@ -1056,10 +1295,99 @@ export class CellPlacementRenderer {
     let drawnCells = false
     let drawnCoverage = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
+    const vtOv = params.vtColorOverlay
+    let vtCellsReady2d = false
+    if (vtOv && vtOv.nodeIds.length > 0 && store.hasCellAttrs && wantCells) {
+      const visVtMetas = store.visibleChunksForNodes(vtOv.nodeIds, vx0, vy0, vx1, vy1)
+      const visVtCells = visVtMetas.reduce((acc, m) => acc + m.cellCount, 0)
+      if (visVtMetas.length > 0 && visVtCells <= 120_000) {
+        store.ensureVisibleChunks(visVtMetas, onDataReady)
+        const decodedVt: DecodedChunkBlock[] = []
+        let missingVt = 0
+        for (let i = 0; i < visVtMetas.length; i++) {
+          const dec = store.getChunk(visVtMetas[i].key)
+          if (dec && dec.attrs) decodedVt.push(dec)
+          else missingVt += 1
+        }
+        if (decodedVt.length > 0 && missingVt === 0) {
+          vtCellsReady2d = true
+          drawnCells = true
+          const vtOp = Math.max(0.2, Math.min(1.0, vtOv.opacity ?? 0.92))
+          const kindMask = params.kindMask ?? 7
+          const hasCellKinds = store.hasCellKinds
+          const rawFocusCode =
+            vtOv.focusClass === 'lvt' ? 1
+              : vtOv.focusClass === 'rvt' ? 2
+                : vtOv.focusClass === 'hvt' ? 3
+                  : vtOv.focusClass === 'lvt_llp' ? 5
+                    : vtOv.focusClass === 'rvt_llp' ? 6
+                      : vtOv.focusClass === 'hvt_llp' ? 7
+                        : 0
+          const focusCode = vtOv.splitLlp ? rawFocusCode : (rawFocusCode >= 5 ? rawFocusCode - 4 : rawFocusCode)
+          const vtPalette6: Record<number, string> = {
+            1: `rgba(234,88,12,${(0.88 * vtOp).toFixed(2)})`,
+            5: `rgba(234,179,8,${(0.88 * vtOp).toFixed(2)})`,
+            2: `rgba(37,99,235,${(0.82 * vtOp).toFixed(2)})`,
+            6: `rgba(6,182,212,${(0.82 * vtOp).toFixed(2)})`,
+            3: `rgba(21,128,61,${(0.80 * vtOp).toFixed(2)})`,
+            7: `rgba(132,204,22,${(0.80 * vtOp).toFixed(2)})`,
+          }
+          const vtPalette3: Record<number, string> = {
+            1: `rgba(234,88,12,${(0.88 * vtOp).toFixed(2)})`,
+            2: `rgba(37,99,235,${(0.80 * vtOp).toFixed(2)})`,
+            3: `rgba(21,128,61,${(0.78 * vtOp).toFixed(2)})`,
+          }
+          const dimFill = `rgba(148,163,184,${(0.14 * vtOp).toFixed(2)})`
+          const otherFill = `rgba(148,163,184,${(0.26 * vtOp).toFixed(2)})`
+          ctx.strokeStyle = 'rgba(15,23,42,0.38)'
+          ctx.lineWidth = 1
+          for (const ch of decodedVt) {
+            const origX = (dx0 + ch.cx * spanX) * invDbu
+            const origY = (dy0 + ch.cy * spanY) * invDbu
+            const attrs = ch.attrs!
+            for (let i = 0; i < ch.cellCount; i++) {
+              const rawSid = ch.sizeIdx[i]
+              if (hasCellKinds) {
+                const kind = (rawSid >> 14) & 3
+                if (((kindMask >> kind) & 1) === 0) continue
+              }
+              const sz = index.size_table_dbu[hasCellKinds ? (rawSid & 0x3fff) : rawSid]
+              if (!sz) continue
+              const ux = origX + ch.xs[i] * qUm
+              const uy = origY + ch.ys[i] * qUm
+              const uw = sz[0] * invDbu
+              const uh = sz[1] * invDbu
+              if (ux + uw < vx0 || ux > vx1 || uy + uh < vy0 || uy > vy1) continue
+              const rawVt = attrs[i] & 0x0f
+              const vt = rawVt === 4 ? 1 : rawVt === 8 ? 5 : rawVt
+              const fam = (vt === 1 || vt === 5) ? 1 : (vt === 2 || vt === 6) ? 2 : (vt === 3 || vt === 7) ? 3 : 0
+              let fill = vtOv.splitLlp ? (vtPalette6[vt] ?? otherFill) : (vtPalette3[fam] ?? otherFill)
+              if (focusCode !== 0) {
+                const matched = vtOv.splitLlp ? vt === focusCode : fam === focusCode
+                if (!matched) fill = dimFill
+              } else if (vtOv.filterMode !== 'all' && fam !== 1) {
+                fill = dimFill
+              }
+              const sx = (ux - vbX) * invK
+              const sy = (-(uy + uh) - vbY) * invK
+              const sw = Math.max(1, uw * invK)
+              const sh = Math.max(1, uh * invK)
+              ctx.fillStyle = fill
+              ctx.fillRect(sx, sy, sw, sh)
+              if (drawBorders && sh >= 4 && sw >= 3) {
+                ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1))
+              }
+            }
+          }
+        }
+      }
+    }
+    vtOv?.onVtCellsReady?.(vtCellsReady2d)
+
     const hasFocused = (layers.length > 1 && layers.some(l => l.focused)) || layers.some(l => l.dimmed)
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
     const passes: { nodeIds: number[]; color: string; opacity: number; isOutline: boolean; userOutline: boolean }[] = []
-    if (backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005) {
+    if (backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005 && !vtCellsReady2d) {
       passes.push({ nodeIds: backgroundOutline.nodeIds, color: backgroundOutline.color, opacity: backgroundOutline.opacity, isOutline: true, userOutline: false })
     }
     for (const layer of orderedLayers) {

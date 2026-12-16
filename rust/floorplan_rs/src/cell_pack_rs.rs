@@ -7,6 +7,20 @@ use crate::util::{build_pool, zlib_compress};
 
 const CELL_PACK_SIZE_MASK: u16 = 0x3FFF;
 const MAX_CHUNK_CELLS_PER_BLOCK: usize = 32_768;
+pub(crate) const VT_RASTER_LONG_SIDE: usize = 512;
+
+/// Canonical Vth raster channel order `(channel_name, vt_code)` matching `_VT_CLASS_TO_CODE`.
+pub(crate) const VT_RASTER_CHANNELS: [(&str, u8); 9] = [
+    ("lvt", 1),
+    ("lvt_llp", 5),
+    ("rvt", 2),
+    ("rvt_llp", 6),
+    ("hvt", 3),
+    ("hvt_llp", 7),
+    ("slvt", 4),
+    ("slvt_llp", 8),
+    ("other", 0),
+];
 
 #[inline]
 fn bytes_to_u16_vec(b: &[u8]) -> Vec<u16> {
@@ -22,20 +36,22 @@ pub(crate) fn encode_chunk_cell_only_pub(
     xs: &[u16],
     ys: &[u16],
     sids: &[u16],
+    attrs: Option<&[u8]>,
     compress_level: u32,
 ) -> Result<Vec<u8>, String> {
-    encode_chunk_cell_only(xs, ys, sids, compress_level)
+    encode_chunk_cell_only(xs, ys, sids, attrs, compress_level)
 }
 
 pub(crate) fn encode_chunk_cell_and_pins_pub(
     xs: &[u16],
     ys: &[u16],
     sids: &[u16],
+    attrs: Option<&[u8]>,
     tids: &[u16],
     orients: &[u8],
     compress_level: u32,
 ) -> Result<(Vec<u8>, Vec<u8>, usize), String> {
-    encode_chunk_cell_and_pins(xs, ys, sids, tids, orients, compress_level)
+    encode_chunk_cell_and_pins(xs, ys, sids, attrs, tids, orients, compress_level)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -67,31 +83,66 @@ pub(crate) fn compute_node_coverage_pub(
     )
 }
 
-fn encode_chunk_cell_only(xs: &[u16], ys: &[u16], sids: &[u16], compress_level: u32) -> Result<Vec<u8>, String> {
+fn encode_chunk_cell_only(
+    xs: &[u16],
+    ys: &[u16],
+    sids: &[u16],
+    attrs: Option<&[u8]>,
+    compress_level: u32,
+) -> Result<Vec<u8>, String> {
     let n = xs.len();
     if n == 0 {
         return Ok(Vec::new());
     }
-    let mut raw = Vec::with_capacity(n * 6);
+    let has_attrs = attrs.map(|a| a.len() == n).unwrap_or(false);
+    let mut raw = Vec::with_capacity(n * if has_attrs { 7 } else { 6 });
     if n > 1 {
-        let mut packed: Vec<u64> = Vec::with_capacity(n);
-        for i in 0..n {
-            packed.push(((ys[i] as u64) << 32) | ((xs[i] as u64) << 16) | (sids[i] as u64));
-        }
-        packed.sort_unstable();
-        for &v in &packed {
-            raw.extend_from_slice(&(((v >> 16) & 0xFFFF) as u16).to_le_bytes());
-        }
-        for &v in &packed {
-            raw.extend_from_slice(&(((v >> 32) & 0xFFFF) as u16).to_le_bytes());
-        }
-        for &v in &packed {
-            raw.extend_from_slice(&((v & 0xFFFF) as u16).to_le_bytes());
+        if let Some(a_slice) = attrs.filter(|a| a.len() == n) {
+            let mut packed: Vec<u64> = Vec::with_capacity(n);
+            for i in 0..n {
+                packed.push(
+                    ((ys[i] as u64) << 40)
+                        | ((xs[i] as u64) << 24)
+                        | ((sids[i] as u64) << 8)
+                        | (a_slice[i] as u64),
+                );
+            }
+            packed.sort_unstable();
+            for &v in &packed {
+                raw.extend_from_slice(&(((v >> 24) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                raw.extend_from_slice(&(((v >> 40) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                raw.extend_from_slice(&(((v >> 8) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                raw.push((v & 0xFF) as u8);
+            }
+        } else {
+            let mut packed: Vec<u64> = Vec::with_capacity(n);
+            for i in 0..n {
+                packed.push(((ys[i] as u64) << 32) | ((xs[i] as u64) << 16) | (sids[i] as u64));
+            }
+            packed.sort_unstable();
+            for &v in &packed {
+                raw.extend_from_slice(&(((v >> 16) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                raw.extend_from_slice(&(((v >> 32) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                raw.extend_from_slice(&((v & 0xFFFF) as u16).to_le_bytes());
+            }
         }
     } else {
         raw.extend_from_slice(&xs[0].to_le_bytes());
         raw.extend_from_slice(&ys[0].to_le_bytes());
         raw.extend_from_slice(&sids[0].to_le_bytes());
+        if let Some(a_slice) = attrs.filter(|a| a.len() == n) {
+            raw.push(a_slice[0]);
+        }
     }
     zlib_compress(&raw, compress_level)
 }
@@ -100,6 +151,7 @@ fn encode_chunk_cell_and_pins(
     xs: &[u16],
     ys: &[u16],
     sids: &[u16],
+    attrs: Option<&[u8]>,
     tids: &[u16],
     orients: &[u8],
     compress_level: u32,
@@ -108,38 +160,73 @@ fn encode_chunk_cell_and_pins(
     if n == 0 {
         return Ok((Vec::new(), Vec::new(), 0));
     }
-    let mut cell_raw = Vec::with_capacity(n * 6);
+    let has_attrs = attrs.map(|a| a.len() == n).unwrap_or(false);
+    let mut cell_raw = Vec::with_capacity(n * if has_attrs { 7 } else { 6 });
     let mut pin_raw = Vec::with_capacity(n * 2 + ((n + 1) >> 1));
     let mut sorted_o: Vec<u8> = Vec::with_capacity(n);
 
     if n > 1 {
-        let mut packed: Vec<u128> = Vec::with_capacity(n);
-        for i in 0..n {
-            let v = ((ys[i] as u128) << 51)
-                | ((xs[i] as u128) << 35)
-                | ((sids[i] as u128) << 19)
-                | ((tids[i] as u128) << 3)
-                | ((orients[i] & 7) as u128);
-            packed.push(v);
-        }
-        packed.sort_unstable();
-        for &v in &packed {
-            cell_raw.extend_from_slice(&(((v >> 35) & 0xFFFF) as u16).to_le_bytes());
-        }
-        for &v in &packed {
-            cell_raw.extend_from_slice(&(((v >> 51) & 0xFFFF) as u16).to_le_bytes());
-        }
-        for &v in &packed {
-            cell_raw.extend_from_slice(&(((v >> 19) & 0xFFFF) as u16).to_le_bytes());
-        }
-        for &v in &packed {
-            pin_raw.extend_from_slice(&(((v >> 3) & 0xFFFF) as u16).to_le_bytes());
-            sorted_o.push((v & 7) as u8);
+        if let Some(a_slice) = attrs.filter(|a| a.len() == n) {
+            // Keep exact v2 primary sort order (y_q, x_q, size_idx, tid, orient) so DAFPPIN1 stays 1:1 aligned.
+            let mut packed: Vec<u128> = Vec::with_capacity(n);
+            for i in 0..n {
+                let v = ((ys[i] as u128) << 59)
+                    | ((xs[i] as u128) << 43)
+                    | ((sids[i] as u128) << 27)
+                    | ((tids[i] as u128) << 11)
+                    | (((orients[i] & 7) as u128) << 8)
+                    | (a_slice[i] as u128);
+                packed.push(v);
+            }
+            packed.sort_unstable();
+            for &v in &packed {
+                cell_raw.extend_from_slice(&(((v >> 43) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                cell_raw.extend_from_slice(&(((v >> 59) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                cell_raw.extend_from_slice(&(((v >> 27) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                cell_raw.push((v & 0xFF) as u8);
+            }
+            for &v in &packed {
+                pin_raw.extend_from_slice(&(((v >> 11) & 0xFFFF) as u16).to_le_bytes());
+                sorted_o.push(((v >> 8) & 7) as u8);
+            }
+        } else {
+            let mut packed: Vec<u128> = Vec::with_capacity(n);
+            for i in 0..n {
+                let v = ((ys[i] as u128) << 51)
+                    | ((xs[i] as u128) << 35)
+                    | ((sids[i] as u128) << 19)
+                    | ((tids[i] as u128) << 3)
+                    | ((orients[i] & 7) as u128);
+                packed.push(v);
+            }
+            packed.sort_unstable();
+            for &v in &packed {
+                cell_raw.extend_from_slice(&(((v >> 35) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                cell_raw.extend_from_slice(&(((v >> 51) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                cell_raw.extend_from_slice(&(((v >> 19) & 0xFFFF) as u16).to_le_bytes());
+            }
+            for &v in &packed {
+                pin_raw.extend_from_slice(&(((v >> 3) & 0xFFFF) as u16).to_le_bytes());
+                sorted_o.push((v & 7) as u8);
+            }
         }
     } else {
         cell_raw.extend_from_slice(&xs[0].to_le_bytes());
         cell_raw.extend_from_slice(&ys[0].to_le_bytes());
         cell_raw.extend_from_slice(&sids[0].to_le_bytes());
+        if let Some(a_slice) = attrs.filter(|a| a.len() == n) {
+            cell_raw.push(a_slice[0]);
+        }
         pin_raw.extend_from_slice(&tids[0].to_le_bytes());
         sorted_o.push(orients[0] & 7);
     }
@@ -269,9 +356,152 @@ fn compute_node_coverage(
     Ok(Some((min_px_u, min_py_u, bw, bh, comp)))
 }
 
+/// Compute square-physical-pixel global Vth raster blocks `(channel_name, bx, by, bw, bh, zlib_bytes)`.
+/// Only emits channels with non-zero area, and returns empty `Vec` if no classified Vth (`1..=8`) exists.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_vt_raster_blocks_pub(
+    chunks: &[(i32, i32, &[u16], &[u16], &[u16], &[u8])],
+    die_bbox_dbu: (i64, i64, i64, i64),
+    chunk_span_dbu: (i64, i64),
+    pos_quantum_dbu: i64,
+    size_table_dbu: &[(i64, i64)],
+    raster: (usize, usize),
+    compress_level: u32,
+    has_cell_kinds: bool,
+) -> Result<Vec<(String, usize, usize, usize, usize, Vec<u8>)>, String> {
+    let (vw, vh) = raster;
+    let (x0, y0, x1, y1) = die_bbox_dbu;
+    let die_w = (x1 - x0).max(1) as f64;
+    let die_h = (y1 - y0).max(1) as f64;
+    let pix_w = die_w / (vw as f64);
+    let pix_h = die_h / (vh as f64);
+    let inv_pix_w = (vw as f64) / die_w;
+    let inv_pix_h = (vh as f64) / die_h;
+    let pix_area = (pix_w * pix_h).max(1.0);
+    let size_area_ratio: Vec<f64> = size_table_dbu
+        .iter()
+        .map(|&(w, h)| ((w as f64) * (h as f64)) / pix_area)
+        .collect();
+    let (span_x, span_y) = chunk_span_dbu;
+    let q = pos_quantum_dbu;
+    let sid_mask = if has_cell_kinds { CELL_PACK_SIZE_MASK } else { 0xFFFF };
+    let max_x_i = (vw as i32) - 1;
+    let max_y_i = (vh as i32) - 1;
+
+    let per_ch: Result<Vec<Option<(u8, String, usize, usize, usize, usize, Vec<u8>)>>, String> =
+        VT_RASTER_CHANNELS
+            .par_iter()
+            .map(|&(ch_name, vt_target)| {
+                let mut cov_buf = vec![0.0f32; vw * vh];
+                let mut touched: Vec<usize> = Vec::new();
+                let mut min_px = vw as i32;
+                let mut max_px = -1i32;
+                let mut min_py = vh as i32;
+                let mut max_py = -1i32;
+
+                for &(cx, cy, xs, ys, sids, attrs) in chunks {
+                    if attrs.len() != xs.len() {
+                        continue;
+                    }
+                    let base_x = (cx as i64) * span_x;
+                    let base_y = (cy as i64) * span_y;
+                    for i in 0..xs.len() {
+                        if (attrs[i] & 0x0F) != vt_target {
+                            continue;
+                        }
+                        let sid = (sids[i] & sid_mask) as usize;
+                        if sid >= size_table_dbu.len() {
+                            continue;
+                        }
+                        let (w_dbu, h_dbu) = size_table_dbu[sid];
+                        let lx = (base_x + (xs[i] as i64) * q) as f64;
+                        let ly = (base_y + (ys[i] as i64) * q) as f64;
+                        if (w_dbu as f64) <= pix_w && (h_dbu as f64) <= pix_h {
+                            let px = (((lx + ((w_dbu >> 1) as f64)) * inv_pix_w) as i32)
+                                .clamp(0, max_x_i);
+                            let py = (((ly + ((h_dbu >> 1) as f64)) * inv_pix_h) as i32)
+                                .clamp(0, max_y_i);
+                            let pidx = (py as usize) * vw + (px as usize);
+                            if cov_buf[pidx] == 0.0 {
+                                touched.push(pidx);
+                            }
+                            cov_buf[pidx] = ((cov_buf[pidx] as f64) + size_area_ratio[sid]) as f32;
+                            if px < min_px { min_px = px; }
+                            if px > max_px { max_px = px; }
+                            if py < min_py { min_py = py; }
+                            if py > max_py { max_py = py; }
+                        } else {
+                            let rx = lx + (w_dbu as f64);
+                            let ty = ly + (h_dbu as f64);
+                            let px0 = ((lx * inv_pix_w) as i32).clamp(0, max_x_i);
+                            let px1 = ((rx * inv_pix_w) as i32).clamp(0, max_x_i);
+                            let py0 = ((ly * inv_pix_h) as i32).clamp(0, max_y_i);
+                            let py1 = ((ty * inv_pix_h) as i32).clamp(0, max_y_i);
+                            for py in py0..=py1 {
+                                let py_lo = (py as f64) * pix_h;
+                                let oy = ty.min(py_lo + pix_h) - ly.max(py_lo);
+                                if oy <= 0.0 {
+                                    continue;
+                                }
+                                let row_off = (py as usize) * vw;
+                                for px in px0..=px1 {
+                                    let px_lo = (px as f64) * pix_w;
+                                    let ox = rx.min(px_lo + pix_w) - lx.max(px_lo);
+                                    if ox > 0.0 {
+                                        let pidx = row_off + (px as usize);
+                                        if cov_buf[pidx] == 0.0 {
+                                            touched.push(pidx);
+                                        }
+                                        cov_buf[pidx] =
+                                            ((cov_buf[pidx] as f64) + (ox * oy) / pix_area) as f32;
+                                    }
+                                }
+                            }
+                            if px0 < min_px { min_px = px0; }
+                            if px1 > max_px { max_px = px1; }
+                            if py0 < min_py { min_py = py0; }
+                            if py1 > max_py { max_py = py1; }
+                        }
+                    }
+                }
+
+                if max_px < min_px || max_py < min_py {
+                    return Ok(None);
+                }
+                let min_px_u = min_px as usize;
+                let min_py_u = min_py as usize;
+                let bw = (max_px - min_px + 1) as usize;
+                let bh = (max_py - min_py + 1) as usize;
+                let mut out = vec![0u8; bw * bh];
+                for pidx in touched {
+                    let val = cov_buf[pidx] as f64;
+                    if val > 0.0 {
+                        let py = pidx / vw;
+                        let px = pidx - py * vw;
+                        let iv = (val * 255.0).round_ties_even() as i32;
+                        out[(py - min_py_u) * bw + (px - min_px_u)] = iv.clamp(1, 255) as u8;
+                    }
+                }
+                let comp = zlib_compress(&out, compress_level)?;
+                Ok(Some((vt_target, ch_name.to_string(), min_px_u, min_py_u, bw, bh, comp)))
+            })
+            .collect();
+
+    let items: Vec<_> = per_ch?.into_iter().flatten().collect();
+    // Only emit vt_raster when at least one classified Vth channel (vt_code 1..=8) is non-empty.
+    if !items.iter().any(|(vt, _, _, _, _, _, _)| *vt != 0) {
+        return Ok(Vec::new());
+    }
+    Ok(items
+        .into_iter()
+        .map(|(_, nm, bx, by, bw, bh, comp)| (nm, bx, by, bw, bh, comp))
+        .collect())
+}
+
 struct NodeInput {
     nd_id: i32,
     chunks: Vec<(i32, i32, Vec<u16>, Vec<u16>, Vec<u16>)>,
+    attrs: Vec<Option<Vec<u8>>>,
     pins: Vec<Option<(Vec<u16>, Vec<u8>)>>,
 }
 
@@ -293,7 +523,9 @@ struct NodeOutput {
     raster,
     compress_level,
     has_cell_kinds,
-    num_threads
+    num_threads,
+    node_attrs=None,
+    vt_raster=None
 ))]
 pub fn encode_cell_pack_rs<'py>(
     py: Python<'py>,
@@ -310,24 +542,58 @@ pub fn encode_cell_pack_rs<'py>(
     compress_level: u32,
     has_cell_kinds: bool,
     num_threads: usize,
-) -> PyResult<Py<PyList>> {
+    node_attrs: Option<Vec<Vec<Option<Vec<u8>>>>>,
+    vt_raster: Option<(usize, usize)>,
+) -> PyResult<PyObject> {
     let parsed_nodes: Vec<NodeInput> = node_inputs
         .into_iter()
-        .map(|(nd_id, raw_chunks)| {
+        .enumerate()
+        .map(|(ni, (nd_id, raw_chunks))| {
             let mut chunks = Vec::with_capacity(raw_chunks.len());
+            let mut attrs = Vec::with_capacity(raw_chunks.len());
             let mut pins = Vec::with_capacity(raw_chunks.len());
-            for (cx, cy, xb, yb, sb, pin_opt) in raw_chunks {
+            let na_row = node_attrs.as_ref().and_then(|v| v.get(ni));
+            for (ci, (cx, cy, xb, yb, sb, pin_opt)) in raw_chunks.into_iter().enumerate() {
                 chunks.push((cx, cy, bytes_to_u16_vec(&xb), bytes_to_u16_vec(&yb), bytes_to_u16_vec(&sb)));
+                attrs.push(na_row.and_then(|r| r.get(ci)).and_then(|o| o.clone()));
                 pins.push(pin_opt.map(|(tb, ob)| (bytes_to_u16_vec(&tb), ob)));
             }
-            NodeInput { nd_id, chunks, pins }
+            NodeInput { nd_id, chunks, attrs, pins }
         })
         .collect();
 
-    let res = py.allow_threads(|| -> Result<Vec<NodeOutput>, String> {
+    let want_vt_tuple = vt_raster.is_some();
+    let res = py.allow_threads(|| -> Result<(Vec<NodeOutput>, Vec<(String, usize, usize, usize, usize, Vec<u8>)>), String> {
         let pool = build_pool(num_threads)?;
         pool.install(|| {
-            parsed_nodes
+            let vt_blocks = if let Some(vr) = vt_raster {
+                let mut all_ch: Vec<(i32, i32, &[u16], &[u16], &[u16], &[u8])> = Vec::new();
+                for node in &parsed_nodes {
+                    for ((cx, cy, xs, ys, sids), attr_opt) in node.chunks.iter().zip(node.attrs.iter()) {
+                        if let Some(a) = attr_opt {
+                            all_ch.push((*cx, *cy, xs.as_slice(), ys.as_slice(), sids.as_slice(), a.as_slice()));
+                        }
+                    }
+                }
+                if all_ch.is_empty() {
+                    Vec::new()
+                } else {
+                    compute_vt_raster_blocks_pub(
+                        &all_ch,
+                        die_bbox_dbu,
+                        chunk_span_dbu,
+                        pos_quantum_dbu,
+                        &size_table_dbu,
+                        vr,
+                        compress_level,
+                        has_cell_kinds,
+                    )?
+                }
+            } else {
+                Vec::new()
+            };
+
+            let node_outs: Result<Vec<NodeOutput>, String> = parsed_nodes
                 .par_iter()
                 .map(|node| {
                     let cov = compute_node_coverage(
@@ -341,32 +607,35 @@ pub fn encode_cell_pack_rs<'py>(
                         compress_level,
                         has_cell_kinds,
                     )?;
-                    let encoded_chunks: Result<Vec<Vec<_>>, String> = node
-                        .chunks
-                        .par_iter()
-                        .zip(node.pins.par_iter())
-                        .map(|((cx, cy, xs, ys, sids), pin_opt)| {
+                    let encoded_chunks: Result<Vec<Vec<_>>, String> = (0..node.chunks.len())
+                        .into_par_iter()
+                        .map(|ci| {
+                            let (cx, cy, xs, ys, sids) = &node.chunks[ci];
+                            let attr_opt = node.attrs[ci].as_deref();
+                            let pin_opt = &node.pins[ci];
                             let n = xs.len();
                             let mut sub_out = Vec::new();
                             if n <= MAX_CHUNK_CELLS_PER_BLOCK {
                                 if let Some((tids, ors)) = pin_opt {
                                     let (cb, pb, plen) = encode_chunk_cell_and_pins(
-                                        xs, ys, sids, tids, ors, compress_level,
+                                        xs, ys, sids, attr_opt, tids, ors, compress_level,
                                     )?;
                                     sub_out.push((*cx, *cy, cb, n, Some((pb, plen))));
                                 } else {
-                                    let cb = encode_chunk_cell_only(xs, ys, sids, compress_level)?;
+                                    let cb = encode_chunk_cell_only(xs, ys, sids, attr_opt, compress_level)?;
                                     sub_out.push((*cx, *cy, cb, n, None));
                                 }
                             } else {
                                 let mut start = 0;
                                 while start < n {
                                     let end = (start + MAX_CHUNK_CELLS_PER_BLOCK).min(n);
+                                    let a_sub = attr_opt.map(|a| &a[start..end]);
                                     if let Some((tids, ors)) = pin_opt {
                                         let (cb, pb, plen) = encode_chunk_cell_and_pins(
                                             &xs[start..end],
                                             &ys[start..end],
                                             &sids[start..end],
+                                            a_sub,
                                             &tids[start..end],
                                             &ors[start..end],
                                             compress_level,
@@ -377,6 +646,7 @@ pub fn encode_cell_pack_rs<'py>(
                                             &xs[start..end],
                                             &ys[start..end],
                                             &sids[start..end],
+                                            a_sub,
                                             compress_level,
                                         )?;
                                         sub_out.push((*cx, *cy, cb, end - start, None));
@@ -394,11 +664,12 @@ pub fn encode_cell_pack_rs<'py>(
                         encoded_chunks: flat_chunks,
                     })
                 })
-                .collect()
+                .collect();
+            Ok((node_outs?, vt_blocks))
         })
     });
 
-    let node_outs = res.map_err(PyValueError::new_err)?;
+    let (node_outs, vt_blocks) = res.map_err(PyValueError::new_err)?;
     let py_out = PyList::empty(py);
     for no in node_outs {
         let py_cov = match no.cov {
@@ -412,7 +683,15 @@ pub fn encode_cell_pack_rs<'py>(
         }
         py_out.append((no.nd_id, py_cov, py_chunks))?;
     }
-    Ok(py_out.unbind())
+    if want_vt_tuple {
+        let py_vt = PyList::empty(py);
+        for (nm, bx, by, bw, bh, cb) in vt_blocks {
+            py_vt.append((nm, bx, by, bw, bh, PyBytes::new(py, &cb).unbind()))?;
+        }
+        Ok((py_out.unbind(), py_vt.unbind()).into_pyobject(py)?.into_any().unbind())
+    } else {
+        Ok(py_out.into_any().unbind())
+    }
 }
 
 #[inline]

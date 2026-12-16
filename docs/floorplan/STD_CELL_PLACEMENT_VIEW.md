@@ -39,7 +39,7 @@ EDA처럼 **실제 셀 사각형 데이터 하나를 해상도만 바꿔 그린�
 | 항목 | 결정 |
 |---|---|
 | 방식 | **A. 셀 사각형 전체 업로드** (VWP 사전 렌더링 래스터 B안은 채택 안 함) |
-| 저장 허용 범위 | (2026-11-30) 익명 셀 좌표·크기 → **(2026-12-03 개정 승인)** 전체 Std-cell 인스턴스 이름 + 좌표 + 3종 기능 구분(`STD` / `FF` / `LAT`)까지 `DAFPCELL` v2(`size_idx` 상위 2비트) 및 별도 `DAFPNAME` v1 팩으로 업로드 허용. **마스터명·Vth·Drive·Net·Pin·Routing·PG는 계속 절대 미저장.** 조회는 저사양 서버 보호를 위해 **브라우저 온디맨드 슬라이스/Range 방식(A안)**으로 처리. |
+| 저장 허용 범위 | (2026-11-30) 익명 셀 좌표·크기 → (2026-12-03 개정 승인) 전체 Std-cell 인스턴스 이름 + 좌표 + 3종 기능 구분(`STD` / `FF` / `LAT`)까지 `DAFPCELL` v2(`size_idx` 상위 2비트) 및 `DAFPNAME` v1 팩으로 허용 → **(2026-12-16 v3 개정 승인)** 관계자 전용 시스템 전제로 `DAFPCELL` v3 청크 후미 SoA `u8 attr[n]`(하위 4비트 익명 Vth 코드 `0..8`, 상위 4비트 익명 Drive strength 버킷 `0..4`) 및 줌아웃용 정사각형 물리 픽셀 Vth 래스터(`vt_raster`, 장변 512px) 저장 허용. **파운드리 마스터명·PDK 지문은 계속 절대 미저장.** 조회는 저사양 서버 보호를 위해 **브라우저 온디맨드 슬라이스/Range 방식(A안)**으로 처리. |
 | 셀 폭 | **정확한 값 저장** (같은 크기 셀이 매우 많아 셀 종류 추정 위험이 낮음) |
 | Hard Macro | 지금처럼 이름·Master·좌표·방향을 그대로 표시 (변경 없음) |
 
@@ -54,12 +54,12 @@ EDA처럼 **실제 셀 사각형 데이터 하나를 해상도만 바꿔 그린�
 | 위치 | 배치 bbox 좌하단 좌표. die 기준, chunk 내부 상대값으로 양자화 (§5.4) |
 | 크기 | 방향(orient) 반영한 **정확한** 폭 × 높이. 크기 표(`size_table_dbu`)의 번호로 저장 |
 | 소속 노드 | 계층 노드 번호 (색칠용). 노드 이름은 상위 계층 instance 이름까지만 (§5.3) |
+| 기능 구분 (v2+) | `u16 size_idx` 상위 2비트(`size_idx >> 14`): `0=STD`, `1=FF`, `2=LAT` (하위 14비트 `size_idx & 0x3FFF`) |
+| 익명 Vth·Drive 코드 (v3) | 청크 후미 `u8 attr[n]`: 하위 4비트 `vt_code` (`0=other, 1=lvt, 2=rvt, 3=hvt, 4=slvt, 5=lvt_llp, 6=rvt_llp, 7=hvt_llp, 8=slvt_llp`), 상위 4비트 `drive_code` (`0=unknown, 1=sub1x, 2=d1_d3, 3=d4_d7, 4=d8_plus`) |
 
 ### 3.2 절대 저장하지 않는 것
-- Std-cell **인스턴스 이름** (`u_alu/.../U12345`)
-- **셀 종류·마스터 이름** (`NAND2X1`, `DFF...`), Vth, drive strength
-- Net·연결, 라우팅, Via, SPECIALNETS(PG), Pin, FILLS
-- 방향(orient) 값 자체 (크기 계산에만 쓰고 버림), 타이밍 등 그 밖의 속성
+- **파운드리 Std-cell 마스터 이름** (`NAND2X1`, `DFF...` 등 고유 셀명) 및 PDK 지문
+- 방향(orient) 값 자체 (`DAFPCELL`에서는 크기 계산에만 쓰고 버림; 핀 형상은 별도 `DAFPPIN1` 팩에서 관리)
 - 원본 DEF/LEF/GDS/OAS 텍스트나 그 일부 (기존 `reject_raw_def_or_lef` 경계 유지)
 
 ### 3.3 강제 방법
@@ -182,12 +182,18 @@ flowchart LR
 - `chunks[]` = `[node_id, cx, cy, part_no, offset, length, cell_count]`
 - 정렬: data part 안의 block은 `(node_id, 종류: coverage→chunk, cy, cx)` 순서. 한 노드의 데이터가 이어져 있어야 노드 단위로 part를 적게 받는다.
 
-### 5.6 block 형식
-- **chunk block** = zlib 압축한 SoA 배열 `u16 x_q[n]`, `u16 y_q[n]`, `u16 size_idx[n]` (`n = cell_count`). 셀은 `(y_q, x_q)` 순으로 정렬한다(압축률 향상). 풀면 그대로 WebGL attribute 버퍼로 올린다.
+### 5.6 block 형식 (`format_version = 1 | 2 | 3`)
+- **chunk block** = zlib 압축한 SoA 배열:
+  - v1/v2 (`6n` bytes): `u16 x_q[n]`, `u16 y_q[n]`, `u16 size_idx[n]` (`n = cell_count`). v2부터 `size_idx` 상위 2비트에 `cell_kind` 저장.
+  - v3 (`7n` bytes): 기존 `[x_q[n], y_q[n], size_idx[n]]` 뒤에 `u8 attr[n]` 추가(하위 4비트 `vt_code`, 상위 4비트 `drive_code`). `(y_q, x_q, size_idx)` 정렬 키와 `DAFPPIN1` 1:1 정렬이 불변이며, Vth-swap ECO 시 앞쪽 6n 바이트가 보존되어 `DAFPDLT1` 바이너리 델타 효율을 극대화한다.
 - **coverage block** (줌아웃 즉시 표시용 L0) = zlib 압축한 `u8[bw·bh]`, row-major, **0행이 아래쪽(CAD y 증가 방향)**.
-  - raster = die 긴 변 1024 픽셀, 종횡비 유지.
+  - raster = die 긴 변 기준 정사각형 물리 픽셀, 종횡비 유지.
   - 값 = `round(255 × (그 노드 셀이 픽셀과 겹치는 면적 합) / 픽셀 면적)`, 255에서 자른다.
   - 픽셀보다 큰 셀은 겹치는 픽셀들에 정확히 나눠 더한다. 대부분의 셀은 픽셀보다 작으므로 셀 중심 픽셀에 면적 전체를 더해도 된다.
+- **vt_raster block (v3 optional)** (줌아웃 고해상도 Vth 맵용) = `index.vt_raster` (`{raster:[vw,vh], pixel_um, channels[], blocks[]}`).
+  - die 장변 `512px` 정사각형 물리 픽셀 격자로 비정방형 다이 왜곡과 매크로 채널 뭉개짐을 제거한다.
+  - 값이 0인 채널은 생략하며, 존재하는 Vth 채널만 `[channel_idx, part_no, offset, length, bx, by, bw, bh]` 형태로 같은 `part_0000.fpcell`에 패킹한다.
+  - 픽셀 값은 `coverage`와 동일하게 절대 점유율 `round(255 × vt_area / pixel_area)` (`u8 0..255`). 프론트엔드는 `k >= coverage.pixel_um`에서 `vt_raster`를 우선 표시하고 `k < coverage.pixel_um` 줌인 시 WebGL2 개별 셀 Vth 컬러링(`a_attr`)으로 전환한다. v1/v2 및 `cell_pack` 없는 버전은 `scene.vt_density_grids` / Area CSV 폴백을 유지한다.
 
 ---
 

@@ -835,6 +835,7 @@ export function FloorplanCanvas({
   const [vtFilterMode, setVtFilterMode] = useState<VtFilterMode>('all')
   const [vtSplitLlpLocal, setVtSplitLlpLocal] = useState<boolean>(false)
   const [vtFocusClass, setVtFocusClass] = useState<VtFocusClass>('all')
+  const [vtCellsActive, setVtCellsActive] = useState<boolean>(false)
   const vtSplitLlp = vtSplitLlpProp ?? vtSplitLlpLocal
   const setVtSplitLlp = (next: boolean) => {
     setVtSplitLlpLocal(next)
@@ -907,7 +908,7 @@ export function FloorplanCanvas({
     diffOverlay: true,
   })
   const densityMap: DensityMapMode = captureViewState ? normalizeDensityMapMode(captureViewState.densityMap) : densityMapState
-  const hasVtData = useMemo(() => hasVtHeatmapData(scene, metrics), [scene, metrics])
+  const hasVtData = useMemo(() => hasVtHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
   const hasDriveData = useMemo(() => hasDriveHeatmapData(scene, metrics), [scene, metrics])
   const hasPowerData = useMemo(() => hasPowerHeatmapData(metrics), [metrics])
   const hasPpaAreaDelta = useMemo(() => hasPpaDeltaHeatmapData(ppaContext, 'ppa_area_delta'), [ppaContext])
@@ -1397,7 +1398,11 @@ export function FloorplanCanvas({
   )
   const [compareCellPackRev, setCompareCellPackRev] = useState(0)
   useEffect(() => {
-    if (!cellPackStore || !allCellNodeIds.length) return
+    if (!cellPackStore) return
+    if (densityMap === 'vt_ratio' && cellPackStore.hasVtRaster) {
+      cellPackStore.ensureVtRaster(() => setCellPackRev(v => v + 1))
+    }
+    if (!allCellNodeIds.length) return
     if (densityMap !== 'off' || densityDeltaOn || layers.cellOutline) {
       cellPackStore.ensureCoverage(allCellNodeIds, () => setCellPackRev(v => v + 1))
     }
@@ -2528,6 +2533,30 @@ export function FloorplanCanvas({
     return { entries, nodeIdSets: entries.map(item => item.nodeIds), bistNodeToGroup }
   }, [cellPackStore, cellHighlightLayers, cellLegendItems, bistVisualGroups, ctsActive, layers.cellOutline, allCellNodeIds])
 
+  const vtColorOverlay = useMemo(() => {
+    const isCts = Boolean(ctsPackStore && ctsView?.enabled)
+    if (
+      isCts
+      || densityDeltaResult
+      || densityMap !== 'vt_ratio'
+      || !cellPackStore?.hasCellAttrs
+      || !cellPackStore?.hasVtRaster
+      || !allCellNodeIds.length
+    ) {
+      return null
+    }
+    return {
+      nodeIds: allCellNodeIds,
+      splitLlp: vtSplitLlp,
+      focusClass: vtFocusClass,
+      filterMode: vtFilterMode,
+      onVtCellsReady: (ready: boolean) => setVtCellsActive(prev => (prev === ready ? prev : ready)),
+    }
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, cellPackStore, allCellNodeIds, vtSplitLlp, vtFocusClass, vtFilterMode])
+  useEffect(() => {
+    if (!vtColorOverlay) setVtCellsActive(false)
+  }, [vtColorOverlay])
+
   const {
     previewPaintColorRef,
     paintPreviewRafRef,
@@ -2553,6 +2582,7 @@ export function FloorplanCanvas({
     cellBlurStrength,
     cellKindMask,
     cellHighlightLayers,
+    vtColorOverlay,
     ctsActive,
     layers,
     allCellNodeIds,
@@ -3523,6 +3553,7 @@ export function FloorplanCanvas({
           allLegacyShapes={allLegacyShapes}
           sandbox={sandbox}
           densityMapResult={densityMapResult}
+          hideDensityRasterImage={vtCellsActive && densityMap === 'vt_ratio'}
           driveShowHotspots={driveShowHotspots}
           onFocusDriveHotspot={focusDriveHotspot}
           x0={x0}

@@ -106,6 +106,7 @@ class _CellPackCollector:
         "node_ff_counts",
         "node_lat_counts",
         "chunks",
+        "attr_chunks",
         "collect_pins",
         "master_map",
         "master_keys",
@@ -123,6 +124,7 @@ class _CellPackCollector:
         self.node_ff_counts: list[int] = []
         self.node_lat_counts: list[int] = []
         self.chunks: dict[tuple[int, int, int], tuple[array, array, array]] = {}
+        self.attr_chunks: dict[tuple[int, int, int], bytearray] = {}
         self.collect_pins: bool = collect_pins
         self.master_map: dict[bytes, int] = {}
         self.master_keys: list[bytes] = []
@@ -170,6 +172,7 @@ class _CellPackCollector:
         kind_code: int = CELL_KIND_STD,
         local_mid: int = PIN_TEMPLATE_NONE,
         orient_code: int = 0,
+        cell_attr: int = 0,
     ) -> None:
         nid = self.node_map.get(node_key_b)
         if nid is None:
@@ -195,12 +198,14 @@ class _CellPackCollector:
             ys = array("H", (y_q,))
             ss = array("H", (packed_sid,))
             self.chunks[ckey] = (xs, ys, ss)
+            self.attr_chunks[ckey] = bytearray((cell_attr & 0xFF,))
             if self.collect_pins:
                 self.pin_chunks[ckey] = (array("H", (local_mid,)), bytearray((orient_code & 7,)))
         else:
             buf[0].append(x_q)
             buf[1].append(y_q)
             buf[2].append(packed_sid)
+            self.attr_chunks[ckey].append(cell_attr & 0xFF)
             if self.collect_pins:
                 pbuf = self.pin_chunks[ckey]
                 pbuf[0].append(local_mid)
@@ -561,8 +566,9 @@ def _finalize_cell_and_pin_pack(
             for cm_list in worker_clean_masters:
                 worker_master_remaps.append([master_to_tid.get(ms, PIN_TEMPLATE_NONE) for ms in cm_list])
 
-    # 4. Merge chunks into global `(global_nid, cx, cy)` preserving top 2-bit `cell_kind` in `size_idx`
+    # 4. Merge chunks into global `(global_nid, cx, cy)` preserving top 2-bit `cell_kind` in `size_idx` & v3 `u8 attr`
     merged_chunks: dict[tuple[int, int, int], tuple[array, array, array]] = {}
+    merged_attr_chunks: dict[tuple[int, int, int], bytearray] = {}
     merged_pin_chunks: dict[tuple[int, int, int], tuple[array, bytearray]] | None = {} if build_pins else None
     mapped_cell_count = 0
     kind_mask = ~CELL_PACK_SIZE_MASK & 0xFFFF
@@ -585,12 +591,17 @@ def _finalize_cell_and_pin_pack(
             gkey = (gnid, cx, cy)
             remapped_ss = ss if identity_sizes else array("H", map(size_lut_get, ss))  # type: ignore[arg-type]
             dst = merged_chunks.get(gkey)
+            src_attrs = col.attr_chunks.get((lnid, cx, cy))
+            if src_attrs is None or len(src_attrs) != len(xs):
+                src_attrs = bytearray(len(xs))
             if dst is None:
                 merged_chunks[gkey] = (xs, ys, remapped_ss)
+                merged_attr_chunks[gkey] = bytearray(src_attrs)
             else:
                 dst[0].extend(xs)
                 dst[1].extend(ys)
                 dst[2].extend(remapped_ss)
+                merged_attr_chunks[gkey].extend(src_attrs)
 
             if merged_pin_chunks is not None:
                 p_src = col.pin_chunks.get((lnid, cx, cy))
@@ -631,6 +642,7 @@ def _finalize_cell_and_pin_pack(
         chunks_by_key=merged_chunks,
         design_stage=design_stage,
         has_cell_kinds=True,
+        attrs_by_key=merged_attr_chunks,
         pin_chunks_by_key=merged_pin_chunks,
         pin_blocks_out=pin_blocks_out,
         workers=workers,
