@@ -19,7 +19,7 @@ from typing import Any, Sequence
 
 from common.area_power.errors import DomainError
 from common.binary_codec import encode_front_coded, write_bytes, write_uvar, zz_enc
-from common.floorplan._pack_common import should_cut_cdc_masked
+from common.floorplan._pack_common import compress_gzip_deterministic, should_cut_cdc_masked
 from common.floorplan._rust_accel import get_rust_accel
 from common.timing.models import TimingEndpointRow, TimingPathTrace
 
@@ -322,7 +322,7 @@ def encode_timing_pack(
     raw_body = bytes(body)
     if len(raw_body) > MAX_DATIM_UNCOMPRESSED:
         raise DomainError("Uncompressed DATIM1 pack exceeds 64 MiB limit.", code="timing_pack_too_large", status_code=413)
-    gz_body = gzip.compress(raw_body, compresslevel=compresslevel, mtime=0)
+    gz_body = compress_gzip_deterministic(raw_body, compresslevel)
     framed = DATIM_HEADER.pack(DATIM_MAGIC, kind, DATIM_CODEC_GZIP, 0, len(raw_body)) + gz_body
     if len(framed) > MAX_DATIM_COMPRESSED:
         raise DomainError("Compressed DATIM1 pack exceeds 16 MiB artifact limit.", code="timing_pack_too_large", status_code=413)

@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 import os
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Callable, Sequence
 
 from common.floorplan._rust_accel import get_rust_accel
 from common.floorplan.classifier import CELL_KIND_FF, CELL_KIND_LAT, infer_cell_kind_from_master
@@ -21,11 +21,15 @@ from common.floorplan.pin_pack import ORIENT_TO_CODE
 from .cell_meta import CellMetaLibrary, PinDirection, PinRole
 from .netlist_pack import (
     LOGIC_KIND_TO_CODE,
+    NETLIST_L0_PROMOTE_RATIO,
+    NETLIST_MAX_OVERLAY_DEPTH,
+    NetlistOverlayRef,
     NetlistPackIndex,
     PIN_DIR_TO_CODE,
     PIN_ROLE_TO_CODE,
     assemble_netlist_pack_from_rust,
     build_netlist_pack,
+    select_netlist_overlay_anchor,
 )
 from .verilog_parser import ElaboratedInstance, ElaboratedNetlist, ElaboratedPin
 
@@ -521,6 +525,12 @@ def build_def_netlist_pack(
     include_clock_nets: bool = True,
     max_net_pins: int = 8192,
     workers: int | None = None,
+    overlay_anchors: Sequence[dict[str, Any]] | None = None,
+    fetch_digest_shards: Callable[[Sequence[str]], list[bytes] | None] | None = None,
+    build_digest: bool = False,
+    max_overlay_depth: int = NETLIST_MAX_OVERLAY_DEPTH,
+    l0_promote_ratio: float = NETLIST_L0_PROMOTE_RATIO,
+    overlay_extras_out: dict[str, Any] | None = None,
 ) -> tuple[bytes, list[bytes], NetlistPackIndex]:
     """Build unified `DAFPNETL` v2 CDC/CAS pack directly from DEF+LEF(+Liberty) using Rust Rayon when available."""
     rs_mod = get_rust_accel()
@@ -597,6 +607,81 @@ def build_def_netlist_pack(
         net_ranges = list(getattr(def_section_index, "net_ranges", ()) or ()) if (def_section_index is not None and not getattr(def_section_index, "is_gz", False)) else []
         eff_workers = min(workers or (os.cpu_count() or 4), 16)
 
+        if hasattr(rs_mod, "parse_def_netlist_store_rs") and (overlay_anchors or build_digest):
+            rs_store = rs_mod.parse_def_netlist_store_rs(
+                str(def_path),
+                comp_ranges,
+                pin_ranges,
+                net_ranges,
+                lef_sizes,
+                lef_is_block,
+                lef_pin_dirs,
+                lef_pin_centers,
+                lef_cell_kinds,
+                lib_logic_kinds,
+                lib_pin_meta,
+                scene_macros,
+                scene_ports,
+                top_module,
+                dbu,
+                die_bbox,
+                bool(include_clock_nets),
+                int(max_net_pins),
+                eff_workers,
+            )
+            best_anc, best_plan, ov_reason = select_netlist_overlay_anchor(
+                rs_store,
+                overlay_anchors=overlay_anchors,
+                fetch_digest_shards=fetch_digest_shards,
+                source_kind="def",
+                max_overlay_depth=max_overlay_depth,
+                l0_promote_ratio=l0_promote_ratio,
+                workers=eff_workers,
+            )
+            eff_max = max(0, min(8, int(max_overlay_depth)))
+            new_depth = (int(best_anc["depth"]) + 1) if (best_anc is not None and best_plan is not None) else 0
+            want_dig = bool(build_digest) and (new_depth == 0 or new_depth < eff_max)
+            rs_out = rs_store.encode_pack(best_plan, want_dig, new_depth, eff_workers)
+            overlay_ref: NetlistOverlayRef | None = None
+            if best_anc is not None and best_plan is not None:
+                tomb_b = bytes(best_plan.tombstone_bytes)
+                overlay_ref = NetlistOverlayRef(
+                    parent_index_sha256=str(best_anc["index_sha256"]),
+                    base_index_sha256=str(best_anc["base_index_sha256"]),
+                    depth=new_depth,
+                    ancestor_layer_net_counts=list(best_plan.ancestor_net_counts),
+                    ancestor_layer_orphan_counts=list(best_plan.ancestor_orphan_counts),
+                    tombstone_sha256=str(best_plan.tombstone_sha256),
+                    tombstone_byte_length=len(tomb_b),
+                    own_net_count=int(rs_out["own_net_count"]),
+                    own_orphan_count=int(rs_out["own_orphan_count"]),
+                    unchanged_net_count=int(best_plan.unchanged_nets),
+                    changed_net_count=int(best_plan.changed_nets),
+                    deleted_net_count=int(best_plan.deleted_nets),
+                    parent_fp_ver=best_anc.get("fp_ver"),
+                )
+            if overlay_extras_out is not None:
+                overlay_extras_out["tombstone_sha256"] = str(best_plan.tombstone_sha256) if overlay_ref is not None else None
+                overlay_extras_out["tombstone_bytes"] = bytes(best_plan.tombstone_bytes) if overlay_ref is not None else None
+                overlay_extras_out["digest_shards"] = [
+                    (str(ds), bytes(db), int(dc)) for ds, db, dc in (rs_out.get("digest_shards") or [])
+                ]
+                overlay_extras_out["overlay_stats"] = {
+                    "mode": "overlay" if overlay_ref is not None else "base",
+                    "reason": ov_reason,
+                    "depth": new_depth,
+                    "own_net_count": int(rs_out["own_net_count"]),
+                    "own_orphan_count": int(rs_out["own_orphan_count"]),
+                    "digest_shard_count": len(overlay_extras_out["digest_shards"]),
+                }
+            return assemble_netlist_pack_from_rust(
+                rs_out,
+                pack_id=pack_id,
+                design_stage=design_stage,
+                source_label=source_label,
+                overlay=overlay_ref,
+            )
+
         rs_out = rs_mod.build_def_netlist_pack_rs(
             str(def_path),
             comp_ranges,
@@ -639,4 +724,10 @@ def build_def_netlist_pack(
         design_stage=design_stage,
         source_label=source_label,
         workers=workers,
+        overlay_anchors=overlay_anchors,
+        fetch_digest_shards=fetch_digest_shards,
+        build_digest=build_digest,
+        max_overlay_depth=max_overlay_depth,
+        l0_promote_ratio=l0_promote_ratio,
+        overlay_extras_out=overlay_extras_out,
     )

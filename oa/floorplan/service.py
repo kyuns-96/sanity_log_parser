@@ -92,6 +92,11 @@ from common.floorplan import (
     select_chunks_for_prefix,
 )
 from common.floorplan.artifact_store import insert_design_artifact_row
+from common.floorplan.cas_delta import (
+    is_cas_delta_bytes,
+    is_cas_delta_metadata,
+    resolve_cas_artifact_bytes,
+)
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     has_temp_artifacts_for_scope,
     is_temp_fallback_enabled,
@@ -1538,7 +1543,8 @@ def read_multi_artifact_slices_packed(
         if _artifact_table_exists(conn, schema):
             rows = conn.execute(
                 sql.SQL(
-                    "SELECT a.id, a.area_project_id, octet_length(a.artifact_bytes) AS total_length, "
+                    "SELECT a.id, a.project_id, a.block_id, a.area_project_id, a.metadata, "
+                    "octet_length(a.artifact_bytes) AS total_length, "
                     "to_jsonb(p) AS _proj_row "
                     "FROM {} a "
                     "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
@@ -1576,13 +1582,54 @@ def read_multi_artifact_slices_packed(
             elif service.access is not None and not service.access.development:
                 raise DomainError("Artifact not found.", code="not_found", status_code=404)
 
-        # Coalesce per-item slices into minimal TOAST spans across all table-backed artifacts.
+        # Coalesce per-item slices into minimal TOAST spans across all table-backed non-delta artifacts;
+        # transparently reconstruct DAFPDLT1 delta artifacts via bounded low-RAM LRU cache.
+        delta_resolved: dict[UUID, bytes] = {}
+        delta_table_ids = [
+            aid for aid in unique_ids if aid in table_meta and is_cas_delta_metadata(table_meta[aid].get("metadata"))
+        ]
+        if delta_table_ids:
+            drows = conn.execute(
+                sql.SQL("SELECT id, project_id, block_id, metadata, artifact_bytes FROM {} WHERE id = ANY(%s) AND state='active'").format(tbl),
+                (delta_table_ids,),
+            ).fetchall()
+            for dr in drows:
+                delta_resolved[dr["id"]] = resolve_cas_artifact_bytes(
+                    conn,
+                    schema,
+                    raw_bytes=bytes(dr["artifact_bytes"]),
+                    metadata=dr.get("metadata"),
+                    artifact_id=dr["id"],
+                    project_id=str(dr.get("project_id") or ""),
+                    block_id=str(dr.get("block_id") or ""),
+                    artifact_kind="routing",
+                )
+        for aid, fblob in fallback_blobs.items():
+            fb_raw = bytes(fblob["artifact_bytes"])
+            if is_cas_delta_bytes(fb_raw):
+                delta_resolved[aid] = resolve_cas_artifact_bytes(
+                    conn,
+                    schema,
+                    raw_bytes=fb_raw,
+                    metadata=fblob.get("metadata"),
+                    artifact_id=aid,
+                )
+
         span_aids: list[UUID] = []
         span_offs_1: list[int] = []
         span_lens: list[int] = []
         item_plans: list[tuple[bool, UUID, list[tuple[int, int, int]]]] = []
         for aid, slist in items:
-            if aid in table_meta:
+            if aid in delta_resolved:
+                full_bytes = delta_resolved[aid]
+                total_len = len(full_bytes)
+                fb_mapping: list[tuple[int, int, int]] = []
+                for off, ln in slist:
+                    if off >= total_len:
+                        raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
+                    fb_mapping.append((0, off, min(ln, total_len - off)))
+                item_plans.append((False, aid, fb_mapping))
+            elif aid in table_meta:
                 total_len = int(table_meta[aid]["total_length"] or 0)
                 merged_spans, mapping = _coalesce_plain_slices(slist, total_len)
                 base_span_idx = len(span_aids)
@@ -1596,7 +1643,7 @@ def read_multi_artifact_slices_packed(
             else:
                 full_bytes = bytes(fallback_blobs[aid]["artifact_bytes"])
                 total_len = len(full_bytes)
-                fb_mapping: list[tuple[int, int, int]] = []
+                fb_mapping = []
                 for off, ln in slist:
                     if off >= total_len:
                         raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
@@ -1639,7 +1686,7 @@ def read_multi_artifact_slices_packed(
             for si, rel, ln in mapping:
                 out_slices.append(span_blobs[si][rel : rel + ln])
         else:
-            full_bytes = bytes(fallback_blobs[aid]["artifact_bytes"])
+            full_bytes = delta_resolved[aid] if aid in delta_resolved else bytes(fallback_blobs[aid]["artifact_bytes"])
             for _, off, ln in mapping:
                 out_slices.append(full_bytes[off : off + ln])
     return _pack_slice_batch(out_slices)
@@ -1671,7 +1718,8 @@ def read_artifact_binary(
         if table_exists and clean_inm and not want_slice and not thumbnail:
             meta_row = conn.execute(
                 sql.SQL(
-                    "SELECT a.area_project_id, a.mime_type, a.sha256, octet_length(a.artifact_bytes) AS total_length, "
+                    "SELECT a.area_project_id, a.mime_type, a.sha256, a.metadata, "
+                    "octet_length(a.artifact_bytes) AS total_length, "
                     "to_jsonb(p) AS _proj_row "
                     "FROM {} a "
                     "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
@@ -1682,14 +1730,16 @@ def read_artifact_binary(
             if meta_row is not None:
                 _authorize_joined_project(service, conn, meta_row["area_project_id"], meta_row.get("_proj_row"))
                 already_authorized = True
-                sha_hex = bytes(meta_row["sha256"]).hex()
+                rmeta = meta_row.get("metadata") or {}
+                sha_hex = str(rmeta.get("sha256") or bytes(meta_row["sha256"]).hex()).lower() if isinstance(rmeta, dict) else bytes(meta_row["sha256"]).hex()
+                eff_total = int(rmeta.get("logical_byte_length") or meta_row["total_length"] or 0) if isinstance(rmeta, dict) else int(meta_row["total_length"] or 0)
                 if clean_inm == sha_hex or (accept_gzip and clean_inm == sha_hex + "-gz"):
                     return {
                         "not_modified": True,
                         "bytes": b"",
                         "mime_type": meta_row["mime_type"],
                         "etag": clean_inm,
-                        "total_length": int(meta_row["total_length"] or 0),
+                        "total_length": eff_total,
                     }
         if table_exists:
             if thumbnail:
@@ -1707,11 +1757,14 @@ def read_artifact_binary(
                     (clean_inm, clean_inm, artifact_id),
                 ).fetchone()
             elif want_slice:
-                # `artifact_bytes` uses STORAGE EXTERNAL: PG `substring()` reads ONLY the requested slice from TOAST.
+                # `artifact_bytes` uses STORAGE EXTERNAL: PG `substring()` reads ONLY the requested slice for normal rows;
+                # for DAFPDLT1 delta rows, fetch the compact delta frame and reconstruct transparently via Rust.
                 row = conn.execute(
                     sql.SQL(
-                        "SELECT a.area_project_id, a.mime_type, a.sha256, octet_length(a.artifact_bytes) AS total_length, "
-                        "substring(a.artifact_bytes FROM %s FOR %s) AS artifact_bytes, "
+                        "SELECT a.project_id, a.block_id, a.area_project_id, a.mime_type, a.sha256, a.metadata, "
+                        "octet_length(a.artifact_bytes) AS total_length, "
+                        "CASE WHEN a.metadata->>'delta_magic' = 'DAFPDLT1' THEN a.artifact_bytes "
+                        "     ELSE substring(a.artifact_bytes FROM %s FOR %s) END AS artifact_bytes, "
                         "to_jsonb(p) AS _proj_row "
                         "FROM {} a "
                         "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
@@ -1722,7 +1775,8 @@ def read_artifact_binary(
             else:
                 row = conn.execute(
                     sql.SQL(
-                        "SELECT a.area_project_id, a.mime_type, a.sha256, octet_length(a.artifact_bytes) AS total_length, "
+                        "SELECT a.project_id, a.block_id, a.area_project_id, a.mime_type, a.sha256, a.metadata, "
+                        "octet_length(a.artifact_bytes) AS total_length, "
                         "a.artifact_bytes, to_jsonb(p) AS _proj_row "
                         "FROM {} a "
                         "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
@@ -1746,7 +1800,23 @@ def read_artifact_binary(
                 service.authorize(conn, proj, write=False)
             elif service.access is not None and not service.access.development:
                 raise DomainError("Artifact not found.", code="not_found", status_code=404)
-        sha_hex = bytes(row["sha256"]).hex()
+        row_meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        sha_hex = str(row_meta.get("sha256") or bytes(row["sha256"]).hex()).lower() if row_meta else bytes(row["sha256"]).hex()
+        is_delta_row = (not thumbnail) and (
+            is_cas_delta_metadata(row_meta) or (row.get("artifact_bytes") is not None and is_cas_delta_bytes(bytes(row["artifact_bytes"])))
+        )
+        reconstructed_delta: bytes | None = None
+        if is_delta_row:
+            reconstructed_delta = resolve_cas_artifact_bytes(
+                conn,
+                schema,
+                raw_bytes=bytes(row["artifact_bytes"]),
+                metadata=row_meta,
+                artifact_id=artifact_id,
+                project_id=str(row.get("project_id") or "") or None,
+                block_id=str(row.get("block_id") or "") or None,
+                artifact_kind="routing" if from_table else None,
+            )
         if thumbnail:
             has_thumb = bool(row["has_thumb"]) if from_table else bool(row.get("thumbnail_bytes"))
             if has_thumb:
@@ -1776,7 +1846,12 @@ def read_artifact_binary(
                 row["artifact_bytes"] = full_row["artifact_bytes"]
         if want_slice:
             assert byte_offset is not None and byte_length is not None
-            if from_table:
+            if reconstructed_delta is not None:
+                total_len = len(reconstructed_delta)
+                if byte_offset >= total_len:
+                    raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
+                slice_bytes = reconstructed_delta[byte_offset : byte_offset + byte_length]
+            elif from_table:
                 total_len = int(row["total_length"] or 0)
                 if byte_offset >= total_len:
                     raise DomainError("Requested byte range is out of bounds.", code="invalid_range", status_code=416)
@@ -1796,7 +1871,7 @@ def read_artifact_binary(
                 "start": byte_offset,
                 "end": end_inclusive,
             }
-        full_bytes = bytes(row["artifact_bytes"])
+        full_bytes = reconstructed_delta if reconstructed_delta is not None else bytes(row["artifact_bytes"])
         if row["mime_type"] == "image/svg+xml" and full_bytes.startswith(b"\x1f\x8b"):
             if accept_gzip:
                 return {

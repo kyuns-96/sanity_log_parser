@@ -506,9 +506,9 @@ export function CanvasHoverPopover({
           const crossMeta = hoveredDrive.crossQuadrant > 0
             ? DRIVE_CROSS_QUADRANTS.find(q => q.id === hoveredDrive.crossQuadrant)
             : null
-          const ratioCls = hoveredDrive.ratioToMean >= 1.8
+          const loadCls = hoveredDrive.d4AreaDensityPct >= 20 || hoveredDrive.crossQuadrant === 4
             ? 'is-hot'
-            : hoveredDrive.ratioToMean >= 1.3
+            : hoveredDrive.d4AreaDensityPct >= 12 || hoveredDrive.crossQuadrant === 3
               ? 'is-warn'
               : ''
           return (
@@ -517,19 +517,19 @@ export function CanvasHoverPopover({
                 <strong className="fp-drive-pop-mod" title={hoveredDrive.modulePath || 'Std-cell 영역'}>
                   {hoveredDrive.modulePath ? hoveredDrive.modulePath.split('/').slice(-2).join('/') : 'Std-cell 구역'}
                 </strong>
-                <span className="fp-drive-pop-x" title="이 구역의 면적 가중 평균 Drive Strength">
-                  평균 <b>{hoveredDrive.meanX.toFixed(1)}x</b>
+                <span className={`fp-drive-pop-ratio ${loadCls}`} title="단위 면적당 고구동(D4+) 점유 밀도 = 셀밀도 × D4+비율">
+                  D4+밀도 {hoveredDrive.d4AreaDensityPct}%
                 </span>
-                <span className={`fp-drive-pop-ratio ${ratioCls}`} title="블록 전체 평균 D4+ 대비 배수">
-                  {hoveredDrive.ratioToMean.toFixed(1)}×
+                <span className="fp-drive-pop-x" title="이 구역의 면적 가중 평균 Drive Strength">
+                  <b>{hoveredDrive.meanX.toFixed(1)}x</b>
                 </span>
               </div>
               <div className="fp-drive-pop-bar" aria-hidden="true">
                 {hoveredDrive.sub1x > 0 && (
-                  <span style={{ width: `${hoveredDrive.sub1x * scale}%`, background: '#10b981' }} />
+                  <span style={{ width: `${hoveredDrive.sub1x * scale}%`, background: '#94a3b8' }} />
                 )}
                 {hoveredDrive.d1d3 > 0 && (
-                  <span style={{ width: `${hoveredDrive.d1d3 * scale}%`, background: '#2563eb' }} />
+                  <span style={{ width: `${hoveredDrive.d1d3 * scale}%`, background: '#64748b' }} />
                 )}
                 {d4To7 > 0 && (
                   <span style={{ width: `${d4To7 * scale}%`, background: '#f97316' }} />
@@ -539,20 +539,28 @@ export function CanvasHoverPopover({
                 )}
               </div>
               <div className="fp-drive-pop-nums">
-                <span><i style={{ background: '#10b981' }} />Sub1x <b>{hoveredDrive.sub1x}%</b></span>
-                <span><i style={{ background: '#2563eb' }} />D1~3 <b>{hoveredDrive.d1d3}%</b></span>
+                <span>셀밀도 <b>{hoveredDrive.cellUtilPct}%</b></span>
                 <span>
                   <i style={{ background: '#f97316' }} />D4+ <b>{hoveredDrive.d4Plus}%</b>
                   {hoveredDrive.d8Plus !== null && hoveredDrive.d8Plus > 0 && (
                     <em className="fp-drive-pop-d8"> (D8+ {hoveredDrive.d8Plus}%)</em>
                   )}
                 </span>
+                {hoveredDrive.modulePowerMw !== null ? (
+                  <span title="소속 모듈의 실제 Power (CSV)">
+                    <b>{hoveredDrive.modulePowerMw}mW</b>
+                    {hoveredDrive.modulePowerSharePct !== null ? ` (${hoveredDrive.modulePowerSharePct}%)` : ''}
+                  </span>
+                ) : (
+                  <span>D3↓ <b>{hoveredDrive.sub1x + hoveredDrive.d1d3}%</b></span>
+                )}
               </div>
               <div className="fp-drive-pop-meta">
-                <span className={`fp-drive-pop-reason${hoveredDrive.crossQuadrant === 4 || hoveredDrive.ratioToMean >= 1.8 ? ' is-hot' : hoveredDrive.crossQuadrant === 3 ? ' is-warn' : ''}`}>
+                <span className={`fp-drive-pop-reason${hoveredDrive.crossQuadrant === 4 || hoveredDrive.d4AreaDensityPct >= 18 ? ' is-hot' : hoveredDrive.crossQuadrant === 3 || hoveredDrive.d4AreaDensityPct >= 12 ? ' is-warn' : ''}`}>
                   {crossMeta && <i style={{ background: crossMeta.color }} aria-hidden="true" />}
                   {hoveredDrive.reasonLabel}
                 </span>
+                <span className="fp-drive-pop-hint">{hoveredDrive.actionHint}</span>
                 <span className="fp-drive-pop-sub">
                   평균 대비 {hoveredDrive.deltaFromMeanPct >= 0 ? `+${hoveredDrive.deltaFromMeanPct}` : hoveredDrive.deltaFromMeanPct}%p
                   {hoveredDrive.lvtPct !== null ? ` · LVT ${hoveredDrive.lvtPct}%` : ''}

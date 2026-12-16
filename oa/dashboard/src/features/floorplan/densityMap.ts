@@ -14,12 +14,14 @@ import {
   DRIVE_CROSS_QUADRANTS,
   DRIVE_FOCUS_META,
   DRIVE_FOCUS_ORDER,
+  DRIVE_POWER_VERDICT_META,
   computeDriveModuleRankings,
   computeDriveStrengthMap as computeDriveStrengthMapEngine,
   hasDriveClockSplitData,
   hasDriveD8Data,
   hasDriveDeltaData,
   sampleDriveDetailAtUm,
+  sortDriveModuleRankings,
   type DriveBreakdownSummary,
   type DriveComputeOptions,
   type DriveFocusBucket,
@@ -27,6 +29,8 @@ import {
   type DriveHotspotCluster,
   type DriveHoverDetail,
   type DriveModuleRanking,
+  type DriveModuleSortMode,
+  type DrivePowerVerdict,
 } from './driveMapEngine'
 import {
   computeMaskedRasterDims,
@@ -44,11 +48,13 @@ export {
   DRIVE_CROSS_QUADRANTS,
   DRIVE_FOCUS_META,
   DRIVE_FOCUS_ORDER,
+  DRIVE_POWER_VERDICT_META,
   computeDriveModuleRankings,
   hasDriveClockSplitData,
   hasDriveD8Data,
   hasDriveDeltaData,
   sampleDriveDetailAtUm,
+  sortDriveModuleRankings,
   type DriveBreakdownSummary,
   type DriveComputeOptions,
   type DriveFocusBucket,
@@ -56,6 +62,8 @@ export {
   type DriveHotspotCluster,
   type DriveHoverDetail,
   type DriveModuleRanking,
+  type DriveModuleSortMode,
+  type DrivePowerVerdict,
 }
 
 export type VtDensityKey = 'lvt' | 'rvt' | 'hvt'
@@ -404,13 +412,13 @@ export const DENSITY_MAP_META: Record<DensityMapMode, DensityMapMeta> = {
   },
   drive_strength: {
     mode: 'drive_strength',
-    label: 'Drive Strength (Sub-1x · D1~D3 · D4+)',
-    shortLabel: 'Drive Strength',
+    label: 'Drive 전력밀도 (고구동 D4+/D8+ 집중 분석)',
+    shortLabel: '고구동 전력밀도',
     ticks: DRIVE_FOCUS_META.all.ticks,
     gradientCss: DRIVE_FOCUS_META.all.gradientCss,
     stops: DRIVE_FOCUS_META.all.stops,
     hotspotThresholdPct: DRIVE_FOCUS_META.all.defaultHotspotPct,
-    hotspotLabel: 'D4+ ≥25%',
+    hotspotLabel: '고밀도 ≥16%',
     readoutLabel: 'Drive',
   },
   routing_density: {
@@ -2260,6 +2268,7 @@ export function computeDensityMap(
         excludeClock: driveExcludeClock,
         compareScene,
         vtTargetLvtPct,
+        ppaContext,
       },
       {
         parseFinitePct,

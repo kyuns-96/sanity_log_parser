@@ -6,6 +6,7 @@ can import `common.floorplan` without DB dependencies.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import gzip
 from hashlib import blake2b
 import struct
 from typing import Any, Sequence, TypeVar
@@ -13,11 +14,28 @@ import zlib
 
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import loads
+from ._rust_accel import get_rust_accel
 
 PACK_FRAME_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), artifact_type(u16), body_length(u32)
 PACK_FRAME_HEADER_SIZE = PACK_FRAME_HEADER.size  # 16 bytes
 
 _TModel = TypeVar("_TModel")
+
+
+def compress_zlib_deterministic(data: bytes, level: int = 6) -> bytes:
+    """Compress with static-libz via Rust (`_floorplan_rs`) when available for 100% cross-OS bit-exactness."""
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "zlib_compress_rs"):
+        return bytes(rs.zlib_compress_rs(data, int(level)))
+    return zlib.compress(data, level=int(level))
+
+
+def compress_gzip_deterministic(data: bytes, level: int = 6) -> bytes:
+    """Compress RFC-1952 gzip (`mtime=0`) via Rust static-libz when available for 100% cross-OS bit-exactness."""
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "gzip_compress_rs"):
+        return bytes(rs.gzip_compress_rs(data, int(level)))
+    return gzip.compress(data, compresslevel=int(level), mtime=0)
 
 
 def should_cut_cdc_masked(

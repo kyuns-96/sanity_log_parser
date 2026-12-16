@@ -20,6 +20,7 @@ from common.area_power.errors import DomainError
 from common.sanity_common import ReviewError
 from common.area_power.jsonutil import digest, dumps
 from common.design_steps import design_step_order
+from common.floorplan.cas_delta import is_cas_delta_bytes, resolve_cas_artifact_bytes
 from common.timing import (
     TimingDrvSummary,
     TimingEndpointRow,
@@ -287,7 +288,7 @@ def read_timing_artifact_binary(
         if clean_inm:
             meta = conn.execute(
                 sql.SQL(
-                    "SELECT a.area_project_id, a.mime_type, a.sha256, a.byte_length, to_jsonb(p) AS _proj_row "
+                    "SELECT a.area_project_id, a.mime_type, a.sha256, a.byte_length, a.metadata, to_jsonb(p) AS _proj_row "
                     "FROM {} a "
                     "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
                     "WHERE a.id=%s AND (a.artifact_kind='timing_map' OR a.view_name LIKE 'cas_chunk:timing_pack:%%') AND a.state='active'"
@@ -297,19 +298,21 @@ def read_timing_artifact_binary(
             if not meta:
                 raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
             _auth_proj(conn, meta["area_project_id"], meta.get("_proj_row"))
-            sha_hex = bytes(meta["sha256"]).hex()
+            mjson = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
+            sha_hex = str(mjson.get("sha256") or bytes(meta["sha256"]).hex()).lower() if mjson else bytes(meta["sha256"]).hex()
+            eff_len = int(mjson.get("logical_byte_length") or meta["byte_length"] or 0) if mjson else int(meta["byte_length"] or 0)
             if clean_inm == sha_hex:
                 return {
                     "not_modified": True,
                     "bytes": b"",
                     "mime_type": meta["mime_type"],
                     "etag": sha_hex,
-                    "byte_length": int(meta["byte_length"] or 0),
+                    "byte_length": eff_len,
                 }
         row = conn.execute(
             sql.SQL(
-                "SELECT a.area_project_id, a.mime_type, a.sha256, a.byte_length, a.artifact_bytes, "
-                "to_jsonb(p) AS _proj_row "
+                "SELECT a.project_id, a.block_id, a.area_project_id, a.mime_type, a.sha256, a.byte_length, "
+                "a.metadata, a.artifact_bytes, to_jsonb(p) AS _proj_row "
                 "FROM {} a "
                 "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
                 "WHERE a.id=%s AND (a.artifact_kind='timing_map' OR a.view_name LIKE 'cas_chunk:timing_pack:%%') AND a.state='active'"
@@ -321,10 +324,24 @@ def read_timing_artifact_binary(
         if not clean_inm:
             _auth_proj(conn, row["area_project_id"], row.get("_proj_row"))
         raw = bytes(row["artifact_bytes"])
+        rjson = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        if is_cas_delta_bytes(raw):
+            raw = resolve_cas_artifact_bytes(
+                conn,
+                schema,
+                raw_bytes=raw,
+                metadata=rjson,
+                artifact_id=artifact_id,
+                project_id=str(row.get("project_id") or "") or None,
+                block_id=str(row.get("block_id") or "") or None,
+                pack_family="timing_pack",
+                artifact_kind="routing",
+            )
+        etag_sha = str(rjson.get("sha256") or bytes(row["sha256"]).hex()).lower() if rjson else bytes(row["sha256"]).hex()
         return {
             "bytes": raw,
             "mime_type": row["mime_type"],
-            "etag": bytes(row["sha256"]).hex(),
+            "etag": etag_sha,
             "byte_length": len(raw),
         }
 

@@ -1259,7 +1259,7 @@ export function FloorplanSvgWorld({
                         onFocusDriveHotspot?.(hs)
                       }}
                     >
-                      <title>{`#${hs.rank} ${hs.modulePath || '구역'} · ${hs.scoreLabel} · ${hs.reasonTag} (클릭하여 확대)`}</title>
+                      <title>{`#${hs.rank} ${hs.modulePath || '구역'} · ${hs.scoreLabel} (셀 ${hs.cellUtilPct}% × D4+ ${hs.d4PlusPct}%${hs.modulePowerMw !== null ? ` · ${hs.modulePowerMw}mW` : ''}) · ${hs.reasonTag} — ${hs.actionHint} (클릭하여 확대)`}</title>
                       <circle r={10} className="fp-drive-hs-circle" />
                       <text y={3.5} textAnchor="middle" className="fp-drive-hs-num">{hs.rank}</text>
                       <g transform="translate(13, -9)">

@@ -317,6 +317,7 @@ export interface FloorplanStageOverlaysProps {
   driveShowHotspots: boolean
   setDriveShowHotspots: import("react").Dispatch<import("react").SetStateAction<boolean>>
   onFocusDriveHotspot?: (hs: import("../densityMap").DriveHotspotCluster) => void
+  onFocusDriveModule?: (mod: import("../densityMap").DriveModuleRanking) => void
   hoveredDrive?: import("../densityMap").DriveHoverDetail | null
   vtLegendSpec: import("../densityMap").VtLegendSpec | null
   densityDeltaResult: import("../densityMap").ComputedDensityDeltaMap | null
@@ -652,6 +653,7 @@ export function FloorplanStageOverlays({
   driveShowHotspots,
   setDriveShowHotspots,
   onFocusDriveHotspot,
+  onFocusDriveModule,
   hoveredDrive,
   vtLegendSpec,
   densityDeltaResult,
@@ -1383,6 +1385,7 @@ export function FloorplanStageOverlays({
           driveShowHotspots={driveShowHotspots}
           setDriveShowHotspots={setDriveShowHotspots}
           onFocusDriveHotspot={onFocusDriveHotspot}
+          onFocusDriveModule={onFocusDriveModule}
           vtLegendSpec={vtLegendSpec}
           densityDeltaResult={densityDeltaResult}
           onDensityDeltaChange={onDensityDeltaChange}

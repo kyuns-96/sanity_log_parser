@@ -17,8 +17,8 @@ use crate::util::{
     zlib_compress,
 };
 
-const NETLIST_PACK_MAGIC: &[u8; 8] = b"DAFPNETL";
-const NETLIST_PACK_FORMAT_VERSION: u16 = 2;
+pub(crate) const NETLIST_PACK_MAGIC: &[u8; 8] = b"DAFPNETL";
+pub(crate) const NETLIST_PACK_FORMAT_VERSION: u16 = 2;
 const NETLIST_ARTIFACT_TYPE_PART: u16 = 2;
 const CDC_CHUNK_BODY_MAGIC: &[u8; 4] = b"NLC2";
 const CDC_CHUNK_BODY_VERSION: u16 = 2;
@@ -26,9 +26,9 @@ const CDC_FLAG_HAS_COORDS: u16 = 1;
 const CDC_FLAG_HAS_PIN_OFFSETS: u16 = 2;
 const NET_FLAG_CLOCK: u8 = 1;
 
-const CDC_MIN_CHUNK_RAW_BYTES: usize = 48 * 1024;
-const CDC_TARGET_CHUNK_RAW_BYTES: usize = 192 * 1024;
-const CDC_MAX_CHUNK_RAW_BYTES: usize = 768 * 1024;
+pub(crate) const CDC_MIN_CHUNK_RAW_BYTES: usize = 48 * 1024;
+pub(crate) const CDC_TARGET_CHUNK_RAW_BYTES: usize = 192 * 1024;
+pub(crate) const CDC_MAX_CHUNK_RAW_BYTES: usize = 768 * 1024;
 
 // Logic kind codes (exact match with common/circuit/cell_meta.py)
 const LK_UNKNOWN: u8 = 0;
@@ -478,6 +478,35 @@ fn encode_nlc2_chunk(
     Ok((comp, raw.len(), framed, sha))
 }
 
+pub(crate) fn encode_nlc2_chunk_pub(
+    chunk_nets: &[(String, u8, Vec<(String, String, u8, i64, i64)>)],
+    inst_meta: &FxHashMap<String, (String, u8, f64, f64)>,
+    has_coords: bool,
+    has_pin_offsets: bool,
+    die_bbox: (f64, f64, f64, f64),
+) -> Result<(Vec<u8>, usize, Vec<u8>, String), String> {
+    encode_nlc2_chunk(chunk_nets, inst_meta, has_coords, has_pin_offsets, die_bbox)
+}
+
+pub(crate) struct ParsedDefNetlist {
+    pub top_module: String,
+    pub die_bbox: Option<(f64, f64, f64, f64)>,
+    pub has_coords: bool,
+    pub has_any_pin_offset: bool,
+    pub instance_count: usize,
+    pub port_count: usize,
+    pub pin_connection_count: usize,
+    pub logic_kind_counts: Vec<(String, usize)>,
+    pub top_hierarchies: Vec<(String, usize)>,
+    pub top_masters: Vec<(String, usize)>,
+    pub high_fanout_nets: Vec<(String, usize, usize)>,
+    pub floating_net_count: usize,
+    pub ports_meta: Vec<(String, u8, String, f64, f64)>,
+    pub inst_meta: FxHashMap<String, (String, u8, f64, f64)>,
+    pub sorted_nets: Vec<(String, u8, Vec<(String, String, u8, i64, i64)>)>,
+    pub orphan_rows: Vec<(String, String, u8, f64, f64)>,
+}
+
 fn parse_comp_placement_netlist(rest: &[u8]) -> Option<(i64, i64, u8)> {
     let mut pos = 0usize;
     while let Some(rel) = memchr::memchr(b'+', &rest[pos..]) {
@@ -520,34 +549,9 @@ fn parse_comp_placement_netlist(rest: &[u8]) -> Option<(i64, i64, u8)> {
     None
 }
 
-/// High-throughput parallel Rust DEF -> `DAFPNETL` v2 CDC/CAS pack extractor.
-/// Uses `memmap2` + Rayon on `comp_ranges`/`pin_ranges`/`net_ranges` (zero re-indexing!)
-/// and streaming `.gz` fallback. Properly handles DEF 5.8 `TRACKS`/`GCELLGRID` without waiting for `END`.
 #[allow(clippy::too_many_arguments)]
-#[pyfunction]
-#[pyo3(signature = (
-    def_path,
-    comp_ranges,
-    pin_ranges,
-    net_ranges,
-    lef_sizes,
-    lef_is_block,
-    lef_pin_dirs,
-    lef_pin_centers,
-    lef_cell_kinds,
-    lib_logic_kinds,
-    lib_pin_meta,
-    scene_macros,
-    scene_ports,
-    top_module_in,
-    dbu_in,
-    die_bbox_in,
-    include_clock_nets,
-    max_net_pins,
-    num_threads
-))]
-pub fn build_def_netlist_pack_rs<'py>(
-    py: Python<'py>,
+pub(crate) fn parse_def_netlist_to_parsed_pub(
+    py: Python<'_>,
     def_path: String,
     comp_ranges: Vec<(usize, usize)>,
     pin_ranges: Vec<(usize, usize)>,
@@ -559,36 +563,16 @@ pub fn build_def_netlist_pack_rs<'py>(
     lef_cell_kinds: HashMap<String, u8>,
     lib_logic_kinds: HashMap<String, u8>,
     lib_pin_meta: HashMap<String, HashMap<String, (u8, u8)>>,
-    scene_macros: Vec<(String, String, f64, f64, f64, f64, u8)>, // (inst, master, llx, lly, w, h, ocode)
-    scene_ports: Vec<(String, u8, f64, f64)>,                     // (name, dir_code, x, y)
+    scene_macros: Vec<(String, String, f64, f64, f64, f64, u8)>,
+    scene_ports: Vec<(String, u8, f64, f64)>,
     top_module_in: String,
     dbu_in: f64,
     die_bbox_in: Option<(f64, f64, f64, f64)>,
     include_clock_nets: bool,
     max_net_pins: usize,
     num_threads: usize,
-) -> PyResult<Py<PyDict>> {
-    struct NetlistBuiltOut {
-        top_module: String,
-        die_bbox: Option<(f64, f64, f64, f64)>,
-        has_coords: bool,
-        instance_count: usize,
-        net_count: usize,
-        port_count: usize,
-        pin_connection_count: usize,
-        logic_kind_counts: Vec<(String, usize)>,
-        top_hierarchies: Vec<(String, usize)>,
-        top_masters: Vec<(String, usize)>,
-        high_fanout_nets: Vec<(String, usize, usize)>,
-        floating_net_count: usize,
-        ports_meta: Vec<(String, u8, String, f64, f64)>,
-        // Each part: (kind, chunk_index, framed_bytes, sha256, raw_len, net_count, first_net, last_net)
-        cdc_parts: Vec<(String, usize, Vec<u8>, String, usize, usize, String, String)>,
-        orphan_rows: Vec<(String, String, u8, f64, f64)>,
-    }
-
-    let built = py
-        .allow_threads(|| -> Result<NetlistBuiltOut, String> {
+) -> PyResult<ParsedDefNetlist> {
+    py.allow_threads(|| -> Result<ParsedDefNetlist, String> {
             let lef_block_set: FxHashSet<String> = lef_is_block.into_iter().collect();
             let n_threads = num_threads.max(1).min(32);
             let pool = build_pool(n_threads)?;
@@ -1266,11 +1250,108 @@ pub fn build_def_netlist_pack_rs<'py>(
             top_masters.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             top_masters.truncate(20);
 
-            // Cut CDC chunks over sorted_nets (exact same rule as Python _should_cut_netlist_chunk!)
+            let inst_cnt = inst_meta.len();
+            let port_cnt = sorted_ports.len();
+            Ok(ParsedDefNetlist {
+                top_module,
+                die_bbox,
+                has_coords,
+                has_any_pin_offset,
+                instance_count: inst_cnt,
+                port_count: port_cnt,
+                pin_connection_count: total_pin_conns,
+                logic_kind_counts,
+                top_hierarchies,
+                top_masters,
+                high_fanout_nets,
+                floating_net_count,
+                ports_meta: sorted_ports,
+                inst_meta,
+                sorted_nets,
+                orphan_rows,
+            })
+        })
+        .map_err(PyValueError::new_err)
+}
+
+/// High-throughput parallel Rust DEF -> `DAFPNETL` v2 CDC/CAS pack extractor.
+/// Uses `memmap2` + Rayon on `comp_ranges`/`pin_ranges`/`net_ranges` (zero re-indexing!)
+/// and streaming `.gz` fallback. Properly handles DEF 5.8 `TRACKS`/`GCELLGRID` without waiting for `END`.
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+#[pyo3(signature = (
+    def_path,
+    comp_ranges,
+    pin_ranges,
+    net_ranges,
+    lef_sizes,
+    lef_is_block,
+    lef_pin_dirs,
+    lef_pin_centers,
+    lef_cell_kinds,
+    lib_logic_kinds,
+    lib_pin_meta,
+    scene_macros,
+    scene_ports,
+    top_module_in,
+    dbu_in,
+    die_bbox_in,
+    include_clock_nets,
+    max_net_pins,
+    num_threads
+))]
+pub fn build_def_netlist_pack_rs<'py>(
+    py: Python<'py>,
+    def_path: String,
+    comp_ranges: Vec<(usize, usize)>,
+    pin_ranges: Vec<(usize, usize)>,
+    net_ranges: Vec<(usize, usize)>,
+    lef_sizes: HashMap<String, (f64, f64)>,
+    lef_is_block: Vec<String>,
+    lef_pin_dirs: HashMap<String, HashMap<String, u8>>,
+    lef_pin_centers: HashMap<String, HashMap<String, (f64, f64)>>,
+    lef_cell_kinds: HashMap<String, u8>,
+    lib_logic_kinds: HashMap<String, u8>,
+    lib_pin_meta: HashMap<String, HashMap<String, (u8, u8)>>,
+    scene_macros: Vec<(String, String, f64, f64, f64, f64, u8)>,
+    scene_ports: Vec<(String, u8, f64, f64)>,
+    top_module_in: String,
+    dbu_in: f64,
+    die_bbox_in: Option<(f64, f64, f64, f64)>,
+    include_clock_nets: bool,
+    max_net_pins: usize,
+    num_threads: usize,
+) -> PyResult<Py<PyDict>> {
+    let parsed = parse_def_netlist_to_parsed_pub(
+        py,
+        def_path,
+        comp_ranges,
+        pin_ranges,
+        net_ranges,
+        lef_sizes,
+        lef_is_block,
+        lef_pin_dirs,
+        lef_pin_centers,
+        lef_cell_kinds,
+        lib_logic_kinds,
+        lib_pin_meta,
+        scene_macros,
+        scene_ports,
+        top_module_in,
+        dbu_in,
+        die_bbox_in,
+        include_clock_nets,
+        max_net_pins,
+        num_threads,
+    )?;
+
+    let cdc_parts = py
+        .allow_threads(|| -> Result<Vec<(String, usize, Vec<u8>, String, usize, usize, String, String)>, String> {
+            let bbox = parsed.die_bbox.unwrap_or((0.0, 0.0, 1.0, 1.0));
             let mut chunk_ranges: Vec<(usize, usize)> = Vec::new();
             let mut cur_start = 0usize;
             let mut cur_est = 0usize;
-            for (idx, (nm, _, conns)) in sorted_nets.iter().enumerate() {
+            for (idx, (nm, _, conns)) in parsed.sorted_nets.iter().enumerate() {
                 let est = 28 + nm.len() + conns.len() * 28;
                 if idx > cur_start
                     && (cur_est + est > CDC_MAX_CHUNK_RAW_BYTES
@@ -1288,79 +1369,59 @@ pub fn build_def_netlist_pack_rs<'py>(
                 }
                 cur_est += est;
             }
-            if cur_start < sorted_nets.len() {
-                chunk_ranges.push((cur_start, sorted_nets.len()));
+            if cur_start < parsed.sorted_nets.len() {
+                chunk_ranges.push((cur_start, parsed.sorted_nets.len()));
             }
-
-            // Encode all CDC chunks in parallel with Rayon!
-            let cdc_parts: Vec<(String, usize, Vec<u8>, String, usize, usize, String, String)> =
-                pool.install(|| -> Result<Vec<_>, String> {
-                    chunk_ranges
-                        .par_iter()
-                        .enumerate()
-                        .map(|(cidx, &(s, e))| {
-                            let sub = &sorted_nets[s..e];
-                            let (_, raw_len, framed, sha) = encode_nlc2_chunk(
-                                sub,
-                                &inst_meta,
-                                has_coords,
-                                has_any_pin_offset,
-                                (bx0, by0, bx1, by1),
-                            )?;
-                            Ok((
-                                "cdc_chunk".to_string(),
-                                cidx,
-                                framed,
-                                sha,
-                                raw_len,
-                                e - s,
-                                sub[0].0.clone(),
-                                sub[sub.len() - 1].0.clone(),
-                            ))
-                        })
-                        .collect()
-                })?;
-
-            Ok(NetlistBuiltOut {
-                top_module,
-                die_bbox,
-                has_coords,
-                instance_count: inst_meta.len(),
-                net_count: sorted_nets.len(),
-                port_count: sorted_ports.len(),
-                pin_connection_count: total_pin_conns,
-                logic_kind_counts,
-                top_hierarchies,
-                top_masters,
-                high_fanout_nets,
-                floating_net_count,
-                ports_meta: sorted_ports,
-                cdc_parts,
-                orphan_rows,
+            let pool = build_pool(num_threads.max(1).min(32))?;
+            pool.install(|| -> Result<Vec<_>, String> {
+                chunk_ranges
+                    .par_iter()
+                    .enumerate()
+                    .map(|(cidx, &(s, e))| {
+                        let sub = &parsed.sorted_nets[s..e];
+                        let (_, raw_len, framed, sha) = encode_nlc2_chunk(
+                            sub,
+                            &parsed.inst_meta,
+                            parsed.has_coords,
+                            parsed.has_any_pin_offset,
+                            bbox,
+                        )?;
+                        Ok((
+                            "cdc_chunk".to_string(),
+                            cidx,
+                            framed,
+                            sha,
+                            raw_len,
+                            e - s,
+                            sub[0].0.clone(),
+                            sub[sub.len() - 1].0.clone(),
+                        ))
+                    })
+                    .collect()
             })
         })
         .map_err(PyValueError::new_err)?;
 
     let out = PyDict::new(py);
-    out.set_item("top_module", built.top_module)?;
-    out.set_item("die_bbox_um", built.die_bbox)?;
-    out.set_item("has_coords", built.has_coords)?;
-    out.set_item("instance_count", built.instance_count)?;
-    out.set_item("net_count", built.net_count)?;
-    out.set_item("port_count", built.port_count)?;
-    out.set_item("pin_connection_count", built.pin_connection_count)?;
-    out.set_item("logic_kind_counts", built.logic_kind_counts)?;
-    out.set_item("top_hierarchies", built.top_hierarchies)?;
-    out.set_item("top_masters", built.top_masters)?;
-    out.set_item("high_fanout_nets", built.high_fanout_nets)?;
-    out.set_item("floating_net_count", built.floating_net_count)?;
-    out.set_item("ports_meta", built.ports_meta)?;
+    out.set_item("top_module", parsed.top_module)?;
+    out.set_item("die_bbox_um", parsed.die_bbox)?;
+    out.set_item("has_coords", parsed.has_coords)?;
+    out.set_item("instance_count", parsed.instance_count)?;
+    out.set_item("net_count", parsed.sorted_nets.len())?;
+    out.set_item("port_count", parsed.port_count)?;
+    out.set_item("pin_connection_count", parsed.pin_connection_count)?;
+    out.set_item("logic_kind_counts", parsed.logic_kind_counts)?;
+    out.set_item("top_hierarchies", parsed.top_hierarchies)?;
+    out.set_item("top_masters", parsed.top_masters)?;
+    out.set_item("high_fanout_nets", parsed.high_fanout_nets)?;
+    out.set_item("floating_net_count", parsed.floating_net_count)?;
+    out.set_item("ports_meta", parsed.ports_meta)?;
     let py_parts = PyList::empty(py);
-    for (kind, cidx, framed, sha, raw_len, ncnt, fnm, lnm) in built.cdc_parts {
+    for (kind, cidx, framed, sha, raw_len, ncnt, fnm, lnm) in cdc_parts {
         py_parts.append((kind, cidx, PyBytes::new(py, &framed).unbind(), sha, raw_len, ncnt, fnm, lnm))?;
     }
     out.set_item("cdc_parts", py_parts)?;
-    out.set_item("orphan_rows", built.orphan_rows)?;
+    out.set_item("orphan_rows", parsed.orphan_rows)?;
     Ok(out.unbind())
 }
 

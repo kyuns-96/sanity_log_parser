@@ -754,3 +754,149 @@
   .ws-studio-workbench .ws-decision-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--accent-line); border-radius: 6px; background: var(--accent-soft); }
   .ws-studio-workbench .ws-decision-bar > button { flex: 1 1 auto; height: 30px; }
 }
+/* Violation-browser grid: parsed fields as columns, a funnel per cell to keep only that value. */
+.ws-studio-workbench .ws-record-table { table-layout: fixed; width: 100%; }
+.ws-studio-workbench .ws-record-table td, .ws-studio-workbench .ws-record-table th { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ws-studio-workbench .ws-record-table td { position: relative; font: var(--text-data) var(--font-mono); }
+.ws-studio-workbench .ws-record-table-code { width: 96px; }
+.ws-studio-workbench .ws-record-table th.ws-record-table-target { width: 19%; }
+.ws-studio-workbench .ws-record-table-target .ws-record-line { height: auto; }
+.ws-studio-workbench .ws-record-table-target strong { flex: 1 1 auto; }
+.ws-studio-workbench .ws-record-table th.ws-record-table-field { font-family: var(--font-mono); text-transform: none; }
+.ws-studio-workbench .ws-record-table th.ws-record-table-msg { width: 24%; }
+.ws-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-cell-filter { position: absolute; top: 50%; right: 3px; transform: translateY(-50%); display: none; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text-secondary); cursor: pointer; }
+.ws-paged-record:hover .ws-cell-filter, .ws-paged-record:focus-within .ws-cell-filter, .ws-paged-record.ws-record-active .ws-cell-filter { display: grid; }
+.ws-cell-filter:hover { color: var(--accent); border-color: var(--accent); }
+.ws-record-filter-chip > span { font-family: var(--font-mono); }
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-record-table-mode { width: 76px; }
+  .ws-studio-workbench .ws-record-table-line { width: 66px; }
+  .ws-studio-workbench .ws-record-table-result { width: 64px; }
+}
+.ws-record-common { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--text-muted); font-size: 11.5px; }
+.ws-record-common code { padding: 0 5px; border-radius: 3px; background: var(--surface-muted, #f1f5f9); color: var(--text-secondary); font: 11px var(--font-mono); }
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption > span:first-child.ws-record-common { display: inline-flex; }
+  .ws-studio-workbench .ws-record-table th.ws-record-table-target { width: 21%; }
+  .ws-studio-workbench .ws-record-table th.ws-record-table-msg { width: 22%; }
+}
+/* Step 2 inspector: AI connection/model live behind one summary line; quick analysis is one row. */
+.ws-ai-settings { min-width: 0; }
+.ws-ai-settings > summary { display: flex; align-items: center; gap: 6px; height: 26px; color: var(--text-secondary); font-size: 12px; cursor: pointer; }
+.ws-ai-settings > summary code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--text-muted); }
+.ws-ai-settings[open] > summary { margin-bottom: 6px; }
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-studio-decision .ws-studio-ai-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .ws-studio-workbench .ws-studio-decision .ws-studio-ai-title > .ws-ai-settings { flex: 1 1 auto; }
+  .ws-studio-workbench .ws-studio-decision .ws-studio-ai-title > .ws-ai-settings[open] { flex-basis: 100%; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-card { padding: 6px 10px; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head { align-items: center; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head h4 { margin: 0; font-size: 12.5px; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head p { display: none; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head button { height: 26px; }
+}
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption > .ws-record-caption-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+
+/* ───────────── Checker-style layout (desktop) ─────────────
+   Top: group tree | log grid at full width. Bottom: details pane (source + parsed
+   fields, distribution, samples…) | decision. Flat panes, thin rules, one selection colour. */
+@media (min-width: 1101px) {
+  .ws-studio-workbench { --gca-line: #cfd6df; --gca-head: #eef1f5; --gca-sel: #1f4f9a; }
+  .ws-studio-workbench .ws-workbench-columns.ws-gca-layout,
+  .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-studio-columns.ws-gca-layout {
+    flex: 1 1 0; min-height: 0; height: auto;
+    grid-template-columns: 340px minmax(0, 1fr) 440px;
+    grid-template-rows: auto auto auto auto minmax(0, 1fr) auto minmax(240px, 40%);
+    grid-template-areas:
+      'tree ghead    ghead'
+      'tree gline    gline'
+      'tree sel      sel'
+      'tree tools    caption'
+      'tree logs     logs'
+      'tree docktabs aside'
+      'tree dock     aside';
+    gap: 0; border: 1px solid var(--gca-line); border-radius: 0; box-shadow: none; background: #fff; overflow: hidden;
+  }
+  .ws-gca-layout > .ws-workbench-detail, .ws-gca-layout > .ws-workbench-detail > .ws-record-pages { display: contents; }
+  .ws-gca-layout > .ws-workbench-groups { grid-area: tree; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--gca-line); border-radius: 0; background: #fff; }
+  .ws-gca-layout .ws-workbench-group-list { flex: 1 1 auto; min-height: 0; max-height: none !important; }
+  .ws-gca-layout > .ws-workbench-detail > .ws-selected-group-header { grid-area: ghead; }
+  .ws-gca-layout > .ws-workbench-detail > .ws-group-headline { grid-area: gline; }
+  .ws-gca-layout > .ws-workbench-detail > .ws-workbench-edit { grid-area: sel; }
+  .ws-gca-layout > .ws-workbench-detail > .ws-muted { grid-area: logs; align-self: center; justify-self: center; }
+  .ws-gca-layout .ws-record-pages > header { grid-area: tools; min-height: 32px; padding: 3px 10px; border-top: 1px solid var(--gca-line); background: var(--gca-head); }
+  .ws-gca-layout .ws-record-pages > .ws-record-table-caption { grid-area: caption; display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; padding: 3px 10px; border-top: 1px solid var(--gca-line); background: var(--gca-head); }
+  .ws-gca-layout .ws-record-pages > .ws-record-list-region { grid-area: logs; position: relative; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--gca-line); }
+  .ws-gca-layout .ws-record-pages > .ws-muted { grid-area: logs; align-self: center; justify-self: center; }
+  .ws-gca-layout .ws-paged-record-list { flex: 1 1 auto; min-height: 0 !important; max-height: none !important; overflow: auto; border-top: 0; }
+  .ws-gca-layout .ws-record-pages > .ws-log-dock-tabs { grid-area: docktabs; min-height: 28px; border-top: 2px solid var(--gca-line); background: var(--gca-head); }
+  .ws-gca-layout .ws-record-pages > .ws-log-dock-panel,
+  .ws-gca-layout .ws-record-pages > .ws-record-original { grid-area: dock; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px 10px; border: 0; background: #fff; }
+  .ws-gca-layout .ws-log-dock-actions button[aria-expanded] { display: none; }
+  .ws-gca-layout > .ws-group-inspector { grid-area: aside; min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-top: 2px solid var(--gca-line); border-left: 1px solid var(--gca-line); border-radius: 0; padding: 0 10px 10px; background: #fbfcfd; }
+
+  /* Group header + one-line rationale: the "[RULE #n] description" bar. */
+  .ws-gca-layout .ws-selected-group-header { min-height: 32px; padding: 4px 10px; border: 0; background: var(--gca-head); }
+  .ws-gca-layout .ws-selected-group-header h2 { font-size: 13px; }
+  .ws-group-headline { display: flex; gap: 8px; min-width: 0; margin: 0; padding: 3px 10px 4px; border-top: 1px solid var(--gca-line); font-size: 12px; line-height: 18px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: #fff; }
+  .ws-group-headline > b { flex: none; color: var(--text-muted); font-weight: 600; }
+
+  /* Source tab: numbered source on the left, parsed fields as a property sheet on the right. */
+  .ws-gca-layout .ws-record-original { display: grid !important; grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: auto auto minmax(0, 1fr); grid-auto-rows: auto; column-gap: 12px; overflow: hidden !important; }
+  .ws-gca-layout .ws-record-original[hidden] { display: none !important; }
+  .ws-gca-layout .ws-record-original > .ws-record-original-toolbar, .ws-gca-layout .ws-record-original > .ws-record-original-id { grid-column: 1; }
+  .ws-gca-layout .ws-record-original > pre { grid-column: 1; max-height: none !important; min-height: 0 !important; padding: 4px 0; border: 1px solid var(--gca-line); background: #fff; font: 12px/1.6 var(--font-mono); }
+  .ws-gca-layout .ws-record-original > .ws-record-original-meta { grid-column: 2; grid-row: 1 / -1; align-self: stretch; min-height: 0; overflow: auto; margin: 0; border: 1px solid var(--gca-line); }
+  .ws-gca-layout .ws-record-original > pre { overflow: auto; }
+  .ws-gca-layout .ws-record-original > :not(.ws-record-original-meta) { grid-column: 1; }
+  .ws-record-numbered > span { display: block; padding-left: 52px; text-indent: -44px; }
+  .ws-record-numbered > span::before { content: attr(data-n); display: inline-block; width: 36px; margin-right: 8px; padding-right: 6px; border-right: 1px solid var(--gca-line, #d5dbe3); color: var(--text-muted); text-align: right; text-indent: 0; user-select: none; }
+  .ws-record-original-meta > h4 { margin: 0; padding: 3px 8px; border-bottom: 1px solid var(--gca-line); background: var(--gca-head); font-size: 11.5px; font-weight: 600; }
+  .ws-record-original-meta dl { margin: 0; }
+  .ws-record-original-meta dl > div { display: grid; grid-template-columns: 110px minmax(0, 1fr); border-bottom: 1px solid #edf0f4; }
+  .ws-record-original-meta dt, .ws-record-original-meta dd { margin: 0; padding: 2px 8px; font: 11.5px/1.6 var(--font-mono); overflow-wrap: anywhere; }
+  .ws-record-original-meta dt { color: var(--text-muted); background: #f8f9fb; border-right: 1px solid #edf0f4; }
+  .ws-record-original-meta > p { margin: 0; padding: 3px 8px; font-size: 11.5px; }
+
+  /* Flat checker look: no cards, rounded corners or tinted panels; one selection colour. */
+  .ws-gca-layout .ws-paged-record.ws-record-active, .ws-gca-layout .ws-paged-record.ws-record-active:hover,
+  .ws-studio-workbench .ws-gca-layout .ws-record-table tr.ws-record-active td { background: var(--gca-sel) !important; box-shadow: none !important; }
+  .ws-gca-layout .ws-paged-record.ws-record-active td, .ws-gca-layout .ws-paged-record.ws-record-active td * { color: #fff !important; }
+  .ws-gca-layout .ws-paged-record.ws-record-active .ws-status { border-color: rgb(255 255 255 / .6); background: transparent; }
+  .ws-gca-layout .ws-paged-record.ws-record-active .ws-cell-filter { background: var(--gca-sel); border-color: rgb(255 255 255 / .5); }
+  .ws-gca-layout .ws-record-table thead th { background: var(--gca-head); border-bottom: 1px solid var(--gca-line); }
+  .ws-gca-layout .ws-workbench-group-list .ws-workbench-selected > button,
+  .ws-gca-layout .ws-workbench-group-list .ws-workbench-selected > button * { background: var(--gca-sel) !important; color: #fff !important; }
+  .ws-gca-layout .ws-group-patterns { background: #fff; border-left: 1px dotted var(--gca-line); }
+  .ws-gca-layout .ws-group-pattern[aria-pressed='true'] { background: #dce6f5 !important; }
+  .ws-gca-layout .ws-group-pattern[aria-pressed='true'], .ws-gca-layout .ws-group-pattern[aria-pressed='true'] > span { color: var(--ink) !important; }
+  .ws-gca-layout .ws-rationale-summary, .ws-gca-layout .ws-evidence-choice, .ws-gca-layout .ws-decision-bar,
+  .ws-gca-layout .ws-quick-analysis-card, .ws-gca-layout .ws-studio-ai-card, .ws-gca-layout .ws-studio-review section { border-radius: 0 !important; box-shadow: none !important; }
+  .ws-gca-layout .ws-evidence-choice-pin { position: static; padding: 6px 0; background: transparent; border: 0; }
+  .ws-gca-layout .ws-rationale-summary { background: #fff; border: 1px solid var(--gca-line); border-left-width: 3px; }
+  .ws-gca-layout .ws-decision-bar { background: #fff; border-color: var(--gca-line); }
+
+  /* Blocking reason → status bar under the panes (not a banner above them). */
+  .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-step-hint { order: 20; margin: 0; padding: 2px 10px; border: 1px solid var(--gca-line); border-top: 0; border-radius: 0; background: var(--gca-head); color: #92400e; font-size: 11.5px; }
+}
+@media (min-width: 1101px) {
+  /* Details pane chrome: thin tab strip, small source toolbar. */
+  .ws-gca-layout .ws-record-pages > .ws-log-dock-tabs { min-height: 28px !important; height: 28px; padding: 0 6px; }
+  .ws-gca-layout .ws-log-dock-tabs > button[role='tab'] { height: 27px; padding: 0 10px; font-size: 12px; }
+  .ws-gca-layout .ws-log-dock-tabs > button[role='tab'][aria-selected='true'] { background: #fff; border-bottom-color: var(--gca-sel); color: var(--ink); }
+  .ws-gca-layout .ws-record-original-toolbar { min-height: 0; margin: 0 0 4px; padding: 0; border: 0; }
+  .ws-gca-layout .ws-record-original-toolbar button { height: 24px; min-height: 24px; padding: 0 8px; font-size: 11.5px; }
+  .ws-gca-layout .ws-record-original-id { font-size: 11px; color: var(--text-muted); }
+  .ws-gca-layout > .ws-workbench-groups .ws-next-explanation { height: 28px; }
+}
+@media (min-width: 1101px) {
+  /* Long inspector/field content scrolls inside its pane instead of resizing the grid rows. */
+  .ws-gca-layout > .ws-group-inspector,
+  .ws-gca-layout .ws-record-pages > .ws-log-dock-panel,
+  .ws-gca-layout .ws-record-pages > .ws-record-original,
+  .ws-gca-layout .ws-record-original > .ws-record-original-meta,
+  .ws-gca-layout > .ws-workbench-groups { contain: size; }
+}

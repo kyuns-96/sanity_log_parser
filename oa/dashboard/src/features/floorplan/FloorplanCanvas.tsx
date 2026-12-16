@@ -17,7 +17,7 @@ import type { PmkPackStore, PmkPackSummary, PmkViewState } from './pmkPack'
 import { useFloorplanPmkOverlay } from './canvas/pmkOverlay'
 import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary } from './routingPack'
 import type { OccClusterEntry, ScanElementEntry, ScanLongHopEntry, ScanPackStore, ScanViewState } from './scanPack'
-import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasPowerHeatmapData, hasPpaDeltaHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type DriveHotspotCluster, type DriveHoverDetail, type VtFilterMode, type VtFocusClass } from './densityMap'
+import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasPowerHeatmapData, hasPpaDeltaHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type DriveHotspotCluster, type DriveHoverDetail, type DriveModuleRanking, type VtFilterMode, type VtFocusClass } from './densityMap'
 import { useVtTargetEditor } from './VtTargetEditor'
 import { buildRulerObstacles, type RulerDragGuide, type RulerItem, type RulerSnapResult } from './rulerGeometry'
 import { extractPtLookupCandidates, resolvePtTimingPaths, type PtTimingPath, type ResolvedPtTimingPath } from './ptTiming'
@@ -3186,6 +3186,34 @@ export function FloorplanCanvas({
       panX: midX - centerX,
       panY: -midY - centerY,
     })
+    if (hs.modulePath) {
+      onFocusModule(hs.modulePath)
+    }
+  }
+
+  const focusDriveModule = (mod: DriveModuleRanking) => {
+    onFocusModule(mod.path)
+    if (mod.bboxUm) {
+      const [bx0, by0, bx1, by1] = mod.bboxUm
+      const spanX = Math.max(bx1 - bx0, Math.min(dw, dh) * 0.10)
+      const spanY = Math.max(by1 - by0, Math.min(dw, dh) * 0.10)
+      const nextZoom = Math.min(MAX_ZOOM, Math.max(1.6, Math.min(baseW / (spanX * 1.9), baseH / (spanY * 1.9))))
+      const midX = (bx0 + bx1) * 0.5
+      const midY = (by0 + by1) * 0.5
+      stopArrowPan()
+      setView({
+        zoom: Number(nextZoom.toFixed(4)),
+        panX: midX - centerX,
+        panY: -midY - centerY,
+      })
+    } else if (mod.cxUm !== null && mod.cyUm !== null) {
+      stopArrowPan()
+      setView(prev => ({
+        zoom: Math.max(prev.zoom, 2.0),
+        panX: mod.cxUm! - centerX,
+        panY: -mod.cyUm! - centerY,
+      }))
+    }
   }
 
   function applyUniformHaloToSelected(marginUm: number) {
@@ -3882,6 +3910,7 @@ export function FloorplanCanvas({
           driveShowHotspots={driveShowHotspots}
           setDriveShowHotspots={setDriveShowHotspots}
           onFocusDriveHotspot={focusDriveHotspot}
+          onFocusDriveModule={focusDriveModule}
           hoveredDrive={hoveredDrive}
           vtLegendSpec={vtLegendSpec}
           densityDeltaResult={densityDeltaResult}
