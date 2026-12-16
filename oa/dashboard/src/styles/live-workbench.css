@@ -711,3 +711,17 @@
   .ws-studio-workbench .ws-record-docked .ws-record-mini-select { width: 96px; flex: 0 1 96px; }
   .ws-studio-workbench .ws-record-docked .ws-record-page-select { display: none; }
 }
+/* Queue status chips: counts that filter a 100–200 group queue in one click. */
+.ws-queue-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 5px 8px; border-bottom: 1px solid var(--line-soft); }
+.ws-queue-chips > button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--text-secondary); font-size: 11.5px; cursor: pointer; }
+.ws-queue-chips > button b { font: 600 11px var(--font-mono); color: var(--ink); }
+.ws-queue-chips > button[data-tone='todo'] b { color: var(--accent); }
+.ws-queue-chips > button[data-tone='ok'] b { color: #047857; }
+.ws-queue-chips > button[data-tone='warn'] b { color: #b45309; }
+.ws-queue-chips > button[data-tone='fail'] b { color: #dc2626; }
+.ws-queue-chips > button[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.ws-queue-chips > button:disabled { opacity: .45; cursor: default; }
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-workbench-filter { grid-template-columns: minmax(0, 1fr) 112px; }
+  .ws-studio-workbench .ws-workbench-filter > label:first-child { grid-column: auto; }
+}

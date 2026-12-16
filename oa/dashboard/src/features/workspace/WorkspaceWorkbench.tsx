@@ -198,6 +198,11 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   }, [base])
   useEffect(() => { if (data) panel.current?.scrollIntoView({ block: 'start' }) }, [!!data])
   useEffect(() => {
+    if (!groupId) return
+    const row = panel.current?.querySelector<HTMLElement>(`.ws-workbench-group-list [data-log-drop="${CSS.escape(groupId)}"], .ws-workbench-group-list .ws-workbench-selected`)
+    row?.scrollIntoView({ block: 'nearest' })
+  }, [groupId, groups])
+  useEffect(() => {
     if (!production) return
     const controller = new AbortController()
     const query = baselineReportId ? `?baseline_report_id=${encodeURIComponent(baselineReportId)}` : ''
@@ -210,7 +215,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   useEffect(() => {
     if (!data?.current) { setGroups(null); return }
     const controller = new AbortController()
-    const pageSize = viewMode === 'matrix' || groupTreeMode ? '200' : '25'
+    const pageSize = '200'
     const params = new URLSearchParams({ expected_revision: String(data.revision), offset: String(groupOffset), limit: pageSize, search: groupSearch, status: step === 2 ? filter : '', rationale_status: step === 1 ? rationaleFilter : '' })
     if (groupSort && viewMode === 'detail' && !groupTreeMode) params.set('sort', groupSort)
     if (historyEvent) params.set('event_id', historyEvent)
@@ -829,6 +834,22 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     ...(groupCitations.length ? [{ id: 'citations', label: 'AI 인용 근거',
       content: <PreservedCitations inline files={data.report.preserved_sources} citations={data.current?.model_metadata?.preserved_citations} sources={data.current?.model_metadata?.preserved_citation_sources} target={groupId} /> }] : []),
   ] : []
+  // Queue summary: status counts double as one-click filters for 100–200 groups.
+  const rc = data.summary.rationale_counts
+  const queueChips: { value: string; label: string; count: number; tone?: string }[] = step === 1 ? [
+    { value: '', label: '전체', count: data.summary.total },
+    { value: 'UNRESOLVED', label: '미검토', count: Math.max(0, data.summary.total - (rc.CONFIRMED || 0)), tone: 'todo' },
+    { value: 'CONFIRMED', label: '검토 완료', count: rc.CONFIRMED || 0, tone: 'ok' },
+    ...(rc.STALE ? [{ value: 'STALE', label: '재검토', count: rc.STALE, tone: 'warn' }] : []),
+    ...(rc.MISSING ? [{ value: 'MISSING', label: '근거 누락', count: rc.MISSING, tone: 'warn' }] : []),
+  ] : [
+    { value: '', label: '전체', count: data.summary.total },
+    { value: 'UNREVIEWED', label: '미검토', count: data.summary.pending, tone: 'todo' },
+    { value: 'PASS', label: 'PASS', count: data.summary.counts.PASS || 0, tone: 'ok' },
+    { value: 'FAIL', label: 'FAIL', count: data.summary.counts.FAIL || 0, tone: 'fail' },
+    ...(data.summary.counts.DEFER ? [{ value: 'DEFER', label: '보류', count: data.summary.counts.DEFER, tone: 'warn' }] : []),
+    ...(data.summary.counts.STALE ? [{ value: 'STALE', label: '재검토', count: data.summary.counts.STALE, tone: 'warn' }] : []),
+  ]
   // Tree level under the selected group: its patterns, like a rule → violation browser.
   const childPatterns = anatomy.data && anatomy.data.pattern_count > 1 ? anatomy.data.facets.pattern : []
   const patternChildren = viewMode === 'detail' && (anatomy.loading || childPatterns.length > 0) && <div className="ws-group-patterns" role="group" aria-label="선택 그룹의 패턴">
@@ -1113,7 +1134,11 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
           {mergeConflict && <p role="alert" className="ws-error">서로 다른 rule code의 그룹은 병합할 수 없습니다.</p>}
           <Button className="ws-group-merge" variant="outline" disabled={!writable || dirtyName || dirtyRationale || selectedGroups.size < 2 || mergeConflict} onClick={openMergeEditor}>선택한 {selectedGroups.size}개 그룹 병합</Button>
         </div>}
-        <div className="ws-workbench-filter"><label><span className="sr-only">그룹 검색</span><div className="ws-group-search"><Input aria-label="그룹 검색" disabled={dirtyRationale || dirtyName} value={groupSearch} maxLength={100} placeholder="그룹 검색" onChange={event => { setGroupSearch(event.target.value); setGroupOffset(0) }} />{groupSearch && <button type="button" aria-label="그룹 검색 지우기" disabled={dirtyRationale || dirtyName} onClick={() => { setGroupSearch(''); setGroupOffset(0) }}><X size={13} /></button>}</div></label>{step === 1 && <label><span className="sr-only">근거 상태</span><select aria-label="그룹 근거 필터" disabled={dirtyRationale || dirtyName} value={rationaleFilter} onChange={event => { setRationaleFilter(event.target.value); setGroupOffset(0); setGroupId('') }}><option value="">전체 그룹</option><option value="UNRESOLVED">미검토·재검토</option>{Object.entries(rationaleLabels).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>}{step === 2 && <label><span className="sr-only">판정 상태</span><select aria-label="그룹 판정 필터" value={filter} onChange={event => { setFilter(event.target.value); setGroupOffset(0) }}><option value="">모든 판정</option><option value="UNREVIEWED">미검토·보류·재검토</option>{['PASS', 'FAIL', 'DEFER', 'STALE'].map(key => <option key={key} value={key}>{statusLabels[key]}</option>)}</select></label>}{!groupTreeMode && <label><span className="sr-only">그룹 정렬</span><select aria-label="그룹 정렬" disabled={dirtyRationale || dirtyName} value={groupSort} onChange={event => { setGroupSort(event.target.value as '' | 'COUNT'); setGroupOffset(0) }}><option value="">분류 순서</option><option value="COUNT">로그 많은 순</option></select></label>}</div>
+        <div className="ws-workbench-filter"><label><span className="sr-only">그룹 검색</span><div className="ws-group-search"><Input aria-label="그룹 검색" disabled={dirtyRationale || dirtyName} value={groupSearch} maxLength={100} placeholder="그룹 검색" onChange={event => { setGroupSearch(event.target.value); setGroupOffset(0) }} />{groupSearch && <button type="button" aria-label="그룹 검색 지우기" disabled={dirtyRationale || dirtyName} onClick={() => { setGroupSearch(''); setGroupOffset(0) }}><X size={13} /></button>}</div></label>{!groupTreeMode && <label><span className="sr-only">그룹 정렬</span><select aria-label="그룹 정렬" disabled={dirtyRationale || dirtyName} value={groupSort} onChange={event => { setGroupSort(event.target.value as '' | 'COUNT'); setGroupOffset(0) }}><option value="">분류 순서</option><option value="COUNT">로그 많은 순</option></select></label>}</div>
+        <div className="ws-queue-chips" role="group" aria-label={step === 1 ? '근거 상태별 그룹' : '판정 상태별 그룹'}>
+          {queueChips.map(chip => <button key={chip.value || 'all'} type="button" aria-pressed={(step === 1 ? rationaleFilter : filter) === chip.value} disabled={dirtyRationale || dirtyName || (!chip.count && !!chip.value)} data-tone={chip.tone}
+            onClick={() => { if (step === 1) { setRationaleFilter(chip.value); setGroupOffset(0); setGroupId('') } else { setFilter(chip.value); setGroupOffset(0) } }}>{chip.label}<b>{n(chip.count)}</b></button>)}
+        </div>
         <div className="ws-workbench-group-list">
           {groupTreeMode ? sidebarRuleBuckets.map(bucket => {
             const collapsed = collapsedRules.has(bucket.rule)
@@ -1145,7 +1170,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         </div>
         {groups && !groups.total && <p className="ws-muted">검색 결과가 없습니다.</p>}
         {step === 1 && data.can_edit && !historyEvent && <button type="button" className={`ws-log-new-group${drag.drag?.target === NEW_LOG_GROUP ? ' ws-log-drop-active' : ''}`} data-log-drop={writable ? NEW_LOG_GROUP : undefined} data-drop-label="새 그룹" disabled={!writable || dirtyRationale} onClick={() => { if (!selectedRecords.size) { setNotice('새 그룹으로 옮길 로그를 먼저 선택하거나 이곳으로 끌어다 놓으세요.'); return } moveLogs(selectionMove(), NEW_LOG_GROUP) }}><Plus size={15} />새 그룹으로 분리</button>}
-        {groups && <PaginationBar className="ws-pagination" offset={groups.offset} limit={groups.limit} total={groups.total} label="그룹" onChange={offset => { if (dirtyRationale || dirtyName) { setError('작성 중인 내용을 저장하거나 취소한 뒤 그룹 페이지를 변경하세요.'); return } setGroupOffset(offset) }} />}
+        {groups && groups.total > groups.limit && <PaginationBar className="ws-pagination" offset={groups.offset} limit={groups.limit} total={groups.total} label="그룹" onChange={offset => { if (dirtyRationale || dirtyName) { setError('작성 중인 내용을 저장하거나 취소한 뒤 그룹 페이지를 변경하세요.'); return } setGroupOffset(offset) }} />}
         {step === 1 && data.current && confirmedReasons < data.summary.total && <Button className="ws-next-explanation" variant="ghost" size="sm" disabled={dirtyRationale || dirtyName || busy || groupNavigating || !!historyEvent} onClick={nextExplanation}>다음 미검토 근거<ArrowRight size={14} /></Button>}
       </section>
       <section className="ws-workbench-detail ws-studio-evidence" aria-label="선택 그룹 상세">
