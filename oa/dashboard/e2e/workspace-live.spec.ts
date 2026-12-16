@@ -227,7 +227,8 @@ test('all records are classified, cross-page edits precede group judgment, and a
   }
   await makeWorkbenchGroups(work)
   await expect(work.locator('.ws-notice')).toContainText('분류 초안을 저장', { timeout: 120000 })
-  await expect(work.locator('.ws-workbench-group-list button')).toHaveCount(25)
+  // One scrolling queue lists every group (up to 200) instead of 25 per page.
+  await expect(work.locator('.ws-workbench-group-list button')).toHaveCount(100)
   await expect(work.locator('.ws-paged-record')).toHaveCount(50)
   await expect(work.getByRole('button', { name: /그룹별 판정/ })).toBeDisabled()
   const metadata = await page.request.get(prefix + '/workbench')
