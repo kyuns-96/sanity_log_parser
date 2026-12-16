@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArrowRight, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, CircuitBoard, Cpu, Download, FileDown, FolderTree, GitCompareArrows, GitMerge, GripVertical, Layers3, LayoutList, LoaderCircle, Pencil, Plus, RefreshCw, Sparkles, TableProperties, X, Zap } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, CircuitBoard, Cpu, Download, FileDown, FolderTree, GitCompareArrows, GitMerge, GripVertical, Layers3, LayoutList, LoaderCircle, Pencil, Plus, RefreshCw, Sparkles, TableProperties, X, Zap } from 'lucide-react'
 import { appUrl } from '@/lib/appUrl'
 import { formatKoNumber as n } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,6 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { PaginationBar } from '@/components/ui/pagination-bar'
 import Records, { type RecordFilters } from './Records'
-import { WorkbenchContextSidebar } from './WorkbenchContextSidebar'
 import { WorkbenchGroupDialog } from './WorkbenchGroupDialog'
 import { WorkbenchSupportDrawer } from './WorkbenchSupportDrawer'
 import { WorkspaceAiNotices } from './WorkspaceAiNotices'
@@ -80,7 +79,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const [autoConfirmTriage, setAutoConfirmTriage] = useState(true)
   const [exportOpen, setExportOpen] = useState(false)
   const [viewMode, setViewMode] = useState<'detail' | 'matrix'>('detail')
-  const [anatomyExpanded, setAnatomyExpanded] = useState(true)
+  const [anatomyExpanded, setAnatomyExpanded] = useState(false)
   const [groupTreeMode, setGroupTreeMode] = useState(false)
   const [collapsedRules, setCollapsedRules] = useState<Set<string>>(new Set())
   const [schematicOpen, setSchematicOpen] = useState(false)
@@ -805,7 +804,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   return <section ref={panel} className={`ws-panel ws-workbench ws-studio-workbench${drag.drag ? ' ws-dragging-logs' : ''}`} data-step={step} aria-label="Sanity item 순차 검토">
     <div className="ws-workbench-topline">
     <header className="ws-workbench-header">
-      <div className="ws-workbench-title"><div><div className="ws-workbench-heading-line"><h1>Sanity 검토</h1><Badge variant="secondary" className="ws-workbench-item-badge" title={itemMeta.title}>{itemMeta.title}</Badge>{!itemMeta.title.toLowerCase().includes(formatFamilyLabel(data.report.family).toLowerCase()) && <Badge variant="outline" className="ws-workbench-family-badge">{formatFamilyLabel(data.report.family)}</Badge>}<span className="ws-caption" title={`${itemMeta.domainLabel} · ${data.version.net_ver} · ${data.version.layout}`}>{data.version.net_ver} · {data.version.layout}</span></div>{!hasSiblingSwitcher && <p title={data.report.id}>{reportDisplayName(data.report)}</p>}</div></div>
+      <div className="ws-workbench-title"><Button variant="ghost" size="sm" className="ws-workbench-back" onClick={onBack}><ArrowLeft size={14} />보고서 목록</Button><div><div className="ws-workbench-heading-line"><h1>Sanity 검토</h1><Badge variant="secondary" className="ws-workbench-item-badge" title={itemMeta.title}>{itemMeta.title}</Badge>{!itemMeta.title.toLowerCase().includes(formatFamilyLabel(data.report.family).toLowerCase()) && <Badge variant="outline" className="ws-workbench-family-badge">{formatFamilyLabel(data.report.family)}</Badge>}{!hasSiblingSwitcher && <span className="ws-workbench-report-name" title={data.report.id}>{reportDisplayName(data.report)}</span>}</div><div className="ws-workbench-context-line"><span className="ws-caption" title={[context?.projectName, context?.blockName, itemMeta.domainLabel, data.version.net_ver, data.version.layout, data.version.revision, data.report.eco && `ECO ${data.report.eco}`].filter(Boolean).join(' · ')}>{[context?.projectName, context?.blockName].filter(Boolean).join(' / ')}{(context?.projectName || context?.blockName) && ' · '}{data.version.net_ver} · {data.version.layout}{data.report.eco && ` · ECO ${data.report.eco}`}</span><span className="ws-caption ws-workbench-por">PoR {context?.porLabel || '미지정'}</span><span className="ws-caption">{data.can_edit ? '검토 가능' : '조회 전용'}</span></div></div></div>
       <div className="ws-workbench-header-right">
         {hasSiblingSwitcher && onSelectReport && siblingReports && (
           <div className="ws-workbench-switcher" aria-label="Sanity 보고서 빠른 전환">
@@ -868,9 +867,9 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
           <span className="ws-shortcut-hint" title="키보드 단축키: J/K 그룹 이동 · E 구성 증명서 접기/펼치기 · M 상세/매트릭스 전환">J/K 이동 · E 증명서 · M 매트릭스</span>
         </div>
       )}
+      {step === 1 && data.current && !confirmed && <span className="ws-bulk-confirm-note" id={`${inputId}-confirm-hint`}>분류 확정 시 전체 {n(data.summary.total)}개 그룹의 유효한 근거 초안을 일괄 채택합니다.</span>}
       <details><summary>상세 현황</summary><div className="ws-workbench-counts"><span>원문 <strong>{n(data.raw_line_count)}행</strong></span><span>분류 개정 <strong>{data.revision}</strong></span><span>판정 PASS <strong>{n(data.summary.counts.PASS)}</strong></span><span>판정 FAIL <strong>{n(data.summary.counts.FAIL)}</strong></span><span>보류 <strong>{n(data.summary.counts.DEFER)}</strong></span><span>판정 재검토 <strong>{n(data.summary.counts.STALE)}</strong></span></div>{data.current && <div className="ws-rationale-progress" aria-label="분류 근거 검토 현황">{Object.entries(data.summary.rationale_counts).map(([status, count]) => <span key={status}>{rationaleLabels[status as keyof typeof rationaleLabels]} <strong>{n(count)}</strong></span>)}</div>}</details>
     </div>
-    {step === 1 && data.current && !confirmed && <p className="ws-bulk-confirm-note" id={`${inputId}-confirm-hint`}>분류 확정 시 전체 {n(data.summary.total)}개 그룹의 유효한 근거 초안을 일괄 채택합니다.</p>}
     {step === 1 && blockedHint && <p className="ws-step-hint" id={`${inputId}-step-hint`}>{blockedHint}</p>}
     {step === 1 && !confirmed && !blockedHint && <span id={`${inputId}-step-hint`} className="sr-only">전체 분류를 확정한 뒤 그룹별 판정을 진행할 수 있습니다.</span>}
     {!data.can_edit && <p className="ws-step-hint">조회 전용 · 현재 분류 및 사용자 판정을 변경할 권한이 없습니다.</p>}
@@ -1056,7 +1055,6 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       </div>
     )}
     {data.current && viewMode === 'detail' && <div className="ws-workbench-columns ws-studio-columns" role="region" aria-label={step === 1 ? '1단계 전체 로그 분류' : '2단계 확정 그룹별 판정'}>
-      <WorkbenchContextSidebar data={data} production={production} context={context} onBack={onBack} />
       <section className="ws-workbench-groups ws-studio-groups" aria-label="분류 그룹 목록">
         <div className="ws-workbench-group-heading">
           <h3>분류 그룹 <span>{n(data.summary.total)}</span></h3>

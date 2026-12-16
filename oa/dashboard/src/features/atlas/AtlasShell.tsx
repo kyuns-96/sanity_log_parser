@@ -12,7 +12,7 @@ import { useAtlas } from './atlasContext'
 import { prefetchDashboardPage } from './routePrefetch'
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'atlas-sidebar-collapsed'
-const AUTO_COLLAPSE_PAGE = 'floorplan'
+const AUTO_COLLAPSE_PAGES = new Set(['floorplan', 'workbench'])
 
 function readStoredSidebarCollapsed(): boolean {
   try {
@@ -45,16 +45,16 @@ export default function AtlasShell({ children, navigatingPage }: { children: Rea
   const navigate = useDashboardNavigation()
   const [mobile, setMobile] = useState(false)
   const routePage = new URLSearchParams(atlas.routeSearch).get('page') || 'home'
-  // Floorplan 리뷰는 도면 폭이 중요해 진입할 때마다 사이드바를 자동으로 접는다.
+  // Floorplan 리뷰·Sanity 검토는 작업 영역 폭이 중요해 진입할 때마다 사이드바를 자동으로 접는다.
   // 저장된 사용자 선호는 덮어쓰지 않고, 다른 화면으로 나가면 그 선호로 되돌린다.
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
-    () => routePage === AUTO_COLLAPSE_PAGE || readStoredSidebarCollapsed(),
+    () => AUTO_COLLAPSE_PAGES.has(routePage) || readStoredSidebarCollapsed(),
   )
   const [lastRoutePage, setLastRoutePage] = useState(routePage)
   if (routePage !== lastRoutePage) {
     setLastRoutePage(routePage)
-    if (routePage === AUTO_COLLAPSE_PAGE) setSidebarCollapsed(true)
-    else if (lastRoutePage === AUTO_COLLAPSE_PAGE) setSidebarCollapsed(readStoredSidebarCollapsed())
+    if (AUTO_COLLAPSE_PAGES.has(routePage)) setSidebarCollapsed(true)
+    else if (AUTO_COLLAPSE_PAGES.has(lastRoutePage)) setSidebarCollapsed(readStoredSidebarCollapsed())
   }
   const [hoveredRailItem, setHoveredRailItem] = useState<{ label: string; top: number } | null>(null)
   const [error, setError] = useState('')
