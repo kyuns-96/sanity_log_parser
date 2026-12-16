@@ -754,3 +754,48 @@
   .ws-studio-workbench .ws-decision-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--accent-line); border-radius: 6px; background: var(--accent-soft); }
   .ws-studio-workbench .ws-decision-bar > button { flex: 1 1 auto; height: 30px; }
 }
+/* Violation-browser grid: parsed fields as columns, a funnel per cell to keep only that value. */
+.ws-studio-workbench .ws-record-table { table-layout: fixed; width: 100%; }
+.ws-studio-workbench .ws-record-table td, .ws-studio-workbench .ws-record-table th { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ws-studio-workbench .ws-record-table td { position: relative; font: var(--text-data) var(--font-mono); }
+.ws-studio-workbench .ws-record-table-code { width: 96px; }
+.ws-studio-workbench .ws-record-table th.ws-record-table-target { width: 19%; }
+.ws-studio-workbench .ws-record-table-target .ws-record-line { height: auto; }
+.ws-studio-workbench .ws-record-table-target strong { flex: 1 1 auto; }
+.ws-studio-workbench .ws-record-table th.ws-record-table-field { font-family: var(--font-mono); text-transform: none; }
+.ws-studio-workbench .ws-record-table th.ws-record-table-msg { width: 24%; }
+.ws-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-cell-filter { position: absolute; top: 50%; right: 3px; transform: translateY(-50%); display: none; place-items: center; width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--text-secondary); cursor: pointer; }
+.ws-paged-record:hover .ws-cell-filter, .ws-paged-record:focus-within .ws-cell-filter, .ws-paged-record.ws-record-active .ws-cell-filter { display: grid; }
+.ws-cell-filter:hover { color: var(--accent); border-color: var(--accent); }
+.ws-record-filter-chip > span { font-family: var(--font-mono); }
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-record-table-mode { width: 76px; }
+  .ws-studio-workbench .ws-record-table-line { width: 66px; }
+  .ws-studio-workbench .ws-record-table-result { width: 64px; }
+}
+.ws-record-common { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--text-muted); font-size: 11.5px; }
+.ws-record-common code { padding: 0 5px; border-radius: 3px; background: var(--surface-muted, #f1f5f9); color: var(--text-secondary); font: 11px var(--font-mono); }
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption > span:first-child.ws-record-common { display: inline-flex; }
+  .ws-studio-workbench .ws-record-table th.ws-record-table-target { width: 21%; }
+  .ws-studio-workbench .ws-record-table th.ws-record-table-msg { width: 22%; }
+}
+/* Step 2 inspector: AI connection/model live behind one summary line; quick analysis is one row. */
+.ws-ai-settings { min-width: 0; }
+.ws-ai-settings > summary { display: flex; align-items: center; gap: 6px; height: 26px; color: var(--text-secondary); font-size: 12px; cursor: pointer; }
+.ws-ai-settings > summary code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--text-muted); }
+.ws-ai-settings[open] > summary { margin-bottom: 6px; }
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-studio-decision .ws-studio-ai-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .ws-studio-workbench .ws-studio-decision .ws-studio-ai-title > .ws-ai-settings { flex: 1 1 auto; }
+  .ws-studio-workbench .ws-studio-decision .ws-studio-ai-title > .ws-ai-settings[open] { flex-basis: 100%; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-card { padding: 6px 10px; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head { align-items: center; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head h4 { margin: 0; font-size: 12.5px; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head p { display: none; }
+  .ws-studio-workbench .ws-studio-decision .ws-quick-analysis-head button { height: 26px; }
+}
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption > .ws-record-caption-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
