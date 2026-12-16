@@ -15,6 +15,57 @@ export const ARTIFACT_TYPE_INDEX = 1
 export const ARTIFACT_TYPE_PART = 2
 export const CELL_PACK_SIZE_MASK = 0x3fff
 export const CELL_PACK_KIND_SHIFT = 14
+export const CELL_PACK_VT_MASK = 0x0f
+export const CELL_PACK_DRIVE_SHIFT = 4
+
+export type CellPackVtChannelName =
+  | 'lvt'
+  | 'lvt_llp'
+  | 'rvt'
+  | 'rvt_llp'
+  | 'hvt'
+  | 'hvt_llp'
+  | 'slvt'
+  | 'slvt_llp'
+  | 'other'
+
+export interface CellPackVtRasterIndex {
+  raster: [number, number]
+  pixel_um: number
+  channels: CellPackVtChannelName[]
+  // [channel_idx, part_no, offset, length, bx, by, bw, bh]
+  blocks: [number, number, number, number, number, number, number, number][]
+}
+
+export interface VtRasterBlockMeta {
+  channelIdx: number
+  channel: CellPackVtChannelName
+  partNo: number
+  offset: number
+  length: number
+  bx: number
+  by: number
+  bw: number
+  bh: number
+}
+
+export interface DecodedVtRasterBlock {
+  channelIdx: number
+  channel: CellPackVtChannelName
+  bx: number
+  by: number
+  bw: number
+  bh: number
+  data: Uint8Array
+}
+
+export function decodeCellVtCode(attr: number): number {
+  return attr & CELL_PACK_VT_MASK
+}
+
+export function decodeCellDriveCode(attr: number): number {
+  return (attr >> CELL_PACK_DRIVE_SHIFT) & 0x0f
+}
 
 export interface CellPackNode {
   id: number
@@ -36,7 +87,7 @@ export interface CellPackPartRef {
 
 export interface CellPackIndex {
   format: 'design-atlas.fp-cells'
-  format_version: 1 | 2
+  format_version: 1 | 2 | 3
   pack_id: string
   fp_ver: string
   design_name: string
@@ -55,6 +106,7 @@ export interface CellPackIndex {
     // [node_id, part_no, offset, length, bx, by, bw, bh]
     blocks: [number, number, number, number, number, number, number, number][]
   }
+  vt_raster?: CellPackVtRasterIndex | null
   // [node_id, cx, cy, part_no, offset, length, cell_count]
   chunks: [number, number, number, number, number, number, number][]
   parts: CellPackPartRef[]
@@ -129,6 +181,8 @@ export interface DecodedChunkBlock {
   xs: Uint16Array
   ys: Uint16Array
   sizeIdx: Uint16Array
+  /** Per-cell `u8 attr` array for `DAFPCELL` v3+ (`low 4b = vt_code`, `high 4b = drive_code`), else `null`. */
+  attrs: Uint8Array | null
   byteSize: number
 }
 
@@ -139,7 +193,7 @@ const MAX_CACHE_BYTES = 384 * 1024 * 1024 // 384 MiB client LRU cap (well under 
 const CELL_PACK_FRAME_SPEC = {
   magic: CELL_PACK_MAGIC,
   label: 'Cell pack',
-  allowedVersions: [1, 2],
+  allowedVersions: [1, 2, 3],
 } as const
 
 export function unpackCellPackFrame(buf: ArrayBuffer): { artifactType: number; body: Uint8Array } {
@@ -225,6 +279,8 @@ export interface CellPackCellHit {
   areaUm2: number
   kind: CellPackCellKind
   hasCellKinds: boolean
+  vtCode?: number
+  driveCode?: number
   moduleCellCount: number
   moduleAreaUm2: number
 }
@@ -232,11 +288,14 @@ export interface CellPackCellHit {
 export class CellPackStore {
   readonly index: CellPackIndex
   readonly hasCellKinds: boolean
+  readonly hasCellAttrs: boolean
+  readonly hasVtRaster: boolean
   readonly avgCellHeightUm: number
   readonly treeRoots: CellTreeNode[]
   readonly treeById: Map<number, CellTreeNode>
   readonly treeByPath: Map<string, CellTreeNode>
   readonly coverageMetaByNode = new Map<number, CovBlockMeta>()
+  readonly vtRasterMetaByChannel = new Map<CellPackVtChannelName, VtRasterBlockMeta>()
   readonly chunksMetaByNode = new Map<number, ChunkBlockMeta[]>()
   readonly chunksMetaByIndex: ChunkBlockMeta[] = []
   readonly partArtifactIds: Map<number, string>
@@ -245,6 +304,8 @@ export class CellPackStore {
 
   private readonly covCache = new Map<number, DecodedCoverageBlock>()
   private readonly covInflight = new Set<number>()
+  private readonly vtRasterCache = new Map<CellPackVtChannelName, DecodedVtRasterBlock>()
+  private readonly vtRasterInflight = new Set<CellPackVtChannelName>()
   private readonly chunkCache = new Map<string, DecodedChunkBlock>()
   private readonly chunkInflight = new Set<string>()
   private readonly parts: PartBodyCache
@@ -258,12 +319,15 @@ export class CellPackStore {
     fetchBytes: FetchArtifactBytes | null,
     preloaded?: {
       coverage?: Map<number, DecodedCoverageBlock>
+      vtRaster?: Map<CellPackVtChannelName, DecodedVtRasterBlock>
       chunks?: Map<string, DecodedChunkBlock>
     },
     fetchMultiSlices?: FetchMultiArtifactSlices | null,
   ) {
     this.index = index
     this.hasCellKinds = index.format_version >= 2
+    this.hasCellAttrs = index.format_version >= 3
+    this.hasVtRaster = Boolean(index.vt_raster && index.vt_raster.channels.length > 0 && index.vt_raster.blocks.length > 0)
     const sizes = index.size_table_dbu
     if (sizes.length > 0) {
       let sumH = 0
@@ -292,6 +356,15 @@ export class CellPackStore {
       const [nodeId, partNo, offset, length, bx, by, bw, bh] = blk
       this.coverageMetaByNode.set(nodeId, { nodeId, partNo, offset, length, bx, by, bw, bh })
     }
+    if (index.vt_raster) {
+      const chs = index.vt_raster.channels
+      for (const blk of index.vt_raster.blocks) {
+        const [channelIdx, partNo, offset, length, bx, by, bw, bh] = blk
+        const channel = chs[channelIdx]
+        if (!channel) continue
+        this.vtRasterMetaByChannel.set(channel, { channelIdx, channel, partNo, offset, length, bx, by, bw, bh })
+      }
+    }
     const [gx] = index.chunk_grid
     for (let chunkIndex = 0; chunkIndex < index.chunks.length; chunkIndex++) {
       const ch = index.chunks[chunkIndex]
@@ -318,6 +391,9 @@ export class CellPackStore {
     }
     if (preloaded?.coverage) {
       for (const [k, v] of preloaded.coverage) this.covCache.set(k, v)
+    }
+    if (preloaded?.vtRaster) {
+      for (const [k, v] of preloaded.vtRaster) this.vtRasterCache.set(k, v)
     }
     if (preloaded?.chunks) {
       for (const [k, v] of preloaded.chunks) this.chunkCache.set(k, v)
@@ -506,11 +582,19 @@ export class CellPackStore {
   }
 
   private covReadyListeners = new Set<() => void>()
+  private vtRasterReadyListeners = new Set<() => void>()
 
   private notifyCovReady(): void {
     if (!this.covReadyListeners.size) return
     const list = Array.from(this.covReadyListeners)
     this.covReadyListeners.clear()
+    for (const cb of list) cb()
+  }
+
+  private notifyVtRasterReady(): void {
+    if (!this.vtRasterReadyListeners.size) return
+    const list = Array.from(this.vtRasterReadyListeners)
+    this.vtRasterReadyListeners.clear()
     for (const cb of list) cb()
   }
 
@@ -520,6 +604,9 @@ export class CellPackStore {
     this.covCache.clear()
     this.covInflight.clear()
     this.covReadyListeners.clear()
+    this.vtRasterCache.clear()
+    this.vtRasterInflight.clear()
+    this.vtRasterReadyListeners.clear()
     this.chunkCache.clear()
     this.chunkInflight.clear()
     this.notifyPendingLoads()
@@ -527,7 +614,12 @@ export class CellPackStore {
   }
 
   get hasPendingLoads(): boolean {
-    return this.parts.hasPendingParts || this.covInflight.size > 0 || this.chunkInflight.size > 0
+    return (
+      this.parts.hasPendingParts
+      || this.covInflight.size > 0
+      || this.vtRasterInflight.size > 0
+      || this.chunkInflight.size > 0
+    )
   }
 
   subscribePendingLoads(listener: (pending: boolean) => void): () => void {
@@ -557,6 +649,59 @@ export class CellPackStore {
       this.covCache.set(nodeId, hit)
     }
     return hit
+  }
+
+  getVtRasterChannel(channel: CellPackVtChannelName): DecodedVtRasterBlock | undefined {
+    return this.vtRasterCache.get(channel)
+  }
+
+  get loadedVtRasterCount(): number {
+    return this.vtRasterCache.size
+  }
+
+  get isVtRasterReady(): boolean {
+    return this.hasVtRaster && this.vtRasterMetaByChannel.size > 0 && this.vtRasterCache.size >= this.vtRasterMetaByChannel.size
+  }
+
+  /** Request all zoom-out square-pixel Vth raster channel blocks; invokes `onReady` when decoded. */
+  ensureVtRaster(onReady: () => void): void {
+    if (!this.hasVtRaster || !this.parts.hasFetchers || this.disposed) return
+    const missing: VtRasterBlockMeta[] = []
+    let hasInflight = false
+    for (const meta of this.vtRasterMetaByChannel.values()) {
+      if (this.vtRasterCache.has(meta.channel)) continue
+      if (this.vtRasterInflight.has(meta.channel)) {
+        hasInflight = true
+        continue
+      }
+      missing.push(meta)
+    }
+    if (hasInflight || missing.length > 0) {
+      this.vtRasterReadyListeners.add(onReady)
+    }
+    if (!missing.length) return
+
+    this.parts.dispatchSliceBatch({
+      items: missing,
+      inflight: this.vtRasterInflight,
+      getKey: m => m.channel,
+      decodeItem: async (m, slice) => {
+        const raw = await inflateZlib(slice)
+        if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+        this.vtRasterCache.set(m.channel, {
+          channelIdx: m.channelIdx,
+          channel: m.channel,
+          bx: m.bx,
+          by: m.by,
+          bw: m.bw,
+          bh: m.bh,
+          data: raw,
+        })
+        this.parts.addCachedBytes(raw.byteLength)
+        return true
+      },
+      onReady: () => this.notifyVtRasterReady(),
+    })
   }
 
   getChunk(key: string): DecodedChunkBlock | undefined {
@@ -789,6 +934,7 @@ export class CellPackStore {
       if (exactBest) {
         const tree = this.treeById.get(exactBest.nodeId)
         const kind: CellPackCellKind = exactBest.kindCode === 1 ? 'ff' : exactBest.kindCode === 2 ? 'lat' : 'std'
+        const rawAttr = this.chunkCache.get(exactBest.chunkKey)?.attrs?.[exactBest.cellIndex]
         return {
           layerIndex: exactBest.layerIndex,
           hit: {
@@ -805,6 +951,7 @@ export class CellPackStore {
             areaUm2: Number((exactBest.cw * exactBest.ch).toFixed(4)),
             kind,
             hasCellKinds: hasKinds,
+            ...(rawAttr !== undefined ? { vtCode: decodeCellVtCode(rawAttr), driveCode: decodeCellDriveCode(rawAttr) } : {}),
             moduleCellCount: tree?.subtreeCellCount ?? 0,
             moduleAreaUm2: tree?.subtreeAreaUm2 ?? 0,
           },
@@ -815,6 +962,7 @@ export class CellPackStore {
     if (!nearBest) return null
     const tree = this.treeById.get(nearBest.nodeId)
     const kind: CellPackCellKind = nearBest.kindCode === 1 ? 'ff' : nearBest.kindCode === 2 ? 'lat' : 'std'
+    const nearAttr = this.chunkCache.get(nearBest.chunkKey)?.attrs?.[nearBest.cellIndex]
     return {
       layerIndex: nearBest.layerIndex,
       hit: {
@@ -831,6 +979,7 @@ export class CellPackStore {
         areaUm2: Number((nearBest.cw * nearBest.ch).toFixed(4)),
         kind,
         hasCellKinds: hasKinds,
+        ...(nearAttr !== undefined ? { vtCode: decodeCellVtCode(nearAttr), driveCode: decodeCellDriveCode(nearAttr) } : {}),
         moduleCellCount: tree?.subtreeCellCount ?? 0,
         moduleAreaUm2: tree?.subtreeAreaUm2 ?? 0,
       },
@@ -1166,6 +1315,7 @@ export class CellPackStore {
     if (!best) return { hit: null, missingChunks }
     const tree = this.treeById.get(best.nodeId)
     const kind: CellPackCellKind = best.kindCode === 1 ? 'ff' : best.kindCode === 2 ? 'lat' : 'std'
+    const bestAttr = this.chunkCache.get(best.chunkKey)?.attrs?.[best.cellIndex]
     return {
       hit: {
         key: `${best.chunkKey}#${best.cellIndex}`,
@@ -1181,6 +1331,7 @@ export class CellPackStore {
         areaUm2: Number((best.cw * best.ch).toFixed(4)),
         kind,
         hasCellKinds: hasKinds,
+        ...(bestAttr !== undefined ? { vtCode: decodeCellVtCode(bestAttr), driveCode: decodeCellDriveCode(bestAttr) } : {}),
         moduleCellCount: tree?.subtreeCellCount ?? 0,
         moduleAreaUm2: tree?.subtreeAreaUm2 ?? 0,
       },
@@ -1211,7 +1362,8 @@ export class CellPackStore {
         const raw = await inflateZlib(slice)
         if (this.disposed) return false
         const n = ch.cellCount
-        if (raw.byteLength !== n * 6) return false
+        const hasAttrs = raw.byteLength === n * 7
+        if (!hasAttrs && raw.byteLength !== n * 6) return false
         const n2 = n * 2
         let xs: Uint16Array
         let ys: Uint16Array
@@ -1231,6 +1383,7 @@ export class CellPackStore {
             sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
           }
         }
+        const attrs = hasAttrs ? new Uint8Array(raw.buffer, raw.byteOffset + n * 6, n) : null
         const decoded: DecodedChunkBlock = {
           key: ch.key,
           chunkIndex: ch.chunkIndex,
@@ -1241,7 +1394,8 @@ export class CellPackStore {
           xs,
           ys,
           sizeIdx,
-          byteSize: n * 6,
+          attrs,
+          byteSize: hasAttrs ? n * 7 : n * 6,
         }
         this.chunkCache.set(ch.key, decoded)
         this.parts.addCachedBytes(decoded.byteSize)
@@ -1266,6 +1420,10 @@ export async function loadCellPackStore(
   if (!signal?.aborted && fetchMultiSlices && covBlocks && covBlocks.length > 0 && covBlocks.length <= 2048) {
     // Overlap L0 coverage slice load (IDB hit or 1 batched POST) with React state commit
     store.ensureCoverage(covBlocks.map(b => b[0]), () => {})
+  }
+  if (!signal?.aborted && fetchMultiSlices && store.hasVtRaster) {
+    // Overlap tiny zoom-out Vth raster channels (<= 9 slices in part_0) cleanly
+    store.ensureVtRaster(() => {})
   }
   return store
 }

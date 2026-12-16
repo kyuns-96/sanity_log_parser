@@ -370,6 +370,7 @@ export interface FloorplanSvgWorldProps {
   allLegacyShapes: { layer: ModuleLayer; mr: import("../floorplanApi").ModuleRegionSummary; prepared: PreparedModuleRegion; contour: import("../moduleContours").ModuleContour; }[]
   sandbox: { effectiveMacros: EffectiveMacroBox[]; outOfBounds: Set<string>; overlapping: Set<string>; unplaced?: Set<string>; liveBist: import("../floorplanApi").BistGroupSummary[]; changedCount: number; lockedCount: number; unplacedCount?: number; }
   densityMapResult: import("../densityMap").ComputedDensityMap | null
+  hideDensityRasterImage?: boolean
   driveShowHotspots?: boolean
   onFocusDriveHotspot?: (hs: import("../densityMap").DriveHotspotCluster) => void
   x0: number
@@ -488,6 +489,7 @@ export function FloorplanSvgWorld({
   allLegacyShapes,
   sandbox,
   densityMapResult,
+  hideDensityRasterImage = false,
   driveShowHotspots = true,
   onFocusDriveHotspot,
   x0,
@@ -715,7 +717,7 @@ export function FloorplanSvgWorld({
 
           {/* Die, Cell Density Map and µm grid */}
           <polygon points={diePoints} className="fp-die-fill" />
-          {densityMapResult && (
+          {densityMapResult && !hideDensityRasterImage && (
             <image
               href={densityMapResult.dataUrl}
               x={x0}

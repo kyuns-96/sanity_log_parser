@@ -13,7 +13,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::cell_pack_rs::{
-    compute_node_coverage_pub, encode_chunk_cell_and_pins_pub, encode_chunk_cell_only_pub,
+    compute_node_coverage_pub, compute_vt_raster_blocks_pub, encode_chunk_cell_and_pins_pub,
+    encode_chunk_cell_only_pub, VT_RASTER_LONG_SIDE,
 };
 use crate::util::{
     build_pool, eq_ignore_ascii_case, inst_hash64, is_line_indent, pack_dafp_frame,
@@ -506,6 +507,7 @@ struct CellChunkBuf {
     xs: Vec<u16>,
     ys: Vec<u16>,
     sids: Vec<u16>,
+    attrs: Vec<u8>,
     pin_tids: Vec<u16>,
     pin_orients: Vec<u8>,
 }
@@ -1064,16 +1066,26 @@ fn process_comp_slice(slice_raw: &[u8], ctx: &CompScanCtx<'_>, shard: &mut CompS
                 id
             };
 
+            let drv_cls = info.drv & 3;
+            let drive_nibble: u8 = if drv_cls == 3 && (info.drv & 4) != 0 {
+                4u8
+            } else {
+                drv_cls as u8
+            };
+            let cell_attr: u8 = ((drive_nibble & 0x0F) << 4) | (info.vt & 0x0F);
+
             let cbuf = shard.chunks.entry((nid, cx, cy)).or_insert_with(|| CellChunkBuf {
                 xs: Vec::new(),
                 ys: Vec::new(),
                 sids: Vec::new(),
+                attrs: Vec::new(),
                 pin_tids: Vec::new(),
                 pin_orients: Vec::new(),
             });
             cbuf.xs.push(x_q);
             cbuf.ys.push(y_q);
             cbuf.sids.push(packed_sid);
+            cbuf.attrs.push(cell_attr);
             if ctx.include_pin_pack {
                 cbuf.pin_tids.push(info.pin_tid);
                 cbuf.pin_orients.push(orient_code & 7);
@@ -1346,11 +1358,18 @@ pub fn scan_def_components_rs<'py>(
 
     // Output structs
     struct CellPackBuiltRs {
+        format_version: u16,
         size_table_dbu: Vec<(i64, i64)>,
         nodes: Vec<(usize, i32, String, String, usize, usize, f64, usize, usize)>,
         raster: (usize, usize),
         pixel_um: f64,
         cov_blocks: Vec<(usize, usize, usize, usize, usize, usize, usize, usize)>,
+        vt_raster: Option<(
+            (usize, usize),
+            f64,
+            Vec<String>,
+            Vec<(usize, usize, usize, usize, usize, usize, usize, usize)>,
+        )>,
         chunk_entries: Vec<(usize, u16, u16, usize, usize, usize, usize)>,
         parts: Vec<(usize, Vec<u8>, String)>,
         total_cells: usize,
@@ -1894,11 +1913,13 @@ pub fn scan_def_components_rs<'py>(
                             xs: Vec::with_capacity(cb.xs.len()),
                             ys: Vec::with_capacity(cb.ys.len()),
                             sids: Vec::with_capacity(cb.sids.len()),
+                            attrs: Vec::with_capacity(cb.attrs.len()),
                             pin_tids: Vec::new(),
                             pin_orients: Vec::new(),
                         });
                         dst.xs.extend_from_slice(&cb.xs);
                         dst.ys.extend_from_slice(&cb.ys);
+                        dst.attrs.extend_from_slice(&cb.attrs);
                         if identity_sz {
                             dst.sids.extend_from_slice(&cb.sids);
                         } else {
@@ -1920,7 +1941,56 @@ pub fn scan_def_components_rs<'py>(
                     }
                 }
 
-                // 4. Compute coverage & encode all chunks in parallel with Rayon
+                // 4a. Compute global square-physical-pixel Vth raster (long side 512px) in parallel
+                let (vw, vh) = if dx_i >= dy_i {
+                    (
+                        VT_RASTER_LONG_SIDE,
+                        ((VT_RASTER_LONG_SIDE as f64 * (dy_i as f64 / dx_i as f64)).round() as usize).max(1),
+                    )
+                } else {
+                    (
+                        ((VT_RASTER_LONG_SIDE as f64 * (dx_i as f64 / dy_i as f64)).round() as usize).max(1),
+                        VT_RASTER_LONG_SIDE,
+                    )
+                };
+                let vt_pix_w = (dx_i as f64) / (vw as f64);
+                let vt_pix_h = (dy_i as f64) / (vh as f64);
+                let vt_pixel_um = round4(vt_pix_w.max(vt_pix_h) / dbu);
+                let vt_raw_blocks: Vec<(String, usize, usize, usize, usize, Vec<u8>)> = {
+                    let mut all_ch_refs: Vec<(i32, i32, &[u16], &[u16], &[u16], &[u8])> = Vec::new();
+                    for cmap in &by_node {
+                        for (&(cx, cy), b) in cmap {
+                            if !b.xs.is_empty() && b.attrs.len() == b.xs.len() {
+                                all_ch_refs.push((
+                                    cx as i32,
+                                    cy as i32,
+                                    b.xs.as_slice(),
+                                    b.ys.as_slice(),
+                                    b.sids.as_slice(),
+                                    b.attrs.as_slice(),
+                                ));
+                            }
+                        }
+                    }
+                    if all_ch_refs.is_empty() {
+                        Vec::new()
+                    } else {
+                        pool.install(|| {
+                            compute_vt_raster_blocks_pub(
+                                &all_ch_refs,
+                                die_bbox_dbu,
+                                (chunk_span_x, chunk_span_y),
+                                pos_quantum,
+                                &size_table_dbu,
+                                (vw, vh),
+                                6,
+                                true,
+                            )
+                        })?
+                    }
+                };
+
+                // 4b. Compute coverage & encode all v3 chunks (SoA + u8 attr[n]) in parallel with Rayon
                 let (rw, rh) = if dx_i >= dy_i {
                     (256usize, ((256.0 * (dy_i as f64 / dx_i as f64)).round() as usize).max(1))
                 } else {
@@ -1976,11 +2046,17 @@ pub fn scan_def_components_rs<'py>(
                                     let mut start = 0usize;
                                     while start < n {
                                         let end = (start + MAX_CHUNK_CELLS_PER_BLOCK).min(n);
+                                        let a_opt = if b.attrs.len() == n {
+                                            Some(&b.attrs[start..end])
+                                        } else {
+                                            None
+                                        };
                                         if include_pin_pack && b.pin_tids.len() == n {
                                             let (cb, pb, plen) = encode_chunk_cell_and_pins_pub(
                                                 &b.xs[start..end],
                                                 &b.ys[start..end],
                                                 &b.sids[start..end],
+                                                a_opt,
                                                 &b.pin_tids[start..end],
                                                 &b.pin_orients[start..end],
                                                 6,
@@ -1991,6 +2067,7 @@ pub fn scan_def_components_rs<'py>(
                                                 &b.xs[start..end],
                                                 &b.ys[start..end],
                                                 &b.sids[start..end],
+                                                a_opt,
                                                 6,
                                             )?;
                                             out.push((*cx, *cy, cb, end - start, None));
@@ -2005,18 +2082,26 @@ pub fn scan_def_components_rs<'py>(
                         .collect()
                 })?;
 
-                // 5. Pack cell blocks & pin blocks into ECO-stable CDC CAS parts!
+                // 5. Pack vt_raster, coverage, cell chunks & pin blocks into ECO-stable CDC CAS parts!
                 let mut cell_blk_items: Vec<(String, String, Vec<u8>)> = Vec::new();
-                let mut cell_blk_meta: Vec<(bool, usize, u16, u16, usize, (usize, usize, usize, usize))> = Vec::new();
+                // kind_tag: 0 = chunk, 1 = coverage, 2 = vt_raster
+                let mut cell_blk_meta: Vec<(u8, usize, u16, u16, usize, (usize, usize, usize, usize))> = Vec::new();
                 let mut pin_blk_items: Vec<(String, String, Vec<u8>)> = Vec::new();
                 let mut pin_blk_meta: Vec<(usize, u16, u16, usize)> = Vec::new();
                 let mut pin_uncomp_total = 0usize;
+
+                let mut vt_channels: Vec<String> = Vec::with_capacity(vt_raw_blocks.len());
+                for (ch_idx, (ch_name, bx, by, bw, bh, cbytes)) in vt_raw_blocks.into_iter().enumerate() {
+                    cell_blk_items.push(("__vt_raster__".to_string(), format!("vt:{ch_name}"), cbytes));
+                    cell_blk_meta.push((2u8, ch_idx, 0, 0, 0, (bx, by, bw, bh)));
+                    vt_channels.push(ch_name);
+                }
 
                 for (gnid, cov_opt, chunks) in enc_nodes {
                     let npath = &ordered_paths[gnid];
                     if let Some((bx, by, bw, bh, cbytes)) = cov_opt {
                         cell_blk_items.push((npath.clone(), format!("cov:{npath}"), cbytes));
-                        cell_blk_meta.push((true, gnid, 0, 0, 0, (bx, by, bw, bh)));
+                        cell_blk_meta.push((1u8, gnid, 0, 0, 0, (bx, by, bw, bh)));
                     }
                     for (sub_i, (cx, cy, cbytes, cnt, pin_opt)) in chunks.into_iter().enumerate() {
                         let bkey = if sub_i == 0 {
@@ -2025,7 +2110,7 @@ pub fn scan_def_components_rs<'py>(
                             format!("{npath}:{cx}:{cy}:{sub_i}")
                         };
                         cell_blk_items.push((npath.clone(), bkey.clone(), cbytes));
-                        cell_blk_meta.push((false, gnid, cx, cy, cnt, (0, 0, 0, 0)));
+                        cell_blk_meta.push((0u8, gnid, cx, cy, cnt, (0, 0, 0, 0)));
                         if let Some((pbytes, praw_len)) = pin_opt {
                             pin_uncomp_total += praw_len;
                             pin_blk_items.push((npath.clone(), bkey, pbytes));
@@ -2035,19 +2120,27 @@ pub fn scan_def_components_rs<'py>(
                 }
 
                 let (cell_locs, cell_parts) = pool.install(|| {
-                    pack_blocks_into_cdc_parts(&cell_blk_items, b"DAFPCELL", 2, 2, 4096)
+                    pack_blocks_into_cdc_parts(&cell_blk_items, b"DAFPCELL", 3, 2, 4096)
                 });
                 let mut cov_blocks = Vec::new();
+                let mut vt_blocks_out = Vec::new();
                 let mut chunk_entries = Vec::new();
-                for ((is_cov, gnid, cx, cy, cnt, (bx, by, bw, bh)), (pno, off, blen)) in
+                for ((kind_tag, idx_id, cx, cy, cnt, (bx, by, bw, bh)), (pno, off, blen)) in
                     cell_blk_meta.into_iter().zip(cell_locs.into_iter())
                 {
-                    if is_cov {
-                        cov_blocks.push((gnid, pno, off, blen, bx, by, bw, bh));
+                    if kind_tag == 2 {
+                        vt_blocks_out.push((idx_id, pno, off, blen, bx, by, bw, bh));
+                    } else if kind_tag == 1 {
+                        cov_blocks.push((idx_id, pno, off, blen, bx, by, bw, bh));
                     } else {
-                        chunk_entries.push((gnid, cx, cy, pno, off, blen, cnt));
+                        chunk_entries.push((idx_id, cx, cy, pno, off, blen, cnt));
                     }
                 }
+                let vt_raster_out = if !vt_channels.is_empty() {
+                    Some(((vw, vh), vt_pixel_um, vt_channels, vt_blocks_out))
+                } else {
+                    None
+                };
 
                 // Pin parts start at part_no offset +1 (part_no 0 is reserved for templates_block!)
                 let (pin_locs, pin_parts_raw) = if !pin_blk_items.is_empty() {
@@ -2071,11 +2164,13 @@ pub fn scan_def_components_rs<'py>(
                     .collect();
 
                 Some(CellPackBuiltRs {
+                    format_version: 3,
                     size_table_dbu,
                     nodes: nodes_out,
                     raster: (rw, rh),
                     pixel_um,
                     cov_blocks,
+                    vt_raster: vt_raster_out,
                     chunk_entries,
                     parts: cell_parts,
                     total_cells,
@@ -2773,11 +2868,20 @@ pub fn scan_def_components_rs<'py>(
 
     if let Some(cp) = result.cell_pack {
         let d = PyDict::new(py);
+        d.set_item("format_version", cp.format_version)?;
         d.set_item("size_table_dbu", cp.size_table_dbu)?;
         d.set_item("nodes", cp.nodes)?;
         d.set_item("raster", cp.raster)?;
         d.set_item("pixel_um", cp.pixel_um)?;
         d.set_item("cov_blocks", cp.cov_blocks)?;
+        if let Some((vr_dims, vr_px_um, vr_chs, vr_blks)) = cp.vt_raster {
+            let vd = PyDict::new(py);
+            vd.set_item("raster", vr_dims)?;
+            vd.set_item("pixel_um", vr_px_um)?;
+            vd.set_item("channels", vr_chs)?;
+            vd.set_item("blocks", vr_blks)?;
+            d.set_item("vt_raster", vd)?;
+        }
         d.set_item("chunks", cp.chunk_entries)?;
         let pl = PyList::empty(py);
         for (pno, f, s) in cp.parts {

@@ -211,7 +211,7 @@ class _StandardPackInputBase(_VersionScopeBase):
 
 
 class FloorplanCellPackInput(_StandardPackInputBase):
-    format_version: Literal[1, 2] = CELL_PACK_FORMAT_VERSION
+    format_version: Literal[1, 2, 3] = CELL_PACK_FORMAT_VERSION
 
 
 def is_cell_pack_enabled() -> bool:

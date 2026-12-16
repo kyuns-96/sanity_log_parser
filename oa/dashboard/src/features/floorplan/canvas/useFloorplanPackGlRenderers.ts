@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { type EffectiveMacroBox, type FloorplanScene } from '../floorplanApi'
 import { drawModuleDetailCanvas, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
-import { CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from '../cellGl'
+import { CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode, type CellVtColorOverlay } from '../cellGl'
 import { PinOverlayRenderer, type PinColorMode } from '../pinGl'
 import type { MatchedNetPinsSummary, PinPackStore } from '../pinPack'
 import { type DensityMapMode } from '../densityMap'
@@ -35,6 +35,7 @@ export interface UseFloorplanPackGlRenderersParams {
   cellBlurStrength: 1
   cellKindMask: number
   cellHighlightLayers: CellHighlightLayer[]
+  vtColorOverlay?: CellVtColorOverlay | null
   ctsActive: boolean
   layers: Record<CanvasLayerKey, boolean>
   allCellNodeIds: number[]
@@ -99,6 +100,7 @@ export function useFloorplanPackGlRenderers({
   cellBlurStrength,
   cellKindMask,
   cellHighlightLayers,
+  vtColorOverlay,
   ctsActive,
   layers,
   allCellNodeIds,
@@ -150,6 +152,7 @@ export function useFloorplanPackGlRenderers({
     if (!cellPackStore) {
       cellRendererRef.current?.dispose()
       cellRendererRef.current = null
+      vtColorOverlay?.onVtCellsReady?.(false)
       setCellRenderMode('idle')
       return
     }
@@ -170,6 +173,7 @@ export function useFloorplanPackGlRenderers({
       baseOpacity: cellOpacity,
       blurStrength: cellBlurStrength,
       kindMask: cellKindMask,
+      vtColorOverlay: vtColorOverlay ?? null,
       layers: cellHighlightLayers,
       backgroundOutline: !ctsActive && layers.cellOutline && allCellNodeIds.length > 0
         ? {
@@ -199,6 +203,7 @@ export function useFloorplanPackGlRenderers({
     cellOpacity,
     cellBlurStrength,
     cellHighlightLayers,
+    vtColorOverlay,
     ctsActive,
     layers.cellOutline,
     allCellNodeIds,

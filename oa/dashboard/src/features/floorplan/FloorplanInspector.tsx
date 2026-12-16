@@ -965,7 +965,7 @@ export function FloorplanInspector({
   const hasSliceLlp = lvtLlp > 0 || rvtLlp > 0 || hvtLlp > 0
   const vthBarTotal = lvt + rvt + hvt
   const vthBarScale = vthBarTotal > 100 ? 100 / vthBarTotal : 1
-  const canShowVtHeatmap = useMemo(() => hasVtHeatmapData(scene, metrics), [scene, metrics])
+  const canShowVtHeatmap = useMemo(() => hasVtHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
   const canShowDriveHeatmap = useMemo(() => hasDriveHeatmapData(scene, metrics), [scene, metrics])
   const drv = activeMetricSlice.slice?.drive || {}
   const sumDrvBins = (keys: readonly string[]): number | null => {

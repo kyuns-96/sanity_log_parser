@@ -14,6 +14,7 @@ from typing import Any, Literal
 from .cell_pack import (
     CHUNK_GRID_SIZE,
     MAX_NODE_DEPTH,
+    pack_cell_attr,
 )
 from .classifier import (
     CELL_KIND_FF,
@@ -836,11 +837,12 @@ def _process_components_block(
                         if y_q > 65535:
                             y_q = 65535
                 sid = cell_pack_collector.get_size_idx(master_b, orient_rot, c_w_um, c_h_um, dbu)
+                c_attr = pack_cell_attr(c_vt, c_drv)
                 if cell_pack_collector.collect_pins:
                     lmid = cell_pack_collector.get_local_master_idx(master_b)
-                    cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind, lmid, orient_code)
+                    cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind, lmid, orient_code, c_attr)
                 else:
-                    cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind)
+                    cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind, cell_attr=c_attr)
 
             if cell_name_collector is not None:
                 nx_q = int((ix - die_x0_i) * inv_span_x_name + 0.5)

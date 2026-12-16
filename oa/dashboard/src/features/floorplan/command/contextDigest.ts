@@ -95,6 +95,8 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
     },
     available_data: {
       has_cell_pack: Boolean(focusedPane?.cellPackStore),
+      has_per_cell_vth: Boolean(focusedPane?.cellPackStore?.hasCellAttrs),
+      has_high_res_vt_raster: Boolean(focusedPane?.cellPackStore?.hasVtRaster),
       has_cell_name_pack: Boolean(focusedPane?.cellNamePackStore),
       has_pin_pack: Boolean(focusedPane?.pinPackStore),
       has_pmk_pack: Boolean(focusedPane?.hasPmkPack || focusedPane?.pmkPackSummary || focusedPane?.pmkPackStore),

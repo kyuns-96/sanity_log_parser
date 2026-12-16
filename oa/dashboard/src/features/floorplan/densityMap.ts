@@ -518,7 +518,7 @@ export interface ComputedDensityMap {
   peakPct: number
   meanPct: number
   hotspotBins: number
-  source: 'cell_pack' | 'density_grid' | 'def_vt_grid' | 'def_drive_grid' | 'csv_hierarchy'
+  source: 'cell_pack' | 'cell_pack_vt_raster' | 'density_grid' | 'def_vt_grid' | 'def_drive_grid' | 'csv_hierarchy'
   vtBreakdown?: VtBreakdownSummary
   driveBreakdown?: DriveBreakdownSummary
 }
@@ -548,7 +548,9 @@ const ALL_VT_DETAIL_KEYS: readonly VtDetailKey[] = ['lvt', 'lvt_llp', 'rvt', 'rv
 export function hasVtHeatmapData(
   scene: FloorplanScene | null | undefined,
   metrics?: FloorplanMetricsData | null,
+  cellPackStore?: CellPackStore | null,
 ): boolean {
+  if (cellPackStore?.hasVtRaster) return true
   if (scene) {
     const g = scene.density_grid_size
     const grids = scene.vt_density_grids
@@ -1030,10 +1032,11 @@ interface PreparedVtSpatialField {
   allCellNodeIds: number[]
   allCellNodeIdsLen: number
   loadedCovCount: number
+  loadedVtRasterCount: number
   metrics: FloorplanMetricsData | null | undefined
   splitLlpMatters: boolean
   splitLlpPref: boolean
-  source: 'def_vt_grid' | 'csv_hierarchy'
+  source: 'cell_pack_vt_raster' | 'def_vt_grid' | 'csv_hierarchy'
   hasLlp: boolean
   cols: number
   rows: number
@@ -1126,6 +1129,7 @@ function getOrPrepareVtSpatialField(
   splitLlp: boolean,
 ): PreparedVtSpatialField | null {
   const loadedCovCount = countLoadedCoverages(cellPackStore, allCellNodeIds)
+  const loadedVtRasterCount = cellPackStore?.loadedVtRasterCount ?? 0
   for (let i = 0; i < vtSpatialFieldCache.length; i++) {
     const entry = vtSpatialFieldCache[i]
     if (
@@ -1134,6 +1138,7 @@ function getOrPrepareVtSpatialField(
       && entry.allCellNodeIds === allCellNodeIds
       && entry.allCellNodeIdsLen === allCellNodeIds.length
       && entry.loadedCovCount === loadedCovCount
+      && entry.loadedVtRasterCount === loadedVtRasterCount
       && entry.metrics === metrics
       && (!entry.splitLlpMatters || entry.splitLlpPref === splitLlp)
     ) {
@@ -1263,7 +1268,7 @@ function getOrPrepareVtSpatialField(
   }
 
   const commitField = (
-    source: 'def_vt_grid' | 'csv_hierarchy',
+    source: 'cell_pack_vt_raster' | 'def_vt_grid' | 'csv_hierarchy',
     hasLlp: boolean,
     outW: number,
     outH: number,
@@ -1293,6 +1298,7 @@ function getOrPrepareVtSpatialField(
       allCellNodeIds,
       allCellNodeIdsLen: allCellNodeIds.length,
       loadedCovCount,
+      loadedVtRasterCount,
       metrics,
       splitLlpMatters,
       splitLlpPref: splitLlp,
@@ -1348,7 +1354,7 @@ function getOrPrepareVtSpatialField(
   }
 
   const commitVtOccField = (
-    source: 'def_vt_grid' | 'csv_hierarchy',
+    source: 'cell_pack_vt_raster' | 'def_vt_grid' | 'csv_hierarchy',
     hasLlp: boolean,
     outW: number,
     outH: number,
@@ -1402,6 +1408,141 @@ function getOrPrepareVtSpatialField(
       occHvtLlp,
       occCellCov,
     )
+  }
+
+  // Path 0 (v3 priority): Native square-physical-pixel Vth raster from `DAFPCELL` v3 (`index.vt_raster`).
+  // Zero aspect-ratio distortion, macro channels preserved, self-contained (sum(channels) = pixel occupancy).
+  const vtRasterIndex = cellPackStore?.index.vt_raster ?? null
+  if (cellPackStore?.isVtRasterReady && vtRasterIndex) {
+    const idx = cellPackStore.index
+    const [vw, vh] = vtRasterIndex.raster
+    const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
+    const invDbu = 1 / idx.dbu
+    const pDieX0 = dx0 * invDbu
+    const pDieY0 = dy0 * invDbu
+    const pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
+    const pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
+    const nPix = vw * vh
+    const chLvt = new Float32Array(nPix)
+    const chLvtLlp = new Float32Array(nPix)
+    const chRvt = new Float32Array(nPix)
+    const chRvtLlp = new Float32Array(nPix)
+    const chHvt = new Float32Array(nPix)
+    const chHvtLlp = new Float32Array(nPix)
+    const chTotOcc = new Float32Array(nPix)
+
+    const splatChannel = (
+      chName: 'lvt' | 'lvt_llp' | 'rvt' | 'rvt_llp' | 'hvt' | 'hvt_llp' | 'slvt' | 'slvt_llp' | 'other',
+      dst: Float32Array | null,
+    ): boolean => {
+      const blk = cellPackStore.getVtRasterChannel(chName)
+      if (!blk) return false
+      let anyNonZero = false
+      for (let py = 0; py < blk.bh; py++) {
+        const gy = blk.by + py
+        if (gy < 0 || gy >= vh) continue
+        const srcRow = py * blk.bw
+        const dstRow = gy * vw
+        for (let px = 0; px < blk.bw; px++) {
+          const gx = blk.bx + px
+          if (gx < 0 || gx >= vw) continue
+          const v = blk.data[srcRow + px]
+          if (v > 0) {
+            anyNonZero = true
+            const f = v / 255
+            const di = dstRow + gx
+            chTotOcc[di] += f
+            if (dst) dst[di] += f
+          }
+        }
+      }
+      return anyNonZero
+    }
+
+    const hasLvtR = splatChannel('lvt', chLvt)
+    const hasSlvt = splatChannel('slvt', chLvt) // fallback fold slvt -> lvt
+    const hasLvtL = splatChannel('lvt_llp', chLvtLlp)
+    const hasSlvtL = splatChannel('slvt_llp', chLvtLlp) // fallback fold slvt_llp -> lvt_llp
+    const hasRvtR = splatChannel('rvt', chRvt)
+    const hasRvtL = splatChannel('rvt_llp', chRvtLlp)
+    const hasHvtR = splatChannel('hvt', chHvt)
+    const hasHvtL = splatChannel('hvt_llp', chHvtLlp)
+    splatChannel('other', null)
+
+    const hasAnyVt = hasLvtR || hasSlvt || hasLvtL || hasSlvtL || hasRvtR || hasRvtL || hasHvtR || hasHvtL
+    const hasVrLlp = hasLvtL || hasSlvtL || hasRvtL || hasHvtL
+    if (hasAnyVt) {
+      const binOcc = new Float32Array(totalBins)
+      const binCls = new Float32Array(totalBins)
+      const binL = new Float32Array(totalBins)
+      const binLL = new Float32Array(totalBins)
+      const binR = new Float32Array(totalBins)
+      const binRL = new Float32Array(totalBins)
+      const binH = new Float32Array(totalBins)
+      const binHL = new Float32Array(totalBins)
+      const binPx = new Uint32Array(totalBins)
+
+      for (let ry = 0; ry < vh; ry++) {
+        const wy = pDieY0 + ((ry + 0.5) / vh) * pDieH
+        const by = Math.floor(((wy - y0) / dh) * rows)
+        if (by < 0 || by >= rows) continue
+        const rRow = ry * vw
+        const bRow = by * cols
+        for (let rx = 0; rx < vw; rx++) {
+          const wx = pDieX0 + ((rx + 0.5) / vw) * pDieW
+          const bx = Math.floor(((wx - x0) / dw) * cols)
+          if (bx < 0 || bx >= cols) continue
+          const ri = rRow + rx
+          const bi = bRow + bx
+          binPx[bi] += 1
+          const occ = Math.min(1, chTotOcc[ri])
+          if (occ <= 0) continue
+          binOcc[bi] += occ
+          const lv = chLvt[ri], ll = chLvtLlp[ri], rv = chRvt[ri], rl = chRvtLlp[ri], hv = chHvt[ri], hl = chHvtLlp[ri]
+          const cls = lv + ll + rv + rl + hv + hl
+          if (cls > 0) {
+            binCls[bi] += cls
+            binL[bi] += lv
+            binLL[bi] += ll
+            binR[bi] += rv
+            binRL[bi] += rl
+            binH[bi] += hv
+            binHL[bi] += hl
+          }
+        }
+      }
+      for (let i = 0; i < totalBins; i++) {
+        if (binCls[i] <= 0 || binPx[i] === 0) continue
+        const util = Math.min(1, binOcc[i] / binPx[i])
+        const invC = 1 / binCls[i]
+        recordBin(
+          i,
+          Math.max(0, Math.min(1, binL[i] * invC)),
+          Math.max(0, Math.min(1, binR[i] * invC)),
+          Math.max(0, Math.min(1, binH[i] * invC)),
+          Math.max(0, Math.min(1, binLL[i] * invC)),
+          Math.max(0, Math.min(1, binRL[i] * invC)),
+          Math.max(0, Math.min(1, binHL[i] * invC)),
+          util >= 0.04,
+          Math.max(0.04, util),
+        )
+      }
+
+      const { outW, outH } = computeMaskedRasterDims(vw, vh)
+      return commitVtOccField('cell_pack_vt_raster', hasVrLlp, outW, outH, pushOcc => {
+        forEachMaskedDieRasterPixel(
+          { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw: vw, rh: vh, maskBuf: chTotOcc },
+          (byteOff, rx, ry, _nx, _ny, _wx, _wy, _cov, cellCov) => {
+            const ri = ry * vw + rx
+            const lv = chLvt[ri], ll = chLvtLlp[ri], rv = chRvt[ri], rl = chRvtLlp[ri], hv = chHvt[ri], hl = chHvtLlp[ri]
+            const cls = lv + ll + rv + rl + hv + hl
+            if (cls <= 1e-6) return
+            const invC = 1 / cls
+            pushOcc(byteOff, lv * invC, rv * invC, hv * invC, ll * invC, rl * invC, hl * invC, cellCov)
+          },
+        )
+      })
+    }
   }
 
   // Path A: Exact spatial std-cell-only VT grids extracted from DEF/LEF, masked to high-res cell_pack footprint
