@@ -327,11 +327,12 @@ def create_workbench_router(authorized_actor, authenticated=None):
                     search: Annotated[str, Query(max_length=100)] = "", event_id: UUID | None = None,
                     status: Literal["", "UNREVIEWED", "PENDING", "PASS", "FAIL", "DEFER", "STALE"] = "",
                     rationale_status: Literal["", "UNRESOLVED", "MISSING", "DRAFT", "CONFIRMED", "STALE"] = "",
+                    sort: Literal["", "COUNT"] = "",
                     scope=Depends(workspace)):
         return WorkspacePipelineStore(scope.db, ws=scope.ws).groups_page(
             scope.user_id, block_id, version_id, report_id, expected_revision=expected_revision,
             offset=offset, limit=limit, search=search, status=status,
-            event_id=str(event_id) if event_id else None, rationale_status=rationale_status)
+            event_id=str(event_id) if event_id else None, rationale_status=rationale_status, sort=sort)
 
     @router.get(report_path + "/diff")
     def report_diff(block_id: ID, version_id: ID, report_id: ID,
@@ -351,13 +352,15 @@ def create_workbench_router(authorized_actor, authenticated=None):
                      check_status: Literal["", "PASS", "FAIL", "UNKNOWN"] = "",
                      diff_status: Literal["", "NEW", "CARRIED_OVER"] = "",
                      baseline_report_id: ID | None = None,
+                     hierarchy_prefix: Annotated[str, Query(max_length=200)] = "",
+                     pattern_key: Annotated[str, Query(max_length=128)] = "",
                      scope=Depends(workspace)):
         return WorkspacePipelineStore(scope.db, ws=scope.ws).records_page(
             scope.user_id, block_id, version_id, report_id, expected_revision=expected_revision,
             offset=offset, limit=limit, search=search, group_id=group_id,
             event_id=str(event_id) if event_id else None, code=code, mode=mode,
             severity=severity, check_status=check_status, diff_status=diff_status,
-            baseline_report_id=baseline_report_id)
+            baseline_report_id=baseline_report_id, hierarchy_prefix=hierarchy_prefix, pattern_key=pattern_key)
 
     @router.get(report_path + "/groups/{group_id}/anatomy")
     def group_anatomy_view(block_id: ID, version_id: ID, report_id: ID, group_id: ID,

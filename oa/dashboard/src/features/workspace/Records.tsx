@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ArrowRight, Check, ChevronDown, ChevronUp, CircuitBoard, Code2, Copy, GripVertical, LoaderCircle, Maximize2, Minimize2, Search } from 'lucide-react'
+import { ArrowRight, Check, ChevronDown, ChevronUp, CircuitBoard, Code2, Copy, GripVertical, X, LoaderCircle, Maximize2, Minimize2, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -12,7 +12,9 @@ import type { LogMove, useLogDrag } from './useLogDrag'
 import { toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
 import type { GroupRecords } from './workspaceApi'
 import { extractRecordCode, extractRecordContext, extractRecordTarget } from './sanityItemRegistry'
+import type { FacetSelection } from './GroupPatternBoard'
 
+const facetParam: Record<FacetSelection['kind'], string> = { pattern: 'pattern_key', hierarchy: 'hierarchy_prefix', mode: 'mode', code: 'code', severity: 'severity' }
 const fieldText = (value: unknown) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)
 
 // Bottom dock of the log pane: the selected log's source is always the first tab;
@@ -21,12 +23,15 @@ const fieldText = (value: unknown) => value == null ? '—' : typeof value === '
 export type RecordDockTab = { id: string; label: ReactNode; tone?: 'warn'; content: ReactNode }
 export type RecordDock = { tabs: RecordDockTab[]; tab: string; open: boolean; onChange: (next: { tab: string; open: boolean }) => void }
 
-export type RecordFilters = { search: string; code: string; mode: string; severity: string; diffStatus: '' | 'NEW' | 'CARRIED_OVER' }
+export type RecordFilters = { search: string; code: string; mode: string; severity: string; diffStatus: '' | 'NEW' | 'CARRIED_OVER'; patternKey?: string; hierarchyPrefix?: string; facetLabel?: string }
 
-export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, diffAvailable = false, baselineReportId, dock, onSelect, onMoveMatching, onOpenSchematic, onLoaded, onError }: {
+const FACET_CHIP: Record<FacetSelection['kind'], string> = { pattern: '패턴', hierarchy: '계층', mode: '모드', code: '룰 코드', severity: '심각도' }
+
+export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, diffAvailable = false, baselineReportId, dock, facet, onClearFacet, onSelect, onMoveMatching, onOpenSchematic, onLoaded, onError }: {
   base: string; revision: number; groupId?: string; eventId?: string | null; selected: Set<string>; selectEnabled?: boolean;
   drag?: ReturnType<typeof useLogDrag>; moveForRecord?: (id: string, preview: string) => LogMove;
   diffAvailable?: boolean; baselineReportId?: string | null; dock?: RecordDock;
+  facet?: FacetSelection | null; onClearFacet?: () => void;
   onSelect: (ids: string[], checked: boolean) => void;
   onMoveMatching?: (filters: RecordFilters, count: number) => void;
   onOpenSchematic?: (target: string, rule?: string) => void;
@@ -34,6 +39,9 @@ export default function Records({ base, revision, groupId, eventId, selected, se
 }) {
   const [data, setData] = useState<GroupRecords | null>(null)
   const [offset, setOffset] = useState(0)
+  const facetKey = facet ? `${facet.kind}:${facet.value}` : ''
+  const [lastFacetKey, setLastFacetKey] = useState(facetKey)
+  if (facetKey !== lastFacetKey) { setLastFacetKey(facetKey); setOffset(0) }
   const [search, setSearch] = useState('')
   const [codeFilter, setCodeFilter] = useState('')
   const [modeFilter, setModeFilter] = useState('')
@@ -55,6 +63,8 @@ export default function Records({ base, revision, groupId, eventId, selected, se
     if (codeFilter.trim()) params.set('code', codeFilter.trim())
     if (modeFilter.trim()) params.set('mode', modeFilter.trim())
     if (severityFilter) params.set('severity', severityFilter)
+    // The composition-proof selection narrows on top of the typed filters (it wins on the same field).
+    if (facet) params.set(facetParam[facet.kind], facet.value)
     if (diffFilter) params.set('diff_status', diffFilter)
     if (baselineReportId && diffFilter) params.set('baseline_report_id', baselineReportId)
     setLoading(true)
@@ -67,7 +77,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
       loaded.current?.(value)
     }).catch(value => { if (!controller.signal.aborted) { setData(null); setRecordId(''); setLoading(false); setLoadFailed(true); onError(value) } }), 120)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [base, revision, groupId, eventId, offset, search, codeFilter, modeFilter, severityFilter, diffFilter, baselineReportId, retry])
+  }, [base, revision, groupId, eventId, offset, search, codeFilter, modeFilter, severityFilter, diffFilter, baselineReportId, retry, facet?.kind, facet?.value])
   useEffect(() => {
     setCopyNotice('')
   }, [recordId])
@@ -76,7 +86,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
   const allSelected = !!data?.items.length && pageSelection === data.items.length
   const label = groupId ? '그룹 원문' : '전체 원문'
   const items = data?.items || []
-  const hasFilters = Boolean(search.trim() || codeFilter.trim() || modeFilter.trim() || severityFilter || diffFilter)
+  const hasFilters = Boolean(search.trim() || codeFilter.trim() || modeFilter.trim() || severityFilter || diffFilter || facet)
 
   async function copyOriginal() {
     if (!record || loading) return
@@ -102,7 +112,8 @@ export default function Records({ base, revision, groupId, eventId, selected, se
       />
   return <div className={`ws-record-pages${expandedRaw ? ' ws-record-raw-expanded' : ''}${dock ? ` ws-record-docked${dock.open ? ' ws-record-dock-open' : ''}` : ''}`} aria-busy={loading} data-loading={loading}>
     <header>
-      <div><h3>{groupId ? '로그 목록' : '원본 로그'}<span className="ws-log-pane-count">{!loading && data ? n(data.total) : loading ? '…' : '—'}</span></h3></div>
+      <div><h3>{groupId ? '로그 목록' : '원본 로그'}<span className="ws-log-pane-count">{!loading && data ? n(data.total) : loading ? '…' : '—'}</span></h3>
+        {facet && <span className="ws-record-facet-chip" title={facet.label}><b>{FACET_CHIP[facet.kind]}</b><span>{facet.label}</span>{onClearFacet && <button type="button" aria-label="구성 증명서 선택 해제" onClick={onClearFacet}><X size={12} /></button>}</span>}</div>
       <div className="ws-record-filter-row">
         <label className="ws-record-search"><Search size={15} aria-hidden="true" /><span className="sr-only">로그 검색</span><Input aria-label={groupId ? '그룹 원문 검색' : '전체 원문 검색'} value={search} maxLength={100} placeholder="대상 · 모드 · 로그 검색" onChange={event => { setLoading(true); setSearch(event.target.value); setOffset(0) }} /></label>
         <Input className="ws-record-mini-filter" aria-label="룰 코드 필터" value={codeFilter} maxLength={100} placeholder="룰 코드" onChange={event => { setLoading(true); setCodeFilter(event.target.value); setOffset(0) }} />
@@ -125,7 +136,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
         <span>{loading ? '로그 목록과 원문 조회' : loadFailed ? '로그 조회 실패' : hasFilters ? '필터/검색 조건 일치 결과' : groupId ? '선택 그룹의 전체 로그' : '보고서의 전체 로그'}{!loading && data ? ` · ${n(data.total)}건` : ''}</span>
         <div className="ws-record-caption-actions">
           {!loading && selectEnabled && hasFilters && data && data.total > 0 && onMoveMatching && (
-            <Button variant="outline" size="sm" onClick={() => onMoveMatching({ search: search.trim(), code: codeFilter.trim(), mode: modeFilter.trim(), severity: severityFilter, diffStatus: diffFilter }, data.total)}>
+            <Button variant="outline" size="sm" onClick={() => onMoveMatching({ search: search.trim(), code: facet?.kind === 'code' ? facet.value : codeFilter.trim(), mode: facet?.kind === 'mode' ? facet.value : modeFilter.trim(), severity: facet?.kind === 'severity' ? facet.value : severityFilter, diffStatus: diffFilter, patternKey: facet?.kind === 'pattern' ? facet.value : '', hierarchyPrefix: facet?.kind === 'hierarchy' ? facet.value : '', facetLabel: facet?.label }, data.total)}>
               필터 일치 {n(data.total)}건 새 그룹으로 분리<ArrowRight size={13} />
             </Button>
           )}

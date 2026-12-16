@@ -148,7 +148,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         return event
 
     def groups_page(self, user_id, block_id, version_id, report_id, *, expected_revision, offset=0, limit=25,
-                    search="", status="", event_id=None, rationale_status=""):
+                    search="", status="", event_id=None, rationale_status="", sort=""):
         context = self.context(user_id, block_id, version_id, report_id)
         event = self.selected_event(context, expected_revision, event_id)
         decisions = self.judgments(report_id)
@@ -204,6 +204,9 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                 "proposal": prop_summary,
                 "example": {key: fields[key] for key in ("code", "object", "mode", "severity") if key in fields},
             })
+        if sort == "COUNT":
+            # Review queue: largest groups first; the ordinal keeps the original position.
+            items.sort(key=lambda item: (-item["record_count"], item["ordinal"]))
         return {"items": items[offset:offset+limit], "total": len(items), "offset": offset, "limit": limit,
                 "cluster_revision": event["revision"] if event else 0, "event_id": event["id"] if event else None}
 
@@ -223,12 +226,21 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
 
     def records_page(self, user_id, block_id, version_id, report_id, *, expected_revision, offset=0, limit=50,
                      search="", group_id=None, event_id=None, code="", mode="", severity="", check_status="",
-                     diff_status="", baseline_report_id=None):
+                     diff_status="", baseline_report_id=None, hierarchy_prefix="", pattern_key=""):
         context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
         header = context['report']
         diff_ids, diff_map = self._diff_member_filter(
             user_id, block_id, version_id, report_id, diff_status, baseline_report_id
         )
+        if hierarchy_prefix.strip() or pattern_key.strip():
+            # Composition-proof drill-down: the same matcher the facet split uses, so the
+            # listed logs are exactly the ones a split would move.
+            facet_ids = set(self.matching_record_ids(
+                user_id, block_id, version_id, report_id, expected_revision=expected_revision,
+                source_group_id=None if event_id else group_id,
+                hierarchy_prefix=hierarchy_prefix, pattern_key=pattern_key,
+            ))
+            diff_ids = (diff_ids & facet_ids) if diff_ids is not None else facet_ids
         if header.get('source_storage') == 'PARTS_V2':
             event = self.selected_event(context,expected_revision,event_id)
             group = next((g for g in event['groups'] if g['id']==group_id),None) if event and group_id else None
@@ -241,7 +253,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                 code=code, mode=mode, severity=severity, check_status=check_status,
             )
             counts = result.pop('counts')
-            if group and (search or code or mode or severity or check_status or diff_status):
+            if group and (search or code or mode or severity or check_status or diff_status or hierarchy_prefix or pattern_key):
                 counts = source_records_page(self.db,header,offset=0,limit=1,member_ids=set(group['record_ids']))['counts']
             status = 'FAIL' if counts['FAIL'] else 'UNKNOWN' if counts['UNKNOWN'] else 'PASS'
             if diff_map:
