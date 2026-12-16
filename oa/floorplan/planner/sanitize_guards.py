@@ -532,6 +532,9 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
             out["routingLayer"] = rl
         elif isinstance(rl, str) and rl.strip():
             out["routingLayer"] = rl.strip()[:48]
+        sb = raw.get("sortBy") if raw.get("sortBy") is not None else raw.get("sort_by")
+        if isinstance(sb, str) and sb.strip().lower() in ("impact", "power", "ratio"):
+            out["sortBy"] = sb.strip().lower()
         return out
     if qtype == "query.blockages":
         inc_d = _coerce_bool(raw.get("includeDeleted"))

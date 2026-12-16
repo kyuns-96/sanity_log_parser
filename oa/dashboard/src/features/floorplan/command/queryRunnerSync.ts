@@ -1,7 +1,7 @@
 /** Synchronous local data query runner (`runFloorplanQuery`). */
 import { CTS_SINK_FLAG_LATCH, CTS_SINK_FLAG_MACRO_CLK, CTS_SINK_FLAG_OUT_OF_BOUND, CTS_SINK_FLAG_SKEW_OUTLIER, CTS_SINK_FLAG_SLEW_VIOL } from '../ctsPack'
 import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
-import { computeDensityDeltaMap, computeDensityMap, normalizeDensityMapMode } from '../densityMap'
+import { computeDensityDeltaMap, computeDensityMap, normalizeDensityMapMode, sortDriveModuleRankings } from '../densityMap'
 import { evaluateSandboxState } from '../floorplanApi'
 import { blockageBbox, resolveEffectiveBlockages } from '../canvas/blockageModel'
 import { boundBbox } from '../boundCommands'
@@ -457,7 +457,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         'all',
         query.mode === 'drive_strength' ? (auxDrive?.driveFocusBucket ?? 'all') : 'all',
         query.mode === 'drive_strength' ? (auxDrive?.driveMinPct ?? 0) : 0,
-        undefined,
+        host.ppaContext ?? undefined,
         query.mode === 'drive_strength' ? (auxDrive?.driveRelativeScale ?? true) : true,
         query.mode === 'drive_strength' ? (auxDrive?.driveExcludeClock ?? false) : false,
         host.detail?.compare_scene ?? null,
@@ -468,41 +468,70 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       if (query.mode === 'drive_strength' && mapRes.driveBreakdown) {
         const drv = mapRes.driveBreakdown
         const hs = drv.hotspots.slice(0, topN)
+        const modSort = query.sortBy ?? (drv.hasPowerData ? 'impact' : 'impact')
+        const sortedModules = sortDriveModuleRankings(drv.moduleRankings, modSort).slice(0, Math.max(topN, 6))
+        const topMod = sortedModules[0]
         return {
           queryType: query.type,
-          title: `Drive Strength 핫스팟 상위 ${hs.length}개`,
-          summary: hs.length
-            ? `평균 ${drv.meanDriveX.toFixed(1)}x (D4+ ${drv.meanD4PlusPct}%${drv.meanD8PlusPct !== null ? ` · D8+ ${drv.meanD8PlusPct}%` : ''}) — 1위 ${hs[0].modulePath || '구역'} ${hs[0].scoreLabel} (${hs[0].reasonTag})`
-            : (drv.sourceDetail === 'csv_root_uniform'
-                ? '공간 분포 없음 (블록 전체 평균만 존재 — DEF Drive 그리드 또는 계층 CSV 필요)'
-                : `평균 ${drv.meanDriveX.toFixed(1)}x (D4+ ${drv.meanD4PlusPct}%) — 뚜렷한 고구동 핫스팟이 없습니다.`),
+          title: `고구동 전력 분석 (핫스팟 ${hs.length} · 범인 모듈 ${sortedModules.length})`,
+          summary: `${drv.summaryLine}${topMod ? ` · 최상위 모듈 ${topMod.shortName}(기여 ${topMod.d4SharePct}% · D4+ ${topMod.d4PlusPct}%${topMod.powerMw !== null ? ` · ${topMod.powerMw}mW` : ''} · ${topMod.verdictLabel})` : ''}`,
           rows: hs.map(h => ({
             rank: h.rank,
             module: h.modulePath || '',
             score: h.scoreLabel,
+            d4_area_density_pct: h.d4AreaDensityPct,
+            cell_util_pct: h.cellUtilPct,
             mean_x: h.meanX,
             d4_plus_pct: h.d4PlusPct,
             d8_plus_pct: h.d8PlusPct,
-            sub1x_pct: h.sub1xPct,
             lvt_pct: h.lvtPct,
+            module_power_mw: h.modulePowerMw,
             delta_d4_pct: h.deltaD4Pct,
             ratio_to_mean: h.ratioToMean,
             reason: h.reasonTag,
+            action_hint: h.actionHint,
             bbox: h.bboxUm,
           })),
-          focusTargets: hs.map(h => ({
-            label: `#${h.rank} ${h.modulePath ? h.modulePath.split('/').pop() : 'Drive'} ${h.scoreLabel}`,
-            bbox: h.bboxUm,
-            paneId: pane.paneId,
-          })),
+          focusTargets: hs.length > 0
+            ? hs.map(h => ({
+                label: `#${h.rank} ${h.modulePath ? h.modulePath.split('/').pop() : 'Drive'} ${h.scoreLabel}`,
+                bbox: h.bboxUm,
+                paneId: pane.paneId,
+              }))
+            : sortedModules
+                .filter(m => m.bboxUm !== null)
+                .slice(0, topN)
+                .map((m, idx) => ({
+                  label: `#${idx + 1} ${m.shortName} (기여 ${m.d4SharePct}%)`,
+                  bbox: m.bboxUm!,
+                  paneId: pane.paneId,
+                })),
           rawData: {
             sourceDetail: drv.sourceDetail,
+            summaryLine: drv.summaryLine,
             meanDriveX: drv.meanDriveX,
             meanD4PlusPct: drv.meanD4PlusPct,
             meanD8PlusPct: drv.meanD8PlusPct,
+            meanD4AreaDensityPct: drv.meanD4AreaDensityPct,
+            peakD4AreaDensityPct: drv.peakD4AreaDensityPct,
+            clockBreakdown: drv.hasClockSplit
+              ? {
+                  meanAllD4PlusPct: drv.meanAllD4PlusPct,
+                  meanLogicD4PlusPct: drv.meanLogicD4PlusPct,
+                  clockD4ImpactPct: drv.clockD4ImpactPct,
+                }
+              : null,
+            powerSummary: drv.hasPowerData
+              ? {
+                  totalPowerMw: drv.totalPowerMw,
+                  dynamicPowerMw: drv.dynamicPowerMw,
+                  leakagePowerMw: drv.leakagePowerMw,
+                }
+              : null,
+            top3D4SharePct: drv.top3D4SharePct,
             crossCounts: drv.crossCounts,
             hotspots: hs,
-            moduleRankings: drv.moduleRankings.slice(0, 5),
+            moduleRankings: sortedModules,
           },
         }
       }

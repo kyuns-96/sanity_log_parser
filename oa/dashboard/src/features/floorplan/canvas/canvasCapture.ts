@@ -907,13 +907,15 @@ export async function captureFloorplanCanvasSnapshot(
                   ? `목표 ${formatVtPct(vt.targetLvtPct)}% · 초과 ${vt.overBins} · 근접 ${vt.nearBins} · L ${vt.meanLvtRegPct}+${vt.meanLvtLlpPct}% · R ${vt.meanRvtRegPct}+${vt.meanRvtLlpPct}% · H ${vt.meanHvtRegPct}+${vt.meanHvtLlpPct}%`
                   : `목표 ${formatVtPct(vt.targetLvtPct)}% · 초과 ${vt.overBins} · 근접 ${vt.nearBins} · LVT 최대 ${densityMapResult.peakPct}% · 평균 L${vt.meanLvtPct}%/R${vt.meanRvtPct}%/H${vt.meanHvtPct}%`)
             : drv && drvMeta
-              ? (drv.focusBucket === 'mean'
+              ? (drv.focusBucket === 'all'
+                  ? `D4+ 밀도 최대 ${drv.peakD4AreaDensityPct}% · D4+ ${drv.meanD4PlusPct}%${drv.meanD8PlusPct !== null ? ` (D8+ ${drv.meanD8PlusPct}%)` : ''} · 평균 ${drv.meanDriveX.toFixed(1)}x${drv.hasClockSplit && drv.meanLogicD4PlusPct !== null ? ` · Logic ${drv.meanLogicD4PlusPct}%` : ''}${drv.totalPowerMw !== null ? ` · Power ${drv.totalPowerMw}mW` : ''}`
+                  : drv.focusBucket === 'mean'
                   ? `평균 ${drv.meanDriveX.toFixed(1)}x · 최대 ${drv.peakDriveX.toFixed(1)}x · D4+ ${drv.meanD4PlusPct}%${drv.meanD8PlusPct !== null ? ` · D8+ ${drv.meanD8PlusPct}%` : ''}`
                   : drv.focusBucket === 'lvt_x_drive'
-                    ? `병목 ${drv.crossCounts.bottleneck} · 버퍼/클럭 ${drv.crossCounts.bufferClock} · LVT≥${drv.lvtCrossCutPct ?? 25}% × D4+≥${drv.driveCrossCutPct}%`
+                    ? `이중병목 ${drv.crossCounts.bottleneck} · 버퍼/클럭 ${drv.crossCounts.bufferClock} · LVT≥${drv.lvtCrossCutPct ?? 25}% × D4+≥${drv.driveCrossCutPct}%`
                     : drv.focusBucket === 'delta'
                       ? `최대 증가 +${drv.maxIncDeltaD4Pct ?? 0}%p · 최대 감소 ${drv.maxDecDeltaD4Pct ?? 0}%p · 평균 Δ ${(drv.meanDeltaD4Pct ?? 0) >= 0 ? '+' : ''}${drv.meanDeltaD4Pct ?? 0}%p`
-                      : `${drvMeta.peakLabel} ${densityMapResult.peakPct}% · 평균 ${drv.meanDriveX.toFixed(1)}x · Sub1x ${drv.meanSub1xPct}% / D1~3 ${drv.meanD1d3Pct}% / D4+ ${drv.meanD4PlusPct}%${drv.meanD8PlusPct !== null ? ` / D8+ ${drv.meanD8PlusPct}%` : ''}`)
+                      : `${drvMeta.peakLabel} ${densityMapResult.peakPct}% · 평균 ${drv.meanDriveX.toFixed(1)}x · D4+ ${drv.meanD4PlusPct}%${drv.meanD8PlusPct !== null ? ` / D8+ ${drv.meanD8PlusPct}%` : ''}`)
               : `최대 ${densityMapResult.peakPct}% · 평균 ${densityMapResult.meanPct}%`
           ctx.fillText(summaryText, cx + 4, cy)
         }

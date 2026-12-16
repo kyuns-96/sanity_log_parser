@@ -138,6 +138,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       has_drive_d8_data: hasDriveD8Data(sc, focusedPane?.metrics),
       has_drive_clock_split: hasDriveClockSplitData(sc),
       has_drive_delta: hasDriveDeltaData(sc, host.detail?.compare_scene),
+      has_power_data: Boolean(focusedPane?.metrics?.has_power || focusedPane?.metrics?.root?.power?.total_mw != null),
       has_metrics: Boolean(focusedPane?.metrics),
       has_compare_scene: Boolean(host.detail?.compare_scene),
       macro_count: sc?.macros.length || 0,

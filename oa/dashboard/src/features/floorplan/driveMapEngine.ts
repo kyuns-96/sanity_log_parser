@@ -1,18 +1,25 @@
 /**
- * Enhanced Drive Strength Map engine for Floorplan Review.
+ * Power-Oriented Drive Strength Triage & Spatial Heatmap Engine for Floorplan Review.
+ *
+ * Core engineering principle: High Drive Strength (D4+ / D8+) is a physical proxy for
+ * dynamic/IR power load ONLY when combined with local cell density, Clock-vs-Logic split,
+ * module silicon area impact, LVT leakage overlap, and actual Power CSV (when attached).
  *
  * Provides:
- * - Multiple perceptual views (`all`, `mean` (weighted average Drive X), `d4_plus`,
- *   `d8_plus` (ultra-high drive >=8x), `sub1x`, `d1_d3`, `lvt_x_drive` (2x2 Timing Stress),
- *   `delta` (step/version D4+ delta %p))
- * - Block-mean relative contrast scaling (`relativeScale`) so sparse blocks don't wash out
- * - Optional Clock-cell exclusion (`excludeClock`) when DEF `logic_d4_plus` / `logic_d8_plus` grids exist
- * - Automatic spatial Top-5 hotspot clustering with module matching & diagnostic tags
- * - Per-module Drive Strength ranking (from Area CSV or spatial DEF grid sampling)
- * - O(1) cursor hover detail sampling (`sampleDriveDetailAtUm`)
+ * - Default `'all'` Power-Load Thermal view (`Cell Util × (D4~D7 + 1.85×D8+)`): low-drive
+ *   regions stay transparent so the floorplan stays legible and sparse empty channels never
+ *   create false red hotspots.
+ * - Focused views: `d4_plus` (pure ratio %), `d8_plus` (ultra-high EM/IR), `lvt_x_drive`
+ *   (2×2 Leakage × Dynamic stress), `delta` (step/version upsizing %p), plus legacy/AI
+ *   views (`mean`, `sub1x`, `d1_d3`).
+ * - Exact Clock vs Logic D4+ split quantification (`meanAllD4PlusPct` vs `meanLogicD4PlusPct`).
+ * - Impact-weighted per-module Drive × Power × LVT triage rankings (eliminating tiny
+ *   wrapper noise and exposing `고전력·고구동` vs `저토글(여유)` vs `토글·누설` vs `이중병목`).
+ * - Real-density spatial Top-5 hotspot clustering with actionable floorplan hints.
+ * - O(1) cursor hover detail sampling (`sampleDriveDetailAtUm`).
  */
 
-import type { FloorplanMetricsData, FloorplanScene } from './floorplanApi'
+import type { FloorplanMetricsData, FloorplanPpaContext, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 import type { ComputedDensityMap } from './densityMap'
 import {
@@ -31,6 +38,72 @@ export type DriveFocusBucket =
   | 'd8_plus'
   | 'lvt_x_drive'
   | 'delta'
+
+export type DriveModuleSortMode = 'impact' | 'power' | 'ratio'
+
+export type DrivePowerVerdict =
+  | 'hotspot'
+  | 'bottleneck'
+  | 'em_ir'
+  | 'regression'
+  | 'buffer_clock'
+  | 'low_toggle'
+  | 'leak_or_toggle'
+  | 'normal'
+
+export const DRIVE_POWER_VERDICT_META: Record<
+  DrivePowerVerdict,
+  { label: string; shortLabel: string; desc: string; tone: 'hot' | 'warn' | 'info' | 'muted' }
+> = {
+  hotspot: {
+    label: '고전력·고구동',
+    shortLabel: '전력집중',
+    desc: '실제 Power와 고구동(D4+)이 동시 집중 — 다운사이징·배치 단축 최우선 대상',
+    tone: 'hot',
+  },
+  bottleneck: {
+    label: '이중병목',
+    shortLabel: '이중병목',
+    desc: '고LVT(누설) + 고Drive(동적) 중복 — 타이밍 경로 단축·셀 분산 검토',
+    tone: 'hot',
+  },
+  em_ir: {
+    label: 'IR·D8+주의',
+    shortLabel: 'IR·D8+',
+    desc: '초고구동(≥8x) 밀집 — 피크 전류·IR-drop·고팬아웃 버퍼 점검',
+    tone: 'hot',
+  },
+  regression: {
+    label: '업사이즈↑',
+    shortLabel: '급증↑',
+    desc: '기준 대비 전력·고구동 급증 — 이전 단계 대비 타이밍/배치 변화 점검',
+    tone: 'hot',
+  },
+  buffer_clock: {
+    label: '버퍼·클럭',
+    shortLabel: '버퍼·클럭',
+    desc: '저LVT + 고Drive — 장거리 배선 버퍼 또는 클럭 스파인 가능성 (Clock 제외로 확인)',
+    tone: 'warn',
+  },
+  low_toggle: {
+    label: '저토글(여유)',
+    shortLabel: '저토글',
+    desc: '고구동 셀은 많으나 실제 Power 비중 낮음 — 스위칭 적어 최적화 후순위',
+    tone: 'info',
+  },
+  leak_or_toggle: {
+    label: '토글·누설',
+    shortLabel: '토글·누설',
+    desc: 'Drive 비중은 낮으나 실제 Power 높음 — 클럭/토글율·LVT 누설 쪽 점검',
+    tone: 'warn',
+  },
+  normal: {
+    label: '정상',
+    shortLabel: '정상',
+    desc: '특이 과구동·전력 이상 없음',
+    tone: 'muted',
+  },
+}
 
 export interface DriveFocusMeta {
   bucket: DriveFocusBucket
@@ -56,14 +129,19 @@ export interface DriveHotspotCluster {
   d1d3Pct: number
   d4PlusPct: number
   d8PlusPct: number | null
+  cellUtilPct: number
+  d4AreaDensityPct: number
+  powerLoadPct: number
   meanX: number
   lvtPct: number | null
   deltaD4Pct: number | null
+  modulePowerMw: number | null
   ratioToMean: number
   scoreLabel: string
   modulePath: string | null
   moduleTopBins: [string, number][]
   reasonTag: string
+  actionHint: string
   severity: 'high' | 'warn' | 'info'
 }
 
@@ -76,6 +154,16 @@ export interface DriveModuleRanking {
   d8PlusPct: number | null
   meanX: number
   logicArea?: number
+  d4AreaUm2: number
+  d4SharePct: number
+  lvtPct: number | null
+  powerMw: number | null
+  powerSharePct: number | null
+  powerDeltaMw: number | null
+  powerDeltaPct: number | null
+  verdict: DrivePowerVerdict
+  verdictLabel: string
+  actionHint: string
   topBins: [string, number][]
   cxUm: number | null
   cyUm: number | null
@@ -89,6 +177,10 @@ export interface DriveBreakdownSummary {
   d1d3Grid: Float32Array
   d4PlusGrid: Float32Array
   d8PlusGrid?: Float32Array
+  /** Per-bin std-cell utilization [0, 1] and physical D4+ die-area density (util × d4Plus). */
+  utilGrid: Float32Array
+  d4AreaDensityGrid: Float32Array
+  powerLoadGrid: Float32Array
   meanXGrid: Float32Array
   lvtGrid?: Float32Array
   deltaD4Grid?: Float32Array
@@ -98,6 +190,14 @@ export interface DriveBreakdownSummary {
   meanD1d3Pct: number
   meanD4PlusPct: number
   meanD8PlusPct: number | null
+  /** Block-wide All-cells D4+% vs Logic-only (Clock excluded) D4+% when clock split data exists. */
+  meanAllD4PlusPct: number | null
+  meanLogicD4PlusPct: number | null
+  clockD4ImpactPct: number | null
+  meanPowerLoadPct: number
+  peakPowerLoadPct: number
+  meanD4AreaDensityPct: number
+  peakD4AreaDensityPct: number
   peakSub1xPct: number
   peakD1d3Pct: number
   peakD4PlusPct: number
@@ -111,6 +211,11 @@ export interface DriveBreakdownSummary {
   meanDeltaD4Pct: number | null
   maxIncDeltaD4Pct: number | null
   maxDecDeltaD4Pct: number | null
+  totalPowerMw: number | null
+  dynamicPowerMw: number | null
+  leakagePowerMw: number | null
+  top3D4SharePct: number | null
+  summaryLine: string
   focusBucket: DriveFocusBucket
   minPct: number
   relativeScale: boolean
@@ -120,6 +225,7 @@ export interface DriveBreakdownSummary {
   hasClockSplit: boolean
   hasLvtData: boolean
   hasDeltaData: boolean
+  hasPowerData: boolean
   sourceDetail: 'def_drive_grid' | 'csv_hierarchy' | 'csv_root_uniform'
   dynamicTicks: string[]
   meanMarkerPct: number | null
@@ -128,6 +234,7 @@ export interface DriveBreakdownSummary {
   moduleIndexGrid: Int16Array
   modulePaths: string[]
   moduleBinsByPath: Record<string, [string, number][]>
+  modulePowerByPath: Record<string, { mw: number; sharePct: number | null }>
 }
 
 export interface DriveHoverDetail {
@@ -136,6 +243,9 @@ export interface DriveHoverDetail {
   d4Plus: number
   d4ToD7: number
   d8Plus: number | null
+  cellUtilPct: number
+  d4AreaDensityPct: number
+  powerLoadPct: number
   meanX: number
   deltaFromMeanPct: number
   ratioToMean: number
@@ -143,8 +253,11 @@ export interface DriveHoverDetail {
   crossQuadrant: 0 | 1 | 2 | 3 | 4
   deltaD4Pct: number | null
   modulePath: string | null
+  modulePowerMw: number | null
+  modulePowerSharePct: number | null
   moduleTopBins: [string, number][]
   reasonLabel: string
+  actionHint: string
   xUm: number
   yUm: number
 }
@@ -183,13 +296,16 @@ export interface DriveComputeOptions {
   excludeClock?: boolean
   compareScene?: FloorplanScene | null
   vtTargetLvtPct?: number | null
+  ppaContext?: FloorplanPpaContext | null
 }
 
-/** Cool Sub-1x (emerald) -> D1~D3 (blue) spectrum for low-D4+ regions in unified Drive view. */
-const DRIVE_COOL_STOPS: [number, number, number, number][] = [
-  [0.0, 16, 185, 129],  // Sub-1x emerald (#10b981)
-  [0.5, 6, 182, 212],   // cyan (#06b6d4)
-  [1.0, 37, 99, 235],   // D1~D3 blue (#2563eb)
+/** Thermal infrared ramp for default High-Drive Power-Load view (transparent low-drive -> warm amber -> hot crimson). */
+const DRIVE_POWER_THERMAL_STOPS: [number, number, number, number][] = [
+  [0.0, 254, 240, 138], // pale amber-yellow (#fef08a)
+  [0.24, 250, 204, 21], // amber-yellow (#facc15)
+  [0.50, 249, 115, 22], // vivid orange (#f97316)
+  [0.76, 220, 38, 38],  // hot red (#dc2626)
+  [1.0, 136, 19, 55],   // deep crimson (#881337)
 ]
 
 /** Hot D4+ high-drive ramp (yellow -> amber -> orange -> red -> crimson). */
@@ -219,18 +335,6 @@ const DRIVE_MEAN_X_STOPS: [number, number, number, number][] = [
   [0.68, 249, 115, 22], // orange-500 (#f97316)
   [0.86, 239, 68, 68],  // red-500 (#ef4444)
   [1.0, 153, 27, 27],   // red-800 (#991b1b)
-]
-
-/** Unified Drive legend ramp (cool Sub-1x/D1~D3 context -> hot D4+ emphasis). */
-const DRIVE_UNIFIED_LEGEND_STOPS: [number, number, number, number][] = [
-  [0.0, 16, 185, 129],  // Sub-1x emerald
-  [0.14, 6, 182, 212],  // cyan
-  [0.28, 37, 99, 235],  // D1~D3 blue
-  [0.44, 250, 204, 21], // D4+ yellow
-  [0.60, 245, 158, 11], // D4+ amber
-  [0.74, 249, 115, 22], // D4+ orange
-  [0.88, 239, 68, 68],  // D4+ red
-  [1.0, 185, 28, 28],   // D4+ deep crimson
 ]
 
 /** Focused Sub-1x (<D1) emerald-teal ramp. */
@@ -264,9 +368,9 @@ const DRIVE_DELTA_STOPS: [number, number, number, number][] = [
 export const DRIVE_CROSS_QUADRANTS = [
   {
     id: 4 as const,
-    short: '병목',
+    short: '이중병목',
     label: '고LVT + 고Drive',
-    desc: '타이밍 병목 · 전력/IR 집중',
+    desc: '동적+누설 전력 · 타이밍 병목',
     color: '#e11d48',
     rgb: [225, 29, 72] as const,
   },
@@ -282,7 +386,7 @@ export const DRIVE_CROSS_QUADRANTS = [
     id: 2 as const,
     short: 'LVT 의존',
     label: '고LVT + 저Drive',
-    desc: 'Upsize 여지 또는 밀도 제약',
+    desc: '누설 우세 · Upsize 여지',
     color: '#7c3aed',
     rgb: [124, 58, 237] as const,
   },
@@ -290,19 +394,17 @@ export const DRIVE_CROSS_QUADRANTS = [
     id: 1 as const,
     short: '정상',
     label: '저LVT + 저Drive',
-    desc: '여유 구역',
+    desc: '여유 구역 (배경 투명)',
     color: '#0d9488',
     rgb: [13, 148, 136] as const,
   },
 ] as const
 
-/** Primary modes shown as pills in the Drive HUD. */
+/** Power-focused primary modes shown as pills in the Drive HUD (legacy buckets remain supported via AI/presets). */
 export const DRIVE_FOCUS_ORDER: readonly DriveFocusBucket[] = [
   'all',
-  'mean',
   'd4_plus',
   'd8_plus',
-  'sub1x',
   'lvt_x_drive',
   'delta',
 ]
@@ -310,16 +412,16 @@ export const DRIVE_FOCUS_ORDER: readonly DriveFocusBucket[] = [
 export const DRIVE_FOCUS_META: Record<DriveFocusBucket, DriveFocusMeta> = {
   all: {
     bucket: 'all',
-    label: '통합',
-    shortLabel: 'Drive Strength',
-    filterLabel: 'D4+ 필터',
-    ticks: ['Sub-1x', 'D1~D3', 'D4+ 15%', '30%', '55%+'],
-    gradientCss: 'linear-gradient(90deg, #10b981 0%, #06b6d4 14%, #2563eb 28%, #facc15 44%, #f59e0b 60%, #f97316 74%, #ef4444 88%, #b91c1c 100%)',
-    stops: DRIVE_UNIFIED_LEGEND_STOPS,
-    thresholds: [0, 15, 25, 40],
-    defaultHotspotPct: 25,
-    hotspotPrefix: 'D4+',
-    peakLabel: 'D4+ 최대',
+    label: '전력밀도',
+    shortLabel: '고구동 전력밀도',
+    filterLabel: '밀도 필터',
+    ticks: ['저구동(투명)', '6%', '14%', '22%', '32%+'],
+    gradientCss: 'linear-gradient(90deg, rgba(254,240,138,0.18) 0%, #fef08a 14%, #facc15 34%, #f97316 58%, #dc2626 80%, #881337 100%)',
+    stops: DRIVE_POWER_THERMAL_STOPS,
+    thresholds: [0, 10, 18, 28],
+    defaultHotspotPct: 16,
+    hotspotPrefix: '고밀도',
+    peakLabel: 'D4+ 밀도 최대',
     unit: '%',
   },
   mean: {
@@ -366,8 +468,8 @@ export const DRIVE_FOCUS_META: Record<DriveFocusBucket, DriveFocusMeta> = {
   },
   d4_plus: {
     bucket: 'd4_plus',
-    label: 'D4+',
-    shortLabel: 'Drive · D4+',
+    label: 'D4+비율',
+    shortLabel: 'Drive · D4+ 비율',
     filterLabel: 'D4+ 필터',
     ticks: ['0%', '15%', '25%', '40%', '55%+'],
     gradientCss: 'linear-gradient(90deg, #fde047 0%, #facc15 20%, #f59e0b 44%, #f97316 66%, #ef4444 85%, #b91c1c 100%)',
@@ -380,7 +482,7 @@ export const DRIVE_FOCUS_META: Record<DriveFocusBucket, DriveFocusMeta> = {
   },
   d8_plus: {
     bucket: 'd8_plus',
-    label: 'D8+',
+    label: 'D8+초고',
     shortLabel: 'Drive · D8+ 초고구동',
     filterLabel: 'D8+ 필터',
     ticks: ['0%', '5%', '10%', '18%', '25%+'],
@@ -587,6 +689,8 @@ export function hasDriveDeltaData(
 interface ScaleParams {
   hotStart: number
   hotCeiling: number
+  powerFloor: number
+  powerCeiling: number
   meanLowX: number
   meanHighX: number
   singleLow: number
@@ -611,24 +715,28 @@ function buildDynamicScaleParams(
   meanD8: number,
   meanX: number,
   meanLvt: number,
+  meanPowerLoad: number,
   p95D4: number,
   p95D8: number,
   p95Sub1x: number,
   p95D1d3: number,
   p95MeanX: number,
+  p95PowerLoad: number,
   vtTargetLvtPct?: number | null,
 ): ScaleParams {
   const lvtCut = (typeof vtTargetLvtPct === 'number' && Number.isFinite(vtTargetLvtPct) && vtTargetLvtPct >= 1)
     ? vtTargetLvtPct / 100
     : Math.max(0.18, Math.min(0.50, meanLvt * 1.15))
   const driveCut = relativeScale
-    ? Math.max(0.10, Math.min(0.42, meanD4 * 1.25))
+    ? Math.max(0.12, Math.min(0.42, meanD4 * 1.25))
     : 0.20
 
   if (!relativeScale) {
     return {
       hotStart: 0.12,
       hotCeiling: 0.55,
+      powerFloor: 0.06,
+      powerCeiling: 0.36,
       meanLowX: 0.8,
       meanHighX: 5.0,
       singleLow: focusBucket === 'd1_d3' ? 0.20 : 0.0,
@@ -638,9 +746,11 @@ function buildDynamicScaleParams(
     }
   }
 
-  // Relative (block-mean / P95 adaptive) scaling so sparse blocks pop with clear visual contrast
-  const hotStart = Math.max(0.05, Math.min(0.32, meanD4 * 1.12))
-  const hotCeiling = Math.max(hotStart + 0.12, Math.min(0.75, Math.max(p95D4 * 1.08, meanD4 * 2.4)))
+  // Hybrid adaptive scaling with physical floors so clean low-power blocks stay calm instead of hallucinating red fires
+  const hotStart = Math.max(0.08, Math.min(0.32, meanD4 * 1.12))
+  const hotCeiling = Math.max(hotStart + 0.16, Math.min(0.75, Math.max(0.26, p95D4 * 1.08, meanD4 * 2.4)))
+  const powerFloor = Math.max(0.05, Math.min(0.16, meanPowerLoad * 0.95))
+  const powerCeiling = Math.max(powerFloor + 0.14, Math.min(0.65, Math.max(0.24, p95PowerLoad * 1.10, meanPowerLoad * 2.4)))
   const meanLowX = Math.max(0.5, Math.min(meanX * 0.65, 1.4))
   const meanHighX = Math.max(meanLowX + 1.2, Math.min(10.0, Math.max(p95MeanX * 1.08, meanX * 1.95)))
 
@@ -652,14 +762,16 @@ function buildDynamicScaleParams(
     singleLow = Math.max(0.10, Math.min(0.55, meanD1d3 * 0.55))
     singleHigh = Math.max(singleLow + 0.25, Math.min(0.98, p95D1d3 * 1.04))
   } else if (focusBucket === 'd8_plus') {
-    singleHigh = Math.max(0.08, Math.min(0.45, Math.max(p95D8 * 1.12, meanD8 * 2.6)))
+    singleHigh = Math.max(0.10, Math.min(0.45, Math.max(p95D8 * 1.12, meanD8 * 2.6)))
   } else {
-    singleHigh = Math.max(0.18, Math.min(0.75, Math.max(p95D4 * 1.1, meanD4 * 2.4)))
+    singleHigh = Math.max(0.22, Math.min(0.75, Math.max(p95D4 * 1.1, meanD4 * 2.4)))
   }
 
   return {
     hotStart,
     hotCeiling,
+    powerFloor,
+    powerCeiling,
     meanLowX,
     meanHighX,
     singleLow,
@@ -678,6 +790,11 @@ function classifyCrossQuadrant(lvt: number, d4: number, lvtCut: number, driveCut
   return 1
 }
 
+function computeBinPowerLoad(util: number, d4Plus: number, d8Plus: number): number {
+  const u = Math.max(0, Math.min(1, util))
+  return Math.max(0, Math.min(1, u * (Math.max(0, d4Plus) + Math.max(0, d8Plus) * 0.85)))
+}
+
 function mapDrivePixelToRgba(
   sub1x: number,
   d1d3: number,
@@ -686,6 +803,7 @@ function mapDrivePixelToRgba(
   meanX: number,
   lvt: number | null,
   deltaD4Pct: number | null,
+  localUtil: number,
   cellCov: number,
   focusBucket: DriveFocusBucket,
   minPct: number,
@@ -706,10 +824,12 @@ function mapDrivePixelToRgba(
   }
 
   if (focusBucket === 'd8_plus') {
-    if (d8Plus <= 0.002 || (minFrac > 0 && d8Plus + 1e-6 < minFrac)) return [0, 0, 0, 0]
-    const t = Math.max(0, Math.min(1, d8Plus / Math.max(0.05, scale.singleHigh)))
+    if (d8Plus <= 0.005 || (minFrac > 0 && d8Plus + 1e-6 < minFrac)) return [0, 0, 0, 0]
+    const floor = Math.min(0.015, scale.singleHigh * 0.08)
+    if (minFrac <= 0 && d8Plus < floor) return [0, 0, 0, 0]
+    const t = Math.max(0, Math.min(1, (d8Plus - floor) / Math.max(0.05, scale.singleHigh - floor)))
     const [r, g, b] = sampleColorRamp(t, DRIVE_D8_STOPS)
-    const alpha = Math.round(cellCov * (0.48 + 0.48 * Math.pow(t, 0.50)) * 255)
+    const alpha = Math.round(cellCov * (0.36 + 0.60 * Math.pow(t, 0.55)) * 255)
     return [r, g, b, alpha]
   }
 
@@ -731,11 +851,12 @@ function mapDrivePixelToRgba(
   }
 
   if (focusBucket === 'd4_plus') {
-    if (d4Plus <= 0.005 || (minFrac > 0 && d4Plus + 1e-6 < minFrac)) return [0, 0, 0, 0]
-    const floor = Math.min(0.03, scale.singleHigh * 0.08)
+    if (d4Plus <= 0.01 || (minFrac > 0 && d4Plus + 1e-6 < minFrac)) return [0, 0, 0, 0]
+    const floor = Math.max(0.04, Math.min(0.08, scale.singleHigh * 0.14))
+    if (minFrac <= 0 && d4Plus < floor) return [0, 0, 0, 0]
     const t = Math.max(0, Math.min(1, (d4Plus - floor) / Math.max(0.08, scale.singleHigh - floor)))
     const [r, g, b] = sampleColorRamp(t, DRIVE_HIGH_STOPS)
-    const alpha = Math.round(cellCov * (0.48 + 0.48 * Math.pow(t, 0.52)) * 255)
+    const alpha = Math.round(cellCov * (0.34 + 0.60 * Math.pow(t, 0.56)) * 255)
     return [r, g, b, alpha]
   }
 
@@ -759,16 +880,17 @@ function mapDrivePixelToRgba(
       const r = Math.round(lerpNum(250, 234, intensity))
       const g = Math.round(lerpNum(180, 88, intensity))
       const b = Math.round(lerpNum(21, 12, intensity))
-      return [r, g, b, Math.round(cellCov * (0.68 + 0.22 * intensity) * 255)]
+      return [r, g, b, Math.round(cellCov * (0.64 + 0.24 * intensity) * 255)]
     }
     if (quad === 2) {
       const intensity = Math.max(0, Math.min(1, (lvt - scale.lvtCut) / 0.25))
       const r = Math.round(lerpNum(139, 109, intensity))
       const g = Math.round(lerpNum(92, 40, intensity))
       const b = Math.round(lerpNum(246, 217, intensity))
-      return [r, g, b, Math.round(cellCov * (0.56 + 0.22 * intensity) * 255)]
+      return [r, g, b, Math.round(cellCov * (0.46 + 0.24 * intensity) * 255)]
     }
-    return [13, 148, 136, Math.round(cellCov * 0.26 * 255)]
+    // Keep normal quadrant whisper-faint so only real stress zones stand out on the die
+    return [13, 148, 136, Math.round(cellCov * 0.06 * 255)]
   }
 
   if (focusBucket === 'delta') {
@@ -783,27 +905,15 @@ function mapDrivePixelToRgba(
     return [r, g, b, alpha]
   }
 
-  // Unified mode (`all`): crisp Sub-1x / D1~D3 context + adaptive D4+ hotspot emphasis
-  if (minFrac > 0) {
-    if (d4Plus + 1e-6 < minFrac) return [0, 0, 0, 0]
-    const hotT = Math.max(0, Math.min(1, (d4Plus - Math.min(minFrac, scale.hotStart)) / Math.max(0.10, scale.hotCeiling - Math.min(minFrac, scale.hotStart))))
-    const [r, g, b] = sampleColorRamp(hotT, DRIVE_HIGH_STOPS)
-    const alpha = Math.round(cellCov * (0.64 + 0.32 * Math.pow(hotT, 0.50)) * 255)
-    return [r, g, b, alpha]
-  }
-  if (d4Plus < scale.hotStart) {
-    const nonHigh = sub1x + d1d3
-    const subShare = nonHigh > 1e-4 ? Math.max(0, Math.min(1, sub1x / nonHigh)) : 0
-    const coolPos = 1 - Math.max(0, Math.min(1, subShare / 0.38))
-    const [r, g, b] = sampleColorRamp(coolPos, DRIVE_COOL_STOPS)
-    const fadeStart = scale.hotStart * 0.78
-    const coolFade = d4Plus <= fadeStart ? 1 : Math.max(0.72, 1 - ((d4Plus - fadeStart) / Math.max(0.01, scale.hotStart - fadeStart)) * 0.28)
-    const alpha = Math.round(cellCov * 0.48 * coolFade * 255)
-    return [r, g, b, alpha]
-  }
-  const hotT = Math.max(0, Math.min(1, (d4Plus - scale.hotStart) / Math.max(0.08, scale.hotCeiling - scale.hotStart)))
-  const [r, g, b] = sampleColorRamp(hotT, DRIVE_HIGH_STOPS)
-  const alpha = Math.round(cellCov * (0.56 + 0.42 * Math.pow(hotT, 0.52)) * 255)
+  // Default power-load thermal mode (`all`): transparent low-drive background + crisp thermal glow ONLY where
+  // high-drive cells are physically dense (`util × (D4~D7 + 1.85×D8+)`)
+  const load = computeBinPowerLoad(localUtil, d4Plus, d8Plus)
+  const floor = minFrac > 0 ? minFrac : scale.powerFloor
+  if (load + 1e-6 < floor) return [0, 0, 0, 0]
+  const span = Math.max(0.10, scale.powerCeiling - scale.powerFloor)
+  const t = Math.max(0, Math.min(1, (load - scale.powerFloor) / span))
+  const [r, g, b] = sampleColorRamp(t, DRIVE_POWER_THERMAL_STOPS)
+  const alpha = Math.round(cellCov * (0.28 + 0.66 * Math.pow(t, 0.62)) * 255)
   return [r, g, b, alpha]
 }
 
@@ -924,6 +1034,29 @@ function isPointInsideAnyMacro(scene: FloorplanScene, xUm: number, yUm: number):
   return false
 }
 
+function parsePositiveNum(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+function parseFiniteNum(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : null
+}
+
+function extractCsvLvtPct(
+  vth: Record<string, string | number | null | undefined> | null | undefined,
+  parseFinitePct: (raw: unknown) => number | null,
+): number | null {
+  if (!vth) return null
+  const reg = parseFinitePct(vth.vt_lvt_pct)
+  const llp = parseFinitePct(vth.vt_lvt_llp_pct)
+  if (reg === null && llp === null) return null
+  return Math.round(Math.min(100, (reg ?? 0) + (llp ?? 0)) * 10) / 10
+}
+
 function extractDriveHotspots(params: {
   scene: FloorplanScene
   cols: number
@@ -936,6 +1069,8 @@ function extractDriveHotspots(params: {
   d1d3Bins: Float32Array
   d4PlusBins: Float32Array
   d8PlusBins: Float32Array | null
+  d4AreaDensityBins: Float32Array
+  powerLoadBins: Float32Array
   meanXBins: Float32Array
   lvtBins: Float32Array | null
   deltaD4Bins: Float32Array | null
@@ -946,16 +1081,19 @@ function extractDriveHotspots(params: {
   meanSub1x: number
   meanD1d3: number
   meanDriveX: number
+  meanPowerLoad: number
   scale: ScaleParams
   moduleIndexGrid: Int16Array
   modulePaths: string[]
   moduleBinsByPath: Record<string, [string, number][]>
+  modulePowerByPath: Record<string, { mw: number; sharePct: number | null }>
 }): DriveHotspotCluster[] {
   const {
     scene, cols, rows, dieBbox, binUmW, binUmH, focusBucket,
-    sub1xBins, d1d3Bins, d4PlusBins, d8PlusBins, meanXBins, lvtBins, deltaD4Bins, crossQuadBins, utilBins,
-    meanD4Plus, meanD8Plus, meanSub1x, meanD1d3, meanDriveX, scale,
-    moduleIndexGrid, modulePaths, moduleBinsByPath,
+    sub1xBins, d1d3Bins, d4PlusBins, d8PlusBins, d4AreaDensityBins, powerLoadBins,
+    meanXBins, lvtBins, deltaD4Bins, crossQuadBins, utilBins,
+    meanD4Plus, meanD8Plus, meanSub1x, meanD1d3, meanDriveX, meanPowerLoad, scale,
+    moduleIndexGrid, modulePaths, moduleBinsByPath, modulePowerByPath,
   } = params
   const [x0, y0] = dieBbox
   const candidates: { bi: number; bx: number; by: number; score: number }[] = []
@@ -966,6 +1104,8 @@ function extractDriveHotspots(params: {
     for (let bx = 0; bx < cols; bx++) {
       const bi = rowOff + bx
       const util = utilBins ? utilBins[bi] : 1
+      // In default power-load mode, ignore sparse empty channels so 2 stray buffers never trigger false alarms
+      if (focusBucket === 'all' && utilBins && util < 0.14) continue
       if (util < 0.05) continue
       const sv = sub1xBins[bi]
       const mv = d1d3Bins[bi]
@@ -975,40 +1115,53 @@ function extractDriveHotspots(params: {
       if (isPointInsideAnyMacro(scene, cx, cy)) continue
 
       let score = 0
-      if (focusBucket === 'mean') {
+      if (focusBucket === 'all') {
+        const load = powerLoadBins[bi]
+        const minLoad = Math.max(0.08, meanPowerLoad * 1.32)
+        if (load < minLoad) continue
+        const lvtBoost = lvtBins && lvtBins[bi] >= scale.lvtCut ? 1.15 : 1.0
+        score = load * lvtBoost
+      } else if (focusBucket === 'mean') {
         score = meanXBins[bi]
-        if (score < Math.max(1.5, meanDriveX * 1.15)) continue
+        if (score < Math.max(1.8, meanDriveX * 1.18)) continue
       } else if (focusBucket === 'd8_plus') {
         score = d8PlusBins ? d8PlusBins[bi] : 0
-        if (score < Math.max(0.03, meanD8Plus * 1.2)) continue
+        if (score < Math.max(0.04, meanD8Plus * 1.25)) continue
       } else if (focusBucket === 'sub1x') {
         score = sv
-        if (score < Math.max(0.10, meanSub1x * 1.2)) continue
+        if (score < Math.max(0.12, meanSub1x * 1.2)) continue
       } else if (focusBucket === 'd1_d3') {
         score = mv
-        if (score < Math.max(0.40, meanD1d3 * 1.05)) continue
+        if (score < Math.max(0.45, meanD1d3 * 1.05)) continue
       } else if (focusBucket === 'lvt_x_drive') {
         const q = crossQuadBins ? crossQuadBins[bi] : 0
         if (q < 3) continue
         const lv = lvtBins ? lvtBins[bi] : 0
-        score = (q === 4 ? 2.0 : 1.0) + hv + lv * 0.8
+        score = (q === 4 ? 2.0 : 1.0) + hv * Math.max(0.35, util) + lv * 0.8
       } else if (focusBucket === 'delta') {
         const d = deltaD4Bins ? deltaD4Bins[bi] : 0
         if (d < 4) continue
         score = d
       } else {
         score = hv
-        if (score < Math.max(0.08, meanD4Plus * 1.15)) continue
+        if (score < Math.max(0.12, meanD4Plus * 1.2)) continue
       }
       candidates.push({ bi, bx, by, score })
     }
   }
   candidates.sort((a, b) => b.score - a.score)
 
-  const minSep = Math.max(4, Math.round(Math.min(cols, rows) * 0.16))
+  // Connected-component clustering so one contiguous hot plateau becomes ONE clean box & pin (no duplicate overlapping pins)
+  const scoreGrid = new Float32Array(cols * rows)
+  for (const c of candidates) {
+    scoreGrid[c.bi] = c.score
+  }
+  const visited = new Uint8Array(cols * rows)
+  const minSep = Math.max(4, Math.round(Math.min(cols, rows) * 0.14))
   const picked: DriveHotspotCluster[] = []
   for (const c of candidates) {
     if (picked.length >= 5) break
+    if (visited[c.bi]) continue
     let tooClose = false
     for (const p of picked) {
       const pbx = (p.xUm - x0) / binUmW
@@ -1020,101 +1173,138 @@ function extractDriveHotspots(params: {
     }
     if (tooClose) continue
 
-    // Compute compact local neighborhood bbox around peak
+    // Flood-fill contiguous hot plateau around peak (>= 72% of peak score)
+    const cutScore = c.score * 0.72
+    const queue: number[] = [c.bi]
+    visited[c.bi] = 1
     let minBx = c.bx
     let maxBx = c.bx
     let minBy = c.by
     let maxBy = c.by
-    const cutScore = c.score * 0.72
-    for (let dy = -2; dy <= 2; dy++) {
-      const ny = c.by + dy
-      if (ny < 0 || ny >= rows) continue
-      for (let dx = -2; dx <= 2; dx++) {
-        const nx = c.bx + dx
-        if (nx < 0 || nx >= cols) continue
-        const nbi = ny * cols + nx
-        const ns = focusBucket === 'mean'
-          ? meanXBins[nbi]
-          : focusBucket === 'd8_plus'
-            ? (d8PlusBins ? d8PlusBins[nbi] : 0)
-            : focusBucket === 'sub1x'
-              ? sub1xBins[nbi]
-              : focusBucket === 'd1_d3'
-                ? d1d3Bins[nbi]
-                : focusBucket === 'delta'
-                  ? (deltaD4Bins ? deltaD4Bins[nbi] : 0)
-                  : d4PlusBins[nbi]
-        if (ns >= cutScore || (dx === 0 && dy === 0)) {
-          if (nx < minBx) minBx = nx
-          if (nx > maxBx) maxBx = nx
-          if (ny < minBy) minBy = ny
-          if (ny > maxBy) maxBy = ny
+    let sumX = 0
+    let sumY = 0
+    let sumW = 0
+    const maxClusterBins = Math.max(64, Math.round(cols * rows * 0.18))
+    let head = 0
+    while (head < queue.length && queue.length < maxClusterBins) {
+      const cur = queue[head++]
+      const cyi = Math.floor(cur / cols)
+      const cxi = cur - cyi * cols
+      const w = Math.max(0.01, scoreGrid[cur])
+      sumX += (cxi + 0.5) * w
+      sumY += (cyi + 0.5) * w
+      sumW += w
+      if (cxi < minBx) minBx = cxi
+      if (cxi > maxBx) maxBx = cxi
+      if (cyi < minBy) minBy = cyi
+      if (cyi > maxBy) maxBy = cyi
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = cyi + dy
+        if (ny < 0 || ny >= rows) continue
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue
+          const nx = cxi + dx
+          if (nx < 0 || nx >= cols) continue
+          const nbi = ny * cols + nx
+          if (visited[nbi]) continue
+          if (scoreGrid[nbi] >= cutScore) {
+            visited[nbi] = 1
+            queue.push(nbi)
+          }
         }
       }
     }
+    // Also mark a small halo around the cluster bbox so secondary edge pixels don't spawn a duplicate pin
+    for (let ny = Math.max(0, minBy - 2); ny <= Math.min(rows - 1, maxBy + 2); ny++) {
+      for (let nx = Math.max(0, minBx - 2); nx <= Math.min(cols - 1, maxBx + 2); nx++) {
+        visited[ny * cols + nx] = 1
+      }
+    }
+    const centerBx = sumW > 0 ? sumX / sumW : (c.bx + 0.5)
+    const centerBy = sumW > 0 ? sumY / sumW : (c.by + 0.5)
 
     const bi = c.bi
     const sub1xPct = Math.round(sub1xBins[bi] * 100)
     const d1d3Pct = Math.round(d1d3Bins[bi] * 100)
     const d4PlusPct = Math.round(d4PlusBins[bi] * 100)
     const d8PlusPct = d8PlusBins ? Math.round(d8PlusBins[bi] * 100) : null
+    const cellUtilPct = Math.round((utilBins ? utilBins[bi] : 1) * 100)
+    const d4AreaDensityPct = Math.round(d4AreaDensityBins[bi] * 100)
+    const powerLoadPct = Math.round(powerLoadBins[bi] * 100)
     const meanX = Math.round(meanXBins[bi] * 10) / 10
     const lvtPct = lvtBins ? Math.round(lvtBins[bi] * 100) : null
     const deltaD4Pct = deltaD4Bins ? Math.round(deltaD4Bins[bi]) : null
-    const baseMean = focusBucket === 'mean'
-      ? Math.max(0.5, meanDriveX)
-      : focusBucket === 'd8_plus'
-        ? Math.max(0.01, meanD8Plus)
-        : focusBucket === 'sub1x'
-          ? Math.max(0.02, meanSub1x)
-          : Math.max(0.02, meanD4Plus)
-    const activeVal = focusBucket === 'mean'
-      ? meanXBins[bi]
-      : focusBucket === 'd8_plus'
-        ? (d8PlusBins ? d8PlusBins[bi] : 0)
-        : focusBucket === 'sub1x'
-          ? sub1xBins[bi]
-          : d4PlusBins[bi]
+    const baseMean = focusBucket === 'all'
+      ? Math.max(0.02, meanPowerLoad)
+      : focusBucket === 'mean'
+        ? Math.max(0.5, meanDriveX)
+        : focusBucket === 'd8_plus'
+          ? Math.max(0.01, meanD8Plus)
+          : focusBucket === 'sub1x'
+            ? Math.max(0.02, meanSub1x)
+            : Math.max(0.02, meanD4Plus)
+    const activeVal = focusBucket === 'all'
+      ? powerLoadBins[bi]
+      : focusBucket === 'mean'
+        ? meanXBins[bi]
+        : focusBucket === 'd8_plus'
+          ? (d8PlusBins ? d8PlusBins[bi] : 0)
+          : focusBucket === 'sub1x'
+            ? sub1xBins[bi]
+            : d4PlusBins[bi]
     const ratioToMean = Math.round((activeVal / baseMean) * 10) / 10
 
     const mIdx = moduleIndexGrid[bi]
     const modulePath = mIdx >= 0 ? modulePaths[mIdx] : null
     const moduleTopBins = modulePath ? (moduleBinsByPath[modulePath] || []) : []
+    const modulePowerMw = modulePath && modulePowerByPath[modulePath] ? modulePowerByPath[modulePath].mw : null
 
-    let scoreLabel = `D4+ ${d4PlusPct}%`
-    if (focusBucket === 'mean') scoreLabel = `${meanX.toFixed(1)}x`
+    let scoreLabel = `밀도 ${d4AreaDensityPct}%`
+    if (focusBucket === 'd4_plus') scoreLabel = `D4+ ${d4PlusPct}%`
+    else if (focusBucket === 'mean') scoreLabel = `${meanX.toFixed(1)}x`
     else if (focusBucket === 'd8_plus') scoreLabel = `D8+ ${d8PlusPct ?? 0}%`
     else if (focusBucket === 'sub1x') scoreLabel = `Sub-1x ${sub1xPct}%`
     else if (focusBucket === 'd1_d3') scoreLabel = `D1~3 ${d1d3Pct}%`
     else if (focusBucket === 'delta') scoreLabel = `${(deltaD4Pct ?? 0) >= 0 ? '+' : ''}${deltaD4Pct ?? 0}%p`
     else if (focusBucket === 'lvt_x_drive') scoreLabel = `L${lvtPct ?? 0}% · D4+ ${d4PlusPct}%`
 
-    let reasonTag = `평균 대비 ${ratioToMean.toFixed(1)}×`
+    let reasonTag = `고구동 밀집 (셀 ${cellUtilPct}% × D4+ ${d4PlusPct}%)`
+    let actionHint = '고구동 집중 구역 — 다운사이징·경로 길이 점검'
     let severity: 'high' | 'warn' | 'info' = 'warn'
     if (focusBucket === 'delta' && deltaD4Pct !== null && deltaD4Pct >= 5) {
       reasonTag = `이전 단계 대비 D4+ +${deltaD4Pct}%p 급증`
+      actionHint = '단계 전환 시 upsize 급증 — 타이밍/배치 회귀 확인'
       severity = deltaD4Pct >= 10 ? 'high' : 'warn'
     } else if (lvtPct !== null && lvtPct >= Math.round(scale.lvtCut * 100) && d4PlusPct >= Math.round(scale.driveCut * 100)) {
-      reasonTag = `타이밍 병목 의심 (LVT ${lvtPct}% + D4+ ${d4PlusPct}%)`
+      reasonTag = `이중병목 (LVT ${lvtPct}% + D4+ ${d4PlusPct}%)`
+      actionHint = '동적+누설 이중 부담 — 경로 단축·셀 분산 검토'
       severity = 'high'
     } else if (d8PlusPct !== null && d8PlusPct >= 8) {
-      reasonTag = `초고구동 밀집 (D8+ ${d8PlusPct}% · 평균 ${meanX.toFixed(1)}x)`
+      reasonTag = `초고구동 IR 주의 (D8+ ${d8PlusPct}% · 셀 ${cellUtilPct}%)`
+      actionHint = '피크 전류/IR-drop 위험 — PG·고팬아웃 버퍼링 점검'
+      severity = 'high'
+    } else if (d4AreaDensityPct >= 20 && cellUtilPct >= 60) {
+      reasonTag = `고밀도 동적전력 집중 (셀 ${cellUtilPct}% × D4+ ${d4PlusPct}%)`
+      actionHint = '단위 면적당 고구동 셀 밀집 — 다운사이징·전력망 우선 점검'
       severity = 'high'
     } else if (lvtPct !== null && lvtPct < Math.round(scale.lvtCut * 100) && d4PlusPct >= Math.round(scale.driveCut * 100)) {
-      reasonTag = `장거리 버퍼링 · 클럭 스파인 의심`
+      reasonTag = `장거리 버퍼 · 클럭 스파인 (셀 ${cellUtilPct}%)`
+      actionHint = 'Clock 제외 토글로 로직 버퍼 여부 확인 · 매크로 우회 점검'
       severity = 'warn'
     } else if (focusBucket === 'sub1x') {
       reasonTag = `저구동 집중 (Sub-1x ${sub1xPct}% · 평균 ${ratioToMean.toFixed(1)}×)`
+      actionHint = '저전력 소구동 밀집 구역 — Slew/Transition 여유만 확인'
       severity = 'info'
-    } else if (ratioToMean >= 1.8) {
-      reasonTag = `고구동 집중 (평균의 ${ratioToMean.toFixed(1)}× · ${meanX.toFixed(1)}x)`
+    } else if (d4AreaDensityPct >= 16 || ratioToMean >= 1.8) {
+      reasonTag = `고밀도 전력 집중 (셀 ${cellUtilPct}% × D4+ ${d4PlusPct}%)`
+      actionHint = '실제 고구동 실면적 밀집 — 전력/IR 우선 점검 구역'
       severity = 'high'
     }
 
     picked.push({
       rank: picked.length + 1,
-      xUm: Math.round((x0 + (c.bx + 0.5) * binUmW) * 10) / 10,
-      yUm: Math.round((y0 + (c.by + 0.5) * binUmH) * 10) / 10,
+      xUm: Math.round((x0 + centerBx * binUmW) * 10) / 10,
+      yUm: Math.round((y0 + centerBy * binUmH) * 10) / 10,
       bboxUm: [
         Math.round((x0 + minBx * binUmW) * 10) / 10,
         Math.round((y0 + minBy * binUmH) * 10) / 10,
@@ -1125,19 +1315,52 @@ function extractDriveHotspots(params: {
       d1d3Pct,
       d4PlusPct,
       d8PlusPct,
+      cellUtilPct,
+      d4AreaDensityPct,
+      powerLoadPct,
       meanX,
       lvtPct,
       deltaD4Pct,
+      modulePowerMw,
       ratioToMean,
       scoreLabel,
       modulePath,
       moduleTopBins,
       reasonTag,
+      actionHint,
       severity,
     })
   }
 
   return picked
+}
+
+export function sortDriveModuleRankings(
+  rankings: readonly DriveModuleRanking[],
+  sortMode: DriveModuleSortMode,
+): DriveModuleRanking[] {
+  const copy = [...rankings]
+  if (sortMode === 'power') {
+    copy.sort((a, b) =>
+      (b.powerMw ?? -1) - (a.powerMw ?? -1)
+      || b.d4AreaUm2 - a.d4AreaUm2
+      || b.d4PlusPct - a.d4PlusPct,
+    )
+  } else if (sortMode === 'ratio') {
+    copy.sort((a, b) =>
+      b.d4PlusPct - a.d4PlusPct
+      || (b.d8PlusPct ?? -1) - (a.d8PlusPct ?? -1)
+      || b.d4AreaUm2 - a.d4AreaUm2,
+    )
+  } else {
+    // 'impact' (default): actual high-drive silicon area contribution, avoiding tiny glue-cell wrappers
+    copy.sort((a, b) =>
+      b.d4AreaUm2 - a.d4AreaUm2
+      || (b.powerMw ?? -1) - (a.powerMw ?? -1)
+      || b.d4PlusPct - a.d4PlusPct,
+    )
+  }
+  return copy
 }
 
 export function computeDriveModuleRankings(
@@ -1152,6 +1375,11 @@ export function computeDriveModuleRankings(
   cols: number,
   rows: number,
   parseFinitePct: (raw: unknown) => number | null,
+  extra?: {
+    lvtBins?: Float32Array | null
+    ppaContext?: FloorplanPpaContext | null
+    vtTargetLvtPct?: number | null
+  },
 ): DriveModuleRanking[] {
   const regionByPath = new Map<string, FloorplanScene['module_regions'][number]>()
   const regionByLower = new Map<string, FloorplanScene['module_regions'][number]>()
@@ -1162,34 +1390,94 @@ export function computeDriveModuleRankings(
     regionByLower.set(clean.toLowerCase(), mr)
   }
 
+  const rootPrefix = (metrics?.root_path || '').replace(/^\/+|\/+$/g, '')
+  const stripRoot = (rawPath: string) => {
+    const clean = rawPath.replace(/^\/+|\/+$/g, '')
+    if (rootPrefix && clean.startsWith(`${rootPrefix}/`)) {
+      return clean.slice(rootPrefix.length + 1)
+    }
+    return clean
+  }
+
   const findRegion = (rawPath: string) => {
     const clean = rawPath.replace(/^\/+|\/+$/g, '')
     if (regionByPath.has(clean)) return regionByPath.get(clean)!
     if (regionByLower.has(clean.toLowerCase())) return regionByLower.get(clean.toLowerCase())!
-    const rootPrefix = (metrics?.root_path || '').replace(/^\/+|\/+$/g, '')
-    if (rootPrefix && clean.startsWith(`${rootPrefix}/`)) {
-      const stripped = clean.slice(rootPrefix.length + 1)
+    const stripped = stripRoot(clean)
+    if (stripped !== clean) {
       if (regionByPath.has(stripped)) return regionByPath.get(stripped)!
       if (regionByLower.has(stripped.toLowerCase())) return regionByLower.get(stripped.toLowerCase())!
     }
     return null
   }
 
-  const rowsOut: DriveModuleRanking[] = []
+  // Optional PPA power-delta lookup by normalized path
+  const deltaByLower = new Map<string, { mw: number | null; pct: number | null }>()
+  for (const d of extra?.ppaContext?.per_hier_deltas || []) {
+    const k = stripRoot(d.path || '').toLowerCase()
+    if (!k) continue
+    deltaByLower.set(k, {
+      mw: parseFiniteNum(d.power_delta_mw),
+      pct: parseFiniteNum(d.power_delta_pct),
+    })
+  }
 
-  // Path 1: Area/Power CSV instances (exact per-hierarchy Drive metrics + fine bins)
+  const rootRich = extractCsvDriveRich(metrics?.root?.drive, parseFinitePct)
+  const rootLogicArea = parsePositiveNum(metrics?.root?.area?.logic_area)
+    ?? parsePositiveNum(metrics?.root?.area?.total_area)
+    ?? parsePositiveNum(scene.stats?.std_cell_area_um2)
+    ?? 0
+  const rootPowerMw = parsePositiveNum(metrics?.root?.power?.total_mw)
+    ?? parsePositiveNum(metrics?.root?.power?.logic_mw)
+    ?? 0
+  const rootLvtPct = extractCsvLvtPct(metrics?.root?.vth, parseFinitePct)
+  const lvtCutPct = (typeof extra?.vtTargetLvtPct === 'number' && Number.isFinite(extra.vtTargetLvtPct) && extra.vtTargetLvtPct >= 1)
+    ? extra.vtTargetLvtPct
+    : Math.max(20, Math.min(50, (rootLvtPct ?? 25) * 1.15))
+
+  interface RawModuleRow {
+    path: string
+    shortName: string
+    sub1xPct: number
+    d1d3Pct: number
+    d4PlusPct: number
+    d8PlusPct: number | null
+    meanX: number
+    logicArea: number
+    d4AreaUm2: number
+    lvtPct: number | null
+    powerMw: number | null
+    powerDeltaMw: number | null
+    powerDeltaPct: number | null
+    topBins: [string, number][]
+    cxUm: number | null
+    cyUm: number | null
+    bboxUm: [number, number, number, number] | null
+    source: 'csv' | 'def_spatial'
+  }
+
+  const rawRows: RawModuleRow[] = []
+
+  // Path 1: Area/Power CSV instances (exact per-hierarchy Drive + Power + LVT metrics)
   const instances = metrics?.instances || []
   for (const inst of instances) {
     if (inst.depth === 0) continue
     const rich = extractCsvDriveRich(inst.drive, parseFinitePct)
     if (!rich) continue
-    const logicArea = Number(inst.area?.logic_area ?? inst.area?.total_area ?? 0)
     const mr = findRegion(inst.path)
+    const logicArea = parsePositiveNum(inst.area?.logic_area)
+      ?? parsePositiveNum(inst.area?.total_area)
+      ?? (mr && mr.area_um2 > 0 ? mr.area_um2 : 0)
+    const d4AreaUm2 = logicArea * rich.d4Plus
+    const powerMw = parsePositiveNum(inst.power?.total_mw)
+      ?? parsePositiveNum(inst.power?.logic_mw)
+    const lvtPct = extractCsvLvtPct(inst.vth, parseFinitePct)
+    const cleanPath = (mr?.hier_path || stripRoot(inst.path)).replace(/^\/+|\/+$/g, '')
+    const deltaRec = deltaByLower.get(cleanPath.toLowerCase()) ?? deltaByLower.get(stripRoot(inst.path).toLowerCase())
     const bboxUm: [number, number, number, number] | null = mr && mr.p90_x > mr.p10_x && mr.p90_y > mr.p10_y
       ? [mr.p10_x, mr.p10_y, mr.p90_x, mr.p90_y]
       : null
-    const cleanPath = (mr?.hier_path || inst.path).replace(/^\/+|\/+$/g, '')
-    rowsOut.push({
+    rawRows.push({
       path: cleanPath,
       shortName: shortModuleName(cleanPath),
       sub1xPct: Math.round(rich.sub1x * 1000) / 10,
@@ -1197,7 +1485,12 @@ export function computeDriveModuleRankings(
       d4PlusPct: Math.round(rich.d4Plus * 1000) / 10,
       d8PlusPct: rich.d8Plus !== null ? Math.round(rich.d8Plus * 1000) / 10 : null,
       meanX: Math.round(rich.meanX * 100) / 100,
-      logicArea: Number.isFinite(logicArea) && logicArea > 0 ? logicArea : undefined,
+      logicArea,
+      d4AreaUm2,
+      lvtPct,
+      powerMw: powerMw !== null ? Math.round(powerMw * 100) / 100 : null,
+      powerDeltaMw: deltaRec?.mw !== null && deltaRec?.mw !== undefined ? Math.round(deltaRec.mw * 100) / 100 : null,
+      powerDeltaPct: deltaRec?.pct !== null && deltaRec?.pct !== undefined ? Math.round(deltaRec.pct * 10) / 10 : null,
       topBins: rich.topBins,
       cxUm: mr ? mr.cx : null,
       cyUm: mr ? mr.cy : null,
@@ -1206,8 +1499,9 @@ export function computeDriveModuleRankings(
     })
   }
 
-  // Path 2: No CSV instances -> sample DEF spatial Drive grids over scene.module_regions
-  if (rowsOut.length === 0 && sub1xBins && d1d3Bins && d4PlusBins && meanXBins && cols > 0 && rows > 0) {
+  // Path 2: No CSV instances -> sample DEF spatial Drive & LVT grids over scene.module_regions
+  const lvtBins = extra?.lvtBins ?? null
+  if (rawRows.length === 0 && sub1xBins && d1d3Bins && d4PlusBins && meanXBins && cols > 0 && rows > 0) {
     const [x0, y0, x1, y1] = scene.die_bbox
     const dw = Math.max(1e-6, x1 - x0)
     const dh = Math.max(1e-6, y1 - y0)
@@ -1220,6 +1514,7 @@ export function computeDriveModuleRankings(
       let hSum = 0
       let d8Sum = 0
       let xSum = 0
+      let lSum = 0
       if (mr.bins && mr.bins.length > 0) {
         const mg = Math.max(8, mr.bins_grid_size || 32)
         for (const [mx, my, occ] of mr.bins) {
@@ -1233,6 +1528,7 @@ export function computeDriveModuleRankings(
           hSum += d4PlusBins[bi] * occ
           if (d8PlusBins) d8Sum += d8PlusBins[bi] * occ
           xSum += meanXBins[bi] * occ
+          if (lvtBins) lSum += lvtBins[bi] * occ
           wSum += occ
         }
       } else {
@@ -1245,22 +1541,31 @@ export function computeDriveModuleRankings(
           hSum = d4PlusBins[bi]
           if (d8PlusBins) d8Sum = d8PlusBins[bi]
           xSum = meanXBins[bi]
+          if (lvtBins) lSum = lvtBins[bi]
           wSum = 1
         }
       }
       if (wSum <= 0) continue
+      const hFrac = hSum / wSum
+      const modArea = mr.area_um2 > 0 ? mr.area_um2 : Math.max(1, mr.cell_count || 1)
+      const deltaRec = deltaByLower.get(clean.toLowerCase())
       const bboxUm: [number, number, number, number] | null = mr.p90_x > mr.p10_x && mr.p90_y > mr.p10_y
         ? [mr.p10_x, mr.p10_y, mr.p90_x, mr.p90_y]
         : null
-      rowsOut.push({
+      rawRows.push({
         path: clean,
         shortName: shortModuleName(clean),
         sub1xPct: Math.round((sSum / wSum) * 1000) / 10,
         d1d3Pct: Math.round((mSum / wSum) * 1000) / 10,
-        d4PlusPct: Math.round((hSum / wSum) * 1000) / 10,
+        d4PlusPct: Math.round(hFrac * 1000) / 10,
         d8PlusPct: d8PlusBins ? Math.round((d8Sum / wSum) * 1000) / 10 : null,
         meanX: Math.round((xSum / wSum) * 100) / 100,
-        logicArea: mr.area_um2 > 0 ? mr.area_um2 : undefined,
+        logicArea: modArea,
+        d4AreaUm2: modArea * hFrac,
+        lvtPct: lvtBins ? Math.round((lSum / wSum) * 1000) / 10 : null,
+        powerMw: null,
+        powerDeltaMw: deltaRec?.mw !== null && deltaRec?.mw !== undefined ? Math.round(deltaRec.mw * 100) / 100 : null,
+        powerDeltaPct: deltaRec?.pct !== null && deltaRec?.pct !== undefined ? Math.round(deltaRec.pct * 10) / 10 : null,
         topBins: [],
         cxUm: mr.cx,
         cyUm: mr.cy,
@@ -1270,15 +1575,114 @@ export function computeDriveModuleRankings(
     }
   }
 
-  // Sort by the active metric descending
-  rowsOut.sort((a, b) => {
-    if (focusBucket === 'd8_plus') return (b.d8PlusPct ?? -1) - (a.d8PlusPct ?? -1) || b.d4PlusPct - a.d4PlusPct
-    if (focusBucket === 'sub1x') return b.sub1xPct - a.sub1xPct
-    if (focusBucket === 'mean') return b.meanX - a.meanX || b.d4PlusPct - a.d4PlusPct
-    return b.d4PlusPct - a.d4PlusPct || b.meanX - a.meanX
+  if (rawRows.length === 0) return []
+
+  // Remove pass-through single-child wrapper duplicates (parent has >=94% identical area to a direct child)
+  const filteredRows = rawRows.filter(parent => {
+    if (parent.logicArea <= 0) return true
+    const prefix = `${parent.path}/`
+    return !rawRows.some(
+      child => child.path.startsWith(prefix) && child.logicArea >= parent.logicArea * 0.94,
+    )
+  })
+  const workingRows = filteredRows.length > 0 ? filteredRows : rawRows
+
+  // Compute block-level reference denominators without parent+child double-counting
+  const topDepthRows = workingRows.filter(r => !workingRows.some(other => r.path.startsWith(`${other.path}/`)))
+  const sumTopD4Area = topDepthRows.reduce((acc, r) => acc + r.d4AreaUm2, 0)
+  const sumTopArea = topDepthRows.reduce((acc, r) => acc + r.logicArea, 0)
+  const sumTopPower = topDepthRows.reduce((acc, r) => acc + (r.powerMw ?? 0), 0)
+
+  const blockTotalD4Area = (rootLogicArea > 0 && rootRich && rootRich.d4Plus > 0)
+    ? rootLogicArea * rootRich.d4Plus
+    : (sumTopD4Area > 0 ? sumTopD4Area : workingRows.reduce((m, r) => Math.max(m, r.d4AreaUm2), 1))
+  const blockTotalArea = rootLogicArea > 0 ? rootLogicArea : (sumTopArea > 0 ? sumTopArea : 1)
+  const blockTotalPower = rootPowerMw > 0 ? rootPowerMw : sumTopPower
+  const blockPowerDensity = blockTotalPower > 0 && blockTotalArea > 0 ? blockTotalPower / blockTotalArea : 0
+  const blockMeanD4Pct = rootRich
+    ? rootRich.d4Plus * 100
+    : (sumTopArea > 0 ? (sumTopD4Area / sumTopArea) * 100 : 18)
+
+  const enriched: DriveModuleRanking[] = workingRows.map(r => {
+    const d4SharePct = blockTotalD4Area > 0
+      ? Math.max(0, Math.min(100, Math.round((r.d4AreaUm2 / blockTotalD4Area) * 1000) / 10))
+      : 0
+    const powerSharePct = r.powerMw !== null && blockTotalPower > 0
+      ? Math.max(0, Math.min(100, Math.round((r.powerMw / blockTotalPower) * 1000) / 10))
+      : null
+    const modPowerDensity = r.powerMw !== null && r.logicArea > 0 ? r.powerMw / r.logicArea : 0
+
+    const isTinyImpact = d4SharePct < 2.0 && (powerSharePct === null || powerSharePct < 1.5)
+    const isHighDrive = r.d4PlusPct >= Math.max(15, blockMeanD4Pct * 1.15) || d4SharePct >= 14
+    const isUltraDrive = (r.d8PlusPct ?? 0) >= 6
+    const isHighLvt = r.lvtPct !== null && r.lvtPct >= lvtCutPct
+    const isHighPower = r.powerMw !== null && !isTinyImpact && (
+      (powerSharePct !== null && powerSharePct >= 8)
+      || (blockPowerDensity > 0 && modPowerDensity >= blockPowerDensity * 1.25)
+    )
+    const isLowPower = r.powerMw !== null && (
+      (powerSharePct !== null && powerSharePct < 3)
+      && (isTinyImpact || (blockPowerDensity > 0 && modPowerDensity < blockPowerDensity * 0.75))
+    )
+    const isRegression = !isTinyImpact && (
+      (r.powerDeltaPct !== null && r.powerDeltaPct >= 8)
+      || (r.powerDeltaMw !== null && blockTotalPower > 0 && (r.powerDeltaMw / blockTotalPower) >= 0.03)
+    )
+
+    let verdict: DrivePowerVerdict = 'normal'
+    if (isRegression && isHighDrive) verdict = 'regression'
+    else if (isTinyImpact && isHighDrive) verdict = isLowPower ? 'low_toggle' : 'buffer_clock'
+    else if (isHighDrive && isHighLvt && !isLowPower) verdict = 'bottleneck'
+    else if (isHighDrive && isHighPower) verdict = 'hotspot'
+    else if (isUltraDrive && !isLowPower) verdict = 'em_ir'
+    else if (isHighDrive && isLowPower) verdict = 'low_toggle'
+    else if (!isHighDrive && isHighPower) verdict = 'leak_or_toggle'
+    else if (isHighDrive) verdict = 'buffer_clock'
+
+    const meta = DRIVE_POWER_VERDICT_META[verdict]
+    return {
+      path: r.path,
+      shortName: r.shortName,
+      sub1xPct: r.sub1xPct,
+      d1d3Pct: r.d1d3Pct,
+      d4PlusPct: r.d4PlusPct,
+      d8PlusPct: r.d8PlusPct,
+      meanX: r.meanX,
+      logicArea: r.logicArea > 0 ? Math.round(r.logicArea * 10) / 10 : undefined,
+      d4AreaUm2: Math.round(r.d4AreaUm2 * 10) / 10,
+      d4SharePct,
+      lvtPct: r.lvtPct,
+      powerMw: r.powerMw,
+      powerSharePct,
+      powerDeltaMw: r.powerDeltaMw,
+      powerDeltaPct: r.powerDeltaPct,
+      verdict,
+      verdictLabel: meta.shortLabel,
+      actionHint: meta.desc,
+      topBins: r.topBins,
+      cxUm: r.cxUm,
+      cyUm: r.cyUm,
+      bboxUm: r.bboxUm,
+      source: r.source,
+    }
   })
 
-  return rowsOut.slice(0, 8)
+  // Build candidate union of top Impact + top Power + top Ratio modules so UI sort switcher never loses real culprits
+  const picked = new Map<string, DriveModuleRanking>()
+  const addTop = (list: DriveModuleRanking[], n: number) => {
+    for (const item of list.slice(0, n)) {
+      if (!picked.has(item.path)) picked.set(item.path, item)
+    }
+  }
+  addTop(sortDriveModuleRankings(enriched, 'impact'), 10)
+  if (blockTotalPower > 0) addTop(sortDriveModuleRankings(enriched, 'power'), 8)
+  addTop(sortDriveModuleRankings(enriched, 'ratio'), 6)
+
+  const defaultSort: DriveModuleSortMode =
+    focusBucket === 'd8_plus' || focusBucket === 'sub1x' || focusBucket === 'mean'
+      ? 'ratio'
+      : 'impact'
+  return sortDriveModuleRankings(Array.from(picked.values()), defaultSort).slice(0, 14)
 }
 
 function buildDynamicTicksAndMeanMarker(
@@ -1289,6 +1693,7 @@ function buildDynamicTicksAndMeanMarker(
   meanD4: number,
   meanD8: number,
   meanX: number,
+  meanPowerLoad: number,
 ): { dynamicTicks: string[]; meanMarkerPct: number | null } {
   if (focusBucket === 'lvt_x_drive') {
     return { dynamicTicks: DRIVE_FOCUS_META.lvt_x_drive.ticks, meanMarkerPct: null }
@@ -1305,18 +1710,16 @@ function buildDynamicTicksAndMeanMarker(
     return { dynamicTicks: ticks, meanMarkerPct: marker }
   }
   if (focusBucket === 'all') {
-    const hs = Math.round(scale.hotStart * 100)
-    const mid = Math.round(((scale.hotStart + scale.hotCeiling) * 0.5) * 100)
-    const hi = Math.round(scale.hotCeiling * 100)
-    const ticks = ['Sub-1x', 'D1~D3', `D4+ ${hs}%`, `${mid}%`, `${hi}%+`]
-    // Map meanD4 onto unified ramp (cool portion 0..38%, hot portion 38..100%)
-    let marker: number
-    if (meanD4 < scale.hotStart) {
-      marker = Math.round((meanD4 / Math.max(0.01, scale.hotStart)) * 38)
-    } else {
-      marker = Math.round(38 + Math.min(1, (meanD4 - scale.hotStart) / Math.max(0.05, scale.hotCeiling - scale.hotStart)) * 62)
-    }
-    return { dynamicTicks: ticks, meanMarkerPct: Math.max(2, Math.min(98, marker)) }
+    const fl = Math.round(scale.powerFloor * 100)
+    const span = Math.max(0.10, scale.powerCeiling - scale.powerFloor)
+    const t2 = Math.round((scale.powerFloor + span * 0.35) * 100)
+    const t3 = Math.round((scale.powerFloor + span * 0.70) * 100)
+    const hi = Math.round(scale.powerCeiling * 100)
+    const ticks = ['저구동', `${fl}%`, `${t2}%`, `${t3}%`, `${hi}%+`]
+    const marker = meanPowerLoad <= scale.powerFloor
+      ? Math.max(2, Math.round((meanPowerLoad / Math.max(0.01, scale.powerFloor)) * 14))
+      : Math.max(14, Math.min(98, Math.round(14 + ((meanPowerLoad - scale.powerFloor) / span) * 86)))
+    return { dynamicTicks: ticks, meanMarkerPct: marker }
   }
   const lo = scale.singleLow
   const hi = scale.singleHigh
@@ -1745,9 +2148,16 @@ export function computeDriveStrengthMap(
   if (focusBucket === 'lvt_x_drive' && !hasLvtData) focusBucket = 'all'
   if (focusBucket === 'delta' && !hasDeltaData) focusBucket = 'all'
 
-  // Step 3: Aggregate block statistics + P95 percentiles for adaptive contrast scaling
+  // Step 3: Aggregate block statistics + Power Load Density + Clock-vs-Logic split + P95 percentiles
+  const utilGrid = new Float32Array(totalBins)
+  const d4AreaDensityBins = new Float32Array(totalBins)
+  const powerLoadBins = new Float32Array(totalBins)
+
   let peakSub1x = 0, peakD1d3 = 0, peakD4Plus = 0, peakD8Plus = 0, peakMeanX = 0
+  let peakD4AreaDensity = 0, peakPowerLoad = 0
   let sumSub1x = 0, sumD1d3 = 0, sumD4Plus = 0, sumD8Plus = 0, sumMeanX = 0, sumLvt = 0
+  let sumD4AreaDensity = 0, sumPowerLoad = 0, occupiedBins = 0
+  let sumAllD4Raw = 0, sumLogicD4Raw = 0, clockSplitWeight = 0
   let weightTotal = 0
   let sumDeltaD4 = 0, maxIncDelta = 0, maxDecDelta = 0, deltaWeight = 0
   const arrD4: number[] = []
@@ -1755,40 +2165,70 @@ export function computeDriveStrengthMap(
   const arrSub1x: number[] = []
   const arrD1d3: number[] = []
   const arrMeanX: number[] = []
+  const arrPowerLoad: number[] = []
 
-  for (let i = 0; i < totalBins; i++) {
-    const sv = sub1xBins[i]
-    const mv = d1d3Bins[i]
-    const hv = d4PlusBins[i]
-    const d8v = d8PlusBins[i]
-    const mx = meanXBins[i]
-    const util = binUtil ? binUtil[i] : 1
-    if (sv + mv + hv < 0.01) continue
-    if (binUtil && util < 0.04) continue
-    const w = Math.max(0.04, util)
-    if (sv > peakSub1x) peakSub1x = sv
-    if (mv > peakD1d3) peakD1d3 = mv
-    if (hv > peakD4Plus) peakD4Plus = hv
-    if (d8v > peakD8Plus) peakD8Plus = d8v
-    if (mx > peakMeanX) peakMeanX = mx
-    sumSub1x += sv * w
-    sumD1d3 += mv * w
-    sumD4Plus += hv * w
-    sumD8Plus += d8v * w
-    sumMeanX += mx * w
-    if (lvtBins) sumLvt += lvtBins[i] * w
-    weightTotal += w
-    arrD4.push(hv)
-    arrD8.push(d8v)
-    arrSub1x.push(sv)
-    arrD1d3.push(mv)
-    arrMeanX.push(mx)
-    if (deltaD4Bins) {
-      const dd = deltaD4Bins[i]
-      sumDeltaD4 += dd * w
-      deltaWeight += w
-      if (dd > maxIncDelta) maxIncDelta = dd
-      if (dd < maxDecDelta) maxDecDelta = dd
+  for (let by = 0; by < rows; by++) {
+    const ny = (by + 0.5) / rows
+    const rowOff = by * cols
+    for (let bx = 0; bx < cols; bx++) {
+      const nx = (bx + 0.5) / cols
+      const i = rowOff + bx
+      const sv = sub1xBins[i]
+      const mv = d1d3Bins[i]
+      const hv = d4PlusBins[i]
+      const d8v = d8PlusBins[i]
+      const mx = meanXBins[i]
+      const util = binUtil ? Math.max(0, Math.min(1, binUtil[i])) : 1
+      utilGrid[i] = util
+      if (sv + mv + hv < 0.01) continue
+      if (binUtil && util < 0.04) continue
+
+      const d4Dens = util * hv
+      const pLoad = computeBinPowerLoad(util, hv, hasD8Data ? d8v : 0)
+      d4AreaDensityBins[i] = d4Dens
+      powerLoadBins[i] = pLoad
+
+      const w = Math.max(0.04, util)
+      if (sv > peakSub1x) peakSub1x = sv
+      if (mv > peakD1d3) peakD1d3 = mv
+      if (hv > peakD4Plus) peakD4Plus = hv
+      if (d8v > peakD8Plus) peakD8Plus = d8v
+      if (mx > peakMeanX) peakMeanX = mx
+      if (d4Dens > peakD4AreaDensity) peakD4AreaDensity = d4Dens
+      if (pLoad > peakPowerLoad) peakPowerLoad = pLoad
+
+      sumSub1x += sv * w
+      sumD1d3 += mv * w
+      sumD4Plus += hv * w
+      sumD8Plus += d8v * w
+      sumMeanX += mx * w
+      sumD4AreaDensity += d4Dens
+      sumPowerLoad += pLoad
+      occupiedBins += 1
+      if (lvtBins) sumLvt += lvtBins[i] * w
+      weightTotal += w
+      arrD4.push(hv)
+      arrD8.push(d8v)
+      arrSub1x.push(sv)
+      arrD1d3.push(mv)
+      arrMeanX.push(mx)
+      arrPowerLoad.push(pLoad)
+
+      if (hasClockSplit && hasDefDriveGrid && rawD4All && rawLogicD4) {
+        const allD4Val = Math.max(0, Math.min(1, sampleCoarseBilinear(rawD4All, g, nx, ny, coarseDensityRef, 100)))
+        const logicD4Val = Math.max(0, Math.min(1, sampleCoarseBilinear(rawLogicD4, g, nx, ny, coarseDensityRef, 100)))
+        sumAllD4Raw += allD4Val * w
+        sumLogicD4Raw += logicD4Val * w
+        clockSplitWeight += w
+      }
+
+      if (deltaD4Bins) {
+        const dd = deltaD4Bins[i]
+        sumDeltaD4 += dd * w
+        deltaWeight += w
+        if (dd > maxIncDelta) maxIncDelta = dd
+        if (dd < maxDecDelta) maxDecDelta = dd
+      }
     }
   }
 
@@ -1798,6 +2238,13 @@ export function computeDriveStrengthMap(
   const meanD8Plus = weightTotal > 0 ? sumD8Plus / weightTotal : 0
   const meanDriveX = weightTotal > 0 ? sumMeanX / weightTotal : 0
   const meanLvt = weightTotal > 0 && lvtBins ? sumLvt / weightTotal : 0
+  const meanD4AreaDensity = occupiedBins > 0 ? sumD4AreaDensity / occupiedBins : 0
+  const meanPowerLoad = occupiedBins > 0 ? sumPowerLoad / occupiedBins : 0
+  const meanAllD4PlusPct = clockSplitWeight > 0 ? Math.round((sumAllD4Raw / clockSplitWeight) * 1000) / 10 : null
+  const meanLogicD4PlusPct = clockSplitWeight > 0 ? Math.round((sumLogicD4Raw / clockSplitWeight) * 1000) / 10 : null
+  const clockD4ImpactPct = meanAllD4PlusPct !== null && meanLogicD4PlusPct !== null
+    ? Math.max(0, Math.round((meanAllD4PlusPct - meanLogicD4PlusPct) * 10) / 10)
+    : null
 
   const scale = buildDynamicScaleParams(
     focusBucket,
@@ -1808,11 +2255,13 @@ export function computeDriveStrengthMap(
     meanD8Plus,
     meanDriveX,
     meanLvt,
+    meanPowerLoad,
     computePercentile(arrD4, 0.95),
     computePercentile(arrD8, 0.95),
     computePercentile(arrSub1x, 0.95),
     computePercentile(arrD1d3, 0.95),
     computePercentile(arrMeanX, 0.95),
+    computePercentile(arrPowerLoad, 0.95),
     opts.vtTargetLvtPct,
   )
 
@@ -1827,7 +2276,7 @@ export function computeDriveStrengthMap(
     const sv = sub1xBins[i]
     const mv = d1d3Bins[i]
     const hv = d4PlusBins[i]
-    const util = binUtil ? binUtil[i] : 1
+    const util = utilGrid[i]
     if (sv + mv + hv < 0.01 || (binUtil && util < 0.04)) continue
 
     if (crossQuadGrid && lvtBins) {
@@ -1839,7 +2288,9 @@ export function computeDriveStrengthMap(
       else crossCounts.normal += 1
     }
 
-    if (focusBucket === 'lvt_x_drive') {
+    if (focusBucket === 'all') {
+      if (powerLoadBins[i] + 1e-6 >= hotspotCut) hotspotBins += 1
+    } else if (focusBucket === 'lvt_x_drive') {
       if (crossQuadGrid && crossQuadGrid[i] === 4) hotspotBins += 1
     } else if (focusBucket === 'delta') {
       const cutD = minPct > 0 ? minPct : focusMeta.defaultHotspotPct
@@ -1878,13 +2329,14 @@ export function computeDriveStrengthMap(
         const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
         const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
         const bi = by * cols + bx
+        const localUtil = utilGrid[bi]
         const lv = hasDefLvt
           ? Math.min(1, sampleCoarseBilinear(rawVtLvt, g, nx, ny, coarseDensityRef, 100) + sampleCoarseBilinear(rawVtLvtLlp, g, nx, ny, coarseDensityRef, 100))
           : (lvtBins ? lvtBins[bi] : null)
         const dd = hasDeltaData && cmpRawD4
           ? (hv - sampleCoarseBilinear(cmpRawD4, cg, nx, ny, cmpDensityRef, 100)) * 100
           : null
-        return mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, dd, cellCov, focusBucket, minPct, scale)
+        return mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, dd, localUtil, cellCov, focusBucket, minPct, scale)
       },
     )
   } else if (csvHighRes) {
@@ -1908,8 +2360,10 @@ export function computeDriveStrengthMap(
         const mx = Math.max(0.5, Math.min(32, (satX[satRow1 + sx1 + 1] - satX[satRow0 + sx1 + 1] - satX[satRow1 + sx0] + satX[satRow0 + sx0]) * invT))
         const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
         const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
-        const lv = lvtBins ? lvtBins[by * cols + bx] : null
-        return mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, null, cellCov, focusBucket, minPct, scale)
+        const bi = by * cols + bx
+        const localUtil = utilGrid[bi]
+        const lv = lvtBins ? lvtBins[bi] : null
+        return mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, null, localUtil, cellCov, focusBucket, minPct, scale)
       },
     )
   } else {
@@ -1930,6 +2384,7 @@ export function computeDriveStrengthMap(
         meanXBins[bi],
         lvtBins ? lvtBins[bi] : null,
         deltaD4Bins ? deltaD4Bins[bi] : null,
+        utilGrid[bi],
         1.0,
         focusBucket,
         minPct,
@@ -1939,22 +2394,7 @@ export function computeDriveStrengthMap(
   }
   if (!dataUrl) return null
 
-  // Step 6: Extract spatial hotspots Top-5 & per-module rankings
-  const hotspots = sourceDetail === 'csv_root_uniform'
-    ? []
-    : extractDriveHotspots({
-        scene, cols, rows, dieBbox: scene.die_bbox, binUmW, binUmH, focusBucket,
-        sub1xBins, d1d3Bins, d4PlusBins,
-        d8PlusBins: hasD8Data ? d8PlusBins : null,
-        meanXBins,
-        lvtBins,
-        deltaD4Bins,
-        crossQuadBins: crossQuadGrid ?? null,
-        utilBins: binUtil,
-        meanD4Plus, meanD8Plus, meanSub1x, meanD1d3, meanDriveX, scale,
-        moduleIndexGrid, modulePaths, moduleBinsByPath,
-      })
-
+  // Step 6: Per-module Drive × Power × LVT rankings & module Power lookup
   const moduleRankings = computeDriveModuleRankings(
     scene,
     metrics,
@@ -1967,7 +2407,67 @@ export function computeDriveStrengthMap(
     cols,
     rows,
     helpers.parseFinitePct,
+    {
+      lvtBins,
+      ppaContext: opts.ppaContext ?? null,
+      vtTargetLvtPct: opts.vtTargetLvtPct,
+    },
   )
+
+  const totalPowerMw = parsePositiveNum(metrics?.root?.power?.total_mw)
+  const internalMw = parsePositiveNum(metrics?.root?.power?.internal_mw) ?? 0
+  const switchingMw = parsePositiveNum(metrics?.root?.power?.switching_mw) ?? 0
+  const leakagePowerMw = parsePositiveNum(metrics?.root?.power?.leakage_mw)
+  const dynamicPowerMw = (internalMw + switchingMw) > 0
+    ? Math.round((internalMw + switchingMw) * 100) / 100
+    : (totalPowerMw !== null && leakagePowerMw !== null ? Math.max(0, Math.round((totalPowerMw - leakagePowerMw) * 100) / 100) : null)
+  const hasPowerData = Boolean(totalPowerMw !== null || moduleRankings.some(m => m.powerMw !== null))
+
+  const modulePowerByPath: Record<string, { mw: number; sharePct: number | null }> = {}
+  if (metrics?.instances?.length) {
+    const pwrIdx = helpers.buildCsvHierarchyIndex(
+      metrics,
+      inst => {
+        const mw = parsePositiveNum(inst.power?.total_mw) ?? parsePositiveNum(inst.power?.logic_mw)
+        return mw !== null ? Math.round(mw * 100) / 100 : null
+      },
+      null,
+      modulePaths,
+      scene.design_name,
+    )
+    for (const p of modulePaths) {
+      const mw = pwrIdx.lookupStrict(p)
+      if (mw !== null) {
+        modulePowerByPath[p] = {
+          mw,
+          sharePct: totalPowerMw ? Math.round((mw / totalPowerMw) * 1000) / 10 : null,
+        }
+      }
+    }
+  }
+  for (const m of moduleRankings) {
+    if (m.powerMw !== null && !modulePowerByPath[m.path]) {
+      modulePowerByPath[m.path] = { mw: m.powerMw, sharePct: m.powerSharePct }
+    }
+  }
+
+  // Step 7: Extract real-density spatial hotspots Top-5
+  const hotspots = sourceDetail === 'csv_root_uniform'
+    ? []
+    : extractDriveHotspots({
+        scene, cols, rows, dieBbox: scene.die_bbox, binUmW, binUmH, focusBucket,
+        sub1xBins, d1d3Bins, d4PlusBins,
+        d8PlusBins: hasD8Data ? d8PlusBins : null,
+        d4AreaDensityBins,
+        powerLoadBins,
+        meanXBins,
+        lvtBins,
+        deltaD4Bins,
+        crossQuadBins: crossQuadGrid ?? null,
+        utilBins: binUtil,
+        meanD4Plus, meanD8Plus, meanSub1x, meanD1d3, meanDriveX, meanPowerLoad, scale,
+        moduleIndexGrid, modulePaths, moduleBinsByPath, modulePowerByPath,
+      })
 
   const meanSub1xPct = Math.round(meanSub1x * 100)
   const meanD1d3Pct = Math.round(meanD1d3 * 100)
@@ -1977,12 +2477,47 @@ export function computeDriveStrengthMap(
   const peakD1d3Pct = Math.round(peakD1d3 * 100)
   const peakD4PlusPct = Math.round(peakD4Plus * 100)
   const peakD8PlusPct = hasD8Data ? Math.round(peakD8Plus * 100) : null
+  const meanD4AreaDensityPct = Math.round(meanD4AreaDensity * 1000) / 10
+  const peakD4AreaDensityPct = Math.round(peakD4AreaDensity * 100)
+  const meanPowerLoadPct = Math.round(meanPowerLoad * 1000) / 10
+  const peakPowerLoadPct = Math.round(peakPowerLoad * 100)
   const meanDriveXRounded = Math.round(meanDriveX * 100) / 100
   const peakDriveXRounded = Math.round(peakMeanX * 10) / 10
   const meanLvtPct = hasLvtData ? Math.round(meanLvt * 100) : null
   const meanDeltaD4Pct = deltaWeight > 0 ? Math.round((sumDeltaD4 / deltaWeight) * 10) / 10 : null
   const maxIncDeltaD4Pct = deltaWeight > 0 ? Math.round(maxIncDelta) : null
   const maxDecDeltaD4Pct = deltaWeight > 0 ? Math.round(maxDecDelta) : null
+
+  const impactSorted = sortDriveModuleRankings(moduleRankings, 'impact')
+  const top3NonOverlapping: DriveModuleRanking[] = []
+  for (const m of impactSorted) {
+    if (top3NonOverlapping.length >= 3) break
+    if (top3NonOverlapping.some(prev => m.path.startsWith(`${prev.path}/`) || prev.path.startsWith(`${m.path}/`))) continue
+    top3NonOverlapping.push(m)
+  }
+  const top3D4SharePct = top3NonOverlapping.length > 0
+    ? Math.min(100, Math.round(top3NonOverlapping.reduce((acc, m) => acc + m.d4SharePct, 0)))
+    : null
+
+  let summaryLine = '뚜렷한 고구동 전력 밀집 구역 없음 (블록 전반 양호)'
+  if (sourceDetail === 'csv_root_uniform') {
+    summaryLine = '공간 분포 없음 — 블록 전체 평균만 표시 중'
+  } else if (focusBucket === 'delta') {
+    summaryLine = (maxIncDeltaD4Pct ?? 0) >= 5
+      ? `이전 대비 D4+ 최대 +${maxIncDeltaD4Pct}%p 증가 · 핫스팟 ${hotspots.length}곳`
+      : '이전 대비 뚜렷한 고구동 급증 구역 없음'
+  } else if (focusBucket === 'lvt_x_drive') {
+    summaryLine = crossCounts.bottleneck > 0
+      ? `동적+누설 이중병목 ${crossCounts.bottleneck} bin · 버퍼/클럭 ${crossCounts.bufferClock} bin`
+      : '고LVT + 고Drive 이중병목 구역 없음'
+  } else if (hasClockSplit && !useLogicOnly && clockD4ImpactPct !== null && clockD4ImpactPct >= 4) {
+    summaryLine = `전체 D4+ ${meanAllD4PlusPct}% 중 Clock 영향 ~${clockD4ImpactPct}%p (Logic ${meanLogicD4PlusPct}%)`
+  } else if (top3D4SharePct !== null && top3D4SharePct >= 35 && top3NonOverlapping[0]) {
+    summaryLine = `고구동 실면적의 ${top3D4SharePct}%가 상위 ${top3NonOverlapping.length}개 모듈에 집중 (1위 ${top3NonOverlapping[0].shortName})`
+  } else if (hotspots.length > 0) {
+    const h0 = hotspots[0]
+    summaryLine = `1위 ${h0.modulePath ? shortModuleName(h0.modulePath) : '구역'} · ${h0.scoreLabel} (셀 ${h0.cellUtilPct}% × D4+ ${h0.d4PlusPct}%)`
+  }
 
   const { dynamicTicks, meanMarkerPct } = buildDynamicTicksAndMeanMarker(
     focusBucket,
@@ -1992,33 +2527,40 @@ export function computeDriveStrengthMap(
     meanD4Plus,
     meanD8Plus,
     meanDriveX,
+    meanPowerLoad,
   )
 
-  const activeGrid = focusBucket === 'sub1x'
-    ? sub1xBins
-    : focusBucket === 'd1_d3'
-      ? d1d3Bins
-      : focusBucket === 'd8_plus'
-        ? d8PlusBins
-        : d4PlusBins
-  const activePeakPct = focusBucket === 'sub1x'
-    ? peakSub1xPct
-    : focusBucket === 'd1_d3'
-      ? peakD1d3Pct
-      : focusBucket === 'd8_plus'
-        ? (peakD8PlusPct ?? 0)
-        : focusBucket === 'delta'
-          ? (maxIncDeltaD4Pct ?? 0)
-          : focusBucket === 'lvt_x_drive'
-            ? crossCounts.bottleneck
-            : peakD4PlusPct
-  const activeMeanPct = focusBucket === 'sub1x'
-    ? meanSub1xPct
-    : focusBucket === 'd1_d3'
-      ? meanD1d3Pct
-      : focusBucket === 'd8_plus'
-        ? Math.round(meanD8Plus * 100)
-        : meanD4PlusPct
+  const activeGrid = focusBucket === 'all'
+    ? powerLoadBins
+    : focusBucket === 'sub1x'
+      ? sub1xBins
+      : focusBucket === 'd1_d3'
+        ? d1d3Bins
+        : focusBucket === 'd8_plus'
+          ? d8PlusBins
+          : d4PlusBins
+  const activePeakPct = focusBucket === 'all'
+    ? peakD4AreaDensityPct
+    : focusBucket === 'sub1x'
+      ? peakSub1xPct
+      : focusBucket === 'd1_d3'
+        ? peakD1d3Pct
+        : focusBucket === 'd8_plus'
+          ? (peakD8PlusPct ?? 0)
+          : focusBucket === 'delta'
+            ? (maxIncDeltaD4Pct ?? 0)
+            : focusBucket === 'lvt_x_drive'
+              ? crossCounts.bottleneck
+              : peakD4PlusPct
+  const activeMeanPct = focusBucket === 'all'
+    ? Math.round(meanD4AreaDensityPct)
+    : focusBucket === 'sub1x'
+      ? meanSub1xPct
+      : focusBucket === 'd1_d3'
+        ? meanD1d3Pct
+        : focusBucket === 'd8_plus'
+          ? Math.round(meanD8Plus * 100)
+          : meanD4PlusPct
 
   return {
     mode: 'drive_strength',
@@ -2037,6 +2579,9 @@ export function computeDriveStrengthMap(
       d1d3Grid: d1d3Bins,
       d4PlusGrid: d4PlusBins,
       ...(hasD8Data ? { d8PlusGrid: d8PlusBins } : {}),
+      utilGrid,
+      d4AreaDensityGrid: d4AreaDensityBins,
+      powerLoadGrid: powerLoadBins,
       meanXGrid: meanXBins,
       ...(lvtBins ? { lvtGrid: lvtBins } : {}),
       ...(deltaD4Bins ? { deltaD4Grid: deltaD4Bins } : {}),
@@ -2045,6 +2590,13 @@ export function computeDriveStrengthMap(
       meanD1d3Pct,
       meanD4PlusPct,
       meanD8PlusPct,
+      meanAllD4PlusPct,
+      meanLogicD4PlusPct,
+      clockD4ImpactPct,
+      meanPowerLoadPct,
+      peakPowerLoadPct,
+      meanD4AreaDensityPct,
+      peakD4AreaDensityPct,
       peakSub1xPct,
       peakD1d3Pct,
       peakD4PlusPct,
@@ -2058,6 +2610,11 @@ export function computeDriveStrengthMap(
       meanDeltaD4Pct,
       maxIncDeltaD4Pct,
       maxDecDeltaD4Pct,
+      totalPowerMw: totalPowerMw !== null ? Math.round(totalPowerMw * 100) / 100 : null,
+      dynamicPowerMw,
+      leakagePowerMw: leakagePowerMw !== null ? Math.round(leakagePowerMw * 100) / 100 : null,
+      top3D4SharePct,
+      summaryLine,
       focusBucket,
       minPct,
       relativeScale,
@@ -2067,6 +2624,7 @@ export function computeDriveStrengthMap(
       hasClockSplit,
       hasLvtData,
       hasDeltaData,
+      hasPowerData,
       sourceDetail,
       dynamicTicks,
       meanMarkerPct,
@@ -2075,6 +2633,7 @@ export function computeDriveStrengthMap(
       moduleIndexGrid,
       modulePaths,
       moduleBinsByPath,
+      modulePowerByPath,
     },
   }
 }
@@ -2102,6 +2661,9 @@ export function sampleDriveDetailAtUm(
   const d4Plus = Math.round(hv * 100)
   const d8Plus = drv.d8PlusGrid ? Math.min(d4Plus, Math.round(drv.d8PlusGrid[bi] * 100)) : null
   const d4ToD7 = d8Plus !== null ? Math.max(0, d4Plus - d8Plus) : d4Plus
+  const cellUtilPct = Math.round((drv.utilGrid?.[bi] ?? 1) * 100)
+  const d4AreaDensityPct = Math.round((drv.d4AreaDensityGrid?.[bi] ?? hv) * 100)
+  const powerLoadPct = Math.round((drv.powerLoadGrid?.[bi] ?? hv) * 100)
   const meanX = Math.round(drv.meanXGrid[bi] * 10) / 10
   const deltaFromMeanPct = d4Plus - drv.meanD4PlusPct
   const ratioToMean = Math.round((d4Plus / Math.max(1, drv.meanD4PlusPct)) * 10) / 10
@@ -2111,22 +2673,36 @@ export function sampleDriveDetailAtUm(
   const mIdx = drv.moduleIndexGrid[bi]
   const modulePath = mIdx >= 0 ? drv.modulePaths[mIdx] : null
   const moduleTopBins = modulePath ? (drv.moduleBinsByPath[modulePath] || []) : []
+  const modPwr = modulePath ? drv.modulePowerByPath[modulePath] : undefined
+  const modulePowerMw = modPwr ? modPwr.mw : null
+  const modulePowerSharePct = modPwr ? modPwr.sharePct : null
 
-  let reasonLabel = '표준 구동 구간'
+  let reasonLabel = '표준 저전력 구동 구간'
+  let actionHint = '특이 고구동 밀집 없음'
   if (drv.sourceDetail === 'csv_root_uniform') {
     reasonLabel = '블록 전체 평균 표시 중 (공간 분포 없음)'
+    actionHint = 'DEF Drive 재추출 또는 계층 CSV 연결 시 구역별 전력 밀도 표시'
+  } else if (cellUtilPct < 15 && d4Plus >= 20) {
+    reasonLabel = `저밀도 채널 (셀 ${cellUtilPct}% · D4+ 비율만 높음)`
+    actionHint = '실제 고구동 실면적은 작음 — 장거리 버퍼 통과 구간 추정'
   } else if (crossQuadrant === 4) {
-    reasonLabel = '타이밍 병목 · 전력 집중 (고LVT + 고Drive)'
+    reasonLabel = '동적+누설 이중병목 (고LVT + 고Drive)'
+    actionHint = '타이밍·전력 동시 집중 — 배치 거리 단축 및 셀 분산 검토'
+  } else if (d8Plus !== null && d8Plus >= 8 && cellUtilPct >= 20) {
+    reasonLabel = `초고구동 IR·전력 집중 (D8+ ${d8Plus}% · 셀 ${cellUtilPct}%)`
+    actionHint = '피크 전류 집중 구역 — PG/IR 및 고팬아웃 버퍼링 점검'
+  } else if (d4AreaDensityPct >= 18) {
+    reasonLabel = `고구동 전력 밀집 (실밀도 ${d4AreaDensityPct}% = 셀 ${cellUtilPct}% × D4+ ${d4Plus}%)`
+    actionHint = '단위 면적당 고구동 셀 밀집 — 다운사이징·전력망 최우선 점검'
   } else if (crossQuadrant === 3) {
-    reasonLabel = '장거리 버퍼링 · 클럭 스파인 (저LVT + 고Drive)'
+    reasonLabel = '장거리 버퍼 · 클럭 스파인 (저LVT + 고Drive)'
+    actionHint = 'Clock 제외 토글로 순수 로직 버퍼 여부 확인'
   } else if (crossQuadrant === 2) {
-    reasonLabel = 'LVT 의존 구간 (Upsize 여지 / 밀도 제약)'
-  } else if (d8Plus !== null && d8Plus >= 8) {
-    reasonLabel = `초고구동 밀집 (D8+ ${d8Plus}%)`
-  } else if (ratioToMean >= 1.5 && d4Plus >= 12) {
-    reasonLabel = `고구동 집중 (평균의 ${ratioToMean.toFixed(1)}×)`
+    reasonLabel = 'LVT 누설 우세 (고LVT + 저Drive)'
+    actionHint = 'Drive보다 누설(LVT) 비중이 큰 구역'
   } else if (sub1x >= 20) {
-    reasonLabel = '저구동(Sub-1x) 밀집 구역'
+    reasonLabel = '저구동(Sub-1x) 저전력 구간'
+    actionHint = '전력 부담 낮음 — Slew/Transition 여유만 확인'
   }
 
   return {
@@ -2135,6 +2711,9 @@ export function sampleDriveDetailAtUm(
     d4Plus,
     d4ToD7,
     d8Plus,
+    cellUtilPct,
+    d4AreaDensityPct,
+    powerLoadPct,
     meanX,
     deltaFromMeanPct,
     ratioToMean,
@@ -2142,8 +2721,11 @@ export function sampleDriveDetailAtUm(
     crossQuadrant,
     deltaD4Pct,
     modulePath,
+    modulePowerMw,
+    modulePowerSharePct,
     moduleTopBins,
     reasonLabel,
+    actionHint,
     xUm,
     yUm,
   }
