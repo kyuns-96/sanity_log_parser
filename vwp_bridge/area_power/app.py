@@ -9,7 +9,7 @@ import logging
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -48,17 +48,20 @@ from vwp_bridge.area_power.circuit_ingest import (
 from vwp_bridge.area_power.floorplan_ingest import (
     FloorplanAttachmentInput,
     FloorplanCasBatchInput,
+    FloorplanCasFetchInput,
     FloorplanCasMissingInput,
     FloorplanCellNamePackInput,
     FloorplanCellPackInput,
     FloorplanCtsPackInput,
     FloorplanIngestInput,
+    FloorplanNetRouteAnchorsInput,
     FloorplanNetRoutePackInput,
     FloorplanPinPackInput,
     FloorplanPmkPackInput,
     FloorplanRoutingPackInput,
     FloorplanScanPackInput,
     check_missing_floorplan_cas_chunks,
+    fetch_floorplan_cas_digest_batch,
     ingest_floorplan,
     ingest_floorplan_attachment,
     ingest_floorplan_cas_chunks_batch,
@@ -70,6 +73,7 @@ from vwp_bridge.area_power.floorplan_ingest import (
     ingest_floorplan_pmk_pack,
     ingest_floorplan_routing_pack,
     ingest_floorplan_scan_pack,
+    list_floorplan_net_route_anchors,
 )
 from vwp_bridge.area_power.ingest import ingest_upload
 from vwp_bridge.area_power.worker import ProcessingWorker
@@ -404,6 +408,7 @@ def create_app(settings=None, db=None) -> FastAPI:
 
     for path, name, model_cls, handler, invalid_msg, too_large_msg, too_large_code, status_code, inc_actor in (
         ("/api/area-power/floorplans/chunks/missing", "check_floorplan_cas_chunks_missing", FloorplanCasMissingInput, check_missing_floorplan_cas_chunks, "CAS missing-chunks metadata is invalid.", "CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
+        ("/api/area-power/floorplans/net-route-anchors", "list_floorplan_net_route_anchors", FloorplanNetRouteAnchorsInput, list_floorplan_net_route_anchors, "Net-route overlay anchor metadata is invalid.", "Anchor request exceeds 1 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/circuit/chunks/missing", "check_circuit_cas_chunks_missing", CircuitCasMissingInput, check_missing_circuit_cas_chunks, "Circuit CAS missing-chunks metadata is invalid.", "Circuit CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/timing/chunks/missing", "check_timing_cas_chunks_missing", TimingCasMissingInput, check_missing_timing_cas_chunks, "Timing CAS missing-chunks metadata is invalid.", "Timing CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/timing/summary", "upload_timing_summary", TimingSummaryIngestInput, ingest_timing_summary, "Timing summary payload is invalid.", "Timing summary exceeds the size limit.", "file_too_large", 201, True),
@@ -419,5 +424,17 @@ def create_app(settings=None, db=None) -> FastAPI:
             status_code=status_code,
             include_actor=inc_actor,
         )
+
+    @app.post("/api/area-power/floorplans/chunks/fetch")
+    async def fetch_floorplan_cas_chunks(request: Request) -> Response:
+        raw = await request.body()
+        if len(raw) > _METADATA_LIMIT:
+            raise DomainError("CAS fetch request exceeds limit.", code="payload_too_large", status_code=413)
+        try:
+            parsed = FloorplanCasFetchInput.model_validate(loads(raw.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("CAS fetch metadata is invalid.", code="invalid_metadata", status_code=422) from exc
+        batch_bytes = await run_in_threadpool(fetch_floorplan_cas_digest_batch, db, settings, parsed)
+        return Response(content=batch_bytes, media_type="application/octet-stream")
 
     return app

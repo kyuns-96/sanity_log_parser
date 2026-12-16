@@ -49,7 +49,10 @@ from common.floorplan import (
     CasChunkWriteItem,
     FloorplanScene,
     NET_ROUTE_ARTIFACT_TYPE_CHUNK,
+    NET_ROUTE_ARTIFACT_TYPE_DIGEST,
     NET_ROUTE_ARTIFACT_TYPE_INDEX,
+    NET_ROUTE_ARTIFACT_TYPE_TOMBSTONE,
+    NET_ROUTE_MAX_OVERLAY_DEPTH,
     NET_ROUTE_PACK_FORMAT_VERSION,
     PIN_ARTIFACT_TYPE_INDEX,
     PIN_ARTIFACT_TYPE_PART,
@@ -67,12 +70,14 @@ from common.floorplan import (
     decode_cts_index_artifact,
     decode_index_artifact,
     decode_net_route_index_artifact,
+    decode_net_route_tombstone_artifact,
     decode_pin_index_artifact,
     decode_pmk_index_artifact,
     decode_routing_index_artifact,
     decode_scan_index_artifact,
     find_cas_artifact_parts,
     find_existing_cas_chunks,
+    pack_cas_chunk_batch,
     prune_unreferenced_cas_chunks,
     put_cas_chunks_batch,
     reject_raw_def_or_lef,
@@ -86,6 +91,12 @@ from common.floorplan import (
     unpack_pmk_frame,
     unpack_routing_frame,
     unpack_scan_frame,
+    validate_net_route_digest_artifact,
+)
+from common.floorplan.cas_chunk_store import read_cas_chunk_bytes
+from common.area_power.atlas_bindings import (
+    active_area_catalog_rows,
+    resolve_area_only_project_and_block,
 )
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     TEMP_RECORD_TYPE,
@@ -269,6 +280,17 @@ class FloorplanNetRoutePackInput(_VersionScopeBase):
     chunk_count: int = Field(ge=0, le=100_000)
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
     format_version: Literal[1] = NET_ROUTE_PACK_FORMAT_VERSION
+    digest_shas: list[str] = Field(default_factory=list, max_length=64)
+
+
+class FloorplanNetRouteAnchorsInput(_VersionScopeBase):
+    includes_clock_nets: bool = False
+    max_depth: int = Field(default=NET_ROUTE_MAX_OVERLAY_DEPTH, ge=1, le=8)
+
+
+class FloorplanCasFetchInput(_VersionScopeBase):
+    pack_family: Literal["net_route"] = "net_route"
+    sha256s: list[str] = Field(min_length=1, max_length=64)
 
 
 def is_net_route_pack_enabled() -> bool:
@@ -1769,9 +1791,15 @@ def ingest_floorplan_cas_chunks_batch(
         codec_code = 1
         if body.pack_family == "net_route":
             _, atype, codec_code, _ = unpack_net_route_frame(chunk_payload)
-            if atype != NET_ROUTE_ARTIFACT_TYPE_CHUNK:
+            if atype == NET_ROUTE_ARTIFACT_TYPE_CHUNK:
+                pass
+            elif atype == NET_ROUTE_ARTIFACT_TYPE_TOMBSTONE:
+                decode_net_route_tombstone_artifact(chunk_payload)
+            elif atype == NET_ROUTE_ARTIFACT_TYPE_DIGEST:
+                validate_net_route_digest_artifact(chunk_payload)
+            else:
                 raise DomainError(
-                    "CAS net_route batch entry is not a DAFPNET1 chunk artifact.",
+                    "CAS net_route batch entry is not a valid DAFPNET1 chunk/tombstone/digest artifact.",
                     code="invalid_net_route_pack",
                     status_code=422,
                 )
@@ -1899,21 +1927,52 @@ def ingest_floorplan_net_route_pack(
 
         schema = settings.db_schema
         chunk_shas = [c.sha256 for c in parsed_index.chunks]
+        clean_digest_shas = list(
+            dict.fromkeys(s.strip().lower() for s in (body.digest_shas or []) if isinstance(s, str) and len(s.strip()) == 64)
+        )
+        required_shas: list[str] = list(chunk_shas)
+        if parsed_index.overlay is not None:
+            required_shas.append(parsed_index.overlay.parent_index_sha256)
+            required_shas.append(parsed_index.overlay.base_index_sha256)
+            if parsed_index.overlay.tombstone_sha256:
+                required_shas.append(parsed_index.overlay.tombstone_sha256)
+        required_shas.extend(clean_digest_shas)
+        required_unique = list(dict.fromkeys(required_shas))
         cas_backend, existing_chunks = find_existing_cas_chunks(
             conn,
             schema,
             project_id=scope["native_project_id"],
             block_id=scope["native_block_id"],
             pack_family="net_route",
-            sha256_hexes=chunk_shas,
+            sha256_hexes=required_unique,
         )
-        missing_shas = [h for h in chunk_shas if h not in existing_chunks]
+        missing_shas = [h for h in required_unique if h not in existing_chunks]
         if missing_shas:
             raise DomainError(
-                f"Net-route pack is missing {len(missing_shas)} CAS chunk(s); upload missing chunks via /chunks/batch first.",
+                f"Net-route pack is missing {len(missing_shas)} CAS artifact(s); upload missing chunks/tombstones/digests via /chunks/batch first.",
                 code="net_route_pack_incomplete",
                 status_code=409,
             )
+
+        # Idempotently mirror this immutable index frame into CAS so child ECO overlays stay intact
+        # even if this fp_version record is later re-uploaded or deleted.
+        put_cas_chunks_batch(
+            conn,
+            schema,
+            project_id=scope["native_project_id"],
+            block_id=scope["native_block_id"],
+            area_project_id=scope["area_project_id"],
+            pack_family="net_route",
+            items=[
+                CasChunkWriteItem(
+                    sha256_hex=actual_sha,
+                    chunk_bytes=raw_bytes,
+                    codec=1,
+                    raw_byte_length=len(raw_bytes),
+                )
+            ],
+            actor=actor,
+        )
 
         tbl_exists_row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
         table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
@@ -1956,18 +2015,26 @@ def ingest_floorplan_net_route_pack(
         )
 
         t = parsed_index.totals
+        ov = parsed_index.overlay
+        ov_depth = int(ov.depth) if ov is not None else 0
+        tomb_bytes_len = int(ov.tombstone_byte_length) if ov is not None else 0
+        own_net_cnt = int(ov.own_net_count) if ov is not None else int(t.net_count)
         net_route_pack_summary = {
             "pack_id": body.pack_id,
             "format_version": parsed_index.format_version,
             "design_stage": stage,
             "index_artifact_id": str(art["id"]),
+            "index_sha256": actual_sha,
             "cas_backend": cas_backend,
             "source_tool": parsed_index.source_tool,
             "includes_clock_nets": parsed_index.includes_clock_nets,
+            "die_bbox_um": list(parsed_index.die_bbox_um),
+            "dbu_per_micron": float(parsed_index.dbu_per_micron),
             "metal_layers": parsed_index.metal_layers,
             "ndr_rule_count": len(parsed_index.ndr_rules),
             "chunk_count": t.chunk_count,
             "net_count": t.net_count,
+            "own_net_count": own_net_cnt,
             "segment_count": t.segment_count,
             "via_total_count": t.via_total_count,
             "via_exception_count": t.via_exception_count,
@@ -1975,9 +2042,17 @@ def ingest_floorplan_net_route_pack(
             "taper_exception_count": t.taper_exception_count,
             "compressed_chunk_bytes": t.compressed_chunk_bytes,
             "uncompressed_chunk_bytes": t.uncompressed_chunk_bytes,
+            "tombstone_bytes": tomb_bytes_len,
             "index_bytes": len(raw_bytes),
-            "total_bytes": len(raw_bytes) + t.compressed_chunk_bytes,
+            "total_bytes": len(raw_bytes) + t.compressed_chunk_bytes + tomb_bytes_len,
             "total_wirelength_um": t.total_wirelength_um,
+            "overlay_depth": ov_depth,
+            "parent_index_sha256": ov.parent_index_sha256 if ov is not None else None,
+            "base_index_sha256": ov.base_index_sha256 if ov is not None else actual_sha,
+            "tombstone_sha256": ov.tombstone_sha256 if ov is not None else None,
+            "ancestor_layer_net_counts": list(ov.ancestor_layer_net_counts) if ov is not None else [],
+            "parent_fp_ver": ov.parent_fp_ver if ov is not None else None,
+            "digest_shas": clean_digest_shas,
         }
         updated_payload = dict(existing_fp["payload"] or {})
         updated_payload["net_route_pack"] = net_route_pack_summary
@@ -1997,6 +2072,25 @@ def ingest_floorplan_net_route_pack(
             upload_id=existing_fp["upload_id"],
             payload=updated_payload,
         )
+
+        # Rolling anchor digest retention: keep active digest_shas on at most 1 latest anchor per depth
+        # within this (project, block, net_ver, revision, includes_clock_nets); older superseded digests
+        # are detached so Mark-and-Sweep GC reclaims them while keeping all chunks/tombstones/indices intact.
+        if clean_digest_shas:
+            _trim_superseded_net_route_digests(
+                db,
+                conn,
+                schema,
+                area_project_id=scope["area_project_id"],
+                area_block_id=scope["area_block_id"],
+                keep_fp_id=existing_fp["id"],
+                net_ver=scope["net_ver"],
+                revision=scope["revision"],
+                includes_clock_nets=bool(parsed_index.includes_clock_nets),
+                new_depth=ov_depth,
+                actor=actor,
+            )
+
         return {
             "fp_version_id": existing_fp["id"],
             "version_id": scope["area_version_id"],
@@ -2013,6 +2107,251 @@ def ingest_floorplan_net_route_pack(
             "pruned_bytes": prune_res["pruned_bytes"],
             "net_route_pack": net_route_pack_summary,
         }
+
+
+def _trim_superseded_net_route_digests(
+    db: Any,
+    conn: Any,
+    schema: str,
+    *,
+    area_project_id: UUID,
+    area_block_id: UUID,
+    keep_fp_id: UUID,
+    net_ver: str | None,
+    revision: str | None,
+    includes_clock_nets: bool,
+    new_depth: int,
+    actor: str,
+) -> None:
+    """Detach superseded `digest_shas` on older anchor fp_versions in the same revision (rolling GC)."""
+    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT id, version_id, upload_id, payload FROM {} "
+            "WHERE record_type='fp_version' AND state='active' "
+            "AND project_id=%s AND block_id=%s AND id <> %s"
+        ).format(tr_tbl),
+        (area_project_id, area_block_id, keep_fp_id),
+    ).fetchall()
+    nv_norm = (net_ver or "").strip()
+    rev_norm = (revision or "").strip()
+    for r in rows:
+        p = r.get("payload") or {}
+        if not isinstance(p, dict):
+            continue
+        if (str(p.get("net_ver") or "").strip() != nv_norm) or (str(p.get("revision") or "").strip() != rev_norm):
+            continue
+        nrp = p.get("net_route_pack")
+        if not isinstance(nrp, dict):
+            continue
+        dshas = nrp.get("digest_shas")
+        if not dshas:
+            continue
+        if bool(nrp.get("includes_clock_nets", False)) != bool(includes_clock_nets):
+            continue
+        old_depth = int(nrp.get("overlay_depth") or 0)
+        # New L0 base supersedes all older anchors in this revision; otherwise supersede same-or-deeper anchors
+        if new_depth == 0 or old_depth >= new_depth:
+            new_nrp = dict(nrp)
+            new_nrp["digest_shas"] = []
+            new_p = dict(p)
+            new_p["net_route_pack"] = new_nrp
+            db.update_record(
+                conn,
+                r["id"],
+                actor,
+                version_id=r["version_id"],
+                upload_id=r["upload_id"],
+                payload=new_p,
+            )
+
+
+def _resolve_project_block_for_overlay(
+    db: Any,
+    body: _VersionScopeBase,
+) -> tuple[UUID, UUID, str, str, str | None, str | None, str | None] | None:
+    """Resolve `(area_project_id, area_block_id, native_pid, native_bid, net_ver, revision, eco_num)`
+    even before a brand-new ECO version is registered in the catalog."""
+    try:
+        scope = resolve_floorplan_scope(
+            db,
+            project=body.project,
+            block=body.block,
+            version=body.version,
+            net_ver=body.net_ver,
+            revision=body.revision,
+            layout=body.layout,
+            eco_num=body.eco_num,
+            source_namespace=body.source_namespace,
+        )
+        return (
+            scope["area_project_id"],
+            scope["area_block_id"],
+            scope["native_project_id"],
+            scope["native_block_id"],
+            scope["net_ver"],
+            scope["revision"],
+            scope["eco_num"],
+        )
+    except DomainError:
+        pass
+    try:
+        area_projects, area_blocks, _ = active_area_catalog_rows(db)
+        ap, ab = resolve_area_only_project_and_block(
+            area_projects, area_blocks, project=body.project, block=body.block
+        )
+        ap_id = UUID(str(ap["id"]))
+        ab_id = UUID(str(ab["id"]))
+        native_pid = str((ap.get("payload") or {}).get("sanity_project_id") or ap_id)
+        native_bid = str((ab.get("payload") or {}).get("sanity_block_id") or ab_id)
+        return (ap_id, ab_id, native_pid, native_bid, body.net_ver, body.revision, body.eco_num)
+    except DomainError:
+        return None
+
+
+def list_floorplan_net_route_anchors(
+    db: Any,
+    settings: Any,
+    body: FloorplanNetRouteAnchorsInput,
+) -> dict[str, Any]:
+    """Return active overlay anchor candidates (with rolling `digest_shas`) for the same revision."""
+    if not is_net_route_pack_enabled():
+        raise DomainError("Floorplan net-route pack ingestion is disabled.", code="net_route_pack_disabled", status_code=503)
+    resolved = _resolve_project_block_for_overlay(db, body)
+    if resolved is None:
+        return {"anchors": [], "max_depth": int(body.max_depth)}
+    area_pid, area_bid, native_pid, native_bid, net_ver, revision, cur_eco = resolved
+    nv_norm = (net_ver or "").strip()
+    rev_norm = (revision or "").strip()
+    cur_eco_norm = (cur_eco or "").strip().lower()
+    schema = settings.db_schema
+    anchors_by_depth: dict[int, tuple[Any, dict[str, Any]]] = {}
+
+    with db.connect() as conn:
+        tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+        rows = conn.execute(
+            sql.SQL(
+                "SELECT id, updated_at, created_at, payload FROM {} "
+                "WHERE record_type='fp_version' AND state='active' "
+                "AND project_id=%s AND block_id=%s "
+                "ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 200"
+            ).format(tr_tbl),
+            (area_pid, area_bid),
+        ).fetchall()
+
+        # Verify digest + index CAS existence in one batch before advertising anchors
+        raw_cands: list[tuple[int, int, dict[str, Any]]] = []
+        all_check_shas: list[str] = []
+        for rank_rev, row in enumerate(rows):
+            p = row.get("payload") or {}
+            if not isinstance(p, dict):
+                continue
+            if nv_norm and str(p.get("net_ver") or "").strip() != nv_norm:
+                continue
+            if rev_norm and str(p.get("revision") or "").strip() != rev_norm:
+                continue
+            row_eco = str(p.get("eco_num") or p.get("design_stage") or "").strip().lower()
+            if cur_eco_norm and row_eco == cur_eco_norm:
+                continue
+            nrp = p.get("net_route_pack")
+            if not isinstance(nrp, dict):
+                continue
+            dshas = [str(s).lower() for s in (nrp.get("digest_shas") or []) if isinstance(s, str) and len(s) == 64]
+            idx_sha = str(nrp.get("index_sha256") or "").lower()
+            base_sha = str(nrp.get("base_index_sha256") or idx_sha).lower()
+            if not dshas or len(idx_sha) != 64 or len(base_sha) != 64:
+                continue
+            if bool(nrp.get("includes_clock_nets", False)) != bool(body.includes_clock_nets):
+                continue
+            adepth = int(nrp.get("overlay_depth") or 0)
+            if adepth < 0 or adepth >= int(body.max_depth):
+                continue
+            if adepth in anchors_by_depth:
+                continue
+            anc_counts = list(nrp.get("ancestor_layer_net_counts") or [])
+            if len(anc_counts) != adepth:
+                continue
+            own_cnt = int(nrp.get("own_net_count") if nrp.get("own_net_count") is not None else nrp.get("net_count", 0))
+            cand = {
+                "fp_ver": str(p.get("fp_ver") or ""),
+                "eco_num": p.get("eco_num"),
+                "pack_id": str(nrp.get("pack_id") or ""),
+                "index_sha256": idx_sha,
+                "base_index_sha256": base_sha,
+                "depth": adepth,
+                "ancestor_layer_net_counts": [int(x) for x in anc_counts],
+                "own_net_count": own_cnt,
+                "effective_net_count": int(nrp.get("net_count") or own_cnt),
+                "includes_clock_nets": bool(nrp.get("includes_clock_nets", False)),
+                "die_bbox_um": nrp.get("die_bbox_um"),
+                "dbu_per_micron": nrp.get("dbu_per_micron"),
+                "digest_shas": dshas,
+                "order_rank": 10_000 - rank_rev,
+            }
+            anchors_by_depth[adepth] = (row, cand)
+            raw_cands.append((adepth, rank_rev, cand))
+            all_check_shas.append(idx_sha)
+            all_check_shas.extend(dshas)
+
+        valid_anchors: list[dict[str, Any]] = []
+        if raw_cands:
+            _, existing_shas = find_existing_cas_chunks(
+                conn,
+                schema,
+                project_id=native_pid,
+                block_id=native_bid,
+                pack_family="net_route",
+                sha256_hexes=all_check_shas,
+            )
+            for _, _, cand in sorted(raw_cands, key=lambda x: (x[0], -x[1]), reverse=True):
+                if cand["index_sha256"] in existing_shas and all(s in existing_shas for s in cand["digest_shas"]):
+                    valid_anchors.append(cand)
+
+    return {
+        "project": body.project,
+        "block": body.block,
+        "net_ver": net_ver,
+        "revision": revision,
+        "max_depth": int(body.max_depth),
+        "anchors": valid_anchors,
+    }
+
+
+def fetch_floorplan_cas_digest_batch(
+    db: Any,
+    settings: Any,
+    body: FloorplanCasFetchInput,
+) -> bytes:
+    """Return requested `DAFPNET1` type=4 (`NETD` v1) digest shards packed into a `DAFPBAT1` binary batch."""
+    _require_cas_pack_family_enabled(body.pack_family)
+    resolved = _resolve_project_block_for_overlay(db, body)
+    if resolved is None:
+        raise DomainError("Project/block scope not found for CAS digest fetch.", code="scope_not_found", status_code=404)
+    _, _, native_pid, native_bid, _, _, _ = resolved
+    req_shas = list(dict.fromkeys(s.strip().lower() for s in body.sha256s if isinstance(s, str) and len(s.strip()) == 64))
+    if not req_shas:
+        raise DomainError("At least one valid SHA-256 is required.", code="invalid_request", status_code=422)
+
+    with db.connect() as conn:
+        found = read_cas_chunk_bytes(
+            conn,
+            settings.db_schema,
+            project_id=native_pid,
+            block_id=native_bid,
+            pack_family=body.pack_family,
+            sha256_hexes=req_shas,
+        )
+
+    entries: list[tuple[str, bytes]] = []
+    for sh in req_shas:
+        raw = found.get(sh)
+        if raw is None:
+            raise DomainError(f"Requested digest shard {sh[:12]} not found.", code="digest_not_found", status_code=404)
+        _, atype, _, _ = unpack_net_route_frame(raw)
+        if atype != NET_ROUTE_ARTIFACT_TYPE_DIGEST:
+            raise DomainError("CAS fetch endpoint serves NETD digest artifacts only.", code="forbidden_artifact_type", status_code=403)
+        entries.append((sh, raw))
+    return pack_cas_chunk_batch(entries)
 
 
 def _collect_referenced_fp_artifact_ids(conn: Any, schema: str) -> list[UUID]:
@@ -2077,6 +2416,7 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
         sql.SQL("SELECT payload FROM {} WHERE record_type='fp_version' AND state <> 'archived'").format(tr_tbl)
     ).fetchall()
     referenced: set[tuple[str, str, str, str]] = set()
+    visited_nr_indices: set[tuple[str, str, str]] = set()
     for row in rows:
         payload = row.get("payload") or {}
         if not isinstance(payload, dict):
@@ -2106,12 +2446,39 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
 
         nrp = payload.get("net_route_pack")
         if isinstance(nrp, dict) and nrp.get("index_artifact_id"):
+            for dsha in nrp.get("digest_shas") or ():
+                if isinstance(dsha, str) and len(dsha) == 64:
+                    referenced.add((pid, bid, "net_route", dsha.lower()))
             idx_bytes = _load_idx_bytes(nrp["index_artifact_id"])
             if idx_bytes is not None:
                 try:
-                    idx = decode_net_route_index_artifact(idx_bytes)
-                    for ck in idx.chunks:
-                        referenced.add((pid, bid, "net_route", ck.sha256))
+                    cur_idx_sha = sha256(idx_bytes).hexdigest()
+                    referenced.add((pid, bid, "net_route", cur_idx_sha))
+                    cur_idx: Any = decode_net_route_index_artifact(idx_bytes)
+                    hops = 0
+                    while cur_idx is not None and hops <= 16:
+                        hops += 1
+                        for ck in cur_idx.chunks:
+                            referenced.add((pid, bid, "net_route", ck.sha256))
+                        ov = getattr(cur_idx, "overlay", None)
+                        if ov is None:
+                            break
+                        if ov.tombstone_sha256:
+                            referenced.add((pid, bid, "net_route", ov.tombstone_sha256))
+                        referenced.add((pid, bid, "net_route", ov.base_index_sha256))
+                        p_sha = ov.parent_index_sha256
+                        referenced.add((pid, bid, "net_route", p_sha))
+                        p_key = (pid, bid, p_sha)
+                        if p_key in visited_nr_indices:
+                            break
+                        visited_nr_indices.add(p_key)
+                        p_map = read_cas_chunk_bytes(
+                            conn, schema, project_id=pid, block_id=bid, pack_family="net_route", sha256_hexes=[p_sha]
+                        )
+                        p_raw = p_map.get(p_sha)
+                        if p_raw is None:
+                            break
+                        cur_idx = decode_net_route_index_artifact(p_raw)
                 except Exception:
                     pass
 

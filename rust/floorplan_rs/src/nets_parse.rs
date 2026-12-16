@@ -1624,6 +1624,7 @@ fn open_gz_reader(def_path: &Path) -> Result<(Box<dyn Read>, Option<std::process
 pub struct RsNetRouteStore {
     pub shards: Vec<ParsedShard>,
     pub dedup_via_counts: Vec<Vec<u32>>,
+    pub canonical_hashes: Vec<Vec<u64>>,
 }
 
 #[pymethods]
@@ -1954,6 +1955,7 @@ impl RsNetRouteStore {
             Self {
                 shards,
                 dedup_via_counts: Vec::new(),
+                canonical_hashes: Vec::new(),
             },
             meta.unbind(),
         ))
@@ -1966,7 +1968,8 @@ impl RsNetRouteStore {
         default_widths,
         ndr_rank_by_id,
         taper_widths_um,
-        num_threads
+        num_threads,
+        overlay_plan=None
     ))]
     pub fn calibrate_vias<'py>(
         &mut self,
@@ -1985,6 +1988,7 @@ impl RsNetRouteStore {
         ndr_rank_by_id: HashMap<u32, Vec<u8>>,
         taper_widths_um: Vec<f64>,
         num_threads: usize,
+        overlay_plan: Option<PyRef<'_, crate::net_overlay::RsOverlayDiffPlan>>,
     ) -> PyResult<(
         HashMap<(u32, u32), HashMap<u32, u64>>,
         HashMap<(u32, u32, String, String), HashMap<u32, u64>>,
@@ -1997,6 +2001,63 @@ impl RsNetRouteStore {
             default_widths,
             ndr_rank_by_id,
             taper_widths_um,
+            num_threads,
+            overlay_plan.as_deref(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        remaps,
+        metal_layers,
+        ndr_name_by_id,
+        via_masters,
+        taper_widths_um,
+        num_threads
+    ))]
+    pub fn compute_canonical_hashes<'py>(
+        &mut self,
+        py: Python<'py>,
+        remaps: Vec<(
+            Vec<u32>,
+            bool,
+            Vec<u32>,
+            Vec<i32>,
+            bool,
+            bool,
+            HashMap<(u32, u32, u32), Vec<(u32, u32, u32)>>,
+        )>,
+        metal_layers: Vec<String>,
+        ndr_name_by_id: HashMap<u32, String>,
+        via_masters: Vec<String>,
+        taper_widths_um: Vec<f64>,
+        num_threads: usize,
+    ) -> PyResult<usize> {
+        crate::net_overlay::compute_canonical_hashes_impl(
+            self,
+            py,
+            remaps,
+            metal_layers,
+            ndr_name_by_id,
+            via_masters,
+            taper_widths_um,
+            num_threads,
+        )
+    }
+
+    #[pyo3(signature = (digest_frames, ancestor_layer_net_counts, num_threads))]
+    pub fn diff_against_digest_shards(
+        &self,
+        py: Python<'_>,
+        digest_frames: Vec<Vec<u8>>,
+        ancestor_layer_net_counts: Vec<u32>,
+        num_threads: usize,
+    ) -> PyResult<crate::net_overlay::RsOverlayDiffPlan> {
+        crate::net_overlay::diff_against_digest_shards_impl(
+            self,
+            py,
+            digest_frames,
+            ancestor_layer_net_counts,
             num_threads,
         )
     }
@@ -2018,7 +2079,10 @@ impl RsNetRouteStore {
         cdc_min_raw_bytes,
         cdc_avg_raw_bytes,
         cdc_max_raw_bytes,
-        num_threads
+        num_threads,
+        overlay_plan=None,
+        build_digest=false,
+        new_layer_depth=0
     ))]
     pub fn encode_chunks<'py>(
         &self,
@@ -2047,6 +2111,9 @@ impl RsNetRouteStore {
         cdc_avg_raw_bytes: usize,
         cdc_max_raw_bytes: usize,
         num_threads: usize,
+        overlay_plan: Option<PyRef<'_, crate::net_overlay::RsOverlayDiffPlan>>,
+        build_digest: bool,
+        new_layer_depth: u8,
     ) -> PyResult<Py<PyDict>> {
         crate::net_encode::encode_chunks_impl(
             self,
@@ -2067,6 +2134,9 @@ impl RsNetRouteStore {
             cdc_avg_raw_bytes,
             cdc_max_raw_bytes,
             num_threads,
+            overlay_plan.as_deref(),
+            build_digest,
+            new_layer_depth,
         )
     }
 }
