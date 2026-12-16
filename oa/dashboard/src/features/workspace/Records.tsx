@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, CircuitBoard, Code2, Copy, GripVertical, LoaderCircle, Maximize2, Minimize2, Search } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { ArrowRight, Check, ChevronDown, ChevronUp, CircuitBoard, Code2, Copy, GripVertical, LoaderCircle, Maximize2, Minimize2, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -14,12 +15,18 @@ import { extractRecordCode, extractRecordContext, extractRecordTarget } from './
 
 const fieldText = (value: unknown) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)
 
+// Bottom dock of the log pane: the selected log's source is always the first tab;
+// the workbench adds group-level evidence (composition proof, preserved files…)
+// so none of them push the log table down.
+export type RecordDockTab = { id: string; label: ReactNode; tone?: 'warn'; content: ReactNode }
+export type RecordDock = { tabs: RecordDockTab[]; tab: string; open: boolean; onChange: (next: { tab: string; open: boolean }) => void }
+
 export type RecordFilters = { search: string; code: string; mode: string; severity: string; diffStatus: '' | 'NEW' | 'CARRIED_OVER' }
 
-export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, diffAvailable = false, baselineReportId, onSelect, onMoveMatching, onOpenSchematic, onLoaded, onError }: {
+export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, diffAvailable = false, baselineReportId, dock, onSelect, onMoveMatching, onOpenSchematic, onLoaded, onError }: {
   base: string; revision: number; groupId?: string; eventId?: string | null; selected: Set<string>; selectEnabled?: boolean;
   drag?: ReturnType<typeof useLogDrag>; moveForRecord?: (id: string, preview: string) => LogMove;
-  diffAvailable?: boolean; baselineReportId?: string | null;
+  diffAvailable?: boolean; baselineReportId?: string | null; dock?: RecordDock;
   onSelect: (ids: string[], checked: boolean) => void;
   onMoveMatching?: (filters: RecordFilters, count: number) => void;
   onOpenSchematic?: (target: string, rule?: string) => void;
@@ -81,7 +88,19 @@ export default function Records({ base, revision, groupId, eventId, selected, se
     }
   }
 
-  return <div className={`ws-record-pages${expandedRaw ? ' ws-record-raw-expanded' : ''}`} aria-busy={loading} data-loading={loading}>
+  const dockTab = dock && (dock.tab === 'source' || dock.tabs.some(tab => tab.id === dock.tab)) ? dock.tab : 'source'
+  const chooseDockTab = (id: string) => dock?.onChange({ tab: id, open: !(dock.open && dockTab === id) })
+  const pager = <PaginationBar
+        className="ws-pagination"
+        size="icon-sm"
+        label={label}
+        offset={data?.offset ?? offset}
+        limit={data?.limit ?? 50}
+        total={data ? data.total : null}
+        disabled={loading || !data}
+        onChange={nextOffset => { if (data) { setLoading(true); setOffset(nextOffset) } }}
+      />
+  return <div className={`ws-record-pages${expandedRaw ? ' ws-record-raw-expanded' : ''}${dock ? ` ws-record-docked${dock.open ? ' ws-record-dock-open' : ''}` : ''}`} aria-busy={loading} data-loading={loading}>
     <header>
       <div><h3>{groupId ? '로그 목록' : '원본 로그'}<span className="ws-log-pane-count">{!loading && data ? n(data.total) : loading ? '…' : '—'}</span></h3></div>
       <div className="ws-record-filter-row">
@@ -111,6 +130,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
             </Button>
           )}
           {loading ? <span className="ws-record-loading-status" role="status"><LoaderCircle size={13} className="spin" aria-hidden="true" />로그와 원문을 가져오는 중…</span> : selectEnabled && data && <span className="ws-record-page-select">현재 페이지 {data.items.length}건 · 선택 {pageSelection}건</span>}
+          {dock && pager}
         </div>
       </div>
       <div className="ws-record-list-region">
@@ -145,18 +165,18 @@ export default function Records({ base, revision, groupId, eventId, selected, se
         {loadFailed && <div className="ws-record-load-error" role="alert"><p>로그와 원문을 가져오지 못했습니다.</p><Button variant="outline" size="sm" onClick={() => { setLoading(true); setRetry(value => value + 1) }}>로그 다시 조회</Button></div>}
       </div>
       {data && !loading && !data.total && <p className="ws-muted">검색 조건에 맞는 로그가 없습니다.</p>}
-      <PaginationBar
-        className="ws-pagination"
-        size="icon-sm"
-        label={label}
-        offset={data?.offset ?? offset}
-        limit={data?.limit ?? 50}
-        total={data ? data.total : null}
-        disabled={loading || !data}
-        onChange={nextOffset => { if (data) { setLoading(true); setOffset(nextOffset) } }}
-      />
-      <section className="ws-record-original" aria-label="선택 로그 원문" data-loading={loading}>
-        <header className="ws-record-original-toolbar"><div><Code2 size={15} /><h3>원문 보기</h3>{loading ? <span className="ws-record-original-loading" aria-hidden="true"><LoaderCircle size={13} className="spin" />가져오는 중</span> : record && <span>{record.line_start === record.line_end ? `${n(record.line_start)}행` : `${n(record.line_start)}–${n(record.line_end)}행`}</span>}</div><div className="ws-record-original-btns">{onOpenSchematic && record && !loading && <Button variant="outline" size="sm" onClick={() => onOpenSchematic(extractRecordTarget(record.fields, record.id), extractRecordCode(record.fields))}><CircuitBoard size={13} />이 로그 회로도</Button>}<Button variant="ghost" size="icon-sm" aria-label={expandedRaw ? '원문 축소' : '원문 확대'} onClick={() => setExpandedRaw(v => !v)}>{expandedRaw ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</Button><Button variant="ghost" size="icon-sm" aria-label="선택 로그 원문 복사" disabled={!record || loading} onClick={copyOriginal}>{copyNotice.startsWith('표시된') ? <Check size={15} /> : <Copy size={15} />}</Button></div></header>
+      {!dock && pager}
+      {dock && <div className="ws-log-dock-tabs" role="tablist" aria-label="로그 상세 도구">
+        <button type="button" role="tab" data-dock-tab="source" aria-selected={dock.open && dockTab === 'source'} onClick={() => chooseDockTab('source')}><Code2 size={13} />원문{record && <small>{record.line_start === record.line_end ? `${n(record.line_start)}행` : `${n(record.line_start)}–${n(record.line_end)}행`}</small>}</button>
+        {dock.tabs.map(tab => <button key={tab.id} type="button" role="tab" data-dock-tab={tab.id} data-tone={tab.tone} aria-selected={dock.open && dockTab === tab.id} onClick={() => chooseDockTab(tab.id)}>{tab.label}</button>)}
+        <span className="ws-log-dock-actions">
+          {dock.open && <Button variant="ghost" size="icon-sm" aria-label={expandedRaw ? '상세 영역 축소' : '상세 영역 확대'} onClick={() => setExpandedRaw(v => !v)}>{expandedRaw ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</Button>}
+          <Button variant="ghost" size="icon-sm" aria-label={dock.open ? '상세 영역 접기' : '상세 영역 펼치기'} aria-expanded={dock.open} onClick={() => dock.onChange({ tab: dockTab, open: !dock.open })}>{dock.open ? <ChevronDown size={15} /> : <ChevronUp size={15} />}</Button>
+        </span>
+      </div>}
+      {dock && dock.tabs.map(tab => <div key={tab.id} role="tabpanel" className="ws-log-dock-panel" aria-label={typeof tab.label === 'string' ? tab.label : tab.id} hidden={!dock.open || dockTab !== tab.id}>{tab.content}</div>)}
+      <section hidden={!!dock && (!dock.open || dockTab !== 'source')} className="ws-record-original" aria-label="선택 로그 원문" data-loading={loading}>
+        <header className="ws-record-original-toolbar"><div><Code2 size={15} /><h3>원문 보기</h3>{loading ? <span className="ws-record-original-loading" aria-hidden="true"><LoaderCircle size={13} className="spin" />가져오는 중</span> : record && <span>{record.line_start === record.line_end ? `${n(record.line_start)}행` : `${n(record.line_start)}–${n(record.line_end)}행`}</span>}</div><div className="ws-record-original-btns">{onOpenSchematic && record && !loading && <Button variant="outline" size="sm" onClick={() => onOpenSchematic(extractRecordTarget(record.fields, record.id), extractRecordCode(record.fields))}><CircuitBoard size={13} />이 로그 회로도</Button>}{!dock && <Button variant="ghost" size="icon-sm" aria-label={expandedRaw ? '원문 축소' : '원문 확대'} onClick={() => setExpandedRaw(v => !v)}>{expandedRaw ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</Button>}<Button variant="ghost" size="icon-sm" aria-label="선택 로그 원문 복사" disabled={!record || loading} onClick={copyOriginal}>{copyNotice.startsWith('표시된') ? <Check size={15} /> : <Copy size={15} />}</Button></div></header>
         {record ? <><code className="ws-record-original-id">{record.id}</code><pre tabIndex={loading ? -1 : 0}>{record.raw}</pre>{record.raw_display_truncated && <p className="ws-record-truncation" role="note">화면 표시 한도를 초과했습니다. 생략된 부분은 원본 보고서에서 확인하세요. AI의 전체 입력 처리 범위와 별개입니다.</p>}<details className="ws-record-original-meta"><summary>파싱된 필드와 도구 근거</summary><dl>{Object.entries(record.fields).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{fieldText(value)}</dd></div>)}</dl>{record.reasons?.map((reason, index) => <p key={index}>{reason}</p>)}</details></> : <p className="ws-muted">{loading ? '로그 목록과 함께 원문을 불러오고 있습니다.' : loadFailed ? '로그 조회를 다시 시도하세요.' : '목록에서 로그를 선택하면 해당 원문을 확인할 수 있습니다.'}</p>}
         {copyNotice && <p role="status" className="ws-muted">{copyNotice}</p>}
       </section>

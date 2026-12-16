@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, FileCode2, LoaderCircle, Scissors, Sparkles } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -33,6 +33,10 @@ interface GroupAnatomyCardProps {
   canSplit: boolean
   busy?: boolean
   onSplitFacet?: (req: FacetSplitRequest) => void
+  /** Rendered as a workbench dock tab: always open, no fold header. */
+  docked?: boolean
+  /** Reports the loaded summary so the dock tab can flag mixed groups. */
+  onSummary?: (summary: { mixed: boolean; label: string } | null) => void
 }
 
 export function GroupAnatomyCard({
@@ -45,12 +49,16 @@ export function GroupAnatomyCard({
   canSplit,
   busy = false,
   onSplitFacet,
+  docked = false,
+  onSummary,
 }: GroupAnatomyCardProps) {
   const [data, setData] = useState<GroupAnatomy | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [facetTab, setFacetTab] = useState<FacetTab>('hierarchy')
   const [sampleIdx, setSampleIdx] = useState(0)
+  const summary = useRef(onSummary)
+  summary.current = onSummary
 
   useEffect(() => {
     if (!groupId || revision < 1) {
@@ -59,6 +67,7 @@ export function GroupAnatomyCard({
       return
     }
     const controller = new AbortController()
+    summary.current?.(null)
     setLoading(true)
     setError('')
     setSampleIdx(0)
@@ -68,6 +77,8 @@ export function GroupAnatomyCard({
       .then(val => {
         if (controller.signal.aborted) return
         setData(val)
+        const homogeneous = val.pattern_count <= 1 && val.homogeneity_pct === 100
+        summary.current?.({ mixed: !homogeneous, label: homogeneous ? '단일 패턴' : `혼합 ${n(val.pattern_count)}종` })
         // Pick the most actionable initial facet tab: mixed patterns first, else hierarchy, else mode.
         if (val.pattern_count > 1 && val.facets.pattern.length > 1) setFacetTab('pattern')
         else if (val.facets.hierarchy.length > 1) setFacetTab('hierarchy')
@@ -78,6 +89,7 @@ export function GroupAnatomyCard({
       .catch(cause => {
         if (!controller.signal.aborted) {
           setData(null)
+          summary.current?.(null)
           setError(cause instanceof Error ? cause.message : '그룹 구성 요약을 불러오지 못했습니다.')
         }
       })
@@ -101,14 +113,12 @@ export function GroupAnatomyCard({
 
   return (
     <section className={`ws-anatomy-card${isHomogeneous ? ' is-homogeneous' : data ? ' is-mixed' : ''}`} aria-label="그룹 구성 증명서">
-      <button
-        type="button"
+      {(() => { const Header = docked ? 'div' : 'button'; return <Header
+        {...(docked ? {} : { type: 'button' as const, 'aria-expanded': expanded, onClick: onToggleExpanded })}
         className="ws-anatomy-header"
-        aria-expanded={expanded}
-        onClick={onToggleExpanded}
       >
         <span className="ws-anatomy-header-left">
-          {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+          {!docked && (expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />)}
           <strong>구성 증명서</strong>
           {loading ? (
             <span className="ws-anatomy-loading"><LoaderCircle size={13} className="spin" />분석 중…</span>
@@ -136,10 +146,10 @@ export function GroupAnatomyCard({
             <span className="ws-muted">{error}</span>
           ) : null}
         </span>
-        <span className="ws-anatomy-toggle-hint">{expanded ? '접기 (E)' : '펼치기 (E)'}</span>
-      </button>
+        {!docked && <span className="ws-anatomy-toggle-hint">{expanded ? '접기 (E)' : '펼치기 (E)'}</span>}
+      </Header> })()}
 
-      {expanded && data && (
+      {(expanded || docked) && data && (
         <div className="ws-anatomy-body">
           {/* 1. Invariant vs Varying fields */}
           <div className="ws-anatomy-fields-row">

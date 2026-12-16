@@ -503,3 +503,48 @@
   .ws-studio-workbench .ws-workbench-context-line .ws-caption { overflow: hidden; text-overflow: ellipsis; }
   .ws-studio-workbench .ws-workbench-context-line .ws-workbench-por { flex-shrink: 0; padding-left: 10px; border-left: 1px solid var(--line); }
 }
+
+/* Log pane dock (desktop): the table keeps the flexible height; source,
+   composition proof and preserved evidence share one tabbed area below it. */
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-studio-evidence > .ws-record-pages.ws-record-docked { grid-template-areas: 'tools' 'caption' 'logs' 'docktabs'; grid-template-rows: auto auto minmax(120px, 1fr) auto; }
+  .ws-studio-workbench .ws-studio-evidence > .ws-record-pages.ws-record-docked.ws-record-dock-open { grid-template-areas: 'tools' 'caption' 'logs' 'docktabs' 'dock'; grid-template-rows: auto auto minmax(150px, 1.7fr) auto minmax(170px, 1fr); }
+  .ws-studio-workbench .ws-studio-evidence > .ws-record-pages.ws-record-docked.ws-record-dock-open.ws-record-raw-expanded { grid-template-rows: auto auto minmax(120px, .55fr) auto minmax(260px, 1.45fr); }
+  .ws-record-docked > [hidden] { display: none !important; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-docked > .ws-log-dock-panel,
+  .ws-studio-workbench .ws-studio-evidence .ws-record-docked > .ws-record-original { grid-area: dock; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-docked > .ws-record-original pre { max-height: none; min-height: 0; }
+  .ws-studio-workbench .ws-record-docked .ws-record-caption-actions { display: flex; align-items: center; gap: 12px; }
+  .ws-studio-workbench .ws-record-docked .ws-record-caption-actions > .ws-pagination { padding: 0; min-height: 0; border: 0; gap: 4px; }
+  .ws-studio-workbench .ws-record-docked .ws-record-caption-actions > .ws-pagination [data-slot='button'] { width: 24px; height: 24px; min-height: 24px; padding: 0; }
+  .ws-studio-workbench .ws-studio-evidence .ws-record-table-caption { padding-bottom: 4px; }
+  .ws-log-dock-tabs { grid-area: docktabs; display: flex; align-items: stretch; gap: 2px; min-height: 34px; padding: 0 8px 0 10px; border-top: 1px solid var(--line); background: var(--surface-soft); }
+  .ws-log-dock-tabs > button[role='tab'] { display: inline-flex; align-items: center; gap: 6px; padding: 0 11px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-secondary); font-size: var(--text-data); font-weight: 550; cursor: pointer; white-space: nowrap; }
+  .ws-log-dock-tabs > button[role='tab']:hover { color: var(--ink); }
+  .ws-log-dock-tabs > button[role='tab'][aria-selected='true'] { color: var(--accent); border-bottom-color: var(--accent); background: var(--surface); }
+  .ws-log-dock-tabs > button[role='tab'] small { padding: 0 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--text-muted); font: var(--text-micro)/1.6 var(--font-mono); }
+  .ws-log-dock-tabs > button[role='tab'][data-tone='warn'] small { color: var(--danger, #c2410c); border-color: currentColor; }
+  .ws-log-dock-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+  .ws-log-dock-actions [data-slot='button'] { width: 27px; height: 27px; min-height: 27px; padding: 0; }
+  .ws-log-dock-panel { background: var(--surface); }
+  .ws-log-dock-panel > .ws-anatomy-card { margin: 0; border: 0; border-radius: 0; }
+  .ws-log-dock-panel > .ws-anatomy-card > .ws-anatomy-header { cursor: default; position: sticky; top: 0; z-index: 1; }
+  .ws-log-dock-panel > .ws-preserved-inline { margin: 0; padding: 8px 14px; border: 0; border-radius: 0; box-shadow: none; }
+  .ws-log-dock-panel > .ws-preserved-inline > p { margin: 0 0 6px; font-size: var(--text-caption); color: var(--text-muted); }
+  .ws-log-dock-panel > .ws-preserved-inline td { padding-block: 6px; vertical-align: top; }
+  .ws-log-dock-panel > .ws-preserved-inline td small { display: inline; margin-left: 8px; }
+  .ws-log-dock-panel > .ws-preserved-inline td [data-slot='button'] { height: 24px; min-height: 24px; margin-left: 8px; padding-inline: 8px; font-size: var(--text-caption); }
+  .ws-log-dock-panel > .ws-preserved-inline td > details { display: inline-block; margin-left: 8px; }
+  .ws-log-dock-panel > .ws-preserved-citations { padding: 8px 14px; }
+  /* AI reuse switch: one line; the help sentence stays for screen readers. */
+  .ws-studio-workbench .ws-evidence-choice-pin { padding: 8px 12px; }
+  .ws-studio-workbench .ws-evidence-choice-pin > .ws-evidence-choice { padding: 8px 12px; border-radius: 9px; }
+  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice-copy > p { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .ws-log-dock-panel > .ws-anatomy-card > .ws-anatomy-header .ws-anatomy-header-left > strong { display: none; }
+  .ws-studio-workbench .ws-record-docked > .ws-record-original > .ws-record-original-toolbar { float: right; padding: 4px 0 0 8px; }
+  .ws-studio-workbench .ws-record-docked > .ws-record-original > .ws-record-original-toolbar > div:first-child { display: none; }
+  .ws-studio-workbench .ws-record-docked > .ws-record-original > .ws-record-original-id { padding-top: 8px; }
+  .ws-studio-workbench .ws-record-docked .ws-record-table td { height: 29px; padding-block: 1px; }
+  .ws-studio-workbench .ws-record-docked .ws-record-table th { height: 30px; padding-block: 5px; }
+  .ws-studio-workbench .ws-evidence-choice-pin .ws-evidence-choice > small { display: block; margin-top: 3px; font-size: var(--text-caption); line-height: 1.45; color: var(--text-muted); }
+}

@@ -19,19 +19,24 @@ type Segment = PreservedCitationSource & { text: string; text_sha256: string; by
 type TextPage = { source: PreservedSource; items: Segment[]; total: number; offset: number; limit: number; complete: boolean; masked: boolean }
 const roles = { canonical_companion: '원천 보고서·카탈로그', constraint_input: '분석 입력 제약' }
 
-export function PreservedCitations({ citations, sources, files, target }: { citations?: PreservedCitation[]; sources?: PreservedCitationSource[]; files?: PreservedSource[]; target?: string }) {
-  const selected = citations?.filter(c => !target || c.target_id === target) || []
+export function preservedCitationsFor(citations: PreservedCitation[] | undefined, target?: string) {
+  return citations?.filter(c => !target || c.target_id === target) || []
+}
+
+export function PreservedCitations({ citations, sources, files, target, inline = false }: { citations?: PreservedCitation[]; sources?: PreservedCitationSource[]; files?: PreservedSource[]; target?: string; inline?: boolean }) {
+  const selected = preservedCitationsFor(citations, target)
   if (!selected.length) return null
-  return <details className="ws-preserved-citations"><summary>AI가 인용한 보존 본문 근거</summary>{selected.map(cite => <div key={cite.target_id}>
+  const Wrap = inline ? 'section' : 'details'
+  return <Wrap className="ws-preserved-citations">{!inline && <summary>AI가 인용한 보존 본문 근거</summary>}{selected.map(cite => <div key={cite.target_id}>
     <p>{cite.reason}</p><ul>{cite.evidence_ids.map(id => {
       const source = sources?.find(s => s.id === id)
       const file = files?.find(f => f.id === source?.source_id)
       return <li key={id}>{file?.path || '보존 파일'} · {source?.line_start}–{source?.line_end}행{source?.redacted ? ' · 마스킹 포함' : ''}<code>{id}</code></li>
     })}</ul>
-  </div>)}</details>
+  </div>)}</Wrap>
 }
 
-export default function PreservedSources({ files, base }: { files?: PreservedSource[]; base?: string }) {
+export default function PreservedSources({ files, base, inline = false }: { files?: PreservedSource[]; base?: string; inline?: boolean }) {
   const [selected, setSelected] = useState<PreservedSource | null>(null)
   const [offset, setOffset] = useState(0)
   const [page, setPage] = useState<TextPage | null>(null)
@@ -47,9 +52,11 @@ export default function PreservedSources({ files, base }: { files?: PreservedSou
   }, [base, selected, offset])
   if (!files?.length) return null
   const available = files.filter(f => f.content_available_to_ai).length
+  // Inside the workbench dock the tab already names the panel, so no disclosure.
+  const Wrap = inline ? 'section' : 'details'
   return <>
-    <details className="ws-panel ws-preserved-sources" aria-label="보존 근거 파일">
-      <summary><strong>보존 근거 파일 {files.length}개</strong></summary>
+    <Wrap className={`ws-panel ws-preserved-sources${inline ? ' ws-preserved-inline' : ''}`} aria-label="보존 근거 파일">
+      {!inline && <summary><strong>보존 근거 파일 {files.length}개</strong></summary>}
       <p>{available ? `원본은 VWP에 보관됩니다. ${available}개 파일의 마스킹 본문이 AI 검토에 사용할 근거로 준비되었습니다. 본문 제공이 없는 파일은 목록·귀속 정보만 전달됩니다.` : '원본은 VWP에 보관됩니다. AI에는 아래 목록과 귀속 정보가 전달되며 파일 본문은 아직 전달되지 않습니다.'}</p>
       <div className="ws-table-scroll"><table><thead><tr><th>파일·역할</th><th>적용 대상</th><th>크기·무결성</th></tr></thead><tbody>
         {files.map(file => <tr key={file.id}>
@@ -58,7 +65,7 @@ export default function PreservedSources({ files, base }: { files?: PreservedSou
           <td>{file.size_bytes.toLocaleString('ko-KR')} bytes<details><summary>SHA256 확인</summary><code>{file.sha256}</code></details>{file.extraction && <small>{file.extraction.line_count.toLocaleString('ko-KR')}행 · {file.extraction.redacted ? '마스킹 적용' : '비밀 패턴 검사 완료'}</small>}</td>
         </tr>)}
       </tbody></table></div>
-    </details>
+    </Wrap>
     <Dialog open={!!selected} onOpenChange={open => { if (!open) setSelected(null) }}><DialogContent className="ws-preserved-dialog">
       <DialogHeader><DialogTitle>보존 파일 마스킹 본문</DialogTitle><DialogDescription>원본 위치를 유지한 검토용 텍스트입니다. 원본 파일은 VWP에 보관되며, 마스킹한 내용은 이 화면과 AI에 제공되지 않습니다.</DialogDescription></DialogHeader>
       <p>{selected?.path}</p>{error ? <p role="alert">{error}</p> : !page ? <p role="status">본문을 확인하고 있습니다.</p> : <>

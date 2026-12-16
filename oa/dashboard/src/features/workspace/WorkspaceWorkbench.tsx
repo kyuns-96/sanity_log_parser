@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { PaginationBar } from '@/components/ui/pagination-bar'
-import Records, { type RecordFilters } from './Records'
+import Records, { type RecordDockTab, type RecordFilters } from './Records'
 import { WorkbenchGroupDialog } from './WorkbenchGroupDialog'
 import { WorkbenchSupportDrawer } from './WorkbenchSupportDrawer'
 import { WorkspaceAiNotices } from './WorkspaceAiNotices'
@@ -17,7 +17,7 @@ import AiModelSelect from '@/features/ai/AiModelSelect'
 import UnknownBatchRecovery from '@/features/ai/UnknownBatchRecovery'
 import GroupRationale, { rationaleLabels } from './GroupRationale'
 import EvidenceSharing from './EvidenceSharing'
-import PreservedSources, { PreservedCitations } from './PreservedSources'
+import PreservedSources, { PreservedCitations, preservedCitationsFor } from './PreservedSources'
 import { NEW_LOG_GROUP, useLogDrag } from './useLogDrag'
 import type { LogMove } from './useLogDrag'
 import { reportDisplayName, aiJobMessage, aiValidationMessage, aiExecutionLabel, handleWorkspaceFailure, workspaceApiBase, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
@@ -30,6 +30,8 @@ import { TriageExportDialog } from './TriageExportDialog'
 import './workspace-addons.css'
 
 const activeTask = (task: PipelineTask | null) => !!task && ['PENDING', 'RUNNING', 'FAILED', 'STALE'].includes(task.status)
+const DOCK_STORAGE_KEY = 'ws-log-dock-open'
+function readDockOpen() { try { return localStorage.getItem(DOCK_STORAGE_KEY) !== '0' } catch { return true } }
 const statusLabels: Record<string, string> = { PENDING: '미검토', STALE: '재검토', PASS: 'PASS', FAIL: 'FAIL', DEFER: '보류' }
 
 export default function WorkspaceWorkbench({ reportId, blockId, versionId, session, context, siblingReports, onSelectReport, onBack, onExpired, onChanged }: {
@@ -79,7 +81,13 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const [autoConfirmTriage, setAutoConfirmTriage] = useState(true)
   const [exportOpen, setExportOpen] = useState(false)
   const [viewMode, setViewMode] = useState<'detail' | 'matrix'>('detail')
-  const [anatomyExpanded, setAnatomyExpanded] = useState(false)
+  // Log pane dock (source · composition proof · preserved evidence); open state persists per browser.
+  const [dock, setDockState] = useState(() => ({ tab: 'source', open: readDockOpen() }))
+  const setDock = (next: { tab: string; open: boolean }) => {
+    setDockState(next)
+    try { localStorage.setItem(DOCK_STORAGE_KEY, next.open ? '1' : '0') } catch { /* storage can be disabled */ }
+  }
+  const [anatomySummary, setAnatomySummary] = useState<{ mixed: boolean; label: string } | null>(null)
   const [groupTreeMode, setGroupTreeMode] = useState(false)
   const [collapsedRules, setCollapsedRules] = useState<Set<string>>(new Set())
   const [schematicOpen, setSchematicOpen] = useState(false)
@@ -752,7 +760,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         setGroupOffset(0)
       } else if (key === 'e' && viewMode === 'detail' && groupId) {
         e.preventDefault()
-        setAnatomyExpanded(prev => !prev)
+        setDock(dock.open && dock.tab === 'anatomy' ? { ...dock, open: false } : { tab: 'anatomy', open: true })
       } else if ((key === 'j' || key === 'k') && viewMode === 'detail' && visibleGroups.length > 0 && !dirtyRationale && !dirtyName) {
         e.preventDefault()
         const idx = visibleGroups.findIndex(g => g.id === groupId)
@@ -800,7 +808,17 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   }
 
   const rationale = groupId && <GroupRationale key={`rationale:${groupId}:${data.revision}:${historyEvent}`} base={base} groupId={groupId} report={data.report} version={data.version} revision={data.revision} eventId={historyEvent} editable={step === 1 && writable} busy={busy} selected={selectedRecords} onDirty={setDirtyRationale} onError={fail} onSave={body => mutate(`/groups/${groupId}/rationale`, body, '선택 그룹의 분류 근거를 저장했습니다.', groupId)} />
-  const records = groupId && <Records key={`${groupId}:${data.revision}:${historyEvent}`} base={base} revision={data.revision} eventId={historyEvent} groupId={groupId} selectEnabled={step === 1 && writable} selected={selectedRecords} drag={step === 1 && writable ? drag : undefined} moveForRecord={selectionMove} diffAvailable={!!diff?.available} baselineReportId={diff?.baseline?.report_id} onMoveMatching={(step === 1 || (step === 2 && confirmed)) && writable && !historyEvent ? moveMatchingToNewGroup : undefined} onOpenSchematic={(t, r) => openSchematic(t, r)} onSelect={(ids, checked) => select(ids, checked, 'records')} onLoaded={value => { setMember(value); if (!nameEditing) setGroupName(value.group?.label || '') }} onError={fail} />
+  const groupCitations = preservedCitationsFor(data.current?.model_metadata?.preserved_citations, groupId || undefined)
+  const dockTabs: RecordDockTab[] = groupId ? [
+    { id: 'anatomy', tone: anatomySummary?.mixed ? 'warn' : undefined, label: <>구성 증명서{anatomySummary && <small>{anatomySummary.label}</small>}</>,
+      content: <GroupAnatomyCard docked base={base} groupId={groupId} revision={data.revision} eventId={historyEvent} expanded onToggleExpanded={() => {}} onSummary={setAnatomySummary}
+        canSplit={(step === 1 || (step === 2 && confirmed)) && writable && !historyEvent} busy={busy} onSplitFacet={splitGroupByFacet} /> },
+    ...(data.report.preserved_sources?.length ? [{ id: 'preserved', label: <>보존 근거 파일<small>{n(data.report.preserved_sources.length)}</small></>,
+      content: <PreservedSources inline files={data.report.preserved_sources} base={production ? base : undefined} /> }] : []),
+    ...(groupCitations.length ? [{ id: 'citations', label: 'AI 인용 근거',
+      content: <PreservedCitations inline files={data.report.preserved_sources} citations={data.current?.model_metadata?.preserved_citations} sources={data.current?.model_metadata?.preserved_citation_sources} target={groupId} /> }] : []),
+  ] : []
+  const records = groupId && <Records dock={{ tabs: dockTabs, tab: dock.tab, open: dock.open, onChange: setDock }} key={`${groupId}:${data.revision}:${historyEvent}`} base={base} revision={data.revision} eventId={historyEvent} groupId={groupId} selectEnabled={step === 1 && writable} selected={selectedRecords} drag={step === 1 && writable ? drag : undefined} moveForRecord={selectionMove} diffAvailable={!!diff?.available} baselineReportId={diff?.baseline?.report_id} onMoveMatching={(step === 1 || (step === 2 && confirmed)) && writable && !historyEvent ? moveMatchingToNewGroup : undefined} onOpenSchematic={(t, r) => openSchematic(t, r)} onSelect={(ids, checked) => select(ids, checked, 'records')} onLoaded={value => { setMember(value); if (!nameEditing) setGroupName(value.group?.label || '') }} onError={fail} />
   return <section ref={panel} className={`ws-panel ws-workbench ws-studio-workbench${drag.drag ? ' ws-dragging-logs' : ''}`} data-step={step} aria-label="Sanity item 순차 검토">
     <div className="ws-workbench-topline">
     <header className="ws-workbench-header">
@@ -850,8 +868,8 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       </div>
     </div>
     </div>
-    <PreservedSources files={data.report.preserved_sources} base={production ? base : undefined} />
-    <PreservedCitations files={data.report.preserved_sources} citations={data.current?.model_metadata?.preserved_citations} sources={data.current?.model_metadata?.preserved_citation_sources} target={groupId || undefined} />
+    {!(data.current && viewMode === 'detail') && <PreservedSources files={data.report.preserved_sources} base={production ? base : undefined} />}
+    {!(data.current && viewMode === 'detail') && <PreservedCitations files={data.report.preserved_sources} citations={data.current?.model_metadata?.preserved_citations} sources={data.current?.model_metadata?.preserved_citation_sources} target={groupId || undefined} />}
     {error && <p className="ws-error" role="alert">{error}</p>}{notice && <p className="ws-notice" role="status"><Check size={14} />{notice}</p>}
     {historyEvent && <p className="ws-notice">이전 개정의 구성을 조회 중입니다. 읽기 전용입니다. <button type="button" onClick={() => { setHistoryEvent(null); setGroupId(''); setGroupOffset(0) }}>현재 구성으로 돌아가기</button></p>}
     {data.stale && !activeTask(task) && !aiRunning && <p className="ws-error">참고 분류가 변경되었습니다. 새 초안을 받거나 구성을 검토·저장한 뒤 다시 확정하세요.</p>}
@@ -864,7 +882,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
             <button type="button" aria-pressed={viewMode === 'detail'} onClick={() => { setViewMode('detail'); setGroupOffset(0) }}><LayoutList size={13} />상세 검토</button>
             <button type="button" aria-pressed={viewMode === 'matrix'} onClick={() => { setViewMode('matrix'); setGroupOffset(0) }}><TableProperties size={13} />일괄 매트릭스</button>
           </div>
-          <span className="ws-shortcut-hint" title="키보드 단축키: J/K 그룹 이동 · E 구성 증명서 접기/펼치기 · M 상세/매트릭스 전환">J/K 이동 · E 증명서 · M 매트릭스</span>
+          <span className="ws-shortcut-hint" title="키보드 단축키: J/K 그룹 이동 · E 하단 구성 증명서 열기/접기 · M 상세/매트릭스 전환">J/K 이동 · E 증명서 · M 매트릭스</span>
         </div>
       )}
       {step === 1 && data.current && !confirmed && <span className="ws-bulk-confirm-note" id={`${inputId}-confirm-hint`}>분류 확정 시 전체 {n(data.summary.total)}개 그룹의 유효한 근거 초안을 일괄 채택합니다.</span>}
@@ -1106,17 +1124,6 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       <section className="ws-workbench-detail ws-studio-evidence" aria-label="선택 그룹 상세">
         {groupId ? <>
           <header className="ws-selected-group-header"><div><h2>{chosen?.label || '선택 그룹 조회 중…'}</h2><span>{chosen ? `로그 ${n(chosen.record_count)}건` : '로그 조회 중'}{chosen && <> · 도구 판정 <Badge variant="outline" className={`ws-status ws-status-${chosen.check_status.toLowerCase()}`}>{labels[toolResultStatus({ ...data.report, check_status: chosen.check_status })]}</Badge></>}</span></div><div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><Button variant={schematicOpen ? 'default' : 'outline'} size="sm" onClick={() => openSchematic()}><CircuitBoard size={14} />회로도 보기</Button>{step === 1 && data.can_edit && chosen && !historyEvent && <Button variant="ghost" size="sm" disabled={!writable || dirtyRationale} onClick={() => { setEditReason(reason); setEditor('rename') }}><Pencil size={14} />이름 변경</Button>}</div></header>
-          <GroupAnatomyCard
-            base={base}
-            groupId={groupId}
-            revision={data.revision}
-            eventId={historyEvent}
-            expanded={anatomyExpanded}
-            onToggleExpanded={() => setAnatomyExpanded(v => !v)}
-            canSplit={(step === 1 || (step === 2 && confirmed)) && writable && !historyEvent}
-            busy={busy}
-            onSplitFacet={splitGroupByFacet}
-          />
           {step === 1 && selectedRecords.size > 0 && <div className="ws-workbench-edit"><span>로그 {n(selectedRecords.size)}건 선택 · 페이지 간 선택 유지</span><div><Button variant="outline" size="sm" disabled={!writable || dirtyRationale} onClick={() => moveLogs(selectionMove(), groupId)}>선택 로그를 이 그룹으로 이동</Button><Button variant="outline" size="sm" disabled={!writable || dirtyRationale} onClick={() => moveLogs(selectionMove(), NEW_LOG_GROUP)}>새 그룹</Button><Button variant="ghost" size="icon" aria-label="로그 선택 해제" disabled={busy} onClick={() => { setSelectedRecords(new Set()); selectionGroups.current.clear() }}><X size={14} /></Button></div></div>}
           {records}
         </> : <p className="ws-muted">왼쪽에서 검토할 그룹을 선택하세요.</p>}
