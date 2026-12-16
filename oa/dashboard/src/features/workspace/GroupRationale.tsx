@@ -1,6 +1,6 @@
 import CaseSource from './CaseSource'
 import RationaleDisclosure from './RationaleDisclosure'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Check, FileText, GitBranch, History, Pencil } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -11,11 +11,16 @@ import type { RationaleContent, RationaleDetail, WorkspaceReport, WorkspaceVersi
 
 export const rationaleLabels = { MISSING: '근거 누락', DRAFT: '검토 전', CONFIRMED: '검토 완료', STALE: '재검토' }
 const sources: Record<string, string> = { AI: 'AI 제안', HUMAN: '사용자 작성', REFERENCE_ENGINE: '참고 엔진 제안' }
+function isTypingTarget(e: KeyboardEvent) {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return true
+  const target = e.target as HTMLElement | null
+  return !!target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable || !!target.closest('[role="dialog"]'))
+}
 
 export default function GroupRationale({ base, groupId, report, version, revision, eventId, editable, busy, selected,
-  onSave, onDirty, onError }: { base: string; groupId: string; report?: WorkspaceReport; version?: WorkspaceVersion; revision: number; eventId: string | null;
+  onSave, onDirty, onError, onAccepted }: { base: string; groupId: string; report?: WorkspaceReport; version?: WorkspaceVersion; revision: number; eventId: string | null;
   editable: boolean; busy: boolean; selected: Set<string>; onSave: (body: Record<string, unknown>) => Promise<boolean>;
-  onDirty: (value: boolean) => void; onError: (value: unknown) => void }) {
+  onDirty: (value: boolean) => void; onError: (value: unknown) => void; onAccepted?: () => void }) {
   const id = useId()
   const [data, setData] = useState<RationaleDetail | null>(null)
   const [editing, setEditing] = useState(false)
@@ -36,6 +41,13 @@ export default function GroupRationale({ base, groupId, report, version, revisio
     return () => controller.abort()
   }, [base, groupId, revision, eventId, historyOffset])
   useEffect(() => { onDirty(editing); return () => onDirty(false) }, [editing])
+  // A = accept this group's rationale and move on, like "waive & next" in a checker GUI.
+  const acceptKey = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) { if (e.key.toLowerCase() === 'a' && !isTypingTarget(e) && acceptKey.current) { e.preventDefault(); acceptKey.current() } }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   if (!data) return <section className="ws-rationale ws-studio-rationale" aria-label="그룹별 분류 근거" aria-busy="true"><div className="ws-studio-panel-heading"><h3>분류 근거</h3></div><p className="ws-muted" role="status">그룹 근거를 불러오는 중…</p></section>
   const row = data.rationale
@@ -44,6 +56,12 @@ export default function GroupRationale({ base, groupId, report, version, revisio
     setReason(row?.content.reason || ''); setEvidence(row?.content.evidence_ids || [])
     setReferences(row?.content.reference_groups || []); setChange(''); setEditing(true)
   }
+  const canAccept = editable && !editing && !busy && !!row && data.status !== 'CONFIRMED' && data.samples.length === row.content.evidence_ids.length
+  async function accept() {
+    if (!canAccept) return
+    if (await onSave({ action: 'ACCEPT', reason: '현재 그룹의 분류 근거·대표 로그·참고 사례를 검토하여 채택했습니다.' })) onAccepted?.()
+  }
+  acceptKey.current = canAccept ? () => void accept() : null
   async function save(reviewed: boolean) {
     const saved = await onSave({ action: 'SAVE', content: { reason, ...(summary.trim() ? { summary: summary.trim() } : {}), evidence_ids: evidence, reference_groups: references }, reason: change, reviewed })
     if (saved) setEditing(false)
@@ -51,11 +69,11 @@ export default function GroupRationale({ base, groupId, report, version, revisio
   return <section className="ws-rationale ws-studio-rationale" aria-label="그룹별 분류 근거" data-rationale-state={data.status}>
     <div className="ws-rationale-heading ws-studio-panel-heading"><div><h3><GitBranch size={17} />분류 근거</h3></div><Badge variant="outline" className={`ws-rationale-state ws-rationale-${data.status.toLowerCase()}`}>{rationaleLabels[data.status]}</Badge></div>
     {!editing ? <>
+      {editable && <div className="ws-rationale-actions ws-oneclick-actions">{row && data.status !== 'CONFIRMED' && <Button size="sm" disabled={!canAccept} onClick={() => void accept()} title="근거를 채택하고 다음 미검토 그룹으로 이동 (A)"><Check size={14} />근거 채택 · 다음<kbd aria-hidden="true">A</kbd></Button>}<Button variant="ghost" size="sm" disabled={busy} onClick={edit}><Pencil size={14} />{row ? '근거 수정' : '근거 작성'}</Button></div>}
       {row ? <><RationaleDisclosure label="분류 근거" reason={row.content.reason} summary={row.content.summary} /><div className="ws-rationale-meta ws-studio-meta-row"><span>{sources[row.source] || row.source}</span>{row.reviewed_by && <span><Check size={12} />{row.reviewed_by.name} 확인</span>}</div></>
         : <div className="ws-studio-empty"><GitBranch size={22} /><p>아직 분류 근거가 없습니다.</p><small>공통 패턴과 구분 기준을 작성하고 대표 로그를 지정하세요.</small></div>}
       {data.status === 'STALE' && <p className="ws-rationale-warning">그룹 구성 또는 이름이 변경되었습니다. 현재 분류 근거를 재검토하세요.</p>}
       {row && data.samples.length !== row.content.evidence_ids.length && <p className="ws-rationale-warning">대표 로그가 다른 그룹으로 이동했습니다. 분류 근거와 대표 로그를 갱신하세요.</p>}
-      {editable && <div className="ws-rationale-actions">{row && data.status !== 'CONFIRMED' && <Button size="sm" disabled={busy || data.samples.length !== row.content.evidence_ids.length} onClick={() => onSave({ action: 'ACCEPT', reason: '현재 그룹의 분류 근거·대표 로그·참고 사례를 검토하여 채택했습니다.' })}><Check size={14} />근거 채택</Button>}<Button variant="ghost" size="sm" disabled={busy} onClick={edit}><Pencil size={14} />{row ? '근거 수정' : '근거 작성'}</Button></div>}
       {row && <details className="ws-rationale-samples"><summary><FileText size={14} />대표 근거 로그 {row.content.evidence_ids.length}건 보기</summary>{data.samples.slice(0, moreSamples ? 20 : 3).map(sample => <details key={sample.id}><summary>원문 {sample.line_start}–{sample.line_end}행 <code>{sample.id}</code></summary><pre>{sample.raw}</pre>{sample.raw_display_truncated && <small>표시 길이를 초과한 원문은 보고서에서 확인하세요.</small>}</details>)}
         {data.samples.length > 3 && <Button variant="ghost" size="sm" type="button" onClick={() => setMoreSamples(!moreSamples)}>{moreSamples ? '대표 로그 접기' : `대표 로그 ${data.samples.length}건 모두 보기`}</Button>}
       </details>}
