@@ -781,7 +781,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         setGroupOffset(0)
       } else if (key === 'e' && viewMode === 'detail' && groupId) {
         e.preventDefault()
-        setDock(dock.open && dock.tab === 'distribution' ? { ...dock, open: false } : { tab: 'distribution', open: true })
+        setDock({ tab: dock.tab === 'distribution' ? 'source' : 'distribution', open: true })
       } else if ((key === 'j' || key === 'k') && viewMode === 'detail' && visibleGroups.length > 0 && !dirtyRationale && !dirtyName) {
         e.preventDefault()
         const idx = visibleGroups.findIndex(g => g.id === groupId)
@@ -871,7 +871,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     })}
     {!anatomy.loading && anatomy.data && anatomy.data.pattern_count > childPatterns.length && <span className="ws-group-patterns-more">외 {n(anatomy.data.pattern_count - childPatterns.length)}종</span>}
   </div>
-  const records = groupId && <Records dock={{ tabs: dockTabs, tab: dock.tab, open: dock.open, onChange: setDock }} facet={facet} onClearFacet={() => selectFacet(null)} key={`${groupId}:${data.revision}:${historyEvent}`} base={base} revision={data.revision} eventId={historyEvent} groupId={groupId} selectEnabled={step === 1 && writable} selected={selectedRecords} drag={step === 1 && writable ? drag : undefined} moveForRecord={selectionMove} diffAvailable={!!diff?.available} baselineReportId={diff?.baseline?.report_id} onMoveMatching={(step === 1 || (step === 2 && confirmed)) && writable && !historyEvent ? moveMatchingToNewGroup : undefined} onOpenSchematic={(t, r) => openSchematic(t, r)} onSelect={(ids, checked) => select(ids, checked, 'records')} onLoaded={value => { setMember(value); if (!nameEditing) setGroupName(value.group?.label || '') }} onError={fail} />
+  const records = groupId && <Records dock={{ tabs: dockTabs, tab: dock.tab, open: true, onChange: next => setDock({ tab: next.tab, open: true }) }} facet={facet} onClearFacet={() => selectFacet(null)} key={`${groupId}:${data.revision}:${historyEvent}`} base={base} revision={data.revision} eventId={historyEvent} groupId={groupId} selectEnabled={step === 1 && writable} selected={selectedRecords} drag={step === 1 && writable ? drag : undefined} moveForRecord={selectionMove} diffAvailable={!!diff?.available} baselineReportId={diff?.baseline?.report_id} onMoveMatching={(step === 1 || (step === 2 && confirmed)) && writable && !historyEvent ? moveMatchingToNewGroup : undefined} onOpenSchematic={(t, r) => openSchematic(t, r)} onSelect={(ids, checked) => select(ids, checked, 'records')} onLoaded={value => { setMember(value); if (!nameEditing) setGroupName(value.group?.label || '') }} onError={fail} />
   return <section ref={panel} className={`ws-panel ws-workbench ws-studio-workbench${drag.drag ? ' ws-dragging-logs' : ''}`} data-step={step} aria-label="Sanity item 순차 검토">
     <div className="ws-workbench-topline">
     <header className="ws-workbench-header">
@@ -1125,7 +1125,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         {groups && groups.total > groups.limit && <PaginationBar className="ws-pagination" offset={groups.offset} limit={groups.limit} total={groups.total} label="그룹" onChange={setGroupOffset} />}
       </div>
     )}
-    {data.current && viewMode === 'detail' && <div className="ws-workbench-columns ws-studio-columns" role="region" aria-label={step === 1 ? '1단계 전체 로그 분류' : '2단계 확정 그룹별 판정'}>
+    {data.current && viewMode === 'detail' && <div className="ws-workbench-columns ws-studio-columns ws-gca-layout" role="region" aria-label={step === 1 ? '1단계 전체 로그 분류' : '2단계 확정 그룹별 판정'}>
       <section className="ws-workbench-groups ws-studio-groups" aria-label="분류 그룹 목록">
         <div className="ws-workbench-group-heading">
           <h3>분류 그룹 <span>{n(data.summary.total)}</span></h3>
@@ -1183,6 +1183,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       <section className="ws-workbench-detail ws-studio-evidence" aria-label="선택 그룹 상세">
         {groupId ? <>
           <header className="ws-selected-group-header"><div><h2>{chosen?.label || '선택 그룹 조회 중…'}</h2><span>{chosen ? `로그 ${n(chosen.record_count)}건` : '로그 조회 중'}{chosen && <> · 도구 판정 <Badge variant="outline" className={`ws-status ws-status-${chosen.check_status.toLowerCase()}`}>{labels[toolResultStatus({ ...data.report, check_status: chosen.check_status })]}</Badge></>}</span></div><div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><Button variant={schematicOpen ? 'default' : 'outline'} size="sm" onClick={() => openSchematic()}><CircuitBoard size={14} />회로도 보기</Button>{step === 1 && data.can_edit && chosen && !historyEvent && <Button variant="ghost" size="sm" disabled={!writable || dirtyRationale} onClick={() => { setEditReason(reason); setEditor('rename') }}><Pencil size={14} />이름 변경</Button>}</div></header>
+          {(() => { const brief = groups?.items.find(group => group.id === groupId); const line = brief?.rationale.summary || brief?.rationale.reason; return line ? <p className="ws-group-headline" title={line}><b>{step === 1 ? '분류 근거' : '판정 기준'}</b>{line}</p> : null })()}
           {step === 1 && selectedRecords.size > 0 && <div className="ws-workbench-edit"><span>로그 {n(selectedRecords.size)}건 선택 · 페이지 간 선택 유지</span><div><Button variant="outline" size="sm" disabled={!writable || dirtyRationale} onClick={() => moveLogs(selectionMove(), groupId)}>선택 로그를 이 그룹으로 이동</Button><Button variant="outline" size="sm" disabled={!writable || dirtyRationale} onClick={() => moveLogs(selectionMove(), NEW_LOG_GROUP)}>새 그룹</Button><Button variant="ghost" size="icon" aria-label="로그 선택 해제" disabled={busy} onClick={() => { setSelectedRecords(new Set()); selectionGroups.current.clear() }}><X size={14} /></Button></div></div>}
           {records}
         </> : <p className="ws-muted">왼쪽에서 검토할 그룹을 선택하세요.</p>}
