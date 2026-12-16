@@ -36,11 +36,13 @@ export function anatomyIsMixed(data: GroupAnatomy | null) {
   return !!data && !(data.pattern_count <= 1 && data.homogeneity_pct === 100)
 }
 
-export function GroupPatternBoard({ data, loading, error, selected, onSelect, canSplit, busy, onSplit, collapsed, onToggleCollapsed }: {
+export function GroupPatternBoard({ data, loading, error, selected, onSelect, canSplit, busy, onSplit, collapsed, onToggleCollapsed, embedded = false }: {
   data: GroupAnatomy | null; loading: boolean; error: string
   selected: FacetSelection | null; onSelect: (value: FacetSelection | null) => void
   canSplit: boolean; busy: boolean; onSplit?: (request: FacetSplitRequest) => void
   collapsed: boolean; onToggleCollapsed: () => void
+  /** Inside the workbench dock: the tab names the panel, so no fold header. */
+  embedded?: boolean
 }) {
   const [kind, setKind] = useState<FacetKind>('pattern')
   const available = data ? FACET_ORDER.filter(key => (data.facets[key]?.length || 0) > 0) : []
@@ -49,9 +51,9 @@ export function GroupPatternBoard({ data, loading, error, selected, onSelect, ca
   const mixed = anatomyIsMixed(data)
   return <section className={`ws-pattern-board${mixed ? ' is-mixed' : ''}${collapsed ? ' is-collapsed' : ''}`} aria-label="그룹 구성 증명서">
     <header className="ws-pattern-board-head">
-      <button type="button" className="ws-pattern-board-toggle" aria-expanded={!collapsed} onClick={onToggleCollapsed}>
+      {!embedded && <button type="button" className="ws-pattern-board-toggle" aria-expanded={!collapsed} onClick={onToggleCollapsed}>
         {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}<strong>구성 증명서</strong>
-      </button>
+      </button>}
       {loading ? <span className="ws-pattern-board-status"><LoaderCircle size={13} className="spin" />분석 중…</span>
         : error ? <span className="ws-pattern-board-status">{error}</span>
         : data && <>
