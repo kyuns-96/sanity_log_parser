@@ -32,7 +32,7 @@ from __future__ import annotations
 from array import array
 import base64
 from bisect import bisect_left, bisect_right
-from collections import Counter
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from hashlib import blake2b, sha256
@@ -58,6 +58,7 @@ from ._pack_common import (
     encode_uvarints as _encode_uvarints,
     is_printable_ascii as _is_printable,
 )
+from ._rust_accel import get_rust_accel
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,24 @@ NET_ROUTE_PACK_FORMAT = "design-atlas.fp-net-route"
 NET_ROUTE_PACK_FORMAT_VERSION = 1
 NET_ROUTE_ARTIFACT_TYPE_INDEX = 1
 NET_ROUTE_ARTIFACT_TYPE_CHUNK = 2
+NET_ROUTE_ARTIFACT_TYPE_TOMBSTONE = 3
+NET_ROUTE_ARTIFACT_TYPE_DIGEST = 4
+_NET_ROUTE_VALID_ARTIFACT_TYPES = (
+    NET_ROUTE_ARTIFACT_TYPE_INDEX,
+    NET_ROUTE_ARTIFACT_TYPE_CHUNK,
+    NET_ROUTE_ARTIFACT_TYPE_TOMBSTONE,
+    NET_ROUTE_ARTIFACT_TYPE_DIGEST,
+)
+
+NET_ROUTE_TOMB_MAGIC = b"TOMB"
+NET_ROUTE_TOMB_VERSION = 1
+NET_ROUTE_DIGEST_MAGIC = b"NETD"
+NET_ROUTE_DIGEST_VERSION = 1
+
+NET_ROUTE_MAX_OVERLAY_DEPTH = 4
+NET_ROUTE_L0_PROMOTE_RATIO = 0.65
+NET_ROUTE_LEAF_REANCHOR_RATIO = 0.08
+NET_ROUTE_CHECKPOINT_MAX_RATIO = 0.35
 
 NET_ROUTE_CODEC_RAW = 0
 NET_ROUTE_CODEC_ZLIB = 1
@@ -293,6 +312,36 @@ class NetRoutePackTotals(BaseModel):
     total_wirelength_um: float = Field(ge=0.0, default=0.0)
 
 
+class NetRouteOverlayRef(BaseModel):
+    """Bounded-depth ECO overlay metadata pointing to an immutable parent index & 1-bit tombstone bitset."""
+
+    model_config = ConfigDict(extra="forbid")
+    parent_index_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    base_index_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    depth: int = Field(ge=1, le=16)
+    ancestor_layer_net_counts: list[int] = Field(min_length=1, max_length=16)
+    tombstone_sha256: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    tombstone_byte_length: int = Field(default=0, ge=0, le=MAX_NET_ROUTE_ARTIFACT_BYTES)
+    own_net_count: int = Field(ge=0)
+    unchanged_net_count: int = Field(ge=0, default=0)
+    modified_net_count: int = Field(ge=0, default=0)
+    added_net_count: int = Field(ge=0, default=0)
+    deleted_net_count: int = Field(ge=0, default=0)
+    parent_fp_ver: str | None = Field(default=None, max_length=160)
+
+    @model_validator(mode="after")
+    def _validate_overlay(self) -> "NetRouteOverlayRef":
+        if len(self.ancestor_layer_net_counts) != self.depth:
+            raise ValueError("ancestor_layer_net_counts length must equal overlay depth.")
+        if any(c < 0 for c in self.ancestor_layer_net_counts):
+            raise ValueError("ancestor_layer_net_counts entries must be non-negative.")
+        if self.tombstone_sha256 is not None and self.tombstone_byte_length <= NET_ROUTE_PACK_HEADER_SIZE:
+            raise ValueError("tombstone_byte_length must exceed frame header size when tombstone_sha256 is set.")
+        if self.parent_fp_ver is not None and not _is_printable(self.parent_fp_ver):
+            raise ValueError("parent_fp_ver must be printable.")
+        return self
+
+
 class NetRoutePackIndex(BaseModel):
     model_config = ConfigDict(extra="forbid")
     format: Literal["design-atlas.fp-net-route"] = NET_ROUTE_PACK_FORMAT
@@ -317,6 +366,7 @@ class NetRoutePackIndex(BaseModel):
     chunk_order: Literal["name", "spatial"] = "name"
     chunks: list[NetRouteChunkRef] = Field(default_factory=list, max_length=100_000)
     totals: NetRoutePackTotals
+    overlay: NetRouteOverlayRef | None = None
 
     @model_validator(mode="after")
     def _validate_integrity(self) -> "NetRoutePackIndex":
@@ -338,9 +388,11 @@ class NetRoutePackIndex(BaseModel):
             if vm_idx < 0 or vm_idx >= len(self.via_masters):
                 raise ValueError(f"default_via_by_layer_pair[{pair_key}] out of bounds ({vm_idx}).")
         prev_last: bytes | None = None
+        chunk_net_sum = 0
         for idx, ck in enumerate(self.chunks):
             if ck.chunk_no != idx:
                 raise ValueError(f"chunks[{idx}].chunk_no must equal {idx}.")
+            chunk_net_sum += ck.net_count
             first_b = ck.first_net.encode("utf-8")
             last_b = ck.last_net.encode("utf-8")
             if first_b > last_b:
@@ -348,6 +400,8 @@ class NetRoutePackIndex(BaseModel):
             if self.chunk_order == "name" and prev_last is not None and first_b <= prev_last:
                 raise ValueError(f"chunks[{idx}] is not strictly sorted after chunks[{idx - 1}].")
             prev_last = last_b
+        if self.overlay is not None and self.overlay.own_net_count != chunk_net_sum:
+            raise ValueError("overlay.own_net_count must equal sum of chunk net_counts.")
         return self
 
 
@@ -398,10 +452,25 @@ class BuiltNetRoutePack:
     chunks: list[BuiltNetRouteChunk]
     via_resolution_stats: dict[str, int] | None = None
     via_filter_stats: dict[str, int] | None = None
+    tombstone_sha256: str | None = None
+    tombstone_bytes: bytes | None = None
+    digest_shards: tuple[tuple[str, bytes, int], ...] = ()
+    overlay_stats: dict[str, Any] | None = None
 
     @property
     def total_bytes(self) -> int:
-        return len(self.index_bytes) + sum(len(c.framed_bytes) for c in self.chunks)
+        t_len = len(self.tombstone_bytes) if self.tombstone_bytes else 0
+        return len(self.index_bytes) + t_len + sum(len(c.framed_bytes) for c in self.chunks)
+
+
+@dataclass(frozen=True)
+class DecodedTombstoneLayer:
+    """One ancestor layer's 1-bit tombstone mask inside a `TOMB` v1 artifact."""
+
+    net_count: int
+    dead_count: int
+    mode: int  # 0 = ALL_ALIVE, 1 = BITSET, 2 = ALL_DEAD
+    bitset: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -492,7 +561,7 @@ def _decompress_payload(body: bytes, codec_code: int, *, max_bytes: int) -> byte
 
 
 def pack_net_route_frame(artifact_type: int, body: bytes, *, codec: Literal["raw", "zlib", "lzma"] = "lzma") -> bytes:
-    if artifact_type not in (NET_ROUTE_ARTIFACT_TYPE_INDEX, NET_ROUTE_ARTIFACT_TYPE_CHUNK):
+    if artifact_type not in _NET_ROUTE_VALID_ARTIFACT_TYPES:
         raise ValueError(f"Invalid DAFPNET1 artifact_type: {artifact_type}")
     if len(body) > MAX_NET_ROUTE_BODY_BYTES:
         raise DomainError(
@@ -521,13 +590,170 @@ def unpack_net_route_frame(raw: bytes) -> tuple[int, int, int, bytes]:
         raise DomainError("Invalid DAFPNET1 magic header.", code="invalid_net_route_pack", status_code=422)
     if version != NET_ROUTE_PACK_FORMAT_VERSION:
         raise DomainError(f"Unsupported DAFPNET1 format_version {version}.", code="invalid_net_route_pack", status_code=422)
-    if atype not in (NET_ROUTE_ARTIFACT_TYPE_INDEX, NET_ROUTE_ARTIFACT_TYPE_CHUNK):
+    if atype not in _NET_ROUTE_VALID_ARTIFACT_TYPES:
         raise DomainError(f"Invalid DAFPNET1 artifact_type {atype}.", code="invalid_net_route_pack", status_code=422)
     if codec_code not in (NET_ROUTE_CODEC_RAW, NET_ROUTE_CODEC_ZLIB, NET_ROUTE_CODEC_LZMA):
         raise DomainError(f"Unsupported DAFPNET1 codec {codec_code}.", code="invalid_net_route_pack", status_code=422)
     if body_len != len(raw) - NET_ROUTE_PACK_HEADER_SIZE:
         raise DomainError("DAFPNET1 body length mismatch.", code="invalid_net_route_pack", status_code=422)
     return version, atype, codec_code, raw[NET_ROUTE_PACK_HEADER_SIZE:]
+
+
+def decode_net_route_tombstone_artifact(raw: bytes) -> list[DecodedTombstoneLayer]:
+    """Validate and decode a `DAFPNET1` type=3 (`TOMB` v1) per-ancestor-layer 1-bit tombstone artifact."""
+    _, atype, codec_code, body = unpack_net_route_frame(raw)
+    if atype != NET_ROUTE_ARTIFACT_TYPE_TOMBSTONE:
+        raise DomainError("Expected DAFPNET1 tombstone artifact.", code="invalid_net_route_pack", status_code=422)
+    payload = _decompress_payload(body, codec_code, max_bytes=MAX_NET_ROUTE_CHUNK_RAW_BYTES)
+    if len(payload) < 8 or payload[:4] != NET_ROUTE_TOMB_MAGIC:
+        raise DomainError("Corrupt TOMB tombstone header.", code="invalid_net_route_pack", status_code=422)
+    ver, num_layers = struct.unpack_from("<HH", payload, 4)
+    if ver != NET_ROUTE_TOMB_VERSION or num_layers > 16:
+        raise DomainError(f"Unsupported TOMB version={ver} layers={num_layers}.", code="invalid_net_route_pack", status_code=422)
+    pos = 8
+    out: list[DecodedTombstoneLayer] = []
+    for _ in range(num_layers):
+        if pos + 9 > len(payload):
+            raise DomainError("Truncated TOMB layer header.", code="invalid_net_route_pack", status_code=422)
+        n_cnt, d_cnt, mode = struct.unpack_from("<IIB", payload, pos)
+        pos += 9
+        if mode == 0:
+            if d_cnt != 0:
+                raise DomainError("Invalid TOMB ALL_ALIVE dead_count.", code="invalid_net_route_pack", status_code=422)
+            out.append(DecodedTombstoneLayer(net_count=n_cnt, dead_count=0, mode=0, bitset=None))
+        elif mode == 2:
+            if d_cnt != n_cnt:
+                raise DomainError("Invalid TOMB ALL_DEAD dead_count.", code="invalid_net_route_pack", status_code=422)
+            out.append(DecodedTombstoneLayer(net_count=n_cnt, dead_count=d_cnt, mode=2, bitset=None))
+        elif mode == 1:
+            bs_len = (n_cnt + 7) // 8
+            if pos + bs_len > len(payload):
+                raise DomainError("Truncated TOMB bitset bytes.", code="invalid_net_route_pack", status_code=422)
+            bs = bytes(payload[pos : pos + bs_len])
+            pos += bs_len
+            out.append(DecodedTombstoneLayer(net_count=n_cnt, dead_count=d_cnt, mode=1, bitset=bs))
+        else:
+            raise DomainError(f"Unknown TOMB mode {mode}.", code="invalid_net_route_pack", status_code=422)
+    if pos != len(payload):
+        raise DomainError("Trailing bytes in TOMB tombstone payload.", code="invalid_net_route_pack", status_code=422)
+    return out
+
+
+def validate_net_route_digest_artifact(raw: bytes) -> int:
+    """Quick structural validation of a `DAFPNET1` type=4 (`NETD` v1) digest shard; returns entry count."""
+    _, atype, codec_code, body = unpack_net_route_frame(raw)
+    if atype != NET_ROUTE_ARTIFACT_TYPE_DIGEST:
+        raise DomainError("Expected DAFPNET1 digest artifact.", code="invalid_net_route_pack", status_code=422)
+    payload = _decompress_payload(body, codec_code, max_bytes=MAX_NET_ROUTE_INDEX_RAW_BYTES)
+    if len(payload) < 12 or payload[:4] != NET_ROUTE_DIGEST_MAGIC:
+        raise DomainError("Corrupt NETD digest header.", code="invalid_net_route_pack", status_code=422)
+    ver, _res, count = struct.unpack_from("<HHI", payload, 4)
+    if ver != NET_ROUTE_DIGEST_VERSION:
+        raise DomainError(f"Unsupported NETD digest version {ver}.", code="invalid_net_route_pack", status_code=422)
+    return int(count)
+
+
+def chunk_flat_offsets(index: NetRoutePackIndex) -> list[int]:
+    """Return prefix-sum flat net offsets (`len == len(index.chunks)`) for 1-bit tombstone indexing."""
+    offsets: list[int] = []
+    acc = 0
+    for ck in index.chunks:
+        offsets.append(acc)
+        acc += ck.net_count
+    return offsets
+
+
+def bitset_or_bytes(a: bytes | None, b: bytes | None) -> bytes | None:
+    """Fast C-level bitwise OR of two equal-length tombstone bitsets."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    n = max(len(a), len(b))
+    ia = int.from_bytes(a, "little")
+    ib = int.from_bytes(b, "little")
+    return (ia | ib).to_bytes(n, "little")
+
+
+def bitset_slice_all_dead(bitset: bytes | None, bit_offset: int, count: int) -> bool:
+    """Return True iff every bit in `[bit_offset, bit_offset + count)` is 1."""
+    if bitset is None or count <= 0:
+        return False
+    end = bit_offset + count
+    if ((end - 1) >> 3) >= len(bitset):
+        return False
+    start_b = bit_offset >> 3
+    end_b = (end - 1) >> 3
+    if start_b == end_b:
+        mask = ((1 << count) - 1) << (bit_offset & 7)
+        return (bitset[start_b] & mask) == mask
+    first_mask = (0xFF << (bit_offset & 7)) & 0xFF
+    if (bitset[start_b] & first_mask) != first_mask:
+        return False
+    last_bits = ((end - 1) & 7) + 1
+    last_mask = (1 << last_bits) - 1
+    if (bitset[end_b] & last_mask) != last_mask:
+        return False
+    for bi in range(start_b + 1, end_b):
+        if bitset[bi] != 0xFF:
+            return False
+    return True
+
+
+def bitset_slice_any_set(bitset: bytes | None, bit_offset: int, count: int) -> bool:
+    """Return True iff at least one bit in `[bit_offset, bit_offset + count)` is 1."""
+    if bitset is None or count <= 0:
+        return False
+    blen = len(bitset)
+    start_b = bit_offset >> 3
+    if start_b >= blen:
+        return False
+    end = min(bit_offset + count, blen * 8)
+    if end <= bit_offset:
+        return False
+    end_b = (end - 1) >> 3
+    if start_b == end_b:
+        mask = ((1 << (end - bit_offset)) - 1) << (bit_offset & 7)
+        return (bitset[start_b] & mask) != 0
+    first_mask = (0xFF << (bit_offset & 7)) & 0xFF
+    if (bitset[start_b] & first_mask) != 0:
+        return True
+    last_bits = ((end - 1) & 7) + 1
+    last_mask = (1 << last_bits) - 1
+    if (bitset[end_b] & last_mask) != 0:
+        return True
+    for bi in range(start_b + 1, end_b):
+        if bitset[bi] != 0:
+            return True
+    return False
+
+
+def combine_overlay_tombstones(
+    chain_indices: Sequence[NetRoutePackIndex],
+    tomb_by_sha: dict[str, list[DecodedTombstoneLayer]],
+) -> list[tuple[bool, bytes | None]]:
+    """Compute effective `(all_dead, skip_bitset)` for every layer `0..d` in an overlay chain `[L0, ..., Ld]`."""
+    n_layers = len(chain_indices)
+    out: list[tuple[bool, bytes | None]] = [(False, None)] * n_layers
+    for k in range(n_layers - 1):
+        all_dead = False
+        combined_bs: bytes | None = None
+        for j in range(k + 1, n_layers):
+            ov = chain_indices[j].overlay
+            if ov is None or not ov.tombstone_sha256:
+                continue
+            layers = tomb_by_sha.get(ov.tombstone_sha256)
+            if not layers or k >= len(layers):
+                continue
+            tl = layers[k]
+            if tl.mode == 2:
+                all_dead = True
+                combined_bs = None
+                break
+            if tl.mode == 1 and tl.bitset is not None:
+                combined_bs = bitset_or_bytes(combined_bs, tl.bitset)
+        out[k] = (all_dead, combined_bs)
+    return out
 
 
 def pack_cas_chunk_batch(chunks: Sequence[tuple[str, bytes]]) -> bytes:
@@ -2630,6 +2856,10 @@ def decode_net_route_chunk(
     layer_indices: set[int] | None = None,
     include_vias: bool = True,
     max_nets: int | None = None,
+    skip_bitset: bytes | None = None,
+    skip_bit_offset: int = 0,
+    only_bitset: bytes | None = None,
+    only_bit_offset: int = 0,
 ) -> list[DecodedNetRoute]:
     """Decode a self-contained `DAFPNET1` chunk artifact with optional net/prefix/bbox/layer filtering."""
     raw = raw_body if raw_body is not None else decompress_net_route_chunk_raw(framed_bytes)
@@ -2866,6 +3096,22 @@ def decode_net_route_chunk(
         hc = h_counts[ni]
         vc = v_counts[ni]
         dc = d_counts[ni]
+        if skip_bitset is not None:
+            sbi = skip_bit_offset + ni
+            sbyte = sbi >> 3
+            if sbyte < len(skip_bitset) and ((skip_bitset[sbyte] >> (sbi & 7)) & 1):
+                h_off += hc
+                v_off += vc
+                d_off += dc
+                continue
+        if only_bitset is not None:
+            obi = only_bit_offset + ni
+            obyte = obi >> 3
+            if obyte >= len(only_bitset) or not ((only_bitset[obyte] >> (obi & 7)) & 1):
+                h_off += hc
+                v_off += vc
+                d_off += dc
+                continue
         name = names[ni]
         name_ok = True
         if target_nets is not None and name not in target_nets:
@@ -3197,6 +3443,94 @@ def decode_net_route_chunk(
     return out
 
 
+_RS_DEC_META_CACHE: OrderedDict[str, tuple[Any, ...]] = OrderedDict()
+_RS_DEC_META_LOCK = threading.Lock()
+_ORIENT_STR_TO_CODE = {"H": 1, "HV": 2, "V": 3, "VH": 4}
+_WCLASS_STR_TO_CODE: dict[str, int] = {}
+for _ra, _la in enumerate(("1x", "1.5x", "2x", "3x", "4x+")):
+    for _rb, _lb in enumerate(("1x", "1.5x", "2x", "3x", "4x+")):
+        _WCLASS_STR_TO_CODE[f"{_la}-{_lb}"] = _ra * 5 + _rb
+
+
+def _get_rust_decode_index_meta(index: NetRoutePackIndex) -> tuple[Any, ...]:
+    """Build & cache immutable Rust-decoder lookup tables for one `NetRoutePackIndex`."""
+    ck = index.pack_id
+    with _RS_DEC_META_LOCK:
+        cached = _RS_DEC_META_CACHE.get(ck)
+        if cached is not None:
+            _RS_DEC_META_CACHE.move_to_end(ck)
+            return cached
+
+    base_coord_scale = float(index.coord_gcd_dbu) / float(index.dbu_per_micron)
+    metal_layers = list(index.metal_layers)
+    layer_default_widths = [float(w) for w in index.layer_default_widths_um]
+    ndr_layer_widths: dict[str, tuple[float | None, dict[str, float]]] = {}
+    for r in index.ndr_rules:
+        lmap_up = {k.upper(): float(v) for k, v in r.layer_widths_um.items() if v and v > 0}
+        ndr_layer_widths[r.name] = (
+            float(r.default_width_um) if r.default_width_um and r.default_width_um > 0 else None,
+            lmap_up,
+        )
+
+    default_via_pairs_set: set[tuple[int, int]] = set()
+    bare_pairs_set: set[tuple[int, int]] = set()
+    orient_keys: list[tuple[int, int, int]] = []
+    width_keys: list[tuple[int, int, int, int]] = []
+    for pair_key in index.default_via_by_layer_pair:
+        parsed_key = _parse_default_via_key(pair_key)
+        if parsed_key is None:
+            continue
+        if isinstance(parsed_key[0], tuple):
+            fl_i, tl_i = parsed_key[0]
+            if tl_i != fl_i + 1:
+                continue
+            default_via_pairs_set.add((fl_i, tl_i))
+            if len(parsed_key) == 3:
+                oc = _ORIENT_STR_TO_CODE.get(parsed_key[1], 0)
+                wcc = _WCLASS_STR_TO_CODE.get(parsed_key[2])
+                if wcc is not None:
+                    width_keys.append((fl_i, tl_i, oc, wcc))
+            else:
+                oc = _ORIENT_STR_TO_CODE.get(parsed_key[1], 0)
+                if oc:
+                    orient_keys.append((fl_i, tl_i, oc))
+        else:
+            fl_i, tl_i = parsed_key
+            if tl_i != fl_i + 1:
+                continue
+            default_via_pairs_set.add((fl_i, tl_i))
+            bare_pairs_set.add((fl_i, tl_i))
+
+    default_via_pairs = sorted(default_via_pairs_set)
+    bare_pairs = sorted(bare_pairs_set)
+    ndr_rank_map: dict[str, list[int]] = {}
+    if width_keys and any(p not in bare_pairs_set for p in default_via_pairs):
+        _, _, nr_by_name = _build_width_lookup_tables(
+            metal_layers=index.metal_layers,
+            layer_default_widths_um=index.layer_default_widths_um,
+            ndr_rules=index.ndr_rules,
+        )
+        ndr_rank_map = {k: list(v) for k, v in nr_by_name.items()}
+
+    meta = (
+        base_coord_scale,
+        metal_layers,
+        layer_default_widths,
+        ndr_layer_widths,
+        default_via_pairs,
+        bare_pairs,
+        orient_keys,
+        width_keys,
+        ndr_rank_map,
+    )
+    with _RS_DEC_META_LOCK:
+        _RS_DEC_META_CACHE[ck] = meta
+        _RS_DEC_META_CACHE.move_to_end(ck)
+        while len(_RS_DEC_META_CACHE) > 32:
+            _RS_DEC_META_CACHE.popitem(last=False)
+    return meta
+
+
 def decode_net_route_chunk_into_arrays(
     raw_body: bytes,
     index: NetRoutePackIndex,
@@ -3212,13 +3546,99 @@ def decode_net_route_chunk_into_arrays(
     max_segments: int = 250_000,
     max_net_names: int = 500,
     tag_override: int | None = None,
+    skip_bitset: bytes | None = None,
+    skip_bit_offset: int = 0,
+    framed_bytes: bytes | None = None,
 ) -> tuple[list[str], int, int, int, bool]:
     """Zero-dataclass-allocation fast decoder appending directly into float32 WebGL SoA arrays.
 
+    Uses the native Rust kernel (`decode_net_route_chunk_into_arrays_rs`) when available for ~15-30x
+    higher throughput and direct GIL-free zlib inflate + 1-bit tombstone skipping.
     Appends 6 float32s per segment: `[x0, y0, x1, y1, width_um, float(layer_idx | (tag << 8))]`.
     Appends 4 float32s per via: `[x, y, float(from_layer_idx), float(to_layer_idx | (tag << 8))]`.
     Returns `(sample_net_names, matched_net_count, added_seg_count, added_via_count, truncated)`.
     """
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "decode_net_route_chunk_into_arrays_rs"):
+        use_framed = False
+        src_bytes = raw_body
+        can_rust = True
+        if not src_bytes and framed_bytes is not None:
+            # Rust handles raw (0) and zlib (1) frames natively; lzma (2) falls back to Python decompress first.
+            if len(framed_bytes) >= NET_ROUTE_PACK_HEADER_SIZE and framed_bytes[10] in (
+                NET_ROUTE_CODEC_RAW,
+                NET_ROUTE_CODEC_ZLIB,
+            ):
+                src_bytes = framed_bytes
+                use_framed = True
+            else:
+                src_bytes = decompress_net_route_chunk_raw(framed_bytes)
+                use_framed = False
+        if can_rust and src_bytes:
+            (
+                base_coord_scale,
+                metal_layers,
+                layer_default_widths,
+                ndr_layer_widths,
+                default_via_pairs,
+                bare_pairs,
+                orient_keys,
+                width_keys,
+                ndr_rank_map,
+            ) = _get_rust_decode_index_meta(index)
+            rs_out = rs_mod.decode_net_route_chunk_into_arrays_rs(
+                src_bytes,
+                use_framed,
+                base_coord_scale,
+                metal_layers,
+                layer_default_widths,
+                ndr_layer_widths,
+                default_via_pairs,
+                bare_pairs,
+                orient_keys,
+                width_keys,
+                ndr_rank_map,
+                target_nets,
+                net_prefix,
+                bbox_um,
+                sorted(layer_indices) if layer_indices is not None else None,
+                bool(include_vias),
+                int(max_nets),
+                int(max_segments),
+                int(max_net_names),
+                tag_override,
+                skip_bitset,
+                int(skip_bit_offset),
+            )
+            seg_b = rs_out["seg_f32_bytes"]
+            if seg_b:
+                if sys.byteorder != "little":
+                    tmp_s = array("f")
+                    tmp_s.frombytes(seg_b)
+                    tmp_s.byteswap()
+                    seg_f32.extend(tmp_s)
+                else:
+                    seg_f32.frombytes(seg_b)
+            via_b = rs_out["via_f32_bytes"]
+            if via_b:
+                if sys.byteorder != "little":
+                    tmp_v = array("f")
+                    tmp_v.frombytes(via_b)
+                    tmp_v.byteswap()
+                    via_f32.extend(tmp_v)
+                else:
+                    via_f32.frombytes(via_b)
+            return (
+                list(rs_out["sample_names"]),
+                int(rs_out["matched_nets"]),
+                int(rs_out["added_segs"]),
+                int(rs_out["added_vias"]),
+                bool(rs_out["truncated"]),
+            )
+
+    if not raw_body and framed_bytes is not None:
+        raw_body = decompress_net_route_chunk_raw(framed_bytes)
+
     need_names = target_nets is not None or net_prefix is not None or max_net_names > 0
     pre = _parse_chunk_streams_0_1(
         raw_body,
@@ -3270,7 +3690,7 @@ def decode_net_route_chunk_into_arrays(
         q_bx1 = math.ceil(bx1 / scale)
         q_by1 = math.ceil(by1 / scale)
 
-    # NETC v4 early-exit & active-net mask: reject non-overlapping chunks BEFORE decoding segment/via streams!
+    # NETC v4 early-exit & active-net mask: reject non-overlapping & tombstoned chunks BEFORE decoding segment/via streams!
     active_net_mask: bytearray | None = None
     if has_bbox and ver >= 4 and net_bw is not None and net_bh is not None:
         active_net_mask = bytearray(net_count)
@@ -3279,6 +3699,11 @@ def decode_net_route_chunk_into_arrays(
         for _ni in range(net_count):
             _ax += anchor_xd[_ni]
             _ay += anchor_yd[_ni]
+            if skip_bitset is not None:
+                _sbi = skip_bit_offset + _ni
+                _sbyte = _sbi >> 3
+                if _sbyte < len(skip_bitset) and ((skip_bitset[_sbyte] >> (_sbi & 7)) & 1):
+                    continue
             if (
                 (matched_idx_set is None or _ni in matched_idx_set)
                 and _ax <= q_bx1
@@ -3290,11 +3715,21 @@ def decode_net_route_chunk_into_arrays(
                 any_active = True
         if not any_active:
             return [], 0, 0, 0, False
-    elif matched_idx_set is not None:
+    elif matched_idx_set is not None or skip_bitset is not None:
         active_net_mask = bytearray(net_count)
-        for _ni in matched_idx_set:
-            if 0 <= _ni < net_count:
-                active_net_mask[_ni] = 1
+        any_active = False
+        for _ni in range(net_count):
+            if matched_idx_set is not None and _ni not in matched_idx_set:
+                continue
+            if skip_bitset is not None:
+                _sbi = skip_bit_offset + _ni
+                _sbyte = _sbi >> 3
+                if _sbyte < len(skip_bitset) and ((skip_bitset[_sbyte] >> (_sbi & 7)) & 1):
+                    continue
+            active_net_mask[_ni] = 1
+            any_active = True
+        if not any_active:
+            return [], 0, 0, 0, False
 
     ndr_by_net: dict[int, int] = {}
     if ndr_exc_cnt:
@@ -4033,6 +4468,10 @@ def finalize_net_route_pack(
     total_wirelength_um: float,
     via_resolution_stats: dict[str, int] | None,
     via_filter_stats: dict[str, int],
+    overlay: NetRouteOverlayRef | None = None,
+    tombstone_bytes: bytes | None = None,
+    digest_shards: Sequence[tuple[str, bytes, int]] = (),
+    overlay_stats: dict[str, Any] | None = None,
 ) -> BuiltNetRoutePack:
     """Assemble deterministic `pack_id`, `NetRoutePackIndex`, zlib index frame, and `BuiltNetRoutePack`."""
     if via_filter_stats.get("total", 0) > 0:
@@ -4065,6 +4504,11 @@ def finalize_net_route_pack(
     pid_hasher.update(fp_ver.encode("utf-8"))
     pid_hasher.update(b"\0")
     pid_hasher.update((design_stage or "").encode("utf-8"))
+    if overlay is not None:
+        pid_hasher.update(b"\0ov:")
+        pid_hasher.update(bytes.fromhex(overlay.parent_index_sha256))
+        if overlay.tombstone_sha256:
+            pid_hasher.update(bytes.fromhex(overlay.tombstone_sha256))
     for c in built_chunks:
         pid_hasher.update(bytes.fromhex(c.sha256))
     pack_id = f"net-{pid_hasher.hexdigest()[:16]}"
@@ -4107,6 +4551,7 @@ def finalize_net_route_pack(
             uncompressed_chunk_bytes=sum(c.raw_byte_length for c in built_chunks),
             total_wirelength_um=total_wirelength_um,
         ),
+        overlay=overlay,
     )
 
     index_json = index.model_dump_json().encode("utf-8")
@@ -4121,6 +4566,10 @@ def finalize_net_route_pack(
         chunks=built_chunks,
         via_resolution_stats=dict(via_resolution_stats) if via_resolution_stats is not None else None,
         via_filter_stats=via_filter_stats,
+        tombstone_sha256=overlay.tombstone_sha256 if overlay is not None else None,
+        tombstone_bytes=tombstone_bytes if (overlay is not None and overlay.tombstone_sha256) else None,
+        digest_shards=tuple((str(sh), bytes(fb), int(cnt)) for sh, fb, cnt in digest_shards),
+        overlay_stats=dict(overlay_stats) if overlay_stats is not None else None,
     )
 
 

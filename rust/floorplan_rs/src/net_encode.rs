@@ -93,7 +93,7 @@ fn parse_orient_code(s: &str) -> u8 {
     }
 }
 
-pub struct ShardRemap {
+pub(crate) struct ShardRemap {
     pub layer_remap: Vec<u32>,
     pub layer_is_identity: bool,
     pub ndr_remap: Vec<u32>,
@@ -103,16 +103,16 @@ pub struct ShardRemap {
     pub via_ctx_map: FxHashMap<(u32, u32, u32), Vec<(u32, u32, u32)>>,
 }
 
-struct UnpackedNet<'a> {
-    name: &'a [u8],
-    ndr_id: u32,
-    h_segs: Vec<HSeg>,
-    v_segs: Vec<VSeg>,
-    d_segs: Vec<DSeg>,
-    vias: Vec<(u32, u32, i64, i64, u32)>, // (fl, tl, vx, vy, vm_idx) sorted & deduped
+pub(crate) struct UnpackedNet<'a> {
+    pub name: &'a [u8],
+    pub ndr_id: u32,
+    pub h_segs: Vec<HSeg>,
+    pub v_segs: Vec<VSeg>,
+    pub d_segs: Vec<DSeg>,
+    pub vias: Vec<(u32, u32, i64, i64, u32)>, // (fl, tl, vx, vy, vm_idx) sorted & deduped
 }
 
-fn unpack_net<'a>(shard: &'a ParsedShard, idx: usize, remap: &ShardRemap) -> UnpackedNet<'a> {
+pub(crate) fn unpack_net<'a>(shard: &'a ParsedShard, idx: usize, remap: &ShardRemap) -> UnpackedNet<'a> {
     let n0 = if idx == 0 { 0 } else { shard.name_ends[idx - 1] as usize };
     let n1 = shard.name_ends[idx] as usize;
     let name = &shard.names_blob[n0..n1];
@@ -214,7 +214,7 @@ fn unpack_net<'a>(shard: &'a ParsedShard, idx: usize, remap: &ShardRemap) -> Unp
     }
 }
 
-fn parse_remaps(
+pub(crate) fn parse_remaps(
     py_remaps: Vec<(
         Vec<u32>,
         bool,
@@ -1931,6 +1931,7 @@ pub fn calibrate_vias_impl<'py>(
     ndr_rank_by_id: HashMap<u32, Vec<u8>>,
     taper_widths_um: Vec<f64>,
     num_threads: usize,
+    overlay_plan: Option<&crate::net_overlay::RsOverlayDiffPlan>,
 ) -> PyResult<(
     HashMap<(u32, u32), HashMap<u32, u64>>,
     HashMap<(u32, u32, String, String), HashMap<u32, u64>>,
@@ -1943,6 +1944,15 @@ pub fn calibrate_vias_impl<'py>(
     }
 
     let shards = &store.shards;
+    let selected_by_shard: Option<Vec<Vec<usize>>> = overlay_plan.map(|pl| {
+        let mut by_s = vec![Vec::new(); shards.len()];
+        for &(wid, lidx) in &pl.changed_refs {
+            if wid < by_s.len() {
+                by_s[wid].push(lidx);
+            }
+        }
+        by_s
+    });
         let res = py.allow_threads(|| -> Result<_, String> {
             let pool = build_pool(num_threads)?;
             let per_shard: Vec<(
@@ -1959,13 +1969,22 @@ pub fn calibrate_vias_impl<'py>(
                         let mut any_pair: FxHashMap<(u32, u32), FxHashMap<u32, u64>> = FxHashMap::default();
                         // wclass_key: -1 = "", else r_fl * 5 + r_tl
                         let mut junc: FxHashMap<(u32, u32, u8, i16), FxHashMap<u32, u64>> = FxHashMap::default();
-                        let mut vcounts: Vec<u32> = Vec::with_capacity(n_sh);
+                        let sel_opt = selected_by_shard.as_ref().map(|v| v[wid].as_slice());
+                        let mut vcounts: Vec<u32> = if sel_opt.is_none() {
+                            Vec::with_capacity(n_sh)
+                        } else {
+                            Vec::new()
+                        };
                         let n_tw = taper_widths_f32.len();
                         let has_taper_tbl = enable_width_classes && n_tw > 0;
 
-                        for idx in 0..n_sh {
+                        let idx_count = sel_opt.map_or(n_sh, |s| s.len());
+                        for pos_i in 0..idx_count {
+                            let idx = sel_opt.map_or(pos_i, |s| s[pos_i]);
                             let net = unpack_net(sh, idx, remap);
-                            vcounts.push(net.vias.len() as u32);
+                            if sel_opt.is_none() {
+                                vcounts.push(net.vias.len() as u32);
+                            }
                             if net.vias.is_empty() {
                                 continue;
                             }
@@ -2188,7 +2207,7 @@ pub fn calibrate_vias_impl<'py>(
         });
 
     let (any_all, junc_all, dedup_counts) = res.map_err(PyValueError::new_err)?;
-    store.dedup_via_counts = dedup_counts;
+    store.dedup_via_counts = if overlay_plan.is_some() { Vec::new() } else { dedup_counts };
     Ok((any_all, junc_all))
 }
 
@@ -2220,6 +2239,9 @@ pub fn encode_chunks_impl<'py>(
     cdc_avg_raw_bytes: usize,
     cdc_max_raw_bytes: usize,
     num_threads: usize,
+    overlay_plan: Option<&crate::net_overlay::RsOverlayDiffPlan>,
+    build_digest: bool,
+    new_layer_depth: u8,
 ) -> PyResult<Py<PyDict>> {
     let parsed_remaps = parse_remaps(remaps);
     let dvia = DefaultViaLookup::from_flat(default_via_entries);
@@ -2236,6 +2258,9 @@ pub fn encode_chunks_impl<'py>(
 
     let shards = &store.shards;
     let dedup_vcounts = &store.dedup_via_counts;
+    let cached_hashes = &store.canonical_hashes;
+    let selected_refs_opt: Option<&[(usize, usize)]> = overlay_plan.map(|pl| pl.changed_refs.as_slice());
+    let survivors_opt: Option<&[(Vec<u8>, u64, u8, u32)]> = overlay_plan.map(|pl| pl.survivors.as_slice());
 
         let encoded_res = py.allow_threads(|| -> Result<_, String> {
             let mut h_total: u64 = 0;
@@ -2249,7 +2274,7 @@ pub fn encode_chunks_impl<'py>(
             let mut by_bucket: FxHashMap<u16, Vec<(Vec<u8>, usize, usize, usize)>> = FxHashMap::default();
             let mut all_meta: Vec<(Vec<u8>, usize, usize, usize)> = Vec::new();
 
-            for (wid, sh) in shards.iter().enumerate() {
+            for sh in shards.iter() {
                 let n_sh = sh.ndr_ids.len();
                 if n_sh == 0 {
                     continue;
@@ -2261,30 +2286,22 @@ pub fn encode_chunks_impl<'py>(
                 ndr_net_total += sh.ndr_net_total;
                 taper_total += sh.taper_total;
                 wirelen_q += sh.wirelen_q;
+            }
 
-                let vc_slice = dedup_vcounts.get(wid);
-                let mut prev_n = 0usize;
-                let mut prev_h = 0usize;
-                let mut prev_v = 0usize;
-                let mut prev_d = 0usize;
-                let mut prev_va = 0usize;
-
-                for idx in 0..n_sh {
+            if let Some(sel_refs) = selected_refs_opt {
+                for &(wid, idx) in sel_refs {
+                    let sh = &shards[wid];
+                    let n0 = if idx == 0 { 0 } else { sh.name_ends[idx - 1] as usize };
                     let n1 = sh.name_ends[idx] as usize;
-                    let name_b = &sh.names_blob[prev_n..n1];
-                    prev_n = n1;
-                    let h1 = sh.h_ends[idx] as usize;
-                    let nh = h1 - prev_h;
-                    prev_h = h1;
-                    let v1 = sh.v_ends[idx] as usize;
-                    let nv = v1 - prev_v;
-                    prev_v = v1;
-                    let d1 = sh.d_ends[idx] as usize;
-                    let nd = d1 - prev_d;
-                    prev_d = d1;
-                    let va1 = sh.via_ends[idx] as usize;
-                    let nva = vc_slice.map_or(va1 - prev_va, |s| s[idx] as usize);
-                    prev_va = va1;
+                    let name_b = &sh.names_blob[n0..n1];
+                    let h0 = if idx == 0 { 0 } else { sh.h_ends[idx - 1] as usize };
+                    let nh = (sh.h_ends[idx] as usize) - h0;
+                    let v0 = if idx == 0 { 0 } else { sh.v_ends[idx - 1] as usize };
+                    let nv = (sh.v_ends[idx] as usize) - v0;
+                    let d0 = if idx == 0 { 0 } else { sh.d_ends[idx - 1] as usize };
+                    let nd = (sh.d_ends[idx] as usize) - d0;
+                    let va0 = if idx == 0 { 0 } else { sh.via_ends[idx - 1] as usize };
+                    let nva = (sh.via_ends[idx] as usize) - va0;
 
                     let nlen = if name_b.is_ascii() {
                         name_b.len()
@@ -2292,12 +2309,56 @@ pub fn encode_chunks_impl<'py>(
                         std::str::from_utf8(name_b).map_or(name_b.len(), |s| s.chars().count())
                     };
                     let est = 16 + nlen.min(64) + 8 * (nh + nv) + 14 * nd + 2 * nva;
-
                     if is_spatial {
                         let b = sh.buckets[idx];
                         by_bucket.entry(b).or_default().push((name_b.to_vec(), est, wid, idx));
                     } else {
                         all_meta.push((name_b.to_vec(), est, wid, idx));
+                    }
+                }
+            } else {
+                for (wid, sh) in shards.iter().enumerate() {
+                    let n_sh = sh.ndr_ids.len();
+                    if n_sh == 0 {
+                        continue;
+                    }
+                    let vc_slice = dedup_vcounts.get(wid);
+                    let mut prev_n = 0usize;
+                    let mut prev_h = 0usize;
+                    let mut prev_v = 0usize;
+                    let mut prev_d = 0usize;
+                    let mut prev_va = 0usize;
+
+                    for idx in 0..n_sh {
+                        let n1 = sh.name_ends[idx] as usize;
+                        let name_b = &sh.names_blob[prev_n..n1];
+                        prev_n = n1;
+                        let h1 = sh.h_ends[idx] as usize;
+                        let nh = h1 - prev_h;
+                        prev_h = h1;
+                        let v1 = sh.v_ends[idx] as usize;
+                        let nv = v1 - prev_v;
+                        prev_v = v1;
+                        let d1 = sh.d_ends[idx] as usize;
+                        let nd = d1 - prev_d;
+                        prev_d = d1;
+                        let va1 = sh.via_ends[idx] as usize;
+                        let nva = vc_slice.map_or(va1 - prev_va, |s| s[idx] as usize);
+                        prev_va = va1;
+
+                        let nlen = if name_b.is_ascii() {
+                            name_b.len()
+                        } else {
+                            std::str::from_utf8(name_b).map_or(name_b.len(), |s| s.chars().count())
+                        };
+                        let est = 16 + nlen.min(64) + 8 * (nh + nv) + 14 * nd + 2 * nva;
+
+                        if is_spatial {
+                            let b = sh.buckets[idx];
+                            by_bucket.entry(b).or_default().push((name_b.to_vec(), est, wid, idx));
+                        } else {
+                            all_meta.push((name_b.to_vec(), est, wid, idx));
+                        }
                     }
                 }
             }
@@ -2402,6 +2463,34 @@ pub fn encode_chunks_impl<'py>(
                 via_total += c.via_total as u64;
                 via_exc_total += c.via_exception_count as u64;
             }
+            let digest_shards: Vec<(String, Vec<u8>, usize)> = if build_digest {
+                let owned_hashes: Vec<Vec<u64>>;
+                let use_hashes: &[Vec<u64>] = if cached_hashes.len() == shards.len() {
+                    cached_hashes
+                } else {
+                    owned_hashes = crate::net_overlay::compute_canonical_hashes_internal(
+                        shards,
+                        &parsed_remaps,
+                        &metal_layers,
+                        &ndr_name_fx,
+                        &via_masters,
+                        &taper_widths_um,
+                        &pool,
+                    );
+                    &owned_hashes
+                };
+                crate::net_overlay::build_digest_shards_for_plan(
+                    shards,
+                    use_hashes,
+                    new_layer_depth,
+                    &chunk_plan,
+                    survivors_opt,
+                    crate::net_overlay::DEFAULT_DIGEST_MAX_NETS_PER_SHARD,
+                    &pool,
+                )?
+            } else {
+                Vec::new()
+            };
             Ok((
                 chunks,
                 total_stats,
@@ -2414,6 +2503,7 @@ pub fn encode_chunks_impl<'py>(
                 ndr_net_total,
                 taper_total,
                 wirelen_q,
+                digest_shards,
             ))
         });
 
@@ -2429,6 +2519,7 @@ pub fn encode_chunks_impl<'py>(
             ndr_net_total,
             taper_total,
             wirelen_q,
+            digest_shards,
         ) = encoded_res.map_err(PyValueError::new_err)?;
 
         let out = PyDict::new(py);
@@ -2464,5 +2555,10 @@ pub fn encode_chunks_impl<'py>(
         out.set_item("ndr_net_total", ndr_net_total)?;
     out.set_item("taper_total", taper_total)?;
     out.set_item("wirelen_q", wirelen_q)?;
+    let py_digests = PyList::empty(py);
+    for (dsha, dbytes, dcnt) in digest_shards {
+        py_digests.append((dsha, PyBytes::new(py, &dbytes), dcnt))?;
+    }
+    out.set_item("digest_shards", py_digests)?;
     Ok(out.unbind())
 }

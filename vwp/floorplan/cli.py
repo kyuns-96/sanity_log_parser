@@ -93,7 +93,10 @@ from common.floorplan import (
     MAX_ROUTING_GRID_SIZE,
     MIN_ROUTING_GRID_SIZE,
     NET_ROUTE_ARTIFACT_TYPE_CHUNK,
+    NET_ROUTE_ARTIFACT_TYPE_DIGEST,
     NET_ROUTE_ARTIFACT_TYPE_INDEX,
+    NET_ROUTE_ARTIFACT_TYPE_TOMBSTONE,
+    NET_ROUTE_MAX_OVERLAY_DEPTH,
     NET_ROUTE_PACK_FORMAT_VERSION,
     PIN_ARTIFACT_TYPE_INDEX,
     PIN_ARTIFACT_TYPE_PART,
@@ -140,6 +143,7 @@ from common.floorplan import (
     parse_lef_tech_routing_rules,
     reject_raw_def_or_lef,
     render_scene_svg,
+    unpack_cas_chunk_batch,
     unpack_cell_name_frame,
     unpack_cts_frame,
     unpack_frame,
@@ -367,6 +371,34 @@ def _write_net_route_pack_dir(target_dir: Path, pack: BuiltNetRoutePack) -> None
         cpath = chunks_dir / f"{ck.sha256}.fpnet"
         if not cpath.is_file():
             cpath.write_bytes(ck.framed_bytes)
+    if pack.tombstone_sha256 and pack.tombstone_bytes:
+        tpath = chunks_dir / f"{pack.tombstone_sha256}.fpnet"
+        if not tpath.is_file():
+            tpath.write_bytes(pack.tombstone_bytes)
+    if pack.digest_shards:
+        dig_dir = target_dir / "digests"
+        dig_dir.mkdir(parents=True, exist_ok=True)
+        dshas: list[str] = []
+        for dsha, dbytes, _ in pack.digest_shards:
+            dshas.append(dsha)
+            dpath = dig_dir / f"{dsha}.fpnet"
+            if not dpath.is_file():
+                dpath.write_bytes(dbytes)
+        ov = pack.index.overlay
+        anchor_meta = {
+            "fp_ver": pack.index.fp_ver,
+            "pack_id": pack.index.pack_id,
+            "index_sha256": pack.index_sha256,
+            "base_index_sha256": ov.base_index_sha256 if ov is not None else pack.index_sha256,
+            "depth": int(ov.depth) if ov is not None else 0,
+            "ancestor_layer_net_counts": list(ov.ancestor_layer_net_counts) if ov is not None else [],
+            "own_net_count": int(ov.own_net_count) if ov is not None else int(pack.index.totals.net_count),
+            "includes_clock_nets": bool(pack.index.includes_clock_nets),
+            "die_bbox_um": list(pack.index.die_bbox_um),
+            "dbu_per_micron": float(pack.index.dbu_per_micron),
+            "digest_shas": dshas,
+        }
+        (target_dir / "anchor_meta.json").write_text(json.dumps(anchor_meta, separators=(",", ":")), encoding="utf-8")
 
 
 def _net_route_pack_summary(pack_dir: Path, pack: BuiltNetRoutePack) -> dict[str, Any]:
@@ -382,6 +414,10 @@ def _net_route_pack_summary(pack_dir: Path, pack: BuiltNetRoutePack) -> dict[str
         "ndr_rule_count": len(pack.index.ndr_rules),
         "totals": pack.index.totals.model_dump(mode="python"),
     }
+    if pack.index.overlay is not None:
+        summary["overlay"] = pack.index.overlay.model_dump(mode="python")
+    if pack.overlay_stats is not None:
+        summary["overlay_stats"] = dict(pack.overlay_stats)
     if pack.via_resolution_stats is not None:
         summary["via_resolution_stats"] = dict(pack.via_resolution_stats)
     if pack.via_filter_stats is not None:
@@ -436,7 +472,46 @@ def _load_net_route_pack_dir(pack_dir: Path, *, expected_index_sha: str | None =
                 prefix_bloom_b64=cref.prefix_bloom_b64,
             )
         )
-    return BuiltNetRoutePack(index=index, index_bytes=idx_bytes, index_sha256=idx_sha, chunks=chunks)
+    tomb_sha: str | None = None
+    tomb_bytes: bytes | None = None
+    if index.overlay is not None and index.overlay.tombstone_sha256:
+        tsha = index.overlay.tombstone_sha256
+        tpath = chunks_dir / f"{tsha}.fpnet"
+        if not tpath.is_file():
+            tpath = pack_dir / f"{tsha}.fpnet"
+        if not tpath.is_file():
+            raise ValueError(f"Net-route overlay tombstone ({tsha[:12]}) not found in {pack_dir}")
+        tbytes = tpath.read_bytes()
+        reject_raw_def_or_lef(tbytes, tpath.name)
+        _, ttype, _, _ = unpack_net_route_frame(tbytes)
+        if ttype != NET_ROUTE_ARTIFACT_TYPE_TOMBSTONE or sha256(tbytes).hexdigest() != tsha:
+            raise ValueError(f"Net-route overlay tombstone checksum/frame invalid: {tpath}")
+        tomb_sha = tsha
+        tomb_bytes = tbytes
+    digest_shards: list[tuple[str, bytes, int]] = []
+    meta_path = pack_dir / "anchor_meta.json"
+    dig_dir = pack_dir / "digests"
+    if meta_path.is_file() and dig_dir.is_dir():
+        try:
+            ameta = json.loads(meta_path.read_text(encoding="utf-8"))
+            for dsha in ameta.get("digest_shas") or ():
+                dp = dig_dir / f"{dsha}.fpnet"
+                if dp.is_file():
+                    db = dp.read_bytes()
+                    _, dtype, _, _ = unpack_net_route_frame(db)
+                    if dtype == NET_ROUTE_ARTIFACT_TYPE_DIGEST and sha256(db).hexdigest() == dsha:
+                        digest_shards.append((str(dsha), db, 0))
+        except Exception:
+            digest_shards = []
+    return BuiltNetRoutePack(
+        index=index,
+        index_bytes=idx_bytes,
+        index_sha256=idx_sha,
+        chunks=chunks,
+        tombstone_sha256=tomb_sha,
+        tombstone_bytes=tomb_bytes,
+        digest_shards=tuple(digest_shards),
+    )
 
 
 def _align_net_route_pack_identity(pack: BuiltNetRoutePack, *, fp_ver: str, design_stage: str | None) -> BuiltNetRoutePack:
@@ -452,6 +527,10 @@ def _align_net_route_pack_identity(pack: BuiltNetRoutePack, *, fp_ver: str, desi
         chunks=pack.chunks,
         via_resolution_stats=pack.via_resolution_stats,
         via_filter_stats=pack.via_filter_stats,
+        tombstone_sha256=pack.tombstone_sha256,
+        tombstone_bytes=pack.tombstone_bytes,
+        digest_shards=pack.digest_shards,
+        overlay_stats=pack.overlay_stats,
     )
 
 
@@ -1150,6 +1229,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Include USE CLOCK nets in DAFPNET1 (default: excluded since DAFPCTS1 stores clock routes)")
     p.add_argument("--net-route-codec", dest="net_route_codec", choices=("zlib", "lzma"), default="zlib",
                    help="DAFPNET1 chunk compression codec (default: zlib for ~15x faster OA decompression)")
+    p.add_argument("--net-route-overlay", dest="net_route_overlay", action=argparse.BooleanOptionalAction, default=True,
+                   help="Enable bounded-depth ECO overlay delta encoding against same-revision anchors (default: enabled)")
+    p.add_argument("--net-route-max-depth", dest="net_route_max_depth", type=int, default=NET_ROUTE_MAX_OVERLAY_DEPTH,
+                   help=f"Maximum overlay chain depth for net-route packs (default: {NET_ROUTE_MAX_OVERLAY_DEPTH})")
+    p.add_argument("--net-route-base-dir", dest="net_route_base_dirs", action="append", type=Path, default=[],
+                   help="Optional prior local dry-run net_route_pack directory (repeatable) for offline overlay chaining")
     p.add_argument("--use-corporate-via-resolver", action="store_true",
                    help="Require vwp.integration.corporate_floorplan.create_via_layer_resolver()")
     p.add_argument("--use-corporate-top-bus-resolver", action="store_true",
@@ -1773,6 +1858,80 @@ def main(argv: list[str] | None = None) -> int:
                     f"{len(tech_rules.ndr_layer_widths_um)} NDR rules, {len(tech_rules.via_layer_pairs)} via layer pairs",
                     file=sys.stderr,
                 )
+            overlay_anchors_in: list[dict[str, Any]] | None = None
+            fetch_digest_cb: Any = None
+            want_overlay = bool(args.net_route_overlay) and int(args.net_route_max_depth) > 0
+            if want_overlay and args.net_route_base_dirs:
+                local_anchors: list[dict[str, Any]] = []
+                local_digest_paths: dict[str, Path] = {}
+                for r_idx, bdir in enumerate(args.net_route_base_dirs):
+                    cand_dir = bdir / "net_route_pack" if (bdir / "net_route_pack" / "anchor_meta.json").is_file() else bdir
+                    mfile = cand_dir / "anchor_meta.json"
+                    if not mfile.is_file():
+                        continue
+                    try:
+                        ameta = json.loads(mfile.read_text(encoding="utf-8"))
+                        dig_dir = cand_dir / "digests"
+                        dshas = list(ameta.get("digest_shas") or [])
+                        if dshas and all((dig_dir / f"{s}.fpnet").is_file() for s in dshas):
+                            for s in dshas:
+                                local_digest_paths[s] = dig_dir / f"{s}.fpnet"
+                            ameta["order_rank"] = r_idx + 1
+                            local_anchors.append(ameta)
+                    except Exception:
+                        continue
+                if local_anchors:
+                    overlay_anchors_in = local_anchors
+                    fetch_digest_cb = lambda shas: [local_digest_paths[s].read_bytes() for s in shas if s in local_digest_paths]
+            elif want_overlay and not is_dry_run and base:
+                anchor_scope = {
+                    "project": project_s,
+                    "block": block_s,
+                    "version": version_s if not net_ver_s else None,
+                    "net_ver": net_ver_s,
+                    "revision": revision_s,
+                    "layout": layout_s,
+                    "eco_num": eco_num_s,
+                    "source_namespace": source_ns_s,
+                    "tool_name": tool_s,
+                }
+                try:
+                    with httpx.Client(timeout=args.timeout) as anc_client:
+                        aresp = anc_client.post(
+                            f"{base}/api/area-power/floorplans/net-route-anchors",
+                            json={
+                                **anchor_scope,
+                                "includes_clock_nets": bool(args.net_route_include_clock),
+                                "max_depth": int(args.net_route_max_depth),
+                            },
+                        )
+                    if aresp.status_code == 200:
+                        adata = aresp.json()
+                        found_ancs = list(adata.get("anchors") or [])
+                        if found_ancs:
+                            overlay_anchors_in = found_ancs
+
+                            def _fetch_remote_digests(shas: Sequence[str]) -> list[bytes] | None:
+                                out_frames: list[bytes] = []
+                                with httpx.Client(timeout=args.timeout) as f_client:
+                                    for sh in shas:
+                                        fresp = f_client.post(
+                                            f"{base}/api/area-power/floorplans/chunks/fetch",
+                                            json={**anchor_scope, "pack_family": "net_route", "sha256s": [sh]},
+                                        )
+                                        if fresp.status_code != 200:
+                                            return None
+                                        unpacked = unpack_cas_chunk_batch(fresp.content)
+                                        by_sha = {k: v for k, v in unpacked}
+                                        if sh not in by_sha:
+                                            return None
+                                        out_frames.append(by_sha[sh])
+                                return out_frames
+
+                            fetch_digest_cb = _fetch_remote_digests
+                except Exception as exc:
+                    print(f"[net-route] Overlay anchor query skipped (falling back to full Base): {exc}", file=sys.stderr)
+
             built_net_route_pack, dual_routing_pack = extract_def_net_routes_and_routing_pack(
                 args.def_path,
                 prelim,
@@ -1790,9 +1949,32 @@ def main(argv: list[str] | None = None) -> int:
                 def_section_index=def_section_index,
                 clock_stmts_out=captured_clock_stmts,
                 timing_out=net_route_timings,
+                overlay_anchors=overlay_anchors_in,
+                fetch_digest_shards=fetch_digest_cb,
+                build_digest=want_overlay,
+                max_overlay_depth=int(args.net_route_max_depth),
             )
             t_route_sec = round(time.perf_counter() - t_rt0, 3)
             if built_net_route_pack is not None:
+                if built_net_route_pack.overlay_stats:
+                    ost = built_net_route_pack.overlay_stats
+                    if ost.get("mode") == "overlay":
+                        chg_pct = 100.0 * float(ost.get("changed_ratio") or 0.0)
+                        print(
+                            f"[net-route] Overlay d{ost.get('depth')}<-{ost.get('parent_fp_ver') or 'anchor'} "
+                            f"({ost.get('reason')}): changed={ost.get('modified_nets', 0) + ost.get('added_nets', 0):,}/"
+                            f"{ost.get('total_nets', 0):,} ({chg_pct:.2f}%), deleted={ost.get('deleted_nets', 0):,}, "
+                            f"tombstone={ost.get('tombstone_bytes', 0)/1024:.1f} KiB, "
+                            f"pack={built_net_route_pack.total_bytes/1024:.1f} KiB",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(
+                            f"[net-route] Base L0 ({ost.get('reason')}): {ost.get('total_nets', 0):,} nets, "
+                            f"pack={built_net_route_pack.total_bytes/1024:.1f} KiB, "
+                            f"digest={ost.get('digest_total_bytes', 0)/1024:.1f} KiB ({ost.get('digest_shard_count', 0)} shard(s))",
+                            file=sys.stderr,
+                        )
                 if built_net_route_pack.via_resolution_stats and built_net_route_pack.via_resolution_stats.get("total", 0) > 0:
                     print(format_via_resolution_log(built_net_route_pack.via_resolution_stats), file=sys.stderr)
                 if built_net_route_pack.via_filter_stats and built_net_route_pack.via_filter_stats.get("total", 0) > 0:
@@ -2186,9 +2368,15 @@ def main(argv: list[str] | None = None) -> int:
 
         if built_net_route_pack is not None:
             nr_chunks = built_net_route_pack.chunks
-            chunk_by_sha = {c.sha256: c for c in nr_chunks}
-            all_shas = [c.sha256 for c in nr_chunks]
-            # Step 1: Check which CAS chunks already exist on server (skips unchanged chunks over network!)
+            cas_blob_by_sha: dict[str, bytes] = {c.sha256: c.framed_bytes for c in nr_chunks}
+            if built_net_route_pack.tombstone_sha256 and built_net_route_pack.tombstone_bytes:
+                cas_blob_by_sha[built_net_route_pack.tombstone_sha256] = built_net_route_pack.tombstone_bytes
+            digest_shas_upload: list[str] = []
+            for dsha, dbytes, _ in built_net_route_pack.digest_shards:
+                cas_blob_by_sha[dsha] = dbytes
+                digest_shas_upload.append(dsha)
+            all_shas = list(cas_blob_by_sha.keys())
+            # Step 1: Check which CAS objects (chunks, tombstones, digests) already exist on server
             missing_shas = all_shas
             if all_shas:
                 mresp = client.post(
@@ -2205,7 +2393,7 @@ def main(argv: list[str] | None = None) -> int:
                 mdata = mresp.json()
                 missing_shas = list(mdata.get("missing_sha256s") or [])
 
-            # Step 2: Upload ONLY missing chunks in <= 10 MiB DAFPBAT1 batches
+            # Step 2: Upload ONLY missing CAS objects in <= 10 MiB DAFPBAT1 batches
             batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
             cur_batch: list[tuple[str, bytes]] = []
             cur_batch_bytes = 16
@@ -2233,28 +2421,30 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             for sh in missing_shas:
-                ck = chunk_by_sha.get(sh)
-                if ck is None:
+                blob = cas_blob_by_sha.get(sh)
+                if blob is None:
                     continue
-                entry_len = 36 + len(ck.framed_bytes)
+                entry_len = 36 + len(blob)
                 if cur_batch and cur_batch_bytes + entry_len > batch_limit:
                     rc = _flush_cas_batch()
                     if rc != 0:
                         return rc
-                cur_batch.append((ck.sha256, ck.framed_bytes))
+                cur_batch.append((sh, blob))
                 cur_batch_bytes += entry_len
             rc = _flush_cas_batch()
             if rc != 0:
                 return rc
 
-            # Step 3: Commit DAFPNET1 index manifest atomically
-            nr_idx_meta = {
+            # Step 3: Commit DAFPNET1 index manifest atomically (with rolling digest_shas if any)
+            nr_idx_meta: dict[str, Any] = {
                 **common_identity,
                 "pack_id": built_net_route_pack.index.pack_id,
                 "chunk_count": len(nr_chunks),
                 "sha256": built_net_route_pack.index_sha256,
                 "format_version": NET_ROUTE_PACK_FORMAT_VERSION,
             }
+            if digest_shas_upload:
+                nr_idx_meta["digest_shas"] = digest_shas_upload
             nresp = client.post(
                 f"{base}/api/area-power/floorplans/net-route-pack",
                 data={"metadata": dumps(nr_idx_meta)},
@@ -2266,15 +2456,19 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 ndata = nresp.json()
                 if isinstance(ndata, dict):
-                    reused_cnt = max(0, len(nr_chunks) - uploaded_chunk_cnt)
-                    total_chunk_bytes = sum(len(c.framed_bytes) for c in nr_chunks)
+                    reused_cnt = max(0, len(all_shas) - uploaded_chunk_cnt)
+                    total_cas_bytes = sum(len(b) for b in cas_blob_by_sha.values())
                     ndata["upload_dedup"] = {
                         "total_chunks": len(nr_chunks),
+                        "total_cas_objects": len(all_shas),
                         "uploaded_chunks": uploaded_chunk_cnt,
                         "reused_chunks": reused_cnt,
                         "uploaded_bytes": uploaded_chunk_bytes,
-                        "saved_bytes": max(0, total_chunk_bytes - uploaded_chunk_bytes),
+                        "saved_bytes": max(0, total_cas_bytes - uploaded_chunk_bytes),
+                        "overlay_depth": built_net_route_pack.index.overlay.depth if built_net_route_pack.index.overlay else 0,
                     }
+                    if built_net_route_pack.overlay_stats:
+                        ndata["overlay_stats"] = built_net_route_pack.overlay_stats
                     print(dumps(ndata))
                 else:
                     print(nresp.text)

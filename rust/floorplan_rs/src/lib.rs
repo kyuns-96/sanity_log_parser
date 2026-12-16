@@ -5,6 +5,7 @@ mod def_components;
 mod lef_parse;
 mod mbist_scan;
 mod net_encode;
+mod net_overlay;
 mod netlist_extract;
 mod nets_parse;
 mod pack_encoders;
@@ -17,6 +18,8 @@ use pyo3::prelude::*;
 fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Existing NetRoute / CellPack / CTS scanners
     m.add_class::<nets_parse::RsNetRouteStore>()?;
+    m.add_class::<net_overlay::RsOverlayDiffPlan>()?;
+    m.add_function(wrap_pyfunction!(net_overlay::decode_net_route_chunk_into_arrays_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_pack_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_name_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts_scan::scan_def_components_for_cts_rs, m)?)?;
