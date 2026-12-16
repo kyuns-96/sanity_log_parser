@@ -389,12 +389,20 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       const next = currentIdx >= 0 ? value.items[(currentIdx + 1) % value.items.length] : value.items[0]
       if (next.id !== groupId) setMember(null)
       setFilter('UNREVIEWED')
-      const nextIdx = value.items.findIndex(group => group.id === next.id)
-      setGroupOffset(Math.floor(Math.max(0, nextIdx) / 25) * 25)
+      setGroupOffset(0) // the filtered queue (≤100 here) fits in one 200-group page
       setGroupId(next.id)
       setNotice(value.items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다.' : '다음 미검토·보류·재검토 그룹을 선택했습니다.')
     } catch (value) { fail(value) }
     finally { if (alive.current) setGroupNavigating(false) }
+  }
+  // After a one-click decision, open the next group still to do in the queue's own order (wrapping),
+  // falling back to the server query when the visible queue has none left.
+  function advance(kind: 1 | 2) {
+    const idx = visibleGroups.findIndex(group => group.id === groupId)
+    const todo = (group: GroupBrief) => group.id !== groupId && (kind === 1 ? group.rationale.status !== 'CONFIRMED' : !['PASS', 'FAIL'].includes(group.status))
+    const target = [...visibleGroups.slice(idx + 1), ...visibleGroups.slice(0, Math.max(0, idx))].find(todo)
+    if (!target) { void (kind === 1 ? nextExplanation() : nextGroup()); return }
+    setMember(null); setNameEditing(false); setGroupId(target.id)
   }
   async function nextExplanation() {
     if (!data || dirtyRationale || dirtyName) return
@@ -410,8 +418,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       if (next.id !== groupId) setMember(null)
       setNotice(value.items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다. 분류 근거를 검토하세요.' : '다음 미검토 그룹을 선택했습니다.')
       setRationaleFilter('UNRESOLVED'); setGroupSearch('')
-      const nextIdx = value.items.findIndex(group => group.id === next.id)
-      setGroupOffset(Math.floor(Math.max(0, nextIdx) / 25) * 25)
+      setGroupOffset(0) // the filtered queue (≤100 here) fits in one 200-group page
       setGroupId(next.id)
     } catch (value) { fail(value) }
     finally { if (alive.current) setGroupNavigating(false) }
@@ -821,7 +828,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     setSchematicOpen(true)
   }
 
-  const rationale = groupId && <GroupRationale key={`rationale:${groupId}:${data.revision}:${historyEvent}`} base={base} groupId={groupId} report={data.report} version={data.version} revision={data.revision} eventId={historyEvent} editable={step === 1 && writable} busy={busy} selected={selectedRecords} onDirty={setDirtyRationale} onError={fail} onSave={body => mutate(`/groups/${groupId}/rationale`, body, '선택 그룹의 분류 근거를 저장했습니다.', groupId)} />
+  const rationale = groupId && <GroupRationale key={`rationale:${groupId}:${data.revision}:${historyEvent}`} base={base} groupId={groupId} report={data.report} version={data.version} revision={data.revision} eventId={historyEvent} editable={step === 1 && writable} busy={busy} selected={selectedRecords} onDirty={setDirtyRationale} onError={fail} onAccepted={() => advance(1)} onSave={body => mutate(`/groups/${groupId}/rationale`, body, '선택 그룹의 분류 근거를 저장했습니다.', groupId)} />
   const groupCitations = preservedCitationsFor(data.current?.model_metadata?.preserved_citations, groupId || undefined)
   const dockTabs: RecordDockTab[] = groupId ? [
     { id: 'distribution', tone: anatomyIsMixed(anatomy.data) ? 'warn' : undefined, label: <>분포{anatomy.data && <small>{anatomyIsMixed(anatomy.data) ? `혼합 ${n(anatomy.data.pattern_count)}종` : '단일'}</small>}</>,
@@ -1183,7 +1190,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       <aside className="ws-group-inspector ws-studio-decision" aria-label={step === 1 ? '분류 근거 검토' : '그룹 판정'}>
         {production && groupId && !historyEvent && <div className="ws-evidence-choice-pin"><EvidenceSharing key={`evidence:${groupId}:${data.revision}`} base={`${base}/groups/${groupId}`} stage="CLUSTER" disabled={busy || dirtyName || dirtyRationale || aiRunning} onError={fail} /></div>}
         {groupId && (step === 1 ? rationale : <>
-          {confirmed && (groupNavigating || !chosen ? <p role="status" className="ws-loading-status"><LoaderCircle size={16} className="spin" aria-hidden="true" />선택 그룹을 조회 중입니다.</p> : <><WorkspaceReview key={`${groupId}:${data.revision}`} compact report={reviewReport} version={data.version} session={session} group={{ id: groupId, cluster_revision: data.revision }} baselineReportId={diff?.baseline?.report_id || baselineReportId || undefined} onExpired={onExpired} onSaved={() => load().catch(fail)} /><div className="ws-workbench-next"><Button variant="outline" disabled={data.summary.complete || busy || groupNavigating} onClick={nextGroup}>다음 미검토 그룹<ArrowRight size={14} /></Button></div></>)}
+          {confirmed && (groupNavigating || !chosen ? <p role="status" className="ws-loading-status"><LoaderCircle size={16} className="spin" aria-hidden="true" />선택 그룹을 조회 중입니다.</p> : <><WorkspaceReview key={`${groupId}:${data.revision}`} compact report={reviewReport} version={data.version} session={session} group={{ id: groupId, cluster_revision: data.revision }} baselineReportId={diff?.baseline?.report_id || baselineReportId || undefined} onExpired={onExpired} onSaved={() => load().catch(fail)} onAdvance={() => advance(2)} /><div className="ws-workbench-next"><Button variant="outline" disabled={data.summary.complete || busy || groupNavigating} onClick={nextGroup}>다음 미검토 그룹<ArrowRight size={14} /></Button></div></>)}
           <details className="ws-judgment-evidence"><summary>분류 근거</summary>{rationale}</details>
         </>)}
       </aside>

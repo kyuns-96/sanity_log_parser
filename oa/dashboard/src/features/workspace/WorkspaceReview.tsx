@@ -18,11 +18,18 @@ import type { CodexJob, Judgment, QuickGroupAnalysis, ReportReview, ReviewCase, 
 
 const factNames: Record<string, string> = { rule: '검사 규칙', mode: '모드', object: '대상', check_point: '검사 지점', severity: '심각도', code: '메시지 코드', design: '설계' }
 
-export default function WorkspaceReview({ report, session, onSaved, onExpired, group, version, baselineReportId, compact = false }: {
+function isTypingTarget(e: KeyboardEvent) {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return true
+  const target = e.target as HTMLElement | null
+  return !!target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable || !!target.closest('[role="dialog"]'))
+}
+export default function WorkspaceReview({ report, session, onSaved, onExpired, group, version, baselineReportId, compact = false, onAdvance }: {
   report: WorkspaceReport; session: WorkspaceSession; onSaved: (event: ReviewCase) => void; onExpired: () => void;
   group?: { id: string; cluster_revision: number }
   baselineReportId?: string
   compact?: boolean; version?: WorkspaceVersion
+  /** Called after a one-click proposal confirmation so the workbench can open the next group. */
+  onAdvance?: () => void
 }) {
   const base = `/blocks/${report.block_id}/versions/${report.version_id}/reports/${report.id}${group ? `/groups/${group.id}` : ''}`
   const production = session.environment === 'PRODUCTION_SSO'
@@ -103,6 +110,13 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
     return () => { alive.current = false; controller.abort() }
   }, [base, group?.cluster_revision])
   const edit = () => { saveId.current = null; setNotice('') }
+  const acceptKey = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    if (!onAdvance) return
+    function onKeyDown(e: KeyboardEvent) { if (e.key.toLowerCase() === 'a' && !isTypingTarget(e) && acceptKey.current) { e.preventDefault(); acceptKey.current() } }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [!!onAdvance])
   async function reload(reset = false, signal?: AbortSignal) {
     const epoch = aiFetchEpoch.current
     const value = await request<ReportReview>(`${base}/review${query}`, { signal })
@@ -111,7 +125,10 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   }
   async function save(event: React.FormEvent) {
     event.preventDefault()
-    if (!data || !reason.trim() || exceptionEnabled && (conclusion === 'DEFER' || !exceptionRule.trim() || !exceptionReason.trim() || !exceptionConditions.trim())) return
+    await submit(conclusion, reason, proposalId, exceptionEnabled)
+  }
+  async function submit(conclusion: Judgment, reason: string, proposalId: string | null, exceptionEnabled: boolean) {
+    if (!data || !reason.trim() || exceptionEnabled && (conclusion === 'DEFER' || !exceptionRule.trim() || !exceptionReason.trim() || !exceptionConditions.trim())) return false
     const legacy = !data.current_stale && data.current?.reusable && !exceptionEnabled && conclusion !== 'DEFER' ? data.current : null
     setBusy('save'); setError(''); setNotice(''); saveId.current ||= crypto.randomUUID()
     try {
@@ -124,12 +141,14 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
       onSaved(result.event)
       await reload(true)
       if (alive.current) setNotice(production ? (registerEvidence && conclusion !== 'DEFER' ? '사용자 판정·근거를 저장하고 AI 참고 근거로 함께 등록했습니다.' : '사용자 판정과 근거를 저장했습니다. AI 참고에 사용하려면 판정 근거 AI 등록을 켜 주세요.') : '사용자 판정과 근거를 저장했습니다. 원본 규칙 판정은 보존됩니다.')
+      return true
     } catch (error) {
       fail(error)
       if (error instanceof WorkspaceError && ['REVISION_CONFLICT', 'PROPOSAL_STALE'].includes(error.code)) {
         saveId.current = null; setProposalId(null)
         try { await reload() } catch (refreshError) { fail(refreshError) }
       }
+      return false
     } finally { if (alive.current) setBusy(null) }
   }
   async function propose() {
@@ -214,10 +233,24 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
     {error && <Button variant="outline" onClick={() => { setError(''); reload(true).catch(fail) }}>다시 조회</Button>}
   </div>
   const proposal = data.proposal
+  // One click: save the AI proposal as this reviewer's judgment (same body as 제안 적용 → 판정 저장) and open the next group.
+  const canAcceptProposal = !!onAdvance && !!proposal && data.can_review && !busy && !aiRunning && !proposal.stale && !!proposal.reason.trim()
+    && data.current?.proposal_id !== proposal.id && (data.ready || proposal.conclusion === 'DEFER')
+  async function acceptProposal() {
+    if (!proposal || !canAcceptProposal) return
+    edit()
+    if (await submit(proposal.conclusion, proposal.reason, proposal.id, false)) onAdvance?.()
+  }
+  acceptKey.current = canAcceptProposal ? () => void acceptProposal() : null
   const legacyApproval = !data.current_stale && !!data.current?.reusable
   const exceptionIncomplete = exceptionEnabled && (!exceptionRule.trim() || !exceptionReason.trim() || !exceptionConditions.trim())
   return <div className="ws-judgment-workspace ws-studio-review">
     <header className="ws-studio-panel-heading"><div><h3>판정과 근거</h3></div>{group && <Badge variant="outline">분류 r{group.cluster_revision}</Badge>}</header>
+    {onAdvance && proposal && data.can_review && <div className="ws-decision-bar ws-oneclick-actions" aria-label="빠른 판정">
+      <Badge variant="outline" className={`ws-status ws-status-${proposal.conclusion.toLowerCase()}`}>AI {labels[proposal.conclusion]}</Badge>
+      {data.current?.proposal_id === proposal.id ? <span className="ws-muted">이 제안으로 저장됨</span>
+        : <Button size="sm" disabled={!canAcceptProposal} onClick={() => void acceptProposal()} title="AI 제안을 내 판정으로 저장하고 다음 미검토 그룹으로 이동 (A)"><Check size={14} />{labels[proposal.conclusion]}로 확정 · 다음<kbd aria-hidden="true">A</kbd></Button>}
+    </div>}
     {!group && <p className="ws-muted">보고서 전체에 대한 별도 판정입니다. 그룹별 판정은 Sanity 검토 화면에서 진행하세요.</p>}
     {data.current_stale && <p className="ws-notice">그룹 구성이 변경되었습니다. 이전 판정은 이력으로 보존되며 현재 그룹을 다시 검토해야 합니다.</p>}
     {error && <p className="ws-error" role="alert">{error}</p>}
@@ -317,7 +350,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
           {!!proposal.criterion_ids?.length && <details><summary>적용한 점검 기준 {proposal.criterion_ids.length}건</summary><ul>{proposal.criterion_ids.map(id => <li key={id}><code>{id}</code></li>)}</ul></details>}
           {proposal.references.length > 0 && <details><summary>{production ? 'AI가 인용한 공유 확정 사례' : '참고한 확정 기준'} {proposal.references.length}건</summary>{production && <p className="ws-muted">과거 확정 근거를 참고하며 원문은 기존 조회 권한을 따릅니다.</p>}{proposal.references.map(reference => <CaseEvidence key={reference.id} value={reference} report={report} version={version} />)}</details>}
         </div>
-        <div className="ws-studio-ai-apply"><small>사용자 판정 저장 시 확정됩니다.</small>{data.can_review && <Button variant="outline" size="sm" disabled={!!busy || !!proposal.stale || aiRunning} onClick={() => { edit(); setConclusion(proposal.conclusion); setReason(proposal.reason); setReasonEditing(true); setProposalId(proposal.id); if (proposal.conclusion === 'DEFER') setExceptionEnabled(false) }}><Check size={14} />제안 적용</Button>}</div>
+        <div className="ws-studio-ai-apply">{!onAdvance && <small>사용자 판정 저장 시 확정됩니다.</small>}{data.can_review && <Button variant={onAdvance ? 'ghost' : 'outline'} size="sm" disabled={!!busy || !!proposal.stale || aiRunning} onClick={() => { edit(); setConclusion(proposal.conclusion); setReason(proposal.reason); setReasonEditing(true); setProposalId(proposal.id); if (proposal.conclusion === 'DEFER') setExceptionEnabled(false) }}><Check size={14} />제안 적용</Button>}</div>
       </div> : <p className="ws-studio-empty-note">AI 판정을 받거나 직접 사용자 판정을 기록하세요.</p>}
     </section>
     {data.can_review ? <form className="ws-human-review ws-studio-human-form" onSubmit={save} aria-label="사용자 판정 기록">
