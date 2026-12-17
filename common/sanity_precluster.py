@@ -84,28 +84,32 @@ def _extract_object(record: dict) -> str:
     return match.group(1).strip() if match else ""
 
 
-def target_pattern(records: list[dict], *, sample: int = 2000, max_segments: int = 5) -> str:
-    """Short, rule-based group title: the targets' shared path as a glob.
+def _short_path(path: str, max_segments: int) -> str:
+    parts = [part for part in path.split("/") if part]
+    tail = parts[-max_segments:]
+    return ("…/" if len(parts) > len(tail) else "") + "/".join(tail)
 
-    Indices and segments that differ across the group become * (so the title reads
-    like a get_pins pattern); only the last ``max_segments`` segments are kept
-    (prefixed with …/). Falls back to the message template without a target."""
+
+def target_patterns(records: list[dict], *, sample: int = 2000, max_segments: int = 5, limit: int = 5) -> list[dict]:
+    """Rule-based group title source: the group's target paths as globs, largest first.
+
+    Each target path is normalized (indices → *) and identical globs are counted.
+    The first entry titles the group; the rest say how many other path patterns
+    share the same grouping reason. Without targets the message template is used."""
     if not records:
-        return ""
+        return []
     step = max(1, len(records) // sample)
-    paths = [normalize_object_path(_extract_object(record)).replace("<N>", "*") for record in records[::step]]
-    paths = [path for path in paths if path]
-    if not paths:
+    picked = records[::step]
+    counts = Counter(normalize_object_path(_extract_object(record)).replace("<N>", "*") for record in picked)
+    counts.pop("", None)
+    if not counts:
         fields = records[0].get("fields") or {}
-        return normalize_message(str(fields.get("message") or records[0].get("raw") or ""), max_chars=80)
-    split = [[part for part in path.split("/") if part] for path in paths]
-    width = Counter(len(parts) for parts in split).most_common(1)[0][0]
-    same = [parts for parts in split if len(parts) == width]
-    merged = [column[0] if len(set(column)) == 1 else "*" for column in zip(*same)]
-    collapsed = [part for index, part in enumerate(merged) if part != "*" or index == 0 or merged[index - 1] != "*"]
-    tail = collapsed[-max_segments:]
-    text = ("…/" if len(collapsed) > len(tail) else "") + "/".join(tail)
-    return text + (" 외" if len(same) < len(split) else "")
+        text = normalize_message(str(fields.get("message") or records[0].get("raw") or ""), max_chars=80)
+        return [{"pattern": text, "count": len(records)}] if text else []
+    scale = len(records) / len(picked)
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [{"pattern": _short_path(path, max_segments), "count": round(count * scale)} for path, count in ranked[:limit]] + (
+        [{"pattern": "", "count": 0, "more": len(ranked) - limit}] if len(ranked) > limit else [])
 
 
 def record_signature_parts(record: dict, report: dict) -> dict:

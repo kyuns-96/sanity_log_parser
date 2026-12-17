@@ -939,3 +939,8 @@
   .ws-studio-workbench .ws-workbench-switcher > button { display: none; }
   .ws-studio-workbench .ws-workbench-switcher select { max-width: 170px; height: 26px; padding-right: 20px; font-size: 12px; }
 }
+@media (min-width: 1101px) {
+  /* Other target-path patterns grouped for the same reason: counted, never merged into *. */
+  .ws-gca-layout .ws-workbench-group-list em.ws-group-variants { flex: none; padding: 0 3px; border: 1px solid #c7d2fe; border-radius: 3px; background: #eef2ff; color: #3730a3; font: 600 10px/1.5 var(--font-mono); font-style: normal; }
+  .ws-gca-layout .ws-workbench-selected em.ws-group-variants { border-color: rgba(255, 255, 255, .6) !important; }
+}

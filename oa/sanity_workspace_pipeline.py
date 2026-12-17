@@ -54,6 +54,16 @@ def tool_status(records):
     return "FAIL" if "FAIL" in values else "PASS" if values == {"PASS"} else "UNKNOWN"
 
 
+
+
+def _target_summary(patterns):
+    """Group title = the largest target glob; other globs are counted, not merged into *."""
+    shown = [row for row in patterns if row["pattern"]]
+    more = sum(row.get("more", 0) for row in patterns)
+    return {"target_pattern": shown[0]["pattern"] if shown else "",
+            "target_variants": len(shown) - 1 + more if shown else 0,
+            "target_patterns": shown}
+
 class WorkspacePipelineStore(WorkspaceClusteringStore):
     def view_cases(self, context, event):
         """Validate displayed dependencies without reranking every source log.
@@ -166,7 +176,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         valid = bool(event and event["confirmed"] and rationale.complete(event) and not event_id and not self.stale(event, context))
         case_ids = {case["id"] for case in self.view_cases(context, event)}
         records = {record["id"]: record for record in context["report"]["records"]}
-        from common.sanity_precluster import hierarchy_prefix as _hier_prefix, _extract_object, target_pattern
+        from common.sanity_precluster import hierarchy_prefix as _hier_prefix, _extract_object, target_patterns
         items, needle = [], search.casefold()
         for ordinal, group in enumerate(event["groups"] if event else [], 1):
             group_rationale = rationale.brief(event, group, case_ids)
@@ -201,7 +211,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                 "rationale": group_rationale,
                 "rule_code": rc,
                 "hierarchy_prefix": hpref,
-                "target_pattern": target_pattern([records[key] for key in group["record_ids"]]),
+                **_target_summary(target_patterns([records[key] for key in group["record_ids"]])),
                 "proposal": prop_summary,
                 "example": {key: fields[key] for key in ("code", "object", "mode", "severity") if key in fields},
             })
