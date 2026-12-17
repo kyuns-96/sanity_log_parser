@@ -166,7 +166,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         valid = bool(event and event["confirmed"] and rationale.complete(event) and not event_id and not self.stale(event, context))
         case_ids = {case["id"] for case in self.view_cases(context, event)}
         records = {record["id"]: record for record in context["report"]["records"]}
-        from common.sanity_precluster import hierarchy_prefix as _hier_prefix, _extract_object
+        from common.sanity_precluster import hierarchy_prefix as _hier_prefix, _extract_object, target_pattern
         items, needle = [], search.casefold()
         for ordinal, group in enumerate(event["groups"] if event else [], 1):
             group_rationale = rationale.brief(event, group, case_ids)
@@ -201,6 +201,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                 "rationale": group_rationale,
                 "rule_code": rc,
                 "hierarchy_prefix": hpref,
+                "target_pattern": target_pattern([records[key] for key in group["record_ids"]]),
                 "proposal": prop_summary,
                 "example": {key: fields[key] for key in ("code", "object", "mode", "severity") if key in fields},
             })

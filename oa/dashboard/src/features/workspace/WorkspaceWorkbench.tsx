@@ -21,7 +21,7 @@ import PreservedSources, { PreservedCitations, preservedCitationsFor } from './P
 import { NEW_LOG_GROUP, useLogDrag } from './useLogDrag'
 import type { LogMove } from './useLogDrag'
 import { reportDisplayName, aiJobMessage, aiValidationMessage, aiExecutionLabel, handleWorkspaceFailure, workspaceApiBase, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
-import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, BulkSaveResult, CarryOverResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ProfileAIClusterResult, QuickTriageResult, ReportDiff, WorkbenchView, WorkspaceReport, WorkspaceSession } from './workspaceApi'
+import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, BulkSaveResult, CarryOverResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ProfileAIClusterResult, QuickTriageResult, ReportDiff, WorkbenchView, WorkspaceReport, WorkspaceReports, WorkspaceSession } from './workspaceApi'
 import { extractRecordTarget, formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
 import { AnatomySamples, AnatomySnippets, GroupPatternBoard, anatomyIsMixed, useGroupAnatomy, type FacetSelection, type FacetSplitRequest } from './GroupPatternBoard'
 import { GroupTriageMatrix, type BulkHumanJudgmentInput } from './GroupTriageMatrix'
@@ -31,6 +31,16 @@ import './workspace-addons.css'
 
 const activeTask = (task: PipelineTask | null) => !!task && ['PENDING', 'RUNNING', 'FAILED', 'STALE'].includes(task.status)
 const DOCK_STORAGE_KEY = 'ws-log-dock-open'
+// Titles drop the hierarchy every group of the same code shares, keeping at least two segments.
+function trimCommonPrefix(titles: string[]) {
+  const parts = titles.map(t => t.startsWith('…/') || !t.includes('/') ? null : t.split('/'))
+  if (parts.length < 2 || parts.some(p => !p)) return titles
+  let common = 0
+  while (parts.every(p => p!.length - common > 2 && p![common] === parts[0]![common] && p![common] !== '*')) common++
+  return common ? parts.map(p => `…/${p!.slice(common).join('/')}`) : titles
+}
+type CodeBucket = { rule: string; key: string; items: GroupBrief[]; totalRecords: number; todo: number }
+type ModeNode = { mode: string; report?: WorkspaceReport; codes: CodeBucket[]; groups: number; records: number; todo: number }
 // Groups are bounded by error code and mode; both drive the sidebar tree.
 const groupCode = (group: GroupBrief) => (group.rule_code || String(group.example?.code || '')).trim()
 const groupMode = (group: GroupBrief) => String(group.example?.mode || '').trim()
@@ -99,6 +109,8 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const facet = facetState.scope === facetScope ? facetState.value : null
   const selectFacet = (value: FacetSelection | null) => setFacetState({ scope: facetScope, value })
   const [openRules, setOpenRules] = useState<Set<string>>(new Set())
+  const [activeMode, setActiveMode] = useState('')
+  const [modeReports, setModeReports] = useState<WorkspaceReport[]>([])
   const [schematicOpen, setSchematicOpen] = useState(false)
   const [schematicTarget, setSchematicTarget] = useState('')
   const [schematicRule, setSchematicRule] = useState('')
@@ -214,6 +226,21 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       .catch(() => { if (!controller.signal.aborted) setDiff(null) })
     return () => controller.abort()
   }, [base, production, baselineReportId, data?.revision, data?.summary.reviewed])
+
+  // Each mode of a Sanity item arrives as its own report; list the item's current
+  // reports so the tree can show every mode, even though one report is reviewed at a time.
+  const itemKey = data ? `${data.report.item_id || ''}\u0000${data.report.eco || ''}` : ''
+  useEffect(() => {
+    if (!data?.report.item_id) { setModeReports([]); return }
+    const controller = new AbortController()
+    const params = new URLSearchParams({ item_id: data.report.item_id, limit: '100' })
+    if (data.report.eco) params.set('eco', data.report.eco)
+    request<WorkspaceReports>(`/blocks/${blockId}/versions/${versionId}/reports?${params}`, { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setModeReports(value.items.filter(r => r.is_current !== false && r.item_id === data.report.item_id)) })
+      .catch(() => { if (!controller.signal.aborted) setModeReports([]) })
+    return () => controller.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blockId, versionId, itemKey])
 
   useEffect(() => {
     if (!data?.current) { setGroups(null); return }
@@ -759,24 +786,37 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     const gstat = diff.by_group[group.id]
     return !gstat || gstat.new_count > 0
   }), [groups?.items, newOnlyGroups, diff])
-  // Groups never span error codes or modes, so the sidebar is a code → group tree
-  // and every queue walk (J/K, decide-and-next) follows the same order.
-  const codeBuckets = useMemo(() => {
-    const map = new Map<string, { rule: string; items: GroupBrief[]; totalRecords: number; todo: number }>()
+  // Groups never span modes or error codes, so the sidebar is a mode → code → group tree.
+  // Modes of other reports of the same item are listed too and open that report.
+  // Every queue walk (J/K, decide-and-next) follows the tree order.
+  const reportMode = (data?.report.source?.mode || '').trim()
+  const modeTree = useMemo(() => {
+    const todo = (g: GroupBrief) => step === 1 ? g.rationale.status !== 'CONFIRMED' : !['PASS', 'FAIL'].includes(g.status)
+    const modes = new Map<string, ModeNode>()
+    const node = (mode: string) => modes.get(mode) || modes.set(mode, { mode, codes: [], groups: 0, records: 0, todo: 0 }).get(mode)!
+    if (data?.current) node(reportMode || '모드 없음')
     for (const g of visibleGroups) {
+      const entry = node(groupMode(g) || reportMode || '모드 없음')
       const rule = groupCode(g) || '코드 없음'
-      const entry = map.get(rule) || { rule, items: [], totalRecords: 0, todo: 0 }
-      entry.items.push(g)
-      entry.totalRecords += g.record_count
-      if (step === 1 ? g.rationale.status !== 'CONFIRMED' : !['PASS', 'FAIL'].includes(g.status)) entry.todo++
-      map.set(rule, entry)
+      let bucket = entry.codes.find(c => c.rule === rule)
+      if (!bucket) { bucket = { rule, key: `${entry.mode}\u0000${rule}`, items: [], totalRecords: 0, todo: 0 }; entry.codes.push(bucket) }
+      bucket.items.push(g); bucket.totalRecords += g.record_count; entry.groups++; entry.records += g.record_count
+      if (todo(g)) { bucket.todo++; entry.todo++ }
     }
-    return [...map.values()]
-  }, [visibleGroups, step])
-  const queueGroups = useMemo(() => codeBuckets.flatMap(bucket => bucket.items), [codeBuckets])
-  const selectedRule = useMemo(() => codeBuckets.find(bucket => bucket.items.some(g => g.id === groupId))?.rule, [codeBuckets, groupId])
-  // Accordion: the selected group's code is open, the other codes stay one summary row each.
-  useEffect(() => { if (selectedRule) setOpenRules(new Set([selectedRule])) }, [selectedRule])
+    for (const r of modeReports) {
+      const mode = (r.source?.mode || '').trim() || '모드 없음'
+      if (r.id !== reportId && !modes.has(mode)) modes.set(mode, { mode, report: r, codes: [], groups: 0, records: r.record_count, todo: 0 })
+    }
+    return [...modes.values()].sort((x, y) => x.mode.localeCompare(y.mode))
+  }, [visibleGroups, step, modeReports, reportId, reportMode, data?.current])
+  const queueGroups = useMemo(() => modeTree.flatMap(m => m.codes.flatMap(bucket => bucket.items)), [modeTree])
+  const selectedPath = useMemo(() => {
+    for (const m of modeTree) for (const bucket of m.codes) if (bucket.items.some(g => g.id === groupId)) return { mode: m.mode, key: bucket.key }
+    return null
+  }, [modeTree, groupId])
+  // Accordion: the selected group's mode and code are open; other codes stay one summary row each.
+  useEffect(() => { if (selectedPath) { setOpenRules(new Set([selectedPath.key])); setActiveMode(selectedPath.mode) } }, [selectedPath?.key, selectedPath?.mode])
+  const activeNode = modeTree.find(m => !m.report && m.mode === activeMode) || modeTree.find(m => !m.report)
 
   useEffect(() => {
     if (!data?.current) return
@@ -1143,6 +1183,21 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
             {step === 1 && data.can_edit && !historyEvent && <Button variant="ghost" size="sm" aria-expanded={mergeMode} disabled={!writable || dirtyName || dirtyRationale || data.summary.total < 2} onClick={() => { if (mergeMode) { setMergeMode(false); setSelectedGroups(new Map()) } else beginMerge() }}>{mergeMode ? '취소' : '병합'}</Button>}
           </div>
         </div>
+        {modeTree.length > 0 && <div className="ws-mode-tabs" role="tablist" aria-label="모드">
+          {modeTree.map(m => {
+            const summary = m.report?.group_review_summary
+            const state = m.report
+              ? (summary ? (summary.confirmed ? `${n(summary.reviewed)}/${n(summary.total)}` : `${n(summary.total)}그룹`) : '분류 전')
+              : (m.todo ? `남음 ${n(m.todo)}` : '완료')
+            return <button key={m.mode} type="button" role="tab" aria-selected={activeNode?.mode === m.mode} data-other={m.report ? true : undefined}
+              disabled={!!m.report && (!onSelectReport || busy)}
+              title={m.report ? `${m.mode} 모드 보고서로 전환 · 로그 ${n(m.records)}건` : `${m.mode} · ${n(m.groups)}그룹 · 로그 ${n(m.records)}건`}
+              onClick={() => {
+                if (m.report) { if (dirtyRationale || dirtyName) { setError('작성 중인 내용을 저장하거나 취소한 뒤 다른 모드로 이동하세요.'); return } onSelectReport?.(m.report.id); return }
+                setActiveMode(m.mode)
+              }}><strong>{m.mode}</strong><i data-done={(m.report ? summary?.confirmed && summary.reviewed >= summary.total : m.todo === 0) || undefined}>{state}</i></button>
+          })}
+        </div>}
         {step === 1 && mergeMode && !historyEvent && <div className="ws-merge-selection" aria-label="그룹 병합 선택">
           <p>같은 에러 코드·모드의 그룹을 2개 이상 선택하세요. 검색·페이지를 바꿔도 선택이 유지됩니다.</p>
           <strong role="status">{n(selectedGroups.size)}개 그룹 · 로그 {n(mergeRecordCount)}건 선택</strong>
@@ -1156,10 +1211,11 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
             onClick={() => { if (step === 1) { setRationaleFilter(chip.value); setGroupOffset(0); setGroupId('') } else { setFilter(chip.value); setGroupOffset(0) } }}>{chip.label}<b>{n(chip.count)}</b></button>)}
         </div>
         <div className="ws-workbench-group-list">
-          {codeBuckets.map(bucket => {
-            const collapsed = !openRules.has(bucket.rule)
-            return <div key={`code:${bucket.rule}`} className="ws-rule-tree-bucket" role="group" aria-label={`${bucket.rule} 그룹`}>
-              <button type="button" className="ws-rule-tree-head" aria-expanded={!collapsed} title={`${bucket.rule} · ${bucket.items.length}그룹 · 로그 ${n(bucket.totalRecords)}건`} onClick={() => setOpenRules(prev => { const next = new Set(prev); if (next.has(bucket.rule)) next.delete(bucket.rule); else next.add(bucket.rule); return next })}>
+          {activeNode?.codes.map(bucket => {
+            const titles = trimCommonPrefix(bucket.items.map(g => g.target_pattern || ''))
+            const collapsed = !openRules.has(bucket.key)
+            return <div key={`code:${bucket.key}`} className="ws-rule-tree-bucket" role="group" aria-label={`${bucket.rule} 그룹`}>
+              <button type="button" className="ws-rule-tree-head" aria-expanded={!collapsed} title={`${bucket.rule} · ${bucket.items.length}그룹 · 로그 ${n(bucket.totalRecords)}건`} onClick={() => setOpenRules(prev => { const next = new Set(prev); if (next.has(bucket.key)) next.delete(bucket.key); else next.add(bucket.key); return next })}>
                 {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                 <strong>{bucket.rule}</strong>
                 <span>{n(bucket.items.length)}그룹 · {n(bucket.totalRecords)}건</span>
@@ -1171,7 +1227,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
                 const gdiff = diff?.available ? diff.by_group[group.id] : undefined
                 return <div key={group.id} data-log-drop={step === 1 && writable && !dirtyRationale ? group.id : undefined} className={[group.id === groupId ? 'ws-workbench-selected' : '', drag.drag?.target === group.id ? 'ws-log-drop-active' : ''].join(' ')}>
                   {step === 1 && mergeMode && data.can_edit && !historyEvent && <Checkbox aria-label={`${group.label} 그룹 전체 선택`} checked={selectedGroups.has(group.id)} disabled={!writable || dirtyName || dirtyRationale} onCheckedChange={checked => select([group.id], checked === true, 'groups')} />}
-                  <button type="button" data-log-drop={step === 1 && writable && !dirtyRationale ? group.id : undefined} data-drop-label={group.label} title={group.label} aria-pressed={group.id === groupId} aria-describedby={drag.drag ? drag.helpId : undefined} onClick={() => { if (dirtyRationale) { setError('작성 중인 그룹 근거를 저장하거나 취소한 뒤 다른 그룹을 선택하세요.'); return } if (dirtyName) { setError('그룹 이름 변경을 저장하거나 취소한 뒤 다른 그룹을 선택하세요.'); return } if (group.id !== groupId) setMember(null); setGroupId(group.id); setNameEditing(false) }}><span className="ws-group-ordinal" aria-hidden="true">{ordinal === null ? '·' : String(ordinal).padStart(2, '0')}</span><div><strong>{groupMode(group) && <em className="ws-group-mode">{groupMode(group)}</em>}{shortLabel(group.label, bucket.rule)}</strong><span className={`ws-group-rationale ws-rationale-${group.rationale.status.toLowerCase()}`}><b>{n(group.record_count)}건</b><i data-state={step === 1 ? group.rationale.status : group.status}>{step === 1 ? rationaleLabels[group.rationale.status] : statusLabels[group.status]}</i>{gdiff && <> · <em className={`ws-gdiff-${gdiff.status.toLowerCase()}`}>{gdiff.status === 'NEW' ? '신규' : gdiff.status === 'MIXED' ? `신규 ${n(gdiff.new_count)}` : gdiff.prior_sample?.conclusion ? `기존 ${gdiff.prior_sample.conclusion}` : '기존'}</em></>}</span></div></button>
+                  <button type="button" data-log-drop={step === 1 && writable && !dirtyRationale ? group.id : undefined} data-drop-label={group.label} title={`${group.label}${group.target_pattern ? `\n대상: ${group.target_pattern}` : ''}`} aria-pressed={group.id === groupId} aria-describedby={drag.drag ? drag.helpId : undefined} onClick={() => { if (dirtyRationale) { setError('작성 중인 그룹 근거를 저장하거나 취소한 뒤 다른 그룹을 선택하세요.'); return } if (dirtyName) { setError('그룹 이름 변경을 저장하거나 취소한 뒤 다른 그룹을 선택하세요.'); return } if (group.id !== groupId) setMember(null); setGroupId(group.id); setNameEditing(false) }}><span className="ws-group-ordinal" aria-hidden="true">{ordinal === null ? '·' : String(ordinal).padStart(2, '0')}</span><div><strong className="ws-group-pattern-title"><bdi>{titles[bucket.items.indexOf(group)] || shortLabel(group.label, bucket.rule)}</bdi></strong><span className={`ws-group-rationale ws-rationale-${group.rationale.status.toLowerCase()}`}><b>{n(group.record_count)}건</b><i data-state={step === 1 ? group.rationale.status : group.status}>{step === 1 ? rationaleLabels[group.rationale.status] : statusLabels[group.status]}</i>{gdiff && <> · <em className={`ws-gdiff-${gdiff.status.toLowerCase()}`}>{gdiff.status === 'NEW' ? '신규' : gdiff.status === 'MIXED' ? `신규 ${n(gdiff.new_count)}` : gdiff.prior_sample?.conclusion ? `기존 ${gdiff.prior_sample.conclusion}` : '기존'}</em></>}</span></div></button>
                   {group.id === groupId && patternChildren}
                 </div>
               })}

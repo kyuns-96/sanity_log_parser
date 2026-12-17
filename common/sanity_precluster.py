@@ -84,6 +84,30 @@ def _extract_object(record: dict) -> str:
     return match.group(1).strip() if match else ""
 
 
+def target_pattern(records: list[dict], *, sample: int = 2000, max_segments: int = 5) -> str:
+    """Short, rule-based group title: the targets' shared path as a glob.
+
+    Indices and segments that differ across the group become * (so the title reads
+    like a get_pins pattern); only the last ``max_segments`` segments are kept
+    (prefixed with …/). Falls back to the message template without a target."""
+    if not records:
+        return ""
+    step = max(1, len(records) // sample)
+    paths = [normalize_object_path(_extract_object(record)).replace("<N>", "*") for record in records[::step]]
+    paths = [path for path in paths if path]
+    if not paths:
+        fields = records[0].get("fields") or {}
+        return normalize_message(str(fields.get("message") or records[0].get("raw") or ""), max_chars=80)
+    split = [[part for part in path.split("/") if part] for path in paths]
+    width = Counter(len(parts) for parts in split).most_common(1)[0][0]
+    same = [parts for parts in split if len(parts) == width]
+    merged = [column[0] if len(set(column)) == 1 else "*" for column in zip(*same)]
+    collapsed = [part for index, part in enumerate(merged) if part != "*" or index == 0 or merged[index - 1] != "*"]
+    tail = collapsed[-max_segments:]
+    text = ("…/" if len(collapsed) > len(tail) else "") + "/".join(tail)
+    return text + (" 외" if len(same) < len(split) else "")
+
+
 def record_signature_parts(record: dict, report: dict) -> dict:
     """Return structured deterministic signature components for a single parsed record."""
     fields = record.get("fields") or {}
