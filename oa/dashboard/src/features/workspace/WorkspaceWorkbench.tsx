@@ -41,8 +41,17 @@ function trimCommonPrefix(titles: string[]) {
   while (paths.every(p => p.length - common > 2 && p[common] === paths[0][common] && p[common] !== '*')) common++
   return common ? titles.map((t, i) => parts[i] ? parts[i]!.slice(common).join('/') : t) : titles
 }
-type CodeBucket = { rule: string; key: string; items: GroupBrief[]; totalRecords: number; todo: number }
-type ModeNode = { mode: string; report?: WorkspaceReport; codes: CodeBucket[]; groups: number; records: number; todo: number }
+// Severity is the first triage axis: Fatal/Error groups are listed and walked before warnings.
+const SEVERITY_ORDER = ['FATAL', 'ERROR', 'WARNING', 'INFO']
+const SEVERITY_LABEL: Record<string, string> = { FATAL: 'Fatal', ERROR: 'Error', WARNING: 'Warning', INFO: 'Info' }
+const groupSeverity = (group: GroupBrief) => {
+  const value = String(group.severity ?? group.example?.severity ?? '').trim().toUpperCase()
+  return value === 'ERR' ? 'ERROR' : value === 'WARN' ? 'WARNING' : value
+}
+const severityRank = (value: string) => { const index = SEVERITY_ORDER.indexOf(value); return index < 0 ? SEVERITY_ORDER.length : index }
+type CodeBucket = { rule: string; key: string; severity: string; items: GroupBrief[]; totalRecords: number; todo: number }
+type SeverityNode = { severity: string; codes: CodeBucket[]; groups: number; records: number; todo: number }
+type ModeNode = { mode: string; report?: WorkspaceReport; codes: CodeBucket[]; severities: SeverityNode[]; groups: number; records: number; todo: number }
 // Groups are bounded by error code and mode; both drive the sidebar tree.
 const groupCode = (group: GroupBrief) => (group.rule_code || String(group.example?.code || '')).trim()
 const groupMode = (group: GroupBrief) => String(group.example?.mode || '').trim()
@@ -112,6 +121,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const selectFacet = (value: FacetSelection | null) => setFacetState({ scope: facetScope, value })
   const [openRules, setOpenRules] = useState<Set<string>>(new Set())
   const [activeMode, setActiveMode] = useState('')
+  const [openSeverities, setOpenSeverities] = useState<Set<string>>(new Set())
   const [modeReports, setModeReports] = useState<WorkspaceReport[]>([])
   const [schematicOpen, setSchematicOpen] = useState(false)
   const [schematicTarget, setSchematicTarget] = useState('')
@@ -258,7 +268,8 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       setGroupId(previous => {
         if (!value.items.length) return filtered ? '' : previous
         if (previous && value.items.some(g => g.id === previous)) return previous
-        return filtered ? value.items[0].id : (previous || value.items[0].id)
+        const first = value.items.reduce((best, g) => severityRank(groupSeverity(g)) < severityRank(groupSeverity(best)) ? g : best, value.items[0])
+        return filtered ? first.id : (previous || first.id)
       })
     }).catch(fail), 120)
     return () => { clearTimeout(timer); controller.abort() }
@@ -795,29 +806,38 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const modeTree = useMemo(() => {
     const todo = (g: GroupBrief) => step === 1 ? g.rationale.status !== 'CONFIRMED' : !['PASS', 'FAIL'].includes(g.status)
     const modes = new Map<string, ModeNode>()
-    const node = (mode: string) => modes.get(mode) || modes.set(mode, { mode, codes: [], groups: 0, records: 0, todo: 0 }).get(mode)!
+    const node = (mode: string) => modes.get(mode) || modes.set(mode, { mode, codes: [], severities: [], groups: 0, records: 0, todo: 0 }).get(mode)!
     if (data?.current) node(reportMode || '모드 없음')
     for (const g of visibleGroups) {
       const entry = node(groupMode(g) || reportMode || '모드 없음')
       const rule = groupCode(g) || '코드 없음'
       let bucket = entry.codes.find(c => c.rule === rule)
-      if (!bucket) { bucket = { rule, key: `${entry.mode}\u0000${rule}`, items: [], totalRecords: 0, todo: 0 }; entry.codes.push(bucket) }
+      if (!bucket) { bucket = { rule, key: `${entry.mode}\u0000${rule}`, severity: groupSeverity(g), items: [], totalRecords: 0, todo: 0 }; entry.codes.push(bucket) }
+      if (severityRank(groupSeverity(g)) < severityRank(bucket.severity)) bucket.severity = groupSeverity(g)
       bucket.items.push(g); bucket.totalRecords += g.record_count; entry.groups++; entry.records += g.record_count
       if (todo(g)) { bucket.todo++; entry.todo++ }
     }
     for (const r of modeReports) {
       const mode = (r.source?.mode || '').trim() || '모드 없음'
-      if (r.id !== reportId && !modes.has(mode)) modes.set(mode, { mode, report: r, codes: [], groups: 0, records: r.record_count, todo: 0 })
+      if (r.id !== reportId && !modes.has(mode)) modes.set(mode, { mode, report: r, codes: [], severities: [], groups: 0, records: r.record_count, todo: 0 })
+    }
+    for (const entry of modes.values()) {
+      const bySeverity = new Map<string, SeverityNode>()
+      for (const bucket of entry.codes) {
+        const sev = bySeverity.get(bucket.severity) || bySeverity.set(bucket.severity, { severity: bucket.severity, codes: [], groups: 0, records: 0, todo: 0 }).get(bucket.severity)!
+        sev.codes.push(bucket); sev.groups += bucket.items.length; sev.records += bucket.totalRecords; sev.todo += bucket.todo
+      }
+      entry.severities = [...bySeverity.values()].sort((x, y) => severityRank(x.severity) - severityRank(y.severity))
     }
     return [...modes.values()].sort((x, y) => x.mode.localeCompare(y.mode))
   }, [visibleGroups, step, modeReports, reportId, reportMode, data?.current])
-  const queueGroups = useMemo(() => modeTree.flatMap(m => m.codes.flatMap(bucket => bucket.items)), [modeTree])
+  const queueGroups = useMemo(() => modeTree.flatMap(m => m.severities.flatMap(sev => sev.codes.flatMap(bucket => bucket.items))), [modeTree])
   const selectedPath = useMemo(() => {
-    for (const m of modeTree) for (const bucket of m.codes) if (bucket.items.some(g => g.id === groupId)) return { mode: m.mode, key: bucket.key }
+    for (const m of modeTree) for (const bucket of m.codes) if (bucket.items.some(g => g.id === groupId)) return { mode: m.mode, key: bucket.key, severity: bucket.severity }
     return null
   }, [modeTree, groupId])
   // Accordion: the selected group's mode and code are open; other codes stay one summary row each.
-  useEffect(() => { if (selectedPath) { setOpenRules(new Set([selectedPath.key])); setActiveMode(selectedPath.mode) } }, [selectedPath?.key, selectedPath?.mode])
+  useEffect(() => { if (selectedPath) { setOpenRules(new Set([selectedPath.key])); setActiveMode(selectedPath.mode); setOpenSeverities(prev => prev.has(selectedPath.severity) ? prev : new Set([...prev, selectedPath.severity])) } }, [selectedPath?.key, selectedPath?.mode, selectedPath?.severity])
   const activeNode = modeTree.find(m => !m.report && m.mode === activeMode) || modeTree.find(m => !m.report)
 
   useEffect(() => {
@@ -1211,7 +1231,17 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         </div>
         <div className="ws-tree-columns" aria-hidden="true"><span>대상</span><button type="button" tabIndex={-1} aria-pressed={groupSort === 'COUNT'} title="로그 많은 순 정렬" onClick={() => { if (dirtyRationale || dirtyName) return; setGroupSort(groupSort === 'COUNT' ? '' : 'COUNT'); setGroupOffset(0) }}>로그{groupSort === 'COUNT' ? ' ↓' : ''}</button><span>{step === 1 ? '근거' : '판정'}</span></div>
         <div className="ws-workbench-group-list">
-          {activeNode?.codes.map(bucket => {
+          {activeNode?.severities.map(sev => {
+            const sevOpen = openSeverities.has(sev.severity)
+            return <div key={`sev:${sev.severity}`} className="ws-sev-section" data-severity={sev.severity || 'NONE'} role="group" aria-label={`${SEVERITY_LABEL[sev.severity] || '심각도 미표기'} 코드`}>
+              <button type="button" className="ws-sev-head" aria-expanded={sevOpen} title={`${SEVERITY_LABEL[sev.severity] || '심각도 미표기'} · 코드 ${sev.codes.length} · 그룹 ${n(sev.groups)} · 로그 ${n(sev.records)}건 · 남음 ${n(sev.todo)}`}
+                onClick={() => setOpenSeverities(prev => { const next = new Set(prev); if (next.has(sev.severity)) next.delete(sev.severity); else next.add(sev.severity); return next })}>
+                {sevOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}<b aria-hidden="true" />
+                <strong>{SEVERITY_LABEL[sev.severity] || '미표기'}<small>{n(sev.groups)}</small></strong>
+                <span>{n(sev.records)}</span>
+                <i data-done={sev.todo === 0 || undefined}>{sev.todo ? n(sev.todo) : '✓'}</i>
+              </button>
+              {sevOpen && sev.codes.map(bucket => {
             const titles = trimCommonPrefix(bucket.items.map(g => g.target_pattern || ''))
             const collapsed = !openRules.has(bucket.key)
             return <div key={`code:${bucket.key}`} className="ws-rule-tree-bucket" role="group" aria-label={`${bucket.rule} 그룹`}>
@@ -1231,6 +1261,8 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
                   {group.id === groupId && patternChildren}
                 </div>
               })}
+            </div>
+          })}
             </div>
           })}
         </div>
