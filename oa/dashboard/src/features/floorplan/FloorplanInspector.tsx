@@ -1788,7 +1788,7 @@ export function FloorplanInspector({
                                     className={`fp-tree-util-btn${instanceUtilPath === t.node.path ? ' is-active' : ''}`}
                                     aria-pressed={instanceUtilPath === t.node.path}
                                     aria-label={`${t.node.name} 영역 STD Utilization 분석`}
-                                    title={`${t.node.path} 영역의 STD Utilization 분석 (군집 분리 · Outlier 자동 제외)`}
+                                    title={`${t.node.path} 영역의 STD Utilization 분석 (구역 분리 · 떨어진 셀 자동 제외)`}
                                     onClick={e => {
                                       e.stopPropagation()
                                       onInspectInstanceUtil(instanceUtilPath === t.node.path ? null : t.node.path)

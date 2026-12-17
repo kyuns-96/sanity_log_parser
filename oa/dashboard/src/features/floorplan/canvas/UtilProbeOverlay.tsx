@@ -417,7 +417,7 @@ export function UtilProbeOverlay({
 
           const effLabel = res ? fmtPct(res.effectiveUtilPct) : '…'
           const grossLabel = res && res.grossUtilPct !== null && res.effectiveUtilPct !== null && Math.abs(res.effectiveUtilPct - res.grossUtilPct) >= 0.5
-            ? ` (Gross ${res.grossUtilPct.toFixed(1)}%)`
+            ? ` (전체 ${res.grossUtilPct.toFixed(1)}%)`
             : ''
           const badgeText = `${probe.label} · STD ${effLabel}${grossLabel}`
           const badgeW = Math.max(92, badgeText.length * 6.4 + 14)
@@ -562,7 +562,7 @@ export function UtilProbeOverlay({
           const dw = dx1 - dx0
           const dh = dy1 - dy0
           const utilTxt = liveRectPreview
-            ? ` · STD ${fmtPct(liveRectPreview.effectiveUtilPct)}${liveRectPreview.grossUtilPct !== null ? ` (Gross ${liveRectPreview.grossUtilPct.toFixed(1)}%)` : ''}`
+            ? ` · STD ${fmtPct(liveRectPreview.effectiveUtilPct)}${liveRectPreview.grossUtilPct !== null ? ` (전체 ${liveRectPreview.grossUtilPct.toFixed(1)}%)` : ''}`
             : ''
           const lbl = `${formatUm(dw)}×${formatUm(dh)}µm${utilTxt}`
           const lblW = Math.max(110, lbl.length * 6.5 + 14)
@@ -596,7 +596,7 @@ export function UtilProbeOverlay({
           const fixedStr = utilPolyDraft.map(([x, y]) => `${x},${-y}`).join(' ')
           const [bx0, , , by1] = pointsBbox(previewPts)
           const utilTxt = livePolyPreview
-            ? ` · STD ${fmtPct(livePolyPreview.effectiveUtilPct)}${livePolyPreview.grossUtilPct !== null ? ` (Gross ${livePolyPreview.grossUtilPct.toFixed(1)}%)` : ''}`
+            ? ` · STD ${fmtPct(livePolyPreview.effectiveUtilPct)}${livePolyPreview.grossUtilPct !== null ? ` (전체 ${livePolyPreview.grossUtilPct.toFixed(1)}%)` : ''}`
             : ''
           const lbl = `다각형 ${utilPolyDraft.length}점${utilTxt}${canClosePoly ? ' · 클릭하여 완료' : ''}`
           const lblW = Math.max(118, lbl.length * 6.5 + 14)
@@ -743,20 +743,23 @@ export function UtilProbeOverlay({
             return (
               <div className="fp-util-probe-body">
                 <div className="fp-util-kpi-row">
-                  <div className={`fp-util-kpi-main is-${tone}`}>
-                    <span className="fp-util-kpi-lbl">Effective STD Util</span>
+                  <div
+                    className={`fp-util-kpi-main is-${tone}`}
+                    title="Effective Util — STD 셀 면적 ÷ 배치가능 면적 (Macro·Halo·Hard Blockage 제외)"
+                  >
+                    <span className="fp-util-kpi-lbl">실효 STD Util</span>
                     <strong className="fp-util-kpi-val">
                       {r.effectiveUtilPct !== null ? `${r.effectiveUtilPct.toFixed(1)}%` : '배치 불가'}
                     </strong>
                   </div>
                   <div className="fp-util-kpi-subs">
-                    <div>
-                      <span>Gross</span>
+                    <div title="Gross Util — STD 셀 면적 ÷ 선택한 전체 영역 면적 (Macro·Blockage 포함)">
+                      <span>전체 기준</span>
                       <b>{fmtPct(r.grossUtilPct)}</b>
                     </div>
                     {r.peakLocalUtilPct !== null && (
-                      <div>
-                        <span>Local Peak</span>
+                      <div title="Local Peak — 영역 내 국소 밀집 구간의 최대 STD Util">
+                        <span>구간 최대</span>
                         <b>{r.peakLocalUtilPct.toFixed(1)}%</b>
                       </div>
                     )}
@@ -794,9 +797,9 @@ export function UtilProbeOverlay({
                 </div>
 
                 <div className="fp-util-area-grid">
-                  <span>STD <b>{fmtArea(r.stdCellAreaUm2)}</b></span>
-                  <span>Placeable <b>{fmtArea(r.placeableAreaUm2)}</b></span>
-                  <span>Gross <b>{fmtArea(r.inDieAreaUm2)}</b></span>
+                  <span title="선택 영역 안의 STD 셀 총 면적">STD <b>{fmtArea(r.stdCellAreaUm2)}</b></span>
+                  <span title="Placeable — Macro·Halo·Hard Blockage를 제외한 실제 배치 가능 면적">배치가능 <b>{fmtArea(r.placeableAreaUm2)}</b></span>
+                  <span title="Gross — 다이 내 선택한 전체 영역 면적 (Macro·Blockage 포함)">전체 <b>{fmtArea(r.inDieAreaUm2)}</b></span>
                   <span>
                     {activeProbe.shape === 'polygon' ? `다각형 ${activeProbe.points.length}점` : `${formatUm(bx1 - bx0)}×${formatUm(by1 - by0)}µm`}
                   </span>
@@ -815,7 +818,7 @@ export function UtilProbeOverlay({
                   <div className="fp-util-top-insts">
                     <div className="fp-util-subhead">
                       <Layers size={11} aria-hidden="true" />
-                      <span>영역 내 주요 Instance (기여 Util / STD 비중)</span>
+                      <span>영역 내 주요 인스턴스 (기여 Util · 점유율)</span>
                     </div>
                     {r.topInstances.map(inst => (
                       <div key={inst.path} className="fp-util-top-row">
