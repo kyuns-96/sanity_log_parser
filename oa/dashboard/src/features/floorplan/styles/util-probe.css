@@ -817,3 +817,66 @@
   color: var(--text-muted);
   white-space: nowrap;
 }
+
+/* Instant Portal Term Tooltip for PnR Metrics (Effective / Gross / Placeable / Local Peak) */
+.fp-util-term-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: help;
+  border-bottom: 1px dotted color-mix(in srgb, currentColor 55%, transparent);
+  padding-bottom: 0.5px;
+  outline: none;
+}
+.fp-util-term-tip:hover,
+.fp-util-term-tip:focus-visible {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.fp-cmu-util-pill.fp-util-term-tip {
+  border-bottom: none;
+  padding-bottom: 1px;
+}
+
+.fp-util-term-popover {
+  position: fixed;
+  z-index: 9999;
+  width: 264px;
+  max-width: calc(100vw - 24px);
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.96);
+  color: #f8fafc;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.34);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.fp-util-term-popover.is-above {
+  transform: translateY(-100%);
+}
+.fp-util-term-pop-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+}
+.fp-util-term-pop-formula {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+.fp-util-term-pop-desc {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  word-break: keep-all;
+}

@@ -6,6 +6,7 @@ import {
   type InstanceUtilCluster,
   type InstanceUtilOptions,
 } from './stdUtilization'
+import { UtilTermTip } from './UtilTermTip'
 
 export interface InstanceUtilPanelProps {
   result: InstanceStdUtilResult
@@ -100,18 +101,15 @@ export function InstanceUtilPanel({
 
       {/* Main KPI Card: Total STD Util = Self + Other */}
       <div className="fp-inst-util-kpi">
-        <div
-          className={`fp-inst-util-kpi-main is-${tone}`}
-          title="Effective Util — 구역 내 STD 셀 면적 ÷ 배치가능 면적 (Macro·Halo·Hard Blockage 제외)"
-        >
-          <span>실효 STD Util</span>
+        <div className={`fp-inst-util-kpi-main is-${tone}`}>
+          <span><UtilTermTip termKey="effective">Effective STD Util</UtilTermTip></span>
           <strong>{fmtPct(s.effectiveTotalUtilPct)}</strong>
         </div>
         <div className="fp-inst-util-kpi-breakdown">
-          <span title="이 인스턴스 셀 면적 ÷ 배치가능 면적"><i className="fp-swatch-self" />자체 <b>{fmtPct(s.effectiveSelfUtilPct)}</b></span>
-          <span title="같은 구역에 섞여 있는 다른 인스턴스 STD 셀 면적 ÷ 배치가능 면적"><i className="fp-swatch-other" />타 인스턴스 <b>{fmtPct(s.effectiveOtherUtilPct)}</b></span>
-          <span title="Gross Util — STD 셀 면적 ÷ Macro·Blockage 포함 전체 구역 면적">전체 기준 <b>{fmtPct(s.grossTotalUtilPct)}</b></span>
-          <span title="구역 내 전체 STD 셀 중 이 인스턴스 셀이 차지하는 비율 (높을수록 단독 배치)">자체 비중 <b>{fmtPct(s.selfPurityPct)}</b></span>
+          <span><i className="fp-swatch-self" /><UtilTermTip termKey="selfUtil">자체</UtilTermTip> <b>{fmtPct(s.effectiveSelfUtilPct)}</b></span>
+          <span><i className="fp-swatch-other" /><UtilTermTip termKey="otherUtil">타 인스턴스</UtilTermTip> <b>{fmtPct(s.effectiveOtherUtilPct)}</b></span>
+          <span><UtilTermTip termKey="gross">Gross</UtilTermTip> <b>{fmtPct(s.grossTotalUtilPct)}</b></span>
+          <span><UtilTermTip termKey="purity">자체 비중</UtilTermTip> <b>{fmtPct(s.selfPurityPct)}</b></span>
         </div>
       </div>
 
@@ -126,7 +124,7 @@ export function InstanceUtilPanel({
       </div>
 
       <div className="fp-inst-util-areas">
-        <span title="Placeable — Macro·Halo·Hard Blockage를 제외한 실제 STD 셀 배치 가능 면적">배치가능 <b>{fmtArea(s.placeableAreaUm2)}</b></span>
+        <span><UtilTermTip termKey="placeable">Placeable</UtilTermTip> <b>{fmtArea(s.placeableAreaUm2)}</b></span>
         <span title="구역 내 전체 STD 셀 면적 합계">총 STD <b>{fmtArea(s.totalStdAreaUm2)}</b></span>
         <span title="이 인스턴스 소속 STD 셀 면적">자체 STD <b>{fmtArea(s.selfStdAreaUm2)}</b></span>
       </div>

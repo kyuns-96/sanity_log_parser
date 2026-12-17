@@ -43,6 +43,7 @@ import {
 import { detectTopCmuTargets, type FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 import { utilSeverityTone, type RegionStdUtilResult } from './stdUtilization'
+import { UtilTermTip } from './UtilTermTip'
 
 export interface CmuBoundWorkbenchProps {
   scene: FloorplanScene | null
@@ -625,19 +626,26 @@ export function CmuBoundWorkbench({
                     </span>
                   )}
                   {stdUtil && (
-                    <span
+                    <UtilTermTip
                       className={`fp-cmu-util-pill is-${utilSeverityTone(stdUtil.effectiveUtilPct)}`}
-                      title={
+                      doc={
                         stdUtil.effectiveUtilPct !== null
-                          ? `Bound 실효 STD Util: ${stdUtil.effectiveUtilPct.toFixed(1)}% (배치가능 ${Math.round(stdUtil.placeableAreaUm2).toLocaleString()} µm² 중 STD ${Math.round(stdUtil.stdCellAreaUm2).toLocaleString()} µm²)${stdUtil.grossUtilPct !== null ? ` · 전체 기준(Gross) ${stdUtil.grossUtilPct.toFixed(1)}%` : ''}${stdUtil.blockedAreaUm2 > 0.5 ? ` · 제외(Macro+Halo+HardBlk) ${Math.round(stdUtil.blockedAreaUm2).toLocaleString()} µm²` : ''}`
-                          : 'Bound 내부가 Macro/Hard Blockage로 채워져 배치 가능 면적이 없습니다.'
+                          ? {
+                              title: `Effective STD Util ${stdUtil.effectiveUtilPct.toFixed(1)}%${stdUtil.grossUtilPct !== null ? ` · Gross ${stdUtil.grossUtilPct.toFixed(1)}%` : ''}`,
+                              formula: `STD ${Math.round(stdUtil.stdCellAreaUm2).toLocaleString()} ÷ Placeable ${Math.round(stdUtil.placeableAreaUm2).toLocaleString()} µm²`,
+                              desc: `Bound 내 Macro·Halo·Hard Blockage${stdUtil.blockedAreaUm2 > 0.5 ? `(${Math.round(stdUtil.blockedAreaUm2).toLocaleString()} µm²)` : ''}를 제외한 배치 가능 면적 대비 STD 셀 비율입니다.`,
+                            }
+                          : {
+                              title: 'Effective STD Util (배치 불가)',
+                              desc: 'Bound 내부가 Macro/Hard Blockage로 채워져 배치 가능(Placeable) 면적이 없습니다.',
+                            }
                       }
                     >
                       STD {stdUtil.effectiveUtilPct !== null ? `${stdUtil.effectiveUtilPct.toFixed(1)}%` : '배치불가'}
                       {stdUtil.grossUtilPct !== null && stdUtil.effectiveUtilPct !== null && Math.abs(stdUtil.effectiveUtilPct - stdUtil.grossUtilPct) >= 0.5
-                        ? ` · 전체 ${stdUtil.grossUtilPct.toFixed(0)}%`
+                        ? ` · Gross ${stdUtil.grossUtilPct.toFixed(0)}%`
                         : ''}
-                    </span>
+                    </UtilTermTip>
                   )}
                 </div>
 

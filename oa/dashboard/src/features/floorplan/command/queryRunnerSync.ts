@@ -786,7 +786,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         return {
           queryType: query.type,
           title: `Instance '${res.name}' 영역 STD Utilization (${opts.territoryMode === 'bbox' ? '사각 박스' : '실제 윤곽'})`,
-          summary: `실효 STD ${s.effectiveTotalUtilPct !== null ? `${s.effectiveTotalUtilPct.toFixed(1)}%` : '—'} (자체 ${s.effectiveSelfUtilPct !== null ? `${s.effectiveSelfUtilPct.toFixed(1)}%` : '—'} + 타 인스턴스 ${s.effectiveOtherUtilPct !== null ? `${s.effectiveOtherUtilPct.toFixed(1)}%` : '—'} · 전체 기준 ${s.grossTotalUtilPct !== null ? `${s.grossTotalUtilPct.toFixed(1)}%` : '—'}) · 구역 ${res.clusters.length}개 · 떨어진 셀 ${res.outliers.length}곳(${res.outlierSharePct.toFixed(1)}%)`,
+          summary: `Effective STD ${s.effectiveTotalUtilPct !== null ? `${s.effectiveTotalUtilPct.toFixed(1)}%` : '—'} (자체 ${s.effectiveSelfUtilPct !== null ? `${s.effectiveSelfUtilPct.toFixed(1)}%` : '—'} + 타 인스턴스 ${s.effectiveOtherUtilPct !== null ? `${s.effectiveOtherUtilPct.toFixed(1)}%` : '—'} · Gross ${s.grossTotalUtilPct !== null ? `${s.grossTotalUtilPct.toFixed(1)}%` : '—'}) · 구역 ${res.clusters.length}개 · 떨어진 셀 ${res.outliers.length}곳(${res.outlierSharePct.toFixed(1)}%)`,
           rows,
           focusTargets: res.clusters.slice(0, 8).map(cl => ({
             label: `${res.name} #${cl.rank} (${cl.sharePct.toFixed(0)}%)`,
