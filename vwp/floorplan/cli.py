@@ -1008,7 +1008,7 @@ _PACK_IO_SPECS: tuple[_PackIoSpec, ...] = (
         decode_index=decode_routing_index_artifact,
         unpack_part_type=lambda b: unpack_routing_frame(b)[1],
         part_type=ROUTING_ARTIFACT_TYPE_PART,
-        pack_index_frame=lambda payload, _idx: pack_routing_frame(ROUTING_ARTIFACT_TYPE_INDEX, payload),
+        pack_index_frame=lambda payload, idx: pack_routing_frame(ROUTING_ARTIFACT_TYPE_INDEX, payload, format_version=idx.format_version),
         pack_cls=BuiltRoutingPack,
     ),
     _make_standard_pack_io_spec(
@@ -1295,9 +1295,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run-cts-pack", dest="dry_run_cts_pack", type=Path,
                    help="Write extracted CTS pack index/parts locally into DIR and exit without HTTP upload")
     p.add_argument("--routing-pack", dest="routing_pack", action=argparse.BooleanOptionalAction, default=True,
-                   help="Extract and upload anonymized 512x512 routing density pack (default: enabled when routed nets or --routing-dump exist)")
-    p.add_argument("--routing-grid", dest="routing_grid", type=int, default=DEFAULT_ROUTING_GRID_SIZE,
-                   help=f"Routing density raster resolution ({MIN_ROUTING_GRID_SIZE}..{MAX_ROUTING_GRID_SIZE}, default: {DEFAULT_ROUTING_GRID_SIZE})")
+                   help="Extract and upload anonymized routing density pack (v1 <=1024 or v2 tiled pyramid up to 4096)")
+    p.add_argument("--routing-grid", dest="routing_grid", type=str, default="auto",
+                   help=f"Routing density raster resolution ('auto' = adaptive <=2.5um/bin up to {MAX_ROUTING_GRID_SIZE}, or int {MIN_ROUTING_GRID_SIZE}..{MAX_ROUTING_GRID_SIZE}; default: auto)")
     p.add_argument("--routing-dump", dest="routing_dump", type=Path,
                    help="Optional local EDA congestion dump (JSON/TSV/.gz from ICC2/FC or Innovus)")
     p.add_argument("--dry-run-routing-pack", dest="dry_run_routing_pack", type=Path,
@@ -1508,9 +1508,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.cell_hier_depth < 1 or args.cell_hier_depth > MAX_HIER_DEPTH:
         print(f"--cell-hier-depth must be between 1 and {MAX_HIER_DEPTH}.", file=sys.stderr)
         return 2
-    if args.routing_grid < MIN_ROUTING_GRID_SIZE or args.routing_grid > MAX_ROUTING_GRID_SIZE:
-        print(f"--routing-grid must be between {MIN_ROUTING_GRID_SIZE} and {MAX_ROUTING_GRID_SIZE}.", file=sys.stderr)
-        return 2
+    routing_grid_opt: int | None
+    raw_rg = str(args.routing_grid or "auto").strip().lower()
+    if raw_rg == "auto":
+        routing_grid_opt = None
+    else:
+        try:
+            rg_int = int(raw_rg)
+        except ValueError:
+            print(f"--routing-grid must be 'auto' or an integer between {MIN_ROUTING_GRID_SIZE} and {MAX_ROUTING_GRID_SIZE}.", file=sys.stderr)
+            return 2
+        if rg_int < MIN_ROUTING_GRID_SIZE or rg_int > MAX_ROUTING_GRID_SIZE:
+            print(f"--routing-grid must be between {MIN_ROUTING_GRID_SIZE} and {MAX_ROUTING_GRID_SIZE}.", file=sys.stderr)
+            return 2
+        routing_grid_opt = rg_int
 
     if (
         args.dry_run_svg
@@ -2073,7 +2084,7 @@ def main(argv: list[str] | None = None) -> int:
                 design_stage=stage_key,
                 include_clock_nets=bool(args.net_route_include_clock),
                 build_routing_pack=bool(want_routing_pack and not args.routing_dump),
-                grid_size=args.routing_grid,
+                grid_size=routing_grid_opt,
                 codec=args.net_route_codec,
                 compress_workers=args.workers,
                 default_widths_by_layer_um=(tech_rules.layer_widths_um or None) if tech_rules else None,
@@ -2303,7 +2314,7 @@ def main(argv: list[str] | None = None) -> int:
                 fp_ver=version_label_tag,
                 design_stage=stage_key,
                 routing_dump_path=args.routing_dump,
-                grid_size=args.routing_grid,
+                grid_size=routing_grid_opt,
                 workers=args.workers,
             )
             t_route_sec = round(t_route_sec + (time.perf_counter() - t_rtg_only0), 3)
@@ -2594,7 +2605,7 @@ def main(argv: list[str] | None = None) -> int:
             (built_pin_pack, "pin-pack", "fppin", "_pins", PIN_PACK_FORMAT_VERSION, "pin_pack"),
             (built_pmk_pack, "pmk-pack", "fppmk", "_pmk", PMK_PACK_FORMAT_VERSION, "pmk_pack"),
             (built_cts_pack, "cts-pack", "fpcts", "_cts", CTS_PACK_FORMAT_VERSION, "cts_pack"),
-            (built_routing_pack, "routing-pack", "fprtg", "_routing", ROUTING_PACK_FORMAT_VERSION, "routing_pack"),
+            (built_routing_pack, "routing-pack", "fprtg", "_routing", built_routing_pack.index.format_version if built_routing_pack is not None else ROUTING_PACK_FORMAT_VERSION, "routing_pack"),
             (built_scan_pack, "scan-pack", "fpscan", "_scan", SCAN_PACK_FORMAT_VERSION, "scan_pack"),
         ):
             if pack_obj is not None:

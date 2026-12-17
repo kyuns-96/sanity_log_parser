@@ -13,8 +13,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::cell_pack_rs::{
-    compute_node_coverage_pub, compute_vt_raster_blocks_pub, encode_chunk_cell_and_pins_pub,
-    encode_chunk_cell_only_pub, VT_RASTER_LONG_SIDE,
+    compute_attr_raster_dims, compute_drive_raster_blocks_pub, compute_node_coverage_pub,
+    compute_vt_raster_blocks_pub, encode_chunk_cell_and_pins_pub, encode_chunk_cell_only_pub,
+    COVERAGE_LONG_SIDE,
 };
 use crate::util::{
     build_pool, eq_ignore_ascii_case, inst_hash64, is_line_indent, pack_dafp_frame,
@@ -1067,12 +1068,13 @@ fn process_comp_slice(slice_raw: &[u8], ctx: &CompScanCtx<'_>, shard: &mut CompS
             };
 
             let drv_cls = info.drv & 3;
-            let drive_nibble: u8 = if drv_cls == 3 && (info.drv & 4) != 0 {
+            let drive_code: u8 = if drv_cls == 3 && (info.drv & 4) != 0 {
                 4u8
             } else {
                 drv_cls as u8
             };
-            let cell_attr: u8 = ((drive_nibble & 0x0F) << 4) | (info.vt & 0x0F);
+            let clk_bit: u8 = if (info.drv & 8) != 0 { 0x80u8 } else { 0u8 };
+            let cell_attr: u8 = clk_bit | ((drive_code & 0x07) << 4) | (info.vt & 0x0F);
 
             let cbuf = shard.chunks.entry((nid, cx, cy)).or_insert_with(|| CellChunkBuf {
                 xs: Vec::new(),
@@ -1365,6 +1367,12 @@ pub fn scan_def_components_rs<'py>(
         pixel_um: f64,
         cov_blocks: Vec<(usize, usize, usize, usize, usize, usize, usize, usize)>,
         vt_raster: Option<(
+            (usize, usize),
+            f64,
+            Vec<String>,
+            Vec<(usize, usize, usize, usize, usize, usize, usize, usize)>,
+        )>,
+        drive_raster: Option<(
             (usize, usize),
             f64,
             Vec<String>,
@@ -1941,22 +1949,12 @@ pub fn scan_def_components_rs<'py>(
                     }
                 }
 
-                // 4a. Compute global square-physical-pixel Vth raster (long side 512px) in parallel
-                let (vw, vh) = if dx_i >= dy_i {
-                    (
-                        VT_RASTER_LONG_SIDE,
-                        ((VT_RASTER_LONG_SIDE as f64 * (dy_i as f64 / dx_i as f64)).round() as usize).max(1),
-                    )
-                } else {
-                    (
-                        ((VT_RASTER_LONG_SIDE as f64 * (dx_i as f64 / dy_i as f64)).round() as usize).max(1),
-                        VT_RASTER_LONG_SIDE,
-                    )
-                };
+                // 4a. Compute adaptive square-physical-pixel Vth + Drive rasters (512..2048px, <= ~5um/px) in parallel
+                let (vw, vh) = compute_attr_raster_dims(dx_i, dy_i, dbu);
                 let vt_pix_w = (dx_i as f64) / (vw as f64);
                 let vt_pix_h = (dy_i as f64) / (vh as f64);
                 let vt_pixel_um = round4(vt_pix_w.max(vt_pix_h) / dbu);
-                let vt_raw_blocks: Vec<(String, usize, usize, usize, usize, Vec<u8>)> = {
+                let (vt_raw_blocks, drive_raw_blocks) = {
                     let mut all_ch_refs: Vec<(i32, i32, &[u16], &[u16], &[u16], &[u8])> = Vec::new();
                     for cmap in &by_node {
                         for (&(cx, cy), b) in cmap {
@@ -1973,10 +1971,10 @@ pub fn scan_def_components_rs<'py>(
                         }
                     }
                     if all_ch_refs.is_empty() {
-                        Vec::new()
+                        (Vec::new(), Vec::new())
                     } else {
-                        pool.install(|| {
-                            compute_vt_raster_blocks_pub(
+                        pool.install(|| -> Result<_, String> {
+                            let vt_b = compute_vt_raster_blocks_pub(
                                 &all_ch_refs,
                                 die_bbox_dbu,
                                 (chunk_span_x, chunk_span_y),
@@ -1985,16 +1983,33 @@ pub fn scan_def_components_rs<'py>(
                                 (vw, vh),
                                 6,
                                 true,
-                            )
+                            )?;
+                            let drv_b = compute_drive_raster_blocks_pub(
+                                &all_ch_refs,
+                                die_bbox_dbu,
+                                (chunk_span_x, chunk_span_y),
+                                pos_quantum,
+                                &size_table_dbu,
+                                (vw, vh),
+                                6,
+                                true,
+                            )?;
+                            Ok((vt_b, drv_b))
                         })?
                     }
                 };
 
-                // 4b. Compute coverage & encode all v3 chunks (SoA + u8 attr[n]) in parallel with Rayon
+                // 4b. Compute L0 per-node coverage (1024px long side matching Python COVERAGE_LONG_SIDE) & encode v3 chunks
                 let (rw, rh) = if dx_i >= dy_i {
-                    (256usize, ((256.0 * (dy_i as f64 / dx_i as f64)).round() as usize).max(1))
+                    (
+                        COVERAGE_LONG_SIDE,
+                        ((COVERAGE_LONG_SIDE as f64 * (dy_i as f64 / dx_i as f64)).round_ties_even() as usize).max(1),
+                    )
                 } else {
-                    (((256.0 * (dx_i as f64 / dy_i as f64)).round() as usize).max(1), 256usize)
+                    (
+                        ((COVERAGE_LONG_SIDE as f64 * (dx_i as f64 / dy_i as f64)).round_ties_even() as usize).max(1),
+                        COVERAGE_LONG_SIDE,
+                    )
                 };
                 let pix_w = (dx_i as f64) / (rw as f64);
                 let pix_h = (dy_i as f64) / (rh as f64);
@@ -2082,9 +2097,9 @@ pub fn scan_def_components_rs<'py>(
                         .collect()
                 })?;
 
-                // 5. Pack vt_raster, coverage, cell chunks & pin blocks into ECO-stable CDC CAS parts!
+                // 5. Pack vt_raster, drive_raster, coverage, cell chunks & pin blocks into ECO-stable CDC CAS parts!
                 let mut cell_blk_items: Vec<(String, String, Vec<u8>)> = Vec::new();
-                // kind_tag: 0 = chunk, 1 = coverage, 2 = vt_raster
+                // kind_tag: 0 = chunk, 1 = coverage, 2 = vt_raster, 3 = drive_raster
                 let mut cell_blk_meta: Vec<(u8, usize, u16, u16, usize, (usize, usize, usize, usize))> = Vec::new();
                 let mut pin_blk_items: Vec<(String, String, Vec<u8>)> = Vec::new();
                 let mut pin_blk_meta: Vec<(usize, u16, u16, usize)> = Vec::new();
@@ -2095,6 +2110,12 @@ pub fn scan_def_components_rs<'py>(
                     cell_blk_items.push(("__vt_raster__".to_string(), format!("vt:{ch_name}"), cbytes));
                     cell_blk_meta.push((2u8, ch_idx, 0, 0, 0, (bx, by, bw, bh)));
                     vt_channels.push(ch_name);
+                }
+                let mut drive_channels: Vec<String> = Vec::with_capacity(drive_raw_blocks.len());
+                for (ch_idx, (ch_name, bx, by, bw, bh, cbytes)) in drive_raw_blocks.into_iter().enumerate() {
+                    cell_blk_items.push(("__drive_raster__".to_string(), format!("drv:{ch_name}"), cbytes));
+                    cell_blk_meta.push((3u8, ch_idx, 0, 0, 0, (bx, by, bw, bh)));
+                    drive_channels.push(ch_name);
                 }
 
                 for (gnid, cov_opt, chunks) in enc_nodes {
@@ -2124,11 +2145,14 @@ pub fn scan_def_components_rs<'py>(
                 });
                 let mut cov_blocks = Vec::new();
                 let mut vt_blocks_out = Vec::new();
+                let mut drive_blocks_out = Vec::new();
                 let mut chunk_entries = Vec::new();
                 for ((kind_tag, idx_id, cx, cy, cnt, (bx, by, bw, bh)), (pno, off, blen)) in
                     cell_blk_meta.into_iter().zip(cell_locs.into_iter())
                 {
-                    if kind_tag == 2 {
+                    if kind_tag == 3 {
+                        drive_blocks_out.push((idx_id, pno, off, blen, bx, by, bw, bh));
+                    } else if kind_tag == 2 {
                         vt_blocks_out.push((idx_id, pno, off, blen, bx, by, bw, bh));
                     } else if kind_tag == 1 {
                         cov_blocks.push((idx_id, pno, off, blen, bx, by, bw, bh));
@@ -2138,6 +2162,11 @@ pub fn scan_def_components_rs<'py>(
                 }
                 let vt_raster_out = if !vt_channels.is_empty() {
                     Some(((vw, vh), vt_pixel_um, vt_channels, vt_blocks_out))
+                } else {
+                    None
+                };
+                let drive_raster_out = if !drive_channels.is_empty() {
+                    Some(((vw, vh), vt_pixel_um, drive_channels, drive_blocks_out))
                 } else {
                     None
                 };
@@ -2171,6 +2200,7 @@ pub fn scan_def_components_rs<'py>(
                     pixel_um,
                     cov_blocks,
                     vt_raster: vt_raster_out,
+                    drive_raster: drive_raster_out,
                     chunk_entries,
                     parts: cell_parts,
                     total_cells,
@@ -2881,6 +2911,14 @@ pub fn scan_def_components_rs<'py>(
             vd.set_item("channels", vr_chs)?;
             vd.set_item("blocks", vr_blks)?;
             d.set_item("vt_raster", vd)?;
+        }
+        if let Some((dr_dims, dr_px_um, dr_chs, dr_blks)) = cp.drive_raster {
+            let dd = PyDict::new(py);
+            dd.set_item("raster", dr_dims)?;
+            dd.set_item("pixel_um", dr_px_um)?;
+            dd.set_item("channels", dr_chs)?;
+            dd.set_item("blocks", dr_blks)?;
+            d.set_item("drive_raster", dd)?;
         }
         d.set_item("chunks", cp.chunk_entries)?;
         let pl = PyList::empty(py);

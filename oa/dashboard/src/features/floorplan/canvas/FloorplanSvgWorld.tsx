@@ -378,6 +378,7 @@ export interface FloorplanSvgWorldProps {
   dh: number
   dw: number
   routingHeatmapResult: RenderedRoutingHeatmap | null
+  hideRoutingRasterImage?: boolean
   view: { zoom: number; panX: number; panY: number; }
   densityDeltaResult: import("../densityMap").ComputedDensityDeltaMap | null
   screen: (x: number, y: number) => string
@@ -497,6 +498,7 @@ export function FloorplanSvgWorld({
   dh,
   dw,
   routingHeatmapResult,
+  hideRoutingRasterImage = false,
   view,
   densityDeltaResult,
   screen,
@@ -756,7 +758,7 @@ export function FloorplanSvgWorld({
               style={{ imageRendering: crispDensityRendering }}
             />
           )}
-          {routingHeatmapResult && (
+          {routingHeatmapResult && !hideRoutingRasterImage && (
             <image
               href={routingHeatmapResult.dataUrl}
               x={x0}

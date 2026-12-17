@@ -66,7 +66,13 @@ from .routing_extractor import (
     _finalize_routing_pack_from_grids,
     _natural_metal_sort_key,
 )
-from .routing_pack import BuiltRoutingPack, DEFAULT_ROUTING_GRID_SIZE, MAX_ROUTING_GRID_SIZE, MIN_ROUTING_GRID_SIZE
+from .routing_pack import (
+    BuiltRoutingPack,
+    DEFAULT_ROUTING_GRID_SIZE,
+    MAX_ROUTING_GRID_SIZE,
+    MIN_ROUTING_GRID_SIZE,
+    compute_adaptive_routing_dims,
+)
 from .via_resolver import ViaLayerResolver, normalize_via_resolution
 
 logger = logging.getLogger(__name__)
@@ -486,7 +492,7 @@ def extract_def_net_routes_and_routing_pack(
     design_stage: str | None = None,
     include_clock_nets: bool = False,
     build_routing_pack: bool = True,
-    grid_size: int = DEFAULT_ROUTING_GRID_SIZE,
+    grid_size: int | Literal["auto"] | None = None,
     codec: Literal["raw", "zlib", "lzma"] = "zlib",
     chunk_order: Literal["name", "spatial"] = "spatial",
     lzma_preset: int = 6,
@@ -578,9 +584,8 @@ def extract_def_net_routes_and_routing_pack(
     metal_name_by_num = build_metal_name_by_num(hint_layer_names)
 
     # Routing grid & spatial bucket parameters
-    gsize = max(MIN_ROUTING_GRID_SIZE, min(MAX_ROUTING_GRID_SIZE, int(grid_size)))
-    cols = gsize
-    rows = gsize
+    cols, rows = compute_adaptive_routing_dims(scene.die_bbox, grid_size)
+    n_bins = cols * rows
     die_x0, die_y0, die_x1, die_y1 = scene.die_bbox
     dw_um = max(1e-6, die_x1 - die_x0)
     dh_um = max(1e-6, die_y1 - die_y0)
@@ -703,7 +708,10 @@ def extract_def_net_routes_and_routing_pack(
         if build_routing_pack:
             need_swap = sys.byteorder != "little"
             for lname, raw_g in rs_meta["layer_grids"].items():
-                arr = array("Q")
+                if len(raw_g) == n_bins * 4:
+                    arr = array("I")
+                else:
+                    arr = array("Q")
                 arr.frombytes(raw_g)
                 if need_swap:
                     arr.byteswap()

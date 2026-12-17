@@ -16,10 +16,34 @@
  */
 
 import type { CellPackIndex, CellPackStore, ChunkBlockMeta, DecodedChunkBlock, DecodedCoverageBlock } from './cellPack'
-import type { VtFilterMode, VtFocusClass } from './densityMap'
+import type { DriveFocusBucket, VtFilterMode, VtFocusClass } from './densityMap'
 import { clearGlOr2dCanvas, hexToRgbTuple, linkProgram, loseGlContextSafely } from './glUtils'
 
 export type CellRenderMode = 'idle' | 'coverage' | 'cells'
+export type CellGpuHeatmapKind = 'none' | 'gpu_heatmap' | 'gpu_cells'
+
+export interface CellHeatmapGpuOverlay {
+  mode: 'cell_fc' | 'vt_ratio' | 'drive_strength'
+  nodeIds: number[]
+  opacity?: number
+  // Vth parameters
+  vtSplitLlp?: boolean
+  vtFocusClass?: VtFocusClass
+  vtFilterMode?: VtFilterMode
+  vtTargetFrac?: number
+  vtNearFrac?: number
+  vtHiFrac?: number
+  // Drive parameters
+  driveFocusBucket?: DriveFocusBucket
+  driveMinPct?: number
+  driveExcludeClock?: boolean
+  driveScaleLo?: number
+  driveScaleHi?: number
+  driveLvtCut?: number
+  driveDriveCut?: number
+  /** Invoked whenever GPU live viewport-resolution heatmap/cells activates or deactivates. */
+  onGpuHeatmapReady?: (active: boolean, kind: CellGpuHeatmapKind) => void
+}
 
 export interface CellVtColorOverlay {
   nodeIds: number[]
@@ -65,6 +89,8 @@ export interface CellRenderParams {
   kindMask?: number
   /** Optional zoom-in per-cell Vth coloring overlay (DAFPCELL v3, active when k < index.coverage.pixel_um). */
   vtColorOverlay?: CellVtColorOverlay | null
+  /** Optional WebGL2 live viewport-resolution GPU heatmap / individual-cell overlay (cell_fc / vt_ratio / drive_strength). */
+  heatmapGpuOverlay?: CellHeatmapGpuOverlay | null
   layers: CellHighlightLayer[]
   onDataReady: () => void
   /** Optional callback fired when L0 coverage blocks finish decoding (defaults to `onDataReady`). */
@@ -498,6 +524,443 @@ void main() {
 }
 `
 
+const CELL_ATTR_ACCUM_VS = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in uint a_xq;
+layout(location = 1) in uint a_yq;
+layout(location = 2) in uint a_sid;
+layout(location = 3) in uint a_attr;
+
+uniform sampler2D u_sizeTex;
+uniform vec2 u_chunkOriginUm;
+uniform float u_qUm;
+uniform vec4 u_vb;
+uniform vec2 u_viewportPx;
+uniform int u_hasCellKinds;
+uniform int u_kindMask;
+uniform int u_attrMode;     // 1=vt, 2=drive_buckets, 3=drive_lvt_cross
+uniform int u_splitLlp;
+uniform int u_focusCode;    // 0=all, 1..7 for vt focus
+uniform int u_excludeClock;
+
+out vec4 v_weights;
+
+void main() {
+  uint sid = (u_hasCellKinds != 0) ? (a_sid & 16383u) : a_sid;
+  if (u_hasCellKinds != 0) {
+    uint kind = (a_sid >> 14u) & 3u;
+    if (((u_kindMask >> int(kind)) & 1) == 0) {
+      v_weights = vec4(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+  }
+  if (u_attrMode >= 2 && u_excludeClock != 0 && ((a_attr & 128u) != 0u)) {
+    v_weights = vec4(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec2 sz = texelFetch(u_sizeTex, ivec2(int(sid & 255u), int(sid >> 8u)), 0).rg;
+  vec2 p0 = u_chunkOriginUm + vec2(float(a_xq), float(a_yq)) * u_qUm;
+  float sx0 = (p0.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float sx1 = (p0.x + sz.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float syTop = (-(p0.y + sz.y) - u_vb.y) / u_vb.w * u_viewportPx.y;
+  float syBot = (-p0.y - u_vb.y) / u_vb.w * u_viewportPx.y;
+  if (sx1 < -1.0 || sx0 > u_viewportPx.x + 1.0 || syBot < -1.0 || syTop > u_viewportPx.y + 1.0) {
+    v_weights = vec4(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  float trueW = max(sx1 - sx0, 1e-6);
+  float trueH = max(syBot - syTop, 1e-6);
+  float drawW = max(trueW, 1.0);
+  float drawH = max(trueH, 1.0);
+  float w = (trueW * trueH) / (drawW * drawH);
+
+  if (u_attrMode == 1) {
+    uint rawVt = a_attr & 15u;
+    uint vt = (rawVt == 4u) ? 1u : ((rawVt == 8u) ? 5u : rawVt);
+    uint fam = (vt == 1u || vt == 5u) ? 1u : ((vt == 2u || vt == 6u) ? 2u : ((vt == 3u || vt == 7u) ? 3u : 0u));
+    if (fam == 0u) {
+      v_weights = vec4(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    if (u_focusCode != 0) {
+      bool matchF = (u_splitLlp != 0) ? (int(vt) == u_focusCode) : (int(fam) == u_focusCode);
+      v_weights = vec4(matchF ? w : 0.0, (fam == 1u) ? w : 0.0, (fam == 3u) ? w : 0.0, w);
+    } else {
+      v_weights = vec4((fam == 1u) ? w : 0.0, (fam == 2u) ? w : 0.0, (fam == 3u) ? w : 0.0, w);
+    }
+  } else if (u_attrMode == 2) {
+    uint drv = (a_attr >> 4u) & 7u;
+    if (drv == 0u) {
+      v_weights = vec4(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    v_weights = vec4(
+      (drv == 1u) ? w : 0.0,
+      (drv == 2u) ? w : 0.0,
+      (drv == 3u) ? w : 0.0,
+      (drv == 4u) ? w : 0.0
+    );
+  } else {
+    uint drv = (a_attr >> 4u) & 7u;
+    uint rawVt = a_attr & 15u;
+    bool isLvt = (rawVt == 1u || rawVt == 4u || rawVt == 5u || rawVt == 8u);
+    bool isD4 = (drv == 3u || drv == 4u);
+    v_weights = vec4(isLvt ? w : 0.0, isD4 ? w : 0.0, (drv == 4u) ? w : 0.0, w);
+  }
+
+  float cx = 0.5 * (sx0 + sx1);
+  float cy = 0.5 * (syTop + syBot);
+  vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+  float px = (cx - 0.5 * drawW) + corner.x * drawW;
+  float py = (cy - 0.5 * drawH) + corner.y * drawH;
+  vec2 ndc = vec2((px / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (py / u_viewportPx.y) * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`
+
+const CELL_ATTR_ACCUM_FS = `#version 300 es
+precision highp float;
+in vec4 v_weights;
+out vec4 o_acc;
+void main() {
+  o_acc = v_weights;
+}
+`
+
+const BLUR_RGBA_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_srcTex;
+uniform ivec2 u_dir;
+uniform int u_halfTaps;
+uniform float u_inv2Sig2;
+uniform ivec2 u_maxCoord;
+out vec4 o_acc;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 sum = texelFetch(u_srcTex, p, 0);
+  float wSum = 1.0;
+  for (int i = 1; i <= 10; i++) {
+    if (i > u_halfTaps) break;
+    ivec2 off = u_dir * i;
+    float d = float(abs(off.x + off.y));
+    float w = exp(-d * d * u_inv2Sig2);
+    vec4 sPos = texelFetch(u_srcTex, clamp(p + off, ivec2(0), u_maxCoord), 0);
+    vec4 sNeg = texelFetch(u_srcTex, clamp(p - off, ivec2(0), u_maxCoord), 0);
+    sum += (sPos + sNeg) * w;
+    wSum += 2.0 * w;
+  }
+  o_acc = sum / wSum;
+}
+`
+
+const HEATMAP_SHADE_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_rawTex;
+uniform sampler2D u_occBlurTex;
+uniform sampler2D u_attrBlurTex;
+uniform int u_mode;         // 0=cell_fc, 1=vt_ratio, 2=drive_strength
+uniform float u_opacity;
+// Vth uniforms
+uniform int u_vtFocusCode;
+uniform int u_vtFilterMode; // 0=all, 1=near, 2=over
+uniform float u_vtTargetFrac;
+uniform float u_vtNearFrac;
+uniform float u_vtHiFrac;
+// Drive uniforms
+uniform int u_driveBucket;  // 0=all, 1=d4_plus, 2=d8_plus, 3=sub1x, 4=d1_d3, 5=mean, 6=lvt_x_drive
+uniform float u_driveMinFrac;
+uniform float u_driveScaleLo;
+uniform float u_driveScaleHi;
+uniform float u_driveLvtCut;
+uniform float u_driveDriveCut;
+
+out vec4 o_color;
+
+vec3 rampCellDensity(float t) {
+  float c = clamp(t, 0.0, 1.0);
+  if (c <= 0.25) return mix(vec3(0.024, 0.714, 0.831), vec3(0.063, 0.725, 0.506), c / 0.25);
+  if (c <= 0.50) return mix(vec3(0.063, 0.725, 0.506), vec3(0.980, 0.800, 0.082), (c - 0.25) / 0.25);
+  if (c <= 0.75) return mix(vec3(0.980, 0.800, 0.082), vec3(0.976, 0.451, 0.086), (c - 0.50) / 0.25);
+  if (c <= 0.90) return mix(vec3(0.976, 0.451, 0.086), vec3(0.863, 0.149, 0.149), (c - 0.75) / 0.15);
+  return mix(vec3(0.863, 0.149, 0.149), vec3(0.576, 0.200, 0.918), (c - 0.90) / 0.10);
+}
+
+vec3 rampDriveThermal(float t) {
+  float c = clamp(t, 0.0, 1.0);
+  if (c <= 0.24) return mix(vec3(0.996, 0.941, 0.541), vec3(0.980, 0.800, 0.082), c / 0.24);
+  if (c <= 0.50) return mix(vec3(0.980, 0.800, 0.082), vec3(0.976, 0.451, 0.086), (c - 0.24) / 0.26);
+  if (c <= 0.76) return mix(vec3(0.976, 0.451, 0.086), vec3(0.863, 0.149, 0.149), (c - 0.50) / 0.26);
+  return mix(vec3(0.863, 0.149, 0.149), vec3(0.533, 0.075, 0.216), (c - 0.76) / 0.24);
+}
+
+vec3 rampDriveD8(float t) {
+  float c = clamp(t, 0.0, 1.0);
+  if (c <= 0.35) return mix(vec3(0.992, 0.729, 0.455), vec3(0.976, 0.451, 0.086), c / 0.35);
+  if (c <= 0.70) return mix(vec3(0.976, 0.451, 0.086), vec3(0.863, 0.149, 0.149), (c - 0.35) / 0.35);
+  return mix(vec3(0.863, 0.149, 0.149), vec3(0.620, 0.090, 0.522), (c - 0.70) / 0.30);
+}
+
+vec3 rampBlue(float t) {
+  float c = clamp(t, 0.0, 1.0);
+  return mix(vec3(0.576, 0.773, 0.992), vec3(0.114, 0.306, 0.847), c);
+}
+
+vec3 rampGreen(float t) {
+  float c = clamp(t, 0.0, 1.0);
+  return mix(vec3(0.525, 0.937, 0.675), vec3(0.082, 0.502, 0.239), c);
+}
+
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float rawCov = clamp(texelFetch(u_rawTex, p, 0).r, 0.0, 1.0);
+  if (rawCov <= 0.015) discard;
+  float cellCov = min(1.0, pow(rawCov, 0.35));
+
+  if (u_mode == 0) {
+    float localUtil = clamp(texelFetch(u_occBlurTex, p, 0).r, 0.0, 1.0);
+    vec3 rgb = rampCellDensity(localUtil);
+    float alpha = clamp(cellCov * (0.76 + 0.22 * pow(localUtil, 0.55)) * u_opacity, 0.0, 0.98);
+    o_color = vec4(rgb * alpha, alpha);
+    return;
+  }
+
+  vec4 acc = texelFetch(u_attrBlurTex, p, 0);
+
+  if (u_mode == 1) {
+    if (acc.a <= 1e-5) discard;
+    float invA = 1.0 / acc.a;
+    if (u_vtFocusCode != 0) {
+      float fv = clamp(acc.r * invA, 0.0, 1.0);
+      if (u_vtFilterMode == 2 && (u_vtFocusCode == 1 || u_vtFocusCode == 5) && fv < u_vtTargetFrac) discard;
+      vec3 rgb;
+      if (u_vtFocusCode == 1) rgb = rampDriveThermal(fv);
+      else if (u_vtFocusCode == 5) rgb = mix(vec3(0.996, 0.941, 0.541), vec3(0.851, 0.467, 0.024), fv);
+      else if (u_vtFocusCode == 2) rgb = rampBlue(fv);
+      else if (u_vtFocusCode == 6) rgb = mix(vec3(0.647, 0.953, 0.988), vec3(0.031, 0.569, 0.698), fv);
+      else if (u_vtFocusCode == 3) rgb = rampGreen(fv);
+      else rgb = mix(vec3(0.851, 0.976, 0.616), vec3(0.302, 0.486, 0.059), fv);
+      float baseA = (u_vtFilterMode == 1 && (u_vtFocusCode == 1 || u_vtFocusCode == 5) && fv < u_vtNearFrac)
+        ? 0.14
+        : (0.22 + 0.72 * pow(fv, 0.72));
+      float alpha = clamp(cellCov * baseA * u_opacity, 0.0, 0.96);
+      o_color = vec4(rgb * alpha, alpha);
+      return;
+    }
+
+    float lv = clamp(acc.r * invA, 0.0, 1.0);
+    float rv = clamp(acc.g * invA, 0.0, 1.0);
+    float hv = clamp(acc.b * invA, 0.0, 1.0);
+    float tFrac = max(0.05, u_vtTargetFrac);
+    float nFrac = clamp(u_vtNearFrac, 0.01, tFrac - 0.01);
+    float hFrac = max(tFrac + 0.05, u_vtHiFrac);
+
+    if (u_vtFilterMode == 2 && lv < tFrac) discard;
+
+    vec3 rgb;
+    float baseA;
+    if (lv >= tFrac) {
+      float u = clamp((lv - tFrac) / max(0.04, hFrac - tFrac), 0.0, 1.0);
+      rgb = (u < 0.55)
+        ? mix(vec3(0.976, 0.451, 0.086), vec3(0.863, 0.149, 0.149), u / 0.55)
+        : mix(vec3(0.863, 0.149, 0.149), vec3(0.533, 0.075, 0.216), (u - 0.55) / 0.45);
+      baseA = 0.84 + 0.12 * u;
+    } else if (lv >= nFrac) {
+      float u = clamp((lv - nFrac) / max(0.02, tFrac - nFrac), 0.0, 1.0);
+      rgb = mix(vec3(0.992, 0.878, 0.278), vec3(0.976, 0.451, 0.086), u);
+      baseA = 0.62 + 0.20 * u;
+    } else {
+      if (u_vtFilterMode == 1) {
+        rgb = vec3(0.580, 0.639, 0.722);
+        baseA = 0.14;
+      } else {
+        float nonLvt = max(1e-4, rv + hv);
+        float hvtShare = clamp(hv / nonLvt, 0.0, 1.0);
+        rgb = mix(vec3(0.145, 0.388, 0.922), vec3(0.082, 0.502, 0.239), hvtShare);
+        rgb = mix(rgb, vec3(0.063, 0.725, 0.506), clamp(lv / max(0.02, nFrac), 0.0, 1.0) * 0.45);
+        baseA = 0.64;
+      }
+    }
+    float alpha = clamp(cellCov * baseA * u_opacity, 0.0, 0.96);
+    o_color = vec4(rgb * alpha, alpha);
+    return;
+  }
+
+  // u_mode == 2: drive_strength
+  float localUtil = clamp(texelFetch(u_occBlurTex, p, 0).r, 0.0, 1.0);
+  if (u_driveBucket == 6) {
+    if (acc.a <= 1e-5) discard;
+    float lv = clamp(acc.r / acc.a, 0.0, 1.0);
+    float hv = clamp(acc.g / acc.a, 0.0, 1.0);
+    bool hiL = lv >= u_driveLvtCut;
+    bool hiD = hv >= u_driveDriveCut;
+    vec3 rgb;
+    float baseA;
+    if (hiL && hiD) { rgb = vec3(0.863, 0.149, 0.149); baseA = 0.92; }
+    else if (hiD)   { rgb = vec3(0.976, 0.451, 0.086); baseA = 0.78; }
+    else if (hiL)   { rgb = vec3(0.545, 0.361, 0.965); baseA = 0.68; }
+    else            { rgb = vec3(0.580, 0.639, 0.722); baseA = 0.16; }
+    float alpha = clamp(cellCov * baseA * u_opacity, 0.0, 0.96);
+    o_color = vec4(rgb * alpha, alpha);
+    return;
+  }
+
+  float den = acc.r + acc.g + acc.b + acc.a;
+  if (den <= 1e-5) discard;
+  float invD = 1.0 / den;
+  float sv = clamp(acc.r * invD, 0.0, 1.0);
+  float mv = clamp(acc.g * invD, 0.0, 1.0);
+  float d47 = clamp(acc.b * invD, 0.0, 1.0);
+  float d8v = clamp(acc.a * invD, 0.0, 1.0);
+  float hv = clamp(d47 + d8v, 0.0, 1.0);
+  float span = max(0.02, u_driveScaleHi - u_driveScaleLo);
+
+  if (u_driveBucket == 0) {
+    float pLoad = localUtil * (d47 + 1.85 * d8v);
+    if (u_driveMinFrac > 0.0 && pLoad < u_driveMinFrac) {
+      float a = cellCov * 0.10 * u_opacity;
+      o_color = vec4(vec3(0.580, 0.639, 0.722) * a, a);
+      return;
+    }
+    float t = clamp((pLoad - u_driveScaleLo) / span, 0.0, 1.0);
+    if (t <= 0.02) {
+      float a = cellCov * 0.08 * u_opacity;
+      o_color = vec4(vec3(0.580, 0.639, 0.722) * a, a);
+      return;
+    }
+    vec3 rgb = rampDriveThermal(t);
+    float alpha = clamp(cellCov * (0.28 + 0.68 * pow(t, 0.68)) * u_opacity, 0.0, 0.96);
+    o_color = vec4(rgb * alpha, alpha);
+    return;
+  }
+
+  float metric = (u_driveBucket == 1) ? hv
+    : (u_driveBucket == 2) ? d8v
+    : (u_driveBucket == 3) ? sv
+    : (u_driveBucket == 4) ? mv
+    : (0.7 * sv + 2.0 * mv + 5.2 * d47 + 11.5 * d8v);
+  if (u_driveMinFrac > 0.0 && metric < u_driveMinFrac) {
+    float a = cellCov * 0.10 * u_opacity;
+    o_color = vec4(vec3(0.580, 0.639, 0.722) * a, a);
+    return;
+  }
+  float t = clamp((metric - u_driveScaleLo) / span, 0.0, 1.0);
+  vec3 rgb = (u_driveBucket == 2) ? rampDriveD8(t)
+    : (u_driveBucket == 3) ? rampBlue(t)
+    : (u_driveBucket == 4) ? rampGreen(t)
+    : rampDriveThermal(t);
+  float alpha = clamp(cellCov * (0.26 + 0.68 * pow(t, 0.72)) * u_opacity, 0.0, 0.96);
+  o_color = vec4(rgb * alpha, alpha);
+}
+`
+
+const CELL_DRIVE_VS = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in uint a_xq;
+layout(location = 1) in uint a_yq;
+layout(location = 2) in uint a_sid;
+layout(location = 3) in uint a_attr;
+
+uniform sampler2D u_sizeTex;
+uniform vec2 u_chunkOriginUm;
+uniform float u_qUm;
+uniform vec4 u_vb;
+uniform vec2 u_viewportPx;
+uniform int u_hasCellKinds;
+uniform int u_kindMask;
+uniform int u_driveBucket;  // 0=all, 1=d4_plus, 2=d8_plus, 3=sub1x, 4=d1_d3, 5=mean, 6=lvt_x_drive
+uniform int u_excludeClock;
+uniform float u_opacity;
+
+out vec4 v_color;
+out vec2 v_localPx;
+out vec2 v_sizePx;
+
+void main() {
+  uint sid = (u_hasCellKinds != 0) ? (a_sid & 16383u) : a_sid;
+  if (u_hasCellKinds != 0) {
+    uint kind = (a_sid >> 14u) & 3u;
+    if (((u_kindMask >> int(kind)) & 1) == 0) {
+      v_color = vec4(0.0); v_localPx = vec2(0.0); v_sizePx = vec2(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+  }
+  if (u_excludeClock != 0 && ((a_attr & 128u) != 0u)) {
+    v_color = vec4(0.0); v_localPx = vec2(0.0); v_sizePx = vec2(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec2 sz = texelFetch(u_sizeTex, ivec2(int(sid & 255u), int(sid >> 8u)), 0).rg;
+  vec2 p0 = u_chunkOriginUm + vec2(float(a_xq), float(a_yq)) * u_qUm;
+  float sx0 = (p0.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float sx1 = (p0.x + sz.x - u_vb.x) / u_vb.z * u_viewportPx.x;
+  float syTop = (-(p0.y + sz.y) - u_vb.y) / u_vb.w * u_viewportPx.y;
+  float syBot = (-p0.y - u_vb.y) / u_vb.w * u_viewportPx.y;
+  if (sx1 < -1.0 || sx0 > u_viewportPx.x + 1.0 || syBot < -1.0 || syTop > u_viewportPx.y + 1.0) {
+    v_color = vec4(0.0); v_localPx = vec2(0.0); v_sizePx = vec2(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+
+  uint drv = (a_attr >> 4u) & 7u;
+  uint rawVt = a_attr & 15u;
+  bool isLvt = (rawVt == 1u || rawVt == 4u || rawVt == 5u || rawVt == 8u);
+  vec3 rgb = vec3(0.580, 0.639, 0.722);
+  float baseA = 0.16;
+
+  if (u_driveBucket == 6) {
+    bool isD4 = (drv == 3u || drv == 4u);
+    if (isLvt && isD4) { rgb = vec3(0.863, 0.149, 0.149); baseA = 0.94; }
+    else if (isD4)     { rgb = vec3(0.976, 0.451, 0.086); baseA = 0.84; }
+    else if (isLvt)    { rgb = vec3(0.545, 0.361, 0.965); baseA = 0.74; }
+    else               { rgb = vec3(0.580, 0.639, 0.722); baseA = 0.14; }
+  } else if (u_driveBucket == 2) {
+    if (drv == 4u) { rgb = vec3(0.745, 0.071, 0.235); baseA = 0.96; }
+    else if (drv == 3u) { rgb = vec3(0.976, 0.451, 0.086); baseA = 0.24; }
+    else { baseA = 0.10; }
+  } else if (u_driveBucket == 1) {
+    if (drv == 4u) { rgb = vec3(0.863, 0.149, 0.149); baseA = 0.96; }
+    else if (drv == 3u) { rgb = vec3(0.976, 0.451, 0.086); baseA = 0.88; }
+    else { baseA = 0.12; }
+  } else if (u_driveBucket == 3) {
+    if (drv == 1u) { rgb = vec3(0.145, 0.388, 0.922); baseA = 0.88; }
+    else { baseA = 0.12; }
+  } else if (u_driveBucket == 4) {
+    if (drv == 2u) { rgb = vec3(0.063, 0.725, 0.506); baseA = 0.84; }
+    else { baseA = 0.12; }
+  } else {
+    if (drv == 4u)      { rgb = vec3(0.863, 0.149, 0.149); baseA = 0.95; }
+    else if (drv == 3u) { rgb = vec3(0.976, 0.451, 0.086); baseA = 0.86; }
+    else if (drv == 2u) { rgb = vec3(0.063, 0.725, 0.506); baseA = 0.34; }
+    else if (drv == 1u) { rgb = vec3(0.231, 0.510, 0.965); baseA = 0.26; }
+    else                { rgb = vec3(0.580, 0.639, 0.722); baseA = 0.14; }
+  }
+
+  float trueW = max(sx1 - sx0, 1e-6);
+  float trueH = max(syBot - syTop, 1e-6);
+  float drawW = max(trueW, 1.0);
+  float drawH = max(trueH, 1.0);
+  float areaWeight = clamp((trueW * trueH) / (drawW * drawH), 0.18, 1.0);
+  float cx = 0.5 * (sx0 + sx1);
+  float cy = 0.5 * (syTop + syBot);
+  vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+  float px = (cx - 0.5 * drawW) + corner.x * drawW;
+  float py = (cy - 0.5 * drawH) + corner.y * drawH;
+  v_localPx = corner * vec2(drawW, drawH);
+  v_sizePx = vec2(drawW, drawH);
+  v_color = vec4(rgb, clamp(baseA * u_opacity * areaWeight, 0.0, 0.97));
+  vec2 ndc = vec2((px / u_viewportPx.x) * 2.0 - 1.0, 1.0 - (py / u_viewportPx.y) * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}
+`
+
 interface GpuChunkEntry {
   vao: WebGLVertexArrayObject
   bufX: WebGLBuffer
@@ -594,6 +1057,10 @@ export class CellPlacementRenderer {
   private progComposite: WebGLProgram | null = null
   private progCellBorder: WebGLProgram | null = null
   private progCellVt: WebGLProgram | null = null
+  private progCellDrive: WebGLProgram | null = null
+  private progCellAttrAccum: WebGLProgram | null = null
+  private progBlurRgba: WebGLProgram | null = null
+  private progHeatmapShade: WebGLProgram | null = null
   private emptyVao: WebGLVertexArrayObject | null = null
 
   private rawFbo: WebGLFramebuffer | null = null
@@ -604,6 +1071,15 @@ export class CellPlacementRenderer {
   private blurTex: WebGLTexture | null = null
   private accumW = 0
   private accumH = 0
+  private rgbaRawFbo: WebGLFramebuffer | null = null
+  private rgbaRawTex: WebGLTexture | null = null
+  private rgbaBlurFbo: WebGLFramebuffer | null = null
+  private rgbaBlurTex: WebGLTexture | null = null
+  private rgbaAccumFbo: WebGLFramebuffer | null = null
+  private rgbaAccumTex: WebGLTexture | null = null
+  private rgbaAccumW = 0
+  private rgbaAccumH = 0
+  private rgbaFboReady = false
 
   private packId = ''
   private sizeTex: WebGLTexture | null = null
@@ -620,6 +1096,10 @@ export class CellPlacementRenderer {
   private uComposite: Record<string, WebGLUniformLocation | null> = {}
   private uCellBorder: Record<string, WebGLUniformLocation | null> = {}
   private uCellVt: Record<string, WebGLUniformLocation | null> = {}
+  private uCellDrive: Record<string, WebGLUniformLocation | null> = {}
+  private uCellAttrAccum: Record<string, WebGLUniformLocation | null> = {}
+  private uBlurRgba: Record<string, WebGLUniformLocation | null> = {}
+  private uHeatmapShade: Record<string, WebGLUniformLocation | null> = {}
   private lastRenderStore: CellPackStore | null = null
   private lastRenderParams: CellRenderParams | null = null
   private contextLost = false
@@ -663,6 +1143,10 @@ export class CellPlacementRenderer {
     this.progComposite = linkProgram(gl, COMPOSITE_VS, COMPOSITE_FS)
     this.progCellBorder = linkProgram(gl, CELL_BORDER_VS, CELL_BORDER_FS)
     this.progCellVt = linkProgram(gl, CELL_VT_VS, CELL_VT_FS)
+    this.progCellDrive = linkProgram(gl, CELL_DRIVE_VS, CELL_VT_FS)
+    this.progCellAttrAccum = linkProgram(gl, CELL_ATTR_ACCUM_VS, CELL_ATTR_ACCUM_FS)
+    this.progBlurRgba = linkProgram(gl, COMPOSITE_VS, BLUR_RGBA_FS)
+    this.progHeatmapShade = linkProgram(gl, COMPOSITE_VS, HEATMAP_SHADE_FS)
     this.emptyVao = gl.createVertexArray()
     this.rawFbo = gl.createFramebuffer()
     this.rawTex = gl.createTexture()
@@ -731,6 +1215,57 @@ export class CellPlacementRenderer {
       opacity: gl.getUniformLocation(this.progCellVt, 'u_opacity'),
       borderPx: gl.getUniformLocation(this.progCellVt, 'u_borderPx'),
     }
+    this.uCellDrive = {
+      sizeTex: gl.getUniformLocation(this.progCellDrive, 'u_sizeTex'),
+      chunkOriginUm: gl.getUniformLocation(this.progCellDrive, 'u_chunkOriginUm'),
+      qUm: gl.getUniformLocation(this.progCellDrive, 'u_qUm'),
+      vb: gl.getUniformLocation(this.progCellDrive, 'u_vb'),
+      viewportPx: gl.getUniformLocation(this.progCellDrive, 'u_viewportPx'),
+      hasCellKinds: gl.getUniformLocation(this.progCellDrive, 'u_hasCellKinds'),
+      kindMask: gl.getUniformLocation(this.progCellDrive, 'u_kindMask'),
+      driveBucket: gl.getUniformLocation(this.progCellDrive, 'u_driveBucket'),
+      excludeClock: gl.getUniformLocation(this.progCellDrive, 'u_excludeClock'),
+      opacity: gl.getUniformLocation(this.progCellDrive, 'u_opacity'),
+      borderPx: gl.getUniformLocation(this.progCellDrive, 'u_borderPx'),
+    }
+    this.uCellAttrAccum = {
+      sizeTex: gl.getUniformLocation(this.progCellAttrAccum, 'u_sizeTex'),
+      chunkOriginUm: gl.getUniformLocation(this.progCellAttrAccum, 'u_chunkOriginUm'),
+      qUm: gl.getUniformLocation(this.progCellAttrAccum, 'u_qUm'),
+      vb: gl.getUniformLocation(this.progCellAttrAccum, 'u_vb'),
+      viewportPx: gl.getUniformLocation(this.progCellAttrAccum, 'u_viewportPx'),
+      hasCellKinds: gl.getUniformLocation(this.progCellAttrAccum, 'u_hasCellKinds'),
+      kindMask: gl.getUniformLocation(this.progCellAttrAccum, 'u_kindMask'),
+      attrMode: gl.getUniformLocation(this.progCellAttrAccum, 'u_attrMode'),
+      splitLlp: gl.getUniformLocation(this.progCellAttrAccum, 'u_splitLlp'),
+      focusCode: gl.getUniformLocation(this.progCellAttrAccum, 'u_focusCode'),
+      excludeClock: gl.getUniformLocation(this.progCellAttrAccum, 'u_excludeClock'),
+    }
+    this.uBlurRgba = {
+      srcTex: gl.getUniformLocation(this.progBlurRgba, 'u_srcTex'),
+      dir: gl.getUniformLocation(this.progBlurRgba, 'u_dir'),
+      halfTaps: gl.getUniformLocation(this.progBlurRgba, 'u_halfTaps'),
+      inv2Sig2: gl.getUniformLocation(this.progBlurRgba, 'u_inv2Sig2'),
+      maxCoord: gl.getUniformLocation(this.progBlurRgba, 'u_maxCoord'),
+    }
+    this.uHeatmapShade = {
+      rawTex: gl.getUniformLocation(this.progHeatmapShade, 'u_rawTex'),
+      occBlurTex: gl.getUniformLocation(this.progHeatmapShade, 'u_occBlurTex'),
+      attrBlurTex: gl.getUniformLocation(this.progHeatmapShade, 'u_attrBlurTex'),
+      mode: gl.getUniformLocation(this.progHeatmapShade, 'u_mode'),
+      opacity: gl.getUniformLocation(this.progHeatmapShade, 'u_opacity'),
+      vtFocusCode: gl.getUniformLocation(this.progHeatmapShade, 'u_vtFocusCode'),
+      vtFilterMode: gl.getUniformLocation(this.progHeatmapShade, 'u_vtFilterMode'),
+      vtTargetFrac: gl.getUniformLocation(this.progHeatmapShade, 'u_vtTargetFrac'),
+      vtNearFrac: gl.getUniformLocation(this.progHeatmapShade, 'u_vtNearFrac'),
+      vtHiFrac: gl.getUniformLocation(this.progHeatmapShade, 'u_vtHiFrac'),
+      driveBucket: gl.getUniformLocation(this.progHeatmapShade, 'u_driveBucket'),
+      driveMinFrac: gl.getUniformLocation(this.progHeatmapShade, 'u_driveMinFrac'),
+      driveScaleLo: gl.getUniformLocation(this.progHeatmapShade, 'u_driveScaleLo'),
+      driveScaleHi: gl.getUniformLocation(this.progHeatmapShade, 'u_driveScaleHi'),
+      driveLvtCut: gl.getUniformLocation(this.progHeatmapShade, 'u_driveLvtCut'),
+      driveDriveCut: gl.getUniformLocation(this.progHeatmapShade, 'u_driveDriveCut'),
+    }
   }
 
   private clearPackResources(): void {
@@ -764,6 +1299,12 @@ export class CellPlacementRenderer {
       if (this.accumFbo) gl.deleteFramebuffer(this.accumFbo)
       if (this.blurTex) gl.deleteTexture(this.blurTex)
       if (this.blurFbo) gl.deleteFramebuffer(this.blurFbo)
+      if (this.rgbaRawTex) gl.deleteTexture(this.rgbaRawTex)
+      if (this.rgbaRawFbo) gl.deleteFramebuffer(this.rgbaRawFbo)
+      if (this.rgbaBlurTex) gl.deleteTexture(this.rgbaBlurTex)
+      if (this.rgbaBlurFbo) gl.deleteFramebuffer(this.rgbaBlurFbo)
+      if (this.rgbaAccumTex) gl.deleteTexture(this.rgbaAccumTex)
+      if (this.rgbaAccumFbo) gl.deleteFramebuffer(this.rgbaAccumFbo)
       if (this.emptyVao) gl.deleteVertexArray(this.emptyVao)
       if (this.progCellAccum) gl.deleteProgram(this.progCellAccum)
       if (this.progCovAccum) gl.deleteProgram(this.progCovAccum)
@@ -771,6 +1312,10 @@ export class CellPlacementRenderer {
       if (this.progComposite) gl.deleteProgram(this.progComposite)
       if (this.progCellBorder) gl.deleteProgram(this.progCellBorder)
       if (this.progCellVt) gl.deleteProgram(this.progCellVt)
+      if (this.progCellDrive) gl.deleteProgram(this.progCellDrive)
+      if (this.progCellAttrAccum) gl.deleteProgram(this.progCellAttrAccum)
+      if (this.progBlurRgba) gl.deleteProgram(this.progBlurRgba)
+      if (this.progHeatmapShade) gl.deleteProgram(this.progHeatmapShade)
       loseGlContextSafely(gl)
     }
     try {
@@ -847,6 +1392,40 @@ export class CellPlacementRenderer {
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.bindTexture(gl.TEXTURE_2D, null)
+  }
+
+  private ensureRgbaAccumTarget(gl: WebGL2RenderingContext, fbW: number, fbH: number): boolean {
+    if (this.rgbaAccumW === fbW && this.rgbaAccumH === fbH && this.rgbaRawTex) {
+      return this.rgbaFboReady
+    }
+    this.rgbaAccumW = fbW
+    this.rgbaAccumH = fbH
+    if (!this.rgbaRawFbo) this.rgbaRawFbo = gl.createFramebuffer()
+    if (!this.rgbaRawTex) this.rgbaRawTex = gl.createTexture()
+    if (!this.rgbaBlurFbo) this.rgbaBlurFbo = gl.createFramebuffer()
+    if (!this.rgbaBlurTex) this.rgbaBlurTex = gl.createTexture()
+    if (!this.rgbaAccumFbo) this.rgbaAccumFbo = gl.createFramebuffer()
+    if (!this.rgbaAccumTex) this.rgbaAccumTex = gl.createTexture()
+    let ok = true
+    for (const [tex, fbo] of [
+      [this.rgbaRawTex, this.rgbaRawFbo],
+      [this.rgbaBlurTex, this.rgbaBlurFbo],
+      [this.rgbaAccumTex, this.rgbaAccumFbo],
+    ] as const) {
+      gl.bindTexture(gl.TEXTURE_2D, tex)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, fbW, fbH, 0, gl.RGBA, gl.HALF_FLOAT, null)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) ok = false
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    this.rgbaFboReady = ok
+    return ok
   }
 
   private getOrUploadChunk(gl: WebGL2RenderingContext, ch: DecodedChunkBlock): GpuChunkEntry {
@@ -934,7 +1513,7 @@ export class CellPlacementRenderer {
     gl.bindTexture(gl.TEXTURE_2D, tex)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, cov.bw, cov.bh, 0, gl.RED, gl.UNSIGNED_BYTE, cov.data)
@@ -1026,7 +1605,7 @@ export class CellPlacementRenderer {
     gl.bindTexture(gl.TEXTURE_2D, tex)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, bw, bh, 0, gl.RED, gl.UNSIGNED_BYTE, buf)
@@ -1065,10 +1644,16 @@ export class CellPlacementRenderer {
     }
 
     const hasBg = Boolean(backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005)
+    const hmOv = params.heatmapGpuOverlay
+    const hasHmOv = Boolean(
+      hmOv && hmOv.nodeIds.length > 0 && store
+      && (hmOv.mode === 'cell_fc' || store.hasCellAttrs),
+    )
     const vtOv = params.vtColorOverlay
-    const hasVtOv = Boolean(vtOv && vtOv.nodeIds.length > 0 && store?.hasCellAttrs)
-    if (!store || (!layers.length && !hasBg && !hasVtOv) || !(k > 0)) {
+    const hasVtOv = Boolean(!hasHmOv && vtOv && vtOv.nodeIds.length > 0 && store?.hasCellAttrs)
+    if (!store || (!layers.length && !hasBg && !hasVtOv && !hasHmOv) || !(k > 0)) {
       vtOv?.onVtCellsReady?.(false)
+      hmOv?.onGpuHeatmapReady?.(false, 'none')
       clearGlOr2dCanvas(this.canvas, this.gl, this.ctx2d)
       return 'idle'
     }
@@ -1082,6 +1667,7 @@ export class CellPlacementRenderer {
     const vy1 = -vbY
 
     if (!this.useWebGl || !this.gl) {
+      hmOv?.onGpuHeatmapReady?.(false, 'none')
       return this.renderCanvas2dFallback(store, params, dpr, wantCells, vx0, vy0, vx1, vy1)
     }
 
@@ -1128,11 +1714,303 @@ export class CellPlacementRenderer {
     let deferredAnyFetch = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
 
-    // Pass 0 (DAFPCELL v3 zoom-in): Individual per-cell Vth coloring once zoomed past overview
-    // (switch when vt_raster texels grow >= 4 CSS px or cell row >= 1px and visible chunks fit in GPU budget).
-    let vtCellsReady = false
+    // Pass 0A: Unified WebGL2 Live GPU Viewport-Resolution Heatmap & Per-Cell Engine
+    // Works on ALL DAFPCELL packs for `cell_fc`, and on DAFPCELL v3 for `vt_ratio` & `drive_strength`.
+    // - On Phase B packs (2048px rasters = 4.88 µm/px): 1× overview is already sharper than 1080p; GPU activates on zoom >= 1.9×.
+    // - On legacy low-res packs (<1024px raster or missing drive_raster) with <= 3.0M cells: GPU also activates right at 1× overview
+    //   so even existing DBs eliminate initial-screen mosaic blocks without waiting for DEF re-extraction!
+    let gpuHeatmapActive = false
+    let gpuHeatmapKind: CellGpuHeatmapKind = 'none'
+    const zoomVal = params.zoom ?? 1
+    if (hasHmOv && hmOv && this.sizeTex && this.progCellAccum && this.progHeatmapShade) {
+      const needAttrs = hmOv.mode !== 'cell_fc'
+      const attrRasterPxUm = hmOv.mode === 'vt_ratio'
+        ? (index.vt_raster?.pixel_um ?? 0)
+        : hmOv.mode === 'drive_strength'
+          ? (index.drive_raster?.pixel_um ?? 0)
+          : Math.min(index.coverage.pixel_um, index.vt_raster?.pixel_um || Infinity, index.drive_raster?.pixel_um || Infinity)
+      const attrRasterLong = hmOv.mode === 'vt_ratio'
+        ? (index.vt_raster ? Math.max(index.vt_raster.raster[0], index.vt_raster.raster[1]) : 0)
+        : hmOv.mode === 'drive_strength'
+          ? (index.drive_raster ? Math.max(index.drive_raster.raster[0], index.drive_raster.raster[1]) : 0)
+          : Math.max(
+              index.coverage.raster[0],
+              index.coverage.raster[1],
+              index.vt_raster ? Math.max(index.vt_raster.raster[0], index.vt_raster.raster[1]) : 0,
+              index.drive_raster ? Math.max(index.drive_raster.raster[0], index.drive_raster.raster[1]) : 0,
+            )
+      const isLowResLegacyPack = attrRasterLong < 1024
+      const totalPackCells = index.totals.cell_count || 0
+      const allowOverviewGpuUpgrade = isLowResLegacyPack && totalPackCells > 0 && totalPackCells <= 3_000_000
+      const wantGpuLive = allowOverviewGpuUpgrade || (zoomVal >= 1.9 && (
+        avgCellHeightCssPx >= 0.35
+        || (attrRasterPxUm > 0 && k < attrRasterPxUm * 0.6)
+        || (attrRasterPxUm === 0 && zoomVal >= 1.9)
+      ))
+      const isDeepCellMode = needAttrs && (avgCellHeightCssPx >= 2.2 || (attrRasterPxUm > 0 && k < Math.min(0.65, attrRasterPxUm * 0.14)))
+      if (wantGpuLive) {
+        const hmRes = store.visibleChunksForNodesCapped(
+          hmOv.nodeIds,
+          vx0,
+          vy0,
+          vx1,
+          vy1,
+          allowOverviewGpuUpgrade ? 3_200_000 : (isDeepCellMode ? 1_200_000 : 1_000_000),
+          allowOverviewGpuUpgrade ? 24_000 : (isDeepCellMode ? 10_000 : 8_000),
+        )
+        if (hmRes && hmRes.metas.length > 0) {
+          const visMetas = hmRes.metas
+          const decodedHm: DecodedChunkBlock[] = []
+          const missingHm: ChunkBlockMeta[] = []
+          for (let i = 0; i < visMetas.length; i++) {
+            const dec = store.getChunk(visMetas[i].key)
+            if (dec && (!needAttrs || dec.attrs)) decodedHm.push(dec)
+            else missingHm.push(visMetas[i])
+          }
+          if (missingHm.length > 0) {
+            if (deferChunkFetch) deferredAnyFetch = true
+            else store.ensureVisibleChunks(missingHm, onDataReady)
+          }
+          if (decodedHm.length > 0 && missingHm.length === 0) {
+            const hmOpacity = Math.max(0.2, Math.min(1.0, hmOv.opacity ?? 0.94))
+            const drvBucketCode =
+              hmOv.driveFocusBucket === 'd4_plus' ? 1
+                : hmOv.driveFocusBucket === 'd8_plus' ? 2
+                  : hmOv.driveFocusBucket === 'sub1x' ? 3
+                    : hmOv.driveFocusBucket === 'd1_d3' ? 4
+                      : hmOv.driveFocusBucket === 'mean' ? 5
+                        : hmOv.driveFocusBucket === 'lvt_x_drive' ? 6
+                          : 0
+
+            if (isDeepCellMode && hmOv.mode === 'vt_ratio' && this.progCellVt) {
+              gpuHeatmapActive = true
+              gpuHeatmapKind = 'gpu_cells'
+              anyCellsDrawn = true
+              const fc = hmOv.vtFocusClass ?? 'all'
+              const rawFocusCode =
+                fc === 'lvt' ? 1 : fc === 'rvt' ? 2 : fc === 'hvt' ? 3
+                  : fc === 'lvt_llp' ? 5 : fc === 'rvt_llp' ? 6 : fc === 'hvt_llp' ? 7 : 0
+              const focusCode = hmOv.vtSplitLlp ? rawFocusCode : (rawFocusCode >= 5 ? rawFocusCode - 4 : rawFocusCode)
+              const filterCode = hmOv.vtFilterMode === 'over' ? 2 : hmOv.vtFilterMode === 'near' ? 1 : 0
+              gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+              gl.viewport(0, 0, fbW, fbH)
+              gl.enable(gl.BLEND)
+              gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+              gl.useProgram(this.progCellVt)
+              gl.activeTexture(gl.TEXTURE0)
+              gl.bindTexture(gl.TEXTURE_2D, this.sizeTex)
+              gl.uniform1i(this.uCellVt.sizeTex, 0)
+              gl.uniform1f(this.uCellVt.qUm, qUm)
+              gl.uniform4f(this.uCellVt.vb, vbX, vbY, vbW, vbH)
+              gl.uniform2f(this.uCellVt.viewportPx, fbW, fbH)
+              gl.uniform1i(this.uCellVt.hasCellKinds, store.hasCellKinds ? 1 : 0)
+              gl.uniform1i(this.uCellVt.kindMask, params.kindMask ?? 7)
+              gl.uniform1i(this.uCellVt.splitLlp, hmOv.vtSplitLlp ? 1 : 0)
+              gl.uniform1i(this.uCellVt.focusCode, focusCode)
+              gl.uniform1i(this.uCellVt.filterMode, filterCode)
+              gl.uniform1f(this.uCellVt.opacity, hmOpacity)
+              gl.uniform1f(this.uCellVt.borderPx, Math.max(1.0, dpr))
+              for (const ch of decodedHm) {
+                const gpu = this.getOrUploadChunk(gl, ch)
+                gl.uniform2f(this.uCellVt.chunkOriginUm, (dx0 + ch.cx * spanX) * invDbu, (dy0 + ch.cy * spanY) * invDbu)
+                gl.bindVertexArray(gpu.vao)
+                gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, gpu.count)
+              }
+              gl.bindVertexArray(null)
+            } else if (isDeepCellMode && hmOv.mode === 'drive_strength' && this.progCellDrive) {
+              gpuHeatmapActive = true
+              gpuHeatmapKind = 'gpu_cells'
+              anyCellsDrawn = true
+              gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+              gl.viewport(0, 0, fbW, fbH)
+              gl.enable(gl.BLEND)
+              gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+              gl.useProgram(this.progCellDrive)
+              gl.activeTexture(gl.TEXTURE0)
+              gl.bindTexture(gl.TEXTURE_2D, this.sizeTex)
+              gl.uniform1i(this.uCellDrive.sizeTex, 0)
+              gl.uniform1f(this.uCellDrive.qUm, qUm)
+              gl.uniform4f(this.uCellDrive.vb, vbX, vbY, vbW, vbH)
+              gl.uniform2f(this.uCellDrive.viewportPx, fbW, fbH)
+              gl.uniform1i(this.uCellDrive.hasCellKinds, store.hasCellKinds ? 1 : 0)
+              gl.uniform1i(this.uCellDrive.kindMask, params.kindMask ?? 7)
+              gl.uniform1i(this.uCellDrive.driveBucket, drvBucketCode)
+              gl.uniform1i(this.uCellDrive.excludeClock, hmOv.driveExcludeClock ? 1 : 0)
+              gl.uniform1f(this.uCellDrive.opacity, hmOpacity)
+              gl.uniform1f(this.uCellDrive.borderPx, Math.max(1.0, dpr))
+              for (const ch of decodedHm) {
+                const gpu = this.getOrUploadChunk(gl, ch)
+                gl.uniform2f(this.uCellDrive.chunkOriginUm, (dx0 + ch.cx * spanX) * invDbu, (dy0 + ch.cy * spanY) * invDbu)
+                gl.bindVertexArray(gpu.vao)
+                gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, gpu.count)
+              }
+              gl.bindVertexArray(null)
+            } else if (this.progBlur && this.rawFbo && this.blurFbo && this.accumFbo && (!needAttrs || (this.progCellAttrAccum && this.progBlurRgba && this.ensureRgbaAccumTarget(gl, fbW, fbH)))) {
+              gpuHeatmapActive = true
+              gpuHeatmapKind = 'gpu_heatmap'
+              anyCellsDrawn = true
+
+              // Step 1: Accumulate exact unblurred cell occupancy into rawFbo (R16F)
+              gl.bindFramebuffer(gl.FRAMEBUFFER, this.rawFbo)
+              gl.viewport(0, 0, fbW, fbH)
+              gl.clearColor(0, 0, 0, 0)
+              gl.clear(gl.COLOR_BUFFER_BIT)
+              gl.enable(gl.BLEND)
+              gl.blendFunc(gl.ONE, gl.ONE)
+              gl.useProgram(this.progCellAccum)
+              gl.activeTexture(gl.TEXTURE0)
+              gl.bindTexture(gl.TEXTURE_2D, this.sizeTex)
+              gl.uniform1i(this.uCellAccum.sizeTex, 0)
+              gl.uniform1f(this.uCellAccum.qUm, qUm)
+              gl.uniform4f(this.uCellAccum.vb, vbX, vbY, vbW, vbH)
+              gl.uniform2f(this.uCellAccum.viewportPx, fbW, fbH)
+              gl.uniform1i(this.uCellAccum.hasCellKinds, store.hasCellKinds ? 1 : 0)
+              gl.uniform1i(this.uCellAccum.kindMask, params.kindMask ?? 7)
+              for (const ch of decodedHm) {
+                const gpu = this.getOrUploadChunk(gl, ch)
+                gl.uniform2f(this.uCellAccum.chunkOriginUm, (dx0 + ch.cx * spanX) * invDbu, (dy0 + ch.cy * spanY) * invDbu)
+                gl.bindVertexArray(gpu.vao)
+                gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, gpu.count)
+              }
+              gl.bindVertexArray(null)
+
+              // Step 2: Physical-scale separable blur of occupancy (rawTex -> blurFbo -> accumFbo)
+              const longDieUm = Math.max(1, dieWUm, dieHUm)
+              const occWinUm = Math.max(12, Math.min(26, longDieUm / 60))
+              const occSigFb = Math.max(1.2, Math.min(36, (occWinUm * 0.42 / k) * dpr))
+              const occHalf = Math.ceil(occSigFb * 2.1)
+              const occStep = Math.max(1, Math.ceil(occHalf / 10))
+              const occTaps = Math.min(10, Math.max(1, Math.ceil(occHalf / occStep)))
+              const occInv2Sig2 = 1.0 / (2.0 * occSigFb * occSigFb)
+              if (hmOv.mode === 'cell_fc' || hmOv.mode === 'drive_strength') {
+                gl.disable(gl.BLEND)
+                gl.useProgram(this.progBlur)
+                gl.bindVertexArray(this.emptyVao)
+                gl.activeTexture(gl.TEXTURE0)
+                gl.uniform1i(this.uBlur.srcTex, 0)
+                gl.uniform1i(this.uBlur.halfTaps, occTaps)
+                gl.uniform1f(this.uBlur.inv2Sig2, occInv2Sig2)
+                gl.uniform2i(this.uBlur.maxCoord, fbW - 1, fbH - 1)
+                gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFbo)
+                gl.viewport(0, 0, fbW, fbH)
+                gl.bindTexture(gl.TEXTURE_2D, this.rawTex)
+                gl.uniform2i(this.uBlur.dir, occStep, 0)
+                gl.drawArrays(gl.TRIANGLES, 0, 3)
+                gl.bindFramebuffer(gl.FRAMEBUFFER, this.accumFbo)
+                gl.viewport(0, 0, fbW, fbH)
+                gl.bindTexture(gl.TEXTURE_2D, this.blurTex)
+                gl.uniform2i(this.uBlur.dir, 0, occStep)
+                gl.drawArrays(gl.TRIANGLES, 0, 3)
+                gl.bindVertexArray(null)
+              }
+
+              // Step 3 (Vth / Drive): Accumulate & blur 4-channel attribute weights in RGBA16F
+              const fc = hmOv.vtFocusClass ?? 'all'
+              const rawFocusCode =
+                fc === 'lvt' ? 1 : fc === 'rvt' ? 2 : fc === 'hvt' ? 3
+                  : fc === 'lvt_llp' ? 5 : fc === 'rvt_llp' ? 6 : fc === 'hvt_llp' ? 7 : 0
+              const vtFocusCode = hmOv.vtSplitLlp ? rawFocusCode : (rawFocusCode >= 5 ? rawFocusCode - 4 : rawFocusCode)
+              if (needAttrs && this.progCellAttrAccum && this.progBlurRgba && this.rgbaRawFbo && this.rgbaBlurFbo && this.rgbaAccumFbo) {
+                const attrMode = hmOv.mode === 'vt_ratio' ? 1 : (drvBucketCode === 6 ? 3 : 2)
+                gl.bindFramebuffer(gl.FRAMEBUFFER, this.rgbaRawFbo)
+                gl.viewport(0, 0, fbW, fbH)
+                gl.clearColor(0, 0, 0, 0)
+                gl.clear(gl.COLOR_BUFFER_BIT)
+                gl.enable(gl.BLEND)
+                gl.blendFunc(gl.ONE, gl.ONE)
+                gl.useProgram(this.progCellAttrAccum)
+                gl.activeTexture(gl.TEXTURE0)
+                gl.bindTexture(gl.TEXTURE_2D, this.sizeTex)
+                gl.uniform1i(this.uCellAttrAccum.sizeTex, 0)
+                gl.uniform1f(this.uCellAttrAccum.qUm, qUm)
+                gl.uniform4f(this.uCellAttrAccum.vb, vbX, vbY, vbW, vbH)
+                gl.uniform2f(this.uCellAttrAccum.viewportPx, fbW, fbH)
+                gl.uniform1i(this.uCellAttrAccum.hasCellKinds, store.hasCellKinds ? 1 : 0)
+                gl.uniform1i(this.uCellAttrAccum.kindMask, params.kindMask ?? 7)
+                gl.uniform1i(this.uCellAttrAccum.attrMode, attrMode)
+                gl.uniform1i(this.uCellAttrAccum.splitLlp, hmOv.vtSplitLlp ? 1 : 0)
+                gl.uniform1i(this.uCellAttrAccum.focusCode, vtFocusCode)
+                gl.uniform1i(this.uCellAttrAccum.excludeClock, hmOv.driveExcludeClock ? 1 : 0)
+                for (const ch of decodedHm) {
+                  const gpu = this.getOrUploadChunk(gl, ch)
+                  gl.uniform2f(this.uCellAttrAccum.chunkOriginUm, (dx0 + ch.cx * spanX) * invDbu, (dy0 + ch.cy * spanY) * invDbu)
+                  gl.bindVertexArray(gpu.vao)
+                  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, gpu.count)
+                }
+                gl.bindVertexArray(null)
+
+                const attrWinUm = Math.max(8, Math.min(18, longDieUm / 90))
+                const attrSigFb = Math.max(1.1, Math.min(24, (attrWinUm * 0.42 / k) * dpr))
+                const attrHalf = Math.ceil(attrSigFb * 2.1)
+                const attrStep = Math.max(1, Math.ceil(attrHalf / 10))
+                const attrTaps = Math.min(10, Math.max(1, Math.ceil(attrHalf / attrStep)))
+                const attrInv2Sig2 = 1.0 / (2.0 * attrSigFb * attrSigFb)
+
+                gl.disable(gl.BLEND)
+                gl.useProgram(this.progBlurRgba)
+                gl.bindVertexArray(this.emptyVao)
+                gl.activeTexture(gl.TEXTURE0)
+                gl.uniform1i(this.uBlurRgba.srcTex, 0)
+                gl.uniform1i(this.uBlurRgba.halfTaps, attrTaps)
+                gl.uniform1f(this.uBlurRgba.inv2Sig2, attrInv2Sig2)
+                gl.uniform2i(this.uBlurRgba.maxCoord, fbW - 1, fbH - 1)
+                gl.bindFramebuffer(gl.FRAMEBUFFER, this.rgbaBlurFbo)
+                gl.viewport(0, 0, fbW, fbH)
+                gl.bindTexture(gl.TEXTURE_2D, this.rgbaRawTex)
+                gl.uniform2i(this.uBlurRgba.dir, attrStep, 0)
+                gl.drawArrays(gl.TRIANGLES, 0, 3)
+                gl.bindFramebuffer(gl.FRAMEBUFFER, this.rgbaAccumFbo)
+                gl.viewport(0, 0, fbW, fbH)
+                gl.bindTexture(gl.TEXTURE_2D, this.rgbaBlurTex)
+                gl.uniform2i(this.uBlurRgba.dir, 0, attrStep)
+                gl.drawArrays(gl.TRIANGLES, 0, 3)
+                gl.bindVertexArray(null)
+              }
+
+              // Step 4: Shade masked live GPU heatmap onto screen framebuffer
+              gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+              gl.viewport(0, 0, fbW, fbH)
+              gl.enable(gl.BLEND)
+              gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+              gl.useProgram(this.progHeatmapShade)
+              gl.activeTexture(gl.TEXTURE0)
+              gl.bindTexture(gl.TEXTURE_2D, this.rawTex)
+              gl.uniform1i(this.uHeatmapShade.rawTex, 0)
+              gl.activeTexture(gl.TEXTURE1)
+              gl.bindTexture(gl.TEXTURE_2D, this.accumTex)
+              gl.uniform1i(this.uHeatmapShade.occBlurTex, 1)
+              gl.activeTexture(gl.TEXTURE2)
+              gl.bindTexture(gl.TEXTURE_2D, needAttrs && this.rgbaAccumTex ? this.rgbaAccumTex : this.accumTex)
+              gl.uniform1i(this.uHeatmapShade.attrBlurTex, 2)
+              gl.activeTexture(gl.TEXTURE0)
+              gl.uniform1i(this.uHeatmapShade.mode, hmOv.mode === 'cell_fc' ? 0 : (hmOv.mode === 'vt_ratio' ? 1 : 2))
+              gl.uniform1f(this.uHeatmapShade.opacity, hmOpacity)
+              gl.uniform1i(this.uHeatmapShade.vtFocusCode, vtFocusCode)
+              gl.uniform1i(this.uHeatmapShade.vtFilterMode, hmOv.vtFilterMode === 'over' ? 2 : (hmOv.vtFilterMode === 'near' ? 1 : 0))
+              gl.uniform1f(this.uHeatmapShade.vtTargetFrac, hmOv.vtTargetFrac ?? 0.30)
+              gl.uniform1f(this.uHeatmapShade.vtNearFrac, hmOv.vtNearFrac ?? 0.22)
+              gl.uniform1f(this.uHeatmapShade.vtHiFrac, hmOv.vtHiFrac ?? 0.55)
+              gl.uniform1i(this.uHeatmapShade.driveBucket, drvBucketCode)
+              const minRaw = Math.max(0, hmOv.driveMinPct ?? 0)
+              gl.uniform1f(this.uHeatmapShade.driveMinFrac, drvBucketCode === 5 ? (minRaw / 10) : (minRaw / 100))
+              gl.uniform1f(this.uHeatmapShade.driveScaleLo, hmOv.driveScaleLo ?? (drvBucketCode === 5 ? 1.0 : 0.05))
+              gl.uniform1f(this.uHeatmapShade.driveScaleHi, hmOv.driveScaleHi ?? (drvBucketCode === 5 ? 8.0 : 0.55))
+              gl.uniform1f(this.uHeatmapShade.driveLvtCut, hmOv.driveLvtCut ?? 0.30)
+              gl.uniform1f(this.uHeatmapShade.driveDriveCut, hmOv.driveDriveCut ?? 0.25)
+              gl.bindVertexArray(this.emptyVao)
+              gl.drawArrays(gl.TRIANGLES, 0, 3)
+              gl.bindVertexArray(null)
+            }
+          }
+        }
+      }
+    }
+    hmOv?.onGpuHeatmapReady?.(gpuHeatmapActive, gpuHeatmapKind)
+
+    // Pass 0B (legacy DAFPCELL v3 zoom-in fallback): Individual per-cell Vth coloring
+    let vtCellsReady = gpuHeatmapActive && hmOv?.mode === 'vt_ratio' && gpuHeatmapKind === 'gpu_cells'
     const vtPixelUm = index.vt_raster?.pixel_um ?? 0
-    const wantVtCells = wantCells && (params.zoom ?? 1) >= 2.0 && (avgCellHeightCssPx >= 1.0 || (vtPixelUm > 0 && k < vtPixelUm * 0.25))
+    const wantVtCells = wantCells && zoomVal >= 2.0 && (avgCellHeightCssPx >= 1.0 || (vtPixelUm > 0 && k < vtPixelUm * 0.25))
     if (hasVtOv && vtOv && wantVtCells && this.progCellVt && this.sizeTex) {
       const isVtDeepZoom = avgCellHeightCssPx >= 1.5 || (vtPixelUm > 0 && k < vtPixelUm * 0.12)
       const vtRes = store.visibleChunksForNodesCapped(
@@ -1141,8 +2019,8 @@ export class CellPlacementRenderer {
         vy0,
         vx1,
         vy1,
-        isVtDeepZoom ? 800_000 : 450_000,
-        isVtDeepZoom ? 3_500 : 1_600,
+        isVtDeepZoom ? 1_200_000 : 1_000_000,
+        isVtDeepZoom ? 10_000 : 8_000,
       )
       if (vtRes && vtRes.metas.length > 0) {
         const visVtMetas = vtRes.metas
@@ -1215,7 +2093,7 @@ export class CellPlacementRenderer {
       dimBorder: boolean
     }
     const passes: RenderPassSpec[] = []
-    if (hasBg && backgroundOutline && !vtCellsReady) {
+    if (hasBg && backgroundOutline && !vtCellsReady && !gpuHeatmapActive) {
       passes.push({
         cacheKey: '__bg__',
         nodeIds: backgroundOutline.nodeIds,

@@ -1140,7 +1140,7 @@ export function FloorplanInspector({
   const vthBarTotal = lvt + rvt + hvt
   const vthBarScale = vthBarTotal > 100 ? 100 / vthBarTotal : 1
   const canShowVtHeatmap = useMemo(() => hasVtHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
-  const canShowDriveHeatmap = useMemo(() => hasDriveHeatmapData(scene, metrics), [scene, metrics])
+  const canShowDriveHeatmap = useMemo(() => hasDriveHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
   const drv = activeMetricSlice.slice?.drive || {}
   const sumDrvBins = (keys: readonly string[]): number | null => {
     const bins = drv.bins

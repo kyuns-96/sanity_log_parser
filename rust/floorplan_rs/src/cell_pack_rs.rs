@@ -7,7 +7,35 @@ use crate::util::{build_pool, zlib_compress};
 
 const CELL_PACK_SIZE_MASK: u16 = 0x3FFF;
 const MAX_CHUNK_CELLS_PER_BLOCK: usize = 32_768;
+pub(crate) const COVERAGE_LONG_SIDE: usize = 1024;
 pub(crate) const VT_RASTER_LONG_SIDE: usize = 512;
+pub(crate) const ATTR_RASTER_MAX_LONG_SIDE: usize = 2048;
+
+/// Aspect-ratio-matched square-pixel Vth/Drive raster dimensions targeting <= ~5.0 um/px.
+/// Matches `common.floorplan.cell_pack.compute_attr_raster_dims` verbatim.
+pub(crate) fn compute_attr_raster_dims(die_w_dbu: i64, die_h_dbu: i64, dbu: f64) -> (usize, usize) {
+    let dw = die_w_dbu.max(1) as f64;
+    let dh = die_h_dbu.max(1) as f64;
+    let long_um = dw.max(dh) / dbu.max(1.0);
+    let long_side = if long_um <= 2560.0 {
+        VT_RASTER_LONG_SIDE
+    } else if long_um <= 5120.0 {
+        1024usize
+    } else {
+        ATTR_RASTER_MAX_LONG_SIDE
+    };
+    if die_w_dbu >= die_h_dbu {
+        (
+            long_side,
+            ((long_side as f64 * (dh / dw)).round_ties_even() as usize).max(1),
+        )
+    } else {
+        (
+            ((long_side as f64 * (dw / dh)).round_ties_even() as usize).max(1),
+            long_side,
+        )
+    }
+}
 
 /// Canonical Vth raster channel order `(channel_name, vt_code)` matching `_VT_CLASS_TO_CODE`.
 pub(crate) const VT_RASTER_CHANNELS: [(&str, u8); 9] = [
@@ -20,6 +48,20 @@ pub(crate) const VT_RASTER_CHANNELS: [(&str, u8); 9] = [
     ("slvt", 4),
     ("slvt_llp", 8),
     ("other", 0),
+];
+
+/// Canonical Drive raster channel order `(channel_name, channel_idx)` matching `DRIVE_RASTER_CHANNEL_ORDER`.
+/// idx 0=sub1x(drv=1), 1=d1_d3(drv=2), 2=d4_d7(drv=3), 3=d8_plus(drv=4),
+///     4=clk_d4_d7(drv=3 & clk), 5=clk_d8_plus(drv=4 & clk), 6=clk_other(drv in 1..=2 & clk), 7=other(drv=0).
+pub(crate) const DRIVE_RASTER_CHANNELS: [(&str, u8); 8] = [
+    ("sub1x", 0),
+    ("d1_d3", 1),
+    ("d4_d7", 2),
+    ("d8_plus", 3),
+    ("clk_d4_d7", 4),
+    ("clk_d8_plus", 5),
+    ("clk_other", 6),
+    ("other", 7),
 ];
 
 #[inline]
@@ -270,15 +312,47 @@ fn compute_node_coverage(
     let (span_x, span_y) = chunk_span_dbu;
     let q = pos_quantum_dbu;
     let sid_mask = if has_cell_kinds { CELL_PACK_SIZE_MASK } else { 0xFFFF };
+    let max_x_i = (rw as i32) - 1;
+    let max_y_i = (rh as i32) - 1;
 
-    let mut cov_buf = vec![0.0f32; rw * rh];
+    // Compute tight ROI from node chunk grid bounds (+ max cell size pad) so 1024px+ coverage uses minimal RAM.
+    let mut min_cx = i32::MAX;
+    let mut max_cx = i32::MIN;
+    let mut min_cy = i32::MAX;
+    let mut max_cy = i32::MIN;
+    let mut any_cells = false;
+    for (cx, cy, xs, _, _) in chunks {
+        if xs.is_empty() {
+            continue;
+        }
+        any_cells = true;
+        if *cx < min_cx { min_cx = *cx; }
+        if *cx > max_cx { max_cx = *cx; }
+        if *cy < min_cy { min_cy = *cy; }
+        if *cy > max_cy { max_cy = *cy; }
+    }
+    if !any_cells {
+        return Ok(None);
+    }
+    let mut max_cw = 0i64;
+    let mut max_ch = 0i64;
+    for &(w, h) in size_table_dbu {
+        if w > max_cw { max_cw = w; }
+        if h > max_ch { max_ch = h; }
+    }
+    let roi_x0 = ((((min_cx as i64) * span_x) as f64 * inv_pix_w).floor() as i32 - 2).clamp(0, max_x_i);
+    let roi_x1 = (((((max_cx as i64 + 1) * span_x + max_cw) as f64) * inv_pix_w).ceil() as i32 + 2).clamp(roi_x0, max_x_i);
+    let roi_y0 = ((((min_cy as i64) * span_y) as f64 * inv_pix_h).floor() as i32 - 2).clamp(0, max_y_i);
+    let roi_y1 = (((((max_cy as i64 + 1) * span_y + max_ch) as f64) * inv_pix_h).ceil() as i32 + 2).clamp(roi_y0, max_y_i);
+    let roi_w = (roi_x1 - roi_x0 + 1) as usize;
+    let roi_h = (roi_y1 - roi_y0 + 1) as usize;
+
+    let mut cov_buf = vec![0.0f32; roi_w * roi_h];
     let mut touched: Vec<usize> = Vec::new();
     let mut min_px = rw as i32;
     let mut max_px = -1i32;
     let mut min_py = rh as i32;
     let mut max_py = -1i32;
-    let max_x_i = (rw as i32) - 1;
-    let max_y_i = (rh as i32) - 1;
 
     for (cx, cy, xs, ys, sids) in chunks {
         let base_x = (*cx as i64) * span_x;
@@ -289,9 +363,9 @@ fn compute_node_coverage(
             let lx = (base_x + (xs[i] as i64) * q) as f64;
             let ly = (base_y + (ys[i] as i64) * q) as f64;
             if (w_dbu as f64) <= pix_w && (h_dbu as f64) <= pix_h {
-                let px = (((lx + ((w_dbu >> 1) as f64)) * inv_pix_w) as i32).clamp(0, max_x_i);
-                let py = (((ly + ((h_dbu >> 1) as f64)) * inv_pix_h) as i32).clamp(0, max_y_i);
-                let pidx = (py as usize) * rw + (px as usize);
+                let px = (((lx + ((w_dbu >> 1) as f64)) * inv_pix_w) as i32).clamp(roi_x0, roi_x1);
+                let py = (((ly + ((h_dbu >> 1) as f64)) * inv_pix_h) as i32).clamp(roi_y0, roi_y1);
+                let pidx = ((py - roi_y0) as usize) * roi_w + ((px - roi_x0) as usize);
                 if cov_buf[pidx] == 0.0 {
                     touched.push(pidx);
                 }
@@ -303,22 +377,22 @@ fn compute_node_coverage(
             } else {
                 let rx = lx + (w_dbu as f64);
                 let ty = ly + (h_dbu as f64);
-                let px0 = ((lx * inv_pix_w) as i32).clamp(0, max_x_i);
-                let px1 = ((rx * inv_pix_w) as i32).clamp(0, max_x_i);
-                let py0 = ((ly * inv_pix_h) as i32).clamp(0, max_y_i);
-                let py1 = ((ty * inv_pix_h) as i32).clamp(0, max_y_i);
+                let px0 = ((lx * inv_pix_w) as i32).clamp(roi_x0, roi_x1);
+                let px1 = ((rx * inv_pix_w) as i32).clamp(roi_x0, roi_x1);
+                let py0 = ((ly * inv_pix_h) as i32).clamp(roi_y0, roi_y1);
+                let py1 = ((ty * inv_pix_h) as i32).clamp(roi_y0, roi_y1);
                 for py in py0..=py1 {
                     let py_lo = (py as f64) * pix_h;
                     let oy = ty.min(py_lo + pix_h) - ly.max(py_lo);
                     if oy <= 0.0 {
                         continue;
                     }
-                    let row_off = (py as usize) * rw;
+                    let row_off = ((py - roi_y0) as usize) * roi_w;
                     for px in px0..=px1 {
                         let px_lo = (px as f64) * pix_w;
                         let ox = rx.min(px_lo + pix_w) - lx.max(px_lo);
                         if ox > 0.0 {
-                            let pidx = row_off + (px as usize);
+                            let pidx = row_off + ((px - roi_x0) as usize);
                             if cov_buf[pidx] == 0.0 {
                                 touched.push(pidx);
                             }
@@ -345,8 +419,10 @@ fn compute_node_coverage(
     for pidx in touched {
         let val = cov_buf[pidx] as f64;
         if val > 0.0 {
-            let py = pidx / rw;
-            let px = pidx - py * rw;
+            let local_y = pidx / roi_w;
+            let local_x = pidx - local_y * roi_w;
+            let py = (roi_y0 as usize) + local_y;
+            let px = (roi_x0 as usize) + local_x;
             // Python `round(x)` uses round-half-to-even (`f64::round_ties_even`)
             let iv = (val * 255.0).round_ties_even() as i32;
             out[(py - min_py_u) * bw + (px - min_px_u)] = iv.clamp(1, 255) as u8;
@@ -498,6 +574,162 @@ pub(crate) fn compute_vt_raster_blocks_pub(
         .collect())
 }
 
+/// Compute square-physical-pixel global Drive strength raster blocks `(channel_name, bx, by, bw, bh, zlib_bytes)`.
+/// Emits only when at least one classified Drive channel (`sub1x`/`d1_d3`/`d4_d7`/`d8_plus`) is non-empty.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_drive_raster_blocks_pub(
+    chunks: &[(i32, i32, &[u16], &[u16], &[u16], &[u8])],
+    die_bbox_dbu: (i64, i64, i64, i64),
+    chunk_span_dbu: (i64, i64),
+    pos_quantum_dbu: i64,
+    size_table_dbu: &[(i64, i64)],
+    raster: (usize, usize),
+    compress_level: u32,
+    has_cell_kinds: bool,
+) -> Result<Vec<(String, usize, usize, usize, usize, Vec<u8>)>, String> {
+    let (dw_r, dh_r) = raster;
+    let (x0, y0, x1, y1) = die_bbox_dbu;
+    let die_w = (x1 - x0).max(1) as f64;
+    let die_h = (y1 - y0).max(1) as f64;
+    let pix_w = die_w / (dw_r as f64);
+    let pix_h = die_h / (dh_r as f64);
+    let inv_pix_w = (dw_r as f64) / die_w;
+    let inv_pix_h = (dh_r as f64) / die_h;
+    let pix_area = (pix_w * pix_h).max(1.0);
+    let size_area_ratio: Vec<f64> = size_table_dbu
+        .iter()
+        .map(|&(w, h)| ((w as f64) * (h as f64)) / pix_area)
+        .collect();
+    let (span_x, span_y) = chunk_span_dbu;
+    let q = pos_quantum_dbu;
+    let sid_mask = if has_cell_kinds { CELL_PACK_SIZE_MASK } else { 0xFFFF };
+    let max_x_i = (dw_r as i32) - 1;
+    let max_y_i = (dh_r as i32) - 1;
+
+    let per_ch: Result<Vec<Option<(u8, String, usize, usize, usize, usize, Vec<u8>)>>, String> =
+        DRIVE_RASTER_CHANNELS
+            .par_iter()
+            .map(|&(ch_name, ch_idx)| {
+                let mut cov_buf = vec![0.0f32; dw_r * dh_r];
+                let mut touched: Vec<usize> = Vec::new();
+                let mut min_px = dw_r as i32;
+                let mut max_px = -1i32;
+                let mut min_py = dh_r as i32;
+                let mut max_py = -1i32;
+
+                for &(cx, cy, xs, ys, sids, attrs) in chunks {
+                    if attrs.len() != xs.len() {
+                        continue;
+                    }
+                    let base_x = (cx as i64) * span_x;
+                    let base_y = (cy as i64) * span_y;
+                    for i in 0..xs.len() {
+                        let attr = attrs[i];
+                        let drv = (attr >> 4) & 0x07;
+                        let is_clk = (attr & 0x80) != 0;
+                        let matched = match ch_idx {
+                            0 => drv == 1,
+                            1 => drv == 2,
+                            2 => drv == 3,
+                            3 => drv == 4,
+                            4 => is_clk && drv == 3,
+                            5 => is_clk && drv == 4,
+                            6 => is_clk && (drv == 1 || drv == 2),
+                            7 => drv == 0 || drv > 4,
+                            _ => false,
+                        };
+                        if !matched {
+                            continue;
+                        }
+                        let sid = (sids[i] & sid_mask) as usize;
+                        if sid >= size_table_dbu.len() {
+                            continue;
+                        }
+                        let (w_dbu, h_dbu) = size_table_dbu[sid];
+                        let lx = (base_x + (xs[i] as i64) * q) as f64;
+                        let ly = (base_y + (ys[i] as i64) * q) as f64;
+                        if (w_dbu as f64) <= pix_w && (h_dbu as f64) <= pix_h {
+                            let px = (((lx + ((w_dbu >> 1) as f64)) * inv_pix_w) as i32)
+                                .clamp(0, max_x_i);
+                            let py = (((ly + ((h_dbu >> 1) as f64)) * inv_pix_h) as i32)
+                                .clamp(0, max_y_i);
+                            let pidx = (py as usize) * dw_r + (px as usize);
+                            if cov_buf[pidx] == 0.0 {
+                                touched.push(pidx);
+                            }
+                            cov_buf[pidx] = ((cov_buf[pidx] as f64) + size_area_ratio[sid]) as f32;
+                            if px < min_px { min_px = px; }
+                            if px > max_px { max_px = px; }
+                            if py < min_py { min_py = py; }
+                            if py > max_py { max_py = py; }
+                        } else {
+                            let rx = lx + (w_dbu as f64);
+                            let ty = ly + (h_dbu as f64);
+                            let px0 = ((lx * inv_pix_w) as i32).clamp(0, max_x_i);
+                            let px1 = ((rx * inv_pix_w) as i32).clamp(0, max_x_i);
+                            let py0 = ((ly * inv_pix_h) as i32).clamp(0, max_y_i);
+                            let py1 = ((ty * inv_pix_h) as i32).clamp(0, max_y_i);
+                            for py in py0..=py1 {
+                                let py_lo = (py as f64) * pix_h;
+                                let oy = ty.min(py_lo + pix_h) - ly.max(py_lo);
+                                if oy <= 0.0 {
+                                    continue;
+                                }
+                                let row_off = (py as usize) * dw_r;
+                                for px in px0..=px1 {
+                                    let px_lo = (px as f64) * pix_w;
+                                    let ox = rx.min(px_lo + pix_w) - lx.max(px_lo);
+                                    if ox > 0.0 {
+                                        let pidx = row_off + (px as usize);
+                                        if cov_buf[pidx] == 0.0 {
+                                            touched.push(pidx);
+                                        }
+                                        cov_buf[pidx] =
+                                            ((cov_buf[pidx] as f64) + (ox * oy) / pix_area) as f32;
+                                    }
+                                }
+                            }
+                            if px0 < min_px { min_px = px0; }
+                            if px1 > max_px { max_px = px1; }
+                            if py0 < min_py { min_py = py0; }
+                            if py1 > max_py { max_py = py1; }
+                        }
+                    }
+                }
+
+                if max_px < min_px || max_py < min_py {
+                    return Ok(None);
+                }
+                let min_px_u = min_px as usize;
+                let min_py_u = min_py as usize;
+                let bw = (max_px - min_px + 1) as usize;
+                let bh = (max_py - min_py + 1) as usize;
+                let mut out = vec![0u8; bw * bh];
+                for pidx in touched {
+                    let val = cov_buf[pidx] as f64;
+                    if val > 0.0 {
+                        let py = pidx / dw_r;
+                        let px = pidx - py * dw_r;
+                        let iv = (val * 255.0).round_ties_even() as i32;
+                        out[(py - min_py_u) * bw + (px - min_px_u)] = iv.clamp(1, 255) as u8;
+                    }
+                }
+                let comp = zlib_compress(&out, compress_level)?;
+                Ok(Some((ch_idx, ch_name.to_string(), min_px_u, min_py_u, bw, bh, comp)))
+            })
+            .collect();
+
+    let items: Vec<_> = per_ch?.into_iter().flatten().collect();
+    // Only emit drive_raster when at least one classified Drive channel (0..=3) is non-empty.
+    if !items.iter().any(|(ci, _, _, _, _, _, _)| *ci < 4) {
+        return Ok(Vec::new());
+    }
+    Ok(items
+        .into_iter()
+        .map(|(_, nm, bx, by, bw, bh, comp)| (nm, bx, by, bw, bh, comp))
+        .collect())
+}
+
 struct NodeInput {
     nd_id: i32,
     chunks: Vec<(i32, i32, Vec<u16>, Vec<u16>, Vec<u16>)>,
@@ -525,7 +757,8 @@ struct NodeOutput {
     has_cell_kinds,
     num_threads,
     node_attrs=None,
-    vt_raster=None
+    vt_raster=None,
+    drive_raster=None
 ))]
 pub fn encode_cell_pack_rs<'py>(
     py: Python<'py>,
@@ -544,6 +777,7 @@ pub fn encode_cell_pack_rs<'py>(
     num_threads: usize,
     node_attrs: Option<Vec<Vec<Option<Vec<u8>>>>>,
     vt_raster: Option<(usize, usize)>,
+    drive_raster: Option<(usize, usize)>,
 ) -> PyResult<PyObject> {
     let parsed_nodes: Vec<NodeInput> = node_inputs
         .into_iter()
@@ -563,11 +797,13 @@ pub fn encode_cell_pack_rs<'py>(
         .collect();
 
     let want_vt_tuple = vt_raster.is_some();
-    let res = py.allow_threads(|| -> Result<(Vec<NodeOutput>, Vec<(String, usize, usize, usize, usize, Vec<u8>)>), String> {
+    let want_drv_tuple = drive_raster.is_some();
+    type AttrRasterBlocks = Vec<(String, usize, usize, usize, usize, Vec<u8>)>;
+    let res = py.allow_threads(|| -> Result<(Vec<NodeOutput>, AttrRasterBlocks, AttrRasterBlocks), String> {
         let pool = build_pool(num_threads)?;
         pool.install(|| {
-            let vt_blocks = if let Some(vr) = vt_raster {
-                let mut all_ch: Vec<(i32, i32, &[u16], &[u16], &[u16], &[u8])> = Vec::new();
+            let mut all_ch: Vec<(i32, i32, &[u16], &[u16], &[u16], &[u8])> = Vec::new();
+            if vt_raster.is_some() || drive_raster.is_some() {
                 for node in &parsed_nodes {
                     for ((cx, cy, xs, ys, sids), attr_opt) in node.chunks.iter().zip(node.attrs.iter()) {
                         if let Some(a) = attr_opt {
@@ -575,6 +811,8 @@ pub fn encode_cell_pack_rs<'py>(
                         }
                     }
                 }
+            }
+            let vt_blocks = if let Some(vr) = vt_raster {
                 if all_ch.is_empty() {
                     Vec::new()
                 } else {
@@ -585,6 +823,24 @@ pub fn encode_cell_pack_rs<'py>(
                         pos_quantum_dbu,
                         &size_table_dbu,
                         vr,
+                        compress_level,
+                        has_cell_kinds,
+                    )?
+                }
+            } else {
+                Vec::new()
+            };
+            let drv_blocks = if let Some(dr) = drive_raster {
+                if all_ch.is_empty() {
+                    Vec::new()
+                } else {
+                    compute_drive_raster_blocks_pub(
+                        &all_ch,
+                        die_bbox_dbu,
+                        chunk_span_dbu,
+                        pos_quantum_dbu,
+                        &size_table_dbu,
+                        dr,
                         compress_level,
                         has_cell_kinds,
                     )?
@@ -665,11 +921,11 @@ pub fn encode_cell_pack_rs<'py>(
                     })
                 })
                 .collect();
-            Ok((node_outs?, vt_blocks))
+            Ok((node_outs?, vt_blocks, drv_blocks))
         })
     });
 
-    let (node_outs, vt_blocks) = res.map_err(PyValueError::new_err)?;
+    let (node_outs, vt_blocks, drv_blocks) = res.map_err(PyValueError::new_err)?;
     let py_out = PyList::empty(py);
     for no in node_outs {
         let py_cov = match no.cov {
@@ -683,7 +939,17 @@ pub fn encode_cell_pack_rs<'py>(
         }
         py_out.append((no.nd_id, py_cov, py_chunks))?;
     }
-    if want_vt_tuple {
+    if want_drv_tuple {
+        let py_vt = PyList::empty(py);
+        for (nm, bx, by, bw, bh, cb) in vt_blocks {
+            py_vt.append((nm, bx, by, bw, bh, PyBytes::new(py, &cb).unbind()))?;
+        }
+        let py_drv = PyList::empty(py);
+        for (nm, bx, by, bw, bh, cb) in drv_blocks {
+            py_drv.append((nm, bx, by, bw, bh, PyBytes::new(py, &cb).unbind()))?;
+        }
+        Ok((py_out.unbind(), py_vt.unbind(), py_drv.unbind()).into_pyobject(py)?.into_any().unbind())
+    } else if want_vt_tuple {
         let py_vt = PyList::empty(py);
         for (nm, bx, by, bw, bh, cb) in vt_blocks {
             py_vt.append((nm, bx, by, bw, bh, PyBytes::new(py, &cb).unbind()))?;

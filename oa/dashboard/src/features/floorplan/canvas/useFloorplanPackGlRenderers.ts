@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { type EffectiveMacroBox, type FloorplanScene } from '../floorplanApi'
 import { drawModuleDetailCanvas, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
-import { CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode, type CellVtColorOverlay } from '../cellGl'
+import { CellPlacementRenderer, type CellHeatmapGpuOverlay, type CellHighlightLayer, type CellRenderMode, type CellVtColorOverlay } from '../cellGl'
 import { PinOverlayRenderer, type PinColorMode } from '../pinGl'
 import type { MatchedNetPinsSummary, PinPackStore } from '../pinPack'
 import { type DensityMapMode } from '../densityMap'
@@ -36,6 +36,7 @@ export interface UseFloorplanPackGlRenderersParams {
   cellKindMask: number
   cellHighlightLayers: CellHighlightLayer[]
   vtColorOverlay?: CellVtColorOverlay | null
+  heatmapGpuOverlay?: CellHeatmapGpuOverlay | null
   ctsActive: boolean
   layers: Record<CanvasLayerKey, boolean>
   allCellNodeIds: number[]
@@ -104,6 +105,7 @@ export function useFloorplanPackGlRenderers({
   cellKindMask,
   cellHighlightLayers,
   vtColorOverlay,
+  heatmapGpuOverlay,
   ctsActive,
   layers,
   allCellNodeIds,
@@ -167,6 +169,7 @@ export function useFloorplanPackGlRenderers({
       cellRendererRef.current?.dispose()
       cellRendererRef.current = null
       vtColorOverlay?.onVtCellsReady?.(false)
+      heatmapGpuOverlay?.onGpuHeatmapReady?.(false, 'none')
       setCellRenderMode('idle')
       return
     }
@@ -190,6 +193,7 @@ export function useFloorplanPackGlRenderers({
       blurStrength: cellBlurStrength,
       kindMask: cellKindMask,
       vtColorOverlay: vtColorOverlay ?? null,
+      heatmapGpuOverlay: heatmapGpuOverlay ?? null,
       layers: cellHighlightLayers,
       backgroundOutline: !ctsActive && layers.cellOutline && allCellNodeIds.length > 0
         ? {
@@ -238,6 +242,7 @@ export function useFloorplanPackGlRenderers({
     cellBlurStrength,
     cellHighlightLayers,
     vtColorOverlay,
+    heatmapGpuOverlay,
     ctsActive,
     layers.cellOutline,
     allCellNodeIds,

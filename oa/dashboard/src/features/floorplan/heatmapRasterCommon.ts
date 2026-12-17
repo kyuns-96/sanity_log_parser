@@ -2,7 +2,7 @@
  * Shared heatmap rasterization primitives across `densityMap.ts` and `driveMapEngine.ts`:
  * - Perceptual color ramp interpolation (`sampleColorRamp`, `sampleColorRampInto`)
  * - Density-weighted coarse `g x g` bilinear grid sampling (`sampleCoarseBilinear`, `sampleCoarseBilinearChannels`)
- * - Offscreen `<canvas>` masked die rasterizer (`maxOutLong = 1024`, Y-flipped CAD world coords -> `ImageData` -> PNG `dataUrl`)
+ * - Offscreen `<canvas>` masked die rasterizer (`maxOutLong = 2048`, Y-flipped CAD world coords -> `ImageData` -> PNG `dataUrl`)
  * - 4x upsampled coarse bin grid fallback rasterizer
  */
 
@@ -147,9 +147,9 @@ export function computeHeatmapGridDims(
   const safeW = Math.max(1, dw)
   const safeH = Math.max(1, dh)
   const longUm = Math.max(safeW, safeH)
-  // Scale bin count with die size so large dies (5-10mm+) keep ~50 µm readout/KPI windows
+  // Scale bin count with die size so large dies (5-10mm+) keep ~33 µm readout/KPI windows
   // instead of collapsing to 167 µm coarse blocks, while small blocks (<= 2.4mm) keep 60 bins.
-  const targetLong = Math.max(60, Math.min(200, Math.round(longUm / 40)))
+  const targetLong = Math.max(60, Math.min(300, Math.round(longUm / 33)))
   const cols = safeW >= safeH ? targetLong : Math.max(24, Math.round((safeW / safeH) * targetLong))
   const rows = safeH > safeW ? targetLong : Math.max(24, Math.round((safeH / safeW) * targetLong))
   return { cols, rows, binUmW: safeW / cols, binUmH: safeH / rows, totalBins: cols * rows }
@@ -182,9 +182,18 @@ export function computePhysicalSatHalfPx(
 export function computeMaskedRasterDims(
   rw: number,
   rh: number,
-  maxOutLong = 1024,
+  maxOutLong = 2048,
+  minOutLong = 1024,
 ): { outW: number; outH: number } {
-  const scale = Math.max(rw, rh) > maxOutLong ? maxOutLong / Math.max(rw, rh) : 1
+  const longSide = Math.max(1, rw, rh)
+  let scale = 1
+  if (longSide > maxOutLong) {
+    scale = maxOutLong / longSide
+  } else if (longSide < minOutLong) {
+    // Upsample low-res legacy rasters (e.g. 256px / 512px) to >=1024px so 1x initial overview
+    // renders smooth contours with bilinear mask sampling instead of chunky mosaic blocks.
+    scale = minOutLong / longSide
+  }
   return {
     outW: Math.max(1, Math.round(rw * scale)),
     outH: Math.max(1, Math.round(rh * scale)),
@@ -223,24 +232,49 @@ export function forEachMaskedDieRasterPixel(
 ): { outW: number; outH: number } {
   const { dieX0, dieY0, dieW, dieH, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf } = geom
   const minCov = geom.minCov ?? 0.015
-  const { outW, outH } = computeMaskedRasterDims(rw, rh, geom.maxOutLong ?? 1024)
+  const { outW, outH } = computeMaskedRasterDims(rw, rh, geom.maxOutLong ?? 2048)
   const invOutW = dieW / outW
   const invOutH = dieH / outH
   const invPDieW = rw / pDieW
   const invPDieH = rh / pDieH
+  const useBilinearMask = outW > rw || outH > rh
 
   for (let oy = 0; oy < outH; oy++) {
     const wy = dieY0 + (outH - 0.5 - oy) * invOutH
-    const ry = Math.floor((wy - pDieY0) * invPDieH)
+    const fy = (wy - pDieY0) * invPDieH
+    const ry = Math.floor(fy)
     if (ry < 0 || ry >= rh) continue
     const ny = (wy - dieY0) / dieH
     const rRow = ry * rw
     const dstRow = oy * outW
+    let y0 = ry, y1 = ry, ty = 0
+    if (useBilinearMask) {
+      const fyc = fy - 0.5
+      y0 = Math.max(0, Math.min(rh - 1, Math.floor(fyc)))
+      y1 = Math.max(0, Math.min(rh - 1, y0 + 1))
+      ty = Math.max(0, Math.min(1, fyc - y0))
+    }
+    const rRow0 = y0 * rw
+    const rRow1 = y1 * rw
     for (let ox = 0; ox < outW; ox++) {
       const wx = dieX0 + (ox + 0.5) * invOutW
-      const rx = Math.floor((wx - pDieX0) * invPDieW)
+      const fx = (wx - pDieX0) * invPDieW
+      const rx = Math.floor(fx)
       if (rx < 0 || rx >= rw) continue
-      const cov = maskBuf[rRow + rx]
+      let cov: number
+      if (useBilinearMask) {
+        const fxc = fx - 0.5
+        const x0 = Math.max(0, Math.min(rw - 1, Math.floor(fxc)))
+        const x1 = Math.max(0, Math.min(rw - 1, x0 + 1))
+        const tx = Math.max(0, Math.min(1, fxc - x0))
+        const c00 = maskBuf[rRow0 + x0]
+        const c10 = maskBuf[rRow0 + x1]
+        const c01 = maskBuf[rRow1 + x0]
+        const c11 = maskBuf[rRow1 + x1]
+        cov = (c00 * (1 - tx) + c10 * tx) * (1 - ty) + (c01 * (1 - tx) + c11 * tx) * ty
+      } else {
+        cov = maskBuf[rRow + rx]
+      }
       if (cov <= minCov) continue
       const nx = (wx - dieX0) / dieW
       const cellCov = Math.min(1.0, Math.pow(Math.min(1.0, cov), 0.35))
@@ -302,7 +336,7 @@ export function rasterizeMaskedDieToDataUrl(
     cellCov: number,
   ) => readonly [number, number, number, number] | null,
 ): string | null {
-  const { outW, outH } = computeMaskedRasterDims(geom.rw, geom.rh, geom.maxOutLong ?? 1024)
+  const { outW, outH } = computeMaskedRasterDims(geom.rw, geom.rh, geom.maxOutLong ?? 2048)
   return renderRgbaCanvasToDataUrl(outW, outH, data => {
     forEachMaskedDieRasterPixel(geom, (byteOff, rx, ry, nx, ny, wx, wy, cov, cellCov) => {
       const rgba = shadePixel(rx, ry, nx, ny, wx, wy, cov, cellCov)

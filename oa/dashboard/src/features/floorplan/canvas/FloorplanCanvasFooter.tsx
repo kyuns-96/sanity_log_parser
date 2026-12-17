@@ -2,7 +2,7 @@ import { type ReactNode } from 'react'
 import { type EffectiveMacroBox, type FloorplanScene } from '../floorplanApi'
 import { LOD_LABEL } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
-import { type CellRenderMode } from '../cellGl'
+import { type CellGpuHeatmapKind, type CellRenderMode } from '../cellGl'
 import { type CtsPackStore } from '../ctsPack'
 import { type RenderedRoutingHeatmap } from '../routingPack'
 import { DENSITY_MAP_META } from '../densityMap'
@@ -27,6 +27,7 @@ export interface FloorplanCanvasFooterProps {
   cellPackStore: CellPackStore | null
   cellRenderMode: CellRenderMode
   vtCellsActive?: boolean
+  gpuHeatmapKind?: CellGpuHeatmapKind
   lod: import("../moduleContours").ModuleLodTier
   view: { zoom: number; panX: number; panY: number; }
   ptImportOpen: boolean
@@ -54,6 +55,7 @@ export function FloorplanCanvasFooter({
   cellPackStore,
   cellRenderMode,
   vtCellsActive = false,
+  gpuHeatmapKind = 'none',
   lod,
   view,
   ptImportOpen,
@@ -97,15 +99,23 @@ export function FloorplanCanvasFooter({
           <span>Die <b>{formatUm(dw)} × {formatUm(dh)}</b> µm</span>
           {cellPackStore ? (
             <span
-              className={`fp-lod-badge ${vtCellsActive || cellRenderMode === 'cells' ? 'is-detail' : cellRenderMode === 'coverage' ? 'is-regional' : ''}`}
+              className={`fp-lod-badge ${vtCellsActive || gpuHeatmapKind !== 'none' || cellRenderMode === 'cells' ? 'is-detail' : cellRenderMode === 'coverage' ? 'is-regional' : ''}`}
               title={
-                vtCellsActive
-                  ? 'DAFPCELL v3 개별 Std-cell Vth 컬러링 모드 (줌아웃: 정사각형 Vth 래스터 · 줌인: 개별 셀 Vth + 1px 테두리)'
-                  : '실제 Std-cell 사각형 배치 뷰 (줌아웃: L0 면적 개요 · 줌인: 개별 셀 사각형 + 1px 테두리)'
+                vtCellsActive || (gpuHeatmapKind === 'gpu_cells' && densityMapResult?.mode === 'vt_ratio')
+                  ? 'DAFPCELL v3 개별 Std-cell Vth 컬러링 모드 (줌아웃: 고해상도 Vth 래스터 · 줌인: GPU 실시간 → 개별 셀 Vth)'
+                  : gpuHeatmapKind === 'gpu_cells' && densityMapResult?.mode === 'drive_strength'
+                    ? 'DAFPCELL v3 개별 Std-cell Drive Strength 컬러링 모드 (줌아웃: 고해상도 Drive 래스터 · 줌인: GPU 실시간 → 개별 셀 Drive)'
+                    : gpuHeatmapKind === 'gpu_heatmap'
+                      ? 'WebGL2 GPU 뷰포트 해상도 실시간 합성 히트맵 (확대 시 실제 Std-cell 좌표에서 실시간 합성)'
+                      : '실제 Std-cell 사각형 배치 뷰 (줌아웃: L0 면적 개요 · 줌인: 개별 셀 사각형 + 1px 테두리)'
               }
             >
-              {vtCellsActive ? (
+              {vtCellsActive || (gpuHeatmapKind === 'gpu_cells' && densityMapResult?.mode === 'vt_ratio') ? (
                 <>셀 뷰 <b>Vth 셀</b></>
+              ) : gpuHeatmapKind === 'gpu_cells' && densityMapResult?.mode === 'drive_strength' ? (
+                <>셀 뷰 <b>Drive 셀</b></>
+              ) : gpuHeatmapKind === 'gpu_heatmap' ? (
+                <>셀 뷰 <b>GPU 맵</b></>
               ) : cellRenderMode === 'cells' ? (
                 <>셀 뷰 <b>셀</b></>
               ) : cellRenderMode === 'coverage' ? (

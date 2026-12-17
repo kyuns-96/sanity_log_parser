@@ -379,7 +379,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         if (!layer || !grid) {
           return { queryType: query.type, title: 'Routing 핫스팟 조회', summary: `요청한 메탈 레이어(${String(query.routingLayer)})를 찾지 못했습니다.`, rows: [] }
         }
-        const regions = findGridHotspots(grid, rStore.index.grid_cols, rStore.index.grid_rows, rStore.index.die_bbox_um, {
+        const regions = findGridHotspots(grid, rStore.overviewCols, rStore.overviewRows, rStore.index.die_bbox_um, {
           thresholdPct: query.thresholdPct ?? 85,
           topN,
           layerName: layer.name,

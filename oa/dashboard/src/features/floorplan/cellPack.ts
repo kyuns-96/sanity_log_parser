@@ -17,6 +17,48 @@ export const CELL_PACK_SIZE_MASK = 0x3fff
 export const CELL_PACK_KIND_SHIFT = 14
 export const CELL_PACK_VT_MASK = 0x0f
 export const CELL_PACK_DRIVE_SHIFT = 4
+export const CELL_PACK_DRIVE_MASK = 0x07
+export const CELL_PACK_CLOCK_BIT = 0x80
+
+export type CellPackDriveChannelName =
+  | 'sub1x'
+  | 'd1_d3'
+  | 'd4_d7'
+  | 'd8_plus'
+  | 'clk_d4_d7'
+  | 'clk_d8_plus'
+  | 'clk_other'
+  | 'other'
+
+export interface CellPackDriveRasterIndex {
+  raster: [number, number]
+  pixel_um: number
+  channels: CellPackDriveChannelName[]
+  // [channel_idx, part_no, offset, length, bx, by, bw, bh]
+  blocks: [number, number, number, number, number, number, number, number][]
+}
+
+export interface DriveRasterBlockMeta {
+  channelIdx: number
+  channel: CellPackDriveChannelName
+  partNo: number
+  offset: number
+  length: number
+  bx: number
+  by: number
+  bw: number
+  bh: number
+}
+
+export interface DecodedDriveRasterBlock {
+  channelIdx: number
+  channel: CellPackDriveChannelName
+  bx: number
+  by: number
+  bw: number
+  bh: number
+  data: Uint8Array
+}
 
 export type CellPackVtChannelName =
   | 'lvt'
@@ -64,7 +106,11 @@ export function decodeCellVtCode(attr: number): number {
 }
 
 export function decodeCellDriveCode(attr: number): number {
-  return (attr >> CELL_PACK_DRIVE_SHIFT) & 0x0f
+  return (attr >> CELL_PACK_DRIVE_SHIFT) & CELL_PACK_DRIVE_MASK
+}
+
+export function decodeCellIsClock(attr: number): boolean {
+  return (attr & CELL_PACK_CLOCK_BIT) !== 0
 }
 
 export interface CellPackNode {
@@ -107,6 +153,7 @@ export interface CellPackIndex {
     blocks: [number, number, number, number, number, number, number, number][]
   }
   vt_raster?: CellPackVtRasterIndex | null
+  drive_raster?: CellPackDriveRasterIndex | null
   // [node_id, cx, cy, part_no, offset, length, cell_count]
   chunks: [number, number, number, number, number, number, number][]
   parts: CellPackPartRef[]
@@ -281,6 +328,7 @@ export interface CellPackCellHit {
   hasCellKinds: boolean
   vtCode?: number
   driveCode?: number
+  isClock?: boolean
   moduleCellCount: number
   moduleAreaUm2: number
 }
@@ -290,12 +338,14 @@ export class CellPackStore {
   readonly hasCellKinds: boolean
   readonly hasCellAttrs: boolean
   readonly hasVtRaster: boolean
+  readonly hasDriveRaster: boolean
   readonly avgCellHeightUm: number
   readonly treeRoots: CellTreeNode[]
   readonly treeById: Map<number, CellTreeNode>
   readonly treeByPath: Map<string, CellTreeNode>
   readonly coverageMetaByNode = new Map<number, CovBlockMeta>()
   readonly vtRasterMetaByChannel = new Map<CellPackVtChannelName, VtRasterBlockMeta>()
+  readonly driveRasterMetaByChannel = new Map<CellPackDriveChannelName, DriveRasterBlockMeta>()
   readonly chunksMetaByNode = new Map<number, ChunkBlockMeta[]>()
   readonly chunksMetaByIndex: ChunkBlockMeta[] = []
   readonly partArtifactIds: Map<number, string>
@@ -309,6 +359,8 @@ export class CellPackStore {
   private readonly nodeIdSetCache = new WeakMap<readonly number[], ReadonlySet<number>>()
   private readonly vtRasterCache = new Map<CellPackVtChannelName, DecodedVtRasterBlock>()
   private readonly vtRasterInflight = new Set<CellPackVtChannelName>()
+  private readonly driveRasterCache = new Map<CellPackDriveChannelName, DecodedDriveRasterBlock>()
+  private readonly driveRasterInflight = new Set<CellPackDriveChannelName>()
   private readonly chunkCache = new Map<string, DecodedChunkBlock>()
   private readonly chunkInflight = new Set<string>()
   private readonly parts: PartBodyCache
@@ -323,6 +375,7 @@ export class CellPackStore {
     preloaded?: {
       coverage?: Map<number, DecodedCoverageBlock>
       vtRaster?: Map<CellPackVtChannelName, DecodedVtRasterBlock>
+      driveRaster?: Map<CellPackDriveChannelName, DecodedDriveRasterBlock>
       chunks?: Map<string, DecodedChunkBlock>
     },
     fetchMultiSlices?: FetchMultiArtifactSlices | null,
@@ -331,6 +384,7 @@ export class CellPackStore {
     this.hasCellKinds = index.format_version >= 2
     this.hasCellAttrs = index.format_version >= 3
     this.hasVtRaster = Boolean(index.vt_raster && index.vt_raster.channels.length > 0 && index.vt_raster.blocks.length > 0)
+    this.hasDriveRaster = Boolean(index.drive_raster && index.drive_raster.channels.length > 0 && index.drive_raster.blocks.length > 0)
     const sizes = index.size_table_dbu
     if (sizes.length > 0) {
       let sumH = 0
@@ -368,6 +422,15 @@ export class CellPackStore {
         this.vtRasterMetaByChannel.set(channel, { channelIdx, channel, partNo, offset, length, bx, by, bw, bh })
       }
     }
+    if (index.drive_raster) {
+      const chs = index.drive_raster.channels
+      for (const blk of index.drive_raster.blocks) {
+        const [channelIdx, partNo, offset, length, bx, by, bw, bh] = blk
+        const channel = chs[channelIdx]
+        if (!channel) continue
+        this.driveRasterMetaByChannel.set(channel, { channelIdx, channel, partNo, offset, length, bx, by, bw, bh })
+      }
+    }
     const [gx] = index.chunk_grid
     for (let chunkIndex = 0; chunkIndex < index.chunks.length; chunkIndex++) {
       const ch = index.chunks[chunkIndex]
@@ -401,6 +464,9 @@ export class CellPackStore {
     }
     if (preloaded?.vtRaster) {
       for (const [k, v] of preloaded.vtRaster) this.vtRasterCache.set(k, v)
+    }
+    if (preloaded?.driveRaster) {
+      for (const [k, v] of preloaded.driveRaster) this.driveRasterCache.set(k, v)
     }
     if (preloaded?.chunks) {
       for (const [k, v] of preloaded.chunks) this.chunkCache.set(k, v)
@@ -590,6 +656,7 @@ export class CellPackStore {
 
   private covReadyListeners = new Set<() => void>()
   private vtRasterReadyListeners = new Set<() => void>()
+  private driveRasterReadyListeners = new Set<() => void>()
 
   private notifyCovReady(): void {
     if (!this.covReadyListeners.size) return
@@ -605,6 +672,13 @@ export class CellPackStore {
     for (const cb of list) cb()
   }
 
+  private notifyDriveRasterReady(): void {
+    if (!this.driveRasterReadyListeners.size) return
+    const list = Array.from(this.driveRasterReadyListeners)
+    this.driveRasterReadyListeners.clear()
+    for (const cb of list) cb()
+  }
+
   dispose(): void {
     this.disposed = true
     this.parts.dispose()
@@ -615,6 +689,9 @@ export class CellPackStore {
     this.vtRasterCache.clear()
     this.vtRasterInflight.clear()
     this.vtRasterReadyListeners.clear()
+    this.driveRasterCache.clear()
+    this.driveRasterInflight.clear()
+    this.driveRasterReadyListeners.clear()
     this.chunkCache.clear()
     this.chunkInflight.clear()
     this.notifyPendingLoads()
@@ -626,6 +703,7 @@ export class CellPackStore {
       this.parts.hasPendingParts
       || this.covInflight.size > 0
       || this.vtRasterInflight.size > 0
+      || this.driveRasterInflight.size > 0
       || this.chunkInflight.size > 0
     )
   }
@@ -723,6 +801,59 @@ export class CellPackStore {
         return true
       },
       onReady: () => this.notifyVtRasterReady(),
+    })
+  }
+
+  getDriveRasterChannel(channel: CellPackDriveChannelName): DecodedDriveRasterBlock | undefined {
+    return this.driveRasterCache.get(channel)
+  }
+
+  get loadedDriveRasterCount(): number {
+    return this.driveRasterCache.size
+  }
+
+  get isDriveRasterReady(): boolean {
+    return this.hasDriveRaster && this.driveRasterMetaByChannel.size > 0 && this.driveRasterCache.size >= this.driveRasterMetaByChannel.size
+  }
+
+  /** Request all zoom-out square-pixel Drive-Strength raster channel blocks; invokes `onReady` when decoded. */
+  ensureDriveRaster(onReady: () => void): void {
+    if (!this.hasDriveRaster || !this.parts.hasFetchers || this.disposed) return
+    const missing: DriveRasterBlockMeta[] = []
+    let hasInflight = false
+    for (const meta of this.driveRasterMetaByChannel.values()) {
+      if (this.driveRasterCache.has(meta.channel)) continue
+      if (this.driveRasterInflight.has(meta.channel)) {
+        hasInflight = true
+        continue
+      }
+      missing.push(meta)
+    }
+    if (hasInflight || missing.length > 0) {
+      this.driveRasterReadyListeners.add(onReady)
+    }
+    if (!missing.length) return
+
+    this.parts.dispatchSliceBatch({
+      items: missing,
+      inflight: this.driveRasterInflight,
+      getKey: m => m.channel,
+      decodeItem: async (m, slice) => {
+        const raw = await inflateZlib(slice)
+        if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+        this.driveRasterCache.set(m.channel, {
+          channelIdx: m.channelIdx,
+          channel: m.channel,
+          bx: m.bx,
+          by: m.by,
+          bw: m.bw,
+          bh: m.bh,
+          data: raw,
+        })
+        this.parts.addCachedBytes(raw.byteLength)
+        return true
+      },
+      onReady: () => this.notifyDriveRasterReady(),
     })
   }
 
@@ -1021,7 +1152,7 @@ export class CellPackStore {
             areaUm2: Number((exactBest.cw * exactBest.ch).toFixed(4)),
             kind,
             hasCellKinds: hasKinds,
-            ...(rawAttr !== undefined ? { vtCode: decodeCellVtCode(rawAttr), driveCode: decodeCellDriveCode(rawAttr) } : {}),
+            ...(rawAttr !== undefined ? { vtCode: decodeCellVtCode(rawAttr), driveCode: decodeCellDriveCode(rawAttr), isClock: decodeCellIsClock(rawAttr) } : {}),
             moduleCellCount: tree?.subtreeCellCount ?? 0,
             moduleAreaUm2: tree?.subtreeAreaUm2 ?? 0,
           },
@@ -1049,7 +1180,7 @@ export class CellPackStore {
         areaUm2: Number((nearBest.cw * nearBest.ch).toFixed(4)),
         kind,
         hasCellKinds: hasKinds,
-        ...(nearAttr !== undefined ? { vtCode: decodeCellVtCode(nearAttr), driveCode: decodeCellDriveCode(nearAttr) } : {}),
+        ...(nearAttr !== undefined ? { vtCode: decodeCellVtCode(nearAttr), driveCode: decodeCellDriveCode(nearAttr), isClock: decodeCellIsClock(nearAttr) } : {}),
         moduleCellCount: tree?.subtreeCellCount ?? 0,
         moduleAreaUm2: tree?.subtreeAreaUm2 ?? 0,
       },
@@ -1171,7 +1302,7 @@ export class CellPackStore {
                 areaUm2: Number((cw * ch).toFixed(4)),
                 kind,
                 hasCellKinds: hasKinds,
-                ...(rawAttr !== undefined ? { vtCode: decodeCellVtCode(rawAttr), driveCode: decodeCellDriveCode(rawAttr) } : {}),
+                ...(rawAttr !== undefined ? { vtCode: decodeCellVtCode(rawAttr), driveCode: decodeCellDriveCode(rawAttr), isClock: decodeCellIsClock(rawAttr) } : {}),
                 moduleCellCount,
                 moduleAreaUm2,
               })
@@ -1403,7 +1534,7 @@ export class CellPackStore {
         areaUm2: Number((best.cw * best.ch).toFixed(4)),
         kind,
         hasCellKinds: hasKinds,
-        ...(bestAttr !== undefined ? { vtCode: decodeCellVtCode(bestAttr), driveCode: decodeCellDriveCode(bestAttr) } : {}),
+        ...(bestAttr !== undefined ? { vtCode: decodeCellVtCode(bestAttr), driveCode: decodeCellDriveCode(bestAttr), isClock: decodeCellIsClock(bestAttr) } : {}),
         moduleCellCount: tree?.subtreeCellCount ?? 0,
         moduleAreaUm2: tree?.subtreeAreaUm2 ?? 0,
       },
@@ -1496,6 +1627,10 @@ export async function loadCellPackStore(
   if (!signal?.aborted && fetchMultiSlices && store.hasVtRaster) {
     // Overlap tiny zoom-out Vth raster channels (<= 9 slices in part_0) cleanly
     store.ensureVtRaster(() => {})
+  }
+  if (!signal?.aborted && fetchMultiSlices && store.hasDriveRaster) {
+    // Overlap zoom-out Drive-Strength raster channels (<= 8 slices in part_0) cleanly
+    store.ensureDriveRaster(() => {})
   }
   return store
 }
