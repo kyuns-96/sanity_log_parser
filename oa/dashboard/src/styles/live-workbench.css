@@ -965,3 +965,72 @@
   /* Modes are in the tree tabs; the header report switcher is not repeated. */
   .ws-studio-workbench .ws-workbench-switcher { display: none; }
 }
+
+/* Decision-first layout: tree | evidence, one decision line on top of the evidence (no right panel). */
+@media (min-width: 1101px) {
+  .ws-studio-workbench .ws-workbench-columns.ws-studio-columns.ws-gca-layout,
+  .ws-studio-workbench-open .ws-main.ws-main-reviewing > .ws-studio-workbench > .ws-studio-columns.ws-gca-layout {
+    grid-template-columns: 340px minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto auto auto minmax(0, 1fr) auto minmax(240px, 40%);
+    grid-template-areas:
+      'tree ghead    ghead'
+      'tree decide   decide'
+      'tree gline    gline'
+      'tree sel      sel'
+      'tree tools    caption'
+      'tree logs     logs'
+      'tree docktabs docktabs'
+      'tree dock     dock';
+  }
+  .ws-gca-layout > .ws-workbench-detail > .ws-decide-slot { grid-area: decide; min-width: 0; }
+  .ws-gca-layout .ws-studio-evidence { border-right: 0; }
+  .ws-gca-layout .ws-selected-group-actions { display: flex; align-items: center; gap: 6px; }
+  /* AI-registration switch as one compact inline control in the group header */
+  .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice { margin: 0; padding: 0 4px; border: 0; background: none; box-shadow: none; }
+  .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice-main { display: flex; align-items: center; gap: 6px; padding: 0; }
+  .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice-copy p { display: none; }
+  .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice-copy strong { font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice-control { display: flex; align-items: center; gap: 4px; }
+  .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice-control > span { display: none; }
+  .ws-gca-layout .ws-decide-slot { flex: none; border-bottom: 1px solid var(--line); background: #f8fafc; }
+  .ws-gca-layout .ws-decide-slot > .ws-judgment-workspace, .ws-gca-layout .ws-decide-slot > .ws-rationale { padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
+  .ws-gca-layout .ws-decide-strip { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 5px 12px; }
+  .ws-gca-layout .ws-decide-strip > .badge, .ws-gca-layout .ws-decide-strip > [data-slot='badge'] { flex: none; }
+  .ws-gca-layout .ws-decide-reason { flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12.5px; color: var(--ink); }
+  .ws-gca-layout .ws-decide-actions { flex: none; display: flex; align-items: center; gap: 4px; }
+  .ws-gca-layout .ws-decide-actions kbd { margin-left: 4px; padding: 0 4px; border: 1px solid #ffffff66; border-radius: 3px; font-size: 10px; }
+  .ws-gca-layout .ws-decide-choice { min-width: 46px; font-weight: 700; }
+  .ws-gca-layout .ws-decide-pass { color: #047857; }
+  .ws-gca-layout .ws-decide-fail { color: #b91c1c; }
+  .ws-gca-layout .ws-decide-defer { color: #92400e; }
+  .ws-gca-layout .ws-decide-slot .ws-error, .ws-gca-layout .ws-decide-slot .ws-notice, .ws-gca-layout .ws-decide-slot .ws-rationale-warning { margin: 0 12px 6px; }
+  .ws-gca-layout .ws-decide-more { max-height: 46vh; overflow: auto; padding: 4px 14px 12px; border-top: 1px solid var(--line-soft); background: var(--surface); }
+  .ws-gca-layout .ws-decide-slot > .ws-rationale:not(.ws-decide-strip-host) { max-height: 46vh; overflow: auto; padding: 8px 14px 12px; }
+}
+@media (min-width: 1101px) {
+  /* Bulk actions live behind one header menu instead of a permanent button row. */
+  .ws-studio-workbench .ws-bulk-menu { position: relative; }
+  .ws-studio-workbench .ws-bulk-menu > summary { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 12.5px; cursor: pointer; list-style: none; background: var(--surface); }
+  .ws-studio-workbench .ws-bulk-menu > summary::after { content: '▾'; margin-left: 6px; font-size: 10px; color: var(--text-muted); }
+  .ws-studio-workbench .ws-bulk-menu[open] > .ws-bulk-review-bar { position: absolute; right: 0; top: 32px; z-index: 30; display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 230px; margin: 0; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 18px #0f172a22; }
+  .ws-studio-workbench .ws-bulk-menu .ws-bulk-review-bar button { justify-content: flex-start; }
+  /* Tree status cell: hollow ring = undecided with an AI suggestion (red FAIL / green PASS) */
+  .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i[data-ai] { background: transparent; border: 2px solid currentColor; opacity: 1; box-sizing: border-box; }
+  .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i[data-ai='FAIL'] { color: #dc2626; }
+  .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i[data-ai='PASS'] { color: #059669; }
+  .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i[data-ai='DEFER'] { color: #d97706; }
+  .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > em { display: none; }
+  /* New violations vs the previous ECO: red edge on the row */
+  .ws-gca-layout .ws-workbench-group-list div[data-diff] > button { box-shadow: inset 3px 0 0 #dc2626; }
+}
+@media (min-width: 1101px) {
+  .ws-gca-layout .ws-selected-group-actions .ws-evidence-choice > small { display: none; }
+  .ws-gca-layout .ws-decide-slot .ws-notice, .ws-gca-layout .ws-decide-slot .ws-error { display: flex; align-items: center; gap: 6px; min-height: 0; margin: 0 12px 5px; padding: 3px 8px; font-size: 12px; border-radius: 4px; }
+}
+@media (min-width: 1101px) {
+  /* Detail panel opened from the strip: the human form (reason + save) comes first. */
+  .ws-gca-layout .ws-decide-more:not([hidden]) { display: flex; flex-direction: column; gap: 8px; max-height: 36vh; }
+  .ws-gca-layout .ws-decide-more > form.ws-human-review { order: -1; display: flex; flex-direction: column; gap: 8px; padding: 6px 0 10px; border-bottom: 1px solid var(--line-soft); }
+  .ws-gca-layout .ws-decide-more .ws-human-review-actions.ws-studio-form-footer { position: sticky; bottom: -12px; z-index: 2; margin: 0; padding: 6px 0; background: var(--surface); box-shadow: 0 -6px 8px var(--surface); }
+  .ws-gca-layout .ws-decide-more .ws-studio-form-heading, .ws-gca-layout .ws-decide-more .ws-studio-memory-note { display: none; }
+}

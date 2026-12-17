@@ -18,9 +18,9 @@ function isTypingTarget(e: KeyboardEvent) {
 }
 
 export default function GroupRationale({ base, groupId, report, version, revision, eventId, editable, busy, selected,
-  onSave, onDirty, onError, onAccepted }: { base: string; groupId: string; report?: WorkspaceReport; version?: WorkspaceVersion; revision: number; eventId: string | null;
+  onSave, onDirty, onError, onAccepted, strip = false }: { base: string; groupId: string; report?: WorkspaceReport; version?: WorkspaceVersion; revision: number; eventId: string | null;
   editable: boolean; busy: boolean; selected: Set<string>; onSave: (body: Record<string, unknown>) => Promise<boolean>;
-  onDirty: (value: boolean) => void; onError: (value: unknown) => void; onAccepted?: () => void }) {
+  onDirty: (value: boolean) => void; onError: (value: unknown) => void; onAccepted?: () => void; strip?: boolean }) {
   const id = useId()
   const [data, setData] = useState<RationaleDetail | null>(null)
   const [editing, setEditing] = useState(false)
@@ -32,6 +32,7 @@ export default function GroupRationale({ base, groupId, report, version, revisio
   const [historyOffset, setHistoryOffset] = useState(0)
   const [showHistory, setShowHistory] = useState(false)
   const [moreSamples, setMoreSamples] = useState(false)
+  const [more, setMore] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
     const params = new URLSearchParams({ expected_revision: String(revision), offset: String(historyOffset), limit: '5' })
@@ -65,6 +66,22 @@ export default function GroupRationale({ base, groupId, report, version, revisio
   async function save(reviewed: boolean) {
     const saved = await onSave({ action: 'SAVE', content: { reason, ...(summary.trim() ? { summary: summary.trim() } : {}), evidence_ids: evidence, reference_groups: references }, reason: change, reviewed })
     if (saved) setEditing(false)
+  }
+  if (strip && !editing) {
+    const line = row?.content.summary || row?.content.reason || ''
+    return <section className="ws-rationale ws-decide-strip-host" aria-label="그룹별 분류 근거" data-rationale-state={data.status}>
+      <div className="ws-decide-strip">
+        <Badge variant="outline" className={`ws-rationale-state ws-rationale-${data.status.toLowerCase()}`}>{rationaleLabels[data.status]}</Badge>
+        <p className="ws-decide-reason" title={row?.content.reason || ''}>{line || '아직 분류 근거가 없습니다. 공통 패턴과 구분 기준을 작성하세요.'}</p>
+        <div className="ws-decide-actions">
+          {editable && row && data.status !== 'CONFIRMED' && <Button size="sm" disabled={!canAccept} onClick={() => void accept()} title="근거를 채택하고 다음 미검토 그룹으로 이동 (A)"><Check size={14} />채택 · 다음<kbd aria-hidden="true">A</kbd></Button>}
+          {editable && <Button size="sm" variant="ghost" disabled={busy} onClick={edit}><Pencil size={14} />{row ? '수정' : '작성'}</Button>}
+          {row && <Button size="sm" variant="ghost" aria-expanded={more} aria-label={`상세 분류 근거 ${more ? '접기' : '보기'}`} onClick={() => setMore(value => !value)}>{more ? '접기' : '상세'}</Button>}
+        </div>
+      </div>
+      {(data.status === 'STALE' || (row && data.samples.length !== row.content.evidence_ids.length)) && <p className="ws-rationale-warning">{data.status === 'STALE' ? '그룹 구성 또는 이름이 변경되었습니다. 분류 근거를 재검토하세요.' : '대표 로그가 다른 그룹으로 이동했습니다. 근거와 대표 로그를 갱신하세요.'}</p>}
+      {more && row && <div className="ws-decide-more"><p className="ws-rationale-text">{row.content.reason}</p><div className="ws-rationale-meta ws-studio-meta-row"><span>{sources[row.source] || row.source}</span>{row.reviewed_by && <span><Check size={12} />{row.reviewed_by.name} 확인</span>}</div></div>}
+    </section>
   }
   return <section className="ws-rationale ws-studio-rationale" aria-label="그룹별 분류 근거" data-rationale-state={data.status}>
     <div className="ws-rationale-heading ws-studio-panel-heading"><div><h3><GitBranch size={17} />분류 근거</h3></div><Badge variant="outline" className={`ws-rationale-state ws-rationale-${data.status.toLowerCase()}`}>{rationaleLabels[data.status]}</Badge></div>
