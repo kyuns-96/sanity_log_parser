@@ -262,6 +262,10 @@
       "tier": 0,
       "hint": "영역 STD Utilization 측정"
     },
+    "util.edit_probe": {
+      "tier": 0,
+      "hint": "영역 직교 다각형 편집"
+    },
     "util.clear_probes": {
       "tier": 0,
       "hint": "영역 STD Utilization 초기화"

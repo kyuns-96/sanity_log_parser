@@ -5,6 +5,7 @@ import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import { resolveVersionStage } from '../designSteps'
 import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost } from './engineTypesAndMatchers'
+import { countCornerVertices, hasRoiSplitVertices } from '../utilProbePolygon'
 
 /* -------------------------------------------------------------------------- */
 /* Compact Context Digest (Phase 2 LLM Input Contract, ~3–8 KB)               */
@@ -310,6 +311,9 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
           id: p.id,
           label: p.label,
           shape: p.shape,
+          vertex_count: p.points.length,
+          corner_count: countCornerVertices(p.points),
+          has_split_vertices: hasRoiSplitVertices(p.points),
           effective_util_pct: res && res.effectiveUtilPct !== null ? Number(res.effectiveUtilPct.toFixed(1)) : null,
           gross_util_pct: res && res.grossUtilPct !== null ? Number(res.grossUtilPct.toFixed(1)) : null,
         }

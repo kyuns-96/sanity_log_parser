@@ -1211,6 +1211,63 @@ export function validateViewCategoryAction(
       }
     }
 
+    case 'util.edit_probe': {
+      const VALID_OPS = new Set(['insert_vertex', 'remove_vertex', 'carve_corner', 'reset_rect', 'move_edge', 'move_vertex'])
+      if (typeof raw.op !== 'string' || !VALID_OPS.has(raw.op)) {
+        return { ok: false, errors: ["util.edit_probe requires op: 'insert_vertex' | 'remove_vertex' | 'carve_corner' | 'reset_rect' | 'move_edge' | 'move_vertex'."] }
+      }
+      const op = raw.op as 'insert_vertex' | 'remove_vertex' | 'carve_corner' | 'reset_rect' | 'move_edge' | 'move_vertex'
+      const probeId = asNonEmptyString(raw.probeId, 120)
+      const rawIdx = asFiniteNumber(raw.index)
+      const validIdx = rawIdx !== undefined && rawIdx >= 0 && rawIdx <= 500 ? Math.round(rawIdx) : undefined
+      const rawEdge = asFiniteNumber(raw.edgeIndex)
+      const edgeIndex = rawEdge !== undefined && rawEdge >= 0 && rawEdge <= 256 ? Math.round(rawEdge) : undefined
+      const rawVert = asFiniteNumber(raw.vertexIndex)
+      const vertexIndex = rawVert !== undefined && rawVert >= 0 && rawVert <= 256 ? Math.round(rawVert) : undefined
+      const x = asFiniteNumber(raw.x)
+      const y = asFiniteNumber(raw.y)
+      const coord = asFiniteNumber(raw.coord)
+      const CORNER_MAP: Record<string, 'nw' | 'ne' | 'se' | 'sw'> = {
+        nw: 'nw', ne: 'ne', se: 'se', sw: 'sw',
+        top_left: 'nw', top_right: 'ne', bottom_right: 'se', bottom_left: 'sw',
+      }
+      const corner = typeof raw.corner === 'string' ? CORNER_MAP[raw.corner.toLowerCase()] : undefined
+      const rawFrac = asFiniteNumber(raw.fraction)
+      const fraction = rawFrac !== undefined ? Math.max(0.1, Math.min(0.45, rawFrac)) : undefined
+      if (op === 'insert_vertex' && edgeIndex === undefined) {
+        return { ok: false, errors: ['util.edit_probe insert_vertex requires edgeIndex.'] }
+      }
+      if (op === 'remove_vertex' && vertexIndex === undefined) {
+        return { ok: false, errors: ['util.edit_probe remove_vertex requires vertexIndex.'] }
+      }
+      if (op === 'carve_corner' && !corner) {
+        return { ok: false, errors: ["util.edit_probe carve_corner requires corner: 'nw' | 'ne' | 'se' | 'sw'."] }
+      }
+      if (op === 'move_edge' && (edgeIndex === undefined || coord === undefined)) {
+        return { ok: false, errors: ['util.edit_probe move_edge requires edgeIndex and coord.'] }
+      }
+      if (op === 'move_vertex' && (vertexIndex === undefined || x === undefined || y === undefined)) {
+        return { ok: false, errors: ['util.edit_probe move_vertex requires vertexIndex, x, and y.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          op,
+          ...(probeId ? { probeId } : {}),
+          ...(validIdx !== undefined ? { index: validIdx } : {}),
+          ...(edgeIndex !== undefined ? { edgeIndex } : {}),
+          ...(vertexIndex !== undefined ? { vertexIndex } : {}),
+          ...(x !== undefined ? { x: Number(x.toFixed(2)) } : {}),
+          ...(y !== undefined ? { y: Number(y.toFixed(2)) } : {}),
+          ...(coord !== undefined ? { coord: Number(coord.toFixed(2)) } : {}),
+          ...(corner ? { corner } : {}),
+          ...(fraction !== undefined ? { fraction: Number(fraction.toFixed(3)) } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'util.clear_probes': {
       const probeId = asNonEmptyString(raw.probeId, 120)
       const idx = asFiniteNumber(raw.index)
@@ -1263,15 +1320,11 @@ export function validateViewCategoryAction(
       if (typeof raw.tool !== 'string' || !VALID_TOOLS.has(raw.tool as CanvasTool)) {
         return { ok: false, errors: ["tool.set requires tool: 'inspect' | 'ruler' | 'util' | 'pin' | 'sandbox'."] }
       }
-      const shape = raw.shape === 'rect' || raw.shape === 'polygon' ? raw.shape : undefined
-      const orthoSnap = asBoolean(raw.orthoSnap)
       return {
         ok: true,
         value: {
           type,
           tool: raw.tool as CanvasTool,
-          ...(shape ? { shape } : {}),
-          ...(orthoSnap !== undefined ? { orthoSnap } : {}),
         },
         errors: [],
       }

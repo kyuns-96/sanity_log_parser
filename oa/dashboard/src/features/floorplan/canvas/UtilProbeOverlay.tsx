@@ -1,5 +1,6 @@
-import { useMemo, useState, useSyncExternalStore, type MouseEvent, type MutableRefObject } from 'react'
-import { ChevronDown, ChevronUp, Crosshair, Layers, Trash2, X } from 'lucide-react'
+import { useEffect, useMemo, useState, useSyncExternalStore, type MouseEvent, type MutableRefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { ChevronDown, ChevronUp, Crosshair, Layers, Plus, Scissors, Square, Trash2, X } from 'lucide-react'
 import {
   computeRegionStdUtilization,
   pointsBbox,
@@ -14,6 +15,23 @@ import {
   rectToPolygon,
   type BoundResizeHandle,
 } from '../boundCommands'
+import {
+  ROI_CORNER_LABELS,
+  carveRoiCornerNotch,
+  countCornerVertices,
+  ensureCcwRoi,
+  findSuggestedRoiCarveCorner,
+  hasRoiSplitVertices,
+  insertRoiEdgeVertex,
+  isCollinearVertex,
+  isEditableRectilinearPolygonRoi,
+  isPlainRectRoi,
+  isRectilinearRoiPolygon,
+  isReflexVertex,
+  removeRoiVertex,
+  resetRoiToRect,
+  type RoiCornerKey,
+} from '../utilProbePolygon'
 import type { CellPackStore } from '../cellPack'
 import type { CanvasTool, DragState } from './types'
 import { formatUm } from './helpers'
@@ -26,7 +44,6 @@ export interface UtilProbeTransformDraft {
 
 export interface UtilDraftSnapshot {
   rectDraft: [number, number, number, number] | null
-  polyCursor: [number, number] | null
   transformDraft: UtilProbeTransformDraft | null
 }
 
@@ -34,14 +51,12 @@ export interface UtilDraftStore {
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => UtilDraftSnapshot
   setRectDraft: (next: [number, number, number, number] | null) => void
-  setPolyCursor: (next: [number, number] | null) => void
   setTransformDraft: (next: UtilProbeTransformDraft | null) => void
   clearLiveDrafts: () => void
 }
 
 const EMPTY_UTIL_DRAFT_SNAPSHOT: UtilDraftSnapshot = {
   rectDraft: null,
-  polyCursor: null,
   transformDraft: null,
 }
 
@@ -66,11 +81,6 @@ export function createUtilDraftStore(): UtilDraftStore {
       ) return
       emit({ ...snap, rectDraft: next })
     },
-    setPolyCursor: next => {
-      const prev = snap.polyCursor
-      if (prev === next || (prev && next && prev[0] === next[0] && prev[1] === next[1])) return
-      emit({ ...snap, polyCursor: next })
-    },
     setTransformDraft: next => {
       const prev = snap.transformDraft
       if (
@@ -86,7 +96,7 @@ export function createUtilDraftStore(): UtilDraftStore {
       emit({ ...snap, transformDraft: next })
     },
     clearLiveDrafts: () => {
-      if (!snap.rectDraft && !snap.polyCursor && !snap.transformDraft) return
+      if (!snap.rectDraft && !snap.transformDraft) return
       emit(EMPTY_UTIL_DRAFT_SNAPSHOT)
     },
   }
@@ -96,9 +106,24 @@ const NOOP_UTIL_DRAFT_STORE: UtilDraftStore = {
   subscribe: () => () => {},
   getSnapshot: () => EMPTY_UTIL_DRAFT_SNAPSHOT,
   setRectDraft: () => {},
-  setPolyCursor: () => {},
   setTransformDraft: () => {},
   clearLiveDrafts: () => {},
+}
+
+interface RoiContextMenuState {
+  x: number
+  y: number
+  probeId: string
+  kind: 'edge' | 'vertex' | 'badge'
+  edgeIndex?: number
+  vertexIndex?: number
+  clickUmX?: number
+  clickUmY?: number
+  suggestedCorner?: RoiCornerKey | null
+  isCollinear?: boolean
+  canRemoveVertex?: boolean
+  isPolygon: boolean
+  isRectilinear: boolean
 }
 
 export interface UtilProbeOverlayProps {
@@ -108,12 +133,12 @@ export interface UtilProbeOverlayProps {
   utilProbeResults: Map<string, RegionStdUtilResult>
   selectedUtilProbeId: string | null
   onSelectUtilProbe: (id: string | null) => void
+  onUpdateUtilProbePoints: (probeId: string, points: [number, number][]) => void
   onDeleteUtilProbe: (id: string) => void
   onClearUtilProbes: () => void
   onFocusBbox: (bbox: [number, number, number, number]) => void
   onInspectInstanceFromProbe?: (path: string) => void
   utilDraftStore?: UtilDraftStore
-  utilPolyDraft: [number, number][]
   instanceUtilResult: InstanceStdUtilResult | null
   instanceUtilColor?: string
   selectedInstanceClusterId?: number | null
@@ -178,12 +203,12 @@ export function UtilProbeOverlay({
   utilProbeResults,
   selectedUtilProbeId,
   onSelectUtilProbe,
+  onUpdateUtilProbePoints,
   onDeleteUtilProbe,
   onClearUtilProbes,
   onFocusBbox,
   onInspectInstanceFromProbe,
   utilDraftStore = NOOP_UTIL_DRAFT_STORE,
-  utilPolyDraft,
   instanceUtilResult,
   instanceUtilColor = '#0284c7',
   selectedInstanceClusterId,
@@ -196,7 +221,7 @@ export function UtilProbeOverlay({
   vbY,
   vbW,
   vbH,
-  k,
+  k: _k,
   px,
   screen,
   spaceRef,
@@ -206,18 +231,41 @@ export function UtilProbeOverlay({
   topInset = 0,
 }: UtilProbeOverlayProps) {
   const [panelCollapsed, setPanelCollapsed] = useState(false)
+  const [contextMenu, setContextMenu] = useState<RoiContextMenuState | null>(null)
   const {
     rectDraft: utilRectDraft,
-    polyCursor: utilPolyCursor,
     transformDraft: utilTransformDraft,
   } = useSyncExternalStore(utilDraftStore.subscribe, utilDraftStore.getSnapshot)
+
+  useEffect(() => {
+    if (!contextMenu) return
+    const onDown = (e: globalThis.MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('.fp-util-ctx-menu')) return
+      setContextMenu(null)
+    }
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null)
+    }
+    const close = () => setContextMenu(null)
+    window.addEventListener('mousedown', onDown, true)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('mousedown', onDown, true)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [contextMenu])
 
   const visibleProbes = useMemo(
     () => utilProbes.filter(p => p.visible !== false),
     [utilProbes],
   )
 
-  // Live preview STD Util while dragging a new Rect or closing a Polygon (>= 3 vertices)
+  // Live preview STD Util while dragging a new Rect
   const liveRectPreview = useMemo(() => {
     if (!utilRectDraft || !stdUtilContext) return null
     const [x0, y0, x1, y1] = utilRectDraft
@@ -227,16 +275,6 @@ export function UtilProbeOverlay({
       computePeak: false,
     })
   }, [utilRectDraft, stdUtilContext])
-
-  const livePolyPreview = useMemo(() => {
-    if (!stdUtilContext || utilPolyDraft.length < 2) return null
-    const pts = utilPolyCursor ? [...utilPolyDraft, utilPolyCursor] : utilPolyDraft
-    if (pts.length < 3) return null
-    return computeRegionStdUtilization(stdUtilContext, [pts], {
-      topN: 0,
-      computePeak: false,
-    })
-  }, [utilPolyDraft, utilPolyCursor, stdUtilContext])
 
   const liveTransformPreview = useMemo(() => {
     if (!utilTransformDraft || !stdUtilContext) return null
@@ -264,18 +302,84 @@ export function UtilProbeOverlay({
   const hasAnySvg =
     visibleProbes.length > 0
     || Boolean(utilRectDraft)
-    || utilPolyDraft.length > 0
     || hasInstanceClusters
     || hasInstanceOutliers
 
   if (!hasAnySvg) return null
 
-  const allowInteract = !isOffscreenCapture && (tool === 'inspect' || tool === 'util') && utilPolyDraft.length === 0
-  const closeSnapDistUm = 12 * k
-  const canClosePoly =
-    utilPolyDraft.length >= 3
-    && utilPolyCursor !== null
-    && Math.hypot(utilPolyCursor[0] - utilPolyDraft[0][0], utilPolyCursor[1] - utilPolyDraft[0][1]) <= closeSnapDistUm
+  const allowInteract = !isOffscreenCapture && (tool === 'inspect' || tool === 'util')
+
+  const openEdgeContextMenu = (e: MouseEvent<SVGElement>, probe: UtilProbeRegion, pts: [number, number][], edgeIndex: number) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!allowInteract) return
+    onSelectUtilProbe(probe.id)
+    const [ux, uy] = clientToUm(e.clientX, e.clientY)
+    const isRectilinear = isRectilinearRoiPolygon(pts)
+    const isPolygon = !isPlainRectRoi(pts)
+    const suggestedCorner = isRectilinear ? findSuggestedRoiCarveCorner(pts, ux, uy) : null
+    const menuW = 228
+    const menuH = 168
+    const x = Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX))
+    const y = Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY))
+    setContextMenu({
+      x,
+      y,
+      probeId: probe.id,
+      kind: 'edge',
+      edgeIndex,
+      clickUmX: ux,
+      clickUmY: uy,
+      suggestedCorner,
+      isPolygon,
+      isRectilinear,
+    })
+  }
+
+  const openVertexContextMenu = (e: MouseEvent<SVGElement>, probe: UtilProbeRegion, pts: [number, number][], vertexIndex: number) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!allowInteract) return
+    onSelectUtilProbe(probe.id)
+    const isRectilinear = isRectilinearRoiPolygon(pts)
+    const collinear = isRectilinear && isCollinearVertex(pts, vertexIndex)
+    const canRemove = isRectilinear && (collinear || countCornerVertices(pts) > 4)
+    const isPolygon = !isPlainRectRoi(pts)
+    const menuW = 216
+    const menuH = 148
+    const x = Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX))
+    const y = Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY))
+    setContextMenu({
+      x,
+      y,
+      probeId: probe.id,
+      kind: 'vertex',
+      vertexIndex,
+      isCollinear: collinear,
+      canRemoveVertex: canRemove,
+      isPolygon,
+      isRectilinear,
+    })
+  }
+
+  const openBadgeContextMenu = (e: MouseEvent<SVGElement>, probe: UtilProbeRegion, pts: [number, number][]) => {
+    e.preventDefault()
+    e.stopPropagation()
+    if (!allowInteract) return
+    onSelectUtilProbe(probe.id)
+    const menuW = 196
+    const menuH = 96
+    const x = Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX))
+    const y = Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY))
+    setContextMenu({
+      x,
+      y,
+      probeId: probe.id,
+      kind: 'badge',
+      isPolygon: !isPlainRectRoi(pts),
+      isRectilinear: isRectilinearRoiPolygon(pts),
+    })
+  }
 
   const includedClusters = instanceUtilResult
     ? (instanceUtilResult.options.includeOutliers
@@ -407,14 +511,18 @@ export function UtilProbeOverlay({
         {/* 2. Pinned User ROI Utilization Probes */}
         {visibleProbes.map(probe => {
           const isTransforming = utilTransformDraft?.probeId === probe.id
-          const pts = isTransforming && utilTransformDraft ? utilTransformDraft.points : probe.points
-          if (pts.length < 3) return null
+          const rawPts = isTransforming && utilTransformDraft ? utilTransformDraft.points : probe.points
+          if (rawPts.length < 3) return null
+          const isRectilinear = isRectilinearRoiPolygon(rawPts)
+          const pts = isRectilinear ? ensureCcwRoi(rawPts) : rawPts
           const isSelected = activeProbe?.id === probe.id
           const res = isTransforming && liveTransformPreview ? liveTransformPreview : utilProbeResults.get(probe.id)
           const [bx0, by0, bx1, by1] = pointsBbox(pts)
-          const rect = isAxisAlignedRect(pts)
+          const plainRect = isPlainRectRoi(pts) ? isAxisAlignedRect(pts) : null
+          const isPolyEdit = isEditableRectilinearPolygonRoi(pts)
           const ptsStr = pts.map(([x, y]) => `${x},${-y}`).join(' ')
-          const showHandles = allowInteract && isSelected && rect !== null
+          const showRectHandles = allowInteract && isSelected && plainRect !== null
+          const showPolyHandles = allowInteract && isSelected && isPolyEdit
 
           const effLabel = res ? fmtPct(res.effectiveUtilPct) : '…'
           const grossLabel = res && res.grossUtilPct !== null && res.effectiveUtilPct !== null && Math.abs(res.effectiveUtilPct - res.grossUtilPct) >= 0.5
@@ -424,9 +532,16 @@ export function UtilProbeOverlay({
           const badgeW = Math.max(92, badgeText.length * 6.4 + 14)
 
           const startMove = (e: MouseEvent<SVGElement>) => {
-            if (!allowInteract || e.button !== 0 || spaceRef.current) return
+            if (!allowInteract || spaceRef.current) return
+            if (e.button === 2) {
+              e.preventDefault()
+              e.stopPropagation()
+              return
+            }
+            if (e.button !== 0) return
             e.preventDefault()
             e.stopPropagation()
+            setContextMenu(null)
             onSelectUtilProbe(probe.id)
             const [ux, uy] = clientToUm(e.clientX, e.clientY)
             stopArrowPan()
@@ -435,7 +550,7 @@ export function UtilProbeOverlay({
               probeId: probe.id,
               startUmX: ux,
               startUmY: uy,
-              origPoints: probe.points.map(([x, y]) => [x, y] as [number, number]),
+              origPoints: pts.map(([x, y]) => [x, y] as [number, number]),
               moved: false,
             })
           }
@@ -452,19 +567,111 @@ export function UtilProbeOverlay({
                 strokeDasharray={`${px(6)} ${px(3)}`}
                 pointerEvents="none"
               />
-              {allowInteract && (
-                <polygon
-                  points={ptsStr}
-                  fill="none"
-                  stroke="transparent"
-                  strokeWidth={px(12)}
-                  pointerEvents="stroke"
-                  style={{ cursor: 'move' }}
-                  onMouseDown={startMove}
-                />
-              )}
 
-              {/* Corner badge anchored at top-left of probe */}
+              {/* Per-edge interactive hit targets (Right-click any edge to add vertex / carve L-corner; drag split edges in polygon mode) */}
+              {allowInteract && pts.map((a, ei) => {
+                const b = pts[(ei + 1) % pts.length]
+                const isVert = Math.abs(a[0] - b[0]) <= Math.abs(a[1] - b[1])
+                const canDragEdge = showPolyHandles && isRectilinear
+                const edgeLenUm = Math.hypot(b[0] - a[0], b[1] - a[1])
+                const midX = (a[0] + b[0]) * 0.5
+                const midY = (a[1] + b[1]) * 0.5
+                return (
+                  <g key={`edge-${ei}`}>
+                    <line
+                      x1={a[0]}
+                      y1={-a[1]}
+                      x2={b[0]}
+                      y2={-b[1]}
+                      stroke="transparent"
+                      strokeWidth={px(12)}
+                      pointerEvents="stroke"
+                      data-util-edge={ei}
+                      style={{ cursor: canDragEdge ? (isVert ? 'ew-resize' : 'ns-resize') : 'move' }}
+                      onMouseDown={e => {
+                        if (!allowInteract || spaceRef.current) return
+                        if (e.button === 2) {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          return
+                        }
+                        if (e.button !== 0) return
+                        if (canDragEdge) {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setContextMenu(null)
+                          onSelectUtilProbe(probe.id)
+                          stopArrowPan()
+                          setCanvasDrag({
+                            kind: 'util-poly-edge',
+                            probeId: probe.id,
+                            edgeIndex: ei,
+                            origPoints: pts.map(([x, y]) => [x, y] as [number, number]),
+                            isVert,
+                            origCoord: isVert ? a[0] : a[1],
+                            moved: false,
+                          })
+                        } else {
+                          startMove(e)
+                        }
+                      }}
+                      onContextMenu={e => openEdgeContextMenu(e, probe, pts, ei)}
+                    >
+                      <title>
+                        {canDragEdge
+                          ? '변 드래그: 90° 직교 이동 · 변 우클릭: 꼭짓점 추가 / L자 깎기'
+                          : '드래그: 영역 이동 · 변 우클릭: 꼭짓점 추가 (변 분할) / L자 깎기'}
+                      </title>
+                    </line>
+                    {canDragEdge && edgeLenUm >= px(20) && (
+                      <g
+                        transform={screen(midX, -midY)}
+                        pointerEvents="all"
+                        data-util-edge-handle={ei}
+                        style={{ cursor: isVert ? 'ew-resize' : 'ns-resize' }}
+                        onMouseDown={e => {
+                          if (!allowInteract || spaceRef.current) return
+                          if (e.button === 2) {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            return
+                          }
+                          if (e.button !== 0) return
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setContextMenu(null)
+                          onSelectUtilProbe(probe.id)
+                          stopArrowPan()
+                          setCanvasDrag({
+                            kind: 'util-poly-edge',
+                            probeId: probe.id,
+                            edgeIndex: ei,
+                            origPoints: pts.map(([x, y]) => [x, y] as [number, number]),
+                            isVert,
+                            origCoord: isVert ? a[0] : a[1],
+                            moved: false,
+                          })
+                        }}
+                        onContextMenu={e => openEdgeContextMenu(e, probe, pts, ei)}
+                      >
+                        <rect x={-9} y={-9} width={18} height={18} fill="transparent" />
+                        <rect
+                          x={isVert ? -2.5 : -7}
+                          y={isVert ? -7 : -2.5}
+                          width={isVert ? 5 : 14}
+                          height={isVert ? 14 : 5}
+                          rx={2.5}
+                          fill={isDarkTheme ? '#0f172a' : '#ffffff'}
+                          stroke={probe.color}
+                          strokeWidth={1.5}
+                        />
+                      </g>
+                    )}
+                  </g>
+                )
+              })}
+
+              {/* Corner badge anchored at top-left of probe (always moves the whole ROI) */}
               <g transform={screen(bx0, -by1)} pointerEvents={allowInteract ? 'all' : 'none'}>
                 <rect
                   x={0}
@@ -477,6 +684,7 @@ export function UtilProbeOverlay({
                   strokeWidth={isSelected ? 1.6 : 1.15}
                   style={allowInteract ? { cursor: 'move' } : undefined}
                   onMouseDown={startMove}
+                  onContextMenu={e => openBadgeContextMenu(e, probe, pts)}
                 />
                 <text
                   x={7}
@@ -499,9 +707,9 @@ export function UtilProbeOverlay({
                 </g>
               )}
 
-              {/* 8 resize handles for selected rectangular probe */}
-              {showHandles && rect && (() => {
-                const [rx0, ry0, rx1, ry1] = rect
+              {/* 8 resize handles for selected plain rectangular probe */}
+              {showRectHandles && plainRect && (() => {
+                const [rx0, ry0, rx1, ry1] = plainRect
                 const rmx = (rx0 + rx1) * 0.5
                 const rmy = (ry0 + ry1) * 0.5
                 const handles: { key: BoundResizeHandle; hx: number; hy: number }[] = [
@@ -524,18 +732,25 @@ export function UtilProbeOverlay({
                         style={{ cursor: HANDLE_CURSORS[h.key] }}
                         data-util-handle={h.key}
                         onMouseDown={e => {
+                          if (e.button === 2) {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            return
+                          }
                           if (e.button !== 0 || spaceRef.current) return
                           e.preventDefault()
                           e.stopPropagation()
+                          setContextMenu(null)
                           stopArrowPan()
                           setCanvasDrag({
                             kind: 'util-resize',
                             probeId: probe.id,
                             handle: h.key,
-                            origBbox: rect,
+                            origBbox: plainRect,
                             moved: false,
                           })
                         }}
+                        onContextMenu={e => openBadgeContextMenu(e, probe, pts)}
                       >
                         <rect x={-9} y={-9} width={18} height={18} fill="transparent" />
                         <rect
@@ -553,6 +768,81 @@ export function UtilProbeOverlay({
                   </g>
                 )
               })()}
+
+              {/* Rectilinear polygon vertex handles (TOP Planning style: split diamond + draggable 90° corners/notches) */}
+              {showPolyHandles && (
+                <g className="fp-ubound-interactive-only">
+                  {pts.map(([vx, vy], vi) => {
+                    const collinear = isCollinearVertex(pts, vi)
+                    const reflex = !collinear && isReflexVertex(pts, vi)
+                    return (
+                      <g
+                        key={`v-${vi}`}
+                        transform={screen(vx, -vy)}
+                        pointerEvents="all"
+                        data-util-vertex={vi}
+                        data-util-vertex-split={collinear ? '1' : '0'}
+                        data-util-vertex-notch={reflex ? '1' : '0'}
+                        style={{ cursor: collinear ? 'context-menu' : 'move' }}
+                        onMouseDown={e => {
+                          if (e.button === 2) {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            return
+                          }
+                          if (collinear || e.button !== 0 || spaceRef.current) return
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setContextMenu(null)
+                          onSelectUtilProbe(probe.id)
+                          stopArrowPan()
+                          setCanvasDrag({
+                            kind: 'util-poly-vertex',
+                            probeId: probe.id,
+                            vertexIndex: vi,
+                            origPoints: pts.map(([x, y]) => [x, y] as [number, number]),
+                            origX: vx,
+                            origY: vy,
+                            moved: false,
+                          })
+                        }}
+                        onContextMenu={e => openVertexContextMenu(e, probe, pts, vi)}
+                      >
+                        <title>
+                          {collinear
+                            ? '분할 꼭짓점 — 양쪽 변을 드래그해 L자/계단형 조정 · 우클릭 제거'
+                            : '코너 꼭짓점 — 드래그해 인접 변 동시 조정 · 우클릭 제거'}
+                        </title>
+                        <rect x={-9} y={-9} width={18} height={18} fill="transparent" />
+                        {collinear ? (
+                          <rect
+                            x={-4}
+                            y={-4}
+                            width={8}
+                            height={8}
+                            rx={1}
+                            transform="rotate(45)"
+                            fill="#f59e0b"
+                            stroke={isDarkTheme ? '#0f172a' : '#ffffff'}
+                            strokeWidth={1.5}
+                          />
+                        ) : (
+                          <rect
+                            x={-4}
+                            y={-4}
+                            width={8}
+                            height={8}
+                            rx={reflex ? 4 : 1.5}
+                            fill={reflex ? '#f59e0b' : (isDarkTheme ? '#0f172a' : '#ffffff')}
+                            stroke={reflex ? '#ffffff' : probe.color}
+                            strokeWidth={1.6}
+                          />
+                        )}
+                      </g>
+                    )
+                  })}
+                </g>
+              )}
             </g>
           )
         })}
@@ -582,74 +872,6 @@ export function UtilProbeOverlay({
               />
               <g transform={screen(dx0, -dy1)}>
                 <rect x={0} y={-23} width={lblW} height={19} rx={4} fill="#0f172a" stroke="#06b6d4" strokeWidth={1.2} />
-                <text x={7} y={-10} className="fp-util-badge-txt" fill="#cffafe">
-                  {lbl}
-                </text>
-              </g>
-            </g>
-          )
-        })()}
-
-        {/* 4. Live Polygon Draw Draft */}
-        {utilPolyDraft.length > 0 && (() => {
-          const previewPts = utilPolyCursor ? [...utilPolyDraft, utilPolyCursor] : utilPolyDraft
-          const polyStr = previewPts.map(([x, y]) => `${x},${-y}`).join(' ')
-          const fixedStr = utilPolyDraft.map(([x, y]) => `${x},${-y}`).join(' ')
-          const [bx0, , , by1] = pointsBbox(previewPts)
-          const utilTxt = livePolyPreview
-            ? ` · STD ${fmtPct(livePolyPreview.effectiveUtilPct)}${livePolyPreview.grossUtilPct !== null ? ` (Gross ${livePolyPreview.grossUtilPct.toFixed(1)}%)` : ''}`
-            : ''
-          const lbl = `다각형 ${utilPolyDraft.length}점${utilTxt}${canClosePoly ? ' · 클릭하여 완료' : ''}`
-          const lblW = Math.max(118, lbl.length * 6.5 + 14)
-          return (
-            <g pointerEvents="none" className="fp-ubound-interactive-only">
-              {previewPts.length >= 3 && (
-                <polygon
-                  points={polyStr}
-                  fill="#06b6d4"
-                  fillOpacity={0.14}
-                  stroke="#06b6d4"
-                  strokeWidth={px(1.5)}
-                  strokeDasharray={`${px(4)} ${px(4)}`}
-                  strokeOpacity={0.65}
-                />
-              )}
-              {utilPolyDraft.length >= 2 && (
-                <polyline
-                  points={fixedStr}
-                  fill="none"
-                  stroke="#06b6d4"
-                  strokeWidth={px(2.2)}
-                />
-              )}
-              {utilPolyCursor && (
-                <line
-                  x1={utilPolyDraft[utilPolyDraft.length - 1][0]}
-                  y1={-utilPolyDraft[utilPolyDraft.length - 1][1]}
-                  x2={canClosePoly ? utilPolyDraft[0][0] : utilPolyCursor[0]}
-                  y2={-(canClosePoly ? utilPolyDraft[0][1] : utilPolyCursor[1])}
-                  stroke={canClosePoly ? '#10b981' : '#06b6d4'}
-                  strokeWidth={px(1.8)}
-                  strokeDasharray={`${px(5)} ${px(3)}`}
-                />
-              )}
-              {utilPolyDraft.map(([vx, vy], idx) => (
-                <g key={`v-${idx}`} transform={screen(vx, -vy)}>
-                  {idx === 0 && canClosePoly && (
-                    <circle cx={0} cy={0} r={9} fill="rgba(16, 185, 129, 0.25)" stroke="#10b981" strokeWidth={1.8} />
-                  )}
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={idx === 0 ? 4.5 : 3.5}
-                    fill={idx === 0 && canClosePoly ? '#10b981' : '#ffffff'}
-                    stroke="#06b6d4"
-                    strokeWidth={1.6}
-                  />
-                </g>
-              ))}
-              <g transform={screen(bx0, -by1)}>
-                <rect x={0} y={-23} width={lblW} height={19} rx={4} fill="#0f172a" stroke={canClosePoly ? '#10b981' : '#06b6d4'} strokeWidth={1.2} />
                 <text x={7} y={-10} className="fp-util-badge-txt" fill="#cffafe">
                   {lbl}
                 </text>
@@ -801,9 +1023,17 @@ export function UtilProbeOverlay({
                   <span><UtilTermTip termKey="placeable">Placeable</UtilTermTip> <b>{fmtArea(r.placeableAreaUm2)}</b></span>
                   <span><UtilTermTip termKey="grossArea">Gross</UtilTermTip> <b>{fmtArea(r.inDieAreaUm2)}</b></span>
                   <span>
-                    {activeProbe.shape === 'polygon' ? `다각형 ${activeProbe.points.length}점` : `${formatUm(bx1 - bx0)}×${formatUm(by1 - by0)}µm`}
+                    {!isPlainRectRoi(activeProbe.points)
+                      ? `직교 ${countCornerVertices(activeProbe.points)}코너`
+                      : `${formatUm(bx1 - bx0)}×${formatUm(by1 - by0)}µm`}
                   </span>
                 </div>
+
+                {hasRoiSplitVertices(activeProbe.points) && (
+                  <div className="fp-util-split-hint">
+                    분할된 변을 드래그해 L자·계단형으로 조정하세요
+                  </div>
+                )}
 
                 {(r.blockedAreaUm2 > 0.5 || r.softBlockageAreaUm2 > 0.5) && (
                   <div className="fp-util-excl-note">
@@ -845,6 +1075,110 @@ export function UtilProbeOverlay({
           })()}
         </div>
       )}
+
+      {/* Right-click Context Menu for TOP-Planning-style ROI Edge/Vertex Editing */}
+      {contextMenu && typeof document !== 'undefined' && (() => {
+        const targetProbe = visibleProbes.find(p => p.id === contextMenu.probeId)
+        if (!targetProbe) return null
+        const normPts = isRectilinearRoiPolygon(targetProbe.points)
+          ? ensureCcwRoi(targetProbe.points)
+          : targetProbe.points
+        return createPortal(
+          <div
+            className="fp-util-ctx-menu"
+            role="menu"
+            style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+            onContextMenu={e => e.preventDefault()}
+          >
+            <div className="fp-util-ctx-head">{targetProbe.label}</div>
+            {contextMenu.kind === 'edge' && contextMenu.edgeIndex !== undefined && contextMenu.isRectilinear && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="fp-util-ctx-item"
+                  onClick={() => {
+                    const res = insertRoiEdgeVertex(
+                      normPts,
+                      contextMenu.edgeIndex!,
+                      contextMenu.clickUmX ?? 0,
+                      contextMenu.clickUmY ?? 0,
+                    )
+                    if (res) onUpdateUtilProbePoints(targetProbe.id, res.points)
+                    setContextMenu(null)
+                  }}
+                >
+                  <Plus size={13} aria-hidden="true" />
+                  <span>여기에 꼭짓점 추가 (변 분할)</span>
+                </button>
+                {contextMenu.suggestedCorner && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="fp-util-ctx-item"
+                    onClick={() => {
+                      const res = carveRoiCornerNotch(normPts, contextMenu.suggestedCorner!)
+                      if (res.points) onUpdateUtilProbePoints(targetProbe.id, res.points)
+                      setContextMenu(null)
+                    }}
+                  >
+                    <Scissors size={13} aria-hidden="true" />
+                    <span>{ROI_CORNER_LABELS[contextMenu.suggestedCorner]} 코너 L자 깎기</span>
+                  </button>
+                )}
+              </>
+            )}
+            {contextMenu.kind === 'vertex' && contextMenu.vertexIndex !== undefined && contextMenu.isRectilinear && (
+              <button
+                type="button"
+                role="menuitem"
+                className="fp-util-ctx-item is-danger"
+                disabled={!contextMenu.canRemoveVertex}
+                title={contextMenu.canRemoveVertex ? '선택한 꼭짓점을 제거하고 인접 변을 합칩니다' : '사각형(4개 꼭짓점) 이하로는 제거할 수 없습니다'}
+                onClick={() => {
+                  const res = removeRoiVertex(normPts, contextMenu.vertexIndex!)
+                  if (res.points) onUpdateUtilProbePoints(targetProbe.id, res.points)
+                  setContextMenu(null)
+                }}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>{contextMenu.isCollinear ? '분할 꼭짓점 제거' : '꼭짓점 제거 (계단 합치기)'}</span>
+              </button>
+            )}
+            {contextMenu.isPolygon && (
+              <>
+                <div className="fp-util-ctx-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="fp-util-ctx-item"
+                  onClick={() => {
+                    onUpdateUtilProbePoints(targetProbe.id, resetRoiToRect(normPts))
+                    setContextMenu(null)
+                  }}
+                >
+                  <Square size={13} aria-hidden="true" />
+                  <span>사각형으로 초기화</span>
+                </button>
+              </>
+            )}
+            <div className="fp-util-ctx-sep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="fp-util-ctx-item is-danger"
+              onClick={() => {
+                onDeleteUtilProbe(targetProbe.id)
+                setContextMenu(null)
+              }}
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              <span>이 영역 삭제</span>
+            </button>
+          </div>,
+          document.body,
+        )
+      })()}
     </>
   )
 }

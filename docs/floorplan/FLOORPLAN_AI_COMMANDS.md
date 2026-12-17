@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (118 Actions / 35 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (119 Actions / 35 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -107,16 +107,16 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `scan.focus_chain` — 특정 Scan 체인(`chainId`/`chainName`) 또는 최악 Macro 횡단·장거리 홉(`mode?: "chain"|"worst_hop"|"worst_cross_macro"|"worst_detour"`, `hopIndex?`, `minZoom?`) 포커스
 - `scan.open_tab` — 우측 Inspector의 Scan 탭(`tab: "occ"|"chains"|"elements"`) 열기 및 오버레이 활성화
 
-### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·영역 Util·PT·도구·캡처 (32)
+### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·영역 Util·PT·도구·캡처 (33)
 - 탭(5): `tabs.create`, `tabs.select`, `tabs.rename`, `tabs.close`, `tabs.reorder`
 - 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree` / `top_bus`), `split.set_ratio` (`0.2..0.8`)
 - 범위(3): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?`)
 - UI(3): `ui.set_inspector_tab`, `ui.set_floating_panel` (`mod`/`cts`/`pt`/`nav`), `ui.set_layout` (`stepProgression?`, `inspectorWidth?`, `reuseDialog?`, `topReviewMode?`, `metricsUploadId?`)
 - 프리셋(3): `preset.apply`, `preset.save` **(Tier 2)**, `preset.delete` **(Tier 2)**
 - 자/측정(3): `ruler.measure`, `ruler.clear`, `ruler.set_options` (`subMode`, `autoChop`, `channelsOnly`, `snapOn`, `manhattan`, `explode`, `undo`, `removeIndex`)
-- 영역/Instance STD Utilization(3): `util.probe_region` (`bbox?`, `points?`, `label?`, `focus?`, `clearPrevious?`), `util.clear_probes` (`probeId?`, `index?`), `util.inspect_instance` (`path?`, `enabled?`, `territoryMode?: "tight"|"bbox"`, `mergeRadiusUm?`, `outlierMaxSharePct?`, `outlierMaxCells?`, `includeOutliers?`, `showOutliers?`, `focusCluster?`)
+- 영역/Instance STD Utilization(4): `util.probe_region` (`bbox?`, `points?`, `label?`, `focus?`, `clearPrevious?`), `util.edit_probe` (`probeId?`, `index?`, `op: "insert_vertex"|"remove_vertex"|"carve_corner"|"reset_rect"|"move_edge"|"move_vertex"`, `edgeIndex?`, `vertexIndex?`, `x?`, `y?`, `coord?`, `corner?: "nw"|"ne"|"se"|"sw"`, `fraction?`), `util.clear_probes` (`probeId?`, `index?`), `util.inspect_instance` (`path?`, `enabled?`, `territoryMode?: "tight"|"bbox"`, `mergeRadiusUm?`, `outlierMaxSharePct?`, `outlierMaxCells?`, `includeOutliers?`, `showOutliers?`, `focusCluster?`)
 - PrimeTime 타이밍(1): `pt.control` (`fit_all`, `select`, `toggle_waypoints`, `color_hierarchies`, `open_panel`, `close_panel`, `open_import`, `import_text`, `toggle_path`, `remove_path`, `clear_all`, `focus_stage`)
-- 도구/캡처(2): `tool.set` (`tool: "inspect"|"ruler"|"util"|"pin"|"sandbox"`, `shape?: "rect"|"polygon"`, `orthoSnap?`), `capture.snapshot`
+- 도구/캡처(2): `tool.set` (`tool: "inspect"|"ruler"|"util"|"pin"|"sandbox"`), `capture.snapshot`
 
 ### B1. CMU Bounds & Placement Blockages (14)
 - Bounds(8): `bound.add_from_tcl` (T1), `bound.add_box` (T1), `bound.update` (T1), `bound.set_options` (T0), `bound.focus` (T0), `bound.toggle_violations` (T0), `bound.highlight_targets` (T0), `bound.remove` (T1 — 단건 또는 `all`/`*` 전체 삭제)
@@ -146,6 +146,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (4)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`
+- 2026-12-17: Floorplan 리뷰 STD Utilization 영역 도구를 순수 한글 툴바 **`영역`**으로 정리하고, 별도 다각형 그리기 모드를 제거해 **TOP Planning과 동일한 90° 직교 폴리곤 편집 방식**(`utilProbePolygon.ts`, `UtilProbeOverlay.tsx`)으로 전환했다. 항상 드래그로 사각형 ROI를 생성한 뒤, **변 우클릭(`여기에 꼭짓점 추가(변 분할)` · `<방향> 코너 L자 깎기` · `사각형으로 초기화` · `이 영역 삭제`)**, **꼭짓점 우클릭(`분할 꼭짓점 제거` / `꼭짓점 제거(계단 합치기)`)**, **분할 변·90° 코너 직접 드래그**로 L자/계단형 영역을 편집한다. 이에 맞춰 Tier 0 액션 `util.edit_probe`를 추가하고 `tool.set`의 불필요한 `shape`/`orthoSnap`을 정리했으며 `context_digest.entities.util_probes[]`에 `vertex_count`/`corner_count`/`has_split_vertices`를 노출해 JSON 카탈로그·TS 스키마/엔진·Python 플래너 100% 패리티를 유지했다.
 - 2026-12-17: Floorplan 리뷰 STD Utilization 분석 2종 추가(`stdUtilization.ts`, `canvas/UtilProbeOverlay.tsx`, `InstanceUtilPanel.tsx`, `UserBoundsOverlay.tsx`, `CmuBoundWorkbench.tsx`, `styles/util-probe.css`): ① **영역 Util 측정 도구(`tool="util"`, 단축키 `U`)** — 사각형 드래그 및 다각형 클릭(Shift 90° 직교 스냅)으로 임의 영역의 Placeable Effective STD Util(Die 클리핑·Hard Macro·Halo·Hard Blockage 제외)과 Gross Util, Local Peak, 면적 분해, 영역 내 Top-N Instance 기여도를 실시간 계산·복수 영역 핀 고정하며 기존 User Bound에도 STD Util을 병기한다. ② **특정 Instance 영역 STD Utilization** — L0 coverage 래스터 기반 Morphological Closing + 8-방향 Connected Components로 외딴 셀(Outlier, 기본 `<2%` & 소량)을 자동 분리·마커 표시하고 다중 군집은 개별 유지(가중 합산 + 군집별 `Total / Self / Other STD Util` 및 `[ROI로 고정]`)하며 정밀 윤곽(`tight`) ↔ 군집 BBox(`bbox`) 전환을 제공한다. Tier 0 액션 `util.probe_region`·`util.clear_probes`·`util.inspect_instance`, `tool.set`(`"util"`, `shape`, `orthoSnap`), 조회 `query.region_utilization`·`query.instance_utilization`, `context_digest.active_view.util_instance`/`entities.util_probes`/`user_bounds[].std_util_pct` 및 Undo 스냅샷을 JSON 카탈로그·TS 스키마/엔진·Python 플래너에 100% 동기화했다.
 - 2026-12-16: `DAFPCELL` v3 셀 단위 Vth/Drive 속성(`7n` SoA `u8 attr[n]`: 하위 4bit `vt_code`, 상위 4bit `drive_code`) 및 정사각형 물리 픽셀 512px `index.vt_raster` 추가(`common/floorplan/cell_pack.py`, `rust/floorplan_rs/src/cell_pack_rs.rs`, `def_components.rs`, `vwp_bridge/area_power/floorplan_ingest.py`, `cellPack.ts`, `cellGl.ts`, `densityMap.ts`, `FloorplanCanvas.tsx`): 줌아웃에서는 `vt_raster`로 종횡비 왜곡 없는 정밀 Vth 맵을 표시하고, 줌인(`k < index.coverage.pixel_um`)에서는 WebGL2 개별 셀 Vth 컬러링으로 무깜빡임 전환한다(`slvt`/`slvt_llp` 코드 4/8은 UI 6종 호환을 위해 `lvt`/`lvt_llp`로 폴백 합산). 기존 `heatmap.set` (`mode:"vt_ratio"`, `vtFocusClass`/`vtFilterMode`/`vtSplitLlp`)과 `query.hotspots` (`mode:"vt_ratio"`)가 그대로 v3 데이터를 활용하며 새 액션/쿼리 ID는 없고, `context_digest.available_data`에 `has_per_cell_vth`·`has_high_res_vt_raster`를 노출한다.
 - 2026-12-16: Floorplan Scan / DFT Review(`DAFPSCAN` v1) 추가(`common/floorplan/scan_resolver.py`, `scan_def_parser.py`, `scan_pack.py`, `scan_extractor.py`, `vwp/integration/corporate_floorplan.py:create_scan_resolver`, `vwp/floorplan/cli.py --scan-def/--scan-map/--use-corporate-scan-resolver`, `POST /api/area-power/floorplans/scan-pack`, `scanPack.ts`, `ScanAnalyzerDock.tsx`, `FloorplanScanOverlaySvg.tsx`): 다중 OCC Controller 간 공간 군집(실시간 임계 거리 슬라이더·경고 링·CTS 도메인 거리), 별도 Scan DEF(`SCANCHAINS`) 기반 체인 Flyline·Detour Ratio(Reorder 품질)·Hard Macro 횡단·장거리 이상 홉·Bit Balance, 사내 `FloorplanScanResolver` 태깅 기반 EDT/WBR/Lockup/SIB/PSE 배치를 지원한다. Tier 0 액션 `scan.set_state`·`scan.focus_occ_cluster`·`scan.focus_chain`·`scan.open_tab`과 조회 `query.scan_summary`·`query.scan_occ_clusters`·`query.scan_chains`·`query.scan_elements`, Inspector `'scan'` 탭, `context_digest.available_data.has_scan_pack`/`scan_summary`, 서버/클라이언트 capability 가드를 JSON 카탈로그·TS 스키마/엔진·Python 플래너에 100% 동기화했다.

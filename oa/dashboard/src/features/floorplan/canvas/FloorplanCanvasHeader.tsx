@@ -562,10 +562,10 @@ export function FloorplanCanvasHeader({
           <button
             type="button"
             aria-pressed={tool === 'util'}
-            title="영역 STD Utilization 측정 — 사각형/다각형 영역 지정 (단축키 U · 모두 지우기 Shift+U)"
+            title="영역 STD Utilization 측정 — 드래그로 사각형 생성 · 변 우클릭으로 꼭짓점 추가/L자 편집 (단축키 U · 모두 지우기 Shift+U)"
             onClick={() => onToolChange(tool === 'util' ? 'inspect' : 'util')}
           >
-            <BoxSelect size={14} aria-hidden="true" />영역 Util
+            <BoxSelect size={14} aria-hidden="true" />영역
             {utilProbeCount > 0 && <span className="fp-menu-count">{utilProbeCount}</span>}
           </button>
           {canWrite && allowReviewTools && (

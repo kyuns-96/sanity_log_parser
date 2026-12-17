@@ -20,7 +20,7 @@ import type { RulerItem } from '../rulerGeometry'
 import type { BoundResizeHandle } from '../boundCommands'
 import type { CellPackCellHit } from '../cellPack'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
-import type { InstanceTerritoryMode, UtilProbeShape } from '../stdUtilization'
+import type { InstanceTerritoryMode } from '../stdUtilization'
 import type { ResolvedPinMarker } from './helpers'
 
 export type CanvasTool = 'inspect' | 'ruler' | 'util' | 'pin' | 'sandbox'
@@ -74,8 +74,6 @@ export interface CanvasAuxStateSnapshot {
   rulerSnapOn: boolean
   rulerManhattan: boolean
   utilProbeCount: number
-  utilDrawShape: UtilProbeShape
-  utilOrthoSnap: boolean
   utilInspectInstancePath: string | null
   utilTerritoryMode: InstanceTerritoryMode
   showPhysicalPins: boolean
@@ -186,10 +184,6 @@ export interface CanvasHandle {
     undo?: boolean
     removeIndex?: number
   }) => { ok: boolean; detail: string }
-  setUtilToolOptions?: (opts: {
-    shape?: UtilProbeShape
-    orthoSnap?: boolean
-  }) => void
   controlPtTiming: (cmd: PtTimingControlCommand) => { ok: boolean; detail: string }
   getPtPaths: () => ResolvedPtTimingPath[]
   getCanvasAuxState: () => CanvasAuxStateSnapshot
@@ -285,9 +279,9 @@ export const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
 ]
 
 export const TOOL_HINT: Record<CanvasTool, string> = {
-  inspect: '드래그·방향키 이동(Shift 가속) · 우클릭 드래그 영역 확대 · 줌인 시 Shift+드래그·Shift/Ctrl+클릭 셀 다중선택 · 휠 확대/축소 · K 자 측정 · U 영역 Util · F 화면 맞춤 · Esc 해제',
+  inspect: '드래그·방향키 이동(Shift 가속) · 우클릭 드래그 영역 확대 · 줌인 시 Shift+드래그·Shift/Ctrl+클릭 셀 다중선택 · 휠 확대/축소 · K 자 측정 · U 영역 측정 · F 화면 맞춤 · Esc 해제',
   ruler: '드래그·클릭 측정(자유/대각선) · Shift+드래그: 가로·세로 맨하탄 · 우클릭 드래그 확대 · 더블클릭 채널 측정 · C: Chop · Alt: 스냅 해제 · Shift+K: 전체 삭제 · Esc 선택으로',
-  util: '사각형: 드래그 측정 · 다각형: 클릭으로 꼭짓점 추가(Shift 90° 스냅 · 첫 점/더블클릭/Enter 완료 · Backspace 되돌리기) · Shift+U 전체 삭제 · Esc 선택으로',
+  util: '드래그: 사각형 영역 측정 · 변 우클릭: 꼭짓점 추가/L자 깎기 · 꼭짓점 우클릭: 제거 · 변/코너 드래그: 90° 직교 편집 · Shift+U 전체 삭제 · Esc 선택으로',
   pin: '리뷰 핀을 놓을 위치를 클릭하세요 · 우클릭 드래그 영역 확대 · 방향키·Space+드래그 이동 · Esc 선택으로',
   sandbox: '빈 곳 드래그 영역 선택 · 우클릭 드래그 영역 확대 · Shift/Ctrl+클릭 추가 · 방향키 매크로 이동(미선택·Space+방향키 화면 이동) · Alt 스냅 해제 · Esc 선택으로',
 }
@@ -324,6 +318,8 @@ export type DragState =
   | { kind: 'util-rect-draw'; startUmX: number; startUmY: number; curUmX: number; curUmY: number; moved: boolean }
   | { kind: 'util-move'; probeId: string; startUmX: number; startUmY: number; origPoints: [number, number][]; moved: boolean }
   | { kind: 'util-resize'; probeId: string; handle: BoundResizeHandle; origBbox: [number, number, number, number]; moved: boolean }
+  | { kind: 'util-poly-edge'; probeId: string; edgeIndex: number; origPoints: [number, number][]; isVert: boolean; origCoord: number; moved: boolean }
+  | { kind: 'util-poly-vertex'; probeId: string; vertexIndex: number; origPoints: [number, number][]; origX: number; origY: number; moved: boolean }
 
 export const BIST_PILL_PREFIX = 'bist:'
 

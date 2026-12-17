@@ -90,12 +90,8 @@ export interface UseFloorplanSandboxTransformsParams {
   stopDrag: (clientX?: number, clientY?: number, altKey?: boolean, shiftKey?: boolean, button?: number) => void
   updateZoomBox: (drag: Extract<DragState, { kind: "zoom-box"; }>, clientX: number, clientY: number) => void
   updateBoundDrag: (drag: Extract<DragState, { kind: "bound-draw" | "bound-move" | "bound-resize"; }>, clientX: number, clientY: number, altKey: boolean) => void
-  updateUtilDrag: (drag: Extract<DragState, { kind: "util-rect-draw" | "util-move" | "util-resize"; }>, clientX: number, clientY: number, altKey: boolean) => void
+  updateUtilDrag: (drag: Extract<DragState, { kind: "util-rect-draw" | "util-move" | "util-resize" | "util-poly-edge" | "util-poly-vertex"; }>, clientX: number, clientY: number, altKey: boolean) => void
   updateBlockageOrHaloDrag: (drag: Extract<DragState, { kind: "blockage-draw" | "blockage-move" | "blockage-resize" | "halo-resize"; }>, clientX: number, clientY: number, altKey: boolean, shiftKey: boolean) => void
-  utilPolyDraft: [number, number][]
-  onUndoUtilPolyVertex: () => void
-  onCommitUtilPolyDraft: () => void
-  onCancelUtilPolyDraft: () => void
   utilDraftStore: import("./UtilProbeOverlay").UtilDraftStore
   onClearUtilProbes?: () => void
   selectedUtilProbeId?: string | null
@@ -200,10 +196,6 @@ export function useFloorplanSandboxTransforms({
   updateBoundDrag,
   updateUtilDrag,
   updateBlockageOrHaloDrag,
-  utilPolyDraft,
-  onUndoUtilPolyVertex,
-  onCommitUtilPolyDraft,
-  onCancelUtilPolyDraft,
   utilDraftStore,
   onClearUtilProbes,
   selectedUtilProbeId,
@@ -328,14 +320,11 @@ export function useFloorplanSandboxTransforms({
         dragRef.current?.kind === 'util-rect-draw'
         || dragRef.current?.kind === 'util-move'
         || dragRef.current?.kind === 'util-resize'
+        || dragRef.current?.kind === 'util-poly-edge'
+        || dragRef.current?.kind === 'util-poly-vertex'
       ) {
         setCanvasDrag(null)
         utilDraftStore.clearLiveDrafts()
-        return
-      }
-      if (utilPolyDraft.length > 0) {
-        onCancelUtilPolyDraft()
-        setCanvasDrag(null)
         return
       }
       if (boundDrawMode) {
@@ -469,19 +458,13 @@ export function useFloorplanSandboxTransforms({
     } else if (!mod && key === 'u') {
       e.preventDefault()
       if (e.shiftKey) {
-        onCancelUtilPolyDraft()
+        utilDraftStore.clearLiveDrafts()
         onClearUtilProbes?.()
       } else {
-        onCancelUtilPolyDraft()
+        utilDraftStore.clearLiveDrafts()
         onToolChange(tool === 'util' ? 'inspect' : 'util')
       }
-    } else if (tool === 'util' && e.key === 'Enter' && utilPolyDraft.length >= 3) {
-      e.preventDefault()
-      onCommitUtilPolyDraft()
-    } else if (tool === 'util' && e.key === 'Backspace' && utilPolyDraft.length > 0) {
-      e.preventDefault()
-      onUndoUtilPolyVertex()
-    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedUtilProbeId && utilPolyDraft.length === 0) {
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedUtilProbeId) {
       e.preventDefault()
       onDeleteUtilProbe?.(selectedUtilProbeId)
       onSelectUtilProbe?.(null)
@@ -544,7 +527,15 @@ export function useFloorplanSandboxTransforms({
         updateZoomBoxRef.current(drag, e.clientX, e.clientY)
       } else if (drag && (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize')) {
         updateBoundDragRef.current(drag, e.clientX, e.clientY, e.altKey)
-      } else if (drag && (drag.kind === 'util-rect-draw' || drag.kind === 'util-move' || drag.kind === 'util-resize')) {
+      } else if (
+        drag && (
+          drag.kind === 'util-rect-draw'
+          || drag.kind === 'util-move'
+          || drag.kind === 'util-resize'
+          || drag.kind === 'util-poly-edge'
+          || drag.kind === 'util-poly-vertex'
+        )
+      ) {
         updateUtilDragRef.current(drag, e.clientX, e.clientY, e.altKey)
       } else if (
         drag && (
@@ -565,7 +556,15 @@ export function useFloorplanSandboxTransforms({
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
       } else if (drag && (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize')) {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
-      } else if (drag && (drag.kind === 'util-rect-draw' || drag.kind === 'util-move' || drag.kind === 'util-resize')) {
+      } else if (
+        drag && (
+          drag.kind === 'util-rect-draw'
+          || drag.kind === 'util-move'
+          || drag.kind === 'util-resize'
+          || drag.kind === 'util-poly-edge'
+          || drag.kind === 'util-poly-vertex'
+        )
+      ) {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
       } else if (
         drag && (
@@ -607,6 +606,8 @@ export function useFloorplanSandboxTransforms({
         dragRef.current?.kind === 'util-rect-draw'
         || dragRef.current?.kind === 'util-move'
         || dragRef.current?.kind === 'util-resize'
+        || dragRef.current?.kind === 'util-poly-edge'
+        || dragRef.current?.kind === 'util-poly-vertex'
       ) {
         setCanvasDrag(null)
         utilDraftStore.clearLiveDrafts()

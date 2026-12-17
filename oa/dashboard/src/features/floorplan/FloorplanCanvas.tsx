@@ -58,6 +58,7 @@ import { FloorplanCanvasHeader } from './canvas/FloorplanCanvasHeader'
 import { FloorplanSvgWorld } from './canvas/FloorplanSvgWorld'
 import { FloorplanStageOverlays } from './canvas/FloorplanStageOverlays'
 import { FloorplanCanvasFooter } from './canvas/FloorplanCanvasFooter'
+import { ensureCcwRoi, isPlainRectRoi, isRectilinearRoiPolygon } from './utilProbePolygon'
 
 export type {
   ActiveChecklistBanner,
@@ -1011,21 +1012,19 @@ export function FloorplanCanvas({
     else setLocalUtilProbes(next)
   }, [onUtilProbesChange])
   const utilProbeSeqRef = useRef(1)
-  const [utilDrawShape, setUtilDrawShape] = useState<UtilProbeShape>('rect')
-  const [utilOrthoSnap, setUtilOrthoSnap] = useState(false)
-  const [utilPolyDraft, setUtilPolyDraft] = useState<[number, number][]>([])
   const utilDraftStore = useMemo(() => createUtilDraftStore(), [])
 
   const handleAddUtilProbe = useCallback((shape: UtilProbeShape, points: [number, number][]) => {
     if (points.length < 3) return
+    const normPts = isRectilinearRoiPolygon(points) ? ensureCcwRoi(points) : points
     const cur = utilProbesRef.current
     const idx = Math.max(cur.length + 1, utilProbeSeqRef.current++)
     const id = `uprobe-${Date.now()}-${idx}`
     const created: UtilProbeRegion = {
       id,
       label: `ROI #${idx}`,
-      shape,
-      points,
+      shape: isPlainRectRoi(normPts) ? 'rect' : shape,
+      points: normPts,
       color: pickUtilProbeColor(cur),
       visible: true,
       source: 'user',
@@ -1035,7 +1034,9 @@ export function FloorplanCanvas({
   }, [commitUtilProbes, setSelectedUtilProbeId])
 
   const handleUpdateUtilProbePoints = useCallback((probeId: string, points: [number, number][]) => {
-    commitUtilProbes(prev => prev.map(p => (p.id === probeId ? { ...p, points } : p)))
+    const normPts = isRectilinearRoiPolygon(points) ? ensureCcwRoi(points) : points
+    const nextShape: UtilProbeShape = isPlainRectRoi(normPts) ? 'rect' : 'polygon'
+    commitUtilProbes(prev => prev.map(p => (p.id === probeId ? { ...p, shape: nextShape, points: normPts } : p)))
   }, [commitUtilProbes])
 
   const handleDeleteUtilProbe = useCallback((probeId: string) => {
@@ -1047,29 +1048,6 @@ export function FloorplanCanvas({
     commitUtilProbes(() => [])
     setSelectedUtilProbeId(null)
   }, [commitUtilProbes, setSelectedUtilProbeId])
-
-  const handleUndoUtilPolyVertex = useCallback(() => {
-    setUtilPolyDraft(prev => {
-      const next = prev.slice(0, -1)
-      if (!next.length) utilDraftStore.setPolyCursor(null)
-      return next
-    })
-  }, [utilDraftStore])
-
-  const handleCancelUtilPolyDraft = useCallback(() => {
-    setUtilPolyDraft([])
-    utilDraftStore.setPolyCursor(null)
-  }, [utilDraftStore])
-
-  const handleCommitUtilPolyDraft = useCallback(() => {
-    setUtilPolyDraft(prev => {
-      if (prev.length >= 3) {
-        handleAddUtilProbe('polygon', prev)
-      }
-      return []
-    })
-    utilDraftStore.setPolyCursor(null)
-  }, [handleAddUtilProbe, utilDraftStore])
 
   const makeRulerId = () => `r-${rulerSeqRef.current++}`
 
@@ -1103,7 +1081,6 @@ export function FloorplanCanvas({
     }
     if (tool !== 'util') {
       utilDraftStore.clearLiveDrafts()
-      setUtilPolyDraft([])
     } else {
       setHoveredName('')
       setHoveredPinId(null)
@@ -2202,8 +2179,6 @@ export function FloorplanCanvas({
     rulerSnapOn,
     rulerManhattan,
     utilProbeCount: utilProbes.length,
-    utilDrawShape,
-    utilOrthoSnap,
     utilInspectInstancePath: instanceUtilResult?.path ?? null,
     utilTerritoryMode: instanceUtilResult?.options.territoryMode ?? 'tight',
     showPhysicalPins,
@@ -2351,8 +2326,6 @@ export function FloorplanCanvas({
     setRulerChannelsOnly,
     setRulerSnapOn,
     setRulerManhattan,
-    setUtilDrawShape,
-    setUtilOrthoSnap,
     setFrontLegend,
     setPtImportOpen,
     setPtShowWaypoints,
@@ -3152,10 +3125,6 @@ export function FloorplanCanvas({
     haloResizeDraftRef,
     selectSingleOrToggleCell,
     scheduleCellHoverSettleProbe,
-    utilDrawShape,
-    utilOrthoSnap,
-    utilPolyDraft,
-    setUtilPolyDraft,
     utilDraftStore,
     onAddUtilProbe: handleAddUtilProbe,
     onUpdateUtilProbePoints: handleUpdateUtilProbePoints,
@@ -3251,10 +3220,6 @@ export function FloorplanCanvas({
     updateBoundDrag,
     updateUtilDrag,
     updateBlockageOrHaloDrag,
-    utilPolyDraft,
-    onUndoUtilPolyVertex: handleUndoUtilPolyVertex,
-    onCommitUtilPolyDraft: handleCommitUtilPolyDraft,
-    onCancelUtilPolyDraft: handleCancelUtilPolyDraft,
     utilDraftStore,
     onClearUtilProbes: handleClearUtilProbes,
     selectedUtilProbeId,
@@ -3891,19 +3856,12 @@ export function FloorplanCanvas({
           utilProbeResults={effectiveUtilProbeResults}
           selectedUtilProbeId={selectedUtilProbeId}
           onSelectUtilProbe={setSelectedUtilProbeId}
+          onUpdateUtilProbePoints={handleUpdateUtilProbePoints}
           onDeleteUtilProbe={handleDeleteUtilProbe}
           onClearUtilProbes={handleClearUtilProbes}
           onFocusBbox={bbox => canvasHandleRef?.current?.focusBbox(bbox, 0.16)}
           onInspectInstanceFromProbe={onInspectInstanceFromProbe}
-          utilDrawShape={utilDrawShape}
-          setUtilDrawShape={setUtilDrawShape}
-          utilOrthoSnap={utilOrthoSnap}
-          setUtilOrthoSnap={setUtilOrthoSnap}
           utilDraftStore={utilDraftStore}
-          utilPolyDraft={utilPolyDraft}
-          onUndoUtilPolyVertex={handleUndoUtilPolyVertex}
-          onCommitUtilPolyDraft={handleCommitUtilPolyDraft}
-          onCancelUtilPolyDraft={handleCancelUtilPolyDraft}
           instanceUtilResult={instanceUtilResult}
           instanceUtilColor={instanceUtilColor}
           selectedInstanceClusterId={selectedInstanceClusterId}

@@ -876,6 +876,7 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'ruler.clear': return '룰러 초기화'
     case 'ruler.set_options': return '룰러 옵션 변경'
     case 'util.probe_region': return action.label ? `영역 Util '${action.label}' 측정` : '영역 STD Utilization 측정'
+    case 'util.edit_probe': return `영역 직교 다각형 편집 (${action.op})`
     case 'util.clear_probes': return '영역 STD Utilization 초기화'
     case 'util.inspect_instance': return action.enabled === false ? 'Instance STD Util 닫기' : `Instance '${action.path || '현재'}' STD Util 분석`
     case 'pt.control': return `PT 타이밍 (${action.action})`
