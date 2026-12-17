@@ -33,7 +33,7 @@ import {
   type UtilProbeRegion,
   type UtilProbeShape,
 } from './stdUtilization'
-import type { UtilProbeTransformDraft } from './canvas/UtilProbeOverlay'
+import { createUtilDraftStore } from './canvas/UtilProbeOverlay'
 
 import { ARROW_PAN_HOLD_DELAY_MS, BIST_PILL_PREFIX, DEFAULT_CANVAS_LAYERS, EMPTY_OFFSET_MAP, EMPTY_RULERS, KIND_ORDER, LAYER_ITEMS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type ActiveChecklistBanner, type ArrowKey, type CanvasCameraSnapshot, type CanvasCaptureFn, type CanvasHandle, type CanvasTool, type CanvasViewState, type CellLabelMode, type DragState, type Guide, type HoveredCellInfo, type LayerKey, type StageContextMenuTarget, type ViewerTabItem, type VisiblePinEntry } from './canvas/types'
 import { niceStep, round2, scrollOffset } from './canvas/helpers'
@@ -1013,12 +1013,8 @@ export function FloorplanCanvas({
   const utilProbeSeqRef = useRef(1)
   const [utilDrawShape, setUtilDrawShape] = useState<UtilProbeShape>('rect')
   const [utilOrthoSnap, setUtilOrthoSnap] = useState(false)
-  const [utilRectDraft, setUtilRectDraft] = useState<[number, number, number, number] | null>(null)
   const [utilPolyDraft, setUtilPolyDraft] = useState<[number, number][]>([])
-  const [utilPolyCursor, setUtilPolyCursor] = useState<[number, number] | null>(null)
-  const [utilTransformDraft, setUtilTransformDraft] = useState<UtilProbeTransformDraft | null>(null)
-  const utilTransformDraftRef = useRef<UtilProbeTransformDraft | null>(null)
-  utilTransformDraftRef.current = utilTransformDraft
+  const utilDraftStore = useMemo(() => createUtilDraftStore(), [])
 
   const handleAddUtilProbe = useCallback((shape: UtilProbeShape, points: [number, number][]) => {
     if (points.length < 3) return
@@ -1055,15 +1051,15 @@ export function FloorplanCanvas({
   const handleUndoUtilPolyVertex = useCallback(() => {
     setUtilPolyDraft(prev => {
       const next = prev.slice(0, -1)
-      if (!next.length) setUtilPolyCursor(null)
+      if (!next.length) utilDraftStore.setPolyCursor(null)
       return next
     })
-  }, [])
+  }, [utilDraftStore])
 
   const handleCancelUtilPolyDraft = useCallback(() => {
     setUtilPolyDraft([])
-    setUtilPolyCursor(null)
-  }, [])
+    utilDraftStore.setPolyCursor(null)
+  }, [utilDraftStore])
 
   const handleCommitUtilPolyDraft = useCallback(() => {
     setUtilPolyDraft(prev => {
@@ -1072,8 +1068,8 @@ export function FloorplanCanvas({
       }
       return []
     })
-    setUtilPolyCursor(null)
-  }, [handleAddUtilProbe])
+    utilDraftStore.setPolyCursor(null)
+  }, [handleAddUtilProbe, utilDraftStore])
 
   const makeRulerId = () => `r-${rulerSeqRef.current++}`
 
@@ -1106,14 +1102,13 @@ export function FloorplanCanvas({
       setHoveredPinId(null)
     }
     if (tool !== 'util') {
-      setUtilRectDraft(null)
+      utilDraftStore.clearLiveDrafts()
       setUtilPolyDraft([])
-      setUtilPolyCursor(null)
     } else {
       setHoveredName('')
       setHoveredPinId(null)
     }
-  }, [tool])
+  }, [tool, utilDraftStore])
 
   const suppressViewSyncRef = useRef(false)
   const applyGenRef = useRef(0)
@@ -3161,10 +3156,7 @@ export function FloorplanCanvas({
     utilOrthoSnap,
     utilPolyDraft,
     setUtilPolyDraft,
-    setUtilPolyCursor,
-    setUtilRectDraft,
-    setUtilTransformDraft,
-    utilTransformDraftRef,
+    utilDraftStore,
     onAddUtilProbe: handleAddUtilProbe,
     onUpdateUtilProbePoints: handleUpdateUtilProbePoints,
   })
@@ -3263,8 +3255,7 @@ export function FloorplanCanvas({
     onUndoUtilPolyVertex: handleUndoUtilPolyVertex,
     onCommitUtilPolyDraft: handleCommitUtilPolyDraft,
     onCancelUtilPolyDraft: handleCancelUtilPolyDraft,
-    setUtilRectDraft,
-    setUtilTransformDraft,
+    utilDraftStore,
     onClearUtilProbes: handleClearUtilProbes,
     selectedUtilProbeId,
     onSelectUtilProbe: setSelectedUtilProbeId,
@@ -3908,13 +3899,11 @@ export function FloorplanCanvas({
           setUtilDrawShape={setUtilDrawShape}
           utilOrthoSnap={utilOrthoSnap}
           setUtilOrthoSnap={setUtilOrthoSnap}
-          utilRectDraft={utilRectDraft}
+          utilDraftStore={utilDraftStore}
           utilPolyDraft={utilPolyDraft}
-          utilPolyCursor={utilPolyCursor}
           onUndoUtilPolyVertex={handleUndoUtilPolyVertex}
           onCommitUtilPolyDraft={handleCommitUtilPolyDraft}
           onCancelUtilPolyDraft={handleCancelUtilPolyDraft}
-          utilTransformDraft={utilTransformDraft}
           instanceUtilResult={instanceUtilResult}
           instanceUtilColor={instanceUtilColor}
           selectedInstanceClusterId={selectedInstanceClusterId}

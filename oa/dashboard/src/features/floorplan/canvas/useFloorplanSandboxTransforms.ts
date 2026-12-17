@@ -96,8 +96,7 @@ export interface UseFloorplanSandboxTransformsParams {
   onUndoUtilPolyVertex: () => void
   onCommitUtilPolyDraft: () => void
   onCancelUtilPolyDraft: () => void
-  setUtilRectDraft: import("react").Dispatch<import("react").SetStateAction<[number, number, number, number] | null>>
-  setUtilTransformDraft: import("react").Dispatch<import("react").SetStateAction<import("./UtilProbeOverlay").UtilProbeTransformDraft | null>>
+  utilDraftStore: import("./UtilProbeOverlay").UtilDraftStore
   onClearUtilProbes?: () => void
   selectedUtilProbeId?: string | null
   onSelectUtilProbe?: (id: string | null) => void
@@ -205,8 +204,7 @@ export function useFloorplanSandboxTransforms({
   onUndoUtilPolyVertex,
   onCommitUtilPolyDraft,
   onCancelUtilPolyDraft,
-  setUtilRectDraft,
-  setUtilTransformDraft,
+  utilDraftStore,
   onClearUtilProbes,
   selectedUtilProbeId,
   onSelectUtilProbe,
@@ -324,6 +322,15 @@ export function useFloorplanSandboxTransforms({
       if (chopBox) {
         setChopBox(null)
         setCanvasDrag(null)
+        return
+      }
+      if (
+        dragRef.current?.kind === 'util-rect-draw'
+        || dragRef.current?.kind === 'util-move'
+        || dragRef.current?.kind === 'util-resize'
+      ) {
+        setCanvasDrag(null)
+        utilDraftStore.clearLiveDrafts()
         return
       }
       if (utilPolyDraft.length > 0) {
@@ -602,8 +609,7 @@ export function useFloorplanSandboxTransforms({
         || dragRef.current?.kind === 'util-resize'
       ) {
         setCanvasDrag(null)
-        setUtilRectDraft(null)
-        setUtilTransformDraft(null)
+        utilDraftStore.clearLiveDrafts()
       } else if (
         dragRef.current?.kind === 'blockage-draw'
         || dragRef.current?.kind === 'blockage-move'
