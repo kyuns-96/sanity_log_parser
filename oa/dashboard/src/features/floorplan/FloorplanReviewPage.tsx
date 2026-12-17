@@ -176,6 +176,24 @@ export default function FloorplanReviewPage() {
   const [boundDrawFfOnly, setBoundDrawFfOnly] = useState(false)
   const [boundPreferredTool, setBoundPreferredTool] = useState<BoundSourceTool>('fusion_compiler')
   const [boundCovRev, setBoundCovRev] = useState(0)
+  const boundCovRevTimerRef = useRef<number | null>(null)
+  const scheduleBoundCovRev = useCallback(() => {
+    if (typeof window === 'undefined') {
+      setBoundCovRev(n => n + 1)
+      return
+    }
+    if (boundCovRevTimerRef.current !== null) return
+    boundCovRevTimerRef.current = window.setTimeout(() => {
+      boundCovRevTimerRef.current = null
+      setBoundCovRev(n => n + 1)
+    }, 220)
+  }, [])
+  useEffect(() => () => {
+    if (boundCovRevTimerRef.current !== null) {
+      window.clearTimeout(boundCovRevTimerRef.current)
+      boundCovRevTimerRef.current = null
+    }
+  }, [])
   const [userBlockages, setUserBlockages] = useState<EditableBlockage[]>([])
   const [selectedBlockageId, setSelectedBlockageId] = useState<string | null>(null)
   const [blockageDrawKind, setBlockageDrawKind] = useState<BlockageKind | null>(null)
@@ -1911,12 +1929,16 @@ export default function FloorplanReviewPage() {
     [detail?.scene, userBlockages],
   )
 
+  const needStdUtilSat = Boolean(
+    tool === 'util'
+    || utilProbes.length > 0
+    || userBounds.length > 0,
+  )
+
   const needStdUtilContext = Boolean(
     detail?.scene && (
-      tool === 'util'
-      || utilProbes.length > 0
+      needStdUtilSat
       || Boolean(instanceUtilPath)
-      || userBounds.length > 0
     ),
   )
 
@@ -1928,13 +1950,14 @@ export default function FloorplanReviewPage() {
       cellPackStore,
       effectiveMacros: boundEffectiveMacros,
       effectiveBlockages: effectiveBlockagesForUtil,
+      includeSat: needStdUtilSat,
     })
-  }, [detail?.scene, needStdUtilContext, cellPackStore, boundEffectiveMacros, effectiveBlockagesForUtil, boundCovRev])
+  }, [detail?.scene, needStdUtilContext, needStdUtilSat, cellPackStore, boundEffectiveMacros, effectiveBlockagesForUtil, boundCovRev])
 
   useEffect(() => {
     if (!cellPackStore || !stdUtilContext?.missingCoverageNodeIds.length) return
-    cellPackStore.ensureCoverage(stdUtilContext.missingCoverageNodeIds, () => setBoundCovRev(n => n + 1))
-  }, [cellPackStore, stdUtilContext])
+    cellPackStore.ensureCoverage(stdUtilContext.missingCoverageNodeIds, scheduleBoundCovRev)
+  }, [cellPackStore, stdUtilContext, scheduleBoundCovRev])
 
   const boundStdUtils = useMemo(() => {
     const map = new Map<string, RegionStdUtilResult>()
@@ -1982,8 +2005,8 @@ export default function FloorplanReviewPage() {
 
   useEffect(() => {
     if (!cellPackStore || !instanceUtilResult?.missingCoverageNodeIds.length) return
-    cellPackStore.ensureCoverage(instanceUtilResult.missingCoverageNodeIds, () => setBoundCovRev(n => n + 1))
-  }, [cellPackStore, instanceUtilResult])
+    cellPackStore.ensureCoverage(instanceUtilResult.missingCoverageNodeIds, scheduleBoundCovRev)
+  }, [cellPackStore, instanceUtilResult, scheduleBoundCovRev])
 
   const instanceUtilColor = useMemo(() => {
     if (!instanceUtilPath) return undefined
@@ -2062,12 +2085,12 @@ export default function FloorplanReviewPage() {
       }
     }
     if (missingCov.size) {
-      cellPackStore.ensureCoverage(Array.from(missingCov), () => setBoundCovRev(n => n + 1))
+      cellPackStore.ensureCoverage(Array.from(missingCov), scheduleBoundCovRev)
     }
     if (missingChunksByKey.size) {
-      cellPackStore.ensureVisibleChunks(Array.from(missingChunksByKey.values()), () => setBoundCovRev(n => n + 1))
+      cellPackStore.ensureVisibleChunks(Array.from(missingChunksByKey.values()), scheduleBoundCovRev)
     }
-  }, [cellPackStore, boundAnalyses])
+  }, [cellPackStore, boundAnalyses, scheduleBoundCovRev])
 
   const userBoundsSummary = useMemo<ConfluenceUserBoundSummary[]>(
     () =>

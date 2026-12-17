@@ -163,7 +163,6 @@ async function runGetCellsQueryAsync(
               kindFilter,
               scopePrefix: query.module,
               limit: fetchLimit,
-              maxBlocks: 20,
             },
             signal,
           )
@@ -173,7 +172,6 @@ async function runGetCellsQueryAsync(
               kindFilter,
               scopePrefix: query.module,
               limit: fetchLimit,
-              maxBlocks: 20,
               allowEmptyQuery: true,
             },
             signal,
@@ -573,7 +571,7 @@ async function runGetPinsQueryAsync(
       const exactMap = await pane.cellNamePackStore.lookupExactBatch([targetCellQuery], signal)
       let matchedCells: ResolvedCellNameEntry[] = [...exactMap.values()]
       if (!matchedCells.length) {
-        const searchRes = await pane.cellNamePackStore.searchCells(targetCellQuery, { limit: 5, maxBlocks: 12 }, signal)
+        const searchRes = await pane.cellNamePackStore.searchCells(targetCellQuery, { limit: 5 }, signal)
         matchedCells = searchRes.items
       }
       if (matchedCells.length && pane.cellPackStore && pane.pinPackStore) {
@@ -784,7 +782,6 @@ async function runCtsSinksQueryAsync(
         {
           kindFilter: query.status === 'ff' ? 'ff' : 'seq',
           limit: Math.max(20, (query.limit ?? 10) * 3),
-          maxBlocks: 16,
         },
         signal,
       )
