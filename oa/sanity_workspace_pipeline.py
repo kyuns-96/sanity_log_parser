@@ -56,6 +56,20 @@ def tool_status(records):
 
 
 
+
+SEVERITY_RANK = {"FATAL": 0, "ERROR": 1, "WARNING": 2, "INFO": 3}
+
+
+def _severity_summary(rows):
+    """Worst severity of the group (FATAL > ERROR > WARNING > INFO) and per-severity log counts."""
+    counts = {}
+    for row in rows:
+        value = str((row.get("fields") or {}).get("severity") or "").strip().upper()
+        value = {"ERR": "ERROR", "WARN": "WARNING"}.get(value, value)
+        counts[value] = counts.get(value, 0) + 1
+    known = sorted((key for key in counts if key in SEVERITY_RANK), key=SEVERITY_RANK.get)
+    return {"severity": known[0] if known else "", "severity_counts": {key or "UNKNOWN": value for key, value in counts.items()}}
+
 def _target_summary(patterns):
     """Group title = the largest target glob; other globs are counted, not merged into *."""
     shown = [row for row in patterns if row["pattern"]]
@@ -212,6 +226,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                 "rule_code": rc,
                 "hierarchy_prefix": hpref,
                 **_target_summary(target_patterns([records[key] for key in group["record_ids"]])),
+                **_severity_summary(records[key] for key in group["record_ids"]),
                 "proposal": prop_summary,
                 "example": {key: fields[key] for key in ("code", "object", "mode", "severity") if key in fields},
             })
