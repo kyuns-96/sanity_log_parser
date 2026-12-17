@@ -122,7 +122,7 @@ void main() {
   float drawH = max(trueH, 1.0);
   float cx = 0.5 * (sx0 + sx1);
   float cy = 0.5 * (syTop + syBot);
-  v_weight = (trueW * trueH) / (drawW * drawH);
+  v_weight = max((trueW * trueH) / (drawW * drawH), 0.004);
 
   vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
   float px = (cx - 0.5 * drawW) + corner.x * drawW;
@@ -216,21 +216,23 @@ uniform float u_blurMix;
 uniform float u_softEdge;
 uniform float u_outlineEdge;
 uniform float u_rawGamma;
+uniform float u_visBoost;
 uniform ivec2 u_maxCoord;
 out vec4 o_color;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float raw = clamp(texelFetch(u_rawTex, p, 0).r, 0.0, 1.0);
   if (u_outlineEdge > 1.5) {
-    if (raw <= 0.015) discard;
+    if (raw <= 0.0004) discard;
+    float visOut = mix(pow(raw, 0.72), clamp(0.45 + 0.55 * pow(raw, 0.36), 0.0, 1.0), u_visBoost * smoothstep(0.0004, 0.003, raw));
     float rL = clamp(texelFetch(u_rawTex, clamp(p + ivec2(-1, 0), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
     float rR = clamp(texelFetch(u_rawTex, clamp(p + ivec2(1, 0), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
     float rD = clamp(texelFetch(u_rawTex, clamp(p + ivec2(0, -1), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
     float rU = clamp(texelFetch(u_rawTex, clamp(p + ivec2(0, 1), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
     float minN = min(min(rL, rR), min(rD, rU));
-    float edge = clamp((raw - minN) * 2.6, 0.0, 1.0);
-    float bodyAlpha = u_opacity * 0.08 * pow(raw, 0.72);
-    float edgeAlpha = min(0.96, u_opacity * 1.4) * edge;
+    float edge = clamp((raw - minN) * (u_visBoost > 0.1 ? 18.0 : 2.6), 0.0, 1.0);
+    float bodyAlpha = u_opacity * 0.10 * visOut;
+    float edgeAlpha = min(0.96, u_opacity * 1.4) * max(edge, u_visBoost * 0.35 * visOut);
     float alpha = max(bodyAlpha, edgeAlpha);
     if (alpha <= 0.004) discard;
     o_color = vec4(u_color * alpha, alpha);
@@ -251,9 +253,13 @@ void main() {
     o_color = vec4(col * alpha, alpha);
     return;
   }
+  float rawAlpha = pow(raw, u_rawGamma);
+  float boosted = clamp(0.45 + 0.55 * pow(raw, 0.36), 0.0, 1.0);
+  float vis = mix(rawAlpha, boosted, u_visBoost * smoothstep(0.0004, 0.003, raw));
   if (u_blurMix <= 0.001) {
-    if (raw <= 0.002) discard;
-    float alpha = u_opacity * pow(raw, u_rawGamma);
+    if (raw <= 0.0004) discard;
+    float alpha = u_opacity * vis;
+    if (alpha <= 0.004) discard;
     o_color = vec4(u_color * alpha, alpha);
     return;
   }
@@ -262,10 +268,10 @@ void main() {
   float lo = mix(0.11, 0.05, u_softEdge);
   float hi = mix(0.30, 0.42, u_softEdge);
   float body = smoothstep(lo, hi, sm) * (0.76 + 0.24 * smoothstep(0.28, 0.85, sm));
-  float sharpCell = pow(raw, 0.72);
+  float sharpCell = max(pow(raw, 0.72), vis);
   float merged = clamp(max(body * 0.84, sharpCell) + sharpCell * 0.16, 0.0, 1.0);
-  float cov = mix(pow(raw, u_rawGamma), merged, u_blurMix);
-  if (cov <= 0.006) discard;
+  float cov = mix(vis, merged, u_blurMix);
+  if (cov <= 0.004) discard;
   float alpha = u_opacity * cov;
   vec3 col = mix(u_color, u_color * 0.86, sharpCell * u_blurMix * 0.38);
   o_color = vec4(col * alpha, alpha);
@@ -529,9 +535,14 @@ function sameNodeIds(entry: CompositeCovEntry, nodeIds: readonly number[]): bool
 }
 
 /**
- * Compute chip-size-adaptive zoom blur: cohesive merge at full-die overview, rapidly crisp on zoom-in.
- * Relative `zoom` naturally scales with die size (zoom=1 fits the whole die), while `avgCellHeightCssPx`
- * clears blur early on smaller blocks once individual cell rows become visually clear (~1.8 CSS px tall).
+ * Compute chip-size-adaptive zoom blur for cell-chunk passes.
+ *
+ * - L0 coverage rasters are NEVER blurred (they already merge cells into area-averaged texels;
+ *   blurring on top smears module footprints and dilutes small/sparse instances into fog).
+ * - Sub-pixel chunks on large dies (`avgCellHeightCssPx < 0.35`, 3+ cell rows per CSS px) also
+ *   have no visible row gaps to bridge and render crisp with perceptual visibility boost instead.
+ * - Only in the narrow sub-row transition band (`~0.3..1.6 CSS px`, `zoom < 3.0`) does a tight
+ *   `<= 1.15 CSS px` Gaussian bridge connect narrow inter-row gaps.
  */
 function computeZoomBlur(
   avgCellHeightCssPx: number,
@@ -541,17 +552,15 @@ function computeZoomBlur(
 ): { blurT: number; sigmaCssPx: number; blurMix: number; softEdge: number } {
   const strength = Math.max(0, Math.min(2, blurStrength))
   if (strength <= 0.01) return { blurT: 0, sigmaCssPx: 0, blurMix: 0, softEdge: 0 }
-  // Preserve cohesive region silhouettes at 100%-260% overview regardless of monitor size,
-  // and taper blur tail cleanly to 0 by ~550% zoom so large dies (5-10mm+) never require 100x+ zoom.
-  const zoomOverviewT = Math.max(0, Math.min(1, (2.6 - zoom) / 1.6))
-  const zoomTailCap = Math.max(0, Math.min(1, (5.5 - zoom) / 4.0))
-  const cellT = Math.max(0, Math.min(1, (1.8 - avgCellHeightCssPx) / 1.5))
-  const t = Math.max(zoomOverviewT, Math.min(cellT, zoomTailCap))
+  const zoomT = Math.max(0, Math.min(1, (3.0 - zoom) / 2.0))
+  const upperT = Math.max(0, Math.min(1, (1.6 - avgCellHeightCssPx) / 1.1))
+  const lowerT = Math.max(0, Math.min(1, (avgCellHeightCssPx - 0.25) / 0.45))
+  const t = zoomT * upperT * lowerT
   if (t <= 0.03) return { blurT: 0, sigmaCssPx: 0, blurMix: 0, softEdge: 0 }
-  const stageScale = Math.max(1.0, Math.min(1.8, stageMinPx / 900))
-  const sigmaCssPx = 2.4 * stageScale * Math.pow(t, 1.1) * strength
-  const blurMix = Math.min(1.0, t * Math.min(1.2, strength))
-  const softEdge = Math.max(0, Math.min(0.4, (strength - 1.0) * 0.35))
+  const stageScale = Math.max(1.0, Math.min(1.4, stageMinPx / 900))
+  const sigmaCssPx = 1.15 * stageScale * Math.pow(t, 1.05) * strength
+  const blurMix = Math.min(0.85, t * Math.min(1.0, strength))
+  const softEdge = Math.max(0, Math.min(0.35, (strength - 1.0) * 0.3))
   return { blurT: t, sigmaCssPx, blurMix, softEdge }
 }
 
@@ -693,6 +702,7 @@ export class CellPlacementRenderer {
       softEdge: gl.getUniformLocation(this.progComposite, 'u_softEdge'),
       outlineEdge: gl.getUniformLocation(this.progComposite, 'u_outlineEdge'),
       rawGamma: gl.getUniformLocation(this.progComposite, 'u_rawGamma'),
+      visBoost: gl.getUniformLocation(this.progComposite, 'u_visBoost'),
       maxCoord: gl.getUniformLocation(this.progComposite, 'u_maxCoord'),
     }
     this.uCellBorder = {
@@ -1103,6 +1113,9 @@ export class CellPlacementRenderer {
     )
     const drawBorders = avgCellHeightCssPx >= 3.0 && blurT === 0
     const rawGamma = 0.60 + 0.25 * Math.max(0, Math.min(1, avgCellHeightCssPx))
+    // Perceptual visibility lift for highlighted Instance layers when zoomed out on large dies
+    // (where 1-10 std-cells inside a 10-20 µm pixel have < 2% raw area coverage).
+    const instanceVisBoost = Math.max(0, Math.min(1, (1.2 - avgCellHeightCssPx) / 1.0))
     const sigmaFb = sigmaCssPx * dpr
     const applyBlur = sigmaFb >= 0.4 && this.progBlur !== null && this.blurFbo !== null && this.blurTex !== null && this.rawFbo !== null && this.rawTex !== null
     const blurRawHalf = applyBlur ? Math.ceil(sigmaFb * 2.2) : 0
@@ -1416,8 +1429,8 @@ export class CellPlacementRenderer {
         gl.bindVertexArray(null)
       }
 
-      // Pass 1.5: Tight separable Gaussian bridge (rawTex -> blurTex -> accumTex), keeping global outline razor-sharp
-      const passApplyBlur = applyBlur && !pass.isOutline
+      // Pass 1.5: Tight separable Gaussian bridge ONLY for sub-row chunk passes; NEVER blur L0 coverage or outlines
+      const passApplyBlur = applyBlur && useCellChunks && !pass.isOutline
       if (passApplyBlur) {
         gl.disable(gl.BLEND)
         gl.useProgram(this.progBlur)
@@ -1463,6 +1476,7 @@ export class CellPlacementRenderer {
       gl.uniform1f(this.uComposite.softEdge, pass.isOutline ? 0.0 : softEdge)
       gl.uniform1f(this.uComposite.outlineEdge, pass.userOutline ? 2.0 : (pass.isOutline ? 1.0 : 0.0))
       gl.uniform1f(this.uComposite.rawGamma, rawGamma)
+      gl.uniform1f(this.uComposite.visBoost, pass.isOutline && !pass.userOutline ? 0.0 : instanceVisBoost)
       gl.uniform2i(this.uComposite.maxCoord, fbW - 1, fbH - 1)
       gl.bindVertexArray(this.emptyVao)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
@@ -1546,6 +1560,7 @@ export class CellPlacementRenderer {
       params.blurStrength ?? 1.0,
     )
     const drawBorders = avgCellHeightCssPx >= 3.0 && blurT === 0
+    const instanceVisBoost = Math.max(0, Math.min(1, (1.2 - avgCellHeightCssPx) / 1.0))
     const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.7).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
@@ -1672,7 +1687,7 @@ export class CellPlacementRenderer {
         : (layer.focused ? Math.min(0.96, userOpacity * 1.24) : userOpacity)
       passes.push({ nodeIds: layer.nodeIds, color: layer.color, opacity: layerOpacity, isOutline: Boolean(layer.outlineOnly), userOutline: Boolean(layer.outlineOnly) })
     }
-    const buildCovCanvas2d = (cov: DecodedCoverageBlock, r8: number, g8: number, b8: number, baseOp: number) => {
+    const buildCovCanvas2d = (cov: DecodedCoverageBlock, r8: number, g8: number, b8: number, baseOp: number, visBoost: number) => {
       const off = document.createElement('canvas')
       off.width = cov.bw
       off.height = cov.bh
@@ -1687,10 +1702,15 @@ export class CellPlacementRenderer {
           const v = cov.data[srcRow + px]
           if (!v) continue
           const o = (dstRow + px) * 4
+          const vn = v / 255
+          const rawA = Math.pow(vn, 0.85)
+          const covA = visBoost > 0.001
+            ? rawA * (1 - visBoost) + Math.min(1, 0.45 + 0.55 * Math.pow(vn, 0.36)) * visBoost
+            : rawA
           img.data[o] = r8
           img.data[o + 1] = g8
           img.data[o + 2] = b8
-          img.data[o + 3] = Math.min(255, Math.round(Math.pow(v / 255, 0.85) * 255 * baseOp))
+          img.data[o + 3] = Math.min(255, Math.round(covA * 255 * baseOp))
         }
       }
       octx.putImageData(img, 0, 0)
@@ -1781,7 +1801,9 @@ export class CellPlacementRenderer {
             store.ensureCoverage(Array.from(missingNodeSet), onCovReady)
           }
           const offByNode = new Map<number, HTMLCanvasElement | null>()
-          ctx.filter = pass.isOutline ? 'none' : blurFilter
+          const passVisBoost = pass.isOutline && !pass.userOutline ? 0 : instanceVisBoost
+          ctx.filter = 'none'
+          ctx.imageSmoothingEnabled = false
           for (let i = 0; i < missingChunks.length; i++) {
             const m = missingChunks[i]
             const cov = store.getCoverage(m.nodeId)
@@ -1804,7 +1826,7 @@ export class CellPlacementRenderer {
             if (ix1 <= ix0 || iy1 <= iy0 || ix1 < vx0 || ix0 > vx1 || iy1 < vy0 || iy0 > vy1) continue
             let off = offByNode.get(m.nodeId)
             if (off === undefined) {
-              off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity)
+              off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVisBoost)
               offByNode.set(m.nodeId, off)
             }
             if (!off) continue
@@ -1819,15 +1841,18 @@ export class CellPlacementRenderer {
             ctx.drawImage(off, srcX, srcY, srcW, srcH, dstX, dstY, dstW, dstH)
             drawnCoverage = true
           }
+          ctx.imageSmoothingEnabled = true
           ctx.filter = 'none'
         }
       } else {
-        ctx.filter = pass.isOutline ? 'none' : blurFilter
+        const passVisBoost = pass.isOutline && !pass.userOutline ? 0 : instanceVisBoost
+        ctx.filter = 'none'
+        ctx.imageSmoothingEnabled = false
         store.ensureCoverage(pass.nodeIds, onCovReady)
         for (const nid of pass.nodeIds) {
           const cov = store.getCoverage(nid)
           if (!cov) continue
-          const off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity)
+          const off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVisBoost)
           if (!off) continue
           const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
           const ry0 = dieY0Um + (cov.by / rh) * dieHUm
@@ -1838,6 +1863,7 @@ export class CellPlacementRenderer {
           ctx.drawImage(off, sx, sy, (rx1 - rx0) * invK, (ry1 - ry0) * invK)
           drawnCoverage = true
         }
+        ctx.imageSmoothingEnabled = true
         ctx.filter = 'none'
       }
     }
