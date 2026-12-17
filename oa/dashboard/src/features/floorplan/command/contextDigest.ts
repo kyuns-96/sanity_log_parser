@@ -268,6 +268,22 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       inspector_tab: focusedPane?.inspectorTab || 'layout',
       cts_panel_tab: focusedPane?.ctsPanelTab || 'overview',
       ruler_count: auxState?.rulerCount ?? 0,
+      util_probe_count: host.utilProbes?.length ?? 0,
+      util_instance: host.instanceUtilResult
+        ? {
+            path: host.instanceUtilResult.path,
+            mode: host.instanceUtilResult.options.territoryMode,
+            effective_total_util_pct: host.instanceUtilResult.summary.effectiveTotalUtilPct !== null
+              ? Number(host.instanceUtilResult.summary.effectiveTotalUtilPct.toFixed(1))
+              : null,
+            effective_self_util_pct: host.instanceUtilResult.summary.effectiveSelfUtilPct !== null
+              ? Number(host.instanceUtilResult.summary.effectiveSelfUtilPct.toFixed(1))
+              : null,
+            cluster_count: host.instanceUtilResult.clusters.length,
+            outlier_count: host.instanceUtilResult.outliers.length,
+            include_outliers: host.instanceUtilResult.options.includeOutliers,
+          }
+        : null,
     },
     entities: {
       top_modules: topModules,
@@ -277,6 +293,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       routing_layers: routingLayers,
       user_bounds: host.userBounds.slice(0, 20).map(b => {
         const an = host.boundAnalyses.get(b.id)
+        const su = host.boundStdUtils?.get(b.id)
         return {
           id: b.id,
           name: b.name,
@@ -284,6 +301,17 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
           ff_only: Boolean(b.ff_only),
           inside_pct: an?.insidePct ?? null,
           outside_cells: an?.estimatedOutsideCells ?? 0,
+          ...(su && su.effectiveUtilPct !== null ? { std_util_pct: Number(su.effectiveUtilPct.toFixed(1)) } : {}),
+        }
+      }),
+      util_probes: (host.utilProbes || []).slice(0, 12).map(p => {
+        const res = host.utilProbeResults?.get(p.id)
+        return {
+          id: p.id,
+          label: p.label,
+          shape: p.shape,
+          effective_util_pct: res && res.effectiveUtilPct !== null ? Number(res.effectiveUtilPct.toFixed(1)) : null,
+          gross_util_pct: res && res.grossUtilPct !== null ? Number(res.grossUtilPct.toFixed(1)) : null,
         }
       }),
       checklist: (host.checklistItems.length

@@ -26,6 +26,7 @@ import { DEFAULT_CTS_VIEW_STATE, type CtsPackStore, type CtsViewState } from './
 import { DEFAULT_SCAN_VIEW_STATE, type ScanPackStore, type ScanPanelTab, type ScanViewState } from './scanPack'
 import { AHB_CHECKLIST_ITEM_ID, BIST_CHECKLIST_ITEM_ID, applyMacroOrientOp, detectTopCmuTargets, evaluateSandboxState, floorplanRequest, normalizeOffsetMap, orientBoxInPlace, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type ConfluenceInstanceSummary, type ConfluenceUserBoundSummary, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOrientOp, type MacroOverride, type Orient, type ReviewPin } from './floorplanApi'
 import {
+  allBoundPolygons,
   boundBbox,
   evaluateBoundContainment,
   formatBoundCommand,
@@ -36,7 +37,18 @@ import {
   type BoundSourceTool,
   type UserFloorplanBound,
 } from './boundCommands'
-import { blockageBbox } from './canvas/blockageModel'
+import { blockageBbox, resolveEffectiveBlockages } from './canvas/blockageModel'
+import {
+  DEFAULT_INSTANCE_UTIL_OPTIONS,
+  buildStdUtilContext,
+  computeInstanceStdUtilization,
+  computeRegionStdUtilization,
+  pickUtilProbeColor,
+  type InstanceUtilCluster,
+  type InstanceUtilOptions,
+  type RegionStdUtilResult,
+  type UtilProbeRegion,
+} from './stdUtilization'
 import './floorplan.css'
 import { allocateNextWindowTitle, createInitialWindowTab, normalizeChecklistViewsMap, useMeasuredStageBounds, type ViewerTabRecord } from './page/pageHelpers'
 import { type OffscreenCaptureHostHandle } from './page/OffscreenCaptureHost'
@@ -167,6 +179,12 @@ export default function FloorplanReviewPage() {
   const [userBlockages, setUserBlockages] = useState<EditableBlockage[]>([])
   const [selectedBlockageId, setSelectedBlockageId] = useState<string | null>(null)
   const [blockageDrawKind, setBlockageDrawKind] = useState<BlockageKind | null>(null)
+  const [utilProbes, setUtilProbes] = useState<UtilProbeRegion[]>([])
+  const [selectedUtilProbeId, setSelectedUtilProbeId] = useState<string | null>(null)
+  const [instanceUtilPath, setInstanceUtilPath] = useState<string | null>(null)
+  const [instanceUtilOptions, setInstanceUtilOptions] = useState<InstanceUtilOptions>(DEFAULT_INSTANCE_UTIL_OPTIONS)
+  const [selectedInstanceClusterId, setSelectedInstanceClusterId] = useState<number | null>(null)
+  const [showInstanceOutliers, setShowInstanceOutliers] = useState(true)
   const [checklistViews, setChecklistViews] = useState<Record<string, ChecklistViewConfig[]>>({})
   const [activeChecklistView, setActiveChecklistView] = useState<{ itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null>(null)
   const [customViews, setCustomViews] = useState<ChecklistViewConfig[]>([])
@@ -412,6 +430,10 @@ export default function FloorplanReviewPage() {
         setUserBlockages(d.review.user_blockages || [])
         setSelectedBlockageId(null)
         setBlockageDrawKind(null)
+        setUtilProbes([])
+        setSelectedUtilProbeId(null)
+        setInstanceUtilPath(null)
+        setSelectedInstanceClusterId(null)
         const detectedSceneTool = String(d.scene?.tool_name || d.fp_version?.tool_name || '').toLowerCase()
         if (detectedSceneTool.includes('innovus')) setBoundPreferredTool('innovus')
         else if (detectedSceneTool.includes('fc') || detectedSceneTool.includes('fusion') || detectedSceneTool.includes('icc')) setBoundPreferredTool('fusion_compiler')
@@ -1883,6 +1905,133 @@ export default function FloorplanReviewPage() {
     [detail?.scene, overrides],
   )
 
+  const effectiveBlockagesForUtil = useMemo(
+    () => (detail?.scene ? resolveEffectiveBlockages(detail.scene.regions, userBlockages).active : []),
+    [detail?.scene, userBlockages],
+  )
+
+  const needStdUtilContext = Boolean(
+    detail?.scene && (
+      tool === 'util'
+      || utilProbes.length > 0
+      || Boolean(instanceUtilPath)
+      || userBounds.length > 0
+    ),
+  )
+
+  const stdUtilContext = useMemo(() => {
+    if (!detail?.scene || !needStdUtilContext) return null
+    void boundCovRev
+    return buildStdUtilContext({
+      scene: detail.scene,
+      cellPackStore,
+      effectiveMacros: boundEffectiveMacros,
+      effectiveBlockages: effectiveBlockagesForUtil,
+    })
+  }, [detail?.scene, needStdUtilContext, cellPackStore, boundEffectiveMacros, effectiveBlockagesForUtil, boundCovRev])
+
+  useEffect(() => {
+    if (!cellPackStore || !stdUtilContext?.missingCoverageNodeIds.length) return
+    cellPackStore.ensureCoverage(stdUtilContext.missingCoverageNodeIds, () => setBoundCovRev(n => n + 1))
+  }, [cellPackStore, stdUtilContext])
+
+  const boundStdUtils = useMemo(() => {
+    const map = new Map<string, RegionStdUtilResult>()
+    if (!stdUtilContext || !userBounds.length) return map
+    for (const ub of userBounds) {
+      map.set(
+        ub.id,
+        computeRegionStdUtilization(stdUtilContext, allBoundPolygons(ub), {
+          cellPackStore,
+          topN: 0,
+          computePeak: false,
+        }),
+      )
+    }
+    return map
+  }, [stdUtilContext, userBounds, cellPackStore])
+
+  const utilProbeResults = useMemo(() => {
+    const map = new Map<string, RegionStdUtilResult>()
+    if (!stdUtilContext || !utilProbes.length) return map
+    for (const p of utilProbes) {
+      map.set(
+        p.id,
+        computeRegionStdUtilization(stdUtilContext, [p.points], {
+          cellPackStore,
+          topN: 5,
+          computePeak: true,
+        }),
+      )
+    }
+    return map
+  }, [stdUtilContext, utilProbes, cellPackStore])
+
+  const instanceUtilResult = useMemo(() => {
+    if (!detail?.scene || !stdUtilContext || !instanceUtilPath) return null
+    void boundCovRev
+    return computeInstanceStdUtilization({
+      ctx: stdUtilContext,
+      scene: detail.scene,
+      path: instanceUtilPath,
+      cellPackStore,
+      options: instanceUtilOptions,
+    })
+  }, [detail?.scene, stdUtilContext, instanceUtilPath, cellPackStore, instanceUtilOptions, boundCovRev])
+
+  useEffect(() => {
+    if (!cellPackStore || !instanceUtilResult?.missingCoverageNodeIds.length) return
+    cellPackStore.ensureCoverage(instanceUtilResult.missingCoverageNodeIds, () => setBoundCovRev(n => n + 1))
+  }, [cellPackStore, instanceUtilResult])
+
+  const instanceUtilColor = useMemo(() => {
+    if (!instanceUtilPath) return undefined
+    const matchedLayer = moduleLayers.find(l => l.path === instanceUtilPath)
+    return matchedLayer?.color || '#0284c7'
+  }, [instanceUtilPath, moduleLayers])
+
+  const handleInspectInstanceUtil = useCallback((path: string | null) => {
+    setInstanceUtilPath(path)
+    setSelectedInstanceClusterId(null)
+    if (path) {
+      setInspectorTab('layout')
+    }
+  }, [])
+
+  const handleInstanceUtilOptionsChange = useCallback((patch: Partial<InstanceUtilOptions>) => {
+    setInstanceUtilOptions(prev => ({ ...prev, ...patch }))
+    setSelectedInstanceClusterId(null)
+  }, [])
+
+  const handleFocusUtilBbox = useCallback((bbox: [number, number, number, number]) => {
+    canvasHandleRef.current?.focusBbox(bbox, 0.16)
+  }, [])
+
+  const handleFocusUtilPoint = useCallback((x: number, y: number) => {
+    canvasHandleRef.current?.focusPoint(x, y, 8)
+  }, [])
+
+  const handlePinClusterAsUtilProbe = useCallback((cl: InstanceUtilCluster, instName: string) => {
+    const poly = cl.outlinePolygons[0]?.length >= 3
+      ? cl.outlinePolygons[0]
+      : rectToPolygon(cl.bbox[0], cl.bbox[1], cl.bbox[2], cl.bbox[3])
+    const isRect = cl.outlinePolygons.length === 1 && poly.length === 4 && instanceUtilOptions.territoryMode === 'bbox'
+    const id = `uprobe-cl-${Date.now()}-${cl.clusterId}`
+    setUtilProbes(prev => [
+      ...prev,
+      {
+        id,
+        label: `${instName} #${cl.rank}`,
+        shape: isRect ? 'rect' : 'polygon',
+        points: poly,
+        color: pickUtilProbeColor(prev),
+        visible: true,
+        source: 'instance_cluster',
+      },
+    ])
+    setSelectedUtilProbeId(id)
+  }, [instanceUtilOptions.territoryMode])
+
   const boundAnalyses = useMemo(() => {
     const map = new Map<string, BoundContainmentSummary>()
     if (!detail?.scene || !userBounds.length) return map
@@ -2681,6 +2830,15 @@ export default function FloorplanReviewPage() {
     overrides,
     userBounds,
     boundAnalyses,
+    boundStdUtils,
+    stdUtilContext,
+    utilProbes,
+    utilProbeResults,
+    selectedUtilProbeId,
+    instanceUtilPath,
+    instanceUtilOptions,
+    instanceUtilResult,
+    showInstanceOutliers,
     showUserBoundViolations,
     selectedUserBoundId,
     reviewPins,
@@ -2725,6 +2883,12 @@ export default function FloorplanReviewPage() {
     setHighlightAhbOnCanvas,
     setOverrides,
     setUserBounds,
+    setUtilProbes,
+    setSelectedUtilProbeId,
+    onInspectInstanceUtil: handleInspectInstanceUtil,
+    onInstanceUtilOptionsChange: handleInstanceUtilOptionsChange,
+    setSelectedInstanceClusterId,
+    setShowInstanceOutliers,
     setSelectedUserBoundId,
     setShowUserBoundViolations,
     handleHighlightBoundTargets,
@@ -3083,6 +3247,26 @@ export default function FloorplanReviewPage() {
           ahbHighlightInsts={ahbHighlightInsts}
           userBounds={userBounds}
           boundAnalyses={boundAnalyses}
+          boundStdUtils={boundStdUtils}
+          stdUtilContext={stdUtilContext}
+          utilProbes={utilProbes}
+          utilProbeResults={utilProbeResults}
+          setUtilProbes={setUtilProbes}
+          selectedUtilProbeId={selectedUtilProbeId}
+          setSelectedUtilProbeId={setSelectedUtilProbeId}
+          instanceUtilPath={instanceUtilPath}
+          instanceUtilResult={instanceUtilResult}
+          instanceUtilColor={instanceUtilColor}
+          instanceUtilOptions={instanceUtilOptions}
+          onInspectInstanceUtil={handleInspectInstanceUtil}
+          onInstanceUtilOptionsChange={handleInstanceUtilOptionsChange}
+          selectedInstanceClusterId={selectedInstanceClusterId}
+          setSelectedInstanceClusterId={setSelectedInstanceClusterId}
+          showInstanceOutliers={showInstanceOutliers}
+          setShowInstanceOutliers={setShowInstanceOutliers}
+          onFocusUtilBbox={handleFocusUtilBbox}
+          onFocusUtilPoint={handleFocusUtilPoint}
+          onPinClusterAsUtilProbe={handlePinClusterAsUtilProbe}
           selectedUserBoundId={selectedUserBoundId}
           setSelectedUserBoundId={setSelectedUserBoundId}
           showUserBoundViolations={showUserBoundViolations}

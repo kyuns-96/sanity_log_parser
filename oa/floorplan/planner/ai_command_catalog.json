@@ -258,6 +258,18 @@
       "tier": 0,
       "hint": "자 옵션 설정"
     },
+    "util.probe_region": {
+      "tier": 0,
+      "hint": "영역 STD Utilization 측정"
+    },
+    "util.clear_probes": {
+      "tier": 0,
+      "hint": "영역 STD Utilization 초기화"
+    },
+    "util.inspect_instance": {
+      "tier": 0,
+      "hint": "Instance 영역 STD Utilization 분석"
+    },
     "pt.control": {
       "tier": 0,
       "hint": "PT 타이밍 경로 제어"
@@ -523,6 +535,12 @@
     },
     "query.bounds_oob": {
       "hint": "Bound 이탈 조회"
+    },
+    "query.region_utilization": {
+      "hint": "영역 STD Utilization 조회"
+    },
+    "query.instance_utilization": {
+      "hint": "Instance 영역 STD Utilization 조회"
     },
     "query.blockages": {
       "hint": "Blockage 목록 조회"

@@ -92,7 +92,7 @@ export const VALID_SCAN_ELEMENT_KINDS = new Set<ScanElementKindFilter>([
   'all', 'occ', 'edt', 'edt_decomp', 'edt_comp', 'wbr', 'lockup', 'sib', 'pse', 'other',
 ])
 export const VALID_INSPECTOR_TABS = new Set<InspectorTab>(['layout', 'cts', 'scan', 'metrics', 'review'])
-export const VALID_TOOLS = new Set<CanvasTool>(['inspect', 'ruler', 'pin', 'sandbox'])
+export const VALID_TOOLS = new Set<CanvasTool>(['inspect', 'ruler', 'util', 'pin', 'sandbox'])
 export const VALID_FLOATING_PANELS = new Set(['mod', 'cts', 'pt', 'nav'])
 export const VALID_PRESET_MODES = new Set<ViewerPresetApplyMode>(['current', 'new-tab', 'replace-windows', 'append-tabs'])
 export const VALID_PT_ACTIONS = new Set([

@@ -536,6 +536,58 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         if isinstance(sb, str) and sb.strip().lower() in ("impact", "power", "ratio"):
             out["sortBy"] = sb.strip().lower()
         return out
+    if qtype == "query.region_utilization":
+        bbox = _clean_bbox(raw.get("bbox"))
+        if bbox is not None:
+            out["bbox"] = bbox
+        pts_raw = raw.get("points")
+        if isinstance(pts_raw, list) and 3 <= len(pts_raw) <= 64:
+            parsed_pts: list[list[float]] = []
+            ok_pts = True
+            for pt in pts_raw:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    px = _coerce_num(pt[0])
+                    py = _coerce_num(pt[1])
+                    if px is not None and py is not None:
+                        parsed_pts.append([round(float(px), 2), round(float(py), 2)])
+                        continue
+                ok_pts = False
+                break
+            if ok_pts and len(parsed_pts) >= 3:
+                out["points"] = parsed_pts
+        pid = _clean_str(raw.get("probeId"), 120)
+        if pid:
+            out["probeId"] = pid
+        bn = _clean_str(raw.get("boundName"), 160)
+        if bn:
+            out["boundName"] = bn
+        tn = _coerce_num(raw.get("topN"))
+        if tn is not None:
+            out["topN"] = max(0, min(20, int(round(tn))))
+        return out
+    if qtype == "query.instance_utilization":
+        pv = _clean_str(raw.get("path"), 240)
+        if pv:
+            out["path"] = pv
+        pat = _clean_str(raw.get("pattern"), 160)
+        if pat:
+            out["pattern"] = pat
+        tm = raw.get("territoryMode")
+        if tm in ("tight", "bbox"):
+            out["territoryMode"] = tm
+        mr = _coerce_num(raw.get("mergeRadiusUm"))
+        if mr is not None:
+            out["mergeRadiusUm"] = round(max(2.0, min(60.0, float(mr))), 2)
+        os_pct = _coerce_num(raw.get("outlierMaxSharePct"))
+        if os_pct is not None:
+            out["outlierMaxSharePct"] = round(max(0.0, min(25.0, float(os_pct))), 2)
+        oc = _coerce_num(raw.get("outlierMaxCells"))
+        if oc is not None:
+            out["outlierMaxCells"] = max(0, min(5000, int(round(oc))))
+        inc = _coerce_bool(raw.get("includeOutliers"))
+        if inc is not None:
+            out["includeOutliers"] = inc
+        return out
     if qtype == "query.blockages":
         inc_d = _coerce_bool(raw.get("includeDeleted"))
         if inc_d is not None:

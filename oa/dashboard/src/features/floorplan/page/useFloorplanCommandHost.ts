@@ -20,6 +20,13 @@ import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
 import { type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
+import type {
+  InstanceStdUtilResult,
+  InstanceUtilOptions,
+  RegionStdUtilResult,
+  StdUtilRasterContext,
+  UtilProbeRegion,
+} from '../stdUtilization'
 import { type ViewerTabRecord } from './pageHelpers'
 
 export interface UseFloorplanCommandHostParams {
@@ -91,6 +98,15 @@ export interface UseFloorplanCommandHostParams {
   overrides: Map<string, MacroOverride>
   userBounds: UserFloorplanBound[]
   boundAnalyses: Map<string, BoundContainmentSummary>
+  boundStdUtils?: Map<string, RegionStdUtilResult>
+  stdUtilContext?: StdUtilRasterContext | null
+  utilProbes?: UtilProbeRegion[]
+  utilProbeResults?: Map<string, RegionStdUtilResult>
+  selectedUtilProbeId?: string | null
+  instanceUtilPath?: string | null
+  instanceUtilOptions?: InstanceUtilOptions
+  instanceUtilResult?: InstanceStdUtilResult | null
+  showInstanceOutliers?: boolean
   showUserBoundViolations: boolean
   selectedUserBoundId: string | null
   reviewPins: ReviewPin[]
@@ -135,6 +151,12 @@ export interface UseFloorplanCommandHostParams {
   setHighlightAhbOnCanvas: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setOverrides: import("react").Dispatch<import("react").SetStateAction<Map<string, MacroOverride>>>
   setUserBounds: import("react").Dispatch<import("react").SetStateAction<UserFloorplanBound[]>>
+  setUtilProbes?: (next: UtilProbeRegion[]) => void
+  setSelectedUtilProbeId?: (id: string | null) => void
+  onInspectInstanceUtil?: (path: string | null) => void
+  onInstanceUtilOptionsChange?: (patch: Partial<InstanceUtilOptions>) => void
+  setSelectedInstanceClusterId?: (clusterId: number | null) => void
+  setShowInstanceOutliers?: (show: boolean) => void
   setSelectedUserBoundId: import("react").Dispatch<import("react").SetStateAction<string | null>>
   setShowUserBoundViolations: import("react").Dispatch<import("react").SetStateAction<boolean>>
   handleHighlightBoundTargets: (nodePaths: string[], _boundName: string, color?: string, ffOnly?: boolean) => void
@@ -262,6 +284,15 @@ export function useFloorplanCommandHost({
   overrides,
   userBounds,
   boundAnalyses,
+  boundStdUtils,
+  stdUtilContext,
+  utilProbes,
+  utilProbeResults,
+  selectedUtilProbeId,
+  instanceUtilPath,
+  instanceUtilOptions,
+  instanceUtilResult,
+  showInstanceOutliers,
   showUserBoundViolations,
   selectedUserBoundId,
   reviewPins,
@@ -306,6 +337,12 @@ export function useFloorplanCommandHost({
   setHighlightAhbOnCanvas,
   setOverrides,
   setUserBounds,
+  setUtilProbes,
+  setSelectedUtilProbeId,
+  onInspectInstanceUtil,
+  onInstanceUtilOptionsChange,
+  setSelectedInstanceClusterId,
+  setShowInstanceOutliers,
   setSelectedUserBoundId,
   setShowUserBoundViolations,
   handleHighlightBoundTargets,
@@ -461,6 +498,15 @@ export function useFloorplanCommandHost({
     overrides,
     userBounds,
     boundAnalyses,
+    boundStdUtils,
+    stdUtilContext,
+    utilProbes,
+    utilProbeResults,
+    selectedUtilProbeId,
+    instanceUtilPath,
+    instanceUtilOptions,
+    instanceUtilResult,
+    showInstanceOutliers,
     showUserBoundViolations,
     selectedUserBoundId,
     reviewPins,
@@ -540,6 +586,12 @@ export function useFloorplanCommandHost({
     setHighlightAhbOnCanvas,
     setOverrides,
     setUserBounds,
+    setUtilProbes,
+    setSelectedUtilProbeId,
+    setInstanceUtilPath: onInspectInstanceUtil,
+    setInstanceUtilOptions: onInstanceUtilOptionsChange,
+    setSelectedInstanceClusterId,
+    setShowInstanceOutliers,
     setSelectedUserBoundId,
     setShowUserBoundViolations,
     highlightBoundTargets: handleHighlightBoundTargets,

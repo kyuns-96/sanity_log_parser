@@ -646,6 +646,29 @@ function parseClauseToPlan(
     return true
   }
 
+  // 12b. STD Utilization Region Probe tool
+  if (/(영역\s*util|util\s*측정|std\s*util|utilization\s*(측정|도구|프로브|roi))/i.test(t)) {
+    if (/(초기화|지워|삭제|clear)/i.test(t)) {
+      actions.push({ type: 'util.clear_probes' })
+      return true
+    }
+    if (/(꺼|끄기|해제|닫|off)/i.test(t)) {
+      actions.push({ type: 'tool.set', tool: 'inspect' })
+      actions.push({ type: 'util.inspect_instance', enabled: false })
+      return true
+    }
+    if (/(다각형|polygon|폴리곤)/i.test(t)) {
+      actions.push({ type: 'tool.set', tool: 'util', shape: 'polygon' })
+      return true
+    }
+    if (/(도구|켜|열어|모드|직접|그리|네모|사각)/i.test(t)) {
+      actions.push({ type: 'tool.set', tool: 'util', shape: 'rect' })
+      return true
+    }
+    queries.push({ type: 'query.region_utilization' })
+    return true
+  }
+
   // 13. BIST / AHB / Color mode
   if (/\bbist\b/i.test(t)) {
     const off = /(꺼|끄기|해제|off|기본|kind)/i.test(t)

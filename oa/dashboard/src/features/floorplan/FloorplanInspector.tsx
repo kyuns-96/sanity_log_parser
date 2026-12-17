@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Diamond, FolderInput, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Plus, RotateCcw, Route, Save, Search, Send, ShieldBan, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Diamond, FolderInput, Gauge, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Plus, RotateCcw, Route, Save, Search, Send, ShieldBan, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
@@ -43,7 +43,14 @@ import {
 } from './floorplanApi'
 import { DataChainStepWorkbench } from './DataChainStepWorkbench'
 import { CmuBoundWorkbench } from './CmuBoundWorkbench'
+import { InstanceUtilPanel } from './InstanceUtilPanel'
 import type { BoundContainmentSummary, BoundSourceTool, UserFloorplanBound } from './boundCommands'
+import type {
+  InstanceStdUtilResult,
+  InstanceUtilCluster,
+  InstanceUtilOptions,
+  RegionStdUtilResult,
+} from './stdUtilization'
 import type { ChecklistCopiedFrom } from './checklistReuse'
 import type { ModuleLayer } from './moduleContours'
 import type { CellPackStore, CellTreeNode } from './cellPack'
@@ -192,6 +199,19 @@ interface FloorplanInspectorProps {
   userBounds?: UserFloorplanBound[]
   onUserBoundsChange?: (next: UserFloorplanBound[]) => void
   boundAnalyses?: Map<string, BoundContainmentSummary>
+  boundStdUtils?: Map<string, RegionStdUtilResult>
+  instanceUtilPath?: string | null
+  instanceUtilResult?: InstanceStdUtilResult | null
+  instanceUtilOptions?: InstanceUtilOptions
+  onInspectInstanceUtil?: (path: string | null) => void
+  onInstanceUtilOptionsChange?: (patch: Partial<InstanceUtilOptions>) => void
+  selectedInstanceClusterId?: number | null
+  onSelectInstanceCluster?: (clusterId: number | null) => void
+  showInstanceOutliers?: boolean
+  onShowInstanceOutliersChange?: (show: boolean) => void
+  onFocusUtilBbox?: (bbox: [number, number, number, number]) => void
+  onFocusUtilPoint?: (x: number, y: number) => void
+  onPinClusterAsUtilProbe?: (cluster: InstanceUtilCluster, instanceName: string) => void
   selectedUserBoundId?: string | null
   onSelectUserBound?: (id: string | null) => void
   onFocusUserBound?: (bound: UserFloorplanBound) => void
@@ -433,6 +453,19 @@ export function FloorplanInspector({
   userBounds = [],
   onUserBoundsChange,
   boundAnalyses,
+  boundStdUtils,
+  instanceUtilPath = null,
+  instanceUtilResult = null,
+  instanceUtilOptions,
+  onInspectInstanceUtil,
+  onInstanceUtilOptionsChange,
+  selectedInstanceClusterId = null,
+  onSelectInstanceCluster,
+  showInstanceOutliers = true,
+  onShowInstanceOutliersChange,
+  onFocusUtilBbox,
+  onFocusUtilPoint,
+  onPinClusterAsUtilProbe,
   selectedUserBoundId = null,
   onSelectUserBound,
   onFocusUserBound,
@@ -1749,6 +1782,21 @@ export function FloorplanInspector({
                                   </span>
                                   <small className="fp-tree-meta">{t.subtreeCellCount.toLocaleString()} · {fmtArea(t.subtreeAreaUm2)}</small>
                                 </button>
+                                {onInspectInstanceUtil && (
+                                  <button
+                                    type="button"
+                                    className={`fp-tree-util-btn${instanceUtilPath === t.node.path ? ' is-active' : ''}`}
+                                    aria-pressed={instanceUtilPath === t.node.path}
+                                    aria-label={`${t.node.name} 영역 STD Utilization 분석`}
+                                    title={`${t.node.path} 영역의 STD Utilization 분석 (군집 분리 · Outlier 자동 제외)`}
+                                    onClick={e => {
+                                      e.stopPropagation()
+                                      onInspectInstanceUtil(instanceUtilPath === t.node.path ? null : t.node.path)
+                                    }}
+                                  >
+                                    <Gauge size={12} aria-hidden="true" />
+                                  </button>
+                                )}
                               </div>
                               {hasChildren && isExpanded && t.children.map(renderNode)}
                             </div>
@@ -1771,29 +1819,57 @@ export function FloorplanInspector({
                       const focused = Boolean(layer && selectedModule === mr.hier_path)
                       const areaText = mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : `${Math.round(mr.area_um2)}`
                       return (
-                        <button
-                          key={mr.hier_path}
-                          type="button"
-                          aria-pressed={Boolean(layer)}
-                          className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
-                          style={layer ? { borderColor: layer.color } : undefined}
-                          onClick={() => onToggleModuleLayer(mr.hier_path)}
-                          title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — ${layer ? '도면에서 숨기기' : '도면에 표시'}`}
-                        >
-                          <span className="fp-macro-row-top">
-                            <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
-                            <HierPathText path={mr.hier_path} />
-                          </span>
-                          <span className="fp-macro-row-sub">
-                            <small className="fp-macro-row-master">{mr.cell_count.toLocaleString()} cells · {areaText} µm²</small>
-                            <code className="fp-coord-val">({mr.cx}, {mr.cy})</code>
-                          </span>
-                        </button>
+                        <div key={mr.hier_path} className="fp-mod-fallback-row">
+                          <button
+                            type="button"
+                            aria-pressed={Boolean(layer)}
+                            className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
+                            style={layer ? { borderColor: layer.color } : undefined}
+                            onClick={() => onToggleModuleLayer(mr.hier_path)}
+                            title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — ${layer ? '도면에서 숨기기' : '도면에 표시'}`}
+                          >
+                            <span className="fp-macro-row-top">
+                              <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
+                              <HierPathText path={mr.hier_path} />
+                            </span>
+                            <span className="fp-macro-row-sub">
+                              <small className="fp-macro-row-master">{mr.cell_count.toLocaleString()} cells · {areaText} µm²</small>
+                              <code className="fp-coord-val">({mr.cx}, {mr.cy})</code>
+                            </span>
+                          </button>
+                          {onInspectInstanceUtil && (
+                            <button
+                              type="button"
+                              className={`fp-tree-util-btn${instanceUtilPath === mr.hier_path ? ' is-active' : ''}`}
+                              aria-pressed={instanceUtilPath === mr.hier_path}
+                              aria-label={`${mr.hier_path} 영역 STD Utilization 분석`}
+                              title={`${mr.hier_path} 영역의 STD Utilization 분석`}
+                              onClick={() => onInspectInstanceUtil(instanceUtilPath === mr.hier_path ? null : mr.hier_path)}
+                            >
+                              <Gauge size={12} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
                       )
                     })}
                     {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
                   </div>
                 ))}
+                {!isTop && instanceUtilResult && instanceUtilOptions && onInstanceUtilOptionsChange && onInspectInstanceUtil && (
+                  <InstanceUtilPanel
+                    result={instanceUtilResult}
+                    options={instanceUtilOptions}
+                    onOptionsChange={onInstanceUtilOptionsChange}
+                    selectedClusterId={selectedInstanceClusterId}
+                    onSelectCluster={id => onSelectInstanceCluster?.(id)}
+                    showOutliers={showInstanceOutliers}
+                    onShowOutliersChange={show => onShowInstanceOutliersChange?.(show)}
+                    onFocusBbox={bbox => onFocusUtilBbox?.(bbox)}
+                    onFocusPoint={(x, y) => onFocusUtilPoint?.(x, y)}
+                    onPinClusterAsProbe={(cl, instName) => onPinClusterAsUtilProbe?.(cl, instName)}
+                    onClose={() => onInspectInstanceUtil(null)}
+                  />
+                )}
                 {hasPmk && pmkPackSummary && onPmkViewChange && (
                   <div className={`fp-pmk-subsection${!isTop ? ' has-divider' : ''}`} aria-label="PMK Low-Power 셀 오버레이">
                     {!isTop && (
@@ -3409,6 +3485,7 @@ export function FloorplanInspector({
                     userBounds={userBounds}
                     onUserBoundsChange={onUserBoundsChange}
                     boundAnalyses={boundAnalyses || new Map()}
+                    boundStdUtils={boundStdUtils}
                     selectedBoundId={selectedUserBoundId}
                     onSelectBound={id => onSelectUserBound?.(id)}
                     onFocusBound={b => onFocusUserBound?.(b)}

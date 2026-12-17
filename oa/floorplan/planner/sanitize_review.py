@@ -902,10 +902,89 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         out["tab"] = raw["tab"]
         return out
 
+    if action_type == "util.probe_region":
+        bbox = _clean_bbox(raw.get("bbox"))
+        pts_raw = raw.get("points")
+        pts: list[list[float]] | None = None
+        if isinstance(pts_raw, list) and 3 <= len(pts_raw) <= 64:
+            parsed_pts: list[list[float]] = []
+            ok_pts = True
+            for pt in pts_raw:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    px = _coerce_num(pt[0])
+                    py = _coerce_num(pt[1])
+                    if px is not None and py is not None:
+                        parsed_pts.append([round(float(px), 2), round(float(py), 2)])
+                        continue
+                ok_pts = False
+                break
+            if ok_pts and len(parsed_pts) >= 3:
+                pts = parsed_pts
+        if bbox is None and pts is None:
+            return None
+        if bbox is not None:
+            out["bbox"] = bbox
+        if pts is not None:
+            out["points"] = pts
+        lbl = _clean_str(raw.get("label"), 80)
+        if lbl:
+            out["label"] = lbl
+        foc = _coerce_bool(raw.get("focus"))
+        if foc is not None:
+            out["focus"] = foc
+        clr = _coerce_bool(raw.get("clearPrevious"))
+        if clr is not None:
+            out["clearPrevious"] = clr
+        return out
+
+    if action_type == "util.clear_probes":
+        pid = _clean_str(raw.get("probeId"), 120)
+        if pid:
+            out["probeId"] = pid
+        idx = _coerce_num(raw.get("index"))
+        if idx is not None and 0 <= idx <= 500:
+            out["index"] = int(round(idx))
+        return out
+
+    if action_type == "util.inspect_instance":
+        path_val = _clean_str(raw.get("path"), 240)
+        if path_val:
+            out["path"] = path_val
+        en = _coerce_bool(raw.get("enabled"))
+        if en is not None:
+            out["enabled"] = en
+        tm = raw.get("territoryMode")
+        if tm in ("tight", "bbox"):
+            out["territoryMode"] = tm
+        mr = _coerce_num(raw.get("mergeRadiusUm"))
+        if mr is not None:
+            out["mergeRadiusUm"] = round(max(2.0, min(60.0, float(mr))), 2)
+        os_pct = _coerce_num(raw.get("outlierMaxSharePct"))
+        if os_pct is not None:
+            out["outlierMaxSharePct"] = round(max(0.0, min(25.0, float(os_pct))), 2)
+        oc = _coerce_num(raw.get("outlierMaxCells"))
+        if oc is not None:
+            out["outlierMaxCells"] = max(0, min(5000, int(round(oc))))
+        inc = _coerce_bool(raw.get("includeOutliers"))
+        if inc is not None:
+            out["includeOutliers"] = inc
+        so = _coerce_bool(raw.get("showOutliers"))
+        if so is not None:
+            out["showOutliers"] = so
+        fc = _coerce_num(raw.get("focusCluster"))
+        if fc is not None and 1 <= fc <= 100:
+            out["focusCluster"] = int(round(fc))
+        return out
+
     if action_type == "tool.set":
         if raw.get("tool") not in ALLOWED_TOOLS:
             return None
         out["tool"] = raw["tool"]
+        if raw.get("shape") in ("rect", "polygon"):
+            out["shape"] = raw["shape"]
+        osnap = _coerce_bool(raw.get("orthoSnap"))
+        if osnap is not None:
+            out["orthoSnap"] = osnap
         return out
 
     if action_type == "bound.add_box":

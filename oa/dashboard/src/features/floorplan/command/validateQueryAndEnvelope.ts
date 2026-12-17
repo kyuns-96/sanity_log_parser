@@ -160,6 +160,73 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
     case 'query.bounds_oob':
       return { ok: true, value: { type, ...(limit !== undefined ? { limit } : {}) }, errors: [] }
 
+    case 'query.region_utilization': {
+      const bbox = asBbox(raw.bbox)
+      let points: [number, number][] | undefined
+      if (Array.isArray(raw.points) && raw.points.length >= 3 && raw.points.length <= 64) {
+        const parsed: [number, number][] = []
+        let okPts = true
+        for (const pt of raw.points) {
+          if (Array.isArray(pt) && pt.length >= 2) {
+            const x = asFiniteNumber(pt[0])
+            const y = asFiniteNumber(pt[1])
+            if (x !== undefined && y !== undefined) {
+              parsed.push([x, y])
+              continue
+            }
+          }
+          okPts = false
+          break
+        }
+        if (okPts && parsed.length >= 3) points = parsed
+      }
+      const probeId = asNonEmptyString(raw.probeId, 120)
+      const boundName = asNonEmptyString(raw.boundName, 160)
+      const rawTopN = asFiniteNumber(raw.topN)
+      const topN = rawTopN !== undefined ? Math.max(0, Math.min(20, Math.round(rawTopN))) : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(bbox ? { bbox } : {}),
+          ...(points ? { points } : {}),
+          ...(probeId ? { probeId } : {}),
+          ...(boundName ? { boundName } : {}),
+          ...(topN !== undefined ? { topN } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'query.instance_utilization': {
+      const path = asNonEmptyString(raw.path, 240)
+      const pattern = asNonEmptyString(raw.pattern, 160)
+      const territoryMode =
+        raw.territoryMode === 'tight' || raw.territoryMode === 'bbox' ? raw.territoryMode : undefined
+      const rawMerge = asFiniteNumber(raw.mergeRadiusUm)
+      const mergeRadiusUm = rawMerge !== undefined ? Math.max(2, Math.min(60, rawMerge)) : undefined
+      const rawOutShare = asFiniteNumber(raw.outlierMaxSharePct)
+      const outlierMaxSharePct = rawOutShare !== undefined ? Math.max(0, Math.min(25, rawOutShare)) : undefined
+      const rawOutCells = asFiniteNumber(raw.outlierMaxCells)
+      const outlierMaxCells = rawOutCells !== undefined ? Math.max(0, Math.min(5000, Math.round(rawOutCells))) : undefined
+      const includeOutliers = asBoolean(raw.includeOutliers)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(path ? { path } : {}),
+          ...(pattern ? { pattern } : {}),
+          ...(territoryMode ? { territoryMode } : {}),
+          ...(mergeRadiusUm !== undefined ? { mergeRadiusUm } : {}),
+          ...(outlierMaxSharePct !== undefined ? { outlierMaxSharePct } : {}),
+          ...(outlierMaxCells !== undefined ? { outlierMaxCells } : {}),
+          ...(includeOutliers !== undefined ? { includeOutliers } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'query.macros': {
       const pattern = asNonEmptyString(raw.pattern, 160)
       const master = asNonEmptyString(raw.master, 160)
@@ -808,6 +875,9 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'ruler.measure': return '거리 측정 룰러'
     case 'ruler.clear': return '룰러 초기화'
     case 'ruler.set_options': return '룰러 옵션 변경'
+    case 'util.probe_region': return action.label ? `영역 Util '${action.label}' 측정` : '영역 STD Utilization 측정'
+    case 'util.clear_probes': return '영역 STD Utilization 초기화'
+    case 'util.inspect_instance': return action.enabled === false ? 'Instance STD Util 닫기' : `Instance '${action.path || '현재'}' STD Util 분석`
     case 'pt.control': return `PT 타이밍 (${action.action})`
     case 'ppa.highlight_findings': return 'PPA 이상치 도면 하이라이트'
     case 'ppa.open_compare_split': return 'PPA 기준 도면 분할 비교'

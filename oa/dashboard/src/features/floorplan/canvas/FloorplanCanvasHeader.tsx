@@ -1,6 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu, Popover } from 'radix-ui'
-import { Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
+import { BoxSelect, Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
 import { type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type CtsClockLongestPath } from './ctsLongestPath'
@@ -89,6 +89,7 @@ export interface FloorplanCanvasHeaderProps {
   tool: CanvasTool
   onToolChange: (tool: CanvasTool) => void
   rulers: RulerItem[]
+  utilProbeCount?: number
   canWrite: boolean
   allowReviewTools: boolean
   onUserBlockagesChange: ((next: EditableBlockage[]) => void) | undefined
@@ -201,6 +202,7 @@ export function FloorplanCanvasHeader({
   tool,
   onToolChange,
   rulers,
+  utilProbeCount = 0,
   canWrite,
   allowReviewTools,
   onUserBlockagesChange,
@@ -556,6 +558,15 @@ export function FloorplanCanvasHeader({
           >
             <Ruler size={14} aria-hidden="true" />자
             {rulers.length > 0 && <span className="fp-menu-count">{rulers.length}</span>}
+          </button>
+          <button
+            type="button"
+            aria-pressed={tool === 'util'}
+            title="영역 STD Utilization 측정 — 사각형/다각형 영역 지정 (단축키 U · 모두 지우기 Shift+U)"
+            onClick={() => onToolChange(tool === 'util' ? 'inspect' : 'util')}
+          >
+            <BoxSelect size={14} aria-hidden="true" />영역 Util
+            {utilProbeCount > 0 && <span className="fp-menu-count">{utilProbeCount}</span>}
           </button>
           {canWrite && allowReviewTools && (
             <button

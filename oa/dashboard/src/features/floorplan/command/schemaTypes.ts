@@ -11,6 +11,7 @@ import type { InspectorTab } from '../FloorplanInspector'
 import type { CtsPanelTab } from '../CtsAnalyzerDock'
 import type { ScanElementKindFilter, ScanPanelTab } from '../scanPack'
 import type { BoundSourceTool, UserBoundType } from '../boundCommands'
+import type { InstanceTerritoryMode, UtilProbeShape } from '../stdUtilization'
 import type { SplitAxis } from '../splitLayout'
 import type { ViewerPresetApplyMode } from '../viewerPresets'
 
@@ -296,6 +297,31 @@ export type FloorplanAction =
       removeIndex?: number
       pane?: PaneTarget
     }
+  | {
+      type: 'util.probe_region'
+      bbox?: [number, number, number, number]
+      points?: [number, number][]
+      label?: string
+      focus?: boolean
+      clearPrevious?: boolean
+    }
+  | {
+      type: 'util.clear_probes'
+      probeId?: string
+      index?: number
+    }
+  | {
+      type: 'util.inspect_instance'
+      path?: string
+      enabled?: boolean
+      territoryMode?: InstanceTerritoryMode
+      mergeRadiusUm?: number
+      outlierMaxSharePct?: number
+      outlierMaxCells?: number
+      includeOutliers?: boolean
+      showOutliers?: boolean
+      focusCluster?: number
+    }
   | ({ type: 'pt.control'; pane?: PaneTarget } & PtTimingControlCommand)
   | {
       type: 'ppa.highlight_findings'
@@ -304,7 +330,7 @@ export type FloorplanAction =
   | {
       type: 'ppa.open_compare_split'
     }
-  | { type: 'tool.set'; tool: CanvasTool }
+  | { type: 'tool.set'; tool: CanvasTool; shape?: UtilProbeShape; orthoSnap?: boolean }
   | { type: 'capture.snapshot'; caption?: string; pane?: PaneTarget }
 
   // ── B1. CMU Bounds & Placement Blockages (Tier 0 / Tier 1 — Undoable Draft) ──
@@ -646,6 +672,25 @@ export type FloorplanQuery =
       pane?: PaneTarget
     }
   | { type: 'query.bounds_oob'; limit?: number }
+  | {
+      type: 'query.region_utilization'
+      bbox?: [number, number, number, number]
+      points?: [number, number][]
+      probeId?: string
+      boundName?: string
+      topN?: number
+    }
+  | {
+      type: 'query.instance_utilization'
+      path?: string
+      pattern?: string
+      territoryMode?: InstanceTerritoryMode
+      mergeRadiusUm?: number
+      outlierMaxSharePct?: number
+      outlierMaxCells?: number
+      includeOutliers?: boolean
+      limit?: number
+    }
   | { type: 'query.blockages'; includeDeleted?: boolean; kind?: BlockageKind; limit?: number }
   | { type: 'query.cts_details'; section?: 'summary' | 'longest_paths' | 'bounds' | 'skew_groups'; limit?: number; pane?: PaneTarget }
   | { type: 'query.scan_summary'; pane?: PaneTarget }

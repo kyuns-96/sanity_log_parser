@@ -4,7 +4,14 @@ import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
 import { computeDensityDeltaMap, computeDensityMap, normalizeDensityMapMode, sortDriveModuleRankings } from '../densityMap'
 import { evaluateSandboxState } from '../floorplanApi'
 import { blockageBbox, resolveEffectiveBlockages } from '../canvas/blockageModel'
-import { boundBbox } from '../boundCommands'
+import { allBoundPolygons, boundBbox, rectToPolygon } from '../boundCommands'
+import {
+  DEFAULT_INSTANCE_UTIL_OPTIONS,
+  buildStdUtilContext,
+  computeInstanceStdUtilization,
+  computeRegionStdUtilization,
+  pointsBbox,
+} from '../stdUtilization'
 import { PRIMARY_PANE_ID } from '../splitLayout'
 import { resolveVersionStage } from '../designSteps'
 import { type FloorplanQuery } from '../floorplanCommandSchema'
@@ -576,6 +583,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const limit = query.limit ?? 20
       const rows = host.userBounds.slice(0, limit).map(ub => {
         const an = host.boundAnalyses.get(ub.id)
+        const su = host.boundStdUtils?.get(ub.id)
         return {
           name: ub.name,
           type: ub.bound_type,
@@ -583,6 +591,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           inside_pct: an?.insidePct ?? null,
           outside_cells: an?.estimatedOutsideCells ?? 0,
           outside_macros: an?.outsideMacros?.length ?? 0,
+          std_util_pct: su?.effectiveUtilPct !== null && su?.effectiveUtilPct !== undefined ? Number(su.effectiveUtilPct.toFixed(1)) : null,
+          gross_util_pct: su?.grossUtilPct !== null && su?.grossUtilPct !== undefined ? Number(su.grossUtilPct.toFixed(1)) : null,
           status: an?.status ?? 'unmatched',
         }
       })
@@ -598,6 +608,232 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           bbox: boundBbox(ub),
           paneId: PRIMARY_PANE_ID,
         })),
+      }
+    }
+
+    case 'query.region_utilization': {
+      const primary = host.panes.find(p => p.isPrimary)
+      if (!primary?.scene) {
+        return { queryType: query.type, title: '영역 STD Utilization 조회', summary: '로드된 Floorplan 도면이 없습니다.', rows: [] }
+      }
+      const ctx = host.stdUtilContext ?? buildStdUtilContext({
+        scene: primary.scene,
+        cellPackStore: primary.cellPackStore,
+        effectiveMacros: getEffectiveMacrosForPane(host, primary),
+        effectiveBlockages: resolveEffectiveBlockages(primary.scene.regions, host.userBlockages || []).active,
+      })
+      const topN = query.topN ?? 5
+
+      if (query.points?.length || query.bbox) {
+        const pts = query.points?.length
+          ? query.points
+          : rectToPolygon(query.bbox![0], query.bbox![1], query.bbox![2], query.bbox![3])
+        const res = computeRegionStdUtilization(ctx, [pts], { cellPackStore: primary.cellPackStore, topN, computePeak: true })
+        const effStr = res.effectiveUtilPct !== null ? `${res.effectiveUtilPct.toFixed(1)}%` : '배치불가'
+        const grsStr = res.grossUtilPct !== null ? `${res.grossUtilPct.toFixed(1)}%` : '—'
+        return {
+          queryType: query.type,
+          title: '지정 영역 STD Utilization',
+          summary: `Effective STD Util ${effStr} · Gross ${grsStr}${res.peakLocalUtilPct !== null ? ` · Local Peak ${res.peakLocalUtilPct.toFixed(1)}%` : ''} (배치가능 ${Math.round(res.placeableAreaUm2).toLocaleString()} µm² / STD ${Math.round(res.stdCellAreaUm2).toLocaleString()} µm²)`,
+          rows: [
+            {
+              shape: query.points?.length ? `polygon(${pts.length})` : 'rect',
+              effective_util_pct: res.effectiveUtilPct !== null ? Number(res.effectiveUtilPct.toFixed(1)) : null,
+              gross_util_pct: res.grossUtilPct !== null ? Number(res.grossUtilPct.toFixed(1)) : null,
+              peak_local_util_pct: res.peakLocalUtilPct,
+              std_area_um2: Number(res.stdCellAreaUm2.toFixed(1)),
+              placeable_area_um2: Number(res.placeableAreaUm2.toFixed(1)),
+              gross_area_um2: Number(res.inDieAreaUm2.toFixed(1)),
+              macro_halo_area_um2: Number((res.macroAreaUm2 + res.haloAreaUm2).toFixed(1)),
+              hard_blockage_area_um2: Number(res.hardBlockageAreaUm2.toFixed(1)),
+              top_instances: res.topInstances.map(t => `${t.name}:${t.utilPct.toFixed(1)}%(${t.sharePct.toFixed(0)}%)`).join(', '),
+            },
+          ],
+          focusTargets: [{ label: '지정 영역', bbox: pointsBbox(pts), paneId: PRIMARY_PANE_ID }],
+          rawData: res,
+        }
+      }
+
+      if (query.boundName) {
+        const q = query.boundName.toLowerCase()
+        const ub = host.userBounds.find(b => b.name.toLowerCase() === q || b.name.toLowerCase().includes(q) || b.id === query.boundName)
+        if (!ub) {
+          return { queryType: query.type, title: 'Bound STD Utilization 조회', summary: `'${query.boundName}' Bound를 찾지 못했습니다.`, rows: [] }
+        }
+        const res = computeRegionStdUtilization(ctx, allBoundPolygons(ub), { cellPackStore: primary.cellPackStore, topN, computePeak: true })
+        return {
+          queryType: query.type,
+          title: `Bound '${ub.name}' STD Utilization`,
+          summary: `Effective STD Util ${res.effectiveUtilPct !== null ? `${res.effectiveUtilPct.toFixed(1)}%` : '배치불가'} · Gross ${res.grossUtilPct !== null ? `${res.grossUtilPct.toFixed(1)}%` : '—'}`,
+          rows: [
+            {
+              bound: ub.name,
+              effective_util_pct: res.effectiveUtilPct !== null ? Number(res.effectiveUtilPct.toFixed(1)) : null,
+              gross_util_pct: res.grossUtilPct !== null ? Number(res.grossUtilPct.toFixed(1)) : null,
+              peak_local_util_pct: res.peakLocalUtilPct,
+              std_area_um2: Number(res.stdCellAreaUm2.toFixed(1)),
+              placeable_area_um2: Number(res.placeableAreaUm2.toFixed(1)),
+              blocked_area_um2: Number(res.blockedAreaUm2.toFixed(1)),
+              top_instances: res.topInstances.map(t => `${t.name}:${t.utilPct.toFixed(1)}%`).join(', '),
+            },
+          ],
+          focusTargets: [{ label: ub.name, bbox: boundBbox(ub), paneId: PRIMARY_PANE_ID }],
+          rawData: res,
+        }
+      }
+
+      const probes = host.utilProbes || []
+      const selectedProbes = query.probeId
+        ? probes.filter(p => p.id === query.probeId || p.label.toLowerCase() === query.probeId!.toLowerCase())
+        : probes
+      if (selectedProbes.length > 0) {
+        const rows = selectedProbes.map(p => {
+          const r = host.utilProbeResults?.get(p.id) ?? computeRegionStdUtilization(ctx, [p.points], { cellPackStore: primary.cellPackStore, topN })
+          return {
+            id: p.id,
+            label: p.label,
+            shape: p.shape,
+            effective_util_pct: r.effectiveUtilPct !== null ? Number(r.effectiveUtilPct.toFixed(1)) : null,
+            gross_util_pct: r.grossUtilPct !== null ? Number(r.grossUtilPct.toFixed(1)) : null,
+            peak_local_util_pct: r.peakLocalUtilPct,
+            std_area_um2: Number(r.stdCellAreaUm2.toFixed(1)),
+            placeable_area_um2: Number(r.placeableAreaUm2.toFixed(1)),
+            top_instances: r.topInstances.map(t => `${t.name}:${t.utilPct.toFixed(1)}%`).join(', '),
+          }
+        })
+        return {
+          queryType: query.type,
+          title: `등록된 ROI STD Utilization (${rows.length}개)`,
+          summary: rows.map(r => `${r.label} ${r.effective_util_pct ?? '—'}%`).join(' · '),
+          rows,
+          focusTargets: selectedProbes.slice(0, 8).map(p => ({ label: p.label, bbox: pointsBbox(p.points), paneId: PRIMARY_PANE_ID })),
+        }
+      }
+
+      // Default fallback: entire Die placeable STD utilization
+      const [dx0, dy0, dx1, dy1] = primary.scene.die_bbox
+      const diePoly = primary.scene.die_polygon.length >= 3 ? primary.scene.die_polygon : rectToPolygon(dx0, dy0, dx1, dy1)
+      const dieRes = computeRegionStdUtilization(ctx, [diePoly], { cellPackStore: primary.cellPackStore, topN, computePeak: true })
+      return {
+        queryType: query.type,
+        title: '전체 Die STD Utilization',
+        summary: `Effective STD Util ${dieRes.effectiveUtilPct !== null ? `${dieRes.effectiveUtilPct.toFixed(1)}%` : '—'} · Gross ${dieRes.grossUtilPct !== null ? `${dieRes.grossUtilPct.toFixed(1)}%` : '—'}`,
+        rows: [
+          {
+            region: 'DIE',
+            effective_util_pct: dieRes.effectiveUtilPct !== null ? Number(dieRes.effectiveUtilPct.toFixed(1)) : null,
+            gross_util_pct: dieRes.grossUtilPct !== null ? Number(dieRes.grossUtilPct.toFixed(1)) : null,
+            peak_local_util_pct: dieRes.peakLocalUtilPct,
+            std_area_um2: Number(dieRes.stdCellAreaUm2.toFixed(1)),
+            placeable_area_um2: Number(dieRes.placeableAreaUm2.toFixed(1)),
+            blocked_area_um2: Number(dieRes.blockedAreaUm2.toFixed(1)),
+          },
+        ],
+        rawData: dieRes,
+      }
+    }
+
+    case 'query.instance_utilization': {
+      const primary = host.panes.find(p => p.isPrimary)
+      if (!primary?.scene) {
+        return { queryType: query.type, title: 'Instance 영역 STD Utilization 조회', summary: '로드된 Floorplan 도면이 없습니다.', rows: [] }
+      }
+      const ctx = host.stdUtilContext ?? buildStdUtilContext({
+        scene: primary.scene,
+        cellPackStore: primary.cellPackStore,
+        effectiveMacros: getEffectiveMacrosForPane(host, primary),
+        effectiveBlockages: resolveEffectiveBlockages(primary.scene.regions, host.userBlockages || []).active,
+      })
+      const baseOpts = host.instanceUtilOptions || DEFAULT_INSTANCE_UTIL_OPTIONS
+      const opts = {
+        ...baseOpts,
+        ...(query.territoryMode !== undefined ? { territoryMode: query.territoryMode } : {}),
+        ...(query.mergeRadiusUm !== undefined ? { mergeRadiusUm: query.mergeRadiusUm } : {}),
+        ...(query.outlierMaxSharePct !== undefined ? { outlierMaxSharePct: query.outlierMaxSharePct } : {}),
+        ...(query.outlierMaxCells !== undefined ? { outlierMaxCells: query.outlierMaxCells } : {}),
+        ...(query.includeOutliers !== undefined ? { includeOutliers: query.includeOutliers } : {}),
+      }
+
+      const targetQuery = query.path || query.pattern || host.instanceUtilPath
+      if (targetQuery) {
+        const res = computeInstanceStdUtilization({
+          ctx,
+          scene: primary.scene,
+          path: targetQuery,
+          cellPackStore: primary.cellPackStore,
+          options: opts,
+        })
+        if (!res) {
+          return {
+            queryType: query.type,
+            title: 'Instance 영역 STD Utilization',
+            summary: `'${targetQuery}'에 해당하는 Instance를 찾지 못했습니다.`,
+            rows: [],
+          }
+        }
+        const s = res.summary
+        const rows = res.clusters.slice(0, query.limit ?? 12).map(cl => ({
+          cluster: `#${cl.rank}`,
+          share_pct: Number(cl.sharePct.toFixed(1)),
+          effective_total_util_pct: cl.effectiveTotalUtilPct !== null ? Number(cl.effectiveTotalUtilPct.toFixed(1)) : null,
+          effective_self_util_pct: cl.effectiveSelfUtilPct !== null ? Number(cl.effectiveSelfUtilPct.toFixed(1)) : null,
+          effective_other_util_pct: cl.effectiveOtherUtilPct !== null ? Number(cl.effectiveOtherUtilPct.toFixed(1)) : null,
+          gross_total_util_pct: cl.grossTotalUtilPct !== null ? Number(cl.grossTotalUtilPct.toFixed(1)) : null,
+          self_purity_pct: cl.selfPurityPct !== null ? Number(cl.selfPurityPct.toFixed(1)) : null,
+          placeable_area_um2: Number(cl.placeableAreaUm2.toFixed(1)),
+          est_cells: cl.estimatedSelfCells,
+        }))
+        return {
+          queryType: query.type,
+          title: `Instance '${res.name}' 영역 STD Utilization (${opts.territoryMode === 'bbox' ? '군집 BBox' : '정밀 윤곽'})`,
+          summary: `Effective STD ${s.effectiveTotalUtilPct !== null ? `${s.effectiveTotalUtilPct.toFixed(1)}%` : '—'} (자체 ${s.effectiveSelfUtilPct !== null ? `${s.effectiveSelfUtilPct.toFixed(1)}%` : '—'} + 타 모듈 ${s.effectiveOtherUtilPct !== null ? `${s.effectiveOtherUtilPct.toFixed(1)}%` : '—'} · Gross ${s.grossTotalUtilPct !== null ? `${s.grossTotalUtilPct.toFixed(1)}%` : '—'}) · 군집 ${res.clusters.length}개 · 제외된 Outlier ${res.outliers.length}곳(${res.outlierSharePct.toFixed(1)}%)`,
+          rows,
+          focusTargets: res.clusters.slice(0, 8).map(cl => ({
+            label: `${res.name} #${cl.rank} (${cl.sharePct.toFixed(0)}%)`,
+            bbox: cl.bbox,
+            paneId: PRIMARY_PANE_ID,
+          })),
+          rawData: {
+            path: res.path,
+            summary: res.summary,
+            clusterCount: res.clusters.length,
+            outlierCount: res.outliers.length,
+            outlierCellCount: res.outlierCellCount,
+            outlierSharePct: Number(res.outlierSharePct.toFixed(2)),
+            outliers: res.outliers.slice(0, 12),
+          },
+        }
+      }
+
+      // No target specified: summarize top-level instances
+      const roots = primary.cellPackStore
+        ? (primary.cellPackStore.treeRoots.length === 1 && primary.cellPackStore.treeRoots[0].children.length > 0
+            ? primary.cellPackStore.treeRoots[0].children
+            : primary.cellPackStore.treeRoots
+          ).slice(0, Math.min(query.limit ?? 8, 12)).map(t => t.node.path)
+        : primary.scene.module_regions.slice(0, Math.min(query.limit ?? 8, 12)).map(mr => mr.hier_path)
+      const rows: Record<string, unknown>[] = []
+      const focusTargets: NonNullable<QueryResultEntry['focusTargets']> = []
+      for (const p of roots) {
+        const res = computeInstanceStdUtilization({ ctx, scene: primary.scene, path: p, cellPackStore: primary.cellPackStore, options: opts })
+        if (!res || !res.clusters.length) continue
+        rows.push({
+          path: res.path,
+          effective_total_util_pct: res.summary.effectiveTotalUtilPct !== null ? Number(res.summary.effectiveTotalUtilPct.toFixed(1)) : null,
+          effective_self_util_pct: res.summary.effectiveSelfUtilPct !== null ? Number(res.summary.effectiveSelfUtilPct.toFixed(1)) : null,
+          gross_total_util_pct: res.summary.grossTotalUtilPct !== null ? Number(res.summary.grossTotalUtilPct.toFixed(1)) : null,
+          clusters: res.clusters.length,
+          outliers: res.outliers.length,
+          placeable_area_um2: Number(res.summary.placeableAreaUm2.toFixed(1)),
+        })
+        focusTargets.push({ label: res.name, bbox: res.summary.bbox, paneId: PRIMARY_PANE_ID })
+      }
+      return {
+        queryType: query.type,
+        title: `상위 Instance 영역 STD Utilization (${rows.length}개)`,
+        summary: rows.length ? `상위 ${rows.length}개 Instance의 군집 영역 STD Utilization 요약` : '분석 가능한 Instance가 없습니다.',
+        rows,
+        focusTargets: focusTargets.slice(0, 8),
       }
     }
 
