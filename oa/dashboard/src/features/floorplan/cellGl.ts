@@ -409,17 +409,37 @@ void main() {
   if (u_focusCode != 0) {
     bool matchFocus = (u_splitLlp != 0) ? (int(vt) == u_focusCode) : (int(fam) == u_focusCode);
     if (!matchFocus) {
+      if (u_filterMode == 2 && (u_focusCode == 1 || u_focusCode == 5)) {
+        v_color = vec4(0.0);
+        v_localPx = vec2(0.0);
+        v_sizePx = vec2(0.0);
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+      }
       rgb = vec3(0.580, 0.639, 0.722);
       baseAlpha = 0.14;
     } else {
-      baseAlpha = 0.92;
+      if (u_filterMode == 2 && fam == 1u) {
+        rgb = (u_splitLlp != 0 && vt == 5u) ? vec3(0.851, 0.467, 0.024) : vec3(0.863, 0.149, 0.149);
+      }
+      baseAlpha = 0.94;
     }
-  } else if (u_filterMode != 0) {
+  } else if (u_filterMode == 2) {
+    if (fam != 1u) {
+      v_color = vec4(0.0);
+      v_localPx = vec2(0.0);
+      v_sizePx = vec2(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    rgb = (u_splitLlp != 0 && vt == 5u) ? vec3(0.851, 0.467, 0.024) : vec3(0.863, 0.149, 0.149);
+    baseAlpha = 0.95;
+  } else if (u_filterMode == 1) {
     if (fam != 1u) {
       rgb = vec3(0.580, 0.639, 0.722);
       baseAlpha = 0.14;
     } else {
-      baseAlpha = 0.92;
+      baseAlpha = 0.94;
     }
   }
 
@@ -934,9 +954,11 @@ export class CellPlacementRenderer {
     let anyCoverageDrawn = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
 
-    // Pass 0 (DAFPCELL v3 zoom-in): Individual per-cell Vth coloring when k < index.coverage.pixel_um
+    // Pass 0 (DAFPCELL v3 zoom-in): Individual per-cell Vth coloring only once genuinely zoomed into local rows
+    // (100% full-die fit on 1920px+ monitors already satisfies k < coverage.pixel_um, so keep vt_raster overview until zoom >= 2x & row height >= 2.5px).
     let vtCellsReady = false
-    if (hasVtOv && vtOv && wantCells && this.progCellVt && this.sizeTex) {
+    const wantVtCells = wantCells && avgCellHeightCssPx >= 2.5 && (params.zoom ?? 1) >= 2.0
+    if (hasVtOv && vtOv && wantVtCells && this.progCellVt && this.sizeTex) {
       const visVtMetas = store.visibleChunksForNodes(vtOv.nodeIds, vx0, vy0, vx1, vy1)
       const visVtCells = visVtMetas.reduce((acc, m) => acc + m.cellCount, 0)
       if (visVtMetas.length > 0 && visVtCells <= 1_200_000) {
@@ -1297,7 +1319,8 @@ export class CellPlacementRenderer {
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
     const vtOv = params.vtColorOverlay
     let vtCellsReady2d = false
-    if (vtOv && vtOv.nodeIds.length > 0 && store.hasCellAttrs && wantCells) {
+    const wantVtCells2d = wantCells && avgCellHeightCssPx >= 2.5 && (params.zoom ?? 1) >= 2.0
+    if (vtOv && vtOv.nodeIds.length > 0 && store.hasCellAttrs && wantVtCells2d) {
       const visVtMetas = store.visibleChunksForNodes(vtOv.nodeIds, vx0, vy0, vx1, vy1)
       const visVtCells = visVtMetas.reduce((acc, m) => acc + m.cellCount, 0)
       if (visVtMetas.length > 0 && visVtCells <= 120_000) {
@@ -1364,8 +1387,20 @@ export class CellPlacementRenderer {
               let fill = vtOv.splitLlp ? (vtPalette6[vt] ?? otherFill) : (vtPalette3[fam] ?? otherFill)
               if (focusCode !== 0) {
                 const matched = vtOv.splitLlp ? vt === focusCode : fam === focusCode
-                if (!matched) fill = dimFill
-              } else if (vtOv.filterMode !== 'all' && fam !== 1) {
+                if (!matched) {
+                  if (vtOv.filterMode === 'over' && (focusCode === 1 || focusCode === 5)) continue
+                  fill = dimFill
+                } else if (vtOv.filterMode === 'over' && fam === 1) {
+                  fill = (vtOv.splitLlp && vt === 5)
+                    ? `rgba(217,119,6,${(0.94 * vtOp).toFixed(2)})`
+                    : `rgba(220,38,38,${(0.94 * vtOp).toFixed(2)})`
+                }
+              } else if (vtOv.filterMode === 'over') {
+                if (fam !== 1) continue
+                fill = (vtOv.splitLlp && vt === 5)
+                  ? `rgba(217,119,6,${(0.95 * vtOp).toFixed(2)})`
+                  : `rgba(220,38,38,${(0.95 * vtOp).toFixed(2)})`
+              } else if (vtOv.filterMode === 'near' && fam !== 1) {
                 fill = dimFill
               }
               const sx = (ux - vbX) * invK

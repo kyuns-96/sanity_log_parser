@@ -512,6 +512,8 @@ export interface VtBreakdownSummary {
   focusMeanPct: number
   nearBins: number
   overBins: number
+  /** Square physical pixel size in µm when sourced from `DAFPCELL` v3 `vt_raster`. */
+  vtRasterPixelUm?: number
 }
 
 export interface ComputedDensityMap {
@@ -1045,6 +1047,7 @@ interface PreparedVtSpatialField {
   splitLlpMatters: boolean
   splitLlpPref: boolean
   source: 'cell_pack_vt_raster' | 'def_vt_grid' | 'csv_hierarchy'
+  vtRasterPixelUm?: number
   hasLlp: boolean
   cols: number
   rows: number
@@ -1289,6 +1292,7 @@ function getOrPrepareVtSpatialField(
     occRvtLlp: Uint16Array,
     occHvtLlp: Uint16Array,
     occCellCov: Uint16Array,
+    vtRasterPixelUm?: number,
   ): PreparedVtSpatialField => {
     const invW = weightTotal > 0 ? 100 / weightTotal : 0
     const meanLvtRegPct = Math.round(sumLvtReg * invW)
@@ -1311,6 +1315,7 @@ function getOrPrepareVtSpatialField(
       splitLlpMatters,
       splitLlpPref: splitLlp,
       source,
+      vtRasterPixelUm,
       hasLlp,
       cols,
       rows,
@@ -1378,6 +1383,7 @@ function getOrPrepareVtSpatialField(
         cellCov: number,
       ) => void,
     ) => void,
+    vtRasterPixelUm?: number,
   ): PreparedVtSpatialField => {
     const cap = outW * outH
     const occByteOff = new Uint32Array(cap)
@@ -1415,6 +1421,7 @@ function getOrPrepareVtSpatialField(
       occRvtLlp,
       occHvtLlp,
       occCellCov,
+      vtRasterPixelUm,
     )
   }
 
@@ -1537,6 +1544,74 @@ function getOrPrepareVtSpatialField(
       }
 
       const { outW, outH } = computeMaskedRasterDims(vw, vh)
+      const pixelUm = vtRasterIndex.pixel_um > 0
+        ? vtRasterIndex.pixel_um
+        : Math.max(pDieW, pDieH) / Math.max(vw, vh)
+      // On small/medium blocks (<5 µm/px, only 1-8 std-cells per pixel), compute a compact ~8 µm SAT box ratio
+      // while keeping `maskBuf = chTotOcc` so macro cutouts & narrow channels remain razor-sharp without speckle.
+      const halfPx = pixelUm < 5.0 ? Math.min(3, Math.max(1, Math.floor(4.0 / Math.max(0.25, pixelUm)))) : 0
+      if (halfPx > 0) {
+        const satW = vw + 1
+        const satCls = new Float64Array(satW * (vh + 1))
+        const satL = new Float64Array(satW * (vh + 1))
+        const satR = new Float64Array(satW * (vh + 1))
+        const satH = new Float64Array(satW * (vh + 1))
+        const satLL = new Float64Array(satW * (vh + 1))
+        const satRL = new Float64Array(satW * (vh + 1))
+        const satHL = new Float64Array(satW * (vh + 1))
+        for (let ry = 0; ry < vh; ry++) {
+          let accC = 0, accL = 0, accR = 0, accH = 0, accLL = 0, accRL = 0, accHL = 0
+          const srcRow = ry * vw
+          const curRow = (ry + 1) * satW
+          const prevRow = ry * satW
+          for (let rx = 0; rx < vw; rx++) {
+            const ri = srcRow + rx
+            const lv = chLvt[ri], ll = chLvtLlp[ri], rv = chRvt[ri], rl = chRvtLlp[ri], hv = chHvt[ri], hl = chHvtLlp[ri]
+            accC += lv + ll + rv + rl + hv + hl
+            accL += lv
+            accR += rv
+            accH += hv
+            accLL += ll
+            accRL += rl
+            accHL += hl
+            satCls[curRow + rx + 1] = satCls[prevRow + rx + 1] + accC
+            satL[curRow + rx + 1] = satL[prevRow + rx + 1] + accL
+            satR[curRow + rx + 1] = satR[prevRow + rx + 1] + accR
+            satH[curRow + rx + 1] = satH[prevRow + rx + 1] + accH
+            satLL[curRow + rx + 1] = satLL[prevRow + rx + 1] + accLL
+            satRL[curRow + rx + 1] = satRL[prevRow + rx + 1] + accRL
+            satHL[curRow + rx + 1] = satHL[prevRow + rx + 1] + accHL
+          }
+        }
+        return commitVtOccField('cell_pack_vt_raster', hasVrLlp, outW, outH, pushOcc => {
+          forEachMaskedDieRasterPixel(
+            { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw: vw, rh: vh, maskBuf: chTotOcc },
+            (byteOff, rx, ry, _nx, _ny, _wx, _wy, _cov, cellCov) => {
+              const sy0 = Math.max(0, ry - halfPx)
+              const sy1 = Math.min(vh - 1, ry + halfPx)
+              const satRow0 = sy0 * satW
+              const satRow1 = (sy1 + 1) * satW
+              const sx0 = Math.max(0, rx - halfPx)
+              const sx1 = Math.min(vw - 1, rx + halfPx)
+              const c11 = satRow1 + sx1 + 1
+              const c01 = satRow0 + sx1 + 1
+              const c10 = satRow1 + sx0
+              const c00 = satRow0 + sx0
+              const sumC = satCls[c11] - satCls[c01] - satCls[c10] + satCls[c00]
+              if (sumC <= 1e-6) return
+              const invC = 1 / sumC
+              const lv = Math.max(0, Math.min(1, (satL[c11] - satL[c01] - satL[c10] + satL[c00]) * invC))
+              const rv = Math.max(0, Math.min(1, (satR[c11] - satR[c01] - satR[c10] + satR[c00]) * invC))
+              const hv = Math.max(0, Math.min(1, (satH[c11] - satH[c01] - satH[c10] + satH[c00]) * invC))
+              const ll = Math.max(0, Math.min(1, (satLL[c11] - satLL[c01] - satLL[c10] + satLL[c00]) * invC))
+              const rl = Math.max(0, Math.min(1, (satRL[c11] - satRL[c01] - satRL[c10] + satRL[c00]) * invC))
+              const hl = Math.max(0, Math.min(1, (satHL[c11] - satHL[c01] - satHL[c10] + satHL[c00]) * invC))
+              pushOcc(byteOff, lv, rv, hv, ll, rl, hl, cellCov)
+            },
+          )
+        }, pixelUm)
+      }
+
       return commitVtOccField('cell_pack_vt_raster', hasVrLlp, outW, outH, pushOcc => {
         forEachMaskedDieRasterPixel(
           { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw: vw, rh: vh, maskBuf: chTotOcc },
@@ -1549,7 +1624,7 @@ function getOrPrepareVtSpatialField(
             pushOcc(byteOff, lv * invC, rv * invC, hv * invC, ll * invC, rl * invC, hl * invC, cellCov)
           },
         )
-      })
+      }, pixelUm)
     }
   }
 
@@ -2037,6 +2112,7 @@ function computeUnifiedVtMap(
       focusMeanPct,
       nearBins,
       overBins,
+      ...(field.vtRasterPixelUm !== undefined ? { vtRasterPixelUm: field.vtRasterPixelUm } : {}),
     },
   }
 }

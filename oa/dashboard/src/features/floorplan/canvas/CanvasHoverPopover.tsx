@@ -64,6 +64,24 @@ const NET_ROUTE_ORIENT_LABEL: Record<'H' | 'V' | 'D', string> = {
   D: '사선 (D)',
 }
 
+const CELL_VT_CODE_BADGE: Record<number, { label: string; color: string }> = {
+  1: { label: 'LVT', color: '#ea580c' },
+  4: { label: 'LVT', color: '#ea580c' },
+  5: { label: 'LVT_LLP', color: '#eab308' },
+  8: { label: 'LVT_LLP', color: '#eab308' },
+  2: { label: 'RVT', color: '#2563eb' },
+  6: { label: 'RVT_LLP', color: '#06b6d4' },
+  3: { label: 'HVT', color: '#15803d' },
+  7: { label: 'HVT_LLP', color: '#84cc16' },
+}
+
+const CELL_DRIVE_CODE_BADGE: Record<number, string> = {
+  1: '<1x',
+  2: '1x–3x',
+  3: '4x–7x',
+  4: '≥8x',
+}
+
 const CELL_KIND_POPOVER_LABEL: Record<'std' | 'ff' | 'lat', string> = {
   ff: 'FF · 플립플롭',
   lat: 'LAT · 래치',
@@ -373,6 +391,8 @@ export function CanvasHoverPopover({
           const displayKind = resolvedName?.kind ?? hit.kind
           const isSelected = isSelectedCell || Boolean(resolvedName && highlightedCell && highlightedCell.fullPath === resolvedName.fullPath)
           const hierDisplay = resolvedName?.parentPath || hit.nodePath
+          const vtBadge = hit.vtCode ? CELL_VT_CODE_BADGE[hit.vtCode] ?? null : null
+          const driveLabel = hit.driveCode ? CELL_DRIVE_CODE_BADGE[hit.driveCode] ?? null : null
           return (
             <div
               ref={popoverRef}
@@ -385,6 +405,17 @@ export function CanvasHoverPopover({
                 <span className={`fp-cell-kind-tag is-${displayKind}`}>
                   {CELL_KIND_POPOVER_LABEL[displayKind]}
                 </span>
+                {vtBadge && (
+                  <span className="fp-pop-flag is-cell-vt" title={`Vth 클래스: ${vtBadge.label}`}>
+                    <i style={{ background: vtBadge.color }} aria-hidden="true" />
+                    {vtBadge.label}
+                  </span>
+                )}
+                {driveLabel && (
+                  <span className="fp-pop-flag is-cell-drive" title={`Drive Strength 구간: ${driveLabel}`}>
+                    {driveLabel}
+                  </span>
+                )}
                 {isHighlightedLayer && layerColor && layerLabel && (
                   <span className="fp-pop-flag is-cell-layer">
                     <i style={{ background: layerColor }} aria-hidden="true" />

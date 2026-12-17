@@ -26,6 +26,7 @@ export interface FloorplanCanvasFooterProps {
   dh: number
   cellPackStore: CellPackStore | null
   cellRenderMode: CellRenderMode
+  vtCellsActive?: boolean
   lod: import("../moduleContours").ModuleLodTier
   view: { zoom: number; panX: number; panY: number; }
   ptImportOpen: boolean
@@ -52,6 +53,7 @@ export function FloorplanCanvasFooter({
   dh,
   cellPackStore,
   cellRenderMode,
+  vtCellsActive = false,
   lod,
   view,
   ptImportOpen,
@@ -95,10 +97,16 @@ export function FloorplanCanvasFooter({
           <span>Die <b>{formatUm(dw)} × {formatUm(dh)}</b> µm</span>
           {cellPackStore ? (
             <span
-              className={`fp-lod-badge ${cellRenderMode === 'cells' ? 'is-detail' : cellRenderMode === 'coverage' ? 'is-regional' : ''}`}
-              title="실제 Std-cell 사각형 배치 뷰 (줌아웃: L0 면적 개요 · 줌인: 개별 셀 사각형 + 1px 테두리)"
+              className={`fp-lod-badge ${vtCellsActive || cellRenderMode === 'cells' ? 'is-detail' : cellRenderMode === 'coverage' ? 'is-regional' : ''}`}
+              title={
+                vtCellsActive
+                  ? 'DAFPCELL v3 개별 Std-cell Vth 컬러링 모드 (줌아웃: 정사각형 Vth 래스터 · 줌인: 개별 셀 Vth + 1px 테두리)'
+                  : '실제 Std-cell 사각형 배치 뷰 (줌아웃: L0 면적 개요 · 줌인: 개별 셀 사각형 + 1px 테두리)'
+              }
             >
-              {cellRenderMode === 'cells' ? (
+              {vtCellsActive ? (
+                <>셀 뷰 <b>Vth 셀</b></>
+              ) : cellRenderMode === 'cells' ? (
                 <>셀 뷰 <b>셀</b></>
               ) : cellRenderMode === 'coverage' ? (
                 <>셀 뷰 <b>L0 개요</b></>

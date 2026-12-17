@@ -49,6 +49,7 @@ export interface DensityHudOverlayProps {
   setRoutingMinPct: Dispatch<SetStateAction<number>>
   densityMapResult: DensityMapResult | null
   densityMap: DensityMapMode
+  vtCellsActive?: boolean
   selectDensityMap: (next: DensityMapMode) => void
   hasVtData: boolean
   hasDriveData: boolean
@@ -94,6 +95,7 @@ export function DensityHudOverlay({
   setRoutingMinPct,
   densityMapResult,
   densityMap,
+  vtCellsActive = false,
   selectDensityMap,
   hasVtData,
   hasDriveData,
@@ -227,7 +229,21 @@ export function DensityHudOverlay({
                   Logic 전용
                 </span>
               )}
-              {densityMapResult.source === 'csv_hierarchy' && (
+              {densityMapResult.vtBreakdown && vtCellsActive ? (
+                <span
+                  className="fp-density-src-tag is-cell-vt"
+                  title="DAFPCELL v3 개별 Std-cell Vth 컬러링 중 (축소 시 정사각형 Vth 래스터 자동 전환)"
+                >
+                  개별 셀 Vth
+                </span>
+              ) : densityMapResult.source === 'cell_pack_vt_raster' ? (
+                <span
+                  className="fp-density-src-tag is-hires"
+                  title={`DAFPCELL v3 정사각형 물리 픽셀(${(densityMapResult.vtBreakdown?.vtRasterPixelUm ?? densityMapResult.binUmW).toFixed(1)} µm) Vth 래스터 · 확대 시 개별 셀 Vth 표시`}
+                >
+                  고해상도
+                </span>
+              ) : densityMapResult.source === 'csv_hierarchy' ? (
                 <span
                   className={`fp-density-src-tag${drv?.sourceDetail === 'csv_root_uniform' ? ' is-warn' : ''}`}
                   title={
@@ -240,8 +256,18 @@ export function DensityHudOverlay({
                 >
                   {drv?.sourceDetail === 'csv_root_uniform' ? '전체 평균' : 'CSV 계층'}
                 </span>
-              )}
-              <span className="fp-density-bin-tag">{Math.round(densityMapResult.binUmW)}×{Math.round(densityMapResult.binUmH)} µm</span>
+              ) : null}
+              <span className="fp-density-bin-tag">
+                {densityMapResult.vtBreakdown && vtCellsActive
+                  ? 'Cell 단위'
+                  : densityMapResult.vtBreakdown?.vtRasterPixelUm
+                    ? (() => {
+                        const pxUm = densityMapResult.vtBreakdown.vtRasterPixelUm
+                        const s = pxUm < 10 ? pxUm.toFixed(1) : String(Math.round(pxUm))
+                        return `${s}×${s} µm`
+                      })()
+                    : `${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)} µm`}
+              </span>
               <button type="button" className="fp-preset-x" aria-label="Heatmap 닫기" title="Heatmap 끄기" onClick={() => selectDensityMap('off')}>
                 <X size={12} aria-hidden="true" />
               </button>

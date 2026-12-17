@@ -2520,7 +2520,11 @@ export function FloorplanCanvas({
         isHighlightedLayer: true,
       })
     }
-    if (!ctsActive && layers.cellOutline && allCellNodeIds.length > 0) {
+    if (
+      !ctsActive
+      && allCellNodeIds.length > 0
+      && (layers.cellOutline || (densityMap === 'vt_ratio' && cellPackStore.hasCellAttrs))
+    ) {
       entries.push({
         nodeIds: new Set(allCellNodeIds),
         color: null,
@@ -2531,7 +2535,7 @@ export function FloorplanCanvas({
       })
     }
     return { entries, nodeIdSets: entries.map(item => item.nodeIds), bistNodeToGroup }
-  }, [cellPackStore, cellHighlightLayers, cellLegendItems, bistVisualGroups, ctsActive, layers.cellOutline, allCellNodeIds])
+  }, [cellPackStore, cellHighlightLayers, cellLegendItems, bistVisualGroups, ctsActive, layers.cellOutline, densityMap, allCellNodeIds])
 
   const vtColorOverlay = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
@@ -3880,6 +3884,7 @@ export function FloorplanCanvas({
           setRoutingMinPct={setRoutingMinPct}
           densityMapResult={densityMapResult}
           densityMap={densityMap}
+          vtCellsActive={vtCellsActive && densityMap === 'vt_ratio'}
           selectDensityMap={selectDensityMap}
           hasVtData={hasVtData}
           hasDriveData={hasDriveData}
@@ -3986,6 +3991,7 @@ export function FloorplanCanvas({
         dh={dh}
         cellPackStore={cellPackStore}
         cellRenderMode={cellRenderMode}
+        vtCellsActive={vtCellsActive && densityMap === 'vt_ratio'}
         lod={lod}
         view={view}
         ptImportOpen={ptImportOpen}
