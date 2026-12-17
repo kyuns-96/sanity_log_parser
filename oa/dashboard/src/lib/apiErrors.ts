@@ -133,6 +133,7 @@ export const WORKSPACE_ERROR_MESSAGES: Record<string, string> = {
   CLUSTER_BLOCKED: '확정할 검사 근거가 미수신 또는 미완료입니다.',
   INVALID_PARTITION: '모든 원본 로그를 빠짐없이 한 그룹에만 배정해 주세요.',
   RULE_CODE_CONFLICT: '서로 다른 rule code의 로그는 한 그룹으로 묶거나 이동할 수 없습니다.',
+  MODE_CONFLICT: '서로 다른 모드의 로그는 한 그룹으로 묶거나 이동할 수 없습니다.',
   RULE_CODE_REQUIRED: '로그의 rule code가 없어 그룹을 저장할 수 없습니다. 파서의 code 매핑을 확인해 주세요.',
   RULE_CODE_INVALID: '원본 rule code의 형식과 길이를 확인해 주세요.',
   CLUSTER_LIMIT: '보고서 전체가 처리 한도를 넘었습니다. 일부만 처리해 완료로 표시하지 않습니다.',

@@ -466,7 +466,8 @@ class WorkspaceClusteringStore:
                     groups = old["groups"]
                 if operation is not None:
                     groups = apply_operation(old["groups"], operation)
-        groups = enforce_rule_groups(partition(groups, evidence(context)), evidence(context), context['report'])
+        groups = enforce_rule_groups(partition(groups, evidence(context)), evidence(context), context['report'],
+                                     previous=old["groups"] if old and action != "PROPOSE" else None)
         if action == "EDIT" and operation is not None and groups == old["groups"]:
             return old
         confirmed = action == "CONFIRM"
