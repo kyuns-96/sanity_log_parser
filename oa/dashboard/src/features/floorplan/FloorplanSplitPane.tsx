@@ -33,10 +33,11 @@ import {
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import type { DensityMapMode } from './densityMap'
 import type { CellPackStore } from './cellPack'
-import type {
-  CellKindFilter,
-  CellNamePackStore,
-  ResolvedCellNameEntry,
+import {
+  computeCellFocusMinZoom,
+  type CellKindFilter,
+  type CellNamePackStore,
+  type ResolvedCellNameEntry,
 } from './cellNamePack'
 import type { PinPackStore } from './pinPack'
 import { DEFAULT_PMK_VIEW_STATE, type PmkPackStore, type PmkPackSummary, type PmkViewState } from './pmkPack'
@@ -1247,7 +1248,10 @@ export function SecondarySplitPane({
       highlightedCell,
       onFocusCell: cell => {
         setHighlightedCell(cell)
-        if (cell) canvasHandleRef.current?.focusPoint(cell.x, cell.y, 6)
+        if (cell) {
+          const targetZoom = computeCellFocusMinZoom(detail?.scene?.die_bbox, cellPackStore?.avgCellHeightUm)
+          canvasHandleRef.current?.focusPoint(cell.x, cell.y, targetZoom)
+        }
       },
       ctsPackStore,
       ctsPackLoading,

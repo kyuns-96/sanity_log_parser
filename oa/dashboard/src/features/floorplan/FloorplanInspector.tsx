@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Diamond, FolderInput, Gauge, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Plus, RotateCcw, Route, Save, Search, Send, ShieldBan, SlidersHorizontal, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -57,6 +57,7 @@ import type { CellPackStore, CellTreeNode } from './cellPack'
 import type {
   CellKindFilter,
   CellNamePackStore,
+  CellNameSearchProgress,
   CellNameSearchResult,
   ResolvedCellNameEntry,
 } from './cellNamePack'
@@ -518,44 +519,82 @@ export function FloorplanInspector({
   }, [viewTransitionActive])
   const [macroKindFilter, setMacroKindFilter] = useState<'all' | MacroBox['kind'] | 'changed'>('all')
   const [macroQuery, setMacroQuery] = useState('')
+  const deferredMacroQuery = useDeferredValue(macroQuery)
+  const [macroListLimit, setMacroListLimit] = useState(60)
   const [treeQuery, setTreeQuery] = useState('')
+  const deferredTreeQuery = useDeferredValue(treeQuery)
+  const [treeSearchLimit, setTreeSearchLimit] = useState(60)
+  const [expandedChildLimits, setExpandedChildLimits] = useState<Record<string, number>>({})
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => new Set())
   const [cellNameQuery, setCellNameQuery] = useState('')
   const [cellSearchBusy, setCellSearchBusy] = useState(false)
+  const [cellSearchProgress, setCellSearchProgress] = useState<{ scannedBlocks: number; eligibleBlocks: number; totalBlocks: number } | null>(null)
   const [cellSearchResult, setCellSearchResult] = useState<CellNameSearchResult | null>(null)
   const [cellSearchNonce, setCellSearchNonce] = useState(0)
   const [pmkQuery, setPmkQuery] = useState('')
+  const deferredPmkQuery = useDeferredValue(pmkQuery)
   const [macroListOpen, setMacroListOpen] = useState(false)
   const [blkCardOpen, setBlkCardOpen] = useState(false)
 
   useEffect(() => {
+    setTreeSearchLimit(60)
+  }, [deferredTreeQuery, cellPackStore])
+
+  useEffect(() => {
+    setExpandedChildLimits({})
+  }, [cellPackStore])
+
+  useEffect(() => {
+    setMacroListLimit(60)
+  }, [deferredMacroQuery, macroKindFilter, scene])
+
+  useEffect(() => {
     if (!cellNamePackStore) {
       setCellSearchResult(null)
+      setCellSearchProgress(null)
       setCellSearchBusy(false)
       return
     }
     const q = cellNameQuery.trim()
     if (!q && cellKindFilter === 'all') {
       setCellSearchResult(null)
+      setCellSearchProgress(null)
       setCellSearchBusy(false)
       return
     }
     if (!q && cellKindFilter !== 'all' && !selectedModule) {
       setCellSearchResult(null)
+      setCellSearchProgress(null)
       setCellSearchBusy(false)
       return
     }
     const ctrl = new AbortController()
+    const totalBlocks = cellNamePackStore.index.blocks.length
     const timer = window.setTimeout(() => {
       setCellSearchBusy(true)
+      setCellSearchResult(null)
+      setCellSearchProgress({ scannedBlocks: 0, eligibleBlocks: totalBlocks, totalBlocks })
       void cellNamePackStore
         .searchCells(
           q,
           {
             kindFilter: cellKindFilter,
             scopePrefix: !q && selectedModule ? selectedModule : undefined,
-            limit: 60,
-            maxBlocks: 16,
+            limit: 80,
+            onProgress: (prog: CellNameSearchProgress) => {
+              if (ctrl.signal.aborted) return
+              setCellSearchProgress({
+                scannedBlocks: prog.scannedBlocks,
+                eligibleBlocks: prog.eligibleBlocks,
+                totalBlocks: prog.totalBlocks,
+              })
+              setCellSearchResult({
+                items: prog.items,
+                scannedBlocks: prog.scannedBlocks,
+                totalBlocks: prog.totalBlocks,
+                truncated: prog.truncated,
+              })
+            },
           },
           ctrl.signal,
         )
@@ -566,9 +605,12 @@ export function FloorplanInspector({
           if (!ctrl.signal.aborted) setCellSearchResult(null)
         })
         .finally(() => {
-          if (!ctrl.signal.aborted) setCellSearchBusy(false)
+          if (!ctrl.signal.aborted) {
+            setCellSearchBusy(false)
+            setCellSearchProgress(null)
+          }
         })
-    }, 180)
+    }, 220)
     return () => {
       window.clearTimeout(timer)
       ctrl.abort()
@@ -755,14 +797,105 @@ export function FloorplanInspector({
 
   const filteredMacros = useMemo(() => {
     const list = liveSandbox?.effectiveMacros || []
-    const q = macroQuery.trim().toLowerCase()
+    const q = deferredMacroQuery.trim().toLowerCase()
     return list.filter(m => {
       if (macroKindFilter === 'changed' && !m.changed) return false
       if (macroKindFilter !== 'all' && macroKindFilter !== 'changed' && m.kind !== macroKindFilter) return false
       if (q && !m.inst_name.toLowerCase().includes(q) && !m.master.toLowerCase().includes(q)) return false
       return true
     })
-  }, [liveSandbox?.effectiveMacros, macroKindFilter, macroQuery])
+  }, [liveSandbox?.effectiveMacros, macroKindFilter, deferredMacroQuery])
+
+  const moduleLayerByPath = useMemo(() => {
+    const map = new Map<string, ModuleLayer>()
+    for (let i = 0; i < moduleLayers.length; i++) {
+      map.set(moduleLayers[i].path, moduleLayers[i])
+    }
+    return map
+  }, [moduleLayers])
+
+  const flatCellTreeNodes = useMemo(() => {
+    if (!cellPackStore) {
+      return [] as {
+        node: CellTreeNode['node']
+        pathLower: string
+        nameLower: string
+        subtreeCellCount: number
+        subtreeAreaUm2: number
+      }[]
+    }
+    const out: {
+      node: CellTreeNode['node']
+      pathLower: string
+      nameLower: string
+      subtreeCellCount: number
+      subtreeAreaUm2: number
+    }[] = []
+    const walk = (nodes: CellTreeNode[]) => {
+      for (let i = 0; i < nodes.length; i++) {
+        const t = nodes[i]
+        out.push({
+          node: t.node,
+          pathLower: t.node.path.toLowerCase(),
+          nameLower: t.node.name.toLowerCase(),
+          subtreeCellCount: t.subtreeCellCount,
+          subtreeAreaUm2: t.subtreeAreaUm2,
+        })
+        if (t.children.length > 0) walk(t.children)
+      }
+    }
+    walk(cellPackStore.treeRoots)
+    return out
+  }, [cellPackStore])
+
+  const matchedTreeNodes = useMemo(() => {
+    const rawQ = deferredTreeQuery.trim()
+    if (!rawQ) return null
+    const q = rawQ.toLowerCase()
+    const hasWildcard = q.includes('*') || q.includes('?')
+    const fullRe = hasWildcard
+      ? new RegExp(`^${rawQ.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i')
+      : null
+    const partRe = hasWildcard
+      ? new RegExp(rawQ.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.'), 'i')
+      : null
+    const hits: { entry: (typeof flatCellTreeNodes)[number]; score: number }[] = []
+    for (let i = 0; i < flatCellTreeNodes.length; i++) {
+      const entry = flatCellTreeNodes[i]
+      let score = 0
+      if (hasWildcard && fullRe && partRe) {
+        if (fullRe.test(entry.node.name)) score = 300
+        else if (partRe.test(entry.node.name)) score = 200
+        else if (fullRe.test(entry.node.path) || partRe.test(entry.node.path)) score = 100
+        else continue
+      } else {
+        if (entry.nameLower === q) score = 400
+        else if (entry.nameLower.startsWith(q)) score = 300
+        else if (entry.nameLower.includes(q)) score = 200
+        else if (entry.pathLower.includes(q)) score = 100
+        else continue
+      }
+      hits.push({ entry, score })
+    }
+    hits.sort(
+      (a, b) =>
+        (b.score - a.score)
+        || (a.entry.node.path.length - b.entry.node.path.length)
+        || (b.entry.subtreeCellCount - a.entry.subtreeCellCount),
+    )
+    return hits
+  }, [flatCellTreeNodes, deferredTreeQuery])
+
+  const pmkSearchMatches = useMemo(() => {
+    const q = deferredPmkQuery.trim()
+    if (!scene || !pmkPackSummary || pmkPackSummary.cell_count <= 0 || !onPmkViewChange) return null
+    if (!pmkView?.enabled || !pmkPackStore || !q) return null
+    return pmkPackStore.queryCells({
+      types: pmkView.types.length > 0 ? pmkView.types : undefined,
+      pattern: q,
+      limit: 40,
+    })
+  }, [scene, pmkPackSummary, onPmkViewChange, pmkView?.enabled, pmkView?.types, pmkPackStore, deferredPmkQuery])
 
   const activeMetricSlice: { label: string; slice: MetricSlice | null; matchedPath: string } = useMemo(() => {
     if (!metrics) return { label: '연결된 CSV 없음', slice: null, matchedPath: '' }
@@ -1545,13 +1678,6 @@ export function FloorplanInspector({
                 types: next.length === 0 || next.length >= presentPmkKinds.length ? [] : next,
               })
             }
-            const pmkSearchMatches = hasPmk && pmkState.enabled && pmkPackStore && pmkQuery.trim().length > 0
-              ? pmkPackStore.queryCells({
-                  types: pmkState.types.length > 0 ? pmkState.types : undefined,
-                  pattern: pmkQuery.trim(),
-                  limit: 40,
-                })
-              : null
             return (
               <section className="fp-card">
                 <div className="fp-card-head">
@@ -1671,21 +1797,114 @@ export function FloorplanInspector({
                     <input
                       type="search"
                       className="fp-macro-search"
-                      placeholder="Instance 계층 검색…"
+                      placeholder="Instance 계층 검색… (* 와일드카드 가능)"
                       value={treeQuery}
                       onChange={e => setTreeQuery(e.target.value)}
                     />
                     <div className="fp-compact-list fp-tree-list">
                       {(() => {
-                        const q = treeQuery.trim().toLowerCase()
-                        const matches = (t: CellTreeNode): boolean =>
-                          !q || t.node.path.toLowerCase().includes(q) || t.children.some(matches)
                         const fmtArea = (a: number) => (a >= 1_000_000 ? `${(a / 1_000_000).toFixed(2)} mm²` : a >= 1000 ? `${(a / 1000).toFixed(1)}k µm²` : `${Math.round(a)} µm²`)
+                        // Search mode: flat relevance-sorted list with strict DOM row cap (avoids expanding 10k+ nodes over the canvas)
+                        if (matchedTreeNodes !== null) {
+                          if (!matchedTreeNodes.length) {
+                            return <small className="text-muted">일치하는 계층이 없습니다.</small>
+                          }
+                          const shown = matchedTreeNodes.slice(0, treeSearchLimit)
+                          return (
+                            <>
+                              <small className="fp-muted-note">
+                                {matchedTreeNodes.length.toLocaleString()}건 일치
+                                {matchedTreeNodes.length > shown.length ? ` · 상위 ${shown.length}건 표시` : ''}
+                              </small>
+                              {shown.map(({ entry }) => {
+                                const layer = moduleLayerByPath.get(entry.node.path)
+                                const focused = Boolean(layer && selectedModule === entry.node.path)
+                                return (
+                                  <div
+                                    key={entry.node.path}
+                                    className={`fp-tree-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
+                                    style={layer ? { borderColor: layer.color } : undefined}
+                                  >
+                                    <button
+                                      type="button"
+                                      aria-pressed={Boolean(layer)}
+                                      className="fp-tree-btn"
+                                      onClick={() => {
+                                        onToggleModuleLayer(entry.node.path)
+                                        if (onInspectInstanceUtil) {
+                                          if (!layer) onInspectInstanceUtil(entry.node.path)
+                                          else if (instanceUtilPath === entry.node.path) onInspectInstanceUtil(null)
+                                        }
+                                      }}
+                                      title={`${entry.node.path} (${entry.subtreeCellCount.toLocaleString()} cells · ${fmtArea(entry.subtreeAreaUm2)})`}
+                                    >
+                                      <span className="fp-mod-name">
+                                        <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
+                                        <HierPathText path={entry.node.path} />
+                                      </span>
+                                      <small className="fp-tree-meta">{entry.subtreeCellCount.toLocaleString()} · {fmtArea(entry.subtreeAreaUm2)}</small>
+                                    </button>
+                                    {onInspectInstanceUtil && (
+                                      <button
+                                        type="button"
+                                        className={`fp-tree-util-btn${instanceUtilPath === entry.node.path ? ' is-active' : ''}`}
+                                        aria-pressed={instanceUtilPath === entry.node.path}
+                                        aria-label={`${entry.node.name} 영역 STD Utilization 분석`}
+                                        title={`${entry.node.path} 영역의 STD Utilization 분석 (구역 분리 · 떨어진 셀 자동 제외)`}
+                                        onClick={e => {
+                                          e.stopPropagation()
+                                          onInspectInstanceUtil(instanceUtilPath === entry.node.path ? null : entry.node.path)
+                                        }}
+                                      >
+                                        <Gauge size={12} aria-hidden="true" />
+                                      </button>
+                                    )}
+                                  </div>
+                                )
+                              })}
+                              {matchedTreeNodes.length > shown.length && (
+                                <button
+                                  type="button"
+                                  className="fp-link-btn"
+                                  style={{ padding: '4px 6px', justifyContent: 'center' }}
+                                  onClick={() => setTreeSearchLimit(n => n + 100)}
+                                >
+                                  + {Math.min(100, matchedTreeNodes.length - shown.length)}개 더 보기 ({shown.length}/{matchedTreeNodes.length.toLocaleString()})
+                                </button>
+                              )}
+                            </>
+                          )
+                        }
+
+                        const renderChildren = (parentKey: string, kids: CellTreeNode[]): ReactNode => {
+                          const cap = expandedChildLimits[parentKey] ?? 100
+                          const visible = kids.length > cap ? kids.slice(0, cap) : kids
+                          return (
+                            <>
+                              {visible.map(renderNode)}
+                              {kids.length > visible.length && (
+                                <button
+                                  type="button"
+                                  className="fp-link-btn"
+                                  style={{ padding: '3px 6px 3px 22px' }}
+                                  onClick={() =>
+                                    setExpandedChildLimits(prev => ({
+                                      ...prev,
+                                      [parentKey]: (prev[parentKey] ?? 100) + 100,
+                                    }))
+                                  }
+                                >
+                                  + {Math.min(100, kids.length - visible.length)}개 하위 Instance 더 보기 ({visible.length}/{kids.length.toLocaleString()})
+                                </button>
+                              )}
+                            </>
+                          )
+                        }
+
                         const renderNode = (t: CellTreeNode): ReactNode => {
-                          if (!matches(t)) return null
                           const hasChildren = t.children.length > 0
-                          const isExpanded = Boolean(q) || expandedNodes.has(t.node.path)
-                          const layer = moduleLayers.find(l => l.path === t.node.path)
+                          const isExpanded = expandedNodes.has(t.node.path)
+                          const layer = moduleLayerByPath.get(t.node.path)
                           const focused = Boolean(layer && selectedModule === t.node.path)
                           return (
                             <div key={t.node.path} className="fp-tree-node">
@@ -1745,12 +1964,13 @@ export function FloorplanInspector({
                                   </button>
                                 )}
                               </div>
-                              {hasChildren && isExpanded && t.children.map(renderNode)}
+                              {hasChildren && isExpanded && renderChildren(t.node.path, t.children)}
                             </div>
                           )
                         }
-                        const rendered = cellPackStore.treeRoots.map(renderNode).filter(Boolean)
-                        return rendered.length ? rendered : <small className="text-muted">일치하는 계층이 없습니다.</small>
+                        return cellPackStore.treeRoots.length
+                          ? renderChildren('__root__', cellPackStore.treeRoots)
+                          : <small className="text-muted">일치하는 계층이 없습니다.</small>
                       })()}
                     </div>
                   </>
@@ -1761,8 +1981,8 @@ export function FloorplanInspector({
                   </div>
                 ) : (
                   <div className="fp-compact-list">
-                    {(scene?.module_regions || []).map(mr => {
-                      const layer = moduleLayers.find(l => l.path === mr.hier_path)
+                    {(scene?.module_regions || []).slice(0, treeSearchLimit).map(mr => {
+                      const layer = moduleLayerByPath.get(mr.hier_path)
                       const focused = Boolean(layer && selectedModule === mr.hier_path)
                       const areaText = mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : `${Math.round(mr.area_um2)}`
                       return (
@@ -1805,6 +2025,16 @@ export function FloorplanInspector({
                         </div>
                       )
                     })}
+                    {(scene?.module_regions.length || 0) > treeSearchLimit && (
+                      <button
+                        type="button"
+                        className="fp-link-btn"
+                        style={{ padding: '4px 6px', justifyContent: 'center' }}
+                        onClick={() => setTreeSearchLimit(n => n + 100)}
+                      >
+                        + {Math.min(100, (scene?.module_regions.length || 0) - treeSearchLimit)}개 더 보기 ({treeSearchLimit}/{(scene?.module_regions.length || 0).toLocaleString()})
+                      </button>
+                    )}
                     {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
                   </div>
                 ))}
@@ -1987,7 +2217,7 @@ export function FloorplanInspector({
                 </div>
 
                 <div className="fp-compact-list">
-                  {filteredMacros.map(m => (
+                  {filteredMacros.slice(0, macroListLimit).map(m => (
                     <button
                       key={m.inst_name}
                       type="button"
@@ -2011,6 +2241,16 @@ export function FloorplanInspector({
                       </span>
                     </button>
                   ))}
+                  {filteredMacros.length > macroListLimit && (
+                    <button
+                      type="button"
+                      className="fp-link-btn"
+                      style={{ padding: '4px 6px', justifyContent: 'center' }}
+                      onClick={() => setMacroListLimit(n => n + 100)}
+                    >
+                      + {Math.min(100, filteredMacros.length - macroListLimit)}개 더 보기 ({macroListLimit}/{filteredMacros.length.toLocaleString()})
+                    </button>
+                  )}
                   {!filteredMacros.length && <small className="text-muted">조건에 맞는 Hard Macro가 없습니다.</small>}
                 </div>
               </div>
@@ -2066,52 +2306,62 @@ export function FloorplanInspector({
                 />
               </div>
 
-              {cellSearchBusy ? (
+              {cellSearchBusy && (
                 <div className="fp-inline-loading" role="status">
                   <LoaderCircle size={13} className="spin" aria-hidden="true" />
-                  <span>브라우저에서 Cell 이름 블록을 조회하는 중…</span>
+                  <span>
+                    {cellSearchProgress && cellSearchProgress.eligibleBlocks > 0
+                      ? `전체 셀 검색 중… ${cellSearchProgress.scannedBlocks}/${cellSearchProgress.eligibleBlocks} 블록${cellSearchResult?.items.length ? ` · ${cellSearchResult.items.length}건 발견` : ''}`
+                      : '브라우저에서 Cell 이름 블록을 조회하는 중…'}
+                  </span>
                 </div>
-              ) : cellSearchResult ? (
+              )}
+
+              {cellSearchResult ? (
                 <>
-                  <div className="fp-compact-list">
-                    {cellSearchResult.items.map(cell => {
-                      const active = highlightedCell?.fullPath === cell.fullPath
-                      return (
-                        <button
-                          key={cell.fullPath}
-                          type="button"
-                          className={`fp-list-row fp-macro-list-row${active ? ' is-selected' : ''}`}
-                          onClick={() => onFocusCell?.(cell)}
-                          title={`${cell.fullPath}\n${cell.kind.toUpperCase()} · (${cell.x}, ${cell.y}) µm`}
-                        >
-                          <span className="fp-macro-row-top">
-                            <span className={`fp-cell-kind-tag is-${cell.kind}`}>
-                              {cell.kind === 'ff' ? 'FF' : cell.kind === 'lat' ? 'LAT' : '일반'}
+                  {(cellSearchResult.items.length > 0 || !cellSearchBusy) && (
+                    <div className="fp-compact-list">
+                      {cellSearchResult.items.map(cell => {
+                        const active = highlightedCell?.fullPath === cell.fullPath
+                        return (
+                          <button
+                            key={cell.fullPath}
+                            type="button"
+                            className={`fp-list-row fp-macro-list-row${active ? ' is-selected' : ''}`}
+                            onClick={() => onFocusCell?.(cell)}
+                            title={`${cell.fullPath}\n${cell.kind.toUpperCase()} · (${cell.x}, ${cell.y}) µm`}
+                          >
+                            <span className="fp-macro-row-top">
+                              <span className={`fp-cell-kind-tag is-${cell.kind}`}>
+                                {cell.kind === 'ff' ? 'FF' : cell.kind === 'lat' ? 'LAT' : '일반'}
+                              </span>
+                              <HierPathText path={cell.fullPath} />
                             </span>
-                            <HierPathText path={cell.fullPath} />
-                          </span>
-                          <span className="fp-macro-row-sub">
-                            <small className="fp-macro-row-master">{cell.parentPath || '(top)'}</small>
-                            <code className="fp-coord-val">({cell.x}, {cell.y})</code>
-                          </span>
-                        </button>
-                      )
-                    })}
-                    {!cellSearchResult.items.length && (
-                      <small className="text-muted">일치하는 Cell이 없습니다.</small>
-                    )}
-                  </div>
-                  {cellSearchResult.truncated && (
+                            <span className="fp-macro-row-sub">
+                              <small className="fp-macro-row-master">{cell.parentPath || '(top)'}</small>
+                              <code className="fp-coord-val">({cell.x}, {cell.y})</code>
+                            </span>
+                          </button>
+                        )
+                      })}
+                      {!cellSearchBusy && !cellSearchResult.items.length && (
+                        <small className="text-muted">
+                          전체 {cellSearchResult.scannedBlocks.toLocaleString()}개 블록 조회 완료 — 일치하는 Cell이 없습니다.
+                        </small>
+                      )}
+                    </div>
+                  )}
+                  {!cellSearchBusy && cellSearchResult.truncated && (
                     <small className="fp-muted-note">
-                      블록 {cellSearchResult.scannedBlocks}/{cellSearchResult.totalBlocks} 범위 조회됨 — 계층 접두사(<code>u_blk/...</code>)를 함께 입력하면 정확하게 찾습니다.
+                      상위 {cellSearchResult.items.length}건 표시 ({cellSearchResult.scannedBlocks}/{cellSearchResult.totalBlocks} 블록 조회) — 검색어를 더 구체화하면 범위를 좁힐 수 있습니다.
                     </small>
                   )}
                 </>
-              ) : (
+              ) : !cellSearchBusy ? (
                 <small className="fp-muted-note">
-                  셀 이름이나 계층 경로를 입력하면 브라우저가 필요한 블록만 온디맨드로 조회합니다. 도면을 확대해 셀을 클릭해도 이름과 FF/LAT 구분을 확인할 수 있습니다.
+                  셀 이름이나 계층 경로(일부 경로·<code>*</code> 와일드카드 포함)를 입력하면 전체 셀 블록을 순차 스트리밍으로 끝까지 조회합니다. 도면을 확대해 셀을 클릭해도 이름과 FF/LAT 구분을 확인할 수 있습니다.
                 </small>
-              )}
+              ) : null}
             </section>
           )}
 

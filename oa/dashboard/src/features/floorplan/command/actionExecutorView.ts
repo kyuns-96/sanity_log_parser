@@ -1,5 +1,5 @@
 /** Executor for Category A Floorplan Review actions (Camera, View, Heatmap, Pins, Routes, Cells, Modules, CTS, Tabs, Split, Scope, UI, Ruler, PT, Tool, Capture). */
-import { splitCellInstancePath, type CellKindFilter, type ResolvedCellNameEntry } from '../cellNamePack'
+import { computeCellFocusMinZoom, splitCellInstancePath, type CellKindFilter, type ResolvedCellNameEntry } from '../cellNamePack'
 import { type CtsViewState } from '../ctsPack'
 import { normalizeDensityMapMode } from '../densityMap'
 import { type EffectiveMacroBox } from '../floorplanApi'
@@ -109,7 +109,7 @@ export async function executeViewCategoryAction(
             record(false, '도면이 로드되지 않았습니다.')
             break
           }
-          const minZoom = action.minZoom ?? 8
+          const minZoom = action.minZoom ?? computeCellFocusMinZoom(pane.scene.die_bbox, pane.cellPackStore?.avgCellHeightUm)
           // 1) Try Hard Macro exact/wildcard match first
           if (action.name) {
             const macros = getEffectiveMacrosForPane(host, pane)
@@ -153,7 +153,7 @@ export async function executeViewCategoryAction(
             void pane.cellNamePackStore.lookupExactBatch([targetName]).then(async map => {
               let entry = map.get(targetName) || [...map.values()][0] || null
               if (!entry) {
-                const sr = await pane.cellNamePackStore!.searchCells(targetName, { limit: 1, maxBlocks: 16 })
+                const sr = await pane.cellNamePackStore!.searchCells(targetName, { limit: 1 })
                 entry = sr.items[0] || null
               }
               if (entry) {

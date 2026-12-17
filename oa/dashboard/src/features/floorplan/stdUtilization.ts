@@ -330,6 +330,22 @@ function macroHaloWorldPolygon(m: EffectiveMacroBox): [number, number][] | null 
   return rectToPolygon(m.llx - hl, m.lly - hb, m.llx + ow + hr, m.lly + oh + ht)
 }
 
+interface StdUtilGeomMaskCache {
+  scene: FloorplanScene
+  rw: number
+  rh: number
+  dieX0: number
+  dieY0: number
+  dieW: number
+  dieH: number
+  effectiveMacros: readonly EffectiveMacroBox[] | undefined
+  effectiveBlockages: readonly EditableBlockage[] | undefined
+  inDie: Uint8Array
+  blocked: Uint8Array
+}
+
+let lastGeomMaskCache: StdUtilGeomMaskCache | null = null
+
 /**
  * Build reusable die-wide STD Utilization raster context (inDie, Macro/Halo/Blockage masks, totalStdCov).
  * Should be memoized per `(scene, cellPackStore, cellPackRev, effectiveMacros, effectiveBlockages)`.
@@ -339,6 +355,8 @@ export function buildStdUtilContext(params: {
   cellPackStore?: CellPackStore | null
   effectiveMacros?: readonly EffectiveMacroBox[]
   effectiveBlockages?: readonly EditableBlockage[]
+  /** Set `false` when only `computeInstanceStdUtilization` is needed (skips 7 full-grid SAT arrays). */
+  includeSat?: boolean
 }): StdUtilRasterContext {
   const { scene, cellPackStore } = params
   const [sdx0, sdy0, sdx1, sdy1] = scene.die_bbox
@@ -378,48 +396,79 @@ export function buildStdUtilContext(params: {
   const pixArea = pixW * pixH
   const totalPx = rw * rh
 
-  // 1. Die polygon mask
-  const inDie = new Uint8Array(totalPx)
-  const hasNonRectDie =
-    scene.die_polygon.length >= 3 && isAxisAlignedRect(scene.die_polygon) === null
-  if (hasNonRectDie) {
-    rasterizePolygonIntoBits(scene.die_polygon, 1, inDie, rw, rh, dieX0, dieY0, pixW, pixH)
+  // 1 & 2. Die polygon + Macro / Halo / Placement Blockage masks (reused across coverage arrival ticks)
+  let inDie: Uint8Array
+  let blocked: Uint8Array
+  if (
+    lastGeomMaskCache
+    && lastGeomMaskCache.scene === scene
+    && lastGeomMaskCache.rw === rw
+    && lastGeomMaskCache.rh === rh
+    && lastGeomMaskCache.dieX0 === dieX0
+    && lastGeomMaskCache.dieY0 === dieY0
+    && lastGeomMaskCache.dieW === dieW
+    && lastGeomMaskCache.dieH === dieH
+    && lastGeomMaskCache.effectiveMacros === params.effectiveMacros
+    && lastGeomMaskCache.effectiveBlockages === params.effectiveBlockages
+  ) {
+    inDie = lastGeomMaskCache.inDie
+    blocked = lastGeomMaskCache.blocked
   } else {
-    inDie.fill(1)
-  }
-
-  // 2. Macro / Halo / Placement Blockage mask
-  const blocked = new Uint8Array(totalPx)
-  const macros: readonly EffectiveMacroBox[] =
-    params.effectiveMacros
-    ?? scene.macros.map(m => ({ ...m, modified: false, changed: false, locked: false, unplaced: false }))
-
-  for (const m of macros) {
-    if (m.unplaced) continue
-    const bodyPoly = macroWorldPolygon(m)
-    rasterizePolygonIntoBits(bodyPoly, BLOCK_BIT_MACRO, blocked, rw, rh, dieX0, dieY0, pixW, pixH)
-    const haloPoly = macroHaloWorldPolygon(m)
-    if (haloPoly) {
-      rasterizePolygonIntoBits(haloPoly, BLOCK_BIT_HALO, blocked, rw, rh, dieX0, dieY0, pixW, pixH)
+    inDie = new Uint8Array(totalPx)
+    const hasNonRectDie =
+      scene.die_polygon.length >= 3 && isAxisAlignedRect(scene.die_polygon) === null
+    if (hasNonRectDie) {
+      rasterizePolygonIntoBits(scene.die_polygon, 1, inDie, rw, rh, dieX0, dieY0, pixW, pixH)
+    } else {
+      inDie.fill(1)
     }
-  }
 
-  if (params.effectiveBlockages) {
-    for (const blk of params.effectiveBlockages) {
-      if (blk.deleted || blk.points.length < 3) continue
-      const bit =
-        blk.kind === 'blockage'
-          ? BLOCK_BIT_HARD_BLK
-          : blk.kind === 'soft_blockage'
-            ? BLOCK_BIT_SOFT_BLK
-            : BLOCK_BIT_PARTIAL_BLK
-      rasterizePolygonIntoBits(blk.points, bit, blocked, rw, rh, dieX0, dieY0, pixW, pixH)
+    blocked = new Uint8Array(totalPx)
+    const macros: readonly EffectiveMacroBox[] =
+      params.effectiveMacros
+      ?? scene.macros.map(m => ({ ...m, modified: false, changed: false, locked: false, unplaced: false }))
+
+    for (const m of macros) {
+      if (m.unplaced) continue
+      const bodyPoly = macroWorldPolygon(m)
+      rasterizePolygonIntoBits(bodyPoly, BLOCK_BIT_MACRO, blocked, rw, rh, dieX0, dieY0, pixW, pixH)
+      const haloPoly = macroHaloWorldPolygon(m)
+      if (haloPoly) {
+        rasterizePolygonIntoBits(haloPoly, BLOCK_BIT_HALO, blocked, rw, rh, dieX0, dieY0, pixW, pixH)
+      }
     }
-  } else {
-    for (const reg of scene.regions) {
-      if ((reg.kind !== 'blockage' && reg.kind !== 'soft_blockage') || reg.points.length < 3) continue
-      const bit = reg.kind === 'blockage' ? BLOCK_BIT_HARD_BLK : BLOCK_BIT_SOFT_BLK
-      rasterizePolygonIntoBits(reg.points, bit, blocked, rw, rh, dieX0, dieY0, pixW, pixH)
+
+    if (params.effectiveBlockages) {
+      for (const blk of params.effectiveBlockages) {
+        if (blk.deleted || blk.points.length < 3) continue
+        const bit =
+          blk.kind === 'blockage'
+            ? BLOCK_BIT_HARD_BLK
+            : blk.kind === 'soft_blockage'
+              ? BLOCK_BIT_SOFT_BLK
+              : BLOCK_BIT_PARTIAL_BLK
+        rasterizePolygonIntoBits(blk.points, bit, blocked, rw, rh, dieX0, dieY0, pixW, pixH)
+      }
+    } else {
+      for (const reg of scene.regions) {
+        if ((reg.kind !== 'blockage' && reg.kind !== 'soft_blockage') || reg.points.length < 3) continue
+        const bit = reg.kind === 'blockage' ? BLOCK_BIT_HARD_BLK : BLOCK_BIT_SOFT_BLK
+        rasterizePolygonIntoBits(reg.points, bit, blocked, rw, rh, dieX0, dieY0, pixW, pixH)
+      }
+    }
+
+    lastGeomMaskCache = {
+      scene,
+      rw,
+      rh,
+      dieX0,
+      dieY0,
+      dieW,
+      dieH,
+      effectiveMacros: params.effectiveMacros,
+      effectiveBlockages: params.effectiveBlockages,
+      inDie,
+      blocked,
     }
   }
 
@@ -478,8 +527,9 @@ export function buildStdUtilContext(params: {
   }
 
   // 4. Precompute 2D Summed-Area Tables (Integral Images) for O(1) real-time Rect resize/drag queries
-  const satW = rw + 1
-  const satLen = satW * (rh + 1)
+  const buildSat = params.includeSat !== false
+  const satW = buildSat ? rw + 1 : 0
+  const satLen = buildSat ? satW * (rh + 1) : 0
   const satInDie = new Uint32Array(satLen)
   const satPlaceable = new Uint32Array(satLen)
   const satMacro = new Uint32Array(satLen)
@@ -488,43 +538,45 @@ export function buildStdUtilContext(params: {
   const satSoftBlk = new Uint32Array(satLen)
   const satStdCov = new Float64Array(satLen)
 
-  for (let py = 0; py < rh; py++) {
-    let rInDie = 0
-    let rPlc = 0
-    let rMac = 0
-    let rHal = 0
-    let rHbk = 0
-    let rSbk = 0
-    let rStd = 0
-    const srcRow = py * rw
-    const prevRow = py * satW
-    const curRow = (py + 1) * satW
-    for (let px = 0; px < rw; px++) {
-      const gi = srcRow + px
-      if (inDie[gi] !== 0) {
-        rInDie += 1
-        rStd += totalStdCov[gi]
-        const blk = blocked[gi]
-        if (blk & BLOCK_BIT_MACRO) {
-          rMac += 1
-        } else if (blk & BLOCK_BIT_HALO) {
-          rHal += 1
-        } else if (blk & BLOCK_BIT_HARD_BLK) {
-          rHbk += 1
-        } else {
-          rPlc += 1
-          if (blk & BLOCK_BIT_SOFT_BLK) rSbk += 1
+  if (buildSat) {
+    for (let py = 0; py < rh; py++) {
+      let rInDie = 0
+      let rPlc = 0
+      let rMac = 0
+      let rHal = 0
+      let rHbk = 0
+      let rSbk = 0
+      let rStd = 0
+      const srcRow = py * rw
+      const prevRow = py * satW
+      const curRow = (py + 1) * satW
+      for (let px = 0; px < rw; px++) {
+        const gi = srcRow + px
+        if (inDie[gi] !== 0) {
+          rInDie += 1
+          rStd += totalStdCov[gi]
+          const blk = blocked[gi]
+          if (blk & BLOCK_BIT_MACRO) {
+            rMac += 1
+          } else if (blk & BLOCK_BIT_HALO) {
+            rHal += 1
+          } else if (blk & BLOCK_BIT_HARD_BLK) {
+            rHbk += 1
+          } else {
+            rPlc += 1
+            if (blk & BLOCK_BIT_SOFT_BLK) rSbk += 1
+          }
         }
+        const pIdx = prevRow + px + 1
+        const cIdx = curRow + px + 1
+        satInDie[cIdx] = satInDie[pIdx] + rInDie
+        satPlaceable[cIdx] = satPlaceable[pIdx] + rPlc
+        satMacro[cIdx] = satMacro[pIdx] + rMac
+        satHalo[cIdx] = satHalo[pIdx] + rHal
+        satHardBlk[cIdx] = satHardBlk[pIdx] + rHbk
+        satSoftBlk[cIdx] = satSoftBlk[pIdx] + rSbk
+        satStdCov[cIdx] = satStdCov[pIdx] + rStd
       }
-      const pIdx = prevRow + px + 1
-      const cIdx = curRow + px + 1
-      satInDie[cIdx] = satInDie[pIdx] + rInDie
-      satPlaceable[cIdx] = satPlaceable[pIdx] + rPlc
-      satMacro[cIdx] = satMacro[pIdx] + rMac
-      satHalo[cIdx] = satHalo[pIdx] + rHal
-      satHardBlk[cIdx] = satHardBlk[pIdx] + rHbk
-      satSoftBlk[cIdx] = satSoftBlk[pIdx] + rSbk
-      satStdCov[cIdx] = satStdCov[pIdx] + rStd
     }
   }
 
@@ -609,7 +661,7 @@ export function computeRegionStdUtilization(
   // O(1) Integral Image fast path for single axis-aligned Rect when peak & topN are not needed
   // (used during 60fps interactive rect draw / resize / move and Bound live updates)
   const singleRect = validPolys.length === 1 ? isAxisAlignedRect(validPolys[0]) : null
-  if (singleRect && opts?.computePeak === false && (opts?.topN ?? 5) === 0) {
+  if (singleRect && ctx.satInDie.length > 0 && opts?.computePeak === false && (opts?.topN ?? 5) === 0) {
     const [rx0, ry0, rx1, ry1] = singleRect
     let rpx0 = Math.max(0, Math.ceil((rx0 - ctx.dieX0) * invPixW - 0.5))
     let rpx1 = Math.min(ctx.rw - 1, Math.floor((rx1 - ctx.dieX0) * invPixW - 0.5))
