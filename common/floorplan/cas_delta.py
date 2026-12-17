@@ -1296,7 +1296,12 @@ def apply_reverse_deltas_batch(
                     if len(bsh) == 64:
                         base_id_by_sha[bsh] = br["id"]
 
+                flipped_shas: set[str] = set()
+                used_bases: set[str] = set()
                 for tsha, bsha, orig_len, dbytes in validated_parts:
+                    if bsha in flipped_shas or tsha in used_bases:
+                        skipped_parts += 1
+                        continue
                     base_uid = base_id_by_sha.get(bsha)
                     if base_uid is None:
                         skipped_parts += 1
@@ -1325,8 +1330,10 @@ def apply_reverse_deltas_batch(
                             "AND view_name=%s AND state='active' "
                             "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1' "
                             "AND byte_length=%s "
+                            "AND EXISTS (SELECT 1 FROM {} b WHERE b.id=%s AND b.state='active' "
+                            "AND COALESCE(b.metadata->>'delta_magic', '') <> 'DAFPDLT1') "
                             "RETURNING id"
-                        ).format(tbl),
+                        ).format(tbl, tbl),
                         (
                             dbytes,
                             phys_dig,
@@ -1337,9 +1344,12 @@ def apply_reverse_deltas_batch(
                             artifact_kind,
                             f"{prefix}{tsha}",
                             orig_len,
+                            base_uid,
                         ),
                     ).fetchone()
                     if res is not None:
+                        flipped_shas.add(tsha)
+                        used_bases.add(bsha)
                         flipped_parts += 1
                         saved_bytes += max(0, orig_len - len(dbytes))
                     else:
@@ -1455,7 +1465,12 @@ def apply_reverse_deltas_batch(
                         vn = str(br.get("view_name") or "")
                         if vn.startswith(prefix):
                             base_id_by_sha[vn[len(prefix) :].lower()] = br["id"]
+                    fb_flipped_shas: set[str] = set()
+                    fb_used_bases: set[str] = set()
                     for tsha, bsha, orig_len, dbytes in validated_parts:
+                        if bsha in fb_flipped_shas or tsha in fb_used_bases:
+                            skipped_parts += 1
+                            continue
                         base_uid = base_id_by_sha.get(bsha)
                         if base_uid is None:
                             skipped_parts += 1
@@ -1501,6 +1516,8 @@ def apply_reverse_deltas_batch(
                             ).format(tr_tbl),
                             (pjson, json_digest(pjson), actor, trow["id"]),
                         )
+                        fb_flipped_shas.add(tsha)
+                        fb_used_bases.add(bsha)
                         flipped_parts += 1
                         saved_bytes += max(0, orig_len - len(dbytes))
             else:
@@ -1516,7 +1533,12 @@ def apply_reverse_deltas_batch(
                         (bdkeys,),
                     ).fetchall()
                     base_id_by_sha = {str(br["sh"]).lower(): br["id"] for br in brows if br.get("sh")}
+                    fb_flipped_shas: set[str] = set()
+                    fb_used_bases: set[str] = set()
                     for tsha, bsha, orig_len, dbytes in validated_parts:
+                        if bsha in fb_flipped_shas or tsha in fb_used_bases:
+                            skipped_parts += 1
+                            continue
                         base_uid = base_id_by_sha.get(bsha)
                         if base_uid is None:
                             skipped_parts += 1
@@ -1557,6 +1579,8 @@ def apply_reverse_deltas_batch(
                             ).format(tr_tbl),
                             (pjson, json_digest(pjson), actor, trow["id"]),
                         )
+                        fb_flipped_shas.add(tsha)
+                        fb_used_bases.add(bsha)
                         flipped_parts += 1
                         saved_bytes += max(0, orig_len - len(dbytes))
 

@@ -60,7 +60,7 @@ class VwpCasLocalCache:
         if not self._enabled or self.root is None:
             return None
         sh = sha_hex.strip().lower()
-        if len(sh) != 64:
+        if len(sh) != 64 or not all(c in "0123456789abcdef" for c in sh):
             return None
         safe_pf = "".join(c for c in pack_family if c.isalnum() or c in ("_", "-")) or "cas"
         return self.root / safe_pf / sh[:2] / f"{sh}.bin"
