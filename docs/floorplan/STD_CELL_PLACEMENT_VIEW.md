@@ -55,7 +55,7 @@ EDA처럼 **실제 셀 사각형 데이터 하나를 해상도만 바꿔 그린�
 | 크기 | 방향(orient) 반영한 **정확한** 폭 × 높이. 크기 표(`size_table_dbu`)의 번호로 저장 |
 | 소속 노드 | 계층 노드 번호 (색칠용). 노드 이름은 상위 계층 instance 이름까지만 (§5.3) |
 | 기능 구분 (v2+) | `u16 size_idx` 상위 2비트(`size_idx >> 14`): `0=STD`, `1=FF`, `2=LAT` (하위 14비트 `size_idx & 0x3FFF`) |
-| 익명 Vth·Drive 코드 (v3) | 청크 후미 `u8 attr[n]`: 하위 4비트 `vt_code` (`0=other, 1=lvt, 2=rvt, 3=hvt, 4=slvt, 5=lvt_llp, 6=rvt_llp, 7=hvt_llp, 8=slvt_llp`), 상위 4비트 `drive_code` (`0=unknown, 1=sub1x, 2=d1_d3, 3=d4_d7, 4=d8_plus`) |
+| 익명 Vth·Drive·Clock 코드 (v3) | 청크 후미 `u8 attr[n]`: 하위 4비트 `vt_code` (`0=other, 1=lvt, 2=rvt, 3=hvt, 4=slvt, 5=lvt_llp, 6=rvt_llp, 7=hvt_llp, 8=slvt_llp`), 비트 4..6 `drive_code` (`0=unknown, 1=sub1x, 2=d1_d3, 3=d4_d7, 4=d8_plus`), 최상위 비트 7 (`0x80`) `is_clock` 플래그 |
 
 ### 3.2 절대 저장하지 않는 것
 - **파운드리 Std-cell 마스터 이름** (`NAND2X1`, `DFF...` 등 고유 셀명) 및 PDK 지문
@@ -185,15 +185,17 @@ flowchart LR
 ### 5.6 block 형식 (`format_version = 1 | 2 | 3`)
 - **chunk block** = zlib 압축한 SoA 배열:
   - v1/v2 (`6n` bytes): `u16 x_q[n]`, `u16 y_q[n]`, `u16 size_idx[n]` (`n = cell_count`). v2부터 `size_idx` 상위 2비트에 `cell_kind` 저장.
-  - v3 (`7n` bytes): 기존 `[x_q[n], y_q[n], size_idx[n]]` 뒤에 `u8 attr[n]` 추가(하위 4비트 `vt_code`, 상위 4비트 `drive_code`). `(y_q, x_q, size_idx)` 정렬 키와 `DAFPPIN1` 1:1 정렬이 불변이며, Vth-swap ECO 시 앞쪽 6n 바이트가 보존되어 `DAFPDLT1` 바이너리 델타 효율을 극대화한다.
+  - v3 (`7n` bytes): 기존 `[x_q[n], y_q[n], size_idx[n]]` 뒤에 `u8 attr[n]` 추가(하위 4비트 `vt_code`, 비트 4..6 `drive_code`, 비트 7 `is_clock`). `(y_q, x_q, size_idx)` 정렬 키와 `DAFPPIN1` 1:1 정렬이 불변이며, Vth-swap ECO 시 앞쪽 6n 바이트가 보존되어 `DAFPDLT1` 바이너리 델타 효율을 극대화한다.
 - **coverage block** (줌아웃 즉시 표시용 L0) = zlib 압축한 `u8[bw·bh]`, row-major, **0행이 아래쪽(CAD y 증가 방향)**.
-  - raster = die 긴 변 기준 정사각형 물리 픽셀, 종횡비 유지.
+  - raster = die 긴 변 기준 최대 `1024px` 정사각형 물리 픽셀, 종횡비 유지(Rust·Python 완전 일치).
   - 값 = `round(255 × (그 노드 셀이 픽셀과 겹치는 면적 합) / 픽셀 면적)`, 255에서 자른다.
   - 픽셀보다 큰 셀은 겹치는 픽셀들에 정확히 나눠 더한다. 대부분의 셀은 픽셀보다 작으므로 셀 중심 픽셀에 면적 전체를 더해도 된다.
-- **vt_raster block (v3 optional)** (줌아웃 고해상도 Vth 맵용) = `index.vt_raster` (`{raster:[vw,vh], pixel_um, channels[], blocks[]}`).
-  - die 장변 `512px` 정사각형 물리 픽셀 격자로 비정방형 다이 왜곡과 매크로 채널 뭉개짐을 제거한다.
-  - 값이 0인 채널은 생략하며, 존재하는 Vth 채널만 `[channel_idx, part_no, offset, length, bx, by, bw, bh]` 형태로 같은 `part_0000.fpcell`에 패킹한다.
-  - 픽셀 값은 `coverage`와 동일하게 절대 점유율 `round(255 × vt_area / pixel_area)` (`u8 0..255`). 프론트엔드는 `k >= coverage.pixel_um`에서 `vt_raster`를 우선 표시하고 `k < coverage.pixel_um` 줌인 시 WebGL2 개별 셀 Vth 컬러링(`a_attr`)으로 전환한다. v1/v2 및 `cell_pack` 없는 버전은 `scene.vt_density_grids` / Area CSV 폴백을 유지한다.
+- **vt_raster / drive_raster block (v3 optional)** (대형 칩 줌아웃 고해상도 Vth·Drive·Cell 밀도 맵용) = `index.vt_raster`, `index.drive_raster` (`{raster:[vw,vh], pixel_um, channels[], blocks[]}`).
+  - die 크기에 따른 적응형 정사각형 물리 픽셀 격자(`≤2.56mm → 512px`, `≤5.12mm → 1024px`, `>5.12mm → 2048px`; 예: `7500×10000 µm` 기준 `1536×2048` = `4.88 µm/px`)로 비정방형 다이 왜곡과 대형 칩 매크로 채널 뭉개짐을 제거한다.
+  - `drive_raster` 채널은 `sub1x, d1_d3, d4_d7, d8_plus, clk_d4_d7, clk_d8_plus, clk_other, other` 최대 8채널로 Clock/Logic 분리까지 정밀 픽셀 단위로 보존한다.
+  - 값이 0인 채널은 생략하며, 존재하는 채널만 `[channel_idx, part_no, offset, length, bx, by, bw, bh]` 형태로 패킹한다.
+  - 픽셀 값은 `coverage`와 동일하게 절대 점유율 `round(255 × area / pixel_area)` (`u8 0..255`). 프론트엔드는 줌아웃에서 `2048px` 고해상도 래스터(`cell_fc`·`vt_ratio`·`drive_strength`)를 표시하고, 확대 시 WebGL2 GPU 뷰포트 해상도 실시간 히트맵(중간 줌) → 개별 셀 Vth/Drive 컬러링(심층 줌)으로 무끊김 전환한다. 레거시 저해상도 팩(`<1024px`, ≤300만 셀)은 1× 초기 화면에서도 WebGL2 실시간 합성으로 모자이크를 제거한다.
+- **Routing Density 2레벨 타일 피라미드 (`DAFPRTG1` v2)**: `--routing-grid auto`(기본값)로 `≤2.5 µm/bin` 정사각형 격자(장변 최대 `4096px`, 예: `7500×10000 µm` 기준 `3072×4096` = `2.44 µm/bin`)를 생성하며, `>1024px`인 경우 피크 보존 Max-pool L0 개요(`≤1024px`)와 비어 있지 않은 L1 `512×512` 공간 타일을 패킹한다. 브라우저는 뷰포트 해상도 `<canvas>`에 L0 개요를 즉시 표시하고 확대 시 가시 영역 L1 타일만 온디맨드 스트리밍한다.
 
 ---
 

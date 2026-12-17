@@ -529,7 +529,9 @@ export interface ComputedDensityMap {
   peakPct: number
   meanPct: number
   hotspotBins: number
-  source: 'cell_pack' | 'cell_pack_vt_raster' | 'density_grid' | 'def_vt_grid' | 'def_drive_grid' | 'csv_hierarchy'
+  source: 'cell_pack' | 'cell_pack_vt_raster' | 'cell_pack_drive_raster' | 'density_grid' | 'def_vt_grid' | 'def_drive_grid' | 'csv_hierarchy'
+  /** Square physical pixel size in µm when sourced from a high-res `DAFPCELL` raster. */
+  rasterPixelUm?: number
   vtBreakdown?: VtBreakdownSummary
   driveBreakdown?: DriveBreakdownSummary
 }
@@ -625,7 +627,9 @@ function pickDriveTriplet(
 export function hasDriveHeatmapData(
   scene: FloorplanScene | null | undefined,
   metrics?: FloorplanMetricsData | null,
+  cellPackStore?: CellPackStore | null,
 ): boolean {
+  if (cellPackStore?.hasDriveRaster) return true
   if (scene) {
     const g = scene.density_grid_size
     const grids = scene.drive_density_grids
@@ -1534,9 +1538,9 @@ function getOrPrepareVtSpatialField(
       const pixelUm = vtRasterIndex.pixel_um > 0
         ? vtRasterIndex.pixel_um
         : Math.max(pDieW, pDieH) / Math.max(vw, vh)
-      // On small/medium blocks (<5 µm/px, only 1-8 std-cells per pixel), compute a compact ~8 µm SAT box ratio
-      // while keeping `maskBuf = chTotOcc` so macro cutouts & narrow channels remain razor-sharp without speckle.
-      const halfPx = pixelUm < 5.0 ? Math.min(3, Math.max(1, Math.floor(4.0 / Math.max(0.25, pixelUm)))) : 0
+      // Compute a compact local SAT box ratio on fine rasters (<8 µm/px) so 1× overview stays smooth
+      // without single-pixel Vth speckle while `maskBuf = chTotOcc` keeps macro channels razor-sharp.
+      const halfPx = pixelUm < 8.0 ? Math.min(3, Math.max(1, Math.floor(4.5 / Math.max(0.25, pixelUm)))) : 0
       if (halfPx > 0) {
         const satW = vw + 1
         const satCls = new Float64Array(satW * (vh + 1))
@@ -2373,6 +2377,7 @@ export function computeDensityMap(
   driveRelativeScale = true,
   driveExcludeClock = false,
   compareScene?: FloorplanScene | null,
+  compareCellPackStore?: CellPackStore | null,
 ): ComputedDensityMap | null {
   if (mode === 'off' || typeof document === 'undefined') return null
   if (isVtDensityMapMode(mode)) {
@@ -2390,6 +2395,7 @@ export function computeDensityMap(
         relativeScale: driveRelativeScale,
         excludeClock: driveExcludeClock,
         compareScene,
+        compareCellPackStore,
         vtTargetLvtPct,
         ppaContext,
       },
@@ -2574,6 +2580,7 @@ export function computeDensityMap(
     meanPct: activeCount > 0 ? Math.round((sumActive / activeCount) * 100) : 0,
     hotspotBins,
     source,
+    ...(rasterSum && rw > 0 && rh > 0 ? { rasterPixelUm: Math.max(pDieW / rw, pDieH / rh) } : {}),
   }
 }
 
@@ -2705,6 +2712,8 @@ function mapDeltaToRgba(deltaFrac: number): [number, number, number, number] {
 interface CachedRasterSum {
   store: CellPackStore
   covRev: number
+  vtLoadedCount: number
+  drvLoadedCount: number
   nodeIdsRef: readonly number[]
   nodeIdsLen: number
   result: { buf: Float32Array; rw: number; rh: number; x0: number; y0: number; w: number; h: number } | null
@@ -2718,11 +2727,15 @@ function buildRasterSum(
 ): { buf: Float32Array; rw: number; rh: number; x0: number; y0: number; w: number; h: number } | null {
   if (!store || !nodeIds.length) return null
   const covRev = store.coverageRev
+  const vtLoadedCount = store.loadedVtRasterCount
+  const drvLoadedCount = store.loadedDriveRasterCount
   for (let i = 0; i < rasterSumCache.length; i++) {
     const entry = rasterSumCache[i]
     if (
       entry.store === store
       && entry.covRev === covRev
+      && entry.vtLoadedCount === vtLoadedCount
+      && entry.drvLoadedCount === drvLoadedCount
       && entry.nodeIdsRef === nodeIds
       && entry.nodeIdsLen === nodeIds.length
     ) {
@@ -2734,40 +2747,126 @@ function buildRasterSum(
     }
   }
   const idx = store.index
-  const [rw, rh] = idx.coverage.raster
+  const [cw, ch] = idx.coverage.raster
   const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
   const invDbu = 1 / idx.dbu
-  const buf = new Float32Array(rw * rh)
-  let anyCov = false
-  for (const nid of nodeIds) {
-    const cov = store.getCoverage(nid)
-    if (!cov) continue
-    anyCov = true
-    for (let py = 0; py < cov.bh; py++) {
-      const gy = cov.by + py
-      if (gy < 0 || gy >= rh) continue
-      const srcRow = py * cov.bw
-      const dstRow = gy * rw
-      for (let px = 0; px < cov.bw; px++) {
-        const gx = cov.bx + px
-        if (gx < 0 || gx >= rw) continue
-        const v = cov.data[srcRow + px]
-        if (v > 0) buf[dstRow + gx] += v / 255
+  const covLong = Math.max(cw, ch)
+  const isFullDieNodes = nodeIds.length >= store.coverageMetaByNode.size
+
+  // Prefer higher-resolution full-die attribute raster (`vt_raster` / `drive_raster`, up to 2048px = 4.88 µm/px on 10mm die)
+  // whenever available and strictly finer than `coverage.raster` (also doubles resolution on legacy DBs with 256px coverage / 512px vt_raster!).
+  let result: { buf: Float32Array; rw: number; rh: number; x0: number; y0: number; w: number; h: number } | null = null
+  if (isFullDieNodes) {
+    const vtIdx = store.isVtRasterReady ? idx.vt_raster : null
+    const drvIdx = store.isDriveRasterReady ? idx.drive_raster : null
+    const vtLong = vtIdx ? Math.max(vtIdx.raster[0], vtIdx.raster[1]) : 0
+    const drvLong = drvIdx ? Math.max(drvIdx.raster[0], drvIdx.raster[1]) : 0
+    if (vtIdx && vtLong > covLong && vtLong >= drvLong) {
+      const [rw, rh] = vtIdx.raster
+      const buf = new Float32Array(rw * rh)
+      let anyNonZero = false
+      for (const chName of vtIdx.channels) {
+        const blk = store.getVtRasterChannel(chName)
+        if (!blk) continue
+        for (let py = 0; py < blk.bh; py++) {
+          const gy = blk.by + py
+          if (gy < 0 || gy >= rh) continue
+          const srcRow = py * blk.bw
+          const dstRow = gy * rw
+          for (let px = 0; px < blk.bw; px++) {
+            const gx = blk.bx + px
+            if (gx < 0 || gx >= rw) continue
+            const v = blk.data[srcRow + px]
+            if (v > 0) {
+              anyNonZero = true
+              buf[dstRow + gx] += v / 255
+            }
+          }
+        }
+      }
+      if (anyNonZero) {
+        result = {
+          buf,
+          rw,
+          rh,
+          x0: dx0 * invDbu,
+          y0: dy0 * invDbu,
+          w: Math.max(1e-6, (dx1 - dx0) * invDbu),
+          h: Math.max(1e-6, (dy1 - dy0) * invDbu),
+        }
+      }
+    } else if (drvIdx && drvLong > covLong) {
+      const [rw, rh] = drvIdx.raster
+      const buf = new Float32Array(rw * rh)
+      let anyNonZero = false
+      for (const chName of drvIdx.channels) {
+        const blk = store.getDriveRasterChannel(chName)
+        if (!blk) continue
+        for (let py = 0; py < blk.bh; py++) {
+          const gy = blk.by + py
+          if (gy < 0 || gy >= rh) continue
+          const srcRow = py * blk.bw
+          const dstRow = gy * rw
+          for (let px = 0; px < blk.bw; px++) {
+            const gx = blk.bx + px
+            if (gx < 0 || gx >= rw) continue
+            const v = blk.data[srcRow + px]
+            if (v > 0) {
+              anyNonZero = true
+              buf[dstRow + gx] += v / 255
+            }
+          }
+        }
+      }
+      if (anyNonZero) {
+        result = {
+          buf,
+          rw,
+          rh,
+          x0: dx0 * invDbu,
+          y0: dy0 * invDbu,
+          w: Math.max(1e-6, (dx1 - dx0) * invDbu),
+          h: Math.max(1e-6, (dy1 - dy0) * invDbu),
+        }
       }
     }
   }
-  const result = anyCov
-    ? {
-        buf,
-        rw,
-        rh,
-        x0: dx0 * invDbu,
-        y0: dy0 * invDbu,
-        w: Math.max(1e-6, (dx1 - dx0) * invDbu),
-        h: Math.max(1e-6, (dy1 - dy0) * invDbu),
+
+  if (!result) {
+    const rw = cw
+    const rh = ch
+    const buf = new Float32Array(rw * rh)
+    let anyCov = false
+    for (const nid of nodeIds) {
+      const cov = store.getCoverage(nid)
+      if (!cov) continue
+      anyCov = true
+      for (let py = 0; py < cov.bh; py++) {
+        const gy = cov.by + py
+        if (gy < 0 || gy >= rh) continue
+        const srcRow = py * cov.bw
+        const dstRow = gy * rw
+        for (let px = 0; px < cov.bw; px++) {
+          const gx = cov.bx + px
+          if (gx < 0 || gx >= rw) continue
+          const v = cov.data[srcRow + px]
+          if (v > 0) buf[dstRow + gx] += v / 255
+        }
       }
-    : null
-  rasterSumCache.unshift({ store, covRev, nodeIdsRef: nodeIds, nodeIdsLen: nodeIds.length, result })
+    }
+    result = anyCov
+      ? {
+          buf,
+          rw,
+          rh,
+          x0: dx0 * invDbu,
+          y0: dy0 * invDbu,
+          w: Math.max(1e-6, (dx1 - dx0) * invDbu),
+          h: Math.max(1e-6, (dy1 - dy0) * invDbu),
+        }
+      : null
+  }
+  rasterSumCache.unshift({ store, covRev, vtLoadedCount, drvLoadedCount, nodeIdsRef: nodeIds, nodeIdsLen: nodeIds.length, result })
   if (rasterSumCache.length > 3) rasterSumCache.length = 3
   return result
 }

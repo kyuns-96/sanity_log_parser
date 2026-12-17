@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type FlylineDirection, type FlylineMode, type FlylineQueryResponse, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
 import { type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
+import type { CellGpuHeatmapKind } from '../cellGl'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type CtsClockLongestPath, type CtsLongestPathSinkScale } from './ctsLongestPath'
 import {
@@ -15,7 +16,7 @@ import { NetRouteOverlayRenderer } from '../netRouteGl'
 import { type NetRouteOverlayMode, type NetRouteRenderBuffer } from '../netRoutePack'
 import { NetRouteOverlayPanel } from '../NetRouteOverlayPanel'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstancePins } from '../pinPack'
-import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary } from '../routingPack'
+import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary, type RoutingViewportRenderResult } from '../routingPack'
 import { type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { type ResolvedPtTimingPath } from '../ptTiming'
@@ -54,6 +55,7 @@ export interface FloorplanStageOverlaysProps {
   glHibernated: boolean
   glCanvasEpoch: number
   cellGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  routingCanvasRef?: import("react").RefObject<HTMLCanvasElement | null>
   detailCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
   cellPaintCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
   pmkCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
@@ -313,6 +315,8 @@ export interface FloorplanStageOverlaysProps {
   densityMapResult: import("../densityMap").ComputedDensityMap | null
   densityMap: DensityMapMode
   vtCellsActive?: boolean
+  gpuHeatmapKind?: CellGpuHeatmapKind
+  routingRenderInfo?: RoutingViewportRenderResult | null
   selectDensityMap: (next: DensityMapMode) => void
   hasVtData: boolean
   hasDriveData: boolean
@@ -409,6 +413,7 @@ export function FloorplanStageOverlays({
   glHibernated,
   glCanvasEpoch,
   cellGlCanvasRef,
+  routingCanvasRef,
   detailCanvasRef,
   cellPaintCanvasRef,
   pmkCanvasRef,
@@ -668,6 +673,8 @@ export function FloorplanStageOverlays({
   densityMapResult,
   densityMap,
   vtCellsActive,
+  gpuHeatmapKind = 'none',
+  routingRenderInfo = null,
   selectDensityMap,
   hasVtData,
   hasDriveData,
@@ -788,6 +795,9 @@ export function FloorplanStageOverlays({
 
   return (
     <>
+      {routingCanvasRef && routingPackStore && densityMap === 'routing_density' && !ctsActive && !densityDeltaResult && (
+        <canvas ref={routingCanvasRef} className="fp-detail-canvas fp-routing-canvas" aria-hidden="true" />
+      )}
       {cellPackStore ? (
           !glHibernated ? (
             <canvas key={`cell-gl-${glCanvasEpoch}`} ref={cellGlCanvasRef} className="fp-detail-canvas fp-cell-gl-canvas" aria-hidden="true" />
@@ -1459,6 +1469,8 @@ export function FloorplanStageOverlays({
           densityMapResult={densityMapResult}
           densityMap={densityMap}
           vtCellsActive={vtCellsActive}
+          gpuHeatmapKind={gpuHeatmapKind}
+          routingRenderInfo={routingRenderInfo}
           selectDensityMap={selectDensityMap}
           hasVtData={hasVtData}
           hasDriveData={hasDriveData}

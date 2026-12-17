@@ -60,6 +60,8 @@ export interface CaptureCanvasContext {
   pmkCanvas?: HTMLCanvasElement | null
   hasPmkOverlay?: boolean
   detailCanvas: HTMLCanvasElement | null
+  routingCanvas?: HTMLCanvasElement | null
+  hasRoutingCanvasOverlay?: boolean
   ctsGlCanvas: HTMLCanvasElement | null
   /** Synchronously re-renders WebGL canvases before drawImage when preserveDrawingBuffer is false. */
   onBeforeGlComposite?: () => void
@@ -108,6 +110,8 @@ export async function captureFloorplanCanvasSnapshot(
     pmkCanvas,
     hasPmkOverlay,
     detailCanvas,
+    routingCanvas,
+    hasRoutingCanvasOverlay,
     ctsGlCanvas,
     onBeforeGlComposite,
     stageSize,
@@ -253,8 +257,14 @@ export async function captureFloorplanCanvasSnapshot(
         || moduleLayers.length > 0
         || allLegacyShapes.length > 0
         || (Boolean(cellPackStore) && layers.cellOutline && !hasCtsFooter)
-        || (Boolean(cellPackStore?.hasCellAttrs) && densityMapResult?.mode === 'vt_ratio' && !hasCtsFooter)
+        || (Boolean(cellPackStore) && (
+          densityMapResult?.mode === 'cell_fc'
+          || (Boolean(cellPackStore?.hasCellAttrs) && (densityMapResult?.mode === 'vt_ratio' || densityMapResult?.mode === 'drive_strength'))
+        ) && !hasCtsFooter)
       )
+      if (hasRoutingCanvasOverlay && routingCanvas && routingCanvas.width > 0 && routingCanvas.height > 0 && !hasCtsFooter) {
+        ctx.drawImage(routingCanvas, 0, 0, outW, stageOutH)
+      }
       if (hasCellDraw && cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
         ctx.drawImage(cellCanvas, 0, 0, outW, stageOutH)
       }

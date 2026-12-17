@@ -29,6 +29,7 @@ from .routing_pack import (
     MIN_ROUTING_GRID_SIZE,
     RawRoutingLayerGrid,
     build_routing_pack_artifacts,
+    compute_adaptive_routing_dims,
 )
 
 PARALLEL_ROUTING_NETS_MIN_BYTES = 8 * 1024 * 1024  # 8 MiB NETS section triggers fork workers
@@ -599,15 +600,13 @@ def extract_routing_density_from_def(
     *,
     fp_ver: str,
     design_stage: str | None = None,
-    grid_size: int = DEFAULT_ROUTING_GRID_SIZE,
+    grid_size: int | Literal["auto"] | None = None,
     workers: int | None = None,
 ) -> BuiltRoutingPack | None:
-    """Stream DEF `TRACKS` + `NETS` routing into an anonymized `grid_size x grid_size` `DAFPRTG1` v1 pack."""
+    """Stream DEF `TRACKS` + `NETS` routing into an anonymized `DAFPRTG1` v1/v2 pack."""
     if not def_path.is_file():
         return None
-    gsize = max(MIN_ROUTING_GRID_SIZE, min(MAX_ROUTING_GRID_SIZE, int(grid_size)))
-    cols = gsize
-    rows = gsize
+    cols, rows = compute_adaptive_routing_dims(scene.die_bbox, grid_size)
     n_bins = cols * rows
 
     default_dbu = float(scene.stats.get("dbu") or 1000.0)
@@ -923,9 +922,9 @@ def extract_routing_density_from_dump(
     *,
     fp_ver: str,
     design_stage: str | None = None,
-    grid_size: int = DEFAULT_ROUTING_GRID_SIZE,
+    grid_size: int | Literal["auto"] | None = None,
 ) -> BuiltRoutingPack | None:
-    """Parse EDA GCell congestion dump (JSON/TSV/.gz from ICC2/FC or Innovus) onto a `grid_size x grid_size` pack.
+    """Parse EDA GCell congestion dump (JSON/TSV/.gz from ICC2/FC or Innovus) onto a `DAFPRTG1` v1/v2 pack.
 
     Supported TSV formats:
       # TOOL=icc2|fc|innovus
@@ -941,9 +940,7 @@ def extract_routing_density_from_dump(
     if not dump_path.is_file():
         return None
     text = _open_text_maybe_gz(dump_path)
-    gsize = max(MIN_ROUTING_GRID_SIZE, min(MAX_ROUTING_GRID_SIZE, int(grid_size)))
-    cols = gsize
-    rows = gsize
+    cols, rows = compute_adaptive_routing_dims(scene.die_bbox, grid_size)
     die_x0, die_y0, die_x1, die_y1 = scene.die_bbox
     inv_w = cols / max(1e-6, die_x1 - die_x0)
     inv_h = rows / max(1e-6, die_y1 - die_y0)
@@ -1134,10 +1131,10 @@ def extract_and_build_routing_pack(
     fp_ver: str,
     design_stage: str | None = None,
     routing_dump_path: Path | None = None,
-    grid_size: int = DEFAULT_ROUTING_GRID_SIZE,
+    grid_size: int | Literal["auto"] | None = None,
     workers: int | None = None,
 ) -> BuiltRoutingPack | None:
-    """High-level VWP orchestrator producing an anonymized `grid_size x grid_size` `DAFPRTG1` pack."""
+    """High-level VWP orchestrator producing an anonymized `DAFPRTG1` v1/v2 pack."""
     if routing_dump_path is not None and routing_dump_path.is_file():
         return extract_routing_density_from_dump(
             routing_dump_path,

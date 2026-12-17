@@ -20,7 +20,7 @@
  */
 
 import type { FloorplanMetricsData, FloorplanPpaContext, FloorplanScene } from './floorplanApi'
-import type { CellPackStore } from './cellPack'
+import type { CellPackDriveChannelName, CellPackStore } from './cellPack'
 import type { ComputedDensityMap } from './densityMap'
 import {
   computeHeatmapGridDims,
@@ -228,7 +228,12 @@ export interface DriveBreakdownSummary {
   hasLvtData: boolean
   hasDeltaData: boolean
   hasPowerData: boolean
-  sourceDetail: 'def_drive_grid' | 'csv_hierarchy' | 'csv_root_uniform'
+  sourceDetail: 'cell_pack_drive_raster' | 'def_drive_grid' | 'csv_hierarchy' | 'csv_root_uniform'
+  /** Square physical pixel size in µm when sourced from `DAFPCELL` v3 `drive_raster`. */
+  driveRasterPixelUm?: number
+  /** Active color-ramp scale lower/upper bounds for 1:1 WebGL2 GPU live-heatmap handoff. */
+  activeScaleLo?: number
+  activeScaleHi?: number
   dynamicTicks: string[]
   meanMarkerPct: number | null
   hotspots: DriveHotspotCluster[]
@@ -297,6 +302,7 @@ export interface DriveComputeOptions {
   relativeScale?: boolean
   excludeClock?: boolean
   compareScene?: FloorplanScene | null
+  compareCellPackStore?: CellPackStore | null
   vtTargetLvtPct?: number | null
   ppaContext?: FloorplanPpaContext | null
 }
@@ -646,7 +652,12 @@ function extractCsvDriveRich(
 export function hasDriveD8Data(
   scene: FloorplanScene | null | undefined,
   metrics?: FloorplanMetricsData | null,
+  cellPackStore?: CellPackStore | null,
 ): boolean {
+  if (cellPackStore?.index.drive_raster) {
+    const chs = cellPackStore.index.drive_raster.channels
+    if (chs.includes('d8_plus') || chs.includes('clk_d8_plus')) return true
+  }
   if (scene) {
     const g = scene.density_grid_size
     const arr = scene.drive_density_grids?.d8_plus
@@ -665,7 +676,14 @@ export function hasDriveD8Data(
   return false
 }
 
-export function hasDriveClockSplitData(scene: FloorplanScene | null | undefined): boolean {
+export function hasDriveClockSplitData(
+  scene: FloorplanScene | null | undefined,
+  cellPackStore?: CellPackStore | null,
+): boolean {
+  if (cellPackStore?.index.drive_raster) {
+    const chs = cellPackStore.index.drive_raster.channels
+    if (chs.includes('clk_d4_d7') || chs.includes('clk_d8_plus') || chs.includes('clk_other')) return true
+  }
   if (!scene) return false
   const g = scene.density_grid_size
   const arr = scene.drive_density_grids?.logic_d4_plus
@@ -675,16 +693,18 @@ export function hasDriveClockSplitData(scene: FloorplanScene | null | undefined)
 export function hasDriveDeltaData(
   scene: FloorplanScene | null | undefined,
   compareScene: FloorplanScene | null | undefined,
+  cellPackStore?: CellPackStore | null,
+  compareCellPackStore?: CellPackStore | null,
 ): boolean {
+  if (cellPackStore?.hasDriveRaster && compareCellPackStore?.hasDriveRaster) return true
   if (!scene || !compareScene) return false
   const g1 = scene.density_grid_size
   const g2 = compareScene.density_grid_size
   const a1 = scene.drive_density_grids?.d4_plus
   const a2 = compareScene.drive_density_grids?.d4_plus
   return Boolean(
-    g1 > 0 && g2 > 0
-    && Array.isArray(a1) && a1.length === g1 * g1 && a1.some(v => v > 0)
-    && Array.isArray(a2) && a2.length === g2 * g2 && a2.some(v => v > 0),
+    (cellPackStore?.hasDriveRaster || (g1 > 0 && Array.isArray(a1) && a1.length === g1 * g1 && a1.some(v => v > 0)))
+    && (compareCellPackStore?.hasDriveRaster || (g2 > 0 && Array.isArray(a2) && a2.length === g2 * g2 && a2.some(v => v > 0))),
   )
 }
 
@@ -1769,6 +1789,7 @@ export function computeDriveStrengthMap(
   const relativeScale = opts.relativeScale ?? true
   const excludeClock = Boolean(opts.excludeClock)
   const compareScene = opts.compareScene ?? null
+  const compareCellPackStore = opts.compareCellPackStore ?? null
 
   const [x0, y0, x1, y1] = scene.die_bbox
   const dw = Math.max(1, x1 - x0)
@@ -1791,8 +1812,16 @@ export function computeDriveStrengthMap(
     ? dGrids!.logic_d8_plus!
     : null
 
-  const hasClockSplit = Boolean(rawLogicD4)
-  const useLogicOnly = excludeClock && hasClockSplit
+  const driveRasterIndex = cellPackStore?.isDriveRasterReady ? (cellPackStore.index.drive_raster ?? null) : null
+  const hasDriveRasterClock = Boolean(
+    driveRasterIndex && (
+      driveRasterIndex.channels.includes('clk_d4_d7')
+      || driveRasterIndex.channels.includes('clk_d8_plus')
+      || driveRasterIndex.channels.includes('clk_other')
+    ),
+  )
+  let hasClockSplit = Boolean(hasDriveRasterClock || rawLogicD4)
+  let useLogicOnly = excludeClock && hasClockSplit
   const rawD4Plus = useLogicOnly && rawLogicD4 ? rawLogicD4 : rawD4All
   const rawD8Plus = useLogicOnly && rawLogicD8 ? rawLogicD8 : rawD8All
 
@@ -1815,7 +1844,8 @@ export function computeDriveStrengthMap(
     (rawVtLvt && rawVtLvt.some(v => v > 0)) || (rawVtLvtLlp && rawVtLvtLlp.some(v => v > 0)),
   )
 
-  // Optional compareScene Drive grid for Step/Version Drive Delta view
+  // Optional compareScene / compareCellPackStore Drive data for Step/Version Drive Delta view
+  const cmpDriveRasterIndex = compareCellPackStore?.isDriveRasterReady ? (compareCellPackStore.index.drive_raster ?? null) : null
   const cg = compareScene?.density_grid_size ?? 0
   const cExpected = cg > 0 ? cg * cg : 0
   const cmpRawD4 = compareScene && cExpected > 0
@@ -1828,10 +1858,10 @@ export function computeDriveStrengthMap(
   const cmpDensityRef = compareScene && cExpected > 0 && compareScene.density_grid.length === cExpected
     ? compareScene.density_grid
     : null
-  const hasDeltaData = Boolean(hasDefDriveGrid && cmpRawD4 && cmpRawD4.some(v => v > 0))
+  let hasDeltaData = Boolean((Boolean(driveRasterIndex) || hasDefDriveGrid) && (Boolean(cmpDriveRasterIndex) || (cmpRawD4 && cmpRawD4.some(v => v > 0))))
 
   const cellPackRaster = helpers.buildRasterSum(cellPackStore, allCellNodeIds)
-  const binUtil = cellPackRaster
+  let binUtil = cellPackRaster
     ? helpers.rasterToBins(cellPackRaster, scene.die_bbox, cols, rows)
     : helpers.sampleCoarseUtil(scene, cols, rows)
 
@@ -1843,10 +1873,34 @@ export function computeDriveStrengthMap(
   const d4PlusBins = new Float32Array(totalBins)
   const d8PlusBins = new Float32Array(totalBins)
   const meanXBins = new Float32Array(totalBins)
+  let rasterAllD4Bins: Float32Array | null = null
+  let rasterLogicD4Bins: Float32Array | null = null
   let hasD8Data = false
   let hasExactMeanX = false
-  let source: 'def_drive_grid' | 'csv_hierarchy' = 'def_drive_grid'
-  let sourceDetail: 'def_drive_grid' | 'csv_hierarchy' | 'csv_root_uniform' = 'def_drive_grid'
+  let source: 'cell_pack_drive_raster' | 'def_drive_grid' | 'csv_hierarchy' = 'def_drive_grid'
+  let sourceDetail: 'cell_pack_drive_raster' | 'def_drive_grid' | 'csv_hierarchy' | 'csv_root_uniform' = 'def_drive_grid'
+  let driveRasterPixelUm: number | undefined
+
+  // Optional Path 0 high-res native drive_raster buffers (up to 2048px = 4.88 µm/px on 10mm die)
+  let driveRasterField: {
+    rw: number; rh: number; pDieX0: number; pDieY0: number; pDieW: number; pDieH: number
+    totOcc: Float32Array
+    effDenom: Float32Array
+    sub1x: Float32Array
+    d1d3: Float32Array
+    d4Plus: Float32Array
+    d8Plus: Float32Array
+    lvtNum: Float32Array | null
+    lvtDen: Float32Array | null
+    cmpD4Frac: Float32Array | null
+    cmpRw: number
+    cmpRh: number
+    cmpX0: number
+    cmpY0: number
+    cmpW: number
+    cmpH: number
+    pixelUm: number
+  } | null = null
 
   // Optional high-res CSV raster buffers (when falling back to CSV hierarchy)
   let csvHighRes: {
@@ -1856,8 +1910,291 @@ export function computeDriveStrengthMap(
     halfW: number; halfH: number
   } | null = null
 
+  // Path 0 (v3 priority): Native square-physical-pixel Drive-Strength raster from `DAFPCELL` v3 (`index.drive_raster`).
+  if (cellPackStore?.isDriveRasterReady && driveRasterIndex) {
+    const idx = cellPackStore.index
+    const [drw, drh] = driveRasterIndex.raster
+    const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
+    const invDbu = 1 / idx.dbu
+    const pDieX0 = dx0 * invDbu
+    const pDieY0 = dy0 * invDbu
+    const pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
+    const pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
+    const nPix = drw * drh
+
+    const chSub1x = new Float32Array(nPix)
+    const chD1d3 = new Float32Array(nPix)
+    const chD4d7 = new Float32Array(nPix)
+    const chD8 = new Float32Array(nPix)
+    const chClkD4d7 = new Float32Array(nPix)
+    const chClkD8 = new Float32Array(nPix)
+    const chClkOther = new Float32Array(nPix)
+    const chOther = new Float32Array(nPix)
+
+    const splatDrv = (chName: CellPackDriveChannelName, dst: Float32Array): boolean => {
+      const blk = cellPackStore.getDriveRasterChannel(chName)
+      if (!blk) return false
+      let anyNz = false
+      for (let py = 0; py < blk.bh; py++) {
+        const gy = blk.by + py
+        if (gy < 0 || gy >= drh) continue
+        const srcRow = py * blk.bw
+        const dstRow = gy * drw
+        for (let px = 0; px < blk.bw; px++) {
+          const gx = blk.bx + px
+          if (gx < 0 || gx >= drw) continue
+          const v = blk.data[srcRow + px]
+          if (v > 0) {
+            anyNz = true
+            dst[dstRow + gx] += v / 255
+          }
+        }
+      }
+      return anyNz
+    }
+
+    const hasSub = splatDrv('sub1x', chSub1x)
+    const hasMid = splatDrv('d1_d3', chD1d3)
+    const hasD47 = splatDrv('d4_d7', chD4d7)
+    const hasD8L = splatDrv('d8_plus', chD8)
+    const hasClkD47 = splatDrv('clk_d4_d7', chClkD4d7)
+    const hasClkD8 = splatDrv('clk_d8_plus', chClkD8)
+    const hasClkOth = splatDrv('clk_other', chClkOther)
+    splatDrv('other', chOther)
+
+    const anyDrv = hasSub || hasMid || hasD47 || hasD8L || hasClkD47 || hasClkD8 || hasClkOth
+    if (anyDrv) {
+      source = 'cell_pack_drive_raster'
+      sourceDetail = 'cell_pack_drive_raster'
+      hasClockSplit = hasClkD47 || hasClkD8 || hasClkOth
+      useLogicOnly = excludeClock && hasClockSplit
+      hasD8Data = useLogicOnly ? hasD8L : (hasD8L || hasClkD8)
+      hasExactMeanX = false
+      driveRasterPixelUm = driveRasterIndex.pixel_um > 0
+        ? driveRasterIndex.pixel_um
+        : Math.max(pDieW, pDieH) / Math.max(drw, drh)
+
+      const totOcc = new Float32Array(nPix)
+      const effDenom = new Float32Array(nPix)
+      const effD1d3 = new Float32Array(nPix)
+      const effD4Plus = new Float32Array(nPix)
+      const effD8Plus = new Float32Array(nPix)
+
+      const binOcc = new Float32Array(totalBins)
+      const binDen = new Float32Array(totalBins)
+      const binSub = new Float32Array(totalBins)
+      const binMid = new Float32Array(totalBins)
+      const binD4 = new Float32Array(totalBins)
+      const binD8 = new Float32Array(totalBins)
+      const binAllD4 = hasClockSplit ? new Float32Array(totalBins) : null
+      const binAllDen = hasClockSplit ? new Float32Array(totalBins) : null
+      const binLogD4 = hasClockSplit ? new Float32Array(totalBins) : null
+      const binLogDen = hasClockSplit ? new Float32Array(totalBins) : null
+      const binPx = new Uint32Array(totalBins)
+
+      for (let ry = 0; ry < drh; ry++) {
+        const wy = pDieY0 + ((ry + 0.5) / drh) * pDieH
+        const by = Math.floor(((wy - y0) / dh) * rows)
+        const inY = by >= 0 && by < rows
+        const rRow = ry * drw
+        const bRow = inY ? by * cols : 0
+        for (let rx = 0; rx < drw; rx++) {
+          const ri = rRow + rx
+          const s = chSub1x[ri]
+          const m = chD1d3[ri]
+          const h4 = chD4d7[ri]
+          const h8 = chD8[ri]
+          const c4 = chClkD4d7[ri]
+          const c8 = chClkD8[ri]
+          const co = chClkOther[ri]
+          const o = chOther[ri]
+          const tot = s + m + h4 + h8 + c4 + c8 + co + o
+          const logTot = s + m + h4 + h8 + o
+          totOcc[ri] = tot
+
+          const d4All = h4 + h8 + c4 + c8
+          const d4Log = h4 + h8
+          const den = useLogicOnly ? logTot : tot
+          const mEff = useLogicOnly ? m : (m + co)
+          const d4Eff = useLogicOnly ? d4Log : d4All
+          const d8Eff = useLogicOnly ? h8 : (h8 + c8)
+          effDenom[ri] = den
+          effD1d3[ri] = mEff
+          effD4Plus[ri] = d4Eff
+          effD8Plus[ri] = d8Eff
+
+          if (!inY) continue
+          const wx = pDieX0 + ((rx + 0.5) / drw) * pDieW
+          const bx = Math.floor(((wx - x0) / dw) * cols)
+          if (bx < 0 || bx >= cols) continue
+          const bi = bRow + bx
+          binPx[bi] += 1
+          if (tot <= 0) continue
+          binOcc[bi] += Math.min(1, tot)
+          if (den > 0) {
+            binDen[bi] += den
+            binSub[bi] += s
+            binMid[bi] += mEff
+            binD4[bi] += d4Eff
+            binD8[bi] += d8Eff
+          }
+          if (binAllD4 && binAllDen && binLogD4 && binLogDen) {
+            binAllDen[bi] += tot
+            binAllD4[bi] += d4All
+            if (logTot > 0) {
+              binLogDen[bi] += logTot
+              binLogD4[bi] += d4Log
+            }
+          }
+        }
+      }
+
+      const rasterUtilBins = new Float32Array(totalBins)
+      if (hasClockSplit) {
+        rasterAllD4Bins = new Float32Array(totalBins)
+        rasterLogicD4Bins = new Float32Array(totalBins)
+      }
+      for (let i = 0; i < totalBins; i++) {
+        if (binPx[i] > 0) {
+          rasterUtilBins[i] = Math.min(1, binOcc[i] / binPx[i])
+        }
+        if (binDen[i] > 1e-6) {
+          const inv = 1 / binDen[i]
+          const sv = Math.max(0, Math.min(1, binSub[i] * inv))
+          const mv = Math.max(0, Math.min(1, binMid[i] * inv))
+          const hv = Math.max(0, Math.min(1, binD4[i] * inv))
+          const d8v = hasD8Data ? Math.max(0, Math.min(hv, binD8[i] * inv)) : 0
+          sub1xBins[i] = sv
+          d1d3Bins[i] = mv
+          d4PlusBins[i] = hv
+          d8PlusBins[i] = d8v
+          meanXBins[i] = estimateMeanXFromFractions(sv, mv, hv, hasD8Data ? d8v : null)
+        }
+        if (rasterAllD4Bins && rasterLogicD4Bins && binAllD4 && binAllDen && binLogD4 && binLogDen) {
+          rasterAllD4Bins[i] = binAllDen[i] > 1e-6 ? Math.min(1, binAllD4[i] / binAllDen[i]) : 0
+          rasterLogicD4Bins[i] = binLogDen[i] > 1e-6 ? Math.min(1, binLogD4[i] / binLogDen[i]) : 0
+        }
+      }
+      binUtil = rasterUtilBins
+
+      // Optional high-res LVT numerator/denominator from matching `vt_raster` for crisp `lvt_x_drive`
+      let lvtNum: Float32Array | null = null
+      let lvtDen: Float32Array | null = null
+      const vtIdx = cellPackStore.isVtRasterReady ? cellPackStore.index.vt_raster : null
+      if (vtIdx && vtIdx.raster[0] === drw && vtIdx.raster[1] === drh) {
+        const ln = new Float32Array(nPix)
+        const ld = new Float32Array(nPix)
+        let anyVt = false
+        for (const chName of vtIdx.channels) {
+          const blk = cellPackStore.getVtRasterChannel(chName)
+          if (!blk) continue
+          const isLvt = chName === 'lvt' || chName === 'lvt_llp' || chName === 'slvt' || chName === 'slvt_llp'
+          for (let py = 0; py < blk.bh; py++) {
+            const gy = blk.by + py
+            if (gy < 0 || gy >= drh) continue
+            const srcRow = py * blk.bw
+            const dstRow = gy * drw
+            for (let px = 0; px < blk.bw; px++) {
+              const gx = blk.bx + px
+              if (gx < 0 || gx >= drw) continue
+              const v = blk.data[srcRow + px]
+              if (v > 0) {
+                anyVt = true
+                const f = v / 255
+                const di = dstRow + gx
+                ld[di] += f
+                if (isLvt) ln[di] += f
+              }
+            }
+          }
+        }
+        if (anyVt) {
+          lvtNum = ln
+          lvtDen = ld
+        }
+      }
+
+      // Optional high-res compare `drive_raster` for crisp `delta` view
+      let cmpD4Frac: Float32Array | null = null
+      let cmpRw = 0, cmpRh = 0, cmpX0 = 0, cmpY0 = 0, cmpW = 1, cmpH = 1
+      if (compareCellPackStore?.isDriveRasterReady && cmpDriveRasterIndex) {
+        const cIdx = compareCellPackStore.index
+        ;[cmpRw, cmpRh] = cmpDriveRasterIndex.raster
+        const [cdx0, cdy0, cdx1, cdy1] = cIdx.die_bbox_dbu
+        const cInvDbu = 1 / cIdx.dbu
+        cmpX0 = cdx0 * cInvDbu
+        cmpY0 = cdy0 * cInvDbu
+        cmpW = Math.max(1e-6, (cdx1 - cdx0) * cInvDbu)
+        cmpH = Math.max(1e-6, (cdy1 - cdy0) * cInvDbu)
+        const cnPix = cmpRw * cmpRh
+        const cDen = new Float32Array(cnPix)
+        const cD4 = new Float32Array(cnPix)
+        let anyCmp = false
+        for (const chName of cmpDriveRasterIndex.channels) {
+          const isClk = chName === 'clk_d4_d7' || chName === 'clk_d8_plus' || chName === 'clk_other'
+          if (useLogicOnly && isClk) continue
+          const blk = compareCellPackStore.getDriveRasterChannel(chName)
+          if (!blk) continue
+          const isD4 = chName === 'd4_d7' || chName === 'd8_plus' || chName === 'clk_d4_d7' || chName === 'clk_d8_plus'
+          for (let py = 0; py < blk.bh; py++) {
+            const gy = blk.by + py
+            if (gy < 0 || gy >= cmpRh) continue
+            const srcRow = py * blk.bw
+            const dstRow = gy * cmpRw
+            for (let px = 0; px < blk.bw; px++) {
+              const gx = blk.bx + px
+              if (gx < 0 || gx >= cmpRw) continue
+              const v = blk.data[srcRow + px]
+              if (v > 0) {
+                anyCmp = true
+                const f = v / 255
+                const di = dstRow + gx
+                cDen[di] += f
+                if (isD4) cD4[di] += f
+              }
+            }
+          }
+        }
+        if (anyCmp) {
+          cmpD4Frac = new Float32Array(cnPix)
+          for (let i = 0; i < cnPix; i++) {
+            cmpD4Frac[i] = cDen[i] > 1e-6 ? Math.min(1, cD4[i] / cDen[i]) : 0
+          }
+          hasDeltaData = true
+        }
+      }
+
+      driveRasterField = {
+        rw: drw,
+        rh: drh,
+        pDieX0,
+        pDieY0,
+        pDieW,
+        pDieH,
+        totOcc,
+        effDenom,
+        sub1x: chSub1x,
+        d1d3: effD1d3,
+        d4Plus: effD4Plus,
+        d8Plus: effD8Plus,
+        lvtNum,
+        lvtDen,
+        cmpD4Frac,
+        cmpRw,
+        cmpRh,
+        cmpX0,
+        cmpY0,
+        cmpW,
+        cmpH,
+        pixelUm: driveRasterPixelUm,
+      }
+    }
+  }
+
   // Step 1: Populate bin-level Drive metrics (Path A: DEF spatial grid, Path B: CSV hierarchy projection)
-  if (hasDefDriveGrid) {
+  if (driveRasterField) {
+    // Already populated at full native pixel resolution in Path 0 above
+  } else if (hasDefDriveGrid) {
     source = 'def_drive_grid'
     sourceDetail = 'def_drive_grid'
     hasD8Data = Boolean(rawD8Plus && rawD8Plus.some(v => v > 0))
@@ -2119,7 +2456,33 @@ export function computeDriveStrengthMap(
   // Step 2: Optional LVT grid & Delta D4 grid across bins
   let lvtBins: Float32Array | null = null
   let hasLvtData = false
-  if (hasDefLvt) {
+  if (driveRasterField?.lvtNum && driveRasterField.lvtDen) {
+    lvtBins = new Float32Array(totalBins)
+    hasLvtData = true
+    const { rw: drw, rh: drh, pDieX0, pDieY0, pDieW, pDieH, lvtNum, lvtDen } = driveRasterField
+    const bNum = new Float32Array(totalBins)
+    const bDen = new Float32Array(totalBins)
+    for (let ry = 0; ry < drh; ry++) {
+      const wy = pDieY0 + ((ry + 0.5) / drh) * pDieH
+      const by = Math.floor(((wy - y0) / dh) * rows)
+      if (by < 0 || by >= rows) continue
+      const rRow = ry * drw
+      const bRow = by * cols
+      for (let rx = 0; rx < drw; rx++) {
+        const d = lvtDen[rRow + rx]
+        if (d <= 0) continue
+        const wx = pDieX0 + ((rx + 0.5) / drw) * pDieW
+        const bx = Math.floor(((wx - x0) / dw) * cols)
+        if (bx < 0 || bx >= cols) continue
+        const bi = bRow + bx
+        bNum[bi] += lvtNum[rRow + rx]
+        bDen[bi] += d
+      }
+    }
+    for (let i = 0; i < totalBins; i++) {
+      lvtBins[i] = bDen[i] > 1e-6 ? Math.max(0, Math.min(1, bNum[i] / bDen[i])) : 0
+    }
+  } else if (hasDefLvt) {
     lvtBins = new Float32Array(totalBins)
     hasLvtData = true
     for (let by = 0; by < rows; by++) {
@@ -2148,7 +2511,31 @@ export function computeDriveStrengthMap(
   }
 
   let deltaD4Bins: Float32Array | null = null
-  if (hasDeltaData && cmpRawD4) {
+  if (hasDeltaData && driveRasterField?.cmpD4Frac) {
+    deltaD4Bins = new Float32Array(totalBins)
+    const { cmpD4Frac, cmpRw, cmpRh, cmpX0, cmpY0, cmpW, cmpH } = driveRasterField
+    const cSum = new Float32Array(totalBins)
+    const cCnt = new Uint32Array(totalBins)
+    for (let ry = 0; ry < cmpRh; ry++) {
+      const wy = cmpY0 + ((ry + 0.5) / cmpRh) * cmpH
+      const by = Math.floor(((wy - y0) / dh) * rows)
+      if (by < 0 || by >= rows) continue
+      const rRow = ry * cmpRw
+      const bRow = by * cols
+      for (let rx = 0; rx < cmpRw; rx++) {
+        const wx = cmpX0 + ((rx + 0.5) / cmpRw) * cmpW
+        const bx = Math.floor(((wx - x0) / dw) * cols)
+        if (bx < 0 || bx >= cols) continue
+        const bi = bRow + bx
+        cSum[bi] += cmpD4Frac[rRow + rx]
+        cCnt[bi] += 1
+      }
+    }
+    for (let i = 0; i < totalBins; i++) {
+      const cmpD4 = cCnt[i] > 0 ? cSum[i] / cCnt[i] : 0
+      deltaD4Bins[i] = (d4PlusBins[i] - cmpD4) * 100
+    }
+  } else if (hasDeltaData && cmpRawD4) {
     deltaD4Bins = new Float32Array(totalBins)
     for (let by = 0; by < rows; by++) {
       const ny = (by + 0.5) / rows
@@ -2235,7 +2622,11 @@ export function computeDriveStrengthMap(
       arrMeanX.push(mx)
       arrPowerLoad.push(pLoad)
 
-      if (hasClockSplit && hasDefDriveGrid && rawD4All && rawLogicD4) {
+      if (hasClockSplit && rasterAllD4Bins && rasterLogicD4Bins) {
+        sumAllD4Raw += rasterAllD4Bins[i] * w
+        sumLogicD4Raw += rasterLogicD4Bins[i] * w
+        clockSplitWeight += w
+      } else if (hasClockSplit && hasDefDriveGrid && rawD4All && rawLogicD4) {
         const allD4Val = Math.max(0, Math.min(1, sampleCoarseBilinear(rawD4All, g, nx, ny, coarseDensityRef, 100)))
         const logicD4Val = Math.max(0, Math.min(1, sampleCoarseBilinear(rawLogicD4, g, nx, ny, coarseDensityRef, 100)))
         sumAllD4Raw += allD4Val * w
@@ -2325,13 +2716,132 @@ export function computeDriveStrengthMap(
     }
   }
 
-  // Step 5: Render high-res masked PNG overlay
+  // Step 5: Render high-res masked PNG overlay (up to 2048px native!)
   let dataUrl: string | null = null
-  if (hasDefDriveGrid && cellPackRaster) {
+  if (driveRasterField) {
+    const {
+      rw: drw, rh: drh, pDieX0, pDieY0, pDieW, pDieH,
+      totOcc, effDenom, sub1x: chSub, d1d3: chMid, d4Plus: chD4, d8Plus: chD8,
+      lvtNum, lvtDen, cmpD4Frac, cmpRw, cmpRh, cmpX0, cmpY0, cmpW, cmpH, pixelUm,
+    } = driveRasterField
+    const satW = drw + 1
+    const buildFloatSat = (src: Float32Array, clampOne: boolean): Float64Array => {
+      const sat = new Float64Array(satW * (drh + 1))
+      for (let ry = 0; ry < drh; ry++) {
+        let acc = 0
+        const srcRow = ry * drw
+        const curRow = (ry + 1) * satW
+        const prevRow = ry * satW
+        for (let rx = 0; rx < drw; rx++) {
+          const v = src[srcRow + rx]
+          acc += clampOne ? (v > 1 ? 1 : v) : v
+          sat[curRow + rx + 1] = sat[prevRow + rx + 1] + acc
+        }
+      }
+      return sat
+    }
+    const satOcc = buildFloatSat(totOcc, true)
+    const { halfW: occHalfW, halfH: occHalfH } = computePhysicalSatHalfPx(pDieW, pDieH, drw, drh, 24)
+    const ratioHalfPx = pixelUm < 8.0 ? Math.min(3, Math.max(1, Math.floor(4.5 / Math.max(0.25, pixelUm)))) : 0
+    const satDen = ratioHalfPx > 0 ? buildFloatSat(effDenom, false) : null
+    const satSub = ratioHalfPx > 0 ? buildFloatSat(chSub, false) : null
+    const satMid = ratioHalfPx > 0 ? buildFloatSat(chMid, false) : null
+    const satD4 = ratioHalfPx > 0 ? buildFloatSat(chD4, false) : null
+    const satD8 = (ratioHalfPx > 0 && hasD8Data) ? buildFloatSat(chD8, false) : null
+    const satLvtN = (ratioHalfPx > 0 && lvtNum) ? buildFloatSat(lvtNum, false) : null
+    const satLvtD = (ratioHalfPx > 0 && lvtDen) ? buildFloatSat(lvtDen, false) : null
+
+    dataUrl = rasterizeMaskedDieToDataUrl(
+      { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw: drw, rh: drh, maskBuf: totOcc },
+      (rx, ry, nx, ny, wx, wy, cov, cellCov) => {
+        let localUtil: number
+        if (occHalfW === 0 && occHalfH === 0) {
+          localUtil = Math.min(1, cov)
+        } else {
+          const oy0 = Math.max(0, ry - occHalfH)
+          const oy1 = Math.min(drh - 1, ry + occHalfH)
+          const ox0 = Math.max(0, rx - occHalfW)
+          const ox1 = Math.min(drw - 1, rx + occHalfW)
+          const sumO = satOcc[(oy1 + 1) * satW + ox1 + 1] - satOcc[oy0 * satW + ox1 + 1] - satOcc[(oy1 + 1) * satW + ox0] + satOcc[oy0 * satW + ox0]
+          localUtil = Math.min(1, sumO / ((ox1 - ox0 + 1) * (oy1 - oy0 + 1)))
+        }
+
+        let sv = 0, mv = 0, hv = 0, d8v = 0
+        let lv: number | null = null
+        if (ratioHalfPx > 0 && satDen && satSub && satMid && satD4) {
+          const sy0 = Math.max(0, ry - ratioHalfPx)
+          const sy1 = Math.min(drh - 1, ry + ratioHalfPx)
+          const sx0 = Math.max(0, rx - ratioHalfPx)
+          const sx1 = Math.min(drw - 1, rx + ratioHalfPx)
+          const c11 = (sy1 + 1) * satW + sx1 + 1
+          const c01 = sy0 * satW + sx1 + 1
+          const c10 = (sy1 + 1) * satW + sx0
+          const c00 = sy0 * satW + sx0
+          const den = satDen[c11] - satDen[c01] - satDen[c10] + satDen[c00]
+          if (den <= 1e-6) return null
+          const inv = 1 / den
+          sv = Math.max(0, Math.min(1, (satSub[c11] - satSub[c01] - satSub[c10] + satSub[c00]) * inv))
+          mv = Math.max(0, Math.min(1, (satMid[c11] - satMid[c01] - satMid[c10] + satMid[c00]) * inv))
+          hv = Math.max(0, Math.min(1, (satD4[c11] - satD4[c01] - satD4[c10] + satD4[c00]) * inv))
+          d8v = satD8 ? Math.max(0, Math.min(hv, (satD8[c11] - satD8[c01] - satD8[c10] + satD8[c00]) * inv)) : 0
+          if (satLvtN && satLvtD) {
+            const ld = satLvtD[c11] - satLvtD[c01] - satLvtD[c10] + satLvtD[c00]
+            lv = ld > 1e-6 ? Math.max(0, Math.min(1, (satLvtN[c11] - satLvtN[c01] - satLvtN[c10] + satLvtN[c00]) / ld)) : 0
+          }
+        } else {
+          const ri = ry * drw + rx
+          const den = effDenom[ri]
+          if (den <= 1e-6) return null
+          const inv = 1 / den
+          sv = Math.max(0, Math.min(1, chSub[ri] * inv))
+          mv = Math.max(0, Math.min(1, chMid[ri] * inv))
+          hv = Math.max(0, Math.min(1, chD4[ri] * inv))
+          d8v = hasD8Data ? Math.max(0, Math.min(hv, chD8[ri] * inv)) : 0
+          if (lvtNum && lvtDen) {
+            lv = lvtDen[ri] > 1e-6 ? Math.max(0, Math.min(1, lvtNum[ri] / lvtDen[ri])) : 0
+          }
+        }
+        if (lv === null) {
+          const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
+          const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
+          lv = hasDefLvt
+            ? Math.min(1, sampleCoarseBilinear(rawVtLvt, g, nx, ny, coarseDensityRef, 100) + sampleCoarseBilinear(rawVtLvtLlp, g, nx, ny, coarseDensityRef, 100))
+            : (lvtBins ? lvtBins[by * cols + bx] : null)
+        }
+        let dd: number | null = null
+        if (hasDeltaData) {
+          if (cmpD4Frac) {
+            const crx = Math.max(0, Math.min(cmpRw - 1, Math.floor(((wx - cmpX0) / cmpW) * cmpRw)))
+            const cry = Math.max(0, Math.min(cmpRh - 1, Math.floor(((wy - cmpY0) / cmpH) * cmpRh)))
+            dd = (hv - cmpD4Frac[cry * cmpRw + crx]) * 100
+          } else if (cmpRawD4) {
+            dd = (hv - sampleCoarseBilinear(cmpRawD4, cg, nx, ny, cmpDensityRef, 100)) * 100
+          }
+        }
+        const mx = estimateMeanXFromFractions(sv, mv, hv, hasD8Data ? d8v : null)
+        return mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, dd, localUtil, cellCov, focusBucket, minPct, scale)
+      },
+    )
+  } else if (hasDefDriveGrid && cellPackRaster) {
     const { buf, rw, rh, x0: pDieX0, y0: pDieY0, w: pDieW, h: pDieH } = cellPackRaster
+    // Compute pixel-level localUtil via physical SAT instead of coarse 50 µm utilGrid[bi]!
+    const satW = rw + 1
+    const satOcc = new Float64Array(satW * (rh + 1))
+    for (let ry = 0; ry < rh; ry++) {
+      let acc = 0
+      const srcRow = ry * rw
+      const curRow = (ry + 1) * satW
+      const prevRow = ry * satW
+      for (let rx = 0; rx < rw; rx++) {
+        const v = buf[srcRow + rx]
+        acc += v > 1 ? 1 : v
+        satOcc[curRow + rx + 1] = satOcc[prevRow + rx + 1] + acc
+      }
+    }
+    const { halfW: occHalfW, halfH: occHalfH } = computePhysicalSatHalfPx(pDieW, pDieH, rw, rh, 24)
     dataUrl = rasterizeMaskedDieToDataUrl(
       { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: buf },
-      (_rx, _ry, nx, ny, _wx, _wy, _cov, cellCov) => {
+      (rx, ry, nx, ny, _wx, _wy, cov, cellCov) => {
         let sv = sampleCoarseBilinear(rawSub1x, g, nx, ny, coarseDensityRef, 100)
         let mv = sampleCoarseBilinear(rawD1d3, g, nx, ny, coarseDensityRef, 100)
         const hv = Math.max(0, Math.min(1, sampleCoarseBilinear(rawD4Plus, g, nx, ny, coarseDensityRef, 100)))
@@ -2347,10 +2857,20 @@ export function computeDriveStrengthMap(
         const d8v = hasD8Data ? Math.min(hv, Math.max(0, sampleCoarseBilinear(rawD8Plus, g, nx, ny, coarseDensityRef, 100))) : 0
         const rawMx = hasExactMeanX ? sampleCoarseBilinear(rawMeanX10, g, nx, ny, coarseDensityRef, 10) : 0
         const mx = rawMx > 0.1 ? rawMx : estimateMeanXFromFractions(sv, mv, hv, hasD8Data ? d8v : null)
+        let localUtil: number
+        if (occHalfW === 0 && occHalfH === 0) {
+          localUtil = Math.min(1, cov)
+        } else {
+          const oy0 = Math.max(0, ry - occHalfH)
+          const oy1 = Math.min(rh - 1, ry + occHalfH)
+          const ox0 = Math.max(0, rx - occHalfW)
+          const ox1 = Math.min(rw - 1, rx + occHalfW)
+          const sumO = satOcc[(oy1 + 1) * satW + ox1 + 1] - satOcc[oy0 * satW + ox1 + 1] - satOcc[(oy1 + 1) * satW + ox0] + satOcc[oy0 * satW + ox0]
+          localUtil = Math.min(1, sumO / ((ox1 - ox0 + 1) * (oy1 - oy0 + 1)))
+        }
         const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
         const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
         const bi = by * cols + bx
-        const localUtil = utilGrid[bi]
         const lv = hasDefLvt
           ? Math.min(1, sampleCoarseBilinear(rawVtLvt, g, nx, ny, coarseDensityRef, 100) + sampleCoarseBilinear(rawVtLvtLlp, g, nx, ny, coarseDensityRef, 100))
           : (lvtBins ? lvtBins[bi] : null)
@@ -2379,10 +2899,10 @@ export function computeDriveStrengthMap(
         const hv = Math.max(0, Math.min(1, (satH[satRow1 + sx1 + 1] - satH[satRow0 + sx1 + 1] - satH[satRow1 + sx0] + satH[satRow0 + sx0]) * invT))
         const d8v = Math.max(0, Math.min(hv, (satD8[satRow1 + sx1 + 1] - satD8[satRow0 + sx1 + 1] - satD8[satRow1 + sx0] + satD8[satRow0 + sx0]) * invT))
         const mx = Math.max(0.5, Math.min(32, (satX[satRow1 + sx1 + 1] - satX[satRow0 + sx1 + 1] - satX[satRow1 + sx0] + satX[satRow0 + sx0]) * invT))
+        const localUtil = Math.min(1, sumT / ((sx1 - sx0 + 1) * (sy1 - sy0 + 1)))
         const by = Math.max(0, Math.min(rows - 1, Math.floor(ny * rows)))
         const bx = Math.max(0, Math.min(cols - 1, Math.floor(nx * cols)))
         const bi = by * cols + bx
-        const localUtil = utilGrid[bi]
         const lv = lvtBins ? lvtBins[bi] : null
         return mapDrivePixelToRgba(sv, mv, hv, d8v, mx, lv, null, localUtil, cellCov, focusBucket, minPct, scale)
       },
@@ -2647,6 +3167,9 @@ export function computeDriveStrengthMap(
       hasDeltaData,
       hasPowerData,
       sourceDetail,
+      ...(driveRasterPixelUm !== undefined ? { driveRasterPixelUm } : {}),
+      activeScaleLo: focusBucket === 'all' ? scale.powerFloor : focusBucket === 'mean' ? scale.meanLowX : scale.singleLow,
+      activeScaleHi: focusBucket === 'all' ? scale.powerCeiling : focusBucket === 'mean' ? scale.meanHighX : scale.singleHigh,
       dynamicTicks,
       meanMarkerPct,
       hotspots,

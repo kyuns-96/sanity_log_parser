@@ -5,7 +5,9 @@ import {
   ROUTING_DENSITY_TICKS,
   type RenderedRoutingHeatmap,
   type RoutingPackStore,
+  type RoutingViewportRenderResult,
 } from '../routingPack'
+import type { CellGpuHeatmapKind } from '../cellGl'
 import {
   DEFAULT_VT_TARGET_LVT_PCT,
   DENSITY_DELTA_GRADIENT_CSS,
@@ -50,6 +52,8 @@ export interface DensityHudOverlayProps {
   densityMapResult: DensityMapResult | null
   densityMap: DensityMapMode
   vtCellsActive?: boolean
+  gpuHeatmapKind?: CellGpuHeatmapKind
+  routingRenderInfo?: RoutingViewportRenderResult | null
   selectDensityMap: (next: DensityMapMode) => void
   hasVtData: boolean
   hasDriveData: boolean
@@ -96,6 +100,8 @@ export function DensityHudOverlay({
   densityMapResult,
   densityMap,
   vtCellsActive = false,
+  gpuHeatmapKind = 'none',
+  routingRenderInfo = null,
   selectDensityMap,
   hasVtData,
   hasDriveData,
@@ -139,8 +145,22 @@ export function DensityHudOverlay({
           <div className="fp-density-hud is-routing" aria-label="Routing Density 범례">
             <div className="fp-density-hud-head">
               <strong>Routing Density · {routingHeatmapResult.layer.name}</strong>
+              {routingHeatmapResult.isTiledV2 && (
+                <span
+                  className={`fp-density-src-tag ${routingRenderInfo?.mode === 'l1_tiles' ? 'is-cell-vt' : 'is-hires'}`}
+                  title={
+                    routingRenderInfo?.mode === 'l1_tiles'
+                      ? `DAFPRTG1 v2 L1 고해상도 타일 스트리밍 중 (${routingRenderInfo.loadedTiles}/${routingRenderInfo.totalVisibleTiles} 타일)`
+                      : 'DAFPRTG1 v2 Max-pool 피크 보존 L0 개요 (확대 시 512×512 정밀 타일 자동 로드)'
+                  }
+                >
+                  {routingRenderInfo?.mode === 'l1_tiles' ? 'L1 타일' : 'L0 Max'}
+                </span>
+              )}
               <span className="fp-density-bin-tag">
-                {routingHeatmapResult.cols}×{routingHeatmapResult.rows} · {routingHeatmapResult.binUmW.toFixed(1)}×{routingHeatmapResult.binUmH.toFixed(1)} µm
+                {routingHeatmapResult.isTiledV2 && routingRenderInfo
+                  ? `${routingRenderInfo.mode === 'l1_tiles' ? `${routingHeatmapResult.cols}×${routingHeatmapResult.rows}` : `${routingHeatmapResult.overviewCols}×${routingHeatmapResult.overviewRows}`} · ${routingRenderInfo.effectiveBinUmW.toFixed(1)}×${routingRenderInfo.effectiveBinUmH.toFixed(1)} µm`
+                  : `${routingHeatmapResult.cols}×${routingHeatmapResult.rows} · ${routingHeatmapResult.binUmW.toFixed(1)}×${routingHeatmapResult.binUmH.toFixed(1)} µm`}
               </span>
               <button type="button" className="fp-preset-x" aria-label="Routing Density 닫기" title="Routing Density 끄기" onClick={() => setDensityMap('off')}>
                 <X size={12} aria-hidden="true" />
@@ -229,17 +249,38 @@ export function DensityHudOverlay({
                   Logic 전용
                 </span>
               )}
-              {densityMapResult.vtBreakdown && vtCellsActive ? (
+              {(densityMapResult.vtBreakdown && (vtCellsActive || gpuHeatmapKind === 'gpu_cells')) ? (
                 <span
                   className="fp-density-src-tag is-cell-vt"
-                  title="DAFPCELL v3 개별 Std-cell Vth 컬러링 중 (축소 시 정사각형 Vth 래스터 자동 전환)"
+                  title="DAFPCELL v3 개별 Std-cell Vth 컬러링 중 (축소 시 고해상도 Vth 래스터 자동 전환)"
                 >
                   개별 셀 Vth
+                </span>
+              ) : (drv && gpuHeatmapKind === 'gpu_cells') ? (
+                <span
+                  className="fp-density-src-tag is-cell-vt"
+                  title="DAFPCELL v3 개별 Std-cell Drive Strength 컬러링 중 (축소 시 고해상도 Drive 래스터 자동 전환)"
+                >
+                  개별 셀 Drive
+                </span>
+              ) : gpuHeatmapKind === 'gpu_heatmap' ? (
+                <span
+                  className="fp-density-src-tag is-cell-vt"
+                  title="WebGL2 GPU 뷰포트 해상도 실시간 합성 히트맵 (실제 Std-cell 좌표 기반 · 확대 배율과 무관하게 선명)"
+                >
+                  GPU 실시간
                 </span>
               ) : densityMapResult.source === 'cell_pack_vt_raster' ? (
                 <span
                   className="fp-density-src-tag is-hires"
-                  title={`DAFPCELL v3 정사각형 물리 픽셀(${(densityMapResult.vtBreakdown?.vtRasterPixelUm ?? densityMapResult.binUmW).toFixed(1)} µm) Vth 래스터 · 확대 시 개별 셀 Vth 표시`}
+                  title={`DAFPCELL v3 정사각형 물리 픽셀(${(densityMapResult.vtBreakdown?.vtRasterPixelUm ?? densityMapResult.binUmW).toFixed(1)} µm) Vth 래스터 · 확대 시 GPU/개별 셀 자동 전환`}
+                >
+                  고해상도
+                </span>
+              ) : densityMapResult.source === 'cell_pack_drive_raster' ? (
+                <span
+                  className="fp-density-src-tag is-hires"
+                  title={`DAFPCELL v3 정사각형 물리 픽셀(${(drv?.driveRasterPixelUm ?? densityMapResult.binUmW).toFixed(1)} µm) Drive 래스터 · 확대 시 GPU/개별 셀 자동 전환`}
                 >
                   고해상도
                 </span>
@@ -258,15 +299,29 @@ export function DensityHudOverlay({
                 </span>
               ) : null}
               <span className="fp-density-bin-tag">
-                {densityMapResult.vtBreakdown && vtCellsActive
+                {((densityMapResult.vtBreakdown && (vtCellsActive || gpuHeatmapKind === 'gpu_cells')) || (drv && gpuHeatmapKind === 'gpu_cells'))
                   ? 'Cell 단위'
-                  : densityMapResult.vtBreakdown?.vtRasterPixelUm
-                    ? (() => {
-                        const pxUm = densityMapResult.vtBreakdown.vtRasterPixelUm
-                        const s = pxUm < 10 ? pxUm.toFixed(1) : String(Math.round(pxUm))
-                        return `${s}×${s} µm`
-                      })()
-                    : `${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)} µm`}
+                  : gpuHeatmapKind === 'gpu_heatmap'
+                    ? '뷰포트 실시간'
+                    : densityMapResult.vtBreakdown?.vtRasterPixelUm
+                      ? (() => {
+                          const pxUm = densityMapResult.vtBreakdown.vtRasterPixelUm
+                          const s = pxUm < 10 ? pxUm.toFixed(1) : String(Math.round(pxUm))
+                          return `${s}×${s} µm`
+                        })()
+                      : drv?.driveRasterPixelUm
+                        ? (() => {
+                            const pxUm = drv.driveRasterPixelUm
+                            const s = pxUm < 10 ? pxUm.toFixed(1) : String(Math.round(pxUm))
+                            return `${s}×${s} µm`
+                          })()
+                        : densityMapResult.rasterPixelUm
+                          ? (() => {
+                              const pxUm = densityMapResult.rasterPixelUm
+                              const s = pxUm < 10 ? pxUm.toFixed(1) : String(Math.round(pxUm))
+                              return `${s}×${s} µm`
+                            })()
+                          : `${Math.round(densityMapResult.binUmW)}×${Math.round(densityMapResult.binUmH)} µm`}
               </span>
               <button type="button" className="fp-preset-x" aria-label="Heatmap 닫기" title="Heatmap 끄기" onClick={() => selectDensityMap('off')}>
                 <X size={12} aria-hidden="true" />

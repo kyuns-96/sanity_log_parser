@@ -265,7 +265,7 @@ def is_cts_pack_enabled() -> bool:
 
 
 class FloorplanRoutingPackInput(_StandardPackInputBase):
-    format_version: Literal[1] = ROUTING_PACK_FORMAT_VERSION
+    format_version: Literal[1, 2] = ROUTING_PACK_FORMAT_VERSION
 
 
 def is_routing_pack_enabled() -> bool:
@@ -1520,6 +1520,7 @@ def _routing_pack_extra_and_kpi(parsed_index: Any, _base: dict[str, Any]) -> tup
         "grid_rows": parsed_index.grid_rows,
         "bin_um_w": parsed_index.bin_um_w,
         "bin_um_h": parsed_index.bin_um_h,
+        **({"tile_size": parsed_index.tile_size, "overview_cols": parsed_index.overview_cols, "overview_rows": parsed_index.overview_rows, "tile_count": len(parsed_index.tiles)} if parsed_index.format_version == 2 else {}),
         "layer_count": parsed_index.totals.layer_count,
         "metal_layer_count": parsed_index.totals.metal_layer_count,
         "total_segments": parsed_index.totals.total_segments,
@@ -1672,6 +1673,7 @@ _ROUTING_PACK_SPEC = _StandardPackIngestSpec(
     incomplete_code="routing_pack_incomplete",
     payload_key="routing_pack",
     build_extra_summary_and_kpi=_routing_pack_extra_and_kpi,
+    check_frame_version=True,
 )
 _SCAN_PACK_SPEC = _StandardPackIngestSpec(
     is_enabled=lambda: is_scan_pack_enabled(),

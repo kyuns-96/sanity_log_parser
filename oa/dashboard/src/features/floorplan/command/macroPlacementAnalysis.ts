@@ -190,8 +190,8 @@ export function extractCongestionZones(
   if (!grid) return []
   const regions = findGridHotspots(
     grid,
-    routingPackStore.index.grid_cols,
-    routingPackStore.index.grid_rows,
+    routingPackStore.overviewCols,
+    routingPackStore.overviewRows,
     routingPackStore.index.die_bbox_um,
     { thresholdPct: 78, topN, layerName: layer.name },
   )

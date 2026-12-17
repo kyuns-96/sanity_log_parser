@@ -3,7 +3,7 @@ import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetMap, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
 import { getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ModuleLayer, type PreparedModuleRegion } from './moduleContours'
 import type { CellPackStore } from './cellPack'
-import { areCellsDistinguishable, CellPlacementRenderer, type CellHighlightLayer, type CellRenderMode } from './cellGl'
+import { areCellsDistinguishable, CellPlacementRenderer, type CellGpuHeatmapKind, type CellHeatmapGpuOverlay, type CellHighlightLayer, type CellRenderMode } from './cellGl'
 import { type CtsPackStore, type CtsViewState } from './ctsPack'
 import { resolveLegacyCtsSinkNames, useCtsFallbackSinkNameVersion } from './ctsLegacySinkNames'
 import { CtsOverlayRenderer } from './ctsGl'
@@ -15,7 +15,7 @@ import { PinOverlayRenderer, type PinColorMode } from './pinGl'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore, ResolvedInstancePins } from './pinPack'
 import type { PmkPackStore, PmkPackSummary, PmkViewState } from './pmkPack'
 import { useFloorplanPmkOverlay } from './canvas/pmkOverlay'
-import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary } from './routingPack'
+import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSummary, type RoutingViewportRenderResult } from './routingPack'
 import type { OccClusterEntry, ScanElementEntry, ScanLongHopEntry, ScanPackStore, ScanViewState } from './scanPack'
 import { buildVtLegendSpec, computeDensityDeltaMap, computeDensityMap, hasDriveHeatmapData, hasPowerHeatmapData, hasPpaDeltaHeatmapData, hasVtHeatmapData, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type DriveHotspotCluster, type DriveHoverDetail, type DriveModuleRanking, type VtFilterMode, type VtFocusClass } from './densityMap'
 import { useVtTargetEditor } from './VtTargetEditor'
@@ -378,6 +378,7 @@ export function FloorplanCanvas({
   const isDarkTheme = colorTheme === 'dark'
   const svgRef = useRef<SVGSVGElement>(null)
   const detailCanvasRef = useRef<HTMLCanvasElement>(null)
+  const routingCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellPaintCanvasRef = useRef<HTMLCanvasElement>(null)
   const pmkCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -897,6 +898,9 @@ export function FloorplanCanvas({
   const [vtSplitLlpLocal, setVtSplitLlpLocal] = useState<boolean>(false)
   const [vtFocusClass, setVtFocusClass] = useState<VtFocusClass>('all')
   const [vtCellsActive, setVtCellsActive] = useState<boolean>(false)
+  const [gpuHeatmapKind, setGpuHeatmapKind] = useState<CellGpuHeatmapKind>('none')
+  const [routingTileRev, setRoutingTileRev] = useState(0)
+  const [routingRenderInfo, setRoutingRenderInfo] = useState<RoutingViewportRenderResult | null>(null)
   const vtSplitLlp = vtSplitLlpProp ?? vtSplitLlpLocal
   const setVtSplitLlp = (next: boolean) => {
     setVtSplitLlpLocal(next)
@@ -970,7 +974,7 @@ export function FloorplanCanvas({
   })
   const densityMap: DensityMapMode = captureViewState ? normalizeDensityMapMode(captureViewState.densityMap) : densityMapState
   const hasVtData = useMemo(() => hasVtHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
-  const hasDriveData = useMemo(() => hasDriveHeatmapData(scene, metrics), [scene, metrics])
+  const hasDriveData = useMemo(() => hasDriveHeatmapData(scene, metrics, cellPackStore), [scene, metrics, cellPackStore])
   const hasPowerData = useMemo(() => hasPowerHeatmapData(metrics), [metrics])
   const hasPpaAreaDelta = useMemo(() => hasPpaDeltaHeatmapData(ppaContext, 'ppa_area_delta'), [ppaContext])
   const hasPpaPowerDelta = useMemo(() => hasPpaDeltaHeatmapData(ppaContext, 'ppa_power_delta'), [ppaContext])
@@ -1551,8 +1555,17 @@ export function FloorplanCanvas({
   const [compareCellPackRev, setCompareCellPackRev] = useState(0)
   useEffect(() => {
     if (!cellPackStore) return
-    if (densityMap === 'vt_ratio' && cellPackStore.hasVtRaster) {
+    if (
+      cellPackStore.hasVtRaster
+      && (densityMap === 'vt_ratio' || densityMap === 'cell_fc' || densityMap === 'drive_strength' || densityDeltaOn)
+    ) {
       cellPackStore.ensureVtRaster(scheduleCellCovRev)
+    }
+    if (
+      cellPackStore.hasDriveRaster
+      && (densityMap === 'drive_strength' || densityMap === 'cell_fc' || densityDeltaOn)
+    ) {
+      cellPackStore.ensureDriveRaster(scheduleCellCovRev)
     }
     if (!allCellNodeIds.length) return
     if (densityMap !== 'off' || densityDeltaOn || layers.cellOutline) {
@@ -1560,9 +1573,16 @@ export function FloorplanCanvas({
     }
   }, [cellPackStore, allCellNodeIds, densityMap, densityDeltaOn, layers.cellOutline, scheduleCellCovRev])
   useEffect(() => {
-    if (!compareCellPackStore || !compareAllCellNodeIds.length || !densityDeltaOn) return
+    if (!compareCellPackStore) return
+    if (compareCellPackStore.hasVtRaster && densityDeltaOn) {
+      compareCellPackStore.ensureVtRaster(() => setCompareCellPackRev(v => v + 1))
+    }
+    if (compareCellPackStore.hasDriveRaster && (densityDeltaOn || (densityMap === 'drive_strength' && driveFocusBucket === 'delta'))) {
+      compareCellPackStore.ensureDriveRaster(() => setCompareCellPackRev(v => v + 1))
+    }
+    if (!compareAllCellNodeIds.length || !densityDeltaOn) return
     compareCellPackStore.ensureCoverage(compareAllCellNodeIds, () => setCompareCellPackRev(v => v + 1))
-  }, [compareCellPackStore, compareAllCellNodeIds, densityDeltaOn])
+  }, [compareCellPackStore, compareAllCellNodeIds, densityDeltaOn, densityMap, driveFocusBucket])
 
   const densityDeltaResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
@@ -1598,8 +1618,9 @@ export function FloorplanCanvas({
       driveRelativeScale,
       driveExcludeClock,
       compareScene,
+      compareCellPackStore,
     )
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellCovRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext, driveRelativeScale, driveExcludeClock, compareScene])
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellCovRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext, driveRelativeScale, driveExcludeClock, compareScene, compareCellPackStore, compareCellPackRev])
   useEffect(() => {
     hoveredDriveBinRef.current = -1
     setHoveredDrive(null)
@@ -2132,6 +2153,8 @@ export function FloorplanCanvas({
       pmkCanvas: pmkCanvasRef.current,
       hasPmkOverlay: Boolean(pmkView?.enabled && pmkPackStore),
       detailCanvas: detailCanvasRef.current,
+      routingCanvas: routingCanvasRef.current,
+      hasRoutingCanvasOverlay: Boolean(routingRenderInfo?.active && densityMap === 'routing_density'),
       ctsGlCanvas: ctsGlCanvasRef.current,
       onBeforeGlComposite: () => {
         cellRendererRef.current?.redrawLast()
@@ -2718,6 +2741,140 @@ export function FloorplanCanvas({
     if (!vtColorOverlay) setVtCellsActive(false)
   }, [vtColorOverlay])
 
+  // Unified WebGL2 live viewport-resolution GPU heatmap / individual-cell overlay
+  // Works on ALL DAFPCELL packs for `cell_fc`, and on DAFPCELL v3 for `vt_ratio` & `drive_strength`.
+  const heatmapGpuOverlay = useMemo<CellHeatmapGpuOverlay | null>(() => {
+    const isCts = Boolean(ctsPackStore && ctsView?.enabled)
+    if (isCts || densityDeltaResult || !cellPackStore || !allCellNodeIds.length) return null
+    if (densityMap === 'cell_fc') {
+      return {
+        mode: 'cell_fc',
+        nodeIds: allCellNodeIds,
+        onGpuHeatmapReady: (active, kind) => {
+          setGpuHeatmapKind(prev => (prev === (active ? kind : 'none') ? prev : (active ? kind : 'none')))
+        },
+      }
+    }
+    if (densityMap === 'vt_ratio' && cellPackStore.hasCellAttrs) {
+      const vt = densityMapResult?.vtBreakdown
+      return {
+        mode: 'vt_ratio',
+        nodeIds: allCellNodeIds,
+        vtSplitLlp,
+        vtFocusClass,
+        vtFilterMode,
+        vtTargetFrac: vt ? vt.targetLvtPct / 100 : 0.30,
+        vtNearFrac: vt ? vt.nearLvtPct / 100 : 0.22,
+        vtHiFrac: vt ? vt.hiLvtPct / 100 : 0.55,
+        onGpuHeatmapReady: (active, kind) => {
+          const nextKind: CellGpuHeatmapKind = active ? kind : 'none'
+          setGpuHeatmapKind(prev => (prev === nextKind ? prev : nextKind))
+          const isVtCells = active && kind === 'gpu_cells'
+          setVtCellsActive(prev => (prev === isVtCells ? prev : isVtCells))
+        },
+      }
+    }
+    if (densityMap === 'drive_strength' && cellPackStore.hasCellAttrs) {
+      const drv = densityMapResult?.driveBreakdown
+      // `delta` compares two versions -> keep high-res 2048px drive_raster diff image
+      if ((drv?.focusBucket ?? driveFocusBucket) === 'delta') return null
+      return {
+        mode: 'drive_strength',
+        nodeIds: allCellNodeIds,
+        driveFocusBucket: drv?.focusBucket ?? driveFocusBucket,
+        driveMinPct,
+        driveExcludeClock: drv?.excludeClock ?? driveExcludeClock,
+        driveScaleLo: drv?.activeScaleLo,
+        driveScaleHi: drv?.activeScaleHi,
+        driveLvtCut: drv?.lvtCrossCutPct != null ? drv.lvtCrossCutPct / 100 : 0.30,
+        driveDriveCut: drv?.driveCrossCutPct != null ? drv.driveCrossCutPct / 100 : 0.25,
+        onGpuHeatmapReady: (active, kind) => {
+          const nextKind: CellGpuHeatmapKind = active ? kind : 'none'
+          setGpuHeatmapKind(prev => (prev === nextKind ? prev : nextKind))
+        },
+      }
+    }
+    return null
+  }, [
+    ctsPackStore,
+    ctsView?.enabled,
+    densityDeltaResult,
+    densityMap,
+    cellPackStore,
+    allCellNodeIds,
+    vtSplitLlp,
+    vtFocusClass,
+    vtFilterMode,
+    driveFocusBucket,
+    driveMinPct,
+    driveExcludeClock,
+    densityMapResult?.vtBreakdown?.targetLvtPct,
+    densityMapResult?.vtBreakdown?.nearLvtPct,
+    densityMapResult?.vtBreakdown?.hiLvtPct,
+    densityMapResult?.driveBreakdown?.focusBucket,
+    densityMapResult?.driveBreakdown?.excludeClock,
+    densityMapResult?.driveBreakdown?.activeScaleLo,
+    densityMapResult?.driveBreakdown?.activeScaleHi,
+    densityMapResult?.driveBreakdown?.lvtCrossCutPct,
+    densityMapResult?.driveBreakdown?.driveCrossCutPct,
+  ])
+  useEffect(() => {
+    if (!heatmapGpuOverlay) setGpuHeatmapKind('none')
+  }, [heatmapGpuOverlay])
+
+  // Viewport-resolution tiled Routing Density canvas renderer (`DAFPRTG1` v1 & v2 L0+L1 tiles)
+  useLayoutEffect(() => {
+    const activeRouting = Boolean(
+      routingPackStore
+      && routingHeatmapResult
+      && densityMap === 'routing_density'
+      && !ctsActive
+      && !densityDeltaResult,
+    )
+    const canvas = routingCanvasRef.current
+    if (!activeRouting || !routingPackStore || !canvas) {
+      setRoutingRenderInfo(prev => (prev === null ? prev : null))
+      return
+    }
+    void routingTileRev
+    const info = routingPackStore.renderViewportToCanvas(canvas, {
+      layerId: routingHeatmapResult!.layer.id,
+      minPct: routingMinPct,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      cssW: stageSize.w,
+      cssH: stageSize.h,
+      diePolygon: scene.die_polygon,
+      onTileReady: () => setRoutingTileRev(v => v + 1),
+    })
+    setRoutingRenderInfo(prev => (
+      prev
+      && prev.active === info.active
+      && prev.mode === info.mode
+      && prev.loadedTiles === info.loadedTiles
+      && prev.totalVisibleTiles === info.totalVisibleTiles
+      ? prev
+      : info
+    ))
+  }, [
+    routingPackStore,
+    routingHeatmapResult,
+    routingMinPct,
+    routingTileRev,
+    densityMap,
+    ctsActive,
+    densityDeltaResult,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    stageSize.w,
+    stageSize.h,
+    scene.die_polygon,
+  ])
+
   const {
     previewPaintColorRef,
     paintPreviewRafRef,
@@ -2744,6 +2901,7 @@ export function FloorplanCanvas({
     cellKindMask,
     cellHighlightLayers,
     vtColorOverlay,
+    heatmapGpuOverlay,
     ctsActive,
     layers,
     allCellNodeIds,
@@ -3728,7 +3886,10 @@ export function FloorplanCanvas({
           allLegacyShapes={allLegacyShapes}
           sandbox={sandbox}
           densityMapResult={densityMapResult}
-          hideDensityRasterImage={vtCellsActive && densityMap === 'vt_ratio'}
+          hideDensityRasterImage={
+            (vtCellsActive && densityMap === 'vt_ratio')
+            || (gpuHeatmapKind !== 'none' && (densityMap === 'cell_fc' || densityMap === 'vt_ratio' || densityMap === 'drive_strength'))
+          }
           driveShowHotspots={driveShowHotspots}
           onFocusDriveHotspot={focusDriveHotspot}
           x0={x0}
@@ -3736,6 +3897,7 @@ export function FloorplanCanvas({
           dh={dh}
           dw={dw}
           routingHeatmapResult={routingHeatmapResult}
+          hideRoutingRasterImage={Boolean(routingRenderInfo?.active && densityMap === 'routing_density')}
           view={view}
           densityDeltaResult={densityDeltaResult}
           screen={screen}
@@ -3815,6 +3977,7 @@ export function FloorplanCanvas({
           glHibernated={glHibernated}
           glCanvasEpoch={glCanvasEpoch}
           cellGlCanvasRef={cellGlCanvasRef}
+          routingCanvasRef={routingCanvasRef}
           detailCanvasRef={detailCanvasRef}
           cellPaintCanvasRef={cellPaintCanvasRef}
           pmkCanvasRef={pmkCanvasRef}
@@ -4074,6 +4237,8 @@ export function FloorplanCanvas({
           densityMapResult={densityMapResult}
           densityMap={densityMap}
           vtCellsActive={vtCellsActive && densityMap === 'vt_ratio'}
+          gpuHeatmapKind={gpuHeatmapKind}
+          routingRenderInfo={routingRenderInfo}
           selectDensityMap={selectDensityMap}
           hasVtData={hasVtData}
           hasDriveData={hasDriveData}
@@ -4181,6 +4346,7 @@ export function FloorplanCanvas({
         cellPackStore={cellPackStore}
         cellRenderMode={cellRenderMode}
         vtCellsActive={vtCellsActive && densityMap === 'vt_ratio'}
+        gpuHeatmapKind={gpuHeatmapKind}
         lod={lod}
         view={view}
         ptImportOpen={ptImportOpen}

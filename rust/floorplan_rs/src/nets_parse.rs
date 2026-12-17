@@ -11,6 +11,8 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::util::{
     build_pool, eq_ignore_ascii_case, hilbert_16, parse_i64_ascii, round5,
@@ -79,11 +81,100 @@ pub struct ParsedShard {
     pub wirelen_q: f64,
     pub taper_total: u64,
     pub ndr_net_total: u64,
-    pub layer_grids: HashMap<String, Vec<u64>>,
     pub layer_stats: HashMap<String, [u64; 3]>,
     pub clock_stmts: Vec<(i64, Vec<u8>)>,
     pub via_cont_switched: u64,
     pub via_cont_unresolved: u64,
+}
+
+enum AtomicRoutingGrid {
+    U64(Vec<AtomicU64>),
+    U32(Vec<AtomicU32>),
+}
+
+impl AtomicRoutingGrid {
+    fn new(n_bins: usize) -> Self {
+        if n_bins <= 1_048_576 {
+            let mut v = Vec::with_capacity(n_bins);
+            v.resize_with(n_bins, || AtomicU64::new(0));
+            Self::U64(v)
+        } else {
+            let mut v = Vec::with_capacity(n_bins);
+            v.resize_with(n_bins, || AtomicU32::new(0));
+            Self::U32(v)
+        }
+    }
+
+    #[inline]
+    fn add(&self, idx: usize, val: u64) {
+        if val == 0 {
+            return;
+        }
+        match self {
+            Self::U64(v) => {
+                v[idx].fetch_add(val, Ordering::Relaxed);
+            }
+            Self::U32(v) => {
+                let add_u32 = val.min(u32::MAX as u64) as u32;
+                let prev = v[idx].fetch_add(add_u32, Ordering::Relaxed);
+                if prev > u32::MAX - add_u32 {
+                    v[idx].store(u32::MAX, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    fn into_le_bytes(self) -> Vec<u8> {
+        match self {
+            Self::U64(v) => {
+                let mut raw = Vec::with_capacity(v.len() * 8);
+                for a in v {
+                    raw.extend_from_slice(&a.into_inner().to_le_bytes());
+                }
+                raw
+            }
+            Self::U32(v) => {
+                let mut raw = Vec::with_capacity(v.len() * 4);
+                for a in v {
+                    raw.extend_from_slice(&a.into_inner().to_le_bytes());
+                }
+                raw
+            }
+        }
+    }
+}
+
+/// Process-wide shared lock-free routing grid store across all worker shards.
+/// Avoids O(num_shards * num_layers * cols * rows) RAM blowup on 2048x2048 / 4096x4096 large dies.
+struct SharedRoutingGrids {
+    n_bins: usize,
+    by_name: Mutex<HashMap<String, Arc<AtomicRoutingGrid>>>,
+}
+
+impl SharedRoutingGrids {
+    fn new(n_bins: usize) -> Self {
+        Self {
+            n_bins,
+            by_name: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn get_or_create(&self, name: &str) -> Arc<AtomicRoutingGrid> {
+        let mut guard = self.by_name.lock().unwrap();
+        if let Some(g) = guard.get(name) {
+            return Arc::clone(g);
+        }
+        let arc = Arc::new(AtomicRoutingGrid::new(self.n_bins));
+        guard.insert(name.to_string(), Arc::clone(&arc));
+        arc
+    }
+
+    fn into_inner(self) -> HashMap<String, AtomicRoutingGrid> {
+        let map = self.by_name.into_inner().unwrap();
+        map.into_iter()
+            .filter_map(|(k, arc)| Arc::try_unwrap(arc).ok().map(|g| (k, g)))
+            .collect()
+    }
 }
 
 pub struct ParseConfig {
@@ -410,7 +501,7 @@ fn tokenize_route_slice<'a>(slice: &'a [u8], out: &mut Vec<&'a [u8]>) {
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn rasterize_seg(
-    grid: &mut [u64],
+    grid: &AtomicRoutingGrid,
     stat: &mut [u64; 3],
     ax: i64,
     ay: i64,
@@ -443,18 +534,18 @@ fn rasterize_seg(
                     let gx1 = ((((hi as f64) - cfg.x0_dbu) * cfg.inv_bin_w) as i64).clamp(0, max_gx) as usize;
                     let row_off = gy * cols;
                     if gx0 == gx1 {
-                        grid[row_off + gx0] += seg_len as u64;
+                        grid.add(row_off + gx0, seg_len as u64);
                     } else {
                         let first_part = (cfg.x0_dbu + ((gx0 + 1) as f64) * cfg.bin_w_dbu) as i64 - lo;
                         if first_part > 0 {
-                            grid[row_off + gx0] += first_part as u64;
+                            grid.add(row_off + gx0, first_part as u64);
                         }
                         let last_part = hi - (cfg.x0_dbu + (gx1 as f64) * cfg.bin_w_dbu) as i64;
                         if last_part > 0 {
-                            grid[row_off + gx1] += last_part as u64;
+                            grid.add(row_off + gx1, last_part as u64);
                         }
                         for gx in (gx0 + 1)..gx1 {
-                            grid[row_off + gx] += cfg.int_bin_w;
+                            grid.add(row_off + gx, cfg.int_bin_w);
                         }
                     }
                 }
@@ -480,18 +571,18 @@ fn rasterize_seg(
                     let gy0 = ((((lo as f64) - cfg.y0_dbu) * cfg.inv_bin_h) as i64).clamp(0, max_gy) as usize;
                     let gy1 = ((((hi as f64) - cfg.y0_dbu) * cfg.inv_bin_h) as i64).clamp(0, max_gy) as usize;
                     if gy0 == gy1 {
-                        grid[gy0 * cols + gx] += seg_len as u64;
+                        grid.add(gy0 * cols + gx, seg_len as u64);
                     } else {
                         let first_part = (cfg.y0_dbu + ((gy0 + 1) as f64) * cfg.bin_h_dbu) as i64 - lo;
                         if first_part > 0 {
-                            grid[gy0 * cols + gx] += first_part as u64;
+                            grid.add(gy0 * cols + gx, first_part as u64);
                         }
                         let last_part = hi - (cfg.y0_dbu + (gy1 as f64) * cfg.bin_h_dbu) as i64;
                         if last_part > 0 {
-                            grid[gy1 * cols + gx] += last_part as u64;
+                            grid.add(gy1 * cols + gx, last_part as u64);
                         }
                         for gy in (gy0 + 1)..gy1 {
-                            grid[gy * cols + gx] += cfg.int_bin_h;
+                            grid.add(gy * cols + gx, cfg.int_bin_h);
                         }
                     }
                 }
@@ -518,7 +609,7 @@ fn rasterize_seg(
                 let gx = ((sx - cfg.x0_dbu) * cfg.inv_bin_w) as i64;
                 let gy = ((sy - cfg.y0_dbu) * cfg.inv_bin_h) as i64;
                 if gx >= 0 && gx <= max_gx && gy >= 0 && gy <= max_gy {
-                    grid[(gy as usize) * cols + (gx as usize)] += part_len;
+                    grid.add((gy as usize) * cols + (gx as usize), part_len);
                 }
             }
         }
@@ -527,10 +618,11 @@ fn rasterize_seg(
 
 struct WorkerAcc<'c> {
     cfg: &'c ParseConfig,
+    shared_grids: Option<&'c SharedRoutingGrids>,
     metals: Vec<String>,
     metal_idx_by_name: FxHashMap<String, u32>,
     metal_b_cache: FxHashMap<Vec<u8>, u32>,
-    grids_by_lidx: Vec<Option<Vec<u64>>>,
+    grids_by_lidx: Vec<Option<Arc<AtomicRoutingGrid>>>,
     stats_by_lidx: Vec<[u64; 3]>,
 
     ndrs: Vec<String>,
@@ -570,7 +662,7 @@ struct WorkerAcc<'c> {
 }
 
 impl<'c> WorkerAcc<'c> {
-    fn new(cfg: &'c ParseConfig) -> Self {
+    fn new(cfg: &'c ParseConfig, shared_grids: Option<&'c SharedRoutingGrids>) -> Self {
         let mut metals = cfg.seed_metals.clone();
         let mut metal_idx_by_name = FxHashMap::default();
         let mut metal_b_cache = FxHashMap::default();
@@ -598,6 +690,7 @@ impl<'c> WorkerAcc<'c> {
 
         Self {
             cfg,
+            shared_grids,
             metals,
             metal_idx_by_name,
             metal_b_cache,
@@ -641,7 +734,9 @@ impl<'c> WorkerAcc<'c> {
     fn get_or_reg_metal(&mut self, raw: &[u8]) -> u32 {
         if let Some(&idx) = self.metal_b_cache.get(raw) {
             if self.cfg.build_routing_pack && self.grids_by_lidx[idx as usize].is_none() {
-                self.grids_by_lidx[idx as usize] = Some(vec![0u64; self.cfg.cols * self.cfg.rows]);
+                if let Some(sg) = self.shared_grids {
+                    self.grids_by_lidx[idx as usize] = Some(sg.get_or_create(&self.metals[idx as usize]));
+                }
             }
             return idx;
         }
@@ -657,7 +752,9 @@ impl<'c> WorkerAcc<'c> {
             new_idx
         };
         if self.cfg.build_routing_pack && self.grids_by_lidx[idx as usize].is_none() {
-            self.grids_by_lidx[idx as usize] = Some(vec![0u64; self.cfg.cols * self.cfg.rows]);
+            if let Some(sg) = self.shared_grids {
+                self.grids_by_lidx[idx as usize] = Some(sg.get_or_create(&self.metals[idx as usize]));
+            }
         }
         self.metal_b_cache.insert(raw.to_vec(), idx);
         idx
@@ -1234,7 +1331,7 @@ impl<'c> WorkerAcc<'c> {
                     }
                     if let (Some(ax), Some(ay)) = (cur_x, cur_y) {
                         if self.cfg.build_routing_pack {
-                            if let Some(ref mut grid) = self.grids_by_lidx[cur_lidx as usize] {
+                            if let Some(ref grid) = self.grids_by_lidx[cur_lidx as usize] {
                                 rasterize_seg(
                                     grid,
                                     &mut self.stats_by_lidx[cur_lidx as usize],
@@ -1494,15 +1591,10 @@ impl<'c> WorkerAcc<'c> {
     }
 
     fn finish(self) -> ParsedShard {
-        let mut layer_grids = HashMap::new();
         let mut layer_stats = HashMap::new();
-        for (i, g_opt) in self.grids_by_lidx.into_iter().enumerate() {
-            if let Some(g) = g_opt {
-                let st = self.stats_by_lidx[i];
-                if st[0] > 0 {
-                    layer_grids.insert(self.metals[i].clone(), g);
-                    layer_stats.insert(self.metals[i].clone(), st);
-                }
+        for (i, st) in self.stats_by_lidx.into_iter().enumerate() {
+            if st[0] > 0 {
+                layer_stats.insert(self.metals[i].clone(), st);
             }
         }
         ParsedShard {
@@ -1528,7 +1620,6 @@ impl<'c> WorkerAcc<'c> {
             wirelen_q: self.wirelen_q,
             taper_total: self.taper_total,
             ndr_net_total: self.ndr_net_total,
-            layer_grids,
             layer_stats,
             clock_stmts: self.clock_stmts,
             via_cont_switched: self.via_cont_switched,
@@ -1745,11 +1836,18 @@ impl RsNetRouteStore {
             metal_name_by_num: metal_name_by_num.unwrap_or_default(),
         };
 
+        let shared_grids = if build_routing_pack {
+            Some(SharedRoutingGrids::new(cols * rows))
+        } else {
+            None
+        };
+
         let shards_res: Result<Vec<ParsedShard>, String> = py.allow_threads(|| {
             let path = Path::new(&def_path);
             let is_gz = def_path.to_ascii_lowercase().ends_with(".gz");
             let n_threads = num_threads.max(1).min(32);
             let pool = build_pool(n_threads)?;
+            let sg_ref = shared_grids.as_ref();
 
             if !is_gz {
                 if let Some(ranges) = net_ranges.as_ref().filter(|r| !r.is_empty()) {
@@ -1775,7 +1873,7 @@ impl RsNetRouteStore {
                                 .par_iter()
                                 .enumerate()
                                 .map(|(idx, &(s, e))| {
-                                    let mut acc = WorkerAcc::new(&cfg);
+                                    let mut acc = WorkerAcc::new(&cfg, sg_ref);
                                     acc.process_block(&data[s..e], idx as i64);
                                     acc.finish()
                                 })
@@ -1813,7 +1911,7 @@ impl RsNetRouteStore {
                     drained
                         .into_par_iter()
                         .map(|(sid, blk)| {
-                            let mut acc = WorkerAcc::new(&cfg);
+                            let mut acc = WorkerAcc::new(&cfg, sg_ref);
                             acc.process_block(&blk, sid);
                             acc.finish()
                         })
@@ -1872,8 +1970,7 @@ impl RsNetRouteStore {
 
         let mut shards = shards_res.map_err(PyValueError::new_err)?;
 
-        // Merge routing grids & extract tiny metadata summary for Python
-        let mut merged_grids: HashMap<String, Vec<u64>> = HashMap::new();
+        // Merge per-shard routing layer stats & unwrap shared lock-free grids (zero O(shards) grid merge!)
         let mut merged_stats: HashMap<String, [u64; 3]> = HashMap::new();
         let mut all_clock_stmts: Vec<(i64, Vec<u8>)> = Vec::new();
         let mut total_nets: usize = 0;
@@ -1881,18 +1978,12 @@ impl RsNetRouteStore {
         for sh in &mut shards {
             total_nets += sh.ndr_ids.len();
             if build_routing_pack {
-                for (lname, g) in sh.layer_grids.drain() {
-                    let st_src = sh.layer_stats.remove(&lname).unwrap_or([0, 0, 0]);
-                    if let Some(dst) = merged_grids.get_mut(&lname) {
-                        let st_dst = merged_stats.get_mut(&lname).unwrap();
+                for (lname, st_src) in sh.layer_stats.drain() {
+                    if let Some(st_dst) = merged_stats.get_mut(&lname) {
                         st_dst[0] += st_src[0];
                         st_dst[1] += st_src[1];
                         st_dst[2] += st_src[2];
-                        for (d, &s) in dst.iter_mut().zip(g.iter()) {
-                            *d += s;
-                        }
                     } else {
-                        merged_grids.insert(lname.clone(), g);
                         merged_stats.insert(lname, st_src);
                     }
                 }
@@ -1930,17 +2021,19 @@ impl RsNetRouteStore {
         }
         meta.set_item("shards", shard_meta_list)?;
 
-        // Merged routing grids as raw little-endian u64 bytes (zero-loop array('Q').frombytes in Python!)
+        // Shared routing grids as raw little-endian bytes (`u64` for <=1M bins, `u32` for >1M bins)
         let grids_py = PyDict::new(py);
         let stats_py = PyDict::new(py);
-        for (lname, g) in merged_grids {
-            let mut raw = Vec::with_capacity(g.len() * 8);
-            for v in g {
-                raw.extend_from_slice(&v.to_le_bytes());
+        if let Some(sg) = shared_grids {
+            for (lname, g) in sg.into_inner() {
+                if let Some(st) = merged_stats.get(&lname) {
+                    if st[0] > 0 {
+                        let raw = g.into_le_bytes();
+                        grids_py.set_item(&lname, PyBytes::new(py, &raw))?;
+                        stats_py.set_item(&lname, vec![st[0], st[1], st[2]])?;
+                    }
+                }
             }
-            grids_py.set_item(&lname, PyBytes::new(py, &raw))?;
-            let st = merged_stats[&lname];
-            stats_py.set_item(&lname, vec![st[0], st[1], st[2]])?;
         }
         meta.set_item("layer_grids", grids_py)?;
         meta.set_item("layer_stats", stats_py)?;

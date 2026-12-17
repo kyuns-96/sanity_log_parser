@@ -95,6 +95,190 @@ pub fn encode_routing_layers_rs<'py>(
     Ok(out.unbind())
 }
 
+fn encode_u8_rect_delta_zlib(
+    grid: &[u8],
+    stride: usize,
+    x0: usize,
+    y0: usize,
+    tw: usize,
+    th: usize,
+    compress_level: u32,
+) -> Result<Vec<u8>, String> {
+    let mut delta = vec![0u8; tw * th];
+    for ly in 0..th {
+        let src_off = (y0 + ly) * stride + x0;
+        let dst_off = ly * tw;
+        let mut prev = 0u8;
+        for lx in 0..tw {
+            let cur = grid[src_off + lx];
+            delta[dst_off + lx] = cur.wrapping_sub(prev);
+            prev = cur;
+        }
+    }
+    zlib_compress(&delta, compress_level)
+}
+
+/// Parallel Rust 2-level tiled pyramid encoder for `DAFPRTG1` v2 routing layers:
+/// - Computes exact full-resolution stats `(peak, mean, p95, hotspot, overflow)`
+/// - Builds peak-preserving Max-pool L0 overview (`ov_cols x ov_rows`) delta-zlib block
+/// - Encodes non-empty L1 `tile_size x tile_size` spatial tiles as `(tx, ty, tw, th, comp_bytes)`
+/// Returns `[(ov_comp, peak, mean, p95, hotspot, overflow, [(tx, ty, tw, th, tile_comp), ...]), ...]`.
+#[pyfunction]
+#[pyo3(signature = (layers_u8, cols, rows, ov_cols, ov_rows, tile_size, compress_level, num_threads))]
+#[allow(clippy::too_many_arguments)]
+pub fn encode_routing_tiles_rs<'py>(
+    py: Python<'py>,
+    layers_u8: Vec<Vec<u8>>,
+    cols: usize,
+    rows: usize,
+    ov_cols: usize,
+    ov_rows: usize,
+    tile_size: usize,
+    compress_level: u32,
+    num_threads: usize,
+) -> PyResult<Py<PyList>> {
+    let expected = cols * rows;
+    let ts = tile_size.max(64);
+    let n_tx = (cols + ts - 1) / ts;
+    let n_ty = (rows + ts - 1) / ts;
+    type TileOut = (usize, usize, usize, usize, Vec<u8>);
+    type LayerTiledOut = (Vec<u8>, u8, f64, u8, usize, usize, Vec<TileOut>);
+
+    let res = py
+        .allow_threads(|| -> Result<Vec<LayerTiledOut>, String> {
+            let pool = build_pool(num_threads)?;
+            pool.install(|| {
+                layers_u8
+                    .par_iter()
+                    .map(|grid| {
+                        if grid.len() != expected {
+                            return Err(format!(
+                                "Expected {} bytes for {}x{} routing grid, got {}.",
+                                expected,
+                                cols,
+                                rows,
+                                grid.len()
+                            ));
+                        }
+                        // 1. Exact full-res histogram stats
+                        let mut hist = [0usize; 256];
+                        for &cur in grid.iter() {
+                            hist[cur as usize] += 1;
+                        }
+                        let non_zero = expected.saturating_sub(hist[0]);
+                        let (peak, mean, p95, hotspot, overflow) = if non_zero == 0 {
+                            (0u8, 0.0f64, 0u8, 0usize, 0usize)
+                        } else {
+                            let mut pk = 0u8;
+                            let mut tot: u64 = 0;
+                            let mut hot = 0usize;
+                            let mut ovf = 0usize;
+                            for v in 1..=255usize {
+                                let cnt = hist[v];
+                                if cnt > 0 {
+                                    pk = v as u8;
+                                    tot += (v as u64) * (cnt as u64);
+                                    if v >= 85 {
+                                        hot += cnt;
+                                    }
+                                    if v > 100 {
+                                        ovf += cnt;
+                                    }
+                                }
+                            }
+                            let target = ((non_zero * 95 + 99) / 100).max(1);
+                            let mut acc = 0usize;
+                            let mut p95_v = pk;
+                            for v in 1..=255usize {
+                                acc += hist[v];
+                                if acc >= target {
+                                    p95_v = v as u8;
+                                    break;
+                                }
+                            }
+                            let mn = ((tot as f64) / (non_zero as f64) * 10.0).round() / 10.0;
+                            (pk, mn, p95_v, hot, ovf)
+                        };
+
+                        // 2. Peak-preserving Max-pool L0 overview
+                        let mut ov = vec![0u8; ov_cols * ov_rows];
+                        for oy in 0..ov_rows {
+                            let y0 = (oy * rows) / ov_rows;
+                            let y1 = (((oy + 1) * rows) / ov_rows).max(y0 + 1).min(rows);
+                            let dst_row = oy * ov_cols;
+                            for ox in 0..ov_cols {
+                                let x0 = (ox * cols) / ov_cols;
+                                let x1 = (((ox + 1) * cols) / ov_cols).max(x0 + 1).min(cols);
+                                let mut mx = 0u8;
+                                for sy in y0..y1 {
+                                    let srow = sy * cols;
+                                    for sx in x0..x1 {
+                                        let v = grid[srow + sx];
+                                        if v > mx {
+                                            mx = v;
+                                        }
+                                    }
+                                }
+                                ov[dst_row + ox] = mx;
+                            }
+                        }
+                        let ov_comp = encode_u8_rect_delta_zlib(&ov, ov_cols, 0, 0, ov_cols, ov_rows, compress_level)?;
+
+                        // 3. Non-empty L1 spatial tiles (512x512)
+                        let tile_coords: Vec<(usize, usize)> = (0..n_ty)
+                            .flat_map(|ty| (0..n_tx).map(move |tx| (tx, ty)))
+                            .collect();
+                        let tiles: Result<Vec<Option<TileOut>>, String> = tile_coords
+                            .par_iter()
+                            .map(|&(tx, ty)| {
+                                let x0 = tx * ts;
+                                let y0 = ty * ts;
+                                let tw = (cols - x0).min(ts);
+                                let th = (rows - y0).min(ts);
+                                let mut any_nz = false;
+                                'scan: for ly in 0..th {
+                                    let srow = (y0 + ly) * cols + x0;
+                                    for lx in 0..tw {
+                                        if grid[srow + lx] != 0 {
+                                            any_nz = true;
+                                            break 'scan;
+                                        }
+                                    }
+                                }
+                                if !any_nz {
+                                    return Ok(None);
+                                }
+                                let comp = encode_u8_rect_delta_zlib(grid, cols, x0, y0, tw, th, compress_level)?;
+                                Ok(Some((tx, ty, tw, th, comp)))
+                            })
+                            .collect();
+                        let non_empty_tiles: Vec<TileOut> = tiles?.into_iter().flatten().collect();
+                        Ok((ov_comp, peak, mean, p95, hotspot, overflow, non_empty_tiles))
+                    })
+                    .collect()
+            })
+        })
+        .map_err(PyValueError::new_err)?;
+
+    let out = PyList::empty(py);
+    for (ov_comp, peak, mean, p95, hotspot, overflow, tiles) in res {
+        let py_tiles = PyList::empty(py);
+        for (tx, ty, tw, th, tcomp) in tiles {
+            py_tiles.append((tx, ty, tw, th, PyBytes::new(py, &tcomp).unbind()))?;
+        }
+        out.append((
+            PyBytes::new(py, &ov_comp).unbind(),
+            peak,
+            mean,
+            p95,
+            hotspot,
+            overflow,
+            py_tiles.unbind(),
+        ))?;
+    }
+    Ok(out.unbind())
+}
+
 /// Parallel Rust PMK (`DAFPPMK1`) block encoder.
 /// Input per block: `(parents: Vec<Vec<u8>>, parent_ids_le: Vec<u8>, leaves: Vec<Vec<u8>>, xs_le: Vec<u8>, ys_le: Vec<u8>, sids_le: Vec<u8>, kinds: Vec<u8>)`
 #[pyfunction]

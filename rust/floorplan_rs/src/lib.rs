@@ -65,6 +65,7 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Routing / PMK / Pin / DAAP1 encoders
     m.add_function(wrap_pyfunction!(pack_encoders::encode_routing_layers_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_encoders::encode_routing_tiles_rs, m)?)?;
     m.add_function(wrap_pyfunction!(pack_encoders::encode_pmk_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(pack_encoders::encode_pin_templates_rs, m)?)?;
     m.add_function(wrap_pyfunction!(pack_encoders::encode_front_coded_uvar_rs, m)?)?;

@@ -4,8 +4,9 @@ SECURITY CONTRACT (see docs/floorplan/STD_CELL_PLACEMENT_VIEW.md):
 - Per std-cell stores ONLY quantized bbox position inside spatial chunk, exact DBU size index,
   hierarchy node id (upper hierarchy instance path up to `hier_depth`), in v2+ a 2-bit functional
   kind tag (`0=std`, `1=ff`, `2=lat`) packed into the top 2 bits of `u16 size_idx` (`size_idx & 0x3FFF`),
-  and in v3 an anonymous `u8 attr` byte (low 4 bits = Vth class code 0..8, high 4 bits = drive strength
-  bucket code 0..4) plus optional zoom-out square-pixel Vth raster (`vt_raster`).
+  and in v3 an anonymous `u8 attr` byte (low 4 bits = Vth class code 0..8, bits 4..6 = drive strength
+  bucket code 0..4, bit 7 = clock-cell flag) plus optional adaptive square-pixel Vth/Drive rasters
+  (`vt_raster`, `drive_raster`, up to 2048px long side on large dies).
 - NEVER stores foundry std-cell master names, PDK fingerprints, nets, routing, vias, PG, or pins.
 - Index JSON is strictly validated with Pydantic `extra="forbid"`.
 - Every artifact (index or data part) is strictly <= 3.5 MiB so both `di_design_artifact` and the
@@ -49,7 +50,9 @@ ARTIFACT_TYPE_PART = 2
 CELL_PACK_SIZE_MASK = 0x3FFF  # 14-bit size_idx in v2/v3 (max 16,383 unique cell sizes)
 CELL_PACK_KIND_SHIFT = 14  # top 2 bits in v2/v3 u16 size_idx: 0=std, 1=ff, 2=lat
 CELL_PACK_VT_MASK = 0x0F  # low 4 bits in v3 u8 attr: 0=other, 1=lvt, 2=rvt, 3=hvt, 4=slvt, 5..8=*_llp
-CELL_PACK_DRIVE_SHIFT = 4  # high 4 bits in v3 u8 attr: 0=unknown, 1=sub1x, 2=d1_d3, 3=d4_d7, 4=d8_plus
+CELL_PACK_DRIVE_SHIFT = 4  # bits 4..6 in v3 u8 attr: 0=unknown, 1=sub1x, 2=d1_d3, 3=d4_d7, 4=d8_plus
+CELL_PACK_DRIVE_MASK = 0x07
+CELL_PACK_CLOCK_BIT = 0x80  # bit 7 in v3 u8 attr: 1=clock cell (CTS/clock buffer/ICG), 0=logic/other
 
 MAX_CELL_PACK_ARTIFACT_BYTES = 3_670_016  # 3.5 MiB
 MAX_CELL_PACK_BODY_BYTES = MAX_CELL_PACK_ARTIFACT_BYTES - CELL_PACK_HEADER_SIZE
@@ -64,6 +67,7 @@ MAX_HIER_DEPTH = 8
 MAX_NODE_DEPTH = 16
 COVERAGE_LONG_SIDE = 1024
 VT_RASTER_LONG_SIDE = 512
+ATTR_RASTER_MAX_LONG_SIDE = 2048
 
 VtRasterChannelName = Literal[
     "lvt",
@@ -88,12 +92,63 @@ VT_RASTER_CHANNEL_ORDER: tuple[tuple[VtRasterChannelName, int], ...] = (
     ("other", 0),
 )
 
+DriveRasterChannelName = Literal[
+    "sub1x",
+    "d1_d3",
+    "d4_d7",
+    "d8_plus",
+    "clk_d4_d7",
+    "clk_d8_plus",
+    "clk_other",
+    "other",
+]
+# Canonical drive raster channel order (idx 0..7):
+#   0=sub1x(drv=1), 1=d1_d3(drv=2), 2=d4_d7(drv=3), 3=d8_plus(drv=4),
+#   4=clk_d4_d7(drv=3 & clk), 5=clk_d8_plus(drv=4 & clk), 6=clk_other(drv in {1,2} & clk), 7=other(drv=0)
+DRIVE_RASTER_CHANNEL_ORDER: tuple[DriveRasterChannelName, ...] = (
+    "sub1x",
+    "d1_d3",
+    "d4_d7",
+    "d8_plus",
+    "clk_d4_d7",
+    "clk_d8_plus",
+    "clk_other",
+    "other",
+)
+
+
+def compute_attr_raster_dims(
+    die_bbox_dbu: tuple[int, int, int, int],
+    dbu: int,
+) -> tuple[int, int]:
+    """Compute aspect-ratio-matched square-pixel Vth/Drive raster dimensions targeting <= ~5.0 um/px.
+
+    - <= 2,560 um long side -> 512px (<= 5.0 um/px; keeps small blocks compact)
+    - <= 5,120 um long side -> 1024px (<= 5.0 um/px)
+    -  > 5,120 um long side -> 2048px (e.g. 7500x10000 um -> 1536x2048 = 4.88 um/px)
+    """
+    x0, y0, x1, y1 = die_bbox_dbu
+    die_w_dbu = max(x1 - x0, 1)
+    die_h_dbu = max(y1 - y0, 1)
+    long_um = max(die_w_dbu, die_h_dbu) / max(1, int(dbu))
+    if long_um <= 2560.0:
+        long_side = VT_RASTER_LONG_SIDE
+    elif long_um <= 5120.0:
+        long_side = 1024
+    else:
+        long_side = ATTR_RASTER_MAX_LONG_SIDE
+    if die_w_dbu >= die_h_dbu:
+        return (long_side, max(1, int(round(long_side * (die_h_dbu / die_w_dbu)))))
+    return (max(1, int(round(long_side * (die_w_dbu / die_h_dbu)))), long_side)
+
 
 def pack_cell_attr(vt_code: int, drv_packed: int = 0) -> int:
-    """Pack anonymous Vth code (`0..8`) and drive strength bucket (`0..4`) into one `u8` v3 attribute byte."""
-    drv_cls = int(drv_packed) & 3
-    drive_nibble = 4 if (drv_cls == 3 and (int(drv_packed) & 4)) else drv_cls
-    return ((drive_nibble & 0x0F) << CELL_PACK_DRIVE_SHIFT) | (int(vt_code) & CELL_PACK_VT_MASK)
+    """Pack anonymous Vth code (`0..8`), drive bucket (`0..4`), and clock flag (`bit 7`) into one `u8` v3 attr byte."""
+    drv_i = int(drv_packed)
+    drv_cls = drv_i & 3
+    drive_code = 4 if (drv_cls == 3 and (drv_i & 4)) else drv_cls
+    clk_bit = CELL_PACK_CLOCK_BIT if (drv_i & 8) else 0
+    return clk_bit | ((drive_code & CELL_PACK_DRIVE_MASK) << CELL_PACK_DRIVE_SHIFT) | (int(vt_code) & CELL_PACK_VT_MASK)
 
 _CELL_FRAME_SPEC = PackFrameSpec(
     magic=CELL_PACK_MAGIC,
@@ -142,6 +197,15 @@ class CellPackVtRaster(BaseModel):
     blocks: list[tuple[int, int, int, int, int, int, int, int]] = Field(default_factory=list)
 
 
+class CellPackDriveRaster(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    raster: tuple[int, int]
+    pixel_um: float = Field(gt=0)
+    channels: list[DriveRasterChannelName] = Field(default_factory=list, max_length=8)
+    # [channel_idx, part_no, offset, length, bx, by, bw, bh]
+    blocks: list[tuple[int, int, int, int, int, int, int, int]] = Field(default_factory=list)
+
+
 class CellPackPartRef(BaseModel):
     model_config = ConfigDict(extra="forbid")
     part_no: int = Field(ge=0, le=65_535)
@@ -177,6 +241,7 @@ class CellPackIndex(BaseModel):
     nodes: list[CellPackNode] = Field(default_factory=list, max_length=MAX_HIER_NODES + 1)
     coverage: CellPackCoverage
     vt_raster: CellPackVtRaster | None = None
+    drive_raster: CellPackDriveRaster | None = None
     # [node_id, cx, cy, part_no, offset, length, cell_count]
     chunks: list[tuple[int, int, int, int, int, int, int]] = Field(default_factory=list)
     parts: list[CellPackPartRef] = Field(default_factory=list)
@@ -233,8 +298,8 @@ class CellPackIndex(BaseModel):
 
         if self.vt_raster is not None:
             vw, vh = self.vt_raster.raster
-            if not (1 <= vw <= 1024 and 1 <= vh <= 1024):
-                raise ValueError("vt_raster.raster dimensions must be within 1..1024.")
+            if not (1 <= vw <= ATTR_RASTER_MAX_LONG_SIDE and 1 <= vh <= ATTR_RASTER_MAX_LONG_SIDE):
+                raise ValueError(f"vt_raster.raster dimensions must be within 1..{ATTR_RASTER_MAX_LONG_SIDE}.")
             if len(set(self.vt_raster.channels)) != len(self.vt_raster.channels):
                 raise ValueError("vt_raster.channels contains duplicate entries.")
             n_ch = len(self.vt_raster.channels)
@@ -248,6 +313,24 @@ class CellPackIndex(BaseModel):
                     raise ValueError(f"vt_raster block slice [{off}:{off + length}] out of bounds for part {pno}.")
                 if bx < 0 or by < 0 or bw <= 0 or bh <= 0 or bx + bw > vw or by + bh > vh:
                     raise ValueError(f"vt_raster block bbox ({bx},{by},{bw},{bh}) out of raster ({vw},{vh}).")
+
+        if self.drive_raster is not None:
+            dw_r, dh_r = self.drive_raster.raster
+            if not (1 <= dw_r <= ATTR_RASTER_MAX_LONG_SIDE and 1 <= dh_r <= ATTR_RASTER_MAX_LONG_SIDE):
+                raise ValueError(f"drive_raster.raster dimensions must be within 1..{ATTR_RASTER_MAX_LONG_SIDE}.")
+            if len(set(self.drive_raster.channels)) != len(self.drive_raster.channels):
+                raise ValueError("drive_raster.channels contains duplicate entries.")
+            n_dch = len(self.drive_raster.channels)
+            for blk in self.drive_raster.blocks:
+                cidx, pno, off, length, bx, by, bw, bh = blk
+                if not (0 <= cidx < n_dch):
+                    raise ValueError(f"drive_raster block references invalid channel index {cidx}.")
+                if pno not in part_body_limits:
+                    raise ValueError(f"drive_raster block references invalid part_no {pno}.")
+                if off < 0 or length <= 0 or off + length > part_body_limits[pno]:
+                    raise ValueError(f"drive_raster block slice [{off}:{off + length}] out of bounds for part {pno}.")
+                if bx < 0 or by < 0 or bw <= 0 or bh <= 0 or bx + bw > dw_r or by + bh > dh_r:
+                    raise ValueError(f"drive_raster block bbox ({bx},{by},{bw},{bh}) out of raster ({dw_r},{dh_r}).")
 
         for ch in self.chunks:
             nid, cx, cy, pno, off, length, cnt = ch
@@ -640,6 +723,124 @@ def _compute_vt_raster_blocks_py(
     return out_blocks
 
 
+def _compute_drive_raster_blocks_py(
+    chunks_by_key: dict[tuple[int, int, int], tuple[array, array, array]],
+    attrs_by_key: dict[tuple[int, int, int], bytearray],
+    *,
+    die_bbox_dbu: tuple[int, int, int, int],
+    chunk_span_dbu: tuple[int, int],
+    pos_quantum_dbu: int,
+    size_table_dbu: list[tuple[int, int]],
+    drive_raster: tuple[int, int],
+    compress_level: int = 6,
+    has_cell_kinds: bool = True,
+) -> list[tuple[DriveRasterChannelName, int, int, int, int, bytes]]:
+    """Python fallback computing cropped square-physical-pixel Drive strength raster blocks."""
+    dw_r, dh_r = drive_raster
+    x0, y0, x1, y1 = die_bbox_dbu
+    die_w = max(x1 - x0, 1)
+    die_h = max(y1 - y0, 1)
+    pix_w = die_w / dw_r
+    pix_h = die_h / dh_r
+    inv_pix_w = dw_r / die_w
+    inv_pix_h = dh_r / die_h
+    pix_area = max(pix_w * pix_h, 1.0)
+    size_area_ratio = [(w * h) / pix_area for w, h in size_table_dbu]
+    span_x, span_y = chunk_span_dbu
+    q = pos_quantum_dbu
+    sid_mask = CELL_PACK_SIZE_MASK if has_cell_kinds else 0xFFFF
+
+    bufs = [array("f", [0.0]) * (dw_r * dh_r) for _ in range(8)]
+    touched_by_ch: list[list[int]] = [[] for _ in range(8)]
+    bounds = [[dw_r, -1, dh_r, -1] for _ in range(8)]
+
+    def _accum_chan(ch_idx: int, lx: float, ly: float, w_dbu: int, h_dbu: int, sid: int) -> None:
+        buf = bufs[ch_idx]
+        tlist = touched_by_ch[ch_idx]
+        bnd = bounds[ch_idx]
+        if w_dbu <= pix_w and h_dbu <= pix_h:
+            px = max(0, min(dw_r - 1, int((lx + (w_dbu >> 1)) * inv_pix_w)))
+            py = max(0, min(dh_r - 1, int((ly + (h_dbu >> 1)) * inv_pix_h)))
+            pidx = py * dw_r + px
+            prev = buf[pidx]
+            if prev == 0.0:
+                tlist.append(pidx)
+            buf[pidx] = prev + size_area_ratio[sid]
+            if px < bnd[0]: bnd[0] = px
+            if px > bnd[1]: bnd[1] = px
+            if py < bnd[2]: bnd[2] = py
+            if py > bnd[3]: bnd[3] = py
+        else:
+            rx = lx + w_dbu
+            ty = ly + h_dbu
+            px0 = max(0, min(dw_r - 1, int(lx * inv_pix_w)))
+            px1 = max(0, min(dw_r - 1, int(rx * inv_pix_w)))
+            py0 = max(0, min(dh_r - 1, int(ly * inv_pix_h)))
+            py1 = max(0, min(dh_r - 1, int(ty * inv_pix_h)))
+            for py in range(py0, py1 + 1):
+                py_lo = py * pix_h
+                oy = min(ty, py_lo + pix_h) - max(ly, py_lo)
+                if oy <= 0.0:
+                    continue
+                row_off = py * dw_r
+                for px in range(px0, px1 + 1):
+                    px_lo = px * pix_w
+                    ox = min(rx, px_lo + pix_w) - max(lx, px_lo)
+                    if ox > 0.0:
+                        pidx = row_off + px
+                        prev = buf[pidx]
+                        if prev == 0.0:
+                            tlist.append(pidx)
+                        buf[pidx] = prev + (ox * oy) / pix_area
+            if px0 < bnd[0]: bnd[0] = px0
+            if px1 > bnd[1]: bnd[1] = px1
+            if py0 < bnd[2]: bnd[2] = py0
+            if py1 > bnd[3]: bnd[3] = py1
+
+    for key, (xs, ys, sids) in chunks_by_key.items():
+        attrs = attrs_by_key.get(key)
+        if attrs is None or len(attrs) != len(xs):
+            continue
+        _, cx, cy = key
+        base_x = cx * span_x
+        base_y = cy * span_y
+        for xq, yq, sid_raw, attr in zip(xs, ys, sids, attrs):
+            drv = (attr >> CELL_PACK_DRIVE_SHIFT) & CELL_PACK_DRIVE_MASK
+            is_clk = (attr & CELL_PACK_CLOCK_BIT) != 0
+            sid = sid_raw & sid_mask
+            w_dbu, h_dbu = size_table_dbu[sid]
+            lx = float(base_x + xq * q)
+            ly = float(base_y + yq * q)
+            primary = (drv - 1) if (1 <= drv <= 4) else 7
+            _accum_chan(primary, lx, ly, w_dbu, h_dbu, sid)
+            if is_clk and 1 <= drv <= 4:
+                clk_ch = 4 if drv == 3 else (5 if drv == 4 else 6)
+                _accum_chan(clk_ch, lx, ly, w_dbu, h_dbu, sid)
+
+    # Require at least one classified Drive channel (0..3 -> sub1x..d8_plus) before emitting drive_raster
+    if not any(bounds[c][1] >= bounds[c][0] for c in range(4)):
+        return []
+
+    out_blocks: list[tuple[DriveRasterChannelName, int, int, int, int, bytes]] = []
+    for ch_idx, ch_name in enumerate(DRIVE_RASTER_CHANNEL_ORDER):
+        min_px, max_px, min_py, max_py = bounds[ch_idx]
+        if max_px < min_px or max_py < min_py:
+            continue
+        bw = max_px - min_px + 1
+        bh = max_py - min_py + 1
+        raw_out = bytearray(bw * bh)
+        buf = bufs[ch_idx]
+        for pidx in touched_by_ch[ch_idx]:
+            val = buf[pidx]
+            if val > 0.0:
+                py = pidx // dw_r
+                px = pidx - py * dw_r
+                iv = int(round(val * 255.0))
+                raw_out[(py - min_py) * bw + (px - min_px)] = 255 if iv > 255 else (1 if iv < 1 else iv)
+        out_blocks.append((ch_name, min_px, min_py, bw, bh, compress_zlib_deterministic(bytes(raw_out), compress_level)))
+    return out_blocks
+
+
 _FORK_CELL_PACK_CTX: dict[str, Any] = {}
 
 
@@ -749,14 +950,11 @@ def build_cell_pack_artifacts(
     if die_w_dbu >= die_h_dbu:
         rw = COVERAGE_LONG_SIDE
         rh = max(1, int(round(COVERAGE_LONG_SIDE * (die_h_dbu / die_w_dbu))))
-        vw = VT_RASTER_LONG_SIDE
-        vh = max(1, int(round(VT_RASTER_LONG_SIDE * (die_h_dbu / die_w_dbu))))
     else:
         rh = COVERAGE_LONG_SIDE
         rw = max(1, int(round(COVERAGE_LONG_SIDE * (die_w_dbu / die_h_dbu))))
-        vh = VT_RASTER_LONG_SIDE
-        vw = max(1, int(round(VT_RASTER_LONG_SIDE * (die_w_dbu / die_h_dbu))))
     raster = (rw, rh)
+    vw, vh = compute_attr_raster_dims(die_bbox_dbu, dbu)
     vt_raster_dims = (vw, vh)
     pix_w_dbu = die_w_dbu / rw
     pix_h_dbu = die_h_dbu / rh
@@ -776,9 +974,10 @@ def build_cell_pack_artifacts(
     node_path_by_id = {nd.id: nd.path for nd in nodes}
     # Collect `(group_key, block_key, comp_bytes)` + metadata, then pack into ECO-stable CDC CAS parts
     pending_blocks: list[tuple[str, str, bytes]] = []
-    # kind_tag: 0 = chunk, 1 = coverage, 2 = vt_raster
+    # kind_tag: 0 = chunk, 1 = coverage, 2 = vt_raster, 3 = drive_raster
     pending_meta: list[tuple[int, int, int, int, int, tuple[int, int, int, int]]] = []
     vt_channels: list[VtRasterChannelName] = []
+    drive_channels: list[DriveRasterChannelName] = []
 
     def _stage_vt(ch_name: VtRasterChannelName, bx: int, by: int, bw: int, bh: int, cbytes: bytes) -> None:
         if len(cbytes) > MAX_CELL_PACK_BODY_BYTES:
@@ -791,6 +990,18 @@ def build_cell_pack_artifacts(
         vt_channels.append(ch_name)
         pending_blocks.append(("__vt_raster__", f"vt:{ch_name}", cbytes))
         pending_meta.append((2, ch_idx, 0, 0, 0, (bx, by, bw, bh)))
+
+    def _stage_drive(ch_name: DriveRasterChannelName, bx: int, by: int, bw: int, bh: int, cbytes: bytes) -> None:
+        if len(cbytes) > MAX_CELL_PACK_BODY_BYTES:
+            raise DomainError(
+                f"Single cell pack Drive raster block ({len(cbytes)} bytes) exceeds 3.5 MiB part body limit.",
+                code="file_too_large",
+                status_code=413,
+            )
+        ch_idx = len(drive_channels)
+        drive_channels.append(ch_name)
+        pending_blocks.append(("__drive_raster__", f"drv:{ch_name}", cbytes))
+        pending_meta.append((3, ch_idx, 0, 0, 0, (bx, by, bw, bh)))
 
     def _stage_cov(nd_id: int, bx: int, by: int, bw: int, bh: int, cbytes: bytes) -> None:
         if len(cbytes) > MAX_CELL_PACK_BODY_BYTES:
@@ -816,6 +1027,7 @@ def build_cell_pack_artifacts(
 
     cov_blocks: list[tuple[int, int, int, int, int, int, int, int]] = []
     vt_blocks: list[tuple[int, int, int, int, int, int, int, int]] = []
+    drive_blocks: list[tuple[int, int, int, int, int, int, int, int]] = []
     chunk_entries: list[tuple[int, int, int, int, int, int, int]] = []
     total_cells = 0
     total_area_um2 = 0.0
@@ -862,22 +1074,52 @@ def build_cell_pack_artifacts(
                 rs_attrs.append(nd_attrs_in)
 
         if effective_has_attrs:
-            rs_outs, rs_vt_blks = rs_mod.encode_cell_pack_rs(
-                rs_inputs,
-                die_bbox_dbu,
-                chunk_span_dbu,
-                pos_quantum_dbu,
-                size_table_dbu,
-                size_area_ratio,
-                raster,
-                compress_level,
-                effective_has_kinds,
-                eff_workers,
-                rs_attrs,
-                vt_raster_dims,
-            )
+            try:
+                rs_outs, rs_vt_blks, rs_drv_blks = rs_mod.encode_cell_pack_rs(
+                    rs_inputs,
+                    die_bbox_dbu,
+                    chunk_span_dbu,
+                    pos_quantum_dbu,
+                    size_table_dbu,
+                    size_area_ratio,
+                    raster,
+                    compress_level,
+                    effective_has_kinds,
+                    eff_workers,
+                    rs_attrs,
+                    vt_raster_dims,
+                    vt_raster_dims,
+                )
+            except TypeError:
+                rs_outs, rs_vt_blks = rs_mod.encode_cell_pack_rs(
+                    rs_inputs,
+                    die_bbox_dbu,
+                    chunk_span_dbu,
+                    pos_quantum_dbu,
+                    size_table_dbu,
+                    size_area_ratio,
+                    raster,
+                    compress_level,
+                    effective_has_kinds,
+                    eff_workers,
+                    rs_attrs,
+                    vt_raster_dims,
+                )
+                rs_drv_blks = _compute_drive_raster_blocks_py(
+                    chunks_by_key,
+                    attrs_by_key,  # type: ignore[arg-type]
+                    die_bbox_dbu=die_bbox_dbu,
+                    chunk_span_dbu=chunk_span_dbu,
+                    pos_quantum_dbu=pos_quantum_dbu,
+                    size_table_dbu=size_table_dbu,
+                    drive_raster=vt_raster_dims,
+                    compress_level=compress_level,
+                    has_cell_kinds=effective_has_kinds,
+                )
             for ch_name, bx, by, bw, bh, cbytes in rs_vt_blks:
                 _stage_vt(ch_name, bx, by, bw, bh, cbytes)
+            for ch_name, bx, by, bw, bh, cbytes in rs_drv_blks:
+                _stage_drive(ch_name, bx, by, bw, bh, cbytes)
         else:
             rs_outs = rs_mod.encode_cell_pack_rs(
                 rs_inputs,
@@ -913,6 +1155,18 @@ def build_cell_pack_artifacts(
                 has_cell_kinds=effective_has_kinds,
             ):
                 _stage_vt(ch_name, bx, by, bw, bh, cbytes)
+            for ch_name, bx, by, bw, bh, cbytes in _compute_drive_raster_blocks_py(
+                chunks_by_key,
+                attrs_by_key,
+                die_bbox_dbu=die_bbox_dbu,
+                chunk_span_dbu=chunk_span_dbu,
+                pos_quantum_dbu=pos_quantum_dbu,
+                size_table_dbu=size_table_dbu,
+                drive_raster=vt_raster_dims,
+                compress_level=compress_level,
+                has_cell_kinds=effective_has_kinds,
+            ):
+                _stage_drive(ch_name, bx, by, bw, bh, cbytes)
 
         can_fork = (
             eff_workers >= 2
@@ -1031,7 +1285,9 @@ def build_cell_pack_artifacts(
         max_parts=4096,
     )
     for (kind_tag, idx_id, cx, cy, cnt, (bx, by, bw, bh)), (pno, off, blen) in zip(pending_meta, locs):
-        if kind_tag == 2:
+        if kind_tag == 3:
+            drive_blocks.append((idx_id, pno, off, blen, bx, by, bw, bh))
+        elif kind_tag == 2:
             vt_blocks.append((idx_id, pno, off, blen, bx, by, bw, bh))
         elif kind_tag == 1:
             cov_blocks.append((idx_id, pno, off, blen, bx, by, bw, bh))
@@ -1049,6 +1305,11 @@ def build_cell_pack_artifacts(
     vt_raster_obj = (
         CellPackVtRaster(raster=vt_raster_dims, pixel_um=vt_pixel_um, channels=vt_channels, blocks=vt_blocks)
         if vt_channels
+        else None
+    )
+    drive_raster_obj = (
+        CellPackDriveRaster(raster=vt_raster_dims, pixel_um=vt_pixel_um, channels=drive_channels, blocks=drive_blocks)
+        if drive_channels
         else None
     )
     bytes_per_cell_raw = 7 if fmt_version >= 3 else 6
@@ -1070,6 +1331,7 @@ def build_cell_pack_artifacts(
         nodes=nodes,
         coverage=CellPackCoverage(raster=raster, pixel_um=pixel_um, blocks=cov_blocks),
         vt_raster=vt_raster_obj,
+        drive_raster=drive_raster_obj,
         chunks=chunk_entries,
         parts=part_refs,
         totals=CellPackTotals(
@@ -1151,6 +1413,17 @@ def assemble_cell_pack_from_rust(
         if isinstance(rs_vr, dict) and rs_vr.get("channels")
         else None
     )
+    rs_dr = rs_cp.get("drive_raster")
+    drive_raster_obj = (
+        CellPackDriveRaster(
+            raster=(int(rs_dr["raster"][0]), int(rs_dr["raster"][1])),
+            pixel_um=float(rs_dr["pixel_um"]),
+            channels=[str(c) for c in rs_dr["channels"]],  # type: ignore[misc]
+            blocks=[tuple(int(v) for v in b) for b in rs_dr["blocks"]],  # type: ignore[misc]
+        )
+        if isinstance(rs_dr, dict) and rs_dr.get("channels")
+        else None
+    )
     index = CellPackIndex(
         format=CELL_PACK_FORMAT,
         format_version=fmt_ver,
@@ -1173,6 +1446,7 @@ def assemble_cell_pack_from_rust(
             blocks=[tuple(int(v) for v in b) for b in rs_cp["cov_blocks"]],  # type: ignore[misc]
         ),
         vt_raster=vt_raster_obj,
+        drive_raster=drive_raster_obj,
         chunks=[tuple(int(v) for v in ch) for ch in rs_cp["chunks"]],  # type: ignore[misc]
         parts=part_refs,
         totals=CellPackTotals(
