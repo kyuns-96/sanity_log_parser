@@ -365,10 +365,10 @@ def create_workbench_router(authorized_actor, authenticated=None):
     @router.get(report_path + "/groups/{group_id}/anatomy")
     def group_anatomy_view(block_id: ID, version_id: ID, report_id: ID, group_id: ID,
                            expected_revision: Annotated[int, Query(ge=1)],
-                           event_id: UUID | None = None, scope=Depends(workspace)):
+                           event_id: UUID | None = None, snippets: bool = True, scope=Depends(workspace)):
         return WorkspacePipelineStore(scope.db, ws=scope.ws).group_anatomy(
             scope.user_id, block_id, version_id, report_id, group_id,
-            expected_revision=expected_revision, event_id=str(event_id) if event_id else None,
+            expected_revision=expected_revision, event_id=str(event_id) if event_id else None, snippets=snippets,
         )
 
     @router.post(report_path + "/clustering/quick-triage")

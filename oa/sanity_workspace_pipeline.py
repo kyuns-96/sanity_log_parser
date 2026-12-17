@@ -4,6 +4,9 @@ The mutable head owns a task; only a fully validated partition becomes an
 immutable classification event. No company SDK or cross-bridge transport runs
 here. Corporate mode remains explicitly unavailable.
 """
+from collections import OrderedDict
+import threading
+
 from common.sanity_clustering import check
 from common.sanity_ai_knowledge import shared_case_views
 from common.sanity_common import ReviewError, digest
@@ -18,6 +21,12 @@ from oa.sanity_workspace_clustering import (
 from oa.sanity_workspace_sources import hydrate, records_page as source_records_page
 
 ACTIVE = ("PENDING", "RUNNING", "FAILED", "STALE")
+# Group anatomy is deterministic for (report source, classification event, group): reviewers revisit
+# and pre-fetch groups, so keep recent results instead of re-reading the whole source per click.
+# Bounded per process (~20 KB per entry without SDC snippets); access is still checked per request.
+_ANATOMY_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_ANATOMY_LOCK = threading.Lock()
+_ANATOMY_MAX = 512
 CHUNK_SIZE = 500
 
 
@@ -376,10 +385,28 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             matched.append(record["id"])
         return matched
 
-    def group_anatomy(self, user_id, block_id, version_id, report_id, group_id, *, expected_revision, event_id=None):
-        """Return deterministic homogeneity, facets, outlier samples, and matched SDC snippets for one group."""
+    def group_anatomy(self, user_id, block_id, version_id, report_id, group_id, *, expected_revision, event_id=None,
+                      snippets=True):
+        """Return deterministic homogeneity, facets, outlier samples, and (optionally) matched SDC snippets.
+
+        ``snippets=False`` skips the full preserved-source scan; the workbench asks for snippets only
+        when their tab is opened.
+        """
         from common.sanity_group_anatomy import analyze_group_anatomy
         from oa.sanity_preserved_text import stream_preserved_evidence
+
+        # Cheap header-only context: authorization, revision and source identity without hydrating logs.
+        light = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
+        key = None
+        if light["report"].get("source_storage") == "PARTS_V2":
+            light_event = self.selected_event(light, expected_revision, event_id)
+            check(light_event is not None and any(g["id"] == group_id for g in light_event["groups"]), "NOT_FOUND")
+            key = (report_id, light["source_sha256"], light_event["id"], group_id, bool(snippets))
+            with _ANATOMY_LOCK:
+                cached = _ANATOMY_CACHE.get(key)
+                if cached is not None:
+                    _ANATOMY_CACHE.move_to_end(key)
+                    return cached
 
         context = self.context(user_id, block_id, version_id, report_id)
         event = self.selected_event(context, expected_revision, event_id)
@@ -395,7 +422,7 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
 
         preserved_evidence = []
         try:
-            preserved_evidence = [
+            preserved_evidence = [] if not snippets else [
                 {"source_id": item["source_id"], "segments": _safe_stream(item["segments"])}
                 for item in stream_preserved_evidence(self.db, context["report"])
             ]
@@ -404,12 +431,20 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         anatomy = analyze_group_anatomy(
             group_records, context["report"], preserved_evidence=preserved_evidence,
         )
-        return {
+        result = {
             "group_id": group_id,
             "label": group["label"],
             "cluster_revision": event["revision"],
             **anatomy,
+            "snippets_included": bool(snippets),
         }
+        if key is not None and key[2] == event["id"]:
+            with _ANATOMY_LOCK:
+                _ANATOMY_CACHE[key] = result
+                _ANATOMY_CACHE.move_to_end(key)
+                while len(_ANATOMY_CACHE) > _ANATOMY_MAX:
+                    _ANATOMY_CACHE.popitem(last=False)
+        return result
 
     def history_page(self, user_id, block_id, version_id, report_id, *, offset=0, limit=25, removed=False):
         self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)

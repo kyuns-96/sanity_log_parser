@@ -119,7 +119,7 @@ export type GroupAnatomy = {
   varying_fields: { key: string; distinct_count: number; overflow?: boolean; samples: string[] }[];
   facets: { hierarchy: GroupAnatomyFacet[]; code: GroupAnatomyFacet[]; mode: GroupAnatomyFacet[]; severity: GroupAnatomyFacet[]; pattern: GroupAnatomyFacet[] };
   outlier_samples: GroupAnatomySample[];
-  preserved_snippets: GroupAnatomySnippet[];
+  preserved_snippets: GroupAnatomySnippet[]; snippets_included?: boolean;
 }
 export type WorkspaceReport = { submission_id?: string; submitted_at?: string; analysis_created_at?: string; is_current?: boolean; preserved_sources?: PreservedSource[]; evaluation_mode?: 'none'; not_evaluated_count?: number; id: string; item_id?: string; project_id: string; block_id: string; version_id: string; eco: string | null; family: string; rule: string; check_status: string; parse_status: string; parser: string; raw_report?: string | null; record_count: number; records?: WorkspaceRecord[]; blockers: string[]; analysis_ready: boolean; source_storage?: 'PARTS_V2'; delivery_ready?: boolean; delivery_blockers?: string[]; human_review?: { conclusion: string; actor: WorkspaceUser; at: string; revision: number; reusable: boolean } | null; group_review_summary?: PipelineSummary | null; review_state?: ReviewState; source?: { mode?: string } }
 export type WorkspaceItemGroup = { item_id: string; total: number; record_count?: number; counts: Record<string, number>; parse_counts: Record<string, number>; families: string[]; state_counts?: Partial<Record<ReviewState, number>>; outcome?: GroupOutcome }
