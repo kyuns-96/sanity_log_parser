@@ -283,8 +283,11 @@ def validate_clustering_advice(value, context, cases, *, require_rationales=Fals
           and len(set(refs)) == len(refs) and set(refs) <= {case["id"] for case in cases}, "INVALID_ADVICE")
     check(len(refs) <= 100, "CASE_LIMIT")
     records = evidence(context)
-    from common.sanity_rule_groups import enforce
-    groups = enforce(partition(value["groups"], records, diagnostics=require_rationales), records, context['report'])
+    from common.sanity_rule_groups import enforce, split_modes
+    groups, split_rationales = split_modes(partition(value["groups"], records, diagnostics=require_rationales),
+                                           value.get("group_rationales"), records)
+    groups = enforce(groups, records, context['report'])
     if "group_rationales" in value:
+        value = {**value, "group_rationales": split_rationales}
         rationale.validate_group_rationales(value["group_rationales"], groups, cases, refs, diagnostics=require_rationales)
     return {**value, "groups": groups}
