@@ -207,6 +207,8 @@ interface FloorplanInspectorProps {
   onInstanceUtilOptionsChange?: (patch: Partial<InstanceUtilOptions>) => void
   selectedInstanceClusterId?: number | null
   onSelectInstanceCluster?: (clusterId: number | null) => void
+  showInstanceTerritory?: boolean
+  onShowInstanceTerritoryChange?: (show: boolean) => void
   showInstanceOutliers?: boolean
   onShowInstanceOutliersChange?: (show: boolean) => void
   onFocusUtilBbox?: (bbox: [number, number, number, number]) => void
@@ -461,7 +463,9 @@ export function FloorplanInspector({
   onInstanceUtilOptionsChange,
   selectedInstanceClusterId = null,
   onSelectInstanceCluster,
-  showInstanceOutliers = true,
+  showInstanceTerritory = false,
+  onShowInstanceTerritoryChange,
+  showInstanceOutliers = false,
   onShowInstanceOutliersChange,
   onFocusUtilBbox,
   onFocusUtilPoint,
@@ -521,6 +525,7 @@ export function FloorplanInspector({
   const [cellSearchResult, setCellSearchResult] = useState<CellNameSearchResult | null>(null)
   const [cellSearchNonce, setCellSearchNonce] = useState(0)
   const [pmkQuery, setPmkQuery] = useState('')
+  const [macroListOpen, setMacroListOpen] = useState(false)
   const [blkCardOpen, setBlkCardOpen] = useState(false)
 
   useEffect(() => {
@@ -1513,81 +1518,6 @@ export function FloorplanInspector({
             </section>
           )}
 
-          {/* Unified Hard Macro List (Available in BOTH TOP and Sub-block) */}
-          <section className="fp-card">
-            <div className="fp-card-head">
-              <h4>전체 Hard Macro 목록 ({filteredMacros.length}/{liveSandbox?.effectiveMacros.length || 0})</h4>
-              {liveSandbox && liveSandbox.changedCount > 0 && (
-                <span className="fp-pill is-ok">변경 {liveSandbox.changedCount}개</span>
-              )}
-            </div>
-            <div className="fp-macro-filter-bar">
-              <div className="fp-layer-chips">
-                <button
-                  type="button"
-                  className={`fp-chip-toggle${macroKindFilter === 'all' ? ' is-on' : ''}`}
-                  onClick={() => setMacroKindFilter('all')}
-                >
-                  전체
-                </button>
-                {presentKinds.map(k => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`fp-chip-toggle${macroKindFilter === k ? ' is-on' : ''}`}
-                    onClick={() => setMacroKindFilter(k)}
-                  >
-                    {KIND_LABELS[k]}
-                  </button>
-                ))}
-                {(liveSandbox?.changedCount || 0) > 0 && (
-                  <button
-                    type="button"
-                    className={`fp-chip-toggle${macroKindFilter === 'changed' ? ' is-on' : ''}`}
-                    onClick={() => setMacroKindFilter('changed')}
-                  >
-                    변경됨 Δ
-                  </button>
-                )}
-              </div>
-              <input
-                type="text"
-                className="fp-macro-search"
-                placeholder="Hard Macro 이름 / 마스터 검색…"
-                value={macroQuery}
-                onChange={e => setMacroQuery(e.target.value)}
-              />
-            </div>
-
-            <div className="fp-compact-list">
-              {filteredMacros.map(m => (
-                <button
-                  key={m.inst_name}
-                  type="button"
-                  className={`fp-list-row fp-macro-list-row${selectedInst === m.inst_name ? ' is-selected' : ''}`}
-                  title={`${m.inst_name}\nMaster: ${m.master}\n좌표: (${m.llx}, ${m.lly}) µm · ${m.orient}`}
-                  onClick={() => onSelectInst(m.inst_name)}
-                >
-                  <span className="fp-macro-row-top">
-                    <span className={`fp-kind-tag kind-${m.kind}`}>{KIND_LABELS[m.kind]}</span>
-                    <HierPathText path={m.inst_name} />
-                    {(m.locked || m.changed) && (
-                      <span className="fp-macro-row-flags">
-                        {m.locked && <small title="잠금">🔒</small>}
-                        {m.changed && <span className="fp-delta-mark">Δ</span>}
-                      </span>
-                    )}
-                  </span>
-                  <span className="fp-macro-row-sub">
-                    <small className="fp-macro-row-master">{m.master}</small>
-                    <code className="fp-coord-val">({m.llx}, {m.lly}) · {m.orient}</code>
-                  </span>
-                </button>
-              ))}
-              {!filteredMacros.length && <small className="text-muted">조건에 맞는 Hard Macro가 없습니다.</small>}
-            </div>
-          </section>
-
           {(() => {
             const hasPmk = Boolean(scene && pmkPackSummary && pmkPackSummary.cell_count > 0 && onPmkViewChange)
             if (isTop && !hasPmk) return null
@@ -1646,7 +1576,18 @@ export function FloorplanInspector({
                             전체 색칠
                           </button>
                         )}
-                        {moduleLayers.length > 0 && <button type="button" className="fp-link-btn" onClick={onClearModuleLayers}>모두 해제</button>}
+                        {moduleLayers.length > 0 && (
+                          <button
+                            type="button"
+                            className="fp-link-btn"
+                            onClick={() => {
+                              onClearModuleLayers()
+                              onInspectInstanceUtil?.(null)
+                            }}
+                          >
+                            모두 해제
+                          </button>
+                        )}
                       </>
                     ) : (
                       <>
@@ -1773,7 +1714,13 @@ export function FloorplanInspector({
                                   type="button"
                                   aria-pressed={Boolean(layer)}
                                   className="fp-tree-btn"
-                                  onClick={() => onToggleModuleLayer(t.node.path)}
+                                  onClick={() => {
+                                    onToggleModuleLayer(t.node.path)
+                                    if (onInspectInstanceUtil) {
+                                      if (!layer) onInspectInstanceUtil(t.node.path)
+                                      else if (instanceUtilPath === t.node.path) onInspectInstanceUtil(null)
+                                    }
+                                  }}
                                   title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)})`}
                                 >
                                   <span className="fp-mod-name">
@@ -1825,7 +1772,13 @@ export function FloorplanInspector({
                             aria-pressed={Boolean(layer)}
                             className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
                             style={layer ? { borderColor: layer.color } : undefined}
-                            onClick={() => onToggleModuleLayer(mr.hier_path)}
+                            onClick={() => {
+                              onToggleModuleLayer(mr.hier_path)
+                              if (onInspectInstanceUtil) {
+                                if (!layer) onInspectInstanceUtil(mr.hier_path)
+                                else if (instanceUtilPath === mr.hier_path) onInspectInstanceUtil(null)
+                              }
+                            }}
                             title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — ${layer ? '도면에서 숨기기' : '도면에 표시'}`}
                           >
                             <span className="fp-macro-row-top">
@@ -1862,6 +1815,8 @@ export function FloorplanInspector({
                     onOptionsChange={onInstanceUtilOptionsChange}
                     selectedClusterId={selectedInstanceClusterId}
                     onSelectCluster={id => onSelectInstanceCluster?.(id)}
+                    showTerritory={showInstanceTerritory}
+                    onShowTerritoryChange={show => onShowInstanceTerritoryChange?.(show)}
                     showOutliers={showInstanceOutliers}
                     onShowOutliersChange={show => onShowInstanceOutliersChange?.(show)}
                     onFocusBbox={bbox => onFocusUtilBbox?.(bbox)}
@@ -1971,6 +1926,96 @@ export function FloorplanInspector({
               </section>
             )
           })()}
+
+          {/* Collapsible Hard Macro List placed below Instance Physical Location (collapsed by default) */}
+          <section className="fp-card fp-blk-card is-collapsible" aria-label="전체 Hard Macro 목록">
+            <button
+              type="button"
+              className="fp-blk-collapse-toggle"
+              aria-expanded={macroListOpen}
+              onClick={() => setMacroListOpen(prev => !prev)}
+            >
+              <span className="fp-blk-collapse-title">
+                {macroListOpen
+                  ? <ChevronDown size={13} aria-hidden="true" />
+                  : <ChevronRight size={13} aria-hidden="true" />}
+                <span>전체 Hard Macro 목록 ({filteredMacros.length}/{liveSandbox?.effectiveMacros.length || 0})</span>
+              </span>
+              {liveSandbox && liveSandbox.changedCount > 0 && (
+                <span className="fp-pill is-ok">변경 {liveSandbox.changedCount}개</span>
+              )}
+            </button>
+
+            {macroListOpen && (
+              <div className="fp-blk-collapse-body">
+                <div className="fp-macro-filter-bar">
+                  <div className="fp-layer-chips">
+                    <button
+                      type="button"
+                      className={`fp-chip-toggle${macroKindFilter === 'all' ? ' is-on' : ''}`}
+                      onClick={() => setMacroKindFilter('all')}
+                    >
+                      전체
+                    </button>
+                    {presentKinds.map(k => (
+                      <button
+                        key={k}
+                        type="button"
+                        className={`fp-chip-toggle${macroKindFilter === k ? ' is-on' : ''}`}
+                        onClick={() => setMacroKindFilter(k)}
+                      >
+                        {KIND_LABELS[k]}
+                      </button>
+                    ))}
+                    {(liveSandbox?.changedCount || 0) > 0 && (
+                      <button
+                        type="button"
+                        className={`fp-chip-toggle${macroKindFilter === 'changed' ? ' is-on' : ''}`}
+                        onClick={() => setMacroKindFilter('changed')}
+                      >
+                        변경됨 Δ
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    className="fp-macro-search"
+                    placeholder="Hard Macro 이름 / 마스터 검색…"
+                    value={macroQuery}
+                    onChange={e => setMacroQuery(e.target.value)}
+                  />
+                </div>
+
+                <div className="fp-compact-list">
+                  {filteredMacros.map(m => (
+                    <button
+                      key={m.inst_name}
+                      type="button"
+                      className={`fp-list-row fp-macro-list-row${selectedInst === m.inst_name ? ' is-selected' : ''}`}
+                      title={`${m.inst_name}\nMaster: ${m.master}\n좌표: (${m.llx}, ${m.lly}) µm · ${m.orient}`}
+                      onClick={() => onSelectInst(m.inst_name)}
+                    >
+                      <span className="fp-macro-row-top">
+                        <span className={`fp-kind-tag kind-${m.kind}`}>{KIND_LABELS[m.kind]}</span>
+                        <HierPathText path={m.inst_name} />
+                        {(m.locked || m.changed) && (
+                          <span className="fp-macro-row-flags">
+                            {m.locked && <small title="잠금">🔒</small>}
+                            {m.changed && <span className="fp-delta-mark">Δ</span>}
+                          </span>
+                        )}
+                      </span>
+                      <span className="fp-macro-row-sub">
+                        <small className="fp-macro-row-master">{m.master}</small>
+                        <code className="fp-coord-val">({m.llx}, {m.lly}) · {m.orient}</code>
+                      </span>
+                    </button>
+                  ))}
+                  {!filteredMacros.length && <small className="text-muted">조건에 맞는 Hard Macro가 없습니다.</small>}
+                </div>
+              </div>
+            )}
+          </section>
 
           {!isTop && cellNamePackStore && (
             <section className="fp-card">

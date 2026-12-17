@@ -106,6 +106,7 @@ export interface UseFloorplanCommandHostParams {
   instanceUtilPath?: string | null
   instanceUtilOptions?: InstanceUtilOptions
   instanceUtilResult?: InstanceStdUtilResult | null
+  showInstanceTerritory?: boolean
   showInstanceOutliers?: boolean
   showUserBoundViolations: boolean
   selectedUserBoundId: string | null
@@ -156,6 +157,7 @@ export interface UseFloorplanCommandHostParams {
   onInspectInstanceUtil?: (path: string | null) => void
   onInstanceUtilOptionsChange?: (patch: Partial<InstanceUtilOptions>) => void
   setSelectedInstanceClusterId?: (clusterId: number | null) => void
+  setShowInstanceTerritory?: (show: boolean) => void
   setShowInstanceOutliers?: (show: boolean) => void
   setSelectedUserBoundId: import("react").Dispatch<import("react").SetStateAction<string | null>>
   setShowUserBoundViolations: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -292,6 +294,7 @@ export function useFloorplanCommandHost({
   instanceUtilPath,
   instanceUtilOptions,
   instanceUtilResult,
+  showInstanceTerritory,
   showInstanceOutliers,
   showUserBoundViolations,
   selectedUserBoundId,
@@ -342,6 +345,7 @@ export function useFloorplanCommandHost({
   onInspectInstanceUtil,
   onInstanceUtilOptionsChange,
   setSelectedInstanceClusterId,
+  setShowInstanceTerritory,
   setShowInstanceOutliers,
   setSelectedUserBoundId,
   setShowUserBoundViolations,
@@ -506,6 +510,7 @@ export function useFloorplanCommandHost({
     instanceUtilPath,
     instanceUtilOptions,
     instanceUtilResult,
+    showInstanceTerritory,
     showInstanceOutliers,
     showUserBoundViolations,
     selectedUserBoundId,
@@ -591,6 +596,7 @@ export function useFloorplanCommandHost({
     setInstanceUtilPath: onInspectInstanceUtil,
     setInstanceUtilOptions: onInstanceUtilOptionsChange,
     setSelectedInstanceClusterId,
+    setShowInstanceTerritory,
     setShowInstanceOutliers,
     setSelectedUserBoundId,
     setShowUserBoundViolations,

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronDown, ChevronRight, Crosshair, Eye, EyeOff, Gauge, Pin, SlidersHorizontal, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Crosshair, Gauge, Pin, SlidersHorizontal, X } from 'lucide-react'
 import {
   utilSeverityTone,
   type InstanceStdUtilResult,
@@ -14,6 +14,8 @@ export interface InstanceUtilPanelProps {
   onOptionsChange: (patch: Partial<InstanceUtilOptions>) => void
   selectedClusterId: number | null
   onSelectCluster: (clusterId: number | null) => void
+  showTerritory: boolean
+  onShowTerritoryChange: (show: boolean) => void
   showOutliers: boolean
   onShowOutliersChange: (show: boolean) => void
   onFocusBbox: (bbox: [number, number, number, number]) => void
@@ -42,6 +44,8 @@ export function InstanceUtilPanel({
   onOptionsChange,
   selectedClusterId,
   onSelectCluster,
+  showTerritory,
+  onShowTerritoryChange,
   showOutliers,
   onShowOutliersChange,
   onFocusBbox,
@@ -57,6 +61,12 @@ export function InstanceUtilPanel({
   const otherBarPct = s.effectiveOtherUtilPct !== null ? Math.min(100 - selfBarPct, s.effectiveOtherUtilPct) : 0
   const freeBarPct = Math.max(0, 100 - selfBarPct - otherBarPct)
   const modeShortLabel = options.territoryMode === 'bbox' ? '사각 박스' : '실제 윤곽'
+  const advSummary = [
+    `구역 ${result.clusters.length}`,
+    ...(result.outliers.length > 0 ? [`이탈 ${result.outliers.length}`] : []),
+    modeShortLabel,
+    `${options.mergeRadiusUm}µm`,
+  ].join(' · ')
 
   return (
     <div className="fp-inst-util-panel" data-testid="instance-util-panel">
@@ -99,7 +109,7 @@ export function InstanceUtilPanel({
         <div className="fp-inst-util-loading">셀 배치 데이터 불러오는 중…</div>
       )}
 
-      {/* Main KPI Card: Total STD Util = Self + Other */}
+      {/* Main KPI Card: Effective STD Util = Self + Other */}
       <div className="fp-inst-util-kpi">
         <div className={`fp-inst-util-kpi-main is-${tone}`}>
           <span><UtilTermTip termKey="effective">Effective STD Util</UtilTermTip></span>
@@ -129,193 +139,214 @@ export function InstanceUtilPanel({
         <span title="이 인스턴스 소속 STD 셀 면적">자체 STD <b>{fmtArea(s.selfStdAreaUm2)}</b></span>
       </div>
 
-      {/* Collapsible Compact Advanced Territory & Clustering Options */}
+      {/* Collapsible Compact Advanced Settings (Canvas Overlays + Calculation Options + Outliers + Cluster Breakdown) */}
       <div className={`fp-inst-util-adv${advancedOpen ? ' is-open' : ''}`}>
         <button
           type="button"
           className="fp-inst-util-adv-toggle"
           aria-expanded={advancedOpen}
           onClick={() => setAdvancedOpen(v => !v)}
-          title="구역 경계 모양·그룹 묶기 거리·떨어진 셀 제외 기준 조정"
+          title="도면 점선/이탈 마커 표시, 경계 계산 옵션, 떨어진 셀 및 구역별 상세 펼치기"
         >
           <span className="fp-inst-util-adv-left">
             {advancedOpen ? <ChevronDown size={10} aria-hidden="true" /> : <ChevronRight size={10} aria-hidden="true" />}
             <SlidersHorizontal size={10} aria-hidden="true" />
             <span>고급 설정</span>
           </span>
-          <span className="fp-inst-util-adv-summary">
-            {modeShortLabel} · {options.mergeRadiusUm}µm · &lt;{options.outlierMaxSharePct}%
-          </span>
+          <span className="fp-inst-util-adv-summary">{advSummary}</span>
         </button>
 
         {advancedOpen && (
-          <div className="fp-inst-util-controls">
-            <div className="fp-inst-util-ctrl-row">
-              <span className="fp-inst-util-ctrl-lbl" title="인스턴스 영역의 경계를 계산하는 모양">경계 모양</span>
-              <div className="fp-seg is-tiny" role="group" aria-label="인스턴스 영역 경계 모양">
+          <div className="fp-inst-util-adv-body">
+            <div className="fp-inst-util-controls">
+              {/* Canvas Overlay Visibility Toggles (both OFF by default) */}
+              <div className="fp-inst-util-ctrl-row">
+                <span className="fp-inst-util-ctrl-lbl" title="도면 위 보조 오버레이 표시 여부 (기본 꺼짐)">도면 표시</span>
+                <div className="fp-inst-util-chips" role="group" aria-label="도면 표시 옵션">
+                  <button
+                    type="button"
+                    className={`fp-mini-chip${showTerritory ? ' is-on' : ''}`}
+                    aria-pressed={showTerritory}
+                    title="도면에 인스턴스 구역 점선 경계와 배지 표시"
+                    onClick={() => onShowTerritoryChange(!showTerritory)}
+                  >
+                    영역 점선
+                  </button>
+                  <button
+                    type="button"
+                    className={`fp-mini-chip${showOutliers && !options.includeOutliers ? ' is-on' : ''}`}
+                    aria-pressed={showOutliers && !options.includeOutliers}
+                    disabled={options.includeOutliers || result.outliers.length === 0}
+                    title={
+                      result.outliers.length === 0
+                        ? '제외된 떨어진 셀이 없습니다'
+                        : options.includeOutliers
+                          ? '떨어진 셀이 계산에 포함되어 있어 별도 마커가 없습니다'
+                          : '도면에 계산에서 제외된 떨어진 셀 위치(주황 X) 마커 표시'
+                    }
+                    onClick={() => onShowOutliersChange(!showOutliers)}
+                  >
+                    떨어진 셀 X
+                  </button>
+                </div>
+              </div>
+
+              <div className="fp-inst-util-ctrl-row">
+                <span className="fp-inst-util-ctrl-lbl" title="인스턴스 영역의 경계를 계산하는 모양">경계 모양</span>
+                <div className="fp-seg is-tiny" role="group" aria-label="인스턴스 영역 경계 모양">
+                  <button
+                    type="button"
+                    aria-pressed={options.territoryMode === 'tight'}
+                    title="셀이 실제 배치된 모양(L자·채널 등)에 맞춰 경계 측정"
+                    onClick={() => onOptionsChange({ territoryMode: 'tight' })}
+                  >
+                    실제 윤곽
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={options.territoryMode === 'bbox'}
+                    title="각 구역을 감싸는 사각형(BBox) 기준 측정 (Macro·Hard Blockage 제외)"
+                    onClick={() => onOptionsChange({ territoryMode: 'bbox' })}
+                  >
+                    사각 박스
+                  </button>
+                </div>
+              </div>
+
+              <div className="fp-inst-util-ctrl-row">
+                <span className="fp-inst-util-ctrl-lbl" title="가까운 셀 사이의 틈을 메워 같은 구역으로 묶는 거리 (클수록 합치고 작을수록 분리)">그룹 묶기</span>
+                <div className="fp-inst-util-chips" role="group" aria-label="그룹 묶기 거리">
+                  {RADIUS_PRESETS.map(r => (
+                    <button
+                      key={r}
+                      type="button"
+                      className={`fp-mini-chip${options.mergeRadiusUm === r ? ' is-on' : ''}`}
+                      aria-pressed={options.mergeRadiusUm === r}
+                      onClick={() => onOptionsChange({ mergeRadiusUm: r })}
+                    >
+                      {r}µm
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="fp-inst-util-ctrl-row">
+                <span className="fp-inst-util-ctrl-lbl" title="전체 대비 이 비율 미만인 소량 이탈 셀을 계산에서 자동 제외">떨어진 셀 제외</span>
+                <div className="fp-inst-util-chips" role="group" aria-label="떨어진 셀 제외 기준">
+                  {OUTLIER_SHARE_PRESETS.map(pct => (
+                    <button
+                      key={pct}
+                      type="button"
+                      className={`fp-mini-chip${options.outlierMaxSharePct === pct ? ' is-on' : ''}`}
+                      aria-pressed={options.outlierMaxSharePct === pct}
+                      onClick={() => onOptionsChange({ outlierMaxSharePct: pct })}
+                    >
+                      &lt;{pct}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Outlier status banner & expandable list */}
+            {result.outliers.length > 0 && (
+              <div className="fp-inst-util-outlier-bar">
                 <button
                   type="button"
-                  aria-pressed={options.territoryMode === 'tight'}
-                  title="셀이 실제 배치된 모양(L자·채널 등)에 맞춰 경계 측정"
-                  onClick={() => onOptionsChange({ territoryMode: 'tight' })}
+                  className="fp-inst-util-outlier-summary"
+                  onClick={() => setOutliersExpanded(v => !v)}
                 >
-                  실제 윤곽
+                  {outliersExpanded ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+                  <span>
+                    떨어진 셀 {result.outliers.length}곳 (~{result.outlierCellCount.toLocaleString()} cells · {result.outlierSharePct.toFixed(1)}%)
+                  </span>
                 </button>
-                <button
-                  type="button"
-                  aria-pressed={options.territoryMode === 'bbox'}
-                  title="각 구역을 감싸는 사각형(BBox) 기준 측정 (Macro·Hard Blockage 제외)"
-                  onClick={() => onOptionsChange({ territoryMode: 'bbox' })}
-                >
-                  사각 박스
-                </button>
-              </div>
-            </div>
-
-            <div className="fp-inst-util-ctrl-row">
-              <span className="fp-inst-util-ctrl-lbl" title="가까운 셀 사이의 틈을 메워 같은 구역으로 묶는 거리 (클수록 합치고 작을수록 분리)">그룹 묶기</span>
-              <div className="fp-inst-util-chips" role="group" aria-label="그룹 묶기 거리">
-                {RADIUS_PRESETS.map(r => (
+                <div className="fp-inst-util-outlier-btns">
                   <button
-                    key={r}
                     type="button"
-                    className={`fp-mini-chip${options.mergeRadiusUm === r ? ' is-on' : ''}`}
-                    aria-pressed={options.mergeRadiusUm === r}
-                    onClick={() => onOptionsChange({ mergeRadiusUm: r })}
+                    className={`fp-mini-chip${options.includeOutliers ? ' is-on' : ''}`}
+                    aria-pressed={options.includeOutliers}
+                    title={options.includeOutliers ? '클릭하면 떨어진 셀을 계산에서 다시 제외' : '클릭하면 떨어진 셀도 메인 Util 계산에 포함'}
+                    onClick={() => onOptionsChange({ includeOutliers: !options.includeOutliers })}
                   >
-                    {r}µm
+                    계산에 포함
                   </button>
-                ))}
+                </div>
               </div>
-            </div>
-
-            <div className="fp-inst-util-ctrl-row">
-              <span className="fp-inst-util-ctrl-lbl" title="전체 대비 이 비율 미만인 소량 이탈 셀을 계산에서 자동 제외">떨어진 셀 제외</span>
-              <div className="fp-inst-util-chips" role="group" aria-label="떨어진 셀 제외 기준">
-                {OUTLIER_SHARE_PRESETS.map(pct => (
-                  <button
-                    key={pct}
-                    type="button"
-                    className={`fp-mini-chip${options.outlierMaxSharePct === pct ? ' is-on' : ''}`}
-                    aria-pressed={options.outlierMaxSharePct === pct}
-                    onClick={() => onOptionsChange({ outlierMaxSharePct: pct })}
-                  >
-                    &lt;{pct}%
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Outlier status banner */}
-      {result.outliers.length > 0 && (
-        <div className="fp-inst-util-outlier-bar">
-          <button
-            type="button"
-            className="fp-inst-util-outlier-summary"
-            onClick={() => setOutliersExpanded(v => !v)}
-          >
-            {outliersExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-            <span>
-              떨어진 셀 {result.outliers.length}곳 (~{result.outlierCellCount.toLocaleString()} cells · {result.outlierSharePct.toFixed(1)}%)
-            </span>
-          </button>
-          <div className="fp-inst-util-outlier-btns">
-            <button
-              type="button"
-              className={`fp-mini-chip${options.includeOutliers ? ' is-on' : ''}`}
-              aria-pressed={options.includeOutliers}
-              title={options.includeOutliers ? '클릭하면 떨어진 셀을 계산에서 다시 제외' : '클릭하면 떨어진 셀도 메인 Util 계산에 포함'}
-              onClick={() => onOptionsChange({ includeOutliers: !options.includeOutliers })}
-            >
-              계산에 포함
-            </button>
-            {!options.includeOutliers && (
-              <button
-                type="button"
-                className="fp-icon-btn"
-                title={showOutliers ? '도면에서 떨어진 셀 마커 숨기기' : '도면에 떨어진 셀 마커 표시'}
-                aria-label={showOutliers ? '떨어진 셀 마커 숨기기' : '떨어진 셀 마커 표시'}
-                onClick={() => onShowOutliersChange(!showOutliers)}
-              >
-                {showOutliers ? <Eye size={11} /> : <EyeOff size={11} />}
-              </button>
             )}
-          </div>
-        </div>
-      )}
 
-      {outliersExpanded && result.outliers.length > 0 && (
-        <div className="fp-inst-util-outlier-list">
-          {result.outliers.slice(0, 12).map(out => (
-            <button
-              key={out.id}
-              type="button"
-              className="fp-inst-util-outlier-item"
-              title="클릭하여 떨어진 셀 위치로 확대"
-              onClick={() => onFocusPoint(out.centroid[0], out.centroid[1])}
-            >
-              <span>이탈 #{out.id}</span>
-              <span>~{out.estimatedSelfCells} cells ({out.sharePct.toFixed(2)}%)</span>
-              <code>({Math.round(out.centroid[0])}, {Math.round(out.centroid[1])})</code>
-            </button>
-          ))}
-          {result.outliers.length > 12 && (
-            <small className="text-muted">외 {result.outliers.length - 12}곳 더 있음</small>
-          )}
-        </div>
-      )}
+            {outliersExpanded && result.outliers.length > 0 && (
+              <div className="fp-inst-util-outlier-list">
+                {result.outliers.slice(0, 12).map(out => (
+                  <button
+                    key={out.id}
+                    type="button"
+                    className="fp-inst-util-outlier-item"
+                    title="클릭하여 떨어진 셀 위치로 확대"
+                    onClick={() => onFocusPoint(out.centroid[0], out.centroid[1])}
+                  >
+                    <span>이탈 #{out.id}</span>
+                    <span>~{out.estimatedSelfCells} cells ({out.sharePct.toFixed(2)}%)</span>
+                    <code>({Math.round(out.centroid[0])}, {Math.round(out.centroid[1])})</code>
+                  </button>
+                ))}
+                {result.outliers.length > 12 && (
+                  <small className="text-muted">외 {result.outliers.length - 12}곳 더 있음</small>
+                )}
+              </div>
+            )}
 
-      {/* Valid Multi-Cluster Breakdown */}
-      <div className="fp-inst-util-clusters">
-        <div className="fp-inst-util-clusters-head">
-          <span title={result.clusters.length > 1 ? '멀리 떨어진 구역은 억지로 합치지 않고 각각 계산한 뒤 배치가능 면적 가중 합산' : undefined}>
-            {result.clusters.length > 1 ? `분산 구역 ${result.clusters.length}개` : '배치 구역 1개'}
-          </span>
-        </div>
-        {result.clusters.slice(0, 12).map(cl => {
-          const isSel = selectedClusterId === cl.clusterId
-          const clTone = utilSeverityTone(cl.effectiveTotalUtilPct)
-          return (
-            <div
-              key={cl.clusterId}
-              className={`fp-inst-util-cluster-row${isSel ? ' is-selected' : ''}`}
-            >
-              <button
-                type="button"
-                className="fp-inst-util-cluster-main"
-                onClick={() => {
-                  onSelectCluster(isSel ? null : cl.clusterId)
-                  onFocusBbox(cl.bbox)
-                }}
-                title={`구역 #${cl.rank} 위치로 확대 (${Math.round(cl.bbox[2] - cl.bbox[0])}×${Math.round(cl.bbox[3] - cl.bbox[1])} µm)`}
-              >
-                <span className="fp-inst-cl-rank">
-                  <b>#{cl.rank}</b>
-                  <small>{cl.sharePct.toFixed(1)}%</small>
+            {/* Valid Multi-Cluster Breakdown */}
+            <div className="fp-inst-util-clusters">
+              <div className="fp-inst-util-clusters-head">
+                <span title={result.clusters.length > 1 ? '멀리 떨어진 구역은 억지로 합치지 않고 각각 계산한 뒤 배치가능 면적 가중 합산' : undefined}>
+                  {result.clusters.length > 1 ? `분산 구역 ${result.clusters.length}개` : '배치 구역 1개'}
                 </span>
-                <span className={`fp-inst-cl-util is-${clTone}`}>
-                  STD <b>{fmtPct(cl.effectiveTotalUtilPct)}</b>
-                  <small>자체 {fmtPct(cl.effectiveSelfUtilPct)}</small>
-                </span>
-                <span className="fp-inst-cl-area">{fmtArea(cl.placeableAreaUm2)}</span>
-              </button>
-              <button
-                type="button"
-                className="fp-icon-btn"
-                title="이 구역 경계를 측정 영역으로 고정해 다른 구역과 비교"
-                aria-label={`구역 #${cl.rank} 측정 영역으로 고정`}
-                onClick={() => onPinClusterAsProbe(cl, result.name)}
-              >
-                <Pin size={11} />
-              </button>
+              </div>
+              {result.clusters.slice(0, 12).map(cl => {
+                const isSel = selectedClusterId === cl.clusterId
+                const clTone = utilSeverityTone(cl.effectiveTotalUtilPct)
+                return (
+                  <div
+                    key={cl.clusterId}
+                    className={`fp-inst-util-cluster-row${isSel ? ' is-selected' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className="fp-inst-util-cluster-main"
+                      onClick={() => {
+                        onSelectCluster(isSel ? null : cl.clusterId)
+                        onFocusBbox(cl.bbox)
+                      }}
+                      title={`구역 #${cl.rank} 위치로 확대 (${Math.round(cl.bbox[2] - cl.bbox[0])}×${Math.round(cl.bbox[3] - cl.bbox[1])} µm)`}
+                    >
+                      <span className="fp-inst-cl-rank">
+                        <b>#{cl.rank}</b>
+                        <small>{cl.sharePct.toFixed(1)}%</small>
+                      </span>
+                      <span className={`fp-inst-cl-util is-${clTone}`}>
+                        STD <b>{fmtPct(cl.effectiveTotalUtilPct)}</b>
+                        <small>자체 {fmtPct(cl.effectiveSelfUtilPct)}</small>
+                      </span>
+                      <span className="fp-inst-cl-area">{fmtArea(cl.placeableAreaUm2)}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fp-icon-btn"
+                      title="이 구역 경계를 측정 영역으로 고정해 다른 구역과 비교"
+                      aria-label={`구역 #${cl.rank} 측정 영역으로 고정`}
+                      onClick={() => onPinClusterAsProbe(cl, result.name)}
+                    >
+                      <Pin size={11} />
+                    </button>
+                  </div>
+                )
+              })}
+              {result.clusters.length > 12 && (
+                <small className="text-muted">외 소형 구역 {result.clusters.length - 12}개</small>
+              )}
             </div>
-          )
-        })}
-        {result.clusters.length > 12 && (
-          <small className="text-muted">외 소형 구역 {result.clusters.length - 12}개</small>
+          </div>
         )}
       </div>
     </div>

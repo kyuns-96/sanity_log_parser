@@ -113,6 +113,7 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "outlier_max_share_pct": "outlierMaxSharePct",
     "outlier_max_cells": "outlierMaxCells",
     "include_outliers": "includeOutliers",
+    "show_territory": "showTerritory",
     "show_outliers": "showOutliers",
     "focus_cluster": "focusCluster",
     "edge_index": "edgeIndex",

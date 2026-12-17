@@ -61,7 +61,8 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
     selectedUtilProbeId: host.selectedUtilProbeId ?? null,
     instanceUtilPath: host.instanceUtilPath ?? null,
     ...(host.instanceUtilOptions ? { instanceUtilOptions: { ...host.instanceUtilOptions } } : {}),
-    showInstanceOutliers: host.showInstanceOutliers ?? true,
+    showInstanceTerritory: host.showInstanceTerritory ?? false,
+    showInstanceOutliers: host.showInstanceOutliers ?? false,
     ahbSramList: (host.ahbSramList || []).map(a => ({ ...a })),
     datapaths: (host.datapaths || []).map(d => ({
       ...d,
@@ -161,6 +162,7 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
   if (snap.selectedUtilProbeId !== undefined) host.setSelectedUtilProbeId?.(snap.selectedUtilProbeId)
   if (snap.instanceUtilPath !== undefined) host.setInstanceUtilPath?.(snap.instanceUtilPath)
   if (snap.instanceUtilOptions) host.setInstanceUtilOptions?.(snap.instanceUtilOptions)
+  if (snap.showInstanceTerritory !== undefined) host.setShowInstanceTerritory?.(snap.showInstanceTerritory)
   if (snap.showInstanceOutliers !== undefined) host.setShowInstanceOutliers?.(snap.showInstanceOutliers)
   host.setAhbSramList?.(snap.ahbSramList)
   host.setDatapaths?.(snap.datapaths)

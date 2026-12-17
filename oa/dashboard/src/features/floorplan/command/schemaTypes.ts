@@ -332,6 +332,7 @@ export type FloorplanAction =
       outlierMaxSharePct?: number
       outlierMaxCells?: number
       includeOutliers?: boolean
+      showTerritory?: boolean
       showOutliers?: boolean
       focusCluster?: number
     }

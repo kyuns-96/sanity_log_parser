@@ -205,6 +205,7 @@ interface FloorplanCanvasProps {
   instanceUtilColor?: string
   selectedInstanceClusterId?: number | null
   onSelectInstanceCluster?: (clusterId: number | null) => void
+  showInstanceTerritory?: boolean
   showInstanceOutliers?: boolean
   selectedUserBoundId?: string | null
   onSelectUserBound?: (id: string | null) => void
@@ -355,7 +356,8 @@ export function FloorplanCanvas({
   instanceUtilColor,
   selectedInstanceClusterId = null,
   onSelectInstanceCluster,
-  showInstanceOutliers = true,
+  showInstanceTerritory = false,
+  showInstanceOutliers = false,
   selectedUserBoundId = null,
   onSelectUserBound,
   showUserBoundViolations = false,
@@ -3866,6 +3868,7 @@ export function FloorplanCanvas({
           instanceUtilColor={instanceUtilColor}
           selectedInstanceClusterId={selectedInstanceClusterId}
           onSelectInstanceCluster={onSelectInstanceCluster}
+          showInstanceTerritory={showInstanceTerritory}
           showInstanceOutliers={showInstanceOutliers}
           spaceRef={spaceRef}
           onSelectUserBound={onSelectUserBound}

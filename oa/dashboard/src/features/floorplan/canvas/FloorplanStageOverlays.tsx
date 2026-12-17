@@ -133,6 +133,7 @@ export interface FloorplanStageOverlaysProps {
   instanceUtilColor?: string
   selectedInstanceClusterId?: number | null
   onSelectInstanceCluster?: (clusterId: number | null) => void
+  showInstanceTerritory?: boolean
   showInstanceOutliers?: boolean
   spaceRef: import("react").RefObject<boolean>
   onSelectUserBound: ((id: string | null) => void) | undefined
@@ -487,7 +488,8 @@ export function FloorplanStageOverlays({
   instanceUtilColor,
   selectedInstanceClusterId = null,
   onSelectInstanceCluster,
-  showInstanceOutliers = true,
+  showInstanceTerritory = false,
+  showInstanceOutliers = false,
   spaceRef,
   onSelectUserBound,
   clientToUm,
@@ -915,6 +917,7 @@ export function FloorplanStageOverlays({
           instanceUtilColor={instanceUtilColor}
           selectedInstanceClusterId={selectedInstanceClusterId}
           onSelectInstanceCluster={onSelectInstanceCluster}
+          showInstanceTerritory={showInstanceTerritory}
           showInstanceOutliers={showInstanceOutliers}
           tool={tool}
           isOffscreenCapture={isOffscreenCapture}

@@ -1022,6 +1022,9 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         inc = _coerce_bool(raw.get("includeOutliers"))
         if inc is not None:
             out["includeOutliers"] = inc
+        st = _coerce_bool(raw.get("showTerritory"))
+        if st is not None:
+            out["showTerritory"] = st
         so = _coerce_bool(raw.get("showOutliers"))
         if so is not None:
             out["showOutliers"] = so

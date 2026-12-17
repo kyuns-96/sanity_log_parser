@@ -143,6 +143,7 @@ export interface UtilProbeOverlayProps {
   instanceUtilColor?: string
   selectedInstanceClusterId?: number | null
   onSelectInstanceCluster?: (clusterId: number | null) => void
+  showInstanceTerritory?: boolean
   showInstanceOutliers?: boolean
   tool: CanvasTool
   isOffscreenCapture: boolean
@@ -213,7 +214,8 @@ export function UtilProbeOverlay({
   instanceUtilColor = '#0284c7',
   selectedInstanceClusterId,
   onSelectInstanceCluster,
-  showInstanceOutliers = true,
+  showInstanceTerritory = false,
+  showInstanceOutliers = false,
   tool,
   isOffscreenCapture,
   isDarkTheme,
@@ -297,8 +299,13 @@ export function UtilProbeOverlay({
         : utilProbeResults.get(activeProbe.id) ?? null)
     : null
 
-  const hasInstanceClusters = Boolean(instanceUtilResult && instanceUtilResult.clusters.length > 0)
-  const hasInstanceOutliers = Boolean(showInstanceOutliers && instanceUtilResult && instanceUtilResult.outliers.length > 0)
+  const hasInstanceClusters = Boolean(showInstanceTerritory && instanceUtilResult && instanceUtilResult.clusters.length > 0)
+  const hasInstanceOutliers = Boolean(
+    showInstanceOutliers
+    && instanceUtilResult
+    && !instanceUtilResult.options.includeOutliers
+    && instanceUtilResult.outliers.length > 0,
+  )
   const hasAnySvg =
     visibleProbes.length > 0
     || Boolean(utilRectDraft)
@@ -417,10 +424,10 @@ export function UtilProbeOverlay({
         className="fp-util-overlay-svg"
         aria-hidden="true"
       >
-        {/* 1. Active Instance Territory Clusters & Outlier Markers */}
-        {instanceUtilResult && includedClusters.length > 0 && (
+        {/* 1. Active Instance Territory Clusters (dotted outline, OFF by default) & Outlier Markers (orange X, OFF by default) */}
+        {instanceUtilResult && (hasInstanceClusters || hasInstanceOutliers) && (
           <g className="fp-util-inst-layer">
-            {includedClusters.map((cl) => {
+            {showInstanceTerritory && includedClusters.map((cl) => {
               const pathD = polygonsToSvgPath(cl.outlinePolygons)
               if (!pathD) return null
               const isSelected = selectedInstanceClusterId === cl.clusterId
@@ -486,11 +493,18 @@ export function UtilProbeOverlay({
               )
             })}
 
-            {/* Excluded Outlier Markers */}
+            {/* Excluded Outlier Markers (OFF by default, hover explains purpose) */}
             {showInstanceOutliers && !instanceUtilResult.options.includeOutliers && instanceUtilResult.outliers.map(out => {
               const [ox, oy] = out.centroid
               return (
-                <g key={`inst-out-${out.id}`} transform={screen(ox, -oy)} pointerEvents="none" className="fp-util-outlier-marker">
+                <g
+                  key={`inst-out-${out.id}`}
+                  transform={screen(ox, -oy)}
+                  pointerEvents={isOffscreenCapture ? 'none' : 'all'}
+                  className="fp-util-outlier-marker"
+                  style={isOffscreenCapture ? undefined : { cursor: 'help' }}
+                >
+                  <title>{`떨어진 셀 이탈 #${out.id} (~${out.estimatedSelfCells} cells · ${out.sharePct.toFixed(2)}%) — Util 계산에서 자동 제외됨`}</title>
                   <circle
                     cx={0}
                     cy={0}

@@ -283,6 +283,8 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
             cluster_count: host.instanceUtilResult.clusters.length,
             outlier_count: host.instanceUtilResult.outliers.length,
             include_outliers: host.instanceUtilResult.options.includeOutliers,
+            show_territory: Boolean(host.showInstanceTerritory),
+            show_outliers: Boolean(host.showInstanceOutliers),
           }
         : null,
     },
