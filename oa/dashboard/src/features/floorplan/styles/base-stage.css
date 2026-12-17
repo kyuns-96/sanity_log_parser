@@ -710,6 +710,10 @@ body.fp-tab-dragging * {
 .fp-density-basis-tag.is-logic { background: rgb(16 185 129 / 12%); border-color: rgb(16 185 129 / 35%); color: #059669; }
 :root[data-theme='dark'] .fp-density-basis-tag.is-logic { color: #34d399; }
 .fp-density-src-tag { padding: 1px 5px; border-radius: 4px; background: var(--accent-soft); border: 1px solid var(--accent-line); font-size: 9.5px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.fp-density-src-tag.is-hires { background: rgb(14 165 233 / 12%); border-color: rgb(14 165 233 / 36%); color: #0284c7; }
+:root[data-theme='dark'] .fp-density-src-tag.is-hires { color: #38bdf8; }
+.fp-density-src-tag.is-cell-vt { background: rgb(234 88 12 / 14%); border-color: rgb(234 88 12 / 38%); color: #c2410c; }
+:root[data-theme='dark'] .fp-density-src-tag.is-cell-vt { color: #fb923c; }
 .fp-density-src-tag.is-warn { background: rgb(245 158 11 / 14%); border-color: rgb(245 158 11 / 40%); color: #b45309; }
 :root[data-theme='dark'] .fp-density-src-tag.is-warn { color: #fbbf24; }
 .fp-density-bin-tag { margin-left: auto; padding: 1px 5px; border-radius: 4px; background: var(--surface-soft); font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); white-space: nowrap; }
@@ -1084,6 +1088,9 @@ body.fp-tab-dragging * {
 .fp-pop-flag.is-version { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fp-pop-flag.is-cell-layer { gap: 5px; max-width: 170px; background: var(--surface-soft); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fp-pop-flag.is-cell-layer i { flex: none; width: 7px; height: 7px; border-radius: 2px; }
+.fp-pop-flag.is-cell-vt { gap: 4px; background: var(--surface-soft); color: var(--ink); font-family: var(--font-mono); }
+.fp-pop-flag.is-cell-vt i { flex: none; width: 7px; height: 7px; border-radius: 2px; }
+.fp-pop-flag.is-cell-drive { background: var(--surface-soft); color: var(--text-secondary); font-family: var(--font-mono); }
 .fp-pop-flag.is-cell-bist { background: var(--warning-soft); color: var(--warning); }
 .fp-cell-popover { min-width: 240px; max-width: 360px; }
 .fp-cell-popover .fp-pop-head { flex-wrap: wrap; }

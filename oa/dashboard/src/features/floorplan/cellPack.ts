@@ -1086,6 +1086,7 @@ export class CellPackStore {
             totalMatched++
             if (hits.length < maxCells) {
               const kind: CellPackCellKind = kindCode === 1 ? 'ff' : kindCode === 2 ? 'lat' : 'std'
+              const rawAttr = dec.attrs?.[i]
               hits.push({
                 key: `${dec.key}#${i}`,
                 chunkIndex: dec.chunkIndex,
@@ -1100,6 +1101,7 @@ export class CellPackStore {
                 areaUm2: Number((cw * ch).toFixed(4)),
                 kind,
                 hasCellKinds: hasKinds,
+                ...(rawAttr !== undefined ? { vtCode: decodeCellVtCode(rawAttr), driveCode: decodeCellDriveCode(rawAttr) } : {}),
                 moduleCellCount,
                 moduleAreaUm2,
               })

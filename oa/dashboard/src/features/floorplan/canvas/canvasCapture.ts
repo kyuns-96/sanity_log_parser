@@ -248,7 +248,13 @@ export async function captureFloorplanCanvasSnapshot(
       onBeforeGlComposite?.()
 
       const cellCanvas = cellPackStore ? cellGlCanvasRef.current : detailCanvasRef.current
-      const hasCellDraw = cellHighlightLayers.length > 0 || moduleLayers.length > 0 || allLegacyShapes.length > 0 || (Boolean(cellPackStore) && layers.cellOutline && !hasCtsFooter)
+      const hasCellDraw = (
+        cellHighlightLayers.length > 0
+        || moduleLayers.length > 0
+        || allLegacyShapes.length > 0
+        || (Boolean(cellPackStore) && layers.cellOutline && !hasCtsFooter)
+        || (Boolean(cellPackStore?.hasCellAttrs) && densityMapResult?.mode === 'vt_ratio' && !hasCtsFooter)
+      )
       if (hasCellDraw && cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
         ctx.drawImage(cellCanvas, 0, 0, outW, stageOutH)
       }

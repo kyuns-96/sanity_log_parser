@@ -287,6 +287,7 @@ export interface FloorplanStageOverlaysProps {
   setRoutingMinPct: import("react").Dispatch<import("react").SetStateAction<number>>
   densityMapResult: import("../densityMap").ComputedDensityMap | null
   densityMap: DensityMapMode
+  vtCellsActive?: boolean
   selectDensityMap: (next: DensityMapMode) => void
   hasVtData: boolean
   hasDriveData: boolean
@@ -623,6 +624,7 @@ export function FloorplanStageOverlays({
   setRoutingMinPct,
   densityMapResult,
   densityMap,
+  vtCellsActive,
   selectDensityMap,
   hasVtData,
   hasDriveData,
@@ -1355,6 +1357,7 @@ export function FloorplanStageOverlays({
           setRoutingMinPct={setRoutingMinPct}
           densityMapResult={densityMapResult}
           densityMap={densityMap}
+          vtCellsActive={vtCellsActive}
           selectDensityMap={selectDensityMap}
           hasVtData={hasVtData}
           hasDriveData={hasDriveData}
