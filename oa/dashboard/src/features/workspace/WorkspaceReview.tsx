@@ -23,11 +23,11 @@ function isTypingTarget(e: KeyboardEvent) {
   const target = e.target as HTMLElement | null
   return !!target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable || !!target.closest('[role="dialog"]'))
 }
-export default function WorkspaceReview({ report, session, onSaved, onExpired, group, version, baselineReportId, compact = false, onAdvance }: {
+export default function WorkspaceReview({ report, session, onSaved, onExpired, group, version, baselineReportId, compact = false, onAdvance, strip = false }: {
   report: WorkspaceReport; session: WorkspaceSession; onSaved: (event: ReviewCase) => void; onExpired: () => void;
   group?: { id: string; cluster_revision: number }
   baselineReportId?: string
-  compact?: boolean; version?: WorkspaceVersion
+  compact?: boolean; version?: WorkspaceVersion; strip?: boolean
   /** Called after a one-click proposal confirmation so the workbench can open the next group. */
   onAdvance?: () => void
 }) {
@@ -49,6 +49,8 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   const [proposalId, setProposalId] = useState<string | null>(null)
   const [busy, setBusy] = useState<'save' | 'proposal' | 'job' | 'quick' | null>(null)
   const [quickAnalysis, setQuickAnalysis] = useState<QuickGroupAnalysis | null>(null)
+  // Strip mode: one decision line; the full analysis/form opens below only on demand.
+  const [more, setMore] = useState(false)
   const saveId = useRef<string | null>(null)
   const adviceId = useRef<string | null>(null)
   const adviceKey = useRef('')
@@ -245,16 +247,32 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   const legacyApproval = !data.current_stale && !!data.current?.reusable
   const exceptionIncomplete = exceptionEnabled && (!exceptionRule.trim() || !exceptionReason.trim() || !exceptionConditions.trim())
   return <div className="ws-judgment-workspace ws-studio-review">
+    {strip ? <div className="ws-decide-strip" aria-label="그룹 판정">
+      {data.current && !data.current_stale
+        ? <Badge variant="outline" className={`ws-status ws-status-${data.current.conclusion.toLowerCase()}`}>내 판정 {labels[data.current.conclusion]}</Badge>
+        : proposal ? <Badge variant="outline" className={`ws-status ws-status-${proposal.conclusion.toLowerCase()}`}>AI {labels[proposal.conclusion]}</Badge>
+        : <Badge variant="secondary">{data.current_stale ? '재검토' : 'AI 제안 없음'}</Badge>}
+      <p className="ws-decide-reason" title={(data.current && !data.current_stale ? data.current.reason : proposal?.reason) || ''}>{(data.current && !data.current_stale ? data.current.reason : proposal?.reason) || (data.can_review ? 'AI 판정을 받거나 직접 PASS/FAIL을 고르세요.' : '아직 판정이 없습니다.')}</p>
+      <div className="ws-decide-actions">
+        {canAcceptProposal && proposal && <Button size="sm" onClick={() => void acceptProposal()} title="AI 제안을 내 판정으로 저장하고 다음 미검토 그룹으로 이동 (A)"><Check size={14} />{labels[proposal.conclusion]} 확정 · 다음<kbd aria-hidden="true">A</kbd></Button>}
+        {production && group && data.can_review && !proposal && <Button size="sm" variant="outline" onClick={propose} disabled={!!busy || !choice?.available || aiRunning || recoverableUnknown}><Sparkles size={14} />{aiRunning || busy === 'proposal' ? 'AI 판정 중…' : 'AI 판정'}</Button>}
+        {data.can_review && (['PASS', 'FAIL', 'DEFER'] as Judgment[]).filter(value => !canAcceptProposal || value !== proposal?.conclusion).map(value => <Button key={value} size="sm" variant="ghost" className={`ws-decide-choice ws-decide-${value.toLowerCase()}`} disabled={!!busy || (!data.ready && value !== 'DEFER')}
+          title={`${labels[value]}로 판정 — 근거를 적고 저장합니다`} onClick={() => { edit(); setConclusion(value); if (value === 'DEFER') setExceptionEnabled(false); if (!reason.trim() && proposal?.reason && value === proposal.conclusion) setReason(proposal.reason); setReasonEditing(true); setMore(true); window.setTimeout(() => document.getElementById(`${inputId}-reason`)?.focus(), 0) }}>{labels[value]}</Button>)}
+        {data.can_review && <Button size="sm" variant="ghost" aria-expanded={more} onClick={() => setMore(value => !value)}>{more ? '접기' : '상세'}</Button>}
+      </div>
+    </div> : <>
     <header className="ws-studio-panel-heading"><div><h3>판정과 근거</h3></div>{group && <Badge variant="outline">분류 r{group.cluster_revision}</Badge>}</header>
     {onAdvance && proposal && data.can_review && <div className="ws-decision-bar ws-oneclick-actions" aria-label="빠른 판정">
       <Badge variant="outline" className={`ws-status ws-status-${proposal.conclusion.toLowerCase()}`}>AI {labels[proposal.conclusion]}</Badge>
       {data.current?.proposal_id === proposal.id ? <span className="ws-muted">이 제안으로 저장됨</span>
         : <Button size="sm" disabled={!canAcceptProposal} onClick={() => void acceptProposal()} title="AI 제안을 내 판정으로 저장하고 다음 미검토 그룹으로 이동 (A)"><Check size={14} />{labels[proposal.conclusion]}로 확정 · 다음<kbd aria-hidden="true">A</kbd></Button>}
     </div>}
-    {!group && <p className="ws-muted">보고서 전체에 대한 별도 판정입니다. 그룹별 판정은 Sanity 검토 화면에서 진행하세요.</p>}
-    {data.current_stale && <p className="ws-notice">그룹 구성이 변경되었습니다. 이전 판정은 이력으로 보존되며 현재 그룹을 다시 검토해야 합니다.</p>}
+    </>}
     {error && <p className="ws-error" role="alert">{error}</p>}
     {notice && <p className="ws-notice" role="status"><Check size={15} />{notice}</p>}
+    <div className="ws-decide-more" hidden={strip && !more && data.can_review}>
+    {!group && <p className="ws-muted">보고서 전체에 대한 별도 판정입니다. 그룹별 판정은 Sanity 검토 화면에서 진행하세요.</p>}
+    {data.current_stale && <p className="ws-notice">그룹 구성이 변경되었습니다. 이전 판정은 이력으로 보존되며 현재 그룹을 다시 검토해야 합니다.</p>}
     <div className="ws-judgment-summary ws-studio-meta-row"><div><span>도구 판정</span><Badge variant="outline" className={`ws-status ws-status-${report.check_status.toLowerCase()}`}>{labels[toolResultStatus(report)]}</Badge></div><div><span>사용자 판정</span><Badge variant="secondary">{data.current_stale ? `재검토 · 이전 ${labels[data.current!.conclusion]}` : data.current ? labels[data.current.conclusion] : '미판정'}</Badge></div></div>
     {data.current && <RationaleDisclosure key={`current-reason:${data.current.id}:${!!data.current_stale}`} label={data.current_stale ? '이전 판정 근거' : '판정 근거'} reason={data.current.reason} />}
     {!data.current_stale && data.current?.exception && <div className="ws-review-current-exception" aria-label="현재 확정된 규칙 예외"><ExceptionEvidence value={data.current.exception} /></div>}
@@ -384,6 +402,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
       <details className="ws-review-cases"><summary><BookOpen size={15} />{production ? '이번 조회의 관련 공유 확정 사례 후보' : '누적된 확정 사례'} {data.case_count}건</summary><p>{production ? '모든 블록·revision·ECO의 확정 기록에서 관련성에 따라 한도 내로 선정한 후보이며 DB 전체 누적 건수가 아닙니다. 출처와 이번 조건의 차이를 확인해 다시 판단합니다. 과거 확정 근거를 참고하며 원문은 기존 조회 권한을 따릅니다. 보류·정정 전 판정은 현재 정답 후보에서 제외합니다.' : '현재 조건과 호환되는 다른 보고서의 최신 확정 사례입니다. 보류·정정 전 판정은 재사용하지 않습니다.'}</p>{data.cases.length ? data.cases.map(value => <CaseEvidence key={value.id} value={value} report={report} version={version} />) : <p className="ws-muted">{production ? '이번 조회에서 선정된 관련 확정 사례가 없습니다.' : '아직 참고할 다른 확정 사례가 없습니다.'}</p>}{data.case_count > data.cases_displayed && <p>{production ? `선정 후보 ${data.case_count}건 중 ${data.cases_displayed}건을 표시합니다. 실제 AI가 인용한 사례는 제안의 출처에서 확인하세요.` : `총 ${data.case_count}건 중 최근 ${data.cases_displayed}건을 표시합니다. 기준 적용은 전체 조회 범위를 사용합니다.`}</p>}</details>
       <section className="ws-human-history" aria-label="사용자 판정 이력"><h4>사용자 판정 이력</h4>{data.history.length ? data.history.map(value => <article key={value.id}><header><Badge variant="outline" className={`ws-status ws-status-${value.conclusion.toLowerCase()}`}>{labels[value.conclusion]} · 개정 {value.revision}</Badge><span>{value.actor.name} · {time(value.at)}</span></header><p>{value.reason}</p>{value.exception && <ExceptionEvidence value={value.exception} />}{value.reusable && <small>이전 참고 엔진의 동일 조건 규칙 적용 승인: {value.criteria}</small>}{value.proposal_conclusion && <small>제안 {labels[value.proposal_conclusion]} → 사용자 {labels[value.conclusion]} · {value.proposal_agreed ? '일치' : '사용자 수정'}</small>}</article>) : <p className="ws-muted">아직 기록된 판정이 없습니다.</p>}</section>
     </details>
+    </div>
   </div>
 }
 
