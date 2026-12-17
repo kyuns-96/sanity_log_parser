@@ -133,7 +133,7 @@ export async function resolveLegacyCtsSinkNames(
           queryX,
           queryY,
           tolUm,
-          { kindFilter: primaryKind, preferredPrefixes, maxBlocks: 4 },
+          { kindFilter: primaryKind, preferredPrefixes },
           opts?.signal,
         )
         if (!hit && !opts?.signal?.aborted) {
@@ -141,7 +141,7 @@ export async function resolveLegacyCtsSinkNames(
             queryX,
             queryY,
             tolUm,
-            { kindFilter: 'seq', preferredPrefixes, maxBlocks: 4 },
+            { kindFilter: 'seq', preferredPrefixes },
             opts?.signal,
           )
         }

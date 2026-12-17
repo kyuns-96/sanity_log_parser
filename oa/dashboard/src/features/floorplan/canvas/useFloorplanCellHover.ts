@@ -245,7 +245,6 @@ export function useFloorplanCellHover({
       const cached = cellNamePackStore.findNearestCachedCellAt(hit.llx, hit.lly, matchTolUm, {
         preferredPrefixes: prefPrefixes,
         kindFilter: kindHint,
-        maxBlocks: 6,
       })
       if (cached.entry) {
         resolvedName = cached.entry
@@ -289,7 +288,6 @@ export function useFloorplanCellHover({
             {
               preferredPrefixes: prefPrefixes,
               kindFilter: kindHint,
-              maxBlocks: 6,
             },
             ctrl.signal,
           )
