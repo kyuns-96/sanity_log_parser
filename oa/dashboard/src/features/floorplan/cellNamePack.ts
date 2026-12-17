@@ -130,6 +130,11 @@ export interface CellNameSearchResult {
   truncated: boolean
 }
 
+export interface CellNameSearchProgress extends CellNameSearchResult {
+  /** Number of candidate blocks eligible for this query (<= totalBlocks). */
+  eligibleBlocks: number
+}
+
 export type FetchArtifactBytes = (artifactId: string, signal?: AbortSignal) => Promise<ArrayBuffer>
 export type FetchArtifactSlice = (
   artifactId: string,
@@ -140,7 +145,35 @@ export type FetchArtifactSlice = (
 
 const MAX_BLOCK_CACHE_BYTES = 64 * 1024 * 1024 // 64 MiB strict client LRU cap
 const MAX_CONCURRENT_BLOCK_FETCHES = 4
+const SEARCH_WAVE_BLOCKS = 16
 const textDecoder = new TextDecoder('utf-8')
+
+function flipAsciiFirstCharCase(s: string): string | null {
+  if (!s.length) return null
+  const c = s.charCodeAt(0)
+  if (c >= 65 && c <= 90) return String.fromCharCode(c + 32) + s.slice(1)
+  if (c >= 97 && c <= 122) return String.fromCharCode(c - 32) + s.slice(1)
+  return null
+}
+
+function blockOverlapsAsciiPrefix(b: CellNameBlockRef, prefix: string, sep: string): boolean {
+  const p = prefix.replace(/\/+$/, '')
+  if (!p) return false
+  const pHi = `${p}\uffff`
+  const bFirstFull = formatCellFullPath(b.first_parent, b.first_leaf, sep)
+  const bLastFull = formatCellFullPath(b.last_parent, b.last_leaf, sep)
+  if (compareStr(bLastFull, p) < 0) return false
+  if (compareStr(bFirstFull, pHi) > 0 && compareStr(b.first_parent, pHi) > 0) return false
+  return true
+}
+
+function growUint8(buf: Uint8Array, minSize: number, copyLen: number): Uint8Array<ArrayBuffer> {
+  let nextCap = Math.max(256, buf.length)
+  while (nextCap < minSize) nextCap *= 2
+  const next = new Uint8Array(nextCap)
+  if (copyLen > 0) next.set(buf.subarray(0, copyLen), 0)
+  return next
+}
 
 function compareStr(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
@@ -178,6 +211,28 @@ export function formatCellFullPath(parentPath: string, leafName: string, sep = '
   return parentPath ? `${parentPath}${sep}${leafName}` : leafName
 }
 
+/**
+ * Compute a die-size-adaptive minimum zoom for focusing an individual std cell.
+ * Targets a ~30–120 µm viewport height (scaled to avg cell height) so found cells
+ * remain immediately visible on large multi-millimeter dies (e.g. 7,500 × 10,000 µm).
+ */
+export function computeCellFocusMinZoom(
+  dieBbox: readonly [number, number, number, number] | null | undefined,
+  avgCellHeightUm?: number | null,
+): number {
+  if (!dieBbox) return 6
+  const dieLong = Math.max(Math.abs(dieBbox[2] - dieBbox[0]), Math.abs(dieBbox[3] - dieBbox[1]), 10)
+  const cellH = avgCellHeightUm && avgCellHeightUm > 0 ? avgCellHeightUm : 1.2
+  const targetSpanUm = Math.max(30, Math.min(120, cellH * 70))
+  return Math.max(6, Math.round(dieLong / targetSpanUm))
+}
+
+function yieldToMainThread(): Promise<void> {
+  return new Promise(resolve => {
+    setTimeout(resolve, 0)
+  })
+}
+
 const CELL_NAME_FRAME_SPEC = {
   magic: CELL_NAME_PACK_MAGIC,
   label: 'Cell name pack',
@@ -204,21 +259,32 @@ export async function decodeCellNameBlockBytes(compressed: Uint8Array, blockInde
   const nParents = dv.getUint32(4, true)
   let off = 12
 
-  const parents: string[] = new Array(nParents)
-  let prevParentBytes = new Uint8Array(0)
+  // Fast single-buffer front-code decoder: 2 TextDecoder calls per 16k-cell block instead of 16,384+.
+  // Printable ASCII validation guarantees 0x00 never appears inside parent paths or leaf names.
+  let scratch = new Uint8Array(2048)
+  let packedParents = new Uint8Array(Math.max(256, nParents * 40))
+  let pPos = 0
   let stringBytesEst = 0
   for (let i = 0; i < nParents; i++) {
     const lcp = dv.getUint16(off, true)
     const sufLen = dv.getUint16(off + 2, true)
     off += 4
-    const cur = new Uint8Array(lcp + sufLen)
-    if (lcp > 0) cur.set(prevParentBytes.subarray(0, lcp), 0)
-    if (sufLen > 0) cur.set(raw.subarray(off, off + sufLen), lcp)
-    off += sufLen
-    parents[i] = textDecoder.decode(cur)
-    prevParentBytes = cur
-    stringBytesEst += cur.byteLength * 2 + 24
+    const curLen = lcp + sufLen
+    if (curLen > scratch.length) scratch = growUint8(scratch, curLen, lcp)
+    if (sufLen > 0) {
+      scratch.set(raw.subarray(off, off + sufLen), lcp)
+      off += sufLen
+    }
+    const need = pPos + (i > 0 ? 1 : 0) + curLen
+    if (need > packedParents.length) packedParents = growUint8(packedParents, need, pPos)
+    if (i > 0) packedParents[pPos++] = 0
+    if (curLen > 0) {
+      packedParents.set(scratch.subarray(0, curLen), pPos)
+      pPos += curLen
+    }
   }
+  const parents: string[] = nParents === 0 ? [] : textDecoder.decode(packedParents.subarray(0, pPos)).split('\0')
+  stringBytesEst += pPos * 2 + nParents * 24
 
   const parentCounts = new Uint32Array(nParents)
   const parentOffsets = new Uint32Array(nParents)
@@ -231,24 +297,33 @@ export async function decodeCellNameBlockBytes(compressed: Uint8Array, blockInde
     running += cnt
   }
 
-  const leaves: string[] = new Array(nCells)
+  let packedLeaves = new Uint8Array(Math.max(512, nCells * 18))
+  let lPos = 0
   let cellIdx = 0
   for (let pi = 0; pi < nParents; pi++) {
     const cnt = parentCounts[pi]
-    let prevLeafBytes = new Uint8Array(0)
     for (let j = 0; j < cnt; j++) {
       const lcp = raw[off]
       const sufLen = dv.getUint16(off + 1, true)
       off += 3
-      const cur = new Uint8Array(lcp + sufLen)
-      if (lcp > 0) cur.set(prevLeafBytes.subarray(0, lcp), 0)
-      if (sufLen > 0) cur.set(raw.subarray(off, off + sufLen), lcp)
-      off += sufLen
-      leaves[cellIdx++] = textDecoder.decode(cur)
-      prevLeafBytes = cur
-      stringBytesEst += cur.byteLength * 2 + 24
+      const curLen = lcp + sufLen
+      if (curLen > scratch.length) scratch = growUint8(scratch, curLen, lcp)
+      if (sufLen > 0) {
+        scratch.set(raw.subarray(off, off + sufLen), lcp)
+        off += sufLen
+      }
+      const need = lPos + (cellIdx > 0 ? 1 : 0) + curLen
+      if (need > packedLeaves.length) packedLeaves = growUint8(packedLeaves, need, lPos)
+      if (cellIdx > 0) packedLeaves[lPos++] = 0
+      if (curLen > 0) {
+        packedLeaves.set(scratch.subarray(0, curLen), lPos)
+        lPos += curLen
+      }
+      cellIdx += 1
     }
   }
+  const leaves: string[] = nCells === 0 ? [] : textDecoder.decode(packedLeaves.subarray(0, lPos)).split('\0')
+  stringBytesEst += lPos * 2 + nCells * 24
 
   let xq: Uint16Array
   let yq: Uint16Array
@@ -341,11 +416,14 @@ export class CellNamePackStore {
     this.cacheBytes = 0
   }
 
-  private touchBlock(blockIndex: number, blk: DecodedCellNameBlock): void {
+  private touchBlock(blockIndex: number, blk: DecodedCellNameBlock, softCache = false): void {
     if (this.preloaded) return
     if (this.blockCache.has(blockIndex)) {
       this.blockCache.delete(blockIndex)
       this.blockCache.set(blockIndex, blk)
+      return
+    }
+    if (softCache && this.cacheBytes + blk.byteSize > MAX_BLOCK_CACHE_BYTES) {
       return
     }
     this.blockCache.set(blockIndex, blk)
@@ -359,7 +437,7 @@ export class CellNamePackStore {
     }
   }
 
-  private async loadBlock(blockIndex: number, signal?: AbortSignal): Promise<DecodedCellNameBlock | null> {
+  private async loadBlock(blockIndex: number, signal?: AbortSignal, softCache = false): Promise<DecodedCellNameBlock | null> {
     const cached = this.blockCache.get(blockIndex)
     if (cached) {
       this.touchBlock(blockIndex, cached)
@@ -386,7 +464,7 @@ export class CellNamePackStore {
           compBytes = new Uint8Array(buf)
         }
         const decoded = await decodeCellNameBlockBytes(compBytes, blockIndex)
-        this.touchBlock(blockIndex, decoded)
+        this.touchBlock(blockIndex, decoded, softCache)
         return decoded
       })
       .finally(() => {
@@ -396,7 +474,11 @@ export class CellNamePackStore {
     return promise
   }
 
-  private async loadBlocksParallel(blockIndices: number[], signal?: AbortSignal): Promise<Map<number, DecodedCellNameBlock>> {
+  private async loadBlocksParallel(
+    blockIndices: number[],
+    signal?: AbortSignal,
+    softCache = false,
+  ): Promise<Map<number, DecodedCellNameBlock>> {
     const unique = Array.from(new Set(blockIndices.filter(i => i >= 0 && i < this.index.blocks.length)))
     const out = new Map<number, DecodedCellNameBlock>()
     const missing: number[] = []
@@ -446,7 +528,7 @@ export class CellNamePackStore {
             const p = batchPromise
               .then(async groups => {
                 const decoded = await decodeCellNameBlockBytes(groups[gi][si], bi)
-                this.touchBlock(bi, decoded)
+                this.touchBlock(bi, decoded, softCache)
                 return decoded
               })
               .finally(() => {
@@ -498,7 +580,7 @@ export class CellNamePackStore {
         if (signal?.aborted) return
         const idx = missing[cursor++]
         try {
-          const blk = await this.loadBlock(idx, signal)
+          const blk = await this.loadBlock(idx, signal, softCache)
           if (blk) out.set(idx, blk)
         } catch {
           // Skip transient / aborted slice
@@ -624,9 +706,12 @@ export class CellNamePackStore {
   }
 
   /**
-   * Search cells by exact/prefix path or keyword (with optional kind & hierarchy scope filter).
-   * Prefix queries binary-search only overlapping blocks; general substring queries bound scanned
-   * blocks to keep browser CPU & RAM responsive on multi-million-cell blocks.
+   * Exhaustive streaming cell search across ALL blocks (exact/prefix, mid-hierarchy path,
+   * leaf keyword, or wildcard) with bounded RAM (`<= 64 MiB`) and progressive wave scanning.
+   *
+   * Priority tiers ensure prefix & index-hint matches finish in 1 wave (< 100 ms), while
+   * general substring / leaf-only / case-insensitive queries stream through every remaining
+   * block in waves of 16 until `limit` matches are found or 100% of blocks are searched.
    */
   async searchCells(
     rawQuery: string,
@@ -636,16 +721,18 @@ export class CellNamePackStore {
       limit?: number
       maxBlocks?: number
       allowEmptyQuery?: boolean
+      onProgress?: (progress: CellNameSearchProgress) => void
     },
     signal?: AbortSignal,
   ): Promise<CellNameSearchResult> {
     const blocks = this.index.blocks
     const totalBlocks = blocks.length
-    const query = rawQuery.trim().replace(/\\/g, '')
+    const query = rawQuery.trim().replace(/\\/g, '').replace(/^\/+/, '')
     const kindFilter = opts?.kindFilter ?? 'all'
-    const scopePrefix = (opts?.scopePrefix || '').trim().replace(/\\/g, '').replace(new RegExp(`^/+|/+$`, 'g'), '')
-    const limit = Math.max(1, Math.min(200, opts?.limit ?? 60))
-    const maxBlocks = Math.max(1, opts?.maxBlocks ?? 16)
+    const scopePrefix = (opts?.scopePrefix || '').trim().replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+    const scopePrefixLower = scopePrefix.toLowerCase()
+    const limit = Math.max(1, Math.min(500, opts?.limit ?? 80))
+    const maxBlocks = opts?.maxBlocks !== undefined ? Math.max(1, Math.min(totalBlocks, opts.maxBlocks)) : totalBlocks
     const isWildcardAll = query === '*'
 
     if (!totalBlocks || (!query && !scopePrefix && kindFilter === 'all' && !opts?.allowEmptyQuery)) {
@@ -672,88 +759,209 @@ export class CellNamePackStore {
       ? query.slice(0, query.search(/[*?]/)).replace(/^\/+|\/+$/g, '')
       : ''
 
-    // Determine candidate block range
-    const candidateIndices: number[] = []
-    const prefixKey = scopePrefix
-      || (hasWildcard
-        ? (literalBeforeWildcard.includes(sep) ? literalBeforeWildcard : '')
-        : (qLower && query.includes(sep) ? query.replace(new RegExp(`^/+`), '') : ''))
-    if (prefixKey) {
-      const pPrefix = prefixKey.replace(/\/+$/, '')
-      const pPrefixHi = `${pPrefix}\uffff`
+    // Pre-split plain path queries with separator (e.g. `u_alu/reg_0`) for fast parent-level pruning
+    const lastSepInQ = !hasWildcard && qLower ? qLower.lastIndexOf(sep) : -1
+    const isPlainPathWithSep = lastSepInQ >= 0
+    const qParentTail = isPlainPathWithSep ? qLower.slice(0, lastSepInQ) : ''
+    const qLeafPrefix = isPlainPathWithSep ? qLower.slice(lastSepInQ + sep.length) : ''
+
+    // Build ordered block queue without false-pruning mid-hierarchy or case-mismatched queries.
+    const priorityIndices: number[] = []
+    const cachedRemainder: number[] = []
+    const uncachedRemainder: number[] = []
+
+    if (scopePrefix) {
+      const scopeAlt = flipAsciiFirstCharCase(scopePrefix)
       for (let i = 0; i < totalBlocks; i++) {
         const b = blocks[i]
         if (!blockCanMatchKindMask(b, wantMask)) continue
-        // Block overlaps prefixKey if last >= (pPrefix, "") and first <= (pPrefixHi, "\uffff")
-        const bFirstFull = formatCellFullPath(b.first_parent, b.first_leaf, sep)
-        const bLastFull = formatCellFullPath(b.last_parent, b.last_leaf, sep)
-        if (compareStr(bLastFull, pPrefix) < 0) continue
-        if (compareStr(bFirstFull, pPrefixHi) > 0 && compareStr(b.first_parent, pPrefixHi) > 0) continue
-        candidateIndices.push(i)
+        const matchesScope = blockOverlapsAsciiPrefix(b, scopePrefix, sep)
+          || (scopeAlt !== null && blockOverlapsAsciiPrefix(b, scopeAlt, sep))
+          || b.first_parent.toLowerCase().startsWith(scopePrefixLower)
+          || b.last_parent.toLowerCase().startsWith(scopePrefixLower)
+        if (!matchesScope) continue
+        priorityIndices.push(i)
       }
-    }
+      // Mixed-case deep scope fallback: never return 0 silently if ASCII range missed a case variant
+      if (!priorityIndices.length) {
+        for (let i = 0; i < totalBlocks; i++) {
+          if (!blockCanMatchKindMask(blocks[i], wantMask)) continue
+          if (this.blockCache.has(i)) cachedRemainder.push(i)
+          else uncachedRemainder.push(i)
+        }
+      }
+    } else {
+      const prefixHint = hasWildcard ? literalBeforeWildcard : query
+      const prefixHintAlt = flipAsciiFirstCharCase(prefixHint)
+      const parentSubHint = isPlainPathWithSep
+        ? (qParentTail.length >= 2 ? qParentTail : '')
+        : (hasWildcard
+            ? (literalBeforeWildcard.length >= 2 ? literalBeforeWildcard.toLowerCase() : '')
+            : (qLower.length >= 2 ? qLower : ''))
 
-    // If prefix matching found nothing (e.g., leaf-only keyword like `reg_7` or `U108`), fall back to bounded block scan
-    let usedFallbackScan = false
-    if (!candidateIndices.length) {
-      usedFallbackScan = true
       for (let i = 0; i < totalBlocks; i++) {
         const b = blocks[i]
         if (!blockCanMatchKindMask(b, wantMask)) continue
-        candidateIndices.push(i)
+        let isPriority = false
+        if (prefixHint) {
+          if (
+            blockOverlapsAsciiPrefix(b, prefixHint, sep)
+            || (prefixHintAlt !== null && blockOverlapsAsciiPrefix(b, prefixHintAlt, sep))
+          ) {
+            isPriority = true
+          }
+        }
+        if (!isPriority && parentSubHint) {
+          if (
+            b.first_parent.toLowerCase().includes(parentSubHint)
+            || b.last_parent.toLowerCase().includes(parentSubHint)
+          ) {
+            isPriority = true
+          }
+        }
+        if (isPriority) {
+          priorityIndices.push(i)
+        } else if (this.blockCache.has(i)) {
+          cachedRemainder.push(i)
+        } else {
+          uncachedRemainder.push(i)
+        }
       }
     }
 
-    const toScan = candidateIndices.slice(0, maxBlocks)
-    const truncatedByCap = candidateIndices.length > toScan.length
-    const loaded = await this.loadBlocksParallel(toScan, signal)
+    // Order priority blocks with cached hits first, then part/offset order for sequential DB slice reads
+    priorityIndices.sort((a, b) => {
+      const ca = this.blockCache.has(a) ? 0 : 1
+      const cb = this.blockCache.has(b) ? 0 : 1
+      if (ca !== cb) return ca - cb
+      return (blocks[a].part_no - blocks[b].part_no) || (blocks[a].offset - blocks[b].offset)
+    })
+    uncachedRemainder.sort((a, b) => (blocks[a].part_no - blocks[b].part_no) || (blocks[a].offset - blocks[b].offset))
+
+    const orderedIndices = priorityIndices.concat(cachedRemainder, uncachedRemainder)
+    const eligibleBlocks = orderedIndices.length
+    const toScan = orderedIndices.slice(0, maxBlocks)
+    const truncatedByCap = eligibleBlocks > toScan.length
 
     const items: ResolvedCellNameEntry[] = []
     let hitLimit = false
-    for (const bi of toScan) {
+    let scannedBlocks = 0
+
+    for (let wStart = 0; wStart < toScan.length; wStart += SEARCH_WAVE_BLOCKS) {
+      if (signal?.aborted || hitLimit) break
+      const wave = toScan.slice(wStart, wStart + SEARCH_WAVE_BLOCKS)
+      const softCache = wStart > 0
+      const loaded = await this.loadBlocksParallel(wave, signal, softCache)
       if (signal?.aborted) break
-      const blk = loaded.get(bi)
-      if (!blk) continue
-      for (let pi = 0; pi < blk.parents.length; pi++) {
-        const pStr = blk.parents[pi]
-        if (scopePrefix && pStr !== scopePrefix && !pStr.startsWith(`${scopePrefix}${sep}`)) continue
-        const pLower = pStr.toLowerCase()
-        const parentMatches = !qLower || (!hasWildcard && pLower.includes(qLower))
-        const start = blk.parentOffsets[pi]
-        const end = start + blk.parentCounts[pi]
-        for (let ci = start; ci < end; ci++) {
-          if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
-          const leaf = blk.leaves[ci]
-          if (!parentMatches) {
-            const fullPath = pStr ? `${pStr}${sep}${leaf}` : leaf
-            if (wildcardRe && wildcardPartialRe) {
-              if (!wildcardRe.test(fullPath) && !wildcardPartialRe.test(fullPath) && !wildcardRe.test(leaf)) continue
-            } else if (!fullPath.toLowerCase().includes(qLower)) {
+
+      for (let wi = 0; wi < wave.length; wi++) {
+        if (signal?.aborted) break
+        const bi = wave[wi]
+        scannedBlocks += 1
+        const blk = loaded.get(bi)
+        if (!blk) continue
+        let blockMatched = false
+        for (let pi = 0; pi < blk.parents.length; pi++) {
+          const pStr = blk.parents[pi]
+          const pLower = pStr.toLowerCase()
+          if (scopePrefixLower && pLower !== scopePrefixLower && !pLower.startsWith(`${scopePrefixLower}${sep}`)) {
+            continue
+          }
+          const start = blk.parentOffsets[pi]
+          const end = start + blk.parentCounts[pi]
+
+          if (!qLower) {
+            for (let ci = start; ci < end; ci++) {
+              if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
+              blockMatched = true
+              items.push(this.makeEntry(pStr, blk.leaves[ci], blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
+              if (items.length >= limit) {
+                hitLimit = true
+                break
+              }
+            }
+          } else if (isPlainPathWithSep) {
+            const parentMatches = pLower.includes(qLower)
+            if (!parentMatches && (!pStr || (qParentTail && !pLower.endsWith(qParentTail)))) {
               continue
             }
+            for (let ci = start; ci < end; ci++) {
+              if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
+              const leaf = blk.leaves[ci]
+              if (!parentMatches && qLeafPrefix && !leaf.toLowerCase().startsWith(qLeafPrefix)) {
+                continue
+              }
+              blockMatched = true
+              items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
+              if (items.length >= limit) {
+                hitLimit = true
+                break
+              }
+            }
+          } else if (!hasWildcard) {
+            const parentMatches = pLower.includes(qLower)
+            for (let ci = start; ci < end; ci++) {
+              if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
+              const leaf = blk.leaves[ci]
+              if (!parentMatches && !leaf.toLowerCase().includes(qLower)) {
+                continue
+              }
+              blockMatched = true
+              items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
+              if (items.length >= limit) {
+                hitLimit = true
+                break
+              }
+            }
+          } else {
+            for (let ci = start; ci < end; ci++) {
+              if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
+              const leaf = blk.leaves[ci]
+              const fullPath = pStr ? `${pStr}${sep}${leaf}` : leaf
+              if (wildcardRe && wildcardPartialRe) {
+                if (!wildcardRe.test(fullPath) && !wildcardPartialRe.test(fullPath) && !wildcardRe.test(leaf)) continue
+              }
+              blockMatched = true
+              items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
+              if (items.length >= limit) {
+                hitLimit = true
+                break
+              }
+            }
           }
-          items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
-          if (items.length >= limit) {
-            hitLimit = true
-            break
-          }
+          if (hitLimit) break
+        }
+        if (blockMatched && softCache) {
+          this.touchBlock(bi, blk, false)
         }
         if (hitLimit) break
       }
-      if (hitLimit) break
+
+      if (!signal?.aborted && !hitLimit && wStart + SEARCH_WAVE_BLOCKS < toScan.length) {
+        if (opts?.onProgress) {
+          opts.onProgress({
+            items: items.slice(),
+            scannedBlocks,
+            totalBlocks,
+            eligibleBlocks,
+            truncated: false,
+          })
+        }
+        await yieldToMainThread()
+      }
     }
 
     return {
       items,
-      scannedBlocks: toScan.length,
+      scannedBlocks,
       totalBlocks,
-      truncated: Boolean(truncatedByCap || (hitLimit && usedFallbackScan)),
+      truncated: Boolean(truncatedByCap || (hitLimit && scannedBlocks < eligibleBlocks)),
     }
   }
 
   /**
-   * Bounded spatial bbox lookup for `get_cells{bbox:[x0,y0,x1,y1]}` / `near:[x,y]`.
-   * Prunes blocks via `bbox_q` and loads at most `maxBlocks` on demand.
+   * Spatial bbox lookup for `get_cells{bbox:[x0,y0,x1,y1]}` / `near:[x,y]`.
+   * Prunes blocks via `bbox_q` and streams waves until `limit` hits are found or all overlapping blocks are checked.
    */
   async searchCellsInBbox(
     bboxUm: [number, number, number, number],
@@ -784,7 +992,8 @@ export class CellNamePackStore {
     const kindFilter = opts?.kindFilter ?? 'all'
     const wantMask = kindFilterToMask(kindFilter)
     const scopePrefix = (opts?.scopePrefix || '').trim().replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
-    const rawQ = (opts?.query || '').trim().replace(/\\/g, '')
+    const scopePrefixLower = scopePrefix.toLowerCase()
+    const rawQ = (opts?.query || '').trim().replace(/\\/g, '').replace(/^\/+/, '')
     const isWildcardAll = !rawQ || rawQ === '*'
     const hasWildcard = !isWildcardAll && (rawQ.includes('*') || rawQ.includes('?'))
     const qLower = isWildcardAll ? '' : rawQ.toLowerCase()
@@ -794,67 +1003,100 @@ export class CellNamePackStore {
     const wildcardPartialRe = hasWildcard
       ? new RegExp(rawQ.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.'), 'i')
       : null
-    const limit = Math.max(1, Math.min(200, opts?.limit ?? 30))
-    const maxBlocks = Math.max(1, opts?.maxBlocks ?? 16)
+    const limit = Math.max(1, Math.min(500, opts?.limit ?? 30))
+    const maxBlocks = opts?.maxBlocks !== undefined ? Math.max(1, Math.min(totalBlocks, opts.maxBlocks)) : totalBlocks
     const sep = this.sep
+    const lastSepInQ = !hasWildcard && qLower ? qLower.lastIndexOf(sep) : -1
+    const isPlainPathWithSep = lastSepInQ >= 0
+    const qParentTail = isPlainPathWithSep ? qLower.slice(0, lastSepInQ) : ''
+    const qLeafPrefix = isPlainPathWithSep ? qLower.slice(lastSepInQ + sep.length) : ''
 
     const candidateIndices: number[] = []
+    const scopeAlt = scopePrefix ? flipAsciiFirstCharCase(scopePrefix) : null
     for (let i = 0; i < totalBlocks; i++) {
       const b = blocks[i]
       if (!blockCanMatchKindMask(b, wantMask)) continue
       const [bx0, by0, bx1, by1] = b.bbox_q
       if (bx1 < qMinX || bx0 > qMaxX || by1 < qMinY || by0 > qMaxY) continue
       if (scopePrefix) {
-        const hi = `${scopePrefix}\uffff`
-        const firstF = formatCellFullPath(b.first_parent, b.first_leaf, sep)
-        const lastF = formatCellFullPath(b.last_parent, b.last_leaf, sep)
-        if (compareStr(lastF, scopePrefix) < 0 || (compareStr(firstF, hi) > 0 && compareStr(b.first_parent, hi) > 0)) continue
+        const overlaps = blockOverlapsAsciiPrefix(b, scopePrefix, sep)
+          || (scopeAlt !== null && blockOverlapsAsciiPrefix(b, scopeAlt, sep))
+          || b.first_parent.toLowerCase().startsWith(scopePrefixLower)
+          || b.last_parent.toLowerCase().startsWith(scopePrefixLower)
+        if (!overlaps) continue
       }
       candidateIndices.push(i)
     }
 
+    candidateIndices.sort((a, b) => {
+      const ca = this.blockCache.has(a) ? 0 : 1
+      const cb = this.blockCache.has(b) ? 0 : 1
+      if (ca !== cb) return ca - cb
+      return (blocks[a].part_no - blocks[b].part_no) || (blocks[a].offset - blocks[b].offset)
+    })
+
     const toScan = candidateIndices.slice(0, maxBlocks)
-    const loaded = await this.loadBlocksParallel(toScan, signal)
     const items: ResolvedCellNameEntry[] = []
     let hitLimit = false
-    for (const bi of toScan) {
+    let scannedBlocks = 0
+
+    for (let wStart = 0; wStart < toScan.length; wStart += SEARCH_WAVE_BLOCKS) {
+      if (signal?.aborted || hitLimit) break
+      const wave = toScan.slice(wStart, wStart + SEARCH_WAVE_BLOCKS)
+      const softCache = wStart > 0
+      const loaded = await this.loadBlocksParallel(wave, signal, softCache)
       if (signal?.aborted) break
-      const blk = loaded.get(bi)
-      if (!blk) continue
-      for (let pi = 0; pi < blk.parents.length; pi++) {
-        const pStr = blk.parents[pi]
-        if (scopePrefix && pStr !== scopePrefix && !pStr.startsWith(`${scopePrefix}${sep}`)) continue
-        const start = blk.parentOffsets[pi]
-        const end = start + blk.parentCounts[pi]
-        for (let ci = start; ci < end; ci++) {
-          if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
-          const x = dx0 + (blk.xq[ci] / 65535) * (dx1 - dx0)
-          const y = dy0 + (blk.yq[ci] / 65535) * (dy1 - dy0)
-          if (x < rx0 || x > rx1 || y < ry0 || y > ry1) continue
-          const leaf = blk.leaves[ci]
-          if (!isWildcardAll) {
-            const fullPath = pStr ? `${pStr}${sep}${leaf}` : leaf
-            if (wildcardRe && wildcardPartialRe) {
-              if (!wildcardRe.test(fullPath) && !wildcardPartialRe.test(fullPath) && !wildcardRe.test(leaf)) continue
-            } else if (!fullPath.toLowerCase().includes(qLower)) {
-              continue
+
+      for (let wi = 0; wi < wave.length; wi++) {
+        if (signal?.aborted) break
+        const bi = wave[wi]
+        scannedBlocks += 1
+        const blk = loaded.get(bi)
+        if (!blk) continue
+        for (let pi = 0; pi < blk.parents.length; pi++) {
+          const pStr = blk.parents[pi]
+          const pLower = pStr.toLowerCase()
+          if (scopePrefixLower && pLower !== scopePrefixLower && !pLower.startsWith(`${scopePrefixLower}${sep}`)) continue
+          const parentMatches = !qLower || (!hasWildcard && pLower.includes(qLower))
+          if (isPlainPathWithSep && !parentMatches && (!pStr || (qParentTail && !pLower.endsWith(qParentTail)))) continue
+          const start = blk.parentOffsets[pi]
+          const end = start + blk.parentCounts[pi]
+          for (let ci = start; ci < end; ci++) {
+            if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
+            const x = dx0 + (blk.xq[ci] / 65535) * (dx1 - dx0)
+            const y = dy0 + (blk.yq[ci] / 65535) * (dy1 - dy0)
+            if (x < rx0 || x > rx1 || y < ry0 || y > ry1) continue
+            const leaf = blk.leaves[ci]
+            if (!isWildcardAll && !parentMatches) {
+              if (isPlainPathWithSep) {
+                if (qLeafPrefix && !leaf.toLowerCase().startsWith(qLeafPrefix)) continue
+              } else if (!hasWildcard) {
+                if (!leaf.toLowerCase().includes(qLower)) continue
+              } else if (wildcardRe && wildcardPartialRe) {
+                const fullPath = pStr ? `${pStr}${sep}${leaf}` : leaf
+                if (!wildcardRe.test(fullPath) && !wildcardPartialRe.test(fullPath) && !wildcardRe.test(leaf)) continue
+              }
+            }
+            items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
+            if (items.length >= limit) {
+              hitLimit = true
+              break
             }
           }
-          items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
-          if (items.length >= limit) {
-            hitLimit = true
-            break
-          }
+          if (hitLimit) break
         }
         if (hitLimit) break
       }
-      if (hitLimit) break
+      if (!signal?.aborted && !hitLimit && wStart + SEARCH_WAVE_BLOCKS < toScan.length) {
+        await yieldToMainThread()
+      }
     }
+
     return {
       items,
-      scannedBlocks: toScan.length,
+      scannedBlocks,
       totalBlocks,
-      truncated: Boolean(candidateIndices.length > toScan.length || hitLimit),
+      truncated: Boolean(candidateIndices.length > toScan.length || (hitLimit && scannedBlocks < candidateIndices.length)),
     }
   }
 

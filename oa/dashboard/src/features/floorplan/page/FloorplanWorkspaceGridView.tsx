@@ -18,7 +18,7 @@ import { resolveVersionStage, type DesignStep } from '../designSteps'
 import { type RebindReport } from '../checklistReuse'
 import { type ModuleLayer } from '../moduleContours'
 import { type CellPackStore } from '../cellPack'
-import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
+import { computeCellFocusMinZoom, type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
 import { type PinPackStore } from '../pinPack'
 import { type PmkPackStore, type PmkViewState } from '../pmkPack'
 import { type RoutingPackStore } from '../routingPack'
@@ -1229,7 +1229,10 @@ export function FloorplanWorkspaceGridView({
                   ? focusedSecondaryBinding!.onFocusCell
                   : cell => {
                       setHighlightedCell(cell)
-                      if (cell) canvasHandleRef.current?.focusPoint(cell.x, cell.y, 6)
+                      if (cell) {
+                        const targetZoom = computeCellFocusMinZoom(detail?.scene?.die_bbox, cellPackStore?.avgCellHeightUm)
+                        canvasHandleRef.current?.focusPoint(cell.x, cell.y, targetZoom)
+                      }
                     }
               }
               ctsPackStore={isSecondaryFocused ? focusedSecondaryBinding!.ctsPackStore : ctsPackStore}

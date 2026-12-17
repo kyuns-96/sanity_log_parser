@@ -1319,7 +1319,7 @@ body.fp-tab-dragging * {
 }
 .fp-link-btn { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; border: 0; background: transparent; color: var(--accent); font-size: var(--text-caption); font-weight: 600; cursor: pointer; padding: 0; }
 
-.fp-compact-list { display: flex; flex-direction: column; gap: 5px; min-width: 0; max-height: 240px; overflow-y: auto; overflow-x: hidden; }
+.fp-compact-list { display: flex; flex-direction: column; gap: 5px; min-width: 0; max-height: 240px; overflow-y: auto; overflow-x: hidden; contain: layout style; }
 .fp-list-row { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; overflow: hidden; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); text-align: left; font-size: var(--text-caption); cursor: pointer; }
 .fp-list-row > code { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .fp-list-row.is-selected { border-color: var(--accent-line); background: var(--accent-soft); }
