@@ -26,6 +26,14 @@ import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type ScanPackStore, type ScanPanelTab, type ScanViewState } from '../scanPack'
 import { BIST_CHECKLIST_ITEM_ID, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type FloorplanPpaContext, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
+import type {
+  InstanceStdUtilResult,
+  InstanceUtilCluster,
+  InstanceUtilOptions,
+  RegionStdUtilResult,
+  StdUtilRasterContext,
+  UtilProbeRegion,
+} from '../stdUtilization'
 import { EMPTY_OVERRIDES_MAP, INSPECTOR_MIN_WIDTH, writeStoredInspectorWidth } from './pageHelpers'
 
 export interface FloorplanWorkspaceGridViewProps {
@@ -175,6 +183,26 @@ export interface FloorplanWorkspaceGridViewProps {
   ahbHighlightInsts: Set<string> | undefined
   userBounds: UserFloorplanBound[]
   boundAnalyses: Map<string, BoundContainmentSummary>
+  boundStdUtils: Map<string, RegionStdUtilResult>
+  stdUtilContext: StdUtilRasterContext | null
+  utilProbes: UtilProbeRegion[]
+  utilProbeResults: Map<string, RegionStdUtilResult>
+  setUtilProbes: (next: UtilProbeRegion[]) => void
+  selectedUtilProbeId: string | null
+  setSelectedUtilProbeId: (id: string | null) => void
+  instanceUtilPath: string | null
+  instanceUtilResult: InstanceStdUtilResult | null
+  instanceUtilColor?: string
+  instanceUtilOptions: InstanceUtilOptions
+  onInspectInstanceUtil: (path: string | null) => void
+  onInstanceUtilOptionsChange: (patch: Partial<InstanceUtilOptions>) => void
+  selectedInstanceClusterId: number | null
+  setSelectedInstanceClusterId: (clusterId: number | null) => void
+  showInstanceOutliers: boolean
+  setShowInstanceOutliers: (show: boolean) => void
+  onFocusUtilBbox: (bbox: [number, number, number, number]) => void
+  onFocusUtilPoint: (x: number, y: number) => void
+  onPinClusterAsUtilProbe: (cluster: InstanceUtilCluster, instanceName: string) => void
   selectedUserBoundId: string | null
   setSelectedUserBoundId: import("react").Dispatch<import("react").SetStateAction<string | null>>
   showUserBoundViolations: boolean
@@ -448,6 +476,26 @@ export function FloorplanWorkspaceGridView({
   ahbHighlightInsts,
   userBounds,
   boundAnalyses,
+  boundStdUtils,
+  stdUtilContext,
+  utilProbes,
+  utilProbeResults,
+  setUtilProbes,
+  selectedUtilProbeId,
+  setSelectedUtilProbeId,
+  instanceUtilPath,
+  instanceUtilResult,
+  instanceUtilColor,
+  instanceUtilOptions,
+  onInspectInstanceUtil,
+  onInstanceUtilOptionsChange,
+  selectedInstanceClusterId,
+  setSelectedInstanceClusterId,
+  showInstanceOutliers,
+  setShowInstanceOutliers,
+  onFocusUtilBbox,
+  onFocusUtilPoint,
+  onPinClusterAsUtilProbe,
   selectedUserBoundId,
   setSelectedUserBoundId,
   showUserBoundViolations,
@@ -980,6 +1028,19 @@ export function FloorplanWorkspaceGridView({
                     ahbHighlightInsts={ahbHighlightInsts}
                     userBounds={userBounds}
                     boundAnalyses={boundAnalyses}
+                    boundStdUtils={boundStdUtils}
+                    stdUtilContext={stdUtilContext}
+                    utilProbes={utilProbes}
+                    utilProbeResults={utilProbeResults}
+                    onUtilProbesChange={setUtilProbes}
+                    selectedUtilProbeId={selectedUtilProbeId}
+                    onSelectUtilProbe={setSelectedUtilProbeId}
+                    onInspectInstanceFromProbe={path => onInspectInstanceUtil(path)}
+                    instanceUtilResult={instanceUtilResult}
+                    instanceUtilColor={instanceUtilColor}
+                    selectedInstanceClusterId={selectedInstanceClusterId}
+                    onSelectInstanceCluster={setSelectedInstanceClusterId}
+                    showInstanceOutliers={showInstanceOutliers}
                     selectedUserBoundId={selectedUserBoundId}
                     onSelectUserBound={setSelectedUserBoundId}
                     showUserBoundViolations={showUserBoundViolations}
@@ -1285,6 +1346,19 @@ export function FloorplanWorkspaceGridView({
               userBounds={userBounds}
               onUserBoundsChange={setUserBounds}
               boundAnalyses={boundAnalyses}
+              boundStdUtils={boundStdUtils}
+              instanceUtilPath={instanceUtilPath}
+              instanceUtilResult={instanceUtilResult}
+              instanceUtilOptions={instanceUtilOptions}
+              onInspectInstanceUtil={onInspectInstanceUtil}
+              onInstanceUtilOptionsChange={onInstanceUtilOptionsChange}
+              selectedInstanceClusterId={selectedInstanceClusterId}
+              onSelectInstanceCluster={setSelectedInstanceClusterId}
+              showInstanceOutliers={showInstanceOutliers}
+              onShowInstanceOutliersChange={setShowInstanceOutliers}
+              onFocusUtilBbox={onFocusUtilBbox}
+              onFocusUtilPoint={onFocusUtilPoint}
+              onPinClusterAsUtilProbe={onPinClusterAsUtilProbe}
               selectedUserBoundId={selectedUserBoundId}
               onSelectUserBound={setSelectedUserBoundId}
               onFocusUserBound={handleFocusUserBound}

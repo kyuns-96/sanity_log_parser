@@ -6,7 +6,9 @@ import { type RenderedRoutingHeatmap, type RoutingPackStore } from '../routingPa
 import { formatVtPct, isVtLvtFocus, sampleDensityAtUm, sampleDensityDeltaAtUm, sampleDriveDetailAtUm, sampleVtAtUm, VT_DETAIL_CLASS_MAP, type DriveHoverDetail } from '../densityMap'
 import { buildRulerObstacles, chopRulersByBox, computeChopSegments, expandChannelRuler, findClosestRulerHit, getRulerLegs, resolveRulerEnd, snapRulerPoint, splitRulerAtParam, type ChopSegment, type RulerDragGuide, type RulerItem, type RulerSnapResult } from '../rulerGeometry'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
-import { resizeRectFromHandle, translateBoundPoints } from '../boundCommands'
+import { rectToPolygon, resizeRectFromHandle, translateBoundPoints } from '../boundCommands'
+import type { UtilProbeShape } from '../stdUtilization'
+import type { UtilProbeTransformDraft } from './UtilProbeOverlay'
 import { MIN_ZOOM, SNAP_PX, type ArrowKey, type Box, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type DragState, type Guide, type HoveredCellInfo, type MacroOrigin, type SnapHit, type StageContextMenuTarget } from './types'
 import { formatLength, macroBox, round2 } from './helpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAndHaloOverlay'
@@ -149,6 +151,16 @@ export interface UseFloorplanPointerDragParams {
   haloResizeDraftRef: import("react").RefObject<HaloResizeDraft | null>
   selectSingleOrToggleCell: (hit: import("../cellPack").CellPackCellHit, resolvedName: ResolvedCellNameEntry | null, toggle: boolean) => void
   scheduleCellHoverSettleProbe: (delayMs?: number, afterPaint?: boolean) => void
+  utilDrawShape: UtilProbeShape
+  utilOrthoSnap: boolean
+  utilPolyDraft: [number, number][]
+  setUtilPolyDraft: import("react").Dispatch<import("react").SetStateAction<[number, number][]>>
+  setUtilPolyCursor: import("react").Dispatch<import("react").SetStateAction<[number, number] | null>>
+  setUtilRectDraft: import("react").Dispatch<import("react").SetStateAction<[number, number, number, number] | null>>
+  setUtilTransformDraft: import("react").Dispatch<import("react").SetStateAction<UtilProbeTransformDraft | null>>
+  utilTransformDraftRef: import("react").RefObject<UtilProbeTransformDraft | null>
+  onAddUtilProbe?: (shape: UtilProbeShape, points: [number, number][]) => void
+  onUpdateUtilProbePoints?: (probeId: string, points: [number, number][]) => void
 }
 
 export function useFloorplanPointerDrag({
@@ -287,6 +299,16 @@ export function useFloorplanPointerDrag({
   haloResizeDraftRef,
   selectSingleOrToggleCell,
   scheduleCellHoverSettleProbe,
+  utilDrawShape,
+  utilOrthoSnap,
+  utilPolyDraft,
+  setUtilPolyDraft,
+  setUtilPolyCursor,
+  setUtilRectDraft,
+  setUtilTransformDraft,
+  utilTransformDraftRef,
+  onAddUtilProbe,
+  onUpdateUtilProbePoints,
 }: UseFloorplanPointerDragParams) {
   const panRafRef = useRef<number | null>(null)
   const pendingPanRef = useRef<{ panX: number; panY: number } | null>(null)
@@ -526,7 +548,45 @@ export function useFloorplanPointerDrag({
     return res
   }
 
+  function resolveUtilPolyPoint(
+    rawX: number,
+    rawY: number,
+    prevPt: [number, number] | null,
+    orthoActive: boolean,
+    altKey: boolean,
+  ): [number, number] {
+    const q = (v: number) => (altKey ? Number(v.toFixed(2)) : Number((Math.round(v * 10) / 10).toFixed(2)))
+    let nx = q(rawX)
+    let ny = q(rawY)
+    if (orthoActive && prevPt) {
+      if (Math.abs(nx - prevPt[0]) >= Math.abs(ny - prevPt[1])) {
+        ny = prevPt[1]
+      } else {
+        nx = prevPt[0]
+      }
+    }
+    return [nx, ny]
+  }
+
   function onCanvasDoubleClick(e: MouseEvent<SVGSVGElement>) {
+    if (tool === 'util' && utilDrawShape === 'polygon' && e.button === 0) {
+      if (utilPolyDraft.length >= 3) {
+        const cleaned = [...utilPolyDraft]
+        if (cleaned.length >= 4) {
+          const a = cleaned[cleaned.length - 1]
+          const b = cleaned[cleaned.length - 2]
+          if (Math.hypot(a[0] - b[0], a[1] - b[1]) <= Math.max(0.5, 4 * k)) {
+            cleaned.pop()
+          }
+        }
+        if (cleaned.length >= 3) {
+          onAddUtilProbe?.('polygon', cleaned)
+        }
+        setUtilPolyDraft([])
+        setUtilPolyCursor(null)
+      }
+      return
+    }
     if (tool !== 'ruler' || rulerSubMode !== 'measure' || e.button !== 0) return
     const [ux, uy] = clientToUm(e.clientX, e.clientY)
     setRulerDraft(null)
@@ -634,6 +694,35 @@ export function useFloorplanPointerDrag({
       setCanvasDrag({ kind: 'ruler-draw', startClientX: e.clientX, startClientY: e.clientY, x1: start.x, y1: start.y, moved: false })
       return
     }
+    if (tool === 'util') {
+      const [rawX, rawY] = clientToUm(e.clientX, e.clientY)
+      const q = (v: number) => (e.altKey ? Number(v.toFixed(2)) : Number((Math.round(v * 10) / 10).toFixed(2)))
+      const sx = q(rawX)
+      const sy = q(rawY)
+      stopArrowPan()
+      if (utilDrawShape === 'rect') {
+        setUtilRectDraft([sx, sy, sx, sy])
+        setCanvasDrag({ kind: 'util-rect-draw', startUmX: sx, startUmY: sy, curUmX: sx, curUmY: sy, moved: false })
+        return
+      }
+      // Polygon mode: close when clicking near first vertex (with >= 3 vertices)
+      if (utilPolyDraft.length >= 3) {
+        const [fx, fy] = utilPolyDraft[0]
+        if (Math.hypot(rawX - fx, rawY - fy) <= 12 * k) {
+          onAddUtilProbe?.('polygon', utilPolyDraft)
+          setUtilPolyDraft([])
+          setUtilPolyCursor(null)
+          return
+        }
+      }
+      const prevPt = utilPolyDraft.length > 0 ? utilPolyDraft[utilPolyDraft.length - 1] : null
+      const pt = resolveUtilPolyPoint(rawX, rawY, prevPt, utilOrthoSnap || e.shiftKey, e.altKey)
+      if (!prevPt || Math.hypot(pt[0] - prevPt[0], pt[1] - prevPt[1]) >= 0.05) {
+        setUtilPolyDraft(prev => [...prev, pt])
+      }
+      setUtilPolyCursor(pt)
+      return
+    }
     if (tool === 'pin') {
       if (!allowReviewTools || !canWrite) return
       const [ux, uy] = clientToUm(e.clientX, e.clientY)
@@ -699,7 +788,7 @@ export function useFloorplanPointerDrag({
       })
       return
     }
-    if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || e.button !== 0 || spaceRef.current) return
+    if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || tool === 'util' || e.button !== 0 || spaceRef.current) return
     e.stopPropagation()
     if (selectedBlockageId) setSelectedBlockageId(null)
     stopArrowPan()
@@ -833,6 +922,47 @@ export function useFloorplanPointerDrag({
     }
   }
 
+  function updateUtilDrag(
+    drag: Extract<DragState, { kind: 'util-rect-draw' | 'util-move' | 'util-resize' }>,
+    clientX: number,
+    clientY: number,
+    altKey: boolean,
+  ) {
+    const [rawX, rawY] = clientToUm(clientX, clientY)
+    const q = (v: number) => (altKey ? Number(v.toFixed(2)) : Number((Math.round(v * 10) / 10).toFixed(2)))
+    const ux = q(rawX)
+    const uy = q(rawY)
+    if (drag.kind === 'util-rect-draw') {
+      if (!drag.moved && Math.hypot(ux - drag.startUmX, uy - drag.startUmY) > Math.max(0.5, 4 * k)) drag.moved = true
+      drag.curUmX = ux
+      drag.curUmY = uy
+      setUtilRectDraft([
+        Math.min(drag.startUmX, ux),
+        Math.min(drag.startUmY, uy),
+        Math.max(drag.startUmX, ux),
+        Math.max(drag.startUmY, uy),
+      ])
+      return
+    }
+    if (drag.kind === 'util-move') {
+      const dx = q(ux - drag.startUmX)
+      const dy = q(uy - drag.startUmY)
+      if (!drag.moved && Math.hypot(dx, dy) > Math.max(0.2, 2.5 * k)) drag.moved = true
+      if (!drag.moved) return
+      setUtilTransformDraft({
+        probeId: drag.probeId,
+        points: translateBoundPoints(drag.origPoints, dx, dy),
+      })
+      return
+    }
+    if (drag.kind === 'util-resize') {
+      drag.moved = true
+      const minSize = Math.max(1, Number((5 * k).toFixed(1)))
+      const nextPoints = resizeRectFromHandle(drag.origBbox, drag.handle, ux, uy, minSize)
+      setUtilTransformDraft({ probeId: drag.probeId, points: nextPoints })
+    }
+  }
+
   function updateBlockageOrHaloDrag(
     drag: Extract<DragState, { kind: 'blockage-draw' | 'blockage-move' | 'blockage-resize' | 'halo-resize' }>,
     clientX: number,
@@ -953,6 +1083,14 @@ export function useFloorplanPointerDrag({
     }
     const drag = dragRef.current
     if (!drag) {
+      if (tool === 'util') {
+        clearHoveredNetRoute()
+        if (utilDrawShape === 'polygon' && utilPolyDraft.length > 0) {
+          const prevPt = utilPolyDraft[utilPolyDraft.length - 1]
+          setUtilPolyCursor(resolveUtilPolyPoint(ux, uy, prevPt, utilOrthoSnap || e.shiftKey, e.altKey))
+        }
+        return
+      }
       if (tool === 'ruler') {
         clearHoveredNetRoute()
         const snapLimit = 10 * k
@@ -1147,6 +1285,10 @@ export function useFloorplanPointerDrag({
       updateBoundDrag(drag, e.clientX, e.clientY, e.altKey)
       return
     }
+    if (drag.kind === 'util-rect-draw' || drag.kind === 'util-move' || drag.kind === 'util-resize') {
+      updateUtilDrag(drag, e.clientX, e.clientY, e.altKey)
+      return
+    }
     if (
       drag.kind === 'blockage-draw'
       || drag.kind === 'blockage-move'
@@ -1282,6 +1424,35 @@ export function useFloorplanPointerDrag({
       setBoundTransformDraft(null)
       if (drag.moved && draft && draft.boundId === drag.boundId) {
         onUpdateUserBoundGeometry?.(draft.boundId, draft.points, draft.extra_polygons)
+      }
+      return
+    }
+    if (drag.kind === 'util-rect-draw') {
+      const [bx0, by0, bx1, by1] = [
+        Math.min(drag.startUmX, drag.curUmX),
+        Math.min(drag.startUmY, drag.curUmY),
+        Math.max(drag.startUmX, drag.curUmX),
+        Math.max(drag.startUmY, drag.curUmY),
+      ]
+      setUtilRectDraft(null)
+      if (drag.moved && bx1 - bx0 >= 0.5 && by1 - by0 >= 0.5) {
+        onAddUtilProbe?.(
+          'rect',
+          rectToPolygon(
+            Number(bx0.toFixed(2)),
+            Number(by0.toFixed(2)),
+            Number(bx1.toFixed(2)),
+            Number(by1.toFixed(2)),
+          ),
+        )
+      }
+      return
+    }
+    if (drag.kind === 'util-move' || drag.kind === 'util-resize') {
+      const draft = utilTransformDraftRef.current
+      setUtilTransformDraft(null)
+      if (drag.moved && draft && draft.probeId === drag.probeId) {
+        onUpdateUtilProbePoints?.(draft.probeId, draft.points)
       }
       return
     }
@@ -1540,6 +1711,7 @@ export function useFloorplanPointerDrag({
     stopDrag,
     updateZoomBox,
     updateBoundDrag,
+    updateUtilDrag,
     updateBlockageOrHaloDrag,
     rulerObstacles,
     onCanvasMouseDown,

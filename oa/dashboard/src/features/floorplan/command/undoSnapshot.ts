@@ -54,6 +54,14 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
       points: b.points.map(pt => [pt[0], pt[1]] as [number, number]),
     })),
     selectedBlockageId: host.selectedBlockageId ?? null,
+    utilProbes: (host.utilProbes || []).map(p => ({
+      ...p,
+      points: p.points.map(pt => [pt[0], pt[1]] as [number, number]),
+    })),
+    selectedUtilProbeId: host.selectedUtilProbeId ?? null,
+    instanceUtilPath: host.instanceUtilPath ?? null,
+    ...(host.instanceUtilOptions ? { instanceUtilOptions: { ...host.instanceUtilOptions } } : {}),
+    showInstanceOutliers: host.showInstanceOutliers ?? true,
     ahbSramList: (host.ahbSramList || []).map(a => ({ ...a })),
     datapaths: (host.datapaths || []).map(d => ({
       ...d,
@@ -149,6 +157,11 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
   host.setShowUserBoundViolations(snap.showUserBoundViolations)
   host.setUserBlockages?.(snap.userBlockages)
   host.setSelectedBlockageId?.(snap.selectedBlockageId)
+  if (snap.utilProbes) host.setUtilProbes?.(snap.utilProbes)
+  if (snap.selectedUtilProbeId !== undefined) host.setSelectedUtilProbeId?.(snap.selectedUtilProbeId)
+  if (snap.instanceUtilPath !== undefined) host.setInstanceUtilPath?.(snap.instanceUtilPath)
+  if (snap.instanceUtilOptions) host.setInstanceUtilOptions?.(snap.instanceUtilOptions)
+  if (snap.showInstanceOutliers !== undefined) host.setShowInstanceOutliers?.(snap.showInstanceOutliers)
   host.setAhbSramList?.(snap.ahbSramList)
   host.setDatapaths?.(snap.datapaths)
   host.setShowStepProgression?.(snap.showStepProgression)

@@ -42,6 +42,7 @@ import {
 } from './boundCommands'
 import { detectTopCmuTargets, type FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
+import { utilSeverityTone, type RegionStdUtilResult } from './stdUtilization'
 
 export interface CmuBoundWorkbenchProps {
   scene: FloorplanScene | null
@@ -50,6 +51,7 @@ export interface CmuBoundWorkbenchProps {
   userBounds: UserFloorplanBound[]
   onUserBoundsChange: (next: UserFloorplanBound[]) => void
   boundAnalyses: Map<string, BoundContainmentSummary>
+  boundStdUtils?: Map<string, RegionStdUtilResult>
   selectedBoundId: string | null
   onSelectBound: (id: string | null) => void
   onFocusBound: (bound: UserFloorplanBound) => void
@@ -78,6 +80,7 @@ export function CmuBoundWorkbench({
   userBounds,
   onUserBoundsChange,
   boundAnalyses,
+  boundStdUtils,
   selectedBoundId,
   onSelectBound,
   onFocusBound,
@@ -447,6 +450,7 @@ export function CmuBoundWorkbench({
             const bw = Math.max(0, bx1 - bx0)
             const bh = Math.max(0, by1 - by0)
             const analysis = boundAnalyses.get(bound.id)
+            const stdUtil = boundStdUtils?.get(bound.id)
             const liveCmd = (bound.command || formatBoundCommand(bound)).trim()
 
             return (
@@ -618,6 +622,21 @@ export function CmuBoundWorkbench({
                   ) : (
                     <span className="fp-cmu-contain-pill is-unmatched">
                       {bound.member_patterns.length > 0 ? '대상 미매칭' : '대상 미지정'}
+                    </span>
+                  )}
+                  {stdUtil && (
+                    <span
+                      className={`fp-cmu-util-pill is-${utilSeverityTone(stdUtil.effectiveUtilPct)}`}
+                      title={
+                        stdUtil.effectiveUtilPct !== null
+                          ? `Bound 내 전체 STD Util: ${stdUtil.effectiveUtilPct.toFixed(1)}% (Placeable ${Math.round(stdUtil.placeableAreaUm2).toLocaleString()} µm² 중 STD ${Math.round(stdUtil.stdCellAreaUm2).toLocaleString()} µm²)${stdUtil.grossUtilPct !== null ? ` · Gross ${stdUtil.grossUtilPct.toFixed(1)}%` : ''}${stdUtil.blockedAreaUm2 > 0.5 ? ` · 제외(Macro+Halo+HardBlk) ${Math.round(stdUtil.blockedAreaUm2).toLocaleString()} µm²` : ''}`
+                          : 'Bound 내부가 Macro/Hard Blockage로 채워져 배치 가능 면적이 없습니다.'
+                      }
+                    >
+                      STD {stdUtil.effectiveUtilPct !== null ? `${stdUtil.effectiveUtilPct.toFixed(1)}%` : '배치불가'}
+                      {stdUtil.grossUtilPct !== null && stdUtil.effectiveUtilPct !== null && Math.abs(stdUtil.effectiveUtilPct - stdUtil.grossUtilPct) >= 0.5
+                        ? ` · Gross ${stdUtil.grossUtilPct.toFixed(0)}%`
+                        : ''}
                     </span>
                   )}
                 </div>

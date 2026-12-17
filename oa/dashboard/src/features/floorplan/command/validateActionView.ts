@@ -1171,11 +1171,110 @@ export function validateViewCategoryAction(
       return { ok: true, value: { type }, errors: [] }
     }
 
+    case 'util.probe_region': {
+      const bbox = asBbox(raw.bbox)
+      let points: [number, number][] | undefined
+      if (Array.isArray(raw.points) && raw.points.length >= 3 && raw.points.length <= 64) {
+        const parsed: [number, number][] = []
+        let okPts = true
+        for (const pt of raw.points) {
+          if (Array.isArray(pt) && pt.length >= 2) {
+            const x = asFiniteNumber(pt[0])
+            const y = asFiniteNumber(pt[1])
+            if (x !== undefined && y !== undefined) {
+              parsed.push([x, y])
+              continue
+            }
+          }
+          okPts = false
+          break
+        }
+        if (okPts && parsed.length >= 3) points = parsed
+      }
+      if (!bbox && !points) {
+        return { ok: false, errors: ['util.probe_region requires either bbox [x0,y0,x1,y1] or points [[x,y], ...] (>=3 vertices).'] }
+      }
+      const label = asNonEmptyString(raw.label, 80)
+      const focus = asBoolean(raw.focus)
+      const clearPrevious = asBoolean(raw.clearPrevious)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(bbox ? { bbox } : {}),
+          ...(points ? { points } : {}),
+          ...(label ? { label } : {}),
+          ...(focus !== undefined ? { focus } : {}),
+          ...(clearPrevious !== undefined ? { clearPrevious } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'util.clear_probes': {
+      const probeId = asNonEmptyString(raw.probeId, 120)
+      const idx = asFiniteNumber(raw.index)
+      const validIdx = idx !== undefined && idx >= 0 && idx <= 500 ? Math.round(idx) : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(probeId ? { probeId } : {}),
+          ...(validIdx !== undefined ? { index: validIdx } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'util.inspect_instance': {
+      const path = asNonEmptyString(raw.path, 240)
+      const enabled = asBoolean(raw.enabled)
+      const territoryMode =
+        raw.territoryMode === 'tight' || raw.territoryMode === 'bbox' ? raw.territoryMode : undefined
+      const rawMerge = asFiniteNumber(raw.mergeRadiusUm)
+      const mergeRadiusUm = rawMerge !== undefined ? Math.max(2, Math.min(60, rawMerge)) : undefined
+      const rawOutShare = asFiniteNumber(raw.outlierMaxSharePct)
+      const outlierMaxSharePct = rawOutShare !== undefined ? Math.max(0, Math.min(25, rawOutShare)) : undefined
+      const rawOutCells = asFiniteNumber(raw.outlierMaxCells)
+      const outlierMaxCells = rawOutCells !== undefined ? Math.max(0, Math.min(5000, Math.round(rawOutCells))) : undefined
+      const includeOutliers = asBoolean(raw.includeOutliers)
+      const showOutliers = asBoolean(raw.showOutliers)
+      const rawFc = asFiniteNumber(raw.focusCluster)
+      const focusCluster = rawFc !== undefined && rawFc >= 1 && rawFc <= 100 ? Math.round(rawFc) : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(path ? { path } : {}),
+          ...(enabled !== undefined ? { enabled } : {}),
+          ...(territoryMode ? { territoryMode } : {}),
+          ...(mergeRadiusUm !== undefined ? { mergeRadiusUm } : {}),
+          ...(outlierMaxSharePct !== undefined ? { outlierMaxSharePct } : {}),
+          ...(outlierMaxCells !== undefined ? { outlierMaxCells } : {}),
+          ...(includeOutliers !== undefined ? { includeOutliers } : {}),
+          ...(showOutliers !== undefined ? { showOutliers } : {}),
+          ...(focusCluster !== undefined ? { focusCluster } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'tool.set': {
       if (typeof raw.tool !== 'string' || !VALID_TOOLS.has(raw.tool as CanvasTool)) {
-        return { ok: false, errors: ["tool.set requires tool: 'inspect' | 'ruler' | 'pin' | 'sandbox'."] }
+        return { ok: false, errors: ["tool.set requires tool: 'inspect' | 'ruler' | 'util' | 'pin' | 'sandbox'."] }
       }
-      return { ok: true, value: { type, tool: raw.tool as CanvasTool }, errors: [] }
+      const shape = raw.shape === 'rect' || raw.shape === 'polygon' ? raw.shape : undefined
+      const orthoSnap = asBoolean(raw.orthoSnap)
+      return {
+        ok: true,
+        value: {
+          type,
+          tool: raw.tool as CanvasTool,
+          ...(shape ? { shape } : {}),
+          ...(orthoSnap !== undefined ? { orthoSnap } : {}),
+        },
+        errors: [],
+      }
     }
 
     case 'capture.snapshot': {

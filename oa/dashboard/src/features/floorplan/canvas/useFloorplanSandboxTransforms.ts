@@ -90,7 +90,18 @@ export interface UseFloorplanSandboxTransformsParams {
   stopDrag: (clientX?: number, clientY?: number, altKey?: boolean, shiftKey?: boolean, button?: number) => void
   updateZoomBox: (drag: Extract<DragState, { kind: "zoom-box"; }>, clientX: number, clientY: number) => void
   updateBoundDrag: (drag: Extract<DragState, { kind: "bound-draw" | "bound-move" | "bound-resize"; }>, clientX: number, clientY: number, altKey: boolean) => void
+  updateUtilDrag: (drag: Extract<DragState, { kind: "util-rect-draw" | "util-move" | "util-resize"; }>, clientX: number, clientY: number, altKey: boolean) => void
   updateBlockageOrHaloDrag: (drag: Extract<DragState, { kind: "blockage-draw" | "blockage-move" | "blockage-resize" | "halo-resize"; }>, clientX: number, clientY: number, altKey: boolean, shiftKey: boolean) => void
+  utilPolyDraft: [number, number][]
+  onUndoUtilPolyVertex: () => void
+  onCommitUtilPolyDraft: () => void
+  onCancelUtilPolyDraft: () => void
+  setUtilRectDraft: import("react").Dispatch<import("react").SetStateAction<[number, number, number, number] | null>>
+  setUtilTransformDraft: import("react").Dispatch<import("react").SetStateAction<import("./UtilProbeOverlay").UtilProbeTransformDraft | null>>
+  onClearUtilProbes?: () => void
+  selectedUtilProbeId?: string | null
+  onSelectUtilProbe?: (id: string | null) => void
+  onDeleteUtilProbe?: (id: string) => void
   isOffscreenCapture: boolean
   suppressContextMenuUntilRef: import("react").RefObject<number>
   setBoundTransformDraft: import("react").Dispatch<import("react").SetStateAction<{ boundId: string; points: [number, number][]; extra_polygons?: [number, number][][]; } | null>>
@@ -188,7 +199,18 @@ export function useFloorplanSandboxTransforms({
   stopDrag,
   updateZoomBox,
   updateBoundDrag,
+  updateUtilDrag,
   updateBlockageOrHaloDrag,
+  utilPolyDraft,
+  onUndoUtilPolyVertex,
+  onCommitUtilPolyDraft,
+  onCancelUtilPolyDraft,
+  setUtilRectDraft,
+  setUtilTransformDraft,
+  onClearUtilProbes,
+  selectedUtilProbeId,
+  onSelectUtilProbe,
+  onDeleteUtilProbe,
   isOffscreenCapture,
   suppressContextMenuUntilRef,
   setBoundTransformDraft,
@@ -304,6 +326,11 @@ export function useFloorplanSandboxTransforms({
         setCanvasDrag(null)
         return
       }
+      if (utilPolyDraft.length > 0) {
+        onCancelUtilPolyDraft()
+        setCanvasDrag(null)
+        return
+      }
       if (boundDrawMode) {
         setBoundDrawDraft(null)
         setCanvasDrag(null)
@@ -359,6 +386,10 @@ export function useFloorplanSandboxTransforms({
       }
       if (selectedBlockageId) {
         setSelectedBlockageId(null)
+        didCancel = true
+      }
+      if (selectedUtilProbeId) {
+        onSelectUtilProbe?.(null)
         didCancel = true
       }
       if (focusedLongestClockId !== null) {
@@ -428,6 +459,25 @@ export function useFloorplanSandboxTransforms({
       e.preventDefault()
       setRulerSubMode(m => (m === 'chop' ? 'measure' : 'chop'))
       setRulerDraft(null)
+    } else if (!mod && key === 'u') {
+      e.preventDefault()
+      if (e.shiftKey) {
+        onCancelUtilPolyDraft()
+        onClearUtilProbes?.()
+      } else {
+        onCancelUtilPolyDraft()
+        onToolChange(tool === 'util' ? 'inspect' : 'util')
+      }
+    } else if (tool === 'util' && e.key === 'Enter' && utilPolyDraft.length >= 3) {
+      e.preventDefault()
+      onCommitUtilPolyDraft()
+    } else if (tool === 'util' && e.key === 'Backspace' && utilPolyDraft.length > 0) {
+      e.preventDefault()
+      onUndoUtilPolyVertex()
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedUtilProbeId && utilPolyDraft.length === 0) {
+      e.preventDefault()
+      onDeleteUtilProbe?.(selectedUtilProbeId)
+      onSelectUtilProbe?.(null)
     } else if (!mod && key === 'f') {
       stopArrowPan()
       setView({ zoom: 1, panX: 0, panY: 0 })
@@ -473,6 +523,8 @@ export function useFloorplanSandboxTransforms({
   updateZoomBoxRef.current = updateZoomBox
   const updateBoundDragRef = useRef(updateBoundDrag)
   updateBoundDragRef.current = updateBoundDrag
+  const updateUtilDragRef = useRef(updateUtilDrag)
+  updateUtilDragRef.current = updateUtilDrag
   const updateBlockageOrHaloDragRef = useRef(updateBlockageOrHaloDrag)
   updateBlockageOrHaloDragRef.current = updateBlockageOrHaloDrag
   useEffect(() => {
@@ -485,6 +537,8 @@ export function useFloorplanSandboxTransforms({
         updateZoomBoxRef.current(drag, e.clientX, e.clientY)
       } else if (drag && (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize')) {
         updateBoundDragRef.current(drag, e.clientX, e.clientY, e.altKey)
+      } else if (drag && (drag.kind === 'util-rect-draw' || drag.kind === 'util-move' || drag.kind === 'util-resize')) {
+        updateUtilDragRef.current(drag, e.clientX, e.clientY, e.altKey)
       } else if (
         drag && (
           drag.kind === 'blockage-draw'
@@ -503,6 +557,8 @@ export function useFloorplanSandboxTransforms({
       } else if (drag?.kind === 'zoom-box' && e.button === 2) {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
       } else if (drag && (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize')) {
+        stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
+      } else if (drag && (drag.kind === 'util-rect-draw' || drag.kind === 'util-move' || drag.kind === 'util-resize')) {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
       } else if (
         drag && (
@@ -540,6 +596,14 @@ export function useFloorplanSandboxTransforms({
         setCanvasDrag(null)
         setBoundDrawDraft(null)
         setBoundTransformDraft(null)
+      } else if (
+        dragRef.current?.kind === 'util-rect-draw'
+        || dragRef.current?.kind === 'util-move'
+        || dragRef.current?.kind === 'util-resize'
+      ) {
+        setCanvasDrag(null)
+        setUtilRectDraft(null)
+        setUtilTransformDraft(null)
       } else if (
         dragRef.current?.kind === 'blockage-draw'
         || dragRef.current?.kind === 'blockage-move'

@@ -14,6 +14,7 @@ import {
   type UserFloorplanBound,
 } from '../boundCommands'
 import type { CanvasTool, DragState, LayerKey } from './types'
+import type { RegionStdUtilResult } from '../stdUtilization'
 import { formatUm } from './helpers'
 
 export interface BoundTransformDraft {
@@ -44,6 +45,7 @@ export interface UserBoundsOverlayProps {
   screen: (x: number, y: number) => string
   selectedUserBoundId?: string | null
   boundAnalyses?: Map<string, BoundContainmentSummary>
+  boundStdUtils?: Map<string, RegionStdUtilResult>
   isDarkTheme: boolean
   spaceRef: MutableRefObject<boolean>
   onSelectUserBound?: (boundId: string) => void
@@ -74,6 +76,7 @@ export function UserBoundsOverlay({
   screen,
   selectedUserBoundId,
   boundAnalyses,
+  boundStdUtils,
   isDarkTheme,
   spaceRef,
   onSelectUserBound,
@@ -168,6 +171,7 @@ export function UserBoundsOverlay({
                 const color = ub.color || USER_BOUND_PALETTE[bi % USER_BOUND_PALETTE.length]
                 const isSelected = selectedUserBoundId === ub.id
                 const analysis = boundAnalyses?.get(ub.id)
+                const stdUtil = boundStdUtils?.get(ub.id)
                 const polys = allBoundPolygons(effBound)
                 const [bx0, by0, bx1, by1] = boundBbox(effBound)
                 const rect = polys.length === 1 ? isAxisAlignedRect(polys[0]) : null
@@ -183,8 +187,12 @@ export function UserBoundsOverlay({
                     : isTransforming
                       ? ` · ${formatUm(bx1 - bx0)}×${formatUm(by1 - by0)}µm`
                       : ''
+                const utilPart =
+                  !isTransforming && stdUtil && stdUtil.effectiveUtilPct !== null
+                    ? ` · STD ${stdUtil.effectiveUtilPct.toFixed(1)}%`
+                    : ''
                 const ffTag = ub.ff_only ? '·FF' : ''
-                const badgeText = `${ub.name} [${userBoundToolLabel(ub.source_tool)}·${USER_BOUND_TYPE_LABELS[ub.bound_type]}${ffTag}]${pctPart}`
+                const badgeText = `${ub.name} [${userBoundToolLabel(ub.source_tool)}·${USER_BOUND_TYPE_LABELS[ub.bound_type]}${ffTag}]${pctPart}${utilPart}`
                 const badgeW = Math.max(76, badgeText.length * 6.5 + 14)
                 const hasFail = !isTransforming && analysis?.status === 'fail'
                 const showHandles = isSelected && allowEdit && rect !== null && !(effBound.extra_polygons?.length)

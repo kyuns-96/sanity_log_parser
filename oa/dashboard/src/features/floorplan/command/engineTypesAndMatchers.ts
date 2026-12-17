@@ -14,6 +14,13 @@ import { normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, ty
 import { evaluateSandboxState, orientedSize, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type FloorplanVersionDetail, type FloorplanVersionSummary, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type ModuleLayer } from '../moduleContours'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
+import {
+  type InstanceStdUtilResult,
+  type InstanceUtilOptions,
+  type RegionStdUtilResult,
+  type StdUtilRasterContext,
+  type UtilProbeRegion,
+} from '../stdUtilization'
 import type { RulerItem } from '../rulerGeometry'
 import { type SplitAxis } from '../splitLayout'
 import type { PaneDbSource, PaneInitialViewConfig, SplitPaneViewMode } from '../FloorplanSplitPane'
@@ -143,6 +150,15 @@ export interface FloorplanCommandHost {
   overrides: Map<string, MacroOverride>
   userBounds: UserFloorplanBound[]
   boundAnalyses: Map<string, BoundContainmentSummary>
+  boundStdUtils?: Map<string, RegionStdUtilResult>
+  stdUtilContext?: StdUtilRasterContext | null
+  utilProbes?: UtilProbeRegion[]
+  utilProbeResults?: Map<string, RegionStdUtilResult>
+  selectedUtilProbeId?: string | null
+  instanceUtilPath?: string | null
+  instanceUtilOptions?: InstanceUtilOptions
+  instanceUtilResult?: InstanceStdUtilResult | null
+  showInstanceOutliers?: boolean
   showUserBoundViolations: boolean
   selectedUserBoundId: string | null
   reviewPins: ReviewPin[]
@@ -200,6 +216,12 @@ export interface FloorplanCommandHost {
   setHighlightAhbOnCanvas: (on: boolean) => void
   setOverrides: (next: Map<string, MacroOverride>) => void
   setUserBounds: (next: UserFloorplanBound[]) => void
+  setUtilProbes?: (next: UtilProbeRegion[]) => void
+  setSelectedUtilProbeId?: (id: string | null) => void
+  setInstanceUtilPath?: (path: string | null) => void
+  setInstanceUtilOptions?: (patch: Partial<InstanceUtilOptions>) => void
+  setSelectedInstanceClusterId?: (clusterId: number | null) => void
+  setShowInstanceOutliers?: (show: boolean) => void
   setSelectedUserBoundId: (id: string | null) => void
   setShowUserBoundViolations: (on: boolean) => void
   highlightBoundTargets: (nodePaths: string[], boundName: string, color?: string, ffOnly?: boolean) => void
@@ -358,6 +380,11 @@ export interface FloorplanUndoSnapshot {
   showUserBoundViolations: boolean
   userBlockages: EditableBlockage[]
   selectedBlockageId: string | null
+  utilProbes?: UtilProbeRegion[]
+  selectedUtilProbeId?: string | null
+  instanceUtilPath?: string | null
+  instanceUtilOptions?: InstanceUtilOptions
+  showInstanceOutliers?: boolean
   ahbSramList: AhbSramEntry[]
   datapaths: DatapathFlow[]
   showStepProgression: boolean

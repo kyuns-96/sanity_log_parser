@@ -23,6 +23,17 @@ import { buildRulerObstacles, type RulerDragGuide, type RulerItem, type RulerSna
 import { extractPtLookupCandidates, resolvePtTimingPaths, type PtTimingPath, type ResolvedPtTimingPath } from './ptTiming'
 import type { CellKindFilter, CellNamePackStore, ResolvedCellNameEntry } from './cellNamePack'
 import { type BoundContainmentSummary, type UserFloorplanBound } from './boundCommands'
+import {
+  buildStdUtilContext,
+  computeRegionStdUtilization,
+  pickUtilProbeColor,
+  type InstanceStdUtilResult,
+  type RegionStdUtilResult,
+  type StdUtilRasterContext,
+  type UtilProbeRegion,
+  type UtilProbeShape,
+} from './stdUtilization'
+import type { UtilProbeTransformDraft } from './canvas/UtilProbeOverlay'
 
 import { ARROW_PAN_HOLD_DELAY_MS, BIST_PILL_PREFIX, DEFAULT_CANVAS_LAYERS, EMPTY_OFFSET_MAP, EMPTY_RULERS, KIND_ORDER, LAYER_ITEMS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type ActiveChecklistBanner, type ArrowKey, type CanvasCameraSnapshot, type CanvasCaptureFn, type CanvasHandle, type CanvasTool, type CanvasViewState, type CellLabelMode, type DragState, type Guide, type HoveredCellInfo, type LayerKey, type StageContextMenuTarget, type ViewerTabItem, type VisiblePinEntry } from './canvas/types'
 import { niceStep, round2, scrollOffset } from './canvas/helpers'
@@ -181,6 +192,19 @@ interface FloorplanCanvasProps {
   onFocusFloatingPanel?: (panel: 'mod' | 'cts' | 'pt') => void
   userBounds?: UserFloorplanBound[]
   boundAnalyses?: Map<string, BoundContainmentSummary>
+  boundStdUtils?: Map<string, RegionStdUtilResult>
+  stdUtilContext?: StdUtilRasterContext | null
+  utilProbes?: UtilProbeRegion[]
+  utilProbeResults?: Map<string, RegionStdUtilResult>
+  onUtilProbesChange?: (next: UtilProbeRegion[]) => void
+  selectedUtilProbeId?: string | null
+  onSelectUtilProbe?: (id: string | null) => void
+  onInspectInstanceFromProbe?: (path: string) => void
+  instanceUtilResult?: InstanceStdUtilResult | null
+  instanceUtilColor?: string
+  selectedInstanceClusterId?: number | null
+  onSelectInstanceCluster?: (clusterId: number | null) => void
+  showInstanceOutliers?: boolean
   selectedUserBoundId?: string | null
   onSelectUserBound?: (id: string | null) => void
   showUserBoundViolations?: boolean
@@ -318,6 +342,19 @@ export function FloorplanCanvas({
   onFocusFloatingPanel,
   userBounds,
   boundAnalyses,
+  boundStdUtils,
+  stdUtilContext: controlledStdUtilContext,
+  utilProbes: controlledUtilProbes,
+  utilProbeResults: controlledUtilProbeResults,
+  onUtilProbesChange,
+  selectedUtilProbeId: controlledSelectedUtilProbeId,
+  onSelectUtilProbe: onSelectUtilProbeProp,
+  onInspectInstanceFromProbe,
+  instanceUtilResult = null,
+  instanceUtilColor,
+  selectedInstanceClusterId = null,
+  onSelectInstanceCluster,
+  showInstanceOutliers = true,
   selectedUserBoundId = null,
   onSelectUserBound,
   showUserBoundViolations = false,
@@ -957,6 +994,87 @@ export function FloorplanCanvas({
   const [chopHover, setChopHover] = useState<{ rulerId: string; x: number; y: number; t: number } | null>(null)
   const [chopBox, setChopBox] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
 
+  // STD Utilization ROI Probe tool state (supports controlled page state or standalone local fallback)
+  const [localUtilProbes, setLocalUtilProbes] = useState<UtilProbeRegion[]>([])
+  const [localSelectedUtilProbeId, setLocalSelectedUtilProbeId] = useState<string | null>(null)
+  const utilProbes = controlledUtilProbes ?? localUtilProbes
+  const utilProbesRef = useRef(utilProbes)
+  utilProbesRef.current = utilProbes
+  const selectedUtilProbeId = controlledSelectedUtilProbeId !== undefined ? controlledSelectedUtilProbeId : localSelectedUtilProbeId
+  const setSelectedUtilProbeId = useCallback((id: string | null) => {
+    if (onSelectUtilProbeProp) onSelectUtilProbeProp(id)
+    else setLocalSelectedUtilProbeId(id)
+  }, [onSelectUtilProbeProp])
+  const commitUtilProbes = useCallback((updater: (prev: UtilProbeRegion[]) => UtilProbeRegion[]) => {
+    const next = updater(utilProbesRef.current)
+    if (onUtilProbesChange) onUtilProbesChange(next)
+    else setLocalUtilProbes(next)
+  }, [onUtilProbesChange])
+  const utilProbeSeqRef = useRef(1)
+  const [utilDrawShape, setUtilDrawShape] = useState<UtilProbeShape>('rect')
+  const [utilOrthoSnap, setUtilOrthoSnap] = useState(false)
+  const [utilRectDraft, setUtilRectDraft] = useState<[number, number, number, number] | null>(null)
+  const [utilPolyDraft, setUtilPolyDraft] = useState<[number, number][]>([])
+  const [utilPolyCursor, setUtilPolyCursor] = useState<[number, number] | null>(null)
+  const [utilTransformDraft, setUtilTransformDraft] = useState<UtilProbeTransformDraft | null>(null)
+  const utilTransformDraftRef = useRef<UtilProbeTransformDraft | null>(null)
+  utilTransformDraftRef.current = utilTransformDraft
+
+  const handleAddUtilProbe = useCallback((shape: UtilProbeShape, points: [number, number][]) => {
+    if (points.length < 3) return
+    const cur = utilProbesRef.current
+    const idx = Math.max(cur.length + 1, utilProbeSeqRef.current++)
+    const id = `uprobe-${Date.now()}-${idx}`
+    const created: UtilProbeRegion = {
+      id,
+      label: `ROI #${idx}`,
+      shape,
+      points,
+      color: pickUtilProbeColor(cur),
+      visible: true,
+      source: 'user',
+    }
+    commitUtilProbes(prev => [...prev, created])
+    setSelectedUtilProbeId(id)
+  }, [commitUtilProbes, setSelectedUtilProbeId])
+
+  const handleUpdateUtilProbePoints = useCallback((probeId: string, points: [number, number][]) => {
+    commitUtilProbes(prev => prev.map(p => (p.id === probeId ? { ...p, points } : p)))
+  }, [commitUtilProbes])
+
+  const handleDeleteUtilProbe = useCallback((probeId: string) => {
+    commitUtilProbes(prev => prev.filter(p => p.id !== probeId))
+    if (selectedUtilProbeId === probeId) setSelectedUtilProbeId(null)
+  }, [commitUtilProbes, selectedUtilProbeId, setSelectedUtilProbeId])
+
+  const handleClearUtilProbes = useCallback(() => {
+    commitUtilProbes(() => [])
+    setSelectedUtilProbeId(null)
+  }, [commitUtilProbes, setSelectedUtilProbeId])
+
+  const handleUndoUtilPolyVertex = useCallback(() => {
+    setUtilPolyDraft(prev => {
+      const next = prev.slice(0, -1)
+      if (!next.length) setUtilPolyCursor(null)
+      return next
+    })
+  }, [])
+
+  const handleCancelUtilPolyDraft = useCallback(() => {
+    setUtilPolyDraft([])
+    setUtilPolyCursor(null)
+  }, [])
+
+  const handleCommitUtilPolyDraft = useCallback(() => {
+    setUtilPolyDraft(prev => {
+      if (prev.length >= 3) {
+        handleAddUtilProbe('polygon', prev)
+      }
+      return []
+    })
+    setUtilPolyCursor(null)
+  }, [handleAddUtilProbe])
+
   const makeRulerId = () => `r-${rulerSeqRef.current++}`
 
   function commitRulers(updater: (prev: RulerItem[]) => RulerItem[]) {
@@ -983,6 +1101,14 @@ export function FloorplanCanvas({
       setRulerSnapPreview(null)
       rulerGuideRef.current = { primaryAxis: null, unfolded: false }
       rulerLastPtrRef.current = null
+    } else {
+      setHoveredName('')
+      setHoveredPinId(null)
+    }
+    if (tool !== 'util') {
+      setUtilRectDraft(null)
+      setUtilPolyDraft([])
+      setUtilPolyCursor(null)
     } else {
       setHoveredName('')
       setHoveredPinId(null)
@@ -1137,7 +1263,7 @@ export function FloorplanCanvas({
   // The stage fills the remaining viewport height; tool sub-toolbars float over the stage top so
   // switching tools never resizes the stage or shifts/zooms the floorplan camera.
   const hasBottomDock = Boolean(bottomDock)
-  const hasStageSubbar = !isOffscreenCapture && (tool === 'sandbox' || tool === 'ruler')
+  const hasStageSubbar = !isOffscreenCapture && (tool === 'sandbox' || tool === 'ruler' || tool === 'util')
   useLayoutEffect(() => {
     if (isOffscreenCapture || isFullscreen || fillContainer) return
     function measure() {
@@ -1240,6 +1366,37 @@ export function FloorplanCanvas({
   const screen = (x: number, y: number) => `translate(${x} ${y}) scale(${k})`
 
   const sandbox = useMemo(() => evaluateSandboxState(scene, overrides), [scene, overrides])
+
+  const localStdUtilContext = useMemo(() => {
+    if (controlledStdUtilContext !== undefined) return null
+    if (tool !== 'util' && utilProbes.length === 0) return null
+    void cellPackRev
+    return buildStdUtilContext({
+      scene,
+      cellPackStore,
+      effectiveMacros: sandbox.effectiveMacros,
+      effectiveBlockages: effectiveBlockagesRes.active,
+    })
+  }, [controlledStdUtilContext, tool, utilProbes.length, cellPackRev, scene, cellPackStore, sandbox.effectiveMacros, effectiveBlockagesRes.active])
+
+  const effectiveStdUtilContext = controlledStdUtilContext !== undefined ? controlledStdUtilContext : localStdUtilContext
+
+  useEffect(() => {
+    if (controlledStdUtilContext !== undefined || !cellPackStore || !localStdUtilContext?.missingCoverageNodeIds.length) return
+    cellPackStore.ensureCoverage(localStdUtilContext.missingCoverageNodeIds, scheduleCellPackRev)
+  }, [controlledStdUtilContext, cellPackStore, localStdUtilContext, scheduleCellPackRev])
+
+  const localUtilProbeResults = useMemo(() => {
+    if (controlledUtilProbeResults !== undefined) return null
+    const map = new Map<string, RegionStdUtilResult>()
+    if (!effectiveStdUtilContext || !utilProbes.length) return map
+    for (const p of utilProbes) {
+      map.set(p.id, computeRegionStdUtilization(effectiveStdUtilContext, [p.points], { cellPackStore, topN: 5 }))
+    }
+    return map
+  }, [controlledUtilProbeResults, effectiveStdUtilContext, utilProbes, cellPackStore])
+
+  const effectiveUtilProbeResults = controlledUtilProbeResults ?? localUtilProbeResults ?? new Map<string, RegionStdUtilResult>()
 
   const [ptExactCellHits, setPtExactCellHits] = useState<Map<string, ResolvedCellNameEntry> | null>(null)
   const cellPickReqRef = useRef(0)
@@ -2049,6 +2206,11 @@ export function FloorplanCanvas({
     rulerChannelsOnly,
     rulerSnapOn,
     rulerManhattan,
+    utilProbeCount: utilProbes.length,
+    utilDrawShape,
+    utilOrthoSnap,
+    utilInspectInstancePath: instanceUtilResult?.path ?? null,
+    utilTerritoryMode: instanceUtilResult?.options.territoryMode ?? 'tight',
     showPhysicalPins,
     pinColorMode,
     netRouteEnabled,
@@ -2194,6 +2356,8 @@ export function FloorplanCanvas({
     setRulerChannelsOnly,
     setRulerSnapOn,
     setRulerManhattan,
+    setUtilDrawShape,
+    setUtilOrthoSnap,
     setFrontLegend,
     setPtImportOpen,
     setPtShowWaypoints,
@@ -2843,6 +3007,7 @@ export function FloorplanCanvas({
     stopDrag,
     updateZoomBox,
     updateBoundDrag,
+    updateUtilDrag,
     updateBlockageOrHaloDrag,
     rulerObstacles,
     onCanvasMouseDown,
@@ -2988,6 +3153,16 @@ export function FloorplanCanvas({
     haloResizeDraftRef,
     selectSingleOrToggleCell,
     scheduleCellHoverSettleProbe,
+    utilDrawShape,
+    utilOrthoSnap,
+    utilPolyDraft,
+    setUtilPolyDraft,
+    setUtilPolyCursor,
+    setUtilRectDraft,
+    setUtilTransformDraft,
+    utilTransformDraftRef,
+    onAddUtilProbe: handleAddUtilProbe,
+    onUpdateUtilProbePoints: handleUpdateUtilProbePoints,
   })
 
   const {
@@ -3078,7 +3253,18 @@ export function FloorplanCanvas({
     stopDrag,
     updateZoomBox,
     updateBoundDrag,
+    updateUtilDrag,
     updateBlockageOrHaloDrag,
+    utilPolyDraft,
+    onUndoUtilPolyVertex: handleUndoUtilPolyVertex,
+    onCommitUtilPolyDraft: handleCommitUtilPolyDraft,
+    onCancelUtilPolyDraft: handleCancelUtilPolyDraft,
+    setUtilRectDraft,
+    setUtilTransformDraft,
+    onClearUtilProbes: handleClearUtilProbes,
+    selectedUtilProbeId,
+    onSelectUtilProbe: setSelectedUtilProbeId,
+    onDeleteUtilProbe: handleDeleteUtilProbe,
     isOffscreenCapture,
     suppressContextMenuUntilRef,
     setBoundTransformDraft,
@@ -3118,7 +3304,7 @@ export function FloorplanCanvas({
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
     }
-    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler') {
+    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler' || tool === 'util') {
       if (hoveredName) setHoveredName('')
       return
     }
@@ -3135,7 +3321,7 @@ export function FloorplanCanvas({
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
     }
-    if (dragRef.current || flowDragRef.current || tool === 'ruler') {
+    if (dragRef.current || flowDragRef.current || tool === 'ruler' || tool === 'util') {
       if (hoveredPinId !== null) setHoveredPinId(null)
       return
     }
@@ -3152,7 +3338,7 @@ export function FloorplanCanvas({
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
     }
-    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler') {
+    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler' || tool === 'util') {
       if (hoveredPtPathId) setHoveredPtPathId('')
       if (hoveredPtOnCanvas) setHoveredPtOnCanvas(false)
       return
@@ -3426,6 +3612,7 @@ export function FloorplanCanvas({
         tool={tool}
         onToolChange={onToolChange}
         rulers={rulers}
+        utilProbeCount={utilProbes.length}
         canWrite={canWrite}
         allowReviewTools={allowReviewTools}
         onUserBlockagesChange={onUserBlockagesChange}
@@ -3703,6 +3890,32 @@ export function FloorplanCanvas({
           boundDrawFfOnly={boundDrawFfOnly}
           selectedUserBoundId={selectedUserBoundId}
           boundAnalyses={boundAnalyses}
+          boundStdUtils={boundStdUtils}
+          stdUtilContext={effectiveStdUtilContext}
+          utilProbes={utilProbes}
+          utilProbeResults={effectiveUtilProbeResults}
+          selectedUtilProbeId={selectedUtilProbeId}
+          onSelectUtilProbe={setSelectedUtilProbeId}
+          onDeleteUtilProbe={handleDeleteUtilProbe}
+          onClearUtilProbes={handleClearUtilProbes}
+          onFocusBbox={bbox => canvasHandleRef?.current?.focusBbox(bbox, 0.16)}
+          onInspectInstanceFromProbe={onInspectInstanceFromProbe}
+          utilDrawShape={utilDrawShape}
+          setUtilDrawShape={setUtilDrawShape}
+          utilOrthoSnap={utilOrthoSnap}
+          setUtilOrthoSnap={setUtilOrthoSnap}
+          utilRectDraft={utilRectDraft}
+          utilPolyDraft={utilPolyDraft}
+          utilPolyCursor={utilPolyCursor}
+          onUndoUtilPolyVertex={handleUndoUtilPolyVertex}
+          onCommitUtilPolyDraft={handleCommitUtilPolyDraft}
+          onCancelUtilPolyDraft={handleCancelUtilPolyDraft}
+          utilTransformDraft={utilTransformDraft}
+          instanceUtilResult={instanceUtilResult}
+          instanceUtilColor={instanceUtilColor}
+          selectedInstanceClusterId={selectedInstanceClusterId}
+          onSelectInstanceCluster={onSelectInstanceCluster}
+          showInstanceOutliers={showInstanceOutliers}
           spaceRef={spaceRef}
           onSelectUserBound={onSelectUserBound}
           clientToUm={clientToUm}

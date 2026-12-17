@@ -11,6 +11,17 @@ import { type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatche
 import { resolveRulerPoint } from './packingAndHotspots'
 import { runFloorplanQueryAsync } from './queryRunnerAsync'
 import { resolveLegacyCtsSinkNames } from '../ctsLegacySinkNames'
+import { rectToPolygon } from '../boundCommands'
+import {
+  DEFAULT_INSTANCE_UTIL_OPTIONS,
+  buildStdUtilContext,
+  computeInstanceStdUtilization,
+  computeRegionStdUtilization,
+  pickUtilProbeColor,
+  pointsBbox,
+  type UtilProbeRegion,
+} from '../stdUtilization'
+import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 
 export interface ViewExecutionMutableState {
   capturedSnapshotDataUrl?: string
@@ -1750,8 +1761,166 @@ export async function executeViewCategoryAction(
           break
         }
 
+        case 'util.probe_region': {
+          const primary = host.panes.find(p => p.isPrimary)
+          const pts: [number, number][] = action.points?.length
+            ? action.points
+            : action.bbox
+              ? rectToPolygon(action.bbox[0], action.bbox[1], action.bbox[2], action.bbox[3])
+              : []
+          if (pts.length < 3) {
+            record(false, '유효한 사각형(bbox) 또는 다각형(points) 좌표가 필요합니다.')
+            break
+          }
+          if (!host.setUtilProbes) {
+            record(false, '영역 STD Utilization 측정 기능이 준비되지 않았습니다.')
+            break
+          }
+          const prev = action.clearPrevious ? [] : (host.utilProbes || [])
+          const id = `uprobe-ai-${Date.now()}-${prev.length + 1}`
+          const shape = action.points?.length ? 'polygon' : 'rect'
+          const label = action.label || `ROI #${prev.length + 1}`
+          const nextProbe: UtilProbeRegion = {
+            id,
+            label,
+            shape,
+            points: pts,
+            color: pickUtilProbeColor(prev),
+            visible: true,
+            source: 'ai',
+          }
+          host.setUtilProbes([...prev, nextProbe])
+          host.setSelectedUtilProbeId?.(id)
+          const bbox = pointsBbox(pts)
+          if (action.focus !== false) {
+            primary?.canvasHandle?.focusBbox(bbox, 0.16)
+          }
+          let detail = `${label} 영역 등록`
+          if (primary?.scene) {
+            const ctx = host.stdUtilContext ?? buildStdUtilContext({
+              scene: primary.scene,
+              cellPackStore: primary.cellPackStore,
+              effectiveMacros: getEffectiveMacrosForPane(host, primary),
+              effectiveBlockages: resolveEffectiveBlockages(primary.scene.regions, host.userBlockages || []).active,
+            })
+            const res = computeRegionStdUtilization(ctx, [pts], { cellPackStore: primary.cellPackStore, topN: 3 })
+            const eff = res.effectiveUtilPct !== null ? `${res.effectiveUtilPct.toFixed(1)}%` : '배치불가'
+            const grs = res.grossUtilPct !== null ? ` (Gross ${res.grossUtilPct.toFixed(1)}%)` : ''
+            detail = `${label}: Effective STD Util ${eff}${grs}`
+          }
+          record(true, detail)
+          break
+        }
+
+        case 'util.clear_probes': {
+          if (!host.setUtilProbes) {
+            record(false, '영역 STD Utilization 측정 기능이 준비되지 않았습니다.')
+            break
+          }
+          const cur = host.utilProbes || []
+          if (action.probeId) {
+            const next = cur.filter(p => p.id !== action.probeId && p.label !== action.probeId)
+            host.setUtilProbes(next)
+            if (host.selectedUtilProbeId === action.probeId) host.setSelectedUtilProbeId?.(null)
+            record(next.length !== cur.length, next.length !== cur.length ? `영역 '${action.probeId}' 삭제` : `영역 '${action.probeId}'을 찾지 못했습니다.`)
+            break
+          }
+          if (action.index !== undefined) {
+            if (action.index < 0 || action.index >= cur.length) {
+              record(false, `영역 인덱스(${action.index})가 범위를 벗어났습니다.`)
+              break
+            }
+            const removed = cur[action.index]
+            host.setUtilProbes(cur.filter((_, i) => i !== action.index))
+            if (host.selectedUtilProbeId === removed.id) host.setSelectedUtilProbeId?.(null)
+            record(true, `영역 '${removed.label}' 삭제`)
+            break
+          }
+          host.setUtilProbes([])
+          host.setSelectedUtilProbeId?.(null)
+          record(true, `측정 영역 ${cur.length}개 모두 삭제`)
+          break
+        }
+
+        case 'util.inspect_instance': {
+          if (!host.setInstanceUtilPath) {
+            record(false, 'Instance STD Utilization 분석 기능이 준비되지 않았습니다.')
+            break
+          }
+          if (action.enabled === false) {
+            host.setInstanceUtilPath(null)
+            record(true, 'Instance STD Utilization 분석을 닫았습니다.')
+            break
+          }
+          const optPatch: Partial<typeof DEFAULT_INSTANCE_UTIL_OPTIONS> = {}
+          if (action.territoryMode !== undefined) optPatch.territoryMode = action.territoryMode
+          if (action.mergeRadiusUm !== undefined) optPatch.mergeRadiusUm = action.mergeRadiusUm
+          if (action.outlierMaxSharePct !== undefined) optPatch.outlierMaxSharePct = action.outlierMaxSharePct
+          if (action.outlierMaxCells !== undefined) optPatch.outlierMaxCells = action.outlierMaxCells
+          if (action.includeOutliers !== undefined) optPatch.includeOutliers = action.includeOutliers
+          if (Object.keys(optPatch).length > 0) {
+            host.setInstanceUtilOptions?.(optPatch)
+          }
+          if (action.showOutliers !== undefined) {
+            host.setShowInstanceOutliers?.(action.showOutliers)
+          }
+          const primary = host.panes.find(p => p.isPrimary)
+          let targetPath = host.instanceUtilPath || null
+          if (action.path) {
+            const matched = primary
+              ? findMatchingModulePaths(primary, [action.path])
+              : []
+            targetPath = matched[0]?.path || action.path
+            host.setInstanceUtilPath(targetPath)
+          }
+          if (!targetPath) {
+            record(Object.keys(optPatch).length > 0 || action.showOutliers !== undefined, Object.keys(optPatch).length > 0 ? 'Instance STD Util 옵션 변경' : '분석할 Instance 경로(path)를 지정하세요.')
+            break
+          }
+          let detail = `Instance '${targetPath}' STD Utilization 분석`
+          if (primary?.scene) {
+            const ctx = host.stdUtilContext ?? buildStdUtilContext({
+              scene: primary.scene,
+              cellPackStore: primary.cellPackStore,
+              effectiveMacros: getEffectiveMacrosForPane(host, primary),
+              effectiveBlockages: resolveEffectiveBlockages(primary.scene.regions, host.userBlockages || []).active,
+            })
+            const nextOpts = { ...(host.instanceUtilOptions || DEFAULT_INSTANCE_UTIL_OPTIONS), ...optPatch }
+            const res = computeInstanceStdUtilization({
+              ctx,
+              scene: primary.scene,
+              path: targetPath,
+              cellPackStore: primary.cellPackStore,
+              options: nextOpts,
+            })
+            if (res && res.clusters.length > 0) {
+              const eff = res.summary.effectiveTotalUtilPct !== null ? `${res.summary.effectiveTotalUtilPct.toFixed(1)}%` : '—'
+              const slf = res.summary.effectiveSelfUtilPct !== null ? `${res.summary.effectiveSelfUtilPct.toFixed(1)}%` : '—'
+              detail = `${res.name}: Effective STD ${eff} (자체 ${slf} · 군집 ${res.clusters.length}개 · Outlier ${res.outliers.length}곳)`
+              if (action.focusCluster !== undefined) {
+                const cl = res.clusters[action.focusCluster - 1]
+                if (cl) {
+                  host.setSelectedInstanceClusterId?.(cl.clusterId)
+                  primary.canvasHandle?.focusBbox(cl.bbox, 0.16)
+                }
+              } else if (action.path) {
+                primary.canvasHandle?.focusBbox(res.summary.bbox, 0.16)
+              }
+            }
+          }
+          record(true, detail)
+          break
+        }
+
         case 'tool.set': {
           host.setTool(action.tool)
+          if (action.tool === 'util' && (action.shape !== undefined || action.orthoSnap !== undefined)) {
+            const primary = host.panes.find(p => p.isPrimary)
+            primary?.canvasHandle?.setUtilToolOptions?.({
+              shape: action.shape,
+              orthoSnap: action.orthoSnap,
+            })
+          }
           record(true, `도구 모드 '${action.tool}' 전환`)
           break
         }
