@@ -15,19 +15,55 @@ export type FacetSplitRequest = FacetSelection & { count: number }
 const FACET_LABELS: Record<FacetKind, string> = { pattern: '패턴', hierarchy: '계층', mode: '모드 · 컨텍스트', code: '룰 코드', severity: '심각도' }
 const FACET_ORDER: FacetKind[] = ['pattern', 'hierarchy', 'mode', 'code', 'severity']
 
-export function useGroupAnatomy(base: string, groupId: string, revision: number, eventId?: string | null) {
-  const [state, setState] = useState<{ key: string; data: GroupAnatomy | null; error: string }>({ key: '', data: null, error: '' })
-  const key = `${base}|${groupId}|${revision}|${eventId || ''}`
-  useEffect(() => {
-    if (!groupId || revision < 1) return
-    const controller = new AbortController()
-    const params = new URLSearchParams({ expected_revision: String(revision) })
+// Client cache of recent group anatomies (the server keeps its own bounded cache too):
+// revisiting a group or opening the pre-fetched next group shows its patterns at once.
+const anatomyCache = new Map<string, GroupAnatomy>()
+const anatomyInflight = new Map<string, Promise<GroupAnatomy>>()
+const ANATOMY_CACHE_MAX = 64
+function anatomyKey(base: string, groupId: string, revision: number, eventId: string | null | undefined, snippets: boolean) {
+  return `${base}|${groupId}|${revision}|${eventId || ''}|${snippets ? 's' : ''}`
+}
+function loadAnatomy(base: string, groupId: string, revision: number, eventId: string | null | undefined, snippets: boolean, signal?: AbortSignal) {
+  const key = anatomyKey(base, groupId, revision, eventId, snippets)
+  const cached = anatomyCache.get(key)
+  if (cached) return Promise.resolve(cached)
+  let pending = anatomyInflight.get(key)
+  if (!pending) {
+    const params = new URLSearchParams({ expected_revision: String(revision), snippets: String(snippets) })
     if (eventId) params.set('event_id', eventId)
-    request<GroupAnatomy>(`${base}/groups/${groupId}/anatomy?${params}`, { signal: controller.signal })
+    // Shared by every caller (view + pre-fetch), so one caller leaving must not abort it.
+    pending = request<GroupAnatomy>(`${base}/groups/${groupId}/anatomy?${params}`).then(data => {
+      anatomyCache.set(key, data)
+      while (anatomyCache.size > ANATOMY_CACHE_MAX) anatomyCache.delete(anatomyCache.keys().next().value!)
+      return data
+    }).finally(() => anatomyInflight.delete(key))
+    anatomyInflight.set(key, pending)
+  }
+  return signal ? new Promise<GroupAnatomy>((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+    pending!.then(resolve, reject)
+  }) : pending
+}
+
+/** Warm the next group's anatomy while the reviewer is still on the current one. */
+export function prefetchGroupAnatomy(base: string, groupId: string, revision: number, eventId?: string | null) {
+  if (!groupId || revision < 1) return
+  loadAnatomy(base, groupId, revision, eventId, false).catch(() => {})
+}
+
+export function useGroupAnatomy(base: string, groupId: string, revision: number, eventId?: string | null, snippets = false) {
+  const key = anatomyKey(base, groupId, revision, eventId, snippets)
+  const [state, setState] = useState<{ key: string; data: GroupAnatomy | null; error: string }>({ key: '', data: null, error: '' })
+  const cached = anatomyCache.get(key)
+  useEffect(() => {
+    if (!groupId || revision < 1 || anatomyCache.has(key)) return
+    const controller = new AbortController()
+    loadAnatomy(base, groupId, revision, eventId, snippets, controller.signal)
       .then(data => { if (!controller.signal.aborted) setState({ key, data, error: '' }) })
       .catch(cause => { if (!controller.signal.aborted) setState({ key, data: null, error: cause instanceof Error ? cause.message : '그룹 구성 요약을 불러오지 못했습니다.' }) })
     return () => controller.abort()
-  }, [base, groupId, revision, eventId, key])
+  }, [base, groupId, revision, eventId, snippets, key])
+  if (cached) return { data: cached, error: '', loading: false }
   const current = state.key === key
   return { data: current ? state.data : null, error: current ? state.error : '', loading: !!groupId && revision >= 1 && !current }
 }
@@ -99,6 +135,16 @@ export function AnatomySamples({ data }: { data: GroupAnatomy | null }) {
     <div className="ws-anatomy-sample-meta"><strong>{sample.role} · {sample.target}</strong><span>{sample.code ? `${sample.code} · ` : ''}{sample.mode ? `${sample.mode} · ` : ''}L{sample.line_start}{sample.line_end !== sample.line_start ? `–${sample.line_end}` : ''}</span></div>
     <pre>{sample.raw || sample.preview}</pre>
   </article>)}</div>
+}
+
+/** Matched SDC/report lines: the full preserved-source scan runs only once this tab is opened. */
+export function LazyAnatomySnippets({ base, groupId, revision, eventId, active }: { base: string; groupId: string; revision: number; eventId?: string | null; active: boolean }) {
+  const [opened, setOpened] = useState(active)
+  if (active && !opened) setOpened(true)
+  const value = useGroupAnatomy(base, opened ? groupId : '', revision, eventId, true)
+  if (!opened || value.loading) return <p className="ws-muted ws-dock-empty" role="status"><LoaderCircle size={13} className="spin" aria-hidden="true" />보존 원문에서 이 그룹 구간을 찾는 중…</p>
+  if (value.error) return <p className="ws-error ws-dock-empty" role="alert">{value.error}</p>
+  return <AnatomySnippets data={value.data} />
 }
 
 export function AnatomySnippets({ data }: { data: GroupAnatomy | null }) {

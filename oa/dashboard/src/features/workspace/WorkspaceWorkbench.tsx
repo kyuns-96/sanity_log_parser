@@ -23,7 +23,7 @@ import type { LogMove } from './useLogDrag'
 import { reportDisplayName, aiJobMessage, aiValidationMessage, aiExecutionLabel, handleWorkspaceFailure, workspaceApiBase, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request } from './workspaceApi'
 import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, BulkSaveResult, CarryOverResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ProfileAIClusterResult, QuickTriageResult, ReportDiff, WorkbenchView, WorkspaceReport, WorkspaceReports, WorkspaceSession } from './workspaceApi'
 import { extractRecordTarget, formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
-import { AnatomySamples, AnatomySnippets, GroupPatternBoard, anatomyIsMixed, useGroupAnatomy, type FacetSelection, type FacetSplitRequest } from './GroupPatternBoard'
+import { AnatomySamples, GroupPatternBoard, LazyAnatomySnippets, anatomyIsMixed, prefetchGroupAnatomy, useGroupAnatomy, type FacetSelection, type FacetSplitRequest } from './GroupPatternBoard'
 import { GroupTriageMatrix, type BulkHumanJudgmentInput } from './GroupTriageMatrix'
 import { GcaSchematicDrawer } from './schematic/GcaSchematicDrawer'
 import { TriageExportDialog } from './TriageExportDialog'
@@ -832,6 +832,15 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     return [...modes.values()].sort((x, y) => x.mode.localeCompare(y.mode))
   }, [visibleGroups, step, modeReports, reportId, reportMode, data?.current])
   const queueGroups = useMemo(() => modeTree.flatMap(m => m.severities.flatMap(sev => sev.codes.flatMap(bucket => bucket.items))), [modeTree])
+  // Warm the group A/J opens next once the current one is shown, so moving on doesn't wait on its pattern analysis.
+  const anatomyReady = !!anatomy.data
+  useEffect(() => {
+    if (!anatomyReady || !groupId || !data?.revision || viewMode !== 'detail') return
+    const idx = queueGroups.findIndex(group => group.id === groupId)
+    const todo = (group: GroupBrief) => group.id !== groupId && (step === 1 ? group.rationale.status !== 'CONFIRMED' : !['PASS', 'FAIL'].includes(group.status))
+    const next = [...queueGroups.slice(idx + 1), ...queueGroups.slice(0, Math.max(0, idx))].find(todo) || queueGroups[idx + 1]
+    if (next) prefetchGroupAnatomy(base, next.id, data.revision, historyEvent)
+  }, [anatomyReady, groupId, data?.revision, viewMode, queueGroups, step, base, historyEvent])
   const selectedPath = useMemo(() => {
     for (const m of modeTree) for (const bucket of m.codes) if (bucket.items.some(g => g.id === groupId)) return { mode: m.mode, key: bucket.key, severity: bucket.severity }
     return null
@@ -907,7 +916,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       content: <GroupPatternBoard data={anatomy.data} loading={anatomy.loading} error={anatomy.error} selected={facet} onSelect={selectFacet}
         canSplit={(step === 1 || (step === 2 && confirmed)) && writable && !historyEvent} busy={busy} onSplit={splitGroupByFacet} collapsed={false} onToggleCollapsed={() => {}} embedded /> },
     { id: 'samples', label: <>대표·경계 샘플{anatomy.data && <small>{n(anatomy.data.outlier_samples.length)}</small>}</>, content: <AnatomySamples data={anatomy.data} /> },
-    ...(anatomy.data?.preserved_snippets.length ? [{ id: 'snippets', label: <>관련 SDC<small>{n(anatomy.data.preserved_snippets.length)}</small></>, content: <AnatomySnippets data={anatomy.data} /> }] : []),
+    ...(data.report.preserved_sources?.some(file => file.content_available_to_ai) ? [{ id: 'snippets', label: '관련 SDC', content: <LazyAnatomySnippets key={`${groupId}:${data.revision}:${historyEvent}`} base={base} groupId={groupId} revision={data.revision} eventId={historyEvent} active={dock.open && dock.tab === 'snippets'} /> }] : []),
     ...(data.report.preserved_sources?.length ? [{ id: 'preserved', label: <>보존 근거 파일<small>{n(data.report.preserved_sources.length)}</small></>,
       content: <PreservedSources inline files={data.report.preserved_sources} base={production ? base : undefined} /> }] : []),
     ...(groupCitations.length ? [{ id: 'citations', label: 'AI 인용 근거',
