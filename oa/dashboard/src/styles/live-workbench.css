@@ -901,17 +901,52 @@
   .ws-gca-layout > .ws-workbench-groups { contain: size; }
 }
 @media (min-width: 1101px) {
-  /* Error code → group tree: groups never span codes or modes, so the code is the
-     top level (like a GCA rule row) and each group is one compact instance row. */
-  .ws-gca-layout .ws-workbench-group-list > div.ws-rule-tree-bucket { flex-wrap: nowrap; align-items: stretch; gap: 0; padding: 0; margin: 0; border-radius: 0; }
-  .ws-gca-layout .ws-rule-tree-head { position: sticky; top: 0; z-index: 1; gap: 6px; min-height: 24px; padding: 2px 6px !important; border-radius: 0; border-bottom: 1px solid var(--line-soft); background: #e8ecf1 !important; }
-  .ws-gca-layout .ws-rule-tree-head strong { flex: none; font-size: 12px !important; line-height: 1.4; }
-  .ws-gca-layout .ws-rule-tree-head span { margin: 0 0 0 auto !important; font-size: 11px !important; line-height: 1.4; }
-  .ws-gca-layout .ws-rule-tree-head i { flex: none; min-width: 44px; font: 600 10.5px var(--font-mono); font-style: normal; text-align: right; color: #b45309; }
+  /* Left pane = one tree table, GCA style: mode tabs → search/status → columns
+     (target | logs | state) → error code rows → group rows. Units live in the
+     column header, rows carry only names and numbers. */
+  .ws-gca-layout .ws-mode-tabs { display: flex; margin: 0; border-bottom: 1px solid var(--line); background: #eef1f4; }
+  .ws-gca-layout .ws-mode-tabs > button { display: inline-flex; flex: 1 1 0; align-items: baseline; justify-content: center; gap: 6px; min-width: 0; height: 28px; padding: 0 8px; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--text-secondary); white-space: nowrap; cursor: pointer; }
+  .ws-gca-layout .ws-mode-tabs > button:last-child { border-right: 0; }
+  .ws-gca-layout .ws-mode-tabs > button:hover:not(:disabled) { background: #e3e8ee; color: var(--ink); }
+  .ws-gca-layout .ws-mode-tabs > button[aria-selected='true'] { background: #fff; color: var(--ink); box-shadow: inset 0 -2px var(--gca-sel, #1f4f9a); }
+  .ws-gca-layout .ws-mode-tabs > button:disabled { cursor: default; opacity: .6; }
+  .ws-gca-layout .ws-mode-tabs strong { overflow: hidden; text-overflow: ellipsis; font: 600 12px var(--font-mono); }
+  .ws-gca-layout .ws-mode-tabs i { flex: none; font: 500 10.5px var(--font-mono); font-style: normal; color: var(--text-muted); }
+
+  .ws-gca-layout .ws-tree-toolbar { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-bottom: 1px solid var(--line-soft); }
+  .ws-gca-layout .ws-tree-toolbar > label { flex: 1 1 auto; min-width: 0; }
+  .ws-gca-layout .ws-tree-toolbar input { height: 26px; font-size: 12px; }
+  .ws-gca-layout .ws-tree-toolbar > select { flex: none; width: 104px; height: 26px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; background: #fff; font-size: 11.5px; }
+  .ws-gca-layout .ws-tree-toolbar > button { flex: none; height: 26px; padding: 0 6px; font-size: 11.5px; }
+
+  .ws-gca-layout .ws-tree-columns { display: flex; align-items: center; height: 20px; padding: 0 6px 0 22px; border-bottom: 1px solid var(--line); background: #f3f5f7; color: var(--text-muted); font-size: 10.5px; }
+  .ws-gca-layout .ws-tree-columns > span:first-child { flex: 1; }
+  .ws-gca-layout .ws-tree-columns > button { width: 60px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: right; cursor: pointer; }
+  .ws-gca-layout .ws-tree-columns > button[aria-pressed='true'] { color: var(--ink); font-weight: 600; }
+  .ws-gca-layout .ws-tree-columns > span:last-child { width: 34px; text-align: center; }
+
+  .ws-gca-layout .ws-workbench-group-list > div.ws-rule-tree-bucket { display: block; padding: 0; margin: 0; border: 0; border-radius: 0; }
+  .ws-gca-layout .ws-workbench-group-list > div.ws-rule-tree-bucket:hover { background: transparent; }
+  .ws-gca-layout .ws-rule-tree-head { position: sticky; top: 0; z-index: 1; gap: 4px; min-height: 24px; padding: 0 6px !important; border-radius: 0; border-bottom: 1px solid var(--line-soft); background: #f3f5f7 !important; }
+  .ws-gca-layout .ws-rule-tree-head strong { flex: 1 !important; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px var(--font-mono) !important; }
+  .ws-gca-layout .ws-rule-tree-head strong small { margin-left: 6px; font: 400 10.5px var(--font-mono); color: var(--text-muted); }
+  .ws-gca-layout .ws-rule-tree-head span { flex: none; width: 60px; margin: 0 !important; font: 500 11px var(--font-mono) !important; text-align: right; color: var(--text-secondary); }
+  .ws-gca-layout .ws-rule-tree-head i { flex: none; width: 34px; font: 600 10.5px var(--font-mono); font-style: normal; text-align: center; color: #b45309; }
   .ws-gca-layout .ws-rule-tree-head i[data-done] { color: #059669; }
-  .ws-gca-layout .ws-rule-tree-bucket > div { display: flex; flex-wrap: wrap; align-items: center; margin: 0; padding: 0 6px 0 20px; border: 0; border-radius: 0; }
-  .ws-gca-layout .ws-rule-tree-bucket > div > button:not([data-slot='checkbox']) { display: flex; flex: 1 1 auto; align-items: center; gap: 6px; min-width: 0; min-height: var(--ws-compact-row, 24px); padding: 2px 0; }
-  .ws-gca-layout .ws-rule-tree-bucket > div > button > div { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
-  .ws-gca-layout .ws-group-mode { flex: none; margin-right: 6px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; font: 500 10.5px/1.5 var(--font-mono); font-style: normal; color: var(--text-secondary); }
-  .ws-gca-layout .ws-workbench-selected .ws-group-mode { border-color: rgba(255, 255, 255, .6); }
+
+  .ws-gca-layout .ws-rule-tree-bucket > div { display: flex; flex-wrap: wrap; align-items: center; margin: 0; padding: 0 6px 0 22px; border: 0; border-radius: 0; }
+  .ws-gca-layout .ws-rule-tree-bucket > div:hover { background: #f5f7fa; }
+  .ws-gca-layout .ws-rule-tree-bucket .ws-group-ordinal { display: none; }
+  .ws-gca-layout .ws-rule-tree-bucket > div > button:not([data-slot='checkbox']) { display: flex; flex: 1 1 auto; align-items: center; min-width: 0; min-height: 22px; padding: 1px 0; }
+  .ws-gca-layout .ws-rule-tree-bucket > div > button > div { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; }
+  .ws-gca-layout .ws-workbench-group-list strong.ws-group-pattern-title { flex: 1; min-width: 0; direction: rtl; text-align: left; font: 400 11.5px var(--font-mono) !important; letter-spacing: -.1px; }
+  .ws-gca-layout .ws-workbench-group-list em.ws-group-variants { flex: none; font: 500 10.5px var(--font-mono); font-style: normal; color: var(--text-muted); }
+  .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale { gap: 0 !important; }
+  .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > b { width: 60px; text-align: right; font: 400 11px var(--font-mono) !important; color: var(--text-secondary); }
+  .ws-gca-layout .ws-workbench-group-list span.ws-group-rationale > i { margin: 0 13px; }
+  .ws-gca-layout .ws-workbench-selected .ws-group-variants,
+  .ws-gca-layout .ws-workbench-selected span.ws-group-rationale > b { color: #fff !important; }
+
+  /* Modes are in the tree tabs; the header report switcher is not repeated. */
+  .ws-studio-workbench .ws-workbench-switcher { display: none; }
 }
