@@ -1352,7 +1352,7 @@ export function FloorplanStageOverlays({
                         title="다각형 꼭짓점을 직전 점 기준 90° 수평/수직으로 스냅 (L자·ㄷ자 채널 측정에 유용 · Shift 키로도 임시 활성화)"
                         onClick={() => setUtilOrthoSnap?.(!utilOrthoSnap)}
                       >
-                        90° 직교 스냅
+                        직각 스냅 (90°)
                       </button>
                       {utilPolyDraft.length > 0 && (
                         <>

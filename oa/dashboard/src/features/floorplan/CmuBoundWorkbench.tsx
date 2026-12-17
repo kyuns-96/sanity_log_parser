@@ -629,13 +629,13 @@ export function CmuBoundWorkbench({
                       className={`fp-cmu-util-pill is-${utilSeverityTone(stdUtil.effectiveUtilPct)}`}
                       title={
                         stdUtil.effectiveUtilPct !== null
-                          ? `Bound 내 전체 STD Util: ${stdUtil.effectiveUtilPct.toFixed(1)}% (Placeable ${Math.round(stdUtil.placeableAreaUm2).toLocaleString()} µm² 중 STD ${Math.round(stdUtil.stdCellAreaUm2).toLocaleString()} µm²)${stdUtil.grossUtilPct !== null ? ` · Gross ${stdUtil.grossUtilPct.toFixed(1)}%` : ''}${stdUtil.blockedAreaUm2 > 0.5 ? ` · 제외(Macro+Halo+HardBlk) ${Math.round(stdUtil.blockedAreaUm2).toLocaleString()} µm²` : ''}`
+                          ? `Bound 실효 STD Util: ${stdUtil.effectiveUtilPct.toFixed(1)}% (배치가능 ${Math.round(stdUtil.placeableAreaUm2).toLocaleString()} µm² 중 STD ${Math.round(stdUtil.stdCellAreaUm2).toLocaleString()} µm²)${stdUtil.grossUtilPct !== null ? ` · 전체 기준(Gross) ${stdUtil.grossUtilPct.toFixed(1)}%` : ''}${stdUtil.blockedAreaUm2 > 0.5 ? ` · 제외(Macro+Halo+HardBlk) ${Math.round(stdUtil.blockedAreaUm2).toLocaleString()} µm²` : ''}`
                           : 'Bound 내부가 Macro/Hard Blockage로 채워져 배치 가능 면적이 없습니다.'
                       }
                     >
                       STD {stdUtil.effectiveUtilPct !== null ? `${stdUtil.effectiveUtilPct.toFixed(1)}%` : '배치불가'}
                       {stdUtil.grossUtilPct !== null && stdUtil.effectiveUtilPct !== null && Math.abs(stdUtil.effectiveUtilPct - stdUtil.grossUtilPct) >= 0.5
-                        ? ` · Gross ${stdUtil.grossUtilPct.toFixed(0)}%`
+                        ? ` · 전체 ${stdUtil.grossUtilPct.toFixed(0)}%`
                         : ''}
                     </span>
                   )}
