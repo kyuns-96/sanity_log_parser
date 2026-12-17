@@ -93,8 +93,17 @@ from common.floorplan import (
     unpack_scan_frame,
     validate_net_route_digest_artifact,
 )
-from common.floorplan.cas_chunk_store import read_cas_chunk_bytes
-from common.floorplan.cas_delta import expand_transitive_delta_references
+from common.floorplan.cas_chunk_store import read_cas_chunk_bytes, read_raw_cas_l0_chunks
+from common.floorplan.cas_delta import (
+    CAS_REVERSE_DELTA_DEFAULT_STRIDE,
+    apply_reverse_deltas_batch,
+    expand_transitive_delta_references,
+    inspect_cas_delta_header,
+    is_cas_delta_bytes,
+    plan_index_reverse_delta,
+    plan_reverse_deltas,
+    resolve_cas_artifact_bytes,
+)
 from common.circuit.netlist_pack import decode_netlist_index
 from common.circuit.sdc_parser import decode_sdc_index
 from common.circuit.storage_keys import CAS_SENTINEL as CIRCUIT_CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name as circuit_cas_view_name
@@ -212,6 +221,7 @@ class _StandardPackInputBase(_VersionScopeBase):
     part_no: int | None = Field(default=None, ge=0, le=65_535)
     part_count: int = Field(ge=0, le=65_535)
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    rev_chain_len: int = Field(default=0, ge=0, le=64)
 
 
 class FloorplanCellPackInput(_StandardPackInputBase):
@@ -270,13 +280,35 @@ def is_scan_pack_enabled() -> bool:
     return _env_flag_enabled("FLOORPLAN_SCAN_PACK")
 
 
+_FloorplanCasPackFamily = Literal[
+    "net_route",
+    "cell_pack",
+    "cell_name_pack",
+    "pin_pack",
+    "pmk_pack",
+    "cts_pack",
+    "routing_pack",
+    "scan_pack",
+]
+
+
 class FloorplanCasMissingInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack", "scan_pack"] = "net_route"
+    pack_family: _FloorplanCasPackFamily = "net_route"
     sha256s: list[str] = Field(default_factory=list, max_length=100_000)
+    want_reverse_plan: bool = False
+    checkpoint_stride: int = Field(default=CAS_REVERSE_DELTA_DEFAULT_STRIDE, ge=2, le=32)
+    part_sketches: dict[str, list[str]] | None = None
+    part_sizes: dict[str, int] | None = None
+    want_index_plan: bool = False
+    index_sha256: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
+    want_net_route_seed: bool = False
 
 
 class FloorplanCasBatchInput(_VersionScopeBase):
-    pack_family: Literal["net_route", "cell_pack", "cell_name_pack", "pin_pack", "pmk_pack", "cts_pack", "routing_pack", "scan_pack"] = "net_route"
+    pack_family: _FloorplanCasPackFamily = "net_route"
+    skip_server_delta: bool = False
+    part_sketches: dict[str, list[str]] | None = None
+    part_chain_lens: dict[str, int] | None = None
 
 
 class FloorplanNetRoutePackInput(_VersionScopeBase):
@@ -285,6 +317,7 @@ class FloorplanNetRoutePackInput(_VersionScopeBase):
     sha256: str = Field(pattern="^[0-9a-f]{64}$")
     format_version: Literal[1] = NET_ROUTE_PACK_FORMAT_VERSION
     digest_shas: list[str] = Field(default_factory=list, max_length=64)
+    rev_chain_len: int = Field(default=0, ge=0, le=64)
 
 
 class FloorplanNetRouteAnchorsInput(_VersionScopeBase):
@@ -293,8 +326,17 @@ class FloorplanNetRouteAnchorsInput(_VersionScopeBase):
 
 
 class FloorplanCasFetchInput(_VersionScopeBase):
-    pack_family: Literal["net_route"] = "net_route"
-    sha256s: list[str] = Field(min_length=1, max_length=64)
+    pack_family: _FloorplanCasPackFamily = "net_route"
+    purpose: Literal["digest", "reverse_delta"] = "digest"
+    sha256s: list[str] = Field(default_factory=list, max_length=128)
+    artifact_ids: list[str] = Field(default_factory=list, max_length=16)
+
+
+class FloorplanCasReverseDeltaInput(_VersionScopeBase):
+    pack_family: _FloorplanCasPackFamily = "net_route"
+    freeze_shas: list[str] = Field(default_factory=list, max_length=4096)
+    index_links: list[dict[str, str]] = Field(default_factory=list, max_length=16)
+    freeze_index_ids: list[str] = Field(default_factory=list, max_length=16)
 
 
 def is_net_route_pack_enabled() -> bool:
@@ -764,27 +806,28 @@ def _find_or_reactivate_pack_index(
         # `temp_insert_artifact` already reactivates archived rows matching `dedupe_key`.
         return None
     tbl = sql.Identifier(schema, "di_design_artifact")
+    sha_hex = digest_bytes.hex()
     active = conn.execute(
         sql.SQL(
-            "SELECT id, byte_length FROM {} "
+            "SELECT id, COALESCE((metadata->>'logical_byte_length')::bigint, byte_length) AS byte_length FROM {} "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s "
-            "AND COALESCE(view_name,'')=%s AND sha256=%s AND state='active' LIMIT 1"
+            "AND COALESCE(view_name,'')=%s AND (sha256=%s OR metadata->>'sha256'=%s) AND state='active' LIMIT 1"
         ).format(tbl),
-        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes),
+        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes, sha_hex),
     ).fetchone()
     if active:
         return {"id": active["id"], "deduplicated": True, "byte_length": int(active["byte_length"])}
 
     archived = conn.execute(
         sql.SQL(
-            "SELECT id, byte_length FROM {} "
+            "SELECT id, COALESCE((metadata->>'logical_byte_length')::bigint, byte_length) AS byte_length FROM {} "
             "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
             "AND COALESCE(design_stage,'')=%s AND artifact_kind=%s "
-            "AND COALESCE(view_name,'')=%s AND sha256=%s AND state='archived' "
+            "AND COALESCE(view_name,'')=%s AND (sha256=%s OR metadata->>'sha256'=%s) AND state='archived' "
             "ORDER BY updated_at DESC, created_at DESC LIMIT 1 FOR UPDATE"
         ).format(tbl),
-        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes),
+        (native_project_id, native_block_id, version_tag, stage_db, artifact_kind, view_name, digest_bytes, sha_hex),
     ).fetchone()
     if not archived:
         return None
@@ -949,13 +992,25 @@ def _archive_and_prune_superseded_packs(
         if effective_keep is not None and effective_keep >= 0:
             try:
                 with conn.transaction():
-                    def _arch_where(prefix: str = "") -> str:
-                        return (
-                            f"{prefix}project_id=%s AND {prefix}block_id=%s AND COALESCE({prefix}version_id,'')=%s "
-                            f"AND COALESCE({prefix}design_stage,'')=%s AND {prefix}artifact_kind=%s AND {prefix}state='archived' "
-                            f"AND ({prefix}view_name LIKE %s OR {prefix}view_name LIKE %s)"
-                            + (f" AND NOT ({prefix}id = ANY(%s))" if unique_keep_ids else "")
+                    def _arch_where(prefix: str = "") -> sql.SQL:
+                        parts_sql = [
+                            sql.SQL(
+                                f"{prefix}project_id=%s AND {prefix}block_id=%s AND COALESCE({prefix}version_id,'')=%s "
+                                f"AND COALESCE({prefix}design_stage,'')=%s AND {prefix}artifact_kind=%s AND {prefix}state='archived' "
+                                f"AND ({prefix}view_name LIKE %s OR {prefix}view_name LIKE %s)"
+                            )
+                        ]
+                        if unique_keep_ids:
+                            parts_sql.append(sql.SQL(f" AND NOT ({prefix}id = ANY(%s))"))
+                        parts_sql.append(
+                            sql.SQL(
+                                " AND NOT EXISTS (SELECT 1 FROM {} _d "
+                                "WHERE _d.project_id=%s AND _d.block_id=%s "
+                                "AND _d.metadata->>'delta_magic' = 'DAFPDLT1' "
+                                f"AND _d.metadata->>'delta_base_id' = {prefix}id::text)"
+                            ).format(tbl)
                         )
+                        return sql.SQL("").join(parts_sql)
 
                     base_params: list[Any] = [
                         native_project_id,
@@ -968,10 +1023,11 @@ def _archive_and_prune_superseded_packs(
                     ]
                     if unique_keep_ids:
                         base_params.append(unique_keep_ids)
+                    base_params.extend([native_project_id, native_block_id])
 
                     if effective_keep == 0:
                         rows = conn.execute(
-                            sql.SQL("DELETE FROM {} WHERE " + _arch_where() + " RETURNING byte_length").format(tbl),
+                            sql.SQL("DELETE FROM {} WHERE {} RETURNING byte_length").format(tbl, _arch_where()),
                             tuple(base_params),
                         ).fetchall()
                     else:
@@ -982,16 +1038,16 @@ def _archive_and_prune_superseded_packs(
                                 "         MAX(CASE WHEN metadata->>'artifact_type'='index' THEN updated_at END) AS idx_updated, "
                                 "         MAX(updated_at) AS last_updated, "
                                 "         MAX(created_at) AS last_created "
-                                "  FROM {} WHERE " + _arch_where() + " "
+                                "  FROM {} WHERE {} "
                                 "  GROUP BY 1 "
                                 "  ORDER BY idx_updated DESC NULLS LAST, last_updated DESC, last_created DESC, pack_key DESC "
                                 "  OFFSET %s"
                                 ") "
                                 "DELETE FROM {} a USING archived_packs p "
-                                "WHERE " + _arch_where("a.") + " "
+                                "WHERE {} "
                                 "AND COALESCE(NULLIF(a.metadata->>'pack_id', ''), a.id::text) = p.pack_key "
                                 "RETURNING a.byte_length"
-                            ).format(tbl, tbl),
+                            ).format(tbl, _arch_where(), tbl, _arch_where("a.")),
                             tuple(base_params) + (effective_keep,) + tuple(base_params),
                         ).fetchall()
                     pruned_count += len(rows)
@@ -1161,11 +1217,15 @@ def _ingest_standard_floorplan_pack(
         "fp_ver": fp_ver_tag,
         "design_stage": stage,
         "pack_id": body.pack_id,
+        "pack_family": spec.pack_prefix,
         "artifact_type": body.artifact_type,
         "part_no": body.part_no,
         "part_count": body.part_count,
         "format_version": body.format_version,
         "sha256": actual_sha,
+        "logical_byte_length": len(raw_bytes),
+        "delta_depth": 0,
+        "rev_chain_len": max(0, int(body.rev_chain_len or 0)),
     }
     title = f"{spec.title_prefix} {body.artifact_type} ({fp_ver_tag})"
 
@@ -1314,6 +1374,7 @@ def _ingest_standard_floorplan_pack(
                 {
                     "part_no": pref.part_no,
                     "artifact_id": str(part_by_no[pref.part_no]["id"]),
+                    "sha256": pref.sha256,
                     "byte_length": pref.byte_length,
                 }
                 for pref in parsed_index.parts
@@ -1737,36 +1798,276 @@ def _require_cas_pack_family_enabled(pack_family: str) -> None:
         raise DomainError(f"Floorplan {spec.label_lower} ingestion is disabled.", code=spec.disabled_code, status_code=503)
 
 
+def _find_prev_floorplan_pack_targets(
+    conn: Any,
+    schema: str,
+    *,
+    area_project_id: UUID,
+    area_block_id: UUID,
+    native_project_id: str,
+    native_block_id: str,
+    net_ver: str | None,
+    revision: str | None,
+    cur_eco: str | None,
+    pack_family: str,
+    want_index_plan: bool = False,
+    want_net_route_seed: bool = False,
+) -> tuple[list[str], dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
+    """Return `(preferred_target_shas, prev_index_info, ckpt_index_info, net_route_seed)` from same-revision ECO history.
+
+    Eliminates `LIMIT 300` blindness even for 4,000+ part packs by reading exact part references of the previous
+    active ECO in the same `(project, block, net_ver, revision)`.
+    """
+    payload_key = "net_route_pack" if pack_family == "net_route" else pack_family
+    nv_norm = (net_ver or "").strip()
+    rev_norm = (revision or "").strip()
+    cur_eco_norm = (cur_eco or "").strip().lower()
+
+    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT id, payload FROM {} "
+            "WHERE record_type='fp_version' AND state='active' "
+            "AND project_id=%s AND block_id=%s "
+            "ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 80"
+        ).format(tr_tbl),
+        (area_project_id, area_block_id),
+    ).fetchall()
+
+    art_exists_row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+    has_art = bool(art_exists_row and art_exists_row["ok"])
+    art_tbl = sql.Identifier(schema, "di_design_artifact") if has_art else None
+
+    preferred_shas: list[str] = []
+    net_route_seed: dict[str, Any] | None = None
+    candidate_index_ids: list[UUID] = []
+
+    for r in rows:
+        p = r.get("payload") or {}
+        if not isinstance(p, dict):
+            continue
+        if nv_norm and str(p.get("net_ver") or "").strip() != nv_norm:
+            continue
+        if rev_norm and str(p.get("revision") or "").strip() != rev_norm:
+            continue
+        row_eco = str(p.get("eco_num") or p.get("design_stage") or "").strip().lower()
+        if cur_eco_norm and row_eco == cur_eco_norm:
+            continue
+        pk = p.get(payload_key)
+        if not isinstance(pk, dict):
+            continue
+
+        raw_idx_id = pk.get("index_artifact_id")
+        if raw_idx_id:
+            try:
+                candidate_index_ids.append(UUID(str(raw_idx_id)))
+            except (ValueError, TypeError):
+                pass
+
+        # Extract exact part SHAs from the most recent previous ECO only
+        if not preferred_shas:
+            if pack_family == "net_route":
+                if raw_idx_id and has_art and art_tbl is not None:
+                    try:
+                        idx_uid = UUID(str(raw_idx_id))
+                        arow = conn.execute(
+                            sql.SQL("SELECT id, metadata, artifact_bytes FROM {} WHERE id=%s AND state='active'").format(art_tbl),
+                            (idx_uid,),
+                        ).fetchone()
+                        if arow and arow.get("artifact_bytes"):
+                            idx_b = bytes(arow["artifact_bytes"])
+                            if is_cas_delta_bytes(idx_b):
+                                idx_b = resolve_cas_artifact_bytes(
+                                    conn,
+                                    schema,
+                                    raw_bytes=idx_b,
+                                    metadata=arow.get("metadata") if isinstance(arow.get("metadata"), dict) else None,
+                                    artifact_id=arow["id"],
+                                    project_id=native_project_id,
+                                    block_id=native_block_id,
+                                    pack_family="net_route",
+                                )
+                            parsed_nr = decode_net_route_index_artifact(idx_b)
+                            preferred_shas = [ck.sha256 for ck in parsed_nr.chunks]
+                            if want_net_route_seed:
+                                net_route_seed = {
+                                    "via_masters": list(parsed_nr.via_masters),
+                                    "taper_widths_um": list(parsed_nr.taper_widths_um),
+                                    "ndr_names": [rule.name for rule in parsed_nr.ndr_rules],
+                                }
+                    except Exception:
+                        pass
+            else:
+                parts_list = pk.get("parts") or ()
+                direct_shas: list[str] = []
+                need_ids: list[UUID] = []
+                for part in parts_list:
+                    if not isinstance(part, dict):
+                        continue
+                    sh = str(part.get("sha256") or "").lower()
+                    if len(sh) == 64:
+                        direct_shas.append(sh)
+                    elif part.get("artifact_id"):
+                        try:
+                            need_ids.append(UUID(str(part["artifact_id"])))
+                        except (ValueError, TypeError):
+                            pass
+                if direct_shas:
+                    preferred_shas = direct_shas
+                elif need_ids and has_art and art_tbl is not None:
+                    prows = conn.execute(
+                        sql.SQL(
+                            "SELECT COALESCE(metadata->>'sha256', encode(sha256, 'hex')) AS logical_sha "
+                            "FROM {} WHERE id = ANY(%s) AND state='active'"
+                        ).format(art_tbl),
+                        (need_ids,),
+                    ).fetchall()
+                    preferred_shas = [
+                        str(pr["logical_sha"]).lower()
+                        for pr in prows
+                        if pr.get("logical_sha") and len(str(pr["logical_sha"])) == 64
+                    ]
+        if preferred_shas and not want_index_plan:
+            break
+
+    prev_index_info: dict[str, Any] | None = None
+    ckpt_index_info: dict[str, Any] | None = None
+    if want_index_plan and candidate_index_ids and has_art and art_tbl is not None:
+        uniq_ids = list(dict.fromkeys(candidate_index_ids))
+        irows = conn.execute(
+            sql.SQL(
+                "SELECT id, encode(sha256, 'hex') AS sha_hex, byte_length, metadata FROM {} "
+                "WHERE id = ANY(%s) AND state='active' "
+                "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1'"
+            ).format(art_tbl),
+            (uniq_ids,),
+        ).fetchall()
+        by_uid = {r["id"]: r for r in irows}
+        for uid in uniq_ids:
+            ir = by_uid.get(uid)
+            if ir is None:
+                continue
+            m = ir.get("metadata") if isinstance(ir.get("metadata"), dict) else {}
+            info = {
+                "id": str(ir["id"]),
+                "sha256": str(m.get("sha256") or ir.get("sha_hex") or "").lower(),
+                "byte_length": int(m.get("logical_byte_length") or ir.get("byte_length") or 0),
+                "rev_chain_len": max(0, int(m.get("rev_chain_len") or 0)),
+                "rev_checkpoint": bool(m.get("rev_checkpoint", False)),
+            }
+            if info["rev_checkpoint"]:
+                if ckpt_index_info is None:
+                    ckpt_index_info = info
+            elif prev_index_info is None:
+                prev_index_info = info
+            if prev_index_info is not None and ckpt_index_info is not None:
+                break
+
+    return preferred_shas, prev_index_info, ckpt_index_info, net_route_seed
+
+
 def check_missing_floorplan_cas_chunks(
     db: Any,
     settings: Any,
     body: FloorplanCasMissingInput,
 ) -> dict[str, Any]:
-    """Step 1 of 2-step CAS chunk upload: return which SHA-256 chunks are absent for `(project, block, pack_family)`."""
+    """Step 1 of CAS chunk upload: return missing SHAs plus optional lightweight VWP reverse-delta & index plan."""
     _require_cas_pack_family_enabled(body.pack_family)
-    scope = resolve_floorplan_scope(
-        db,
-        project=body.project,
-        block=body.block,
-        version=body.version,
-        net_ver=body.net_ver,
-        revision=body.revision,
-        layout=body.layout,
-        eco_num=body.eco_num,
-        source_namespace=body.source_namespace,
-    )
+    try:
+        scope = resolve_floorplan_scope(
+            db,
+            project=body.project,
+            block=body.block,
+            version=body.version,
+            net_ver=body.net_ver,
+            revision=body.revision,
+            layout=body.layout,
+            eco_num=body.eco_num,
+            source_namespace=body.source_namespace,
+        )
+        area_pid = scope["area_project_id"]
+        area_bid = scope["area_block_id"]
+        native_pid = scope["native_project_id"]
+        native_bid = scope["native_block_id"]
+        net_ver = scope["net_ver"]
+        revision = scope["revision"]
+        eco_num = scope["eco_num"]
+    except DomainError:
+        if not body.want_net_route_seed:
+            raise
+        resolved = _resolve_project_block_for_overlay(db, body)
+        if resolved is None:
+            return {
+                "backend": "design_artifact",
+                "pack_family": body.pack_family,
+                "total": 0,
+                "existing_count": 0,
+                "missing_count": 0,
+                "existing_sha256s": [],
+                "missing_sha256s": [],
+                "net_route_seed": None,
+            }
+        area_pid, area_bid, native_pid, native_bid, net_ver, revision, eco_num = resolved
+
     unique_shas = list(dict.fromkeys(s.strip().lower() for s in body.sha256s if s and len(s.strip()) == 64))
+    reverse_plan: dict[str, Any] | None = None
+    index_plan: dict[str, Any] | None = None
+    net_route_seed: dict[str, Any] | None = None
     with db.connect() as conn:
         backend, existing = find_existing_cas_chunks(
             conn,
             settings.db_schema,
-            project_id=scope["native_project_id"],
-            block_id=scope["native_block_id"],
+            project_id=native_pid,
+            block_id=native_bid,
             pack_family=body.pack_family,
             sha256_hexes=unique_shas,
         )
-    missing = [h for h in unique_shas if h not in existing]
-    return {
+        missing = [h for h in unique_shas if h not in existing]
+        if body.want_reverse_plan or body.want_index_plan or body.want_net_route_seed:
+            pref_shas, prev_idx, ckpt_idx, nr_seed = _find_prev_floorplan_pack_targets(
+                conn,
+                settings.db_schema,
+                area_project_id=area_pid,
+                area_block_id=area_bid,
+                native_project_id=native_pid,
+                native_block_id=native_bid,
+                net_ver=net_ver,
+                revision=revision,
+                cur_eco=eco_num,
+                pack_family=body.pack_family,
+                want_index_plan=body.want_index_plan,
+                want_net_route_seed=body.want_net_route_seed,
+            )
+            net_route_seed = nr_seed
+            if body.want_reverse_plan:
+                tbl_ok = conn.execute(
+                    "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
+                ).fetchone()
+                use_fb = should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"]))
+                reverse_plan = plan_reverse_deltas(
+                    conn,
+                    settings.db_schema,
+                    project_id=native_pid,
+                    block_id=native_bid,
+                    pack_family=body.pack_family,
+                    all_requested_shas=unique_shas,
+                    missing_shas=missing,
+                    part_sketches=body.part_sketches,
+                    part_sizes=body.part_sizes,
+                    preferred_target_shas=pref_shas,
+                    artifact_kind="routing",
+                    use_temp_fallback=use_fb,
+                    checkpoint_stride=body.checkpoint_stride,
+                )
+            if body.want_index_plan:
+                index_plan = plan_index_reverse_delta(
+                    prev_index=prev_idx,
+                    ckpt_index=ckpt_idx,
+                    new_index_sha=body.index_sha256,
+                    checkpoint_stride=body.checkpoint_stride,
+                )
+
+    out: dict[str, Any] = {
         "backend": backend,
         "pack_family": body.pack_family,
         "total": len(unique_shas),
@@ -1775,6 +2076,13 @@ def check_missing_floorplan_cas_chunks(
         "existing_sha256s": sorted(existing),
         "missing_sha256s": missing,
     }
+    if reverse_plan is not None:
+        out["reverse_plan"] = reverse_plan
+    if index_plan is not None:
+        out["index_plan"] = index_plan
+    if body.want_net_route_seed:
+        out["net_route_seed"] = net_route_seed
+    return out
 
 
 def ingest_floorplan_cas_chunks_batch(
@@ -1785,11 +2093,12 @@ def ingest_floorplan_cas_chunks_batch(
     body: FloorplanCasBatchInput,
     actor: str,
 ) -> dict[str, Any]:
-    """Step 2 of 2-step CAS chunk upload: validate & store a `DAFPBAT1` batch of missing chunks idempotently."""
+    """Step 2 of CAS chunk upload: validate & store a `DAFPBAT1` batch of missing chunks idempotently."""
     _require_cas_pack_family_enabled(body.pack_family)
     reject_raw_def_or_lef(raw_bytes, filename)
     entries = unpack_cas_chunk_batch(raw_bytes)
     write_items: list[CasChunkWriteItem] = []
+    extra_meta_by_sha: dict[str, dict[str, Any]] = {}
     std_spec = _STANDARD_PACK_SPECS_BY_FAMILY.get(body.pack_family)
     for sha_hex, chunk_payload in entries:
         codec_code = 1
@@ -1799,8 +2108,10 @@ def ingest_floorplan_cas_chunks_batch(
                 pass
             elif atype == NET_ROUTE_ARTIFACT_TYPE_TOMBSTONE:
                 decode_net_route_tombstone_artifact(chunk_payload)
+                extra_meta_by_sha[sha_hex] = {"artifact_type": "tombstone"}
             elif atype == NET_ROUTE_ARTIFACT_TYPE_DIGEST:
                 validate_net_route_digest_artifact(chunk_payload)
+                extra_meta_by_sha[sha_hex] = {"artifact_type": "digest"}
             else:
                 raise DomainError(
                     "CAS net_route batch entry is not a valid DAFPNET1 chunk/tombstone/digest artifact.",
@@ -1846,6 +2157,10 @@ def ingest_floorplan_cas_chunks_batch(
             pack_family=body.pack_family,
             items=write_items,
             actor=actor,
+            skip_server_delta=bool(body.skip_server_delta),
+            part_sketches=body.part_sketches,
+            part_chain_lens=body.part_chain_lens,
+            extra_meta_by_sha=extra_meta_by_sha or None,
         )
     return {
         "pack_family": body.pack_family,
@@ -1913,10 +2228,14 @@ def ingest_floorplan_net_route_pack(
         "fp_ver": fp_ver_tag,
         "design_stage": stage,
         "pack_id": body.pack_id,
+        "pack_family": "net_route",
         "artifact_type": "index",
         "chunk_count": len(parsed_index.chunks),
         "format_version": body.format_version,
         "sha256": actual_sha,
+        "logical_byte_length": len(raw_bytes),
+        "delta_depth": 0,
+        "rev_chain_len": max(0, int(body.rev_chain_len or 0)),
     }
 
     with db.connect() as conn:
@@ -1958,25 +2277,28 @@ def ingest_floorplan_net_route_pack(
                 status_code=409,
             )
 
-        # Idempotently mirror this immutable index frame into CAS so child ECO overlays stay intact
-        # even if this fp_version record is later re-uploaded or deleted.
-        put_cas_chunks_batch(
-            conn,
-            schema,
-            project_id=scope["native_project_id"],
-            block_id=scope["native_block_id"],
-            area_project_id=scope["area_project_id"],
-            pack_family="net_route",
-            items=[
-                CasChunkWriteItem(
-                    sha256_hex=actual_sha,
-                    chunk_bytes=raw_bytes,
-                    codec=1,
-                    raw_byte_length=len(raw_bytes),
-                )
-            ],
-            actor=actor,
-        )
+        # Idempotently mirror this immutable index frame into CAS ONLY when overlay mode is active
+        # (unified reverse-delta mode does not need duplicate CAS index mirroring).
+        if parsed_index.overlay is not None or clean_digest_shas:
+            put_cas_chunks_batch(
+                conn,
+                schema,
+                project_id=scope["native_project_id"],
+                block_id=scope["native_block_id"],
+                area_project_id=scope["area_project_id"],
+                pack_family="net_route",
+                items=[
+                    CasChunkWriteItem(
+                        sha256_hex=actual_sha,
+                        chunk_bytes=raw_bytes,
+                        codec=1,
+                        raw_byte_length=len(raw_bytes),
+                    )
+                ],
+                actor=actor,
+                skip_server_delta=True,
+                extra_meta_by_sha={actual_sha: {"artifact_type": "index"}},
+            )
 
         tbl_exists_row = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
         table_exists = bool(tbl_exists_row and tbl_exists_row["ok"])
@@ -2326,13 +2648,65 @@ def fetch_floorplan_cas_digest_batch(
     settings: Any,
     body: FloorplanCasFetchInput,
 ) -> bytes:
-    """Return requested `DAFPNET1` type=4 (`NETD` v1) digest shards packed into a `DAFPBAT1` binary batch."""
+    """Serve either legacy `NETD` digest shards (`purpose='digest'`) OR raw L0 targets for VWP Reverse Delta (`purpose='reverse_delta'`)."""
     _require_cas_pack_family_enabled(body.pack_family)
     resolved = _resolve_project_block_for_overlay(db, body)
     if resolved is None:
-        raise DomainError("Project/block scope not found for CAS digest fetch.", code="scope_not_found", status_code=404)
+        raise DomainError("Project/block scope not found for CAS fetch.", code="scope_not_found", status_code=404)
     _, _, native_pid, native_bid, _, _, _ = resolved
     req_shas = list(dict.fromkeys(s.strip().lower() for s in body.sha256s if isinstance(s, str) and len(s.strip()) == 64))
+    req_aids: list[UUID] = []
+    for raw_aid in body.artifact_ids or ():
+        try:
+            req_aids.append(UUID(str(raw_aid)))
+        except (ValueError, TypeError):
+            pass
+
+    if body.purpose == "reverse_delta":
+        if not req_shas and not req_aids:
+            raise DomainError("At least one valid SHA-256 or artifact_id is required.", code="invalid_request", status_code=422)
+        entries: list[tuple[str, bytes]] = []
+        seen_shas: set[str] = set()
+        with db.connect() as conn:
+            if req_shas:
+                found = read_raw_cas_l0_chunks(
+                    conn,
+                    settings.db_schema,
+                    project_id=native_pid,
+                    block_id=native_bid,
+                    pack_family=body.pack_family,
+                    sha256_hexes=req_shas,
+                )
+                for sh in req_shas:
+                    raw = found.get(sh)
+                    if raw is not None and sh not in seen_shas:
+                        seen_shas.add(sh)
+                        entries.append((sh, raw))
+            if req_aids:
+                tbl_ok = conn.execute(
+                    "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
+                ).fetchone()
+                if tbl_ok and tbl_ok["ok"]:
+                    tbl = sql.Identifier(settings.db_schema, "di_design_artifact")
+                    irows = conn.execute(
+                        sql.SQL(
+                            "SELECT encode(sha256, 'hex') AS sha_hex, artifact_bytes FROM {} "
+                            "WHERE id = ANY(%s) AND project_id=%s AND block_id=%s AND state='active' "
+                            "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1'"
+                        ).format(tbl),
+                        (req_aids, native_pid, native_bid),
+                    ).fetchall()
+                    for ir in irows:
+                        raw = bytes(ir["artifact_bytes"]) if ir.get("artifact_bytes") is not None else b""
+                        sh = str(ir.get("sha_hex") or "").lower()
+                        if raw and len(sh) == 64 and not is_cas_delta_bytes(raw) and sh not in seen_shas:
+                            seen_shas.add(sh)
+                            entries.append((sh, raw))
+        return pack_cas_chunk_batch(entries)
+
+    # Legacy `purpose == "digest"` path (strictly `DAFPNET1` type=4 NETD digest shards)
+    if body.pack_family != "net_route":
+        raise DomainError("Digest fetch is only supported for net_route.", code="invalid_request", status_code=422)
     if not req_shas:
         raise DomainError("At least one valid SHA-256 is required.", code="invalid_request", status_code=422)
 
@@ -2346,7 +2720,7 @@ def fetch_floorplan_cas_digest_batch(
             sha256_hexes=req_shas,
         )
 
-    entries: list[tuple[str, bytes]] = []
+    entries = []
     for sh in req_shas:
         raw = found.get(sh)
         if raw is None:
@@ -2356,6 +2730,85 @@ def fetch_floorplan_cas_digest_batch(
             raise DomainError("CAS fetch endpoint serves NETD digest artifacts only.", code="forbidden_artifact_type", status_code=403)
         entries.append((sh, raw))
     return pack_cas_chunk_batch(entries)
+
+
+def ingest_floorplan_reverse_deltas_batch(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: FloorplanCasReverseDeltaInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Commit VWP-computed `DAFPDLT1` reverse deltas onto active L0 targets with ZERO bridge decompression/XDelta CPU."""
+    _require_cas_pack_family_enabled(body.pack_family)
+    reject_raw_def_or_lef(raw_bytes, filename)
+    unpacked = unpack_cas_chunk_batch(raw_bytes)
+    by_phys_sha: dict[str, bytes] = {psh.lower(): dbytes for psh, dbytes in unpacked}
+
+    # Index links take explicit `(target_artifact_id, base_artifact_id, delta_sha256)` entries;
+    # remaining batch entries are CAS part reverse deltas keyed by their DAFPDLT1 header `orig_sha`.
+    consumed_phys: set[str] = set()
+    index_entries: list[tuple[UUID, UUID, bytes]] = []
+    for lk in body.index_links or ():
+        if not isinstance(lk, dict):
+            continue
+        try:
+            t_uid = UUID(str(lk.get("target_artifact_id") or ""))
+            b_uid = UUID(str(lk.get("base_artifact_id") or ""))
+        except (ValueError, TypeError):
+            continue
+        d_sha = str(lk.get("delta_sha256") or "").lower()
+        dbytes = by_phys_sha.get(d_sha)
+        if dbytes is not None and is_cas_delta_bytes(dbytes):
+            consumed_phys.add(d_sha)
+            index_entries.append((t_uid, b_uid, dbytes))
+
+    part_entries: list[tuple[str, bytes]] = []
+    for psh, dbytes in unpacked:
+        if psh.lower() in consumed_phys or not is_cas_delta_bytes(dbytes):
+            continue
+        _, _, orig_sha = inspect_cas_delta_header(dbytes)
+        part_entries.append((orig_sha, dbytes))
+
+    freeze_idx_uids: list[UUID] = []
+    for raw_fid in body.freeze_index_ids or ():
+        try:
+            freeze_idx_uids.append(UUID(str(raw_fid)))
+        except (ValueError, TypeError):
+            pass
+
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        version=body.version,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+        source_namespace=body.source_namespace,
+    )
+    with db.connect() as conn:
+        tbl_ok = conn.execute(
+            "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
+        ).fetchone()
+        use_fb = should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"]))
+        res = apply_reverse_deltas_batch(
+            conn,
+            settings.db_schema,
+            project_id=scope["native_project_id"],
+            block_id=scope["native_block_id"],
+            pack_family=body.pack_family,
+            delta_entries=part_entries,
+            freeze_shas=body.freeze_shas,
+            index_delta_entries=index_entries,
+            freeze_index_ids=freeze_idx_uids,
+            artifact_kind="routing",
+            use_temp_fallback=use_fb,
+            actor=actor,
+        )
+    return {"pack_family": body.pack_family, **res}
 
 
 def _collect_referenced_fp_artifact_ids(conn: Any, schema: str) -> list[UUID]:
@@ -2430,22 +2883,46 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
         if not pid or not bid:
             continue
 
-        def _load_idx_bytes(idx_id_raw: Any) -> bytes | None:
+        def _load_idx_bytes(idx_id_raw: Any, pfamily: str | None = None) -> bytes | None:
             try:
                 idx_uid = UUID(str(idx_id_raw))
             except (ValueError, TypeError):
                 return None
             if has_art and art_tbl is not None:
                 arow = conn.execute(
-                    sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s").format(art_tbl),
+                    sql.SQL("SELECT id, metadata, artifact_bytes FROM {} WHERE id=%s").format(art_tbl),
                     (idx_uid,),
                 ).fetchone()
                 if arow and arow.get("artifact_bytes"):
-                    return bytes(arow["artifact_bytes"])
+                    raw_idx = bytes(arow["artifact_bytes"])
+                    if is_cas_delta_bytes(raw_idx):
+                        raw_idx = resolve_cas_artifact_bytes(
+                            conn,
+                            schema,
+                            raw_bytes=raw_idx,
+                            metadata=arow.get("metadata") if isinstance(arow.get("metadata"), dict) else None,
+                            artifact_id=arow["id"],
+                            project_id=pid,
+                            block_id=bid,
+                            pack_family=pfamily,
+                        )
+                    return raw_idx
             if is_temp_fallback_enabled():
                 trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
                 if trow and trow.get("artifact_bytes"):
-                    return bytes(trow["artifact_bytes"])
+                    raw_idx = bytes(trow["artifact_bytes"])
+                    if is_cas_delta_bytes(raw_idx):
+                        raw_idx = resolve_cas_artifact_bytes(
+                            conn,
+                            schema,
+                            raw_bytes=raw_idx,
+                            metadata=trow.get("metadata") if isinstance(trow.get("metadata"), dict) else None,
+                            artifact_id=idx_uid,
+                            project_id=pid,
+                            block_id=bid,
+                            pack_family=pfamily,
+                        )
+                    return raw_idx
             return None
 
         nrp = payload.get("net_route_pack")
@@ -2521,7 +2998,7 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
     if has_art and art_tbl is not None:
         c_rows = conn.execute(
             sql.SQL(
-                "SELECT project_id, block_id, view_name, sha256, metadata, artifact_bytes FROM {} "
+                "SELECT id, project_id, block_id, view_name, sha256, metadata, artifact_bytes FROM {} "
                 "WHERE artifact_kind='other' AND state <> 'archived' "
                 "AND (view_name = %s OR view_name LIKE %s)"
             ).format(art_tbl),
@@ -2537,6 +3014,21 @@ def _collect_referenced_cas_chunk_keys(conn: Any, schema: str) -> set[tuple[str,
             if not cpid or not cbid or not cbytes:
                 continue
             raw_b = bytes(cbytes)
+            if is_cas_delta_bytes(raw_b):
+                try:
+                    raw_b = resolve_cas_artifact_bytes(
+                        conn,
+                        schema,
+                        raw_bytes=raw_b,
+                        metadata=cmeta if isinstance(cmeta, dict) else None,
+                        artifact_id=crow["id"],
+                        project_id=cpid,
+                        block_id=cbid,
+                        pack_family="netlist_pack" if cvn == NETLIST_INDEX_VIEW else "sdc_pack",
+                        artifact_kind="other",
+                    )
+                except Exception:
+                    continue
             if cvn == NETLIST_INDEX_VIEW:
                 for dsha in (cmeta.get("digest_shas") or () if isinstance(cmeta, dict) else ()):
                     if isinstance(dsha, str) and len(dsha) == 64:

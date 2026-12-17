@@ -134,13 +134,29 @@ def _fetch_latest_index_rows(
             if p.get("version_id") == version_id or (
                 net_ver and p.get("net_ver") == net_ver and (not revision or p.get("revision") == revision)
             ):
+                raw_b = _decode_bytes(p.get("artifact_bytes_b64", ""))
+                meta_d = p.get("metadata") if isinstance(p.get("metadata"), dict) else {}
+                vn = str(p.get("view_name") or "")
+                if is_cas_delta_bytes(raw_b):
+                    raw_b = resolve_cas_artifact_bytes(
+                        conn,
+                        schema,
+                        raw_bytes=raw_b,
+                        metadata=meta_d,
+                        artifact_id=r["id"],
+                        project_id=project_id,
+                        block_id=block_id,
+                        pack_family="netlist_pack" if vn == NETLIST_INDEX_VIEW else "sdc_pack",
+                        artifact_kind="other",
+                    )
+                logical_sha = str(meta_d.get("sha256") or p.get("sha256") or "").lower()
                 matched_rows.append(
                     {
                         "id": r["id"],
-                        "view_name": p.get("view_name", ""),
-                        "sha256": p.get("sha256", ""),
-                        "artifact_bytes": _decode_bytes(p.get("artifact_bytes_b64", "")),
-                        "metadata": p.get("metadata") or {},
+                        "view_name": vn,
+                        "sha256": logical_sha,
+                        "artifact_bytes": raw_b,
+                        "metadata": meta_d,
                     }
                 )
         nl_row = next((r for r in matched_rows if r["view_name"] == NETLIST_INDEX_VIEW), None)
@@ -167,15 +183,31 @@ def _fetch_latest_index_rows(
             and (not revision or r.get("revision") == revision)
             and (not layout or r.get("layout") == layout)
         ):
+            raw_b = _decode_bytes(r.get("artifact_bytes"))
+            meta_d = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+            vn = str(r.get("view_name") or "")
+            if is_cas_delta_bytes(raw_b):
+                raw_b = resolve_cas_artifact_bytes(
+                    conn,
+                    schema,
+                    raw_bytes=raw_b,
+                    metadata=meta_d,
+                    artifact_id=r["id"],
+                    project_id=project_id,
+                    block_id=block_id,
+                    pack_family="netlist_pack" if vn == NETLIST_INDEX_VIEW else "sdc_pack",
+                    artifact_kind="other",
+                )
             sha_raw = r.get("sha256")
-            sha_hex = _decode_bytes(sha_raw).hex() if isinstance(sha_raw, (bytes, bytearray, memoryview)) else str(sha_raw or "")
+            phys_sha = _decode_bytes(sha_raw).hex() if isinstance(sha_raw, (bytes, bytearray, memoryview)) else str(sha_raw or "")
+            sha_hex = str(meta_d.get("sha256") or phys_sha).lower()
             filtered.append(
                 {
                     "id": r["id"],
-                    "view_name": r.get("view_name", ""),
+                    "view_name": vn,
                     "sha256": sha_hex,
-                    "artifact_bytes": _decode_bytes(r.get("artifact_bytes")),
-                    "metadata": r.get("metadata") or {},
+                    "artifact_bytes": raw_b,
+                    "metadata": meta_d,
                 }
             )
     nl_row = next((r for r in filtered if r["view_name"] == NETLIST_INDEX_VIEW), None)

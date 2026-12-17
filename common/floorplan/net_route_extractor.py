@@ -507,6 +507,9 @@ def extract_def_net_routes_and_routing_pack(
     build_digest: bool = False,
     max_overlay_depth: int = NET_ROUTE_MAX_OVERLAY_DEPTH,
     l0_promote_ratio: float = NET_ROUTE_L0_PROMOTE_RATIO,
+    seed_via_masters: Sequence[str] | None = None,
+    seed_taper_widths_um: Sequence[float] | None = None,
+    seed_ndr_names: Sequence[str] | None = None,
 ) -> tuple[BuiltNetRoutePack | None, BuiltRoutingPack | None]:
     """Single-pass parallel DEF `NETS` extractor returning `(BuiltNetRoutePack, BuiltRoutingPack | None)`."""
     if not def_path.is_file():
@@ -813,7 +816,17 @@ def extract_def_net_routes_and_routing_pack(
             prev = ndr_first_seq_global.get(rname)
             if prev is None or skey < prev:
                 ndr_first_seq_global[rname] = skey
-    ordered_ndr_names = [nm for nm, _ in sorted(ndr_first_seq_global.items(), key=lambda kv: kv[1])]
+    ordered_ndr_names: list[str] = []
+    seen_ndr_names: set[str] = set()
+    for nm in seed_ndr_names or ():
+        s = str(nm)
+        if s and s not in seen_ndr_names and len(ordered_ndr_names) < 255:
+            seen_ndr_names.add(s)
+            ordered_ndr_names.append(s)
+    for nm, _ in sorted(ndr_first_seq_global.items(), key=lambda kv: kv[1]):
+        if nm not in seen_ndr_names and len(ordered_ndr_names) < 255:
+            seen_ndr_names.add(nm)
+            ordered_ndr_names.append(nm)
     ndr_id_by_name: dict[str, int] = {nm: i + 1 for i, nm in enumerate(ordered_ndr_names)}
     for rname in ordered_ndr_names:
         if rname not in ndr_widths_um:
@@ -825,7 +838,17 @@ def extract_def_net_routes_and_routing_pack(
             prev = taper_first_seq_global.get(tw)
             if prev is None or skey < prev:
                 taper_first_seq_global[tw] = skey
-    taper_widths_um: list[float] = [tw for tw, _ in sorted(taper_first_seq_global.items(), key=lambda kv: kv[1])]
+    taper_widths_um: list[float] = []
+    seen_tapers: set[float] = set()
+    for tw_raw in seed_taper_widths_um or ():
+        tw_f = float(tw_raw)
+        if tw_f > 0.0 and tw_f not in seen_tapers and len(taper_widths_um) < 4096:
+            seen_tapers.add(tw_f)
+            taper_widths_um.append(tw_f)
+    for tw, _ in sorted(taper_first_seq_global.items(), key=lambda kv: kv[1]):
+        if tw not in seen_tapers and len(taper_widths_um) < 4096:
+            seen_tapers.add(tw)
+            taper_widths_um.append(tw)
     global_taper_idx_by_val: dict[float, int] = {tw: i for i, tw in enumerate(taper_widths_um)}
 
     # 3. Resolve ONLY unique `(vname, cl, nl)` keys in parent (O(unique masters), safe for corporate via_resolver)
@@ -992,7 +1015,17 @@ def extract_def_net_routes_and_routing_pack(
     if via_resolution_stats["total"] > 0:
         logger.info("%s", format_via_resolution_log(via_resolution_stats))
 
-    via_masters = sorted(via_master_names_set)
+    via_masters: list[str] = []
+    seen_via_seed: set[str] = set()
+    for vm_raw in seed_via_masters or ():
+        vm_s = str(vm_raw)
+        if vm_s and vm_s not in seen_via_seed and len(via_masters) < 65_535:
+            seen_via_seed.add(vm_s)
+            via_masters.append(vm_s)
+    for vm_s in sorted(via_master_names_set):
+        if vm_s not in seen_via_seed and len(via_masters) < 65_535:
+            seen_via_seed.add(vm_s)
+            via_masters.append(vm_s)
     via_id_by_name = {nm: i for i, nm in enumerate(via_masters)}
 
     # Build tiny per-shard remap tables for parallel calibration & chunk encoding

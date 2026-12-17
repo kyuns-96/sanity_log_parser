@@ -26,12 +26,16 @@ from common.area_power.jsonutil import loads, public
 from common.area_power.models import UploadMetadata
 from common.timing.ingest import (
     TimingCasBatchInput,
+    TimingCasFetchInput,
     TimingCasMissingInput,
+    TimingCasReverseDeltaInput,
     TimingPackIngestInput,
     TimingSummaryIngestInput,
     check_missing_timing_cas_chunks,
+    fetch_timing_cas_l0_batch,
     ingest_timing_cas_chunks_batch,
     ingest_timing_pack,
+    ingest_timing_reverse_deltas_batch,
     ingest_timing_summary,
 )
 from vwp_bridge.area_power.circuit_ingest import (
@@ -39,6 +43,7 @@ from vwp_bridge.area_power.circuit_ingest import (
     CircuitCasFetchInput,
     CircuitCasMissingInput,
     CircuitCasPartInput,
+    CircuitCasReverseDeltaInput,
     CircuitNetlistAnchorsInput,
     CircuitPackIndexInput,
     check_missing_circuit_cas_chunks,
@@ -46,6 +51,7 @@ from vwp_bridge.area_power.circuit_ingest import (
     ingest_circuit_cas_chunks_batch,
     ingest_circuit_cas_part,
     ingest_circuit_netlist_pack,
+    ingest_circuit_reverse_deltas_batch,
     ingest_circuit_sdc_pack,
     list_circuit_netlist_anchors,
 )
@@ -54,6 +60,7 @@ from vwp_bridge.area_power.floorplan_ingest import (
     FloorplanCasBatchInput,
     FloorplanCasFetchInput,
     FloorplanCasMissingInput,
+    FloorplanCasReverseDeltaInput,
     FloorplanCellNamePackInput,
     FloorplanCellPackInput,
     FloorplanCtsPackInput,
@@ -75,6 +82,7 @@ from vwp_bridge.area_power.floorplan_ingest import (
     ingest_floorplan_net_route_pack,
     ingest_floorplan_pin_pack,
     ingest_floorplan_pmk_pack,
+    ingest_floorplan_reverse_deltas_batch,
     ingest_floorplan_routing_pack,
     ingest_floorplan_scan_pack,
     list_floorplan_net_route_anchors,
@@ -399,13 +407,16 @@ def create_app(settings=None, db=None) -> FastAPI:
         ("/api/area-power/floorplans/cts-pack", "upload_floorplan_cts_pack", FloorplanCtsPackInput, ingest_floorplan_cts_pack, "CTS pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/floorplans/routing-pack", "upload_floorplan_routing_pack", FloorplanRoutingPackInput, ingest_floorplan_routing_pack, "Routing pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/floorplans/scan-pack", "upload_floorplan_scan_pack", FloorplanScanPackInput, ingest_floorplan_scan_pack, "Scan pack metadata is invalid.", _METADATA_LIMIT),
-        ("/api/area-power/floorplans/chunks/batch", "upload_floorplan_cas_chunks_batch", FloorplanCasBatchInput, ingest_floorplan_cas_chunks_batch, "CAS chunk batch metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/chunks/batch", "upload_floorplan_cas_chunks_batch", FloorplanCasBatchInput, ingest_floorplan_cas_chunks_batch, "CAS chunk batch metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
+        ("/api/area-power/floorplans/chunks/reverse-deltas", "upload_floorplan_reverse_deltas_batch", FloorplanCasReverseDeltaInput, ingest_floorplan_reverse_deltas_batch, "CAS reverse-delta metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
         ("/api/area-power/floorplans/net-route-pack", "upload_floorplan_net_route_pack", FloorplanNetRoutePackInput, ingest_floorplan_net_route_pack, "Net-route pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/circuit/chunks", "upload_circuit_cas_chunk", CircuitCasPartInput, ingest_circuit_cas_part, "Circuit CAS part metadata is invalid.", _METADATA_LIMIT),
-        ("/api/area-power/circuit/chunks/batch", "upload_circuit_cas_chunks_batch", CircuitCasBatchInput, ingest_circuit_cas_chunks_batch, "Circuit CAS chunk batch metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/circuit/chunks/batch", "upload_circuit_cas_chunks_batch", CircuitCasBatchInput, ingest_circuit_cas_chunks_batch, "Circuit CAS chunk batch metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
+        ("/api/area-power/circuit/chunks/reverse-deltas", "upload_circuit_reverse_deltas_batch", CircuitCasReverseDeltaInput, ingest_circuit_reverse_deltas_batch, "Circuit CAS reverse-delta metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
         ("/api/area-power/circuit/netlist-pack", "upload_circuit_netlist_pack", CircuitPackIndexInput, ingest_circuit_netlist_pack, "Circuit netlist pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/circuit/sdc-pack", "upload_circuit_sdc_pack", CircuitPackIndexInput, ingest_circuit_sdc_pack, "Circuit SDC pack metadata is invalid.", _METADATA_LIMIT),
-        ("/api/area-power/timing/chunks/batch", "upload_timing_cas_chunks_batch", TimingCasBatchInput, ingest_timing_cas_chunks_batch, "Timing CAS chunk batch metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/timing/chunks/batch", "upload_timing_cas_chunks_batch", TimingCasBatchInput, ingest_timing_cas_chunks_batch, "Timing CAS chunk batch metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
+        ("/api/area-power/timing/chunks/reverse-deltas", "upload_timing_reverse_deltas_batch", TimingCasReverseDeltaInput, ingest_timing_reverse_deltas_batch, "Timing CAS reverse-delta metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
         ("/api/area-power/timing/pack", "upload_timing_pack", TimingPackIngestInput, ingest_timing_pack, "Timing pack metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
     ):
         _register_multipart_route(path, name, model_cls, handler, invalid_msg, meta_limit=meta_lim)
@@ -452,6 +463,18 @@ def create_app(settings=None, db=None) -> FastAPI:
         except (UnicodeDecodeError, ValueError, TypeError, ValidationError) as exc:
             raise DomainError("Circuit CAS fetch metadata is invalid.", code="invalid_metadata", status_code=422) from exc
         batch_bytes = await run_in_threadpool(fetch_circuit_cas_digest_batch, db, settings, parsed)
+        return Response(content=batch_bytes, media_type="application/octet-stream")
+
+    @app.post("/api/area-power/timing/chunks/fetch")
+    async def fetch_timing_cas_chunks(request: Request) -> Response:
+        raw = await request.body()
+        if len(raw) > _METADATA_LIMIT:
+            raise DomainError("Timing CAS fetch request exceeds limit.", code="payload_too_large", status_code=413)
+        try:
+            parsed = TimingCasFetchInput.model_validate(loads(raw.decode("utf-8")))
+        except (UnicodeDecodeError, ValueError, TypeError, ValidationError) as exc:
+            raise DomainError("Timing CAS fetch metadata is invalid.", code="invalid_metadata", status_code=422) from exc
+        batch_bytes = await run_in_threadpool(fetch_timing_cas_l0_batch, db, settings, parsed)
         return Response(content=batch_bytes, media_type="application/octet-stream")
 
     return app
