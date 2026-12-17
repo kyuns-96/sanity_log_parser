@@ -1295,6 +1295,7 @@ export function validateViewCategoryAction(
       const rawOutCells = asFiniteNumber(raw.outlierMaxCells)
       const outlierMaxCells = rawOutCells !== undefined ? Math.max(0, Math.min(5000, Math.round(rawOutCells))) : undefined
       const includeOutliers = asBoolean(raw.includeOutliers)
+      const showTerritory = asBoolean(raw.showTerritory)
       const showOutliers = asBoolean(raw.showOutliers)
       const rawFc = asFiniteNumber(raw.focusCluster)
       const focusCluster = rawFc !== undefined && rawFc >= 1 && rawFc <= 100 ? Math.round(rawFc) : undefined
@@ -1309,6 +1310,7 @@ export function validateViewCategoryAction(
           ...(outlierMaxSharePct !== undefined ? { outlierMaxSharePct } : {}),
           ...(outlierMaxCells !== undefined ? { outlierMaxCells } : {}),
           ...(includeOutliers !== undefined ? { includeOutliers } : {}),
+          ...(showTerritory !== undefined ? { showTerritory } : {}),
           ...(showOutliers !== undefined ? { showOutliers } : {}),
           ...(focusCluster !== undefined ? { focusCluster } : {}),
         },

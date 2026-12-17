@@ -158,6 +158,7 @@ export interface FloorplanCommandHost {
   instanceUtilPath?: string | null
   instanceUtilOptions?: InstanceUtilOptions
   instanceUtilResult?: InstanceStdUtilResult | null
+  showInstanceTerritory?: boolean
   showInstanceOutliers?: boolean
   showUserBoundViolations: boolean
   selectedUserBoundId: string | null
@@ -221,6 +222,7 @@ export interface FloorplanCommandHost {
   setInstanceUtilPath?: (path: string | null) => void
   setInstanceUtilOptions?: (patch: Partial<InstanceUtilOptions>) => void
   setSelectedInstanceClusterId?: (clusterId: number | null) => void
+  setShowInstanceTerritory?: (show: boolean) => void
   setShowInstanceOutliers?: (show: boolean) => void
   setSelectedUserBoundId: (id: string | null) => void
   setShowUserBoundViolations: (on: boolean) => void
@@ -384,6 +386,7 @@ export interface FloorplanUndoSnapshot {
   selectedUtilProbeId?: string | null
   instanceUtilPath?: string | null
   instanceUtilOptions?: InstanceUtilOptions
+  showInstanceTerritory?: boolean
   showInstanceOutliers?: boolean
   ahbSramList: AhbSramEntry[]
   datapaths: DatapathFlow[]

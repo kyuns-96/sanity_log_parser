@@ -1947,6 +1947,9 @@ export async function executeViewCategoryAction(
           if (Object.keys(optPatch).length > 0) {
             host.setInstanceUtilOptions?.(optPatch)
           }
+          if (action.showTerritory !== undefined) {
+            host.setShowInstanceTerritory?.(action.showTerritory)
+          }
           if (action.showOutliers !== undefined) {
             host.setShowInstanceOutliers?.(action.showOutliers)
           }
@@ -1960,7 +1963,8 @@ export async function executeViewCategoryAction(
             host.setInstanceUtilPath(targetPath)
           }
           if (!targetPath) {
-            record(Object.keys(optPatch).length > 0 || action.showOutliers !== undefined, Object.keys(optPatch).length > 0 ? 'Instance STD Util 옵션 변경' : '분석할 Instance 경로(path)를 지정하세요.')
+            const changedOpt = Object.keys(optPatch).length > 0 || action.showTerritory !== undefined || action.showOutliers !== undefined
+            record(changedOpt, changedOpt ? 'Instance STD Util 옵션 변경' : '분석할 Instance 경로(path)를 지정하세요.')
             break
           }
           let detail = `Instance '${targetPath}' STD Utilization 분석`

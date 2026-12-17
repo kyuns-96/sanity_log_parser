@@ -184,7 +184,8 @@ export default function FloorplanReviewPage() {
   const [instanceUtilPath, setInstanceUtilPath] = useState<string | null>(null)
   const [instanceUtilOptions, setInstanceUtilOptions] = useState<InstanceUtilOptions>(DEFAULT_INSTANCE_UTIL_OPTIONS)
   const [selectedInstanceClusterId, setSelectedInstanceClusterId] = useState<number | null>(null)
-  const [showInstanceOutliers, setShowInstanceOutliers] = useState(true)
+  const [showInstanceTerritory, setShowInstanceTerritory] = useState(false)
+  const [showInstanceOutliers, setShowInstanceOutliers] = useState(false)
   const [checklistViews, setChecklistViews] = useState<Record<string, ChecklistViewConfig[]>>({})
   const [activeChecklistView, setActiveChecklistView] = useState<{ itemId: string; viewId: string; itemNumber: number; itemTitle: string } | null>(null)
   const [customViews, setCustomViews] = useState<ChecklistViewConfig[]>([])
@@ -2838,6 +2839,7 @@ export default function FloorplanReviewPage() {
     instanceUtilPath,
     instanceUtilOptions,
     instanceUtilResult,
+    showInstanceTerritory,
     showInstanceOutliers,
     showUserBoundViolations,
     selectedUserBoundId,
@@ -2888,6 +2890,7 @@ export default function FloorplanReviewPage() {
     onInspectInstanceUtil: handleInspectInstanceUtil,
     onInstanceUtilOptionsChange: handleInstanceUtilOptionsChange,
     setSelectedInstanceClusterId,
+    setShowInstanceTerritory,
     setShowInstanceOutliers,
     setSelectedUserBoundId,
     setShowUserBoundViolations,
@@ -3262,6 +3265,8 @@ export default function FloorplanReviewPage() {
           onInstanceUtilOptionsChange={handleInstanceUtilOptionsChange}
           selectedInstanceClusterId={selectedInstanceClusterId}
           setSelectedInstanceClusterId={setSelectedInstanceClusterId}
+          showInstanceTerritory={showInstanceTerritory}
+          setShowInstanceTerritory={setShowInstanceTerritory}
           showInstanceOutliers={showInstanceOutliers}
           setShowInstanceOutliers={setShowInstanceOutliers}
           onFocusUtilBbox={handleFocusUtilBbox}

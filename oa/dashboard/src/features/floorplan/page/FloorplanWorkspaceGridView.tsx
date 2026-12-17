@@ -198,6 +198,8 @@ export interface FloorplanWorkspaceGridViewProps {
   onInstanceUtilOptionsChange: (patch: Partial<InstanceUtilOptions>) => void
   selectedInstanceClusterId: number | null
   setSelectedInstanceClusterId: (clusterId: number | null) => void
+  showInstanceTerritory: boolean
+  setShowInstanceTerritory: (show: boolean) => void
   showInstanceOutliers: boolean
   setShowInstanceOutliers: (show: boolean) => void
   onFocusUtilBbox: (bbox: [number, number, number, number]) => void
@@ -491,6 +493,8 @@ export function FloorplanWorkspaceGridView({
   onInstanceUtilOptionsChange,
   selectedInstanceClusterId,
   setSelectedInstanceClusterId,
+  showInstanceTerritory,
+  setShowInstanceTerritory,
   showInstanceOutliers,
   setShowInstanceOutliers,
   onFocusUtilBbox,
@@ -1040,6 +1044,7 @@ export function FloorplanWorkspaceGridView({
                     instanceUtilColor={instanceUtilColor}
                     selectedInstanceClusterId={selectedInstanceClusterId}
                     onSelectInstanceCluster={setSelectedInstanceClusterId}
+                    showInstanceTerritory={showInstanceTerritory}
                     showInstanceOutliers={showInstanceOutliers}
                     selectedUserBoundId={selectedUserBoundId}
                     onSelectUserBound={setSelectedUserBoundId}
@@ -1354,6 +1359,8 @@ export function FloorplanWorkspaceGridView({
               onInstanceUtilOptionsChange={onInstanceUtilOptionsChange}
               selectedInstanceClusterId={selectedInstanceClusterId}
               onSelectInstanceCluster={setSelectedInstanceClusterId}
+              showInstanceTerritory={showInstanceTerritory}
+              onShowInstanceTerritoryChange={setShowInstanceTerritory}
               showInstanceOutliers={showInstanceOutliers}
               onShowInstanceOutliersChange={setShowInstanceOutliers}
               onFocusUtilBbox={onFocusUtilBbox}

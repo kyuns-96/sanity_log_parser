@@ -615,6 +615,12 @@
   white-space: nowrap;
 }
 
+.fp-inst-util-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 .fp-inst-util-controls {
   display: flex;
   flex-direction: column;
@@ -662,6 +668,10 @@
   font-family: var(--font-mono);
   font-weight: 600;
   cursor: pointer;
+}
+.fp-mini-chip:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 .fp-mini-chip:hover {
   border-color: var(--accent);
