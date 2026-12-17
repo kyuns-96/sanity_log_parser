@@ -38,7 +38,6 @@ import {
   computePhysicalSatHalfPx,
   forEachMaskedDieRasterPixel,
   forEachUpsampledCoarsePixel,
-  rasterizeMaskedDieToDataUrl,
   rasterizeUpsampledCoarseToDataUrl,
   renderRgbaCanvasToDataUrl,
   sampleCoarseBilinearChannels,
