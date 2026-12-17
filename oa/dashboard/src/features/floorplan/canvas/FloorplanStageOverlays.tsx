@@ -28,7 +28,7 @@ import { DensityHudOverlay } from './DensityHudOverlay'
 import { CanvasHoverPopover } from './CanvasHoverPopover'
 import type { HoveredNetRouteInfo } from './useFloorplanNetRouteHover'
 import { UserBoundsOverlay } from './UserBoundsOverlay'
-import { UtilProbeOverlay, type UtilProbeTransformDraft } from './UtilProbeOverlay'
+import { UtilProbeOverlay, type UtilDraftStore } from './UtilProbeOverlay'
 import type {
   InstanceStdUtilResult,
   RegionStdUtilResult,
@@ -132,13 +132,11 @@ export interface FloorplanStageOverlaysProps {
   setUtilDrawShape?: (shape: UtilProbeShape) => void
   utilOrthoSnap?: boolean
   setUtilOrthoSnap?: (next: boolean) => void
-  utilRectDraft?: [number, number, number, number] | null
+  utilDraftStore?: UtilDraftStore
   utilPolyDraft?: [number, number][]
-  utilPolyCursor?: [number, number] | null
   onUndoUtilPolyVertex?: () => void
   onCommitUtilPolyDraft?: () => void
   onCancelUtilPolyDraft?: () => void
-  utilTransformDraft?: UtilProbeTransformDraft | null
   instanceUtilResult?: InstanceStdUtilResult | null
   instanceUtilColor?: string
   selectedInstanceClusterId?: number | null
@@ -495,13 +493,11 @@ export function FloorplanStageOverlays({
   setUtilDrawShape,
   utilOrthoSnap = false,
   setUtilOrthoSnap,
-  utilRectDraft = null,
+  utilDraftStore,
   utilPolyDraft = [],
-  utilPolyCursor = null,
   onUndoUtilPolyVertex,
   onCommitUtilPolyDraft,
   onCancelUtilPolyDraft,
-  utilTransformDraft = null,
   instanceUtilResult = null,
   instanceUtilColor,
   selectedInstanceClusterId = null,
@@ -928,10 +924,8 @@ export function FloorplanStageOverlays({
           onClearUtilProbes={() => onClearUtilProbes?.()}
           onFocusBbox={bbox => onFocusBbox?.(bbox)}
           onInspectInstanceFromProbe={onInspectInstanceFromProbe}
-          utilRectDraft={utilRectDraft}
+          utilDraftStore={utilDraftStore}
           utilPolyDraft={utilPolyDraft}
-          utilPolyCursor={utilPolyCursor}
-          utilTransformDraft={utilTransformDraft}
           instanceUtilResult={instanceUtilResult}
           instanceUtilColor={instanceUtilColor}
           selectedInstanceClusterId={selectedInstanceClusterId}

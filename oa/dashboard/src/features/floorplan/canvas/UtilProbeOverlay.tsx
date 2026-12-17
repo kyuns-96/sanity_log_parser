@@ -1,4 +1,4 @@
-import { useMemo, useState, type MouseEvent, type MutableRefObject } from 'react'
+import { useMemo, useState, useSyncExternalStore, type MouseEvent, type MutableRefObject } from 'react'
 import { ChevronDown, ChevronUp, Crosshair, Layers, Trash2, X } from 'lucide-react'
 import {
   computeRegionStdUtilization,
@@ -23,6 +23,83 @@ export interface UtilProbeTransformDraft {
   points: [number, number][]
 }
 
+export interface UtilDraftSnapshot {
+  rectDraft: [number, number, number, number] | null
+  polyCursor: [number, number] | null
+  transformDraft: UtilProbeTransformDraft | null
+}
+
+export interface UtilDraftStore {
+  subscribe: (listener: () => void) => () => void
+  getSnapshot: () => UtilDraftSnapshot
+  setRectDraft: (next: [number, number, number, number] | null) => void
+  setPolyCursor: (next: [number, number] | null) => void
+  setTransformDraft: (next: UtilProbeTransformDraft | null) => void
+  clearLiveDrafts: () => void
+}
+
+const EMPTY_UTIL_DRAFT_SNAPSHOT: UtilDraftSnapshot = {
+  rectDraft: null,
+  polyCursor: null,
+  transformDraft: null,
+}
+
+export function createUtilDraftStore(): UtilDraftStore {
+  let snap: UtilDraftSnapshot = EMPTY_UTIL_DRAFT_SNAPSHOT
+  const listeners = new Set<() => void>()
+  const emit = (next: UtilDraftSnapshot) => {
+    snap = next
+    for (const fn of listeners) fn()
+  }
+  return {
+    subscribe: listener => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    getSnapshot: () => snap,
+    setRectDraft: next => {
+      const prev = snap.rectDraft
+      if (
+        prev === next
+        || (prev && next && prev[0] === next[0] && prev[1] === next[1] && prev[2] === next[2] && prev[3] === next[3])
+      ) return
+      emit({ ...snap, rectDraft: next })
+    },
+    setPolyCursor: next => {
+      const prev = snap.polyCursor
+      if (prev === next || (prev && next && prev[0] === next[0] && prev[1] === next[1])) return
+      emit({ ...snap, polyCursor: next })
+    },
+    setTransformDraft: next => {
+      const prev = snap.transformDraft
+      if (
+        prev === next
+        || (
+          prev
+          && next
+          && prev.probeId === next.probeId
+          && prev.points.length === next.points.length
+          && prev.points.every((pt, i) => pt[0] === next.points[i][0] && pt[1] === next.points[i][1])
+        )
+      ) return
+      emit({ ...snap, transformDraft: next })
+    },
+    clearLiveDrafts: () => {
+      if (!snap.rectDraft && !snap.polyCursor && !snap.transformDraft) return
+      emit(EMPTY_UTIL_DRAFT_SNAPSHOT)
+    },
+  }
+}
+
+const NOOP_UTIL_DRAFT_STORE: UtilDraftStore = {
+  subscribe: () => () => {},
+  getSnapshot: () => EMPTY_UTIL_DRAFT_SNAPSHOT,
+  setRectDraft: () => {},
+  setPolyCursor: () => {},
+  setTransformDraft: () => {},
+  clearLiveDrafts: () => {},
+}
+
 export interface UtilProbeOverlayProps {
   stdUtilContext: StdUtilRasterContext | null
   cellPackStore: CellPackStore | null
@@ -34,10 +111,8 @@ export interface UtilProbeOverlayProps {
   onClearUtilProbes: () => void
   onFocusBbox: (bbox: [number, number, number, number]) => void
   onInspectInstanceFromProbe?: (path: string) => void
-  utilRectDraft: [number, number, number, number] | null
+  utilDraftStore?: UtilDraftStore
   utilPolyDraft: [number, number][]
-  utilPolyCursor: [number, number] | null
-  utilTransformDraft: UtilProbeTransformDraft | null
   instanceUtilResult: InstanceStdUtilResult | null
   instanceUtilColor?: string
   selectedInstanceClusterId?: number | null
@@ -106,10 +181,8 @@ export function UtilProbeOverlay({
   onClearUtilProbes,
   onFocusBbox,
   onInspectInstanceFromProbe,
-  utilRectDraft,
+  utilDraftStore = NOOP_UTIL_DRAFT_STORE,
   utilPolyDraft,
-  utilPolyCursor,
-  utilTransformDraft,
   instanceUtilResult,
   instanceUtilColor = '#0284c7',
   selectedInstanceClusterId,
@@ -132,6 +205,11 @@ export function UtilProbeOverlay({
   topInset = 0,
 }: UtilProbeOverlayProps) {
   const [panelCollapsed, setPanelCollapsed] = useState(false)
+  const {
+    rectDraft: utilRectDraft,
+    polyCursor: utilPolyCursor,
+    transformDraft: utilTransformDraft,
+  } = useSyncExternalStore(utilDraftStore.subscribe, utilDraftStore.getSnapshot)
 
   const visibleProbes = useMemo(
     () => utilProbes.filter(p => p.visible !== false),
@@ -161,12 +239,13 @@ export function UtilProbeOverlay({
 
   const liveTransformPreview = useMemo(() => {
     if (!utilTransformDraft || !stdUtilContext) return null
+    // Axis-aligned rect uses O(1) SAT (~0.001ms); skip heavy polygon re-rasterization mid-drag
+    if (!isAxisAlignedRect(utilTransformDraft.points)) return null
     return computeRegionStdUtilization(stdUtilContext, [utilTransformDraft.points], {
-      cellPackStore,
       topN: 0,
       computePeak: false,
     })
-  }, [utilTransformDraft, stdUtilContext, cellPackStore])
+  }, [utilTransformDraft, stdUtilContext])
 
   const activeProbe = useMemo(() => {
     if (!visibleProbes.length) return null
@@ -190,7 +269,7 @@ export function UtilProbeOverlay({
 
   if (!hasAnySvg) return null
 
-  const allowInteract = !isOffscreenCapture && (tool === 'inspect' || tool === 'util')
+  const allowInteract = !isOffscreenCapture && (tool === 'inspect' || tool === 'util') && utilPolyDraft.length === 0
   const closeSnapDistUm = 12 * k
   const canClosePoly =
     utilPolyDraft.length >= 3
@@ -345,6 +424,7 @@ export function UtilProbeOverlay({
 
           const startMove = (e: MouseEvent<SVGElement>) => {
             if (!allowInteract || e.button !== 0 || spaceRef.current) return
+            e.preventDefault()
             e.stopPropagation()
             onSelectUtilProbe(probe.id)
             const [ux, uy] = clientToUm(e.clientX, e.clientY)
@@ -394,12 +474,8 @@ export function UtilProbeOverlay({
                   fill={isDarkTheme ? 'rgba(15, 23, 42, 0.94)' : 'rgba(255, 255, 255, 0.96)'}
                   stroke={probe.color}
                   strokeWidth={isSelected ? 1.6 : 1.15}
-                  style={allowInteract ? { cursor: 'pointer' } : undefined}
-                  onMouseDown={e => {
-                    if (!allowInteract || e.button !== 0) return
-                    e.stopPropagation()
-                    onSelectUtilProbe(probe.id)
-                  }}
+                  style={allowInteract ? { cursor: 'move' } : undefined}
+                  onMouseDown={startMove}
                 />
                 <text
                   x={7}
@@ -445,8 +521,10 @@ export function UtilProbeOverlay({
                         transform={screen(h.hx, -h.hy)}
                         pointerEvents="all"
                         style={{ cursor: HANDLE_CURSORS[h.key] }}
+                        data-util-handle={h.key}
                         onMouseDown={e => {
                           if (e.button !== 0 || spaceRef.current) return
+                          e.preventDefault()
                           e.stopPropagation()
                           stopArrowPan()
                           setCanvasDrag({
@@ -458,7 +536,7 @@ export function UtilProbeOverlay({
                           })
                         }}
                       >
-                        <rect x={-7} y={-7} width={14} height={14} fill="transparent" />
+                        <rect x={-9} y={-9} width={18} height={18} fill="transparent" />
                         <rect
                           x={-3.5}
                           y={-3.5}

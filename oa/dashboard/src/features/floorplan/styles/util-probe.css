@@ -4,6 +4,16 @@
   cursor: crosshair;
 }
 
+.fp-svg-stage.is-canvas-dragging {
+  user-select: none;
+}
+
+.fp-svg-stage.is-canvas-dragging .fp-util-probe-card,
+.fp-svg-stage.is-canvas-dragging .fp-util-overlay-svg,
+.fp-svg-stage.is-canvas-dragging .fp-util-overlay-svg * {
+  pointer-events: none !important;
+}
+
 .fp-util-overlay-svg {
   position: absolute;
   inset: 0;

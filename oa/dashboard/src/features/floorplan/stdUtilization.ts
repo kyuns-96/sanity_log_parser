@@ -77,6 +77,15 @@ export interface StdUtilRasterContext {
   totalStdCov: Float32Array
   /** Coverage node IDs not yet decoded in CellPackStore */
   missingCoverageNodeIds: number[]
+  /** Precomputed Integral Images (SAT, stride = rw + 1) for O(1) axis-aligned rect queries */
+  satW: number
+  satInDie: Uint32Array
+  satPlaceable: Uint32Array
+  satMacro: Uint32Array
+  satHalo: Uint32Array
+  satHardBlk: Uint32Array
+  satSoftBlk: Uint32Array
+  satStdCov: Float64Array
 }
 
 export interface RegionTopInstanceEntry {
@@ -468,6 +477,57 @@ export function buildStdUtilContext(params: {
     }
   }
 
+  // 4. Precompute 2D Summed-Area Tables (Integral Images) for O(1) real-time Rect resize/drag queries
+  const satW = rw + 1
+  const satLen = satW * (rh + 1)
+  const satInDie = new Uint32Array(satLen)
+  const satPlaceable = new Uint32Array(satLen)
+  const satMacro = new Uint32Array(satLen)
+  const satHalo = new Uint32Array(satLen)
+  const satHardBlk = new Uint32Array(satLen)
+  const satSoftBlk = new Uint32Array(satLen)
+  const satStdCov = new Float64Array(satLen)
+
+  for (let py = 0; py < rh; py++) {
+    let rInDie = 0
+    let rPlc = 0
+    let rMac = 0
+    let rHal = 0
+    let rHbk = 0
+    let rSbk = 0
+    let rStd = 0
+    const srcRow = py * rw
+    const prevRow = py * satW
+    const curRow = (py + 1) * satW
+    for (let px = 0; px < rw; px++) {
+      const gi = srcRow + px
+      if (inDie[gi] !== 0) {
+        rInDie += 1
+        rStd += totalStdCov[gi]
+        const blk = blocked[gi]
+        if (blk & BLOCK_BIT_MACRO) {
+          rMac += 1
+        } else if (blk & BLOCK_BIT_HALO) {
+          rHal += 1
+        } else if (blk & BLOCK_BIT_HARD_BLK) {
+          rHbk += 1
+        } else {
+          rPlc += 1
+          if (blk & BLOCK_BIT_SOFT_BLK) rSbk += 1
+        }
+      }
+      const pIdx = prevRow + px + 1
+      const cIdx = curRow + px + 1
+      satInDie[cIdx] = satInDie[pIdx] + rInDie
+      satPlaceable[cIdx] = satPlaceable[pIdx] + rPlc
+      satMacro[cIdx] = satMacro[pIdx] + rMac
+      satHalo[cIdx] = satHalo[pIdx] + rHal
+      satHardBlk[cIdx] = satHardBlk[pIdx] + rHbk
+      satSoftBlk[cIdx] = satSoftBlk[pIdx] + rSbk
+      satStdCov[cIdx] = satStdCov[pIdx] + rStd
+    }
+  }
+
   return {
     source,
     rw,
@@ -484,6 +544,14 @@ export function buildStdUtilContext(params: {
     blocked,
     totalStdCov,
     missingCoverageNodeIds,
+    satW,
+    satInDie,
+    satPlaceable,
+    satMacro,
+    satHalo,
+    satHardBlk,
+    satSoftBlk,
+    satStdCov,
   }
 }
 
@@ -537,6 +605,70 @@ export function computeRegionStdUtilization(
 
   const invPixW = 1 / ctx.pixW
   const invPixH = 1 / ctx.pixH
+
+  // O(1) Integral Image fast path for single axis-aligned Rect when peak & topN are not needed
+  // (used during 60fps interactive rect draw / resize / move and Bound live updates)
+  const singleRect = validPolys.length === 1 ? isAxisAlignedRect(validPolys[0]) : null
+  if (singleRect && opts?.computePeak === false && (opts?.topN ?? 5) === 0) {
+    const [rx0, ry0, rx1, ry1] = singleRect
+    let rpx0 = Math.max(0, Math.ceil((rx0 - ctx.dieX0) * invPixW - 0.5))
+    let rpx1 = Math.min(ctx.rw - 1, Math.floor((rx1 - ctx.dieX0) * invPixW - 0.5))
+    let rpy0 = Math.max(0, Math.ceil((ry0 - ctx.dieY0) * invPixH - 0.5))
+    let rpy1 = Math.min(ctx.rh - 1, Math.floor((ry1 - ctx.dieY0) * invPixH - 0.5))
+    let markedCount = rpx1 >= rpx0 && rpy1 >= rpy0 ? (rpx1 - rpx0 + 1) * (rpy1 - rpy0 + 1) : 0
+    if (markedCount === 0 && geomArea > 0) {
+      const cpx = Math.max(0, Math.min(ctx.rw - 1, Math.floor(((rx0 + rx1) * 0.5 - ctx.dieX0) * invPixW)))
+      const cpy = Math.max(0, Math.min(ctx.rh - 1, Math.floor(((ry0 + ry1) * 0.5 - ctx.dieY0) * invPixH)))
+      rpx0 = cpx
+      rpx1 = cpx
+      rpy0 = cpy
+      rpy1 = cpy
+      markedCount = 1
+    }
+    const satRect = (arr: Uint32Array | Float64Array) => {
+      if (markedCount === 0) return 0
+      const s0 = rpy0 * ctx.satW
+      const s1 = (rpy1 + 1) * ctx.satW
+      return arr[s1 + rpx1 + 1] - arr[s0 + rpx1 + 1] - arr[s1 + rpx0] + arr[s0 + rpx0]
+    }
+    const inDiePx = satRect(ctx.satInDie)
+    const placeablePx = satRect(ctx.satPlaceable)
+    const macroPx = satRect(ctx.satMacro)
+    const haloPx = satRect(ctx.satHalo)
+    const hardBlkPx = satRect(ctx.satHardBlk)
+    const softBlkPx = satRect(ctx.satSoftBlk)
+    const stdCovSum = satRect(ctx.satStdCov)
+
+    const pixelScale = markedCount < 4 && markedCount > 0 ? geomArea / (markedCount * ctx.pixArea) : 1
+    const effPixArea = ctx.pixArea * pixelScale
+    const inDieAreaUm2 = inDiePx * effPixArea
+    const placeableAreaUm2 = placeablePx * effPixArea
+    const macroAreaUm2 = macroPx * effPixArea
+    const haloAreaUm2 = haloPx * effPixArea
+    const hardBlockageAreaUm2 = hardBlkPx * effPixArea
+    const softBlockageAreaUm2 = softBlkPx * effPixArea
+    const blockedAreaUm2 = macroAreaUm2 + haloAreaUm2 + hardBlockageAreaUm2
+    const stdCellAreaUm2 = stdCovSum * effPixArea
+    return {
+      source: ctx.source,
+      bbox: [bx0, by0, bx1, by1],
+      grossAreaUm2: geomArea,
+      inDieAreaUm2,
+      placeableAreaUm2,
+      blockedAreaUm2,
+      macroAreaUm2,
+      haloAreaUm2,
+      hardBlockageAreaUm2,
+      softBlockageAreaUm2,
+      stdCellAreaUm2,
+      effectiveUtilPct: placeableAreaUm2 > 1e-4 ? Math.min(100, (stdCellAreaUm2 / placeableAreaUm2) * 100) : null,
+      grossUtilPct: inDieAreaUm2 > 1e-4 ? Math.min(100, (stdCellAreaUm2 / inDieAreaUm2) * 100) : null,
+      peakLocalUtilPct: null,
+      topInstances: [],
+      loading: ctx.missingCoverageNodeIds.length > 0,
+    }
+  }
+
   const px0 = Math.max(0, Math.floor((bx0 - ctx.dieX0) * invPixW))
   const px1 = Math.min(ctx.rw - 1, Math.ceil((bx1 - ctx.dieX0) * invPixW))
   const py0 = Math.max(0, Math.floor((by0 - ctx.dieY0) * invPixH))

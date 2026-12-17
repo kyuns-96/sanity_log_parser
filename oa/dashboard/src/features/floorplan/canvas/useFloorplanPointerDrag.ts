@@ -8,7 +8,7 @@ import { buildRulerObstacles, chopRulersByBox, computeChopSegments, expandChanne
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { rectToPolygon, resizeRectFromHandle, translateBoundPoints } from '../boundCommands'
 import type { UtilProbeShape } from '../stdUtilization'
-import type { UtilProbeTransformDraft } from './UtilProbeOverlay'
+import type { UtilDraftStore, UtilProbeTransformDraft } from './UtilProbeOverlay'
 import { MIN_ZOOM, SNAP_PX, type ArrowKey, type Box, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type DragState, type Guide, type HoveredCellInfo, type MacroOrigin, type SnapHit, type StageContextMenuTarget } from './types'
 import { formatLength, macroBox, round2 } from './helpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAndHaloOverlay'
@@ -155,10 +155,7 @@ export interface UseFloorplanPointerDragParams {
   utilOrthoSnap: boolean
   utilPolyDraft: [number, number][]
   setUtilPolyDraft: import("react").Dispatch<import("react").SetStateAction<[number, number][]>>
-  setUtilPolyCursor: import("react").Dispatch<import("react").SetStateAction<[number, number] | null>>
-  setUtilRectDraft: import("react").Dispatch<import("react").SetStateAction<[number, number, number, number] | null>>
-  setUtilTransformDraft: import("react").Dispatch<import("react").SetStateAction<UtilProbeTransformDraft | null>>
-  utilTransformDraftRef: import("react").RefObject<UtilProbeTransformDraft | null>
+  utilDraftStore: UtilDraftStore
   onAddUtilProbe?: (shape: UtilProbeShape, points: [number, number][]) => void
   onUpdateUtilProbePoints?: (probeId: string, points: [number, number][]) => void
 }
@@ -303,22 +300,39 @@ export function useFloorplanPointerDrag({
   utilOrthoSnap,
   utilPolyDraft,
   setUtilPolyDraft,
-  setUtilPolyCursor,
-  setUtilRectDraft,
-  setUtilTransformDraft,
-  utilTransformDraftRef,
+  utilDraftStore,
   onAddUtilProbe,
   onUpdateUtilProbePoints,
 }: UseFloorplanPointerDragParams) {
   const panRafRef = useRef<number | null>(null)
   const pendingPanRef = useRef<{ panX: number; panY: number } | null>(null)
+  const utilDragRafRef = useRef<number | null>(null)
+  const pendingUtilDragRef = useRef<{
+    drag: Extract<DragState, { kind: 'util-rect-draw' | 'util-move' | 'util-resize' }>
+    clientX: number
+    clientY: number
+    altKey: boolean
+  } | null>(null)
   useEffect(() => () => {
     if (panRafRef.current !== null) {
       window.cancelAnimationFrame(panRafRef.current)
       panRafRef.current = null
     }
     pendingPanRef.current = null
+    if (utilDragRafRef.current !== null) {
+      window.cancelAnimationFrame(utilDragRafRef.current)
+      utilDragRafRef.current = null
+    }
+    pendingUtilDragRef.current = null
   }, [])
+
+  function cancelPendingUtilDrag() {
+    if (utilDragRafRef.current !== null) {
+      window.cancelAnimationFrame(utilDragRafRef.current)
+      utilDragRafRef.current = null
+    }
+    pendingUtilDragRef.current = null
+  }
 
   function flushPendingPan(): { panX: number; panY: number } | null {
     if (panRafRef.current !== null) {
@@ -583,7 +597,7 @@ export function useFloorplanPointerDrag({
           onAddUtilProbe?.('polygon', cleaned)
         }
         setUtilPolyDraft([])
-        setUtilPolyCursor(null)
+        utilDraftStore.setPolyCursor(null)
       }
       return
     }
@@ -701,7 +715,7 @@ export function useFloorplanPointerDrag({
       const sy = q(rawY)
       stopArrowPan()
       if (utilDrawShape === 'rect') {
-        setUtilRectDraft([sx, sy, sx, sy])
+        utilDraftStore.setRectDraft([sx, sy, sx, sy])
         setCanvasDrag({ kind: 'util-rect-draw', startUmX: sx, startUmY: sy, curUmX: sx, curUmY: sy, moved: false })
         return
       }
@@ -711,7 +725,7 @@ export function useFloorplanPointerDrag({
         if (Math.hypot(rawX - fx, rawY - fy) <= 12 * k) {
           onAddUtilProbe?.('polygon', utilPolyDraft)
           setUtilPolyDraft([])
-          setUtilPolyCursor(null)
+          utilDraftStore.setPolyCursor(null)
           return
         }
       }
@@ -720,7 +734,7 @@ export function useFloorplanPointerDrag({
       if (!prevPt || Math.hypot(pt[0] - prevPt[0], pt[1] - prevPt[1]) >= 0.05) {
         setUtilPolyDraft(prev => [...prev, pt])
       }
-      setUtilPolyCursor(pt)
+      utilDraftStore.setPolyCursor(pt)
       return
     }
     if (tool === 'pin') {
@@ -922,12 +936,15 @@ export function useFloorplanPointerDrag({
     }
   }
 
-  function updateUtilDrag(
+  function computeUtilDragFrame(
     drag: Extract<DragState, { kind: 'util-rect-draw' | 'util-move' | 'util-resize' }>,
     clientX: number,
     clientY: number,
     altKey: boolean,
-  ) {
+  ): {
+    rectDraft?: [number, number, number, number]
+    transformDraft?: UtilProbeTransformDraft
+  } {
     const [rawX, rawY] = clientToUm(clientX, clientY)
     const q = (v: number) => (altKey ? Number(v.toFixed(2)) : Number((Math.round(v * 10) / 10).toFixed(2)))
     const ux = q(rawX)
@@ -936,31 +953,56 @@ export function useFloorplanPointerDrag({
       if (!drag.moved && Math.hypot(ux - drag.startUmX, uy - drag.startUmY) > Math.max(0.5, 4 * k)) drag.moved = true
       drag.curUmX = ux
       drag.curUmY = uy
-      setUtilRectDraft([
-        Math.min(drag.startUmX, ux),
-        Math.min(drag.startUmY, uy),
-        Math.max(drag.startUmX, ux),
-        Math.max(drag.startUmY, uy),
-      ])
-      return
+      return {
+        rectDraft: [
+          Math.min(drag.startUmX, ux),
+          Math.min(drag.startUmY, uy),
+          Math.max(drag.startUmX, ux),
+          Math.max(drag.startUmY, uy),
+        ],
+      }
     }
     if (drag.kind === 'util-move') {
       const dx = q(ux - drag.startUmX)
       const dy = q(uy - drag.startUmY)
       if (!drag.moved && Math.hypot(dx, dy) > Math.max(0.2, 2.5 * k)) drag.moved = true
-      if (!drag.moved) return
-      setUtilTransformDraft({
-        probeId: drag.probeId,
-        points: translateBoundPoints(drag.origPoints, dx, dy),
-      })
-      return
+      if (!drag.moved) return {}
+      return {
+        transformDraft: {
+          probeId: drag.probeId,
+          points: translateBoundPoints(drag.origPoints, dx, dy),
+        },
+      }
     }
-    if (drag.kind === 'util-resize') {
-      drag.moved = true
-      const minSize = Math.max(1, Number((5 * k).toFixed(1)))
-      const nextPoints = resizeRectFromHandle(drag.origBbox, drag.handle, ux, uy, minSize)
-      setUtilTransformDraft({ probeId: drag.probeId, points: nextPoints })
+    drag.moved = true
+    const minSize = Math.max(1, Number((5 * k).toFixed(1)))
+    const nextPoints = resizeRectFromHandle(drag.origBbox, drag.handle, ux, uy, minSize)
+    return {
+      transformDraft: { probeId: drag.probeId, points: nextPoints },
     }
+  }
+
+  function updateUtilDrag(
+    drag: Extract<DragState, { kind: 'util-rect-draw' | 'util-move' | 'util-resize' }>,
+    clientX: number,
+    clientY: number,
+    altKey: boolean,
+  ) {
+    // Coalesce high-frequency pointer moves into at most one React commit per animation frame
+    pendingUtilDragRef.current = { drag, clientX, clientY, altKey }
+    if (utilDragRafRef.current !== null) return
+    utilDragRafRef.current = window.requestAnimationFrame(() => {
+      utilDragRafRef.current = null
+      const pending = pendingUtilDragRef.current
+      pendingUtilDragRef.current = null
+      if (!pending || dragRef.current !== pending.drag) return
+      const res = computeUtilDragFrame(pending.drag, pending.clientX, pending.clientY, pending.altKey)
+      if (res.rectDraft) {
+        utilDraftStore.setRectDraft(res.rectDraft)
+      } else if (res.transformDraft) {
+        utilDraftStore.setTransformDraft(res.transformDraft)
+      }
+    })
   }
 
   function updateBlockageOrHaloDrag(
@@ -1087,7 +1129,7 @@ export function useFloorplanPointerDrag({
         clearHoveredNetRoute()
         if (utilDrawShape === 'polygon' && utilPolyDraft.length > 0) {
           const prevPt = utilPolyDraft[utilPolyDraft.length - 1]
-          setUtilPolyCursor(resolveUtilPolyPoint(ux, uy, prevPt, utilOrthoSnap || e.shiftKey, e.altKey))
+          utilDraftStore.setPolyCursor(resolveUtilPolyPoint(ux, uy, prevPt, utilOrthoSnap || e.shiftKey, e.altKey))
         }
         return
       }
@@ -1286,7 +1328,7 @@ export function useFloorplanPointerDrag({
       return
     }
     if (drag.kind === 'util-rect-draw' || drag.kind === 'util-move' || drag.kind === 'util-resize') {
-      updateUtilDrag(drag, e.clientX, e.clientY, e.altKey)
+      // Handled exclusively by the window mousemove listener to avoid duplicate updates per event
       return
     }
     if (
@@ -1428,13 +1470,17 @@ export function useFloorplanPointerDrag({
       return
     }
     if (drag.kind === 'util-rect-draw') {
+      cancelPendingUtilDrag()
+      if (clientX !== undefined && clientY !== undefined) {
+        computeUtilDragFrame(drag, clientX, clientY, altKey)
+      }
       const [bx0, by0, bx1, by1] = [
         Math.min(drag.startUmX, drag.curUmX),
         Math.min(drag.startUmY, drag.curUmY),
         Math.max(drag.startUmX, drag.curUmX),
         Math.max(drag.startUmY, drag.curUmY),
       ]
-      setUtilRectDraft(null)
+      utilDraftStore.setRectDraft(null)
       if (drag.moved && bx1 - bx0 >= 0.5 && by1 - by0 >= 0.5) {
         onAddUtilProbe?.(
           'rect',
@@ -1449,8 +1495,12 @@ export function useFloorplanPointerDrag({
       return
     }
     if (drag.kind === 'util-move' || drag.kind === 'util-resize') {
-      const draft = utilTransformDraftRef.current
-      setUtilTransformDraft(null)
+      cancelPendingUtilDrag()
+      const flushed = clientX !== undefined && clientY !== undefined
+        ? computeUtilDragFrame(drag, clientX, clientY, altKey).transformDraft
+        : undefined
+      const draft = flushed ?? utilDraftStore.getSnapshot().transformDraft
+      utilDraftStore.setTransformDraft(null)
       if (drag.moved && draft && draft.probeId === drag.probeId) {
         onUpdateUtilProbePoints?.(draft.probeId, draft.points)
       }
