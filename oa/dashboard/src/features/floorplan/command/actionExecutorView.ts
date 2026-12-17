@@ -1896,7 +1896,7 @@ export async function executeViewCategoryAction(
             if (res && res.clusters.length > 0) {
               const eff = res.summary.effectiveTotalUtilPct !== null ? `${res.summary.effectiveTotalUtilPct.toFixed(1)}%` : '—'
               const slf = res.summary.effectiveSelfUtilPct !== null ? `${res.summary.effectiveSelfUtilPct.toFixed(1)}%` : '—'
-              detail = `${res.name}: 실효 STD ${eff} (자체 ${slf} · 구역 ${res.clusters.length}개 · 떨어진 셀 ${res.outliers.length}곳)`
+              detail = `${res.name}: Effective STD ${eff} (자체 ${slf} · 구역 ${res.clusters.length}개 · 떨어진 셀 ${res.outliers.length}곳)`
               if (action.focusCluster !== undefined) {
                 const cl = res.clusters[action.focusCluster - 1]
                 if (cl) {
