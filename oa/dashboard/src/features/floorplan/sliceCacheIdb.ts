@@ -14,7 +14,7 @@ const LEGACY_DB_NAME = 'da_fp_slices_v1'
 const LEGACY_PURGE_MARKER_KEY = 'da_fp_idb_purged_v1'
 const LEGACY_PURGE_DELAY_MS = 10_000
 
-const MAX_ENTRIES = 2000
+const MAX_ENTRIES = 6000
 const MAX_BYTES = 48 * 1024 * 1024 // 48 MiB in-memory cap
 const MAX_SINGLE_SLICE_BYTES = 4 * 1024 * 1024
 const MAX_AGE_MS = 24 * 60 * 60 * 1000 // 24 hours

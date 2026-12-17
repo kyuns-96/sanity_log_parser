@@ -44,6 +44,9 @@ export interface UseFloorplanPackGlRenderersParams {
   densityMap: DensityMapMode
   moduleLayers: ModuleLayer[]
   scheduleCellPackRev: () => void
+  scheduleCellCovRev: () => void
+  cameraMovingUntilRef: import("react").RefObject<number>
+  isOffscreenCapture: boolean
   cellPackRev: number
   cellKindFilter: CellKindFilter
   pinGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
@@ -109,6 +112,9 @@ export function useFloorplanPackGlRenderers({
   densityMap,
   moduleLayers,
   scheduleCellPackRev,
+  scheduleCellCovRev,
+  cameraMovingUntilRef,
+  isOffscreenCapture,
   cellPackRev,
   cellKindFilter,
   pinGlCanvasRef,
@@ -146,6 +152,14 @@ export function useFloorplanPackGlRenderers({
   allLegacyShapes,
   selectedModule,
 }: UseFloorplanPackGlRenderersParams) {
+  const chunkFetchSettleTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (chunkFetchSettleTimerRef.current !== null) {
+      window.clearTimeout(chunkFetchSettleTimerRef.current)
+      chunkFetchSettleTimerRef.current = null
+    }
+  }, [])
+
   // WebGL2 EDA std-cell renderer when `cellPackStore` is active
   useLayoutEffect(() => {
     if (glHibernated) return
@@ -161,6 +175,8 @@ export function useFloorplanPackGlRenderers({
     if (!cellRendererRef.current) {
       cellRendererRef.current = new CellPlacementRenderer(canvas)
     }
+    const deferRemainingMs = isOffscreenCapture ? 0 : (cameraMovingUntilRef.current - performance.now())
+    const deferChunkFetch = deferRemainingMs > 100
     const mode = cellRendererRef.current.render(cellPackStore, {
       width: stageSize.w,
       height: stageSize.h,
@@ -185,12 +201,30 @@ export function useFloorplanPackGlRenderers({
           }
         : null,
       onDataReady: scheduleCellPackRev,
+      onCoverageDataReady: scheduleCellCovRev,
+      deferChunkFetch,
+      onDeferredChunkFetch: deferChunkFetch
+        ? () => {
+            if (typeof window === 'undefined') return
+            if (chunkFetchSettleTimerRef.current !== null) {
+              window.clearTimeout(chunkFetchSettleTimerRef.current)
+            }
+            const delayMs = Math.max(24, Math.min(180, Math.ceil(deferRemainingMs - 100) + 16))
+            chunkFetchSettleTimerRef.current = window.setTimeout(() => {
+              chunkFetchSettleTimerRef.current = null
+              scheduleCellPackRev()
+            }, delayMs)
+          }
+        : undefined,
     })
     setCellRenderMode(prev => (prev === mode ? prev : mode))
   }, [
     cellPackStore,
     cellPackRev,
     scheduleCellPackRev,
+    scheduleCellCovRev,
+    cameraMovingUntilRef,
+    isOffscreenCapture,
     cellKindFilter,
     stageSize.w,
     stageSize.h,

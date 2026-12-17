@@ -462,6 +462,27 @@ export function FloorplanCanvas({
       setCellPackRev(v => v + 1)
     })
   }, [isOffscreenCapture])
+  const [cellCovRev, setCellCovRev] = useState(0)
+  const cellCovRevRafRef = useRef<number | null>(null)
+  const scheduleCellCovRev = useCallback(() => {
+    if (isOffscreenCapture || typeof window === 'undefined') {
+      setCellCovRev(v => v + 1)
+      setCellPackRev(v => v + 1)
+      return
+    }
+    if (cellCovRevRafRef.current !== null) return
+    cellCovRevRafRef.current = window.requestAnimationFrame(() => {
+      cellCovRevRafRef.current = null
+      setCellCovRev(v => v + 1)
+      setCellPackRev(v => v + 1)
+    })
+  }, [isOffscreenCapture])
+  useEffect(() => () => {
+    if (cellCovRevRafRef.current !== null) {
+      window.cancelAnimationFrame(cellCovRevRafRef.current)
+      cellCovRevRafRef.current = null
+    }
+  }, [])
   const [cellRenderMode, setCellRenderMode] = useState<CellRenderMode>('idle')
   const [cellLabelModeState, setCellLabelMode] = useState<CellLabelMode>('auto')
   const [hoveredModule, setHoveredModule] = useState('')
@@ -1344,21 +1365,21 @@ export function FloorplanCanvas({
   const localStdUtilContext = useMemo(() => {
     if (controlledStdUtilContext !== undefined) return null
     if (tool !== 'util' && utilProbes.length === 0) return null
-    void cellPackRev
+    void cellCovRev
     return buildStdUtilContext({
       scene,
       cellPackStore,
       effectiveMacros: sandbox.effectiveMacros,
       effectiveBlockages: effectiveBlockagesRes.active,
     })
-  }, [controlledStdUtilContext, tool, utilProbes.length, cellPackRev, scene, cellPackStore, sandbox.effectiveMacros, effectiveBlockagesRes.active])
+  }, [controlledStdUtilContext, tool, utilProbes.length, cellCovRev, scene, cellPackStore, sandbox.effectiveMacros, effectiveBlockagesRes.active])
 
   const effectiveStdUtilContext = controlledStdUtilContext !== undefined ? controlledStdUtilContext : localStdUtilContext
 
   useEffect(() => {
     if (controlledStdUtilContext !== undefined || !cellPackStore || !localStdUtilContext?.missingCoverageNodeIds.length) return
-    cellPackStore.ensureCoverage(localStdUtilContext.missingCoverageNodeIds, scheduleCellPackRev)
-  }, [controlledStdUtilContext, cellPackStore, localStdUtilContext, scheduleCellPackRev])
+    cellPackStore.ensureCoverage(localStdUtilContext.missingCoverageNodeIds, scheduleCellCovRev)
+  }, [controlledStdUtilContext, cellPackStore, localStdUtilContext, scheduleCellCovRev])
 
   const localUtilProbeResults = useMemo(() => {
     if (controlledUtilProbeResults !== undefined) return null
@@ -1531,13 +1552,13 @@ export function FloorplanCanvas({
   useEffect(() => {
     if (!cellPackStore) return
     if (densityMap === 'vt_ratio' && cellPackStore.hasVtRaster) {
-      cellPackStore.ensureVtRaster(() => setCellPackRev(v => v + 1))
+      cellPackStore.ensureVtRaster(scheduleCellCovRev)
     }
     if (!allCellNodeIds.length) return
     if (densityMap !== 'off' || densityDeltaOn || layers.cellOutline) {
-      cellPackStore.ensureCoverage(allCellNodeIds, () => setCellPackRev(v => v + 1))
+      cellPackStore.ensureCoverage(allCellNodeIds, scheduleCellCovRev)
     }
-  }, [cellPackStore, allCellNodeIds, densityMap, densityDeltaOn, layers.cellOutline])
+  }, [cellPackStore, allCellNodeIds, densityMap, densityDeltaOn, layers.cellOutline, scheduleCellCovRev])
   useEffect(() => {
     if (!compareCellPackStore || !compareAllCellNodeIds.length || !densityDeltaOn) return
     compareCellPackStore.ensureCoverage(compareAllCellNodeIds, () => setCompareCellPackRev(v => v + 1))
@@ -1546,6 +1567,7 @@ export function FloorplanCanvas({
   const densityDeltaResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
     if (isCts || !densityDeltaOn || !compareScene) return null
+    void cellCovRev
     return computeDensityDeltaMap(
       scene,
       cellPackStore,
@@ -1554,11 +1576,12 @@ export function FloorplanCanvas({
       compareCellPackStore,
       compareAllCellNodeIds,
     )
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaOn, compareScene, scene, cellPackStore, allCellNodeIds, cellPackRev, compareCellPackStore, compareAllCellNodeIds, compareCellPackRev])
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaOn, compareScene, scene, cellPackStore, allCellNodeIds, cellCovRev, compareCellPackStore, compareAllCellNodeIds, compareCellPackRev])
 
   const densityMapResult = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
     if (isCts || densityDeltaResult || densityMap === 'off' || densityMap === 'routing_density') return null
+    void cellCovRev
     return computeDensityMap(
       densityMap,
       scene,
@@ -1576,7 +1599,7 @@ export function FloorplanCanvas({
       driveExcludeClock,
       compareScene,
     )
-  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellPackRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext, driveRelativeScale, driveExcludeClock, compareScene])
+  }, [ctsPackStore, ctsView?.enabled, densityDeltaResult, densityMap, scene, cellPackStore, allCellNodeIds, cellCovRev, metrics, vtFilterMode, effectiveTargetLvtPct, vtSplitLlp, vtFocusClass, driveFocusBucket, driveMinPct, ppaContext, driveRelativeScale, driveExcludeClock, compareScene])
   useEffect(() => {
     hoveredDriveBinRef.current = -1
     setHoveredDrive(null)
@@ -2729,6 +2752,9 @@ export function FloorplanCanvas({
     densityMap,
     moduleLayers,
     scheduleCellPackRev,
+    scheduleCellCovRev,
+    cameraMovingUntilRef,
+    isOffscreenCapture,
     cellPackRev,
     cellKindFilter,
     pinGlCanvasRef,
