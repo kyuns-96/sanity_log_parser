@@ -11,7 +11,7 @@ import type { InspectorTab } from '../FloorplanInspector'
 import type { CtsPanelTab } from '../CtsAnalyzerDock'
 import type { ScanElementKindFilter, ScanPanelTab } from '../scanPack'
 import type { BoundSourceTool, UserBoundType } from '../boundCommands'
-import type { InstanceTerritoryMode, UtilProbeShape } from '../stdUtilization'
+import type { InstanceTerritoryMode } from '../stdUtilization'
 import type { SplitAxis } from '../splitLayout'
 import type { ViewerPresetApplyMode } from '../viewerPresets'
 
@@ -306,6 +306,19 @@ export type FloorplanAction =
       clearPrevious?: boolean
     }
   | {
+      type: 'util.edit_probe'
+      probeId?: string
+      index?: number
+      op: 'insert_vertex' | 'remove_vertex' | 'carve_corner' | 'reset_rect' | 'move_edge' | 'move_vertex'
+      edgeIndex?: number
+      vertexIndex?: number
+      x?: number
+      y?: number
+      coord?: number
+      corner?: 'nw' | 'ne' | 'se' | 'sw'
+      fraction?: number
+    }
+  | {
       type: 'util.clear_probes'
       probeId?: string
       index?: number
@@ -330,7 +343,7 @@ export type FloorplanAction =
   | {
       type: 'ppa.open_compare_split'
     }
-  | { type: 'tool.set'; tool: CanvasTool; shape?: UtilProbeShape; orthoSnap?: boolean }
+  | { type: 'tool.set'; tool: CanvasTool }
   | { type: 'capture.snapshot'; caption?: string; pane?: PaneTarget }
 
   // ── B1. CMU Bounds & Placement Blockages (Tier 0 / Tier 1 — Undoable Draft) ──

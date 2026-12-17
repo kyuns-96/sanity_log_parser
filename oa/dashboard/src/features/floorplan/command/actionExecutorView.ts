@@ -22,6 +22,17 @@ import {
   type UtilProbeRegion,
 } from '../stdUtilization'
 import { resolveEffectiveBlockages } from '../canvas/blockageModel'
+import {
+  carveRoiCornerNotch,
+  ensureCcwRoi,
+  insertRoiEdgeVertex,
+  isPlainRectRoi,
+  isRectilinearRoiPolygon,
+  moveRoiCornerVertex,
+  moveRoiEdge,
+  removeRoiVertex,
+  resetRoiToRect,
+} from '../utilProbePolygon'
 
 export interface ViewExecutionMutableState {
   capturedSnapshotDataUrl?: string
@@ -1812,6 +1823,81 @@ export async function executeViewCategoryAction(
           break
         }
 
+        case 'util.edit_probe': {
+          if (!host.setUtilProbes) {
+            record(false, '측정 영역 편집 기능이 준비되지 않았습니다.')
+            break
+          }
+          const cur = host.utilProbes || []
+          if (!cur.length) {
+            record(false, '편집할 측정 영역이 없습니다.')
+            break
+          }
+          let target: UtilProbeRegion | undefined
+          if (action.probeId) {
+            const q = action.probeId.toLowerCase()
+            target = cur.find(p => p.id.toLowerCase() === q || p.label.toLowerCase() === q)
+          } else if (action.index !== undefined) {
+            const idx = action.index >= 1 && action.index <= cur.length ? action.index - 1 : action.index
+            target = cur[idx]
+          } else if (host.selectedUtilProbeId) {
+            target = cur.find(p => p.id === host.selectedUtilProbeId)
+          }
+          if (!target) target = cur[cur.length - 1]
+          const basePts = isRectilinearRoiPolygon(target.points) ? ensureCcwRoi(target.points) : target.points
+          let nextPts: [number, number][] | null = null
+          let failReason = ''
+          if (action.op === 'insert_vertex') {
+            const ei = action.edgeIndex ?? 0
+            const a = basePts[ei]
+            const b = basePts[(ei + 1) % basePts.length]
+            const cx = action.x ?? (a && b ? (a[0] + b[0]) * 0.5 : 0)
+            const cy = action.y ?? (a && b ? (a[1] + b[1]) * 0.5 : 0)
+            const res = insertRoiEdgeVertex(basePts, ei, cx, cy)
+            nextPts = res ? res.points : null
+            if (!nextPts) failReason = '변이 너무 짧아 꼭짓점을 추가할 수 없습니다.'
+          } else if (action.op === 'remove_vertex') {
+            const res = removeRoiVertex(basePts, action.vertexIndex ?? 0)
+            nextPts = res.points
+            failReason = res.reason || '꼭짓점을 제거할 수 없습니다.'
+          } else if (action.op === 'carve_corner') {
+            const res = carveRoiCornerNotch(basePts, action.corner || 'ne', action.fraction ?? 0.36)
+            nextPts = res.points
+            failReason = res.reason || '코너 L자 깎기를 수행할 수 없습니다.'
+          } else if (action.op === 'reset_rect') {
+            nextPts = resetRoiToRect(basePts)
+          } else if (action.op === 'move_edge') {
+            const res = moveRoiEdge(basePts, action.edgeIndex ?? 0, action.coord ?? 0)
+            nextPts = res.points
+          } else if (action.op === 'move_vertex') {
+            const res = moveRoiCornerVertex(basePts, action.vertexIndex ?? 0, action.x ?? 0, action.y ?? 0)
+            nextPts = res.points
+          }
+          if (!nextPts) {
+            record(false, failReason || '영역 편집에 실패했습니다.')
+            break
+          }
+          const nextShape: 'rect' | 'polygon' = isPlainRectRoi(nextPts) ? 'rect' : 'polygon'
+          const updated = cur.map(p => (p.id === target!.id ? { ...p, shape: nextShape, points: nextPts! } : p))
+          host.setUtilProbes(updated)
+          host.setSelectedUtilProbeId?.(target.id)
+          let detail = `${target.label} 직교 편집 (${action.op})`
+          const primary = host.panes.find(p => p.isPrimary)
+          if (primary?.scene) {
+            const ctx = host.stdUtilContext ?? buildStdUtilContext({
+              scene: primary.scene,
+              cellPackStore: primary.cellPackStore,
+              effectiveMacros: getEffectiveMacrosForPane(host, primary),
+              effectiveBlockages: resolveEffectiveBlockages(primary.scene.regions, host.userBlockages || []).active,
+            })
+            const res = computeRegionStdUtilization(ctx, [nextPts], { topN: 0, computePeak: false })
+            const eff = res.effectiveUtilPct !== null ? `${res.effectiveUtilPct.toFixed(1)}%` : '배치불가'
+            detail = `${target.label} 편집 (${action.op}): Effective STD ${eff}`
+          }
+          record(true, detail)
+          break
+        }
+
         case 'util.clear_probes': {
           if (!host.setUtilProbes) {
             record(false, '영역 STD Utilization 측정 기능이 준비되지 않았습니다.')
@@ -1914,13 +2000,6 @@ export async function executeViewCategoryAction(
 
         case 'tool.set': {
           host.setTool(action.tool)
-          if (action.tool === 'util' && (action.shape !== undefined || action.orthoSnap !== undefined)) {
-            const primary = host.panes.find(p => p.isPrimary)
-            primary?.canvasHandle?.setUtilToolOptions?.({
-              shape: action.shape,
-              orthoSnap: action.orthoSnap,
-            })
-          }
           record(true, `도구 모드 '${action.tool}' 전환`)
           break
         }

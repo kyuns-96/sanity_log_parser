@@ -657,12 +657,23 @@ function parseClauseToPlan(
       actions.push({ type: 'util.inspect_instance', enabled: false })
       return true
     }
-    if (/(다각형|polygon|폴리곤)/i.test(t)) {
-      actions.push({ type: 'tool.set', tool: 'util', shape: 'polygon' })
+    if (/(사각형.*초기화|사각.*되돌|reset.*rect)/i.test(t)) {
+      actions.push({ type: 'util.edit_probe', op: 'reset_rect' })
       return true
     }
-    if (/(도구|켜|열어|모드|직접|그리|네모|사각)/i.test(t)) {
-      actions.push({ type: 'tool.set', tool: 'util', shape: 'rect' })
+    if (/(l자|깎|노치|notch)/i.test(t)) {
+      const corner = /(좌상|nw|왼쪽\s*위)/i.test(t)
+        ? 'nw'
+        : /(우하|se|오른쪽\s*아래)/i.test(t)
+          ? 'se'
+          : /(좌하|sw|왼쪽\s*아래)/i.test(t)
+            ? 'sw'
+            : 'ne'
+      actions.push({ type: 'util.edit_probe', op: 'carve_corner', corner })
+      return true
+    }
+    if (/(도구|켜|열어|모드|직접|그리|네모|사각|다각형|polygon|폴리곤)/i.test(t)) {
+      actions.push({ type: 'tool.set', tool: 'util' })
       return true
     }
     queries.push({ type: 'query.region_utilization' })

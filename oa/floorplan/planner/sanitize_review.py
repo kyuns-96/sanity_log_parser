@@ -937,6 +937,60 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["clearPrevious"] = clr
         return out
 
+    if action_type == "util.edit_probe":
+        op = raw.get("op")
+        if op not in ("insert_vertex", "remove_vertex", "carve_corner", "reset_rect", "move_edge", "move_vertex"):
+            return None
+        out["op"] = op
+        pid = _clean_str(raw.get("probeId"), 120)
+        if pid:
+            out["probeId"] = pid
+        idx = _coerce_num(raw.get("index"))
+        if idx is not None and 0 <= idx <= 500:
+            out["index"] = int(round(idx))
+        ei = _coerce_num(raw.get("edgeIndex"))
+        if ei is not None and 0 <= ei <= 256:
+            out["edgeIndex"] = int(round(ei))
+        vi = _coerce_num(raw.get("vertexIndex"))
+        if vi is not None and 0 <= vi <= 256:
+            out["vertexIndex"] = int(round(vi))
+        xv = _coerce_num(raw.get("x"))
+        if xv is not None:
+            out["x"] = round(float(xv), 2)
+        yv = _coerce_num(raw.get("y"))
+        if yv is not None:
+            out["y"] = round(float(yv), 2)
+        cv = _coerce_num(raw.get("coord"))
+        if cv is not None:
+            out["coord"] = round(float(cv), 2)
+        corner_map = {
+            "nw": "nw",
+            "ne": "ne",
+            "se": "se",
+            "sw": "sw",
+            "top_left": "nw",
+            "top_right": "ne",
+            "bottom_right": "se",
+            "bottom_left": "sw",
+        }
+        corner = corner_map.get(str(raw.get("corner") or "").strip().lower())
+        if corner:
+            out["corner"] = corner
+        frac = _coerce_num(raw.get("fraction"))
+        if frac is not None:
+            out["fraction"] = round(max(0.1, min(0.45, float(frac))), 3)
+        if op == "insert_vertex" and "edgeIndex" not in out:
+            return None
+        if op == "remove_vertex" and "vertexIndex" not in out:
+            return None
+        if op == "carve_corner" and "corner" not in out:
+            return None
+        if op == "move_edge" and ("edgeIndex" not in out or "coord" not in out):
+            return None
+        if op == "move_vertex" and ("vertexIndex" not in out or "x" not in out or "y" not in out):
+            return None
+        return out
+
     if action_type == "util.clear_probes":
         pid = _clean_str(raw.get("probeId"), 120)
         if pid:
@@ -980,11 +1034,6 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         if raw.get("tool") not in ALLOWED_TOOLS:
             return None
         out["tool"] = raw["tool"]
-        if raw.get("shape") in ("rect", "polygon"):
-            out["shape"] = raw["shape"]
-        osnap = _coerce_bool(raw.get("orthoSnap"))
-        if osnap is not None:
-            out["orthoSnap"] = osnap
         return out
 
     if action_type == "bound.add_box":

@@ -663,6 +663,8 @@ export function FloorplanSvgWorld({
               && dk !== 'util-rect-draw'
               && dk !== 'util-move'
               && dk !== 'util-resize'
+              && dk !== 'util-poly-edge'
+              && dk !== 'util-poly-vertex'
               && dk !== 'blockage-draw'
               && dk !== 'blockage-move'
               && dk !== 'blockage-resize'

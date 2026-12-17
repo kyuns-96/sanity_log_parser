@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, ArrowDownToLine, Check, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Pentagon, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Square, Trash2, Undo2, Unlock, X } from 'lucide-react'
+import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, ArrowDownToLine, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type FlylineDirection, type FlylineMode, type FlylineQueryResponse, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
 import { type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
@@ -34,7 +34,6 @@ import type {
   RegionStdUtilResult,
   StdUtilRasterContext,
   UtilProbeRegion,
-  UtilProbeShape,
 } from '../stdUtilization'
 import {
   BlockageAndHaloOverlay,
@@ -124,19 +123,12 @@ export interface FloorplanStageOverlaysProps {
   utilProbeResults?: Map<string, RegionStdUtilResult>
   selectedUtilProbeId?: string | null
   onSelectUtilProbe?: (id: string | null) => void
+  onUpdateUtilProbePoints?: (probeId: string, points: [number, number][]) => void
   onDeleteUtilProbe?: (id: string) => void
   onClearUtilProbes?: () => void
   onFocusBbox?: (bbox: [number, number, number, number]) => void
   onInspectInstanceFromProbe?: (path: string) => void
-  utilDrawShape?: UtilProbeShape
-  setUtilDrawShape?: (shape: UtilProbeShape) => void
-  utilOrthoSnap?: boolean
-  setUtilOrthoSnap?: (next: boolean) => void
   utilDraftStore?: UtilDraftStore
-  utilPolyDraft?: [number, number][]
-  onUndoUtilPolyVertex?: () => void
-  onCommitUtilPolyDraft?: () => void
-  onCancelUtilPolyDraft?: () => void
   instanceUtilResult?: InstanceStdUtilResult | null
   instanceUtilColor?: string
   selectedInstanceClusterId?: number | null
@@ -485,19 +477,12 @@ export function FloorplanStageOverlays({
   utilProbeResults,
   selectedUtilProbeId = null,
   onSelectUtilProbe,
+  onUpdateUtilProbePoints,
   onDeleteUtilProbe,
   onClearUtilProbes,
   onFocusBbox,
   onInspectInstanceFromProbe,
-  utilDrawShape = 'rect',
-  setUtilDrawShape,
-  utilOrthoSnap = false,
-  setUtilOrthoSnap,
   utilDraftStore,
-  utilPolyDraft = [],
-  onUndoUtilPolyVertex,
-  onCommitUtilPolyDraft,
-  onCancelUtilPolyDraft,
   instanceUtilResult = null,
   instanceUtilColor,
   selectedInstanceClusterId = null,
@@ -920,12 +905,12 @@ export function FloorplanStageOverlays({
           utilProbeResults={utilProbeResults ?? new Map()}
           selectedUtilProbeId={selectedUtilProbeId}
           onSelectUtilProbe={id => onSelectUtilProbe?.(id)}
+          onUpdateUtilProbePoints={(id, pts) => onUpdateUtilProbePoints?.(id, pts)}
           onDeleteUtilProbe={id => onDeleteUtilProbe?.(id)}
           onClearUtilProbes={() => onClearUtilProbes?.()}
           onFocusBbox={bbox => onFocusBbox?.(bbox)}
           onInspectInstanceFromProbe={onInspectInstanceFromProbe}
           utilDraftStore={utilDraftStore}
-          utilPolyDraft={utilPolyDraft}
           instanceUtilResult={instanceUtilResult}
           instanceUtilColor={instanceUtilColor}
           selectedInstanceClusterId={selectedInstanceClusterId}
@@ -1320,84 +1305,17 @@ export function FloorplanStageOverlays({
             {tool === 'util' && (
               <div className="fp-sandbox fp-ruler-bar fp-util-bar" aria-label="영역 STD Utilization 측정 도구바">
                 <div className="fp-sandbox-row">
-                  <div className="fp-seg is-small" role="group" aria-label="영역 모양">
-                    <button
-                      type="button"
-                      aria-pressed={utilDrawShape === 'rect'}
-                      title="사각형 영역 드래그 측정"
-                      onClick={() => {
-                        setUtilDrawShape?.('rect')
-                        onCancelUtilPolyDraft?.()
-                      }}
-                    >
-                      <Square size={12} aria-hidden="true" />사각형
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={utilDrawShape === 'polygon'}
-                      title="다각형 영역 측정 — 클릭으로 꼭짓점 추가, 첫 점 클릭·더블클릭·Enter로 완료"
-                      onClick={() => setUtilDrawShape?.('polygon')}
-                    >
-                      <Pentagon size={12} aria-hidden="true" />다각형
-                    </button>
-                  </div>
-
-                  {utilDrawShape === 'polygon' && (
-                    <>
-                      <i className="fp-divider" aria-hidden="true" />
-                      <button
-                        type="button"
-                        className={`fp-ruler-chip${utilOrthoSnap ? ' is-on' : ''}`}
-                        aria-pressed={utilOrthoSnap}
-                        title="다각형 꼭짓점을 직전 점 기준 90° 수평/수직으로 스냅 (L자·ㄷ자 채널 측정에 유용 · Shift 키로도 임시 활성화)"
-                        onClick={() => setUtilOrthoSnap?.(!utilOrthoSnap)}
-                      >
-                        직각 스냅 (90°)
-                      </button>
-                      {utilPolyDraft.length > 0 && (
-                        <>
-                          <span className="fp-sb-count">꼭짓점 <b>{utilPolyDraft.length}</b></span>
-                          <button
-                            type="button"
-                            className="fp-ruler-action-btn"
-                            title="마지막 꼭짓점 취소 (Backspace)"
-                            onClick={() => onUndoUtilPolyVertex?.()}
-                          >
-                            <Undo2 size={12} aria-hidden="true" />점 취소
-                          </button>
-                          <button
-                            type="button"
-                            className="fp-ruler-action-btn is-confirm"
-                            disabled={utilPolyDraft.length < 3}
-                            title="현재 다각형 영역 확정 (Enter / 더블클릭)"
-                            onClick={() => onCommitUtilPolyDraft?.()}
-                          >
-                            <Check size={12} aria-hidden="true" />완료
-                          </button>
-                          <button
-                            type="button"
-                            className="fp-ruler-action-btn"
-                            title="그리기 취소 (Esc)"
-                            onClick={() => onCancelUtilPolyDraft?.()}
-                          >
-                            <X size={12} aria-hidden="true" />취소
-                          </button>
-                        </>
-                      )}
-                    </>
-                  )}
-
+                  <span className="fp-util-bar-hint">
+                    드래그로 사각형 생성 · 변 우클릭: 꼭짓점 추가 / L자 깎기 · 꼭짓점 우클릭: 제거
+                  </span>
                   <i className="fp-divider" aria-hidden="true" />
                   <span className="fp-sb-count">영역 <b>{utilProbes.length}</b>개</span>
                   <button
                     type="button"
                     className="fp-ruler-action-btn is-danger"
-                    disabled={utilProbes.length === 0 && utilPolyDraft.length === 0}
+                    disabled={utilProbes.length === 0}
                     title="모든 측정 영역 지우기 (Shift+U)"
-                    onClick={() => {
-                      onCancelUtilPolyDraft?.()
-                      onClearUtilProbes?.()
-                    }}
+                    onClick={() => onClearUtilProbes?.()}
                   >
                     <Trash2 size={12} aria-hidden="true" />모두 지우기
                   </button>
