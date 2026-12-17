@@ -270,6 +270,7 @@ _CAS_CHUNK_STORE_EXPORTS = frozenset({
     "prune_unreferenced_cas_chunks",
     "put_cas_chunks_batch",
     "read_cas_chunk_bytes",
+    "read_raw_cas_l0_chunks",
 })
 
 
@@ -564,7 +565,7 @@ __all__ = [
     "parse_confluence_parent_config", "parse_cts_bounds_file", "parse_cts_dump_file",
     "parse_def_with_all_packs",
     "parse_lef_macros", "parse_lef_tech_routing_rules", "pin1_corner_offset", "point_in_polygon", "polygon_area", "polygons_overlap",
-    "prune_unreferenced_cas_chunks", "put_cas_chunks_batch", "read_cas_chunk_bytes",
+    "prune_unreferenced_cas_chunks", "put_cas_chunks_batch", "read_cas_chunk_bytes", "read_raw_cas_l0_chunks",
     "reject_raw_def_or_lef", "render_scene_png", "render_scene_svg", "sanitize_macro_attributes",
     "select_chunks_for_bbox", "select_chunks_for_nets", "select_chunks_for_prefix",
     "simplify_polygon", "transform_local_point", "unpack_cas_chunk_batch",

@@ -52,8 +52,11 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cas_delta::zlib_compress_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cas_delta::gzip_compress_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cas_delta::compute_cas_part_sketch_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::compute_cas_part_sketches_batch_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cas_delta::encode_cas_delta_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::encode_cas_delta_batch_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cas_delta::reconstruct_cas_delta_chain_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::reconstruct_cas_delta_chains_batch_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cas_delta::inspect_cas_delta_header_rs, m)?)?;
 
     // CTS clock net parser & parallel CTS block encoder

@@ -2145,20 +2145,34 @@ def _load_net_route_index_with_sha_for_fp(conn: Any, schema: str, fp_row: dict[s
             return cached[0], cached[1], native_pid, native_bid
 
     idx_bytes: bytes | None = None
+    idx_meta: dict[str, Any] | None = None
     if _artifact_table_exists(conn, schema):
         tbl = sql.Identifier(schema, "di_design_artifact")
         arow = conn.execute(
-            sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
+            sql.SQL("SELECT id, metadata, artifact_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
             (idx_uid,),
         ).fetchone()
         if arow and arow.get("artifact_bytes"):
             idx_bytes = bytes(arow["artifact_bytes"])
+            idx_meta = arow.get("metadata") if isinstance(arow.get("metadata"), dict) else None
     if idx_bytes is None:
         trow = temp_get_artifact(conn, schema, idx_uid, include_bytes=True)
         if trow and trow.get("state") == "active" and trow.get("artifact_bytes"):
             idx_bytes = bytes(trow["artifact_bytes"])
+            idx_meta = trow.get("metadata") if isinstance(trow.get("metadata"), dict) else None
     if idx_bytes is None:
         raise DomainError("Net-route pack index artifact not found.", code="net_route_pack_not_found", status_code=404)
+    if is_cas_delta_bytes(idx_bytes):
+        idx_bytes = resolve_cas_artifact_bytes(
+            conn,
+            schema,
+            raw_bytes=idx_bytes,
+            metadata=idx_meta,
+            artifact_id=idx_uid,
+            project_id=native_pid,
+            block_id=native_bid,
+            pack_family="net_route",
+        )
     idx_sha = sha256(idx_bytes).hexdigest()
     decoded_idx = decode_net_route_index_artifact(idx_bytes)
     with _net_route_index_cache_lock:

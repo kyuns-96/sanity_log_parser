@@ -19,7 +19,13 @@ from typing import Any
 import httpx
 
 from common.area_power.jsonutil import dumps, loads
-from common.floorplan.net_route_pack import MAX_NET_ROUTE_BATCH_BYTES, pack_cas_chunk_batch
+from common.floorplan.vwp_reverse_delta import (
+    DEFAULT_REVERSE_DELTA_STRIDE,
+    VwpCasLocalCache,
+    commit_index_reverse_delta,
+    default_vwp_cas_cache_dir,
+    upload_cas_with_reverse_delta,
+)
 from common.timing import (
     BuiltTimingPackV2,
     TimingDrvSummary,
@@ -67,6 +73,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--timing-report", action="append", default=[], help="Native report_timing path or SCENARIO=path (repeatable)")
     p.add_argument("--max-traces", type=int, default=500, help="Max detailed pin-by-pin traces to pack (default: 500)")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker threads for Rust extraction/encoding")
+    p.add_argument("--reverse-delta", dest="reverse_delta", action=argparse.BooleanOptionalAction, default=True,
+                   help="Compute DAFPDLT1 Reverse Deltas in parallel on VWP for timing_pack parts + manifest (default: enabled)")
+    p.add_argument("--reverse-delta-stride", dest="reverse_delta_stride", type=int, default=DEFAULT_REVERSE_DELTA_STRIDE,
+                   help=f"Skip-checkpoint stride for reverse delta chains (default: {DEFAULT_REVERSE_DELTA_STRIDE})")
+    p.add_argument("--cas-cache-dir", dest="cas_cache_dir", type=Path, default=None,
+                   help="Optional local disk cache directory for L0 CAS chunks")
+    p.add_argument("--no-cas-cache", dest="no_cas_cache", action="store_true", default=False,
+                   help="Disable local disk CAS chunk cache on VWP")
     p.add_argument("--pack-version", type=int, choices=(1, 2), default=2, help="Pack format: 2=DATIM2 CDC/CAS (default), 1=legacy DATIM1")
     p.add_argument("--out-pack", type=Path, help="Optional local output path to save encoded DATIM1/DATIM2 pack")
     p.add_argument("--dry-run", action="store_true", help="Parse, pack DATIM2/DATIM1, and print KPI/size summary without uploading")
@@ -175,83 +189,94 @@ def main(argv: list[str] | None = None) -> int:
 
     base_url = str(args.url).rstrip("/")
     upload_dedup: dict[str, Any] | None = None
+    timing_index_plan: dict[str, Any] | None = None
+    cas_cache_root = None if args.no_cas_cache else (args.cas_cache_dir or default_vwp_cas_cache_dir())
+    vwp_local_cache = VwpCasLocalCache(cas_cache_root) if (args.reverse_delta and cas_cache_root is not None) else None
+    rev_workers = int(args.workers or 0)
+    rev_stride = max(2, min(32, int(args.reverse_delta_stride)))
+
     with httpx.Client(timeout=args.timeout, follow_redirects=False) as client:
         if pack_v2 is not None:
-            all_shas = [psha for _, _, psha in pack_v2.parts]
             total_parts = len(pack_v2.parts)
             total_part_bytes = sum(len(pb) for _, pb, _ in pack_v2.parts)
-            mresp = client.post(
-                f"{base_url}/api/area-power/timing/chunks/missing",
-                json={**scope_identity, "sha256s": all_shas},
+            cas_res = upload_cas_with_reverse_delta(
+                client,
+                f"{base_url}/api/area-power/timing",
+                scope_identity,
+                pack_family="timing_pack",
+                items=[(psha, pbytes) for _, pbytes, psha in pack_v2.parts],
+                file_stem=f"{args.block}_timing",
+                include_pack_family=False,
+                enable_reverse_delta=bool(args.reverse_delta),
+                checkpoint_stride=rev_stride,
+                workers=rev_workers,
+                local_cache=vwp_local_cache,
+                want_index_plan=bool(args.reverse_delta),
+                index_sha256=pack_sha,
             )
-            if mresp.status_code == 404:
+            if not cas_res.get("ok") and cas_res.get("status_code") == 404:
                 # Backward compatibility with older VWP-bridge lacking DATIM2 CAS endpoints: fallback to DATIM1
                 pack_v2 = None
                 pack_bytes = encode_timing_pack(endpoints, traces)
                 pack_sha = sha256(pack_bytes).hexdigest()
+            elif not cas_res.get("ok"):
+                print(
+                    f"Timing CAS upload rejected (HTTP {cas_res.get('status_code')}): {str(cas_res.get('error_text') or '')[:400]}",
+                    file=sys.stderr,
+                )
+                return 1
             else:
-                if not mresp.is_success:
-                    print(f"Timing CAS missing-check rejected (HTTP {mresp.status_code}): {mresp.text[:400]}", file=sys.stderr)
-                    return 1
-                missing_set = set(mresp.json().get("missing_sha256s") or [])
-                seen_up: set[str] = set()
-                to_upload: list[tuple[str, bytes]] = []
-                for _, pbytes, psha in pack_v2.parts:
-                    if psha in missing_set and psha not in seen_up:
-                        seen_up.add(psha)
-                        to_upload.append((psha, pbytes))
-                uploaded_bytes = sum(len(b) for _, b in to_upload)
-                batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
-                cur_batch: list[tuple[str, bytes]] = []
-                cur_bytes = 16
-                for psha, pbytes in to_upload:
-                    elen = 36 + len(pbytes)
-                    if cur_batch and cur_bytes + elen > batch_limit:
-                        bresp = client.post(
-                            f"{base_url}/api/area-power/timing/chunks/batch",
-                            data={"metadata": dumps(scope_identity)},
-                            files={"file": (f"{args.block}_timing_parts.fpbat", pack_cas_chunk_batch(cur_batch), "application/octet-stream")},
-                        )
-                        if not bresp.is_success:
-                            print(f"Timing CAS batch upload rejected (HTTP {bresp.status_code}): {bresp.text[:400]}", file=sys.stderr)
-                            return 1
-                        cur_batch = []
-                        cur_bytes = 16
-                    cur_batch.append((psha, pbytes))
-                    cur_bytes += elen
-                if cur_batch:
-                    bresp = client.post(
-                        f"{base_url}/api/area-power/timing/chunks/batch",
-                        data={"metadata": dumps(scope_identity)},
-                        files={"file": (f"{args.block}_timing_parts.fpbat", pack_cas_chunk_batch(cur_batch), "application/octet-stream")},
-                    )
-                    if not bresp.is_success:
-                        print(f"Timing CAS batch upload rejected (HTTP {bresp.status_code}): {bresp.text[:400]}", file=sys.stderr)
-                        return 1
+                timing_index_plan = cas_res.get("index_plan")
+                uploaded_bytes = int(cas_res.get("uploaded_bytes") or 0)
                 saved_b = max(0, total_part_bytes - uploaded_bytes)
                 upload_dedup = {
                     "pack_family": "timing_pack",
                     "total_parts": total_parts,
-                    "uploaded_parts": len(to_upload),
-                    "reused_parts": total_parts - len(to_upload),
+                    "uploaded_parts": int(cas_res.get("uploaded_parts") or 0),
+                    "reused_parts": int(cas_res.get("reused_parts") or 0),
                     "total_part_bytes": total_part_bytes,
                     "uploaded_part_bytes": uploaded_bytes,
                     "saved_bytes": saved_b,
                     "dedup_ratio_pct": round((saved_b / total_part_bytes) * 100.0, 1) if total_part_bytes > 0 else 0.0,
+                    "reverse_delta": cas_res.get("reverse_delta"),
                 }
 
         if pack_bytes is not None and pack_sha is not None:
-            meta = {
+            meta: dict[str, Any] = {
                 **scope,
                 "sha256": pack_sha,
                 "qor_rows": [r.model_dump(mode="python") for r in qor_rows],
                 "drv_rows": [r.model_dump(mode="python") for r in drv_rows],
             }
+            if timing_index_plan is not None:
+                meta["rev_chain_len"] = int(timing_index_plan.get("next_chain_len") or 0)
             resp = client.post(
                 f"{base_url}/api/area-power/timing/pack",
                 data={"metadata": dumps(meta)},
                 files={"file": (f"{args.block}_timing.datim", pack_bytes, "application/octet-stream")},
             )
+            if resp.is_success and args.reverse_delta and timing_index_plan is not None:
+                try:
+                    tmp_out = loads(resp.content)
+                    tpk_aid = str(((tmp_out.get("timing_pack") or {}) if isinstance(tmp_out, dict) else {}).get("artifact_id") or "")
+                    if tpk_aid:
+                        idx_rev = commit_index_reverse_delta(
+                            client,
+                            f"{base_url}/api/area-power/timing",
+                            scope_identity,
+                            pack_family="timing_pack",
+                            new_index_artifact_id=tpk_aid,
+                            new_index_bytes=pack_bytes,
+                            new_index_sha256=pack_sha,
+                            index_plan=timing_index_plan,
+                            include_pack_family=False,
+                            workers=rev_workers,
+                            local_cache=vwp_local_cache,
+                        )
+                        if upload_dedup is not None and (idx_rev.get("flipped_indices") or idx_rev.get("frozen_indices")):
+                            upload_dedup["index_reverse_delta"] = idx_rev
+                except Exception:
+                    pass
         else:
             body = {
                 **scope,

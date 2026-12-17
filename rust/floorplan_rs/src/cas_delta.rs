@@ -1,10 +1,11 @@
-//! Universal block-aware raw-space binary delta codec (`DAFPDLT1` v1) for CAS packs.
+//! Universal block-aware raw-space binary delta codec (`DAFPDLT1` v1) for ALL 11 CAS pack families.
 //!
-//! Handles all 9 non-net_route / non-netlist binary packs transparently with 100% bit-exact
+//! Handles all 11 binary pack families (chunks + indices) transparently with 100% bit-exact
 //! reconstruction and zero frontend or DDL changes:
 //! - 16-byte `DAFP*` zlib-block packs (`DAFPCELL`, `DAFPNAME`, `DAFPPIN1`, `DAFPPMK1`,
-//!   `DAFPCTS1`, `DAFPRTG1`, `DAFPSCN1`, `DAFPSDC1`)
-//! - 16-byte `DATIM1\x00\x01` RFC-1952 gzip packs (`timing_pack`)
+//!   `DAFPCTS1`, `DAFPRTG1`, `DAFPSCAN`, `DAFPSDC1`, `DAFPNETL`)
+//! - 16-byte `DAFPNET1` (`net_route_pack`, zlib/raw chunks & indices)
+//! - 16-byte `DATIM1\x00\x01` / `DATIM2\x00\x01` RFC-1952 gzip packs (`timing_pack`)
 //! - Generic raw binary fallback
 //!
 //! Every `DAFPDLT1` encode self-verifies bit-for-bit static-`libz` recompression before accepting
@@ -14,10 +15,11 @@ use flate2::{Decompress, FlushDecompress, Status};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 
-use crate::util::{blake2b_var, gzip_compress_deterministic, push_uvarint, zlib_compress};
+use crate::util::{blake2b_var, build_pool, gzip_compress_deterministic, push_uvarint, zlib_compress};
 
 pub const CAS_DELTA_MAGIC: &[u8; 8] = b"DAFPDLT1";
 pub const CAS_DELTA_VERSION: u16 = 1;
@@ -62,19 +64,22 @@ const SKETCH_SALTS: [u64; SKETCH_LEN] = [
 
 const MINI_SKETCH_LEN: usize = 8;
 
-const ZLIB_PACK_MAGICS: [&[u8; 8]; 9] = [
+const ZLIB_PACK_MAGICS: [&[u8; 8]; 10] = [
     b"DAFPCELL",
     b"DAFPNAME",
     b"DAFPPIN1",
     b"DAFPPMK1",
     b"DAFPCTS1",
     b"DAFPRTG1",
+    b"DAFPSCAN",
     b"DAFPSCN1",
     b"DAFPSDC1",
     b"DAFPNETL",
 ];
 
+const DAFPNET1_MAGIC: &[u8; 8] = b"DAFPNET1";
 const DATIM1_MAGIC: &[u8; 8] = b"DATIM1\x00\x01";
+const DATIM2_MAGIC: &[u8; 8] = b"DATIM2\x00\x01";
 
 #[inline]
 fn mix64(mut x: u64) -> u64 {
@@ -214,8 +219,8 @@ fn compute_mini_sketch(raw: &[u8]) -> [u64; MINI_SKETCH_LEN] {
 fn unpack_part_blocks(data: &[u8]) -> (usize, Vec<PartBlock>) {
     if data.len() >= 16 {
         let magic = &data[..8];
-        // 1) DATIM1\x00\x01: 16-byte header + single RFC-1952 gzip body
-        if magic == DATIM1_MAGIC && data[9] == 1 {
+        // 1) DATIM1\x00\x01 or DATIM2\x00\x01: 16-byte header + single RFC-1952 gzip body
+        if (magic == DATIM1_MAGIC || magic == DATIM2_MAGIC) && data[9] == 1 {
             if let Ok((consumed, raw)) = inflate_one_gzip_stream(&data[16..], MAX_RECONSTRUCT_BYTES) {
                 if consumed == data.len() - 16 {
                     let csha = sha256_bytes(&data[16..]);
@@ -228,6 +233,47 @@ fn unpack_part_blocks(data: &[u8]) -> (usize, Vec<PartBlock>) {
                             codec: CODEC_GZIP,
                             comp_sha: csha,
                             raw,
+                            mini_sketch: msk,
+                        }],
+                    );
+                }
+            }
+        }
+        // 1.5) DAFPNET1 (`net_route_pack`): 16-byte header (byte 10 = codec: 0=raw, 1=zlib, 2=lzma) + single body
+        if magic == DAFPNET1_MAGIC {
+            let nr_codec = data[10];
+            let nr_blen = u32::from_le_bytes([data[12], data[13], data[14], data[15]]) as usize;
+            if 16 + nr_blen == data.len() && nr_blen > 0 {
+                if nr_codec == 1 {
+                    if let Ok((consumed, raw)) = inflate_one_zlib_stream(&data[16..], MAX_RECONSTRUCT_BYTES) {
+                        if consumed == nr_blen {
+                            let csha = sha256_bytes(&data[16..]);
+                            let msk = compute_mini_sketch(&raw);
+                            return (
+                                16,
+                                vec![PartBlock {
+                                    off: 16,
+                                    len: consumed,
+                                    codec: CODEC_ZLIB,
+                                    comp_sha: csha,
+                                    raw,
+                                    mini_sketch: msk,
+                                }],
+                            );
+                        }
+                    }
+                } else if nr_codec == 0 {
+                    let body = &data[16..];
+                    let csha = sha256_bytes(body);
+                    let msk = compute_mini_sketch(body);
+                    return (
+                        16,
+                        vec![PartBlock {
+                            off: 16,
+                            len: nr_blen,
+                            codec: CODEC_RAW,
+                            comp_sha: csha,
+                            raw: body.to_vec(),
                             mini_sketch: msk,
                         }],
                     );
@@ -856,6 +902,39 @@ pub fn compute_cas_part_sketch_rs(py: Python<'_>, part_bytes: &[u8]) -> PyResult
 }
 
 #[pyfunction]
+#[pyo3(signature = (parts, workers = 0))]
+pub fn compute_cas_part_sketches_batch_rs(
+    py: Python<'_>,
+    parts: Vec<Py<PyBytes>>,
+    workers: usize,
+) -> PyResult<Vec<Vec<u64>>> {
+    if parts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let owned: Vec<Vec<u8>> = parts.iter().map(|b| b.as_bytes(py).to_vec()).collect();
+    let res = py
+        .allow_threads(|| -> Result<Vec<Vec<u64>>, String> {
+            let eff = if workers == 0 {
+                std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16)
+            } else {
+                workers.clamp(1, 32)
+            };
+            if eff <= 1 || owned.len() <= 2 {
+                return Ok(owned.iter().map(|b| compute_part_sketch_internal(b).to_vec()).collect());
+            }
+            let pool = build_pool(eff)?;
+            Ok(pool.install(|| {
+                owned
+                    .par_iter()
+                    .map(|b| compute_part_sketch_internal(b).to_vec())
+                    .collect()
+            }))
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok(res)
+}
+
+#[pyfunction]
 #[pyo3(signature = (base_bytes, child_bytes, max_ratio = 0.65))]
 pub fn encode_cas_delta_rs<'py>(
     py: Python<'py>,
@@ -867,6 +946,49 @@ pub fn encode_cas_delta_rs<'py>(
         .allow_threads(|| encode_cas_delta_internal(base_bytes, child_bytes, max_ratio))
         .map_err(PyValueError::new_err)?;
     Ok(res.map(|b| PyBytes::new(py, &b).unbind()))
+}
+
+#[pyfunction]
+#[pyo3(signature = (pairs, max_ratio = 0.65, workers = 0))]
+pub fn encode_cas_delta_batch_rs<'py>(
+    py: Python<'py>,
+    pairs: Vec<(Py<PyBytes>, Py<PyBytes>)>,
+    max_ratio: f64,
+    workers: usize,
+) -> PyResult<Vec<Option<Py<PyBytes>>>> {
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let owned: Vec<(Vec<u8>, Vec<u8>)> = pairs
+        .iter()
+        .map(|(base_b, child_b)| (base_b.as_bytes(py).to_vec(), child_b.as_bytes(py).to_vec()))
+        .collect();
+    let encoded = py
+        .allow_threads(|| -> Result<Vec<Option<Vec<u8>>>, String> {
+            let eff = if workers == 0 {
+                std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16)
+            } else {
+                workers.clamp(1, 32)
+            };
+            if eff <= 1 || owned.len() <= 1 {
+                return owned
+                    .iter()
+                    .map(|(b, c)| encode_cas_delta_internal(b, c, max_ratio))
+                    .collect();
+            }
+            let pool = build_pool(eff)?;
+            pool.install(|| {
+                owned
+                    .par_iter()
+                    .map(|(b, c)| encode_cas_delta_internal(b, c, max_ratio))
+                    .collect()
+            })
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok(encoded
+        .into_iter()
+        .map(|opt| opt.map(|v| PyBytes::new(py, &v).unbind()))
+        .collect())
 }
 
 #[pyfunction]
@@ -886,6 +1008,49 @@ pub fn reconstruct_cas_delta_chain_rs<'py>(
         })
         .map_err(PyValueError::new_err)?;
     Ok(PyBytes::new(py, &res).unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (chains, workers = 0))]
+pub fn reconstruct_cas_delta_chains_batch_rs<'py>(
+    py: Python<'py>,
+    chains: Vec<(Py<PyBytes>, Vec<Py<PyBytes>>)>,
+    workers: usize,
+) -> PyResult<Vec<Py<PyBytes>>> {
+    if chains.is_empty() {
+        return Ok(Vec::new());
+    }
+    let owned: Vec<(Vec<u8>, Vec<Vec<u8>>)> = chains
+        .iter()
+        .map(|(base_b, deltas)| {
+            (
+                base_b.as_bytes(py).to_vec(),
+                deltas.iter().map(|d| d.as_bytes(py).to_vec()).collect(),
+            )
+        })
+        .collect();
+    let decoded = py
+        .allow_threads(|| -> Result<Vec<Vec<u8>>, String> {
+            let eff = if workers == 0 {
+                std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16)
+            } else {
+                workers.clamp(1, 32)
+            };
+            let run_one = |(base_b, deltas): &(Vec<u8>, Vec<Vec<u8>>)| -> Result<Vec<u8>, String> {
+                let mut cur = base_b.clone();
+                for df in deltas {
+                    cur = apply_one_delta(&cur, df)?;
+                }
+                Ok(cur)
+            };
+            if eff <= 1 || owned.len() <= 1 {
+                return owned.iter().map(run_one).collect();
+            }
+            let pool = build_pool(eff)?;
+            pool.install(|| owned.par_iter().map(run_one).collect())
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok(decoded.into_iter().map(|v| PyBytes::new(py, &v).unbind()).collect())
 }
 
 #[pyfunction]

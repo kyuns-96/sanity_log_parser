@@ -25,7 +25,14 @@ from common.circuit import (
     parse_verilog_files,
 )
 from common.floorplan.lef_parser import parse_lef_macros
-from common.floorplan.net_route_pack import MAX_NET_ROUTE_BATCH_BYTES, pack_cas_chunk_batch, unpack_cas_chunk_batch
+from common.floorplan.net_route_pack import unpack_cas_chunk_batch
+from common.floorplan.vwp_reverse_delta import (
+    DEFAULT_REVERSE_DELTA_STRIDE,
+    VwpCasLocalCache,
+    commit_index_reverse_delta,
+    default_vwp_cas_cache_dir,
+    upload_cas_with_reverse_delta,
+)
 
 
 def _upload_pack_cas(
@@ -42,69 +49,47 @@ def _upload_pack_cas(
     source_label: str = "",
     extra_cas_frames: dict[str, bytes] | None = None,
     digest_shas: list[str] | None = None,
+    enable_reverse_delta: bool = True,
+    checkpoint_stride: int = DEFAULT_REVERSE_DELTA_STRIDE,
+    workers: int = 0,
+    local_cache: VwpCasLocalCache | None = None,
 ) -> dict[str, Any]:
     base = bridge_url.rstrip("/")
-    frame_by_sha: dict[str, bytes] = {r.sha256: f for r, f in zip(part_refs, part_frames)}
+    items: list[tuple[str, bytes]] = [(r.sha256, f) for r, f in zip(part_refs, part_frames)]
     if extra_cas_frames:
-        frame_by_sha.update(extra_cas_frames)
-    sha_list = list(frame_by_sha.keys())
-    miss_resp = client.post(
-        f"{base}/api/area-power/circuit/chunks/missing",
-        json={**scope_meta, "pack_family": pack_family, "sha256_list": sha_list},
+        for sh, f in extra_cas_frames.items():
+            items.append((sh, f))
+    idx_sha = sha256(index_frame).hexdigest()
+    use_rev = bool(enable_reverse_delta and not extra_cas_frames and not digest_shas)
+    cas_res = upload_cas_with_reverse_delta(
+        client,
+        f"{base}/api/area-power/circuit",
+        scope_meta,
+        pack_family=pack_family,
+        items=items,
+        file_stem=pack_family,
+        include_pack_family=True,
+        enable_reverse_delta=use_rev,
+        checkpoint_stride=checkpoint_stride,
+        workers=workers,
+        local_cache=local_cache,
+        want_index_plan=use_rev,
+        index_sha256=idx_sha,
+        extra_missing_fields={"mode_name": mode_name} if mode_name else None,
     )
-    miss_resp.raise_for_status()
-    missing = set(miss_resp.json().get("missing_sha256", []))
-
-    uploaded_parts = 0
-    missing_items = [(sh, frame_by_sha[sh]) for sh in sha_list if sh in missing]
-    if len(missing_items) > 1 or extra_cas_frames:
-        batch_limit = min(10 * 1024 * 1024, MAX_NET_ROUTE_BATCH_BYTES)
-        cur_batch: list[tuple[str, bytes]] = []
-        cur_bytes = 16
-
-        def _flush_batch() -> None:
-            nonlocal cur_batch, cur_bytes, uploaded_parts
-            if not cur_batch:
-                return
-            bmeta = {**scope_meta, "pack_family": pack_family}
-            bresp = client.post(
-                f"{base}/api/area-power/circuit/chunks/batch",
-                data={"metadata": json.dumps(bmeta)},
-                files={"file": (f"{pack_family}_chunks.fpbat", pack_cas_chunk_batch(cur_batch), "application/octet-stream")},
-            )
-            bresp.raise_for_status()
-            uploaded_parts += len(cur_batch)
-            cur_batch = []
-            cur_bytes = 16
-
-        for sh, frame in missing_items:
-            elen = 36 + len(frame)
-            if cur_batch and cur_bytes + elen > batch_limit:
-                _flush_batch()
-            cur_batch.append((sh, frame))
-            cur_bytes += elen
-        _flush_batch()
-    else:
-        part_no_by_sha = {r.sha256: r.part_no for r in part_refs}
-        for sh, frame in missing_items:
-            pno = part_no_by_sha.get(sh, 0)
-            part_meta = {**scope_meta, "pack_family": pack_family, "sha256": sh, "part_no": pno}
-            resp = client.post(
-                f"{base}/api/area-power/circuit/chunks",
-                data={"metadata": json.dumps(part_meta)},
-                files={"file": (f"{pack_family}_part_{pno:04d}.bin", frame, "application/octet-stream")},
-            )
-            resp.raise_for_status()
-            uploaded_parts += 1
+    if not cas_res.get("ok"):
+        raise RuntimeError(f"Circuit CAS upload failed (HTTP {cas_res.get('status_code')}): {cas_res.get('error_text')}")
+    idx_plan = cas_res.get("index_plan")
 
     idx_endpoint = "netlist-pack" if pack_family == "netlist_pack" else "sdc-pack"
-    idx_meta = {
+    idx_meta: dict[str, Any] = {
         **scope_meta,
         "pack_id": pack_id,
-        "sha256": sha256(index_frame).hexdigest(),
+        "sha256": idx_sha,
         "mode_name": mode_name,
         "source_label": source_label,
         **({"digest_shas": list(digest_shas)} if digest_shas else {}),
+        **({"rev_chain_len": int(idx_plan.get("next_chain_len") or 0)} if idx_plan is not None else {}),
     }
     idx_resp = client.post(
         f"{base}/api/area-power/circuit/{idx_endpoint}",
@@ -113,8 +98,25 @@ def _upload_pack_cas(
     )
     idx_resp.raise_for_status()
     payload = idx_resp.json()
-    payload["uploaded_parts"] = uploaded_parts
-    payload["reused_cas_parts"] = len(part_refs) - uploaded_parts
+    if use_rev and idx_plan is not None and payload.get("artifact_id"):
+        idx_rev = commit_index_reverse_delta(
+            client,
+            f"{base}/api/area-power/circuit",
+            scope_meta,
+            pack_family=pack_family,
+            new_index_artifact_id=str(payload["artifact_id"]),
+            new_index_bytes=index_frame,
+            new_index_sha256=idx_sha,
+            index_plan=idx_plan,
+            include_pack_family=True,
+            workers=workers,
+            local_cache=local_cache,
+        )
+        if idx_rev.get("flipped_indices") or idx_rev.get("frozen_indices"):
+            payload["index_reverse_delta"] = idx_rev
+    payload["uploaded_parts"] = int(cas_res.get("uploaded_parts") or 0)
+    payload["reused_cas_parts"] = int(cas_res.get("reused_parts") or 0)
+    payload["reverse_delta"] = cas_res.get("reverse_delta")
     return payload
 
 
@@ -137,8 +139,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bridge-url", default="", help="VWP Bridge base URL (if provided, uploads packs via CAS).")
     p.add_argument("--timeout", type=float, default=120.0, help="HTTP timeout seconds.")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker threads for Rust extraction/encoding.")
-    p.add_argument("--netlist-overlay", dest="netlist_overlay", action=argparse.BooleanOptionalAction, default=True,
-                   help="Enable bounded-depth ECO overlay delta encoding for DAFPNETL v2 netlist packs (default: enabled).")
+    p.add_argument("--reverse-delta", dest="reverse_delta", action=argparse.BooleanOptionalAction, default=True,
+                   help="Compute DAFPDLT1 Reverse Deltas in parallel on VWP for netlist/SDC packs + indices (default: enabled).")
+    p.add_argument("--reverse-delta-stride", dest="reverse_delta_stride", type=int, default=DEFAULT_REVERSE_DELTA_STRIDE,
+                   help=f"Skip-checkpoint stride for reverse delta chains (default: {DEFAULT_REVERSE_DELTA_STRIDE}).")
+    p.add_argument("--cas-cache-dir", dest="cas_cache_dir", type=Path, default=None,
+                   help="Optional local disk cache directory for L0 CAS chunks.")
+    p.add_argument("--no-cas-cache", dest="no_cas_cache", action="store_true", default=False,
+                   help="Disable local disk CAS chunk cache on VWP.")
+    p.add_argument("--netlist-overlay", dest="netlist_overlay", action=argparse.BooleanOptionalAction, default=False,
+                   help="Legacy forward-overlay mode for DAFPNETL v2 netlist packs (default: disabled; unified --reverse-delta is used).")
     p.add_argument("--netlist-max-depth", dest="netlist_max_depth", type=int, default=NETLIST_MAX_OVERLAY_DEPTH,
                    help=f"Maximum overlay chain depth for netlist packs (default: {NETLIST_MAX_OVERLAY_DEPTH}).")
     p.add_argument("--out-dir", default="", help="Optional directory to write generated binary packs & summary JSON.")
@@ -170,6 +180,10 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     report: dict[str, Any] = {}
+    cas_cache_root = None if args.no_cas_cache else (args.cas_cache_dir or default_vwp_cas_cache_dir())
+    vwp_local_cache = VwpCasLocalCache(cas_cache_root) if (args.reverse_delta and cas_cache_root is not None) else None
+    rev_workers = int(args.workers or 0)
+    rev_stride = max(2, min(32, int(args.reverse_delta_stride)))
     client = httpx.Client(timeout=args.timeout) if args.bridge_url else None
     try:
         if args.netlist or args.def_path:
@@ -289,6 +303,10 @@ def main(argv: list[str] | None = None) -> int:
                     source_label=src_label,
                     extra_cas_frames=extra_cas or None,
                     digest_shas=dshas_out or None,
+                    enable_reverse_delta=bool(args.reverse_delta),
+                    checkpoint_stride=rev_stride,
+                    workers=rev_workers,
+                    local_cache=vwp_local_cache,
                 )
 
         if args.sdc:
@@ -326,6 +344,10 @@ def main(argv: list[str] | None = None) -> int:
                     part_frames=part_frames,
                     mode_name=args.mode,
                     source_label=src_label,
+                    enable_reverse_delta=bool(args.reverse_delta),
+                    checkpoint_stride=rev_stride,
+                    workers=rev_workers,
+                    local_cache=vwp_local_cache,
                 )
     finally:
         if client is not None:

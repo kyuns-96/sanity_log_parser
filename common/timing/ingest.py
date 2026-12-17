@@ -17,6 +17,7 @@ from hashlib import sha256
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
+from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.area_power.analysis import advisory_lock, existing_dedupe
@@ -33,8 +34,18 @@ from common.floorplan.cas_chunk_store import (
     find_cas_artifact_parts,
     find_existing_cas_chunks,
     put_cas_chunks_batch,
+    read_raw_cas_l0_chunks,
 )
-from common.floorplan.net_route_pack import unpack_cas_chunk_batch
+from common.floorplan.cas_delta import (
+    CAS_REVERSE_DELTA_DEFAULT_STRIDE,
+    apply_reverse_deltas_batch,
+    inspect_cas_delta_header,
+    is_cas_delta_bytes,
+    plan_index_reverse_delta,
+    plan_reverse_deltas,
+)
+from common.floorplan.net_route_pack import pack_cas_chunk_batch, unpack_cas_chunk_batch
+from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
 from common.timing import (
     TimingDrvSummary,
     TimingPathGroupQor,
@@ -81,14 +92,35 @@ class TimingPackIngestInput(_ScopeBase):
     qor_rows: list[TimingPathGroupQor] | None = Field(default=None, max_length=20000)
     drv_rows: list[TimingDrvSummary] | None = Field(default=None, max_length=2000)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    rev_chain_len: int = Field(default=0, ge=0, le=64)
 
 
 class TimingCasMissingInput(_ScopeBase):
     sha256s: list[str] = Field(default_factory=list, max_length=8_192)
+    want_reverse_plan: bool = False
+    checkpoint_stride: int = Field(default=CAS_REVERSE_DELTA_DEFAULT_STRIDE, ge=2, le=32)
+    part_sketches: dict[str, list[str]] | None = None
+    part_sizes: dict[str, int] | None = None
+    want_index_plan: bool = False
+    index_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class TimingCasBatchInput(_ScopeBase):
-    pass
+    skip_server_delta: bool = False
+    part_sketches: dict[str, list[str]] | None = None
+    part_chain_lens: dict[str, int] | None = None
+
+
+class TimingCasFetchInput(_ScopeBase):
+    purpose: Literal["reverse_delta"] = "reverse_delta"
+    sha256s: list[str] = Field(default_factory=list, max_length=128)
+    artifact_ids: list[str] = Field(default_factory=list, max_length=16)
+
+
+class TimingCasReverseDeltaInput(_ScopeBase):
+    freeze_shas: list[str] = Field(default_factory=list, max_length=4096)
+    index_links: list[dict[str, str]] = Field(default_factory=list, max_length=16)
+    freeze_index_ids: list[str] = Field(default_factory=list, max_length=16)
 
 
 def _timing_version_dedupe_key(project_id: UUID, block_id: UUID, version_id: UUID) -> bytes:
@@ -237,12 +269,102 @@ def ingest_timing_summary(
         )
 
 
+def _find_prev_timing_pack_targets(
+    conn: Any,
+    schema: str,
+    *,
+    area_project_id: UUID,
+    area_block_id: UUID,
+    net_ver: str | None,
+    revision: str | None,
+    cur_eco: str | None,
+    want_index_plan: bool = False,
+) -> tuple[list[str], dict[str, Any] | None, dict[str, Any] | None]:
+    tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT payload FROM {} WHERE record_type='tm_summary' AND state='active' "
+            "AND project_id=%s AND block_id=%s ORDER BY COALESCE(updated_at, created_at) DESC LIMIT 80"
+        ).format(tr_tbl),
+        (area_project_id, area_block_id),
+    ).fetchall()
+    nv_norm = (net_ver or "").strip()
+    rev_norm = (revision or "").strip()
+    cur_eco_norm = (cur_eco or "").strip().lower()
+    pref_shas: list[str] = []
+    cand_index_ids: list[UUID] = []
+    for r in rows:
+        p = r.get("payload") or {}
+        if not isinstance(p, dict):
+            continue
+        if nv_norm and str(p.get("net_ver") or "").strip() != nv_norm:
+            continue
+        if rev_norm and str(p.get("revision") or "").strip() != rev_norm:
+            continue
+        row_eco = str(p.get("eco_num") or p.get("design_stage") or "").strip().lower()
+        if cur_eco_norm and row_eco == cur_eco_norm:
+            continue
+        tpk = p.get("timing_pack")
+        if not isinstance(tpk, dict):
+            continue
+        if tpk.get("artifact_id"):
+            try:
+                cand_index_ids.append(UUID(str(tpk["artifact_id"])))
+            except (ValueError, TypeError):
+                pass
+        if not pref_shas:
+            for part in tpk.get("parts") or ():
+                if isinstance(part, dict) and part.get("sha256"):
+                    sh = str(part["sha256"]).lower()
+                    if len(sh) == 64:
+                        pref_shas.append(sh)
+        if pref_shas and not want_index_plan:
+            break
+
+    prev_idx: dict[str, Any] | None = None
+    ckpt_idx: dict[str, Any] | None = None
+    if want_index_plan and cand_index_ids:
+        tbl_ok = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+        if tbl_ok and tbl_ok["ok"]:
+            art_tbl = sql.Identifier(schema, "di_design_artifact")
+            uniq_ids = list(dict.fromkeys(cand_index_ids))
+            irows = conn.execute(
+                sql.SQL(
+                    "SELECT id, encode(sha256, 'hex') AS sha_hex, byte_length, metadata FROM {} "
+                    "WHERE id = ANY(%s) AND state='active' "
+                    "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1'"
+                ).format(art_tbl),
+                (uniq_ids,),
+            ).fetchall()
+            by_uid = {ir["id"]: ir for ir in irows}
+            for uid in uniq_ids:
+                ir = by_uid.get(uid)
+                if ir is None:
+                    continue
+                m = ir.get("metadata") if isinstance(ir.get("metadata"), dict) else {}
+                info = {
+                    "id": str(ir["id"]),
+                    "sha256": str(m.get("sha256") or ir.get("sha_hex") or "").lower(),
+                    "byte_length": int(m.get("logical_byte_length") or ir.get("byte_length") or 0),
+                    "rev_chain_len": max(0, int(m.get("rev_chain_len") or 0)),
+                    "rev_checkpoint": bool(m.get("rev_checkpoint", False)),
+                }
+                if info["rev_checkpoint"]:
+                    if ckpt_idx is None:
+                        ckpt_idx = info
+                elif prev_idx is None:
+                    prev_idx = info
+                if prev_idx is not None and ckpt_idx is not None:
+                    break
+    return pref_shas, prev_idx, ckpt_idx
+
+
 def check_missing_timing_cas_chunks(
     db: Any,
     settings: Any,
     body: TimingCasMissingInput,
 ) -> dict[str, Any]:
-    """Return which `timing_pack` (`DATIM2`) CAS chunk SHA-256 hashes are missing for `(project, block)`."""
+    """Return which `timing_pack` (`DATIM2`) CAS chunk SHA-256 hashes are missing for `(project, block)` plus reverse plan."""
     scope = resolve_floorplan_scope(
         db,
         project=body.project,
@@ -263,6 +385,8 @@ def check_missing_timing_cas_chunks(
         actor="system",
     )
     ordered = list(dict.fromkeys(s.strip().lower() for s in body.sha256s if s and len(s.strip()) == 64))
+    reverse_plan: dict[str, Any] | None = None
+    index_plan: dict[str, Any] | None = None
     with db.connect() as conn:
         backend, existing = find_existing_cas_chunks(
             conn,
@@ -272,8 +396,46 @@ def check_missing_timing_cas_chunks(
             pack_family="timing_pack",
             sha256_hexes=ordered,
         )
-    missing = [s for s in ordered if s not in existing]
-    return {
+        missing = [s for s in ordered if s not in existing]
+        if body.want_reverse_plan or body.want_index_plan:
+            pref_shas, prev_idx, ckpt_idx = _find_prev_timing_pack_targets(
+                conn,
+                settings.db_schema,
+                area_project_id=scope["area_project_id"],
+                area_block_id=scope["area_block_id"],
+                net_ver=scope["net_ver"],
+                revision=scope["revision"],
+                cur_eco=scope["eco_num"],
+                want_index_plan=body.want_index_plan,
+            )
+            if body.want_reverse_plan:
+                tbl_ok = conn.execute(
+                    "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
+                ).fetchone()
+                use_fb = should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"]))
+                reverse_plan = plan_reverse_deltas(
+                    conn,
+                    settings.db_schema,
+                    project_id=scope["native_project_id"],
+                    block_id=scope["native_block_id"],
+                    pack_family="timing_pack",
+                    all_requested_shas=ordered,
+                    missing_shas=missing,
+                    part_sketches=body.part_sketches,
+                    part_sizes=body.part_sizes,
+                    preferred_target_shas=pref_shas,
+                    artifact_kind="routing",
+                    use_temp_fallback=use_fb,
+                    checkpoint_stride=body.checkpoint_stride,
+                )
+            if body.want_index_plan:
+                index_plan = plan_index_reverse_delta(
+                    prev_index=prev_idx,
+                    ckpt_index=ckpt_idx,
+                    new_index_sha=body.index_sha256,
+                    checkpoint_stride=body.checkpoint_stride,
+                )
+    out: dict[str, Any] = {
         "pack_family": "timing_pack",
         "backend": backend,
         "requested_count": len(ordered),
@@ -281,6 +443,169 @@ def check_missing_timing_cas_chunks(
         "missing_count": len(missing),
         "missing_sha256s": missing,
     }
+    if reverse_plan is not None:
+        out["reverse_plan"] = reverse_plan
+    if index_plan is not None:
+        out["index_plan"] = index_plan
+    return out
+
+
+def fetch_timing_cas_l0_batch(
+    db: Any,
+    settings: Any,
+    body: TimingCasFetchInput,
+) -> bytes:
+    """Serve raw L0 `timing_pack` CAS parts or index manifests for VWP Reverse Delta (ZERO bridge CPU)."""
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        version=body.version,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+        source_namespace=body.source_namespace,
+        register=body.register_version,
+        previous_version=body.previous_version,
+        previous_net_ver=body.previous_net_ver,
+        previous_revision=body.previous_revision,
+        previous_layout=body.previous_layout,
+        previous_eco_num=body.previous_eco_num,
+        previous_source_namespace=body.previous_source_namespace,
+        actor="system",
+    )
+    req_shas = list(dict.fromkeys(s.strip().lower() for s in body.sha256s if isinstance(s, str) and len(s.strip()) == 64))
+    req_aids: list[UUID] = []
+    for raw_aid in body.artifact_ids or ():
+        try:
+            req_aids.append(UUID(str(raw_aid)))
+        except (ValueError, TypeError):
+            pass
+    if not req_shas and not req_aids:
+        raise DomainError("At least one valid SHA-256 or artifact_id is required.", code="invalid_request", status_code=422)
+
+    entries: list[tuple[str, bytes]] = []
+    seen_shas: set[str] = set()
+    with db.connect() as conn:
+        if req_shas:
+            found = read_raw_cas_l0_chunks(
+                conn,
+                settings.db_schema,
+                project_id=scope["native_project_id"],
+                block_id=scope["native_block_id"],
+                pack_family="timing_pack",
+                sha256_hexes=req_shas,
+            )
+            for sh in req_shas:
+                raw = found.get(sh)
+                if raw is not None and sh not in seen_shas:
+                    seen_shas.add(sh)
+                    entries.append((sh, raw))
+        if req_aids:
+            tbl_ok = conn.execute(
+                "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
+            ).fetchone()
+            if tbl_ok and tbl_ok["ok"]:
+                tbl = sql.Identifier(settings.db_schema, "di_design_artifact")
+                irows = conn.execute(
+                    sql.SQL(
+                        "SELECT encode(sha256, 'hex') AS sha_hex, artifact_bytes FROM {} "
+                        "WHERE id = ANY(%s) AND project_id=%s AND block_id=%s AND artifact_kind='timing_map' "
+                        "AND state='active' AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1'"
+                    ).format(tbl),
+                    (req_aids, scope["native_project_id"], scope["native_block_id"]),
+                ).fetchall()
+                for ir in irows:
+                    raw = bytes(ir["artifact_bytes"]) if ir.get("artifact_bytes") is not None else b""
+                    sh = str(ir.get("sha_hex") or "").lower()
+                    if raw and len(sh) == 64 and not is_cas_delta_bytes(raw) and sh not in seen_shas:
+                        seen_shas.add(sh)
+                        entries.append((sh, raw))
+    return pack_cas_chunk_batch(entries)
+
+
+def ingest_timing_reverse_deltas_batch(
+    db: Any,
+    settings: Any,
+    raw_bytes: bytes,
+    filename: str,
+    body: TimingCasReverseDeltaInput,
+    actor: str,
+) -> dict[str, Any]:
+    """Commit VWP-computed `DAFPDLT1` reverse deltas for `timing_pack` parts & manifests (ZERO bridge CPU)."""
+    reject_raw_def_or_lef(raw_bytes, filename)
+    unpacked = unpack_cas_chunk_batch(raw_bytes)
+    by_phys_sha: dict[str, bytes] = {psh.lower(): dbytes for psh, dbytes in unpacked}
+    consumed_phys: set[str] = set()
+    index_entries: list[tuple[UUID, UUID, bytes]] = []
+    for lk in body.index_links or ():
+        if not isinstance(lk, dict):
+            continue
+        try:
+            t_uid = UUID(str(lk.get("target_artifact_id") or ""))
+            b_uid = UUID(str(lk.get("base_artifact_id") or ""))
+        except (ValueError, TypeError):
+            continue
+        d_sha = str(lk.get("delta_sha256") or "").lower()
+        dbytes = by_phys_sha.get(d_sha)
+        if dbytes is not None and is_cas_delta_bytes(dbytes):
+            consumed_phys.add(d_sha)
+            index_entries.append((t_uid, b_uid, dbytes))
+
+    part_entries: list[tuple[str, bytes]] = []
+    for psh, dbytes in unpacked:
+        if psh.lower() in consumed_phys or not is_cas_delta_bytes(dbytes):
+            continue
+        _, _, orig_sha = inspect_cas_delta_header(dbytes)
+        part_entries.append((orig_sha, dbytes))
+
+    freeze_idx_uids: list[UUID] = []
+    for raw_fid in body.freeze_index_ids or ():
+        try:
+            freeze_idx_uids.append(UUID(str(raw_fid)))
+        except (ValueError, TypeError):
+            pass
+
+    scope = resolve_floorplan_scope(
+        db,
+        project=body.project,
+        block=body.block,
+        version=body.version,
+        net_ver=body.net_ver,
+        revision=body.revision,
+        layout=body.layout,
+        eco_num=body.eco_num,
+        source_namespace=body.source_namespace,
+        register=body.register_version,
+        previous_version=body.previous_version,
+        previous_net_ver=body.previous_net_ver,
+        previous_revision=body.previous_revision,
+        previous_layout=body.previous_layout,
+        previous_eco_num=body.previous_eco_num,
+        previous_source_namespace=body.previous_source_namespace,
+        actor=actor,
+    )
+    with db.connect() as conn:
+        tbl_ok = conn.execute(
+            "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{settings.db_schema}.di_design_artifact",)
+        ).fetchone()
+        use_fb = should_write_temp_fallback(bool(tbl_ok and tbl_ok["ok"]))
+        res = apply_reverse_deltas_batch(
+            conn,
+            settings.db_schema,
+            project_id=scope["native_project_id"],
+            block_id=scope["native_block_id"],
+            pack_family="timing_pack",
+            delta_entries=part_entries,
+            freeze_shas=body.freeze_shas,
+            index_delta_entries=index_entries,
+            freeze_index_ids=freeze_idx_uids,
+            artifact_kind="routing",
+            use_temp_fallback=use_fb,
+            actor=actor,
+        )
+    return {"pack_family": "timing_pack", **res}
 
 
 def ingest_timing_cas_chunks_batch(
@@ -334,6 +659,9 @@ def ingest_timing_cas_chunks_batch(
             pack_family="timing_pack",
             items=items,
             actor=actor,
+            skip_server_delta=bool(body.skip_server_delta),
+            part_sketches=body.part_sketches,
+            part_chain_lens=body.part_chain_lens,
         )
     return {"pack_family": "timing_pack", **res}
 
@@ -425,8 +753,12 @@ def ingest_timing_pack(
         art_meta: dict[str, Any] = {
             "format": "DATIM2" if is_v2 else "DATIM1",
             "format_version": 2 if is_v2 else 1,
+            "pack_family": "timing_pack",
             "kind": header_info["kind"],
             "sha256": actual_sha,
+            "logical_byte_length": len(raw_bytes),
+            "delta_depth": 0,
+            "rev_chain_len": max(0, int(body.rev_chain_len or 0)),
             "compressed_bytes": header_info["compressed_bytes"],
             "uncompressed_bytes": header_info["uncompressed_bytes"],
             "endpoint_count": meta["endpoint_count"],
@@ -504,13 +836,17 @@ def ingest_timing_pack(
 
 __all__ = [
     "TimingCasBatchInput",
+    "TimingCasFetchInput",
     "TimingCasMissingInput",
+    "TimingCasReverseDeltaInput",
     "TimingPackIngestInput",
     "TimingSummaryIngestInput",
     "_timing_version_dedupe_key",
     "_upsert_timing_summary",
     "check_missing_timing_cas_chunks",
+    "fetch_timing_cas_l0_batch",
     "ingest_timing_cas_chunks_batch",
     "ingest_timing_pack",
+    "ingest_timing_reverse_deltas_batch",
     "ingest_timing_summary",
 ]

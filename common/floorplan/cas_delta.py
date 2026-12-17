@@ -1,42 +1,52 @@
-"""Universal block-aware raw-space binary delta (`DAFPDLT1` v1) store & OA reconstruction cache.
+"""Universal block-aware raw-space binary delta (`DAFPDLT1` v1) store, VWP Reverse-Delta planner, & OA reconstruction cache.
 
-Transparently delta-compresses CAS parts for all 9 non-net_route / non-netlist pack families:
-  `cell_pack`, `cell_name_pack`, `pin_pack`, `pmk_pack`, `cts_pack`,
-  `routing_pack`, `scan_pack`, `timing_pack`, `sdc_pack`.
+Supports ALL 11 pack families (parts + pack indices) transparently with ZERO DB DDL or FE changes:
+  `net_route`, `netlist_pack`, `cell_pack`, `cell_name_pack`, `pin_pack`, `pmk_pack`,
+  `cts_pack`, `routing_pack`, `scan_pack`, `timing_pack`, `sdc_pack`.
 
 Design invariants:
-- ZERO DB DDL changes: stored inside existing `di_design_artifact` (`view_name='cas_chunk:<pf>:<logical_sha>'`)
-  and `temp_artifact_fallback` (`fp_cas_chunk_tmp` / `fp_temp_artifact`).
+- ZERO DB DDL changes: stored inside existing `di_design_artifact` (`view_name='cas_chunk:<pf>:<logical_sha>'`
+  for CAS parts, and version-scoped rows for pack indices) and `temp_artifact_fallback`.
 - Satisfies `di_design_artifact_bytes_ck` (`sha256 = sha256(artifact_bytes)`, `byte_length = octet_length(...)`)
   strictly by storing the delta's physical SHA-256 in `sha256` and the logical SHA-256 in `view_name` +
   `metadata['sha256']`.
-- 100% bit-for-bit lossless: Rust `encode_cas_delta_rs` verifies exact static-`libz` recompression per block
-  at encode time, and `reconstruct_cas_delta_chain_rs` verifies exact SHA-256 on reconstruction.
-- Bounded chain depth (`max_depth = 4`, auto-promote to L0 base at `> 65%` ratio) + bounded OA low-RAM LRU
-  cache (`FLOORPLAN_DELTA_CACHE_MIB`, default `48 MiB`).
+- 100% bit-for-bit lossless: Rust `encode_cas_delta_rs` / `encode_cas_delta_batch_rs` verifies exact
+  static-`libz` recompression per block at encode time, and `reconstruct_cas_delta_chain_rs` verifies exact
+  SHA-256 on reconstruction.
+- Reverse-Delta + 8-ECO Skip-Checkpoint: latest ECO is ALWAYS L0 (`depth = 0`, zero read overhead),
+  VWP computes reverse deltas in parallel (16 Rust workers), and `vwp_bridge` performs pure metadata/SQL
+  updates (zero zlib/XDelta CPU). Every `stride` (default 8) ECOs, the previous checkpoint L0 is skip-flipped
+  to the new L0 so even ECO 1 after 40 ECOs stays <= ~11 hops while keeping only 1 full L0 copy in DB.
+- Strict cycle-freeness: reverse deltas ONLY flip an active L0 row (`delta_magic <> 'DAFPDLT1'`) to point to
+  a distinct active L0 row (`out_degree == 0`), making cycles mathematically impossible even under concurrency.
 """
 from __future__ import annotations
 
 import base64
 from collections import OrderedDict
+from hashlib import sha256 as _sha256
 import os
 import threading
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 from uuid import UUID
 
 from psycopg import sql
 
 from common.area_power.errors import DomainError
+from common.area_power.jsonutil import digest as json_digest, dumps
 from ._rust_accel import get_rust_accel
 
 CAS_DELTA_MAGIC = b"DAFPDLT1"
-CAS_DELTA_MAX_DEPTH = 4
+CAS_DELTA_MAX_DEPTH = 8
+CAS_DELTA_MAX_HOPS = 64
+CAS_REVERSE_DELTA_DEFAULT_STRIDE = 8
 CAS_DELTA_MAX_RATIO = 0.65
 CAS_DELTA_LEAF_REANCHOR_RATIO = 0.25
 CAS_DELTA_MIN_PART_BYTES = 512
 
 CAS_DELTA_PACK_FAMILIES: frozenset[str] = frozenset(
     {
+        "net_route",
         "cell_pack",
         "cell_name_pack",
         "pin_pack",
@@ -56,6 +66,12 @@ def is_cas_delta_enabled() -> bool:
     return raw not in ("0", "false", "no", "off")
 
 
+def is_bridge_server_delta_enabled() -> bool:
+    """Allow ops to disable server-side forward-delta fallback on modest vwp-bridge hosts (`AREA_POWER_BRIDGE_SERVER_DELTA=0`)."""
+    raw = os.environ.get("AREA_POWER_BRIDGE_SERVER_DELTA", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
 def is_cas_delta_bytes(data: bytes | memoryview | None) -> bool:
     if not data or len(data) < 92:
         return False
@@ -72,6 +88,16 @@ def compute_cas_part_sketch(part_bytes: bytes) -> list[str]:
         return []
     vals = rs.compute_cas_part_sketch_rs(part_bytes)
     return [f"{int(v):016x}" for v in vals]
+
+
+def compute_cas_part_sketches_batch(parts: Sequence[bytes], *, workers: int = 0) -> list[list[str]]:
+    if not parts:
+        return []
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "compute_cas_part_sketches_batch_rs"):
+        rows = rs.compute_cas_part_sketches_batch_rs([bytes(p) for p in parts], int(workers))
+        return [[f"{int(v):016x}" for v in r] for r in rows]
+    return [compute_cas_part_sketch(bytes(p)) for p in parts]
 
 
 def sketch_overlap_score(a: Sequence[str], b: Sequence[str]) -> int:
@@ -106,6 +132,21 @@ def encode_cas_delta(
         return None
     out = rs.encode_cas_delta_rs(base_bytes, child_bytes, float(max_ratio))
     return bytes(out) if out is not None else None
+
+
+def encode_cas_delta_batch(
+    pairs: Sequence[tuple[bytes, bytes]],
+    *,
+    max_ratio: float = CAS_DELTA_MAX_RATIO,
+    workers: int = 0,
+) -> list[bytes | None]:
+    if not pairs:
+        return []
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "encode_cas_delta_batch_rs"):
+        res = rs.encode_cas_delta_batch_rs([(bytes(b), bytes(c)) for b, c in pairs], float(max_ratio), int(workers))
+        return [bytes(x) if x is not None else None for x in res]
+    return [encode_cas_delta(b, c, max_ratio=max_ratio) for b, c in pairs]
 
 
 def reconstruct_cas_delta_chain(base_bytes: bytes, delta_frames: Sequence[bytes]) -> bytes:
@@ -199,8 +240,10 @@ def _fetch_artifact_row_for_delta(
     if has_art:
         tbl = sql.Identifier(schema, "di_design_artifact")
         if artifact_id is not None:
+            # Allow `archived` when resolving an explicit `delta_base_id` so re-uploading a version
+            # never breaks an older version's reverse-delta index chain.
             row = conn.execute(
-                sql.SQL("SELECT id, artifact_bytes, metadata FROM {} WHERE id=%s AND state='active'").format(tbl),
+                sql.SQL("SELECT id, artifact_bytes, metadata FROM {} WHERE id=%s AND state IN ('active', 'archived')").format(tbl),
                 (artifact_id,),
             ).fetchone()
             if row and row.get("artifact_bytes") is not None:
@@ -239,7 +282,7 @@ def _fetch_artifact_row_for_delta(
             trow = conn.execute(
                 sql.SQL(
                     "SELECT id, record_type, payload FROM {} "
-                    "WHERE id=%s AND record_type IN ('fp_cas_chunk_tmp', 'fp_temp_artifact') AND state='active'"
+                    "WHERE id=%s AND record_type IN ('fp_cas_chunk_tmp', 'fp_temp_artifact') AND state IN ('active', 'archived')"
                 ).format(tr_tbl),
                 (artifact_id,),
             ).fetchone()
@@ -254,14 +297,12 @@ def _fetch_artifact_row_for_delta(
                         dict(p.get("metadata") or {}),
                     )
         if project_id and block_id and pack_family and logical_sha:
-            from hashlib import sha256 as _sha256
-
-            dkey = _sha256(f"cas:{project_id}:{block_id}:{pack_family}:{logical_sha.lower()}".encode("utf-8")).digest()
+            dkey_str = f"cas:{project_id}:{block_id}:{pack_family}:{logical_sha.lower()}"
             trow = conn.execute(
                 sql.SQL(
                     "SELECT id, payload FROM {} WHERE record_type='fp_cas_chunk_tmp' AND dedupe_key=%s AND state='active'"
                 ).format(tr_tbl),
-                (dkey,),
+                (dkey_str,),
             ).fetchone()
             if trow:
                 p = trow.get("payload") or {}
@@ -314,7 +355,7 @@ def resolve_cas_artifact_bytes(
     if cached is not None:
         return cached
 
-    # Walk chain backwards until hitting the L0 non-delta base (bounded <= 16 hops)
+    # Walk chain backwards until hitting the L0 non-delta base (bounded <= CAS_DELTA_MAX_HOPS)
     deltas_rev: list[bytes] = [raw_bytes]
     cur_meta = meta
     cur_base_sha = base_sha
@@ -322,7 +363,7 @@ def resolve_cas_artifact_bytes(
     visited_shas: set[str] = {logical_sha}
     base_bytes: bytes | None = None
 
-    for _ in range(16):
+    for _ in range(CAS_DELTA_MAX_HOPS):
         if cur_base_sha in visited_shas:
             raise DomainError("Cycle detected in DAFPDLT1 delta chain.", code="corrupt_cas_delta", status_code=500)
         visited_shas.add(cur_base_sha)
@@ -392,9 +433,12 @@ def load_delta_candidates(
     artifact_kind: str = "routing",
     use_temp_fallback: bool = False,
     max_depth: int = CAS_DELTA_MAX_DEPTH,
-    limit: int = 300,
+    limit: int = 2000,
 ) -> list[dict[str, Any]]:
-    """Fetch lightweight metadata + MinHash sketches of recent active CAS parts (ZERO TOAST read)."""
+    """Fetch lightweight metadata + MinHash sketches of recent active CAS parts (ZERO TOAST read).
+
+    Filters `delta_depth < max_depth` directly in SQL so leaf rows never starve shallow anchors.
+    """
     if pack_family not in CAS_DELTA_PACK_FAMILIES or not is_cas_delta_enabled():
         return []
     out: list[dict[str, Any]] = []
@@ -410,16 +454,17 @@ def load_delta_candidates(
                     "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')='__cas__' "
                     "AND COALESCE(design_stage,'')='__cas__' AND artifact_kind=%s "
                     "AND view_name LIKE %s AND state='active' "
+                    "AND COALESCE((metadata->>'delta_depth')::int, 0) < %s "
                     "ORDER BY created_at DESC LIMIT %s"
                 ).format(tbl),
-                (project_id, block_id, artifact_kind, prefix + "%", int(limit)),
+                (project_id, block_id, artifact_kind, prefix + "%", int(max_depth), int(limit)),
             ).fetchall()
             for r in rows:
                 m = r.get("metadata") or {}
                 if not isinstance(m, dict):
                     continue
-                if pack_family == "netlist_pack" and m.get("netlist_frame_type") != "digest":
-                    continue
+                if pack_family == "netlist_pack" and m.get("netlist_frame_type") == "digest":
+                    pass
                 depth = int(m.get("delta_depth") or 0)
                 if depth < 0 or depth >= max_depth:
                     continue
@@ -454,9 +499,10 @@ def load_delta_candidates(
                     "FROM {} WHERE record_type='fp_temp_artifact' AND state='active' "
                     "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
                     "AND payload->>'version_id'='__cas__' AND payload->>'view_name' LIKE %s "
+                    "AND COALESCE((payload->'metadata'->>'delta_depth')::int, 0) < %s "
                     "ORDER BY created_at DESC LIMIT %s"
                 ).format(tr_tbl),
-                (project_id, block_id, prefix + "%", int(limit)),
+                (project_id, block_id, prefix + "%", int(max_depth), int(limit)),
             ).fetchall()
         else:
             rows = conn.execute(
@@ -468,9 +514,10 @@ def load_delta_candidates(
                     "FROM {} WHERE record_type='fp_cas_chunk_tmp' AND state='active' "
                     "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
                     "AND payload->>'pack_family'=%s "
+                    "AND COALESCE((payload->>'delta_depth')::int, 0) < %s "
                     "ORDER BY created_at DESC LIMIT %s"
                 ).format(tr_tbl),
-                (project_id, block_id, pack_family, int(limit)),
+                (project_id, block_id, pack_family, int(max_depth), int(limit)),
             ).fetchall()
         for r in rows:
             if artifact_kind == "other":
@@ -687,7 +734,7 @@ def expand_transitive_delta_references(
                         frontier_ids.add(uid)
                         referenced_ids.add(uid)
 
-        for _ in range(16):
+        for _ in range(CAS_DELTA_MAX_HOPS):
             if not frontier_ids:
                 break
             rows = conn.execute(
@@ -720,7 +767,7 @@ def expand_transitive_delta_references(
                     brow = conn.execute(
                         sql.SQL(
                             "SELECT id FROM {} WHERE project_id=%s AND block_id=%s "
-                            "AND COALESCE(version_id,'')='__cas__' AND view_name=%s AND state='active' LIMIT 1"
+                            "AND COALESCE(version_id,'')='__cas__' AND view_name=%s AND state IN ('active', 'archived') LIMIT 1"
                         ).format(tbl),
                         (pid, bid, f"cas_chunk:{pf}:{bsha}"),
                     ).fetchone()
@@ -739,15 +786,14 @@ def expand_transitive_delta_references(
         tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
         frontier_keys = {(pid, bid, pf, sh) for pid, bid, pf, sh in referenced_cas_keys if pf in CAS_DELTA_PACK_FAMILIES}
         visited_keys = set(frontier_keys)
-        from hashlib import sha256 as _sha256
 
-        for _ in range(16):
+        for _ in range(CAS_DELTA_MAX_HOPS):
             if not frontier_keys:
                 break
-            dkeys = [_sha256(f"cas:{pid}:{bid}:{pf}:{sh}".encode("utf-8")).digest() for pid, bid, pf, sh in frontier_keys]
+            dkeys = [f"cas:{pid}:{bid}:{pf}:{sh}" for pid, bid, pf, sh in frontier_keys]
             rows = conn.execute(
                 sql.SQL(
-                    "SELECT id, payload FROM {} WHERE record_type='fp_cas_chunk_tmp' AND state='active' "
+                    "SELECT id, payload FROM {} WHERE record_type='fp_cas_chunk_tmp' AND state IN ('active', 'archived') "
                     "AND dedupe_key = ANY(%s) AND payload->>'delta_magic' = 'DAFPDLT1'"
                 ).format(tr_tbl),
                 (dkeys,),
@@ -772,3 +818,800 @@ def expand_transitive_delta_references(
                     except (ValueError, TypeError):
                         pass
             frontier_keys = next_keys
+
+        # Also expand versioned `fp_temp_artifact` delta bases by UUID
+        frontier_tids = set(referenced_ids)
+        visited_tids = set(referenced_ids)
+        for _ in range(CAS_DELTA_MAX_HOPS):
+            if not frontier_tids:
+                break
+            trows = conn.execute(
+                sql.SQL(
+                    "SELECT id, payload FROM {} WHERE id = ANY(%s) "
+                    "AND record_type='fp_temp_artifact' AND payload->'metadata'->>'delta_magic' = 'DAFPDLT1'"
+                ).format(tr_tbl),
+                (list(frontier_tids),),
+            ).fetchall()
+            next_tids: set[UUID] = set()
+            for r in trows:
+                p = r.get("payload") or {}
+                m = p.get("metadata") or {}
+                raw_bid = m.get("delta_base_id")
+                if raw_bid:
+                    try:
+                        buid = UUID(str(raw_bid))
+                        referenced_ids.add(buid)
+                        if buid not in visited_tids:
+                            visited_tids.add(buid)
+                            next_tids.add(buid)
+                    except (ValueError, TypeError):
+                        pass
+            frontier_tids = next_tids
+
+
+# ── VWP-Offloaded Reverse-Delta Planner & Lightweight Bridge Commit Engine ───
+
+
+def _normalize_stride(checkpoint_stride: int | None) -> int:
+    try:
+        s = int(checkpoint_stride or CAS_REVERSE_DELTA_DEFAULT_STRIDE)
+    except (TypeError, ValueError):
+        s = CAS_REVERSE_DELTA_DEFAULT_STRIDE
+    return max(2, min(32, s))
+
+
+def load_l0_reverse_targets(
+    conn: Any,
+    schema: str,
+    *,
+    project_id: str,
+    block_id: str,
+    pack_family: str,
+    artifact_kind: str = "routing",
+    use_temp_fallback: bool = False,
+    preferred_shas: Sequence[str] | None = None,
+    exclude_shas: set[str] | frozenset[str] | None = None,
+    fallback_limit: int = 2048,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load lightweight metadata of active L0 CAS chunks (`delta_magic <> 'DAFPDLT1'`) with ZERO TOAST reads.
+
+    Returns `(prev_tip_l0_rows, frozen_checkpoint_l0_rows)`.
+    """
+    if pack_family not in CAS_DELTA_PACK_FAMILIES or not is_cas_delta_enabled():
+        return [], []
+    excl = exclude_shas or frozenset()
+    pref_clean = [s.strip().lower() for s in (preferred_shas or ()) if isinstance(s, str) and len(s.strip()) == 64]
+    pref_set = set(pref_clean)
+    prefix = f"cas_chunk:{pack_family}:"
+    by_sha: dict[str, dict[str, Any]] = {}
+
+    def _ingest_entry(uid: Any, lsha: str, byte_len: int, meta: dict[str, Any]) -> None:
+        if len(lsha) != 64 or lsha in excl or lsha in by_sha:
+            return
+        if is_cas_delta_metadata(meta):
+            return
+        if pack_family == "netlist_pack" and meta.get("netlist_frame_type") in ("digest", "tombstone"):
+            return
+        if pack_family == "net_route" and meta.get("artifact_type") in ("digest", "tombstone", "index"):
+            return
+        sk = meta.get("sketch")
+        by_sha[lsha] = {
+            "id": uid,
+            "logical_sha256": lsha,
+            "logical_byte_length": int(meta.get("logical_byte_length") or byte_len or 0),
+            "rev_chain_len": max(0, int(meta.get("rev_chain_len") or 0)),
+            "rev_checkpoint": bool(meta.get("rev_checkpoint", False)),
+            "sketch": list(sk) if isinstance(sk, list) else [],
+            "preferred": lsha in pref_set,
+        }
+
+    if not use_temp_fallback:
+        art_exists = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+        if art_exists and art_exists["ok"]:
+            tbl = sql.Identifier(schema, "di_design_artifact")
+            # 1) Exact preferred parts from previous active version (handles 4,000+ part packs with 100% coverage)
+            if pref_clean:
+                pref_views = [f"{prefix}{sh}" for sh in dict.fromkeys(pref_clean) if sh not in excl]
+                if pref_views:
+                    rows = conn.execute(
+                        sql.SQL(
+                            "SELECT id, view_name, byte_length, metadata FROM {} "
+                            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')='__cas__' "
+                            "AND COALESCE(design_stage,'')='__cas__' AND artifact_kind=%s "
+                            "AND view_name = ANY(%s) AND state='active' "
+                            "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1'"
+                        ).format(tbl),
+                        (project_id, block_id, artifact_kind, pref_views),
+                    ).fetchall()
+                    for r in rows:
+                        m = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+                        vn = str(r.get("view_name") or "")
+                        lsha = str(m.get("sha256") or (vn[len(prefix) :] if vn.startswith(prefix) else "")).lower()
+                        _ingest_entry(r["id"], lsha, int(r.get("byte_length") or 0), m)
+
+            # 2) Active frozen checkpoint L0 parts (for 8-ECO skip-flips)
+            ckpt_rows = conn.execute(
+                sql.SQL(
+                    "SELECT id, view_name, byte_length, metadata FROM {} "
+                    "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')='__cas__' "
+                    "AND COALESCE(design_stage,'')='__cas__' AND artifact_kind=%s "
+                    "AND view_name LIKE %s AND state='active' "
+                    "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1' "
+                    "AND COALESCE((metadata->>'rev_checkpoint')::boolean, false) = true "
+                    "ORDER BY created_at DESC LIMIT %s"
+                ).format(tbl),
+                (project_id, block_id, artifact_kind, prefix + "%", int(fallback_limit)),
+            ).fetchall()
+            for r in ckpt_rows:
+                m = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+                vn = str(r.get("view_name") or "")
+                lsha = str(m.get("sha256") or (vn[len(prefix) :] if vn.startswith(prefix) else "")).lower()
+                _ingest_entry(r["id"], lsha, int(r.get("byte_length") or 0), m)
+
+            # 3) Fallback recent L0 parts when preferred manifest wasn't provided or was empty
+            if not pref_clean:
+                rows = conn.execute(
+                    sql.SQL(
+                        "SELECT id, view_name, byte_length, metadata FROM {} "
+                        "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')='__cas__' "
+                        "AND COALESCE(design_stage,'')='__cas__' AND artifact_kind=%s "
+                        "AND view_name LIKE %s AND state='active' "
+                        "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1' "
+                        "ORDER BY created_at DESC LIMIT %s"
+                    ).format(tbl),
+                    (project_id, block_id, artifact_kind, prefix + "%", int(fallback_limit)),
+                ).fetchall()
+                for r in rows:
+                    m = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+                    vn = str(r.get("view_name") or "")
+                    lsha = str(m.get("sha256") or (vn[len(prefix) :] if vn.startswith(prefix) else "")).lower()
+                    _ingest_entry(r["id"], lsha, int(r.get("byte_length") or 0), m)
+    else:
+        tr_exists = conn.execute(
+            "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_area_power_tracking_record",)
+        ).fetchone()
+        if tr_exists and tr_exists["ok"]:
+            tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+            if artifact_kind == "other":
+                rows = conn.execute(
+                    sql.SQL(
+                        "SELECT id, payload->>'view_name' AS view_name, "
+                        "COALESCE((payload->>'byte_length')::bigint, 0) AS byte_length, "
+                        "payload->'metadata' AS metadata "
+                        "FROM {} WHERE record_type='fp_temp_artifact' AND state='active' "
+                        "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                        "AND payload->>'version_id'='__cas__' AND payload->>'view_name' LIKE %s "
+                        "AND COALESCE(payload->'metadata'->>'delta_magic', '') <> 'DAFPDLT1' "
+                        "ORDER BY created_at DESC LIMIT %s"
+                    ).format(tr_tbl),
+                    (project_id, block_id, prefix + "%", int(fallback_limit)),
+                ).fetchall()
+                for r in rows:
+                    m = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+                    vn = str(r.get("view_name") or "")
+                    lsha = str(m.get("sha256") or (vn[len(prefix) :] if vn.startswith(prefix) else "")).lower()
+                    _ingest_entry(r["id"], lsha, int(r.get("byte_length") or 0), m)
+            else:
+                rows = conn.execute(
+                    sql.SQL(
+                        "SELECT id, payload FROM {} "
+                        "WHERE record_type='fp_cas_chunk_tmp' AND state='active' "
+                        "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                        "AND payload->>'pack_family'=%s "
+                        "AND COALESCE(payload->>'delta_magic', '') <> 'DAFPDLT1' "
+                        "ORDER BY created_at DESC LIMIT %s"
+                    ).format(tr_tbl),
+                    (project_id, block_id, pack_family, int(fallback_limit)),
+                ).fetchall()
+                for r in rows:
+                    p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+                    lsha = str(p.get("sha256") or "").lower()
+                    _ingest_entry(r["id"], lsha, int(p.get("logical_byte_length") or p.get("byte_length") or 0), p)
+
+    prev_pool: list[dict[str, Any]] = []
+    ckpt_pool: list[dict[str, Any]] = []
+    for item in by_sha.values():
+        if item["rev_checkpoint"]:
+            ckpt_pool.append(item)
+        else:
+            prev_pool.append(item)
+    return prev_pool, ckpt_pool
+
+
+def _match_best_l0_target(
+    new_sha: str,
+    new_sketch: Sequence[str],
+    new_size: int,
+    pool: Sequence[dict[str, Any]],
+    used_shas: set[str],
+) -> dict[str, Any] | None:
+    """Greedy best-sketch 1-to-1 match for one new L0 part against an L0 target pool."""
+    if not pool or new_size < CAS_DELTA_MIN_PART_BYTES:
+        return None
+    best_item: dict[str, Any] | None = None
+    best_key: tuple[int, int, int] | None = None
+    pool_size = len(pool)
+    for c in pool:
+        c_sha = c["logical_sha256"]
+        if c_sha == new_sha or c_sha in used_shas:
+            continue
+        c_len = int(c.get("logical_byte_length") or 0)
+        if c_len < CAS_DELTA_MIN_PART_BYTES:
+            continue
+        if c_len > new_size * 4 or new_size > c_len * 4:
+            continue
+        c_sk = c.get("sketch") or ()
+        ov = sketch_overlap_score(new_sketch, c_sk) if (new_sketch and c_sk) else 0
+        if ov == 0:
+            # Allow 0-overlap fallback ONLY for small pools (e.g. single-part routing/timing/sdc or small pack)
+            if pool_size > 16 or c_len > new_size * 3 or new_size > c_len * 3:
+                continue
+        pref_bonus = 1 if c.get("preferred") else 0
+        key = (ov, pref_bonus, -abs(c_len - new_size))
+        if best_key is None or key > best_key:
+            best_key = key
+            best_item = c
+    return best_item
+
+
+def plan_reverse_deltas(
+    conn: Any,
+    schema: str,
+    *,
+    project_id: str,
+    block_id: str,
+    pack_family: str,
+    all_requested_shas: Sequence[str],
+    missing_shas: Sequence[str],
+    part_sketches: Mapping[str, Sequence[str]] | None = None,
+    part_sizes: Mapping[str, int] | None = None,
+    preferred_target_shas: Sequence[str] | None = None,
+    artifact_kind: str = "routing",
+    use_temp_fallback: bool = False,
+    checkpoint_stride: int = CAS_REVERSE_DELTA_DEFAULT_STRIDE,
+) -> dict[str, Any]:
+    """Compute a lightweight, cycle-free Reverse-Delta + Skip-Checkpoint plan on `vwp_bridge` (ZERO TOAST read).
+
+    Invariant: Every target in `flip_pairs` and `freeze_shas` is strictly an active L0 row NOT present in
+    `all_requested_shas`, so the latest ECO remains 100% L0 (`depth = 0`) and cycles are impossible.
+    """
+    stride = _normalize_stride(checkpoint_stride)
+    empty_plan: dict[str, Any] = {
+        "stride": stride,
+        "flip_pairs": [],
+        "freeze_shas": [],
+        "new_chain_lens": {},
+    }
+    if not missing_shas or pack_family not in CAS_DELTA_PACK_FAMILIES or not is_cas_delta_enabled():
+        return empty_plan
+
+    excl = {s.strip().lower() for s in all_requested_shas if isinstance(s, str) and len(s.strip()) == 64}
+    prev_pool, ckpt_pool = load_l0_reverse_targets(
+        conn,
+        schema,
+        project_id=project_id,
+        block_id=block_id,
+        pack_family=pack_family,
+        artifact_kind=artifact_kind,
+        use_temp_fallback=use_temp_fallback,
+        preferred_shas=preferred_target_shas,
+        exclude_shas=excl,
+    )
+    if not prev_pool and not ckpt_pool:
+        return empty_plan
+
+    sketches = part_sketches or {}
+    sizes = part_sizes or {}
+    used_prev: set[str] = set()
+    used_ckpt: set[str] = set()
+    flip_pairs: list[dict[str, Any]] = []
+    freeze_shas: list[str] = []
+    new_chain_lens: dict[str, int] = {}
+
+    for raw_sha in missing_shas:
+        new_sha = raw_sha.strip().lower()
+        if len(new_sha) != 64:
+            continue
+        new_sk = sketches.get(new_sha) or ()
+        new_sz = int(sizes.get(new_sha) or 0)
+        if new_sz <= 0:
+            new_sz = CAS_DELTA_MIN_PART_BYTES
+
+        match = _match_best_l0_target(new_sha, new_sk, new_sz, prev_pool, used_prev)
+        if match is None:
+            new_chain_lens[new_sha] = 0
+            continue
+        t_sha = match["logical_sha256"]
+        used_prev.add(t_sha)
+        cur_clen = int(match.get("rev_chain_len") or 0)
+
+        if cur_clen >= stride - 1:
+            # Bucket boundary (e.g. ECO 8, 16, 24, 32, 40): freeze target as checkpoint L0, start fresh bucket
+            freeze_shas.append(t_sha)
+            new_chain_lens[new_sha] = 0
+            continue
+
+        next_clen = cur_clen + 1
+        new_chain_lens[new_sha] = next_clen
+        flip_pairs.append(
+            {
+                "new_sha": new_sha,
+                "target_sha": t_sha,
+                "target_byte_length": int(match.get("logical_byte_length") or 0),
+                "kind": "prev",
+            }
+        )
+        # Bucket completion (e.g. ECO 15, 23, 31, 39): also skip-flip matching frozen checkpoint L0 -> new_sha
+        if next_clen == stride - 1 and ckpt_pool:
+            ck_match = _match_best_l0_target(new_sha, new_sk, new_sz, ckpt_pool, used_ckpt)
+            if ck_match is not None:
+                ck_sha = ck_match["logical_sha256"]
+                used_ckpt.add(ck_sha)
+                flip_pairs.append(
+                    {
+                        "new_sha": new_sha,
+                        "target_sha": ck_sha,
+                        "target_byte_length": int(ck_match.get("logical_byte_length") or 0),
+                        "kind": "checkpoint",
+                    }
+                )
+
+    return {
+        "stride": stride,
+        "flip_pairs": flip_pairs,
+        "freeze_shas": list(dict.fromkeys(freeze_shas)),
+        "new_chain_lens": new_chain_lens,
+    }
+
+
+def plan_index_reverse_delta(
+    *,
+    prev_index: Mapping[str, Any] | None,
+    ckpt_index: Mapping[str, Any] | None,
+    new_index_sha: str | None = None,
+    checkpoint_stride: int = CAS_REVERSE_DELTA_DEFAULT_STRIDE,
+) -> dict[str, Any]:
+    """Build a Reverse-Delta + Skip-Checkpoint plan for a version-scoped pack index artifact."""
+    stride = _normalize_stride(checkpoint_stride)
+    out: dict[str, Any] = {
+        "stride": stride,
+        "flip_targets": [],
+        "freeze_index_ids": [],
+        "next_chain_len": 0,
+    }
+    if not prev_index or not prev_index.get("id") or not prev_index.get("sha256"):
+        return out
+    prev_sha = str(prev_index["sha256"]).lower()
+    if new_index_sha and prev_sha == new_index_sha.strip().lower():
+        return out
+    prev_id = str(prev_index["id"])
+    cur_clen = max(0, int(prev_index.get("rev_chain_len") or 0))
+    if cur_clen >= stride - 1:
+        out["freeze_index_ids"] = [prev_id]
+        out["next_chain_len"] = 0
+        return out
+    next_clen = cur_clen + 1
+    out["next_chain_len"] = next_clen
+    out["flip_targets"].append(
+        {
+            "artifact_id": prev_id,
+            "sha256": prev_sha,
+            "byte_length": int(prev_index.get("byte_length") or 0),
+            "kind": "prev",
+        }
+    )
+    if next_clen == stride - 1 and ckpt_index and ckpt_index.get("id") and ckpt_index.get("sha256"):
+        ck_id = str(ckpt_index["id"])
+        ck_sha = str(ckpt_index["sha256"]).lower()
+        if ck_id != prev_id and (not new_index_sha or ck_sha != new_index_sha.strip().lower()):
+            out["flip_targets"].append(
+                {
+                    "artifact_id": ck_id,
+                    "sha256": ck_sha,
+                    "byte_length": int(ckpt_index.get("byte_length") or 0),
+                    "kind": "checkpoint",
+                }
+            )
+    return out
+
+
+def apply_reverse_deltas_batch(
+    conn: Any,
+    schema: str,
+    *,
+    project_id: str,
+    block_id: str,
+    pack_family: str,
+    delta_entries: Sequence[tuple[str, bytes]],
+    freeze_shas: Sequence[str] = (),
+    index_delta_entries: Sequence[tuple[UUID, UUID, bytes]] = (),
+    freeze_index_ids: Sequence[UUID] = (),
+    artifact_kind: str = "routing",
+    use_temp_fallback: bool = False,
+    actor: str = "vwp_server",
+) -> dict[str, Any]:
+    """Atomically apply VWP-computed `DAFPDLT1` reverse deltas onto active L0 targets (ZERO bridge CPU).
+
+    Enforces strict L0 -> L0 cycle-freeness in SQL:
+    - `base` MUST exist in the same `(project_id, block_id, pack_family)` scope as active L0 (`delta_magic <> 'DAFPDLT1'`).
+    - `target` MUST exist in the same scope as active L0 (`delta_magic <> 'DAFPDLT1'`) with matching `orig_len` and `orig_sha`.
+    - `target_sha != base_sha`.
+    """
+    flipped_parts = 0
+    skipped_parts = 0
+    saved_bytes = 0
+    frozen_parts = 0
+    flipped_indices = 0
+    frozen_indices = 0
+
+    if not is_cas_delta_enabled():
+        return {
+            "flipped_parts": 0,
+            "skipped_parts": len(delta_entries),
+            "saved_bytes": 0,
+            "frozen_parts": 0,
+            "flipped_indices": 0,
+            "frozen_indices": 0,
+        }
+
+    prefix = f"cas_chunk:{pack_family}:"
+
+    # Pre-validate all DAFPDLT1 headers (~1us each, zero decompression)
+    validated_parts: list[tuple[str, str, int, bytes]] = []
+    for raw_tsha, dbytes in delta_entries:
+        tsha = raw_tsha.strip().lower()
+        if len(tsha) != 64 or not is_cas_delta_bytes(dbytes):
+            skipped_parts += 1
+            continue
+        base_sha, orig_len, orig_sha = inspect_cas_delta_header(dbytes)
+        if orig_sha != tsha or base_sha == tsha or len(dbytes) >= orig_len or orig_len <= 0:
+            skipped_parts += 1
+            continue
+        validated_parts.append((tsha, base_sha, orig_len, dbytes))
+
+    if not use_temp_fallback:
+        art_exists = conn.execute("SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_design_artifact",)).fetchone()
+        if art_exists and art_exists["ok"]:
+            tbl = sql.Identifier(schema, "di_design_artifact")
+
+            if validated_parts:
+                # Batch-verify all referenced L0 bases exist in scope
+                base_shas = list(dict.fromkeys(b for _, b, _, _ in validated_parts))
+                base_views = [f"{prefix}{sh}" for sh in base_shas]
+                brows = conn.execute(
+                    sql.SQL(
+                        "SELECT id, view_name, metadata FROM {} "
+                        "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')='__cas__' "
+                        "AND COALESCE(design_stage,'')='__cas__' AND artifact_kind=%s "
+                        "AND view_name = ANY(%s) AND state='active' "
+                        "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1'"
+                    ).format(tbl),
+                    (project_id, block_id, artifact_kind, base_views),
+                ).fetchall()
+                base_id_by_sha: dict[str, UUID] = {}
+                for br in brows:
+                    bm = br.get("metadata") if isinstance(br.get("metadata"), dict) else {}
+                    vn = str(br.get("view_name") or "")
+                    bsh = str(bm.get("sha256") or (vn[len(prefix) :] if vn.startswith(prefix) else "")).lower()
+                    if len(bsh) == 64:
+                        base_id_by_sha[bsh] = br["id"]
+
+                flipped_shas: set[str] = set()
+                used_bases: set[str] = set()
+                for tsha, bsha, orig_len, dbytes in validated_parts:
+                    if bsha in flipped_shas or tsha in used_bases:
+                        skipped_parts += 1
+                        continue
+                    base_uid = base_id_by_sha.get(bsha)
+                    if base_uid is None:
+                        skipped_parts += 1
+                        continue
+                    phys_dig = _sha256(dbytes).digest()
+                    patch_meta = dumps(
+                        {
+                            "sha256": tsha,
+                            "logical_byte_length": orig_len,
+                            "delta_magic": "DAFPDLT1",
+                            "delta_base_id": str(base_uid),
+                            "delta_base_sha256": bsha,
+                            "delta_depth": 1,
+                            "delta_direction": "reverse",
+                            "rev_checkpoint": False,
+                            "rev_chain_len": 0,
+                        }
+                    )
+                    res = conn.execute(
+                        sql.SQL(
+                            "UPDATE {} SET artifact_bytes=%s, sha256=%s, byte_length=%s, "
+                            "metadata = COALESCE(metadata, '{{}}'::jsonb) || %s::jsonb, "
+                            "updated_at = GREATEST(CURRENT_TIMESTAMP, created_at) "
+                            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')='__cas__' "
+                            "AND COALESCE(design_stage,'')='__cas__' AND artifact_kind=%s "
+                            "AND view_name=%s AND state='active' "
+                            "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1' "
+                            "AND byte_length=%s "
+                            "AND EXISTS (SELECT 1 FROM {} b WHERE b.id=%s AND b.state='active' "
+                            "AND COALESCE(b.metadata->>'delta_magic', '') <> 'DAFPDLT1') "
+                            "RETURNING id"
+                        ).format(tbl, tbl),
+                        (
+                            dbytes,
+                            phys_dig,
+                            len(dbytes),
+                            patch_meta,
+                            project_id,
+                            block_id,
+                            artifact_kind,
+                            f"{prefix}{tsha}",
+                            orig_len,
+                            base_uid,
+                        ),
+                    ).fetchone()
+                    if res is not None:
+                        flipped_shas.add(tsha)
+                        used_bases.add(bsha)
+                        flipped_parts += 1
+                        saved_bytes += max(0, orig_len - len(dbytes))
+                    else:
+                        skipped_parts += 1
+
+            clean_freezes = list(dict.fromkeys(s.strip().lower() for s in freeze_shas if isinstance(s, str) and len(s.strip()) == 64))
+            if clean_freezes:
+                fviews = [f"{prefix}{sh}" for sh in clean_freezes]
+                freeze_meta_json = dumps({"rev_checkpoint": True, "rev_chain_len": 0})
+                frows = conn.execute(
+                    sql.SQL(
+                        "UPDATE {} SET metadata = COALESCE(metadata, '{{}}'::jsonb) || %s::jsonb, "
+                        "updated_at = GREATEST(CURRENT_TIMESTAMP, created_at) "
+                        "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')='__cas__' "
+                        "AND COALESCE(design_stage,'')='__cas__' AND artifact_kind=%s "
+                        "AND view_name = ANY(%s) AND state='active' "
+                        "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1' "
+                        "RETURNING id"
+                    ).format(tbl),
+                    (freeze_meta_json, project_id, block_id, artifact_kind, fviews),
+                ).fetchall()
+                frozen_parts += len(frows)
+
+            # Pack index reverse-deltas (version-scoped rows identified by UUID)
+            for target_uid, base_uid, dbytes in index_delta_entries:
+                if target_uid == base_uid or not is_cas_delta_bytes(dbytes):
+                    continue
+                base_sha, orig_len, orig_sha = inspect_cas_delta_header(dbytes)
+                if len(dbytes) >= orig_len or orig_len <= 0:
+                    continue
+                # Verify base_uid is active L0 in the exact same (project_id, block_id) scope with matching SHA
+                brow = conn.execute(
+                    sql.SQL(
+                        "SELECT id, encode(sha256, 'hex') AS sha_hex, metadata FROM {} "
+                        "WHERE id=%s AND project_id=%s AND block_id=%s AND state='active' "
+                        "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1'"
+                    ).format(tbl),
+                    (base_uid, project_id, block_id),
+                ).fetchone()
+                if brow is None:
+                    continue
+                bm = brow.get("metadata") if isinstance(brow.get("metadata"), dict) else {}
+                b_logical = str(bm.get("sha256") or brow.get("sha_hex") or "").lower()
+                if b_logical != base_sha:
+                    continue
+                phys_dig = _sha256(dbytes).digest()
+                patch_meta = dumps(
+                    {
+                        "sha256": orig_sha,
+                        "logical_byte_length": orig_len,
+                        "pack_family": pack_family,
+                        "delta_magic": "DAFPDLT1",
+                        "delta_base_id": str(base_uid),
+                        "delta_base_sha256": base_sha,
+                        "delta_depth": 1,
+                        "delta_direction": "reverse",
+                        "rev_checkpoint": False,
+                        "rev_chain_len": 0,
+                    }
+                )
+                ires = conn.execute(
+                    sql.SQL(
+                        "UPDATE {} SET artifact_bytes=%s, sha256=%s, byte_length=%s, "
+                        "metadata = COALESCE(metadata, '{{}}'::jsonb) || %s::jsonb, "
+                        "updated_at = GREATEST(CURRENT_TIMESTAMP, created_at) "
+                        "WHERE id=%s AND project_id=%s AND block_id=%s AND state='active' "
+                        "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1' "
+                        "AND byte_length=%s AND encode(sha256, 'hex')=%s "
+                        "RETURNING id"
+                    ).format(tbl),
+                    (dbytes, phys_dig, len(dbytes), patch_meta, target_uid, project_id, block_id, orig_len, orig_sha),
+                ).fetchone()
+                if ires is not None:
+                    flipped_indices += 1
+                    saved_bytes += max(0, orig_len - len(dbytes))
+
+            if freeze_index_ids:
+                freeze_meta_json = dumps({"rev_checkpoint": True, "rev_chain_len": 0})
+                fi_rows = conn.execute(
+                    sql.SQL(
+                        "UPDATE {} SET metadata = COALESCE(metadata, '{{}}'::jsonb) || %s::jsonb, "
+                        "updated_at = GREATEST(CURRENT_TIMESTAMP, created_at) "
+                        "WHERE id = ANY(%s) AND project_id=%s AND block_id=%s AND state='active' "
+                        "AND COALESCE(metadata->>'delta_magic', '') <> 'DAFPDLT1' "
+                        "RETURNING id"
+                    ).format(tbl),
+                    (freeze_meta_json, list(dict.fromkeys(freeze_index_ids)), project_id, block_id),
+                ).fetchall()
+                frozen_indices += len(fi_rows)
+    else:
+        # Temp fallback path
+        tr_exists = conn.execute(
+            "SELECT to_regclass(%s) IS NOT NULL AS ok", (f"{schema}.di_area_power_tracking_record",)
+        ).fetchone()
+        if tr_exists and tr_exists["ok"]:
+            tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+            if artifact_kind == "other":
+                if validated_parts:
+                    base_shas = list(dict.fromkeys(b for _, b, _, _ in validated_parts))
+                    bviews = [f"{prefix}{sh}" for sh in base_shas]
+                    brows = conn.execute(
+                        sql.SQL(
+                            "SELECT id, payload->>'view_name' AS view_name, payload->'metadata' AS metadata FROM {} "
+                            "WHERE record_type='fp_temp_artifact' AND state='active' "
+                            "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                            "AND payload->>'version_id'='__cas__' AND payload->>'view_name' = ANY(%s) "
+                            "AND COALESCE(payload->'metadata'->>'delta_magic', '') <> 'DAFPDLT1'"
+                        ).format(tr_tbl),
+                        (project_id, block_id, bviews),
+                    ).fetchall()
+                    base_id_by_sha = {}
+                    for br in brows:
+                        vn = str(br.get("view_name") or "")
+                        if vn.startswith(prefix):
+                            base_id_by_sha[vn[len(prefix) :].lower()] = br["id"]
+                    fb_flipped_shas: set[str] = set()
+                    fb_used_bases: set[str] = set()
+                    for tsha, bsha, orig_len, dbytes in validated_parts:
+                        if bsha in fb_flipped_shas or tsha in fb_used_bases:
+                            skipped_parts += 1
+                            continue
+                        base_uid = base_id_by_sha.get(bsha)
+                        if base_uid is None:
+                            skipped_parts += 1
+                            continue
+                        trow = conn.execute(
+                            sql.SQL(
+                                "SELECT id, payload FROM {} WHERE record_type='fp_temp_artifact' AND state='active' "
+                                "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                                "AND payload->>'version_id'='__cas__' AND payload->>'view_name'=%s "
+                                "AND COALESCE(payload->'metadata'->>'delta_magic', '') <> 'DAFPDLT1' LIMIT 1"
+                            ).format(tr_tbl),
+                            (project_id, block_id, f"{prefix}{tsha}"),
+                        ).fetchone()
+                        if not trow:
+                            skipped_parts += 1
+                            continue
+                        p = dict(trow.get("payload") or {})
+                        if int(p.get("byte_length") or 0) != orig_len:
+                            skipped_parts += 1
+                            continue
+                        m = dict(p.get("metadata") or {})
+                        m.update(
+                            {
+                                "sha256": tsha,
+                                "logical_byte_length": orig_len,
+                                "delta_magic": "DAFPDLT1",
+                                "delta_base_id": str(base_uid),
+                                "delta_base_sha256": bsha,
+                                "delta_depth": 1,
+                                "delta_direction": "reverse",
+                                "rev_checkpoint": False,
+                                "rev_chain_len": 0,
+                            }
+                        )
+                        p["metadata"] = m
+                        p["artifact_bytes_b64"] = base64.b64encode(dbytes).decode("ascii")
+                        p["byte_length"] = len(dbytes)
+                        p["sha256"] = _sha256(dbytes).hexdigest()
+                        pjson = dumps(p)
+                        conn.execute(
+                            sql.SQL(
+                                "UPDATE {} SET payload=%s::jsonb, payload_sha256=%s, updated_by=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s"
+                            ).format(tr_tbl),
+                            (pjson, json_digest(pjson), actor, trow["id"]),
+                        )
+                        fb_flipped_shas.add(tsha)
+                        fb_used_bases.add(bsha)
+                        flipped_parts += 1
+                        saved_bytes += max(0, orig_len - len(dbytes))
+            else:
+                if validated_parts:
+                    base_shas = list(dict.fromkeys(b for _, b, _, _ in validated_parts))
+                    bdkeys = [f"cas:{project_id}:{block_id}:{pack_family}:{sh}" for sh in base_shas]
+                    brows = conn.execute(
+                        sql.SQL(
+                            "SELECT id, payload->>'sha256' AS sh FROM {} "
+                            "WHERE record_type='fp_cas_chunk_tmp' AND state='active' "
+                            "AND dedupe_key = ANY(%s) AND COALESCE(payload->>'delta_magic', '') <> 'DAFPDLT1'"
+                        ).format(tr_tbl),
+                        (bdkeys,),
+                    ).fetchall()
+                    base_id_by_sha = {str(br["sh"]).lower(): br["id"] for br in brows if br.get("sh")}
+                    fb_flipped_shas: set[str] = set()
+                    fb_used_bases: set[str] = set()
+                    for tsha, bsha, orig_len, dbytes in validated_parts:
+                        if bsha in fb_flipped_shas or tsha in fb_used_bases:
+                            skipped_parts += 1
+                            continue
+                        base_uid = base_id_by_sha.get(bsha)
+                        if base_uid is None:
+                            skipped_parts += 1
+                            continue
+                        tdkey = f"cas:{project_id}:{block_id}:{pack_family}:{tsha}"
+                        trow = conn.execute(
+                            sql.SQL(
+                                "SELECT id, payload FROM {} WHERE record_type='fp_cas_chunk_tmp' AND state='active' "
+                                "AND dedupe_key=%s AND COALESCE(payload->>'delta_magic', '') <> 'DAFPDLT1' LIMIT 1"
+                            ).format(tr_tbl),
+                            (tdkey,),
+                        ).fetchone()
+                        if not trow:
+                            skipped_parts += 1
+                            continue
+                        p = dict(trow.get("payload") or {})
+                        if int(p.get("byte_length") or 0) != orig_len:
+                            skipped_parts += 1
+                            continue
+                        p.update(
+                            {
+                                "chunk_b64": base64.b64encode(dbytes).decode("ascii"),
+                                "byte_length": len(dbytes),
+                                "logical_byte_length": orig_len,
+                                "delta_magic": "DAFPDLT1",
+                                "delta_base_id": str(base_uid),
+                                "delta_base_sha256": bsha,
+                                "delta_depth": 1,
+                                "delta_direction": "reverse",
+                                "rev_checkpoint": False,
+                                "rev_chain_len": 0,
+                            }
+                        )
+                        pjson = dumps(p)
+                        conn.execute(
+                            sql.SQL(
+                                "UPDATE {} SET payload=%s::jsonb, payload_sha256=%s, updated_by=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s"
+                            ).format(tr_tbl),
+                            (pjson, json_digest(pjson), actor, trow["id"]),
+                        )
+                        fb_flipped_shas.add(tsha)
+                        fb_used_bases.add(bsha)
+                        flipped_parts += 1
+                        saved_bytes += max(0, orig_len - len(dbytes))
+
+                clean_freezes = list(dict.fromkeys(s.strip().lower() for s in freeze_shas if isinstance(s, str) and len(s.strip()) == 64))
+                for fsh in clean_freezes:
+                    fdkey = f"cas:{project_id}:{block_id}:{pack_family}:{fsh}"
+                    frow = conn.execute(
+                        sql.SQL(
+                            "SELECT id, payload FROM {} WHERE record_type='fp_cas_chunk_tmp' AND state='active' "
+                            "AND dedupe_key=%s AND COALESCE(payload->>'delta_magic', '') <> 'DAFPDLT1' LIMIT 1"
+                        ).format(tr_tbl),
+                        (fdkey,),
+                    ).fetchone()
+                    if frow:
+                        p = dict(frow.get("payload") or {})
+                        p["rev_checkpoint"] = True
+                        p["rev_chain_len"] = 0
+                        pjson = dumps(p)
+                        conn.execute(
+                            sql.SQL(
+                                "UPDATE {} SET payload=%s::jsonb, payload_sha256=%s, updated_by=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s"
+                            ).format(tr_tbl),
+                            (pjson, json_digest(pjson), actor, frow["id"]),
+                        )
+                        frozen_parts += 1
+
+    return {
+        "flipped_parts": flipped_parts,
+        "skipped_parts": skipped_parts,
+        "saved_bytes": saved_bytes,
+        "frozen_parts": frozen_parts,
+        "flipped_indices": flipped_indices,
+        "frozen_indices": frozen_indices,
+    }
