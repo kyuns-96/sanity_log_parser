@@ -1141,9 +1141,9 @@ export class CellNamePackStore {
       const isPref = prefs.length > 0 && prefs.some(pref => {
         const pPrefix = `${pref}${sep}`
         const hi = `${pPrefix}\uffff`
-        const firstF = formatCellFullPath(b.first_parent, b.first_leaf, sep)
-        const lastF = formatCellFullPath(b.last_parent, b.last_leaf, sep)
-        return compareStr(lastF, pPrefix) >= 0 && compareStr(firstF, hi) <= 0
+        const overlapsDirect = compareStr(b.first_parent, pref) <= 0 && compareStr(b.last_parent, pref) >= 0
+        const overlapsSub = compareStr(b.last_parent, pPrefix) >= 0 && compareStr(b.first_parent, hi) <= 0
+        return overlapsDirect || overlapsSub
       })
       if (isPref) preferredIdx.push(i)
       else otherIdx.push(i)
@@ -1261,18 +1261,22 @@ export class CellNamePackStore {
     const prefHit = cachedPref.length > 0
       ? this.scanBlocksForNearest(cachedPref, xUm, yUm, maxDistUm, wantMask, prefs, requirePref)
       : null
-    if (prefHit && (prefHit.distUm <= exactStopUm || uncachedPrefCount === 0)) {
+    const prefExactOrComplete = Boolean(
+      prefHit && (prefHit.matchedPrefix || prefs.length === 0) && (prefHit.distUm <= exactStopUm || uncachedPrefCount === 0),
+    )
+    if (prefExactOrComplete && prefHit) {
       return { entry: prefHit.entry, distUm: prefHit.distUm, matchedPrefix: prefHit.matchedPrefix, needsFetch: false }
     }
     if (uncachedPrefCount > 0 && maxUncached > 0) {
       return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: true }
     }
-    if (prefHit) {
+    if (prefHit && (prefHit.matchedPrefix || prefs.length === 0)) {
       return { entry: prefHit.entry, distUm: prefHit.distUm, matchedPrefix: prefHit.matchedPrefix, needsFetch: false }
     }
     if (requirePref) {
       return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: false }
     }
+    const fallbackFromPref = prefHit
 
     // 2) Check ALL cached fallback blocks (e.g. rolled-up `(top)` cells or cross-module hits)
     const cachedOther: DecodedCellNameBlock[] = []
@@ -1285,14 +1289,17 @@ export class CellNamePackStore {
     const otherHit = cachedOther.length > 0
       ? this.scanBlocksForNearest(cachedOther, xUm, yUm, maxDistUm, wantMask, prefs, false)
       : null
-    if (otherHit && (otherHit.distUm <= exactStopUm || uncachedOtherCount === 0)) {
-      return { entry: otherHit.entry, distUm: otherHit.distUm, matchedPrefix: otherHit.matchedPrefix, needsFetch: false }
+    const bestFallback = otherHit && (!fallbackFromPref || otherHit.distUm < fallbackFromPref.distUm)
+      ? otherHit
+      : fallbackFromPref
+    if (bestFallback && (bestFallback.distUm <= exactStopUm || uncachedOtherCount === 0)) {
+      return { entry: bestFallback.entry, distUm: bestFallback.distUm, matchedPrefix: bestFallback.matchedPrefix, needsFetch: false }
     }
     if (uncachedOtherCount > 0 && maxUncached > 0) {
       return { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: true }
     }
-    return otherHit
-      ? { entry: otherHit.entry, distUm: otherHit.distUm, matchedPrefix: otherHit.matchedPrefix, needsFetch: false }
+    return bestFallback
+      ? { entry: bestFallback.entry, distUm: bestFallback.distUm, matchedPrefix: bestFallback.matchedPrefix, needsFetch: false }
       : { entry: null, distUm: Infinity, matchedPrefix: false, needsFetch: false }
   }
 
