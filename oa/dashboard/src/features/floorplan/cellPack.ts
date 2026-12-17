@@ -304,6 +304,9 @@ export class CellPackStore {
 
   private readonly covCache = new Map<number, DecodedCoverageBlock>()
   private readonly covInflight = new Set<number>()
+  private _coverageRev = 0
+  private loadedMetaCovCount = 0
+  private readonly nodeIdSetCache = new WeakMap<readonly number[], ReadonlySet<number>>()
   private readonly vtRasterCache = new Map<CellPackVtChannelName, DecodedVtRasterBlock>()
   private readonly vtRasterInflight = new Set<CellPackVtChannelName>()
   private readonly chunkCache = new Map<string, DecodedChunkBlock>()
@@ -390,7 +393,11 @@ export class CellPackStore {
       else this.chunksByGridKey.set(gKey, [meta])
     }
     if (preloaded?.coverage) {
-      for (const [k, v] of preloaded.coverage) this.covCache.set(k, v)
+      for (const [k, v] of preloaded.coverage) {
+        if (this.coverageMetaByNode.has(k) && !this.covCache.has(k)) this.loadedMetaCovCount += 1
+        this.covCache.set(k, v)
+      }
+      if (preloaded.coverage.size > 0) this._coverageRev += 1
     }
     if (preloaded?.vtRaster) {
       for (const [k, v] of preloaded.vtRaster) this.vtRasterCache.set(k, v)
@@ -603,6 +610,7 @@ export class CellPackStore {
     this.parts.dispose()
     this.covCache.clear()
     this.covInflight.clear()
+    this.loadedMetaCovCount = 0
     this.covReadyListeners.clear()
     this.vtRasterCache.clear()
     this.vtRasterInflight.clear()
@@ -642,13 +650,27 @@ export class CellPackStore {
     return hit ? hit.descendantIds : []
   }
 
-  getCoverage(nodeId: number): DecodedCoverageBlock | undefined {
-    const hit = this.covCache.get(nodeId)
-    if (hit) {
-      this.covCache.delete(nodeId)
-      this.covCache.set(nodeId, hit)
+  /** Monotonic revision incremented whenever an L0 coverage block finishes decoding. */
+  get coverageRev(): number {
+    return this._coverageRev
+  }
+
+  /** True once every L0 coverage block in the index is decoded and cached in RAM. */
+  get allCoverageLoaded(): boolean {
+    return this.loadedMetaCovCount >= this.coverageMetaByNode.size
+  }
+
+  private getNodeIdSet(nodeIds: readonly number[]): ReadonlySet<number> {
+    let set = this.nodeIdSetCache.get(nodeIds)
+    if (!set) {
+      set = new Set<number>(nodeIds)
+      this.nodeIdSetCache.set(nodeIds, set)
     }
-    return hit
+    return set
+  }
+
+  getCoverage(nodeId: number): DecodedCoverageBlock | undefined {
+    return this.covCache.get(nodeId)
   }
 
   getVtRasterChannel(channel: CellPackVtChannelName): DecodedVtRasterBlock | undefined {
@@ -742,7 +764,7 @@ export class CellPackStore {
 
   /** Request L0 coverage blocks for the given node IDs; invokes `onReady` when newly decoded. */
   ensureCoverage(nodeIds: number[], onReady: () => void): void {
-    if (!this.parts.hasFetchers || this.disposed) return
+    if (!this.parts.hasFetchers || this.disposed || this.allCoverageLoaded) return
     const missing: CovBlockMeta[] = []
     let hasInflight = false
     for (const nid of nodeIds) {
@@ -766,6 +788,9 @@ export class CellPackStore {
       decodeItem: async (m, slice) => {
         const raw = await inflateZlib(slice)
         if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+        if (!this.covCache.has(m.nodeId) && this.coverageMetaByNode.has(m.nodeId)) {
+          this.loadedMetaCovCount += 1
+        }
         this.covCache.set(m.nodeId, {
           nodeId: m.nodeId,
           bx: m.bx,
@@ -774,6 +799,7 @@ export class CellPackStore {
           bh: m.bh,
           data: raw,
         })
+        this._coverageRev += 1
         this.parts.addCachedBytes(raw.byteLength)
         return true
       },
@@ -783,6 +809,23 @@ export class CellPackStore {
 
   /** Return chunk metadata overlapping CAD viewport `[vx0..vx1, vy0..vy1]` for `nodeIds`. */
   visibleChunksForNodes(nodeIds: number[], vx0: number, vy0: number, vx1: number, vy1: number): ChunkBlockMeta[] {
+    return this.visibleChunksForNodesCapped(nodeIds, vx0, vy0, vx1, vy1, Infinity, Infinity)?.metas ?? []
+  }
+
+  /**
+   * Viewport spatial chunk lookup with fast early bailout once `maxCells` or `maxChunks` is exceeded.
+   * Returns `null` when over budget so large-die low-zoom passes stay on instant L0 coverage with O(1) overhead.
+   */
+  visibleChunksForNodesCapped(
+    nodeIds: readonly number[],
+    vx0: number,
+    vy0: number,
+    vx1: number,
+    vy1: number,
+    maxCells: number,
+    maxChunks: number,
+  ): { metas: ChunkBlockMeta[]; totalCells: number } | null {
+    if (!nodeIds.length) return { metas: [], totalCells: 0 }
     const [dx0, dy0] = this.index.die_bbox_dbu
     const [spanX, spanY] = this.index.chunk_span_dbu
     const [gx, gy] = this.index.chunk_grid
@@ -791,17 +834,44 @@ export class CellPackStore {
     const cxMax = Math.min(gx - 1, Math.floor((vx1 * dbu - dx0) / spanX))
     const cyMin = Math.max(0, Math.floor((vy0 * dbu - dy0) / spanY) - 1)
     const cyMax = Math.min(gy - 1, Math.floor((vy1 * dbu - dy0) / spanY))
+    if (cxMin > cxMax || cyMin > cyMax) return { metas: [], totalCells: 0 }
+
+    const visGridCells = (cxMax - cxMin + 1) * (cyMax - cyMin + 1)
     const out: ChunkBlockMeta[] = []
-    for (const nid of nodeIds) {
-      const list = this.chunksMetaByNode.get(nid)
+    let totalCells = 0
+
+    if (visGridCells <= 256 || nodeIds.length > 24) {
+      const allowedSet = this.getNodeIdSet(nodeIds)
+      for (let cy = cyMin; cy <= cyMax; cy++) {
+        const rowBase = cy * gx
+        for (let cx = cxMin; cx <= cxMax; cx++) {
+          const metas = this.chunksByGridKey.get(rowBase + cx)
+          if (!metas) continue
+          for (let m = 0; m < metas.length; m++) {
+            const ch = metas[m]
+            if (!allowedSet.has(ch.nodeId)) continue
+            totalCells += ch.cellCount
+            if (totalCells > maxCells || out.length >= maxChunks) return null
+            out.push(ch)
+          }
+        }
+      }
+      return { metas: out, totalCells }
+    }
+
+    for (let ni = 0; ni < nodeIds.length; ni++) {
+      const list = this.chunksMetaByNode.get(nodeIds[ni])
       if (!list) continue
-      for (const ch of list) {
+      for (let i = 0; i < list.length; i++) {
+        const ch = list[i]
         if (ch.cx >= cxMin && ch.cx <= cxMax && ch.cy >= cyMin && ch.cy <= cyMax) {
+          totalCells += ch.cellCount
+          if (totalCells > maxCells || out.length >= maxChunks) return null
           out.push(ch)
         }
       }
     }
-    return out
+    return { metas: out, totalCells }
   }
 
   /**
@@ -1419,7 +1489,7 @@ export async function loadCellPackStore(
   const index = await decodeIndexFrame(indexBuf)
   const store = new CellPackStore(index, summary, fetchBytes, undefined, fetchMultiSlices)
   const covBlocks = index.coverage?.blocks
-  if (!signal?.aborted && fetchMultiSlices && covBlocks && covBlocks.length > 0 && covBlocks.length <= 2048) {
+  if (!signal?.aborted && fetchMultiSlices && covBlocks && covBlocks.length > 0 && covBlocks.length <= 4096) {
     // Overlap L0 coverage slice load (IDB hit or 1 batched POST) with React state commit
     store.ensureCoverage(covBlocks.map(b => b[0]), () => {})
   }

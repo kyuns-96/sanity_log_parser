@@ -67,6 +67,12 @@ export interface CellRenderParams {
   vtColorOverlay?: CellVtColorOverlay | null
   layers: CellHighlightLayer[]
   onDataReady: () => void
+  /** Optional callback fired when L0 coverage blocks finish decoding (defaults to `onDataReady`). */
+  onCoverageDataReady?: () => void
+  /** When true (active rapid pan/wheel zoom), render cached chunks & L0 coverage without launching new chunk fetches. */
+  deferChunkFetch?: boolean
+  /** Invoked when visible missing chunks were skipped due to `deferChunkFetch`, so caller can schedule a settle refresh. */
+  onDeferredChunkFetch?: () => void
 }
 
 // ── Shaders (GLSL ES 3.00) ────────────────────────────────────────────────────
@@ -209,6 +215,7 @@ uniform float u_opacity;
 uniform float u_blurMix;
 uniform float u_softEdge;
 uniform float u_outlineEdge;
+uniform float u_rawGamma;
 uniform ivec2 u_maxCoord;
 out vec4 o_color;
 void main() {
@@ -246,7 +253,7 @@ void main() {
   }
   if (u_blurMix <= 0.001) {
     if (raw <= 0.002) discard;
-    float alpha = u_opacity * pow(raw, 0.85);
+    float alpha = u_opacity * pow(raw, u_rawGamma);
     o_color = vec4(u_color * alpha, alpha);
     return;
   }
@@ -257,7 +264,7 @@ void main() {
   float body = smoothstep(lo, hi, sm) * (0.76 + 0.24 * smoothstep(0.28, 0.85, sm));
   float sharpCell = pow(raw, 0.72);
   float merged = clamp(max(body * 0.84, sharpCell) + sharpCell * 0.16, 0.0, 1.0);
-  float cov = mix(pow(raw, 0.85), merged, u_blurMix);
+  float cov = mix(pow(raw, u_rawGamma), merged, u_blurMix);
   if (cov <= 0.006) discard;
   float alpha = u_opacity * cov;
   vec3 col = mix(u_color, u_color * 0.86, sharpCell * u_blurMix * 0.38);
@@ -473,7 +480,7 @@ void main() {
   if (v_color.a <= 0.004) discard;
   vec3 rgb = v_color.rgb;
   float alpha = v_color.a;
-  if (v_sizePx.y >= 4.0 && v_sizePx.x >= 3.0) {
+  if (v_sizePx.y >= 3.0 && v_sizePx.x >= 3.0) {
     float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
     float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
     if (min(dx, dy) <= u_borderPx) {
@@ -496,8 +503,36 @@ interface GpuChunkEntry {
 }
 
 const MAX_GPU_CHUNK_BYTES = 192 * 1024 * 1024
+const MAX_PER_NODE_COV_TEXTURES = 256
+const MAX_COMPOSITE_COV_TEXTURES = 24
 
-/** Compute zoom-dependent crisp-connected blur: cohesive sharp-edged merge at zoom-out, 0px on zoom-in. */
+interface CompositeCovEntry {
+  tex: WebGLTexture
+  covRev: number
+  nodeIdsRef: readonly number[]
+  nodeIdsCopy: Int32Array
+  bx: number
+  by: number
+  bw: number
+  bh: number
+}
+
+function sameNodeIds(entry: CompositeCovEntry, nodeIds: readonly number[]): boolean {
+  if (entry.nodeIdsRef === nodeIds) return true
+  const copy = entry.nodeIdsCopy
+  if (copy.length !== nodeIds.length) return false
+  for (let i = 0; i < copy.length; i++) {
+    if (copy[i] !== nodeIds[i]) return false
+  }
+  entry.nodeIdsRef = nodeIds
+  return true
+}
+
+/**
+ * Compute chip-size-adaptive zoom blur: cohesive merge at full-die overview, rapidly crisp on zoom-in.
+ * Relative `zoom` naturally scales with die size (zoom=1 fits the whole die), while `avgCellHeightCssPx`
+ * clears blur early on smaller blocks once individual cell rows become visually clear (~1.8 CSS px tall).
+ */
 function computeZoomBlur(
   avgCellHeightCssPx: number,
   zoom: number,
@@ -506,21 +541,23 @@ function computeZoomBlur(
 ): { blurT: number; sigmaCssPx: number; blurMix: number; softEdge: number } {
   const strength = Math.max(0, Math.min(2, blurStrength))
   if (strength <= 0.01) return { blurT: 0, sigmaCssPx: 0, blurMix: 0, softEdge: 0 }
-  const cellT = Math.max(0, Math.min(1, (4.2 - avgCellHeightCssPx) / 3.7))
-  // Tie blur to relative viewport zoom so 100% full-die overview stays cohesive on 5120x2160 too
-  const zoomT = Math.max(0, Math.min(1, (3.0 - zoom) / 2.0))
-  const t = Math.max(cellT, zoomT)
+  // Preserve cohesive region silhouettes at 100%-260% overview regardless of monitor size,
+  // and taper blur tail cleanly to 0 by ~550% zoom so large dies (5-10mm+) never require 100x+ zoom.
+  const zoomOverviewT = Math.max(0, Math.min(1, (2.6 - zoom) / 1.6))
+  const zoomTailCap = Math.max(0, Math.min(1, (5.5 - zoom) / 4.0))
+  const cellT = Math.max(0, Math.min(1, (1.8 - avgCellHeightCssPx) / 1.5))
+  const t = Math.max(zoomOverviewT, Math.min(cellT, zoomTailCap))
   if (t <= 0.03) return { blurT: 0, sigmaCssPx: 0, blurMix: 0, softEdge: 0 }
   const stageScale = Math.max(1.0, Math.min(1.8, stageMinPx / 900))
-  const sigmaCssPx = 2.6 * stageScale * Math.pow(t, 1.05) * strength
+  const sigmaCssPx = 2.4 * stageScale * Math.pow(t, 1.1) * strength
   const blurMix = Math.min(1.0, t * Math.min(1.2, strength))
   const softEdge = Math.max(0, Math.min(0.4, (strength - 1.0) * 0.35))
   return { blurT: t, sigmaCssPx, blurMix, softEdge }
 }
 
 /**
- * Returns true once zoomed in far enough that individual standard cells are rendered crisply
- * with 1px borders (no blur merge and average cell row height >= 4 CSS px).
+ * Returns true once zoomed in far enough that individual standard cells are clearly distinguishable
+ * without blur merge (average cell row height >= 2.2 CSS px).
  */
 export function areCellsDistinguishable(
   avgCellHeightUm: number,
@@ -531,7 +568,7 @@ export function areCellsDistinguishable(
 ): boolean {
   if (!(k > 0) || !(avgCellHeightUm > 0)) return false
   const avgCellHeightCssPx = avgCellHeightUm / k
-  if (avgCellHeightCssPx < 4.0) return false
+  if (avgCellHeightCssPx < 2.2) return false
   const { blurT } = computeZoomBlur(avgCellHeightCssPx, zoom, stageMinPx, blurStrength)
   return blurT === 0
 }
@@ -565,6 +602,7 @@ export class CellPlacementRenderer {
   private readonly gpuChunks = new Map<string, GpuChunkEntry>()
   private gpuChunkBytes = 0
   private readonly covTextures = new Map<number, WebGLTexture>()
+  private readonly compositeCovCache = new Map<string, CompositeCovEntry>()
 
   // Uniform locations
   private uCellAccum: Record<string, WebGLUniformLocation | null> = {}
@@ -654,6 +692,7 @@ export class CellPlacementRenderer {
       blurMix: gl.getUniformLocation(this.progComposite, 'u_blurMix'),
       softEdge: gl.getUniformLocation(this.progComposite, 'u_softEdge'),
       outlineEdge: gl.getUniformLocation(this.progComposite, 'u_outlineEdge'),
+      rawGamma: gl.getUniformLocation(this.progComposite, 'u_rawGamma'),
       maxCoord: gl.getUniformLocation(this.progComposite, 'u_maxCoord'),
     }
     this.uCellBorder = {
@@ -696,10 +735,12 @@ export class CellPlacementRenderer {
         if (e.bufA) gl.deleteBuffer(e.bufA)
       }
       for (const tex of this.covTextures.values()) gl.deleteTexture(tex)
+      for (const entry of this.compositeCovCache.values()) gl.deleteTexture(entry.tex)
     }
     this.gpuChunks.clear()
     this.gpuChunkBytes = 0
     this.covTextures.clear()
+    this.compositeCovCache.clear()
     this.packId = ''
   }
 
@@ -866,7 +907,19 @@ export class CellPlacementRenderer {
 
   private getOrUploadCoverage(gl: WebGL2RenderingContext, cov: DecodedCoverageBlock): WebGLTexture {
     const existing = this.covTextures.get(cov.nodeId)
-    if (existing) return existing
+    if (existing) {
+      this.covTextures.delete(cov.nodeId)
+      this.covTextures.set(cov.nodeId, existing)
+      return existing
+    }
+    if (this.covTextures.size >= MAX_PER_NODE_COV_TEXTURES) {
+      const oldestKey = this.covTextures.keys().next().value
+      if (oldestKey !== undefined) {
+        const oldTex = this.covTextures.get(oldestKey)
+        if (oldTex) gl.deleteTexture(oldTex)
+        this.covTextures.delete(oldestKey)
+      }
+    }
     const tex = gl.createTexture()!
     gl.bindTexture(gl.TEXTURE_2D, tex)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
@@ -880,6 +933,109 @@ export class CellPlacementRenderer {
     return tex
   }
 
+  /**
+   * Collapse multi-node L0 coverage blocks (e.g. 500-4,096 nodes for full-chip outline or a top subsystem)
+   * into ONE cached GPU `R8` texture so every pan/zoom frame issues 1 draw call instead of thousands.
+   */
+  private getOrBuildCompositeCoverage(
+    gl: WebGL2RenderingContext,
+    store: CellPackStore,
+    cacheKey: string,
+    nodeIds: readonly number[],
+  ): CompositeCovEntry | null {
+    const covRev = store.coverageRev
+    const existing = this.compositeCovCache.get(cacheKey)
+    if (existing && existing.covRev === covRev && sameNodeIds(existing, nodeIds)) {
+      this.compositeCovCache.delete(cacheKey)
+      this.compositeCovCache.set(cacheKey, existing)
+      return existing
+    }
+
+    let minBx = Infinity
+    let minBy = Infinity
+    let maxBx = -Infinity
+    let maxBy = -Infinity
+    let loadedCount = 0
+    for (let i = 0; i < nodeIds.length; i++) {
+      const cov = store.getCoverage(nodeIds[i])
+      if (!cov || cov.bw <= 0 || cov.bh <= 0) continue
+      loadedCount += 1
+      if (cov.bx < minBx) minBx = cov.bx
+      if (cov.by < minBy) minBy = cov.by
+      if (cov.bx + cov.bw > maxBx) maxBx = cov.bx + cov.bw
+      if (cov.by + cov.bh > maxBy) maxBy = cov.by + cov.bh
+    }
+    if (loadedCount === 0 || !(maxBx > minBx) || !(maxBy > minBy)) {
+      if (existing) {
+        gl.deleteTexture(existing.tex)
+        this.compositeCovCache.delete(cacheKey)
+      }
+      return null
+    }
+
+    const bw = maxBx - minBx
+    const bh = maxBy - minBy
+    const buf = new Uint8Array(bw * bh)
+    for (let i = 0; i < nodeIds.length; i++) {
+      const cov = store.getCoverage(nodeIds[i])
+      if (!cov || cov.bw <= 0 || cov.bh <= 0) continue
+      const ox = cov.bx - minBx
+      const oy = cov.by - minBy
+      const cw = cov.bw
+      const ch = cov.bh
+      const src = cov.data
+      for (let py = 0; py < ch; py++) {
+        const dstRow = (oy + py) * bw + ox
+        const srcRow = py * cw
+        for (let px = 0; px < cw; px++) {
+          const v = src[srcRow + px]
+          if (v) {
+            const s = buf[dstRow + px] + v
+            buf[dstRow + px] = s > 255 ? 255 : s
+          }
+        }
+      }
+    }
+
+    let tex: WebGLTexture
+    if (existing) {
+      tex = existing.tex
+      this.compositeCovCache.delete(cacheKey)
+    } else {
+      if (this.compositeCovCache.size >= MAX_COMPOSITE_COV_TEXTURES) {
+        const oldestKey = this.compositeCovCache.keys().next().value
+        if (oldestKey !== undefined) {
+          const old = this.compositeCovCache.get(oldestKey)
+          if (old) gl.deleteTexture(old.tex)
+          this.compositeCovCache.delete(oldestKey)
+        }
+      }
+      tex = gl.createTexture()!
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, bw, bh, 0, gl.RED, gl.UNSIGNED_BYTE, buf)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+
+    const entry: CompositeCovEntry = {
+      tex,
+      covRev,
+      nodeIdsRef: nodeIds,
+      nodeIdsCopy: Int32Array.from(nodeIds),
+      bx: minBx,
+      by: minBy,
+      bw,
+      bh,
+    }
+    this.compositeCovCache.set(cacheKey, entry)
+    return entry
+  }
+
   render(store: CellPackStore | null, params: CellRenderParams): CellRenderMode {
     this.lastRenderStore = store
     this.lastRenderParams = params
@@ -888,6 +1044,8 @@ export class CellPlacementRenderer {
       return 'idle'
     }
     const { width, height, vbX, vbY, vbW, vbH, k, layers, backgroundOutline, onDataReady } = params
+    const onCovReady = params.onCoverageDataReady ?? onDataReady
+    const deferChunkFetch = Boolean(params.deferChunkFetch)
     const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
     const fbW = Math.max(1, Math.round(width * dpr))
     const fbH = Math.max(1, Math.round(height * dpr))
@@ -936,13 +1094,15 @@ export class CellPlacementRenderer {
     const dieHUm = (dy1 - dy0) * invDbu
     const qUm = index.pos_quantum_dbu * invDbu
     const avgCellHeightCssPx = this.avgCellHeightUm / k
+    const l0TexelCssPx = index.coverage.pixel_um / k
     const { blurT, sigmaCssPx, blurMix, softEdge } = computeZoomBlur(
       avgCellHeightCssPx,
       params.zoom ?? 1,
       Math.min(width, height),
       params.blurStrength ?? 1.0,
     )
-    const drawBorders = avgCellHeightCssPx >= 4.0 && blurT === 0
+    const drawBorders = avgCellHeightCssPx >= 3.0 && blurT === 0
+    const rawGamma = 0.60 + 0.25 * Math.max(0, Math.min(1, avgCellHeightCssPx))
     const sigmaFb = sigmaCssPx * dpr
     const applyBlur = sigmaFb >= 0.4 && this.progBlur !== null && this.blurFbo !== null && this.blurTex !== null && this.rawFbo !== null && this.rawTex !== null
     const blurRawHalf = applyBlur ? Math.ceil(sigmaFb * 2.2) : 0
@@ -952,25 +1112,39 @@ export class CellPlacementRenderer {
 
     let anyCellsDrawn = false
     let anyCoverageDrawn = false
+    let deferredAnyFetch = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
 
-    // Pass 0 (DAFPCELL v3 zoom-in): Individual per-cell Vth coloring only once genuinely zoomed into local rows
-    // (100% full-die fit on 1920px+ monitors already satisfies k < coverage.pixel_um, so keep vt_raster overview until zoom >= 2x & row height >= 2.5px).
+    // Pass 0 (DAFPCELL v3 zoom-in): Individual per-cell Vth coloring once zoomed past overview
+    // (switch when vt_raster texels grow >= 4 CSS px or cell row >= 1px and visible chunks fit in GPU budget).
     let vtCellsReady = false
-    const wantVtCells = wantCells && avgCellHeightCssPx >= 2.5 && (params.zoom ?? 1) >= 2.0
+    const vtPixelUm = index.vt_raster?.pixel_um ?? 0
+    const wantVtCells = wantCells && (params.zoom ?? 1) >= 2.0 && (avgCellHeightCssPx >= 1.0 || (vtPixelUm > 0 && k < vtPixelUm * 0.25))
     if (hasVtOv && vtOv && wantVtCells && this.progCellVt && this.sizeTex) {
-      const visVtMetas = store.visibleChunksForNodes(vtOv.nodeIds, vx0, vy0, vx1, vy1)
-      const visVtCells = visVtMetas.reduce((acc, m) => acc + m.cellCount, 0)
-      if (visVtMetas.length > 0 && visVtCells <= 1_200_000) {
-        store.ensureVisibleChunks(visVtMetas, onDataReady)
+      const isVtDeepZoom = avgCellHeightCssPx >= 1.5 || (vtPixelUm > 0 && k < vtPixelUm * 0.12)
+      const vtRes = store.visibleChunksForNodesCapped(
+        vtOv.nodeIds,
+        vx0,
+        vy0,
+        vx1,
+        vy1,
+        isVtDeepZoom ? 800_000 : 450_000,
+        isVtDeepZoom ? 3_500 : 1_600,
+      )
+      if (vtRes && vtRes.metas.length > 0) {
+        const visVtMetas = vtRes.metas
         const decodedVt: DecodedChunkBlock[] = []
-        let missingVt = 0
+        const missingVtMetas: ChunkBlockMeta[] = []
         for (let i = 0; i < visVtMetas.length; i++) {
           const dec = store.getChunk(visVtMetas[i].key)
           if (dec && dec.attrs) decodedVt.push(dec)
-          else missingVt += 1
+          else missingVtMetas.push(visVtMetas[i])
         }
-        if (decodedVt.length > 0 && missingVt === 0) {
+        if (missingVtMetas.length > 0) {
+          if (deferChunkFetch) deferredAnyFetch = true
+          else store.ensureVisibleChunks(missingVtMetas, onDataReady)
+        }
+        if (decodedVt.length > 0 && missingVtMetas.length === 0) {
           vtCellsReady = true
           anyCellsDrawn = true
           const rawFocusCode =
@@ -1019,6 +1193,7 @@ export class CellPlacementRenderer {
     const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
 
     type RenderPassSpec = {
+      cacheKey: string
       nodeIds: number[]
       color: string
       opacity: number
@@ -1029,6 +1204,7 @@ export class CellPlacementRenderer {
     const passes: RenderPassSpec[] = []
     if (hasBg && backgroundOutline && !vtCellsReady) {
       passes.push({
+        cacheKey: '__bg__',
         nodeIds: backgroundOutline.nodeIds,
         color: backgroundOutline.color,
         opacity: backgroundOutline.opacity,
@@ -1044,6 +1220,7 @@ export class CellPlacementRenderer {
         ? Math.max(0.08, userOpacity * 0.22)
         : (layer.focused ? Math.min(0.96, userOpacity * 1.24) : userOpacity)
       passes.push({
+        cacheKey: `L:${layer.path}`,
         nodeIds: layer.nodeIds,
         color: layer.color,
         opacity,
@@ -1053,32 +1230,58 @@ export class CellPlacementRenderer {
       })
     }
 
-    for (const pass of passes) {
-      const [cr, cg, cb] = hexToRgbTuple(pass.color, [0.18, 0.5, 0.85])
-      const opacity = pass.opacity
+    const hasCellKinds = store.hasCellKinds
+    const kindMask = params.kindMask ?? 7
+    const isKindFiltered = hasCellKinds && (kindMask & 7) !== 7
+    const isDeepZoom = avgCellHeightCssPx >= 1.5 || l0TexelCssPx >= 10.0
+    let remFrameCells = isKindFiltered ? 900_000 : (isDeepZoom ? 800_000 : 450_000)
+    let remFrameChunks = isKindFiltered ? 3_500 : (isDeepZoom ? 4_000 : 2_000)
 
-      const hasCellKinds = store.hasCellKinds
-      const kindMask = params.kindMask ?? 7
-      const isKindFiltered = hasCellKinds && (kindMask & 7) !== 7
-
+    type PassChunkPlan = {
+      useCellChunks: boolean
+      decodedChunks: DecodedChunkBlock[]
+      missingChunks: ChunkBlockMeta[]
+    }
+    const passPlans: PassChunkPlan[] = new Array(passes.length)
+    // Allocate GPU cell/chunk budget in priority order: focused/top highlight layers first, background outline last
+    for (let pi = passes.length - 1; pi >= 0; pi--) {
+      const pass = passes[pi]
+      const isBgOutline = pass.isOutline && !pass.userOutline
+      const allowChunksForPass = isBgOutline
+        ? (isKindFiltered || (wantCells && (avgCellHeightCssPx >= 0.8 || l0TexelCssPx >= 2.2)))
+        : (isKindFiltered || (wantCells && (avgCellHeightCssPx >= 0.6 || l0TexelCssPx >= 1.8)))
+      const passMaxCells = isBgOutline
+        ? (isKindFiltered ? 500_000 : (isDeepZoom ? 360_000 : 180_000))
+        : (isKindFiltered ? 600_000 : (isDeepZoom ? 500_000 : 280_000))
+      const passMaxChunks = isBgOutline
+        ? (isKindFiltered ? 2_400 : (isDeepZoom ? 2_400 : 1_200))
+        : (isKindFiltered ? 2_400 : (isDeepZoom ? 3_000 : 1_200))
+      const decodedChunks: DecodedChunkBlock[] = []
+      const missingChunks: ChunkBlockMeta[] = []
       let useCellChunks = false
-      let decodedChunks: DecodedChunkBlock[] = []
-      let missingChunks: ChunkBlockMeta[] = []
-      // Keep full-chip outline on ultra-fast L0 coverage until genuinely zoomed into local rows,
-      // unless the user explicitly filtered by FF / LAT / STD cell kind.
-      const allowChunksForPass = pass.isOutline && !pass.userOutline
-        ? (isKindFiltered || (wantCells && avgCellHeightCssPx >= 2.2))
-        : (isKindFiltered || wantCells)
-      if (allowChunksForPass) {
-        const visMetas = store.visibleChunksForNodes(pass.nodeIds, vx0, vy0, vx1, vy1)
-        const withinBudget = (!pass.isOutline || pass.userOutline) || visMetas.reduce((acc, m) => acc + m.cellCount, 0) <= (isKindFiltered ? 600_000 : 120_000)
-        if (withinBudget) {
-          store.ensureVisibleChunks(visMetas, onDataReady)
+      if (allowChunksForPass && remFrameCells > 0 && remFrameChunks > 0) {
+        const res = store.visibleChunksForNodesCapped(
+          pass.nodeIds,
+          vx0,
+          vy0,
+          vx1,
+          vy1,
+          Math.min(passMaxCells, remFrameCells),
+          Math.min(passMaxChunks, remFrameChunks),
+        )
+        if (res) {
+          remFrameCells -= res.totalCells
+          remFrameChunks -= res.metas.length
+          const visMetas = res.metas
           for (let i = 0; i < visMetas.length; i++) {
             const m = visMetas[i]
             const dec = store.getChunk(m.key)
             if (dec) decodedChunks.push(dec)
             else missingChunks.push(m)
+          }
+          if (missingChunks.length > 0) {
+            if (deferChunkFetch) deferredAnyFetch = true
+            else store.ensureVisibleChunks(missingChunks, onDataReady)
           }
           // Hybrid per-chunk rendering: keep all already-decoded chunks crisp instead of dropping
           // the entire viewport back to coarse L0 coverage whenever edge chunks stream in.
@@ -1087,6 +1290,14 @@ export class CellPlacementRenderer {
           }
         }
       }
+      passPlans[pi] = { useCellChunks, decodedChunks, missingChunks }
+    }
+
+    for (let pi = 0; pi < passes.length; pi++) {
+      const pass = passes[pi]
+      const { useCellChunks, decodedChunks, missingChunks } = passPlans[pi]
+      const [cr, cg, cb] = hexToRgbTuple(pass.color, [0.18, 0.5, 0.85])
+      const opacity = pass.opacity
 
       // Pass 1: Accumulate exact unblurred occupancy into rawFbo
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.rawFbo)
@@ -1120,9 +1331,11 @@ export class CellPlacementRenderer {
           gl.bindVertexArray(null)
         }
         if (!isKindFiltered && missingChunks.length > 0) {
-          const missingNodeSet = new Set<number>()
-          for (let i = 0; i < missingChunks.length; i++) missingNodeSet.add(missingChunks[i].nodeId)
-          store.ensureCoverage(Array.from(missingNodeSet), onDataReady)
+          if (!store.allCoverageLoaded) {
+            const missingNodeSet = new Set<number>()
+            for (let i = 0; i < missingChunks.length; i++) missingNodeSet.add(missingChunks[i].nodeId)
+            store.ensureCoverage(Array.from(missingNodeSet), onCovReady)
+          }
           gl.useProgram(this.progCovAccum)
           gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
           gl.uniform1i(this.uCovAccum.covTex, 0)
@@ -1162,27 +1375,43 @@ export class CellPlacementRenderer {
           gl.bindVertexArray(null)
         }
       } else {
-        // L0 Coverage raster blocks (instant at zoom-out and while chunks stream in)
-        store.ensureCoverage(pass.nodeIds, onDataReady)
+        // L0 Coverage raster blocks (pre-composited into 1 GPU texture per multi-node pass -> 1 draw call/frame)
+        store.ensureCoverage(pass.nodeIds, onCovReady)
         gl.useProgram(this.progCovAccum)
         gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
         gl.uniform4f(this.uCovAccum.uvRect, 0, 0, 1, 1)
         gl.uniform1i(this.uCovAccum.covTex, 0)
         gl.bindVertexArray(this.emptyVao)
         gl.activeTexture(gl.TEXTURE0)
-        for (const nid of pass.nodeIds) {
-          const cov = store.getCoverage(nid)
-          if (!cov) continue
-          const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
-          const ry0 = dieY0Um + (cov.by / rh) * dieHUm
-          const rx1 = dieX0Um + ((cov.bx + cov.bw) / rw) * dieWUm
-          const ry1 = dieY0Um + ((cov.by + cov.bh) / rh) * dieHUm
-          if (rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1) continue
-          const tex = this.getOrUploadCoverage(gl, cov)
-          gl.bindTexture(gl.TEXTURE_2D, tex)
-          gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
-          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-          anyCoverageDrawn = true
+        if (pass.nodeIds.length === 1) {
+          const cov = store.getCoverage(pass.nodeIds[0])
+          if (cov) {
+            const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
+            const ry0 = dieY0Um + (cov.by / rh) * dieHUm
+            const rx1 = dieX0Um + ((cov.bx + cov.bw) / rw) * dieWUm
+            const ry1 = dieY0Um + ((cov.by + cov.bh) / rh) * dieHUm
+            if (!(rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1)) {
+              const tex = this.getOrUploadCoverage(gl, cov)
+              gl.bindTexture(gl.TEXTURE_2D, tex)
+              gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
+              gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+              anyCoverageDrawn = true
+            }
+          }
+        } else {
+          const comp = this.getOrBuildCompositeCoverage(gl, store, pass.cacheKey, pass.nodeIds)
+          if (comp) {
+            const rx0 = dieX0Um + (comp.bx / rw) * dieWUm
+            const ry0 = dieY0Um + (comp.by / rh) * dieHUm
+            const rx1 = dieX0Um + ((comp.bx + comp.bw) / rw) * dieWUm
+            const ry1 = dieY0Um + ((comp.by + comp.bh) / rh) * dieHUm
+            if (!(rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1)) {
+              gl.bindTexture(gl.TEXTURE_2D, comp.tex)
+              gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
+              gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+              anyCoverageDrawn = true
+            }
+          }
         }
         gl.bindVertexArray(null)
       }
@@ -1233,12 +1462,13 @@ export class CellPlacementRenderer {
       gl.uniform1f(this.uComposite.blurMix, passApplyBlur ? blurMix : 0.0)
       gl.uniform1f(this.uComposite.softEdge, pass.isOutline ? 0.0 : softEdge)
       gl.uniform1f(this.uComposite.outlineEdge, pass.userOutline ? 2.0 : (pass.isOutline ? 1.0 : 0.0))
+      gl.uniform1f(this.uComposite.rawGamma, rawGamma)
       gl.uniform2i(this.uComposite.maxCoord, fbW - 1, fbH - 1)
       gl.bindVertexArray(this.emptyVao)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.bindVertexArray(null)
 
-      // Pass 3: Crisp 1px borders around individual cells when zoomed in (avg height >= 4px)
+      // Pass 3: Crisp 1px borders around individual cells when zoomed in (avg height >= 3px)
       if (useCellChunks && (drawBorders || pass.userOutline) && decodedChunks.length > 0 && this.sizeTex) {
         gl.useProgram(this.progCellBorder)
         gl.activeTexture(gl.TEXTURE0)
@@ -1272,6 +1502,7 @@ export class CellPlacementRenderer {
       }
     }
 
+    if (deferredAnyFetch) params.onDeferredChunkFetch?.()
     if (anyCellsDrawn) return 'cells'
     if (anyCoverageDrawn) return 'coverage'
     return wantCells ? 'cells' : 'coverage'
@@ -1290,6 +1521,8 @@ export class CellPlacementRenderer {
     const ctx = this.ctx2d
     if (!ctx) return 'idle'
     const { width, height, vbX, vbY, k, layers, backgroundOutline, onDataReady } = params
+    const onCovReady = params.onCoverageDataReady ?? onDataReady
+    const deferChunkFetch = Boolean(params.deferChunkFetch)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
 
@@ -1305,34 +1538,40 @@ export class CellPlacementRenderer {
     const dieHUm = (dy1 - dy0) * invDbu
     const qUm = index.pos_quantum_dbu * invDbu
     const avgCellHeightCssPx = this.avgCellHeightUm * invK
+    const l0TexelCssPx = index.coverage.pixel_um * invK
     const { blurT, sigmaCssPx } = computeZoomBlur(
       avgCellHeightCssPx,
       params.zoom ?? 1,
       Math.min(width, height),
       params.blurStrength ?? 1.0,
     )
-    const drawBorders = avgCellHeightCssPx >= 4.0 && blurT === 0
+    const drawBorders = avgCellHeightCssPx >= 3.0 && blurT === 0
     const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.7).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
     let drawnCoverage = false
+    let deferredAnyFetch = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
     const vtOv = params.vtColorOverlay
     let vtCellsReady2d = false
-    const wantVtCells2d = wantCells && avgCellHeightCssPx >= 2.5 && (params.zoom ?? 1) >= 2.0
+    const vtPixelUm = index.vt_raster?.pixel_um ?? 0
+    const wantVtCells2d = wantCells && (params.zoom ?? 1) >= 2.0 && (avgCellHeightCssPx >= 1.0 || (vtPixelUm > 0 && k < vtPixelUm * 0.25))
     if (vtOv && vtOv.nodeIds.length > 0 && store.hasCellAttrs && wantVtCells2d) {
-      const visVtMetas = store.visibleChunksForNodes(vtOv.nodeIds, vx0, vy0, vx1, vy1)
-      const visVtCells = visVtMetas.reduce((acc, m) => acc + m.cellCount, 0)
-      if (visVtMetas.length > 0 && visVtCells <= 120_000) {
-        store.ensureVisibleChunks(visVtMetas, onDataReady)
+      const vtRes = store.visibleChunksForNodesCapped(vtOv.nodeIds, vx0, vy0, vx1, vy1, 120_000, 1_200)
+      if (vtRes && vtRes.metas.length > 0) {
+        const visVtMetas = vtRes.metas
         const decodedVt: DecodedChunkBlock[] = []
-        let missingVt = 0
+        const missingVtMetas: ChunkBlockMeta[] = []
         for (let i = 0; i < visVtMetas.length; i++) {
           const dec = store.getChunk(visVtMetas[i].key)
           if (dec && dec.attrs) decodedVt.push(dec)
-          else missingVt += 1
+          else missingVtMetas.push(visVtMetas[i])
         }
-        if (decodedVt.length > 0 && missingVt === 0) {
+        if (missingVtMetas.length > 0) {
+          if (deferChunkFetch) deferredAnyFetch = true
+          else store.ensureVisibleChunks(missingVtMetas, onDataReady)
+        }
+        if (decodedVt.length > 0 && missingVtMetas.length === 0) {
           vtCellsReady2d = true
           drawnCells = true
           const vtOp = Math.max(0.2, Math.min(1.0, vtOv.opacity ?? 0.92))
@@ -1409,7 +1648,7 @@ export class CellPlacementRenderer {
               const sh = Math.max(1, uh * invK)
               ctx.fillStyle = fill
               ctx.fillRect(sx, sy, sw, sh)
-              if (drawBorders && sh >= 4 && sw >= 3) {
+              if (drawBorders && sh >= 3 && sw >= 3) {
                 ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1))
               }
             }
@@ -1470,20 +1709,24 @@ export class CellPlacementRenderer {
       let useCells = false
       let decodedChunks: DecodedChunkBlock[] = []
       let missingChunks: ChunkBlockMeta[] = []
-      const allowCells = pass.isOutline
-        ? (isKindFiltered || (wantCells && avgCellHeightCssPx >= 2.2))
-        : (isKindFiltered || wantCells)
+      const isBgOutline = pass.isOutline && !pass.userOutline
+      const allowCells = isBgOutline
+        ? (isKindFiltered || (wantCells && (avgCellHeightCssPx >= 0.8 || l0TexelCssPx >= 2.2)))
+        : (isKindFiltered || (wantCells && (avgCellHeightCssPx >= 0.6 || l0TexelCssPx >= 1.8)))
       if (allowCells) {
-        const visMetas = store.visibleChunksForNodes(pass.nodeIds, vx0, vy0, vx1, vy1)
-        const visCount = visMetas.reduce((acc, m) => acc + m.cellCount, 0)
         const maxCells = pass.isOutline ? (isKindFiltered ? 60_000 : 30_000) : 50_000
-        if (visCount <= maxCells) {
-          store.ensureVisibleChunks(visMetas, onDataReady)
+        const res = store.visibleChunksForNodesCapped(pass.nodeIds, vx0, vy0, vx1, vy1, maxCells, 800)
+        if (res) {
+          const visMetas = res.metas
           for (let i = 0; i < visMetas.length; i++) {
             const m = visMetas[i]
             const dec = store.getChunk(m.key)
             if (dec) decodedChunks.push(dec)
             else missingChunks.push(m)
+          }
+          if (missingChunks.length > 0) {
+            if (deferChunkFetch) deferredAnyFetch = true
+            else store.ensureVisibleChunks(missingChunks, onDataReady)
           }
           if (missingChunks.length === 0 || decodedChunks.length > 0) {
             useCells = true
@@ -1532,9 +1775,11 @@ export class CellPlacementRenderer {
           ctx.filter = 'none'
         }
         if (!isKindFiltered && missingChunks.length > 0) {
-          const missingNodeSet = new Set<number>()
-          for (let i = 0; i < missingChunks.length; i++) missingNodeSet.add(missingChunks[i].nodeId)
-          store.ensureCoverage(Array.from(missingNodeSet), onDataReady)
+          if (!store.allCoverageLoaded) {
+            const missingNodeSet = new Set<number>()
+            for (let i = 0; i < missingChunks.length; i++) missingNodeSet.add(missingChunks[i].nodeId)
+            store.ensureCoverage(Array.from(missingNodeSet), onCovReady)
+          }
           const offByNode = new Map<number, HTMLCanvasElement | null>()
           ctx.filter = pass.isOutline ? 'none' : blurFilter
           for (let i = 0; i < missingChunks.length; i++) {
@@ -1578,7 +1823,7 @@ export class CellPlacementRenderer {
         }
       } else {
         ctx.filter = pass.isOutline ? 'none' : blurFilter
-        store.ensureCoverage(pass.nodeIds, onDataReady)
+        store.ensureCoverage(pass.nodeIds, onCovReady)
         for (const nid of pass.nodeIds) {
           const cov = store.getCoverage(nid)
           if (!cov) continue
@@ -1596,6 +1841,7 @@ export class CellPlacementRenderer {
         ctx.filter = 'none'
       }
     }
+    if (deferredAnyFetch) params.onDeferredChunkFetch?.()
     if (drawnCells) return 'cells'
     if (drawnCoverage) return 'coverage'
     return wantCells ? 'cells' : 'coverage'

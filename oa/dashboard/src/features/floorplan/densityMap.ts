@@ -33,7 +33,9 @@ import {
   type DrivePowerVerdict,
 } from './driveMapEngine'
 import {
+  computeHeatmapGridDims,
   computeMaskedRasterDims,
+  computePhysicalSatHalfPx,
   forEachMaskedDieRasterPixel,
   forEachUpsampledCoarsePixel,
   rasterizeMaskedDieToDataUrl,
@@ -1041,7 +1043,7 @@ interface PreparedVtSpatialField {
   cellPackStore: CellPackStore | null
   allCellNodeIds: number[]
   allCellNodeIdsLen: number
-  loadedCovCount: number
+  coverageRev: number
   loadedVtRasterCount: number
   metrics: FloorplanMetricsData | null | undefined
   splitLlpMatters: boolean
@@ -1123,15 +1125,6 @@ function acquireVtScratchSurface(outW: number, outH: number): {
   return { canvas: vtScratchCanvas, ctx: vtScratchCtx, img: vtScratchImg, u32: vtScratchU32 }
 }
 
-function countLoadedCoverages(cellPackStore: CellPackStore | null, allCellNodeIds: number[]): number {
-  if (!cellPackStore || allCellNodeIds.length === 0) return 0
-  let loaded = 0
-  for (let i = 0; i < allCellNodeIds.length; i++) {
-    if (cellPackStore.getCoverage(allCellNodeIds[i])) loaded += 1
-  }
-  return loaded
-}
-
 function getOrPrepareVtSpatialField(
   scene: FloorplanScene,
   cellPackStore: CellPackStore | null,
@@ -1139,7 +1132,7 @@ function getOrPrepareVtSpatialField(
   metrics: FloorplanMetricsData | null | undefined,
   splitLlp: boolean,
 ): PreparedVtSpatialField | null {
-  const loadedCovCount = countLoadedCoverages(cellPackStore, allCellNodeIds)
+  const coverageRev = cellPackStore?.coverageRev ?? 0
   const loadedVtRasterCount = cellPackStore?.loadedVtRasterCount ?? 0
   for (let i = 0; i < vtSpatialFieldCache.length; i++) {
     const entry = vtSpatialFieldCache[i]
@@ -1148,7 +1141,7 @@ function getOrPrepareVtSpatialField(
       && entry.cellPackStore === cellPackStore
       && entry.allCellNodeIds === allCellNodeIds
       && entry.allCellNodeIdsLen === allCellNodeIds.length
-      && entry.loadedCovCount === loadedCovCount
+      && entry.coverageRev === coverageRev
       && entry.loadedVtRasterCount === loadedVtRasterCount
       && entry.metrics === metrics
       && (!entry.splitLlpMatters || entry.splitLlpPref === splitLlp)
@@ -1165,12 +1158,7 @@ function getOrPrepareVtSpatialField(
   const dw = Math.max(1, x1 - x0)
   const dh = Math.max(1, y1 - y0)
 
-  const targetLong = 60
-  const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
-  const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
-  const binUmW = dw / cols
-  const binUmH = dh / rows
-  const totalBins = cols * rows
+  const { cols, rows, binUmW, binUmH, totalBins } = computeHeatmapGridDims(dw, dh)
 
   const g = scene.density_grid_size
   const expected = g > 0 ? g * g : 0
@@ -1309,7 +1297,7 @@ function getOrPrepareVtSpatialField(
       cellPackStore,
       allCellNodeIds,
       allCellNodeIdsLen: allCellNodeIds.length,
-      loadedCovCount,
+      coverageRev,
       loadedVtRasterCount,
       metrics,
       splitLlpMatters,
@@ -1837,8 +1825,9 @@ function getOrPrepareVtSpatialField(
         }
       }
 
-      const halfW = Math.max(1, Math.floor(((binUmW / pDieW) * rw) / 4))
-      const halfH = Math.max(1, Math.floor(((binUmH / pDieH) * rh) / 4))
+      const satHalf = computePhysicalSatHalfPx(pDieW, pDieH, rw, rh, 24)
+      const halfW = Math.min(2, satHalf.halfW)
+      const halfH = Math.min(2, satHalf.halfH)
       const { outW, outH } = computeMaskedRasterDims(rw, rh)
       return commitVtOccField('csv_hierarchy', csv.hasLlp, outW, outH, pushOcc => {
         forEachMaskedDieRasterPixel(
@@ -2128,12 +2117,7 @@ function computePpaSpatialMap(
   const [x0, y0, x1, y1] = scene.die_bbox
   const dw = Math.max(1, x1 - x0)
   const dh = Math.max(1, y1 - y0)
-  const targetLong = 60
-  const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
-  const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
-  const binUmW = dw / cols
-  const binUmH = dh / rows
-  const totalBins = cols * rows
+  const { cols, rows, binUmW, binUmH, totalBins } = computeHeatmapGridDims(dw, dh)
 
   // Build normalized path -> scalar value [0..1] lookup
   const exactMap = new Map<string, number>()
@@ -2196,6 +2180,18 @@ function computePpaSpatialMap(
   const valSum = new Float32Array(totalBins)
   const wSum = new Float32Array(totalBins)
 
+  // Optional high-res std-cell + macro raster buffers for crisp 1024px rendering (zero coarse-bin bleed on large chips)
+  let hiResPpa: {
+    rw: number
+    rh: number
+    pDieX0: number
+    pDieY0: number
+    pDieW: number
+    pDieH: number
+    valBuf: Float32Array
+    wBuf: Float32Array
+  } | null = null
+
   // 1. Project std-cell coverage rasters from cellPackStore (or scene.module_regions fallback)
   if (cellPackStore && allCellNodeIds.length > 0) {
     const idx = cellPackStore.index
@@ -2206,6 +2202,9 @@ function computePpaSpatialMap(
     const pDieY0 = dy0 * invDbu
     const pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
     const pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
+    const valBuf = new Float32Array(rw * rh)
+    const wBuf = new Float32Array(rw * rh)
+    let anyHiRes = false
     for (const nid of allCellNodeIds) {
       const entry = cellPackStore.treeById.get(nid)
       if (!entry) continue
@@ -2213,12 +2212,14 @@ function computePpaSpatialMap(
       if (score === null) continue
       const cov = cellPackStore.getCoverage(nid)
       if (!cov) continue
+      anyHiRes = true
       for (let py = 0; py < cov.bh; py++) {
         const gy = cov.by + py
         if (gy < 0 || gy >= rh) continue
         const wy = pDieY0 + ((gy + 0.5) / rh) * pDieH
         const by = Math.max(0, Math.min(rows - 1, Math.floor(((wy - y0) / dh) * rows)))
         const srcRow = py * cov.bw
+        const rRow = gy * rw
         const dstRow = by * cols
         for (let px = 0; px < cov.bw; px++) {
           const v = cov.data[srcRow + px]
@@ -2228,10 +2229,15 @@ function computePpaSpatialMap(
           const wx = pDieX0 + ((gx + 0.5) / rw) * pDieW
           const bx = Math.max(0, Math.min(cols - 1, Math.floor(((wx - x0) / dw) * cols)))
           const w = v / 255
+          valBuf[rRow + gx] += score * w
+          wBuf[rRow + gx] += w
           valSum[dstRow + bx] += score * w
           wSum[dstRow + bx] += w
         }
       }
+    }
+    if (anyHiRes) {
+      hiResPpa = { rw, rh, pDieX0, pDieY0, pDieW, pDieH, valBuf, wBuf }
     }
   } else {
     for (const mr of scene.module_regions || []) {
@@ -2248,19 +2254,35 @@ function computePpaSpatialMap(
     }
   }
 
-  // 2. Also project SRAM / Hard Macros onto bins so SRAM power/area contributors show up spatially!
+  // 2. Also project SRAM / Hard Macros onto bins & high-res raster so SRAM power/area contributors stay razor-sharp
   for (const m of scene.macros || []) {
     const score = lookup(m.inst_name) ?? lookup(m.hier_prefix || '')
     if (score === null) continue
+    const mw = m.orient === 'E' || m.orient === 'W' || m.orient === 'FE' || m.orient === 'FW' ? m.height : m.width
+    const mh = m.orient === 'E' || m.orient === 'W' || m.orient === 'FE' || m.orient === 'FW' ? m.width : m.height
     const bx0 = Math.max(0, Math.min(cols - 1, Math.floor(((m.llx - x0) / dw) * cols)))
-    const bx1 = Math.max(bx0, Math.min(cols - 1, Math.floor(((m.llx + m.width - x0) / dw) * cols)))
+    const bx1 = Math.max(bx0, Math.min(cols - 1, Math.floor(((m.llx + mw - x0) / dw) * cols)))
     const by0 = Math.max(0, Math.min(rows - 1, Math.floor(((m.lly - y0) / dh) * rows)))
-    const by1 = Math.max(by0, Math.min(rows - 1, Math.floor(((m.lly + m.height - y0) / dh) * rows)))
+    const by1 = Math.max(by0, Math.min(rows - 1, Math.floor(((m.lly + mh - y0) / dh) * rows)))
     for (let by = by0; by <= by1; by++) {
       const rOff = by * cols
       for (let bx = bx0; bx <= bx1; bx++) {
         valSum[rOff + bx] += score * 1.0
         wSum[rOff + bx] += 1.0
+      }
+    }
+    if (hiResPpa) {
+      const { rw, rh, pDieX0, pDieY0, pDieW, pDieH, valBuf, wBuf } = hiResPpa
+      const rx0 = Math.max(0, Math.min(rw - 1, Math.floor(((m.llx - pDieX0) / pDieW) * rw)))
+      const rx1 = Math.max(rx0, Math.min(rw - 1, Math.floor(((m.llx + mw - pDieX0) / pDieW) * rw)))
+      const ry0 = Math.max(0, Math.min(rh - 1, Math.floor(((m.lly - pDieY0) / pDieH) * rh)))
+      const ry1 = Math.max(ry0, Math.min(rh - 1, Math.floor(((m.lly + mh - pDieY0) / pDieH) * rh)))
+      for (let ry = ry0; ry <= ry1; ry++) {
+        const rOff = ry * rw
+        for (let rx = rx0; rx <= rx1; rx++) {
+          valBuf[rOff + rx] += score
+          wBuf[rOff + rx] += 1.0
+        }
       }
     }
   }
@@ -2285,15 +2307,41 @@ function computePpaSpatialMap(
   }
   if (!anyBin) return null
 
-  const dataUrl = rasterizeUpsampledCoarseToDataUrl(cols, rows, (_nx, _ny, _bx, _by, bi) => {
-    if (wSum[bi] <= 0) return null
-    const v = grid[bi]
-    const [r, g, b] = sampleColorRamp(v, meta.stops)
-    const alpha = mode === 'power_density'
-      ? Math.round(90 + v * 145)
-      : Math.round(70 + Math.abs(v - 0.5) * 2 * 165)
-    return [r, g, b, alpha]
-  })
+  let dataUrl: string | null = null
+  if (hiResPpa) {
+    const { rw, rh, pDieX0, pDieY0, pDieW, pDieH, valBuf, wBuf } = hiResPpa
+    const { outW, outH } = computeMaskedRasterDims(rw, rh)
+    const rgbTmp: [number, number, number] = [0, 0, 0]
+    dataUrl = renderRgbaCanvasToDataUrl(outW, outH, data => {
+      forEachMaskedDieRasterPixel(
+        { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: wBuf },
+        (byteOff, rx, ry, _nx, _ny, _wx, _wy, cov, cellCov) => {
+          const ri = ry * rw + rx
+          const v = Math.max(0, Math.min(1, valBuf[ri] / Math.max(1e-6, cov)))
+          sampleColorRampInto(v, meta.stops, rgbTmp)
+          const baseAlpha = mode === 'power_density'
+            ? (90 + v * 145)
+            : (70 + Math.abs(v - 0.5) * 2 * 165)
+          const alpha = Math.round(cellCov * baseAlpha)
+          if (alpha <= 0) return
+          data[byteOff] = rgbTmp[0]
+          data[byteOff + 1] = rgbTmp[1]
+          data[byteOff + 2] = rgbTmp[2]
+          data[byteOff + 3] = alpha
+        },
+      )
+    })
+  } else {
+    dataUrl = rasterizeUpsampledCoarseToDataUrl(cols, rows, (_nx, _ny, _bx, _by, bi) => {
+      if (wSum[bi] <= 0) return null
+      const v = grid[bi]
+      const [r, g, b] = sampleColorRamp(v, meta.stops)
+      const alpha = mode === 'power_density'
+        ? Math.round(90 + v * 145)
+        : Math.round(70 + Math.abs(v - 0.5) * 2 * 165)
+      return [r, g, b, alpha]
+    })
+  }
   if (!dataUrl) return null
   return {
     mode,
@@ -2364,16 +2412,11 @@ export function computeDensityMap(
   const dw = Math.max(1, x1 - x0)
   const dh = Math.max(1, y1 - y0)
 
-  // Aspect-ratio matched square measurement windows (~60 windows on longer axis, ~15-25µm)
-  const targetLong = 60
-  const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
-  const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
-  const binUmW = dw / cols
-  const binUmH = dh / rows
-  const totalBins = cols * rows
+  // Aspect-ratio matched measurement windows adapted to die size (~40-62 µm on large dies, 60 bins on small blocks)
+  const { cols, rows, binUmW, binUmH, totalBins } = computeHeatmapGridDims(dw, dh)
 
   // 1. Build exact physical std-cell utilization grid [0..1] for KPIs & hover readout
-  const cellUtil = new Float32Array(totalBins)
+  let cellUtil: Float32Array = new Float32Array(totalBins)
   let source: 'cell_pack' | 'density_grid' = 'density_grid'
 
   let rasterSum: Float32Array | null = null
@@ -2384,60 +2427,17 @@ export function computeDensityMap(
   let pDieW = dw
   let pDieH = dh
 
-  if (cellPackStore && allCellNodeIds.length > 0) {
-    const idx = cellPackStore.index
-    ;[rw, rh] = idx.coverage.raster
-    const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
-    const invDbu = 1 / idx.dbu
-    pDieX0 = dx0 * invDbu
-    pDieY0 = dy0 * invDbu
-    pDieW = Math.max(1e-6, (dx1 - dx0) * invDbu)
-    pDieH = Math.max(1e-6, (dy1 - dy0) * invDbu)
-
-    // Sum all disjoint node coverage rasters directly into a full-raster Float32 buffer (exact physical footprint!)
-    const buf = new Float32Array(rw * rh)
-    let anyCov = false
-    for (const nid of allCellNodeIds) {
-      const cov = cellPackStore.getCoverage(nid)
-      if (!cov) continue
-      anyCov = true
-      for (let py = 0; py < cov.bh; py++) {
-        const gy = cov.by + py
-        if (gy < 0 || gy >= rh) continue
-        const srcRow = py * cov.bw
-        const dstRow = gy * rw
-        for (let px = 0; px < cov.bw; px++) {
-          const gx = cov.bx + px
-          if (gx < 0 || gx >= rw) continue
-          const v = cov.data[srcRow + px]
-          if (v > 0) buf[dstRow + gx] += v / 255
-        }
-      }
-    }
-
-    if (anyCov) {
-      source = 'cell_pack'
-      rasterSum = buf
-      const binCounts = new Uint32Array(totalBins)
-      for (let ry = 0; ry < rh; ry++) {
-        const wy = pDieY0 + ((ry + 0.5) / rh) * pDieH
-        const by = Math.floor(((wy - y0) / dh) * rows)
-        if (by < 0 || by >= rows) continue
-        const rRow = ry * rw
-        const bRow = by * cols
-        for (let rx = 0; rx < rw; rx++) {
-          const wx = pDieX0 + ((rx + 0.5) / rw) * pDieW
-          const bx = Math.floor(((wx - x0) / dw) * cols)
-          if (bx < 0 || bx >= cols) continue
-          const bi = bRow + bx
-          cellUtil[bi] += Math.min(1.15, buf[rRow + rx])
-          binCounts[bi] += 1
-        }
-      }
-      for (let i = 0; i < totalBins; i++) {
-        if (binCounts[i] > 0) cellUtil[i] = Math.min(1.0, cellUtil[i] / binCounts[i])
-      }
-    }
+  const cachedRaster = buildRasterSum(cellPackStore, allCellNodeIds)
+  if (cachedRaster) {
+    source = 'cell_pack'
+    rasterSum = cachedRaster.buf
+    rw = cachedRaster.rw
+    rh = cachedRaster.rh
+    pDieX0 = cachedRaster.x0
+    pDieY0 = cachedRaster.y0
+    pDieW = cachedRaster.w
+    pDieH = cachedRaster.h
+    cellUtil = rasterToBins(cachedRaster, scene.die_bbox, cols, rows)
   }
 
   // Fallback to scene.density_grid when cell pack coverage is unavailable
@@ -2492,29 +2492,39 @@ export function computeDensityMap(
       }
     }
 
-    const winPxW = Math.max(3, Math.round((binUmW / pDieW) * rw))
-    const winPxH = Math.max(3, Math.round((binUmH / pDieH) * rh))
-    const halfW = Math.floor(winPxW / 2)
-    const halfH = Math.floor(winPxH / 2)
+    const { halfW, halfH } = computePhysicalSatHalfPx(pDieW, pDieH, rw, rh, 28)
+    const { outW, outH } = computeMaskedRasterDims(rw, rh)
+    const rgbTmp: [number, number, number] = [0, 0, 0]
 
-    dataUrl = rasterizeMaskedDieToDataUrl(
-      { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: rasterSum },
-      (rx, ry, _nx, _ny, _wx, _wy, _cov, cellCov) => {
-        const sy0 = Math.max(0, ry - halfH)
-        const sy1 = Math.min(rh - 1, ry + halfH)
-        const satRow0 = sy0 * satW
-        const satRow1 = (sy1 + 1) * satW
-        const winH = sy1 - sy0 + 1
-        const sx0 = Math.max(0, rx - halfW)
-        const sx1 = Math.min(rw - 1, rx + halfW)
-        const area = (sx1 - sx0 + 1) * winH
-        const sum = sat[satRow1 + sx1 + 1] - sat[satRow0 + sx1 + 1] - sat[satRow1 + sx0] + sat[satRow0 + sx0]
-        const localUtil = Math.min(1.0, sum / area)
-        const [r, g, b] = sampleColorRamp(localUtil, CELL_DENSITY_STOPS)
-        const alpha = Math.round(cellCov * (0.76 + 0.22 * Math.pow(localUtil, 0.55)) * 255)
-        return [r, g, b, alpha]
-      },
-    )
+    dataUrl = renderRgbaCanvasToDataUrl(outW, outH, data => {
+      forEachMaskedDieRasterPixel(
+        { dieX0: x0, dieY0: y0, dieW: dw, dieH: dh, pDieX0, pDieY0, pDieW, pDieH, rw, rh, maskBuf: rasterSum! },
+        (byteOff, rx, ry, _nx, _ny, _wx, _wy, cov, cellCov) => {
+          let localUtil: number
+          if (halfW === 0 && halfH === 0) {
+            localUtil = Math.min(1.0, cov)
+          } else {
+            const sy0 = Math.max(0, ry - halfH)
+            const sy1 = Math.min(rh - 1, ry + halfH)
+            const satRow0 = sy0 * satW
+            const satRow1 = (sy1 + 1) * satW
+            const winH = sy1 - sy0 + 1
+            const sx0 = Math.max(0, rx - halfW)
+            const sx1 = Math.min(rw - 1, rx + halfW)
+            const area = (sx1 - sx0 + 1) * winH
+            const sum = sat[satRow1 + sx1 + 1] - sat[satRow0 + sx1 + 1] - sat[satRow1 + sx0] + sat[satRow0 + sx0]
+            localUtil = Math.min(1.0, sum / area)
+          }
+          sampleColorRampInto(localUtil, CELL_DENSITY_STOPS, rgbTmp)
+          const alpha = Math.round(cellCov * (0.76 + 0.22 * Math.pow(localUtil, 0.55)) * 255)
+          if (alpha <= 0) return
+          data[byteOff] = rgbTmp[0]
+          data[byteOff + 1] = rgbTmp[1]
+          data[byteOff + 2] = rgbTmp[2]
+          data[byteOff + 3] = alpha
+        },
+      )
+    })
   } else if (hasCoarseGrid) {
     // Fallback without cell pack: smooth thermal interpolation strictly gated to non-empty density_grid cells
     const g = scene.density_grid_size
@@ -2693,11 +2703,37 @@ function mapDeltaToRgba(deltaFrac: number): [number, number, number, number] {
   return [r, g, b, a]
 }
 
+interface CachedRasterSum {
+  store: CellPackStore
+  covRev: number
+  nodeIdsRef: readonly number[]
+  nodeIdsLen: number
+  result: { buf: Float32Array; rw: number; rh: number; x0: number; y0: number; w: number; h: number } | null
+}
+
+const rasterSumCache: CachedRasterSum[] = []
+
 function buildRasterSum(
   store: CellPackStore | null,
   nodeIds: number[],
 ): { buf: Float32Array; rw: number; rh: number; x0: number; y0: number; w: number; h: number } | null {
   if (!store || !nodeIds.length) return null
+  const covRev = store.coverageRev
+  for (let i = 0; i < rasterSumCache.length; i++) {
+    const entry = rasterSumCache[i]
+    if (
+      entry.store === store
+      && entry.covRev === covRev
+      && entry.nodeIdsRef === nodeIds
+      && entry.nodeIdsLen === nodeIds.length
+    ) {
+      if (i > 0) {
+        rasterSumCache.splice(i, 1)
+        rasterSumCache.unshift(entry)
+      }
+      return entry.result
+    }
+  }
   const idx = store.index
   const [rw, rh] = idx.coverage.raster
   const [dx0, dy0, dx1, dy1] = idx.die_bbox_dbu
@@ -2721,16 +2757,20 @@ function buildRasterSum(
       }
     }
   }
-  if (!anyCov) return null
-  return {
-    buf,
-    rw,
-    rh,
-    x0: dx0 * invDbu,
-    y0: dy0 * invDbu,
-    w: Math.max(1e-6, (dx1 - dx0) * invDbu),
-    h: Math.max(1e-6, (dy1 - dy0) * invDbu),
-  }
+  const result = anyCov
+    ? {
+        buf,
+        rw,
+        rh,
+        x0: dx0 * invDbu,
+        y0: dy0 * invDbu,
+        w: Math.max(1e-6, (dx1 - dx0) * invDbu),
+        h: Math.max(1e-6, (dy1 - dy0) * invDbu),
+      }
+    : null
+  rasterSumCache.unshift({ store, covRev, nodeIdsRef: nodeIds, nodeIdsLen: nodeIds.length, result })
+  if (rasterSumCache.length > 3) rasterSumCache.length = 3
+  return result
 }
 
 function buildSat(buf: Float32Array, rw: number, rh: number): Float64Array {
@@ -2808,12 +2848,7 @@ export function computeDensityDeltaMap(
   const dw = Math.max(1, x1 - x0)
   const dh = Math.max(1, y1 - y0)
 
-  const targetLong = 60
-  const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
-  const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
-  const binUmW = dw / cols
-  const binUmH = dh / rows
-  const totalBins = cols * rows
+  const { cols, rows, binUmW, binUmH, totalBins } = computeHeatmapGridDims(dw, dh)
 
   const curR = buildRasterSum(cellPackStore, allCellNodeIds)
   const cmpR = buildRasterSum(compareCellPackStore, compareAllCellNodeIds)
@@ -2847,14 +2882,8 @@ export function computeDensityDeltaMap(
   if (usePack && curR && cmpR) {
     const satCur = buildSat(curR.buf, curR.rw, curR.rh)
     const satCmp = buildSat(cmpR.buf, cmpR.rw, cmpR.rh)
-    const winWCur = Math.max(3, Math.round((binUmW / curR.w) * curR.rw))
-    const winHCur = Math.max(3, Math.round((binUmH / curR.h) * curR.rh))
-    const halfWCur = Math.floor(winWCur / 2)
-    const halfHCur = Math.floor(winHCur / 2)
-    const winWCmp = Math.max(3, Math.round((binUmW / cmpR.w) * cmpR.rw))
-    const winHCmp = Math.max(3, Math.round((binUmH / cmpR.h) * cmpR.rh))
-    const halfWCmp = Math.floor(winWCmp / 2)
-    const halfHCmp = Math.floor(winHCmp / 2)
+    const { halfW: halfWCur, halfH: halfHCur } = computePhysicalSatHalfPx(curR.w, curR.h, curR.rw, curR.rh, 28)
+    const { halfW: halfWCmp, halfH: halfHCmp } = computePhysicalSatHalfPx(cmpR.w, cmpR.h, cmpR.rw, cmpR.rh, 28)
 
     const { outW, outH } = computeMaskedRasterDims(curR.rw, curR.rh)
     const invOutW = dw / outW

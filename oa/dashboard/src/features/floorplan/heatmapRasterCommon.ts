@@ -140,6 +140,45 @@ export function sampleCoarseBilinearChannels<T extends number[]>(
   return out
 }
 
+export function computeHeatmapGridDims(
+  dw: number,
+  dh: number,
+): { cols: number; rows: number; binUmW: number; binUmH: number; totalBins: number } {
+  const safeW = Math.max(1, dw)
+  const safeH = Math.max(1, dh)
+  const longUm = Math.max(safeW, safeH)
+  // Scale bin count with die size so large dies (5-10mm+) keep ~50 µm readout/KPI windows
+  // instead of collapsing to 167 µm coarse blocks, while small blocks (<= 2.4mm) keep 60 bins.
+  const targetLong = Math.max(60, Math.min(200, Math.round(longUm / 40)))
+  const cols = safeW >= safeH ? targetLong : Math.max(24, Math.round((safeW / safeH) * targetLong))
+  const rows = safeH > safeW ? targetLong : Math.max(24, Math.round((safeH / safeW) * targetLong))
+  return { cols, rows, binUmW: safeW / cols, binUmH: safeH / rows, totalBins: cols * rows }
+}
+
+/**
+ * Compute physical-scale SAT smoothing half-window (in L0 coverage raster pixels) so heatmaps
+ * measure a consistent ~12-28 µm local neighborhood on both small blocks and 10mm+ full dies
+ * instead of smearing across 150-300 µm macro channels on large chips.
+ */
+export function computePhysicalSatHalfPx(
+  dieWUm: number,
+  dieHUm: number,
+  rw: number,
+  rh: number,
+  maxWinUm = 28,
+): { halfW: number; halfH: number } {
+  const longUm = Math.max(1, dieWUm, dieHUm)
+  const targetWinUm = Math.max(12, Math.min(maxWinUm, longUm / 60))
+  const pixUmX = Math.max(0.1, dieWUm / Math.max(1, rw))
+  const pixUmY = Math.max(0.1, dieHUm / Math.max(1, rh))
+  const winPxW = Math.max(1, Math.round(targetWinUm / pixUmX))
+  const winPxH = Math.max(1, Math.round(targetWinUm / pixUmY))
+  return {
+    halfW: Math.floor(winPxW / 2),
+    halfH: Math.floor(winPxH / 2),
+  }
+}
+
 export function computeMaskedRasterDims(
   rw: number,
   rh: number,

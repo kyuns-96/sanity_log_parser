@@ -641,6 +641,27 @@ export function FloorplanSvgWorld({
     })
   }, [sandbox.effectiveMacros])
 
+  const unplacedTrayBounds = useMemo(() => {
+    const unplacedList = sandbox.effectiveMacros.filter(m => m.unplaced)
+    if (!unplacedList.length) return null
+    let ux0 = Infinity, uy0 = Infinity, ux1 = -Infinity, uy1 = -Infinity
+    for (const um of unplacedList) {
+      const [uow, uoh] = orientedSize(um.width, um.height, um.orient)
+      const [hl, hb, hr, ht] = um.halo_um
+      if (um.llx - hl < ux0) ux0 = um.llx - hl
+      if (um.lly - hb < uy0) uy0 = um.lly - hb
+      if (um.llx + uow + hr > ux1) ux1 = um.llx + uow + hr
+      if (um.lly + uoh + ht > uy1) uy1 = um.lly + uoh + ht
+    }
+    return { count: unplacedList.length, ux0, uy0, ux1, uy1 }
+  }, [sandbox.effectiveMacros])
+
+  const dieImageClipPath = scene.die_polygon && scene.die_polygon.length > 4 ? `url(#${uid}-die)` : undefined
+  const crispDensityRendering = view.zoom >= 2.5 ? 'pixelated' : 'auto'
+  const crispRoutingRendering = routingHeatmapResult && (dw / Math.max(1, routingHeatmapResult.cols)) / Math.max(1e-6, k) >= 2.5
+    ? 'pixelated'
+    : 'auto'
+
   return (
     <svg
           ref={svgRef}
@@ -730,9 +751,9 @@ export function FloorplanSvgWorld({
               width={dw}
               height={dh}
               preserveAspectRatio="none"
-              clipPath={`url(#${uid}-die)`}
+              clipPath={dieImageClipPath}
               pointerEvents="none"
-              style={{ imageRendering: 'auto' }}
+              style={{ imageRendering: crispDensityRendering }}
             />
           )}
           {routingHeatmapResult && (
@@ -743,9 +764,9 @@ export function FloorplanSvgWorld({
               width={dw}
               height={dh}
               preserveAspectRatio="none"
-              clipPath={`url(#${uid}-die)`}
+              clipPath={dieImageClipPath}
               pointerEvents="none"
-              style={{ imageRendering: view.zoom >= 4 ? 'pixelated' : 'auto' }}
+              style={{ imageRendering: crispRoutingRendering }}
             />
           )}
           {densityDeltaResult && (
@@ -756,9 +777,9 @@ export function FloorplanSvgWorld({
               width={dw}
               height={dh}
               preserveAspectRatio="none"
-              clipPath={`url(#${uid}-die)`}
+              clipPath={dieImageClipPath}
               pointerEvents="none"
-              style={{ imageRendering: 'auto' }}
+              style={{ imageRendering: crispDensityRendering }}
             />
           )}
           <rect x={vbX} y={vbY} width={vbW} height={vbH} fill={`url(#${uid}-grid-minor)`} pointerEvents="none" />
@@ -927,6 +948,8 @@ export function FloorplanSvgWorld({
 
           {/* Previous FP_VER outlines */}
           {compareScene && layers.diffOverlay && compareScene.macros.map(pm => {
+            const [ow, oh] = orientedSize(pm.width, pm.height, pm.orient)
+            if (pm.llx + ow < vbX || pm.llx > vbX + vbW || -(pm.lly) < vbY || -(pm.lly + oh) > vbY + vbH) return null
             if (pm.polygon && pm.polygon.length >= 3) {
               const pts = macroWorldPolygon(pm).map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
               return (
@@ -940,7 +963,6 @@ export function FloorplanSvgWorld({
                 />
               )
             }
-            const [ow, oh] = orientedSize(pm.width, pm.height, pm.orient)
             return (
               <rect
                 key={`prev-${pm.inst_name}`}
@@ -957,18 +979,8 @@ export function FloorplanSvgWorld({
           })}
 
           {/* Unplaced staging tray backdrop (outside die outline) */}
-          {(() => {
-            const unplacedList = sandbox.effectiveMacros.filter(m => m.unplaced)
-            if (!unplacedList.length) return null
-            let ux0 = Infinity, uy0 = Infinity, ux1 = -Infinity, uy1 = -Infinity
-            for (const um of unplacedList) {
-              const [uow, uoh] = orientedSize(um.width, um.height, um.orient)
-              const [hl, hb, hr, ht] = um.halo_um
-              if (um.llx - hl < ux0) ux0 = um.llx - hl
-              if (um.lly - hb < uy0) uy0 = um.lly - hb
-              if (um.llx + uow + hr > ux1) ux1 = um.llx + uow + hr
-              if (um.lly + uoh + ht > uy1) uy1 = um.lly + uoh + ht
-            }
+          {unplacedTrayBounds && (() => {
+            const { count, ux0, uy0, ux1, uy1 } = unplacedTrayBounds
             const padUm = Math.max(8, px(12))
             const tx = ux0 - padUm
             const ty = -(uy1 + padUm)
@@ -995,7 +1007,7 @@ export function FloorplanSvgWorld({
                     fontSize={11}
                     fontWeight={600}
                   >
-                    UNPLACED TRAY ({unplacedList.length})
+                    UNPLACED TRAY ({count})
                   </text>
                 </g>
               </g>

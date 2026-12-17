@@ -23,6 +23,8 @@ import type { FloorplanMetricsData, FloorplanPpaContext, FloorplanScene } from '
 import type { CellPackStore } from './cellPack'
 import type { ComputedDensityMap } from './densityMap'
 import {
+  computeHeatmapGridDims,
+  computePhysicalSatHalfPx,
   rasterizeMaskedDieToDataUrl,
   rasterizeUpsampledCoarseToDataUrl,
   sampleCoarseBilinear,
@@ -1008,30 +1010,54 @@ function shortModuleName(path: string): string {
   return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`
 }
 
-function isPointInsideAnyMacro(scene: FloorplanScene, xUm: number, yUm: number): boolean {
+function buildMacroBinMask(
+  scene: FloorplanScene,
+  dieBbox: [number, number, number, number],
+  cols: number,
+  rows: number,
+  binUmW: number,
+  binUmH: number,
+): Uint8Array {
+  const mask = new Uint8Array(cols * rows)
+  const [x0, y0] = dieBbox
+  const invBinW = 1 / Math.max(1e-6, binUmW)
+  const invBinH = 1 / Math.max(1e-6, binUmH)
   for (const m of scene.macros || []) {
     const w = m.orient === 'E' || m.orient === 'W' || m.orient === 'FE' || m.orient === 'FW' ? m.height : m.width
     const h = m.orient === 'E' || m.orient === 'W' || m.orient === 'FE' || m.orient === 'FW' ? m.width : m.height
-    if (xUm >= m.llx && xUm <= m.llx + w && yUm >= m.lly && yUm <= m.lly + h) {
-      if (m.polygon && m.polygon.length >= 3) {
-        // Ray-casting point-in-polygon in local macro coordinates
-        const lx = xUm - m.llx
-        const ly = yUm - m.lly
+    const bx0 = Math.max(0, Math.min(cols - 1, Math.floor((m.llx - x0) * invBinW)))
+    const bx1 = Math.max(bx0, Math.min(cols - 1, Math.floor((m.llx + w - x0) * invBinW)))
+    const by0 = Math.max(0, Math.min(rows - 1, Math.floor((m.lly - y0) * invBinH)))
+    const by1 = Math.max(by0, Math.min(rows - 1, Math.floor((m.lly + h - y0) * invBinH)))
+    const hasPoly = Boolean(m.polygon && m.polygon.length >= 3)
+    for (let by = by0; by <= by1; by++) {
+      const cy = y0 + (by + 0.5) * binUmH
+      if (cy < m.lly || cy > m.lly + h) continue
+      const rowOff = by * cols
+      for (let bx = bx0; bx <= bx1; bx++) {
+        if (mask[rowOff + bx]) continue
+        const cx = x0 + (bx + 0.5) * binUmW
+        if (cx < m.llx || cx > m.llx + w) continue
+        if (!hasPoly) {
+          mask[rowOff + bx] = 1
+          continue
+        }
+        const poly = m.polygon!
+        const lx = cx - m.llx
+        const ly = cy - m.lly
         let inside = false
-        for (let i = 0, j = m.polygon.length - 1; i < m.polygon.length; j = i++) {
-          const xi = m.polygon[i][0], yi = m.polygon[i][1]
-          const xj = m.polygon[j][0], yj = m.polygon[j][1]
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const xi = poly[i][0], yi = poly[i][1]
+          const xj = poly[j][0], yj = poly[j][1]
           if (((yi > ly) !== (yj > ly)) && (lx < ((xj - xi) * (ly - yi)) / (yj - yi + 1e-12) + xi)) {
             inside = !inside
           }
         }
-        if (inside) return true
-      } else {
-        return true
+        if (inside) mask[rowOff + bx] = 1
       }
     }
   }
-  return false
+  return mask
 }
 
 function parsePositiveNum(raw: unknown): number | null {
@@ -1096,13 +1122,14 @@ function extractDriveHotspots(params: {
     moduleIndexGrid, modulePaths, moduleBinsByPath, modulePowerByPath,
   } = params
   const [x0, y0] = dieBbox
+  const macroMask = buildMacroBinMask(scene, dieBbox, cols, rows, binUmW, binUmH)
   const candidates: { bi: number; bx: number; by: number; score: number }[] = []
 
   for (let by = 0; by < rows; by++) {
     const rowOff = by * cols
-    const cy = y0 + (by + 0.5) * binUmH
     for (let bx = 0; bx < cols; bx++) {
       const bi = rowOff + bx
+      if (macroMask[bi]) continue
       const util = utilBins ? utilBins[bi] : 1
       // In default power-load mode, ignore sparse empty channels so 2 stray buffers never trigger false alarms
       if (focusBucket === 'all' && utilBins && util < 0.14) continue
@@ -1111,8 +1138,6 @@ function extractDriveHotspots(params: {
       const mv = d1d3Bins[bi]
       const hv = d4PlusBins[bi]
       if (sv + mv + hv < 0.02) continue
-      const cx = x0 + (bx + 0.5) * binUmW
-      if (isPointInsideAnyMacro(scene, cx, cy)) continue
 
       let score = 0
       if (focusBucket === 'all') {
@@ -1749,12 +1774,7 @@ export function computeDriveStrengthMap(
   const dw = Math.max(1, x1 - x0)
   const dh = Math.max(1, y1 - y0)
 
-  const targetLong = 60
-  const cols = dw >= dh ? targetLong : Math.max(24, Math.round((dw / dh) * targetLong))
-  const rows = dh > dw ? targetLong : Math.max(24, Math.round((dh / dw) * targetLong))
-  const binUmW = dw / cols
-  const binUmH = dh / rows
-  const totalBins = cols * rows
+  const { cols, rows, binUmW, binUmH, totalBins } = computeHeatmapGridDims(dw, dh)
 
   const g = scene.density_grid_size
   const expected = g > 0 ? g * g : 0
@@ -2026,11 +2046,12 @@ export function computeDriveStrengthMap(
             satX[curRow + rx + 1] = satX[prevRow + rx + 1] + aX
           }
         }
+        const satHalf = computePhysicalSatHalfPx(pDieW, pDieH, rw, rh, 24)
         csvHighRes = {
           rw, rh, pDieX0, pDieY0, pDieW, pDieH,
           totBuf, satW, satTot, satS, satM, satH, satD8, satX,
-          halfW: Math.max(1, Math.floor(((binUmW / pDieW) * rw) / 4)),
-          halfH: Math.max(1, Math.floor(((binUmH / pDieH) * rh) / 4)),
+          halfW: Math.min(2, satHalf.halfW),
+          halfH: Math.min(2, satHalf.halfH),
         }
       }
     }
