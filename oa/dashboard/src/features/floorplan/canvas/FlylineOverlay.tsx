@@ -57,6 +57,7 @@ function drawEndpointMarker(
   kind: string,
   color: string,
   radius: number,
+  haloColor?: string,
 ) {
   ctx.fillStyle = color
   ctx.beginPath()
@@ -75,6 +76,11 @@ function drawEndpointMarker(
     ctx.closePath()
   } else {
     ctx.arc(x, y, Math.max(1.8, radius * 0.75), 0, Math.PI * 2)
+  }
+  if (haloColor) {
+    ctx.strokeStyle = haloColor
+    ctx.lineWidth = 2
+    ctx.stroke()
   }
   ctx.fill()
 }
@@ -123,11 +129,12 @@ export function FlylineOverlay({
     const toSx = (xUm: number) => (xUm - vbX) * invK
     const toSy = (yUm: number) => (-yUm - vbY) * invK
 
-    const faninStroke = isDarkTheme ? 'rgba(56, 189, 248, 0.72)' : 'rgba(2, 132, 199, 0.78)'
+    const faninStroke = isDarkTheme ? 'rgba(56, 189, 248, 0.74)' : 'rgba(2, 132, 199, 0.80)'
     const faninSolid = isDarkTheme ? '#38bdf8' : '#0284c7'
-    const fanoutStroke = isDarkTheme ? 'rgba(251, 146, 60, 0.76)' : 'rgba(234, 88, 12, 0.80)'
+    const fanoutStroke = isDarkTheme ? 'rgba(251, 146, 60, 0.78)' : 'rgba(234, 88, 12, 0.82)'
     const fanoutSolid = isDarkTheme ? '#fb923c' : '#ea580c'
-    const hoverStroke = isDarkTheme ? '#fde047' : '#eab308'
+    const hoverStroke = isDarkTheme ? '#fde047' : '#d97706'
+    const hoverHalo = isDarkTheme ? 'rgba(15, 23, 42, 0.84)' : 'rgba(255, 255, 255, 0.92)'
 
     ctx.lineCap = 'round'
 
@@ -201,7 +208,9 @@ export function FlylineOverlay({
     const lineCount = lines.length
     if (lineCount === 0) return
 
-    const baseAlpha = lineCount > 400 ? 0.45 : lineCount > 150 ? 0.62 : 0.82
+    const baseAlpha = isDarkTheme
+      ? (lineCount > 400 ? 0.45 : lineCount > 150 ? 0.62 : 0.82)
+      : (lineCount > 400 ? 0.52 : lineCount > 150 ? 0.68 : 0.86)
     const baseWidth = lineCount > 400 ? 0.9 : lineCount > 150 ? 1.15 : 1.5
     const drawArrows = lineCount <= 260
 
@@ -276,6 +285,12 @@ export function FlylineOverlay({
       const x1 = toSx(dxUm)
       const y1 = toSy(dyUm)
 
+      ctx.strokeStyle = hoverHalo
+      ctx.lineWidth = 5.5
+      ctx.beginPath()
+      ctx.moveTo(x0, y0)
+      ctx.lineTo(x1, y1)
+      ctx.stroke()
       ctx.strokeStyle = hoverStroke
       ctx.lineWidth = 3
       ctx.beginPath()
@@ -284,8 +299,8 @@ export function FlylineOverlay({
       ctx.stroke()
       ctx.fillStyle = hoverStroke
       drawArrowHead(ctx, x0, y0, x1, y1, 8)
-      drawEndpointMarker(ctx, x0, y0, ln.src_kind, hoverStroke, 4.5)
-      drawEndpointMarker(ctx, x1, y1, ln.dst_kind, hoverStroke, 4.5)
+      drawEndpointMarker(ctx, x0, y0, ln.src_kind, hoverStroke, 4.5, hoverHalo)
+      drawEndpointMarker(ctx, x1, y1, ln.dst_kind, hoverStroke, 4.5, hoverHalo)
     }
   }, [enabled, data, bundleByModule, hoverIndex, macroTransforms, width, height, vbX, vbY, k, isDarkTheme])
 
