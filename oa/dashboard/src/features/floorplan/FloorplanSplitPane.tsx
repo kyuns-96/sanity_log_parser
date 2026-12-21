@@ -9,7 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { Cable, Columns2, GitBranch, LayoutGrid, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
-import type { AtlasProject } from '@/features/atlas/atlasContext'
+import { formatProjectOptionLabel, useAtlas, type AtlasProject } from '@/features/atlas/atlasContext'
 import {
   FloorplanCanvas,
   type CanvasCameraSnapshot,
@@ -257,6 +257,7 @@ export function SplitPaneHeader({
   onClose,
   onContextMenu,
 }: SplitPaneHeaderProps) {
+  const atlas = useAtlas()
   const project = projects.find(p => p.id === projectId)
   const blocks = project?.blocks || []
   const versionGroups = useMemo(
@@ -306,7 +307,7 @@ export function SplitPaneHeader({
         >
           <option value="">프로젝트</option>
           {projects.map(p => (
-            <option key={p.id} value={p.id}>{p.name}</option>
+            <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, atlas?.projectPreferences)}</option>
           ))}
         </select>
 
@@ -689,6 +690,7 @@ export function SecondarySplitPane({
   const [inspectorTab, setInspectorTab] = useState<Exclude<InspectorTab, 'review'>>(initialSource.initialViewMode === 'cts_tree' ? 'cts' : 'layout')
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
 
+  const atlas = useAtlas()
   const project = projects.find(p => p.id === projectId)
   const areaProjectId = project?.area_id || ''
   const blocks = project?.blocks || []

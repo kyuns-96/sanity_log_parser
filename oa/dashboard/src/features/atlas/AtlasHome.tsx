@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Boxes, Check, CheckCircle2, ChevronRight, Clock3, FolderPlus, KeyRound, Link2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { ArrowRight, Boxes, Check, CheckCircle2, ChevronRight, Clock3, FolderPlus, KeyRound, Link2, Pencil, Pin, Plus, RefreshCw, ShieldCheck, Star, Trash2 } from 'lucide-react'
 import { useAtlas } from './atlasContext'
 import type { AtlasBlock, AtlasProject, AtlasVersion, UnboundArea } from './atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
@@ -111,8 +111,25 @@ export default function AtlasHome() {
     [homeProjects, myAccess],
   )
 
+  const favoriteIdSet = useMemo(
+    () => new Set(atlas.favoriteProjectIds),
+    [atlas.favoriteProjectIds],
+  )
+
+  const favoriteCount = useMemo(
+    () => homeProjects.filter(project => accessibleProjectIds.has(project.id) && favoriteIdSet.has(project.id)).length,
+    [homeProjects, accessibleProjectIds, favoriteIdSet],
+  )
+
+  useEffect(() => {
+    if (projectFilter === 'favorites' && favoriteCount === 0) setProjectFilter('all')
+  }, [projectFilter, favoriteCount])
+
   const filteredProjects = useMemo(() => {
     const list = homeProjects
+    if (projectFilter === 'favorites') {
+      return list.filter(project => accessibleProjectIds.has(project.id) && favoriteIdSet.has(project.id))
+    }
     if (!accessEnabled || projectFilter === 'all') return list
     return list.filter(project => {
       const status = accessState.byProjectId.get(project.id)?.status
@@ -121,7 +138,54 @@ export default function AtlasHome() {
       if (projectFilter === 'requestable') return status === 'read_only' || status === 'rejected'
       return true
     })
-  }, [homeProjects, accessEnabled, projectFilter, accessState.byProjectId])
+  }, [homeProjects, accessEnabled, projectFilter, accessState.byProjectId, accessibleProjectIds, favoriteIdSet])
+
+  const favoriteFilteredCount = useMemo(
+    () => filteredProjects.filter(project => accessibleProjectIds.has(project.id) && favoriteIdSet.has(project.id)).length,
+    [filteredProjects, accessibleProjectIds, favoriteIdSet],
+  )
+  const showGroupLabels = projectFilter !== 'favorites'
+    && favoriteFilteredCount > 0
+    && favoriteFilteredCount < filteredProjects.length
+
+  async function handleToggleFavorite(project: AtlasProject) {
+    setError(''); setNotice('')
+    try {
+      const hadDefault = Boolean(atlas.defaultProjectId)
+      const wasDefault = atlas.defaultProjectId === project.id
+      const result = await atlas.toggleFavoriteProject(project.id)
+      if (result.starred) {
+        setNotice(
+          result.isDefault && !hadDefault
+            ? `‘${project.name}’ 프로젝트를 관심 및 기본 진입 프로젝트로 지정했습니다.`
+            : `‘${project.name}’ 프로젝트를 관심 프로젝트에 추가했습니다.`,
+        )
+      } else {
+        setNotice(
+          wasDefault
+            ? `‘${project.name}’ 프로젝트를 관심 및 기본 진입 프로젝트에서 해제했습니다.`
+            : `‘${project.name}’ 프로젝트를 관심 프로젝트에서 해제했습니다.`,
+        )
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '관심 프로젝트 설정을 저장하지 못했습니다.')
+    }
+  }
+
+  async function handleToggleDefaultFocus(project: AtlasProject) {
+    setError(''); setNotice('')
+    const clearing = atlas.defaultProjectId === project.id
+    try {
+      await atlas.setDefaultFocusProject(clearing ? null : project.id)
+      setNotice(
+        clearing
+          ? `‘${project.name}’ 프로젝트의 기본 진입 지정을 해제했습니다. 관심 프로젝트는 유지됩니다.`
+          : `‘${project.name}’ 프로젝트를 기본 진입 프로젝트로 지정했습니다.`,
+      )
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '기본 진입 프로젝트 설정을 저장하지 못했습니다.')
+    }
+  }
 
   const selectedProjectEntry = atlas.project ? accessState.byProjectId.get(atlas.project.id) : undefined
 
@@ -208,6 +272,11 @@ export default function AtlasHome() {
         <ol>
           <li className={atlas.project ? undefined : 'is-empty'}>
             {atlas.project?.name || '프로젝트 선택 전'}
+            {atlas.project && atlas.defaultProjectId === atlas.project.id && (
+              <span className="atlas-focus-badge" title="로그인·화면 진입 시 자동으로 열리는 기본 프로젝트">
+                <Pin size={11} aria-hidden="true" />기본 진입
+              </span>
+            )}
             {atlas.project && <span className={`atlas-status-badge ${selectedProjectStatus === 'completed' ? 'is-completed' : ''}`}>{selectedProjectStatus === 'completed' ? '완료' : '진행 중'}</span>}
             {atlas.project && accessEnabled && selectedProjectEntry && (
               selectedProjectEntry.status === 'member'
@@ -252,91 +321,154 @@ export default function AtlasHome() {
             </div>
           )}
         </header>
-        {accessEnabled && homeProjects.length > 0 && (
-          <div className="atlas-picker-filter" role="group" aria-label="프로젝트 권한 필터">
+        {(accessEnabled || favoriteCount > 0) && homeProjects.length > 0 && (
+          <div className="atlas-picker-filter" role="group" aria-label="프로젝트 필터">
             <button type="button" aria-pressed={projectFilter === 'all'} onClick={() => setProjectFilter('all')}>
-              전체 <span>{accessState.counts.total}</span>
+              전체 <span>{homeProjects.length}</span>
             </button>
-            <button type="button" aria-pressed={projectFilter === 'member'} onClick={() => setProjectFilter('member')}>
-              접근 가능 <span>{accessState.counts.member}</span>
-            </button>
-            <button type="button" aria-pressed={projectFilter === 'requestable'} onClick={() => setProjectFilter('requestable')}>
-              신청 가능 <span>{accessState.counts.requestable}</span>
-            </button>
-            {accessState.counts.pending > 0 && (
-              <button type="button" aria-pressed={projectFilter === 'pending'} onClick={() => setProjectFilter('pending')}>
-                승인 대기 <span>{accessState.counts.pending}</span>
+            {favoriteCount > 0 && (
+              <button type="button" aria-pressed={projectFilter === 'favorites'} onClick={() => setProjectFilter('favorites')}>
+                <Star size={12} fill="currentColor" aria-hidden="true" className="atlas-filter-star" />관심 <span>{favoriteCount}</span>
               </button>
+            )}
+            {accessEnabled && (
+              <>
+                <button type="button" aria-pressed={projectFilter === 'member'} onClick={() => setProjectFilter('member')}>
+                  접근 가능 <span>{accessState.counts.member}</span>
+                </button>
+                <button type="button" aria-pressed={projectFilter === 'requestable'} onClick={() => setProjectFilter('requestable')}>
+                  신청 가능 <span>{accessState.counts.requestable}</span>
+                </button>
+                {accessState.counts.pending > 0 && (
+                  <button type="button" aria-pressed={projectFilter === 'pending'} onClick={() => setProjectFilter('pending')}>
+                    승인 대기 <span>{accessState.counts.pending}</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         )}
-        {atlas.loading && !catalog ? <p className="atlas-picker-empty" role="status">불러오는 중…</p> : !catalog ? <p className="atlas-picker-empty">프로젝트를 조회할 수 없습니다. 연결 상태를 확인하고 새로고침하세요.</p> : !homeProjects.length ? <p className="atlas-picker-empty">등록된 프로젝트가 없습니다. {catalog.can_manage_catalog ? '프로젝트를 등록하세요.' : '관리자에게 프로젝트 등록을 요청하세요.'}</p> : !filteredProjects.length ? <div className="atlas-picker-empty"><p>선택한 권한 조건에 해당하는 프로젝트가 없습니다.</p><button type="button" className="atlas-text-link" onClick={() => setProjectFilter('all')}>전체 프로젝트 보기</button></div> : <ul>{filteredProjects.map(project => {
+        {atlas.loading && !catalog ? <p className="atlas-picker-empty" role="status">불러오는 중…</p> : !catalog ? <p className="atlas-picker-empty">프로젝트를 조회할 수 없습니다. 연결 상태를 확인하고 새로고침하세요.</p> : !homeProjects.length ? <p className="atlas-picker-empty">등록된 프로젝트가 없습니다. {catalog.can_manage_catalog ? '프로젝트를 등록하세요.' : '관리자에게 프로젝트 등록을 요청하세요.'}</p> : !filteredProjects.length ? <div className="atlas-picker-empty"><p>선택한 조건에 해당하는 프로젝트가 없습니다.</p><button type="button" className="atlas-text-link" onClick={() => setProjectFilter('all')}>전체 프로젝트 보기</button></div> : <ul>{filteredProjects.map((project, index) => {
           const entry = accessState.byProjectId.get(project.id)
           const hasAccess = !accessEnabled || accessibleProjectIds.has(project.id)
           const selected = hasAccess && atlas.scope.projectId === project.id
-          if (!accessEnabled) {
-            return <li key={project.id}><button type="button" className="atlas-picker-item" aria-pressed={selected} onClick={() => select({ projectId: project.id, blockId: '', versionId: '' })}>
-              <Boxes size={18} /><span className="atlas-picker-text"><strong>{project.name}</strong>{project.description && <small>{project.description}</small>}<small>{project.process && `공정 ${project.process} · `}블록 {project.blocks.length} · 버전 {project.blocks.reduce((count, block) => count + block.versions.length, 0)}</small></span>{project.hidden && <em className="is-completed">숨김</em>}{project.status === 'completed' && <em className="is-completed">완료</em>}<em>{project.can_write ? '읽기 · 쓰기' : '읽기'}</em><ChevronRight size={16} />
-            </button></li>
-          }
-          return <li key={project.id}><div className={`atlas-picker-row${selected ? ' is-selected' : ''}`}>
-            <button
-              type="button"
-              className="atlas-picker-item"
-              aria-pressed={selected}
-              onClick={() => {
-                if (hasAccess) select({ projectId: project.id, blockId: '', versionId: '' })
-                else if (entry?.status === 'pending') setHistoryDialog({ initialTab: 'requests' })
-                else setRequestDialog({ initialProjectId: project.id })
-              }}
-            >
-              <Boxes size={18} />
-              <span className="atlas-picker-text">
-                <strong>{project.name}</strong>
-                {project.description && <small>{project.description}</small>}
-                {hasAccess
-                  ? <small>{project.process && `공정 ${project.process} · `}블록 {project.blocks.length} · 버전 {project.blocks.reduce((count, block) => count + block.versions.length, 0)}</small>
-                  : <small>프로젝트 멤버 권한 승인 후 설계 자료를 조회할 수 있습니다.</small>}
-              </span>
-              {project.hidden && <em className="is-completed">숨김</em>}
-              {hasAccess && project.status === 'completed' && <em className="is-completed">완료</em>}
-              {entry?.status === 'member' && <em className="is-perm-member"><ShieldCheck size={11} aria-hidden="true" />접근 · 수정</em>}
-              {entry?.status === 'rejected' && <em className="is-perm-rejected" title={entry.latestRejected?.decision_reason || undefined}>거절됨</em>}
-              <ChevronRight size={16} />
-            </button>
-            {entry && entry.status !== 'member' && (
-              entry.status === 'pending' ? (
+          const isFavorite = hasAccess && favoriteIdSet.has(project.id)
+          const isDefault = hasAccess && atlas.defaultProjectId === project.id
+          const showFavHeader = showGroupLabels && index === 0
+          const showOtherHeader = showGroupLabels && index === favoriteFilteredCount
+          return <Fragment key={project.id}>
+            {showFavHeader && (
+              <li className="atlas-picker-group-label" role="presentation">
+                <span><Star size={11} fill="currentColor" aria-hidden="true" className="atlas-filter-star" />관심 프로젝트</span>
+                <small>기본 지정 프로젝트는 진입 시 자동 선택</small>
+              </li>
+            )}
+            {showOtherHeader && (
+              <li className="atlas-picker-group-label is-other" role="presentation">
+                <span>기타 프로젝트</span>
+              </li>
+            )}
+            <li><div className={`atlas-picker-row${selected ? ' is-selected' : ''}${isFavorite ? ' is-favorite' : ''}${isDefault ? ' is-default-focus' : ''}`}>
+              {hasAccess ? (
                 <button
-                  key="pending"
                   type="button"
-                  className="atlas-row-perm-btn is-pending"
-                  title="클릭해 신청 현황 확인"
-                  onClick={() => setHistoryDialog({ initialTab: 'requests' })}
+                  className={`atlas-star-btn${isFavorite ? ' is-active' : ''}`}
+                  aria-pressed={isFavorite}
+                  aria-label={isFavorite ? `${project.name} 관심 프로젝트 해제` : `${project.name} 관심 프로젝트에 추가`}
+                  title={isDefault ? '관심 · 기본 진입 프로젝트 해제' : isFavorite ? '관심 프로젝트 해제' : atlas.defaultProjectId ? '관심 프로젝트에 추가 (목록 상단 고정)' : '관심 · 기본 진입 프로젝트로 지정'}
+                  disabled={atlas.savingProjectPreferences}
+                  onClick={() => void handleToggleFavorite(project)}
                 >
-                  <Clock3 size={12} aria-hidden="true" />승인 대기
-                </button>
-              ) : entry.status === 'rejected' ? (
-                <button
-                  key="retry"
-                  type="button"
-                  className="atlas-row-perm-btn is-retry"
-                  title={entry.latestRejected?.decision_reason ? `관리자 답변: ${entry.latestRejected.decision_reason}` : '다시 권한 신청'}
-                  onClick={() => setRequestDialog({ initialProjectId: project.id })}
-                >
-                  <KeyRound size={12} aria-hidden="true" />재신청
+                  <Star size={15} fill={isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
                 </button>
               ) : (
+                <span className="atlas-star-spacer" aria-hidden="true" />
+              )}
+              <button
+                type="button"
+                className="atlas-picker-item"
+                aria-pressed={selected}
+                onClick={() => {
+                  if (hasAccess) select({ projectId: project.id, blockId: '', versionId: '' })
+                  else if (entry?.status === 'pending') setHistoryDialog({ initialTab: 'requests' })
+                  else setRequestDialog({ initialProjectId: project.id })
+                }}
+              >
+                <Boxes size={18} />
+                <span className="atlas-picker-text">
+                  <strong>{project.name}</strong>
+                  {project.description && <small>{project.description}</small>}
+                  {hasAccess
+                    ? <small>{project.process && `공정 ${project.process} · `}블록 {project.blocks.length} · 버전 {project.blocks.reduce((count, block) => count + block.versions.length, 0)}</small>
+                    : <small>프로젝트 멤버 권한 승인 후 설계 자료를 조회할 수 있습니다.</small>}
+                </span>
+                {project.hidden && <em className="is-completed">숨김</em>}
+                {hasAccess && project.status === 'completed' && <em className="is-completed">완료</em>}
+                {!accessEnabled && <em>{project.can_write ? '읽기 · 쓰기' : '읽기'}</em>}
+                {accessEnabled && entry?.status === 'member' && <em className="is-perm-member"><ShieldCheck size={11} aria-hidden="true" />접근 · 수정</em>}
+                {accessEnabled && entry?.status === 'rejected' && <em className="is-perm-rejected" title={entry.latestRejected?.decision_reason || undefined}>거절됨</em>}
+                <ChevronRight size={16} />
+              </button>
+              {hasAccess && isDefault && (
                 <button
-                  key="request"
                   type="button"
-                  className="atlas-row-perm-btn is-request"
-                  onClick={() => setRequestDialog({ initialProjectId: project.id })}
+                  className="atlas-row-focus-btn is-default"
+                  aria-pressed={true}
+                  aria-label={`${project.name} 기본 진입 프로젝트 해제`}
+                  title="현재 기본 진입 프로젝트입니다. 클릭하면 기본 지정을 해제합니다(관심 별표는 유지)."
+                  disabled={atlas.savingProjectPreferences}
+                  onClick={() => void handleToggleDefaultFocus(project)}
                 >
-                  <KeyRound size={12} aria-hidden="true" />권한 신청
+                  <Pin size={11} aria-hidden="true" />기본
                 </button>
-              )
-            )}
-          </div></li>
+              )}
+              {hasAccess && !isDefault && isFavorite && (
+                <button
+                  type="button"
+                  className="atlas-row-focus-btn"
+                  aria-pressed={false}
+                  aria-label={`${project.name} 기본 진입 프로젝트로 지정`}
+                  title="로그인·화면 진입 시 이 프로젝트를 자동으로 엽니다."
+                  disabled={atlas.savingProjectPreferences}
+                  onClick={() => void handleToggleDefaultFocus(project)}
+                >
+                  기본 지정
+                </button>
+              )}
+              {accessEnabled && entry && entry.status !== 'member' && (
+                entry.status === 'pending' ? (
+                  <button
+                    key="pending"
+                    type="button"
+                    className="atlas-row-perm-btn is-pending"
+                    title="클릭해 신청 현황 확인"
+                    onClick={() => setHistoryDialog({ initialTab: 'requests' })}
+                  >
+                    <Clock3 size={12} aria-hidden="true" />승인 대기
+                  </button>
+                ) : entry.status === 'rejected' ? (
+                  <button
+                    key="retry"
+                    type="button"
+                    className="atlas-row-perm-btn is-retry"
+                    title={entry.latestRejected?.decision_reason ? `관리자 답변: ${entry.latestRejected.decision_reason}` : '다시 권한 신청'}
+                    onClick={() => setRequestDialog({ initialProjectId: project.id })}
+                  >
+                    <KeyRound size={12} aria-hidden="true" />재신청
+                  </button>
+                ) : (
+                  <button
+                    key="request"
+                    type="button"
+                    className="atlas-row-perm-btn is-request"
+                    onClick={() => setRequestDialog({ initialProjectId: project.id })}
+                  >
+                    <KeyRound size={12} aria-hidden="true" />권한 신청
+                  </button>
+                )
+              )}
+            </div></li>
+          </Fragment>
         })}</ul>}
       </div>
       <div className="atlas-picker-column">

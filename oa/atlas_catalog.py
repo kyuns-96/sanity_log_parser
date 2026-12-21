@@ -21,6 +21,7 @@ from oa.atlas_area_sync import (
     try_auto_prepare_area_scope,
 )
 from oa.sanity_workspace import WorkspaceStore
+from oa.user_preferences import UserProjectPreferencesStore
 
 
 def fail(code: str = "REQUEST_CONFLICT"):
@@ -534,6 +535,55 @@ class AtlasCatalog:
             request_id=request_id,
             reason=reason,
             production_lock=True,
+        )
+
+    def _accessible_project_ids(self, *, include_hidden: bool = False) -> set[str]:
+        from oa.project_lifecycle import apply_project_overlay
+        show_hidden = bool(include_hidden and self.can_manage)
+        rows = self.db.execute(
+            "SELECT workspace_key FROM {oa} WHERE record_type='WS_PROJECT' AND workspace_key IS NOT NULL"
+        ).fetchall()
+        existing_ids = {r["workspace_key"] for r in rows}
+        if not self.local:
+            writable = {g["project_id"] for g in self.access.snapshot(self.actor.user_id)["grants"]}
+            reg_ids = {p["id"] for p in self.access.catalog(include_hidden=show_hidden)["projects"]}
+            allowed = existing_ids & reg_ids & writable
+        else:
+            allowed = existing_ids
+        preloaded_overlay = None if self.local else getattr(self.access, "_overlay_cache", None)
+        visible = apply_project_overlay(
+            self.db,
+            [{"id": pid, "name": pid} for pid in sorted(allowed)],
+            include_hidden=show_hidden,
+            preloaded_overlay=preloaded_overlay,
+        )
+        return {item["id"] for item in visible}
+
+    def project_preferences(
+        self,
+        *,
+        allowed_project_ids: set[str] | None = None,
+        include_hidden: bool = False,
+    ) -> dict:
+        allowed = (
+            allowed_project_ids
+            if allowed_project_ids is not None
+            else self._accessible_project_ids(include_hidden=include_hidden)
+        )
+        return UserProjectPreferencesStore(self.db).get(self.actor.user_id, allowed_project_ids=allowed)
+
+    def save_project_preferences(
+        self,
+        *,
+        favorite_project_ids: list[str],
+        default_project_id: str | None,
+    ) -> dict:
+        allowed = self._accessible_project_ids(include_hidden=self.can_manage)
+        return UserProjectPreferencesStore(self.db).save(
+            self.actor.user_id,
+            favorite_project_ids=favorite_project_ids,
+            default_project_id=default_project_id,
+            allowed_project_ids=allowed,
         )
 
 
