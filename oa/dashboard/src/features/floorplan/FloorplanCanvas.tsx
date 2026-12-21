@@ -35,10 +35,10 @@ import {
 } from './stdUtilization'
 import { createUtilDraftStore } from './canvas/UtilProbeOverlay'
 
-import { ARROW_PAN_HOLD_DELAY_MS, BIST_PILL_PREFIX, DEFAULT_CANVAS_LAYERS, EMPTY_OFFSET_MAP, EMPTY_RULERS, KIND_ORDER, LAYER_ITEMS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type ActiveChecklistBanner, type ArrowKey, type CanvasCameraSnapshot, type CanvasCaptureFn, type CanvasHandle, type CanvasTool, type CanvasViewState, type CellLabelMode, type DragState, type Guide, type HoveredCellInfo, type LayerKey, type StageContextMenuTarget, type ViewerTabItem, type VisiblePinEntry } from './canvas/types'
-import { niceStep, round2, scrollOffset } from './canvas/helpers'
+import { ARROW_PAN_HOLD_DELAY_MS, BIST_PILL_PREFIX, DEFAULT_CANVAS_LAYERS, EMPTY_OFFSET_MAP, EMPTY_RULERS, KIND_ORDER, LAYER_ITEMS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type ActiveChecklistBanner, type ArrowKey, type CanvasCameraSnapshot, type CanvasCaptureFn, type CanvasHandle, type CanvasTool, type CanvasViewState, type CaptureStageRect, type CellLabelMode, type ClipboardCaptureResult, type DragState, type Guide, type HoveredCellInfo, type LayerKey, type StageContextMenuTarget, type ViewerTabItem, type VisiblePinEntry } from './canvas/types'
+import { formatLength, niceStep, round2, scrollOffset } from './canvas/helpers'
 import { computeCellLabelLayout, computeGroupFlowOverlay } from './canvas/flowLabelLayout'
-import { captureFloorplanCanvasSnapshot } from './canvas/canvasCapture'
+import { captureFloorplanCanvasSnapshot, copyCanvasCaptureToClipboard } from './canvas/canvasCapture'
 import { computeCtsMacroOutlineMap, computeCtsMacroSinkBindings } from './canvas/ctsCanvasHelpers'
 import { computeBistVisualGroups, computeCellLegendItems } from './canvas/bistAndLegendHelpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './canvas/BlockageAndHaloOverlay'
@@ -56,7 +56,7 @@ import { useFloorplanSandboxTransforms } from './canvas/useFloorplanSandboxTrans
 import { createHoveredCellStore, useFloorplanCellHover } from './canvas/useFloorplanCellHover'
 import { FloorplanCanvasHeader } from './canvas/FloorplanCanvasHeader'
 import { FloorplanSvgWorld } from './canvas/FloorplanSvgWorld'
-import { FloorplanStageOverlays } from './canvas/FloorplanStageOverlays'
+import { FloorplanStageOverlays, type CaptureFeedbackToast, type CaptureFlashRect } from './canvas/FloorplanStageOverlays'
 import { FloorplanCanvasFooter } from './canvas/FloorplanCanvasFooter'
 import { ensureCcwRoi, isPlainRectRoi, isRectilinearRoiPolygon } from './utilProbePolygon'
 
@@ -1097,6 +1097,52 @@ export function FloorplanCanvas({
     })
   }
 
+  const [captureContinuous, setCaptureContinuous] = useState(false)
+  const [captureToast, setCaptureToast] = useState<CaptureFeedbackToast | null>(null)
+  const [captureFlashRect, setCaptureFlashRect] = useState<CaptureFlashRect | null>(null)
+  const captureToastTimerRef = useRef<number | null>(null)
+  const captureToastHoveredRef = useRef(false)
+  const captureToastDurationRef = useRef(3800)
+  const captureFlashTimerRef = useRef<number | null>(null)
+
+  const dismissCaptureToast = useCallback(() => {
+    if (captureToastTimerRef.current !== null) {
+      window.clearTimeout(captureToastTimerRef.current)
+      captureToastTimerRef.current = null
+    }
+    setCaptureToast(null)
+  }, [])
+
+  const scheduleCaptureToastDismiss = useCallback((durationMs: number) => {
+    if (captureToastTimerRef.current !== null) {
+      window.clearTimeout(captureToastTimerRef.current)
+      captureToastTimerRef.current = null
+    }
+    captureToastDurationRef.current = durationMs
+    if (captureToastHoveredRef.current) return
+    captureToastTimerRef.current = window.setTimeout(() => {
+      captureToastTimerRef.current = null
+      setCaptureToast(null)
+    }, durationMs)
+  }, [])
+
+  const handleCaptureToastHoverChange = useCallback((hovered: boolean) => {
+    captureToastHoveredRef.current = hovered
+    if (hovered) {
+      if (captureToastTimerRef.current !== null) {
+        window.clearTimeout(captureToastTimerRef.current)
+        captureToastTimerRef.current = null
+      }
+    } else {
+      scheduleCaptureToastDismiss(Math.min(2600, captureToastDurationRef.current))
+    }
+  }, [scheduleCaptureToastDismiss])
+
+  useEffect(() => () => {
+    if (captureToastTimerRef.current !== null) window.clearTimeout(captureToastTimerRef.current)
+    if (captureFlashTimerRef.current !== null) window.clearTimeout(captureFlashTimerRef.current)
+  }, [])
+
   useEffect(() => {
     setCanvasDrag(null)
     if (tool !== 'ruler') {
@@ -1113,6 +1159,10 @@ export function FloorplanCanvas({
     if (tool !== 'util') {
       utilDraftStore.clearLiveDrafts()
     } else {
+      setHoveredName('')
+      setHoveredPinId(null)
+    }
+    if (tool === 'capture') {
       setHoveredName('')
       setHoveredPinId(null)
     }
@@ -1266,7 +1316,7 @@ export function FloorplanCanvas({
   // The stage fills the remaining viewport height; tool sub-toolbars float over the stage top so
   // switching tools never resizes the stage or shifts/zooms the floorplan camera.
   const hasBottomDock = Boolean(bottomDock)
-  const hasStageSubbar = !isOffscreenCapture && (tool === 'sandbox' || tool === 'ruler' || tool === 'util')
+  const hasStageSubbar = !isOffscreenCapture && (tool === 'sandbox' || tool === 'ruler' || tool === 'util' || tool === 'capture')
   useLayoutEffect(() => {
     if (isOffscreenCapture || isFullscreen || fillContainer) return
     function measure() {
@@ -2144,7 +2194,7 @@ export function FloorplanCanvas({
     })
   }
 
-  // Expose live high-DPI canvas snapshot capture (SVG + WebGL2 Cell View + Hard Macro colors + labels)
+  // Expose live high-DPI canvas snapshot capture (SVG + WebGL2 Cell/Pin/CTS/NetRoute + Hard Macro colors + labels)
   const captureFnRef = useRef<CanvasCaptureFn>(async () => null)
   captureFnRef.current = async opts => {
     await wakeGlIfHibernated()
@@ -2156,14 +2206,21 @@ export function FloorplanCanvas({
       hasCellPaintOverlay: paintedCells.size > 0 || selectedCells.size > 0 || Boolean(highlightedCell),
       pmkCanvas: pmkCanvasRef.current,
       hasPmkOverlay: Boolean(pmkView?.enabled && pmkPackStore),
+      pinGlCanvas: pinGlCanvasRef.current,
+      hasPinGlOverlay: Boolean(pinPackStore && (showPhysicalPins || (netRouteEnabled && Boolean(matchedNetPinsSummary?.items.length)))),
       detailCanvas: detailCanvasRef.current,
       routingCanvas: routingCanvasRef.current,
       hasRoutingCanvasOverlay: Boolean(routingRenderInfo?.active && densityMap === 'routing_density'),
       ctsGlCanvas: ctsGlCanvasRef.current,
+      netRouteGlCanvas: netRouteGlCanvasRef.current,
+      hasNetRouteGlOverlay: Boolean(netRouteEnabled && netRoutePackSummary),
+      hasFlylineOverlay: Boolean(flylineEnabled && connectivityPackSummary),
       onBeforeGlComposite: () => {
         cellRendererRef.current?.redrawLast()
         cellPaintRendererRef.current?.redrawLast()
+        pinRendererRef.current?.redrawLast()
         ctsRendererRef.current?.redrawLast()
+        netRouteRendererRef.current?.redrawLast()
       },
     stageSize,
     ctsPackStore,
@@ -2197,6 +2254,131 @@ export function FloorplanCanvas({
       showUserBoundViolations: Boolean(showUserBoundViolations),
     }, opts)
   }
+
+  const triggerCaptureFlash = useCallback((rect: CaptureStageRect) => {
+    if (captureFlashTimerRef.current !== null) {
+      window.clearTimeout(captureFlashTimerRef.current)
+    }
+    setCaptureFlashRect({ ...rect, key: Date.now() })
+    captureFlashTimerRef.current = window.setTimeout(() => {
+      captureFlashTimerRef.current = null
+      setCaptureFlashRect(null)
+    }, 340)
+  }, [])
+
+  const runClipboardCapture = useCallback((opts?: {
+    cropStageRect?: CaptureStageRect
+    cropBboxUm?: [number, number, number, number]
+    physicalSizeUm?: { w: number; h: number }
+    caption?: string
+    includeLegend?: boolean
+    exitToolAfter?: boolean
+  }): Promise<ClipboardCaptureResult> => {
+    if (opts?.cropStageRect) {
+      triggerCaptureFlash(opts.cropStageRect)
+    } else if (stageSizeRef.current.w > 0 && stageSizeRef.current.h > 0) {
+      triggerCaptureFlash({ x: 0, y: 0, w: stageSizeRef.current.w, h: stageSizeRef.current.h })
+    }
+    if (opts?.exitToolAfter && !captureContinuous && tool === 'capture') {
+      onToolChange('inspect')
+    }
+    const capturePromise = captureFnRef.current({
+      caption: opts?.caption,
+      cropStageRect: opts?.cropStageRect,
+      cropBboxUm: opts?.cropBboxUm,
+      includeLegend: opts?.includeLegend,
+    })
+    return copyCanvasCaptureToClipboard(capturePromise).then(res => {
+      const toastId = `cap-toast-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`
+      if (res.copied && res.snapshot) {
+        const wPx = res.snapshot.width_px ?? 0
+        const hPx = res.snapshot.height_px ?? 0
+        const kb = Math.max(1, Math.round(res.snapshot.byte_length / 1024))
+        const physLabel = opts?.physicalSizeUm
+          ? ` · ${formatLength(opts.physicalSizeUm.w)} × ${formatLength(opts.physicalSizeUm.h)}`
+          : opts?.cropBboxUm
+            ? ` · ${formatLength(Math.abs(opts.cropBboxUm[2] - opts.cropBboxUm[0]))} × ${formatLength(Math.abs(opts.cropBboxUm[3] - opts.cropBboxUm[1]))}`
+            : ' · 현재 화면 전체'
+        const dimLabel = wPx > 0 && hPx > 0 ? `${wPx} × ${hPx} px · ` : ''
+        const detailText = `${dimLabel}${kb} KB${physLabel}`
+        setCaptureToast({
+          id: toastId,
+          status: 'copied',
+          title: '클립보드에 복사되었습니다',
+          detail: detailText,
+          snapshot: res.snapshot,
+        })
+        scheduleCaptureToastDismiss(3800)
+        return {
+          ok: true,
+          copied: true,
+          snapshot: res.snapshot,
+          widthPx: wPx || undefined,
+          heightPx: hPx || undefined,
+          detail: `클립보드 복사 완료 (${detailText})`,
+        }
+      }
+      if (res.snapshot) {
+        setCaptureToast({
+          id: toastId,
+          status: 'fallback',
+          title: '클립보드 복사 실패 — PNG 저장 가능',
+          detail: res.errorMessage || '브라우저 권한 제한으로 클립보드 복사에 실패했습니다.',
+          snapshot: res.snapshot,
+        })
+        scheduleCaptureToastDismiss(7500)
+        return {
+          ok: true,
+          copied: false,
+          snapshot: res.snapshot,
+          widthPx: res.snapshot.width_px,
+          heightPx: res.snapshot.height_px,
+          detail: res.errorMessage || '클립보드 복사에 실패했습니다. PNG 저장을 이용해 주세요.',
+        }
+      }
+      setCaptureToast({
+        id: toastId,
+        status: 'error',
+        title: '캡처에 실패했습니다',
+        detail: res.errorMessage || '선택한 영역이 현재 화면에 표시되지 않거나 너무 작습니다.',
+        snapshot: null,
+      })
+      scheduleCaptureToastDismiss(4500)
+      return {
+        ok: false,
+        copied: false,
+        snapshot: null,
+        detail: res.errorMessage || '선택 영역 캡처에 실패했습니다.',
+      }
+    })
+  }, [captureContinuous, onToolChange, scheduleCaptureToastDismiss, tool, triggerCaptureFlash])
+
+  const copyCaptureToClipboardFnRef = useRef<CanvasHandle['copyCaptureToClipboard']>(
+    async () => ({ ok: false, copied: false, snapshot: null, detail: '캔버스 준비 중' }),
+  )
+  copyCaptureToClipboardFnRef.current = opts => runClipboardCapture({
+    cropStageRect: opts?.cropStageRect,
+    cropBboxUm: opts?.cropBboxUm,
+    caption: opts?.caption,
+    includeLegend: opts?.includeLegend,
+    exitToolAfter: false,
+  })
+
+  const handleCaptureRegionRect = useCallback((rect: CaptureStageRect, physicalSizeUm: { w: number; h: number }) => {
+    void runClipboardCapture({
+      cropStageRect: rect,
+      physicalSizeUm,
+      includeLegend: false,
+      exitToolAfter: true,
+    })
+  }, [runClipboardCapture])
+
+  const handleCaptureFullViewport = useCallback(() => {
+    void runClipboardCapture({
+      includeLegend: false,
+      exitToolAfter: true,
+    })
+  }, [runClipboardCapture])
 
   const canvasAuxSnapshot = {
     vtFilterMode,
@@ -2308,6 +2490,7 @@ export function FloorplanCanvas({
   useFloorplanImperativeHandle({
     canvasHandleRef,
     captureFnRef,
+    copyCaptureToClipboardFnRef,
     currentViewStateRef,
     stageSizeRef,
     rulersRef,
@@ -3174,6 +3357,7 @@ export function FloorplanCanvas({
     hideMarquee,
     stopDrag,
     updateZoomBox,
+    updateCaptureBox,
     updateBoundDrag,
     updateUtilDrag,
     updateBlockageOrHaloDrag,
@@ -3326,6 +3510,7 @@ export function FloorplanCanvas({
     utilDraftStore,
     onAddUtilProbe: handleAddUtilProbe,
     onUpdateUtilProbePoints: handleUpdateUtilProbePoints,
+    onCaptureRegionRect: handleCaptureRegionRect,
   })
 
   const {
@@ -3415,6 +3600,8 @@ export function FloorplanCanvas({
     startArrowPanLoop,
     stopDrag,
     updateZoomBox,
+    updateCaptureBox,
+    onCaptureFullViewport: handleCaptureFullViewport,
     updateBoundDrag,
     updateUtilDrag,
     updateBlockageOrHaloDrag,
@@ -3462,7 +3649,7 @@ export function FloorplanCanvas({
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
     }
-    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler' || tool === 'util') {
+    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler' || tool === 'util' || tool === 'capture') {
       if (hoveredName) setHoveredName('')
       return
     }
@@ -3479,7 +3666,7 @@ export function FloorplanCanvas({
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
     }
-    if (dragRef.current || flowDragRef.current || tool === 'ruler' || tool === 'util') {
+    if (dragRef.current || flowDragRef.current || tool === 'ruler' || tool === 'util' || tool === 'capture') {
       if (hoveredPinId !== null) setHoveredPinId(null)
       return
     }
@@ -3496,7 +3683,7 @@ export function FloorplanCanvas({
       hoveredDriveBinRef.current = -1
       setHoveredDrive(null)
     }
-    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler' || tool === 'util') {
+    if (dragRef.current || flowDragRef.current || legendInteractingRef.current || tool === 'ruler' || tool === 'util' || tool === 'capture') {
       if (hoveredPtPathId) setHoveredPtPathId('')
       if (hoveredPtOnCanvas) setHoveredPtOnCanvas(false)
       return
@@ -3847,7 +4034,7 @@ export function FloorplanCanvas({
 
       <div
         ref={stageRef}
-        className={isOffscreenCapture ? 'fp-offscreen-stage' : `fp-svg-stage${draggingFlowId ? ' is-flow-dragging' : ''}${legendInteracting ? ' is-legend-interacting' : ''}`}
+        className={isOffscreenCapture ? 'fp-offscreen-stage' : `fp-svg-stage${tool === 'capture' ? ' is-capture-mode' : ''}${draggingFlowId ? ' is-flow-dragging' : ''}${legendInteracting ? ' is-legend-interacting' : ''}`}
         tabIndex={isOffscreenCapture ? undefined : -1}
         style={isOffscreenCapture ? { width: stageSize.w, height: stageSize.h } : (isFullscreen || fillContainer) ? undefined : { height: stageHeight }}
         onMouseEnter={isOffscreenCapture ? undefined : e => { pointerInsideRef.current = true; pointerRef.current = { x: e.clientX, y: e.clientY } }}
@@ -4334,6 +4521,14 @@ export function FloorplanCanvas({
           stageLoading={stageLoading}
           stageLoadingMode={stageLoadingMode}
           stageLoadingLabel={stageLoadingLabel}
+          captureContinuous={captureContinuous}
+          setCaptureContinuous={setCaptureContinuous}
+          onCaptureFullViewport={handleCaptureFullViewport}
+          onCancelCaptureTool={() => onToolChange('inspect')}
+          captureToast={captureToast}
+          onDismissCaptureToast={dismissCaptureToast}
+          onCaptureToastHoverChange={handleCaptureToastHoverChange}
+          captureFlashRect={captureFlashRect}
         />
       </div>
 

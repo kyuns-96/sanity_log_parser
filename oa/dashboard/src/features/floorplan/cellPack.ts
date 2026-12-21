@@ -1721,7 +1721,8 @@ export class CellPackStore {
     const sizeTable = this.index.size_table_dbu
     const hasKinds = this.hasCellKinds
 
-    const missingChunks: ChunkBlockMeta[] = []
+    const preferredMissing: ChunkBlockMeta[] = []
+    const fallbackMissing: ChunkBlockMeta[] = []
     const seenMissing = new Set<string>()
     let best: {
       chunkKey: string
@@ -1744,21 +1745,22 @@ export class CellPackStore {
         if (!metas) continue
         for (let m = 0; m < metas.length; m++) {
           const meta = metas[m]
-          const dec = this.chunkCache.get(meta.key)
-          if (!dec) {
-            if (!seenMissing.has(meta.key)) {
-              seenMissing.add(meta.key)
-              missingChunks.push(meta)
-            }
-            continue
-          }
-          const tree = this.treeById.get(dec.nodeId)
+          const tree = this.treeById.get(meta.nodeId)
           const nodePath = tree?.node.path ?? '(top)'
           const pathMatch = Boolean(
             prefPath
             && nodePath !== '(top)'
             && (prefPath === nodePath || prefPath.startsWith(`${nodePath}${sep}`) || nodePath.startsWith(`${prefPath}${sep}`)),
           )
+          const dec = this.chunkCache.get(meta.key)
+          if (!dec) {
+            if (!seenMissing.has(meta.key)) {
+              seenMissing.add(meta.key)
+              if (pathMatch) preferredMissing.push(meta)
+              else fallbackMissing.push(meta)
+            }
+            continue
+          }
           const origX = (dx0 + dec.cx * spanX) * invDbu
           const origY = (dy0 + dec.cy * spanY) * invDbu
           const n = dec.cellCount
@@ -1801,6 +1803,12 @@ export class CellPackStore {
         }
       }
     }
+
+    // Prioritize chunks whose hierarchy matches `preferredPath` first so focusing a searched cell
+    // on a 2.5M-instance die fetches 1-2 targeted chunks instead of dozens of unrelated modules.
+    const missingChunks = best
+      ? (best.score >= 2 ? [] : preferredMissing)
+      : (preferredMissing.length > 0 ? preferredMissing : fallbackMissing)
 
     if (!best) return { hit: null, missingChunks }
     const tree = this.treeById.get(best.nodeId)

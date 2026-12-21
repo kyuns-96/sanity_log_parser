@@ -460,6 +460,7 @@ export class PinOverlayRenderer {
   public lastRenderedRectCount = 0
   public lastRenderedTriCount = 0
   private contextLost = false
+  private lastRenderArgs: { pinStore: PinPackStore; params: PinRenderParams } | null = null
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas
@@ -609,10 +610,12 @@ export class PinOverlayRenderer {
       this.canvas.width = 0
       this.canvas.height = 0
     } catch { /* ignore */ }
+    this.lastRenderArgs = null
     this.contextLost = true
   }
 
   clear(): void {
+    this.lastRenderArgs = null
     this.lastRenderedRectCount = 0
     this.lastRenderedTriCount = 0
     if (this.contextLost || (this.glState && this.glState.gl.isContextLost())) {
@@ -1033,6 +1036,11 @@ export class PinOverlayRenderer {
     }
   }
 
+  public redrawLast(): void {
+    if (!this.lastRenderArgs) return
+    this.render(this.lastRenderArgs.pinStore, this.lastRenderArgs.params)
+  }
+
   render(pinStore: PinPackStore | null, params: PinRenderParams): void {
     if (this.contextLost || (this.glState && this.glState.gl.isContextLost())) {
       this.contextLost = true
@@ -1048,6 +1056,7 @@ export class PinOverlayRenderer {
       this.clear()
       return
     }
+    this.lastRenderArgs = { pinStore, params }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     const fbW = Math.min(this.maxViewportW, Math.max(1, Math.round(width * dpr)))

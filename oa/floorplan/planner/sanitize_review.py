@@ -1039,6 +1039,23 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         out["tool"] = raw["tool"]
         return out
 
+    if action_type == "capture.snapshot":
+        cap = _clean_str(raw.get("caption"), 160)
+        if cap:
+            out["caption"] = cap
+        if raw.get("bbox") is not None:
+            bbox = _clean_bbox(raw.get("bbox"))
+            if bbox is None:
+                return None
+            out["bbox"] = bbox
+        ctc = _coerce_bool(raw.get("copyToClipboard"))
+        if ctc is not None:
+            out["copyToClipboard"] = ctc
+        incl = _coerce_bool(raw.get("includeLegend"))
+        if incl is not None:
+            out["includeLegend"] = incl
+        return out
+
     if action_type == "bound.add_box":
         bbox = _clean_bbox(raw.get("bbox"))
         if bbox is None:

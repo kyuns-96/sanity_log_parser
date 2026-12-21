@@ -883,7 +883,10 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'ppa.highlight_findings': return 'PPA 이상치 도면 하이라이트'
     case 'ppa.open_compare_split': return 'PPA 기준 도면 분할 비교'
     case 'tool.set': return `도구 '${action.tool}'`
-    case 'capture.snapshot': return '화면 스냅샷 캡처'
+    case 'capture.snapshot': {
+      const regionPart = action.bbox ? '영역 ' : ''
+      return action.copyToClipboard ? `${regionPart}캡처 클립보드 복사` : `${regionPart}화면 스냅샷 캡처`
+    }
     case 'bound.add_from_tcl': return 'CMU Bound Tcl 추가'
     case 'bound.add_box': return `CMU Bound '${action.name || 'BOX'}'`
     case 'bound.update': return `CMU Bound '${action.nameOrId}' 수정`

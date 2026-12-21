@@ -77,7 +77,7 @@ ALLOWED_SCAN_TABS = frozenset({"occ", "chains", "elements"})
 ALLOWED_SCAN_ELEMENT_KINDS = frozenset({
     "all", "occ", "edt", "edt_decomp", "edt_comp", "wbr", "lockup", "sib", "pse", "other",
 })
-ALLOWED_TOOLS = frozenset({"inspect", "ruler", "util", "pin", "sandbox"})
+ALLOWED_TOOLS = frozenset({"inspect", "ruler", "util", "capture", "pin", "sandbox"})
 ALLOWED_ALIGN_EDGES = frozenset({"left", "right", "hcenter", "top", "bottom", "vcenter"})
 ALLOWED_ORIENTS = frozenset({"N", "S", "E", "W", "FN", "FS", "FE", "FW"})
 ALLOWED_VERDICTS = frozenset({"PENDING", "PASS", "WARN", "ACTION", "N/A"})

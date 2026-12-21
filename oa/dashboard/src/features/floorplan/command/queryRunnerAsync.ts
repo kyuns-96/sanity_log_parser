@@ -128,8 +128,12 @@ async function runGetCellsQueryAsync(
     && !query.bistGroup
 
   const stdItems: { entry: ResolvedCellNameEntry; dist: number }[] = []
+  let stdModules: NonNullable<Awaited<ReturnType<NonNullable<typeof pane.cellNamePackStore>['searchCells']>>['modules']> = []
+  let stdTotalMatches = 0
   let stdPackMissing = false
   let stdTruncated = false
+  let stdFailedBlocks = 0
+  let stdStrippedPin: string | null = null
 
   if (wantStd) {
     const store = pane.cellNamePackStore
@@ -177,6 +181,10 @@ async function runGetCellsQueryAsync(
             signal,
           )
       stdTruncated = res.truncated
+      stdTotalMatches = res.totalMatches ?? res.items.length
+      stdFailedBlocks = res.failedBlocks ?? 0
+      stdStrippedPin = res.strippedPinSuffix ?? null
+      stdModules = res.modules ?? []
       for (const item of res.items) {
         if (query.side && pane.scene?.die_bbox && !pointMatchesSpatialSide(item.x, item.y, pane.scene.die_bbox, query.side)) continue
         if (query.bbox && !pointInBbox(item.x, item.y, query.bbox)) continue
@@ -257,6 +265,16 @@ async function runGetCellsQueryAsync(
     }
   }
 
+  for (const mod of stdModules.slice(0, 3)) {
+    if (focusTargets.length < 10) {
+      focusTargets.push({
+        label: `[mod] ${mod.path} (${mod.cellCount.toLocaleString()})`,
+        bbox: mod.bbox,
+        paneId: pane.paneId,
+      })
+    }
+  }
+
   const parts: string[] = []
   if (chosenMacros.length > 0) parts.push(`macro ${chosenMacros.length}`)
   if (ffCount > 0) parts.push(`ff ${ffCount}`)
@@ -267,8 +285,20 @@ async function runGetCellsQueryAsync(
   if (macroMatches.length > chosenMacros.length) {
     notes.push(`전체 일치 매크로 ${macroMatches.length}건 중 ${chosenMacros.length}건 표시`)
   }
+  if (stdTotalMatches > chosenStd.length) {
+    notes.push(`전체 일치 std-cell ${stdTotalMatches.toLocaleString()}건 중 상위 ${chosenStd.length}건 표시`)
+  }
+  if (stdModules.length > 0) {
+    notes.push(`깊은 계층 모듈 ${stdModules.length}개 매칭`)
+  }
+  if (stdStrippedPin) {
+    notes.push(`핀 접미사(/${stdStrippedPin}) 제외 후 셀 매칭`)
+  }
+  if (stdFailedBlocks > 0) {
+    notes.push(`${stdFailedBlocks}개 블록 조회 실패`)
+  }
   if (stdPackMissing) notes.push('개별 std-cell 이름 팩(DAFPNAME) 미로드')
-  if (stdTruncated) notes.push('일부 블록 생략됨 — module/pattern/bbox 조건 추가 권장')
+  if (stdTruncated && stdTotalMatches <= chosenStd.length) notes.push('일부 결과 생략됨 — module/pattern/bbox 조건 추가 권장')
 
   return {
     queryType: 'get_cells',

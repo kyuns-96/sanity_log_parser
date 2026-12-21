@@ -10,7 +10,7 @@ import { rectToPolygon, resizeRectFromHandle, translateBoundPoints } from '../bo
 import type { UtilProbeShape } from '../stdUtilization'
 import { moveRoiCornerVertex, moveRoiEdge } from '../utilProbePolygon'
 import type { UtilDraftStore, UtilProbeTransformDraft } from './UtilProbeOverlay'
-import { MIN_ZOOM, SNAP_PX, type ArrowKey, type Box, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type DragState, type Guide, type HoveredCellInfo, type MacroOrigin, type SnapHit, type StageContextMenuTarget } from './types'
+import { MIN_ZOOM, SNAP_PX, type ArrowKey, type Box, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CaptureStageRect, type DragState, type Guide, type HoveredCellInfo, type MacroOrigin, type SnapHit, type StageContextMenuTarget } from './types'
 import { formatLength, macroBox, round2 } from './helpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAndHaloOverlay'
 import { createNewBlockage, findBlockageAtPoint, makeRectPoints, resizeBlockageBbox, translateBlockagePoints, upsertUserBlockage } from './blockageModel'
@@ -157,6 +157,7 @@ export interface UseFloorplanPointerDragParams {
   utilDraftStore: UtilDraftStore
   onAddUtilProbe?: (shape: UtilProbeShape, points: [number, number][]) => void
   onUpdateUtilProbePoints?: (probeId: string, points: [number, number][]) => void
+  onCaptureRegionRect?: (rect: CaptureStageRect, physicalSizeUm: { w: number; h: number }) => void
 }
 
 export function useFloorplanPointerDrag({
@@ -300,6 +301,7 @@ export function useFloorplanPointerDrag({
   utilDraftStore,
   onAddUtilProbe,
   onUpdateUtilProbePoints,
+  onCaptureRegionRect,
 }: UseFloorplanPointerDragParams) {
   type UtilDragState = Extract<
     DragState,
@@ -440,6 +442,54 @@ export function useFloorplanPointerDrag({
       panX: res.panX,
       panY: res.panY,
     })
+  }
+
+  function updateCaptureBox(drag: Extract<DragState, { kind: 'capture-box' }>, clientX: number, clientY: number) {
+    const stage = stageRef.current
+    const box = marqueeRef.current
+    if (!stage || !box) return
+    const [cx1, cy1] = clampClientToStage(drag.startX, drag.startY)
+    const [cx2, cy2] = clampClientToStage(clientX, clientY)
+    if (!drag.moved && Math.hypot(cx2 - cx1, cy2 - cy1) <= 4) return
+    drag.moved = true
+    const r = stage.getBoundingClientRect()
+    const left = Math.min(cx1, cx2) - r.left
+    const top = Math.min(cy1, cy2) - r.top
+    const w = Math.abs(cx2 - cx1)
+    const h = Math.abs(cy2 - cy1)
+    const [ax, ay] = clientToUm(cx1, cy1)
+    const [bx, by] = clientToUm(cx2, cy2)
+    const umW = Math.abs(bx - ax)
+    const umH = Math.abs(by - ay)
+    const outScale = Math.min(2, 2400 / Math.max(1, w, h))
+    const outW = Math.max(1, Math.round(w * outScale))
+    const outH = Math.max(1, Math.round(h * outScale))
+    box.style.display = 'block'
+    box.style.transform = `translate(${left}px, ${top}px)`
+    box.style.width = `${w}px`
+    box.style.height = `${h}px`
+    box.dataset.mode = 'capture'
+    box.dataset.label = `${outW} × ${outH} px · ${formatLength(umW)} × ${formatLength(umH)}`
+    box.dataset.labelPos = top < 28 ? 'inside' : 'above'
+  }
+
+  function finishCaptureBox(drag: Extract<DragState, { kind: 'capture-box' }>, clientX: number, clientY: number) {
+    const stage = stageRef.current
+    if (!stage) return
+    const [cx1, cy1] = clampClientToStage(drag.startX, drag.startY)
+    const [cx2, cy2] = clampClientToStage(clientX, clientY)
+    const r = stage.getBoundingClientRect()
+    const left = Math.max(0, Math.min(cx1, cx2) - r.left)
+    const top = Math.max(0, Math.min(cy1, cy2) - r.top)
+    const w = Math.abs(cx2 - cx1)
+    const h = Math.abs(cy2 - cy1)
+    if (w < 8 || h < 8) return
+    const [ax, ay] = clientToUm(cx1, cy1)
+    const [bx, by] = clientToUm(cx2, cy2)
+    onCaptureRegionRect?.(
+      { x: left, y: top, w, h },
+      { w: Math.abs(bx - ax), h: Math.abs(by - ay) },
+    )
   }
 
   function finishMarquee(drag: Extract<DragState, { kind: 'marquee' }>, clientX: number, clientY: number) {
@@ -753,6 +803,11 @@ export function useFloorplanPointerDrag({
       setCanvasDrag({ kind: 'util-rect-draw', startUmX: sx, startUmY: sy, curUmX: sx, curUmY: sy, moved: false })
       return
     }
+    if (tool === 'capture') {
+      stopArrowPan()
+      setCanvasDrag({ kind: 'capture-box', startX: e.clientX, startY: e.clientY, moved: false })
+      return
+    }
     if (tool === 'pin') {
       if (!allowReviewTools || !canWrite) return
       const [ux, uy] = clientToUm(e.clientX, e.clientY)
@@ -818,7 +873,7 @@ export function useFloorplanPointerDrag({
       })
       return
     }
-    if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || tool === 'util' || e.button !== 0 || spaceRef.current) return
+    if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || tool === 'util' || tool === 'capture' || e.button !== 0 || spaceRef.current) return
     e.stopPropagation()
     if (selectedBlockageId) setSelectedBlockageId(null)
     stopArrowPan()
@@ -1158,7 +1213,7 @@ export function useFloorplanPointerDrag({
     }
     const drag = dragRef.current
     if (!drag) {
-      if (tool === 'util') {
+      if (tool === 'util' || tool === 'capture') {
         clearHoveredNetRoute()
         return
       }
@@ -1352,6 +1407,10 @@ export function useFloorplanPointerDrag({
       updateZoomBox(drag, e.clientX, e.clientY)
       return
     }
+    if (drag.kind === 'capture-box') {
+      updateCaptureBox(drag, e.clientX, e.clientY)
+      return
+    }
     if (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize') {
       updateBoundDrag(drag, e.clientX, e.clientY, e.altKey)
       return
@@ -1502,6 +1561,13 @@ export function useFloorplanPointerDrag({
         } else {
           onStageContextMenu?.({ clientX, clientY })
         }
+      }
+      return
+    }
+    if (drag.kind === 'capture-box') {
+      hideMarquee()
+      if (drag.moved && clientX !== undefined && clientY !== undefined) {
+        finishCaptureBox(drag, clientX, clientY)
       }
       return
     }
@@ -1827,6 +1893,7 @@ export function useFloorplanPointerDrag({
     hideMarquee,
     stopDrag,
     updateZoomBox,
+    updateCaptureBox,
     updateBoundDrag,
     updateUtilDrag,
     updateBlockageOrHaloDrag,
