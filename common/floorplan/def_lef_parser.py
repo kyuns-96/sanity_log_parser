@@ -112,6 +112,7 @@ from .models import (
     RegionBox,
     polygon_area,
 )
+from .routing_extractor import _HDR_SKIP_END_B_RES, _advance_def_quote_state
 
 PARALLEL_DEF_MIN_BYTES = 8 * 1024 * 1024  # Use fork workers for >= 8 MiB uncompressed DEF
 _GZ_COMP_BLOCK_BYTES = 2 * 1024 * 1024
@@ -158,6 +159,7 @@ def _scan_gz_def_metadata(def_path: Path, *, capture_header: bool) -> dict[str, 
     mode: bytes = b"TOP"
     skip_kw: bytes = b""
     skip_end: bytes = b""
+    skip_in_quote = False
     header_kw: bytes = b""
     sec_buf = bytearray()
     buf = b""
@@ -167,6 +169,35 @@ def _scan_gz_def_metadata(def_path: Path, *, capture_header: bool) -> dict[str, 
         blen = len(buf)
         while pos < blen:
             if mode == b"SKIP":
+                if skip_kw in (b"PROPERTYDEFINITIONS", b"BEGINEXT"):
+                    end_re = _HDR_SKIP_END_B_RES[skip_kw]
+                    scan = pos
+                    found_end = None
+                    cur_q = skip_in_quote
+                    cur_p = pos
+                    while scan < blen:
+                        m_end = end_re.search(buf, scan)
+                        if m_end is None:
+                            break
+                        cur_q = _advance_def_quote_state(buf, cur_p, m_end.start(), cur_q)
+                        if not cur_q:
+                            found_end = m_end
+                            break
+                        cur_p = m_end.start()
+                        scan = m_end.end()
+                    if found_end is None:
+                        keep = min(64, blen - pos)
+                        drop = blen - keep
+                        skip_in_quote = _advance_def_quote_state(buf, pos, drop, skip_in_quote)
+                        buf = buf[drop:]
+                        pos = blen
+                        break
+                    nl = buf.find(b"\n", found_end.end())
+                    pos = (nl + 1) if nl >= 0 else found_end.end()
+                    skip_kw = b""
+                    skip_in_quote = False
+                    mode = b"TOP"
+                    continue
                 keep_hdr = capture_header and (not saw_nets) and skip_kw in (b"VIAS", b"NONDEFAULTRULES")
                 ep = buf.find(skip_end, pos)
                 if ep < 0:
@@ -183,6 +214,7 @@ def _scan_gz_def_metadata(def_path: Path, *, capture_header: bool) -> dict[str, 
                     _app_hdr(buf[pos:nxt] + b"\n")
                 pos = nxt
                 skip_kw = b""
+                skip_in_quote = False
                 mode = b"TOP"
                 continue
             if mode == b"HEADER_STMT":
@@ -250,6 +282,7 @@ def _scan_gz_def_metadata(def_path: Path, *, capture_header: bool) -> dict[str, 
             if kw == b"COMPONENTS" or kw in _SKIP_SECTIONS:
                 skip_kw = kw
                 skip_end = b"END COMPONENTS" if kw == b"COMPONENTS" else _SKIP_SECTIONS[kw]
+                skip_in_quote = False
                 if capture_header and (not saw_nets) and kw in (b"VIAS", b"NONDEFAULTRULES"):
                     _app_hdr(b"\n" + buf[km.start() : km.end()])
                 pos = km.end()
@@ -1185,6 +1218,7 @@ def parse_def_with_all_packs(
     mode: bytes = b"TOP"  # TOP | SKIP | COMPONENTS | NETS_MBIST | PINS | BLOCKAGES | REGIONS | HEADER_STMT
     skip_kw: bytes = b""
     skip_end_tok: bytes = b""
+    skip_in_quote = False
     skip_start_abs = 0
     header_kw: bytes = b""
     sec_buf = bytearray()
@@ -1518,6 +1552,36 @@ def parse_def_with_all_packs(
                         skip_kw = b""
                         mode = b"TOP"
                         continue
+                    if skip_kw in (b"PROPERTYDEFINITIONS", b"BEGINEXT"):
+                        end_re = _HDR_SKIP_END_B_RES[skip_kw]
+                        scan = pos
+                        found_end = None
+                        cur_q = skip_in_quote
+                        cur_p = pos
+                        while scan < blen:
+                            m_end = end_re.search(buf, scan)
+                            if m_end is None:
+                                break
+                            cur_q = _advance_def_quote_state(buf, cur_p, m_end.start(), cur_q)
+                            if not cur_q:
+                                found_end = m_end
+                                break
+                            cur_p = m_end.start()
+                            scan = m_end.end()
+                        if found_end is None:
+                            keep = min(64, blen - pos)
+                            drop = blen - keep
+                            skip_in_quote = _advance_def_quote_state(buf, pos, drop, skip_in_quote)
+                            buf = buf[drop:]
+                            buf_abs_start += drop
+                            pos = blen
+                            break
+                        nl = buf.find(b"\n", found_end.end())
+                        pos = (nl + 1) if nl >= 0 else found_end.end()
+                        skip_kw = b""
+                        skip_in_quote = False
+                        mode = b"TOP"
+                        continue
                     # C memmem scan across multi-hundred-MB SPECIALNETS / FILLS / VIAS
                     keep_hdr_sec = capture_header and (not saw_nets_header) and skip_kw in (b"VIAS", b"NONDEFAULTRULES")
                     ep = buf.find(skip_end_tok, pos)
@@ -1537,6 +1601,7 @@ def parse_def_with_all_packs(
                         _append_hdr(buf[pos:next_pos] + b"\n")
                     pos = next_pos
                     skip_kw = b""
+                    skip_in_quote = False
                     mode = b"TOP"
                     continue
 
@@ -1778,6 +1843,7 @@ def parse_def_with_all_packs(
                 if kw_upper in _SKIP_SECTIONS:
                     skip_kw = kw_upper
                     skip_end_tok = _SKIP_SECTIONS[kw_upper]
+                    skip_in_quote = False
                     if capture_header and (not saw_nets_header) and kw_upper in (b"VIAS", b"NONDEFAULTRULES"):
                         _append_hdr(b"\n" + buf[km.start() : km.end()])
                     pos = km.end()

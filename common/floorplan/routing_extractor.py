@@ -47,7 +47,220 @@ _TRACKS_B_RE = re.compile(
 )
 _NETS_START_B_RE = re.compile(rb"(?im)^[ \t]*NETS\b[^;]*;")
 _END_NETS_B_RE = re.compile(rb"(?im)^[ \t]*END[ \t]+NETS\b")
+_PROPDEF_SEC_B_RE = re.compile(
+    rb"(?ims)^[ \t]*PROPERTYDEFINITIONS\b.*?^[ \t]*END[ \t]+PROPERTYDEFINITIONS\b[^\r\n]*",
+)
+_BEGINEXT_SEC_B_RE = re.compile(
+    rb"(?ims)^[ \t]*BEGINEXT\b.*?^[ \t]*ENDEXT\b[^\r\n]*",
+)
+_HDR_SKIP_START_B_RE = re.compile(
+    rb"(?im)^[ \t]*(COMPONENTS|SPECIALNETS|PROPERTYDEFINITIONS|BEGINEXT)\b",
+)
+_HDR_SKIP_END_B_RES: dict[bytes, re.Pattern[bytes]] = {
+    b"COMPONENTS": re.compile(rb"(?im)^[ \t]*END[ \t]+COMPONENTS\b[^\r\n]*"),
+    b"SPECIALNETS": re.compile(rb"(?im)^[ \t]*END[ \t]+SPECIALNETS\b[^\r\n]*"),
+    b"PROPERTYDEFINITIONS": re.compile(rb"(?im)^[ \t]*END[ \t]+PROPERTYDEFINITIONS\b[^\r\n]*"),
+    b"BEGINEXT": re.compile(rb"(?im)^[ \t]*ENDEXT\b[^\r\n]*"),
+}
 _METAL_NUM_RE = re.compile(r"(\d+)")
+_ASCII_WS_BYTES = frozenset({9, 10, 11, 12, 13, 32})
+
+
+def _count_preceding_backslashes(data: bytes, idx: int) -> int:
+    cnt = 0
+    k = idx - 1
+    while k >= 0 and data[k] == 92:  # '\\'
+        cnt += 1
+        k -= 1
+    return cnt
+
+
+def _strip_def_comments_and_quotes(data: bytes) -> bytes:
+    """Strip DEF `#...` line comments and mask `"..."` string interiors in O(N) via C `bytes.find`.
+
+    - Outside quotes: `#` at start-of-buffer or preceded by ASCII whitespace strips to right before `\\n`
+      (identifiers such as `gen#0` or escaped `\\#` are preserved intact).
+    - Outside comments: unescaped `"` masks the string body through the matching unescaped `"` (or EOF
+      if truncated) to `""`, preventing tokens inside quoted strings (e.g. Innovus
+      `DESIGN TRACKPROPERTIES STRING " TRACKS ... LAYER M1 WIDTH 70 ;" ;` or `+ PROPERTY ... "..."`)
+      from being misparsed as DEF statements, keywords, or metal layer names.
+    """
+    if b'"' not in data and b"#" not in data:
+        return data
+    n = len(data)
+    out: list[bytes] | None = None
+    pos = 0
+    next_q = data.find(b'"', 0)
+    next_h = data.find(b"#", 0)
+    while True:
+        if next_q != -1 and next_q < pos:
+            next_q = data.find(b'"', pos)
+        if next_h != -1 and next_h < pos:
+            next_h = data.find(b"#", pos)
+
+        if next_q == -1 and next_h == -1:
+            if out is not None and pos < n:
+                out.append(data[pos:])
+            break
+
+        if next_h != -1 and (next_q == -1 or next_h < next_q):
+            h = next_h
+            if h > 0 and data[h - 1] not in _ASCII_WS_BYTES:
+                next_h = data.find(b"#", h + 1)
+                continue
+            if out is None:
+                out = []
+            if h > pos:
+                out.append(data[pos:h])
+            nl = data.find(b"\n", h + 1)
+            if nl == -1:
+                pos = n
+                break
+            pos = nl
+        else:
+            q = next_q
+            if _count_preceding_backslashes(data, q) & 1:
+                next_q = data.find(b'"', q + 1)
+                continue
+            if out is None:
+                out = []
+            if q > pos:
+                out.append(data[pos:q])
+            out.append(b'""')
+            scan = q + 1
+            while True:
+                end_q = data.find(b'"', scan)
+                if end_q == -1:
+                    pos = n
+                    break
+                if _count_preceding_backslashes(data, end_q) & 1:
+                    scan = end_q + 1
+                    continue
+                pos = end_q + 1
+                break
+            if pos >= n:
+                break
+    return data if out is None else b"".join(out)
+
+
+def _sanitize_def_header_bytes(hb: bytes) -> bytes:
+    """Neutralize DEF header comments, quoted strings, and `PROPERTYDEFINITIONS`/`BEGINEXT` blocks."""
+    if not hb:
+        return hb
+    clean = _strip_def_comments_and_quotes(hb)
+    if b"ROPERTY" in clean or b"roperty" in clean:
+        clean = _PROPDEF_SEC_B_RE.sub(b"", clean)
+    if b"EGINEXT" in clean or b"eginext" in clean:
+        clean = _BEGINEXT_SEC_B_RE.sub(b"", clean)
+    return clean
+
+
+def _advance_def_quote_state(data: bytes, start: int, end: int, in_quote: bool) -> bool:
+    """Fast O(quotes+comments) scanner updating DEF double-quote state across `data[start:end]`."""
+    pos = start
+    while pos < end:
+        if in_quote:
+            q = data.find(b'"', pos, end)
+            if q == -1:
+                return True
+            if _count_preceding_backslashes(data, q) & 1:
+                pos = q + 1
+                continue
+            in_quote = False
+            pos = q + 1
+        else:
+            q = data.find(b'"', pos, end)
+            h = data.find(b"#", pos, end)
+            if q == -1 and h == -1:
+                return False
+            if h != -1 and (q == -1 or h < q):
+                if h > 0 and data[h - 1] not in _ASCII_WS_BYTES:
+                    pos = h + 1
+                    continue
+                nl = data.find(b"\n", h + 1, end)
+                if nl == -1:
+                    return False
+                pos = nl + 1
+            else:
+                if _count_preceding_backslashes(data, q) & 1:
+                    pos = q + 1
+                    continue
+                in_quote = True
+                pos = q + 1
+    return in_quote
+
+
+def _append_def_header_piece_until_nets(
+    piece: bytes,
+    header_parts: list[bytes],
+    header_len: int,
+    header_cap: int,
+    skip_tag: bytes | None,
+    skip_in_quote: bool = False,
+) -> tuple[int, bytes | None, bool, int | None]:
+    """Append DEF header bytes up to `NETS`, skipping `COMPONENTS`/`SPECIALNETS`/`PROPERTYDEFINITIONS`/`BEGINEXT`.
+
+    Returns `(new_header_len, new_skip_tag, new_skip_in_quote, nets_body_rel_offset_or_None)`.
+    """
+    pos = 0
+    n = len(piece)
+    while pos < n:
+        if skip_tag is not None:
+            if skip_tag in (b"PROPERTYDEFINITIONS", b"BEGINEXT"):
+                end_re = _HDR_SKIP_END_B_RES[skip_tag]
+                scan = pos
+                found_end = None
+                while scan < n:
+                    m_end = end_re.search(piece, scan)
+                    if m_end is None:
+                        skip_in_quote = _advance_def_quote_state(piece, pos, n, skip_in_quote)
+                        return header_len, skip_tag, skip_in_quote, None
+                    skip_in_quote = _advance_def_quote_state(piece, pos, m_end.start(), skip_in_quote)
+                    if not skip_in_quote:
+                        found_end = m_end
+                        break
+                    pos = m_end.start()
+                    scan = m_end.end()
+                if found_end is None:
+                    skip_in_quote = _advance_def_quote_state(piece, pos, n, skip_in_quote)
+                    return header_len, skip_tag, skip_in_quote, None
+                skip_tag = None
+                skip_in_quote = False
+                pos = found_end.end()
+                continue
+            m_end = _HDR_SKIP_END_B_RES[skip_tag].search(piece, pos)
+            if m_end is None:
+                return header_len, skip_tag, False, None
+            skip_tag = None
+            skip_in_quote = False
+            pos = m_end.end()
+            continue
+        m_skip = _HDR_SKIP_START_B_RE.search(piece, pos)
+        m_nets = _NETS_START_B_RE.search(piece, pos)
+        if m_nets is not None and (m_skip is None or m_nets.start() < m_skip.start()):
+            end_pos = m_nets.start()
+            if end_pos > pos and header_len < header_cap:
+                seg = piece[pos:end_pos]
+                rem = header_cap - header_len
+                if len(seg) > rem:
+                    seg = seg[:rem]
+                header_parts.append(seg)
+                header_len += len(seg)
+            return header_len, None, False, m_nets.end()
+        end_pos = m_skip.start() if m_skip is not None else n
+        if end_pos > pos and header_len < header_cap:
+            seg = piece[pos:end_pos]
+            rem = header_cap - header_len
+            if len(seg) > rem:
+                seg = seg[:rem]
+            header_parts.append(seg)
+            header_len += len(seg)
+        if m_skip is None:
+            break
+        skip_tag = m_skip.group(1).upper()
+        skip_in_quote = False
+        pos = m_skip.end()
+    return header_len, skip_tag, skip_in_quote, None
 
 # Single-pass C-level tokenizer for DEF `NETS` routed geometry:
 # - group 1: `+ ROUTED|FIXED|COVER <layer>` (enters routed clause, resets polyline cursor)
@@ -209,65 +422,107 @@ def _parse_def_header_tracks_and_nets_span(
         return out_h, out_v
 
     is_gz = def_path.name.lower().endswith(".gz")
+    header_parts: list[bytes] = []
+    header_cap = 32 * 1024 * 1024
+    header_len = 0
+    skip_tag: bytes | None = None
+    skip_in_quote = False
+
     if is_gz:
-        # For gzipped DEF, just read header until NETS start
-        header_buf = bytearray()
+        # For gzipped DEF, read header up to NETS (or stop once bulky COMPONENTS exceeds 16 MiB)
+        raw_read = 0
+        tail = b""
         with gzip.open(def_path, "rb") as f:
-            while len(header_buf) < 16 * 1024 * 1024:
+            while True:
                 chunk = f.read(2 * 1024 * 1024)
                 if not chunk:
+                    if tail:
+                        header_len, skip_tag, skip_in_quote, _ = _append_def_header_piece_until_nets(
+                            tail, header_parts, header_len, header_cap, skip_tag, skip_in_quote
+                        )
                     break
-                header_buf.extend(chunk)
-                if _NETS_START_B_RE.search(header_buf):
+                raw_read += len(chunk)
+                work = tail + chunk
+                last_nl = work.rfind(b"\n")
+                if last_nl >= 0:
+                    lines_blk = work[: last_nl + 1]
+                    tail = work[last_nl + 1 :]
+                else:
+                    tail = work
+                    continue
+                header_len, skip_tag, skip_in_quote, nets_rel = _append_def_header_piece_until_nets(
+                    lines_blk, header_parts, header_len, header_cap, skip_tag, skip_in_quote
+                )
+                if nets_rel is not None:
                     break
-        hb = bytes(header_buf)
+                if raw_read >= 16 * 1024 * 1024 and skip_tag in (b"COMPONENTS", b"SPECIALNETS"):
+                    break
+        hb = _sanitize_def_header_bytes(b"".join(header_parts))
         um = _UNITS_B_RE.search(hb)
         if um:
             dbu = float(um.group(1))
-        m_ns = _NETS_START_B_RE.search(hb)
-        _consume_tracks(hb[: m_ns.start()] if m_ns else hb)
+        _consume_tracks(hb)
         tracks_h, tracks_v = _finalize_tracks(dbu)
         return dbu, tracks_h, tracks_v, None
 
-    # Uncompressed DEF: scan for header TRACKS + exact [nets_start, nets_end] byte offsets
+    # Uncompressed DEF: collect clean header before NETS + exact [nets_start, nets_end] byte offsets
     file_size = def_path.stat().st_size
     nets_start: int | None = None
     nets_end: int | None = None
     in_header = True
-    overlap = b""
-    offset = 0
+    tail = b""
+    block_off = 0
     with def_path.open("rb") as f:
         while True:
             chunk = f.read(ROUTING_CHUNK_BYTES)
             if not chunk:
+                if tail:
+                    if in_header:
+                        header_len, skip_tag, skip_in_quote, nets_rel = _append_def_header_piece_until_nets(
+                            tail, header_parts, header_len, header_cap, skip_tag, skip_in_quote
+                        )
+                        if nets_rel is not None:
+                            nets_start = block_off + nets_rel
+                            in_header = False
+                            m_ne = _END_NETS_B_RE.search(tail, nets_rel)
+                            if m_ne:
+                                nets_end = block_off + m_ne.start()
+                    else:
+                        m_ne = _END_NETS_B_RE.search(tail)
+                        if m_ne:
+                            nets_end = block_off + m_ne.start()
                 break
-            scan = overlap + chunk
-            base_off = offset - len(overlap)
-            if in_header:
-                um = _UNITS_B_RE.search(scan)
-                if um:
-                    dbu = float(um.group(1))
-                m_ns = _NETS_START_B_RE.search(scan)
-                if m_ns:
-                    _consume_tracks(scan[: m_ns.start()])
-                    nets_start = base_off + m_ns.end()
-                    in_header = False
-                    # Check if END NETS is in the same chunk
-                    m_ne = _END_NETS_B_RE.search(scan, m_ns.end())
-                    if m_ne:
-                        nets_end = base_off + m_ne.start()
-                        break
-                else:
-                    # Only parse TRACKS before COMPONENTS/NETS (TRACKS always appear in header)
-                    if b"TRACKS" in scan or b"tracks" in scan or b"Tracks" in scan:
-                        _consume_tracks(scan)
+            work = tail + chunk
+            last_nl = work.rfind(b"\n")
+            if last_nl >= 0:
+                lines_blk = work[: last_nl + 1]
+                tail = work[last_nl + 1 :]
             else:
-                m_ne = _END_NETS_B_RE.search(scan)
+                tail = work
+                continue
+            if in_header:
+                header_len, skip_tag, skip_in_quote, nets_rel = _append_def_header_piece_until_nets(
+                    lines_blk, header_parts, header_len, header_cap, skip_tag, skip_in_quote
+                )
+                if nets_rel is not None:
+                    nets_start = block_off + nets_rel
+                    in_header = False
+                    m_ne = _END_NETS_B_RE.search(lines_blk, nets_rel)
+                    if m_ne:
+                        nets_end = block_off + m_ne.start()
+                        break
+            else:
+                m_ne = _END_NETS_B_RE.search(lines_blk)
                 if m_ne:
-                    nets_end = base_off + m_ne.start()
+                    nets_end = block_off + m_ne.start()
                     break
-            offset += len(chunk)
-            overlap = scan[-1024:] if len(scan) > 1024 else scan
+            block_off += len(lines_blk)
+
+    hb = _sanitize_def_header_bytes(b"".join(header_parts))
+    um = _UNITS_B_RE.search(hb)
+    if um:
+        dbu = float(um.group(1))
+    _consume_tracks(hb)
 
     if nets_start is not None and nets_end is None:
         nets_end = file_size
@@ -360,6 +615,8 @@ def _accumulate_nets_bytes(
         layer_cache[raw_lb] = pair
         return pair
 
+    if b'"' in data or b"#" in data:
+        data = _strip_def_comments_and_quotes(data)
     for m in _NETS_ROUTE_TOK_B_RE.finditer(data):
         g1 = m.group(1)
         if g1 is not None:
