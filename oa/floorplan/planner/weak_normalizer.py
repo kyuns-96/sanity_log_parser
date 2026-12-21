@@ -169,6 +169,7 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "pin_scope": "pinScope",
     "radius_um": "radiusUm",
     "metal_layer": "layer",
+    "top_block_id": "topBlockId",
     # TOP planner snake_case keys
     "inst_name": "inst",
     "block_inst": "inst",
@@ -764,6 +765,10 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "switch_workspace": "scope.select_workspace",
             "select_project": "scope.select_workspace",
             "select_block": "scope.select_workspace",
+            "set_top_block": "scope.set_top_block",
+            "designate_top_block": "scope.set_top_block",
+            "clear_top_block": "scope.set_top_block",
+            "set_top": "scope.set_top_block",
             "set_layout": "ui.set_layout",
             "save_preset": "preset.save",
             "delete_preset": "preset.delete",
@@ -825,6 +830,8 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             norm["operation"] = "add"
         elif orig_atype == "resolve_pin" and "operation" not in norm:
             norm["operation"] = "resolve"
+        elif orig_atype == "clear_top_block" and "clear" not in norm:
+            norm["clear"] = True
     norm["type"] = atype
 
     # Normalize common weak-model string/enum variants

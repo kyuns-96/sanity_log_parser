@@ -3,7 +3,7 @@ import { LoaderCircle, RefreshCw } from 'lucide-react'
 import type { z } from 'zod'
 import { allRecords, allUploads, object, request, revision, text, type Auth, type TrackingRecord, type Upload } from './api'
 import { Button, Empty, Field, useAction } from './components/workspace'
-import { formatProjectOptionLabel, sortProjectsByPreferences, useAtlas, type AtlasCatalog, type AtlasProject } from '@/features/atlas/atlasContext'
+import { findProjectTopBlock, formatProjectOptionLabel, sortProjectsByPreferences, useAtlas, type AtlasCatalog, type AtlasProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { trackingOverviewSchema, type TrackingOverviewData } from './trackingApi'
 import { baselineSchema, parseCornerSpecList } from './tracking/trackingUtils'
@@ -85,6 +85,7 @@ export function AreaTrackingAdmin() {
   const [baseline, setBaseline] = useState<z.infer<typeof baselineSchema> | null>(null)
   const [baselineChoice, setBaselineChoice] = useState('')
   const [processDraft, setProcessDraft] = useState('')
+  const [topBlockDraft, setTopBlockDraft] = useState('')
   const [baselineEditing, setBaselineEditing] = useState(false)
   const [trackingData, setTrackingData] = useState<TrackingOverviewData | null>(null)
   const [trackingLoading, setTrackingLoading] = useState(false)
@@ -126,6 +127,12 @@ export function AreaTrackingAdmin() {
     return () => ctrlRef.current?.abort()
   }, [reloadProjectTracking, refreshTick])
 
+  useEffect(() => {
+    setTopBlockDraft(project?.top_block_id || '')
+  }, [project?.id, project?.top_block_id])
+
+  const effectiveTopBlock = useMemo(() => findProjectTopBlock(project), [project])
+
   const baselineCandidates = useMemo(
     () => projects
       .filter(row => row.id !== project?.id)
@@ -165,6 +172,15 @@ export function AreaTrackingAdmin() {
     setRefreshTick(v => v + 1)
   }
 
+  async function saveTopBlock() {
+    if (!project) throw new Error('대상 프로젝트를 먼저 선택하세요.')
+    await auth.request(`/api/atlas/projects/${encodeURIComponent(project.id)}/top-block`, {
+      top_block_id: topBlockDraft || null,
+    })
+    if (atlas) await atlas.reload()
+    setRefreshTick(v => v + 1)
+  }
+
   async function reloadAll() {
     if (atlas) await atlas.reload()
     setRefreshTick(v => v + 1)
@@ -193,6 +209,9 @@ export function AreaTrackingAdmin() {
                 <>
                   <span className="context-pill subtle">{project.status === 'completed' ? '완료' : '진행 중'}</span>
                   <span className="context-pill">{(baseline ? baseline.process : project.process) || '공정 미등록'}</span>
+                  <span className="context-pill subtle" title={project.top_block_id ? '별도 지정된 TOP 블록' : '프로젝트 이름 일치 규칙'}>
+                    {effectiveTopBlock ? `TOP · ${effectiveTopBlock.name}` : 'TOP 미지정'}
+                  </span>
                   <span className="setup-arrow" aria-hidden="true">↔</span>
                   <span className="setup-baseline">
                     <small>비교 기준</small>
@@ -209,7 +228,7 @@ export function AreaTrackingAdmin() {
               )}
               {project && areaProjectId && (
                 <Button variant="outline" size="sm" disabled={trackingLoading || !project.can_write} onClick={() => setBaselineEditing(v => !v)}>
-                  {baselineEditing ? '기준 닫기' : '기준 프로젝트 · 공정 변경'}
+                  {baselineEditing ? '기준 닫기' : '기준 · 공정 · TOP 변경'}
                 </Button>
               )}
               <Button variant="outline" size="sm" disabled={workspaceLoading || trackingLoading} onClick={() => setRefreshTick(v => v + 1)}>
@@ -255,6 +274,20 @@ export function AreaTrackingAdmin() {
                     공정 저장
                   </Button>
                   <small>공정과 코너가 같으면 같은 library로 판단합니다.{baseline?.status === 'available' && <> 기준 공정 · {baseline.baseline_process || '미등록'}</>}</small>
+                </div>
+                <div className="process-editor">
+                  <Field label="TOP 블록 (Full-chip)">
+                    <select aria-label="TOP 블록" value={topBlockDraft} onChange={e => setTopBlockDraft(e.target.value)}>
+                      <option value="">자동 (프로젝트 이름과 같은 블록)</option>
+                      {project.blocks.map(b => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Button variant="outline" size="sm" disabled={action.busy || trackingLoading || !project.can_write || topBlockDraft === (project.top_block_id || '')} onClick={() => action.run(saveTopBlock, topBlockDraft ? 'TOP 블록을 지정했습니다.' : '별도 TOP 블록 지정을 해제했습니다.')}>
+                    TOP 저장
+                  </Button>
+                  <small>프로젝트 이름과 TOP 블록 이름이 다를 때 직접 지정합니다.</small>
                 </div>
               </div>
             )}

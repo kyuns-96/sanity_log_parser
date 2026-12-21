@@ -981,10 +981,10 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
                     ],
                 },
             }
-        if can_write is False and atype in {"review.save", "proposal.save", "heatmap.save_target_lvt", "checklist.save_template"}:
+        if can_write is False and atype in {"review.save", "proposal.save", "heatmap.save_target_lvt", "checklist.save_template", "scope.set_top_block"}:
             return {
                 "mode": "unsupported",
-                "reply": "현재 계정은 읽기 전용 권한이므로 리뷰·제안·Target LVT·체크리스트 템플릿을 DB에 저장할 수 없습니다.",
+                "reply": "현재 계정은 읽기 전용 권한이므로 리뷰·제안·Target LVT·체크리스트 템플릿·TOP 블록 지정을 DB에 저장할 수 없습니다.",
                 "unsupported": {
                     "reason_code": "permission_denied",
                     "missing_requirement": "현재 프로젝트/블록의 쓰기 권한(can_write)이 없습니다.",

@@ -75,12 +75,23 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       }))
     : []
 
+  const curProj = host.projects.find(p => p.id === host.projectId)
+  const explicitTopId = (curProj?.top_block_id || '').trim()
+  const effectiveTopBlock = curProj
+    ? (explicitTopId
+      ? curProj.blocks.find(b => b.nativeId === explicitTopId || b.id === explicitTopId)
+      : curProj.blocks.find(b => b.name.trim() === curProj.name.trim()))
+    : undefined
+
   return {
     schema: FLOORPLAN_COMMAND_SCHEMA_VERSION,
     scope: {
       project: host.projectName,
       block: host.blockName,
       scope_kind: sc?.scope_kind || (host.isTop ? 'top' : 'subblock'),
+      is_top_block: host.isTop,
+      top_block_name: effectiveTopBlock?.name || null,
+      top_block_explicit: Boolean(explicitTopId),
       design_name: sc?.design_name || '',
       fp_ver: host.detail?.fp_version?.fp_ver || sc?.fp_ver || '',
       design_stage: host.detail?.fp_version?.design_stage || sc?.design_stage || null,

@@ -51,6 +51,11 @@ class ProjectUpdateCommand(AccessCommand):
     name: Name
     process: Name | None = None
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000, pattern=r"^[^\x00-\x1f\x7f]*$")] = ""
+    top_block_id: Identifier | None = None
+
+
+class ProjectTopBlockCommand(AccessCommand):
+    top_block_id: Identifier | None = None
 
 
 class ProjectVisibilityCommand(AccessCommand):
@@ -300,13 +305,27 @@ def create_access_router(authenticated_dependency):
     @router.post("/api/admin/projects/{project_id}/update")
     def update_project_admin(project_id: Identifier, body: ProjectUpdateCommand, request: Request, actor=Depends(authenticated_dependency)):
         require_mutation_request(request)
-        from oa.project_lifecycle import update_project
+        from oa.project_lifecycle import _UNSET, update_project
         area_on = bool(getattr(request.app.state, "area_power_enabled", False))
+        top_arg = body.top_block_id if "top_block_id" in body.model_fields_set else _UNSET
         with _access(actor, write=True) as store:
             store.require_admin(actor)
             return update_project(
                 store.db, actor.user_id, project_id,
-                name=body.name, description=body.description, process=body.process, area_enabled=area_on,
+                name=body.name, description=body.description, process=body.process,
+                top_block_id=top_arg, area_enabled=area_on,
+            )
+
+    @router.post("/api/admin/projects/{project_id}/top-block")
+    def set_project_top_block_admin(project_id: Identifier, body: ProjectTopBlockCommand, request: Request, actor=Depends(authenticated_dependency)):
+        require_mutation_request(request)
+        from oa.project_lifecycle import set_project_top_block
+        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
+        with _access(actor, write=True) as store:
+            store.require_admin(actor)
+            return set_project_top_block(
+                store.db, actor.user_id, project_id,
+                top_block_id=body.top_block_id, area_enabled=area_on,
             )
 
     @router.post("/api/admin/projects/{project_id}/visibility")

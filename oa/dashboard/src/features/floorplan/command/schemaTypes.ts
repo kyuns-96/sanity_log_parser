@@ -273,6 +273,7 @@ export type FloorplanAction =
   | { type: 'scope.switch_step'; step?: string; fpId?: string; pane?: PaneTarget }
   | { type: 'scope.set_compare'; step?: string | null; fpId?: string | null }
   | { type: 'scope.select_workspace'; project?: string; block?: string; version?: string }
+  | { type: 'scope.set_top_block'; block?: string | null; clear?: boolean }
   | { type: 'ui.set_inspector_tab'; tab: InspectorTab; pane?: PaneTarget }
   | { type: 'ui.set_floating_panel'; panel: 'mod' | 'cts' | 'pt' | 'nav'; open: boolean; pane?: PaneTarget }
   | {

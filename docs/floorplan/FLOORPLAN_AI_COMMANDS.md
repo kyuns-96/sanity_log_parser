@@ -22,7 +22,7 @@ AI 코파일럿은 브라우저의 결정적 실행 엔진과 OA 서버의 허�
 |---|---|---|---|---|
 | **Tier 0** | 뷰·필터·탐색·조회·스냅샷·로컬 내보내기 | 즉시 실행 | 지원 | 카메라, 레이어, 히트맵, 핀/배선/셀 필터·색칠, CTS, 탭/분할, 룰러, PT 제어, `confluence.open`, `sandbox.export_tcl`, `query.*` |
 | **Tier 1** | 되돌릴 수 있는 브라우저 초안 편집 | 즉시 실행 | 지원 (`FloorplanUndoSnapshot`) | Bound 추가/수정/삭제, Blockage 추가/수정/삭제/복원, Sandbox 매크로 이동/위치교환/정렬/격자배치/방향/잠금/Halo/이력/초기화, 리뷰 핀 편집/해결/삭제, 판정/종합의견 초안, AHB SRAM, Data-path |
-| **Tier 2** | DB 영구 저장·삭제 | **자동 실행 금지** — 사용자 명시적 확인 버튼 + `canWrite` 권한 검사 후 실행 | N/A | `review.save`, `proposal.save`, `heatmap.save_target_lvt`, `preset.save`, `preset.delete`, `checklist.save_template`, `top.save_plan`, `top.delete_plan` |
+| **Tier 2** | DB 영구 저장·삭제 | **자동 실행 금지** — 사용자 명시적 확인 버튼 + `canWrite` 권한 검사 후 실행 | N/A | `review.save`, `proposal.save`, `heatmap.save_target_lvt`, `scope.set_top_block`, `preset.save`, `preset.delete`, `checklist.save_template`, `top.save_plan`, `top.delete_plan` |
 
 ### 절대 보안 경계
 
@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (119 Actions / 35 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (120 Actions / 35 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -107,10 +107,10 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `scan.focus_chain` — 특정 Scan 체인(`chainId`/`chainName`) 또는 최악 Macro 횡단·장거리 홉(`mode?: "chain"|"worst_hop"|"worst_cross_macro"|"worst_detour"`, `hopIndex?`, `minZoom?`) 포커스
 - `scan.open_tab` — 우측 Inspector의 Scan 탭(`tab: "occ"|"chains"|"elements"`) 열기 및 오버레이 활성화
 
-### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·영역 Util·PT·도구·캡처 (33)
+### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·영역 Util·PT·도구·캡처 (34)
 - 탭(5): `tabs.create`, `tabs.select`, `tabs.rename`, `tabs.close`, `tabs.reorder`
 - 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree` / `top_bus`), `split.set_ratio` (`0.2..0.8`)
-- 범위(3): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?`)
+- 범위(4): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?`), `scope.set_top_block` **(Tier 2)** (`block?: string|null`, `clear?: bool` — 프로젝트 TOP/Full-chip 블록 별도 지정 또는 해제)
 - UI(3): `ui.set_inspector_tab`, `ui.set_floating_panel` (`mod`/`cts`/`pt`/`nav`), `ui.set_layout` (`stepProgression?`, `inspectorWidth?`, `reuseDialog?`, `topReviewMode?`, `metricsUploadId?`)
 - 프리셋(3): `preset.apply`, `preset.save` **(Tier 2)**, `preset.delete` **(Tier 2)**
 - 자/측정(3): `ruler.measure`, `ruler.clear`, `ruler.set_options` (`subMode`, `autoChop`, `channelsOnly`, `snapOn`, `manhattan`, `explode`, `undo`, `removeIndex`)

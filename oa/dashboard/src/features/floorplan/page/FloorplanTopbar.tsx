@@ -1,9 +1,9 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
 import { DropdownMenu } from 'radix-ui'
-import { Check, ChevronDown, ChevronRight, Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Crown, Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { formatProjectOptionLabel, type AtlasCatalog, type AtlasProjectPreferences } from '@/features/atlas/atlasContext'
+import { findProjectTopBlock, formatProjectOptionLabel, isProjectTopBlock, type AtlasCatalog, type AtlasProjectPreferences } from '@/features/atlas/atlasContext'
 import {
   DESIGN_STEPS,
   formatCatalogVersionLabel,
@@ -45,8 +45,12 @@ export interface FloorplanTopbarProps {
   setProjectId: Dispatch<SetStateAction<string>>
   areaProjectId: string
   blocks: AtlasBlock[]
+  selectedBlock?: AtlasBlock
   selectedBlockId: string
   setSelectedBlockId: Dispatch<SetStateAction<string>>
+  isExplicitTop: boolean
+  canSetTopBlock: boolean
+  onSetTopBlock: (topBlockId: string | null) => Promise<void> | void
   setSelectedFpId: Dispatch<SetStateAction<string>>
   selectedFpId: string
   compareFpId: string
@@ -87,8 +91,12 @@ export function FloorplanTopbar({
   setProjectId,
   areaProjectId,
   blocks,
+  selectedBlock,
   selectedBlockId,
   setSelectedBlockId,
+  isExplicitTop,
+  canSetTopBlock,
+  onSetTopBlock,
   setSelectedFpId,
   selectedFpId,
   compareFpId,
@@ -141,6 +149,7 @@ export function FloorplanTopbar({
   const activeStageItem = stageItems.find(item => item.isActive)
   const showReuseItem = Boolean(workspace && !showTopPlannerWorkspace)
   const showTopReviewItem = Boolean(!activeIsTop && blankTopSpec === null && project && areaProjectId)
+  const showTopDesignateItem = Boolean(canSetTopBlock && project && selectedBlock)
   const openTopPlanner = () => {
     if (isSplit) handleUnsplitAll()
     setTopReviewMode('planner')
@@ -154,7 +163,7 @@ export function FloorplanTopbar({
   }
   const openTopReview = () => {
     if (!project) return
-    const topBlkObj = blocks.find(b => b.name.trim() === project.name.trim())
+    const topBlkObj = findProjectTopBlock(project, blocks)
     if (topBlkObj) {
       const nextBid = topBlkObj.area_id || topBlkObj.id
       setSelectedBlockId(nextBid)
@@ -221,7 +230,7 @@ export function FloorplanTopbar({
               >
                 {blocks.map(b => {
                   const val = b.area_id || b.id
-                  const fc = project && b.name.trim() === project.name.trim()
+                  const fc = isProjectTopBlock(project, b)
                   return <option key={b.id} value={val}>{b.name}{fc ? ' (TOP)' : ''}</option>
                 })}
               </select>
@@ -420,10 +429,10 @@ export function FloorplanTopbar({
                 <span>단계 추이 ({detail?.sibling_steps?.length})</span>
               </button>
             )}
-            {(showReuseItem || showTopReviewItem) && (
+            {(showReuseItem || showTopReviewItem || showTopDesignateItem) && (
               <DropdownMenu.Root modal={false}>
                 <DropdownMenu.Trigger asChild>
-                  <Button size="sm" variant="outline" className="fp-topbar-more" title="더보기 — 프리셋 · 재활용, TOP 전용 검토" aria-label="더보기">
+                  <Button size="sm" variant="outline" className="fp-topbar-more" title="더보기 — 프리셋 · 재활용, TOP 지정 · 전용 검토" aria-label="더보기">
                     <Ellipsis size={16} aria-hidden="true" />
                   </Button>
                 </DropdownMenu.Trigger>
@@ -447,6 +456,18 @@ export function FloorplanTopbar({
                       >
                         <LayoutDashboard size={14} aria-hidden="true" />
                         <span>TOP 전용 검토</span>
+                      </DropdownMenu.Item>
+                    )}
+                    {showTopDesignateItem && selectedBlock && (
+                      <DropdownMenu.Item
+                        className="fp-layer-option"
+                        title={isExplicitTop
+                          ? '별도 지정된 TOP 블록을 해제하고 기본 규칙(프로젝트명 일치)으로 되돌립니다'
+                          : '현재 선택한 블록을 이 프로젝트의 TOP(Full-chip) 블록으로 지정합니다'}
+                        onSelect={() => void Promise.resolve(onSetTopBlock(isExplicitTop ? null : selectedBlock.id)).catch(() => undefined)}
+                      >
+                        <Crown size={14} aria-hidden="true" />
+                        <span>{isExplicitTop ? `TOP 지정 해제 (${selectedBlock.name})` : `현재 블록을 TOP으로 지정 (${selectedBlock.name})`}</span>
                       </DropdownMenu.Item>
                     )}
                   </DropdownMenu.Content>

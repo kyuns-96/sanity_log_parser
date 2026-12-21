@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Mail, Pencil, Plus, RefreshCw } from 'lucide-react'
 import { date, request, revision, text, unknownSchema, type Auth } from '../api'
 import { Badge, Button, Field } from '../components/workspace'
-import type { AtlasBlock, AtlasProject } from '@/features/atlas/atlasContext'
+import { isProjectTopBlock, type AtlasBlock, type AtlasProject } from '@/features/atlas/atlasContext'
 import {
   MAIL_STATE_LABEL,
   trackingMailSnapshotSchema,
@@ -176,7 +176,7 @@ export function TrackingRoundsCard({
               {areaBlocks.map(block => {
                 const id = block.area_id!
                 const checked = targetBlocks.includes(id)
-                const isFc = block.name.trim() === project.name.trim()
+                const isFc = isProjectTopBlock(project, block)
                 return (
                   <label key={id} className="checkbox">
                     <input

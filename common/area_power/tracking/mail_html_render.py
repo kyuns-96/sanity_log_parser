@@ -542,7 +542,8 @@ def render_top_mail_html(
     for idx, row in enumerate(rows):
         is_fc = bool(row.get("is_full_chip"))
         needs_attn = bool(row.get("needs_attention"))
-        name = f"{project} · Full-chip" if is_fc else str(row.get("block_name") or row.get("block_id") or "—")
+        block_label = str(row.get("block_name") or row.get("block_id") or project or "—")
+        name = f"{block_label} · Full-chip" if is_fc else str(row.get("block_name") or row.get("block_id") or "—")
         name_html = f'<strong style="color:#0f172a;">{esc(name)}</strong>'
         if is_fc:
             name_html += f'&nbsp;{pill("Full-chip", "info")}'
@@ -605,7 +606,8 @@ def render_top_mail_html(
         omitted_carried = 0
         for idx, row in enumerate(carried):
             is_fc = bool(row.get("is_full_chip"))
-            name = f"{project} · Full-chip" if is_fc else str(row.get("block_name") or row.get("block_id") or "—")
+            block_label = str(row.get("block_name") or row.get("block_id") or project or "—")
+            name = f"{block_label} · Full-chip" if is_fc else str(row.get("block_name") or row.get("block_id") or "—")
             name_html = f'<strong style="color:#334155;">{esc(name)}</strong>'
             if is_fc:
                 name_html += f'&nbsp;{pill("Full-chip", "neutral")}'

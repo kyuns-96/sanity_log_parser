@@ -32,6 +32,7 @@ from common.area_power.errors import DomainError
 from common.sanity_common import ReviewError
 from common.area_power.jsonutil import digest
 from common.area_power.layered_csv import load_base_upload
+from common.area_power.tracking import is_project_top_block
 from common.design_steps import (
     catalog_series_key,
     design_stages_match,
@@ -5087,7 +5088,7 @@ def _build_confluence_package(
     proj_name = (proj.get("payload") or {}).get("name") or "Project"
     blk_name = (blk.get("payload") or {}).get("name") or "Block"
     p = fp_row["payload"]
-    is_top = p.get("scope_kind") == "top" or blk_name.strip() == proj_name.strip()
+    is_top = p.get("scope_kind") == "top" or is_project_top_block(proj, blk)
 
     # Resolve block override -> project default Confluence parent
     conf_rows = service.db.records(conn, "fp_confluence_config", project_id=fp_row["project_id"], latest=True, limit=50)
@@ -5621,7 +5622,7 @@ def get_top_catalog(service: Any, project_id: UUID, *, unit_area: float | None =
         for b in blk_rows:
             bid = str(b["id"])
             bname = str((b.get("payload") or {}).get("name") or "")
-            is_top = bname.strip() == proj_name.strip()
+            is_top = is_project_top_block(project, b)
             blocks_out.append({
                 "block_id": bid,
                 "block_name": bname,

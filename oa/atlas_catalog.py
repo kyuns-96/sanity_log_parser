@@ -439,14 +439,35 @@ class AtlasCatalog:
             result.append(item)
         return apply_project_overlay(self.db, result, include_hidden=show_hidden, preloaded_overlay=preloaded_overlay)
 
-    def update_project(self, project_id: str, *, name: str, description: str = "", process: str | None = None, area_enabled: bool = False):
+    def update_project(
+        self,
+        project_id: str,
+        *,
+        name: str,
+        description: str = "",
+        process: str | None = None,
+        top_block_id: object = ...,
+        area_enabled: bool = False,
+    ):
         if not self.can_manage:
             fail("FORBIDDEN")
         self.project(project_id, manage=True)
-        from oa.project_lifecycle import update_project
+        from oa.project_lifecycle import _UNSET, update_project
+        resolved_top = _UNSET if top_block_id is ... else top_block_id
         return update_project(
             self.db, self.actor.user_id, project_id,
-            name=name, description=description, process=process, area_enabled=area_enabled,
+            name=name, description=description, process=process, top_block_id=resolved_top, area_enabled=area_enabled,
+        )
+
+    def set_project_top_block(self, project_id: str, *, top_block_id: str | None, area_enabled: bool = False):
+        if self.can_manage:
+            self.project(project_id, manage=True)
+        else:
+            self.project(project_id, write=True)
+        from oa.project_lifecycle import set_project_top_block
+        return set_project_top_block(
+            self.db, self.actor.user_id, project_id,
+            top_block_id=top_block_id, area_enabled=area_enabled,
         )
 
     def set_project_hidden(self, project_id: str, *, hidden: bool, reason: str = ""):

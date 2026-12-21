@@ -14,8 +14,10 @@ export type ManagedProject = {
   name: string
   description?: string
   process?: string | null
+  top_block_id?: string | null
   hidden?: boolean
   hidden_reason?: string
+  blocks?: { id: string; name: string }[]
 }
 
 type DeletePreview = {
@@ -42,6 +44,7 @@ type DeletePreview = {
 
 export interface ProjectManageDialogProps {
   project: ManagedProject
+  blocks?: { id: string; name: string }[]
   processes: ProcessDefinition[]
   apiPrefix: '/api/atlas' | '/api/admin'
   initialTab?: 'edit' | 'visibility' | 'delete'
@@ -53,6 +56,7 @@ export interface ProjectManageDialogProps {
 
 export default function ProjectManageDialog({
   project,
+  blocks,
   processes,
   apiPrefix,
   initialTab = 'edit',
@@ -61,9 +65,11 @@ export default function ProjectManageDialog({
   onClose,
   onCompleted,
 }: ProjectManageDialogProps) {
+  const projectBlocks = blocks ?? project.blocks ?? []
   const [tab, setTab] = useState<'edit' | 'visibility' | 'delete'>(initialTab)
   const [name, setName] = useState(project.name)
   const [process, setProcess] = useState(project.process || '')
+  const [topBlockId, setTopBlockId] = useState(project.top_block_id || '')
   const [description, setDescription] = useState(project.description || '')
   const [hideReason, setHideReason] = useState(project.hidden_reason || '')
 
@@ -79,13 +85,16 @@ export default function ProjectManageDialog({
   useEffect(() => {
     setName(project.name)
     setProcess(project.process || '')
+    setTopBlockId(project.top_block_id || '')
     setDescription(project.description || '')
     setHideReason(project.hidden_reason || '')
     setKillSwitchOn(false)
     setConfirmName('')
     setDeleteReason('')
     setError('')
-  }, [project.id, project.name, project.process, project.description, project.hidden_reason])
+  }, [project.id, project.name, project.process, project.top_block_id, project.description, project.hidden_reason])
+
+  const autoMatchedBlock = projectBlocks.find(b => b.name.trim() === name.trim())
 
   useEffect(() => {
     if (tab !== 'delete') return
@@ -108,6 +117,7 @@ export default function ProjectManageDialog({
         name: name.trim(),
         description: description.trim(),
         process: process || null,
+        top_block_id: topBlockId || null,
       })
       await reload()
       onCompleted(`프로젝트 ‘${name.trim()}’ 정보를 수정했습니다.`)
@@ -213,6 +223,26 @@ export default function ProjectManageDialog({
               reload={reload}
               disabled={busy}
             />
+            <label>
+              TOP 블록 (Full-chip)
+              <select
+                className="studio-native-select"
+                aria-label="TOP 블록"
+                value={topBlockId}
+                disabled={busy}
+                onChange={e => setTopBlockId(e.target.value)}
+              >
+                <option value="">
+                  {autoMatchedBlock
+                    ? `자동 (프로젝트명 일치 · 현재: ${autoMatchedBlock.name})`
+                    : '자동 (프로젝트 이름과 같은 블록)'}
+                </option>
+                {projectBlocks.map(b => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+              <small>프로젝트 이름과 TOP 블록 이름이 다를 때 직접 지정할 수 있습니다. 미지정 시 프로젝트 이름과 같은 블록이 TOP으로 선정됩니다.</small>
+            </label>
             <label>
               설명
               <Textarea aria-label="설명" value={description} maxLength={1000} rows={3} disabled={busy} onChange={e => setDescription(e.target.value)} />

@@ -11,7 +11,7 @@ from common.area_power.jsonutil import digest
 from common.area_power.tracking import (
     CornerSpec,
     effective_corners,
-    is_full_chip_block,
+    is_project_top_block,
     resolve_versioned_spec,
     slot_dedupe_key,
     upload_corner_label,
@@ -332,7 +332,7 @@ def on_upload_ready(db, settings, upload: dict, *, host_db=None) -> list[dict]:
                 return []
             project_row = db.record(conn, upload["project_id"], kind="project")
             block_row = db.record(conn, upload["block_id"], kind="block")
-            full_chip = is_full_chip_block(project_row["payload"].get("name"), block_row["payload"].get("name"))
+            full_chip = is_project_top_block(project_row, block_row)
             req_corners = effective_corners(proj_cfg, block_cfg)
             matched_required = [c for c in req_corners if c.matches_upload(upload)]
             if not matched_required:
@@ -412,7 +412,7 @@ def reconcile_round(db, settings, round_id: UUID, *, host_db=None) -> list[dict]
                 continue
             block_cfg = block_cfg_row["payload"]
             block_row = db.record(conn, bid, kind="block")
-            full_chip = is_full_chip_block(project_row["payload"].get("name"), block_row["payload"].get("name"))
+            full_chip = is_project_top_block(project_row, block_row)
             req_corners = effective_corners(proj_cfg, block_cfg)
             stage_filter = block_cfg.get("design_stage")
             uploads = db.uploads(conn, project_id=round_row["project_id"], block_id=bid, state="ready", limit=500)

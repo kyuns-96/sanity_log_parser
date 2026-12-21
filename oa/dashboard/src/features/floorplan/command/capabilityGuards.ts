@@ -132,10 +132,10 @@ export function guardPlanCapabilities(
         },
       }
     }
-    if (!host.canWrite && (act.type === 'review.save' || act.type === 'proposal.save' || act.type === 'heatmap.save_target_lvt' || act.type === 'checklist.save_template')) {
+    if (!host.canWrite && (act.type === 'review.save' || act.type === 'proposal.save' || act.type === 'heatmap.save_target_lvt' || act.type === 'checklist.save_template' || act.type === 'scope.set_top_block')) {
       return {
         mode: 'unsupported',
-        reply: '현재 계정은 읽기 전용 권한이라 리뷰·제안·Target LVT·체크리스트 템플릿을 DB에 저장할 수 없습니다.',
+        reply: '현재 계정은 읽기 전용 권한이라 리뷰·제안·Target LVT·체크리스트 템플릿·TOP 블록 지정을 DB에 저장할 수 없습니다.',
         unsupported: {
           reasonCode: 'permission_denied',
           missingRequirement: '현재 프로젝트/블록의 쓰기 권한(can_write)이 필요합니다.',

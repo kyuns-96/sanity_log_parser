@@ -19,6 +19,7 @@ BINDING_PREFIX = "design-atlas-v1.binding."
 VERSION_META_PREFIX = "atlas.version."
 DEFAULT_SOURCE_NAMESPACE = "area-power-vwp-v1"
 ALLOWED_LAYOUTS = frozenset({"PRE", "POST"})
+_UNSET = object()
 
 
 def oa_workspace_record_id(kind: str, key: str):
@@ -305,6 +306,7 @@ def ensure_bound_area_project_and_block(
     project_id: str,
     project_name: str,
     process: str | None = None,
+    top_block_id: Any = _UNSET,
     block_id: str | None = None,
     block_name: str | None = None,
     on_conflict: Callable[[], None],
@@ -327,9 +329,33 @@ def ensure_bound_area_project_and_block(
         payload: dict[str, Any] = {"name": project_name, "sanity_project_id": project_id}
         if process:
             payload["process"] = process
+        if top_block_id is not _UNSET and top_block_id:
+            payload["top_block_id"] = top_block_id
         project_row = area_db.insert_record(conn, "project", payload, actor_id, id=pid, entity_id=pid)
         rows.append(project_row)
         project_created = True
+    elif top_block_id is not _UNSET:
+        cur_payload = project_row.get("payload") or {}
+        desired_top = top_block_id or None
+        if cur_payload.get("top_block_id") != desired_top:
+            updated_payload = {**cur_payload, "top_block_id": desired_top}
+            if desired_top is None:
+                updated_payload["top_area_block_id"] = None
+            else:
+                matched_top_blk = match("block", desired_top)
+                updated_payload["top_area_block_id"] = (
+                    str(matched_top_blk["id"])
+                    if matched_top_blk is not None and matched_top_blk["project_id"] == project_row["id"]
+                    else None
+                )
+            project_row = area_db.update_record(
+                conn,
+                project_row["id"],
+                actor_id,
+                expected_row_version=project_row["row_version"],
+                payload=updated_payload,
+            )
+            rows[:] = [project_row if r["id"] == project_row["id"] else r for r in rows]
 
     block_row = None
     if block_id is not None:
@@ -352,6 +378,17 @@ def ensure_bound_area_project_and_block(
             )
             rows.append(block_row)
             block_created = True
+        eff_top_id = (project_row.get("payload") or {}).get("top_block_id")
+        if eff_top_id and eff_top_id == block_id and (project_row.get("payload") or {}).get("top_area_block_id") != str(block_row["id"]):
+            updated_payload = {**(project_row.get("payload") or {}), "top_area_block_id": str(block_row["id"])}
+            project_row = area_db.update_record(
+                conn,
+                project_row["id"],
+                actor_id,
+                expected_row_version=project_row["row_version"],
+                payload=updated_payload,
+            )
+            rows[:] = [project_row if r["id"] == project_row["id"] else r for r in rows]
     return project_row, block_row, project_created, block_created
 
 

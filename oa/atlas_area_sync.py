@@ -224,15 +224,19 @@ class AreaAdapters:
                 p = self._bind_existing_entity(conn, rows, "project", project, chosen_id=getattr(body, "area_project_id", None))
                 b = self._bind_existing_entity(conn, rows, "block", block, parent=p, chosen_id=getattr(body, "area_block_id", None)) if block else None
             else:
+                from oa.project_lifecycle import effective_project_info
+
                 pid = project["workspace_key"]
+                pinfo = effective_project_info(catalog.db, project)
                 p, b, _, _ = ensure_bound_area_project_and_block(
                     self.db,
                     conn,
                     rows,
                     actor_id=catalog.actor.user_id,
                     project_id=pid,
-                    project_name=project["payload"]["name"],
-                    process=catalog.ws.initial_process(pid),
+                    project_name=pinfo["name"],
+                    process=pinfo["process"],
+                    top_block_id=pinfo.get("top_block_id"),
                     block_id=block["workspace_key"] if block else None,
                     block_name=block["payload"]["name"] if block else None,
                     on_conflict=lambda: _fail("AREA_BINDING_CONFLICT"),
@@ -378,9 +382,12 @@ def sync_all_area_project_blocks(*, actor_id: str = "oa-startup") -> dict[str, i
     from common.area_power.db import Database as AreaDatabase
 
     with SanityDatabase("oa") as oa_db, oa_db.transaction(readonly=True):
+        from oa.project_lifecycle import project_meta_overrides
+
         ws = WorkspaceStore(oa_db)
         native_projects = ws.rows("WS_PROJECT")
         native_blocks = ws.rows("WS_BLOCK")
+        meta_by_project = project_meta_overrides(oa_db)
         process_by_project = {
             row["payload"]["project_id"]: row["payload"]["process"]
             for row in oa_db.execute(
@@ -402,14 +409,16 @@ def sync_all_area_project_blocks(*, actor_id: str = "oa-startup") -> dict[str, i
         ).fetchall()
         for proj in native_projects:
             pid = proj["workspace_key"]
+            pmeta = meta_by_project.get(pid) or {}
             _, _, p_new, _ = ensure_bound_area_project_and_block(
                 area_db,
                 conn,
                 rows,
                 actor_id=actor_id,
                 project_id=pid,
-                project_name=proj["payload"]["name"],
-                process=process_by_project.get(pid),
+                project_name=pmeta.get("name") or proj["payload"]["name"],
+                process=pmeta["process"] if "process" in pmeta else process_by_project.get(pid),
+                top_block_id=pmeta.get("top_block_id"),
                 on_conflict=lambda: _fail("AREA_BINDING_CONFLICT"),
             )
             projects_created += int(p_new)
@@ -419,14 +428,16 @@ def sync_all_area_project_blocks(*, actor_id: str = "oa-startup") -> dict[str, i
             if proj is None:
                 continue
             pid = proj["workspace_key"]
+            pmeta = meta_by_project.get(pid) or {}
             _, _, _, b_new = ensure_bound_area_project_and_block(
                 area_db,
                 conn,
                 rows,
                 actor_id=actor_id,
                 project_id=pid,
-                project_name=proj["payload"]["name"],
-                process=process_by_project.get(pid),
+                project_name=pmeta.get("name") or proj["payload"]["name"],
+                process=pmeta["process"] if "process" in pmeta else process_by_project.get(pid),
+                top_block_id=pmeta.get("top_block_id"),
                 block_id=blk["workspace_key"],
                 block_name=blk["payload"]["name"],
                 on_conflict=lambda: _fail("AREA_BINDING_CONFLICT"),

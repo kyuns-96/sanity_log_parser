@@ -222,6 +222,10 @@
       "tier": 0,
       "hint": "프로젝트·블록 전환"
     },
+    "scope.set_top_block": {
+      "tier": 2,
+      "hint": "TOP 블록 지정"
+    },
     "ui.set_inspector_tab": {
       "tier": 0,
       "hint": "우측 패널 탭 전환"

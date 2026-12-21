@@ -12,6 +12,7 @@ from common.area_power.tracking import (
     aggregate_block_tracking_row,
     block_mail_dedupe_key,
     evaluate_typical_and_same_condition,
+    is_project_top_block,
     make_carried_over_block_row,
     resolve_carried_over_source,
     resolve_versioned_spec,
@@ -143,16 +144,21 @@ def block_snapshot(db, conn, round_row: dict, project_row: dict, block_id: UUID,
         s["payload"]["corner_id"]: s
         for s in all_records(db, conn, "tracking_slot", parent_id=round_row["id"], block_id=block_id)
     }
+    proj_payload = project_row.get("payload") or {}
+    blk_payload = block_row.get("payload") or {}
     aggregated = aggregate_block_tracking_row(
         project_id=str(round_row["project_id"]),
-        project_name=project_row["payload"].get("name") or "",
+        project_name=proj_payload.get("name") or "",
         block_id=str(block_id),
-        block_name=block_row["payload"].get("name") or "",
+        block_name=blk_payload.get("name") or "",
         net_ver=round_row["payload"]["net_ver"],
         proj_cfg=proj_cfg,
         block_cfg=block_cfg,
         slots_by_corner=slots,
         auth_error_label="인증 만료/오류",
+        top_block_id=proj_payload.get("top_block_id"),
+        top_area_block_id=proj_payload.get("top_area_block_id"),
+        sanity_block_id=blk_payload.get("sanity_block_id"),
     )
     return {
         **aggregated,
@@ -254,17 +260,22 @@ def maybe_dispatch_top_mail(db, round_id: UUID, *, trigger: str = "all_completed
                 continue
             src_round, src_slots = resolve_carried_over_source(blk["id"], earlier_rounds, _load_slots)
             bcfg_row = latest_one(db, conn, "tracking_block_config", project_id=round_row["project_id"], block_id=blk["id"])
+            blk_payload = blk.get("payload") or {}
+            proj_payload = project_row.get("payload") or {}
             carried_over_blocks.append(
                 make_carried_over_block_row(
                     project_id=str(round_row["project_id"]),
-                    project_name=project_row["payload"].get("name") or "",
+                    project_name=proj_payload.get("name") or "",
                     block_id=str(blk["id"]),
-                    block_name=(blk.get("payload") or {}).get("name") or "",
+                    block_name=blk_payload.get("name") or "",
                     proj_cfg=proj_cfg,
                     block_cfg=bcfg_row["payload"] if bcfg_row else {},
                     source_round=src_round,
                     source_slots_by_corner=src_slots,
                     auth_error_label="인증 만료/오류",
+                    top_block_id=proj_payload.get("top_block_id"),
+                    top_area_block_id=proj_payload.get("top_area_block_id"),
+                    sanity_block_id=blk_payload.get("sanity_block_id"),
                 )
             )
 
@@ -337,13 +348,17 @@ def on_triage_finished(db, settings, run: dict) -> None:
         else:
             status = "failed"
             reason = err_code or "ai_incomplete"
+        project_row = db.record(conn, slot["project_id"], kind="project")
+        block_row = db.record(conn, slot["block_id"], kind="block")
+        is_full_chip = is_project_top_block(project_row, block_row)
         summary = slot_summary_from_run(
             db, conn, run, comparison, proj_cfg, round_row,
-            is_full_chip=bool(slot["payload"].get("is_full_chip")),
+            is_full_chip=is_full_chip,
             slot_corner_id=slot["payload"].get("corner_id"),
         )
         new_payload = {
             **slot["payload"],
+            "is_full_chip": is_full_chip,
             "status": status,
             "status_reason": reason,
             "ai_run_id": run["id"],

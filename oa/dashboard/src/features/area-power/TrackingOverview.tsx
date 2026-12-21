@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, CalendarClock, CheckCircle2, MapPin, TrendingUp } from 'lucide-react'
 import { cornerKey, format, formatCornerLabel, object, request, text, type Auth, type Upload } from './api'
 import { Badge, Button } from './components/workspace'
-import type { AtlasProject } from '@/features/atlas/atlasContext'
+import { isProjectTopBlock, type AtlasProject } from '@/features/atlas/atlasContext'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { appUrl } from '@/lib/appUrl'
 import {
@@ -196,10 +196,10 @@ export function TrackingOverview({
 
   const sortedProjectBlocks = useMemo(
     () => [...project.blocks].sort((a, b) => compareTrackingBlocks(
-      { name: a.name, isFullChip: a.name.trim() === project.name.trim() },
-      { name: b.name, isFullChip: b.name.trim() === project.name.trim() },
+      { name: a.name, isFullChip: isProjectTopBlock(project, a) },
+      { name: b.name, isFullChip: isProjectTopBlock(project, b) },
     )),
-    [project.blocks, project.name],
+    [project],
   )
 
   const sortedRoundBlocks = useMemo(
@@ -459,7 +459,7 @@ export function TrackingOverview({
                     <tr key={row.block_id} className={row.needs_attention ? 'tracking-row-attention' : ''}>
                       <td>
                         <div className="tracking-block-name">
-                          <strong>{breakableName(row.is_full_chip ? `${project.name} (Full-chip)` : row.block_name)}</strong>
+                          <strong>{breakableName(row.block_name)}</strong>
                           {row.is_full_chip && <span className="side-tag">Full-chip</span>}
                         </div>
                         {row.post_top_mail_revised && <div className="tracking-tags"><Badge value="발송 후 수정" /></div>}
@@ -645,7 +645,7 @@ export function TrackingOverview({
                 </thead>
                 <tbody>
                   {sortedProjectBlocks.map(block => {
-                    const isFc = block.name.trim() === project.name.trim()
+                    const isFc = isProjectTopBlock(project, block)
                     const latest = latestUploadByBlock.get(block.area_id || block.id)
                     const currentScope = `${project.name} · ${block.name}`
                     const baseInfo = block.area_id
@@ -655,7 +655,7 @@ export function TrackingOverview({
                       <tr key={block.id}>
                         <td>
                           <div className="tracking-block-name">
-                            <strong>{breakableName(isFc ? `${project.name} (Full-chip)` : block.name)}</strong>
+                            <strong>{breakableName(block.name)}</strong>
                             {isFc && <span className="side-tag">Full-chip</span>}
                           </div>
                         </td>

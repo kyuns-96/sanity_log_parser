@@ -1810,6 +1810,24 @@ export async function executeConfirmedTier2Action(
     await host.saveBlockTargetLvt(action.targetLvtPct)
     return { ok: true, detail: `블록 Target LVT 기준을 ${action.targetLvtPct}%로 DB에 저장했습니다.` }
   }
+  if (action.type === 'scope.set_top_block') {
+    if (!host.setProjectTopBlock) return { ok: false, detail: 'TOP 블록 지정 기능이 연결되지 않았습니다.' }
+    if (action.clear || action.block === null) {
+      await host.setProjectTopBlock(null)
+      return { ok: true, detail: '별도 TOP 블록 지정을 해제했습니다 (기본: 프로젝트명 일치).' }
+    }
+    const curProj = host.projects.find(p => p.id === host.projectId)
+    const rawTarget = (action.block || '').trim()
+    const bq = rawTarget.toLowerCase()
+    const bHit = curProj?.blocks.find(
+      b => b.nativeId === rawTarget || b.id === rawTarget || b.name.toLowerCase() === bq,
+    ) || curProj?.blocks.find(b => b.name.toLowerCase().includes(bq))
+    if (!bHit) {
+      return { ok: false, detail: `현재 프로젝트에서 블록 '${rawTarget}'을 찾지 못했습니다.` }
+    }
+    await host.setProjectTopBlock(bHit.nativeId || bHit.id)
+    return { ok: true, detail: `'${bHit.name}' 블록을 이 프로젝트의 TOP(Full-chip)으로 지정했습니다.` }
+  }
   if (action.type === 'checklist.save_template') {
     if (!host.saveChecklistTemplate) return { ok: false, detail: '체크리스트 템플릿 저장 기능이 연결되지 않았습니다.' }
     const current = (host.checklistTemplateItems || []).map(it => ({ ...it }))

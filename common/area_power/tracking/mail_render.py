@@ -217,7 +217,7 @@ def render_top_mail_text(
     for row in rows:
         name = row.get("block_name") or str(row.get("block_id"))
         if row.get("is_full_chip"):
-            name = f"{project} · Full-chip"
+            name = f"{name or project} · Full-chip"
         rev = (
             (f" · {row['revision_label']}" if row.get("revision_label") else "")
             + (f" · {row['eco_label']}" if row.get("eco_label") else "")
@@ -234,7 +234,7 @@ def render_top_mail_text(
         for row in carried:
             name = row.get("block_name") or str(row.get("block_id"))
             if row.get("is_full_chip"):
-                name = f"{project} · Full-chip"
+                name = f"{name or project} · Full-chip"
             kept_ver = row.get("carried_from_net_ver") or "이전 이력 없음"
             rev = (
                 (f" · {row['revision_label']}" if row.get("revision_label") else "")

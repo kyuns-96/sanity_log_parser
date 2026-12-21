@@ -1002,6 +1002,18 @@ export function validateViewCategoryAction(
       }
     }
 
+    case 'scope.set_top_block': {
+      const clear = asBoolean(raw.clear)
+      const block = raw.block === null ? null : asNonEmptyString(raw.block, 160)
+      if (clear === true || block === null) {
+        return { ok: true, value: { type, block: null, clear: true }, errors: [] }
+      }
+      if (!block) {
+        return { ok: false, errors: ['scope.set_top_block requires block name/id or clear=true.'] }
+      }
+      return { ok: true, value: { type, block }, errors: [] }
+    }
+
     case 'ui.set_inspector_tab': {
       if (typeof raw.tab !== 'string' || !VALID_INSPECTOR_TABS.has(raw.tab as InspectorTab)) {
         return { ok: false, errors: ["ui.set_inspector_tab requires tab: 'layout' | 'cts' | 'metrics' | 'review'."] }

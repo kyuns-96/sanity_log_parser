@@ -25,8 +25,10 @@ from oa.project_lifecycle import (
     _expand_upload_dependencies,
     _invalidate_area_caches,
     _prune_approved_baselines,
+    effective_project_info,
     force_delete_disabled_by_env,
     oa_delete_available,
+    set_project_top_block,
 )
 from oa.sanity_workspace_core import WorkspaceCoreStore
 
@@ -349,6 +351,23 @@ def _purge_area_block(
             } | upload_ref_ids | excl_versions
             _prune_approved_baselines(area_db, aconn, pinned_configs, upload_ids, actor_id, exclude_ids=target_ids)
             deleted_uploads, deleted_records = _delete_area_records_and_uploads(aconn, rec_tbl, csv_tbl, target_ids, upload_ids)
+            if area_pid is not None:
+                proj_row = aconn.execute(
+                    sql.SQL("SELECT * FROM {} WHERE id=%s AND record_type='project' LIMIT 1 FOR UPDATE").format(rec_tbl),
+                    (area_pid,),
+                ).fetchone()
+                if proj_row is not None:
+                    pp = dict(proj_row.get("payload") or {})
+                    if pp.get("top_block_id") == block_id or pp.get("top_area_block_id") == str(area_bid):
+                        pp["top_block_id"] = None
+                        pp["top_area_block_id"] = None
+                        area_db.update_record(
+                            aconn,
+                            proj_row["id"],
+                            actor_id,
+                            expected_row_version=proj_row["row_version"],
+                            payload=pp,
+                        )
             _invalidate_area_caches()
             return {"uploads": deleted_uploads, "records": deleted_records, "design_artifacts": deleted_artifacts}
     except InsufficientPrivilege as exc:
@@ -487,7 +506,8 @@ def delete_block(
             raise ReviewError("INVALID_REQUEST", "강제 삭제 사유를 입력해 주세요.")
 
     actor_id = actor.user_id if hasattr(actor, "user_id") else str(actor)
-    _, block_row = _resolve_block(db, project_id, block_id)
+    project_row, block_row = _resolve_block(db, project_id, block_id)
+    was_top_block = effective_project_info(db, project_row).get("top_block_id") == block_id
     bref = block_row["record_id"]
 
     version_rows = db.execute("SELECT record_id, workspace_key FROM {oa} WHERE record_type='WS_VERSION' AND workspace_block_ref=%s", (bref,)).fetchall()
@@ -531,6 +551,8 @@ def delete_block(
             "DELETE FROM {oa} WHERE record_id=%s OR workspace_block_ref=%s OR workspace_version_ref=ANY(%s)",
             (bref, bref, version_refs),
         )
+        if was_top_block:
+            set_project_top_block(db, actor_id, project_id, top_block_id=None, area_enabled=False)
         _cleanup_vwp_scope_if_available(
             db,
             submission_ids=submission_ids,
