@@ -3,7 +3,7 @@ import { LoaderCircle, RefreshCw } from 'lucide-react'
 import type { z } from 'zod'
 import { allRecords, allUploads, object, request, revision, text, type Auth, type TrackingRecord, type Upload } from './api'
 import { Button, Empty, Field, useAction } from './components/workspace'
-import { useAtlas, type AtlasCatalog, type AtlasProject } from '@/features/atlas/atlasContext'
+import { formatProjectOptionLabel, sortProjectsByPreferences, useAtlas, type AtlasCatalog, type AtlasProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { trackingOverviewSchema, type TrackingOverviewData } from './trackingApi'
 import { baselineSchema, parseCornerSpecList } from './tracking/trackingUtils'
@@ -30,12 +30,17 @@ export function AreaTrackingAdmin() {
 
   const catalog = atlas?.catalog || fallbackCatalog
   const available = catalog?.area_enabled === true && catalog.area_status !== 'unavailable'
-  const projects = catalog?.projects || []
-  const [projectId, setProjectId] = useState(() => atlas?.scope.projectId || '')
+  const projects = useMemo(
+    () => (atlas?.catalog ? atlas.catalog.projects : sortProjectsByPreferences(fallbackCatalog?.projects || [], fallbackCatalog?.project_preferences)),
+    [atlas?.catalog, fallbackCatalog],
+  )
+  const prefs = atlas?.projectPreferences || fallbackCatalog?.project_preferences
+  const fallbackProjectId = atlas?.defaultProjectId || fallbackCatalog?.project_preferences?.default_project_id || projects[0]?.id || ''
+  const [projectId, setProjectId] = useState(() => atlas?.scope.projectId || fallbackProjectId)
 
   useEffect(() => {
-    if (!projectId && projects.length) setProjectId(projects[0].id)
-  }, [projectId, projects])
+    if (!projectId && fallbackProjectId) setProjectId(fallbackProjectId)
+  }, [projectId, fallbackProjectId])
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     setWorkspaceLoading(true)
@@ -181,7 +186,7 @@ export function AreaTrackingAdmin() {
                 <span>대상 프로젝트</span>
                 <select value={projectId} onChange={e => { setProjectId(e.target.value); setBaselineEditing(false) }}>
                   <option value="">프로젝트 선택</option>
-                  {projects.map(p => <option key={p.id} value={p.id}>{p.name}{p.status === 'completed' ? ' (완료)' : ''}</option>)}
+                  {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, prefs)}{p.status === 'completed' ? ' (완료)' : ''}</option>)}
                 </select>
               </label>
               {project && (

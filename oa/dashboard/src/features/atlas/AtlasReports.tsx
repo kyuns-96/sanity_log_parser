@@ -11,7 +11,7 @@ import { formatRevisionLabel } from '@/lib/versionUtils'
 import type { Page } from '@/lib/types'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { formatFamilyLabel, getSanityItemMeta } from '@/features/workspace/sanityItemRegistry'
-import { useAtlas } from './atlasContext'
+import { formatProjectOptionLabel, useAtlas } from './atlasContext'
 
 type AtlasReport = {
   id: string; project_id: string; block_id: string; version_id: string;
@@ -49,7 +49,7 @@ function ScopeFilters() {
   return <>
     <section className="atlas-scope atlas-scope-inline" aria-label="조회 범위">
       <div className="atlas-scope-fields">
-        <label>프로젝트<select value={atlas.scope.projectId} onChange={event => choose(event.target.value, '', '')}><option value="">프로젝트 선택</option>{atlas.catalog?.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+        <label>프로젝트<select value={atlas.scope.projectId} onChange={event => choose(event.target.value, '', '')}><option value="">프로젝트 선택</option>{atlas.catalog?.projects.map(project => <option key={project.id} value={project.id}>{formatProjectOptionLabel(project, atlas.projectPreferences)}</option>)}</select></label>
         <label>블록<select disabled={!atlas.project} value={atlas.scope.blockId} onChange={event => choose(atlas.scope.projectId, event.target.value, '')}><option value="">블록 선택</option>{atlas.project?.blocks.map(block => <option key={block.id} value={block.id}>{block.name}</option>)}</select></label>
         <label>NET_VER<select disabled={!atlas.block} value={atlas.netVer} onChange={event => { setError(''); void atlas.selectNetVer(event.target.value).catch(fail) }}><option value="">NET_VER 선택</option>{netVersions.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
         <label>REVISION<select disabled={!atlas.block || !atlas.netVer} value={atlas.scope.versionId} onChange={event => choose(atlas.scope.projectId, atlas.scope.blockId, event.target.value)}><option value="">REVISION 선택</option>{revisions.map(version => <option key={version.id} value={version.id}>{formatRevisionLabel(version)}</option>)}</select></label>

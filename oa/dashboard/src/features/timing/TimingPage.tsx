@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Clock, Cpu, RefreshCw, SlidersHorizontal, Upload } from 'lucide-react'
-import { useAtlasScopedProject } from '@/features/atlas/atlasContext'
+import { formatProjectOptionLabel, useAtlasScopedProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -25,7 +25,7 @@ import './timing.css'
 type TimingTab = 'qor' | 'endpoints' | 'trend'
 
 export default function TimingPage() {
-  const { projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
+  const { atlas, projects, projectId, setProjectId, project, areaProjectId } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
 
   const [workspace, setWorkspace] = useState<TimingWorkspaceResponse | null>(null)
@@ -274,7 +274,7 @@ export default function TimingPage() {
               value={projectId}
               onChange={e => setProjectId(e.target.value)}
             >
-              {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, atlas.projectPreferences)}</option>)}
             </select>
           )}
           {workspace && workspace.blocks.length > 0 && (
