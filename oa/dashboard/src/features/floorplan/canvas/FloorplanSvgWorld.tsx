@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, type MouseEvent, type RefObject } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react'
 import { largestInteriorRect, macroWorldPolygon, offsetPolygonHalo, orientedSize, pin1Offset, pointInPolygon, type BlockageKind, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type ReviewPin } from '../floorplanApi'
 import { moduleLayerFocusKey, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
@@ -401,6 +401,7 @@ export interface FloorplanSvgWorldProps {
   moduleLayers: ModuleLayer[]
   isDarkTheme: boolean
   k: number
+  isCameraMoving?: boolean
   compareScene: FloorplanScene | null
   selectedInst: string
   selectedSet: Set<string>
@@ -521,6 +522,7 @@ export function FloorplanSvgWorld({
   moduleLayers,
   isDarkTheme,
   k,
+  isCameraMoving = false,
   compareScene,
   selectedInst,
   selectedSet,
@@ -659,6 +661,19 @@ export function FloorplanSvgWorld({
   }, [sandbox.effectiveMacros])
 
   const dieImageClipPath = scene.die_polygon && scene.die_polygon.length > 4 ? `url(#${uid}-die)` : undefined
+  // Freeze HardMacrosSvgLayer's `k` during active wheel-zoom bursts (updating on settle or >1.9x delta)
+  // so React skips reconciling hundreds/thousands of SVG macro nodes while <svg viewBox> scales natively at 60-120fps.
+  const settledMacroKRef = useRef(k)
+  const [, setMacroKSnapTick] = useState(0)
+  if (!isCameraMoving || Math.abs(Math.log(Math.max(1e-6, k) / Math.max(1e-6, settledMacroKRef.current))) >= 0.65) {
+    settledMacroKRef.current = k
+  }
+  const macroK = settledMacroKRef.current
+  useEffect(() => {
+    if (macroK === k) return
+    const t = window.setTimeout(() => setMacroKSnapTick(v => v + 1), 150)
+    return () => window.clearTimeout(t)
+  }, [macroK, k])
   const crispDensityRendering = view.zoom >= 2.5 ? 'pixelated' : 'auto'
   const crispRoutingRendering = routingHeatmapResult && (dw / Math.max(1, routingHeatmapResult.cols)) / Math.max(1e-6, k) >= 2.5
     ? 'pixelated'
@@ -1017,13 +1032,13 @@ export function FloorplanSvgWorld({
             )
           })()}
 
-          {/* Hard macros: SRAM / Macro / sub-block (memoized against pan updates for 60-120fps WebGL camera motion) */}
+          {/* Hard macros: SRAM / Macro / sub-block (memoized against pan & active zoom bursts for 60-120fps motion) */}
           <HardMacrosSvgLayer
             macros={precomputedMacros}
             outOfBounds={sandbox.outOfBounds}
             overlapping={sandbox.overlapping}
             uid={uid}
-            k={k}
+            k={macroK}
             lod={lod}
             isDarkTheme={isDarkTheme}
             ctsActive={ctsActive}

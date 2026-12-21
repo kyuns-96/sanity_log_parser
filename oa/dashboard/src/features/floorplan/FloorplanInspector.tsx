@@ -54,7 +54,7 @@ import type {
 import type { ChecklistCopiedFrom } from './checklistReuse'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
 import { CELL_PAINT_PALETTE } from './canvas/cellPaintOverlay'
-import { paintModulePaths, unpaintModulePaths } from './paintHelpers'
+import { clickModuleWithAutoColor, paintModulePaths, selectModulesDistinctAutoColor, unpaintModulePaths } from './paintHelpers'
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import type {
   CellKindFilter,
@@ -924,21 +924,13 @@ export function FloorplanInspector({
   }, [cellPackStore, scene?.module_regions])
 
   const handleToggleModuleSelection = (path: string, additive: boolean) => {
-    if (!onSelectedModulesChange) {
+    if (!onModuleLayersChange || !onSelectedModulesChange) {
       onToggleModuleLayer(path)
       return
     }
-    if (additive) {
-      if (selectedModuleSet.has(path)) {
-        onSelectedModulesChange(selectedModules.filter(p => p !== path))
-      } else {
-        onSelectedModulesChange([...selectedModules, path])
-      }
-    } else if (selectedModules.length === 1 && selectedModules[0] === path) {
-      onSelectedModulesChange([])
-    } else {
-      onSelectedModulesChange([path])
-    }
+    const { nextLayers, nextSelected } = clickModuleWithAutoColor(moduleLayers, path, additive)
+    onModuleLayersChange(nextLayers)
+    onSelectedModulesChange(nextSelected)
   }
 
   const flatCellTreeNodes = useMemo(() => {
@@ -1849,18 +1841,21 @@ export function FloorplanInspector({
                   <div className="fp-row-btns">
                     {!isTop ? (
                       <>
-                        {topLevelModulePaths.length > 0 && onSelectedModulesChange ? (
-                          <button
-                            type="button"
-                            className="fp-link-btn"
-                            onClick={() => {
-                              const allSel = topLevelModulePaths.every(p => selectedModuleSet.has(p))
-                              onSelectedModulesChange(allSel ? [] : topLevelModulePaths)
-                            }}
-                            title="모든 1단계 Module을 한꺼번에 선택합니다 (아래 팔레트에서 '각각' 또는 원하는 색상으로 칠할 수 있습니다)"
-                          >
-                            {topLevelModulePaths.every(p => selectedModuleSet.has(p)) ? '선택 해제' : '최상위 선택'}
-                          </button>
+                        {topLevelModulePaths.length > 0 && onModuleLayersChange && onSelectedModulesChange ? (
+                          !topLevelModulePaths.every(p => moduleLayerByPath.has(p)) && (
+                            <button
+                              type="button"
+                              className="fp-link-btn"
+                              onClick={() => {
+                                const res = selectModulesDistinctAutoColor(moduleLayers, topLevelModulePaths)
+                                onModuleLayersChange(res.nextLayers)
+                                onSelectedModulesChange(res.nextSelected)
+                              }}
+                              title="모든 1단계 Module을 서로 다른 색과 라벨로 한꺼번에 표시합니다"
+                            >
+                              최상위 전체 색칠
+                            </button>
+                          )
                         ) : cellPackStore && onToggleAllInstances ? (
                           <button type="button" className="fp-link-btn" onClick={onToggleAllInstances} title="모든 1단계 Instance를 서로 다른 색으로 한꺼번에 표시/해제">
                             전체 색칠
@@ -2022,7 +2017,10 @@ export function FloorplanInspector({
                             className="fp-cell-bar-btn"
                             disabled={!selectedModPaintStats.anyPainted}
                             title="선택한 모듈 색칠 지우기"
-                            onClick={() => onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModules))}
+                            onClick={() => {
+                              onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModules))
+                              onSelectedModulesChange?.([])
+                            }}
                           >
                             <Eraser size={10} aria-hidden="true" />
                             <span>지우기</span>
@@ -2056,13 +2054,17 @@ export function FloorplanInspector({
                                     상위 계층(depth ≤ {cellPackStore.index.hier_depth}) {matchedTreeNodes.length.toLocaleString()}건 일치
                                     {matchedTreeNodes.length > shown.length ? ` · 상위 ${shown.length}건 표시` : ''}
                                   </small>
-                                  {onSelectedModulesChange && (
+                                  {onModuleLayersChange && onSelectedModulesChange && (
                                     <button
                                       type="button"
                                       className="fp-link-btn"
-                                      onClick={() => onSelectedModulesChange(matchedTreeNodes.slice(0, 64).map(m => m.entry.node.path))}
+                                      onClick={() => {
+                                        const res = selectModulesDistinctAutoColor(moduleLayers, matchedTreeNodes.slice(0, 64).map(m => m.entry.node.path))
+                                        onModuleLayersChange(res.nextLayers)
+                                        onSelectedModulesChange(res.nextSelected)
+                                      }}
                                     >
-                                      일치 {Math.min(64, matchedTreeNodes.length)}개 선택
+                                      일치 {Math.min(64, matchedTreeNodes.length)}개 색칠
                                     </button>
                                   )}
                                 </div>
@@ -2101,7 +2103,7 @@ export function FloorplanInspector({
                                       aria-pressed={isSel}
                                       className="fp-tree-btn"
                                       onClick={e => handleToggleModuleSelection(entry.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                                      title={`${entry.node.path} (${entry.subtreeCellCount.toLocaleString()} cells · ${fmtArea(entry.subtreeAreaUm2)}) — 클릭: 선택 후 색칠 · Ctrl+클릭: 다중 선택`}
+                                      title={`${entry.node.path} (${entry.subtreeCellCount.toLocaleString()} cells · ${fmtArea(entry.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제`}
                                     >
                                       <span className="fp-mod-name">
                                         {layer && (
@@ -2120,6 +2122,9 @@ export function FloorplanInspector({
                                         onClick={e => {
                                           e.stopPropagation()
                                           onModuleLayersChange(unpaintModulePaths(moduleLayers, [entry.node.path]))
+                                          if (selectedModuleSet.has(entry.node.path)) {
+                                            onSelectedModulesChange?.(selectedModules.filter(p => p !== entry.node.path))
+                                          }
                                         }}
                                       >
                                         <X size={11} aria-hidden="true" />
@@ -2284,7 +2289,7 @@ export function FloorplanInspector({
                                   aria-pressed={isSel}
                                   className="fp-tree-btn"
                                   onClick={e => handleToggleModuleSelection(t.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                                  title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)}) — 클릭: 선택 후 색칠 · Ctrl+클릭: 다중 선택`}
+                                  title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제`}
                                 >
                                   <span className="fp-mod-name">
                                     {layer && (
@@ -2303,6 +2308,9 @@ export function FloorplanInspector({
                                     onClick={e => {
                                       e.stopPropagation()
                                       onModuleLayersChange(unpaintModulePaths(moduleLayers, [t.node.path]))
+                                      if (selectedModuleSet.has(t.node.path)) {
+                                        onSelectedModulesChange?.(selectedModules.filter(p => p !== t.node.path))
+                                      }
                                     }}
                                   >
                                     <X size={11} aria-hidden="true" />
@@ -2370,7 +2378,10 @@ export function FloorplanInspector({
                             type="button"
                             className="fp-cell-bar-btn"
                             disabled={!selectedModPaintStats.anyPainted}
-                            onClick={() => onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModules))}
+                            onClick={() => {
+                              onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModules))
+                              onSelectedModulesChange?.([])
+                            }}
                           >
                             <Eraser size={10} aria-hidden="true" />
                             <span>지우기</span>
@@ -2402,7 +2413,7 @@ export function FloorplanInspector({
                               className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
                               style={layer ? { borderLeftColor: layer.color, borderLeftWidth: 3 } : undefined}
                               onClick={e => handleToggleModuleSelection(mr.hier_path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                              title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — 클릭: 선택 후 색칠`}
+                              title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 추가/해제`}
                             >
                               <span className="fp-macro-row-top">
                                 {layer && (

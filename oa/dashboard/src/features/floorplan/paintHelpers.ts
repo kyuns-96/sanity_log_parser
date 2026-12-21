@@ -14,6 +14,96 @@ export interface PaintModulePathsOptions {
   isMacro?: boolean
 }
 
+let autoModuleColorCursor = 0
+
+function pickDistinctPaletteColor(usedLower: ReadonlySet<string>, startIdx: number): { color: string; nextIdx: number } {
+  const n = MODULE_PALETTE.length
+  const base = ((startIdx % n) + n) % n
+  for (let offset = 0; offset < n; offset++) {
+    const idx = (base + offset) % n
+    const c = MODULE_PALETTE[idx]
+    if (!usedLower.has(c.toLowerCase())) {
+      return { color: c, nextIdx: (idx + 1) % n }
+    }
+  }
+  return { color: MODULE_PALETTE[base], nextIdx: (base + 1) % n }
+}
+
+/**
+ * Instant click-to-color module selection with Ctrl+click multi-module support:
+ * - Plain click (`additive = false`): immediately colors ONLY the clicked module with a fresh
+ *   rotating palette color (so every click visibly changes color + stamps label + opens STD Util).
+ *   Clicking the sole active module again toggles it off. Preserves separately painted Hard Macros.
+ * - `Ctrl/Cmd/Shift+click` or checkbox (`additive = true`): keeps existing colored modules and
+ *   toggles `path` ON (in the next unused distinct color) or OFF.
+ */
+export function clickModuleWithAutoColor(
+  prevLayers: readonly ModuleLayer[],
+  path: string,
+  additive: boolean,
+): { nextLayers: ModuleLayer[]; nextSelected: string[] } {
+  const clean = path.trim()
+  if (!clean) return { nextLayers: [...prevLayers], nextSelected: [] }
+  const macroLayers = prevLayers.filter(l => l.isMacro)
+  const modLayers = prevLayers.filter(l => !l.isMacro)
+
+  if (additive) {
+    if (modLayers.some(l => l.path === clean)) {
+      const nextMods = modLayers.filter(l => l.path !== clean)
+      return {
+        nextLayers: [...macroLayers, ...nextMods],
+        nextSelected: nextMods.map(l => l.path),
+      }
+    }
+    const used = new Set(prevLayers.map(l => l.color.trim().toLowerCase()))
+    const { color, nextIdx } = pickDistinctPaletteColor(used, autoModuleColorCursor)
+    autoModuleColorCursor = nextIdx
+    const nextMods = [...modLayers, { path: clean, color }]
+    return {
+      nextLayers: [...macroLayers, ...nextMods],
+      nextSelected: nextMods.map(l => l.path),
+    }
+  }
+
+  // Plain click on the already-sole colored module toggles it off
+  if (modLayers.length === 1 && modLayers[0].path === clean) {
+    return { nextLayers: [...macroLayers], nextSelected: [] }
+  }
+
+  // Plain click on any other module switches immediately to it with a fresh rotating vivid color
+  const avoid = new Set<string>()
+  const lastModColor = modLayers[modLayers.length - 1]?.color?.trim().toLowerCase()
+  if (lastModColor) avoid.add(lastModColor)
+  const { color, nextIdx } = pickDistinctPaletteColor(avoid, autoModuleColorCursor)
+  autoModuleColorCursor = nextIdx
+  return {
+    nextLayers: [...macroLayers, { path: clean, color }],
+    nextSelected: [clean],
+  }
+}
+
+/**
+ * Paint a batch of module paths immediately in distinct vivid palette colors while preserving
+ * separately painted Hard Macro layers.
+ */
+export function selectModulesDistinctAutoColor(
+  prevLayers: readonly ModuleLayer[],
+  paths: readonly string[],
+): { nextLayers: ModuleLayer[]; nextSelected: string[] } {
+  const macroLayers = prevLayers.filter(l => l.isMacro)
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const raw of paths) {
+    const p = raw.trim()
+    if (!p || seen.has(p)) continue
+    seen.add(p)
+    unique.push(p)
+  }
+  if (!unique.length) return { nextLayers: [...macroLayers], nextSelected: [] }
+  const nextLayers = paintModulePaths(macroLayers, unique, MODULE_PALETTE[0], { distinctColors: true })
+  return { nextLayers, nextSelected: unique }
+}
+
 /**
  * Paint or recolor a list of module hierarchy paths (or Hard Macro names) in `moduleLayers`.
  * Preserves existing group membership (`groupId`, `groupName`, `matchPattern`) when recoloring.

@@ -4,8 +4,10 @@ import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetM
 import { MODULE_PALETTE, getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from './moduleContours'
 import {
   clearModuleLayersByColor,
+  clickModuleWithAutoColor,
   paintModulePaths,
   selectModulePathsByColor,
+  selectModulesDistinctAutoColor,
   setModulePathsFillStyle,
   unpaintModulePaths,
 } from './paintHelpers'
@@ -3455,6 +3457,34 @@ export function FloorplanCanvas({
     onSelectedModulesChange?.(next)
   }
 
+  function handleClickModuleUnified(path: string, additive: boolean) {
+    if (!onModuleLayersChange) {
+      onToggleModuleLayer(path)
+      return
+    }
+    const { nextLayers, nextSelected } = clickModuleWithAutoColor(moduleLayers, path, additive)
+    if (nextSelected.length > 0) {
+      if (selectedCellsRef.current.size > 0 || highlightedCell) clearCellSelection(true)
+      if (selectedInst || selectedSet.size > 0) clearSelection()
+    }
+    onModuleLayersChange(nextLayers)
+    onSelectedModulesChange?.(nextSelected)
+  }
+
+  function handleSelectModulesDistinctUnified(paths: string[]) {
+    if (!onModuleLayersChange) {
+      handleSelectModulesUnified(paths)
+      return
+    }
+    const { nextLayers, nextSelected } = selectModulesDistinctAutoColor(moduleLayers, paths)
+    if (nextSelected.length > 0) {
+      if (selectedCellsRef.current.size > 0 || highlightedCell) clearCellSelection(true)
+      if (selectedInst || selectedSet.size > 0) clearSelection()
+    }
+    onModuleLayersChange(nextLayers)
+    onSelectedModulesChange?.(nextSelected)
+  }
+
   function handleUnifiedPaintSelected(color: string) {
     if (selectedCellsRef.current.size > 0) {
       paintSelectedCells(color)
@@ -3502,6 +3532,7 @@ export function FloorplanCanvas({
     }
     if (selectedModulesRef.current.length > 0 && onModuleLayersChange) {
       onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModulesRef.current))
+      onSelectedModulesChange?.([])
       return
     }
     if (selectedMacrosList.length > 0 && onModuleLayersChange) {
@@ -4395,6 +4426,7 @@ export function FloorplanCanvas({
           moduleLayers={moduleLayers}
           isDarkTheme={isDarkTheme}
           k={k}
+          isCameraMoving={!isOffscreenCapture && (cameraMovingUntilRef.current - performance.now()) > 80}
           compareScene={compareScene}
           selectedInst={selectedInst}
           selectedSet={selectedSet}
@@ -4619,6 +4651,8 @@ export function FloorplanCanvas({
           rulerDraft={rulerDraft}
           selectedModules={selectedModules}
           onSelectModules={handleSelectModulesUnified}
+          onClickModule={handleClickModuleUnified}
+          onSelectModulesDistinct={handleSelectModulesDistinctUnified}
           selectedMacros={selectedMacrosList}
           cellHoverZoomReady={cellHoverZoomReady}
           setCellSelectMode={setCellSelectMode}
