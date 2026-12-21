@@ -533,7 +533,7 @@ pub fn decode_front_coded_uvar_rs(
     res.map_err(PyValueError::new_err)
 }
 
-/// Parallel Rust normalization (`u64` DBU length grids -> `u8` 0..255%) + ALL/H/V aggregate builder
+/// Parallel Rust normalization (`u32` or `u64` LE DBU length grids -> `u8` 0..255%) + ALL/H/V aggregate builder
 /// for `common/floorplan/routing_extractor.py:_finalize_routing_pack_from_grids`.
 #[pyfunction]
 #[pyo3(signature = (grid_bytes_list, bin_caps, dirs, n_bins, num_threads))]
@@ -545,22 +545,54 @@ pub fn normalize_and_aggregate_routing_grids_rs<'py>(
     n_bins: usize,
     num_threads: usize,
 ) -> PyResult<(Vec<Py<PyBytes>>, Py<PyBytes>, Py<PyBytes>, Py<PyBytes>)> {
+    enum GridBuf {
+        U32(Vec<u8>),
+        U64(Vec<u8>),
+    }
+    impl GridBuf {
+        #[inline]
+        fn read_u64(&self, idx: usize) -> u64 {
+            match self {
+                Self::U32(buf) => {
+                    let o = idx * 4;
+                    u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]) as u64
+                }
+                Self::U64(buf) => {
+                    let o = idx * 8;
+                    u64::from_le_bytes([
+                        buf[o],
+                        buf[o + 1],
+                        buf[o + 2],
+                        buf[o + 3],
+                        buf[o + 4],
+                        buf[o + 5],
+                        buf[o + 6],
+                        buf[o + 7],
+                    ])
+                }
+            }
+        }
+    }
+
     let n_layers = grid_bytes_list.len();
     if bin_caps.len() != n_layers || dirs.len() != n_layers {
         return Err(PyValueError::new_err("Mismatched layer metadata lengths."));
     }
-    let expected_bytes = n_bins.checked_mul(8).ok_or_else(|| PyValueError::new_err("n_bins overflow"))?;
-    let owned_grids: Vec<Vec<u8>> = grid_bytes_list
+    let expected_u32 = n_bins.checked_mul(4).ok_or_else(|| PyValueError::new_err("n_bins overflow"))?;
+    let expected_u64 = n_bins.checked_mul(8).ok_or_else(|| PyValueError::new_err("n_bins overflow"))?;
+    let owned_grids: Vec<GridBuf> = grid_bytes_list
         .iter()
         .map(|b| {
             let sl = b.as_bytes(py);
-            if sl.len() != expected_bytes {
+            if sl.len() == expected_u64 {
+                Ok(GridBuf::U64(sl.to_vec()))
+            } else if sl.len() == expected_u32 {
+                Ok(GridBuf::U32(sl.to_vec()))
+            } else {
                 Err(PyValueError::new_err(format!(
-                    "Expected {expected_bytes} u64 grid bytes, got {}",
+                    "Expected {expected_u32} (u32) or {expected_u64} (u64) grid bytes, got {}",
                     sl.len()
                 )))
-            } else {
-                Ok(sl.to_vec())
             }
         })
         .collect::<PyResult<Vec<_>>>()?;
@@ -573,20 +605,6 @@ pub fn normalize_and_aggregate_routing_grids_rs<'py>(
         };
         let pool = build_pool(eff)?;
 
-        let read_u64 = |buf: &[u8], idx: usize| -> u64 {
-            let o = idx * 8;
-            u64::from_le_bytes([
-                buf[o],
-                buf[o + 1],
-                buf[o + 2],
-                buf[o + 3],
-                buf[o + 4],
-                buf[o + 5],
-                buf[o + 6],
-                buf[o + 7],
-            ])
-        };
-
         let metal_u8: Vec<Vec<u8>> = pool.install(|| {
             (0..n_layers)
                 .into_par_iter()
@@ -597,7 +615,7 @@ pub fn normalize_and_aggregate_routing_grids_rs<'py>(
                         if cap > 0.0 {
                             let scale = 100.0 / cap;
                             for i in 0..n_bins {
-                                let v = read_u64(g, i);
+                                let v = g.read_u64(i);
                                 if v != 0 {
                                     let pct = ((v as f64) * scale + 0.5) as u64;
                                     out[i] = if pct > 255 {
@@ -615,7 +633,7 @@ pub fn normalize_and_aggregate_routing_grids_rs<'py>(
                     // Fallback when TRACKS pitch missing: map P99 non-zero bin to 90%
                     let mut nz: Vec<u64> = Vec::new();
                     for i in 0..n_bins {
-                        let v = read_u64(g, i);
+                        let v = g.read_u64(i);
                         if v != 0 {
                             nz.push(v);
                         }
@@ -632,7 +650,7 @@ pub fn normalize_and_aggregate_routing_grids_rs<'py>(
                     }
                     let scale = 90.0 / (p99 as f64);
                     for i in 0..n_bins {
-                        let v = read_u64(g, i);
+                        let v = g.read_u64(i);
                         if v != 0 {
                             let pct = ((v as f64) * scale + 0.5) as u64;
                             out[i] = if pct > 255 {
@@ -666,7 +684,7 @@ pub fn normalize_and_aggregate_routing_grids_rs<'py>(
                             let idx = base + off;
                             let mut s_dbu: u128 = 0;
                             for &li in subset {
-                                s_dbu += read_u64(&owned_grids[li], idx) as u128;
+                                s_dbu += owned_grids[li].read_u64(idx) as u128;
                             }
                             if s_dbu != 0 {
                                 let pct = ((s_dbu as f64) * scale + 0.5) as u64;
