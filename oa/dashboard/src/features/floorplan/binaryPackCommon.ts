@@ -126,6 +126,7 @@ export interface PartBodyCacheOptions {
   maxCacheBytes?: number
   headerSize?: number
   primaryCache?: Map<unknown, { byteSize: number }>
+  onPrimaryEvict?: () => void
   onPendingChange?: () => void
 }
 
@@ -137,6 +138,7 @@ export class PartBodyCache {
   private readonly maxCacheBytes: number
   private readonly headerSize: number
   private readonly primaryCache: Map<unknown, { byteSize: number }> | null
+  private readonly onPrimaryEvict?: () => void
   private readonly onPendingChange?: () => void
   private readonly partCache = new Map<number, Uint8Array>()
   private readonly partInflight = new Map<number, Promise<Uint8Array>>()
@@ -150,6 +152,7 @@ export class PartBodyCache {
     this.maxCacheBytes = opts.maxCacheBytes ?? Infinity
     this.headerSize = opts.headerSize ?? DAFP_FRAME_HEADER_SIZE
     this.primaryCache = opts.primaryCache ?? null
+    this.onPrimaryEvict = opts.onPrimaryEvict
     this.onPendingChange = opts.onPendingChange
   }
 
@@ -194,11 +197,14 @@ export class PartBodyCache {
     if (this.cachedBytes <= this.maxCacheBytes) return
     const target = this.maxCacheBytes * 0.8
     if (this.primaryCache) {
+      let evicted = false
       for (const [k, ch] of this.primaryCache) {
         this.primaryCache.delete(k)
         this.cachedBytes -= ch.byteSize
+        evicted = true
         if (this.cachedBytes <= target) break
       }
+      if (evicted) this.onPrimaryEvict?.()
     }
     if (this.cachedBytes > this.maxCacheBytes) {
       for (const [pno, body] of this.partCache) {

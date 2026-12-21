@@ -248,7 +248,27 @@ export function unpackCellPackFrame(buf: ArrayBuffer): { artifactType: number; b
   return { artifactType, body }
 }
 
+export const MAX_MULTI_SELECT_CELLS = 250_000
+
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
+function round4(v: number): number {
+  return Math.round(v * 1e4) * 1e-4
+}
+
+interface ChunkSpatialIndex {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+  maxW: number
+  maxH: number
+  gridDim: number
+  invStepX: number
+  invStepY: number
+  offsets: Int32Array | null
+  indices: Uint32Array | null
+}
 
 export function decodeIndexFrame(buf: ArrayBuffer): Promise<CellPackIndex> {
   return decodeDafpJsonIndex<CellPackIndex>(buf, CELL_PACK_FRAME_SPEC)
@@ -363,6 +383,9 @@ export class CellPackStore {
   private readonly driveRasterInflight = new Set<CellPackDriveChannelName>()
   private readonly chunkCache = new Map<string, DecodedChunkBlock>()
   private readonly chunkInflight = new Set<string>()
+  private readonly chunkSpatialCache = new WeakMap<DecodedChunkBlock, ChunkSpatialIndex>()
+  private _chunkDecodeRev = 0
+  private _chunkEvictRev = 0
   private readonly parts: PartBodyCache
   private readonly pendingListeners = new Set<(pending: boolean) => void>()
   private lastNotifiedPending = false
@@ -400,6 +423,7 @@ export class CellPackStore {
       maxCacheBytes: MAX_CACHE_BYTES,
       headerSize: CELL_PACK_HEADER_SIZE,
       primaryCache: this.chunkCache,
+      onPrimaryEvict: () => { this._chunkEvictRev += 1 },
       onPendingChange: () => this.notifyPendingLoads(),
     })
     this.partArtifactIds = this.parts.partArtifactIds
@@ -655,6 +679,7 @@ export class CellPackStore {
   }
 
   private covReadyListeners = new Set<() => void>()
+  private chunkReadyListeners = new Set<() => void>()
   private vtRasterReadyListeners = new Set<() => void>()
   private driveRasterReadyListeners = new Set<() => void>()
 
@@ -662,6 +687,13 @@ export class CellPackStore {
     if (!this.covReadyListeners.size) return
     const list = Array.from(this.covReadyListeners)
     this.covReadyListeners.clear()
+    for (const cb of list) cb()
+  }
+
+  private notifyChunkReady(): void {
+    if (!this.chunkReadyListeners.size) return
+    const list = Array.from(this.chunkReadyListeners)
+    this.chunkReadyListeners.clear()
     for (const cb of list) cb()
   }
 
@@ -686,6 +718,7 @@ export class CellPackStore {
     this.covInflight.clear()
     this.loadedMetaCovCount = 0
     this.covReadyListeners.clear()
+    this.chunkReadyListeners.clear()
     this.vtRasterCache.clear()
     this.vtRasterInflight.clear()
     this.vtRasterReadyListeners.clear()
@@ -731,6 +764,16 @@ export class CellPackStore {
   /** Monotonic revision incremented whenever an L0 coverage block finishes decoding. */
   get coverageRev(): number {
     return this._coverageRev
+  }
+
+  /** Monotonic revision incremented whenever any cell chunk finishes decoding. */
+  get chunkDecodeRev(): number {
+    return this._chunkDecodeRev
+  }
+
+  /** Monotonic revision incremented whenever the chunk LRU evicts decoded chunks. */
+  get chunkEvictRev(): number {
+    return this._chunkEvictRev
   }
 
   /** True once every L0 coverage block in the index is decoded and cached in RAM. */
@@ -864,6 +907,10 @@ export class CellPackStore {
       this.chunkCache.set(key, hit)
     }
     return hit
+  }
+
+  isChunkInflight(key: string): boolean {
+    return this.chunkInflight.has(key)
   }
 
   /** Return all chunk metadata entries overlapping CAD bbox `[vx0..vx1, vy0..vy1]`. */
@@ -1005,6 +1052,131 @@ export class CellPackStore {
     return { metas: out, totalCells }
   }
 
+  private getChunkSpatialIndex(dec: DecodedChunkBlock): ChunkSpatialIndex {
+    const cached = this.chunkSpatialCache.get(dec)
+    if (cached) return cached
+    const [dx0, dy0] = this.index.die_bbox_dbu
+    const [spanX, spanY] = this.index.chunk_span_dbu
+    const invDbu = 1 / this.index.dbu
+    const qUm = this.index.pos_quantum_dbu * invDbu
+    const sizeTable = this.index.size_table_dbu
+    const hasKinds = this.hasCellKinds
+    const origX = (dx0 + dec.cx * spanX) * invDbu
+    const origY = (dy0 + dec.cy * spanY) * invDbu
+    const n = dec.cellCount
+    const xs = dec.xs
+    const ys = dec.ys
+    const sids = dec.sizeIdx
+
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    let maxW = 0
+    let maxH = 0
+    for (let i = 0; i < n; i++) {
+      const rawSid = sids[i]
+      const sid = hasKinds ? (rawSid & CELL_PACK_SIZE_MASK) : rawSid
+      const sz = sizeTable[sid]
+      if (!sz) continue
+      const cx0 = origX + xs[i] * qUm
+      const cy0 = origY + ys[i] * qUm
+      const cw = sz[0] * invDbu
+      const ch = sz[1] * invDbu
+      if (cx0 < minX) minX = cx0
+      if (cy0 < minY) minY = cy0
+      if (cx0 + cw > maxX) maxX = cx0 + cw
+      if (cy0 + ch > maxY) maxY = cy0 + ch
+      if (cw > maxW) maxW = cw
+      if (ch > maxH) maxH = ch
+    }
+
+    if (!(minX < maxX) || !(minY < maxY)) {
+      const empty: ChunkSpatialIndex = {
+        minX: 0,
+        minY: 0,
+        maxX: -1,
+        maxY: -1,
+        maxW: 0,
+        maxH: 0,
+        gridDim: 0,
+        invStepX: 0,
+        invStepY: 0,
+        offsets: null,
+        indices: null,
+      }
+      this.chunkSpatialCache.set(dec, empty)
+      return empty
+    }
+
+    if (n < 48) {
+      const small: ChunkSpatialIndex = {
+        minX,
+        minY,
+        maxX,
+        maxY,
+        maxW,
+        maxH,
+        gridDim: 0,
+        invStepX: 0,
+        invStepY: 0,
+        offsets: null,
+        indices: null,
+      }
+      this.chunkSpatialCache.set(dec, small)
+      return small
+    }
+
+    const gridDim = n >= 512 ? 16 : 8
+    const bucketCount = gridDim * gridDim
+    const invStepX = gridDim / Math.max(maxX - minX, 1e-6)
+    const invStepY = gridDim / Math.max(maxY - minY, 1e-6)
+    const counts = new Int32Array(bucketCount)
+    const cellBucket = new Uint16Array(n)
+    const maxBin = gridDim - 1
+
+    for (let i = 0; i < n; i++) {
+      const cx0 = origX + xs[i] * qUm
+      const cy0 = origY + ys[i] * qUm
+      let bx = Math.floor((cx0 - minX) * invStepX)
+      let by = Math.floor((cy0 - minY) * invStepY)
+      if (bx < 0) bx = 0
+      else if (bx > maxBin) bx = maxBin
+      if (by < 0) by = 0
+      else if (by > maxBin) by = maxBin
+      const b = by * gridDim + bx
+      cellBucket[i] = b
+      counts[b] += 1
+    }
+
+    const offsets = new Int32Array(bucketCount + 1)
+    for (let b = 0; b < bucketCount; b++) {
+      offsets[b + 1] = offsets[b] + counts[b]
+    }
+    const cursor = offsets.slice(0, bucketCount)
+    const indices = new Uint32Array(n)
+    for (let i = 0; i < n; i++) {
+      const b = cellBucket[i]
+      indices[cursor[b]++] = i
+    }
+
+    const built: ChunkSpatialIndex = {
+      minX,
+      minY,
+      maxX,
+      maxY,
+      maxW,
+      maxH,
+      gridDim,
+      invStepX,
+      invStepY,
+      offsets,
+      indices,
+    }
+    this.chunkSpatialCache.set(dec, built)
+    return built
+  }
+
   /**
    * Synchronous point-in-rectangle hit-test over already-decoded cell chunks at `(xUm, yUm)`.
    * Inspects ONLY chunks already in `chunkCache` (zero network fetches) following the caller's
@@ -1042,7 +1214,7 @@ export class CellPackStore {
     const cyMin = Math.max(0, Math.floor(((yUm - padUm) * dbu - dy0) / spanY) - 1)
     const cyMax = Math.min(gy - 1, Math.floor(((yUm + padUm) * dbu - dy0) / spanY))
 
-    const decodedCandidates: DecodedChunkBlock[] = []
+    const decodedCandidates: { dec: DecodedChunkBlock; sp: ChunkSpatialIndex }[] = []
     for (let cy = cyMin; cy <= cyMax; cy++) {
       const rowBase = cy * gx
       for (let cx = cxMin; cx <= cxMax; cx++) {
@@ -1050,7 +1222,18 @@ export class CellPackStore {
         if (!metas) continue
         for (let m = 0; m < metas.length; m++) {
           const dec = this.chunkCache.get(metas[m].key)
-          if (dec) decodedCandidates.push(dec)
+          if (!dec) continue
+          const sp = this.getChunkSpatialIndex(dec)
+          if (
+            sp.maxX < sp.minX
+            || xUm < sp.minX - padUm
+            || xUm > sp.maxX + padUm
+            || yUm < sp.minY - padUm
+            || yUm > sp.maxY + padUm
+          ) {
+            continue
+          }
+          decodedCandidates.push({ dec, sp })
         }
       }
     }
@@ -1082,74 +1265,110 @@ export class CellPackStore {
       if (!allowedNodes.size) continue
       let exactBest: CandidateHit | null = null
 
+      const testCell = (
+        dec: DecodedChunkBlock,
+        origX: number,
+        origY: number,
+        xs: Uint16Array,
+        ys: Uint16Array,
+        sids: Uint16Array,
+        i: number,
+      ) => {
+        const rawSid = sids[i]
+        let kindCode = 0
+        let sid = rawSid
+        if (hasKinds) {
+          kindCode = (rawSid >> CELL_PACK_KIND_SHIFT) & 3
+          if (((kindMask >> kindCode) & 1) === 0) return
+          sid = rawSid & CELL_PACK_SIZE_MASK
+        }
+        const sz = sizeTable[sid]
+        if (!sz) return
+        const cx0 = origX + xs[i] * qUm
+        const cy0 = origY + ys[i] * qUm
+        const cw = sz[0] * invDbu
+        const ch = sz[1] * invDbu
+        const cx1 = cx0 + cw
+        const cy1 = cy0 + ch
+
+        if (xUm >= cx0 && xUm <= cx1 && yUm >= cy0 && yUm <= cy1) {
+          const dx = xUm - (cx0 + cw * 0.5)
+          const dy = yUm - (cy0 + ch * 0.5)
+          const d2 = dx * dx + dy * dy
+          const area = cw * ch
+          if (!exactBest || d2 < exactBest.metric - 1e-9 || (Math.abs(d2 - exactBest.metric) <= 1e-9 && area < exactBest.area)) {
+            exactBest = { layerIndex, chunkKey: dec.key, chunkIndex: dec.chunkIndex, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: d2, area }
+          }
+        } else if (!exactBest && padUm > 0) {
+          const effPad = Math.min(padUm, Math.max(0.05, Math.min(cw, ch) * 0.35))
+          const ex = xUm < cx0 ? cx0 - xUm : xUm > cx1 ? xUm - cx1 : 0
+          if (ex > effPad) return
+          const ey = yUm < cy0 ? cy0 - yUm : yUm > cy1 ? yUm - cy1 : 0
+          if (ey > effPad) return
+          const ed2 = ex * ex + ey * ey
+          const area = cw * ch
+          if (!nearBest || ed2 < nearBest.metric - 1e-9 || (Math.abs(ed2 - nearBest.metric) <= 1e-9 && layerIndex < nearBest.layerIndex)) {
+            nearBest = { layerIndex, chunkKey: dec.key, chunkIndex: dec.chunkIndex, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: ed2, area }
+          }
+        }
+      }
+
       for (let ci = 0; ci < decodedCandidates.length; ci++) {
-        const dec = decodedCandidates[ci]
+        const { dec, sp } = decodedCandidates[ci]
         if (!allowedNodes.has(dec.nodeId)) continue
         const origX = (dx0 + dec.cx * spanX) * invDbu
         const origY = (dy0 + dec.cy * spanY) * invDbu
-        const n = dec.cellCount
         const xs = dec.xs
         const ys = dec.ys
         const sids = dec.sizeIdx
-        for (let i = 0; i < n; i++) {
-          const rawSid = sids[i]
-          let kindCode = 0
-          let sid = rawSid
-          if (hasKinds) {
-            kindCode = (rawSid >> CELL_PACK_KIND_SHIFT) & 3
-            if (((kindMask >> kindCode) & 1) === 0) continue
-            sid = rawSid & CELL_PACK_SIZE_MASK
-          }
-          const sz = sizeTable[sid]
-          if (!sz) continue
-          const cx0 = origX + xs[i] * qUm
-          const cy0 = origY + ys[i] * qUm
-          const cw = sz[0] * invDbu
-          const ch = sz[1] * invDbu
-          const cx1 = cx0 + cw
-          const cy1 = cy0 + ch
 
-          if (xUm >= cx0 && xUm <= cx1 && yUm >= cy0 && yUm <= cy1) {
-            const dx = xUm - (cx0 + cw * 0.5)
-            const dy = yUm - (cy0 + ch * 0.5)
-            const d2 = dx * dx + dy * dy
-            const area = cw * ch
-            if (!exactBest || d2 < exactBest.metric - 1e-9 || (Math.abs(d2 - exactBest.metric) <= 1e-9 && area < exactBest.area)) {
-              exactBest = { layerIndex, chunkKey: dec.key, chunkIndex: dec.chunkIndex, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: d2, area }
+        if (sp.offsets && sp.indices && sp.gridDim > 0) {
+          const gd = sp.gridDim
+          const maxBin = gd - 1
+          const bxMin = Math.max(0, Math.min(maxBin, Math.floor((xUm - padUm - sp.maxW - sp.minX) * sp.invStepX)))
+          const bxMax = Math.max(0, Math.min(maxBin, Math.floor((xUm + padUm - sp.minX) * sp.invStepX)))
+          const byMin = Math.max(0, Math.min(maxBin, Math.floor((yUm - padUm - sp.maxH - sp.minY) * sp.invStepY)))
+          const byMax = Math.max(0, Math.min(maxBin, Math.floor((yUm + padUm - sp.minY) * sp.invStepY)))
+          const offsets = sp.offsets
+          const indices = sp.indices
+          for (let by = byMin; by <= byMax; by++) {
+            const bRow = by * gd
+            for (let bx = bxMin; bx <= bxMax; bx++) {
+              const b = bRow + bx
+              const start = offsets[b]
+              const end = offsets[b + 1]
+              for (let kIdx = start; kIdx < end; kIdx++) {
+                testCell(dec, origX, origY, xs, ys, sids, indices[kIdx])
+              }
             }
-          } else if (!exactBest && padUm > 0) {
-            const effPad = Math.min(padUm, Math.max(0.05, Math.min(cw, ch) * 0.35))
-            const ex = xUm < cx0 ? cx0 - xUm : xUm > cx1 ? xUm - cx1 : 0
-            if (ex > effPad) continue
-            const ey = yUm < cy0 ? cy0 - yUm : yUm > cy1 ? yUm - cy1 : 0
-            if (ey > effPad) continue
-            const ed2 = ex * ex + ey * ey
-            const area = cw * ch
-            if (!nearBest || ed2 < nearBest.metric - 1e-9 || (Math.abs(ed2 - nearBest.metric) <= 1e-9 && layerIndex < nearBest.layerIndex)) {
-              nearBest = { layerIndex, chunkKey: dec.key, chunkIndex: dec.chunkIndex, cellIndex: i, nodeId: dec.nodeId, cx0, cy0, cw, ch, kindCode, metric: ed2, area }
-            }
+          }
+        } else {
+          const n = dec.cellCount
+          for (let i = 0; i < n; i++) {
+            testCell(dec, origX, origY, xs, ys, sids, i)
           }
         }
       }
 
       if (exactBest) {
-        const tree = this.treeById.get(exactBest.nodeId)
-        const kind: CellPackCellKind = exactBest.kindCode === 1 ? 'ff' : exactBest.kindCode === 2 ? 'lat' : 'std'
-        const rawAttr = this.chunkCache.get(exactBest.chunkKey)?.attrs?.[exactBest.cellIndex]
+        const eb = exactBest as CandidateHit
+        const tree = this.treeById.get(eb.nodeId)
+        const kind: CellPackCellKind = eb.kindCode === 1 ? 'ff' : eb.kindCode === 2 ? 'lat' : 'std'
+        const rawAttr = this.chunkCache.get(eb.chunkKey)?.attrs?.[eb.cellIndex]
         return {
-          layerIndex: exactBest.layerIndex,
+          layerIndex: eb.layerIndex,
           hit: {
-            key: `${exactBest.chunkKey}#${exactBest.cellIndex}`,
-            chunkIndex: exactBest.chunkIndex,
-            cellIndex: exactBest.cellIndex,
-            nodeId: exactBest.nodeId,
+            key: `${eb.chunkKey}#${eb.cellIndex}`,
+            chunkIndex: eb.chunkIndex,
+            cellIndex: eb.cellIndex,
+            nodeId: eb.nodeId,
             nodePath: tree?.node.path ?? '(top)',
             nodeName: tree?.node.name ?? '(top)',
-            llx: Number(exactBest.cx0.toFixed(4)),
-            lly: Number(exactBest.cy0.toFixed(4)),
-            width: Number(exactBest.cw.toFixed(4)),
-            height: Number(exactBest.ch.toFixed(4)),
-            areaUm2: Number((exactBest.cw * exactBest.ch).toFixed(4)),
+            llx: round4(eb.cx0),
+            lly: round4(eb.cy0),
+            width: round4(eb.cw),
+            height: round4(eb.ch),
+            areaUm2: round4(eb.cw * eb.ch),
             kind,
             hasCellKinds: hasKinds,
             ...(rawAttr !== undefined ? { vtCode: decodeCellVtCode(rawAttr), driveCode: decodeCellDriveCode(rawAttr), isClock: decodeCellIsClock(rawAttr) } : {}),
@@ -1161,23 +1380,24 @@ export class CellPackStore {
     }
 
     if (!nearBest) return null
-    const tree = this.treeById.get(nearBest.nodeId)
-    const kind: CellPackCellKind = nearBest.kindCode === 1 ? 'ff' : nearBest.kindCode === 2 ? 'lat' : 'std'
-    const nearAttr = this.chunkCache.get(nearBest.chunkKey)?.attrs?.[nearBest.cellIndex]
+    const nb = nearBest as CandidateHit
+    const tree = this.treeById.get(nb.nodeId)
+    const kind: CellPackCellKind = nb.kindCode === 1 ? 'ff' : nb.kindCode === 2 ? 'lat' : 'std'
+    const nearAttr = this.chunkCache.get(nb.chunkKey)?.attrs?.[nb.cellIndex]
     return {
-      layerIndex: nearBest.layerIndex,
+      layerIndex: nb.layerIndex,
       hit: {
-        key: `${nearBest.chunkKey}#${nearBest.cellIndex}`,
-        chunkIndex: nearBest.chunkIndex,
-        cellIndex: nearBest.cellIndex,
-        nodeId: nearBest.nodeId,
+        key: `${nb.chunkKey}#${nb.cellIndex}`,
+        chunkIndex: nb.chunkIndex,
+        cellIndex: nb.cellIndex,
+        nodeId: nb.nodeId,
         nodePath: tree?.node.path ?? '(top)',
         nodeName: tree?.node.name ?? '(top)',
-        llx: Number(nearBest.cx0.toFixed(4)),
-        lly: Number(nearBest.cy0.toFixed(4)),
-        width: Number(nearBest.cw.toFixed(4)),
-        height: Number(nearBest.ch.toFixed(4)),
-        areaUm2: Number((nearBest.cw * nearBest.ch).toFixed(4)),
+        llx: round4(nb.cx0),
+        lly: round4(nb.cy0),
+        width: round4(nb.cw),
+        height: round4(nb.ch),
+        areaUm2: round4(nb.cw * nb.ch),
         kind,
         hasCellKinds: hasKinds,
         ...(nearAttr !== undefined ? { vtCode: decodeCellVtCode(nearAttr), driveCode: decodeCellDriveCode(nearAttr), isClock: decodeCellIsClock(nearAttr) } : {}),
@@ -1189,7 +1409,9 @@ export class CellPackStore {
 
   /**
    * Synchronous rectangular hit-test over already-decoded cell chunks overlapping `[rx0..rx1, ry0..ry1]`.
-   * Follows the active visual `nodeIdLayers` & `kindMask` filters so only visible cells are selected.
+   * Follows the active visual `nodeIdLayers` & `kindMask` filters so only visible cells are selected,
+   * and returns any undecoded `missingChunks` overlapping the selection box so the caller can fetch
+   * and incrementally complete selection without silently dropping tiles.
    */
   findCellsInRect(
     rx0: number,
@@ -1201,16 +1423,22 @@ export class CellPackStore {
       kindMask?: number
       enclose: boolean
       maxCells?: number
+      onlyChunkKeys?: ReadonlySet<string>
     },
-  ): { hits: CellPackCellHit[]; totalMatched: number; truncated: boolean } {
+  ): { hits: CellPackCellHit[]; totalMatched: number; truncated: boolean; missingChunks: ChunkBlockMeta[] } {
     if (!opts.nodeIdLayers.length || rx1 <= rx0 || ry1 <= ry0) {
-      return { hits: [], totalMatched: 0, truncated: false }
+      return { hits: [], totalMatched: 0, truncated: false, missingChunks: [] }
     }
-    const allowedNodes = new Set<number>()
-    for (let li = 0; li < opts.nodeIdLayers.length; li++) {
-      for (const nid of opts.nodeIdLayers[li]) allowedNodes.add(nid)
-    }
-    if (!allowedNodes.size) return { hits: [], totalMatched: 0, truncated: false }
+    const allowedNodes: ReadonlySet<number> = opts.nodeIdLayers.length === 1
+      ? opts.nodeIdLayers[0]
+      : (() => {
+          const merged = new Set<number>()
+          for (let li = 0; li < opts.nodeIdLayers.length; li++) {
+            for (const nid of opts.nodeIdLayers[li]) merged.add(nid)
+          }
+          return merged
+        })()
+    if (!allowedNodes.size) return { hits: [], totalMatched: 0, truncated: false, missingChunks: [] }
 
     const [dx0, dy0] = this.index.die_bbox_dbu
     const [spanX, spanY] = this.index.chunk_span_dbu
@@ -1224,20 +1452,23 @@ export class CellPackStore {
     const cyMin = Math.max(0, Math.floor((ry0 * dbu - dy0) / spanY) - 1)
     const cyMax = Math.min(gy - 1, Math.floor((ry1 * dbu - dy0) / spanY))
     if (cxMin > cxMax || cyMin > cyMax) {
-      return { hits: [], totalMatched: 0, truncated: false }
+      return { hits: [], totalMatched: 0, truncated: false, missingChunks: [] }
     }
 
     const sizeTable = this.index.size_table_dbu
     const hasKinds = this.hasCellKinds
     const kindMask = opts.kindMask ?? 7
     const enclose = opts.enclose
-    const maxCells = Math.max(1, opts.maxCells ?? 20000)
+    const maxCells = Math.max(1, opts.maxCells ?? MAX_MULTI_SELECT_CELLS)
+    const onlyChunkKeys = opts.onlyChunkKeys
 
     const hits: CellPackCellHit[] = []
+    const missingChunks: ChunkBlockMeta[] = []
     const seenChunks = new Set<string>()
     let totalMatched = 0
+    let hitCap = false
 
-    for (let cy = cyMin; cy <= cyMax; cy++) {
+    outer: for (let cy = cyMin; cy <= cyMax; cy++) {
       const rowBase = cy * gx
       for (let cx = cxMin; cx <= cxMax; cx++) {
         const metas = this.chunksByGridKey.get(rowBase + cx)
@@ -1245,9 +1476,25 @@ export class CellPackStore {
         for (let m = 0; m < metas.length; m++) {
           const meta = metas[m]
           if (!allowedNodes.has(meta.nodeId) || seenChunks.has(meta.key)) continue
+          if (onlyChunkKeys && !onlyChunkKeys.has(meta.key)) continue
           seenChunks.add(meta.key)
           const dec = this.chunkCache.get(meta.key)
-          if (!dec) continue
+          if (!dec) {
+            missingChunks.push(meta)
+            continue
+          }
+
+          const cachedSpatial = this.chunkSpatialCache.get(dec)
+          if (
+            cachedSpatial
+            && (cachedSpatial.maxX < cachedSpatial.minX
+              || cachedSpatial.maxX < rx0
+              || cachedSpatial.minX > rx1
+              || cachedSpatial.maxY < ry0
+              || cachedSpatial.minY > ry1)
+          ) {
+            continue
+          }
 
           const tree = this.treeById.get(dec.nodeId)
           const nodePath = tree?.node.path ?? '(top)'
@@ -1260,6 +1507,7 @@ export class CellPackStore {
           const xs = dec.xs
           const ys = dec.ys
           const sids = dec.sizeIdx
+          const attrs = dec.attrs
 
           for (let i = 0; i < n; i++) {
             const rawSid = sids[i]
@@ -1287,7 +1535,7 @@ export class CellPackStore {
             totalMatched++
             if (hits.length < maxCells) {
               const kind: CellPackCellKind = kindCode === 1 ? 'ff' : kindCode === 2 ? 'lat' : 'std'
-              const rawAttr = dec.attrs?.[i]
+              const rawAttr = attrs?.[i]
               hits.push({
                 key: `${dec.key}#${i}`,
                 chunkIndex: dec.chunkIndex,
@@ -1295,28 +1543,31 @@ export class CellPackStore {
                 nodeId: dec.nodeId,
                 nodePath,
                 nodeName,
-                llx: Number(cx0.toFixed(4)),
-                lly: Number(cy0.toFixed(4)),
-                width: Number(cw.toFixed(4)),
-                height: Number(ch.toFixed(4)),
-                areaUm2: Number((cw * ch).toFixed(4)),
+                llx: round4(cx0),
+                lly: round4(cy0),
+                width: round4(cw),
+                height: round4(ch),
+                areaUm2: round4(cw * ch),
                 kind,
                 hasCellKinds: hasKinds,
                 ...(rawAttr !== undefined ? { vtCode: decodeCellVtCode(rawAttr), driveCode: decodeCellDriveCode(rawAttr), isClock: decodeCellIsClock(rawAttr) } : {}),
                 moduleCellCount,
                 moduleAreaUm2,
               })
+            } else {
+              hitCap = true
+              break outer
             }
           }
         }
       }
     }
 
-    return { hits, totalMatched, truncated: totalMatched > hits.length }
+    return { hits, totalMatched, truncated: hitCap || totalMatched > hits.length, missingChunks }
   }
 
-  /** Fast synchronous count of already-decoded visible cells in `[rx0..rx1, ry0..ry1]` for live marquee feedback. */
-  countCellsInRect(
+  /** Fast synchronous count of already-decoded visible cells in `[rx0..rx1, ry0..ry1]` plus undecoded chunk metadata. */
+  countCellsInRectDetailed(
     rx0: number,
     ry0: number,
     rx1: number,
@@ -1326,13 +1577,18 @@ export class CellPackStore {
       kindMask?: number
       enclose: boolean
     },
-  ): number {
-    if (!opts.nodeIdLayers.length || rx1 <= rx0 || ry1 <= ry0) return 0
-    const allowedNodes = new Set<number>()
-    for (let li = 0; li < opts.nodeIdLayers.length; li++) {
-      for (const nid of opts.nodeIdLayers[li]) allowedNodes.add(nid)
-    }
-    if (!allowedNodes.size) return 0
+  ): { count: number; missingChunks: ChunkBlockMeta[] } {
+    if (!opts.nodeIdLayers.length || rx1 <= rx0 || ry1 <= ry0) return { count: 0, missingChunks: [] }
+    const allowedNodes: ReadonlySet<number> = opts.nodeIdLayers.length === 1
+      ? opts.nodeIdLayers[0]
+      : (() => {
+          const merged = new Set<number>()
+          for (let li = 0; li < opts.nodeIdLayers.length; li++) {
+            for (const nid of opts.nodeIdLayers[li]) merged.add(nid)
+          }
+          return merged
+        })()
+    if (!allowedNodes.size) return { count: 0, missingChunks: [] }
 
     const [dx0, dy0] = this.index.die_bbox_dbu
     const [spanX, spanY] = this.index.chunk_span_dbu
@@ -1345,13 +1601,14 @@ export class CellPackStore {
     const cxMax = Math.min(gx - 1, Math.floor((rx1 * dbu - dx0) / spanX))
     const cyMin = Math.max(0, Math.floor((ry0 * dbu - dy0) / spanY) - 1)
     const cyMax = Math.min(gy - 1, Math.floor((ry1 * dbu - dy0) / spanY))
-    if (cxMin > cxMax || cyMin > cyMax) return 0
+    if (cxMin > cxMax || cyMin > cyMax) return { count: 0, missingChunks: [] }
 
     const sizeTable = this.index.size_table_dbu
     const hasKinds = this.hasCellKinds
     const kindMask = opts.kindMask ?? 7
     const enclose = opts.enclose
     const seenChunks = new Set<string>()
+    const missingChunks: ChunkBlockMeta[] = []
     let count = 0
 
     for (let cy = cyMin; cy <= cyMax; cy++) {
@@ -1364,7 +1621,22 @@ export class CellPackStore {
           if (!allowedNodes.has(meta.nodeId) || seenChunks.has(meta.key)) continue
           seenChunks.add(meta.key)
           const dec = this.chunkCache.get(meta.key)
-          if (!dec) continue
+          if (!dec) {
+            missingChunks.push(meta)
+            continue
+          }
+
+          const cachedSpatial = this.chunkSpatialCache.get(dec)
+          if (
+            cachedSpatial
+            && (cachedSpatial.maxX < cachedSpatial.minX
+              || cachedSpatial.maxX < rx0
+              || cachedSpatial.minX > rx1
+              || cachedSpatial.maxY < ry0
+              || cachedSpatial.minY > ry1)
+          ) {
+            continue
+          }
 
           const origX = (dx0 + dec.cx * spanX) * invDbu
           const origY = (dy0 + dec.cy * spanY) * invDbu
@@ -1394,7 +1666,22 @@ export class CellPackStore {
         }
       }
     }
-    return count
+    return { count, missingChunks }
+  }
+
+  /** Fast synchronous count of already-decoded visible cells in `[rx0..rx1, ry0..ry1]` for live marquee feedback. */
+  countCellsInRect(
+    rx0: number,
+    ry0: number,
+    rx1: number,
+    ry1: number,
+    opts: {
+      nodeIdLayers: ReadonlyArray<ReadonlySet<number>>
+      kindMask?: number
+      enclose: boolean
+    },
+  ): number {
+    return this.countCellsInRectDetailed(rx0, ry0, rx1, ry1, opts).count
   }
 
   /**
@@ -1559,6 +1846,8 @@ export class CellPackStore {
     if (!missing.length) return true
     if (!this.parts.hasFetchers || this.disposed) return false
 
+    this.chunkReadyListeners.add(onReady)
+
     const toFetch: ChunkBlockMeta[] = []
     for (const ch of missing) {
       if (!this.chunkInflight.has(ch.key)) toFetch.push(ch)
@@ -1609,10 +1898,11 @@ export class CellPackStore {
           byteSize: hasAttrs ? n * 7 : n * 6,
         }
         this.chunkCache.set(ch.key, decoded)
+        this._chunkDecodeRev += 1
         this.parts.addCachedBytes(decoded.byteSize)
         return true
       },
-      onReady,
+      onReady: () => this.notifyChunkReady(),
     })
     return false
   }

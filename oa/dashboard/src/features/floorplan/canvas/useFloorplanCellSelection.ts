@@ -1,6 +1,6 @@
 import { type ModuleLayer } from '../moduleContours'
 import type { CellKindFilter, CellNamePackStore, ResolvedCellNameEntry } from '../cellNamePack'
-import { cellHitToSelectedCell, drawCellSelectionAndPaintCanvas, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+import { cellHitToSelectedCell, CellPaintOverlayRenderer, drawCellSelectionAndPaintCanvas, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
 
 export interface UseFloorplanCellSelectionParams {
   selectedSet: Set<string>
@@ -21,7 +21,9 @@ export interface UseFloorplanCellSelectionParams {
   previewPaintColorRef: import("react").RefObject<string | null>
   paintPreviewRafRef: import("react").RefObject<number | null>
   cellPaintCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  cellPaintRendererRef: import("react").RefObject<CellPaintOverlayRenderer | null>
   cellPaintDrawArgsRef: import("react").RefObject<{ width: number; height: number; vbX: number; vbY: number; k: number; isDarkTheme: boolean; paintedCells: Map<string, PaintedCellItem>; selectedCells: Map<string, SelectedCellItem>; extraSelectedCell: SelectedCellItem | null; }>
+  marqueeSelectReqRef: import("react").RefObject<number>
   setPaintedCells: import("react").Dispatch<import("react").SetStateAction<Map<string, PaintedCellItem>>>
   effectiveMaxZoom: number
   baseW: number
@@ -51,7 +53,9 @@ export function useFloorplanCellSelection({
   previewPaintColorRef,
   paintPreviewRafRef,
   cellPaintCanvasRef,
+  cellPaintRendererRef,
   cellPaintDrawArgsRef,
+  marqueeSelectReqRef,
   setPaintedCells,
   effectiveMaxZoom,
   baseW,
@@ -72,6 +76,7 @@ export function useFloorplanCellSelection({
 
   function clearCellSelection(syncExternal = true) {
     cellPickReqRef.current++
+    marqueeSelectReqRef.current++
     setSelectedCells(prev => (prev.size ? new Map() : prev))
     setSelectionTruncated(false)
     if (syncExternal && highlightedCell && onSelectCell) {
@@ -86,6 +91,7 @@ export function useFloorplanCellSelection({
     toggle: boolean,
   ) {
     cellPickReqRef.current++
+    marqueeSelectReqRef.current++
     const existingSel = selectedCellsRef.current.get(hit.key)
     const existingPainted = paintedCellsRef.current.get(hit.key)
     const initialName = resolvedName ?? existingSel?.resolvedName ?? existingPainted?.resolvedName ?? null
@@ -182,12 +188,17 @@ export function useFloorplanCellSelection({
     if (paintPreviewRafRef.current !== null) return
     paintPreviewRafRef.current = requestAnimationFrame(() => {
       paintPreviewRafRef.current = null
-      const canvas = cellPaintCanvasRef.current
-      if (!canvas) return
-      drawCellSelectionAndPaintCanvas(canvas, {
+      const drawParams = {
         ...cellPaintDrawArgsRef.current,
         previewPaintColor: previewPaintColorRef.current,
-      })
+      }
+      if (cellPaintRendererRef.current) {
+        cellPaintRendererRef.current.render(drawParams)
+        return
+      }
+      const canvas = cellPaintCanvasRef.current
+      if (!canvas) return
+      drawCellSelectionAndPaintCanvas(canvas, drawParams)
     })
   }
 
@@ -274,6 +285,7 @@ export function useFloorplanCellSelection({
       next.set(key, selItem)
     }
     if (next.size === 0) return
+    marqueeSelectReqRef.current++
     clearSelection()
     setSelectedCells(next)
     setSelectionTruncated(false)

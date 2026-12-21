@@ -1,8 +1,62 @@
-import type { Dispatch, MouseEvent, MutableRefObject, SetStateAction } from 'react'
+import { useSyncExternalStore, type Dispatch, type MouseEvent, type MutableRefObject, type SetStateAction } from 'react'
 import type { CanvasTool, CanvasViewState, CellLegendItem, HoveredCellInfo } from './types'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import type { BoundTransformDraft } from './UserBoundsOverlay'
+import type { HoveredCellStore } from './useFloorplanCellHover'
 import { formatArea } from './helpers'
+
+const NOOP_SUBSCRIBE = () => () => {}
+const NULL_SNAPSHOT = (): HoveredCellInfo | null => null
+
+function HoveredCellHighlightOverlay({
+  hoveredCellStore,
+  fallbackHoveredCell,
+  k,
+  vbX,
+  vbY,
+  stageSize,
+}: {
+  hoveredCellStore?: HoveredCellStore | null
+  fallbackHoveredCell?: HoveredCellInfo | null
+  k: number
+  vbX: number
+  vbY: number
+  stageSize: { w: number; h: number }
+}) {
+  const storeCell = useSyncExternalStore(
+    hoveredCellStore ? hoveredCellStore.subscribe : NOOP_SUBSCRIBE,
+    hoveredCellStore ? hoveredCellStore.getSnapshot : NULL_SNAPSHOT,
+  )
+  const hoveredCell = hoveredCellStore ? storeCell : (fallbackHoveredCell ?? null)
+  if (!hoveredCell || !(k > 0)) return null
+  const { llx, lly, width, height, kind } = hoveredCell.hit
+  const sx = (llx - vbX) / k
+  const sy = (-(lly + height) - vbY) / k
+  const sw = Math.max(2, width / k)
+  const sh = Math.max(2, height / k)
+  if (sx + sw < -20 || sx > stageSize.w + 20 || sy + sh < -20 || sy > stageSize.h + 20) return null
+  const displayKind = hoveredCell.resolvedName?.kind ?? kind
+  const pad = 6
+  const boxW = Math.ceil(sw + pad * 2)
+  const boxH = Math.ceil(sh + pad * 2)
+  const boxLeft = sx - pad
+  const boxTop = sy - pad
+  return (
+    <svg
+      className="fp-cell-hover-overlay"
+      width={boxW}
+      height={boxH}
+      viewBox={`0 0 ${boxW} ${boxH}`}
+      style={{ transform: `translate(${boxLeft.toFixed(2)}px, ${boxTop.toFixed(2)}px)` }}
+      aria-hidden="true"
+    >
+      <g className={`fp-cell-hover-box is-${displayKind}`}>
+        <rect x={pad} y={pad} width={sw} height={sh} rx={1} className="fp-cell-hover-halo" />
+        <rect x={pad} y={pad} width={sw} height={sh} rx={1} className="fp-cell-hover-stroke" />
+      </g>
+    </svg>
+  )
+}
 
 export interface CellPillOverlayProps {
   cellLabelLayout: CellLabelLayoutResult
@@ -18,6 +72,7 @@ export interface CellPillOverlayProps {
   stageSize: { w: number; h: number }
   isOffscreenCapture: boolean
   hoveredCell?: HoveredCellInfo | null
+  hoveredCellStore?: HoveredCellStore | null
   k: number
   vbX: number
   vbY: number
@@ -56,6 +111,7 @@ export function CellPillOverlay({
   stageSize,
   isOffscreenCapture,
   hoveredCell,
+  hoveredCellStore,
   k,
   vbX,
   vbY,
@@ -275,35 +331,16 @@ export function CellPillOverlay({
           </svg>
         )}
 
-        {!isOffscreenCapture && hoveredCell && k > 0 && (() => {
-          const { llx, lly, width, height, kind } = hoveredCell.hit
-          const sx = (llx - vbX) / k
-          const sy = (-(lly + height) - vbY) / k
-          const sw = Math.max(2, width / k)
-          const sh = Math.max(2, height / k)
-          if (sx + sw < -20 || sx > stageSize.w + 20 || sy + sh < -20 || sy > stageSize.h + 20) return null
-          const displayKind = hoveredCell.resolvedName?.kind ?? kind
-          const pad = 6
-          const boxW = Math.ceil(sw + pad * 2)
-          const boxH = Math.ceil(sh + pad * 2)
-          const boxLeft = sx - pad
-          const boxTop = sy - pad
-          return (
-            <svg
-              className="fp-cell-hover-overlay"
-              width={boxW}
-              height={boxH}
-              viewBox={`0 0 ${boxW} ${boxH}`}
-              style={{ transform: `translate(${boxLeft.toFixed(2)}px, ${boxTop.toFixed(2)}px)` }}
-              aria-hidden="true"
-            >
-              <g className={`fp-cell-hover-box is-${displayKind}`}>
-                <rect x={pad} y={pad} width={sw} height={sh} rx={1} className="fp-cell-hover-halo" />
-                <rect x={pad} y={pad} width={sw} height={sh} rx={1} className="fp-cell-hover-stroke" />
-              </g>
-            </svg>
-          )
-        })()}
+        {!isOffscreenCapture && (
+          <HoveredCellHighlightOverlay
+            hoveredCellStore={hoveredCellStore}
+            fallbackHoveredCell={hoveredCell}
+            k={k}
+            vbX={vbX}
+            vbY={vbY}
+            stageSize={stageSize}
+          />
+        )}
     </>
   )
 }
