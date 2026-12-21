@@ -271,10 +271,14 @@ export function useFloorplanImperativeHandle({
         setView({ zoom: next.zoom, panX: next.panX, panY: next.panY })
       },
       focusPoint: (xUm, yUm, minZoom = 1.6) => {
+        const aux = canvasAuxRef.current
+        const auxMaxZoom = Math.min(MAX_ZOOM_ABS, Math.max(MAX_ZOOM, Math.ceil(Math.max(aux.baseW, aux.baseH) / 0.01)))
+        const clampedMin = Math.min(auxMaxZoom, Math.max(MIN_ZOOM, minZoom))
+        stopArrowPan()
         setView(prev => ({
-          zoom: Math.max(prev.zoom, minZoom),
-          panX: xUm - centerX,
-          panY: -yUm - centerY,
+          zoom: Math.max(prev.zoom, clampedMin),
+          panX: xUm - aux.centerX,
+          panY: -yUm - aux.centerY,
         }))
       },
       focusBbox: (bbox, paddingRatio = 0.28) => {
@@ -284,11 +288,13 @@ export function useFloorplanImperativeHandle({
         const maxX = Math.max(bx0, bx1)
         const minY = Math.min(by0, by1)
         const maxY = Math.max(by0, by1)
-        const spanX = Math.max(maxX - minX, Math.min(aux.dw, aux.dh) * 0.06)
-        const spanY = Math.max(maxY - minY, Math.min(aux.dw, aux.dh) * 0.06)
+        // Adaptive minimum span: keeps small macros/deep submodules crisp on 10,000x7,500um large dies
+        const minSpanFloor = Math.min(24, Math.min(aux.dw, aux.dh) * 0.015)
+        const spanX = Math.max(maxX - minX, minSpanFloor)
+        const spanY = Math.max(maxY - minY, minSpanFloor)
         const pad = Math.max(0.05, Math.min(1, paddingRatio))
-        const padX = Math.max(12, spanX * pad)
-        const padY = Math.max(12, spanY * pad)
+        const padX = Math.max(4, spanX * pad)
+        const padY = Math.max(4, spanY * pad)
         const targetW = spanX + padX * 2
         const targetH = spanY + padY * 2
         const auxMaxZoom = Math.min(MAX_ZOOM_ABS, Math.max(MAX_ZOOM, Math.ceil(Math.max(aux.baseW, aux.baseH) / 0.01)))
