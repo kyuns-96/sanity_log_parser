@@ -2819,7 +2819,6 @@ export class CellPlacementRenderer {
       params.blurStrength ?? 1.0,
     )
     const drawBorders = avgCellHeightCssPx >= 3.0 && blurT === 0
-    const instanceVisBoost = Math.max(0, Math.min(1, (1.2 - avgCellHeightCssPx) / 1.0))
     const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.7).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
