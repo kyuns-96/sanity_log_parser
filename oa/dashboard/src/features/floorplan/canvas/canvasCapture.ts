@@ -37,6 +37,7 @@ import {
 import type {
   BistVisualGroup,
   CanvasCaptureFn,
+  CaptureStageRect,
   LayerKey,
 } from './types'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
@@ -59,10 +60,16 @@ export interface CaptureCanvasContext {
   hasCellPaintOverlay?: boolean
   pmkCanvas?: HTMLCanvasElement | null
   hasPmkOverlay?: boolean
+  pinGlCanvas?: HTMLCanvasElement | null
+  hasPinGlOverlay?: boolean
   detailCanvas: HTMLCanvasElement | null
   routingCanvas?: HTMLCanvasElement | null
   hasRoutingCanvasOverlay?: boolean
   ctsGlCanvas: HTMLCanvasElement | null
+  netRouteGlCanvas?: HTMLCanvasElement | null
+  hasNetRouteGlOverlay?: boolean
+  flylineCanvas?: HTMLCanvasElement | null
+  hasFlylineOverlay?: boolean
   /** Synchronously re-renders WebGL canvases before drawImage when preserveDrawingBuffer is false. */
   onBeforeGlComposite?: () => void
   stageSize: { w: number; h: number }
@@ -109,10 +116,16 @@ export async function captureFloorplanCanvasSnapshot(
     hasCellPaintOverlay,
     pmkCanvas,
     hasPmkOverlay,
+    pinGlCanvas,
+    hasPinGlOverlay,
     detailCanvas,
     routingCanvas,
     hasRoutingCanvasOverlay,
     ctsGlCanvas,
+    netRouteGlCanvas,
+    hasNetRouteGlOverlay,
+    flylineCanvas,
+    hasFlylineOverlay,
     onBeforeGlComposite,
     stageSize,
     ctsPackStore,
@@ -152,19 +165,65 @@ export async function captureFloorplanCanvasSnapshot(
   if (!svg || !stage) return null
     const srcW = Math.max(1, stageSize.w)
     const srcH = Math.max(1, stageSize.h)
-    const maxOutW = 1400
-    const scale = Math.min(2, maxOutW / srcW)
-    const outW = Math.max(1, Math.round(srcW * scale))
+
+    let resolvedCrop: CaptureStageRect | null = null
+    if (opts?.cropStageRect) {
+      const r = opts.cropStageRect
+      const rx0 = Math.max(0, Math.min(srcW, Math.min(r.x, r.x + r.w)))
+      const ry0 = Math.max(0, Math.min(srcH, Math.min(r.y, r.y + r.h)))
+      const rx1 = Math.max(0, Math.min(srcW, Math.max(r.x, r.x + r.w)))
+      const ry1 = Math.max(0, Math.min(srcH, Math.max(r.y, r.y + r.h)))
+      if (rx1 - rx0 < 2 || ry1 - ry0 < 2) return null
+      resolvedCrop = { x: rx0, y: ry0, w: rx1 - rx0, h: ry1 - ry0 }
+    } else if (opts?.cropBboxUm) {
+      const [bx0, by0, bx1, by1] = opts.cropBboxUm
+      const minX = Math.min(bx0, bx1)
+      const maxX = Math.max(bx0, bx1)
+      const minY = Math.min(by0, by1)
+      const maxY = Math.max(by0, by1)
+      const rawSx0 = ((minX - vbX) / vbW) * srcW
+      const rawSx1 = ((maxX - vbX) / vbW) * srcW
+      const rawSy0 = ((-maxY - vbY) / vbH) * srcH
+      const rawSy1 = ((-minY - vbY) / vbH) * srcH
+      const rx0 = Math.max(0, Math.min(srcW, Math.min(rawSx0, rawSx1)))
+      const ry0 = Math.max(0, Math.min(srcH, Math.min(rawSy0, rawSy1)))
+      const rx1 = Math.max(0, Math.min(srcW, Math.max(rawSx0, rawSx1)))
+      const ry1 = Math.max(0, Math.min(srcH, Math.max(rawSy0, rawSy1)))
+      if (rx1 - rx0 < 2 || ry1 - ry0 < 2) return null
+      resolvedCrop = { x: rx0, y: ry0, w: rx1 - rx0, h: ry1 - ry0 }
+    }
+
+    const isCropped = Boolean(resolvedCrop)
+    const cropX = resolvedCrop ? resolvedCrop.x : 0
+    const cropY = resolvedCrop ? resolvedCrop.y : 0
+    const cropW = resolvedCrop ? resolvedCrop.w : srcW
+    const cropH = resolvedCrop ? resolvedCrop.h : srcH
+    const u0 = cropX / srcW
+    const v0 = cropY / srcH
+    const uSpan = cropW / srcW
+    const vSpan = cropH / srcH
+    const cropVbX = vbX + u0 * vbW
+    const cropVbY = vbY + v0 * vbH
+    const cropVbW = uSpan * vbW
+    const cropVbH = vSpan * vbH
+
+    const scale = isCropped
+      ? Math.min(2, 2400 / Math.max(cropW, cropH))
+      : Math.min(2, 1400 / srcW)
+    const outW = Math.max(1, Math.round(cropW * scale))
+    const includeFooter = opts?.includeLegend !== undefined ? opts.includeLegend : !isCropped
     const hasCtsFooter = Boolean(ctsPackStore && ctsView?.enabled)
     const hasDensityFooter = Boolean(densityMapResult || routingHeatmapResult)
     const hasBistFooter = !hasCtsFooter && moduleLayers.length === 0 && colorBy === 'bist' && bistVisualGroups.length > 0
-    const legendRows = moduleLayers.length > 0
-      ? Math.min(2, Math.ceil(moduleLayers.length / 6))
-      : hasBistFooter
-        ? Math.min(2, Math.ceil(bistVisualGroups.length / 6))
-        : (hasCtsFooter || hasDensityFooter ? 1 : 0)
+    const legendRows = !includeFooter
+      ? 0
+      : moduleLayers.length > 0
+        ? Math.min(2, Math.ceil(moduleLayers.length / 6))
+        : hasBistFooter
+          ? Math.min(2, Math.ceil(bistVisualGroups.length / 6))
+          : (hasCtsFooter || hasDensityFooter ? 1 : 0)
     const footerH = legendRows > 0 ? Math.round((legendRows * 22 + 12) * scale) : 0
-    const outH = Math.max(1, Math.round(srcH * scale)) + footerH
+    const outH = Math.max(1, Math.round(cropH * scale)) + footerH
 
     const cs = getComputedStyle(stage)
     const cssVarNames = [
@@ -224,6 +283,10 @@ export async function captureFloorplanCanvasSnapshot(
     const stageOutH = outH - footerH
     const clone = svg.cloneNode(true) as SVGSVGElement
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+    if (isCropped) {
+      clone.setAttribute('viewBox', `${cropVbX} ${cropVbY} ${cropVbW} ${cropVbH}`)
+      clone.setAttribute('preserveAspectRatio', 'none')
+    }
     clone.setAttribute('width', String(outW))
     clone.setAttribute('height', String(stageOutH))
     const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style')
@@ -233,17 +296,32 @@ export async function captureFloorplanCanvasSnapshot(
     const svgXml = new XMLSerializer().serializeToString(clone)
     // Use data: URI instead of blob: URI so strict OA CSP (img-src 'self' data:) never blocks SVG rasterization
     const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgXml)}`
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const rasterizeSvgDataUrl = (url: string) => new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image()
       el.onload = () => resolve(el)
       el.onerror = () => reject(new Error('Failed to rasterize floorplan SVG'))
-      el.src = svgDataUrl
+      el.src = url
     })
+    const img = await rasterizeSvgDataUrl(svgDataUrl)
     const out = document.createElement('canvas')
     out.width = outW
     out.height = outH
     const ctx = out.getContext('2d')
     if (!ctx) return null
+
+    const drawLayerCanvas = (layerCanvas: HTMLCanvasElement | null | undefined) => {
+      if (!layerCanvas || layerCanvas.width <= 0 || layerCanvas.height <= 0) return
+      if (isCropped) {
+        const sx = u0 * layerCanvas.width
+        const sy = v0 * layerCanvas.height
+        const sw = uSpan * layerCanvas.width
+        const sh = vSpan * layerCanvas.height
+        if (sw < 0.5 || sh < 0.5) return
+        ctx.drawImage(layerCanvas, sx, sy, sw, sh, 0, 0, outW, stageOutH)
+      } else {
+        ctx.drawImage(layerCanvas, 0, 0, outW, stageOutH)
+      }
+    }
 
       const paper = cs.getPropertyValue('--fp-paper').trim() || '#f8fafc'
       ctx.fillStyle = paper
@@ -262,27 +340,56 @@ export async function captureFloorplanCanvasSnapshot(
           || (Boolean(cellPackStore?.hasCellAttrs) && (densityMapResult?.mode === 'vt_ratio' || densityMapResult?.mode === 'drive_strength'))
         ) && !hasCtsFooter)
       )
-      if (hasRoutingCanvasOverlay && routingCanvas && routingCanvas.width > 0 && routingCanvas.height > 0 && !hasCtsFooter) {
-        ctx.drawImage(routingCanvas, 0, 0, outW, stageOutH)
+      if (hasRoutingCanvasOverlay && !hasCtsFooter) {
+        drawLayerCanvas(routingCanvas)
       }
-      if (hasCellDraw && cellCanvas && cellCanvas.width > 0 && cellCanvas.height > 0) {
-        ctx.drawImage(cellCanvas, 0, 0, outW, stageOutH)
+      if (hasCellDraw) {
+        drawLayerCanvas(cellCanvas)
       }
-      if (hasCellPaintOverlay && cellPaintCanvas && cellPaintCanvas.width > 0 && cellPaintCanvas.height > 0) {
-        ctx.drawImage(cellPaintCanvas, 0, 0, outW, stageOutH)
+      if (hasCellPaintOverlay) {
+        drawLayerCanvas(cellPaintCanvas)
       }
-      if (hasPmkOverlay && pmkCanvas && pmkCanvas.width > 0 && pmkCanvas.height > 0) {
-        ctx.drawImage(pmkCanvas, 0, 0, outW, stageOutH)
+      if (hasPmkOverlay) {
+        drawLayerCanvas(pmkCanvas)
+      }
+      if (hasPinGlOverlay) {
+        drawLayerCanvas(pinGlCanvas)
       }
       const hasCtsGlDraw = Boolean(
         ctsPackStore
-        && (ctsView?.enabled || (Boolean(ctsLongestPaths?.length) && showLongestPathSinks))
-        && ctsGlCanvasRef.current
-        && ctsGlCanvasRef.current.width > 0
-        && ctsGlCanvasRef.current.height > 0,
+        && (ctsView?.enabled || (Boolean(ctsLongestPaths?.length) && showLongestPathSinks)),
       )
-      if (hasCtsGlDraw && ctsGlCanvasRef.current) {
-        ctx.drawImage(ctsGlCanvasRef.current, 0, 0, outW, stageOutH)
+      if (hasCtsGlDraw) {
+        drawLayerCanvas(ctsGlCanvasRef.current)
+      }
+      if (hasNetRouteGlOverlay) {
+        drawLayerCanvas(netRouteGlCanvas)
+      }
+      if (hasFlylineOverlay) {
+        const flyCanvas = flylineCanvas ?? stage.querySelector<HTMLCanvasElement>('.fp-flyline-canvas')
+        drawLayerCanvas(flyCanvas)
+      }
+
+      const utilSvg = stage.querySelector<SVGSVGElement>('.fp-util-overlay-svg')
+      if (utilSvg && utilSvg.childElementCount > 0) {
+        try {
+          const utilClone = utilSvg.cloneNode(true) as SVGSVGElement
+          utilClone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+          if (isCropped) {
+            utilClone.setAttribute('viewBox', `${cropVbX} ${cropVbY} ${cropVbW} ${cropVbH}`)
+            utilClone.setAttribute('preserveAspectRatio', 'none')
+          }
+          utilClone.setAttribute('width', String(outW))
+          utilClone.setAttribute('height', String(stageOutH))
+          const utilStyleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style')
+          utilStyleEl.textContent = `.fp-util-badge-txt{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;font-weight:700;} .fp-ubound-interactive-only{display:none;}`
+          utilClone.insertBefore(utilStyleEl, utilClone.firstChild)
+          const utilXml = new XMLSerializer().serializeToString(utilClone)
+          const utilImg = await rasterizeSvgDataUrl(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(utilXml)}`)
+          ctx.drawImage(utilImg, 0, 0, outW, stageOutH)
+        } catch {
+          // Ignore non-critical overlay rasterization failure
+        }
       }
 
       // Draw visible user command bounds & out-of-bound warning zones on top of std-cell canvas for crisp Confluence captures
@@ -292,10 +399,11 @@ export async function captureFloorplanCanvasSnapshot(
         const syOf = (uy: number) => ((-uy - vbY) / vbH) * stageSize.h
         const macroByName = new Map(sandbox.effectiveMacros.map(m => [m.inst_name, m]))
         ctx.save()
-        ctx.scale(scale, scale)
         ctx.beginPath()
-        ctx.rect(0, 0, stageSize.w, stageSize.h)
+        ctx.rect(0, 0, outW, stageOutH)
         ctx.clip()
+        ctx.scale(scale, scale)
+        if (isCropped) ctx.translate(-cropX, -cropY)
 
         for (let bi = 0; bi < userBounds.length; bi++) {
           const ub = userBounds[bi]
@@ -415,10 +523,11 @@ export async function captureFloorplanCanvasSnapshot(
         const pillText = isDarkTheme ? '#f8fafc' : '#0f172a'
 
         ctx.save()
-        ctx.scale(scale, scale)
         ctx.beginPath()
-        ctx.rect(0, 0, stageSize.w, stageSize.h)
+        ctx.rect(0, 0, outW, stageOutH)
         ctx.clip()
+        ctx.scale(scale, scale)
+        if (isCropped) ctx.translate(-cropX, -cropY)
 
         const capRouteSegments: RouteScreenSegment[] = []
         const capMarkerBoxes: PlacedLabelBox[] = []
@@ -612,7 +721,11 @@ export async function captureFloorplanCanvasSnapshot(
       // Draw crisp direct-on-core Instance / Group labels on top of captured cell view
       if (cellLabelLayout.items.length > 0) {
         ctx.save()
+        ctx.beginPath()
+        ctx.rect(0, 0, outW, stageOutH)
+        ctx.clip()
         ctx.scale(scale, scale)
+        if (isCropped) ctx.translate(-cropX, -cropY)
         ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
         ctx.textBaseline = 'middle'
         for (const it of cellLabelLayout.items) {
@@ -703,7 +816,11 @@ export async function captureFloorplanCanvasSnapshot(
       // Draw ordered colored group Data Path curved arrows cleanly between pill boundaries
       if (groupFlowOverlay.segments.length > 0) {
         ctx.save()
+        ctx.beginPath()
+        ctx.rect(0, 0, outW, stageOutH)
+        ctx.clip()
         ctx.scale(scale, scale)
+        if (isCropped) ctx.translate(-cropX, -cropY)
         ctx.lineCap = 'round'
         ctx.lineJoin = 'round'
         for (const seg of groupFlowOverlay.segments) {
@@ -770,7 +887,7 @@ export async function captureFloorplanCanvasSnapshot(
         ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'
         ctx.textBaseline = 'middle'
         let cx = 12
-        let cy = srcH + 16
+        let cy = cropH + 16
         if (moduleLayers.length > 0) {
           const footerEntries: { label: string; color: string }[] = []
           const seenKeys = new Set<string>()
@@ -787,10 +904,10 @@ export async function captureFloorplanCanvasSnapshot(
           for (let i = 0; i < maxPerRow; i++) {
             const { label, color } = footerEntries[i]
             const itemW = ctx.measureText(label).width + 24
-            if (cx + itemW > srcW - 12) {
+            if (cx + itemW > cropW - 12) {
               cx = 12
               cy += 22
-              if (cy > srcH + footerH / scale - 6) break
+              if (cy > cropH + footerH / scale - 6) break
             }
             ctx.fillStyle = color
             ctx.fillRect(cx, cy - 4, 8, 8)
@@ -805,10 +922,10 @@ export async function captureFloorplanCanvasSnapshot(
             const rawLabel = bg.bist.bist_group
             const label = rawLabel.length > 26 ? `${rawLabel.slice(0, 24)}…` : rawLabel
             const itemW = ctx.measureText(label).width + 24
-            if (cx + itemW > srcW - 12) {
+            if (cx + itemW > cropW - 12) {
               cx = 12
               cy += 22
-              if (cy > srcH + footerH / scale - 6) break
+              if (cy > cropH + footerH / scale - 6) break
             }
             ctx.fillStyle = bg.color
             ctx.fillRect(cx, cy - 4, 8, 8)
@@ -938,6 +1055,8 @@ export async function captureFloorplanCanvasSnapshot(
         ctx.restore()
       }
 
+      let finalW = out.width
+      let finalH = out.height
       let dataUrl = out.toDataURL('image/png')
       let b64 = dataUrl.split(',', 2)[1] || ''
       let byteLength = Math.floor((b64.length * 3) / 4)
@@ -951,6 +1070,8 @@ export async function captureFloorplanCanvasSnapshot(
           dataUrl = shrink.toDataURL('image/png')
           b64 = dataUrl.split(',', 2)[1] || ''
           byteLength = Math.floor((b64.length * 3) / 4)
+          finalW = shrink.width
+          finalH = shrink.height
         }
       }
       const modeDesc = moduleLayers.length > 0
@@ -960,13 +1081,105 @@ export async function captureFloorplanCanvasSnapshot(
           : `${colorBy === 'bist' ? 'BIST' : '기본 배치'} (${Math.round(view.zoom * 100)}%)`
       return {
         id: `cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        filename: opts?.filename || `fp_live_view_${Date.now().toString(36)}.png`,
+        filename: opts?.filename || `fp_${isCropped ? 'region' : 'live_view'}_${Date.now().toString(36)}.png`,
         caption: opts?.caption || `${scene.design_name} ${scene.fp_ver} — ${modeDesc}`,
         mime_type: 'image/png',
         content_base64: b64,
         data_url: dataUrl,
         byte_length: byteLength,
+        width_px: finalW,
+        height_px: finalH,
         checklist_item_id: opts?.checklistItemId ?? null,
         captured_at: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
       }
+}
+
+/** Decode a PNG data: URL to a Blob synchronously without fetch() so strict CSP never blocks it. */
+export function dataUrlToPngBlob(dataUrl: string): Blob {
+  const b64 = dataUrl.includes(',') ? dataUrl.split(',', 2)[1] : dataUrl
+  const bin = atob(b64)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i)
+  }
+  return new Blob([bytes], { type: 'image/png' })
+}
+
+/**
+ * Copy a captured floorplan PNG snapshot to the system clipboard.
+ * Calls navigator.clipboard.write synchronously with a Promise-backed ClipboardItem
+ * so browsers preserve user-gesture activation while SVG/WebGL compositing finishes.
+ */
+export async function copyCanvasCaptureToClipboard(
+  captureTask: Promise<CapturedCanvasSnapshot | null>,
+): Promise<{ snapshot: CapturedCanvasSnapshot | null; copied: boolean; errorMessage?: string }> {
+  const canUseClipboard =
+    typeof navigator !== 'undefined'
+    && Boolean(navigator.clipboard)
+    && typeof navigator.clipboard.write === 'function'
+    && typeof ClipboardItem !== 'undefined'
+
+  if (!canUseClipboard) {
+    const snapshot = await captureTask
+    return {
+      snapshot,
+      copied: false,
+      errorMessage: typeof window !== 'undefined' && !window.isSecureContext
+        ? 'HTTPS(보안 연결) 환경에서만 이미지 클립보드 복사가 허용됩니다.'
+        : '현재 브라우저에서 이미지 클립보드 복사를 지원하지 않습니다.',
+    }
+  }
+
+  const blobPromise = captureTask.then(shot => {
+    if (!shot) throw new Error('캡처 이미지를 생성하지 못했습니다.')
+    return dataUrlToPngBlob(shot.data_url)
+  })
+  // Prevent unhandled rejection if clipboard write finishes/fails differently from captureTask
+  blobPromise.catch(() => {})
+
+  let writeAttempt: Promise<void> | null = null
+  try {
+    const item = new ClipboardItem({ 'image/png': blobPromise })
+    writeAttempt = navigator.clipboard.write([item])
+  } catch {
+    writeAttempt = null
+  }
+
+  const snapshot = await captureTask
+  if (!snapshot) {
+    if (writeAttempt) writeAttempt.catch(() => {})
+    return { snapshot: null, copied: false, errorMessage: '캡처 이미지를 생성하지 못했습니다.' }
+  }
+
+  if (writeAttempt) {
+    try {
+      await writeAttempt
+      return { snapshot, copied: true }
+    } catch {
+      // Fallback for browsers rejecting Promise-valued ClipboardItem
+    }
+  }
+
+  try {
+    const blob = dataUrlToPngBlob(snapshot.data_url)
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+    return { snapshot, copied: true }
+  } catch (err) {
+    const msg = err instanceof Error && err.name === 'NotAllowedError'
+      ? '클립보드 복사 권한이 거부되었습니다. 아래 저장 버튼으로 PNG를 내려받을 수 있습니다.'
+      : '클립보드 복사에 실패했습니다. 아래 저장 버튼으로 PNG를 내려받을 수 있습니다.'
+    return { snapshot, copied: false, errorMessage: msg }
+  }
+}
+
+export function downloadCapturedSnapshot(snapshot: CapturedCanvasSnapshot): void {
+  const blob = dataUrlToPngBlob(snapshot.data_url)
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = snapshot.filename || `floorplan_capture_${Date.now().toString(36)}.png`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500)
 }

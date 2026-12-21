@@ -680,6 +680,7 @@ export function FloorplanSvgWorld({
             if (
               dk !== 'ruler-draw'
               && dk !== 'zoom-box'
+              && dk !== 'capture-box'
               && dk !== 'bound-draw'
               && dk !== 'bound-move'
               && dk !== 'bound-resize'

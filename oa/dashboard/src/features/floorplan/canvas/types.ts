@@ -23,7 +23,7 @@ import type { ResolvedCellNameEntry } from '../cellNamePack'
 import type { InstanceTerritoryMode } from '../stdUtilization'
 import type { ResolvedPinMarker } from './helpers'
 
-export type CanvasTool = 'inspect' | 'ruler' | 'util' | 'pin' | 'sandbox'
+export type CanvasTool = 'inspect' | 'ruler' | 'util' | 'capture' | 'pin' | 'sandbox'
 export type CanvasLayerKey = 'cellOutline' | 'density' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'pinLabels' | 'datapaths' | 'reviewPins' | 'diffOverlay'
 
 export interface CanvasViewState {
@@ -105,8 +105,30 @@ export interface CanvasAuxStateSnapshot {
   snapUm: number
 }
 
+export interface CaptureStageRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface ClipboardCaptureResult {
+  ok: boolean
+  copied: boolean
+  snapshot: CapturedCanvasSnapshot | null
+  widthPx?: number
+  heightPx?: number
+  detail: string
+}
+
 export interface CanvasHandle {
   capture: CanvasCaptureFn
+  copyCaptureToClipboard: (opts?: {
+    cropStageRect?: CaptureStageRect
+    cropBboxUm?: [number, number, number, number]
+    caption?: string
+    includeLegend?: boolean
+  }) => Promise<ClipboardCaptureResult>
   applyViewState: (next: Partial<CanvasViewState>) => void
   setCamera: (next: { zoom: number; panX: number; panY: number }) => void
   getViewState: () => CanvasViewState
@@ -234,6 +256,9 @@ export type CanvasCaptureFn = (opts?: {
   filename?: string
   caption?: string
   checklistItemId?: string | null
+  cropStageRect?: CaptureStageRect
+  cropBboxUm?: [number, number, number, number]
+  includeLegend?: boolean
 }) => Promise<CapturedCanvasSnapshot | null>
 
 
@@ -279,9 +304,10 @@ export const LAYER_ITEMS: { key: LayerKey; label: string }[] = [
 ]
 
 export const TOOL_HINT: Record<CanvasTool, string> = {
-  inspect: '드래그·방향키 이동(Shift 가속) · 우클릭 드래그 영역 확대 · 줌인 시 Shift+드래그·Shift/Ctrl+클릭 셀 다중선택 · 휠 확대/축소 · K 자 측정 · U 영역 측정 · F 화면 맞춤 · Esc 해제',
+  inspect: '드래그·방향키 이동(Shift 가속) · 우클릭 드래그 영역 확대 · 줌인 시 Shift+드래그·Shift/Ctrl+클릭 셀 다중선택 · 휠 확대/축소 · K 자 측정 · U 영역 측정 · S 영역 캡처 · F 화면 맞춤 · Esc 해제',
   ruler: '드래그·클릭 측정(자유/대각선) · Shift+드래그: 가로·세로 맨하탄 · 우클릭 드래그 확대 · 더블클릭 채널 측정 · C: Chop · Alt: 스냅 해제 · Shift+K: 전체 삭제 · Esc 선택으로',
   util: '드래그: 사각형 영역 측정 · 변 우클릭: 꼭짓점 추가/L자 깎기 · 꼭짓점 우클릭: 제거 · 변/코너 드래그: 90° 직교 편집 · Shift+U 전체 삭제 · Esc 선택으로',
+  capture: '드래그: 사각형 영역을 이미지로 클립보드 복사 · Shift+S: 현재 화면 전체 복사 · 우클릭 드래그 영역 확대 · Esc 선택으로',
   pin: '리뷰 핀을 놓을 위치를 클릭하세요 · 우클릭 드래그 영역 확대 · 방향키·Space+드래그 이동 · Esc 선택으로',
   sandbox: '빈 곳 드래그 영역 선택 · 우클릭 드래그 영역 확대 · Shift/Ctrl+클릭 추가 · 방향키 매크로 이동(미선택·Space+방향키 화면 이동) · Alt 스냅 해제 · Esc 선택으로',
 }
@@ -305,6 +331,7 @@ export type DragState =
   | { kind: 'pan'; startX: number; startY: number; umPerPx: number; origPan: { x: number; y: number }; moved: boolean; clearOnClick: boolean; toggleCell?: boolean }
   | { kind: 'marquee'; startX: number; startY: number; additive: boolean; moved: boolean; target: 'macros' | 'cells' | 'auto' }
   | { kind: 'zoom-box'; startX: number; startY: number; moved: boolean; contextMacroInst?: string }
+  | { kind: 'capture-box'; startX: number; startY: number; moved: boolean }
   | { kind: 'macro'; startUmX: number; startUmY: number; origins: Map<string, MacroOrigin>; group: Box; statics: Box[] }
   | { kind: 'ruler-draw'; startClientX: number; startClientY: number; x1: number; y1: number; moved: boolean }
   | { kind: 'ruler-chop'; startClientX: number; startClientY: number; startUmX: number; startUmY: number; moved: boolean }
