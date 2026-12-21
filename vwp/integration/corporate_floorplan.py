@@ -15,10 +15,14 @@ Internal VWP AI allowed scope (`INTERNAL_AI_GUIDE.md` §3.18):
 - Implement `create_via_layer_resolver()` returning a `ViaLayerResolver` subclass (e.g. selecting a per-PDK
   rule module under `vwp/integration/company_floorplan/via_rules_<pdk>.py`) to resolve PDK-specific DEF/LEF
   via masters into `(from_layer, to_layer, orientation)` or stacked layer-pair lists.
-- Implement `create_top_bus_resolver()` returning a `TopBusResolver` subclass that lists the authoritative TOP
+- Implement `create_default_top_bus_resolver()` returning a company-wide `DefaultTopBusResolver` subclass
+  (under `vwp/integration/company_floorplan/top_bus_default.py`) that lists the authoritative TOP
   inter-block / TOP-IO buses (`TopBusSpec`: bus name, protocol, master->slave instances, pin names, bit width)
-  from company interconnect specs or DEF net connectivity (`TopBusContext.iter_nets()`). The shared core places
-  the buses on block edges; without a resolver no TOP buses are produced.
+  from company interconnect specs or DEF net connectivity (`TopBusContext.iter_nets()`).
+  Optionally attach per-project `ProjectTopBusResolver` / `TopBusResolver` overrides or extensions only for
+  projects that differ from the default via `register_project_top_bus_resolvers(registry)` (`mode="replace"`
+  or `mode="extend"`). The shared core places the buses on block edges; without a default or matching project
+  resolver no TOP buses are produced.
 - Implement `create_block_bus_resolver()` returning a `BlockBusInstanceResolver` subclass that lists the
   authoritative sub-block internal bus instances (`BlockBusSpec`: hierarchy path, optional bus_name, protocol,
   role, pins, related_srams) for checklist #4 (Async Bridge / AHB Bus Access). Without a resolver no automatic
@@ -39,7 +43,11 @@ from common.floorplan.block_bus_resolver import BlockBusInstanceResolver
 from common.floorplan.classifier import FloorplanCellClassifier, FloorplanMacroClassifier
 from common.floorplan.cts_extractor import FloorplanCtsExtractor
 from common.floorplan.scan_resolver import FloorplanScanResolver
-from common.floorplan.top_bus_resolver import TopBusResolver
+from common.floorplan.top_bus_resolver import (
+    DefaultTopBusResolver,
+    TopBusResolver,
+    TopBusResolverRegistry,
+)
 from common.floorplan.via_resolver import ViaLayerResolver
 
 
@@ -95,9 +103,35 @@ def create_via_layer_resolver() -> ViaLayerResolver | None:
     return None
 
 
-def create_top_bus_resolver() -> TopBusResolver | None:
-    """Return a corporate `TopBusResolver` (TOP bus connectivity), or `None`: TOP scenes then carry no bus links."""
+def create_default_top_bus_resolver() -> DefaultTopBusResolver | TopBusResolver | None:
+    """Return the corporate default `DefaultTopBusResolver` used for all TOP projects unless overridden, or `None`."""
     return None
+
+
+def register_project_top_bus_resolvers(registry: TopBusResolverRegistry) -> None:
+    """Optionally attach per-project `ProjectTopBusResolver` / `TopBusResolver` overrides or extensions.
+
+    Only projects that differ from the company default need an entry here, for example:
+        registry.register_project("ProjA", ProjATopBusResolver(), mode="extend")   # default + ProjA overlay
+        registry.register_project("ProjB", ProjBTopBusResolver(), mode="replace")  # ProjB only (skip default)
+    """
+    return None
+
+
+def create_top_bus_resolver(project: str | None = None) -> TopBusResolver | None:
+    """Return the corporate `TopBusResolver` (default + optional per-project overrides), or `None`.
+
+    - When `project` is passed (as by `vwp/floorplan/cli.py`), selects the effective resolver for that
+      project (`replace` / `extend` / `default`), or returns `None` when neither default nor a matching
+      project resolver is configured.
+    - When `project` is `None`, returns the configured `TopBusResolverRegistry` if any resolver is registered,
+      else `None`.
+    """
+    registry = TopBusResolverRegistry(default=create_default_top_bus_resolver())
+    register_project_top_bus_resolvers(registry)
+    if project is not None:
+        return registry.for_project(project)
+    return registry if registry.has_any_resolver() else None
 
 
 def create_block_bus_resolver() -> BlockBusInstanceResolver | None:

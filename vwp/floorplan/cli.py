@@ -114,9 +114,12 @@ from common.floorplan import (
     SCAN_ARTIFACT_TYPE_INDEX,
     SCAN_ARTIFACT_TYPE_PART,
     SCAN_PACK_FORMAT_VERSION,
+    TopBusResolver,
+    TopBusResolverRegistry,
     apply_bist_map_to_scene,
     build_block_bus_instances,
     build_top_bus_links,
+    describe_top_bus_resolver,
     decode_cell_name_index_artifact,
     decode_cts_index_artifact,
     decode_index_artifact,
@@ -1338,7 +1341,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--use-corporate-via-resolver", action="store_true",
                    help="Require vwp.integration.corporate_floorplan.create_via_layer_resolver()")
     p.add_argument("--use-corporate-top-bus-resolver", action="store_true",
-                   help="Require vwp.integration.corporate_floorplan.create_top_bus_resolver() (TOP scope bus links)")
+                   help="Require corporate TOP bus resolver (create_default_top_bus_resolver / register_project_top_bus_resolvers / create_top_bus_resolver)")
     p.add_argument("--use-corporate-block-bus-resolver", action="store_true",
                    help="Require vwp.integration.corporate_floorplan.create_block_bus_resolver() (sub-block bus instances)")
     p.add_argument("--dry-run-net-route-pack", dest="dry_run_net_route_pack", type=Path,
@@ -1863,11 +1866,29 @@ def main(argv: list[str] | None = None) -> int:
                 if names:
                     more = f" ... (+{len(names) - 40})" if len(names) > 40 else ""
                     print(f"[top-classify] {k} masters: {', '.join(names[:40])}{more}", file=sys.stderr)
-        top_bus_resolver = create_top_bus_resolver() if scope_kind_s == "top" else None
+        raw_top_bus_resolver = (
+            call_with_supported_kwargs(create_top_bus_resolver, project=project_s)
+            if scope_kind_s == "top"
+            else None
+        )
+        top_bus_resolver_desc: str | None = None
+        if isinstance(raw_top_bus_resolver, TopBusResolverRegistry):
+            top_bus_resolver_desc = raw_top_bus_resolver.describe_for_project(project_s)
+            top_bus_resolver = raw_top_bus_resolver.for_project(project_s)
+        else:
+            top_bus_resolver = raw_top_bus_resolver
+            if top_bus_resolver is not None:
+                if not isinstance(top_bus_resolver, TopBusResolver):
+                    raise TypeError(
+                        "create_top_bus_resolver() must return TopBusResolver, TopBusResolverRegistry, or None; "
+                        f"got {type(top_bus_resolver).__name__}."
+                    )
+                top_bus_resolver_desc = describe_top_bus_resolver(top_bus_resolver, project=project_s)
         if args.use_corporate_top_bus_resolver and top_bus_resolver is None:
             raise CorporateTopBusResolverNotConfigured(
-                "Corporate TOP bus resolver is not configured yet (or scope is not top). "
-                "Implement vwp/integration/corporate_floorplan.py:create_top_bus_resolver()."
+                f"Corporate TOP bus resolver is not configured for project '{project_s}' (or scope is not top). "
+                "Implement vwp/integration/corporate_floorplan.py:create_default_top_bus_resolver() "
+                "or register a per-project resolver via register_project_top_bus_resolvers()."
             )
         if top_bus_resolver is not None:
             bus_kwargs: dict[str, Any] = {
@@ -1896,7 +1917,10 @@ def main(argv: list[str] | None = None) -> int:
                     "stats": {**prelim.stats, "top_bus_link_count": len(top_bus_links)},
                 }
             )
-            print(f"[top-bus] corporate resolver: {len(top_bus_links)} bus links", file=sys.stderr)
+            print(
+                f"[top-bus] corporate resolver ({top_bus_resolver_desc}): {len(top_bus_links)} bus links",
+                file=sys.stderr,
+            )
         block_bus_resolver = create_block_bus_resolver() if scope_kind_s == "subblock" else None
         if args.use_corporate_block_bus_resolver and block_bus_resolver is None:
             raise CorporateBlockBusResolverNotConfigured(
