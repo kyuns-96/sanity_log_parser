@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type MouseEvent } from 'react'
 import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
-import type { CellPackStore } from '../cellPack'
+import { MAX_MULTI_SELECT_CELLS, type CellPackStore } from '../cellPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type RenderedRoutingHeatmap, type RoutingPackStore } from '../routingPack'
 import { formatVtPct, isVtLvtFocus, sampleDensityAtUm, sampleDensityDeltaAtUm, sampleDriveDetailAtUm, sampleVtAtUm, VT_DETAIL_CLASS_MAP, type DriveHoverDetail } from '../densityMap'
@@ -10,7 +10,7 @@ import { rectToPolygon, resizeRectFromHandle, translateBoundPoints } from '../bo
 import type { UtilProbeShape } from '../stdUtilization'
 import { moveRoiCornerVertex, moveRoiEdge } from '../utilProbePolygon'
 import type { UtilDraftStore, UtilProbeTransformDraft } from './UtilProbeOverlay'
-import { MIN_ZOOM, SNAP_PX, type ArrowKey, type Box, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type DragState, type Guide, type HoveredCellInfo, type MacroOrigin, type SnapHit, type StageContextMenuTarget } from './types'
+import { MIN_ZOOM, SNAP_PX, type ArrowKey, type Box, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CaptureStageRect, type DragState, type Guide, type HoveredCellInfo, type MacroOrigin, type SnapHit, type StageContextMenuTarget } from './types'
 import { formatLength, macroBox, round2 } from './helpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAndHaloOverlay'
 import { createNewBlockage, findBlockageAtPoint, makeRectPoints, resizeBlockageBbox, translateBlockagePoints, upsertUserBlockage } from './blockageModel'
@@ -44,6 +44,8 @@ export interface UseFloorplanPointerDragParams {
   paintedCellsRef: import("react").RefObject<Map<string, PaintedCellItem>>
   setSelectedCells: import("react").Dispatch<import("react").SetStateAction<Map<string, SelectedCellItem>>>
   setSelectionTruncated: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  marqueeSelectReqRef: import("react").RefObject<number>
+  scheduleCellPackRev: () => void
   highlightedCell: ResolvedCellNameEntry | null
   onSelectCell: ((cell: ResolvedCellNameEntry | null) => void) | undefined
   lastCanvasEmittedCellRef: import("react").RefObject<string | null>
@@ -155,6 +157,7 @@ export interface UseFloorplanPointerDragParams {
   utilDraftStore: UtilDraftStore
   onAddUtilProbe?: (shape: UtilProbeShape, points: [number, number][]) => void
   onUpdateUtilProbePoints?: (probeId: string, points: [number, number][]) => void
+  onCaptureRegionRect?: (rect: CaptureStageRect, physicalSizeUm: { w: number; h: number }) => void
 }
 
 export function useFloorplanPointerDrag({
@@ -185,6 +188,8 @@ export function useFloorplanPointerDrag({
   paintedCellsRef,
   setSelectedCells,
   setSelectionTruncated,
+  marqueeSelectReqRef,
+  scheduleCellPackRev,
   highlightedCell,
   onSelectCell,
   lastCanvasEmittedCellRef,
@@ -296,6 +301,7 @@ export function useFloorplanPointerDrag({
   utilDraftStore,
   onAddUtilProbe,
   onUpdateUtilProbePoints,
+  onCaptureRegionRect,
 }: UseFloorplanPointerDragParams) {
   type UtilDragState = Extract<
     DragState,
@@ -303,6 +309,8 @@ export function useFloorplanPointerDrag({
   >
   const panRafRef = useRef<number | null>(null)
   const pendingPanRef = useRef<{ panX: number; panY: number } | null>(null)
+  const marqueeCountTsRef = useRef<number>(0)
+  const marqueeCountTimerRef = useRef<number | null>(null)
   const utilDragRafRef = useRef<number | null>(null)
   const pendingUtilDragRef = useRef<{
     drag: UtilDragState
@@ -316,6 +324,10 @@ export function useFloorplanPointerDrag({
       panRafRef.current = null
     }
     pendingPanRef.current = null
+    if (marqueeCountTimerRef.current !== null) {
+      window.clearTimeout(marqueeCountTimerRef.current)
+      marqueeCountTimerRef.current = null
+    }
     if (utilDragRafRef.current !== null) {
       window.cancelAnimationFrame(utilDragRafRef.current)
       utilDragRafRef.current = null
@@ -345,6 +357,10 @@ export function useFloorplanPointerDrag({
   }
 
   function hideMarquee() {
+    if (marqueeCountTimerRef.current !== null) {
+      window.clearTimeout(marqueeCountTimerRef.current)
+      marqueeCountTimerRef.current = null
+    }
     const box = marqueeRef.current
     if (!box) return
     box.style.display = 'none'
@@ -428,6 +444,54 @@ export function useFloorplanPointerDrag({
     })
   }
 
+  function updateCaptureBox(drag: Extract<DragState, { kind: 'capture-box' }>, clientX: number, clientY: number) {
+    const stage = stageRef.current
+    const box = marqueeRef.current
+    if (!stage || !box) return
+    const [cx1, cy1] = clampClientToStage(drag.startX, drag.startY)
+    const [cx2, cy2] = clampClientToStage(clientX, clientY)
+    if (!drag.moved && Math.hypot(cx2 - cx1, cy2 - cy1) <= 4) return
+    drag.moved = true
+    const r = stage.getBoundingClientRect()
+    const left = Math.min(cx1, cx2) - r.left
+    const top = Math.min(cy1, cy2) - r.top
+    const w = Math.abs(cx2 - cx1)
+    const h = Math.abs(cy2 - cy1)
+    const [ax, ay] = clientToUm(cx1, cy1)
+    const [bx, by] = clientToUm(cx2, cy2)
+    const umW = Math.abs(bx - ax)
+    const umH = Math.abs(by - ay)
+    const outScale = Math.min(2, 2400 / Math.max(1, w, h))
+    const outW = Math.max(1, Math.round(w * outScale))
+    const outH = Math.max(1, Math.round(h * outScale))
+    box.style.display = 'block'
+    box.style.transform = `translate(${left}px, ${top}px)`
+    box.style.width = `${w}px`
+    box.style.height = `${h}px`
+    box.dataset.mode = 'capture'
+    box.dataset.label = `${outW} × ${outH} px · ${formatLength(umW)} × ${formatLength(umH)}`
+    box.dataset.labelPos = top < 28 ? 'inside' : 'above'
+  }
+
+  function finishCaptureBox(drag: Extract<DragState, { kind: 'capture-box' }>, clientX: number, clientY: number) {
+    const stage = stageRef.current
+    if (!stage) return
+    const [cx1, cy1] = clampClientToStage(drag.startX, drag.startY)
+    const [cx2, cy2] = clampClientToStage(clientX, clientY)
+    const r = stage.getBoundingClientRect()
+    const left = Math.max(0, Math.min(cx1, cx2) - r.left)
+    const top = Math.max(0, Math.min(cy1, cy2) - r.top)
+    const w = Math.abs(cx2 - cx1)
+    const h = Math.abs(cy2 - cy1)
+    if (w < 8 || h < 8) return
+    const [ax, ay] = clientToUm(cx1, cy1)
+    const [bx, by] = clientToUm(cx2, cy2)
+    onCaptureRegionRect?.(
+      { x: left, y: top, w, h },
+      { w: Math.abs(bx - ax), h: Math.abs(by - ay) },
+    )
+  }
+
   function finishMarquee(drag: Extract<DragState, { kind: 'marquee' }>, clientX: number, clientY: number) {
     const [ax, ay] = clientToUm(drag.startX, drag.startY)
     const [bx, by] = clientToUm(clientX, clientY)
@@ -443,13 +507,18 @@ export function useFloorplanPointerDrag({
       && !ctsActive
       && !boundDrawMode
     ) {
-      const res = cellPackStore.findCellsInRect(rx0, ry0, rx1, ry1, {
-        nodeIdLayers: cellHoverLayers.nodeIdSets,
-        kindMask: cellKindMask,
+      const store = cellPackStore
+      const nodeIdLayers = cellHoverLayers.nodeIdSets
+      const kindMask = cellKindMask
+      const maxBudget = MAX_MULTI_SELECT_CELLS
+      const reqId = ++marqueeSelectReqRef.current
+      const res = store.findCellsInRect(rx0, ry0, rx1, ry1, {
+        nodeIdLayers,
+        kindMask,
         enclose,
-        maxCells: 20000,
+        maxCells: maxBudget,
       })
-      if (drag.target === 'cells' || res.hits.length > 0) {
+      if (drag.target === 'cells' || res.hits.length > 0 || res.missingChunks.length > 0) {
         clearSelection()
         const next = drag.additive ? new Map(selectedCellsRef.current) : new Map<string, SelectedCellItem>()
         for (const hit of res.hits) {
@@ -462,6 +531,63 @@ export function useFloorplanPointerDrag({
         if (highlightedCell && onSelectCell && next.size !== 1) {
           lastCanvasEmittedCellRef.current = '__clearing__'
           onSelectCell(null)
+        }
+        // Automatically fetch any undecoded chunks overlapping the selection box and incrementally
+        // merge their cells so no tiles inside the marquee are ever silently dropped.
+        if (res.missingChunks.length > 0 && !res.truncated) {
+          const pendingKeys = new Set<string>(res.missingChunks.map(m => m.key))
+          const attemptedKeys = new Set<string>()
+          let runningCount = next.size
+          const collectNewlyDecoded = () => {
+            if (marqueeSelectReqRef.current !== reqId || pendingKeys.size === 0) return
+            scheduleCellPackRev()
+            const remaining = Math.max(0, maxBudget - runningCount)
+            if (remaining <= 0) {
+              setSelectionTruncated(true)
+              pendingKeys.clear()
+              return
+            }
+            const sub = store.findCellsInRect(rx0, ry0, rx1, ry1, {
+              nodeIdLayers,
+              kindMask,
+              enclose,
+              maxCells: remaining,
+              onlyChunkKeys: pendingKeys,
+            })
+            if (sub.hits.length > 0) {
+              runningCount += sub.hits.length
+              setSelectedCells(prev => {
+                if (marqueeSelectReqRef.current !== reqId) return prev
+                const merged = new Map(prev)
+                for (const hit of sub.hits) {
+                  const prevSel = prev.get(hit.key)
+                  const prevPaint = paintedCellsRef.current.get(hit.key)
+                  merged.set(hit.key, cellHitToSelectedCell(hit, prevSel?.resolvedName ?? prevPaint?.resolvedName ?? null))
+                }
+                return merged
+              })
+            }
+            if (sub.truncated) {
+              setSelectionTruncated(true)
+              pendingKeys.clear()
+              return
+            }
+            const nextMissing = sub.missingChunks.filter(m => store.isChunkInflight(m.key) || !attemptedKeys.has(m.key))
+            pendingKeys.clear()
+            for (const m of nextMissing) pendingKeys.add(m.key)
+            if (nextMissing.length > 0) {
+              pumpMissing(nextMissing)
+            }
+          }
+          const pumpMissing = (toEnsure: typeof res.missingChunks) => {
+            if (marqueeSelectReqRef.current !== reqId || pendingKeys.size === 0) return
+            for (const m of toEnsure) attemptedKeys.add(m.key)
+            const allCachedNow = store.ensureVisibleChunks(toEnsure, collectNewlyDecoded)
+            if (allCachedNow) {
+              collectNewlyDecoded()
+            }
+          }
+          pumpMissing(res.missingChunks)
         }
         return
       }
@@ -677,6 +803,11 @@ export function useFloorplanPointerDrag({
       setCanvasDrag({ kind: 'util-rect-draw', startUmX: sx, startUmY: sy, curUmX: sx, curUmY: sy, moved: false })
       return
     }
+    if (tool === 'capture') {
+      stopArrowPan()
+      setCanvasDrag({ kind: 'capture-box', startX: e.clientX, startY: e.clientY, moved: false })
+      return
+    }
     if (tool === 'pin') {
       if (!allowReviewTools || !canWrite) return
       const [ux, uy] = clientToUm(e.clientX, e.clientY)
@@ -742,7 +873,7 @@ export function useFloorplanPointerDrag({
       })
       return
     }
-    if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || tool === 'util' || e.button !== 0 || spaceRef.current) return
+    if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || tool === 'util' || tool === 'capture' || e.button !== 0 || spaceRef.current) return
     e.stopPropagation()
     if (selectedBlockageId) setSelectedBlockageId(null)
     stopArrowPan()
@@ -1082,7 +1213,7 @@ export function useFloorplanPointerDrag({
     }
     const drag = dragRef.current
     if (!drag) {
-      if (tool === 'util') {
+      if (tool === 'util' || tool === 'capture') {
         clearHoveredNetRoute()
         return
       }
@@ -1276,6 +1407,10 @@ export function useFloorplanPointerDrag({
       updateZoomBox(drag, e.clientX, e.clientY)
       return
     }
+    if (drag.kind === 'capture-box') {
+      updateCaptureBox(drag, e.clientX, e.clientY)
+      return
+    }
     if (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize') {
       updateBoundDrag(drag, e.clientX, e.clientY, e.altKey)
       return
@@ -1314,18 +1449,45 @@ export function useFloorplanPointerDrag({
       box.style.width = `${Math.abs(e.clientX - drag.startX)}px`
       box.style.height = `${Math.abs(e.clientY - drag.startY)}px`
       if (drag.target !== 'macros' && cellPackStore && cellHoverZoomReady && cellHoverLayers.nodeIdSets.length > 0 && !ctsActive && !boundDrawMode) {
-        const [ax, ay] = clientToUm(drag.startX, drag.startY)
-        const [bx, by] = clientToUm(e.clientX, e.clientY)
-        const count = cellPackStore.countCellsInRect(
-          Math.min(ax, bx),
-          Math.min(ay, by),
-          Math.max(ax, bx),
-          Math.max(ay, by),
-          { nodeIdLayers: cellHoverLayers.nodeIdSets, kindMask: cellKindMask, enclose },
-        )
         box.dataset.mode = enclose ? 'cell-enclose' : 'cell-touch'
-        box.dataset.label = `${enclose ? '포함' : '걸침'} ${count.toLocaleString()} cells`
         box.dataset.labelPos = top < 26 ? 'inside' : 'above'
+        const runCount = (endX: number, endY: number, isEnclose: boolean) => {
+          marqueeCountTsRef.current = performance.now()
+          const [ax, ay] = clientToUm(drag.startX, drag.startY)
+          const [bx, by] = clientToUm(endX, endY)
+          const { count, missingChunks } = cellPackStore.countCellsInRectDetailed(
+            Math.min(ax, bx),
+            Math.min(ay, by),
+            Math.max(ax, bx),
+            Math.max(ay, by),
+            { nodeIdLayers: cellHoverLayers.nodeIdSets, kindMask: cellKindMask, enclose: isEnclose },
+          )
+          if (missingChunks.length > 0) {
+            cellPackStore.ensureVisibleChunks(missingChunks, scheduleCellPackRev)
+            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${count.toLocaleString()}+ cells (타일 로딩 중)`
+          } else {
+            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${count.toLocaleString()} cells`
+          }
+        }
+        const now = performance.now()
+        const elapsed = now - marqueeCountTsRef.current
+        if (elapsed >= 48) {
+          if (marqueeCountTimerRef.current !== null) {
+            window.clearTimeout(marqueeCountTimerRef.current)
+            marqueeCountTimerRef.current = null
+          }
+          runCount(e.clientX, e.clientY, enclose)
+        } else {
+          if (marqueeCountTimerRef.current !== null) window.clearTimeout(marqueeCountTimerRef.current)
+          const curX = e.clientX
+          const curY = e.clientY
+          const curEnclose = enclose
+          marqueeCountTimerRef.current = window.setTimeout(() => {
+            marqueeCountTimerRef.current = null
+            if (dragRef.current !== drag) return
+            runCount(curX, curY, curEnclose)
+          }, Math.max(12, 48 - elapsed))
+        }
       } else {
         box.dataset.mode = enclose ? 'enclose' : 'touch'
         delete box.dataset.label
@@ -1399,6 +1561,13 @@ export function useFloorplanPointerDrag({
         } else {
           onStageContextMenu?.({ clientX, clientY })
         }
+      }
+      return
+    }
+    if (drag.kind === 'capture-box') {
+      hideMarquee()
+      if (drag.moved && clientX !== undefined && clientY !== undefined) {
+        finishCaptureBox(drag, clientX, clientY)
       }
       return
     }
@@ -1724,6 +1893,7 @@ export function useFloorplanPointerDrag({
     hideMarquee,
     stopDrag,
     updateZoomBox,
+    updateCaptureBox,
     updateBoundDrag,
     updateUtilDrag,
     updateBlockageOrHaloDrag,

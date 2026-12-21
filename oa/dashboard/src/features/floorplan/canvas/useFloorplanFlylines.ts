@@ -87,7 +87,10 @@ export function useFloorplanFlylines({
     }
     if (selectedCells.size > 0) {
       for (const item of selectedCells.values()) {
-        if (item.resolvedName?.fullPath) add(item.resolvedName.fullPath)
+        if (item.resolvedName?.fullPath) {
+          add(item.resolvedName.fullPath)
+          if (out.length >= 200) break
+        }
       }
     }
     if (highlightedCell?.fullPath) {

@@ -1,6 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu, Popover } from 'radix-ui'
-import { BoxSelect, Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
+import { BoxSelect, Camera, Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
 import { type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type CtsClockLongestPath } from './ctsLongestPath'
@@ -567,6 +567,14 @@ export function FloorplanCanvasHeader({
           >
             <BoxSelect size={14} aria-hidden="true" />영역
             {utilProbeCount > 0 && <span className="fp-menu-count">{utilProbeCount}</span>}
+          </button>
+          <button
+            type="button"
+            aria-pressed={tool === 'capture'}
+            title="영역 캡처 — 사각형으로 드래그해 클립보드에 이미지 복사 (단축키 S · 전체 화면 복사 Shift+S)"
+            onClick={() => onToolChange(tool === 'capture' ? 'inspect' : 'capture')}
+          >
+            <Camera size={14} aria-hidden="true" />캡처
           </button>
           {canWrite && allowReviewTools && (
             <button

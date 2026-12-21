@@ -19,6 +19,7 @@ export interface UseFloorplanGlLifecycleParams {
   hasCellPack: boolean
   disposeAllGlRenderers: () => void
   cellGlCanvasRef: RefObject<HTMLCanvasElement | null>
+  cellPaintCanvasRef?: RefObject<HTMLCanvasElement | null>
   pinGlCanvasRef: RefObject<HTMLCanvasElement | null>
   ctsGlCanvasRef: RefObject<HTMLCanvasElement | null>
   netRouteGlCanvasRef: RefObject<HTMLCanvasElement | null>
@@ -35,6 +36,7 @@ export function useFloorplanGlLifecycle({
   hasCellPack,
   disposeAllGlRenderers,
   cellGlCanvasRef,
+  cellPaintCanvasRef,
   pinGlCanvasRef,
   ctsGlCanvasRef,
   netRouteGlCanvasRef,
@@ -222,6 +224,7 @@ export function useFloorplanGlLifecycle({
       if (!(target instanceof HTMLCanvasElement) || !target.isConnected) return false
       return (
         target === cellGlCanvasRef.current
+        || (Boolean(cellPaintCanvasRef) && target === cellPaintCanvasRef?.current)
         || target === pinGlCanvasRef.current
         || target === ctsGlCanvasRef.current
         || target === netRouteGlCanvasRef.current
@@ -248,6 +251,7 @@ export function useFloorplanGlLifecycle({
     const attached = attachedCanvasesRef.current
     const current = [
       cellGlCanvasRef.current,
+      cellPaintCanvasRef?.current ?? null,
       pinGlCanvasRef.current,
       ctsGlCanvasRef.current,
       netRouteGlCanvasRef.current,
@@ -267,7 +271,7 @@ export function useFloorplanGlLifecycle({
       attached.clear()
       contextHandlersRef.current = null
     }
-  }, [glHibernated, glCanvasEpoch, hasCellPack, isOffscreenCapture, enterHibernation, cellGlCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef])
+  }, [glHibernated, glCanvasEpoch, hasCellPack, isOffscreenCapture, enterHibernation, cellGlCanvasRef, cellPaintCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef])
 
   // Keep context-loss listeners synced when conditional overlay canvases mount or unmount.
   useEffect(() => {
@@ -275,9 +279,9 @@ export function useFloorplanGlLifecycle({
     if (!handlers || glHibernated) return
     const attached = attachedCanvasesRef.current
     const currentSet = new Set<HTMLCanvasElement>()
-    const refs = [cellGlCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef]
+    const refs = [cellGlCanvasRef, cellPaintCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef]
     for (const ref of refs) {
-      const c = ref.current
+      const c = ref?.current
       if (!c) continue
       currentSet.add(c)
       if (!attached.has(c)) {

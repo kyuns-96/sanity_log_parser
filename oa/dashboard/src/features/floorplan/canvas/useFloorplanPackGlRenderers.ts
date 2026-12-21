@@ -11,7 +11,7 @@ import { PIN_CLUSTER_SAMPLE_LIMIT, PIN_DEDUP_CELL_PX, PIN_DIR_ORDER, PIN_LABEL_M
 import { resolvePinMarker, resolvePinMarkerScale } from './helpers'
 import {
   cellHitToSelectedCell,
-  drawCellSelectionAndPaintCanvas,
+  CellPaintOverlayRenderer,
   highlightedEntryToFallbackCell,
   type PaintedCellItem,
   type SelectedCellItem,
@@ -80,6 +80,8 @@ export interface UseFloorplanPackGlRenderersParams {
   selectedCells: Map<string, SelectedCellItem>
   paintedCells: Map<string, PaintedCellItem>
   cellPaintCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
+  cellPaintRendererRef: import("react").RefObject<CellPaintOverlayRenderer | null>
+  marqueeSelectReqRef: import("react").RefObject<number>
   detailCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
   lod: import("../moduleContours").ModuleLodTier
   allLegacyShapes: { layer: ModuleLayer; mr: import("../floorplanApi").ModuleRegionSummary; prepared: PreparedModuleRegion; contour: import("../moduleContours").ModuleContour; }[]
@@ -149,6 +151,8 @@ export function useFloorplanPackGlRenderers({
   selectedCells,
   paintedCells,
   cellPaintCanvasRef,
+  cellPaintRendererRef,
+  marqueeSelectReqRef,
   detailCanvasRef,
   lod,
   allLegacyShapes,
@@ -321,6 +325,7 @@ export function useFloorplanPackGlRenderers({
 
   const cellPackResetKey = `${cellPackStore?.index.pack_id ?? ''}|${scene.design_name}|${scene.fp_ver}`
   useEffect(() => {
+    marqueeSelectReqRef.current++
     setSelectedCells(prev => (prev.size ? new Map() : prev))
     setPaintedCells(prev => (prev.size ? new Map() : prev))
     setSelectionTruncated(false)
@@ -449,11 +454,26 @@ export function useFloorplanPackGlRenderers({
     }
   }, [])
 
-  // Dedicated 2D canvas layer for custom painted cells & clean solid-filled selected cells (no origin dot/crosshair)
+  // Dedicated WebGL2 instanced layer (with Canvas2D fallback) for custom painted cells & selected cells.
+  // Lazily allocates its GL context only while cells are selected or painted, disposing cleanly when empty.
   useLayoutEffect(() => {
+    if (glHibernated) return
+    const hasExtra = Boolean(extraSelectedCell && !selectedCells.has(extraSelectedCell.key))
+    const hasOverlay = paintedCells.size > 0 || selectedCells.size > 0 || hasExtra
     const canvas = cellPaintCanvasRef.current
-    if (!canvas) return
-    drawCellSelectionAndPaintCanvas(canvas, {
+    if (!hasOverlay || !canvas) {
+      cellPaintRendererRef.current?.dispose()
+      cellPaintRendererRef.current = null
+      return
+    }
+    if (cellPaintRendererRef.current && cellPaintRendererRef.current.canvas !== canvas) {
+      cellPaintRendererRef.current.dispose()
+      cellPaintRendererRef.current = null
+    }
+    if (!cellPaintRendererRef.current) {
+      cellPaintRendererRef.current = new CellPaintOverlayRenderer(canvas)
+    }
+    cellPaintRendererRef.current.render({
       width: stageSize.w,
       height: stageSize.h,
       vbX,
@@ -466,6 +486,8 @@ export function useFloorplanPackGlRenderers({
       previewPaintColor: previewPaintColorRef.current,
     })
   }, [
+    glHibernated,
+    glCanvasEpoch,
     stageSize.w,
     stageSize.h,
     vbX,
@@ -475,6 +497,8 @@ export function useFloorplanPackGlRenderers({
     paintedCells,
     selectedCells,
     extraSelectedCell,
+    cellPaintCanvasRef,
+    cellPaintRendererRef,
   ])
 
   // Legacy 102 fallback canvas when `cellPackStore` is absent (pre-103 DB scenes)

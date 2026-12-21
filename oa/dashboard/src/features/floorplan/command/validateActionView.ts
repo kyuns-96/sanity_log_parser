@@ -1326,7 +1326,7 @@ export function validateViewCategoryAction(
 
     case 'tool.set': {
       if (typeof raw.tool !== 'string' || !VALID_TOOLS.has(raw.tool as CanvasTool)) {
-        return { ok: false, errors: ["tool.set requires tool: 'inspect' | 'ruler' | 'util' | 'pin' | 'sandbox'."] }
+        return { ok: false, errors: ["tool.set requires tool: 'inspect' | 'ruler' | 'util' | 'capture' | 'pin' | 'sandbox'."] }
       }
       return {
         ok: true,
@@ -1340,7 +1340,24 @@ export function validateViewCategoryAction(
 
     case 'capture.snapshot': {
       const caption = asNonEmptyString(raw.caption, 160)
-      return { ok: true, value: { type, ...(caption ? { caption } : {}), ...(pane !== undefined ? { pane } : {}) }, errors: [] }
+      const bbox = raw.bbox !== undefined ? asBbox(raw.bbox) : undefined
+      if (raw.bbox !== undefined && !bbox) {
+        return { ok: false, errors: ['capture.snapshot.bbox must be [x0, y0, x1, y1] finite coordinates.'] }
+      }
+      const copyToClipboard = asBoolean(raw.copyToClipboard)
+      const includeLegend = asBoolean(raw.includeLegend)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(caption ? { caption } : {}),
+          ...(bbox ? { bbox } : {}),
+          ...(copyToClipboard !== undefined ? { copyToClipboard } : {}),
+          ...(includeLegend !== undefined ? { includeLegend } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
     }
     default:
       return null

@@ -645,6 +645,508 @@ def assemble_cell_name_pack_from_rust(
     )
 
 
+CELL_NAME_KIND_BY_CODE: tuple[str, ...] = ("std", "ff", "lat")
+CELL_NAME_KIND_TO_MASK: dict[str, int] = {
+    "all": 7,
+    "std": 1 << CELL_KIND_STD,
+    "ff": 1 << CELL_KIND_FF,
+    "lat": 1 << CELL_KIND_LAT,
+    "seq": (1 << CELL_KIND_FF) | (1 << CELL_KIND_LAT),
+}
+
+
+def block_can_match_kind_mask(blk: CellNameBlockRef, kind_mask: int) -> bool:
+    mask = kind_mask & 7
+    if mask == 7:
+        return True
+    if mask == 0:
+        return False
+    if (mask & (1 << CELL_KIND_FF)) and blk.ff_count > 0:
+        return True
+    if (mask & (1 << CELL_KIND_LAT)) and blk.lat_count > 0:
+        return True
+    if (mask & (1 << CELL_KIND_STD)) and (blk.cell_count - blk.ff_count - blk.lat_count) > 0:
+        return True
+    return False
+
+
+def _block_overlaps_parent_leaf_prefix(
+    blk: CellNameBlockRef,
+    prefix: str,
+    sep: str,
+    *,
+    case_insensitive_envelope: bool = False,
+) -> bool:
+    """Exact `(parent_path, leaf_name)` range overlap test matching DAFPNAME sort order."""
+    p = prefix.strip()
+    if sep:
+        while p.endswith(sep):
+            p = p[: -len(sep)]
+    if not p:
+        return False
+    if case_insensitive_envelope:
+        p_lo = p.upper()
+        p_hi = p.lower() + "\uffff"
+    else:
+        p_lo = p
+        p_hi = p + "\uffff"
+
+    # 1) Parent prefix match (`parent` starts with `p`)
+    if blk.last_parent >= p_lo and blk.first_parent <= p_hi:
+        return True
+
+    # 2) Top-level leaf match (`parent == ""` and `leaf` starts with `p`)
+    if blk.first_parent == "" and (blk.last_parent > "" or blk.last_leaf >= p_lo) and blk.first_leaf <= p_hi:
+        return True
+
+    # 3) Exact `parent + sep + leaf_prefix` match when `sep` is present
+    if sep and sep in p:
+        cut = p.rfind(sep)
+        p_part = p[:cut]
+        l_part = p[cut + len(sep) :]
+        if p_part:
+            if case_insensitive_envelope:
+                pair_lo = (p_part.upper(), l_part.upper())
+                pair_hi = (p_part.lower(), l_part.lower() + "\uffff")
+            else:
+                pair_lo = (p_part, l_part)
+                pair_hi = (p_part, l_part + "\uffff")
+            if (blk.last_parent, blk.last_leaf) >= pair_lo and (blk.first_parent, blk.first_leaf) <= pair_hi:
+                return True
+    return False
+
+
+def select_cell_name_blocks_for_query(
+    index: CellNamePackIndex,
+    *,
+    query: str = "",
+    kind_mask: int = 7,
+    scope_prefix: str = "",
+    bbox_q: tuple[int, int, int, int] | None = None,
+) -> tuple[list[int], list[int]]:
+    """Partition eligible block indices into `(priority_indices, rest_indices)` with zero false pruning."""
+    blocks = index.blocks
+    if not blocks:
+        return [], []
+    sep = index.hier_separator or "/"
+    clean_q = query.strip().replace("\\", "")
+    clean_scope = scope_prefix.strip().replace("\\", "")
+    if sep:
+        clean_scope = clean_scope.strip(sep)
+
+    # First token literal prefix hint for fast exact/prefix prioritization
+    first_tok = ""
+    for part in clean_q.split():
+        p = part
+        while sep and p.startswith(sep):
+            p = p[len(sep) :]
+        if p and p != "*":
+            first_tok = p
+            break
+    if first_tok:
+        wpos = min((pos for pos in (first_tok.find("*"), first_tok.find("?")) if pos >= 0), default=-1)
+        prefix_hint = first_tok[:wpos] if wpos >= 0 else first_tok
+        if sep:
+            prefix_hint = prefix_hint.rstrip(sep)
+    else:
+        prefix_hint = ""
+    sub_hint = prefix_hint.lower() if len(prefix_hint) >= 2 else ""
+    if sep and sub_hint and sep in sub_hint:
+        cut = sub_hint.rfind(sep)
+        tail = sub_hint[:cut]
+        if len(tail) >= 2:
+            sub_hint = tail
+
+    priority: list[int] = []
+    rest: list[int] = []
+    scope_lo = clean_scope.lower()
+
+    for i, blk in enumerate(blocks):
+        if not block_can_match_kind_mask(blk, kind_mask):
+            continue
+        if bbox_q is not None:
+            bx0, by0, bx1, by1 = blk.bbox_q
+            if bx1 < bbox_q[0] or bx0 > bbox_q[2] or by1 < bbox_q[1] or by0 > bbox_q[3]:
+                continue
+        if clean_scope:
+            # Mathematically guaranteed zero-false-negative ASCII case-insensitive parent envelope
+            in_env = _block_overlaps_parent_leaf_prefix(blk, clean_scope, sep, case_insensitive_envelope=True)
+            if not in_env:
+                # Non-ASCII safety fallback: keep if boundary parents match lowercased prefix
+                if not (blk.first_parent.lower().startswith(scope_lo) or blk.last_parent.lower().startswith(scope_lo)):
+                    continue
+            if _block_overlaps_parent_leaf_prefix(blk, clean_scope, sep, case_insensitive_envelope=False):
+                priority.append(i)
+            else:
+                rest.append(i)
+            continue
+
+        is_prio = False
+        if prefix_hint:
+            if _block_overlaps_parent_leaf_prefix(blk, prefix_hint, sep, case_insensitive_envelope=False):
+                is_prio = True
+            elif prefix_hint[0].isalpha():
+                alt = (prefix_hint[0].swapcase()) + prefix_hint[1:]
+                if _block_overlaps_parent_leaf_prefix(blk, alt, sep, case_insensitive_envelope=False):
+                    is_prio = True
+        if not is_prio and sub_hint:
+            if sub_hint in blk.first_parent.lower() or sub_hint in blk.last_parent.lower():
+                is_prio = True
+        if is_prio:
+            priority.append(i)
+        else:
+            rest.append(i)
+
+    priority.sort(key=lambda idx: (blocks[idx].part_no, blocks[idx].offset))
+    rest.sort(key=lambda idx: (blocks[idx].part_no, blocks[idx].offset))
+    return priority, rest
+
+
+def _glob_match_str(pat: str, text: str) -> bool:
+    pi = 0
+    ti = 0
+    plen = len(pat)
+    tlen = len(text)
+    star_p = -1
+    star_t = 0
+    while ti < tlen:
+        if pi < plen and (pat[pi] == "?" or pat[pi] == text[ti]):
+            pi += 1
+            ti += 1
+        elif pi < plen and pat[pi] == "*":
+            star_p = pi
+            pi += 1
+            star_t = ti
+        elif star_p >= 0:
+            pi = star_p + 1
+            star_t += 1
+            ti = star_t
+        else:
+            return False
+    while pi < plen and pat[pi] == "*":
+        pi += 1
+    return pi == plen
+
+
+def _search_cell_name_blocks_py(
+    compressed_blocks: list[bytes],
+    *,
+    query: str,
+    hier_sep: str,
+    scope_prefix: str,
+    kind_mask: int,
+    bbox_q: tuple[int, int, int, int] | None,
+    limit: int,
+    max_per_parent_desc: int,
+    collect_modules: bool,
+) -> dict[str, Any]:
+    """Pure-Python fallback matching `search_cell_name_blocks_rs` semantics."""
+    sep = hier_sep or "/"
+    eff_limit = max(1, min(2000, int(limit)))
+    keep_cap = min(2000, max(200, eff_limit * 2))
+    scope_lo = scope_prefix.strip().replace("\\", "").strip(sep).lower()
+    want_mask = kind_mask & 7
+
+    tokens: list[dict[str, Any]] = []
+    for part in query.strip().replace("\\", "").split():
+        p = part.lstrip(sep)
+        if not p or p == "*":
+            continue
+        pl = p.lower()
+        has_w = ("*" in pl) or ("?" in pl)
+        has_s = sep in pl
+        tail = ""
+        lpref = ""
+        if not has_w and has_s:
+            cut = pl.rfind(sep)
+            tail = pl[:cut]
+            lpref = pl[cut + len(sep) :]
+        tokens.append({
+            "lower": pl,
+            "has_w": has_w,
+            "has_s": has_s,
+            "glob_full": pl,
+            "glob_sub": f"*{pl}*",
+            "tail": tail,
+            "lpref": lpref,
+            "trailing_sep": pl.endswith(sep),
+            "trimmed": pl.rstrip(sep),
+        })
+
+    def _tok_sub(tok: dict[str, Any], s: str) -> bool:
+        return _glob_match_str(tok["glob_sub"], s) if tok["has_w"] else (tok["lower"] in s)
+
+    def _tok_exact(tok: dict[str, Any], s: str) -> bool:
+        return _glob_match_str(tok["glob_full"], s) if tok["has_w"] else (s == tok["lower"])
+
+    hits: list[tuple[int, str, str, int, int, int]] = []
+    modules: dict[str, list[int]] = {}
+    total_matches = 0
+    high_tier_matches = 0
+    failed_blocks = 0
+
+    for comp in compressed_blocks:
+        try:
+            raw = zlib.decompress(comp)
+            if len(raw) < 12:
+                failed_blocks += 1
+                continue
+            n_cells, n_parents, _ = CELL_NAME_BLOCK_HEADER.unpack_from(raw, 0)
+            if n_cells == 0 or n_parents == 0:
+                continue
+            off = 12
+            parents: list[str] = []
+            prev_p = bytearray()
+            for _ in range(n_parents):
+                lcp, sl = struct.unpack_from("<HH", raw, off)
+                off += 4
+                del prev_p[lcp:]
+                prev_p.extend(raw[off : off + sl])
+                off += sl
+                parents.append(prev_p.decode("utf-8", "replace"))
+            counts = struct.unpack_from(f"<{n_parents}I", raw, off)
+            off += n_parents * 4
+            tail_bytes = n_cells * 4 + ((n_cells + 3) >> 2)
+            xs_off = len(raw) - tail_bytes
+            ys_off = xs_off + n_cells * 2
+            ks_off = ys_off + n_cells * 2
+            xs = struct.unpack_from(f"<{n_cells}H", raw, xs_off)
+            ys = struct.unpack_from(f"<{n_cells}H", raw, ys_off)
+            ks_raw = raw[ks_off:]
+        except Exception:
+            failed_blocks += 1
+            continue
+
+        cidx = 0
+        for p_str, cnt in zip(parents, counts):
+            p_lo = p_str.lower()
+            if scope_lo and p_lo != scope_lo and not p_lo.startswith(scope_lo + sep):
+                for _ in range(cnt):
+                    sl = struct.unpack_from("<H", raw, off + 1)[0]
+                    off += 3 + sl
+                cidx += cnt
+                continue
+
+            prev_l = bytearray()
+            p_desc_emitted = 0
+            all_p_match = bool(tokens) and all(_tok_sub(t, p_lo) for t in tokens)
+            mod_keys: list[tuple[str, int]] = []
+            if collect_modules and tokens and p_str:
+                if len(tokens) == 1 and not tokens[0]["has_w"] and not tokens[0]["has_s"] and all_p_match:
+                    t0 = tokens[0]["lower"]
+                    segs = p_str.split(sep)
+                    acc_parts: list[str] = []
+                    for sg in segs:
+                        acc_parts.append(sg)
+                        sgl = sg.lower()
+                        if sgl == t0:
+                            mod_keys.append((sep.join(acc_parts), 400))
+                        elif sgl.startswith(t0):
+                            mod_keys.append((sep.join(acc_parts), 300))
+                        elif t0 in sgl:
+                            mod_keys.append((sep.join(acc_parts), 200))
+                elif len(tokens) == 1 and not tokens[0]["has_w"] and tokens[0]["has_s"]:
+                    needle = tokens[0]["trimmed"] or tokens[0]["lower"]
+                    pos = p_lo.find(needle) if needle else -1
+                    if pos >= 0:
+                        after = pos + len(needle)
+                        nxt = p_lo.find(sep, after)
+                        end = after if (after >= len(p_lo) or p_lo[after:].startswith(sep)) else (nxt if nxt >= 0 else len(p_lo))
+                        mod_keys.append((p_str[:end], 450 if p_lo[:end] == needle else 300))
+                elif all_p_match:
+                    segs = p_str.split(sep)
+                    acc_parts = []
+                    for sg in segs:
+                        acc_parts.append(sg)
+                        cand = sep.join(acc_parts)
+                        if all(_tok_sub(t, cand.lower()) for t in tokens):
+                            mod_keys.append((cand, 260))
+                            break
+
+            m_cnt = 0
+            m_x0, m_y0, m_x1, m_y1 = 65535, 65535, 0, 0
+
+            for j in range(cnt):
+                lcp = raw[off]
+                sl = struct.unpack_from("<H", raw, off + 1)[0]
+                off += 3
+                del prev_l[lcp:]
+                prev_l.extend(raw[off : off + sl])
+                off += sl
+                ci = cidx + j
+                kv = (ks_raw[ci >> 2] >> ((ci & 3) * 2)) & 3
+                if ((want_mask >> kv) & 1) == 0:
+                    continue
+                xq = xs[ci]
+                yq = ys[ci]
+                if bbox_q is not None and (xq < bbox_q[0] or xq > bbox_q[2] or yq < bbox_q[1] or yq > bbox_q[3]):
+                    continue
+                leaf = prev_l.decode("utf-8", "replace")
+                l_lo = leaf.lower()
+                full_lo = f"{p_lo}{sep}{l_lo}" if p_lo else l_lo
+
+                if not tokens:
+                    total_matches += 1
+                    hits.append((100, p_str, leaf, xq, yq, kv))
+                    continue
+
+                if mod_keys:
+                    m_cnt += 1
+                    if xq < m_x0:
+                        m_x0 = xq
+                    if yq < m_y0:
+                        m_y0 = yq
+                    if xq > m_x1:
+                        m_x1 = xq
+                    if yq > m_y1:
+                        m_y1 = yq
+
+                score = 0
+                if len(tokens) == 1 and not tokens[0]["has_w"] and not tokens[0]["has_s"]:
+                    tl = tokens[0]["lower"]
+                    if l_lo == tl:
+                        score = 500 if not p_lo else 400
+                    elif l_lo.startswith(tl):
+                        score = 300
+                    elif tl in l_lo:
+                        score = 200
+                    elif all_p_match:
+                        score = 150 if (p_lo == tl or p_lo.endswith(sep + tl)) else 100
+                elif len(tokens) == 1 and not tokens[0]["has_w"] and tokens[0]["has_s"]:
+                    t0 = tokens[0]
+                    ptail_ok = bool(p_lo) and (not t0["tail"] or p_lo.endswith(t0["tail"]))
+                    if ptail_ok and (not t0["lpref"] or l_lo.startswith(t0["lpref"])):
+                        if not t0["lpref"]:
+                            score = 260
+                        elif l_lo == t0["lpref"] and p_lo == t0["tail"]:
+                            score = 500
+                        elif l_lo == t0["lpref"]:
+                            score = 450
+                        else:
+                            score = 350
+                    elif all_p_match:
+                        score = 140
+                else:
+                    if not all(_tok_sub(t, full_lo) for t in tokens):
+                        continue
+                    if len(tokens) == 1:
+                        t0 = tokens[0]
+                        if _tok_exact(t0, full_lo):
+                            score = 480
+                        elif _tok_exact(t0, l_lo):
+                            score = 400
+                        elif _tok_sub(t0, l_lo):
+                            score = 260
+                        elif all_p_match:
+                            score = 120
+                        else:
+                            score = 220
+                    else:
+                        best_l = 0
+                        for t in tokens:
+                            if _tok_exact(t, l_lo):
+                                best_l = max(best_l, 400)
+                            elif not t["has_w"] and l_lo.startswith(t["lower"]):
+                                best_l = max(best_l, 320)
+                            elif _tok_sub(t, l_lo):
+                                best_l = max(best_l, 240)
+                        score = best_l if best_l > 0 else 120
+
+                if score == 0:
+                    continue
+                total_matches += 1
+                if score >= 400:
+                    high_tier_matches += 1
+                is_desc_only = score < 200
+                if is_desc_only and max_per_parent_desc > 0 and not (len(tokens) == 1 and tokens[0]["trailing_sep"]):
+                    if p_desc_emitted >= max_per_parent_desc:
+                        continue
+                    p_desc_emitted += 1
+                hits.append((score, p_str, leaf, xq, yq, kv))
+                if len(hits) >= keep_cap * 2:
+                    hits.sort(key=lambda h: (-h[0], len(h[1]) + len(h[2]), h[1], h[2]))
+                    del hits[keep_cap:]
+
+            if m_cnt > 0 and mod_keys:
+                for mp_str, msc in mod_keys:
+                    cur = modules.get(mp_str)
+                    if cur is not None:
+                        cur[0] = max(cur[0], msc)
+                        cur[1] += m_cnt
+                        cur[2] = min(cur[2], m_x0)
+                        cur[3] = min(cur[3], m_y0)
+                        cur[4] = max(cur[4], m_x1)
+                        cur[5] = max(cur[5], m_y1)
+                    elif len(modules) < 2048:
+                        modules[mp_str] = [msc, m_cnt, m_x0, m_y0, m_x1, m_y1]
+            cidx += cnt
+
+    hits.sort(key=lambda h: (-h[0], len(h[1]) + len(h[2]), h[1], h[2]))
+    del hits[eff_limit:]
+    mods_sorted = sorted(
+        ((v[0], k, v[1], v[2], v[3], v[4], v[5]) for k, v in modules.items()),
+        key=lambda m: (-m[0], -m[2], len(m[1]), m[1]),
+    )[:64]
+    return {
+        "items": hits,
+        "modules": mods_sorted,
+        "total_matches": total_matches,
+        "high_tier_matches": high_tier_matches,
+        "failed_blocks": failed_blocks,
+    }
+
+
+def search_cell_name_blocks(
+    compressed_blocks: list[bytes],
+    *,
+    query: str = "",
+    hier_sep: str = "/",
+    scope_prefix: str = "",
+    kind_mask: int = 7,
+    bbox_q: tuple[int, int, int, int] | None = None,
+    limit: int = 80,
+    max_per_parent_desc: int = 8,
+    collect_modules: bool = True,
+    num_threads: int | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Search compressed `DAFPNAME` v1 blocks via native Rust kernel (with pure-Python fallback)."""
+    if not compressed_blocks:
+        return (
+            {"items": [], "modules": [], "total_matches": 0, "high_tier_matches": 0, "failed_blocks": 0},
+            "none",
+        )
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "search_cell_name_blocks_rs"):
+        eff_threads = max(1, min(4, num_threads if num_threads is not None else (os.cpu_count() or 1)))
+        res = rs_mod.search_cell_name_blocks_rs(
+            compressed_blocks,
+            query,
+            hier_sep or "/",
+            scope_prefix or "",
+            int(kind_mask) & 7,
+            bbox_q,
+            int(limit),
+            int(max_per_parent_desc),
+            bool(collect_modules),
+            eff_threads,
+        )
+        return res, "rust"
+    return (
+        _search_cell_name_blocks_py(
+            compressed_blocks,
+            query=query,
+            hier_sep=hier_sep or "/",
+            scope_prefix=scope_prefix or "",
+            kind_mask=int(kind_mask) & 7,
+            bbox_q=bbox_q,
+            limit=int(limit),
+            max_per_parent_desc=int(max_per_parent_desc),
+            collect_modules=bool(collect_modules),
+        ),
+        "python",
+    )
+
+
 __all__ = [
     "BuiltCellNamePack",
     "CELL_KIND_FF",
@@ -652,6 +1154,8 @@ __all__ = [
     "CELL_KIND_STD",
     "CELL_NAME_ARTIFACT_TYPE_INDEX",
     "CELL_NAME_ARTIFACT_TYPE_PART",
+    "CELL_NAME_KIND_BY_CODE",
+    "CELL_NAME_KIND_TO_MASK",
     "CELL_NAME_PACK_FORMAT",
     "CELL_NAME_PACK_FORMAT_VERSION",
     "CELL_NAME_PACK_HEADER_SIZE",
@@ -662,11 +1166,14 @@ __all__ = [
     "CellNamePartRef",
     "MAX_CELLS_PER_NAME_BLOCK",
     "MAX_CELL_NAME_PACK_ARTIFACT_BYTES",
+    "block_can_match_kind_mask",
     "build_cell_name_pack_from_parent_stream",
     "decode_cell_name_index_artifact",
     "dequantize_coord_u16",
     "encode_cell_name_block",
     "pack_cell_name_frame",
     "quantize_coord_u16",
+    "search_cell_name_blocks",
+    "select_cell_name_blocks_for_query",
     "unpack_cell_name_frame",
 ]

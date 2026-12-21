@@ -1,4 +1,4 @@
-import type { RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore, type RefObject } from 'react'
 import { Lock } from 'lucide-react'
 import {
   DEF_TO_ICC2,
@@ -10,7 +10,7 @@ import { depthColorHex, metalColorHex, type CtsPackStore, type CtsViewState } fr
 import type { HoveredNetRouteInfo, NetRouteHoverDiffStatus } from './useFloorplanNetRouteHover'
 import { PT_RESOLUTION_LABEL, formatPtTime, type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
-import type { ResolvedInstancePins } from '../pinPack'
+import type { PinPackStore, ResolvedInstancePins } from '../pinPack'
 import { DRIVE_CROSS_QUADRANTS, type DriveHoverDetail } from '../densityMap'
 import {
   KIND_LABEL,
@@ -19,7 +19,12 @@ import {
   type HoveredCellInfo,
   type VisiblePinEntry,
 } from './types'
+import type { HoveredCellStore } from './useFloorplanCellHover'
+import type { PaintedCellItem, SelectedCellItem } from './cellPaintOverlay'
 import { formatArea, formatCellArea, formatCellUm, formatUm } from './helpers'
+
+const NOOP_SUBSCRIBE = () => () => {}
+const NULL_HOVER_CELL = (): HoveredCellInfo | null => null
 
 export type HoveredSinkRecord = NonNullable<ReturnType<CtsPackStore['getSinkRecord']>>
 
@@ -39,7 +44,14 @@ export interface CanvasHoverPopoverProps {
   hoveredPin: VisiblePinEntry | undefined
   hoveredPtPath: ResolvedPtTimingPath | undefined
   hoveredCell?: HoveredCellInfo | null
+  hoveredCellStore?: HoveredCellStore | null
   hoveredCellPins?: ResolvedInstancePins | null
+  pinPackStore?: PinPackStore | null
+  pinPackRev?: number
+  schedulePinPackRev?: () => void
+  selectedCells?: ReadonlyMap<string, SelectedCellItem>
+  paintedCells?: ReadonlyMap<string, PaintedCellItem>
+  placePopover?: () => void
   hoveredMacroPins?: ResolvedInstancePins | null
   highlightedCell?: ResolvedCellNameEntry | null
   isSelectedCell?: boolean
@@ -103,17 +115,62 @@ export function CanvasHoverPopover({
   bistControllerMacroMap,
   hoveredPin,
   hoveredPtPath,
-  hoveredCell,
-  hoveredCellPins = null,
+  hoveredCell: hoveredCellProp,
+  hoveredCellStore = null,
+  hoveredCellPins: hoveredCellPinsProp = null,
+  pinPackStore = null,
+  pinPackRev = 0,
+  schedulePinPackRev,
+  selectedCells,
+  paintedCells,
+  placePopover,
   hoveredMacroPins = null,
   highlightedCell,
-  isSelectedCell = false,
-  paintedCellColor = null,
+  isSelectedCell: isSelectedCellProp = false,
+  paintedCellColor: paintedCellColorProp = null,
   cellSelectMode = false,
   canSelectCell = false,
   hoveredDrive = null,
   hoveredNetRoute = null,
 }: CanvasHoverPopoverProps) {
+  const storeHoveredCell = useSyncExternalStore(
+    hoveredCellStore ? hoveredCellStore.subscribe : NOOP_SUBSCRIBE,
+    hoveredCellStore ? hoveredCellStore.getSnapshot : NULL_HOVER_CELL,
+  )
+  const hoveredCell = hoveredCellStore ? storeHoveredCell : (hoveredCellProp ?? null)
+
+  const hoveredCellPins = useMemo<ResolvedInstancePins | null>(() => {
+    if (hoveredCellPinsProp) return hoveredCellPinsProp
+    if (!hoveredCell || !pinPackStore) return null
+    return pinPackStore.getCellPinInfo(hoveredCell.hit)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- pinPackRev refreshes when hovered cell pin chunk finishes decoding
+  }, [hoveredCellPinsProp, hoveredCell, pinPackStore, pinPackRev])
+
+  // Debounce on-demand pin-chunk prefetch on hover (80ms) so fast mouse sweeps across dense cells
+  // never spam pin chunk decodes or `pinPackRev` re-renders.
+  useEffect(() => {
+    if (!hoveredCell || !pinPackStore || !schedulePinPackRev) return
+    const cIdx = hoveredCell.hit.chunkIndex
+    if (cIdx < 0 || pinPackStore.getChunk(cIdx)) return
+    const timer = window.setTimeout(() => {
+      if (!pinPackStore.getChunk(cIdx)) {
+        pinPackStore.ensureChunks([cIdx], schedulePinPackRev)
+      }
+    }, 80)
+    return () => window.clearTimeout(timer)
+  }, [hoveredCell?.hit.chunkIndex, pinPackStore, schedulePinPackRev])
+
+  useLayoutEffect(() => {
+    if (hoveredCell && placePopover) placePopover()
+  }, [hoveredCell?.hit.key, hoveredCell?.resolvedName?.fullPath, hoveredCell?.nameLoading, hoveredCellPins, placePopover])
+
+  const isSelectedCell = selectedCells
+    ? Boolean(hoveredCell && selectedCells.has(hoveredCell.hit.key))
+    : isSelectedCellProp
+  const paintedCellColor = paintedCells
+    ? (hoveredCell ? (paintedCells.get(hoveredCell.hit.key)?.color ?? null) : null)
+    : paintedCellColorProp
+
   const showSinkPopover = Boolean(!hoveredPin && (ctsActive || ctsLongestSinksActive) && hoveredSinkRec && sinkTipPos)
   return (
     <>

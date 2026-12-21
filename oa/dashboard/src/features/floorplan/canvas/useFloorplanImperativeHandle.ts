@@ -17,6 +17,7 @@ import { highlightedEntryToFallbackCell, type PaintedCellItem, type SelectedCell
 export interface UseFloorplanImperativeHandleParams {
   canvasHandleRef: MutableRefObject<CanvasHandle | null> | undefined
   captureFnRef: import("react").RefObject<CanvasCaptureFn>
+  copyCaptureToClipboardFnRef: import("react").RefObject<CanvasHandle['copyCaptureToClipboard']>
   currentViewStateRef: import("react").RefObject<CanvasViewState>
   stageSizeRef: import("react").RefObject<{ w: number; h: number; }>
   rulersRef: import("react").RefObject<RulerItem[]>
@@ -75,6 +76,7 @@ export interface UseFloorplanImperativeHandleParams {
   selectedCellsRef: import("react").RefObject<Map<string, SelectedCellItem>>
   setSelectedCells: import("react").Dispatch<import("react").SetStateAction<Map<string, SelectedCellItem>>>
   setSelectionTruncated: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  marqueeSelectReqRef: import("react").RefObject<number>
   lastCanvasEmittedCellRef: import("react").RefObject<string | null>
   setSnapEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setSnapUm: import("react").Dispatch<import("react").SetStateAction<number>>
@@ -100,6 +102,7 @@ export interface UseFloorplanImperativeHandleParams {
 export function useFloorplanImperativeHandle({
   canvasHandleRef,
   captureFnRef,
+  copyCaptureToClipboardFnRef,
   currentViewStateRef,
   stageSizeRef,
   rulersRef,
@@ -158,6 +161,7 @@ export function useFloorplanImperativeHandle({
   selectedCellsRef,
   setSelectedCells,
   setSelectionTruncated,
+  marqueeSelectReqRef,
   lastCanvasEmittedCellRef,
   setSnapEnabled,
   setSnapUm,
@@ -183,6 +187,7 @@ export function useFloorplanImperativeHandle({
     if (!canvasHandleRef) return
     canvasHandleRef.current = {
       capture: opts => captureFnRef.current(opts),
+      copyCaptureToClipboard: opts => copyCaptureToClipboardFnRef.current(opts),
       getViewState: () => ({
         ...currentViewStateRef.current,
         layers: { ...currentViewStateRef.current.layers },
@@ -271,10 +276,14 @@ export function useFloorplanImperativeHandle({
         setView({ zoom: next.zoom, panX: next.panX, panY: next.panY })
       },
       focusPoint: (xUm, yUm, minZoom = 1.6) => {
+        const aux = canvasAuxRef.current
+        const auxMaxZoom = Math.min(MAX_ZOOM_ABS, Math.max(MAX_ZOOM, Math.ceil(Math.max(aux.baseW, aux.baseH) / 0.01)))
+        const clampedMin = Math.min(auxMaxZoom, Math.max(MIN_ZOOM, minZoom))
+        stopArrowPan()
         setView(prev => ({
-          zoom: Math.max(prev.zoom, minZoom),
-          panX: xUm - centerX,
-          panY: -yUm - centerY,
+          zoom: Math.max(prev.zoom, clampedMin),
+          panX: xUm - aux.centerX,
+          panY: -yUm - aux.centerY,
         }))
       },
       focusBbox: (bbox, paddingRatio = 0.28) => {
@@ -284,11 +293,13 @@ export function useFloorplanImperativeHandle({
         const maxX = Math.max(bx0, bx1)
         const minY = Math.min(by0, by1)
         const maxY = Math.max(by0, by1)
-        const spanX = Math.max(maxX - minX, Math.min(aux.dw, aux.dh) * 0.06)
-        const spanY = Math.max(maxY - minY, Math.min(aux.dw, aux.dh) * 0.06)
+        // Adaptive minimum span: keeps small macros/deep submodules crisp on 10,000x7,500um large dies
+        const minSpanFloor = Math.min(24, Math.min(aux.dw, aux.dh) * 0.015)
+        const spanX = Math.max(maxX - minX, minSpanFloor)
+        const spanY = Math.max(maxY - minY, minSpanFloor)
         const pad = Math.max(0.05, Math.min(1, paddingRatio))
-        const padX = Math.max(12, spanX * pad)
-        const padY = Math.max(12, spanY * pad)
+        const padX = Math.max(4, spanX * pad)
+        const padY = Math.max(4, spanY * pad)
         const targetW = spanX + padX * 2
         const targetH = spanY + padY * 2
         const auxMaxZoom = Math.min(MAX_ZOOM_ABS, Math.max(MAX_ZOOM, Math.ceil(Math.max(aux.baseW, aux.baseH) / 0.01)))
@@ -453,6 +464,7 @@ export function useFloorplanImperativeHandle({
         if (!entries.length) {
           return { ok: true, count: selectedCellsRef.current.size, detail: cmd.selectMode !== undefined ? `셀 선택 모드 ${cmd.selectMode ? 'ON' : 'OFF'}` : '변경된 셀 없음' }
         }
+        marqueeSelectReqRef.current++
         const next = cmd.mode === 'add' ? new Map(selectedCellsRef.current) : new Map<string, SelectedCellItem>()
         const avgH = ops?.avgCellHeightUm ?? 1.2
         for (const entry of entries) {

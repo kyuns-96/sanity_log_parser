@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, ArrowDownToLine, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
+import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, AlertCircle, ArrowDownToLine, Camera, ClipboardCheck, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type FlylineDirection, type FlylineMode, type FlylineQueryResponse, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
 import { type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
@@ -22,7 +22,8 @@ import { explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { type BoundContainmentSummary, type UserFloorplanBound } from '../boundCommands'
-import { type AlignEdge, type BistVisualGroup, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CellLabelMode, type CellLegendItem, type DragState, type HoveredCellInfo, type VisiblePinEntry } from './types'
+import { type AlignEdge, type BistVisualGroup, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CapturedCanvasSnapshot, type CellLabelMode, type CellLegendItem, type DragState, type VisiblePinEntry } from './types'
+import { downloadCapturedSnapshot } from './canvasCapture'
 import { IconButton, formatLength } from './helpers'
 import { FloatingCtsAndPtPanels } from './FloatingCtsAndPtPanels'
 import { DensityHudOverlay } from './DensityHudOverlay'
@@ -48,7 +49,24 @@ import { CellSelectionBar } from './CellSelectionBar'
 import { FlylineOverlay } from './FlylineOverlay'
 import { FlylineControlPanel } from './FlylineControlPanel'
 import { type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+import type { HoveredCellStore } from './useFloorplanCellHover'
 import { PMK_KIND_META, PMK_KIND_ORDER, type PmkKind, type PmkPackSummary, type PmkViewState } from '../pmkPack'
+
+export interface CaptureFeedbackToast {
+  id: string
+  status: 'copied' | 'fallback' | 'error'
+  title: string
+  detail: string
+  snapshot: CapturedCanvasSnapshot | null
+}
+
+export interface CaptureFlashRect {
+  x: number
+  y: number
+  w: number
+  h: number
+  key: number
+}
 
 export interface FloorplanStageOverlaysProps {
   cellPackStore: CellPackStore | null
@@ -247,7 +265,7 @@ export interface FloorplanStageOverlaysProps {
   selectedModule: string
   selectedBistGroup: string
   stageSize: { w: number; h: number; }
-  hoveredCell: HoveredCellInfo | null
+  hoveredCellStore: HoveredCellStore
   hoveredNetRoute: HoveredNetRouteInfo | null
   flowDragRef: import("react").RefObject<{ kind: "pill" | "arc"; id: string; } | null>
   flowDragMovedRef: import("react").RefObject<boolean>
@@ -405,12 +423,22 @@ export interface FloorplanStageOverlaysProps {
   bistControllerMacroMap: Map<string, { bistGroup: string; color: string; controller: string; }>
   hoveredPin: VisiblePinEntry | undefined
   hoveredPtPath: ResolvedPtTimingPath | undefined
-  hoveredCellPins: ResolvedInstancePins | null
+  pinPackRev: number
+  schedulePinPackRev: () => void
+  placePopover: () => void
   hoveredMacroPins: ResolvedInstancePins | null
   highlightedCell: ResolvedCellNameEntry | null
   stageLoading: boolean
   stageLoadingMode: "blocking" | "background"
   stageLoadingLabel: string
+  captureContinuous: boolean
+  setCaptureContinuous: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  onCaptureFullViewport: () => void
+  onCancelCaptureTool: () => void
+  captureToast: CaptureFeedbackToast | null
+  onDismissCaptureToast: () => void
+  onCaptureToastHoverChange: (hovered: boolean) => void
+  captureFlashRect: CaptureFlashRect | null
 }
 
 export function FloorplanStageOverlays({
@@ -610,7 +638,7 @@ export function FloorplanStageOverlays({
   selectedModule,
   selectedBistGroup,
   stageSize,
-  hoveredCell,
+  hoveredCellStore,
   hoveredNetRoute,
   flowDragRef,
   flowDragMovedRef,
@@ -768,12 +796,22 @@ export function FloorplanStageOverlays({
   bistControllerMacroMap,
   hoveredPin,
   hoveredPtPath,
-  hoveredCellPins,
+  pinPackRev,
+  schedulePinPackRev,
+  placePopover,
   hoveredMacroPins,
   highlightedCell,
   stageLoading,
   stageLoadingMode,
   stageLoadingLabel,
+  captureContinuous,
+  setCaptureContinuous,
+  onCaptureFullViewport,
+  onCancelCaptureTool,
+  captureToast,
+  onDismissCaptureToast,
+  onCaptureToastHoverChange,
+  captureFlashRect,
 }: FloorplanStageOverlaysProps) {
   const handleNetRouteModeChange = useCallback((nextMode: NetRouteOverlayMode) => {
     setNetRouteMode(nextMode)
@@ -816,7 +854,14 @@ export function FloorplanStageOverlays({
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
 
-        <canvas ref={cellPaintCanvasRef} className="fp-detail-canvas fp-cell-paint-canvas" aria-hidden="true" />
+        {!glHibernated && (paintedCells.size > 0 || selectedCells.size > 0 || Boolean(highlightedCell)) && (
+          <canvas
+            key={`cell-paint-${glCanvasEpoch}`}
+            ref={cellPaintCanvasRef}
+            className="fp-detail-canvas fp-cell-paint-canvas"
+            aria-hidden="true"
+          />
+        )}
         {pmkView?.enabled && (
           <canvas ref={pmkCanvasRef} className="fp-detail-canvas fp-pmk-canvas" aria-hidden="true" />
         )}
@@ -1345,6 +1390,43 @@ export function FloorplanStageOverlays({
                 </div>
               </div>
             )}
+
+            {tool === 'capture' && (
+              <div className="fp-sandbox fp-ruler-bar fp-capture-bar" aria-label="영역 캡처 도구바">
+                <div className="fp-sandbox-row">
+                  <span className="fp-util-bar-hint">
+                    <Camera size={13} aria-hidden="true" />
+                    사각형을 드래그하면 해당 영역이 PNG 이미지로 클립보드에 자동 복사됩니다
+                  </span>
+                  <i className="fp-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="fp-ruler-action-btn"
+                    title="현재 보이는 도면 화면 전체를 클립보드로 복사 (Shift+S)"
+                    onClick={onCaptureFullViewport}
+                  >
+                    <Scan size={12} aria-hidden="true" />현재 화면 전체 복사
+                  </button>
+                  <button
+                    type="button"
+                    className={`fp-ruler-chip${captureContinuous ? ' is-on' : ''}`}
+                    aria-pressed={captureContinuous}
+                    title="켜두면 캡처 후에도 캡처 모드를 유지해 여러 영역을 연속으로 복사할 수 있습니다"
+                    onClick={() => setCaptureContinuous(v => !v)}
+                  >
+                    연속 캡처
+                  </button>
+                  <button
+                    type="button"
+                    className="fp-ruler-action-btn"
+                    title="캡처 모드 종료 (Esc)"
+                    onClick={onCancelCaptureTool}
+                  >
+                    <X size={12} aria-hidden="true" />취소
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
         {!isOffscreenCapture && tool === 'inspect' && !ctsActive && !boundDrawMode && !blockageDrawKind && !selectedBlockage && (cellPackStore || scene.module_regions.length > 0 || scene.macros.length > 0) && (
@@ -1389,7 +1471,7 @@ export function FloorplanStageOverlays({
           selectedBistGroup={selectedBistGroup}
           stageSize={stageSize}
           isOffscreenCapture={isOffscreenCapture}
-          hoveredCell={hoveredCell}
+          hoveredCellStore={hoveredCellStore}
           k={k}
           vbX={vbX}
           vbY={vbY}
@@ -1851,17 +1933,86 @@ export function FloorplanStageOverlays({
           bistControllerMacroMap={bistControllerMacroMap}
           hoveredPin={hoveredPin}
           hoveredPtPath={hoveredPtPath}
-          hoveredCell={hoveredCell}
-          hoveredCellPins={hoveredCellPins}
+          hoveredCellStore={hoveredCellStore}
+          pinPackStore={pinPackStore}
+          pinPackRev={pinPackRev}
+          schedulePinPackRev={schedulePinPackRev}
+          selectedCells={selectedCells}
+          paintedCells={paintedCells}
+          placePopover={placePopover}
           hoveredMacroPins={hoveredMacroPins}
           highlightedCell={highlightedCell}
-          isSelectedCell={Boolean(hoveredCell && selectedCells.has(hoveredCell.hit.key))}
-          paintedCellColor={hoveredCell ? (paintedCells.get(hoveredCell.hit.key)?.color ?? null) : null}
           cellSelectMode={cellSelectMode}
           canSelectCell={Boolean(cellPackStore)}
           hoveredDrive={hoveredDrive}
           hoveredNetRoute={hoveredNetRoute}
         />
+
+        {captureFlashRect && (
+          <div
+            key={captureFlashRect.key}
+            className="fp-capture-flash"
+            style={{
+              left: `${captureFlashRect.x}px`,
+              top: `${captureFlashRect.y}px`,
+              width: `${captureFlashRect.w}px`,
+              height: `${captureFlashRect.h}px`,
+            }}
+            aria-hidden="true"
+          />
+        )}
+
+        {captureToast && (
+          <div
+            key={captureToast.id}
+            className={`fp-capture-toast is-${captureToast.status}`}
+            role="status"
+            aria-live="polite"
+            onMouseEnter={() => onCaptureToastHoverChange(true)}
+            onMouseLeave={() => onCaptureToastHoverChange(false)}
+          >
+            {captureToast.snapshot && (
+              <div className="fp-capture-toast-thumb">
+                <img src={captureToast.snapshot.data_url} alt="캡처된 도면 영역 미리보기" />
+              </div>
+            )}
+            <div className="fp-capture-toast-body">
+              <div className="fp-capture-toast-title">
+                {captureToast.status === 'copied' ? (
+                  <ClipboardCheck size={15} className="fp-capture-toast-ico" aria-hidden="true" />
+                ) : (
+                  <AlertCircle size={15} className="fp-capture-toast-ico" aria-hidden="true" />
+                )}
+                <span>{captureToast.title}</span>
+              </div>
+              {captureToast.detail && (
+                <div className="fp-capture-toast-detail">{captureToast.detail}</div>
+              )}
+            </div>
+            <div className="fp-capture-toast-actions">
+              {captureToast.snapshot && (
+                <button
+                  type="button"
+                  className="fp-capture-toast-btn"
+                  title="캡처된 이미지를 PNG 파일로 저장"
+                  onClick={() => downloadCapturedSnapshot(captureToast.snapshot!)}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>PNG 저장</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="fp-capture-toast-close"
+                aria-label="알림 닫기"
+                title="닫기"
+                onClick={onDismissCaptureToast}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {stageLoading && (
           <div

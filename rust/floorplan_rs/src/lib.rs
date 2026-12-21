@@ -24,6 +24,7 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(net_overlay::decode_net_route_chunk_into_arrays_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_pack_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_name_blocks_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cell_pack_rs::search_cell_name_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts_scan::scan_def_components_for_cts_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts_scan::scan_def_clock_nets_rs, m)?)?;
 

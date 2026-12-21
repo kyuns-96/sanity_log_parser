@@ -204,6 +204,8 @@ export interface CapturedCanvasSnapshot {
   content_base64: string
   data_url: string
   byte_length: number
+  width_px?: number
+  height_px?: number
   checklist_item_id?: string | null
   captured_at: string
 }

@@ -209,6 +209,25 @@ export async function executeViewCategoryAction(
           }
           const hits = findMatchingModulePaths(pane, [action.query])
           if (!hits.length) {
+            // Deep depth-3+ submodule fallback via DAFPNAME cell search (`modules` union bbox)
+            if (pane.cellNamePackStore) {
+              try {
+                const deepRes = await pane.cellNamePackStore.searchCells(action.query, {
+                  limit: 20,
+                  includeModules: true,
+                })
+                const deepMod = deepRes.modules?.[0]
+                if (deepMod) {
+                  pane.canvasHandle.focusBbox(deepMod.bbox, 0.25)
+                  const topCell = deepRes.items[0]
+                  if (topCell && pane.setHighlightedCell) pane.setHighlightedCell(topCell)
+                  record(true, `깊은 계층 모듈 '${deepMod.path}' (${deepMod.cellCount.toLocaleString()} cells) 확대`)
+                  break
+                }
+              } catch {
+                // Fall through to standard not-found message
+              }
+            }
             record(false, `'${action.query}'와 일치하는 모듈을 찾지 못했습니다.`)
             break
           }
@@ -2181,13 +2200,27 @@ export async function executeViewCategoryAction(
             record(false, '대상 캔버스 없음')
             break
           }
-          const shot = await pane.canvasHandle.capture({ caption: action.caption })
+          if (action.copyToClipboard) {
+            const res = await pane.canvasHandle.copyCaptureToClipboard({
+              cropBboxUm: action.bbox,
+              caption: action.caption,
+              includeLegend: action.includeLegend,
+            })
+            if (res.snapshot) state.capturedSnapshotDataUrl = res.snapshot.data_url
+            record(res.ok, res.detail)
+            break
+          }
+          const shot = await pane.canvasHandle.capture({
+            caption: action.caption,
+            cropBboxUm: action.bbox,
+            includeLegend: action.includeLegend,
+          })
           if (!shot) {
-            record(false, '스냅샷 캡처에 실패했습니다.')
+            record(false, action.bbox ? '지정 영역이 현재 화면에 없거나 스냅샷 캡처에 실패했습니다.' : '스냅샷 캡처에 실패했습니다.')
             break
           }
           state.capturedSnapshotDataUrl = shot.data_url
-          record(true, `스냅샷 캡처 완료 (${Math.round(shot.byte_length / 1024)} KB)`)
+          record(true, `${action.bbox ? '영역 ' : ''}스냅샷 캡처 완료 (${Math.round(shot.byte_length / 1024)} KB)`)
           break
         }
     default:

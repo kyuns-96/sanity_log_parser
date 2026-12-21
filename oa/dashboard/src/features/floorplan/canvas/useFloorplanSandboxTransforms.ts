@@ -91,6 +91,8 @@ export interface UseFloorplanSandboxTransformsParams {
   startArrowPanLoop: () => void
   stopDrag: (clientX?: number, clientY?: number, altKey?: boolean, shiftKey?: boolean, button?: number) => void
   updateZoomBox: (drag: Extract<DragState, { kind: "zoom-box"; }>, clientX: number, clientY: number) => void
+  updateCaptureBox: (drag: Extract<DragState, { kind: "capture-box"; }>, clientX: number, clientY: number) => void
+  onCaptureFullViewport?: () => void
   updateBoundDrag: (drag: Extract<DragState, { kind: "bound-draw" | "bound-move" | "bound-resize"; }>, clientX: number, clientY: number, altKey: boolean) => void
   updateUtilDrag: (drag: Extract<DragState, { kind: "util-rect-draw" | "util-move" | "util-resize" | "util-poly-edge" | "util-poly-vertex"; }>, clientX: number, clientY: number, altKey: boolean) => void
   updateBlockageOrHaloDrag: (drag: Extract<DragState, { kind: "blockage-draw" | "blockage-move" | "blockage-resize" | "halo-resize"; }>, clientX: number, clientY: number, altKey: boolean, shiftKey: boolean) => void
@@ -197,6 +199,8 @@ export function useFloorplanSandboxTransforms({
   startArrowPanLoop,
   stopDrag,
   updateZoomBox,
+  updateCaptureBox,
+  onCaptureFullViewport,
   updateBoundDrag,
   updateUtilDrag,
   updateBlockageOrHaloDrag,
@@ -303,7 +307,7 @@ export function useFloorplanSandboxTransforms({
     if (e.key === 'Escape') {
       if (e.defaultPrevented || target?.closest('[role="menu"], [role="menubar"], [role="listbox"], [data-radix-popper-content-wrapper]')) return
       if (!isPaneActive && !pointerInsideRef.current && !inPanel) return
-      if (dragRef.current?.kind === 'zoom-box') {
+      if (dragRef.current?.kind === 'zoom-box' || dragRef.current?.kind === 'capture-box') {
         hideMarquee()
         setCanvasDrag(null)
         return
@@ -463,6 +467,13 @@ export function useFloorplanSandboxTransforms({
       e.preventDefault()
       setRulerSubMode(m => (m === 'chop' ? 'measure' : 'chop'))
       setRulerDraft(null)
+    } else if (!mod && !e.altKey && key === 's') {
+      e.preventDefault()
+      if (e.shiftKey) {
+        onCaptureFullViewport?.()
+      } else {
+        onToolChange(tool === 'capture' ? 'inspect' : 'capture')
+      }
     } else if (!mod && key === 'u') {
       e.preventDefault()
       if (e.shiftKey) {
@@ -519,6 +530,8 @@ export function useFloorplanSandboxTransforms({
   stopDragRef.current = stopDrag
   const updateZoomBoxRef = useRef(updateZoomBox)
   updateZoomBoxRef.current = updateZoomBox
+  const updateCaptureBoxRef = useRef(updateCaptureBox)
+  updateCaptureBoxRef.current = updateCaptureBox
   const updateBoundDragRef = useRef(updateBoundDrag)
   updateBoundDragRef.current = updateBoundDrag
   const updateUtilDragRef = useRef(updateUtilDrag)
@@ -533,6 +546,8 @@ export function useFloorplanSandboxTransforms({
       const drag = dragRef.current
       if (drag?.kind === 'zoom-box' && !svgRef.current?.contains(e.target as Node | null)) {
         updateZoomBoxRef.current(drag, e.clientX, e.clientY)
+      } else if (drag?.kind === 'capture-box' && !svgRef.current?.contains(e.target as Node | null)) {
+        updateCaptureBoxRef.current(drag, e.clientX, e.clientY)
       } else if (drag && (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize')) {
         updateBoundDragRef.current(drag, e.clientX, e.clientY, e.altKey)
       } else if (
@@ -561,6 +576,8 @@ export function useFloorplanSandboxTransforms({
       if (drag?.kind === 'ruler-draw') {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
       } else if (drag?.kind === 'zoom-box' && e.button === 2) {
+        stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
+      } else if (drag?.kind === 'capture-box') {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
       } else if (drag && (drag.kind === 'bound-draw' || drag.kind === 'bound-move' || drag.kind === 'bound-resize')) {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
@@ -594,7 +611,7 @@ export function useFloorplanSandboxTransforms({
       spaceRef.current = false
       svgRef.current?.classList.remove('is-space')
       stopArrowPan()
-      if (dragRef.current?.kind === 'zoom-box') {
+      if (dragRef.current?.kind === 'zoom-box' || dragRef.current?.kind === 'capture-box') {
         hideMarquee()
         setCanvasDrag(null)
       } else if (dragRef.current?.kind === 'ruler-draw') {

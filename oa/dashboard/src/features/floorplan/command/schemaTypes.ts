@@ -348,7 +348,14 @@ export type FloorplanAction =
       type: 'ppa.open_compare_split'
     }
   | { type: 'tool.set'; tool: CanvasTool }
-  | { type: 'capture.snapshot'; caption?: string; pane?: PaneTarget }
+  | {
+      type: 'capture.snapshot'
+      caption?: string
+      bbox?: [number, number, number, number]
+      copyToClipboard?: boolean
+      includeLegend?: boolean
+      pane?: PaneTarget
+    }
 
   // ── B1. CMU Bounds & Placement Blockages (Tier 0 / Tier 1 — Undoable Draft) ──
   | { type: 'bound.add_from_tcl'; tcl: string; tool?: 'auto' | BoundSourceTool }
