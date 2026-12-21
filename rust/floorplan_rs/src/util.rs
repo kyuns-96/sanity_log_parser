@@ -427,6 +427,108 @@ pub fn strip_hash_comments(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 }
 
 #[inline]
+fn count_preceding_backslashes(data: &[u8], idx: usize) -> usize {
+    let mut cnt = 0usize;
+    let mut k = idx;
+    while k > 0 && data[k - 1] == b'\\' {
+        cnt += 1;
+        k -= 1;
+    }
+    cnt
+}
+
+/// Strip unescaped DEF `#...` comments (at start-of-buffer or preceded by ASCII whitespace, outside
+/// quotes) and mask `"..."` quoted string interiors to `""` in O(N) via SIMD `memchr`.
+/// Returns `Cow::Borrowed(data)` with zero allocation when no real comments or quotes exist.
+pub fn strip_def_comments_and_quotes(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let mut next_q = memchr::memchr(b'"', data);
+    let mut next_h = memchr::memchr(b'#', data);
+    if next_q.is_none() && next_h.is_none() {
+        return std::borrow::Cow::Borrowed(data);
+    }
+    let n = data.len();
+    let mut out: Option<Vec<u8>> = None;
+    let mut pos = 0usize;
+    loop {
+        if let Some(q) = next_q {
+            if q < pos {
+                next_q = memchr::memchr(b'"', &data[pos..]).map(|r| pos + r);
+            }
+        }
+        if let Some(h) = next_h {
+            if h < pos {
+                next_h = memchr::memchr(b'#', &data[pos..]).map(|r| pos + r);
+            }
+        }
+        let take_hash = match (next_h, next_q) {
+            (None, None) => {
+                if let Some(ref mut buf) = out {
+                    if pos < n {
+                        buf.extend_from_slice(&data[pos..]);
+                    }
+                }
+                break;
+            }
+            (Some(h), None) => Some(h),
+            (Some(h), Some(q)) if h < q => Some(h),
+            _ => None,
+        };
+        if let Some(h) = take_hash {
+            if h > 0 && !data[h - 1].is_ascii_whitespace() {
+                next_h = memchr::memchr(b'#', &data[h + 1..]).map(|r| h + 1 + r);
+                continue;
+            }
+            let buf = out.get_or_insert_with(|| Vec::with_capacity(n));
+            if h > pos {
+                buf.extend_from_slice(&data[pos..h]);
+            }
+            match memchr::memchr(b'\n', &data[h + 1..]) {
+                Some(rel) => pos = h + 1 + rel,
+                None => {
+                    pos = n;
+                    break;
+                }
+            }
+        } else if let Some(q) = next_q {
+            if (count_preceding_backslashes(data, q) & 1) == 1 {
+                next_q = memchr::memchr(b'"', &data[q + 1..]).map(|r| q + 1 + r);
+                continue;
+            }
+            let buf = out.get_or_insert_with(|| Vec::with_capacity(n));
+            if q > pos {
+                buf.extend_from_slice(&data[pos..q]);
+            }
+            buf.extend_from_slice(b"\"\"");
+            let mut scan = q + 1;
+            loop {
+                match memchr::memchr(b'"', &data[scan..]) {
+                    Some(rel) => {
+                        let end_q = scan + rel;
+                        if (count_preceding_backslashes(data, end_q) & 1) == 1 {
+                            scan = end_q + 1;
+                            continue;
+                        }
+                        pos = end_q + 1;
+                        break;
+                    }
+                    None => {
+                        pos = n;
+                        break;
+                    }
+                }
+            }
+            if pos >= n {
+                break;
+            }
+        }
+    }
+    match out {
+        Some(buf) => std::borrow::Cow::Owned(buf),
+        None => std::borrow::Cow::Borrowed(data),
+    }
+}
+
+#[inline]
 pub fn parse_orient_code_b(ob: &[u8]) -> u8 {
     if ob.is_empty() {
         return 0;

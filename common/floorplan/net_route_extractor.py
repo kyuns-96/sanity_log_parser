@@ -62,9 +62,11 @@ from .routing_extractor import (
     _NETS_START_B_RE,
     _TRACKS_B_RE,
     _UNITS_B_RE,
+    _append_def_header_piece_until_nets,
     _compute_effective_pitch_dbu,
     _finalize_routing_pack_from_grids,
     _natural_metal_sort_key,
+    _sanitize_def_header_bytes,
 )
 from .routing_pack import (
     BuiltRoutingPack,
@@ -92,48 +94,11 @@ _VIA_RECT_LAYER_RE = re.compile(
     rb"\+\s*(?:RECT|POLYGON)\s+([A-Za-z0-9_./\\-]+)\b",
     re.IGNORECASE,
 )
-_SKIP_SEC_START_RE = re.compile(rb"(?im)^[ \t]*(COMPONENTS|SPECIALNETS)\b")
-_SKIP_SEC_END_RE = re.compile(rb"(?im)^[ \t]*END[ \t]+(COMPONENTS|SPECIALNETS)\b")
 _GZ_NETS_BLOCK_BYTES = 4 * 1024 * 1024
 
 
 def _unescape_def_name(raw: bytes) -> str:
     return raw.replace(b"\\", b"").decode("utf-8", "replace").strip()
-
-
-def _append_header_piece(
-    piece: bytes,
-    header_parts: list[bytes],
-    header_len: int,
-    header_cap: int,
-    skip_tag: bytes | None,
-) -> tuple[int, bytes | None]:
-    """Append DEF header bytes while skipping bulky `COMPONENTS`/`SPECIALNETS` sections."""
-    pos = 0
-    n = len(piece)
-    while pos < n:
-        if skip_tag is not None:
-            m_end = _SKIP_SEC_END_RE.search(piece, pos)
-            if not m_end:
-                return header_len, skip_tag
-            if m_end.group(1).upper() == skip_tag:
-                skip_tag = None
-            pos = m_end.end()
-            continue
-        m_start = _SKIP_SEC_START_RE.search(piece, pos)
-        end_pos = m_start.start() if m_start else n
-        if end_pos > pos and header_len < header_cap:
-            seg = piece[pos:end_pos]
-            rem = header_cap - header_len
-            if len(seg) > rem:
-                seg = seg[:rem]
-            header_parts.append(seg)
-            header_len += len(seg)
-        if m_start is None:
-            break
-        skip_tag = m_start.group(1).upper()
-        pos = m_start.end()
-    return header_len, skip_tag
 
 
 def _parse_def_header_bytes(
@@ -147,6 +112,7 @@ def _parse_def_header_bytes(
     dict[str, tuple[str, str]],
 ]:
     """Parse DBU, `TRACKS`, `NONDEFAULTRULES`, and `VIAS` from pre-extracted DEF header bytes."""
+    hb = _sanitize_def_header_bytes(hb)
     dbu = default_dbu
     raw_tracks_h: dict[str, list[tuple[float, int, float]]] = {}
     raw_tracks_v: dict[str, list[tuple[float, int, float]]] = {}
@@ -258,6 +224,7 @@ def _parse_def_header_full(
     header_cap = 64 * 1024 * 1024
     header_len = 0
     skip_tag: bytes | None = None
+    skip_in_quote = False
 
     is_gz = def_path.name.lower().endswith(".gz")
     nets_start: int | None = None
@@ -273,18 +240,16 @@ def _parse_def_header_full(
             else:
                 tail = work
                 continue
-            m_ns = _NETS_START_B_RE.search(lines_blk)
-            if m_ns:
-                header_len, skip_tag = _append_header_piece(
-                    lines_blk[: m_ns.start()], header_parts, header_len, header_cap, skip_tag
-                )
+            header_len, skip_tag, skip_in_quote, nets_rel = _append_def_header_piece_until_nets(
+                lines_blk, header_parts, header_len, header_cap, skip_tag, skip_in_quote
+            )
+            if nets_rel is not None:
                 tail = b""
                 break
-            header_len, skip_tag = _append_header_piece(lines_blk, header_parts, header_len, header_cap, skip_tag)
         if tail:
-            m_ns = _NETS_START_B_RE.search(tail)
-            pre = tail[: m_ns.start()] if m_ns else tail
-            header_len, skip_tag = _append_header_piece(pre, header_parts, header_len, header_cap, skip_tag)
+            header_len, skip_tag, skip_in_quote, _ = _append_def_header_piece_until_nets(
+                tail, header_parts, header_len, header_cap, skip_tag, skip_in_quote
+            )
     else:
         tail = b""
         block_off = 0
@@ -293,14 +258,11 @@ def _parse_def_header_full(
                 chunk = f.read(ROUTING_CHUNK_BYTES)
                 if not chunk:
                     if tail:
-                        m_ns = _NETS_START_B_RE.search(tail)
-                        if m_ns:
-                            header_len, skip_tag = _append_header_piece(
-                                tail[: m_ns.start()], header_parts, header_len, header_cap, skip_tag
-                            )
-                            nets_start = block_off + m_ns.end()
-                        else:
-                            header_len, skip_tag = _append_header_piece(tail, header_parts, header_len, header_cap, skip_tag)
+                        header_len, skip_tag, skip_in_quote, nets_rel = _append_def_header_piece_until_nets(
+                            tail, header_parts, header_len, header_cap, skip_tag, skip_in_quote
+                        )
+                        if nets_rel is not None:
+                            nets_start = block_off + nets_rel
                     break
                 work = tail + chunk
                 last_nl = work.rfind(b"\n")
@@ -310,14 +272,12 @@ def _parse_def_header_full(
                 else:
                     tail = work
                     continue
-                m_ns = _NETS_START_B_RE.search(lines_blk)
-                if m_ns:
-                    header_len, skip_tag = _append_header_piece(
-                        lines_blk[: m_ns.start()], header_parts, header_len, header_cap, skip_tag
-                    )
-                    nets_start = block_off + m_ns.end()
+                header_len, skip_tag, skip_in_quote, nets_rel = _append_def_header_piece_until_nets(
+                    lines_blk, header_parts, header_len, header_cap, skip_tag, skip_in_quote
+                )
+                if nets_rel is not None:
+                    nets_start = block_off + nets_rel
                     break
-                header_len, skip_tag = _append_header_piece(lines_blk, header_parts, header_len, header_cap, skip_tag)
                 block_off += len(lines_blk)
 
     dbu, tracks_h, tracks_v, ndr_widths_um, via_layer_pairs = _parse_def_header_bytes(

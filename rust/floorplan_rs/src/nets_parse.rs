@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::util::{
     build_pool, eq_ignore_ascii_case, hilbert_16, parse_i64_ascii, round5,
-    split_mmap_semicolon_ranges, trim_ascii, unescape_def_name_str,
+    split_mmap_semicolon_ranges, strip_def_comments_and_quotes, trim_ascii, unescape_def_name_str,
 };
 
 pub const SPATIAL_GLOBAL_BUCKET: u16 = 256;
@@ -1140,6 +1140,8 @@ impl<'c> WorkerAcc<'c> {
     }
 
     fn process_block(&mut self, block: &[u8], seq_id: i64) {
+        let cleaned_block = strip_def_comments_and_quotes(block);
+        let block = cleaned_block.as_ref();
         let mut toks: Vec<&[u8]> = Vec::with_capacity(256);
         let mut stmt_idx: i64 = 0;
         let mut pos = 0usize;

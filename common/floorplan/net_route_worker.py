@@ -20,7 +20,12 @@ from .net_route_pack import (
     _hilbert_16,
     _merge_collinear_1d,
 )
-from .routing_extractor import _END_NETS_B_RE, _NETS_START_B_RE, _natural_metal_sort_key
+from .routing_extractor import (
+    _END_NETS_B_RE,
+    _NETS_START_B_RE,
+    _natural_metal_sort_key,
+    _strip_def_comments_and_quotes,
+)
 
 _FIRST_ROUTE_CLAUSE_RE = re.compile(rb"\+\s*(?:ROUTED|FIXED|COVER)\s+", re.IGNORECASE)
 _NET_USE_RE = re.compile(rb"\+\s*USE\s+([A-Za-z0-9_]+)", re.IGNORECASE)
@@ -640,6 +645,9 @@ class _NetRouteWorkerAccumulator:
         get_via = self._get_via_id
         ndr_b_cache = self.ndr_b_cache
         clock_stmts = self.clock_stmts
+
+        if b'"' in block or b"#" in block:
+            block = _strip_def_comments_and_quotes(block)
 
         for stmt_idx, stmt in enumerate(block.split(b";")):
             s = stmt.strip()

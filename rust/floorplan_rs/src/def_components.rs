@@ -76,6 +76,27 @@ fn is_end_section_line(line: &[u8], kw: &[u8]) -> bool {
     rest.len() == kw.len() || rest[kw.len()].is_ascii_whitespace() || rest[kw.len()] == b';'
 }
 
+/// Track double-quoted string state across lines inside `PROPERTYDEFINITIONS`/`BEGINEXT`.
+fn advance_def_quote_state(line: &[u8], mut in_quote: bool) -> bool {
+    let mut i = 0usize;
+    let n = line.len();
+    while i < n {
+        let b = line[i];
+        if !in_quote && b == b'#' && (i == 0 || line[i - 1].is_ascii_whitespace()) {
+            break;
+        }
+        if b == b'\\' && i + 1 < n {
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            in_quote = !in_quote;
+        }
+        i += 1;
+    }
+    in_quote
+}
+
 fn match_top_keyword(line: &[u8]) -> Option<&'static [u8]> {
     if line.is_empty() || !line[0].is_ascii_alphabetic() {
         return None;
@@ -177,12 +198,14 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
         let mut blockages_bytes: Vec<u8> = Vec::new();
         let mut groups_bytes: Vec<u8> = Vec::new();
         let mut scanchains_bytes: Vec<u8> = Vec::new();
-        let mut header_end: usize = n.min(8 * 1024 * 1024);
+        let mut header_limit: usize = n;
+        let mut skip_hdr_ranges: Vec<(usize, usize)> = Vec::new();
         let mut extra_hdr_bytes: Vec<u8> = Vec::new();
         let mut saw_first_big = false;
 
         let mut active_sec: Option<&'static [u8]> = None;
         let mut active_sec_upper = false;
+        let mut sec_in_quote = false;
         let mut sec_kw_start: usize = 0;
         let mut sec_body_start: usize = 0;
         let mut pos = 0usize;
@@ -232,6 +255,18 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
             let line = trim_ascii(line_raw);
 
             if let Some(sec) = active_sec {
+                if matches!(sec, b"PROPERTYDEFINITIONS" | b"BEGINEXT") {
+                    if !sec_in_quote && is_end_section_line(line, sec) {
+                        skip_hdr_ranges.push((sec_kw_start, next_pos));
+                        active_sec = None;
+                        active_sec_upper = false;
+                        sec_in_quote = false;
+                    } else {
+                        sec_in_quote = advance_def_quote_state(line, sec_in_quote);
+                    }
+                    pos = next_pos;
+                    continue;
+                }
                 if is_end_section_line(line, sec) {
                     let body_end = pos;
                     match sec {
@@ -360,14 +395,16 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                     b"PROPERTYDEFINITIONS" | b"BEGINEXT" => {
                         active_sec = Some(kw);
                         active_sec_upper = false;
+                        sec_kw_start = pos;
                         sec_body_start = next_pos;
+                        sec_in_quote = advance_def_quote_state(line, false);
                         pos = next_pos;
                         continue;
                     }
                     _ => {
                         if !saw_first_big && matches!(kw, b"COMPONENTS" | b"NETS") {
                             saw_first_big = true;
-                            header_end = pos.min(8 * 1024 * 1024);
+                            header_limit = pos;
                         }
                         let semi = memchr::memchr(b';', &data[pos..n])
                             .map(|r| pos + r)
@@ -384,7 +421,29 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
             pos = next_pos;
         }
 
-        let mut header_bytes = data[..header_end].to_vec();
+        if matches!(active_sec, Some(b"PROPERTYDEFINITIONS" | b"BEGINEXT")) {
+            skip_hdr_ranges.push((sec_kw_start, n));
+        }
+
+        let hdr_cap: usize = 8 * 1024 * 1024;
+        let mut header_bytes: Vec<u8> = Vec::with_capacity(header_limit.min(hdr_cap));
+        let mut cur_h = 0usize;
+        for &(sk_s, sk_e) in &skip_hdr_ranges {
+            if sk_s >= header_limit || header_bytes.len() >= hdr_cap {
+                break;
+            }
+            if sk_s > cur_h {
+                let take = (sk_s - cur_h).min(hdr_cap - header_bytes.len());
+                header_bytes.extend_from_slice(&data[cur_h..cur_h + take]);
+            }
+            if sk_e > cur_h {
+                cur_h = sk_e.min(header_limit);
+            }
+        }
+        if cur_h < header_limit && header_bytes.len() < hdr_cap {
+            let take = (header_limit - cur_h).min(hdr_cap - header_bytes.len());
+            header_bytes.extend_from_slice(&data[cur_h..cur_h + take]);
+        }
         if !extra_hdr_bytes.is_empty() {
             header_bytes.extend_from_slice(&extra_hdr_bytes);
         }
@@ -440,6 +499,7 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
         let mut header_bytes: Vec<u8> = Vec::new();
         let mut saw_first_big = false;
         let mut active_sec: Option<&'static [u8]> = None;
+        let mut sec_in_quote = false;
 
         let mut buf: Vec<u8> = Vec::with_capacity(4 * 1024 * 1024);
         let mut tmp = vec![0u8; 2 * 1024 * 1024];
@@ -485,8 +545,17 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                 }
 
                 if let Some(sec) = active_sec {
+                    if matches!(sec, b"PROPERTYDEFINITIONS" | b"BEGINEXT") {
+                        if !sec_in_quote && is_end_section_line(line, sec) {
+                            active_sec = None;
+                            sec_in_quote = false;
+                        } else {
+                            sec_in_quote = advance_def_quote_state(line, sec_in_quote);
+                        }
+                        continue;
+                    }
                     if is_end_section_line(line, sec) {
-                        if matches!(sec, b"VIAS" | b"NONDEFAULTRULES") && saw_first_big && header_bytes.len() < 32 * 1024 * 1024 {
+                        if matches!(sec, b"VIAS" | b"NONDEFAULTRULES") && header_bytes.len() < 32 * 1024 * 1024 {
                             header_bytes.extend_from_slice(line_raw);
                             header_bytes.push(b'\n');
                         }
@@ -527,16 +596,16 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                     continue;
                 }
 
-                if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
-                    header_bytes.extend_from_slice(line_raw);
-                    header_bytes.push(b'\n');
-                }
                 if line.is_empty() || line[0] == b'#' {
                     continue;
                 }
                 if let Some(kw) = match_top_keyword(line) {
                     match kw {
                         b"DESIGN" => {
+                            if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
+                                header_bytes.extend_from_slice(line_raw);
+                                header_bytes.push(b'\n');
+                            }
                             let toks: Vec<&[u8]> = line
                                 .split(|&b| b.is_ascii_whitespace() || b == b';')
                                 .filter(|t| !t.is_empty())
@@ -546,6 +615,10 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                             }
                         }
                         b"UNITS" => {
+                            if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
+                                header_bytes.extend_from_slice(line_raw);
+                                header_bytes.push(b'\n');
+                            }
                             let toks: Vec<&[u8]> = line
                                 .split(|&b| b.is_ascii_whitespace() || b == b';')
                                 .filter(|t| !t.is_empty())
@@ -562,6 +635,10 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                             }
                         }
                         b"DIEAREA" => {
+                            if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
+                                header_bytes.extend_from_slice(line_raw);
+                                header_bytes.push(b'\n');
+                            }
                             if memchr::memchr(b';', line).is_some() {
                                 let pts = parse_die_pts_from_stmt(line);
                                 if pts.len() >= 2 {
@@ -574,11 +651,15 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                                 in_die = true;
                             }
                         }
+                        b"PROPERTYDEFINITIONS" | b"BEGINEXT" => {
+                            sec_in_quote = advance_def_quote_state(line, false);
+                            active_sec = Some(kw);
+                        }
                         _ => {
                             if !saw_first_big && matches!(kw, b"COMPONENTS" | b"NETS") {
                                 saw_first_big = true;
                             }
-                            if matches!(kw, b"VIAS" | b"NONDEFAULTRULES") && saw_first_big && header_bytes.len() < 32 * 1024 * 1024 {
+                            if matches!(kw, b"VIAS" | b"NONDEFAULTRULES") && header_bytes.len() < 32 * 1024 * 1024 {
                                 header_bytes.push(b'\n');
                                 header_bytes.extend_from_slice(line_raw);
                                 header_bytes.push(b'\n');
@@ -586,6 +667,9 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                             active_sec = Some(kw);
                         }
                     }
+                } else if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
+                    header_bytes.extend_from_slice(line_raw);
+                    header_bytes.push(b'\n');
                 }
             }
             if cursor > 0 {
