@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowRight, Boxes, Check, CheckCircle2, ChevronRight, Clock3, Crown, FolderPlus, KeyRound, Link2, Pencil, Pin, Plus, RefreshCw, ShieldCheck, Star, Trash2 } from 'lucide-react'
-import { isExplicitTopBlock, isProjectTopBlock, useAtlas } from './atlasContext'
+import { isExplicitTopBlock, isProjectTopBlock, sortProjectBlocks, useAtlas } from './atlasContext'
 import type { AtlasBlock, AtlasProject, AtlasVersion, UnboundArea } from './atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
@@ -217,6 +217,10 @@ export default function AtlasHome() {
   const isSelectedExplicitTop = isExplicitTopBlock(atlas.project, atlas.block)
   const canSetTopBlock = Boolean(atlas.project && atlas.block && (canWrite || catalog?.can_manage_catalog))
   const selectedProjectStatus = atlas.project?.status === 'completed' ? 'completed' : 'active'
+  const sortedProjectBlocks = useMemo(
+    () => sortProjectBlocks(atlas.project),
+    [atlas.project],
+  )
 
   async function updateTopBlock(nextTopBlockId: string | null) {
     if (!atlas.project) return
@@ -518,7 +522,7 @@ export default function AtlasHome() {
             </div>
           )}
         </header>
-        {!atlas.project ? <p className="atlas-picker-empty">프로젝트를 선택하면 블록이 표시됩니다.</p> : !atlas.project.blocks.length ? <p className="atlas-picker-empty">등록된 블록이 없습니다.</p> : <ul>{atlas.project.blocks.map(block => { const porText = blockPorLabel(block); const isTop = isProjectTopBlock(atlas.project, block); const isExpTop = isExplicitTopBlock(atlas.project, block); return <li key={block.id}><button type="button" className="atlas-picker-item" aria-pressed={atlas.block?.id === block.id} onClick={() => select({ projectId: atlas.project!.id, blockId: block.id, versionId: '' })}>
+        {!atlas.project ? <p className="atlas-picker-empty">프로젝트를 선택하면 블록이 표시됩니다.</p> : !sortedProjectBlocks.length ? <p className="atlas-picker-empty">등록된 블록이 없습니다.</p> : <ul>{sortedProjectBlocks.map(block => { const porText = blockPorLabel(block); const isTop = isProjectTopBlock(atlas.project, block); const isExpTop = isExplicitTopBlock(atlas.project, block); return <li key={block.id}><button type="button" className="atlas-picker-item" aria-pressed={atlas.block?.id === block.id} onClick={() => select({ projectId: atlas.project!.id, blockId: block.id, versionId: '' })}>
           <span className="atlas-picker-text"><strong>{block.name}</strong><small className="atlas-picker-meta" title={porText ? `PoR: ${porText}` : undefined}><span>{porText ? `PoR: ${porText}` : 'PoR 미지정'}</span><span>· 버전 {block.versions.length}</span></small></span>{isTop && <em className="is-por" title={isExpTop ? '별도 지정된 TOP 블록' : '프로젝트명 일치 TOP 블록'}>TOP</em>}<ChevronRight size={16} />
         </button></li> })}</ul>}
       </div>
@@ -534,7 +538,7 @@ export default function AtlasHome() {
         key={atlas.project.id}
         projectId={atlas.project.id}
         projectName={atlas.project.name}
-        blocks={atlas.project.blocks}
+        blocks={sortedProjectBlocks}
         areaEnabled={Boolean(catalog?.area_enabled)}
         onOpenInventory={() => open('/?page=versions')}
         onSelectBlock={blockId => select({ projectId: atlas.project!.id, blockId, versionId: '' })}
