@@ -40,6 +40,7 @@ from common.binary_codec import (
     decode_front_coded,
     decompress_zlib_or_lzma_bounded,
     encode_front_coded,
+    get_rust_accel_optional as get_rust_accel,
     read_bytes,
     read_uvar,
     write_bytes,
@@ -422,13 +423,26 @@ def _encode_source_part_records(
     prev_byte = 0
     exec_id = unit_key = file_id = ""
     start_idx = 0
+    derived_ids: list[str] | None = None
     if record_id_seed is not None:
         exec_id, unit_key, file_id, start_idx = record_id_seed
+        rs = get_rust_accel()
+        if (
+            rs is not None
+            and hasattr(rs, "derive_sanity_record_ids_range_rs")
+            and n >= 16
+            and isinstance(exec_id, str)
+            and isinstance(unit_key, str)
+            and isinstance(file_id, str)
+        ):
+            derived_ids = rs.derive_sanity_record_ids_range_rs(exec_id, unit_key, file_id, start_idx, n, 0)
 
     for i, rec in enumerate(records):
         fl = 0
         rid = rec["id"]
-        if record_id_seed is not None and rid == "r-" + _digest([exec_id, unit_key, file_id, start_idx + i]):
+        if record_id_seed is not None and rid == (
+            derived_ids[i] if derived_ids is not None else "r-" + _digest([exec_id, unit_key, file_id, start_idx + i])
+        ):
             fl |= 1 << 0
         else:
             _w_str(lit_ids, rid)
@@ -586,10 +600,26 @@ def _decode_source_part_records(body: bytes) -> dict[str, Any]:
     prev_byte = 0
     records: list[dict[str, Any]] = []
 
+    derived_ids: list[str] | None = None
+    if seed is not None and n >= 16:
+        rs = get_rust_accel()
+        if (
+            rs is not None
+            and hasattr(rs, "derive_sanity_record_ids_range_rs")
+            and isinstance(exec_id, str)
+            and isinstance(unit_key, str)
+            and isinstance(file_id, str)
+        ):
+            derived_ids = rs.derive_sanity_record_ids_range_rs(exec_id, unit_key, file_id, start_idx, n, 0)
+
     for i in range(n):
         fl = flags_col[i]
         if fl & (1 << 0):
-            rid = "r-" + _digest([exec_id, unit_key, file_id, start_idx + i])
+            rid = (
+                derived_ids[i]
+                if derived_ids is not None
+                else "r-" + _digest([exec_id, unit_key, file_id, start_idx + i])
+            )
         else:
             rid, id_p = _r_str(id_v, id_p)
         if fl & (1 << 1):
@@ -897,13 +927,32 @@ def _encode_evidence_page(value: dict[str, Any], raw_len: int, *, run_id: str | 
     }
     prev_line = 0
     prev_byte = 0
+    derived_ids: list[str] | None = None
+    if run_id is not None and n >= 16:
+        rs = get_rust_accel()
+        if (
+            rs is not None
+            and hasattr(rs, "derive_sanity_record_ids_range_rs")
+            and isinstance(run_id, str)
+            and isinstance(unit_id, str)
+            and isinstance(file_id, str)
+        ):
+            derived_ids = rs.derive_sanity_record_ids_range_rs(run_id, unit_id, file_id, first_idx, n, 0)
 
     for i, item in enumerate(items):
         p = item["payload"]
         fl = 0
         rec_idx = first_idx + i
-        if run_id is not None and p["record_id"] == "r-" + _digest([run_id, p["review_unit_id"], p["file_id"], rec_idx]):
-            fl |= 1 << 0
+        if run_id is not None:
+            expected_rid = (
+                derived_ids[i]
+                if (derived_ids is not None and p["review_unit_id"] == unit_id and p["file_id"] == file_id)
+                else "r-" + _digest([run_id, p["review_unit_id"], p["file_id"], rec_idx])
+            )
+            if p["record_id"] == expected_rid:
+                fl |= 1 << 0
+            else:
+                _w_str(lit_ids, p["record_id"])
         else:
             _w_str(lit_ids, p["record_id"])
 
@@ -1054,6 +1103,17 @@ def _decode_evidence_page(body: bytes) -> dict[str, Any]:
     prev_line = 0
     prev_byte = 0
     records: list[dict[str, Any]] = []
+    derived_ids: list[str] | None = None
+    if run_id is not None and n >= 16:
+        rs = get_rust_accel()
+        if (
+            rs is not None
+            and hasattr(rs, "derive_sanity_record_ids_range_rs")
+            and isinstance(run_id, str)
+            and isinstance(unit_id, str)
+            and isinstance(file_id, str)
+        ):
+            derived_ids = rs.derive_sanity_record_ids_range_rs(run_id, unit_id, file_id, first_idx, n, 0)
 
     for i in range(n):
         fl = flags_col[i]
@@ -1069,7 +1129,10 @@ def _decode_evidence_page(body: bytes) -> dict[str, Any]:
         if fl & (1 << 0):
             if run_id is None:
                 raise BinaryPackError("BUNDLE_READ_ERROR", "Missing run_id for derived evidence record_id")
-            rid = "r-" + _digest([run_id, u_id, f_id, r_idx])
+            if derived_ids is not None and u_id == unit_id and f_id == file_id and r_idx == rec_idx:
+                rid = derived_ids[i]
+            else:
+                rid = "r-" + _digest([run_id, u_id, f_id, r_idx])
         else:
             rid, id_p = _r_str(id_v, id_p)
 

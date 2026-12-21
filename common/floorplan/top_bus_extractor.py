@@ -160,17 +160,17 @@ def iter_top_def_nets(
     POWER/GROUND/ANALOG nets and routing geometry are skipped. Escapes (`\\`) are removed from names.
     """
     rs_mod = get_rust_accel()
+    is_gz = def_path.name.lower().endswith(".gz")
     if (
         rs_mod is not None
         and iter_chunks_fn is None
-        and not def_path.name.lower().endswith(".gz")
         and hasattr(rs_mod, "scan_top_def_nets_rs")
     ):
         ranges = list(net_ranges) if net_ranges is not None else []
-        if not ranges and hasattr(rs_mod, "index_def_sections_rs"):
+        if not ranges and not is_gz and hasattr(rs_mod, "index_def_sections_rs"):
             idx = rs_mod.index_def_sections_rs(str(def_path))
             ranges = list(idx.get("net_ranges") or ())
-        if ranges:
+        if ranges or is_gz:
             eff_workers = min(workers or (os.cpu_count() or 4), 16)
             rows = rs_mod.scan_top_def_nets_rs(str(def_path), ranges, eff_workers)
             for net_name, conns in rows:

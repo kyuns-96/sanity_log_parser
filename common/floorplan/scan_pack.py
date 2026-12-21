@@ -610,7 +610,7 @@ def build_scan_pack_artifacts(
     )
 
     idx_json = json.dumps(index_obj.model_dump(mode="json"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_comp = zlib.compress(idx_json, level=6)
+    idx_comp = compress_zlib_deterministic(idx_json, 6)
     idx_framed = pack_scan_frame(SCAN_ARTIFACT_TYPE_INDEX, idx_comp)
     if len(idx_framed) > MAX_SCAN_PACK_ARTIFACT_BYTES:
         raise DomainError(

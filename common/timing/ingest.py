@@ -639,16 +639,42 @@ def ingest_timing_cas_chunks_batch(
         actor=actor,
     )
     items: list[CasChunkWriteItem] = []
-    for sha_hex, chunk_b in entries:
-        hinfo = unpack_timing_pack_header(chunk_b)
-        items.append(
-            CasChunkWriteItem(
-                sha256_hex=sha_hex,
-                chunk_bytes=chunk_b,
-                codec=1,
-                raw_byte_length=int(hinfo["uncompressed_bytes"]),
+    rs_mod = None
+    try:
+        from common.floorplan._rust_accel import get_rust_accel
+
+        rs_mod = get_rust_accel()
+    except Exception:
+        rs_mod = None
+    if rs_mod is not None and hasattr(rs_mod, "validate_timing_pack_headers_batch_rs") and entries:
+        from common.timing.binary_pack import MAX_DATIM_UNCOMPRESSED
+
+        try:
+            raw_lens = rs_mod.validate_timing_pack_headers_batch_rs(
+                [chunk_b for _, chunk_b in entries], MAX_DATIM_UNCOMPRESSED, 0
             )
-        )
+        except ValueError as exc:
+            raise DomainError(str(exc), code="invalid_timing_pack", status_code=422) from exc
+        for (sha_hex, chunk_b), raw_len in zip(entries, raw_lens):
+            items.append(
+                CasChunkWriteItem(
+                    sha256_hex=sha_hex,
+                    chunk_bytes=chunk_b,
+                    codec=1,
+                    raw_byte_length=int(raw_len),
+                )
+            )
+    else:
+        for sha_hex, chunk_b in entries:
+            hinfo = unpack_timing_pack_header(chunk_b)
+            items.append(
+                CasChunkWriteItem(
+                    sha256_hex=sha_hex,
+                    chunk_bytes=chunk_b,
+                    codec=1,
+                    raw_byte_length=int(hinfo["uncompressed_bytes"]),
+                )
+            )
     with db.connect() as conn:
         res = put_cas_chunks_batch(
             conn,

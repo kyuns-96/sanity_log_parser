@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections import Counter
 import re
 
+from common.binary_codec import get_rust_accel_optional as get_rust_accel
 from common.sanity_common import digest
 from common.sanity_rule_groups import rule_code
 
@@ -156,18 +157,142 @@ def record_pattern_signature(record: dict, report: dict) -> str:
     ])
 
 
-def precluster_records(records: list[dict], report: dict, *, max_samples: int = 3) -> list[dict]:
+def batch_record_signatures(
+    records: list[dict],
+    report: dict,
+    *,
+    include_exact: bool = True,
+    include_pattern: bool = True,
+) -> tuple[list[dict], list[str], list[str]]:
+    """Compute `(parts_list, exact_sigs, pattern_sigs)` for a batch of records in one pass.
+
+    Uses the Rust/Rayon `normalize_and_sign_records_rs` kernel when available, with a
+    100% equivalent pure-Python fallback.
+    """
+    n = len(records)
+    if n == 0:
+        return [], [], []
+
+    # Cache validated `fields["code"]` strings to avoid repeated per-char control checks.
+    code_cache: dict[str, str] = {}
+    obj_keys = ("object", "pin", "port", "clock", "net", "ViolationSource", "Strategy")
+
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "normalize_and_sign_records_rs"):
+        codes: list[str] = []
+        modes: list[str] = []
+        severities: list[str] = []
+        objs: list[str] = []
+        raws_for_obj: list[str] = []
+        msgs: list[str] = []
+        for rec in records:
+            fields = rec.get("fields") or {}
+            raw_code = fields.get("code")
+            if isinstance(raw_code, str) and raw_code in code_cache:
+                code = code_cache[raw_code]
+            else:
+                code = rule_code(rec, report)
+                if isinstance(raw_code, str):
+                    code_cache[raw_code] = code
+            codes.append(code)
+            modes.append(str(fields.get("mode") or fields.get("scenario") or "").strip())
+            severities.append(str(fields.get("severity") or "").strip().upper())
+            found_obj = ""
+            for key in obj_keys:
+                val = fields.get(key)
+                if isinstance(val, str) and val.strip():
+                    found_obj = val.strip()
+                    break
+            objs.append(found_obj)
+            raw_val = rec.get("raw") or ""
+            raws_for_obj.append(raw_val if (not found_obj and isinstance(raw_val, str)) else "")
+            msg_src = fields.get("message") or raw_val
+            msgs.append(msg_src if isinstance(msg_src, str) else str(msg_src))
+
+        res_objs, obj_norms, prefixes, templates, exact_sigs, pattern_sigs = (
+            rs.normalize_and_sign_records_rs(
+                codes,
+                modes,
+                severities,
+                objs,
+                raws_for_obj,
+                msgs,
+                240,
+                include_exact,
+                include_pattern,
+                0,
+            )
+        )
+        parts_list = [
+            {
+                "rule_code": codes[i],
+                "mode": modes[i],
+                "severity": severities[i],
+                "hierarchy_prefix": prefixes[i],
+                "template": templates[i],
+                "object": res_objs[i],
+                "object_normalized": obj_norms[i],
+            }
+            for i in range(n)
+        ]
+        return parts_list, exact_sigs, pattern_sigs
+
+    parts_list = []
+    exact_sigs = []
+    pattern_sigs = []
+    exact_cache: dict[tuple[str, str, str, str], str] = {}
+    pat_cache: dict[tuple[str, str, str, str, str], str] = {}
+    for rec in records:
+        parts = record_signature_parts(rec, report)
+        parts_list.append(parts)
+        if include_exact:
+            ek = (
+                parts["rule_code"],
+                parts["mode"],
+                parts["object"] or parts["template"],
+                parts["template"],
+            )
+            es = exact_cache.get(ek)
+            if es is None:
+                es = digest(list(ek))
+                exact_cache[ek] = es
+            exact_sigs.append(es)
+        if include_pattern:
+            pk = (
+                parts["rule_code"],
+                parts["mode"],
+                parts["severity"],
+                parts["hierarchy_prefix"],
+                parts["template"],
+            )
+            ps = pat_cache.get(pk)
+            if ps is None:
+                ps = digest(list(pk))
+                pat_cache[pk] = ps
+            pattern_sigs.append(ps)
+    return parts_list, exact_sigs, pattern_sigs
+
+
+def precluster_records(
+    records: list[dict],
+    report: dict,
+    *,
+    max_samples: int = 3,
+    _precomputed: tuple[list[dict], list[str], list[str]] | None = None,
+) -> list[dict]:
     """Deterministically compress records into pattern buckets sorted by (rule_code, mode, count desc)."""
+    if not records:
+        return []
+    if _precomputed is not None and len(_precomputed[0]) == len(records) and len(_precomputed[2]) == len(records):
+        parts_list, _, pattern_sigs = _precomputed
+    else:
+        parts_list, _, pattern_sigs = batch_record_signatures(
+            records, report, include_exact=False, include_pattern=True
+        )
     buckets: dict[str, dict] = {}
     for index, record in enumerate(records):
-        parts = record_signature_parts(record, report)
-        sig = digest([
-            parts["rule_code"],
-            parts["mode"],
-            parts["severity"],
-            parts["hierarchy_prefix"],
-            parts["template"],
-        ])
+        parts = parts_list[index]
+        sig = pattern_sigs[index]
         bucket = buckets.get(sig)
         if bucket is None:
             bucket = {

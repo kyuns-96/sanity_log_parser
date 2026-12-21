@@ -324,7 +324,9 @@ def read_layered_hierarchy(upload: dict[str, Any], maximum: int, *, base_upload:
         raise DomainError("Area base upload is required to read a power-layer upload.", code="stored_upload_mismatch")
     metadata = UploadMetadata.model_validate(upload["input_contract"]["metadata"])
     base_meta = UploadMetadata.model_validate(base_upload["input_contract"]["metadata"])
-    original, _ = _unpack(bytes(upload["csv_gzip"]), maximum, base_data=bytes(base_upload["csv_gzip"]))
+    # Unpack Area base once and reuse both for DAAP1 Mode 2 power-layer decode and base hierarchy projection
+    base_original, _ = _unpack(bytes(base_upload["csv_gzip"]), maximum)
+    original, _ = _unpack(bytes(upload["csv_gzip"]), maximum, base_data=base_original)
     if len(original) != upload["original_byte_length"] or sha256(original).digest() != bytes(upload["original_sha256"]):
         raise DomainError("Stored upload no longer matches validated snapshot", code="stored_upload_mismatch")
     power_rows, _, _, _, _, _ = _read_power_only_rows(original, metadata, validate_identities=False)
@@ -333,6 +335,7 @@ def read_layered_hierarchy(upload: dict[str, Any], maximum: int, *, base_upload:
         original_sha256=bytes(base_upload["original_sha256"]),
         original_byte_length=base_upload["original_byte_length"],
         row_count=base_upload["row_count"],
+        pre_unpacked_original=base_original,
     )
     merged = []
     for item in base_items:
@@ -353,12 +356,13 @@ def read_layered_observations(
         return read_observations(upload, metadata, maximum)
     if base_upload is None:
         raise DomainError("Area base upload is required to read a power-layer upload.", code="stored_upload_mismatch")
-    original, _ = _unpack(bytes(upload["csv_gzip"]), maximum, base_data=bytes(base_upload["csv_gzip"]))
+    base_original, _ = _unpack(bytes(base_upload["csv_gzip"]), maximum)
+    original, _ = _unpack(bytes(upload["csv_gzip"]), maximum, base_data=base_original)
     if len(original) != upload["original_byte_length"] or sha256(original).digest() != bytes(upload["original_sha256"]):
         raise DomainError("Stored upload no longer matches validated snapshot", code="stored_upload_mismatch")
     power_rows, raw_power_strings, corner, _, p_hi, p_lo = _read_power_only_rows(original, metadata, validate_identities=False)
     base_meta = UploadMetadata.model_validate(base_upload["input_contract"]["metadata"])
-    base_obs = read_observations(base_upload, base_meta, maximum)
+    base_obs = read_observations(base_upload, base_meta, maximum, pre_unpacked_original=base_original)
     if set(power_rows) != set(base_obs.rows):
         raise DomainError("Stored power layer no longer matches its Area base.", code="stored_upload_mismatch")
 
@@ -372,7 +376,14 @@ def read_layered_observations(
                 if key != "pwr_all_total_mw":
                     base_extra[key] = raw_p[key]
             merged_rows[path] = ObservedRow(
-                {"level": b_row["level"], "total_area": b_row["total_area"], "pwr_all_total_mw": p_row["pwr_all_total_mw"]},
+                {
+                    "level": b_row["level"],
+                    "total_area": b_row["total_area"],
+                    "logic_area": b_row["logic_area"],
+                    "sram_area": b_row["sram_area"],
+                    "io_area": b_row["io_area"],
+                    "pwr_all_total_mw": p_row["pwr_all_total_mw"],
+                },
                 _EXTRA_SEPARATOR.join(base_extra.get(key, "") for key in OBSERVED_EXTRA),
             )
         else:

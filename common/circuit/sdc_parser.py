@@ -887,7 +887,7 @@ def build_sdc_pack(
         summary=summary,
         parts=part_refs,
     )
-    index_frame = pack_sdc_frame(SDC_ARTIFACT_TYPE_INDEX, zlib.compress(index.model_dump_json().encode("utf-8"), level=6))
+    index_frame = pack_sdc_frame(SDC_ARTIFACT_TYPE_INDEX, compress_zlib_deterministic(index.model_dump_json().encode("utf-8"), 6))
     return index_frame, part_frames, index
 
 
@@ -933,6 +933,25 @@ class MatchedSdcBadge:
     line_ref: str = ""
 
 
+def _build_target_lookup(
+    items: list[Any],
+    get_targets: Any,
+) -> tuple[dict[str, list[tuple[int, Any]]], list[tuple[int, re.Pattern[str], Any]]]:
+    """Partition SDC target patterns into O(1) literal dict + precompiled wildcard regex list."""
+    exact: dict[str, list[tuple[int, Any]]] = {}
+    wild: list[tuple[int, re.Pattern[str], Any]] = []
+    for idx, item in enumerate(items):
+        for ref in get_targets(item):
+            p = ref.pattern.strip().lstrip("/")
+            if not p:
+                continue
+            if "*" in p or "?" in p or "[" in p:
+                wild.append((idx, re.compile(fnmatch.translate(p)), item))
+            else:
+                exact.setdefault(p, []).append((idx, item))
+    return exact, wild
+
+
 class SdcIndex:
     """Fast query wrapper over `SdcData` for cone annotation and AI inspection."""
 
@@ -940,42 +959,68 @@ class SdcIndex:
         self.data = data
         self._clocks_by_name: dict[str, SdcClock] = {c.name: c for c in data.clocks}
         self._gen_clocks_by_name: dict[str, SdcGeneratedClock] = {g.name: g for g in data.generated_clocks}
+        self._ca_exact, self._ca_wild = _build_target_lookup(data.case_analyses, lambda x: x.targets)
+        self._clk_exact, self._clk_wild = _build_target_lookup(data.clocks, lambda x: x.targets)
+        self._gclk_exact, self._gclk_wild = _build_target_lookup(data.generated_clocks, lambda x: x.targets)
+        self._dt_exact, self._dt_wild = _build_target_lookup(data.disable_timings, lambda x: x.targets)
+        self._io_exact, self._io_wild = _build_target_lookup(data.io_delays, lambda x: x.targets)
+
+    @staticmethod
+    def _query_lookup(
+        target_name: str,
+        exact: dict[str, list[tuple[int, Any]]],
+        wild: list[tuple[int, re.Pattern[str], Any]],
+    ) -> list[Any]:
+        c = target_name.strip().lstrip("/")
+        if not c:
+            return []
+        hits: dict[int, Any] = {}
+        for idx, item in exact.get(c, ()):
+            if idx not in hits:
+                hits[idx] = item
+        for idx, rx, item in wild:
+            if idx not in hits and rx.match(c) is not None:
+                hits[idx] = item
+        if not hits:
+            return []
+        return [hits[k] for k in sorted(hits)]
 
     def case_value_for(self, target_name: str) -> tuple[int | None, SdcCaseAnalysis | None]:
         """Return `(0|1|None, SdcCaseAnalysis)` if `set_case_analysis` matches `target_name`."""
-        for ca in self.data.case_analyses:
-            for ref in ca.targets:
-                if _match_sdc_pattern(ref.pattern, target_name):
-                    if ca.value == "0":
-                        return 0, ca
-                    if ca.value == "1":
-                        return 1, ca
-                    return None, ca
-        return None, None
+        matches = self._query_lookup(target_name, self._ca_exact, self._ca_wild)
+        if not matches:
+            return None, None
+        ca = matches[0]
+        if ca.value == "0":
+            return 0, ca
+        if ca.value == "1":
+            return 1, ca
+        return None, ca
 
     def clocks_defined_on(self, target_name: str) -> list[SdcClock]:
-        out: list[SdcClock] = []
-        for clk in self.data.clocks:
-            if any(_match_sdc_pattern(ref.pattern, target_name) for ref in clk.targets):
-                out.append(clk)
-        return out
+        return self._query_lookup(target_name, self._clk_exact, self._clk_wild)
 
     def generated_clocks_defined_on(self, target_name: str) -> list[SdcGeneratedClock]:
-        out: list[SdcGeneratedClock] = []
-        for gclk in self.data.generated_clocks:
-            if any(_match_sdc_pattern(ref.pattern, target_name) for ref in gclk.targets):
-                out.append(gclk)
-        return out
+        return self._query_lookup(target_name, self._gclk_exact, self._gclk_wild)
 
     def disable_timings_on(self, inst_name: str, pin_name: str | None = None) -> list[SdcDisableTiming]:
-        full_pin = f"{inst_name}/{pin_name}" if pin_name else inst_name
-        out: list[SdcDisableTiming] = []
-        for dt in self.data.disable_timings:
-            for ref in dt.targets:
-                if _match_sdc_pattern(ref.pattern, inst_name) or _match_sdc_pattern(ref.pattern, full_pin):
-                    out.append(dt)
-                    break
-        return out
+        c1 = inst_name.strip().lstrip("/")
+        c2 = f"{inst_name}/{pin_name}".strip().lstrip("/") if pin_name else ""
+        if not c1 and not c2:
+            return []
+        hits: dict[int, SdcDisableTiming] = {}
+        for cand in (c1, c2):
+            if not cand:
+                continue
+            for idx, dt in self._dt_exact.get(cand, ()):
+                if idx not in hits:
+                    hits[idx] = dt
+        for idx, rx, dt in self._dt_wild:
+            if idx in hits:
+                continue
+            if (c1 and rx.match(c1) is not None) or (c2 and rx.match(c2) is not None):
+                hits[idx] = dt
+        return [hits[k] for k in sorted(hits)]
 
     def exceptions_touching(self, candidates: list[str], clock_names: list[str] | None = None) -> list[SdcException]:
         cands = [c for c in candidates if c]

@@ -477,3 +477,248 @@ pub fn encode_front_coded_uvar_rs<'py>(
     });
     Ok(PyBytes::new(py, &encoded).unbind())
 }
+
+/// Symmetric fast Rust front-coded UTF-8 string column decoder for `DAAP1` / `DASAN1` / `common/binary_codec.py`.
+#[pyfunction]
+#[pyo3(signature = (data, count))]
+pub fn decode_front_coded_uvar_rs(
+    py: Python<'_>,
+    data: &[u8],
+    count: usize,
+) -> PyResult<Vec<String>> {
+    let owned = data.to_vec();
+    let res = py.allow_threads(|| -> Result<Vec<String>, String> {
+        let mut out: Vec<String> = Vec::with_capacity(count);
+        let mut pos = 0usize;
+        let len = owned.len();
+        let mut prev: Vec<u8> = Vec::with_capacity(128);
+        let read_uv = |buf: &[u8], p: &mut usize| -> Result<usize, String> {
+            let mut val: u64 = 0;
+            let mut shift = 0u32;
+            loop {
+                if *p >= buf.len() {
+                    return Err("Truncated varint in front-coded stream.".to_string());
+                }
+                let b = buf[*p];
+                *p += 1;
+                val |= ((b & 0x7F) as u64) << shift;
+                if (b & 0x80) == 0 {
+                    return Ok(val as usize);
+                }
+                shift += 7;
+                if shift > 63 {
+                    return Err("Varint overflow in front-coded stream.".to_string());
+                }
+            }
+        };
+        for _ in 0..count {
+            let lcp = read_uv(&owned, &mut pos)?;
+            let slen = read_uv(&owned, &mut pos)?;
+            if lcp > prev.len() || pos + slen > len {
+                return Err("Corrupt front-coded string stream.".to_string());
+            }
+            prev.truncate(lcp);
+            prev.extend_from_slice(&owned[pos..pos + slen]);
+            pos += slen;
+            let s = std::str::from_utf8(&prev)
+                .map_err(|e| format!("Invalid UTF-8 in front-coded string: {e}"))?
+                .to_owned();
+            out.push(s);
+        }
+        if pos != len {
+            return Err("Trailing bytes in front-coded string stream.".to_string());
+        }
+        Ok(out)
+    });
+    res.map_err(PyValueError::new_err)
+}
+
+/// Parallel Rust normalization (`u64` DBU length grids -> `u8` 0..255%) + ALL/H/V aggregate builder
+/// for `common/floorplan/routing_extractor.py:_finalize_routing_pack_from_grids`.
+#[pyfunction]
+#[pyo3(signature = (grid_bytes_list, bin_caps, dirs, n_bins, num_threads))]
+pub fn normalize_and_aggregate_routing_grids_rs<'py>(
+    py: Python<'py>,
+    grid_bytes_list: Vec<Py<PyBytes>>,
+    bin_caps: Vec<Option<f64>>,
+    dirs: Vec<u8>,
+    n_bins: usize,
+    num_threads: usize,
+) -> PyResult<(Vec<Py<PyBytes>>, Py<PyBytes>, Py<PyBytes>, Py<PyBytes>)> {
+    let n_layers = grid_bytes_list.len();
+    if bin_caps.len() != n_layers || dirs.len() != n_layers {
+        return Err(PyValueError::new_err("Mismatched layer metadata lengths."));
+    }
+    let expected_bytes = n_bins.checked_mul(8).ok_or_else(|| PyValueError::new_err("n_bins overflow"))?;
+    let owned_grids: Vec<Vec<u8>> = grid_bytes_list
+        .iter()
+        .map(|b| {
+            let sl = b.as_bytes(py);
+            if sl.len() != expected_bytes {
+                Err(PyValueError::new_err(format!(
+                    "Expected {expected_bytes} u64 grid bytes, got {}",
+                    sl.len()
+                )))
+            } else {
+                Ok(sl.to_vec())
+            }
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+
+    let res = py.allow_threads(|| -> Result<(Vec<Vec<u8>>, Vec<u8>, Vec<u8>, Vec<u8>), String> {
+        let eff = if num_threads == 0 {
+            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16)
+        } else {
+            num_threads.clamp(1, 32)
+        };
+        let pool = build_pool(eff)?;
+
+        let read_u64 = |buf: &[u8], idx: usize| -> u64 {
+            let o = idx * 8;
+            u64::from_le_bytes([
+                buf[o],
+                buf[o + 1],
+                buf[o + 2],
+                buf[o + 3],
+                buf[o + 4],
+                buf[o + 5],
+                buf[o + 6],
+                buf[o + 7],
+            ])
+        };
+
+        let metal_u8: Vec<Vec<u8>> = pool.install(|| {
+            (0..n_layers)
+                .into_par_iter()
+                .map(|li| {
+                    let g = &owned_grids[li];
+                    let mut out = vec![0u8; n_bins];
+                    if let Some(cap) = bin_caps[li] {
+                        if cap > 0.0 {
+                            let scale = 100.0 / cap;
+                            for i in 0..n_bins {
+                                let v = read_u64(g, i);
+                                if v != 0 {
+                                    let pct = ((v as f64) * scale + 0.5) as u64;
+                                    out[i] = if pct > 255 {
+                                        255
+                                    } else if pct == 0 {
+                                        1
+                                    } else {
+                                        pct as u8
+                                    };
+                                }
+                            }
+                            return out;
+                        }
+                    }
+                    // Fallback when TRACKS pitch missing: map P99 non-zero bin to 90%
+                    let mut nz: Vec<u64> = Vec::new();
+                    for i in 0..n_bins {
+                        let v = read_u64(g, i);
+                        if v != 0 {
+                            nz.push(v);
+                        }
+                    }
+                    if nz.is_empty() {
+                        return out;
+                    }
+                    let k = ((nz.len() as f64) * 0.99) as usize;
+                    let k_clamped = k.min(nz.len() - 1);
+                    let (_, p99_ref, _) = nz.select_nth_unstable(k_clamped);
+                    let p99 = *p99_ref;
+                    if p99 == 0 {
+                        return out;
+                    }
+                    let scale = 90.0 / (p99 as f64);
+                    for i in 0..n_bins {
+                        let v = read_u64(g, i);
+                        if v != 0 {
+                            let pct = ((v as f64) * scale + 0.5) as u64;
+                            out[i] = if pct > 255 {
+                                255
+                            } else if pct == 0 {
+                                1
+                            } else {
+                                pct as u8
+                            };
+                        }
+                    }
+                    out
+                })
+                .collect()
+        });
+
+        let build_agg = |subset: &[usize]| -> Vec<u8> {
+            let mut out = vec![0u8; n_bins];
+            if subset.is_empty() || n_bins == 0 {
+                return out;
+            }
+            let all_have_cap = subset.iter().all(|&i| bin_caps[i].map_or(false, |c| c > 0.0));
+            if all_have_cap {
+                let total_cap: f64 = subset.iter().map(|&i| bin_caps[i].unwrap_or(0.0)).sum();
+                let scale = 100.0 / total_cap.max(1e-6);
+                let chunk_sz = (n_bins / (eff * 2).max(1)).max(4096);
+                pool.install(|| {
+                    out.par_chunks_mut(chunk_sz).enumerate().for_each(|(ci, ch)| {
+                        let base = ci * chunk_sz;
+                        for (off, dst) in ch.iter_mut().enumerate() {
+                            let idx = base + off;
+                            let mut s_dbu: u128 = 0;
+                            for &li in subset {
+                                s_dbu += read_u64(&owned_grids[li], idx) as u128;
+                            }
+                            if s_dbu != 0 {
+                                let pct = ((s_dbu as f64) * scale + 0.5) as u64;
+                                *dst = if pct > 255 {
+                                    255
+                                } else if pct == 0 {
+                                    1
+                                } else {
+                                    pct as u8
+                                };
+                            }
+                        }
+                    });
+                });
+            } else {
+                let n_g = subset.len() as f64;
+                let chunk_sz = (n_bins / (eff * 2).max(1)).max(4096);
+                pool.install(|| {
+                    out.par_chunks_mut(chunk_sz).enumerate().for_each(|(ci, ch)| {
+                        let base = ci * chunk_sz;
+                        for (off, dst) in ch.iter_mut().enumerate() {
+                            let idx = base + off;
+                            let mut s_pct: u32 = 0;
+                            for &li in subset {
+                                s_pct += metal_u8[li][idx] as u32;
+                            }
+                            if s_pct != 0 {
+                                let v = ((s_pct as f64) / n_g + 0.5) as u32;
+                                *dst = v.min(255) as u8;
+                            }
+                        }
+                    });
+                });
+            }
+            out
+        };
+
+        let all_idx: Vec<usize> = (0..n_layers).collect();
+        let h_idx: Vec<usize> = (0..n_layers).filter(|&i| dirs[i] == 0).collect();
+        let v_idx: Vec<usize> = (0..n_layers).filter(|&i| dirs[i] == 1).collect();
+        let all_u8 = build_agg(&all_idx);
+        let h_u8 = build_agg(&h_idx);
+        let v_u8 = build_agg(&v_idx);
+        Ok((metal_u8, all_u8, h_u8, v_u8))
+    });
+
+    let (metal_u8, all_u8, h_u8, v_u8) = res.map_err(PyValueError::new_err)?;
+    let py_metals: Vec<Py<PyBytes>> = metal_u8.into_iter().map(|v| PyBytes::new(py, &v).unbind()).collect();
+    Ok((
+        py_metals,
+        PyBytes::new(py, &all_u8).unbind(),
+        PyBytes::new(py, &h_u8).unbind(),
+        PyBytes::new(py, &v_u8).unbind(),
+    ))
+}

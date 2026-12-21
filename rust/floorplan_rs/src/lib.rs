@@ -1,3 +1,4 @@
+mod area_power_rs;
 mod cas_delta;
 mod cell_pack_rs;
 mod cts_pack_rs;
@@ -7,10 +8,13 @@ mod lef_parse;
 mod mbist_scan;
 mod net_encode;
 mod net_overlay;
+mod net_query;
 mod netlist_extract;
+mod netlist_graph;
 mod netlist_overlay;
 mod nets_parse;
 mod pack_encoders;
+mod sanity_rs;
 mod timing_rs;
 mod util;
 
@@ -22,15 +26,22 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<nets_parse::RsNetRouteStore>()?;
     m.add_class::<net_overlay::RsOverlayDiffPlan>()?;
     m.add_function(wrap_pyfunction!(net_overlay::decode_net_route_chunk_into_arrays_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(net_query::decode_net_route_chunks_batch_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(net_query::hit_test_net_route_chunks_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(net_query::summarize_net_route_chunks_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(net_query::diff_net_route_chunks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_pack_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::encode_cell_name_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cell_pack_rs::search_cell_name_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts_scan::scan_def_components_for_cts_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts_scan::scan_def_clock_nets_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts_scan::scan_def_components_for_scan_rs, m)?)?;
 
-    // LEF macro & tech routing rules extractors
+    // LEF macro, tech routing rules & Liberty cell metadata extractors
     m.add_function(wrap_pyfunction!(lef_parse::parse_lef_macros_rs, m)?)?;
     m.add_function(wrap_pyfunction!(lef_parse::parse_lef_tech_routing_rules_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(lef_parse::parse_lef_cell_meta_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(lef_parse::parse_liberty_cells_rs, m)?)?;
 
     // DEF Pass 1 section indexing + parallel COMPONENTS + direct CDC Cell/Name/Pin/PMK pack builders
     m.add_function(wrap_pyfunction!(def_components::index_def_sections_rs, m)?)?;
@@ -38,6 +49,7 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // MBIST NETS scanner & Top-DEF bus net scanner
     m.add_function(wrap_pyfunction!(mbist_scan::scan_def_mbist_nets_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(mbist_scan::solve_def_mbist_nets_rs, m)?)?;
     m.add_function(wrap_pyfunction!(mbist_scan::scan_top_def_nets_rs, m)?)?;
 
     // Unified Netlist (DEF + Verilog) -> DAFPNETL v2 CDC/CAS extractor & Bounded-Depth ECO Overlay
@@ -46,6 +58,7 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(netlist_extract::prescan_verilog_files_rs, m)?)?;
     m.add_class::<netlist_overlay::RsNetlistStore>()?;
     m.add_class::<netlist_overlay::RsNetlistOverlayPlan>()?;
+    m.add_class::<netlist_graph::RsNetlistGraph>()?;
     m.add_function(wrap_pyfunction!(netlist_overlay::parse_def_netlist_store_rs, m)?)?;
     m.add_function(wrap_pyfunction!(netlist_overlay::create_netlist_store_from_python_rs, m)?)?;
 
@@ -67,14 +80,30 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Routing / PMK / Pin / DAAP1 encoders
     m.add_function(wrap_pyfunction!(pack_encoders::encode_routing_layers_rs, m)?)?;
     m.add_function(wrap_pyfunction!(pack_encoders::encode_routing_tiles_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_encoders::normalize_and_aggregate_routing_grids_rs, m)?)?;
     m.add_function(wrap_pyfunction!(pack_encoders::encode_pmk_blocks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(pack_encoders::encode_pin_templates_rs, m)?)?;
     m.add_function(wrap_pyfunction!(pack_encoders::encode_front_coded_uvar_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(pack_encoders::decode_front_coded_uvar_rs, m)?)?;
 
     // Timing CSV / report_timing parsers + DATIM1 v1 & DATIM2 CDC/CAS encoders
     m.add_function(wrap_pyfunction!(timing_rs::parse_timing_endpoints_csv_rs, m)?)?;
     m.add_function(wrap_pyfunction!(timing_rs::parse_native_report_timing_rs, m)?)?;
     m.add_function(wrap_pyfunction!(timing_rs::encode_timing_pack_v1_rs, m)?)?;
     m.add_function(wrap_pyfunction!(timing_rs::build_timing_pack_v2_cdc_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(timing_rs::validate_timing_pack_headers_batch_rs, m)?)?;
+
+    // Area/Power DAAP1 lossless columnar encoder/decoder
+    m.add_function(wrap_pyfunction!(area_power_rs::encode_daap_standalone_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(area_power_rs::encode_daap_power_layer_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(area_power_rs::decode_daap_rs, m)?)?;
+
+    // Sanity log pre-clustering, CDC raw chunking, deterministic record IDs & snippet anchor scanning
+    m.add_function(wrap_pyfunction!(sanity_rs::normalize_and_sign_records_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(sanity_rs::derive_sanity_record_ids_batch_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(sanity_rs::derive_sanity_record_ids_range_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(sanity_rs::cdc_split_and_pack_raw_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(sanity_rs::best_anchor_window_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(sanity_rs::best_anchor_windows_batch_rs, m)?)?;
     Ok(())
 }

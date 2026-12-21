@@ -44,6 +44,7 @@ from common.floorplan.cas_delta import (
     is_cas_delta_enabled,
     load_delta_candidates,
     resolve_cas_artifact_bytes,
+    resolve_cas_artifacts_batch,
     try_delta_compress_for_storage,
 )
 from common.floorplan.temp_artifact_fallback import is_temp_fallback_enabled, should_write_temp_fallback
@@ -557,22 +558,31 @@ def read_cas_chunk_bytes(
             ).format(tbl),
             (project_id, block_id, CAS_VERSION_SENTINEL, CAS_STAGE_SENTINEL, vnames),
         ).fetchall()
+        delta_items: list[tuple[str, dict[str, Any]]] = []
         for r in rows:
             lsh = str(r["logical_sha"] or "").lower()
             raw_b = bytes(r["artifact_bytes"])
             if is_cas_delta_bytes(raw_b):
-                raw_b = resolve_cas_artifact_bytes(
-                    conn,
-                    schema,
-                    raw_bytes=raw_b,
-                    metadata=r.get("metadata"),
-                    artifact_id=r["id"],
-                    project_id=project_id,
-                    block_id=block_id,
-                    pack_family=pf,
-                    artifact_kind="routing",
+                delta_items.append(
+                    (
+                        lsh,
+                        {
+                            "raw_bytes": raw_b,
+                            "metadata": r.get("metadata"),
+                            "artifact_id": r["id"],
+                            "project_id": project_id,
+                            "block_id": block_id,
+                            "pack_family": pf,
+                            "artifact_kind": "routing",
+                        },
+                    )
                 )
-            out[lsh] = raw_b
+            else:
+                out[lsh] = raw_b
+        if delta_items:
+            resolved_list = resolve_cas_artifacts_batch(conn, schema, [it for _, it in delta_items])
+            for (lsh, _), rec_b in zip(delta_items, resolved_list):
+                out[lsh] = rec_b
         remaining = [h for h in remaining if h not in out]
 
     # Tier 3: temp_fallback
@@ -586,6 +596,7 @@ def read_cas_chunk_bytes(
             ).format(tbl),
             (CAS_TEMP_RECORD_TYPE, dkeys),
         ).fetchall()
+        delta_items_t3: list[tuple[str, dict[str, Any]]] = []
         for r in rows:
             p = r["payload"] or {}
             sh = str(p.get("sha256") or "").lower()
@@ -593,17 +604,25 @@ def read_cas_chunk_bytes(
             if sh and isinstance(b64, str):
                 raw_b = base64.b64decode(b64.encode("ascii"))
                 if is_cas_delta_bytes(raw_b):
-                    raw_b = resolve_cas_artifact_bytes(
-                        conn,
-                        schema,
-                        raw_bytes=raw_b,
-                        metadata=p,
-                        artifact_id=r["id"],
-                        project_id=project_id,
-                        block_id=block_id,
-                        pack_family=pf,
+                    delta_items_t3.append(
+                        (
+                            sh,
+                            {
+                                "raw_bytes": raw_b,
+                                "metadata": p,
+                                "artifact_id": r["id"],
+                                "project_id": project_id,
+                                "block_id": block_id,
+                                "pack_family": pf,
+                            },
+                        )
                     )
-                out[sh] = raw_b
+                else:
+                    out[sh] = raw_b
+        if delta_items_t3:
+            resolved_t3 = resolve_cas_artifacts_batch(conn, schema, [it for _, it in delta_items_t3])
+            for (sh, _), rec_b in zip(delta_items_t3, resolved_t3):
+                out[sh] = rec_b
 
     return out
 

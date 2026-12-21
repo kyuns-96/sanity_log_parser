@@ -631,6 +631,8 @@ def extract_cone(
         node_clks: set[str] = set()
         has_unloaded_fanin = False
         has_unloaded_fanout = False
+        included_ports = state.port_ids
+        included_insts = state.inst_ids
 
         for ep in graph.inst_pins(iid):
             full_pin = f"{iname}/{ep.pin_name}"
@@ -646,19 +648,17 @@ def extract_cone(
                         breason = dreason
                         break
             if ep.direction == "INPUT":
-                for drv in graph.net_drivers(ep.net_id):
-                    dk = _node_key_port(drv.node_id) if drv.is_port else _node_key_inst(drv.node_id)
-                    if dk not in (
-                        {_node_key_port(x) for x in state.port_ids} | {_node_key_inst(x) for x in state.inst_ids}
-                    ):
-                        has_unloaded_fanin = True
+                if not has_unloaded_fanin:
+                    for is_p, dn_id, _, _, _ in graph._net_drivers[ep.net_id]:
+                        if (is_p and dn_id not in included_ports) or (not is_p and dn_id not in included_insts):
+                            has_unloaded_fanin = True
+                            break
             else:
-                for ld in graph.net_loads(ep.net_id):
-                    lk = _node_key_port(ld.node_id) if ld.is_port else _node_key_inst(ld.node_id)
-                    if lk not in (
-                        {_node_key_port(x) for x in state.port_ids} | {_node_key_inst(x) for x in state.inst_ids}
-                    ):
-                        has_unloaded_fanout = True
+                if not has_unloaded_fanout:
+                    for is_p, ln_id, _, _, _ in graph._net_loads[ep.net_id]:
+                        if (is_p and ln_id not in included_ports) or (not is_p and ln_id not in included_insts):
+                            has_unloaded_fanout = True
+                            break
 
             node_clks.update(net_clocks.get(ep.net_id, set()))
             pin_views.append(
