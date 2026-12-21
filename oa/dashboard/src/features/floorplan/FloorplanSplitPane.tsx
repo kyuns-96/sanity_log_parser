@@ -690,7 +690,6 @@ export function SecondarySplitPane({
   const [inspectorTab, setInspectorTab] = useState<Exclude<InspectorTab, 'review'>>(initialSource.initialViewMode === 'cts_tree' ? 'cts' : 'layout')
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
 
-  const atlas = useAtlas()
   const project = projects.find(p => p.id === projectId)
   const areaProjectId = project?.area_id || ''
   const blocks = project?.blocks || []
