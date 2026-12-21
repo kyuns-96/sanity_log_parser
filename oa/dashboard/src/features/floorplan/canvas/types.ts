@@ -433,6 +433,7 @@ export interface CellLegendItem {
   macroCount: number
   areaUm2: number
   anchor: { x: number; y: number; bbox: [number, number, number, number] } | null
+  isSelectionPreview?: boolean
 }
 
 export interface HoveredCellInfo {

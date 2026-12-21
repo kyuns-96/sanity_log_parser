@@ -159,6 +159,10 @@ export default function FloorplanReviewPage() {
   const [selectedModule, setSelectedModule] = useState('')
   const [selectedModules, setSelectedModules] = useState<string[]>([])
   const [moduleLayers, setModuleLayers] = useState<ModuleLayer[]>([])
+  const selectedModulesRef = useRef<string[]>(selectedModules)
+  selectedModulesRef.current = selectedModules
+  const moduleLayersRef = useRef<ModuleLayer[]>(moduleLayers)
+  moduleLayersRef.current = moduleLayers
   const [selectedSet, setSelectedSet] = useState<Set<string>>(new Set())
   const [colorBy, setColorBy] = useState<ColorBy>('kind')
   const [selectedBistGroup, setSelectedBistGroup] = useState('')
@@ -650,6 +654,10 @@ export default function FloorplanReviewPage() {
       const rest = moduleLayers.filter(l => l.path !== path)
       setModuleLayers(rest)
       if (selectedModule === path) setSelectedModule('')
+      if (instanceUtilPath === path && !selectedModulesRef.current.includes(path)) {
+        setInstanceUtilPath(null)
+        setSelectedInstanceClusterId(null)
+      }
     } else {
       addModuleLayer(path)
       // Keep multi-instance comparisons equal-brightness; users hover/click a legend row or pill to isolate one
@@ -2024,6 +2032,46 @@ export default function FloorplanReviewPage() {
     }
   }, [])
 
+  const handleSelectedModulesChange = useCallback((action: string[] | ((prev: string[]) => string[])) => {
+    const prev = selectedModulesRef.current
+    const next = typeof action === 'function' ? action(prev) : action
+    selectedModulesRef.current = next
+    setSelectedModules(next)
+    if (activeIsTop) return
+    const prevSet = new Set(prev)
+    const added = next.filter(p => !prevSet.has(p))
+    if (added.length > 0) {
+      // Automatically open STD Utilization for the newly selected module (preserves pre-unified default UX)
+      setInstanceUtilPath(added[added.length - 1])
+      setSelectedInstanceClusterId(null)
+    } else if (next.length === 1 && prev.length !== 1) {
+      setInstanceUtilPath(next[0])
+      setSelectedInstanceClusterId(null)
+    } else if (next.length === 0) {
+      setInstanceUtilPath(cur => {
+        if (!cur) return null
+        return moduleLayersRef.current.some(l => l.path === cur) ? cur : null
+      })
+    } else {
+      setInstanceUtilPath(cur => {
+        if (!cur) return next[next.length - 1] ?? null
+        if (next.includes(cur) || moduleLayersRef.current.some(l => l.path === cur)) return cur
+        return next[next.length - 1] ?? null
+      })
+    }
+  }, [activeIsTop])
+
+  const handleModuleLayersStateChange = useCallback((action: ModuleLayer[] | ((prev: ModuleLayer[]) => ModuleLayer[])) => {
+    const prev = moduleLayersRef.current
+    const next = typeof action === 'function' ? action(prev) : action
+    moduleLayersRef.current = next
+    setModuleLayers(next)
+    if (prev.length > 0 && next.length === 0 && selectedModulesRef.current.length === 0) {
+      setInstanceUtilPath(null)
+      setSelectedInstanceClusterId(null)
+    }
+  }, [])
+
   const handleInstanceUtilOptionsChange = useCallback((patch: Partial<InstanceUtilOptions>) => {
     setInstanceUtilOptions(prev => ({ ...prev, ...patch }))
     setSelectedInstanceClusterId(null)
@@ -2821,10 +2869,10 @@ export default function FloorplanReviewPage() {
     ctsPanelTab,
     setActiveDensityMap,
     setColorBy,
-    setModuleLayers,
+    setModuleLayers: handleModuleLayersStateChange,
     setSelectedInst,
     setSelectedModule,
-    setSelectedModules,
+    setSelectedModules: handleSelectedModulesChange,
     setCellKindFilter,
     setPrimaryPaneMode,
     setHighlightedCell,
@@ -3266,7 +3314,7 @@ export default function FloorplanReviewPage() {
           setSelectedInst={setSelectedInst}
           selectedModule={selectedModule}
           selectedModules={selectedModules}
-          setSelectedModules={setSelectedModules}
+          setSelectedModules={handleSelectedModulesChange}
           moduleLayers={moduleLayers}
           toggleModuleLayer={toggleModuleLayer}
           setSelectedModule={setSelectedModule}
@@ -3379,7 +3427,7 @@ export default function FloorplanReviewPage() {
           activeIsTop={activeIsTop}
           handleSelectModule={handleSelectModule}
           pendingCellPackDefaultRef={pendingCellPackDefaultRef}
-          setModuleLayers={setModuleLayers}
+          setModuleLayers={handleModuleLayersStateChange}
           handleFocusBlockage={handleFocusBlockage}
           handleEnsureHaloLayerOn={handleEnsureHaloLayerOn}
           activeDensityMap={activeDensityMap}

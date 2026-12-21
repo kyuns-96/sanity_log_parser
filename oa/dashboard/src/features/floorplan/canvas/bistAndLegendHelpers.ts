@@ -183,12 +183,21 @@ export function computeBistVisualGroups(params: {
 export function computeCellLegendItems(params: {
   cellPackStore?: CellPackStore | null
   moduleLayers: ModuleLayer[]
+  selectedModules?: readonly string[]
+  selectionColor?: string
   effectiveMacros: EffectiveMacroBox[]
   regionByPath: Map<string, ModuleRegionSummary>
 }): CellLegendItem[] {
-  const { cellPackStore, moduleLayers, effectiveMacros, regionByPath } = params
+  const {
+    cellPackStore,
+    moduleLayers,
+    selectedModules = [],
+    selectionColor = '#2563eb',
+    effectiveMacros,
+    regionByPath,
+  } = params
   const sandbox = { effectiveMacros }
-    if (!moduleLayers.length) return []
+    if (!moduleLayers.length && !selectedModules.length) return []
     const macroByInst = new Map(sandbox.effectiveMacros.map(m => [m.inst_name, m]))
     type Acc = {
       key: string
@@ -205,11 +214,13 @@ export function computeCellLegendItems(params: {
       minY: number
       maxX: number
       maxY: number
+      isSelectionPreview?: boolean
     }
     const order: string[] = []
     const byKey = new Map<string, Acc>()
+    const paintedPaths = new Set<string>()
 
-    for (const layer of moduleLayers) {
+    const addLayerEntry = (layer: ModuleLayer, isSelectionPreview: boolean) => {
       const key = moduleLayerFocusKey(layer)
       let acc = byKey.get(key)
       if (!acc) {
@@ -228,6 +239,7 @@ export function computeCellLegendItems(params: {
           minY: Infinity,
           maxX: -Infinity,
           maxY: -Infinity,
+          ...(isSelectionPreview ? { isSelectionPreview: true } : {}),
         }
         byKey.set(key, acc)
         order.push(key)
@@ -250,7 +262,7 @@ export function computeCellLegendItems(params: {
         if (mac.lly < acc.minY) acc.minY = mac.lly
         if (mac.llx + ow > acc.maxX) acc.maxX = mac.llx + ow
         if (mac.lly + oh > acc.maxY) acc.maxY = mac.lly + oh
-        continue
+        return
       }
 
       if (cellPackStore) {
@@ -287,6 +299,15 @@ export function computeCellLegendItems(params: {
       }
     }
 
+    for (const layer of moduleLayers) {
+      paintedPaths.add(layer.path)
+      addLayerEntry(layer, false)
+    }
+    for (const path of selectedModules) {
+      if (!path || paintedPaths.has(path) || byKey.has(path)) continue
+      addLayerEntry({ path, color: selectionColor }, true)
+    }
+
     return order.flatMap(key => {
       const acc = byKey.get(key)!
       const hasAnchor = acc.sumW > 0 && Number.isFinite(acc.minX)
@@ -307,6 +328,7 @@ export function computeCellLegendItems(params: {
         macroCount: acc.macroCount,
         areaUm2: acc.areaUm2,
         anchor,
+        ...(acc.isSelectionPreview ? { isSelectionPreview: true } : {}),
       }]
     })
 }

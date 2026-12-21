@@ -700,7 +700,7 @@ export function FloatingCtsAndPtPanels({
                 <div className="fp-legend-cull-note">겹치는 라벨 {cellLabelLayout.hiddenCount}개 생략 · 줌인 또는 항목 hover 시 표시</div>
               )}
               <div className="fp-mod-legend-list">
-                {cellLegendItems.map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2 }) => {
+                {cellLegendItems.map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2, isSelectionPreview }) => {
                   const isFocused = key === selectedModule
                   const isHovered = key === hoveredModule
                   const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
@@ -710,12 +710,12 @@ export function FloatingCtsAndPtPanels({
                     : `${cellCount > 0 ? cellCount.toLocaleString() : `M${macroCount}`} · ${formatArea(areaUm2)}`
                   const tip = groupName
                     ? `${grpOrder ? `${grpOrder}. ` : ''}${groupName} (${memberPaths.join(', ')}) — 클릭: 단독 강조/해제`
-                    : `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
+                    : `${layer.path} — ${cellCount.toLocaleString()} cells · 셀 면적 ${formatArea(areaUm2)}${isSelectionPreview ? ' · 선택 미리보기 (팔레트에서 색칠 가능)' : ''} (hover: 위치 강조 · 클릭: 단독 고정/해제)`
                   return (
                     <div
                       key={key}
                       data-pill-key={key}
-                      className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}`}
+                      className={`fp-mod-legend-row${isFocused || isHovered ? ' is-focused' : ''}${isSelectionPreview ? ' is-preview' : ''}`}
                       onMouseEnter={() => {
                         if (!flowDragRef.current) setHoveredModule(key)
                       }}
@@ -735,9 +735,10 @@ export function FloatingCtsAndPtPanels({
                           <i style={{ background: layer.color }} aria-hidden="true" />
                         )}
                         <span>{titleName}</span>
+                        {isSelectionPreview && <em className="fp-mod-legend-sel-tag">선택</em>}
                         <small>{metaText}</small>
                       </button>
-                      {onSelectModules && (
+                      {onSelectModules && !isSelectionPreview && (
                         <button
                           type="button"
                           className={`fp-mod-legend-x${memberPaths.length > 0 && memberPaths.every(p => selectedModules.includes(p)) ? ' is-selected' : ''}`}
@@ -748,7 +749,25 @@ export function FloatingCtsAndPtPanels({
                           <Paintbrush size={11} />
                         </button>
                       )}
-                      <button type="button" className="fp-mod-legend-x" aria-label={`${titleName} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(key)}><X size={12} /></button>
+                      <button
+                        type="button"
+                        className="fp-mod-legend-x"
+                        aria-label={isSelectionPreview ? `${titleName} 선택 해제` : `${titleName} 숨기기`}
+                        title={isSelectionPreview ? '선택 해제' : '숨기기'}
+                        onClick={() => {
+                          if (isSelectionPreview) {
+                            onSelectModules?.(selectedModules.filter(p => p !== layer.path))
+                          } else {
+                            onToggleModuleLayer(key)
+                            const removeSet = new Set(memberPaths.length > 0 ? memberPaths : [layer.path])
+                            if (selectedModules.some(p => removeSet.has(p))) {
+                              onSelectModules?.(selectedModules.filter(p => !removeSet.has(p)))
+                            }
+                          }
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
                     </div>
                   )
                 })}
@@ -783,19 +802,21 @@ export function FloatingCtsAndPtPanels({
             >
               <div className="fp-mod-legend-list">
                 {moduleShapes.map(({ layer, mr, prepared, contour }) => {
+                  const isPreview = !moduleLayers.some(l => l.path === layer.path)
                   const peakPct = Math.round(prepared.peakOcc * 100)
                   const ptNote = prepared.pointsUm
                     ? (prepared.isExactPoints ? ` · 실제 셀 100% (${prepared.pointsUm.length / 2}점)` : ` · 균등 샘플 ${prepared.pointsUm.length / 2}점`)
                     : ' · 구버전 32×32 추정'
                   const tip = `${layer.path} — ${mr.cell_count.toLocaleString()} cells · 셀 면적 ${formatArea(mr.area_um2)}${contour.outerAreaUm2 > 0 ? ` · 윤곽 ${formatArea(contour.outerAreaUm2)}` : ''} · 최대 타일 점유 ${peakPct}%${ptNote}`
                   return (
-                    <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}`}>
+                    <div key={layer.path} className={`fp-mod-legend-row${layer.path === selectedModule ? ' is-focused' : ''}${isPreview ? ' is-preview' : ''}`}>
                       <button type="button" className="fp-mod-legend-name" title={tip} onClick={() => onFocusModule(layer.path)}>
                         <i style={{ background: layer.color }} aria-hidden="true" />
                         <span>{layer.path}</span>
+                        {isPreview && <em className="fp-mod-legend-sel-tag">선택</em>}
                         <small>{mr.cell_count.toLocaleString()} · {formatArea(mr.area_um2)}</small>
                       </button>
-                      {onSelectModules && (
+                      {onSelectModules && !isPreview && (
                         <button
                           type="button"
                           className={`fp-mod-legend-x${selectedModules.includes(layer.path) ? ' is-selected' : ''}`}
@@ -806,7 +827,24 @@ export function FloatingCtsAndPtPanels({
                           <Paintbrush size={11} />
                         </button>
                       )}
-                      <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
+                      <button
+                        type="button"
+                        className="fp-mod-legend-x"
+                        aria-label={isPreview ? `${layer.path} 선택 해제` : `${layer.path} 숨기기`}
+                        title={isPreview ? '선택 해제' : '숨기기'}
+                        onClick={() => {
+                          if (isPreview) {
+                            onSelectModules?.(selectedModules.filter(p => p !== layer.path))
+                          } else {
+                            onToggleModuleLayer(layer.path)
+                            if (selectedModules.includes(layer.path)) {
+                              onSelectModules?.(selectedModules.filter(p => p !== layer.path))
+                            }
+                          }
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
                     </div>
                   )
                 })}
