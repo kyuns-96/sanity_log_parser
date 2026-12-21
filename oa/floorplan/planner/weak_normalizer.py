@@ -118,6 +118,9 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "focus_cluster": "focusCluster",
     "edge_index": "edgeIndex",
     "vertex_index": "vertexIndex",
+    "copy_to_clipboard": "copyToClipboard",
+    "to_clipboard": "copyToClipboard",
+    "include_legend": "includeLegend",
     "sink_idx": "sinkIdx",
     "tab_id": "tabId",
     "source_pane": "sourcePane",
@@ -1103,6 +1106,25 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             m_op = op_map.get(norm["op"].strip().lower())
             if m_op:
                 norm["op"] = m_op
+        if atype == "tool.set" and isinstance(norm.get("tool"), str):
+            t_raw = norm["tool"].strip().lower().replace("-", "_").replace(" ", "")
+            norm["tool"] = {
+                "inspect": "inspect", "select": "inspect", "선택": "inspect",
+                "ruler": "ruler", "measure": "ruler", "자": "ruler", "룰러": "ruler",
+                "util": "util", "utilization": "util", "roi": "util", "영역": "util",
+                "capture": "capture", "snip": "capture", "crop": "capture",
+                "screenshot": "capture", "snapshot": "capture", "캡처": "capture", "영역캡처": "capture",
+                "pin": "pin", "review_pin": "pin", "핀": "pin",
+                "sandbox": "sandbox", "place": "sandbox", "배치": "sandbox",
+            }.get(t_raw, norm["tool"].strip())
+        if atype == "capture.snapshot":
+            if "bbox" not in norm:
+                for alias in ("region", "rect", "area", "box"):
+                    if isinstance(norm.get(alias), list) and len(norm[alias]) == 4:
+                        norm["bbox"] = norm[alias]
+                        break
+            if "copyToClipboard" not in norm and "clipboard" in norm:
+                norm["copyToClipboard"] = norm["clipboard"]
         if atype == "split.compare" and isinstance(norm.get("panes"), list):
             norm["panes"] = [
                 _normalize_keys_dict(p) if isinstance(p, dict) else p

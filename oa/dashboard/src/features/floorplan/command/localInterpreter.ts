@@ -868,9 +868,14 @@ function parseClauseToPlan(
     return true
   }
 
-  // 19. Snapshot capture
+  // 19. Region capture tool & Snapshot capture
+  if (/(영역\s*캡처|사각형\s*캡처|캡처\s*(도구|모드)|스닙|snip|capture\s*(tool|mode))/i.test(t) && !/(전체|화면\s*복사|클립보드\s*복사)/i.test(t)) {
+    actions.push({ type: 'tool.set', tool: 'capture' })
+    return true
+  }
   if (/(스냅샷|캡처|스크린샷|capture|screenshot)/i.test(t)) {
-    actions.push({ type: 'capture.snapshot' })
+    const wantsClipboard = /(클립보드|복사|clipboard|copy)/i.test(t)
+    actions.push({ type: 'capture.snapshot', ...(wantsClipboard ? { copyToClipboard: true } : {}) })
     return true
   }
 

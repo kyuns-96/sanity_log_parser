@@ -17,6 +17,7 @@ import { highlightedEntryToFallbackCell, type PaintedCellItem, type SelectedCell
 export interface UseFloorplanImperativeHandleParams {
   canvasHandleRef: MutableRefObject<CanvasHandle | null> | undefined
   captureFnRef: import("react").RefObject<CanvasCaptureFn>
+  copyCaptureToClipboardFnRef: import("react").RefObject<CanvasHandle['copyCaptureToClipboard']>
   currentViewStateRef: import("react").RefObject<CanvasViewState>
   stageSizeRef: import("react").RefObject<{ w: number; h: number; }>
   rulersRef: import("react").RefObject<RulerItem[]>
@@ -100,6 +101,7 @@ export interface UseFloorplanImperativeHandleParams {
 export function useFloorplanImperativeHandle({
   canvasHandleRef,
   captureFnRef,
+  copyCaptureToClipboardFnRef,
   currentViewStateRef,
   stageSizeRef,
   rulersRef,
@@ -183,6 +185,7 @@ export function useFloorplanImperativeHandle({
     if (!canvasHandleRef) return
     canvasHandleRef.current = {
       capture: opts => captureFnRef.current(opts),
+      copyCaptureToClipboard: opts => copyCaptureToClipboardFnRef.current(opts),
       getViewState: () => ({
         ...currentViewStateRef.current,
         layers: { ...currentViewStateRef.current.layers },
