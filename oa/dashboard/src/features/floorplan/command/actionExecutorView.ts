@@ -4,6 +4,11 @@ import { type CtsViewState } from '../ctsPack'
 import { normalizeDensityMapMode } from '../densityMap'
 import { type EffectiveMacroBox } from '../floorplanApi'
 import { MODULE_PALETTE, type ModuleLayer } from '../moduleContours'
+import {
+  paintModulePaths,
+  selectModulePathsByColor,
+  unpaintModulePaths,
+} from '../paintHelpers'
 import { PRIMARY_PANE_ID } from '../splitLayout'
 import type { PaneDbSource } from '../FloorplanSplitPane'
 import { type CompareLayoutMode, type FloorplanAction, type MacroHighlightKind } from '../floorplanCommandSchema'
@@ -460,8 +465,67 @@ export async function executeViewCategoryAction(
             break
           }
           if (action.mode === 'clear') {
+            pane.setSelectedModules?.([])
             const res = pane.canvasHandle.controlCellsSelection({ mode: 'clear', selectMode: action.selectMode })
-            record(res.ok, res.detail)
+            record(res.ok, '셀·모듈 선택 해제')
+            break
+          }
+          const isModuleScope = action.scope === 'module' || Boolean(action.modules?.length || action.allTopModules)
+          if (isModuleScope) {
+            const matchedPaths: string[] = []
+            const bboxes: [number, number, number, number][] = []
+            const seen = new Set<string>()
+            const pushHit = (path: string, bbox?: [number, number, number, number]) => {
+              if (seen.has(path)) return
+              seen.add(path)
+              matchedPaths.push(path)
+              if (bbox) bboxes.push(bbox)
+            }
+            if (action.allTopModules) {
+              if (pane.cellPackStore) {
+                const d1 = pane.cellPackStore.treeRoots.filter(r => r.node.depth === 1)
+                const roots = d1.length ? d1 : pane.cellPackStore.treeRoots
+                for (const r of roots) {
+                  const anc = pane.cellPackStore.anchorForPath(r.node.path)
+                  pushHit(r.node.path, anc?.bbox)
+                }
+              } else if (pane.scene?.module_regions?.length) {
+                for (const mr of pane.scene.module_regions.slice(0, 16)) {
+                  pushHit(mr.hier_path, [mr.p10_x, mr.p10_y, mr.p90_x, mr.p90_y])
+                }
+              }
+            } else {
+              const pats = action.modules?.length
+                ? action.modules
+                : (action.names?.length ? action.names : (action.pattern ? [action.pattern] : []))
+              for (const pat of pats) {
+                for (const h of findMatchingModulePaths(pane, [pat])) {
+                  pushHit(h.path, h.bbox)
+                }
+              }
+            }
+            if (!matchedPaths.length) {
+              record(false, '조건과 일치하는 모듈(Instance 계층)을 찾지 못했습니다.')
+              break
+            }
+            const nextSelected = action.mode === 'add'
+              ? Array.from(new Set([...(pane.selectedModules || []), ...matchedPaths]))
+              : matchedPaths
+            pane.canvasHandle.controlCellsSelection({ mode: 'clear' })
+            pane.setSelectedModules?.(nextSelected)
+            if (action.focus && bboxes.length > 0) {
+              let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+              for (const b of bboxes) {
+                if (b[0] < x0) x0 = b[0]
+                if (b[1] < y0) y0 = b[1]
+                if (b[2] > x1) x1 = b[2]
+                if (b[3] > y1) y1 = b[3]
+              }
+              if (Number.isFinite(x0) && x1 > x0 && y1 > y0) {
+                pane.canvasHandle.focusBbox([x0, y0, x1, y1], 0.22)
+              }
+            }
+            record(true, `모듈 ${nextSelected.length}개 선택`)
             break
           }
           const entries: ResolvedCellNameEntry[] = []
@@ -494,6 +558,7 @@ export async function executeViewCategoryAction(
             record(false, '조건과 일치하는 표준셀을 찾지 못했습니다 (DAFPNAME 필요).')
             break
           }
+          pane.setSelectedModules?.([])
           const res = pane.canvasHandle.controlCellsSelection({
             mode: action.mode || 'replace',
             entries,
@@ -508,9 +573,10 @@ export async function executeViewCategoryAction(
           const targets = resolveTargetPanes(host, action.pane)
           for (const p of targets) {
             p.setHighlightedCell?.(null)
+            p.setSelectedModules?.([])
             p.canvasHandle?.controlCellsSelection({ mode: 'clear' })
           }
-          record(targets.length > 0, '셀 강조 및 선택 해제')
+          record(targets.length > 0, '셀·모듈 강조 및 선택 해제')
           break
         }
 
@@ -587,22 +653,61 @@ export async function executeViewCategoryAction(
             break
           }
 
-          // 2) Paint currently selected individual STD-cells
+          // 2) Paint currently selected target(s): unified across Modules, Hard Macros, and Individual STD-cells
           if (action.target === 'selected') {
+            const selMods = pane.selectedModules || []
+            const selMacros = pane.isPrimary && host.selectedSet.size > 0
+              ? Array.from(host.selectedSet)
+              : (pane.selectedInst ? [pane.selectedInst] : [])
+            const baseLayers = action.clearPrevious ? [] : pane.moduleLayers
+            if (selMods.length > 0) {
+              const paintColor = action.color || MODULE_PALETTE[0]
+              pane.setModuleLayers(
+                paintModulePaths(baseLayers, selMods, paintColor, {
+                  distinctColors: action.distinctColors,
+                  fillStyle: action.fillStyle,
+                }),
+              )
+              if (action.focusFirst && pane.canvasHandle) {
+                const firstAnc = pane.cellPackStore?.anchorForPath(selMods[0])
+                const firstMr = pane.scene?.module_regions.find(r => r.hier_path === selMods[0])
+                const b: [number, number, number, number] | undefined = firstAnc?.bbox || (firstMr ? [firstMr.p10_x, firstMr.p10_y, firstMr.p90_x, firstMr.p90_y] : undefined)
+                if (b) pane.canvasHandle.focusBbox(b, 0.22)
+              }
+              record(true, `선택 모듈 ${selMods.length}개 색칠${action.distinctColors ? ' (개별 색)' : ` (${paintColor})`}${fillTag}`)
+              break
+            }
             if (!pane.canvasHandle) {
               record(false, '대상 캔버스 없음')
               break
             }
-            if (action.clearPrevious) {
-              pane.canvasHandle.controlCellsPaint({ action: 'clear_all' })
+            const aux = pane.canvasHandle.getCanvasAuxState()
+            if (aux.selectedCellsCount > 0) {
+              if (action.clearPrevious) {
+                pane.canvasHandle.controlCellsPaint({ action: 'clear_all' })
+              }
+              const res = pane.canvasHandle.controlCellsPaint({
+                action: 'paint',
+                color: action.color,
+                fillStyle: action.fillStyle,
+                focus: action.focusFirst,
+              })
+              record(res.ok, res.detail)
+              break
             }
-            const res = pane.canvasHandle.controlCellsPaint({
-              action: 'paint',
-              color: action.color,
-              fillStyle: action.fillStyle,
-              focus: action.focusFirst,
-            })
-            record(res.ok, res.detail)
+            if (selMacros.length > 0) {
+              const paintColor = action.color || MODULE_PALETTE[0]
+              pane.setModuleLayers(
+                paintModulePaths(baseLayers, selMacros, paintColor, {
+                  distinctColors: action.distinctColors,
+                  fillStyle: action.fillStyle,
+                  isMacro: true,
+                }),
+              )
+              record(true, `선택 매크로 ${selMacros.length}개 색칠${action.distinctColors ? ' (개별 색)' : ` (${paintColor})`}${fillTag}`)
+              break
+            }
+            record(false, '색칠할 선택 대상(모듈·매크로·셀)이 없습니다. 먼저 대상을 선택하거나 color.apply에 패턴/조건을 지정하세요.')
             break
           }
 
@@ -855,12 +960,31 @@ export async function executeViewCategoryAction(
           const targets = resolveTargetPanes(host, action.pane)
           if (scope === 'selected') {
             const pane = targets[0]
-            if (!pane?.canvasHandle) {
-              record(false, '대상 캔버스 없음')
+            if (!pane) {
+              record(false, '대상 창 없음')
               break
             }
-            const res = pane.canvasHandle.controlCellsPaint({ action: 'unpaint' })
-            record(res.ok, res.detail)
+            const selMods = pane.selectedModules || []
+            if (selMods.length > 0) {
+              pane.setModuleLayers(unpaintModulePaths(pane.moduleLayers, selMods))
+              record(true, `선택 모듈 ${selMods.length}개 색칠 해제`)
+              break
+            }
+            const aux = pane.canvasHandle?.getCanvasAuxState()
+            if (pane.canvasHandle && aux && aux.selectedCellsCount > 0) {
+              const res = pane.canvasHandle.controlCellsPaint({ action: 'unpaint' })
+              record(res.ok, res.detail)
+              break
+            }
+            const selMacros = pane.isPrimary && host.selectedSet.size > 0
+              ? Array.from(host.selectedSet)
+              : (pane.selectedInst ? [pane.selectedInst] : [])
+            if (selMacros.length > 0) {
+              pane.setModuleLayers(unpaintModulePaths(pane.moduleLayers, selMacros))
+              record(true, `선택 매크로 ${selMacros.length}개 색칠 해제`)
+              break
+            }
+            record(false, '색칠을 해제할 선택 대상(모듈·매크로·셀)이 없습니다.')
             break
           }
           if (scope === 'color') {
@@ -904,6 +1028,49 @@ export async function executeViewCategoryAction(
             if (!pane.canvasHandle) {
               record(false, '대상 캔버스 없음')
               break
+            }
+            if (action.operation === 'select_color' && action.color) {
+              const { modules, macros } = selectModulePathsByColor(pane.moduleLayers, action.color)
+              if (modules.length > 0) {
+                pane.canvasHandle.controlCellsSelection({ mode: 'clear' })
+                pane.setSelectedModules?.(modules)
+                if (action.focus) {
+                  const firstAnc = pane.cellPackStore?.anchorForPath(modules[0])
+                  const firstMr = pane.scene?.module_regions.find(r => r.hier_path === modules[0])
+                  const b: [number, number, number, number] | undefined = firstAnc?.bbox || (firstMr ? [firstMr.p10_x, firstMr.p10_y, firstMr.p90_x, firstMr.p90_y] : undefined)
+                  if (b) pane.canvasHandle.focusBbox(b, 0.22)
+                }
+                record(true, `색상(${action.color}) 모듈 ${modules.length}개 선택`)
+                break
+              }
+              if (macros.length > 0) {
+                pane.canvasHandle.controlCellsSelection({ mode: 'clear' })
+                pane.setSelectedModules?.([])
+                if (pane.isPrimary) host.setSelectedSet(new Set(macros))
+                pane.setSelectedInst(macros[0])
+                record(true, `색상(${action.color}) 매크로 ${macros.length}개 선택`)
+                break
+              }
+            }
+            if (action.operation === 'focus_selected') {
+              const selMods = pane.selectedModules || []
+              if (selMods.length > 0) {
+                let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+                for (const p of selMods) {
+                  const mr = pane.scene?.module_regions.find(r => r.hier_path === p)
+                  const b: [number, number, number, number] | undefined = pane.cellPackStore?.anchorForPath(p)?.bbox || (mr ? [mr.p10_x, mr.p10_y, mr.p90_x, mr.p90_y] : undefined)
+                  if (!b) continue
+                  if (b[0] < x0) x0 = b[0]
+                  if (b[1] < y0) y0 = b[1]
+                  if (b[2] > x1) x1 = b[2]
+                  if (b[3] > y1) y1 = b[3]
+                }
+                if (Number.isFinite(x0) && x1 > x0 && y1 > y0) {
+                  pane.canvasHandle.focusBbox([x0, y0, x1, y1], 0.22)
+                  record(true, `선택 모듈 ${selMods.length}개 포커스`)
+                  break
+                }
+              }
             }
             const res = pane.canvasHandle.controlCellsPaint({
               action: action.operation,

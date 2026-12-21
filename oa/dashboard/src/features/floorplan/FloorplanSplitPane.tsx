@@ -178,6 +178,8 @@ export interface SplitPaneInspectorBinding {
   selectedInst: string
   onSelectInst: (inst: string) => void
   selectedModule: string
+  selectedModules: string[]
+  onSelectedModulesChange: (next: string[]) => void
   onSelectModule: (mod: string) => void
   onFocusModule: (mod: string) => void
   moduleLayers: ModuleLayer[]
@@ -673,6 +675,7 @@ export function SecondarySplitPane({
   const [tool, setTool] = useState<CanvasTool>('inspect')
   const [selectedInst, setSelectedInst] = useState('')
   const [selectedModule, setSelectedModule] = useState('')
+  const [selectedModules, setSelectedModules] = useState<string[]>([])
   const [moduleLayers, setModuleLayers] = useState<ModuleLayer[]>([])
   const [selectedSet, setSelectedSet] = useState<Set<string>>(() => new Set())
   const [colorBy, setColorBy] = useState<ColorBy>('kind')
@@ -840,6 +843,7 @@ export function SecondarySplitPane({
         if (!sameFp) {
           setSelectedInst('')
           setSelectedModule('')
+          setSelectedModules([])
           setModuleLayers([])
           setSelectedSet(new Set())
           setColorBy('kind')
@@ -1136,6 +1140,7 @@ export function SecondarySplitPane({
     moduleLayers,
     selectedInst,
     selectedModule,
+    selectedModules,
     cellKindFilter,
     ctsView,
     inspectorTab,
@@ -1201,6 +1206,7 @@ export function SecondarySplitPane({
           moduleLayers: s.moduleLayers,
           selectedInst: s.selectedInst,
           selectedModule: s.selectedModule,
+          selectedModules: s.selectedModules,
           cellKindFilter: s.cellKindFilter,
           paneViewMode: s.paneMode,
           ctsView: s.ctsView,
@@ -1211,6 +1217,7 @@ export function SecondarySplitPane({
           setModuleLayers: next => setModuleLayers(next),
           setSelectedInst: next => setSelectedInst(next),
           setSelectedModule: next => setSelectedModule(next),
+          setSelectedModules: next => setSelectedModules(next),
           setCellKindFilter: next => setCellKindFilter(next),
           setPaneViewMode: next => setPaneMode(next),
           setHighlightedCell: next => setHighlightedCell(next),
@@ -1286,6 +1293,8 @@ export function SecondarySplitPane({
       selectedInst,
       onSelectInst: setSelectedInst,
       selectedModule,
+      selectedModules,
+      onSelectedModulesChange: setSelectedModules,
       onSelectModule: handleSelectModule,
       onFocusModule: setSelectedModule,
       moduleLayers,
@@ -1346,6 +1355,7 @@ export function SecondarySplitPane({
     activeIsTop,
     selectedInst,
     selectedModule,
+    selectedModules,
     handleSelectModule,
     moduleLayers,
     toggleModuleLayer,
@@ -1627,7 +1637,10 @@ export function SecondarySplitPane({
           selectedInst={selectedInst}
           onSelectInst={setSelectedInst}
           selectedModule={selectedModule}
+          selectedModules={selectedModules}
+          onSelectedModulesChange={setSelectedModules}
           moduleLayers={moduleLayers}
+          onModuleLayersChange={setModuleLayers}
           onToggleModuleLayer={toggleModuleLayer}
           onFocusModule={setSelectedModule}
           selectedBistGroup={selectedBistGroup}

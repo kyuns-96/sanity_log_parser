@@ -20,6 +20,7 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
       moduleLayers: p.moduleLayers.map(l => ({ ...l })),
       selectedInst: p.selectedInst,
       selectedModule: p.selectedModule,
+      selectedModules: p.selectedModules ? [...p.selectedModules] : [],
       cellKindFilter: p.cellKindFilter,
       paneViewMode: p.paneViewMode,
       ctsView: { ...p.ctsView },
@@ -92,6 +93,7 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
     pane.setModuleLayers(ps.moduleLayers.map(l => ({ ...l })))
     pane.setSelectedInst(ps.selectedInst)
     pane.setSelectedModule(ps.selectedModule)
+    if (ps.selectedModules !== undefined) pane.setSelectedModules?.([...ps.selectedModules])
     if (ps.cellKindFilter !== undefined) pane.setCellKindFilter?.(ps.cellKindFilter)
     if (ps.paneViewMode !== undefined) pane.setPaneViewMode?.(ps.paneViewMode)
     pane.setInspectorTab(ps.inspectorTab)

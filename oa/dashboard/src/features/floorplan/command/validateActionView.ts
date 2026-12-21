@@ -444,8 +444,11 @@ export function validateViewCategoryAction(
     }
 
     case 'cells.select': {
+      const scope = raw.scope === 'cell' || raw.scope === 'module' ? raw.scope : undefined
       const mode = raw.mode === 'replace' || raw.mode === 'add' || raw.mode === 'clear' ? raw.mode : undefined
       const names = asStringArray(raw.names, 200, 240)
+      const modules = asStringArray(raw.modules, 200, 240)
+      const allTopModules = asBoolean(raw.allTopModules)
       const pattern = asNonEmptyString(raw.pattern, 200)
       const cellType = typeof raw.cellType === 'string' && ['all', 'ff', 'lat', 'seq', 'normal'].includes(raw.cellType)
         ? (raw.cellType as 'all' | 'ff' | 'lat' | 'seq' | 'normal')
@@ -454,15 +457,18 @@ export function validateViewCategoryAction(
       const limit = asFiniteNumber(raw.limit)
       const focus = asBoolean(raw.focus)
       const selectMode = asBoolean(raw.selectMode)
-      if (mode !== 'clear' && !names?.length && !pattern && !bbox && selectMode === undefined) {
-        return { ok: false, errors: ['cells.select requires mode="clear", names, pattern, bbox, or selectMode.'] }
+      if (mode !== 'clear' && !names?.length && !modules?.length && !allTopModules && !pattern && !bbox && selectMode === undefined) {
+        return { ok: false, errors: ['cells.select requires mode="clear", names, modules, allTopModules, pattern, bbox, or selectMode.'] }
       }
       return {
         ok: true,
         value: {
           type,
+          ...(scope ? { scope } : {}),
           ...(mode ? { mode } : {}),
           ...(names?.length ? { names } : {}),
+          ...(modules?.length ? { modules } : {}),
+          ...(allTopModules !== undefined ? { allTopModules } : {}),
           ...(pattern ? { pattern } : {}),
           ...(cellType ? { cellType } : {}),
           ...(bbox ? { bbox } : {}),

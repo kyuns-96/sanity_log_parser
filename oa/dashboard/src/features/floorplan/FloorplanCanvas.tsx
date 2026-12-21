@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
-import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetMap, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
-import { getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ModuleLayer, type PreparedModuleRegion } from './moduleContours'
+import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetMap, orientedSize, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
+import { MODULE_PALETTE, getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from './moduleContours'
+import {
+  clearModuleLayersByColor,
+  paintModulePaths,
+  selectModulePathsByColor,
+  setModulePathsFillStyle,
+  unpaintModulePaths,
+} from './paintHelpers'
 import type { CellPackStore } from './cellPack'
 import { areCellsDistinguishable, CellPlacementRenderer, type CellGpuHeatmapKind, type CellHeatmapGpuOverlay, type CellHighlightLayer, type CellRenderMode } from './cellGl'
 import { type CtsPackStore, type CtsViewState } from './ctsPack'
@@ -158,7 +165,10 @@ interface FloorplanCanvasProps {
   selectedInst: string
   onSelectInst: (inst: string) => void
   selectedModule: string
+  selectedModules?: string[]
+  onSelectedModulesChange?: (next: string[]) => void
   moduleLayers: ModuleLayer[]
+  onModuleLayersChange?: (next: ModuleLayer[]) => void
   onToggleModuleLayer: (path: string) => void
   onFocusModule: (path: string) => void
   selectedBistGroup: string
@@ -310,7 +320,10 @@ export function FloorplanCanvas({
   selectedInst,
   onSelectInst,
   selectedModule,
+  selectedModules = [],
+  onSelectedModulesChange,
   moduleLayers,
+  onModuleLayersChange,
   onToggleModuleLayer,
   onFocusModule,
   selectedBistGroup,
@@ -1701,9 +1714,13 @@ export function FloorplanCanvas({
     [isCtsEnabled, colorBy, sandbox.liveBist, sandbox.effectiveMacros, bistColorMap, cellPackStore, scene.module_regions],
   )
 
+  const selectedModulesRef = useRef<string[]>(selectedModules)
+  selectedModulesRef.current = selectedModules
+  const selectedModuleSet = useMemo(() => new Set(selectedModules), [selectedModules])
+
   const moduleShapes = useMemo(() => {
     if (cellPackStore) return []
-    return moduleLayers.flatMap(layer => {
+    const painted = moduleLayers.flatMap(layer => {
       const mr = regionByPath.get(layer.path)
       if (!mr) return []
       let prepared = preparedCache.get(layer.path)
@@ -1714,7 +1731,23 @@ export function FloorplanCanvas({
       const contour = lod === 'coarse' ? prepared.coarse : prepared.fine
       return [{ layer, mr, prepared, contour }]
     })
-  }, [cellPackStore, moduleLayers, regionByPath, preparedCache, scene.die_bbox, lod])
+    if (!selectedModules.length) return painted
+    const paintedPaths = new Set(moduleLayers.map(l => l.path))
+    const selColor = isDarkTheme ? '#38bdf8' : '#2563eb'
+    const extras = selectedModules.flatMap(path => {
+      if (paintedPaths.has(path)) return []
+      const mr = regionByPath.get(path)
+      if (!mr) return []
+      let prepared = preparedCache.get(path)
+      if (!prepared) {
+        prepared = prepareModuleRegion(mr, scene.die_bbox)
+        preparedCache.set(path, prepared)
+      }
+      const contour = lod === 'coarse' ? prepared.coarse : prepared.fine
+      return [{ layer: { path, color: selColor }, mr, prepared, contour }]
+    })
+    return extras.length ? [...painted, ...extras] : painted
+  }, [cellPackStore, moduleLayers, selectedModules, isDarkTheme, regionByPath, preparedCache, scene.die_bbox, lod])
 
   const bistModuleShapes = useMemo(() => {
     if (cellPackStore || !bistVisualGroups.length) return []
@@ -1777,29 +1810,55 @@ export function FloorplanCanvas({
     return out
   }, [moduleLayers, sandbox.effectiveMacros, cellPackStore])
 
-  // Merge all grouped std-cell layers + BIST controller std-cells into ONE WebGL2 pass per group
+  // Merge all grouped std-cell layers + active selected-module previews + BIST controller std-cells into ONE WebGL2 pass per group
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
     if (!cellPackStore) return []
     const order: string[] = []
-    const grouped = new Map<string, { path: string; color: string; focused: boolean; dimmed?: boolean; outlineOnly: boolean; nodeSet: Set<number> }>()
+    const grouped = new Map<string, { path: string; color: string; focused: boolean; dimmed?: boolean; selected?: boolean; selectionPreview?: boolean; outlineOnly: boolean; nodeSet: Set<number> }>()
+    const paintedModulePaths = new Set<string>()
     for (const layer of moduleLayers) {
       if (layer.isMacro) continue
+      paintedModulePaths.add(layer.path)
       const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
       if (!nodeIds.length) continue
       const fKey = moduleLayerFocusKey(layer)
       const focused = fKey === activeFocusModule || layer.path === activeFocusModule
+      const isSelectedMod = selectedModuleSet.has(layer.path)
       const outlineOnly = layer.fillStyle === 'outline'
       let entry = grouped.get(fKey)
       if (!entry) {
-        entry = { path: fKey, color: layer.color, focused, dimmed: Boolean(activeFocusBist), outlineOnly, nodeSet: new Set<number>() }
+        entry = { path: fKey, color: layer.color, focused, dimmed: Boolean(activeFocusBist), selected: isSelectedMod, outlineOnly, nodeSet: new Set<number>() }
         grouped.set(fKey, entry)
         order.push(fKey)
       } else {
         if (focused) entry.focused = true
+        if (isSelectedMod) entry.selected = true
         if (!outlineOnly) entry.outlineOnly = false
       }
       for (let i = 0; i < nodeIds.length; i++) {
         entry.nodeSet.add(nodeIds[i])
+      }
+    }
+    if (selectedModules.length > 0) {
+      const selNodeSet = new Set<number>()
+      for (const path of selectedModules) {
+        if (paintedModulePaths.has(path)) continue
+        const nodeIds = cellPackStore.descendantIdsForPath(path)
+        for (let i = 0; i < nodeIds.length; i++) selNodeSet.add(nodeIds[i])
+      }
+      if (selNodeSet.size > 0) {
+        const previewKey = `__sel_preview__:${selectedModules.join('|')}`
+        grouped.set(previewKey, {
+          path: previewKey,
+          color: isDarkTheme ? '#38bdf8' : '#2563eb',
+          focused: false,
+          dimmed: false,
+          selected: true,
+          selectionPreview: true,
+          outlineOnly: false,
+          nodeSet: selNodeSet,
+        })
+        order.push(previewKey)
       }
     }
     if (!isCtsEnabled && colorBy === 'bist' && bistVisualGroups.length > 0) {
@@ -1825,11 +1884,13 @@ export function FloorplanCanvas({
         color: e.color,
         focused: e.focused,
         dimmed: e.dimmed,
+        ...(e.selected ? { selected: true } : {}),
+        ...(e.selectionPreview ? { selectionPreview: true } : {}),
         ...(e.outlineOnly ? { outlineOnly: true } : {}),
         nodeIds: Array.from(e.nodeSet),
       }
     })
-  }, [cellPackStore, moduleLayers, activeFocusModule, isCtsEnabled, colorBy, bistVisualGroups, activeFocusBist])
+  }, [cellPackStore, moduleLayers, selectedModules, selectedModuleSet, isDarkTheme, activeFocusModule, isCtsEnabled, colorBy, bistVisualGroups, activeFocusBist])
 
   // Aggregate grouped instances + memories into ONE clean legend & on-core label per group
   const cellLegendItems = useMemo(
@@ -3092,6 +3153,195 @@ export function FloorplanCanvas({
     centerX,
     centerY,
   })
+
+  // Keep unified selection unambiguous across Modules / Individual Cells / Hard Macros
+  const selectedMacrosList = useMemo(() => {
+    if (selectedSet.size > 0) return Array.from(selectedSet)
+    return selectedInst ? [selectedInst] : []
+  }, [selectedSet, selectedInst])
+
+  useEffect(() => {
+    if (selectedCells.size > 0 && selectedModulesRef.current.length > 0) {
+      onSelectedModulesChange?.([])
+    }
+  }, [selectedCells.size, onSelectedModulesChange])
+
+  useEffect(() => {
+    if ((selectedInst || selectedSet.size > 0) && selectedModulesRef.current.length > 0) {
+      onSelectedModulesChange?.([])
+    }
+  }, [selectedInst, selectedSet.size, onSelectedModulesChange])
+
+  useEffect(() => {
+    if (selectedModules.length > 0) {
+      if (selectedCellsRef.current.size > 0 || highlightedCell) clearCellSelection(true)
+      if (selectedInst || selectedSet.size > 0) clearSelection()
+    }
+  }, [selectedModules.length])
+
+  function focusModulePathsList(paths: readonly string[]) {
+    if (!paths.length) return
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    const includeBbox = (b: [number, number, number, number]) => {
+      if (b[0] < minX) minX = b[0]
+      if (b[1] < minY) minY = b[1]
+      if (b[2] > maxX) maxX = b[2]
+      if (b[3] > maxY) maxY = b[3]
+    }
+    for (const p of paths) {
+      const anchor = cellPackStore?.anchorForPath(p)
+      if (anchor?.bbox) {
+        includeBbox(anchor.bbox)
+        continue
+      }
+      const mr = regionByPath.get(p)
+      if (mr) {
+        includeBbox([mr.p10_x, mr.p10_y, mr.p90_x, mr.p90_y])
+        continue
+      }
+      const mac = sandbox.effectiveMacros.find(m => m.inst_name === p)
+      if (mac) {
+        const [ow, oh] = orientedSize(mac.width, mac.height, mac.orient)
+        includeBbox([mac.llx, mac.lly, mac.llx + ow, mac.lly + oh])
+      }
+    }
+    if (!(minX < maxX && minY < maxY)) return
+    const spanX = Math.max(maxX - minX, Math.min(dw, dh) * 0.06)
+    const spanY = Math.max(maxY - minY, Math.min(dw, dh) * 0.06)
+    const padX = Math.max(12, spanX * 0.22)
+    const padY = Math.max(12, spanY * 0.22)
+    const nextZoom = Math.min(effectiveMaxZoom, Math.max(MIN_ZOOM, Math.min(baseW / (spanX + padX * 2), baseH / (spanY + padY * 2))))
+    stopArrowPan()
+    setView({
+      zoom: Number(nextZoom.toFixed(4)),
+      panX: (minX + maxX) * 0.5 - centerX,
+      panY: -((minY + maxY) * 0.5) - centerY,
+    })
+  }
+
+  function handleSelectModulesUnified(next: string[]) {
+    if (next.length > 0) {
+      if (selectedCellsRef.current.size > 0 || highlightedCell) clearCellSelection(true)
+      if (selectedInst || selectedSet.size > 0) clearSelection()
+    }
+    onSelectedModulesChange?.(next)
+  }
+
+  function handleUnifiedPaintSelected(color: string) {
+    if (selectedCellsRef.current.size > 0) {
+      paintSelectedCells(color)
+      return
+    }
+    if (selectedModulesRef.current.length > 0 && onModuleLayersChange) {
+      onModuleLayersChange(paintModulePaths(moduleLayers, selectedModulesRef.current, color))
+      return
+    }
+    if (selectedMacrosList.length > 0 && onModuleLayersChange) {
+      onModuleLayersChange(paintModulePaths(moduleLayers, selectedMacrosList, color, { isMacro: true }))
+    }
+  }
+
+  function handleUnifiedPaintSelectedDistinct() {
+    if (!onModuleLayersChange) return
+    if (selectedModulesRef.current.length >= 2) {
+      onModuleLayersChange(
+        paintModulePaths(moduleLayers, selectedModulesRef.current, MODULE_PALETTE[0], { distinctColors: true }),
+      )
+      return
+    }
+    if (selectedMacrosList.length >= 2) {
+      onModuleLayersChange(
+        paintModulePaths(moduleLayers, selectedMacrosList, MODULE_PALETTE[0], { distinctColors: true, isMacro: true }),
+      )
+    }
+  }
+
+  function handleUnifiedSetFillStyle(style: ColorFillStyle) {
+    if (!onModuleLayersChange) return
+    if (selectedModulesRef.current.length > 0) {
+      onModuleLayersChange(setModulePathsFillStyle(moduleLayers, selectedModulesRef.current, style))
+      return
+    }
+    if (selectedMacrosList.length > 0) {
+      onModuleLayersChange(setModulePathsFillStyle(moduleLayers, selectedMacrosList, style))
+    }
+  }
+
+  function handleUnifiedUnpaintSelected() {
+    if (selectedCellsRef.current.size > 0) {
+      unpaintSelectedCells()
+      return
+    }
+    if (selectedModulesRef.current.length > 0 && onModuleLayersChange) {
+      onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModulesRef.current))
+      return
+    }
+    if (selectedMacrosList.length > 0 && onModuleLayersChange) {
+      onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedMacrosList))
+    }
+  }
+
+  function handleUnifiedFocusSelected() {
+    if (selectedCellsRef.current.size > 0) {
+      focusSelectedCells()
+      return
+    }
+    if (selectedModulesRef.current.length > 0) {
+      focusModulePathsList(selectedModulesRef.current)
+      return
+    }
+    if (selectedMacrosList.length > 0) {
+      focusModulePathsList(selectedMacrosList)
+    }
+  }
+
+  function handleUnifiedClearSelection() {
+    clearCellSelection(true)
+    clearSelection()
+    if (selectedModulesRef.current.length > 0) onSelectedModulesChange?.([])
+  }
+
+  function handleUnifiedSelectPaintedColor(color: string, focus = false) {
+    const { modules, macros } = selectModulePathsByColor(moduleLayers, color)
+    if (modules.length > 0) {
+      handleSelectModulesUnified(modules)
+      if (focus) focusModulePathsList(modules)
+      return
+    }
+    if (macros.length > 0) {
+      clearCellSelection(true)
+      if (selectedModulesRef.current.length > 0) onSelectedModulesChange?.([])
+      setSelectedSet(new Set(macros))
+      onSelectInst(macros[0])
+      if (focus) focusModulePathsList(macros)
+      return
+    }
+    selectPaintedColorGroup(color, focus)
+  }
+
+  function handleUnifiedClearPaintedColor(color: string) {
+    if (onModuleLayersChange && moduleLayers.length > 0) {
+      const next = clearModuleLayersByColor(moduleLayers, color)
+      if (next.length !== moduleLayers.length) {
+        onModuleLayersChange(next)
+        if (selectedModule && !next.some(l => moduleLayerFocusKey(l) === selectedModule || l.path === selectedModule)) {
+          onFocusModule('')
+        }
+      }
+    }
+    clearPaintedColorGroup(color)
+  }
+
+  function handleUnifiedClearAllPainted() {
+    if (onModuleLayersChange && moduleLayers.length > 0) {
+      onModuleLayersChange([])
+      onFocusModule('')
+    }
+    clearAllPaintedCells()
+  }
   const {
     clearHoveredCell,
     markCameraMoving,
@@ -3367,6 +3617,8 @@ export function FloorplanCanvas({
     cellSelectMode,
     setCellSelectMode,
     selectedModule,
+    selectedModules,
+    onSelectedModulesChange,
     onFocusModule,
     hoveredModule,
     setHoveredModule,
@@ -4142,19 +4394,24 @@ export function FloorplanCanvas({
           rulerUndoCount={rulerUndoCount}
           undoRulers={undoRulers}
           rulerDraft={rulerDraft}
+          selectedModules={selectedModules}
+          onSelectModules={handleSelectModulesUnified}
+          selectedMacros={selectedMacrosList}
           cellHoverZoomReady={cellHoverZoomReady}
           setCellSelectMode={setCellSelectMode}
           selectedCells={selectedCells}
           selectionTruncated={selectionTruncated}
           paintedCells={paintedCells}
-          paintSelectedCells={paintSelectedCells}
+          paintSelectedCells={handleUnifiedPaintSelected}
+          onPaintSelectedDistinct={handleUnifiedPaintSelectedDistinct}
+          onSetSelectedFillStyle={handleUnifiedSetFillStyle}
           previewPaintSelectedCells={previewPaintSelectedCells}
-          unpaintSelectedCells={unpaintSelectedCells}
-          focusSelectedCells={focusSelectedCells}
-          clearCellSelection={clearCellSelection}
-          selectPaintedColorGroup={selectPaintedColorGroup}
-          clearPaintedColorGroup={clearPaintedColorGroup}
-          clearAllPaintedCells={clearAllPaintedCells}
+          unpaintSelectedCells={handleUnifiedUnpaintSelected}
+          focusSelectedCells={handleUnifiedFocusSelected}
+          clearCellSelection={handleUnifiedClearSelection}
+          selectPaintedColorGroup={handleUnifiedSelectPaintedColor}
+          clearPaintedColorGroup={handleUnifiedClearPaintedColor}
+          clearAllPaintedCells={handleUnifiedClearAllPainted}
           clearHoveredCell={clearHoveredCell}
           cellLabelLayout={cellLabelLayout}
           groupFlowOverlay={groupFlowOverlay}

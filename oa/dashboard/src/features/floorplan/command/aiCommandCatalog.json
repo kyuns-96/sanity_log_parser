@@ -104,7 +104,7 @@
     },
     "cells.select": {
       "tier": 0,
-      "hint": "표준셀 선택"
+      "hint": "셀·모듈 선택"
     },
     "cells.clear_highlight": {
       "tier": 0,

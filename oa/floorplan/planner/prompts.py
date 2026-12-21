@@ -45,7 +45,7 @@ _REVIEW_PINS_ROUTES_CELLS_SECTION = """
 - pmk.set_state{enabled?,types?:["ls"|"els"|"iso"|"aon"|"ret"|"psw"|"other"]|"all",opacity?:0.15..1} (has_pmk_pack=true, Low-Power PMK 셀 오버레이)
 - routes.set_state{enabled?,mode?:"viewport"|"search"|"diff",showVias?,opacity?:0.1..1,showDiffContext?,forceViewport?,layers?:["M1",...]|"all"|"none"}, routes.search{query,kind?:"prefix"|"exact",enable?}, routes.focus_pin{pinId?,index?,pinName?} (has_net_route_pack=true)
 - flyline.set_state{enabled?,mode?:"through_combi"|"direct_1hop"|"multi_hop",direction?:"both"|"fanin"|"fanout",maxFanout?:1..1024,maxDepth?:1..32,bundleByModule?,minDistanceUm?,targets?:[...]|null,clear?} (has_connectivity_pack=true)
-- cells.set_filter{kind:"all"|"ff"|"lat"|"seq"|"std"}, cells.select{mode?:"replace"|"add"|"clear",names?:[...],pattern?,cellType?:"all"|"ff"|"lat"|"seq"|"normal",bbox?:[x0,y0,x1,y1],limit?,focus?,selectMode?}, cells.clear_highlight{}"""
+- cells.set_filter{kind:"all"|"ff"|"lat"|"seq"|"std"}, cells.select{scope?:"cell"|"module",mode?:"replace"|"add"|"clear",names?:[...],modules?:[...],allTopModules?,pattern?,cellType?:"all"|"ff"|"lat"|"seq"|"normal",bbox?:[x0,y0,x1,y1],limit?,focus?,selectMode?}, cells.clear_highlight{}"""
 
 _REVIEW_CTS_SECTION = """
 CTS Actions (has_cts_pack=true일 때만):

@@ -18,10 +18,10 @@
 
 import { orientedSize, type EffectiveMacroBox, type ModuleRegionSummary } from './floorplanApi'
 
-/** Categorical palette, distinguishable on both light and dark canvases. */
+/** High-contrast EDA highlight palette unified with cell paint swatches, distinguishable on light & dark canvases. */
 export const MODULE_PALETTE = [
-  '#2f7ed8', '#e0663a', '#2a9d6f', '#c2417a', '#8a5cc7',
-  '#c99a1a', '#1f9bb0', '#d0453f', '#6f8f2a', '#8a6d52',
+  '#ef4444', '#2563eb', '#22c55e', '#f97316', '#8b5cf6',
+  '#06b6d4', '#eab308', '#ec4899', '#14b8a6', '#f43f5e',
 ]
 
 export type ModuleLodTier = 'coarse' | 'regional' | 'detail'
@@ -571,9 +571,9 @@ export function drawModuleDetailCanvas(
       const gxMax = Math.min(g - 1, Math.ceil((vx1 - x0) / tw))
       const gyMin = Math.max(0, Math.floor((vy0 - y0) / th))
       const gyMax = Math.min(g - 1, Math.ceil((vy1 - y0) / th))
-      const tileMinOcc = lod === 'detail' ? 0.008 : 0.025
-      const alphaMul = lod === 'detail' ? (focused ? 0.56 : 0.4) : (focused ? 0.28 : 0.18)
-      const showGridStroke = lod === 'detail' && Math.min(tilePxW, tilePxH) >= 14
+      const tileMinOcc = lod === 'detail' ? 0.004 : 0.012
+      const alphaMul = lod === 'detail' ? (focused ? 0.86 : 0.72) : (focused ? 0.62 : 0.48)
+      const showGridStroke = lod === 'detail' && Math.min(tilePxW, tilePxH) >= 12
 
       ctx.fillStyle = layer.color
       for (let gy = gyMin; gy <= gyMax; gy++) {
@@ -584,13 +584,13 @@ export function drawModuleDetailCanvas(
           const occ = prepared.nativeOcc[rowOff + gx]
           if (occ < tileMinOcc) continue
           const sx = (x0 + gx * tw - vbX) * invK
-          // Perceptual sqrt curve so low-occupancy 5% tiles stay gently visible without matching 70% cores
-          ctx.globalAlpha = Math.min(0.52, Math.sqrt(occ) * alphaMul)
+          // High-visibility curve so highlighted modules stand out clearly like painted cells
+          ctx.globalAlpha = Math.min(0.86, 0.36 + Math.sqrt(occ) * alphaMul)
           ctx.fillRect(sx, sy, tilePxW + 0.4, tilePxH + 0.4)
-          if (showGridStroke && occ >= 0.03) {
-            ctx.globalAlpha = focused ? 0.22 : 0.12
+          if (showGridStroke && occ >= 0.02) {
+            ctx.globalAlpha = focused ? 0.45 : 0.28
             ctx.strokeStyle = layer.color
-            ctx.lineWidth = 0.75
+            ctx.lineWidth = 0.85
             ctx.strokeRect(sx + 0.35, sy + 0.35, Math.max(0, tilePxW - 0.7), Math.max(0, tilePxH - 0.7))
           }
         }
@@ -603,17 +603,17 @@ export function drawModuleDetailCanvas(
       const showPoints = lod === 'detail' || isTiny || (lod === 'regional' && (prepared.isExactPoints || focused))
       if (showPoints) {
         const dotSize = lod === 'detail'
-          ? Math.max(2.2, Math.min(4.6, 2.0 + Math.log2(Math.max(1, zoom / 4.5)) * 0.75))
+          ? Math.max(3.0, Math.min(5.2, 2.8 + Math.log2(Math.max(1, zoom / 4.5)) * 0.75))
           : lod === 'regional'
-            ? (isTiny ? 2.6 : 1.9)
-            : 2.2
+            ? (isTiny ? 3.2 : 2.6)
+            : 3.0
         const half = dotSize * 0.5
         ctx.fillStyle = layer.color
         ctx.globalAlpha = lod === 'detail'
-          ? (focused ? 0.9 : 0.72)
+          ? (focused ? 0.96 : 0.90)
           : lod === 'regional'
-            ? (isTiny ? 0.78 : 0.36)
-            : (focused ? 0.85 : 0.68)
+            ? (isTiny ? 0.92 : 0.72)
+            : (focused ? 0.94 : 0.88)
         const margin = dotSize * k
         for (let i = 0; i < pts.length; i += 2) {
           const ux = pts[i]

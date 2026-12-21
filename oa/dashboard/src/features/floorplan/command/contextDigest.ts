@@ -259,6 +259,8 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       color_by: focusedPane?.colorBy || 'kind',
       selected_inst: focusedPane?.selectedInst || '',
       selected_module: focusedPane?.selectedModule || '',
+      selected_modules: (focusedPane?.selectedModules || []).slice(0, 20),
+      selected_modules_count: focusedPane?.selectedModules?.length ?? 0,
       selected_bist_group: host.selectedBistGroup,
       selected_macro_count: host.selectedSet.size,
       module_layers: (focusedPane?.moduleLayers || []).slice(0, 20).map(l => ({

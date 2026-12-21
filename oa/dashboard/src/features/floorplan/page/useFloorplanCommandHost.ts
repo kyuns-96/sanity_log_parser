@@ -55,6 +55,7 @@ export interface UseFloorplanCommandHostParams {
   moduleLayers: ModuleLayer[]
   selectedInst: string
   selectedModule: string
+  selectedModules: string[]
   cellKindFilter: CellKindFilter
   primaryPaneMode: SplitPaneViewMode
   ctsView: CtsViewState
@@ -65,6 +66,7 @@ export interface UseFloorplanCommandHostParams {
   setModuleLayers: import("react").Dispatch<import("react").SetStateAction<ModuleLayer[]>>
   setSelectedInst: import("react").Dispatch<import("react").SetStateAction<string>>
   setSelectedModule: import("react").Dispatch<import("react").SetStateAction<string>>
+  setSelectedModules: import("react").Dispatch<import("react").SetStateAction<string[]>>
   setCellKindFilter: import("react").Dispatch<import("react").SetStateAction<CellKindFilter>>
   setPrimaryPaneMode: import("react").Dispatch<import("react").SetStateAction<SplitPaneViewMode>>
   setHighlightedCell: import("react").Dispatch<import("react").SetStateAction<ResolvedCellNameEntry | null>>
@@ -243,6 +245,7 @@ export function useFloorplanCommandHost({
   moduleLayers,
   selectedInst,
   selectedModule,
+  selectedModules,
   cellKindFilter,
   primaryPaneMode,
   ctsView,
@@ -253,6 +256,7 @@ export function useFloorplanCommandHost({
   setModuleLayers,
   setSelectedInst,
   setSelectedModule,
+  setSelectedModules,
   setCellKindFilter,
   setPrimaryPaneMode,
   setHighlightedCell,
@@ -440,6 +444,7 @@ export function useFloorplanCommandHost({
     moduleLayers,
     selectedInst,
     selectedModule,
+    selectedModules,
     cellKindFilter,
     paneViewMode: primaryPaneMode,
     ctsView,
@@ -450,6 +455,7 @@ export function useFloorplanCommandHost({
     setModuleLayers: next => setModuleLayers(next),
     setSelectedInst: next => setSelectedInst(next),
     setSelectedModule: next => setSelectedModule(next),
+    setSelectedModules: next => setSelectedModules(next),
     setCellKindFilter: next => setCellKindFilter(next),
     setPaneViewMode: next => setPrimaryPaneMode(next),
     setHighlightedCell: next => setHighlightedCell(next),

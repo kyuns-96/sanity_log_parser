@@ -68,6 +68,7 @@ export interface PaneCommandAccessor {
   moduleLayers: ModuleLayer[]
   selectedInst: string
   selectedModule: string
+  selectedModules?: string[]
   cellKindFilter?: CellKindFilter
   paneViewMode?: SplitPaneViewMode
   ctsView: CtsViewState
@@ -78,6 +79,7 @@ export interface PaneCommandAccessor {
   setModuleLayers: (next: ModuleLayer[]) => void
   setSelectedInst: (inst: string) => void
   setSelectedModule: (path: string) => void
+  setSelectedModules?: (next: string[]) => void
   setCellKindFilter?: (filter: CellKindFilter) => void
   setPaneViewMode?: (mode: SplitPaneViewMode) => void
   setHighlightedCell?: (cell: ResolvedCellNameEntry | null) => void
@@ -353,6 +355,7 @@ export interface PaneUndoSnapshot {
   moduleLayers: ModuleLayer[]
   selectedInst: string
   selectedModule: string
+  selectedModules?: string[]
   cellKindFilter?: CellKindFilter
   paneViewMode?: SplitPaneViewMode
   ctsView: CtsViewState

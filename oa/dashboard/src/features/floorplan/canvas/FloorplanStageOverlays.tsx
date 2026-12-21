@@ -2,7 +2,7 @@ import { useCallback } from 'react'
 import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, ArrowDownToLine, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type FlylineDirection, type FlylineMode, type FlylineQueryResponse, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
-import { type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
+import { type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
 import type { CellGpuHeatmapKind } from '../cellGl'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
@@ -220,16 +220,21 @@ export interface FloorplanStageOverlaysProps {
   rulerUndoCount: number
   undoRulers: () => void
   rulerDraft: { x1: number; y1: number; x2: number; y2: number; manhattan?: "hv" | "vh"; clickMode: boolean; } | null
+  selectedModules: string[]
+  onSelectModules: (next: string[]) => void
+  selectedMacros: string[]
   cellHoverZoomReady: boolean
   setCellSelectMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
   selectedCells: Map<string, SelectedCellItem>
   selectionTruncated: boolean
   paintedCells: Map<string, PaintedCellItem>
-  paintSelectedCells: (color: string, fillStyle?: 'outline' | 'fill') => void
+  paintSelectedCells: (color: string) => void
+  onPaintSelectedDistinct?: () => void
+  onSetSelectedFillStyle?: (style: ColorFillStyle) => void
   previewPaintSelectedCells: (color: string | null) => void
   unpaintSelectedCells: () => void
   focusSelectedCells: () => void
-  clearCellSelection: (syncExternal?: boolean) => void
+  clearCellSelection: () => void
   selectPaintedColorGroup: (color: string, focus?: boolean) => void
   clearPaintedColorGroup: (color: string) => void
   clearAllPaintedCells: () => void
@@ -578,12 +583,17 @@ export function FloorplanStageOverlays({
   rulerUndoCount,
   undoRulers,
   rulerDraft,
+  selectedModules,
+  onSelectModules,
+  selectedMacros,
   cellHoverZoomReady,
   setCellSelectMode,
   selectedCells,
   selectionTruncated,
   paintedCells,
   paintSelectedCells,
+  onPaintSelectedDistinct,
+  onSetSelectedFillStyle,
   previewPaintSelectedCells,
   unpaintSelectedCells,
   focusSelectedCells,
@@ -1337,8 +1347,14 @@ export function FloorplanStageOverlays({
             )}
           </div>
         )}
-        {!isOffscreenCapture && tool === 'inspect' && !ctsActive && !boundDrawMode && !blockageDrawKind && !selectedBlockage && cellPackStore && (
+        {!isOffscreenCapture && tool === 'inspect' && !ctsActive && !boundDrawMode && !blockageDrawKind && !selectedBlockage && (cellPackStore || scene.module_regions.length > 0 || scene.macros.length > 0) && (
           <CellSelectionBar
+            cellPackStore={cellPackStore}
+            moduleRegions={scene.module_regions}
+            moduleLayers={moduleLayers}
+            selectedModules={selectedModules}
+            onSelectModules={onSelectModules}
+            selectedMacros={selectedMacros}
             cellHoverZoomReady={cellHoverZoomReady}
             cellSelectMode={cellSelectMode}
             onToggleCellSelectMode={() => setCellSelectMode(v => !v)}
@@ -1346,10 +1362,12 @@ export function FloorplanStageOverlays({
             selectionTruncated={selectionTruncated}
             paintedCells={paintedCells}
             onPaintSelected={paintSelectedCells}
+            onPaintSelectedDistinct={onPaintSelectedDistinct}
+            onSetSelectedFillStyle={onSetSelectedFillStyle}
             onPreviewPaintSelected={previewPaintSelectedCells}
             onUnpaintSelected={unpaintSelectedCells}
             onFocusSelected={focusSelectedCells}
-            onClearSelection={() => clearCellSelection(true)}
+            onClearSelection={clearCellSelection}
             onSelectPaintedColor={selectPaintedColorGroup}
             onClearPaintedColor={clearPaintedColorGroup}
             onClearAllPainted={clearAllPaintedCells}
@@ -1429,6 +1447,8 @@ export function FloorplanStageOverlays({
           removePtPath={removePtPath}
           focusPtCoord={focusPtCoord}
           moduleLayers={moduleLayers}
+          selectedModules={selectedModules}
+          onSelectModules={onSelectModules}
           onToggleModuleLayer={onToggleModuleLayer}
           cellPackStore={cellPackStore}
           cellLegendItems={cellLegendItems}

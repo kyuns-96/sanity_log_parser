@@ -194,14 +194,15 @@ export function useFloorplanPackGlRenderers({
       kindMask: cellKindMask,
       vtColorOverlay: vtColorOverlay ?? null,
       heatmapGpuOverlay: heatmapGpuOverlay ?? null,
+      isDarkTheme,
       layers: cellHighlightLayers,
       backgroundOutline: !ctsActive && layers.cellOutline && allCellNodeIds.length > 0
         ? {
             nodeIds: allCellNodeIds,
             color: '#64748b',
             opacity: activeFocusModule || activeFocusBist || densityMap !== 'off'
-              ? 0.12
-              : (cellHighlightLayers.length > 0 || moduleLayers.length > 0 ? 0.16 : 0.30),
+              ? 0.11
+              : (cellHighlightLayers.length > 0 || moduleLayers.length > 0 || paintedCells.size > 0 || selectedCells.size > 0 ? 0.13 : 0.30),
           }
         : null,
       onDataReady: scheduleCellPackRev,
@@ -250,6 +251,9 @@ export function useFloorplanPackGlRenderers({
     activeFocusBist,
     densityMap,
     moduleLayers.length,
+    paintedCells.size,
+    selectedCells.size,
+    isDarkTheme,
     glHibernated,
     glCanvasEpoch,
   ])
