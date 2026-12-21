@@ -180,14 +180,7 @@ def query_netlist_flylines(
     skipped_clock_nets: set[int] = set()
 
     def _is_clock_net(net_id: int) -> bool:
-        if graph.net_is_clock[net_id]:
-            return True
-        # Heuristic check for Verilog-sourced packs where + USE CLOCK isn't present:
-        # if any load on this net connects to a CLOCK role pin, treat as clock net
-        for _, _, _, _, prole in graph._net_loads[net_id]:
-            if prole == "CLOCK":
-                return True
-        return False
+        return graph.net_has_clock_load(net_id)
 
     def _net_allowed(net_id: int) -> bool:
         nname = graph.net_names[net_id]
@@ -196,7 +189,7 @@ def query_netlist_flylines(
         if not include_clock and _is_clock_net(net_id):
             skipped_clock_nets.add(net_id)
             return False
-        if len(graph._net_loads[net_id]) > eff_max_fanout:
+        if graph.net_load_count(net_id) > eff_max_fanout:
             skipped_high_fanout_nets.add(net_id)
             return False
         return True

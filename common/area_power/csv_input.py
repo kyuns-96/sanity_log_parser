@@ -69,10 +69,19 @@ class ParsedCSV:
     has_power: bool = True
 
 
-# Values a comparison view may show besides area and power. They are kept as
-# the stored text and become Decimals only for rows actually displayed, so a
-# large hierarchy does not hold every column as objects in memory.
-OBSERVED_EXTRA = tuple(f"{g}_{kind}" for g in CELL_GROUPS for kind in ("cells", "area") if (g, kind) != ("total", "area")) + PCT_FIELDS[1:] + tuple(field for field in POWER_FIELDS if field != "pwr_all_total_mw")
+# Eagerly retained keys include `logic_area`, `sram_area`, `io_area` so triage `select_items`
+# and Floorplan PPA summaries never force `_load()` of all 48+ extra columns across 100k+ rows.
+_EAGER_OBSERVED_KEYS = ("level", "total_area", "logic_area", "sram_area", "io_area", "pwr_all_total_mw")
+OBSERVED_EXTRA = (
+    tuple(
+        f"{g}_{kind}"
+        for g in CELL_GROUPS
+        for kind in ("cells", "area")
+        if (g, kind) not in (("total", "area"), ("logic", "area"), ("sram", "area"), ("io", "area"))
+    )
+    + PCT_FIELDS[1:]
+    + tuple(field for field in POWER_FIELDS if field != "pwr_all_total_mw")
+)
 _EXTRA_SEPARATOR = "\x1f"
 
 
@@ -278,9 +287,10 @@ def _csv_reader(original: bytes):
 def parse_hierarchy(
     data: bytes, metadata: UploadMetadata, max_uncompressed_bytes: int, *,
     original_sha256: bytes, original_byte_length: int, row_count: int,
+    pre_unpacked_original: bytes | None = None,
 ) -> list[dict[str, Any]]:
     """Project a ready upload whose complete CSV was validated during ingestion."""
-    original, _ = _unpack(data, max_uncompressed_bytes)
+    original = pre_unpacked_original if pre_unpacked_original is not None else _unpack(data, max_uncompressed_bytes)[0]
     if len(original) != original_byte_length or sha256(original).digest() != bytes(original_sha256):
         raise DomainError("Stored upload no longer matches validated snapshot", code="stored_upload_mismatch")
     reader, header = _csv_reader(original)
@@ -341,13 +351,19 @@ def _row_precision(values, reported, metadata, count_fields=COUNT_FIELDS):
     return highest, lowest, max(50, highest - lowest + count_digits + 50)
 
 
-def read_observations(upload, metadata: UploadMetadata, maximum: int) -> ObservedCSV:
+def read_observations(
+    upload,
+    metadata: UploadMetadata,
+    maximum: int,
+    *,
+    pre_unpacked_original: bytes | None = None,
+) -> ObservedCSV:
     """Read an immutable ready original without repeating ingestion validation.
 
     Retain the complete numeric precision envelope: even a non-displayed field
     can affect the established Decimal context used by comparison arithmetic.
     """
-    original, _ = _unpack(bytes(upload['csv_gzip']), maximum)
+    original = pre_unpacked_original if pre_unpacked_original is not None else _unpack(bytes(upload['csv_gzip']), maximum)[0]
     if len(original) != upload['original_byte_length'] or sha256(original).digest() != bytes(upload['original_sha256']):
         raise DomainError('Stored upload no longer matches validated snapshot', code='stored_upload_mismatch')
     reader, header = _csv_reader(original)
@@ -415,7 +431,7 @@ def read_observations(upload, metadata: UploadMetadata, maximum: int) -> Observe
                     magnitude = -value if value < 0 else value
                     if magnitude > largest_integer:
                         largest_integer = magnitude
-            rows[path] = ObservedRow({key: row[key] for key in ('level', 'total_area', 'pwr_all_total_mw')},
+            rows[path] = ObservedRow({key: row[key] for key in _EAGER_OBSERVED_KEYS},
                                      _EXTRA_SEPARATOR.join(raw.get(key, '').strip() for key in OBSERVED_EXTRA))
     except (csv.Error, InvalidOperation, ValueError, OverflowError) as exc:
         raise DomainError('Stored upload is not a validated CSV original', code='stored_upload_mismatch') from exc

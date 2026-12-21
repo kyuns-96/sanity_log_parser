@@ -553,7 +553,7 @@ def build_cell_name_pack_from_parent_stream(
         pid = str(UUID(bytes=sha256(b"design-atlas.cell-name-pack.v1:" + canonical).digest()[:16], version=5))
         index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    index_body = zlib.compress(index_json, level=compress_level)
+    index_body = compress_zlib_deterministic(index_json, compress_level)
     index_frame = pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_INDEX, index_body)
     return BuiltCellNamePack(
         index=index,
@@ -635,7 +635,7 @@ def assemble_cell_name_pack_from_rust(
         pid = str(UUID(bytes=sha256(b"design-atlas.cell-name-pack.v1:" + canonical).digest()[:16], version=5))
         index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    index_body = zlib.compress(index_json, level=compress_level)
+    index_body = compress_zlib_deterministic(index_json, compress_level)
     index_frame = pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_INDEX, index_body)
     return BuiltCellNamePack(
         index=index,

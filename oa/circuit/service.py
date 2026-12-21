@@ -25,7 +25,7 @@ from common.circuit import (
 )
 from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
 from common.circuit.storage_keys import CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name
-from common.floorplan.cas_delta import is_cas_delta_bytes, resolve_cas_artifact_bytes
+from common.floorplan.cas_delta import is_cas_delta_bytes, resolve_cas_artifact_bytes, resolve_cas_artifacts_batch
 
 _CACHE_LOCK = threading.Lock()
 _CIRCUIT_CACHE: OrderedDict[tuple[str, str, str, str, str], "CircuitBundle"] = OrderedDict()
@@ -242,24 +242,34 @@ def _load_cas_chunks_map(
             ).format(tbl),
             (project_id, block_id, CAS_SENTINEL, views),
         ).fetchall()
+        delta_batch: list[tuple[str, dict[str, Any]]] = []
         for r in rows:
             p = r.get("payload") or {}
             vn = str(p.get("view_name") or "")
             if vn.startswith(prefix):
                 raw_b = _decode_bytes(p.get("artifact_bytes_b64", ""))
+                sh = vn[len(prefix) :]
                 if is_cas_delta_bytes(raw_b):
-                    raw_b = resolve_cas_artifact_bytes(
-                        conn,
-                        schema,
-                        raw_bytes=raw_b,
-                        metadata=p.get("metadata") if isinstance(p.get("metadata"), dict) else None,
-                        artifact_id=r["id"],
-                        project_id=project_id,
-                        block_id=block_id,
-                        pack_family=pack_family,
-                        artifact_kind="other",
+                    delta_batch.append(
+                        (
+                            sh,
+                            {
+                                "raw_bytes": raw_b,
+                                "metadata": p.get("metadata") if isinstance(p.get("metadata"), dict) else None,
+                                "artifact_id": r["id"],
+                                "project_id": project_id,
+                                "block_id": block_id,
+                                "pack_family": pack_family,
+                                "artifact_kind": "other",
+                            },
+                        )
                     )
-                out[vn[len(prefix) :]] = raw_b
+                else:
+                    out[sh] = raw_b
+        if delta_batch:
+            resolved = resolve_cas_artifacts_batch(conn, schema, [it for _, it in delta_batch])
+            for (sh, _), rec_b in zip(delta_batch, resolved):
+                out[sh] = rec_b
         return out
 
     tbl = sql.Identifier(schema, "di_design_artifact")
@@ -272,23 +282,33 @@ def _load_cas_chunks_map(
         ).format(tbl),
         (project_id, block_id, CAS_SENTINEL, CAS_SENTINEL, views),
     ).fetchall()
+    delta_batch2: list[tuple[str, dict[str, Any]]] = []
     for r in rows:
         vn = str(r.get("view_name") or "")
         if vn.startswith(prefix):
             raw_b = _decode_bytes(r.get("artifact_bytes"))
+            sh = vn[len(prefix) :]
             if is_cas_delta_bytes(raw_b):
-                raw_b = resolve_cas_artifact_bytes(
-                    conn,
-                    schema,
-                    raw_bytes=raw_b,
-                    metadata=r.get("metadata") if isinstance(r.get("metadata"), dict) else None,
-                    artifact_id=r["id"],
-                    project_id=project_id,
-                    block_id=block_id,
-                    pack_family=pack_family,
-                    artifact_kind="other",
+                delta_batch2.append(
+                    (
+                        sh,
+                        {
+                            "raw_bytes": raw_b,
+                            "metadata": r.get("metadata") if isinstance(r.get("metadata"), dict) else None,
+                            "artifact_id": r["id"],
+                            "project_id": project_id,
+                            "block_id": block_id,
+                            "pack_family": pack_family,
+                            "artifact_kind": "other",
+                        },
+                    )
                 )
-            out[vn[len(prefix) :]] = raw_b
+            else:
+                out[sh] = raw_b
+    if delta_batch2:
+        resolved2 = resolve_cas_artifacts_batch(conn, schema, [it for _, it in delta_batch2])
+        for (sh, _), rec_b in zip(delta_batch2, resolved2):
+            out[sh] = rec_b
     return out
 
 

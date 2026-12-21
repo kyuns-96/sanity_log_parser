@@ -12,7 +12,7 @@ from collections import Counter
 from common.sanity_clustering_advice import evidence
 from common.sanity_common import digest
 from common.sanity_precluster import (
-    record_exact_signature, record_pattern_signature, record_signature_parts,
+    batch_record_signatures, record_exact_signature, record_pattern_signature, record_signature_parts,
 )
 from oa.sanity_workspace_clustering import WorkspaceClusteringStore
 from oa.sanity_workspace_core import record_id
@@ -141,10 +141,13 @@ def compute_diff(
     base_exact_counts: Counter[str] = Counter()
     base_exact_meta: dict[str, dict] = {}
 
-    for rec in base_records:
-        exact_sig = record_exact_signature(rec, base_report)
-        pat_sig = record_pattern_signature(rec, base_report)
-        parts = record_signature_parts(rec, base_report)
+    base_parts_list, base_exact_sigs, base_pat_sigs = batch_record_signatures(
+        base_records, base_report, include_exact=True, include_pattern=True
+    )
+    for idx, rec in enumerate(base_records):
+        exact_sig = base_exact_sigs[idx]
+        pat_sig = base_pat_sigs[idx]
+        parts = base_parts_list[idx]
         judgment = base_rec_judgment.get(rec["id"])
         base_exact_counts[exact_sig] += 1
         if exact_sig not in base_exact:
@@ -169,10 +172,13 @@ def compute_diff(
     seen_base_exact: set[str] = set()
     new_count = carried_count = exact_count = pattern_count = 0
 
-    for rec in cur_records:
-        exact_sig = record_exact_signature(rec, current_report)
-        pat_sig = record_pattern_signature(rec, current_report)
-        parts = record_signature_parts(rec, current_report)
+    cur_parts_list, cur_exact_sigs, cur_pat_sigs = batch_record_signatures(
+        cur_records, current_report, include_exact=True, include_pattern=True
+    )
+    for idx, rec in enumerate(cur_records):
+        exact_sig = cur_exact_sigs[idx]
+        pat_sig = cur_pat_sigs[idx]
+        parts = cur_parts_list[idx]
         code = parts["rule_code"] or "UNSPECIFIED"
         stat = rule_stats.setdefault(code, {"rule_code": code, "new": 0, "carried_over": 0, "resolved": 0})
         if exact_sig in base_exact:

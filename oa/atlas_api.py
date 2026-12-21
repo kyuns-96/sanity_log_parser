@@ -91,6 +91,11 @@ class ProjectStatus(Input):
     status: Literal["active", "completed"]
 
 
+class ProjectPreferencesUpdate(Input):
+    favorite_project_ids: list[ID] = Field(default_factory=list, max_length=200)
+    default_project_id: ID | None = None
+
+
 class ProjectUpdate(Input):
     name: Text
     process: Text | None = None
@@ -157,9 +162,11 @@ def create_atlas_router(authorized_dependency):
         actor=Depends(authorized_dependency, scope="function"),
     ):
         with context(actor, readonly=True) as store:
+            projects = store.catalog(include_hidden=include_hidden)
             result = {"product": "Design Atlas", "local_mode": store.local, "can_manage_catalog": store.can_manage,
                       "area_enabled": bool(getattr(request.app.state, "area_power_enabled", False)),
-                      "projects": store.catalog(include_hidden=include_hidden),
+                      "projects": projects,
+                      "project_preferences": store.project_preferences(allowed_project_ids={p["id"] for p in projects}),
                       "processes": store.processes()}
             result["area_status"] = "disabled"
             if result["area_enabled"]:
@@ -378,6 +385,22 @@ def create_atlas_router(authorized_dependency):
             raise
         except Exception as exc:
             return area_error(exc)
+
+    @router.get("/preferences/projects")
+    def get_project_preferences(
+        include_hidden: bool = Query(default=False),
+        actor=Depends(authorized_dependency, scope="function"),
+    ):
+        with context(actor, readonly=True) as store:
+            return store.project_preferences(include_hidden=include_hidden)
+
+    @router.post("/preferences/projects")
+    def update_project_preferences(body: ProjectPreferencesUpdate, actor=Depends(mutation)):
+        with context(actor) as store:
+            return store.save_project_preferences(
+                favorite_project_ids=body.favorite_project_ids,
+                default_project_id=body.default_project_id,
+            )
 
     @router.post("/area-scope")
     def prepare(body: Scope, request: Request, actor=Depends(mutation)):

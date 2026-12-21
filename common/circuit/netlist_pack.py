@@ -474,6 +474,39 @@ class ResolvedTarget:
     canonical_name: str = ""
 
 
+class _RsIndexedSeq:
+    """Zero-bloat sequence proxy backed directly by `RsNetlistGraph` (avoids 5M+ Python str/tuple objects)."""
+
+    __slots__ = ("_getter", "_len", "_contains_fn")
+
+    def __init__(self, getter: Callable[[int], Any], length: int, contains_fn: Callable[[Any], bool] | None = None) -> None:
+        self._getter = getter
+        self._len = int(length)
+        self._contains_fn = contains_fn
+
+    def __len__(self) -> int:
+        return self._len
+
+    def __getitem__(self, idx: int | slice) -> Any:
+        if isinstance(idx, slice):
+            return [self._getter(i) for i in range(*idx.indices(self._len))]
+        if idx < 0:
+            idx += self._len
+        if idx < 0 or idx >= self._len:
+            raise IndexError(idx)
+        return self._getter(idx)
+
+    def __iter__(self) -> Any:
+        g = self._getter
+        for i in range(self._len):
+            yield g(i)
+
+    def __contains__(self, item: Any) -> bool:
+        if self._contains_fn is not None:
+            return self._contains_fn(item)
+        return any(x == item for x in self)
+
+
 class NetlistGraph:
     """In-memory indexed netlist graph decoded from `DAFPNETL` v2 CDC pack.
 
@@ -584,17 +617,69 @@ class NetlistGraph:
 
         self._net_drivers = drivers
         self._net_loads = loads
+        self._rs: Any = None
+
+    @classmethod
+    def from_rust(
+        cls,
+        rs_graph: Any,
+        *,
+        top_module: str,
+        summary: NetlistPackSummary,
+        source_kind: str = "verilog",
+        die_bbox_um: tuple[float, float, float, float] | None = None,
+    ) -> "NetlistGraph":
+        obj = cls.__new__(cls)
+        obj._rs = rs_graph
+        obj.top_module = top_module
+        obj.summary = summary
+        obj.source_kind = source_kind
+        obj.die_bbox_um = die_bbox_um
+        has_coords = bool(rs_graph.has_coords_flag())
+        obj.has_coords = has_coords
+        obj.masters = rs_graph.masters_list()
+        obj.pin_names = rs_graph.pin_names_list()
+        obj.hierarchies = rs_graph.hierarchies_list()
+        obj.port_names = rs_graph.port_names_list()
+        obj.port_dirs = array("B", rs_graph.port_dirs_bytes())
+        obj.port_nets = _arr_from_le_bytes("I", rs_graph.port_nets_u32_bytes())
+        obj.port_x_um = _arr_from_le_bytes("f", rs_graph.port_x_f32_bytes()) if has_coords else array("f")
+        obj.port_y_um = _arr_from_le_bytes("f", rs_graph.port_y_f32_bytes()) if has_coords else array("f")
+
+        n_insts = int(rs_graph.n_insts())
+        n_nets = int(rs_graph.n_nets())
+        obj.inst_names = _RsIndexedSeq(rs_graph.inst_name, n_insts, lambda s: rs_graph.find_inst_id(s) is not None)
+        obj.net_names = _RsIndexedSeq(rs_graph.net_name, n_nets, lambda s: rs_graph.find_net_id(s) is not None)
+        obj.inst_logic_kinds = _RsIndexedSeq(rs_graph.inst_logic_kind_code, n_insts)
+        obj.inst_x_um = _RsIndexedSeq(rs_graph.inst_x, n_insts if has_coords else 0)
+        obj.inst_y_um = _RsIndexedSeq(rs_graph.inst_y, n_insts if has_coords else 0)
+        obj.net_const_vals = _RsIndexedSeq(rs_graph.net_const, n_nets)
+        obj.net_is_clock = _RsIndexedSeq(rs_graph.net_is_clock_val, n_nets)
+        obj._net_drivers = _RsIndexedSeq(rs_graph.net_drivers_raw, n_nets)
+        obj._net_loads = _RsIndexedSeq(rs_graph.net_loads_raw, n_nets)
+        obj.pin_offsets_um = {}
+        obj._port_index = {name: i for i, name in enumerate(obj.port_names)}
+        obj._pin_name_to_id = {name: i for i, name in enumerate(obj.pin_names)}
+        return obj
 
     def inst_master(self, inst_id: int) -> str:
+        if self._rs is not None:
+            return self._rs.inst_master(inst_id)
         return self.masters[int(self.inst_master_ids[inst_id])]
 
     def inst_logic_kind(self, inst_id: int) -> str:
+        if self._rs is not None:
+            return self._rs.inst_logic_kind(inst_id)
         return CODE_TO_LOGIC_KIND.get(int(self.inst_logic_kinds[inst_id]), "UNKNOWN")
 
     def inst_hier(self, inst_id: int) -> str:
+        if self._rs is not None:
+            return self._rs.inst_hier(inst_id)
         return self.hierarchies[int(self.inst_hier_ids[inst_id])]
 
     def inst_pin_offset_um(self, inst_id: int, pin_name: str) -> tuple[float, float]:
+        if self._rs is not None:
+            return self._rs.inst_pin_offset_um(inst_id, pin_name)
         if not self.pin_offsets_um or not pin_name:
             return 0.0, 0.0
         pid = self._pin_name_to_id.get(pin_name)
@@ -603,6 +688,18 @@ class NetlistGraph:
         return self.pin_offsets_um.get((inst_id, pid), (0.0, 0.0))
 
     def inst_pins(self, inst_id: int) -> list[PinEndpoint]:
+        if self._rs is not None:
+            return [
+                PinEndpoint(
+                    is_port=False,
+                    node_id=inst_id,
+                    pin_name=pn,
+                    direction=pd,
+                    role=pr,
+                    net_id=nid,
+                )
+                for pn, pd, pr, nid in self._rs.inst_pins_raw(inst_id)
+            ]
         s = int(self.inst_pin_offsets[inst_id])
         e = int(self.inst_pin_offsets[inst_id + 1])
         out: list[PinEndpoint] = []
@@ -619,6 +716,26 @@ class NetlistGraph:
                 )
             )
         return out
+
+    def net_driver_count(self, net_id: int) -> int:
+        if self._rs is not None:
+            return int(self._rs.net_driver_count(net_id))
+        return len(self._net_drivers[net_id])
+
+    def net_load_count(self, net_id: int) -> int:
+        if self._rs is not None:
+            return int(self._rs.net_load_count(net_id))
+        return len(self._net_loads[net_id])
+
+    def net_has_clock_load(self, net_id: int) -> bool:
+        if self._rs is not None:
+            return bool(self._rs.net_has_clock_load(net_id))
+        if self.net_is_clock[net_id]:
+            return True
+        for _, _, _, _, prole in self._net_loads[net_id]:
+            if prole == "CLOCK":
+                return True
+        return False
 
     def net_drivers(self, net_id: int) -> list[PinEndpoint]:
         return [
@@ -637,12 +754,16 @@ class NetlistGraph:
         return val if val in (0, 1) else None
 
     def find_inst_id(self, name: str) -> int | None:
+        if self._rs is not None:
+            return self._rs.find_inst_id(name)
         idx = bisect_left(self.inst_names, name)
         if idx < len(self.inst_names) and self.inst_names[idx] == name:
             return idx
         return None
 
     def find_net_id(self, name: str) -> int | None:
+        if self._rs is not None:
+            return self._rs.find_net_id(name)
         idx = bisect_left(self.net_names, name)
         if idx < len(self.net_names) and self.net_names[idx] == name:
             return idx
@@ -691,6 +812,13 @@ class NetlistGraph:
             if nid is not None:
                 return ResolvedTarget(kind="net", node_id=nid, canonical_name=self.net_names[nid])
 
+        if self._rs is not None:
+            fb = self._rs.resolve_object_fallback(q)
+            if fb is None:
+                return None
+            rkind, rnid, rpin, rcanon = fb
+            return ResolvedTarget(kind=rkind, node_id=int(rnid), pin_name=rpin, canonical_name=rcanon)
+
         low = q.lower()
         if "/" in q:
             inst_part, pin_part = q.rsplit("/", 1)
@@ -715,10 +843,19 @@ class NetlistGraph:
         return None
 
     def search(self, query: str, *, kind: Literal["all", "instance", "net", "port"] = "all", limit: int = 30) -> list[dict[str, Any]]:
+        if self._rs is not None:
+            return list(self._rs.search(query, kind, int(limit)))
         q = query.strip()
         if not q:
             return []
         use_glob = any(ch in q for ch in ("*", "?", "["))
+        if self._rs is not None:
+            fb = self._rs.resolve_object_fallback(q)
+            if fb is None:
+                return None
+            rkind, rnid, rpin, rcanon = fb
+            return ResolvedTarget(kind=rkind, node_id=int(rnid), pin_name=rpin, canonical_name=rcanon)
+
         low = q.lower()
         results: list[dict[str, Any]] = []
 
@@ -1476,6 +1613,65 @@ def decode_netlist_graph(
     index = decode_netlist_index(index_frame)
     if index.overlay is not None:
         return _decode_netlist_graph_overlay(index, load_part, load_cas_frame=load_cas_frame)
+
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "RsNetlistGraph"):
+        meta_raw_rs: bytes | None = None
+        cdc_part_specs_rs: list[tuple[int, bytes, str]] = []
+        orphan_rows_rs: list[tuple[str, str, int, float, float]] = []
+        for pref in index.parts:
+            frame = load_part(pref)
+            if pref.kind == "cdc_chunk":
+                cdc_part_specs_rs.append((pref.chunk_index, frame, pref.sha256))
+                continue
+            if sha256(frame).hexdigest() != pref.sha256:
+                raise ValueError(f"Checksum mismatch for netlist part {pref.part_no}.")
+            _, atype, body = unpack_netlist_frame(frame)
+            if atype != NETLIST_ARTIFACT_TYPE_PART:
+                raise ValueError(f"Part {pref.part_no} is not a DAFPNETL part frame.")
+            raw = zlib.decompress(body)
+            if pref.kind == "meta":
+                meta_raw_rs = raw
+            elif pref.kind == "orphans":
+                for row in json.loads(raw.decode("utf-8")):
+                    ix = float(row[3]) if len(row) >= 5 else 0.0
+                    iy = float(row[4]) if len(row) >= 5 else 0.0
+                    orphan_rows_rs.append((str(row[0]), str(row[1]), int(row[2]) & 0xFF, ix, iy))
+        if meta_raw_rs is None:
+            raise ValueError("DAFPNETL pack is missing meta part.")
+        meta_rs = json.loads(meta_raw_rs.decode("utf-8"))
+        top_module_rs = str(meta_rs["top_module"])
+        source_kind_rs = str(meta_rs.get("source_kind") or index.summary.source_kind or "verilog")
+        has_coords_rs = bool(meta_rs.get("has_coords"))
+        raw_bbox_rs = meta_rs.get("die_bbox_um")
+        die_bbox_rs: tuple[float, float, float, float] | None = (
+            (float(raw_bbox_rs[0]), float(raw_bbox_rs[1]), float(raw_bbox_rs[2]), float(raw_bbox_rs[3]))
+            if isinstance(raw_bbox_rs, list) and len(raw_bbox_rs) == 4
+            else index.die_bbox_um
+        )
+        cdc_part_specs_rs.sort(key=lambda kv: kv[0])
+        specs_in = [(fb, sh, None, 0, True) for _, fb, sh in cdc_part_specs_rs]
+        ports_in = [
+            (
+                str(prow[0]),
+                int(prow[1]) & 0xFF,
+                str(prow[2]),
+                float(prow[3]) if len(prow) >= 5 else 0.0,
+                float(prow[4]) if len(prow) >= 5 else 0.0,
+            )
+            for prow in (meta_rs.get("ports") or ())
+        ]
+        rs_g = rs_mod.RsNetlistGraph.decode_from_parts_rs(
+            specs_in, orphan_rows_rs, ports_in, die_bbox_rs, has_coords_rs, False, 0
+        )
+        return NetlistGraph.from_rust(
+            rs_g,
+            top_module=top_module_rs,
+            summary=index.summary,
+            source_kind=source_kind_rs,
+            die_bbox_um=die_bbox_rs,
+        )
+
     meta_raw: bytes | None = None
     cdc_chunks_ordered: list[tuple[int, bytes]] = []
     orphan_raws: list[bytes] = []
@@ -1788,7 +1984,68 @@ def _decode_netlist_graph_overlay(
     scale_x = max(x1 - x0, 1e-6) / 65535.0
     scale_y = max(y1 - y0, 1e-6) / 65535.0
 
-    # 4. Collect LIVE nets & LIVE orphans across layers 0..D (populating inst_info ONLY from live items!)
+    # 4. Collect LIVE nets & LIVE orphans across layers 0..D (Rust Rayon fast path with Python fallback)
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "RsNetlistGraph"):
+        specs_ov: list[tuple[bytes, str, bytes | None, int, bool]] = []
+        orphan_rows_ov: list[tuple[str, str, int, float, float]] = []
+        for k, idx_k in enumerate(indices):
+            is_top = k == depth_len - 1
+            if not net_all_dead[k]:
+                tomb_k = net_eff_tombs[k]
+                cdc_refs = sorted([p for p in idx_k.parts if p.kind == "cdc_chunk"], key=lambda p: p.chunk_index)
+                flat_off = 0
+                for pref in cdc_refs:
+                    n_in_chunk = pref.net_count
+                    if tomb_k is not None and n_in_chunk > 0 and bitset_slice_all_dead(tomb_k, flat_off, n_in_chunk):
+                        flat_off += n_in_chunk
+                        continue
+                    frame = load_part(pref) if is_top else load_cas_frame(pref.sha256)
+                    specs_ov.append((frame, pref.sha256, tomb_k, flat_off, is_top))
+                    flat_off += n_in_chunk
+            if not orph_all_dead[k]:
+                otomb_k = orph_eff_tombs[k]
+                orph_refs = sorted([p for p in idx_k.parts if p.kind == "orphans"], key=lambda p: p.chunk_index)
+                o_flat_off = 0
+                for pref in orph_refs:
+                    frame = load_part(pref) if is_top else load_cas_frame(pref.sha256)
+                    if sha256(frame).hexdigest() != pref.sha256:
+                        raise ValueError(f"Checksum mismatch for netlist orphans part {pref.sha256[:12]}.")
+                    _, atype, body = unpack_netlist_frame(frame)
+                    if atype != NETLIST_ARTIFACT_TYPE_PART:
+                        raise ValueError("Invalid netlist orphans part frame.")
+                    orows = json.loads(zlib.decompress(body).decode("utf-8"))
+                    for oi, row in enumerate(orows):
+                        fi = o_flat_off + oi
+                        if otomb_k is not None:
+                            bi = fi >> 3
+                            if bi < len(otomb_k) and (otomb_k[bi] & (1 << (fi & 7))):
+                                continue
+                        ix = float(row[3]) if len(row) >= 5 else 0.0
+                        iy = float(row[4]) if len(row) >= 5 else 0.0
+                        orphan_rows_ov.append((str(row[0]), str(row[1]), int(row[2]) & 0xFF, ix, iy))
+                    o_flat_off += len(orows)
+        ports_ov = [
+            (
+                str(prow[0]),
+                int(prow[1]) & 0xFF,
+                str(prow[2]),
+                float(prow[3]) if len(prow) >= 5 else 0.0,
+                float(prow[4]) if len(prow) >= 5 else 0.0,
+            )
+            for prow in (meta.get("ports") or ())
+        ]
+        rs_g = rs_mod.RsNetlistGraph.decode_from_parts_rs(
+            specs_ov, orphan_rows_ov, ports_ov, die_bbox, has_coords, True, 0
+        )
+        return NetlistGraph.from_rust(
+            rs_g,
+            top_module=top_module,
+            summary=top_index.summary,
+            source_kind=source_kind,
+            die_bbox_um=die_bbox,
+        )
+
     inst_info: dict[str, tuple[str, int, float, float]] = {}
     # live_nets: list of (net_name, net_flags, list[(inst_name, pin_name, dr, dx_q, dy_q)])
     live_nets: list[tuple[str, int, list[tuple[str, str, int, int, int]]]] = []

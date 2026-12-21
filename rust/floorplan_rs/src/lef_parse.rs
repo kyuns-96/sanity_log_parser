@@ -1083,3 +1083,457 @@ pub fn parse_lef_tech_routing_rules_rs(
     })
     .map_err(PyValueError::new_err)
 }
+
+/// Parallel streaming Liberty (`.lib` / `.lib.gz`) cell/pin metadata extractor for `CellMetaLibrary.load_liberty`.
+/// Skips `timing` / `internal_power` / `leakage_power` lookup-table blocks via brace depth tracking.
+/// Returns `Vec<(cell_name, area_opt, kind_hint, Vec<(pin_name, dir_opt, is_clock)>)>`
+/// where `kind_hint`: `0=none, 1=FF, 2=LATCH, 3=ICG`.
+#[pyfunction]
+#[pyo3(signature = (paths, num_threads))]
+pub fn parse_liberty_cells_rs(
+    py: Python<'_>,
+    paths: Vec<String>,
+    num_threads: usize,
+) -> PyResult<Vec<(String, Option<f64>, u8, Vec<(String, Option<String>, bool)>)>> {
+    type LibCellOut = (String, Option<f64>, u8, Vec<(String, Option<String>, bool)>);
+
+    #[inline]
+    fn extract_paren_ident(after_kw: &[u8]) -> Option<(String, usize)> {
+        let mut i = 0usize;
+        while i < after_kw.len() && after_kw[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= after_kw.len() || after_kw[i] != b'(' {
+            return None;
+        }
+        i += 1;
+        while i < after_kw.len() && after_kw[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < after_kw.len() && after_kw[i] == b'"' {
+            i += 1;
+        }
+        let s = i;
+        while i < after_kw.len()
+            && after_kw[i] != b'"'
+            && after_kw[i] != b')'
+            && !after_kw[i].is_ascii_whitespace()
+        {
+            i += 1;
+        }
+        if i <= s {
+            return None;
+        }
+        let name = String::from_utf8_lossy(&after_kw[s..i]).into_owned();
+        if i < after_kw.len() && after_kw[i] == b'"' {
+            i += 1;
+        }
+        while i < after_kw.len() && after_kw[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= after_kw.len() || after_kw[i] != b')' {
+            return None;
+        }
+        i += 1;
+        while i < after_kw.len() && after_kw[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < after_kw.len() && after_kw[i] == b'{' {
+            Some((name, i + 1))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn scan_pin_attrs_line(text: &[u8]) -> (Option<String>, bool) {
+        let mut dir_out: Option<String> = None;
+        let mut is_clk = false;
+        let len = text.len();
+        let mut i = 0usize;
+        while i < len {
+            if !text[i].is_ascii_alphabetic() {
+                i += 1;
+                continue;
+            }
+            let prev_ok = i == 0 || (!text[i - 1].is_ascii_alphanumeric() && text[i - 1] != b'_');
+            let ws = i;
+            while i < len && (text[i].is_ascii_alphanumeric() || text[i] == b'_') {
+                i += 1;
+            }
+            if !prev_ok {
+                continue;
+            }
+            let word = &text[ws..i];
+            if eq_ignore_ascii_case(word, b"DIRECTION") {
+                let mut p = i;
+                while p < len && text[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if p < len && text[p] == b':' {
+                    p += 1;
+                    while p < len && (text[p].is_ascii_whitespace() || text[p] == b'"') {
+                        p += 1;
+                    }
+                    let vs = p;
+                    while p < len && text[p].is_ascii_alphabetic() {
+                        p += 1;
+                    }
+                    let val = &text[vs..p];
+                    let cand = if eq_ignore_ascii_case(val, b"INPUT") {
+                        Some("INPUT")
+                    } else if eq_ignore_ascii_case(val, b"OUTPUT") {
+                        Some("OUTPUT")
+                    } else if eq_ignore_ascii_case(val, b"INOUT") {
+                        Some("INOUT")
+                    } else {
+                        None
+                    };
+                    if let Some(dstr) = cand {
+                        while p < len && (text[p] == b'"' || text[p].is_ascii_whitespace()) {
+                            p += 1;
+                        }
+                        if p < len && text[p] == b';' {
+                            dir_out = Some(dstr.to_string());
+                        }
+                    }
+                }
+            } else if eq_ignore_ascii_case(word, b"CLOCK") {
+                let mut p = i;
+                while p < len && text[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                if p < len && text[p] == b':' {
+                    p += 1;
+                    while p < len && text[p].is_ascii_whitespace() {
+                        p += 1;
+                    }
+                    if p + 4 <= len && eq_ignore_ascii_case(&text[p..p + 4], b"TRUE") {
+                        let mut q = p + 4;
+                        while q < len && text[q].is_ascii_whitespace() {
+                            q += 1;
+                        }
+                        if q < len && text[q] == b';' {
+                            is_clk = true;
+                        }
+                    }
+                }
+            }
+        }
+        (dir_out, is_clk)
+    }
+
+    fn parse_one_lib_bytes(data: &[u8]) -> Vec<LibCellOut> {
+        let mut cells: Vec<LibCellOut> = Vec::new();
+        let n = data.len();
+        let mut pos = 0usize;
+        let mut depth: i32 = 0;
+        let mut cell_depth: Option<i32> = None;
+        let mut pin_depth: Option<i32> = None;
+        let mut skip_depth: Option<i32> = None;
+
+        let mut cur_cell_name: Option<String> = None;
+        let mut cur_area: Option<f64> = None;
+        let mut cur_kind: u8 = 0; // 0=none, 1=FF, 2=LATCH, 3=ICG
+        let mut cur_pins: Vec<(String, Option<String>, bool)> = Vec::new();
+        let mut cur_pin_idx: Option<usize> = None;
+
+        while pos < n {
+            let nl = memchr::memchr(b'\n', &data[pos..n])
+                .map(|r| pos + r)
+                .unwrap_or(n);
+            let line_raw = &data[pos..nl];
+            pos = if nl < n { nl + 1 } else { n };
+
+            let mut opens = 0i32;
+            let mut closes = 0i32;
+            for &b in line_raw {
+                if b == b'{' {
+                    opens += 1;
+                } else if b == b'}' {
+                    closes += 1;
+                }
+            }
+
+            if let Some(sd) = skip_depth {
+                depth += opens - closes;
+                if depth < sd {
+                    skip_depth = None;
+                }
+                if let Some(pd) = pin_depth {
+                    if depth < pd {
+                        pin_depth = None;
+                        cur_pin_idx = None;
+                    }
+                }
+                if let Some(cd) = cell_depth {
+                    if depth < cd {
+                        if let Some(cn) = cur_cell_name.take() {
+                            cells.push((cn, cur_area.take(), cur_kind, std::mem::take(&mut cur_pins)));
+                        }
+                        cur_kind = 0;
+                        cell_depth = None;
+                    }
+                }
+                continue;
+            }
+
+            let line = trim_ascii(line_raw);
+            if !line.is_empty() {
+                if cur_cell_name.is_none() {
+                    if line.len() > 5
+                        && &line[..4] == b"cell"
+                        && (line[4] == b'(' || line[4].is_ascii_whitespace())
+                    {
+                        if let Some((cname, _)) = extract_paren_ident(&line[4..]) {
+                            cur_cell_name = Some(cname);
+                            cur_area = None;
+                            cur_kind = 0;
+                            cur_pins.clear();
+                            cell_depth = Some(depth + 1);
+                        }
+                    }
+                } else if cur_pin_idx.is_none() {
+                    // Inside cell, outside pin
+                    if line.len() > 5 && &line[..4] == b"area" && (line[4] == b':' || line[4].is_ascii_whitespace()) {
+                        if let Some(col) = memchr::memchr(b':', &line[4..]) {
+                            let rest = trim_ascii(&line[4 + col + 1..]);
+                            if let Some(semi) = memchr::memchr(b';', rest) {
+                                if let Ok(v) = std::str::from_utf8(trim_ascii(&rest[..semi]))
+                                    .unwrap_or("")
+                                    .parse::<f64>()
+                                {
+                                    cur_area = Some(v);
+                                }
+                            }
+                        }
+                    } else if line.len() >= 28
+                        && eq_ignore_ascii_case(&line[..28], b"CLOCK_GATING_INTEGRATED_CELL")
+                        && trim_ascii(&line[28..]).starts_with(b":")
+                    {
+                        cur_kind = 3; // ICG
+                    } else if (line.len() >= 3
+                        && eq_ignore_ascii_case(&line[..2], b"FF")
+                        && trim_ascii(&line[2..]).starts_with(b"("))
+                        || (line.len() >= 8
+                            && eq_ignore_ascii_case(&line[..7], b"FF_BANK")
+                            && trim_ascii(&line[7..]).starts_with(b"("))
+                    {
+                        if cur_kind != 3 {
+                            cur_kind = 1; // FF
+                        }
+                    } else if (line.len() >= 6
+                        && eq_ignore_ascii_case(&line[..5], b"LATCH")
+                        && trim_ascii(&line[5..]).starts_with(b"("))
+                        || (line.len() >= 11
+                            && eq_ignore_ascii_case(&line[..10], b"LATCH_BANK")
+                            && trim_ascii(&line[10..]).starts_with(b"("))
+                    {
+                        if cur_kind == 0 {
+                            cur_kind = 2; // LATCH
+                        }
+                    } else if line.len() > 4
+                        && (&line[..3] == b"pin" || &line[..3] == b"bus")
+                        && (line[3] == b'(' || line[3].is_ascii_whitespace())
+                    {
+                        if let Some((pname, after_brace)) = extract_paren_ident(&line[3..]) {
+                            let (d_opt, is_c) = scan_pin_attrs_line(&line[3 + after_brace..]);
+                            cur_pins.push((pname, d_opt, is_c));
+                            cur_pin_idx = Some(cur_pins.len() - 1);
+                            pin_depth = Some(depth + 1);
+                        }
+                    } else if opens > closes
+                        && (line.starts_with(b"leakage_power")
+                            || line.starts_with(b"statetable")
+                            || line.starts_with(b"test_cell"))
+                    {
+                        skip_depth = Some(depth + 1);
+                    }
+                } else {
+                    // Inside pin/bus: skip nested timing / internal_power LUT blocks immediately!
+                    if opens > closes
+                        && (line.starts_with(b"timing")
+                            || line.starts_with(b"internal_power")
+                            || line.starts_with(b"em_max_toggle_rate")
+                            || line.starts_with(b"electromigration"))
+                    {
+                        skip_depth = Some(depth + 1);
+                    } else if let Some(pidx) = cur_pin_idx {
+                        let (d_opt, is_c) = scan_pin_attrs_line(line);
+                        if let Some(d) = d_opt {
+                            cur_pins[pidx].1 = Some(d);
+                        }
+                        if is_c {
+                            cur_pins[pidx].2 = true;
+                        }
+                    }
+                }
+            }
+
+            depth += opens - closes;
+            if let Some(pd) = pin_depth {
+                if depth < pd {
+                    pin_depth = None;
+                    cur_pin_idx = None;
+                }
+            }
+            if let Some(cd) = cell_depth {
+                if depth < cd {
+                    if let Some(cn) = cur_cell_name.take() {
+                        cells.push((cn, cur_area.take(), cur_kind, std::mem::take(&mut cur_pins)));
+                    }
+                    cur_kind = 0;
+                    cell_depth = None;
+                }
+            }
+        }
+        cells
+    }
+
+    let res = py.allow_threads(|| -> Result<Vec<LibCellOut>, String> {
+        let valid_paths: Vec<String> = paths
+            .into_iter()
+            .filter(|p| Path::new(p).is_file())
+            .collect();
+        if valid_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let eff = if num_threads == 0 {
+            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16)
+        } else {
+            num_threads.clamp(1, 32)
+        };
+        let run_one = |p: &String| -> Result<Vec<LibCellOut>, String> {
+            let bytes = read_file_bytes_maybe_gz(Path::new(p))?;
+            Ok(parse_one_lib_bytes(&bytes))
+        };
+        let parts: Vec<Vec<LibCellOut>> = if eff <= 1 || valid_paths.len() <= 1 {
+            valid_paths.iter().map(run_one).collect::<Result<Vec<_>, _>>()?
+        } else {
+            let pool = build_pool(eff)?;
+            pool.install(|| valid_paths.par_iter().map(run_one).collect::<Result<Vec<_>, _>>())?
+        };
+        Ok(parts.into_iter().flatten().collect())
+    });
+    res.map_err(PyValueError::new_err)
+}
+
+/// Fast parallel LEF MACRO/CLASS/PIN/DIRECTION scanner matching `CellMetaLibrary.load_lef` 100%.
+/// Returns `Vec<(macro_name, is_block, Vec<(pin_name, direction_upper)>)>`.
+#[pyfunction]
+#[pyo3(signature = (paths, num_threads))]
+pub fn parse_lef_cell_meta_rs(
+    py: Python<'_>,
+    paths: Vec<String>,
+    num_threads: usize,
+) -> PyResult<Vec<(String, bool, Vec<(String, String)>)>> {
+    type LefMetaOut = (String, bool, Vec<(String, String)>);
+
+    fn parse_one(data: &[u8]) -> Vec<LefMetaOut> {
+        let mut out: Vec<LefMetaOut> = Vec::new();
+        let n = data.len();
+        let mut pos = 0usize;
+        let mut cur_macro: Option<String> = None;
+        let mut cur_is_block = false;
+        let mut cur_pins: Vec<(String, String)> = Vec::new();
+        let mut cur_pin: Option<String> = None;
+
+        while pos < n {
+            let nl = memchr::memchr(b'\n', &data[pos..n])
+                .map(|r| pos + r)
+                .unwrap_or(n);
+            let line = trim_ascii(&data[pos..nl]);
+            pos = if nl < n { nl + 1 } else { n };
+            if line.is_empty() || line[0] == b'#' {
+                continue;
+            }
+            let mut it = line.split(|&b| b.is_ascii_whitespace()).filter(|t| !t.is_empty());
+            let Some(kw) = it.next() else {
+                continue;
+            };
+            if kw == b"MACRO" {
+                if let Some(mname_b) = it.next() {
+                    if let Some(prev) = cur_macro.take() {
+                        out.push((prev, cur_is_block, std::mem::take(&mut cur_pins)));
+                    }
+                    cur_macro = Some(String::from_utf8_lossy(mname_b).into_owned());
+                    cur_is_block = false;
+                    cur_pin = None;
+                    cur_pins.clear();
+                }
+                continue;
+            }
+            let Some(ref cm) = cur_macro else {
+                continue;
+            };
+            if cur_pin.is_none() {
+                if kw == b"CLASS" {
+                    if let Some(cls) = it.next() {
+                        if eq_ignore_ascii_case(cls, b"BLOCK") {
+                            cur_is_block = true;
+                        }
+                    }
+                } else if kw == b"PIN" {
+                    if let Some(pn) = it.next() {
+                        cur_pin = Some(String::from_utf8_lossy(pn).into_owned());
+                    }
+                } else if kw == b"END" {
+                    if let Some(en) = it.next() {
+                        if en == cm.as_bytes() {
+                            let m = cur_macro.take().unwrap();
+                            out.push((m, cur_is_block, std::mem::take(&mut cur_pins)));
+                            cur_is_block = false;
+                        }
+                    }
+                }
+            } else if kw == b"DIRECTION" {
+                if let Some(d_raw) = it.next() {
+                    let d_clean = d_raw.strip_suffix(b";").unwrap_or(d_raw);
+                    if eq_ignore_ascii_case(d_clean, b"INPUT") {
+                        cur_pins.push((cur_pin.clone().unwrap(), "INPUT".to_string()));
+                    } else if eq_ignore_ascii_case(d_clean, b"OUTPUT") {
+                        cur_pins.push((cur_pin.clone().unwrap(), "OUTPUT".to_string()));
+                    } else if eq_ignore_ascii_case(d_clean, b"INOUT") {
+                        cur_pins.push((cur_pin.clone().unwrap(), "INOUT".to_string()));
+                    }
+                }
+            } else if kw == b"END" {
+                if let Some(en) = it.next() {
+                    if let Some(ref cp) = cur_pin {
+                        if en == cp.as_bytes() {
+                            cur_pin = None;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(prev) = cur_macro {
+            out.push((prev, cur_is_block, cur_pins));
+        }
+        out
+    }
+
+    let res = py.allow_threads(|| -> Result<Vec<LefMetaOut>, String> {
+        let valid_paths: Vec<String> = paths.into_iter().filter(|p| Path::new(p).is_file()).collect();
+        if valid_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let eff = if num_threads == 0 {
+            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16)
+        } else {
+            num_threads.clamp(1, 32)
+        };
+        let run_one = |p: &String| -> Result<Vec<LefMetaOut>, String> {
+            let bytes = read_file_bytes_maybe_gz(Path::new(p))?;
+            Ok(parse_one(&bytes))
+        };
+        let parts: Vec<Vec<LefMetaOut>> = if eff <= 1 || valid_paths.len() <= 1 {
+            valid_paths.iter().map(run_one).collect::<Result<Vec<_>, _>>()?
+        } else {
+            let pool = build_pool(eff)?;
+            pool.install(|| valid_paths.par_iter().map(run_one).collect::<Result<Vec<_>, _>>())?
+        };
+        Ok(parts.into_iter().flatten().collect())
+    });
+    res.map_err(PyValueError::new_err)
+}

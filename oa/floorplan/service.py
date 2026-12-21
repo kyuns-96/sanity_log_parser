@@ -16,6 +16,7 @@ from math import hypot, isfinite
 import os
 import re
 import struct
+import sys
 import threading
 import time
 from typing import Any, Literal, Sequence
@@ -106,6 +107,12 @@ from common.floorplan.cas_delta import (
     is_cas_delta_bytes,
     is_cas_delta_metadata,
     resolve_cas_artifact_bytes,
+    resolve_cas_artifacts_batch,
+)
+from common.floorplan._rust_accel import get_rust_accel
+from common.floorplan.net_route_pack import (
+    build_rust_layer_meta_for_unified,
+    prepare_rust_chunk_payload,
 )
 from common.floorplan.temp_artifact_fallback import (  # [TEMP_ARTIFACT_FALLBACK]
     has_temp_artifacts_for_scope,
@@ -1598,32 +1605,40 @@ def read_multi_artifact_slices_packed(
         delta_table_ids = [
             aid for aid in unique_ids if aid in table_meta and is_cas_delta_metadata(table_meta[aid].get("metadata"))
         ]
+        delta_batch_keys: list[UUID] = []
+        delta_batch_items: list[dict[str, Any]] = []
         if delta_table_ids:
             drows = conn.execute(
                 sql.SQL("SELECT id, project_id, block_id, metadata, artifact_bytes FROM {} WHERE id = ANY(%s) AND state='active'").format(tbl),
                 (delta_table_ids,),
             ).fetchall()
             for dr in drows:
-                delta_resolved[dr["id"]] = resolve_cas_artifact_bytes(
-                    conn,
-                    schema,
-                    raw_bytes=bytes(dr["artifact_bytes"]),
-                    metadata=dr.get("metadata"),
-                    artifact_id=dr["id"],
-                    project_id=str(dr.get("project_id") or ""),
-                    block_id=str(dr.get("block_id") or ""),
-                    artifact_kind="routing",
+                delta_batch_keys.append(dr["id"])
+                delta_batch_items.append(
+                    {
+                        "raw_bytes": bytes(dr["artifact_bytes"]),
+                        "metadata": dr.get("metadata"),
+                        "artifact_id": dr["id"],
+                        "project_id": str(dr.get("project_id") or ""),
+                        "block_id": str(dr.get("block_id") or ""),
+                        "artifact_kind": "routing",
+                    }
                 )
         for aid, fblob in fallback_blobs.items():
             fb_raw = bytes(fblob["artifact_bytes"])
             if is_cas_delta_bytes(fb_raw):
-                delta_resolved[aid] = resolve_cas_artifact_bytes(
-                    conn,
-                    schema,
-                    raw_bytes=fb_raw,
-                    metadata=fblob.get("metadata"),
-                    artifact_id=aid,
+                delta_batch_keys.append(aid)
+                delta_batch_items.append(
+                    {
+                        "raw_bytes": fb_raw,
+                        "metadata": fblob.get("metadata"),
+                        "artifact_id": aid,
+                    }
                 )
+        if delta_batch_items:
+            resolved_batch = resolve_cas_artifacts_batch(conn, schema, delta_batch_items)
+            for aid, rec_b in zip(delta_batch_keys, resolved_batch):
+                delta_resolved[aid] = rec_b
 
         span_aids: list[UUID] = []
         span_offs_1: list[int] = []
@@ -2035,6 +2050,8 @@ def _fetch_cell_name_block_slices(
     span_lens: list[int] = []
     span_plan: dict[int, list[tuple[int, int, int]]] = {}
 
+    delta_fetch_aids: list[UUID] = []
+    delta_pending: list[tuple[UUID, dict[str, Any]]] = []
     for pno, idxs in by_part.items():
         aid = part_aid_by_no[pno]
         trow = table_rows.get(aid)
@@ -2043,21 +2060,20 @@ def _fetch_cell_name_block_slices(
             inline_raw = trow.get("artifact_bytes")
             if is_cas_delta_metadata(rmeta) or (inline_raw is not None and is_cas_delta_bytes(bytes(inline_raw))):
                 if inline_raw is None:
-                    drow = conn.execute(
-                        sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s AND state='active'").format(tbl),
-                        (aid,),
-                    ).fetchone()
-                    inline_raw = drow["artifact_bytes"] if drow else None
-                if inline_raw is not None:
-                    full_by_aid[aid] = resolve_cas_artifact_bytes(
-                        conn,
-                        schema,
-                        raw_bytes=bytes(inline_raw),
-                        metadata=rmeta,
-                        artifact_id=aid,
-                        project_id=str(trow.get("project_id") or "") or None,
-                        block_id=str(trow.get("block_id") or "") or None,
-                        artifact_kind="routing",
+                    delta_fetch_aids.append(aid)
+                else:
+                    delta_pending.append(
+                        (
+                            aid,
+                            {
+                                "raw_bytes": bytes(inline_raw),
+                                "metadata": rmeta,
+                                "artifact_id": aid,
+                                "project_id": str(trow.get("project_id") or "") or None,
+                                "block_id": str(trow.get("block_id") or "") or None,
+                                "artifact_kind": "routing",
+                            },
+                        )
                     )
             elif inline_raw is not None:
                 full_by_aid[aid] = bytes(inline_raw)
@@ -2077,15 +2093,47 @@ def _fetch_cell_name_block_slices(
         elif aid in fallback_rows:
             fb_raw = bytes(fallback_rows[aid]["artifact_bytes"])
             if is_cas_delta_bytes(fb_raw):
-                full_by_aid[aid] = resolve_cas_artifact_bytes(
-                    conn,
-                    schema,
-                    raw_bytes=fb_raw,
-                    metadata=fallback_rows[aid].get("metadata"),
-                    artifact_id=aid,
+                delta_pending.append(
+                    (
+                        aid,
+                        {
+                            "raw_bytes": fb_raw,
+                            "metadata": fallback_rows[aid].get("metadata"),
+                            "artifact_id": aid,
+                        },
+                    )
                 )
             else:
                 full_by_aid[aid] = fb_raw
+
+    if delta_fetch_aids:
+        drows = conn.execute(
+            sql.SQL("SELECT id, artifact_bytes FROM {} WHERE id = ANY(%s) AND state='active'").format(tbl),
+            (list(dict.fromkeys(delta_fetch_aids)),),
+        ).fetchall()
+        raw_by_daid = {r["id"]: bytes(r["artifact_bytes"]) for r in drows if r.get("artifact_bytes") is not None}
+        for aid in list(dict.fromkeys(delta_fetch_aids)):
+            rb = raw_by_daid.get(aid)
+            if rb is not None:
+                trow = table_rows.get(aid) or {}
+                rmeta = trow.get("metadata") if isinstance(trow.get("metadata"), dict) else {}
+                delta_pending.append(
+                    (
+                        aid,
+                        {
+                            "raw_bytes": rb,
+                            "metadata": rmeta,
+                            "artifact_id": aid,
+                            "project_id": str(trow.get("project_id") or "") or None,
+                            "block_id": str(trow.get("block_id") or "") or None,
+                            "artifact_kind": "routing",
+                        },
+                    )
+                )
+    if delta_pending:
+        resolved_dp = resolve_cas_artifacts_batch(conn, schema, [it for _, it in delta_pending])
+        for (aid, _), rec_b in zip(delta_pending, resolved_dp):
+            full_by_aid[aid] = rec_b
 
     span_blobs: list[bytes] = []
     if len(span_aids) == 1:
@@ -2508,6 +2556,14 @@ class _NetRouteOverlayChain:
     @property
     def total_chunks(self) -> int:
         return sum(len(idx.chunks) for idx in self.indices)
+
+    @property
+    def layer_remap(self) -> list[list[int]]:
+        u_by_name = {nm: i for i, nm in enumerate(self.unified_metal_layers)}
+        return [
+            [u_by_name.get(nm, i) for i, nm in enumerate(idx.metal_layers)]
+            for idx in self.indices
+        ]
 
 
 def _get_net_route_pool() -> ThreadPoolExecutor:
@@ -3263,10 +3319,11 @@ def query_version_net_route_info(
         if body.layers:
             want_up = {ln.strip().upper() for ln in body.layers if ln and ln.strip()}
 
+        entry_cache: dict[str, tuple[bool, bytes]] = {}
         raw_cache: dict[str, bytes] = {}
 
-        def _load(shas: list[str]) -> None:
-            missing = [s for s in shas if s not in raw_cache]
+        def _load_entries(shas: list[str]) -> None:
+            missing = [s for s in shas if s not in entry_cache]
             if missing:
                 ent_map, _ = _load_net_route_chunk_entries(
                     conn,
@@ -3275,8 +3332,27 @@ def query_version_net_route_info(
                     block_id=chain.native_bid,
                     sha256_hexes=missing,
                 )
-                for sh, ent in ent_map.items():
-                    raw_cache[sh] = _entry_to_raw_body(ent)
+                entry_cache.update(ent_map)
+
+        def _get_raw(sha: str) -> bytes | None:
+            rb = raw_cache.get(sha)
+            if rb is not None:
+                return rb
+            ent = entry_cache.get(sha)
+            if ent is None:
+                return None
+            rb = _entry_to_raw_body(ent)
+            raw_cache[sha] = rb
+            return rb
+
+        rs_mod = get_rust_accel()
+        use_rs_hit = rs_mod is not None and hasattr(rs_mod, "hit_test_net_route_chunks_rs")
+        use_rs_sum = rs_mod is not None and hasattr(rs_mod, "summarize_net_route_chunks_rs")
+        layer_metas_rs = (
+            [build_rust_layer_meta_for_unified(idx_k, chain.unified_metal_layers) for idx_k in chain.indices]
+            if (use_rs_hit or use_rs_sum)
+            else None
+        )
 
         net_name = body.net_name.strip() if body.net_name and body.net_name.strip() else None
         hit_out: dict[str, Any] | None = None
@@ -3300,45 +3376,71 @@ def query_version_net_route_info(
                 bbox_um=bbox,
                 want_layer_names_up=want_up,
             )[:_NET_ROUTE_QUERY_CHUNK_BATCH]
-            _load([c.sha256 for _, c, _, _ in cand])
-            best_key: tuple[float, int, float] | None = None
-            for layer_k, cref, bit_off, lfilt_k in cand:
-                raw_body = raw_cache.get(cref.sha256)
-                if raw_body is None:
-                    continue
-                for nr in decode_net_route_chunk(
-                    b"",
-                    chain.indices[layer_k],
-                    raw_body=raw_body,
-                    bbox_um=bbox,
-                    layer_indices=lfilt_k,
-                    include_vias=False,
-                    skip_bitset=chain.effective_tombs[layer_k],
-                    skip_bit_offset=bit_off,
-                ):
-                    for sg in nr.segments:
-                        d = _seg_point_distance_um(sg, px, py)
-                        edge = max(0.0, d - 0.5 * sg.width_um)
-                        if edge > r:
-                            continue
-                        remap_k = chain.layer_remap[layer_k]
-                        uni_li = remap_k[sg.layer_idx] if 0 <= sg.layer_idx < len(remap_k) else sg.layer_idx
-                        key = (edge, -uni_li, d)
-                        if best_key is None or key < best_key:
-                            best_key = key
-                            net_name = nr.name
-                            hit_out = {
-                                "layer": sg.layer,
-                                "layer_idx": uni_li,
-                                "width_um": sg.width_um,
-                                "orientation": sg.orientation,
-                                "x0": sg.x0_um,
-                                "y0": sg.y0_um,
-                                "x1": sg.x1_um,
-                                "y1": sg.y1_um,
-                                "length_um": round(hypot(sg.x1_um - sg.x0_um, sg.y1_um - sg.y0_um), 4),
-                                "distance_um": round(d, 4),
-                            }
+            _load_entries([c.sha256 for _, c, _, _ in cand])
+            if use_rs_hit and layer_metas_rs is not None:
+                tasks = []
+                for layer_k, cref, bit_off, lfilt_k in cand:
+                    cent = entry_cache.get(cref.sha256)
+                    if cent is None:
+                        continue
+                    cb, is_fr = prepare_rust_chunk_payload(cent[0], cent[1])
+                    tasks.append(
+                        (
+                            layer_k,
+                            cb,
+                            is_fr,
+                            sorted(lfilt_k) if lfilt_k is not None else None,
+                            chain.effective_tombs[layer_k],
+                            bit_off,
+                        )
+                    )
+                if tasks:
+                    rs_hit = rs_mod.hit_test_net_route_chunks_rs(
+                        layer_metas_rs, tasks, px, py, r, bbox, 0
+                    )
+                    if rs_hit is not None:
+                        net_name = rs_hit["net_name"]
+                        hit_out = rs_hit["hit"]
+            else:
+                remaps = chain.layer_remap
+                best_key: tuple[float, int, float] | None = None
+                for layer_k, cref, bit_off, lfilt_k in cand:
+                    raw_body = _get_raw(cref.sha256)
+                    if raw_body is None:
+                        continue
+                    remap_k = remaps[layer_k]
+                    for nr in decode_net_route_chunk(
+                        b"",
+                        chain.indices[layer_k],
+                        raw_body=raw_body,
+                        bbox_um=bbox,
+                        layer_indices=lfilt_k,
+                        include_vias=False,
+                        skip_bitset=chain.effective_tombs[layer_k],
+                        skip_bit_offset=bit_off,
+                    ):
+                        for sg in nr.segments:
+                            d = _seg_point_distance_um(sg, px, py)
+                            edge = max(0.0, d - 0.5 * sg.width_um)
+                            if edge > r:
+                                continue
+                            uni_li = remap_k[sg.layer_idx] if 0 <= sg.layer_idx < len(remap_k) else sg.layer_idx
+                            key = (edge, -uni_li, d)
+                            if best_key is None or key < best_key:
+                                best_key = key
+                                net_name = nr.name
+                                hit_out = {
+                                    "layer": sg.layer,
+                                    "layer_idx": uni_li,
+                                    "width_um": sg.width_um,
+                                    "orientation": sg.orientation,
+                                    "x0": sg.x0_um,
+                                    "y0": sg.y0_um,
+                                    "x1": sg.x1_um,
+                                    "y1": sg.y1_um,
+                                    "length_um": round(hypot(sg.x1_um - sg.x0_um, sg.y1_um - sg.y0_um), 4),
+                                    "distance_um": round(d, 4),
+                                }
 
         net_out: dict[str, Any] | None = None
         if net_name is not None:
@@ -3349,33 +3451,44 @@ def query_version_net_route_info(
                 bbox_um=None,
                 want_layer_names_up=None,
             )[:_NET_ROUTE_QUERY_CHUNK_BATCH]
-            _load([c.sha256 for _, c, _, _ in cand_n])
-            segs: list[Any] = []
-            vias: list[Any] = []
-            ndr_name: str | None = None
-            found_any = False
-            for layer_k, cref, bit_off, _ in cand_n:
-                raw_body = raw_cache.get(cref.sha256)
-                if raw_body is None:
-                    continue
-                for nr in decode_net_route_chunk(
-                    b"",
-                    chain.indices[layer_k],
-                    raw_body=raw_body,
-                    target_nets={net_name},
-                    include_vias=True,
-                    skip_bitset=chain.effective_tombs[layer_k],
-                    skip_bit_offset=bit_off,
-                ):
-                    found_any = True
-                    segs.extend(nr.segments)
-                    vias.extend(nr.vias)
-                    ndr_name = ndr_name or nr.ndr_name
+            _load_entries([c.sha256 for _, c, _, _ in cand_n])
+            if use_rs_sum and layer_metas_rs is not None:
+                tasks_n = []
+                for layer_k, cref, bit_off, _ in cand_n:
+                    cent = entry_cache.get(cref.sha256)
+                    if cent is None:
+                        continue
+                    cb, is_fr = prepare_rust_chunk_payload(cent[0], cent[1])
+                    tasks_n.append((layer_k, cb, is_fr, None, chain.effective_tombs[layer_k], bit_off))
+                if tasks_n:
+                    net_out = rs_mod.summarize_net_route_chunks_rs(layer_metas_rs, tasks_n, net_name, 0)
+            else:
+                segs: list[Any] = []
+                vias: list[Any] = []
+                ndr_name: str | None = None
+                found_any = False
+                for layer_k, cref, bit_off, _ in cand_n:
+                    raw_body = _get_raw(cref.sha256)
+                    if raw_body is None:
+                        continue
+                    for nr in decode_net_route_chunk(
+                        b"",
+                        chain.indices[layer_k],
+                        raw_body=raw_body,
+                        target_nets={net_name},
+                        include_vias=True,
+                        skip_bitset=chain.effective_tombs[layer_k],
+                        skip_bit_offset=bit_off,
+                    ):
+                        found_any = True
+                        segs.extend(nr.segments)
+                        vias.extend(nr.vias)
+                        ndr_name = ndr_name or nr.ndr_name
+                    if found_any:
+                        break
                 if found_any:
-                    break
-            if found_any:
-                net_out = _net_route_info_summary(net_name, ndr_name, segs, vias)
-        chunks_read = len(raw_cache)
+                    net_out = _net_route_info_summary(net_name, ndr_name, segs, vias)
+        chunks_read = len(entry_cache)
 
     return {
         "fp_version_id": str(fp_version_id),
@@ -3458,7 +3571,18 @@ def query_version_net_routes_binary(
         truncated = False
         max_sample_names = 400 if want_net_names else 0
 
-        # Batch DB reads across overlay layers and stream-decode directly via Rust + 1-bit tombstone skip.
+        # Batch DB reads across overlay layers and stream-decode in Rayon parallel Rust + 1-bit tombstone skip.
+        rs_mod = get_rust_accel()
+        use_rs_batch = rs_mod is not None and hasattr(rs_mod, "decode_net_route_chunks_batch_rs")
+        layer_metas_rs = (
+            [build_rust_layer_meta_for_unified(idx_k, chain.unified_metal_layers) for idx_k in chain.indices]
+            if use_rs_batch
+            else None
+        )
+        want_data_bbox = body.bbox_um is None
+        rs_min_x = rs_min_y = 1e30
+        rs_max_x = rs_max_y = -1e30
+
         for b_start in range(0, len(cand_entries), _NET_ROUTE_QUERY_CHUNK_BATCH):
             batch = cand_entries[b_start : b_start + _NET_ROUTE_QUERY_CHUNK_BATCH]
             entries_map, batch_hits = _load_net_route_chunk_entries(
@@ -3470,6 +3594,76 @@ def query_version_net_routes_binary(
             )
             chunks_read += len(entries_map)
             cache_hits += batch_hits
+            if use_rs_batch and layer_metas_rs is not None:
+                rem_nets = body.max_nets - net_total
+                rem_segs = body.max_segments - seg_total
+                if rem_nets <= 0 or rem_segs <= 0:
+                    truncated = True
+                    break
+                tasks = []
+                for layer_k, cref, bit_off, lfilt_k in batch:
+                    cent = entries_map.get(cref.sha256)
+                    if cent is None:
+                        continue
+                    cb, is_fr = prepare_rust_chunk_payload(cent[0], cent[1])
+                    tasks.append(
+                        (
+                            layer_k,
+                            cb,
+                            is_fr,
+                            sorted(lfilt_k) if lfilt_k is not None else None,
+                            chain.effective_tombs[layer_k],
+                            bit_off,
+                        )
+                    )
+                if tasks:
+                    rs_out = rs_mod.decode_net_route_chunks_batch_rs(
+                        layer_metas_rs,
+                        tasks,
+                        target_set,
+                        prefix_clean if target_set is None else None,
+                        body.bbox_um,
+                        bool(body.include_vias),
+                        int(rem_nets),
+                        int(rem_segs),
+                        int(max(0, max_sample_names - len(sample_names))),
+                        None,
+                        bool(want_data_bbox),
+                        0,
+                    )
+                    seg_b = rs_out["seg_f32_bytes"]
+                    if seg_b:
+                        if sys.byteorder != "little":
+                            tmp_s = array("f")
+                            tmp_s.frombytes(seg_b)
+                            tmp_s.byteswap()
+                            seg_f32.extend(tmp_s)
+                        else:
+                            seg_f32.frombytes(seg_b)
+                    via_b = rs_out["via_f32_bytes"]
+                    if via_b:
+                        if sys.byteorder != "little":
+                            tmp_v = array("f")
+                            tmp_v.frombytes(via_b)
+                            tmp_v.byteswap()
+                            via_f32.extend(tmp_v)
+                        else:
+                            via_f32.frombytes(via_b)
+                    net_total += int(rs_out["matched_nets"])
+                    seg_total += int(rs_out["added_segs"])
+                    if rs_out["sample_names"]:
+                        sample_names.extend(rs_out["sample_names"])
+                    bb = rs_out["data_bbox_um"]
+                    if bb is not None:
+                        rs_min_x = min(rs_min_x, bb[0])
+                        rs_min_y = min(rs_min_y, bb[1])
+                        rs_max_x = max(rs_max_x, bb[2])
+                        rs_max_y = max(rs_max_y, bb[3])
+                    if rs_out["truncated"]:
+                        truncated = True
+                        break
+                continue
+
             for layer_k, cref, bit_off, lfilt_k in batch:
                 cent = entries_map.get(cref.sha256)
                 if cent is None:
@@ -3518,30 +3712,33 @@ def query_version_net_routes_binary(
             if truncated:
                 break
 
-    # Compute exact data bbox only for Net Search / Fit-to-Nets mode (Viewport BBox mode skips this O(N) Python scan)
+    # Compute exact data bbox only for Net Search / Fit-to-Nets mode (Rust already computed it in batch mode)
     data_bbox: list[float] | None = None
-    if seg_f32 and body.bbox_um is None:
-        min_x = min_y = 1e30
-        max_x = max_y = -1e30
-        for i in range(0, len(seg_f32), 6):
-            x0, y0, x1, y1 = seg_f32[i], seg_f32[i + 1], seg_f32[i + 2], seg_f32[i + 3]
-            if x0 < min_x:
-                min_x = x0
-            if x1 < min_x:
-                min_x = x1
-            if x0 > max_x:
-                max_x = x0
-            if x1 > max_x:
-                max_x = x1
-            if y0 < min_y:
-                min_y = y0
-            if y1 < min_y:
-                min_y = y1
-            if y0 > max_y:
-                max_y = y0
-            if y1 > max_y:
-                max_y = y1
-        data_bbox = [round(min_x, 3), round(min_y, 3), round(max_x, 3), round(max_y, 3)]
+    if want_data_bbox and seg_f32:
+        if use_rs_batch and rs_min_x <= rs_max_x:
+            data_bbox = [round(rs_min_x, 3), round(rs_min_y, 3), round(rs_max_x, 3), round(rs_max_y, 3)]
+        else:
+            min_x = min_y = 1e30
+            max_x = max_y = -1e30
+            for i in range(0, len(seg_f32), 6):
+                x0, y0, x1, y1 = seg_f32[i], seg_f32[i + 1], seg_f32[i + 2], seg_f32[i + 3]
+                if x0 < min_x:
+                    min_x = x0
+                if x1 < min_x:
+                    min_x = x1
+                if x0 > max_x:
+                    max_x = x0
+                if x1 > max_x:
+                    max_x = x1
+                if y0 < min_y:
+                    min_y = y0
+                if y1 < min_y:
+                    min_y = y1
+                if y0 > max_y:
+                    max_y = y0
+                if y1 > max_y:
+                    max_y = y1
+            data_bbox = [round(min_x, 3), round(min_y, 3), round(max_x, 3), round(max_y, 3)]
 
     payload = pack_net_route_render_binary(
         seg_f32=seg_f32,
@@ -3596,6 +3793,167 @@ def _combine_chain_tomb_range(
         if tl.mode == 1 and tl.bitset is not None:
             combined = bitset_or_bytes(combined, tl.bitset)
     return all_dead, combined
+
+
+def _collect_overlay_diff_chunk_tasks(
+    conn: Any,
+    schema: str,
+    chain_a: _NetRouteOverlayChain,
+    chain_b: _NetRouteOverlayChain,
+) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], int, int, int, int]:
+    """Collect minimal chunk decode tasks for Rust `diff_net_route_chunks_rs` using LCA tombstone pruning."""
+    same_scope = (chain_a.native_pid == chain_b.native_pid) and (chain_a.native_bid == chain_b.native_bid)
+    lca_len = 0
+    if same_scope:
+        max_lca = min(len(chain_a.indices), len(chain_b.indices))
+        while lca_len < max_lca and chain_a.index_shas[lca_len] == chain_b.index_shas[lca_len]:
+            lca_len += 1
+
+    tasks_a: list[tuple[Any, ...]] = []
+    tasks_b: list[tuple[Any, ...]] = []
+    chunks_read = 0
+    chunks_skipped = 0
+    cache_hits = 0
+
+    if lca_len > 0:
+        for k in range(lca_len):
+            idx_k = chain_a.indices[k]
+            if not idx_k.chunks:
+                continue
+            net_cnt = sum(c.net_count for c in idx_k.chunks)
+            n_bytes = (net_cnt + 7) // 8
+            full_mask = (1 << net_cnt) - 1
+            dead_lca, tomb_lca = _combine_chain_tomb_range(chain_a, k, k + 1, lca_len)
+            if dead_lca:
+                chunks_skipped += len(idx_k.chunks)
+                continue
+            dead_a, tomb_a = _combine_chain_tomb_range(chain_a, k, lca_len, len(chain_a.indices))
+            dead_b, tomb_b = _combine_chain_tomb_range(chain_b, k, lca_len, len(chain_b.indices))
+
+            live_lca = full_mask if tomb_lca is None else (full_mask & ~int.from_bytes(tomb_lca, "little"))
+            alive_a = 0 if dead_a else (live_lca if tomb_a is None else (live_lca & ~int.from_bytes(tomb_a, "little")))
+            alive_b = 0 if dead_b else (live_lca if tomb_b is None else (live_lca & ~int.from_bytes(tomb_b, "little")))
+            need_a_int = alive_a & ~alive_b
+            need_b_int = alive_b & ~alive_a
+            if need_a_int == 0 and need_b_int == 0:
+                chunks_skipped += len(idx_k.chunks)
+                continue
+
+            need_a_bs = need_a_int.to_bytes(n_bytes, "little") if need_a_int else None
+            need_b_bs = need_b_int.to_bytes(n_bytes, "little") if need_b_int else None
+            offs = chain_a.chunk_offsets[k]
+            dirty_refs: list[tuple[Any, int, bool, bool]] = []
+            for cref in idx_k.chunks:
+                off = offs[cref.chunk_no]
+                ha = bitset_slice_any_set(need_a_bs, off, cref.net_count) if need_a_bs is not None else False
+                hb = bitset_slice_any_set(need_b_bs, off, cref.net_count) if need_b_bs is not None else False
+                if ha or hb:
+                    dirty_refs.append((cref, off, ha, hb))
+                else:
+                    chunks_skipped += 1
+            if dirty_refs:
+                emap, hits = _load_net_route_chunk_entries(
+                    conn,
+                    schema,
+                    project_id=chain_a.native_pid,
+                    block_id=chain_a.native_bid,
+                    sha256_hexes=[c.sha256 for c, _, _, _ in dirty_refs],
+                )
+                cache_hits += hits
+                chunks_read += len(emap)
+                for cref, off, ha, hb in dirty_refs:
+                    cent = emap.get(cref.sha256)
+                    if cent is None:
+                        continue
+                    cb, is_fr = prepare_rust_chunk_payload(cent[0], cent[1])
+                    if ha:
+                        tasks_a.append((k, cb, is_fr, None, None, 0, need_a_bs, off))
+                    if hb:
+                        tasks_b.append((k, cb, is_fr, None, None, 0, need_b_bs, off))
+
+        for side_chain, dst_tasks in ((chain_a, tasks_a), (chain_b, tasks_b)):
+            for k in range(lca_len, len(side_chain.indices)):
+                if side_chain.all_dead[k]:
+                    continue
+                idx_k = side_chain.indices[k]
+                if not idx_k.chunks:
+                    continue
+                tomb_k = side_chain.effective_tombs[k]
+                offs_k = side_chain.chunk_offsets[k]
+                live_refs = [
+                    (c, offs_k[c.chunk_no])
+                    for c in idx_k.chunks
+                    if not (tomb_k is not None and bitset_slice_all_dead(tomb_k, offs_k[c.chunk_no], c.net_count))
+                ]
+                if not live_refs:
+                    continue
+                emap, hits = _load_net_route_chunk_entries(
+                    conn,
+                    schema,
+                    project_id=side_chain.native_pid,
+                    block_id=side_chain.native_bid,
+                    sha256_hexes=[c.sha256 for c, _ in live_refs],
+                )
+                cache_hits += hits
+                chunks_read += len(emap)
+                for cref, off in live_refs:
+                    cent = emap.get(cref.sha256)
+                    if cent is None:
+                        continue
+                    cb, is_fr = prepare_rust_chunk_payload(cent[0], cent[1])
+                    dst_tasks.append((k, cb, is_fr, None, tomb_k, off, None, 0))
+        return tasks_a, tasks_b, chunks_read, chunks_skipped, chain_b.total_chunks, cache_hits
+
+    if len(chain_a.indices) == 1 and len(chain_b.indices) == 1:
+        unchanged_shas, only_a, only_b = diff_net_route_indices(chain_a.top, chain_b.top)
+        ea, ha = _load_net_route_chunk_entries(
+            conn, schema, project_id=chain_a.native_pid, block_id=chain_a.native_bid, sha256_hexes=[c.sha256 for c in only_a]
+        )
+        eb, hb = _load_net_route_chunk_entries(
+            conn, schema, project_id=chain_b.native_pid, block_id=chain_b.native_bid, sha256_hexes=[c.sha256 for c in only_b]
+        )
+        for cref in only_a:
+            cent = ea.get(cref.sha256)
+            if cent is not None:
+                cb, is_fr = prepare_rust_chunk_payload(cent[0], cent[1])
+                tasks_a.append((0, cb, is_fr, None, None, 0, None, 0))
+        for cref in only_b:
+            cent = eb.get(cref.sha256)
+            if cent is not None:
+                cb, is_fr = prepare_rust_chunk_payload(cent[0], cent[1])
+                tasks_b.append((0, cb, is_fr, None, None, 0, None, 0))
+        return tasks_a, tasks_b, len(only_a) + len(only_b), len(unchanged_shas), len(chain_b.top.chunks), ha + hb
+
+    for side_chain, dst_tasks in ((chain_a, tasks_a), (chain_b, tasks_b)):
+        for k in range(len(side_chain.indices)):
+            if side_chain.all_dead[k]:
+                continue
+            idx_k = side_chain.indices[k]
+            tomb_k = side_chain.effective_tombs[k]
+            offs_k = side_chain.chunk_offsets[k]
+            live_refs = [
+                (c, offs_k[c.chunk_no])
+                for c in idx_k.chunks
+                if not (tomb_k is not None and bitset_slice_all_dead(tomb_k, offs_k[c.chunk_no], c.net_count))
+            ]
+            if not live_refs:
+                continue
+            emap, hits = _load_net_route_chunk_entries(
+                conn,
+                schema,
+                project_id=side_chain.native_pid,
+                block_id=side_chain.native_bid,
+                sha256_hexes=[c.sha256 for c, _ in live_refs],
+            )
+            cache_hits += hits
+            chunks_read += len(emap)
+            for cref, off in live_refs:
+                cent = emap.get(cref.sha256)
+                if cent is None:
+                    continue
+                cb, is_fr = prepare_rust_chunk_payload(cent[0], cent[1])
+                dst_tasks.append((k, cb, is_fr, None, tomb_k, off, None, 0))
+    return tasks_a, tasks_b, chunks_read, chunks_skipped, chain_b.total_chunks, cache_hits
 
 
 def _collect_overlay_diff_nets(
@@ -3836,6 +4194,53 @@ def diff_version_net_routes(
                 include_geometry=bool(include_geometry),
             )
 
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "diff_net_route_chunks_rs"):
+            tasks_a, tasks_b, chunks_read, chunks_skipped, total_chunks_b, _ = _collect_overlay_diff_chunk_tasks(
+                conn, schema, chain_a, chain_b
+            )
+            uni_layers = list(chain_b.unified_metal_layers)
+            seen_u = set(uni_layers)
+            for nm in chain_a.unified_metal_layers:
+                if nm not in seen_u:
+                    seen_u.add(nm)
+                    uni_layers.append(nm)
+            metas_a = [build_rust_layer_meta_for_unified(idx_k, uni_layers, include_via_masters=True) for idx_k in chain_a.indices]
+            metas_b = [build_rust_layer_meta_for_unified(idx_k, uni_layers, include_via_masters=True) for idx_k in chain_b.indices]
+            rs_res = rs_mod.diff_net_route_chunks_rs(
+                uni_layers,
+                metas_a,
+                tasks_a,
+                metas_b,
+                tasks_b,
+                True,
+                max(1, min(5000, int(max_changed_nets))),
+                250_000,
+                False,
+                bool(include_geometry),
+                0,
+            )
+            return {
+                "base_fp_ver": chain_a.top.fp_ver,
+                "target_fp_ver": chain_b.top.fp_ver,
+                "chunks_total_base": chain_a.total_chunks,
+                "chunks_total_target": total_chunks_b,
+                "chunks_unchanged_skipped": chunks_skipped,
+                "chunks_decoded_base": chunks_read,
+                "chunks_decoded_target": chunks_read,
+                "chunks_read": chunks_read,
+                "dedup_ratio_pct": round(100.0 * chunks_skipped / max(1, chunks_skipped + chunks_read), 2),
+                "summary": {
+                    "added_nets": int(rs_res["added_nets"]),
+                    "removed_nets": int(rs_res["removed_nets"]),
+                    "modified_nets": int(rs_res["modified_nets"]),
+                    "unchanged_nets_in_dirty_chunks": int(rs_res["unchanged_nets_in_dirty_chunks"]),
+                },
+                "added": rs_res["added"],
+                "removed": rs_res["removed"],
+                "modified": rs_res["modified"],
+            }
+
         nets_a, nets_b, chunks_read, chunks_skipped, total_chunks_b, _ = _collect_overlay_diff_nets(
             conn, schema, chain_a, chain_b, include_vias=True
         )
@@ -3985,17 +4390,87 @@ def diff_version_net_routes_binary(
         chain_b = _load_net_route_chain_for_fp(conn, schema, row_b)
         idx_a = chain_a.top
         idx_b = chain_b.top
+
+        # Unified metal layer index mapping (prefer target version order, append any base-only layers)
+        metal_layers = list(chain_b.unified_metal_layers)
+        layer_id_by_name = {nm: i for i, nm in enumerate(metal_layers)}
+        for nm in chain_a.unified_metal_layers:
+            if nm not in layer_id_by_name:
+                layer_id_by_name[nm] = len(metal_layers)
+                metal_layers.append(nm)
+
+        seg_cap = max(1, min(500_000, int(max_segments)))
+        net_cap = max(1, min(5000, int(max_changed_nets)))
+
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "diff_net_route_chunks_rs"):
+            tasks_a, tasks_b, chunks_read_diff, chunks_skipped_diff, chunks_total_b, cache_hits_diff = (
+                _collect_overlay_diff_chunk_tasks(conn, schema, chain_a, chain_b)
+            )
+            metas_a = [build_rust_layer_meta_for_unified(idx_k, metal_layers, include_via_masters=True) for idx_k in chain_a.indices]
+            metas_b = [build_rust_layer_meta_for_unified(idx_k, metal_layers, include_via_masters=True) for idx_k in chain_b.indices]
+            rs_res = rs_mod.diff_net_route_chunks_rs(
+                metal_layers,
+                metas_a,
+                tasks_a,
+                metas_b,
+                tasks_b,
+                bool(include_vias),
+                net_cap,
+                seg_cap,
+                True,
+                False,
+                0,
+            )
+            seg_f32_rs = array("f")
+            via_f32_rs = array("f")
+            seg_b = rs_res["seg_f32_bytes"]
+            if seg_b:
+                if sys.byteorder != "little":
+                    seg_f32_rs.frombytes(seg_b)
+                    seg_f32_rs.byteswap()
+                else:
+                    seg_f32_rs.frombytes(seg_b)
+            via_b = rs_res["via_f32_bytes"]
+            if via_b:
+                if sys.byteorder != "little":
+                    via_f32_rs.frombytes(via_b)
+                    via_f32_rs.byteswap()
+                else:
+                    via_f32_rs.frombytes(via_b)
+            a_c = int(rs_res["added_nets"])
+            r_c = int(rs_res["removed_nets"])
+            m_c = int(rs_res["modified_nets"])
+            return pack_net_route_render_binary(
+                seg_f32=seg_f32_rs,
+                via_f32=via_f32_rs,
+                net_count=a_c + r_c + m_c,
+                chunks_read=chunks_read_diff,
+                chunks_total=chunks_total_b,
+                truncated=bool(rs_res["truncated"]),
+                meta={
+                    "mode": "diff",
+                    "base_fp_ver": idx_a.fp_ver,
+                    "target_fp_ver": idx_b.fp_ver,
+                    "metal_layers": metal_layers,
+                    "layer_default_widths_um": chain_b.unified_default_widths_um,
+                    "cache_hits": cache_hits_diff,
+                    "chunks_unchanged_skipped": chunks_skipped_diff,
+                    "dedup_ratio_pct": round(100.0 * chunks_skipped_diff / max(1, chunks_skipped_diff + chunks_read_diff), 2),
+                    "data_bbox_um": rs_res["data_bbox_um"],
+                    "summary": {
+                        "added_nets": a_c,
+                        "removed_nets": r_c,
+                        "modified_nets": m_c,
+                        "unchanged_nets_in_dirty_chunks": int(rs_res["unchanged_nets_in_dirty_chunks"]),
+                    },
+                    "changed_nets": rs_res["changed_nets"],
+                },
+            )
+
         nets_a, nets_b, chunks_read_diff, chunks_skipped_diff, chunks_total_b, cache_hits_diff = _collect_overlay_diff_nets(
             conn, schema, chain_a, chain_b, include_vias=include_vias
         )
-
-    # Unified metal layer index mapping (prefer target version order, append any base-only layers)
-    metal_layers = list(chain_b.unified_metal_layers)
-    layer_id_by_name = {nm: i for i, nm in enumerate(metal_layers)}
-    for nm in chain_a.unified_metal_layers:
-        if nm not in layer_id_by_name:
-            layer_id_by_name[nm] = len(metal_layers)
-            metal_layers.append(nm)
 
     def _seg_key(s: Any) -> tuple[str, float, float, float, float, float]:
         return (s.layer, s.x0_um, s.y0_um, s.x1_um, s.y1_um, s.width_um)
@@ -4005,8 +4480,6 @@ def diff_version_net_routes_binary(
 
     seg_f32 = array("f")
     via_f32 = array("f")
-    seg_cap = max(1, min(500_000, int(max_segments)))
-    net_cap = max(1, min(5000, int(max_changed_nets)))
     truncated = False
 
     added_cnt = removed_cnt = modified_cnt = unchanged_in_dirty = 0

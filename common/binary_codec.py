@@ -1,12 +1,56 @@
 """Shared pure-stdlib binary pack primitives (varint, ZigZag, front-coding, bounded zlib/LZMA)."""
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import lzma
-from typing import Sequence
+import os
+from pathlib import Path
+from typing import Any, Sequence
 import zlib
 
 CODEC_ZLIB = 1
 CODEC_LZMA = 2
+
+_STDLIB_RS_SENTINEL: Any = object()
+_STDLIB_RS_MOD: Any = _STDLIB_RS_SENTINEL
+
+
+def get_rust_accel_optional() -> Any:
+    """Load `_floorplan_rs` safely even in pure-stdlib environments without `pydantic`."""
+    global _STDLIB_RS_MOD
+    if os.environ.get("DESIGN_ATLAS_DISABLE_RUST", "").strip().lower() in ("1", "true", "yes"):
+        return None
+    try:
+        from common.floorplan._rust_accel import get_rust_accel
+
+        return get_rust_accel()
+    except Exception:
+        pass
+    if _STDLIB_RS_MOD is not _STDLIB_RS_SENTINEL:
+        return _STDLIB_RS_MOD
+    loaded: Any = None
+    try:
+        so_path = Path(__file__).resolve().parent / "floorplan" / "_floorplan_rs.abi3.so"
+        if so_path.is_file():
+            loader = importlib.machinery.ExtensionFileLoader("_floorplan_rs", str(so_path))
+            spec = importlib.util.spec_from_loader("_floorplan_rs", loader)
+            if spec is not None:
+                mod = importlib.util.module_from_spec(spec)
+                loader.exec_module(mod)
+                loaded = mod
+    except Exception:
+        loaded = None
+    _STDLIB_RS_MOD = loaded
+    return loaded
+
+
+def compress_zlib_deterministic(raw: bytes, *, level: int = 6) -> bytes:
+    """Compress with static-libz via Rust (`_floorplan_rs`) when available for cross-OS determinism."""
+    rs_mod = get_rust_accel_optional()
+    if rs_mod is not None and hasattr(rs_mod, "zlib_compress_rs"):
+        return bytes(rs_mod.zlib_compress_rs(raw, int(level)))
+    return zlib.compress(raw, level=int(level))
 
 
 class BinaryCodecError(ValueError):
@@ -61,14 +105,12 @@ def read_bytes(view: memoryview, pos: int, *, max_shift: int = 70) -> tuple[byte
 
 def encode_front_coded(strings: Sequence[str]) -> bytes:
     if len(strings) >= 64:
-        try:
-            from common.floorplan._rust_accel import get_rust_accel
-
-            rs_mod = get_rust_accel()
-            if rs_mod is not None and hasattr(rs_mod, "encode_front_coded_uvar_rs"):
+        rs_mod = get_rust_accel_optional()
+        if rs_mod is not None and hasattr(rs_mod, "encode_front_coded_uvar_rs"):
+            try:
                 return bytes(rs_mod.encode_front_coded_uvar_rs(list(strings)))
-        except Exception:
-            pass
+            except Exception:
+                pass
     out = bytearray()
     prev = b""
     for s in strings:
@@ -86,6 +128,15 @@ def encode_front_coded(strings: Sequence[str]) -> bytes:
 
 
 def decode_front_coded(data: bytes, count: int, *, max_shift: int = 70) -> list[str]:
+    if count >= 64:
+        rs_mod = get_rust_accel_optional()
+        if rs_mod is not None and hasattr(rs_mod, "decode_front_coded_uvar_rs"):
+            try:
+                return list(rs_mod.decode_front_coded_uvar_rs(bytes(data), int(count)))
+            except ValueError as exc:
+                raise BinaryCodecError(str(exc)) from exc
+            except Exception:
+                pass
     view = memoryview(data)
     pos = 0
     prev = b""
@@ -109,7 +160,7 @@ def decode_front_coded(data: bytes, count: int, *, max_shift: int = 70) -> list[
 
 
 def compress_zlib_best(raw: bytes, *, level: int = 6) -> tuple[int, bytes]:
-    return CODEC_ZLIB, zlib.compress(raw, level=level)
+    return CODEC_ZLIB, compress_zlib_deterministic(raw, level=level)
 
 
 def decompress_zlib_or_lzma_bounded(codec: int, payload: bytes, max_len: int) -> bytes:

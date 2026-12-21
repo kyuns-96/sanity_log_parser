@@ -15,7 +15,7 @@ import { SidebarModeSwitch } from '@/components/layout/SidebarModeSwitch'
 import { SidebarResizer, useSidebarLayout } from '@/components/layout/SidebarResizer'
 import { modeUrl, useDashboardNavigation, useDashboardSidebarState } from '@/lib/dashboardMode'
 import { useWorkspaceNavigation } from './useWorkspaceNavigation'
-import { useAtlas } from '@/features/atlas/atlasContext'
+import { formatProjectOptionLabel, sortProjectsByPreferences, useAtlas } from '@/features/atlas/atlasContext'
 import { productionWorkbench, reportDisplayName, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request, workspaceTime as time } from './workspaceApi'
 import type { ReviewCase, WorkspaceEvent, WorkspaceOverview, WorkspacePor, WorkspaceReport, WorkspaceReports, WorkspaceSession, WorkspaceVersion, WorkspaceVersions } from './workspaceApi'
 import AIJobsButton from '@/features/ai/AIJobsButton'
@@ -147,7 +147,11 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
   const { isMobile, sidebarRef, triggerRef } = useWorkspaceNavigation(mobile, closeMobile, !atlas && !reviewing)
   const detailRequest = useRef(0)
   const loadedBlock = useRef(blockId)
-  const project = overview?.projects.find(project => project.id === projectId)
+  const orderedOverviewProjects = useMemo(
+    () => sortProjectsByPreferences(overview?.projects || [], atlas?.projectPreferences),
+    [overview?.projects, atlas?.projectPreferences],
+  )
+  const project = orderedOverviewProjects.find(project => project.id === projectId)
   const block = project?.blocks.find(block => block.id === blockId)
   const version = versions?.items.find(version => version.id === versionId)
   const por = versions?.por
@@ -462,7 +466,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
       <nav className="ws-studio-task-nav" aria-label="작업 메뉴">{[{ id: 'overview', label: '프로젝트 현황', icon: Layers3 }, { id: 'reports', label: '버전·검사 대장', icon: ClipboardList }, { id: 'history', label: 'PoR 변경 이력', icon: History }].map(({ id, label, icon: Icon }) => <button key={id} aria-label={label} aria-current={view === id ? 'page' : undefined} onClick={() => { setView(id); closeMobile() }}><Icon size={16} /><span>{label}</span></button>)}</nav>
       <div className="ws-sidebar-divider" />
       <span className="ws-sidebar-caption">내 프로젝트</span>
-      <nav className="ws-studio-project-nav" aria-label="내 프로젝트">{overview?.projects.map(item => <div className="ws-studio-project-node" key={item.id}>
+      <nav className="ws-studio-project-nav" aria-label="내 프로젝트">{orderedOverviewProjects.map(item => <div className="ws-studio-project-node" key={item.id}>
         <button aria-label={`${item.name} 프로젝트`} aria-current={projectId === item.id ? 'page' : undefined} onClick={() => chooseProject(item.id)}><ChevronRight size={13} className={projectId === item.id ? 'ws-studio-tree-expanded' : ''} /><FolderKanban size={16} /><span>{item.name}</span><small>{item.blocks.length}</small></button>
         {projectId === item.id && <div className="ws-studio-project-blocks">{item.blocks.map(child => <button key={child.id} aria-label={`${child.name} 블록 선택`} aria-current={view !== 'overview' && blockId === child.id ? 'page' : undefined} onClick={() => chooseBlock(child.id)}><Layers3 size={14} /><span>{child.name}</span>{child.por.version && <span className="ws-studio-nav-por">PoR</span>}</button>)}</div>}
       </div>)}</nav>
@@ -486,7 +490,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
         {atlas && !reviewing && overview && (
           <section className="atlas-scope atlas-scope-inline" aria-label="Sanity 검토 범위">
             <div className="atlas-scope-fields">
-              <label>프로젝트<select aria-label="조회 프로젝트" value={projectId} onChange={e => chooseProject(e.target.value)}><option value="">프로젝트 선택</option>{overview.projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+              <label>프로젝트<select aria-label="조회 프로젝트" value={projectId} onChange={e => chooseProject(e.target.value)}><option value="">프로젝트 선택</option>{orderedOverviewProjects.map(item => <option key={item.id} value={item.id}>{formatProjectOptionLabel(item, atlas?.projectPreferences)}</option>)}</select></label>
               <label>블록<select aria-label="조회 블록" disabled={!project} value={blockId} onChange={e => chooseBlock(e.target.value)}><option value="">블록 선택</option>{project?.blocks.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
               <label>NET_VER<select aria-label="조회 NET_VER" disabled={!block || !netVersions.length} value={activeNetVer} onChange={e => chooseNetVer(e.target.value)}><option value="">{block && versions && !versionItems.length ? '수신된 버전 없음' : 'NET_VER 선택'}</option>{netVersions.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
               <label>REVISION<select aria-label="조회 REVISION" disabled={!block || !activeNetVer} value={activeRevKey} onChange={e => chooseRevKey(e.target.value)}><option value="">REVISION 선택</option>{revisionGroups.map(group => <option key={group.key} value={group.key}>{group.label}</option>)}</select></label>

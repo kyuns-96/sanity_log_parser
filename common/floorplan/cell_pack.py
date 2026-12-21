@@ -1352,7 +1352,7 @@ def build_cell_pack_artifacts(
         pid = str(UUID(bytes=sha256(b"design-atlas.cell-pack.v1:" + canonical).digest()[:16], version=5))
         index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    index_body = zlib.compress(index_json, level=compress_level)
+    index_body = compress_zlib_deterministic(index_json, compress_level)
     index_frame = pack_frame(ARTIFACT_TYPE_INDEX, index_body, format_version=fmt_version)
     return BuiltCellPack(
         index=index,
@@ -1467,7 +1467,7 @@ def assemble_cell_pack_from_rust(
         pid = str(UUID(bytes=sha256(b"design-atlas.cell-pack.v1:" + canonical).digest()[:16], version=5))
         index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    index_body = zlib.compress(index_json, level=compress_level)
+    index_body = compress_zlib_deterministic(index_json, compress_level)
     index_frame = pack_frame(ARTIFACT_TYPE_INDEX, index_body, format_version=fmt_ver)
     return BuiltCellPack(
         index=index,

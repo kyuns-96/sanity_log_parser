@@ -3,7 +3,7 @@ import { DropdownMenu } from 'radix-ui'
 import { Check, ChevronDown, ChevronRight, Crown, Ellipsis, FolderInput, LayoutDashboard, LoaderCircle, Share2, TrendingUp } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { findProjectTopBlock, isProjectTopBlock, type AtlasCatalog } from '@/features/atlas/atlasContext'
+import { findProjectTopBlock, formatProjectOptionLabel, isProjectTopBlock, type AtlasCatalog, type AtlasProjectPreferences } from '@/features/atlas/atlasContext'
 import {
   DESIGN_STEPS,
   formatCatalogVersionLabel,
@@ -37,6 +37,7 @@ export interface FloorplanTopbarProps {
   atlas: {
     scope: { projectId: string; blockId: string; versionId: string }
     selectScope: (next: { projectId: string; blockId: string; versionId: string }) => Promise<void> | void
+    projectPreferences?: AtlasProjectPreferences
   }
   projects: AtlasProject[]
   project: AtlasProject | undefined
@@ -202,7 +203,7 @@ export function FloorplanTopbar({
                 }}
               >
                 <option value="">프로젝트 선택</option>
-                {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, atlas.projectPreferences)}</option>)}
               </select>
             </label>
 

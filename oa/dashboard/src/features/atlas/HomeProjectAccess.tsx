@@ -21,7 +21,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { formatKoDateTime } from '@/lib/utils'
 
 export type ProjectPermissionStatus = 'member' | 'pending' | 'rejected' | 'read_only'
-export type ProjectFilterKind = 'all' | 'member' | 'requestable' | 'pending'
+export type ProjectFilterKind = 'all' | 'favorites' | 'member' | 'requestable' | 'pending'
 
 export type ProjectAccessEntry = {
   project: AtlasProject

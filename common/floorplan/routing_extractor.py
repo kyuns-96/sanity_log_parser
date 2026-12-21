@@ -19,8 +19,10 @@ import multiprocessing
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any, Literal
 
+from ._rust_accel import get_rust_accel
 from .models import FloorplanScene
 from .routing_pack import (
     BuiltRoutingPack,
@@ -823,42 +825,71 @@ def _finalize_routing_pack_from_grids(
         wl_um = (h_len + v_len) * inv_dbu
         per_layer_meta.append((lname, direction, pitch_um, bin_cap_dbu, segs, wl_um))
 
-    # Build aggregate ALL / H / V grids (capacity-weighted when TRACKS present, else mean of normalized layers)
+    # Build aggregate ALL / H / V grids (Rayon Rust fast path with pure-Python fallback)
     all_u8 = bytearray(n_bins)
     h_u8 = bytearray(n_bins)
     v_u8 = bytearray(n_bins)
     metal_u8_by_name: dict[str, bytearray] = {}
 
-    for lname, _dir, _pitch, bin_cap_dbu, _segs, _wl in per_layer_meta:
-        metal_u8_by_name[lname] = _normalize_length_grid_to_u8(layer_grids[lname], bin_cap_dbu=bin_cap_dbu)
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "normalize_and_aggregate_routing_grids_rs") and per_layer_meta:
+        grid_bytes_list: list[bytes] = []
+        bin_caps_list: list[float | None] = []
+        dirs_list: list[int] = []
+        for lname, direction, _pitch, bin_cap_dbu, _segs, _wl in per_layer_meta:
+            g = layer_grids[lname]
+            if sys.byteorder != "little":
+                g_le = array("Q", g)
+                g_le.byteswap()
+                grid_bytes_list.append(g_le.tobytes())
+            else:
+                grid_bytes_list.append(g.tobytes())
+            bin_caps_list.append(bin_cap_dbu)
+            dirs_list.append(0 if direction == "H" else 1)
+        rs_metals, rs_all, rs_h, rs_v = rs_mod.normalize_and_aggregate_routing_grids_rs(
+            grid_bytes_list, bin_caps_list, dirs_list, n_bins, 0
+        )
+        for (lname, *_), m_bytes in zip(per_layer_meta, rs_metals):
+            metal_u8_by_name[lname] = bytearray(m_bytes)
+        all_u8 = bytearray(rs_all)
+        h_u8 = bytearray(rs_h)
+        v_u8 = bytearray(rs_v)
 
-    def _build_aggregate(subset: list[tuple[str, Literal["H", "V"], float | None, float | None, int, float]], target: bytearray) -> tuple[int, float]:
-        if not subset:
-            return (0, 0.0)
-        tot_segs = sum(it[4] for it in subset)
-        tot_wl = sum(it[5] for it in subset)
-        with_cap = [it for it in subset if it[3] is not None and it[3] > 0]
-        if len(with_cap) == len(subset):
-            total_cap = sum(it[3] for it in with_cap if it[3] is not None)
-            scale = 100.0 / max(1e-6, total_cap)
-            grids = [layer_grids[it[0]] for it in subset]
-            for i in range(n_bins):
-                s_dbu = 0
-                for g in grids:
-                    s_dbu += g[i]
-                if s_dbu:
-                    pct = int(s_dbu * scale + 0.5)
-                    target[i] = 255 if pct > 255 else (1 if pct == 0 else pct)
-        else:
-            grids_u8 = [metal_u8_by_name[it[0]] for it in subset]
-            n_g = len(grids_u8)
-            for i in range(n_bins):
-                s_pct = 0
-                for g in grids_u8:
-                    s_pct += g[i]
-                if s_pct:
-                    target[i] = min(255, int(s_pct / n_g + 0.5))
-        return (tot_segs, tot_wl)
+        def _build_aggregate(subset: list[tuple[str, Literal["H", "V"], float | None, float | None, int, float]], target: bytearray) -> tuple[int, float]:
+            if not subset:
+                return (0, 0.0)
+            return (sum(it[4] for it in subset), sum(it[5] for it in subset))
+    else:
+        for lname, _dir, _pitch, bin_cap_dbu, _segs, _wl in per_layer_meta:
+            metal_u8_by_name[lname] = _normalize_length_grid_to_u8(layer_grids[lname], bin_cap_dbu=bin_cap_dbu)
+
+        def _build_aggregate(subset: list[tuple[str, Literal["H", "V"], float | None, float | None, int, float]], target: bytearray) -> tuple[int, float]:
+            if not subset:
+                return (0, 0.0)
+            tot_segs = sum(it[4] for it in subset)
+            tot_wl = sum(it[5] for it in subset)
+            with_cap = [it for it in subset if it[3] is not None and it[3] > 0]
+            if len(with_cap) == len(subset):
+                total_cap = sum(it[3] for it in with_cap if it[3] is not None)
+                scale = 100.0 / max(1e-6, total_cap)
+                grids = [layer_grids[it[0]] for it in subset]
+                for i in range(n_bins):
+                    s_dbu = 0
+                    for g in grids:
+                        s_dbu += g[i]
+                    if s_dbu:
+                        pct = int(s_dbu * scale + 0.5)
+                        target[i] = 255 if pct > 255 else (1 if pct == 0 else pct)
+            else:
+                grids_u8 = [metal_u8_by_name[it[0]] for it in subset]
+                n_g = len(grids_u8)
+                for i in range(n_bins):
+                    s_pct = 0
+                    for g in grids_u8:
+                        s_pct += g[i]
+                    if s_pct:
+                        target[i] = min(255, int(s_pct / n_g + 0.5))
+            return (tot_segs, tot_wl)
 
     raw_layers: list[RawRoutingLayerGrid] = []
     all_segs, all_wl = _build_aggregate(per_layer_meta, all_u8)

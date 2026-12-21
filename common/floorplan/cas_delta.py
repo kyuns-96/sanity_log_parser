@@ -149,6 +149,313 @@ def encode_cas_delta_batch(
     return [encode_cas_delta(b, c, max_ratio=max_ratio) for b, c in pairs]
 
 
+def reconstruct_cas_delta_chains_batch(
+    chains: Sequence[tuple[bytes, Sequence[bytes]]],
+    *,
+    workers: int = 0,
+) -> list[bytes]:
+    if not chains:
+        return []
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "reconstruct_cas_delta_chains_batch_rs"):
+        try:
+            payload = [(bytes(b), [bytes(d) for d in ds]) for b, ds in chains]
+            return [bytes(x) for x in rs.reconstruct_cas_delta_chains_batch_rs(payload, int(workers))]
+        except Exception as exc:
+            raise DomainError(
+                f"Failed to batch-reconstruct DAFPDLT1 delta artifacts: {exc}",
+                code="corrupt_cas_delta",
+                status_code=500,
+            ) from exc
+    return [reconstruct_cas_delta_chain(b, ds) for b, ds in chains]
+
+
+def _fetch_artifact_rows_batch_for_delta(
+    conn: Any,
+    schema: str,
+    *,
+    has_art: bool,
+    has_trk: bool,
+    artifact_ids: Sequence[UUID] = (),
+    sha_keys: Sequence[tuple[str, str, str, str, str | None]] = (),
+) -> tuple[dict[UUID, tuple[UUID, bytes, dict[str, Any]]], dict[tuple[str, str, str, str], tuple[UUID, bytes, dict[str, Any]]]]:
+    """Batch-fetch base/delta rows by UUID list and `(project, block, pack_family, logical_sha)` keys."""
+    by_id: dict[UUID, tuple[UUID, bytes, dict[str, Any]]] = {}
+    by_sha: dict[tuple[str, str, str, str], tuple[UUID, bytes, dict[str, Any]]] = {}
+
+    uniq_ids = list(dict.fromkeys(artifact_ids))
+    uniq_shas = list(dict.fromkeys(sha_keys))
+
+    if has_art:
+        tbl = sql.Identifier(schema, "di_design_artifact")
+        if uniq_ids:
+            rows = conn.execute(
+                sql.SQL("SELECT id, artifact_bytes, metadata FROM {} WHERE id = ANY(%s) AND state IN ('active', 'archived')").format(tbl),
+                (uniq_ids,),
+            ).fetchall()
+            for r in rows:
+                if r.get("artifact_bytes") is not None:
+                    by_id[r["id"]] = (r["id"], bytes(r["artifact_bytes"]), dict(r.get("metadata") or {}))
+        if uniq_shas:
+            # Group by (project_id, block_id, artifact_kind) for clean indexed ANY(%s) queries
+            groups: dict[tuple[str, str, str | None], list[tuple[str, str, str]]] = {}
+            for pid, bid, pf, lsha, ak in uniq_shas:
+                vname = f"cas_chunk:{pf}:{lsha.lower()}"
+                groups.setdefault((pid, bid, ak), []).append((pf, lsha.lower(), vname))
+            for (pid, bid, ak), items in groups.items():
+                vnames = list(dict.fromkeys(v for _, _, v in items))
+                vname_to_key = {v: (pid, bid, pf, lsh) for pf, lsh, v in items}
+                if ak:
+                    rows = conn.execute(
+                        sql.SQL(
+                            "SELECT id, view_name, artifact_bytes, metadata FROM {} "
+                            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')='__cas__' "
+                            "AND COALESCE(design_stage,'')='__cas__' AND artifact_kind=%s "
+                            "AND view_name = ANY(%s) AND state='active'"
+                        ).format(tbl),
+                        (pid, bid, ak, vnames),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        sql.SQL(
+                            "SELECT id, view_name, artifact_bytes, metadata FROM {} "
+                            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')='__cas__' "
+                            "AND COALESCE(design_stage,'')='__cas__' "
+                            "AND view_name = ANY(%s) AND state='active'"
+                        ).format(tbl),
+                        (pid, bid, vnames),
+                    ).fetchall()
+                for r in rows:
+                    vn = str(r.get("view_name") or "")
+                    k = vname_to_key.get(vn)
+                    if k is not None and k not in by_sha and r.get("artifact_bytes") is not None:
+                        by_sha[k] = (r["id"], bytes(r["artifact_bytes"]), dict(r.get("metadata") or {}))
+
+    miss_ids = [uid for uid in uniq_ids if uid not in by_id]
+    miss_shas = [x for x in uniq_shas if (x[0], x[1], x[2], x[3].lower()) not in by_sha]
+
+    if has_trk and (miss_ids or miss_shas):
+        tr_tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+        if miss_ids:
+            trows = conn.execute(
+                sql.SQL(
+                    "SELECT id, record_type, payload FROM {} "
+                    "WHERE id = ANY(%s) AND record_type IN ('fp_cas_chunk_tmp', 'fp_temp_artifact') "
+                    "AND state IN ('active', 'archived')"
+                ).format(tr_tbl),
+                (miss_ids,),
+            ).fetchall()
+            for trow in trows:
+                p = trow.get("payload") or {}
+                if trow["record_type"] == "fp_cas_chunk_tmp" and isinstance(p.get("chunk_b64"), str):
+                    by_id[trow["id"]] = (trow["id"], base64.b64decode(p["chunk_b64"].encode("ascii")), dict(p))
+                elif trow["record_type"] == "fp_temp_artifact" and isinstance(p.get("artifact_bytes_b64"), str):
+                    by_id[trow["id"]] = (
+                        trow["id"],
+                        base64.b64decode(p["artifact_bytes_b64"].encode("ascii")),
+                        dict(p.get("metadata") or {}),
+                    )
+        if miss_shas:
+            dkey_to_key = {
+                f"cas:{pid}:{bid}:{pf}:{lsh.lower()}": (pid, bid, pf, lsh.lower())
+                for pid, bid, pf, lsh, _ in miss_shas
+            }
+            trows = conn.execute(
+                sql.SQL(
+                    "SELECT id, dedupe_key, payload FROM {} "
+                    "WHERE record_type='fp_cas_chunk_tmp' AND dedupe_key = ANY(%s) AND state='active'"
+                ).format(tr_tbl),
+                (list(dkey_to_key.keys()),),
+            ).fetchall()
+            for trow in trows:
+                k = dkey_to_key.get(str(trow.get("dedupe_key") or ""))
+                p = trow.get("payload") or {}
+                if k is not None and k not in by_sha and isinstance(p.get("chunk_b64"), str):
+                    by_sha[k] = (trow["id"], base64.b64decode(p["chunk_b64"].encode("ascii")), dict(p))
+
+            still_miss = [x for x in miss_shas if (x[0], x[1], x[2], x[3].lower()) not in by_sha]
+            if still_miss:
+                by_pb: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+                for pid, bid, pf, lsh, _ in still_miss:
+                    by_pb.setdefault((pid, bid), []).append((pf, lsh.lower(), f"cas_chunk:{pf}:{lsh.lower()}"))
+                for (pid, bid), items in by_pb.items():
+                    vnames = list(dict.fromkeys(v for _, _, v in items))
+                    vmap = {v: (pid, bid, pf, lsh) for pf, lsh, v in items}
+                    trows2 = conn.execute(
+                        sql.SQL(
+                            "SELECT id, payload FROM {} WHERE record_type='fp_temp_artifact' AND state='active' "
+                            "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                            "AND payload->>'version_id'='__cas__' AND payload->>'view_name' = ANY(%s)"
+                        ).format(tr_tbl),
+                        (pid, bid, vnames),
+                    ).fetchall()
+                    for trow2 in trows2:
+                        p = trow2.get("payload") or {}
+                        vn = str(p.get("view_name") or "")
+                        k = vmap.get(vn)
+                        if k is not None and k not in by_sha and isinstance(p.get("artifact_bytes_b64"), str):
+                            by_sha[k] = (
+                                trow2["id"],
+                                base64.b64decode(p["artifact_bytes_b64"].encode("ascii")),
+                                dict(p.get("metadata") or {}),
+                            )
+
+    return by_id, by_sha
+
+
+def resolve_cas_artifacts_batch(
+    conn: Any,
+    schema: str,
+    items: Sequence[dict[str, Any]],
+    *,
+    workers: int = 0,
+) -> list[bytes]:
+    """Batch-resolve a list of possibly-`DAFPDLT1` artifacts using batched hop SQL + Rayon parallel Rust decode.
+
+    Each item dict accepts: `raw_bytes`, `metadata` (opt), `artifact_id` (opt), `project_id` (opt),
+    `block_id` (opt), `pack_family` (opt), `artifact_kind` (opt).
+    """
+    n = len(items)
+    if n == 0:
+        return []
+    out: list[bytes | None] = [None] * n
+
+    # State for items that need delta chain reconstruction
+    active: list[dict[str, Any]] = []
+    for idx, it in enumerate(items):
+        raw_b = bytes(it["raw_bytes"])
+        if not is_cas_delta_bytes(raw_b):
+            out[idx] = raw_b
+            continue
+        meta = it.get("metadata") or {}
+        aid = it.get("artifact_id")
+        pid = it.get("project_id")
+        bid = it.get("block_id")
+        pf = it.get("pack_family") or str(meta.get("pack_family") or "")
+        ak = it.get("artifact_kind")
+        base_sha, _, logical_sha = inspect_cas_delta_header(raw_b)
+        ckey: tuple[str, ...] = (
+            ("id", str(aid), logical_sha)
+            if aid is not None
+            else ("sha", pid or "", bid or "", pf, logical_sha)
+        )
+        cached = _cache_get(ckey)
+        if cached is not None:
+            out[idx] = cached
+            continue
+        active.append(
+            {
+                "idx": idx,
+                "cache_key": ckey,
+                "deltas_rev": [raw_b],
+                "cur_meta": meta,
+                "cur_base_sha": base_sha,
+                "pid": pid,
+                "bid": bid,
+                "pf": pf,
+                "ak": ak,
+                "visited": {logical_sha},
+                "base_bytes": None,
+            }
+        )
+
+    if not active:
+        return [b for b in out if b is not None]
+
+    # Single table-existence check for the entire batch instead of N*H per-hop `to_regclass` queries
+    ex_row = conn.execute(
+        "SELECT to_regclass(%s) IS NOT NULL AS has_art, to_regclass(%s) IS NOT NULL AS has_trk",
+        (f"{schema}.di_design_artifact", f"{schema}.di_area_power_tracking_record"),
+    ).fetchone()
+    has_art = bool(ex_row and ex_row["has_art"])
+    has_trk = bool(ex_row and ex_row["has_trk"])
+
+    unresolved = list(active)
+    for _ in range(CAS_DELTA_MAX_HOPS):
+        if not unresolved:
+            break
+        need_ids: list[UUID] = []
+        need_shas: list[tuple[str, str, str, str, str | None]] = []
+        still_waiting: list[tuple[dict[str, Any], UUID | None]] = []
+
+        for st in unresolved:
+            cur_bsha = st["cur_base_sha"]
+            if cur_bsha in st["visited"]:
+                raise DomainError("Cycle detected in DAFPDLT1 delta chain.", code="corrupt_cas_delta", status_code=500)
+            st["visited"].add(cur_bsha)
+
+            base_uid: UUID | None = None
+            raw_bid = st["cur_meta"].get("delta_base_id")
+            if raw_bid:
+                try:
+                    base_uid = UUID(str(raw_bid))
+                except (ValueError, TypeError):
+                    base_uid = None
+
+            if base_uid is not None:
+                pc = _cache_get(("id", str(base_uid), cur_bsha))
+                if pc is not None:
+                    st["base_bytes"] = pc
+                    continue
+            if st["pid"] and st["bid"] and st["pf"]:
+                pc2 = _cache_get(("sha", st["pid"], st["bid"], st["pf"], cur_bsha))
+                if pc2 is not None:
+                    st["base_bytes"] = pc2
+                    continue
+
+            if base_uid is not None:
+                need_ids.append(base_uid)
+            if st["pid"] and st["bid"] and st["pf"]:
+                need_shas.append((st["pid"], st["bid"], st["pf"], cur_bsha, st["ak"]))
+            still_waiting.append((st, base_uid))
+
+        if not still_waiting:
+            break
+
+        by_id, by_sha = _fetch_artifact_rows_batch_for_delta(
+            conn,
+            schema,
+            has_art=has_art,
+            has_trk=has_trk,
+            artifact_ids=need_ids,
+            sha_keys=need_shas,
+        )
+
+        next_unresolved: list[dict[str, Any]] = []
+        for st, base_uid in still_waiting:
+            fetched = by_id.get(base_uid) if base_uid is not None else None
+            if fetched is None and st["pid"] and st["bid"] and st["pf"]:
+                fetched = by_sha.get((st["pid"], st["bid"], st["pf"], st["cur_base_sha"].lower()))
+            if fetched is None:
+                raise DomainError(
+                    f"Missing DAFPDLT1 base artifact ({st['cur_base_sha'][:12]}) during reconstruction.",
+                    code="cas_delta_base_missing",
+                    status_code=500,
+                )
+            _, f_bytes, f_meta = fetched
+            if not is_cas_delta_bytes(f_bytes):
+                st["base_bytes"] = f_bytes
+            else:
+                st["deltas_rev"].append(f_bytes)
+                st["cur_meta"] = f_meta
+                st["cur_base_sha"], _, _ = inspect_cas_delta_header(f_bytes)
+                next_unresolved.append(st)
+        unresolved = next_unresolved
+
+    chains_to_decode: list[tuple[bytes, list[bytes]]] = []
+    for st in active:
+        if st["base_bytes"] is None:
+            raise DomainError("DAFPDLT1 delta chain exceeded maximum depth.", code="corrupt_cas_delta", status_code=500)
+        chains_to_decode.append((st["base_bytes"], list(reversed(st["deltas_rev"]))))
+
+    decoded_list = reconstruct_cas_delta_chains_batch(chains_to_decode, workers=workers)
+    for st, rec_bytes in zip(active, decoded_list):
+        _cache_put(st["cache_key"], rec_bytes)
+        out[st["idx"]] = rec_bytes
+
+    return [b for b in out if b is not None]
+
+
 def reconstruct_cas_delta_chain(base_bytes: bytes, delta_frames: Sequence[bytes]) -> bytes:
     if not delta_frames:
         return base_bytes
@@ -1018,12 +1325,25 @@ def load_l0_reverse_targets(
     return prev_pool, ckpt_pool
 
 
+def _build_sketch_inverted_index(pool: Sequence[dict[str, Any]]) -> dict[str, list[int]]:
+    """Map each 16-hex MinHash sketch token to pool indices for O(16) overlap candidate lookup."""
+    inv: dict[str, list[int]] = {}
+    for idx, c in enumerate(pool):
+        if int(c.get("logical_byte_length") or 0) < CAS_DELTA_MIN_PART_BYTES:
+            continue
+        for tok in c.get("sketch") or ():
+            if tok:
+                inv.setdefault(tok, []).append(idx)
+    return inv
+
+
 def _match_best_l0_target(
     new_sha: str,
     new_sketch: Sequence[str],
     new_size: int,
     pool: Sequence[dict[str, Any]],
     used_shas: set[str],
+    sketch_inv: Mapping[str, Sequence[int]] | None = None,
 ) -> dict[str, Any] | None:
     """Greedy best-sketch 1-to-1 match for one new L0 part against an L0 target pool."""
     if not pool or new_size < CAS_DELTA_MIN_PART_BYTES:
@@ -1031,6 +1351,32 @@ def _match_best_l0_target(
     best_item: dict[str, Any] | None = None
     best_key: tuple[int, int, int] | None = None
     pool_size = len(pool)
+
+    # Fast inverted-index path when pool > 16 and new_sketch is non-empty: O(candidates) instead of O(pool_size * 16)
+    if sketch_inv is not None and pool_size > 16 and new_sketch:
+        cand_counts: dict[int, int] = {}
+        seen_toks: set[str] = set()
+        for tok in new_sketch:
+            if not tok or tok in seen_toks:
+                continue
+            seen_toks.add(tok)
+            for idx in sketch_inv.get(tok, ()):
+                cand_counts[idx] = cand_counts.get(idx, 0) + 1
+        for idx, ov in cand_counts.items():
+            c = pool[idx]
+            c_sha = c["logical_sha256"]
+            if c_sha == new_sha or c_sha in used_shas:
+                continue
+            c_len = int(c.get("logical_byte_length") or 0)
+            if c_len > new_size * 4 or new_size > c_len * 4:
+                continue
+            pref_bonus = 1 if c.get("preferred") else 0
+            key = (ov, pref_bonus, -abs(c_len - new_size))
+            if best_key is None or key > best_key:
+                best_key = key
+                best_item = c
+        return best_item
+
     for c in pool:
         c_sha = c["logical_sha256"]
         if c_sha == new_sha or c_sha in used_shas:
@@ -1104,6 +1450,8 @@ def plan_reverse_deltas(
     sizes = part_sizes or {}
     used_prev: set[str] = set()
     used_ckpt: set[str] = set()
+    prev_inv = _build_sketch_inverted_index(prev_pool) if len(prev_pool) > 16 else None
+    ckpt_inv = _build_sketch_inverted_index(ckpt_pool) if len(ckpt_pool) > 16 else None
     flip_pairs: list[dict[str, Any]] = []
     freeze_shas: list[str] = []
     new_chain_lens: dict[str, int] = {}
@@ -1117,7 +1465,7 @@ def plan_reverse_deltas(
         if new_sz <= 0:
             new_sz = CAS_DELTA_MIN_PART_BYTES
 
-        match = _match_best_l0_target(new_sha, new_sk, new_sz, prev_pool, used_prev)
+        match = _match_best_l0_target(new_sha, new_sk, new_sz, prev_pool, used_prev, sketch_inv=prev_inv)
         if match is None:
             new_chain_lens[new_sha] = 0
             continue
@@ -1143,7 +1491,7 @@ def plan_reverse_deltas(
         )
         # Bucket completion (e.g. ECO 15, 23, 31, 39): also skip-flip matching frozen checkpoint L0 -> new_sha
         if next_clen == stride - 1 and ckpt_pool:
-            ck_match = _match_best_l0_target(new_sha, new_sk, new_sz, ckpt_pool, used_ckpt)
+            ck_match = _match_best_l0_target(new_sha, new_sk, new_sz, ckpt_pool, used_ckpt, sketch_inv=ckpt_inv)
             if ck_match is not None:
                 ck_sha = ck_match["logical_sha256"]
                 used_ckpt.add(ck_sha)

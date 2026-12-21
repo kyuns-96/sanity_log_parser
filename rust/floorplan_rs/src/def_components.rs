@@ -151,15 +151,476 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
         region_ranges: Vec<(usize, usize)>,
         blockage_ranges: Vec<(usize, usize)>,
         group_ranges: Vec<(usize, usize)>,
+        scanchains_ranges: Vec<(usize, usize)>,
         pins_bytes: Vec<u8>,
         regions_bytes: Vec<u8>,
         blockages_bytes: Vec<u8>,
         groups_bytes: Vec<u8>,
+        scanchains_bytes: Vec<u8>,
         header_bytes: Vec<u8>,
+    }
+
+    fn scan_def_buffer(data: &[u8]) -> DefIndexOut {
+        let n = data.len();
+        let mut design_name: Option<String> = None;
+        let mut dbu: Option<f64> = None;
+        let mut die_pts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut comp_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut net_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut pin_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut region_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut blockage_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut group_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut scanchains_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut pins_bytes: Vec<u8> = Vec::new();
+        let mut regions_bytes: Vec<u8> = Vec::new();
+        let mut blockages_bytes: Vec<u8> = Vec::new();
+        let mut groups_bytes: Vec<u8> = Vec::new();
+        let mut scanchains_bytes: Vec<u8> = Vec::new();
+        let mut header_end: usize = n.min(8 * 1024 * 1024);
+        let mut extra_hdr_bytes: Vec<u8> = Vec::new();
+        let mut saw_first_big = false;
+
+        let mut active_sec: Option<&'static [u8]> = None;
+        let mut active_sec_upper = false;
+        let mut sec_kw_start: usize = 0;
+        let mut sec_body_start: usize = 0;
+        let mut pos = 0usize;
+
+        while pos < n {
+            if let Some(sec) = active_sec {
+                // Fast SIMD jump over multi-GB sections (COMPONENTS / NETS / SPECIALNETS / FILLS / SLOTS / SCANCHAINS)
+                if active_sec_upper
+                    && matches!(
+                        sec,
+                        b"COMPONENTS" | b"NETS" | b"SPECIALNETS" | b"FILLS" | b"SLOTS" | b"SCANCHAINS"
+                    )
+                {
+                    let mut pat = Vec::with_capacity(4 + sec.len());
+                    pat.extend_from_slice(b"END ");
+                    pat.extend_from_slice(sec);
+                    let finder = memmem::Finder::new(&pat);
+                    let mut search_p = pos;
+                    let mut jumped = false;
+                    while let Some(rel) = finder.find(&data[search_p..n]) {
+                        let mpos = search_p + rel;
+                        let line_start = memchr::memrchr(b'\n', &data[pos..mpos])
+                            .map(|r| pos + r + 1)
+                            .unwrap_or(pos);
+                        let line_end = memchr::memchr(b'\n', &data[mpos..n])
+                            .map(|r| mpos + r)
+                            .unwrap_or(n);
+                        let trimmed = trim_ascii(&data[line_start..line_end]);
+                        if is_end_section_line(trimmed, sec) {
+                            pos = line_start;
+                            jumped = true;
+                            break;
+                        }
+                        search_p = mpos + pat.len();
+                    }
+                    if jumped {
+                        // Fall through to normal line handler at `line_start`
+                    }
+                }
+            }
+
+            let nl = memchr::memchr(b'\n', &data[pos..n])
+                .map(|r| pos + r)
+                .unwrap_or(n);
+            let line_raw = &data[pos..nl];
+            let next_pos = if nl < n { nl + 1 } else { n };
+            let line = trim_ascii(line_raw);
+
+            if let Some(sec) = active_sec {
+                if is_end_section_line(line, sec) {
+                    let body_end = pos;
+                    match sec {
+                        b"COMPONENTS" => {
+                            if body_end > sec_body_start {
+                                comp_ranges.push((sec_body_start, body_end));
+                            }
+                        }
+                        b"NETS" => {
+                            if body_end > sec_body_start {
+                                net_ranges.push((sec_body_start, body_end));
+                            }
+                        }
+                        b"PINS" => {
+                            if body_end > sec_body_start {
+                                pin_ranges.push((sec_body_start, body_end));
+                                pins_bytes.extend_from_slice(&data[sec_body_start..body_end]);
+                                pins_bytes.push(b'\n');
+                            }
+                        }
+                        b"REGIONS" => {
+                            if body_end > sec_body_start {
+                                region_ranges.push((sec_body_start, body_end));
+                                regions_bytes.extend_from_slice(&data[sec_body_start..body_end]);
+                                regions_bytes.push(b'\n');
+                            }
+                        }
+                        b"BLOCKAGES" => {
+                            if body_end > sec_body_start {
+                                blockage_ranges.push((sec_body_start, body_end));
+                                blockages_bytes.extend_from_slice(&data[sec_body_start..body_end]);
+                                blockages_bytes.push(b'\n');
+                            }
+                        }
+                        b"GROUPS" => {
+                            if body_end > sec_body_start {
+                                group_ranges.push((sec_body_start, body_end));
+                                groups_bytes.extend_from_slice(&data[sec_body_start..body_end]);
+                                groups_bytes.push(b'\n');
+                            }
+                        }
+                        b"SCANCHAINS" => {
+                            if body_end > sec_body_start {
+                                scanchains_ranges.push((sec_body_start, body_end));
+                                if scanchains_bytes.len() < 64 * 1024 * 1024 {
+                                    let sl = &data[sec_body_start..body_end];
+                                    let take = sl.len().min(64 * 1024 * 1024 - scanchains_bytes.len());
+                                    scanchains_bytes.extend_from_slice(&sl[..take]);
+                                    scanchains_bytes.push(b'\n');
+                                }
+                            }
+                        }
+                        b"VIAS" | b"NONDEFAULTRULES" => {
+                            if saw_first_big && extra_hdr_bytes.len() < 32 * 1024 * 1024 {
+                                let sl = &data[sec_kw_start..next_pos];
+                                let take = sl.len().min(32 * 1024 * 1024 - extra_hdr_bytes.len());
+                                extra_hdr_bytes.push(b'\n');
+                                extra_hdr_bytes.extend_from_slice(&sl[..take]);
+                                extra_hdr_bytes.push(b'\n');
+                            }
+                        }
+                        _ => {}
+                    }
+                    active_sec = None;
+                    active_sec_upper = false;
+                }
+                pos = next_pos;
+                continue;
+            }
+
+            if line.is_empty() || line[0] == b'#' {
+                pos = next_pos;
+                continue;
+            }
+
+            if let Some(kw) = match_top_keyword(line) {
+                match kw {
+                    b"DESIGN" => {
+                        let semi = memchr::memchr(b';', &data[pos..n])
+                            .map(|r| pos + r)
+                            .unwrap_or(nl);
+                        let stmt = trim_ascii(&data[pos..semi]);
+                        let toks: Vec<&[u8]> = stmt
+                            .split(|&b| b.is_ascii_whitespace())
+                            .filter(|t| !t.is_empty())
+                            .collect();
+                        if toks.len() >= 2 && design_name.is_none() {
+                            design_name = Some(String::from_utf8_lossy(toks[1]).into_owned());
+                        }
+                        pos = if semi < n { semi + 1 } else { n };
+                        continue;
+                    }
+                    b"UNITS" => {
+                        let semi = memchr::memchr(b';', &data[pos..n])
+                            .map(|r| pos + r)
+                            .unwrap_or(nl);
+                        let stmt = trim_ascii(&data[pos..semi]);
+                        let toks: Vec<&[u8]> = stmt
+                            .split(|&b| b.is_ascii_whitespace())
+                            .filter(|t| !t.is_empty())
+                            .collect();
+                        if toks.len() >= 4
+                            && eq_ignore_ascii_case(toks[1], b"DISTANCE")
+                            && eq_ignore_ascii_case(toks[2], b"MICRONS")
+                        {
+                            if let Some(v) = parse_i64_ascii(toks[3]) {
+                                if v > 0 {
+                                    dbu = Some(v as f64);
+                                }
+                            }
+                        }
+                        pos = if semi < n { semi + 1 } else { n };
+                        continue;
+                    }
+                    b"DIEAREA" => {
+                        let semi = memchr::memchr(b';', &data[pos..n])
+                            .map(|r| pos + r)
+                            .unwrap_or(nl);
+                        let pts = parse_die_pts_from_stmt(&data[pos..semi]);
+                        if pts.len() >= 2 {
+                            die_pts = pts;
+                        }
+                        pos = if semi < n { semi + 1 } else { n };
+                        continue;
+                    }
+                    b"PROPERTYDEFINITIONS" | b"BEGINEXT" => {
+                        active_sec = Some(kw);
+                        active_sec_upper = false;
+                        sec_body_start = next_pos;
+                        pos = next_pos;
+                        continue;
+                    }
+                    _ => {
+                        if !saw_first_big && matches!(kw, b"COMPONENTS" | b"NETS") {
+                            saw_first_big = true;
+                            header_end = pos.min(8 * 1024 * 1024);
+                        }
+                        let semi = memchr::memchr(b';', &data[pos..n])
+                            .map(|r| pos + r)
+                            .unwrap_or(nl);
+                        active_sec = Some(kw);
+                        active_sec_upper = line.len() >= kw.len() && &line[..kw.len()] == kw;
+                        sec_kw_start = pos;
+                        sec_body_start = if semi < n { semi + 1 } else { next_pos };
+                        pos = sec_body_start;
+                        continue;
+                    }
+                }
+            }
+            pos = next_pos;
+        }
+
+        let mut header_bytes = data[..header_end].to_vec();
+        if !extra_hdr_bytes.is_empty() {
+            header_bytes.extend_from_slice(&extra_hdr_bytes);
+        }
+        DefIndexOut {
+            design_name,
+            dbu,
+            die_pts,
+            comp_ranges,
+            net_ranges,
+            pin_ranges,
+            region_ranges,
+            blockage_ranges,
+            group_ranges,
+            scanchains_ranges,
+            pins_bytes,
+            regions_bytes,
+            blockages_bytes,
+            groups_bytes,
+            scanchains_bytes,
+            header_bytes,
+        }
+    }
+
+    fn scan_def_gz_stream(def_path: &str) -> Result<DefIndexOut, String> {
+        let mut child_opt = None;
+        for bin in &["pigz", "gzip"] {
+            if let Ok(ch) = Command::new(bin)
+                .arg("-dc")
+                .arg(def_path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                child_opt = Some(ch);
+                break;
+            }
+        }
+        let mut reader_box: Box<dyn Read> = if let Some(ref mut ch) = child_opt {
+            Box::new(BufReader::with_capacity(4 * 1024 * 1024, ch.stdout.take().unwrap()))
+        } else {
+            let f = File::open(Path::new(def_path)).map_err(|e| e.to_string())?;
+            Box::new(MultiGzDecoder::new(BufReader::with_capacity(4 * 1024 * 1024, f)))
+        };
+
+        let mut design_name: Option<String> = None;
+        let mut dbu: Option<f64> = None;
+        let mut die_pts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut pins_bytes: Vec<u8> = Vec::new();
+        let mut regions_bytes: Vec<u8> = Vec::new();
+        let mut blockages_bytes: Vec<u8> = Vec::new();
+        let mut groups_bytes: Vec<u8> = Vec::new();
+        let mut scanchains_bytes: Vec<u8> = Vec::new();
+        let mut header_bytes: Vec<u8> = Vec::new();
+        let mut saw_first_big = false;
+        let mut active_sec: Option<&'static [u8]> = None;
+
+        let mut buf: Vec<u8> = Vec::with_capacity(4 * 1024 * 1024);
+        let mut tmp = vec![0u8; 2 * 1024 * 1024];
+        let mut die_buf: Vec<u8> = Vec::new();
+        let mut in_die = false;
+        let mut eof = false;
+
+        while !eof {
+            let nr = reader_box.read(&mut tmp).map_err(|e| e.to_string())?;
+            if nr == 0 {
+                eof = true;
+            } else {
+                buf.extend_from_slice(&tmp[..nr]);
+            }
+            let mut cursor = 0usize;
+            while cursor < buf.len() {
+                let nl_opt = memchr::memchr(b'\n', &buf[cursor..]).map(|r| cursor + r);
+                let (nl, next_c) = match nl_opt {
+                    Some(nl) => (nl, nl + 1),
+                    None if eof => (buf.len(), buf.len()),
+                    None => break,
+                };
+                let line_raw = &buf[cursor..nl];
+                let line = trim_ascii(line_raw);
+                cursor = next_c;
+
+                if in_die {
+                    die_buf.extend_from_slice(line_raw);
+                    die_buf.push(b' ');
+                    if memchr::memchr(b';', line_raw).is_some() {
+                        let pts = parse_die_pts_from_stmt(&die_buf);
+                        if pts.len() >= 2 {
+                            die_pts = pts;
+                        }
+                        die_buf.clear();
+                        in_die = false;
+                    }
+                    if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
+                        header_bytes.extend_from_slice(line_raw);
+                        header_bytes.push(b'\n');
+                    }
+                    continue;
+                }
+
+                if let Some(sec) = active_sec {
+                    if is_end_section_line(line, sec) {
+                        if matches!(sec, b"VIAS" | b"NONDEFAULTRULES") && saw_first_big && header_bytes.len() < 32 * 1024 * 1024 {
+                            header_bytes.extend_from_slice(line_raw);
+                            header_bytes.push(b'\n');
+                        }
+                        active_sec = None;
+                        continue;
+                    }
+                    match sec {
+                        b"PINS" => {
+                            pins_bytes.extend_from_slice(line_raw);
+                            pins_bytes.push(b'\n');
+                        }
+                        b"REGIONS" => {
+                            regions_bytes.extend_from_slice(line_raw);
+                            regions_bytes.push(b'\n');
+                        }
+                        b"BLOCKAGES" => {
+                            blockages_bytes.extend_from_slice(line_raw);
+                            blockages_bytes.push(b'\n');
+                        }
+                        b"GROUPS" => {
+                            groups_bytes.extend_from_slice(line_raw);
+                            groups_bytes.push(b'\n');
+                        }
+                        b"SCANCHAINS" => {
+                            if scanchains_bytes.len() < 64 * 1024 * 1024 {
+                                scanchains_bytes.extend_from_slice(line_raw);
+                                scanchains_bytes.push(b'\n');
+                            }
+                        }
+                        b"VIAS" | b"NONDEFAULTRULES" => {
+                            if header_bytes.len() < 32 * 1024 * 1024 {
+                                header_bytes.extend_from_slice(line_raw);
+                                header_bytes.push(b'\n');
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+
+                if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
+                    header_bytes.extend_from_slice(line_raw);
+                    header_bytes.push(b'\n');
+                }
+                if line.is_empty() || line[0] == b'#' {
+                    continue;
+                }
+                if let Some(kw) = match_top_keyword(line) {
+                    match kw {
+                        b"DESIGN" => {
+                            let toks: Vec<&[u8]> = line
+                                .split(|&b| b.is_ascii_whitespace() || b == b';')
+                                .filter(|t| !t.is_empty())
+                                .collect();
+                            if toks.len() >= 2 && design_name.is_none() {
+                                design_name = Some(String::from_utf8_lossy(toks[1]).into_owned());
+                            }
+                        }
+                        b"UNITS" => {
+                            let toks: Vec<&[u8]> = line
+                                .split(|&b| b.is_ascii_whitespace() || b == b';')
+                                .filter(|t| !t.is_empty())
+                                .collect();
+                            if toks.len() >= 4
+                                && eq_ignore_ascii_case(toks[1], b"DISTANCE")
+                                && eq_ignore_ascii_case(toks[2], b"MICRONS")
+                            {
+                                if let Some(v) = parse_i64_ascii(toks[3]) {
+                                    if v > 0 {
+                                        dbu = Some(v as f64);
+                                    }
+                                }
+                            }
+                        }
+                        b"DIEAREA" => {
+                            if memchr::memchr(b';', line).is_some() {
+                                let pts = parse_die_pts_from_stmt(line);
+                                if pts.len() >= 2 {
+                                    die_pts = pts;
+                                }
+                            } else {
+                                die_buf.clear();
+                                die_buf.extend_from_slice(line);
+                                die_buf.push(b' ');
+                                in_die = true;
+                            }
+                        }
+                        _ => {
+                            if !saw_first_big && matches!(kw, b"COMPONENTS" | b"NETS") {
+                                saw_first_big = true;
+                            }
+                            if matches!(kw, b"VIAS" | b"NONDEFAULTRULES") && saw_first_big && header_bytes.len() < 32 * 1024 * 1024 {
+                                header_bytes.push(b'\n');
+                                header_bytes.extend_from_slice(line_raw);
+                                header_bytes.push(b'\n');
+                            }
+                            active_sec = Some(kw);
+                        }
+                    }
+                }
+            }
+            if cursor > 0 {
+                buf.drain(..cursor);
+            }
+        }
+        if let Some(mut ch) = child_opt {
+            let _ = ch.wait();
+        }
+        Ok(DefIndexOut {
+            design_name,
+            dbu,
+            die_pts,
+            comp_ranges: Vec::new(),
+            net_ranges: Vec::new(),
+            pin_ranges: Vec::new(),
+            region_ranges: Vec::new(),
+            blockage_ranges: Vec::new(),
+            group_ranges: Vec::new(),
+            scanchains_ranges: Vec::new(),
+            pins_bytes,
+            regions_bytes,
+            blockages_bytes,
+            groups_bytes,
+            scanchains_bytes,
+            header_bytes,
+        })
     }
 
     let idx_out = py
         .allow_threads(|| -> Result<DefIndexOut, String> {
+            let is_gz = def_path.to_ascii_lowercase().ends_with(".gz");
+            if is_gz {
+                return scan_def_gz_stream(&def_path);
+            }
             let file = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
             let meta = file.metadata().map_err(|e| e.to_string())?;
             if meta.len() == 0 {
@@ -173,207 +634,17 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                     region_ranges: Vec::new(),
                     blockage_ranges: Vec::new(),
                     group_ranges: Vec::new(),
+                    scanchains_ranges: Vec::new(),
                     pins_bytes: Vec::new(),
                     regions_bytes: Vec::new(),
                     blockages_bytes: Vec::new(),
                     groups_bytes: Vec::new(),
+                    scanchains_bytes: Vec::new(),
                     header_bytes: Vec::new(),
                 });
             }
             let mmap = unsafe { MmapOptions::new().map(&file) }.map_err(|e| e.to_string())?;
-            let data: &[u8] = &mmap;
-            let n = data.len();
-
-            let mut design_name: Option<String> = None;
-            let mut dbu: Option<f64> = None;
-            let mut die_pts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-            let mut comp_ranges: Vec<(usize, usize)> = Vec::new();
-            let mut net_ranges: Vec<(usize, usize)> = Vec::new();
-            let mut pin_ranges: Vec<(usize, usize)> = Vec::new();
-            let mut region_ranges: Vec<(usize, usize)> = Vec::new();
-            let mut blockage_ranges: Vec<(usize, usize)> = Vec::new();
-            let mut group_ranges: Vec<(usize, usize)> = Vec::new();
-            let mut pins_bytes: Vec<u8> = Vec::new();
-            let mut regions_bytes: Vec<u8> = Vec::new();
-            let mut blockages_bytes: Vec<u8> = Vec::new();
-            let mut groups_bytes: Vec<u8> = Vec::new();
-            let mut header_end: usize = n.min(8 * 1024 * 1024);
-            let mut extra_hdr_bytes: Vec<u8> = Vec::new();
-            let mut saw_first_big = false;
-
-            let mut active_sec: Option<&'static [u8]> = None;
-            let mut sec_kw_start: usize = 0;
-            let mut sec_body_start: usize = 0;
-            let mut pos = 0usize;
-
-            while pos < n {
-                let nl = memchr::memchr(b'\n', &data[pos..n])
-                    .map(|r| pos + r)
-                    .unwrap_or(n);
-                let line_raw = &data[pos..nl];
-                let next_pos = if nl < n { nl + 1 } else { n };
-                let line = trim_ascii(line_raw);
-
-                if let Some(sec) = active_sec {
-                    if is_end_section_line(line, sec) {
-                        let body_end = pos;
-                        match sec {
-                            b"COMPONENTS" => {
-                                if body_end > sec_body_start {
-                                    comp_ranges.push((sec_body_start, body_end));
-                                }
-                            }
-                            b"NETS" => {
-                                if body_end > sec_body_start {
-                                    net_ranges.push((sec_body_start, body_end));
-                                }
-                            }
-                            b"PINS" => {
-                                if body_end > sec_body_start {
-                                    pin_ranges.push((sec_body_start, body_end));
-                                    pins_bytes.extend_from_slice(&data[sec_body_start..body_end]);
-                                    pins_bytes.push(b'\n');
-                                }
-                            }
-                            b"REGIONS" => {
-                                if body_end > sec_body_start {
-                                    region_ranges.push((sec_body_start, body_end));
-                                    regions_bytes.extend_from_slice(&data[sec_body_start..body_end]);
-                                    regions_bytes.push(b'\n');
-                                }
-                            }
-                            b"BLOCKAGES" => {
-                                if body_end > sec_body_start {
-                                    blockage_ranges.push((sec_body_start, body_end));
-                                    blockages_bytes.extend_from_slice(&data[sec_body_start..body_end]);
-                                    blockages_bytes.push(b'\n');
-                                }
-                            }
-                            b"GROUPS" => {
-                                if body_end > sec_body_start {
-                                    group_ranges.push((sec_body_start, body_end));
-                                    groups_bytes.extend_from_slice(&data[sec_body_start..body_end]);
-                                    groups_bytes.push(b'\n');
-                                }
-                            }
-                            b"VIAS" | b"NONDEFAULTRULES" => {
-                                if saw_first_big && extra_hdr_bytes.len() < 32 * 1024 * 1024 {
-                                    let sl = &data[sec_kw_start..next_pos];
-                                    let take = sl.len().min(32 * 1024 * 1024 - extra_hdr_bytes.len());
-                                    extra_hdr_bytes.push(b'\n');
-                                    extra_hdr_bytes.extend_from_slice(&sl[..take]);
-                                    extra_hdr_bytes.push(b'\n');
-                                }
-                            }
-                            _ => {}
-                        }
-                        active_sec = None;
-                    }
-                    pos = next_pos;
-                    continue;
-                }
-
-                if line.is_empty() || line[0] == b'#' {
-                    pos = next_pos;
-                    continue;
-                }
-
-                if let Some(kw) = match_top_keyword(line) {
-                    match kw {
-                        b"DESIGN" => {
-                            let semi = memchr::memchr(b';', &data[pos..n])
-                                .map(|r| pos + r)
-                                .unwrap_or(nl);
-                            let stmt = trim_ascii(&data[pos..semi]);
-                            let toks: Vec<&[u8]> = stmt
-                                .split(|&b| b.is_ascii_whitespace())
-                                .filter(|t| !t.is_empty())
-                                .collect();
-                            if toks.len() >= 2 && design_name.is_none() {
-                                design_name = Some(String::from_utf8_lossy(toks[1]).into_owned());
-                            }
-                            pos = if semi < n { semi + 1 } else { n };
-                            continue;
-                        }
-                        b"UNITS" => {
-                            let semi = memchr::memchr(b';', &data[pos..n])
-                                .map(|r| pos + r)
-                                .unwrap_or(nl);
-                            let stmt = trim_ascii(&data[pos..semi]);
-                            let toks: Vec<&[u8]> = stmt
-                                .split(|&b| b.is_ascii_whitespace())
-                                .filter(|t| !t.is_empty())
-                                .collect();
-                            if toks.len() >= 4
-                                && eq_ignore_ascii_case(toks[1], b"DISTANCE")
-                                && eq_ignore_ascii_case(toks[2], b"MICRONS")
-                            {
-                                if let Some(v) = parse_i64_ascii(toks[3]) {
-                                    if v > 0 {
-                                        dbu = Some(v as f64);
-                                    }
-                                }
-                            }
-                            pos = if semi < n { semi + 1 } else { n };
-                            continue;
-                        }
-                        b"DIEAREA" => {
-                            let semi = memchr::memchr(b';', &data[pos..n])
-                                .map(|r| pos + r)
-                                .unwrap_or(nl);
-                            let pts = parse_die_pts_from_stmt(&data[pos..semi]);
-                            if pts.len() >= 2 {
-                                die_pts = pts;
-                            }
-                            pos = if semi < n { semi + 1 } else { n };
-                            continue;
-                        }
-                        b"PROPERTYDEFINITIONS" | b"BEGINEXT" => {
-                            active_sec = Some(kw);
-                            sec_body_start = next_pos;
-                            pos = next_pos;
-                            continue;
-                        }
-                        _ => {
-                            if !saw_first_big && matches!(kw, b"COMPONENTS" | b"NETS") {
-                                saw_first_big = true;
-                                header_end = pos.min(8 * 1024 * 1024);
-                            }
-                            // Counted DEF section header ends with `;` (e.g. `COMPONENTS 12345 ;`)
-                            let semi = memchr::memchr(b';', &data[pos..n])
-                                .map(|r| pos + r)
-                                .unwrap_or(nl);
-                            active_sec = Some(kw);
-                            sec_kw_start = pos;
-                            sec_body_start = if semi < n { semi + 1 } else { next_pos };
-                            pos = sec_body_start;
-                            continue;
-                        }
-                    }
-                }
-                pos = next_pos;
-            }
-
-            let mut header_bytes = data[..header_end].to_vec();
-            if !extra_hdr_bytes.is_empty() {
-                header_bytes.extend_from_slice(&extra_hdr_bytes);
-            }
-            Ok(DefIndexOut {
-                design_name,
-                dbu,
-                die_pts,
-                comp_ranges,
-                net_ranges,
-                pin_ranges,
-                region_ranges,
-                blockage_ranges,
-                group_ranges,
-                pins_bytes,
-                regions_bytes,
-                blockages_bytes,
-                groups_bytes,
-                header_bytes,
-            })
+            Ok(scan_def_buffer(&mmap))
         })
         .map_err(PyValueError::new_err)?;
 
@@ -391,10 +662,12 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
     out.set_item("region_ranges", idx_out.region_ranges)?;
     out.set_item("blockage_ranges", idx_out.blockage_ranges)?;
     out.set_item("group_ranges", idx_out.group_ranges)?;
+    out.set_item("scanchains_ranges", idx_out.scanchains_ranges)?;
     out.set_item("pins_bytes", PyBytes::new(py, &idx_out.pins_bytes))?;
     out.set_item("regions_bytes", PyBytes::new(py, &idx_out.regions_bytes))?;
     out.set_item("blockages_bytes", PyBytes::new(py, &idx_out.blockages_bytes))?;
     out.set_item("groups_bytes", PyBytes::new(py, &idx_out.groups_bytes))?;
+    out.set_item("scanchains_bytes", PyBytes::new(py, &idx_out.scanchains_bytes))?;
     out.set_item("header_bytes", PyBytes::new(py, &idx_out.header_bytes))?;
     Ok(out.unbind())
 }

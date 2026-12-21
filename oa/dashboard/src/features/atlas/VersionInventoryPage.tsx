@@ -14,7 +14,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react'
-import { useAtlas } from './atlasContext'
+import { formatProjectOptionLabel, useAtlas } from './atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { getStageSpec, type DesignStep } from '@/features/floorplan/designSteps'
@@ -161,7 +161,7 @@ export default function VersionInventoryPage() {
   const catalog = atlas.catalog
   const projects = catalog?.projects || []
 
-  const [selectedProjectId, setSelectedProjectId] = useState(() => atlas.scope.projectId || projects[0]?.id || '')
+  const [selectedProjectId, setSelectedProjectId] = useState(() => atlas.scope.projectId || atlas.defaultProjectId || projects[0]?.id || '')
   const [selectedBlockId, setSelectedBlockId] = useState('')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
@@ -178,9 +178,9 @@ export default function VersionInventoryPage() {
     if (atlas.scope.projectId && projects.some(p => p.id === atlas.scope.projectId)) {
       setSelectedProjectId(atlas.scope.projectId)
     } else if ((!selectedProjectId || !projects.some(p => p.id === selectedProjectId)) && projects.length) {
-      setSelectedProjectId(projects[0].id)
+      setSelectedProjectId(atlas.defaultProjectId || projects[0].id)
     }
-  }, [atlas.scope.projectId, projects, selectedProjectId])
+  }, [atlas.scope.projectId, atlas.defaultProjectId, projects, selectedProjectId])
 
   const loadInventory = useCallback(async () => {
     if (!selectedProjectId) { setData(null); return }
@@ -307,7 +307,7 @@ export default function VersionInventoryPage() {
           onChange={e => { setSelectedProjectId(e.target.value); setSelectedBlockId('') }}
         >
           {!projects.length && <option value="">프로젝트 없음</option>}
-          {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {projects.map(p => <option key={p.id} value={p.id}>{formatProjectOptionLabel(p, atlas.projectPreferences)}</option>)}
         </select>
         <select aria-label="블록" className="studio-native-select" value={selectedBlockId} onChange={e => setSelectedBlockId(e.target.value)}>
           <option value="">전체 블록 ({blocks.length})</option>
