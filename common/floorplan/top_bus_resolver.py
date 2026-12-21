@@ -4,11 +4,18 @@ Why this abstraction exists:
 - Which top-level nets form one "bus", which side is the master, and what the bus is called are
   company conventions (interconnect spec, RTL connectivity tables, naming rules). Name/regex heuristics
   in shared code produced arbitrary pairings, so the shared core no longer guesses.
-- Internal VWP AI implements a `TopBusResolver` subclass under `vwp/integration/company_floorplan/`
-  and returns it from `vwp/integration/corporate_floorplan.py:create_top_bus_resolver()`.
+- Internal VWP AI implements:
+  1. A company-wide default `DefaultTopBusResolver` subclass under `vwp/integration/company_floorplan/`
+     (e.g. `top_bus_default.py`) and returns it from
+     `vwp/integration/corporate_floorplan.py:create_default_top_bus_resolver()`.
+  2. Optional per-project `ProjectTopBusResolver` (or `TopBusResolver`) subclasses only for projects
+     that need custom rules, attached via
+     `vwp/integration/corporate_floorplan.py:register_project_top_bus_resolvers(registry)` in either
+     `"replace"` mode (use only the project resolver) or `"extend"` mode (run default first, then merge
+     or refine with the project resolver).
 - The resolver only says *what* is connected (`TopBusSpec`). The shared core validates the specs, locates
   the named pins on the sub-block LEF / TOP DEF PINs, and emits anonymized `TopBusLink` records
-  (`source="corporate"`). Without a resolver no bus links are produced.
+  (`source="corporate"`). Without a configured default or matching project resolver no bus links are produced.
 """
 from __future__ import annotations
 
@@ -20,6 +27,8 @@ from pathlib import Path
 import re
 from typing import Any, Literal
 
+from common.design_steps import call_with_supported_kwargs
+
 from .models import FloorplanScene, MacroBox, PinMarker, TopBusLink, TopBusProtocol
 
 TOP_IO_INST = "__TOP_IO__"
@@ -27,9 +36,12 @@ MAX_TOP_BUS_LINKS = 500
 MAX_BUS_PINS = 16
 
 Side = Literal["L", "R", "B", "T"]
+TopBusProjectMode = Literal["replace", "extend"]
 _VALID_PROTOCOLS: frozenset[str] = frozenset({"AHB", "AXI", "APB", "CLK", "IRQ", "DATA", "CTRL", "OTHER"})
 _VALID_SIDES: frozenset[str] = frozenset({"L", "R", "B", "T"})
+_VALID_PROJECT_MODES: frozenset[str] = frozenset({"replace", "extend"})
 _ID_SAFE_RE = re.compile(r"[^A-Za-z0-9_]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class TopBusSpecError(ValueError):
@@ -98,6 +110,302 @@ class TopBusResolver(ABC):
     @abstractmethod
     def resolve(self, ctx: TopBusContext) -> Iterable[TopBusSpec]:
         """Return the authoritative bus list for this TOP. Return an empty iterable when there is none."""
+
+
+class DefaultTopBusResolver(TopBusResolver, ABC):
+    """Abstract company-wide default TOP bus resolver applied to all TOP projects unless overridden.
+
+    Internal VWP AI implements a concrete subclass under `vwp/integration/company_floorplan/`
+    (e.g. `top_bus_default.py`) and returns it from
+    `vwp/integration/corporate_floorplan.py:create_default_top_bus_resolver()`.
+    """
+
+    @abstractmethod
+    def resolve(self, ctx: TopBusContext) -> Iterable[TopBusSpec]:
+        """Return the company-default authoritative bus list for `ctx`."""
+
+
+class ProjectTopBusResolver(TopBusResolver, ABC):
+    """Abstract per-project TOP bus resolver optionally attached to `TopBusResolverRegistry`.
+
+    Only projects whose interconnect rules differ from (or extend) the company default need a subclass
+    under `vwp/integration/company_floorplan/` (e.g. `top_bus_<project>.py`), attached via
+    `vwp/integration/corporate_floorplan.py:register_project_top_bus_resolvers(registry)`.
+
+    - In `mode="replace"`, only `resolve(ctx)` runs (the default resolver is skipped).
+    - In `mode="extend"`, the default resolver runs first and `resolve_with_default(ctx, default_specs)`
+      combines or refines the validated default specs. By default it merges `self.resolve(ctx)` onto
+      `default_specs` via `merge_top_bus_specs`; override `resolve_with_default` to filter or rewrite
+      default specs directly.
+    """
+
+    @abstractmethod
+    def resolve(self, ctx: TopBusContext) -> Iterable[TopBusSpec]:
+        """Return project-specific TOP bus specs (full list in `replace` mode; extra/override specs in `extend` mode)."""
+
+    def resolve_with_default(
+        self,
+        ctx: TopBusContext,
+        default_specs: tuple[TopBusSpec, ...],
+    ) -> Iterable[TopBusSpec]:
+        """Combine validated `default_specs` with this project's specs when attached in `extend` mode."""
+        valid_insts = {m.inst_name for m in ctx.subblocks} | {TOP_IO_INST}
+        extra_specs = normalize_top_bus_specs(self.resolve(ctx), valid_insts)
+        return merge_top_bus_specs(default_specs, extra_specs)
+
+
+def _spec_merge_key(spec: Any, label: str) -> tuple[str, str, str]:
+    if not isinstance(spec, TopBusSpec):
+        raise TopBusSpecError(f"{label} must be TopBusSpec, got {type(spec).__name__}.")
+    if not isinstance(spec.src, TopBusEndpoint) or not isinstance(spec.dst, TopBusEndpoint):
+        raise TopBusSpecError(f"{label} endpoints must be TopBusEndpoint.")
+    return (
+        str(spec.bus_name or "").strip(),
+        str(spec.src.inst or "").strip(),
+        str(spec.dst.inst or "").strip(),
+    )
+
+
+def merge_top_bus_specs(
+    base_specs: Iterable[TopBusSpec] | None,
+    extra_specs: Iterable[TopBusSpec] | None,
+) -> list[TopBusSpec]:
+    """Deterministically overlay `extra_specs` onto `base_specs`.
+
+    Entries sharing `(bus_name, src.inst, dst.inst)` are replaced in-place by the entry from
+    `extra_specs` (preserving base order); new entries from `extra_specs` are appended in order.
+    """
+    if isinstance(base_specs, (str, bytes)) or isinstance(extra_specs, (str, bytes)):
+        raise TopBusSpecError("merge_top_bus_specs() requires iterables of TopBusSpec.")
+    base_list = list(base_specs) if base_specs is not None else []
+    extra_list = list(extra_specs) if extra_specs is not None else []
+
+    base_keys = [_spec_merge_key(spec, f"base_specs[{idx}]") for idx, spec in enumerate(base_list)]
+    override_by_key: dict[tuple[str, str, str], TopBusSpec] = {}
+    extra_order: list[tuple[str, str, str]] = []
+    for idx, spec in enumerate(extra_list):
+        key = _spec_merge_key(spec, f"extra_specs[{idx}]")
+        if key not in override_by_key:
+            extra_order.append(key)
+        override_by_key[key] = spec
+
+    out: list[TopBusSpec] = []
+    placed_override_keys: set[tuple[str, str, str]] = set()
+    for spec, key in zip(base_list, base_keys):
+        if key in override_by_key:
+            if key not in placed_override_keys:
+                out.append(override_by_key[key])
+                placed_override_keys.add(key)
+        else:
+            out.append(spec)
+    for key in extra_order:
+        if key not in placed_override_keys:
+            out.append(override_by_key[key])
+            placed_override_keys.add(key)
+    return out
+
+
+class ChainedTopBusResolver(TopBusResolver):
+    """Composes an optional default resolver with a project-specific resolver (`extend` mode)."""
+
+    def __init__(
+        self,
+        default_resolver: TopBusResolver | None,
+        project_resolver: TopBusResolver,
+    ) -> None:
+        if default_resolver is not None:
+            if not isinstance(default_resolver, TopBusResolver):
+                raise TypeError(
+                    f"default_resolver must be TopBusResolver or None, got {type(default_resolver).__name__}."
+                )
+            if isinstance(default_resolver, TopBusResolverRegistry):
+                raise TypeError("TopBusResolverRegistry cannot be used as default_resolver in ChainedTopBusResolver.")
+        if not isinstance(project_resolver, TopBusResolver):
+            raise TypeError(f"project_resolver must be TopBusResolver, got {type(project_resolver).__name__}.")
+        if isinstance(project_resolver, TopBusResolverRegistry):
+            raise TypeError("TopBusResolverRegistry cannot be used as project_resolver in ChainedTopBusResolver.")
+        self.default_resolver = default_resolver
+        self.project_resolver = project_resolver
+
+    def prepare(self, *, work_dir: Path, project: str, block: str, fp_ver: str, **kwargs: Any) -> None:
+        prep_kwargs: dict[str, Any] = {
+            "work_dir": work_dir,
+            "project": project,
+            "block": block,
+            "fp_ver": fp_ver,
+            **kwargs,
+        }
+        if self.default_resolver is not None:
+            call_with_supported_kwargs(self.default_resolver.prepare, **prep_kwargs)
+        call_with_supported_kwargs(self.project_resolver.prepare, **prep_kwargs)
+
+    def resolve(self, ctx: TopBusContext) -> list[TopBusSpec]:
+        valid_insts = {m.inst_name for m in ctx.subblocks} | {TOP_IO_INST}
+        default_specs: tuple[TopBusSpec, ...] = ()
+        if self.default_resolver is not None:
+            default_specs = tuple(normalize_top_bus_specs(self.default_resolver.resolve(ctx), valid_insts))
+        if isinstance(self.project_resolver, ProjectTopBusResolver):
+            combined = self.project_resolver.resolve_with_default(ctx, default_specs)
+            return normalize_top_bus_specs(combined, valid_insts)
+        extra_specs = normalize_top_bus_specs(self.project_resolver.resolve(ctx), valid_insts)
+        return normalize_top_bus_specs(merge_top_bus_specs(default_specs, extra_specs), valid_insts)
+
+
+@dataclass(frozen=True)
+class RegisteredProjectTopBusResolver:
+    """One explicitly registered per-project TOP bus resolver entry."""
+
+    project: str
+    resolver: TopBusResolver
+    mode: TopBusProjectMode = "replace"
+
+
+def _normalize_project_key(name: Any) -> tuple[str, str]:
+    if not isinstance(name, str):
+        raise TypeError(f"Project name must be str, got {type(name).__name__}.")
+    cleaned = name.strip()
+    if not cleaned or len(cleaned) > 200 or _CONTROL_CHAR_RE.search(cleaned) is not None:
+        raise ValueError(f"Invalid project name for TOP bus resolver registration: {name!r}.")
+    return cleaned, cleaned.casefold()
+
+
+class TopBusResolverRegistry(TopBusResolver):
+    """Explicit-registration dispatcher combining a company default resolver with optional per-project resolvers.
+
+    No dynamic module discovery or plugin loading is performed; resolvers are registered explicitly in code
+    from `vwp/integration/corporate_floorplan.py`.
+    """
+
+    def __init__(self, *, default: TopBusResolver | None = None) -> None:
+        self._default: TopBusResolver | None = None
+        self._projects: dict[str, RegisteredProjectTopBusResolver] = {}
+        if default is not None:
+            self.set_default(default)
+
+    @property
+    def default_resolver(self) -> TopBusResolver | None:
+        return self._default
+
+    def set_default(self, resolver: TopBusResolver | None) -> None:
+        if resolver is None:
+            self._default = None
+            return
+        if not isinstance(resolver, TopBusResolver):
+            raise TypeError(f"default resolver must be TopBusResolver or None, got {type(resolver).__name__}.")
+        if isinstance(resolver, TopBusResolverRegistry):
+            raise TypeError("TopBusResolverRegistry cannot be registered as its own default resolver.")
+        self._default = resolver
+
+    def register_project(
+        self,
+        project: str | Iterable[str],
+        resolver: TopBusResolver,
+        *,
+        mode: TopBusProjectMode = "replace",
+    ) -> None:
+        """Attach a project-specific resolver for one or more project names/aliases (case-insensitive).
+
+        - `mode="replace"` (default): run only `resolver` for matching projects; skip `default_resolver`.
+        - `mode="extend"`: run `default_resolver` first (when configured), then layer `resolver` on top.
+        """
+        if not isinstance(resolver, TopBusResolver):
+            raise TypeError(f"project resolver must be TopBusResolver, got {type(resolver).__name__}.")
+        if isinstance(resolver, TopBusResolverRegistry):
+            raise TypeError("TopBusResolverRegistry cannot be registered as a per-project resolver.")
+        if mode not in _VALID_PROJECT_MODES:
+            raise ValueError(f"mode must be one of {sorted(_VALID_PROJECT_MODES)}, got {mode!r}.")
+
+        if isinstance(project, str):
+            raw_names: tuple[Any, ...] = (project,)
+        elif isinstance(project, (bytes, bytearray)):
+            raise TypeError("project must be str or an iterable of str, not bytes.")
+        elif isinstance(project, Iterable):
+            raw_names = tuple(project)
+        else:
+            raise TypeError(f"project must be str or an iterable of str, got {type(project).__name__}.")
+        if not raw_names:
+            raise ValueError("register_project() requires at least one project name.")
+
+        staged: list[tuple[str, str]] = []
+        batch_keys: set[str] = set()
+        for raw_name in raw_names:
+            cleaned, key = _normalize_project_key(raw_name)
+            if key in batch_keys or key in self._projects:
+                raise ValueError(f"TOP bus resolver already registered for project {cleaned!r}.")
+            batch_keys.add(key)
+            staged.append((cleaned, key))
+
+        for cleaned, key in staged:
+            self._projects[key] = RegisteredProjectTopBusResolver(project=cleaned, resolver=resolver, mode=mode)
+
+    def registered_projects(self) -> tuple[str, ...]:
+        """Return registered project display names in registration order."""
+        return tuple(entry.project for entry in self._projects.values())
+
+    def has_any_resolver(self) -> bool:
+        """Return True if a default resolver or at least one per-project resolver is configured."""
+        return self._default is not None or bool(self._projects)
+
+    def for_project(self, project: str) -> TopBusResolver | None:
+        """Select the effective resolver for `project` (`replace` / `extend` / `default`), or `None`."""
+        key = str(project or "").strip().casefold()
+        entry = self._projects.get(key) if key else None
+        if entry is None:
+            return self._default
+        if entry.mode == "replace":
+            return entry.resolver
+        return ChainedTopBusResolver(self._default, entry.resolver)
+
+    def describe_for_project(self, project: str) -> str:
+        """Return a concise local diagnostic label describing which resolver(s) apply to `project`."""
+        key = str(project or "").strip().casefold()
+        entry = self._projects.get(key) if key else None
+        if entry is None:
+            if self._default is None:
+                return "none"
+            return f"default:{type(self._default).__name__}"
+        if entry.mode == "replace":
+            return f"project[{entry.project},replace]:{type(entry.resolver).__name__}"
+        proj_tag = f"project[{entry.project},extend]:{type(entry.resolver).__name__}"
+        if self._default is not None:
+            return f"default:{type(self._default).__name__}+{proj_tag}"
+        return proj_tag
+
+    def prepare(self, *, work_dir: Path, project: str, block: str, fp_ver: str, **kwargs: Any) -> None:
+        target = self.for_project(project)
+        if target is not None:
+            call_with_supported_kwargs(
+                target.prepare,
+                work_dir=work_dir,
+                project=project,
+                block=block,
+                fp_ver=fp_ver,
+                **kwargs,
+            )
+
+    def resolve(self, ctx: TopBusContext) -> Iterable[TopBusSpec]:
+        target = self.for_project(ctx.project)
+        if target is None:
+            return ()
+        return target.resolve(ctx)
+
+
+def describe_top_bus_resolver(resolver: TopBusResolver | None, *, project: str | None = None) -> str:
+    """Format a concise local stderr diagnostic label for a resolved `TopBusResolver`."""
+    if resolver is None:
+        return "none"
+    if isinstance(resolver, TopBusResolverRegistry):
+        return resolver.describe_for_project(project or "")
+    if isinstance(resolver, ChainedTopBusResolver):
+        proj_tag = f"project[extend]:{type(resolver.project_resolver).__name__}"
+        if resolver.default_resolver is not None:
+            return f"default:{type(resolver.default_resolver).__name__}+{proj_tag}"
+        return proj_tag
+    if isinstance(resolver, DefaultTopBusResolver):
+        return f"default:{type(resolver).__name__}"
+    if isinstance(resolver, ProjectTopBusResolver):
+        return f"project[replace]:{type(resolver).__name__}"
+    return type(resolver).__name__
 
 
 def _clean_endpoint(ep: Any, valid_insts: set[str], label: str) -> TopBusEndpoint:

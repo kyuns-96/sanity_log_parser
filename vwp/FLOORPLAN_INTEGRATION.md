@@ -86,22 +86,28 @@ Synopsys **ICC2 / Fusion Compiler** 및 Cadence **Innovus (CCOpt)** 런 디렉�
   - 추출 완료 시 `resolver` / `def_vias` / `context` / `hint` / `cur_layer` 경로별 카운트(`via_resolution_stats`)와 `_filter_via_exceptions` 조건별 분해(`not_adjacent` / `default_mismatch` / `endpoint_miss[one_ep/one_int/float]` / `t_junction_miss`) 및 3-tier 인코딩 분포(`via_filter_stats`)를 `logger.info` 및 CLI `stderr`(+ `--dry-run-*` JSON의 `net_route_pack.via_resolution_stats` / `via_filter_stats`)로 출력합니다.
 - `create_via_layer_resolver()`가 `ViaLayerResolver`를 반환하면 `python -m vwp.floorplan`이 자동 사용하며, `--use-corporate-via-resolver`를 주면 미연결 시 즉시 실패(`CorporateViaResolverNotConfigured`)로 검증할 수 있습니다.
 
-## 2-4. 사내 TOP 버스 연결 어댑터 (`TopBusResolver`)
+## 2-4. 사내 TOP 버스 연결 어댑터 (`TopBusResolver` · 기본 + 프로젝트별 선택 부착)
 
-TOP DEF에서 어떤 net 묶음이 하나의 버스인지, master/slave 방향, 버스 이름은 회사 interconnect spec·명명 규칙에 따라 다릅니다. 2026-12-07 사용자 결정으로 공통 코어의 이름·정규식 추정(DEF NETS 그룹핑, 화면 포트명 자동 매칭)을 **제거**했고, **VWP 담당 내부 AI가 추상 계약(`common/floorplan/top_bus_resolver.py:TopBusResolver`)을 구현**합니다. resolver가 없으면 TOP scene에 버스가 생성되지 않습니다(화면은 수동 추가·CSV만 가능).
+TOP DEF에서 어떤 net 묶음이 하나의 버스인지, master/slave 방향, 버스 이름은 회사 interconnect spec·명명 규칙에 따라 다릅니다. 2026-12-07 사용자 결정으로 공통 코어의 이름·정규식 추정(DEF NETS 그룹핑, 화면 포트명 자동 매칭)을 **제거**했고, **VWP 담당 내부 AI가 추상 계약(`common/floorplan/top_bus_resolver.py`)을 구현**합니다. 기본 resolver와 프로젝트별 resolver가 모두 미연결이면 TOP scene에 버스가 생성되지 않습니다(화면은 수동 추가·CSV만 가능).
 
+- **기본 + 프로젝트별 선택 부착 구조 (2026-12-21 추가)**:
+  - **공통 기본 어댑터 (`DefaultTopBusResolver`, 추상 클래스)**: 사내 공통 규칙을 한 번 구현해 `vwp/integration/company_floorplan/top_bus_default.py`에 두고 `create_default_top_bus_resolver()`에서 반환합니다. 프로젝트별 resolver가 등록되지 않은 모든 TOP 프로젝트에 자동 적용됩니다.
+  - **프로젝트별 선택 어댑터 (`ProjectTopBusResolver` 또는 `TopBusResolver`, 추상 클래스)**: 기본 규칙과 다르거나 추가/보정이 필요한 프로젝트만 `vwp/integration/company_floorplan/top_bus_<project>.py`로 작성해 `register_project_top_bus_resolvers(registry)`에서 `registry.register_project(project_or_aliases, resolver, mode="replace" | "extend")`로 명시 등록합니다(프로젝트명 대소문자 무시 일치, 별칭 튜플 지원, 자동 plugin 발견 없음).
+    - `mode="replace"` (기본): 해당 프로젝트는 기본 resolver를 호출하지 않고 프로젝트 resolver만 실행합니다.
+    - `mode="extend"`: 기본 resolver를 먼저 실행·검증한 뒤 프로젝트 resolver를 덧붙입니다(`ChainedTopBusResolver`). 기본 구현은 `merge_top_bus_specs`로 `(bus_name, src.inst, dst.inst)` 일치 항목을 제자리 덮어쓰기하고 신규 항목을 추가하며, 기본 결과의 필터링/삭제·재작성이 필요하면 `ProjectTopBusResolver.resolve_with_default(ctx, default_specs)`를 오버라이드합니다.
 - **허용 수정 위치**:
-  - 팩토리 등록: `vwp/integration/corporate_floorplan.py:create_top_bus_resolver()`
-  - 사내 구현 모듈: `vwp/integration/company_floorplan/` (예: `top_bus_<project>.py`)
+  - 팩토리/레지스트리 등록: `vwp/integration/corporate_floorplan.py`의 `create_default_top_bus_resolver()`, `register_project_top_bus_resolvers(registry)`, (필요 시 `create_top_bus_resolver(project=...)` — 기존 무인자 구현도 하위 호환 유지)
+  - 사내 구현 모듈: `vwp/integration/company_floorplan/` (공통 기본 `top_bus_default.py` + 필요한 프로젝트만 `top_bus_<project>.py`)
 - **추상 계약 (`common/floorplan/top_bus_resolver.py` — 읽기 전용)**:
-  1. `prepare(*, work_dir, project, block, fp_ver, lef_macros, design_stage, net_ver, revision, layout, eco_num)` (선택): TOP scope 파싱 후 1회 호출. 로컬 interconnect spec 등을 읽습니다.
-  2. `resolve(ctx: TopBusContext) -> Iterable[TopBusSpec]`: 이 TOP의 **확정 버스 목록**을 반환합니다.
+  1. `prepare(*, work_dir, project, block, fp_ver, lef_macros, design_stage, net_ver, revision, layout, eco_num)` (선택): TOP scope 파싱 후 1회 호출. 로컬 interconnect spec 등을 읽습니다(`extend` 모드에서는 기본 → 프로젝트 순으로 모두 호출).
+  2. `resolve(ctx: TopBusContext) -> Iterable[TopBusSpec]`: 이 TOP의 **확정 버스 목록**을 반환합니다(`DefaultTopBusResolver`·`ProjectTopBusResolver` 모두 필수 추상 메서드).
      - `ctx.subblocks`(`MacroBox`: inst_name·master·bbox), `ctx.top_pins`(TOP DEF PIN), `ctx.lef_macros`(master별 `pin_centers` 등), `ctx.iter_nets()`(TOP DEF `NETS`를 `(net_name, ((inst, pin), ...))`로 스트리밍; TOP PIN은 `TOP_IO_INST`, std-cell 연결 포함 → repeater 추적 가능)를 읽기 전용으로 사용합니다.
      - `TopBusSpec(bus_name, protocol, src, dst, bit_width=1, note="")`: `protocol`은 `AHB|AXI|APB|DATA|CLK|IRQ|CTRL|OTHER`, `src`가 master/driver입니다.
      - `TopBusEndpoint(inst, pins=(), side=None)`: `inst`는 `ctx.subblocks`의 inst_name 또는 `TOP_IO_INST`. `pins`는 그 인스턴스 LEF/TOP PIN 이름(블록 edge 위치 계산용), `side`(`L|R|B|T`)는 핀을 모를 때 edge 지정용입니다.
+  3. `ProjectTopBusResolver.resolve_with_default(ctx, default_specs) -> Iterable[TopBusSpec]` (선택): `mode="extend"` 부착 시 기본 resolver의 검증 완료 `default_specs`를 받아 병합/필터링/보정합니다.
 - **공통 처리**: `normalize_top_bus_specs`가 계약 위반(미존재 inst, 잘못된 protocol/side, self-loop, `bit_width<1`, 500건 초과)을 `TopBusSpecError`로 **실패 처리**합니다(조용히 버리지 않음). 통과한 spec은 LEF `pin_centers`/TOP PIN으로 edge 좌표·span·side를 계산해 `TopBusLink(source="corporate")`로 scene에 저장하며, 이름·핀 외 원본 DEF/LEF 텍스트는 내보내지 않습니다.
 - **기존 데이터**: 이전 추정 링크(`source="def_net"`/`"auto_match"`)는 scene/저장 계획 로드 시 제거됩니다. 해당 TOP DEF를 resolver 연결 후 다시 업로드하면 `corporate` 버스가 채워집니다.
-- `create_top_bus_resolver()`가 `TopBusResolver`를 반환하면 `--scope-kind top` 실행 시 자동 사용하며, `--use-corporate-top-bus-resolver`를 주면 미연결 시 즉시 실패(`CorporateTopBusResolverNotConfigured`)로 검증할 수 있습니다. 실행 로그: `[top-bus] corporate resolver: N bus links`.
+- `create_top_bus_resolver(project=...)`가 `TopBusResolver`(또는 `TopBusResolverRegistry`)를 반환하면 `--scope-kind top` 실행 시 해당 프로젝트에 유효한 resolver를 자동 사용하며, `--use-corporate-top-bus-resolver`를 주면 해당 프로젝트의 유효 resolver 미연결 시 즉시 실패(`CorporateTopBusResolverNotConfigured`)로 검증할 수 있습니다. 실행 로그: `[top-bus] corporate resolver (<resolver_desc>): N bus links`.
 - 화면: 버스는 블록 edge에서 수직으로 나가는 **맨해튼(직교) 경로**로 그려지며, 블록을 선택하면 그 블록의 버스·상대 블록만 강조되고 라벨에 상대 블록명과 방향(→ 출력 / ← 입력)이 표시됩니다.
 
 ## 2-5. 사내 Sub-block Bus Instance 어댑터 (`BlockBusInstanceResolver`)
