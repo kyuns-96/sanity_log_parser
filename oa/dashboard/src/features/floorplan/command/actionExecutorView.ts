@@ -204,6 +204,25 @@ export async function executeViewCategoryAction(
           }
           const hits = findMatchingModulePaths(pane, [action.query])
           if (!hits.length) {
+            // Deep depth-3+ submodule fallback via DAFPNAME cell search (`modules` union bbox)
+            if (pane.cellNamePackStore) {
+              try {
+                const deepRes = await pane.cellNamePackStore.searchCells(action.query, {
+                  limit: 20,
+                  includeModules: true,
+                })
+                const deepMod = deepRes.modules?.[0]
+                if (deepMod) {
+                  pane.canvasHandle.focusBbox(deepMod.bbox, 0.25)
+                  const topCell = deepRes.items[0]
+                  if (topCell && pane.setHighlightedCell) pane.setHighlightedCell(topCell)
+                  record(true, `깊은 계층 모듈 '${deepMod.path}' (${deepMod.cellCount.toLocaleString()} cells) 확대`)
+                  break
+                }
+              } catch {
+                // Fall through to standard not-found message
+              }
+            }
             record(false, `'${action.query}'와 일치하는 모듈을 찾지 못했습니다.`)
             break
           }

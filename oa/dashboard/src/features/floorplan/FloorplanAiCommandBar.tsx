@@ -14,6 +14,7 @@ import {
   type OaFloorplanConnectionChoice,
   type OaFloorplanModelsResponse,
 } from './AiCommandBarShell'
+import { computeCellFocusMinZoom } from './cellNamePack'
 import {
   describeActionShort,
   validatePlanEnvelope,
@@ -275,7 +276,8 @@ export function FloorplanAiCommandBar({
     if (!pane?.canvasHandle) return
     if (ft.cell) {
       pane.setHighlightedCell?.(ft.cell)
-      pane.canvasHandle.focusPoint(ft.cell.x, ft.cell.y, 6.0)
+      const targetZoom = computeCellFocusMinZoom(pane.scene?.die_bbox, pane.cellPackStore?.avgCellHeightUm)
+      pane.canvasHandle.focusPoint(ft.cell.x, ft.cell.y, targetZoom)
       return
     }
     if (ft.bbox) pane.canvasHandle.focusBbox(ft.bbox, 0.3)

@@ -1,7 +1,11 @@
+use flate2::read::ZlibDecoder;
+use memchr::memmem;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use std::io::Read;
 
 use crate::util::{build_pool, zlib_compress};
 
@@ -1078,4 +1082,1116 @@ pub fn encode_cell_name_blocks_rs<'py>(
         py_out.append((PyBytes::new(py, &comp).unbind(), raw_len, n_cells, ff_c, lat_c, bbox_q))?;
     }
     Ok(py_out.unbind())
+}
+
+// ── Native Rust DAFPNAME v1 Streaming Cell & Deep-Hierarchy Search Kernel ─────────────────────────
+
+const MAX_CELL_NAME_BLOCK_RAW_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MODULE_GROUPS_PER_BATCH: usize = 2048;
+
+#[inline]
+fn copy_lower_ascii(src: &[u8], dst: &mut Vec<u8>) {
+    dst.clear();
+    dst.reserve(src.len());
+    for &b in src {
+        dst.push(b.to_ascii_lowercase());
+    }
+}
+
+/// Linear two-pointer ASCII glob matcher (`*` = 0+ chars, `?` = 1 char), immune to ReDoS.
+#[inline]
+fn glob_match_bytes(pat: &[u8], text: &[u8]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_t: usize = 0;
+    while ti < text.len() {
+        if pi < pat.len() && (pat[pi] == b'?' || pat[pi] == text[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == b'*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == b'*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+fn compile_glob_bytes(raw_lower: &[u8], wrap_stars: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw_lower.len() + if wrap_stars { 2 } else { 0 });
+    if wrap_stars {
+        out.push(b'*');
+    }
+    for &b in raw_lower {
+        if b == b'*' && out.last() == Some(&b'*') {
+            continue;
+        }
+        out.push(b);
+    }
+    if wrap_stars && out.last() != Some(&b'*') {
+        out.push(b'*');
+    }
+    out
+}
+
+struct CompiledToken {
+    lower: Vec<u8>,
+    has_wildcard: bool,
+    has_sep: bool,
+    glob_full: Vec<u8>,
+    glob_substr: Vec<u8>,
+    parent_tail: Vec<u8>,
+    leaf_prefix: Vec<u8>,
+    finder: Option<memmem::Finder<'static>>,
+    trailing_sep: bool,
+    trimmed_no_trail: Vec<u8>,
+}
+
+impl CompiledToken {
+    fn new(raw_lower: Vec<u8>, sep: &[u8]) -> Self {
+        let has_wildcard = raw_lower.contains(&b'*') || raw_lower.contains(&b'?');
+        let sep_pos = if sep.is_empty() {
+            None
+        } else {
+            raw_lower.windows(sep.len()).rposition(|w| w == sep)
+        };
+        let has_sep = sep_pos.is_some();
+        let trailing_sep = !sep.is_empty() && raw_lower.ends_with(sep);
+        let mut trimmed_no_trail = raw_lower.clone();
+        while !sep.is_empty() && trimmed_no_trail.ends_with(sep) {
+            let new_len = trimmed_no_trail.len() - sep.len();
+            trimmed_no_trail.truncate(new_len);
+        }
+        let (glob_full, glob_substr) = if has_wildcard {
+            (
+                compile_glob_bytes(&raw_lower, false),
+                compile_glob_bytes(&raw_lower, true),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let (parent_tail, leaf_prefix) = if !has_wildcard {
+            if let Some(pos) = sep_pos {
+                (raw_lower[..pos].to_vec(), raw_lower[pos + sep.len()..].to_vec())
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let finder = if !has_wildcard && !raw_lower.is_empty() {
+            Some(memmem::Finder::new(&raw_lower).into_owned())
+        } else {
+            None
+        };
+        Self {
+            lower: raw_lower,
+            has_wildcard,
+            has_sep,
+            glob_full,
+            glob_substr,
+            parent_tail,
+            leaf_prefix,
+            finder,
+            trailing_sep,
+            trimmed_no_trail,
+        }
+    }
+
+    #[inline]
+    fn matches_slice(&self, hay: &[u8]) -> bool {
+        if self.has_wildcard {
+            glob_match_bytes(&self.glob_substr, hay)
+        } else if let Some(ref f) = self.finder {
+            f.find(hay).is_some()
+        } else {
+            true
+        }
+    }
+
+    #[inline]
+    fn matches_exact(&self, hay: &[u8]) -> bool {
+        if self.has_wildcard {
+            glob_match_bytes(&self.glob_full, hay)
+        } else {
+            hay == self.lower.as_slice()
+        }
+    }
+}
+
+struct CompiledSearchQuery {
+    sep: Vec<u8>,
+    scope_lower: Vec<u8>,
+    tokens: Vec<CompiledToken>,
+    kind_mask: u8,
+    bbox_q: Option<(u16, u16, u16, u16)>,
+    keep_cap: usize,
+    max_per_parent_desc: usize,
+    collect_modules: bool,
+}
+
+#[derive(Clone)]
+struct CellSearchHit {
+    score: u16,
+    parent: String,
+    leaf: String,
+    xq: u16,
+    yq: u16,
+    kind: u8,
+}
+
+#[derive(Clone)]
+struct ModuleAgg {
+    score: u16,
+    cell_count: u64,
+    min_xq: u16,
+    min_yq: u16,
+    max_xq: u16,
+    max_yq: u16,
+}
+
+struct BlockScanAccum {
+    hits: Vec<CellSearchHit>,
+    modules: FxHashMap<String, ModuleAgg>,
+    total_matches: u64,
+    high_tier_matches: u64,
+    failed_blocks: usize,
+    min_kept_score: u16,
+}
+
+impl BlockScanAccum {
+    fn new(keep_cap: usize) -> Self {
+        Self {
+            hits: Vec::with_capacity(keep_cap.min(256)),
+            modules: FxHashMap::default(),
+            total_matches: 0,
+            high_tier_matches: 0,
+            failed_blocks: 0,
+            min_kept_score: 0,
+        }
+    }
+
+    #[inline]
+    fn push_hit(
+        &mut self,
+        score: u16,
+        parent: &[u8],
+        leaf: &[u8],
+        xq: u16,
+        yq: u16,
+        kind: u8,
+        keep_cap: usize,
+    ) {
+        if self.hits.len() >= keep_cap && score < self.min_kept_score {
+            return;
+        }
+        self.hits.push(CellSearchHit {
+            score,
+            parent: String::from_utf8_lossy(parent).into_owned(),
+            leaf: String::from_utf8_lossy(leaf).into_owned(),
+            xq,
+            yq,
+            kind,
+        });
+        if self.hits.len() >= keep_cap * 2 {
+            self.compact(keep_cap);
+        }
+    }
+
+    fn sort_hits(&mut self) {
+        self.hits.sort_unstable_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| (a.parent.len() + a.leaf.len()).cmp(&(b.parent.len() + b.leaf.len())))
+                .then_with(|| a.parent.cmp(&b.parent))
+                .then_with(|| a.leaf.cmp(&b.leaf))
+        });
+    }
+
+    fn compact(&mut self, keep_cap: usize) {
+        if self.hits.len() <= keep_cap {
+            return;
+        }
+        self.sort_hits();
+        self.hits.truncate(keep_cap);
+        if let Some(last) = self.hits.last() {
+            self.min_kept_score = last.score;
+        }
+    }
+
+    fn finalize(&mut self, limit: usize) {
+        self.sort_hits();
+        self.hits.truncate(limit);
+    }
+
+    fn record_module(
+        &mut self,
+        mod_path: &[u8],
+        score: u16,
+        cell_count: u64,
+        min_xq: u16,
+        min_yq: u16,
+        max_xq: u16,
+        max_yq: u16,
+    ) {
+        if mod_path.is_empty() || cell_count == 0 {
+            return;
+        }
+        let key = String::from_utf8_lossy(mod_path);
+        if let Some(existing) = self.modules.get_mut(key.as_ref()) {
+            existing.cell_count += cell_count;
+            if score > existing.score {
+                existing.score = score;
+            }
+            if min_xq < existing.min_xq { existing.min_xq = min_xq; }
+            if min_yq < existing.min_yq { existing.min_yq = min_yq; }
+            if max_xq > existing.max_xq { existing.max_xq = max_xq; }
+            if max_yq > existing.max_yq { existing.max_yq = max_yq; }
+        } else if self.modules.len() < MAX_MODULE_GROUPS_PER_BATCH {
+            self.modules.insert(
+                key.into_owned(),
+                ModuleAgg {
+                    score,
+                    cell_count,
+                    min_xq,
+                    min_yq,
+                    max_xq,
+                    max_yq,
+                },
+            );
+        }
+    }
+
+    fn merge_from(&mut self, other: BlockScanAccum, keep_cap: usize) {
+        self.total_matches += other.total_matches;
+        self.high_tier_matches += other.high_tier_matches;
+        self.failed_blocks += other.failed_blocks;
+        self.hits.extend(other.hits);
+        if self.hits.len() >= keep_cap * 2 {
+            self.compact(keep_cap);
+        }
+        for (path, agg) in other.modules {
+            if let Some(ex) = self.modules.get_mut(&path) {
+                ex.cell_count += agg.cell_count;
+                if agg.score > ex.score { ex.score = agg.score; }
+                if agg.min_xq < ex.min_xq { ex.min_xq = agg.min_xq; }
+                if agg.min_yq < ex.min_yq { ex.min_yq = agg.min_yq; }
+                if agg.max_xq > ex.max_xq { ex.max_xq = agg.max_xq; }
+                if agg.max_yq > ex.max_yq { ex.max_yq = agg.max_yq; }
+            } else if self.modules.len() < MAX_MODULE_GROUPS_PER_BATCH {
+                self.modules.insert(path, agg);
+            }
+        }
+    }
+}
+
+/// Find matching module prefix(es) inside `p_raw` / `p_lower` for deep hierarchy aggregation.
+fn collect_matching_module_prefixes(
+    p_raw: &[u8],
+    p_lower: &[u8],
+    q: &CompiledSearchQuery,
+    out: &mut Vec<(usize, u16)>, // (byte_end_in_p_raw, score)
+) {
+    out.clear();
+    if p_lower.is_empty() || q.tokens.is_empty() {
+        return;
+    }
+    let sep = q.sep.as_slice();
+    let sep_len = sep.len();
+    if sep_len == 0 {
+        return;
+    }
+    if q.tokens.len() == 1 {
+        let tok = &q.tokens[0];
+        if !tok.has_wildcard && !tok.has_sep {
+            // Walk hierarchy segments: record each prefix whose terminal segment matches `tok.lower`.
+            let mut seg_start = 0usize;
+            while seg_start <= p_lower.len() {
+                let rel_end = p_lower[seg_start..]
+                    .windows(sep_len)
+                    .position(|w| w == sep)
+                    .unwrap_or(p_lower.len() - seg_start);
+                let seg_end = seg_start + rel_end;
+                let seg = &p_lower[seg_start..seg_end];
+                if !seg.is_empty() {
+                    let sc = if seg == tok.lower.as_slice() {
+                        400u16
+                    } else if seg.starts_with(tok.lower.as_slice()) {
+                        300u16
+                    } else if tok.matches_slice(seg) {
+                        200u16
+                    } else {
+                        0u16
+                    };
+                    if sc > 0 && seg_end <= p_raw.len() {
+                        out.push((seg_end, sc));
+                    }
+                }
+                if seg_end + sep_len > p_lower.len() {
+                    break;
+                }
+                seg_start = seg_end + sep_len;
+            }
+            return;
+        }
+        if !tok.has_wildcard && tok.has_sep {
+            let needle = if tok.trimmed_no_trail.is_empty() {
+                tok.lower.as_slice()
+            } else {
+                tok.trimmed_no_trail.as_slice()
+            };
+            if needle.is_empty() {
+                return;
+            }
+            if let Some(pos) = memmem::find(p_lower, needle) {
+                let after = pos + needle.len();
+                let end = if after >= p_lower.len() {
+                    p_lower.len()
+                } else if p_lower[after..].starts_with(sep) {
+                    after
+                } else {
+                    p_lower[after..]
+                        .windows(sep_len)
+                        .position(|w| w == sep)
+                        .map(|r| after + r)
+                        .unwrap_or(p_lower.len())
+                };
+                if end > 0 && end <= p_raw.len() {
+                    let prefix = &p_lower[..end];
+                    let sc = if prefix == needle {
+                        450u16
+                    } else if pos >= sep_len && &p_lower[pos - sep_len..pos] == sep && after == end {
+                        400u16
+                    } else {
+                        260u16
+                    };
+                    out.push((end, sc));
+                }
+            }
+            return;
+        }
+    }
+
+    // Wildcard or multi-token: find shortest hierarchy prefix where ALL tokens match.
+    let mut seg_start = 0usize;
+    while seg_start <= p_lower.len() {
+        let rel_end = p_lower[seg_start..]
+            .windows(sep_len)
+            .position(|w| w == sep)
+            .unwrap_or(p_lower.len() - seg_start);
+        let seg_end = seg_start + rel_end;
+        let pref = &p_lower[..seg_end];
+        if !pref.is_empty() && q.tokens.iter().all(|t| t.matches_slice(pref)) {
+            let exact_last = q.tokens.len() == 1 && q.tokens[0].matches_exact(&p_lower[seg_start..seg_end]);
+            let sc = if exact_last { 380u16 } else { 240u16 };
+            if seg_end <= p_raw.len() {
+                out.push((seg_end, sc));
+            }
+            break;
+        }
+        if seg_end + sep_len > p_lower.len() {
+            break;
+        }
+        seg_start = seg_end + sep_len;
+    }
+}
+
+fn scan_single_cell_name_block(
+    compressed: &[u8],
+    q: &CompiledSearchQuery,
+    acc: &mut BlockScanAccum,
+    raw_buf: &mut Vec<u8>,
+    parent_raw: &mut Vec<u8>,
+    parent_lower: &mut Vec<u8>,
+    leaf_raw: &mut Vec<u8>,
+    leaf_lower: &mut Vec<u8>,
+    full_lower: &mut Vec<u8>,
+    mod_prefixes: &mut Vec<(usize, u16)>,
+) {
+    raw_buf.clear();
+    {
+        let mut dec = ZlibDecoder::new(compressed);
+        let mut chunk = [0u8; 32_768];
+        loop {
+            match dec.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if raw_buf.len() + n > MAX_CELL_NAME_BLOCK_RAW_BYTES {
+                        acc.failed_blocks += 1;
+                        return;
+                    }
+                    raw_buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(_) => {
+                    acc.failed_blocks += 1;
+                    return;
+                }
+            }
+        }
+    }
+
+    let raw = raw_buf.as_slice();
+    if raw.len() < 12 {
+        acc.failed_blocks += 1;
+        return;
+    }
+    let n_cells = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    let n_parents = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
+    if n_cells == 0 || n_parents == 0 {
+        return;
+    }
+
+    // Pass 1: Locate parent buffer end, counts table, leaf buffer, xs, ys, kinds.
+    let mut off = 12usize;
+    let parents_start = off;
+    for _ in 0..n_parents {
+        if off + 4 > raw.len() {
+            acc.failed_blocks += 1;
+            return;
+        }
+        let suf_len = u16::from_le_bytes([raw[off + 2], raw[off + 3]]) as usize;
+        off += 4 + suf_len;
+        if off > raw.len() {
+            acc.failed_blocks += 1;
+            return;
+        }
+    }
+    let counts_off = off;
+    let counts_bytes = match n_parents.checked_mul(4) {
+        Some(v) => v,
+        None => {
+            acc.failed_blocks += 1;
+            return;
+        }
+    };
+    let leaves_start = counts_off + counts_bytes;
+    let xy_bytes = match n_cells.checked_mul(4) {
+        Some(v) => v,
+        None => {
+            acc.failed_blocks += 1;
+            return;
+        }
+    };
+    let kind_bytes = (n_cells + 3) >> 2;
+    let tail_bytes = xy_bytes + kind_bytes;
+    if leaves_start + tail_bytes > raw.len() {
+        acc.failed_blocks += 1;
+        return;
+    }
+    let xs_off = raw.len() - tail_bytes;
+    let ys_off = xs_off + n_cells * 2;
+    let kinds_off = ys_off + n_cells * 2;
+    if leaves_start > xs_off {
+        acc.failed_blocks += 1;
+        return;
+    }
+
+    let sep = q.sep.as_slice();
+    let sep_len = sep.len();
+    let scope_lower = q.scope_lower.as_slice();
+    let has_scope = !scope_lower.is_empty();
+    let want_mask = q.kind_mask;
+    let bbox_q = q.bbox_q;
+    let n_tokens = q.tokens.len();
+
+    let mut p_off = parents_start;
+    let mut l_off = leaves_start;
+    let mut cell_idx = 0usize;
+    parent_raw.clear();
+
+    for pi in 0..n_parents {
+        let lcp_p = u16::from_le_bytes([raw[p_off], raw[p_off + 1]]) as usize;
+        let suf_p = u16::from_le_bytes([raw[p_off + 2], raw[p_off + 3]]) as usize;
+        p_off += 4;
+        if lcp_p > parent_raw.len() {
+            acc.failed_blocks += 1;
+            return;
+        }
+        parent_raw.truncate(lcp_p);
+        parent_raw.extend_from_slice(&raw[p_off..p_off + suf_p]);
+        p_off += suf_p;
+
+        let c_base = counts_off + pi * 4;
+        let cnt = u32::from_le_bytes([raw[c_base], raw[c_base + 1], raw[c_base + 2], raw[c_base + 3]]) as usize;
+        if cell_idx + cnt > n_cells {
+            acc.failed_blocks += 1;
+            return;
+        }
+        if cnt == 0 {
+            continue;
+        }
+
+        copy_lower_ascii(parent_raw, parent_lower);
+
+        // Scope prefix check: skip entire parent run in O(1) without decoding leaves!
+        if has_scope {
+            let ok = parent_lower.as_slice() == scope_lower
+                || (parent_lower.len() > scope_lower.len() + sep_len
+                    && parent_lower.starts_with(scope_lower)
+                    && &parent_lower[scope_lower.len()..scope_lower.len() + sep_len] == sep);
+            if !ok {
+                for _ in 0..cnt {
+                    if l_off + 3 > xs_off {
+                        acc.failed_blocks += 1;
+                        return;
+                    }
+                    let sl = u16::from_le_bytes([raw[l_off + 1], raw[l_off + 2]]) as usize;
+                    l_off += 3 + sl;
+                }
+                cell_idx += cnt;
+                continue;
+            }
+        }
+
+        // Mode 0: Match-all (empty query or `*`)
+        if n_tokens == 0 {
+            leaf_raw.clear();
+            for j in 0..cnt {
+                if l_off + 3 > xs_off {
+                    acc.failed_blocks += 1;
+                    return;
+                }
+                let lcp_l = raw[l_off] as usize;
+                let sl = u16::from_le_bytes([raw[l_off + 1], raw[l_off + 2]]) as usize;
+                l_off += 3;
+                if lcp_l > leaf_raw.len() || l_off + sl > xs_off {
+                    acc.failed_blocks += 1;
+                    return;
+                }
+                leaf_raw.truncate(lcp_l);
+                leaf_raw.extend_from_slice(&raw[l_off..l_off + sl]);
+                l_off += sl;
+
+                let ci = cell_idx + j;
+                let kv = (raw[kinds_off + (ci >> 2)] >> ((ci & 3) * 2)) & 3;
+                if ((want_mask >> kv) & 1) == 0 {
+                    continue;
+                }
+                let xq = u16::from_le_bytes([raw[xs_off + ci * 2], raw[xs_off + ci * 2 + 1]]);
+                let yq = u16::from_le_bytes([raw[ys_off + ci * 2], raw[ys_off + ci * 2 + 1]]);
+                if let Some((bx0, by0, bx1, by1)) = bbox_q {
+                    if xq < bx0 || xq > bx1 || yq < by0 || yq > by1 {
+                        continue;
+                    }
+                }
+                acc.total_matches += 1;
+                acc.push_hit(100, parent_raw, leaf_raw, xq, yq, kv, q.keep_cap);
+            }
+            cell_idx += cnt;
+            continue;
+        }
+
+        // Mode 1: Single plain keyword (no sep, no wildcard) — 90% of queries!
+        if n_tokens == 1 && !q.tokens[0].has_wildcard && !q.tokens[0].has_sep {
+            let tok = &q.tokens[0];
+            let p_matches = tok.matches_slice(parent_lower);
+            let p_seg_exact = if p_matches {
+                parent_lower.as_slice() == tok.lower.as_slice()
+                    || (parent_lower.len() > tok.lower.len() + sep_len
+                        && parent_lower.ends_with(tok.lower.as_slice())
+                        && &parent_lower[parent_lower.len() - tok.lower.len() - sep_len..parent_lower.len() - tok.lower.len()] == sep)
+            } else {
+                false
+            };
+            if p_matches && q.collect_modules {
+                collect_matching_module_prefixes(parent_raw, parent_lower, q, mod_prefixes);
+            } else {
+                mod_prefixes.clear();
+            }
+            let mut mod_cnt = 0u64;
+            let mut mod_min_x = u16::MAX;
+            let mut mod_min_y = u16::MAX;
+            let mut mod_max_x = 0u16;
+            let mut mod_max_y = 0u16;
+            let mut parent_desc_emitted = 0usize;
+            let p_only_score: u16 = if p_seg_exact { 150 } else { 100 };
+
+            leaf_raw.clear();
+            for j in 0..cnt {
+                if l_off + 3 > xs_off {
+                    acc.failed_blocks += 1;
+                    return;
+                }
+                let lcp_l = raw[l_off] as usize;
+                let sl = u16::from_le_bytes([raw[l_off + 1], raw[l_off + 2]]) as usize;
+                l_off += 3;
+                if lcp_l > leaf_raw.len() || l_off + sl > xs_off {
+                    acc.failed_blocks += 1;
+                    return;
+                }
+                leaf_raw.truncate(lcp_l);
+                leaf_raw.extend_from_slice(&raw[l_off..l_off + sl]);
+                l_off += sl;
+
+                let ci = cell_idx + j;
+                let kv = (raw[kinds_off + (ci >> 2)] >> ((ci & 3) * 2)) & 3;
+                if ((want_mask >> kv) & 1) == 0 {
+                    continue;
+                }
+                let xq = u16::from_le_bytes([raw[xs_off + ci * 2], raw[xs_off + ci * 2 + 1]]);
+                let yq = u16::from_le_bytes([raw[ys_off + ci * 2], raw[ys_off + ci * 2 + 1]]);
+                if let Some((bx0, by0, bx1, by1)) = bbox_q {
+                    if xq < bx0 || xq > bx1 || yq < by0 || yq > by1 {
+                        continue;
+                    }
+                }
+
+                if p_matches {
+                    mod_cnt += 1;
+                    if xq < mod_min_x { mod_min_x = xq; }
+                    if yq < mod_min_y { mod_min_y = yq; }
+                    if xq > mod_max_x { mod_max_x = xq; }
+                    if yq > mod_max_y { mod_max_y = yq; }
+                }
+
+                copy_lower_ascii(leaf_raw, leaf_lower);
+                let leaf_score: u16 = if tok.matches_slice(leaf_lower) {
+                    if leaf_lower.as_slice() == tok.lower.as_slice() {
+                        if parent_lower.is_empty() { 500 } else { 400 }
+                    } else if leaf_lower.starts_with(tok.lower.as_slice()) {
+                        300
+                    } else {
+                        200
+                    }
+                } else {
+                    0
+                };
+
+                if leaf_score > 0 {
+                    acc.total_matches += 1;
+                    if leaf_score >= 400 {
+                        acc.high_tier_matches += 1;
+                    }
+                    acc.push_hit(leaf_score, parent_raw, leaf_raw, xq, yq, kv, q.keep_cap);
+                } else if p_matches {
+                    acc.total_matches += 1;
+                    if q.max_per_parent_desc == 0 || parent_desc_emitted < q.max_per_parent_desc {
+                        parent_desc_emitted += 1;
+                        acc.push_hit(p_only_score, parent_raw, leaf_raw, xq, yq, kv, q.keep_cap);
+                    }
+                }
+            }
+            if mod_cnt > 0 && !mod_prefixes.is_empty() {
+                for &(end_pos, sc) in mod_prefixes.iter() {
+                    acc.record_module(&parent_raw[..end_pos], sc, mod_cnt, mod_min_x, mod_min_y, mod_max_x, mod_max_y);
+                }
+            }
+            cell_idx += cnt;
+            continue;
+        }
+
+        // Mode 2: Single plain path with separator (e.g. `u_alu/u_pipe/reg_0` or `u_alu/`)
+        if n_tokens == 1 && !q.tokens[0].has_wildcard && q.tokens[0].has_sep {
+            let tok = &q.tokens[0];
+            let p_matches = tok.matches_slice(parent_lower);
+            let p_tail_match = !parent_lower.is_empty()
+                && (tok.parent_tail.is_empty() || parent_lower.ends_with(tok.parent_tail.as_slice()));
+
+            if !p_matches && !p_tail_match {
+                // O(1) parent skip without copying/lowercasing leaves!
+                for _ in 0..cnt {
+                    if l_off + 3 > xs_off {
+                        acc.failed_blocks += 1;
+                        return;
+                    }
+                    let sl = u16::from_le_bytes([raw[l_off + 1], raw[l_off + 2]]) as usize;
+                    l_off += 3 + sl;
+                }
+                cell_idx += cnt;
+                continue;
+            }
+
+            if (p_matches || (tok.trailing_sep && p_tail_match)) && q.collect_modules {
+                collect_matching_module_prefixes(parent_raw, parent_lower, q, mod_prefixes);
+            } else {
+                mod_prefixes.clear();
+            }
+            let mut mod_cnt = 0u64;
+            let mut mod_min_x = u16::MAX;
+            let mut mod_min_y = u16::MAX;
+            let mut mod_max_x = 0u16;
+            let mut mod_max_y = 0u16;
+            let mut parent_desc_emitted = 0usize;
+            let exact_parent_tail_boundary = p_tail_match
+                && (parent_lower.as_slice() == tok.parent_tail.as_slice()
+                    || (parent_lower.len() > tok.parent_tail.len() + sep_len
+                        && &parent_lower[parent_lower.len() - tok.parent_tail.len() - sep_len..parent_lower.len() - tok.parent_tail.len()] == sep));
+
+            leaf_raw.clear();
+            for j in 0..cnt {
+                if l_off + 3 > xs_off {
+                    acc.failed_blocks += 1;
+                    return;
+                }
+                let lcp_l = raw[l_off] as usize;
+                let sl = u16::from_le_bytes([raw[l_off + 1], raw[l_off + 2]]) as usize;
+                l_off += 3;
+                if lcp_l > leaf_raw.len() || l_off + sl > xs_off {
+                    acc.failed_blocks += 1;
+                    return;
+                }
+                leaf_raw.truncate(lcp_l);
+                leaf_raw.extend_from_slice(&raw[l_off..l_off + sl]);
+                l_off += sl;
+
+                let ci = cell_idx + j;
+                let kv = (raw[kinds_off + (ci >> 2)] >> ((ci & 3) * 2)) & 3;
+                if ((want_mask >> kv) & 1) == 0 {
+                    continue;
+                }
+                let xq = u16::from_le_bytes([raw[xs_off + ci * 2], raw[xs_off + ci * 2 + 1]]);
+                let yq = u16::from_le_bytes([raw[ys_off + ci * 2], raw[ys_off + ci * 2 + 1]]);
+                if let Some((bx0, by0, bx1, by1)) = bbox_q {
+                    if xq < bx0 || xq > bx1 || yq < by0 || yq > by1 {
+                        continue;
+                    }
+                }
+
+                if p_matches || (tok.trailing_sep && p_tail_match) {
+                    mod_cnt += 1;
+                    if xq < mod_min_x { mod_min_x = xq; }
+                    if yq < mod_min_y { mod_min_y = yq; }
+                    if xq > mod_max_x { mod_max_x = xq; }
+                    if yq > mod_max_y { mod_max_y = yq; }
+                }
+
+                let mut score = 0u16;
+                if p_tail_match {
+                    if tok.leaf_prefix.is_empty() {
+                        // Trailing separator (e.g. `u_alu/`): direct child match
+                        score = if exact_parent_tail_boundary { 260 } else { 220 };
+                    } else {
+                        copy_lower_ascii(leaf_raw, leaf_lower);
+                        if leaf_lower.starts_with(tok.leaf_prefix.as_slice()) {
+                            if leaf_lower.as_slice() == tok.leaf_prefix.as_slice() {
+                                if parent_lower.as_slice() == tok.parent_tail.as_slice() {
+                                    score = 500;
+                                } else if exact_parent_tail_boundary {
+                                    score = 450;
+                                } else {
+                                    score = 380;
+                                }
+                            } else {
+                                score = if exact_parent_tail_boundary { 350 } else { 300 };
+                            }
+                        }
+                    }
+                }
+
+                if score > 0 {
+                    acc.total_matches += 1;
+                    if score >= 450 {
+                        acc.high_tier_matches += 1;
+                    }
+                    acc.push_hit(score, parent_raw, leaf_raw, xq, yq, kv, q.keep_cap);
+                } else if p_matches {
+                    acc.total_matches += 1;
+                    if q.max_per_parent_desc == 0 || tok.trailing_sep || parent_desc_emitted < q.max_per_parent_desc {
+                        parent_desc_emitted += 1;
+                        acc.push_hit(140, parent_raw, leaf_raw, xq, yq, kv, q.keep_cap);
+                    }
+                }
+            }
+            if mod_cnt > 0 && !mod_prefixes.is_empty() {
+                for &(end_pos, sc) in mod_prefixes.iter() {
+                    acc.record_module(&parent_raw[..end_pos], sc, mod_cnt, mod_min_x, mod_min_y, mod_max_x, mod_max_y);
+                }
+            }
+            cell_idx += cnt;
+            continue;
+        }
+
+        // Mode 3: Wildcard OR Multi-Token AND query
+        let all_parent_match = q.tokens.iter().all(|t| t.matches_slice(parent_lower));
+        if all_parent_match && q.collect_modules {
+            collect_matching_module_prefixes(parent_raw, parent_lower, q, mod_prefixes);
+        } else {
+            mod_prefixes.clear();
+        }
+        // Track which tokens are still unsatisfied by parent_lower alone
+        let mut unmet_mask: u64 = 0;
+        let use_bitmask = n_tokens <= 64;
+        if use_bitmask {
+            for (ti, tok) in q.tokens.iter().enumerate() {
+                if !tok.matches_slice(parent_lower) {
+                    unmet_mask |= 1u64 << ti;
+                }
+            }
+        }
+        full_lower.clear();
+        if !parent_lower.is_empty() {
+            full_lower.extend_from_slice(parent_lower);
+            full_lower.extend_from_slice(sep);
+        }
+        let full_base_len = full_lower.len();
+
+        let mut mod_cnt = 0u64;
+        let mut mod_min_x = u16::MAX;
+        let mut mod_min_y = u16::MAX;
+        let mut mod_max_x = 0u16;
+        let mut mod_max_y = 0u16;
+        let mut parent_desc_emitted = 0usize;
+
+        leaf_raw.clear();
+        for j in 0..cnt {
+            if l_off + 3 > xs_off {
+                acc.failed_blocks += 1;
+                return;
+            }
+            let lcp_l = raw[l_off] as usize;
+            let sl = u16::from_le_bytes([raw[l_off + 1], raw[l_off + 2]]) as usize;
+            l_off += 3;
+            if lcp_l > leaf_raw.len() || l_off + sl > xs_off {
+                acc.failed_blocks += 1;
+                return;
+            }
+            leaf_raw.truncate(lcp_l);
+            leaf_raw.extend_from_slice(&raw[l_off..l_off + sl]);
+            l_off += sl;
+
+            let ci = cell_idx + j;
+            let kv = (raw[kinds_off + (ci >> 2)] >> ((ci & 3) * 2)) & 3;
+            if ((want_mask >> kv) & 1) == 0 {
+                continue;
+            }
+            let xq = u16::from_le_bytes([raw[xs_off + ci * 2], raw[xs_off + ci * 2 + 1]]);
+            let yq = u16::from_le_bytes([raw[ys_off + ci * 2], raw[ys_off + ci * 2 + 1]]);
+            if let Some((bx0, by0, bx1, by1)) = bbox_q {
+                if xq < bx0 || xq > bx1 || yq < by0 || yq > by1 {
+                    continue;
+                }
+            }
+
+            if all_parent_match {
+                mod_cnt += 1;
+                if xq < mod_min_x { mod_min_x = xq; }
+                if yq < mod_min_y { mod_min_y = yq; }
+                if xq > mod_max_x { mod_max_x = xq; }
+                if yq > mod_max_y { mod_max_y = yq; }
+            }
+
+            copy_lower_ascii(leaf_raw, leaf_lower);
+            full_lower.truncate(full_base_len);
+            full_lower.extend_from_slice(leaf_lower);
+
+            let mut matched = true;
+            let mut leaf_direct_score = 0u16;
+            if n_tokens == 1 {
+                let tok = &q.tokens[0];
+                if tok.matches_exact(full_lower) {
+                    leaf_direct_score = 480;
+                } else if tok.matches_exact(leaf_lower) {
+                    leaf_direct_score = 400;
+                } else if tok.matches_slice(leaf_lower) {
+                    leaf_direct_score = 260;
+                } else if all_parent_match {
+                    leaf_direct_score = 0;
+                } else if tok.matches_slice(full_lower) {
+                    leaf_direct_score = 220;
+                } else {
+                    matched = false;
+                }
+            } else {
+                for (ti, tok) in q.tokens.iter().enumerate() {
+                    let parent_sat = use_bitmask && ((unmet_mask >> ti) & 1) == 0;
+                    if !parent_sat {
+                        let ok = if !tok.has_sep && !tok.has_wildcard {
+                            tok.matches_slice(leaf_lower)
+                        } else {
+                            tok.matches_slice(leaf_lower) || tok.matches_slice(full_lower)
+                        };
+                        if !ok {
+                            matched = false;
+                            break;
+                        }
+                        if tok.matches_exact(leaf_lower) {
+                            leaf_direct_score = leaf_direct_score.max(400);
+                        } else if !tok.has_wildcard && leaf_lower.starts_with(tok.lower.as_slice()) {
+                            leaf_direct_score = leaf_direct_score.max(320);
+                        } else {
+                            leaf_direct_score = leaf_direct_score.max(240);
+                        }
+                    } else if tok.matches_exact(leaf_lower) {
+                        leaf_direct_score = leaf_direct_score.max(360);
+                    } else if tok.matches_slice(leaf_lower) {
+                        leaf_direct_score = leaf_direct_score.max(240);
+                    }
+                }
+            }
+
+            if !matched {
+                continue;
+            }
+            acc.total_matches += 1;
+            if leaf_direct_score > 0 {
+                if leaf_direct_score >= 400 {
+                    acc.high_tier_matches += 1;
+                }
+                acc.push_hit(leaf_direct_score, parent_raw, leaf_raw, xq, yq, kv, q.keep_cap);
+            } else if q.max_per_parent_desc == 0 || parent_desc_emitted < q.max_per_parent_desc {
+                parent_desc_emitted += 1;
+                acc.push_hit(120, parent_raw, leaf_raw, xq, yq, kv, q.keep_cap);
+            }
+        }
+        if mod_cnt > 0 && !mod_prefixes.is_empty() {
+            for &(end_pos, sc) in mod_prefixes.iter() {
+                acc.record_module(&parent_raw[..end_pos], sc, mod_cnt, mod_min_x, mod_min_y, mod_max_x, mod_max_y);
+            }
+        }
+        cell_idx += cnt;
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (blocks, query, hier_sep, scope_prefix, kind_mask, bbox_q, limit, max_per_parent_desc, collect_modules, num_threads))]
+pub fn search_cell_name_blocks_rs<'py>(
+    py: Python<'py>,
+    blocks: Vec<Vec<u8>>,
+    query: &str,
+    hier_sep: &str,
+    scope_prefix: &str,
+    kind_mask: u8,
+    bbox_q: Option<(u16, u16, u16, u16)>,
+    limit: usize,
+    max_per_parent_desc: usize,
+    collect_modules: bool,
+    num_threads: usize,
+) -> PyResult<Py<PyDict>> {
+    let eff_limit = limit.clamp(1, 2000);
+    let keep_cap = (eff_limit * 2).max(200).min(2000);
+    let sep_bytes = if hier_sep.is_empty() { b"/".to_vec() } else { hier_sep.as_bytes().to_vec() };
+    let scope_clean = scope_prefix.trim().replace('\\', "");
+    let scope_trimmed = scope_clean.trim_matches(|c| hier_sep.contains(c));
+    let scope_lower = scope_trimmed.to_ascii_lowercase().into_bytes();
+
+    let clean_q = query.trim().replace('\\', "");
+    let mut tokens: Vec<CompiledToken> = Vec::new();
+    for part in clean_q.split_ascii_whitespace() {
+        let mut p = part;
+        if !hier_sep.is_empty() {
+            while let Some(stripped) = p.strip_prefix(hier_sep) {
+                p = stripped;
+            }
+        }
+        if p.is_empty() || p == "*" {
+            continue;
+        }
+        tokens.push(CompiledToken::new(p.to_ascii_lowercase().into_bytes(), &sep_bytes));
+    }
+
+    let compiled = CompiledSearchQuery {
+        sep: sep_bytes,
+        scope_lower,
+        tokens,
+        kind_mask: kind_mask & 7,
+        bbox_q,
+        keep_cap,
+        max_per_parent_desc,
+        collect_modules,
+    };
+
+    let merged = py.allow_threads(|| -> Result<BlockScanAccum, String> {
+        let eff_threads = num_threads.clamp(1, 8);
+        if eff_threads <= 1 || blocks.len() <= 2 {
+            let mut acc = BlockScanAccum::new(compiled.keep_cap);
+            let mut raw_buf = Vec::with_capacity(256 * 1024);
+            let mut parent_raw = Vec::with_capacity(256);
+            let mut parent_lower = Vec::with_capacity(256);
+            let mut leaf_raw = Vec::with_capacity(256);
+            let mut leaf_lower = Vec::with_capacity(256);
+            let mut full_lower = Vec::with_capacity(512);
+            let mut mod_prefixes = Vec::with_capacity(8);
+            for blk in &blocks {
+                scan_single_cell_name_block(
+                    blk,
+                    &compiled,
+                    &mut acc,
+                    &mut raw_buf,
+                    &mut parent_raw,
+                    &mut parent_lower,
+                    &mut leaf_raw,
+                    &mut leaf_lower,
+                    &mut full_lower,
+                    &mut mod_prefixes,
+                );
+            }
+            acc.finalize(eff_limit);
+            return Ok(acc);
+        }
+
+        let pool = build_pool(eff_threads)?;
+        let chunk_sz = (blocks.len() + eff_threads - 1) / eff_threads;
+        let partials: Vec<BlockScanAccum> = pool.install(|| {
+            blocks
+                .par_chunks(chunk_sz.max(1))
+                .map(|slice| {
+                    let mut acc = BlockScanAccum::new(compiled.keep_cap);
+                    let mut raw_buf = Vec::with_capacity(256 * 1024);
+                    let mut parent_raw = Vec::with_capacity(256);
+                    let mut parent_lower = Vec::with_capacity(256);
+                    let mut leaf_raw = Vec::with_capacity(256);
+                    let mut leaf_lower = Vec::with_capacity(256);
+                    let mut full_lower = Vec::with_capacity(512);
+                    let mut mod_prefixes = Vec::with_capacity(8);
+                    for blk in slice {
+                        scan_single_cell_name_block(
+                            blk,
+                            &compiled,
+                            &mut acc,
+                            &mut raw_buf,
+                            &mut parent_raw,
+                            &mut parent_lower,
+                            &mut leaf_raw,
+                            &mut leaf_lower,
+                            &mut full_lower,
+                            &mut mod_prefixes,
+                        );
+                    }
+                    acc.compact(compiled.keep_cap);
+                    acc
+                })
+                .collect()
+        });
+        let mut total = BlockScanAccum::new(compiled.keep_cap);
+        for p in partials {
+            total.merge_from(p, compiled.keep_cap);
+        }
+        total.finalize(eff_limit);
+        Ok(total)
+    }).map_err(PyValueError::new_err)?;
+
+    let out = PyDict::new(py);
+    let items_list = PyList::empty(py);
+    for h in &merged.hits {
+        items_list.append((h.score, h.parent.as_str(), h.leaf.as_str(), h.xq, h.yq, h.kind))?;
+    }
+    let mut mod_vec: Vec<(String, ModuleAgg)> = merged.modules.into_iter().collect();
+    mod_vec.sort_unstable_by(|a, b| {
+        b.1.score
+            .cmp(&a.1.score)
+            .then_with(|| b.1.cell_count.cmp(&a.1.cell_count))
+            .then_with(|| a.0.len().cmp(&b.0.len()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    mod_vec.truncate(64);
+    let mods_list = PyList::empty(py);
+    for (path, m) in mod_vec {
+        mods_list.append((m.score, path, m.cell_count, m.min_xq, m.min_yq, m.max_xq, m.max_yq))?;
+    }
+
+    out.set_item("items", items_list)?;
+    out.set_item("modules", mods_list)?;
+    out.set_item("total_matches", merged.total_matches)?;
+    out.set_item("high_tier_matches", merged.high_tier_matches)?;
+    out.set_item("failed_blocks", merged.failed_blocks)?;
+    Ok(out.unbind())
 }

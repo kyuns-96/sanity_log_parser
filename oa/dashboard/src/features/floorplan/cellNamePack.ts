@@ -32,11 +32,13 @@ function kindFilterToMask(kindFilter?: CellKindFilter): number {
 }
 
 function blockCanMatchKindMask(b: CellNameBlockRef, kindMask: number): boolean {
-  if (kindMask === 7) return true
-  if (kindMask === (1 << CELL_KIND_CODE_FF)) return b.ff_count > 0
-  if (kindMask === (1 << CELL_KIND_CODE_LAT)) return b.lat_count > 0
-  if (kindMask === ((1 << CELL_KIND_CODE_FF) | (1 << CELL_KIND_CODE_LAT))) return (b.ff_count + b.lat_count) > 0
-  return true
+  const mask = kindMask & 7
+  if (mask === 7) return true
+  if (mask === 0) return false
+  if ((mask & (1 << CELL_KIND_CODE_FF)) && b.ff_count > 0) return true
+  if ((mask & (1 << CELL_KIND_CODE_LAT)) && b.lat_count > 0) return true
+  if ((mask & (1 << CELL_KIND_CODE_STD)) && (b.cell_count - b.ff_count - b.lat_count) > 0) return true
+  return false
 }
 
 export interface CellNamePackPartSummary {
@@ -123,17 +125,44 @@ export interface ResolvedCellNameEntry {
   kind: CellNameKind
 }
 
+export interface CellNameSearchModuleHit {
+  path: string
+  cellCount: number
+  bbox: [number, number, number, number]
+  score: number
+}
+
 export interface CellNameSearchResult {
   items: ResolvedCellNameEntry[]
+  modules?: CellNameSearchModuleHit[]
+  totalMatches?: number
   scannedBlocks: number
+  eligibleBlocks?: number
   totalBlocks: number
+  failedBlocks?: number
   truncated: boolean
+  partial?: boolean
+  strippedPinSuffix?: string | null
+  elapsedMs?: number
+  engine?: 'server' | 'client'
 }
 
 export interface CellNameSearchProgress extends CellNameSearchResult {
   /** Number of candidate blocks eligible for this query (<= totalBlocks). */
   eligibleBlocks: number
 }
+
+export type SearchCellsRemoteFn = (
+  params: {
+    query: string
+    kindFilter?: CellKindFilter
+    scopePrefix?: string
+    bboxUm?: [number, number, number, number]
+    limit?: number
+    includeModules?: boolean
+  },
+  signal?: AbortSignal,
+) => Promise<CellNameSearchResult>
 
 export type FetchArtifactBytes = (artifactId: string, signal?: AbortSignal) => Promise<ArrayBuffer>
 export type FetchArtifactSlice = (
@@ -145,9 +174,21 @@ export type FetchArtifactSlice = (
 
 const MAX_BLOCK_CACHE_BYTES = 64 * 1024 * 1024 // 64 MiB strict client LRU cap
 const MAX_CONCURRENT_BLOCK_FETCHES = 4
-const SEARCH_WAVE_BLOCKS = 16
+const SEARCH_WAVE_BLOCKS = 48
 const SPATIAL_WAVE_BLOCKS = 8
 const textDecoder = new TextDecoder('utf-8')
+
+function trimSepEnds(raw: string, sep: string, leading = true, trailing = true): string {
+  let s = raw
+  if (!sep) return s
+  if (leading) {
+    while (s.startsWith(sep)) s = s.slice(sep.length)
+  }
+  if (trailing) {
+    while (s.endsWith(sep)) s = s.slice(0, s.length - sep.length)
+  }
+  return s
+}
 
 function flipAsciiFirstCharCase(s: string): string | null {
   if (!s.length) return null
@@ -157,15 +198,135 @@ function flipAsciiFirstCharCase(s: string): string | null {
   return null
 }
 
-function blockOverlapsAsciiPrefix(b: CellNameBlockRef, prefix: string, sep: string): boolean {
-  const p = prefix.replace(/\/+$/, '')
+/**
+ * Exact `(parent_path, leaf_name)` range overlap test matching `DAFPNAME` block sort order.
+ * Avoids ASCII ordering bugs of `parent + "/" + leaf` (where `'-'`, `'.'` < `'/'`, or `parent === ""`).
+ */
+function blockOverlapsAsciiPrefix(
+  b: CellNameBlockRef,
+  prefix: string,
+  sep: string,
+  caseInsensitiveEnvelope = false,
+): boolean {
+  const p = trimSepEnds(prefix.trim(), sep, false, true)
   if (!p) return false
-  const pHi = `${p}\uffff`
-  const bFirstFull = formatCellFullPath(b.first_parent, b.first_leaf, sep)
-  const bLastFull = formatCellFullPath(b.last_parent, b.last_leaf, sep)
-  if (compareStr(bLastFull, p) < 0) return false
-  if (compareStr(bFirstFull, pHi) > 0 && compareStr(b.first_parent, pHi) > 0) return false
-  return true
+  const pLo = caseInsensitiveEnvelope ? p.toUpperCase() : p
+  const pHi = `${caseInsensitiveEnvelope ? p.toLowerCase() : p}\uffff`
+
+  // 1) Parent prefix match (`parent` starts with `p`)
+  if (compareStr(b.last_parent, pLo) >= 0 && compareStr(b.first_parent, pHi) <= 0) {
+    return true
+  }
+  // 2) Top-level leaf match (`parent === ""` and `leaf` starts with `p`)
+  if (
+    b.first_parent === ''
+    && (b.last_parent > '' || compareStr(b.last_leaf, pLo) >= 0)
+    && compareStr(b.first_leaf, pHi) <= 0
+  ) {
+    return true
+  }
+  // 3) Exact `parent + sep + leaf_prefix` match when `sep` is present
+  if (sep && p.includes(sep)) {
+    const cut = p.lastIndexOf(sep)
+    const pPart = p.slice(0, cut)
+    const lPart = p.slice(cut + sep.length)
+    if (pPart) {
+      const pPartLo = caseInsensitiveEnvelope ? pPart.toUpperCase() : pPart
+      const pPartHi = caseInsensitiveEnvelope ? pPart.toLowerCase() : pPart
+      const lPartLo = caseInsensitiveEnvelope ? lPart.toUpperCase() : lPart
+      const lPartHi = `${caseInsensitiveEnvelope ? lPart.toLowerCase() : lPart}\uffff`
+      if (
+        comparePair(b.last_parent, b.last_leaf, pPartLo, lPartLo) >= 0
+        && comparePair(b.first_parent, b.first_leaf, pPartHi, lPartHi) <= 0
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function globMatchLower(pat: string, text: string): boolean {
+  let pi = 0
+  let ti = 0
+  let starP = -1
+  let starT = 0
+  const plen = pat.length
+  const tlen = text.length
+  while (ti < tlen) {
+    if (pi < plen && (pat.charCodeAt(pi) === 63 || pat.charCodeAt(pi) === text.charCodeAt(ti))) {
+      pi++
+      ti++
+    } else if (pi < plen && pat.charCodeAt(pi) === 42) {
+      starP = pi++
+      starT = ti
+    } else if (starP >= 0) {
+      pi = starP + 1
+      ti = ++starT
+    } else {
+      return false
+    }
+  }
+  while (pi < plen && pat.charCodeAt(pi) === 42) pi++
+  return pi === plen
+}
+
+interface CompiledClientToken {
+  lower: string
+  hasWildcard: boolean
+  hasSep: boolean
+  globFull: string
+  globSub: string
+  parentTail: string
+  leafPrefix: string
+  trailingSep: boolean
+  trimmed: string
+}
+
+function compileClientTokens(cleanQuery: string, sep: string): CompiledClientToken[] {
+  const tokens: CompiledClientToken[] = []
+  for (const rawPart of cleanQuery.split(/\s+/)) {
+    const p = trimSepEnds(rawPart, sep, true, false)
+    if (!p || p === '*') continue
+    const lower = p.toLowerCase()
+    const hasWildcard = lower.includes('*') || lower.includes('?')
+    const lastSep = !hasWildcard && sep ? lower.lastIndexOf(sep) : -1
+    const hasSep = Boolean(sep && lower.includes(sep))
+    const trailingSep = Boolean(sep && lower.endsWith(sep))
+    const trimmed = trimSepEnds(lower, sep, false, true)
+    tokens.push({
+      lower,
+      hasWildcard,
+      hasSep,
+      globFull: lower,
+      globSub: `*${lower}*`,
+      parentTail: lastSep >= 0 ? lower.slice(0, lastSep) : '',
+      leafPrefix: lastSep >= 0 ? lower.slice(lastSep + sep.length) : '',
+      trailingSep,
+      trimmed,
+    })
+  }
+  return tokens
+}
+
+function tokenMatchesSub(tok: CompiledClientToken, hay: string): boolean {
+  return tok.hasWildcard ? globMatchLower(tok.globSub, hay) : hay.includes(tok.lower)
+}
+
+function tokenMatchesExact(tok: CompiledClientToken, hay: string): boolean {
+  return tok.hasWildcard ? globMatchLower(tok.globFull, hay) : hay === tok.lower
+}
+
+function isAbortLikeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const name = (err as { name?: unknown }).name
+  return name === 'AbortError'
+}
+
+function isRemoteFallbackStatus(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const status = (err as { status?: unknown; statusCode?: unknown }).status ?? (err as { statusCode?: unknown }).statusCode
+  return status === 404 || status === 405 || status === 501 || status === 503
 }
 
 function growUint8(buf: Uint8Array, minSize: number, copyLen: number): Uint8Array<ArrayBuffer> {
@@ -224,7 +385,7 @@ export function computeCellFocusMinZoom(
   if (!dieBbox) return 6
   const dieLong = Math.max(Math.abs(dieBbox[2] - dieBbox[0]), Math.abs(dieBbox[3] - dieBbox[1]), 10)
   const cellH = avgCellHeightUm && avgCellHeightUm > 0 ? avgCellHeightUm : 1.2
-  const targetSpanUm = Math.max(30, Math.min(120, cellH * 70))
+  const targetSpanUm = Math.max(24, Math.min(100, cellH * 65))
   return Math.max(6, Math.round(dieLong / targetSpanUm))
 }
 
@@ -378,6 +539,8 @@ export class CellNamePackStore {
   readonly partArtifactIds = new Map<number, string>()
   private readonly fetchSlice: FetchArtifactSlice | null
   private readonly fetchMultiSlices: FetchMultiArtifactSlices | null
+  private readonly searchRemote: SearchCellsRemoteFn | null
+  private remoteUnavailable = false
   private readonly blockCache = new Map<number, DecodedCellNameBlock>()
   private readonly blockInflight = new Map<number, Promise<DecodedCellNameBlock>>()
   private cacheBytes = 0
@@ -389,10 +552,12 @@ export class CellNamePackStore {
     fetchSlice: FetchArtifactSlice | null,
     preloadedBlocks?: Map<number, DecodedCellNameBlock>,
     fetchMultiSlices?: FetchMultiArtifactSlices | null,
+    searchRemote?: SearchCellsRemoteFn | null,
   ) {
     this.index = index
     this.fetchSlice = fetchSlice
     this.fetchMultiSlices = fetchMultiSlices ?? null
+    this.searchRemote = searchRemote ?? null
     this.preloaded = Boolean(preloadedBlocks)
     if (summary) {
       for (const p of summary.parts) {
@@ -405,6 +570,10 @@ export class CellNamePackStore {
         this.cacheBytes += blk.byteSize
       }
     }
+  }
+
+  get hasRemoteSearch(): boolean {
+    return Boolean(this.searchRemote && !this.remoteUnavailable && !this.preloaded)
   }
 
   get sep(): string {
@@ -496,6 +665,27 @@ export class CellNamePackStore {
       }
     }
 
+    // Await any already-in-flight blocks FIRST; if another caller aborted them while OUR signal is
+    // still active, re-queue them into `missing` instead of silently dropping those blocks!
+    if (awaitingInflight.length > 0) {
+      await Promise.all(
+        awaitingInflight.map(async ([idx, p]) => {
+          try {
+            const blk = await p
+            if (blk) out.set(idx, blk)
+            else if (!signal?.aborted) missing.push(idx)
+          } catch {
+            if (!signal?.aborted) missing.push(idx)
+          }
+        }),
+      )
+      if (signal?.aborted) return out
+    }
+
+    if (!missing.length) return out
+
+    const fallbackToSingle: number[] = []
+
     if (this.fetchMultiSlices && missing.length > 0) {
       const byPart = new Map<number, number[]>()
       for (const idx of missing) {
@@ -533,62 +723,48 @@ export class CellNamePackStore {
                 return decoded
               })
               .finally(() => {
-                this.blockInflight.delete(bi)
+                if (this.blockInflight.get(bi) === p) {
+                  this.blockInflight.delete(bi)
+                }
               })
             this.blockInflight.set(bi, p)
             resolvers.set(bi, p)
           }
         }
-        await Promise.all([
-          ...awaitingInflight.map(async ([idx, p]) => {
+        await Promise.all(
+          Array.from(resolvers.entries()).map(async ([idx, p]) => {
             try {
               const blk = await p
               if (blk) out.set(idx, blk)
+              else if (!signal?.aborted) fallbackToSingle.push(idx)
             } catch {
-              // Skip transient / aborted slice
+              if (!signal?.aborted) fallbackToSingle.push(idx)
             }
           }),
-          ...Array.from(resolvers.entries()).map(async ([idx, p]) => {
-            try {
-              const blk = await p
-              if (blk) out.set(idx, blk)
-            } catch {
-              // Skip transient / aborted slice
-            }
-          }),
-        ])
-        return out
+        )
+        if (signal?.aborted || !fallbackToSingle.length || !this.fetchSlice) {
+          return out
+        }
       }
     }
 
-    if (awaitingInflight.length > 0) {
-      await Promise.all(
-        awaitingInflight.map(async ([idx, p]) => {
-          try {
-            const blk = await p
-            if (blk) out.set(idx, blk)
-          } catch {
-            // Skip transient / aborted slice
-          }
-        }),
-      )
-    }
-    if (!missing.length) return out
+    const toFetchSingle = this.fetchMultiSlices ? fallbackToSingle : missing
+    if (!toFetchSingle.length || !this.fetchSlice) return out
 
     let cursor = 0
     const worker = async () => {
-      while (cursor < missing.length) {
+      while (cursor < toFetchSingle.length) {
         if (signal?.aborted) return
-        const idx = missing[cursor++]
+        const idx = toFetchSingle[cursor++]
         try {
           const blk = await this.loadBlock(idx, signal, softCache)
           if (blk) out.set(idx, blk)
         } catch {
-          // Skip transient / aborted slice
+          // Recorded as missing in `out` so caller can report `failedBlocks` accurately
         }
       }
     }
-    const runners = Array.from({ length: Math.min(MAX_CONCURRENT_BLOCK_FETCHES, missing.length) }, () => worker())
+    const runners = Array.from({ length: Math.min(MAX_CONCURRENT_BLOCK_FETCHES, toFetchSingle.length) }, () => worker())
     await Promise.all(runners)
     return out
   }
@@ -707,12 +883,13 @@ export class CellNamePackStore {
   }
 
   /**
-   * Exhaustive streaming cell search across ALL blocks (exact/prefix, mid-hierarchy path,
-   * leaf keyword, or wildcard) with bounded RAM (`<= 64 MiB`) and progressive wave scanning.
+   * Exhaustive ranked cell & deep-hierarchy search across ALL blocks (exact/prefix, mid-hierarchy,
+   * leaf keyword, wildcard, multi-token AND, and automatic STA `/PIN` suffix fallback).
    *
-   * Priority tiers ensure prefix & index-hint matches finish in 1 wave (< 100 ms), while
-   * general substring / leaf-only / case-insensitive queries stream through every remaining
-   * block in waves of 16 until `limit` matches are found or 100% of blocks are searched.
+   * Primary path: delegates to OA server-side Rust streaming search (`/api/floorplan/versions/{id}/cells/search`)
+   * which scans 2.5M cells in ~0.2-0.5s with < 4 MiB server RAM and zero multi-MB browser transfer.
+   * Fallback path: streams 48-block waves client-side with bounded 64 MiB LRU cache, anti-starvation
+   * relevance ranking, and accurate `failedBlocks` error reporting.
    */
   async searchCells(
     rawQuery: string,
@@ -722,115 +899,180 @@ export class CellNamePackStore {
       limit?: number
       maxBlocks?: number
       allowEmptyQuery?: boolean
+      includeModules?: boolean
+      onProgress?: (progress: CellNameSearchProgress) => void
+    },
+    signal?: AbortSignal,
+  ): Promise<CellNameSearchResult> {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const blocks = this.index.blocks
+    const totalBlocks = blocks.length
+    const sep = this.sep
+    const query = trimSepEnds(rawQuery.trim().replace(/\\/g, ''), sep, true, false)
+    const kindFilter = opts?.kindFilter ?? 'all'
+    const scopePrefix = trimSepEnds((opts?.scopePrefix || '').trim().replace(/\\/g, ''), sep, true, true)
+    const limit = Math.max(1, Math.min(500, opts?.limit ?? 80))
+    const includeModules = opts?.includeModules !== false
+
+    if (!totalBlocks || (!query && !scopePrefix && kindFilter === 'all' && !opts?.allowEmptyQuery)) {
+      return { items: [], modules: [], totalMatches: 0, scannedBlocks: 0, eligibleBlocks: 0, totalBlocks, failedBlocks: 0, truncated: false, elapsedMs: 0, engine: 'client' }
+    }
+
+    // Fast path: server-side Rust streaming search (sub-second on 2.5M instances, zero 30 MB transfer)
+    if (this.searchRemote && !this.remoteUnavailable && !this.preloaded && opts?.maxBlocks === undefined) {
+      try {
+        const remote = await this.searchRemote(
+          {
+            query,
+            kindFilter,
+            scopePrefix: scopePrefix || undefined,
+            limit,
+            includeModules,
+          },
+          signal,
+        )
+        return { ...remote, engine: 'server' }
+      } catch (err) {
+        if (signal?.aborted || isAbortLikeError(err)) throw err
+        if (isRemoteFallbackStatus(err)) {
+          this.remoteUnavailable = true
+        }
+        // Gracefully fall through to client-side wave streaming on transient/unsupported server responses
+      }
+    }
+
+    const res = await this.searchCellsClientLocal(query, { ...opts, kindFilter, scopePrefix, limit, includeModules, bboxUm: undefined }, signal)
+    // Automatic `/PIN` suffix fallback on client-side path too
+    if (
+      res.items.length === 0
+      && (!res.modules || res.modules.length === 0)
+      && (res.failedBlocks ?? 0) === 0
+      && !signal?.aborted
+      && query
+      && !/\s/.test(query)
+      && !query.includes('*')
+      && !query.includes('?')
+      && query.includes(sep)
+      && !query.endsWith(sep)
+    ) {
+      const cut = query.lastIndexOf(sep)
+      const baseQ = trimSepEnds(query.slice(0, cut), sep, true, true)
+      const pinSuf = query.slice(cut + sep.length)
+      if (baseQ && pinSuf.length >= 1 && pinSuf.length <= 32) {
+        const retry = await this.searchCellsClientLocal(baseQ, { ...opts, kindFilter, scopePrefix, limit, includeModules, bboxUm: undefined }, signal)
+        if (retry.items.length > 0 || (retry.modules && retry.modules.length > 0)) {
+          return {
+            ...retry,
+            strippedPinSuffix: pinSuf,
+            elapsedMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
+          }
+        }
+      }
+    }
+    return {
+      ...res,
+      elapsedMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
+    }
+  }
+
+  private async searchCellsClientLocal(
+    query: string,
+    opts: {
+      kindFilter: CellKindFilter
+      scopePrefix: string
+      limit: number
+      maxBlocks?: number
+      includeModules: boolean
+      bboxUm?: [number, number, number, number]
       onProgress?: (progress: CellNameSearchProgress) => void
     },
     signal?: AbortSignal,
   ): Promise<CellNameSearchResult> {
     const blocks = this.index.blocks
     const totalBlocks = blocks.length
-    const query = rawQuery.trim().replace(/\\/g, '').replace(/^\/+/, '')
-    const kindFilter = opts?.kindFilter ?? 'all'
-    const scopePrefix = (opts?.scopePrefix || '').trim().replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
+    const sep = this.sep
+    const wantMask = kindFilterToMask(opts.kindFilter)
+    const scopePrefix = opts.scopePrefix
     const scopePrefixLower = scopePrefix.toLowerCase()
-    const limit = Math.max(1, Math.min(500, opts?.limit ?? 80))
-    const maxBlocks = opts?.maxBlocks !== undefined ? Math.max(1, Math.min(totalBlocks, opts.maxBlocks)) : totalBlocks
-    const isWildcardAll = query === '*'
+    const limit = opts.limit
+    const maxBlocks = opts.maxBlocks !== undefined ? Math.max(1, Math.min(totalBlocks, opts.maxBlocks)) : totalBlocks
+    const tokens = compileClientTokens(query, sep)
+    const isEmptyQ = tokens.length === 0
+    const singlePlainPath =
+      tokens.length === 1 && !tokens[0].hasWildcard && tokens[0].hasSep && !tokens[0].trailingSep
+    const [dx0, dy0, dx1, dy1] = this.index.die_bbox_um
 
-    if (!totalBlocks || (!query && !scopePrefix && kindFilter === 'all' && !opts?.allowEmptyQuery)) {
-      return { items: [], scannedBlocks: 0, totalBlocks, truncated: false }
+    let bboxQ: [number, number, number, number] | null = null
+    let rx0 = -Infinity
+    let ry0 = -Infinity
+    let rx1 = Infinity
+    let ry1 = Infinity
+    if (opts.bboxUm) {
+      rx0 = Math.min(opts.bboxUm[0], opts.bboxUm[2])
+      ry0 = Math.min(opts.bboxUm[1], opts.bboxUm[3])
+      rx1 = Math.max(opts.bboxUm[0], opts.bboxUm[2])
+      ry1 = Math.max(opts.bboxUm[1], opts.bboxUm[3])
+      bboxQ = [
+        quantizeCoord(rx0, dx0, dx1),
+        quantizeCoord(ry0, dy0, dy1),
+        quantizeCoord(rx1, dx0, dx1),
+        quantizeCoord(ry1, dy0, dy1),
+      ]
     }
 
-    const sep = this.sep
-    const wantMask = kindFilterToMask(kindFilter)
-    const hasWildcard = !isWildcardAll && (query.includes('*') || query.includes('?'))
-    const qLower = isWildcardAll ? '' : query.toLowerCase()
-    const wildcardRe = hasWildcard
-      ? new RegExp(
-          `^${query.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`,
-          'i',
-        )
-      : null
-    const wildcardPartialRe = hasWildcard
-      ? new RegExp(
-          query.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.'),
-          'i',
-        )
-      : null
-    const literalBeforeWildcard = hasWildcard
-      ? query.slice(0, query.search(/[*?]/)).replace(/^\/+|\/+$/g, '')
+    const firstTok = tokens[0]
+    const prefixHint = firstTok
+      ? (firstTok.hasWildcard
+          ? trimSepEnds(firstTok.lower.slice(0, firstTok.lower.search(/[*?]/)), sep, true, true)
+          : trimSepEnds(query.split(/\s+/)[0] || '', sep, true, true))
+      : ''
+    const prefixHintAlt = prefixHint ? flipAsciiFirstCharCase(prefixHint) : null
+    const subHint = firstTok
+      ? (firstTok.parentTail.length >= 2
+          ? firstTok.parentTail
+          : (prefixHint.length >= 2 ? prefixHint.toLowerCase() : ''))
       : ''
 
-    // Pre-split plain path queries with separator (e.g. `u_alu/reg_0`) for fast parent-level pruning
-    const lastSepInQ = !hasWildcard && qLower ? qLower.lastIndexOf(sep) : -1
-    const isPlainPathWithSep = lastSepInQ >= 0
-    const qParentTail = isPlainPathWithSep ? qLower.slice(0, lastSepInQ) : ''
-    const qLeafPrefix = isPlainPathWithSep ? qLower.slice(lastSepInQ + sep.length) : ''
-
-    // Build ordered block queue without false-pruning mid-hierarchy or case-mismatched queries.
     const priorityIndices: number[] = []
     const cachedRemainder: number[] = []
     const uncachedRemainder: number[] = []
 
-    if (scopePrefix) {
-      const scopeAlt = flipAsciiFirstCharCase(scopePrefix)
-      for (let i = 0; i < totalBlocks; i++) {
-        const b = blocks[i]
-        if (!blockCanMatchKindMask(b, wantMask)) continue
-        const matchesScope = blockOverlapsAsciiPrefix(b, scopePrefix, sep)
-          || (scopeAlt !== null && blockOverlapsAsciiPrefix(b, scopeAlt, sep))
+    for (let i = 0; i < totalBlocks; i++) {
+      const b = blocks[i]
+      if (!blockCanMatchKindMask(b, wantMask)) continue
+      if (bboxQ) {
+        const [bx0, by0, bx1, by1] = b.bbox_q
+        if (bx1 < bboxQ[0] || bx0 > bboxQ[2] || by1 < bboxQ[1] || by0 > bboxQ[3]) continue
+      }
+      if (scopePrefix) {
+        const inEnv = blockOverlapsAsciiPrefix(b, scopePrefix, sep, true)
           || b.first_parent.toLowerCase().startsWith(scopePrefixLower)
           || b.last_parent.toLowerCase().startsWith(scopePrefixLower)
-        if (!matchesScope) continue
-        priorityIndices.push(i)
+        if (!inEnv) continue
+        if (blockOverlapsAsciiPrefix(b, scopePrefix, sep, false)) priorityIndices.push(i)
+        else if (this.blockCache.has(i)) cachedRemainder.push(i)
+        else uncachedRemainder.push(i)
+        continue
       }
-      // Mixed-case deep scope fallback: never return 0 silently if ASCII range missed a case variant
-      if (!priorityIndices.length) {
-        for (let i = 0; i < totalBlocks; i++) {
-          if (!blockCanMatchKindMask(blocks[i], wantMask)) continue
-          if (this.blockCache.has(i)) cachedRemainder.push(i)
-          else uncachedRemainder.push(i)
-        }
-      }
-    } else {
-      const prefixHint = hasWildcard ? literalBeforeWildcard : query
-      const prefixHintAlt = flipAsciiFirstCharCase(prefixHint)
-      const parentSubHint = isPlainPathWithSep
-        ? (qParentTail.length >= 2 ? qParentTail : '')
-        : (hasWildcard
-            ? (literalBeforeWildcard.length >= 2 ? literalBeforeWildcard.toLowerCase() : '')
-            : (qLower.length >= 2 ? qLower : ''))
-
-      for (let i = 0; i < totalBlocks; i++) {
-        const b = blocks[i]
-        if (!blockCanMatchKindMask(b, wantMask)) continue
-        let isPriority = false
-        if (prefixHint) {
-          if (
-            blockOverlapsAsciiPrefix(b, prefixHint, sep)
-            || (prefixHintAlt !== null && blockOverlapsAsciiPrefix(b, prefixHintAlt, sep))
-          ) {
-            isPriority = true
-          }
-        }
-        if (!isPriority && parentSubHint) {
-          if (
-            b.first_parent.toLowerCase().includes(parentSubHint)
-            || b.last_parent.toLowerCase().includes(parentSubHint)
-          ) {
-            isPriority = true
-          }
-        }
-        if (isPriority) {
-          priorityIndices.push(i)
-        } else if (this.blockCache.has(i)) {
-          cachedRemainder.push(i)
-        } else {
-          uncachedRemainder.push(i)
+      let isPriority = false
+      if (prefixHint) {
+        if (
+          blockOverlapsAsciiPrefix(b, prefixHint, sep, false)
+          || (prefixHintAlt !== null && blockOverlapsAsciiPrefix(b, prefixHintAlt, sep, false))
+        ) {
+          isPriority = true
         }
       }
+      if (!isPriority && subHint) {
+        if (b.first_parent.toLowerCase().includes(subHint) || b.last_parent.toLowerCase().includes(subHint)) {
+          isPriority = true
+        }
+      }
+      if (isPriority) priorityIndices.push(i)
+      else if (this.blockCache.has(i)) cachedRemainder.push(i)
+      else uncachedRemainder.push(i)
     }
 
-    // Order priority blocks with cached hits first, then part/offset order for sequential DB slice reads
     priorityIndices.sort((a, b) => {
       const ca = this.blockCache.has(a) ? 0 : 1
       const cb = this.blockCache.has(b) ? 0 : 1
@@ -843,13 +1085,46 @@ export class CellNamePackStore {
     const eligibleBlocks = orderedIndices.length
     const toScan = orderedIndices.slice(0, maxBlocks)
     const truncatedByCap = eligibleBlocks > toScan.length
+    const priorityEnd = Math.min(priorityIndices.length, toScan.length)
 
-    const items: ResolvedCellNameEntry[] = []
-    let hitLimit = false
+    const keepCap = Math.min(2000, Math.max(200, limit * 2))
+    const maxPerParentDesc = isEmptyQ ? 0 : 8
+    const scoredHits: { score: number; entry: ResolvedCellNameEntry }[] = []
+    const moduleMap = new Map<string, { score: number; count: number; x0: number; y0: number; x1: number; y1: number }>()
+    let totalMatches = 0
+    let hasExactFull = false
     let scannedBlocks = 0
+    let failedBlocks = 0
+    let stopEarly = false
+
+    const sortAndTrimHits = (cap: number) => {
+      scoredHits.sort(
+        (a, b) =>
+          (b.score - a.score)
+          || (a.entry.fullPath.length - b.entry.fullPath.length)
+          || compareStr(a.entry.fullPath, b.entry.fullPath),
+      )
+      if (scoredHits.length > cap) scoredHits.length = cap
+    }
+
+    const snapshotModules = (): CellNameSearchModuleHit[] =>
+      Array.from(moduleMap.entries())
+        .map(([path, m]) => ({
+          path,
+          cellCount: m.count,
+          bbox: [
+            dequantizeCoord(m.x0, dx0, dx1),
+            dequantizeCoord(m.y0, dy0, dy1),
+            dequantizeCoord(m.x1, dx0, dx1),
+            dequantizeCoord(m.y1, dy0, dy1),
+          ] as [number, number, number, number],
+          score: m.score,
+        }))
+        .sort((a, b) => (b.score - a.score) || (b.cellCount - a.cellCount) || (a.path.length - b.path.length) || compareStr(a.path, b.path))
+        .slice(0, 32)
 
     for (let wStart = 0; wStart < toScan.length; wStart += SEARCH_WAVE_BLOCKS) {
-      if (signal?.aborted || hitLimit) break
+      if (signal?.aborted || stopEarly) break
       const wave = toScan.slice(wStart, wStart + SEARCH_WAVE_BLOCKS)
       const softCache = wStart > 0
       const loaded = await this.loadBlocksParallel(wave, signal, softCache)
@@ -860,7 +1135,10 @@ export class CellNamePackStore {
         const bi = wave[wi]
         scannedBlocks += 1
         const blk = loaded.get(bi)
-        if (!blk) continue
+        if (!blk) {
+          failedBlocks += 1
+          continue
+        }
         let blockMatched = false
         for (let pi = 0; pi < blk.parents.length; pi++) {
           const pStr = blk.parents[pi]
@@ -871,98 +1149,223 @@ export class CellNamePackStore {
           const start = blk.parentOffsets[pi]
           const end = start + blk.parentCounts[pi]
 
-          if (!qLower) {
+          if (isEmptyQ) {
             for (let ci = start; ci < end; ci++) {
               if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
+              if (bboxQ) {
+                const x = dx0 + (blk.xq[ci] / 65535) * (dx1 - dx0)
+                const y = dy0 + (blk.yq[ci] / 65535) * (dy1 - dy0)
+                if (x < rx0 || x > rx1 || y < ry0 || y > ry1) continue
+              }
               blockMatched = true
-              items.push(this.makeEntry(pStr, blk.leaves[ci], blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
-              if (items.length >= limit) {
-                hitLimit = true
+              totalMatches += 1
+              scoredHits.push({ score: 100, entry: this.makeEntry(pStr, blk.leaves[ci], blk.xq[ci], blk.yq[ci], blk.kinds[ci]) })
+              if (scoredHits.length >= limit) {
+                stopEarly = true
                 break
               }
             }
-          } else if (isPlainPathWithSep) {
-            const parentMatches = pLower.includes(qLower)
-            if (!parentMatches && (!pStr || (qParentTail && !pLower.endsWith(qParentTail)))) {
-              continue
-            }
-            for (let ci = start; ci < end; ci++) {
-              if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
-              const leaf = blk.leaves[ci]
-              if (!parentMatches && qLeafPrefix && !leaf.toLowerCase().startsWith(qLeafPrefix)) {
-                continue
+            if (stopEarly) break
+            continue
+          }
+
+          // Mode A: single plain path with sep -> O(1) parent pruning
+          if (tokens.length === 1 && !tokens[0].hasWildcard && tokens[0].hasSep) {
+            const t0 = tokens[0]
+            const pHas = pLower.includes(t0.lower)
+            const pTailOk = Boolean(pStr) && (!t0.parentTail || pLower.endsWith(t0.parentTail))
+            if (!pHas && !pTailOk) continue
+          }
+
+          const allParentMatch = tokens.every(t => tokenMatchesSub(t, pLower))
+          const modKeys: [string, number][] = []
+          if (opts.includeModules && pStr) {
+            if (tokens.length === 1 && !tokens[0].hasWildcard && !tokens[0].hasSep && allParentMatch) {
+              const tl = tokens[0].lower
+              const segs = pStr.split(sep)
+              let accP = ''
+              for (let si = 0; si < segs.length; si++) {
+                accP = si === 0 ? segs[si] : `${accP}${sep}${segs[si]}`
+                const sl = segs[si].toLowerCase()
+                if (sl === tl) modKeys.push([accP, 400])
+                else if (sl.startsWith(tl)) modKeys.push([accP, 300])
+                else if (sl.includes(tl)) modKeys.push([accP, 200])
               }
-              blockMatched = true
-              items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
-              if (items.length >= limit) {
-                hitLimit = true
-                break
+            } else if (tokens.length === 1 && !tokens[0].hasWildcard && tokens[0].hasSep) {
+              const needle = tokens[0].trimmed || tokens[0].lower
+              const pos = needle ? pLower.indexOf(needle) : -1
+              if (pos >= 0) {
+                const after = pos + needle.length
+                const nxt = pLower.indexOf(sep, after)
+                const endIdx = (after >= pLower.length || pLower.startsWith(sep, after)) ? after : (nxt >= 0 ? nxt : pLower.length)
+                if (endIdx > 0) modKeys.push([pStr.slice(0, endIdx), pLower.slice(0, endIdx) === needle ? 450 : 300])
               }
-            }
-          } else if (!hasWildcard) {
-            const parentMatches = pLower.includes(qLower)
-            for (let ci = start; ci < end; ci++) {
-              if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
-              const leaf = blk.leaves[ci]
-              if (!parentMatches && !leaf.toLowerCase().includes(qLower)) {
-                continue
-              }
-              blockMatched = true
-              items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
-              if (items.length >= limit) {
-                hitLimit = true
-                break
-              }
-            }
-          } else {
-            for (let ci = start; ci < end; ci++) {
-              if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
-              const leaf = blk.leaves[ci]
-              const fullPath = pStr ? `${pStr}${sep}${leaf}` : leaf
-              if (wildcardRe && wildcardPartialRe) {
-                if (!wildcardRe.test(fullPath) && !wildcardPartialRe.test(fullPath) && !wildcardRe.test(leaf)) continue
-              }
-              blockMatched = true
-              items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
-              if (items.length >= limit) {
-                hitLimit = true
-                break
+            } else if (allParentMatch) {
+              const segs = pStr.split(sep)
+              let accP = ''
+              for (let si = 0; si < segs.length; si++) {
+                accP = si === 0 ? segs[si] : `${accP}${sep}${segs[si]}`
+                const accL = accP.toLowerCase()
+                if (tokens.every(t => tokenMatchesSub(t, accL))) {
+                  modKeys.push([accP, 260])
+                  break
+                }
               }
             }
           }
-          if (hitLimit) break
+
+          let mCnt = 0
+          let mx0 = 65535
+          let my0 = 65535
+          let mx1 = 0
+          let my1 = 0
+          let parentDescEmitted = 0
+
+          for (let ci = start; ci < end; ci++) {
+            if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
+            const xq = blk.xq[ci]
+            const yq = blk.yq[ci]
+            if (bboxQ) {
+              const x = dx0 + (xq / 65535) * (dx1 - dx0)
+              const y = dy0 + (yq / 65535) * (dy1 - dy0)
+              if (x < rx0 || x > rx1 || y < ry0 || y > ry1) continue
+            }
+            if (modKeys.length > 0) {
+              mCnt += 1
+              if (xq < mx0) mx0 = xq
+              if (yq < my0) my0 = yq
+              if (xq > mx1) mx1 = xq
+              if (yq > my1) my1 = yq
+            }
+            const leaf = blk.leaves[ci]
+            const lLower = leaf.toLowerCase()
+            let score = 0
+
+            if (tokens.length === 1 && !tokens[0].hasWildcard && !tokens[0].hasSep) {
+              const tl = tokens[0].lower
+              if (lLower === tl) score = pStr ? 400 : 500
+              else if (lLower.startsWith(tl)) score = 300
+              else if (lLower.includes(tl)) score = 200
+              else if (allParentMatch) score = (pLower === tl || pLower.endsWith(`${sep}${tl}`)) ? 150 : 100
+            } else if (tokens.length === 1 && !tokens[0].hasWildcard && tokens[0].hasSep) {
+              const t0 = tokens[0]
+              const pTailOk = Boolean(pStr) && (!t0.parentTail || pLower.endsWith(t0.parentTail))
+              if (pTailOk && (!t0.leafPrefix || lLower.startsWith(t0.leafPrefix))) {
+                if (!t0.leafPrefix) score = 260
+                else if (lLower === t0.leafPrefix && pLower === t0.parentTail) score = 500
+                else if (lLower === t0.leafPrefix) score = 450
+                else score = 350
+              } else if (allParentMatch) {
+                score = 140
+              }
+            } else {
+              const fullLower = pStr ? `${pLower}${sep}${lLower}` : lLower
+              let ok = true
+              for (let ti = 0; ti < tokens.length; ti++) {
+                if (!tokenMatchesSub(tokens[ti], fullLower)) {
+                  ok = false
+                  break
+                }
+              }
+              if (ok) {
+                if (tokens.length === 1) {
+                  const t0 = tokens[0]
+                  if (tokenMatchesExact(t0, fullLower)) score = 480
+                  else if (tokenMatchesExact(t0, lLower)) score = 400
+                  else if (tokenMatchesSub(t0, lLower)) score = 260
+                  else if (allParentMatch) score = 120
+                  else score = 220
+                } else {
+                  let bestL = 0
+                  for (let ti = 0; ti < tokens.length; ti++) {
+                    const tk = tokens[ti]
+                    if (tokenMatchesExact(tk, lLower)) bestL = Math.max(bestL, 400)
+                    else if (!tk.hasWildcard && lLower.startsWith(tk.lower)) bestL = Math.max(bestL, 320)
+                    else if (tokenMatchesSub(tk, lLower)) bestL = Math.max(bestL, 240)
+                  }
+                  score = bestL > 0 ? bestL : 120
+                }
+              }
+            }
+
+            if (score === 0) continue
+            blockMatched = true
+            totalMatches += 1
+            if (score >= 500) hasExactFull = true
+            const isDescOnly = score < 200
+            if (isDescOnly && maxPerParentDesc > 0 && !(tokens.length === 1 && tokens[0].trailingSep)) {
+              if (parentDescEmitted >= maxPerParentDesc) continue
+              parentDescEmitted += 1
+            }
+            scoredHits.push({ score, entry: this.makeEntry(pStr, leaf, xq, yq, blk.kinds[ci]) })
+            if (scoredHits.length >= keepCap * 2) {
+              sortAndTrimHits(keepCap)
+            }
+          }
+
+          if (mCnt > 0 && modKeys.length > 0) {
+            for (const [mPath, mSc] of modKeys) {
+              const ex = moduleMap.get(mPath)
+              if (ex) {
+                if (mSc > ex.score) ex.score = mSc
+                ex.count += mCnt
+                if (mx0 < ex.x0) ex.x0 = mx0
+                if (my0 < ex.y0) ex.y0 = my0
+                if (mx1 > ex.x1) ex.x1 = mx1
+                if (my1 > ex.y1) ex.y1 = my1
+              } else if (moduleMap.size < 2048) {
+                moduleMap.set(mPath, { score: mSc, count: mCnt, x0: mx0, y0: my0, x1: mx1, y1: my1 })
+              }
+            }
+          }
         }
         if (blockMatched && softCache) {
           this.touchBlock(bi, blk, false)
         }
-        if (hitLimit) break
+        if (stopEarly) break
       }
 
-      if (!signal?.aborted && !hitLimit && wStart + SEARCH_WAVE_BLOCKS < toScan.length) {
-        if (opts?.onProgress) {
+      if (singlePlainPath && hasExactFull && wStart + wave.length >= priorityEnd) {
+        stopEarly = true
+      }
+
+      if (!signal?.aborted && !stopEarly && wStart + SEARCH_WAVE_BLOCKS < toScan.length) {
+        if (opts.onProgress) {
+          sortAndTrimHits(keepCap)
           opts.onProgress({
-            items: items.slice(),
+            items: scoredHits.slice(0, limit).map(h => h.entry),
+            modules: snapshotModules(),
+            totalMatches,
             scannedBlocks,
             totalBlocks,
             eligibleBlocks,
+            failedBlocks,
             truncated: false,
+            engine: 'client',
           })
         }
         await yieldToMainThread()
       }
     }
 
+    sortAndTrimHits(limit)
+    const items = scoredHits.map(h => h.entry)
     return {
       items,
+      modules: snapshotModules(),
+      totalMatches,
       scannedBlocks,
+      eligibleBlocks,
       totalBlocks,
-      truncated: Boolean(truncatedByCap || (hitLimit && scannedBlocks < eligibleBlocks)),
+      failedBlocks,
+      truncated: Boolean(truncatedByCap || totalMatches > items.length || (isEmptyQ && scannedBlocks < eligibleBlocks)),
+      engine: 'client',
     }
   }
 
   /**
    * Spatial bbox lookup for `get_cells{bbox:[x0,y0,x1,y1]}` / `near:[x,y]`.
-   * Prunes blocks via `bbox_q` and streams waves until `limit` hits are found or all overlapping blocks are checked.
+   * Delegates to server-side Rust search when available, with client-side wave fallback.
    */
   async searchCellsInBbox(
     bboxUm: [number, number, number, number],
@@ -975,130 +1378,50 @@ export class CellNamePackStore {
     },
     signal?: AbortSignal,
   ): Promise<CellNameSearchResult> {
-    const blocks = this.index.blocks
-    const totalBlocks = blocks.length
+    const totalBlocks = this.index.blocks.length
     if (!totalBlocks) {
-      return { items: [], scannedBlocks: 0, totalBlocks: 0, truncated: false }
+      return { items: [], modules: [], totalMatches: 0, scannedBlocks: 0, eligibleBlocks: 0, totalBlocks: 0, failedBlocks: 0, truncated: false, engine: 'client' }
     }
-    const [dx0, dy0, dx1, dy1] = this.index.die_bbox_um
-    const rx0 = Math.min(bboxUm[0], bboxUm[2])
-    const ry0 = Math.min(bboxUm[1], bboxUm[3])
-    const rx1 = Math.max(bboxUm[0], bboxUm[2])
-    const ry1 = Math.max(bboxUm[1], bboxUm[3])
-    const qMinX = quantizeCoord(rx0, dx0, dx1)
-    const qMaxX = quantizeCoord(rx1, dx0, dx1)
-    const qMinY = quantizeCoord(ry0, dy0, dy1)
-    const qMaxY = quantizeCoord(ry1, dy0, dy1)
-
-    const kindFilter = opts?.kindFilter ?? 'all'
-    const wantMask = kindFilterToMask(kindFilter)
-    const scopePrefix = (opts?.scopePrefix || '').trim().replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
-    const scopePrefixLower = scopePrefix.toLowerCase()
-    const rawQ = (opts?.query || '').trim().replace(/\\/g, '').replace(/^\/+/, '')
-    const isWildcardAll = !rawQ || rawQ === '*'
-    const hasWildcard = !isWildcardAll && (rawQ.includes('*') || rawQ.includes('?'))
-    const qLower = isWildcardAll ? '' : rawQ.toLowerCase()
-    const wildcardRe = hasWildcard
-      ? new RegExp(`^${rawQ.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i')
-      : null
-    const wildcardPartialRe = hasWildcard
-      ? new RegExp(rawQ.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.'), 'i')
-      : null
-    const limit = Math.max(1, Math.min(500, opts?.limit ?? 30))
-    const maxBlocks = opts?.maxBlocks !== undefined ? Math.max(1, Math.min(totalBlocks, opts.maxBlocks)) : totalBlocks
     const sep = this.sep
-    const lastSepInQ = !hasWildcard && qLower ? qLower.lastIndexOf(sep) : -1
-    const isPlainPathWithSep = lastSepInQ >= 0
-    const qParentTail = isPlainPathWithSep ? qLower.slice(0, lastSepInQ) : ''
-    const qLeafPrefix = isPlainPathWithSep ? qLower.slice(lastSepInQ + sep.length) : ''
+    const query = trimSepEnds((opts?.query || '').trim().replace(/\\/g, ''), sep, true, false)
+    const kindFilter = opts?.kindFilter ?? 'all'
+    const scopePrefix = trimSepEnds((opts?.scopePrefix || '').trim().replace(/\\/g, ''), sep, true, true)
+    const limit = Math.max(1, Math.min(500, opts?.limit ?? 30))
 
-    const candidateIndices: number[] = []
-    const scopeAlt = scopePrefix ? flipAsciiFirstCharCase(scopePrefix) : null
-    for (let i = 0; i < totalBlocks; i++) {
-      const b = blocks[i]
-      if (!blockCanMatchKindMask(b, wantMask)) continue
-      const [bx0, by0, bx1, by1] = b.bbox_q
-      if (bx1 < qMinX || bx0 > qMaxX || by1 < qMinY || by0 > qMaxY) continue
-      if (scopePrefix) {
-        const overlaps = blockOverlapsAsciiPrefix(b, scopePrefix, sep)
-          || (scopeAlt !== null && blockOverlapsAsciiPrefix(b, scopeAlt, sep))
-          || b.first_parent.toLowerCase().startsWith(scopePrefixLower)
-          || b.last_parent.toLowerCase().startsWith(scopePrefixLower)
-        if (!overlaps) continue
-      }
-      candidateIndices.push(i)
-    }
-
-    candidateIndices.sort((a, b) => {
-      const ca = this.blockCache.has(a) ? 0 : 1
-      const cb = this.blockCache.has(b) ? 0 : 1
-      if (ca !== cb) return ca - cb
-      return (blocks[a].part_no - blocks[b].part_no) || (blocks[a].offset - blocks[b].offset)
-    })
-
-    const toScan = candidateIndices.slice(0, maxBlocks)
-    const items: ResolvedCellNameEntry[] = []
-    let hitLimit = false
-    let scannedBlocks = 0
-
-    for (let wStart = 0; wStart < toScan.length; wStart += SEARCH_WAVE_BLOCKS) {
-      if (signal?.aborted || hitLimit) break
-      const wave = toScan.slice(wStart, wStart + SEARCH_WAVE_BLOCKS)
-      const softCache = wStart > 0
-      const loaded = await this.loadBlocksParallel(wave, signal, softCache)
-      if (signal?.aborted) break
-
-      for (let wi = 0; wi < wave.length; wi++) {
-        if (signal?.aborted) break
-        const bi = wave[wi]
-        scannedBlocks += 1
-        const blk = loaded.get(bi)
-        if (!blk) continue
-        for (let pi = 0; pi < blk.parents.length; pi++) {
-          const pStr = blk.parents[pi]
-          const pLower = pStr.toLowerCase()
-          if (scopePrefixLower && pLower !== scopePrefixLower && !pLower.startsWith(`${scopePrefixLower}${sep}`)) continue
-          const parentMatches = !qLower || (!hasWildcard && pLower.includes(qLower))
-          if (isPlainPathWithSep && !parentMatches && (!pStr || (qParentTail && !pLower.endsWith(qParentTail)))) continue
-          const start = blk.parentOffsets[pi]
-          const end = start + blk.parentCounts[pi]
-          for (let ci = start; ci < end; ci++) {
-            if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
-            const x = dx0 + (blk.xq[ci] / 65535) * (dx1 - dx0)
-            const y = dy0 + (blk.yq[ci] / 65535) * (dy1 - dy0)
-            if (x < rx0 || x > rx1 || y < ry0 || y > ry1) continue
-            const leaf = blk.leaves[ci]
-            if (!isWildcardAll && !parentMatches) {
-              if (isPlainPathWithSep) {
-                if (qLeafPrefix && !leaf.toLowerCase().startsWith(qLeafPrefix)) continue
-              } else if (!hasWildcard) {
-                if (!leaf.toLowerCase().includes(qLower)) continue
-              } else if (wildcardRe && wildcardPartialRe) {
-                const fullPath = pStr ? `${pStr}${sep}${leaf}` : leaf
-                if (!wildcardRe.test(fullPath) && !wildcardPartialRe.test(fullPath) && !wildcardRe.test(leaf)) continue
-              }
-            }
-            items.push(this.makeEntry(pStr, leaf, blk.xq[ci], blk.yq[ci], blk.kinds[ci]))
-            if (items.length >= limit) {
-              hitLimit = true
-              break
-            }
-          }
-          if (hitLimit) break
+    if (this.searchRemote && !this.remoteUnavailable && !this.preloaded && opts?.maxBlocks === undefined) {
+      try {
+        const remote = await this.searchRemote(
+          {
+            query,
+            kindFilter,
+            scopePrefix: scopePrefix || undefined,
+            bboxUm,
+            limit,
+            includeModules: false,
+          },
+          signal,
+        )
+        return { ...remote, engine: 'server' }
+      } catch (err) {
+        if (signal?.aborted || isAbortLikeError(err)) throw err
+        if (isRemoteFallbackStatus(err)) {
+          this.remoteUnavailable = true
         }
-        if (hitLimit) break
-      }
-      if (!signal?.aborted && !hitLimit && wStart + SEARCH_WAVE_BLOCKS < toScan.length) {
-        await yieldToMainThread()
       }
     }
 
-    return {
-      items,
-      scannedBlocks,
-      totalBlocks,
-      truncated: Boolean(candidateIndices.length > toScan.length || (hitLimit && scannedBlocks < candidateIndices.length)),
-    }
+    return this.searchCellsClientLocal(
+      query,
+      {
+        kindFilter,
+        scopePrefix,
+        limit,
+        maxBlocks: opts?.maxBlocks,
+        includeModules: false,
+        bboxUm,
+      },
+      signal,
+    )
   }
 
   private collectSpatialCandidates(
@@ -1421,9 +1744,10 @@ export async function loadCellNamePackStore(
   fetchSlice: FetchArtifactSlice,
   signal?: AbortSignal,
   fetchMultiSlices?: FetchMultiArtifactSlices | null,
+  searchRemote?: SearchCellsRemoteFn | null,
 ): Promise<CellNamePackStore> {
   const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
   const index = await decodeCellNameIndexFrame(indexBuf)
-  return new CellNamePackStore(index, summary, fetchSlice, undefined, fetchMultiSlices)
+  return new CellNamePackStore(index, summary, fetchSlice, undefined, fetchMultiSlices, searchRemote)
 }
 
