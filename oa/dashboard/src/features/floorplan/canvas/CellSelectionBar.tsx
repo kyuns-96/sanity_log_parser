@@ -37,6 +37,8 @@ export interface CellSelectionBarProps {
   moduleLayers: readonly ModuleLayer[]
   selectedModules: readonly string[]
   onSelectModules: (next: string[]) => void
+  onClickModule?: (path: string, additive: boolean) => void
+  onSelectModulesDistinct?: (paths: string[]) => void
   selectedMacros: readonly string[]
   cellHoverZoomReady: boolean
   cellSelectMode: boolean
@@ -143,6 +145,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
   moduleLayers,
   selectedModules,
   onSelectModules,
+  onClickModule,
+  onSelectModulesDistinct,
   selectedMacros,
   cellHoverZoomReady,
   cellSelectMode,
@@ -459,6 +463,10 @@ export const CellSelectionBar = memo(function CellSelectionBar({
   const expanded = selCount > 0 || cellSelectMode
 
   const toggleModuleInSelection = (path: string, additive: boolean) => {
+    if (onClickModule) {
+      onClickModule(path, additive)
+      return
+    }
     if (additive) {
       if (selectedModSet.has(path)) {
         onSelectModules(selectedModules.filter(p => p !== path))
@@ -516,7 +524,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <button
             type="button"
             className="fp-mod-picker-btn"
-            title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${formatCompactArea(t.subtreeAreaUm2)}) — 클릭: 선택 · Ctrl+클릭: 다중 선택`}
+            title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${formatCompactArea(t.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제`}
             onClick={e => toggleModuleInSelection(t.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
           >
             <span className="fp-mod-picker-name">{t.node.name}</span>
@@ -668,8 +676,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                         <button
                           type="button"
                           className="fp-cell-mod-crumb-btn"
-                          title={`모듈 "${ancPath}" 전체를 선택해 색칠하기`}
-                          onClick={() => onSelectModules([ancPath])}
+                          title={`모듈 "${ancPath}" 전체를 즉시 색칠·라벨 표시하기`}
+                          onClick={() => (onClickModule ? onClickModule(ancPath, false) : onSelectModules([ancPath]))}
                         >
                           {seg}
                         </button>
@@ -907,9 +915,13 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                   <button
                     type="button"
                     className="fp-cell-bar-btn"
-                    onClick={() => onSelectModules(matchedPickerModules.slice(0, 64).map(m => m.path))}
+                    onClick={() => {
+                      const paths = matchedPickerModules.slice(0, 64).map(m => m.path)
+                      if (onSelectModulesDistinct) onSelectModulesDistinct(paths)
+                      else onSelectModules(paths)
+                    }}
                   >
-                    일치 {Math.min(64, matchedPickerModules.length)}개 선택
+                    일치 {Math.min(64, matchedPickerModules.length)}개 색칠
                   </button>
                 )}
               </>
@@ -919,10 +931,13 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                   <button
                     type="button"
                     className="fp-cell-bar-btn"
-                    title="최상위 모듈을 모두 선택합니다 (위 바에서 '각각' 또는 원하는 색상을 눌러 칠할 수 있습니다)"
-                    onClick={() => onSelectModules(topLevelModulePaths)}
+                    title="최상위 모듈을 서로 다른 고대비 색상과 라벨로 한꺼번에 표시합니다"
+                    onClick={() => {
+                      if (onSelectModulesDistinct) onSelectModulesDistinct(topLevelModulePaths)
+                      else onSelectModules(topLevelModulePaths)
+                    }}
                   >
-                    최상위 {topLevelModulePaths.length}개 모두 선택
+                    최상위 {topLevelModulePaths.length}개 모두 색칠
                   </button>
                 )}
               </>

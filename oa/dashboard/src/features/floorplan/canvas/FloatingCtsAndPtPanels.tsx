@@ -1,4 +1,4 @@
-import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from 'react'
+import { memo, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -112,7 +112,7 @@ export interface FloatingCtsAndPtPanelsProps {
   handleLegendInteracting: (active: boolean) => void
 }
 
-export function FloatingCtsAndPtPanels({
+export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
   stageSize,
   stageRef,
   marqueeRef,
@@ -942,4 +942,4 @@ export function FloatingCtsAndPtPanels({
         ) : null)}
     </>
   )
-}
+})

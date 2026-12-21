@@ -1,4 +1,4 @@
-import { type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { memo, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu, Popover } from 'radix-ui'
 import { BoxSelect, Camera, Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
 import { type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
@@ -172,7 +172,7 @@ export interface FloorplanCanvasHeaderProps {
   hasViewerTabbar: boolean
 }
 
-export function FloorplanCanvasHeader({
+export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
   isOffscreenCapture,
   viewerTabs,
   tabDragState,
@@ -1090,4 +1090,4 @@ export function FloorplanCanvasHeader({
       )}
     </>
   )
-}
+})

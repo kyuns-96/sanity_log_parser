@@ -240,6 +240,8 @@ export interface FloorplanStageOverlaysProps {
   rulerDraft: { x1: number; y1: number; x2: number; y2: number; manhattan?: "hv" | "vh"; clickMode: boolean; } | null
   selectedModules: string[]
   onSelectModules: (next: string[]) => void
+  onClickModule?: (path: string, additive: boolean) => void
+  onSelectModulesDistinct?: (paths: string[]) => void
   selectedMacros: string[]
   cellHoverZoomReady: boolean
   setCellSelectMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -613,6 +615,8 @@ export function FloorplanStageOverlays({
   rulerDraft,
   selectedModules,
   onSelectModules,
+  onClickModule,
+  onSelectModulesDistinct,
   selectedMacros,
   cellHoverZoomReady,
   setCellSelectMode,
@@ -1436,6 +1440,8 @@ export function FloorplanStageOverlays({
             moduleLayers={moduleLayers}
             selectedModules={selectedModules}
             onSelectModules={onSelectModules}
+            onClickModule={onClickModule}
+            onSelectModulesDistinct={onSelectModulesDistinct}
             selectedMacros={selectedMacros}
             cellHoverZoomReady={cellHoverZoomReady}
             cellSelectMode={cellSelectMode}
