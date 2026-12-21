@@ -854,7 +854,7 @@ export function FloorplanStageOverlays({
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
 
-        {!glHibernated && (paintedCells.size > 0 || selectedCells.size > 0 || Boolean(highlightedCell)) && (
+        {!glHibernated && cellPackStore && (
           <canvas
             key={`cell-paint-${glCanvasEpoch}`}
             ref={cellPaintCanvasRef}

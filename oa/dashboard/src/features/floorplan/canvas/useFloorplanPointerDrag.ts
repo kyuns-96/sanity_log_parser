@@ -500,9 +500,8 @@ export function useFloorplanPointerDrag({
     const enclose = clientX >= drag.startX
 
     if (
-      (drag.target === 'cells' || drag.target === 'auto')
+      (drag.target === 'cells' || (drag.target === 'auto' && cellHoverZoomReady))
       && cellPackStore
-      && cellHoverZoomReady
       && cellHoverLayers.nodeIdSets.length > 0
       && !ctsActive
       && !boundDrawMode
@@ -814,18 +813,18 @@ export function useFloorplanPointerDrag({
       onAddPinAt(Number(ux.toFixed(1)), Number(uy.toFixed(1)))
       return
     }
-    const canCellMultiSelect =
+    const canExplicitCellMultiSelect =
       tool === 'inspect'
-      && cellHoverZoomReady
       && Boolean(cellPackStore)
       && cellHoverLayers.nodeIdSets.length > 0
       && !ctsActive
       && !boundDrawMode
+    const canCellMultiSelect = canExplicitCellMultiSelect && cellHoverZoomReady
     if (tool === 'sandbox') {
       setCanvasDrag({ kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false, target: 'macros' })
       return
     }
-    if (canCellMultiSelect && cellSelectMode) {
+    if (canExplicitCellMultiSelect && cellSelectMode) {
       stopArrowPan()
       setCanvasDrag({ kind: 'marquee', startX: e.clientX, startY: e.clientY, additive: e.shiftKey || e.ctrlKey || e.metaKey, moved: false, target: 'cells' })
       return
@@ -873,7 +872,7 @@ export function useFloorplanPointerDrag({
       })
       return
     }
-    if (boundDrawMode || blockageDrawKind || tool === 'pin' || tool === 'ruler' || tool === 'util' || tool === 'capture' || e.button !== 0 || spaceRef.current) return
+    if (boundDrawMode || blockageDrawKind || cellSelectMode || tool === 'pin' || tool === 'ruler' || tool === 'util' || tool === 'capture' || e.button !== 0 || spaceRef.current) return
     e.stopPropagation()
     if (selectedBlockageId) setSelectedBlockageId(null)
     stopArrowPan()
@@ -1448,7 +1447,7 @@ export function useFloorplanPointerDrag({
       box.style.transform = `translate(${left}px, ${top}px)`
       box.style.width = `${Math.abs(e.clientX - drag.startX)}px`
       box.style.height = `${Math.abs(e.clientY - drag.startY)}px`
-      if (drag.target !== 'macros' && cellPackStore && cellHoverZoomReady && cellHoverLayers.nodeIdSets.length > 0 && !ctsActive && !boundDrawMode) {
+      if ((drag.target === 'cells' || (drag.target === 'auto' && cellHoverZoomReady)) && cellPackStore && cellHoverLayers.nodeIdSets.length > 0 && !ctsActive && !boundDrawMode) {
         box.dataset.mode = enclose ? 'cell-enclose' : 'cell-touch'
         box.dataset.labelPos = top < 26 ? 'inside' : 'above'
         const runCount = (endX: number, endY: number, isEnclose: boolean) => {
@@ -1460,13 +1459,15 @@ export function useFloorplanPointerDrag({
             Math.min(ay, by),
             Math.max(ax, bx),
             Math.max(ay, by),
-            { nodeIdLayers: cellHoverLayers.nodeIdSets, kindMask: cellKindMask, enclose: isEnclose },
+            { nodeIdLayers: cellHoverLayers.nodeIdSets, kindMask: cellKindMask, enclose: isEnclose, maxCount: MAX_MULTI_SELECT_CELLS + 1 },
           )
-          if (missingChunks.length > 0) {
+          const capped = count > MAX_MULTI_SELECT_CELLS
+          const displayCount = capped ? `${MAX_MULTI_SELECT_CELLS.toLocaleString()}+` : count.toLocaleString()
+          if (missingChunks.length > 0 && !capped) {
             cellPackStore.ensureVisibleChunks(missingChunks, scheduleCellPackRev)
-            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${count.toLocaleString()}+ cells (타일 로딩 중)`
+            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${displayCount}+ cells (로딩 중)`
           } else {
-            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${count.toLocaleString()} cells`
+            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${displayCount} cells`
           }
         }
         const now = performance.now()
@@ -1737,9 +1738,8 @@ export function useFloorplanPointerDrag({
         mouseDownCellRef.current = null
         finishMarquee(drag, clientX, clientY)
       } else if (
-        (drag.target === 'cells' || drag.target === 'auto')
+        (drag.target === 'cells' || (drag.target === 'auto' && cellHoverZoomReady))
         && cellPackStore
-        && cellHoverZoomReady
         && cellHoverLayers.nodeIdSets.length > 0
         && clientX !== undefined
         && clientY !== undefined

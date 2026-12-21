@@ -51,14 +51,24 @@ export function useFloorplanGlLifecycle({
   const disposeRef = useRef(disposeAllGlRenderers)
   disposeRef.current = disposeAllGlRenderers
   const hadEffectCleanupRef = useRef(false)
+  const intentionalDisposeRef = useRef(false)
   const lastActivityTsRef = useRef(Date.now())
+
+  const runDisposeSafely = useCallback(() => {
+    intentionalDisposeRef.current = true
+    try {
+      disposeRef.current()
+    } finally {
+      setTimeout(() => { intentionalDisposeRef.current = false }, 0)
+    }
+  }, [])
 
   const enterHibernation = useCallback(() => {
     if (isOffscreenCapture || hibernatedRef.current) return
     hibernatedRef.current = true
-    disposeRef.current()
+    runDisposeSafely()
     setGlHibernated(true)
-  }, [isOffscreenCapture])
+  }, [isOffscreenCapture, runDisposeSafely])
 
   const wakeFromHibernation = useCallback(() => {
     lastActivityTsRef.current = Date.now()
@@ -67,16 +77,16 @@ export function useFloorplanGlLifecycle({
       return
     }
     hibernatedRef.current = false
-    disposeRef.current()
+    runDisposeSafely()
     setGlCanvasEpoch(prev => prev + 1)
     setGlHibernated(false)
-  }, [isOffscreenCapture])
+  }, [isOffscreenCapture, runDisposeSafely])
 
   const wakeGlIfHibernated = useCallback(async () => {
     lastActivityTsRef.current = Date.now()
     if (!hibernatedRef.current) return
     hibernatedRef.current = false
-    disposeRef.current()
+    runDisposeSafely()
     setGlCanvasEpoch(prev => prev + 1)
     setGlHibernated(false)
     await new Promise<void>(resolve => {
@@ -86,20 +96,20 @@ export function useFloorplanGlLifecycle({
         setTimeout(resolve, 16)
       }
     })
-  }, [])
+  }, [runDisposeSafely])
 
   // Unmount / React <Activity mode="hidden"> cleanup & remount epoch bump
   useEffect(() => {
     if (hadEffectCleanupRef.current) {
       hadEffectCleanupRef.current = false
-      disposeRef.current()
+      runDisposeSafely()
       setGlCanvasEpoch(prev => prev + 1)
     }
     return () => {
       hadEffectCleanupRef.current = true
-      disposeRef.current()
+      runDisposeSafely()
     }
-  }, [])
+  }, [runDisposeSafely])
 
   // Visibility, unattended-desktop idle timer, and browser shutdown/unload GPU release
   useEffect(() => {
@@ -215,7 +225,7 @@ export function useFloorplanGlLifecycle({
           enterHibernation()
           return
         }
-        disposeRef.current()
+        runDisposeSafely()
         setGlCanvasEpoch(prev => prev + 1)
       }, delayMs)
     }
@@ -232,7 +242,7 @@ export function useFloorplanGlLifecycle({
     }
 
     const onContextLost = (event: Event) => {
-      if (!isActiveCanvas(event.currentTarget)) return
+      if (intentionalDisposeRef.current || !isActiveCanvas(event.currentTarget)) return
       event.preventDefault()
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !isOffscreenCapture) {
         enterHibernation()
@@ -271,7 +281,7 @@ export function useFloorplanGlLifecycle({
       attached.clear()
       contextHandlersRef.current = null
     }
-  }, [glHibernated, glCanvasEpoch, hasCellPack, isOffscreenCapture, enterHibernation, cellGlCanvasRef, cellPaintCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef])
+  }, [glHibernated, glCanvasEpoch, hasCellPack, isOffscreenCapture, enterHibernation, runDisposeSafely, cellGlCanvasRef, cellPaintCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef])
 
   // Keep context-loss listeners synced when conditional overlay canvases mount or unmount.
   useEffect(() => {

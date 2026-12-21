@@ -298,8 +298,14 @@ export class PartBodyCache {
     }
     this.onPendingChange?.()
 
-    const decodeBatch = async (metas: readonly TMeta[], slices: readonly Uint8Array[]): Promise<boolean> => {
+    const decodeBatch = async (
+      metas: readonly TMeta[],
+      slices: readonly Uint8Array[],
+      emitProgressiveReady = false,
+    ): Promise<boolean> => {
       let decodedAny = false
+      let lastReadyTs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      let dirtySinceNotify = false
       for (let start = 0; start < metas.length; start += concurrency) {
         if (this.disposed) return decodedAny
         const batch = metas.slice(start, start + concurrency)
@@ -308,6 +314,7 @@ export class PartBodyCache {
             try {
               if (await opts.decodeItem(m, slices[start + offsetIdx])) {
                 decodedAny = true
+                dirtySinceNotify = true
               }
             } catch {
               // Skip failed block
@@ -316,6 +323,15 @@ export class PartBodyCache {
             }
           }),
         )
+        if (emitProgressiveReady && dirtySinceNotify && !this.disposed && start + concurrency < metas.length) {
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+          if (now - lastReadyTs >= 240) {
+            lastReadyTs = now
+            dirtySinceNotify = false
+            this.evictIfNeeded()
+            opts.onReady()
+          }
+        }
       }
       return decodedAny
     }
@@ -324,11 +340,18 @@ export class PartBodyCache {
       const sliceItems: MultiArtifactSliceItem[] = []
       const sliceMetas: TMeta[][] = []
       const cachedParts: [TMeta[], Uint8Array][] = []
+      const fullPartLoads: [number, TMeta[]][] = []
 
       for (const [partNo, metas] of byPart) {
         const cachedBody = this.partCache.get(partNo)
         if (cachedBody) {
           cachedParts.push([metas, cachedBody])
+          continue
+        }
+        // Large batch for one part (e.g. initial full-chip real-cell load): fetch the entire
+        // part once via streaming GET instead of dozens of 512-slice POST queries, then decode in RAM.
+        if (this.fetchBytes && this.partArtifactIds.has(partNo) && (metas.length >= 96 || this.partInflight.has(partNo))) {
+          fullPartLoads.push([partNo, metas])
           continue
         }
         const aid = this.partArtifactIds.get(partNo)
@@ -348,7 +371,7 @@ export class PartBodyCache {
         const allCachedSlices = cachedParts.flatMap(([ms, body]) =>
           ms.map(m => body.subarray(m.offset, m.offset + m.length)),
         )
-        void decodeBatch(allCachedMetas, allCachedSlices)
+        void decodeBatch(allCachedMetas, allCachedSlices, allCachedMetas.length >= 256)
           .then(decodedAny => {
             if (decodedAny && !this.disposed) {
               this.evictIfNeeded()
@@ -357,6 +380,29 @@ export class PartBodyCache {
           })
           .finally(() => {
             for (const m of allCachedMetas) opts.inflight.delete(opts.getKey(m))
+            this.onPendingChange?.()
+          })
+      }
+
+      for (const [partNo, metas] of fullPartLoads) {
+        void this.loadPartBody(partNo)
+          .then(async body => {
+            if (this.disposed) return
+            const decodedAny = await decodeBatch(
+              metas,
+              metas.map(m => body.subarray(m.offset, m.offset + m.length)),
+              metas.length >= 256,
+            )
+            if (decodedAny && !this.disposed) {
+              this.evictIfNeeded()
+              opts.onReady()
+            }
+          })
+          .catch(() => {
+            // Clear inflight markers in finally
+          })
+          .finally(() => {
+            for (const m of metas) opts.inflight.delete(opts.getKey(m))
             this.onPendingChange?.()
           })
       }
@@ -370,7 +416,7 @@ export class PartBodyCache {
             for (const g of groups) {
               for (const s of g) flatSlices.push(s)
             }
-            const decodedAny = await decodeBatch(flatMetas, flatSlices)
+            const decodedAny = await decodeBatch(flatMetas, flatSlices, flatMetas.length >= 256)
             if (decodedAny && !this.disposed) {
               this.evictIfNeeded()
               opts.onReady()
@@ -383,7 +429,7 @@ export class PartBodyCache {
             for (const m of flatMetas) opts.inflight.delete(opts.getKey(m))
             this.onPendingChange?.()
           })
-      } else if (cachedParts.length === 0) {
+      } else if (cachedParts.length === 0 && fullPartLoads.length === 0) {
         this.onPendingChange?.()
       }
       return

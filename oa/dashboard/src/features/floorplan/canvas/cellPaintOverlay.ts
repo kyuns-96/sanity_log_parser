@@ -434,6 +434,7 @@ export function drawCellSelectionAndPaintCanvas(
 
 const PAINTED_CELL_VS = `#version 300 es
 precision highp float;
+precision highp int;
 layout(location = 0) in vec4 a_rect;     // rx, ry, rw, rh in CAD µm relative to anchor
 layout(location = 1) in vec4 a_colStyle; // r, g, b, flags (bit0=outline, bit1=isSelected)
 
@@ -489,6 +490,7 @@ void main() {
 
 const PAINTED_CELL_FS = `#version 300 es
 precision highp float;
+precision highp int;
 uniform float u_dpr;
 uniform int u_isDark;
 in vec3 v_rgb;
@@ -545,6 +547,7 @@ void main() {
 
 const SELECTED_CELL_VS = `#version 300 es
 precision highp float;
+precision highp int;
 layout(location = 0) in vec4 a_rect;    // rx, ry, rw, rh in CAD µm relative to anchor
 layout(location = 1) in float a_painted; // 1.0 if painted else 0.0
 
@@ -604,6 +607,7 @@ void main() {
 
 const SELECTED_CELL_FS = `#version 300 es
 precision highp float;
+precision highp int;
 uniform float u_dpr;
 uniform int u_isDark;
 uniform int u_hasPreview;
@@ -748,12 +752,17 @@ export class CellPaintOverlayRenderer {
       }
       hadWebGlBinding = true
       if (gl.isContextLost()) {
-        this.contextLost = true
+        // Fallback cleanly to Canvas2D if this canvas's WebGL context was lost
+        this.gl = null
+        this.use2d = true
         return
       }
       this.gl = gl
       this.initGl(gl)
-    } catch {
+    } catch (err) {
+      if (typeof console !== 'undefined' && console.error) {
+        console.error('[CellPaintOverlayRenderer] WebGL2 init failed:', err)
+      }
       this.use2d = !hadWebGlBinding
       if (hadWebGlBinding) this.contextLost = true
       this.gl = null
@@ -807,6 +816,21 @@ export class CellPaintOverlayRenderer {
       isDark: gl.getUniformLocation(this.progSelected, 'u_isDark'),
       hasPreview: gl.getUniformLocation(this.progSelected, 'u_hasPreview'),
       previewRgb: gl.getUniformLocation(this.progSelected, 'u_previewRgb'),
+    }
+  }
+
+  /** Clear painted/selected output without tearing down or losing the WebGL2 context. */
+  clear(): void {
+    this.paintedRef = null
+    this.selectedRef = null
+    this.extraRef = undefined
+    this.paintedCount = 0
+    this.selectedCount = 0
+    this.lastParams = null
+    if (this.gl && !this.gl.isContextLost()) {
+      clearGlOr2dCanvas(this.canvas, this.gl)
+    } else if (this.use2d) {
+      clearGlOr2dCanvas(this.canvas, null)
     }
   }
 

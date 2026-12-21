@@ -669,7 +669,7 @@ export function FloorplanSvgWorld({
           ref={svgRef}
           viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
           preserveAspectRatio="none"
-          className={`fp-svg mode-${tool}${tool === 'ruler' && rulerSubMode === 'chop' ? ' is-chop' : ''}${boundDrawMode || blockageDrawKind ? ' is-bound-draw' : ''}${tool === 'inspect' && cellSelectMode && cellHoverZoomReady ? ' is-cell-select' : ''}`}
+          className={`fp-svg mode-${tool}${tool === 'ruler' && rulerSubMode === 'chop' ? ' is-chop' : ''}${boundDrawMode || blockageDrawKind ? ' is-bound-draw' : ''}${tool === 'inspect' && cellSelectMode ? ' is-cell-select' : ''}`}
           onMouseDown={onCanvasMouseDown}
           onContextMenu={e => e.preventDefault()}
           onDoubleClick={onCanvasDoubleClick}
