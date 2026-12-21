@@ -60,6 +60,10 @@ export interface CellHighlightLayer {
   color: string
   focused: boolean
   dimmed?: boolean
+  /** True when this module layer is actively selected in the unified Select-to-Paint workflow. */
+  selected?: boolean
+  /** True when this layer is an unpainted selection preview (renders in vivid selection blue/cyan). */
+  selectionPreview?: boolean
   /** When true, draw crisp colored cell/region outlines only instead of solid interior fills. */
   outlineOnly?: boolean
   nodeIds: number[]
@@ -91,6 +95,8 @@ export interface CellRenderParams {
   vtColorOverlay?: CellVtColorOverlay | null
   /** Optional WebGL2 live viewport-resolution GPU heatmap / individual-cell overlay (cell_fc / vt_ratio / drive_strength). */
   heatmapGpuOverlay?: CellHeatmapGpuOverlay | null
+  /** Theme flag for high-contrast selection frames matching `cellPaintOverlay.ts`. */
+  isDarkTheme?: boolean
   layers: CellHighlightLayer[]
   onDataReady: () => void
   /** Optional callback fired when L0 coverage blocks finish decoding (defaults to `onDataReady`). */
@@ -115,6 +121,8 @@ uniform vec2 u_anchorOffset; // (anchorX - vbX, anchorY + vbY) computed in Float
 uniform vec2 u_camScale;     // (fbW / vbW, fbH / vbH)
 uniform vec2 u_viewportPx;   // (fbW, fbH)
 uniform vec2 u_invViewport2; // (2.0 / fbW, 2.0 / fbH)
+uniform float u_minDrawPx;
+uniform int u_solidMode;
 
 out float v_weight;
 
@@ -125,17 +133,19 @@ void main() {
   float syBot = -(a_rect.y + u_anchorOffset.y) * u_camScale.y;
   float trueH = max(a_rect.w * u_camScale.y, 1e-6);
   float syTop = syBot - trueH;
-  if (sx1 < -1.0 || sx0 > u_viewportPx.x + 1.0 || syBot < -1.0 || syTop > u_viewportPx.y + 1.0) {
+  float minPx = max(1.0, u_minDrawPx);
+  float pad = max(1.0, minPx);
+  if (sx1 < -pad || sx0 > u_viewportPx.x + pad || syBot < -pad || syTop > u_viewportPx.y + pad) {
     v_weight = 0.0;
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
 
-  float drawW = max(trueW, 1.0);
-  float drawH = max(trueH, 1.0);
+  float drawW = max(trueW, minPx);
+  float drawH = max(trueH, minPx);
   float cx = 0.5 * (sx0 + sx1);
   float cy = 0.5 * (syTop + syBot);
-  v_weight = max((trueW * trueH) / (drawW * drawH), 0.004);
+  v_weight = (u_solidMode != 0) ? 1.0 : max((trueW * trueH) / (drawW * drawH), 0.004);
 
   vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
   float px = (cx - 0.5 * drawW) + corner.x * drawW;
@@ -174,10 +184,26 @@ void main() {
 const COV_ACCUM_FS = `#version 300 es
 precision highp float;
 uniform sampler2D u_covTex;
+uniform vec4 u_uvRect;
+uniform vec2 u_covTexelStep;
+uniform int u_covMaxFootprint;
 in vec2 v_uv;
 out vec4 o_cov;
 void main() {
   float v = texture(u_covTex, v_uv).r;
+  if (u_covMaxFootprint > 0) {
+    vec2 uvLo = min(u_uvRect.xy, u_uvRect.zw);
+    vec2 uvHi = max(u_uvRect.xy, u_uvRect.zw);
+    int r = u_covMaxFootprint;
+    for (int dy = -2; dy <= 2; dy++) {
+      if (dy < -r || dy > r) continue;
+      for (int dx = -2; dx <= 2; dx++) {
+        if (dx < -r || dx > r || (dx == 0 && dy == 0)) continue;
+        vec2 su = clamp(v_uv + vec2(float(dx), float(dy)) * u_covTexelStep, uvLo, uvHi);
+        v = max(v, texture(u_covTex, su).r);
+      }
+    }
+  }
   o_cov = vec4(v, 0.0, 0.0, 1.0);
 }
 `
@@ -230,22 +256,42 @@ uniform float u_softEdge;
 uniform float u_outlineEdge;
 uniform float u_rawGamma;
 uniform float u_visBoost;
+uniform int u_vividHighlight;
+uniform int u_dilatePx;
+uniform vec3 u_rimColor;
+uniform float u_rimAlpha;
 uniform ivec2 u_maxCoord;
 out vec4 o_color;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float raw = clamp(texelFetch(u_rawTex, p, 0).r, 0.0, 1.0);
   if (u_outlineEdge > 1.5) {
-    if (raw <= 0.0004) discard;
-    float visOut = mix(pow(raw, 0.72), clamp(0.45 + 0.55 * pow(raw, 0.36), 0.0, 1.0), u_visBoost * smoothstep(0.0004, 0.003, raw));
+    if (raw <= 0.0004) {
+      if (u_vividHighlight >= 2 && u_dilatePx > 0) {
+        int d = u_dilatePx;
+        float nCard = max(
+          max(texelFetch(u_rawTex, clamp(p + ivec2(-d, 0), ivec2(0), u_maxCoord), 0).r,
+              texelFetch(u_rawTex, clamp(p + ivec2(d, 0), ivec2(0), u_maxCoord), 0).r),
+          max(texelFetch(u_rawTex, clamp(p + ivec2(0, -d), ivec2(0), u_maxCoord), 0).r,
+              texelFetch(u_rawTex, clamp(p + ivec2(0, d), ivec2(0), u_maxCoord), 0).r)
+        );
+        if (nCard > 0.0004) {
+          float a = clamp(u_rimAlpha * 0.92, 0.0, 0.96);
+          o_color = vec4(u_rimColor * a, a);
+          return;
+        }
+      }
+      discard;
+    }
+    float visOut = mix(pow(raw, 0.72), clamp(0.55 + 0.45 * pow(raw, 0.34), 0.0, 1.0), max(u_visBoost, u_vividHighlight > 0 ? 0.6 : 0.0) * smoothstep(0.0004, 0.003, raw));
     float rL = clamp(texelFetch(u_rawTex, clamp(p + ivec2(-1, 0), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
     float rR = clamp(texelFetch(u_rawTex, clamp(p + ivec2(1, 0), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
     float rD = clamp(texelFetch(u_rawTex, clamp(p + ivec2(0, -1), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
     float rU = clamp(texelFetch(u_rawTex, clamp(p + ivec2(0, 1), ivec2(0), u_maxCoord), 0).r, 0.0, 1.0);
     float minN = min(min(rL, rR), min(rD, rU));
-    float edge = clamp((raw - minN) * (u_visBoost > 0.1 ? 18.0 : 2.6), 0.0, 1.0);
-    float bodyAlpha = u_opacity * 0.10 * visOut;
-    float edgeAlpha = min(0.96, u_opacity * 1.4) * max(edge, u_visBoost * 0.35 * visOut);
+    float edge = clamp((raw - minN) * (u_visBoost > 0.1 || u_vividHighlight > 0 ? 18.0 : 2.6), 0.0, 1.0);
+    float bodyAlpha = u_opacity * 0.14 * visOut;
+    float edgeAlpha = min(0.98, u_opacity * 1.4) * max(edge, (u_vividHighlight > 0 ? 0.55 : u_visBoost * 0.35) * visOut);
     float alpha = max(bodyAlpha, edgeAlpha);
     if (alpha <= 0.004) discard;
     o_color = vec4(u_color * alpha, alpha);
@@ -265,6 +311,56 @@ void main() {
     vec3 col = mix(u_color, u_color * 0.62, edge);
     o_color = vec4(col * alpha, alpha);
     return;
+  }
+  // High-contrast vivid highlight / selection mode (matches cellPaintOverlay.ts visual punch)
+  if (u_vividHighlight > 0) {
+    int stepPx = max(1, u_dilatePx);
+    if (raw > 0.0004) {
+      float coreVis = clamp(0.86 + 0.10 * pow(raw, 0.25), 0.86, 0.96);
+      float fillAlpha = clamp(u_opacity * coreVis, 0.0, 0.96);
+      float nL = texelFetch(u_rawTex, clamp(p + ivec2(-stepPx, 0), ivec2(0), u_maxCoord), 0).r;
+      float nR = texelFetch(u_rawTex, clamp(p + ivec2(stepPx, 0), ivec2(0), u_maxCoord), 0).r;
+      float nD = texelFetch(u_rawTex, clamp(p + ivec2(0, -stepPx), ivec2(0), u_maxCoord), 0).r;
+      float nU = texelFetch(u_rawTex, clamp(p + ivec2(0, stepPx), ivec2(0), u_maxCoord), 0).r;
+      float minCard = min(min(nL, nR), min(nD, nU));
+      vec3 col = u_color;
+      float alpha = fillAlpha;
+      if (minCard <= 0.0004 && u_rimAlpha > 0.001 && u_vividHighlight == 1) {
+        col = mix(u_color, u_rimColor, 0.28);
+        alpha = max(fillAlpha, min(0.96, u_rimAlpha));
+      }
+      o_color = vec4(col * alpha, alpha);
+      return;
+    }
+    if (u_dilatePx > 0) {
+      int d = u_dilatePx;
+      float nL = texelFetch(u_rawTex, clamp(p + ivec2(-d, 0), ivec2(0), u_maxCoord), 0).r;
+      float nR = texelFetch(u_rawTex, clamp(p + ivec2(d, 0), ivec2(0), u_maxCoord), 0).r;
+      float nD = texelFetch(u_rawTex, clamp(p + ivec2(0, -d), ivec2(0), u_maxCoord), 0).r;
+      float nU = texelFetch(u_rawTex, clamp(p + ivec2(0, d), ivec2(0), u_maxCoord), 0).r;
+      float maxCard = max(max(nL, nR), max(nD, nU));
+      float maxDiag = 0.0;
+      if (maxCard <= 0.0004) {
+        float d1 = texelFetch(u_rawTex, clamp(p + ivec2(-d, -d), ivec2(0), u_maxCoord), 0).r;
+        float d2 = texelFetch(u_rawTex, clamp(p + ivec2(d, -d), ivec2(0), u_maxCoord), 0).r;
+        float d3 = texelFetch(u_rawTex, clamp(p + ivec2(-d, d), ivec2(0), u_maxCoord), 0).r;
+        float d4 = texelFetch(u_rawTex, clamp(p + ivec2(d, d), ivec2(0), u_maxCoord), 0).r;
+        maxDiag = max(max(d1, d2), max(d3, d4));
+      }
+      float maxN = max(maxCard, maxDiag);
+      if (maxN > 0.0004) {
+        if (u_vividHighlight >= 2) {
+          float rimA = clamp(u_rimAlpha * (maxCard > 0.0004 ? 0.84 : 0.50), 0.0, 0.92);
+          o_color = vec4(u_rimColor * rimA, rimA);
+          return;
+        }
+        vec3 col = mix(u_color, u_rimColor, 0.36);
+        float alpha = clamp(u_opacity * (maxCard > 0.0004 ? 0.84 : 0.52), 0.0, 0.92);
+        o_color = vec4(col * alpha, alpha);
+        return;
+      }
+    }
+    discard;
   }
   float rawAlpha = pow(raw, u_rawGamma);
   float boosted = clamp(0.45 + 0.55 * pow(raw, 0.36), 0.0, 1.0);
@@ -368,6 +464,7 @@ precision highp float;
 uniform vec3 u_color;
 uniform float u_alpha;
 uniform float u_borderPx;
+uniform float u_colorScale;
 in vec2 v_localPx;
 in vec2 v_sizePx;
 out vec4 o_color;
@@ -375,7 +472,7 @@ void main() {
   float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
   float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
   if (min(dx, dy) > u_borderPx) discard;
-  vec3 c = u_color * 0.56;
+  vec3 c = u_color * u_colorScale;
   o_color = vec4(c * u_alpha, u_alpha);
 }
 `
@@ -1165,6 +1262,8 @@ export class CellPlacementRenderer {
       camScale: gl.getUniformLocation(this.progCellAccum, 'u_camScale'),
       viewportPx: gl.getUniformLocation(this.progCellAccum, 'u_viewportPx'),
       invViewport2: gl.getUniformLocation(this.progCellAccum, 'u_invViewport2'),
+      minDrawPx: gl.getUniformLocation(this.progCellAccum, 'u_minDrawPx'),
+      solidMode: gl.getUniformLocation(this.progCellAccum, 'u_solidMode'),
     }
     this.uCellDirect = {
       anchorOffset: gl.getUniformLocation(this.progCellDirect, 'u_anchorOffset'),
@@ -1183,6 +1282,8 @@ export class CellPlacementRenderer {
       uvRect: gl.getUniformLocation(this.progCovAccum, 'u_uvRect'),
       vb: gl.getUniformLocation(this.progCovAccum, 'u_vb'),
       covTex: gl.getUniformLocation(this.progCovAccum, 'u_covTex'),
+      covTexelStep: gl.getUniformLocation(this.progCovAccum, 'u_covTexelStep'),
+      covMaxFootprint: gl.getUniformLocation(this.progCovAccum, 'u_covMaxFootprint'),
     }
     this.uBlur = {
       srcTex: gl.getUniformLocation(this.progBlur, 'u_srcTex'),
@@ -1201,6 +1302,10 @@ export class CellPlacementRenderer {
       outlineEdge: gl.getUniformLocation(this.progComposite, 'u_outlineEdge'),
       rawGamma: gl.getUniformLocation(this.progComposite, 'u_rawGamma'),
       visBoost: gl.getUniformLocation(this.progComposite, 'u_visBoost'),
+      vividHighlight: gl.getUniformLocation(this.progComposite, 'u_vividHighlight'),
+      dilatePx: gl.getUniformLocation(this.progComposite, 'u_dilatePx'),
+      rimColor: gl.getUniformLocation(this.progComposite, 'u_rimColor'),
+      rimAlpha: gl.getUniformLocation(this.progComposite, 'u_rimAlpha'),
       maxCoord: gl.getUniformLocation(this.progComposite, 'u_maxCoord'),
     }
     this.uCellBorder = {
@@ -1211,6 +1316,7 @@ export class CellPlacementRenderer {
       color: gl.getUniformLocation(this.progCellBorder, 'u_color'),
       alpha: gl.getUniformLocation(this.progCellBorder, 'u_alpha'),
       borderPx: gl.getUniformLocation(this.progCellBorder, 'u_borderPx'),
+      colorScale: gl.getUniformLocation(this.progCellBorder, 'u_colorScale'),
     }
     this.uCellVt = {
       anchorOffset: gl.getUniformLocation(this.progCellVt, 'u_anchorOffset'),
@@ -2056,6 +2162,8 @@ export class CellPlacementRenderer {
             gl.uniform2f(this.uCellAccum.camScale, camScaleX, camScaleY)
             gl.uniform2f(this.uCellAccum.viewportPx, fbW, fbH)
             gl.uniform2f(this.uCellAccum.invViewport2, invFbW2, invFbH2)
+            gl.uniform1f(this.uCellAccum.minDrawPx, 1.0)
+            gl.uniform1i(this.uCellAccum.solidMode, 0)
             gl.bindVertexArray(hmBatch.vao)
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, hmBatch.count)
             gl.bindVertexArray(null)
@@ -2242,8 +2350,14 @@ export class CellPlacementRenderer {
     }
     vtOv?.onVtCellsReady?.(vtCellsReady)
 
-    const hasFocused = (layers.length > 1 && layers.some(l => l.focused)) || layers.some(l => l.dimmed)
-    const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
+    const isDarkTheme = Boolean(params.isDarkTheme)
+    const hasFocused = (layers.length > 1 && layers.some(l => l.focused && !l.selectionPreview)) || layers.some(l => l.dimmed)
+    const orderedLayers = [
+      ...layers.filter(l => !l.focused && !l.selected && !l.selectionPreview),
+      ...layers.filter(l => l.focused && !l.selected && !l.selectionPreview),
+      ...layers.filter(l => l.selected && !l.selectionPreview),
+      ...layers.filter(l => l.selectionPreview),
+    ]
 
     type LayerDrawSpec = {
       cacheKey: string
@@ -2253,6 +2367,8 @@ export class CellPlacementRenderer {
       isOutline: boolean
       userOutline: boolean
       dimBorder: boolean
+      selected: boolean
+      selectionPreview: boolean
     }
     const drawSpecs: LayerDrawSpec[] = []
     if (hasBg && backgroundOutline && !vtCellsReady && !gpuHeatmapActive) {
@@ -2264,14 +2380,17 @@ export class CellPlacementRenderer {
         isOutline: true,
         userOutline: false,
         dimBorder: true,
+        selected: false,
+        selectionPreview: false,
       })
     }
     for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
-      const isDim = Boolean(layer.dimmed || (hasFocused && !layer.focused))
+      const isSelected = Boolean(layer.selected || layer.selectionPreview)
+      const isDim = !isSelected && Boolean(layer.dimmed || (hasFocused && !layer.focused))
       const opacity = isDim
         ? Math.max(0.08, userOpacity * 0.22)
-        : (layer.focused ? Math.min(0.96, userOpacity * 1.24) : userOpacity)
+        : (isSelected || layer.focused ? Math.min(0.98, userOpacity * 1.24) : userOpacity)
       drawSpecs.push({
         cacheKey: `L:${layer.path}`,
         nodeIds: layer.nodeIds,
@@ -2280,6 +2399,8 @@ export class CellPlacementRenderer {
         isOutline: Boolean(layer.outlineOnly),
         userOutline: Boolean(layer.outlineOnly),
         dimBorder: isDim,
+        selected: isSelected,
+        selectionPreview: Boolean(layer.selectionPreview),
       })
     }
 
@@ -2347,7 +2468,24 @@ export class CellPlacementRenderer {
       const { useCellChunks, batch, vpHasMissing } = layerPlans[pi]
       const [cr, cg, cb] = hexToRgbTuple(spec.color, [0.18, 0.5, 0.85])
       const opacity = spec.opacity
-      const layerApplyBlur = applyBlur && useCellChunks && !spec.isOutline
+      const isBgOutline = spec.isOutline && !spec.userOutline
+      const isVividPass = !isBgOutline && !spec.dimBorder
+      const covMaxFootprint = isVividPass
+        ? (l0TexelCssPx < 0.45 ? 2 : (l0TexelCssPx < 1.15 ? 1 : 0))
+        : 0
+      const layerApplyBlur = applyBlur && useCellChunks && !spec.isOutline && !isVividPass
+      let rimR = cr * 0.56
+      let rimG = cg * 0.56
+      let rimB = cb * 0.56
+      let rimAlpha = isVividPass ? 0.90 : 0.0
+      if (spec.selected) {
+        if (spec.selectionPreview) {
+          ;[rimR, rimG, rimB] = isDarkTheme ? [0.878, 0.949, 0.996] : [0.118, 0.251, 0.686]
+        } else {
+          ;[rimR, rimG, rimB] = isDarkTheme ? [1.0, 1.0, 1.0] : [0.059, 0.090, 0.165]
+        }
+        rimAlpha = 0.96
+      }
 
       // Fast Single-Pass Direct Path: when individual cells are distinguishable (>= 2.2px, no blur,
       // no missing viewport chunks), draw fill + crisp 1px border directly to screen in 1 draw call,
@@ -2362,22 +2500,31 @@ export class CellPlacementRenderer {
       ) {
         if (batch.count > 0) {
           anyCellsDrawn = true
-          const isBgOutline = spec.isOutline && !spec.userOutline
           const fillAlpha = spec.userOutline
-            ? opacity * 0.10
+            ? opacity * 0.14
             : isBgOutline
               ? opacity * 0.52
-              : opacity
+              : isVividPass
+                ? Math.min(0.96, opacity * 0.94)
+                : opacity
           const borderRgbScale = spec.userOutline ? 1.0 : (isBgOutline ? 0.58 : 0.56)
-          const borderAlpha = spec.userOutline
-            ? (spec.dimBorder ? Math.max(0.26, opacity * 1.1) : Math.min(0.96, opacity + 0.2))
-            : isBgOutline
-              ? Math.min(0.60, opacity * 1.50)
-              : (spec.dimBorder ? Math.max(0.22, opacity * 1.1) : Math.min(0.92, opacity + 0.18))
-          const borderPx = spec.userOutline
-            ? Math.max(1.25, dpr * 1.25)
-            : (drawBorders ? Math.max(1.0, dpr) : 0.0)
-          const minBorderSizePx = spec.userOutline ? 0.0 : 3.0 * dpr
+          const bR = spec.selected && !spec.userOutline ? rimR : cr * borderRgbScale
+          const bG = spec.selected && !spec.userOutline ? rimG : cg * borderRgbScale
+          const bB = spec.selected && !spec.userOutline ? rimB : cb * borderRgbScale
+          const borderAlpha = spec.selected
+            ? 0.96
+            : spec.userOutline
+              ? (spec.dimBorder ? Math.max(0.26, opacity * 1.1) : Math.min(0.96, opacity + 0.2))
+              : isBgOutline
+                ? Math.min(0.60, opacity * 1.50)
+                : (spec.dimBorder ? Math.max(0.22, opacity * 1.1) : Math.min(0.94, opacity + 0.18))
+          const wantDirectBorders = isVividPass || drawBorders
+          const borderPx = spec.selected
+            ? Math.max(1.4, dpr * 1.4)
+            : spec.userOutline
+              ? Math.max(1.25, dpr * 1.25)
+              : (wantDirectBorders ? Math.max(1.0, dpr) : 0.0)
+          const minBorderSizePx = spec.userOutline || spec.selected ? 0.0 : (isVividPass ? 2.2 * dpr : 3.0 * dpr)
 
           gl.bindFramebuffer(gl.FRAMEBUFFER, null)
           gl.viewport(0, 0, fbW, fbH)
@@ -2390,7 +2537,7 @@ export class CellPlacementRenderer {
           gl.uniform2f(this.uCellDirect.invViewport2, invFbW2, invFbH2)
           gl.uniform3f(this.uCellDirect.color, cr, cg, cb)
           gl.uniform1f(this.uCellDirect.fillAlpha, fillAlpha)
-          gl.uniform3f(this.uCellDirect.borderColor, cr * borderRgbScale, cg * borderRgbScale, cb * borderRgbScale)
+          gl.uniform3f(this.uCellDirect.borderColor, bR, bG, bB)
           gl.uniform1f(this.uCellDirect.borderAlpha, borderAlpha)
           gl.uniform1f(this.uCellDirect.borderPx, borderPx)
           gl.uniform1f(this.uCellDirect.minBorderSizePx, minBorderSizePx)
@@ -2424,6 +2571,11 @@ export class CellPlacementRenderer {
           gl.uniform2f(this.uCellAccum.camScale, camScaleX, camScaleY)
           gl.uniform2f(this.uCellAccum.viewportPx, fbW, fbH)
           gl.uniform2f(this.uCellAccum.invViewport2, invFbW2, invFbH2)
+          gl.uniform1f(
+            this.uCellAccum.minDrawPx,
+            isVividPass ? (spec.selected ? Math.max(2.5, 3.0 * dpr) : Math.max(2.0, 2.5 * dpr)) : 1.0,
+          )
+          gl.uniform1i(this.uCellAccum.solidMode, isVividPass && !spec.userOutline ? 1 : 0)
           gl.bindVertexArray(batch.vao)
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count)
           gl.bindVertexArray(null)
@@ -2438,6 +2590,7 @@ export class CellPlacementRenderer {
           gl.useProgram(this.progCovAccum)
           gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
           gl.uniform1i(this.uCovAccum.covTex, 0)
+          gl.uniform1i(this.uCovAccum.covMaxFootprint, covMaxFootprint)
           gl.bindVertexArray(this.emptyVao)
           gl.activeTexture(gl.TEXTURE0)
           for (let i = 0; i < missingChunks.length; i++) {
@@ -2466,6 +2619,7 @@ export class CellPlacementRenderer {
             const v1 = (iy1 - ry0) / rhUm
             const tex = this.getOrUploadCoverage(gl, cov)
             gl.bindTexture(gl.TEXTURE_2D, tex)
+            gl.uniform2f(this.uCovAccum.covTexelStep, 1 / Math.max(1, cov.bw), 1 / Math.max(1, cov.bh))
             gl.uniform4f(this.uCovAccum.rectUm, ix0, iy0, ix1, iy1)
             gl.uniform4f(this.uCovAccum.uvRect, u0, v0, u1, v1)
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
@@ -2480,6 +2634,7 @@ export class CellPlacementRenderer {
         gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
         gl.uniform4f(this.uCovAccum.uvRect, 0, 0, 1, 1)
         gl.uniform1i(this.uCovAccum.covTex, 0)
+        gl.uniform1i(this.uCovAccum.covMaxFootprint, covMaxFootprint)
         gl.bindVertexArray(this.emptyVao)
         gl.activeTexture(gl.TEXTURE0)
         if (spec.nodeIds.length === 1) {
@@ -2492,6 +2647,7 @@ export class CellPlacementRenderer {
             if (!(rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1)) {
               const tex = this.getOrUploadCoverage(gl, cov)
               gl.bindTexture(gl.TEXTURE_2D, tex)
+              gl.uniform2f(this.uCovAccum.covTexelStep, 1 / Math.max(1, cov.bw), 1 / Math.max(1, cov.bh))
               gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
               gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
               anyCoverageDrawn = true
@@ -2506,6 +2662,7 @@ export class CellPlacementRenderer {
             const ry1 = dieY0Um + ((comp.by + comp.bh) / rh) * dieHUm
             if (!(rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1)) {
               gl.bindTexture(gl.TEXTURE_2D, comp.tex)
+              gl.uniform2f(this.uCovAccum.covTexelStep, 1 / Math.max(1, comp.bw), 1 / Math.max(1, comp.bh))
               gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
               gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
               anyCoverageDrawn = true
@@ -2515,7 +2672,8 @@ export class CellPlacementRenderer {
         gl.bindVertexArray(null)
       }
 
-      // Pass 1.5: Tight separable Gaussian bridge ONLY for sub-row chunk passes; NEVER blur L0 coverage or outlines
+      // Pass 1.5: Tight separable Gaussian bridge ONLY for non-vivid sub-row chunk passes;
+      // vivid module highlights stay razor-sharp (like painted cells) with zero foggy blur
       if (layerApplyBlur) {
         gl.disable(gl.BLEND)
         gl.useProgram(this.progBlur)
@@ -2543,7 +2701,14 @@ export class CellPlacementRenderer {
         gl.enable(gl.BLEND)
       }
 
-      // Pass 2: Composite crisp raw detail + sharp-edged connected bridge onto screen framebuffer
+      // Pass 2: Composite crisp high-contrast highlight or subtle background onto screen framebuffer
+      const vividMode = isVividPass ? (spec.selected ? 2 : 1) : 0
+      const dilatePx = vividMode === 0
+        ? 0
+        : (spec.selected
+            ? Math.max(1, Math.min(2, Math.round(1.2 * dpr)))
+            : (!useCellChunks ? Math.max(1, Math.min(2, Math.round(1.0 * dpr))) : 0))
+
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, fbW, fbH)
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
@@ -2561,29 +2726,49 @@ export class CellPlacementRenderer {
       gl.uniform1f(this.uComposite.softEdge, spec.isOutline ? 0.0 : softEdge)
       gl.uniform1f(this.uComposite.outlineEdge, spec.userOutline ? 2.0 : (spec.isOutline ? 1.0 : 0.0))
       gl.uniform1f(this.uComposite.rawGamma, rawGamma)
-      gl.uniform1f(this.uComposite.visBoost, spec.isOutline && !spec.userOutline ? 0.0 : instanceVisBoost)
+      gl.uniform1f(this.uComposite.visBoost, isBgOutline ? 0.0 : instanceVisBoost)
+      gl.uniform1i(this.uComposite.vividHighlight, vividMode)
+      gl.uniform1i(this.uComposite.dilatePx, dilatePx)
+      gl.uniform3f(this.uComposite.rimColor, rimR, rimG, rimB)
+      gl.uniform1f(this.uComposite.rimAlpha, rimAlpha)
       gl.uniform2i(this.uComposite.maxCoord, fbW - 1, fbH - 1)
       gl.bindVertexArray(this.emptyVao)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.bindVertexArray(null)
 
-      // Pass 3: Crisp 1px borders around individual cells on hybrid/FBO fallback (1 draw call)
-      if (useCellChunks && (drawBorders || spec.userOutline) && batch && batch.count > 0 && this.progCellBorder) {
+      // Pass 3: Crisp 1px borders around individual cells on hybrid/FBO fallback (1 draw call; vivid modules start at >= 2.2px)
+      const wantPassBorders = isVividPass ? avgCellHeightCssPx >= 2.2 : drawBorders
+      if (useCellChunks && (wantPassBorders || spec.userOutline) && batch && batch.count > 0 && this.progCellBorder) {
         gl.useProgram(this.progCellBorder)
         gl.uniform2f(this.uCellBorder.anchorOffset, batch.anchorX - vbX, batch.anchorY + vbY)
         gl.uniform2f(this.uCellBorder.camScale, camScaleX, camScaleY)
         gl.uniform2f(this.uCellBorder.viewportPx, fbW, fbH)
         gl.uniform2f(this.uCellBorder.invViewport2, invFbW2, invFbH2)
-        gl.uniform3f(this.uCellBorder.color, cr, cg, cb)
+        if (spec.selected && !spec.userOutline) {
+          gl.uniform3f(this.uCellBorder.color, rimR, rimG, rimB)
+          gl.uniform1f(this.uCellBorder.colorScale, 1.0)
+        } else {
+          gl.uniform3f(this.uCellBorder.color, cr, cg, cb)
+          gl.uniform1f(this.uCellBorder.colorScale, spec.userOutline ? 1.0 : 0.56)
+        }
         gl.uniform1f(
           this.uCellBorder.alpha,
-          spec.userOutline
-            ? (spec.dimBorder ? Math.max(0.26, opacity * 1.1) : Math.min(0.96, opacity + 0.2))
-            : spec.isOutline
-              ? Math.min(0.45, opacity * 1.45)
-              : (spec.dimBorder ? Math.max(0.22, opacity * 1.1) : Math.min(0.92, opacity + 0.18)),
+          spec.selected
+            ? 0.96
+            : spec.userOutline
+              ? (spec.dimBorder ? Math.max(0.26, opacity * 1.1) : Math.min(0.96, opacity + 0.2))
+              : spec.isOutline
+                ? Math.min(0.45, opacity * 1.45)
+                : (spec.dimBorder ? Math.max(0.22, opacity * 1.1) : Math.min(0.94, opacity + 0.18)),
         )
-        gl.uniform1f(this.uCellBorder.borderPx, spec.userOutline ? Math.max(1.25, dpr * 1.25) : Math.max(1.0, dpr))
+        gl.uniform1f(
+          this.uCellBorder.borderPx,
+          spec.selected
+            ? Math.max(1.4, dpr * 1.4)
+            : spec.userOutline
+              ? Math.max(1.25, dpr * 1.25)
+              : Math.max(1.0, dpr),
+        )
         gl.bindVertexArray(batch.vao)
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count)
         gl.bindVertexArray(null)
@@ -2634,7 +2819,6 @@ export class CellPlacementRenderer {
       params.blurStrength ?? 1.0,
     )
     const drawBorders = avgCellHeightCssPx >= 3.0 && blurT === 0
-    const instanceVisBoost = Math.max(0, Math.min(1, (1.2 - avgCellHeightCssPx) / 1.0))
     const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.7).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
@@ -2747,21 +2931,28 @@ export class CellPlacementRenderer {
     }
     vtOv?.onVtCellsReady?.(vtCellsReady2d)
 
-    const hasFocused = (layers.length > 1 && layers.some(l => l.focused)) || layers.some(l => l.dimmed)
-    const orderedLayers = hasFocused ? [...layers.filter(l => !l.focused), ...layers.filter(l => l.focused)] : layers
-    const passes: { nodeIds: number[]; color: string; opacity: number; isOutline: boolean; userOutline: boolean }[] = []
+    const isDarkTheme = Boolean(params.isDarkTheme)
+    const hasFocused = (layers.length > 1 && layers.some(l => l.focused && !l.selectionPreview)) || layers.some(l => l.dimmed)
+    const orderedLayers = [
+      ...layers.filter(l => !l.focused && !l.selected && !l.selectionPreview),
+      ...layers.filter(l => l.focused && !l.selected && !l.selectionPreview),
+      ...layers.filter(l => l.selected && !l.selectionPreview),
+      ...layers.filter(l => l.selectionPreview),
+    ]
+    const passes: { nodeIds: number[]; color: string; opacity: number; isOutline: boolean; userOutline: boolean; selected: boolean; selectionPreview: boolean; isDim: boolean }[] = []
     if (backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005 && !vtCellsReady2d) {
-      passes.push({ nodeIds: backgroundOutline.nodeIds, color: backgroundOutline.color, opacity: backgroundOutline.opacity, isOutline: true, userOutline: false })
+      passes.push({ nodeIds: backgroundOutline.nodeIds, color: backgroundOutline.color, opacity: backgroundOutline.opacity, isOutline: true, userOutline: false, selected: false, selectionPreview: false, isDim: true })
     }
     for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
-      const isDim = Boolean(layer.dimmed || (hasFocused && !layer.focused))
+      const isSelected = Boolean(layer.selected || layer.selectionPreview)
+      const isDim = !isSelected && Boolean(layer.dimmed || (hasFocused && !layer.focused))
       const layerOpacity = isDim
         ? Math.max(0.08, userOpacity * 0.22)
-        : (layer.focused ? Math.min(0.96, userOpacity * 1.24) : userOpacity)
-      passes.push({ nodeIds: layer.nodeIds, color: layer.color, opacity: layerOpacity, isOutline: Boolean(layer.outlineOnly), userOutline: Boolean(layer.outlineOnly) })
+        : (isSelected || layer.focused ? Math.min(0.98, userOpacity * 1.24) : userOpacity)
+      passes.push({ nodeIds: layer.nodeIds, color: layer.color, opacity: layerOpacity, isOutline: Boolean(layer.outlineOnly), userOutline: Boolean(layer.outlineOnly), selected: isSelected, selectionPreview: Boolean(layer.selectionPreview), isDim })
     }
-    const buildCovCanvas2d = (cov: DecodedCoverageBlock, r8: number, g8: number, b8: number, baseOp: number, visBoost: number) => {
+    const buildCovCanvas2d = (cov: DecodedCoverageBlock, r8: number, g8: number, b8: number, baseOp: number, vivid: boolean) => {
       const off = document.createElement('canvas')
       off.width = cov.bw
       off.height = cov.bh
@@ -2777,10 +2968,7 @@ export class CellPlacementRenderer {
           if (!v) continue
           const o = (dstRow + px) * 4
           const vn = v / 255
-          const rawA = Math.pow(vn, 0.85)
-          const covA = visBoost > 0.001
-            ? rawA * (1 - visBoost) + Math.min(1, 0.45 + 0.55 * Math.pow(vn, 0.36)) * visBoost
-            : rawA
+          const covA = vivid ? Math.min(0.96, 0.84 + 0.12 * Math.pow(vn, 0.25)) : Math.pow(vn, 0.85)
           img.data[o] = r8
           img.data[o + 1] = g8
           img.data[o + 2] = b8
@@ -2831,12 +3019,19 @@ export class CellPlacementRenderer {
       if (useCells) {
         if (decodedChunks.length > 0) {
           drawnCells = true
-          ctx.filter = drawBorders || pass.isOutline ? 'none' : blurFilter
-          ctx.fillStyle = `rgba(${r8},${g8},${b8},${pass.userOutline ? layerOpacity * 0.1 : layerOpacity})`
-          ctx.strokeStyle = pass.userOutline
-            ? `rgba(${r8},${g8},${b8},${Math.min(0.96, layerOpacity + 0.18)})`
-            : `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},${pass.isOutline ? Math.min(0.42, layerOpacity * 1.4) : Math.min(0.9, layerOpacity + 0.16)})`
-          ctx.lineWidth = pass.userOutline ? 1.25 : 1
+          const isVivid2d = !isBgOutline && !pass.isDim
+          const minPx2d = isVivid2d ? (pass.selected ? 3.0 : 2.5) : 1.0
+          const wantBorders2d = isVivid2d ? avgCellHeightCssPx >= 2.2 : drawBorders
+          ctx.filter = wantBorders2d || pass.isOutline || isVivid2d ? 'none' : blurFilter
+          ctx.fillStyle = `rgba(${r8},${g8},${b8},${pass.userOutline ? layerOpacity * 0.14 : (isVivid2d ? Math.min(0.94, layerOpacity * 0.92) : layerOpacity)})`
+          ctx.strokeStyle = pass.selected && !pass.userOutline
+            ? (pass.selectionPreview
+                ? (isDarkTheme ? '#e0f2fe' : '#1e40af')
+                : (isDarkTheme ? '#ffffff' : '#0f172a'))
+            : pass.userOutline
+              ? `rgba(${r8},${g8},${b8},${Math.min(0.96, layerOpacity + 0.18)})`
+              : `rgba(${Math.round(r8 * 0.56)},${Math.round(g8 * 0.56)},${Math.round(b8 * 0.56)},${pass.isOutline ? Math.min(0.42, layerOpacity * 1.4) : Math.min(0.94, layerOpacity + 0.16)})`
+          ctx.lineWidth = pass.selected ? 1.5 : (pass.userOutline ? 1.25 : 1)
           const strokeRects: number[] = []
           ctx.beginPath()
           let hasFill = false
@@ -2856,14 +3051,18 @@ export class CellPlacementRenderer {
               const uw = sz[0] * invDbu
               const uh = sz[1] * invDbu
               if (ux + uw < vx0 || ux > vx1 || uy + uh < vy0 || uy > vy1) continue
-              const sx = (ux - vbX) * invK
-              const sy = (-(uy + uh) - vbY) * invK
-              const sw = Math.max(1, uw * invK)
-              const sh = Math.max(1, uh * invK)
+              const rawSx = (ux - vbX) * invK
+              const rawSy = (-(uy + uh) - vbY) * invK
+              const rawSw = uw * invK
+              const rawSh = uh * invK
+              const sw = Math.max(minPx2d, rawSw)
+              const sh = Math.max(minPx2d, rawSh)
+              const sx = rawSw < minPx2d ? rawSx + (rawSw - sw) * 0.5 : rawSx
+              const sy = rawSh < minPx2d ? rawSy + (rawSh - sh) * 0.5 : rawSy
               if (!pass.userOutline) {
                 ctx.rect(sx, sy, sw, sh)
                 hasFill = true
-                if (drawBorders) strokeRects.push(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1))
+                if (wantBorders2d || pass.selected) strokeRects.push(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1))
               } else if (sw >= 3 && sh >= 3) {
                 strokeRects.push(sx + 0.5, sy + 0.5, Math.max(1, sw - 1), Math.max(1, sh - 1))
               } else {
@@ -2889,7 +3088,7 @@ export class CellPlacementRenderer {
             store.ensureCoverage(Array.from(missingNodeSet), onCovReady)
           }
           const offByNode = new Map<number, HTMLCanvasElement | null>()
-          const passVisBoost = pass.isOutline && !pass.userOutline ? 0 : instanceVisBoost
+          const passVivid = !isBgOutline && !pass.isDim
           ctx.filter = 'none'
           ctx.imageSmoothingEnabled = false
           for (let i = 0; i < missingChunks.length; i++) {
@@ -2914,7 +3113,7 @@ export class CellPlacementRenderer {
             if (ix1 <= ix0 || iy1 <= iy0 || ix1 < vx0 || ix0 > vx1 || iy1 < vy0 || iy0 > vy1) continue
             let off = offByNode.get(m.nodeId)
             if (off === undefined) {
-              off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVisBoost)
+              off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVivid)
               offByNode.set(m.nodeId, off)
             }
             if (!off) continue
@@ -2933,14 +3132,14 @@ export class CellPlacementRenderer {
           ctx.filter = 'none'
         }
       } else {
-        const passVisBoost = pass.isOutline && !pass.userOutline ? 0 : instanceVisBoost
+        const passVivid = !isBgOutline && !pass.isDim
         ctx.filter = 'none'
         ctx.imageSmoothingEnabled = false
         store.ensureCoverage(pass.nodeIds, onCovReady)
         for (const nid of pass.nodeIds) {
           const cov = store.getCoverage(nid)
           if (!cov) continue
-          const off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVisBoost)
+          const off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVivid)
           if (!off) continue
           const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
           const ry0 = dieY0Um + (cov.by / rh) * dieHUm

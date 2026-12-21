@@ -801,11 +801,20 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'routes.focus_pin': return `매칭 핀 포커스${action.pinName ? ` '${action.pinName}'` : ''}`
     case 'flyline.set_state': return action.enabled === false ? 'Data Flyline 끄기' : `Data Flyline${action.mode ? ` (${action.mode})` : ''}${action.direction && action.direction !== 'both' ? ` · ${action.direction}` : ''}`
     case 'cells.set_filter': return `셀 종류 필터 (${action.kind})`
-    case 'cells.select': return action.mode === 'clear' ? '셀 선택 해제' : `셀 다중 선택${action.pattern ? ` '${action.pattern}'` : ''}`
-    case 'cells.clear_highlight': return '셀 하이라이트 해제'
+    case 'cells.select': {
+      if (action.mode === 'clear') return '셀·모듈 선택 해제'
+      const isMod = action.scope === 'module' || Boolean(action.modules?.length || action.allTopModules)
+      if (isMod) {
+        if (action.allTopModules) return '최상위 모듈 전체 선택'
+        const label = action.modules?.slice(0, 2).join(', ') || action.pattern || ''
+        return `모듈 선택${label ? ` '${label}'` : ''}`
+      }
+      return `셀 다중 선택${action.pattern ? ` '${action.pattern}'` : ''}`
+    }
+    case 'cells.clear_highlight': return '셀·모듈 선택 해제'
     case 'color.apply': {
       if (action.target === 'all_modules') return '최상위 모듈 전체 색칠'
-      if (action.target === 'selected') return `선택 셀 색칠${action.color ? ` (${action.color})` : ''}`
+      if (action.target === 'selected') return `선택 대상 색칠${action.color ? ` (${action.color})` : ''}`
       const desc = action.groupName
         || [
           action.side,
@@ -818,7 +827,7 @@ export function describeActionShort(action: FloorplanAction): string {
       return `대상 색칠 (${desc || '전체'})${styleTag}`
     }
     case 'color.clear': {
-      if (action.scope === 'selected') return '선택 셀 색칠 해제'
+      if (action.scope === 'selected') return '선택 대상 색칠 해제'
       if (action.scope === 'color') return `색상 해제${action.color ? ` (${action.color})` : ''}`
       if (action.scope === 'modules') return '모듈·매크로 색칠 초기화'
       if (action.scope === 'cells') return '개별 셀 색칠 초기화'

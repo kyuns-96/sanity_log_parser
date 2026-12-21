@@ -735,6 +735,10 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "data_flyline": "flyline.set_state",
             "filter_cells": "cells.set_filter",
             "select_cells": "cells.select",
+            "select_modules": "cells.select",
+            "select_module": "cells.select",
+            "modules.select": "cells.select",
+            "module.select": "cells.select",
             "cells.paint": "color.apply",
             "paint_cells": "color.apply",
             "color_cells": "color.apply",
@@ -936,6 +940,22 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
         norm["patterns"] = [norm["patterns"].strip()]
     # Adapt legacy coloring action names (macros.highlight, modules.color_all, cells.paint, etc.) into unified color.*
     raw_t_low = str(raw_type).strip().lower()
+    if raw_t_low in {"select_modules", "select_module", "modules.select", "module.select"}:
+        norm.setdefault("scope", "module")
+        if not norm.get("modules") and not norm.get("allTopModules") and not norm.get("all_top_modules"):
+            for alt_mk in ("patterns", "targets", "paths", "module", "path"):
+                val = norm.get(alt_mk)
+                if isinstance(val, str) and val.strip():
+                    norm["modules"] = [val.strip()]
+                    break
+                if isinstance(val, list) and val:
+                    norm["modules"] = val
+                    break
+    if atype == "cells.select":
+        if "all_top_modules" in norm and "allTopModules" not in norm:
+            norm["allTopModules"] = norm.pop("all_top_modules")
+        if (norm.get("modules") or norm.get("allTopModules")) and not norm.get("scope"):
+            norm["scope"] = "module"
     if raw_t_low in {"modules.color_all", "color_all"}:
         if _coerce_bool(norm.get("enabled")) is False:
             atype = "color.clear"

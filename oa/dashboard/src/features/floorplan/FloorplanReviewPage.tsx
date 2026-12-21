@@ -157,6 +157,7 @@ export default function FloorplanReviewPage() {
   const [tool, setTool] = useState<CanvasTool>('inspect')
   const [selectedInst, setSelectedInst] = useState('')
   const [selectedModule, setSelectedModule] = useState('')
+  const [selectedModules, setSelectedModules] = useState<string[]>([])
   const [moduleLayers, setModuleLayers] = useState<ModuleLayer[]>([])
   const [selectedSet, setSelectedSet] = useState<Set<string>>(new Set())
   const [colorBy, setColorBy] = useState<ColorBy>('kind')
@@ -433,6 +434,7 @@ export default function FloorplanReviewPage() {
         setOverrides(new Map())
         setSelectedInst('')
         setSelectedModule('')
+        setSelectedModules([])
         setModuleLayers([])
         setSelectedSet(new Set())
         setColorBy('kind')
@@ -2811,6 +2813,7 @@ export default function FloorplanReviewPage() {
     moduleLayers,
     selectedInst,
     selectedModule,
+    selectedModules,
     cellKindFilter,
     primaryPaneMode,
     ctsView,
@@ -2821,6 +2824,7 @@ export default function FloorplanReviewPage() {
     setModuleLayers,
     setSelectedInst,
     setSelectedModule,
+    setSelectedModules,
     setCellKindFilter,
     setPrimaryPaneMode,
     setHighlightedCell,
@@ -3261,6 +3265,8 @@ export default function FloorplanReviewPage() {
           selectedInst={selectedInst}
           setSelectedInst={setSelectedInst}
           selectedModule={selectedModule}
+          selectedModules={selectedModules}
+          setSelectedModules={setSelectedModules}
           moduleLayers={moduleLayers}
           toggleModuleLayer={toggleModuleLayer}
           setSelectedModule={setSelectedModule}

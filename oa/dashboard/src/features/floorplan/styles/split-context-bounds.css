@@ -1211,6 +1211,269 @@
 .fp-cell-painted-clear-all {
   margin-left: auto;
 }
+.fp-cell-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 26%);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.fp-sel-scope-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex: none;
+}
+.fp-sel-scope-tag.is-mod {
+  background: color-mix(in srgb, #2563eb 18%, var(--surface));
+  color: #1d4ed8;
+  border: 1px solid color-mix(in srgb, #2563eb 38%, transparent);
+}
+:root[data-theme='dark'] .fp-sel-scope-tag.is-mod {
+  background: color-mix(in srgb, #38bdf8 20%, var(--surface));
+  color: #7dd3fc;
+  border-color: color-mix(in srgb, #38bdf8 40%, transparent);
+}
+.fp-sel-scope-tag.is-macro {
+  background: color-mix(in srgb, #f97316 18%, var(--surface));
+  color: #c2410c;
+  border: 1px solid color-mix(in srgb, #f97316 38%, transparent);
+}
+:root[data-theme='dark'] .fp-sel-scope-tag.is-macro {
+  background: color-mix(in srgb, #fb923c 22%, var(--surface));
+  color: #fdba74;
+  border-color: color-mix(in srgb, #fb923c 42%, transparent);
+}
+.fp-cell-mod-crumbs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.fp-cell-mod-crumbs-lbl {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-right: 2px;
+  white-space: nowrap;
+}
+.fp-cell-mod-crumb-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.fp-cell-mod-crumb-sep {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.fp-cell-mod-crumb-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  max-width: 112px;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-soft));
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-cell-mod-crumb-btn:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.fp-mod-picker-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(360px, calc(100vw - 48px));
+  max-height: 360px;
+  margin-top: 4px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(15 23 42 / 16%);
+}
+:root[data-theme='dark'] .fp-mod-picker-pop {
+  box-shadow: 0 10px 28px rgb(0 0 0 / 48%);
+}
+.fp-mod-picker-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.fp-mod-picker-search {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+.fp-mod-picker-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.fp-mod-picker-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.fp-mod-picker-count {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.fp-mod-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  max-height: 256px;
+  padding-right: 2px;
+}
+.fp-mod-picker-empty {
+  padding: 12px 6px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.fp-mod-picker-node {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fp-mod-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding-right: 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+}
+.fp-mod-picker-row:hover {
+  background: var(--surface-soft);
+}
+.fp-mod-picker-row.is-selected {
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+.fp-mod-picker-chev {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex: none;
+}
+.fp-mod-picker-chev:hover {
+  color: var(--ink);
+}
+.fp-mod-picker-spacer {
+  width: 16px;
+  flex: none;
+}
+.fp-mod-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1.5px solid var(--line);
+  border-radius: 3.5px;
+  background: var(--surface);
+  color: #ffffff;
+  cursor: pointer;
+  flex: none;
+  transition: background 90ms ease, border-color 90ms ease;
+}
+.fp-mod-check:hover {
+  border-color: var(--accent);
+}
+.fp-mod-check.is-checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.fp-mod-picker-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 3px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.fp-mod-picker-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-mod-picker-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex: none;
+  box-shadow: inset 0 0 0 1px rgb(15 23 42 / 24%);
+}
+.fp-mod-picker-meta {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.fp-mod-picker-more {
+  height: 24px;
+  border: 1px dashed var(--line);
+  border-radius: 5px;
+  background: var(--surface-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.fp-mod-picker-more:hover {
+  border-color: var(--accent);
+}
 
 /* ========================================================================== */
 /* Checklist #3 CMU Command Bound Workbench & Canvas Overlay                  */

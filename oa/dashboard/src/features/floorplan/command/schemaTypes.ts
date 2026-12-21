@@ -128,8 +128,11 @@ export type FloorplanAction =
   | { type: 'cells.set_filter'; kind: CellKindFilter; pane?: PaneTarget }
   | {
       type: 'cells.select'
+      scope?: 'cell' | 'module'
       mode?: 'replace' | 'add' | 'clear'
       names?: string[]
+      modules?: string[]
+      allTopModules?: boolean
       pattern?: string
       cellType?: 'all' | 'ff' | 'lat' | 'seq' | 'normal'
       bbox?: [number, number, number, number]

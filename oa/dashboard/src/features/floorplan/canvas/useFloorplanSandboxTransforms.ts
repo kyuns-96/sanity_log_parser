@@ -53,6 +53,8 @@ export interface UseFloorplanSandboxTransformsParams {
   cellSelectMode: boolean
   setCellSelectMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
   selectedModule: string
+  selectedModules?: string[]
+  onSelectedModulesChange?: (next: string[]) => void
   onFocusModule: (path: string) => void
   hoveredModule: string
   setHoveredModule: import("react").Dispatch<import("react").SetStateAction<string>>
@@ -159,6 +161,8 @@ export function useFloorplanSandboxTransforms({
   cellSelectMode,
   setCellSelectMode,
   selectedModule,
+  selectedModules = [],
+  onSelectedModulesChange,
   onFocusModule,
   hoveredModule,
   setHoveredModule,
@@ -362,6 +366,10 @@ export function useFloorplanSandboxTransforms({
         didCancel = true
       } else if (cellSelectMode) {
         setCellSelectMode(false)
+        didCancel = true
+      }
+      if (selectedModules.length > 0) {
+        onSelectedModulesChange?.([])
         didCancel = true
       }
       if (selectedModule) {

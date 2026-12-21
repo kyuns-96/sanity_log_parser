@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Diamond, FolderInput, Gauge, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Plus, RotateCcw, Route, Save, Search, Send, ShieldBan, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Diamond, Eraser, FolderInput, Gauge, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Paintbrush, Palette, Plus, RotateCcw, Route, Save, Search, Send, ShieldBan, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
@@ -52,7 +52,9 @@ import type {
   RegionStdUtilResult,
 } from './stdUtilization'
 import type { ChecklistCopiedFrom } from './checklistReuse'
-import type { ModuleLayer } from './moduleContours'
+import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
+import { CELL_PAINT_PALETTE } from './canvas/cellPaintOverlay'
+import { paintModulePaths, unpaintModulePaths } from './paintHelpers'
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import type {
   CellKindFilter,
@@ -146,6 +148,8 @@ interface FloorplanInspectorProps {
   selectedInst: string
   onSelectInst: (inst: string) => void
   selectedModule: string
+  selectedModules?: string[]
+  onSelectedModulesChange?: (next: string[]) => void
   onSelectModule: (mod: string) => void
   onFocusModule?: (key: string) => void
   moduleLayers: ModuleLayer[]
@@ -402,6 +406,8 @@ export function FloorplanInspector({
   selectedInst,
   onSelectInst,
   selectedModule,
+  selectedModules = [],
+  onSelectedModulesChange,
   onSelectModule,
   onFocusModule,
   moduleLayers,
@@ -882,6 +888,58 @@ export function FloorplanInspector({
     }
     return map
   }, [moduleLayers])
+
+  const selectedModuleSet = useMemo(() => new Set(selectedModules), [selectedModules])
+
+  const selectedModPaintStats = useMemo(() => {
+    let anyPainted = false
+    let uniformColor: string | null = null
+    let init = false
+    for (const p of selectedModules) {
+      const l = moduleLayerByPath.get(p)
+      if (l) {
+        anyPainted = true
+        const c = l.color.toLowerCase()
+        if (!init) {
+          uniformColor = c
+          init = true
+        } else if (uniformColor !== c) {
+          uniformColor = null
+        }
+      } else {
+        uniformColor = null
+        init = true
+      }
+    }
+    return { anyPainted, uniformColor }
+  }, [selectedModules, moduleLayerByPath])
+
+  const topLevelModulePaths = useMemo(() => {
+    if (cellPackStore) {
+      const d1 = cellPackStore.treeRoots.filter(r => r.node.depth === 1)
+      const roots = d1.length ? d1 : cellPackStore.treeRoots
+      return roots.map(r => r.node.path)
+    }
+    return (scene?.module_regions || []).slice(0, 16).map(mr => mr.hier_path)
+  }, [cellPackStore, scene?.module_regions])
+
+  const handleToggleModuleSelection = (path: string, additive: boolean) => {
+    if (!onSelectedModulesChange) {
+      onToggleModuleLayer(path)
+      return
+    }
+    if (additive) {
+      if (selectedModuleSet.has(path)) {
+        onSelectedModulesChange(selectedModules.filter(p => p !== path))
+      } else {
+        onSelectedModulesChange([...selectedModules, path])
+      }
+    } else if (selectedModules.length === 1 && selectedModules[0] === path) {
+      onSelectedModulesChange([])
+    } else {
+      onSelectedModulesChange([path])
+    }
+  }
 
   const flatCellTreeNodes = useMemo(() => {
     if (!cellPackStore) {
@@ -1777,8 +1835,9 @@ export function FloorplanInspector({
                   <h4>
                     {!isTop ? (
                       <>
-                        Instance별 물리 위치 확인 (Std-cell 계층)
-                        {moduleLayers.length > 0 && <span className="fp-mod-count">{moduleLayers.length}개 표시</span>}
+                        Instance · Module 선택 및 색칠
+                        {selectedModules.length > 0 && <span className="fp-mod-count is-sel">{selectedModules.length}개 선택</span>}
+                        {moduleLayers.length > 0 && <span className="fp-mod-count">{moduleLayers.length}개 색칠</span>}
                       </>
                     ) : (
                       <>
@@ -1790,11 +1849,23 @@ export function FloorplanInspector({
                   <div className="fp-row-btns">
                     {!isTop ? (
                       <>
-                        {cellPackStore && onToggleAllInstances && (
-                          <button type="button" className="fp-link-btn" onClick={onToggleAllInstances} title="모든 1단계 Instance를 서로 다른 색으로 한꺼번에 표시/해제 (Innovus color-by-hierarchy)">
+                        {topLevelModulePaths.length > 0 && onSelectedModulesChange ? (
+                          <button
+                            type="button"
+                            className="fp-link-btn"
+                            onClick={() => {
+                              const allSel = topLevelModulePaths.every(p => selectedModuleSet.has(p))
+                              onSelectedModulesChange(allSel ? [] : topLevelModulePaths)
+                            }}
+                            title="모든 1단계 Module을 한꺼번에 선택합니다 (아래 팔레트에서 '각각' 또는 원하는 색상으로 칠할 수 있습니다)"
+                          >
+                            {topLevelModulePaths.every(p => selectedModuleSet.has(p)) ? '선택 해제' : '최상위 선택'}
+                          </button>
+                        ) : cellPackStore && onToggleAllInstances ? (
+                          <button type="button" className="fp-link-btn" onClick={onToggleAllInstances} title="모든 1단계 Instance를 서로 다른 색으로 한꺼번에 표시/해제">
                             전체 색칠
                           </button>
-                        )}
+                        ) : null}
                         {moduleLayers.length > 0 && (
                           <button
                             type="button"
@@ -1890,10 +1961,86 @@ export function FloorplanInspector({
                     <input
                       type="search"
                       className="fp-macro-search"
-                      placeholder="Instance 계층 검색… (* 와일드카드 가능)"
+                      placeholder="Module · Instance 계층 검색… (* 와일드카드)"
                       value={treeQuery}
                       onChange={e => setTreeQuery(e.target.value)}
                     />
+                    {selectedModules.length > 0 && onModuleLayersChange && (
+                      <div className="fp-insp-paint-bar" role="group" aria-label="선택 모듈 색칠">
+                        <span className="fp-insp-paint-lbl" title="선택한 모듈의 인스턴스를 원하는 색으로 칠합니다">
+                          <Paintbrush size={11} aria-hidden="true" />
+                          <b>{selectedModules.length}</b>개
+                        </span>
+                        <div className="fp-insp-paint-swatches">
+                          {CELL_PAINT_PALETTE.map(sw => {
+                            const active = selectedModPaintStats.uniformColor === sw.hex.toLowerCase()
+                            return (
+                              <button
+                                key={sw.hex}
+                                type="button"
+                                className={`fp-cell-swatch${active ? ' is-active' : ''}`}
+                                style={{ backgroundColor: sw.hex }}
+                                aria-label={`${sw.label}으로 모듈 색칠`}
+                                title={`${sw.label} 색칠 (${selectedModules.length}개 모듈)`}
+                                onClick={() => onModuleLayersChange(paintModulePaths(moduleLayers, selectedModules, sw.hex))}
+                              >
+                                {active && <Check size={9} strokeWidth={3} aria-hidden="true" />}
+                              </button>
+                            )
+                          })}
+                          <label
+                            className="fp-cell-swatch is-custom"
+                            title="직접 색상 선택"
+                          >
+                            <Palette size={10} aria-hidden="true" />
+                            <input
+                              type="color"
+                              aria-label="직접 색상 선택하여 모듈 색칠"
+                              value={selectedModPaintStats.uniformColor || '#ef4444'}
+                              onChange={e => onModuleLayersChange(paintModulePaths(moduleLayers, selectedModules, e.target.value))}
+                            />
+                          </label>
+                        </div>
+                        <div className="fp-insp-paint-ops">
+                          {selectedModules.length >= 2 && (
+                            <button
+                              type="button"
+                              className="fp-cell-bar-btn"
+                              title="선택한 모듈들을 서로 다른 고대비 색으로 한꺼번에 색칠"
+                              onClick={() =>
+                                onModuleLayersChange(
+                                  paintModulePaths(moduleLayers, selectedModules, MODULE_PALETTE[0], { distinctColors: true }),
+                                )
+                              }
+                            >
+                              <Sparkles size={10} aria-hidden="true" />
+                              <span>각각</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="fp-cell-bar-btn"
+                            disabled={!selectedModPaintStats.anyPainted}
+                            title="선택한 모듈 색칠 지우기"
+                            onClick={() => onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModules))}
+                          >
+                            <Eraser size={10} aria-hidden="true" />
+                            <span>지우기</span>
+                          </button>
+                          {onSelectedModulesChange && (
+                            <button
+                              type="button"
+                              className="fp-cell-bar-icon-btn"
+                              title="모듈 선택 해제"
+                              aria-label="모듈 선택 해제"
+                              onClick={() => onSelectedModulesChange([])}
+                            >
+                              <X size={12} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     <div className="fp-compact-list fp-tree-list">
                       {(() => {
                         const fmtArea = (a: number) => (a >= 1_000_000 ? `${(a / 1_000_000).toFixed(2)} mm²` : a >= 1000 ? `${(a / 1000).toFixed(1)}k µm²` : `${Math.round(a)} µm²`)
@@ -1904,10 +2051,21 @@ export function FloorplanInspector({
                           return (
                             <>
                               {matchedTreeNodes.length > 0 ? (
-                                <small className="fp-muted-note">
-                                  상위 계층(depth ≤ {cellPackStore.index.hier_depth}) {matchedTreeNodes.length.toLocaleString()}건 일치
-                                  {matchedTreeNodes.length > shown.length ? ` · 상위 ${shown.length}건 표시` : ''}
-                                </small>
+                                <div className="fp-tree-search-bar">
+                                  <small className="fp-muted-note">
+                                    상위 계층(depth ≤ {cellPackStore.index.hier_depth}) {matchedTreeNodes.length.toLocaleString()}건 일치
+                                    {matchedTreeNodes.length > shown.length ? ` · 상위 ${shown.length}건 표시` : ''}
+                                  </small>
+                                  {onSelectedModulesChange && (
+                                    <button
+                                      type="button"
+                                      className="fp-link-btn"
+                                      onClick={() => onSelectedModulesChange(matchedTreeNodes.slice(0, 64).map(m => m.entry.node.path))}
+                                    >
+                                      일치 {Math.min(64, matchedTreeNodes.length)}개 선택
+                                    </button>
+                                  )}
+                                </div>
                               ) : (
                                 <small className="text-muted">
                                   상위 계층(depth ≤ {cellPackStore.index.hier_depth})에 일치하는 모듈이 없습니다.
@@ -1915,32 +2073,58 @@ export function FloorplanInspector({
                               )}
                               {shown.map(({ entry }) => {
                                 const layer = moduleLayerByPath.get(entry.node.path)
-                                const focused = Boolean(layer && selectedModule === entry.node.path)
+                                const isSel = selectedModuleSet.has(entry.node.path)
+                                const focused = Boolean(isSel || (layer && selectedModule === entry.node.path))
                                 return (
                                   <div
                                     key={entry.node.path}
                                     className={`fp-tree-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
-                                    style={layer ? { borderColor: layer.color } : undefined}
+                                    style={layer ? { borderLeftColor: layer.color, borderLeftWidth: 3 } : undefined}
                                   >
+                                    {onSelectedModulesChange && (
+                                      <button
+                                        type="button"
+                                        role="checkbox"
+                                        aria-checked={isSel}
+                                        aria-label={`${entry.node.name} 다중 선택`}
+                                        className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
+                                        onClick={e => {
+                                          e.stopPropagation()
+                                          handleToggleModuleSelection(entry.node.path, true)
+                                        }}
+                                      >
+                                        {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
-                                      aria-pressed={Boolean(layer)}
+                                      aria-pressed={isSel}
                                       className="fp-tree-btn"
-                                      onClick={() => {
-                                        onToggleModuleLayer(entry.node.path)
-                                        if (onInspectInstanceUtil) {
-                                          if (!layer) onInspectInstanceUtil(entry.node.path)
-                                          else if (instanceUtilPath === entry.node.path) onInspectInstanceUtil(null)
-                                        }
-                                      }}
-                                      title={`${entry.node.path} (${entry.subtreeCellCount.toLocaleString()} cells · ${fmtArea(entry.subtreeAreaUm2)})`}
+                                      onClick={e => handleToggleModuleSelection(entry.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
+                                      title={`${entry.node.path} (${entry.subtreeCellCount.toLocaleString()} cells · ${fmtArea(entry.subtreeAreaUm2)}) — 클릭: 선택 후 색칠 · Ctrl+클릭: 다중 선택`}
                                     >
                                       <span className="fp-mod-name">
-                                        <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
+                                        {layer && (
+                                          <i className="fp-mod-swatch is-vivid" style={{ background: layer.color, borderColor: layer.color }} aria-hidden="true" />
+                                        )}
                                         <HierPathText path={entry.node.path} />
                                       </span>
                                       <small className="fp-tree-meta">{entry.subtreeCellCount.toLocaleString()} · {fmtArea(entry.subtreeAreaUm2)}</small>
                                     </button>
+                                    {layer && onModuleLayersChange && (
+                                      <button
+                                        type="button"
+                                        className="fp-tree-unpaint-btn"
+                                        aria-label={`${entry.node.name} 색칠 지우기`}
+                                        title="이 모듈 색칠 지우기"
+                                        onClick={e => {
+                                          e.stopPropagation()
+                                          onModuleLayersChange(unpaintModulePaths(moduleLayers, [entry.node.path]))
+                                        }}
+                                      >
+                                        <X size={11} aria-hidden="true" />
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       className="fp-tree-util-btn"
@@ -2052,12 +2236,16 @@ export function FloorplanInspector({
                           const hasChildren = t.children.length > 0
                           const isExpanded = expandedNodes.has(t.node.path)
                           const layer = moduleLayerByPath.get(t.node.path)
-                          const focused = Boolean(layer && selectedModule === t.node.path)
+                          const isSel = selectedModuleSet.has(t.node.path)
+                          const focused = Boolean(isSel || (layer && selectedModule === t.node.path))
                           return (
                             <div key={t.node.path} className="fp-tree-node">
                               <div
                                 className={`fp-tree-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
-                                style={{ paddingLeft: `${Math.min(4, Math.max(0, t.node.depth - 1)) * 12 + 4}px`, ...(layer ? { borderColor: layer.color } : {}) }}
+                                style={{
+                                  paddingLeft: `${Math.min(4, Math.max(0, t.node.depth - 1)) * 12 + 4}px`,
+                                  ...(layer ? { borderLeftColor: layer.color, borderLeftWidth: 3 } : {}),
+                                }}
                               >
                                 {hasChildren ? (
                                   <button
@@ -2076,25 +2264,50 @@ export function FloorplanInspector({
                                 ) : (
                                   <span className="fp-tree-spacer" aria-hidden="true" />
                                 )}
+                                {onSelectedModulesChange && (
+                                  <button
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={isSel}
+                                    aria-label={`${t.node.name} 다중 선택`}
+                                    className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
+                                    onClick={e => {
+                                      e.stopPropagation()
+                                      handleToggleModuleSelection(t.node.path, true)
+                                    }}
+                                  >
+                                    {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
-                                  aria-pressed={Boolean(layer)}
+                                  aria-pressed={isSel}
                                   className="fp-tree-btn"
-                                  onClick={() => {
-                                    onToggleModuleLayer(t.node.path)
-                                    if (onInspectInstanceUtil) {
-                                      if (!layer) onInspectInstanceUtil(t.node.path)
-                                      else if (instanceUtilPath === t.node.path) onInspectInstanceUtil(null)
-                                    }
-                                  }}
-                                  title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)})`}
+                                  onClick={e => handleToggleModuleSelection(t.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
+                                  title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)}) — 클릭: 선택 후 색칠 · Ctrl+클릭: 다중 선택`}
                                 >
                                   <span className="fp-mod-name">
-                                    <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
+                                    {layer && (
+                                      <i className="fp-mod-swatch is-vivid" style={{ background: layer.color, borderColor: layer.color }} aria-hidden="true" />
+                                    )}
                                     <strong>{t.node.name}</strong>
                                   </span>
                                   <small className="fp-tree-meta">{t.subtreeCellCount.toLocaleString()} · {fmtArea(t.subtreeAreaUm2)}</small>
                                 </button>
+                                {layer && onModuleLayersChange && (
+                                  <button
+                                    type="button"
+                                    className="fp-tree-unpaint-btn"
+                                    aria-label={`${t.node.name} 색칠 지우기`}
+                                    title="이 모듈 색칠 지우기"
+                                    onClick={e => {
+                                      e.stopPropagation()
+                                      onModuleLayersChange(unpaintModulePaths(moduleLayers, [t.node.path]))
+                                    }}
+                                  >
+                                    <X size={11} aria-hidden="true" />
+                                  </button>
+                                )}
                                 {onInspectInstanceUtil && (
                                   <button
                                     type="button"
@@ -2127,63 +2340,109 @@ export function FloorplanInspector({
                     <span>Std-Cell 계층 데이터를 DB에서 불러오는 중…</span>
                   </div>
                 ) : (
-                  <div className="fp-compact-list">
-                    {(scene?.module_regions || []).slice(0, treeSearchLimit).map(mr => {
-                      const layer = moduleLayerByPath.get(mr.hier_path)
-                      const focused = Boolean(layer && selectedModule === mr.hier_path)
-                      const areaText = mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : `${Math.round(mr.area_um2)}`
-                      return (
-                        <div key={mr.hier_path} className="fp-mod-fallback-row">
+                  <>
+                    {selectedModules.length > 0 && onModuleLayersChange && (
+                      <div className="fp-insp-paint-bar" role="group" aria-label="선택 모듈 색칠">
+                        <span className="fp-insp-paint-lbl">
+                          <Paintbrush size={11} aria-hidden="true" />
+                          <b>{selectedModules.length}</b>개
+                        </span>
+                        <div className="fp-insp-paint-swatches">
+                          {CELL_PAINT_PALETTE.map(sw => {
+                            const active = selectedModPaintStats.uniformColor === sw.hex.toLowerCase()
+                            return (
+                              <button
+                                key={sw.hex}
+                                type="button"
+                                className={`fp-cell-swatch${active ? ' is-active' : ''}`}
+                                style={{ backgroundColor: sw.hex }}
+                                aria-label={`${sw.label}으로 모듈 색칠`}
+                                title={`${sw.label} 색칠`}
+                                onClick={() => onModuleLayersChange(paintModulePaths(moduleLayers, selectedModules, sw.hex))}
+                              >
+                                {active && <Check size={9} strokeWidth={3} aria-hidden="true" />}
+                              </button>
+                            )
+                          })}
+                        </div>
+                        <div className="fp-insp-paint-ops">
                           <button
                             type="button"
-                            aria-pressed={Boolean(layer)}
-                            className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
-                            style={layer ? { borderColor: layer.color } : undefined}
-                            onClick={() => {
-                              onToggleModuleLayer(mr.hier_path)
-                              if (onInspectInstanceUtil) {
-                                if (!layer) onInspectInstanceUtil(mr.hier_path)
-                                else if (instanceUtilPath === mr.hier_path) onInspectInstanceUtil(null)
-                              }
-                            }}
-                            title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — ${layer ? '도면에서 숨기기' : '도면에 표시'}`}
+                            className="fp-cell-bar-btn"
+                            disabled={!selectedModPaintStats.anyPainted}
+                            onClick={() => onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModules))}
                           >
-                            <span className="fp-macro-row-top">
-                              <i className="fp-mod-swatch" style={layer ? { background: layer.color, borderColor: layer.color } : undefined} aria-hidden="true" />
-                              <HierPathText path={mr.hier_path} />
-                            </span>
-                            <span className="fp-macro-row-sub">
-                              <small className="fp-macro-row-master">{mr.cell_count.toLocaleString()} cells · {areaText} µm²</small>
-                              <code className="fp-coord-val">({mr.cx}, {mr.cy})</code>
-                            </span>
+                            <Eraser size={10} aria-hidden="true" />
+                            <span>지우기</span>
                           </button>
-                          {onInspectInstanceUtil && (
+                          {onSelectedModulesChange && (
                             <button
                               type="button"
-                              className={`fp-tree-util-btn${instanceUtilPath === mr.hier_path ? ' is-active' : ''}`}
-                              aria-pressed={instanceUtilPath === mr.hier_path}
-                              aria-label={`${mr.hier_path} 영역 STD Utilization 분석`}
-                              title={`${mr.hier_path} 영역의 STD Utilization 분석`}
-                              onClick={() => onInspectInstanceUtil(instanceUtilPath === mr.hier_path ? null : mr.hier_path)}
+                              className="fp-cell-bar-icon-btn"
+                              aria-label="모듈 선택 해제"
+                              onClick={() => onSelectedModulesChange([])}
                             >
-                              <Gauge size={12} aria-hidden="true" />
+                              <X size={12} aria-hidden="true" />
                             </button>
                           )}
                         </div>
-                      )
-                    })}
-                    {(scene?.module_regions.length || 0) > treeSearchLimit && (
-                      <button
-                        type="button"
-                        className="fp-link-btn"
-                        style={{ padding: '4px 6px', justifyContent: 'center' }}
-                        onClick={() => setTreeSearchLimit(n => n + 100)}
-                      >
-                        + {Math.min(100, (scene?.module_regions.length || 0) - treeSearchLimit)}개 더 보기 ({treeSearchLimit}/{(scene?.module_regions.length || 0).toLocaleString()})
-                      </button>
+                      </div>
                     )}
-                    {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
-                  </div>
+                    <div className="fp-compact-list">
+                      {(scene?.module_regions || []).slice(0, treeSearchLimit).map(mr => {
+                        const layer = moduleLayerByPath.get(mr.hier_path)
+                        const isSel = selectedModuleSet.has(mr.hier_path)
+                        const focused = Boolean(isSel || (layer && selectedModule === mr.hier_path))
+                        const areaText = mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : `${Math.round(mr.area_um2)}`
+                        return (
+                          <div key={mr.hier_path} className="fp-mod-fallback-row">
+                            <button
+                              type="button"
+                              aria-pressed={isSel}
+                              className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
+                              style={layer ? { borderLeftColor: layer.color, borderLeftWidth: 3 } : undefined}
+                              onClick={e => handleToggleModuleSelection(mr.hier_path, e.ctrlKey || e.metaKey || e.shiftKey)}
+                              title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — 클릭: 선택 후 색칠`}
+                            >
+                              <span className="fp-macro-row-top">
+                                {layer && (
+                                  <i className="fp-mod-swatch is-vivid" style={{ background: layer.color, borderColor: layer.color }} aria-hidden="true" />
+                                )}
+                                <HierPathText path={mr.hier_path} />
+                              </span>
+                              <span className="fp-macro-row-sub">
+                                <small className="fp-macro-row-master">{mr.cell_count.toLocaleString()} cells · {areaText} µm²</small>
+                                <code className="fp-coord-val">({mr.cx}, {mr.cy})</code>
+                              </span>
+                            </button>
+                            {onInspectInstanceUtil && (
+                              <button
+                                type="button"
+                                className={`fp-tree-util-btn${instanceUtilPath === mr.hier_path ? ' is-active' : ''}`}
+                                aria-pressed={instanceUtilPath === mr.hier_path}
+                                aria-label={`${mr.hier_path} 영역 STD Utilization 분석`}
+                                title={`${mr.hier_path} 영역의 STD Utilization 분석`}
+                                onClick={() => onInspectInstanceUtil(instanceUtilPath === mr.hier_path ? null : mr.hier_path)}
+                              >
+                                <Gauge size={12} aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })}
+                      {(scene?.module_regions.length || 0) > treeSearchLimit && (
+                        <button
+                          type="button"
+                          className="fp-link-btn"
+                          style={{ padding: '4px 6px', justifyContent: 'center' }}
+                          onClick={() => setTreeSearchLimit(n => n + 100)}
+                        >
+                          + {Math.min(100, (scene?.module_regions.length || 0) - treeSearchLimit)}개 더 보기 ({treeSearchLimit}/{(scene?.module_regions.length || 0).toLocaleString()})
+                        </button>
+                      )}
+                      {!(scene?.module_regions.length) && <small className="text-muted">모듈 영역 요약이 없습니다.</small>}
+                    </div>
+                  </>
                 ))}
                 {!isTop && instanceUtilResult && instanceUtilOptions && onInstanceUtilOptionsChange && onInspectInstanceUtil && (
                   <InstanceUtilPanel
@@ -2605,15 +2864,21 @@ export function FloorplanInspector({
                 </div>
 
                 <div className="fp-compact-list">
-                  {filteredMacros.slice(0, macroListLimit).map(m => (
+                  {filteredMacros.slice(0, macroListLimit).map(m => {
+                    const macLayer = moduleLayerByPath.get(m.inst_name)
+                    return (
                     <button
                       key={m.inst_name}
                       type="button"
                       className={`fp-list-row fp-macro-list-row${selectedInst === m.inst_name ? ' is-selected' : ''}`}
+                      style={macLayer ? { borderLeftColor: macLayer.color, borderLeftWidth: 3 } : undefined}
                       title={`${m.inst_name}\nMaster: ${m.master}\n좌표: (${m.llx}, ${m.lly}) µm · ${m.orient}\n클릭하면 선택 후 도면에서 확대합니다.`}
                       onClick={() => focusMacroOnCanvas(m)}
                     >
                       <span className="fp-macro-row-top">
+                        {macLayer && (
+                          <i className="fp-mod-swatch is-vivid" style={{ background: macLayer.color, borderColor: macLayer.color }} aria-hidden="true" />
+                        )}
                         <span className={`fp-kind-tag kind-${m.kind}`}>{KIND_LABELS[m.kind]}</span>
                         <HierPathText path={m.inst_name} />
                         {(m.locked || m.changed) && (
@@ -2628,7 +2893,8 @@ export function FloorplanInspector({
                         <code className="fp-coord-val">({m.llx}, {m.lly}) · {m.orient}</code>
                       </span>
                     </button>
-                  ))}
+                    )
+                  })}
                   {filteredMacros.length > macroListLimit && (
                     <button
                       type="button"

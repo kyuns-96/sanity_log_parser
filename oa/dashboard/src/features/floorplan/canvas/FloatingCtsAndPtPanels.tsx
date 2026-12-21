@@ -6,6 +6,7 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Paintbrush,
   Route,
   Scan,
   Trash2,
@@ -79,6 +80,8 @@ export interface FloatingCtsAndPtPanelsProps {
   removePtPath: (id: string) => void
   focusPtCoord: (xUm: number, yUm: number) => void
   moduleLayers: ModuleLayer[]
+  selectedModules?: string[]
+  onSelectModules?: (next: string[]) => void
   onToggleModuleLayer: (path: string) => void
   cellPackStore?: CellPackStore | null
   cellLegendItems: CellLegendItem[]
@@ -148,6 +151,8 @@ export function FloatingCtsAndPtPanels({
   removePtPath,
   focusPtCoord,
   moduleLayers,
+  selectedModules = [],
+  onSelectModules,
   onToggleModuleLayer,
   cellPackStore,
   cellLegendItems,
@@ -732,6 +737,17 @@ export function FloatingCtsAndPtPanels({
                         <span>{titleName}</span>
                         <small>{metaText}</small>
                       </button>
+                      {onSelectModules && (
+                        <button
+                          type="button"
+                          className={`fp-mod-legend-x${memberPaths.length > 0 && memberPaths.every(p => selectedModules.includes(p)) ? ' is-selected' : ''}`}
+                          aria-label={`${titleName} 선택하여 색 변경`}
+                          title="선택하여 색상 변경 · 지우기"
+                          onClick={() => onSelectModules(memberPaths.length > 0 ? memberPaths : [layer.path])}
+                        >
+                          <Paintbrush size={11} />
+                        </button>
+                      )}
                       <button type="button" className="fp-mod-legend-x" aria-label={`${titleName} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(key)}><X size={12} /></button>
                     </div>
                   )
@@ -779,6 +795,17 @@ export function FloatingCtsAndPtPanels({
                         <span>{layer.path}</span>
                         <small>{mr.cell_count.toLocaleString()} · {formatArea(mr.area_um2)}</small>
                       </button>
+                      {onSelectModules && (
+                        <button
+                          type="button"
+                          className={`fp-mod-legend-x${selectedModules.includes(layer.path) ? ' is-selected' : ''}`}
+                          aria-label={`${layer.path} 선택하여 색 변경`}
+                          title="선택하여 색상 변경 · 지우기"
+                          onClick={() => onSelectModules([layer.path])}
+                        >
+                          <Paintbrush size={11} />
+                        </button>
+                      )}
                       <button type="button" className="fp-mod-legend-x" aria-label={`${layer.path} 숨기기`} title="숨기기" onClick={() => onToggleModuleLayer(layer.path)}><X size={12} /></button>
                     </div>
                   )

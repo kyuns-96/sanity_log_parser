@@ -374,12 +374,35 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         return out
 
     if action_type == "cells.select":
+        raw_scope = _clean_str(raw.get("scope"), 20)
+        if raw_scope:
+            sc_l = raw_scope.lower()
+            if sc_l in ("cell", "cells", "std", "셀"):
+                out["scope"] = "cell"
+            elif sc_l in ("module", "modules", "hier", "hierarchy", "instance", "모듈", "계층"):
+                out["scope"] = "module"
         if raw.get("mode") in ("replace", "add", "clear"):
             out["mode"] = raw["mode"]
         if isinstance(raw.get("names"), list):
             ns = [s for s in (_clean_str(n, 240) for n in raw["names"][:200]) if s]
             if ns:
                 out["names"] = ns
+        if isinstance(raw.get("modules"), list):
+            ms = [s for s in (_clean_str(m, 240) for m in raw["modules"][:200]) if s]
+            if ms:
+                out["modules"] = ms
+        elif isinstance(raw.get("modules"), str) and raw["modules"].strip():
+            m_one = _clean_str(raw["modules"], 240)
+            if m_one:
+                out["modules"] = [m_one]
+        raw_atm = raw.get("allTopModules")
+        if raw_atm is None:
+            raw_atm = raw.get("all_top_modules")
+        atm = _coerce_bool(raw_atm)
+        if atm is not None:
+            out["allTopModules"] = atm
+        if "scope" not in out and (out.get("modules") or out.get("allTopModules")):
+            out["scope"] = "module"
         if _clean_str(raw.get("pattern"), 200):
             out["pattern"] = _clean_str(raw.get("pattern"), 200)
         ct_raw = _clean_str(raw.get("cellType"), 32)
@@ -423,7 +446,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             "lat": "lat", "latch": "lat", "래치": "lat",
             "seq": "seq", "sequential": "seq", "순차": "seq",
             "std": "std", "comb": "std", "combinational": "std",
-            "selected": "selected", "selection": "selected", "선택": "selected", "선택셀": "selected",
+            "selected": "selected", "selection": "selected", "선택": "selected", "선택셀": "selected", "선택모듈": "selected", "선택대상": "selected",
         }
         pats = raw.get("patterns")
         cleaned_pats: list[str] = []

@@ -171,6 +171,8 @@ export interface FloorplanWorkspaceGridViewProps {
   selectedInst: string
   setSelectedInst: import("react").Dispatch<import("react").SetStateAction<string>>
   selectedModule: string
+  selectedModules: string[]
+  setSelectedModules: import("react").Dispatch<import("react").SetStateAction<string[]>>
   moduleLayers: ModuleLayer[]
   toggleModuleLayer: (path: string) => void
   setSelectedModule: import("react").Dispatch<import("react").SetStateAction<string>>
@@ -466,6 +468,8 @@ export function FloorplanWorkspaceGridView({
   selectedInst,
   setSelectedInst,
   selectedModule,
+  selectedModules,
+  setSelectedModules,
   moduleLayers,
   toggleModuleLayer,
   setSelectedModule,
@@ -1020,7 +1024,10 @@ export function FloorplanWorkspaceGridView({
                     selectedInst={selectedInst}
                     onSelectInst={setSelectedInst}
                     selectedModule={selectedModule}
+                    selectedModules={selectedModules}
+                    onSelectedModulesChange={setSelectedModules}
                     moduleLayers={moduleLayers}
+                    onModuleLayersChange={next => { pendingCellPackDefaultRef.current = null; setModuleLayers(next) }}
                     onToggleModuleLayer={toggleModuleLayer}
                     onFocusModule={setSelectedModule}
                     selectedBistGroup={selectedBistGroup}
@@ -1292,6 +1299,8 @@ export function FloorplanWorkspaceGridView({
               selectedInst={isSecondaryFocused ? focusedSecondaryBinding!.selectedInst : selectedInst}
               onSelectInst={isSecondaryFocused ? focusedSecondaryBinding!.onSelectInst : setSelectedInst}
               selectedModule={isSecondaryFocused ? focusedSecondaryBinding!.selectedModule : selectedModule}
+              selectedModules={isSecondaryFocused ? focusedSecondaryBinding!.selectedModules : selectedModules}
+              onSelectedModulesChange={isSecondaryFocused ? focusedSecondaryBinding!.onSelectedModulesChange : setSelectedModules}
               onSelectModule={isSecondaryFocused ? focusedSecondaryBinding!.onSelectModule : handleSelectModule}
               onFocusModule={isSecondaryFocused ? focusedSecondaryBinding!.onFocusModule : setSelectedModule}
               moduleLayers={isSecondaryFocused ? focusedSecondaryBinding!.moduleLayers : moduleLayers}
