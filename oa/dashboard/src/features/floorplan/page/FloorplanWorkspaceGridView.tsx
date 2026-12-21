@@ -1313,7 +1313,7 @@ export function FloorplanWorkspaceGridView({
               onClearModuleLayers={
                 isSecondaryFocused
                   ? focusedSecondaryBinding!.onClearModuleLayers
-                  : () => { pendingCellPackDefaultRef.current = null; setModuleLayers([]); setSelectedModule('') }
+                  : () => { pendingCellPackDefaultRef.current = null; setModuleLayers([]); setSelectedModules([]); setSelectedModule('') }
               }
               selectedSet={isSecondaryFocused ? focusedSecondaryBinding!.selectedSet : selectedSet}
               overrides={isSecondaryFocused ? EMPTY_OVERRIDES_MAP : overrides}

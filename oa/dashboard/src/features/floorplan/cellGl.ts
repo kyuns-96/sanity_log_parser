@@ -1480,6 +1480,32 @@ export class CellPlacementRenderer {
     }
   }
 
+  /**
+   * Direct GPU-only camera redraw bypassing React reconciliation during active wheel-zoom / pan bursts.
+   * Updates only camera uniforms and executes GPU instanced draws straight from resident VRAM VBOs.
+   */
+  redrawWithCamera(
+    vbX: number,
+    vbY: number,
+    vbW: number,
+    vbH: number,
+    k: number,
+    zoom: number,
+    deferChunkFetch = true,
+  ): CellRenderMode | null {
+    if (!this.lastRenderParams || !this.lastRenderStore) return null
+    return this.render(this.lastRenderStore, {
+      ...this.lastRenderParams,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      k,
+      zoom,
+      deferChunkFetch,
+    })
+  }
+
   private syncPack(index: CellPackIndex): void {
     if (this.packId === index.pack_id) return
     this.clearPackResources()
@@ -1905,6 +1931,9 @@ export class CellPlacementRenderer {
    * Draw only the VBO instance ranges belonging to chunks overlapping `[vx0..vx1, vy0..vy1]`.
    * Adjacent visible chunks in row-major order are merged into contiguous runs so deep zoom draws
    * 1-2% of a 1M+ cell VBO in a handful of draw calls with ZERO CPU VBO rebuilds and ZERO uploads!
+   * When `interactiveBudget > 0` (active wheel-zoom/pan frame) and `totalVis > interactiveBudget`,
+   * uses hardware-strided instancing (`stride <= 240 B`) to cap GPU vertices during motion and
+   * signals `strided: true` so the caller schedules a 100%-exact settle pass once motion stops.
    */
   private drawBatchVisible(
     gl: WebGL2RenderingContext,
@@ -1913,8 +1942,9 @@ export class CellPlacementRenderer {
     vy0: number,
     vx1: number,
     vy1: number,
-  ): boolean {
-    if (batch.count <= 0) return false
+    interactiveBudget = 0,
+  ): { drew: boolean; strided: boolean } {
+    if (batch.count <= 0) return { drew: false, strided: false }
     const spanLen = batch.chunkSpanLen
     const padUm = Math.max(4, this.avgCellHeightUm * 4)
     const qx0 = vx0 - padUm
@@ -1926,13 +1956,26 @@ export class CellPlacementRenderer {
     if (spanLen <= 1 || batch.count <= 32_000 || !this.chunkSliceVao) {
       if (spanLen === 1) {
         if (bounds[2] < qx0 || bounds[0] > qx1 || bounds[3] < qy0 || bounds[1] > qy1) {
-          return false
+          return { drew: false, strided: false }
         }
+      }
+      if (interactiveBudget > 0 && batch.count > interactiveBudget && this.chunkSliceVao) {
+        const step = Math.min(12, Math.max(2, Math.ceil(batch.count / interactiveBudget)))
+        const byteStride = BATCH_STRIDE_BYTES * step
+        const nInst = Math.floor((batch.count - 1) / step) + 1
+        gl.bindVertexArray(this.chunkSliceVao)
+        gl.bindBuffer(gl.ARRAY_BUFFER, batch.buf)
+        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, byteStride, 0)
+        gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, byteStride, 16)
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, nInst)
+        gl.bindBuffer(gl.ARRAY_BUFFER, null)
+        gl.bindVertexArray(null)
+        return { drew: true, strided: true }
       }
       gl.bindVertexArray(batch.vao)
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count)
       gl.bindVertexArray(null)
-      return true
+      return { drew: true, strided: false }
     }
 
     const starts = batch.chunkSpanStarts
@@ -1957,26 +2000,32 @@ export class CellPlacementRenderer {
         runLen += 1
       }
     }
-    if (runLen === 0 || totalVis === 0) return false
+    if (runLen === 0 || totalVis === 0) return { drew: false, strided: false }
 
-    if (runLen === 1 && runStarts[0] === 0 && runCounts[0] === batch.count) {
+    const strideStep = interactiveBudget > 0 && totalVis > interactiveBudget
+      ? Math.min(12, Math.max(2, Math.ceil(totalVis / interactiveBudget)))
+      : 1
+
+    if (strideStep === 1 && runLen === 1 && runStarts[0] === 0 && runCounts[0] === batch.count) {
       gl.bindVertexArray(batch.vao)
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count)
       gl.bindVertexArray(null)
-      return true
+      return { drew: true, strided: false }
     }
 
+    const byteStride = BATCH_STRIDE_BYTES * strideStep
     gl.bindVertexArray(this.chunkSliceVao)
     gl.bindBuffer(gl.ARRAY_BUFFER, batch.buf)
     for (let r = 0; r < runLen; r++) {
       const baseByte = runStarts[r] * BATCH_STRIDE_BYTES
-      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, BATCH_STRIDE_BYTES, baseByte)
-      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, BATCH_STRIDE_BYTES, baseByte + 16)
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, runCounts[r])
+      const instCount = strideStep === 1 ? runCounts[r] : (Math.floor((runCounts[r] - 1) / strideStep) + 1)
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, byteStride, baseByte)
+      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, byteStride, baseByte + 16)
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instCount)
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, null)
     gl.bindVertexArray(null)
-    return true
+    return { drew: true, strided: strideStep > 1 }
   }
 
   render(store: CellPackStore | null, params: CellRenderParams): CellRenderMode {
@@ -2502,12 +2551,8 @@ export class CellPlacementRenderer {
       let rimG = cg * 0.56
       let rimB = cb * 0.56
       let rimAlpha = isVividPass ? 0.90 : 0.0
-      if (spec.selected) {
-        if (spec.selectionPreview) {
-          ;[rimR, rimG, rimB] = isDarkTheme ? [0.878, 0.949, 0.996] : [0.118, 0.251, 0.686]
-        } else {
-          ;[rimR, rimG, rimB] = isDarkTheme ? [1.0, 1.0, 1.0] : [0.059, 0.090, 0.165]
-        }
+      if (spec.selectionPreview) {
+        ;[rimR, rimG, rimB] = isDarkTheme ? [0.878, 0.949, 0.996] : [0.118, 0.251, 0.686]
         rimAlpha = 0.96
       }
 
@@ -2515,37 +2560,51 @@ export class CellPlacementRenderer {
         continue
       }
 
-      // Fast Single-Pass Direct Path: once individual cells reach >= 0.95 CSS px, draw crisp fill
-      // + 1px individual cell outlines directly to screen (zero FBO overhead, chunk-culled on zoom).
+      // Fast Single-Pass Direct Path:
+      // 1) Once individual cells reach >= 0.95 CSS px, draw crisp fill + 1px cell outlines directly to screen.
+      // 2) During active wheel-zoom/pan (`deferChunkFetch`), bypass R16F FBO + full-screen composite completely
+      //    and draw strided real cells straight to screen in 1 pass, then snap to 100% precision on settle!
+      const useInteractiveDirectFastPath = deferChunkFetch && avgCellHeightCssPx < 0.95 && (isBgOutline || isVividPass)
       if (
-        avgCellHeightCssPx >= 0.95
+        (avgCellHeightCssPx >= 0.95 || useInteractiveDirectFastPath)
         && this.progCellDirect
       ) {
         anyCellsDrawn = true
-        const fillAlpha = spec.userOutline
-          ? opacity * 0.14
-          : isBgOutline
-            ? opacity * 0.56
-            : isVividPass
-              ? Math.min(0.96, opacity * 0.94)
-              : opacity
+        const fillAlpha = useInteractiveDirectFastPath
+          ? (spec.userOutline
+              ? opacity * 0.24
+              : isBgOutline
+                ? Math.min(0.46, opacity * 1.45)
+                : Math.min(0.92, opacity * 0.90))
+          : (spec.userOutline
+              ? opacity * 0.14
+              : isBgOutline
+                ? opacity * 0.56
+                : isVividPass
+                  ? Math.min(0.96, opacity * 0.94)
+                  : opacity)
         const borderRgbScale = spec.userOutline ? 1.0 : (isBgOutline ? 0.54 : 0.56)
-        const bR = spec.selected && !spec.userOutline ? rimR : cr * borderRgbScale
-        const bG = spec.selected && !spec.userOutline ? rimG : cg * borderRgbScale
-        const bB = spec.selected && !spec.userOutline ? rimB : cb * borderRgbScale
-        const borderAlpha = spec.selected
+        const bR = spec.selectionPreview && !spec.userOutline ? rimR : cr * borderRgbScale
+        const bG = spec.selectionPreview && !spec.userOutline ? rimG : cg * borderRgbScale
+        const bB = spec.selectionPreview && !spec.userOutline ? rimB : cb * borderRgbScale
+        const borderAlpha = spec.selectionPreview
           ? 0.96
           : spec.userOutline
             ? (spec.dimBorder ? Math.max(0.26, opacity * 1.1) : Math.min(0.96, opacity + 0.2))
             : isBgOutline
               ? Math.min(0.68, opacity * 1.65)
-              : (spec.dimBorder ? Math.max(0.22, opacity * 1.1) : Math.min(0.94, opacity + 0.18))
-        const borderPx = spec.selected
-          ? Math.max(1.4, dpr * 1.4)
-          : spec.userOutline
-            ? Math.max(1.25, dpr * 1.25)
-            : Math.max(1.0, dpr)
+              : (spec.dimBorder ? Math.max(0.22, opacity * 1.1) : Math.min(0.90, opacity + 0.14))
+        const borderPx = useInteractiveDirectFastPath
+          ? 0.0
+          : (spec.selectionPreview
+              ? Math.max(1.3, dpr * 1.3)
+              : spec.userOutline
+                ? Math.max(1.25, dpr * 1.25)
+                : Math.max(1.0, dpr))
         const minBorderSizePx = spec.userOutline ? 0.0 : 1.3 * dpr
+        const interactiveBudget = deferChunkFetch
+          ? (isBgOutline ? 750_000 : 1_200_000)
+          : 0
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.viewport(0, 0, fbW, fbH)
@@ -2562,7 +2621,10 @@ export class CellPlacementRenderer {
         gl.uniform1f(this.uCellDirect.borderAlpha, borderAlpha)
         gl.uniform1f(this.uCellDirect.borderPx, borderPx)
         gl.uniform1f(this.uCellDirect.minBorderSizePx, minBorderSizePx)
-        this.drawBatchVisible(gl, batch, vx0, vy0, vx1, vy1)
+        const drawRes = this.drawBatchVisible(gl, batch, vx0, vy0, vx1, vy1, interactiveBudget)
+        if (useInteractiveDirectFastPath || drawRes.strided) {
+          deferredAnyFetch = true
+        }
         continue
       }
 
@@ -2597,7 +2659,9 @@ export class CellPlacementRenderer {
           this.uCellAccum.solidMix,
           isVividPass && !spec.userOutline ? 1.0 : 0.0,
         )
-        drewAnyInLayer = this.drawBatchVisible(gl, batch, vx0, vy0, vx1, vy1)
+        const drawRes = this.drawBatchVisible(gl, batch, vx0, vy0, vx1, vy1, deferChunkFetch ? 900_000 : 0)
+        drewAnyInLayer = drawRes.drew
+        if (drawRes.strided) deferredAnyFetch = true
       }
       if (!drewAnyInLayer) {
         continue
@@ -2633,15 +2697,15 @@ export class CellPlacementRenderer {
       }
 
       // Pass 2: Composite crisp solid high-contrast highlight (zero watercolor bleed or halo)
-      const vividMode = isVividPass ? (spec.selected ? 2 : 1) : 0
+      const vividMode = isVividPass ? (spec.selectionPreview ? 2 : 1) : 0
       const vividFloor = 0.86 - 0.08 * denseT
       const dilatePx = vividMode === 0
         ? 0
         : (denseT >= 0.45
             ? 0
-            : (spec.selected
+            : (spec.selectionPreview
                 ? Math.max(1, Math.min(2, Math.round(1.0 * dpr)))
-                : (!useCellChunks ? Math.max(1, Math.min(2, Math.round((1.0 - 0.4 * denseT) * dpr))) : 0)))
+                : 0))
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, fbW, fbH)

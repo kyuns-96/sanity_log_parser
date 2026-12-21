@@ -1063,6 +1063,19 @@ export class PinOverlayRenderer {
     }
   }
 
+  /** Direct GPU-only camera redraw bypassing React during active wheel-zoom / pan motion. */
+  public redrawWithCamera(vbX: number, vbY: number, vbW: number, vbH: number, deferRebuild?: boolean): void {
+    if (!this.lastRenderArgs) return
+    this.render(this.lastRenderArgs.pinStore, {
+      ...this.lastRenderArgs.params,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      ...(deferRebuild !== undefined ? { deferRebuild } : {}),
+    })
+  }
+
   render(pinStore: PinPackStore | null, params: PinRenderParams): void {
     if (this.contextLost || (this.glState && this.glState.gl.isContextLost())) {
       this.contextLost = true

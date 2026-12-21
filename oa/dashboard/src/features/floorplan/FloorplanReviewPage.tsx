@@ -653,9 +653,15 @@ export default function FloorplanReviewPage() {
     }
     if (moduleLayers.some(l => l.path === path)) {
       const rest = moduleLayers.filter(l => l.path !== path)
+      moduleLayersRef.current = rest
       setModuleLayers(rest)
+      if (selectedModulesRef.current.includes(path)) {
+        const nextSel = selectedModulesRef.current.filter(p => p !== path)
+        selectedModulesRef.current = nextSel
+        setSelectedModules(nextSel)
+      }
       if (selectedModule === path) setSelectedModule('')
-      if (instanceUtilPath === path && !selectedModulesRef.current.includes(path)) {
+      if (instanceUtilPath === path) {
         setInstanceUtilPath(null)
         setSelectedInstanceClusterId(null)
       }

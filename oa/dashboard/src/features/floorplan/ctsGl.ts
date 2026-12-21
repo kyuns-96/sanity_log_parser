@@ -349,6 +349,7 @@ export class CtsOverlayRenderer {
         stencil: false,
         preserveDrawingBuffer: false,
         premultipliedAlpha: true,
+        powerPreference: 'high-performance',
       })
       if (!gl) {
         this.use2d = true
@@ -480,6 +481,20 @@ export class CtsOverlayRenderer {
   redrawLast(): void {
     if (this.lastStore && this.lastParams) {
       this.render(this.lastStore, this.lastParams)
+    }
+  }
+
+  /** Direct GPU-only camera redraw bypassing React during active wheel-zoom / pan motion. */
+  redrawWithCamera(vbX: number, vbY: number, vbW: number, vbH: number, zoom: number): void {
+    if (this.lastStore && this.lastParams) {
+      this.render(this.lastStore, {
+        ...this.lastParams,
+        vbX,
+        vbY,
+        vbW,
+        vbH,
+        zoom,
+      })
     }
   }
 

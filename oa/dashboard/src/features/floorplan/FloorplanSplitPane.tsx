@@ -937,6 +937,7 @@ export function SecondarySplitPane({
     setModuleLayers(prev => {
       if (prev.some(l => l.path === path)) {
         setSelectedModule(cur => (cur === path ? '' : cur))
+        setSelectedModules(cur => (cur.includes(path) ? cur.filter(p => p !== path) : cur))
         return prev.filter(l => l.path !== path)
       }
       const used = new Set(prev.map(l => l.color))
@@ -1303,6 +1304,7 @@ export function SecondarySplitPane({
       onToggleModuleLayer: toggleModuleLayer,
       onClearModuleLayers: () => {
         setModuleLayers([])
+        setSelectedModules([])
         setSelectedModule('')
       },
       selectedSet,

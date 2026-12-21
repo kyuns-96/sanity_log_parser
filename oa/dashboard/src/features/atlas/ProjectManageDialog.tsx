@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { AlertTriangle, Eye, EyeOff, Pencil, Trash2 } from 'lucide-react'
 import type { ProcessDefinition } from '@/features/access/accessApi'
@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { ForceDeleteKillSwitchSection } from './ForceDeleteKillSwitchSection'
 import ProjectProcessField from './ProjectProcessField'
+import { sortProjectBlocks } from './topBlock'
 
 export type ManagedProject = {
   id: string
@@ -65,7 +66,10 @@ export default function ProjectManageDialog({
   onClose,
   onCompleted,
 }: ProjectManageDialogProps) {
-  const projectBlocks = blocks ?? project.blocks ?? []
+  const projectBlocks = useMemo(
+    () => sortProjectBlocks(project, blocks ?? project.blocks ?? []),
+    [project, blocks],
+  )
   const [tab, setTab] = useState<'edit' | 'visibility' | 'delete'>(initialTab)
   const [name, setName] = useState(project.name)
   const [process, setProcess] = useState(project.process || '')

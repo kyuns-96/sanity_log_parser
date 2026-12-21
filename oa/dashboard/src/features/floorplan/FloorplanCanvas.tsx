@@ -4,8 +4,10 @@ import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetM
 import { MODULE_PALETTE, getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from './moduleContours'
 import {
   clearModuleLayersByColor,
+  clickModuleWithAutoColor,
   paintModulePaths,
   selectModulePathsByColor,
+  selectModulesDistinctAutoColor,
   setModulePathsFillStyle,
   unpaintModulePaths,
 } from './paintHelpers'
@@ -784,6 +786,7 @@ export function FloorplanCanvas({
   const popoverRef = useRef<HTMLDivElement>(null)
   const readoutRef = useRef<HTMLSpanElement>(null)
   const densityReadoutRef = useRef<HTMLSpanElement>(null)
+  const zoomPctRef = useRef<HTMLElement>(null)
   const pointerRef = useRef({ x: 0, y: 0 })
   const [viewState, setView] = useState({ zoom: 1, panX: 0, panY: 0 })
   const [stageSizeState, setStageSize] = useState({ w: 1000, h: 640 })
@@ -3262,13 +3265,205 @@ export function FloorplanCanvas({
   const anySelectedUnlocked = activeTargets.some(m => !m.locked)
   const allSelectedLocked = activeTargets.length > 0 && activeTargets.every(m => m.locked)
 
+  const committedCamRef = useRef({
+    zoom: view.zoom,
+    panX: view.panX,
+    panY: view.panY,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    k,
+    w: stageSize.w,
+    h: stageSize.h,
+    baseW,
+    baseH,
+    centerX,
+    centerY,
+    dw,
+    dh,
+  })
+  committedCamRef.current = {
+    zoom: view.zoom,
+    panX: view.panX,
+    panY: view.panY,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    k,
+    w: stageSize.w,
+    h: stageSize.h,
+    baseW,
+    baseH,
+    centerX,
+    centerY,
+    dw,
+    dh,
+  }
+  const liveCamRef = useRef<{ active: boolean; zoom: number; panX: number; panY: number }>({
+    active: false,
+    zoom: view.zoom,
+    panX: view.panX,
+    panY: view.panY,
+  })
+  const liveCamCommitTimerRef = useRef<number | null>(null)
+  const gpuWorldElsRef = useRef<HTMLElement[] | null>(null)
+  const wheelStageRectRef = useRef<DOMRect | null>(null)
+  const GPU_COMPOSITE_WORLD_SELECTOR = '.fp-svg, .fp-ubound-overlay-svg, .fp-util-overlay-svg, .fp-blockage-overlay, .fp-cts-longest-overlay, .fp-group-flow-overlay, .fp-cell-pill-layer, .fp-flyline-canvas, .fp-pmk-canvas, .fp-routing-canvas'
+
+  function clearGpuCameraTransform() {
+    wheelStageRectRef.current = null
+    const stage = stageRef.current
+    if (!stage) {
+      gpuWorldElsRef.current = null
+      return
+    }
+    if (stage.classList.contains('is-gpu-camera-active')) {
+      stage.classList.remove('is-gpu-camera-active')
+    }
+    const els = gpuWorldElsRef.current ?? Array.from(stage.querySelectorAll<HTMLElement>(GPU_COMPOSITE_WORLD_SELECTOR))
+    gpuWorldElsRef.current = null
+    for (let i = 0; i < els.length; i++) {
+      if (els[i].style.transform) els[i].style.transform = ''
+      if (els[i].style.transformOrigin) els[i].style.transformOrigin = ''
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (liveCamCommitTimerRef.current !== null) {
+      window.clearTimeout(liveCamCommitTimerRef.current)
+      liveCamCommitTimerRef.current = null
+    }
+    clearGpuCameraTransform()
+    liveCamRef.current = { active: false, zoom: view.zoom, panX: view.panX, panY: view.panY }
+  }, [view.zoom, view.panX, view.panY, stageSize.w, stageSize.h])
+
+  useEffect(() => () => {
+    if (liveCamCommitTimerRef.current !== null) {
+      window.clearTimeout(liveCamCommitTimerRef.current)
+      liveCamCommitTimerRef.current = null
+    }
+  }, [])
+
+  function getEffectiveCamera() {
+    const cm = committedCamRef.current
+    const cam = liveCamRef.current.active ? liveCamRef.current : { zoom: cm.zoom, panX: cm.panX, panY: cm.panY }
+    const effVbW = cm.baseW / cam.zoom
+    const effVbH = cm.baseH / cam.zoom
+    const effVbX = cm.centerX - effVbW / 2 + cam.panX
+    const effVbY = cm.centerY - effVbH / 2 + cam.panY
+    const effK = effVbW / Math.max(cm.w, 1)
+    return { ...cam, vbX: effVbX, vbY: effVbY, vbW: effVbW, vbH: effVbH, k: effK }
+  }
+
+  function redrawAllGlWithCamera(
+    liveVbX: number,
+    liveVbY: number,
+    liveVbW: number,
+    liveVbH: number,
+    liveK: number,
+    liveZoom: number,
+    deferChunkFetch: boolean,
+  ) {
+    cellRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH, liveK, liveZoom, deferChunkFetch)
+    cellPaintRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveK)
+    pinRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH, deferChunkFetch)
+    ctsRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH, liveZoom)
+    netRouteRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH, deferChunkFetch)
+  }
+
+  function commitLiveCameraNow() {
+    if (liveCamCommitTimerRef.current !== null) {
+      window.clearTimeout(liveCamCommitTimerRef.current)
+      liveCamCommitTimerRef.current = null
+    }
+    if (!liveCamRef.current.active) return
+    const { zoom, panX, panY } = liveCamRef.current
+    liveCamRef.current.active = false
+    const cm = committedCamRef.current
+    if (cm.zoom === zoom && cm.panX === panX && cm.panY === panY) {
+      clearGpuCameraTransform()
+      redrawAllGlWithCamera(cm.vbX, cm.vbY, cm.vbW, cm.vbH, cm.k, cm.zoom, false)
+      return
+    }
+    setView({ zoom, panX, panY })
+  }
+
+  function driveLiveCamera(
+    next: { zoom: number; panX: number; panY: number },
+    opts?: { scheduleSettle?: boolean },
+  ) {
+    const cm = committedCamRef.current
+    const stage = stageRef.current
+    if (!stage || cm.w <= 0 || cm.h <= 0 || isOffscreenCapture) {
+      setView(next)
+      return
+    }
+    markCameraMoving(220)
+    const liveVbW = cm.baseW / next.zoom
+    const liveVbH = cm.baseH / next.zoom
+    const liveVbX = cm.centerX - liveVbW / 2 + next.panX
+    const liveVbY = cm.centerY - liveVbH / 2 + next.panY
+    const liveK = liveVbW / Math.max(cm.w, 1)
+    const scale = next.zoom / Math.max(1e-6, cm.zoom)
+    const tx = ((cm.vbX - liveVbX) / Math.max(1e-6, liveVbW)) * cm.w
+    const ty = ((cm.vbY - liveVbY) / Math.max(1e-6, liveVbH)) * cm.h
+
+    onCameraChangeRef.current?.({ zoom: next.zoom, panX: next.panX, panY: next.panY, dieW: cm.dw, dieH: cm.dh })
+
+    // Periodic React checkpoint only when zoom drifts >2.25x or pan exceeds 45% of stage so SVG lines/macros stay sharp
+    if (scale >= 2.25 || scale <= 0.44 || Math.abs(tx) > cm.w * 0.45 || Math.abs(ty) > cm.h * 0.45) {
+      if (liveCamCommitTimerRef.current !== null) {
+        window.clearTimeout(liveCamCommitTimerRef.current)
+        liveCamCommitTimerRef.current = null
+      }
+      liveCamRef.current = { active: false, zoom: next.zoom, panX: next.panX, panY: next.panY }
+      setView(next)
+      return
+    }
+
+    // Zero-React GPU-Direct frame:
+    // 1) Re-render all WebGL2 canvases at full 1:1 resolution straight on the GPU
+    liveCamRef.current = { active: true, zoom: next.zoom, panX: next.panX, panY: next.panY }
+    redrawAllGlWithCamera(liveVbX, liveVbY, liveVbW, liveVbH, liveK, next.zoom, true)
+
+    // 2) Move/scale the base SVG & world-space overlays purely on the GPU compositor (0ms React, 0ms Skia CPU!)
+    if (!gpuWorldElsRef.current) {
+      stage.classList.add('is-gpu-camera-active')
+      const found = Array.from(stage.querySelectorAll<HTMLElement>(GPU_COMPOSITE_WORLD_SELECTOR))
+      for (let i = 0; i < found.length; i++) {
+        found[i].style.transformOrigin = '0 0'
+      }
+      gpuWorldElsRef.current = found
+    }
+    const transformStr = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale.toFixed(6)})`
+    const els = gpuWorldElsRef.current
+    for (let i = 0; i < els.length; i++) {
+      els[i].style.transform = transformStr
+    }
+
+    if (zoomPctRef.current) {
+      zoomPctRef.current.textContent = Math.round(next.zoom * 100).toLocaleString()
+    }
+
+    if (opts?.scheduleSettle !== false) {
+      if (liveCamCommitTimerRef.current !== null) window.clearTimeout(liveCamCommitTimerRef.current)
+      liveCamCommitTimerRef.current = window.setTimeout(() => {
+        liveCamCommitTimerRef.current = null
+        commitLiveCameraNow()
+      }, 125)
+    }
+  }
+
   function clientToUm(clientX: number, clientY: number): [number, number] {
-    const svg = svgRef.current
-    if (!svg) return [0, 0]
-    const rect = svg.getBoundingClientRect()
+    const host = stageRef.current ?? svgRef.current
+    if (!host) return [0, 0]
+    const rect = host.getBoundingClientRect()
     const rx = (clientX - rect.left) / Math.max(rect.width, 1)
     const ry = (clientY - rect.top) / Math.max(rect.height, 1)
-    return [vbX + rx * vbW, -(vbY + ry * vbH)]
+    const eff = getEffectiveCamera()
+    return [eff.vbX + rx * eff.vbW, -(eff.vbY + ry * eff.vbH)]
   }
 
   function snap(val: number) {
@@ -3276,6 +3471,7 @@ export function FloorplanCanvas({
   }
 
   function zoomAt(factor: number, rx = 0.5, ry = 0.5) {
+    commitLiveCameraNow()
     markCameraMoving(220)
     setView(prev => {
       const zoom = Math.min(effectiveMaxZoom, Math.max(MIN_ZOOM, Number((prev.zoom * factor).toFixed(4))))
@@ -3288,12 +3484,29 @@ export function FloorplanCanvas({
     })
   }
 
+  function wheelZoomDirect(factor: number, rx: number, ry: number) {
+    const cm = committedCamRef.current
+    const cur = liveCamRef.current.active ? liveCamRef.current : { zoom: cm.zoom, panX: cm.panX, panY: cm.panY }
+    const zoom = Math.min(effectiveMaxZoom, Math.max(MIN_ZOOM, Number((cur.zoom * factor).toFixed(4))))
+    if (zoom === cur.zoom) return
+    const w0 = cm.baseW / cur.zoom
+    const h0 = cm.baseH / cur.zoom
+    const ux = cm.centerX - w0 / 2 + cur.panX + rx * w0
+    const uy = cm.centerY - h0 / 2 + cur.panY + ry * h0
+    const w1 = cm.baseW / zoom
+    const h1 = cm.baseH / zoom
+    driveLiveCamera(
+      { zoom, panX: ux - rx * w1 - cm.centerX + w1 / 2, panY: uy - ry * h1 - cm.centerY + h1 / 2 },
+      { scheduleSettle: true },
+    )
+  }
+
   // Native non-passive listener so wheel zoom never scrolls the page; zoom is anchored at the cursor
-  // and coalesced to 1 update per vsync frame so rapid scroll bursts never starve WebGL rendering.
+  // and drives WebGL2 + GPU compositor directly at 60-144Hz without per-tick React/SVG re-renders.
   const wheelZoomRafRef = useRef<number | null>(null)
   const pendingWheelZoomRef = useRef<{ factor: number; rx: number; ry: number } | null>(null)
-  const zoomAtRef = useRef(zoomAt)
-  zoomAtRef.current = zoomAt
+  const wheelZoomDirectRef = useRef(wheelZoomDirect)
+  wheelZoomDirectRef.current = wheelZoomDirect
   useEffect(() => () => {
     if (wheelZoomRafRef.current !== null) {
       window.cancelAnimationFrame(wheelZoomRafRef.current)
@@ -3304,9 +3517,14 @@ export function FloorplanCanvas({
   const wheelRef = useRef<(e: globalThis.WheelEvent) => void>(() => {})
   wheelRef.current = e => {
     e.preventDefault()
-    const svg = svgRef.current
-    if (!svg) return
-    const rect = svg.getBoundingClientRect()
+    const host = stageRef.current ?? svgRef.current
+    if (!host) return
+    // Cache stage rect during an active GPU camera burst to prevent forced synchronous style/layout reflow on every wheel tick
+    let rect = wheelStageRectRef.current
+    if (!rect || !liveCamRef.current.active) {
+      rect = host.getBoundingClientRect()
+      wheelStageRectRef.current = rect
+    }
     const step = e.shiftKey ? 1.35 : 1.18
     const f = e.deltaY < 0 ? step : 1 / step
     const rx = (e.clientX - rect.left) / Math.max(rect.width, 1)
@@ -3318,7 +3536,7 @@ export function FloorplanCanvas({
         wheelZoomRafRef.current = null
         const p = pendingWheelZoomRef.current
         pendingWheelZoomRef.current = null
-        if (p) zoomAtRef.current(p.factor, p.rx, p.ry)
+        if (p) wheelZoomDirectRef.current(p.factor, p.rx, p.ry)
       })
     }
   }
@@ -3458,6 +3676,34 @@ export function FloorplanCanvas({
     onSelectedModulesChange?.(next)
   }
 
+  function handleClickModuleUnified(path: string, additive: boolean) {
+    if (!onModuleLayersChange) {
+      onToggleModuleLayer(path)
+      return
+    }
+    const { nextLayers, nextSelected } = clickModuleWithAutoColor(moduleLayers, path, additive)
+    if (nextSelected.length > 0) {
+      if (selectedCellsRef.current.size > 0 || highlightedCell) clearCellSelection(true)
+      if (selectedInst || selectedSet.size > 0) clearSelection()
+    }
+    onModuleLayersChange(nextLayers)
+    onSelectedModulesChange?.(nextSelected)
+  }
+
+  function handleSelectModulesDistinctUnified(paths: string[]) {
+    if (!onModuleLayersChange) {
+      handleSelectModulesUnified(paths)
+      return
+    }
+    const { nextLayers, nextSelected } = selectModulesDistinctAutoColor(moduleLayers, paths)
+    if (nextSelected.length > 0) {
+      if (selectedCellsRef.current.size > 0 || highlightedCell) clearCellSelection(true)
+      if (selectedInst || selectedSet.size > 0) clearSelection()
+    }
+    onModuleLayersChange(nextLayers)
+    onSelectedModulesChange?.(nextSelected)
+  }
+
   function handleUnifiedPaintSelected(color: string) {
     if (selectedCellsRef.current.size > 0) {
       paintSelectedCells(color)
@@ -3505,6 +3751,7 @@ export function FloorplanCanvas({
     }
     if (selectedModulesRef.current.length > 0 && onModuleLayersChange) {
       onModuleLayersChange(unpaintModulePaths(moduleLayers, selectedModulesRef.current))
+      onSelectedModulesChange?.([])
       return
     }
     if (selectedMacrosList.length > 0 && onModuleLayersChange) {
@@ -3667,6 +3914,9 @@ export function FloorplanCanvas({
     stopArrowPan,
     markCameraMoving,
     setView,
+    driveLiveCamera,
+    flushLiveCamera: commitLiveCameraNow,
+    getEffectiveCamera,
     emitViewStateNow,
     currentViewStateRef,
     cellPackStore,
@@ -4398,6 +4648,7 @@ export function FloorplanCanvas({
           moduleLayers={moduleLayers}
           isDarkTheme={isDarkTheme}
           k={k}
+          isCameraMoving={!isOffscreenCapture && (cameraMovingUntilRef.current - performance.now()) > 80}
           compareScene={compareScene}
           selectedInst={selectedInst}
           selectedSet={selectedSet}
@@ -4622,6 +4873,8 @@ export function FloorplanCanvas({
           rulerDraft={rulerDraft}
           selectedModules={selectedModules}
           onSelectModules={handleSelectModulesUnified}
+          onClickModule={handleClickModuleUnified}
+          onSelectModulesDistinct={handleSelectModulesDistinctUnified}
           selectedMacros={selectedMacrosList}
           cellHoverZoomReady={cellHoverZoomReady}
           setCellSelectMode={setCellSelectMode}
@@ -4842,6 +5095,7 @@ export function FloorplanCanvas({
         gpuHeatmapKind={gpuHeatmapKind}
         lod={lod}
         view={view}
+        zoomPctRef={zoomPctRef}
         ptImportOpen={ptImportOpen}
         setPtImportOpen={setPtImportOpen}
         scene={scene}

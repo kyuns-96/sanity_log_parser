@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { appUrl } from '@/lib/appUrl'
-export { findProjectTopBlock, isExplicitTopBlock, isProjectTopBlock } from './topBlock'
+export { findProjectTopBlock, isExplicitTopBlock, isProjectTopBlock, sortProjectBlocks } from './topBlock'
 
 export type AtlasScope = { projectId: string; blockId: string; versionId: string }
 export type AtlasPor = { revision: number; version_id: string | null; assigned_by?: { id?: string; name?: string } | null; assigned_at?: string | null }

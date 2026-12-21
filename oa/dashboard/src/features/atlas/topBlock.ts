@@ -4,10 +4,10 @@ export type TopBlockLike = {
   area_id?: string | null
 }
 
-export type TopBlockProjectLike = {
+export type TopBlockProjectLike<T extends TopBlockLike = TopBlockLike> = {
   name: string
   top_block_id?: string | null
-  blocks?: readonly TopBlockLike[]
+  blocks?: readonly T[]
 }
 
 /** Whether `block` is explicitly designated as the project's TOP (Full-chip) block. */
@@ -49,4 +49,33 @@ export function findProjectTopBlock<T extends TopBlockLike>(
   if (!project) return undefined
   const list = (blocks ?? (project.blocks as readonly T[] | undefined)) || []
   return list.find(b => isProjectTopBlock(project, b))
+}
+
+/**
+ * Sort blocks within a project so the effective TOP (Full-chip) block always
+ * appears first, followed by all remaining blocks sorted alphabetically by name.
+ */
+export function sortProjectBlocks<T extends TopBlockLike>(
+  project: TopBlockProjectLike<T> | null | undefined,
+): T[]
+export function sortProjectBlocks<T extends TopBlockLike>(
+  project: TopBlockProjectLike | null | undefined,
+  blocks: readonly T[],
+): T[]
+export function sortProjectBlocks<T extends TopBlockLike>(
+  project: TopBlockProjectLike | null | undefined,
+  blocks?: readonly T[],
+): T[] {
+  const list = (blocks ?? (project?.blocks as readonly T[] | undefined)) || []
+  if (list.length <= 1) return [...list]
+  return [...list].sort((a, b) => {
+    const aTop = isProjectTopBlock(project, a)
+    const bTop = isProjectTopBlock(project, b)
+    if (aTop !== bTop) return aTop ? -1 : 1
+    const aName = a.name.trim()
+    const bName = b.name.trim()
+    return aName.localeCompare(bName, 'en', { numeric: true, sensitivity: 'base' })
+      || aName.localeCompare(bName, 'en')
+      || a.id.localeCompare(b.id)
+  })
 }

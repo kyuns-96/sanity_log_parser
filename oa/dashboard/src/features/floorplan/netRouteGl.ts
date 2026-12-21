@@ -804,6 +804,20 @@ export class NetRouteOverlayRenderer {
     }
   }
 
+  /** Direct GPU-only camera redraw bypassing React during active wheel-zoom / pan motion. */
+  public redrawWithCamera(vbX: number, vbY: number, vbW: number, vbH: number, interactive?: boolean): void {
+    if (this.lastRenderParams) {
+      this.render(this.lastRenderData, {
+        ...this.lastRenderParams,
+        vbX,
+        vbY,
+        vbW,
+        vbH,
+        ...(interactive !== undefined ? { interactive } : {}),
+      })
+    }
+  }
+
   private ensureMetalPalette(layers: string[], darkMode = false): void {
     const key = `${darkMode ? 'D' : 'L'}:${layers.join('|')}`
     if (key === this.metalPaletteKey) return
