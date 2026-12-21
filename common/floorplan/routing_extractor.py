@@ -838,12 +838,19 @@ def _finalize_routing_pack_from_grids(
         dirs_list: list[int] = []
         for lname, direction, _pitch, bin_cap_dbu, _segs, _wl in per_layer_meta:
             g = layer_grids[lname]
-            if sys.byteorder != "little":
-                g_le = array("Q", g)
-                g_le.byteswap()
-                grid_bytes_list.append(g_le.tobytes())
+            # Rust supports both 4-byte unsigned (u32, e.g. from RsNetRouteStore) and 8-byte unsigned (u64) LE grids.
+            if g.typecode in ("I", "Q") and g.itemsize in (4, 8):
+                if sys.byteorder != "little":
+                    g_le = array(g.typecode, g)
+                    g_le.byteswap()
+                    grid_bytes_list.append(g_le.tobytes())
+                else:
+                    grid_bytes_list.append(g.tobytes())
             else:
-                grid_bytes_list.append(g.tobytes())
+                g_le = array("Q", g)
+                if sys.byteorder != "little":
+                    g_le.byteswap()
+                grid_bytes_list.append(g_le.tobytes())
             bin_caps_list.append(bin_cap_dbu)
             dirs_list.append(0 if direction == "H" else 1)
         rs_metals, rs_all, rs_h, rs_v = rs_mod.normalize_and_aggregate_routing_grids_rs(
