@@ -431,6 +431,7 @@ export function FloorplanCanvas({
   const netRouteFetchedViasRef = useRef(false)
   const netRouteClientCacheRef = useRef<Array<{
     box: [number, number, number, number]
+    viewBox: [number, number, number, number]
     includeVias: boolean
     buf: NetRouteRenderBuffer
   }>>([])
@@ -2918,6 +2919,8 @@ export function FloorplanCanvas({
     pinPackRev,
     setFocusedMatchedPinId,
     cellKindFilter,
+    cameraMovingUntilRef,
+    isOffscreenCapture,
   })
 
   const cellHoverZoomReady = useMemo(() => {

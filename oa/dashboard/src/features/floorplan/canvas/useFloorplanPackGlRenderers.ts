@@ -159,10 +159,15 @@ export function useFloorplanPackGlRenderers({
   selectedModule,
 }: UseFloorplanPackGlRenderersParams) {
   const chunkFetchSettleTimerRef = useRef<number | null>(null)
+  const pinSettleTimerRef = useRef<number | null>(null)
   useEffect(() => () => {
     if (chunkFetchSettleTimerRef.current !== null) {
       window.clearTimeout(chunkFetchSettleTimerRef.current)
       chunkFetchSettleTimerRef.current = null
+    }
+    if (pinSettleTimerRef.current !== null) {
+      window.clearTimeout(pinSettleTimerRef.current)
+      pinSettleTimerRef.current = null
     }
   }, [])
 
@@ -264,9 +269,13 @@ export function useFloorplanPackGlRenderers({
 
   // WebGL2 physical pin geometry & Net↔Pin match overlay renderer (`DAFPPIN1` v1)
   useLayoutEffect(() => {
+    if (pinSettleTimerRef.current !== null) {
+      window.clearTimeout(pinSettleTimerRef.current)
+      pinSettleTimerRef.current = null
+    }
     if (glHibernated) return
     const activeMatched = netRouteEnabled ? (matchedNetPinsSummary?.items ?? []) : []
-    if (!pinPackStore || (!showPhysicalPins && activeMatched.length === 0)) {
+    if (!pinPackStore || (!showPhysicalPins && !netRouteEnabled)) {
       pinRendererRef.current?.dispose()
       pinRendererRef.current = null
       return
@@ -277,9 +286,17 @@ export function useFloorplanPackGlRenderers({
       pinRendererRef.current = null
       return
     }
+    if (!showPhysicalPins && activeMatched.length === 0) {
+      // Keep GL context alive across Auto-LOD / debounced pin-match transitions (zero loseContext thrash)
+      pinRendererRef.current?.clear()
+      return
+    }
     if (!pinRendererRef.current) {
       pinRendererRef.current = new PinOverlayRenderer(canvas)
     }
+    const now = performance.now()
+    const motionRemainingMs = isOffscreenCapture ? 0 : (cameraMovingUntilRef.current - now)
+    const deferRebuild = motionRemainingMs > 0
     pinRendererRef.current.render(pinPackStore, {
       width: stageSize.w,
       height: stageSize.h,
@@ -297,7 +314,15 @@ export function useFloorplanPackGlRenderers({
       darkMode: isDarkTheme,
       dataRev: cellPackRev * 1000003 + pinPackRev,
       onDataReady: schedulePinPackRev,
+      deferRebuild,
     })
+    if (deferRebuild) {
+      const settleDelayMs = Math.max(36, Math.min(320, Math.ceil(motionRemainingMs) + 20))
+      pinSettleTimerRef.current = window.setTimeout(() => {
+        pinSettleTimerRef.current = null
+        pinRendererRef.current?.redrawSettled()
+      }, settleDelayMs)
+    }
   }, [
     pinPackStore,
     pinPackRev,
@@ -321,6 +346,8 @@ export function useFloorplanPackGlRenderers({
     isDarkTheme,
     glHibernated,
     glCanvasEpoch,
+    cameraMovingUntilRef,
+    isOffscreenCapture,
   ])
 
   const cellPackResetKey = `${cellPackStore?.index.pack_id ?? ''}|${scene.design_name}|${scene.fp_ver}`

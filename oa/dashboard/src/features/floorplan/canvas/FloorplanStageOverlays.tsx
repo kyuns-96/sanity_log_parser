@@ -868,7 +868,7 @@ export function FloorplanStageOverlays({
 
         {!glHibernated && (
           <>
-            {pinPackStore && (showPhysicalPins || (netRouteEnabled && Boolean(matchedNetPinsSummary?.items.length))) && (
+            {pinPackStore && (showPhysicalPins || netRouteEnabled) && (
               <canvas
                 key={`pin-gl-${glCanvasEpoch}`}
                 ref={pinGlCanvasRef}

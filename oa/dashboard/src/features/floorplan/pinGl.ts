@@ -54,6 +54,8 @@ export interface PinRenderParams {
   /** Monotonic revision incremented whenever cell or pin chunks finish decoding. */
   dataRev?: number
   onDataReady?: () => void
+  /** True during active zoom/pan motion so retained VBOs are redrawn via uniforms without synchronous CPU rebuilds. */
+  deferRebuild?: boolean
 }
 
 const PIN_RECT_VS = `#version 300 es
@@ -456,6 +458,7 @@ export class PinOverlayRenderer {
   private cachedHlCount = 0
   private cachedHlTriVertCount = 0
   private cachedHlOutlineTriVertCount = 0
+  private cachedHasMatchedPoly = false
 
   public lastRenderedRectCount = 0
   public lastRenderedTriCount = 0
@@ -473,6 +476,7 @@ export class PinOverlayRenderer {
         stencil: false,
         preserveDrawingBuffer: false,
         premultipliedAlpha: true,
+        powerPreference: 'high-performance',
       })
       if (!gl) {
         this.use2d = true
@@ -837,7 +841,9 @@ export class PinOverlayRenderer {
     let hlCount = 0
     let hlTriVertCount = 0
     let hlOutlineTriVertCount = 0
+    let hasMatchedPoly = false
     if (matchedPins.length > 0) {
+      const cullMatched = params.showPhysicalPins
       const pushHlRect = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number, a: number) => {
         this.highlightStaging = growFloat32Staging(this.highlightStaging, (hlCount + 1) * 8)
         const off = hlCount * 8
@@ -900,7 +906,7 @@ export class PinOverlayRenderer {
       for (let i = 0; i < matchedPins.length; i++) {
         const mp = matchedPins[i]
         const [mx0, my0, mx1, my1] = mp.bbox
-        if (mx1 + cullPadUm < cadX0 || mx0 - cullPadUm > cadX1 || my1 + cullPadUm < cadY0 || my0 - cullPadUm > cadY1) continue
+        if (cullMatched && (mx1 + cullPadUm < cadX0 || mx0 - cullPadUm > cadX1 || my1 + cullPadUm < cadY0 || my0 - cullPadUm > cadY1)) continue
         const isFocused = params.focusedMatchedPinId === mp.id
         const hex = mp.use === 'CLOCK'
           ? '#a855f7'
@@ -933,7 +939,7 @@ export class PinOverlayRenderer {
                 sh.coordsUm[0], sh.coordsUm[1], sh.coordsUm[2], sh.coordsUm[3],
                 tw, th, mp.orient, ox, oy,
               )
-              if (box[2] + cullPadUm < cadX0 || box[0] - cullPadUm > cadX1 || box[3] + cullPadUm < cadY0 || box[1] - cullPadUm > cadY1) continue
+              if (cullMatched && (box[2] + cullPadUm < cadX0 || box[0] - cullPadUm > cadX1 || box[3] + cullPadUm < cadY0 || box[1] - cullPadUm > cadY1)) continue
               if (isFocused) {
                 const haloUm = 1.6 / Math.max(1e-4, pxPerUm)
                 const hr = params.darkMode ? 0.06 : 1.0
@@ -943,10 +949,11 @@ export class PinOverlayRenderer {
               }
               pushHlRect(box[0], box[1], box[2], box[3], r, g, b, strokeAlpha)
             } else {
+              hasMatchedPoly = true
               const cached = getCachedTemplatePoly(sh)
               const [lx0, ly0, lx1, ly1] = cached.localBbox
               const box = transformPinRectToWorld(lx0, ly0, lx1, ly1, tw, th, mp.orient, ox, oy)
-              if (box[2] + cullPadUm < cadX0 || box[0] - cullPadUm > cadX1 || box[3] + cullPadUm < cadY0 || box[1] - cullPadUm > cadY1) continue
+              if (cullMatched && (box[2] + cullPadUm < cadX0 || box[0] - cullPadUm > cadX1 || box[3] + cullPadUm < cadY0 || box[1] - cullPadUm > cadY1)) continue
               if (box[2] - box[0] < minPolySpanUm || box[3] - box[1] < minPolySpanUm || cached.tris.length === 0) {
                 pushHlRect(box[0], box[1], box[2], box[3], r, g, b, strokeAlpha)
                 continue
@@ -997,7 +1004,9 @@ export class PinOverlayRenderer {
 
     this.cachedAnchorVbX = anchorVbX
     this.cachedAnchorVbY = anchorVbY
-    this.cachedCadBox = [cadX0, cadY0, cadX1, cadY1]
+    // When rendering only matched net-pins (<=240 pins, no physical pins), upload all of them once
+    // with an infinite cached box so panning/zooming never triggers CPU VBO rebuilds.
+    this.cachedCadBox = params.showPhysicalPins ? [cadX0, cadY0, cadX1, cadY1] : [-1e12, -1e12, 1e12, 1e12]
     this.cachedPxPerUm = pxPerUm
     this.cachedHitCap = rectCount >= MAX_RECTS || triVertCount >= MAX_TRI_VERTS
     this.cachedRectCount = rectCount
@@ -1006,6 +1015,7 @@ export class PinOverlayRenderer {
     this.cachedHlCount = hlCount
     this.cachedHlTriVertCount = hlTriVertCount
     this.cachedHlOutlineTriVertCount = hlOutlineTriVertCount
+    this.cachedHasMatchedPoly = hasMatchedPoly
 
     if (this.glState && !this.use2d) {
       const { gl, rectBuf, triBuf, edgeBuf, hlRectBuf, hlTriBuf, hlOutlineBuf } = this.glState
@@ -1038,7 +1048,19 @@ export class PinOverlayRenderer {
 
   public redrawLast(): void {
     if (!this.lastRenderArgs) return
-    this.render(this.lastRenderArgs.pinStore, this.lastRenderArgs.params)
+    this.render(
+      this.lastRenderArgs.pinStore,
+      this.lastRenderArgs.params.deferRebuild
+        ? { ...this.lastRenderArgs.params, deferRebuild: false }
+        : this.lastRenderArgs.params,
+    )
+  }
+
+  public redrawSettled(): void {
+    if (!this.lastRenderArgs) return
+    if (this.lastRenderArgs.params.deferRebuild) {
+      this.render(this.lastRenderArgs.pinStore, { ...this.lastRenderArgs.params, deferRebuild: false })
+    }
   }
 
   render(pinStore: PinPackStore | null, params: PinRenderParams): void {
@@ -1074,7 +1096,7 @@ export class PinOverlayRenderer {
     const avgCellH = params.cellPackStore?.avgCellHeightUm ?? 1.8
     const showMacroPins = params.showPhysicalPins && pxPerUm >= 0.55
     const showStdPins = params.showPhysicalPins && Boolean(params.cellPackStore) && avgCellH * pxPerUm >= 4.5
-    const drawPolyOutlines = pxPerUm >= 16
+    const drawPolyOutlines = params.showPhysicalPins && pxPerUm >= 16
 
     const buildKey = [
       params.showPhysicalPins ? 1 : 0,
@@ -1086,7 +1108,7 @@ export class PinOverlayRenderer {
       params.kindMask ?? 7,
       params.focusedMatchedPinId ?? '',
       params.darkMode ? 1 : 0,
-      params.dataRev ?? 0,
+      params.showPhysicalPins ? (params.dataRev ?? 0) : 0,
     ].join('|')
 
     const box = this.cachedCadBox
@@ -1098,17 +1120,20 @@ export class PinOverlayRenderer {
       && cadY1 <= box[3],
     )
     const zoomRatio = this.cachedPxPerUm > 0 ? Math.max(pxPerUm / this.cachedPxPerUm, this.cachedPxPerUm / pxPerUm) : Infinity
-    const needsRebuild =
-      !insideCachedBox
-      || buildKey !== this.cachedBuildKey
+    const matchedZoomRebuild = !params.showPhysicalPins
+      && (this.cachedHasMatchedPoly || this.cachedHlOutlineTriVertCount > 0 || Boolean(params.focusedMatchedPinId))
+      && zoomRatio > 2.5
+    const physicalZoomRebuild = params.showPhysicalPins && ((this.cachedHitCap && zoomRatio > 1.35) || zoomRatio > 1.8)
+    const inputsChanged =
+      buildKey !== this.cachedBuildKey
       || pinStore !== this.cachedPinStore
-      || (params.cellPackStore ?? null) !== this.cachedCellPackStore
-      || params.effectiveMacros !== this.cachedMacrosRef
+      || (params.showPhysicalPins && (params.cellPackStore ?? null) !== this.cachedCellPackStore)
+      || (params.showPhysicalPins && params.effectiveMacros !== this.cachedMacrosRef)
       || matchedPins !== this.cachedMatchedRef
-      || (this.cachedHitCap && zoomRatio > 1.35)
-      || zoomRatio > 1.8
+    const needsRebuild = !insideCachedBox || inputsChanged || physicalZoomRebuild || matchedZoomRebuild
+    const canDeferRebuild = Boolean(params.deferRebuild) && this.cachedCadBox !== null && !inputsChanged
 
-    if (needsRebuild) {
+    if (needsRebuild && !canDeferRebuild) {
       this.cachedBuildKey = buildKey
       this.cachedPinStore = pinStore
       this.cachedCellPackStore = params.cellPackStore ?? null

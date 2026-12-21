@@ -27,9 +27,12 @@ interface SegGrid {
   rows: number
   offsets: Uint32Array
   items: Uint32Array
+  /** Long spanning segments whose grid footprint exceeds MAX_CELLS_PER_SEG (prevents O(N*grid) blowup). */
+  longSegs: Uint32Array
 }
 
-const MAX_GRID_CELLS = 65536
+const MAX_GRID_CELLS = 16384
+const MAX_CELLS_PER_SEG = 16
 const segGridCache = new WeakMap<Float32Array, SegGrid>()
 
 function buildSegGrid(segFloats: Float32Array, segCount: number): SegGrid {
@@ -40,40 +43,89 @@ function buildSegGrid(segFloats: Float32Array, segCount: number): SegGrid {
   for (let i = 0; i < segCount; i++) {
     const o = i * 6
     const hw = segFloats[o + 4] * 0.5
-    minX = Math.min(minX, segFloats[o] - hw, segFloats[o + 2] - hw)
-    maxX = Math.max(maxX, segFloats[o] + hw, segFloats[o + 2] + hw)
-    minY = Math.min(minY, segFloats[o + 1] - hw, segFloats[o + 3] - hw)
-    maxY = Math.max(maxY, segFloats[o + 1] + hw, segFloats[o + 3] + hw)
+    const x0 = segFloats[o]
+    const y0 = segFloats[o + 1]
+    const x1 = segFloats[o + 2]
+    const y1 = segFloats[o + 3]
+    const lx0 = (x0 < x1 ? x0 : x1) - hw
+    const lx1 = (x0 > x1 ? x0 : x1) + hw
+    const ly0 = (y0 < y1 ? y0 : y1) - hw
+    const ly1 = (y0 > y1 ? y0 : y1) + hw
+    if (lx0 < minX) minX = lx0
+    if (lx1 > maxX) maxX = lx1
+    if (ly0 < minY) minY = ly0
+    if (ly1 > maxY) maxY = ly1
   }
   if (!Number.isFinite(minX)) {
-    return { x0: 0, y0: 0, cell: 1, cols: 1, rows: 1, offsets: new Uint32Array(2), items: new Uint32Array(0) }
+    return {
+      x0: 0,
+      y0: 0,
+      cell: 1,
+      cols: 1,
+      rows: 1,
+      offsets: new Uint32Array(2),
+      items: new Uint32Array(0),
+      longSegs: new Uint32Array(0),
+    }
   }
   const w = Math.max(1e-3, maxX - minX)
   const h = Math.max(1e-3, maxY - minY)
   const target = Math.max(64, Math.min(MAX_GRID_CELLS, segCount))
   const cell = Math.max(1e-3, Math.sqrt((w * h) / target))
-  const cols = Math.max(1, Math.min(4096, Math.ceil(w / cell)))
-  const rows = Math.max(1, Math.min(4096, Math.ceil(h / cell)))
-  const cellIdx = (v: number, origin: number, n: number) => Math.max(0, Math.min(n - 1, Math.floor((v - origin) / cell)))
+  const invCell = 1 / cell
+  const cols = Math.max(1, Math.min(2048, Math.ceil(w / cell)))
+  const rows = Math.max(1, Math.min(2048, Math.ceil(h / cell)))
+  const maxCol = cols - 1
+  const maxRow = rows - 1
 
   const counts = new Uint32Array(cols * rows + 1)
-  const forEachCell = (i: number, fn: (c: number) => void) => {
+  let longCount = 0
+  for (let i = 0; i < segCount; i++) {
     const o = i * 6
     const hw = segFloats[o + 4] * 0.5
-    const cx0 = cellIdx(Math.min(segFloats[o], segFloats[o + 2]) - hw, minX, cols)
-    const cx1 = cellIdx(Math.max(segFloats[o], segFloats[o + 2]) + hw, minX, cols)
-    const cy0 = cellIdx(Math.min(segFloats[o + 1], segFloats[o + 3]) - hw, minY, rows)
-    const cy1 = cellIdx(Math.max(segFloats[o + 1], segFloats[o + 3]) + hw, minY, rows)
+    const x0 = segFloats[o]
+    const y0 = segFloats[o + 1]
+    const x1 = segFloats[o + 2]
+    const y1 = segFloats[o + 3]
+    const cx0 = Math.max(0, Math.min(maxCol, Math.floor(((x0 < x1 ? x0 : x1) - hw - minX) * invCell)))
+    const cx1 = Math.max(0, Math.min(maxCol, Math.floor(((x0 > x1 ? x0 : x1) + hw - minX) * invCell)))
+    const cy0 = Math.max(0, Math.min(maxRow, Math.floor(((y0 < y1 ? y0 : y1) - hw - minY) * invCell)))
+    const cy1 = Math.max(0, Math.min(maxRow, Math.floor(((y0 > y1 ? y0 : y1) + hw - minY) * invCell)))
+    if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > MAX_CELLS_PER_SEG) {
+      longCount++
+      continue
+    }
     for (let cy = cy0; cy <= cy1; cy++) {
-      for (let cx = cx0; cx <= cx1; cx++) fn(cy * cols + cx)
+      const rowOff = cy * cols
+      for (let cx = cx0; cx <= cx1; cx++) counts[rowOff + cx + 1]++
     }
   }
-  for (let i = 0; i < segCount; i++) forEachCell(i, c => { counts[c + 1]++ })
   for (let c = 0; c < cols * rows; c++) counts[c + 1] += counts[c]
   const items = new Uint32Array(counts[cols * rows])
   const cursor = counts.slice(0, cols * rows)
-  for (let i = 0; i < segCount; i++) forEachCell(i, c => { items[cursor[c]++] = i })
-  return { x0: minX, y0: minY, cell, cols, rows, offsets: counts, items }
+  const longSegs = new Uint32Array(longCount)
+  let longWrite = 0
+  for (let i = 0; i < segCount; i++) {
+    const o = i * 6
+    const hw = segFloats[o + 4] * 0.5
+    const x0 = segFloats[o]
+    const y0 = segFloats[o + 1]
+    const x1 = segFloats[o + 2]
+    const y1 = segFloats[o + 3]
+    const cx0 = Math.max(0, Math.min(maxCol, Math.floor(((x0 < x1 ? x0 : x1) - hw - minX) * invCell)))
+    const cx1 = Math.max(0, Math.min(maxCol, Math.floor(((x0 > x1 ? x0 : x1) + hw - minX) * invCell)))
+    const cy0 = Math.max(0, Math.min(maxRow, Math.floor(((y0 < y1 ? y0 : y1) - hw - minY) * invCell)))
+    const cy1 = Math.max(0, Math.min(maxRow, Math.floor(((y0 > y1 ? y0 : y1) + hw - minY) * invCell)))
+    if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > MAX_CELLS_PER_SEG) {
+      longSegs[longWrite++] = i
+      continue
+    }
+    for (let cy = cy0; cy <= cy1; cy++) {
+      const rowOff = cy * cols
+      for (let cx = cx0; cx <= cx1; cx++) items[cursor[rowOff + cx]++] = i
+    }
+  }
+  return { x0: minX, y0: minY, cell, cols, rows, offsets: counts, items, longSegs }
 }
 
 /**
@@ -107,38 +159,54 @@ export function pickNetRouteSegment(
   let bestD = Infinity
   let bestPx = 0
   let bestPy = 0
+  const testSeg = (i: number) => {
+    const o = i * 6
+    const packed = segFloats[o + 5] | 0
+    const layerIdx = packed & 0xff
+    const tag = (packed >> 8) & 0xff
+    if ((opts.layerMask & (1 << Math.min(23, layerIdx))) === 0) return
+    if (opts.diffMode && tag === 0 && !opts.showDiffContext) return
+    const ax = segFloats[o]
+    const ay = segFloats[o + 1]
+    const bx = segFloats[o + 2]
+    const by = segFloats[o + 3]
+    const hw = segFloats[o + 4] * 0.5
+    const pad = tolUm + hw
+    if ((ax < bx ? ax : bx) - pad > xUm || (ax > bx ? ax : bx) + pad < xUm ||
+        (ay < by ? ay : by) - pad > yUm || (ay > by ? ay : by) + pad < yUm) return
+    const dx = bx - ax
+    const dy = by - ay
+    const ll = dx * dx + dy * dy
+    const t = ll <= 0 ? 0 : Math.max(0, Math.min(1, ((xUm - ax) * dx + (yUm - ay) * dy) / ll))
+    const qx = ax + t * dx
+    const qy = ay + t * dy
+    const rx = xUm - qx
+    const ry = yUm - qy
+    const dSq = rx * rx + ry * ry
+    if (dSq > pad * pad) return
+    const d = Math.sqrt(dSq)
+    const edge = Math.max(0, d - hw)
+    if (edge > tolUm) return
+    if (edge < bestEdge || (edge === bestEdge && (layerIdx > bestLayer || (layerIdx === bestLayer && d < bestD)))) {
+      best = i
+      bestEdge = edge
+      bestLayer = layerIdx
+      bestD = d
+      bestPx = qx
+      bestPy = qy
+    }
+  }
   for (let cy = Math.max(0, cy0); cy <= Math.min(grid.rows - 1, cy1); cy++) {
     for (let cx = Math.max(0, cx0); cx <= Math.min(grid.cols - 1, cx1); cx++) {
       const c = cy * grid.cols + cx
       for (let k = grid.offsets[c]; k < grid.offsets[c + 1]; k++) {
-        const i = grid.items[k]
-        const o = i * 6
-        const packed = segFloats[o + 5] | 0
-        const layerIdx = packed & 0xff
-        const tag = (packed >> 8) & 0xff
-        if ((opts.layerMask & (1 << Math.min(23, layerIdx))) === 0) continue
-        if (opts.diffMode && tag === 0 && !opts.showDiffContext) continue
-        const ax = segFloats[o]
-        const ay = segFloats[o + 1]
-        const dx = segFloats[o + 2] - ax
-        const dy = segFloats[o + 3] - ay
-        const ll = dx * dx + dy * dy
-        const t = ll <= 0 ? 0 : Math.max(0, Math.min(1, ((xUm - ax) * dx + (yUm - ay) * dy) / ll))
-        const qx = ax + t * dx
-        const qy = ay + t * dy
-        const d = Math.hypot(xUm - qx, yUm - qy)
-        const edge = Math.max(0, d - segFloats[o + 4] * 0.5)
-        if (edge > tolUm) continue
-        if (edge < bestEdge || (edge === bestEdge && (layerIdx > bestLayer || (layerIdx === bestLayer && d < bestD)))) {
-          best = i
-          bestEdge = edge
-          bestLayer = layerIdx
-          bestD = d
-          bestPx = qx
-          bestPy = qy
-        }
+        testSeg(grid.items[k])
       }
     }
+  }
+  const longSegs = grid.longSegs
+  for (let k = 0; k < longSegs.length; k++) {
+    testSeg(longSegs[k])
   }
   if (best < 0) return null
   const o = best * 6

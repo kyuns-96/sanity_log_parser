@@ -87,6 +87,7 @@ NET_ROUTE_CHUNK_BODY_HEADER = struct.Struct("<4sIIIIIIII")  # magic, ver, nets, 
 NET_ROUTE_RENDER_BIN_MAGIC = b"DAFPNRB1"
 NET_ROUTE_RENDER_BIN_HEADER = struct.Struct("<8sIIIIIIII")
 NET_ROUTE_RENDER_FLAG_TRUNCATED = 1
+NET_ROUTE_RENDER_FLAG_PREBUCKETED = 2
 NET_ROUTE_TAG_NORMAL = 0
 NET_ROUTE_TAG_ADDED = 1
 NET_ROUTE_TAG_REMOVED = 2
@@ -5376,13 +5377,72 @@ def select_chunks_for_prefix(index: NetRoutePackIndex, prefix: str) -> list[NetR
     return out
 
 
+_RS_SPATIAL_CACHE: OrderedDict[
+    str,
+    list[tuple[NetRouteChunkRef, float, float, float, float, int, int | None, int | None, bool, float, float]],
+] = OrderedDict()
+_RS_SPATIAL_LOCK = threading.Lock()
+
+
+def _get_index_spatial_entries(
+    index: NetRoutePackIndex,
+) -> list[tuple[NetRouteChunkRef, float, float, float, float, int, int | None, int | None, bool, float, float]]:
+    """Cache pre-parsed integer tile masks & chunk AABBs per `pack_id` (avoids per-query hex parsing on 2K+ chunks)."""
+    ck = index.pack_id
+    n_chunks = len(index.chunks)
+    with _RS_SPATIAL_LOCK:
+        cached = _RS_SPATIAL_CACHE.get(ck)
+        if cached is not None and len(cached) == n_chunks:
+            _RS_SPATIAL_CACHE.move_to_end(ck)
+            return cached
+    entries: list[
+        tuple[NetRouteChunkRef, float, float, float, float, int, int | None, int | None, bool, float, float]
+    ] = []
+    for c in index.chunks:
+        cx0, cy0, cx1, cy1 = c.bbox_um
+        tm16: int | None = None
+        tm8: int | None = None
+        if c.tile_mask_16_hex:
+            try:
+                tm16 = int(c.tile_mask_16_hex, 16)
+            except ValueError:
+                tm16 = None
+        elif c.tile_mask_hex:
+            try:
+                tm8 = int(c.tile_mask_hex, 16)
+            except ValueError:
+                tm8 = None
+        entries.append(
+            (
+                c,
+                cx0,
+                cy0,
+                cx1,
+                cy1,
+                c.layer_mask,
+                tm16,
+                tm8,
+                c.spatial_bucket == _SPATIAL_GLOBAL_BUCKET,
+                (cx0 + cx1) * 0.5,
+                (cy0 + cy1) * 0.5,
+            )
+        )
+    with _RS_SPATIAL_LOCK:
+        _RS_SPATIAL_CACHE[ck] = entries
+        _RS_SPATIAL_CACHE.move_to_end(ck)
+        while len(_RS_SPATIAL_CACHE) > 32:
+            _RS_SPATIAL_CACHE.popitem(last=False)
+    return entries
+
+
 def select_chunks_for_bbox(
     index: NetRoutePackIndex,
     bbox_um: tuple[float, float, float, float],
     *,
     layer_indices: set[int] | None = None,
 ) -> list[NetRouteChunkRef]:
-    """Return ONLY chunks whose bounding box, 16x16 (or 8x8) spatial tile mask, and layer mask overlap the viewport."""
+    """Return ONLY chunks whose bounding box, 16x16 (or 8x8) spatial tile mask, and layer mask overlap the viewport,
+    ordering local chunks closest to the viewport center first so dense 2.5M-cell viewports fill the screen center first."""
     bx0, by0, bx1, by1 = bbox_um
     lmask = 0
     if layer_indices is not None:
@@ -5390,32 +5450,31 @@ def select_chunks_for_bbox(
             lmask |= 1 << li
     q_tile_mask_8 = _bbox_tile_mask(index.die_bbox_um, bbox_um)
     q_tile_mask_16 = _bbox_tile_mask_16(index.die_bbox_um, bbox_um)
-    local_out: list[NetRouteChunkRef] = []
+    vcx = (bx0 + bx1) * 0.5
+    vcy = (by0 + by1) * 0.5
+    local_scored: list[tuple[float, int, NetRouteChunkRef]] = []
     global_out: list[NetRouteChunkRef] = []
-    for ck in index.chunks:
-        if layer_indices is not None and (ck.layer_mask & lmask) == 0:
+    for ck, cx0, cy0, cx1, cy1, c_lmask, tm16, tm8, is_global, mx, my in _get_index_spatial_entries(index):
+        if layer_indices is not None and (c_lmask & lmask) == 0:
             continue
-        cx0, cy0, cx1, cy1 = ck.bbox_um
         if cx1 < bx0 or cx0 > bx1 or cy1 < by0 or cy0 > by1:
             continue
-        if ck.tile_mask_16_hex:
-            try:
-                if (int(ck.tile_mask_16_hex, 16) & q_tile_mask_16) == 0:
-                    continue
-            except ValueError:
-                pass
-        elif ck.tile_mask_hex:
-            try:
-                if (int(ck.tile_mask_hex, 16) & q_tile_mask_8) == 0:
-                    continue
-            except ValueError:
-                pass
-        if ck.spatial_bucket == _SPATIAL_GLOBAL_BUCKET:
+        if tm16 is not None:
+            if (tm16 & q_tile_mask_16) == 0:
+                continue
+        elif tm8 is not None:
+            if (tm8 & q_tile_mask_8) == 0:
+                continue
+        if is_global:
             global_out.append(ck)
         else:
-            local_out.append(ck)
-    # Local spatial chunks first so dense zoomed regions prioritize local wiring over global buses
-    return local_out + global_out
+            dx = mx - vcx
+            dy = my - vcy
+            local_scored.append((dx * dx + dy * dy, ck.chunk_no, ck))
+    if len(local_scored) > 1:
+        local_scored.sort(key=lambda it: (it[0], it[1]))
+    # Local spatial chunks closest to viewport center first, followed by global cross-tile buses
+    return [it[2] for it in local_scored] + global_out
 
 
 def diff_net_route_indices(

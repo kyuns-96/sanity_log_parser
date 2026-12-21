@@ -13,6 +13,7 @@
 export const NET_ROUTE_RENDER_MAGIC = 'DAFPNRB1'
 export const NET_ROUTE_RENDER_HEADER_BYTES = 40
 export const NET_ROUTE_RENDER_FLAG_TRUNCATED = 1
+export const NET_ROUTE_RENDER_FLAG_PREBUCKETED = 2
 
 export const NET_ROUTE_TAG_NORMAL = 0
 export const NET_ROUTE_TAG_ADDED = 1
@@ -55,6 +56,13 @@ export interface NetRouteRenderMeta {
   sample_nets?: string[]
   summary?: NetRouteDiffMetaSummary
   changed_nets?: NetRouteDiffChangedNet[]
+  /** Server-side pre-bucketed spatial grid metadata (when NET_ROUTE_RENDER_FLAG_PREBUCKETED is set). */
+  bucket_grid?: number
+  max_wire_width_um?: number
+  /** Flat 8-number tuples per wire bucket: [offset, count, layerMask, isContext, minX, minY, maxX, maxY]. */
+  wire_buckets_flat?: number[]
+  /** Flat 8-number tuples per via bucket: [offset, count, layerMask, isContext, minX, minY, maxX, maxY]. */
+  via_buckets_flat?: number[]
 }
 
 export interface NetRouteRenderBuffer {
@@ -68,6 +76,8 @@ export interface NetRouteRenderBuffer {
   chunksRead: number
   chunksTotal: number
   truncated: boolean
+  /** True when segFloats & viaFloats are already counting-sorted by server Rust packer. */
+  prebucketed: boolean
   byteLength: number
   parseMs: number
   fetchMs: number
@@ -190,6 +200,7 @@ export function parseNetRouteBinary(buffer: ArrayBuffer, fetchMs = 0): NetRouteR
     chunksRead,
     chunksTotal,
     truncated: (flags & NET_ROUTE_RENDER_FLAG_TRUNCATED) !== 0,
+    prebucketed: (flags & NET_ROUTE_RENDER_FLAG_PREBUCKETED) !== 0,
     byteLength: buffer.byteLength,
     parseMs: Math.max(0.01, performance.now() - t0),
     fetchMs,
