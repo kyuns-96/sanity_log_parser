@@ -626,7 +626,7 @@ def build_pmk_pack(
         ),
     )
     idx_json = json.dumps(index.model_dump(mode="json"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_comp = zlib.compress(idx_json, level=6)
+    idx_comp = compress_zlib_deterministic(idx_json, 6)
     idx_framed = pack_pmk_frame(PMK_ARTIFACT_TYPE_INDEX, idx_comp)
     idx_sha = sha256(idx_framed).hexdigest()
     return BuiltPmkPack(
@@ -742,7 +742,7 @@ def assemble_pmk_pack_from_rust(
         ),
     )
     idx_json = json.dumps(index.model_dump(mode="json"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_comp = zlib.compress(idx_json, level=6)
+    idx_comp = compress_zlib_deterministic(idx_json, 6)
     idx_framed = pack_pmk_frame(PMK_ARTIFACT_TYPE_INDEX, idx_comp)
     idx_sha = sha256(idx_framed).hexdigest()
     return (

@@ -43,8 +43,9 @@ def reference_rationales(groups, records, cases, fields, scope, report_rule):
             values = {fingerprints[key] for key in group["record_ids"]}
             if None in values:
                 continue
+            sorted_values = tuple(sorted(values))
             for value in values:
-                relationships[value].add(tuple(sorted(values)))
+                relationships[value].add(sorted_values)
                 occurrences[value] += 1
                 if occurrences[value] > 1:
                     ambiguous.add(value)
@@ -86,8 +87,9 @@ class ConfirmedPartitionAdvisor(ClusteringAdvisor):
                 values = frozenset(fingerprints[key] for key in group["record_ids"])
                 if None in values:
                     continue
+                sorted_values = tuple(sorted(values))
                 for value in values:
-                    owners[value].add(tuple(sorted(values)))
+                    owners[value].add(sorted_values)
             # A human split of indistinguishable records is a counterexample,
             # not permission to infer membership from record order or line number.
             counts = defaultdict(int)

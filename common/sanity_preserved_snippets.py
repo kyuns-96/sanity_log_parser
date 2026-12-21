@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from typing import Sequence
 
+from common.binary_codec import get_rust_accel_optional as get_rust_accel
 from common.sanity_common import digest
 
 _QUOTED = re.compile(r"'([^']{2,160})'")
@@ -75,6 +76,9 @@ def best_anchor_window(
     """Return `(best_score, win_lo, win_hi, lo_idx, hi_idx)` for the highest-scoring anchor line, or `None`."""
     if not text or not ranked_lowers:
         return None
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "best_anchor_window_rs"):
+        return rs.best_anchor_window_rs(text, list(ranked_lowers), context_lines)
     low_text = text.lower()
     matched_toks = [tok for tok in ranked_lowers if tok in low_text]
     if not matched_toks:
@@ -125,6 +129,21 @@ def best_anchor_window(
     return best_score, win_lo, win_hi, lo_idx, hi_idx
 
 
+def best_anchor_windows_batch(
+    texts: Sequence[str],
+    ranked_lowers: Sequence[str],
+    *,
+    context_lines: int = 3,
+) -> list[tuple[int, int, int, int, int] | None]:
+    """Batch Rayon-parallel `best_anchor_window` over multiple preserved-text segments."""
+    if not texts or not ranked_lowers:
+        return [None] * len(texts)
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "best_anchor_windows_batch_rs"):
+        return rs.best_anchor_windows_batch_rs(list(texts), list(ranked_lowers), context_lines, 0)
+    return [best_anchor_window(t, ranked_lowers, context_lines=context_lines) for t in texts]
+
+
 def extract_relevant_snippets(
     segments: list[dict],
     records: list[dict],
@@ -150,10 +169,10 @@ def extract_relevant_snippets(
     seen_pe: set[str] = set()
     # Pure-C str.lower() + BMH `in`/`find` skips non-matching segments ~15x faster than re.IGNORECASE.
     ranked_lowers = sorted(anchor_lowers, key=len, reverse=True)
+    seg_texts = [seg.get("text") or "" for seg in segments]
+    windows = best_anchor_windows_batch(seg_texts, ranked_lowers, context_lines=context_lines)
 
-    for seg in segments:
-        text = seg.get("text") or ""
-        win = best_anchor_window(text, ranked_lowers, context_lines=context_lines)
+    for seg, text, win in zip(segments, seg_texts, windows):
         if win is None:
             continue
         best_score, win_lo, win_hi, lo_idx, hi_idx = win

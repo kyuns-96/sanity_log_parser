@@ -521,7 +521,7 @@ def encode_timing_pack_v2(
         "parts": parts_meta,
     }
     raw_manifest = json.dumps(manifest, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    gz_manifest = gzip.compress(raw_manifest, compresslevel=compresslevel, mtime=0)
+    gz_manifest = compress_gzip_deterministic(raw_manifest, compresslevel)
     framed = DATIM_HEADER.pack(DATIM2_MAGIC, DATIM_KIND_MANIFEST, DATIM_CODEC_GZIP, 0, len(raw_manifest)) + gz_manifest
     if len(framed) > MAX_DATIM_COMPRESSED:
         raise DomainError("Compressed DATIM2 manifest exceeds 16 MiB artifact limit.", code="timing_pack_too_large", status_code=413)

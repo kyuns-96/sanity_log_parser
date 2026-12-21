@@ -52,6 +52,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from common.area_power.errors import DomainError
 from ._pack_common import (
+    compress_zlib_deterministic as _compress_zlib_deterministic,
     decode_svarints as _decode_svarints,
     decode_uvarints as _decode_uvarints,
     encode_svarints as _encode_svarints,
@@ -522,7 +523,7 @@ def _compress_payload(raw: bytes, codec: Literal["raw", "zlib", "lzma"], *, lzma
     if codec == "raw":
         return raw
     if codec == "zlib":
-        return zlib.compress(raw, level=6)
+        return _compress_zlib_deterministic(raw, level=6)
     if codec == "lzma":
         # Cap LZMA dictionary to chunk raw size (<= 1 MiB) to avoid wasting an 8 MiB dict on 256 KiB chunks.
         dict_size = min(1 << 20, max(65_536, 1 << max(16, (len(raw) - 1).bit_length())))
@@ -4555,7 +4556,7 @@ def finalize_net_route_pack(
     )
 
     index_json = index.model_dump_json().encode("utf-8")
-    index_body = zlib.compress(index_json, level=6)
+    index_body = _compress_zlib_deterministic(index_json, level=6)
     index_bytes = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, index_body, codec="zlib")
     index_sha = sha256(index_bytes).hexdigest()
 
@@ -5225,6 +5226,90 @@ def build_net_route_pack_from_shards(
 # ── Index-Guided Chunk Selection & Fast ECO Diff ─────────────────────────────
 
 
+_RS_BLOOM_CACHE: OrderedDict[str, tuple[list[bytes | None], list[bytes | None], list[bytes], list[bytes]]] = OrderedDict()
+_RS_BLOOM_LOCK = threading.Lock()
+
+
+def _get_index_chunk_blooms(index: NetRoutePackIndex) -> tuple[list[bytes | None], list[bytes | None], list[bytes], list[bytes]]:
+    """Cache base64-decoded Bloom bitsets & UTF-8 boundary keys per `pack_id`."""
+    ck = index.pack_id
+    with _RS_BLOOM_LOCK:
+        cached = _RS_BLOOM_CACHE.get(ck)
+        if cached is not None and len(cached[2]) == len(index.chunks):
+            _RS_BLOOM_CACHE.move_to_end(ck)
+            return cached
+    n_bits_list: list[bytes | None] = [
+        base64.b64decode(c.net_bloom_b64) if c.net_bloom_b64 else None for c in index.chunks
+    ]
+    p_bits_list: list[bytes | None] = [
+        base64.b64decode(c.prefix_bloom_b64) if c.prefix_bloom_b64 else None for c in index.chunks
+    ]
+    first_b = [c.first_net.encode("utf-8") for c in index.chunks]
+    last_b = [c.last_net.encode("utf-8") for c in index.chunks]
+    val = (n_bits_list, p_bits_list, first_b, last_b)
+    with _RS_BLOOM_LOCK:
+        _RS_BLOOM_CACHE[ck] = val
+        _RS_BLOOM_CACHE.move_to_end(ck)
+        while len(_RS_BLOOM_CACHE) > 32:
+            _RS_BLOOM_CACHE.popitem(last=False)
+    return val
+
+
+def build_rust_layer_meta_for_unified(
+    index: NetRoutePackIndex,
+    unified_metal_layers: Sequence[str],
+    *,
+    include_via_masters: bool = False,
+) -> tuple[Any, ...]:
+    """Build per-overlay-layer metadata tuple for Rust batch/hit-test/summary/diff kernels."""
+    base_meta = _get_rust_decode_index_meta(index)
+    u_by_name = {nm: i for i, nm in enumerate(unified_metal_layers)}
+    remap = [u_by_name.get(nm, i) for i, nm in enumerate(index.metal_layers)]
+    if not include_via_masters:
+        return (*base_meta, remap)
+    via_masters = index.via_masters
+    bare_vm: dict[tuple[int, int], str] = {}
+    orient_vm: dict[tuple[int, int, int], str] = {}
+    width_vm: dict[tuple[int, int, int, int], str] = {}
+    for pair_key, vm_idx in index.default_via_by_layer_pair.items():
+        parsed_key = _parse_default_via_key(pair_key)
+        if parsed_key is None:
+            continue
+        if isinstance(parsed_key[0], tuple):
+            fl_i, tl_i = parsed_key[0]
+            if tl_i != fl_i + 1:
+                continue
+            vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl_i}_{tl_i}"
+            if len(parsed_key) == 3:
+                oc = _ORIENT_STR_TO_CODE.get(parsed_key[1], 0)
+                wcc = _WCLASS_STR_TO_CODE.get(parsed_key[2])
+                if wcc is not None:
+                    width_vm[(fl_i, tl_i, oc, wcc)] = vm_name
+            else:
+                oc = _ORIENT_STR_TO_CODE.get(parsed_key[1], 0)
+                if oc:
+                    orient_vm[(fl_i, tl_i, oc)] = vm_name
+        else:
+            fl_i, tl_i = parsed_key
+            if tl_i != fl_i + 1:
+                continue
+            vm_name = via_masters[vm_idx] if 0 <= vm_idx < len(via_masters) else f"VIA_{fl_i}_{tl_i}"
+            bare_vm[(fl_i, tl_i)] = vm_name
+    return (*base_meta, remap, bare_vm, orient_vm, width_vm)
+
+
+def prepare_rust_chunk_payload(is_framed: bool, payload: bytes) -> tuple[bytes, bool]:
+    """Ensure chunk bytes are either raw NETC body or raw/zlib framed bytes accepted by Rust."""
+    if not is_framed:
+        return payload, False
+    if len(payload) >= NET_ROUTE_PACK_HEADER_SIZE and payload[10] in (
+        NET_ROUTE_CODEC_RAW,
+        NET_ROUTE_CODEC_ZLIB,
+    ):
+        return payload, True
+    return decompress_net_route_chunk_raw(payload), False
+
+
 def select_chunks_for_nets(index: NetRoutePackIndex, net_names: Iterable[str]) -> list[NetRouteChunkRef]:
     """Select ONLY chunks that can contain any of `net_names` (binary search for name-order, Bloom+range for spatial)."""
     chunks = index.chunks
@@ -5233,33 +5318,28 @@ def select_chunks_for_nets(index: NetRoutePackIndex, net_names: Iterable[str]) -
     targets = [(nm, nm.encode("utf-8"), tuple(p.encode("utf-8") for p in _extract_hier_prefixes(nm))) for nm in net_names if nm]
     if not targets:
         return []
+    n_bits_list, p_bits_list, first_keys, last_keys = _get_index_chunk_blooms(index)
     if index.chunk_order != "spatial":
-        last_keys = [c.last_net.encode("utf-8") for c in chunks]
         picked: set[int] = set()
         for _, nb, _ in targets:
             idx = bisect_left(last_keys, nb)
-            if idx < len(chunks) and chunks[idx].first_net.encode("utf-8") <= nb <= last_keys[idx]:
+            if idx < len(chunks) and first_keys[idx] <= nb <= last_keys[idx]:
                 picked.add(idx)
         return [chunks[i] for i in sorted(picked)]
 
     out: list[NetRouteChunkRef] = []
-    for ck in chunks:
-        f_b = ck.first_net.encode("utf-8")
-        l_b = ck.last_net.encode("utf-8")
-        n_bits: bytes | None = None
-        p_bits: bytes | None = None
+    for ci, ck in enumerate(chunks):
+        f_b = first_keys[ci]
+        l_b = last_keys[ci]
+        n_bits = n_bits_list[ci]
+        p_bits = p_bits_list[ci]
         matched = False
         for _, nb, pfxs in targets:
             if nb < f_b or nb > l_b:
                 continue
-            if ck.net_bloom_b64:
-                if n_bits is None:
-                    n_bits = base64.b64decode(ck.net_bloom_b64)
-                if not _bloom_may_contain_net(n_bits, nb):
-                    continue
-            if pfxs and ck.prefix_bloom_b64:
-                if p_bits is None:
-                    p_bits = base64.b64decode(ck.prefix_bloom_b64)
+            if n_bits is not None and not _bloom_may_contain_net(n_bits, nb):
+                continue
+            if pfxs and p_bits is not None:
                 if not all(_bloom_may_contain_prefix(p_bits, pb) for pb in pfxs):
                     continue
             matched = True
@@ -5276,9 +5356,8 @@ def select_chunks_for_prefix(index: NetRoutePackIndex, prefix: str) -> list[NetR
         return list(chunks)
     p_b = prefix.encode("utf-8")
     hi_b = p_b + b"\xff\xff\xff\xff"
+    _, p_bits_list, first_keys, last_keys = _get_index_chunk_blooms(index)
     if index.chunk_order != "spatial":
-        last_keys = [c.last_net.encode("utf-8") for c in chunks]
-        first_keys = [c.first_net.encode("utf-8") for c in chunks]
         lo_idx = bisect_left(last_keys, p_b)
         hi_idx = bisect_right(first_keys, hi_b)
         return chunks[lo_idx:hi_idx]
@@ -5286,11 +5365,11 @@ def select_chunks_for_prefix(index: NetRoutePackIndex, prefix: str) -> list[NetR
     # Leading `/`-terminated prefixes inside `prefix` MUST appear in chunk's prefix_bloom (0% false negative)
     req_pfxs = tuple(p.encode("utf-8") for p in _extract_hier_prefixes(prefix))
     out: list[NetRouteChunkRef] = []
-    for ck in chunks:
-        if ck.last_net.encode("utf-8") < p_b or ck.first_net.encode("utf-8") > hi_b:
+    for ci, ck in enumerate(chunks):
+        if last_keys[ci] < p_b or first_keys[ci] > hi_b:
             continue
-        if req_pfxs and ck.prefix_bloom_b64:
-            p_bits = base64.b64decode(ck.prefix_bloom_b64)
+        p_bits = p_bits_list[ci]
+        if req_pfxs and p_bits is not None:
             if not all(_bloom_may_contain_prefix(p_bits, pb) for pb in req_pfxs):
                 continue
         out.append(ck)
@@ -5374,6 +5453,66 @@ def diff_net_routes_from_chunks(
 ) -> dict[str, Any]:
     """Compute exact net-level ECO routing diff by decoding ONLY chunks whose SHA-256 differs."""
     unchanged_shas, only_a, only_b = diff_net_route_indices(index_a, index_b)
+
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "diff_net_route_chunks_rs"):
+        tasks_a = []
+        for cref in only_a:
+            raw = chunk_bytes_a.get(cref.sha256)
+            if raw is None:
+                raise DomainError(f"Missing chunk {cref.sha256} for base version.", code="net_route_chunk_missing", status_code=404)
+            cb, framed = prepare_rust_chunk_payload(True, raw)
+            tasks_a.append((0, cb, framed, None, None, 0, None, 0))
+        tasks_b = []
+        for cref in only_b:
+            raw = chunk_bytes_b.get(cref.sha256)
+            if raw is None:
+                raise DomainError(f"Missing chunk {cref.sha256} for target version.", code="net_route_chunk_missing", status_code=404)
+            cb, framed = prepare_rust_chunk_payload(True, raw)
+            tasks_b.append((0, cb, framed, None, None, 0, None, 0))
+        uni_layers = list(index_b.metal_layers)
+        seen_l = set(uni_layers)
+        for nm in index_a.metal_layers:
+            if nm not in seen_l:
+                seen_l.add(nm)
+                uni_layers.append(nm)
+        meta_a = [build_rust_layer_meta_for_unified(index_a, uni_layers, include_via_masters=True)]
+        meta_b = [build_rust_layer_meta_for_unified(index_b, uni_layers, include_via_masters=True)]
+        rs_res = rs_mod.diff_net_route_chunks_rs(
+            uni_layers,
+            meta_a,
+            tasks_a,
+            meta_b,
+            tasks_b,
+            True,
+            int(max_changed_nets),
+            250_000,
+            False,
+            bool(include_geometry),
+            0,
+        )
+        return {
+            "base_fp_ver": index_a.fp_ver,
+            "target_fp_ver": index_b.fp_ver,
+            "chunks_total_base": len(index_a.chunks),
+            "chunks_total_target": len(index_b.chunks),
+            "chunks_unchanged_skipped": len(unchanged_shas),
+            "chunks_decoded_base": len(only_a),
+            "chunks_decoded_target": len(only_b),
+            "dedup_ratio_pct": round(
+                100.0 * len(unchanged_shas) / max(1, len(index_b.chunks)),
+                2,
+            ),
+            "summary": {
+                "added_nets": int(rs_res["added_nets"]),
+                "removed_nets": int(rs_res["removed_nets"]),
+                "modified_nets": int(rs_res["modified_nets"]),
+                "unchanged_nets_in_dirty_chunks": int(rs_res["unchanged_nets_in_dirty_chunks"]),
+            },
+            "added": rs_res["added"],
+            "removed": rs_res["removed"],
+            "modified": rs_res["modified"],
+        }
 
     nets_a: dict[str, DecodedNetRoute] = {}
     for cref in only_a:

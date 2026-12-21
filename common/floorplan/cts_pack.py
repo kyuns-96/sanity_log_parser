@@ -889,7 +889,7 @@ def build_cts_pack_artifacts(
         pid = str(UUID(bytes=sha256(b"design-atlas.cts-pack.v1:" + canonical).digest()[:16], version=5))
         index = index.model_copy(update={"pack_id": pid})
     idx_json = json.dumps(index.model_dump(mode="python"), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    idx_comp = zlib.compress(idx_json, level=6)
+    idx_comp = compress_zlib_deterministic(idx_json, 6)
     idx_framed = pack_cts_frame(CTS_ARTIFACT_TYPE_INDEX, idx_comp)
     idx_sha = sha256(idx_framed).hexdigest()
     return BuiltCtsPack(index=index, index_bytes=idx_framed, index_sha256=idx_sha, parts=parts_framed)

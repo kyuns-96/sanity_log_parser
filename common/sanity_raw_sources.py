@@ -17,6 +17,7 @@ import shutil
 import tempfile
 import zlib
 
+from common.binary_codec import get_rust_accel_optional as get_rust_accel
 from common.sanity_common import ReviewError, canonical_json, digest
 from common.sanity_db import Database, json_value, lock_key, stable_uuid
 from common.sanity_submission import HEX, check, identifier, submission_receipt, submission_uuid
@@ -421,10 +422,75 @@ class RawWriter:
             {'schema_version':1,'protocol':RAW_PROTOCOL,'sha256':sha,'size_bytes':len(raw)},raw)
         self.parts.append(sha)
 
+    def _emit_packed_chunk(self, sha, raw_len, is_comp, comp_sha, payload_bytes):
+        if is_comp:
+            self.store.immutable(
+                'RAW_CHUNK',
+                'rawc.' + sha,
+                {
+                    'schema_version': 1,
+                    'protocol': RAW_PROTOCOL,
+                    'sha256': sha,
+                    'size_bytes': raw_len,
+                    '__vwp_payload__': {
+                        'codec': RAW_CHUNK_ZLIB_CODEC,
+                        'sha256': comp_sha,
+                        'uncompressed_bytes': raw_len,
+                    },
+                },
+                payload_bytes=payload_bytes,
+            )
+        else:
+            self.store.immutable(
+                'RAW_CHUNK',
+                'rawc.' + sha,
+                {'schema_version': 1, 'protocol': RAW_PROTOCOL, 'sha256': sha, 'size_bytes': raw_len},
+                payload_bytes,
+            )
+        self.parts.append(sha)
+
+    def _drain_rust(self, *, flush_tail: bool = False):
+        rs = get_rust_accel()
+        if rs is None or not hasattr(rs, 'cdc_split_and_pack_raw_rs'):
+            return False
+        if not self.buffer:
+            return True
+        if not flush_tail and len(self.buffer) < self._min_chunk:
+            return True
+        chunks, consumed, new_scan_pos = rs.cdc_split_and_pack_raw_rs(
+            bytes(self.buffer),
+            self._scan_pos,
+            self._min_chunk,
+            CHUNK_BYTES,
+            self._cut_mask,
+            bool(getattr(self.store, 'compressed_raw', False)),
+            flush_tail,
+            0,
+        )
+        if consumed:
+            del self.buffer[:consumed]
+        self._scan_pos = new_scan_pos
+        for sha, raw_len, is_comp, comp_sha, payload_bytes in chunks:
+            self._emit_packed_chunk(sha, raw_len, is_comp, comp_sha, payload_bytes)
+        return True
+
     def write(self, data):
         check(self.total+len(data) <= self.expected['size_bytes'],'FILE_INTEGRITY')
         self.total += len(data)
         self.whole.update(data)
+        rs = get_rust_accel()
+        if rs is not None and hasattr(rs, 'cdc_split_and_pack_raw_rs'):
+            # Feed bounded 16 MiB batches to Rust so Rayon parallelizes SHA-256 + zlib across CDC chunks.
+            batch_limit = 16 * 1024 * 1024
+            view = memoryview(data)
+            offset = 0
+            while offset < len(view):
+                take = min(batch_limit, len(view) - offset)
+                self.buffer.extend(view[offset:offset + take])
+                offset += take
+                if len(self.buffer) >= self._min_chunk:
+                    self._drain_rust(flush_tail=False)
+            return len(data)
         view = memoryview(data)
         offset = 0
         while offset < len(view):
@@ -440,6 +506,8 @@ class RawWriter:
         return len(data)
 
     def flush(self):
+        if self.buffer and self._drain_rust(flush_tail=True):
+            return
         while self.buffer:
             self._emit_prefix(min(len(self.buffer), CHUNK_BYTES))
 

@@ -15,6 +15,10 @@ PATTERNS = (
     re.compile(r"(?i)(postgres(?:ql)?://[^\s:/]+:)([^@\s]+)(?=@)"),
 )
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:[A-Z ]+)?PRIVATE KEY-----.*?(?:-----END (?:[A-Z ]+)?PRIVATE KEY-----|\Z)", re.S)
+_TEXT_TRIGGERS = (
+    "password", "passwd", "pwd", "secret", "token", "api_key", "api-key",
+    "bearer", "basic", "postgres", "private key",
+)
 
 
 class SecretGuard:
@@ -34,6 +38,17 @@ class SecretGuard:
         self.known = sorted(set(known), key=len, reverse=True)
 
     def text(self, value):
+        if value.isascii() and not value.startswith("hex:"):
+            for secret in self.known:
+                if secret in value:
+                    value = value.replace(secret, MASK)
+            lowered = value.lower()
+            if not any(word in lowered for word in _TEXT_TRIGGERS):
+                return value
+            value = PRIVATE_KEY.sub(MASK, value)
+            for pattern in PATTERNS:
+                value = pattern.sub(lambda m: m[1] + MASK, value)
+            return value
         # Invalid UTF-8 evidence is retained privately as reversible hex. Its
         # bytes cannot be checked by the plaintext rules, so mask the whole raw.
         if (value.startswith("hex:") and len(value) % 2 == 0
@@ -72,8 +87,7 @@ class SecretGuard:
         Non-ASCII strings use the exact regexp path (Unicode IGNORECASE matters).
         """
         safe, keys = set(), {}
-        triggers = ('password', 'passwd', 'pwd', 'secret', 'token', 'api_key', 'api-key',
-                    'bearer', 'basic', 'postgres', 'private key')
+        triggers = _TEXT_TRIGGERS
         def fail():
             raise ReviewError('SENSITIVE_CONTENT', 'Outbound content contains credentials; no data was exported')
         def string(text):

@@ -15,6 +15,7 @@ from typing import Any
 
 from common.sanity_common import digest
 from common.sanity_precluster import (
+    batch_record_signatures,
     hierarchy_prefix,
     precluster_records,
     record_signature_parts,
@@ -22,6 +23,7 @@ from common.sanity_precluster import (
 from common.sanity_rule_groups import rule_code as extract_rule_code
 
 _PATH_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{2,31}")
+_TRAILING_NUM_RE = re.compile(r"\d+$")
 _GENERIC_PATH_TOKENS = frozenset({
     "top", "sub", "inst", "cell", "pin", "net", "port", "reg", "ff", "buf", "inv",
     "mux", "and", "or", "nand", "nor", "xor", "out", "in", "data", "sig", "wire",
@@ -39,7 +41,7 @@ def _extract_domain_tokens(obj: str) -> list[str]:
     # Prefer normalized path segments and underscore-split words (e.g. u_sram_0 -> sram)
     for seg in obj.split("/")[:4]:
         for raw_tok in _PATH_TOKEN_RE.findall(seg):
-            cleaned = re.sub(r"\d+$", "", raw_tok).lower().strip("_")
+            cleaned = _TRAILING_NUM_RE.sub("", raw_tok).lower().strip("_")
             if cleaned.startswith("u_") and len(cleaned) > 3:
                 cleaned = cleaned[2:]
             if len(cleaned) < 2 or cleaned in _GENERIC_PATH_TOKENS or cleaned in seen:
@@ -190,15 +192,19 @@ def build_rule_profiles(
 
     for code, rule_records in sorted(by_rule.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         total = len(rule_records)
-        buckets = precluster_records(rule_records, report, max_samples=2)
+        precomputed = batch_record_signatures(
+            rule_records, report, include_exact=False, include_pattern=True
+        )
+        parts_list = precomputed[0]
+        buckets = precluster_records(rule_records, report, max_samples=2, _precomputed=precomputed)
         hier_counts: Counter[str] = Counter()
         mode_counts: Counter[str] = Counter()
         sev_counts: Counter[str] = Counter()
         token_counts: Counter[str] = Counter()
         new_cnt = carried_cnt = 0
 
-        for rec in rule_records:
-            parts = record_signature_parts(rec, report)
+        for idx, rec in enumerate(rule_records):
+            parts = parts_list[idx]
             hp = parts["hierarchy_prefix"] or hierarchy_prefix(parts["object"], depth=1) or "(root)"
             hier_counts[hp] += 1
             if parts["mode"]:
@@ -254,6 +260,7 @@ def build_rule_profiles(
             "remaining_record_count": max(0, total - covered_by_top),
             "_records": rule_records,
             "_ranked_buckets": ranked_buckets,
+            "_rec_parts": parts_list,
         })
     return profiles
 
@@ -467,9 +474,14 @@ def apply_profile_ai_plan(
     }
 
     # Precompute lowercase searchable attributes per record in this rule
+    cached_parts = profile.get("_rec_parts")
+    if not isinstance(cached_parts, list) or len(cached_parts) != len(rule_records):
+        cached_parts = batch_record_signatures(
+            rule_records, report, include_exact=False, include_pattern=False
+        )[0]
     rec_meta = []
-    for rec in rule_records:
-        parts = record_signature_parts(rec, report)
+    for idx, rec in enumerate(rule_records):
+        parts = cached_parts[idx]
         rec_meta.append({
             "obj_low": (parts["object"] or "").lower(),
             "hier_low": (parts["hierarchy_prefix"] or hierarchy_prefix(parts["object"], depth=1) or "").lower(),

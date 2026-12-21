@@ -11,7 +11,9 @@ from common.binary_codec import (
     BinaryCodecError,
     CODEC_LZMA,
     CODEC_ZLIB,
+    compress_zlib_deterministic,
     decompress_zlib_or_lzma_bounded,
+    get_rust_accel_optional as get_rust_accel,
     read_uvar,
     write_uvar,
 )
@@ -76,14 +78,30 @@ def _pack_group_members(event, report=None):
             fid = "f-" + digest([exec_id, raw_sha])
             seed = [exec_id, unit_key, fid]
             recs = report.get("records")
+            rs = get_rust_accel()
+            derived_ids = (
+                rs.derive_sanity_record_ids_range_rs(exec_id, unit_key, fid, 1, rec_count, 0)
+                if (rs is not None and hasattr(rs, "derive_sanity_record_ids_range_rs") and rec_count >= 16)
+                else None
+            )
             if isinstance(recs, list) and len(recs) == rec_count:
-                for idx, r in enumerate(recs, 1):
-                    rid = r.get("id") if isinstance(r, dict) else None
-                    if rid and rid == "r-" + digest([exec_id, unit_key, fid, idx]):
-                        id_to_index[rid] = idx
+                if derived_ids is not None:
+                    for idx, (r, expected_rid) in enumerate(zip(recs, derived_ids), 1):
+                        rid = r.get("id") if isinstance(r, dict) else None
+                        if rid and rid == expected_rid:
+                            id_to_index[rid] = idx
+                else:
+                    for idx, r in enumerate(recs, 1):
+                        rid = r.get("id") if isinstance(r, dict) else None
+                        if rid and rid == "r-" + digest([exec_id, unit_key, fid, idx]):
+                            id_to_index[rid] = idx
             else:
-                for idx in range(1, rec_count + 1):
-                    id_to_index["r-" + digest([exec_id, unit_key, fid, idx])] = idx
+                if derived_ids is not None:
+                    for idx, expected_rid in enumerate(derived_ids, 1):
+                        id_to_index[expected_rid] = idx
+                else:
+                    for idx in range(1, rec_count + 1):
+                        id_to_index["r-" + digest([exec_id, unit_key, fid, idx])] = idx
 
     idx_stream = bytearray()
     lit_groups = []
@@ -117,7 +135,7 @@ def _pack_group_members(event, report=None):
     }
     raw_blob = canonical_json(payload_obj)
     check(raw_member_bytes <= MAX_RATIONALE_BYTES, "CLUSTER_LIMIT", "Explicit group membership byte budget exceeded")
-    comp_bytes = zlib.compress(raw_blob, level=6)
+    comp_bytes = compress_zlib_deterministic(raw_blob, level=6)
     encoded_str = "zlib:" + base64.b64encode(comp_bytes).decode("ascii")
     if len(encoded_str) + 128 >= raw_member_bytes:
         return event
@@ -180,21 +198,54 @@ def _unpack_group_members(event):
 
     iview = memoryview(idx_bytes)
     ipos = 0
-    restored_groups = []
-    cached_tuples = []
-    total_ids = 0
-    for gi, g in enumerate(groups):
+    group_derived_indices: list[list[int]] = []
+    all_derived_indices: list[int] = []
+    for gi, _g in enumerate(groups):
         d_cnt, ipos = _r_uvar(iview, ipos)
-        rids = []
+        g_indices: list[int] = []
         if d_cnt > 0:
             check(isinstance(seed, list) and len(seed) == 3, "STATE_CORRUPT")
-            exec_id, unit_key, fid = seed
             cur = 0
             for _ in range(d_cnt):
                 delta, ipos = _r_uvar(iview, ipos)
                 cur += delta
                 check(cur > 0, "STATE_CORRUPT")
-                rids.append("r-" + digest([exec_id, unit_key, fid, cur]))
+                g_indices.append(cur)
+            all_derived_indices.extend(g_indices)
+        group_derived_indices.append(g_indices)
+    check(ipos == len(iview), "STATE_CORRUPT")
+
+    all_derived_rids: list[str] | None = None
+    if all_derived_indices:
+        exec_id, unit_key, fid = seed
+        rs = get_rust_accel()
+        if (
+            rs is not None
+            and hasattr(rs, "derive_sanity_record_ids_batch_rs")
+            and isinstance(exec_id, str)
+            and isinstance(unit_key, str)
+            and isinstance(fid, str)
+        ):
+            all_derived_rids = rs.derive_sanity_record_ids_batch_rs(
+                exec_id, unit_key, fid, all_derived_indices, 0
+            )
+
+    restored_groups = []
+    cached_tuples = []
+    total_ids = 0
+    d_offset = 0
+    for gi, g in enumerate(groups):
+        g_indices = group_derived_indices[gi]
+        if g_indices:
+            if all_derived_rids is not None:
+                d_end = d_offset + len(g_indices)
+                rids = all_derived_rids[d_offset:d_end]
+                d_offset = d_end
+            else:
+                exec_id, unit_key, fid = seed
+                rids = ["r-" + digest([exec_id, unit_key, fid, cur]) for cur in g_indices]
+        else:
+            rids = []
         if lit_groups is not None:
             check(isinstance(lit_groups, list) and len(lit_groups) == len(groups)
                   and isinstance(lit_groups[gi], list), "STATE_CORRUPT")
@@ -204,7 +255,6 @@ def _unpack_group_members(event):
         total_ids += len(rids)
         cached_tuples.append(tuple(rids))
         restored_groups.append({**{k: v for k, v in g.items() if k != "record_count"}, "record_ids": rids})
-    check(ipos == len(iview), "STATE_CORRUPT")
     if total_ids <= _MEMBERS_CACHE_MAX_IDS:
         entry = tuple(cached_tuples)
         with _MEMBERS_CACHE_LOCK:

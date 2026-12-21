@@ -254,17 +254,43 @@ class CellMetaLibrary:
         return infer_pin_meta(pin_name, cell.logic_kind)
 
     def load_lef(self, paths: Iterable[str | Path]) -> int:
-        """Streaming LEF MACRO/PIN direction scan."""
+        """Streaming LEF MACRO/PIN direction scan (Rust accelerated when available)."""
+        path_list = [Path(p) for p in paths if Path(p).is_file()]
+        if not path_list:
+            return 0
+        try:
+            from common.floorplan._rust_accel import get_rust_accel
+
+            rs_mod = get_rust_accel()
+            if rs_mod is not None and hasattr(rs_mod, "parse_lef_cell_meta_rs"):
+                parsed = rs_mod.parse_lef_cell_meta_rs([str(p) for p in path_list], 0)
+                loaded_rs = 0
+                for mname, is_block, pins_list in parsed:
+                    cell = self.get_or_infer(mname)
+                    loaded_rs += 1
+                    if is_block:
+                        cell.logic_kind = "MACRO"
+                    for pname, d_up in pins_list:
+                        direction: PinDirection = d_up  # type: ignore[assignment]
+                        inferred = infer_pin_meta(pname, cell.logic_kind)
+                        role: PinRole = inferred.role
+                        if direction == "OUTPUT":
+                            role = "TIE" if cell.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
+                        elif direction == "INOUT":
+                            role = "INOUT"
+                        elif role in ("DATA_OUT", "UNKNOWN"):
+                            role = "DATA_IN"
+                        cell.pins[pname] = PinMeta(direction=direction, role=role)
+                return loaded_rs
+        except Exception:
+            pass
         loaded = 0
         macro_re = re.compile(r"^\s*MACRO\s+(\S+)")
         class_re = re.compile(r"^\s*CLASS\s+(\S+)")
         pin_re = re.compile(r"^\s*PIN\s+(\S+)")
         dir_re = re.compile(r"^\s*DIRECTION\s+(INPUT|OUTPUT|INOUT)\b", re.IGNORECASE)
         end_re = re.compile(r"^\s*END\s+(\S+)")
-        for raw_path in paths:
-            path = Path(raw_path)
-            if not path.is_file():
-                continue
+        for path in path_list:
             cur_macro: str | None = None
             cur_pin: str | None = None
             with _open_text(path) as fh:
@@ -312,11 +338,52 @@ class CellMetaLibrary:
         return loaded
 
     def load_liberty(self, paths: Iterable[str | Path]) -> int:
-        """Lightweight streaming Liberty (`.lib`) cell/pin metadata reader.
+        """Lightweight streaming Liberty (`.lib`) cell/pin metadata reader (Rust accelerated when available).
 
         Reads only cell names, area, ff/latch/clock_gating indicators, and pin directions/clock flags
         while ignoring timing/power lookup tables.
         """
+        path_list = [Path(p) for p in paths if Path(p).is_file()]
+        if not path_list:
+            return 0
+        try:
+            from common.floorplan._rust_accel import get_rust_accel
+
+            rs_mod = get_rust_accel()
+            if rs_mod is not None and hasattr(rs_mod, "parse_liberty_cells_rs"):
+                parsed_cells = rs_mod.parse_liberty_cells_rs([str(p) for p in path_list], 0)
+                loaded_rs = 0
+                for cname, area_opt, kind_hint, pins_list in parsed_cells:
+                    cur_cell = self.get_or_infer(cname)
+                    loaded_rs += 1
+                    if area_opt is not None:
+                        cur_cell.area = float(area_opt)
+                    if kind_hint == 3:
+                        cur_cell.logic_kind = "ICG"
+                    elif kind_hint == 1 and cur_cell.logic_kind not in ("ICG", "MACRO"):
+                        cur_cell.logic_kind = "FF"
+                    elif kind_hint == 2 and cur_cell.logic_kind not in ("ICG", "FF", "MACRO"):
+                        cur_cell.logic_kind = "LATCH"
+                    for pname, dir_opt, is_clk in pins_list:
+                        if dir_opt in ("INPUT", "OUTPUT", "INOUT"):
+                            direction: PinDirection = dir_opt  # type: ignore[assignment]
+                            inferred = infer_pin_meta(pname, cur_cell.logic_kind)
+                            existing = cur_cell.pins.get(pname)
+                            role = existing.role if existing and existing.role != "UNKNOWN" else inferred.role
+                            if direction == "OUTPUT":
+                                role = "TIE" if cur_cell.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
+                            elif direction == "INOUT":
+                                role = "INOUT"
+                            elif role in ("DATA_OUT", "UNKNOWN"):
+                                role = "DATA_IN"
+                            cur_cell.pins[pname] = PinMeta(direction=direction, role=role)
+                        if is_clk:
+                            existing = cur_cell.pins.get(pname)
+                            cdir = existing.direction if existing and existing.direction != "UNKNOWN" else "INPUT"
+                            cur_cell.pins[pname] = PinMeta(direction=cdir, role="CLOCK")
+                return loaded_rs
+        except Exception:
+            pass
         loaded = 0
         cell_re = re.compile(r"^\s*cell\s*\(\s*\"?([^\"\)\s]+)\"?\s*\)\s*\{")
         pin_re = re.compile(r"^\s*(?:pin|bus)\s*\(\s*\"?([^\"\)\s]+)\"?\s*\)\s*\{")

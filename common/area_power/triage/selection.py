@@ -230,20 +230,30 @@ def _depth1_ancestor_map(view) -> dict[int, str | None]:
         for d1 in view.children.get(view.groups[r].id, []):
             g = view.groups[d1]
             depth1_ids[g.id] = _group_label(g)
+    # Memoized O(N) ancestor walk instead of O(N * depth) repeated walks
+    memo_by_id: dict[str, str | None] = {gid: lbl for gid, lbl in depth1_ids.items()}
+    for r in roots:
+        memo_by_id[view.groups[r].id] = None
     result: dict[int, str | None] = {}
     for pos, group in enumerate(view.groups):
-        if pos in roots or group.id in depth1_ids:
+        gid = group.id
+        if pos in roots or gid in depth1_ids:
             result[pos] = None
             continue
-        cur = view.parents.get(group.id)
-        seen = set()
-        found = None
+        cur = view.parents.get(gid)
+        path_nodes: list[str] = []
+        seen: set[str] = set()
+        found: str | None = None
         while cur is not None and cur not in seen:
-            if cur in depth1_ids:
-                found = depth1_ids[cur]
+            if cur in memo_by_id:
+                found = memo_by_id[cur]
                 break
             seen.add(cur)
+            path_nodes.append(cur)
             cur = view.parents.get(cur)
+        for pn in path_nodes:
+            memo_by_id[pn] = found
+        memo_by_id[gid] = found
         result[pos] = found
     return result
 
@@ -311,7 +321,16 @@ def select_items(view, thresholds: Thresholds, watched_paths, context) -> Select
     depth1_map = _depth1_ancestor_map(view)
     attribution = dominant_subblocks(view, context)
 
-    large = lambda position: (size := _max_area_size(view, groups[position])) is not None and size >= thresholds.min_area
+    # Cache `large(position)` once per group instead of re-summing Decimal areas 5-6x per group
+    large_cache: dict[int, bool] = {}
+
+    def large(position: int) -> bool:
+        hit = large_cache.get(position)
+        if hit is None:
+            size = _max_area_size(view, groups[position])
+            hit = size is not None and size >= thresholds.min_area
+            large_cache[position] = hit
+        return hit
     new_instances = {
         position for position, group in enumerate(groups)
         if group.current_paths and not group.baseline_paths and view.baseline is not None and large(position)

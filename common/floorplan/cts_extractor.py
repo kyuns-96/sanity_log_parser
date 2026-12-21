@@ -1228,16 +1228,17 @@ def _scan_def_component_placements(
     is_gz = def_path.name.lower().endswith(".gz")
     eff_workers = min(workers or (os.cpu_count() or 1), 16)
 
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and (comp_ranges or is_gz):
+        return rs_mod.scan_def_components_for_cts_rs(
+            str(def_path),
+            list(comp_ranges or ()),
+            list(need_std),
+            float(dbu),
+            eff_workers,
+        )
+
     if not is_gz and comp_ranges:
-        rs_mod = get_rust_accel()
-        if rs_mod is not None:
-            return rs_mod.scan_def_components_for_cts_rs(
-                str(def_path),
-                list(comp_ranges),
-                list(need_std),
-                float(dbu),
-                eff_workers,
-            )
         total_bytes = sum(max(0, e - s) for s, e in comp_ranges)
         if eff_workers >= 2 and total_bytes >= 2 * 1024 * 1024 and _cts_can_fork():
             sub_ranges = _split_semicolon_ranges(
@@ -1515,10 +1516,10 @@ def extract_cts_from_def(
 
     if pre_extracted_clock_net_stmts is not None:
         _consume_clock_stmts_batch(list(pre_extracted_clock_net_stmts))
-    elif not is_gz and net_ranges and get_rust_accel() is not None:
+    elif get_rust_accel() is not None and (net_ranges or is_gz):
         rs_stmts = get_rust_accel().scan_def_clock_nets_rs(
             str(def_path),
-            list(net_ranges),
+            list(net_ranges or ()),
             eff_workers,
         )
         _consume_clock_stmts_batch(list(rs_stmts))

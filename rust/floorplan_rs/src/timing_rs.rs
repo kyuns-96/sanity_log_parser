@@ -51,6 +51,7 @@ fn norm_check_type(raw: &str) -> &'static str {
         "max_capacitance" | "max_cap" | "drv_cap" => "drv_cap",
         "max_fanout" | "drv_fanout" => "drv_fanout",
         "min_pulse_width" | "mpw" => "mpw",
+        "clock_gating" => "clock_gating",
         _ => "setup",
     }
 }
@@ -1040,4 +1041,80 @@ pub fn parse_native_report_timing_rs<'py>(
         py_trs.append(t)?;
     }
     Ok((py_eps.unbind(), py_trs.unbind()))
+}
+
+/// Rayon-parallel `DATIM1` header + gzip stream integrity validator for `ingest_timing_cas_chunks_batch`.
+/// Returns `Vec<usize>` (`uncompressed_bytes` per chunk), raising `ValueError` on any invalid/corrupt chunk.
+#[pyfunction]
+#[pyo3(signature = (chunks, max_uncompressed, num_threads))]
+pub fn validate_timing_pack_headers_batch_rs(
+    py: Python<'_>,
+    chunks: Vec<Py<PyBytes>>,
+    max_uncompressed: usize,
+    num_threads: usize,
+) -> PyResult<Vec<usize>> {
+    if chunks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let owned: Vec<Vec<u8>> = chunks.iter().map(|b| b.as_bytes(py).to_vec()).collect();
+    let res = py.allow_threads(|| -> Result<Vec<usize>, String> {
+        let check_one = |data: &Vec<u8>| -> Result<usize, String> {
+            if data.len() < 16 || &data[0..8] != b"DATIM1\x00\x01" {
+                return Err("Invalid DATIM1 binary header.".to_string());
+            }
+            let kind = data[8];
+            let codec = data[9];
+            let flags = u16::from_le_bytes([data[10], data[11]]);
+            let declared_len = u32::from_le_bytes([data[12], data[13], data[14], data[15]]) as usize;
+            if kind != 1 && kind != 2 && kind != 3 {
+                return Err("Unsupported DATIM1 pack kind.".to_string());
+            }
+            if codec != 1 || flags != 0 {
+                return Err("Unsupported DATIM1 codec or flags.".to_string());
+            }
+            if declared_len <= 4 || declared_len > max_uncompressed {
+                return Err("Invalid DATIM1 declared uncompressed size.".to_string());
+            }
+            let mut dec = flate2::read::GzDecoder::new(&data[16..]);
+            let mut raw = Vec::with_capacity(declared_len.min(4 * 1024 * 1024));
+            let mut buf = [0u8; 65536];
+            loop {
+                let n = std::io::Read::read(&mut dec, &mut buf)
+                    .map_err(|e| format!("Corrupt DATIM1 gzip stream: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                if raw.len() + n > declared_len {
+                    return Err("Corrupt or oversized DATIM1 gzip stream.".to_string());
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            if raw.len() != declared_len {
+                return Err("Corrupt or oversized DATIM1 gzip stream.".to_string());
+            }
+            let meta_len = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+            if 4 + meta_len > raw.len() {
+                return Err("Truncated DATIM1 metadata header.".to_string());
+            }
+            let meta_str = std::str::from_utf8(&raw[4..4 + meta_len])
+                .map_err(|_| "Corrupt DATIM1 metadata JSON.".to_string())?;
+            let mt = meta_str.trim();
+            if !mt.starts_with('{') || !mt.ends_with('}') || !mt.contains("\"schema\":1") && !mt.contains("\"schema\": 1") {
+                return Err("Unsupported DATIM1 schema version.".to_string());
+            }
+            Ok(declared_len)
+        };
+        let eff = if num_threads == 0 {
+            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16)
+        } else {
+            num_threads.clamp(1, 32)
+        };
+        if eff <= 1 || owned.len() <= 1 {
+            owned.iter().map(check_one).collect()
+        } else {
+            let pool = build_pool(eff)?;
+            pool.install(|| owned.par_iter().map(check_one).collect())
+        }
+    });
+    res.map_err(PyValueError::new_err)
 }

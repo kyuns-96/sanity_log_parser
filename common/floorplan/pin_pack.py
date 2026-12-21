@@ -285,6 +285,7 @@ def build_canonical_pin_templates(
     *,
     dbu: int,
     seed_core_masters: bool = False,
+    preseeded_core: tuple[list[str], int, list[_CanonTemplate], dict[str, int]] | None = None,
 ) -> tuple[list[str], int, list[_CanonTemplate], dict[str, int]]:
     """Canonicalize & deduplicate LEF pin geometries across `used_masters` with zero master-name leakage.
 
@@ -295,31 +296,39 @@ def build_canonical_pin_templates(
     Returns `(pin_layers, coord_gcd_dbu, canonical_templates_dbu, master_to_template_id)`.
     """
     used_set = {m for m in used_masters if m}
-    core_masters: list[str] = []
-    extra_masters: list[str] = []
-    if seed_core_masters:
-        for m, info in lef_macros.items():
-            if str(info.get("class") or "CORE").upper() == "CORE" and info.get("pin_shapes"):
-                core_masters.append(m)
-        core_masters.sort()
-        core_set = set(core_masters)
-        extra_masters = sorted(m for m in used_set if m not in core_set)
-        layer_scan_masters = core_masters + extra_masters
+    if seed_core_masters and preseeded_core is not None:
+        pin_layers_pre, _gcd_pre, sorted_core_pre, core_m2t_pre = preseeded_core
+        extra_masters = sorted(m for m in used_set if m not in core_m2t_pre)
+        if not extra_masters:
+            return pin_layers_pre, _gcd_pre, sorted_core_pre, dict(core_m2t_pre)
+        pin_layers = list(pin_layers_pre)
+        layer_to_idx = {nm: i for i, nm in enumerate(pin_layers)}
     else:
-        layer_scan_masters = sorted(used_set)
+        core_masters: list[str] = []
+        extra_masters = []
+        if seed_core_masters:
+            for m, info in lef_macros.items():
+                if str(info.get("class") or "CORE").upper() == "CORE" and info.get("pin_shapes"):
+                    core_masters.append(m)
+            core_masters.sort()
+            core_set = set(core_masters)
+            extra_masters = sorted(m for m in used_set if m not in core_set)
+            layer_scan_masters = core_masters + extra_masters
+        else:
+            layer_scan_masters = sorted(used_set)
 
-    layer_names_set: set[str] = set()
-    layer_src = lef_macros.values() if seed_core_masters else (lef_macros.get(m) for m in layer_scan_masters)
-    for info in layer_src:
-        if not info:
-            continue
-        for _pname, _dcode, _ucode, layer_groups in info.get("pin_shapes") or ():
-            for lname, rects, polys in layer_groups:
-                if rects or polys:
-                    layer_names_set.add(lname)
+        layer_names_set: set[str] = set()
+        layer_src = lef_macros.values() if seed_core_masters else (lef_macros.get(m) for m in layer_scan_masters)
+        for info in layer_src:
+            if not info:
+                continue
+            for _pname, _dcode, _ucode, layer_groups in info.get("pin_shapes") or ():
+                for lname, rects, polys in layer_groups:
+                    if rects or polys:
+                        layer_names_set.add(lname)
 
-    pin_layers = sorted(layer_names_set, key=_natural_layer_sort_key)[:MAX_PIN_LAYERS]
-    layer_to_idx = {nm: i for i, nm in enumerate(pin_layers)}
+        pin_layers = sorted(layer_names_set, key=_natural_layer_sort_key)[:MAX_PIN_LAYERS]
+        layer_to_idx = {nm: i for i, nm in enumerate(pin_layers)}
 
     def _canonicalize_group(masters_list: Sequence[str]) -> dict[_CanonTemplate, list[str]]:
         tmap: dict[_CanonTemplate, list[str]] = {}
@@ -373,18 +382,29 @@ def build_canonical_pin_templates(
         return tmap
 
     if seed_core_masters:
-        core_tmap = _canonicalize_group(core_masters)
-        extra_tmap = _canonicalize_group(extra_masters)
-        sorted_core = sorted(core_tmap.keys())
-        core_key_set = set(sorted_core)
-        sorted_extra = [tk for tk in sorted(extra_tmap.keys()) if tk not in core_key_set]
-        sorted_templates = (sorted_core + sorted_extra)[:MAX_PIN_TEMPLATES]
-        master_to_tid: dict[str, int] = {}
-        for tid, tkey in enumerate(sorted_templates):
-            for m in core_tmap.get(tkey, ()):
-                master_to_tid[m] = tid
-            for m in extra_tmap.get(tkey, ()):
-                master_to_tid[m] = tid
+        if preseeded_core is not None:
+            sorted_core = list(preseeded_core[2])
+            core_tid_by_key = {tk: tid for tid, tk in enumerate(sorted_core)}
+            extra_tmap = _canonicalize_group(extra_masters)
+            sorted_extra = [tk for tk in sorted(extra_tmap.keys()) if tk not in core_tid_by_key]
+            sorted_templates = (sorted_core + sorted_extra)[:MAX_PIN_TEMPLATES]
+            master_to_tid = dict(preseeded_core[3])
+            for tid, tkey in enumerate(sorted_templates):
+                for m in extra_tmap.get(tkey, ()):
+                    master_to_tid[m] = tid
+        else:
+            core_tmap = _canonicalize_group(core_masters)
+            extra_tmap = _canonicalize_group(extra_masters)
+            sorted_core = sorted(core_tmap.keys())
+            core_key_set = set(sorted_core)
+            sorted_extra = [tk for tk in sorted(extra_tmap.keys()) if tk not in core_key_set]
+            sorted_templates = (sorted_core + sorted_extra)[:MAX_PIN_TEMPLATES]
+            master_to_tid = {}
+            for tid, tkey in enumerate(sorted_templates):
+                for m in core_tmap.get(tkey, ()):
+                    master_to_tid[m] = tid
+                for m in extra_tmap.get(tkey, ()):
+                    master_to_tid[m] = tid
     else:
         template_key_to_masters = _canonicalize_group(layer_scan_masters)
         sorted_templates = sorted(template_key_to_masters.keys())[:MAX_PIN_TEMPLATES]
@@ -665,7 +685,7 @@ def build_pin_pack_artifacts(
         index = index.model_copy(update={"pack_id": pid})
 
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    index_body = zlib.compress(index_json, level=compress_level)
+    index_body = compress_zlib_deterministic(index_json, compress_level)
     index_frame = pack_pin_frame(PIN_ARTIFACT_TYPE_INDEX, index_body)
     return BuiltPinPack(
         index=index,
@@ -753,7 +773,7 @@ def assemble_pin_pack_from_rust(
         pid = str(UUID(bytes=sha256(b"design-atlas.pin-pack.v1:" + canonical).digest()[:16], version=5))
         index = index.model_copy(update={"pack_id": pid})
     index_json = json.dumps(index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    index_body = zlib.compress(index_json, level=compress_level)
+    index_body = compress_zlib_deterministic(index_json, compress_level)
     index_frame = pack_pin_frame(PIN_ARTIFACT_TYPE_INDEX, index_body)
     return BuiltPinPack(
         index=index,

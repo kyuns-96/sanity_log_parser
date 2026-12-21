@@ -435,6 +435,14 @@ def _extract_base_hier_and_levels(base_csv_bytes: bytes) -> tuple[list[str], lis
 
 def encode_daap_standalone(original_csv_bytes: bytes, *, gzip_fallback: bytes | None = None) -> bytes:
     """Encode a standalone Area/Power CSV into lossless `DAAP1` Mode 1 (or gzip if smaller/exotic)."""
+    try:
+        from common.floorplan._rust_accel import get_rust_accel
+
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "encode_daap_standalone_rs"):
+            return bytes(rs_mod.encode_daap_standalone_rs(original_csv_bytes, gzip_fallback, 0))
+    except Exception:
+        pass
     gz = gzip_fallback if gzip_fallback is not None else gzip.compress(original_csv_bytes, compresslevel=6, mtime=0)
     if len(original_csv_bytes) < 512 or len(original_csv_bytes) > 0xFFFFFFFF:
         return gz
@@ -496,6 +504,14 @@ def encode_daap_power_layer(
     gzip_fallback: bytes | None = None,
 ) -> bytes:
     """Encode a 26-column Power-only CSV into lossless base-indexed `DAAP1` Mode 2."""
+    try:
+        from common.floorplan._rust_accel import get_rust_accel
+
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "encode_daap_power_layer_rs"):
+            return bytes(rs_mod.encode_daap_power_layer_rs(power_csv_bytes, base_csv_bytes, gzip_fallback, 0))
+    except Exception:
+        pass
     gz = gzip_fallback if gzip_fallback is not None else gzip.compress(power_csv_bytes, compresslevel=6, mtime=0)
     if len(power_csv_bytes) < 512 or len(power_csv_bytes) > 0xFFFFFFFF:
         return gz
@@ -587,6 +603,31 @@ def decode_daap(
         raise DomainError("Unsupported DAAP1 format version or mode.", code="invalid_csv")
     if declared_len > max_uncompressed_bytes:
         raise DomainError("Uncompressed CSV exceeds the configured size limit.", code="file_too_large", status_code=413)
+
+    if codec == DAAP_CODEC_ZLIB:
+        try:
+            from common.floorplan._rust_accel import get_rust_accel
+
+            rs_mod = get_rust_accel()
+            if rs_mod is not None and hasattr(rs_mod, "decode_daap_rs"):
+                try:
+                    return bytes(rs_mod.decode_daap_rs(data, int(max_uncompressed_bytes), base_csv_bytes))
+                except ValueError as exc:
+                    msg = str(exc)
+                    if msg == "FILE_TOO_LARGE":
+                        raise DomainError(
+                            "Uncompressed CSV exceeds the configured size limit.",
+                            code="file_too_large",
+                            status_code=413,
+                        ) from exc
+                    if msg.startswith("STORED_MISMATCH:"):
+                        raise DomainError(msg[len("STORED_MISMATCH:") :], code="stored_upload_mismatch") from exc
+                    if msg != "FALLBACK_CODEC":
+                        raise DomainError(msg, code="invalid_csv") from exc
+        except DomainError:
+            raise
+        except Exception:
+            pass
 
     # Allow reasonable structural overhead on raw_body vs CSV text
     body_limit = min(max_uncompressed_bytes * 2 + 1048576, 512 * 1024 * 1024)

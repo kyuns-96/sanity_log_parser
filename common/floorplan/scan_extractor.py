@@ -13,13 +13,15 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 import gzip
 import math
+import os
 from pathlib import Path
 import re
 from typing import Any
 
+from ._rust_accel import get_rust_accel
 from .cts_pack import BuiltCtsPack
 from .models import FloorplanScene, MacroBox, PinMarker, oriented_size
-from .scan_def_parser import ParsedScanChain, parse_scanchains_from_def
+from .scan_def_parser import ParsedScanChain, parse_scanchains_from_bytes, parse_scanchains_from_def
 from .scan_pack import (
     BuiltScanPack,
     SCAN_NODE_FLAG_CROSS_MACRO,
@@ -285,6 +287,8 @@ def extract_and_build_scan_pack(
     cts_pack: BuiltCtsPack | None = None,
     total_def_ff_count: int | None = None,
     occ_threshold_um: float | None = None,
+    def_section_index: Any = None,
+    workers: int | None = None,
 ) -> BuiltScanPack | None:
     """Extract Scan / DFT elements and Scan Chain physical geometry locally and build a `DAFPSCAN` v1 pack.
 
@@ -352,7 +356,7 @@ def extract_and_build_scan_pack(
             seen_def_paths.add(rp)
             unique_scan_defs.append(rp)
 
-    # 2. Parse SCANCHAINS from standalone Scan DEFs (or fallback to inline SCANCHAINS in main DEF)
+    # 2. Parse SCANCHAINS from standalone Scan DEFs (or indexed inline SCANCHAINS in main DEF)
     parsed_chains: list[ParsedScanChain] = []
     has_scan_def = False
     if unique_scan_defs:
@@ -360,7 +364,23 @@ def extract_and_build_scan_pack(
             parsed_chains.extend(parse_scanchains_from_def(sdef))
         has_scan_def = len(parsed_chains) > 0
     else:
-        inline_chains = parse_scanchains_from_def(def_path)
+        if def_section_index is not None and getattr(def_section_index, "scanchains_indexed", False):
+            sc_bytes = getattr(def_section_index, "scanchains_bytes", b"") or b""
+            sc_ranges = getattr(def_section_index, "scanchains_ranges", ()) or ()
+            if sc_bytes:
+                inline_chains = parse_scanchains_from_bytes(sc_bytes)
+            elif sc_ranges:
+                chunks_sc: list[bytes] = []
+                with def_path.open("rb") as fh_sc:
+                    for s_off, e_off in sc_ranges:
+                        if e_off > s_off:
+                            fh_sc.seek(s_off)
+                            chunks_sc.append(fh_sc.read(e_off - s_off))
+                inline_chains = parse_scanchains_from_bytes(b"\n".join(chunks_sc))
+            else:
+                inline_chains = []
+        else:
+            inline_chains = parse_scanchains_from_def(def_path)
         if inline_chains:
             parsed_chains.extend(inline_chains)
             has_scan_def = True
@@ -417,46 +437,104 @@ def extract_and_build_scan_pack(
                 acc[5] += mcx
                 acc[6] += mcy
 
-    # Stream main DEF COMPONENTS once
+    # Stream main DEF COMPONENTS once (Rust parallel mmap / .def.gz fast path with Python fallback)
     if needed_chain_insts or all_specs:
-        for inst_name, _master, cx, cy in iter_def_placed_components(def_path, lef_macros=lef_macros):
-            if inst_name in needed_chain_insts:
-                inst_coords[inst_name] = (cx, cy)
-            if exact_spec_idx:
-                hit_exact = exact_spec_idx.get(inst_name)
-                if hit_exact:
-                    for sidx in hit_exact:
-                        acc = spec_acc[sidx]
-                        acc[0] += 1.0
-                        if cx < acc[1]:
-                            acc[1] = cx
-                        if cy < acc[2]:
-                            acc[2] = cy
-                        if cx > acc[3]:
-                            acc[3] = cx
-                        if cy > acc[4]:
-                            acc[4] = cy
-                        acc[5] += cx
-                        acc[6] += cy
-            if prefix_by_root:
-                slash_pos = inst_name.find("/")
-                if slash_pos > 0:
-                    cand = prefix_by_root.get(inst_name[:slash_pos])
-                    if cand:
-                        for hp_slash, sidx in cand:
-                            if inst_name.startswith(hp_slash):
-                                acc = spec_acc[sidx]
-                                acc[0] += 1.0
-                                if cx < acc[1]:
-                                    acc[1] = cx
-                                if cy < acc[2]:
-                                    acc[2] = cy
-                                if cx > acc[3]:
-                                    acc[3] = cx
-                                if cy > acc[4]:
-                                    acc[4] = cy
-                                acc[5] += cx
-                                acc[6] += cy
+        rs_mod = get_rust_accel()
+        used_rust_comp = False
+        if rs_mod is not None and hasattr(rs_mod, "scan_def_components_for_scan_rs"):
+            comp_ranges_rs = (
+                list(getattr(def_section_index, "comp_ranges", ()) or ())
+                if def_section_index is not None
+                else []
+            )
+            dbu_rs = float(getattr(def_section_index, "dbu", 0.0) or 0.0) if def_section_index is not None else 0.0
+            if dbu_rs <= 0.0:
+                if not def_path.name.lower().endswith(".gz") and hasattr(rs_mod, "index_def_sections_rs"):
+                    idx_tmp = rs_mod.index_def_sections_rs(str(def_path))
+                    dbu_rs = float(idx_tmp.get("dbu") or 1000.0)
+                    if not comp_ranges_rs:
+                        comp_ranges_rs = list(idx_tmp.get("comp_ranges") or ())
+                else:
+                    dbu_rs = 1000.0
+            master_half_wh: dict[bytes, tuple[float, float]] = {}
+            if lef_macros:
+                for mname, minfo in lef_macros.items():
+                    if not minfo:
+                        continue
+                    w = float(minfo.get("width") or minfo.get("width_um") or 0.0)
+                    h = float(minfo.get("height") or minfo.get("height_um") or 0.0)
+                    if w > 0.0 and h > 0.0:
+                        master_half_wh[mname.encode("utf-8")] = (0.5 * w, 0.5 * h)
+            needed_b = [s.encode("utf-8") for s in needed_chain_insts]
+            exact_b = {k.encode("utf-8"): v for k, v in exact_spec_idx.items()}
+            prefix_b = {
+                k.encode("utf-8"): [(hp_s.encode("utf-8"), sidx) for hp_s, sidx in v]
+                for k, v in prefix_by_root.items()
+            }
+            eff_w = min(workers or (os.cpu_count() or 4), 16)
+            rs_coords, rs_accs = rs_mod.scan_def_components_for_scan_rs(
+                str(def_path),
+                comp_ranges_rs,
+                dbu_rs,
+                master_half_wh,
+                needed_b,
+                exact_b,
+                prefix_b,
+                len(all_specs),
+                eff_w,
+            )
+            inst_coords.update(rs_coords)
+            for sidx, r_acc in enumerate(rs_accs):
+                if r_acc[0] > 0.0:
+                    acc = spec_acc[sidx]
+                    acc[0] += r_acc[0]
+                    acc[1] = min(acc[1], r_acc[1])
+                    acc[2] = min(acc[2], r_acc[2])
+                    acc[3] = max(acc[3], r_acc[3])
+                    acc[4] = max(acc[4], r_acc[4])
+                    acc[5] += r_acc[5]
+                    acc[6] += r_acc[6]
+            used_rust_comp = True
+
+        if not used_rust_comp:
+            for inst_name, _master, cx, cy in iter_def_placed_components(def_path, lef_macros=lef_macros):
+                if inst_name in needed_chain_insts:
+                    inst_coords[inst_name] = (cx, cy)
+                if exact_spec_idx:
+                    hit_exact = exact_spec_idx.get(inst_name)
+                    if hit_exact:
+                        for sidx in hit_exact:
+                            acc = spec_acc[sidx]
+                            acc[0] += 1.0
+                            if cx < acc[1]:
+                                acc[1] = cx
+                            if cy < acc[2]:
+                                acc[2] = cy
+                            if cx > acc[3]:
+                                acc[3] = cx
+                            if cy > acc[4]:
+                                acc[4] = cy
+                            acc[5] += cx
+                            acc[6] += cy
+                if prefix_by_root:
+                    slash_pos = inst_name.find("/")
+                    if slash_pos > 0:
+                        cand = prefix_by_root.get(inst_name[:slash_pos])
+                        if cand:
+                            for hp_slash, sidx in cand:
+                                if inst_name.startswith(hp_slash):
+                                    acc = spec_acc[sidx]
+                                    acc[0] += 1.0
+                                    if cx < acc[1]:
+                                        acc[1] = cx
+                                    if cy < acc[2]:
+                                        acc[2] = cy
+                                    if cx > acc[3]:
+                                        acc[3] = cx
+                                    if cy > acc[4]:
+                                        acc[4] = cy
+                                    acc[5] += cx
+                                    acc[6] += cy
 
     # 4. Prepare Pin & Macro spatial helpers
     pin_by_name: dict[str, PinMarker] = {p.name: p for p in scene.pins}

@@ -13,11 +13,16 @@ from __future__ import annotations
 from collections import Counter
 
 from common.sanity_precluster import (
+    batch_record_signatures,
     hierarchy_prefix,
     record_pattern_signature,
     record_signature_parts,
 )
-from common.sanity_preserved_snippets import best_anchor_window, collect_record_anchors
+from common.sanity_preserved_snippets import (
+    best_anchor_window,
+    best_anchor_windows_batch,
+    collect_record_anchors,
+)
 
 _CONTEXT_KEYS = (
     "mode", "scenario", "corner", "power_domain", "domain", "clock", "layer", "module", "category",
@@ -91,31 +96,39 @@ def extract_structured_snippets(
     # Pure-C str.lower() + Boyer-Moore-Horspool `in`/`find` skips non-matching segments
     # ~15x faster than re.IGNORECASE alternations and never splits 1M+ SDC lines in Python.
     ranked_lowers = sorted(anchor_lowers, key=len, reverse=True)
-    hits: list[tuple[int, str, dict]] = []
+    seg_entries: list[tuple[str, dict, str]] = []
     for source in preserved_evidence:
         source_id = source.get("source_id") or ""
         for seg in source.get("segments") or []:
             text = seg.get("text") or ""
-            win = best_anchor_window(text, ranked_lowers, context_lines=context_lines)
-            if win is None:
-                continue
-            best_hits, win_lo, win_hi, lo_idx, hi_idx = win
-            line_start = int(seg.get("line_start") or 1)
-            snippet_text = "\n".join(text[win_lo:win_hi].splitlines())[:max_text_chars]
-            label = seg.get("display_name") or source_id or seg.get("id") or ""
-            hits.append((
-                best_hits,
-                str(seg.get("id") or ""),
-                {
-                    "segment_id": seg.get("id") or "",
-                    "source_id": source_id,
-                    "source_label": label,
-                    "line_start": line_start + lo_idx,
-                    "line_end": line_start + hi_idx,
-                    "text": snippet_text,
-                    "score": best_hits,
-                },
-            ))
+            if text:
+                seg_entries.append((source_id, seg, text))
+    windows = best_anchor_windows_batch(
+        [entry[2] for entry in seg_entries],
+        ranked_lowers,
+        context_lines=context_lines,
+    )
+    hits: list[tuple[int, str, dict]] = []
+    for (source_id, seg, text), win in zip(seg_entries, windows):
+        if win is None:
+            continue
+        best_hits, win_lo, win_hi, lo_idx, hi_idx = win
+        line_start = int(seg.get("line_start") or 1)
+        snippet_text = "\n".join(text[win_lo:win_hi].splitlines())[:max_text_chars]
+        label = seg.get("display_name") or source_id or seg.get("id") or ""
+        hits.append((
+            best_hits,
+            str(seg.get("id") or ""),
+            {
+                "segment_id": seg.get("id") or "",
+                "source_id": source_id,
+                "source_label": label,
+                "line_start": line_start + lo_idx,
+                "line_end": line_start + hi_idx,
+                "text": snippet_text,
+                "score": best_hits,
+            },
+        ))
     hits.sort(key=lambda item: (-item[0], item[1]))
     return [entry for _, _, entry in hits[:max_snippets]]
 
@@ -154,9 +167,12 @@ def analyze_group_anatomy(
     deepest: tuple[int, dict, dict] | None = None
     shallowest: tuple[int, dict, dict] | None = None
 
-    for rec in records:
-        parts = record_signature_parts(rec, report)
-        pat_key = record_pattern_signature(rec, report)
+    parts_list, _, pat_sigs = batch_record_signatures(
+        records, report, include_exact=False, include_pattern=True
+    )
+    for idx, rec in enumerate(records):
+        parts = parts_list[idx]
+        pat_key = pat_sigs[idx]
         pattern_counts[pat_key] += 1
         if pat_key not in pattern_meta:
             pattern_meta[pat_key] = {

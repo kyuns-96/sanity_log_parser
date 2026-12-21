@@ -128,6 +128,9 @@ class DefSectionIndex:
     net_ranges: tuple[tuple[int, int], ...]
     header_bytes: bytes
     pin_ranges: tuple[tuple[int, int], ...] = ()
+    scanchains_ranges: tuple[tuple[int, int], ...] = ()
+    scanchains_bytes: bytes = b""
+    scanchains_indexed: bool = False
 
 
 def _scan_gz_def_metadata(def_path: Path, *, capture_header: bool) -> dict[str, Any]:
@@ -775,11 +778,7 @@ def parse_def_with_all_packs(
         and hasattr(rs_mod, "index_def_sections_rs")
         and hasattr(rs_mod, "scan_def_components_rs")
     ):
-        rs_idx = (
-            _scan_gz_def_metadata(def_path, capture_header=section_index_out is not None)
-            if is_gz
-            else rs_mod.index_def_sections_rs(str(def_path))
-        )
+        rs_idx = rs_mod.index_def_sections_rs(str(def_path))
         if rs_idx.get("design_name"):
             design_name = str(rs_idx["design_name"])
         if rs_idx.get("dbu") and float(rs_idx["dbu"]) > 0:
@@ -797,6 +796,10 @@ def parse_def_with_all_packs(
             comp_ranges_rs: list[tuple[int, int]] = [(int(s), int(e)) for s, e in (rs_idx.get("comp_ranges") or ())]
             net_ranges_rs: list[tuple[int, int]] = [(int(s), int(e)) for s, e in (rs_idx.get("net_ranges") or ())]
             pin_ranges_rs: list[tuple[int, int]] = [(int(s), int(e)) for s, e in (rs_idx.get("pin_ranges") or ())]
+            scanchains_ranges_rs: list[tuple[int, int]] = [
+                (int(s), int(e)) for s, e in (rs_idx.get("scanchains_ranges") or ())
+            ]
+            scanchains_bytes_rs = bytes(rs_idx.get("scanchains_bytes") or b"")
             if rs_idx.get("pins_bytes"):
                 _parse_pins_bytes(bytes(rs_idx["pins_bytes"]), dbu, die_bbox, pins)
             if rs_idx.get("regions_bytes"):
@@ -815,6 +818,9 @@ def parse_def_with_all_packs(
                         net_ranges=tuple(net_ranges_rs),
                         header_bytes=bytes(rs_idx.get("header_bytes") or b""),
                         pin_ranges=tuple(pin_ranges_rs),
+                        scanchains_ranges=tuple(scanchains_ranges_rs),
+                        scanchains_bytes=scanchains_bytes_rs,
+                        scanchains_indexed=True,
                     )
                 )
 
@@ -834,6 +840,7 @@ def parse_def_with_all_packs(
                 max((int(round(float(v.get("lef_units_dbu") or dbu))) for v in lef_macros.values()), default=int(round(dbu))),
             )
             core_master_to_tid: dict[str, int] = {}
+            preseeded_core_pins: tuple[list[str], int, list[Any], dict[str, int]] | None = None
             want_pins_rs = bool(want_pin_collect)
             if want_pins_rs:
                 _pl_pre, _gcd_pre, _tmpls_pre, core_master_to_tid = build_canonical_pin_templates(
@@ -842,6 +849,7 @@ def parse_def_with_all_packs(
                     dbu=pin_dbu,
                     seed_core_masters=True,
                 )
+                preseeded_core_pins = (_pl_pre, _gcd_pre, _tmpls_pre, core_master_to_tid)
                 if not _tmpls_pre:
                     want_pins_rs = False
 
@@ -1046,6 +1054,7 @@ def parse_def_with_all_packs(
                     lef_macros,
                     dbu=pin_dbu,
                     seed_core_masters=True,
+                    preseeded_core=preseeded_core_pins,
                 )
                 macro_tids_f = [final_m2t.get(m.master, -1) for m in macros]
                 built_pin_pack_rs = assemble_pin_pack_from_rust(

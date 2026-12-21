@@ -866,6 +866,35 @@ def _extract_tessent_bist_from_def_rust(
     uin_in = list(mbist_index.univ_in_upper)
     eff_workers = min(workers or (os.cpu_count() or 4), 16)
 
+    if hasattr(rs_mod, "solve_def_mbist_nets_rs"):
+        ctrl_paths = [controller_cells[cn][0] for cn in ctrl_names]
+        ctrl_to_num = {c_path: num_str for c_path, num_str in controller_cells.values()}
+        winners = rs_mod.solve_def_mbist_nets_rs(
+            str(def_path),
+            list(net_ranges),
+            target_sram_bytes,
+            ctrl_names,
+            ctrl_paths,
+            all_seq_b,
+            all_exc_h_b,
+            all_exc_p_b,
+            profiles_in,
+            uout_in,
+            uin_in,
+            bool(mbist_index.default_in_univ),
+            MBIST_MAX_INTERMEDIATE_FANOUT,
+            MBIST_MAX_FANOUT_DEPTH,
+            eff_workers,
+        )
+        if not winners:
+            return {}
+        active_ctrl_to_num = {winner_ctrl: ctrl_to_num[winner_ctrl] for _, winner_ctrl in winners}
+        group_names = _resolve_mbist_group_names(active_ctrl_to_num, hierarchy_separator)
+        return {
+            target_sram_list[s_idx]: (group_names[winner_ctrl], winner_ctrl[:256])
+            for s_idx, winner_ctrl in winners
+        }
+
     rs_res = rs_mod.scan_def_mbist_nets_rs(
         str(def_path),
         list(net_ranges),

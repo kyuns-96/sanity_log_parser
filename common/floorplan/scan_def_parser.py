@@ -254,6 +254,41 @@ def _parse_single_scanchain_stmt(tokens: list[str]) -> ParsedScanChain | None:
     )
 
 
+def parse_scanchains_from_bytes(body_bytes: bytes) -> list[ParsedScanChain]:
+    """Parse `SCANCHAINS` statements directly from pre-indexed section body bytes (zero full-DEF re-scan)."""
+    if not body_bytes:
+        return []
+    chains: list[ParsedScanChain] = []
+    seen_names: set[str] = set()
+    cur_tokens: list[str] = []
+    text = body_bytes.decode("utf-8", errors="replace")
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        hash_idx = line.find("#")
+        if hash_idx >= 0:
+            line = line[:hash_idx].strip()
+            if not line:
+                continue
+        for tok in _TOKEN_RE.findall(line):
+            if tok == ";":
+                if cur_tokens:
+                    parsed = _parse_single_scanchain_stmt(cur_tokens)
+                    cur_tokens = []
+                    if parsed is not None and parsed.name not in seen_names:
+                        seen_names.add(parsed.name)
+                        chains.append(parsed)
+            else:
+                cur_tokens.append(tok)
+    if cur_tokens:
+        parsed = _parse_single_scanchain_stmt(cur_tokens)
+        if parsed is not None and parsed.name not in seen_names:
+            seen_names.add(parsed.name)
+            chains.append(parsed)
+    return chains
+
+
 def parse_scanchains_from_def(path: Path) -> list[ParsedScanChain]:
     """Parse all `SCANCHAINS` entries from a standalone Scan DEF or inline DEF file."""
     chains: list[ParsedScanChain] = []

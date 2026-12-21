@@ -69,6 +69,7 @@ from common.circuit import (
     pack_netlist_frame,
     unpack_netlist_frame,
 )
+from common.floorplan._pack_common import compress_zlib_deterministic
 from common.floorplan._rust_accel import get_rust_accel
 from common.floorplan import (
     ARTIFACT_TYPE_INDEX,
@@ -529,7 +530,7 @@ def _align_net_route_pack_identity(pack: BuiltNetRoutePack, *, fp_ver: str, desi
         return pack
     new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
     idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_frame = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, zlib.compress(idx_json, level=6), codec="zlib")
+    idx_frame = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_INDEX, compress_zlib_deterministic(idx_json, 6), codec="zlib")
     return BuiltNetRoutePack(
         index=new_index,
         index_bytes=idx_frame,
@@ -694,7 +695,7 @@ def _align_netlist_pack_identity(pack: _BuiltUnifiedNetlistPack, *, fp_ver: str,
     if (pack.index.design_stage or "") == stage_s:
         return pack
     new_index = pack.index.model_copy(update={"design_stage": stage_s})
-    idx_body = zlib.compress(new_index.model_dump_json().encode("utf-8"), level=6)
+    idx_body = compress_zlib_deterministic(new_index.model_dump_json().encode("utf-8"), 6)
     idx_frame = pack_netlist_frame(NETLIST_ARTIFACT_TYPE_INDEX, idx_body)
     return _BuiltUnifiedNetlistPack(
         index=new_index,
@@ -760,7 +761,7 @@ def _align_standard_pack_identity(
         return pack
     new_index = pack.index.model_copy(update={"fp_ver": fp_ver, "design_stage": design_stage})
     idx_json = json.dumps(new_index.model_dump(mode="python"), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    idx_frame = pack_index_frame(zlib.compress(idx_json, level=6), new_index)
+    idx_frame = pack_index_frame(compress_zlib_deterministic(idx_json, 6), new_index)
     return pack_cls(
         index=new_index,
         index_bytes=idx_frame,
@@ -2365,6 +2366,8 @@ def main(argv: list[str] | None = None) -> int:
                 cts_pack=built_cts_pack,
                 total_def_ff_count=total_def_ffs,
                 occ_threshold_um=args.occ_cluster_threshold,
+                def_section_index=def_section_index,
+                workers=args.workers,
             )
             t_scan_sec = round(time.perf_counter() - t_scan0, 3)
 

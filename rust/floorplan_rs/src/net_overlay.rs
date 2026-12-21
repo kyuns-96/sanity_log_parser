@@ -22,11 +22,11 @@ use crate::util::{build_pool, push_uvarint, round5, sha256_hex, zlib_compress};
 
 const NET_ROUTE_PACK_MAGIC: &[u8; 8] = b"DAFPNET1";
 const NET_ROUTE_PACK_FORMAT_VERSION: u8 = 1;
-const NET_ROUTE_ARTIFACT_TYPE_CHUNK: u8 = 2;
+pub(crate) const NET_ROUTE_ARTIFACT_TYPE_CHUNK: u8 = 2;
 pub const NET_ROUTE_ARTIFACT_TYPE_TOMBSTONE: u8 = 3;
 pub const NET_ROUTE_ARTIFACT_TYPE_DIGEST: u8 = 4;
 
-const NET_ROUTE_CHUNK_BODY_MAGIC: &[u8; 4] = b"NETC";
+pub(crate) const NET_ROUTE_CHUNK_BODY_MAGIC: &[u8; 4] = b"NETC";
 const TOMB_MAGIC: &[u8; 4] = b"TOMB";
 const TOMB_VERSION: u16 = 1;
 const DIGEST_MAGIC: &[u8; 4] = b"NETD";
@@ -34,8 +34,12 @@ const DIGEST_VERSION: u16 = 1;
 pub const DEFAULT_DIGEST_MAX_NETS_PER_SHARD: usize = 500_000;
 
 const MAX_INFLATE_BYTES: usize = 64 * 1024 * 1024;
-const NET_ROUTE_TAG_NORMAL: u32 = 0;
-const NET_ROUTE_TAG_NDR: u32 = 5;
+pub(crate) const NET_ROUTE_TAG_NORMAL: u32 = 0;
+pub(crate) const NET_ROUTE_TAG_ADDED: u32 = 1;
+pub(crate) const NET_ROUTE_TAG_REMOVED: u32 = 2;
+pub(crate) const NET_ROUTE_TAG_MODIFIED_NEW: u32 = 3;
+pub(crate) const NET_ROUTE_TAG_MODIFIED_OLD: u32 = 4;
+pub(crate) const NET_ROUTE_TAG_NDR: u32 = 5;
 
 #[inline]
 fn pack_net_route_frame_zlib(artifact_type: u8, raw_body: &[u8]) -> Result<(Vec<u8>, String), String> {
@@ -71,7 +75,7 @@ fn zlib_decompress_bounded(comp: &[u8], max_bytes: usize) -> Result<Vec<u8>, Str
 }
 
 #[inline]
-fn unpack_net_route_frame_raw(framed: &[u8], expected_type: u8) -> Result<Vec<u8>, String> {
+pub(crate) fn unpack_net_route_frame_raw(framed: &[u8], expected_type: u8) -> Result<Vec<u8>, String> {
     if framed.len() < 16 || &framed[0..8] != NET_ROUTE_PACK_MAGIC {
         return Err("Invalid DAFPNET1 frame magic.".to_string());
     }
@@ -99,7 +103,7 @@ fn unpack_net_route_frame_raw(framed: &[u8], expected_type: u8) -> Result<Vec<u8
 }
 
 #[inline]
-fn read_uvarint(data: &[u8], pos: &mut usize) -> Result<u64, String> {
+pub(crate) fn read_uvarint(data: &[u8], pos: &mut usize) -> Result<u64, String> {
     let mut val: u64 = 0;
     let mut shift: u32 = 0;
     let len = data.len();
@@ -121,13 +125,13 @@ fn read_uvarint(data: &[u8], pos: &mut usize) -> Result<u64, String> {
 }
 
 #[inline]
-fn read_svarint(data: &[u8], pos: &mut usize) -> Result<i64, String> {
+pub(crate) fn read_svarint(data: &[u8], pos: &mut usize) -> Result<i64, String> {
     let z = read_uvarint(data, pos)?;
     Ok(((z >> 1) as i64) ^ (-((z & 1) as i64)))
 }
 
 #[inline]
-fn skip_uvarints(data: &[u8], pos: &mut usize, count: usize) -> Result<(), String> {
+pub(crate) fn skip_uvarints(data: &[u8], pos: &mut usize, count: usize) -> Result<(), String> {
     let len = data.len();
     let mut p = *pos;
     for _ in 0..count {
@@ -146,7 +150,7 @@ fn skip_uvarints(data: &[u8], pos: &mut usize, count: usize) -> Result<(), Strin
     Ok(())
 }
 
-fn read_str_table(data: &[u8], pos: &mut usize) -> Result<Vec<String>, String> {
+pub(crate) fn read_str_table(data: &[u8], pos: &mut usize) -> Result<Vec<String>, String> {
     let cnt = read_uvarint(data, pos)? as usize;
     if cnt == 0 {
         return Ok(Vec::new());
@@ -733,7 +737,7 @@ pub(crate) fn build_digest_shards_for_plan(
 // ── 3. High-Throughput Rust OA Chunk Decoder (Zero-Copy Float32 SoA) ─────────
 
 #[inline]
-fn check_tombstoned(skip_bitset: Option<&[u8]>, bit_idx: usize) -> bool {
+pub(crate) fn check_tombstoned(skip_bitset: Option<&[u8]>, bit_idx: usize) -> bool {
     if let Some(bs) = skip_bitset {
         let byte_i = bit_idx >> 3;
         if byte_i < bs.len() {
@@ -744,7 +748,7 @@ fn check_tombstoned(skip_bitset: Option<&[u8]>, bit_idx: usize) -> bool {
 }
 
 #[inline]
-fn orient_code_pair(
+pub(crate) fn orient_code_pair(
     fl: u32,
     tl: u32,
     vx: i64,
@@ -807,7 +811,7 @@ fn orient_code_pair(
 }
 
 #[inline]
-fn push_f32_le(buf: &mut Vec<u8>, v: f32) {
+pub(crate) fn push_f32_le(buf: &mut Vec<u8>, v: f32) {
     buf.extend_from_slice(&v.to_le_bytes());
 }
 

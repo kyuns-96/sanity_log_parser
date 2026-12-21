@@ -328,11 +328,23 @@ def group_tree(groups: list[Group], cs: str, bs: str) -> dict[str, str | None]:
             if candidate is not None and candidate != group.id:
                 parent = candidate
         parents.setdefault(group.id, parent)
+    # O(N) cycle breaking (replaces O(N * depth^2) list membership walk)
+    visit_state: dict[str, int] = {}  # 1 = active trail, 2 = verified acyclic
     for start in list(parents):
-        trail, node = [], start
-        while node is not None and node not in trail:
+        if visit_state.get(start) == 2:
+            continue
+        trail: list[str] = []
+        node: str | None = start
+        while node is not None:
+            st = visit_state.get(node)
+            if st == 2:
+                break
+            if st == 1:
+                parents[node] = None
+                break
+            visit_state[node] = 1
             trail.append(node)
             node = parents.get(node)
-        if node is not None:
-            parents[node] = None
+        for item in trail:
+            visit_state[item] = 2
     return parents
