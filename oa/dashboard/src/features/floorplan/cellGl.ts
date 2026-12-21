@@ -15,7 +15,7 @@
  *              individual standard-cell rectangles stand out clearly.
  */
 
-import type { CellPackIndex, CellPackStore, ChunkBlockMeta, DecodedChunkBlock, DecodedCoverageBlock } from './cellPack'
+import type { CellPackIndex, CellPackStore, ChunkBlockMeta, DecodedChunkBlock } from './cellPack'
 import type { DriveFocusBucket, VtFilterMode, VtFocusClass } from './densityMap'
 import { clearGlOr2dCanvas, hexToRgbTuple, linkProgram, loseGlContextSafely } from './glUtils'
 
@@ -162,66 +162,6 @@ in float v_weight;
 out vec4 o_cov;
 void main() {
   o_cov = vec4(v_weight, 0.0, 0.0, 1.0);
-}
-`
-
-const COV_ACCUM_VS = `#version 300 es
-precision highp float;
-uniform vec4 u_rectUm; // (x0, y0, x1, y1) in CAD µm
-uniform vec4 u_uvRect; // (u0, v0, u1, v1) in coverage texture UV
-uniform vec4 u_vb;     // (vbX, vbY, vbW, vbH)
-out vec2 v_uv;
-void main() {
-  vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
-  float ux = mix(u_rectUm.x, u_rectUm.z, c.x);
-  float uy = mix(u_rectUm.y, u_rectUm.w, c.y);
-  float nx = ((ux - u_vb.x) / u_vb.z) * 2.0 - 1.0;
-  float ny = 1.0 - ((-uy - u_vb.y) / u_vb.w) * 2.0;
-  v_uv = mix(u_uvRect.xy, u_uvRect.zw, c);
-  gl_Position = vec4(nx, ny, 0.0, 1.0);
-}
-`
-
-const COV_ACCUM_FS = `#version 300 es
-precision highp float;
-uniform sampler2D u_covTex;
-uniform vec4 u_uvRect;
-uniform vec2 u_covTexSize;
-uniform int u_covNearest;
-uniform vec2 u_covTexelStep;
-uniform int u_covMaxFootprint;
-in vec2 v_uv;
-out vec4 o_cov;
-void main() {
-  if (u_covNearest != 0) {
-    vec2 uvLo = min(u_uvRect.xy, u_uvRect.zw);
-    vec2 uvHi = max(u_uvRect.xy, u_uvRect.zw);
-    vec2 clampedUv = clamp(v_uv, uvLo, uvHi);
-    ivec2 tMax = max(ivec2(0), ivec2(u_covTexSize) - ivec2(1));
-    ivec2 tc = clamp(ivec2(floor(clampedUv * u_covTexSize)), ivec2(0), tMax);
-    float v = texelFetch(u_covTex, tc, 0).r;
-    if (u_covMaxFootprint > 0) {
-      int r = u_covMaxFootprint;
-      ivec2 loIdx = clamp(ivec2(floor(uvLo * u_covTexSize)), ivec2(0), tMax);
-      ivec2 hiIdx = clamp(ivec2(floor(uvHi * u_covTexSize)), ivec2(0), tMax);
-      vec2 halfSpan = u_covTexelStep * u_covTexSize * float(r);
-      ivec2 dMin = clamp(ivec2(floor(clampedUv * u_covTexSize - halfSpan)), loIdx, hiIdx);
-      ivec2 dMax = clamp(ivec2(floor(clampedUv * u_covTexSize + halfSpan)), loIdx, hiIdx);
-      for (int dy = -2; dy <= 2; dy++) {
-        int ty = tc.y + dy;
-        if (dy < -r || dy > r || ty < dMin.y || ty > dMax.y) continue;
-        for (int dx = -2; dx <= 2; dx++) {
-          int tx = tc.x + dx;
-          if (dx < -r || dx > r || (dx == 0 && dy == 0) || tx < dMin.x || tx > dMax.x) continue;
-          v = max(v, texelFetch(u_covTex, ivec2(tx, ty), 0).r);
-        }
-      }
-    }
-    o_cov = vec4(v, 0.0, 0.0, 1.0);
-    return;
-  }
-  float v = texture(u_covTex, v_uv).r;
-  o_cov = vec4(v, 0.0, 0.0, 1.0);
 }
 `
 
@@ -1090,8 +1030,6 @@ const BATCH_STRIDE_BYTES = 20 // 4x float32 rect + 1x uint32 meta
 const BATCH_STRIDE_WORDS = 5
 const MAX_GPU_BATCHES = 24
 const MAX_GPU_BATCH_BYTES = 256 * 1024 * 1024 // 256 MiB retained GPU VBO pool (up to 12.8M cells resident)
-const MAX_PER_NODE_COV_TEXTURES = 256
-const MAX_COMPOSITE_COV_TEXTURES = 24
 
 interface GpuCellBatch {
   vao: WebGLVertexArrayObject
@@ -1120,15 +1058,6 @@ interface GpuCellBatch {
 interface NodeIdsCacheKey {
   nodeIdsRef: readonly number[]
   nodeIdsCopy: Int32Array
-}
-
-interface CompositeCovEntry extends NodeIdsCacheKey {
-  tex: WebGLTexture
-  covRev: number
-  bx: number
-  by: number
-  bw: number
-  bh: number
 }
 
 function sameNodeIds(entry: NodeIdsCacheKey, nodeIds: readonly number[]): boolean {
@@ -1262,7 +1191,6 @@ export class CellPlacementRenderer {
 
   private progCellAccum: WebGLProgram | null = null
   private progCellDirect: WebGLProgram | null = null
-  private progCovAccum: WebGLProgram | null = null
   private progBlur: WebGLProgram | null = null
   private progComposite: WebGLProgram | null = null
   private progCellBorder: WebGLProgram | null = null
@@ -1301,13 +1229,10 @@ export class CellPlacementRenderer {
   private stagingBuf = new ArrayBuffer(65_536 * BATCH_STRIDE_BYTES)
   private stagingF32 = new Float32Array(this.stagingBuf)
   private stagingU32 = new Uint32Array(this.stagingBuf)
-  private readonly covTextures = new Map<number, WebGLTexture>()
-  private readonly compositeCovCache = new Map<string, CompositeCovEntry>()
 
   // Uniform locations
   private uCellAccum: Record<string, WebGLUniformLocation | null> = {}
   private uCellDirect: Record<string, WebGLUniformLocation | null> = {}
-  private uCovAccum: Record<string, WebGLUniformLocation | null> = {}
   private uBlur: Record<string, WebGLUniformLocation | null> = {}
   private uComposite: Record<string, WebGLUniformLocation | null> = {}
   private uCellBorder: Record<string, WebGLUniformLocation | null> = {}
@@ -1359,7 +1284,6 @@ export class CellPlacementRenderer {
   private initGl(gl: WebGL2RenderingContext): void {
     this.progCellAccum = linkProgram(gl, CELL_ACCUM_VS, CELL_ACCUM_FS)
     this.progCellDirect = linkProgram(gl, CELL_DIRECT_VS, CELL_DIRECT_FS)
-    this.progCovAccum = linkProgram(gl, COV_ACCUM_VS, COV_ACCUM_FS)
     this.progBlur = linkProgram(gl, COMPOSITE_VS, BLUR_FS)
     this.progComposite = linkProgram(gl, COMPOSITE_VS, COMPOSITE_FS)
     this.progCellBorder = linkProgram(gl, CELL_BORDER_VS, CELL_BORDER_FS)
@@ -1402,16 +1326,6 @@ export class CellPlacementRenderer {
       borderAlpha: gl.getUniformLocation(this.progCellDirect, 'u_borderAlpha'),
       borderPx: gl.getUniformLocation(this.progCellDirect, 'u_borderPx'),
       minBorderSizePx: gl.getUniformLocation(this.progCellDirect, 'u_minBorderSizePx'),
-    }
-    this.uCovAccum = {
-      rectUm: gl.getUniformLocation(this.progCovAccum, 'u_rectUm'),
-      uvRect: gl.getUniformLocation(this.progCovAccum, 'u_uvRect'),
-      vb: gl.getUniformLocation(this.progCovAccum, 'u_vb'),
-      covTex: gl.getUniformLocation(this.progCovAccum, 'u_covTex'),
-      covTexSize: gl.getUniformLocation(this.progCovAccum, 'u_covTexSize'),
-      covNearest: gl.getUniformLocation(this.progCovAccum, 'u_covNearest'),
-      covTexelStep: gl.getUniformLocation(this.progCovAccum, 'u_covTexelStep'),
-      covMaxFootprint: gl.getUniformLocation(this.progCovAccum, 'u_covMaxFootprint'),
     }
     this.uBlur = {
       srcTex: gl.getUniformLocation(this.progBlur, 'u_srcTex'),
@@ -1512,13 +1426,9 @@ export class CellPlacementRenderer {
         gl.deleteVertexArray(b.vao)
         gl.deleteBuffer(b.buf)
       }
-      for (const tex of this.covTextures.values()) gl.deleteTexture(tex)
-      for (const entry of this.compositeCovCache.values()) gl.deleteTexture(entry.tex)
     }
     this.cellBatches.clear()
     this.gpuBatchBytes = 0
-    this.covTextures.clear()
-    this.compositeCovCache.clear()
     this.packId = ''
   }
 
@@ -1542,7 +1452,6 @@ export class CellPlacementRenderer {
       if (this.chunkSliceVao) gl.deleteVertexArray(this.chunkSliceVao)
       if (this.progCellAccum) gl.deleteProgram(this.progCellAccum)
       if (this.progCellDirect) gl.deleteProgram(this.progCellDirect)
-      if (this.progCovAccum) gl.deleteProgram(this.progCovAccum)
       if (this.progBlur) gl.deleteProgram(this.progBlur)
       if (this.progComposite) gl.deleteProgram(this.progComposite)
       if (this.progCellBorder) gl.deleteProgram(this.progCellBorder)
@@ -2070,137 +1979,6 @@ export class CellPlacementRenderer {
     return true
   }
 
-  private getOrUploadCoverage(gl: WebGL2RenderingContext, cov: DecodedCoverageBlock): WebGLTexture {
-    const existing = this.covTextures.get(cov.nodeId)
-    if (existing) {
-      this.covTextures.delete(cov.nodeId)
-      this.covTextures.set(cov.nodeId, existing)
-      return existing
-    }
-    if (this.covTextures.size >= MAX_PER_NODE_COV_TEXTURES) {
-      const oldestKey = this.covTextures.keys().next().value
-      if (oldestKey !== undefined) {
-        const oldTex = this.covTextures.get(oldestKey)
-        if (oldTex) gl.deleteTexture(oldTex)
-        this.covTextures.delete(oldestKey)
-      }
-    }
-    const tex = gl.createTexture()!
-    gl.bindTexture(gl.TEXTURE_2D, tex)
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, cov.bw, cov.bh, 0, gl.RED, gl.UNSIGNED_BYTE, cov.data)
-    gl.bindTexture(gl.TEXTURE_2D, null)
-    this.covTextures.set(cov.nodeId, tex)
-    return tex
-  }
-
-  /**
-   * Collapse multi-node L0 coverage blocks (e.g. 500-4,096 nodes for full-chip outline or a top subsystem)
-   * into ONE cached GPU `R8` texture so every pan/zoom frame issues 1 draw call instead of thousands.
-   */
-  private getOrBuildCompositeCoverage(
-    gl: WebGL2RenderingContext,
-    store: CellPackStore,
-    cacheKey: string,
-    nodeIds: readonly number[],
-  ): CompositeCovEntry | null {
-    const covRev = store.coverageRev
-    const existing = this.compositeCovCache.get(cacheKey)
-    if (existing && existing.covRev === covRev && sameNodeIds(existing, nodeIds)) {
-      this.compositeCovCache.delete(cacheKey)
-      this.compositeCovCache.set(cacheKey, existing)
-      return existing
-    }
-
-    let minBx = Infinity
-    let minBy = Infinity
-    let maxBx = -Infinity
-    let maxBy = -Infinity
-    let loadedCount = 0
-    for (let i = 0; i < nodeIds.length; i++) {
-      const cov = store.getCoverage(nodeIds[i])
-      if (!cov || cov.bw <= 0 || cov.bh <= 0) continue
-      loadedCount += 1
-      if (cov.bx < minBx) minBx = cov.bx
-      if (cov.by < minBy) minBy = cov.by
-      if (cov.bx + cov.bw > maxBx) maxBx = cov.bx + cov.bw
-      if (cov.by + cov.bh > maxBy) maxBy = cov.by + cov.bh
-    }
-    if (loadedCount === 0 || !(maxBx > minBx) || !(maxBy > minBy)) {
-      if (existing) {
-        gl.deleteTexture(existing.tex)
-        this.compositeCovCache.delete(cacheKey)
-      }
-      return null
-    }
-
-    const bw = maxBx - minBx
-    const bh = maxBy - minBy
-    const buf = new Uint8Array(bw * bh)
-    for (let i = 0; i < nodeIds.length; i++) {
-      const cov = store.getCoverage(nodeIds[i])
-      if (!cov || cov.bw <= 0 || cov.bh <= 0) continue
-      const ox = cov.bx - minBx
-      const oy = cov.by - minBy
-      const cw = cov.bw
-      const ch = cov.bh
-      const src = cov.data
-      for (let py = 0; py < ch; py++) {
-        const dstRow = (oy + py) * bw + ox
-        const srcRow = py * cw
-        for (let px = 0; px < cw; px++) {
-          const v = src[srcRow + px]
-          if (v) {
-            const s = buf[dstRow + px] + v
-            buf[dstRow + px] = s > 255 ? 255 : s
-          }
-        }
-      }
-    }
-
-    let tex: WebGLTexture
-    if (existing) {
-      tex = existing.tex
-      this.compositeCovCache.delete(cacheKey)
-    } else {
-      if (this.compositeCovCache.size >= MAX_COMPOSITE_COV_TEXTURES) {
-        const oldestKey = this.compositeCovCache.keys().next().value
-        if (oldestKey !== undefined) {
-          const old = this.compositeCovCache.get(oldestKey)
-          if (old) gl.deleteTexture(old.tex)
-          this.compositeCovCache.delete(oldestKey)
-        }
-      }
-      tex = gl.createTexture()!
-    }
-
-    gl.bindTexture(gl.TEXTURE_2D, tex)
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, bw, bh, 0, gl.RED, gl.UNSIGNED_BYTE, buf)
-    gl.bindTexture(gl.TEXTURE_2D, null)
-
-    const entry: CompositeCovEntry = {
-      tex,
-      covRev,
-      nodeIdsRef: nodeIds,
-      nodeIdsCopy: Int32Array.from(nodeIds),
-      bx: minBx,
-      by: minBy,
-      bw,
-      bh,
-    }
-    this.compositeCovCache.set(cacheKey, entry)
-    return entry
-  }
-
   render(store: CellPackStore | null, params: CellRenderParams): CellRenderMode {
     this.lastRenderStore = store
     this.lastRenderParams = params
@@ -2209,7 +1987,6 @@ export class CellPlacementRenderer {
       return 'idle'
     }
     const { width, height, vbX, vbY, vbW, vbH, k, layers, backgroundOutline, onDataReady } = params
-    const onCovReady = params.onCoverageDataReady ?? onDataReady
     const deferChunkFetch = Boolean(params.deferChunkFetch)
     const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1
     const fbW = Math.max(1, Math.round(width * dpr))
@@ -2260,22 +2037,16 @@ export class CellPlacementRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT)
 
     const [dx0, dy0, dx1, dy1] = index.die_bbox_dbu
-    const [spanX, spanY] = index.chunk_span_dbu
-    const [rw, rh] = index.coverage.raster
     const invDbu = 1 / index.dbu
-    const dieX0Um = dx0 * invDbu
-    const dieY0Um = dy0 * invDbu
     const dieWUm = (dx1 - dx0) * invDbu
     const dieHUm = (dy1 - dy0) * invDbu
     const avgCellHeightCssPx = this.avgCellHeightUm / k
-    const l0TexelCssPx = index.coverage.pixel_um / k
-    const { blurT, sigmaCssPx, blurMix, softEdge } = computeZoomBlur(
+    const { sigmaCssPx, blurMix, softEdge } = computeZoomBlur(
       avgCellHeightCssPx,
       params.zoom ?? 1,
       Math.min(width, height),
       params.blurStrength ?? 1.0,
     )
-    const drawBorders = avgCellHeightCssPx >= 1.3 && blurT === 0
     const rawGamma = 0.60 + 0.25 * Math.max(0, Math.min(1, avgCellHeightCssPx))
     // Perceptual visibility lift for highlighted Instance layers when zoomed out on large dies
     // (where 1-10 std-cells inside a 10-20 µm pixel have < 2% raw area coverage).
@@ -2288,7 +2059,6 @@ export class CellPlacementRenderer {
     const blurInv2Sig2 = applyBlur ? 1.0 / (2.0 * sigmaFb * sigmaFb) : 0
 
     let anyCellsDrawn = false
-    let anyCoverageDrawn = false
     let deferredAnyFetch = false
     let accumReady = false
     const ensureAccum = () => {
@@ -2956,35 +2726,26 @@ export class CellPlacementRenderer {
     const ctx = this.ctx2d
     if (!ctx) return 'idle'
     const { width, height, vbX, vbY, k, layers, backgroundOutline, onDataReady } = params
-    const onCovReady = params.onCoverageDataReady ?? onDataReady
     const deferChunkFetch = Boolean(params.deferChunkFetch)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, width, height)
 
     const index = store.index
-    const [dx0, dy0, dx1, dy1] = index.die_bbox_dbu
+    const [dx0, dy0] = index.die_bbox_dbu
     const [spanX, spanY] = index.chunk_span_dbu
-    const [rw, rh] = index.coverage.raster
     const invDbu = 1 / index.dbu
     const invK = 1 / k
-    const dieX0Um = dx0 * invDbu
-    const dieY0Um = dy0 * invDbu
-    const dieWUm = (dx1 - dx0) * invDbu
-    const dieHUm = (dy1 - dy0) * invDbu
     const qUm = index.pos_quantum_dbu * invDbu
     const avgCellHeightCssPx = this.avgCellHeightUm * invK
-    const l0TexelCssPx = index.coverage.pixel_um * invK
-    const { blurT, sigmaCssPx } = computeZoomBlur(
+    const { blurT } = computeZoomBlur(
       avgCellHeightCssPx,
       params.zoom ?? 1,
       Math.min(width, height),
       params.blurStrength ?? 1.0,
     )
     const drawBorders = avgCellHeightCssPx >= 1.3 && blurT === 0
-    const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.7).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
-    let drawnCoverage = false
     let deferredAnyFetch = false
     const userOpacity = Math.max(0.15, Math.min(1.0, params.baseOpacity ?? 1.0))
     const vtOv = params.vtColorOverlay
