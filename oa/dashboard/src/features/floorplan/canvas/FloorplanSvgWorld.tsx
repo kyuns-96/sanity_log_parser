@@ -1185,6 +1185,41 @@ export function FloorplanSvgWorld({
             )
           })()}
 
+          {/* Live interactive screen-space Target Locator Reticle + Callout for searched/highlighted std-cell (visible at 1x..500x on large dies) */}
+          {!isOffscreenCapture && highlightedCell && (() => {
+            const item = highlightedCellResolution?.item ?? highlightedEntryToFallbackCell(highlightedCell, cellPackStore?.avgCellHeightUm ?? 1.8)
+            const cx = item.llx + item.width * 0.5
+            const cy = item.lly + item.height * 0.5
+            const kindPrefix = highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : 'CELL'
+            const rawLeaf = highlightedCell.leafName || highlightedCell.fullPath
+            const shortLeaf = rawLeaf.length > 36 ? `${rawLeaf.slice(0, 33)}…` : rawLeaf
+            const labelText = `${kindPrefix} · ${shortLeaf}`
+            const pillW = Math.min(280, Math.max(82, labelText.length * 6.6 + 16))
+            return (
+              <g
+                transform={screen(cx, -cy)}
+                pointerEvents="none"
+                className={`fp-cell-target-reticle is-${highlightedCell.kind}`}
+              >
+                <circle r={18} className="fp-cell-target-pulse" />
+                <circle r={12} className="fp-cell-target-halo" />
+                <circle r={12} className="fp-cell-target-ring" />
+                <line x1={-20} y1={0} x2={-7} y2={0} className="fp-cell-target-halo" />
+                <line x1={7} y1={0} x2={20} y2={0} className="fp-cell-target-halo" />
+                <line x1={0} y1={-20} x2={0} y2={-7} className="fp-cell-target-halo" />
+                <line x1={0} y1={7} x2={0} y2={20} className="fp-cell-target-halo" />
+                <line x1={-20} y1={0} x2={-7} y2={0} className="fp-cell-target-tick" />
+                <line x1={7} y1={0} x2={20} y2={0} className="fp-cell-target-tick" />
+                <line x1={0} y1={-20} x2={0} y2={-7} className="fp-cell-target-tick" />
+                <line x1={0} y1={7} x2={0} y2={20} className="fp-cell-target-tick" />
+                <g transform="translate(16, -24)">
+                  <rect x={0} y={-11} width={pillW} height={20} rx={5} className="fp-cell-target-pill-bg" />
+                  <text x={8} y={3} className="fp-cell-target-pill-text">{labelText}</text>
+                </g>
+              </g>
+            )
+          })()}
+
           {/* Selected Sink Pin Root → Sink Clock Path Trace & Hovered Sink Cross-Probe Frame */}
           {(ctsActive || ctsLongestSinksActive) && selectedSinkPath.length > 0 && (
             <g pointerEvents="none" className="fp-cts-trace-layer">

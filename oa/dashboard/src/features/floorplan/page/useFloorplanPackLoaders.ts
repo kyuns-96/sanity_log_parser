@@ -5,8 +5,11 @@ import { loadCellPackStore, type CellPackStore } from '../cellPack'
 import {
   loadCellNamePackStore,
   type CellKindFilter,
+  type CellNameKind,
   type CellNamePackStore,
+  type CellNameSearchResult,
   type ResolvedCellNameEntry,
+  type SearchCellsRemoteFn,
 } from '../cellNamePack'
 import { loadPinPackStore, type PinPackStore } from '../pinPack'
 import { DEFAULT_PMK_VIEW_STATE, loadPmkPackStore, type PmkPackStore, type PmkViewState } from '../pmkPack'
@@ -42,6 +45,85 @@ function createArtifactBytesFetcher(request: AuthRequestFn) {
       sig,
     )
     return blob.arrayBuffer()
+  }
+}
+
+interface RemoteCellSearchResponse {
+  items: {
+    full_path: string
+    parent_path: string
+    leaf_name: string
+    x: number
+    y: number
+    kind: string
+    score?: number
+  }[]
+  modules?: {
+    path: string
+    cell_count: number
+    bbox: [number, number, number, number]
+    score: number
+  }[]
+  total_matches: number
+  scanned_blocks: number
+  eligible_blocks: number
+  total_blocks: number
+  failed_blocks: number
+  truncated: boolean
+  partial?: boolean
+  stripped_pin_suffix?: string | null
+  elapsed_ms?: number
+}
+
+function createCellNameRemoteSearcher(request: AuthRequestFn, fpVersionId: string): SearchCellsRemoteFn {
+  const endpoint = `/api/floorplan/versions/${encodeURIComponent(fpVersionId)}/cells/search`
+  return async (params, sig): Promise<CellNameSearchResult> => {
+    const raw = await request<RemoteCellSearchResponse>(
+      endpoint,
+      {
+        query: params.query,
+        kind_filter: params.kindFilter ?? 'all',
+        scope_prefix: params.scopePrefix || null,
+        bbox_um: params.bboxUm ?? null,
+        limit: params.limit ?? 80,
+        include_modules: params.includeModules !== false,
+      },
+      undefined,
+      sig,
+    )
+    const items: ResolvedCellNameEntry[] = (raw.items || []).map(it => ({
+      fullPath: String(it.full_path ?? ''),
+      parentPath: String(it.parent_path ?? ''),
+      leafName: String(it.leaf_name ?? ''),
+      x: Number(it.x) || 0,
+      y: Number(it.y) || 0,
+      kind: (it.kind === 'ff' || it.kind === 'lat' ? it.kind : 'std') as CellNameKind,
+    }))
+    const modules = (raw.modules || []).map(m => ({
+      path: String(m.path ?? ''),
+      cellCount: Number(m.cell_count) || 0,
+      bbox: [
+        Number(m.bbox?.[0]) || 0,
+        Number(m.bbox?.[1]) || 0,
+        Number(m.bbox?.[2]) || 0,
+        Number(m.bbox?.[3]) || 0,
+      ] as [number, number, number, number],
+      score: Number(m.score) || 0,
+    }))
+    return {
+      items,
+      modules,
+      totalMatches: Number(raw.total_matches) || items.length,
+      scannedBlocks: Number(raw.scanned_blocks) || 0,
+      eligibleBlocks: Number(raw.eligible_blocks) || 0,
+      totalBlocks: Number(raw.total_blocks) || 0,
+      failedBlocks: Number(raw.failed_blocks) || 0,
+      truncated: Boolean(raw.truncated),
+      partial: Boolean(raw.partial),
+      strippedPinSuffix: raw.stripped_pin_suffix ?? null,
+      elapsedMs: typeof raw.elapsed_ms === 'number' ? raw.elapsed_ms : undefined,
+      engine: 'server',
+    }
   }
 }
 
@@ -225,6 +307,7 @@ export function useCoreFloorplanPackLoaders({
   useEffect(() => {
     const cnp = detail?.cell_name_pack
     const sc = detail?.scene
+    const fpVerId = detail?.fp_version?.id
     setHighlightedCell(null)
     setCellKindFilter('all')
     if (!sc || !cnp) {
@@ -234,11 +317,12 @@ export function useCoreFloorplanPackLoaders({
     const fetchBytes = createArtifactBytesFetcher(request)
     const fetchSlice = createArtifactSliceFetcher(request)
     const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
+    const searchRemote = fpVerId ? createCellNameRemoteSearcher(request, fpVerId) : null
     return loadDisposableAsync(
       setCellNamePackStore,
-      sig => loadCellNamePackStore(cnp, fetchBytes, fetchSlice, sig, fetchMultiSlices),
+      sig => loadCellNamePackStore(cnp, fetchBytes, fetchSlice, sig, fetchMultiSlices, searchRemote),
     )
-  }, [request, detail?.cell_name_pack, detail?.scene])
+  }, [request, detail?.cell_name_pack, detail?.scene, detail?.fp_version?.id])
 
   useEffect(() => {
     const pp = detail?.pin_pack

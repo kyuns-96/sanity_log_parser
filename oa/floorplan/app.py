@@ -46,6 +46,7 @@ from .service import (
     SaveFloorplanReviewInput,
     SavePlacementProposalInput,
     SaveTopFloorplanPlanInput,
+    SearchVersionCellsInput,
     UploadWebAttachmentInput,
     delete_top_plan,
     diff_version_net_routes,
@@ -72,6 +73,7 @@ from .service import (
     save_proposal,
     save_review,
     save_top_plan,
+    search_version_cells,
     upload_web_attachment,
 )
 
@@ -273,6 +275,15 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     ):
         svc, _ = ctx
         return json_resp(get_version_ppa_context(svc, fp_version_id, comparison_id=comparison_id))
+
+    @router.post("/versions/{fp_version_id}/cells/search")
+    def search_version_cells_route(
+        fp_version_id: UUID,
+        body: SearchVersionCellsInput,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(search_version_cells(svc, fp_version_id, body))
 
     @router.post("/versions/{fp_version_id}/nets/routes")
     def query_net_routes_route(
