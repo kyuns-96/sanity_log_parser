@@ -440,11 +440,30 @@ out vec4 o_color;
 void main() {
   float fillA = u_fillAlpha;
   vec3 fillPremul = u_color * fillA;
-  if (u_borderPx > 0.0 && v_sizePx.x >= u_minBorderSizePx && v_sizePx.y >= u_minBorderSizePx) {
-    float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
-    float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
-    if (min(dx, dy) <= u_borderPx) {
-      float ba = u_borderAlpha;
+  if (u_borderPx > 0.0) {
+    bool isBorder = false;
+    float bScale = 1.0;
+    if (u_minBorderSizePx <= 0.0) {
+      float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
+      float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
+      isBorder = min(dx, dy) <= u_borderPx;
+    } else if (v_sizePx.y >= u_minBorderSizePx) {
+      float b = u_borderPx;
+      bool edgeY = (v_sizePx.y >= 2.5 * b)
+        ? (min(v_localPx.y, v_sizePx.y - v_localPx.y) <= b)
+        : (v_localPx.y <= b);
+      bool edgeX = (v_sizePx.x >= 2.5 * b)
+        ? (min(v_localPx.x, v_sizePx.x - v_localPx.x) <= b)
+        : (v_sizePx.x >= 1.4 * b && v_localPx.x <= min(b, v_sizePx.x * 0.5));
+      if (edgeY || edgeX) {
+        isBorder = true;
+      } else if (v_sizePx.x < 1.4 * b && v_localPx.x <= 0.55 * b) {
+        isBorder = true;
+        bScale = 0.55;
+      }
+    }
+    if (isBorder) {
+      float ba = u_borderAlpha * bScale;
       float outA = ba + fillA * (1.0 - ba);
       if (outA <= 0.004) discard;
       vec3 outPremul = u_borderColor * ba + fillPremul * (1.0 - ba);
@@ -469,11 +488,31 @@ in vec2 v_localPx;
 in vec2 v_sizePx;
 out vec4 o_color;
 void main() {
-  float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
-  float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
-  if (min(dx, dy) > u_borderPx) discard;
+  float b = u_borderPx;
+  float aScale = 1.0;
+  if (u_colorScale >= 0.99) {
+    float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
+    float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
+    if (min(dx, dy) > b) discard;
+  } else {
+    if (v_sizePx.y < 1.3 * b) discard;
+    bool edgeY = (v_sizePx.y >= 2.5 * b)
+      ? (min(v_localPx.y, v_sizePx.y - v_localPx.y) <= b)
+      : (v_localPx.y <= b);
+    bool edgeX = (v_sizePx.x >= 2.5 * b)
+      ? (min(v_localPx.x, v_sizePx.x - v_localPx.x) <= b)
+      : (v_sizePx.x >= 1.4 * b && v_localPx.x <= min(b, v_sizePx.x * 0.5));
+    if (!edgeY && !edgeX) {
+      if (v_sizePx.x < 1.4 * b && v_localPx.x <= 0.55 * b) {
+        aScale = 0.55;
+      } else {
+        discard;
+      }
+    }
+  }
   vec3 c = u_color * u_colorScale;
-  o_color = vec4(c * u_alpha, u_alpha);
+  float a = u_alpha * aScale;
+  o_color = vec4(c * a, a);
 }
 `
 
@@ -596,12 +635,20 @@ void main() {
   if (v_color.a <= 0.004) discard;
   vec3 rgb = v_color.rgb;
   float alpha = v_color.a;
-  if (v_sizePx.y >= 3.0 && v_sizePx.x >= 3.0) {
-    float dx = min(v_localPx.x, v_sizePx.x - v_localPx.x);
-    float dy = min(v_localPx.y, v_sizePx.y - v_localPx.y);
-    if (min(dx, dy) <= u_borderPx) {
+  float b = u_borderPx;
+  if (b > 0.0 && v_sizePx.y >= 1.3 * b) {
+    bool edgeY = (v_sizePx.y >= 2.5 * b)
+      ? (min(v_localPx.y, v_sizePx.y - v_localPx.y) <= b)
+      : (v_localPx.y <= b);
+    bool edgeX = (v_sizePx.x >= 2.5 * b)
+      ? (min(v_localPx.x, v_sizePx.x - v_localPx.x) <= b)
+      : (v_sizePx.x >= 1.4 * b && v_localPx.x <= min(b, v_sizePx.x * 0.5));
+    if (edgeY || edgeX) {
       rgb *= 0.58;
       alpha = min(0.98, alpha + 0.12);
+    } else if (v_sizePx.x < 1.4 * b && v_localPx.x <= 0.55 * b) {
+      rgb *= 0.76;
+      alpha = min(0.98, alpha + 0.06);
     }
   }
   o_color = vec4(rgb * alpha, alpha);
@@ -2009,7 +2056,7 @@ export class CellPlacementRenderer {
       Math.min(width, height),
       params.blurStrength ?? 1.0,
     )
-    const drawBorders = avgCellHeightCssPx >= 3.0 && blurT === 0
+    const drawBorders = avgCellHeightCssPx >= 2.2 && blurT === 0
     const rawGamma = 0.60 + 0.25 * Math.max(0, Math.min(1, avgCellHeightCssPx))
     // Perceptual visibility lift for highlighted Instance layers when zoomed out on large dies
     // (where 1-10 std-cells inside a 10-20 µm pixel have < 2% raw area coverage).
@@ -2524,7 +2571,7 @@ export class CellPlacementRenderer {
             : spec.userOutline
               ? Math.max(1.25, dpr * 1.25)
               : (wantDirectBorders ? Math.max(1.0, dpr) : 0.0)
-          const minBorderSizePx = spec.userOutline || spec.selected ? 0.0 : (isVividPass ? 2.2 * dpr : 3.0 * dpr)
+          const minBorderSizePx = spec.userOutline ? 0.0 : 1.3 * dpr
 
           gl.bindFramebuffer(gl.FRAMEBUFFER, null)
           gl.viewport(0, 0, fbW, fbH)
@@ -2818,7 +2865,7 @@ export class CellPlacementRenderer {
       Math.min(width, height),
       params.blurStrength ?? 1.0,
     )
-    const drawBorders = avgCellHeightCssPx >= 3.0 && blurT === 0
+    const drawBorders = avgCellHeightCssPx >= 2.2 && blurT === 0
     const blurFilter = sigmaCssPx >= 0.4 ? `blur(${(sigmaCssPx * 0.7).toFixed(1)}px)` : 'none'
 
     let drawnCells = false
@@ -2921,8 +2968,8 @@ export class CellPlacementRenderer {
               const sh = Math.max(1, uh * invK)
               ctx.fillStyle = fill
               ctx.fillRect(sx, sy, sw, sh)
-              if (drawBorders && sh >= 3 && sw >= 3) {
-                ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, sw - 1), Math.max(0, sh - 1))
+              if (drawBorders && sh >= 2.2) {
+                ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0.5, sw - 1), Math.max(0.5, sh - 1))
               }
             }
           }
