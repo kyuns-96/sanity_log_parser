@@ -452,7 +452,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
     return moduleRegions.slice(0, 16).map(mr => mr.hier_path)
   }, [cellPackStore, moduleRegions])
 
-  if (!hasModules && !cellHoverZoomReady && selCount === 0 && paintedTotal === 0) {
+  if (!hasModules && !cellPackStore && selCount === 0 && paintedTotal === 0) {
     return null
   }
 
@@ -563,7 +563,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           </button>
         )}
 
-        {cellHoverZoomReady && (
+        {Boolean(cellPackStore) && (
           <button
             type="button"
             className={`fp-cell-mode-btn${cellSelectMode ? ' is-on' : ''}`}
@@ -571,7 +571,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             title={
               cellSelectMode
                 ? '셀 다중선택 모드 켜짐 — 드래그로 영역 선택 · 클릭으로 개별 추가/제거 · Space+드래그 이동 (Esc 종료)'
-                : '셀 다중선택 모드 켜기 (드래그 영역 선택 · 클릭 토글 · 기본 모드에서도 Shift+드래그 / Shift·Ctrl+클릭 가능)'
+                : '셀 다중선택 모드 켜기 (드래그 영역 선택 · 클릭 토글 · 줌인 시 Shift+드래그 / Shift·Ctrl+클릭 가능)'
             }
             onClick={() => {
               setPickerOpen(false)
@@ -830,7 +830,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
 
         {!expanded && paintedTotal > 0 && (
           <>
-            {(hasModules || cellHoverZoomReady) && <i className="fp-cell-sel-sep" aria-hidden="true" />}
+            {(hasModules || Boolean(cellPackStore)) && <i className="fp-cell-sel-sep" aria-hidden="true" />}
             <div className="fp-cell-painted-inline">
               <span className="fp-cell-painted-title">
                 <Paintbrush size={11} aria-hidden="true" />

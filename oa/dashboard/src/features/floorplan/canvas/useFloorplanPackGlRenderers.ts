@@ -335,10 +335,10 @@ export function useFloorplanPackGlRenderers({
   }, [cellPackResetKey])
 
   useEffect(() => {
-    if (cellSelectMode && (!cellHoverZoomReady || tool !== 'inspect' || ctsActive || boundDrawMode)) {
+    if (cellSelectMode && (!cellPackStore || tool !== 'inspect' || ctsActive || boundDrawMode)) {
       setCellSelectMode(false)
     }
-  }, [cellSelectMode, cellHoverZoomReady, tool, ctsActive, boundDrawMode])
+  }, [cellSelectMode, cellPackStore, tool, ctsActive, boundDrawMode])
 
   const highlightedCellResolution = useMemo(() => {
     if (!highlightedCell) return null
@@ -455,15 +455,20 @@ export function useFloorplanPackGlRenderers({
   }, [])
 
   // Dedicated WebGL2 instanced layer (with Canvas2D fallback) for custom painted cells & selected cells.
-  // Lazily allocates its GL context only while cells are selected or painted, disposing cleanly when empty.
+  // Keeps its GL context alive across selection changes (clear() instead of loseContext()) so repeated
+  // multi-selection never triggers WebGL context loss or full canvas remounts.
   useLayoutEffect(() => {
     if (glHibernated) return
     const hasExtra = Boolean(extraSelectedCell && !selectedCells.has(extraSelectedCell.key))
     const hasOverlay = paintedCells.size > 0 || selectedCells.size > 0 || hasExtra
     const canvas = cellPaintCanvasRef.current
-    if (!hasOverlay || !canvas) {
+    if (!canvas) {
       cellPaintRendererRef.current?.dispose()
       cellPaintRendererRef.current = null
+      return
+    }
+    if (!hasOverlay) {
+      cellPaintRendererRef.current?.clear()
       return
     }
     if (cellPaintRendererRef.current && cellPaintRendererRef.current.canvas !== canvas) {

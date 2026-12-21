@@ -2922,7 +2922,6 @@ export function FloorplanCanvas({
 
   const cellHoverZoomReady = useMemo(() => {
     if (isOffscreenCapture || !cellPackStore) return false
-    if (cellKindFilter === 'all' && k >= cellPackStore.index.coverage.pixel_um) return false
     return areCellsDistinguishable(
       cellPackStore.avgCellHeightUm,
       k,
@@ -2930,7 +2929,7 @@ export function FloorplanCanvas({
       Math.min(stageSize.w, stageSize.h),
       cellBlurStrength,
     )
-  }, [isOffscreenCapture, cellPackStore, cellKindFilter, k, view.zoom, stageSize.w, stageSize.h, cellBlurStrength])
+  }, [isOffscreenCapture, cellPackStore, k, view.zoom, stageSize.w, stageSize.h, cellBlurStrength])
 
   const cellHoverLayers = useMemo(() => {
     const emptyBistMap = new Map<number, string>()
@@ -2983,7 +2982,7 @@ export function FloorplanCanvas({
     if (
       !ctsActive
       && allCellNodeIds.length > 0
-      && (layers.cellOutline || (densityMap === 'vt_ratio' && cellPackStore.hasCellAttrs))
+      && (layers.cellOutline || cellSelectMode || (densityMap === 'vt_ratio' && cellPackStore.hasCellAttrs))
     ) {
       entries.push({
         nodeIds: new Set(allCellNodeIds),
@@ -2995,7 +2994,7 @@ export function FloorplanCanvas({
       })
     }
     return { entries, nodeIdSets: entries.map(item => item.nodeIds), bistNodeToGroup }
-  }, [cellPackStore, cellHighlightLayers, cellLegendItems, bistVisualGroups, ctsActive, layers.cellOutline, densityMap, allCellNodeIds])
+  }, [cellPackStore, cellHighlightLayers, cellLegendItems, bistVisualGroups, ctsActive, layers.cellOutline, cellSelectMode, densityMap, allCellNodeIds])
 
   const vtColorOverlay = useMemo(() => {
     const isCts = Boolean(ctsPackStore && ctsView?.enabled)
@@ -3395,8 +3394,11 @@ export function FloorplanCanvas({
     }
   }, [selectedInst, selectedSet.size, onSelectedModulesChange])
 
+  const prevSelectedModulesLenRef = useRef(selectedModules.length)
   useEffect(() => {
-    if (selectedModules.length > 0) {
+    const prevLen = prevSelectedModulesLenRef.current
+    prevSelectedModulesLenRef.current = selectedModules.length
+    if (selectedModules.length > 0 && (prevLen === 0 || selectedModules.length !== prevLen)) {
       if (selectedCellsRef.current.size > 0 || highlightedCell) clearCellSelection(true)
       if (selectedInst || selectedSet.size > 0) clearSelection()
     }

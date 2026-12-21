@@ -1576,6 +1576,7 @@ export class CellPackStore {
       nodeIdLayers: ReadonlyArray<ReadonlySet<number>>
       kindMask?: number
       enclose: boolean
+      maxCount?: number
     },
   ): { count: number; missingChunks: ChunkBlockMeta[] } {
     if (!opts.nodeIdLayers.length || rx1 <= rx0 || ry1 <= ry0) return { count: 0, missingChunks: [] }
@@ -1609,9 +1610,10 @@ export class CellPackStore {
     const enclose = opts.enclose
     const seenChunks = new Set<string>()
     const missingChunks: ChunkBlockMeta[] = []
+    const maxCount = opts.maxCount ?? Infinity
     let count = 0
 
-    for (let cy = cyMin; cy <= cyMax; cy++) {
+    outer: for (let cy = cyMin; cy <= cyMax; cy++) {
       const rowBase = cy * gx
       for (let cx = cxMin; cx <= cxMax; cx++) {
         const metas = this.chunksByGridKey.get(rowBase + cx)
@@ -1661,6 +1663,7 @@ export class CellPackStore {
             const cy1 = cy0 + sz[1] * invDbu
             if (enclose ? (cx0 >= rx0 && cx1 <= rx1 && cy0 >= ry0 && cy1 <= ry1) : (cx0 < rx1 && cx1 > rx0 && cy0 < ry1 && cy1 > ry0)) {
               count++
+              if (count >= maxCount) break outer
             }
           }
         }
