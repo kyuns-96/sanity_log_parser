@@ -1894,25 +1894,53 @@ export function FloorplanCanvas({
       }
     }
     if (selectedModules.length > 0) {
-      const selNodeSet = new Set<number>()
-      for (const path of selectedModules) {
-        if (paintedModulePaths.has(path)) continue
-        const nodeIds = cellPackStore.descendantIdsForPath(path)
-        for (let i = 0; i < nodeIds.length; i++) selNodeSet.add(nodeIds[i])
+      const unpaintedSelected = selectedModules.filter(path => !paintedModulePaths.has(path))
+      const selColor = isDarkTheme ? '#38bdf8' : '#2563eb'
+      if (unpaintedSelected.length > 0 && unpaintedSelected.length <= 16) {
+        const multiVisible = order.length + unpaintedSelected.length > 1
+        for (const path of unpaintedSelected) {
+          const nodeIds = cellPackStore.descendantIdsForPath(path)
+          if (!nodeIds.length) continue
+          const focused = path === activeFocusModule
+          const dimmed = Boolean(activeFocusBist) || Boolean(multiVisible && activeFocusModule && !focused)
+          grouped.set(path, {
+            path,
+            color: selColor,
+            focused,
+            dimmed,
+            selected: true,
+            selectionPreview: true,
+            outlineOnly: false,
+            nodeSet: new Set<number>(nodeIds),
+          })
+          order.push(path)
+        }
+      } else if (unpaintedSelected.length > 16) {
+        const selNodeSet = new Set<number>()
+        for (const path of unpaintedSelected) {
+          const nodeIds = cellPackStore.descendantIdsForPath(path)
+          for (let i = 0; i < nodeIds.length; i++) selNodeSet.add(nodeIds[i])
+        }
+        if (selNodeSet.size > 0) {
+          const previewKey = `__sel_preview__:${unpaintedSelected.join('|')}`
+          grouped.set(previewKey, {
+            path: previewKey,
+            color: selColor,
+            focused: false,
+            dimmed: Boolean(activeFocusBist),
+            selected: true,
+            selectionPreview: true,
+            outlineOnly: false,
+            nodeSet: selNodeSet,
+          })
+          order.push(previewKey)
+        }
       }
-      if (selNodeSet.size > 0) {
-        const previewKey = `__sel_preview__:${selectedModules.join('|')}`
-        grouped.set(previewKey, {
-          path: previewKey,
-          color: isDarkTheme ? '#38bdf8' : '#2563eb',
-          focused: false,
-          dimmed: false,
-          selected: true,
-          selectionPreview: true,
-          outlineOnly: false,
-          nodeSet: selNodeSet,
-        })
-        order.push(previewKey)
+    }
+    if (order.length > 1 && activeFocusModule && !activeFocusBist) {
+      for (const k of order) {
+        const entry = grouped.get(k)
+        if (entry && !entry.focused) entry.dimmed = true
       }
     }
     if (!isCtsEnabled && colorBy === 'bist' && bistVisualGroups.length > 0) {
@@ -1946,15 +1974,17 @@ export function FloorplanCanvas({
     })
   }, [cellPackStore, moduleLayers, selectedModules, selectedModuleSet, isDarkTheme, activeFocusModule, isCtsEnabled, colorBy, bistVisualGroups, activeFocusBist])
 
-  // Aggregate grouped instances + memories into ONE clean legend & on-core label per group
+  // Aggregate grouped instances + memories (+ selected module previews) into ONE clean legend & on-core label per item
   const cellLegendItems = useMemo(
     () => computeCellLegendItems({
       cellPackStore,
       moduleLayers,
+      selectedModules,
+      selectionColor: isDarkTheme ? '#38bdf8' : '#2563eb',
       effectiveMacros: sandbox.effectiveMacros,
       regionByPath,
     }),
-    [cellPackStore, moduleLayers, sandbox.effectiveMacros, regionByPath],
+    [cellPackStore, moduleLayers, selectedModules, isDarkTheme, sandbox.effectiveMacros, regionByPath],
   )
 
   // Ordered map of colored Data Chain groups (1, 2, 3 ...) shared by pills, arrows, and legend

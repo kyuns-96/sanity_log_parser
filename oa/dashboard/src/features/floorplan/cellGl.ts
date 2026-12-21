@@ -122,7 +122,7 @@ uniform vec2 u_camScale;     // (fbW / vbW, fbH / vbH)
 uniform vec2 u_viewportPx;   // (fbW, fbH)
 uniform vec2 u_invViewport2; // (2.0 / fbW, 2.0 / fbH)
 uniform float u_minDrawPx;
-uniform int u_solidMode;
+uniform float u_solidMix;
 
 out float v_weight;
 
@@ -145,7 +145,8 @@ void main() {
   float drawH = max(trueH, minPx);
   float cx = 0.5 * (sx0 + sx1);
   float cy = 0.5 * (syTop + syBot);
-  v_weight = (u_solidMode != 0) ? 1.0 : max((trueW * trueH) / (drawW * drawH), 0.004);
+  float areaW = max((trueW * trueH) / (drawW * drawH), 0.004);
+  v_weight = mix(areaW, 1.0, clamp(u_solidMix, 0.0, 1.0));
 
   vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
   float px = (cx - 0.5 * drawW) + corner.x * drawW;
@@ -257,6 +258,7 @@ uniform float u_outlineEdge;
 uniform float u_rawGamma;
 uniform float u_visBoost;
 uniform int u_vividHighlight;
+uniform float u_vividFloor;
 uniform int u_dilatePx;
 uniform vec3 u_rimColor;
 uniform float u_rimAlpha;
@@ -312,11 +314,14 @@ void main() {
     o_color = vec4(col * alpha, alpha);
     return;
   }
-  // High-contrast vivid highlight / selection mode (matches cellPaintOverlay.ts visual punch)
+  // High-contrast vivid highlight / selection mode (matches cellPaintOverlay.ts visual punch
+  // on small/moderate modules while staying razor-sharp without bloating on huge dense chips)
   if (u_vividHighlight > 0) {
     int stepPx = max(1, u_dilatePx);
+    float denseMix = clamp((0.86 - u_vividFloor) / 0.32, 0.0, 1.0);
     if (raw > 0.0004) {
-      float coreVis = clamp(0.86 + 0.10 * pow(raw, 0.25), 0.86, 0.96);
+      float gamma = mix(0.25, 0.34, denseMix);
+      float coreVis = clamp(u_vividFloor + (0.96 - u_vividFloor) * pow(raw, gamma), u_vividFloor, 0.96);
       float fillAlpha = clamp(u_opacity * coreVis, 0.0, 0.96);
       float nL = texelFetch(u_rawTex, clamp(p + ivec2(-stepPx, 0), ivec2(0), u_maxCoord), 0).r;
       float nR = texelFetch(u_rawTex, clamp(p + ivec2(stepPx, 0), ivec2(0), u_maxCoord), 0).r;
@@ -325,9 +330,10 @@ void main() {
       float minCard = min(min(nL, nR), min(nD, nU));
       vec3 col = u_color;
       float alpha = fillAlpha;
-      if (minCard <= 0.0004 && u_rimAlpha > 0.001 && u_vividHighlight == 1) {
-        col = mix(u_color, u_rimColor, 0.28);
-        alpha = max(fillAlpha, min(0.96, u_rimAlpha));
+      float rimEdgeGate = mix(0.0004, 0.08, denseMix);
+      if (minCard <= 0.0004 && raw >= rimEdgeGate && u_rimAlpha > 0.001 && u_vividHighlight == 1) {
+        col = mix(u_color, u_rimColor, mix(0.28, 0.16, denseMix));
+        alpha = max(fillAlpha, min(0.96, u_rimAlpha * mix(1.0, 0.85, denseMix)));
       }
       o_color = vec4(col * alpha, alpha);
       return;
@@ -348,14 +354,15 @@ void main() {
         maxDiag = max(max(d1, d2), max(d3, d4));
       }
       float maxN = max(maxCard, maxDiag);
-      if (maxN > 0.0004) {
+      float dilateThresh = (u_vividHighlight >= 2) ? mix(0.0004, 0.02, denseMix) : mix(0.0004, 0.03, denseMix);
+      if (maxN > dilateThresh) {
         if (u_vividHighlight >= 2) {
-          float rimA = clamp(u_rimAlpha * (maxCard > 0.0004 ? 0.84 : 0.50), 0.0, 0.92);
+          float rimA = clamp(u_rimAlpha * (maxCard > dilateThresh ? mix(0.84, 0.72, denseMix) : mix(0.50, 0.34, denseMix)), 0.0, 0.92);
           o_color = vec4(u_rimColor * rimA, rimA);
           return;
         }
         vec3 col = mix(u_color, u_rimColor, 0.36);
-        float alpha = clamp(u_opacity * (maxCard > 0.0004 ? 0.84 : 0.52), 0.0, 0.92);
+        float alpha = clamp(u_opacity * (maxCard > dilateThresh ? 0.84 : 0.52), 0.0, 0.92);
         o_color = vec4(col * alpha, alpha);
         return;
       }
@@ -1137,6 +1144,47 @@ export function areCellsDistinguishable(
   return blurT === 0
 }
 
+/**
+ * Smoothly adapts highlight dilation & minimum cell pixel size to the layer's cell count
+ * and screen density:
+ *  - 0.0 for small/moderate/sparse modules (<= 8k cells) so they preserve full vivid punch.
+ *  - Smoothly ramps to 1.0 for large high-cell-count modules (20k..100k+ cells) or dense
+ *    multi-module frames on huge chips so gaps, macro cutouts, and routing channels stay sharp.
+ */
+function computeLayerDenseFactor(
+  layerCells: number,
+  drawnCells: number,
+  totalVividCells: number,
+  viewportAreaCssPx: number,
+): number {
+  const effectiveCells = Math.max(layerCells, drawnCells)
+  const cellT = effectiveCells <= 8_000
+    ? 0
+    : Math.min(1, Math.log2(effectiveCells / 8_000) / Math.log2(100_000 / 8_000))
+  // Only apply multi-layer frame crowding to layers that are themselves non-small (>= 5k cells),
+  // so small/sparse modules painted alongside a huge core still keep full crisp visibility!
+  const nonSmallWeight = effectiveCells <= 5_000
+    ? 0
+    : Math.min(1, (effectiveCells - 5_000) / 10_000)
+  const frameT = totalVividCells <= 30_000
+    ? 0
+    : Math.min(0.85, (Math.log2(totalVividCells / 30_000) / Math.log2(250_000 / 30_000)) * 0.85) * nonSmallWeight
+  const packDensity = viewportAreaCssPx > 0 ? drawnCells / viewportAreaCssPx : 0
+  const packT = packDensity <= 0.015
+    ? 0
+    : Math.min(1, (packDensity - 0.015) / 0.085) * nonSmallWeight
+  return Math.max(cellT, frameT, packT)
+}
+
+function sumLayerNodeCells(store: CellPackStore, nodeIds: readonly number[]): number {
+  let total = 0
+  for (let i = 0; i < nodeIds.length; i++) {
+    const entry = store.treeById.get(nodeIds[i])
+    if (entry) total += entry.node.cell_count
+  }
+  return total
+}
+
 export class CellPlacementRenderer {
   private readonly canvas: HTMLCanvasElement
   private gl: WebGL2RenderingContext | null = null
@@ -1263,7 +1311,7 @@ export class CellPlacementRenderer {
       viewportPx: gl.getUniformLocation(this.progCellAccum, 'u_viewportPx'),
       invViewport2: gl.getUniformLocation(this.progCellAccum, 'u_invViewport2'),
       minDrawPx: gl.getUniformLocation(this.progCellAccum, 'u_minDrawPx'),
-      solidMode: gl.getUniformLocation(this.progCellAccum, 'u_solidMode'),
+      solidMix: gl.getUniformLocation(this.progCellAccum, 'u_solidMix'),
     }
     this.uCellDirect = {
       anchorOffset: gl.getUniformLocation(this.progCellDirect, 'u_anchorOffset'),
@@ -1303,6 +1351,7 @@ export class CellPlacementRenderer {
       rawGamma: gl.getUniformLocation(this.progComposite, 'u_rawGamma'),
       visBoost: gl.getUniformLocation(this.progComposite, 'u_visBoost'),
       vividHighlight: gl.getUniformLocation(this.progComposite, 'u_vividHighlight'),
+      vividFloor: gl.getUniformLocation(this.progComposite, 'u_vividFloor'),
       dilatePx: gl.getUniformLocation(this.progComposite, 'u_dilatePx'),
       rimColor: gl.getUniformLocation(this.progComposite, 'u_rimColor'),
       rimAlpha: gl.getUniformLocation(this.progComposite, 'u_rimAlpha'),
@@ -2163,7 +2212,7 @@ export class CellPlacementRenderer {
             gl.uniform2f(this.uCellAccum.viewportPx, fbW, fbH)
             gl.uniform2f(this.uCellAccum.invViewport2, invFbW2, invFbH2)
             gl.uniform1f(this.uCellAccum.minDrawPx, 1.0)
-            gl.uniform1i(this.uCellAccum.solidMode, 0)
+            gl.uniform1f(this.uCellAccum.solidMix, 0.0)
             gl.bindVertexArray(hmBatch.vao)
             gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, hmBatch.count)
             gl.bindVertexArray(null)
@@ -2387,7 +2436,7 @@ export class CellPlacementRenderer {
     for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
       const isSelected = Boolean(layer.selected || layer.selectionPreview)
-      const isDim = !isSelected && Boolean(layer.dimmed || (hasFocused && !layer.focused))
+      const isDim = Boolean(layer.dimmed || (!isSelected && hasFocused && !layer.focused))
       const opacity = isDim
         ? Math.max(0.08, userOpacity * 0.22)
         : (isSelected || layer.focused ? Math.min(0.98, userOpacity * 1.24) : userOpacity)
@@ -2463,6 +2512,17 @@ export class CellPlacementRenderer {
       layerPlans[pi] = { useCellChunks, batch, vpHasMissing }
     }
 
+    const viewportAreaCssPx = Math.max(1, width * height)
+    const l0TexelFbPx = l0TexelCssPx * dpr
+    const texelsPerFbPx = l0TexelFbPx > 0 ? 1 / l0TexelFbPx : 1
+    const layerCellCounts = drawSpecs.map(spec => sumLayerNodeCells(store, spec.nodeIds))
+    let totalVividCells = 0
+    for (let pi = 0; pi < drawSpecs.length; pi++) {
+      const spec = drawSpecs[pi]
+      const isBg = spec.isOutline && !spec.userOutline
+      if (!isBg && !spec.dimBorder) totalVividCells += layerCellCounts[pi]
+    }
+
     for (let pi = 0; pi < drawSpecs.length; pi++) {
       const spec = drawSpecs[pi]
       const { useCellChunks, batch, vpHasMissing } = layerPlans[pi]
@@ -2470,9 +2530,17 @@ export class CellPlacementRenderer {
       const opacity = spec.opacity
       const isBgOutline = spec.isOutline && !spec.userOutline
       const isVividPass = !isBgOutline && !spec.dimBorder
-      const covMaxFootprint = isVividPass
-        ? (l0TexelCssPx < 0.45 ? 2 : (l0TexelCssPx < 1.15 ? 1 : 0))
+      const denseT = isVividPass
+        ? computeLayerDenseFactor(layerCellCounts[pi], batch?.count ?? 0, totalVividCells, viewportAreaCssPx)
         : 0
+      // Sub-pixel minification capture: strictly stays within +-0.5 framebuffer pixel so dense
+      // boundaries on huge chips never bleed outward into macro cutouts or routing channels.
+      const covMaxFootprint = !isVividPass || texelsPerFbPx <= 1.08
+        ? 0
+        : (denseT >= 0.45 ? 1 : (texelsPerFbPx >= 2.8 ? 2 : 1))
+      const covStepTexels = covMaxFootprint > 0
+        ? Math.min(1.0, Math.max(0.25, ((denseT >= 0.45 ? 0.35 : 0.46) * texelsPerFbPx) / covMaxFootprint))
+        : 1.0
       const layerApplyBlur = applyBlur && useCellChunks && !spec.isOutline && !isVividPass
       let rimR = cr * 0.56
       let rimG = cg * 0.56
@@ -2571,11 +2639,20 @@ export class CellPlacementRenderer {
           gl.uniform2f(this.uCellAccum.camScale, camScaleX, camScaleY)
           gl.uniform2f(this.uCellAccum.viewportPx, fbW, fbH)
           gl.uniform2f(this.uCellAccum.invViewport2, invFbW2, invFbH2)
+          const baseMinPx = spec.selected
+            ? Math.max(2.4, 2.7 * dpr)
+            : Math.max(2.0, 2.3 * dpr)
+          const denseMinPx = Math.max(1.0, (spec.selected ? 1.15 : 1.0) * dpr)
+          const vividMinDrawPx = baseMinPx + (denseMinPx - baseMinPx) * denseT
+          const vividSolidMix = 1.0 - 0.80 * denseT
           gl.uniform1f(
             this.uCellAccum.minDrawPx,
-            isVividPass ? (spec.selected ? Math.max(2.5, 3.0 * dpr) : Math.max(2.0, 2.5 * dpr)) : 1.0,
+            isVividPass ? vividMinDrawPx : 1.0,
           )
-          gl.uniform1i(this.uCellAccum.solidMode, isVividPass && !spec.userOutline ? 1 : 0)
+          gl.uniform1f(
+            this.uCellAccum.solidMix,
+            isVividPass && !spec.userOutline ? vividSolidMix : 0.0,
+          )
           gl.bindVertexArray(batch.vao)
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count)
           gl.bindVertexArray(null)
@@ -2619,7 +2696,7 @@ export class CellPlacementRenderer {
             const v1 = (iy1 - ry0) / rhUm
             const tex = this.getOrUploadCoverage(gl, cov)
             gl.bindTexture(gl.TEXTURE_2D, tex)
-            gl.uniform2f(this.uCovAccum.covTexelStep, 1 / Math.max(1, cov.bw), 1 / Math.max(1, cov.bh))
+            gl.uniform2f(this.uCovAccum.covTexelStep, covStepTexels / Math.max(1, cov.bw), covStepTexels / Math.max(1, cov.bh))
             gl.uniform4f(this.uCovAccum.rectUm, ix0, iy0, ix1, iy1)
             gl.uniform4f(this.uCovAccum.uvRect, u0, v0, u1, v1)
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
@@ -2647,7 +2724,7 @@ export class CellPlacementRenderer {
             if (!(rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1)) {
               const tex = this.getOrUploadCoverage(gl, cov)
               gl.bindTexture(gl.TEXTURE_2D, tex)
-              gl.uniform2f(this.uCovAccum.covTexelStep, 1 / Math.max(1, cov.bw), 1 / Math.max(1, cov.bh))
+              gl.uniform2f(this.uCovAccum.covTexelStep, covStepTexels / Math.max(1, cov.bw), covStepTexels / Math.max(1, cov.bh))
               gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
               gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
               anyCoverageDrawn = true
@@ -2662,7 +2739,7 @@ export class CellPlacementRenderer {
             const ry1 = dieY0Um + ((comp.by + comp.bh) / rh) * dieHUm
             if (!(rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1)) {
               gl.bindTexture(gl.TEXTURE_2D, comp.tex)
-              gl.uniform2f(this.uCovAccum.covTexelStep, 1 / Math.max(1, comp.bw), 1 / Math.max(1, comp.bh))
+              gl.uniform2f(this.uCovAccum.covTexelStep, covStepTexels / Math.max(1, comp.bw), covStepTexels / Math.max(1, comp.bh))
               gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
               gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
               anyCoverageDrawn = true
@@ -2703,11 +2780,12 @@ export class CellPlacementRenderer {
 
       // Pass 2: Composite crisp high-contrast highlight or subtle background onto screen framebuffer
       const vividMode = isVividPass ? (spec.selected ? 2 : 1) : 0
+      const vividFloor = 0.86 - 0.32 * denseT
       const dilatePx = vividMode === 0
         ? 0
         : (spec.selected
-            ? Math.max(1, Math.min(2, Math.round(1.2 * dpr)))
-            : (!useCellChunks ? Math.max(1, Math.min(2, Math.round(1.0 * dpr))) : 0))
+            ? (denseT >= 0.55 ? 1 : Math.max(1, Math.min(2, Math.round(1.0 * dpr))))
+            : (!useCellChunks && denseT < 0.45 ? Math.max(1, Math.min(2, Math.round((1.0 - 0.4 * denseT) * dpr))) : 0))
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, fbW, fbH)
@@ -2728,6 +2806,7 @@ export class CellPlacementRenderer {
       gl.uniform1f(this.uComposite.rawGamma, rawGamma)
       gl.uniform1f(this.uComposite.visBoost, isBgOutline ? 0.0 : instanceVisBoost)
       gl.uniform1i(this.uComposite.vividHighlight, vividMode)
+      gl.uniform1f(this.uComposite.vividFloor, vividFloor)
       gl.uniform1i(this.uComposite.dilatePx, dilatePx)
       gl.uniform3f(this.uComposite.rimColor, rimR, rimG, rimB)
       gl.uniform1f(this.uComposite.rimAlpha, rimAlpha)
@@ -2946,19 +3025,29 @@ export class CellPlacementRenderer {
     for (const layer of orderedLayers) {
       if (!layer.nodeIds.length) continue
       const isSelected = Boolean(layer.selected || layer.selectionPreview)
-      const isDim = !isSelected && Boolean(layer.dimmed || (hasFocused && !layer.focused))
+      const isDim = Boolean(layer.dimmed || (!isSelected && hasFocused && !layer.focused))
       const layerOpacity = isDim
         ? Math.max(0.08, userOpacity * 0.22)
         : (isSelected || layer.focused ? Math.min(0.98, userOpacity * 1.24) : userOpacity)
       passes.push({ nodeIds: layer.nodeIds, color: layer.color, opacity: layerOpacity, isOutline: Boolean(layer.outlineOnly), userOutline: Boolean(layer.outlineOnly), selected: isSelected, selectionPreview: Boolean(layer.selectionPreview), isDim })
     }
-    const buildCovCanvas2d = (cov: DecodedCoverageBlock, r8: number, g8: number, b8: number, baseOp: number, vivid: boolean) => {
+    const buildCovCanvas2d = (
+      cov: DecodedCoverageBlock,
+      r8: number,
+      g8: number,
+      b8: number,
+      baseOp: number,
+      vivid: boolean,
+      denseT2d: number,
+    ) => {
       const off = document.createElement('canvas')
       off.width = cov.bw
       off.height = cov.bh
       const octx = off.getContext('2d')
       if (!octx) return null
       const img = octx.createImageData(cov.bw, cov.bh)
+      const floor2d = 0.84 - 0.30 * denseT2d
+      const gamma2d = 0.25 + 0.10 * denseT2d
       for (let py = 0; py < cov.bh; py++) {
         // Flip row vertically (cov row 0 = bottom CAD y -> canvas row bh - 1)
         const dstRow = (cov.bh - 1 - py) * cov.bw
@@ -2968,7 +3057,7 @@ export class CellPlacementRenderer {
           if (!v) continue
           const o = (dstRow + px) * 4
           const vn = v / 255
-          const covA = vivid ? Math.min(0.96, 0.84 + 0.12 * Math.pow(vn, 0.25)) : Math.pow(vn, 0.85)
+          const covA = vivid ? Math.min(0.96, floor2d + (0.96 - floor2d) * Math.pow(vn, gamma2d)) : Math.pow(vn, 0.85)
           img.data[o] = r8
           img.data[o + 1] = g8
           img.data[o + 2] = b8
@@ -2978,10 +3067,18 @@ export class CellPlacementRenderer {
       octx.putImageData(img, 0, 0)
       return off
     }
+    const viewportAreaCss2d = Math.max(1, width * height)
+    const passCellCounts2d = passes.map(p => sumLayerNodeCells(store, p.nodeIds))
+    let totalVividCells2d = 0
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i]
+      if (!(p.isOutline && !p.userOutline) && !p.isDim) totalVividCells2d += passCellCounts2d[i]
+    }
     const hasCellKinds = store.hasCellKinds
     const kindMask = params.kindMask ?? 7
     const isKindFiltered = hasCellKinds && (kindMask & 7) !== 7
-    for (const pass of passes) {
+    for (let pi = 0; pi < passes.length; pi++) {
+      const pass = passes[pi]
       const [cr, cg, cb] = hexToRgbTuple(pass.color, [0.18, 0.5, 0.85])
       const r8 = Math.round(cr * 255)
       const g8 = Math.round(cg * 255)
@@ -2992,6 +3089,7 @@ export class CellPlacementRenderer {
       let decodedChunks: DecodedChunkBlock[] = []
       let missingChunks: ChunkBlockMeta[] = []
       const isBgOutline = pass.isOutline && !pass.userOutline
+      const passVivid = !isBgOutline && !pass.isDim
       const allowCells = isBgOutline
         ? (isKindFiltered || (wantCells && (avgCellHeightCssPx >= 0.8 || l0TexelCssPx >= 2.2)))
         : (isKindFiltered || (wantCells && (avgCellHeightCssPx >= 0.6 || l0TexelCssPx >= 1.8)))
@@ -3015,12 +3113,19 @@ export class CellPlacementRenderer {
           }
         }
       }
+      let drawn2dCount = 0
+      for (let i = 0; i < decodedChunks.length; i++) drawn2dCount += decodedChunks[i].cellCount
+      const denseT2d = passVivid
+        ? computeLayerDenseFactor(passCellCounts2d[pi], drawn2dCount, totalVividCells2d, viewportAreaCss2d)
+        : 0
 
       if (useCells) {
         if (decodedChunks.length > 0) {
           drawnCells = true
-          const isVivid2d = !isBgOutline && !pass.isDim
-          const minPx2d = isVivid2d ? (pass.selected ? 3.0 : 2.5) : 1.0
+          const isVivid2d = passVivid
+          const baseMin2d = pass.selected ? 2.7 : 2.3
+          const denseMin2d = pass.selected ? 1.15 : 1.0
+          const minPx2d = isVivid2d ? baseMin2d + (denseMin2d - baseMin2d) * denseT2d : 1.0
           const wantBorders2d = isVivid2d ? avgCellHeightCssPx >= 2.2 : drawBorders
           ctx.filter = wantBorders2d || pass.isOutline || isVivid2d ? 'none' : blurFilter
           ctx.fillStyle = `rgba(${r8},${g8},${b8},${pass.userOutline ? layerOpacity * 0.14 : (isVivid2d ? Math.min(0.94, layerOpacity * 0.92) : layerOpacity)})`
@@ -3088,7 +3193,6 @@ export class CellPlacementRenderer {
             store.ensureCoverage(Array.from(missingNodeSet), onCovReady)
           }
           const offByNode = new Map<number, HTMLCanvasElement | null>()
-          const passVivid = !isBgOutline && !pass.isDim
           ctx.filter = 'none'
           ctx.imageSmoothingEnabled = false
           for (let i = 0; i < missingChunks.length; i++) {
@@ -3113,7 +3217,7 @@ export class CellPlacementRenderer {
             if (ix1 <= ix0 || iy1 <= iy0 || ix1 < vx0 || ix0 > vx1 || iy1 < vy0 || iy0 > vy1) continue
             let off = offByNode.get(m.nodeId)
             if (off === undefined) {
-              off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVivid)
+              off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVivid, denseT2d)
               offByNode.set(m.nodeId, off)
             }
             if (!off) continue
@@ -3132,14 +3236,13 @@ export class CellPlacementRenderer {
           ctx.filter = 'none'
         }
       } else {
-        const passVivid = !isBgOutline && !pass.isDim
         ctx.filter = 'none'
         ctx.imageSmoothingEnabled = false
         store.ensureCoverage(pass.nodeIds, onCovReady)
         for (const nid of pass.nodeIds) {
           const cov = store.getCoverage(nid)
           if (!cov) continue
-          const off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVivid)
+          const off = buildCovCanvas2d(cov, r8, g8, b8, layerOpacity, passVivid, denseT2d)
           if (!off) continue
           const rx0 = dieX0Um + (cov.bx / rw) * dieWUm
           const ry0 = dieY0Um + (cov.by / rh) * dieHUm
