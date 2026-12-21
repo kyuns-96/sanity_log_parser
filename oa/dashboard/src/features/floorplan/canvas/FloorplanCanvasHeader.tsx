@@ -590,25 +590,24 @@ export function FloorplanCanvasHeader({
           )}
           <button
             type="button"
-            className="fp-seg-icon"
             aria-pressed={tool === 'sandbox'}
             aria-label="Macro 배치"
             title="Macro 배치 — Hard Macro 이동 · 정렬 샌드박스"
             onClick={() => onToolChange('sandbox')}
           >
-            <Move size={14} aria-hidden="true" />
+            <Move size={14} aria-hidden="true" />배치
           </button>
           {canWrite && onUserBlockagesChange && (
             <DropdownMenu.Root modal={false}>
               <DropdownMenu.Trigger asChild>
                 <button
                   type="button"
-                  className={`fp-seg-icon${blockageDrawKind ? ' is-on' : ''}`}
+                  className={blockageDrawKind ? 'is-on' : undefined}
                   aria-pressed={Boolean(blockageDrawKind)}
-                  aria-label="Blockage 추가"
+                  aria-label="금지 · Blockage 추가"
                   title="Placement Blockage 추가 (Soft / Hard / Partial 그리기)"
                 >
-                  <ShieldBan size={14} aria-hidden="true" />
+                  <ShieldBan size={14} aria-hidden="true" />금지
                 </button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
