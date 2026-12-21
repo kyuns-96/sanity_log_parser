@@ -75,6 +75,7 @@ export interface UseFloorplanImperativeHandleParams {
   selectedCellsRef: import("react").RefObject<Map<string, SelectedCellItem>>
   setSelectedCells: import("react").Dispatch<import("react").SetStateAction<Map<string, SelectedCellItem>>>
   setSelectionTruncated: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  marqueeSelectReqRef: import("react").RefObject<number>
   lastCanvasEmittedCellRef: import("react").RefObject<string | null>
   setSnapEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setSnapUm: import("react").Dispatch<import("react").SetStateAction<number>>
@@ -158,6 +159,7 @@ export function useFloorplanImperativeHandle({
   selectedCellsRef,
   setSelectedCells,
   setSelectionTruncated,
+  marqueeSelectReqRef,
   lastCanvasEmittedCellRef,
   setSnapEnabled,
   setSnapUm,
@@ -453,6 +455,7 @@ export function useFloorplanImperativeHandle({
         if (!entries.length) {
           return { ok: true, count: selectedCellsRef.current.size, detail: cmd.selectMode !== undefined ? `셀 선택 모드 ${cmd.selectMode ? 'ON' : 'OFF'}` : '변경된 셀 없음' }
         }
+        marqueeSelectReqRef.current++
         const next = cmd.mode === 'add' ? new Map(selectedCellsRef.current) : new Map<string, SelectedCellItem>()
         const avgH = ops?.avgCellHeightUm ?? 1.2
         for (const entry of entries) {

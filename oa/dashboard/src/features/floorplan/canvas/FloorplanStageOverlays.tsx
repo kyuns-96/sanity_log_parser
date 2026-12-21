@@ -22,7 +22,7 @@ import { explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { type BoundContainmentSummary, type UserFloorplanBound } from '../boundCommands'
-import { type AlignEdge, type BistVisualGroup, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CellLabelMode, type CellLegendItem, type DragState, type HoveredCellInfo, type VisiblePinEntry } from './types'
+import { type AlignEdge, type BistVisualGroup, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CellLabelMode, type CellLegendItem, type DragState, type VisiblePinEntry } from './types'
 import { IconButton, formatLength } from './helpers'
 import { FloatingCtsAndPtPanels } from './FloatingCtsAndPtPanels'
 import { DensityHudOverlay } from './DensityHudOverlay'
@@ -48,6 +48,7 @@ import { CellSelectionBar } from './CellSelectionBar'
 import { FlylineOverlay } from './FlylineOverlay'
 import { FlylineControlPanel } from './FlylineControlPanel'
 import { type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+import type { HoveredCellStore } from './useFloorplanCellHover'
 import { PMK_KIND_META, PMK_KIND_ORDER, type PmkKind, type PmkPackSummary, type PmkViewState } from '../pmkPack'
 
 export interface FloorplanStageOverlaysProps {
@@ -242,7 +243,7 @@ export interface FloorplanStageOverlaysProps {
   selectedModule: string
   selectedBistGroup: string
   stageSize: { w: number; h: number; }
-  hoveredCell: HoveredCellInfo | null
+  hoveredCellStore: HoveredCellStore
   hoveredNetRoute: HoveredNetRouteInfo | null
   flowDragRef: import("react").RefObject<{ kind: "pill" | "arc"; id: string; } | null>
   flowDragMovedRef: import("react").RefObject<boolean>
@@ -400,7 +401,9 @@ export interface FloorplanStageOverlaysProps {
   bistControllerMacroMap: Map<string, { bistGroup: string; color: string; controller: string; }>
   hoveredPin: VisiblePinEntry | undefined
   hoveredPtPath: ResolvedPtTimingPath | undefined
-  hoveredCellPins: ResolvedInstancePins | null
+  pinPackRev: number
+  schedulePinPackRev: () => void
+  placePopover: () => void
   hoveredMacroPins: ResolvedInstancePins | null
   highlightedCell: ResolvedCellNameEntry | null
   stageLoading: boolean
@@ -600,7 +603,7 @@ export function FloorplanStageOverlays({
   selectedModule,
   selectedBistGroup,
   stageSize,
-  hoveredCell,
+  hoveredCellStore,
   hoveredNetRoute,
   flowDragRef,
   flowDragMovedRef,
@@ -758,7 +761,9 @@ export function FloorplanStageOverlays({
   bistControllerMacroMap,
   hoveredPin,
   hoveredPtPath,
-  hoveredCellPins,
+  pinPackRev,
+  schedulePinPackRev,
+  placePopover,
   hoveredMacroPins,
   highlightedCell,
   stageLoading,
@@ -806,7 +811,14 @@ export function FloorplanStageOverlays({
           <canvas key="legacy-2d" ref={detailCanvasRef} className="fp-detail-canvas" aria-hidden="true" />
         )}
 
-        <canvas ref={cellPaintCanvasRef} className="fp-detail-canvas fp-cell-paint-canvas" aria-hidden="true" />
+        {!glHibernated && (paintedCells.size > 0 || selectedCells.size > 0 || Boolean(highlightedCell)) && (
+          <canvas
+            key={`cell-paint-${glCanvasEpoch}`}
+            ref={cellPaintCanvasRef}
+            className="fp-detail-canvas fp-cell-paint-canvas"
+            aria-hidden="true"
+          />
+        )}
         {pmkView?.enabled && (
           <canvas ref={pmkCanvasRef} className="fp-detail-canvas fp-pmk-canvas" aria-hidden="true" />
         )}
@@ -1371,7 +1383,7 @@ export function FloorplanStageOverlays({
           selectedBistGroup={selectedBistGroup}
           stageSize={stageSize}
           isOffscreenCapture={isOffscreenCapture}
-          hoveredCell={hoveredCell}
+          hoveredCellStore={hoveredCellStore}
           k={k}
           vbX={vbX}
           vbY={vbY}
@@ -1831,12 +1843,15 @@ export function FloorplanStageOverlays({
           bistControllerMacroMap={bistControllerMacroMap}
           hoveredPin={hoveredPin}
           hoveredPtPath={hoveredPtPath}
-          hoveredCell={hoveredCell}
-          hoveredCellPins={hoveredCellPins}
+          hoveredCellStore={hoveredCellStore}
+          pinPackStore={pinPackStore}
+          pinPackRev={pinPackRev}
+          schedulePinPackRev={schedulePinPackRev}
+          selectedCells={selectedCells}
+          paintedCells={paintedCells}
+          placePopover={placePopover}
           hoveredMacroPins={hoveredMacroPins}
           highlightedCell={highlightedCell}
-          isSelectedCell={Boolean(hoveredCell && selectedCells.has(hoveredCell.hit.key))}
-          paintedCellColor={hoveredCell ? (paintedCells.get(hoveredCell.hit.key)?.color ?? null) : null}
           cellSelectMode={cellSelectMode}
           canSelectCell={Boolean(cellPackStore)}
           hoveredDrive={hoveredDrive}

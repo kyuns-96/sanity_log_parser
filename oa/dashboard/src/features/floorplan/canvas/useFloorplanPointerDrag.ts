@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type MouseEvent } from 'react'
 import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
-import type { CellPackStore } from '../cellPack'
+import { MAX_MULTI_SELECT_CELLS, type CellPackStore } from '../cellPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type RenderedRoutingHeatmap, type RoutingPackStore } from '../routingPack'
 import { formatVtPct, isVtLvtFocus, sampleDensityAtUm, sampleDensityDeltaAtUm, sampleDriveDetailAtUm, sampleVtAtUm, VT_DETAIL_CLASS_MAP, type DriveHoverDetail } from '../densityMap'
@@ -44,6 +44,8 @@ export interface UseFloorplanPointerDragParams {
   paintedCellsRef: import("react").RefObject<Map<string, PaintedCellItem>>
   setSelectedCells: import("react").Dispatch<import("react").SetStateAction<Map<string, SelectedCellItem>>>
   setSelectionTruncated: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  marqueeSelectReqRef: import("react").RefObject<number>
+  scheduleCellPackRev: () => void
   highlightedCell: ResolvedCellNameEntry | null
   onSelectCell: ((cell: ResolvedCellNameEntry | null) => void) | undefined
   lastCanvasEmittedCellRef: import("react").RefObject<string | null>
@@ -185,6 +187,8 @@ export function useFloorplanPointerDrag({
   paintedCellsRef,
   setSelectedCells,
   setSelectionTruncated,
+  marqueeSelectReqRef,
+  scheduleCellPackRev,
   highlightedCell,
   onSelectCell,
   lastCanvasEmittedCellRef,
@@ -303,6 +307,8 @@ export function useFloorplanPointerDrag({
   >
   const panRafRef = useRef<number | null>(null)
   const pendingPanRef = useRef<{ panX: number; panY: number } | null>(null)
+  const marqueeCountTsRef = useRef<number>(0)
+  const marqueeCountTimerRef = useRef<number | null>(null)
   const utilDragRafRef = useRef<number | null>(null)
   const pendingUtilDragRef = useRef<{
     drag: UtilDragState
@@ -316,6 +322,10 @@ export function useFloorplanPointerDrag({
       panRafRef.current = null
     }
     pendingPanRef.current = null
+    if (marqueeCountTimerRef.current !== null) {
+      window.clearTimeout(marqueeCountTimerRef.current)
+      marqueeCountTimerRef.current = null
+    }
     if (utilDragRafRef.current !== null) {
       window.cancelAnimationFrame(utilDragRafRef.current)
       utilDragRafRef.current = null
@@ -345,6 +355,10 @@ export function useFloorplanPointerDrag({
   }
 
   function hideMarquee() {
+    if (marqueeCountTimerRef.current !== null) {
+      window.clearTimeout(marqueeCountTimerRef.current)
+      marqueeCountTimerRef.current = null
+    }
     const box = marqueeRef.current
     if (!box) return
     box.style.display = 'none'
@@ -443,13 +457,18 @@ export function useFloorplanPointerDrag({
       && !ctsActive
       && !boundDrawMode
     ) {
-      const res = cellPackStore.findCellsInRect(rx0, ry0, rx1, ry1, {
-        nodeIdLayers: cellHoverLayers.nodeIdSets,
-        kindMask: cellKindMask,
+      const store = cellPackStore
+      const nodeIdLayers = cellHoverLayers.nodeIdSets
+      const kindMask = cellKindMask
+      const maxBudget = MAX_MULTI_SELECT_CELLS
+      const reqId = ++marqueeSelectReqRef.current
+      const res = store.findCellsInRect(rx0, ry0, rx1, ry1, {
+        nodeIdLayers,
+        kindMask,
         enclose,
-        maxCells: 20000,
+        maxCells: maxBudget,
       })
-      if (drag.target === 'cells' || res.hits.length > 0) {
+      if (drag.target === 'cells' || res.hits.length > 0 || res.missingChunks.length > 0) {
         clearSelection()
         const next = drag.additive ? new Map(selectedCellsRef.current) : new Map<string, SelectedCellItem>()
         for (const hit of res.hits) {
@@ -462,6 +481,63 @@ export function useFloorplanPointerDrag({
         if (highlightedCell && onSelectCell && next.size !== 1) {
           lastCanvasEmittedCellRef.current = '__clearing__'
           onSelectCell(null)
+        }
+        // Automatically fetch any undecoded chunks overlapping the selection box and incrementally
+        // merge their cells so no tiles inside the marquee are ever silently dropped.
+        if (res.missingChunks.length > 0 && !res.truncated) {
+          const pendingKeys = new Set<string>(res.missingChunks.map(m => m.key))
+          const attemptedKeys = new Set<string>()
+          let runningCount = next.size
+          const collectNewlyDecoded = () => {
+            if (marqueeSelectReqRef.current !== reqId || pendingKeys.size === 0) return
+            scheduleCellPackRev()
+            const remaining = Math.max(0, maxBudget - runningCount)
+            if (remaining <= 0) {
+              setSelectionTruncated(true)
+              pendingKeys.clear()
+              return
+            }
+            const sub = store.findCellsInRect(rx0, ry0, rx1, ry1, {
+              nodeIdLayers,
+              kindMask,
+              enclose,
+              maxCells: remaining,
+              onlyChunkKeys: pendingKeys,
+            })
+            if (sub.hits.length > 0) {
+              runningCount += sub.hits.length
+              setSelectedCells(prev => {
+                if (marqueeSelectReqRef.current !== reqId) return prev
+                const merged = new Map(prev)
+                for (const hit of sub.hits) {
+                  const prevSel = prev.get(hit.key)
+                  const prevPaint = paintedCellsRef.current.get(hit.key)
+                  merged.set(hit.key, cellHitToSelectedCell(hit, prevSel?.resolvedName ?? prevPaint?.resolvedName ?? null))
+                }
+                return merged
+              })
+            }
+            if (sub.truncated) {
+              setSelectionTruncated(true)
+              pendingKeys.clear()
+              return
+            }
+            const nextMissing = sub.missingChunks.filter(m => store.isChunkInflight(m.key) || !attemptedKeys.has(m.key))
+            pendingKeys.clear()
+            for (const m of nextMissing) pendingKeys.add(m.key)
+            if (nextMissing.length > 0) {
+              pumpMissing(nextMissing)
+            }
+          }
+          const pumpMissing = (toEnsure: typeof res.missingChunks) => {
+            if (marqueeSelectReqRef.current !== reqId || pendingKeys.size === 0) return
+            for (const m of toEnsure) attemptedKeys.add(m.key)
+            const allCachedNow = store.ensureVisibleChunks(toEnsure, collectNewlyDecoded)
+            if (allCachedNow) {
+              collectNewlyDecoded()
+            }
+          }
+          pumpMissing(res.missingChunks)
         }
         return
       }
@@ -1314,18 +1390,45 @@ export function useFloorplanPointerDrag({
       box.style.width = `${Math.abs(e.clientX - drag.startX)}px`
       box.style.height = `${Math.abs(e.clientY - drag.startY)}px`
       if (drag.target !== 'macros' && cellPackStore && cellHoverZoomReady && cellHoverLayers.nodeIdSets.length > 0 && !ctsActive && !boundDrawMode) {
-        const [ax, ay] = clientToUm(drag.startX, drag.startY)
-        const [bx, by] = clientToUm(e.clientX, e.clientY)
-        const count = cellPackStore.countCellsInRect(
-          Math.min(ax, bx),
-          Math.min(ay, by),
-          Math.max(ax, bx),
-          Math.max(ay, by),
-          { nodeIdLayers: cellHoverLayers.nodeIdSets, kindMask: cellKindMask, enclose },
-        )
         box.dataset.mode = enclose ? 'cell-enclose' : 'cell-touch'
-        box.dataset.label = `${enclose ? '포함' : '걸침'} ${count.toLocaleString()} cells`
         box.dataset.labelPos = top < 26 ? 'inside' : 'above'
+        const runCount = (endX: number, endY: number, isEnclose: boolean) => {
+          marqueeCountTsRef.current = performance.now()
+          const [ax, ay] = clientToUm(drag.startX, drag.startY)
+          const [bx, by] = clientToUm(endX, endY)
+          const { count, missingChunks } = cellPackStore.countCellsInRectDetailed(
+            Math.min(ax, bx),
+            Math.min(ay, by),
+            Math.max(ax, bx),
+            Math.max(ay, by),
+            { nodeIdLayers: cellHoverLayers.nodeIdSets, kindMask: cellKindMask, enclose: isEnclose },
+          )
+          if (missingChunks.length > 0) {
+            cellPackStore.ensureVisibleChunks(missingChunks, scheduleCellPackRev)
+            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${count.toLocaleString()}+ cells (타일 로딩 중)`
+          } else {
+            box.dataset.label = `${isEnclose ? '포함' : '걸침'} ${count.toLocaleString()} cells`
+          }
+        }
+        const now = performance.now()
+        const elapsed = now - marqueeCountTsRef.current
+        if (elapsed >= 48) {
+          if (marqueeCountTimerRef.current !== null) {
+            window.clearTimeout(marqueeCountTimerRef.current)
+            marqueeCountTimerRef.current = null
+          }
+          runCount(e.clientX, e.clientY, enclose)
+        } else {
+          if (marqueeCountTimerRef.current !== null) window.clearTimeout(marqueeCountTimerRef.current)
+          const curX = e.clientX
+          const curY = e.clientY
+          const curEnclose = enclose
+          marqueeCountTimerRef.current = window.setTimeout(() => {
+            marqueeCountTimerRef.current = null
+            if (dragRef.current !== drag) return
+            runCount(curX, curY, curEnclose)
+          }, Math.max(12, 48 - elapsed))
+        }
       } else {
         box.dataset.mode = enclose ? 'enclose' : 'touch'
         delete box.dataset.label

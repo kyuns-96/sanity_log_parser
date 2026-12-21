@@ -1,8 +1,36 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
 import type { CellPackStore } from '../cellPack'
 import { type CellHighlightLayer } from '../cellGl'
 import type { CellKindFilter, CellNamePackStore, ResolvedCellNameEntry } from '../cellNamePack'
 import { type ArrowKey, type CanvasLayerKey, type CanvasTool, type DragState, type HoveredCellInfo } from './types'
+
+export interface HoveredCellStore {
+  subscribe: (listener: () => void) => () => void
+  getSnapshot: () => HoveredCellInfo | null
+  set: (next: HoveredCellInfo | null) => void
+  update: (updater: (cur: HoveredCellInfo | null) => HoveredCellInfo | null) => void
+}
+
+export function createHoveredCellStore(): HoveredCellStore {
+  let snap: HoveredCellInfo | null = null
+  const listeners = new Set<() => void>()
+  const emit = (next: HoveredCellInfo | null) => {
+    if (snap === next) return
+    snap = next
+    for (const fn of listeners) fn()
+  }
+  return {
+    subscribe: listener => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    getSnapshot: () => snap,
+    set: emit,
+    update: updater => {
+      emit(updater(snap))
+    },
+  }
+}
 
 export interface UseFloorplanCellHoverParams {
   stageRef: import("react").RefObject<HTMLDivElement | null>
@@ -16,7 +44,7 @@ export interface UseFloorplanCellHoverParams {
   cellHoverTimerRef: import("react").RefObject<number | null>
   cellHoverAbortRef: import("react").RefObject<AbortController | null>
   hoveredCellRef: import("react").RefObject<HoveredCellInfo | null>
-  setHoveredCell: import("react").Dispatch<import("react").SetStateAction<HoveredCellInfo | null>>
+  hoveredCellStore: HoveredCellStore
   cameraMovingUntilRef: import("react").RefObject<number>
   isOffscreenCapture: boolean
   reprobeHoveredCellAtPointerRef: import("react").RefObject<() => void>
@@ -61,7 +89,7 @@ export function useFloorplanCellHover({
   cellHoverTimerRef,
   cellHoverAbortRef,
   hoveredCellRef,
-  setHoveredCell,
+  hoveredCellStore,
   cameraMovingUntilRef,
   isOffscreenCapture,
   reprobeHoveredCellAtPointerRef,
@@ -93,10 +121,10 @@ export function useFloorplanCellHover({
   layers,
   cellHighlightLayers,
 }: UseFloorplanCellHoverParams) {
-  function placePopover() {
+  const placePopover = useCallback(() => {
     const stage = stageRef.current
     const pop = popoverRef.current
-    if (!stage || !pop) return
+    if (!stage || !pop || !pop.isConnected) return
     const r = stage.getBoundingClientRect()
     const x = pointerRef.current.x - r.left
     const y = pointerRef.current.y - r.top
@@ -105,7 +133,7 @@ export function useFloorplanCellHover({
     if (left + pop.offsetWidth > r.width - 8) left = x - 16 - pop.offsetWidth
     if (top + pop.offsetHeight > r.height - 8) top = y - 14 - pop.offsetHeight
     pop.style.transform = `translate(${Math.round(Math.max(8, left))}px, ${Math.round(Math.max(8, top))}px)`
-  }
+  }, [stageRef, popoverRef, pointerRef])
 
   function cancelCellHoverMoveRaf() {
     pendingHoverUmRef.current = null
@@ -144,7 +172,7 @@ export function useFloorplanCellHover({
     cancelCellHoverSettleTimer()
     if (hoveredCellRef.current !== null) {
       hoveredCellRef.current = null
-      setHoveredCell(null)
+      hoveredCellStore.set(null)
     }
   }
 
@@ -265,7 +293,7 @@ export function useFloorplanCellHover({
       hasNamePack,
     }
     hoveredCellRef.current = nextInfo
-    setHoveredCell(nextInfo)
+    hoveredCellStore.set(nextInfo)
 
     if (needsFetch && cellNamePackStore) {
       const reqId = ++cellHoverReqRef.current
@@ -293,7 +321,7 @@ export function useFloorplanCellHover({
           )
           .then(entry => {
             if (cellHoverReqRef.current !== reqId) return
-            setHoveredCell(cur => {
+            hoveredCellStore.update(cur => {
               if (!cur || cur.hit.key !== hit.key) return cur
               const updated: HoveredCellInfo = { ...cur, resolvedName: entry, nameLoading: false }
               hoveredCellRef.current = updated
@@ -302,7 +330,7 @@ export function useFloorplanCellHover({
           })
           .catch(() => {
             if (cellHoverReqRef.current !== reqId) return
-            setHoveredCell(cur => {
+            hoveredCellStore.update(cur => {
               if (!cur || cur.hit.key !== hit.key) return cur
               const updated: HoveredCellInfo = { ...cur, nameLoading: false }
               hoveredCellRef.current = updated

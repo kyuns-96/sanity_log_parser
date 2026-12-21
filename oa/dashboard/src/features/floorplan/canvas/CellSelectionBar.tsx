@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import { BoxSelect, Check, Crosshair, Eraser, Paintbrush, Palette, Trash2, X } from 'lucide-react'
 import {
   CELL_PAINT_PALETTE,
@@ -74,7 +74,7 @@ function PaintedColorChips({
   )
 }
 
-export function CellSelectionBar({
+export const CellSelectionBar = memo(function CellSelectionBar({
   cellHoverZoomReady,
   cellSelectMode,
   onToggleCellSelectMode,
@@ -441,4 +441,4 @@ export function CellSelectionBar({
       )}
     </div>
   )
-}
+})

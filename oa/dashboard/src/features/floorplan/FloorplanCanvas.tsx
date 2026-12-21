@@ -43,7 +43,7 @@ import { computeCtsMacroOutlineMap, computeCtsMacroSinkBindings } from './canvas
 import { computeBistVisualGroups, computeCellLegendItems } from './canvas/bistAndLegendHelpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './canvas/BlockageAndHaloOverlay'
 import { resolveEffectiveBlockages } from './canvas/blockageModel'
-import { type PaintedCellItem, type SelectedCellItem } from './canvas/cellPaintOverlay'
+import { CellPaintOverlayRenderer, type PaintedCellItem, type SelectedCellItem } from './canvas/cellPaintOverlay'
 import { useFloorplanImperativeHandle } from './canvas/useFloorplanImperativeHandle'
 import { useFloorplanGlLifecycle } from './canvas/useFloorplanGlLifecycle'
 import { useFloorplanNetRoutesGl } from './canvas/useFloorplanNetRoutesGl'
@@ -53,7 +53,7 @@ import { useFloorplanPackGlRenderers } from './canvas/useFloorplanPackGlRenderer
 import { useFloorplanCellSelection } from './canvas/useFloorplanCellSelection'
 import { useFloorplanPointerDrag } from './canvas/useFloorplanPointerDrag'
 import { useFloorplanSandboxTransforms } from './canvas/useFloorplanSandboxTransforms'
-import { useFloorplanCellHover } from './canvas/useFloorplanCellHover'
+import { createHoveredCellStore, useFloorplanCellHover } from './canvas/useFloorplanCellHover'
 import { FloorplanCanvasHeader } from './canvas/FloorplanCanvasHeader'
 import { FloorplanSvgWorld } from './canvas/FloorplanSvgWorld'
 import { FloorplanStageOverlays } from './canvas/FloorplanStageOverlays'
@@ -381,6 +381,7 @@ export function FloorplanCanvas({
   const routingCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const cellPaintCanvasRef = useRef<HTMLCanvasElement>(null)
+  const cellPaintRendererRef = useRef<CellPaintOverlayRenderer | null>(null)
   const pmkCanvasRef = useRef<HTMLCanvasElement>(null)
   const pinGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const pinRendererRef = useRef<PinOverlayRenderer | null>(null)
@@ -392,6 +393,8 @@ export function FloorplanCanvas({
   const disposeAllGlRenderers = useCallback(() => {
     cellRendererRef.current?.dispose()
     cellRendererRef.current = null
+    cellPaintRendererRef.current?.dispose()
+    cellPaintRendererRef.current = null
     pinRendererRef.current?.dispose()
     pinRendererRef.current = null
     ctsRendererRef.current?.dispose()
@@ -405,6 +408,7 @@ export function FloorplanCanvas({
     hasCellPack: Boolean(cellPackStore),
     disposeAllGlRenderers,
     cellGlCanvasRef,
+    cellPaintCanvasRef,
     pinGlCanvasRef,
     ctsGlCanvasRef,
     netRouteGlCanvasRef,
@@ -831,9 +835,9 @@ export function FloorplanCanvas({
   const [subbarHeight, setSubbarHeight] = useState(0)
   const [hoveredName, setHoveredName] = useState('')
   const [hoveredPinId, setHoveredPinId] = useState<number | null>(null)
-  const [hoveredCell, setHoveredCell] = useState<HoveredCellInfo | null>(null)
+  const hoveredCellStore = useMemo(() => createHoveredCellStore(), [])
   const hoveredCellRef = useRef<HoveredCellInfo | null>(null)
-  hoveredCellRef.current = hoveredCell
+  const marqueeSelectReqRef = useRef(0)
   const [hoveredDrive, setHoveredDrive] = useState<DriveHoverDetail | null>(null)
   const hoveredDriveBinRef = useRef<number>(-1)
   const cellHoverReqRef = useRef(0)
@@ -2158,6 +2162,7 @@ export function FloorplanCanvas({
       ctsGlCanvas: ctsGlCanvasRef.current,
       onBeforeGlComposite: () => {
         cellRendererRef.current?.redrawLast()
+        cellPaintRendererRef.current?.redrawLast()
         ctsRendererRef.current?.redrawLast()
       },
     stageSize,
@@ -2361,6 +2366,7 @@ export function FloorplanCanvas({
     selectedCellsRef,
     setSelectedCells,
     setSelectionTruncated,
+    marqueeSelectReqRef,
     lastCanvasEmittedCellRef,
     setSnapEnabled,
     setSnapUm,
@@ -2945,6 +2951,8 @@ export function FloorplanCanvas({
     selectedCells,
     paintedCells,
     cellPaintCanvasRef,
+    cellPaintRendererRef,
+    marqueeSelectReqRef,
     detailCanvasRef,
     lod,
     allLegacyShapes,
@@ -3082,7 +3090,9 @@ export function FloorplanCanvas({
     previewPaintColorRef,
     paintPreviewRafRef,
     cellPaintCanvasRef,
+    cellPaintRendererRef,
     cellPaintDrawArgsRef,
+    marqueeSelectReqRef,
     setPaintedCells,
     effectiveMaxZoom,
     baseW,
@@ -3109,7 +3119,7 @@ export function FloorplanCanvas({
     cellHoverTimerRef,
     cellHoverAbortRef,
     hoveredCellRef,
-    setHoveredCell,
+    hoveredCellStore,
     cameraMovingUntilRef,
     isOffscreenCapture,
     reprobeHoveredCellAtPointerRef,
@@ -3203,6 +3213,8 @@ export function FloorplanCanvas({
     paintedCellsRef,
     setSelectedCells,
     setSelectionTruncated,
+    marqueeSelectReqRef,
+    scheduleCellPackRev,
     highlightedCell,
     onSelectCell,
     lastCanvasEmittedCellRef,
@@ -3500,8 +3512,8 @@ export function FloorplanCanvas({
   const hoveredPtPath = hoveredPtOnCanvas && hoveredPtPathId ? visiblePtPaths.find(item => item.path.id === hoveredPtPathId) : undefined
 
   useLayoutEffect(() => {
-    if (hoveredName || hoveredPin || hoveredPtPath || hoveredCell || hoveredDrive || hoveredNetRoute) placePopover()
-  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id, hoveredCell?.hit.key, hoveredCell?.resolvedName?.fullPath, hoveredCell?.nameLoading, hoveredDrive?.xUm, hoveredDrive?.yUm, hoveredNetRoute?.hit.segIndex, hoveredNetRoute?.status, hoveredNetRoute?.net?.name])
+    if (hoveredName || hoveredPin || hoveredPtPath || hoveredDrive || hoveredNetRoute) placePopover()
+  }, [hoveredName, hoveredPin?.id, hoveredPin?.clusterCount, hoveredPtPath?.path.id, hoveredDrive?.xUm, hoveredDrive?.yUm, hoveredNetRoute?.hit.segIndex, hoveredNetRoute?.status, hoveredNetRoute?.net?.name])
 
   const focusDriveHotspot = (hs: DriveHotspotCluster) => {
     const [bx0, by0, bx1, by1] = hs.bboxUm
@@ -3627,17 +3639,6 @@ export function FloorplanCanvas({
     if (!hovered || hoveredIndex < 0 || !pinPackStore) return null
     return pinPackStore.getMacroPinInfo(hoveredIndex, hovered)
   }, [hovered, hoveredIndex, pinPackStore])
-  const hoveredCellPins = useMemo<ResolvedInstancePins | null>(() => {
-    if (!hoveredCell || !pinPackStore) return null
-    return pinPackStore.getCellPinInfo(hoveredCell.hit)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- pinPackRev refreshes when hovered cell pin chunk finishes decoding
-  }, [hoveredCell, pinPackStore, pinPackRev])
-  useEffect(() => {
-    if (!hoveredCell || !pinPackStore) return
-    if (hoveredCell.hit.chunkIndex >= 0 && !pinPackStore.getChunk(hoveredCell.hit.chunkIndex)) {
-      pinPackStore.ensureChunks([hoveredCell.hit.chunkIndex], schedulePinPackRev)
-    }
-  }, [hoveredCell, pinPackStore, schedulePinPackRev])
   const hoveredIsAhb = Boolean(
     hovered && ahbHighlightInsts && ahbHighlightInsts.size > 0 &&
     (ahbHighlightInsts.has(hovered.inst_name) || ahbHighlightInsts.has(hovered.inst_name.split('/').pop() || hovered.inst_name)),
@@ -3724,7 +3725,10 @@ export function FloorplanCanvas({
   const gridMinor = niceStep(k * 22)
   const gridMajor = gridMinor * 5
   const scaleUm = niceStep(k * 110)
-  const diePoints = scene.die_polygon.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+  const diePoints = useMemo(
+    () => scene.die_polygon.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' '),
+    [scene.die_polygon],
+  )
 
   return (
     <div ref={panelRef} className={isOffscreenCapture ? 'fp-offscreen-panel' : 'fp-canvas-panel'}>
@@ -4164,7 +4168,7 @@ export function FloorplanCanvas({
           selectedModule={selectedModule}
           selectedBistGroup={selectedBistGroup}
           stageSize={stageSize}
-          hoveredCell={hoveredCell}
+          hoveredCellStore={hoveredCellStore}
           hoveredNetRoute={hoveredNetRoute}
           flowDragRef={flowDragRef}
           flowDragMovedRef={flowDragMovedRef}
@@ -4322,7 +4326,9 @@ export function FloorplanCanvas({
           bistControllerMacroMap={bistControllerMacroMap}
           hoveredPin={hoveredPin}
           hoveredPtPath={hoveredPtPath}
-          hoveredCellPins={hoveredCellPins}
+          pinPackRev={pinPackRev}
+          schedulePinPackRev={schedulePinPackRev}
+          placePopover={placePopover}
           hoveredMacroPins={hoveredMacroPins}
           highlightedCell={highlightedCell}
           stageLoading={stageLoading}
