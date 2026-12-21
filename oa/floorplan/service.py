@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 import gzip
 from hashlib import sha256
 import io
+import json
 from math import hypot, isfinite
 import os
 import re
@@ -21,6 +22,7 @@ import threading
 import time
 from typing import Any, Literal, Sequence
 from uuid import UUID, uuid4
+import zlib
 
 from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -2519,6 +2521,7 @@ _NET_ROUTE_RESP_CACHE_MAX_BYTES = _env_mib("NET_ROUTE_RESP_CACHE_MIB", 32, min_m
 _NET_ROUTE_INDEX_CACHE_MAX_ITEMS = 48
 _NET_ROUTE_TOMB_CACHE_MAX_ITEMS = 48
 _NET_ROUTE_QUERY_CHUNK_BATCH = 64
+_NET_ROUTE_PROGRESSIVE_BATCH_SIZES = (8, 16, 32, 64)
 # Value is `(is_framed: bool, payload_bytes: bytes)` — zlib/raw chunks stay compressed in RAM; lzma chunks cache inflated raw.
 _net_route_raw_cache: OrderedDict[tuple[str, str, str], tuple[bool, bytes]] = OrderedDict()
 _net_route_raw_cache_bytes = 0
@@ -2526,6 +2529,9 @@ _net_route_raw_cache_lock = threading.Lock()
 _net_route_resp_cache: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
 _net_route_resp_cache_bytes = 0
 _net_route_resp_cache_lock = threading.Lock()
+_net_route_gz_resp_cache: OrderedDict[tuple[Any, ...], tuple[bytes, bool]] = OrderedDict()
+_net_route_gz_resp_cache_bytes = 0
+_net_route_gz_resp_cache_lock = threading.Lock()
 _net_route_index_cache: OrderedDict[tuple[str, ...], tuple[Any, str]] = OrderedDict()
 _net_route_index_cache_lock = threading.Lock()
 _net_route_tomb_cache: OrderedDict[tuple[str, str, str], list[Any]] = OrderedDict()
@@ -3500,13 +3506,105 @@ def query_version_net_route_info(
     }
 
 
-def query_version_net_routes_binary(
+def _compress_net_route_gzip(payload: bytes) -> tuple[bytes, bool]:
+    """Compress `DAFPNRB1` response using GIL-free Rust static-libz gzip (fallback Python zlib)."""
+    if len(payload) < 4096:
+        return payload, False
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "gzip_compress_rs"):
+        gz = rs_mod.gzip_compress_rs(payload, 1)
+    else:
+        comp = zlib.compressobj(level=1, method=zlib.DEFLATED, wbits=31)
+        gz = comp.compress(payload) + comp.flush()
+    if len(gz) < len(payload):
+        return gz, True
+    return payload, False
+
+
+def _iter_progressive_batches(items: Sequence[Any]) -> Any:
+    """Yield progressively larger chunk slices (8 -> 16 -> 32 -> 64) so dense 2.5M-cell viewports
+    hitting `max_segments` stop immediately without querying PostgreSQL for unneeded global chunks."""
+    n = len(items)
+    idx = 0
+    step_idx = 0
+    sizes = _NET_ROUTE_PROGRESSIVE_BATCH_SIZES
+    while idx < n:
+        sz = sizes[step_idx] if step_idx < len(sizes) else sizes[-1]
+        yield items[idx : idx + sz]
+        idx += sz
+        if step_idx + 1 < len(sizes):
+            step_idx += 1
+
+
+def _pack_net_route_binary_fast(
+    *,
+    rs_mod: Any,
+    rs_seg_chunks: list[bytes] | None,
+    rs_via_chunks: list[bytes] | None,
+    seg_f32: array | None,
+    via_f32: array | None,
+    net_count: int,
+    chunks_read: int,
+    chunks_total: int,
+    truncated: bool,
+    is_diff_mode: bool,
+    meta: dict[str, Any],
+) -> bytes:
+    """Emit pre-bucketed `DAFPNRB1` binary via native Rust when available (zero JS sort on client),
+    falling back transparently to pure Python `pack_net_route_render_binary`."""
+    if (
+        rs_mod is not None
+        and sys.byteorder == "little"
+        and rs_seg_chunks is not None
+        and rs_via_chunks is not None
+        and hasattr(rs_mod, "pack_net_route_render_binary_rs")
+    ):
+        meta_bytes = json.dumps(meta, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        return rs_mod.pack_net_route_render_binary_rs(
+            rs_seg_chunks,
+            rs_via_chunks,
+            int(net_count),
+            int(chunks_read),
+            int(chunks_total),
+            bool(truncated),
+            bool(is_diff_mode),
+            meta_bytes,
+            True,
+        )
+    if seg_f32 is None:
+        seg_f32 = array("f")
+        for b in rs_seg_chunks or ():
+            if b:
+                seg_f32.frombytes(b)
+        if sys.byteorder != "little" and seg_f32:
+            seg_f32.byteswap()
+    if via_f32 is None:
+        via_f32 = array("f")
+        for b in rs_via_chunks or ():
+            if b:
+                via_f32.frombytes(b)
+        if sys.byteorder != "little" and via_f32:
+            via_f32.byteswap()
+    return pack_net_route_render_binary(
+        seg_f32=seg_f32,
+        via_f32=via_f32,
+        net_count=net_count,
+        chunks_read=chunks_read,
+        chunks_total=chunks_total,
+        truncated=truncated,
+        meta=meta,
+    )
+
+
+def _query_version_net_routes_binary_impl(
     service: Any,
     fp_version_id: UUID,
     body: QueryNetRoutesBinaryInput,
-) -> bytes:
-    """Zero-copy `DAFPNRB1` binary SoA endpoint for 60fps WebGL2 rendering (uses spatial pruning + LRU caches)."""
-    global _net_route_resp_cache_bytes
+    *,
+    accept_gzip: bool,
+) -> tuple[bytes, bool]:
+    """Zero-copy `DAFPNRB1` binary SoA endpoint for 60fps WebGL2 rendering (progressive spatial batching + Rust pre-bucketing + LRU caches)."""
+    global _net_route_resp_cache_bytes, _net_route_gz_resp_cache_bytes
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
         fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
@@ -3547,11 +3645,18 @@ def query_version_net_routes_binary(
                 body.max_nets,
                 body.max_segments,
             )
-            with _net_route_resp_cache_lock:
-                cached_resp = _net_route_resp_cache.get(resp_cache_key)
-                if cached_resp is not None:
-                    _net_route_resp_cache.move_to_end(resp_cache_key)
-                    return cached_resp
+            if accept_gzip:
+                with _net_route_gz_resp_cache_lock:
+                    cached_gz = _net_route_gz_resp_cache.get(resp_cache_key)
+                    if cached_gz is not None:
+                        _net_route_gz_resp_cache.move_to_end(resp_cache_key)
+                        return cached_gz
+            else:
+                with _net_route_resp_cache_lock:
+                    cached_resp = _net_route_resp_cache.get(resp_cache_key)
+                    if cached_resp is not None:
+                        _net_route_resp_cache.move_to_end(resp_cache_key)
+                        return cached_resp, False
 
         cand_entries = _select_chain_layer_candidates(
             chain,
@@ -3561,19 +3666,23 @@ def query_version_net_routes_binary(
             want_layer_names_up=want_up,
         )
 
+        rs_mod = get_rust_accel()
+        use_rs_batch = rs_mod is not None and hasattr(rs_mod, "decode_net_route_chunks_batch_rs")
+        rs_seg_chunks: list[bytes] = []
+        rs_via_chunks: list[bytes] = []
         seg_f32 = array("f")
         via_f32 = array("f")
         sample_names: list[str] = []
         net_total = 0
         seg_total = 0
+        via_total = 0
         chunks_read = 0
         cache_hits = 0
         truncated = False
         max_sample_names = 400 if want_net_names else 0
+        # Cap viewport vias proportionally to segments so dense 2.5M-cell dies never ship 400K+ sub-pixel vias
+        viewport_via_cap = max(200_000, body.max_segments) if is_pure_viewport else 0
 
-        # Batch DB reads across overlay layers and stream-decode in Rayon parallel Rust + 1-bit tombstone skip.
-        rs_mod = get_rust_accel()
-        use_rs_batch = rs_mod is not None and hasattr(rs_mod, "decode_net_route_chunks_batch_rs")
         layer_metas_rs = (
             [build_rust_layer_meta_for_unified(idx_k, chain.unified_metal_layers) for idx_k in chain.indices]
             if use_rs_batch
@@ -3583,8 +3692,11 @@ def query_version_net_routes_binary(
         rs_min_x = rs_min_y = 1e30
         rs_max_x = rs_max_y = -1e30
 
-        for b_start in range(0, len(cand_entries), _NET_ROUTE_QUERY_CHUNK_BATCH):
-            batch = cand_entries[b_start : b_start + _NET_ROUTE_QUERY_CHUNK_BATCH]
+        batch_iter = _iter_progressive_batches(cand_entries) if is_pure_viewport else (
+            cand_entries[b_start : b_start + _NET_ROUTE_QUERY_CHUNK_BATCH]
+            for b_start in range(0, len(cand_entries), _NET_ROUTE_QUERY_CHUNK_BATCH)
+        )
+        for batch in batch_iter:
             entries_map, batch_hits = _load_net_route_chunk_entries(
                 conn,
                 schema,
@@ -3600,6 +3712,8 @@ def query_version_net_routes_binary(
                 if rem_nets <= 0 or rem_segs <= 0:
                     truncated = True
                     break
+                rem_vias = max(0, viewport_via_cap - via_total) if viewport_via_cap > 0 else 0
+                want_vias_batch = bool(body.include_vias) and (viewport_via_cap == 0 or rem_vias > 0)
                 tasks = []
                 for layer_k, cref, bit_off, lfilt_k in batch:
                     cent = entries_map.get(cref.sha256)
@@ -3623,34 +3737,24 @@ def query_version_net_routes_binary(
                         target_set,
                         prefix_clean if target_set is None else None,
                         body.bbox_um,
-                        bool(body.include_vias),
+                        want_vias_batch,
                         int(rem_nets),
                         int(rem_segs),
                         int(max(0, max_sample_names - len(sample_names))),
                         None,
                         bool(want_data_bbox),
                         0,
+                        int(rem_vias),
                     )
                     seg_b = rs_out["seg_f32_bytes"]
                     if seg_b:
-                        if sys.byteorder != "little":
-                            tmp_s = array("f")
-                            tmp_s.frombytes(seg_b)
-                            tmp_s.byteswap()
-                            seg_f32.extend(tmp_s)
-                        else:
-                            seg_f32.frombytes(seg_b)
+                        rs_seg_chunks.append(seg_b)
                     via_b = rs_out["via_f32_bytes"]
                     if via_b:
-                        if sys.byteorder != "little":
-                            tmp_v = array("f")
-                            tmp_v.frombytes(via_b)
-                            tmp_v.byteswap()
-                            via_f32.extend(tmp_v)
-                        else:
-                            via_f32.frombytes(via_b)
+                        rs_via_chunks.append(via_b)
                     net_total += int(rs_out["matched_nets"])
                     seg_total += int(rs_out["added_segs"])
+                    via_total += int(rs_out["added_vias"])
                     if rs_out["sample_names"]:
                         sample_names.extend(rs_out["sample_names"])
                     bb = rs_out["data_bbox_um"]
@@ -3676,7 +3780,7 @@ def query_version_net_routes_binary(
                 is_framed, cpayload = cent
                 seg_start = len(seg_f32)
                 via_start = len(via_f32)
-                names_c, n_cnt, s_cnt, _, c_trunc = decode_net_route_chunk_into_arrays(
+                names_c, n_cnt, s_cnt, v_cnt, c_trunc = decode_net_route_chunk_into_arrays(
                     b"" if is_framed else cpayload,
                     chain.indices[layer_k],
                     seg_f32=seg_f32,
@@ -3685,7 +3789,7 @@ def query_version_net_routes_binary(
                     net_prefix=prefix_clean if target_set is None else None,
                     bbox_um=body.bbox_um,
                     layer_indices=lfilt_k,
-                    include_vias=body.include_vias,
+                    include_vias=body.include_vias and (viewport_via_cap == 0 or via_total < viewport_via_cap),
                     max_nets=rem_nets,
                     max_segments=rem_segs,
                     max_net_names=max(0, max_sample_names - len(sample_names)),
@@ -3704,6 +3808,7 @@ def query_version_net_routes_binary(
                     )
                 net_total += n_cnt
                 seg_total += s_cnt
+                via_total += v_cnt
                 if names_c:
                     sample_names.extend(names_c)
                 if c_trunc:
@@ -3714,10 +3819,10 @@ def query_version_net_routes_binary(
 
     # Compute exact data bbox only for Net Search / Fit-to-Nets mode (Rust already computed it in batch mode)
     data_bbox: list[float] | None = None
-    if want_data_bbox and seg_f32:
+    if want_data_bbox and (seg_total > 0 or seg_f32):
         if use_rs_batch and rs_min_x <= rs_max_x:
             data_bbox = [round(rs_min_x, 3), round(rs_min_y, 3), round(rs_max_x, 3), round(rs_max_y, 3)]
-        else:
+        elif seg_f32:
             min_x = min_y = 1e30
             max_x = max_y = -1e30
             for i in range(0, len(seg_f32), 6):
@@ -3740,27 +3845,50 @@ def query_version_net_routes_binary(
                     max_y = y1
             data_bbox = [round(min_x, 3), round(min_y, 3), round(max_x, 3), round(max_y, 3)]
 
-    payload = pack_net_route_render_binary(
-        seg_f32=seg_f32,
-        via_f32=via_f32,
+    meta_dict = {
+        "mode": "routes",
+        "fp_version_id": str(fp_version_id),
+        "fp_ver": index.fp_ver,
+        "pack_id": index.pack_id,
+        "chunk_order": index.chunk_order,
+        "metal_layers": chain.unified_metal_layers,
+        "layer_default_widths_um": chain.unified_default_widths_um,
+        "cache_hits": cache_hits,
+        "overlay_depth": len(chain.indices) - 1,
+        "data_bbox_um": data_bbox,
+        "sample_nets": sample_names,
+    }
+    payload = _pack_net_route_binary_fast(
+        rs_mod=rs_mod,
+        rs_seg_chunks=rs_seg_chunks if use_rs_batch else None,
+        rs_via_chunks=rs_via_chunks if use_rs_batch else None,
+        seg_f32=None if use_rs_batch else seg_f32,
+        via_f32=None if use_rs_batch else via_f32,
         net_count=net_total,
         chunks_read=chunks_read,
         chunks_total=chain.total_chunks,
         truncated=truncated,
-        meta={
-            "mode": "routes",
-            "fp_version_id": str(fp_version_id),
-            "fp_ver": index.fp_ver,
-            "pack_id": index.pack_id,
-            "chunk_order": index.chunk_order,
-            "metal_layers": chain.unified_metal_layers,
-            "layer_default_widths_um": chain.unified_default_widths_um,
-            "cache_hits": cache_hits,
-            "overlay_depth": len(chain.indices) - 1,
-            "data_bbox_um": data_bbox,
-            "sample_nets": sample_names,
-        },
+        is_diff_mode=False,
+        meta=meta_dict,
     )
+
+    if accept_gzip:
+        enc_bytes, is_gz = _compress_net_route_gzip(payload)
+        if resp_cache_key is not None and len(enc_bytes) <= _NET_ROUTE_RESP_CACHE_MAX_BYTES // 3:
+            with _net_route_gz_resp_cache_lock:
+                prev_gz = _net_route_gz_resp_cache.pop(resp_cache_key, None)
+                if prev_gz is not None:
+                    _net_route_gz_resp_cache_bytes -= len(prev_gz[0])
+                _net_route_gz_resp_cache[resp_cache_key] = (enc_bytes, is_gz)
+                _net_route_gz_resp_cache_bytes += len(enc_bytes)
+                while (
+                    len(_net_route_gz_resp_cache) > _NET_ROUTE_RESP_CACHE_MAX_ITEMS * 3
+                    or _net_route_gz_resp_cache_bytes > _NET_ROUTE_RESP_CACHE_MAX_BYTES
+                ):
+                    _, evicted_gz = _net_route_gz_resp_cache.popitem(last=False)
+                    _net_route_gz_resp_cache_bytes -= len(evicted_gz[0])
+        return enc_bytes, is_gz
+
     if resp_cache_key is not None and len(payload) <= _NET_ROUTE_RESP_CACHE_MAX_BYTES // 3:
         with _net_route_resp_cache_lock:
             prev = _net_route_resp_cache.pop(resp_cache_key, None)
@@ -3774,7 +3902,28 @@ def query_version_net_routes_binary(
             ):
                 _, evicted = _net_route_resp_cache.popitem(last=False)
                 _net_route_resp_cache_bytes -= len(evicted)
+    return payload, False
+
+
+def query_version_net_routes_binary(
+    service: Any,
+    fp_version_id: UUID,
+    body: QueryNetRoutesBinaryInput,
+) -> bytes:
+    """Zero-copy `DAFPNRB1` binary SoA endpoint for 60fps WebGL2 rendering (uses spatial pruning + LRU caches)."""
+    payload, _ = _query_version_net_routes_binary_impl(service, fp_version_id, body, accept_gzip=False)
     return payload
+
+
+def query_version_net_routes_binary_encoded(
+    service: Any,
+    fp_version_id: UUID,
+    body: QueryNetRoutesBinaryInput,
+    *,
+    accept_gzip: bool,
+) -> tuple[bytes, bool]:
+    """HTTP transport helper returning `(payload_bytes, is_gzipped)` backed by pre-compressed viewport LRU cache."""
+    return _query_version_net_routes_binary_impl(service, fp_version_id, body, accept_gzip=accept_gzip)
 
 
 def _combine_chain_tomb_range(
@@ -4422,32 +4571,22 @@ def diff_version_net_routes_binary(
                 False,
                 0,
             )
-            seg_f32_rs = array("f")
-            via_f32_rs = array("f")
             seg_b = rs_res["seg_f32_bytes"]
-            if seg_b:
-                if sys.byteorder != "little":
-                    seg_f32_rs.frombytes(seg_b)
-                    seg_f32_rs.byteswap()
-                else:
-                    seg_f32_rs.frombytes(seg_b)
             via_b = rs_res["via_f32_bytes"]
-            if via_b:
-                if sys.byteorder != "little":
-                    via_f32_rs.frombytes(via_b)
-                    via_f32_rs.byteswap()
-                else:
-                    via_f32_rs.frombytes(via_b)
             a_c = int(rs_res["added_nets"])
             r_c = int(rs_res["removed_nets"])
             m_c = int(rs_res["modified_nets"])
-            return pack_net_route_render_binary(
-                seg_f32=seg_f32_rs,
-                via_f32=via_f32_rs,
+            return _pack_net_route_binary_fast(
+                rs_mod=rs_mod,
+                rs_seg_chunks=[seg_b] if seg_b else [],
+                rs_via_chunks=[via_b] if via_b else [],
+                seg_f32=None,
+                via_f32=None,
                 net_count=a_c + r_c + m_c,
                 chunks_read=chunks_read_diff,
                 chunks_total=chunks_total_b,
                 truncated=bool(rs_res["truncated"]),
+                is_diff_mode=True,
                 meta={
                     "mode": "diff",
                     "base_fp_ver": idx_a.fp_ver,

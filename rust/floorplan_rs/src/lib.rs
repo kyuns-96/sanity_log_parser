@@ -27,6 +27,7 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<net_overlay::RsOverlayDiffPlan>()?;
     m.add_function(wrap_pyfunction!(net_overlay::decode_net_route_chunk_into_arrays_rs, m)?)?;
     m.add_function(wrap_pyfunction!(net_query::decode_net_route_chunks_batch_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(net_query::pack_net_route_render_binary_rs, m)?)?;
     m.add_function(wrap_pyfunction!(net_query::hit_test_net_route_chunks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(net_query::summarize_net_route_chunks_rs, m)?)?;
     m.add_function(wrap_pyfunction!(net_query::diff_net_route_chunks_rs, m)?)?;

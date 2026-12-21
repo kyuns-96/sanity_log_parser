@@ -205,6 +205,13 @@ export function useFloorplanGlLifecycle({
   // Recover cleanly from OS / GPU driver resets (D3D11 TDR, overnight sleep/wake, RDP/VDI reconnect),
   // including overlay canvases (pin / cts / netRoute) mounted conditionally on demand.
   const attachedCanvasesRef = useRef<Set<HTMLCanvasElement>>(new Set())
+  const prevCanvasTupleRef = useRef<[
+    HTMLCanvasElement | null,
+    HTMLCanvasElement | null,
+    HTMLCanvasElement | null,
+    HTMLCanvasElement | null,
+    HTMLCanvasElement | null,
+  ]>([null, null, null, null, null])
   const contextHandlersRef = useRef<{
     onContextLost: (event: Event) => void
     onContextRestored: (event: Event) => void
@@ -259,13 +266,13 @@ export function useFloorplanGlLifecycle({
 
     contextHandlersRef.current = { onContextLost, onContextRestored }
     const attached = attachedCanvasesRef.current
-    const current = [
-      cellGlCanvasRef.current,
-      cellPaintCanvasRef?.current ?? null,
-      pinGlCanvasRef.current,
-      ctsGlCanvasRef.current,
-      netRouteGlCanvasRef.current,
-    ].filter((c): c is HTMLCanvasElement => c !== null)
+    const c0 = cellGlCanvasRef.current
+    const c1 = cellPaintCanvasRef?.current ?? null
+    const c2 = pinGlCanvasRef.current
+    const c3 = ctsGlCanvasRef.current
+    const c4 = netRouteGlCanvasRef.current
+    prevCanvasTupleRef.current = [c0, c1, c2, c3, c4]
+    const current = [c0, c1, c2, c3, c4].filter((c): c is HTMLCanvasElement => c !== null)
     for (const c of current) {
       c.addEventListener('webglcontextlost', onContextLost)
       c.addEventListener('webglcontextrestored', onContextRestored)
@@ -279,19 +286,29 @@ export function useFloorplanGlLifecycle({
         c.removeEventListener('webglcontextrestored', onContextRestored)
       }
       attached.clear()
+      prevCanvasTupleRef.current = [null, null, null, null, null]
       contextHandlersRef.current = null
     }
   }, [glHibernated, glCanvasEpoch, hasCellPack, isOffscreenCapture, enterHibernation, runDisposeSafely, cellGlCanvasRef, cellPaintCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef])
 
   // Keep context-loss listeners synced when conditional overlay canvases mount or unmount.
+  // Fast 5-pointer equality guard avoids any Set/Array allocation during 60-120Hz pan/zoom frames.
   useEffect(() => {
     const handlers = contextHandlersRef.current
     if (!handlers || glHibernated) return
+    const c0 = cellGlCanvasRef.current
+    const c1 = cellPaintCanvasRef?.current ?? null
+    const c2 = pinGlCanvasRef.current
+    const c3 = ctsGlCanvasRef.current
+    const c4 = netRouteGlCanvasRef.current
+    const prev = prevCanvasTupleRef.current
+    if (prev[0] === c0 && prev[1] === c1 && prev[2] === c2 && prev[3] === c3 && prev[4] === c4) {
+      return
+    }
+    prevCanvasTupleRef.current = [c0, c1, c2, c3, c4]
     const attached = attachedCanvasesRef.current
     const currentSet = new Set<HTMLCanvasElement>()
-    const refs = [cellGlCanvasRef, cellPaintCanvasRef, pinGlCanvasRef, ctsGlCanvasRef, netRouteGlCanvasRef]
-    for (const ref of refs) {
-      const c = ref?.current
+    for (const c of prevCanvasTupleRef.current) {
       if (!c) continue
       currentSet.add(c)
       if (!attached.has(c)) {

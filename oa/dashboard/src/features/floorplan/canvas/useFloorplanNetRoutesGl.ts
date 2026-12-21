@@ -12,6 +12,16 @@ import { PinOverlayRenderer } from '../pinGl'
 import type { MatchedNetPin, MatchedNetPinsSummary, PinPackStore } from '../pinPack'
 import type { CellKindFilter, CellNamePackStore } from '../cellNamePack'
 
+export interface NetRouteClientCacheEntry {
+  box: [number, number, number, number]
+  viewBox: [number, number, number, number]
+  includeVias: boolean
+  buf: NetRouteRenderBuffer
+}
+
+const NET_ROUTE_CLIENT_CACHE_MAX_ENTRIES = 16
+const NET_ROUTE_CLIENT_CACHE_MAX_BYTES = 96 * 1024 * 1024
+
 export interface UseFloorplanNetRoutesGlParams {
   glHibernated: boolean
   glCanvasEpoch: number
@@ -28,7 +38,7 @@ export interface UseFloorplanNetRoutesGlParams {
   pinRendererRef: import("react").RefObject<PinOverlayRenderer | null>
   netRouteFetchedBoxRef: import("react").RefObject<[number, number, number, number] | null>
   netRouteFetchedViasRef: import("react").RefObject<boolean>
-  netRouteClientCacheRef: import("react").RefObject<{ box: [number, number, number, number]; includeVias: boolean; buf: NetRouteRenderBuffer; }[]>
+  netRouteClientCacheRef: import("react").RefObject<NetRouteClientCacheEntry[]>
   setNetRouteBuffer: import("react").Dispatch<import("react").SetStateAction<NetRouteRenderBuffer | null>>
   setNetRouteError: import("react").Dispatch<import("react").SetStateAction<string | null>>
   setNetRouteForceViewport: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -72,6 +82,8 @@ export interface UseFloorplanNetRoutesGlParams {
   pinPackRev: number
   setFocusedMatchedPinId: import("react").Dispatch<import("react").SetStateAction<string | null>>
   cellKindFilter: CellKindFilter
+  cameraMovingUntilRef: import("react").RefObject<number>
+  isOffscreenCapture: boolean
 }
 
 export function useFloorplanNetRoutesGl({
@@ -134,6 +146,8 @@ export function useFloorplanNetRoutesGl({
   pinPackRev,
   setFocusedMatchedPinId,
   cellKindFilter,
+  cameraMovingUntilRef,
+  isOffscreenCapture,
 }: UseFloorplanNetRoutesGlParams) {
   const netRouteLodMaxWidthUm = Math.min(360, Math.max(120, dw * 0.35))
   const netRouteLodExitWidthUm = netRouteLodMaxWidthUm * 1.15
@@ -182,9 +196,26 @@ export function useFloorplanNetRoutesGl({
   }, [netRouteEnabled, netRouteMode, netRouteForceViewport, vbW, netRouteLodMaxWidthUm, setNetRouteForceViewport])
 
   const netRouteTelemetryTimerRef = useRef<number | null>(null)
+  const netRouteSettleTimerRef = useRef<number | null>(null)
   const pinMatchTimerRef = useRef<number | null>(null)
-  const prevPinMatchBufRef = useRef<NetRouteRenderBuffer | null>(null)
-  const [settledPinMatchBox, setSettledPinMatchBox] = useState<[number, number, number, number] | null>(null)
+  const pinMatchIdleIdRef = useRef<number | null>(null)
+  const pinMatchRevSeqRef = useRef(0)
+  const [settledPinMatch, setSettledPinMatch] = useState<{
+    box: [number, number, number, number]
+    rev: number
+  } | null>(null)
+
+  const cancelPendingPinMatch = useCallback(() => {
+    if (pinMatchTimerRef.current !== null) {
+      window.clearTimeout(pinMatchTimerRef.current)
+      pinMatchTimerRef.current = null
+    }
+    if (pinMatchIdleIdRef.current !== null) {
+      const cancelIdle = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback
+      if (typeof cancelIdle === 'function') cancelIdle(pinMatchIdleIdRef.current)
+      pinMatchIdleIdRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -192,10 +223,11 @@ export function useFloorplanNetRoutesGl({
         window.clearTimeout(netRouteTelemetryTimerRef.current)
         netRouteTelemetryTimerRef.current = null
       }
-      if (pinMatchTimerRef.current !== null) {
-        window.clearTimeout(pinMatchTimerRef.current)
-        pinMatchTimerRef.current = null
+      if (netRouteSettleTimerRef.current !== null) {
+        window.clearTimeout(netRouteSettleTimerRef.current)
+        netRouteSettleTimerRef.current = null
       }
+      cancelPendingPinMatch()
       netRouteAbortRef.current?.abort()
       netRouteRendererRef.current?.dispose()
       netRouteRendererRef.current = null
@@ -206,7 +238,7 @@ export function useFloorplanNetRoutesGl({
       pinRendererRef.current?.dispose()
       pinRendererRef.current = null
     }
-  }, [])
+  }, [cancelPendingPinMatch])
 
   useEffect(() => {
     netRouteAbortRef.current?.abort()
@@ -336,16 +368,21 @@ export function useFloorplanNetRoutesGl({
         const prevCy = (prevView[1] + prevView[3]) * 0.5
         const curCx = (cadX0 + cadX1) * 0.5
         const curCy = (cadY0 + cadY1) * 0.5
-        const smallPan = Math.abs(curCx - prevCx) <= prevW * 0.15 && Math.abs(curCy - prevCy) <= prevH * 0.15
-        const smallZoom = vbW >= prevW * 0.8 && vbW <= prevW * 1.2
+        const smallPan = Math.abs(curCx - prevCx) <= prevW * 0.18 && Math.abs(curCy - prevCy) <= prevH * 0.18
+        const smallZoom = vbW >= prevW * 0.65 && vbW <= prevW * 1.45
         if (smallPan && smallZoom) {
           return
         }
       }
     }
 
-    // Client-side LRU cache hit for instant 0ms pan-back / zoom-in (complete, non-truncated buffers only)
+    // Client-side LRU cache hit for instant 0ms pan-back / zoom-in-out:
+    // 1) Prefer complete (non-truncated) entries whose fetched box fully contains the viewport.
+    // 2) Fall back to truncated (cap-hit) entries whose viewBox matches closely (prevents thrashing on 2.5M-cell dies).
     const cache = netRouteClientCacheRef.current
+    const curCx = (cadX0 + cadX1) * 0.5
+    const curCy = (cadY0 + cadY1) * 0.5
+    let hitIdx = -1
     for (let i = 0; i < cache.length; i++) {
       const entry = cache[i]
       if (entry.buf.truncated) continue
@@ -354,21 +391,50 @@ export function useFloorplanNetRoutesGl({
         (!wantViewportVias || entry.includeVias)
         && cadX0 >= eb[0] && cadX1 <= eb[2] && cadY0 >= eb[1] && cadY1 <= eb[3]
       ) {
-        netRouteAbortRef.current?.abort()
-        if (i > 0) {
-          cache.splice(i, 1)
-          cache.unshift(entry)
-        }
-        netRouteFetchedBoxRef.current = entry.box
-        netRouteFetchedViewRef.current = [cadX0, cadY0, cadX1, cadY1]
-        netRouteFetchedTruncatedRef.current = false
-        netRouteFetchedViasRef.current = entry.includeVias
-        setNetRouteBuffer(entry.buf)
-        setNetRouteLoading(false)
-        setNetRouteError(null)
-        return
+        hitIdx = i
+        break
       }
     }
+    if (hitIdx < 0) {
+      for (let i = 0; i < cache.length; i++) {
+        const entry = cache[i]
+        if (!entry.buf.truncated) continue
+        if (wantViewportVias && !entry.includeVias) continue
+        const ev = entry.viewBox
+        const evW = Math.max(1e-4, ev[2] - ev[0])
+        const evH = Math.max(1e-4, ev[3] - ev[1])
+        const evCx = (ev[0] + ev[2]) * 0.5
+        const evCy = (ev[1] + ev[3]) * 0.5
+        if (
+          Math.abs(curCx - evCx) <= evW * 0.18
+          && Math.abs(curCy - evCy) <= evH * 0.18
+          && vbW >= evW * 0.65
+          && vbW <= evW * 1.45
+        ) {
+          hitIdx = i
+          break
+        }
+      }
+    }
+    if (hitIdx >= 0) {
+      const entry = cache[hitIdx]
+      netRouteAbortRef.current?.abort()
+      if (hitIdx > 0) {
+        cache.splice(hitIdx, 1)
+        cache.unshift(entry)
+      }
+      netRouteFetchedBoxRef.current = entry.box
+      netRouteFetchedViewRef.current = entry.buf.truncated ? entry.viewBox : [cadX0, cadY0, cadX1, cadY1]
+      netRouteFetchedTruncatedRef.current = entry.buf.truncated
+      netRouteFetchedViasRef.current = entry.includeVias
+      setNetRouteBuffer(entry.buf)
+      setNetRouteLoading(false)
+      setNetRouteError(null)
+      return
+    }
+
+    const remainMotionMs = isOffscreenCapture ? 0 : Math.max(0, cameraMovingUntilRef.current - performance.now())
+    const fetchDelayMs = isOffscreenCapture ? 0 : Math.max(260, Math.ceil(remainMotionMs) + 60)
 
     const timer = window.setTimeout(() => {
       netRouteAbortRef.current?.abort()
@@ -409,11 +475,17 @@ export function useFloorplanNetRoutesGl({
             netRouteFetchedViewRef.current = viewBox
             netRouteFetchedTruncatedRef.current = buf.truncated
             netRouteFetchedViasRef.current = wantViewportVias
-            if (!buf.truncated) {
-              const lru = netRouteClientCacheRef.current
-              lru.unshift({ box: reqBox, includeVias: wantViewportVias, buf })
-              if (lru.length > 12) lru.length = 12
+            const lru = netRouteClientCacheRef.current
+            lru.unshift({ box: reqBox, viewBox, includeVias: wantViewportVias, buf })
+            let totalBytes = 0
+            let keep = 0
+            for (let i = 0; i < lru.length && i < NET_ROUTE_CLIENT_CACHE_MAX_ENTRIES; i++) {
+              const sz = lru[i].buf.byteLength
+              if (keep > 0 && totalBytes + sz > NET_ROUTE_CLIENT_CACHE_MAX_BYTES) break
+              totalBytes += sz
+              keep++
             }
+            if (lru.length > keep) lru.length = keep
             setNetRouteBuffer(buf)
             setNetRouteLoading(false)
           }
@@ -423,7 +495,7 @@ export function useFloorplanNetRoutesGl({
           setNetRouteError(err instanceof Error ? err.message : '배선 로드 실패')
           setNetRouteLoading(false)
         })
-    }, 220)
+    }, fetchDelayMs)
     return () => window.clearTimeout(timer)
   }, [
     netRouteEnabled,
@@ -443,6 +515,8 @@ export function useFloorplanNetRoutesGl({
     fpVersionId,
     authRequest,
     scene.die_bbox,
+    cameraMovingUntilRef,
+    isOffscreenCapture,
   ])
 
   // ECO Diff auto loader
@@ -479,6 +553,10 @@ export function useFloorplanNetRoutesGl({
 
   // Pure GPU draw on every camera/uniform change (zero VBO rebuild during pan/zoom)
   useLayoutEffect(() => {
+    if (netRouteSettleTimerRef.current !== null) {
+      window.clearTimeout(netRouteSettleTimerRef.current)
+      netRouteSettleTimerRef.current = null
+    }
     if (glHibernated) return
     if (!netRouteEnabled || !netRoutePackSummary) {
       netRouteRendererRef.current?.dispose()
@@ -494,6 +572,9 @@ export function useFloorplanNetRoutesGl({
     if (!netRouteRendererRef.current) {
       netRouteRendererRef.current = new NetRouteOverlayRenderer(canvas)
     }
+    const now = performance.now()
+    const motionRemainingMs = isOffscreenCapture ? 0 : (cameraMovingUntilRef.current - now)
+    const interactive = motionRemainingMs > 0
     netRouteRendererRef.current.render(netRouteBuffer, {
       width: stageSize.w,
       height: stageSize.h,
@@ -507,12 +588,18 @@ export function useFloorplanNetRoutesGl({
       showDiffContext: netRouteShowDiffContext,
       colorMode: netRouteMode === 'diff' ? 'diff' : 'metal',
       darkMode: isDarkTheme,
+      interactive,
     })
-    const now = performance.now()
-    if (now - netRouteTelemetryTsRef.current >= 400 && netRouteTelemetryTimerRef.current === null) {
+    if (interactive) {
+      const settleDelayMs = Math.max(36, Math.min(320, Math.ceil(motionRemainingMs) + 20))
+      netRouteSettleTimerRef.current = window.setTimeout(() => {
+        netRouteSettleTimerRef.current = null
+        netRouteRendererRef.current?.redrawSettled()
+      }, settleDelayMs)
+    } else if (now - netRouteTelemetryTsRef.current >= 400 && netRouteTelemetryTimerRef.current === null) {
       netRouteTelemetryTsRef.current = now
       const ms = Number(netRouteRendererRef.current.lastDrawMs.toFixed(2))
-      // Defer state update out of useLayoutEffect to avoid triggering synchronous double React commits during pan/zoom
+      // Defer state update out of useLayoutEffect and avoid React commits during active pan/zoom
       netRouteTelemetryTimerRef.current = window.setTimeout(() => {
         netRouteTelemetryTimerRef.current = null
         setNetRouteGpuDrawMs(prev => (prev === ms ? prev : ms))
@@ -536,61 +623,94 @@ export function useFloorplanNetRoutesGl({
     isDarkTheme,
     glHibernated,
     glCanvasEpoch,
+    cameraMovingUntilRef,
+    isOffscreenCapture,
   ])
 
-  // Settle viewport bbox before running CPU Net↔Pin spatial matching so 60-120fps pan/zoom never starves the GPU
+  // Settle viewport bbox & pack revisions before running CPU Net↔Pin spatial matching so active zoom/pan
+  // and background chunk decodes never stall the main thread or starve WebGL frames.
   useEffect(() => {
-    if (pinMatchTimerRef.current !== null) {
-      window.clearTimeout(pinMatchTimerRef.current)
-      pinMatchTimerRef.current = null
-    }
+    cancelPendingPinMatch()
     if (!netRouteEnabled || !netRouteBuffer || !pinPackStore) {
-      prevPinMatchBufRef.current = null
-      setSettledPinMatchBox(prev => (prev === null ? prev : null))
+      setSettledPinMatch(prev => (prev === null ? prev : null))
       return
     }
     const nextBox: [number, number, number, number] = [vbX, -(vbY + vbH), vbX + vbW, -vbY]
-    const bufferChanged = prevPinMatchBufRef.current !== netRouteBuffer
-    prevPinMatchBufRef.current = netRouteBuffer
-    if (bufferChanged) {
-      // Fresh route payload already arrived after user settle or explicit Search/Diff action
-      setSettledPinMatchBox(nextBox)
+    const commitMatch = () => {
+      pinMatchRevSeqRef.current += 1
+      const rev = pinMatchRevSeqRef.current
+      setSettledPinMatch({ box: nextBox, rev })
+    }
+    if (isOffscreenCapture) {
+      commitMatch()
       return
     }
-    pinMatchTimerRef.current = window.setTimeout(() => {
-      pinMatchTimerRef.current = null
-      setSettledPinMatchBox(nextBox)
-    }, 180)
-    return () => {
-      if (pinMatchTimerRef.current !== null) {
-        window.clearTimeout(pinMatchTimerRef.current)
+    const scheduleAfterMotion = () => {
+      const remainMs = Math.max(0, cameraMovingUntilRef.current - performance.now())
+      const delayMs = Math.max(260, Math.ceil(remainMs) + 80)
+      pinMatchTimerRef.current = window.setTimeout(() => {
         pinMatchTimerRef.current = null
-      }
+        if (performance.now() < cameraMovingUntilRef.current) {
+          scheduleAfterMotion()
+          return
+        }
+        const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback
+        if (typeof ric === 'function') {
+          pinMatchIdleIdRef.current = ric(() => {
+            pinMatchIdleIdRef.current = null
+            commitMatch()
+          }, { timeout: 140 })
+        } else {
+          commitMatch()
+        }
+      }, delayMs)
     }
-  }, [netRouteEnabled, netRouteBuffer, pinPackStore, vbX, vbY, vbW, vbH])
+    scheduleAfterMotion()
+    return cancelPendingPinMatch
+  }, [
+    netRouteEnabled,
+    netRouteBuffer,
+    pinPackStore,
+    vbX,
+    vbY,
+    vbW,
+    vbH,
+    cellPackRev,
+    pinPackRev,
+    cameraMovingUntilRef,
+    isOffscreenCapture,
+    cancelPendingPinMatch,
+  ])
 
-  // ── DAFPPIN1 Net↔Pin spatial matching (runs once camera settles, zero main-thread cost while panning/zooming) ──
+  // ── DAFPPIN1 Net↔Pin spatial matching (runs once camera settles & idle, zero cost during zoom/pan) ──
   const matchedNetPinsSummary = useMemo<MatchedNetPinsSummary | null>(() => {
-    if (!netRouteEnabled || !netRouteBuffer || !pinPackStore || !settledPinMatchBox) return null
+    if (!netRouteEnabled || !netRouteBuffer || !pinPackStore || !settledPinMatch) return null
     const raw = pinPackStore.matchNetRoutesToPins(
       netRouteBuffer,
       cellPackStore,
       sandbox.effectiveMacros,
-      settledPinMatchBox,
+      settledPinMatch.box,
       { layerMask: netRouteLayerMask },
     )
-    if (!cellNamePackStore || raw.items.length === 0) return raw
+    if (!cellNamePackStore || cellNamePackStore.cachedBlockCount === 0 || raw.items.length === 0) return raw
     const [ndx0, ndy0, ndx1, ndy1] = cellNamePackStore.index.die_bbox_um
     const matchTol = Math.max(0.35, (Math.hypot(ndx1 - ndx0, ndy1 - ndy0) / 65535) * 4)
-    const enrichedItems = raw.items.map(item => {
-      if (item.kind !== 'cell' || !item.cellHit) return item
+    // Overlay panel renders at most 48 items; enrich only the visible top slice to avoid O(240*blocks) stalls
+    const enrichLim = Math.min(raw.items.length, 48)
+    let anyEnriched = false
+    const enrichedItems = raw.items.slice()
+    for (let i = 0; i < enrichLim; i++) {
+      const item = raw.items[i]
+      if (item.kind !== 'cell' || !item.cellHit) continue
       const cached = cellNamePackStore.findNearestCachedCellAt(item.cellHit.llx, item.cellHit.lly, matchTol, {
         preferredPrefixes: [item.cellHit.nodePath],
       })
-      return cached.entry ? { ...item, instLabel: cached.entry.fullPath } : item
-    })
-    return { ...raw, items: enrichedItems }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- cellPackRev/pinPackRev refresh matching as chunks decode
+      if (cached.entry) {
+        enrichedItems[i] = { ...item, instLabel: cached.entry.fullPath }
+        anyEnriched = true
+      }
+    }
+    return anyEnriched ? { ...raw, items: enrichedItems } : raw
   }, [
     netRouteEnabled,
     netRouteBuffer,
@@ -598,10 +718,8 @@ export function useFloorplanNetRoutesGl({
     cellPackStore,
     cellNamePackStore,
     sandbox.effectiveMacros,
-    settledPinMatchBox,
+    settledPinMatch,
     netRouteLayerMask,
-    cellPackRev,
-    pinPackRev,
   ])
 
   const focusMatchedPin = useCallback((mp: MatchedNetPin) => {

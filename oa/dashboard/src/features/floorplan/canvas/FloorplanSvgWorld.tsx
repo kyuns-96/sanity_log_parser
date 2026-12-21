@@ -44,6 +44,10 @@ interface PrecomputedMacroSvg {
   labX1: number
   labY1: number
   shortName: string
+  visMinX: number
+  visMinY: number
+  visMaxX: number
+  visMaxY: number
 }
 
 interface HardMacrosSvgHandlers {
@@ -641,9 +645,58 @@ export function FloorplanSvgWorld({
         labX1,
         labY1,
         shortName,
+        visMinX: m.llx - hl,
+        visMinY: m.lly - hb,
+        visMaxX: m.llx + ow + hr,
+        visMaxY: m.lly + oh + ht,
       }
     })
   }, [sandbox.effectiveMacros])
+
+  // Overscanned viewport macro culling for large designs (>64 macros):
+  // - Panning inside the 2.3x overscan box preserves the exact array reference (0 HardMacrosSvgLayer re-renders).
+  // - Zooming in on a 7500x10000um die reconciles only the ~10-40 visible macros instead of 1,000+ off-screen nodes.
+  const macroCullCacheRef = useRef<{
+    src: PrecomputedMacroSvg[]
+    box: [number, number, number, number]
+    list: PrecomputedMacroSvg[]
+  } | null>(null)
+  const visiblePrecomputedMacros = useMemo<PrecomputedMacroSvg[]>(() => {
+    if (isOffscreenCapture || precomputedMacros.length <= 64) {
+      macroCullCacheRef.current = null
+      return precomputedMacros
+    }
+    const cadX0 = vbX
+    const cadX1 = vbX + vbW
+    const cadY0 = -(vbY + vbH)
+    const cadY1 = -vbY
+    const prev = macroCullCacheRef.current
+    if (prev && prev.src === precomputedMacros) {
+      const [bx0, by0, bx1, by1] = prev.box
+      const bw = bx1 - bx0
+      const bh = by1 - by0
+      if (
+        cadX0 >= bx0 && cadX1 <= bx1 && cadY0 >= by0 && cadY1 <= by1
+        && (prev.list.length <= 48 || (bw <= vbW * 3.8 && bh <= vbH * 3.8))
+      ) {
+        return prev.list
+      }
+    }
+    const padX = vbW * 0.65
+    const padY = vbH * 0.65
+    const nx0 = cadX0 - padX
+    const ny0 = cadY0 - padY
+    const nx1 = cadX1 + padX
+    const ny1 = cadY1 + padY
+    const filtered: PrecomputedMacroSvg[] = []
+    for (let i = 0; i < precomputedMacros.length; i++) {
+      const pm = precomputedMacros[i]
+      if (pm.visMaxX < nx0 || pm.visMinX > nx1 || pm.visMaxY < ny0 || pm.visMinY > ny1) continue
+      filtered.push(pm)
+    }
+    macroCullCacheRef.current = { src: precomputedMacros, box: [nx0, ny0, nx1, ny1], list: filtered }
+    return filtered
+  }, [precomputedMacros, isOffscreenCapture, vbX, vbY, vbW, vbH])
 
   const unplacedTrayBounds = useMemo(() => {
     const unplacedList = sandbox.effectiveMacros.filter(m => m.unplaced)
@@ -1032,9 +1085,9 @@ export function FloorplanSvgWorld({
             )
           })()}
 
-          {/* Hard macros: SRAM / Macro / sub-block (memoized against pan & active zoom bursts for 60-120fps motion) */}
+          {/* Hard macros: SRAM / Macro / sub-block (memoized against pan & active zoom bursts + overscan-culled for 60-120fps WebGL camera motion) */}
           <HardMacrosSvgLayer
-            macros={precomputedMacros}
+            macros={visiblePrecomputedMacros}
             outOfBounds={sandbox.outOfBounds}
             overlapping={sandbox.overlapping}
             uid={uid}

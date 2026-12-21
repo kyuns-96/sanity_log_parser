@@ -542,6 +542,10 @@ export class CellNamePackStore {
   private readonly searchRemote: SearchCellsRemoteFn | null
   private remoteUnavailable = false
   private readonly blockCache = new Map<number, DecodedCellNameBlock>()
+  /** Number of currently decoded cell-name blocks in RAM cache. */
+  public get cachedBlockCount(): number {
+    return this.blockCache.size
+  }
   private readonly blockInflight = new Map<number, Promise<DecodedCellNameBlock>>()
   private cacheBytes = 0
   private readonly preloaded: boolean

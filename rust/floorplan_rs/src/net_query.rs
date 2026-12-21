@@ -206,15 +206,54 @@ impl LayerMeta {
     }
 }
 
+use std::fmt::Write as FmtWrite;
+
+/// Zero-copy Send+Sync byte slice backed by `Py<PyBytes>` kept alive in `ChunkTasksGuard`
+/// across `py.allow_threads(...)`.
+#[derive(Clone, Copy)]
+struct PySlice {
+    ptr: *const u8,
+    len: usize,
+}
+
+unsafe impl Send for PySlice {}
+unsafe impl Sync for PySlice {}
+
+impl PySlice {
+    #[inline]
+    fn from_bytes(b: &[u8]) -> Self {
+        Self {
+            ptr: b.as_ptr(),
+            len: b.len(),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        if self.len == 0 {
+            &[]
+        } else {
+            // SAFETY: Backing `Py<PyBytes>` object is owned on the caller's stack for the
+            // entire lifetime of `py.allow_threads`, and Python `bytes` are immutable.
+            unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+        }
+    }
+}
+
 struct ChunkTask {
     layer_k: usize,
-    chunk_bytes: Vec<u8>,
+    chunk_bytes: PySlice,
     is_framed: bool,
     layer_indices: Option<Vec<u32>>,
-    skip_bitset: Option<Vec<u8>>,
+    skip_bitset: Option<PySlice>,
     skip_bit_offset: usize,
-    only_bitset: Option<Vec<u8>>,
+    only_bitset: Option<PySlice>,
     only_bit_offset: usize,
+}
+
+struct ChunkTasksGuard {
+    _refs: Vec<Py<PyBytes>>,
+    tasks: Vec<ChunkTask>,
 }
 
 fn extract_layer_metas(py_list: &Bound<'_, PyList>) -> PyResult<Vec<LayerMeta>> {
@@ -225,24 +264,35 @@ fn extract_layer_metas(py_list: &Bound<'_, PyList>) -> PyResult<Vec<LayerMeta>> 
     Ok(out)
 }
 
-fn extract_chunk_tasks(py: Python<'_>, py_list: &Bound<'_, PyList>) -> PyResult<Vec<ChunkTask>> {
-    let mut out = Vec::with_capacity(py_list.len());
+fn extract_chunk_tasks(py: Python<'_>, py_list: &Bound<'_, PyList>) -> PyResult<ChunkTasksGuard> {
+    let n = py_list.len();
+    let mut refs: Vec<Py<PyBytes>> = Vec::with_capacity(n * 2);
+    let mut out = Vec::with_capacity(n);
     for item in py_list.iter() {
         let len = item.len()?;
         let layer_k: usize = item.get_item(0)?.extract()?;
         let cb: Py<PyBytes> = item.get_item(1)?.extract()?;
-        let chunk_bytes = cb.as_bytes(py).to_vec();
+        let chunk_bytes = PySlice::from_bytes(cb.as_bytes(py));
+        refs.push(cb);
         let is_framed: bool = item.get_item(2)?.extract()?;
         let layer_indices: Option<Vec<u32>> = item.get_item(3)?.extract()?;
-        let skip_bitset: Option<Vec<u8>> = item
+        let skip_bitset: Option<PySlice> = item
             .get_item(4)?
             .extract::<Option<Py<PyBytes>>>()?
-            .map(|b| b.as_bytes(py).to_vec());
+            .map(|b| {
+                let s = PySlice::from_bytes(b.as_bytes(py));
+                refs.push(b);
+                s
+            });
         let skip_bit_offset: usize = item.get_item(5)?.extract()?;
-        let only_bitset: Option<Vec<u8>> = if len > 6 {
+        let only_bitset: Option<PySlice> = if len > 6 {
             item.get_item(6)?
                 .extract::<Option<Py<PyBytes>>>()?
-                .map(|b| b.as_bytes(py).to_vec())
+                .map(|b| {
+                    let s = PySlice::from_bytes(b.as_bytes(py));
+                    refs.push(b);
+                    s
+                })
         } else {
             None
         };
@@ -262,7 +312,137 @@ fn extract_chunk_tasks(py: Python<'_>, py_list: &Bound<'_, PyList>) -> PyResult<
             only_bit_offset,
         });
     }
+    Ok(ChunkTasksGuard {
+        _refs: refs,
+        tasks: out,
+    })
+}
+
+/// Fast byte-scan varint skipper (avoids zigzag/shift decoding and heap writes for inactive nets).
+#[inline]
+fn skip_varints_fast(buf: &[u8], pos: &mut usize, mut count: usize) -> Result<(), String> {
+    if count == 0 {
+        return Ok(());
+    }
+    let mut i = *pos;
+    let n = buf.len();
+    while count > 0 {
+        if i >= n {
+            return Err("Truncated varint stream in DAFPNET1 chunk.".to_string());
+        }
+        let b = buf[i];
+        i += 1;
+        if b < 0x80 {
+            count -= 1;
+        }
+    }
+    *pos = i;
+    Ok(())
+}
+
+fn read_filtered_svarints(
+    buf: &[u8],
+    pos: &mut usize,
+    counts: &[usize],
+    active_mask: &[u8],
+    active_total: usize,
+) -> Result<Vec<i64>, String> {
+    let mut out = Vec::with_capacity(active_total);
+    let mut skip_run = 0usize;
+    for (&cnt, &act) in counts.iter().zip(active_mask.iter()) {
+        if act == 0 {
+            skip_run += cnt;
+        } else {
+            if skip_run > 0 {
+                skip_varints_fast(buf, pos, skip_run)?;
+                skip_run = 0;
+            }
+            for _ in 0..cnt {
+                out.push(read_svarint(buf, pos)?);
+            }
+        }
+    }
+    if skip_run > 0 {
+        skip_varints_fast(buf, pos, skip_run)?;
+    }
     Ok(out)
+}
+
+fn read_filtered_uvarints_i64(
+    buf: &[u8],
+    pos: &mut usize,
+    counts: &[usize],
+    active_mask: &[u8],
+    active_total: usize,
+) -> Result<Vec<i64>, String> {
+    let mut out = Vec::with_capacity(active_total);
+    let mut skip_run = 0usize;
+    for (&cnt, &act) in counts.iter().zip(active_mask.iter()) {
+        if act == 0 {
+            skip_run += cnt;
+        } else {
+            if skip_run > 0 {
+                skip_varints_fast(buf, pos, skip_run)?;
+                skip_run = 0;
+            }
+            for _ in 0..cnt {
+                out.push(read_uvarint(buf, pos)? as i64);
+            }
+        }
+    }
+    if skip_run > 0 {
+        skip_varints_fast(buf, pos, skip_run)?;
+    }
+    Ok(out)
+}
+
+#[inline]
+fn orient_code_pair_small(
+    fl: u32,
+    tl: u32,
+    vx: i64,
+    vy: i64,
+    net_h_segs: &[(u32, i64, i64, i64)],
+    net_v_segs: &[(u32, i64, i64, i64)],
+) -> u8 {
+    let mut fl_h = false;
+    let mut fl_v = false;
+    let mut tl_h = false;
+    let mut tl_v = false;
+    for &(g, y, x0, x1) in net_h_segs {
+        if y == vy && x0 <= vx && vx <= x1 {
+            if g == fl {
+                fl_h = true;
+            } else if g == tl {
+                tl_h = true;
+            }
+        }
+    }
+    for &(g, x, y0, y1) in net_v_segs {
+        if x == vx && y0 <= vy && vy <= y1 {
+            if g == fl {
+                fl_v = true;
+            } else if g == tl {
+                tl_v = true;
+            }
+        }
+    }
+    if fl_h && !fl_v {
+        if tl_v && !tl_h {
+            return 2;
+        }
+        if tl_h && !tl_v {
+            return 1;
+        }
+    } else if fl_v && !fl_h {
+        if tl_h && !tl_v {
+            return 4;
+        }
+        if tl_v && !tl_h {
+            return 3;
+        }
+    }
+    0
 }
 
 // ── Shared Decoded Net Representation for Hit-Test / Summary / Diff ──────────
@@ -323,16 +503,18 @@ fn decode_chunk_soa(
     include_vias: bool,
     max_nets: usize,
     max_segments: usize,
+    max_vias: usize,
     max_net_names: usize,
     tag_override: Option<u32>,
     compute_bbox: bool,
 ) -> Result<SoaChunkOut, String> {
     let owned_raw: Vec<u8>;
+    let task_bytes = task.chunk_bytes.as_slice();
     let mv: &[u8] = if task.is_framed {
-        owned_raw = unpack_net_route_frame_raw(&task.chunk_bytes, NET_ROUTE_ARTIFACT_TYPE_CHUNK)?;
+        owned_raw = unpack_net_route_frame_raw(task_bytes, NET_ROUTE_ARTIFACT_TYPE_CHUNK)?;
         &owned_raw
     } else {
-        &task.chunk_bytes
+        task_bytes
     };
 
     let empty = || SoaChunkOut {
@@ -369,8 +551,8 @@ fn decode_chunk_soa(
         return Ok(empty());
     }
 
-    let skip_bs = task.skip_bitset.as_deref();
-    let only_bs = task.only_bitset.as_deref();
+    let skip_bs = task.skip_bitset.as_ref().map(|s| s.as_slice());
+    let only_bs = task.only_bitset.as_ref().map(|s| s.as_slice());
     if skip_bs.is_some() || only_bs.is_some() {
         let mut any_alive = false;
         for ni in 0..net_count {
@@ -530,7 +712,7 @@ fn decode_chunk_soa(
     };
 
     let mut active_mask: Vec<u8> = vec![0u8; net_count];
-    let mut any_active = false;
+    let mut active_net_count = 0usize;
     if has_bbox && ver >= 4 {
         let mut ax = 0i64;
         let mut ay = 0i64;
@@ -549,7 +731,7 @@ fn decode_chunk_soa(
             }
             if ax <= q_bx1 && ay <= q_by1 && ax + net_bw[ni] >= q_bx0 && ay + net_bh[ni] >= q_by0 {
                 active_mask[ni] = 1;
-                any_active = true;
+                active_net_count += 1;
             }
         }
     } else {
@@ -565,10 +747,10 @@ fn decode_chunk_soa(
                 }
             }
             active_mask[ni] = 1;
-            any_active = true;
+            active_net_count += 1;
         }
     }
-    if !any_active {
+    if active_net_count == 0 {
         return Ok(empty());
     }
 
@@ -612,66 +794,114 @@ fn decode_chunk_soa(
         vec![0usize; net_count]
     };
 
-    // Stream 4: H-segments
+    let mut active_h_total = 0usize;
+    let mut active_v_total = 0usize;
+    let mut active_d_total = 0usize;
+    let sparse_filter = active_net_count < net_count;
+    if sparse_filter {
+        for ni in 0..net_count {
+            if active_mask[ni] != 0 {
+                active_h_total += h_counts[ni];
+                active_v_total += v_counts[ni];
+                active_d_total += d_counts[ni];
+            }
+        }
+    } else {
+        active_h_total = h_cnt;
+        active_v_total = v_cnt;
+        active_d_total = d_cnt;
+    }
+
+    // Stream 4: H-segments (fast-skip inactive nets when sparse)
     if pos + h_cnt > mv.len() {
         return Err("Truncated H layers in DAFPNET1 chunk.".to_string());
     }
     let h_layers = &mv[pos..pos + h_cnt];
     pos += h_cnt;
-    let mut h_yd = Vec::with_capacity(h_cnt);
-    for _ in 0..h_cnt {
-        h_yd.push(read_svarint(mv, &mut pos)?);
-    }
-    let mut h_xd = Vec::with_capacity(h_cnt);
-    for _ in 0..h_cnt {
-        h_xd.push(read_svarint(mv, &mut pos)?);
-    }
-    let mut h_ln = Vec::with_capacity(h_cnt);
-    for _ in 0..h_cnt {
-        h_ln.push(read_uvarint(mv, &mut pos)? as i64);
-    }
+    let (h_yd, h_xd, h_ln) = if sparse_filter {
+        (
+            read_filtered_svarints(mv, &mut pos, &h_counts, &active_mask, active_h_total)?,
+            read_filtered_svarints(mv, &mut pos, &h_counts, &active_mask, active_h_total)?,
+            read_filtered_uvarints_i64(mv, &mut pos, &h_counts, &active_mask, active_h_total)?,
+        )
+    } else {
+        let mut yd = Vec::with_capacity(h_cnt);
+        for _ in 0..h_cnt {
+            yd.push(read_svarint(mv, &mut pos)?);
+        }
+        let mut xd = Vec::with_capacity(h_cnt);
+        for _ in 0..h_cnt {
+            xd.push(read_svarint(mv, &mut pos)?);
+        }
+        let mut ln = Vec::with_capacity(h_cnt);
+        for _ in 0..h_cnt {
+            ln.push(read_uvarint(mv, &mut pos)? as i64);
+        }
+        (yd, xd, ln)
+    };
 
-    // Stream 5: V-segments
+    // Stream 5: V-segments (fast-skip inactive nets when sparse)
     if pos + v_cnt > mv.len() {
         return Err("Truncated V layers in DAFPNET1 chunk.".to_string());
     }
     let v_layers = &mv[pos..pos + v_cnt];
     pos += v_cnt;
-    let mut v_xd = Vec::with_capacity(v_cnt);
-    for _ in 0..v_cnt {
-        v_xd.push(read_svarint(mv, &mut pos)?);
-    }
-    let mut v_yd = Vec::with_capacity(v_cnt);
-    for _ in 0..v_cnt {
-        v_yd.push(read_svarint(mv, &mut pos)?);
-    }
-    let mut v_ln = Vec::with_capacity(v_cnt);
-    for _ in 0..v_cnt {
-        v_ln.push(read_uvarint(mv, &mut pos)? as i64);
-    }
+    let (v_xd, v_yd, v_ln) = if sparse_filter {
+        (
+            read_filtered_svarints(mv, &mut pos, &v_counts, &active_mask, active_v_total)?,
+            read_filtered_svarints(mv, &mut pos, &v_counts, &active_mask, active_v_total)?,
+            read_filtered_uvarints_i64(mv, &mut pos, &v_counts, &active_mask, active_v_total)?,
+        )
+    } else {
+        let mut xd = Vec::with_capacity(v_cnt);
+        for _ in 0..v_cnt {
+            xd.push(read_svarint(mv, &mut pos)?);
+        }
+        let mut yd = Vec::with_capacity(v_cnt);
+        for _ in 0..v_cnt {
+            yd.push(read_svarint(mv, &mut pos)?);
+        }
+        let mut ln = Vec::with_capacity(v_cnt);
+        for _ in 0..v_cnt {
+            ln.push(read_uvarint(mv, &mut pos)? as i64);
+        }
+        (xd, yd, ln)
+    };
 
-    // Stream 6: D-segments
+    // Stream 6: D-segments (fast-skip inactive nets when sparse)
     if pos + d_cnt > mv.len() {
         return Err("Truncated D layers in DAFPNET1 chunk.".to_string());
     }
     let d_layers = &mv[pos..pos + d_cnt];
     pos += d_cnt;
-    let mut d_x0d = Vec::with_capacity(d_cnt);
-    for _ in 0..d_cnt {
-        d_x0d.push(read_svarint(mv, &mut pos)?);
-    }
-    let mut d_y0d = Vec::with_capacity(d_cnt);
-    for _ in 0..d_cnt {
-        d_y0d.push(read_svarint(mv, &mut pos)?);
-    }
-    let mut d_dxv = Vec::with_capacity(d_cnt);
-    for _ in 0..d_cnt {
-        d_dxv.push(read_svarint(mv, &mut pos)?);
-    }
-    let mut d_dyv = Vec::with_capacity(d_cnt);
-    for _ in 0..d_cnt {
-        d_dyv.push(read_svarint(mv, &mut pos)?);
-    }
+    let (d_x0d, d_y0d, d_dxv, d_dyv) = if d_cnt == 0 {
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+    } else if sparse_filter {
+        (
+            read_filtered_svarints(mv, &mut pos, &d_counts, &active_mask, active_d_total)?,
+            read_filtered_svarints(mv, &mut pos, &d_counts, &active_mask, active_d_total)?,
+            read_filtered_svarints(mv, &mut pos, &d_counts, &active_mask, active_d_total)?,
+            read_filtered_svarints(mv, &mut pos, &d_counts, &active_mask, active_d_total)?,
+        )
+    } else {
+        let mut x0d = Vec::with_capacity(d_cnt);
+        for _ in 0..d_cnt {
+            x0d.push(read_svarint(mv, &mut pos)?);
+        }
+        let mut y0d = Vec::with_capacity(d_cnt);
+        for _ in 0..d_cnt {
+            y0d.push(read_svarint(mv, &mut pos)?);
+        }
+        let mut dxv = Vec::with_capacity(d_cnt);
+        for _ in 0..d_cnt {
+            dxv.push(read_svarint(mv, &mut pos)?);
+        }
+        let mut dyv = Vec::with_capacity(d_cnt);
+        for _ in 0..d_cnt {
+            dyv.push(read_svarint(mv, &mut pos)?);
+        }
+        (x0d, y0d, dxv, dyv)
+    };
 
     // Stream 7: Via exceptions
     let mut v1_vias_by_net: FxHashMap<usize, Vec<(u8, u8, i64, i64)>> = FxHashMap::default();
@@ -944,7 +1174,8 @@ fn decode_chunk_soa(
     let track_implicit = include_vias && !meta.default_via_pairs.is_empty();
     let has_taper = !taper_map.is_empty();
 
-    let mut seg_bytes: Vec<u8> = Vec::with_capacity(((h_cnt + v_cnt + d_cnt).min(max_segments)) * 24);
+    let mut seg_bytes: Vec<u8> =
+        Vec::with_capacity(((active_h_total + active_v_total + active_d_total).min(max_segments)) * 24);
     let mut via_bytes: Vec<u8> = Vec::with_capacity(if include_vias { 4096 } else { 0 });
     let mut sample_names: Vec<String> = Vec::new();
     let mut matched_nets = 0usize;
@@ -956,9 +1187,26 @@ fn decode_chunk_soa(
     let mut max_x = -1e30f64;
     let mut max_y = -1e30f64;
 
-    let mut h_off = 0usize;
-    let mut v_off = 0usize;
-    let mut d_off = 0usize;
+    // Hoisted reusable scratch buffers (eliminates tens of thousands of per-net heap allocs)
+    let mut seg_refs: Vec<(i64, i64, i64, i64)> = Vec::new();
+    let mut explicit_coords: FxHashSet<(u32, u32, i64, i64)> = FxHashSet::default();
+    let mut net_h_segs: Vec<(u32, i64, i64, i64)> = Vec::new();
+    let mut net_v_segs: Vec<(u32, i64, i64, i64)> = Vec::new();
+    let mut net_d_eps: Vec<(u32, i64, i64)> = Vec::new();
+    let mut small_pts_a: Vec<(i64, i64)> = Vec::new();
+    let mut small_pts_b: Vec<(i64, i64)> = Vec::new();
+    let mut small_common: Vec<(i64, i64)> = Vec::new();
+    let mut ep_by_glayer: FxHashMap<u32, FxHashSet<(i64, i64)>> = FxHashMap::default();
+    let mut h_by_ly: FxHashMap<(u32, i64), Vec<(i64, i64)>> = FxHashMap::default();
+    let mut v_by_lx: FxHashMap<(u32, i64), Vec<(i64, i64)>> = FxHashMap::default();
+    let mut common_set: FxHashSet<(i64, i64)> = FxHashSet::default();
+
+    let mut h_glob_off = 0usize;
+    let mut v_glob_off = 0usize;
+    let mut d_glob_off = 0usize;
+    let mut h_act_off = 0usize;
+    let mut v_act_off = 0usize;
+    let mut d_act_off = 0usize;
     let mut cur_ax = 0i64;
     let mut cur_ay = 0i64;
 
@@ -970,15 +1218,18 @@ fn decode_chunk_soa(
         let dc = d_counts[ni];
 
         if active_mask[ni] == 0 {
-            h_off += hc;
-            v_off += vc;
-            d_off += dc;
+            h_glob_off += hc;
+            v_glob_off += vc;
+            d_glob_off += dc;
             continue;
         }
         if has_bbox && ver < 4 && (cur_ax > q_bx1 || cur_ay > q_by1) {
-            h_off += hc;
-            v_off += vc;
-            d_off += dc;
+            h_glob_off += hc;
+            v_glob_off += vc;
+            d_glob_off += dc;
+            h_act_off += hc;
+            v_act_off += vc;
+            d_act_off += dc;
             continue;
         }
         if matched_nets >= max_nets || added_segs >= max_segments {
@@ -1011,21 +1262,25 @@ fn decode_chunk_soa(
         let net_ep_vias = if include_vias && ver >= 2 { ep_vias_by_net.get(&ni) } else { None };
         let net_int_vias = if include_vias && ver >= 2 { int_vias_by_net.get(&ni) } else { None };
         let need_seg_refs = net_ep_vias.is_some() || net_int_vias.is_some();
-        let mut seg_refs: Vec<(i64, i64, i64, i64)> = if need_seg_refs {
-            Vec::with_capacity(hc + vc + dc)
-        } else {
-            Vec::new()
-        };
+        seg_refs.clear();
+        if need_seg_refs {
+            seg_refs.reserve(hc + vc + dc);
+        }
 
-        let mut ep_by_glayer: FxHashMap<u32, FxHashSet<(i64, i64)>> = FxHashMap::default();
-        let mut h_by_ly: FxHashMap<(u32, i64), Vec<(i64, i64)>> = FxHashMap::default();
-        let mut v_by_lx: FxHashMap<(u32, i64), Vec<(i64, i64)>> = FxHashMap::default();
+        let want_implicit_this_net = track_implicit && (max_vias == 0 || added_vias < max_vias);
+        net_h_segs.clear();
+        net_v_segs.clear();
+        net_d_eps.clear();
+        let mut touched_layers_mask: u64 = 0;
+        let mut touched_high_layer = false;
 
-        for j in h_off..h_off + hc {
-            cur_hy += h_yd[j];
-            cur_hx += h_xd[j];
+        for k in 0..hc {
+            let jg = h_glob_off + k;
+            let ja = h_act_off + k;
+            cur_hy += h_yd[ja];
+            cur_hx += h_xd[ja];
             let x0_q = cur_hx;
-            let x1_q = x0_q + h_ln[j];
+            let x1_q = x0_q + h_ln[ja];
             let y_q = cur_hy;
             if need_seg_refs {
                 seg_refs.push((x0_q, y_q, x1_q, y_q));
@@ -1033,13 +1288,15 @@ fn decode_chunk_soa(
             if has_bbox && (x1_q < q_bx0 || x0_q > q_bx1 || y_q < q_by0 || y_q > q_by1) {
                 continue;
             }
-            let ll = h_layers[j];
+            let ll = h_layers[jg];
             let gidx = local_to_global_layer[ll as usize];
-            if track_implicit && via_relevant_layers.as_ref().map_or(true, |s| s.contains(&gidx)) {
-                let pts = ep_by_glayer.entry(gidx).or_default();
-                pts.insert((x0_q, y_q));
-                pts.insert((x1_q, y_q));
-                h_by_ly.entry((gidx, y_q)).or_default().push((x0_q, x1_q));
+            if want_implicit_this_net && via_relevant_layers.as_ref().map_or(true, |s| s.contains(&gidx)) {
+                net_h_segs.push((gidx, y_q, x0_q, x1_q));
+                if gidx < 64 {
+                    touched_layers_mask |= 1u64 << gidx;
+                } else {
+                    touched_high_layer = true;
+                }
             }
             if let Some(ref lf) = layer_filter_set {
                 if !lf.contains(&gidx) {
@@ -1051,7 +1308,7 @@ fn decode_chunk_soa(
                 break;
             }
             let w_u = if has_taper {
-                taper_map.get(&(0u8, j)).copied().unwrap_or_else(|| {
+                taper_map.get(&(0u8, jg)).copied().unwrap_or_else(|| {
                     if lndr_id == 0 {
                         dlw[(gidx as usize).min(255)]
                     } else {
@@ -1086,25 +1343,29 @@ fn decode_chunk_soa(
         }
 
         if !truncated {
-            for j in v_off..v_off + vc {
-                cur_vx += v_xd[j];
-                cur_vy += v_yd[j];
+            for k in 0..vc {
+                let jg = v_glob_off + k;
+                let ja = v_act_off + k;
+                cur_vx += v_xd[ja];
+                cur_vy += v_yd[ja];
                 let x_q = cur_vx;
                 let y0_q = cur_vy;
-                let y1_q = y0_q + v_ln[j];
+                let y1_q = y0_q + v_ln[ja];
                 if need_seg_refs {
                     seg_refs.push((x_q, y0_q, x_q, y1_q));
                 }
                 if has_bbox && (x_q < q_bx0 || x_q > q_bx1 || y1_q < q_by0 || y0_q > q_by1) {
                     continue;
                 }
-                let ll = v_layers[j];
+                let ll = v_layers[jg];
                 let gidx = local_to_global_layer[ll as usize];
-                if track_implicit && via_relevant_layers.as_ref().map_or(true, |s| s.contains(&gidx)) {
-                    let pts = ep_by_glayer.entry(gidx).or_default();
-                    pts.insert((x_q, y0_q));
-                    pts.insert((x_q, y1_q));
-                    v_by_lx.entry((gidx, x_q)).or_default().push((y0_q, y1_q));
+                if want_implicit_this_net && via_relevant_layers.as_ref().map_or(true, |s| s.contains(&gidx)) {
+                    net_v_segs.push((gidx, x_q, y0_q, y1_q));
+                    if gidx < 64 {
+                        touched_layers_mask |= 1u64 << gidx;
+                    } else {
+                        touched_high_layer = true;
+                    }
                 }
                 if let Some(ref lf) = layer_filter_set {
                     if !lf.contains(&gidx) {
@@ -1116,7 +1377,7 @@ fn decode_chunk_soa(
                     break;
                 }
                 let w_u = if has_taper {
-                    taper_map.get(&(1u8, j)).copied().unwrap_or_else(|| {
+                    taper_map.get(&(1u8, jg)).copied().unwrap_or_else(|| {
                         if lndr_id == 0 {
                             dlw[(gidx as usize).min(255)]
                         } else {
@@ -1152,13 +1413,15 @@ fn decode_chunk_soa(
         }
 
         if !truncated && dc > 0 {
-            for j in d_off..d_off + dc {
-                cur_dx += d_x0d[j];
-                cur_dy += d_y0d[j];
+            for k in 0..dc {
+                let jg = d_glob_off + k;
+                let ja = d_act_off + k;
+                cur_dx += d_x0d[ja];
+                cur_dy += d_y0d[ja];
                 let x0_q = cur_dx;
                 let y0_q = cur_dy;
-                let x1_q = x0_q + d_dxv[j];
-                let y1_q = y0_q + d_dyv[j];
+                let x1_q = x0_q + d_dxv[ja];
+                let y1_q = y0_q + d_dyv[ja];
                 if need_seg_refs {
                     seg_refs.push((x0_q, y0_q, x1_q, y1_q));
                 }
@@ -1170,12 +1433,16 @@ fn decode_chunk_soa(
                 {
                     continue;
                 }
-                let ll = d_layers[j];
+                let ll = d_layers[jg];
                 let gidx = local_to_global_layer[ll as usize];
-                if track_implicit && via_relevant_layers.as_ref().map_or(true, |s| s.contains(&gidx)) {
-                    let pts = ep_by_glayer.entry(gidx).or_default();
-                    pts.insert((x0_q, y0_q));
-                    pts.insert((x1_q, y1_q));
+                if want_implicit_this_net && via_relevant_layers.as_ref().map_or(true, |s| s.contains(&gidx)) {
+                    net_d_eps.push((gidx, x0_q, y0_q));
+                    net_d_eps.push((gidx, x1_q, y1_q));
+                    if gidx < 64 {
+                        touched_layers_mask |= 1u64 << gidx;
+                    } else {
+                        touched_high_layer = true;
+                    }
                 }
                 if let Some(ref lf) = layer_filter_set {
                     if !lf.contains(&gidx) {
@@ -1188,7 +1455,7 @@ fn decode_chunk_soa(
                 }
                 let w_u = if has_taper {
                     taper_map
-                        .get(&(2u8, j))
+                        .get(&(2u8, jg))
                         .copied()
                         .unwrap_or_else(|| dlw[(gidx as usize).min(255)])
                 } else {
@@ -1215,13 +1482,19 @@ fn decode_chunk_soa(
             }
         }
 
-        h_off += hc;
-        v_off += vc;
-        d_off += dc;
+        h_glob_off += hc;
+        v_glob_off += vc;
+        d_glob_off += dc;
+        h_act_off += hc;
+        v_act_off += vc;
+        d_act_off += dc;
 
-        if include_vias && !truncated {
-            let mut explicit_coords: FxHashSet<(u32, u32, i64, i64)> = FxHashSet::default();
+        if include_vias && !truncated && (max_vias == 0 || added_vias < max_vias) {
+            explicit_coords.clear();
             let mut emit_via = |fl: u32, tl: u32, vx: i64, vy: i64| {
+                if max_vias > 0 && added_vias >= max_vias {
+                    return;
+                }
                 if has_bbox && (vx < q_bx0 || vx > q_bx1 || vy < q_by0 || vy > q_by1) {
                     return;
                 }
@@ -1299,65 +1572,193 @@ fn decode_chunk_soa(
                 }
             }
 
-            if !ep_by_glayer.is_empty() {
-                let pt_on_layer = |layer: u32, vx: i64, vy: i64| -> bool {
-                    if let Some(hs) = h_by_ly.get(&(layer, vy)) {
-                        for &(x0, x1) in hs {
-                            if x0 <= vx && vx <= x1 {
+            let has_multi_layer = touched_high_layer || touched_layers_mask.count_ones() >= 2;
+            if want_implicit_this_net && has_multi_layer {
+                let total_via_segs = net_h_segs.len() + net_v_segs.len() + (net_d_eps.len() >> 1);
+                if total_via_segs <= 24 {
+                    // L1-resident zero-allocation fast path (covers ~95% of signal nets)
+                    let pt_on_layer_small = |layer: u32, vx: i64, vy: i64| -> bool {
+                        for &(g, y, x0, x1) in &net_h_segs {
+                            if g == layer && y == vy && x0 <= vx && vx <= x1 {
                                 return true;
                             }
                         }
-                    }
-                    if let Some(vs) = v_by_lx.get(&(layer, vx)) {
-                        for &(y0, y1) in vs {
-                            if y0 <= vy && vy <= y1 {
+                        for &(g, x, y0, y1) in &net_v_segs {
+                            if g == layer && x == vx && y0 <= vy && vy <= y1 {
                                 return true;
                             }
                         }
-                    }
-                    false
-                };
-                for &(fl, tl) in &meta.default_via_pairs {
-                    let (Some(pts_a), Some(pts_b)) = (ep_by_glayer.get(&fl), ep_by_glayer.get(&tl)) else {
-                        continue;
+                        false
                     };
-                    if let Some(ref lf) = layer_filter_set {
-                        if !lf.contains(&fl) && !lf.contains(&tl) {
-                            continue;
-                        }
-                    }
-                    let has_bare = meta.bare_set.contains(&(fl, tl));
-                    let mut common: FxHashSet<(i64, i64)> = FxHashSet::default();
-                    for &(vx, vy) in pts_a {
-                        if pts_b.contains(&(vx, vy)) || pt_on_layer(tl, vx, vy) {
-                            common.insert((vx, vy));
-                        }
-                    }
-                    for &(vx, vy) in pts_b {
-                        if !common.contains(&(vx, vy)) && pt_on_layer(fl, vx, vy) {
-                            common.insert((vx, vy));
-                        }
-                    }
-                    for (vx, vy) in common {
-                        if explicit_coords.contains(&(fl, tl, vx, vy)) {
-                            continue;
-                        }
-                        if !has_bare {
-                            let oc = orient_code_pair(fl, tl, vx, vy, &h_by_ly, &v_by_lx);
-                            let mut matched = oc != 0 && meta.orient_set.contains(&(fl, tl, oc));
-                            if !matched && !meta.width_set.is_empty() {
-                                let ndr_r = ndr_name_opt.and_then(|nm| meta.ndr_rank_by_name.get(nm));
-                                let r_fl = ndr_r.and_then(|r| r.get(fl as usize).copied()).unwrap_or(0);
-                                let r_tl = ndr_r.and_then(|r| r.get(tl as usize).copied()).unwrap_or(0);
-                                let wc = r_fl * 5 + r_tl;
-                                matched = (oc != 0 && meta.width_set.contains(&(fl, tl, oc, wc)))
-                                    || meta.width_set.contains(&(fl, tl, 0, wc));
-                            }
-                            if !matched {
+                    for &(fl, tl) in &meta.default_via_pairs {
+                        if !touched_high_layer {
+                            if fl >= 64
+                                || tl >= 64
+                                || (touched_layers_mask & (1u64 << fl)) == 0
+                                || (touched_layers_mask & (1u64 << tl)) == 0
+                            {
                                 continue;
                             }
                         }
-                        emit_via(fl, tl, vx, vy);
+                        if let Some(ref lf) = layer_filter_set {
+                            if !lf.contains(&fl) && !lf.contains(&tl) {
+                                continue;
+                            }
+                        }
+                        small_pts_a.clear();
+                        small_pts_b.clear();
+                        for &(g, y, x0, x1) in &net_h_segs {
+                            if g == fl {
+                                small_pts_a.push((x0, y));
+                                small_pts_a.push((x1, y));
+                            } else if g == tl {
+                                small_pts_b.push((x0, y));
+                                small_pts_b.push((x1, y));
+                            }
+                        }
+                        for &(g, x, y0, y1) in &net_v_segs {
+                            if g == fl {
+                                small_pts_a.push((x, y0));
+                                small_pts_a.push((x, y1));
+                            } else if g == tl {
+                                small_pts_b.push((x, y0));
+                                small_pts_b.push((x, y1));
+                            }
+                        }
+                        for &(g, x, y) in &net_d_eps {
+                            if g == fl {
+                                small_pts_a.push((x, y));
+                            } else if g == tl {
+                                small_pts_b.push((x, y));
+                            }
+                        }
+                        if small_pts_a.is_empty() || small_pts_b.is_empty() {
+                            continue;
+                        }
+                        let has_bare = meta.bare_set.contains(&(fl, tl));
+                        small_common.clear();
+                        for &(vx, vy) in &small_pts_a {
+                            if (small_pts_b.contains(&(vx, vy)) || pt_on_layer_small(tl, vx, vy))
+                                && !small_common.contains(&(vx, vy))
+                            {
+                                small_common.push((vx, vy));
+                            }
+                        }
+                        for &(vx, vy) in &small_pts_b {
+                            if !small_common.contains(&(vx, vy)) && pt_on_layer_small(fl, vx, vy) {
+                                small_common.push((vx, vy));
+                            }
+                        }
+                        for &(vx, vy) in &small_common {
+                            if !explicit_coords.is_empty() && explicit_coords.contains(&(fl, tl, vx, vy)) {
+                                continue;
+                            }
+                            if !has_bare {
+                                let oc = orient_code_pair_small(fl, tl, vx, vy, &net_h_segs, &net_v_segs);
+                                let mut matched = oc != 0 && meta.orient_set.contains(&(fl, tl, oc));
+                                if !matched && !meta.width_set.is_empty() {
+                                    let ndr_r = ndr_name_opt.and_then(|nm| meta.ndr_rank_by_name.get(nm));
+                                    let r_fl = ndr_r.and_then(|r| r.get(fl as usize).copied()).unwrap_or(0);
+                                    let r_tl = ndr_r.and_then(|r| r.get(tl as usize).copied()).unwrap_or(0);
+                                    let wc = r_fl * 5 + r_tl;
+                                    matched = (oc != 0 && meta.width_set.contains(&(fl, tl, oc, wc)))
+                                        || meta.width_set.contains(&(fl, tl, 0, wc));
+                                }
+                                if !matched {
+                                    continue;
+                                }
+                            }
+                            emit_via(fl, tl, vx, vy);
+                        }
+                    }
+                } else {
+                    // Large high-fanout net fallback reusing hoisted hash maps
+                    ep_by_glayer.clear();
+                    h_by_ly.clear();
+                    v_by_lx.clear();
+                    for &(g, y, x0, x1) in &net_h_segs {
+                        let pts = ep_by_glayer.entry(g).or_default();
+                        pts.insert((x0, y));
+                        pts.insert((x1, y));
+                        h_by_ly.entry((g, y)).or_default().push((x0, x1));
+                    }
+                    for &(g, x, y0, y1) in &net_v_segs {
+                        let pts = ep_by_glayer.entry(g).or_default();
+                        pts.insert((x, y0));
+                        pts.insert((x, y1));
+                        v_by_lx.entry((g, x)).or_default().push((y0, y1));
+                    }
+                    for &(g, x, y) in &net_d_eps {
+                        ep_by_glayer.entry(g).or_default().insert((x, y));
+                    }
+                    let pt_on_layer = |layer: u32, vx: i64, vy: i64| -> bool {
+                        if let Some(hs) = h_by_ly.get(&(layer, vy)) {
+                            for &(x0, x1) in hs {
+                                if x0 <= vx && vx <= x1 {
+                                    return true;
+                                }
+                            }
+                        }
+                        if let Some(vs) = v_by_lx.get(&(layer, vx)) {
+                            for &(y0, y1) in vs {
+                                if y0 <= vy && vy <= y1 {
+                                    return true;
+                                }
+                            }
+                        }
+                        false
+                    };
+                    for &(fl, tl) in &meta.default_via_pairs {
+                        if !touched_high_layer {
+                            if fl >= 64
+                                || tl >= 64
+                                || (touched_layers_mask & (1u64 << fl)) == 0
+                                || (touched_layers_mask & (1u64 << tl)) == 0
+                            {
+                                continue;
+                            }
+                        }
+                        let (Some(pts_a), Some(pts_b)) = (ep_by_glayer.get(&fl), ep_by_glayer.get(&tl)) else {
+                            continue;
+                        };
+                        if let Some(ref lf) = layer_filter_set {
+                            if !lf.contains(&fl) && !lf.contains(&tl) {
+                                continue;
+                            }
+                        }
+                        let has_bare = meta.bare_set.contains(&(fl, tl));
+                        common_set.clear();
+                        for &(vx, vy) in pts_a {
+                            if pts_b.contains(&(vx, vy)) || pt_on_layer(tl, vx, vy) {
+                                common_set.insert((vx, vy));
+                            }
+                        }
+                        for &(vx, vy) in pts_b {
+                            if !common_set.contains(&(vx, vy)) && pt_on_layer(fl, vx, vy) {
+                                common_set.insert((vx, vy));
+                            }
+                        }
+                        for &(vx, vy) in &common_set {
+                            if !explicit_coords.is_empty() && explicit_coords.contains(&(fl, tl, vx, vy)) {
+                                continue;
+                            }
+                            if !has_bare {
+                                let oc = orient_code_pair(fl, tl, vx, vy, &h_by_ly, &v_by_lx);
+                                let mut matched = oc != 0 && meta.orient_set.contains(&(fl, tl, oc));
+                                if !matched && !meta.width_set.is_empty() {
+                                    let ndr_r = ndr_name_opt.and_then(|nm| meta.ndr_rank_by_name.get(nm));
+                                    let r_fl = ndr_r.and_then(|r| r.get(fl as usize).copied()).unwrap_or(0);
+                                    let r_tl = ndr_r.and_then(|r| r.get(tl as usize).copied()).unwrap_or(0);
+                                    let wc = r_fl * 5 + r_tl;
+                                    matched = (oc != 0 && meta.width_set.contains(&(fl, tl, oc, wc)))
+                                        || meta.width_set.contains(&(fl, tl, 0, wc));
+                                }
+                                if !matched {
+                                    continue;
+                                }
+                            }
+                            emit_via(fl, tl, vx, vy);
+                        }
                     }
                 }
             }
@@ -1400,11 +1801,12 @@ fn decode_chunk_nets(
     include_vias: bool,
 ) -> Result<Vec<DecNet>, String> {
     let owned_raw: Vec<u8>;
+    let task_bytes = task.chunk_bytes.as_slice();
     let mv: &[u8] = if task.is_framed {
-        owned_raw = unpack_net_route_frame_raw(&task.chunk_bytes, NET_ROUTE_ARTIFACT_TYPE_CHUNK)?;
+        owned_raw = unpack_net_route_frame_raw(task_bytes, NET_ROUTE_ARTIFACT_TYPE_CHUNK)?;
         &owned_raw
     } else {
-        &task.chunk_bytes
+        task_bytes
     };
 
     if mv.len() < 36 || &mv[0..4] != NET_ROUTE_CHUNK_BODY_MAGIC {
@@ -1427,8 +1829,8 @@ fn decode_chunk_nets(
         return Ok(Vec::new());
     }
 
-    let skip_bs = task.skip_bitset.as_deref();
-    let only_bs = task.only_bitset.as_deref();
+    let skip_bs = task.skip_bitset.as_ref().map(|s| s.as_slice());
+    let only_bs = task.only_bitset.as_ref().map(|s| s.as_slice());
     if skip_bs.is_some() || only_bs.is_some() {
         let mut any_alive = false;
         for ni in 0..net_count {
@@ -2410,7 +2812,8 @@ fn decode_chunk_nets(
     max_net_names,
     tag_override,
     compute_data_bbox,
-    num_threads
+    num_threads,
+    max_vias = 0
 ))]
 pub fn decode_net_route_chunks_batch_rs<'py>(
     py: Python<'py>,
@@ -2426,9 +2829,11 @@ pub fn decode_net_route_chunks_batch_rs<'py>(
     tag_override: Option<u32>,
     compute_data_bbox: bool,
     num_threads: usize,
+    max_vias: usize,
 ) -> PyResult<Py<PyDict>> {
     let metas = extract_layer_metas(layer_metas)?;
-    let tasks = extract_chunk_tasks(py, chunks)?;
+    let tasks_guard = extract_chunk_tasks(py, chunks)?;
+    let tasks = &tasks_guard.tasks;
 
     let res = py.allow_threads(|| -> Result<(Vec<u8>, Vec<u8>, Vec<String>, usize, usize, usize, bool, Option<[f64; 4]>), String> {
         if tasks.is_empty() {
@@ -2439,36 +2844,14 @@ pub fn decode_net_route_chunks_batch_rs<'py>(
         } else {
             num_threads.clamp(1, 32)
         };
-        let run_one = |t: &ChunkTask| -> Result<SoaChunkOut, String> {
-            let meta = metas
-                .get(t.layer_k)
-                .ok_or_else(|| format!("Invalid layer_k {}", t.layer_k))?;
-            decode_chunk_soa(
-                t,
-                meta,
-                target_nets.as_ref(),
-                net_prefix.as_deref(),
-                bbox_um,
-                include_vias,
-                max_nets,
-                max_segments,
-                max_net_names,
-                tag_override,
-                compute_data_bbox,
-            )
-        };
-
-        let per_chunk: Vec<SoaChunkOut> = if eff <= 1 || tasks.len() <= 1 {
-            tasks.iter().map(run_one).collect::<Result<Vec<_>, _>>()?
+        let pool_opt = if eff > 1 && tasks.len() > 1 {
+            Some(build_pool(eff)?)
         } else {
-            let pool = build_pool(eff)?;
-            pool.install(|| tasks.par_iter().map(run_one).collect::<Result<Vec<_>, _>>())?
+            None
         };
 
-        let total_seg_b: usize = per_chunk.iter().map(|c| c.seg_bytes.len()).sum();
-        let total_via_b: usize = per_chunk.iter().map(|c| c.via_bytes.len()).sum();
-        let mut seg_bytes = Vec::with_capacity(total_seg_b.min(max_segments.saturating_mul(24)));
-        let mut via_bytes = Vec::with_capacity(total_via_b);
+        let mut seg_bytes = Vec::with_capacity(max_segments.min(65_536).saturating_mul(24));
+        let mut via_bytes = Vec::new();
         let mut sample_names: Vec<String> = Vec::new();
         let mut matched_nets = 0usize;
         let mut added_segs = 0usize;
@@ -2479,64 +2862,124 @@ pub fn decode_net_route_chunks_batch_rs<'py>(
         let mut max_x = -1e30f64;
         let mut max_y = -1e30f64;
 
-        for c in per_chunk {
-            if matched_nets >= max_nets || added_segs >= max_segments {
-                if c.matched_nets > 0 || c.added_segs > 0 || c.truncated {
-                    truncated = true;
-                }
+        // Deterministic wave-based parallel decoding: once a wave fills max_segments/max_nets,
+        // remaining waves are never decompressed or decoded (5-8x less work on dense 2.5M-cell dies).
+        let wave_size = if eff <= 1 { 1 } else { eff.max(4) };
+        for wave in tasks.chunks(wave_size) {
+            let rem_nets_wave = max_nets.saturating_sub(matched_nets);
+            let rem_segs_wave = max_segments.saturating_sub(added_segs);
+            if rem_nets_wave == 0 || rem_segs_wave == 0 {
+                truncated = true;
                 break;
             }
-            let rem_segs = max_segments - added_segs;
-            let rem_nets = max_nets - matched_nets;
-            if c.added_segs <= rem_segs && c.matched_nets <= rem_nets {
-                seg_bytes.extend_from_slice(&c.seg_bytes);
-                via_bytes.extend_from_slice(&c.via_bytes);
-                added_segs += c.added_segs;
-                added_vias += c.added_vias;
-                matched_nets += c.matched_nets;
-                if compute_data_bbox && c.added_segs > 0 {
-                    min_x = min_x.min(c.min_x);
-                    min_y = min_y.min(c.min_y);
-                    max_x = max_x.max(c.max_x);
-                    max_y = max_y.max(c.max_y);
+            let rem_vias_wave = if max_vias > 0 {
+                max_vias.saturating_sub(added_vias)
+            } else {
+                0
+            };
+            let include_vias_wave = include_vias && (max_vias == 0 || rem_vias_wave > 0);
+            let rem_names_wave = max_net_names.saturating_sub(sample_names.len());
+
+            let run_one = |t: &ChunkTask| -> Result<SoaChunkOut, String> {
+                let meta = metas
+                    .get(t.layer_k)
+                    .ok_or_else(|| format!("Invalid layer_k {}", t.layer_k))?;
+                decode_chunk_soa(
+                    t,
+                    meta,
+                    target_nets.as_ref(),
+                    net_prefix.as_deref(),
+                    bbox_um,
+                    include_vias_wave,
+                    rem_nets_wave,
+                    rem_segs_wave,
+                    rem_vias_wave,
+                    rem_names_wave,
+                    tag_override,
+                    compute_data_bbox,
+                )
+            };
+
+            let per_chunk: Vec<SoaChunkOut> = if let Some(ref pool) = pool_opt {
+                if wave.len() > 1 {
+                    pool.install(|| wave.par_iter().map(run_one).collect::<Result<Vec<_>, _>>())?
+                } else {
+                    wave.iter().map(run_one).collect::<Result<Vec<_>, _>>()?
                 }
-                for nm in c.sample_names {
-                    if sample_names.len() >= max_net_names {
+            } else {
+                wave.iter().map(run_one).collect::<Result<Vec<_>, _>>()?
+            };
+
+            for c in per_chunk {
+                if matched_nets >= max_nets || added_segs >= max_segments {
+                    if c.matched_nets > 0 || c.added_segs > 0 || c.truncated {
+                        truncated = true;
+                    }
+                    break;
+                }
+                let rem_segs = max_segments - added_segs;
+                let rem_nets = max_nets - matched_nets;
+                if c.added_segs <= rem_segs && c.matched_nets <= rem_nets {
+                    seg_bytes.extend_from_slice(&c.seg_bytes);
+                    if max_vias > 0 {
+                        let rem_v = max_vias.saturating_sub(added_vias);
+                        let take_v = c.added_vias.min(rem_v);
+                        if take_v > 0 {
+                            via_bytes.extend_from_slice(&c.via_bytes[..take_v * 16]);
+                            added_vias += take_v;
+                        }
+                    } else {
+                        via_bytes.extend_from_slice(&c.via_bytes);
+                        added_vias += c.added_vias;
+                    }
+                    added_segs += c.added_segs;
+                    matched_nets += c.matched_nets;
+                    if compute_data_bbox && c.added_segs > 0 {
+                        min_x = min_x.min(c.min_x);
+                        min_y = min_y.min(c.min_y);
+                        max_x = max_x.max(c.max_x);
+                        max_y = max_y.max(c.max_y);
+                    }
+                    for nm in c.sample_names {
+                        if sample_names.len() >= max_net_names {
+                            break;
+                        }
+                        sample_names.push(nm);
+                    }
+                    if c.truncated {
+                        truncated = true;
                         break;
                     }
-                    sample_names.push(nm);
-                }
-                if c.truncated {
+                } else {
+                    let take_segs = c.added_segs.min(rem_segs);
+                    let take_bytes = take_segs * 24;
+                    seg_bytes.extend_from_slice(&c.seg_bytes[..take_bytes]);
+                    if compute_data_bbox {
+                        for s_i in 0..take_segs {
+                            let o = s_i * 24;
+                            let x0 = f32::from_le_bytes(c.seg_bytes[o..o + 4].try_into().unwrap()) as f64;
+                            let y0 = f32::from_le_bytes(c.seg_bytes[o + 4..o + 8].try_into().unwrap()) as f64;
+                            let x1 = f32::from_le_bytes(c.seg_bytes[o + 8..o + 12].try_into().unwrap()) as f64;
+                            let y1 = f32::from_le_bytes(c.seg_bytes[o + 12..o + 16].try_into().unwrap()) as f64;
+                            min_x = min_x.min(x0).min(x1);
+                            max_x = max_x.max(x0).max(x1);
+                            min_y = min_y.min(y0).min(y1);
+                            max_y = max_y.max(y0).max(y1);
+                        }
+                    }
+                    added_segs += take_segs;
+                    matched_nets += c.matched_nets.min(rem_nets);
+                    for nm in c.sample_names {
+                        if sample_names.len() >= max_net_names {
+                            break;
+                        }
+                        sample_names.push(nm);
+                    }
                     truncated = true;
                     break;
                 }
-            } else {
-                // Trim segments to exact `rem_segs` cap
-                let take_segs = c.added_segs.min(rem_segs);
-                let take_bytes = take_segs * 24;
-                seg_bytes.extend_from_slice(&c.seg_bytes[..take_bytes]);
-                if compute_data_bbox {
-                    for s_i in 0..take_segs {
-                        let o = s_i * 24;
-                        let x0 = f32::from_le_bytes(c.seg_bytes[o..o + 4].try_into().unwrap()) as f64;
-                        let y0 = f32::from_le_bytes(c.seg_bytes[o + 4..o + 8].try_into().unwrap()) as f64;
-                        let x1 = f32::from_le_bytes(c.seg_bytes[o + 8..o + 12].try_into().unwrap()) as f64;
-                        let y1 = f32::from_le_bytes(c.seg_bytes[o + 12..o + 16].try_into().unwrap()) as f64;
-                        min_x = min_x.min(x0).min(x1);
-                        max_x = max_x.max(x0).max(x1);
-                        min_y = min_y.min(y0).min(y1);
-                        max_y = max_y.max(y0).max(y1);
-                    }
-                }
-                added_segs += take_segs;
-                matched_nets += c.matched_nets.min(rem_nets);
-                for nm in c.sample_names {
-                    if sample_names.len() >= max_net_names {
-                        break;
-                    }
-                    sample_names.push(nm);
-                }
-                truncated = true;
+            }
+            if truncated {
                 break;
             }
         }
@@ -2557,6 +3000,7 @@ pub fn decode_net_route_chunks_batch_rs<'py>(
             bbox_out,
         ))
     });
+    drop(tasks_guard);
 
     let (seg_bytes, via_bytes, sample_names, matched_nets, added_segs, added_vias, truncated, bbox_out) =
         res.map_err(PyValueError::new_err)?;
@@ -2574,6 +3018,469 @@ pub fn decode_net_route_chunks_batch_rs<'py>(
         out.set_item("data_bbox_um", py.None())?;
     }
     Ok(out.unbind())
+}
+
+// ── 1B. Native Rust Pre-Bucketing + Zero-Copy DAFPNRB1 Binary Packer ─────────
+
+const NRB_MAGIC: &[u8; 8] = b"DAFPNRB1";
+const NRB_HEADER_BYTES: usize = 40;
+const NRB_FLAG_TRUNCATED: u32 = 1;
+const NRB_FLAG_PREBUCKETED: u32 = 2;
+const NRB_MAX_METAL_SLOTS: usize = 24;
+const NRB_TILE_GRID: usize = 8;
+const NRB_LOCAL_TILES: usize = NRB_TILE_GRID * NRB_TILE_GRID; // 64
+const NRB_SPAN_TILE: usize = NRB_LOCAL_TILES; // 64 (dedicated long-wire bucket)
+const NRB_WIRE_TILE_STRIDE: usize = NRB_LOCAL_TILES + 1; // 65
+
+#[inline]
+fn fmt_min_coord(s: &mut String, v: f32) {
+    let val = if v.is_finite() {
+        ((v as f64) * 1000.0).floor() / 1000.0
+    } else {
+        0.0
+    };
+    let _ = write!(s, "{val}");
+}
+
+#[inline]
+fn fmt_max_coord(s: &mut String, v: f32) {
+    let val = if v.is_finite() {
+        ((v as f64) * 1000.0).ceil() / 1000.0
+    } else {
+        0.0
+    };
+    let _ = write!(s, "{val}");
+}
+
+#[inline]
+fn read_f32_le(buf: &[u8], off: usize) -> f32 {
+    f32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+}
+
+/// Counting-sort SoA segment & via byte chunks into spatially coherent `(diffGroup, layer, 8x8 tile + span)`
+/// buckets and emit a complete `DAFPNRB1` binary payload in ONE GIL-free contiguous allocation.
+/// Clients seeing `NET_ROUTE_RENDER_FLAG_PREBUCKETED` (bit 1) upload directly to WebGL2 with zero JS sorting.
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+#[pyo3(signature = (
+    seg_chunks,
+    via_chunks,
+    net_count,
+    chunks_read,
+    chunks_total,
+    truncated,
+    is_diff_mode,
+    meta_json_bytes,
+    prebucket = true
+))]
+pub fn pack_net_route_render_binary_rs<'py>(
+    py: Python<'py>,
+    seg_chunks: Vec<Py<PyBytes>>,
+    via_chunks: Vec<Py<PyBytes>>,
+    net_count: usize,
+    chunks_read: usize,
+    chunks_total: usize,
+    truncated: bool,
+    is_diff_mode: bool,
+    meta_json_bytes: &[u8],
+    prebucket: bool,
+) -> PyResult<Py<PyBytes>> {
+    let seg_slices: Vec<PySlice> = seg_chunks
+        .iter()
+        .map(|b| PySlice::from_bytes(b.as_bytes(py)))
+        .collect();
+    let via_slices: Vec<PySlice> = via_chunks
+        .iter()
+        .map(|b| PySlice::from_bytes(b.as_bytes(py)))
+        .collect();
+    let meta_in = PySlice::from_bytes(meta_json_bytes);
+
+    let payload = py
+        .allow_threads(|| -> Result<Vec<u8>, String> {
+            let mut total_seg_bytes = 0usize;
+            for s in &seg_slices {
+                let len = s.as_slice().len();
+                if len % 24 != 0 {
+                    return Err("Segment byte chunk length must be a multiple of 24.".to_string());
+                }
+                total_seg_bytes += len;
+            }
+            let mut total_via_bytes = 0usize;
+            for s in &via_slices {
+                let len = s.as_slice().len();
+                if len % 16 != 0 {
+                    return Err("Via byte chunk length must be a multiple of 16.".to_string());
+                }
+                total_via_bytes += len;
+            }
+            let seg_count = total_seg_bytes / 24;
+            let via_count = total_via_bytes / 16;
+
+            let meta_raw = meta_in.as_slice();
+            let mut extra_json = String::new();
+            let did_prebucket = prebucket;
+
+            let mut out = Vec::with_capacity(
+                NRB_HEADER_BYTES + total_seg_bytes + total_via_bytes + meta_raw.len() + 16_384,
+            );
+            out.resize(NRB_HEADER_BYTES + total_seg_bytes + total_via_bytes, 0u8);
+
+            if !prebucket {
+                let mut dst = NRB_HEADER_BYTES;
+                for s in &seg_slices {
+                    let b = s.as_slice();
+                    out[dst..dst + b.len()].copy_from_slice(b);
+                    dst += b.len();
+                }
+                for s in &via_slices {
+                    let b = s.as_slice();
+                    out[dst..dst + b.len()].copy_from_slice(b);
+                    dst += b.len();
+                }
+            } else {
+                let diff_groups: usize = if is_diff_mode { 2 } else { 1 };
+                let mut max_wire_w: f32 = 0.0;
+
+                // ── Segments: (diffGroup, layerSlot, 8x8 local tile + 1 long-wire span bucket) ──
+                let mut wire_buckets_json = String::new();
+                if seg_count > 0 {
+                    let mut g_min_x = f32::INFINITY;
+                    let mut g_min_y = f32::INFINITY;
+                    let mut g_max_x = f32::NEG_INFINITY;
+                    let mut g_max_y = f32::NEG_INFINITY;
+
+                    for s in &seg_slices {
+                        let b = s.as_slice();
+                        let n = b.len() / 24;
+                        for i in 0..n {
+                            let o = i * 24;
+                            let x0 = read_f32_le(b, o);
+                            let y0 = read_f32_le(b, o + 4);
+                            let x1 = read_f32_le(b, o + 8);
+                            let y1 = read_f32_le(b, o + 12);
+                            let w = read_f32_le(b, o + 16);
+                            if w > max_wire_w {
+                                max_wire_w = w;
+                            }
+                            let (lx0, lx1) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+                            let (ly0, ly1) = if y0 < y1 { (y0, y1) } else { (y1, y0) };
+                            if lx0 < g_min_x {
+                                g_min_x = lx0;
+                            }
+                            if ly0 < g_min_y {
+                                g_min_y = ly0;
+                            }
+                            if lx1 > g_max_x {
+                                g_max_x = lx1;
+                            }
+                            if ly1 > g_max_y {
+                                g_max_y = ly1;
+                            }
+                        }
+                    }
+
+                    let span_x = (g_max_x - g_min_x).max(1e-4);
+                    let span_y = (g_max_y - g_min_y).max(1e-4);
+                    let inv_span_x = (NRB_TILE_GRID as f32) / span_x;
+                    let inv_span_y = (NRB_TILE_GRID as f32) / span_y;
+                    let span_lim_x = (span_x / (NRB_TILE_GRID as f32)) * 1.5;
+                    let span_lim_y = (span_y / (NRB_TILE_GRID as f32)) * 1.5;
+                    let total_buckets = diff_groups * NRB_MAX_METAL_SLOTS * NRB_WIRE_TILE_STRIDE;
+
+                    let mut counts = vec![0u32; total_buckets];
+                    let mut b_min_x = vec![f32::INFINITY; total_buckets];
+                    let mut b_min_y = vec![f32::INFINITY; total_buckets];
+                    let mut b_max_x = vec![f32::NEG_INFINITY; total_buckets];
+                    let mut b_max_y = vec![f32::NEG_INFINITY; total_buckets];
+                    let mut assign = vec![0u16; seg_count];
+
+                    let mut idx = 0usize;
+                    for s in &seg_slices {
+                        let b = s.as_slice();
+                        let n = b.len() / 24;
+                        for i in 0..n {
+                            let o = i * 24;
+                            let x0 = read_f32_le(b, o);
+                            let y0 = read_f32_le(b, o + 4);
+                            let x1 = read_f32_le(b, o + 8);
+                            let y1 = read_f32_le(b, o + 12);
+                            let packed = read_f32_le(b, o + 20).round() as i32;
+                            let slot = (packed & 0xFF).clamp(0, (NRB_MAX_METAL_SLOTS - 1) as i32) as usize;
+                            let tag = (packed >> 8) & 0xFF;
+                            let dg = if is_diff_mode {
+                                if tag == 0 { 0 } else { 1 }
+                            } else {
+                                0
+                            };
+                            let (lx0, lx1) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
+                            let (ly0, ly1) = if y0 < y1 { (y0, y1) } else { (y1, y0) };
+                            let tile = if (lx1 - lx0) > span_lim_x || (ly1 - ly0) > span_lim_y {
+                                NRB_SPAN_TILE
+                            } else {
+                                let mx = (x0 + x1) * 0.5;
+                                let my = (y0 + y1) * 0.5;
+                                let tx = (((mx - g_min_x) * inv_span_x).floor() as i32)
+                                    .clamp(0, (NRB_TILE_GRID - 1) as i32) as usize;
+                                let ty = (((my - g_min_y) * inv_span_y).floor() as i32)
+                                    .clamp(0, (NRB_TILE_GRID - 1) as i32) as usize;
+                                ty * NRB_TILE_GRID + tx
+                            };
+                            let bid = (dg * NRB_MAX_METAL_SLOTS + slot) * NRB_WIRE_TILE_STRIDE + tile;
+                            assign[idx] = bid as u16;
+                            idx += 1;
+                            counts[bid] += 1;
+                            if lx0 < b_min_x[bid] {
+                                b_min_x[bid] = lx0;
+                            }
+                            if ly0 < b_min_y[bid] {
+                                b_min_y[bid] = ly0;
+                            }
+                            if lx1 > b_max_x[bid] {
+                                b_max_x[bid] = lx1;
+                            }
+                            if ly1 > b_max_y[bid] {
+                                b_max_y[bid] = ly1;
+                            }
+                        }
+                    }
+
+                    let mut write_cursor = vec![0usize; total_buckets];
+                    let mut cur = 0usize;
+                    let mut first_b = true;
+                    for bid in 0..total_buckets {
+                        let c = counts[bid] as usize;
+                        write_cursor[bid] = cur;
+                        if c > 0 {
+                            let layer_group = bid / NRB_WIRE_TILE_STRIDE;
+                            let dg = layer_group / NRB_MAX_METAL_SLOTS;
+                            let slot = layer_group % NRB_MAX_METAL_SLOTS;
+                            let lmask = 1u32 << slot;
+                            let is_ctx = if is_diff_mode && dg == 0 { 1u32 } else { 0u32 };
+                            if !first_b {
+                                wire_buckets_json.push(',');
+                            }
+                            first_b = false;
+                            let _ = write!(wire_buckets_json, "{cur},{c},{lmask},{is_ctx},");
+                            fmt_min_coord(&mut wire_buckets_json, b_min_x[bid]);
+                            wire_buckets_json.push(',');
+                            fmt_min_coord(&mut wire_buckets_json, b_min_y[bid]);
+                            wire_buckets_json.push(',');
+                            fmt_max_coord(&mut wire_buckets_json, b_max_x[bid]);
+                            wire_buckets_json.push(',');
+                            fmt_max_coord(&mut wire_buckets_json, b_max_y[bid]);
+                            cur += c;
+                        }
+                    }
+
+                    let seg_dst_buf = &mut out[NRB_HEADER_BYTES..NRB_HEADER_BYTES + total_seg_bytes];
+                    let mut s_idx = 0usize;
+                    for s in &seg_slices {
+                        let b = s.as_slice();
+                        let n = b.len() / 24;
+                        for i in 0..n {
+                            let bid = assign[s_idx] as usize;
+                            s_idx += 1;
+                            let dst_off = write_cursor[bid] * 24;
+                            write_cursor[bid] += 1;
+                            let src_off = i * 24;
+                            seg_dst_buf[dst_off..dst_off + 24].copy_from_slice(&b[src_off..src_off + 24]);
+                        }
+                    }
+                }
+
+                // ── Vias: (diffGroup, primaryLayerSlot, 8x8 tile) ──
+                let mut via_buckets_json = String::new();
+                if via_count > 0 {
+                    let mut g_min_x = f32::INFINITY;
+                    let mut g_min_y = f32::INFINITY;
+                    let mut g_max_x = f32::NEG_INFINITY;
+                    let mut g_max_y = f32::NEG_INFINITY;
+                    for s in &via_slices {
+                        let b = s.as_slice();
+                        let n = b.len() / 16;
+                        for i in 0..n {
+                            let o = i * 16;
+                            let x = read_f32_le(b, o);
+                            let y = read_f32_le(b, o + 4);
+                            if x < g_min_x {
+                                g_min_x = x;
+                            }
+                            if y < g_min_y {
+                                g_min_y = y;
+                            }
+                            if x > g_max_x {
+                                g_max_x = x;
+                            }
+                            if y > g_max_y {
+                                g_max_y = y;
+                            }
+                        }
+                    }
+
+                    let span_x = (g_max_x - g_min_x).max(1e-4);
+                    let span_y = (g_max_y - g_min_y).max(1e-4);
+                    let inv_span_x = (NRB_TILE_GRID as f32) / span_x;
+                    let inv_span_y = (NRB_TILE_GRID as f32) / span_y;
+                    let total_buckets = diff_groups * NRB_MAX_METAL_SLOTS * NRB_LOCAL_TILES;
+
+                    let mut counts = vec![0u32; total_buckets];
+                    let mut b_lmask = vec![0u32; total_buckets];
+                    let mut b_min_x = vec![f32::INFINITY; total_buckets];
+                    let mut b_min_y = vec![f32::INFINITY; total_buckets];
+                    let mut b_max_x = vec![f32::NEG_INFINITY; total_buckets];
+                    let mut b_max_y = vec![f32::NEG_INFINITY; total_buckets];
+                    let mut assign = vec![0u16; via_count];
+
+                    let mut idx = 0usize;
+                    for s in &via_slices {
+                        let b = s.as_slice();
+                        let n = b.len() / 16;
+                        for i in 0..n {
+                            let o = i * 16;
+                            let x = read_f32_le(b, o);
+                            let y = read_f32_le(b, o + 4);
+                            let fl = (read_f32_le(b, o + 8).round() as i32 & 0xFF)
+                                .clamp(0, (NRB_MAX_METAL_SLOTS - 1) as i32) as usize;
+                            let packed = read_f32_le(b, o + 12).round() as i32;
+                            let tl = (packed & 0xFF)
+                                .clamp(0, (NRB_MAX_METAL_SLOTS - 1) as i32) as usize;
+                            let tag = (packed >> 8) & 0xFF;
+                            let dg = if is_diff_mode {
+                                if tag == 0 { 0 } else { 1 }
+                            } else {
+                                0
+                            };
+                            let primary_slot = fl.max(tl);
+                            let tx = (((x - g_min_x) * inv_span_x).floor() as i32)
+                                .clamp(0, (NRB_TILE_GRID - 1) as i32) as usize;
+                            let ty = (((y - g_min_y) * inv_span_y).floor() as i32)
+                                .clamp(0, (NRB_TILE_GRID - 1) as i32) as usize;
+                            let bid =
+                                (dg * NRB_MAX_METAL_SLOTS + primary_slot) * NRB_LOCAL_TILES
+                                    + ty * NRB_TILE_GRID
+                                    + tx;
+                            assign[idx] = bid as u16;
+                            idx += 1;
+                            counts[bid] += 1;
+                            b_lmask[bid] |= (1u32 << fl) | (1u32 << tl);
+                            if x < b_min_x[bid] {
+                                b_min_x[bid] = x;
+                            }
+                            if y < b_min_y[bid] {
+                                b_min_y[bid] = y;
+                            }
+                            if x > b_max_x[bid] {
+                                b_max_x[bid] = x;
+                            }
+                            if y > b_max_y[bid] {
+                                b_max_y[bid] = y;
+                            }
+                        }
+                    }
+
+                    let mut write_cursor = vec![0usize; total_buckets];
+                    let mut cur = 0usize;
+                    let mut first_b = true;
+                    for bid in 0..total_buckets {
+                        let c = counts[bid] as usize;
+                        write_cursor[bid] = cur;
+                        if c > 0 {
+                            let layer_group = bid / NRB_LOCAL_TILES;
+                            let dg = layer_group / NRB_MAX_METAL_SLOTS;
+                            let lmask = b_lmask[bid];
+                            let is_ctx = if is_diff_mode && dg == 0 { 1u32 } else { 0u32 };
+                            if !first_b {
+                                via_buckets_json.push(',');
+                            }
+                            first_b = false;
+                            let _ = write!(via_buckets_json, "{cur},{c},{lmask},{is_ctx},");
+                            fmt_min_coord(&mut via_buckets_json, b_min_x[bid]);
+                            via_buckets_json.push(',');
+                            fmt_min_coord(&mut via_buckets_json, b_min_y[bid]);
+                            via_buckets_json.push(',');
+                            fmt_max_coord(&mut via_buckets_json, b_max_x[bid]);
+                            via_buckets_json.push(',');
+                            fmt_max_coord(&mut via_buckets_json, b_max_y[bid]);
+                            cur += c;
+                        }
+                    }
+
+                    let via_base = NRB_HEADER_BYTES + total_seg_bytes;
+                    let via_dst_buf = &mut out[via_base..via_base + total_via_bytes];
+                    let mut v_idx = 0usize;
+                    for s in &via_slices {
+                        let b = s.as_slice();
+                        let n = b.len() / 16;
+                        for i in 0..n {
+                            let bid = assign[v_idx] as usize;
+                            v_idx += 1;
+                            let dst_off = write_cursor[bid] * 16;
+                            write_cursor[bid] += 1;
+                            let src_off = i * 16;
+                            via_dst_buf[dst_off..dst_off + 16].copy_from_slice(&b[src_off..src_off + 16]);
+                        }
+                    }
+                }
+
+                let max_w_clean = if max_wire_w.is_finite() && max_wire_w > 0.0 {
+                    round4(max_wire_w as f64)
+                } else {
+                    0.1
+                };
+                let _ = write!(
+                    extra_json,
+                    "\"bucket_grid\":{NRB_TILE_GRID},\"max_wire_width_um\":{max_w_clean},\"wire_buckets_flat\":[{wire_buckets_json}],\"via_buckets_flat\":[{via_buckets_json}]"
+                );
+            }
+
+            // Append meta JSON (injecting bucket metadata when prebucketed)
+            let meta_start = out.len();
+            if did_prebucket {
+                let mut trim_end = meta_raw.len();
+                while trim_end > 0 && meta_raw[trim_end - 1].is_ascii_whitespace() {
+                    trim_end -= 1;
+                }
+                if trim_end >= 2 && meta_raw[trim_end - 1] == b'}' {
+                    let prefix = &meta_raw[..trim_end - 1];
+                    out.extend_from_slice(prefix);
+                    let mut has_fields = false;
+                    for &ch in prefix.iter().rev() {
+                        if !ch.is_ascii_whitespace() {
+                            has_fields = ch != b'{';
+                            break;
+                        }
+                    }
+                    if has_fields {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(extra_json.as_bytes());
+                    out.push(b'}');
+                } else {
+                    out.extend_from_slice(meta_raw);
+                }
+            } else {
+                out.extend_from_slice(meta_raw);
+            }
+            let meta_len = (out.len() - meta_start) as u32;
+
+            let flags = (if truncated { NRB_FLAG_TRUNCATED } else { 0u32 })
+                | (if did_prebucket { NRB_FLAG_PREBUCKETED } else { 0u32 });
+            out[0..8].copy_from_slice(NRB_MAGIC);
+            out[8..12].copy_from_slice(&1u32.to_le_bytes());
+            out[12..16].copy_from_slice(&flags.to_le_bytes());
+            out[16..20].copy_from_slice(&(seg_count as u32).to_le_bytes());
+            out[20..24].copy_from_slice(&(via_count as u32).to_le_bytes());
+            out[24..28].copy_from_slice(&(net_count as u32).to_le_bytes());
+            out[28..32].copy_from_slice(&(chunks_read as u32).to_le_bytes());
+            out[32..36].copy_from_slice(&(chunks_total as u32).to_le_bytes());
+            out[36..40].copy_from_slice(&meta_len.to_le_bytes());
+            Ok(out)
+        })
+        .map_err(PyValueError::new_err)?;
+
+    drop(seg_chunks);
+    drop(via_chunks);
+    Ok(PyBytes::new(py, &payload).unbind())
 }
 
 // ── 2. Rayon-Parallel Wire Hit-Test & Whole-Net Summary ──────────────────────
@@ -2620,7 +3527,8 @@ pub fn hit_test_net_route_chunks_rs<'py>(
     num_threads: usize,
 ) -> PyResult<Option<Py<PyDict>>> {
     let metas = extract_layer_metas(layer_metas)?;
-    let tasks = extract_chunk_tasks(py, chunks)?;
+    let tasks_guard = extract_chunk_tasks(py, chunks)?;
+    let tasks = &tasks_guard.tasks;
 
     let best = py
         .allow_threads(|| -> Result<Option<HitCandidate>, String> {
@@ -2720,7 +3628,8 @@ pub fn summarize_net_route_chunks_rs<'py>(
     num_threads: usize,
 ) -> PyResult<Option<Py<PyDict>>> {
     let metas = extract_layer_metas(layer_metas)?;
-    let tasks = extract_chunk_tasks(py, chunks)?;
+    let tasks_guard = extract_chunk_tasks(py, chunks)?;
+    let tasks = &tasks_guard.tasks;
 
     struct NetSummary {
         ndr_name: Option<String>,
@@ -2998,9 +3907,11 @@ pub fn diff_net_route_chunks_rs<'py>(
     num_threads: usize,
 ) -> PyResult<Py<PyDict>> {
     let metas_a = extract_layer_metas(layer_metas_a)?;
-    let tasks_a = extract_chunk_tasks(py, chunks_a)?;
+    let tasks_a_guard = extract_chunk_tasks(py, chunks_a)?;
+    let tasks_a = &tasks_a_guard.tasks;
     let metas_b = extract_layer_metas(layer_metas_b)?;
-    let tasks_b = extract_chunk_tasks(py, chunks_b)?;
+    let tasks_b_guard = extract_chunk_tasks(py, chunks_b)?;
+    let tasks_b = &tasks_b_guard.tasks;
 
     struct ChangedBinMeta {
         name: String,

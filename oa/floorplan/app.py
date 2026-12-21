@@ -15,6 +15,7 @@ from common.area_power.config import Settings
 from common.area_power.db import Database as AreaDatabase
 from common.area_power.errors import DomainError
 from common.floorplan import ConfluenceNotConfigured, ConfluencePublishError
+from common.floorplan._rust_accel import get_rust_accel
 from common.sanity_common import ReviewError
 from common.sanity_db import Database as HostDatabase
 from oa.area_power.access import AreaAccess
@@ -64,7 +65,7 @@ from .service import (
     query_version_connectivity_flylines,
     query_version_net_route_info,
     query_version_net_routes,
-    query_version_net_routes_binary,
+    query_version_net_routes_binary_encoded,
     read_artifact_binary,
     read_multi_artifact_slices_packed,
     save_block_settings,
@@ -84,12 +85,19 @@ class PatSaveInput(BaseModel):
     expected_revision: int = Field(ge=0)
 
 
-def _binary_route_response(request: Request, payload: bytes) -> Response:
+def _binary_route_response(request: Request, payload: bytes, *, pre_gzipped: bool = False) -> Response:
     headers = {"Cache-Control": "private, no-store", "Vary": "Accept-Encoding"}
+    if pre_gzipped:
+        headers["Content-Encoding"] = "gzip"
+        return Response(content=payload, media_type="application/octet-stream", headers=headers)
     accept_enc = (request.headers.get("accept-encoding") or "").lower()
     if "gzip" in accept_enc and len(payload) >= 4096:
-        comp = zlib.compressobj(level=1, method=zlib.DEFLATED, wbits=31)
-        gz = comp.compress(payload) + comp.flush()
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "gzip_compress_rs"):
+            gz = rs_mod.gzip_compress_rs(payload, 1)
+        else:
+            comp = zlib.compressobj(level=1, method=zlib.DEFLATED, wbits=31)
+            gz = comp.compress(payload) + comp.flush()
         if len(gz) < len(payload):
             headers["Content-Encoding"] = "gzip"
             return Response(content=gz, media_type="application/octet-stream", headers=headers)
@@ -320,8 +328,14 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         ctx=Depends(context),
     ):
         svc, _ = ctx
-        payload = query_version_net_routes_binary(svc, fp_version_id, body)
-        return _binary_route_response(request, payload)
+        accept_enc = (request.headers.get("accept-encoding") or "").lower()
+        payload, is_gz = query_version_net_routes_binary_encoded(
+            svc,
+            fp_version_id,
+            body,
+            accept_gzip="gzip" in accept_enc,
+        )
+        return _binary_route_response(request, payload, pre_gzipped=is_gz)
 
     @router.get("/versions/{fp_version_id}/nets/diff")
     def diff_net_routes_route(

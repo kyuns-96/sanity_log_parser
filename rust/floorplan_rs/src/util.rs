@@ -5,17 +5,38 @@ use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::{Compression, GzBuilder};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
 
-pub fn build_pool(num_threads: usize) -> Result<ThreadPool, String> {
+static SHARED_POOLS: OnceLock<Mutex<HashMap<(u32, usize), Arc<ThreadPool>>>> = OnceLock::new();
+
+pub fn build_pool(num_threads: usize) -> Result<Arc<ThreadPool>, String> {
     let n = num_threads.max(1).min(64);
-    ThreadPoolBuilder::new()
-        .num_threads(n)
-        .build()
-        .map_err(|e| format!("rayon thread pool error: {e}"))
+    let pid = std::process::id();
+    let cache = SHARED_POOLS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(pool) = guard.get(&(pid, n)) {
+            return Ok(Arc::clone(pool));
+        }
+    }
+    let built = Arc::new(
+        ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .map_err(|e| format!("rayon thread pool error: {e}"))?,
+    );
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 16 {
+            guard.retain(|&(kpid, _), _| kpid == pid);
+        }
+        let entry = guard.entry((pid, n)).or_insert_with(|| Arc::clone(&built));
+        return Ok(Arc::clone(entry));
+    }
+    Ok(built)
 }
 
 #[inline]

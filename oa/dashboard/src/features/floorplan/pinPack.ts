@@ -486,6 +486,47 @@ export function transformPinRectToWorld(
     : (ay <= by ? [bx, ay, ax, by] : [bx, by, ax, ay])
 }
 
+/** Allocation-free rect transform writing [minX, minY, maxX, maxY] into `out[0..3]`. */
+function transformPinRectInto(
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number,
+  w: number,
+  h: number,
+  orient: Orient,
+  llx: number,
+  lly: number,
+  out: Float64Array,
+): void {
+  let ax: number
+  let ay: number
+  let bx: number
+  let by: number
+  switch (orient) {
+    case 'N':
+      ax = llx + u0; ay = lly + v0; bx = llx + u1; by = lly + v1; break
+    case 'S':
+      ax = llx + w - u0; ay = lly + h - v0; bx = llx + w - u1; by = lly + h - v1; break
+    case 'FN':
+      ax = llx + w - u0; ay = lly + v0; bx = llx + w - u1; by = lly + v1; break
+    case 'FS':
+      ax = llx + u0; ay = lly + h - v0; bx = llx + u1; by = lly + h - v1; break
+    case 'W':
+      ax = llx + h - v0; ay = lly + u0; bx = llx + h - v1; by = lly + u1; break
+    case 'E':
+      ax = llx + v0; ay = lly + w - u0; bx = llx + v1; by = lly + w - u1; break
+    case 'FW':
+      ax = llx + v0; ay = lly + u0; bx = llx + v1; by = lly + u1; break
+    case 'FE':
+      ax = llx + h - v0; ay = lly + w - u0; bx = llx + h - v1; by = lly + w - u1; break
+  }
+  out[0] = ax <= bx ? ax : bx
+  out[1] = ay <= by ? ay : by
+  out[2] = ax >= bx ? ax : bx
+  out[3] = ay >= by ? ay : by
+}
+
 export function resolveTemplatePinsAt(
   tmpl: DecodedPinTemplate,
   llx: number,
@@ -877,6 +918,7 @@ export class PinPackStore {
 
     const pinLayerNorms = this.index.pin_layers.map(normalizeLayerKey)
     const matchedMap = new Map<string, MatchedNetPin>()
+    const rectScratch = new Float64Array(4)
 
     const testPinShapes = (
       tmpl: DecodedPinTemplate,
@@ -902,11 +944,11 @@ export class PinPackStore {
         let worldPoly: number[] | null = null
 
         if (!sh.isPolygon) {
-          const box = transformPinRectToWorld(
+          transformPinRectInto(
             sh.coordsUm[0], sh.coordsUm[1], sh.coordsUm[2], sh.coordsUm[3],
-            tmpl.widthUm, tmpl.heightUm, orient, llx, lly,
+            tmpl.widthUm, tmpl.heightUm, orient, llx, lly, rectScratch,
           )
-          sx0 = box[0]; sy0 = box[1]; sx1 = box[2]; sy1 = box[3]
+          sx0 = rectScratch[0]; sy0 = rectScratch[1]; sx1 = rectScratch[2]; sy1 = rectScratch[3]
         } else {
           const npts = sh.coordsUm.length >> 1
           worldPoly = new Array(npts * 2)
@@ -1000,8 +1042,9 @@ export class PinPackStore {
       }
     }
 
-    // 4) Check already-decoded visible Std-cell chunks overlapping active query AABB
-    if (cellPackStore && effBx0 <= effBx1 && effBy0 <= effBy1) {
+    // 4) Check already-decoded visible Std-cell chunks overlapping active query AABB.
+    // Skip when zoomed far out (>450um, std-cell pins are sub-pixel) or no pin chunks are cached yet.
+    if (cellPackStore && this.chunkCache.size > 0 && (bx1 - bx0) <= 450 && effBx0 <= effBx1 && effBy0 <= effBy1) {
       const metas = cellPackStore.visibleChunksInBbox(effBx0, effBy0, effBx1, effBy1)
       const [dx0, dy0] = cellPackStore.index.die_bbox_dbu
       const [spanX, spanY] = cellPackStore.index.chunk_span_dbu

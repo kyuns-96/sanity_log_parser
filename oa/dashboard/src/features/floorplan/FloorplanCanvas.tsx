@@ -433,6 +433,7 @@ export function FloorplanCanvas({
   const netRouteFetchedViasRef = useRef(false)
   const netRouteClientCacheRef = useRef<Array<{
     box: [number, number, number, number]
+    viewBox: [number, number, number, number]
     includeVias: boolean
     buf: NetRouteRenderBuffer
   }>>([])
@@ -2921,6 +2922,8 @@ export function FloorplanCanvas({
     pinPackRev,
     setFocusedMatchedPinId,
     cellKindFilter,
+    cameraMovingUntilRef,
+    isOffscreenCapture,
   })
 
   const cellHoverZoomReady = useMemo(() => {
@@ -3365,9 +3368,9 @@ export function FloorplanCanvas({
   ) {
     cellRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH, liveK, liveZoom, deferChunkFetch)
     cellPaintRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveK)
-    pinRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH)
+    pinRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH, deferChunkFetch)
     ctsRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH, liveZoom)
-    netRouteRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH)
+    netRouteRendererRef.current?.redrawWithCamera(liveVbX, liveVbY, liveVbW, liveVbH, deferChunkFetch)
   }
 
   function commitLiveCameraNow() {
