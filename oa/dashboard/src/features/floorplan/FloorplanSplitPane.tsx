@@ -9,7 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { Cable, Columns2, GitBranch, LayoutGrid, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
-import type { AtlasProject } from '@/features/atlas/atlasContext'
+import { isProjectTopBlock, type AtlasProject } from '@/features/atlas/atlasContext'
 import {
   FloorplanCanvas,
   type CanvasCameraSnapshot,
@@ -330,7 +330,7 @@ export function SplitPaneHeader({
               {!blocks.length && <option value="">블록 없음</option>}
               {blocks.map(b => {
                 const val = b.area_id || b.id
-                const isTop = Boolean(project && b.name.trim() === project.name.trim())
+                const isTop = isProjectTopBlock(project, b)
                 return <option key={b.id} value={val}>{b.name}{isTop ? ' (TOP)' : ''}</option>
               })}
             </select>
@@ -705,7 +705,7 @@ export function SecondarySplitPane({
   }, [blocks, selectedBlockId])
 
   const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId)
-  const isTopBlock = Boolean(project && selectedBlock && selectedBlock.name.trim() === project.name.trim())
+  const isTopBlock = isProjectTopBlock(project, selectedBlock)
   const paneProjectKey = workspace?.project_id || areaProjectId || project?.id || 'none'
   const paneTargetOverrideKey = selectedBlockId ? `${paneProjectKey}::${selectedBlockId}` : ''
   const paneTargetLvtPct: number | null =
@@ -902,7 +902,7 @@ export function SecondarySplitPane({
     setRoutingPackStore,
   })
 
-  const activeIsTop = detail ? detail.fp_version.scope_kind === 'top' : isTopBlock
+  const activeIsTop = detail ? (detail.fp_version.scope_kind === 'top' || isTopBlock) : isTopBlock
   const blockUploads = useMemo(
     () => (workspace?.available_area_uploads || []).filter(u => !selectedBlockId || u.block_id === selectedBlockId),
     [workspace?.available_area_uploads, selectedBlockId],

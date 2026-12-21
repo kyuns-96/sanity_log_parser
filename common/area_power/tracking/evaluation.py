@@ -19,11 +19,56 @@ from .models import (
 D = Decimal
 
 
-def is_full_chip_block(project_name: str | None, block_name: str | None) -> bool:
-    """Within a project, a registered block whose name equals the project name is Full-chip TOP."""
+def is_full_chip_block(
+    project_name: str | None,
+    block_name: str | None,
+    *,
+    top_block_id: Any = None,
+    block_id: Any = None,
+    top_area_block_id: Any = None,
+    sanity_block_id: Any = None,
+) -> bool:
+    """Determine whether a registered block is the project's Full-chip TOP.
+
+    When the project explicitly designates a TOP block (`top_block_id` or `top_area_block_id`),
+    match strictly against that designation (supporting both Area UUID and native block ID).
+    Otherwise fall back to the default convention where block name equals project name.
+    """
+    explicit_native = str(top_block_id).strip() if top_block_id is not None else ""
+    explicit_area = str(top_area_block_id).strip() if top_area_block_id is not None else ""
+    if explicit_native or explicit_area:
+        cand_area = str(block_id).strip() if block_id is not None else ""
+        cand_native = str(sanity_block_id).strip() if sanity_block_id is not None else ""
+        if explicit_area and cand_area and explicit_area == cand_area:
+            return True
+        if explicit_native and (
+            (cand_native and explicit_native == cand_native)
+            or (cand_area and explicit_native == cand_area)
+        ):
+            return True
+        return False
     left = (project_name or "").strip()
     right = (block_name or "").strip()
     return bool(left and right and left == right)
+
+
+def is_project_top_block(
+    project_row: dict[str, Any] | None,
+    block_row: dict[str, Any] | None,
+) -> bool:
+    """Resolve whether ``block_row`` is the Full-chip TOP block of ``project_row``."""
+    if not isinstance(project_row, dict) or not isinstance(block_row, dict):
+        return False
+    pp = project_row.get("payload") if isinstance(project_row.get("payload"), dict) else project_row
+    bp = block_row.get("payload") if isinstance(block_row.get("payload"), dict) else block_row
+    return is_full_chip_block(
+        pp.get("name"),
+        bp.get("name"),
+        top_block_id=pp.get("top_block_id"),
+        top_area_block_id=pp.get("top_area_block_id"),
+        block_id=block_row.get("id") or bp.get("id"),
+        sanity_block_id=bp.get("sanity_block_id"),
+    )
 
 
 def compute_deadline(

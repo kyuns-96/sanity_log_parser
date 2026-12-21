@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { CheckCircle2, ChevronRight } from 'lucide-react'
 import { array, object, request, text, unknownSchema, uploadName, type Auth, type Upload } from '../api'
 import { Badge, Button, Field } from '../components/workspace'
-import type { AtlasBlock, AtlasProject } from '@/features/atlas/atlasContext'
+import { isProjectTopBlock, type AtlasBlock, type AtlasProject } from '@/features/atlas/atlasContext'
 import {
   formatEcoOptionLabel,
   groupVersionsByRevision,
@@ -201,7 +201,7 @@ export function BlockTrackingConfigCard({
               const bid = block.area_id!
               const cfg = object(blockCfgMap.get(bid))
               const isSelected = bid === selectedBlockId
-              const isFc = block.name.trim() === project.name.trim()
+              const isFc = isProjectTopBlock(project, block)
               const kind = text(cfg.comparison_kind)
               const baseBlk = baselineProject?.blocks.find(b => b.area_id === text(cfg.baseline_block_id))
               const baseLabel = kind === 'previous_version'
@@ -235,7 +235,7 @@ export function BlockTrackingConfigCard({
           <div className="section-heading">
             <h3>
               {selectedBlock.name}
-              {selectedBlock.name.trim() === project.name.trim() ? ' (Full-chip)' : ''} 기준 설정
+              {isProjectTopBlock(project, selectedBlock) ? ' (Full-chip)' : ''} 기준 설정
             </h3>
             <label className="checkbox">
               <input type="checkbox" checked={blockEnabled} disabled={!project.can_write} onChange={e => setBlockEnabled(e.target.checked)} />

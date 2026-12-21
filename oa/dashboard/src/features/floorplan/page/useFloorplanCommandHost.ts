@@ -189,6 +189,7 @@ export interface UseFloorplanCommandHostParams {
   handleOpenCtsTreeSplit: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
   handleTogglePaneViewMode: (paneId: string, nextMode: SplitPaneViewMode) => void
   handleSavePrimaryTargetLvt: (nextVal: number | null) => Promise<void>
+  handleSetProjectTopBlock: (topBlockId: string | null) => Promise<void>
   handleSaveViewerPreset: (input: SaveViewerPresetDialogInput) => Promise<ViewerPreset>
   handleDeleteViewerPreset: (preset: ViewerPreset) => Promise<void>
   handleSaveChecklistTemplate: (items: ChecklistTemplateItem[]) => Promise<void>
@@ -379,6 +380,7 @@ export function useFloorplanCommandHost({
   handleOpenCtsTreeSplit,
   handleTogglePaneViewMode,
   handleSavePrimaryTargetLvt,
+  handleSetProjectTopBlock,
   handleSaveViewerPreset,
   handleDeleteViewerPreset,
   handleSaveChecklistTemplate,
@@ -477,7 +479,8 @@ export function useFloorplanCommandHost({
     projects: projects.map(p => ({
       id: p.id,
       name: p.name,
-      blocks: (p.blocks || []).map(b => ({ id: b.area_id || b.id, name: b.name })),
+      top_block_id: p.top_block_id ?? null,
+      blocks: (p.blocks || []).map(b => ({ id: b.area_id || b.id, nativeId: b.id, name: b.name })),
     })),
     projectName: project?.name || '',
     blockName: selectedBlock?.name || '',
@@ -656,6 +659,7 @@ export function useFloorplanCommandHost({
     openCtsTreeSplit: (srcPaneId, axis, graphMode) => handleOpenCtsTreeSplit(srcPaneId, axis, graphMode || 'latency'),
     setPaneViewMode: handleTogglePaneViewMode,
     saveBlockTargetLvt: handleSavePrimaryTargetLvt,
+    setProjectTopBlock: handleSetProjectTopBlock,
     saveViewerPreset: async input => handleSaveViewerPreset({
       name: input.name,
       description: input.description || '',

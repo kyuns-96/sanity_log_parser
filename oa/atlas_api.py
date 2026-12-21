@@ -95,6 +95,11 @@ class ProjectUpdate(Input):
     name: Text
     process: Text | None = None
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000, pattern=r"^[^\x00-\x1f\x7f]*$")] = ""
+    top_block_id: ID | None = None
+
+
+class ProjectTopBlock(Input):
+    top_block_id: ID | None = None
 
 
 class ProjectVisibility(Input):
@@ -298,9 +303,25 @@ def create_atlas_router(authorized_dependency):
     @router.post("/projects/{project_id}/update")
     def update_project_route(project_id: ID, body: ProjectUpdate, request: Request, actor=Depends(mutation)):
         area_on = bool(getattr(request.app.state, "area_power_enabled", False))
+        top_arg = body.top_block_id if "top_block_id" in body.model_fields_set else ...
         with context(actor) as store:
             return store.update_project(
-                project_id, name=body.name, description=body.description, process=body.process, area_enabled=area_on,
+                project_id,
+                name=body.name,
+                description=body.description,
+                process=body.process,
+                top_block_id=top_arg,
+                area_enabled=area_on,
+            )
+
+    @router.post("/projects/{project_id}/top-block")
+    def set_project_top_block_route(project_id: ID, body: ProjectTopBlock, request: Request, actor=Depends(mutation)):
+        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
+        with context(actor) as store:
+            return store.set_project_top_block(
+                project_id,
+                top_block_id=body.top_block_id,
+                area_enabled=area_on,
             )
 
     @router.post("/projects/{project_id}/visibility")

@@ -125,8 +125,8 @@ export function formatSignedPct(raw: unknown): string {
 }
 
 function blockSortRank(name: string, isFullChip: boolean): number {
-  if (name.trim().toLowerCase() === 'chip_top') return 0
-  if (isFullChip) return 1
+  if (isFullChip) return 0
+  if (name.trim().toLowerCase() === 'chip_top') return 1
   return 2
 }
 

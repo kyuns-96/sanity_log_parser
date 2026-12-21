@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LoaderCircle, Terminal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { useAtlasScopedProject } from '@/features/atlas/atlasContext'
+import { isExplicitTopBlock, isProjectTopBlock, useAtlasScopedProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type ViewerTabItem } from './FloorplanCanvas'
 import { type InspectorTab } from './FloorplanInspector'
@@ -110,7 +110,8 @@ export default function FloorplanReviewPage() {
   }, [atlas.scope.blockId, blocks, selectedBlockId])
 
   const selectedBlock = blocks.find(b => (b.area_id || b.id) === selectedBlockId)
-  const isTopBlock = Boolean(project && selectedBlock && selectedBlock.name.trim() === project.name.trim())
+  const isTopBlock = isProjectTopBlock(project, selectedBlock)
+  const isExplicitTop = isExplicitTopBlock(project, selectedBlock)
 
   const [workspace, setWorkspace] = useState<FloorplanWorkspaceData | null>(null)
   const [selectedFpId, setSelectedFpId] = useState('')
@@ -509,7 +510,7 @@ export default function FloorplanReviewPage() {
     [workspace?.available_area_uploads, selectedBlockId],
   )
 
-  const activeIsTop = detail ? detail.fp_version.scope_kind === 'top' : isTopBlock
+  const activeIsTop = detail ? (detail.fp_version.scope_kind === 'top' || isTopBlock) : isTopBlock
   const [topReviewMode, setTopReviewMode] = useState<'planner' | 'viewer'>('planner')
   const [blankTopSpec, setBlankTopSpec] = useState<{ dieW: number; dieH: number; populate: boolean } | null>(null)
   const [blankTopDieWInput, setBlankTopDieWInput] = useState('3000')
@@ -2833,6 +2834,28 @@ export default function FloorplanReviewPage() {
     ai: 13 + floatingZOrder.indexOf('ai'),
   }), [floatingZOrder])
 
+  const canSetTopBlock = Boolean(project && (canWrite || atlas.catalog?.can_manage_catalog))
+
+  const handleSetProjectTopBlock = useCallback(async (nextTopBlockId: string | null) => {
+    if (!project) return
+    setError(''); setNotice('')
+    try {
+      await auth.request(`/api/atlas/projects/${encodeURIComponent(project.id)}/top-block`, {
+        top_block_id: nextTopBlockId,
+      })
+      await atlas.reload()
+      if (nextTopBlockId) {
+        const blkName = blocks.find(b => b.id === nextTopBlockId)?.name || nextTopBlockId
+        setNotice(`‘${blkName}’ 블록을 이 프로젝트의 TOP으로 지정했습니다.`)
+      } else {
+        setNotice('별도 TOP 블록 지정을 해제했습니다. (기본: 프로젝트 이름과 같은 블록)')
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+      throw cause
+    }
+  }, [atlas, auth, blocks, project])
+
   const {
     aiCommandHostRef,
   } = useFloorplanCommandHost({
@@ -2995,6 +3018,7 @@ export default function FloorplanReviewPage() {
     handleOpenCtsTreeSplit,
     handleTogglePaneViewMode,
     handleSavePrimaryTargetLvt,
+    handleSetProjectTopBlock,
     handleSaveViewerPreset,
     handleDeleteViewerPreset,
     handleSaveChecklistTemplate,
@@ -3045,8 +3069,12 @@ export default function FloorplanReviewPage() {
         setProjectId={setProjectId}
         areaProjectId={areaProjectId}
         blocks={blocks}
+        selectedBlock={selectedBlock}
         selectedBlockId={selectedBlockId}
         setSelectedBlockId={setSelectedBlockId}
+        isExplicitTop={isExplicitTop}
+        canSetTopBlock={canSetTopBlock}
+        onSetTopBlock={handleSetProjectTopBlock}
         setSelectedFpId={setSelectedFpId}
         selectedFpId={selectedFpId}
         compareFpId={compareFpId}

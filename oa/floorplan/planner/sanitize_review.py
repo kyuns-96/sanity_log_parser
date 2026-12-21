@@ -779,6 +779,19 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
                 out[sk] = sv
         return out if any(k in out for k in ("project", "block", "version")) else None
 
+    if action_type == "scope.set_top_block":
+        clr = _coerce_bool(raw.get("clear"))
+        raw_blk = raw.get("block")
+        if clr is True or (raw_blk is None and "block" in raw):
+            out["block"] = None
+            out["clear"] = True
+            return out
+        blk = _clean_str(raw_blk or raw.get("blockId") or raw.get("topBlockId") or raw.get("topBlock"), 160)
+        if not blk:
+            return None
+        out["block"] = blk
+        return out
+
     if action_type == "ui.set_layout":
         sp = _coerce_bool(raw.get("stepProgression"))
         if sp is not None:

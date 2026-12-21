@@ -19,9 +19,19 @@ def aggregate_block_tracking_row(
     slots_by_corner: dict[str, dict[str, Any]],
     auth_error_label: str = "인증 만료/권한 오류",
     net_ver_order: list[str] | None = None,
+    top_block_id: Any = None,
+    top_area_block_id: Any = None,
+    sanity_block_id: Any = None,
 ) -> dict[str, Any]:
     """Aggregate required corners, slot summaries, revisions, ECOs, and attention flags for one block."""
-    full_chip = is_full_chip_block(project_name, block_name)
+    full_chip = is_full_chip_block(
+        project_name,
+        block_name,
+        top_block_id=top_block_id,
+        top_area_block_id=top_area_block_id,
+        block_id=block_id,
+        sanity_block_id=sanity_block_id,
+    )
     req_corners = effective_corners(proj_cfg, block_cfg)
     typical_spec = resolve_versioned_spec(proj_cfg.get("typical_specs") or [], net_ver, net_ver_order=net_ver_order)
     typical_cid = (
@@ -267,6 +277,9 @@ def make_carried_over_block_row(
     source_round: dict[str, Any] | None,
     source_slots_by_corner: dict[str, dict[str, Any]] | None,
     auth_error_label: str = "인증 만료/권한 오류",
+    top_block_id: Any = None,
+    top_area_block_id: Any = None,
+    sanity_block_id: Any = None,
 ) -> dict[str, Any]:
     """Build a read-only reference row for a block skipped in the active NET_VER round."""
     if source_round is not None:
@@ -281,6 +294,9 @@ def make_carried_over_block_row(
             block_cfg=block_cfg,
             slots_by_corner=source_slots_by_corner or {},
             auth_error_label=auth_error_label,
+            top_block_id=top_block_id,
+            top_area_block_id=top_area_block_id,
+            sanity_block_id=sanity_block_id,
         )
         next_act = compute_next_tracking_action(agg)
         if next_act.get("kind") == "result" and next_act.get("comparison_id"):
@@ -303,7 +319,14 @@ def make_carried_over_block_row(
             "next_action": next_act,
         }
 
-    full_chip = is_full_chip_block(project_name, block_name)
+    full_chip = is_full_chip_block(
+        project_name,
+        block_name,
+        top_block_id=top_block_id,
+        top_area_block_id=top_area_block_id,
+        block_id=block_id,
+        sanity_block_id=sanity_block_id,
+    )
     return {
         "block_id": block_id,
         "block_name": block_name,

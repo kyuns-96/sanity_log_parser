@@ -1603,11 +1603,19 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           queryType: query.type,
           title: `프로젝트 카탈로그 ${host.projects.length}개`,
           summary: `현재: ${host.projectName} / ${host.blockName}`,
-          rows: host.projects.map(p => ({
-            id: p.id,
-            name: p.name,
-            blocks: p.blocks.map(b => b.name).join(', '),
-          })),
+          rows: host.projects.map(p => {
+            const expTop = (p.top_block_id || '').trim()
+            const topBlk = expTop
+              ? p.blocks.find(b => b.nativeId === expTop || b.id === expTop)
+              : p.blocks.find(b => b.name.trim() === p.name.trim())
+            return {
+              id: p.id,
+              name: p.name,
+              top_block: topBlk?.name || null,
+              top_block_explicit: Boolean(expTop),
+              blocks: p.blocks.map(b => b.name).join(', '),
+            }
+          }),
         }
       }
       if (sec === 'presets') {

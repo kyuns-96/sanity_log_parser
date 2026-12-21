@@ -95,16 +95,21 @@ def _block_live_row(
             s["payload"]["corner_id"]: s
             for s in service.all_records(conn, "tracking_slot", parent_id=round_row["id"], block_id=block_id)
         }
+    proj_payload = project_row.get("payload") or {}
+    blk_payload = block_row.get("payload") or {}
     aggregated = aggregate_block_tracking_row(
         project_id=round_row["project_id"],
-        project_name=project_row["payload"].get("name") or "",
+        project_name=proj_payload.get("name") or "",
         block_id=block_id,
-        block_name=block_row["payload"].get("name") or "",
+        block_name=blk_payload.get("name") or "",
         net_ver=round_row["payload"]["net_ver"],
         proj_cfg=proj_cfg,
         block_cfg=block_cfg,
         slots_by_corner=slots,
         net_ver_order=net_ver_order,
+        top_block_id=proj_payload.get("top_block_id"),
+        top_area_block_id=proj_payload.get("top_area_block_id"),
+        sanity_block_id=blk_payload.get("sanity_block_id"),
     )
     block_mails = service.db.records(conn, "tracking_block_mail", parent_id=round_row["id"], block_id=block_id, limit=5)
     latest_block_mail = mail_delivery_info(service, conn, block_mails[0] if block_mails else None, include_recipients=include_recipients)
@@ -177,16 +182,21 @@ def overview(service, project_id: UUID) -> dict[str, Any]:
                     continue
                 src_round, src_slots = resolve_carried_over_source(blk["id"], earlier_rounds, _load_slots)
                 bcfg_row = block_cfgs.get(str(blk["id"]))
+                blk_payload = blk.get("payload") or {}
+                proj_payload = project_row.get("payload") or {}
                 carried_over_blocks.append(
                     make_carried_over_block_row(
                         project_id=r["project_id"],
                         project_name=project_name,
                         block_id=blk["id"],
-                        block_name=(blk.get("payload") or {}).get("name") or "",
+                        block_name=blk_payload.get("name") or "",
                         proj_cfg=proj_cfg,
                         block_cfg=bcfg_row["payload"] if bcfg_row else {},
                         source_round=src_round,
                         source_slots_by_corner=src_slots,
+                        top_block_id=proj_payload.get("top_block_id"),
+                        top_area_block_id=proj_payload.get("top_area_block_id"),
+                        sanity_block_id=blk_payload.get("sanity_block_id"),
                     )
                 )
             _, fc_counts, sub_counts = summarize_block_counts(blocks)

@@ -99,7 +99,8 @@ export interface ViewerTabSummary {
 export interface CatalogProjectSummary {
   id: string
   name: string
-  blocks: { id: string; name: string }[]
+  top_block_id?: string | null
+  blocks: { id: string; nativeId?: string; name: string }[]
 }
 
 export interface ChecklistItemViewSummary {
@@ -245,6 +246,7 @@ export interface FloorplanCommandHost {
   openReuseDialog?: (tab?: ReuseDialogTab) => void
   closeReuseDialog?: () => void
   selectWorkspaceScope?: (opts: { projectId?: string; blockId?: string; versionGroupKey?: string }) => void
+  setProjectTopBlock?: (topBlockId: string | null) => Promise<void>
   reorderViewerTabs?: (fromTabId: string, toIndex: number) => void
   setSplitRatio?: (branchId: string, ratio: number) => void
   openCtsTreeSplit?: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void

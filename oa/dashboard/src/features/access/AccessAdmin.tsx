@@ -12,6 +12,7 @@ import UserGrants from './UserGrants'
 import { BlockCreateFields, ProjectCreateFields, formatCatalogAreaNotice } from '@/features/atlas/CatalogCreateFields'
 import BlockDeleteDialog from '@/features/atlas/BlockDeleteDialog'
 import ProjectManageDialog from '@/features/atlas/ProjectManageDialog'
+import { isExplicitTopBlock, isProjectTopBlock } from '@/features/atlas/topBlock'
 import type { AccessScreenProps } from './AccessWelcome'
 import { accessError, requestStatus, roleLabel, scopeName } from './accessApi'
 import type { AccessBlock, AccessCatalog, AccessGrant, AccessProject, AccessRequest, AdminAccess } from './accessApi'
@@ -160,21 +161,34 @@ export default function AccessAdmin(props: AccessScreenProps) {
               </div>
               {project.description && <p>{project.description}</p>}
               <div className="am-block-tags">
-                {catalog.blocks.filter(block => block.project_id === project.id).map(block => (
-                  <span key={block.id} className="inline-flex items-center gap-1">
-                    {block.name}
-                    <button
-                      type="button"
-                      aria-label={`${project.name} ${block.name} 블록 삭제`}
-                      title={`${block.name} 블록 삭제`}
-                      disabled={busy}
-                      className="ml-0.5 rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
-                      onClick={() => setDeletingBlock({ project, block })}
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                ))}
+                {catalog.blocks.filter(block => block.project_id === project.id).map(block => {
+                  const isTop = isProjectTopBlock(project, block)
+                  const isExpTop = isExplicitTopBlock(project, block)
+                  return (
+                    <span key={block.id} className="inline-flex items-center gap-1">
+                      {block.name}
+                      {isTop && (
+                        <Badge
+                          variant="secondary"
+                          className="h-4 px-1.5 text-[10px]"
+                          title={isExpTop ? '별도 지정된 TOP 블록' : '프로젝트명 일치 TOP 블록'}
+                        >
+                          TOP
+                        </Badge>
+                      )}
+                      <button
+                        type="button"
+                        aria-label={`${project.name} ${block.name} 블록 삭제`}
+                        title={`${block.name} 블록 삭제`}
+                        disabled={busy}
+                        className="ml-0.5 rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                        onClick={() => setDeletingBlock({ project, block })}
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  )
+                })}
                 {!catalog.blocks.some(block => block.project_id === project.id) && <span>아직 등록된 블록이 없습니다.</span>}
               </div>
             </div>
@@ -192,6 +206,7 @@ export default function AccessAdmin(props: AccessScreenProps) {
     {managing && (
       <ProjectManageDialog
         project={managing.project}
+        blocks={catalog.blocks.filter(block => block.project_id === managing.project.id)}
         processes={catalog.processes || []}
         apiPrefix="/api/admin"
         initialTab={managing.tab}

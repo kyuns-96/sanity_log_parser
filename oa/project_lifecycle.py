@@ -17,6 +17,7 @@ from oa.sanity_workspace_core import WorkspaceCoreStore, record_id
 PMETA_PREFIX = "atlas.pmeta."
 PHIDE_PREFIX = "atlas.phide."
 PSTAT_PREFIXES = ("atlas.project-status.", "atlas.pstat.")
+_UNSET = object()
 REVIEW_RECORD_TYPES = (
     "WS_REVIEW", "WS_REVIEW_EVENT", "WS_REVIEW_PROPOSAL",
     "WS_CLUSTER", "WS_CLUSTER_EVENT",
@@ -390,6 +391,7 @@ def effective_project_info(db, project_row: dict[str, Any]) -> dict[str, Any]:
         "name": meta["name"] if meta and meta.get("name") else base.get("name", pid),
         "description": meta["description"] if meta and "description" in meta else base.get("description", ""),
         "process": process,
+        "top_block_id": meta.get("top_block_id") if meta else None,
         "hidden": bool(hide["hidden"]) if hide else False,
         "hidden_reason": (hide or {}).get("reason") or "",
     }
@@ -419,6 +421,9 @@ def apply_project_overlay(
                 merged["description"] = meta["description"]
             if "process" in meta:
                 merged["process"] = meta["process"]
+            merged["top_block_id"] = meta.get("top_block_id")
+        else:
+            merged["top_block_id"] = None
         merged["hidden"] = is_hidden
         if is_hidden and hide and hide.get("reason"):
             merged["hidden_reason"] = hide["reason"]
@@ -426,7 +431,14 @@ def apply_project_overlay(
     return out
 
 
-def _sync_area_project_metadata(project_id: str, name: str, process: str | None, actor_id: str) -> bool:
+def _sync_area_project_metadata(
+    project_id: str,
+    name: str,
+    process: str | None,
+    actor_id: str,
+    *,
+    top_block_id: Any = _UNSET,
+) -> bool:
     try:
         from common.area_power.db import Database as AreaDatabase
         from common.area_power.errors import ConfigurationError, DomainError
@@ -435,9 +447,10 @@ def _sync_area_project_metadata(project_id: str, name: str, process: str | None,
     try:
         area_db = AreaDatabase()
         with area_db.connect() as aconn:
+            rec_tbl = area_db.table("di_area_power_tracking_record")
             row = aconn.execute(
                 sql.SQL("SELECT * FROM {} WHERE record_type='project' AND payload->>'sanity_project_id'=%s LIMIT 1 FOR UPDATE").format(
-                    area_db.table("di_area_power_tracking_record")
+                    rec_tbl
                 ),
                 (project_id,),
             ).fetchone()
@@ -448,10 +461,45 @@ def _sync_area_project_metadata(project_id: str, name: str, process: str | None,
                 payload["process"] = process
             elif "process" in payload:
                 payload["process"] = None
+            if top_block_id is not _UNSET:
+                payload["top_block_id"] = top_block_id
+                if top_block_id:
+                    blk_row = aconn.execute(
+                        sql.SQL(
+                            "SELECT id FROM {} WHERE record_type='block' AND project_id=%s "
+                            "AND payload->>'sanity_block_id'=%s LIMIT 1"
+                        ).format(rec_tbl),
+                        (row["id"], top_block_id),
+                    ).fetchone()
+                    payload["top_area_block_id"] = str(blk_row["id"]) if blk_row else None
+                else:
+                    payload["top_area_block_id"] = None
             area_db.update_record(aconn, row["id"], actor_id, expected_row_version=row["row_version"], payload=payload)
             return True
     except (ConfigurationError, DomainError):
         return False
+
+
+def _resolve_validated_top_block(
+    ws: WorkspaceCoreStore,
+    project_row: dict[str, Any],
+    project_id: str,
+    raw_top_block_id: Any,
+) -> tuple[str | None, str | None]:
+    if raw_top_block_id is None:
+        return None, None
+    if not isinstance(raw_top_block_id, str):
+        raise ReviewError("INVALID_REQUEST", "Invalid TOP block identifier")
+    cleaned = raw_top_block_id.strip()
+    if not cleaned:
+        return None, None
+    blk = ws.get("WS_BLOCK", cleaned)
+    if (
+        (blk.get("payload") or {}).get("project_id") != project_id
+        or blk.get("workspace_project_ref") != project_row["record_id"]
+    ):
+        raise ReviewError("RESOURCE_NOT_FOUND", "TOP block does not belong to the selected project")
+    return cleaned, (blk.get("payload") or {}).get("name")
 
 
 def update_project(
@@ -462,6 +510,7 @@ def update_project(
     name: str,
     description: str = "",
     process: str | None = None,
+    top_block_id: Any = _UNSET,
     area_enabled: bool = False,
 ) -> dict[str, Any]:
     name = name.strip() if isinstance(name, str) else ""
@@ -487,6 +536,12 @@ def update_project(
         if other_name == name:
             raise ReviewError("REQUEST_CONFLICT", "Another project already uses this name")
 
+    prev_meta = meta_map.get(project_id) or {}
+    if top_block_id is _UNSET:
+        resolved_top_block_id = prev_meta.get("top_block_id")
+    else:
+        resolved_top_block_id, _ = _resolve_validated_top_block(ws, row, project_id, top_block_id)
+
     existing_revs = db.execute(
         "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s AND payload->>'project_id'=%s",
         (PMETA_PREFIX + "%", project_id),
@@ -497,17 +552,69 @@ def update_project(
         "name": name,
         "description": description,
         "process": process,
+        "top_block_id": resolved_top_block_id,
         "revision": next_rev,
         "updated_by": actor_id,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     })
-    area_synced = _sync_area_project_metadata(project_id, name, process, actor_id) if area_enabled else False
+    area_synced = (
+        _sync_area_project_metadata(project_id, name, process, actor_id, top_block_id=resolved_top_block_id)
+        if area_enabled
+        else False
+    )
     return {
         "status": "UPDATED",
         "project_id": project_id,
         "name": name,
         "description": description,
         "process": process,
+        "top_block_id": resolved_top_block_id,
+        "revision": next_rev,
+        "area_synced": area_synced,
+    }
+
+
+def set_project_top_block(
+    db,
+    actor_id: str,
+    project_id: str,
+    *,
+    top_block_id: str | None,
+    area_enabled: bool = False,
+) -> dict[str, Any]:
+    ws = WorkspaceCoreStore(db)
+    db.execute("SELECT pg_advisory_xact_lock(%s)", (lock_key("design-atlas-catalog"),))
+    project_row = ws.get("WS_PROJECT", project_id)
+    resolved_top_block_id, top_block_name = _resolve_validated_top_block(ws, project_row, project_id, top_block_id)
+    info = effective_project_info(db, project_row)
+
+    existing_revs = db.execute(
+        "SELECT payload FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s AND payload->>'project_id'=%s",
+        (PMETA_PREFIX + "%", project_id),
+    ).fetchall()
+    next_rev = max((int((r["payload"] or {}).get("revision") or 0) for r in existing_revs), default=0) + 1
+    ws.put("WS_CONFIG", PMETA_PREFIX + uuid4().hex, {
+        "project_id": project_id,
+        "name": info["name"],
+        "description": info["description"],
+        "process": info["process"],
+        "top_block_id": resolved_top_block_id,
+        "revision": next_rev,
+        "updated_by": actor_id,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    })
+    area_synced = (
+        _sync_area_project_metadata(
+            project_id, info["name"], info["process"], actor_id, top_block_id=resolved_top_block_id,
+        )
+        if area_enabled
+        else False
+    )
+    return {
+        "status": "UPDATED",
+        "project_id": project_id,
+        "top_block_id": resolved_top_block_id,
+        "top_block_name": top_block_name,
         "revision": next_rev,
         "area_synced": area_synced,
     }
