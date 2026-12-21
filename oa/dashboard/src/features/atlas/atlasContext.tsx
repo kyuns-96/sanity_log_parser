@@ -1,6 +1,6 @@
 import type { ProcessDefinition } from '@/features/access/accessApi'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { appUrl } from '@/lib/appUrl'
@@ -137,16 +137,32 @@ const EMPTY_PROJECTS: AtlasProject[] = []
 export function useAtlasScopedProject() {
   const atlas = useAtlas()!
   const projects = atlas.catalog?.projects || EMPTY_PROJECTS
-  const fallbackId = atlas.defaultProjectId || projects[0]?.id || ''
-  const [projectId, setProjectId] = useState(() => atlas.scope.projectId || fallbackId)
+  const scopedValidId = atlas.scope.projectId && projects.some(p => p.id === atlas.scope.projectId) ? atlas.scope.projectId : ''
+  const fallbackId = scopedValidId || atlas.defaultProjectId || projects[0]?.id || ''
+  const [projectId, setLocalProjectId] = useState(() => atlas.scope.projectId || fallbackId)
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
   useEffect(() => {
-    if (atlas.scope.projectId) setProjectId(atlas.scope.projectId)
-  }, [atlas.scope.projectId])
+    if (atlas.scope.projectId && projects.some(p => p.id === atlas.scope.projectId)) {
+      setLocalProjectId(atlas.scope.projectId)
+    }
+  }, [atlas.scope.projectId, projects])
   useEffect(() => {
     if ((!projectId || (projects.length > 0 && !projects.some(p => p.id === projectId))) && fallbackId) {
-      setProjectId(fallbackId)
+      setLocalProjectId(fallbackId)
     }
   }, [fallbackId, projects, projectId])
+  const setProjectId = useCallback<Dispatch<SetStateAction<string>>>(
+    next => {
+      const resolved = typeof next === 'function' ? next(projectIdRef.current) : next
+      projectIdRef.current = resolved
+      setLocalProjectId(resolved)
+      if (resolved && resolved !== atlas.scope.projectId) {
+        void atlas.selectScope({ projectId: resolved, blockId: '', versionId: '' }).catch(() => undefined)
+      }
+    },
+    [atlas.scope.projectId, atlas.selectScope],
+  )
   const project = projects.find(p => p.id === projectId)
   const areaProjectId = project?.area_id || ''
   return { atlas, projects, projectId, setProjectId, project, areaProjectId }
@@ -282,6 +298,8 @@ export function AtlasProvider({ routeSearch, replaceRoute, children }: { routeSe
       if (value) target.searchParams.set(key, value); else target.searchParams.delete(key)
     }
     for (const key of ['review', 'item', 'eco', 'snapshot']) target.searchParams.delete(key)
+    if (!next.blockId) target.searchParams.delete('tab')
+    if (next.projectId !== scope.projectId) target.searchParams.delete('tracking_mail')
     await navigate(target.pathname + target.search, auth.session?.user_id)
   }, [navigate, auth.session?.user_id, scope.projectId, scope.blockId])
 
