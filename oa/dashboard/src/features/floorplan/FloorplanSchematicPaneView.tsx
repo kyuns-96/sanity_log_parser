@@ -1,0 +1,1306 @@
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  CircuitBoard,
+  Crosshair,
+  EyeOff,
+  Layers,
+  Link2,
+  LoaderCircle,
+  Lock,
+  MapPin,
+  Plus,
+  RotateCcw,
+  Route,
+  Search,
+  Unlock,
+  X,
+} from 'lucide-react'
+import { SchematicCanvas } from '@/features/workspace/schematic/SchematicCanvas'
+import type {
+  CircuitSearchItem,
+  SchematicCone,
+  SchematicEdge,
+  SchematicNode,
+  SchematicPin,
+} from '@/features/workspace/schematic/schematicTypes'
+import '@/features/workspace/schematic/schematic.css'
+import {
+  fetchFloorplanNetEndpoints,
+  fetchFloorplanSchematicCone,
+  searchFloorplanConnectivity,
+  type FloorplanAuthRequest,
+  type NetEndpointsResponse,
+  type PrimarySchematicLink,
+  type SchematicTraceCommandPatch,
+  type SchematicTraceHandle,
+  type SchematicTraceStateSummary,
+} from './schematicTraceApi'
+
+export interface FloorplanSchematicPaneViewProps {
+  fpVersionId: string
+  authRequest: FloorplanAuthRequest
+  hasConnectivityPack: boolean
+  hasNetRoutePack: boolean
+  initialTarget?: string
+  initialDirection?: 'fanin' | 'fanout' | 'both'
+  initialDepth?: number
+  linkedFloorplan?: PrimarySchematicLink | null
+  linkedLayoutLabel?: string
+  onSwitchToLayout?: () => void
+  onContextMenu?: (pos: { clientX: number; clientY: number }) => void
+}
+
+interface TraceHistorySnapshot {
+  target: string
+  cone: SchematicCone
+  selectedNodeId: string | null
+  selectedNetName: string | null
+}
+
+const EMPTY_STRING_SET = new Set<string>()
+const MAX_HISTORY = 24
+
+function expandNodesForExisting(cone: SchematicCone | null): string[] {
+  if (!cone) return []
+  const ids: string[] = []
+  for (const n of cone.nodes) {
+    if (n.id.startsWith('C:') && n.collapsed_members?.length) {
+      for (const m of n.collapsed_members) ids.push(m.id)
+    } else if (!n.id.startsWith('C:')) {
+      ids.push(n.id)
+    }
+  }
+  return ids
+}
+
+export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, FloorplanSchematicPaneViewProps>(
+  function FloorplanSchematicPaneView(
+    {
+      fpVersionId,
+      authRequest,
+      hasConnectivityPack,
+      hasNetRoutePack,
+      initialTarget = '',
+      initialDirection = 'both',
+      initialDepth = 1,
+      linkedFloorplan = null,
+      linkedLayoutLabel,
+      onSwitchToLayout,
+      onContextMenu,
+    },
+    ref,
+  ) {
+    const [targetInput, setTargetInput] = useState(initialTarget)
+    const [direction, setDirection] = useState<'fanin' | 'fanout' | 'both'>(initialDirection)
+    const [depth, setDepth] = useState<number>(initialDepth)
+    const [collapseBuffers, setCollapseBuffers] = useState(true)
+    const [stopAtSeq, setStopAtSeq] = useState(true)
+    const [pullControlPins, setPullControlPins] = useState(false)
+    const [followSelection, setFollowSelection] = useState(true)
+    const [autoZoom, setAutoZoom] = useState(true)
+    const [showPhysicalOverlay, setShowPhysicalOverlay] = useState(true)
+
+    const [cone, setCone] = useState<SchematicCone | null>(null)
+    const [loading, setLoading] = useState(false)
+    const [error, setError] = useState('')
+
+    const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+    const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
+    const [selectedNetName, setSelectedNetName] = useState<string | null>(null)
+    const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
+    const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
+    const [focusRequest, setFocusRequest] = useState<{ nodeId: string; tick: number } | null>(null)
+
+    const [searchHits, setSearchHits] = useState<CircuitSearchItem[]>([])
+    const [showSearchHits, setShowSearchHits] = useState(false)
+
+    // High-fanout selective load picker state
+    const [netPickerNet, setNetPickerNet] = useState<string | null>(null)
+    const [netPickerQuery, setNetPickerQuery] = useState('')
+    const [netPickerSort, setNetPickerSort] = useState<'distance' | 'name'>('distance')
+    const [netPickerData, setNetPickerData] = useState<NetEndpointsResponse | null>(null)
+    const [netPickerLoading, setNetPickerLoading] = useState(false)
+
+    // Trace history (Back / Forward)
+    const [history, setHistory] = useState<TraceHistorySnapshot[]>([])
+    const [historyIdx, setHistoryIdx] = useState(-1)
+
+    const coneAbortRef = useRef<AbortController | null>(null)
+    const lastExternalNonceRef = useRef<number>(0)
+    const lastInitialTargetRef = useRef<string>('')
+    const stateRef = useRef({
+      targetInput,
+      direction,
+      depth,
+      collapseBuffers,
+      stopAtSeq,
+      pullControlPins,
+      followSelection,
+      autoZoom,
+      showPhysicalOverlay,
+      cone,
+      selectedNodeId,
+      selectedNetName,
+    })
+    stateRef.current = {
+      targetInput,
+      direction,
+      depth,
+      collapseBuffers,
+      stopAtSeq,
+      pullControlPins,
+      followSelection,
+      autoZoom,
+      showPhysicalOverlay,
+      cone,
+      selectedNodeId,
+      selectedNetName,
+    }
+
+    const requestFocusNode = useCallback((nodeId: string) => {
+      setFocusRequest(prev => ({ nodeId, tick: (prev?.tick || 0) + 1 }))
+    }, [])
+
+    const pushHistory = useCallback((snap: TraceHistorySnapshot) => {
+      setHistory(prev => {
+        const sliced = historyIdx >= 0 ? prev.slice(0, historyIdx + 1) : []
+        const next = [...sliced, snap].slice(-MAX_HISTORY)
+        setHistoryIdx(next.length - 1)
+        return next
+      })
+    }, [historyIdx])
+
+    const runConeQuery = useCallback(
+      async (opts: {
+        target?: string | null
+        dir?: 'fanin' | 'fanout' | 'both'
+        depth?: number
+        collapse?: boolean
+        stopSeq?: boolean
+        pullCtrl?: boolean
+        expandNodeId?: string | null
+        expandDirection?: 'fanin' | 'fanout' | 'both'
+        expandDepth?: number
+        pinFilter?: string | null
+        keepExisting?: boolean
+        addNodeIds?: string[]
+        excludeNodeIds?: string[]
+        recordHistory?: boolean
+      }): Promise<SchematicCone | null> => {
+        if (!fpVersionId || !hasConnectivityPack) return null
+        coneAbortRef.current?.abort()
+        const ctrl = new AbortController()
+        coneAbortRef.current = ctrl
+
+        const st = stateRef.current
+        const effDir = opts.dir ?? st.direction
+        const effDepth = opts.depth ?? st.depth
+        const effCollapse = opts.collapse ?? st.collapseBuffers
+        const effStopSeq = opts.stopSeq ?? st.stopAtSeq
+        const effPullCtrl = opts.pullCtrl ?? st.pullControlPins
+        const keepExisting = Boolean(opts.keepExisting)
+        const existingIds = keepExisting ? expandNodesForExisting(st.cone) : []
+        const effTarget = opts.target !== undefined ? (opts.target || '').trim() : (keepExisting ? '' : st.targetInput.trim())
+
+        if (!effTarget && !opts.expandNodeId && existingIds.length === 0 && !opts.addNodeIds?.length) {
+          return null
+        }
+
+        setLoading(true)
+        setError('')
+        try {
+          const res = await fetchFloorplanSchematicCone(
+            authRequest,
+            fpVersionId,
+            {
+              target: effTarget || undefined,
+              direction: effDir,
+              fanin_depth: effDir === 'fanout' ? 0 : effDepth,
+              fanout_depth: effDir === 'fanin' ? 0 : effDepth,
+              max_nodes: 140,
+              collapse_buffers: effCollapse,
+              stop_at_seq: effStopSeq,
+              pull_control_hops: effPullCtrl ? 2 : 0,
+              expand_node_id: opts.expandNodeId || undefined,
+              expand_direction: opts.expandDirection || 'fanin',
+              expand_depth: opts.expandDepth ?? 1,
+              max_branch: 14,
+              existing_node_ids: existingIds,
+              add_node_ids: opts.addNodeIds,
+              exclude_node_ids: opts.excludeNodeIds,
+              pin_filter: opts.pinFilter || undefined,
+            },
+            ctrl.signal,
+          )
+          if (ctrl.signal.aborted) return null
+          setCone(res)
+          const nextSelNode =
+            (opts.addNodeIds?.length ? opts.addNodeIds[0] : null) ||
+            opts.expandNodeId ||
+            res.nodes.find(n => n.is_focus)?.id ||
+            (keepExisting && st.selectedNodeId && res.nodes.some(n => n.id === st.selectedNodeId) ? st.selectedNodeId : null) ||
+            res.nodes[0]?.id ||
+            null
+          const nextSelNet =
+            res.resolved_target?.kind === 'net'
+              ? res.resolved_target.name
+              : (keepExisting ? st.selectedNetName : null)
+          setSelectedNodeId(nextSelNode)
+          setSelectedNetName(nextSelNet)
+          setSelectedEdgeId(null)
+          if (nextSelNode) requestFocusNode(nextSelNode)
+          if (res.found && opts.recordHistory !== false) {
+            pushHistory({
+              target: effTarget || res.query || st.targetInput,
+              cone: res,
+              selectedNodeId: nextSelNode,
+              selectedNetName: nextSelNet,
+            })
+          }
+          return res
+        } catch (err) {
+          if (ctrl.signal.aborted) return null
+          setError(err instanceof Error ? err.message : '회로도 트레이스를 불러오지 못했습니다.')
+          return null
+        } finally {
+          if (!ctrl.signal.aborted) setLoading(false)
+        }
+      },
+      [authRequest, fpVersionId, hasConnectivityPack, pushHistory, requestFocusNode],
+    )
+
+    // Clear on version switch
+    useEffect(() => {
+      setCone(null)
+      setError('')
+      setSelectedNodeId(null)
+      setSelectedEdgeId(null)
+      setSelectedNetName(null)
+      setHoveredNodeId(null)
+      setHoveredEdgeId(null)
+      setNetPickerNet(null)
+      setNetPickerData(null)
+      setHistory([])
+      setHistoryIdx(-1)
+      lastInitialTargetRef.current = ''
+    }, [fpVersionId])
+
+    // Initial target trace on mount or explicit initialTarget change
+    useEffect(() => {
+      const clean = initialTarget.trim()
+      if (!clean || !fpVersionId || !hasConnectivityPack) return
+      if (clean === lastInitialTargetRef.current) return
+      lastInitialTargetRef.current = clean
+      setTargetInput(clean)
+      void runConeQuery({ target: clean, keepExisting: false })
+    }, [initialTarget, fpVersionId, hasConnectivityPack, runConeQuery])
+
+    // Push live physical overlay state to the linked Floorplan canvas
+    useEffect(() => {
+      if (!linkedFloorplan) return
+      if (!cone?.found || !showPhysicalOverlay) {
+        linkedFloorplan.onUpdatePhysicalOverlay(null)
+        return
+      }
+      linkedFloorplan.onUpdatePhysicalOverlay({
+        fpId: fpVersionId,
+        enabled: true,
+        nodes: cone.nodes,
+        edges: cone.edges,
+        selectedNodeId,
+        hoveredNodeId,
+        selectedNetName,
+        hoveredEdgeId,
+      })
+    }, [
+      linkedFloorplan,
+      fpVersionId,
+      cone,
+      showPhysicalOverlay,
+      selectedNodeId,
+      hoveredNodeId,
+      selectedNetName,
+      hoveredEdgeId,
+    ])
+
+    // Cleanup physical overlay on unmount
+    useEffect(() => {
+      return () => {
+        coneAbortRef.current?.abort()
+        linkedFloorplan?.onUpdatePhysicalOverlay(null)
+      }
+    }, [linkedFloorplan])
+
+    // Floorplan -> Schematic cross-probing sync
+    useEffect(() => {
+      const sig = linkedFloorplan?.externalSelection
+      if (!sig || !sig.target || sig.nonce === lastExternalNonceRef.current) return
+      lastExternalNonceRef.current = sig.nonce
+      if (!hasConnectivityPack) return
+
+      const st = stateRef.current
+      if (st.cone?.found) {
+        if (sig.kind === 'net') {
+          const hitEdge = st.cone.edges.find(e => e.net === sig.target)
+          if (hitEdge) {
+            setSelectedNetName(hitEdge.net)
+            setSelectedEdgeId(hitEdge.id)
+            requestFocusNode(hitEdge.source)
+            return
+          }
+        } else {
+          const hitNode = st.cone.nodes.find(
+            n => n.name === sig.target || n.collapsed_members?.some(m => m.name === sig.target),
+          )
+          if (hitNode) {
+            setSelectedNodeId(hitNode.id)
+            setSelectedNetName(null)
+            setSelectedEdgeId(null)
+            requestFocusNode(hitNode.id)
+            return
+          }
+        }
+      }
+
+      if (st.followSelection) {
+        setTargetInput(sig.target)
+        void runConeQuery({ target: sig.target, keepExisting: false })
+      }
+    }, [linkedFloorplan?.externalSelection, hasConnectivityPack, requestFocusNode, runConeQuery])
+
+    // Debounced autocomplete search
+    useEffect(() => {
+      const q = targetInput.trim()
+      if (!showSearchHits || q.length < 2 || !fpVersionId || !hasConnectivityPack) {
+        setSearchHits([])
+        return
+      }
+      const ctrl = new AbortController()
+      const timer = window.setTimeout(() => {
+        searchFloorplanConnectivity(authRequest, fpVersionId, q, 'all', 14, ctrl.signal)
+          .then(res => {
+            if (!ctrl.signal.aborted) setSearchHits(res.items || [])
+          })
+          .catch(() => {
+            if (!ctrl.signal.aborted) setSearchHits([])
+          })
+      }, 170)
+      return () => {
+        window.clearTimeout(timer)
+        ctrl.abort()
+      }
+    }, [authRequest, fpVersionId, hasConnectivityPack, targetInput, showSearchHits])
+
+    // Load High-Fanout net endpoints when net picker is open
+    useEffect(() => {
+      if (!netPickerNet || !fpVersionId || !hasConnectivityPack) {
+        setNetPickerData(null)
+        return
+      }
+      const ctrl = new AbortController()
+      setNetPickerLoading(true)
+      const timer = window.setTimeout(() => {
+        fetchFloorplanNetEndpoints(
+          authRequest,
+          fpVersionId,
+          netPickerNet,
+          { q: netPickerQuery, sortBy: netPickerSort, limit: 80 },
+          ctrl.signal,
+        )
+          .then(res => {
+            if (!ctrl.signal.aborted) setNetPickerData(res)
+          })
+          .catch(() => {
+            if (!ctrl.signal.aborted) setNetPickerData(null)
+          })
+          .finally(() => {
+            if (!ctrl.signal.aborted) setNetPickerLoading(false)
+          })
+      }, 120)
+      return () => {
+        window.clearTimeout(timer)
+        ctrl.abort()
+      }
+    }, [authRequest, fpVersionId, hasConnectivityPack, netPickerNet, netPickerQuery, netPickerSort])
+
+    const selectedNode = useMemo<SchematicNode | null>(
+      () => cone?.nodes.find(n => n.id === selectedNodeId) ?? null,
+      [cone, selectedNodeId],
+    )
+
+    const existingNodeIdSet = useMemo(
+      () => new Set(expandNodesForExisting(cone)),
+      [cone],
+    )
+
+    // Schematic -> Floorplan click handlers
+    const handleSelectNode = useCallback(
+      (nodeId: string) => {
+        setSelectedNodeId(nodeId)
+        setSelectedEdgeId(null)
+        setSelectedNetName(null)
+        const node = stateRef.current.cone?.nodes.find(n => n.id === nodeId)
+        if (node && linkedFloorplan) {
+          linkedFloorplan.onSelectNodeInFloorplan(node, { autoZoom: stateRef.current.autoZoom })
+        }
+      },
+      [linkedFloorplan],
+    )
+
+    const handleClickEdge = useCallback(
+      (edge: SchematicEdge) => {
+        setSelectedEdgeId(edge.id)
+        setSelectedNetName(edge.net)
+        if (linkedFloorplan) {
+          linkedFloorplan.onSelectNetInFloorplan(edge.net, edge, stateRef.current.cone, {
+            autoZoom: stateRef.current.autoZoom,
+          })
+        }
+      },
+      [linkedFloorplan],
+    )
+
+    const handleClickPin = useCallback(
+      (node: SchematicNode, pin: SchematicPin) => {
+        setSelectedNodeId(node.id)
+        setSelectedNetName(pin.net)
+        const matchingEdge =
+          stateRef.current.cone?.edges.find(
+            e =>
+              e.net === pin.net &&
+              ((e.source === node.id && e.source_pin === pin.name) ||
+                (e.target === node.id && e.target_pin === pin.name)),
+          ) ||
+          stateRef.current.cone?.edges.find(e => e.net === pin.net) ||
+          null
+        setSelectedEdgeId(matchingEdge?.id ?? null)
+        if (linkedFloorplan && pin.net) {
+          linkedFloorplan.onSelectNetInFloorplan(pin.net, matchingEdge, stateRef.current.cone, {
+            autoZoom: stateRef.current.autoZoom,
+          })
+        }
+      },
+      [linkedFloorplan],
+    )
+
+    const handleDoubleClickPin = useCallback(
+      (node: SchematicNode, pin: SchematicPin) => {
+        setSelectedNodeId(node.id)
+        const expDir: 'fanin' | 'fanout' | 'both' =
+          pin.direction === 'INPUT' ? 'fanin' : pin.direction === 'OUTPUT' ? 'fanout' : 'both'
+        if (expDir !== 'fanin' && (pin.unloaded_fanout ?? 0) > 14) {
+          setNetPickerNet(pin.net)
+          setNetPickerQuery('')
+          return
+        }
+        void runConeQuery({
+          expandNodeId: node.id,
+          expandDirection: expDir,
+          expandDepth: 1,
+          pinFilter: pin.name,
+          keepExisting: true,
+        })
+      },
+      [runConeQuery],
+    )
+
+    const handleDoubleClickNode = useCallback(
+      (node: SchematicNode) => {
+        if (node.logic_kind === 'BUF_CHAIN') {
+          setCollapseBuffers(false)
+          void runConeQuery({ collapse: false, keepExisting: true })
+          return
+        }
+        const expDir: 'fanin' | 'fanout' = node.can_expand_fanin
+          ? 'fanin'
+          : node.can_expand_fanout
+            ? 'fanout'
+            : 'fanin'
+        void runConeQuery({
+          expandNodeId: node.id,
+          expandDirection: expDir,
+          expandDepth: 1,
+          keepExisting: true,
+        })
+      },
+      [runConeQuery],
+    )
+
+    const handlePruneNode = useCallback(
+      (nodeId: string) => {
+        const st = stateRef.current
+        if (!st.cone || st.cone.nodes.length <= 1) return
+        void runConeQuery({
+          keepExisting: true,
+          excludeNodeIds: [nodeId],
+        })
+      },
+      [runConeQuery],
+    )
+
+    const handleHistoryStep = useCallback(
+      (delta: -1 | 1) => {
+        const nextIdx = historyIdx + delta
+        if (nextIdx < 0 || nextIdx >= history.length) return
+        const snap = history[nextIdx]
+        setHistoryIdx(nextIdx)
+        setTargetInput(snap.target)
+        setCone(snap.cone)
+        setSelectedNodeId(snap.selectedNodeId)
+        setSelectedNetName(snap.selectedNetName)
+        setSelectedEdgeId(null)
+        if (snap.selectedNodeId) requestFocusNode(snap.selectedNodeId)
+      },
+      [history, historyIdx, requestFocusNode],
+    )
+
+    const buildSummary = useCallback((): SchematicTraceStateSummary => {
+      const s = stateRef.current
+      const selNode = s.cone?.nodes.find(n => n.id === s.selectedNodeId) ?? null
+      return {
+        target: s.targetInput,
+        direction: s.direction,
+        depth: s.depth,
+        nodeCount: s.cone?.nodes.length ?? 0,
+        edgeCount: s.cone?.edges.length ?? 0,
+        selectedNodeName: selNode?.name ?? null,
+        selectedNetName: s.selectedNetName,
+        collapseBuffers: s.collapseBuffers,
+        stopAtSeq: s.stopAtSeq,
+        followSelection: s.followSelection,
+        autoZoom: s.autoZoom,
+        showPhysicalOverlay: s.showPhysicalOverlay,
+      }
+    }, [])
+
+    // Imperative handle for Floorplan AI commands
+    useImperativeHandle(
+      ref,
+      () => ({
+        getStateSummary: buildSummary,
+        applyCommand: async (patch: SchematicTraceCommandPatch) => {
+          if (patch.clear) {
+            setCone(null)
+            setTargetInput('')
+            setSelectedNodeId(null)
+            setSelectedNetName(null)
+            setSelectedEdgeId(null)
+            setNetPickerNet(null)
+            linkedFloorplan?.onUpdatePhysicalOverlay(null)
+            return { ok: true, detail: 'Schematic Trace 초기화', summary: buildSummary() }
+          }
+          if (patch.direction !== undefined) setDirection(patch.direction)
+          if (patch.depth !== undefined) setDepth(Math.max(1, Math.min(12, Math.round(patch.depth))))
+          if (patch.collapseBuffers !== undefined) setCollapseBuffers(patch.collapseBuffers)
+          if (patch.stopAtSeq !== undefined) setStopAtSeq(patch.stopAtSeq)
+          if (patch.followSelection !== undefined) setFollowSelection(patch.followSelection)
+          if (patch.autoZoom !== undefined) setAutoZoom(patch.autoZoom)
+          if (patch.showPhysicalOverlay !== undefined) setShowPhysicalOverlay(patch.showPhysicalOverlay)
+
+          if (patch.selectNode && stateRef.current.cone?.found) {
+            const q = patch.selectNode.trim().toLowerCase()
+            const hit = stateRef.current.cone.nodes.find(
+              n => n.name.toLowerCase() === q || n.short_name.toLowerCase() === q || n.name.toLowerCase().includes(q),
+            )
+            if (hit) {
+              handleSelectNode(hit.id)
+              requestFocusNode(hit.id)
+              return { ok: true, detail: `회로도 노드 선택: ${hit.name}`, summary: buildSummary() }
+            }
+          }
+
+          if (patch.selectNet && stateRef.current.cone?.found) {
+            const q = patch.selectNet.trim().toLowerCase()
+            const hit = stateRef.current.cone.edges.find(
+              e => e.net.toLowerCase() === q || e.net.toLowerCase().includes(q),
+            )
+            if (hit) {
+              handleClickEdge(hit)
+              return { ok: true, detail: `회로도 넷 선택: ${hit.net}`, summary: buildSummary() }
+            }
+          }
+
+          if (patch.expandNodeId) {
+            const res = await runConeQuery({
+              expandNodeId: patch.expandNodeId,
+              expandDirection: patch.expandDirection || 'fanin',
+              expandDepth: patch.depth ?? 1,
+              pinFilter: patch.pinFilter,
+              collapse: patch.collapseBuffers,
+              stopSeq: patch.stopAtSeq,
+              keepExisting: true,
+            })
+            return {
+              ok: Boolean(res?.found),
+              detail: res?.found ? `회로도 확장 완료 (${res.nodes.length} nodes)` : (res?.message || '확장 실패'),
+              summary: buildSummary(),
+            }
+          }
+
+          if (patch.target) {
+            setTargetInput(patch.target)
+            const res = await runConeQuery({
+              target: patch.target,
+              dir: patch.direction,
+              depth: patch.depth,
+              collapse: patch.collapseBuffers,
+              stopSeq: patch.stopAtSeq,
+              pinFilter: patch.pinFilter,
+              keepExisting: false,
+            })
+            return {
+              ok: Boolean(res?.found),
+              detail: res?.found
+                ? `Schematic Trace: ${patch.target} (${res.nodes.length} nodes · ${res.edges.length} edges)`
+                : (res?.message || `대상 '${patch.target}'을(를) 넷리스트에서 찾지 못했습니다.`),
+              summary: buildSummary(),
+            }
+          }
+
+          if (
+            stateRef.current.cone?.found &&
+            (patch.direction !== undefined ||
+              patch.depth !== undefined ||
+              patch.collapseBuffers !== undefined ||
+              patch.stopAtSeq !== undefined)
+          ) {
+            const res = await runConeQuery({
+              target: stateRef.current.targetInput || stateRef.current.cone.query,
+              dir: patch.direction,
+              depth: patch.depth,
+              collapse: patch.collapseBuffers,
+              stopSeq: patch.stopAtSeq,
+              keepExisting: false,
+            })
+            return {
+              ok: Boolean(res?.found),
+              detail: res?.found ? `회로도 재추적 완료 (${res.nodes.length} nodes)` : '재추적 실패',
+              summary: buildSummary(),
+            }
+          }
+
+          return { ok: true, detail: 'Schematic Trace 설정 변경', summary: buildSummary() }
+        },
+      }),
+      [buildSummary, handleClickEdge, handleSelectNode, linkedFloorplan, requestFocusNode, runConeQuery],
+    )
+
+    if (!hasConnectivityPack) {
+      return (
+        <div className="fp-pane-empty">
+          <CircuitBoard size={22} aria-hidden="true" />
+          <strong>선택한 버전에 통합 Netlist (DAFPNETL) 데이터가 없습니다</strong>
+          <p>VWP에서 `--netlist-pack`(기본 ON)으로 추출·적재된 버전을 선택하면 Verdi 스타일 Schematic Trace와 도면 양방향 연동을 사용할 수 있습니다.</p>
+          {onSwitchToLayout && (
+            <button type="button" className="fp-cts-mini-btn" onClick={onSwitchToLayout}>
+              도면으로 전환
+            </button>
+          )}
+        </div>
+      )
+    }
+
+    return (
+      <div
+        className="fp-sch-pane"
+        aria-label="Floorplan Structural Schematic Trace"
+        onContextMenu={e => {
+          if (!onContextMenu) return
+          e.preventDefault()
+          e.stopPropagation()
+          onContextMenu({ clientX: e.clientX, clientY: e.clientY })
+        }}
+      >
+        {/* Top Verdi Trace Toolbar */}
+        <div className="fp-sch-toolbar">
+          <div className="fp-sch-search-wrap">
+            <Search size={12} className="fp-sch-search-icon" aria-hidden="true" />
+            <input
+              type="text"
+              className="fp-sch-search-input"
+              aria-label="Schematic Trace 대상 검색 (인스턴스 · 넷 · 포트)"
+              placeholder="셀 · 매크로 · 넷 · 포트 검색 또는 도면에서 클릭…"
+              value={targetInput}
+              onFocus={() => setShowSearchHits(true)}
+              onBlur={() => window.setTimeout(() => setShowSearchHits(false), 180)}
+              onChange={e => {
+                setTargetInput(e.target.value)
+                setShowSearchHits(true)
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && targetInput.trim()) {
+                  setShowSearchHits(false)
+                  void runConeQuery({ target: targetInput.trim(), keepExisting: false })
+                }
+              }}
+            />
+            {showSearchHits && searchHits.length > 0 && (
+              <div className="fp-sch-search-dd" role="listbox" aria-label="넷리스트 자동완성">
+                {searchHits.map(hit => (
+                  <button
+                    key={`${hit.kind}-${hit.name}`}
+                    type="button"
+                    role="option"
+                    onMouseDown={ev => {
+                      ev.preventDefault()
+                      setTargetInput(hit.name)
+                      setShowSearchHits(false)
+                      void runConeQuery({ target: hit.name, keepExisting: false })
+                    }}
+                  >
+                    <span className={`fp-sch-hit-kind is-${hit.kind}`}>
+                      {hit.logic_kind || hit.kind.toUpperCase()}
+                    </span>
+                    <span className="fp-sch-hit-name" title={hit.name}>{hit.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="fp-sch-btn is-primary"
+            disabled={loading || !targetInput.trim()}
+            onClick={() => void runConeQuery({ target: targetInput.trim(), keepExisting: false })}
+            title="입력한 대상 기준 Structural Trace 실행"
+          >
+            {loading ? <LoaderCircle size={12} className="spin" /> : <CircuitBoard size={12} />}
+            <span>Trace</span>
+          </button>
+
+          <div className="fp-sch-seg" role="group" aria-label="추적 방향">
+            {([
+              ['both', 'Both'],
+              ['fanin', 'In'],
+              ['fanout', 'Out'],
+            ] as const).map(([d, label]) => (
+              <button
+                key={d}
+                type="button"
+                aria-pressed={direction === d}
+                onClick={() => {
+                  setDirection(d)
+                  if (cone?.found) void runConeQuery({ target: targetInput || cone.query, dir: d, keepExisting: false })
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <label className="fp-sch-depth" title="초기 탐색 단계 수 (1-Hop = Verdi 기본 한 단계씩)">
+            <span>Hop</span>
+            <select
+              value={depth}
+              onChange={e => {
+                const nextD = Number(e.target.value)
+                setDepth(nextD)
+                if (cone?.found) void runConeQuery({ target: targetInput || cone.query, depth: nextD, keepExisting: false })
+              }}
+            >
+              <option value={1}>1-Hop</option>
+              <option value={2}>2-Hop</option>
+              <option value={4}>4-Hop</option>
+              <option value={6}>Cone (6)</option>
+            </select>
+          </label>
+
+          <div className="fp-sch-history" role="group" aria-label="트레이스 이력">
+            <button
+              type="button"
+              className="fp-sch-icon-btn"
+              disabled={historyIdx <= 0}
+              onClick={() => handleHistoryStep(-1)}
+              title="이전 트레이스 (Back)"
+              aria-label="이전 트레이스"
+            >
+              <ChevronLeft size={13} />
+            </button>
+            <button
+              type="button"
+              className="fp-sch-icon-btn"
+              disabled={historyIdx < 0 || historyIdx >= history.length - 1}
+              onClick={() => handleHistoryStep(1)}
+              title="다음 트레이스 (Forward)"
+              aria-label="다음 트레이스"
+            >
+              <ChevronRight size={13} />
+            </button>
+          </div>
+        </div>
+
+        {/* Secondary Options & Link Strip */}
+        <div className="fp-sch-subbar">
+          <button
+            type="button"
+            className={`fp-sch-toggle${collapseBuffers ? ' is-on' : ''}`}
+            aria-pressed={collapseBuffers}
+            onClick={() => {
+              const next = !collapseBuffers
+              setCollapseBuffers(next)
+              if (cone?.found) void runConeQuery({ collapse: next, keepExisting: true })
+            }}
+            title="연속 버퍼/인버터 체인을 1개 블록으로 축약"
+          >
+            <Layers size={11} />
+            <span>BUF 축약</span>
+          </button>
+          <button
+            type="button"
+            className={`fp-sch-toggle${stopAtSeq ? ' is-on' : ''}`}
+            aria-pressed={stopAtSeq}
+            onClick={() => {
+              const next = !stopAtSeq
+              setStopAtSeq(next)
+              if (cone?.found) void runConeQuery({ target: targetInput || cone.query, stopSeq: next, keepExisting: false })
+            }}
+            title="초기 탐색 시 FF/Latch/Macro 경계에서 정지 (핀 더블클릭 시 경계 돌파 가능)"
+          >
+            <span>FF 정지</span>
+          </button>
+          <button
+            type="button"
+            className={`fp-sch-toggle${pullControlPins ? ' is-on' : ''}`}
+            aria-pressed={pullControlPins}
+            onClick={() => {
+              const next = !pullControlPins
+              setPullControlPins(next)
+              if (cone?.found) void runConeQuery({ target: targetInput || cone.query, pullCtrl: next, keepExisting: false })
+            }}
+            title="MUX Select · ICG Enable · Clock 제어핀까지 함께 역추적"
+          >
+            <span>제어핀</span>
+          </button>
+
+          <span className="fp-sch-sep" aria-hidden="true" />
+
+          {linkedFloorplan && (
+            <>
+              <button
+                type="button"
+                className={`fp-sch-toggle${followSelection ? ' is-on' : ''}`}
+                aria-pressed={followSelection}
+                onClick={() => setFollowSelection(v => !v)}
+                title={followSelection ? '도면에서 매크로/셀 클릭 시 회로도 자동 추적 (ON)' : '회로도 고정 — 도면 클릭으로 새 추적 안 함 (Lock)'}
+              >
+                {followSelection ? <Unlock size={11} /> : <Lock size={11} />}
+                <span>{followSelection ? 'Follow' : 'Locked'}</span>
+              </button>
+              <button
+                type="button"
+                className={`fp-sch-toggle${autoZoom ? ' is-on' : ''}`}
+                aria-pressed={autoZoom}
+                onClick={() => setAutoZoom(v => !v)}
+                title="회로도에서 셀/넷 클릭 시 도면 카메라 자동 줌 이동"
+              >
+                <Crosshair size={11} />
+                <span>자동 줌</span>
+              </button>
+              <button
+                type="button"
+                className={`fp-sch-toggle${showPhysicalOverlay ? ' is-on' : ''}`}
+                aria-pressed={showPhysicalOverlay}
+                onClick={() => setShowPhysicalOverlay(v => !v)}
+                title="추적된 게이트·경로를 도면 위에 오버레이로 표시"
+              >
+                <MapPin size={11} />
+                <span>도면 경로</span>
+              </button>
+            </>
+          )}
+
+          <div className="fp-sch-status-right">
+            {cone?.found && (
+              <span className="fp-sch-counts">
+                <b>{cone.nodes.length}</b> nodes · <b>{cone.edges.length}</b> edges
+                {cone.truncated ? ' · 일부 생략' : ''}
+              </span>
+            )}
+            {linkedLayoutLabel && (
+              <span className="fp-sch-link-badge" title="왼쪽 도면과 셀·넷 클릭이 양방향으로 연동됩니다">
+                <Link2 size={10} />
+                {linkedLayoutLabel}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {error && (
+          <div className="fp-sch-error" role="alert">
+            <span>{error}</span>
+            <button type="button" onClick={() => setError('')} aria-label="오류 닫기">
+              <X size={12} />
+            </button>
+          </div>
+        )}
+
+        {/* Main Interactive Schematic Stage */}
+        <div className="fp-sch-stage">
+          {loading && !cone ? (
+            <div className="fp-pane-empty" role="status">
+              <LoaderCircle size={22} className="spin" />
+              <strong>Structural Schematic Trace 조회 중…</strong>
+            </div>
+          ) : cone?.found ? (
+            <>
+              <SchematicCanvas
+                nodes={cone.nodes}
+                edges={cone.edges}
+                selectedNodeId={selectedNodeId}
+                selectedEdgeId={selectedEdgeId}
+                selectedNetName={selectedNetName}
+                hoveredNodeId={hoveredNodeId}
+                hoveredEdgeId={hoveredEdgeId}
+                highlightedNodes={EMPTY_STRING_SET}
+                highlightedEdges={EMPTY_STRING_SET}
+                aiRootNodeId={null}
+                focusRequest={focusRequest}
+                focusBadgeLabel="추적 기준"
+                showGcaLegend={false}
+                onSelectNode={handleSelectNode}
+                onDoubleClickNode={handleDoubleClickNode}
+                onHoverNode={n => setHoveredNodeId(n?.id ?? null)}
+                onClickEdge={handleClickEdge}
+                onHoverEdge={e => setHoveredEdgeId(e?.id ?? null)}
+                onClickPin={handleClickPin}
+                onDoubleClickPin={handleDoubleClickPin}
+              />
+              {loading && (
+                <div className="fp-sch-loading-pill" role="status">
+                  <LoaderCircle size={12} className="spin" />
+                  <span>확장 중…</span>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="fp-pane-empty fp-sch-empty">
+              <CircuitBoard size={26} aria-hidden="true" />
+              <strong>{cone?.message || '추적할 매크로 · 셀 · 넷을 선택하세요'}</strong>
+              <p>
+                왼쪽 도면에서 매크로나 표준셀을 클릭하거나, 위 검색창에서 인스턴스·넷 이름을 입력해
+                Verdi처럼 Driver/Load 연결을 단계적으로 추적할 수 있습니다.
+              </p>
+            </div>
+          )}
+
+          {/* High-Fanout Selective Load Picker Popover */}
+          {netPickerNet && (
+            <div className="fp-sch-net-picker" role="dialog" aria-label="High-Fanout 로드 선택">
+              <div className="fp-sch-np-head">
+                <div className="fp-sch-np-title">
+                  <Route size={13} />
+                  <strong title={netPickerNet}>{netPickerNet}</strong>
+                  {netPickerData && (
+                    <span className="fp-sch-np-count">
+                      Loads {netPickerData.filtered_load_count ?? netPickerData.load_count} / {netPickerData.load_count}
+                    </span>
+                  )}
+                </div>
+                <button type="button" className="fp-sch-icon-btn" onClick={() => setNetPickerNet(null)} aria-label="닫기">
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="fp-sch-np-controls">
+                <input
+                  type="text"
+                  value={netPickerQuery}
+                  onChange={e => setNetPickerQuery(e.target.value)}
+                  placeholder="로드 인스턴스·핀 필터…"
+                  aria-label="로드 이름 필터"
+                />
+                <div className="fp-sch-seg" role="group" aria-label="정렬 기준">
+                  <button
+                    type="button"
+                    aria-pressed={netPickerSort === 'distance'}
+                    onClick={() => setNetPickerSort('distance')}
+                  >
+                    원거리순
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={netPickerSort === 'name'}
+                    onClick={() => setNetPickerSort('name')}
+                  >
+                    이름순
+                  </button>
+                </div>
+              </div>
+              <div className="fp-sch-np-list">
+                {netPickerLoading ? (
+                  <div className="fp-sch-np-empty">
+                    <LoaderCircle size={14} className="spin" /> 불러오는 중…
+                  </div>
+                ) : !netPickerData?.loads.length ? (
+                  <div className="fp-sch-np-empty">조건에 맞는 로드가 없습니다.</div>
+                ) : (
+                  netPickerData.loads.map(ld => {
+                    const alreadyIn = existingNodeIdSet.has(ld.node_id)
+                    return (
+                      <div key={`${ld.node_id}:${ld.pin}`} className={`fp-sch-np-row${alreadyIn ? ' is-in' : ''}`}>
+                        <div className="fp-sch-np-row-main">
+                          <span className="fp-sch-np-kind">{ld.logic_kind}</span>
+                          <span className="fp-sch-np-name" title={`${ld.name}/${ld.pin}`}>
+                            {ld.name}<b>/{ld.pin}</b>
+                          </span>
+                          {ld.dist_um !== null && (
+                            <span className="fp-sch-np-dist">{ld.dist_um.toFixed(0)}µm</span>
+                          )}
+                        </div>
+                        <div className="fp-sch-np-row-actions">
+                          {linkedFloorplan && ld.x_um !== null && ld.y_um !== null && (
+                            <button
+                              type="button"
+                              className="fp-sch-mini-btn"
+                              title="도면에서 위치 포커스"
+                              onClick={() => linkedFloorplan.onFocusPointInFloorplan(ld.x_um!, ld.y_um!, 3)}
+                            >
+                              <Crosshair size={11} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="fp-sch-mini-btn is-add"
+                            disabled={alreadyIn || loading}
+                            onClick={() => {
+                              void runConeQuery({
+                                keepExisting: true,
+                                addNodeIds: [ld.node_id],
+                              })
+                            }}
+                          >
+                            {alreadyIn ? '표시됨' : <><Plus size={10} />추가</>}
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Selected Node / Net Inspector & Verdi Step Controls */}
+        {(selectedNode || selectedNetName) && (
+          <div className="fp-sch-inspector" aria-label="선택 회로 요소 상세">
+            {selectedNetName && (
+              <div className="fp-sch-net-bar">
+                <span className="fp-sch-net-tag">NET</span>
+                <code className="fp-sch-mono" title={selectedNetName}>{selectedNetName}</code>
+                <div className="fp-sch-inspector-actions">
+                  {linkedFloorplan && (
+                    <button
+                      type="button"
+                      className="fp-sch-mini-btn"
+                      onClick={() => {
+                        const match = cone?.edges.find(e => e.net === selectedNetName) ?? null
+                        linkedFloorplan.onSelectNetInFloorplan(selectedNetName, match, cone, { autoZoom: true })
+                      }}
+                      title={hasNetRoutePack ? '도면에서 실제 메탈 배선(DAFPNET1) 점등' : '도면에서 연결 셀·경로 포커스'}
+                    >
+                      <Route size={11} />
+                      <span>{hasNetRoutePack ? '도면 배선 점등' : '도면 경로 포커스'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="fp-sch-mini-btn"
+                    onClick={() => {
+                      setNetPickerNet(selectedNetName)
+                      setNetPickerQuery('')
+                    }}
+                    title="이 넷의 전체 Driver/Load 목록 보기 (원거리순)"
+                  >
+                    <span>전체 로드 보기</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {selectedNode && (
+              <>
+                <div className="fp-sch-insp-head">
+                  <div className="fp-sch-insp-ident">
+                    <span className="fp-sch-kind-pill">{selectedNode.logic_kind}</span>
+                    <strong className="fp-sch-mono" title={selectedNode.name}>{selectedNode.name}</strong>
+                    <span className="fp-sch-muted">({selectedNode.master})</span>
+                    {typeof selectedNode.x_um === 'number' && typeof selectedNode.y_um === 'number' && (
+                      <span className="fp-sch-coord">
+                        ({selectedNode.x_um.toFixed(1)}, {selectedNode.y_um.toFixed(1)}µm)
+                      </span>
+                    )}
+                  </div>
+                  <div className="fp-sch-inspector-actions">
+                    {selectedNode.logic_kind === 'BUF_CHAIN' ? (
+                      <button
+                        type="button"
+                        className="fp-sch-mini-btn"
+                        disabled={loading}
+                        onClick={() => {
+                          setCollapseBuffers(false)
+                          void runConeQuery({ collapse: false, keepExisting: true })
+                        }}
+                      >
+                        <Layers size={11} />버퍼 {selectedNode.collapsed_count}단 펼치기
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="fp-sch-mini-btn"
+                          disabled={loading}
+                          onClick={() =>
+                            void runConeQuery({
+                              expandNodeId: selectedNode.id,
+                              expandDirection: 'fanin',
+                              expandDepth: 1,
+                              keepExisting: true,
+                            })
+                          }
+                          title="이 노드의 입력 드라이버 1단계 확장"
+                        >
+                          <ArrowLeft size={11} />Fanin +1
+                        </button>
+                        <button
+                          type="button"
+                          className="fp-sch-mini-btn"
+                          disabled={loading}
+                          onClick={() =>
+                            void runConeQuery({
+                              expandNodeId: selectedNode.id,
+                              expandDirection: 'fanout',
+                              expandDepth: 1,
+                              keepExisting: true,
+                            })
+                          }
+                          title="이 노드의 출력 로드 1단계 확장"
+                        >
+                          Fanout +1<ArrowRight size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className="fp-sch-mini-btn"
+                          disabled={loading}
+                          onClick={() => {
+                            setTargetInput(selectedNode.name)
+                            void runConeQuery({ target: selectedNode.name, keepExisting: false })
+                          }}
+                          title="이 노드를 새 중심으로 재추적"
+                        >
+                          <RotateCcw size={11} />재추적
+                        </button>
+                        {linkedFloorplan && (
+                          <button
+                            type="button"
+                            className="fp-sch-mini-btn"
+                            onClick={() => linkedFloorplan.onSelectNodeInFloorplan(selectedNode, { autoZoom: true })}
+                            title="도면에서 이 셀/매크로 선택 및 줌"
+                          >
+                            <Crosshair size={11} />도면
+                          </button>
+                        )}
+                        {(cone?.nodes.length ?? 0) > 1 && (
+                          <button
+                            type="button"
+                            className="fp-sch-mini-btn is-danger"
+                            disabled={loading}
+                            onClick={() => handlePruneNode(selectedNode.id)}
+                            title="이 노드를 현재 회로도에서 숨기기 (Prune)"
+                          >
+                            <EyeOff size={11} />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Pin-level Verdi trace pills */}
+                <div className="fp-sch-pins-row">
+                  {selectedNode.collapsed_members?.length ? (
+                    <div className="fp-sch-chain-members">
+                      <span>체인 ({selectedNode.inversion_parity === 'odd' ? '반전 홀수' : '동상 짝수'}):</span>
+                      {selectedNode.collapsed_members.map(m => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className="fp-sch-chain-chip"
+                          title={`${m.name} (${m.master})${typeof m.x_um === 'number' ? ` @ (${m.x_um.toFixed(1)}, ${m.y_um?.toFixed(1)}µm)` : ''}`}
+                          onClick={() => {
+                            if (linkedFloorplan && typeof m.x_um === 'number' && typeof m.y_um === 'number') {
+                              linkedFloorplan.onFocusPointInFloorplan(m.x_um, m.y_um, 6)
+                            }
+                          }}
+                        >
+                          {m.name.split('/').slice(-1)[0]}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    selectedNode.pins.map(pin => {
+                      const isSelNet = Boolean(selectedNetName && pin.net === selectedNetName)
+                      const unloaded =
+                        pin.direction === 'OUTPUT'
+                          ? (pin.unloaded_fanout ?? 0)
+                          : pin.direction === 'INPUT'
+                            ? (pin.unloaded_fanin ?? 0)
+                            : ((pin.unloaded_fanin ?? 0) + (pin.unloaded_fanout ?? 0))
+                      return (
+                        <span
+                          key={pin.name}
+                          className={`fp-sch-pin-pill${isSelNet ? ' is-selected' : ''}${pin.role === 'CLOCK' ? ' is-clock' : ''}`}
+                        >
+                          <button
+                            type="button"
+                            className="fp-sch-pin-main"
+                            onClick={() => handleClickPin(selectedNode, pin)}
+                            onDoubleClick={() => handleDoubleClickPin(selectedNode, pin)}
+                            title={`${pin.name} (${pin.direction}) · net: ${pin.net} · 클릭=도면 배선 선택 / 더블클릭=1-Hop 확장`}
+                          >
+                            <b>{pin.name}</b>
+                            <small>{pin.net.includes('/') ? pin.net.split('/').slice(-1)[0] : pin.net}</small>
+                            {(pin.fanout_count ?? 0) > 1 && (
+                              <em>FO {pin.fanout_count}</em>
+                            )}
+                          </button>
+                          {unloaded > 0 && (
+                            <button
+                              type="button"
+                              className="fp-sch-pin-exp"
+                              disabled={loading}
+                              title={
+                                pin.direction !== 'INPUT' && unloaded > 10
+                                  ? `미표시 로드 ${unloaded}개 선택 확장 (거리순)`
+                                  : `이 핀 ${pin.direction === 'INPUT' ? 'Driver' : 'Load'} 1-Hop 확장 (+${unloaded})`
+                              }
+                              onClick={() => handleDoubleClickPin(selectedNode, pin)}
+                            >
+                              +{unloaded > 99 ? '99' : unloaded}
+                            </button>
+                          )}
+                        </span>
+                      )
+                    })
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    )
+  },
+)

@@ -14,6 +14,10 @@ export type SchematicPin = {
   const_val: number | null
   blocked_reason: string | null
   sdc_badges: SdcBadge[]
+  driver_count?: number
+  fanout_count?: number
+  unloaded_fanin?: number
+  unloaded_fanout?: number
 }
 
 export type CollapsedBufferMember = {
@@ -21,6 +25,8 @@ export type CollapsedBufferMember = {
   name: string
   master: string
   logic_kind: string
+  x_um?: number | null
+  y_um?: number | null
 }
 
 export type SchematicNode = {
@@ -42,6 +48,8 @@ export type SchematicNode = {
   collapsed_count?: number
   inversion_parity?: 'even' | 'odd'
   collapsed_members?: CollapsedBufferMember[]
+  x_um?: number | null
+  y_um?: number | null
 }
 
 export type SchematicEdge = {

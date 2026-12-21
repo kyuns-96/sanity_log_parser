@@ -7,6 +7,7 @@ import { PRIMARY_PANE_ID, updateBranchRatio, type SplitAxis, type SplitNode } fr
 import { type ReuseDialogTab, type SaveViewerPresetDialogInput } from '../ChecklistReuseDialog'
 import { type ViewerPreset, type ViewerPresetApplyMode, type ViewerPresetKind, type ViewerPresetViewEntry } from '../viewerPresets'
 import { type CtsPanelTab, type CtsTreeGraphMode } from '../CtsAnalyzerDock'
+import type { SchematicTraceHandle } from '../schematicTraceApi'
 import { normalizeDensityMapMode, type DensityMapMode } from '../densityMap'
 import { pickLatestStageVersion, resolveVersionStage, type DesignStep } from '../designSteps'
 import { type RebindReport } from '../checklistReuse'
@@ -187,6 +188,8 @@ export interface UseFloorplanCommandHostParams {
   handleReorderViewerTabs: (fromTabId: string, toIndex: number) => void
   setSplitRoot: import("react").Dispatch<import("react").SetStateAction<SplitNode>>
   handleOpenCtsTreeSplit: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
+  handleOpenSchematicSplit: (sourcePaneId: string, axis?: SplitAxis, opts?: { target?: string; direction?: 'fanin' | 'fanout' | 'both'; depth?: number }) => void
+  primarySchematicHandleRef: import("react").RefObject<SchematicTraceHandle | null>
   handleTogglePaneViewMode: (paneId: string, nextMode: SplitPaneViewMode) => void
   handleSavePrimaryTargetLvt: (nextVal: number | null) => Promise<void>
   handleSetProjectTopBlock: (topBlockId: string | null) => Promise<void>
@@ -378,6 +381,8 @@ export function useFloorplanCommandHost({
   handleReorderViewerTabs,
   setSplitRoot,
   handleOpenCtsTreeSplit,
+  handleOpenSchematicSplit,
+  primarySchematicHandleRef,
   handleTogglePaneViewMode,
   handleSavePrimaryTargetLvt,
   handleSetProjectTopBlock,
@@ -657,6 +662,42 @@ export function useFloorplanCommandHost({
     reorderViewerTabs: handleReorderViewerTabs,
     setSplitRatio: (branchId, ratio) => setSplitRoot(prev => updateBranchRatio(prev, branchId, ratio)),
     openCtsTreeSplit: (srcPaneId, axis, graphMode) => handleOpenCtsTreeSplit(srcPaneId, axis, graphMode || 'latency'),
+    openSchematicSplit: (srcPaneId, axis, opts) => handleOpenSchematicSplit(srcPaneId, axis || 'row', opts),
+    controlSchematicTrace: async (patch, paneId) => {
+      const findHandle = (): SchematicTraceHandle | null => {
+        if (paneId === PRIMARY_PANE_ID && primarySchematicHandleRef.current) return primarySchematicHandleRef.current
+        if (paneId && paneId !== PRIMARY_PANE_ID) {
+          const h = secondaryControllersRef.current.get(paneId)?.getSchematicHandle()
+          if (h) return h
+        }
+        for (const ctrl of secondaryControllersRef.current.values()) {
+          const h = ctrl.getSchematicHandle()
+          if (h) return h
+        }
+        return primarySchematicHandleRef.current
+      }
+      const handle = findHandle()
+      if (!handle) {
+        if (patch.clear) return { ok: true, detail: '활성 Schematic Trace 창이 없습니다.' }
+        handleOpenSchematicSplit(paneId || PRIMARY_PANE_ID, 'row', {
+          target: patch.target,
+          direction: patch.direction,
+          depth: patch.depth,
+        })
+        return {
+          ok: true,
+          detail: `Schematic Trace 분할 창을 열고 추적을 시작합니다${patch.target ? ` (${patch.target})` : ''}.`,
+        }
+      }
+      return handle.applyCommand(patch)
+    },
+    getSchematicStateSummary: () => {
+      for (const ctrl of secondaryControllersRef.current.values()) {
+        const h = ctrl.getSchematicHandle()
+        if (h) return h.getStateSummary()
+      }
+      return primarySchematicHandleRef.current?.getStateSummary() ?? null
+    },
     setPaneViewMode: handleTogglePaneViewMode,
     saveBlockTargetLvt: handleSavePrimaryTargetLvt,
     setProjectTopBlock: handleSetProjectTopBlock,

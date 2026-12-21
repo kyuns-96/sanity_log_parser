@@ -45,9 +45,9 @@ from common.design_steps import (
     scoped_view_name,
     strip_step_view_prefix,
 )
-from common.circuit import query_netlist_flylines
+from common.circuit import extract_cone, list_net_endpoints, query_netlist_flylines
 from common.circuit.storage_keys import NETLIST_INDEX_VIEW
-from oa.circuit.service import load_circuit_bundle
+from oa.circuit.service import load_circuit_bundle, search_circuit
 from common.floorplan import (
     CELL_NAME_KIND_BY_CODE,
     CELL_NAME_KIND_TO_MASK,
@@ -2524,6 +2524,29 @@ class QueryConnectivityFlylinesInput(BaseModel):
     bundle_by_module: bool = False
 
 
+class QueryConnectivityConeInput(BaseModel):
+    """On-demand structural schematic cone & Verdi-style step expansion query over unified `DAFPNETL`."""
+
+    model_config = ConfigDict(extra="forbid")
+    target: str | None = Field(default=None, max_length=500)
+    targets: list[str] = Field(default_factory=list, max_length=64)
+    direction: Literal["auto", "fanin", "fanout", "both"] = "both"
+    fanin_depth: int | None = Field(default=1, ge=0, le=24)
+    fanout_depth: int | None = Field(default=1, ge=0, le=12)
+    max_nodes: int = Field(default=120, ge=12, le=220)
+    collapse_buffers: bool = True
+    stop_at_seq: bool = True
+    pull_control_hops: int = Field(default=0, ge=0, le=4)
+    expand_node_id: str | None = Field(default=None, max_length=120)
+    expand_direction: Literal["fanin", "fanout", "both"] = "fanin"
+    expand_depth: int | None = Field(default=1, ge=1, le=8)
+    max_branch: int = Field(default=12, ge=1, le=64)
+    existing_node_ids: list[str] = Field(default_factory=list, max_length=220)
+    add_node_ids: list[str] = Field(default_factory=list, max_length=64)
+    exclude_node_ids: list[str] = Field(default_factory=list, max_length=220)
+    pin_filter: str | None = Field(default=None, max_length=120)
+
+
 def _env_mib(name: str, default_mib: int, *, min_mib: int = 16, max_mib: int = 1024) -> int:
     try:
         val = int(os.environ.get(name, str(default_mib)).strip())
@@ -3091,12 +3114,13 @@ def _resolve_unified_netlist_pack_summary(conn: Any, schema: str, fp_row: dict[s
     }
 
 
-def query_version_connectivity_flylines(
+def _load_floorplan_circuit_bundle(
     service: Any,
     fp_version_id: UUID,
-    body: QueryConnectivityFlylinesInput,
-) -> dict[str, Any]:
-    """Server-side on-demand Data Flyline query over shared unified `DAFPNETL` NetlistGraph."""
+    *,
+    need_scene_fallback: bool = True,
+) -> tuple[Any, dict[str, Any] | None]:
+    """Authorize floorplan version scope and load its cached unified `DAFPNETL` CircuitBundle."""
     schema = service.db.raw.settings.db_schema
     scene_fallback: dict[str, Any] | None = None
     with service.db.connect() as conn:
@@ -3123,7 +3147,7 @@ def query_version_connectivity_flylines(
                 code="connectivity_pack_not_found",
                 status_code=404,
             )
-        if not bundle.netlist_graph.has_coords and p.get("master_artifact_id"):
+        if need_scene_fallback and not bundle.netlist_graph.has_coords and p.get("master_artifact_id"):
             master_aid = UUID(str(p["master_artifact_id"]))
             if _artifact_table_exists(conn, schema):
                 tbl = sql.Identifier(schema, "di_design_artifact")
@@ -3134,7 +3158,16 @@ def query_version_connectivity_flylines(
                 trow = temp_get_artifact(conn, schema, master_aid, include_bytes=False)
                 if trow and isinstance(trow.get("metadata"), dict):
                     scene_fallback = trow["metadata"]
+    return bundle, scene_fallback
 
+
+def query_version_connectivity_flylines(
+    service: Any,
+    fp_version_id: UUID,
+    body: QueryConnectivityFlylinesInput,
+) -> dict[str, Any]:
+    """Server-side on-demand Data Flyline query over shared unified `DAFPNETL` NetlistGraph."""
+    bundle, scene_fallback = _load_floorplan_circuit_bundle(service, fp_version_id, need_scene_fallback=True)
     return query_netlist_flylines(
         bundle.netlist_graph,
         targets=body.targets,
@@ -3149,6 +3182,72 @@ def query_version_connectivity_flylines(
         min_distance_um=body.min_distance_um,
         bundle_by_module=body.bundle_by_module,
         scene=scene_fallback,
+    )
+
+
+def query_version_connectivity_cone(
+    service: Any,
+    fp_version_id: UUID,
+    body: QueryConnectivityConeInput,
+) -> dict[str, Any]:
+    """Server-side structural schematic trace & Verdi-style incremental cone query over `DAFPNETL`."""
+    bundle, scene_fallback = _load_floorplan_circuit_bundle(service, fp_version_id, need_scene_fallback=True)
+    return extract_cone(
+        bundle.netlist_graph,
+        bundle.sdc_index,
+        target=body.target,
+        targets=body.targets,
+        direction=body.direction,
+        fanin_depth=body.fanin_depth,
+        fanout_depth=body.fanout_depth,
+        max_nodes=body.max_nodes,
+        collapse_buffers=body.collapse_buffers,
+        expand_node_id=body.expand_node_id,
+        expand_direction=body.expand_direction,
+        existing_node_ids=body.existing_node_ids,
+        pin_filter=body.pin_filter,
+        stop_at_seq=body.stop_at_seq,
+        pull_control_hops=body.pull_control_hops,
+        expand_depth=body.expand_depth,
+        max_branch=body.max_branch,
+        include_coords=True,
+        scene=scene_fallback,
+        add_node_ids=body.add_node_ids,
+        exclude_node_ids=body.exclude_node_ids,
+    )
+
+
+def search_version_connectivity(
+    service: Any,
+    fp_version_id: UUID,
+    *,
+    q: str,
+    kind: Literal["all", "instance", "net", "port", "sdc"] = "all",
+    limit: int = 30,
+) -> dict[str, Any]:
+    """Search instances, nets, ports, and SDC objects inside a floorplan version's unified `DAFPNETL`."""
+    bundle, _ = _load_floorplan_circuit_bundle(service, fp_version_id, need_scene_fallback=False)
+    return search_circuit(bundle, q, kind=kind, limit=limit)
+
+
+def query_version_connectivity_net_endpoints(
+    service: Any,
+    fp_version_id: UUID,
+    *,
+    net_name: str,
+    query: str = "",
+    sort_by: Literal["distance", "name"] = "distance",
+    limit: int = 80,
+) -> dict[str, Any]:
+    """List drivers and loads of a net with physical coordinates and distance for high-fanout selective expansion."""
+    bundle, scene_fallback = _load_floorplan_circuit_bundle(service, fp_version_id, need_scene_fallback=True)
+    return list_net_endpoints(
+        bundle.netlist_graph,
+        net_name,
+        scene=scene_fallback,
+        query=query,
+        sort_by=sort_by,
+        limit=limit,
     )
 
 

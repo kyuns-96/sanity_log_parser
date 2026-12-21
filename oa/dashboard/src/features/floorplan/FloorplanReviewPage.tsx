@@ -7,6 +7,7 @@ import { type CanvasHandle, type CanvasLayerKey, type CanvasTool, type CanvasVie
 import { type InspectorTab } from './FloorplanInspector'
 import { type FloorplanContextMacroInfo, type FloorplanContextMenuState } from './FloorplanContextMenu'
 import { type PaneDbSource, type PaneInitialViewConfig, type SecondaryPaneController, type SplitPaneInspectorBinding, type SplitPaneViewMode } from './FloorplanSplitPane'
+import type { FloorplanExternalSelectionSignal, SchematicPhysicalOverlayState, SchematicTraceHandle } from './schematicTraceApi'
 import { PRIMARY_PANE_ID, computeSplitLayout, createSinglePaneTree, type SplitNode } from './splitLayout'
 import { type ReuseDialogTab } from './ChecklistReuseDialog'
 import { type ViewerPreset, type ViewerPresetsResponse } from './viewerPresets'
@@ -144,6 +145,11 @@ export default function FloorplanReviewPage() {
   const [inspectorWidthOverride, setInspectorWidthOverride] = useState<'auto' | 'narrow' | 'wide'>('auto')
   const [ctsHoveredNodeId, setCtsHoveredNodeId] = useState<number | null>(null)
   const [ctsHoveredSinkIdx, setCtsHoveredSinkIdx] = useState<number | null>(null)
+  const [schematicTraceOverlay, setSchematicTraceOverlay] = useState<SchematicPhysicalOverlayState | null>(null)
+  const [schematicExternalSelection, setSchematicExternalSelection] = useState<FloorplanExternalSelectionSignal | null>(null)
+  const primarySchematicHandleRef = useRef<SchematicTraceHandle | null>(null)
+  const schematicSyncOriginRef = useRef<{ name: string; ts: number } | null>(null)
+  const schematicExternalNonceRef = useRef(0)
   const [loading, setLoading] = useState(false)
   const [detailLoading, setDetailLoading] = useState(false)
   const [cellPackLoading, setCellPackLoading] = useState(false)
@@ -2551,6 +2557,7 @@ export default function FloorplanReviewPage() {
 
   const {
     handleOpenCtsTreeSplit,
+    handleOpenSchematicSplit,
     handleOpenTopBusSplit,
     handleCloseAutoTopBusSplit,
     handleTogglePaneViewMode,
@@ -2570,6 +2577,7 @@ export default function FloorplanReviewPage() {
     handleRegisterSecondaryController,
     handleSecondaryInspectorBinding,
     primaryCtsLink,
+    primarySchematicLink,
     handleSplitRatioChange,
     handleFitPane,
   } = useSplitWorkspaceController({
@@ -2626,7 +2634,49 @@ export default function FloorplanReviewPage() {
     ctsHoveredSinkIdx,
     setCtsHoveredSinkIdx,
     openCtsPanelSubTab,
+    selectedInst,
+    setSelectedInst,
+    setSelectedSet,
+    highlightedCell,
+    setHighlightedCell,
+    overrides,
+    schematicSyncOriginRef,
+    schematicExternalSelection,
+    setSchematicTraceOverlay,
   })
+
+  // Floorplan -> Schematic bidirectional selection sync (suppressed when originating from Schematic click)
+  useEffect(() => {
+    setSchematicTraceOverlay(null)
+    setSchematicExternalSelection(null)
+  }, [selectedFpId])
+
+  useEffect(() => {
+    if (!selectedInst) return
+    const origin = schematicSyncOriginRef.current
+    if (origin && origin.name === selectedInst && Date.now() - origin.ts < 600) {
+      return
+    }
+    setSchematicExternalSelection({
+      target: selectedInst,
+      kind: 'macro',
+      nonce: ++schematicExternalNonceRef.current,
+    })
+  }, [selectedInst])
+
+  useEffect(() => {
+    const cellPath = highlightedCell?.fullPath
+    if (!cellPath) return
+    const origin = schematicSyncOriginRef.current
+    if (origin && origin.name === cellPath && Date.now() - origin.ts < 600) {
+      return
+    }
+    setSchematicExternalSelection({
+      target: cellPath,
+      kind: 'cell',
+      nonce: ++schematicExternalNonceRef.current,
+    })
+  }, [highlightedCell?.fullPath])
 
   // Auto-open 2-pane split (TOP Bus with current block selected + AHB Memory view) on checklist #4 (chk_async_ahb_sram)
   const isAhbChecklistActive = Boolean(
@@ -2680,6 +2730,7 @@ export default function FloorplanReviewPage() {
     if (!contextMenu) {
       return {
         hasCtsPack: false,
+        hasConnectivityPack: false,
         viewMode: 'layout' as SplitPaneViewMode,
         macroContext: null as FloorplanContextMacroInfo | null,
       }
@@ -2720,6 +2771,7 @@ export default function FloorplanReviewPage() {
     if (contextMenu.paneId === PRIMARY_PANE_ID) {
       return {
         hasCtsPack: Boolean(ctsPackStore || detail?.cts_pack),
+        hasConnectivityPack: Boolean(detail?.connectivity_pack),
         viewMode: primaryPaneMode,
         macroContext: buildMacroContext(detail?.scene, overrides, selectedSet, canWrite),
       }
@@ -2728,10 +2780,11 @@ export default function FloorplanReviewPage() {
     const acc = ctrl?.getCommandAccessor()
     return {
       hasCtsPack: Boolean(acc?.ctsPackStore),
+      hasConnectivityPack: Boolean(acc?.hasConnectivityPack),
       viewMode: ctrl?.getViewMode() || 'layout',
       macroContext: buildMacroContext(acc?.scene, new Map(), new Set(), false),
     }
-  }, [canWrite, contextMenu, ctsPackStore, detail?.cts_pack, detail?.scene, overrides, primaryPaneMode, selectedSet])
+  }, [canWrite, contextMenu, ctsPackStore, detail?.connectivity_pack, detail?.cts_pack, detail?.scene, overrides, primaryPaneMode, selectedSet])
 
   const handleContextOrientMacros = useCallback((
     paneId: string,
@@ -3022,6 +3075,8 @@ export default function FloorplanReviewPage() {
     handleReorderViewerTabs,
     setSplitRoot,
     handleOpenCtsTreeSplit,
+    handleOpenSchematicSplit,
+    primarySchematicHandleRef,
     handleTogglePaneViewMode,
     handleSavePrimaryTargetLvt,
     handleSetProjectTopBlock,
@@ -3415,6 +3470,10 @@ export default function FloorplanReviewPage() {
           blockTargetOverrides={blockTargetOverrides}
           handleSaveBlockTargetLvt={handleSaveBlockTargetLvt}
           primaryCtsLink={primaryCtsLink}
+          primarySchematicLink={primarySchematicLink}
+          primarySchematicHandleRef={primarySchematicHandleRef}
+          schematicTraceOverlay={schematicTraceOverlay}
+          handleOpenSchematicSplit={handleOpenSchematicSplit}
           splitLayout={splitLayout}
           handleSplitRatioChange={handleSplitRatioChange}
           setSplitResizing={setSplitResizing}
@@ -3522,6 +3581,7 @@ export default function FloorplanReviewPage() {
         handleContextResetMacros={handleContextResetMacros}
         handleSplitPane={handleSplitPane}
         handleOpenCtsTreeSplit={handleOpenCtsTreeSplit}
+        handleOpenSchematicSplit={handleOpenSchematicSplit}
         handleTogglePaneViewMode={handleTogglePaneViewMode}
         handleCloseSplitPane={handleCloseSplitPane}
         handleUnsplitAll={handleUnsplitAll}

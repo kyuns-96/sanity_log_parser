@@ -26,13 +26,14 @@ export interface FloorplanReviewDialogsProps {
   paneCount: number
   isSplit: boolean
   cameraSync: boolean
-  contextMenuMeta: { hasCtsPack: boolean; viewMode: SplitPaneViewMode; macroContext: FloorplanContextMacroInfo | null }
+  contextMenuMeta: { hasCtsPack: boolean; hasConnectivityPack: boolean; viewMode: SplitPaneViewMode; macroContext: FloorplanContextMacroInfo | null }
   setContextMenu: import("react").Dispatch<import("react").SetStateAction<FloorplanContextMenuState | null>>
   handleContextOrientMacros: (paneId: string, targets: string[], op: MacroOrientOp, orient?: Orient) => void
   handleContextToggleLockMacros: (paneId: string, targets: string[]) => void
   handleContextResetMacros: (paneId: string, targets: string[]) => void
   handleSplitPane: (sourcePaneId: string, axis: SplitAxis, targetFpId?: string) => void
   handleOpenCtsTreeSplit: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
+  handleOpenSchematicSplit: (sourcePaneId: string, axis?: SplitAxis, opts?: { target?: string; direction?: 'fanin' | 'fanout' | 'both'; depth?: number }) => void
   handleTogglePaneViewMode: (paneId: string, nextMode: SplitPaneViewMode) => void
   handleCloseSplitPane: (targetPaneId: string) => void
   handleUnsplitAll: () => void
@@ -110,6 +111,7 @@ export function FloorplanReviewDialogs({
   handleContextResetMacros,
   handleSplitPane,
   handleOpenCtsTreeSplit,
+  handleOpenSchematicSplit,
   handleTogglePaneViewMode,
   handleCloseSplitPane,
   handleUnsplitAll,
@@ -184,6 +186,7 @@ export function FloorplanReviewDialogs({
         cameraSync={cameraSync}
         canAddWindowTab={!isSplit}
         hasCtsPack={contextMenuMeta.hasCtsPack}
+        hasConnectivityPack={contextMenuMeta.hasConnectivityPack}
         paneViewMode={contextMenuMeta.viewMode}
         onClose={() => setContextMenu(null)}
         onOrientMacros={handleContextOrientMacros}
@@ -191,6 +194,7 @@ export function FloorplanReviewDialogs({
         onResetMacros={handleContextResetMacros}
         onSplit={handleSplitPane}
         onSplitCtsTree={(paneId, axis) => handleOpenCtsTreeSplit(paneId, axis, 'latency')}
+        onSplitSchematic={(paneId, axis, target) => handleOpenSchematicSplit(paneId, axis, target ? { target } : undefined)}
         onTogglePaneViewMode={handleTogglePaneViewMode}
         onClosePane={handleCloseSplitPane}
         onUnsplitAll={handleUnsplitAll}

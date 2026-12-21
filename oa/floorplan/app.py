@@ -35,6 +35,7 @@ from .ai_planner import (
 from .preset_store import ChecklistPresetStore, ViewerPresetStore
 from .service import (
     ConfluencePublishOptionsInput,
+    QueryConnectivityConeInput,
     QueryConnectivityFlylinesInput,
     QueryNetRouteInfoInput,
     QueryNetRoutesBinaryInput,
@@ -62,7 +63,9 @@ from .service import (
     get_workspace_overview,
     list_reusable_checklist_sources,
     preview_confluence_publish,
+    query_version_connectivity_cone,
     query_version_connectivity_flylines,
+    query_version_connectivity_net_endpoints,
     query_version_net_route_info,
     query_version_net_routes,
     query_version_net_routes_binary_encoded,
@@ -75,6 +78,7 @@ from .service import (
     save_review,
     save_top_plan,
     search_version_cells,
+    search_version_connectivity,
     upload_web_attachment,
 )
 
@@ -319,6 +323,47 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     ):
         svc, _ = ctx
         return json_resp(query_version_connectivity_flylines(svc, fp_version_id, body))
+
+    @router.post("/versions/{fp_version_id}/connectivity/cone")
+    def query_connectivity_cone_route(
+        fp_version_id: UUID,
+        body: QueryConnectivityConeInput,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(query_version_connectivity_cone(svc, fp_version_id, body))
+
+    @router.get("/versions/{fp_version_id}/connectivity/search")
+    def search_connectivity_route(
+        fp_version_id: UUID,
+        q: str = Query(min_length=1, max_length=200),
+        kind: Literal["all", "instance", "net", "port", "sdc"] = Query(default="all"),
+        limit: int = Query(default=30, ge=1, le=100),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(search_version_connectivity(svc, fp_version_id, q=q, kind=kind, limit=limit))
+
+    @router.get("/versions/{fp_version_id}/connectivity/net-endpoints")
+    def query_connectivity_net_endpoints_route(
+        fp_version_id: UUID,
+        net_name: str = Query(min_length=1, max_length=500),
+        q: str = Query(default="", max_length=200),
+        sort_by: Literal["distance", "name"] = Query(default="distance"),
+        limit: int = Query(default=80, ge=1, le=300),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(
+            query_version_connectivity_net_endpoints(
+                svc,
+                fp_version_id,
+                net_name=net_name,
+                query=q,
+                sort_by=sort_by,
+                limit=limit,
+            )
+        )
 
     @router.post("/versions/{fp_version_id}/nets/routes/binary")
     def query_net_routes_binary_route(

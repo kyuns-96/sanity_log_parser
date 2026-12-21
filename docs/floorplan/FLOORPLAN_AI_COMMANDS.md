@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (120 Actions / 35 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (122 Actions / 36 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -72,7 +72,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `camera.focus_module` — 모듈 계층 검색 및 확대 (`query`, `highlight?`)
 - `viewport.set_fullscreen` — 전체 화면 모드 ON/OFF (`enabled`)
 
-### A2. 레이어·스타일·히트맵·물리 핀·PMK·배선·Flyline·표준셀 선택/필터 (16)
+### A2. 레이어·스타일·히트맵·물리 핀·PMK·배선·Flyline·Schematic Trace·표준셀 선택/필터 (18)
 - `view.set_layers` — 레이어 토글 (`cellOutline`, `density`, `halo`, `bounds`, `notches`, `labels`, `pins`, `pinLabels`, `datapaths`, `reviewPins`, `diffOverlay`)
 - `view.set_color_by` — 매크로 색상 기준 (`colorBy: "kind"|"bist"`, `bistGroup?`)
 - `view.set_cell_style` — 모듈/그룹 라벨 모드 (`labelMode: "auto"|"number"|"focus"|"off"`)
@@ -86,6 +86,8 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `routes.search` — 배선 넷 검색 (`query`, `kind?: "prefix"|"exact"`, `enable?`)
 - `routes.focus_pin` — 활성 배선과 매칭된 물리 핀 포커스 (`pinId?`, `index?`, `pinName?`)
 - `flyline.set_state` — Data Flyline(통합 `DAFPNETL` v2) 오버레이 상태 (`enabled?`, `mode?: "through_combi"|"direct_1hop"|"multi_hop"`, `direction?: "both"|"fanin"|"fanout"`, `maxFanout?`, `maxDepth?`, `bundleByModule?`, `minDistanceUm?`, `targets?`, `clear?`)
+- `schematic.open_split` — 좌우/상하 분할 창에 Verdi 스타일 Structural Schematic Trace 뷰 열기 (`target?`, `direction?: "both"|"fanin"|"fanout"`, `depth?: 1..12`, `axis?: "row"|"col"`)
+- `schematic.trace` — 활성 Schematic Trace 창 제어·확장·도면 양방향 선택 연동 (`target?`, `direction?`, `depth?`, `expandNodeId?`, `expandDirection?`, `pinFilter?`, `collapseBuffers?`, `stopAtSeq?`, `followSelection?`, `autoZoom?`, `showPhysicalOverlay?`, `selectNode?`, `selectNet?`, `clear?`)
 - `cells.set_filter` — 표준셀 종류 필터 (`kind: "all"|"ff"|"lat"|"seq"|"std"`)
 - `cells.select` — 표준셀 및 모듈(Instance 계층) 다중 선택/해제 (`scope?: "cell"|"module"`, `mode?: "replace"|"add"|"clear"`, `names?`, `modules?`, `allTopModules?`, `pattern?`, `cellType?`, `bbox?`, `limit?`, `focus?`, `selectMode?`)
 - `cells.clear_highlight` — 셀·모듈 강조 및 선택 해제
@@ -109,7 +111,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·영역 Util·PT·도구·캡처 (34)
 - 탭(5): `tabs.create`, `tabs.select`, `tabs.rename`, `tabs.close`, `tabs.reorder`
-- 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree` / `top_bus`), `split.set_ratio` (`0.2..0.8`)
+- 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree` / `schematic` / `top_bus`), `split.set_ratio` (`0.2..0.8`)
 - 범위(4): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?`), `scope.set_top_block` **(Tier 2)** (`block?: string|null`, `clear?: bool` — 프로젝트 TOP/Full-chip 블록 별도 지정 또는 해제)
 - UI(3): `ui.set_inspector_tab`, `ui.set_floating_panel` (`mod`/`cts`/`pt`/`nav`), `ui.set_layout` (`stepProgression?`, `inspectorWidth?`, `reuseDialog?`, `topReviewMode?`, `metricsUploadId?`)
 - 프리셋(3): `preset.apply`, `preset.save` **(Tier 2)**, `preset.delete` **(Tier 2)**
@@ -134,9 +136,9 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - AHB & Data-path(2): `ahb.manage` (T1 — `auto_detect|add|remove|clear`), `datapath.manage` (T1 — `add|remove|clear`)
 - 저장 & 외부 발행(3): `review.save` **(Tier 2)**, `proposal.save` **(Tier 2)**, `confluence.open` (T0 — 대화상자 열기 전용)
 
-### Review 조회 툴 (35 Queries)
+### Review 조회 툴 (36 Queries)
 - 통합 EDA 조회(3): `get_cells`, `get_nets`, `get_pins`
-- 도면·분석·메타 조회(32): `query.context`, `query.macros`, `query.modules`, `query.pmk` (`types?`, `pattern?`, `bbox?`, `limit?` — Low-Power PMK 셀 타입별 요약·인스턴스 조회), `query.cts_clocks`, `query.cts_sinks` (`clock?`, `pattern?`, `status?`, `sortBy?`, `limit?`), `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.scan_summary` (OCC 군집·Scan Chain·EDT/WBR/Lockup KPI 요약), `query.scan_occ_clusters` (`thresholdUm?`, `onlyClustered?`, `limit?` — 임계 거리별 OCC 군집·쌍별 거리 조회), `query.scan_chains` (`partition?`, `pattern?`, `sortBy?`, `crossMacroOnly?`, `minDetour?`, `includeLongHops?`, `limit?` — Scan 체인 WL/Detour/Macro 횡단·이상 홉 조회), `query.scan_elements` (`kind?`, `pattern?`, `sortBy?`, `inMacroChannelOnly?`, `limit?` — OCC/EDT/WBR/Lockup/SIB/PSE 조회), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`, `sortBy?:"impact"|"power"|"ratio"` — `drive_strength` 조회 시 고구동 실면적 기여도·Power·LVT 교차 범인 모듈 랭킹, Clock vs Logic 분리, 실밀도 핫스팟 반환), `query.bounds_oob` (Bound별 `std_util_pct`/`gross_util_pct` 포함), `query.region_utilization` (`bbox?`, `points?`, `probeId?`, `boundName?`, `topN?` — 사각형/다각형/ROI/Bound의 Effective·Gross STD Util, Macro/Halo/Hard Blockage 면적 분해, Local Peak, Top-N Instance 기여도 조회), `query.instance_utilization` (`path?`, `pattern?`, `territoryMode?`, `mergeRadiusUm?`, `outlierMaxSharePct?`, `outlierMaxCells?`, `includeOutliers?`, `limit?` — Instance 영역 Total/Self/Other STD Util, 분리 군집별 브레이크다운 및 Outlier 분리 요약 조회), `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.net_route_info` (`netName?`, `xUm?`, `yUm?`, `radiusUm?`, `layers?` — 특정 넷 또는 좌표 최근접 와이어의 길이·NDR·VIA·레이어별 분포 조회), `query.flylines` (`targets?`, `mode?: "through_combi"|"direct_1hop"|"multi_hop"`, `direction?: "both"|"fanin"|"fanout"`, `maxFanout?`, `maxDepth?`, `bundleByModule?`, `minDistanceUm?`, `limit?` — Memory/FF/Latch/Combi/Port 기준 Data Flyline 연결 조회), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.ppa_deltas`, `query.ppa_triage`, `query.ppa_tracking`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`, `query.placement_brief`
+- 도면·분석·메타 조회(33): `query.context`, `query.macros`, `query.modules`, `query.pmk` (`types?`, `pattern?`, `bbox?`, `limit?` — Low-Power PMK 셀 타입별 요약·인스턴스 조회), `query.cts_clocks`, `query.cts_sinks` (`clock?`, `pattern?`, `status?`, `sortBy?`, `limit?`), `query.cts_details` (`summary|longest_paths|bounds|skew_groups`), `query.scan_summary` (OCC 군집·Scan Chain·EDT/WBR/Lockup KPI 요약), `query.scan_occ_clusters` (`thresholdUm?`, `onlyClustered?`, `limit?` — 임계 거리별 OCC 군집·쌍별 거리 조회), `query.scan_chains` (`partition?`, `pattern?`, `sortBy?`, `crossMacroOnly?`, `minDetour?`, `includeLongHops?`, `limit?` — Scan 체인 WL/Detour/Macro 횡단·이상 홉 조회), `query.scan_elements` (`kind?`, `pattern?`, `sortBy?`, `inMacroChannelOnly?`, `limit?` — OCC/EDT/WBR/Lockup/SIB/PSE 조회), `query.hotspots` (`cell_fc|vt_ratio|drive_strength|routing_density|density_delta`, `sortBy?:"impact"|"power"|"ratio"` — `drive_strength` 조회 시 고구동 실면적 기여도·Power·LVT 교차 범인 모듈 랭킹, Clock vs Logic 분리, 실밀도 핫스팟 반환), `query.bounds_oob` (Bound별 `std_util_pct`/`gross_util_pct` 포함), `query.region_utilization` (`bbox?`, `points?`, `probeId?`, `boundName?`, `topN?` — 사각형/다각형/ROI/Bound의 Effective·Gross STD Util, Macro/Halo/Hard Blockage 면적 분해, Local Peak, Top-N Instance 기여도 조회), `query.instance_utilization` (`path?`, `pattern?`, `territoryMode?`, `mergeRadiusUm?`, `outlierMaxSharePct?`, `outlierMaxCells?`, `includeOutliers?`, `limit?` — Instance 영역 Total/Self/Other STD Util, 분리 군집별 브레이크다운 및 Outlier 분리 요약 조회), `query.blockages`, `query.net_routes_diff` (비동기 ECO Diff), `query.net_route_info` (`netName?`, `xUm?`, `yUm?`, `radiusUm?`, `layers?` — 특정 넷 또는 좌표 최근접 와이어의 길이·NDR·VIA·레이어별 분포 조회), `query.flylines` (`targets?`, `mode?: "through_combi"|"direct_1hop"|"multi_hop"`, `direction?: "both"|"fanin"|"fanout"`, `maxFanout?`, `maxDepth?`, `bundleByModule?`, `minDistanceUm?`, `limit?` — Memory/FF/Latch/Combi/Port 기준 Data Flyline 연결 조회), `query.schematic_cone` (`target?`, `direction?: "both"|"fanin"|"fanout"`, `depth?: 1..12`, `collapseBuffers?`, `stopAtSeq?`, `limit?` — Structural Schematic Trace 연결 콘 및 물리 좌표·최장 홉 조회), `query.route_matched_pins`, `query.pt_paths`, `query.review_items` (`all|pins|ahb|datapaths|verdicts|blockages`), `query.workspace_catalog` (`all|projects|presets|uploads`), `query.metrics`, `query.ppa_deltas`, `query.ppa_triage`, `query.ppa_tracking`, `query.steps`, `query.versions`, `query.checklist_views`, `query.sandbox_drc`, `query.placement_brief`
 
 ---
 

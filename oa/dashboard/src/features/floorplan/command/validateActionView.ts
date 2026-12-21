@@ -398,6 +398,51 @@ export function validateViewCategoryAction(
       return { ok: true, value: out, errors: [] }
     }
 
+    case 'schematic.open_split': {
+      const out: Extract<FloorplanAction, { type: 'schematic.open_split' }> = { type }
+      const tgt = asNonEmptyString(raw.target, 500)
+      if (tgt) out.target = tgt
+      if (raw.direction === 'both' || raw.direction === 'fanin' || raw.direction === 'fanout') out.direction = raw.direction
+      const dep = asFiniteNumber(raw.depth)
+      if (dep !== undefined) out.depth = Math.max(1, Math.min(12, Math.round(dep)))
+      if (raw.axis === 'row' || raw.axis === 'col') out.axis = raw.axis
+      if (pane !== undefined) out.pane = pane
+      return { ok: true, value: out, errors: [] }
+    }
+
+    case 'schematic.trace': {
+      const out: Extract<FloorplanAction, { type: 'schematic.trace' }> = { type }
+      const tgt = asNonEmptyString(raw.target, 500)
+      if (tgt) out.target = tgt
+      if (raw.direction === 'both' || raw.direction === 'fanin' || raw.direction === 'fanout') out.direction = raw.direction
+      const dep = asFiniteNumber(raw.depth)
+      if (dep !== undefined) out.depth = Math.max(1, Math.min(12, Math.round(dep)))
+      const expId = asNonEmptyString(raw.expandNodeId ?? raw.expand_node_id, 120)
+      if (expId) out.expandNodeId = expId
+      const expDir = raw.expandDirection ?? raw.expand_direction
+      if (expDir === 'both' || expDir === 'fanin' || expDir === 'fanout') out.expandDirection = expDir
+      const pinF = asNonEmptyString(raw.pinFilter ?? raw.pin_filter, 120)
+      if (pinF) out.pinFilter = pinF
+      const cb = asBoolean(raw.collapseBuffers ?? raw.collapse_buffers)
+      if (cb !== undefined) out.collapseBuffers = cb
+      const sas = asBoolean(raw.stopAtSeq ?? raw.stop_at_seq)
+      if (sas !== undefined) out.stopAtSeq = sas
+      const fs = asBoolean(raw.followSelection ?? raw.follow_selection)
+      if (fs !== undefined) out.followSelection = fs
+      const az = asBoolean(raw.autoZoom ?? raw.auto_zoom)
+      if (az !== undefined) out.autoZoom = az
+      const spo = asBoolean(raw.showPhysicalOverlay ?? raw.show_physical_overlay)
+      if (spo !== undefined) out.showPhysicalOverlay = spo
+      const sn = asNonEmptyString(raw.selectNode ?? raw.select_node, 500)
+      if (sn) out.selectNode = sn
+      const snet = asNonEmptyString(raw.selectNet ?? raw.select_net, 500)
+      if (snet) out.selectNet = snet
+      const clr = asBoolean(raw.clear)
+      if (clr !== undefined) out.clear = clr
+      if (pane !== undefined) out.pane = pane
+      return { ok: true, value: out, errors: [] }
+    }
+
     case 'routes.search': {
       const query = asNonEmptyString(raw.query, 200)
       if (!query) return { ok: false, errors: ['routes.search requires non-empty query.'] }
@@ -945,8 +990,8 @@ export function validateViewCategoryAction(
 
     case 'split.set_pane_view': {
       const viewMode = raw.viewMode
-      if (viewMode !== 'layout' && viewMode !== 'cts_tree' && viewMode !== 'top_bus') {
-        return { ok: false, errors: ["split.set_pane_view requires viewMode: 'layout' | 'cts_tree' | 'top_bus'."] }
+      if (viewMode !== 'layout' && viewMode !== 'cts_tree' && viewMode !== 'schematic' && viewMode !== 'top_bus') {
+        return { ok: false, errors: ["split.set_pane_view requires viewMode: 'layout' | 'cts_tree' | 'schematic' | 'top_bus'."] }
       }
       return { ok: true, value: { type, viewMode, ...(pane !== undefined ? { pane } : {}) }, errors: [] }
     }

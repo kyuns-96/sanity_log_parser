@@ -724,6 +724,22 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         if mdist is not None and _is_finite_num(mdist):
             out["minDistanceUm"] = max(0.0, float(mdist))
         return out
+    if qtype == "query.schematic_cone":
+        tgt = _clean_str(raw.get("target"), 500)
+        if tgt:
+            out["target"] = tgt
+        if raw.get("direction") in ("both", "fanin", "fanout"):
+            out["direction"] = raw["direction"]
+        dep = _coerce_num(raw.get("depth"))
+        if dep is not None and _is_finite_num(dep):
+            out["depth"] = max(1, min(12, int(round(dep))))
+        cb = _coerce_bool(raw.get("collapseBuffers") if raw.get("collapseBuffers") is not None else raw.get("collapse_buffers"))
+        if cb is not None:
+            out["collapseBuffers"] = cb
+        sas = _coerce_bool(raw.get("stopAtSeq") if raw.get("stopAtSeq") is not None else raw.get("stop_at_seq"))
+        if sas is not None:
+            out["stopAtSeq"] = sas
+        return out
     if qtype == "query.route_matched_pins":
         dir_raw = _clean_str(raw.get("direction"), 40)
         if dir_raw:
@@ -950,10 +966,15 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
                     ],
                 },
             }
-        if has_connectivity is False and atype == "flyline.set_state" and act.get("enabled") is not False and not act.get("clear"):
+        if has_connectivity is False and (
+            (atype == "flyline.set_state" and act.get("enabled") is not False and not act.get("clear"))
+            or atype == "schematic.open_split"
+            or (atype == "schematic.trace" and not act.get("clear"))
+            or (atype == "split.set_pane_view" and act.get("viewMode") == "schematic")
+        ):
             return {
                 "mode": "unsupported",
-                "reply": "현재 버전에 Netlist 팩(DAFPNETL)이 없어 Data Flyline을 표시할 수 없습니다.",
+                "reply": "현재 버전에 Netlist 팩(DAFPNETL)이 없어 Data Flyline / Schematic Trace를 실행할 수 없습니다.",
                 "unsupported": {
                     "reason_code": "data_not_loaded",
                     "missing_requirement": "통합 Netlist 팩(DAFPNETL)이 현재 버전에 업로드되지 않았습니다.",

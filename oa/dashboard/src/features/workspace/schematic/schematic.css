@@ -1,5 +1,6 @@
 /* 라이트 기본값 + 다크 모드(:root[data-theme='dark']) 토큰. SVG 회로도도 이 변수를 참조한다. */
-.sch-drawer {
+.sch-drawer,
+.fp-sch-pane {
   --sch-surface: #ffffff;
   --sch-surface-2: #f8fafc;
   --sch-canvas: #fcfdff;
@@ -58,9 +59,12 @@
   --sch-inv-bubble: #ffffff;
   --sch-on-accent: #ffffff;
   --sch-sel: #0f172a;
+  --sch-net-sel: #0284c7;
+  --sch-net-hover: #d97706;
 }
 
-:root[data-theme='dark'] .sch-drawer {
+:root[data-theme='dark'] .sch-drawer,
+:root[data-theme='dark'] .fp-sch-pane {
   --sch-surface: #172437;
   --sch-surface-2: #1d2d44;
   --sch-canvas: #122034;
@@ -119,6 +123,8 @@
   --sch-inv-bubble: #172437;
   --sch-on-accent: #101c2d;
   --sch-sel: #f8fafc;
+  --sch-net-sel: #38bdf8;
+  --sch-net-hover: #fbbf24;
 }
 
 /* 노드 종류별 팔레트 (SVG가 var(--nk-*)로 참조) */
@@ -755,4 +761,18 @@
 
 .sch-sdc-sub small {
   color: var(--sch-text-muted);
+}
+
+.sch-swatch-net-sel {
+  background: var(--sch-net-sel, #0284c7);
+}
+
+.sch-legend-tip {
+  margin-left: auto;
+  color: var(--sch-text-muted);
+  font-size: 0.7rem;
+}
+
+.sch-pin-group.is-interactive:hover circle {
+  r: 4.5;
 }

@@ -5,6 +5,7 @@ import { resolveLegacyCtsSinkNames } from '../ctsLegacySinkNames'
 import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
 import { fetchNetRouteDiffBinary, fetchNetRouteInfo } from '../netRoutePack'
 import { fetchConnectivityFlylines } from '../flylinePack'
+import { fetchFloorplanSchematicCone } from '../schematicTraceApi'
 import { MAX_QUERY_LIMIT, type FloorplanQuery } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
 import { runFloorplanQuery } from './queryRunnerSync'
@@ -902,6 +903,7 @@ export async function runFloorplanQueryAsync(
   if (query.type === 'query.net_routes_diff') return runNetRoutesDiffQueryAsync(host, query, signal)
   if (query.type === 'query.net_route_info') return runNetRouteInfoQueryAsync(host, query, signal)
   if (query.type === 'query.flylines') return runFlylinesQueryAsync(host, query, signal)
+  if (query.type === 'query.schematic_cone') return runSchematicConeQueryAsync(host, query, signal)
   if (query.type === 'query.cts_sinks') return runCtsSinksQueryAsync(host, query, signal)
   if (query.type === 'query.cts_details') return runCtsDetailsQueryAsync(host, query, signal)
   return runFloorplanQuery(host, query)
@@ -976,5 +978,91 @@ async function runFlylinesQueryAsync(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     return { queryType: query.type, title: 'Data Flyline 연결', summary: `Flyline 조회 실패: ${msg}`, rows: [] }
+  }
+}
+
+async function runSchematicConeQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'query.schematic_cone' }>,
+  signal?: AbortSignal,
+): Promise<QueryResultEntry> {
+  const pane = resolveTargetPanes(host, query.pane)[0]
+  if (!pane?.scene) {
+    return { queryType: query.type, title: 'Schematic 연결 콘', summary: '도면이 로드되지 않았습니다.', rows: [] }
+  }
+  const fpId = pane.fpId || host.selectedFpId
+  if (!pane.hasConnectivityPack || !fpId || !host.authRequest) {
+    return {
+      queryType: query.type,
+      title: 'Schematic 연결 콘',
+      summary: '현재 버전에 통합 Netlist 팩(DAFPNETL)이 업로드되지 않았습니다.',
+      rows: [],
+    }
+  }
+  const target = (query.target || pane.selectedInst || [...host.selectedSet][0] || '').trim()
+  if (!target) {
+    return {
+      queryType: query.type,
+      title: 'Schematic 연결 콘',
+      summary: '추적할 대상(매크로·셀·넷·포트)을 지정하거나 먼저 선택하세요.',
+      rows: [],
+    }
+  }
+  const dir = query.direction ?? 'both'
+  const depth = query.depth ?? 2
+  try {
+    const res = await fetchFloorplanSchematicCone(
+      host.authRequest,
+      fpId,
+      {
+        target,
+        direction: dir,
+        fanin_depth: dir === 'fanout' ? 0 : depth,
+        fanout_depth: dir === 'fanin' ? 0 : depth,
+        max_nodes: Math.min(140, Math.max(24, query.limit ?? 60)),
+        collapse_buffers: query.collapseBuffers ?? true,
+        stop_at_seq: query.stopAtSeq ?? true,
+        pull_control_hops: 0,
+      },
+      signal,
+    )
+    if (!res.found) {
+      return {
+        queryType: query.type,
+        title: `Schematic 콘 (${target})`,
+        summary: res.message || `대상 '${target}'을(를) 넷리스트에서 찾지 못했습니다.`,
+        rows: [],
+      }
+    }
+    const nodeById = new Map(res.nodes.map(n => [n.id, n]))
+    let maxEdgeDistUm = 0
+    for (const e of res.edges) {
+      const a = nodeById.get(e.source)
+      const b = nodeById.get(e.target)
+      if (a && b && typeof a.x_um === 'number' && typeof a.y_um === 'number' && typeof b.x_um === 'number' && typeof b.y_um === 'number') {
+        const d = Math.hypot(b.x_um - a.x_um, b.y_um - a.y_um)
+        if (d > maxEdgeDistUm) maxEdgeDistUm = d
+      }
+    }
+    const limit = Math.min(140, query.limit ?? 50)
+    return {
+      queryType: query.type,
+      title: `Schematic 콘: ${target} (${dir} · ${depth}-hop)`,
+      summary: `${res.nodes.length} nodes · ${res.edges.length} edges · 최장 홉 ${maxEdgeDistUm.toFixed(1)}µm${res.collapsed_buffer_count ? ` · 버퍼 ${res.collapsed_buffer_count}단 축약` : ''}`,
+      rows: res.nodes.slice(0, limit).map(nd => ({
+        id: nd.id,
+        name: nd.name,
+        logic_kind: nd.logic_kind,
+        master: nd.master,
+        x_um: nd.x_um ?? null,
+        y_um: nd.y_um ?? null,
+        can_expand_fanin: nd.can_expand_fanin,
+        can_expand_fanout: nd.can_expand_fanout,
+        collapsed_count: nd.collapsed_count ?? 0,
+      })),
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return { queryType: query.type, title: 'Schematic 연결 콘', summary: `Schematic 콘 조회 실패: ${msg}`, rows: [] }
   }
 }

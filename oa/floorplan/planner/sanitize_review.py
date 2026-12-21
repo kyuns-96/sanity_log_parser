@@ -365,6 +365,59 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
                     out["targets"] = ts
         return out if len(out) > (2 if "pane" in out else 1) else None
 
+    if action_type == "schematic.open_split":
+        tgt = _clean_str(raw.get("target"), 500)
+        if tgt:
+            out["target"] = tgt
+        if raw.get("direction") in ("both", "fanin", "fanout"):
+            out["direction"] = raw["direction"]
+        dep = _coerce_num(raw.get("depth"))
+        if dep is not None and _is_finite_num(dep):
+            out["depth"] = max(1, min(12, int(round(dep))))
+        axis = _KO_LAYOUT_MAP.get(str(raw.get("axis") or "").strip().lower(), raw.get("axis"))
+        if axis in ("row", "col"):
+            out["axis"] = axis
+        return out
+
+    if action_type == "schematic.trace":
+        tgt = _clean_str(raw.get("target"), 500)
+        if tgt:
+            out["target"] = tgt
+        if raw.get("direction") in ("both", "fanin", "fanout"):
+            out["direction"] = raw["direction"]
+        dep = _coerce_num(raw.get("depth"))
+        if dep is not None and _is_finite_num(dep):
+            out["depth"] = max(1, min(12, int(round(dep))))
+        exp_id = _clean_str(raw.get("expandNodeId") or raw.get("expand_node_id"), 120)
+        if exp_id:
+            out["expandNodeId"] = exp_id
+        exp_dir = raw.get("expandDirection") or raw.get("expand_direction")
+        if exp_dir in ("both", "fanin", "fanout"):
+            out["expandDirection"] = exp_dir
+        pin_f = _clean_str(raw.get("pinFilter") or raw.get("pin_filter"), 120)
+        if pin_f:
+            out["pinFilter"] = pin_f
+        for camel, snake in (
+            ("collapseBuffers", "collapse_buffers"),
+            ("stopAtSeq", "stop_at_seq"),
+            ("followSelection", "follow_selection"),
+            ("autoZoom", "auto_zoom"),
+            ("showPhysicalOverlay", "show_physical_overlay"),
+        ):
+            bv = _coerce_bool(raw.get(camel) if raw.get(camel) is not None else raw.get(snake))
+            if bv is not None:
+                out[camel] = bv
+        sn = _clean_str(raw.get("selectNode") or raw.get("select_node"), 500)
+        if sn:
+            out["selectNode"] = sn
+        snet = _clean_str(raw.get("selectNet") or raw.get("select_net"), 500)
+        if snet:
+            out["selectNet"] = snet
+        clr = _coerce_bool(raw.get("clear"))
+        if clr is not None:
+            out["clear"] = clr
+        return out
+
     if action_type == "cells.set_filter":
         k = _clean_str(raw.get("kind") or raw.get("cellType"), 24)
         k_norm = {"normal": "std", "all": "all", "ff": "ff", "lat": "lat", "seq": "seq", "std": "std"}.get((k or "").lower())
@@ -758,7 +811,9 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         vm = raw.get("viewMode")
         if isinstance(vm, str) and vm.strip().lower() in ("top_bus", "topbus", "top-bus"):
             vm = "top_bus"
-        if vm not in ("layout", "cts_tree", "top_bus"):
+        elif isinstance(vm, str) and vm.strip().lower() in ("schematic", "schematic_trace", "sch", "circuit"):
+            vm = "schematic"
+        if vm not in ("layout", "cts_tree", "schematic", "top_bus"):
             return None
         out["viewMode"] = vm
         return out

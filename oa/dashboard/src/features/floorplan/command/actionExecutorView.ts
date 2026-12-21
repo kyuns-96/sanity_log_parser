@@ -438,6 +438,51 @@ export async function executeViewCategoryAction(
           break
         }
 
+        case 'schematic.open_split': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          const srcId = pane?.paneId || host.focusedPaneId || PRIMARY_PANE_ID
+          if (!host.openSchematicSplit) {
+            record(false, 'Schematic Trace 분할 기능이 연결되지 않았습니다.')
+            break
+          }
+          host.openSchematicSplit(srcId, action.axis || 'row', {
+            target: action.target,
+            direction: action.direction,
+            depth: action.depth,
+          })
+          record(true, `Schematic Trace 분할 창 열기${action.target ? ` (${action.target})` : ''}`)
+          break
+        }
+
+        case 'schematic.trace': {
+          const pane = resolveTargetPanes(host, action.pane)[0]
+          if (!host.controlSchematicTrace) {
+            record(false, 'Schematic Trace 제어기가 연결되지 않았습니다.')
+            break
+          }
+          const res = await host.controlSchematicTrace(
+            {
+              target: action.target,
+              direction: action.direction,
+              depth: action.depth,
+              expandNodeId: action.expandNodeId,
+              expandDirection: action.expandDirection,
+              pinFilter: action.pinFilter,
+              collapseBuffers: action.collapseBuffers,
+              stopAtSeq: action.stopAtSeq,
+              followSelection: action.followSelection,
+              autoZoom: action.autoZoom,
+              showPhysicalOverlay: action.showPhysicalOverlay,
+              selectNode: action.selectNode,
+              selectNet: action.selectNet,
+              clear: action.clear,
+            },
+            pane?.paneId,
+          )
+          record(res.ok, res.detail)
+          break
+        }
+
         case 'routes.search': {
           const pane = resolveTargetPanes(host, action.pane)[0]
           if (!pane?.canvasHandle) {
@@ -1691,7 +1736,7 @@ export async function executeViewCategoryAction(
           }
           if (host.setPaneViewMode) host.setPaneViewMode(pane.paneId, action.viewMode)
           else pane.setPaneViewMode?.(action.viewMode)
-          record(true, `창 ${pane.paneNumber} 뷰 모드 → ${action.viewMode === 'cts_tree' ? 'CTS 트리' : action.viewMode === 'top_bus' ? 'TOP Bus' : '레이아웃'}`)
+          record(true, `창 ${pane.paneNumber} 뷰 모드 → ${action.viewMode === 'cts_tree' ? 'CTS 트리' : action.viewMode === 'schematic' ? 'Schematic Trace' : action.viewMode === 'top_bus' ? 'TOP Bus' : '레이아웃'}`)
           break
         }
 

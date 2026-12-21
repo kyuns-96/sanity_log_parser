@@ -5,9 +5,11 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from dataclasses import dataclass, field
+import math
 from typing import Any, Literal
 
 from .cell_meta import CODE_TO_PIN_DIR, evaluate_gate_constants
+from .flyline_query import _build_scene_coord_fallback
 from .netlist_pack import NetlistGraph, PinEndpoint, ResolvedTarget
 from .sdc_parser import MatchedSdcBadge, SdcIndex
 
@@ -94,14 +96,15 @@ def _trace_backward_nodes(
                 continue
             kind = graph.inst_logic_kind(iid)
             # Stop at sequential boundaries unless this is a clock divider / macro we want 1 step into
-            if stop_at_seq and kind in ("FF", "LATCH", "MACRO") and depth > 0:
-                # Still include its clock pin driver so generated-clock / divider chains show their master clock!
-                for ep in graph.inst_pins(iid):
-                    if ep.direction == "INPUT" and ep.role == "CLOCK" and depth + 1 <= max_depth:
-                        key = (ep.net_id, False)
-                        if key not in seen_nets:
-                            seen_nets.add(key)
-                            q.append((ep.net_id, depth + 1, False))
+            if stop_at_seq and kind in ("FF", "LATCH", "MACRO") and (depth > 0 or pull_control_hops == 0):
+                if pull_control_hops > 0:
+                    # Still include its clock pin driver so generated-clock / divider chains show their master clock!
+                    for ep in graph.inst_pins(iid):
+                        if ep.direction == "INPUT" and ep.role == "CLOCK" and depth + 1 <= max_depth:
+                            key = (ep.net_id, False)
+                            if key not in seen_nets:
+                                seen_nets.add(key)
+                                q.append((ep.net_id, depth + 1, False))
                 continue
 
             next_depth = depth if kind in ("BUF", "INV") else depth + 1
@@ -128,6 +131,8 @@ def _trace_forward_nodes(
     max_nodes: int,
     state: _SubgraphState,
     stop_at_seq: bool = True,
+    max_branch_root: int = 12,
+    max_branch_deep: int = 6,
 ) -> None:
     q: deque[tuple[int, int]] = deque()
     seen_nets: set[int] = set()
@@ -141,7 +146,7 @@ def _trace_forward_nodes(
             continue
         loads = graph.net_loads(net_id)
         # Guard against high-fanout nets blowing up the schematic
-        max_branch = 12 if depth == 0 else 6
+        max_branch = max_branch_root if depth == 0 else max_branch_deep
         if len(loads) > max_branch:
             state.truncated = True
         for ld in loads[:max_branch]:
@@ -292,9 +297,19 @@ def extract_cone(
     expand_direction: Literal["fanin", "fanout", "both"] = "fanin",
     existing_node_ids: list[str] | None = None,
     pin_filter: str | None = None,
+    stop_at_seq: bool = True,
+    pull_control_hops: int = 2,
+    expand_depth: int | None = None,
+    max_branch: int | None = None,
+    include_coords: bool = False,
+    scene: dict[str, Any] | None = None,
+    add_node_ids: list[str] | None = None,
+    exclude_node_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Slice an interactive GCA schematic cone with SDC overlay, constant propagation, and buffer collapsing."""
+    """Slice an interactive GCA/Floorplan schematic cone with SDC overlay, constant propagation, and buffer collapsing."""
     max_nodes = max(12, min(220, int(max_nodes)))
+    mb_root = max(1, min(64, int(max_branch))) if max_branch is not None else 12
+    mb_deep = max(1, min(mb_root, mb_root // 2 if max_branch is not None else 6))
 
     # 1. Resolve primary target and optional group root cause
     resolved_primary: ResolvedTarget | None = None
@@ -314,7 +329,7 @@ def extract_cone(
         else None
     )
 
-    if resolved_primary is None and not expand_node_id:
+    if resolved_primary is None and not expand_node_id and not existing_node_ids and not add_node_ids:
         return {
             "found": False,
             "query": target or (all_targets[0] if all_targets else ""),
@@ -416,10 +431,27 @@ def extract_cone(
 
     if resolved_primary is not None:
         in_nets, out_nets = seed_nets_for_target(resolved_primary, eff_dir)
-        if eff_dir in ("fanin", "both") and in_nets:
-            _trace_backward_nodes(graph, in_nets, max_depth=f_in, max_nodes=max_nodes, state=state)
-        if eff_dir in ("fanout", "both") and out_nets:
-            _trace_forward_nodes(graph, out_nets, max_depth=f_out, max_nodes=max_nodes, state=state)
+        if eff_dir in ("fanin", "both") and in_nets and f_in > 0:
+            _trace_backward_nodes(
+                graph,
+                in_nets,
+                max_depth=f_in - 1 if pull_control_hops == 0 else f_in,
+                max_nodes=max_nodes,
+                state=state,
+                stop_at_seq=stop_at_seq,
+                pull_control_hops=pull_control_hops,
+            )
+        if eff_dir in ("fanout", "both") and out_nets and f_out > 0:
+            _trace_forward_nodes(
+                graph,
+                out_nets,
+                max_depth=f_out - 1 if pull_control_hops == 0 else f_out,
+                max_nodes=max_nodes,
+                state=state,
+                stop_at_seq=stop_at_seq,
+                max_branch_root=mb_root,
+                max_branch_deep=mb_deep,
+            )
 
     # Handle interactive node expansion request
     if expand_node_id:
@@ -430,11 +462,15 @@ def extract_cone(
             exp_out: list[int] = []
             if is_p and 0 <= nid < len(graph.port_names):
                 state.port_ids.add(nid)
+                if not state.focus_keys:
+                    state.focus_keys.add(expand_node_id)
                 pnet = int(graph.port_nets[nid])
                 exp_in.append(pnet)
                 exp_out.append(pnet)
             elif not is_p and 0 <= nid < len(graph.inst_names):
                 state.inst_ids.add(nid)
+                if not state.focus_keys:
+                    state.focus_keys.add(expand_node_id)
                 for ep in graph.inst_pins(nid):
                     if pin_filter and ep.pin_name != pin_filter:
                         continue
@@ -442,10 +478,55 @@ def extract_cone(
                         exp_in.append(ep.net_id)
                     if ep.direction in ("OUTPUT", "INOUT"):
                         exp_out.append(ep.net_id)
+            exp_max_d = max(0, int(expand_depth) - 1) if expand_depth is not None else 3
             if expand_direction in ("fanin", "both") and exp_in:
-                _trace_backward_nodes(graph, exp_in, max_depth=3, max_nodes=max_nodes, state=state, stop_at_seq=False)
+                _trace_backward_nodes(
+                    graph,
+                    exp_in,
+                    max_depth=exp_max_d,
+                    max_nodes=max_nodes,
+                    state=state,
+                    stop_at_seq=False,
+                    pull_control_hops=pull_control_hops,
+                )
             if expand_direction in ("fanout", "both") and exp_out:
-                _trace_forward_nodes(graph, exp_out, max_depth=3, max_nodes=max_nodes, state=state, stop_at_seq=False)
+                _trace_forward_nodes(
+                    graph,
+                    exp_out,
+                    max_depth=exp_max_d,
+                    max_nodes=max_nodes,
+                    state=state,
+                    stop_at_seq=False,
+                    max_branch_root=mb_root,
+                    max_branch_deep=mb_deep,
+                )
+
+    # Explicitly add specific nodes (e.g., chosen from High-Fanout net endpoint picker)
+    explicitly_added: set[str] = set()
+    for raw_key in add_node_ids or []:
+        parsed = _parse_node_key(raw_key)
+        if not parsed:
+            continue
+        is_p, nid = parsed
+        if is_p and 0 <= nid < len(graph.port_names):
+            state.port_ids.add(nid)
+            explicitly_added.add(raw_key)
+        elif not is_p and 0 <= nid < len(graph.inst_names):
+            state.inst_ids.add(nid)
+            explicitly_added.add(raw_key)
+
+    # Explicitly exclude pruned nodes (unless re-added explicitly)
+    for raw_key in exclude_node_ids or []:
+        if raw_key in explicitly_added:
+            continue
+        parsed = _parse_node_key(raw_key)
+        if not parsed:
+            continue
+        is_p, nid = parsed
+        if is_p:
+            state.port_ids.discard(nid)
+        else:
+            state.inst_ids.discard(nid)
 
     # 3. Constant Propagation & Blocking Analysis inside the cone
     net_const: dict[int, int] = {}
@@ -583,7 +664,38 @@ def extract_cone(
             break
 
     # 5. Assemble raw nodes & edges
+    scene_inst_xy: dict[str, tuple[float, float]] = {}
+    scene_port_xy: dict[str, tuple[float, float]] = {}
+    has_graph_coords = False
+    has_port_coords = False
+    if include_coords:
+        scene_inst_xy, scene_port_xy = _build_scene_coord_fallback(scene)
+        has_graph_coords = bool(graph.has_coords and len(graph.inst_x_um) == len(graph.inst_names))
+        has_port_coords = bool(graph.has_coords and len(graph.port_x_um) == len(graph.port_names))
+
+    def _inst_xy(iid: int) -> tuple[float | None, float | None]:
+        if not include_coords:
+            return None, None
+        if has_graph_coords:
+            return round(float(graph.inst_x_um[iid]), 3), round(float(graph.inst_y_um[iid]), 3)
+        xy = scene_inst_xy.get(graph.inst_names[iid])
+        if xy is not None:
+            return round(float(xy[0]), 3), round(float(xy[1]), 3)
+        return None, None
+
+    def _port_xy(pid: int) -> tuple[float | None, float | None]:
+        if not include_coords:
+            return None, None
+        if has_port_coords:
+            return round(float(graph.port_x_um[pid]), 3), round(float(graph.port_y_um[pid]), 3)
+        xy = scene_port_xy.get(graph.port_names[pid])
+        if xy is not None:
+            return round(float(xy[0]), 3), round(float(xy[1]), 3)
+        return None, None
+
     nodes_by_id: dict[str, dict[str, Any]] = {}
+    included_ports = state.port_ids
+    included_insts = state.inst_ids
     for pid in sorted(state.port_ids):
         pname = graph.port_names[pid]
         pdir = CODE_TO_PIN_DIR.get(int(graph.port_dirs[pid]), "UNKNOWN")
@@ -591,7 +703,17 @@ def extract_cone(
         nkey = _node_key_port(pid)
         badges = [b.__dict__ for b in (sdc.badges_for_object(pname, is_port=True) if sdc else [])]
         lkind = "PORT_IN" if pdir == "INPUT" else ("PORT_OUT" if pdir == "OUTPUT" else "PORT_INOUT")
-        nodes_by_id[nkey] = {
+        unloaded_in = 0
+        unloaded_out = 0
+        if pdir in ("OUTPUT", "INOUT"):
+            for is_p, dn_id, _, _, _ in graph._net_drivers[nid]:
+                if (is_p and dn_id not in included_ports) or (not is_p and dn_id not in included_insts):
+                    unloaded_in += 1
+        if pdir in ("INPUT", "INOUT"):
+            for is_p, ln_id, _, _, _ in graph._net_loads[nid]:
+                if (is_p and ln_id not in included_ports) or (not is_p and ln_id not in included_insts):
+                    unloaded_out += 1
+        port_node: dict[str, Any] = {
             "id": nkey,
             "name": pname,
             "short_name": pname,
@@ -612,11 +734,20 @@ def extract_cone(
                     "const_val": net_const.get(nid),
                     "blocked_reason": None,
                     "sdc_badges": badges,
+                    "driver_count": graph.net_driver_count(nid),
+                    "fanout_count": graph.net_load_count(nid),
+                    "unloaded_fanin": unloaded_in,
+                    "unloaded_fanout": unloaded_out,
                 }
             ],
-            "can_expand_fanin": pdir in ("OUTPUT", "INOUT"),
-            "can_expand_fanout": pdir in ("INPUT", "INOUT"),
+            "can_expand_fanin": unloaded_in > 0,
+            "can_expand_fanout": unloaded_out > 0,
         }
+        if include_coords:
+            px, py = _port_xy(pid)
+            port_node["x_um"] = px
+            port_node["y_um"] = py
+        nodes_by_id[nkey] = port_node
 
     for iid in sorted(state.inst_ids):
         iname = graph.inst_names[iid]
@@ -631,8 +762,6 @@ def extract_cone(
         node_clks: set[str] = set()
         has_unloaded_fanin = False
         has_unloaded_fanout = False
-        included_ports = state.port_ids
-        included_insts = state.inst_ids
 
         for ep in graph.inst_pins(iid):
             full_pin = f"{iname}/{ep.pin_name}"
@@ -647,18 +776,22 @@ def extract_cone(
                     ):
                         breason = dreason
                         break
-            if ep.direction == "INPUT":
-                if not has_unloaded_fanin:
-                    for is_p, dn_id, _, _, _ in graph._net_drivers[ep.net_id]:
-                        if (is_p and dn_id not in included_ports) or (not is_p and dn_id not in included_insts):
-                            has_unloaded_fanin = True
-                            break
-            else:
-                if not has_unloaded_fanout:
-                    for is_p, ln_id, _, _, _ in graph._net_loads[ep.net_id]:
-                        if (is_p and ln_id not in included_ports) or (not is_p and ln_id not in included_insts):
-                            has_unloaded_fanout = True
-                            break
+            pin_unloaded_in = 0
+            pin_unloaded_out = 0
+            drv_cnt = graph.net_driver_count(ep.net_id)
+            fo_cnt = graph.net_load_count(ep.net_id)
+            if ep.direction in ("INPUT", "INOUT"):
+                for is_p, dn_id, _, _, _ in graph._net_drivers[ep.net_id]:
+                    if (is_p and dn_id not in included_ports) or (not is_p and dn_id not in included_insts):
+                        pin_unloaded_in += 1
+                if pin_unloaded_in > 0:
+                    has_unloaded_fanin = True
+            if ep.direction in ("OUTPUT", "INOUT"):
+                for is_p, ln_id, _, _, _ in graph._net_loads[ep.net_id]:
+                    if (is_p and ln_id not in included_ports) or (not is_p and ln_id not in included_insts):
+                        pin_unloaded_out += 1
+                if pin_unloaded_out > 0:
+                    has_unloaded_fanout = True
 
             node_clks.update(net_clocks.get(ep.net_id, set()))
             pin_views.append(
@@ -670,13 +803,17 @@ def extract_cone(
                     "const_val": pconst,
                     "blocked_reason": breason,
                     "sdc_badges": pbadges,
+                    "driver_count": drv_cnt,
+                    "fanout_count": fo_cnt,
+                    "unloaded_fanin": pin_unloaded_in,
+                    "unloaded_fanout": pin_unloaded_out,
                 }
             )
             for pb in pbadges:
                 if pb not in node_badges:
                     node_badges.append(pb)
 
-        nodes_by_id[nkey] = {
+        inst_node: dict[str, Any] = {
             "id": nkey,
             "name": iname,
             "short_name": iname.rsplit("/", 1)[-1],
@@ -692,6 +829,11 @@ def extract_cone(
             "can_expand_fanin": has_unloaded_fanin,
             "can_expand_fanout": has_unloaded_fanout,
         }
+        if include_coords:
+            ix, iy = _inst_xy(iid)
+            inst_node["x_um"] = ix
+            inst_node["y_um"] = iy
+        nodes_by_id[nkey] = inst_node
 
     # Build directed edges between included nodes
     edges: list[dict[str, Any]] = []
@@ -890,12 +1032,27 @@ def _collapse_buffer_chains(
         last_out = out_edges[chain[-1]][0]
         chain_id = f"C:{chain[0]}..{chain[-1]}"
         members = [
-            {"id": cid, "name": nodes_by_id[cid]["name"], "master": nodes_by_id[cid]["master"], "logic_kind": nodes_by_id[cid]["logic_kind"]}
+            {
+                "id": cid,
+                "name": nodes_by_id[cid]["name"],
+                "master": nodes_by_id[cid]["master"],
+                "logic_kind": nodes_by_id[cid]["logic_kind"],
+                **(
+                    {"x_um": nodes_by_id[cid]["x_um"], "y_um": nodes_by_id[cid]["y_um"]}
+                    if "x_um" in nodes_by_id[cid]
+                    else {}
+                ),
+            }
             for cid in chain
         ]
         parity = "odd" if (inv_count % 2 == 1) else "even"
         label = f"BUF/INV ×{len(chain)}" + (f" (INV {inv_count})" if inv_count else "")
-        chain_node = {
+        member_coords = [
+            (m["x_um"], m["y_um"])
+            for m in members
+            if isinstance(m.get("x_um"), (int, float)) and isinstance(m.get("y_um"), (int, float))
+        ]
+        chain_node: dict[str, Any] = {
             "id": chain_id,
             "name": f"{nodes_by_id[chain[0]]['short_name']} … {nodes_by_id[chain[-1]]['short_name']}",
             "short_name": label,
@@ -910,12 +1067,43 @@ def _collapse_buffer_chains(
             "inversion_parity": parity,
             "collapsed_members": members,
             "pins": [
-                {"name": "I", "direction": "INPUT", "role": "DATA_IN", "net": first_in["net"], "const_val": first_in["const_val"], "blocked_reason": None, "sdc_badges": []},
-                {"name": "Z", "direction": "OUTPUT", "role": "DATA_OUT", "net": last_out["net"], "const_val": last_out["const_val"], "blocked_reason": None, "sdc_badges": []},
+                {
+                    "name": "I",
+                    "direction": "INPUT",
+                    "role": "DATA_IN",
+                    "net": first_in["net"],
+                    "const_val": first_in["const_val"],
+                    "blocked_reason": None,
+                    "sdc_badges": [],
+                    "driver_count": 1,
+                    "fanout_count": 1,
+                    "unloaded_fanin": 0,
+                    "unloaded_fanout": 0,
+                },
+                {
+                    "name": "Z",
+                    "direction": "OUTPUT",
+                    "role": "DATA_OUT",
+                    "net": last_out["net"],
+                    "const_val": last_out["const_val"],
+                    "blocked_reason": None,
+                    "sdc_badges": [],
+                    "driver_count": 1,
+                    "fanout_count": 1,
+                    "unloaded_fanin": 0,
+                    "unloaded_fanout": 0,
+                },
             ],
             "can_expand_fanin": False,
             "can_expand_fanout": False,
         }
+        if any("x_um" in nodes_by_id[cid] for cid in chain):
+            if member_coords:
+                chain_node["x_um"] = round(sum(c[0] for c in member_coords) / len(member_coords), 3)
+                chain_node["y_um"] = round(sum(c[1] for c in member_coords) / len(member_coords), 3)
+            else:
+                chain_node["x_um"] = None
+                chain_node["y_um"] = None
         for cid in chain:
             removed_ids.add(cid)
             new_nodes.pop(cid, None)
@@ -1023,4 +1211,105 @@ def build_ai_cone_context(
         "group": group_meta or {},
         "sample_records": (sample_records or [])[:5],
         "past_confirmed_cases": (past_cases or [])[:5],
+    }
+
+
+def list_net_endpoints(
+    graph: NetlistGraph,
+    net_name: str,
+    *,
+    scene: dict[str, Any] | None = None,
+    query: str = "",
+    sort_by: Literal["distance", "name"] = "distance",
+    limit: int = 80,
+) -> dict[str, Any]:
+    """List all drivers and loads of a net with physical coordinates and distance from primary driver."""
+    clean = net_name.strip()
+    nid = graph.find_net_id(clean)
+    if nid is None and clean.startswith("/"):
+        nid = graph.find_net_id(clean.lstrip("/"))
+    if nid is None:
+        return {
+            "found": False,
+            "net": clean,
+            "driver_count": 0,
+            "load_count": 0,
+            "drivers": [],
+            "loads": [],
+        }
+
+    scene_inst_xy, scene_port_xy = _build_scene_coord_fallback(scene)
+    has_graph_coords = bool(graph.has_coords and len(graph.inst_x_um) == len(graph.inst_names))
+    has_port_coords = bool(graph.has_coords and len(graph.port_x_um) == len(graph.port_names))
+
+    def _ep_xy(is_port: bool, node_id: int) -> tuple[float | None, float | None]:
+        if is_port:
+            if has_port_coords:
+                return round(float(graph.port_x_um[node_id]), 3), round(float(graph.port_y_um[node_id]), 3)
+            xy = scene_port_xy.get(graph.port_names[node_id])
+            return (round(float(xy[0]), 3), round(float(xy[1]), 3)) if xy else (None, None)
+        if has_graph_coords:
+            return round(float(graph.inst_x_um[node_id]), 3), round(float(graph.inst_y_um[node_id]), 3)
+        xy = scene_inst_xy.get(graph.inst_names[node_id])
+        return (round(float(xy[0]), 3), round(float(xy[1]), 3)) if xy else (None, None)
+
+    def _serialize_ep(ep: PinEndpoint, ref_xy: tuple[float, float] | None) -> dict[str, Any]:
+        x, y = _ep_xy(ep.is_port, ep.node_id)
+        if ep.is_port:
+            name = graph.port_names[ep.node_id]
+            pdir = CODE_TO_PIN_DIR.get(int(graph.port_dirs[ep.node_id]), "UNKNOWN")
+            lkind = "PORT_IN" if pdir == "INPUT" else ("PORT_OUT" if pdir == "OUTPUT" else "PORT_INOUT")
+            master = lkind
+            nkey = _node_key_port(ep.node_id)
+        else:
+            name = graph.inst_names[ep.node_id]
+            lkind = graph.inst_logic_kind(ep.node_id)
+            master = graph.inst_master(ep.node_id)
+            nkey = _node_key_inst(ep.node_id)
+        dist = None
+        if ref_xy is not None and x is not None and y is not None:
+            dist = round(math.hypot(x - ref_xy[0], y - ref_xy[1]), 2)
+        return {
+            "node_id": nkey,
+            "name": name,
+            "short_name": name.rsplit("/", 1)[-1],
+            "pin": ep.pin_name,
+            "logic_kind": lkind,
+            "master": master,
+            "x_um": x,
+            "y_um": y,
+            "dist_um": dist,
+        }
+
+    raw_drivers = graph.net_drivers(nid)
+    raw_loads = graph.net_loads(nid)
+    drivers_out = [_serialize_ep(ep, None) for ep in raw_drivers]
+    ref_xy: tuple[float, float] | None = None
+    for d in drivers_out:
+        if d["x_um"] is not None and d["y_um"] is not None:
+            ref_xy = (float(d["x_um"]), float(d["y_um"]))
+            break
+
+    q_low = query.strip().lower()
+    loads_all: list[dict[str, Any]] = []
+    for ep in raw_loads:
+        item = _serialize_ep(ep, ref_xy)
+        if q_low and q_low not in item["name"].lower() and q_low not in item["pin"].lower() and q_low not in item["logic_kind"].lower():
+            continue
+        loads_all.append(item)
+
+    if sort_by == "distance":
+        loads_all.sort(key=lambda it: (it["dist_um"] is None, -(it["dist_um"] or 0.0), it["name"]))
+    else:
+        loads_all.sort(key=lambda it: it["name"])
+
+    lim = max(1, min(300, int(limit)))
+    return {
+        "found": True,
+        "net": graph.net_names[nid],
+        "driver_count": len(raw_drivers),
+        "load_count": len(raw_loads),
+        "filtered_load_count": len(loads_all),
+        "drivers": drivers_out[:32],
+        "loads": loads_all[:lim],
     }

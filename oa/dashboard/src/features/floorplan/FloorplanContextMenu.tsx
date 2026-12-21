@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowLeftRight,
+  CircuitBoard,
   Columns2,
   Cable,
   FlipHorizontal2,
@@ -56,14 +57,16 @@ interface FloorplanContextMenuProps {
   cameraSync: boolean
   canAddWindowTab?: boolean
   hasCtsPack?: boolean
-  paneViewMode?: 'layout' | 'cts_tree' | 'top_bus'
+  hasConnectivityPack?: boolean
+  paneViewMode?: 'layout' | 'cts_tree' | 'schematic' | 'top_bus'
   onClose: () => void
   onOrientMacros?: (paneId: string, targets: string[], op: MacroOrientOp, orient?: Orient) => void
   onToggleLockMacros?: (paneId: string, targets: string[]) => void
   onResetMacros?: (paneId: string, targets: string[]) => void
   onSplit: (paneId: string, axis: SplitAxis) => void
   onSplitCtsTree?: (paneId: string, axis: SplitAxis) => void
-  onTogglePaneViewMode?: (paneId: string, nextMode: 'layout' | 'cts_tree' | 'top_bus') => void
+  onSplitSchematic?: (paneId: string, axis: SplitAxis, target?: string) => void
+  onTogglePaneViewMode?: (paneId: string, nextMode: 'layout' | 'cts_tree' | 'schematic' | 'top_bus') => void
   onClosePane: (paneId: string) => void
   onUnsplitAll: () => void
   onSwapPanes?: () => void
@@ -87,6 +90,7 @@ export function FloorplanContextMenu({
   cameraSync,
   canAddWindowTab,
   hasCtsPack = false,
+  hasConnectivityPack = false,
   paneViewMode = 'layout',
   onClose,
   onOrientMacros,
@@ -94,6 +98,7 @@ export function FloorplanContextMenu({
   onResetMacros,
   onSplit,
   onSplitCtsTree,
+  onSplitSchematic,
   onTogglePaneViewMode,
   onClosePane,
   onUnsplitAll,
@@ -306,6 +311,19 @@ export function FloorplanContextMenu({
             </button>
           )}
 
+          {hasConnectivityPack && onSplitSchematic && (
+            <button
+              type="button"
+              role="menuitem"
+              className="fp-ctx-item"
+              onClick={() => run(() => onSplitSchematic(menu.paneId, 'row', macroContext.instName))}
+            >
+              <CircuitBoard size={14} aria-hidden="true" />
+              <span className="fp-ctx-item-label">Schematic Trace로 연결 추적</span>
+              <span className="fp-ctx-item-hint">Left | Sch</span>
+            </button>
+          )}
+
           <div className="fp-ctx-sep" role="separator" />
           <div className="fp-ctx-section-label">{menu.paneLabel}</div>
         </>
@@ -367,6 +385,19 @@ export function FloorplanContextMenu({
         </>
       )}
 
+      {hasConnectivityPack && onSplitSchematic && (
+        <button
+          type="button"
+          role="menuitem"
+          className="fp-ctx-item"
+          onClick={() => run(() => onSplitSchematic(menu.paneId, 'row'))}
+        >
+          <CircuitBoard size={14} aria-hidden="true" />
+          <span className="fp-ctx-item-label">좌우 분할로 Schematic Trace 보기</span>
+          <span className="fp-ctx-item-hint">Left | Sch</span>
+        </button>
+      )}
+
       {isSplit && onTogglePaneViewMode && (paneViewMode === 'cts_tree' || hasCtsPack) && (
         <button
           type="button"
@@ -379,6 +410,22 @@ export function FloorplanContextMenu({
             : <GitBranch size={14} aria-hidden="true" />}
           <span className="fp-ctx-item-label">
             {paneViewMode === 'cts_tree' ? '이 창을 도면으로 전환' : '이 창을 CTS Tree로 전환'}
+          </span>
+        </button>
+      )}
+
+      {isSplit && onTogglePaneViewMode && (paneViewMode === 'schematic' || hasConnectivityPack) && (
+        <button
+          type="button"
+          role="menuitem"
+          className="fp-ctx-item"
+          onClick={() => run(() => onTogglePaneViewMode(menu.paneId, paneViewMode === 'schematic' ? 'layout' : 'schematic'))}
+        >
+          {paneViewMode === 'schematic'
+            ? <LayoutGrid size={14} aria-hidden="true" />
+            : <CircuitBoard size={14} aria-hidden="true" />}
+          <span className="fp-ctx-item-label">
+            {paneViewMode === 'schematic' ? '이 창을 도면으로 전환' : '이 창을 Schematic Trace로 전환'}
           </span>
         </button>
       )}
