@@ -2,21 +2,43 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { LocateFixed, Minus, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { layoutSchematic, type LaidOutNode, type RoutedEdge } from './schematicLayout'
-import type { SchematicEdge, SchematicNode } from './schematicTypes'
+import type { SchematicEdge, SchematicNode, SchematicPin } from './schematicTypes'
 
 type Props = {
   nodes: SchematicNode[]
   edges: SchematicEdge[]
   selectedNodeId: string | null
+  selectedEdgeId?: string | null
+  selectedNetName?: string | null
+  hoveredNodeId?: string | null
+  hoveredEdgeId?: string | null
   highlightedNodes: Set<string>
   highlightedEdges: Set<string>
   aiRootNodeId: string | null
   focusRequest: { nodeId: string; tick: number } | null
+  focusBadgeLabel?: string
+  showGcaLegend?: boolean
   onSelectNode: (nodeId: string) => void
   onDoubleClickNode?: (node: SchematicNode) => void
+  onHoverNode?: (node: SchematicNode | null) => void
+  onClickEdge?: (edge: SchematicEdge) => void
+  onHoverEdge?: (edge: SchematicEdge | null) => void
+  onClickPin?: (node: SchematicNode, pin: SchematicPin) => void
+  onDoubleClickPin?: (node: SchematicNode, pin: SchematicPin) => void
 }
 
-function wireStroke(edge: SchematicEdge, highlighted: boolean): { color: string; dash?: string; width: number } {
+function wireStroke(
+  edge: SchematicEdge,
+  highlighted: boolean,
+  isSelectedNet: boolean,
+  isHoveredEdge: boolean,
+): { color: string; dash?: string; width: number } {
+  if (isSelectedNet) {
+    return { color: 'var(--sch-net-sel, #0ea5e9)', width: 3.4 }
+  }
+  if (isHoveredEdge) {
+    return { color: 'var(--sch-net-hover, #f59e0b)', width: 3.0 }
+  }
   if (edge.signal_state === 'blocked') {
     return { color: 'var(--sch-blocked)', dash: '6 4', width: highlighted ? 3.2 : 2.3 }
   }
@@ -112,12 +134,23 @@ export function SchematicCanvas({
   nodes,
   edges,
   selectedNodeId,
+  selectedEdgeId = null,
+  selectedNetName = null,
+  hoveredNodeId = null,
+  hoveredEdgeId = null,
   highlightedNodes,
   highlightedEdges,
   aiRootNodeId,
   focusRequest,
+  focusBadgeLabel = '위반 대상',
+  showGcaLegend = true,
   onSelectNode,
   onDoubleClickNode,
+  onHoverNode,
+  onClickEdge,
+  onHoverEdge,
+  onClickPin,
+  onDoubleClickPin,
 }: Props) {
   const layout = useMemo(() => layoutSchematic(nodes, edges), [nodes, edges])
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -168,7 +201,7 @@ export function SchematicCanvas({
   }, [focusRequest?.tick])
 
   function handlePointerDown(e: React.PointerEvent<SVGSVGElement>) {
-    if ((e.target as Element).closest('[data-sch-node]')) return
+    if ((e.target as Element).closest('[data-sch-node], [data-sch-edge], [data-sch-pin]')) return
     setDragging(true)
     dragOrigin.current = { mx: e.clientX, my: e.clientY, px: pan.x, py: pan.y }
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -241,6 +274,12 @@ export function SchematicCanvas({
           <marker id="sch-arrow-ai" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--sch-ai)" />
           </marker>
+          <marker id="sch-arrow-selnet" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--sch-net-sel, #0ea5e9)" />
+          </marker>
+          <marker id="sch-arrow-hovernet" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 1 L 7 4 L 0 7 z" fill="var(--sch-net-hover, #f59e0b)" />
+          </marker>
         </defs>
 
         <rect width="100%" height="100%" fill="url(#sch-grid-dots)" />
@@ -251,20 +290,48 @@ export function SchematicCanvas({
             {layout.edges.map((routed: RoutedEdge) => {
               const e = routed.edge
               const isHl = highlightedEdges.has(e.id)
-              const st = wireStroke(e, isHl)
-              const marker =
-                e.signal_state === 'blocked'
-                  ? 'url(#sch-arrow-blocked)'
-                  : isHl
-                    ? 'url(#sch-arrow-ai)'
-                    : e.signal_state === 'clock'
-                      ? 'url(#sch-arrow-clock)'
-                      : e.signal_state === 'constant_0' || e.signal_state === 'constant_1'
-                        ? 'url(#sch-arrow-const)'
-                        : 'url(#sch-arrow-active)'
+              const isSelNet = Boolean(
+                (selectedEdgeId && selectedEdgeId === e.id) ||
+                (selectedNetName && e.net === selectedNetName),
+              )
+              const isHovEdge = Boolean(hoveredEdgeId && hoveredEdgeId === e.id)
+              const st = wireStroke(e, isHl, isSelNet, isHovEdge)
+              const marker = isSelNet
+                ? 'url(#sch-arrow-selnet)'
+                : isHovEdge
+                  ? 'url(#sch-arrow-hovernet)'
+                  : e.signal_state === 'blocked'
+                    ? 'url(#sch-arrow-blocked)'
+                    : isHl
+                      ? 'url(#sch-arrow-ai)'
+                      : e.signal_state === 'clock'
+                        ? 'url(#sch-arrow-clock)'
+                        : e.signal_state === 'constant_0' || e.signal_state === 'constant_1'
+                          ? 'url(#sch-arrow-const)'
+                          : 'url(#sch-arrow-active)'
               const shortNet = e.net.includes('/') ? e.net.split('/').slice(-1)[0] : e.net
+              const clickable = Boolean(onClickEdge)
               return (
-                <g key={e.id} className={`sch-edge sch-edge-${e.signal_state}`}>
+                <g
+                  key={e.id}
+                  data-sch-edge={clickable ? e.id : undefined}
+                  className={`sch-edge sch-edge-${e.signal_state}${isSelNet ? ' is-selected-net' : ''}${isHovEdge ? ' is-hovered-net' : ''}`}
+                  style={clickable ? { cursor: 'pointer' } : undefined}
+                  onClick={clickable ? ev => { ev.stopPropagation(); onClickEdge?.(e) } : undefined}
+                  onMouseEnter={onHoverEdge ? () => onHoverEdge(e) : undefined}
+                  onMouseLeave={onHoverEdge ? () => onHoverEdge(null) : undefined}
+                >
+                  {isSelNet && (
+                    <path
+                      d={routed.pathD}
+                      fill="none"
+                      stroke="var(--sch-net-sel, #0ea5e9)"
+                      strokeWidth={7.5}
+                      strokeOpacity={0.22}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
                   <path
                     d={routed.pathD}
                     fill="none"
@@ -277,8 +344,17 @@ export function SchematicCanvas({
                       {e.net} ({e.source_pin} → {e.target_pin})
                       {e.block_reason ? ` · 차단: ${e.block_reason}` : ''}
                       {e.clocks.length ? ` · 클럭: ${e.clocks.join(', ')}` : ''}
+                      {clickable ? ' · 클릭하여 도면 배선 선택' : ''}
                     </title>
                   </path>
+                  {clickable && (
+                    <path
+                      d={routed.pathD}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={12}
+                    />
+                  )}
                   {e.signal_state === 'blocked' && (
                     <g transform={`translate(${routed.midX}, ${routed.midY})`}>
                       <circle r={9} fill="var(--sch-red-bg)" stroke="var(--sch-blocked)" strokeWidth={1.8} />
@@ -311,10 +387,19 @@ export function SchematicCanvas({
               const { node, x, y, width: w, height: h, anchors } = item
               const colors = NODE_COLORS
               const isSelected = selectedNodeId === node.id
+              const isHovered = hoveredNodeId === node.id
               const isAiRoot = aiRootNodeId === node.id
               const isAiHl = highlightedNodes.has(node.id)
-              const strokeColor = isAiRoot || isAiHl ? 'var(--sch-ai)' : isSelected ? 'var(--sch-sel)' : node.is_focus ? 'var(--sch-focus)' : colors.stroke
-              const strokeWidth = isAiRoot || isAiHl || isSelected ? 2.8 : node.is_focus ? 2.4 : 1.6
+              const strokeColor = isAiRoot || isAiHl
+                ? 'var(--sch-ai)'
+                : isSelected
+                  ? 'var(--sch-sel)'
+                  : isHovered
+                    ? 'var(--sch-net-hover, #f59e0b)'
+                    : node.is_focus
+                      ? 'var(--sch-focus)'
+                      : colors.stroke
+              const strokeWidth = isAiRoot || isAiHl || isSelected ? 2.8 : isHovered || node.is_focus ? 2.4 : 1.6
               const isPort = node.logic_kind.startsWith('PORT_')
               const isChain = node.logic_kind === 'BUF_CHAIN'
 
@@ -322,12 +407,14 @@ export function SchematicCanvas({
                 <g
                   key={node.id}
                   data-sch-node={node.id}
-                  className={`sch-node ${nodeKindClass(node.logic_kind)}${isSelected ? ' sch-node-selected' : ''}${isAiRoot || isAiHl ? ' sch-node-ai-hl' : ''}`}
+                  className={`sch-node ${nodeKindClass(node.logic_kind)}${isSelected ? ' sch-node-selected' : ''}${isHovered ? ' sch-node-hovered' : ''}${isAiRoot || isAiHl ? ' sch-node-ai-hl' : ''}`}
                   style={{ cursor: 'pointer' }}
                   onClick={() => onSelectNode(node.id)}
                   onDoubleClick={() => onDoubleClickNode?.(node)}
+                  onMouseEnter={onHoverNode ? () => onHoverNode(node) : undefined}
+                  onMouseLeave={onHoverNode ? () => onHoverNode(null) : undefined}
                 >
-                  {(isAiRoot || isAiHl || node.is_focus) && (
+                  {(isAiRoot || isAiHl || node.is_focus || isHovered) && (
                     <rect
                       x={x - 5}
                       y={y - 5}
@@ -335,9 +422,9 @@ export function SchematicCanvas({
                       height={h + 10}
                       rx={10}
                       fill="none"
-                      stroke={isAiRoot || isAiHl ? 'var(--sch-ai-halo)' : 'var(--sch-focus-halo)'}
+                      stroke={isAiRoot || isAiHl ? 'var(--sch-ai-halo)' : isHovered ? 'var(--sch-net-hover, #f59e0b)' : 'var(--sch-focus-halo)'}
                       strokeWidth={2}
-                      strokeDasharray={isAiRoot ? undefined : '4 3'}
+                      strokeDasharray={isAiRoot || isHovered ? undefined : '4 3'}
                       opacity={0.9}
                     />
                   )}
@@ -366,7 +453,7 @@ export function SchematicCanvas({
                       <g transform={`translate(${isAiRoot || node.is_root_cause ? 70 : 0}, -14)`}>
                         <rect x={0} y={0} width={54} height={16} rx={4} fill="var(--sch-focus)" />
                         <text x={27} y={8} textAnchor="middle" dominantBaseline="central" fontSize={9.5} fontWeight={700} fill="var(--sch-on-accent)">
-                          위반 대상
+                          {focusBadgeLabel}
                         </text>
                       </g>
                     )}
@@ -415,9 +502,48 @@ export function SchematicCanvas({
                     [...anchors.values()].map(anc => {
                       const isClock = anc.pin.role === 'CLOCK'
                       const isBlocked = !!anc.pin.blocked_reason
-                      const dotColor = isBlocked ? 'var(--sch-blocked)' : isClock ? 'var(--sch-clock)' : 'var(--sch-pin-dot)'
+                      const isSelPinNet = Boolean(selectedNetName && anc.pin.net === selectedNetName)
+                      const unloadedCnt =
+                        anc.pin.direction === 'OUTPUT'
+                          ? (anc.pin.unloaded_fanout ?? 0)
+                          : anc.pin.direction === 'INPUT'
+                            ? (anc.pin.unloaded_fanin ?? 0)
+                            : ((anc.pin.unloaded_fanin ?? 0) + (anc.pin.unloaded_fanout ?? 0))
+                      const dotColor = isSelPinNet
+                        ? 'var(--sch-net-sel, #0ea5e9)'
+                        : isBlocked
+                          ? 'var(--sch-blocked)'
+                          : isClock
+                            ? 'var(--sch-clock)'
+                            : 'var(--sch-pin-dot)'
+                      const pinInteractive = Boolean(onClickPin || onDoubleClickPin)
+                      const badgeText = unloadedCnt > 99 ? '+99' : `+${unloadedCnt}`
+                      const badgeW = Math.max(18, badgeText.length * 5.6 + 6)
+                      const badgeX = anc.side === 'left' ? anc.x - badgeW - 4 : anc.side === 'right' ? anc.x + 4 : anc.x - badgeW / 2
+                      const badgeY = anc.side === 'bottom' ? anc.y + 4 : anc.y - 7
                       return (
-                        <g key={anc.pin.name}>
+                        <g
+                          key={anc.pin.name}
+                          data-sch-pin={pinInteractive ? `${node.id}:${anc.pin.name}` : undefined}
+                          className={`sch-pin-group${pinInteractive ? ' is-interactive' : ''}${isSelPinNet ? ' is-selected-net' : ''}`}
+                          style={pinInteractive ? { cursor: 'pointer' } : undefined}
+                          onClick={onClickPin ? ev => { ev.stopPropagation(); onClickPin(node, anc.pin) } : undefined}
+                          onDoubleClick={onDoubleClickPin ? ev => { ev.stopPropagation(); onDoubleClickPin(node, anc.pin) } : undefined}
+                        >
+                          <title>
+                            {anc.pin.name} ({anc.pin.direction}) · net: {anc.pin.net}
+                            {anc.pin.fanout_count ? ` · FO=${anc.pin.fanout_count}` : ''}
+                            {unloadedCnt > 0 ? ` · 미표시 +${unloadedCnt} (더블클릭 확장)` : ''}
+                          </title>
+                          {pinInteractive && (
+                            <rect
+                              x={anc.side === 'left' ? anc.x - 10 : anc.side === 'right' ? anc.x - 36 : anc.x - 16}
+                              y={anc.y - 8}
+                              width={anc.side === 'bottom' ? 32 : 46}
+                              height={16}
+                              fill="transparent"
+                            />
+                          )}
                           {isClock && anc.side === 'left' ? (
                             <polygon
                               points={`${anc.x},${anc.y - 5} ${anc.x + 8},${anc.y} ${anc.x},${anc.y + 5}`}
@@ -426,7 +552,7 @@ export function SchematicCanvas({
                               strokeWidth={1.3}
                             />
                           ) : (
-                            <circle cx={anc.x} cy={anc.y} r={3.2} fill={dotColor} />
+                            <circle cx={anc.x} cy={anc.y} r={isSelPinNet ? 4.2 : 3.2} fill={dotColor} />
                           )}
                           <text
                             x={anc.side === 'left' ? anc.x + (isClock ? 11 : 6) : anc.side === 'right' ? anc.x - 6 : anc.x}
@@ -434,11 +560,36 @@ export function SchematicCanvas({
                             textAnchor={anc.side === 'left' ? 'start' : anc.side === 'right' ? 'end' : 'middle'}
                             dominantBaseline="central"
                             fontSize={9}
-                            fontWeight={isBlocked || isClock ? 700 : 500}
-                            fill={isBlocked ? 'var(--sch-blocked)' : isClock ? 'var(--sch-clock-text)' : 'var(--sch-pin-text)'}
+                            fontWeight={isSelPinNet || isBlocked || isClock ? 700 : 500}
+                            fill={isSelPinNet ? 'var(--sch-net-sel, #0ea5e9)' : isBlocked ? 'var(--sch-blocked)' : isClock ? 'var(--sch-clock-text)' : 'var(--sch-pin-text)'}
                           >
                             {anc.pin.name}
                           </text>
+                          {pinInteractive && unloadedCnt > 0 && (
+                            <g transform={`translate(${badgeX}, ${badgeY})`}>
+                              <rect
+                                x={0}
+                                y={0}
+                                width={badgeW}
+                                height={14}
+                                rx={7}
+                                fill="var(--sch-sky-bg)"
+                                stroke="var(--sch-sky-line)"
+                                strokeWidth={0.9}
+                              />
+                              <text
+                                x={badgeW / 2}
+                                y={7}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize={8}
+                                fontWeight={700}
+                                fill="var(--sch-sky-fg)"
+                              >
+                                {badgeText}
+                              </text>
+                            </g>
+                          )}
                         </g>
                       )
                     })}
@@ -477,10 +628,21 @@ export function SchematicCanvas({
       </svg>
 
       <div className="sch-legend" aria-label="회로도 범례">
-        <span><i className="sch-swatch sch-swatch-clock" />클럭 경로</span>
-        <span><i className="sch-swatch sch-swatch-blocked" />상수/Disable 차단</span>
-        <span><i className="sch-swatch sch-swatch-const" />상수 전파(0/1)</span>
-        <span><i className="sch-swatch sch-swatch-ai" />AI 원인 강조</span>
+        {showGcaLegend ? (
+          <>
+            <span><i className="sch-swatch sch-swatch-clock" />클럭 경로</span>
+            <span><i className="sch-swatch sch-swatch-blocked" />상수/Disable 차단</span>
+            <span><i className="sch-swatch sch-swatch-const" />상수 전파(0/1)</span>
+            <span><i className="sch-swatch sch-swatch-ai" />AI 원인 강조</span>
+          </>
+        ) : (
+          <>
+            <span><i className="sch-swatch sch-swatch-net-sel" />선택 넷(도면 연동)</span>
+            <span><i className="sch-swatch sch-swatch-clock" />클럭</span>
+            <span><i className="sch-swatch sch-swatch-const" />상수(0/1)</span>
+            <span className="sch-legend-tip">핀 더블클릭: 1-Hop 확장 · 와이어 클릭: 배선 선택</span>
+          </>
+        )}
       </div>
     </div>
   )

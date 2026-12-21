@@ -24,6 +24,7 @@ import {
 import type { RulerItem } from '../rulerGeometry'
 import { type SplitAxis } from '../splitLayout'
 import type { PaneDbSource, PaneInitialViewConfig, SplitPaneViewMode } from '../FloorplanSplitPane'
+import type { SchematicTraceCommandPatch, SchematicTraceStateSummary } from '../schematicTraceApi'
 import type { ReuseDialogTab } from '../ChecklistReuseDialog'
 import type { ViewerPreset, ViewerPresetApplyMode, ViewerPresetKind } from '../viewerPresets'
 import { resolveVersionStage } from '../designSteps'
@@ -250,6 +251,9 @@ export interface FloorplanCommandHost {
   reorderViewerTabs?: (fromTabId: string, toIndex: number) => void
   setSplitRatio?: (branchId: string, ratio: number) => void
   openCtsTreeSplit?: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
+  openSchematicSplit?: (sourcePaneId: string, axis?: SplitAxis, opts?: { target?: string; direction?: 'fanin' | 'fanout' | 'both'; depth?: number }) => void
+  controlSchematicTrace?: (patch: SchematicTraceCommandPatch, paneId?: string) => Promise<{ ok: boolean; detail: string }> | { ok: boolean; detail: string }
+  getSchematicStateSummary?: () => SchematicTraceStateSummary | null
   setPaneViewMode?: (paneId: string, mode: SplitPaneViewMode) => void
   saveBlockTargetLvt?: (nextPct: number | null) => Promise<void>
   saveViewerPreset?: (input: { name: string; description?: string; scope: ViewerPreset['scope']; presetKind: ViewerPresetKind }) => Promise<ViewerPreset>

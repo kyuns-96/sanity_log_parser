@@ -48,6 +48,8 @@ import { CellPillOverlay } from './CellPillOverlay'
 import { CellSelectionBar } from './CellSelectionBar'
 import { FlylineOverlay } from './FlylineOverlay'
 import { FlylineControlPanel } from './FlylineControlPanel'
+import { SchematicTraceOverlay } from './SchematicTraceOverlay'
+import type { SchematicPhysicalOverlayState } from '../schematicTraceApi'
 import { type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
 import type { HoveredCellStore } from './useFloorplanCellHover'
 import { PMK_KIND_META, PMK_KIND_ORDER, type PmkKind, type PmkPackSummary, type PmkViewState } from '../pmkPack'
@@ -110,6 +112,8 @@ export interface FloorplanStageOverlaysProps {
   flylineError: string | null
   flylineHoverIndex: number | null
   setFlylineHoverIndex: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  schematicTraceOverlay?: SchematicPhysicalOverlayState | null
+  onOpenSchematicSplit?: (target?: string) => void
   stageWidth: number
   stageHeight: number
   ctsLongestPaths: CtsClockLongestPath[]
@@ -485,6 +489,8 @@ export function FloorplanStageOverlays({
   flylineError,
   flylineHoverIndex,
   setFlylineHoverIndex,
+  schematicTraceOverlay = null,
+  onOpenSchematicSplit,
   stageWidth,
   stageHeight,
   ctsLongestPaths,
@@ -907,6 +913,20 @@ export function FloorplanStageOverlays({
             data={flylineData}
             bundleByModule={flylineBundleByModule}
             hoverIndex={flylineHoverIndex}
+            origMacros={scene.macros}
+            effectiveMacros={sandbox.effectiveMacros}
+            width={stageWidth}
+            height={stageHeight}
+            vbX={vbX}
+            vbY={vbY}
+            k={k}
+            isDarkTheme={isDarkTheme}
+          />
+        )}
+
+        {schematicTraceOverlay && schematicTraceOverlay.enabled && (
+          <SchematicTraceOverlay
+            overlay={schematicTraceOverlay}
             origMacros={scene.macros}
             effectiveMacros={sandbox.effectiveMacros}
             width={stageWidth}
@@ -1634,6 +1654,7 @@ export function FloorplanStageOverlays({
             error={flylineError}
             hoverIndex={flylineHoverIndex}
             onHoverIndexChange={setFlylineHoverIndex}
+            onOpenSchematicSplit={onOpenSchematicSplit}
             onClose={() => setFlylineEnabled(false)}
           />
         )}

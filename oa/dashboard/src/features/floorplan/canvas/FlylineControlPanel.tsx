@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowRight, ChevronDown, ChevronUp, Layers, Lock, Unlock, X } from 'lucide-react'
+import { ArrowRight, ChevronDown, ChevronUp, CircuitBoard, Layers, Lock, Unlock, X } from 'lucide-react'
 import type {
   ConnectivityPackSummary,
   FlylineDirection,
@@ -25,6 +25,7 @@ export interface FlylineControlPanelProps {
   error: string | null
   hoverIndex: number | null
   onHoverIndexChange: (idx: number | null) => void
+  onOpenSchematicSplit?: (target?: string) => void
   onClose: () => void
 }
 
@@ -59,6 +60,7 @@ export function FlylineControlPanel({
   error,
   hoverIndex,
   onHoverIndexChange,
+  onOpenSchematicSplit,
   onClose,
 }: FlylineControlPanelProps) {
   const [listExpanded, setListExpanded] = useState(false)
@@ -80,6 +82,17 @@ export function FlylineControlPanel({
           </span>
         </div>
         <div className="fp-flyline-head-actions">
+          {onOpenSchematicSplit && (
+            <button
+              type="button"
+              className="fp-flyline-icon-btn"
+              onClick={() => onOpenSchematicSplit(activeTargets[0])}
+              title="우측 분할에서 Verdi 스타일 Schematic Trace 열기 (셀·넷 양방향 연동)"
+              aria-label="Schematic Trace 분할 열기"
+            >
+              <CircuitBoard size={12} />
+            </button>
+          )}
           <button
             type="button"
             className={`fp-flyline-icon-btn${pinnedTargets ? ' is-active' : ''}`}

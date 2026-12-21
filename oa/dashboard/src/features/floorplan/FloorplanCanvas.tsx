@@ -125,6 +125,8 @@ interface FloorplanCanvasProps {
   compareFpVersionId?: string | null
   netRoutePackSummary?: NetRoutePackSummary | null
   connectivityPackSummary?: ConnectivityPackSummary | null
+  schematicTraceOverlay?: import('./schematicTraceApi').SchematicPhysicalOverlayState | null
+  onOpenSchematicSplit?: (target?: string) => void
   compareHasNetRoutePack?: boolean
   authRequest?: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>
   ctsView?: CtsViewState
@@ -282,6 +284,8 @@ export function FloorplanCanvas({
   compareFpVersionId = null,
   netRoutePackSummary = null,
   connectivityPackSummary = null,
+  schematicTraceOverlay = null,
+  onOpenSchematicSplit,
   compareHasNetRoutePack = false,
   authRequest,
   ctsView,
@@ -4529,6 +4533,7 @@ export function FloorplanCanvas({
         connectivityPackSummary={connectivityPackSummary}
         flylineEnabled={flylineEnabled}
         setFlylineEnabled={setFlylineEnabled}
+        onOpenSchematicSplit={onOpenSchematicSplit}
         pinPackStore={pinPackStore}
         showPhysicalPins={showPhysicalPins}
         setShowPhysicalPins={setShowPhysicalPins}
@@ -4743,6 +4748,8 @@ export function FloorplanCanvas({
           flylineError={flylineError}
           flylineHoverIndex={flylineHoverIndex}
           setFlylineHoverIndex={setFlylineHoverIndex}
+          schematicTraceOverlay={schematicTraceOverlay}
+          onOpenSchematicSplit={onOpenSchematicSplit}
           stageWidth={stageSize.w}
           stageHeight={stageSize.h}
           ctsLongestPaths={ctsLongestPaths}

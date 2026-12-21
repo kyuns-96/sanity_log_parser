@@ -8,7 +8,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { Cable, Columns2, GitBranch, LayoutGrid, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
+import { Cable, CircuitBoard, Columns2, GitBranch, LayoutGrid, LoaderCircle, Rows2, Terminal, X } from 'lucide-react'
 import { formatProjectOptionLabel, isProjectTopBlock, useAtlas, type AtlasProject } from '@/features/atlas/atlasContext'
 import {
   FloorplanCanvas,
@@ -19,7 +19,9 @@ import {
 } from './FloorplanCanvas'
 import type { InspectorTab } from './FloorplanInspector'
 import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from './CtsAnalyzerDock'
+import { FloorplanSchematicPaneView } from './FloorplanSchematicPaneView'
 import { TopBusPaneView } from './TopBusPaneView'
+import type { PrimarySchematicLink, SchematicTraceHandle } from './schematicTraceApi'
 import {
   DESIGN_STEPS,
   getStageSpec,
@@ -85,7 +87,7 @@ export interface PaneInitialViewConfig {
   colorBy?: ColorBy
 }
 
-export type SplitPaneViewMode = 'layout' | 'cts_tree' | 'top_bus'
+export type SplitPaneViewMode = 'layout' | 'cts_tree' | 'schematic' | 'top_bus'
 
 export interface PaneDbSource {
   projectId: string
@@ -95,6 +97,9 @@ export interface PaneDbSource {
   initialView?: PaneInitialViewConfig
   initialViewMode?: SplitPaneViewMode
   initialCtsGraphMode?: CtsTreeGraphMode
+  initialSchematicTarget?: string
+  initialSchematicDirection?: 'fanin' | 'fanout' | 'both'
+  initialSchematicDepth?: number
   targetBlockName?: string
   targetDesignName?: string
   applyNonce?: number
@@ -127,6 +132,7 @@ export interface SecondaryPaneController {
   getSource: () => PaneDbSource
   getSummary: () => SecondaryPaneSummary
   getCanvasHandle: () => CanvasHandle | null
+  getSchematicHandle: () => SchematicTraceHandle | null
   getCommandAccessor: () => PaneCommandAccessor
   getViewMode: () => SplitPaneViewMode
   setViewMode: (mode: SplitPaneViewMode) => void
@@ -223,6 +229,7 @@ interface SplitPaneHeaderProps {
   loading?: boolean
   viewMode?: SplitPaneViewMode
   hasCtsPack?: boolean
+  hasConnectivityPack?: boolean
   topBusTargetLabel?: string
   onChangeViewMode?: (mode: SplitPaneViewMode) => void
   onFocus: () => void
@@ -247,6 +254,7 @@ export function SplitPaneHeader({
   loading = false,
   viewMode = 'layout',
   hasCtsPack = false,
+  hasConnectivityPack = false,
   topBusTargetLabel = '',
   onChangeViewMode,
   onFocus,
@@ -416,6 +424,20 @@ export function SplitPaneHeader({
             >
               <GitBranch size={11} aria-hidden="true" />
               <span>CTS Tree</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'schematic'}
+              disabled={!hasConnectivityPack && viewMode !== 'schematic'}
+              title={hasConnectivityPack ? 'Verdi 스타일 Structural Schematic Trace 뷰로 전환 (도면 양방향 연동)' : '이 버전에 통합 Netlist (DAFPNETL) 데이터가 없습니다'}
+              onClick={e => {
+                e.stopPropagation()
+                onFocus()
+                onChangeViewMode('schematic')
+              }}
+            >
+              <CircuitBoard size={11} aria-hidden="true" />
+              <span>Schematic</span>
             </button>
             <button
               type="button"
@@ -604,6 +626,7 @@ interface SecondarySplitPaneProps {
   blockTargetOverrides?: Record<string, number | null>
   onSaveBlockTargetLvt?: (projectAreaId: string, blockId: string, next: number | null) => Promise<void>
   primaryCtsLink?: PrimaryCtsLink | null
+  primarySchematicLink?: PrimarySchematicLink | null
   topBusTarget?: { blockId?: string; blockName?: string; designName?: string } | null
   onTopBusResolvedColors?: (colorByBusName: Record<string, string>) => void
 }
@@ -629,6 +652,7 @@ export function SecondarySplitPane({
   blockTargetOverrides,
   onSaveBlockTargetLvt,
   primaryCtsLink,
+  primarySchematicLink,
   topBusTarget,
   onTopBusResolvedColors,
 }: SecondarySplitPaneProps) {
@@ -689,6 +713,7 @@ export function SecondarySplitPane({
   const [vtSplitLlp, setVtSplitLlp] = useState<boolean>(false)
   const [inspectorTab, setInspectorTab] = useState<Exclude<InspectorTab, 'review'>>(initialSource.initialViewMode === 'cts_tree' ? 'cts' : 'layout')
   const canvasHandleRef = useRef<CanvasHandle | null>(null)
+  const schematicHandleRef = useRef<SchematicTraceHandle | null>(null)
 
   const project = projects.find(p => p.id === projectId)
   const areaProjectId = project?.area_id || ''
@@ -1130,6 +1155,7 @@ export function SecondarySplitPane({
     hasPmkPack: Boolean(detail?.pmk_pack),
     pmkView,
     hasNetRoutePack: Boolean(detail?.net_route_pack),
+    hasConnectivityPack: Boolean(detail?.connectivity_pack),
     hasRoutingPack: Boolean(detail?.routing_pack),
     ctsPackStore,
     scanPackStore,
@@ -1172,6 +1198,7 @@ export function SecondarySplitPane({
         }
       },
       getCanvasHandle: () => (stateRef.current.paneMode === 'layout' ? canvasHandleRef.current : null),
+      getSchematicHandle: () => (stateRef.current.paneMode === 'schematic' ? schematicHandleRef.current : null),
       getViewMode: () => stateRef.current.paneMode,
       setViewMode: nextMode => setPaneMode(nextMode),
       getCommandAccessor: () => {
@@ -1194,6 +1221,7 @@ export function SecondarySplitPane({
           requestPmkPack: () => setPmkPackRequested(true),
           setPmkView: next => setPmkView(next),
           hasNetRoutePack: s.hasNetRoutePack,
+          hasConnectivityPack: s.hasConnectivityPack,
           hasRoutingPack: s.hasRoutingPack,
           requestRoutingPack: () => setRoutingPackRequested(true),
           ctsPackStore: s.ctsPackStore,
@@ -1417,6 +1445,21 @@ export function SecondarySplitPane({
     ? primaryCtsLink!.onFocusPoint
     : (xUm: number, yUm: number) => canvasHandleRef.current?.focusPoint(xUm, yUm, 1.8)
   const hasPaneCtsPack = Boolean(effectivePaneCtsStore || detail?.cts_pack)
+  const isLinkedToPrimarySchematic = Boolean(
+    paneMode === 'schematic'
+    && primarySchematicLink
+    && primarySchematicLink.paneMode === 'layout'
+    && primarySchematicLink.fpId
+    && selectedFpId === primarySchematicLink.fpId,
+  )
+  const hasPaneConnectivityPack = Boolean(
+    detail?.connectivity_pack
+    || (isLinkedToPrimarySchematic && primarySchematicLink?.hasConnectivityPack),
+  )
+  const hasPaneNetRoutePack = Boolean(
+    detail?.net_route_pack
+    || (isLinkedToPrimarySchematic && primarySchematicLink?.hasNetRoutePack),
+  )
 
   const effectiveTopBusTargetId = topBusTarget?.blockId ?? (selectedBlockId || initialSource.blockId || '')
   const effectiveTopBusTargetName = topBusTarget?.blockName ?? (selectedBlock?.name || initialSource.targetBlockName || '')
@@ -1436,6 +1479,7 @@ export function SecondarySplitPane({
         loading={isBusy}
         viewMode={paneMode}
         hasCtsPack={hasPaneCtsPack}
+        hasConnectivityPack={hasPaneConnectivityPack}
         topBusTargetLabel={effectiveTopBusTargetName || effectiveTopBusTargetDesign}
         onChangeViewMode={setPaneMode}
         onFocus={onFocus}
@@ -1472,6 +1516,24 @@ export function SecondarySplitPane({
           authRequest={authRequest}
           onSwitchToLayout={() => setPaneMode('layout')}
           onResolvedBusColors={onTopBusResolvedColors}
+        />
+      ) : paneMode === 'schematic' ? (
+        <FloorplanSchematicPaneView
+          ref={schematicHandleRef}
+          fpVersionId={selectedFpId || detail?.fp_version.id || ''}
+          authRequest={authRequest}
+          hasConnectivityPack={hasPaneConnectivityPack}
+          hasNetRoutePack={hasPaneNetRoutePack}
+          initialTarget={initialSource.initialSchematicTarget || ''}
+          initialDirection={initialSource.initialSchematicDirection || 'both'}
+          initialDepth={initialSource.initialSchematicDepth || 1}
+          linkedFloorplan={isLinkedToPrimarySchematic ? primarySchematicLink : null}
+          linkedLayoutLabel={isLinkedToPrimarySchematic && primarySchematicLink ? `창 ${primarySchematicLink.paneNumber} 도면 연동` : undefined}
+          onSwitchToLayout={() => setPaneMode('layout')}
+          onContextMenu={pos => {
+            onFocus()
+            onOpenContextMenu(pos, 'canvas')
+          }}
         />
       ) : paneMode === 'cts_tree' ? (
         error ? (

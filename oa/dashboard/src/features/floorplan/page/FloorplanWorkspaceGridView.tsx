@@ -13,6 +13,8 @@ import { ViewerPresetMenu } from '../ViewerPresetMenu'
 import { type ViewerPreset, type ViewerPresetApplyMode, type ViewerPresetKind, type ViewerPresetViewEntry } from '../viewerPresets'
 import { CtsAnalyzerDock, type CtsPanelTab, type CtsTreeGraphMode } from '../CtsAnalyzerDock'
 import { TopBusPaneView } from '../TopBusPaneView'
+import { FloorplanSchematicPaneView } from '../FloorplanSchematicPaneView'
+import type { PrimarySchematicLink, SchematicPhysicalOverlayState, SchematicTraceHandle } from '../schematicTraceApi'
 import { type DensityMapMode } from '../densityMap'
 import { resolveVersionStage, type DesignStep } from '../designSteps'
 import { type RebindReport } from '../checklistReuse'
@@ -239,6 +241,10 @@ export interface FloorplanWorkspaceGridViewProps {
   blockTargetOverrides: Record<string, number | null>
   handleSaveBlockTargetLvt: (targetProjId: string, targetBlkId: string, nextVal: number | null) => Promise<void>
   primaryCtsLink: PrimaryCtsLink | null
+  primarySchematicLink: PrimarySchematicLink | null
+  primarySchematicHandleRef: import("react").RefObject<SchematicTraceHandle | null>
+  schematicTraceOverlay: SchematicPhysicalOverlayState | null
+  handleOpenSchematicSplit: (sourcePaneId: string, axis?: SplitAxis, opts?: { target?: string; direction?: 'fanin' | 'fanout' | 'both'; depth?: number }) => void
   splitLayout: { leaves: import("../splitLayout").SplitLeafRect[]; dividers: import("../splitLayout").SplitDividerRect[]; }
   handleSplitRatioChange: (branchId: string, nextRatio: number) => void
   setSplitResizing: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -536,6 +542,10 @@ export function FloorplanWorkspaceGridView({
   blockTargetOverrides,
   handleSaveBlockTargetLvt,
   primaryCtsLink,
+  primarySchematicLink,
+  primarySchematicHandleRef,
+  schematicTraceOverlay,
+  handleOpenSchematicSplit,
   splitLayout,
   handleSplitRatioChange,
   setSplitResizing,
@@ -730,6 +740,7 @@ export function FloorplanWorkspaceGridView({
                     loading={isDbLoading}
                     viewMode={primaryPaneMode}
                     hasCtsPack={Boolean(ctsPackStore || detail?.cts_pack)}
+                    hasConnectivityPack={Boolean(detail?.connectivity_pack)}
                     topBusTargetLabel={blocks.find(b => (b.area_id || b.id) === selectedBlockId)?.name || detail?.fp_version.design_name || ''}
                     onChangeViewMode={setPrimaryPaneMode}
                     onFocus={() => focusPane(PRIMARY_PANE_ID)}
@@ -779,6 +790,20 @@ export function FloorplanWorkspaceGridView({
                     authRequest={auth.request}
                     onSwitchToLayout={() => setPrimaryPaneMode('layout')}
                     onResolvedBusColors={onTopBusResolvedColors}
+                  />
+                ) : isSplit && primaryPaneMode === 'schematic' ? (
+                  <FloorplanSchematicPaneView
+                    ref={primarySchematicHandleRef}
+                    fpVersionId={selectedFpId || detail?.fp_version.id || ''}
+                    authRequest={auth.request}
+                    hasConnectivityPack={Boolean(detail?.connectivity_pack)}
+                    hasNetRoutePack={Boolean(detail?.net_route_pack)}
+                    initialTarget={highlightedCell?.fullPath || selectedInst || ''}
+                    onSwitchToLayout={() => setPrimaryPaneMode('layout')}
+                    onContextMenu={pos => {
+                      focusPane(PRIMARY_PANE_ID)
+                      openPaneContextMenu(PRIMARY_PANE_ID, pos, 'canvas')
+                    }}
                   />
                 ) : isSplit && primaryPaneMode === 'cts_tree' ? (
                   ctsPackStore ? (
@@ -915,6 +940,8 @@ export function FloorplanWorkspaceGridView({
                     compareFpVersionId={compareFpId && compareFpId !== detail.fp_version.id ? compareFpId : null}
                     netRoutePackSummary={detail.net_route_pack ?? null}
                     connectivityPackSummary={detail.connectivity_pack ?? null}
+                    schematicTraceOverlay={schematicTraceOverlay?.fpId === detail.fp_version.id ? schematicTraceOverlay : null}
+                    onOpenSchematicSplit={target => handleOpenSchematicSplit(PRIMARY_PANE_ID, 'row', target ? { target } : undefined)}
                     compareHasNetRoutePack={Boolean(detail.compare_fp_version?.net_route_pack || detail.compare_fp_version?.has_net_route_pack)}
                     authRequest={auth.request}
                     ctsView={ctsView}
@@ -1123,6 +1150,7 @@ export function FloorplanWorkspaceGridView({
                       blockTargetOverrides={blockTargetOverrides}
                       onSaveBlockTargetLvt={handleSaveBlockTargetLvt}
                       primaryCtsLink={primaryCtsLink}
+                      primarySchematicLink={primarySchematicLink}
                       topBusTarget={initSrc.initialViewMode === 'top_bus' ? {
                         blockId: selectedBlockId,
                         blockName: blocks.find(b => (b.area_id || b.id) === selectedBlockId)?.name || initSrc.targetBlockName || '',

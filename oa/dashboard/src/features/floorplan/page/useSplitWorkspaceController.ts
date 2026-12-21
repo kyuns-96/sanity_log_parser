@@ -8,7 +8,9 @@ import { type DensityMapMode } from '../densityMap'
 import { resolveVersionStage, type DesignStep } from '../designSteps'
 import { type RoutingPackStore } from '../routingPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
-import { type ColorBy, type FloorplanVersionDetail, type FloorplanWorkspaceData } from '../floorplanApi'
+import { type ColorBy, type FloorplanVersionDetail, type FloorplanWorkspaceData, type MacroOverride, orientedSize } from '../floorplanApi'
+import { type ResolvedCellNameEntry } from '../cellNamePack'
+import { type FloorplanExternalSelectionSignal, type PrimarySchematicLink, type SchematicPhysicalOverlayState } from '../schematicTraceApi'
 import { type ViewerTabRecord } from './pageHelpers'
 
 export interface UseSplitWorkspaceControllerParams {
@@ -65,6 +67,15 @@ export interface UseSplitWorkspaceControllerParams {
   ctsHoveredSinkIdx: number | null
   setCtsHoveredSinkIdx: import("react").Dispatch<import("react").SetStateAction<number | null>>
   openCtsPanelSubTab: (target: "sinks" | "tree", opts?: { toggleToOverview?: boolean; }) => void
+  selectedInst: string
+  setSelectedInst: import("react").Dispatch<import("react").SetStateAction<string>>
+  setSelectedSet: import("react").Dispatch<import("react").SetStateAction<Set<string>>>
+  highlightedCell: ResolvedCellNameEntry | null
+  setHighlightedCell: import("react").Dispatch<import("react").SetStateAction<ResolvedCellNameEntry | null>>
+  overrides: Map<string, MacroOverride>
+  schematicSyncOriginRef: import("react").RefObject<{ name: string; ts: number } | null>
+  schematicExternalSelection: FloorplanExternalSelectionSignal | null
+  setSchematicTraceOverlay: import("react").Dispatch<import("react").SetStateAction<SchematicPhysicalOverlayState | null>>
 }
 
 export function useSplitWorkspaceController({
@@ -121,6 +132,15 @@ export function useSplitWorkspaceController({
   ctsHoveredSinkIdx,
   setCtsHoveredSinkIdx,
   openCtsPanelSubTab,
+  selectedInst,
+  setSelectedInst,
+  setSelectedSet,
+  highlightedCell,
+  setHighlightedCell,
+  overrides,
+  schematicSyncOriginRef,
+  schematicExternalSelection,
+  setSchematicTraceOverlay,
 }: UseSplitWorkspaceControllerParams) {
   const handleRegisterSecondaryController = useCallback((paneId: string, ctrl: SecondaryPaneController | null) => {
     if (ctrl) secondaryControllersRef.current.set(paneId, ctrl)
@@ -291,6 +311,60 @@ export function useSplitWorkspaceController({
     setSplitRoot(prev => splitLeaf(prev, sourcePaneId, newPaneId, axis))
     setFocusedPaneId(newPaneId)
   }, [projectId, selectedBlockId, selectedFpId, secondaryPaneConfigs, ctsPackStore])
+
+  const handleOpenSchematicSplit = useCallback((
+    sourcePaneId: string,
+    axis: SplitAxis = 'row',
+    opts?: { target?: string; direction?: 'fanin' | 'fanout' | 'both'; depth?: number },
+  ) => {
+    const curRoot = splitRootRef.current
+    const fallbackTarget = (opts?.target || highlightedCell?.fullPath || selectedInst || '').trim()
+    const fallbackSrc: PaneDbSource = {
+      projectId,
+      blockId: selectedBlockId,
+      fpId: selectedFpId,
+    }
+    const baseDb: PaneDbSource = sourcePaneId === PRIMARY_PANE_ID
+      ? fallbackSrc
+      : (secondaryControllersRef.current.get(sourcePaneId)?.getSource() || secondaryPaneConfigs[sourcePaneId] || fallbackSrc)
+
+    // Reuse an already-open schematic pane on the same fpId instead of duplicating panes
+    for (const [pid, ctrl] of secondaryControllersRef.current.entries()) {
+      if (ctrl.getViewMode() === 'schematic' && ctrl.getSource().fpId === baseDb.fpId) {
+        setFocusedPaneId(pid)
+        if (fallbackTarget || opts?.direction || opts?.depth) {
+          void ctrl.getSchematicHandle()?.applyCommand({
+            ...(fallbackTarget ? { target: fallbackTarget } : {}),
+            ...(opts?.direction ? { direction: opts.direction } : {}),
+            ...(opts?.depth ? { depth: opts.depth } : {}),
+          })
+        }
+        return
+      }
+    }
+
+    if (countPanes(curRoot) >= MAX_SPLIT_PANES) {
+      if (sourcePaneId === PRIMARY_PANE_ID) {
+        setPrimaryPaneMode('schematic')
+      } else {
+        secondaryControllersRef.current.get(sourcePaneId)?.setViewMode('schematic')
+      }
+      return
+    }
+    const newPaneId = allocateNextPaneId(curRoot)
+    setSecondaryPaneConfigs(prev => ({
+      ...prev,
+      [newPaneId]: {
+        ...baseDb,
+        initialViewMode: 'schematic',
+        initialSchematicTarget: fallbackTarget || undefined,
+        initialSchematicDirection: opts?.direction || 'both',
+        initialSchematicDepth: opts?.depth || 1,
+      },
+    }))
+    setSplitRoot(prev => splitLeaf(prev, sourcePaneId, newPaneId, axis))
+    setFocusedPaneId(newPaneId)
+  }, [projectId, selectedBlockId, selectedFpId, secondaryPaneConfigs, highlightedCell?.fullPath, selectedInst])
 
   const autoTopBusPaneIdRef = useRef<string | null>(null)
 
@@ -606,8 +680,180 @@ export function useSplitWorkspaceController({
     focusPane,
     openCtsPanelSubTab,
   ])
+  const primarySchematicLink = useMemo<PrimarySchematicLink | null>(() => {
+    if (!isSplit || !selectedFpId) return null
+    return {
+      fpId: selectedFpId,
+      paneNumber: primaryPaneNumber,
+      paneMode: primaryPaneMode,
+      hasConnectivityPack: Boolean(detail?.connectivity_pack),
+      hasNetRoutePack: Boolean(detail?.net_route_pack),
+      externalSelection: schematicExternalSelection,
+      onFocusPointInFloorplan: (xUm, yUm, minZoom = 2.8) => {
+        canvasHandleRef.current?.focusPoint(xUm, yUm, minZoom)
+      },
+      onUpdatePhysicalOverlay: overlay => {
+        setSchematicTraceOverlay(overlay)
+      },
+      onSelectNodeInFloorplan: (node, { autoZoom }) => {
+        schematicSyncOriginRef.current = { name: node.name, ts: Date.now() }
+        const h = canvasHandleRef.current
+        const sc = detail?.scene
+        const macroHit = sc?.macros.find(m => m.inst_name === node.name)
+        if (macroHit) {
+          h?.controlCellsSelection({ mode: 'clear' })
+          setSelectedInst(macroHit.inst_name)
+          setSelectedSet(new Set([macroHit.inst_name]))
+          if (autoZoom && h) {
+            const ov = overrides.get(macroHit.inst_name)
+            const llx = ov?.llx ?? macroHit.llx
+            const lly = ov?.lly ?? macroHit.lly
+            const ori = ov?.orient ?? macroHit.orient
+            const [ow, oh] = orientedSize(macroHit.width, macroHit.height, ori)
+            h.focusBbox([llx, lly, llx + ow, lly + oh], 0.45)
+          }
+          return
+        }
+
+        if (node.logic_kind === 'BUF_CHAIN' && node.collapsed_members?.length) {
+          setSelectedInst('')
+          setSelectedSet(new Set())
+          const entries: ResolvedCellNameEntry[] = []
+          for (const m of node.collapsed_members) {
+            if (typeof m.x_um === 'number' && typeof m.y_um === 'number') {
+              const slash = m.name.lastIndexOf('/')
+              entries.push({
+                fullPath: m.name,
+                parentPath: slash > 0 ? m.name.slice(0, slash) : '',
+                leafName: slash >= 0 ? m.name.slice(slash + 1) : m.name,
+                x: m.x_um,
+                y: m.y_um,
+                kind: 'std',
+              })
+            }
+          }
+          if (entries.length > 0) {
+            schematicSyncOriginRef.current = { name: entries[0].fullPath, ts: Date.now() }
+            h?.controlCellsSelection({ mode: 'replace', entries, focus: autoZoom })
+          }
+          return
+        }
+
+        if (node.logic_kind.startsWith('PORT_')) {
+          setSelectedInst('')
+          setSelectedSet(new Set())
+          h?.controlCellsSelection({ mode: 'clear' })
+          if (autoZoom && h) {
+            if (typeof node.x_um === 'number' && typeof node.y_um === 'number') {
+              h.focusPoint(node.x_um, node.y_um, 3.2)
+            } else {
+              const pinHit = sc?.pins?.find(p => p.name === node.name)
+              if (pinHit) h.focusPoint(pinHit.x, pinHit.y, 3.2)
+            }
+          }
+          return
+        }
+
+        if (typeof node.x_um === 'number' && typeof node.y_um === 'number') {
+          setSelectedInst('')
+          setSelectedSet(new Set())
+          const slash = node.name.lastIndexOf('/')
+          const entry: ResolvedCellNameEntry = {
+            fullPath: node.name,
+            parentPath: slash > 0 ? node.name.slice(0, slash) : '',
+            leafName: slash >= 0 ? node.name.slice(slash + 1) : node.name,
+            x: node.x_um,
+            y: node.y_um,
+            kind: node.logic_kind === 'FF' ? 'ff' : node.logic_kind === 'LATCH' ? 'lat' : 'std',
+          }
+          schematicSyncOriginRef.current = { name: entry.fullPath, ts: Date.now() }
+          h?.controlCellsSelection({ mode: 'replace', entries: [entry], focus: autoZoom })
+          setHighlightedCell(entry)
+        }
+      },
+      onSelectNetInFloorplan: (netName, _edge, cone, { autoZoom }) => {
+        schematicSyncOriginRef.current = { name: netName, ts: Date.now() }
+        const h = canvasHandleRef.current
+        if (detail?.net_route_pack && h) {
+          h.searchNetRoutes(netName, 'exact', true)
+          return
+        }
+        if (!cone || !h) return
+        const touchedIds = new Set<string>()
+        for (const e of cone.edges) {
+          if (e.net === netName) {
+            touchedIds.add(e.source)
+            touchedIds.add(e.target)
+          }
+        }
+        const pts: [number, number][] = []
+        const cellEntries: ResolvedCellNameEntry[] = []
+        const macroSet = new Set<string>()
+        const macroByName = new Map((detail?.scene?.macros || []).map(m => [m.inst_name, m]))
+        for (const nd of cone.nodes) {
+          if (!touchedIds.has(nd.id)) continue
+          if (macroByName.has(nd.name)) {
+            macroSet.add(nd.name)
+          } else if (!nd.logic_kind.startsWith('PORT_') && typeof nd.x_um === 'number' && typeof nd.y_um === 'number') {
+            const slash = nd.name.lastIndexOf('/')
+            cellEntries.push({
+              fullPath: nd.name,
+              parentPath: slash > 0 ? nd.name.slice(0, slash) : '',
+              leafName: slash >= 0 ? nd.name.slice(slash + 1) : nd.name,
+              x: nd.x_um,
+              y: nd.y_um,
+              kind: nd.logic_kind === 'FF' ? 'ff' : nd.logic_kind === 'LATCH' ? 'lat' : 'std',
+            })
+          }
+          if (typeof nd.x_um === 'number' && typeof nd.y_um === 'number') {
+            pts.push([nd.x_um, nd.y_um])
+          }
+        }
+        if (macroSet.size > 0) {
+          const first = [...macroSet][0]
+          schematicSyncOriginRef.current = { name: first, ts: Date.now() }
+          setSelectedInst(first)
+          setSelectedSet(macroSet)
+        }
+        if (cellEntries.length > 0) {
+          schematicSyncOriginRef.current = { name: cellEntries[0].fullPath, ts: Date.now() }
+          h.controlCellsSelection({ mode: 'replace', entries: cellEntries, focus: false })
+        }
+        if (autoZoom && pts.length > 0) {
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+          for (const [x, y] of pts) {
+            if (x < minX) minX = x
+            if (y < minY) minY = y
+            if (x > maxX) maxX = x
+            if (y > maxY) maxY = y
+          }
+          if (maxX - minX < 4 && maxY - minY < 4) {
+            h.focusPoint(minX, minY, 3.2)
+          } else {
+            h.focusBbox([minX, minY, maxX, maxY], 0.35)
+          }
+        }
+      },
+    }
+  }, [
+    isSplit,
+    selectedFpId,
+    primaryPaneNumber,
+    primaryPaneMode,
+    detail?.connectivity_pack,
+    detail?.net_route_pack,
+    detail?.scene,
+    schematicExternalSelection,
+    overrides,
+    setSelectedInst,
+    setSelectedSet,
+    setHighlightedCell,
+    setSchematicTraceOverlay,
+  ])
+
   return {
     handleOpenCtsTreeSplit,
+    handleOpenSchematicSplit,
     handleOpenTopBusSplit,
     handleCloseAutoTopBusSplit,
     handleTogglePaneViewMode,
@@ -627,6 +873,7 @@ export function useSplitWorkspaceController({
     handleRegisterSecondaryController,
     handleSecondaryInspectorBinding,
     primaryCtsLink,
+    primarySchematicLink,
     handleSplitRatioChange,
     handleFitPane,
   }

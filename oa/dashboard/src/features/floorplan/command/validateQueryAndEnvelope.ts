@@ -545,6 +545,29 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
       }
     }
 
+    case 'query.schematic_cone': {
+      const target = asNonEmptyString(raw.target, 500)
+      const direction = raw.direction === 'both' || raw.direction === 'fanin' || raw.direction === 'fanout' ? raw.direction : undefined
+      const depth = asFiniteNumber(raw.depth)
+      const collapseBuffers = asBoolean(raw.collapseBuffers ?? raw.collapse_buffers)
+      const stopAtSeq = asBoolean(raw.stopAtSeq ?? raw.stop_at_seq)
+      const limit = asFiniteNumber(raw.limit)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(target ? { target } : {}),
+          ...(direction ? { direction } : {}),
+          ...(depth !== undefined ? { depth: Math.max(1, Math.min(12, Math.round(depth))) } : {}),
+          ...(collapseBuffers !== undefined ? { collapseBuffers } : {}),
+          ...(stopAtSeq !== undefined ? { stopAtSeq } : {}),
+          ...(limit !== undefined ? { limit: Math.max(1, Math.min(140, Math.round(limit))) } : {}),
+          ...(pane !== undefined ? { pane } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'query.route_matched_pins': {
       const VALID_DIR = new Set(['INPUT', 'OUTPUT', 'INOUT', 'FEEDTHRU'])
       const direction = typeof raw.direction === 'string' && VALID_DIR.has(raw.direction.toUpperCase())
@@ -800,6 +823,8 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'routes.search': return `넷 배선 검색 '${action.query}'`
     case 'routes.focus_pin': return `매칭 핀 포커스${action.pinName ? ` '${action.pinName}'` : ''}`
     case 'flyline.set_state': return action.enabled === false ? 'Data Flyline 끄기' : `Data Flyline${action.mode ? ` (${action.mode})` : ''}${action.direction && action.direction !== 'both' ? ` · ${action.direction}` : ''}`
+    case 'schematic.open_split': return action.target ? `Schematic Trace 분할 열기 (${action.target})` : 'Schematic Trace 분할 창 열기'
+    case 'schematic.trace': return action.clear ? 'Schematic Trace 초기화' : action.target ? `Schematic 추적 (${action.target})` : action.selectNet ? `Schematic 넷 선택 (${action.selectNet})` : action.selectNode ? `Schematic 노드 선택 (${action.selectNode})` : 'Schematic Trace 조작'
     case 'cells.set_filter': return `셀 종류 필터 (${action.kind})`
     case 'cells.select': {
       if (action.mode === 'clear') return '셀·모듈 선택 해제'
@@ -870,7 +895,7 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'split.unsplit_all': return '분할 해제'
     case 'split.swap': return '창 위치 바꾸기'
     case 'split.set_camera_sync': return action.enabled ? '카메라 동기화 ON' : '카메라 동기화 OFF'
-    case 'split.set_pane_view': return action.viewMode === 'cts_tree' ? '창 CTS Tree 전환' : action.viewMode === 'top_bus' ? '창 TOP Bus 뷰 전환' : '창 도면 보기 전환'
+    case 'split.set_pane_view': return action.viewMode === 'cts_tree' ? '창 CTS Tree 전환' : action.viewMode === 'schematic' ? '창 Schematic Trace 전환' : action.viewMode === 'top_bus' ? '창 TOP Bus 뷰 전환' : '창 도면 보기 전환'
     case 'split.set_ratio': return `분할 비율 ${Math.round(action.ratio * 100)}%`
     case 'scope.switch_step': return `Step ${(action.step || action.fpId || '').toUpperCase()}`
     case 'scope.set_compare': return action.step || action.fpId ? `비교 대상 ${(action.step || action.fpId || '').toUpperCase()}` : '비교 해제'

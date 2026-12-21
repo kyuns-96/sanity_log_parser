@@ -98,6 +98,14 @@
       "tier": 0,
       "hint": "Data Flyline 설정"
     },
+    "schematic.open_split": {
+      "tier": 0,
+      "hint": "Schematic Trace 분할 열기"
+    },
+    "schematic.trace": {
+      "tier": 0,
+      "hint": "Schematic Trace 추적·제어"
+    },
     "cells.set_filter": {
       "tier": 0,
       "hint": "셀 종류 필터"
@@ -564,6 +572,9 @@
     },
     "query.flylines": {
       "hint": "Data Flyline 연결 조회"
+    },
+    "query.schematic_cone": {
+      "hint": "Schematic 연결 콘 조회"
     },
     "query.pt_paths": {
       "hint": "PT 타이밍 경로 조회"

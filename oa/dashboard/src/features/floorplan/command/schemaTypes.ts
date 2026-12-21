@@ -125,6 +125,32 @@ export type FloorplanAction =
       clear?: boolean
       pane?: PaneTarget
     }
+  | {
+      type: 'schematic.open_split'
+      target?: string
+      direction?: 'both' | 'fanin' | 'fanout'
+      depth?: number
+      axis?: SplitAxis
+      pane?: PaneTarget
+    }
+  | {
+      type: 'schematic.trace'
+      target?: string
+      direction?: 'both' | 'fanin' | 'fanout'
+      depth?: number
+      expandNodeId?: string
+      expandDirection?: 'both' | 'fanin' | 'fanout'
+      pinFilter?: string
+      collapseBuffers?: boolean
+      stopAtSeq?: boolean
+      followSelection?: boolean
+      autoZoom?: boolean
+      showPhysicalOverlay?: boolean
+      selectNode?: string
+      selectNet?: string
+      clear?: boolean
+      pane?: PaneTarget
+    }
   | { type: 'cells.set_filter'; kind: CellKindFilter; pane?: PaneTarget }
   | {
       type: 'cells.select'
@@ -268,7 +294,7 @@ export type FloorplanAction =
   | { type: 'split.unsplit_all' }
   | { type: 'split.swap' }
   | { type: 'split.set_camera_sync'; enabled: boolean }
-  | { type: 'split.set_pane_view'; viewMode: 'layout' | 'cts_tree' | 'top_bus'; pane?: PaneTarget }
+  | { type: 'split.set_pane_view'; viewMode: 'layout' | 'cts_tree' | 'schematic' | 'top_bus'; pane?: PaneTarget }
   | { type: 'split.set_ratio'; branchId?: string; ratio: number }
   | { type: 'scope.switch_step'; step?: string; fpId?: string; pane?: PaneTarget }
   | { type: 'scope.set_compare'; step?: string | null; fpId?: string | null }
@@ -751,6 +777,16 @@ export type FloorplanQuery =
       maxDepth?: number
       bundleByModule?: boolean
       minDistanceUm?: number
+      limit?: number
+      pane?: PaneTarget
+    }
+  | {
+      type: 'query.schematic_cone'
+      target?: string
+      direction?: 'both' | 'fanin' | 'fanout'
+      depth?: number
+      collapseBuffers?: boolean
+      stopAtSeq?: boolean
       limit?: number
       pane?: PaneTarget
     }

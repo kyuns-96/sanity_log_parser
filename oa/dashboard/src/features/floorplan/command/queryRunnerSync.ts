@@ -1440,6 +1440,15 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       }
     }
 
+    case 'query.schematic_cone': {
+      return {
+        queryType: query.type,
+        title: 'Schematic 연결 콘 조회',
+        summary: '비동기 Schematic 콘 조회(runFloorplanQueryAsync)로 실행하세요.',
+        rows: [],
+      }
+    }
+
     case 'query.route_matched_pins': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       const items = pane?.canvasHandle?.getMatchedNetPins() || []

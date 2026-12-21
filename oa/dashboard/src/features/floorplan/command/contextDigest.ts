@@ -261,6 +261,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         fanin_count: auxState?.flylineFaninCount ?? 0,
         fanout_count: auxState?.flylineFanoutCount ?? 0,
       },
+      schematic_trace: host.getSchematicStateSummary?.() ?? null,
       cell_kind_filter: focusedPane?.cellKindFilter ?? 'all',
       cell_select_mode: auxState?.cellSelectMode ?? false,
       selected_cells_count: auxState?.selectedCellsCount ?? 0,

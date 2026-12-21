@@ -1,6 +1,6 @@
 import { memo, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu, Popover } from 'radix-ui'
-import { BoxSelect, Camera, Check, ChevronDown, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
+import { BoxSelect, Camera, Check, ChevronDown, CircuitBoard, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
 import { type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type CtsClockLongestPath } from './ctsLongestPath'
@@ -132,6 +132,7 @@ export interface FloorplanCanvasHeaderProps {
   connectivityPackSummary: ConnectivityPackSummary | null
   flylineEnabled: boolean
   setFlylineEnabled: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  onOpenSchematicSplit?: (target?: string) => void
   pinPackStore: PinPackStore | null
   showPhysicalPins: boolean
   setShowPhysicalPins: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -245,6 +246,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
   connectivityPackSummary,
   flylineEnabled,
   setFlylineEnabled,
+  onOpenSchematicSplit,
   pinPackStore,
   showPhysicalPins,
   setShowPhysicalPins,
@@ -803,6 +805,20 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                         swatch={<Waypoints size={14} aria-hidden="true" className="fp-analysis-ico" />}
                         label="Data Flyline"
                         meta={compactCount(connectivityPackSummary.net_count)}
+                      />
+                    )}
+                    {connectivityPackSummary && onOpenSchematicSplit && (
+                      <DisplayMenuOption
+                        kind="checkbox"
+                        checked={false}
+                        onClick={() => {
+                          setDisplayMenuOpen(false)
+                          onOpenSchematicSplit()
+                        }}
+                        title="우측 분할에 Verdi 스타일 Structural Schematic Trace를 열고 셀·넷 클릭을 도면과 양방향 연동합니다"
+                        swatch={<CircuitBoard size={14} aria-hidden="true" className="fp-analysis-ico" />}
+                        label="Schematic Trace (분할)"
+                        meta="Split"
                       />
                     )}
                     {pinPackStore && (
