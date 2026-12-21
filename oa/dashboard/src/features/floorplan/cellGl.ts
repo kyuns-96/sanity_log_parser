@@ -186,25 +186,41 @@ const COV_ACCUM_FS = `#version 300 es
 precision highp float;
 uniform sampler2D u_covTex;
 uniform vec4 u_uvRect;
+uniform vec2 u_covTexSize;
+uniform int u_covNearest;
 uniform vec2 u_covTexelStep;
 uniform int u_covMaxFootprint;
 in vec2 v_uv;
 out vec4 o_cov;
 void main() {
-  float v = texture(u_covTex, v_uv).r;
-  if (u_covMaxFootprint > 0) {
+  if (u_covNearest != 0) {
     vec2 uvLo = min(u_uvRect.xy, u_uvRect.zw);
     vec2 uvHi = max(u_uvRect.xy, u_uvRect.zw);
-    int r = u_covMaxFootprint;
-    for (int dy = -2; dy <= 2; dy++) {
-      if (dy < -r || dy > r) continue;
-      for (int dx = -2; dx <= 2; dx++) {
-        if (dx < -r || dx > r || (dx == 0 && dy == 0)) continue;
-        vec2 su = clamp(v_uv + vec2(float(dx), float(dy)) * u_covTexelStep, uvLo, uvHi);
-        v = max(v, texture(u_covTex, su).r);
+    vec2 clampedUv = clamp(v_uv, uvLo, uvHi);
+    ivec2 tMax = max(ivec2(0), ivec2(u_covTexSize) - ivec2(1));
+    ivec2 tc = clamp(ivec2(floor(clampedUv * u_covTexSize)), ivec2(0), tMax);
+    float v = texelFetch(u_covTex, tc, 0).r;
+    if (u_covMaxFootprint > 0) {
+      int r = u_covMaxFootprint;
+      ivec2 loIdx = clamp(ivec2(floor(uvLo * u_covTexSize)), ivec2(0), tMax);
+      ivec2 hiIdx = clamp(ivec2(floor(uvHi * u_covTexSize)), ivec2(0), tMax);
+      vec2 halfSpan = u_covTexelStep * u_covTexSize * float(r);
+      ivec2 dMin = clamp(ivec2(floor(clampedUv * u_covTexSize - halfSpan)), loIdx, hiIdx);
+      ivec2 dMax = clamp(ivec2(floor(clampedUv * u_covTexSize + halfSpan)), loIdx, hiIdx);
+      for (int dy = -2; dy <= 2; dy++) {
+        int ty = tc.y + dy;
+        if (dy < -r || dy > r || ty < dMin.y || ty > dMax.y) continue;
+        for (int dx = -2; dx <= 2; dx++) {
+          int tx = tc.x + dx;
+          if (dx < -r || dx > r || (dx == 0 && dy == 0) || tx < dMin.x || tx > dMax.x) continue;
+          v = max(v, texelFetch(u_covTex, ivec2(tx, ty), 0).r);
+        }
       }
     }
+    o_cov = vec4(v, 0.0, 0.0, 1.0);
+    return;
   }
+  float v = texture(u_covTex, v_uv).r;
   o_cov = vec4(v, 0.0, 0.0, 1.0);
 }
 `
@@ -314,26 +330,27 @@ void main() {
     o_color = vec4(col * alpha, alpha);
     return;
   }
-  // High-contrast vivid highlight / selection mode (matches cellPaintOverlay.ts visual punch
-  // on small/moderate modules while staying razor-sharp without bloating on huge dense chips)
+  // High-contrast vivid highlight / selection mode (matches cellPaintOverlay.ts crisp solid punch
+  // on both small/moderate modules and 1M+ cell chips without watercolor bleed or bloating)
   if (u_vividHighlight > 0) {
     int stepPx = max(1, u_dilatePx);
-    float denseMix = clamp((0.86 - u_vividFloor) / 0.32, 0.0, 1.0);
+    float denseMix = clamp((0.86 - u_vividFloor) / 0.12, 0.0, 1.0);
     if (raw > 0.0004) {
-      float gamma = mix(0.25, 0.34, denseMix);
+      float gamma = mix(0.25, 0.30, denseMix);
       float coreVis = clamp(u_vividFloor + (0.96 - u_vividFloor) * pow(raw, gamma), u_vividFloor, 0.96);
       float fillAlpha = clamp(u_opacity * coreVis, 0.0, 0.96);
-      float nL = texelFetch(u_rawTex, clamp(p + ivec2(-stepPx, 0), ivec2(0), u_maxCoord), 0).r;
-      float nR = texelFetch(u_rawTex, clamp(p + ivec2(stepPx, 0), ivec2(0), u_maxCoord), 0).r;
-      float nD = texelFetch(u_rawTex, clamp(p + ivec2(0, -stepPx), ivec2(0), u_maxCoord), 0).r;
-      float nU = texelFetch(u_rawTex, clamp(p + ivec2(0, stepPx), ivec2(0), u_maxCoord), 0).r;
-      float minCard = min(min(nL, nR), min(nD, nU));
       vec3 col = u_color;
       float alpha = fillAlpha;
-      float rimEdgeGate = mix(0.0004, 0.08, denseMix);
-      if (minCard <= 0.0004 && raw >= rimEdgeGate && u_rimAlpha > 0.001 && u_vividHighlight == 1) {
-        col = mix(u_color, u_rimColor, mix(0.28, 0.16, denseMix));
-        alpha = max(fillAlpha, min(0.96, u_rimAlpha * mix(1.0, 0.85, denseMix)));
+      if (u_rimAlpha > 0.001 && u_vividHighlight == 1 && denseMix < 0.55) {
+        float nL = texelFetch(u_rawTex, clamp(p + ivec2(-stepPx, 0), ivec2(0), u_maxCoord), 0).r;
+        float nR = texelFetch(u_rawTex, clamp(p + ivec2(stepPx, 0), ivec2(0), u_maxCoord), 0).r;
+        float nD = texelFetch(u_rawTex, clamp(p + ivec2(0, -stepPx), ivec2(0), u_maxCoord), 0).r;
+        float nU = texelFetch(u_rawTex, clamp(p + ivec2(0, stepPx), ivec2(0), u_maxCoord), 0).r;
+        float minCard = min(min(nL, nR), min(nD, nU));
+        if (minCard <= 0.0004) {
+          col = mix(u_color, u_rimColor, mix(0.28, 0.12, denseMix));
+          alpha = max(fillAlpha, min(0.96, u_rimAlpha));
+        }
       }
       o_color = vec4(col * alpha, alpha);
       return;
@@ -1377,6 +1394,8 @@ export class CellPlacementRenderer {
       uvRect: gl.getUniformLocation(this.progCovAccum, 'u_uvRect'),
       vb: gl.getUniformLocation(this.progCovAccum, 'u_vb'),
       covTex: gl.getUniformLocation(this.progCovAccum, 'u_covTex'),
+      covTexSize: gl.getUniformLocation(this.progCovAccum, 'u_covTexSize'),
+      covNearest: gl.getUniformLocation(this.progCovAccum, 'u_covNearest'),
       covTexelStep: gl.getUniformLocation(this.progCovAccum, 'u_covTexelStep'),
       covMaxFootprint: gl.getUniformLocation(this.progCovAccum, 'u_covMaxFootprint'),
     }
@@ -2503,8 +2522,8 @@ export class CellPlacementRenderer {
     const hasCellKinds = store.hasCellKinds
     const isKindFiltered = hasCellKinds && (kindMask & 7) !== 7
     const isDeepZoom = avgCellHeightCssPx >= 1.5 || l0TexelCssPx >= 10.0
-    let remFrameCells = isKindFiltered ? 900_000 : (isDeepZoom ? 800_000 : 450_000)
-    let remFrameChunks = isKindFiltered ? 5_000 : (isDeepZoom ? 6_000 : 3_000)
+    let remFrameCells = isKindFiltered ? 2_200_000 : (isDeepZoom ? 2_400_000 : 1_800_000)
+    let remFrameChunks = isKindFiltered ? 20_000 : (isDeepZoom ? 24_000 : 16_000)
 
     type LayerBatchPlan = {
       useCellChunks: boolean
@@ -2518,13 +2537,13 @@ export class CellPlacementRenderer {
       const isBgOutline = spec.isOutline && !spec.userOutline
       const allowChunksForLayer = isBgOutline
         ? (isKindFiltered || (wantCells && (avgCellHeightCssPx >= 0.8 || l0TexelCssPx >= 2.2)))
-        : (isKindFiltered || (wantCells && (avgCellHeightCssPx >= 0.6 || l0TexelCssPx >= 1.8)))
+        : (isKindFiltered || (wantCells && (avgCellHeightCssPx >= 0.5 || l0TexelCssPx >= 1.8)))
       const layerMaxCells = isBgOutline
         ? (isKindFiltered ? 500_000 : (isDeepZoom ? 400_000 : 180_000))
-        : (isKindFiltered ? 600_000 : (isDeepZoom ? 500_000 : 280_000))
+        : (isKindFiltered ? 1_800_000 : (isDeepZoom ? 2_000_000 : 1_600_000))
       const layerMaxChunks = isBgOutline
         ? (isKindFiltered ? 3_500 : (isDeepZoom ? 4_000 : 1_800))
-        : (isKindFiltered ? 3_500 : (isDeepZoom ? 4_500 : 1_800))
+        : (isKindFiltered ? 16_000 : (isDeepZoom ? 20_000 : 14_000))
       let batch: GpuCellBatch | null = null
       let vpHasMissing = false
       let useCellChunks = false
@@ -2689,16 +2708,15 @@ export class CellPlacementRenderer {
           const baseMinPx = spec.selected
             ? Math.max(2.4, 2.7 * dpr)
             : Math.max(2.0, 2.3 * dpr)
-          const denseMinPx = Math.max(1.0, (spec.selected ? 1.15 : 1.0) * dpr)
+          const denseMinPx = Math.max(1.0, 1.0 * dpr)
           const vividMinDrawPx = baseMinPx + (denseMinPx - baseMinPx) * denseT
-          const vividSolidMix = 1.0 - 0.80 * denseT
           gl.uniform1f(
             this.uCellAccum.minDrawPx,
             isVividPass ? vividMinDrawPx : 1.0,
           )
           gl.uniform1f(
             this.uCellAccum.solidMix,
-            isVividPass && !spec.userOutline ? vividSolidMix : 0.0,
+            isVividPass && !spec.userOutline ? 1.0 : 0.0,
           )
           gl.bindVertexArray(batch.vao)
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count)
@@ -2714,6 +2732,7 @@ export class CellPlacementRenderer {
           gl.useProgram(this.progCovAccum)
           gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
           gl.uniform1i(this.uCovAccum.covTex, 0)
+          gl.uniform1i(this.uCovAccum.covNearest, isVividPass ? 1 : 0)
           gl.uniform1i(this.uCovAccum.covMaxFootprint, covMaxFootprint)
           gl.bindVertexArray(this.emptyVao)
           gl.activeTexture(gl.TEXTURE0)
@@ -2743,6 +2762,7 @@ export class CellPlacementRenderer {
             const v1 = (iy1 - ry0) / rhUm
             const tex = this.getOrUploadCoverage(gl, cov)
             gl.bindTexture(gl.TEXTURE_2D, tex)
+            gl.uniform2f(this.uCovAccum.covTexSize, cov.bw, cov.bh)
             gl.uniform2f(this.uCovAccum.covTexelStep, covStepTexels / Math.max(1, cov.bw), covStepTexels / Math.max(1, cov.bh))
             gl.uniform4f(this.uCovAccum.rectUm, ix0, iy0, ix1, iy1)
             gl.uniform4f(this.uCovAccum.uvRect, u0, v0, u1, v1)
@@ -2758,6 +2778,7 @@ export class CellPlacementRenderer {
         gl.uniform4f(this.uCovAccum.vb, vbX, vbY, vbW, vbH)
         gl.uniform4f(this.uCovAccum.uvRect, 0, 0, 1, 1)
         gl.uniform1i(this.uCovAccum.covTex, 0)
+        gl.uniform1i(this.uCovAccum.covNearest, isVividPass ? 1 : 0)
         gl.uniform1i(this.uCovAccum.covMaxFootprint, covMaxFootprint)
         gl.bindVertexArray(this.emptyVao)
         gl.activeTexture(gl.TEXTURE0)
@@ -2771,6 +2792,7 @@ export class CellPlacementRenderer {
             if (!(rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1)) {
               const tex = this.getOrUploadCoverage(gl, cov)
               gl.bindTexture(gl.TEXTURE_2D, tex)
+              gl.uniform2f(this.uCovAccum.covTexSize, cov.bw, cov.bh)
               gl.uniform2f(this.uCovAccum.covTexelStep, covStepTexels / Math.max(1, cov.bw), covStepTexels / Math.max(1, cov.bh))
               gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
               gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
@@ -2786,6 +2808,7 @@ export class CellPlacementRenderer {
             const ry1 = dieY0Um + ((comp.by + comp.bh) / rh) * dieHUm
             if (!(rx1 < vx0 || rx0 > vx1 || ry1 < vy0 || ry0 > vy1)) {
               gl.bindTexture(gl.TEXTURE_2D, comp.tex)
+              gl.uniform2f(this.uCovAccum.covTexSize, comp.bw, comp.bh)
               gl.uniform2f(this.uCovAccum.covTexelStep, covStepTexels / Math.max(1, comp.bw), covStepTexels / Math.max(1, comp.bh))
               gl.uniform4f(this.uCovAccum.rectUm, rx0, ry0, rx1, ry1)
               gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
@@ -2825,14 +2848,16 @@ export class CellPlacementRenderer {
         gl.enable(gl.BLEND)
       }
 
-      // Pass 2: Composite crisp high-contrast highlight or subtle background onto screen framebuffer
+      // Pass 2: Composite crisp solid high-contrast highlight (zero watercolor bleed or halo)
       const vividMode = isVividPass ? (spec.selected ? 2 : 1) : 0
-      const vividFloor = 0.86 - 0.32 * denseT
+      const vividFloor = 0.86 - 0.08 * denseT
       const dilatePx = vividMode === 0
         ? 0
-        : (spec.selected
-            ? (denseT >= 0.55 ? 1 : Math.max(1, Math.min(2, Math.round(1.0 * dpr))))
-            : (!useCellChunks && denseT < 0.45 ? Math.max(1, Math.min(2, Math.round((1.0 - 0.4 * denseT) * dpr))) : 0))
+        : (denseT >= 0.45
+            ? 0
+            : (spec.selected
+                ? Math.max(1, Math.min(2, Math.round(1.0 * dpr)))
+                : (!useCellChunks ? Math.max(1, Math.min(2, Math.round((1.0 - 0.4 * denseT) * dpr))) : 0)))
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.viewport(0, 0, fbW, fbH)
@@ -3093,8 +3118,8 @@ export class CellPlacementRenderer {
       const octx = off.getContext('2d')
       if (!octx) return null
       const img = octx.createImageData(cov.bw, cov.bh)
-      const floor2d = 0.84 - 0.30 * denseT2d
-      const gamma2d = 0.25 + 0.10 * denseT2d
+      const floor2d = 0.84 - 0.08 * denseT2d
+      const gamma2d = 0.25 + 0.05 * denseT2d
       for (let py = 0; py < cov.bh; py++) {
         // Flip row vertically (cov row 0 = bottom CAD y -> canvas row bh - 1)
         const dstRow = (cov.bh - 1 - py) * cov.bw
