@@ -2452,6 +2452,16 @@ class QueryNetRoutesInput(BaseModel):
     max_nets: int = Field(default=200, ge=1, le=2000)
     max_segments: int = Field(default=50_000, ge=1, le=200_000)
 
+    @model_validator(mode="after")
+    def _validate_bbox(self) -> "QueryNetRoutesInput":
+        if self.bbox_um is not None:
+            x0, y0, x1, y1 = self.bbox_um
+            if not all(isfinite(v) for v in (x0, y0, x1, y1)):
+                raise ValueError("bbox_um coordinates must be finite.")
+            if x0 > x1 or y0 > y1:
+                self.bbox_um = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        return self
+
 
 class QueryNetRoutesBinaryInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -2463,6 +2473,16 @@ class QueryNetRoutesBinaryInput(BaseModel):
     include_net_names: bool | None = None
     max_nets: int = Field(default=15_000, ge=1, le=50_000)
     max_segments: int = Field(default=200_000, ge=1, le=500_000)
+
+    @model_validator(mode="after")
+    def _validate_bbox(self) -> "QueryNetRoutesBinaryInput":
+        if self.bbox_um is not None:
+            x0, y0, x1, y1 = self.bbox_um
+            if not all(isfinite(v) for v in (x0, y0, x1, y1)):
+                raise ValueError("bbox_um coordinates must be finite.")
+            if x0 > x1 or y0 > y1:
+                self.bbox_um = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        return self
 
 
 class QueryNetRouteInfoInput(BaseModel):
@@ -3200,6 +3220,7 @@ def query_version_net_routes(
                     skip_bitset=chain.effective_tombs[layer_k],
                     skip_bit_offset=bit_off,
                 )
+                lremap_k = chain.layer_remap[layer_k] if layer_k < len(chain.layer_remap) else None
                 for nr in decoded:
                     if seg_total + len(nr.segments) > body.max_segments and nets_out:
                         truncated = True
@@ -3212,7 +3233,7 @@ def query_version_net_routes(
                         "segments": [
                             {
                                 "layer": s.layer,
-                                "layer_idx": s.layer_idx,
+                                "layer_idx": lremap_k[s.layer_idx] if (lremap_k is not None and 0 <= s.layer_idx < len(lremap_k)) else s.layer_idx,
                                 "x0": s.x0_um,
                                 "y0": s.y0_um,
                                 "x1": s.x1_um,
@@ -3262,7 +3283,14 @@ def _seg_point_distance_um(seg: Any, px: float, py: float) -> float:
     return hypot(seg.x0_um + t * dx - px, seg.y0_um + t * dy - py)
 
 
-def _net_route_info_summary(name: str, ndr_name: str | None, segments: list[Any], vias: list[Any]) -> dict[str, Any]:
+def _net_route_info_summary(
+    name: str,
+    ndr_name: str | None,
+    segments: list[Any],
+    vias: list[Any],
+    *,
+    unified_layer_by_name: dict[str, int] | None = None,
+) -> dict[str, Any]:
     """Whole-net wire statistics (per-layer length / widths, vias, bbox) for the hover inspector and AI query."""
     by_layer: dict[str, dict[str, Any]] = {}
     total = 0.0
@@ -3273,7 +3301,8 @@ def _net_route_info_summary(name: str, ndr_name: str | None, segments: list[Any]
         total += ln
         ent = by_layer.get(sg.layer)
         if ent is None:
-            ent = {"layer": sg.layer, "layer_idx": sg.layer_idx, "length_um": 0.0, "segment_count": 0, "widths_um": set()}
+            uni_idx = unified_layer_by_name.get(sg.layer, sg.layer_idx) if unified_layer_by_name else sg.layer_idx
+            ent = {"layer": sg.layer, "layer_idx": uni_idx, "length_um": 0.0, "segment_count": 0, "widths_um": set()}
             by_layer[sg.layer] = ent
         ent["length_um"] += ln
         ent["segment_count"] += 1
@@ -3493,7 +3522,8 @@ def query_version_net_route_info(
                     if found_any:
                         break
                 if found_any:
-                    net_out = _net_route_info_summary(net_name, ndr_name, segs, vias)
+                    uni_lmap = {nm: idx for idx, nm in enumerate(chain.unified_metal_layers)}
+                    net_out = _net_route_info_summary(net_name, ndr_name, segs, vias, unified_layer_by_name=uni_lmap)
         chunks_read = len(entry_cache)
 
     return {
@@ -3697,6 +3727,60 @@ def _query_version_net_routes_binary_impl(
             for b_start in range(0, len(cand_entries), _NET_ROUTE_QUERY_CHUNK_BATCH)
         )
         for batch in batch_iter:
+            rem_nets = body.max_nets - net_total
+            rem_segs = body.max_segments - seg_total
+            if rem_nets <= 0 or rem_segs <= 0:
+                if is_pure_viewport:
+                    truncated = True
+                    break
+                # Targeted query hit exact cap on previous batch: probe only without inflating counts if empty
+                entries_map, batch_hits = _load_net_route_chunk_entries(
+                    conn,
+                    schema,
+                    project_id=chain.native_pid,
+                    block_id=chain.native_bid,
+                    sha256_hexes=[c.sha256 for _, c, _, _ in batch],
+                )
+                cache_hits += batch_hits
+                if use_rs_batch and layer_metas_rs is not None:
+                    probe_tasks = []
+                    for layer_k, cref, bit_off, lfilt_k in batch:
+                        cent = entries_map.get(cref.sha256)
+                        if cent is None:
+                            continue
+                        cb, is_fr = prepare_rust_chunk_payload(cent[0], cent[1])
+                        probe_tasks.append(
+                            (
+                                layer_k,
+                                cb,
+                                is_fr,
+                                sorted(lfilt_k) if lfilt_k is not None else None,
+                                chain.effective_tombs[layer_k],
+                                bit_off,
+                            )
+                        )
+                    if probe_tasks:
+                        p_out = rs_mod.decode_net_route_chunks_batch_rs(
+                            layer_metas_rs,
+                            probe_tasks,
+                            target_set,
+                            prefix_clean if target_set is None else None,
+                            body.bbox_um,
+                            False,
+                            1,
+                            1,
+                            0,
+                            None,
+                            False,
+                            0,
+                            0,
+                        )
+                        if int(p_out["net_count"]) > 0 or int(p_out["segment_count"]) > 0 or bool(p_out["truncated"]):
+                            truncated = True
+                            break
+                    continue
+                truncated = True
+                break
             entries_map, batch_hits = _load_net_route_chunk_entries(
                 conn,
                 schema,
@@ -3707,11 +3791,6 @@ def _query_version_net_routes_binary_impl(
             chunks_read += len(entries_map)
             cache_hits += batch_hits
             if use_rs_batch and layer_metas_rs is not None:
-                rem_nets = body.max_nets - net_total
-                rem_segs = body.max_segments - seg_total
-                if rem_nets <= 0 or rem_segs <= 0:
-                    truncated = True
-                    break
                 rem_vias = max(0, viewport_via_cap - via_total) if viewport_via_cap > 0 else 0
                 want_vias_batch = bool(body.include_vias) and (viewport_via_cap == 0 or rem_vias > 0)
                 tasks = []

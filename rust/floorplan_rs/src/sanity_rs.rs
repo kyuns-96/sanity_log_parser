@@ -1086,6 +1086,10 @@ pub fn derive_sanity_record_ids_range_rs(
     if count == 0 {
         return Ok(Vec::new());
     }
+    i64::try_from(count - 1)
+        .ok()
+        .and_then(|delta| start_idx.checked_add(delta))
+        .ok_or_else(|| PyValueError::new_err("record_id range overflows i64"))?;
     let base = build_record_id_prefix_hasher(exec_id, unit_key, fid);
     let threads = if num_threads == 0 {
         std::thread::available_parallelism()
@@ -1136,6 +1140,9 @@ pub fn cdc_split_and_pack_raw_rs(
 ) -> PyResult<(Vec<(String, usize, bool, Option<String>, Py<PyBytes>)>, usize, usize)> {
     if chunk_bytes == 0 {
         return Err(PyValueError::new_err("chunk_bytes must be > 0"));
+    }
+    if min_chunk > chunk_bytes {
+        return Err(PyValueError::new_err("min_chunk must be <= chunk_bytes"));
     }
     let threads = if num_threads == 0 {
         std::thread::available_parallelism()
@@ -1269,16 +1276,15 @@ fn find_best_anchor_window_owned(
         return None;
     }
 
-    let is_ascii = text.is_ascii();
-    let owned_lower: String = if is_ascii {
+    if text.is_ascii() {
         text.make_ascii_lowercase();
-        text
+        let low_bytes = text.as_bytes();
+        find_best_anchor_window_on_lowered(true, &text, low_bytes, finders, context_lines)
     } else {
-        text.to_lowercase()
-    };
-    let low_bytes: &[u8] = owned_lower.as_bytes();
-
-    find_best_anchor_window_on_lowered(is_ascii, &owned_lower, low_bytes, finders, context_lines)
+        let owned_lower = text.to_lowercase();
+        let low_bytes = owned_lower.as_bytes();
+        find_best_anchor_window_on_lowered(false, &text, low_bytes, finders, context_lines)
+    }
 }
 
 fn find_best_anchor_window_compiled(
@@ -1296,12 +1302,12 @@ fn find_best_anchor_window_compiled(
         text.to_lowercase()
     };
     let low_bytes = owned_lower.as_bytes();
-    find_best_anchor_window_on_lowered(is_ascii, &owned_lower, low_bytes, finders, context_lines)
+    find_best_anchor_window_on_lowered(is_ascii, text, low_bytes, finders, context_lines)
 }
 
 fn find_best_anchor_window_on_lowered(
     is_ascii: bool,
-    owned_lower: &str,
+    orig_text: &str,
     low_bytes: &[u8],
     finders: &[(&[u8], memmem::Finder<'_>)],
     context_lines: usize,
@@ -1372,28 +1378,48 @@ fn find_best_anchor_window_on_lowered(
         return None;
     }
 
-    // Count newlines in low_bytes[..best_ls] (identical to text[..best_ls_char] when lowercase preserves newlines)
+    // Count newlines in low_bytes[..best_ls] (to_lowercase never inserts or removes '\n')
     let center_idx = memchr::memchr_iter(b'\n', &low_bytes[..best_ls]).count();
-    let mut win_lo = best_ls;
+    let orig_bytes = orig_text.as_bytes();
+    let (orig_ls, orig_le) = if is_ascii {
+        (best_ls, best_le)
+    } else {
+        let mut ls = 0usize;
+        for _ in 0..center_idx {
+            match memchr(b'\n', &orig_bytes[ls..]) {
+                Some(rel) => ls += rel + 1,
+                None => {
+                    ls = orig_bytes.len();
+                    break;
+                }
+            }
+        }
+        let le = match memchr(b'\n', &orig_bytes[ls..]) {
+            Some(rel) => ls + rel,
+            None => orig_bytes.len(),
+        };
+        (ls, le)
+    };
+    let mut win_lo = orig_ls;
     let mut lo_idx = center_idx;
     for _ in 0..context_lines {
         if win_lo == 0 {
             break;
         }
-        win_lo = match memrchr(b'\n', &low_bytes[..win_lo - 1]) {
+        win_lo = match memrchr(b'\n', &orig_bytes[..win_lo - 1]) {
             Some(nl) => nl + 1,
             None => 0,
         };
         lo_idx -= 1;
     }
-    let mut win_hi = best_le;
+    let mut win_hi = orig_le;
     let mut hi_idx = center_idx;
-    let tlen = low_bytes.len();
+    let tlen = orig_bytes.len();
     for _ in 0..context_lines {
         if win_hi + 1 >= tlen {
             break;
         }
-        win_hi = match memchr(b'\n', &low_bytes[win_hi + 1..]) {
+        win_hi = match memchr(b'\n', &orig_bytes[win_hi + 1..]) {
             Some(rel) => win_hi + 1 + rel,
             None => tlen,
         };
@@ -1403,9 +1429,9 @@ fn find_best_anchor_window_on_lowered(
     if is_ascii {
         Some((best_score, win_lo, win_hi, lo_idx, hi_idx))
     } else {
-        // Convert UTF-8 byte offsets in `owned_lower` to Python Unicode char offsets.
-        let win_lo_ch = owned_lower[..win_lo].chars().count();
-        let win_hi_ch = win_lo_ch + owned_lower[win_lo..win_hi].chars().count();
+        // Convert UTF-8 byte offsets in original `orig_text` to Python Unicode char offsets.
+        let win_lo_ch = orig_text[..win_lo].chars().count();
+        let win_hi_ch = win_lo_ch + orig_text[win_lo..win_hi].chars().count();
         Some((best_score, win_lo_ch, win_hi_ch, lo_idx, hi_idx))
     }
 }

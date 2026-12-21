@@ -42,6 +42,7 @@ from common.binary_codec import (
     decode_front_coded,
     decompress_zlib_or_lzma_bounded,
     encode_front_coded,
+    get_rust_accel_optional,
     read_bytes,
     read_uvar,
     write_bytes,
@@ -199,12 +200,18 @@ def _expected_sum_mantissa(
             if dm % factor != 0:
                 return None
             total += dm // factor
+    # Bound expected sum strictly inside (-2^62, +2^62) so `mant - exp` stays
+    # within signed i64 range across both Rust and Python codecs (no i64 wrap).
+    if total <= -(1 << 62) or total >= (1 << 62):
+        return None
     return total
 
 
 def _encode_numeric_column(
     values: list[str],
     dep_parsed: list[tuple[bytearray, list[int | None]]] | None = None,
+    *,
+    need_parsed: bool = False,
 ) -> tuple[bytes, bytearray, list[int | None]]:
     n = len(values)
     first = values[0] if n else ""
@@ -213,7 +220,7 @@ def _encode_numeric_column(
         buf = bytearray([_COL_MODE_CONST])
         _write_bytes(buf, first.encode("utf-8"))
         # Still build parsed arrays if downstream sum columns might reference this column
-        if dep_parsed is not None or n == 0:
+        if not need_parsed or n == 0:
             return bytes(buf), bytearray(), []
         parsed_one = _parse_canon_decimal(first)
         if first == "":
@@ -436,9 +443,7 @@ def _extract_base_hier_and_levels(base_csv_bytes: bytes) -> tuple[list[str], lis
 def encode_daap_standalone(original_csv_bytes: bytes, *, gzip_fallback: bytes | None = None) -> bytes:
     """Encode a standalone Area/Power CSV into lossless `DAAP1` Mode 1 (or gzip if smaller/exotic)."""
     try:
-        from common.floorplan._rust_accel import get_rust_accel
-
-        rs_mod = get_rust_accel()
+        rs_mod = get_rust_accel_optional()
         if rs_mod is not None and hasattr(rs_mod, "encode_daap_standalone_rs"):
             return bytes(rs_mod.encode_daap_standalone_rs(original_csv_bytes, gzip_fallback, 0))
     except Exception:
@@ -480,9 +485,10 @@ def encode_daap_standalone(original_csv_bytes: bytes, *, gzip_fallback: bytes | 
         for cname in enc_order:
             deps = _DERIVED_MAP.get(cname)
             dep_list = [parsed_cache[d] for d in deps] if (deps and all(d in parsed_cache for d in deps)) else None
-            col_bytes, tags, mants = _encode_numeric_column(col_by_name[cname], dep_list)
+            need_p = cname in _INDEP_POWER_COLS or cname in _DERIVED_MAP
+            col_bytes, tags, mants = _encode_numeric_column(col_by_name[cname], dep_list, need_parsed=need_p)
             raw_body.extend(col_bytes)
-            if cname in _INDEP_POWER_COLS or cname in _DERIVED_MAP:
+            if need_p:
                 parsed_cache[cname] = (tags, mants)
 
         codec, comp_body = _compress_best(bytes(raw_body))
@@ -505,9 +511,7 @@ def encode_daap_power_layer(
 ) -> bytes:
     """Encode a 26-column Power-only CSV into lossless base-indexed `DAAP1` Mode 2."""
     try:
-        from common.floorplan._rust_accel import get_rust_accel
-
-        rs_mod = get_rust_accel()
+        rs_mod = get_rust_accel_optional()
         if rs_mod is not None and hasattr(rs_mod, "encode_daap_power_layer_rs"):
             return bytes(rs_mod.encode_daap_power_layer_rs(power_csv_bytes, base_csv_bytes, gzip_fallback, 0))
     except Exception:
@@ -571,9 +575,10 @@ def encode_daap_power_layer(
         for cname in enc_order:
             deps = _DERIVED_MAP.get(cname)
             dep_list = [parsed_cache[d] for d in deps] if (deps and all(d in parsed_cache for d in deps)) else None
-            col_bytes, tags, mants = _encode_numeric_column(col_by_name[cname], dep_list)
+            need_p = cname in _INDEP_POWER_COLS or cname in _DERIVED_MAP
+            col_bytes, tags, mants = _encode_numeric_column(col_by_name[cname], dep_list, need_parsed=need_p)
             raw_body.extend(col_bytes)
-            if cname in _INDEP_POWER_COLS or cname in _DERIVED_MAP:
+            if need_p:
                 parsed_cache[cname] = (tags, mants)
 
         codec, comp_body = _compress_best(bytes(raw_body))
@@ -606,9 +611,7 @@ def decode_daap(
 
     if codec == DAAP_CODEC_ZLIB:
         try:
-            from common.floorplan._rust_accel import get_rust_accel
-
-            rs_mod = get_rust_accel()
+            rs_mod = get_rust_accel_optional()
             if rs_mod is not None and hasattr(rs_mod, "decode_daap_rs"):
                 try:
                     return bytes(rs_mod.decode_daap_rs(data, int(max_uncompressed_bytes), base_csv_bytes))

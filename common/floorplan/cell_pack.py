@@ -57,7 +57,7 @@ CELL_PACK_CLOCK_BIT = 0x80  # bit 7 in v3 u8 attr: 1=clock cell (CTS/clock buffe
 MAX_CELL_PACK_ARTIFACT_BYTES = 3_670_016  # 3.5 MiB
 MAX_CELL_PACK_BODY_BYTES = MAX_CELL_PACK_ARTIFACT_BYTES - CELL_PACK_HEADER_SIZE
 MAX_INDEX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024  # 16 MiB zip-bomb guard
-MAX_CHUNK_CELLS_PER_BLOCK = 250_000  # Ensures every single chunk block stays well under 3.5 MiB
+MAX_CHUNK_CELLS_PER_BLOCK = 32_768  # Matches Rust cell_pack_rs / def_components for ECO CAS dedup parity
 
 CHUNK_GRID_SIZE = 64
 MAX_HIER_NODES = 65_534

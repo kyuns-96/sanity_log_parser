@@ -8,7 +8,7 @@ import os
 import threading
 from typing import Any
 
-from common.area_power.csv_input import OBSERVED_EXTRA, ObservedCSV
+from common.area_power.csv_input import EAGER_OBSERVED_KEYS, OBSERVED_EXTRA, ObservedCSV
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import digest
 from common.area_power.layered_csv import load_base_upload
@@ -282,7 +282,11 @@ _VIEW_BUILDING: dict[tuple[str, str], threading.Lock] = {}
 VIEW_CACHE_SIZE = max(1, min(16, int(os.environ.get("AREA_POWER_VIEW_CACHE_SIZE", "6"))))
 FROZEN_KEYS = ('request', 'frozen', 'result_format', 'calculation_contract', 'correspondence', 'tracking_mapping_reuse')
 DEFAULT_OBSERVED = ('total_area', 'pwr_all_total_mw')
-OBSERVABLE = tuple(metric for metric in METRICS if metric in DEFAULT_OBSERVED + OBSERVED_EXTRA + ('cts_area_pct',) + DRIVE_GROUP_METRICS)
+OBSERVABLE = tuple(
+    metric
+    for metric in METRICS
+    if metric in DEFAULT_OBSERVED + EAGER_OBSERVED_KEYS + OBSERVED_EXTRA + ('cts_area_pct',) + DRIVE_GROUP_METRICS
+)
 MAX_OBSERVED = 16
 
 

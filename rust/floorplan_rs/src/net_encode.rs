@@ -612,28 +612,52 @@ fn classify_net_vias(
         };
     }
 
-    let mut via_mask: u128 = 0;
+    #[derive(Default, Clone, Copy)]
+    struct LayerBitFilter {
+        lo: u128,
+        hi: bool,
+    }
+    impl LayerBitFilter {
+        #[inline]
+        fn insert(&mut self, lidx: u32) {
+            if lidx < 128 {
+                self.lo |= 1u128 << lidx;
+            } else {
+                self.hi = true;
+            }
+        }
+        #[inline]
+        fn contains(&self, lidx: u32) -> bool {
+            if lidx < 128 {
+                (self.lo & (1u128 << lidx)) != 0
+            } else {
+                self.hi
+            }
+        }
+    }
+
+    let mut via_mask = LayerBitFilter::default();
     for &(fl, tl, _, _, _) in vias {
-        via_mask |= (1u128 << fl) | (1u128 << tl);
+        via_mask.insert(fl);
+        via_mask.insert(tl);
     }
 
     let mut h_idx_by_ly: FxHashMap<(u32, i64), Vec<(i64, i64, usize)>> = FxHashMap::default();
     let mut v_idx_by_lx: FxHashMap<(u32, i64), Vec<(i64, i64, usize)>> = FxHashMap::default();
     let mut ep_ref_by_lpt: FxHashMap<(u32, i64, i64), usize> = FxHashMap::default();
-    let mut seg_mask: u128 = 0;
-    let mut hv_mask: u128 = 0;
+    let mut seg_mask = LayerBitFilter::default();
+    let mut hv_mask = LayerBitFilter::default();
     let n_tw = taper_widths_f32.len();
     let has_taper_tbl = dvia.has_width && n_tw > 0;
     let mut net_has_taper = false;
     let mut d_tw_by_lpt: Option<FxHashMap<(u32, i64, i64), usize>> = None;
 
     for (k, s) in net.h_segs.iter().enumerate() {
-        let bit = 1u128 << s.lidx;
-        if (via_mask & bit) == 0 {
+        if !via_mask.contains(s.lidx) {
             continue;
         }
-        seg_mask |= bit;
-        hv_mask |= bit;
+        seg_mask.insert(s.lidx);
+        hv_mask.insert(s.lidx);
         if has_taper_tbl && s.taper >= 0 && (s.taper as usize) < n_tw {
             net_has_taper = true;
         }
@@ -645,12 +669,11 @@ fn classify_net_vias(
     }
 
     for (k, s) in net.v_segs.iter().enumerate() {
-        let bit = 1u128 << s.lidx;
-        if (via_mask & bit) == 0 {
+        if !via_mask.contains(s.lidx) {
             continue;
         }
-        seg_mask |= bit;
-        hv_mask |= bit;
+        seg_mask.insert(s.lidx);
+        hv_mask.insert(s.lidx);
         if has_taper_tbl && s.taper >= 0 && (s.taper as usize) < n_tw {
             net_has_taper = true;
         }
@@ -663,11 +686,10 @@ fn classify_net_vias(
     }
 
     for (k, s) in net.d_segs.iter().enumerate() {
-        let bit = 1u128 << s.lidx;
-        if (via_mask & bit) == 0 {
+        if !via_mask.contains(s.lidx) {
             continue;
         }
-        seg_mask |= bit;
+        seg_mask.insert(s.lidx);
         let seg_idx = hc + vc + k;
         let ep0 = seg_idx << 1;
         ep_ref_by_lpt.entry((s.lidx, s.x0, s.y0)).or_insert(ep0);
@@ -811,14 +833,12 @@ fn classify_net_vias(
     };
 
     for &(fl, tl, vx, vy, vm_idx) in vias {
-        let fl_bit = 1u128 << fl;
-        let tl_bit = 1u128 << tl;
-        let ep_a = if (seg_mask & fl_bit) != 0 {
+        let ep_a = if seg_mask.contains(fl) {
             ep_ref_by_lpt.get(&(fl, vx, vy)).copied()
         } else {
             None
         };
-        let ep_b = if (seg_mask & tl_bit) != 0 {
+        let ep_b = if seg_mask.contains(tl) {
             ep_ref_by_lpt.get(&(tl, vx, vy)).copied()
         } else {
             None
@@ -839,12 +859,12 @@ fn classify_net_vias(
                 ep_excs.push((e_any, fl, tl, vx, vy, vm_idx));
                 continue;
             }
-            let mut int_hit = if (hv_mask & fl_bit) != 0 {
+            let mut int_hit = if hv_mask.contains(fl) {
                 scan_layer_hv_idx(fl, vx, vy, &h_idx_by_ly, &v_idx_by_lx).2
             } else {
                 None
             };
-            if int_hit.is_none() && (hv_mask & tl_bit) != 0 {
+            if int_hit.is_none() && hv_mask.contains(tl) {
                 int_hit = scan_layer_hv_idx(tl, vx, vy, &h_idx_by_ly, &v_idx_by_lx).2;
             }
             if int_hit.is_none() && (hc > 0 || vc > 0) {
@@ -886,7 +906,7 @@ fn classify_net_vias(
         }
 
         if let Some(ea) = ep_a {
-            if (hv_mask & tl_bit) != 0 {
+            if hv_mask.contains(tl) {
                 let (bh, bv, _) = scan_layer_hv_idx(tl, vx, vy, &h_idx_by_ly, &v_idx_by_lx);
                 if bh || bv {
                     if dvia.cand_by_pair.get(&(fl, tl)).map_or(false, |s| s.contains(&vm_idx)) {
@@ -915,7 +935,7 @@ fn classify_net_vias(
         }
 
         if let Some(eb) = ep_b {
-            if (hv_mask & fl_bit) != 0 {
+            if hv_mask.contains(fl) {
                 let (ah, av, _) = scan_layer_hv_idx(fl, vx, vy, &h_idx_by_ly, &v_idx_by_lx);
                 if ah || av {
                     if dvia.cand_by_pair.get(&(fl, tl)).map_or(false, |s| s.contains(&vm_idx)) {
@@ -944,13 +964,13 @@ fn classify_net_vias(
         }
 
         // Neither fl nor tl has an endpoint at (vx, vy)
-        let (a_on, a_int) = if (hv_mask & fl_bit) != 0 {
+        let (a_on, a_int) = if hv_mask.contains(fl) {
             let (ah, av, ai) = scan_layer_hv_idx(fl, vx, vy, &h_idx_by_ly, &v_idx_by_lx);
             (ah || av, ai)
         } else {
             (false, None)
         };
-        let (b_on, b_int) = if (hv_mask & tl_bit) != 0 {
+        let (b_on, b_int) = if hv_mask.contains(tl) {
             let (bh, bv, bi) = scan_layer_hv_idx(tl, vx, vy, &h_idx_by_ly, &v_idx_by_lx);
             (bh || bv, bi)
         } else {
@@ -1357,7 +1377,12 @@ fn encode_one_chunk(
     for &(fl, tl, vm) in &used_global_via_specs {
         used_layers_g.insert(fl);
         used_layers_g.insert(tl);
-        via_layer_mask |= (1u128 << fl) | (1u128 << tl);
+        if fl < 128 {
+            via_layer_mask |= 1u128 << fl;
+        }
+        if tl < 128 {
+            via_layer_mask |= 1u128 << tl;
+        }
         let vn = via_masters
             .get(vm as usize)
             .cloned()
@@ -1375,6 +1400,12 @@ fn encode_one_chunk(
         })
         .collect();
     local_layer_names.sort();
+    if local_layer_names.len() > 256 {
+        return Err(format!(
+            "net_route_chunk exceeds 256 local metal layers ({})",
+            local_layer_names.len()
+        ));
+    }
     let local_layer_id_by_name: FxHashMap<&str, u8> = local_layer_names
         .iter()
         .enumerate()
@@ -1393,6 +1424,12 @@ fn encode_one_chunk(
 
     let mut local_ndr_names: Vec<String> = used_ndr_names.into_iter().map(|s| s.to_string()).collect();
     local_ndr_names.sort();
+    if local_ndr_names.len() > 255 {
+        return Err(format!(
+            "net_route_chunk exceeds 255 local NDR rules ({})",
+            local_ndr_names.len()
+        ));
+    }
     let local_ndr_id_by_name: FxHashMap<&str, u8> = local_ndr_names
         .iter()
         .enumerate()
@@ -1592,7 +1629,9 @@ fn encode_one_chunk(
             h_lens.push(lg);
             prev_hy = yg;
             prev_hx = x0g;
-            layer_mask |= 1u128 << s.lidx;
+            if s.lidx < 128 {
+                layer_mask |= 1u128 << s.lidx;
+            }
             if s.x0 < min_x_q { min_x_q = s.x0; }
             let x1 = s.x0 + s.len;
             if x1 > max_x_q { max_x_q = x1; }
@@ -1617,7 +1656,9 @@ fn encode_one_chunk(
             v_lens.push(lg);
             prev_vx = xg;
             prev_vy = y0g;
-            layer_mask |= 1u128 << s.lidx;
+            if s.lidx < 128 {
+                layer_mask |= 1u128 << s.lidx;
+            }
             if s.x < min_x_q { min_x_q = s.x; }
             if s.x > max_x_q { max_x_q = s.x; }
             if s.y0 < min_y_q { min_y_q = s.y0; }
@@ -1644,7 +1685,9 @@ fn encode_one_chunk(
             d_dy_vals.push(y1g - y0g);
             prev_dx = x0g;
             prev_dy = y0g;
-            layer_mask |= 1u128 << s.lidx;
+            if s.lidx < 128 {
+                layer_mask |= 1u128 << s.lidx;
+            }
             min_x_q = min_x_q.min(s.x0).min(s.x1);
             max_x_q = max_x_q.max(s.x0).max(s.x1);
             min_y_q = min_y_q.min(s.y0).min(s.y1);
@@ -1989,12 +2032,14 @@ pub fn calibrate_vias_impl<'py>(
                                 continue;
                             }
                             let mut adj_vias = Vec::new();
-                            let mut via_mask: u128 = 0;
+                            let mut via_mask_lo: u128 = 0;
+                            let mut via_mask_hi = false;
                             for &v in &net.vias {
                                 let (fl, tl, _, _, vm) = v;
                                 if tl == fl + 1 {
                                     adj_vias.push(v);
-                                    via_mask |= (1u128 << fl) | (1u128 << tl);
+                                    if fl < 128 { via_mask_lo |= 1u128 << fl; } else { via_mask_hi = true; }
+                                    if tl < 128 { via_mask_lo |= 1u128 << tl; } else { via_mask_hi = true; }
                                     *any_pair.entry((fl, tl)).or_default().entry(vm).or_insert(0) += 1;
                                 }
                             }
@@ -2003,6 +2048,13 @@ pub fn calibrate_vias_impl<'py>(
                             {
                                 continue;
                             }
+                            let has_via_layer = |lidx: u32| -> bool {
+                                if lidx < 128 {
+                                    (via_mask_lo & (1u128 << lidx)) != 0
+                                } else {
+                                    via_mask_hi
+                                }
+                            };
 
                             let mut ep_by_layer: FxHashMap<u32, FxHashSet<(i64, i64)>> = FxHashMap::default();
                             let mut h_by_ly: FxHashMap<(u32, i64), Vec<(i64, i64, i32)>> = FxHashMap::default();
@@ -2016,7 +2068,7 @@ pub fn calibrate_vias_impl<'py>(
                             };
 
                             for s in &net.h_segs {
-                                if (via_mask & (1u128 << s.lidx)) == 0 {
+                                if !has_via_layer(s.lidx) {
                                     continue;
                                 }
                                 if has_taper_tbl && s.taper >= 0 && (s.taper as usize) < n_tw {
@@ -2029,7 +2081,7 @@ pub fn calibrate_vias_impl<'py>(
                                 h_by_ly.entry((s.lidx, s.y)).or_default().push((s.x0, x1, s.taper));
                             }
                             for s in &net.v_segs {
-                                if (via_mask & (1u128 << s.lidx)) == 0 {
+                                if !has_via_layer(s.lidx) {
                                     continue;
                                 }
                                 if has_taper_tbl && s.taper >= 0 && (s.taper as usize) < n_tw {
@@ -2042,7 +2094,7 @@ pub fn calibrate_vias_impl<'py>(
                                 v_by_lx.entry((s.lidx, s.x)).or_default().push((s.y0, y1, s.taper));
                             }
                             for s in &net.d_segs {
-                                if (via_mask & (1u128 << s.lidx)) == 0 {
+                                if !has_via_layer(s.lidx) {
                                     continue;
                                 }
                                 let pts = ep_by_layer.entry(s.lidx).or_default();

@@ -3,7 +3,54 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyBytes, PyList};
 use rayon::prelude::*;
 
-use crate::util::{build_pool, eq_ignore_ascii_case, parse_i64_ascii, trim_ascii, unescape_def_bytes, zlib_compress};
+use crate::util::{
+    build_pool, count_preceding_backslashes_pub, eq_ignore_ascii_case, parse_i64_ascii,
+    strip_def_comments_and_quotes, trim_ascii, unescape_def_bytes, unescape_def_name_str,
+    zlib_compress,
+};
+
+/// Tokenize a DEF route clause separating unescaped `(`, `)`, and keyword-leading `+` (like `+ROUTED`)
+/// while preserving signed integer coordinates like `+100` and backslash-escaped identifiers.
+fn tokenize_cts_route_clause(src: &[u8]) -> Vec<&[u8]> {
+    let mut toks: Vec<&[u8]> = Vec::new();
+    let n = src.len();
+    let mut i = 0usize;
+    while i < n {
+        while i < n && src[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let b = src[i];
+        if b == b'(' || b == b')' {
+            toks.push(&src[i..i + 1]);
+            i += 1;
+            continue;
+        }
+        if b == b'+' && (i + 1 == n || src[i + 1].is_ascii_whitespace() || src[i + 1].is_ascii_alphabetic()) {
+            toks.push(&src[i..i + 1]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < n {
+            let c = src[i];
+            if c == b'\\' && i + 1 < n {
+                i += 2;
+                continue;
+            }
+            if c.is_ascii_whitespace() || c == b'(' || c == b')' {
+                break;
+            }
+            i += 1;
+        }
+        if i > start {
+            toks.push(&src[start..i]);
+        }
+    }
+    toks
+}
 
 /// Row tuple for CTS nodes:
 /// (node_id, parent_id, arrival_0p1ps, sink_count, clock_id, skew_group_id, x_q, y_q, slew_0p1ps, fanout, bound_id, depth, role, flags)
@@ -202,21 +249,28 @@ pub fn parse_cts_clock_stmts_rs<'py>(
                 stmts
                     .par_iter()
                     .filter_map(|stmt| {
-                        let st = trim_ascii(stmt);
-                        if st.len() < 3 || st[0] != b'-' {
+                        let cleaned = strip_def_comments_and_quotes(stmt);
+                        let st = trim_ascii(&cleaned);
+                        if st.len() < 3 || st[0] != b'-' || !st[1].is_ascii_whitespace() {
                             return None;
                         }
                         let rest = trim_ascii(&st[1..]);
                         let mut i = 0usize;
-                        while i < rest.len() && !rest[i].is_ascii_whitespace() {
+                        while i < rest.len() {
+                            if rest[i] == b'\\' && i + 1 < rest.len() {
+                                i += 2;
+                                continue;
+                            }
+                            if rest[i].is_ascii_whitespace() || rest[i] == b'(' {
+                                break;
+                            }
                             i += 1;
                         }
                         if i == 0 {
                             return None;
                         }
                         let raw_net = &rest[..i];
-                        let net_name = String::from_utf8_lossy(raw_net)
-                            .replace("\\/", "/");
+                        let net_name = unescape_def_name_str(raw_net);
                         let after_name = &rest[i..];
 
                         // Connection slice ends at first unescaped '+' (ignoring '+ SYNTHESIZED')
@@ -224,7 +278,7 @@ pub fn parse_cts_clock_stmts_rs<'py>(
                         let mut scan = 0usize;
                         while let Some(rel) = memchr::memchr(b'+', &after_name[scan..]) {
                             let p = scan + rel;
-                            if p > 0 && after_name[p - 1] == b'\\' {
+                            if (count_preceding_backslashes_pub(after_name, p) & 1) == 1 {
                                 scan = p + 1;
                                 continue;
                             }
@@ -237,22 +291,33 @@ pub fn parse_cts_clock_stmts_rs<'py>(
                             break;
                         }
 
-                        // Parse `( inst pin )` pairs
+                        // Parse `( inst pin )` pairs (skipping escaped `\(` and `\)`)
                         let cslice = &after_name[..conn_end];
                         let mut conns = Vec::new();
                         let mut ref_insts = Vec::new();
                         let mut cp = 0usize;
                         while let Some(lp_rel) = memchr::memchr(b'(', &cslice[cp..]) {
                             let lp = cp + lp_rel;
-                            if lp > 0 && cslice[lp - 1] == b'\\' {
+                            if (count_preceding_backslashes_pub(cslice, lp) & 1) == 1 {
                                 cp = lp + 1;
                                 continue;
                             }
-                            let Some(rp_rel) = memchr::memchr(b')', &cslice[lp + 1..]) else {
+                            let mut rp_scan = lp + 1;
+                            let mut rp_opt: Option<usize> = None;
+                            while let Some(rp_rel) = memchr::memchr(b')', &cslice[rp_scan..]) {
+                                let cand = rp_scan + rp_rel;
+                                if (count_preceding_backslashes_pub(cslice, cand) & 1) == 1 {
+                                    rp_scan = cand + 1;
+                                    continue;
+                                }
+                                rp_opt = Some(cand);
+                                break;
+                            }
+                            let Some(rp) = rp_opt else {
                                 break;
                             };
-                            let inner = trim_ascii(&cslice[lp + 1..lp + 1 + rp_rel]);
-                            cp = lp + 2 + rp_rel;
+                            let inner = trim_ascii(&cslice[lp + 1..rp]);
+                            cp = rp + 1;
                             let mut toks = inner.split(|&b| b.is_ascii_whitespace()).filter(|t| !t.is_empty());
                             if let (Some(ib), Some(pb)) = (toks.next(), toks.next()) {
                                 let ic = unescape_def_bytes(ib);
@@ -276,10 +341,7 @@ pub fn parse_cts_clock_stmts_rs<'py>(
                         // Routed segments if requested
                         let mut segs = Vec::new();
                         if include_routes && !prop_slice.is_empty() {
-                            let toks: Vec<&[u8]> = prop_slice
-                                .split(|&b| b.is_ascii_whitespace())
-                                .filter(|t| !t.is_empty())
-                                .collect();
+                            let toks = tokenize_cts_route_clause(prop_slice);
                             let mut idx = 0usize;
                             let mut cur_layer: Option<String> = None;
                             let mut prev_xy: Option<(i64, i64)> = None;
@@ -291,7 +353,7 @@ pub fn parse_cts_clock_stmts_rs<'py>(
                                             || eq_ignore_ascii_case(toks[idx + 1], b"FIXED")
                                             || eq_ignore_ascii_case(toks[idx + 1], b"COVER"))
                                     {
-                                        cur_layer = Some(String::from_utf8_lossy(toks[idx + 2]).into_owned());
+                                        cur_layer = Some(unescape_def_name_str(toks[idx + 2]));
                                         prev_xy = None;
                                         idx += 3;
                                         continue;
@@ -304,9 +366,49 @@ pub fn parse_cts_clock_stmts_rs<'py>(
                                 }
                                 if cur_layer.is_some() {
                                     if eq_ignore_ascii_case(t, b"NEW") && idx + 1 < toks.len() {
-                                        cur_layer = Some(String::from_utf8_lossy(toks[idx + 1]).into_owned());
+                                        cur_layer = Some(unescape_def_name_str(toks[idx + 1]));
                                         prev_xy = None;
                                         idx += 2;
+                                        continue;
+                                    }
+                                    if eq_ignore_ascii_case(t, b"VIRTUAL") {
+                                        prev_xy = None;
+                                        idx += 1;
+                                        continue;
+                                    }
+                                    if eq_ignore_ascii_case(t, b"RECT") {
+                                        idx += 1;
+                                        if idx + 1 < toks.len() && eq_ignore_ascii_case(toks[idx], b"MASK") {
+                                            idx += 2;
+                                        }
+                                        if idx < toks.len() && toks[idx] == b"(" {
+                                            let g0 = idx + 1;
+                                            idx += 1;
+                                            while idx < toks.len() && toks[idx] != b")" {
+                                                idx += 1;
+                                            }
+                                            let n_vals = idx - g0;
+                                            if idx < toks.len() {
+                                                idx += 1;
+                                            }
+                                            if n_vals == 2 && idx < toks.len() && toks[idx] == b"(" {
+                                                idx += 1;
+                                                while idx < toks.len() && toks[idx] != b")" {
+                                                    idx += 1;
+                                                }
+                                                if idx < toks.len() {
+                                                    idx += 1;
+                                                }
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    if eq_ignore_ascii_case(t, b"MASK")
+                                        || eq_ignore_ascii_case(t, b"STYLE")
+                                        || eq_ignore_ascii_case(t, b"SHAPE")
+                                        || eq_ignore_ascii_case(t, b"TAPERRULE")
+                                    {
+                                        idx = (idx + 2).min(toks.len());
                                         continue;
                                     }
                                     if t == b"(" {

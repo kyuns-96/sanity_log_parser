@@ -20,25 +20,75 @@ const TIMING_CDC_MIN_RAW: usize = 24 * 1024;
 const TIMING_CDC_TARGET_RAW: usize = 96 * 1024;
 const TIMING_CDC_MAX_RAW: usize = 256 * 1024;
 
+const MAX_DATIM_UNCOMPRESSED: usize = 64 * 1024 * 1024;
+
 #[inline]
 fn ps_to_i(v: f64) -> i64 {
-    (v * 10.0).round() as i64
+    (v * 10.0).round_ties_even() as i64
 }
 
 #[inline]
 fn ff_to_i(v: f64) -> u64 {
-    (v * 10.0).round().max(0.0) as u64
+    (v * 10.0).round_ties_even().max(0.0) as u64
 }
 
 #[inline]
 fn um_to_nm(v: f64) -> i64 {
-    (v * 1000.0).round() as i64
+    (v * 1000.0).round_ties_even() as i64
 }
 
 #[inline]
 fn to_ps(val: f64, is_ns: bool) -> f64 {
     let v = if is_ns { val * 1000.0 } else { val };
-    (v * 1000.0).round() / 1000.0
+    (v * 1000.0).round_ties_even() / 1000.0
+}
+
+#[inline]
+fn parse_finite_f64_ascii(b: &[u8]) -> Option<f64> {
+    parse_f64_ascii(b).filter(|v| v.is_finite())
+}
+
+#[inline]
+fn is_valid_pt_pin_str(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'_' | b'$' | b'/' | b'.' | b'[' | b']' | b'-' | b'\\')
+        })
+}
+
+fn validate_finite_endpoints_and_traces(
+    endpoints: &[EpTuple],
+    traces: &[TraceTuple],
+) -> Result<(), String> {
+    const MAX_ABS_PS: f64 = 1.0e15;
+    for ep in endpoints {
+        for v in [ep.7, ep.8, ep.9, ep.10, ep.11, ep.12, ep.13, ep.14] {
+            if !v.is_finite() || v.abs() > MAX_ABS_PS {
+                return Err("Timing endpoint contains non-finite or out-of-range numeric value.".to_string());
+            }
+        }
+    }
+    for (_, stages) in traces {
+        for st in stages {
+            for v in [st.2, st.3, st.4, st.5, st.6] {
+                if !v.is_finite() || v.abs() > MAX_ABS_PS {
+                    return Err("Timing trace stage contains non-finite or out-of-range numeric value.".to_string());
+                }
+            }
+            if let Some(x) = st.10 {
+                if !x.is_finite() || x.abs() > 1.0e12 {
+                    return Err("Timing trace coordinate x_um is non-finite or out of range.".to_string());
+                }
+            }
+            if let Some(y) = st.11 {
+                if !y.is_finite() || y.abs() > 1.0e12 {
+                    return Err("Timing trace coordinate y_um is non-finite or out of range.".to_string());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn norm_check_type(raw: &str) -> &'static str {
@@ -99,7 +149,7 @@ fn write_svar_col(buf: &mut Vec<u8>, vals: &[i64], delta: bool) {
     let mut prev = 0i64;
     for &v in vals {
         if delta {
-            push_svarint(&mut col, v - prev);
+            push_svarint(&mut col, v.wrapping_sub(prev));
             prev = v;
         } else {
             push_svarint(&mut col, v);
@@ -337,6 +387,9 @@ fn encode_datim1_subpack(
     }
 
     let raw_len = body.len();
+    if raw_len > MAX_DATIM_UNCOMPRESSED {
+        return Err("Uncompressed DATIM1 pack exceeds 64 MiB limit.".to_string());
+    }
     let gz = gzip_compress_deterministic(&body, compress_level)?;
     let mut framed = Vec::with_capacity(16 + gz.len());
     framed.extend_from_slice(DATIM1_MAGIC);
@@ -407,12 +460,12 @@ pub fn encode_timing_pack_v1_rs<'py>(
     let endpoints = extract_endpoints_py(endpoints)?;
     let framed = py
         .allow_threads(|| -> Result<Vec<u8>, String> {
+            validate_finite_endpoints_and_traces(&endpoints, &traces)?;
             let mut order: Vec<usize> = (0..endpoints.len()).collect();
             order.sort_by(|&a, &b| {
                 let ea = &endpoints[a];
                 let eb = &endpoints[b];
-                ea.7.partial_cmp(&eb.7)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                ea.7.total_cmp(&eb.7)
                     .then_with(|| ea.0.cmp(&eb.0))
                     .then_with(|| ea.1.cmp(&eb.1))
                     .then_with(|| ea.4.cmp(&eb.4))
@@ -460,6 +513,7 @@ pub fn build_timing_pack_v2_cdc_rs<'py>(
     type ChunkOut = (Vec<u8>, String, usize, usize, usize, String, String, String);
     let chunks: Vec<ChunkOut> = py
         .allow_threads(|| -> Result<Vec<ChunkOut>, String> {
+            validate_finite_endpoints_and_traces(&endpoints, &traces)?;
             // Map original endpoint index -> trace slice
             let mut trace_by_ep: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
             for (ti, (ep_i, _)) in traces.iter().enumerate() {
@@ -608,7 +662,12 @@ fn parse_csv_line_fields(line: &str) -> Vec<String> {
             }
             break;
         }
-        if bytes[i] == b'"' {
+        // Skip leading spaces before checking for a quoted field
+        let field_start = i;
+        while i < n && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
+        if i < n && bytes[i] == b'"' {
             i += 1;
             let mut val = String::new();
             while i < n {
@@ -627,12 +686,25 @@ fn parse_csv_line_fields(line: &str) -> Vec<String> {
                 }
                 val.push_str(&line[start..i]);
             }
+            // Consume any trailing characters/whitespace up to the comma delimiter (RFC 4180 / Python csv parity)
+            let tail_start = i;
+            while i < n && bytes[i] != b',' {
+                i += 1;
+            }
+            if i > tail_start {
+                let tail = line[tail_start..i].trim();
+                if !tail.is_empty() {
+                    val.push_str(tail);
+                }
+            }
             fields.push(val.trim().to_string());
             if i < n && bytes[i] == b',' {
                 i += 1;
+            } else {
+                break;
             }
         } else {
-            let start = i;
+            let start = field_start;
             while i < n && bytes[i] != b',' {
                 i += 1;
             }
@@ -647,12 +719,18 @@ fn parse_csv_line_fields(line: &str) -> Vec<String> {
     fields
 }
 
-fn parse_opt_f64_str(s: &str) -> f64 {
+fn parse_opt_f64_str(s: &str) -> Result<f64, String> {
     let t = s.trim();
     if t.is_empty() || matches!(t, "-" | "N/A" | "na" | "null" | "None") {
-        return 0.0;
+        return Ok(0.0);
     }
-    t.parse::<f64>().unwrap_or(0.0)
+    let v = t
+        .parse::<f64>()
+        .map_err(|_| format!("Invalid numeric timing CSV value: {t:?}"))?;
+    if !v.is_finite() {
+        return Err(format!("Non-finite numeric timing CSV value: {t:?}"));
+    }
+    Ok(v)
 }
 
 #[pyfunction]
@@ -739,7 +817,7 @@ pub fn parse_timing_endpoints_csv_rs<'py>(
                         u.eq_ignore_ascii_case("ns")
                     }
                 };
-                let depth = parse_opt_f64_str(get_s(idx_depth)).round().max(0.0) as u32;
+                let depth = parse_opt_f64_str(get_s(idx_depth))?.round_ties_even().max(0.0) as u32;
                 out.push((
                     if sc.is_empty() { "default".to_string() } else { sc.to_string() },
                     ct.to_string(),
@@ -748,14 +826,14 @@ pub fn parse_timing_endpoints_csv_rs<'py>(
                     ep.to_string(),
                     get_s(idx_lclk).to_string(),
                     get_s(idx_cclk).to_string(),
-                    to_ps(parse_opt_f64_str(get_s(idx_slack)), is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_arr)), is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_req)), is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_cdly)), is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_ndly)), is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_skew)), is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_unc)), is_ns),
-                    to_ps(parse_opt_f64_str(get_s(idx_crpr)), is_ns),
+                    to_ps(parse_opt_f64_str(get_s(idx_slack))?, is_ns),
+                    to_ps(parse_opt_f64_str(get_s(idx_arr))?, is_ns),
+                    to_ps(parse_opt_f64_str(get_s(idx_req))?, is_ns),
+                    to_ps(parse_opt_f64_str(get_s(idx_cdly))?, is_ns),
+                    to_ps(parse_opt_f64_str(get_s(idx_ndly))?, is_ns),
+                    to_ps(parse_opt_f64_str(get_s(idx_skew))?, is_ns),
+                    to_ps(parse_opt_f64_str(get_s(idx_unc))?, is_ns),
+                    to_ps(parse_opt_f64_str(get_s(idx_crpr))?, is_ns),
                     depth,
                 ));
             }
@@ -918,26 +996,26 @@ pub fn parse_native_report_timing_rs<'py>(
                 cur_ct = t[10..].trim_start().split_whitespace().next().unwrap_or("setup").to_string();
             } else if tb.len() >= 17 && eq_ignore_ascii_case(&tb[..17], b"CLOCK UNCERTAINTY") {
                 if let Some(tok) = t[17..].split_whitespace().next() {
-                    if let Some(v) = parse_f64_ascii(tok.as_bytes()) {
+                    if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
                         cur_unc = to_ps(v, is_ns);
                     }
                 }
             } else if tb.len() >= 29 && eq_ignore_ascii_case(&tb[..29], b"CLOCK RECONVERGENCE PESSIMISM") {
                 if let Some(tok) = t[29..].split_whitespace().next() {
-                    if let Some(v) = parse_f64_ascii(tok.as_bytes()) {
+                    if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
                         cur_crpr = to_ps(v, is_ns);
                     }
                 }
             } else if tb.len() >= 17 && eq_ignore_ascii_case(&tb[..17], b"DATA ARRIVAL TIME") {
                 if let Some(tok) = t[17..].split_whitespace().next() {
-                    if let Some(v) = parse_f64_ascii(tok.as_bytes()) {
+                    if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
                         cur_arr = to_ps(v, is_ns);
                     }
                 }
                 in_data = false;
             } else if tb.len() >= 18 && eq_ignore_ascii_case(&tb[..18], b"DATA REQUIRED TIME") {
                 if let Some(tok) = t[18..].split_whitespace().next() {
-                    if let Some(v) = parse_f64_ascii(tok.as_bytes()) {
+                    if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
                         cur_req = to_ps(v, is_ns);
                     }
                 }
@@ -947,7 +1025,7 @@ pub fn parse_native_report_timing_rs<'py>(
                     let inside_up = inside.to_ascii_uppercase();
                     if inside_up.contains("(VIOLATED") || inside_up.contains("(MET") {
                         if let Some(tok) = t[rp + 1..].split_whitespace().next() {
-                            if let Some(v) = parse_f64_ascii(tok.as_bytes()) {
+                            if let Some(v) = parse_finite_f64_ascii(tok.as_bytes()) {
                                 cur_slack = Some(to_ps(v, is_ns));
                                 finish(
                                     &mut active, &mut cur_sc, &mut cur_sp, &mut cur_ep, &mut cur_lclk,
@@ -966,7 +1044,7 @@ pub fn parse_native_report_timing_rs<'py>(
                 if let Some(lp) = t.find('(') {
                     if let Some(rp_rel) = t[lp + 1..].find(')') {
                         let pin = t[..lp].trim();
-                        if !pin.is_empty() && !pin.contains(' ') {
+                        if is_valid_pt_pin_str(pin) {
                             let ref_raw = t[lp + 1..lp + 1 + rp_rel].trim();
                             let tail = t[lp + 2 + rp_rel..].trim();
                             let toks: Vec<&str> = tail.split_whitespace().collect();
@@ -982,13 +1060,13 @@ pub fn parse_native_report_timing_rs<'py>(
                                     // Handle trailing edge attached like `1.23r`
                                     let b = tok.as_bytes();
                                     if b.len() >= 2 && matches!(b[b.len() - 1], b'r' | b'R' | b'f' | b'F') {
-                                        if let Some(v) = parse_f64_ascii(&b[..b.len() - 1]) {
+                                        if let Some(v) = parse_finite_f64_ascii(&b[..b.len() - 1]) {
                                             nums.push(v);
                                             is_rising = !matches!(b[b.len() - 1], b'f' | b'F');
                                             break;
                                         }
                                     }
-                                    if let Some(v) = parse_f64_ascii(b) {
+                                    if let Some(v) = parse_finite_f64_ascii(b) {
                                         nums.push(v);
                                     } else {
                                         break;
@@ -1043,6 +1121,237 @@ pub fn parse_native_report_timing_rs<'py>(
     Ok((py_eps.unbind(), py_trs.unbind()))
 }
 
+/// Strict RFC-8259 JSON object validator that extracts top-level integer `"schema"` field.
+fn validate_datim_meta_json_schema(s: &str) -> Result<Option<i64>, String> {
+    let b = s.as_bytes();
+    let n = b.len();
+    let mut p = 0usize;
+
+    fn skip_ws(b: &[u8], p: &mut usize) {
+        while *p < b.len() && matches!(b[*p], b' ' | b'\t' | b'\r' | b'\n') {
+            *p += 1;
+        }
+    }
+
+    fn parse_str<'a>(s: &'a str, b: &[u8], p: &mut usize) -> Result<&'a str, String> {
+        if *p >= b.len() || b[*p] != b'"' {
+            return Err("Corrupt DATIM1 metadata JSON.".to_string());
+        }
+        *p += 1;
+        let start = *p;
+        while *p < b.len() {
+            let c = b[*p];
+            if c == b'"' {
+                let out = &s[start..*p];
+                *p += 1;
+                return Ok(out);
+            }
+            if c == b'\\' {
+                *p += 1;
+                if *p >= b.len() {
+                    return Err("Corrupt DATIM1 metadata JSON.".to_string());
+                }
+                match b[*p] {
+                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => *p += 1,
+                    b'u' => {
+                        if *p + 5 > b.len() || !b[*p + 1..*p + 5].iter().all(|h| h.is_ascii_hexdigit()) {
+                            return Err("Corrupt DATIM1 metadata JSON.".to_string());
+                        }
+                        *p += 5;
+                    }
+                    _ => return Err("Corrupt DATIM1 metadata JSON.".to_string()),
+                }
+            } else if c < 0x20 {
+                return Err("Corrupt DATIM1 metadata JSON.".to_string());
+            } else {
+                *p += 1;
+            }
+        }
+        Err("Corrupt DATIM1 metadata JSON.".to_string())
+    }
+
+    fn parse_num_int(s: &str, b: &[u8], p: &mut usize) -> Result<Option<i64>, String> {
+        let start = *p;
+        if *p < b.len() && b[*p] == b'-' {
+            *p += 1;
+        }
+        if *p >= b.len() {
+            return Err("Corrupt DATIM1 metadata JSON.".to_string());
+        }
+        if b[*p] == b'0' {
+            *p += 1;
+        } else if b[*p].is_ascii_digit() {
+            while *p < b.len() && b[*p].is_ascii_digit() {
+                *p += 1;
+            }
+        } else {
+            return Err("Corrupt DATIM1 metadata JSON.".to_string());
+        }
+        let mut is_int = true;
+        if *p < b.len() && b[*p] == b'.' {
+            is_int = false;
+            *p += 1;
+            let fs = *p;
+            while *p < b.len() && b[*p].is_ascii_digit() {
+                *p += 1;
+            }
+            if *p == fs {
+                return Err("Corrupt DATIM1 metadata JSON.".to_string());
+            }
+        }
+        if *p < b.len() && (b[*p] == b'e' || b[*p] == b'E') {
+            is_int = false;
+            *p += 1;
+            if *p < b.len() && (b[*p] == b'+' || b[*p] == b'-') {
+                *p += 1;
+            }
+            let es = *p;
+            while *p < b.len() && b[*p].is_ascii_digit() {
+                *p += 1;
+            }
+            if *p == es {
+                return Err("Corrupt DATIM1 metadata JSON.".to_string());
+            }
+        }
+        if is_int {
+            Ok(s[start..*p].parse::<i64>().ok())
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn parse_val(s: &str, b: &[u8], p: &mut usize, depth: usize) -> Result<Option<i64>, String> {
+        if depth > 64 {
+            return Err("Corrupt DATIM1 metadata JSON.".to_string());
+        }
+        skip_ws(b, p);
+        if *p >= b.len() {
+            return Err("Corrupt DATIM1 metadata JSON.".to_string());
+        }
+        match b[*p] {
+            b'"' => {
+                parse_str(s, b, p)?;
+                Ok(None)
+            }
+            b'{' => {
+                *p += 1;
+                skip_ws(b, p);
+                if *p < b.len() && b[*p] == b'}' {
+                    *p += 1;
+                    return Ok(None);
+                }
+                loop {
+                    skip_ws(b, p);
+                    parse_str(s, b, p)?;
+                    skip_ws(b, p);
+                    if *p >= b.len() || b[*p] != b':' {
+                        return Err("Corrupt DATIM1 metadata JSON.".to_string());
+                    }
+                    *p += 1;
+                    parse_val(s, b, p, depth + 1)?;
+                    skip_ws(b, p);
+                    if *p < b.len() && b[*p] == b',' {
+                        *p += 1;
+                        continue;
+                    }
+                    if *p < b.len() && b[*p] == b'}' {
+                        *p += 1;
+                        return Ok(None);
+                    }
+                    return Err("Corrupt DATIM1 metadata JSON.".to_string());
+                }
+            }
+            b'[' => {
+                *p += 1;
+                skip_ws(b, p);
+                if *p < b.len() && b[*p] == b']' {
+                    *p += 1;
+                    return Ok(None);
+                }
+                loop {
+                    parse_val(s, b, p, depth + 1)?;
+                    skip_ws(b, p);
+                    if *p < b.len() && b[*p] == b',' {
+                        *p += 1;
+                        continue;
+                    }
+                    if *p < b.len() && b[*p] == b']' {
+                        *p += 1;
+                        return Ok(None);
+                    }
+                    return Err("Corrupt DATIM1 metadata JSON.".to_string());
+                }
+            }
+            b't' => {
+                if b[*p..].starts_with(b"true") {
+                    *p += 4;
+                    Ok(None)
+                } else {
+                    Err("Corrupt DATIM1 metadata JSON.".to_string())
+                }
+            }
+            b'f' => {
+                if b[*p..].starts_with(b"false") {
+                    *p += 5;
+                    Ok(None)
+                } else {
+                    Err("Corrupt DATIM1 metadata JSON.".to_string())
+                }
+            }
+            b'n' => {
+                if b[*p..].starts_with(b"null") {
+                    *p += 4;
+                    Ok(None)
+                } else {
+                    Err("Corrupt DATIM1 metadata JSON.".to_string())
+                }
+            }
+            b'-' | b'0'..=b'9' => parse_num_int(s, b, p),
+            _ => Err("Corrupt DATIM1 metadata JSON.".to_string()),
+        }
+    }
+
+    skip_ws(b, &mut p);
+    if p >= n || b[p] != b'{' {
+        return Err("Corrupt DATIM1 metadata JSON.".to_string());
+    }
+    p += 1;
+    skip_ws(b, &mut p);
+    let mut schema_val: Option<i64> = None;
+    if p < n && b[p] == b'}' {
+        p += 1;
+    } else {
+        loop {
+            skip_ws(b, &mut p);
+            let k = parse_str(s, b, &mut p)?;
+            skip_ws(b, &mut p);
+            if p >= n || b[p] != b':' {
+                return Err("Corrupt DATIM1 metadata JSON.".to_string());
+            }
+            p += 1;
+            let v_int = parse_val(s, b, &mut p, 1)?;
+            if k == "schema" {
+                schema_val = v_int;
+            }
+            skip_ws(b, &mut p);
+            if p < n && b[p] == b',' {
+                p += 1;
+                continue;
+            }
+            if p < n && b[p] == b'}' {
+                p += 1;
+                break;
+            }
+            return Err("Corrupt DATIM1 metadata JSON.".to_string());
+        }
+    }
+    skip_ws(b, &mut p);
+    if p != n {
+        return Err("Corrupt DATIM1 metadata JSON.".to_string());
+    }
+    Ok(schema_val)
+}
+
 /// Rayon-parallel `DATIM1` header + gzip stream integrity validator for `ingest_timing_cas_chunks_batch`.
 /// Returns `Vec<usize>` (`uncompressed_bytes` per chunk), raising `ValueError` on any invalid/corrupt chunk.
 #[pyfunction]
@@ -1075,7 +1384,7 @@ pub fn validate_timing_pack_headers_batch_rs(
             if declared_len <= 4 || declared_len > max_uncompressed {
                 return Err("Invalid DATIM1 declared uncompressed size.".to_string());
             }
-            let mut dec = flate2::read::GzDecoder::new(&data[16..]);
+            let mut dec = flate2::bufread::GzDecoder::new(std::io::Cursor::new(&data[16..]));
             let mut raw = Vec::with_capacity(declared_len.min(4 * 1024 * 1024));
             let mut buf = [0u8; 65536];
             loop {
@@ -1092,14 +1401,17 @@ pub fn validate_timing_pack_headers_batch_rs(
             if raw.len() != declared_len {
                 return Err("Corrupt or oversized DATIM1 gzip stream.".to_string());
             }
+            if (dec.into_inner().position() as usize) != data.len() - 16 {
+                return Err("Trailing garbage bytes after DATIM1 gzip stream.".to_string());
+            }
             let meta_len = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
-            if 4 + meta_len > raw.len() {
+            if meta_len > raw.len().saturating_sub(4) {
                 return Err("Truncated DATIM1 metadata header.".to_string());
             }
             let meta_str = std::str::from_utf8(&raw[4..4 + meta_len])
                 .map_err(|_| "Corrupt DATIM1 metadata JSON.".to_string())?;
-            let mt = meta_str.trim();
-            if !mt.starts_with('{') || !mt.ends_with('}') || !mt.contains("\"schema\":1") && !mt.contains("\"schema\": 1") {
+            let schema_v = validate_datim_meta_json_schema(meta_str)?;
+            if schema_v != Some(1) {
                 return Err("Unsupported DATIM1 schema version.".to_string());
             }
             Ok(declared_len)

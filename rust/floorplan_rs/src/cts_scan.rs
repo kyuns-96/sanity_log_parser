@@ -1,4 +1,3 @@
-use flate2::read::MultiGzDecoder;
 use memchr::memmem;
 use memmap2::MmapOptions;
 use pyo3::exceptions::PyValueError;
@@ -8,110 +7,12 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 
 use crate::util::{
-    build_pool, eq_ignore_ascii_case, parse_i64_ascii, split_mmap_semicolon_ranges, trim_ascii,
-    unescape_def_name_str,
+    build_pool, eq_ignore_ascii_case, parse_i64_ascii, split_mmap_semicolon_ranges,
+    stream_def_gz_section_chunks, strip_def_comments_and_quotes, trim_ascii, unescape_def_name_str,
 };
-
-fn open_def_reader(def_path: &str, is_gz: bool) -> Result<(Box<dyn Read>, Option<Child>), String> {
-    if is_gz {
-        for bin in &["pigz", "gzip"] {
-            if let Ok(mut ch) = Command::new(bin)
-                .arg("-dc")
-                .arg(def_path)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                let out = ch.stdout.take().unwrap();
-                return Ok((Box::new(BufReader::with_capacity(4 * 1024 * 1024, out)), Some(ch)));
-            }
-        }
-        let f = File::open(Path::new(def_path)).map_err(|e| e.to_string())?;
-        Ok((
-            Box::new(MultiGzDecoder::new(BufReader::with_capacity(4 * 1024 * 1024, f))),
-            None,
-        ))
-    } else {
-        let f = File::open(Path::new(def_path)).map_err(|e| e.to_string())?;
-        Ok((Box::new(BufReader::with_capacity(4 * 1024 * 1024, f)), None))
-    }
-}
-
-fn stream_def_section_slices<F>(
-    def_path: &str,
-    is_gz: bool,
-    start_pats: &[&[u8]],
-    end_pats: &[&[u8]],
-    mut on_slice: F,
-) -> Result<(), String>
-where
-    F: FnMut(&[u8]),
-{
-    let (mut reader, mut child) = open_def_reader(def_path, is_gz)?;
-    let mut in_sec = false;
-    let mut buf: Vec<u8> = Vec::with_capacity(8 * 1024 * 1024);
-    let mut tmp = vec![0u8; 4 * 1024 * 1024];
-    loop {
-        let nr = reader.read(&mut tmp).map_err(|e| e.to_string())?;
-        if nr == 0 {
-            if in_sec && !buf.is_empty() {
-                on_slice(&buf);
-            }
-            break;
-        }
-        buf.extend_from_slice(&tmp[..nr]);
-        if !in_sec {
-            let mut found_p: Option<usize> = None;
-            for pat in start_pats {
-                if let Some(p) = memmem::find(&buf, pat) {
-                    found_p = Some(found_p.map_or(p, |cur| cur.min(p)));
-                }
-            }
-            if let Some(p) = found_p {
-                if let Some(srel) = memchr::memchr(b';', &buf[p + 1..]) {
-                    buf.drain(..p + 1 + srel + 1);
-                    in_sec = true;
-                } else {
-                    buf.drain(..p);
-                    continue;
-                }
-            } else {
-                if buf.len() > 64 {
-                    let keep = buf.len() - 64;
-                    buf.drain(..keep);
-                }
-                continue;
-            }
-        }
-        if in_sec {
-            let mut end_p: Option<usize> = None;
-            for ep_pat in end_pats {
-                if let Some(p) = memmem::find(&buf, ep_pat) {
-                    end_p = Some(end_p.map_or(p, |cur| cur.min(p)));
-                }
-            }
-            if let Some(ep) = end_p {
-                on_slice(&buf[..ep]);
-                break;
-            }
-            if buf.len() >= 4 * 1024 * 1024 {
-                if let Some(ls) = memchr::memrchr(b';', &buf) {
-                    on_slice(&buf[..=ls]);
-                    buf.drain(..=ls);
-                }
-            }
-        }
-    }
-    if let Some(ref mut ch) = child {
-        let _ = ch.wait();
-    }
-    Ok(())
-}
 
 /// Parse `+ PLACED|FIXED|COVER ( x y ) [orient]` from a DEF COMPONENTS statement.
 fn parse_comp_placement(s: &[u8]) -> Option<(i64, i64, String)> {
@@ -178,10 +79,12 @@ fn parse_comp_placement(s: &[u8]) -> Option<(i64, i64, String)> {
 }
 
 fn scan_cts_comps_slice(
-    slice: &[u8],
+    raw_slice: &[u8],
     need_set: &FxHashSet<Vec<u8>>,
     inv_dbu: f64,
 ) -> Vec<(String, (f64, f64, String, String))> {
+    let cleaned = strip_def_comments_and_quotes(raw_slice);
+    let slice: &[u8] = &cleaned;
     let mut found = Vec::new();
     let mut pos = 0usize;
     let slen = slice.len();
@@ -192,7 +95,7 @@ fn scan_cts_comps_slice(
             .unwrap_or(slen);
         let st_s = trim_ascii(&slice[pos..next_semi]);
         pos = if next_semi < slen { next_semi + 1 } else { slen };
-        if st_s.len() < 6 || st_s[0] != b'-' {
+        if st_s.len() < 6 || st_s[0] != b'-' || !st_s[1].is_ascii_whitespace() {
             continue;
         }
         let rest = trim_ascii(&st_s[1..]);
@@ -297,15 +200,15 @@ pub fn scan_def_components_for_cts_rs(
         }
 
         let mut out = HashMap::new();
-        stream_def_section_slices(
-            &def_path,
-            is_gz,
-            &[b"\nCOMPONENTS ", b"\nCOMPONENTS\t", b"\ncomponents "],
-            &[b"END COMPONENTS", b"END  COMPONENTS", b"end components"],
+        stream_def_gz_section_chunks(
+            Path::new(&def_path),
+            b"COMPONENTS",
+            4 * 1024 * 1024,
             |sl| {
                 for (k, v) in scan_cts_comps_slice(sl, &need_set, inv_dbu) {
                     out.insert(k, v);
                 }
+                Ok(())
             },
         )?;
         Ok(out)
@@ -313,7 +216,9 @@ pub fn scan_def_components_for_cts_rs(
     res.map_err(PyValueError::new_err)
 }
 
-fn scan_clock_nets_slice(slice: &[u8]) -> Vec<Vec<u8>> {
+fn scan_clock_nets_slice(raw_slice: &[u8]) -> Vec<Vec<u8>> {
+    let cleaned = strip_def_comments_and_quotes(raw_slice);
+    let slice: &[u8] = &cleaned;
     if memmem::find(slice, b"CLOCK").is_none() && memmem::find(slice, b"clock").is_none() {
         return Vec::new();
     }
@@ -405,13 +310,13 @@ pub fn scan_def_clock_nets_rs<'py>(
         }
 
         let mut out: Vec<Vec<u8>> = Vec::new();
-        stream_def_section_slices(
-            &def_path,
-            is_gz,
-            &[b"\nNETS ", b"\nNETS\t", b"\nnets "],
-            &[b"END NETS", b"END  NETS", b"end nets"],
+        stream_def_gz_section_chunks(
+            Path::new(&def_path),
+            b"NETS",
+            4 * 1024 * 1024,
             |sl| {
                 out.extend(scan_clock_nets_slice(sl));
+                Ok(())
             },
         )?;
         Ok(out)
@@ -460,7 +365,9 @@ pub fn scan_def_components_for_scan_rs(
             vec![[0.0, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0, 0.0]; num_specs]
         };
 
-        let scan_slice = |slice: &[u8]| -> (Vec<(String, (f64, f64))>, Vec<[f64; 7]>) {
+        let scan_slice = |raw_slice: &[u8]| -> (Vec<(String, (f64, f64))>, Vec<[f64; 7]>) {
+            let cleaned = strip_def_comments_and_quotes(raw_slice);
+            let slice: &[u8] = &cleaned;
             let mut found_coords: Vec<(String, (f64, f64))> = Vec::new();
             let mut accs = empty_acc();
             let mut pos = 0usize;
@@ -474,7 +381,7 @@ pub fn scan_def_components_for_scan_rs(
                     .unwrap_or(slen);
                 let st_s = trim_ascii(&slice[pos..next_semi]);
                 pos = if next_semi < slen { next_semi + 1 } else { slen };
-                if st_s.len() < 6 || st_s[0] != b'-' {
+                if st_s.len() < 6 || st_s[0] != b'-' || !st_s[1].is_ascii_whitespace() {
                     continue;
                 }
                 let rest = trim_ascii(&st_s[1..]);
@@ -637,17 +544,17 @@ pub fn scan_def_components_for_scan_rs(
             return Ok((out_coords, out_accs));
         }
 
-        stream_def_section_slices(
-            &def_path,
-            is_gz,
-            &[b"\nCOMPONENTS ", b"\nCOMPONENTS\t", b"\ncomponents "],
-            &[b"END COMPONENTS", b"END  COMPONENTS", b"end components"],
+        stream_def_gz_section_chunks(
+            Path::new(&def_path),
+            b"COMPONENTS",
+            4 * 1024 * 1024,
             |sl| {
                 let (coords, accs) = scan_slice(sl);
                 for (k, v) in coords {
                     out_coords.insert(k, v);
                 }
                 merge_acc(&mut out_accs, &accs);
+                Ok(())
             },
         )?;
         Ok((out_coords, out_accs))

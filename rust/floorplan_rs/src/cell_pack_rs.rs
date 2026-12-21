@@ -363,6 +363,9 @@ fn compute_node_coverage(
         let base_y = (*cy as i64) * span_y;
         for i in 0..xs.len() {
             let sid = (sids[i] & sid_mask) as usize;
+            if sid >= size_table_dbu.len() || sid >= size_area_ratio.len() {
+                continue;
+            }
             let (w_dbu, h_dbu) = size_table_dbu[sid];
             let lx = (base_x + (xs[i] as i64) * q) as f64;
             let ly = (base_y + (ys[i] as i64) * q) as f64;
@@ -1920,12 +1923,15 @@ fn scan_single_cell_name_block(
         // Track which tokens are still unsatisfied by parent_lower alone
         let mut unmet_mask: u64 = 0;
         let use_bitmask = n_tokens <= 64;
+        let mut parent_sat_vec: Vec<bool> = Vec::new();
         if use_bitmask {
             for (ti, tok) in q.tokens.iter().enumerate() {
                 if !tok.matches_slice(parent_lower) {
                     unmet_mask |= 1u64 << ti;
                 }
             }
+        } else {
+            parent_sat_vec = q.tokens.iter().map(|tok| tok.matches_slice(parent_lower)).collect();
         }
         full_lower.clear();
         if !parent_lower.is_empty() {
@@ -2002,7 +2008,11 @@ fn scan_single_cell_name_block(
                 }
             } else {
                 for (ti, tok) in q.tokens.iter().enumerate() {
-                    let parent_sat = use_bitmask && ((unmet_mask >> ti) & 1) == 0;
+                    let parent_sat = if use_bitmask {
+                        ((unmet_mask >> ti) & 1) == 0
+                    } else {
+                        parent_sat_vec[ti]
+                    };
                     if !parent_sat {
                         let ok = if !tok.has_sep && !tok.has_wildcard {
                             tok.matches_slice(leaf_lower)

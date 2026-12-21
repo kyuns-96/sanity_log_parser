@@ -3506,7 +3506,7 @@ def _get_rust_decode_index_meta(index: NetRoutePackIndex) -> tuple[Any, ...]:
     default_via_pairs = sorted(default_via_pairs_set)
     bare_pairs = sorted(bare_pairs_set)
     ndr_rank_map: dict[str, list[int]] = {}
-    if width_keys and any(p not in bare_pairs_set for p in default_via_pairs):
+    if width_keys:
         _, _, nr_by_name = _build_width_lookup_tables(
             metal_layers=index.metal_layers,
             layer_default_widths_um=index.layer_default_widths_um,
@@ -4128,7 +4128,12 @@ def decode_net_route_chunk_into_arrays(
                     truncated = True
                     break
                 tw_val = taper_map.get((2, j)) if has_taper else None
-                w_u = tw_val if tw_val is not None else dlw[gidx]
+                if tw_val is not None:
+                    w_u = tw_val
+                elif lndr_id == 0:
+                    w_u = dlw[gidx]
+                else:
+                    w_u = _resolve_ndr_width_fast(lndr_id, ll, gidx)
                 seg_extend((x0_q * scale, y0_q * scale, x1_q * scale, y1_q * scale, w_u, float((gidx & 0xFF) | tag_shift)))
                 added_segs += 1
 
@@ -5496,8 +5501,8 @@ def diff_net_route_indices(
 def _net_geometry_signature(net: DecodedNetRoute) -> tuple[Any, ...]:
     return (
         net.ndr_name,
-        tuple((s.layer_idx, s.x0_um, s.y0_um, s.x1_um, s.y1_um, s.width_um) for s in net.segments),
-        tuple((v.from_layer_idx, v.to_layer_idx, v.x_um, v.y_um, v.via_master) for v in net.vias),
+        tuple((s.layer, s.x0_um, s.y0_um, s.x1_um, s.y1_um, s.width_um) for s in net.segments),
+        tuple((v.from_layer, v.to_layer, v.x_um, v.y_um, v.via_master) for v in net.vias),
     )
 
 

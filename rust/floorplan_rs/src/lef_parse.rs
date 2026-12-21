@@ -232,8 +232,14 @@ fn parse_port_geometries(
             };
             let rest: Vec<&[u8]> = toks.collect();
             let mut idx = 0usize;
-            if idx + 1 < rest.len() && eq_ignore_ascii_case(rest[idx], b"MASK") {
-                idx += 2;
+            while idx < rest.len() {
+                if idx + 1 < rest.len() && eq_ignore_ascii_case(rest[idx], b"MASK") {
+                    idx += 2;
+                } else if eq_ignore_ascii_case(rest[idx], b"ITERATE") {
+                    idx += 1;
+                } else {
+                    break;
+                }
             }
             if idx + 3 < rest.len() {
                 if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
@@ -242,13 +248,43 @@ fn parse_port_geometries(
                     parse_f64_ascii(rest[idx + 2]),
                     parse_f64_ascii(rest[idx + 3]),
                 ) {
+                    idx += 4;
+                    let (mut nx_rep, mut ny_rep, mut sdx, mut sdy) = (1usize, 1usize, 0.0f64, 0.0f64);
+                    if idx + 6 < rest.len()
+                        && eq_ignore_ascii_case(rest[idx], b"DO")
+                        && eq_ignore_ascii_case(rest[idx + 2], b"BY")
+                        && eq_ignore_ascii_case(rest[idx + 4], b"STEP")
+                    {
+                        if let (Some(nx), Some(ny), Some(dx), Some(dy)) = (
+                            crate::util::parse_i64_ascii(rest[idx + 1]),
+                            crate::util::parse_i64_ascii(rest[idx + 3]),
+                            parse_f64_ascii(rest[idx + 5]),
+                            parse_f64_ascii(rest[idx + 6]),
+                        ) {
+                            nx_rep = (nx.clamp(1, 64)) as usize;
+                            ny_rep = (ny.clamp(1, 64)) as usize;
+                            sdx = dx;
+                            sdy = dy;
+                        }
+                    }
                     let entry = layers_map.get_mut(lname).unwrap();
-                    if entry.0.len() < 2048 {
-                        let a = round5(x1 + ox);
-                        let b = round5(y1 + oy);
-                        let c = round5(x2 + ox);
-                        let d = round5(y2 + oy);
-                        entry.0.push((a.min(c), b.min(d), a.max(c), b.max(d)));
+                    let rx0 = (x1 + ox).min(x2 + ox);
+                    let rx1 = (x1 + ox).max(x2 + ox);
+                    let ry0 = (y1 + oy).min(y2 + oy);
+                    let ry1 = (y1 + oy).max(y2 + oy);
+                    if entry.0.len() + nx_rep * ny_rep <= 2048 {
+                        for ix_r in 0..nx_rep {
+                            let dx_r = (ix_r as f64) * sdx;
+                            for iy_r in 0..ny_rep {
+                                let dy_r = (iy_r as f64) * sdy;
+                                entry.0.push((
+                                    round5(rx0 + dx_r),
+                                    round5(ry0 + dy_r),
+                                    round5(rx1 + dx_r),
+                                    round5(ry1 + dy_r),
+                                ));
+                            }
+                        }
                     }
                 }
             }
@@ -258,24 +294,61 @@ fn parse_port_geometries(
             };
             let rest: Vec<&[u8]> = toks.collect();
             let mut idx = 0usize;
-            if idx + 1 < rest.len() && eq_ignore_ascii_case(rest[idx], b"MASK") {
-                idx += 2;
+            while idx < rest.len() {
+                if idx + 1 < rest.len() && eq_ignore_ascii_case(rest[idx], b"MASK") {
+                    idx += 2;
+                } else if eq_ignore_ascii_case(rest[idx], b"ITERATE") {
+                    idx += 1;
+                } else {
+                    break;
+                }
             }
             let mut pts = Vec::new();
             while idx + 1 < rest.len() {
+                if eq_ignore_ascii_case(rest[idx], b"DO") {
+                    break;
+                }
                 if let (Some(px), Some(py)) =
                     (parse_f64_ascii(rest[idx]), parse_f64_ascii(rest[idx + 1]))
                 {
-                    pts.push((round5(px + ox), round5(py + oy)));
+                    pts.push((px + ox, py + oy));
                     idx += 2;
                 } else {
                     break;
                 }
             }
             if pts.len() >= 3 {
+                let (mut nx_rep, mut ny_rep, mut sdx, mut sdy) = (1usize, 1usize, 0.0f64, 0.0f64);
+                if idx + 6 < rest.len()
+                    && eq_ignore_ascii_case(rest[idx], b"DO")
+                    && eq_ignore_ascii_case(rest[idx + 2], b"BY")
+                    && eq_ignore_ascii_case(rest[idx + 4], b"STEP")
+                {
+                    if let (Some(nx), Some(ny), Some(dx), Some(dy)) = (
+                        crate::util::parse_i64_ascii(rest[idx + 1]),
+                        crate::util::parse_i64_ascii(rest[idx + 3]),
+                        parse_f64_ascii(rest[idx + 5]),
+                        parse_f64_ascii(rest[idx + 6]),
+                    ) {
+                        nx_rep = (nx.clamp(1, 16)) as usize;
+                        ny_rep = (ny.clamp(1, 16)) as usize;
+                        sdx = dx;
+                        sdy = dy;
+                    }
+                }
                 let entry = layers_map.get_mut(lname).unwrap();
-                if entry.1.len() < 256 {
-                    entry.1.push(pts);
+                if entry.1.len() + nx_rep * ny_rep <= 256 {
+                    for ix_r in 0..nx_rep {
+                        let dx_r = (ix_r as f64) * sdx;
+                        for iy_r in 0..ny_rep {
+                            let dy_r = (iy_r as f64) * sdy;
+                            entry.1.push(
+                                pts.iter()
+                                    .map(|&(px, py)| (round5(px + dx_r), round5(py + dy_r)))
+                                    .collect(),
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -353,7 +426,16 @@ fn extract_pin_center_fast(pin_body: &[u8], ox: f64, oy: f64) -> Option<(f64, f6
             continue;
         }
         if eq_ignore_ascii_case(toks[0], b"RECT") {
-            let idx = if toks.len() > 2 && eq_ignore_ascii_case(toks[1], b"MASK") { 3 } else { 1 };
+            let mut idx = 1usize;
+            while idx < toks.len() {
+                if idx + 1 < toks.len() && eq_ignore_ascii_case(toks[idx], b"MASK") {
+                    idx += 2;
+                } else if eq_ignore_ascii_case(toks[idx], b"ITERATE") {
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
             if idx + 3 < toks.len() {
                 if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
                     parse_f64_ascii(toks[idx]),
@@ -365,11 +447,23 @@ fn extract_pin_center_fast(pin_body: &[u8], ox: f64, oy: f64) -> Option<(f64, f6
                 }
             }
         } else if eq_ignore_ascii_case(toks[0], b"POLYGON") {
-            let mut idx = if toks.len() > 2 && eq_ignore_ascii_case(toks[1], b"MASK") { 3 } else { 1 };
+            let mut idx = 1usize;
+            while idx < toks.len() {
+                if idx + 1 < toks.len() && eq_ignore_ascii_case(toks[idx], b"MASK") {
+                    idx += 2;
+                } else if eq_ignore_ascii_case(toks[idx], b"ITERATE") {
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
             let mut sx = 0.0f64;
             let mut sy = 0.0f64;
             let mut cnt = 0usize;
             while idx + 1 < toks.len() {
+                if eq_ignore_ascii_case(toks[idx], b"DO") {
+                    break;
+                }
                 if let (Some(px), Some(py)) = (parse_f64_ascii(toks[idx]), parse_f64_ascii(toks[idx + 1])) {
                     sx += px + ox;
                     sy += py + oy;
@@ -392,6 +486,7 @@ fn parse_macro_header_fields(hdr: &[u8]) -> (f64, f64, String, String, f64, f64,
     let mut height = 0.0f64;
     let mut mclass = String::from("CORE");
     let mut msub = String::new();
+    let mut seen_class = false;
     let mut ox = 0.0f64;
     let mut oy = 0.0f64;
     let mut has_explicit_origin = false;
@@ -402,7 +497,7 @@ fn parse_macro_header_fields(hdr: &[u8]) -> (f64, f64, String, String, f64, f64,
             .unwrap_or(hdr.len());
         let line = trim_ascii(&hdr[p..nl]);
         p = if nl < hdr.len() { nl + 1 } else { hdr.len() };
-        if line.len() < 4 {
+        if line.len() < 3 || line[0] == b'#' {
             continue;
         }
         let toks: Vec<&[u8]> = line
@@ -411,6 +506,10 @@ fn parse_macro_header_fields(hdr: &[u8]) -> (f64, f64, String, String, f64, f64,
             .collect();
         if toks.is_empty() {
             continue;
+        }
+        // Stop before PIN / OBS sections so PORT `CLASS NONE ;` never overwrites MACRO CLASS
+        if eq_ignore_ascii_case(toks[0], b"PIN") || eq_ignore_ascii_case(toks[0], b"OBS") {
+            break;
         }
         if width == 0.0
             && toks.len() >= 4
@@ -421,12 +520,15 @@ fn parse_macro_header_fields(hdr: &[u8]) -> (f64, f64, String, String, f64, f64,
                 width = w;
                 height = h;
             }
-        } else if toks.len() >= 2 && eq_ignore_ascii_case(toks[0], b"CLASS") {
+        } else if !seen_class && toks.len() >= 2 && eq_ignore_ascii_case(toks[0], b"CLASS") {
+            seen_class = true;
             mclass = String::from_utf8_lossy(toks[1]).to_ascii_uppercase();
-            if toks.len() >= 3 {
-                msub = String::from_utf8_lossy(toks[2]).to_ascii_uppercase();
-            }
-        } else if toks.len() >= 3 && eq_ignore_ascii_case(toks[0], b"ORIGIN") {
+            msub = if toks.len() >= 3 {
+                String::from_utf8_lossy(toks[2]).to_ascii_uppercase()
+            } else {
+                String::new()
+            };
+        } else if !has_explicit_origin && toks.len() >= 3 && eq_ignore_ascii_case(toks[0], b"ORIGIN") {
             if let (Some(x), Some(y)) = (parse_f64_ascii(toks[1]), parse_f64_ascii(toks[2])) {
                 ox = x;
                 oy = y;
@@ -534,18 +636,35 @@ fn parse_single_macro(
             };
             let pin_slice = &body[p_start..p_end];
 
-            // Extract DIRECTION and USE from pin header lines (before PORT)
+            // Extract DIRECTION and USE from pin lines outside PORT ... END blocks (LEF 5.8 allows them after PORT)
             let mut dir_up: Vec<u8> = Vec::new();
             let mut use_up: Vec<u8> = Vec::new();
             let mut pp = 0usize;
+            let mut in_port = false;
             while pp < pin_slice.len() {
                 let pnl = memchr::memchr(b'\n', &pin_slice[pp..])
                     .map(|r| pp + r)
                     .unwrap_or(pin_slice.len());
                 let pl = trim_ascii(&pin_slice[pp..pnl]);
                 pp = if pnl < pin_slice.len() { pnl + 1 } else { pin_slice.len() };
-                if pl.len() >= 4 && eq_ignore_ascii_case(&pl[..4], b"PORT") && (pl.len() == 4 || pl[4].is_ascii_whitespace()) {
-                    break;
+                if pl.is_empty() || pl[0] == b'#' {
+                    continue;
+                }
+                if in_port {
+                    if eq_ignore_ascii_case(pl, b"END") || eq_ignore_ascii_case(pl, b"END;") {
+                        in_port = false;
+                    }
+                    continue;
+                }
+                if pl.len() >= 4
+                    && eq_ignore_ascii_case(&pl[..4], b"PORT")
+                    && (pl.len() == 4 || pl[4].is_ascii_whitespace())
+                {
+                    if !dir_up.is_empty() && !use_up.is_empty() {
+                        break;
+                    }
+                    in_port = true;
+                    continue;
                 }
                 let toks: Vec<&[u8]> = pl
                     .split(|&b| b.is_ascii_whitespace() || b == b';')
@@ -1223,6 +1342,67 @@ pub fn parse_liberty_cells_rs(
         (dir_out, is_clk)
     }
 
+    /// Strip `/* ... */` and `// ...` comments from a Liberty line (tracking block-comment &
+    /// string state across lines) and record unquoted `{` / `}` positions for exact brace-segment parsing.
+    fn clean_liberty_line(
+        line_raw: &[u8],
+        in_block_comment: &mut bool,
+        out: &mut Vec<u8>,
+        braces: &mut Vec<(usize, u8)>,
+    ) {
+        out.clear();
+        braces.clear();
+        let len = line_raw.len();
+        let mut i = 0usize;
+        let mut in_quote = false;
+
+        while i < len {
+            if *in_block_comment {
+                if i + 1 < len && line_raw[i] == b'*' && line_raw[i + 1] == b'/' {
+                    *in_block_comment = false;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            let b = line_raw[i];
+            if in_quote {
+                out.push(b);
+                if b == b'\\' && i + 1 < len {
+                    i += 1;
+                    out.push(line_raw[i]);
+                } else if b == b'"' {
+                    in_quote = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'/' && i + 1 < len {
+                if line_raw[i + 1] == b'*' {
+                    *in_block_comment = true;
+                    out.push(b' ');
+                    i += 2;
+                    continue;
+                }
+                if line_raw[i + 1] == b'/' {
+                    break;
+                }
+            }
+            if b == b'"' {
+                in_quote = true;
+                out.push(b);
+                i += 1;
+                continue;
+            }
+            if b == b'{' || b == b'}' {
+                braces.push((out.len(), b));
+            }
+            out.push(b);
+            i += 1;
+        }
+    }
+
     fn parse_one_lib_bytes(data: &[u8]) -> Vec<LibCellOut> {
         let mut cells: Vec<LibCellOut> = Vec::new();
         let n = data.len();
@@ -1231,6 +1411,9 @@ pub fn parse_liberty_cells_rs(
         let mut cell_depth: Option<i32> = None;
         let mut pin_depth: Option<i32> = None;
         let mut skip_depth: Option<i32> = None;
+        let mut in_block_comment = false;
+        let mut cleaned_buf: Vec<u8> = Vec::with_capacity(256);
+        let mut braces: Vec<(usize, u8)> = Vec::with_capacity(8);
 
         let mut cur_cell_name: Option<String> = None;
         let mut cur_area: Option<f64> = None;
@@ -1238,80 +1421,47 @@ pub fn parse_liberty_cells_rs(
         let mut cur_pins: Vec<(String, Option<String>, bool)> = Vec::new();
         let mut cur_pin_idx: Option<usize> = None;
 
-        while pos < n {
-            let nl = memchr::memchr(b'\n', &data[pos..n])
-                .map(|r| pos + r)
-                .unwrap_or(n);
-            let line_raw = &data[pos..nl];
-            pos = if nl < n { nl + 1 } else { n };
-
-            let mut opens = 0i32;
-            let mut closes = 0i32;
-            for &b in line_raw {
-                if b == b'{' {
-                    opens += 1;
-                } else if b == b'}' {
-                    closes += 1;
-                }
+        let handle_stmt = |stmt_raw: &[u8],
+                           opens_block: bool,
+                           depth_before: i32,
+                           cur_cell_name: &mut Option<String>,
+                           cur_area: &mut Option<f64>,
+                           cur_kind: &mut u8,
+                           cur_pins: &mut Vec<(String, Option<String>, bool)>,
+                           cur_pin_idx: &mut Option<usize>,
+                           cell_depth: &mut Option<i32>,
+                           pin_depth: &mut Option<i32>,
+                           skip_depth: &mut Option<i32>| {
+            let line = trim_ascii(stmt_raw);
+            if line.is_empty() {
+                return;
             }
-
-            if let Some(sd) = skip_depth {
-                depth += opens - closes;
-                if depth < sd {
-                    skip_depth = None;
-                }
-                if let Some(pd) = pin_depth {
-                    if depth < pd {
-                        pin_depth = None;
-                        cur_pin_idx = None;
+            if cur_cell_name.is_none() {
+                if opens_block
+                    && line.len() > 5
+                    && &line[..4] == b"cell"
+                    && (line[4] == b'(' || line[4].is_ascii_whitespace())
+                {
+                    if let Some((cname, _)) = extract_paren_ident(&line[4..]) {
+                        *cur_cell_name = Some(cname);
+                        *cur_area = None;
+                        *cur_kind = 0;
+                        cur_pins.clear();
+                        *cell_depth = Some(depth_before + 1);
                     }
                 }
-                if let Some(cd) = cell_depth {
-                    if depth < cd {
-                        if let Some(cn) = cur_cell_name.take() {
-                            cells.push((cn, cur_area.take(), cur_kind, std::mem::take(&mut cur_pins)));
-                        }
-                        cur_kind = 0;
-                        cell_depth = None;
-                    }
-                }
-                continue;
-            }
-
-            let line = trim_ascii(line_raw);
-            if !line.is_empty() {
-                if cur_cell_name.is_none() {
-                    if line.len() > 5
-                        && &line[..4] == b"cell"
-                        && (line[4] == b'(' || line[4].is_ascii_whitespace())
+            } else if cur_pin_idx.is_none() {
+                // Inside cell, outside pin
+                if opens_block {
+                    if line.len() > 4
+                        && (&line[..3] == b"pin" || &line[..3] == b"bus")
+                        && (line[3] == b'(' || line[3].is_ascii_whitespace())
                     {
-                        if let Some((cname, _)) = extract_paren_ident(&line[4..]) {
-                            cur_cell_name = Some(cname);
-                            cur_area = None;
-                            cur_kind = 0;
-                            cur_pins.clear();
-                            cell_depth = Some(depth + 1);
+                        if let Some((pname, _)) = extract_paren_ident(&line[3..]) {
+                            cur_pins.push((pname, None, false));
+                            *cur_pin_idx = Some(cur_pins.len() - 1);
+                            *pin_depth = Some(depth_before + 1);
                         }
-                    }
-                } else if cur_pin_idx.is_none() {
-                    // Inside cell, outside pin
-                    if line.len() > 5 && &line[..4] == b"area" && (line[4] == b':' || line[4].is_ascii_whitespace()) {
-                        if let Some(col) = memchr::memchr(b':', &line[4..]) {
-                            let rest = trim_ascii(&line[4 + col + 1..]);
-                            if let Some(semi) = memchr::memchr(b';', rest) {
-                                if let Ok(v) = std::str::from_utf8(trim_ascii(&rest[..semi]))
-                                    .unwrap_or("")
-                                    .parse::<f64>()
-                                {
-                                    cur_area = Some(v);
-                                }
-                            }
-                        }
-                    } else if line.len() >= 28
-                        && eq_ignore_ascii_case(&line[..28], b"CLOCK_GATING_INTEGRATED_CELL")
-                        && trim_ascii(&line[28..]).starts_with(b":")
-                    {
-                        cur_kind = 3; // ICG
                     } else if (line.len() >= 3
                         && eq_ignore_ascii_case(&line[..2], b"FF")
                         && trim_ascii(&line[2..]).starts_with(b"("))
@@ -1319,8 +1469,8 @@ pub fn parse_liberty_cells_rs(
                             && eq_ignore_ascii_case(&line[..7], b"FF_BANK")
                             && trim_ascii(&line[7..]).starts_with(b"("))
                     {
-                        if cur_kind != 3 {
-                            cur_kind = 1; // FF
+                        if *cur_kind != 3 {
+                            *cur_kind = 1; // FF
                         }
                     } else if (line.len() >= 6
                         && eq_ignore_ascii_case(&line[..5], b"LATCH")
@@ -1329,62 +1479,168 @@ pub fn parse_liberty_cells_rs(
                             && eq_ignore_ascii_case(&line[..10], b"LATCH_BANK")
                             && trim_ascii(&line[10..]).starts_with(b"("))
                     {
-                        if cur_kind == 0 {
-                            cur_kind = 2; // LATCH
+                        if *cur_kind == 0 {
+                            *cur_kind = 2; // LATCH
                         }
-                    } else if line.len() > 4
-                        && (&line[..3] == b"pin" || &line[..3] == b"bus")
-                        && (line[3] == b'(' || line[3].is_ascii_whitespace())
+                    } else if line.starts_with(b"leakage_power")
+                        || line.starts_with(b"statetable")
+                        || line.starts_with(b"test_cell")
                     {
-                        if let Some((pname, after_brace)) = extract_paren_ident(&line[3..]) {
-                            let (d_opt, is_c) = scan_pin_attrs_line(&line[3 + after_brace..]);
-                            cur_pins.push((pname, d_opt, is_c));
-                            cur_pin_idx = Some(cur_pins.len() - 1);
-                            pin_depth = Some(depth + 1);
-                        }
-                    } else if opens > closes
-                        && (line.starts_with(b"leakage_power")
-                            || line.starts_with(b"statetable")
-                            || line.starts_with(b"test_cell"))
-                    {
-                        skip_depth = Some(depth + 1);
+                        *skip_depth = Some(depth_before + 1);
                     }
                 } else {
-                    // Inside pin/bus: skip nested timing / internal_power LUT blocks immediately!
-                    if opens > closes
-                        && (line.starts_with(b"timing")
-                            || line.starts_with(b"internal_power")
-                            || line.starts_with(b"em_max_toggle_rate")
-                            || line.starts_with(b"electromigration"))
-                    {
-                        skip_depth = Some(depth + 1);
-                    } else if let Some(pidx) = cur_pin_idx {
-                        let (d_opt, is_c) = scan_pin_attrs_line(line);
-                        if let Some(d) = d_opt {
-                            cur_pins[pidx].1 = Some(d);
+                    // Statement(s) without opening `{`, potentially `;`-separated on same line
+                    for sub in line.split(|&b| b == b';') {
+                        let s = trim_ascii(sub);
+                        if s.is_empty() {
+                            continue;
                         }
-                        if is_c {
-                            cur_pins[pidx].2 = true;
+                        if s.len() > 5
+                            && &s[..4] == b"area"
+                            && (s[4] == b':' || s[4].is_ascii_whitespace())
+                        {
+                            if let Some(col) = memchr::memchr(b':', &s[4..]) {
+                                let v_str = std::str::from_utf8(trim_ascii(&s[4 + col + 1..])).unwrap_or("");
+                                if let Ok(v) = v_str.parse::<f64>() {
+                                    if v.is_finite() {
+                                        *cur_area = Some(v);
+                                    }
+                                }
+                            }
+                        } else if s.len() >= 28
+                            && eq_ignore_ascii_case(&s[..28], b"CLOCK_GATING_INTEGRATED_CELL")
+                            && trim_ascii(&s[28..]).starts_with(b":")
+                        {
+                            *cur_kind = 3; // ICG
                         }
                     }
                 }
+            } else {
+                // Inside pin/bus
+                if opens_block
+                    && (line.starts_with(b"timing")
+                        || line.starts_with(b"internal_power")
+                        || line.starts_with(b"em_max_toggle_rate")
+                        || line.starts_with(b"electromigration"))
+                {
+                    *skip_depth = Some(depth_before + 1);
+                } else if let Some(pidx) = *cur_pin_idx {
+                    let (d_opt, is_c) = scan_pin_attrs_line(line);
+                    if let Some(d) = d_opt {
+                        cur_pins[pidx].1 = Some(d);
+                    }
+                    if is_c {
+                        cur_pins[pidx].2 = true;
+                    }
+                }
+            }
+        };
+
+        while pos < n {
+            let nl = memchr::memchr(b'\n', &data[pos..n])
+                .map(|r| pos + r)
+                .unwrap_or(n);
+            let line_raw = &data[pos..nl];
+            pos = if nl < n { nl + 1 } else { n };
+
+            clean_liberty_line(line_raw, &mut in_block_comment, &mut cleaned_buf, &mut braces);
+            if cleaned_buf.is_empty() {
+                continue;
             }
 
-            depth += opens - closes;
-            if let Some(pd) = pin_depth {
-                if depth < pd {
-                    pin_depth = None;
-                    cur_pin_idx = None;
+            if braces.is_empty() {
+                if skip_depth.is_none() {
+                    handle_stmt(
+                        &cleaned_buf,
+                        false,
+                        depth,
+                        &mut cur_cell_name,
+                        &mut cur_area,
+                        &mut cur_kind,
+                        &mut cur_pins,
+                        &mut cur_pin_idx,
+                        &mut cell_depth,
+                        &mut pin_depth,
+                        &mut skip_depth,
+                    );
+                }
+                continue;
+            }
+
+            let mut seg_start = 0usize;
+            for &(bpos, bch) in &braces {
+                if bch == b'{' {
+                    if skip_depth.is_none() {
+                        handle_stmt(
+                            &cleaned_buf[seg_start..=bpos],
+                            true,
+                            depth,
+                            &mut cur_cell_name,
+                            &mut cur_area,
+                            &mut cur_kind,
+                            &mut cur_pins,
+                            &mut cur_pin_idx,
+                            &mut cell_depth,
+                            &mut pin_depth,
+                            &mut skip_depth,
+                        );
+                    }
+                    depth += 1;
+                    seg_start = bpos + 1;
+                } else {
+                    if skip_depth.is_none() && bpos > seg_start {
+                        handle_stmt(
+                            &cleaned_buf[seg_start..bpos],
+                            false,
+                            depth,
+                            &mut cur_cell_name,
+                            &mut cur_area,
+                            &mut cur_kind,
+                            &mut cur_pins,
+                            &mut cur_pin_idx,
+                            &mut cell_depth,
+                            &mut pin_depth,
+                            &mut skip_depth,
+                        );
+                    }
+                    depth -= 1;
+                    if let Some(sd) = skip_depth {
+                        if depth < sd {
+                            skip_depth = None;
+                        }
+                    }
+                    if let Some(pd) = pin_depth {
+                        if depth < pd {
+                            pin_depth = None;
+                            cur_pin_idx = None;
+                        }
+                    }
+                    if let Some(cd) = cell_depth {
+                        if depth < cd {
+                            if let Some(cn) = cur_cell_name.take() {
+                                cells.push((cn, cur_area.take(), cur_kind, std::mem::take(&mut cur_pins)));
+                            }
+                            cur_kind = 0;
+                            cell_depth = None;
+                        }
+                    }
+                    seg_start = bpos + 1;
                 }
             }
-            if let Some(cd) = cell_depth {
-                if depth < cd {
-                    if let Some(cn) = cur_cell_name.take() {
-                        cells.push((cn, cur_area.take(), cur_kind, std::mem::take(&mut cur_pins)));
-                    }
-                    cur_kind = 0;
-                    cell_depth = None;
-                }
+            if seg_start < cleaned_buf.len() && skip_depth.is_none() {
+                handle_stmt(
+                    &cleaned_buf[seg_start..],
+                    false,
+                    depth,
+                    &mut cur_cell_name,
+                    &mut cur_area,
+                    &mut cur_kind,
+                    &mut cur_pins,
+                    &mut cur_pin_idx,
+                    &mut cell_depth,
+                    &mut pin_depth,
+                    &mut skip_depth,
+                );
             }
         }
         cells
@@ -1437,21 +1693,43 @@ pub fn parse_lef_cell_meta_rs(
         let mut cur_is_block = false;
         let mut cur_pins: Vec<(String, String)> = Vec::new();
         let mut cur_pin: Option<String> = None;
+        let mut in_propdefs = false;
 
         while pos < n {
             let nl = memchr::memchr(b'\n', &data[pos..n])
                 .map(|r| pos + r)
                 .unwrap_or(n);
-            let line = trim_ascii(&data[pos..nl]);
+            let mut raw_line = &data[pos..nl];
             pos = if nl < n { nl + 1 } else { n };
-            if line.is_empty() || line[0] == b'#' {
+            // Strip inline `#` comment (at line start or preceded by whitespace)
+            if let Some(hpos) = memchr::memchr(b'#', raw_line) {
+                if hpos == 0 || raw_line[hpos - 1].is_ascii_whitespace() {
+                    raw_line = &raw_line[..hpos];
+                }
+            }
+            let line = trim_ascii(raw_line);
+            if line.is_empty() {
                 continue;
             }
-            let mut it = line.split(|&b| b.is_ascii_whitespace()).filter(|t| !t.is_empty());
+            let mut it = line
+                .split(|&b| b.is_ascii_whitespace() || b == b';')
+                .filter(|t| !t.is_empty());
             let Some(kw) = it.next() else {
                 continue;
             };
-            if kw == b"MACRO" {
+            if in_propdefs {
+                if eq_ignore_ascii_case(kw, b"END")
+                    && it.next().map_or(false, |t| eq_ignore_ascii_case(t, b"PROPERTYDEFINITIONS"))
+                {
+                    in_propdefs = false;
+                }
+                continue;
+            }
+            if eq_ignore_ascii_case(kw, b"PROPERTYDEFINITIONS") {
+                in_propdefs = true;
+                continue;
+            }
+            if eq_ignore_ascii_case(kw, b"MACRO") {
                 if let Some(mname_b) = it.next() {
                     if let Some(prev) = cur_macro.take() {
                         out.push((prev, cur_is_block, std::mem::take(&mut cur_pins)));
@@ -1467,17 +1745,17 @@ pub fn parse_lef_cell_meta_rs(
                 continue;
             };
             if cur_pin.is_none() {
-                if kw == b"CLASS" {
+                if eq_ignore_ascii_case(kw, b"CLASS") {
                     if let Some(cls) = it.next() {
                         if eq_ignore_ascii_case(cls, b"BLOCK") {
                             cur_is_block = true;
                         }
                     }
-                } else if kw == b"PIN" {
+                } else if eq_ignore_ascii_case(kw, b"PIN") {
                     if let Some(pn) = it.next() {
                         cur_pin = Some(String::from_utf8_lossy(pn).into_owned());
                     }
-                } else if kw == b"END" {
+                } else if eq_ignore_ascii_case(kw, b"END") {
                     if let Some(en) = it.next() {
                         if en == cm.as_bytes() {
                             let m = cur_macro.take().unwrap();
@@ -1486,9 +1764,8 @@ pub fn parse_lef_cell_meta_rs(
                         }
                     }
                 }
-            } else if kw == b"DIRECTION" {
-                if let Some(d_raw) = it.next() {
-                    let d_clean = d_raw.strip_suffix(b";").unwrap_or(d_raw);
+            } else if eq_ignore_ascii_case(kw, b"DIRECTION") {
+                if let Some(d_clean) = it.next() {
                     if eq_ignore_ascii_case(d_clean, b"INPUT") {
                         cur_pins.push((cur_pin.clone().unwrap(), "INPUT".to_string()));
                     } else if eq_ignore_ascii_case(d_clean, b"OUTPUT") {
@@ -1497,7 +1774,7 @@ pub fn parse_lef_cell_meta_rs(
                         cur_pins.push((cur_pin.clone().unwrap(), "INOUT".to_string()));
                     }
                 }
-            } else if kw == b"END" {
+            } else if eq_ignore_ascii_case(kw, b"END") {
                 if let Some(en) = it.next() {
                     if let Some(ref cp) = cur_pin {
                         if en == cp.as_bytes() {

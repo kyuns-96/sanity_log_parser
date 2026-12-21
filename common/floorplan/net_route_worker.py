@@ -38,8 +38,8 @@ _NET_ROUTE_DETAIL_RE = re.compile(
     rb"|\bTAPERRULE\s+([A-Za-z0-9_./\\-]+)"
     rb"|(\bTAPER\b)"
     rb"|(\bVIRTUAL\b)"
-    rb"|\bRECT\s*\(\s*[+-]?\d+\s+[+-]?\d+\s*\)\s*\([^)]*\)"
-    rb"|\bRECT\s*\([^)]*\)"
+    rb"|\bRECT\s+(?:MASK\s+\d+\s+)?\(\s*[+-]?\d+\s+[+-]?\d+\s*\)\s*\([^)]*\)"
+    rb"|\bRECT\s+(?:MASK\s+\d+\s+)?\([^)]*\)"
     rb"|\bMASK\s+\d+"
     rb"|\bSTYLE\s+\d+"
     rb"|\bSHAPE\s+[A-Za-z0-9_]+"
@@ -943,9 +943,11 @@ class _NetRouteWorkerAccumulator:
                         # `vid == -1` means tok is a known DEF keyword or via orient!
                         tu = tok.upper()
                         if tu == b"RECT":
-                            # DEF 5.8 `RECT ( dx1 dy1 dx2 dy2 )` is ONE group and keeps the current point/layer;
-                            # only the legacy two-point `RECT ( x1 y1 ) ( x2 y2 )` form consumes a second group.
+                            # DEF 5.8 `RECT [MASK <n>] ( dx1 dy1 dx2 dy2 )` is ONE group and keeps the current point/layer;
+                            # only the legacy two-point `RECT [MASK <n>] ( x1 y1 ) ( x2 y2 )` form consumes a second group.
                             i += 1
+                            if i + 1 < nt and toks[i].upper() == b"MASK":
+                                i += 2
                             if i < nt and toks[i] == b"(":
                                 j = i + 1
                                 while j < nt and toks[j] != b")":

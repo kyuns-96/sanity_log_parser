@@ -109,12 +109,18 @@ def sketch_overlap_score(a: Sequence[str], b: Sequence[str]) -> int:
 def inspect_cas_delta_header(delta_frame: bytes) -> tuple[str, int, str]:
     rs = get_rust_accel()
     if rs is not None and hasattr(rs, "inspect_cas_delta_header_rs"):
-        base_sha, orig_len, orig_sha = rs.inspect_cas_delta_header_rs(delta_frame)
-        return str(base_sha), int(orig_len), str(orig_sha)
+        try:
+            base_sha, orig_len, orig_sha = rs.inspect_cas_delta_header_rs(delta_frame)
+            return str(base_sha), int(orig_len), str(orig_sha)
+        except ValueError as exc:
+            raise DomainError(str(exc), code="corrupt_cas_delta", status_code=500) from exc
     if len(delta_frame) < 92 or delta_frame[:8] != CAS_DELTA_MAGIC:
         raise DomainError("Invalid DAFPDLT1 delta frame.", code="corrupt_cas_delta", status_code=500)
     import struct
 
+    version = struct.unpack_from("<H", delta_frame, 8)[0]
+    if version != 1:
+        raise DomainError(f"Unsupported DAFPDLT1 version {version}.", code="corrupt_cas_delta", status_code=500)
     base_sha = delta_frame[12:44].hex()
     orig_len = struct.unpack_from("<I", delta_frame, 44)[0]
     orig_sha = delta_frame[48:80].hex()
@@ -1325,16 +1331,19 @@ def load_l0_reverse_targets(
     return prev_pool, ckpt_pool
 
 
-def _build_sketch_inverted_index(pool: Sequence[dict[str, Any]]) -> dict[str, list[int]]:
-    """Map each 16-hex MinHash sketch token to pool indices for O(16) overlap candidate lookup."""
-    inv: dict[str, list[int]] = {}
+def _build_sketch_inverted_index(pool: Sequence[dict[str, Any]]) -> list[dict[str, list[int]]]:
+    """Map each positional `(slot_idx, token)` of 16-salt MinHash sketches to pool indices."""
+    slots: list[dict[str, list[int]]] = [{} for _ in range(16)]
     for idx, c in enumerate(pool):
         if int(c.get("logical_byte_length") or 0) < CAS_DELTA_MIN_PART_BYTES:
             continue
-        for tok in c.get("sketch") or ():
+        sk = c.get("sketch") or ()
+        if len(sk) != 16:
+            continue
+        for k, tok in enumerate(sk):
             if tok:
-                inv.setdefault(tok, []).append(idx)
-    return inv
+                slots[k].setdefault(tok, []).append(idx)
+    return slots
 
 
 def _match_best_l0_target(
@@ -1343,7 +1352,7 @@ def _match_best_l0_target(
     new_size: int,
     pool: Sequence[dict[str, Any]],
     used_shas: set[str],
-    sketch_inv: Mapping[str, Sequence[int]] | None = None,
+    sketch_inv: Sequence[Mapping[str, Sequence[int]]] | None = None,
 ) -> dict[str, Any] | None:
     """Greedy best-sketch 1-to-1 match for one new L0 part against an L0 target pool."""
     if not pool or new_size < CAS_DELTA_MIN_PART_BYTES:
@@ -1352,15 +1361,14 @@ def _match_best_l0_target(
     best_key: tuple[int, int, int] | None = None
     pool_size = len(pool)
 
-    # Fast inverted-index path when pool > 16 and new_sketch is non-empty: O(candidates) instead of O(pool_size * 16)
-    if sketch_inv is not None and pool_size > 16 and new_sketch:
+    # Fast positional inverted-index path when pool > 16 and new_sketch has all 16 salts:
+    # computes exact positional `sketch_overlap_score` in O(candidates) instead of O(pool_size * 16).
+    if sketch_inv is not None and pool_size > 16 and len(new_sketch) == 16 and len(sketch_inv) == 16:
         cand_counts: dict[int, int] = {}
-        seen_toks: set[str] = set()
-        for tok in new_sketch:
-            if not tok or tok in seen_toks:
+        for k, tok in enumerate(new_sketch):
+            if not tok:
                 continue
-            seen_toks.add(tok)
-            for idx in sketch_inv.get(tok, ()):
+            for idx in sketch_inv[k].get(tok, ()):
                 cand_counts[idx] = cand_counts.get(idx, 0) + 1
         for idx, ov in cand_counts.items():
             c = pool[idx]
@@ -1868,6 +1876,34 @@ def apply_reverse_deltas_batch(
                         fb_used_bases.add(bsha)
                         flipped_parts += 1
                         saved_bytes += max(0, orig_len - len(dbytes))
+
+                clean_freezes = list(
+                    dict.fromkeys(s.strip().lower() for s in freeze_shas if isinstance(s, str) and len(s.strip()) == 64)
+                )
+                for fsh in clean_freezes:
+                    frow = conn.execute(
+                        sql.SQL(
+                            "SELECT id, payload FROM {} WHERE record_type='fp_temp_artifact' AND state='active' "
+                            "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                            "AND payload->>'version_id'='__cas__' AND payload->>'view_name'=%s "
+                            "AND COALESCE(payload->'metadata'->>'delta_magic', '') <> 'DAFPDLT1' LIMIT 1"
+                        ).format(tr_tbl),
+                        (project_id, block_id, f"{prefix}{fsh}"),
+                    ).fetchone()
+                    if frow:
+                        p = dict(frow.get("payload") or {})
+                        m = dict(p.get("metadata") or {})
+                        m["rev_checkpoint"] = True
+                        m["rev_chain_len"] = 0
+                        p["metadata"] = m
+                        pjson = dumps(p)
+                        conn.execute(
+                            sql.SQL(
+                                "UPDATE {} SET payload=%s::jsonb, payload_sha256=%s, updated_by=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s"
+                            ).format(tr_tbl),
+                            (pjson, json_digest(pjson), actor, frow["id"]),
+                        )
+                        frozen_parts += 1
             else:
                 if validated_parts:
                     base_shas = list(dict.fromkeys(b for _, b, _, _ in validated_parts))
@@ -1954,6 +1990,94 @@ def apply_reverse_deltas_batch(
                             (pjson, json_digest(pjson), actor, frow["id"]),
                         )
                         frozen_parts += 1
+
+            # Pack index reverse-deltas & checkpoint freezes in temp-fallback table
+            for target_uid, base_uid, dbytes in index_delta_entries:
+                if target_uid == base_uid or not is_cas_delta_bytes(dbytes):
+                    continue
+                base_sha, orig_len, orig_sha = inspect_cas_delta_header(dbytes)
+                if len(dbytes) >= orig_len or orig_len <= 0:
+                    continue
+                brow = conn.execute(
+                    sql.SQL(
+                        "SELECT id, payload FROM {} WHERE id=%s AND record_type='fp_temp_artifact' AND state='active' "
+                        "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                        "AND COALESCE(payload->'metadata'->>'delta_magic', '') <> 'DAFPDLT1' LIMIT 1"
+                    ).format(tr_tbl),
+                    (base_uid, project_id, block_id),
+                ).fetchone()
+                if brow is None:
+                    continue
+                bp = dict(brow.get("payload") or {})
+                bm = bp.get("metadata") if isinstance(bp.get("metadata"), dict) else {}
+                b_logical = str(bm.get("sha256") or bp.get("sha256") or "").lower()
+                if b_logical != base_sha:
+                    continue
+                trow = conn.execute(
+                    sql.SQL(
+                        "SELECT id, payload FROM {} WHERE id=%s AND record_type='fp_temp_artifact' AND state='active' "
+                        "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                        "AND COALESCE(payload->'metadata'->>'delta_magic', '') <> 'DAFPDLT1' LIMIT 1"
+                    ).format(tr_tbl),
+                    (target_uid, project_id, block_id),
+                ).fetchone()
+                if trow is None:
+                    continue
+                tp = dict(trow.get("payload") or {})
+                if int(tp.get("byte_length") or 0) != orig_len or str(tp.get("sha256") or "").lower() != orig_sha:
+                    continue
+                tm = dict(tp.get("metadata") or {})
+                tm.update(
+                    {
+                        "sha256": orig_sha,
+                        "logical_byte_length": orig_len,
+                        "pack_family": pack_family,
+                        "delta_magic": "DAFPDLT1",
+                        "delta_base_id": str(base_uid),
+                        "delta_base_sha256": base_sha,
+                        "delta_depth": 1,
+                        "delta_direction": "reverse",
+                        "rev_checkpoint": False,
+                        "rev_chain_len": 0,
+                    }
+                )
+                tp["metadata"] = tm
+                tp["artifact_bytes_b64"] = base64.b64encode(dbytes).decode("ascii")
+                tp["byte_length"] = len(dbytes)
+                tp["sha256"] = _sha256(dbytes).hexdigest()
+                pjson = dumps(tp)
+                conn.execute(
+                    sql.SQL(
+                        "UPDATE {} SET payload=%s::jsonb, payload_sha256=%s, updated_by=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s"
+                    ).format(tr_tbl),
+                    (pjson, json_digest(pjson), actor, trow["id"]),
+                )
+                flipped_indices += 1
+                saved_bytes += max(0, orig_len - len(dbytes))
+
+            for f_uid in list(dict.fromkeys(freeze_index_ids)):
+                frow = conn.execute(
+                    sql.SQL(
+                        "SELECT id, payload FROM {} WHERE id=%s AND record_type='fp_temp_artifact' AND state='active' "
+                        "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
+                        "AND COALESCE(payload->'metadata'->>'delta_magic', '') <> 'DAFPDLT1' LIMIT 1"
+                    ).format(tr_tbl),
+                    (f_uid, project_id, block_id),
+                ).fetchone()
+                if frow is not None:
+                    fp = dict(frow.get("payload") or {})
+                    fm = dict(fp.get("metadata") or {})
+                    fm["rev_checkpoint"] = True
+                    fm["rev_chain_len"] = 0
+                    fp["metadata"] = fm
+                    pjson = dumps(fp)
+                    conn.execute(
+                        sql.SQL(
+                            "UPDATE {} SET payload=%s::jsonb, payload_sha256=%s, updated_by=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s"
+                        ).format(tr_tbl),
+                        (pjson, json_digest(pjson), actor, frow["id"]),
+                    )
+                    frozen_indices += 1
 
     return {
         "flipped_parts": flipped_parts,

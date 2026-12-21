@@ -13,7 +13,7 @@ use crate::util::{
     build_pool, encode_front_coded_uvar, encode_str_table_interleaved, eq_ignore_ascii_case,
     pack_dafp_frame, parse_i64_ascii, parse_orient_code_b, push_svarint, push_uvarint,
     quantize_coord_u16, read_file_bytes_maybe_gz, round3, sha256_hex, should_cut_cdc_key,
-    split_mmap_semicolon_ranges, strip_hash_comments, trim_ascii, unescape_def_bytes,
+    split_mmap_semicolon_ranges, trim_ascii, unescape_def_bytes,
     zlib_compress,
 };
 
@@ -122,10 +122,30 @@ fn infer_logic_kind_code(master: &str) -> u8 {
     }
     if u.contains("DFF") || u.contains("FLOP") || u.contains("MSFF") || u.contains("SYNCFF")
         || u.starts_with("FDN") || u.starts_with("FDP") || u.starts_with("FDR") || u.starts_with("FDS")
+        || u.contains("SDFR") || u.contains("DFQ")
+        || {
+            let ub = u.as_bytes();
+            let mut found_fd = false;
+            let mut idx = 0usize;
+            while idx + 2 < ub.len() {
+                if ub[idx] == b'F' && ub[idx + 1] == b'D' {
+                    let mut j = idx + 2;
+                    while j < ub.len() && ub[j].is_ascii_alphanumeric() {
+                        j += 1;
+                    }
+                    if j < ub.len() && ub[j] == b'_' {
+                        found_fd = true;
+                        break;
+                    }
+                }
+                idx += 1;
+            }
+            found_fd
+        }
     {
         return LK_FF;
     }
-    for kw in ["LATCH", "DLH", "DLL", "LDN", "LDP", "TLAT"] {
+    for kw in ["LATCH", "DLH", "DLL", "LDN", "LDP", "TLAT", "LHQ", "LNQ"] {
         if u.contains(kw) {
             return LK_LATCH;
         }
@@ -140,44 +160,54 @@ fn infer_logic_kind_code(master: &str) -> u8 {
     {
         return LK_MUX;
     }
-    if contains_tok_or_pfx(&u, "INV") || contains_tok_or_pfx(&u, "CKINV") || contains_tok_or_pfx(&u, "KINV")
+    if contains_tok_or_pfx(&u, "INV") || contains_tok_or_pfx(&u, "CINV")
+        || contains_tok_or_pfx(&u, "CKINV") || contains_tok_or_pfx(&u, "KINV")
         || u.contains("INVD") || u.contains("CKND") || u.contains("INVX") || u.starts_with("IV")
     {
         return LK_INV;
     }
-    if contains_tok_or_pfx(&u, "BUF") || contains_tok_or_pfx(&u, "CKBUF") || contains_tok_or_pfx(&u, "KBUF")
+    if contains_tok_or_pfx(&u, "BUF") || contains_tok_or_pfx(&u, "CBUF")
+        || contains_tok_or_pfx(&u, "CKBUF") || contains_tok_or_pfx(&u, "KBUF")
         || u.contains("BUFD") || u.contains("BUFX") || u.contains("CKBD") || u.contains("DLY")
-        || u.contains("DEL0") || u.contains("DEL1") || u.contains("DEL2") || u.contains("DEL3") || u.contains("DEL4")
+        || u.as_bytes().windows(4).any(|w| &w[..3] == b"DEL" && w[3].is_ascii_digit())
     {
         return LK_BUF;
     }
-    if contains_tok_or_pfx(&u, "XNOR") || contains_tok_or_pfx(&u, "CKXNOR")
+    if contains_tok_or_pfx(&u, "XNOR") || contains_tok_or_pfx(&u, "CXNOR")
+        || contains_tok_or_pfx(&u, "CKXNOR") || contains_tok_or_pfx(&u, "KXNOR")
         || contains_tok_or_pfx(&u, "XNR2") || contains_tok_or_pfx(&u, "XNR3") || contains_tok_or_pfx(&u, "XNR4")
     {
         return LK_XNOR;
     }
-    if contains_tok_or_pfx(&u, "XOR") || contains_tok_or_pfx(&u, "CKXOR")
+    if contains_tok_or_pfx(&u, "XOR") || contains_tok_or_pfx(&u, "CXOR")
+        || contains_tok_or_pfx(&u, "CKXOR") || contains_tok_or_pfx(&u, "KXOR")
         || contains_tok_or_pfx(&u, "XR2") || contains_tok_or_pfx(&u, "XR3") || contains_tok_or_pfx(&u, "XR4")
     {
         return LK_XOR;
     }
-    if contains_tok_or_pfx(&u, "NAND") || contains_tok_or_pfx(&u, "CKNAND")
+    if contains_tok_or_pfx(&u, "NAND") || contains_tok_or_pfx(&u, "CNAND")
+        || contains_tok_or_pfx(&u, "CKNAND") || contains_tok_or_pfx(&u, "KNAND")
         || contains_tok_or_pfx(&u, "ND2") || contains_tok_or_pfx(&u, "ND3") || contains_tok_or_pfx(&u, "ND4")
     {
         return LK_NAND;
     }
-    if contains_tok_or_pfx(&u, "NOR") || contains_tok_or_pfx(&u, "CKNOR")
+    if contains_tok_or_pfx(&u, "NOR") || contains_tok_or_pfx(&u, "CNOR")
+        || contains_tok_or_pfx(&u, "CKNOR") || contains_tok_or_pfx(&u, "KNOR")
         || contains_tok_or_pfx(&u, "NR2") || contains_tok_or_pfx(&u, "NR3") || contains_tok_or_pfx(&u, "NR4")
     {
         return LK_NOR;
     }
-    if contains_tok_or_pfx(&u, "AND") || contains_tok_or_pfx(&u, "CKAND")
+    if contains_tok_or_pfx(&u, "AND") || contains_tok_or_pfx(&u, "CAND")
+        || contains_tok_or_pfx(&u, "CKAND") || contains_tok_or_pfx(&u, "KAND")
         || contains_tok_or_pfx(&u, "AN2") || contains_tok_or_pfx(&u, "AN3") || contains_tok_or_pfx(&u, "AN4")
     {
         return LK_AND;
     }
     if contains_tok_or_pfx(&u, "OR2") || contains_tok_or_pfx(&u, "OR3") || contains_tok_or_pfx(&u, "OR4")
+        || contains_tok_or_pfx(&u, "COR2") || contains_tok_or_pfx(&u, "COR3") || contains_tok_or_pfx(&u, "COR4")
         || contains_tok_or_pfx(&u, "CKOR2") || contains_tok_or_pfx(&u, "CKOR3") || contains_tok_or_pfx(&u, "CKOR4")
+        || contains_tok_or_pfx(&u, "KOR2") || contains_tok_or_pfx(&u, "KOR3") || contains_tok_or_pfx(&u, "KOR4")
+        || u == "OR" || u.starts_with("OR_") || u.ends_with("_OR") || u.contains("_OR_")
     {
         return LK_OR;
     }
@@ -783,7 +813,7 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
 
             // 2. Parse DEF PINS section
             for &(ps, pe) in &eff_pin_ranges {
-                let cleaned = strip_hash_comments(&data[ps..pe]);
+                let cleaned = crate::util::strip_def_comments_and_quotes(&data[ps..pe]);
                 let slice: &[u8] = &cleaned;
                 let mut pos = 0usize;
                 while pos < slice.len() {
@@ -802,14 +832,15 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                         .split(|&b| b.is_ascii_whitespace())
                         .filter(|t| !t.is_empty())
                         .collect();
-                    let mut net_nm = pname.clone();
+                    let mut net_nm: Option<String> = None;
                     let mut pdir = PD_INOUT;
                     let mut is_pg = false;
+                    let mut placed_xy: Option<(f64, f64)> = None;
                     let mut ti = 0usize;
                     while ti < toks.len() {
                         if toks[ti] == b"+" && ti + 2 < toks.len() {
                             if eq_ignore_ascii_case(toks[ti + 1], b"NET") {
-                                net_nm = String::from_utf8_lossy(&unescape_def_bytes(toks[ti + 2])).into_owned();
+                                net_nm = Some(String::from_utf8_lossy(&unescape_def_bytes(toks[ti + 2])).into_owned());
                             } else if eq_ignore_ascii_case(toks[ti + 1], b"DIRECTION") {
                                 let d = toks[ti + 2];
                                 pdir = if eq_ignore_ascii_case(d, b"INPUT") {
@@ -822,6 +853,7 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                             } else if eq_ignore_ascii_case(toks[ti + 1], b"USE") {
                                 if eq_ignore_ascii_case(toks[ti + 2], b"POWER")
                                     || eq_ignore_ascii_case(toks[ti + 2], b"GROUND")
+                                    || eq_ignore_ascii_case(toks[ti + 2], b"ANALOG")
                                 {
                                     is_pg = true;
                                 }
@@ -832,7 +864,7 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                                 && toks[ti + 2] == b"("
                             {
                                 if let (Some(px), Some(py)) = (parse_i64_ascii(toks[ti + 3]), parse_i64_ascii(toks[ti + 4])) {
-                                    port_coords.insert(pname.clone(), (px as f64 * inv_dbu, py as f64 * inv_dbu));
+                                    placed_xy = Some((px as f64 * inv_dbu, py as f64 * inv_dbu));
                                 }
                             }
                         }
@@ -841,8 +873,13 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                     if is_pg {
                         continue;
                     }
+                    if let Some(xy) = placed_xy {
+                        port_coords.insert(pname.clone(), xy);
+                    }
                     port_dir_map.insert(pname.clone(), pdir);
-                    port_net_map.insert(pname, net_nm);
+                    if let Some(explicit_net) = net_nm {
+                        port_net_map.insert(pname, explicit_net);
+                    }
                 }
             }
 
@@ -863,7 +900,7 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                     sub_c
                         .par_iter()
                         .map(|&(s, e)| {
-                            let cleaned = strip_hash_comments(&data[s..e]);
+                            let cleaned = crate::util::strip_def_comments_and_quotes(&data[s..e]);
                             let slice: &[u8] = &cleaned;
                             let mut insts = Vec::new();
                             let mut macros = Vec::new();
@@ -890,11 +927,12 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                                 }
                                 let master = String::from_utf8_lossy(&unescape_def_bytes(raw_m)).into_owned();
                                 let mu = master.to_ascii_uppercase();
-                                // Skip physical-only cells (FILL/DECAP/ENDCAP/TAP/DCAP/WELLTAP/BOUNDARY)
+                                // Skip strictly physical-only filler/decap/welltap cells (do not drop real
+                                // logic/boundary-scan/clock-tap cells like `CLK_TAP_BUF` or `BSD_BOUNDARY_FF`).
                                 if mu.starts_with("FILL") || mu.starts_with("DECAP") || mu.starts_with("ENDCAP")
                                     || mu.starts_with("TAPCELL") || mu.starts_with("DCAP") || mu.starts_with("WELLTAP")
-                                    || mu.contains("_FILL") || mu.contains("_DECAP") || mu.contains("_TAP")
-                                    || mu.contains("BOUNDARY")
+                                    || mu.contains("_FILL") || mu.contains("_DECAP") || mu.contains("_ENDCAP")
+                                    || mu.contains("_WELLTAP") || mu.contains("_TAPCELL")
                                 {
                                     continue;
                                 }
@@ -949,7 +987,7 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                     sub_n
                         .par_iter()
                         .map(|&(s, e)| {
-                            let cleaned = strip_hash_comments(&data[s..e]);
+                            let cleaned = crate::util::strip_def_comments_and_quotes(&data[s..e]);
                             let slice: &[u8] = &cleaned;
                             let mut nets = Vec::new();
                             let mut pos = 0usize;
@@ -973,7 +1011,7 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                                 let mut scan = 0usize;
                                 while let Some(rel) = memchr::memchr(b'+', &after[scan..]) {
                                     let p = scan + rel;
-                                    if p > 0 && after[p - 1] == b'\\' {
+                                    if (crate::util::count_preceding_backslashes_pub(after, p) & 1) == 1 {
                                         scan = p + 1;
                                         continue;
                                     }
@@ -986,11 +1024,11 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                                     break;
                                 }
 
-                                // Check `+ USE POWER|GROUND|CLOCK`
+                                // Check `+ USE POWER|GROUND|ANALOG|CLOCK` (case-insensitive)
                                 let props = &after[conn_end..];
                                 let mut is_clk = false;
                                 let mut is_pg = false;
-                                if memmem::find(props, b"USE").is_some() || memmem::find(props, b"use").is_some() {
+                                if memchr::memchr(b'+', props).is_some() {
                                     let mut pp = 0usize;
                                     while let Some(rel) = memchr::memchr(b'+', &props[pp..]) {
                                         let mut q = pp + rel + 1;
@@ -1005,7 +1043,10 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                                             let vs = q;
                                             while q < props.len() && !props[q].is_ascii_whitespace() { q += 1; }
                                             let val = &props[vs..q];
-                                            if eq_ignore_ascii_case(val, b"POWER") || eq_ignore_ascii_case(val, b"GROUND") {
+                                            if eq_ignore_ascii_case(val, b"POWER")
+                                                || eq_ignore_ascii_case(val, b"GROUND")
+                                                || eq_ignore_ascii_case(val, b"ANALOG")
+                                            {
                                                 is_pg = true;
                                                 break;
                                             }
@@ -1024,13 +1065,23 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                                 let mut cp = 0usize;
                                 while let Some(lpr) = memchr::memchr(b'(', &cslice[cp..]) {
                                     let lp = cp + lpr;
-                                    if lp > 0 && cslice[lp - 1] == b'\\' {
+                                    if (crate::util::count_preceding_backslashes_pub(cslice, lp) & 1) == 1 {
                                         cp = lp + 1;
                                         continue;
                                     }
-                                    let Some(rpr) = memchr::memchr(b')', &cslice[lp + 1..]) else { break };
-                                    let inner = trim_ascii(&cslice[lp + 1..lp + 1 + rpr]);
-                                    cp = lp + 2 + rpr;
+                                    let mut rp_scan = lp + 1;
+                                    let mut rp_found: Option<usize> = None;
+                                    while let Some(rpr) = memchr::memchr(b')', &cslice[rp_scan..]) {
+                                        let cand_rp = rp_scan + rpr;
+                                        if (crate::util::count_preceding_backslashes_pub(cslice, cand_rp) & 1) == 0 {
+                                            rp_found = Some(cand_rp);
+                                            break;
+                                        }
+                                        rp_scan = cand_rp + 1;
+                                    }
+                                    let Some(rp) = rp_found else { break };
+                                    let inner = trim_ascii(&cslice[lp + 1..rp]);
+                                    cp = rp + 1;
                                     let mut it = inner.split(|&b| b.is_ascii_whitespace()).filter(|t| !t.is_empty());
                                     if let (Some(ib), Some(pb)) = (it.next(), it.next()) {
                                         conns.push((
@@ -1096,7 +1147,7 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                 }
                 for (inst_s, pin_s) in conns {
                     if inst_s == "PIN" {
-                        port_net_map.entry(pin_s.clone()).or_insert_with(|| nname.clone());
+                        port_net_map.insert(pin_s.clone(), nname.clone());
                         port_dir_map.entry(pin_s).or_insert(PD_INOUT);
                         continue;
                     }
@@ -1144,6 +1195,9 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
                         prole = PR_DATA_IN;
                     } else if pdir == PD_INOUT && matches!(prole, PR_UNKNOWN | PR_DATA_IN | PR_DATA_OUT) {
                         prole = PR_INOUT;
+                    }
+                    if is_clk && pdir == PD_INPUT && prole == PR_DATA_IN {
+                        prole = PR_CLOCK;
                     }
                     let dr = ((pdir & 0xF) << 4) | (prole & 0xF);
                     let mut dx_q = 0i64;
@@ -1226,9 +1280,9 @@ pub(crate) fn parse_def_netlist_to_parsed_pub(
             let mut orphan_rows: Vec<(String, String, u8, f64, f64)> = Vec::new();
             for (iname, (master, lk, cx, cy)) in &inst_meta {
                 *lk_counts.entry(logic_kind_name(*lk)).or_insert(0) += 1;
-                let hier = match iname.find('/') {
+                let hier = match iname.rfind('/') {
                     Some(idx) => iname[..idx].to_string(),
-                    None => "<top>".to_string(),
+                    None => String::new(),
                 };
                 *hier_counts.entry(hier).or_insert(0) += 1;
                 *master_counts.entry(master.clone()).or_insert(0) += 1;
@@ -1647,7 +1701,8 @@ pub fn prescan_verilog_files_rs<'py>(
                             let prev_ok = mstart == 0
                                 || (!bytes[mstart - 1].is_ascii_alphanumeric()
                                     && bytes[mstart - 1] != b'_'
-                                    && bytes[mstart - 1] != b'$');
+                                    && bytes[mstart - 1] != b'$'
+                                    && bytes[mstart - 1] != b'\\');
                             let after_kw = mstart + 6;
                             let next_ok =
                                 after_kw < n && bytes[after_kw].is_ascii_whitespace();
@@ -1655,7 +1710,7 @@ pub fn prescan_verilog_files_rs<'py>(
                                 pos = mstart + 6;
                                 continue;
                             }
-                            // Find matching `endmodule`
+                            // Find matching `endmodule` (skipping escaped `\endmodule` and quoted strings)
                             let mut em_search = after_kw;
                             let mut body_end = n;
                             let mut after_em = n;
@@ -1663,18 +1718,36 @@ pub fn prescan_verilog_files_rs<'py>(
                                 let ep = em_search + erel;
                                 let p_ok = ep == 0
                                     || (!bytes[ep - 1].is_ascii_alphanumeric()
-                                        && bytes[ep - 1] != b'_');
+                                        && bytes[ep - 1] != b'_'
+                                        && bytes[ep - 1] != b'$'
+                                        && bytes[ep - 1] != b'\\');
                                 let a_ok = ep + 9 >= n
                                     || (!bytes[ep + 9].is_ascii_alphanumeric()
-                                        && bytes[ep + 9] != b'_');
+                                        && bytes[ep + 9] != b'_'
+                                        && bytes[ep + 9] != b'$');
                                 if p_ok && a_ok {
-                                    body_end = ep;
-                                    after_em = ep + 9;
-                                    break;
+                                    // Verify `ep` is not inside a string literal
+                                    let mut in_str = false;
+                                    let mut q = after_kw;
+                                    while q < ep {
+                                        if bytes[q] == b'\\' && in_str {
+                                            q += 2;
+                                            continue;
+                                        }
+                                        if bytes[q] == b'"' {
+                                            in_str = !in_str;
+                                        }
+                                        q += 1;
+                                    }
+                                    if !in_str {
+                                        body_end = ep;
+                                        after_em = ep + 9;
+                                        break;
+                                    }
                                 }
                                 em_search = ep + 9;
                             }
-                            // Parse header up to first `;`
+                            // Parse header: module <name> [#(params...)] [(ports...)] ;
                             let mut p = after_kw;
                             while p < body_end && bytes[p].is_ascii_whitespace() {
                                 p += 1;
@@ -1697,22 +1770,87 @@ pub fn prescan_verilog_files_rs<'py>(
                                 .trim()
                                 .trim_start_matches('\\')
                                 .to_string();
-                            let Some(semi_rel) = memchr::memchr(b';', &bytes[p..body_end]) else {
+                            // Helper to skip balanced `(...)` respecting string literals
+                            let skip_balanced_parens = |start_lp: usize, limit: usize| -> Option<usize> {
+                                let mut depth = 0usize;
+                                let mut in_str = false;
+                                let mut k = start_lp;
+                                while k < limit {
+                                    if in_str {
+                                        if bytes[k] == b'\\' {
+                                            k += 2;
+                                            continue;
+                                        }
+                                        if bytes[k] == b'"' {
+                                            in_str = false;
+                                        }
+                                    } else {
+                                        match bytes[k] {
+                                            b'"' => in_str = true,
+                                            b'(' => depth += 1,
+                                            b')' => {
+                                                depth -= 1;
+                                                if depth == 0 {
+                                                    return Some(k);
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    k += 1;
+                                }
+                                None
+                            };
+                            while p < body_end && bytes[p].is_ascii_whitespace() {
+                                p += 1;
+                            }
+                            // Skip optional ANSI parameter list `#(...)`
+                            if p < body_end && bytes[p] == b'#' {
+                                p += 1;
+                                while p < body_end && bytes[p].is_ascii_whitespace() {
+                                    p += 1;
+                                }
+                                if p < body_end && bytes[p] == b'(' {
+                                    if let Some(rp) = skip_balanced_parens(p, body_end) {
+                                        p = rp + 1;
+                                    }
+                                }
+                            }
+                            while p < body_end && bytes[p].is_ascii_whitespace() {
+                                p += 1;
+                            }
+                            // Capture optional port list `(...)`
+                            let mut port_hdr = String::new();
+                            if p < body_end && bytes[p] == b'(' {
+                                if let Some(rp) = skip_balanced_parens(p, body_end) {
+                                    port_hdr = text[p + 1..rp].to_string();
+                                    p = rp + 1;
+                                }
+                            }
+                            // Find terminating `;` outside strings
+                            let mut semi_pos_opt: Option<usize> = None;
+                            let mut in_str = false;
+                            let mut k = p;
+                            while k < body_end {
+                                if in_str {
+                                    if bytes[k] == b'\\' {
+                                        k += 2;
+                                        continue;
+                                    }
+                                    if bytes[k] == b'"' {
+                                        in_str = false;
+                                    }
+                                } else if bytes[k] == b'"' {
+                                    in_str = true;
+                                } else if bytes[k] == b';' {
+                                    semi_pos_opt = Some(k);
+                                    break;
+                                }
+                                k += 1;
+                            }
+                            let Some(semi_pos) = semi_pos_opt else {
                                 pos = after_em;
                                 continue;
-                            };
-                            let semi_pos = p + semi_rel;
-                            let hdr_raw = text[p..semi_pos].trim();
-                            let port_hdr = if let (Some(lp), Some(rp)) =
-                                (hdr_raw.find('('), hdr_raw.rfind(')'))
-                            {
-                                if rp > lp {
-                                    hdr_raw[lp + 1..rp].to_string()
-                                } else {
-                                    String::new()
-                                }
-                            } else {
-                                String::new()
                             };
                             let body_str = &text[semi_pos + 1..body_end];
                             let stmts = split_verilog_top_level(body_str, b';');

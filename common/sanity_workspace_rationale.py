@@ -79,11 +79,12 @@ def _pack_group_members(event, report=None):
             seed = [exec_id, unit_key, fid]
             recs = report.get("records")
             rs = get_rust_accel()
-            derived_ids = (
-                rs.derive_sanity_record_ids_range_rs(exec_id, unit_key, fid, 1, rec_count, 0)
-                if (rs is not None and hasattr(rs, "derive_sanity_record_ids_range_rs") and rec_count >= 16)
-                else None
-            )
+            derived_ids = None
+            if rs is not None and hasattr(rs, "derive_sanity_record_ids_range_rs") and rec_count >= 16:
+                try:
+                    derived_ids = rs.derive_sanity_record_ids_range_rs(exec_id, unit_key, fid, 1, rec_count, 0)
+                except (OverflowError, ValueError, UnicodeEncodeError):
+                    derived_ids = None
             if isinstance(recs, list) and len(recs) == rec_count:
                 if derived_ids is not None:
                     for idx, (r, expected_rid) in enumerate(zip(recs, derived_ids), 1):
@@ -226,9 +227,12 @@ def _unpack_group_members(event):
             and isinstance(unit_key, str)
             and isinstance(fid, str)
         ):
-            all_derived_rids = rs.derive_sanity_record_ids_batch_rs(
-                exec_id, unit_key, fid, all_derived_indices, 0
-            )
+            try:
+                all_derived_rids = rs.derive_sanity_record_ids_batch_rs(
+                    exec_id, unit_key, fid, all_derived_indices, 0
+                )
+            except (OverflowError, ValueError, UnicodeEncodeError):
+                all_derived_rids = None
 
     restored_groups = []
     cached_tuples = []

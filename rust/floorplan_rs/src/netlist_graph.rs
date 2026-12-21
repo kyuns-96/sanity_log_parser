@@ -114,12 +114,19 @@ fn zlib_inflate_netlist(comp: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+const MAX_NETLIST_TABLE_LEN: usize = 4_000_000;
+
 fn read_interleaved_str_table(data: &[u8], pos: &mut usize) -> Result<Vec<String>, String> {
-    let cnt = read_uvarint(data, pos)? as usize;
+    let cnt = usize::try_from(read_uvarint(data, pos)?)
+        .map_err(|_| "DAFPNETL string table count overflow.".to_string())?;
+    if cnt > MAX_NETLIST_TABLE_LEN || cnt > data.len().saturating_sub(*pos) {
+        return Err("Corrupt DAFPNETL string table count.".to_string());
+    }
     let mut out = Vec::with_capacity(cnt);
     for _ in 0..cnt {
-        let l = read_uvarint(data, pos)? as usize;
-        if *pos + l > data.len() {
+        let l = usize::try_from(read_uvarint(data, pos)?)
+            .map_err(|_| "Truncated DAFPNETL string table.".to_string())?;
+        if l > data.len().saturating_sub(*pos) {
             return Err("Truncated DAFPNETL string table.".to_string());
         }
         let s = std::str::from_utf8(&data[*pos..*pos + l])
@@ -132,12 +139,17 @@ fn read_interleaved_str_table(data: &[u8], pos: &mut usize) -> Result<Vec<String
 }
 
 fn read_front_coded_str_list(data: &[u8], pos: &mut usize, count: usize) -> Result<Vec<String>, String> {
+    if count > MAX_NETLIST_TABLE_LEN || count > data.len().saturating_sub(*pos) / 2 {
+        return Err("Corrupt front-coded strings in DAFPNETL chunk.".to_string());
+    }
     let mut out = Vec::with_capacity(count);
     let mut prev: Vec<u8> = Vec::with_capacity(128);
     for _ in 0..count {
-        let lcp = read_uvarint(data, pos)? as usize;
-        let slen = read_uvarint(data, pos)? as usize;
-        if lcp > prev.len() || *pos + slen > data.len() {
+        let lcp = usize::try_from(read_uvarint(data, pos)?)
+            .map_err(|_| "Corrupt front-coded strings in DAFPNETL chunk.".to_string())?;
+        let slen = usize::try_from(read_uvarint(data, pos)?)
+            .map_err(|_| "Corrupt front-coded strings in DAFPNETL chunk.".to_string())?;
+        if lcp > prev.len() || slen > data.len().saturating_sub(*pos) {
             return Err("Corrupt front-coded strings in DAFPNETL chunk.".to_string());
         }
         prev.truncate(lcp);
@@ -152,7 +164,6 @@ fn read_front_coded_str_list(data: &[u8], pos: &mut usize, count: usize) -> Resu
 }
 
 struct DecodedCdcPart {
-    is_top: bool,
     has_coords: bool,
     has_pin_offsets: bool,
     local_masters: Vec<String>,
@@ -180,13 +191,13 @@ struct CdcPartSpec {
     expected_sha: String,
     tomb_bitset: Option<Vec<u8>>,
     tomb_offset: usize,
-    is_top: bool,
 }
 
 fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
     let actual_sha = sha256_hex(&spec.frame);
     if actual_sha != spec.expected_sha {
-        return Err(format!("Checksum mismatch for netlist part {}.", &spec.expected_sha[..spec.expected_sha.len().min(12)]));
+        let short_sha: String = spec.expected_sha.chars().take(12).collect();
+        return Err(format!("Checksum mismatch for netlist part {short_sha}."));
     }
     if spec.frame.len() < 16 {
         return Err("Netlist pack frame is truncated.".to_string());
@@ -212,6 +223,9 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
     let net_count = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
     let inst_count = u32::from_le_bytes([raw[12], raw[13], raw[14], raw[15]]) as usize;
     let conn_count = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]) as usize;
+    if net_count > raw.len() || inst_count > raw.len() || conn_count > raw.len() {
+        return Err("Corrupt DAFPNETL chunk header counts.".to_string());
+    }
     let has_coords = (cflags & CDC_FLAG_HAS_COORDS) != 0;
     let has_pin_offsets = (cflags & CDC_FLAG_HAS_PIN_OFFSETS) != 0;
     let mut pos = 20usize;
@@ -223,7 +237,7 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
     for _ in 0..inst_count {
         inst_master_ids.push(read_uvarint(&raw, &mut pos)? as u32);
     }
-    if pos + inst_count > raw.len() {
+    if inst_count > raw.len().saturating_sub(pos) {
         return Err("Truncated DAFPNETL instance logic kinds.".to_string());
     }
     let inst_logic_kinds = raw[pos..pos + inst_count].to_vec();
@@ -232,7 +246,10 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
     let mut inst_x_q = Vec::new();
     let mut inst_y_q = Vec::new();
     if has_coords {
-        if pos + inst_count * 4 > raw.len() {
+        let coord_bytes = inst_count
+            .checked_mul(4)
+            .ok_or_else(|| "Truncated DAFPNETL instance coordinates.".to_string())?;
+        if coord_bytes > raw.len().saturating_sub(pos) {
             return Err("Truncated DAFPNETL instance coordinates.".to_string());
         }
         inst_x_q.reserve(inst_count);
@@ -250,7 +267,7 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
     }
 
     let raw_net_names = read_front_coded_str_list(&raw, &mut pos, net_count)?;
-    if pos + net_count > raw.len() {
+    if net_count > raw.len().saturating_sub(pos) {
         return Err("Truncated DAFPNETL net flags.".to_string());
     }
     let raw_net_flags = &raw[pos..pos + net_count];
@@ -258,17 +275,26 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
 
     let mut net_conn_counts = Vec::with_capacity(net_count);
     for _ in 0..net_count {
-        net_conn_counts.push(read_uvarint(&raw, &mut pos)? as usize);
+        let c = usize::try_from(read_uvarint(&raw, &mut pos)?)
+            .map_err(|_| "DAFPNETL connection count overflow.".to_string())?;
+        net_conn_counts.push(c);
     }
     let mut conn_inst_deltas = Vec::with_capacity(conn_count);
     for _ in 0..conn_count {
-        conn_inst_deltas.push(read_uvarint(&raw, &mut pos)? as usize);
+        let d = usize::try_from(read_uvarint(&raw, &mut pos)?)
+            .map_err(|_| "DAFPNETL connection instance delta overflow.".to_string())?;
+        conn_inst_deltas.push(d);
     }
     let mut conn_pin_ids = Vec::with_capacity(conn_count);
     for _ in 0..conn_count {
-        conn_pin_ids.push(read_uvarint(&raw, &mut pos)? as u32);
+        let pid = u32::try_from(read_uvarint(&raw, &mut pos)?)
+            .map_err(|_| "DAFPNETL connection pin index out of range.".to_string())?;
+        if (pid as usize) >= local_pins.len() {
+            return Err("DAFPNETL connection pin index out of range.".to_string());
+        }
+        conn_pin_ids.push(pid);
     }
-    if pos + conn_count > raw.len() {
+    if conn_count > raw.len().saturating_sub(pos) {
         return Err("Truncated DAFPNETL connection dir/roles.".to_string());
     }
     let raw_dir_roles = &raw[pos..pos + conn_count];
@@ -303,7 +329,7 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
     let mut cursor = 0usize;
     for (ni, nname) in raw_net_names.into_iter().enumerate() {
         let ccnt = net_conn_counts[ni];
-        if cursor + ccnt > conn_count {
+        if ccnt > conn_count.saturating_sub(cursor) {
             return Err("DAFPNETL connection count overflow.".to_string());
         }
         if check_tombstoned(tomb, spec.tomb_offset + ni) {
@@ -315,7 +341,9 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
         let mut acc = 0usize;
         for k in 0..ccnt {
             let ci = cursor + k;
-            acc += conn_inst_deltas[ci];
+            acc = acc
+                .checked_add(conn_inst_deltas[ci])
+                .ok_or_else(|| "DAFPNETL connection instance index out of range.".to_string())?;
             if acc >= inst_count {
                 return Err("DAFPNETL connection instance index out of range.".to_string());
             }
@@ -338,7 +366,6 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
     }
 
     Ok(DecodedCdcPart {
-        is_top: spec.is_top,
         has_coords,
         has_pin_offsets,
         local_masters,
@@ -377,9 +404,9 @@ fn glob_match_ascii_lower(text_low: &[u8], pat_low: &[u8]) -> bool {
             ti += 1;
             pi += 1;
         } else if pi < plen && pat_low[pi] == b'[' {
-            // Find closing `]`
+            // Find closing `]` (Python fnmatch only negates `[!...]`, NOT `[^...]`)
             let mut j = pi + 1;
-            let negate = j < plen && (pat_low[j] == b'!' || pat_low[j] == b'^');
+            let negate = j < plen && pat_low[j] == b'!';
             if negate {
                 j += 1;
             }
@@ -449,13 +476,114 @@ fn glob_match_ascii_lower(text_low: &[u8], pat_low: &[u8]) -> bool {
     pi == plen
 }
 
+fn glob_match_chars(text_low: &[char], pat_low: &[char]) -> bool {
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    let tlen = text_low.len();
+    let plen = pat_low.len();
+
+    while ti < tlen {
+        if pi < plen && pat_low[pi] == '*' {
+            star_pi = Some(pi);
+            pi += 1;
+            star_ti = ti;
+        } else if pi < plen && pat_low[pi] == '?' {
+            ti += 1;
+            pi += 1;
+        } else if pi < plen && pat_low[pi] == '[' {
+            let mut j = pi + 1;
+            let negate = j < plen && pat_low[j] == '!';
+            if negate {
+                j += 1;
+            }
+            if j < plen && pat_low[j] == ']' {
+                j += 1;
+            }
+            while j < plen && pat_low[j] != ']' {
+                j += 1;
+            }
+            if j >= plen {
+                if text_low[ti] == '[' {
+                    ti += 1;
+                    pi += 1;
+                } else if let Some(sp) = star_pi {
+                    pi = sp + 1;
+                    star_ti += 1;
+                    ti = star_ti;
+                } else {
+                    return false;
+                }
+            } else {
+                let ch = text_low[ti];
+                let mut k = pi + 1 + usize::from(negate);
+                let mut matched = false;
+                while k < j {
+                    if k + 2 < j && pat_low[k + 1] == '-' {
+                        if ch >= pat_low[k] && ch <= pat_low[k + 2] {
+                            matched = true;
+                        }
+                        k += 3;
+                    } else {
+                        if ch == pat_low[k] {
+                            matched = true;
+                        }
+                        k += 1;
+                    }
+                }
+                if negate {
+                    matched = !matched;
+                }
+                if matched {
+                    ti += 1;
+                    pi = j + 1;
+                } else if let Some(sp) = star_pi {
+                    pi = sp + 1;
+                    star_ti += 1;
+                    ti = star_ti;
+                } else {
+                    return false;
+                }
+            }
+        } else if pi < plen && text_low[ti] == pat_low[pi] {
+            ti += 1;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < plen && pat_low[pi] == '*' {
+        pi += 1;
+    }
+    pi == plen
+}
+
 #[inline]
-fn match_ci(name: &str, pat_low: &str, use_glob: bool) -> bool {
-    let low = name.to_ascii_lowercase();
-    if use_glob {
-        glob_match_ascii_lower(low.as_bytes(), pat_low.as_bytes())
+fn match_ci(name: &str, pat_low: &str, pat_chars: Option<&[char]>, use_glob: bool) -> bool {
+    if name.is_ascii() && pat_low.is_ascii() {
+        let low = name.to_ascii_lowercase();
+        if use_glob {
+            glob_match_ascii_lower(low.as_bytes(), pat_low.as_bytes())
+        } else {
+            low.contains(pat_low)
+        }
     } else {
-        low.contains(pat_low)
+        let low = name.to_lowercase();
+        if use_glob {
+            let tchars: Vec<char> = low.chars().collect();
+            if let Some(pchars) = pat_chars {
+                glob_match_chars(&tchars, pchars)
+            } else {
+                let pchars: Vec<char> = pat_low.chars().collect();
+                glob_match_chars(&tchars, &pchars)
+            }
+        } else {
+            low.contains(pat_low)
+        }
     }
 }
 
@@ -467,6 +595,8 @@ pub struct RsNetlistGraph {
     hierarchies: Vec<String>,
     inst_names: Vec<String>,
     net_names: Vec<String>,
+    sorted_net_prefix_len: usize,
+    extra_net_index: FxHashMap<String, usize>,
     port_names: Vec<String>,
     port_dirs: Vec<u8>,
     port_nets: Vec<u32>,
@@ -526,13 +656,12 @@ impl RsNetlistGraph {
                 .extract::<Option<Py<PyBytes>>>()?
                 .map(|b| b.as_bytes(py).to_vec());
             let tomb_offset: usize = item.get_item(3)?.extract()?;
-            let is_top: bool = item.get_item(4)?.extract()?;
+            let _is_top: bool = item.get_item(4)?.extract()?;
             specs.push(CdcPartSpec {
                 frame: fb.as_bytes(py).to_vec(),
                 expected_sha,
                 tomb_bitset,
                 tomb_offset,
-                is_top,
             });
         }
 
@@ -564,14 +693,14 @@ impl RsNetlistGraph {
                                 continue;
                             }
                         }
-                        if !inst_info.contains_key(iname) || (is_overlay && ch.is_top) {
+                        if !inst_info.contains_key(iname) || is_overlay {
                             let mid = ch.inst_master_ids[li] as usize;
                             let mname = ch.local_masters.get(mid).cloned().unwrap_or_default();
                             let lk = ch.inst_logic_kinds[li];
                             let (ix, iy) = if ch.has_coords {
                                 (dequant_u16(ch.inst_x_q[li], x0, x1), dequant_u16(ch.inst_y_q[li], y0, y1))
                             } else {
-                                (0.0f32, 0.0f32)
+                                (x0 as f32, y0 as f32)
                             };
                             inst_info.insert(iname.clone(), (mname, lk, ix, iy));
                         }
@@ -765,6 +894,8 @@ impl RsNetlistGraph {
                 drop(net_order);
 
                 // 4. Ports
+                let sorted_net_prefix_len = net_names.len();
+                let mut extra_net_index: FxHashMap<String, usize> = FxHashMap::default();
                 let mut port_names: Vec<String> = Vec::with_capacity(ports.len());
                 let mut port_dirs: Vec<u8> = Vec::with_capacity(ports.len());
                 let mut port_nets: Vec<u32> = Vec::with_capacity(ports.len());
@@ -777,6 +908,7 @@ impl RsNetlistGraph {
                         id
                     } else {
                         let id = net_names.len() as u32;
+                        extra_net_index.insert(pnet.clone(), id as usize);
                         net_names.push(pnet.clone());
                         net_to_id.insert(pnet, id);
                         net_const_vals.push(-1);
@@ -934,6 +1066,8 @@ impl RsNetlistGraph {
                     hierarchies,
                     inst_names,
                     net_names,
+                    sorted_net_prefix_len,
+                    extra_net_index,
                     port_names,
                     port_dirs,
                     port_nets,
@@ -1044,7 +1178,12 @@ impl RsNetlistGraph {
         self.inst_names.binary_search_by(|s| s.as_str().cmp(name)).ok()
     }
     fn find_net_id(&self, name: &str) -> Option<usize> {
-        self.net_names.binary_search_by(|s| s.as_str().cmp(name)).ok()
+        if let Ok(idx) = self.net_names[..self.sorted_net_prefix_len]
+            .binary_search_by(|s| s.as_str().cmp(name))
+        {
+            return Some(idx);
+        }
+        self.extra_net_index.get(name).copied()
     }
     fn find_port_id(&self, name: &str) -> Option<usize> {
         self.port_index.get(name).map(|&id| id as usize)
@@ -1157,7 +1296,12 @@ impl RsNetlistGraph {
             return Ok(PyList::empty(py).unbind());
         }
         let use_glob = q.contains('*') || q.contains('?') || q.contains('[');
-        let low = q.to_ascii_lowercase();
+        let low = q.to_lowercase();
+        let pat_chars: Option<Vec<char>> = if use_glob && !low.is_ascii() {
+            Some(low.chars().collect())
+        } else {
+            None
+        };
         let kind_s = kind.to_string();
 
         enum Hit {
@@ -1168,9 +1312,10 @@ impl RsNetlistGraph {
 
         let hits = py.allow_threads(|| {
             let mut out: Vec<Hit> = Vec::with_capacity(limit.min(256));
+            let pchars_ref = pat_chars.as_deref();
             if kind_s == "all" || kind_s == "port" {
                 for (pid, pname) in self.port_names.iter().enumerate() {
-                    if match_ci(pname, &low, use_glob) {
+                    if match_ci(pname, &low, pchars_ref, use_glob) {
                         out.push(Hit::Port(pname.clone(), code_to_pin_dir(self.port_dirs[pid])));
                         if out.len() >= limit {
                             return out;
@@ -1180,7 +1325,7 @@ impl RsNetlistGraph {
             }
             if kind_s == "all" || kind_s == "instance" {
                 for (iid, iname) in self.inst_names.iter().enumerate() {
-                    if match_ci(iname, &low, use_glob) {
+                    if match_ci(iname, &low, pchars_ref, use_glob) {
                         let m = self.masters[self.inst_master_ids[iid] as usize].clone();
                         let lk = code_to_logic_kind(self.inst_logic_kinds[iid]);
                         out.push(Hit::Inst(iname.clone(), m, lk));
@@ -1195,7 +1340,7 @@ impl RsNetlistGraph {
                     if nname.starts_with("__CONST_") {
                         continue;
                     }
-                    if match_ci(nname, &low, use_glob) {
+                    if match_ci(nname, &low, pchars_ref, use_glob) {
                         let fanout = (self.net_ld_offsets[nid + 1] - self.net_ld_offsets[nid]) as usize;
                         let drvs = (self.net_drv_offsets[nid + 1] - self.net_drv_offsets[nid]) as usize;
                         out.push(Hit::Net(nname.clone(), fanout, drvs));

@@ -71,7 +71,8 @@ class ParsedCSV:
 
 # Eagerly retained keys include `logic_area`, `sram_area`, `io_area` so triage `select_items`
 # and Floorplan PPA summaries never force `_load()` of all 48+ extra columns across 100k+ rows.
-_EAGER_OBSERVED_KEYS = ("level", "total_area", "logic_area", "sram_area", "io_area", "pwr_all_total_mw")
+EAGER_OBSERVED_KEYS = ("level", "total_area", "logic_area", "sram_area", "io_area", "pwr_all_total_mw")
+_EAGER_OBSERVED_KEYS = EAGER_OBSERVED_KEYS
 OBSERVED_EXTRA = (
     tuple(
         f"{g}_{kind}"
@@ -98,19 +99,25 @@ class ObservedRow(dict):
         self._extra = extra
 
     def _load(self):
-        extra, self._extra = self._extra, None
+        extra = self._extra
         if extra is None:
             return
         values = dict(zip(OBSERVED_EXTRA, extra.split(_EXTRA_SEPARATOR)))
+        loaded: dict[str, Any] = {}
         for key, raw in values.items():
             if key in PCT_FIELDS:
                 continue
             if not raw and key in POWER_FIELDS:
-                self[key] = None
+                loaded[key] = None
                 continue
-            self[key] = int(Decimal(raw)) if key.endswith("_cells") else Decimal(raw)
+            loaded[key] = int(Decimal(raw)) if key.endswith("_cells") else Decimal(raw)
+        logic_area = self["logic_area"]
         for key in PCT_FIELDS[1:]:
-            self[key] = Decimal(values[key]) if values[key] and self["logic_area"] else None
+            loaded[key] = Decimal(values[key]) if values[key] and logic_area else None
+        # Populate before clearing `_extra` so concurrent readers on cached ObservationView
+        # never observe `_extra is None` with missing lazy keys.
+        self.update(loaded)
+        self._extra = None
 
     def __missing__(self, key):
         if self._extra is None:

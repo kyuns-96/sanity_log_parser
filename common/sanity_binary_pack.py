@@ -435,7 +435,10 @@ def _encode_source_part_records(
             and isinstance(unit_key, str)
             and isinstance(file_id, str)
         ):
-            derived_ids = rs.derive_sanity_record_ids_range_rs(exec_id, unit_key, file_id, start_idx, n, 0)
+            try:
+                derived_ids = rs.derive_sanity_record_ids_range_rs(exec_id, unit_key, file_id, start_idx, n, 0)
+            except (OverflowError, ValueError, UnicodeEncodeError):
+                derived_ids = None
 
     for i, rec in enumerate(records):
         fl = 0
@@ -610,7 +613,10 @@ def _decode_source_part_records(body: bytes) -> dict[str, Any]:
             and isinstance(unit_key, str)
             and isinstance(file_id, str)
         ):
-            derived_ids = rs.derive_sanity_record_ids_range_rs(exec_id, unit_key, file_id, start_idx, n, 0)
+            try:
+                derived_ids = rs.derive_sanity_record_ids_range_rs(exec_id, unit_key, file_id, start_idx, n, 0)
+            except (OverflowError, ValueError, UnicodeEncodeError):
+                derived_ids = None
 
     for i in range(n):
         fl = flags_col[i]
@@ -937,7 +943,10 @@ def _encode_evidence_page(value: dict[str, Any], raw_len: int, *, run_id: str | 
             and isinstance(unit_id, str)
             and isinstance(file_id, str)
         ):
-            derived_ids = rs.derive_sanity_record_ids_range_rs(run_id, unit_id, file_id, first_idx, n, 0)
+            try:
+                derived_ids = rs.derive_sanity_record_ids_range_rs(run_id, unit_id, file_id, first_idx, n, 0)
+            except (OverflowError, ValueError, UnicodeEncodeError):
+                derived_ids = None
 
     for i, item in enumerate(items):
         p = item["payload"]
@@ -1113,7 +1122,10 @@ def _decode_evidence_page(body: bytes) -> dict[str, Any]:
             and isinstance(unit_id, str)
             and isinstance(file_id, str)
         ):
-            derived_ids = rs.derive_sanity_record_ids_range_rs(run_id, unit_id, file_id, first_idx, n, 0)
+            try:
+                derived_ids = rs.derive_sanity_record_ids_range_rs(run_id, unit_id, file_id, first_idx, n, 0)
+            except (OverflowError, ValueError, UnicodeEncodeError):
+                derived_ids = None
 
     for i in range(n):
         fl = flags_col[i]

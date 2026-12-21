@@ -367,10 +367,19 @@ def extract_and_build_scan_pack(
         if def_section_index is not None and getattr(def_section_index, "scanchains_indexed", False):
             sc_bytes = getattr(def_section_index, "scanchains_bytes", b"") or b""
             sc_ranges = getattr(def_section_index, "scanchains_ranges", ()) or ()
-            if sc_bytes:
+            total_sc_range = sum(max(0, e_off - s_off) for s_off, e_off in sc_ranges)
+            if sc_ranges and total_sc_range > len(sc_bytes):
+                chunks_sc: list[bytes] = []
+                with def_path.open("rb") as fh_sc:
+                    for s_off, e_off in sc_ranges:
+                        if e_off > s_off:
+                            fh_sc.seek(s_off)
+                            chunks_sc.append(fh_sc.read(e_off - s_off))
+                inline_chains = parse_scanchains_from_bytes(b"\n".join(chunks_sc))
+            elif sc_bytes:
                 inline_chains = parse_scanchains_from_bytes(sc_bytes)
             elif sc_ranges:
-                chunks_sc: list[bytes] = []
+                chunks_sc = []
                 with def_path.open("rb") as fh_sc:
                     for s_off, e_off in sc_ranges:
                         if e_off > s_off:
@@ -449,7 +458,7 @@ def extract_and_build_scan_pack(
             )
             dbu_rs = float(getattr(def_section_index, "dbu", 0.0) or 0.0) if def_section_index is not None else 0.0
             if dbu_rs <= 0.0:
-                if not def_path.name.lower().endswith(".gz") and hasattr(rs_mod, "index_def_sections_rs"):
+                if hasattr(rs_mod, "index_def_sections_rs"):
                     idx_tmp = rs_mod.index_def_sections_rs(str(def_path))
                     dbu_rs = float(idx_tmp.get("dbu") or 1000.0)
                     if not comp_ranges_rs:

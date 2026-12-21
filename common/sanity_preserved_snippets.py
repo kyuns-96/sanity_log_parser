@@ -109,15 +109,30 @@ def best_anchor_window(
             break
     if best_score <= 0 or best_ls < 0:
         return None
-    center_idx = text.count("\n", 0, best_ls)
-    win_lo = best_ls
+    center_idx = low_text.count("\n", 0, best_ls)
+    # Locate the center line on original `text` so characters whose `.lower()` expands
+    # (e.g. U+0130 'İ' -> 'i\u0307') cannot drift offsets out of sync with `text`.
+    if len(low_text) == len(text):
+        orig_ls = best_ls
+        orig_le = best_le
+    else:
+        orig_ls = 0
+        for _ in range(center_idx):
+            nl = text.find("\n", orig_ls)
+            if nl == -1:
+                orig_ls = len(text)
+                break
+            orig_ls = nl + 1
+        nl = text.find("\n", orig_ls)
+        orig_le = len(text) if nl == -1 else nl
+    win_lo = orig_ls
     lo_idx = center_idx
     for _ in range(context_lines):
         if win_lo <= 0:
             break
         win_lo = text.rfind("\n", 0, win_lo - 1) + 1
         lo_idx -= 1
-    win_hi = best_le
+    win_hi = orig_le
     hi_idx = center_idx
     tlen = len(text)
     for _ in range(context_lines):

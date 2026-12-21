@@ -22,20 +22,26 @@ PACK_FRAME_HEADER_SIZE = PACK_FRAME_HEADER.size  # 16 bytes
 _TModel = TypeVar("_TModel")
 
 
-def compress_zlib_deterministic(data: bytes, level: int = 6) -> bytes:
+def compress_zlib_deterministic(data: bytes | bytearray | memoryview, level: int = 6) -> bytes:
     """Compress with static-libz via Rust (`_floorplan_rs`) when available for 100% cross-OS bit-exactness."""
-    rs = get_rust_accel()
-    if rs is not None and hasattr(rs, "zlib_compress_rs"):
-        return bytes(rs.zlib_compress_rs(data, int(level)))
-    return zlib.compress(data, level=int(level))
+    payload = data if isinstance(data, bytes) else bytes(data)
+    lvl = 6 if int(level) == -1 else int(level)
+    if 0 <= lvl <= 9:
+        rs = get_rust_accel()
+        if rs is not None and hasattr(rs, "zlib_compress_rs"):
+            return bytes(rs.zlib_compress_rs(payload, lvl))
+    return zlib.compress(payload, level=int(level))
 
 
-def compress_gzip_deterministic(data: bytes, level: int = 6) -> bytes:
+def compress_gzip_deterministic(data: bytes | bytearray | memoryview, level: int = 6) -> bytes:
     """Compress RFC-1952 gzip (`mtime=0`) via Rust static-libz when available for 100% cross-OS bit-exactness."""
-    rs = get_rust_accel()
-    if rs is not None and hasattr(rs, "gzip_compress_rs"):
-        return bytes(rs.gzip_compress_rs(data, int(level)))
-    return gzip.compress(data, compresslevel=int(level), mtime=0)
+    payload = data if isinstance(data, bytes) else bytes(data)
+    lvl = 6 if int(level) == -1 else int(level)
+    if 0 <= lvl <= 9:
+        rs = get_rust_accel()
+        if rs is not None and hasattr(rs, "gzip_compress_rs"):
+            return bytes(rs.gzip_compress_rs(payload, lvl))
+    return gzip.compress(payload, compresslevel=int(level), mtime=0)
 
 
 def should_cut_cdc_masked(

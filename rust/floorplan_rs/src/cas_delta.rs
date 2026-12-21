@@ -490,17 +490,23 @@ fn xdelta_apply(base: &[u8], patch: &[u8], expected_max: usize) -> Result<Vec<u8
         pos += 1;
         match op {
             XDELTA_OP_ADD => {
-                let len = read_uvarint(patch, &mut pos)? as usize;
-                if pos + len > patch.len() || out.len() + len > expected_max {
+                let len_u64 = read_uvarint(patch, &mut pos)?;
+                let len = usize::try_from(len_u64).map_err(|_| "XDelta ADD out of bounds.".to_string())?;
+                if len > patch.len().saturating_sub(pos) || len > expected_max.saturating_sub(out.len()) {
                     return Err("XDelta ADD out of bounds.".to_string());
                 }
                 out.extend_from_slice(&patch[pos..pos + len]);
                 pos += len;
             }
             XDELTA_OP_COPY => {
-                let boff = read_uvarint(patch, &mut pos)? as usize;
-                let len = read_uvarint(patch, &mut pos)? as usize;
-                if boff + len > base.len() || out.len() + len > expected_max {
+                let boff = usize::try_from(read_uvarint(patch, &mut pos)?)
+                    .map_err(|_| "XDelta COPY out of bounds.".to_string())?;
+                let len = usize::try_from(read_uvarint(patch, &mut pos)?)
+                    .map_err(|_| "XDelta COPY out of bounds.".to_string())?;
+                if boff > base.len()
+                    || len > base.len().saturating_sub(boff)
+                    || len > expected_max.saturating_sub(out.len())
+                {
                     return Err("XDelta COPY out of bounds.".to_string());
                 }
                 out.extend_from_slice(&base[boff..boff + len]);
@@ -742,6 +748,10 @@ fn apply_one_delta(base_bytes: &[u8], delta_frame: &[u8]) -> Result<Vec<u8>, Str
         c: usize,
         d: usize,
     }
+    let max_possible_blocks = raw_body.len().saturating_sub(prefix_len) / 17;
+    if block_count > max_possible_blocks {
+        return Err("DAFPDLT1 block_count exceeds body size.".to_string());
+    }
     let mut ops = Vec::with_capacity(block_count);
     for _ in 0..block_count {
         if tpos + 9 > raw_body.len() {
@@ -850,6 +860,9 @@ fn apply_one_delta(base_bytes: &[u8], delta_frame: &[u8]) -> Result<Vec<u8>, Str
                 } else {
                     xdelta_apply(base_raw, patch_slice, MAX_RECONSTRUCT_BYTES)?
                 };
+                if p.zlevel > 9 {
+                    return Err(format!("Invalid DAFPDLT1 compression level {}.", p.zlevel));
+                }
                 let recomp = if is_gzip {
                     gzip_compress_deterministic(&child_raw, p.zlevel as u32)?
                 } else {
@@ -1057,6 +1070,10 @@ pub fn reconstruct_cas_delta_chains_batch_rs<'py>(
 pub fn inspect_cas_delta_header_rs(delta_frame: &[u8]) -> PyResult<(String, usize, String)> {
     if delta_frame.len() < CAS_DELTA_HEADER_SIZE || &delta_frame[..8] != CAS_DELTA_MAGIC {
         return Err(PyValueError::new_err("Invalid DAFPDLT1 frame."));
+    }
+    let version = u16::from_le_bytes([delta_frame[8], delta_frame[9]]);
+    if version != CAS_DELTA_VERSION {
+        return Err(PyValueError::new_err(format!("Unsupported DAFPDLT1 version {version}.")));
     }
     let base_sha = hex_encode(&delta_frame[12..44]);
     let orig_len = u32::from_le_bytes(delta_frame[44..48].try_into().unwrap()) as usize;

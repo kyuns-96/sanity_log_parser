@@ -15,11 +15,11 @@ from common.binary_codec import get_rust_accel_optional as get_rust_accel
 from common.sanity_common import digest
 from common.sanity_rule_groups import rule_code
 
-_INDEX_BRACKET = re.compile(r"\[\s*\d+(?:\s*:\s*\d+)?\s*\]")
+_INDEX_BRACKET = re.compile(r"\[\s*[0-9]+(?:\s*:\s*[0-9]+)?\s*\]")
 _HEX_LITERAL = re.compile(r"\b0[xX][0-9a-fA-F]+\b")
-_FLOAT_UNIT = re.compile(r"(?<![A-Za-z0-9_])-?\d+\.\d+(?:[eE][+-]?\d+)?(?:[pnmu]?s|MHz|GHz|kHz|V|mV)?\b")
-_TRAILING_DIGITS = re.compile(r"(?<=[A-Za-z_])\d+(?=[/_.:'\s,);\]}]|$)")
-_STANDALONE_NUM = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?![A-Za-z0-9_])")
+_FLOAT_UNIT = re.compile(r"(?<![A-Za-z0-9_])-?[0-9]+\.[0-9]+(?:[eE][+-]?[0-9]+)?(?:[pnmu]?s|MHz|GHz|kHz|V|mV)?\b")
+_TRAILING_DIGITS = re.compile(r"(?<=[A-Za-z_])[0-9]+(?=[/_.:'\s,);\]}]|$)")
+_STANDALONE_NUM = re.compile(r"(?<![A-Za-z0-9_])-?[0-9]+(?![A-Za-z0-9_])")
 _WHITESPACE = re.compile(r"\s+")
 _QUOTED_OBJ = re.compile(r"'([^']{1,240})'")
 _IDENT_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_]{2,63}")
