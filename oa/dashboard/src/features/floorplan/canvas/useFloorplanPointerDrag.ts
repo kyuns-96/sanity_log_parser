@@ -29,6 +29,9 @@ export interface UseFloorplanPointerDragParams {
   stopArrowPan: () => void
   markCameraMoving: (cooldownMs?: number) => void
   setView: import("react").Dispatch<import("react").SetStateAction<{ zoom: number; panX: number; panY: number; }>>
+  driveLiveCamera?: (next: { zoom: number; panX: number; panY: number }, opts?: { scheduleSettle?: boolean }) => void
+  flushLiveCamera?: () => void
+  getEffectiveCamera?: () => { zoom: number; panX: number; panY: number; vbX: number; vbY: number; vbW: number; vbH: number; k: number }
   emitViewStateNow: (state: CanvasViewState) => void
   currentViewStateRef: import("react").RefObject<CanvasViewState>
   cellPackStore: CellPackStore | null
@@ -173,6 +176,9 @@ export function useFloorplanPointerDrag({
   stopArrowPan,
   markCameraMoving,
   setView,
+  driveLiveCamera,
+  flushLiveCamera,
+  getEffectiveCamera,
   emitViewStateNow,
   currentViewStateRef,
   cellPackStore,
@@ -351,9 +357,13 @@ export function useFloorplanPointerDrag({
     const p = pendingPanRef.current
     pendingPanRef.current = null
     if (p) {
+      flushLiveCamera?.()
       setView(prev => (prev.panX === p.panX && prev.panY === p.panY ? prev : { ...prev, panX: p.panX, panY: p.panY }))
+      return p
     }
-    return p
+    const eff = getEffectiveCamera?.()
+    flushLiveCamera?.()
+    return eff ? { panX: eff.panX, panY: eff.panY } : null
   }
 
   function hideMarquee() {
@@ -369,7 +379,7 @@ export function useFloorplanPointerDrag({
   }
 
   function clampClientToStage(clientX: number, clientY: number): [number, number] {
-    const rect = svgRef.current?.getBoundingClientRect()
+    const rect = (stageRef.current ?? svgRef.current)?.getBoundingClientRect()
     if (!rect) return [clientX, clientY]
     return [
       Math.max(rect.left, Math.min(rect.right, clientX)),
@@ -725,13 +735,15 @@ export function useFloorplanPointerDrag({
       e.preventDefault()
       suppressContextMenuUntilRef.current = performance.now() + 400
       stopArrowPan()
+      flushLiveCamera?.()
       setCanvasDrag({ kind: 'zoom-box', startX: e.clientX, startY: e.clientY, moved: false })
       return
     }
     if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
       e.preventDefault()
       stopArrowPan()
-      setCanvasDrag({ kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: k, origPan: { x: view.panX, y: view.panY }, moved: false, clearOnClick: false })
+      const eff = getEffectiveCamera ? getEffectiveCamera() : { panX: view.panX, panY: view.panY, k }
+      setCanvasDrag({ kind: 'pan', startX: e.clientX, startY: e.clientY, umPerPx: eff.k, origPan: { x: eff.panX, y: eff.panY }, moved: false, clearOnClick: false })
       return
     }
     if (e.button !== 0) return
@@ -841,12 +853,13 @@ export function useFloorplanPointerDrag({
       return
     }
     stopArrowPan()
+    const eff = getEffectiveCamera ? getEffectiveCamera() : { panX: view.panX, panY: view.panY, k }
     setCanvasDrag({
       kind: 'pan',
       startX: e.clientX,
       startY: e.clientY,
-      umPerPx: k,
-      origPan: { x: view.panX, y: view.panY },
+      umPerPx: eff.k,
+      origPan: { x: eff.panX, y: eff.panY },
       moved: false,
       clearOnClick: true,
       toggleCell: e.ctrlKey || e.metaKey,
@@ -1396,7 +1409,12 @@ export function useFloorplanPointerDrag({
           const p = pendingPanRef.current
           pendingPanRef.current = null
           if (p) {
-            setView(prev => (prev.panX === p.panX && prev.panY === p.panY ? prev : { ...prev, panX: p.panX, panY: p.panY }))
+            if (driveLiveCamera) {
+              const curZoom = getEffectiveCamera ? getEffectiveCamera().zoom : view.zoom
+              driveLiveCamera({ zoom: curZoom, panX: p.panX, panY: p.panY }, { scheduleSettle: false })
+            } else {
+              setView(prev => (prev.panX === p.panX && prev.panY === p.panY ? prev : { ...prev, panX: p.panX, panY: p.panY }))
+            }
           }
         })
       }

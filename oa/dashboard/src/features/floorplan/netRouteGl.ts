@@ -641,6 +641,7 @@ export class NetRouteOverlayRenderer {
         stencil: false,
         preserveDrawingBuffer: false,
         premultipliedAlpha: true,
+        powerPreference: 'high-performance',
       })
       if (!gl) {
         this.use2d = true
@@ -745,6 +746,19 @@ export class NetRouteOverlayRenderer {
   public redrawLast(): void {
     if (this.lastRenderParams) {
       this.render(this.lastRenderData, this.lastRenderParams)
+    }
+  }
+
+  /** Direct GPU-only camera redraw bypassing React during active wheel-zoom / pan motion. */
+  public redrawWithCamera(vbX: number, vbY: number, vbW: number, vbH: number): void {
+    if (this.lastRenderParams) {
+      this.render(this.lastRenderData, {
+        ...this.lastRenderParams,
+        vbX,
+        vbY,
+        vbW,
+        vbH,
+      })
     }
   }
 

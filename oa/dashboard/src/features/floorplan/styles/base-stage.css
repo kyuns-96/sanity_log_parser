@@ -966,6 +966,17 @@ body.fp-tab-dragging * {
 
 /* Drawing stage */
 .fp-svg-stage { position: relative; min-height: 480px; overflow: hidden; background: var(--fp-paper); }
+.fp-svg-stage.is-gpu-camera-active .fp-svg,
+.fp-svg-stage.is-gpu-camera-active .fp-ubound-overlay-svg,
+.fp-svg-stage.is-gpu-camera-active .fp-util-overlay-svg,
+.fp-svg-stage.is-gpu-camera-active .fp-blockage-overlay,
+.fp-svg-stage.is-gpu-camera-active .fp-cts-longest-overlay,
+.fp-svg-stage.is-gpu-camera-active .fp-group-flow-overlay,
+.fp-svg-stage.is-gpu-camera-active .fp-cell-pill-layer,
+.fp-svg-stage.is-gpu-camera-active .fp-flyline-canvas {
+  will-change: transform;
+  transform-origin: 0 0;
+}
 .fp-svg-stage:focus { outline: none; }
 .fp-svg-stage.is-canvas-dragging .fp-stage-subbar,
 .fp-svg-stage.is-canvas-dragging .fp-cell-select-bar,

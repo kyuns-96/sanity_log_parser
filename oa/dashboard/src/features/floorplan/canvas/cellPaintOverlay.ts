@@ -863,6 +863,17 @@ export class CellPaintOverlayRenderer {
     }
   }
 
+  /** Direct GPU-only camera redraw bypassing React during active wheel-zoom / pan motion. */
+  redrawWithCamera(vbX: number, vbY: number, k: number): boolean {
+    if (!this.lastParams) return false
+    return this.render({
+      ...this.lastParams,
+      vbX,
+      vbY,
+      k,
+    })
+  }
+
   private syncBuffers(
     gl: WebGL2RenderingContext,
     paintedCells: ReadonlyMap<string, PaintedCellItem>,
