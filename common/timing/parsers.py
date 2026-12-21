@@ -144,10 +144,11 @@ def parse_qor_csv(data: bytes, *, default_unit: str = "ps") -> tuple[list[Timing
 
 def parse_endpoints_csv(data: bytes, *, default_unit: str = "ps", max_rows: int = 200_000) -> list[TimingEndpointRow]:
     """Parse canonical `timing_endpoints.csv[.gz]` into Tier 2 endpoint rows."""
+    eff_max_rows = max(0, int(max_rows))
     rs_mod = get_rust_accel()
     if rs_mod is not None and hasattr(rs_mod, "parse_timing_endpoints_csv_rs"):
         try:
-            raw_rows = rs_mod.parse_timing_endpoints_csv_rs(data, default_unit, int(max_rows))
+            raw_rows = rs_mod.parse_timing_endpoints_csv_rs(data, default_unit, eff_max_rows)
         except ValueError as exc:
             msg = str(exc)
             if "size limit" in msg.lower():
@@ -348,9 +349,10 @@ def parse_native_report_timing(
     max_traces: int = 500,
 ) -> tuple[list[TimingEndpointRow], list[TimingPathTrace]]:
     """Parse standard PrimeTime / ICC2 / Tempus `report_timing` output into Endpoints + Top-N Traces."""
+    eff_max_traces = max(0, int(max_traces))
     rs_mod = get_rust_accel()
     if rs_mod is not None and hasattr(rs_mod, "parse_native_report_timing_rs"):
-        rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(text, scenario, time_unit, int(max_traces))
+        rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(text, scenario, time_unit, eff_max_traces)
         endpoints_rs = [
             TimingEndpointRow.model_construct(
                 scenario=str(r[0])[:200] or "default",
@@ -378,7 +380,7 @@ def parse_native_report_timing(
                 stages=[
                     TimingPathStage.model_construct(
                         pin=str(st[0])[:1024],
-                        cell_ref=str(st[1])[:256],
+                        cell_ref=str(st[1])[:200],
                         cell_delay_ps=float(st[2]),
                         net_delay_ps=float(st[3]),
                         arrival_ps=float(st[4]),
@@ -390,7 +392,7 @@ def parse_native_report_timing(
                         x_um=float(st[10]) if st[10] is not None else None,
                         y_um=float(st[11]) if st[11] is not None else None,
                     )
-                    for st in stages
+                    for st in stages[:4096]
                 ],
             )
             for ep_i, stages in rs_trs

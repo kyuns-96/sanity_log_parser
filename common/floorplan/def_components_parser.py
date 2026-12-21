@@ -541,7 +541,7 @@ def _process_components_block(
     check_mbist_ctrl = (
         mbist_ctrl_re is not None
         and controller_cells_out is not None
-        and (b"tessent_mbist" in block or b"TESSENT_MBIST" in block)
+        and (b"tessent_mbist" in block or b"TESSENT_MBIST" in block or b"tessent_mbist" in block.lower())
     )
     collect_mbist_state = mbist_seq_hashes_out is not None
     ihash = _inst_hash
@@ -560,7 +560,7 @@ def _process_components_block(
                 u_info = master_cache.get(master_b)
                 if u_info is not False:
                     clean_inst_b: bytes | None = None
-                    if check_mbist_ctrl and (b"tessent_mbist" in raw_inst_b or b"TESSENT_MBIST" in raw_inst_b):
+                    if check_mbist_ctrl and (b"tessent_mbist" in raw_inst_b.lower()):
                         clean_inst_b = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
                         cm_bist = mbist_ctrl_re.match(clean_inst_b)  # type: ignore[union-attr]
                         if cm_bist is not None:
@@ -647,7 +647,7 @@ def _process_components_block(
         if (
             check_mbist_ctrl
             and info is not False
-            and (b"tessent_mbist" in raw_inst_b or b"TESSENT_MBIST" in raw_inst_b)
+            and (b"tessent_mbist" in raw_inst_b.lower())
         ):
             clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
             cm_bist = mbist_ctrl_re.match(clean_inst_cached)  # type: ignore[union-attr]

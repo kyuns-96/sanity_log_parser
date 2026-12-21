@@ -134,6 +134,9 @@ fn read_uvar(data: &[u8], pos: &mut usize) -> Result<u64, String> {
         }
         let b = data[*pos];
         *pos += 1;
+        if shift == 63 && b > 1 {
+            return Err("Varint overflow (DAAP1).".to_string());
+        }
         val |= ((b & 0x7F) as u64) << shift;
         if (b & 0x80) == 0 {
             return Ok(val);
@@ -153,24 +156,31 @@ fn read_svar(data: &[u8], pos: &mut usize) -> Result<i64, String> {
 
 #[inline]
 fn read_bytes_slice<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8], String> {
-    let len = read_uvar(data, pos)? as usize;
-    if *pos + len > data.len() {
+    let len_u64 = read_uvar(data, pos)?;
+    let len = usize::try_from(len_u64).map_err(|_| "Truncated byte slice (DAAP1).".to_string())?;
+    if len > data.len().saturating_sub(*pos) {
         return Err("Truncated byte slice (DAAP1).".to_string());
     }
-    let sl = &data[*pos..*pos + len];
-    *pos += len;
+    let end = *pos + len;
+    let sl = &data[*pos..end];
+    *pos = end;
     Ok(sl)
 }
 
 #[inline]
 fn decode_front_coded_vec(data: &[u8], count: usize) -> Result<Vec<String>, String> {
+    if count > data.len() / 2 {
+        return Err("Corrupt front-coded string column (DAAP1).".to_string());
+    }
     let mut out = Vec::with_capacity(count);
     let mut pos = 0usize;
     let mut prev: Vec<u8> = Vec::with_capacity(128);
     for _ in 0..count {
-        let lcp = read_uvar(data, &mut pos)? as usize;
-        let slen = read_uvar(data, &mut pos)? as usize;
-        if lcp > prev.len() || pos + slen > data.len() {
+        let lcp = usize::try_from(read_uvar(data, &mut pos)?)
+            .map_err(|_| "Corrupt front-coded string column (DAAP1).".to_string())?;
+        let slen = usize::try_from(read_uvar(data, &mut pos)?)
+            .map_err(|_| "Corrupt front-coded string column (DAAP1).".to_string())?;
+        if lcp > prev.len() || slen > data.len().saturating_sub(pos) {
             return Err("Corrupt front-coded string column (DAAP1).".to_string());
         }
         prev.truncate(lcp);
@@ -329,7 +339,7 @@ fn expected_sum_mantissa(row_idx: usize, target_scale: u8, deps: &[(&[u8], &[i64
             total += dm / factor;
         }
     }
-    if total < i64::MIN as i128 || total > i64::MAX as i128 {
+    if total <= -MANT_LIMIT || total >= MANT_LIMIT {
         return None;
     }
     Some(total as i64)
@@ -428,9 +438,6 @@ fn parse_csv_columns_rs(raw: &[u8]) -> Result<(Vec<String>, Vec<Vec<String>>), S
                     let ch = b[*pos];
                     if ch == b',' || ch == b'\n' || ch == b'\r' {
                         break;
-                    }
-                    if ch == b'"' {
-                        return Err("Unexpected quote in unquoted CSV field.".to_string());
                     }
                     *pos += 1;
                 }
@@ -599,7 +606,7 @@ fn encode_numeric_column_rs(
         }
         if let Some(d_slice) = deps {
             let delta = match expected_sum_mantissa(i, scale, d_slice) {
-                Some(exp) => mant.wrapping_sub(exp),
+                Some(exp) => mant.checked_sub(exp).unwrap_or(mant),
                 None => mant,
             };
             push_svarint(&mut mant_stream, delta);
@@ -685,7 +692,9 @@ fn decode_numeric_column_rs(
         let val = read_svar(mant_b, &mut mpos)?;
         let mant = if mode == COL_MODE_DELTA_SUM {
             match expected_sum_mantissa(i, tag, deps.unwrap()) {
-                Some(exp) => exp.wrapping_add(val),
+                Some(exp) => exp
+                    .checked_add(val)
+                    .ok_or_else(|| "DAAP1 delta-sum overflow.".to_string())?,
                 None => val,
             }
         } else {
@@ -817,7 +826,27 @@ fn parse_meta_json(raw: &[u8]) -> Result<DaapMeta, String> {
                         let hex = std::str::from_utf8(&b[*p..*p + 4]).map_err(|_| "Invalid \\u".to_string())?;
                         let code = u32::from_str_radix(hex, 16).map_err(|_| "Invalid \\u hex".to_string())?;
                         *p += 4;
-                        if let Some(ch) = char::from_u32(code) {
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if *p + 6 > n || b[*p] != b'\\' || b[*p + 1] != b'u' {
+                                return Err("Unpaired high surrogate in \\u escape.".to_string());
+                            }
+                            let hex2 = std::str::from_utf8(&b[*p + 2..*p + 6])
+                                .map_err(|_| "Invalid \\u low surrogate".to_string())?;
+                            let low = u32::from_str_radix(hex2, 16)
+                                .map_err(|_| "Invalid \\u low surrogate hex".to_string())?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("Invalid low surrogate in \\u escape.".to_string());
+                            }
+                            *p += 6;
+                            let scalar = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+                            let ch = char::from_u32(scalar)
+                                .ok_or_else(|| "Invalid surrogate scalar.".to_string())?;
+                            out.push(ch);
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err("Unpaired low surrogate in \\u escape.".to_string());
+                        } else {
+                            let ch = char::from_u32(code)
+                                .ok_or_else(|| "Invalid Unicode scalar in \\u escape.".to_string())?;
                             out.push(ch);
                         }
                     }
@@ -880,6 +909,7 @@ fn parse_meta_json(raw: &[u8]) -> Result<DaapMeta, String> {
             return Err("Unterminated DAAP1 meta object.".to_string());
         }
         if b[pos] == b'}' {
+            pos += 1;
             break;
         }
         let key = parse_str(&mut pos)?;
@@ -929,9 +959,14 @@ fn parse_meta_json(raw: &[u8]) -> Result<DaapMeta, String> {
             continue;
         }
         if pos < n && b[pos] == b'}' {
+            pos += 1;
             break;
         }
         return Err("Expected ',' or '}' in DAAP1 meta.".to_string());
+    }
+    skip_ws(&mut pos);
+    if pos != n {
+        return Err("Trailing bytes in DAAP1 meta JSON.".to_string());
     }
 
     Ok(DaapMeta {
@@ -1009,18 +1044,24 @@ fn decode_daap_internal(
         }
         raw_body.extend_from_slice(&buf[..n]);
     }
+    if (dec.total_in() as usize) != data.len() - DAAP_HEADER_SIZE {
+        return Err("Trailing bytes after DAAP1 zlib stream.".to_string());
+    }
     if raw_body.len() < 4 {
         return Err("Truncated DAAP1 metadata length.".to_string());
     }
     let meta_len = u32::from_le_bytes([raw_body[0], raw_body[1], raw_body[2], raw_body[3]]) as usize;
     let mut pos = 4usize;
-    if pos + meta_len > raw_body.len() {
+    if meta_len > raw_body.len().saturating_sub(pos) {
         return Err("Truncated DAAP1 metadata.".to_string());
     }
     let meta = parse_meta_json(&raw_body[pos..pos + meta_len])?;
     pos += meta_len;
 
     let row_count = meta.row_count;
+    if row_count > declared_len {
+        return Err("DAAP1 row_count exceeds declared CSV length.".to_string());
+    }
     let mut col_map: FxHashMap<String, Vec<String>> = FxHashMap::default();
     if mode == DAAP_MODE_STANDALONE {
         let fc_bytes = read_bytes_slice(&raw_body, &mut pos)?;

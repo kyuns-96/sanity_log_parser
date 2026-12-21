@@ -160,18 +160,44 @@ impl LayerMeta {
             .unwrap_or_else(|| format!("M{}", gidx + 1))
     }
 
+    #[inline]
+    fn width_ratio_to_class_rank(width_um: f64, default_width_um: f64) -> u8 {
+        if default_width_um <= 0.0 || width_um <= 0.0 {
+            return 0;
+        }
+        let ratio = width_um / default_width_um;
+        if ratio <= 1.25 {
+            0
+        } else if ratio <= 1.75 {
+            1
+        } else if ratio <= 2.5 {
+            2
+        } else if ratio <= 3.5 {
+            3
+        } else {
+            4
+        }
+    }
+
     fn resolve_implicit_via_master(
         &self,
         fl: u32,
         tl: u32,
         oc: u8,
         ndr_name_opt: Option<&str>,
+        taper_ranks: Option<(u8, u8)>,
     ) -> Option<String> {
         let has_bare = self.bare_set.contains(&(fl, tl));
         if !self.width_set.is_empty() {
-            let ndr_r = ndr_name_opt.and_then(|nm| self.ndr_rank_by_name.get(nm));
-            let r_fl = ndr_r.and_then(|r| r.get(fl as usize).copied()).unwrap_or(0);
-            let r_tl = ndr_r.and_then(|r| r.get(tl as usize).copied()).unwrap_or(0);
+            let (r_fl, r_tl) = if let Some(pair) = taper_ranks {
+                pair
+            } else {
+                let ndr_r = ndr_name_opt.and_then(|nm| self.ndr_rank_by_name.get(nm));
+                (
+                    ndr_r.and_then(|r| r.get(fl as usize).copied()).unwrap_or(0),
+                    ndr_r.and_then(|r| r.get(tl as usize).copied()).unwrap_or(0),
+                )
+            };
             let wc = r_fl * 5 + r_tl;
             if oc != 0 {
                 if let Some(m) = self.width_via_master.get(&(fl, tl, oc, wc)) {
@@ -573,12 +599,14 @@ fn decode_chunk_soa(
     let local_ndr_names = read_str_table(mv, &mut pos)?;
     let _local_via_names = read_str_table(mv, &mut pos)?;
     let taper_tbl_cnt = read_uvarint(mv, &mut pos)? as usize;
+    let t_bytes = taper_tbl_cnt
+        .checked_mul(4)
+        .ok_or_else(|| "Truncated taper width table in DAFPNET1 chunk.".to_string())?;
+    if t_bytes > mv.len().saturating_sub(pos) {
+        return Err("Truncated taper width table in DAFPNET1 chunk.".to_string());
+    }
     let mut local_taper_vals: Vec<f64> = Vec::with_capacity(taper_tbl_cnt);
     if taper_tbl_cnt > 0 {
-        let t_bytes = taper_tbl_cnt * 4;
-        if pos + t_bytes > mv.len() {
-            return Err("Truncated taper width table in DAFPNET1 chunk.".to_string());
-        }
         for i in 0..taper_tbl_cnt {
             let o = pos + i * 4;
             local_taper_vals.push(f32::from_le_bytes([mv[o], mv[o + 1], mv[o + 2], mv[o + 3]]) as f64);
@@ -592,7 +620,10 @@ fn decode_chunk_soa(
     if ver >= 2 && via_exc_cnt > 0 {
         spec_cnt = read_uvarint(mv, &mut pos)? as usize;
         if spec_cnt > 0 {
-            if pos + spec_cnt * 2 > mv.len() {
+            let spec_bytes = spec_cnt
+                .checked_mul(2)
+                .ok_or_else(|| "Truncated via spec table in DAFPNET1 chunk.".to_string())?;
+            if spec_bytes > mv.len().saturating_sub(pos) {
                 return Err("Truncated via spec table in DAFPNET1 chunk.".to_string());
             }
             spec_fl = &mv[pos..pos + spec_cnt];
@@ -619,18 +650,20 @@ fn decode_chunk_soa(
         };
     }
 
-    let mut prefix_lens: Vec<usize> = Vec::with_capacity(net_count);
+    let mut prefix_lens: Vec<usize> = Vec::with_capacity(net_count.min(mv.len()));
     for _ in 0..net_count {
         prefix_lens.push(read_uvarint(mv, &mut pos)? as usize);
     }
-    let mut suffix_lens: Vec<usize> = Vec::with_capacity(net_count);
+    let mut suffix_lens: Vec<usize> = Vec::with_capacity(net_count.min(mv.len()));
     let mut total_suf: usize = 0;
     for _ in 0..net_count {
         let sl = read_uvarint(mv, &mut pos)? as usize;
         suffix_lens.push(sl);
-        total_suf += sl;
+        total_suf = total_suf
+            .checked_add(sl)
+            .ok_or_else(|| "Corrupt front-coded net names in DAFPNET1 chunk.".to_string())?;
     }
-    if pos + total_suf > mv.len() {
+    if total_suf > mv.len().saturating_sub(pos) {
         return Err("Corrupt front-coded net names in DAFPNET1 chunk.".to_string());
     }
 
@@ -776,18 +809,42 @@ fn decode_chunk_soa(
     }
 
     // Stream 3: segment counts
-    let mut h_counts = Vec::with_capacity(net_count);
+    let mut h_counts = Vec::with_capacity(net_count.min(mv.len()));
+    let mut h_sum = 0usize;
     for _ in 0..net_count {
-        h_counts.push(read_uvarint(mv, &mut pos)? as usize);
+        let c = read_uvarint(mv, &mut pos)? as usize;
+        h_sum = h_sum
+            .checked_add(c)
+            .ok_or_else(|| "Corrupt H segment count sum in DAFPNET1 chunk.".to_string())?;
+        h_counts.push(c);
     }
-    let mut v_counts = Vec::with_capacity(net_count);
+    if h_sum > h_cnt {
+        return Err("H segment count sum exceeds chunk header h_cnt.".to_string());
+    }
+    let mut v_counts = Vec::with_capacity(net_count.min(mv.len()));
+    let mut v_sum = 0usize;
     for _ in 0..net_count {
-        v_counts.push(read_uvarint(mv, &mut pos)? as usize);
+        let c = read_uvarint(mv, &mut pos)? as usize;
+        v_sum = v_sum
+            .checked_add(c)
+            .ok_or_else(|| "Corrupt V segment count sum in DAFPNET1 chunk.".to_string())?;
+        v_counts.push(c);
+    }
+    if v_sum > v_cnt {
+        return Err("V segment count sum exceeds chunk header v_cnt.".to_string());
     }
     let d_counts = if d_cnt > 0 {
-        let mut v = Vec::with_capacity(net_count);
+        let mut v = Vec::with_capacity(net_count.min(mv.len()));
+        let mut d_sum = 0usize;
         for _ in 0..net_count {
-            v.push(read_uvarint(mv, &mut pos)? as usize);
+            let c = read_uvarint(mv, &mut pos)? as usize;
+            d_sum = d_sum
+                .checked_add(c)
+                .ok_or_else(|| "Corrupt D segment count sum in DAFPNET1 chunk.".to_string())?;
+            v.push(c);
+        }
+        if d_sum > d_cnt {
+            return Err("D segment count sum exceeds chunk header d_cnt.".to_string());
         }
         v
     } else {
@@ -945,7 +1002,11 @@ fn decode_chunk_soa(
             let ep_cnt = read_uvarint(mv, &mut pos)? as usize;
             let int_cnt = read_uvarint(mv, &mut pos)? as usize;
             let coord_cnt = read_uvarint(mv, &mut pos)? as usize;
-            if ep_cnt + int_cnt + coord_cnt != via_exc_cnt {
+            if ep_cnt
+                .checked_add(int_cnt)
+                .and_then(|s| s.checked_add(coord_cnt))
+                != Some(via_exc_cnt)
+            {
                 return Err("Corrupt v2 via exception tier counts.".to_string());
             }
             if ep_cnt > 0 {
@@ -1454,12 +1515,17 @@ fn decode_chunk_soa(
                     break;
                 }
                 let w_u = if has_taper {
-                    taper_map
-                        .get(&(2u8, jg))
-                        .copied()
-                        .unwrap_or_else(|| dlw[(gidx as usize).min(255)])
-                } else {
+                    taper_map.get(&(2u8, jg)).copied().unwrap_or_else(|| {
+                        if lndr_id == 0 {
+                            dlw[(gidx as usize).min(255)]
+                        } else {
+                            resolve_ndr_width(lndr_id, ll, gidx, &mut ndr_width_cache)
+                        }
+                    })
+                } else if lndr_id == 0 {
                     dlw[(gidx as usize).min(255)]
+                } else {
+                    resolve_ndr_width(lndr_id, ll, gidx, &mut ndr_width_cache)
                 };
                 let x0_f = (x0_q as f64 * scale) as f32;
                 let y0_f = (y0_q as f64 * scale) as f32;
@@ -1851,15 +1917,19 @@ fn decode_chunk_nets(
     let local_ndr_names = read_str_table(mv, &mut pos)?;
     let local_via_names = read_str_table(mv, &mut pos)?;
     let taper_tbl_cnt = read_uvarint(mv, &mut pos)? as usize;
+    let t_bytes = taper_tbl_cnt
+        .checked_mul(4)
+        .ok_or_else(|| "Truncated taper width table in DAFPNET1 chunk.".to_string())?;
+    if t_bytes > mv.len().saturating_sub(pos) {
+        return Err("Truncated taper width table in DAFPNET1 chunk.".to_string());
+    }
     let mut local_taper_vals: Vec<f64> = Vec::with_capacity(taper_tbl_cnt);
     if taper_tbl_cnt > 0 {
-        let t_bytes = taper_tbl_cnt * 4;
-        if pos + t_bytes > mv.len() {
-            return Err("Truncated taper width table in DAFPNET1 chunk.".to_string());
-        }
         for i in 0..taper_tbl_cnt {
             let o = pos + i * 4;
-            local_taper_vals.push(f32::from_le_bytes([mv[o], mv[o + 1], mv[o + 2], mv[o + 3]]) as f64);
+            local_taper_vals.push(round5(
+                f32::from_le_bytes([mv[o], mv[o + 1], mv[o + 2], mv[o + 3]]) as f64,
+            ));
         }
         pos += t_bytes;
     }
@@ -1871,14 +1941,17 @@ fn decode_chunk_nets(
     if ver >= 2 && via_exc_cnt > 0 {
         spec_cnt = read_uvarint(mv, &mut pos)? as usize;
         if spec_cnt > 0 {
-            if pos + spec_cnt * 2 > mv.len() {
+            let spec_bytes = spec_cnt
+                .checked_mul(2)
+                .ok_or_else(|| "Truncated via spec table in DAFPNET1 chunk.".to_string())?;
+            if spec_bytes > mv.len().saturating_sub(pos) {
                 return Err("Truncated via spec table in DAFPNET1 chunk.".to_string());
             }
             spec_fl = &mv[pos..pos + spec_cnt];
             pos += spec_cnt;
             spec_tl = &mv[pos..pos + spec_cnt];
             pos += spec_cnt;
-            spec_vm_ids.reserve(spec_cnt);
+            spec_vm_ids.reserve(spec_cnt.min(mv.len()));
             for _ in 0..spec_cnt {
                 spec_vm_ids.push(read_uvarint(mv, &mut pos)? as usize);
             }
@@ -1901,18 +1974,20 @@ fn decode_chunk_nets(
         };
     }
 
-    let mut prefix_lens: Vec<usize> = Vec::with_capacity(net_count);
+    let mut prefix_lens: Vec<usize> = Vec::with_capacity(net_count.min(mv.len()));
     for _ in 0..net_count {
         prefix_lens.push(read_uvarint(mv, &mut pos)? as usize);
     }
-    let mut suffix_lens: Vec<usize> = Vec::with_capacity(net_count);
+    let mut suffix_lens: Vec<usize> = Vec::with_capacity(net_count.min(mv.len()));
     let mut total_suf: usize = 0;
     for _ in 0..net_count {
         let sl = read_uvarint(mv, &mut pos)? as usize;
         suffix_lens.push(sl);
-        total_suf += sl;
+        total_suf = total_suf
+            .checked_add(sl)
+            .ok_or_else(|| "Corrupt front-coded net names in DAFPNET1 chunk.".to_string())?;
     }
-    if pos + total_suf > mv.len() {
+    if total_suf > mv.len().saturating_sub(pos) {
         return Err("Corrupt front-coded net names in DAFPNET1 chunk.".to_string());
     }
 
@@ -2049,18 +2124,42 @@ fn decode_chunk_nets(
     }
 
     // Stream 3: counts
-    let mut h_counts = Vec::with_capacity(net_count);
+    let mut h_counts = Vec::with_capacity(net_count.min(mv.len()));
+    let mut h_sum = 0usize;
     for _ in 0..net_count {
-        h_counts.push(read_uvarint(mv, &mut pos)? as usize);
+        let c = read_uvarint(mv, &mut pos)? as usize;
+        h_sum = h_sum
+            .checked_add(c)
+            .ok_or_else(|| "Corrupt H segment count sum in DAFPNET1 chunk.".to_string())?;
+        h_counts.push(c);
     }
-    let mut v_counts = Vec::with_capacity(net_count);
+    if h_sum > h_cnt {
+        return Err("H segment count sum exceeds chunk header h_cnt.".to_string());
+    }
+    let mut v_counts = Vec::with_capacity(net_count.min(mv.len()));
+    let mut v_sum = 0usize;
     for _ in 0..net_count {
-        v_counts.push(read_uvarint(mv, &mut pos)? as usize);
+        let c = read_uvarint(mv, &mut pos)? as usize;
+        v_sum = v_sum
+            .checked_add(c)
+            .ok_or_else(|| "Corrupt V segment count sum in DAFPNET1 chunk.".to_string())?;
+        v_counts.push(c);
+    }
+    if v_sum > v_cnt {
+        return Err("V segment count sum exceeds chunk header v_cnt.".to_string());
     }
     let d_counts = if d_cnt > 0 {
-        let mut v = Vec::with_capacity(net_count);
+        let mut v = Vec::with_capacity(net_count.min(mv.len()));
+        let mut d_sum = 0usize;
         for _ in 0..net_count {
-            v.push(read_uvarint(mv, &mut pos)? as usize);
+            let c = read_uvarint(mv, &mut pos)? as usize;
+            d_sum = d_sum
+                .checked_add(c)
+                .ok_or_else(|| "Corrupt D segment count sum in DAFPNET1 chunk.".to_string())?;
+            v.push(c);
+        }
+        if d_sum > d_cnt {
+            return Err("D segment count sum exceeds chunk header d_cnt.".to_string());
         }
         v
     } else {
@@ -2173,7 +2272,11 @@ fn decode_chunk_nets(
             let ep_cnt = read_uvarint(mv, &mut pos)? as usize;
             let int_cnt = read_uvarint(mv, &mut pos)? as usize;
             let coord_cnt = read_uvarint(mv, &mut pos)? as usize;
-            if ep_cnt + int_cnt + coord_cnt != via_exc_cnt {
+            if ep_cnt
+                .checked_add(int_cnt)
+                .and_then(|s| s.checked_add(coord_cnt))
+                != Some(via_exc_cnt)
+            {
                 return Err("Corrupt v2 via exception tier counts.".to_string());
             }
             if ep_cnt > 0 {
@@ -2424,6 +2527,10 @@ fn decode_chunk_nets(
         let mut ep_by_glayer: FxHashMap<u32, FxHashSet<(i64, i64)>> = FxHashMap::default();
         let mut h_by_ly: FxHashMap<(u32, i64), Vec<(i64, i64)>> = FxHashMap::default();
         let mut v_by_lx: FxHashMap<(u32, i64), Vec<(i64, i64)>> = FxHashMap::default();
+        let track_taper_width = track_implicit && !meta.width_set.is_empty() && has_taper;
+        let mut h_tw_by_ly: FxHashMap<(u32, i64), Vec<(i64, i64, Option<f64>)>> = FxHashMap::default();
+        let mut v_tw_by_lx: FxHashMap<(u32, i64), Vec<(i64, i64, Option<f64>)>> = FxHashMap::default();
+        let mut d_tw_by_lpt: FxHashMap<(u32, i64, i64), u8> = FxHashMap::default();
 
         let mut segs: Vec<DecSeg> = Vec::with_capacity(hc + vc + dc);
 
@@ -2443,6 +2550,10 @@ fn decode_chunk_nets(
                 pts.insert((x0_q, y_q));
                 pts.insert((x1_q, y_q));
                 h_by_ly.entry((gidx, y_q)).or_default().push((x0_q, x1_q));
+                if track_taper_width {
+                    let tw_opt = taper_map.get(&(0u8, j)).copied();
+                    h_tw_by_ly.entry((gidx, y_q)).or_default().push((x0_q, x1_q, tw_opt));
+                }
             }
             if let Some(ref lf) = layer_filter_set {
                 if !lf.contains(&gidx) {
@@ -2501,6 +2612,10 @@ fn decode_chunk_nets(
                 pts.insert((x_q, y0_q));
                 pts.insert((x_q, y1_q));
                 v_by_lx.entry((gidx, x_q)).or_default().push((y0_q, y1_q));
+                if track_taper_width {
+                    let tw_opt = taper_map.get(&(1u8, j)).copied();
+                    v_tw_by_lx.entry((gidx, x_q)).or_default().push((y0_q, y1_q, tw_opt));
+                }
             }
             if let Some(ref lf) = layer_filter_set {
                 if !lf.contains(&gidx) {
@@ -2559,6 +2674,23 @@ fn decode_chunk_nets(
                 let pts = ep_by_glayer.entry(gidx).or_default();
                 pts.insert((x0_q, y0_q));
                 pts.insert((x1_q, y1_q));
+                if track_taper_width {
+                    let dr = if let Some(&tw_v) = taper_map.get(&(2u8, j)) {
+                        LayerMeta::width_ratio_to_class_rank(tw_v, dlw[(gidx as usize).min(255)])
+                    } else {
+                        ndr_name_opt
+                            .as_deref()
+                            .and_then(|nm| meta.ndr_rank_by_name.get(nm))
+                            .and_then(|r| r.get(gidx as usize).copied())
+                            .unwrap_or(0)
+                    };
+                    for &(px, py) in &[(x0_q, y0_q), (x1_q, y1_q)] {
+                        let e = d_tw_by_lpt.entry((gidx, px, py)).or_insert(0);
+                        if dr > *e {
+                            *e = dr;
+                        }
+                    }
+                }
             }
             if let Some(ref lf) = layer_filter_set {
                 if !lf.contains(&gidx) {
@@ -2578,12 +2710,17 @@ fn decode_chunk_nets(
                 continue;
             }
             let w_u = if has_taper {
-                taper_map
-                    .get(&(2u8, j))
-                    .copied()
-                    .unwrap_or_else(|| dlw[(gidx as usize).min(255)])
-            } else {
+                taper_map.get(&(2u8, j)).copied().unwrap_or_else(|| {
+                    if lndr_id == 0 {
+                        dlw[(gidx as usize).min(255)]
+                    } else {
+                        resolve_ndr_width(lndr_id, ll, gidx, &mut ndr_width_cache)
+                    }
+                })
+            } else if lndr_id == 0 {
                 dlw[(gidx as usize).min(255)]
+            } else {
+                resolve_ndr_width(lndr_id, ll, gidx, &mut ndr_width_cache)
             };
             let lname = local_layer_names
                 .get(ll as usize)
@@ -2759,7 +2896,52 @@ fn decode_chunk_nets(
                         } else {
                             0
                         };
-                        let Some(vm_name) = meta.resolve_implicit_via_master(fl, tl, oc, ndr_name_opt.as_deref()) else {
+                        let taper_ranks = if track_taper_width {
+                            let ndr_r = ndr_name_opt
+                                .as_deref()
+                                .and_then(|nm| meta.ndr_rank_by_name.get(nm));
+                            let layer_rank_at = |gl: u32| -> u8 {
+                                let base_r = ndr_r.and_then(|r| r.get(gl as usize).copied()).unwrap_or(0);
+                                let dw = dlw[(gl as usize).min(255)];
+                                let mut best: i16 = -1;
+                                if let Some(hs) = h_tw_by_ly.get(&(gl, vy)) {
+                                    for &(s0, s1, tw_opt) in hs {
+                                        if s0 <= vx && vx <= s1 {
+                                            let rr = match tw_opt {
+                                                Some(w) => LayerMeta::width_ratio_to_class_rank(w, dw),
+                                                None => base_r,
+                                            } as i16;
+                                            if rr > best {
+                                                best = rr;
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(vs) = v_tw_by_lx.get(&(gl, vx)) {
+                                    for &(s0, s1, tw_opt) in vs {
+                                        if s0 <= vy && vy <= s1 {
+                                            let rr = match tw_opt {
+                                                Some(w) => LayerMeta::width_ratio_to_class_rank(w, dw),
+                                                None => base_r,
+                                            } as i16;
+                                            if rr > best {
+                                                best = rr;
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(&dr) = d_tw_by_lpt.get(&(gl, vx, vy)) {
+                                    if (dr as i16) > best {
+                                        best = dr as i16;
+                                    }
+                                }
+                                if best < 0 { base_r } else { best as u8 }
+                            };
+                            Some((layer_rank_at(fl), layer_rank_at(tl)))
+                        } else {
+                            None
+                        };
+                        let Some(vm_name) = meta.resolve_implicit_via_master(fl, tl, oc, ndr_name_opt.as_deref(), taper_ranks) else {
                             continue;
                         };
                         let x_u = round4(vx as f64 * scale);
@@ -2868,17 +3050,20 @@ pub fn decode_net_route_chunks_batch_rs<'py>(
         for wave in tasks.chunks(wave_size) {
             let rem_nets_wave = max_nets.saturating_sub(matched_nets);
             let rem_segs_wave = max_segments.saturating_sub(added_segs);
-            if rem_nets_wave == 0 || rem_segs_wave == 0 {
-                truncated = true;
-                break;
-            }
+            let probing_overflow = rem_nets_wave == 0 || rem_segs_wave == 0;
+            let wave_max_nets = if probing_overflow { 1 } else { rem_nets_wave };
+            let wave_max_segs = if probing_overflow { 1 } else { rem_segs_wave };
             let rem_vias_wave = if max_vias > 0 {
                 max_vias.saturating_sub(added_vias)
             } else {
                 0
             };
-            let include_vias_wave = include_vias && (max_vias == 0 || rem_vias_wave > 0);
-            let rem_names_wave = max_net_names.saturating_sub(sample_names.len());
+            let include_vias_wave = !probing_overflow && include_vias && (max_vias == 0 || rem_vias_wave > 0);
+            let rem_names_wave = if probing_overflow {
+                0
+            } else {
+                max_net_names.saturating_sub(sample_names.len())
+            };
 
             let run_one = |t: &ChunkTask| -> Result<SoaChunkOut, String> {
                 let meta = metas
@@ -2891,12 +3076,12 @@ pub fn decode_net_route_chunks_batch_rs<'py>(
                     net_prefix.as_deref(),
                     bbox_um,
                     include_vias_wave,
-                    rem_nets_wave,
-                    rem_segs_wave,
+                    wave_max_nets,
+                    wave_max_segs,
                     rem_vias_wave,
                     rem_names_wave,
                     tag_override,
-                    compute_data_bbox,
+                    compute_data_bbox && !probing_overflow,
                 )
             };
 
@@ -2910,12 +3095,13 @@ pub fn decode_net_route_chunks_batch_rs<'py>(
                 wave.iter().map(run_one).collect::<Result<Vec<_>, _>>()?
             };
 
-            for c in per_chunk {
+            for (ci, c) in per_chunk.into_iter().enumerate() {
                 if matched_nets >= max_nets || added_segs >= max_segments {
                     if c.matched_nets > 0 || c.added_segs > 0 || c.truncated {
                         truncated = true;
+                        break;
                     }
-                    break;
+                    continue;
                 }
                 let rem_segs = max_segments - added_segs;
                 let rem_nets = max_nets - matched_nets;
@@ -2951,25 +3137,46 @@ pub fn decode_net_route_chunks_batch_rs<'py>(
                         break;
                     }
                 } else {
-                    let take_segs = c.added_segs.min(rem_segs);
-                    let take_bytes = take_segs * 24;
-                    seg_bytes.extend_from_slice(&c.seg_bytes[..take_bytes]);
-                    if compute_data_bbox {
-                        for s_i in 0..take_segs {
-                            let o = s_i * 24;
-                            let x0 = f32::from_le_bytes(c.seg_bytes[o..o + 4].try_into().unwrap()) as f64;
-                            let y0 = f32::from_le_bytes(c.seg_bytes[o + 4..o + 8].try_into().unwrap()) as f64;
-                            let x1 = f32::from_le_bytes(c.seg_bytes[o + 8..o + 12].try_into().unwrap()) as f64;
-                            let y1 = f32::from_le_bytes(c.seg_bytes[o + 12..o + 16].try_into().unwrap()) as f64;
-                            min_x = min_x.min(x0).min(x1);
-                            max_x = max_x.max(x0).max(x1);
-                            min_y = min_y.min(y0).min(y1);
-                            max_y = max_y.max(y0).max(y1);
-                        }
+                    // Boundary chunk exceeded remaining wave budget: re-decode this single chunk
+                    // with exact remaining caps so segments, vias, matched_nets, sample_names, and
+                    // data_bbox_um remain 100% consistent (never drops vias or over-emits past max_nets).
+                    let t = &wave[ci];
+                    let meta = metas
+                        .get(t.layer_k)
+                        .ok_or_else(|| format!("Invalid layer_k {}", t.layer_k))?;
+                    let rem_v = if max_vias > 0 {
+                        max_vias.saturating_sub(added_vias)
+                    } else {
+                        0
+                    };
+                    let inc_v = include_vias && (max_vias == 0 || rem_v > 0);
+                    let rem_n_names = max_net_names.saturating_sub(sample_names.len());
+                    let exact = decode_chunk_soa(
+                        t,
+                        meta,
+                        target_nets.as_ref(),
+                        net_prefix.as_deref(),
+                        bbox_um,
+                        inc_v,
+                        rem_nets,
+                        rem_segs,
+                        rem_v,
+                        rem_n_names,
+                        tag_override,
+                        compute_data_bbox,
+                    )?;
+                    seg_bytes.extend_from_slice(&exact.seg_bytes);
+                    via_bytes.extend_from_slice(&exact.via_bytes);
+                    added_segs += exact.added_segs;
+                    added_vias += exact.added_vias;
+                    matched_nets += exact.matched_nets;
+                    if compute_data_bbox && exact.added_segs > 0 {
+                        min_x = min_x.min(exact.min_x);
+                        min_y = min_y.min(exact.min_y);
+                        max_x = max_x.max(exact.max_x);
+                        max_y = max_y.max(exact.max_y);
                     }
-                    added_segs += take_segs;
-                    matched_nets += c.matched_nets.min(rem_nets);
-                    for nm in c.sample_names {
+                    for nm in exact.sample_names {
                         if sample_names.len() >= max_net_names {
                             break;
                         }
@@ -3700,7 +3907,7 @@ pub fn summarize_net_route_chunks_rs<'py>(
                 total += ln;
                 let ent = by_layer
                     .entry(sg.layer_name.clone())
-                    .or_insert_with(|| (sg.gidx, 0.0, 0, BTreeSet::new()));
+                    .or_insert_with(|| (sg.uni_li, 0.0, 0, BTreeSet::new()));
                 ent.1 += ln;
                 ent.2 += 1;
                 ent.3.insert(f64_canon_bits(round5(sg.width)));

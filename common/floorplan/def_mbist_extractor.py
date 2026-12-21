@@ -866,6 +866,8 @@ def _extract_tessent_bist_from_def_rust(
     uin_in = list(mbist_index.univ_in_upper)
     eff_workers = min(workers or (os.cpu_count() or 4), 16)
 
+    if not net_ranges and not str(def_path).lower().endswith(".gz"):
+        return {}
     if hasattr(rs_mod, "solve_def_mbist_nets_rs"):
         ctrl_paths = [controller_cells[cn][0] for cn in ctrl_names]
         ctrl_to_num = {c_path: num_str for c_path, num_str in controller_cells.values()}

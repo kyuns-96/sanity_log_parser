@@ -188,6 +188,9 @@ def _scan_gz_def_metadata(def_path: Path, *, capture_header: bool) -> dict[str, 
                     if found_end is None:
                         keep = min(64, blen - pos)
                         drop = blen - keep
+                        nl_cut = buf.rfind(b"\n", pos, drop)
+                        if nl_cut >= pos:
+                            drop = nl_cut + 1
                         skip_in_quote = _advance_def_quote_state(buf, pos, drop, skip_in_quote)
                         buf = buf[drop:]
                         pos = blen
@@ -876,8 +879,13 @@ def parse_def_with_all_packs(
             preseeded_core_pins: tuple[list[str], int, list[Any], dict[str, int]] | None = None
             want_pins_rs = bool(want_pin_collect)
             if want_pins_rs:
+                std_seed_masters = [
+                    mb.decode("utf-8", "replace")
+                    for mb, mval in master_seed.items()
+                    if mval is not False and not isinstance(mval, MacroClassification)
+                ]
                 _pl_pre, _gcd_pre, _tmpls_pre, core_master_to_tid = build_canonical_pin_templates(
-                    (),
+                    std_seed_masters,
                     lef_macros,
                     dbu=pin_dbu,
                     seed_core_masters=True,
@@ -957,8 +965,26 @@ def parse_def_with_all_packs(
                         default_classifier=default_classifier,
                     )
                     if mres.is_hard_macro:
+                        lef_poly = linfo.get("polygon") if linfo else None
+                        poly = mres.polygon if mres.polygon is not None else lef_poly
+                        if (linfo and (mres.width_um is None or mres.height_um is None)) or (
+                            mres.polygon is None and poly is not None
+                        ):
+                            mres = MacroClassification(
+                                is_hard_macro=True,
+                                kind=mres.kind,
+                                width_um=mres.width_um or float((linfo or {}).get("width") or 40.0),
+                                height_um=mres.height_um or float((linfo or {}).get("height") or 40.0),
+                                bist_group=mres.bist_group,
+                                bist_controller=mres.bist_controller,
+                                attributes=mres.attributes,
+                                polygon=tuple(poly) if poly else None,
+                            )
                         master_macro_in.append(mb)
                         master_cache[mb] = mres
+                    elif mres.exclude_from_std_cells:
+                        master_ignore_in.append(mb)
+                        master_cache[mb] = False
                     else:
                         cres = _classify_cell_with_fallback(
                             clean_m,
@@ -971,8 +997,8 @@ def parse_def_with_all_packs(
                             master_ignore_in.append(mb)
                             master_cache[mb] = False
                         else:
-                            w_um = float(linfo["width"]) if linfo else 0.5
-                            h_um = float(linfo["height"]) if linfo else 0.5
+                            w_um = float(cres.width_um or (linfo.get("width") if linfo else 0.0) or 0.5)
+                            h_um = float(cres.height_um or (linfo.get("height") if linfo else 0.0) or 0.5)
                             area_um2 = w_um * h_um
                             mcode = mbist_index.classify_master_bytes(mb) if mbist_index is not None else 0
                             vt_c = _resolve_vt_code(cres, clean_m)
@@ -1571,6 +1597,9 @@ def parse_def_with_all_packs(
                         if found_end is None:
                             keep = min(64, blen - pos)
                             drop = blen - keep
+                            nl_cut = buf.rfind(b"\n", pos, drop)
+                            if nl_cut >= pos:
+                                drop = nl_cut + 1
                             skip_in_quote = _advance_def_quote_state(buf, pos, drop, skip_in_quote)
                             buf = buf[drop:]
                             buf_abs_start += drop

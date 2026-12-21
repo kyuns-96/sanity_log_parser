@@ -148,9 +148,10 @@ def _sanitize_def_header_bytes(hb: bytes) -> bytes:
     if not hb:
         return hb
     clean = _strip_def_comments_and_quotes(hb)
-    if b"ROPERTY" in clean or b"roperty" in clean:
+    clean_low = clean.lower()
+    if b"roperty" in clean_low:
         clean = _PROPDEF_SEC_B_RE.sub(b"", clean)
-    if b"EGINEXT" in clean or b"eginext" in clean:
+    if b"eginext" in clean_low:
         clean = _BEGINEXT_SEC_B_RE.sub(b"", clean)
     return clean
 
@@ -272,7 +273,8 @@ def _append_def_header_piece_until_nets(
 _NETS_ROUTE_TOK_B_RE = re.compile(
     rb"\+\s*(?:ROUTED|FIXED|COVER)\s+([A-Za-z0-9_./\\-]+)"
     rb"|\bNEW\s+([A-Za-z0-9_./\\-]+)"
-    rb"|\bRECT\s*\([^)]*\)"
+    rb"|\bRECT\s+(?:MASK\s+\d+\s+)?\(\s*[+-]?\d+\s+[+-]?\d+\s*\)\s*\([^)]*\)"
+    rb"|\bRECT\s+(?:MASK\s+\d+\s+)?\([^)]*\)"
     rb"|(\bVIRTUAL\b)"
     rb"|\(\s*([+-]?\d+|\*)\s+([+-]?\d+|\*)(?:\s+[+-]?\d+)?\s*\)"
     rb"|\+\s*(?:USE|SOURCE|WEIGHT|PROPERTY|NONDEFAULTRULE|SHIELDNET|ORIGINAL|PATTERN|ESTCAP|XTALK|FIXEDBUMP|SUBNET|VPIN|NOSHIELD)\b"

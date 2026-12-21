@@ -937,7 +937,7 @@ def _build_target_lookup(
     items: list[Any],
     get_targets: Any,
 ) -> tuple[dict[str, list[tuple[int, Any]]], list[tuple[int, re.Pattern[str], Any]]]:
-    """Partition SDC target patterns into O(1) literal dict + precompiled wildcard regex list."""
+    """Build O(1) literal lookup (matching exact `p == c` including `[0]` bus indices) + wildcard regex list."""
     exact: dict[str, list[tuple[int, Any]]] = {}
     wild: list[tuple[int, re.Pattern[str], Any]] = []
     for idx, item in enumerate(items):
@@ -945,10 +945,11 @@ def _build_target_lookup(
             p = ref.pattern.strip().lstrip("/")
             if not p:
                 continue
+            # Always register literal match first (matches `_match_sdc_pattern`'s `if p == c: return True`
+            # so bus/vector targets like `clk_bus[0]` work even though `[` is a glob char in fnmatch).
+            exact.setdefault(p, []).append((idx, item))
             if "*" in p or "?" in p or "[" in p:
                 wild.append((idx, re.compile(fnmatch.translate(p)), item))
-            else:
-                exact.setdefault(p, []).append((idx, item))
     return exact, wild
 
 
@@ -1096,18 +1097,17 @@ class SdcIndex:
                 )
             )
         if is_port:
-            for iod in self.data.io_delays:
-                if any(_match_sdc_pattern(ref.pattern, name) for ref in iod.targets):
-                    vstr = f"{iod.value:g}ns" if iod.value is not None else "?"
-                    badges.append(
-                        MatchedSdcBadge(
-                            kind="io_delay",
-                            label=f"{iod.direction.upper()}_DLY {vstr} ({iod.clock or '?'})",
-                            detail=f"set_{iod.direction}_delay {vstr} -clock {iod.clock or '?'}",
-                            value=vstr,
-                            line_ref=f"{iod.source_file}:{iod.line_no}" if iod.line_no else "",
-                        )
+            for iod in self._query_lookup(name, self._io_exact, self._io_wild):
+                vstr = f"{iod.value:g}ns" if iod.value is not None else "?"
+                badges.append(
+                    MatchedSdcBadge(
+                        kind="io_delay",
+                        label=f"{iod.direction.upper()}_DLY {vstr} ({iod.clock or '?'})",
+                        detail=f"set_{iod.direction}_delay {vstr} -clock {iod.clock or '?'}",
+                        value=vstr,
+                        line_ref=f"{iod.source_file}:{iod.line_no}" if iod.line_no else "",
                     )
+                )
         return badges
 
     def search(self, query: str, *, limit: int = 30) -> list[dict[str, Any]]:

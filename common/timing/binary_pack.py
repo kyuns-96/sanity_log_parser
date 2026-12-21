@@ -143,13 +143,14 @@ def encode_timing_pack(
     traces: Sequence[TimingPathTrace | dict[str, Any]] = (),
     *,
     compresslevel: int = 6,
+    _presorted: bool = False,
 ) -> bytes:
     """Encode Timing endpoints and optional Top-N detailed path traces into a `DATIM1` v1 gzip pack."""
     ep_models = [e if isinstance(e, TimingEndpointRow) else TimingEndpointRow.model_validate(e) for e in endpoints]
     tr_models = [t if isinstance(t, TimingPathTrace) else TimingPathTrace.model_validate(t) for t in traces]
 
     rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "encode_timing_pack_v1_rs"):
+    if not _presorted and rs_mod is not None and hasattr(rs_mod, "encode_timing_pack_v1_rs"):
         try:
             framed = bytes(
                 rs_mod.encode_timing_pack_v1_rs(
@@ -159,19 +160,27 @@ def encode_timing_pack(
                 )
             )
         except ValueError as exc:
-            raise DomainError(str(exc), code="timing_pack_too_large", status_code=413) from exc
+            msg = str(exc)
+            if "64 mib" in msg.lower() or "too large" in msg.lower():
+                raise DomainError(msg, code="timing_pack_too_large", status_code=413) from exc
+            raise DomainError(msg, code="invalid_timing_input", status_code=422) from exc
         if len(framed) > MAX_DATIM_COMPRESSED:
             raise DomainError("Compressed DATIM1 pack exceeds 16 MiB artifact limit.", code="timing_pack_too_large", status_code=413)
         return framed
 
-    # Sort endpoints by (slack_ps asc, scenario, endpoint) so worst paths come first & delta-coding is tight.
-    orig_order = list(range(len(ep_models)))
-    sorted_pairs = sorted(
-        zip(orig_order, ep_models),
-        key=lambda item: (item[1].slack_ps, item[1].scenario, item[1].check_type, item[1].endpoint, item[1].startpoint),
-    )
-    old_to_new = {old_idx: new_idx for new_idx, (old_idx, _) in enumerate(sorted_pairs)}
-    sorted_eps = [ep for _, ep in sorted_pairs]
+    # Sort endpoints by (slack_ps asc, scenario, endpoint) for v1 standalone packs;
+    # v2 CDC subpacks preserve canonical `(endpoint, startpoint)` order to match Rust `build_timing_pack_v2_cdc_rs`.
+    if _presorted:
+        old_to_new = {i: i for i in range(len(ep_models))}
+        sorted_eps = ep_models
+    else:
+        orig_order = list(range(len(ep_models)))
+        sorted_pairs = sorted(
+            zip(orig_order, ep_models),
+            key=lambda item: (item[1].slack_ps, item[1].scenario, item[1].check_type, item[1].endpoint, item[1].startpoint),
+        )
+        old_to_new = {old_idx: new_idx for new_idx, (old_idx, _) in enumerate(sorted_pairs)}
+        sorted_eps = [ep for _, ep in sorted_pairs]
 
     # Remap trace endpoint_index to sorted index and build 1-based lookup
     remapped_traces: list[tuple[int, TimingPathTrace]] = []
@@ -444,7 +453,7 @@ def encode_timing_pack_v2(
                     for local_i, orig_i in enumerate(ep_slice):
                         for tr in trace_by_ep.get(orig_i, ()):
                             sub_trs.append(TimingPathTrace.model_construct(endpoint_index=local_i, stages=tr.stages))
-                    cbytes = encode_timing_pack(sub_eps, sub_trs, compresslevel=compresslevel)
+                    cbytes = encode_timing_pack(sub_eps, sub_trs, compresslevel=compresslevel, _presorted=True)
                     hinfo = unpack_timing_pack_header(cbytes)
                     chunk_records.append(
                         (

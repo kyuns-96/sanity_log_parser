@@ -18,10 +18,12 @@ use crate::cell_pack_rs::{
     COVERAGE_LONG_SIDE,
 };
 use crate::util::{
-    build_pool, eq_ignore_ascii_case, inst_hash64, is_line_indent, pack_dafp_frame,
+    build_pool, eq_ignore_ascii_case, find_first_safe_def_semicolon, inst_hash64,
+    line_contains_unquoted_end_kw_ci, line_contains_unquoted_kw_ci, pack_dafp_frame,
     parse_i64_ascii, parse_orient_code_b, quantize_coord_u16, round3, round4, sha256_hex,
-    should_cut_cdc_item, should_cut_cdc_masked, split_mmap_semicolon_ranges, strip_hash_comments,
-    trim_ascii, trim_sep, unescape_def_bytes, zlib_compress,
+    should_cut_cdc_item, should_cut_cdc_masked, split_mmap_semicolon_ranges,
+    stream_def_gz_section_chunks, strip_def_comments_and_quotes, trim_ascii, trim_sep,
+    unescape_def_bytes, zlib_compress,
 };
 
 const CHUNK_GRID_SIZE: i64 = 64;
@@ -138,7 +140,81 @@ fn match_top_keyword(line: &[u8]) -> Option<&'static [u8]> {
     None
 }
 
+/// Fast SIMD case-insensitive substring check for `tessent_mbist`.
+#[inline]
+fn contains_tessent_mbist_ci(hay: &[u8]) -> bool {
+    const NEEDLE: &[u8] = b"TESSENT_MBIST";
+    if hay.len() < NEEDLE.len() {
+        return false;
+    }
+    let mut pos = 9usize; // index of 'B' inside "TESSENT_MBIST" (rare byte -> fast SIMD skip)
+    while let Some(rel) = memchr::memchr2(b'b', b'B', &hay[pos..]) {
+        let idx = pos + rel;
+        if idx + 4 <= hay.len() && eq_ignore_ascii_case(&hay[idx - 9..idx + 4], NEEDLE) {
+            return true;
+        }
+        pos = idx + 1;
+    }
+    false
+}
+
+/// Find the byte offset of unquoted `END <kw>` inside a single DEF line (used for single-line sections).
+fn find_inline_end_kw_pos(line: &[u8], kw: &[u8]) -> Option<usize> {
+    if !line_contains_unquoted_end_kw_ci(line, kw) {
+        return None;
+    }
+    let n = line.len();
+    let mut in_quote = false;
+    let mut i = 0usize;
+    while i < n {
+        let b = line[i];
+        if !in_quote && b == b'#' && (i == 0 || line[i - 1].is_ascii_whitespace()) {
+            break;
+        }
+        if in_quote {
+            if b == b'\\' && i + 1 < n {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' && (i == 0 || line[i - 1] != b'\\') {
+            in_quote = true;
+            i += 1;
+            continue;
+        }
+        if (b == b'E' || b == b'e')
+            && i + 3 < n
+            && (i == 0 || line[i - 1].is_ascii_whitespace() || line[i - 1] == b';')
+            && eq_ignore_ascii_case(&line[i..i + 3], b"END")
+            && line[i + 3].is_ascii_whitespace()
+        {
+            let mut q = i + 3;
+            while q < n && line[q].is_ascii_whitespace() {
+                q += 1;
+            }
+            if q + kw.len() <= n
+                && eq_ignore_ascii_case(&line[q..q + kw.len()], kw)
+                && (q + kw.len() == n
+                    || line[q + kw.len()].is_ascii_whitespace()
+                    || line[q + kw.len()] == b';'
+                    || line[q + kw.len()] == b'#')
+            {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn parse_die_pts_from_stmt(stmt: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let cleaned = strip_def_comments_and_quotes(stmt);
+    let stmt: &[u8] = &cleaned;
     let mut pts = Vec::new();
     let mut pos = 0usize;
     while let Some(lp_rel) = memchr::memchr(b'(', &stmt[pos..]) {
@@ -151,8 +227,12 @@ fn parse_die_pts_from_stmt(stmt: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut toks = inner
             .split(|&b| b.is_ascii_whitespace())
             .filter(|t| !t.is_empty());
-        if let (Some(x), Some(y)) = (toks.next(), toks.next()) {
-            pts.push((x.to_vec(), y.to_vec()));
+        if let (Some(x), Some(y), None) = (toks.next(), toks.next(), toks.next()) {
+            let x_ok = x == b"*" || parse_i64_ascii(x).is_some();
+            let y_ok = y == b"*" || parse_i64_ascii(y).is_some();
+            if x_ok && y_ok {
+                pts.push((x.to_vec(), y.to_vec()));
+            }
         }
     }
     pts
@@ -241,8 +321,9 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                         }
                         search_p = mpos + pat.len();
                     }
-                    if jumped {
-                        // Fall through to normal line handler at `line_start`
+                    if !jumped {
+                        // Avoid O(Lines * Bytes) rescans on non-standard `END  SEC`, lowercase, or EOF
+                        active_sec_upper = false;
                     }
                 }
             }
@@ -267,8 +348,14 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                     pos = next_pos;
                     continue;
                 }
-                if is_end_section_line(line, sec) {
-                    let body_end = pos;
+                let end_pos_opt = if is_end_section_line(line, sec) {
+                    Some(pos)
+                } else if !line.is_empty() && line[0] != b'#' {
+                    find_inline_end_kw_pos(line_raw, sec).map(|rel| pos + rel)
+                } else {
+                    None
+                };
+                if let Some(body_end) = end_pos_opt {
                     match sec {
                         b"COMPONENTS" => {
                             if body_end > sec_body_start {
@@ -281,6 +368,7 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                             }
                         }
                         b"PINS" => {
+                            skip_hdr_ranges.push((sec_kw_start, next_pos));
                             if body_end > sec_body_start {
                                 pin_ranges.push((sec_body_start, body_end));
                                 pins_bytes.extend_from_slice(&data[sec_body_start..body_end]);
@@ -288,6 +376,7 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                             }
                         }
                         b"REGIONS" => {
+                            skip_hdr_ranges.push((sec_kw_start, next_pos));
                             if body_end > sec_body_start {
                                 region_ranges.push((sec_body_start, body_end));
                                 regions_bytes.extend_from_slice(&data[sec_body_start..body_end]);
@@ -295,6 +384,7 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                             }
                         }
                         b"BLOCKAGES" => {
+                            skip_hdr_ranges.push((sec_kw_start, next_pos));
                             if body_end > sec_body_start {
                                 blockage_ranges.push((sec_body_start, body_end));
                                 blockages_bytes.extend_from_slice(&data[sec_body_start..body_end]);
@@ -302,6 +392,7 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                             }
                         }
                         b"GROUPS" => {
+                            skip_hdr_ranges.push((sec_kw_start, next_pos));
                             if body_end > sec_body_start {
                                 group_ranges.push((sec_body_start, body_end));
                                 groups_bytes.extend_from_slice(&data[sec_body_start..body_end]);
@@ -309,6 +400,7 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                             }
                         }
                         b"SCANCHAINS" => {
+                            skip_hdr_ranges.push((sec_kw_start, next_pos));
                             if body_end > sec_body_start {
                                 scanchains_ranges.push((sec_body_start, body_end));
                                 if scanchains_bytes.len() < 64 * 1024 * 1024 {
@@ -319,12 +411,21 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                                 }
                             }
                         }
+                        b"SPECIALNETS" | b"SLOTS" | b"FILLS" | b"PINPROPERTIES" => {
+                            skip_hdr_ranges.push((sec_kw_start, next_pos));
+                        }
                         b"VIAS" | b"NONDEFAULTRULES" => {
-                            if saw_first_big && extra_hdr_bytes.len() < 32 * 1024 * 1024 {
+                            const EXTRA_CAP: usize = 64 * 1024 * 1024;
+                            if saw_first_big && extra_hdr_bytes.len() < EXTRA_CAP {
                                 let sl = &data[sec_kw_start..next_pos];
-                                let take = sl.len().min(32 * 1024 * 1024 - extra_hdr_bytes.len());
+                                let avail = EXTRA_CAP - extra_hdr_bytes.len();
+                                let take = sl.len().min(avail);
                                 extra_hdr_bytes.push(b'\n');
                                 extra_hdr_bytes.extend_from_slice(&sl[..take]);
+                                if take < sl.len() {
+                                    extra_hdr_bytes.extend_from_slice(b"\nEND ");
+                                    extra_hdr_bytes.extend_from_slice(sec);
+                                }
                                 extra_hdr_bytes.push(b'\n');
                             }
                         }
@@ -345,10 +446,15 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
             if let Some(kw) = match_top_keyword(line) {
                 match kw {
                     b"DESIGN" => {
-                        let semi = memchr::memchr(b';', &data[pos..n])
-                            .map(|r| pos + r)
-                            .unwrap_or(nl);
-                        let stmt = trim_ascii(&data[pos..semi]);
+                        let semi_end = find_first_safe_def_semicolon(data, pos, n, pos, false, false)
+                            .unwrap_or(next_pos);
+                        let raw_stmt = if semi_end > pos && data[semi_end - 1] == b';' {
+                            &data[pos..semi_end - 1]
+                        } else {
+                            &data[pos..semi_end]
+                        };
+                        let cleaned = strip_def_comments_and_quotes(raw_stmt);
+                        let stmt = trim_ascii(&cleaned);
                         let toks: Vec<&[u8]> = stmt
                             .split(|&b| b.is_ascii_whitespace())
                             .filter(|t| !t.is_empty())
@@ -356,14 +462,19 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                         if toks.len() >= 2 && design_name.is_none() {
                             design_name = Some(String::from_utf8_lossy(toks[1]).into_owned());
                         }
-                        pos = if semi < n { semi + 1 } else { n };
+                        pos = semi_end;
                         continue;
                     }
                     b"UNITS" => {
-                        let semi = memchr::memchr(b';', &data[pos..n])
-                            .map(|r| pos + r)
-                            .unwrap_or(nl);
-                        let stmt = trim_ascii(&data[pos..semi]);
+                        let semi_end = find_first_safe_def_semicolon(data, pos, n, pos, false, false)
+                            .unwrap_or(next_pos);
+                        let raw_stmt = if semi_end > pos && data[semi_end - 1] == b';' {
+                            &data[pos..semi_end - 1]
+                        } else {
+                            &data[pos..semi_end]
+                        };
+                        let cleaned = strip_def_comments_and_quotes(raw_stmt);
+                        let stmt = trim_ascii(&cleaned);
                         let toks: Vec<&[u8]> = stmt
                             .split(|&b| b.is_ascii_whitespace())
                             .filter(|t| !t.is_empty())
@@ -378,26 +489,37 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                                 }
                             }
                         }
-                        pos = if semi < n { semi + 1 } else { n };
+                        pos = semi_end;
                         continue;
                     }
                     b"DIEAREA" => {
-                        let semi = memchr::memchr(b';', &data[pos..n])
-                            .map(|r| pos + r)
-                            .unwrap_or(nl);
-                        let pts = parse_die_pts_from_stmt(&data[pos..semi]);
+                        let semi_end = find_first_safe_def_semicolon(data, pos, n, pos, false, false)
+                            .unwrap_or(next_pos);
+                        let raw_stmt = if semi_end > pos && data[semi_end - 1] == b';' {
+                            &data[pos..semi_end - 1]
+                        } else {
+                            &data[pos..semi_end]
+                        };
+                        let pts = parse_die_pts_from_stmt(raw_stmt);
                         if pts.len() >= 2 {
                             die_pts = pts;
                         }
-                        pos = if semi < n { semi + 1 } else { n };
+                        pos = semi_end;
                         continue;
                     }
                     b"PROPERTYDEFINITIONS" | b"BEGINEXT" => {
-                        active_sec = Some(kw);
-                        active_sec_upper = false;
-                        sec_kw_start = pos;
-                        sec_body_start = next_pos;
-                        sec_in_quote = advance_def_quote_state(line, false);
+                        let single_line_closed = (kw == b"PROPERTYDEFINITIONS"
+                            && line_contains_unquoted_end_kw_ci(line, b"PROPERTYDEFINITIONS"))
+                            || (kw == b"BEGINEXT" && line_contains_unquoted_kw_ci(line, b"ENDEXT"));
+                        if single_line_closed {
+                            skip_hdr_ranges.push((pos, next_pos));
+                        } else {
+                            active_sec = Some(kw);
+                            active_sec_upper = false;
+                            sec_kw_start = pos;
+                            sec_body_start = next_pos;
+                            sec_in_quote = advance_def_quote_state(line, false);
+                        }
                         pos = next_pos;
                         continue;
                     }
@@ -406,13 +528,12 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                             saw_first_big = true;
                             header_limit = pos;
                         }
-                        let semi = memchr::memchr(b';', &data[pos..n])
-                            .map(|r| pos + r)
-                            .unwrap_or(nl);
+                        let semi_end = find_first_safe_def_semicolon(data, pos, n, pos, false, false)
+                            .unwrap_or(next_pos);
                         active_sec = Some(kw);
                         active_sec_upper = line.len() >= kw.len() && &line[..kw.len()] == kw;
                         sec_kw_start = pos;
-                        sec_body_start = if semi < n { semi + 1 } else { next_pos };
+                        sec_body_start = semi_end;
                         pos = sec_body_start;
                         continue;
                     }
@@ -421,11 +542,26 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
             pos = next_pos;
         }
 
-        if matches!(active_sec, Some(b"PROPERTYDEFINITIONS" | b"BEGINEXT")) {
+        if matches!(
+            active_sec,
+            Some(
+                b"PROPERTYDEFINITIONS"
+                    | b"BEGINEXT"
+                    | b"PINS"
+                    | b"REGIONS"
+                    | b"BLOCKAGES"
+                    | b"GROUPS"
+                    | b"SCANCHAINS"
+                    | b"SPECIALNETS"
+                    | b"SLOTS"
+                    | b"FILLS"
+                    | b"PINPROPERTIES"
+            )
+        ) {
             skip_hdr_ranges.push((sec_kw_start, n));
         }
 
-        let hdr_cap: usize = 8 * 1024 * 1024;
+        let hdr_cap: usize = 64 * 1024 * 1024;
         let mut header_bytes: Vec<u8> = Vec::with_capacity(header_limit.min(hdr_cap));
         let mut cur_h = 0usize;
         for &(sk_s, sk_e) in &skip_hdr_ranges {
@@ -488,6 +624,7 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
             Box::new(MultiGzDecoder::new(BufReader::with_capacity(4 * 1024 * 1024, f)))
         };
 
+        const HDR_CAP: usize = 64 * 1024 * 1024;
         let mut design_name: Option<String> = None;
         let mut dbu: Option<f64> = None;
         let mut die_pts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
@@ -500,15 +637,108 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
         let mut saw_first_big = false;
         let mut active_sec: Option<&'static [u8]> = None;
         let mut sec_in_quote = false;
+        let mut hdr_sec_truncated = false;
 
         let mut buf: Vec<u8> = Vec::with_capacity(4 * 1024 * 1024);
         let mut tmp = vec![0u8; 2 * 1024 * 1024];
-        let mut die_buf: Vec<u8> = Vec::new();
-        let mut in_die = false;
+        let mut stmt_buf: Vec<u8> = Vec::new();
+        let mut pending_stmt: Option<&'static [u8]> = None;
         let mut eof = false;
 
+        let finish_pending = |kw: &[u8],
+                              raw_stmt: &[u8],
+                              design_name: &mut Option<String>,
+                              dbu: &mut Option<f64>,
+                              die_pts: &mut Vec<(Vec<u8>, Vec<u8>)>| {
+            let cleaned = strip_def_comments_and_quotes(raw_stmt);
+            let s = trim_ascii(&cleaned);
+            match kw {
+                b"DESIGN" => {
+                    let toks: Vec<&[u8]> = s
+                        .split(|&b| b.is_ascii_whitespace() || b == b';')
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    if toks.len() >= 2 && design_name.is_none() {
+                        *design_name = Some(String::from_utf8_lossy(toks[1]).into_owned());
+                    }
+                }
+                b"UNITS" => {
+                    let toks: Vec<&[u8]> = s
+                        .split(|&b| b.is_ascii_whitespace() || b == b';')
+                        .filter(|t| !t.is_empty())
+                        .collect();
+                    if toks.len() >= 4
+                        && eq_ignore_ascii_case(toks[1], b"DISTANCE")
+                        && eq_ignore_ascii_case(toks[2], b"MICRONS")
+                    {
+                        if let Some(v) = parse_i64_ascii(toks[3]) {
+                            if v > 0 {
+                                *dbu = Some(v as f64);
+                            }
+                        }
+                    }
+                }
+                b"DIEAREA" => {
+                    let pts = parse_die_pts_from_stmt(s);
+                    if pts.len() >= 2 {
+                        *die_pts = pts;
+                    }
+                }
+                _ => {}
+            }
+        };
+
+        let mut push_sec_body = |sec: &[u8], body: &[u8], header_bytes: &mut Vec<u8>, hdr_trunc: &mut bool| {
+            match sec {
+                b"PINS" => {
+                    pins_bytes.extend_from_slice(body);
+                    pins_bytes.push(b'\n');
+                }
+                b"REGIONS" => {
+                    regions_bytes.extend_from_slice(body);
+                    regions_bytes.push(b'\n');
+                }
+                b"BLOCKAGES" => {
+                    blockages_bytes.extend_from_slice(body);
+                    blockages_bytes.push(b'\n');
+                }
+                b"GROUPS" => {
+                    groups_bytes.extend_from_slice(body);
+                    groups_bytes.push(b'\n');
+                }
+                b"SCANCHAINS" => {
+                    if scanchains_bytes.len() < 64 * 1024 * 1024 {
+                        let take = body.len().min(64 * 1024 * 1024 - scanchains_bytes.len());
+                        scanchains_bytes.extend_from_slice(&body[..take]);
+                        scanchains_bytes.push(b'\n');
+                    }
+                }
+                b"VIAS" | b"NONDEFAULTRULES" => {
+                    if header_bytes.len() < HDR_CAP {
+                        let avail = HDR_CAP - header_bytes.len();
+                        let take = body.len().min(avail);
+                        header_bytes.extend_from_slice(&body[..take]);
+                        header_bytes.push(b'\n');
+                        if take < body.len() {
+                            *hdr_trunc = true;
+                        }
+                    } else {
+                        *hdr_trunc = true;
+                    }
+                }
+                _ => {}
+            }
+        };
+
+        let mut read_err: Option<String> = None;
         while !eof {
-            let nr = reader_box.read(&mut tmp).map_err(|e| e.to_string())?;
+            let nr = match reader_box.read(&mut tmp) {
+                Ok(n) => n,
+                Err(e) => {
+                    read_err = Some(e.to_string());
+                    break;
+                }
+            };
             if nr == 0 {
                 eof = true;
             } else {
@@ -526,20 +756,17 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                 let line = trim_ascii(line_raw);
                 cursor = next_c;
 
-                if in_die {
-                    die_buf.extend_from_slice(line_raw);
-                    die_buf.push(b' ');
-                    if memchr::memchr(b';', line_raw).is_some() {
-                        let pts = parse_die_pts_from_stmt(&die_buf);
-                        if pts.len() >= 2 {
-                            die_pts = pts;
-                        }
-                        die_buf.clear();
-                        in_die = false;
-                    }
-                    if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
+                if let Some(pkw) = pending_stmt {
+                    stmt_buf.extend_from_slice(line_raw);
+                    stmt_buf.push(b'\n');
+                    if !saw_first_big && header_bytes.len() < HDR_CAP {
                         header_bytes.extend_from_slice(line_raw);
                         header_bytes.push(b'\n');
+                    }
+                    if let Some(se) = find_first_safe_def_semicolon(&stmt_buf, 0, stmt_buf.len(), 0, false, false) {
+                        finish_pending(pkw, &stmt_buf[..se.saturating_sub(1)], &mut design_name, &mut dbu, &mut die_pts);
+                        stmt_buf.clear();
+                        pending_stmt = None;
                     }
                     continue;
                 }
@@ -555,44 +782,36 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                         continue;
                     }
                     if is_end_section_line(line, sec) {
-                        if matches!(sec, b"VIAS" | b"NONDEFAULTRULES") && header_bytes.len() < 32 * 1024 * 1024 {
-                            header_bytes.extend_from_slice(line_raw);
-                            header_bytes.push(b'\n');
-                        }
-                        active_sec = None;
-                        continue;
-                    }
-                    match sec {
-                        b"PINS" => {
-                            pins_bytes.extend_from_slice(line_raw);
-                            pins_bytes.push(b'\n');
-                        }
-                        b"REGIONS" => {
-                            regions_bytes.extend_from_slice(line_raw);
-                            regions_bytes.push(b'\n');
-                        }
-                        b"BLOCKAGES" => {
-                            blockages_bytes.extend_from_slice(line_raw);
-                            blockages_bytes.push(b'\n');
-                        }
-                        b"GROUPS" => {
-                            groups_bytes.extend_from_slice(line_raw);
-                            groups_bytes.push(b'\n');
-                        }
-                        b"SCANCHAINS" => {
-                            if scanchains_bytes.len() < 64 * 1024 * 1024 {
-                                scanchains_bytes.extend_from_slice(line_raw);
-                                scanchains_bytes.push(b'\n');
-                            }
-                        }
-                        b"VIAS" | b"NONDEFAULTRULES" => {
-                            if header_bytes.len() < 32 * 1024 * 1024 {
-                                header_bytes.extend_from_slice(line_raw);
+                        if matches!(sec, b"VIAS" | b"NONDEFAULTRULES") {
+                            if hdr_sec_truncated || header_bytes.len() < HDR_CAP {
+                                header_bytes.extend_from_slice(b"\nEND ");
+                                header_bytes.extend_from_slice(sec);
                                 header_bytes.push(b'\n');
                             }
                         }
-                        _ => {}
+                        active_sec = None;
+                        hdr_sec_truncated = false;
+                        continue;
                     }
+                    if !line.is_empty() && line[0] != b'#' {
+                        if let Some(ep) = find_inline_end_kw_pos(line_raw, sec) {
+                            let body_part = trim_ascii(&line_raw[..ep]);
+                            if !body_part.is_empty() {
+                                push_sec_body(sec, body_part, &mut header_bytes, &mut hdr_sec_truncated);
+                            }
+                            if matches!(sec, b"VIAS" | b"NONDEFAULTRULES") {
+                                if hdr_sec_truncated || header_bytes.len() < HDR_CAP {
+                                    header_bytes.extend_from_slice(b"\nEND ");
+                                    header_bytes.extend_from_slice(sec);
+                                    header_bytes.push(b'\n');
+                                }
+                            }
+                            active_sec = None;
+                            hdr_sec_truncated = false;
+                            continue;
+                        }
+                    }
+                    push_sec_body(sec, line_raw, &mut header_bytes, &mut hdr_sec_truncated);
                     continue;
                 }
 
@@ -601,73 +820,69 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                 }
                 if let Some(kw) = match_top_keyword(line) {
                     match kw {
-                        b"DESIGN" => {
-                            if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
+                        b"DESIGN" | b"UNITS" | b"DIEAREA" => {
+                            if !saw_first_big && header_bytes.len() < HDR_CAP {
                                 header_bytes.extend_from_slice(line_raw);
                                 header_bytes.push(b'\n');
                             }
-                            let toks: Vec<&[u8]> = line
-                                .split(|&b| b.is_ascii_whitespace() || b == b';')
-                                .filter(|t| !t.is_empty())
-                                .collect();
-                            if toks.len() >= 2 && design_name.is_none() {
-                                design_name = Some(String::from_utf8_lossy(toks[1]).into_owned());
-                            }
-                        }
-                        b"UNITS" => {
-                            if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
-                                header_bytes.extend_from_slice(line_raw);
-                                header_bytes.push(b'\n');
-                            }
-                            let toks: Vec<&[u8]> = line
-                                .split(|&b| b.is_ascii_whitespace() || b == b';')
-                                .filter(|t| !t.is_empty())
-                                .collect();
-                            if toks.len() >= 4
-                                && eq_ignore_ascii_case(toks[1], b"DISTANCE")
-                                && eq_ignore_ascii_case(toks[2], b"MICRONS")
-                            {
-                                if let Some(v) = parse_i64_ascii(toks[3]) {
-                                    if v > 0 {
-                                        dbu = Some(v as f64);
-                                    }
-                                }
-                            }
-                        }
-                        b"DIEAREA" => {
-                            if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
-                                header_bytes.extend_from_slice(line_raw);
-                                header_bytes.push(b'\n');
-                            }
-                            if memchr::memchr(b';', line).is_some() {
-                                let pts = parse_die_pts_from_stmt(line);
-                                if pts.len() >= 2 {
-                                    die_pts = pts;
-                                }
+                            if let Some(se) = find_first_safe_def_semicolon(line, 0, line.len(), 0, false, false) {
+                                finish_pending(kw, &line[..se.saturating_sub(1)], &mut design_name, &mut dbu, &mut die_pts);
                             } else {
-                                die_buf.clear();
-                                die_buf.extend_from_slice(line);
-                                die_buf.push(b' ');
-                                in_die = true;
+                                stmt_buf.clear();
+                                stmt_buf.extend_from_slice(line_raw);
+                                stmt_buf.push(b'\n');
+                                pending_stmt = Some(kw);
                             }
                         }
                         b"PROPERTYDEFINITIONS" | b"BEGINEXT" => {
-                            sec_in_quote = advance_def_quote_state(line, false);
-                            active_sec = Some(kw);
+                            let single_line_closed = (kw == b"PROPERTYDEFINITIONS"
+                                && line_contains_unquoted_end_kw_ci(line, b"PROPERTYDEFINITIONS"))
+                                || (kw == b"BEGINEXT" && line_contains_unquoted_kw_ci(line, b"ENDEXT"));
+                            if !single_line_closed {
+                                sec_in_quote = advance_def_quote_state(line, false);
+                                active_sec = Some(kw);
+                            }
                         }
                         _ => {
                             if !saw_first_big && matches!(kw, b"COMPONENTS" | b"NETS") {
                                 saw_first_big = true;
                             }
-                            if matches!(kw, b"VIAS" | b"NONDEFAULTRULES") && header_bytes.len() < 32 * 1024 * 1024 {
+                            hdr_sec_truncated = false;
+                            if matches!(kw, b"VIAS" | b"NONDEFAULTRULES") && header_bytes.len() < HDR_CAP {
                                 header_bytes.push(b'\n');
                                 header_bytes.extend_from_slice(line_raw);
                                 header_bytes.push(b'\n');
                             }
-                            active_sec = Some(kw);
+                            // Handle same-line `<SECTION> <count> ; [body] END <SECTION>`
+                            let mut closed_same_line = false;
+                            if let Some(se) = find_first_safe_def_semicolon(line_raw, 0, line_raw.len(), 0, false, false) {
+                                let tail = trim_ascii(&line_raw[se..]);
+                                if !tail.is_empty() {
+                                    if is_end_section_line(tail, kw) {
+                                        closed_same_line = true;
+                                    } else if let Some(ep) = find_inline_end_kw_pos(tail, kw) {
+                                        let body_part = trim_ascii(&tail[..ep]);
+                                        if !body_part.is_empty() {
+                                            push_sec_body(kw, body_part, &mut header_bytes, &mut hdr_sec_truncated);
+                                        }
+                                        closed_same_line = true;
+                                    } else {
+                                        push_sec_body(kw, tail, &mut header_bytes, &mut hdr_sec_truncated);
+                                    }
+                                }
+                            }
+                            if closed_same_line {
+                                if matches!(kw, b"VIAS" | b"NONDEFAULTRULES") && hdr_sec_truncated {
+                                    header_bytes.extend_from_slice(b"\nEND ");
+                                    header_bytes.extend_from_slice(kw);
+                                    header_bytes.push(b'\n');
+                                }
+                            } else {
+                                active_sec = Some(kw);
+                            }
                         }
                     }
-                } else if !saw_first_big && header_bytes.len() < 8 * 1024 * 1024 {
+                } else if !saw_first_big && header_bytes.len() < HDR_CAP {
                     header_bytes.extend_from_slice(line_raw);
                     header_bytes.push(b'\n');
                 }
@@ -676,8 +891,28 @@ pub fn index_def_sections_rs<'py>(py: Python<'py>, def_path: String) -> PyResult
                 buf.drain(..cursor);
             }
         }
+        if let Some(pkw) = pending_stmt.take() {
+            finish_pending(pkw, &stmt_buf, &mut design_name, &mut dbu, &mut die_pts);
+        }
+        drop(reader_box);
         if let Some(mut ch) = child_opt {
-            let _ = ch.wait();
+            if read_err.is_some() {
+                let _ = ch.kill();
+                let _ = ch.wait();
+            } else {
+                match ch.wait() {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => {
+                        return Err(format!(
+                            "gzip decompression failed for {def_path} (exit status: {status})"
+                        ));
+                    }
+                    Err(e) => return Err(format!("failed waiting on gzip process: {e}")),
+                }
+            }
+        }
+        if let Some(e) = read_err {
+            return Err(e);
         }
         Ok(DefIndexOut {
             design_name,
@@ -1109,11 +1344,9 @@ fn ensure_clean<'a>(raw: &[u8], buf: &'a mut Vec<u8>, ready: &mut bool) -> &'a [
 }
 
 fn process_comp_slice(slice_raw: &[u8], ctx: &CompScanCtx<'_>, shard: &mut CompShard) {
-    let cleaned = strip_hash_comments(slice_raw);
+    let cleaned = strip_def_comments_and_quotes(slice_raw);
     let block: &[u8] = &cleaned;
-    let check_mbist = ctx.auto_detect_bist
-        && (memmem::find(block, b"tessent_mbist").is_some()
-            || memmem::find(block, b"TESSENT_MBIST").is_some());
+    let check_mbist = ctx.auto_detect_bist && contains_tessent_mbist_ci(block);
     let has_bist = !ctx.bist_insts.is_empty();
     let has_exact = !ctx.exact_macros.is_empty();
     let has_ignored_pfx = !ctx.ignored_prefixes.is_empty();
@@ -1178,11 +1411,7 @@ fn process_comp_slice(slice_raw: &[u8], ctx: &CompScanCtx<'_>, shard: &mut CompS
         let mut clean_ready = false;
 
         let mut bist_ctrl_node_b: Option<Vec<u8>> = None;
-        if check_mbist
-            && !is_known_ignore
-            && (memmem::find(raw_inst_b, b"tessent_mbist").is_some()
-                || memmem::find(raw_inst_b, b"TESSENT_MBIST").is_some())
-        {
+        if check_mbist && !is_known_ignore && contains_tessent_mbist_ci(raw_inst_b) {
             let ci = ensure_clean(raw_inst_b, &mut clean_buf, &mut clean_ready);
             if let Some((ctrl_path, cnum)) = match_tessent_mbist_ctrl(ci, ctx.sep_b) {
                 let ctrl_str = String::from_utf8_lossy(&ctrl_path).into_owned();
@@ -1824,109 +2053,17 @@ pub fn scan_def_components_rs<'py>(
                     })
                 }
             } else {
-                // Streaming `.def.gz` (or no ranges): decompress stream and slice COMPONENTS blocks into Rayon batches
+                // Streaming `.def.gz` (or no ranges): quote/comment/PROPERTYDEFINITIONS-aware section streamer
                 let mut blocks: Vec<Vec<u8>> = Vec::new();
-                let mut reader_box: Box<dyn Read> = if is_gz {
-                    let mut child_opt = None;
-                    for bin in &["pigz", "gzip"] {
-                        if let Ok(ch) = Command::new(bin)
-                            .arg("-dc")
-                            .arg(&def_path)
-                            .stdout(Stdio::piped())
-                            .stderr(Stdio::null())
-                            .spawn()
-                        {
-                            child_opt = Some(ch);
-                            break;
-                        }
-                    }
-                    if let Some(mut ch) = child_opt {
-                        let out = ch.stdout.take().unwrap();
-                        Box::new(BufReader::with_capacity(4 * 1024 * 1024, out))
-                    } else {
-                        let f = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
-                        Box::new(MultiGzDecoder::new(BufReader::with_capacity(4 * 1024 * 1024, f)))
-                    }
-                } else {
-                    let f = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
-                    Box::new(BufReader::with_capacity(4 * 1024 * 1024, f))
-                };
-
-                let mut in_comp = false;
-                let mut buf: Vec<u8> = Vec::with_capacity(8 * 1024 * 1024);
-                let mut chunk = vec![0u8; 4 * 1024 * 1024];
-                loop {
-                    let nr = reader_box.read(&mut chunk).map_err(|e| e.to_string())?;
-                    if nr == 0 {
-                        break;
-                    }
-                    buf.extend_from_slice(&chunk[..nr]);
-                    loop {
-                        if !in_comp {
-                            if let Some(pos_c) = memmem::find(&buf, b"COMPONENTS")
-                                .or_else(|| memmem::find(&buf, b"components"))
-                            {
-                                if is_line_indent(&buf, pos_c, 0) {
-                                    if let Some(srel) = memchr::memchr(b';', &buf[pos_c..]) {
-                                        let body_start = pos_c + srel + 1;
-                                        buf.drain(..body_start);
-                                        in_comp = true;
-                                        continue;
-                                    } else {
-                                        buf.drain(..pos_c);
-                                        break;
-                                    }
-                                } else {
-                                    buf.drain(..pos_c + 10);
-                                    continue;
-                                }
-                            } else {
-                                if buf.len() > 64 {
-                                    let keep = buf.len() - 64;
-                                    buf.drain(..keep);
-                                }
-                                break;
-                            }
-                        } else {
-                            // Look for END COMPONENTS
-                            let mut end_hit: Option<usize> = None;
-                            let mut p = 0usize;
-                            while let Some(rel) = memmem::find(&buf[p..], b"END")
-                                .or_else(|| memmem::find(&buf[p..], b"end"))
-                            {
-                                let ep = p + rel;
-                                if is_line_indent(&buf, ep, 0) {
-                                    let nl = memchr::memchr(b'\n', &buf[ep..])
-                                        .map(|r| ep + r)
-                                        .unwrap_or(buf.len());
-                                    if is_end_section_line(trim_ascii(&buf[ep..nl]), b"COMPONENTS") {
-                                        end_hit = Some(ep);
-                                        break;
-                                    }
-                                }
-                                p = ep + 3;
-                            }
-                            if let Some(eh) = end_hit {
-                                if eh > 0 {
-                                    blocks.push(buf[..eh].to_vec());
-                                }
-                                in_comp = false;
-                                buf.clear();
-                                break;
-                            }
-                            if buf.len() >= 4 * 1024 * 1024 {
-                                if let Some(ls) = memchr::memrchr(b';', &buf) {
-                                    blocks.push(buf[..=ls].to_vec());
-                                    buf.drain(..=ls);
-                                }
-                            }
-                            break;
-                        }
-                    }
-                    if !in_comp && !blocks.is_empty() {
-                        break;
-                    }
-                }
+                stream_def_gz_section_chunks(
+                    Path::new(&def_path),
+                    b"COMPONENTS",
+                    4 * 1024 * 1024,
+                    |blk| {
+                        blocks.push(blk.to_vec());
+                        Ok(())
+                    },
+                )?;
                 pool.install(|| {
                     blocks
                         .par_iter()

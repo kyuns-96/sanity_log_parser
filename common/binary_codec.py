@@ -45,12 +45,15 @@ def get_rust_accel_optional() -> Any:
     return loaded
 
 
-def compress_zlib_deterministic(raw: bytes, *, level: int = 6) -> bytes:
+def compress_zlib_deterministic(raw: bytes | bytearray | memoryview, *, level: int = 6) -> bytes:
     """Compress with static-libz via Rust (`_floorplan_rs`) when available for cross-OS determinism."""
-    rs_mod = get_rust_accel_optional()
-    if rs_mod is not None and hasattr(rs_mod, "zlib_compress_rs"):
-        return bytes(rs_mod.zlib_compress_rs(raw, int(level)))
-    return zlib.compress(raw, level=int(level))
+    payload = raw if isinstance(raw, bytes) else bytes(raw)
+    lvl = 6 if int(level) == -1 else int(level)
+    if 0 <= lvl <= 9:
+        rs_mod = get_rust_accel_optional()
+        if rs_mod is not None and hasattr(rs_mod, "zlib_compress_rs"):
+            return bytes(rs_mod.zlib_compress_rs(payload, lvl))
+    return zlib.compress(payload, level=int(level))
 
 
 class BinaryCodecError(ValueError):

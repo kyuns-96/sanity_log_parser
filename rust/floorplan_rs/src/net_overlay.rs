@@ -155,13 +155,16 @@ pub(crate) fn read_str_table(data: &[u8], pos: &mut usize) -> Result<Vec<String>
     if cnt == 0 {
         return Ok(Vec::new());
     }
+    if cnt > data.len().saturating_sub(*pos) {
+        return Err("Corrupt string table count in DAFPNET1 stream.".to_string());
+    }
     let mut lens = Vec::with_capacity(cnt);
     for _ in 0..cnt {
         lens.push(read_uvarint(data, pos)? as usize);
     }
     let mut out = Vec::with_capacity(cnt);
     for l in lens {
-        if *pos + l > data.len() {
+        if l > data.len().saturating_sub(*pos) {
             return Err("Truncated string table in DAFPNET1 stream.".to_string());
         }
         let s = String::from_utf8_lossy(&data[*pos..*pos + l]).into_owned();
@@ -917,12 +920,14 @@ pub fn decode_net_route_chunk_into_arrays_rs<'py>(
         let local_ndr_names = read_str_table(mv, &mut pos)?;
         let _local_via_names = read_str_table(mv, &mut pos)?;
         let taper_tbl_cnt = read_uvarint(mv, &mut pos)? as usize;
+        let t_bytes = taper_tbl_cnt
+            .checked_mul(4)
+            .ok_or_else(|| "Truncated taper width table in DAFPNET1 chunk.".to_string())?;
+        if t_bytes > mv.len().saturating_sub(pos) {
+            return Err("Truncated taper width table in DAFPNET1 chunk.".to_string());
+        }
         let mut local_taper_vals: Vec<f64> = Vec::with_capacity(taper_tbl_cnt);
         if taper_tbl_cnt > 0 {
-            let t_bytes = taper_tbl_cnt * 4;
-            if pos + t_bytes > mv.len() {
-                return Err("Truncated taper width table in DAFPNET1 chunk.".to_string());
-            }
             for i in 0..taper_tbl_cnt {
                 let o = pos + i * 4;
                 let fv = f32::from_le_bytes([mv[o], mv[o + 1], mv[o + 2], mv[o + 3]]);
@@ -937,7 +942,10 @@ pub fn decode_net_route_chunk_into_arrays_rs<'py>(
         if ver >= 2 && via_exc_cnt > 0 {
             spec_cnt = read_uvarint(mv, &mut pos)? as usize;
             if spec_cnt > 0 {
-                if pos + spec_cnt * 2 > mv.len() {
+                let spec_bytes = spec_cnt
+                    .checked_mul(2)
+                    .ok_or_else(|| "Truncated via spec table in DAFPNET1 chunk.".to_string())?;
+                if spec_bytes > mv.len().saturating_sub(pos) {
                     return Err("Truncated via spec table in DAFPNET1 chunk.".to_string());
                 }
                 spec_fl = &mv[pos..pos + spec_cnt];
@@ -965,18 +973,20 @@ pub fn decode_net_route_chunk_into_arrays_rs<'py>(
         }
 
         // Stream 1: front-coded net names + anchors + v4 bboxes
-        let mut prefix_lens: Vec<usize> = Vec::with_capacity(net_count);
+        let mut prefix_lens: Vec<usize> = Vec::with_capacity(net_count.min(mv.len()));
         for _ in 0..net_count {
             prefix_lens.push(read_uvarint(mv, &mut pos)? as usize);
         }
-        let mut suffix_lens: Vec<usize> = Vec::with_capacity(net_count);
+        let mut suffix_lens: Vec<usize> = Vec::with_capacity(net_count.min(mv.len()));
         let mut total_suf: usize = 0;
         for _ in 0..net_count {
             let sl = read_uvarint(mv, &mut pos)? as usize;
             suffix_lens.push(sl);
-            total_suf += sl;
+            total_suf = total_suf
+                .checked_add(sl)
+                .ok_or_else(|| "Corrupt front-coded net names in DAFPNET1 chunk.".to_string())?;
         }
-        if pos + total_suf > mv.len() {
+        if total_suf > mv.len().saturating_sub(pos) {
             return Err("Corrupt front-coded net names in DAFPNET1 chunk.".to_string());
         }
 
@@ -1117,18 +1127,42 @@ pub fn decode_net_route_chunk_into_arrays_rs<'py>(
         }
 
         // Stream 3: segment counts per net
-        let mut h_counts = Vec::with_capacity(net_count);
+        let mut h_counts = Vec::with_capacity(net_count.min(mv.len()));
+        let mut h_sum = 0usize;
         for _ in 0..net_count {
-            h_counts.push(read_uvarint(mv, &mut pos)? as usize);
+            let c = read_uvarint(mv, &mut pos)? as usize;
+            h_sum = h_sum
+                .checked_add(c)
+                .ok_or_else(|| "Corrupt H segment count sum in DAFPNET1 chunk.".to_string())?;
+            h_counts.push(c);
         }
-        let mut v_counts = Vec::with_capacity(net_count);
+        if h_sum > h_cnt {
+            return Err("H segment count sum exceeds chunk header h_cnt.".to_string());
+        }
+        let mut v_counts = Vec::with_capacity(net_count.min(mv.len()));
+        let mut v_sum = 0usize;
         for _ in 0..net_count {
-            v_counts.push(read_uvarint(mv, &mut pos)? as usize);
+            let c = read_uvarint(mv, &mut pos)? as usize;
+            v_sum = v_sum
+                .checked_add(c)
+                .ok_or_else(|| "Corrupt V segment count sum in DAFPNET1 chunk.".to_string())?;
+            v_counts.push(c);
+        }
+        if v_sum > v_cnt {
+            return Err("V segment count sum exceeds chunk header v_cnt.".to_string());
         }
         let d_counts = if d_cnt > 0 {
-            let mut v = Vec::with_capacity(net_count);
+            let mut v = Vec::with_capacity(net_count.min(mv.len()));
+            let mut d_sum = 0usize;
             for _ in 0..net_count {
-                v.push(read_uvarint(mv, &mut pos)? as usize);
+                let c = read_uvarint(mv, &mut pos)? as usize;
+                d_sum = d_sum
+                    .checked_add(c)
+                    .ok_or_else(|| "Corrupt D segment count sum in DAFPNET1 chunk.".to_string())?;
+                v.push(c);
+            }
+            if d_sum > d_cnt {
+                return Err("D segment count sum exceeds chunk header d_cnt.".to_string());
             }
             v
         } else {
@@ -1682,12 +1716,17 @@ pub fn decode_net_route_chunk_into_arrays_rs<'py>(
                         break;
                     }
                     let w_u = if has_taper {
-                        taper_map
-                            .get(&(2u8, j))
-                            .copied()
-                            .unwrap_or_else(|| dlw[(gidx as usize).min(255)])
-                    } else {
+                        taper_map.get(&(2u8, j)).copied().unwrap_or_else(|| {
+                            if lndr_id == 0 {
+                                dlw[(gidx as usize).min(255)]
+                            } else {
+                                resolve_ndr_width(lndr_id, ll, gidx, &mut ndr_width_cache)
+                            }
+                        })
+                    } else if lndr_id == 0 {
                         dlw[(gidx as usize).min(255)]
+                    } else {
+                        resolve_ndr_width(lndr_id, ll, gidx, &mut ndr_width_cache)
                     };
                     push_f32_le(&mut seg_bytes, (x0_q as f64 * scale) as f32);
                     push_f32_le(&mut seg_bytes, (y0_q as f64 * scale) as f32);

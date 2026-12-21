@@ -80,7 +80,7 @@ pub fn encode_routing_layers_rs<'py>(
                                 break;
                             }
                         }
-                        let mean = ((total as f64) / (non_zero as f64) * 10.0).round() / 10.0;
+                        let mean = ((total as f64) / (non_zero as f64) * 10.0).round_ties_even() / 10.0;
                         Ok((comp, peak, mean, p95, hotspot, overflow))
                     })
                     .collect()
@@ -137,10 +137,20 @@ pub fn encode_routing_tiles_rs<'py>(
     compress_level: u32,
     num_threads: usize,
 ) -> PyResult<Py<PyList>> {
-    let expected = cols * rows;
+    if cols == 0 || rows == 0 || ov_cols == 0 || ov_rows == 0 {
+        return Err(PyValueError::new_err(
+            "Routing grid and overview dimensions must be positive.",
+        ));
+    }
+    let expected = cols
+        .checked_mul(rows)
+        .ok_or_else(|| PyValueError::new_err("Routing grid dimensions overflow."))?;
+    let ov_len = ov_cols
+        .checked_mul(ov_rows)
+        .ok_or_else(|| PyValueError::new_err("Routing overview dimensions overflow."))?;
     let ts = tile_size.max(64);
-    let n_tx = (cols + ts - 1) / ts;
-    let n_ty = (rows + ts - 1) / ts;
+    let n_tx = cols.div_ceil(ts);
+    let n_ty = rows.div_ceil(ts);
     type TileOut = (usize, usize, usize, usize, Vec<u8>);
     type LayerTiledOut = (Vec<u8>, u8, f64, u8, usize, usize, Vec<TileOut>);
 
@@ -196,12 +206,12 @@ pub fn encode_routing_tiles_rs<'py>(
                                     break;
                                 }
                             }
-                            let mn = ((tot as f64) / (non_zero as f64) * 10.0).round() / 10.0;
+                            let mn = ((tot as f64) / (non_zero as f64) * 10.0).round_ties_even() / 10.0;
                             (pk, mn, p95_v, hot, ovf)
                         };
 
                         // 2. Peak-preserving Max-pool L0 overview
-                        let mut ov = vec![0u8; ov_cols * ov_rows];
+                        let mut ov = vec![0u8; ov_len];
                         for oy in 0..ov_rows {
                             let y0 = (oy * rows) / ov_rows;
                             let y1 = (((oy + 1) * rows) / ov_rows).max(y0 + 1).min(rows);
@@ -305,6 +315,9 @@ pub fn encode_pmk_blocks_rs<'py>(
                         raw.extend_from_slice(&(n_parents as u32).to_le_bytes());
                         raw.extend_from_slice(&0u32.to_le_bytes());
                         for pb in parents {
+                            if pb.len() > u16::MAX as usize {
+                                return Err("PMK parent path exceeds 65535 bytes.".to_string());
+                            }
                             raw.extend_from_slice(&(pb.len() as u16).to_le_bytes());
                             raw.extend_from_slice(pb);
                         }
@@ -317,6 +330,9 @@ pub fn encode_pmk_blocks_rs<'py>(
                                 plen += 1;
                             }
                             let suf = &lb[plen..];
+                            if suf.len() > u16::MAX as usize {
+                                return Err("PMK leaf suffix exceeds 65535 bytes.".to_string());
+                            }
                             raw.extend_from_slice(&(plen as u16).to_le_bytes());
                             raw.extend_from_slice(&(suf.len() as u16).to_le_bytes());
                             raw.extend_from_slice(suf);
@@ -395,6 +411,9 @@ pub fn encode_pin_templates_rs<'py>(
                     for (lidx, is_poly, coords) in shapes {
                         shape_meta.push((lidx & 0x7F) | if *is_poly { 0x80 } else { 0 });
                         if !*is_poly {
+                            if coords.len() < 4 {
+                                return Err("Pin rect requires 4 coordinates.".to_string());
+                            }
                             let x0 = coords[0].div_euclid(g);
                             let y0 = coords[1].div_euclid(g);
                             let x1 = coords[2].div_euclid(g);
@@ -488,9 +507,12 @@ pub fn decode_front_coded_uvar_rs(
 ) -> PyResult<Vec<String>> {
     let owned = data.to_vec();
     let res = py.allow_threads(|| -> Result<Vec<String>, String> {
+        let len = owned.len();
+        if count > len / 2 {
+            return Err("Corrupt front-coded string stream.".to_string());
+        }
         let mut out: Vec<String> = Vec::with_capacity(count);
         let mut pos = 0usize;
-        let len = owned.len();
         let mut prev: Vec<u8> = Vec::with_capacity(128);
         let read_uv = |buf: &[u8], p: &mut usize| -> Result<usize, String> {
             let mut val: u64 = 0;
@@ -501,9 +523,13 @@ pub fn decode_front_coded_uvar_rs(
                 }
                 let b = buf[*p];
                 *p += 1;
+                if shift == 63 && b > 1 {
+                    return Err("Varint overflow in front-coded stream.".to_string());
+                }
                 val |= ((b & 0x7F) as u64) << shift;
                 if (b & 0x80) == 0 {
-                    return Ok(val as usize);
+                    return usize::try_from(val)
+                        .map_err(|_| "Varint overflow in front-coded stream.".to_string());
                 }
                 shift += 7;
                 if shift > 63 {
@@ -514,7 +540,7 @@ pub fn decode_front_coded_uvar_rs(
         for _ in 0..count {
             let lcp = read_uv(&owned, &mut pos)?;
             let slen = read_uv(&owned, &mut pos)?;
-            if lcp > prev.len() || pos + slen > len {
+            if lcp > prev.len() || slen > len.saturating_sub(pos) {
                 return Err("Corrupt front-coded string stream.".to_string());
             }
             prev.truncate(lcp);

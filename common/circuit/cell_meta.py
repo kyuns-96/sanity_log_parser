@@ -285,16 +285,29 @@ class CellMetaLibrary:
         except Exception:
             pass
         loaded = 0
-        macro_re = re.compile(r"^\s*MACRO\s+(\S+)")
-        class_re = re.compile(r"^\s*CLASS\s+(\S+)")
-        pin_re = re.compile(r"^\s*PIN\s+(\S+)")
+        propdef_start_re = re.compile(r"^\s*PROPERTYDEFINITIONS\b", re.IGNORECASE)
+        propdef_end_re = re.compile(r"^\s*END\s+PROPERTYDEFINITIONS\b", re.IGNORECASE)
+        macro_re = re.compile(r"^\s*MACRO\s+([^\s;]+)", re.IGNORECASE)
+        class_re = re.compile(r"^\s*CLASS\s+([^\s;]+)", re.IGNORECASE)
+        pin_re = re.compile(r"^\s*PIN\s+([^\s;]+)", re.IGNORECASE)
         dir_re = re.compile(r"^\s*DIRECTION\s+(INPUT|OUTPUT|INOUT)\b", re.IGNORECASE)
-        end_re = re.compile(r"^\s*END\s+(\S+)")
+        end_re = re.compile(r"^\s*END\s+([^\s;]+)", re.IGNORECASE)
         for path in path_list:
             cur_macro: str | None = None
             cur_pin: str | None = None
+            in_propdefs = False
             with _open_text(path) as fh:
                 for line in fh:
+                    stripped = line.lstrip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    if in_propdefs:
+                        if propdef_end_re.match(line):
+                            in_propdefs = False
+                        continue
+                    if propdef_start_re.match(line):
+                        in_propdefs = True
+                        continue
                     m = macro_re.match(line)
                     if m:
                         cur_macro = m.group(1)
@@ -394,24 +407,24 @@ class CellMetaLibrary:
         ff_re = re.compile(r"^\s*ff(?:_bank)?\s*\(", re.IGNORECASE)
         latch_re = re.compile(r"^\s*latch(?:_bank)?\s*\(", re.IGNORECASE)
 
-        def apply_pin_attrs(cell_obj: CellMeta, pname: str, text: str) -> None:
-            dm = dir_re.search(text)
-            if dm:
-                direction: PinDirection = dm.group(1).upper()  # type: ignore[assignment]
-                inferred = infer_pin_meta(pname, cell_obj.logic_kind)
-                existing = cell_obj.pins.get(pname)
-                role = existing.role if existing and existing.role != "UNKNOWN" else inferred.role
-                if direction == "OUTPUT":
-                    role = "TIE" if cell_obj.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
-                elif direction == "INOUT":
-                    role = "INOUT"
-                elif role in ("DATA_OUT", "UNKNOWN"):
-                    role = "DATA_IN"
-                cell_obj.pins[pname] = PinMeta(direction=direction, role=role)
-            if clk_re.search(text):
-                existing = cell_obj.pins.get(pname)
-                direction = existing.direction if existing and existing.direction != "UNKNOWN" else "INPUT"
-                cell_obj.pins[pname] = PinMeta(direction=direction, role="CLOCK")
+        def finalize_cell_pins(cell_obj: CellMeta, pending_pins: list[tuple[str, PinDirection | None, bool]]) -> None:
+            for pname, dir_opt, is_clk in pending_pins:
+                if dir_opt in ("INPUT", "OUTPUT", "INOUT"):
+                    direction: PinDirection = dir_opt
+                    inferred = infer_pin_meta(pname, cell_obj.logic_kind)
+                    existing = cell_obj.pins.get(pname)
+                    role = existing.role if existing and existing.role != "UNKNOWN" else inferred.role
+                    if direction == "OUTPUT":
+                        role = "TIE" if cell_obj.logic_kind in ("TIE_HI", "TIE_LO") else "DATA_OUT"
+                    elif direction == "INOUT":
+                        role = "INOUT"
+                    elif role in ("DATA_OUT", "UNKNOWN"):
+                        role = "DATA_IN"
+                    cell_obj.pins[pname] = PinMeta(direction=direction, role=role)
+                if is_clk:
+                    existing = cell_obj.pins.get(pname)
+                    cdir = existing.direction if existing and existing.direction != "UNKNOWN" else "INPUT"
+                    cell_obj.pins[pname] = PinMeta(direction=cdir, role="CLOCK")
 
         for raw_path in paths:
             path = Path(raw_path)
@@ -421,7 +434,8 @@ class CellMetaLibrary:
             cell_depth: int | None = None
             pin_depth: int | None = None
             cur_cell: CellMeta | None = None
-            cur_pin: str | None = None
+            cur_pin_idx: int | None = None
+            pending_pins: list[tuple[str, PinDirection | None, bool]] = []
             with _open_text(path) as fh:
                 for line in fh:
                     opens = line.count("{")
@@ -431,13 +445,16 @@ class CellMetaLibrary:
                         if cm:
                             cur_cell = self.get_or_infer(cm.group(1))
                             cell_depth = depth + 1
+                            pending_pins = []
                             loaded += 1
                     else:
-                        if cur_pin is None:
+                        if cur_pin_idx is None:
                             am = area_re.match(line)
                             if am:
                                 try:
-                                    cur_cell.area = float(am.group(1))
+                                    val = float(am.group(1))
+                                    if val == val and abs(val) != float("inf"):
+                                        cur_cell.area = val
                                 except ValueError:
                                     pass
                             elif icg_re.match(line):
@@ -448,19 +465,34 @@ class CellMetaLibrary:
                                 cur_cell.logic_kind = "LATCH"
                             pm = pin_re.match(line)
                             if pm:
-                                cur_pin = pm.group(1)
+                                pname = pm.group(1)
+                                tail = line[pm.end() :]
+                                dm = dir_re.search(tail)
+                                d_val: PinDirection | None = dm.group(1).upper() if dm else None  # type: ignore[assignment]
+                                is_c = bool(clk_re.search(tail))
+                                pending_pins.append((pname, d_val, is_c))
+                                cur_pin_idx = len(pending_pins) - 1
                                 pin_depth = depth + 1
-                                # Also parse single-line `pin("X") { direction : output; }` blocks
-                                apply_pin_attrs(cur_cell, cur_pin, line[pm.end() :])
                         else:
-                            apply_pin_attrs(cur_cell, cur_pin, line)
+                            pname, d_val, is_c = pending_pins[cur_pin_idx]
+                            dm = dir_re.search(line)
+                            if dm:
+                                d_val = dm.group(1).upper()  # type: ignore[assignment]
+                            if clk_re.search(line):
+                                is_c = True
+                            pending_pins[cur_pin_idx] = (pname, d_val, is_c)
                     depth += opens - closes
                     if pin_depth is not None and depth < pin_depth:
-                        cur_pin = None
+                        cur_pin_idx = None
                         pin_depth = None
                     if cell_depth is not None and depth < cell_depth:
+                        if cur_cell is not None:
+                            finalize_cell_pins(cur_cell, pending_pins)
                         cur_cell = None
                         cell_depth = None
+                        pending_pins = []
+            if cur_cell is not None:
+                finalize_cell_pins(cur_cell, pending_pins)
         return loaded
 
 

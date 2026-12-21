@@ -578,6 +578,18 @@ class NetlistGraph:
         # Fast lookup dictionaries (built once on load)
         self._port_index: dict[str, int] = {name: i for i, name in enumerate(port_names)}
         self._pin_name_to_id: dict[str, int] = {name: i for i, name in enumerate(pin_names)}
+        # Track sorted prefix of `net_names` + dict fallback for unsorted port-only trailing nets
+        sorted_len = len(net_names)
+        for i in range(1, len(net_names)):
+            if net_names[i] < net_names[i - 1]:
+                sorted_len = i
+                break
+        self._net_sorted_len = sorted_len
+        self._extra_net_index: dict[str, int] = (
+            {net_names[i]: i for i in range(sorted_len, len(net_names))}
+            if sorted_len < len(net_names)
+            else {}
+        )
 
         # Build net -> drivers / loads adjacency up front
         n_nets = len(net_names)
@@ -648,8 +660,16 @@ class NetlistGraph:
 
         n_insts = int(rs_graph.n_insts())
         n_nets = int(rs_graph.n_nets())
-        obj.inst_names = _RsIndexedSeq(rs_graph.inst_name, n_insts, lambda s: rs_graph.find_inst_id(s) is not None)
-        obj.net_names = _RsIndexedSeq(rs_graph.net_name, n_nets, lambda s: rs_graph.find_net_id(s) is not None)
+        obj.inst_names = _RsIndexedSeq(
+            rs_graph.inst_name,
+            n_insts,
+            lambda s: isinstance(s, str) and rs_graph.find_inst_id(s) is not None,
+        )
+        obj.net_names = _RsIndexedSeq(
+            rs_graph.net_name,
+            n_nets,
+            lambda s: isinstance(s, str) and rs_graph.find_net_id(s) is not None,
+        )
         obj.inst_logic_kinds = _RsIndexedSeq(rs_graph.inst_logic_kind_code, n_insts)
         obj.inst_x_um = _RsIndexedSeq(rs_graph.inst_x, n_insts if has_coords else 0)
         obj.inst_y_um = _RsIndexedSeq(rs_graph.inst_y, n_insts if has_coords else 0)
@@ -764,10 +784,10 @@ class NetlistGraph:
     def find_net_id(self, name: str) -> int | None:
         if self._rs is not None:
             return self._rs.find_net_id(name)
-        idx = bisect_left(self.net_names, name)
-        if idx < len(self.net_names) and self.net_names[idx] == name:
+        idx = bisect_left(self.net_names, name, 0, self._net_sorted_len)
+        if idx < self._net_sorted_len and self.net_names[idx] == name:
             return idx
-        return None
+        return self._extra_net_index.get(name)
 
     def find_port_id(self, name: str) -> int | None:
         return self._port_index.get(name)
@@ -817,7 +837,7 @@ class NetlistGraph:
             if fb is None:
                 return None
             rkind, rnid, rpin, rcanon = fb
-            return ResolvedTarget(kind=rkind, node_id=int(rnid), pin_name=rpin, canonical_name=rcanon)
+            return ResolvedTarget(kind=rkind, node_id=int(rnid), pin_name=(rpin or None), canonical_name=rcanon)
 
         low = q.lower()
         if "/" in q:
@@ -843,18 +863,15 @@ class NetlistGraph:
         return None
 
     def search(self, query: str, *, kind: Literal["all", "instance", "net", "port"] = "all", limit: int = 30) -> list[dict[str, Any]]:
+        eff_limit = max(0, int(limit))
+        if eff_limit == 0:
+            return []
         if self._rs is not None:
-            return list(self._rs.search(query, kind, int(limit)))
+            return list(self._rs.search(query, kind, eff_limit))
         q = query.strip()
         if not q:
             return []
         use_glob = any(ch in q for ch in ("*", "?", "["))
-        if self._rs is not None:
-            fb = self._rs.resolve_object_fallback(q)
-            if fb is None:
-                return None
-            rkind, rnid, rpin, rcanon = fb
-            return ResolvedTarget(kind=rkind, node_id=int(rnid), pin_name=rpin, canonical_name=rcanon)
 
         low = q.lower()
         results: list[dict[str, Any]] = []
@@ -872,7 +889,7 @@ class NetlistGraph:
                         "name": pname,
                         "direction": CODE_TO_PIN_DIR.get(int(self.port_dirs[pid]), "UNKNOWN"),
                     })
-                    if len(results) >= limit:
+                    if len(results) >= eff_limit:
                         return results
         if kind in ("all", "instance"):
             for iid, iname in enumerate(self.inst_names):
@@ -883,7 +900,7 @@ class NetlistGraph:
                         "master": self.inst_master(iid),
                         "logic_kind": self.inst_logic_kind(iid),
                     })
-                    if len(results) >= limit:
+                    if len(results) >= eff_limit:
                         return results
         if kind in ("all", "net"):
             for nid, nname in enumerate(self.net_names):
@@ -896,7 +913,7 @@ class NetlistGraph:
                         "fanout": len(self._net_loads[nid]),
                         "driver_count": len(self._net_drivers[nid]),
                     })
-                    if len(results) >= limit:
+                    if len(results) >= eff_limit:
                         return results
         return results
 
@@ -1303,16 +1320,17 @@ def build_netlist_pack(
             const_bits = 1 if cval == 0 else (2 if cval == 1 else 0)
             nflag = (NET_FLAG_CLOCK if nm in clock_nets else 0) | (const_bits << NET_FLAG_CONST_SHIFT)
             rs_nets.append((nm, nflag, net_conns[nm]))
+        default_xy = (die_bbox[0], die_bbox[1]) if die_bbox is not None else (0.0, 0.0)
         rs_inst_meta: dict[str, tuple[str, int, float, float]] = {}
         for iname in connected_insts:
             ei = inst_by_name.get(iname)
             mname = ei.master if ei is not None else "UNKNOWN"
             lk_c = LOGIC_KIND_TO_CODE.get(ei.logic_kind, 0) if ei is not None else 0
-            cx, cy = netlist.inst_coords_um.get(iname, (0.0, 0.0)) if has_coords else (0.0, 0.0)
+            cx, cy = netlist.inst_coords_um.get(iname, default_xy) if has_coords else (0.0, 0.0)
             rs_inst_meta[iname] = (mname, lk_c, float(cx), float(cy))
         rs_orphans: list[tuple[str, str, int, float, float]] = []
         for ei in orphan_insts:
-            cx, cy = netlist.inst_coords_um.get(ei.inst_name, (0.0, 0.0)) if has_coords else (0.0, 0.0)
+            cx, cy = netlist.inst_coords_um.get(ei.inst_name, default_xy) if has_coords else (0.0, 0.0)
             rs_orphans.append((ei.inst_name, ei.master, LOGIC_KIND_TO_CODE.get(ei.logic_kind, 0), round(float(cx), 3), round(float(cy), 3)))
         rs_store = rs_mod.create_netlist_store_from_python_rs(
             netlist.top_module,
@@ -1400,12 +1418,13 @@ def build_netlist_pack(
             const_bits = 1 if cval == 0 else (2 if cval == 1 else 0)
             nflag = (NET_FLAG_CLOCK if nm in clock_nets else 0) | (const_bits << NET_FLAG_CONST_SHIFT)
             rs_nets.append((nm, nflag, net_conns[nm]))
+        default_xy = (die_bbox[0], die_bbox[1]) if die_bbox is not None else (0.0, 0.0)
         rs_inst_meta = {}
         for iname in connected_insts:
             ei = inst_by_name.get(iname)
             mname = ei.master if ei is not None else "UNKNOWN"
             lk_c = LOGIC_KIND_TO_CODE.get(ei.logic_kind, 0) if ei is not None else 0
-            cx, cy = netlist.inst_coords_um.get(iname, (0.0, 0.0)) if has_coords else (0.0, 0.0)
+            cx, cy = netlist.inst_coords_um.get(iname, default_xy) if has_coords else (0.0, 0.0)
             rs_inst_meta[iname] = (mname, lk_c, float(cx), float(cy))
         rs_chunks = rs_mod.encode_netlist_cdc_chunks_rs(
             rs_nets,
@@ -2095,7 +2114,7 @@ def _decode_netlist_graph_overlay(
                         ci = cursor + m
                         li = ch["conn_inst_indices"][ci]
                         iname = l_insts[li]
-                        if iname not in inst_info or is_top:
+                        if iname not in inst_info or k > 0:
                             ix = dequantize_coord_u16(l_xq[li], x0, x1) if ch_coords else 0.0
                             iy = dequantize_coord_u16(l_yq[li], y0, y1) if ch_coords else 0.0
                             inst_info[iname] = (l_masters[l_mids[li]], int(l_lkinds[li]), ix, iy)

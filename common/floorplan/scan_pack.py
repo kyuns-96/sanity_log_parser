@@ -307,14 +307,12 @@ def encode_scan_chain_polyline(
     if len(flags) != n:
         raise ValueError("flags length must equal coords_um length.")
     x0, y0, x1, y1 = die_bbox_um
-    dx = max(1e-9, x1 - x0)
-    dy = max(1e-9, y1 - y0)
     xs = array("H")
     ys = array("H")
     fs = bytearray(n)
     for i, (cx, cy) in enumerate(coords_um):
-        xs.append(quantize_coord_u16(cx, x0, dx))
-        ys.append(quantize_coord_u16(cy, y0, dy))
+        xs.append(quantize_coord_u16(cx, x0, x1))
+        ys.append(quantize_coord_u16(cy, y0, y1))
         fs[i] = int(flags[i]) & 0xFF
     if struct.pack("<H", 1) != array("H", [1]).tobytes():
         xs.byteswap()
@@ -349,10 +347,8 @@ def decode_scan_chain_polyline(
         ys.byteswap()
     fs = list(raw[off : off + n])
     x0, y0, x1, y1 = die_bbox_um
-    dx = max(1e-9, x1 - x0)
-    dy = max(1e-9, y1 - y0)
     coords = [
-        (round(dequantize_coord_u16(xs[i], x0, dx), 2), round(dequantize_coord_u16(ys[i], y0, dy), 2))
+        (round(dequantize_coord_u16(xs[i], x0, x1), 2), round(dequantize_coord_u16(ys[i], y0, y1), 2))
         for i in range(n)
     ]
     return coords, fs

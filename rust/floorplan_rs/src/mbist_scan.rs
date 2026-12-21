@@ -1,4 +1,3 @@
-use flate2::read::MultiGzDecoder;
 use memchr::memmem;
 use memmap2::MmapOptions;
 use pyo3::exceptions::PyValueError;
@@ -8,13 +7,12 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufReader, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use crate::util::{
-    build_pool, eq_ignore_ascii_case, inst_hash64, split_mmap_semicolon_ranges,
-    strip_hash_comments, trim_ascii, unescape_def_bytes,
+    build_pool, count_preceding_backslashes_pub, eq_ignore_ascii_case, inst_hash64,
+    split_mmap_semicolon_ranges, stream_def_gz_section_chunks, strip_def_comments_and_quotes,
+    trim_ascii, unescape_def_bytes,
 };
 
 static DEFAULT_OUT_PINS: &[&[u8]] = &[
@@ -58,6 +56,44 @@ fn should_skip_net_use_tail(tail: &[u8]) -> bool {
             if eq_ignore_ascii_case(val, b"POWER")
                 || eq_ignore_ascii_case(val, b"GROUND")
                 || eq_ignore_ascii_case(val, b"CLOCK")
+                || eq_ignore_ascii_case(val, b"RESET")
+                || eq_ignore_ascii_case(val, b"ANALOG")
+            {
+                return true;
+            }
+        }
+        pos = pos + rel + 1;
+    }
+    false
+}
+
+fn should_skip_top_net_use_tail(tail: &[u8]) -> bool {
+    if memmem::find(tail, b"USE").is_none() && memmem::find(tail, b"use").is_none() {
+        return false;
+    }
+    let mut pos = 0usize;
+    while let Some(rel) = memchr::memchr(b'+', &tail[pos..]) {
+        let mut p = pos + rel + 1;
+        while p < tail.len() && tail[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p + 3 <= tail.len()
+            && eq_ignore_ascii_case(&tail[p..p + 3], b"USE")
+            && p + 3 < tail.len()
+            && tail[p + 3].is_ascii_whitespace()
+        {
+            p += 3;
+            while p < tail.len() && tail[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            let vs = p;
+            while p < tail.len() && !tail[p].is_ascii_whitespace() && tail[p] != b';' {
+                p += 1;
+            }
+            let val = &tail[vs..p];
+            if eq_ignore_ascii_case(val, b"POWER")
+                || eq_ignore_ascii_case(val, b"GROUND")
+                || eq_ignore_ascii_case(val, b"ANALOG")
             {
                 return true;
             }
@@ -117,7 +153,7 @@ fn scan_mbist_nets_slice(
     raw_slice: &[u8],
     ctx: &MbistCtx,
 ) -> (Vec<i64>, Vec<i64>, Vec<(i64, usize, Vec<u8>)>) {
-    let cleaned = strip_hash_comments(raw_slice);
+    let cleaned = strip_def_comments_and_quotes(raw_slice);
     let block: &[u8] = &cleaned;
     let blen = block.len();
     let has_any_use =
@@ -155,7 +191,7 @@ fn scan_mbist_nets_slice(
         let mut scan = 0usize;
         while let Some(rel) = memchr::memchr(b'+', &after_dash[scan..]) {
             let p = scan + rel;
-            if p > 0 && after_dash[p - 1] == b'\\' {
+            if (count_preceding_backslashes_pub(after_dash, p) & 1) == 1 {
                 scan = p + 1;
                 continue;
             }
@@ -176,15 +212,26 @@ fn scan_mbist_nets_slice(
 
         while let Some(lp_rel) = memchr::memchr(b'(', &conn_slice[cp..]) {
             let lp = cp + lp_rel;
-            if lp > 0 && conn_slice[lp - 1] == b'\\' {
+            if (count_preceding_backslashes_pub(conn_slice, lp) & 1) == 1 {
                 cp = lp + 1;
                 continue;
             }
-            let Some(rp_rel) = memchr::memchr(b')', &conn_slice[lp + 1..]) else {
+            let mut rp_scan = lp + 1;
+            let mut rp_opt: Option<usize> = None;
+            while let Some(rp_rel) = memchr::memchr(b')', &conn_slice[rp_scan..]) {
+                let cand = rp_scan + rp_rel;
+                if (count_preceding_backslashes_pub(conn_slice, cand) & 1) == 1 {
+                    rp_scan = cand + 1;
+                    continue;
+                }
+                rp_opt = Some(cand);
+                break;
+            }
+            let Some(rp) = rp_opt else {
                 break;
             };
-            let inner = trim_ascii(&conn_slice[lp + 1..lp + 1 + rp_rel]);
-            cp = lp + 2 + rp_rel;
+            let inner = trim_ascii(&conn_slice[lp + 1..rp]);
+            cp = rp + 1;
             let mut toks = inner
                 .split(|&b| b.is_ascii_whitespace())
                 .filter(|t| !t.is_empty());
@@ -369,83 +416,16 @@ pub fn scan_def_mbist_nets_rs<'py>(
                         })
                     }
                 } else {
-                    // Streaming fallback for `.def.gz`
-                    let mut reader_box: Box<dyn Read> = if is_gz {
-                        let mut child_opt = None;
-                        for bin in &["pigz", "gzip"] {
-                            if let Ok(ch) = Command::new(bin)
-                                .arg("-dc")
-                                .arg(&def_path)
-                                .stdout(Stdio::piped())
-                                .stderr(Stdio::null())
-                                .spawn()
-                            {
-                                child_opt = Some(ch);
-                                break;
-                            }
-                        }
-                        if let Some(mut ch) = child_opt {
-                            Box::new(BufReader::with_capacity(
-                                4 * 1024 * 1024,
-                                ch.stdout.take().unwrap(),
-                            ))
-                        } else {
-                            let f = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
-                            Box::new(MultiGzDecoder::new(BufReader::with_capacity(
-                                4 * 1024 * 1024,
-                                f,
-                            )))
-                        }
-                    } else {
-                        let f = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
-                        Box::new(BufReader::with_capacity(4 * 1024 * 1024, f))
-                    };
-                    let mut in_nets = false;
-                    let mut buf: Vec<u8> = Vec::with_capacity(8 * 1024 * 1024);
-                    let mut tmp = vec![0u8; 4 * 1024 * 1024];
                     let mut out_parts = Vec::new();
-                    loop {
-                        let nr = reader_box.read(&mut tmp).map_err(|e| e.to_string())?;
-                        if nr == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&tmp[..nr]);
-                        if !in_nets {
-                            if let Some(p) = memmem::find(&buf, b"\nNETS ")
-                                .or_else(|| memmem::find(&buf, b"\nNETS\t"))
-                                .or_else(|| memmem::find(&buf, b"\nnets "))
-                            {
-                                if let Some(srel) = memchr::memchr(b';', &buf[p + 1..]) {
-                                    buf.drain(..p + 1 + srel + 1);
-                                    in_nets = true;
-                                } else {
-                                    buf.drain(..p);
-                                    continue;
-                                }
-                            } else {
-                                if buf.len() > 64 {
-                                    let keep = buf.len() - 64;
-                                    buf.drain(..keep);
-                                }
-                                continue;
-                            }
-                        }
-                        if in_nets {
-                            if let Some(ep) = memmem::find(&buf, b"END NETS")
-                                .or_else(|| memmem::find(&buf, b"END  NETS"))
-                                .or_else(|| memmem::find(&buf, b"end nets"))
-                            {
-                                out_parts.push(scan_mbist_nets_slice(&buf[..ep], &ctx));
-                                break;
-                            }
-                            if buf.len() >= 4 * 1024 * 1024 {
-                                if let Some(ls) = memchr::memrchr(b';', &buf) {
-                                    out_parts.push(scan_mbist_nets_slice(&buf[..=ls], &ctx));
-                                    buf.drain(..=ls);
-                                }
-                            }
-                        }
-                    }
+                    stream_def_gz_section_chunks(
+                        Path::new(&def_path),
+                        b"NETS",
+                        4 * 1024 * 1024,
+                        |blk| {
+                            out_parts.push(scan_mbist_nets_slice(blk, &ctx));
+                            Ok(())
+                        },
+                    )?;
                     out_parts
                 };
 
@@ -611,79 +591,16 @@ pub fn solve_def_mbist_nets_rs(
                         })
                     }
                 } else {
-                    let mut child_opt = None;
-                    let mut reader_box: Box<dyn Read> = if is_gz {
-                        for bin in &["pigz", "gzip"] {
-                            if let Ok(ch) = Command::new(bin)
-                                .arg("-dc")
-                                .arg(&def_path)
-                                .stdout(Stdio::piped())
-                                .stderr(Stdio::null())
-                                .spawn()
-                            {
-                                child_opt = Some(ch);
-                                break;
-                            }
-                        }
-                        if let Some(ref mut ch) = child_opt {
-                            Box::new(BufReader::with_capacity(4 * 1024 * 1024, ch.stdout.take().unwrap()))
-                        } else {
-                            let f = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
-                            Box::new(MultiGzDecoder::new(BufReader::with_capacity(4 * 1024 * 1024, f)))
-                        }
-                    } else {
-                        let f = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
-                        Box::new(BufReader::with_capacity(4 * 1024 * 1024, f))
-                    };
-                    let mut in_nets = false;
-                    let mut buf: Vec<u8> = Vec::with_capacity(8 * 1024 * 1024);
-                    let mut tmp = vec![0u8; 4 * 1024 * 1024];
                     let mut out_parts = Vec::new();
-                    loop {
-                        let nr = reader_box.read(&mut tmp).map_err(|e| e.to_string())?;
-                        if nr == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&tmp[..nr]);
-                        if !in_nets {
-                            if let Some(p) = memmem::find(&buf, b"\nNETS ")
-                                .or_else(|| memmem::find(&buf, b"\nNETS\t"))
-                                .or_else(|| memmem::find(&buf, b"\nnets "))
-                            {
-                                if let Some(srel) = memchr::memchr(b';', &buf[p + 1..]) {
-                                    buf.drain(..p + 1 + srel + 1);
-                                    in_nets = true;
-                                } else {
-                                    buf.drain(..p);
-                                    continue;
-                                }
-                            } else {
-                                if buf.len() > 64 {
-                                    let keep = buf.len() - 64;
-                                    buf.drain(..keep);
-                                }
-                                continue;
-                            }
-                        }
-                        if in_nets {
-                            if let Some(ep) = memmem::find(&buf, b"END NETS")
-                                .or_else(|| memmem::find(&buf, b"END  NETS"))
-                                .or_else(|| memmem::find(&buf, b"end nets"))
-                            {
-                                out_parts.push(scan_mbist_nets_slice(&buf[..ep], &ctx));
-                                break;
-                            }
-                            if buf.len() >= 4 * 1024 * 1024 {
-                                if let Some(ls) = memchr::memrchr(b';', &buf) {
-                                    out_parts.push(scan_mbist_nets_slice(&buf[..=ls], &ctx));
-                                    buf.drain(..=ls);
-                                }
-                            }
-                        }
-                    }
-                    if let Some(mut ch) = child_opt {
-                        let _ = ch.wait();
-                    }
+                    stream_def_gz_section_chunks(
+                        Path::new(&def_path),
+                        b"NETS",
+                        4 * 1024 * 1024,
+                        |blk| {
+                            out_parts.push(scan_mbist_nets_slice(blk, &ctx));
+                            Ok(())
+                        },
+                    )?;
                     out_parts
                 };
 
@@ -825,7 +742,7 @@ pub fn scan_top_def_nets_rs<'py>(
     let rows: Vec<TopNetRow> = py
         .allow_threads(|| -> Result<Vec<TopNetRow>, String> {
             let parse_top_slice = |raw_slice: &[u8]| -> Vec<TopNetRow> {
-                let cleaned = strip_hash_comments(raw_slice);
+                let cleaned = strip_def_comments_and_quotes(raw_slice);
                 let slice: &[u8] = &cleaned;
                 let mut out = Vec::new();
                 let mut pos = 0usize;
@@ -835,12 +752,19 @@ pub fn scan_top_def_nets_rs<'py>(
                         .unwrap_or(slice.len());
                     let st = trim_ascii(&slice[pos..semi]);
                     pos = if semi < slice.len() { semi + 1 } else { slice.len() };
-                    if st.len() < 4 || st[0] != b'-' {
+                    if st.len() < 4 || st[0] != b'-' || !st[1].is_ascii_whitespace() {
                         continue;
                     }
                     let rest = trim_ascii(&st[1..]);
                     let mut i = 0usize;
-                    while i < rest.len() && !rest[i].is_ascii_whitespace() {
+                    while i < rest.len() {
+                        if rest[i] == b'\\' && i + 1 < rest.len() {
+                            i += 2;
+                            continue;
+                        }
+                        if rest[i].is_ascii_whitespace() || rest[i] == b'(' {
+                            break;
+                        }
                         i += 1;
                     }
                     if i == 0 {
@@ -853,7 +777,7 @@ pub fn scan_top_def_nets_rs<'py>(
                     let mut scan = 0usize;
                     while let Some(rel) = memchr::memchr(b'+', &after[scan..]) {
                         let p = scan + rel;
-                        if p > 0 && after[p - 1] == b'\\' {
+                        if (count_preceding_backslashes_pub(after, p) & 1) == 1 {
                             scan = p + 1;
                             continue;
                         }
@@ -865,20 +789,34 @@ pub fn scan_top_def_nets_rs<'py>(
                         conn_end = p;
                         break;
                     }
+                    if conn_end < after.len() && should_skip_top_net_use_tail(&after[conn_end..]) {
+                        continue;
+                    }
                     let cslice = &after[..conn_end];
                     let mut conns = Vec::new();
                     let mut cp = 0usize;
                     while let Some(lp_rel) = memchr::memchr(b'(', &cslice[cp..]) {
                         let lp = cp + lp_rel;
-                        if lp > 0 && cslice[lp - 1] == b'\\' {
+                        if (count_preceding_backslashes_pub(cslice, lp) & 1) == 1 {
                             cp = lp + 1;
                             continue;
                         }
-                        let Some(rp_rel) = memchr::memchr(b')', &cslice[lp + 1..]) else {
+                        let mut rp_scan = lp + 1;
+                        let mut rp_opt: Option<usize> = None;
+                        while let Some(rp_rel) = memchr::memchr(b')', &cslice[rp_scan..]) {
+                            let cand = rp_scan + rp_rel;
+                            if (count_preceding_backslashes_pub(cslice, cand) & 1) == 1 {
+                                rp_scan = cand + 1;
+                                continue;
+                            }
+                            rp_opt = Some(cand);
+                            break;
+                        }
+                        let Some(rp) = rp_opt else {
                             break;
                         };
-                        let inner = trim_ascii(&cslice[lp + 1..lp + 1 + rp_rel]);
-                        cp = lp + 2 + rp_rel;
+                        let inner = trim_ascii(&cslice[lp + 1..rp]);
+                        cp = rp + 1;
                         let mut toks = inner
                             .split(|&b| b.is_ascii_whitespace())
                             .filter(|t| !t.is_empty());
@@ -889,7 +827,7 @@ pub fn scan_top_def_nets_rs<'py>(
                             ));
                         }
                     }
-                    if !conns.is_empty() {
+                    if conns.len() >= 2 {
                         out.push((net_name, conns));
                     }
                 }
@@ -927,79 +865,16 @@ pub fn scan_top_def_nets_rs<'py>(
             }
 
             // Streaming fallback for `.def.gz` or unindexed `.def`
-            let mut child_opt = None;
-            let mut reader_box: Box<dyn Read> = if is_gz {
-                for bin in &["pigz", "gzip"] {
-                    if let Ok(ch) = Command::new(bin)
-                        .arg("-dc")
-                        .arg(&def_path)
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null())
-                        .spawn()
-                    {
-                        child_opt = Some(ch);
-                        break;
-                    }
-                }
-                if let Some(ref mut ch) = child_opt {
-                    Box::new(BufReader::with_capacity(4 * 1024 * 1024, ch.stdout.take().unwrap()))
-                } else {
-                    let f = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
-                    Box::new(MultiGzDecoder::new(BufReader::with_capacity(4 * 1024 * 1024, f)))
-                }
-            } else {
-                let f = File::open(Path::new(&def_path)).map_err(|e| e.to_string())?;
-                Box::new(BufReader::with_capacity(4 * 1024 * 1024, f))
-            };
-            let mut in_nets = false;
-            let mut buf: Vec<u8> = Vec::with_capacity(8 * 1024 * 1024);
-            let mut tmp = vec![0u8; 4 * 1024 * 1024];
             let mut out_all: Vec<TopNetRow> = Vec::new();
-            loop {
-                let nr = reader_box.read(&mut tmp).map_err(|e| e.to_string())?;
-                if nr == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&tmp[..nr]);
-                if !in_nets {
-                    if let Some(p) = memmem::find(&buf, b"\nNETS ")
-                        .or_else(|| memmem::find(&buf, b"\nNETS\t"))
-                        .or_else(|| memmem::find(&buf, b"\nnets "))
-                    {
-                        if let Some(srel) = memchr::memchr(b';', &buf[p + 1..]) {
-                            buf.drain(..p + 1 + srel + 1);
-                            in_nets = true;
-                        } else {
-                            buf.drain(..p);
-                            continue;
-                        }
-                    } else {
-                        if buf.len() > 64 {
-                            let keep = buf.len() - 64;
-                            buf.drain(..keep);
-                        }
-                        continue;
-                    }
-                }
-                if in_nets {
-                    if let Some(ep) = memmem::find(&buf, b"END NETS")
-                        .or_else(|| memmem::find(&buf, b"END  NETS"))
-                        .or_else(|| memmem::find(&buf, b"end nets"))
-                    {
-                        out_all.extend(parse_top_slice(&buf[..ep]));
-                        break;
-                    }
-                    if buf.len() >= 4 * 1024 * 1024 {
-                        if let Some(ls) = memchr::memrchr(b';', &buf) {
-                            out_all.extend(parse_top_slice(&buf[..=ls]));
-                            buf.drain(..=ls);
-                        }
-                    }
-                }
-            }
-            if let Some(mut ch) = child_opt {
-                let _ = ch.wait();
-            }
+            stream_def_gz_section_chunks(
+                Path::new(&def_path),
+                b"NETS",
+                4 * 1024 * 1024,
+                |blk| {
+                    out_all.extend(parse_top_slice(blk));
+                    Ok(())
+                },
+            )?;
             Ok(out_all)
         })
         .map_err(PyValueError::new_err)?;

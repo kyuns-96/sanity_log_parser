@@ -17,7 +17,10 @@ import shutil
 import tempfile
 import zlib
 
-from common.binary_codec import get_rust_accel_optional as get_rust_accel
+from common.binary_codec import (
+    compress_zlib_deterministic,
+    get_rust_accel_optional as get_rust_accel,
+)
 from common.sanity_common import ReviewError, canonical_json, digest
 from common.sanity_db import Database, json_value, lock_key, stable_uuid
 from common.sanity_submission import HEX, check, identifier, submission_receipt, submission_uuid
@@ -191,8 +194,17 @@ class RawSourceStore:
             row = self.get(kind,key)
             check(row is not None, 'SUBMISSION_CONFLICT')
             if row.get('payload_bytes') is not None:
-                check(row['payload'] == payload and bytes(row['payload_bytes']) == payload_bytes
-                      and row['raw_bytes'] is None and row['raw_sha256'] is None, 'SUBMISSION_CONFLICT')
+                if not (
+                    row['payload'] == payload
+                    and bytes(row['payload_bytes']) == payload_bytes
+                    and row['raw_bytes'] is None
+                    and row['raw_sha256'] is None
+                ):
+                    # Different zlib implementations (e.g. system libz vs static-libz) can produce
+                    # different compressed bytes for identical content; verify decoded content equality.
+                    check(row['raw_bytes'] is None and row['raw_sha256'] is None, 'SUBMISSION_CONFLICT')
+                    _, existing_len = _decode_raw_chunk_row(row, payload['sha256'])
+                    check(existing_len == payload['size_bytes'], 'SUBMISSION_CONFLICT')
             else:
                 # Reuses an existing pre-014 uncompressed chunk with the exact same content hash.
                 _, existing_len = _decode_raw_chunk_row(row, payload['sha256'])
@@ -397,7 +409,7 @@ class RawWriter:
         self._scan_pos = 0
         sha = hashlib.sha256(raw).hexdigest()
         if getattr(self.store, 'compressed_raw', False):
-            comp = zlib.compress(raw, level=6)
+            comp = compress_zlib_deterministic(raw, level=6)
             if len(comp) < len(raw):
                 comp_sha = hashlib.sha256(comp).hexdigest()
                 self.store.immutable(

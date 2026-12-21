@@ -1,4 +1,3 @@
-use flate2::read::MultiGzDecoder;
 use memchr::memmem;
 use memmap2::MmapOptions;
 use pyo3::exceptions::PyValueError;
@@ -8,15 +7,14 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::util::{
-    build_pool, eq_ignore_ascii_case, hilbert_16, parse_i64_ascii, round5,
-    split_mmap_semicolon_ranges, strip_def_comments_and_quotes, trim_ascii, unescape_def_name_str,
+    build_pool, count_preceding_backslashes_pub, eq_ignore_ascii_case, hilbert_16, parse_i64_ascii,
+    round5, split_mmap_semicolon_ranges, stream_def_gz_section_chunks,
+    strip_def_comments_and_quotes, trim_ascii, unescape_def_name_str,
 };
 
 pub const SPATIAL_GLOBAL_BUCKET: u16 = 256;
@@ -82,7 +80,7 @@ pub struct ParsedShard {
     pub taper_total: u64,
     pub ndr_net_total: u64,
     pub layer_stats: HashMap<String, [u64; 3]>,
-    pub clock_stmts: Vec<(i64, Vec<u8>)>,
+    pub clock_stmts: Vec<((i64, i64), Vec<u8>)>,
     pub via_cont_switched: u64,
     pub via_cont_unresolved: u64,
 }
@@ -116,9 +114,21 @@ impl AtomicRoutingGrid {
             }
             Self::U32(v) => {
                 let add_u32 = val.min(u32::MAX as u64) as u32;
-                let prev = v[idx].fetch_add(add_u32, Ordering::Relaxed);
-                if prev > u32::MAX - add_u32 {
-                    v[idx].store(u32::MAX, Ordering::Relaxed);
+                let mut cur = v[idx].load(Ordering::Relaxed);
+                loop {
+                    let next = cur.saturating_add(add_u32);
+                    if next == cur {
+                        break;
+                    }
+                    match v[idx].compare_exchange_weak(
+                        cur,
+                        next,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => cur = actual,
+                    }
                 }
             }
         }
@@ -658,7 +668,7 @@ struct WorkerAcc<'c> {
     wirelen_q: f64,
     taper_total: u64,
     ndr_net_total: u64,
-    clock_stmts: Vec<(i64, Vec<u8>)>,
+    clock_stmts: Vec<((i64, i64), Vec<u8>)>,
 }
 
 impl<'c> WorkerAcc<'c> {
@@ -1169,7 +1179,7 @@ impl<'c> WorkerAcc<'c> {
                 if let Some(uv) = find_net_use(s, 0) {
                     use_val = uv;
                     if eq_ignore_ascii_case(uv, b"CLOCK") {
-                        self.clock_stmts.push((seq_id * 1_000_000 + cur_stmt_idx, stmt.to_vec()));
+                        self.clock_stmts.push(((seq_id, cur_stmt_idx), stmt.to_vec()));
                     }
                 }
             }
@@ -1178,7 +1188,17 @@ impl<'c> WorkerAcc<'c> {
                 continue;
             }
 
-            let first_plus = match memchr::memchr(b'+', s) {
+            let mut first_plus_opt: Option<usize> = None;
+            let mut pscan = 0usize;
+            while let Some(rel) = memchr::memchr(b'+', &s[pscan..]) {
+                let cand = pscan + rel;
+                if (count_preceding_backslashes_pub(s, cand) & 1) == 0 {
+                    first_plus_opt = Some(cand);
+                    break;
+                }
+                pscan = cand + 1;
+            }
+            let first_plus = match first_plus_opt {
                 Some(p) => p,
                 None => continue,
             };
@@ -1450,10 +1470,13 @@ impl<'c> WorkerAcc<'c> {
                 }
 
                 if eq_ignore_ascii_case(tok, b"RECT") {
-                    // DEF 5.8: `RECT ( dx1 dy1 dx2 dy2 )` is ONE group that keeps the current point and layer,
+                    // DEF 5.8: `RECT [MASK <n>] ( dx1 dy1 dx2 dy2 )` is ONE group that keeps the current point and layer,
                     // so a following `( x y )` is a real routing point. Only the legacy two-point
-                    // `RECT ( x1 y1 ) ( x2 y2 )` form consumes a second group.
+                    // `RECT [MASK <n>] ( x1 y1 ) ( x2 y2 )` form consumes a second group.
                     i += 1;
+                    if i + 1 < nt && eq_ignore_ascii_case(toks[i], b"MASK") {
+                        i += 2;
+                    }
                     if i < nt && toks[i] == b"(" {
                         let g0 = i + 1;
                         i += 1;
@@ -1630,89 +1653,6 @@ impl<'c> WorkerAcc<'c> {
     }
 }
 
-/// Find `NETS ... ;` start offset inside a streaming buffer (case-insensitive line-start match).
-fn find_nets_start_in_buf(buf: &[u8]) -> Option<usize> {
-    let mut pos = 0usize;
-    let n = buf.len();
-    while pos < n {
-        let line_end = memchr::memchr(b'\n', &buf[pos..])
-            .map(|r| pos + r + 1)
-            .unwrap_or(n);
-        let mut p = pos;
-        while p < line_end && (buf[p] == b' ' || buf[p] == b'\t') {
-            p += 1;
-        }
-        if p + 4 <= line_end
-            && eq_ignore_ascii_case(&buf[p..p + 4], b"NETS")
-            && (p + 4 == line_end || buf[p + 4].is_ascii_whitespace() || buf[p + 4] == b';')
-        {
-            if let Some(rel) = memchr::memchr(b';', &buf[p + 4..]) {
-                return Some(p + 4 + rel + 1);
-            }
-            return None;
-        }
-        pos = line_end;
-    }
-    None
-}
-
-/// Find `END NETS` start offset inside a streaming buffer (case-insensitive line-start match).
-fn find_end_nets_in_buf(buf: &[u8]) -> Option<usize> {
-    // Fast precheck
-    if memmem::find(buf, b"END NETS").is_none()
-        && memmem::find(buf, b"end nets").is_none()
-        && memmem::find(buf, b"END\tNETS").is_none()
-        && memmem::find(buf, b"END  NETS").is_none()
-    {
-        return None;
-    }
-    let mut pos = 0usize;
-    let n = buf.len();
-    while pos < n {
-        let line_end = memchr::memchr(b'\n', &buf[pos..])
-            .map(|r| pos + r + 1)
-            .unwrap_or(n);
-        let mut p = pos;
-        while p < line_end && (buf[p] == b' ' || buf[p] == b'\t') {
-            p += 1;
-        }
-        if p + 3 <= line_end && eq_ignore_ascii_case(&buf[p..p + 3], b"END") {
-            let mut q = p + 3;
-            if q < line_end && (buf[q] == b' ' || buf[q] == b'\t') {
-                while q < line_end && (buf[q] == b' ' || buf[q] == b'\t') {
-                    q += 1;
-                }
-                if q + 4 <= line_end
-                    && eq_ignore_ascii_case(&buf[q..q + 4], b"NETS")
-                    && (q + 4 == line_end || !buf[q + 4].is_ascii_alphanumeric() && buf[q + 4] != b'_')
-                {
-                    return Some(pos);
-                }
-            }
-        }
-        pos = line_end;
-    }
-    None
-}
-
-fn open_gz_reader(def_path: &Path) -> Result<(Box<dyn Read>, Option<std::process::Child>), String> {
-    for bin in ["pigz", "gzip"] {
-        if let Ok(mut child) = Command::new(bin)
-            .args(["-dc", &def_path.to_string_lossy()])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(stdout) = child.stdout.take() {
-                return Ok((Box::new(BufReader::with_capacity(4 * 1024 * 1024, stdout)), Some(child)));
-            }
-        }
-    }
-    let file = File::open(def_path).map_err(|e| e.to_string())?;
-    let dec = MultiGzDecoder::new(BufReader::with_capacity(2 * 1024 * 1024, file));
-    Ok((Box::new(dec), None))
-}
-
 #[pyclass]
 pub struct RsNetRouteStore {
     pub shards: Vec<ParsedShard>,
@@ -1887,19 +1827,9 @@ impl RsNetRouteStore {
             }
 
             // Streaming `.def.gz` (or fallback uncompressed without ranges):
-            // Read 2 MiB semicolon-aligned blocks and process batches in parallel across Rayon threads
-            let (mut reader, mut child_opt): (Box<dyn Read>, Option<std::process::Child>) = if is_gz {
-                open_gz_reader(path)?
-            } else {
-                let file = File::open(path).map_err(|e| e.to_string())?;
-                (Box::new(BufReader::with_capacity(4 * 1024 * 1024, file)), None)
-            };
-
+            // Read 2 MiB quote/comment-safe semicolon-aligned blocks and process batches in parallel across Rayon threads
             let block_target = 2 * 1024 * 1024usize;
             let batch_cap = (n_threads * 2).max(2);
-            let mut in_nets = false;
-            let mut buf: Vec<u8> = Vec::with_capacity(block_target * 2);
-            let mut read_chunk = vec![0u8; 2 * 1024 * 1024];
             let mut batch: Vec<(i64, Vec<u8>)> = Vec::with_capacity(batch_cap);
             let mut seq_id: i64 = 0;
             let mut all_shards: Vec<ParsedShard> = Vec::new();
@@ -1922,51 +1852,15 @@ impl RsNetRouteStore {
                 all_shards.append(&mut part_shards);
             };
 
-            loop {
-                let nread = reader.read(&mut read_chunk).map_err(|e| e.to_string())?;
-                if nread == 0 {
-                    if in_nets && !buf.is_empty() {
-                        batch.push((seq_id, std::mem::take(&mut buf)));
-                    }
-                    break;
+            stream_def_gz_section_chunks(path, b"NETS", block_target, |blk| {
+                batch.push((seq_id, blk.to_vec()));
+                seq_id += 1;
+                if batch.len() >= batch_cap {
+                    flush_batch(&mut batch, &mut all_shards);
                 }
-                buf.extend_from_slice(&read_chunk[..nread]);
-                if !in_nets {
-                    if let Some(ns_end) = find_nets_start_in_buf(&buf) {
-                        buf.drain(..ns_end);
-                        in_nets = true;
-                    } else {
-                        if buf.len() > 512 {
-                            let drop_n = buf.len() - 256;
-                            buf.drain(..drop_n);
-                        }
-                        continue;
-                    }
-                }
-                if let Some(ne_start) = find_end_nets_in_buf(&buf) {
-                    if ne_start > 0 {
-                        batch.push((seq_id, buf[..ne_start].to_vec()));
-                    }
-                    buf.clear();
-                    break;
-                }
-                if buf.len() >= block_target {
-                    if let Some(last_semi) = memchr::memrchr(b';', &buf) {
-                        batch.push((seq_id, buf[..=last_semi].to_vec()));
-                        buf.drain(..=last_semi);
-                        seq_id += 1;
-                        if batch.len() >= batch_cap {
-                            flush_batch(&mut batch, &mut all_shards);
-                        }
-                    }
-                }
-            }
+                Ok(())
+            })?;
             flush_batch(&mut batch, &mut all_shards);
-            drop(reader);
-            if let Some(mut ch) = child_opt.take() {
-                let _ = ch.kill();
-                let _ = ch.wait();
-            }
             Ok(all_shards)
         });
 
@@ -1974,7 +1868,7 @@ impl RsNetRouteStore {
 
         // Merge per-shard routing layer stats & unwrap shared lock-free grids (zero O(shards) grid merge!)
         let mut merged_stats: HashMap<String, [u64; 3]> = HashMap::new();
-        let mut all_clock_stmts: Vec<(i64, Vec<u8>)> = Vec::new();
+        let mut all_clock_stmts: Vec<((i64, i64), Vec<u8>)> = Vec::new();
         let mut total_nets: usize = 0;
 
         for sh in &mut shards {
