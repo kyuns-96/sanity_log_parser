@@ -14,7 +14,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react'
-import { formatProjectOptionLabel, useAtlas } from './atlasContext'
+import { formatProjectOptionLabel, useAtlasScopedProject } from './atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { getStageSpec, type DesignStep } from '@/features/floorplan/designSteps'
@@ -155,13 +155,11 @@ const formatBytes = (value?: number | null) => {
 }
 
 export default function VersionInventoryPage() {
-  const atlas = useAtlas()!
+  const { atlas, projects, projectId: selectedProjectId, setProjectId: setSelectedProjectId, project: currentProject } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
   const navigate = useDashboardNavigation()
   const catalog = atlas.catalog
-  const projects = catalog?.projects || []
 
-  const [selectedProjectId, setSelectedProjectId] = useState(() => atlas.scope.projectId || atlas.defaultProjectId || projects[0]?.id || '')
   const [selectedBlockId, setSelectedBlockId] = useState('')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
@@ -175,12 +173,10 @@ export default function VersionInventoryPage() {
   const [porTarget, setPorTarget] = useState<InventoryItem | null>(null)
 
   useEffect(() => {
-    if (atlas.scope.projectId && projects.some(p => p.id === atlas.scope.projectId)) {
-      setSelectedProjectId(atlas.scope.projectId)
-    } else if ((!selectedProjectId || !projects.some(p => p.id === selectedProjectId)) && projects.length) {
-      setSelectedProjectId(atlas.defaultProjectId || projects[0].id)
+    if (selectedBlockId && currentProject && !currentProject.blocks.some(b => b.id === selectedBlockId)) {
+      setSelectedBlockId('')
     }
-  }, [atlas.scope.projectId, atlas.defaultProjectId, projects, selectedProjectId])
+  }, [currentProject, selectedBlockId])
 
   const loadInventory = useCallback(async () => {
     if (!selectedProjectId) { setData(null); return }
@@ -253,7 +249,6 @@ export default function VersionInventoryPage() {
     await navigate(url.pathname + url.search, auth.session?.user_id).catch(cause => setError(String(cause)))
   }
 
-  const currentProject = projects.find(p => p.id === selectedProjectId)
   const blocks = currentProject?.blocks || []
   const isSSO = auth.session?.auth_method === 'sso'
   const canWrite = Boolean(data?.project.can_write || data?.project.can_manage)

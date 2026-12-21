@@ -327,9 +327,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
     setSelectedNetVer(''); setSelectedRevKey('')
     if (atlas) {
       closeMobile()
-      const params = new URLSearchParams({ page: 'workbench', tab: 'overview' })
-      if (id) params.set('project', id)
-      void navigateDashboard(`${appUrl('/')}?${params}`, session.user.id).catch(handleError)
+      void atlas.selectScope({ projectId: id, blockId: '', versionId: '' }).catch(handleError)
       return
     }
     resetSelection(); setProjectId(id); setBlockId(''); setVersionId(''); setVersions(null); setReports(null); setEco(''); setView('overview'); closeMobile()

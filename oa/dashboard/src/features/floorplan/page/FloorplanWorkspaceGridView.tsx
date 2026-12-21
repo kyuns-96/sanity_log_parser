@@ -734,16 +734,13 @@ export function FloorplanWorkspaceGridView({
                     onChangeViewMode={setPrimaryPaneMode}
                     onFocus={() => focusPane(PRIMARY_PANE_ID)}
                     onChangeProject={nextPid => {
-                      if (nextPid === projectId) return
+                      if (!nextPid || nextPid === projectId) return
                       setProjectId(nextPid)
                       setSelectedFpId('')
                       setCompareFpId('')
                       setSelectedUploadId('')
                       initialScopeVersionRef.current = ''
                       initialUrlStepRef.current = null
-                      if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
-                        void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
-                      }
                     }}
                     onChangeBlock={nextBid => {
                       if (nextBid === selectedBlockId) return

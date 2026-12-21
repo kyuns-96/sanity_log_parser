@@ -190,16 +190,13 @@ export function FloorplanTopbar({
                 value={projectId}
                 onChange={e => {
                   const nextPid = e.target.value
-                  if (nextPid === projectId) return
+                  if (!nextPid || nextPid === projectId) return
                   setProjectId(nextPid)
                   setSelectedFpId('')
                   setCompareFpId('')
                   setSelectedUploadId('')
                   initialScopeVersionRef.current = ''
                   initialUrlStepRef.current = null
-                  if (nextPid && atlas.scope.projectId && atlas.scope.projectId !== nextPid) {
-                    void atlas.selectScope({ projectId: nextPid, blockId: '', versionId: '' })
-                  }
                 }}
               >
                 <option value="">프로젝트 선택</option>
