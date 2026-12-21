@@ -1480,6 +1480,32 @@ export class CellPlacementRenderer {
     }
   }
 
+  /**
+   * Direct GPU-only camera redraw bypassing React reconciliation during active wheel-zoom / pan bursts.
+   * Updates only camera uniforms and executes GPU instanced draws straight from resident VRAM VBOs.
+   */
+  redrawWithCamera(
+    vbX: number,
+    vbY: number,
+    vbW: number,
+    vbH: number,
+    k: number,
+    zoom: number,
+    deferChunkFetch = true,
+  ): CellRenderMode | null {
+    if (!this.lastRenderParams || !this.lastRenderStore) return null
+    return this.render(this.lastRenderStore, {
+      ...this.lastRenderParams,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+      k,
+      zoom,
+      deferChunkFetch,
+    })
+  }
+
   private syncPack(index: CellPackIndex): void {
     if (this.packId === index.pack_id) return
     this.clearPackResources()
@@ -2577,7 +2603,7 @@ export class CellPlacementRenderer {
                 : Math.max(1.0, dpr))
         const minBorderSizePx = spec.userOutline ? 0.0 : 1.3 * dpr
         const interactiveBudget = deferChunkFetch
-          ? (isBgOutline ? 120_000 : 160_000)
+          ? (isBgOutline ? 750_000 : 1_200_000)
           : 0
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -2633,7 +2659,7 @@ export class CellPlacementRenderer {
           this.uCellAccum.solidMix,
           isVividPass && !spec.userOutline ? 1.0 : 0.0,
         )
-        const drawRes = this.drawBatchVisible(gl, batch, vx0, vy0, vx1, vy1, deferChunkFetch ? 140_000 : 0)
+        const drawRes = this.drawBatchVisible(gl, batch, vx0, vy0, vx1, vy1, deferChunkFetch ? 900_000 : 0)
         drewAnyInLayer = drawRes.drew
         if (drawRes.strided) deferredAnyFetch = true
       }

@@ -30,6 +30,7 @@ export interface FloorplanCanvasFooterProps {
   gpuHeatmapKind?: CellGpuHeatmapKind
   lod: import("../moduleContours").ModuleLodTier
   view: { zoom: number; panX: number; panY: number; }
+  zoomPctRef?: import("react").RefObject<HTMLElement | null>
   ptImportOpen: boolean
   setPtImportOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>
   scene: FloorplanScene
@@ -58,6 +59,7 @@ export function FloorplanCanvasFooter({
   gpuHeatmapKind = 'none',
   lod,
   view,
+  zoomPctRef,
   ptImportOpen,
   setPtImportOpen,
   scene,
@@ -127,7 +129,7 @@ export function FloorplanCanvasFooter({
           ) : (
             <span className={`fp-lod-badge is-${lod}`} title="줌 배율에 따라 광역(뭉갬) → 구역(64×64) → 정밀(타일·셀) 단계로 자동 전환됩니다">LOD <b>{LOD_LABEL[lod]}</b></span>
           )}
-          <span><b>{Math.round(view.zoom * 100).toLocaleString()}</b>%</span>
+          <span><b ref={zoomPctRef}>{Math.round(view.zoom * 100).toLocaleString()}</b>%</span>
         </div>
       </div>
       <PtTimingImportDialog

@@ -473,6 +473,7 @@ export class PinOverlayRenderer {
         stencil: false,
         preserveDrawingBuffer: false,
         premultipliedAlpha: true,
+        powerPreference: 'high-performance',
       })
       if (!gl) {
         this.use2d = true
@@ -1039,6 +1040,18 @@ export class PinOverlayRenderer {
   public redrawLast(): void {
     if (!this.lastRenderArgs) return
     this.render(this.lastRenderArgs.pinStore, this.lastRenderArgs.params)
+  }
+
+  /** Direct GPU-only camera redraw bypassing React during active wheel-zoom / pan motion. */
+  public redrawWithCamera(vbX: number, vbY: number, vbW: number, vbH: number): void {
+    if (!this.lastRenderArgs) return
+    this.render(this.lastRenderArgs.pinStore, {
+      ...this.lastRenderArgs.params,
+      vbX,
+      vbY,
+      vbW,
+      vbH,
+    })
   }
 
   render(pinStore: PinPackStore | null, params: PinRenderParams): void {
