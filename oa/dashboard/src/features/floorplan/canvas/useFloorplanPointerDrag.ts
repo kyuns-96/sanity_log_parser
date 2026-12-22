@@ -15,6 +15,7 @@ import { formatLength, macroBox, round2 } from './helpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './BlockageAndHaloOverlay'
 import { createNewBlockage, findBlockageAtPoint, makeRectPoints, resizeBlockageBbox, translateBlockagePoints, upsertUserBlockage } from './blockageModel'
 import { cellHitToSelectedCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
+import type { FlylineOverlayHandle, LiveMacroDragOffset } from './FlylineOverlay'
 
 export interface UseFloorplanPointerDragParams {
   marqueeRef: import("react").RefObject<HTMLDivElement | null>
@@ -146,6 +147,8 @@ export interface UseFloorplanPointerDragParams {
   onOverridesChange: (next: Map<string, MacroOverride>) => void
   guides: Guide[]
   setGuides: import("react").Dispatch<import("react").SetStateAction<Guide[]>>
+  liveGuidesRef?: import("react").RefObject<SVGGElement | null>
+  flylineOverlayRef?: import("react").RefObject<FlylineOverlayHandle | null>
   onStageContextMenu: ((pos: StageContextMenuTarget) => void) | undefined
   onFinishDrawBound: ((bbox: [number, number, number, number]) => void) | undefined
   boundTransformDraftRef: import("react").RefObject<{ boundId: string; points: [number, number][]; extra_polygons?: [number, number][][]; } | null>
@@ -293,6 +296,8 @@ export function useFloorplanPointerDrag({
   onOverridesChange,
   guides,
   setGuides,
+  liveGuidesRef,
+  flylineOverlayRef,
   onStageContextMenu,
   onFinishDrawBound,
   boundTransformDraftRef,
@@ -323,6 +328,21 @@ export function useFloorplanPointerDrag({
     clientX: number
     clientY: number
     altKey: boolean
+  } | null>(null)
+  const macroDragRafRef = useRef<number | null>(null)
+  const pendingMacroDragRef = useRef<{
+    drag: Extract<DragState, { kind: 'macro' }>
+    clientX: number
+    clientY: number
+    altKey: boolean
+  } | null>(null)
+  const macroDragSessionRef = useRef<{
+    drag: Extract<DragState, { kind: 'macro' }>
+    domNodes: Map<string, SVGGElement[]>
+    sizeMap: Map<string, [number, number]>
+    lastOffsets: Map<string, LiveMacroDragOffset>
+    lastNextPos: Map<string, { llx: number; lly: number }>
+    moved: boolean
   } | null>(null)
   const netRouteHoverRafRef = useRef<number | null>(null)
   const pendingNetRouteHoverUmRef = useRef<[number, number] | null>(null)
@@ -363,7 +383,117 @@ export function useFloorplanPointerDrag({
       utilDragRafRef.current = null
     }
     pendingUtilDragRef.current = null
+    if (macroDragRafRef.current !== null) {
+      window.cancelAnimationFrame(macroDragRafRef.current)
+      macroDragRafRef.current = null
+    }
+    pendingMacroDragRef.current = null
+    if (macroDragSessionRef.current) {
+      for (const els of macroDragSessionRef.current.domNodes.values()) {
+        for (let i = 0; i < els.length; i++) els[i].removeAttribute('transform')
+      }
+      macroDragSessionRef.current = null
+    }
+    if (liveGuidesRef?.current) {
+      liveGuidesRef.current.replaceChildren()
+    }
+    flylineOverlayRef?.current?.redrawLiveDrag(null)
   }, [])
+
+  function clearLiveMacroDragDom() {
+    if (macroDragRafRef.current !== null) {
+      window.cancelAnimationFrame(macroDragRafRef.current)
+      macroDragRafRef.current = null
+    }
+    pendingMacroDragRef.current = null
+    const session = macroDragSessionRef.current
+    if (session) {
+      for (const els of session.domNodes.values()) {
+        for (let i = 0; i < els.length; i++) els[i].removeAttribute('transform')
+      }
+    }
+    if (liveGuidesRef?.current && liveGuidesRef.current.childElementCount > 0) {
+      liveGuidesRef.current.replaceChildren()
+    }
+  }
+
+  function renderLiveSnapGuides(nextGuides: Guide[]) {
+    const gEl = liveGuidesRef?.current
+    if (!gEl) return
+    if (nextGuides.length === 0) {
+      if (gEl.childElementCount > 0) gEl.replaceChildren()
+      return
+    }
+    const NS = 'http://www.w3.org/2000/svg'
+    const pad = 16 * k
+    while (gEl.childElementCount > nextGuides.length) {
+      gEl.lastElementChild?.remove()
+    }
+    for (let i = 0; i < nextGuides.length; i++) {
+      const g = nextGuides[i]
+      let lineEl = gEl.children[i] as SVGLineElement | undefined
+      if (!lineEl) {
+        lineEl = document.createElementNS(NS, 'line')
+        gEl.appendChild(lineEl)
+      }
+      lineEl.setAttribute('class', `fp-guide is-${g.kind}`)
+      lineEl.setAttribute('stroke-width', String(k))
+      if (g.kind === 'abut') {
+        lineEl.setAttribute('stroke-dasharray', `${4 * k} ${3 * k}`)
+      } else {
+        lineEl.removeAttribute('stroke-dasharray')
+      }
+      if (g.axis === 'x') {
+        lineEl.setAttribute('x1', String(g.line))
+        lineEl.setAttribute('y1', String(-g.span[1] - pad))
+        lineEl.setAttribute('x2', String(g.line))
+        lineEl.setAttribute('y2', String(-g.span[0] + pad))
+      } else {
+        lineEl.setAttribute('x1', String(g.span[0] - pad))
+        lineEl.setAttribute('y1', String(-g.line))
+        lineEl.setAttribute('x2', String(g.span[1] + pad))
+        lineEl.setAttribute('y2', String(-g.line))
+      }
+    }
+  }
+
+  function applyMacroDragFrame(
+    drag: Extract<DragState, { kind: 'macro' }>,
+    clientX: number,
+    clientY: number,
+    altKey: boolean,
+  ) {
+    const [ux, uy] = clientToUm(clientX, clientY)
+    const dx = ux - drag.startUmX
+    const dy = uy - drag.startUmY
+    const snapOn = snapEnabled && !altKey
+    const hitX = snapOn ? findSnap('x', drag, dx, dy) : null
+    const hitY = snapOn ? findSnap('y', drag, hitX ? hitX.offset : dx, dy) : null
+
+    const session = macroDragSessionRef.current?.drag === drag ? macroDragSessionRef.current : null
+    if (!session) return
+
+    for (const [name, orig] of drag.origins.entries()) {
+      const nextLlx = hitX ? round2(orig.llx + hitX.offset) : snap(orig.llx + dx)
+      const nextLly = hitY ? round2(orig.lly + hitY.offset) : snap(orig.lly + dy)
+      const effDx = nextLlx - orig.llx
+      const effDy = nextLly - orig.lly
+      if (effDx !== 0 || effDy !== 0) session.moved = true
+      session.lastOffsets.set(name, { dxUm: effDx, dyUm: effDy })
+      session.lastNextPos.set(name, { llx: nextLlx, lly: nextLly })
+      const domEls = session.domNodes.get(name)
+      if (domEls) {
+        const tr = `translate(${effDx} ${-effDy})`
+        for (let i = 0; i < domEls.length; i++) domEls[i].setAttribute('transform', tr)
+      }
+    }
+
+    const nextGuides: Guide[] = []
+    if (hitX) nextGuides.push({ axis: 'x', line: hitX.line, kind: hitX.kind, span: hitX.span })
+    if (hitY) nextGuides.push({ axis: 'y', line: hitY.line, kind: hitY.kind, span: hitY.span })
+    renderLiveSnapGuides(nextGuides)
+    flylineOverlayRef?.current?.redrawLiveDrag(session.lastOffsets)
+  }
 
   function cancelPendingUtilDrag() {
     if (utilDragRafRef.current !== null) {
@@ -962,7 +1092,35 @@ export function useFloorplanPointerDrag({
         const bottom = pick((a, b) => a.y0 < b.y0), top = pick((a, b) => a.y1 > b.y1)
         const group: Box = { x0: left.x0, x1: right.x1, y0: bottom.y0, y1: top.y1, hl: left.hl, hr: right.hr, hb: bottom.hb, ht: top.ht }
         const statics = sandbox.effectiveMacros.filter(m => !origins.has(m.inst_name) && !m.unplaced).map(macroBox)
-        setCanvasDrag({ kind: 'macro', startUmX: ux, startUmY: uy, origins, group, statics })
+        const nextDrag: Extract<DragState, { kind: 'macro' }> = { kind: 'macro', startUmX: ux, startUmY: uy, origins, group, statics }
+        const domNodes = new Map<string, SVGGElement[]>()
+        const pushDom = (inst: string, el: SVGGElement) => {
+          const arr = domNodes.get(inst)
+          if (arr) arr.push(el)
+          else domNodes.set(inst, [el])
+        }
+        const rootEl = stageRef.current ?? svgRef.current
+        if (rootEl) {
+          const nodes = rootEl.querySelectorAll<SVGGElement>('.fp-macro-node[data-macro-inst], .fp-halo-edit-group[data-halo-macro-inst]')
+          for (let i = 0; i < nodes.length; i++) {
+            const el = nodes[i]
+            const inst = el.dataset.macroInst ?? el.dataset.haloMacroInst
+            if (inst && origins.has(inst)) pushDom(inst, el)
+          }
+        }
+        const sizeMap = new Map<string, [number, number]>()
+        for (let i = 0; i < moving.length; i++) {
+          sizeMap.set(moving[i].inst_name, [moving[i].width, moving[i].height])
+        }
+        macroDragSessionRef.current = {
+          drag: nextDrag,
+          domNodes,
+          sizeMap,
+          lastOffsets: new Map(),
+          lastNextPos: new Map(),
+          moved: false,
+        }
+        setCanvasDrag(nextDrag)
         histRef.current.inDrag = true
         histRef.current.dragPushed = false
       }
@@ -1569,41 +1727,17 @@ export function useFloorplanPointerDrag({
       }
       return
     }
-    const dx = ux - drag.startUmX
-    const dy = uy - drag.startUmY
-    const snapOn = snapEnabled && !e.altKey
-    const hitX = snapOn ? findSnap('x', drag, dx, dy) : null
-    const hitY = snapOn ? findSnap('y', drag, hitX ? hitX.offset : dx, dy) : null
-    const next = new Map(overrides)
-    for (const [name, orig] of drag.origins.entries()) {
-      const prevOv = next.get(name)
-      const nextLlx = hitX ? round2(orig.llx + hitX.offset) : snap(orig.llx + dx)
-      const nextLly = hitY ? round2(orig.lly + hitY.offset) : snap(orig.lly + dy)
-      const curMacro = sandbox.effectiveMacros.find(m => m.inst_name === name)
-      let stillUnplaced = Boolean(prevOv?.unplaced)
-      if (stillUnplaced && curMacro) {
-        const [mow, moh] = orientedSize(curMacro.width, curMacro.height, orig.orient)
-        const mcx = nextLlx + mow * 0.5
-        const mcy = nextLly + moh * 0.5
-        if (mcx >= x0 && mcx <= x1 && mcy >= y0 && mcy <= y1) {
-          stillUnplaced = false
-        }
-      }
-      next.set(name, {
-        inst_name: name,
-        llx: nextLlx,
-        lly: nextLly,
-        orient: orig.orient,
-        halo_um: prevOv?.halo_um ?? orig.halo_um,
-        locked: false,
-        ...(stillUnplaced ? { unplaced: true } : {}),
+    // Zero-React rAF-coalesced direct-DOM macro drag + direct-canvas Flyline redraw (60–144fps)
+    pendingMacroDragRef.current = { drag, clientX: e.clientX, clientY: e.clientY, altKey: e.altKey }
+    if (macroDragRafRef.current === null) {
+      macroDragRafRef.current = window.requestAnimationFrame(() => {
+        macroDragRafRef.current = null
+        const p = pendingMacroDragRef.current
+        pendingMacroDragRef.current = null
+        if (!p || dragRef.current !== p.drag) return
+        applyMacroDragFrame(p.drag, p.clientX, p.clientY, p.altKey)
       })
     }
-    onOverridesChange(next)
-    const nextGuides: Guide[] = []
-    if (hitX) nextGuides.push({ axis: 'x', line: hitX.line, kind: hitX.kind, span: hitX.span })
-    if (hitY) nextGuides.push({ axis: 'y', line: hitY.line, kind: hitY.kind, span: hitY.span })
-    if (nextGuides.length || guides.length) setGuides(nextGuides)
   }
 
   function stopDrag(clientX?: number, clientY?: number, altKey = false, shiftKey = false, button?: number) {
@@ -1619,6 +1753,47 @@ export function useFloorplanPointerDrag({
     }
     if (guides.length) setGuides([])
     if (!drag) return
+    if (drag.kind === 'macro') {
+      const session = macroDragSessionRef.current?.drag === drag ? macroDragSessionRef.current : null
+      if (session && clientX !== undefined && clientY !== undefined) {
+        applyMacroDragFrame(drag, clientX, clientY, altKey)
+      }
+      clearLiveMacroDragDom()
+      macroDragSessionRef.current = null
+      const willCommit = Boolean(session && session.moved && session.lastNextPos.size > 0)
+      flylineOverlayRef?.current?.redrawLiveDrag(null, willCommit ? { skipDraw: true } : undefined)
+      if (willCommit && session) {
+        const next = new Map(overrides)
+        for (const [name, orig] of drag.origins.entries()) {
+          const pos = session.lastNextPos.get(name)
+          if (!pos) continue
+          const prevOv = next.get(name)
+          let stillUnplaced = Boolean(prevOv?.unplaced)
+          if (stillUnplaced) {
+            const sz = session.sizeMap.get(name)
+            if (sz) {
+              const [mow, moh] = orientedSize(sz[0], sz[1], orig.orient)
+              const mcx = pos.llx + mow * 0.5
+              const mcy = pos.lly + moh * 0.5
+              if (mcx >= x0 && mcx <= x1 && mcy >= y0 && mcy <= y1) {
+                stillUnplaced = false
+              }
+            }
+          }
+          next.set(name, {
+            inst_name: name,
+            llx: pos.llx,
+            lly: pos.lly,
+            orient: orig.orient,
+            halo_um: prevOv?.halo_um ?? orig.halo_um,
+            locked: false,
+            ...(stillUnplaced ? { unplaced: true } : {}),
+          })
+        }
+        onOverridesChange(next)
+      }
+      return
+    }
     if (drag.kind === 'zoom-box') {
       hideMarquee()
       suppressContextMenuUntilRef.current = performance.now() + 300

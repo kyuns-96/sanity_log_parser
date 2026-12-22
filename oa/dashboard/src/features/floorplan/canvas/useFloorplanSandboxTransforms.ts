@@ -307,7 +307,9 @@ export function useFloorplanSandboxTransforms({
     if (e.key === 'Escape') {
       if (e.defaultPrevented || target?.closest('[role="menu"], [role="menubar"], [role="listbox"], [data-radix-popper-content-wrapper]')) return
       if (!isPaneActive && !pointerInsideRef.current && !inPanel) return
-      if (dragRef.current?.kind === 'zoom-box' || dragRef.current?.kind === 'capture-box') {
+      if (dragRef.current?.kind === 'macro') {
+        stopDragRef.current()
+      } else if (dragRef.current?.kind === 'zoom-box' || dragRef.current?.kind === 'capture-box') {
         hideMarquee()
         setCanvasDrag(null)
         return
@@ -573,7 +575,9 @@ export function useFloorplanSandboxTransforms({
     }
     const onWindowMouseUp = (e: globalThis.MouseEvent) => {
       const drag = dragRef.current
-      if (drag?.kind === 'ruler-draw') {
+      if (drag?.kind === 'macro') {
+        stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
+      } else if (drag?.kind === 'ruler-draw') {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
       } else if (drag?.kind === 'zoom-box' && e.button === 2) {
         stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, e.button)
@@ -611,7 +615,9 @@ export function useFloorplanSandboxTransforms({
       spaceRef.current = false
       svgRef.current?.classList.remove('is-space')
       stopArrowPan()
-      if (dragRef.current?.kind === 'zoom-box' || dragRef.current?.kind === 'capture-box') {
+      if (dragRef.current?.kind === 'macro') {
+        stopDragRef.current()
+      } else if (dragRef.current?.kind === 'zoom-box' || dragRef.current?.kind === 'capture-box') {
         hideMarquee()
         setCanvasDrag(null)
       } else if (dragRef.current?.kind === 'ruler-draw') {

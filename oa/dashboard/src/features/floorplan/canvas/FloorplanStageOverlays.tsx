@@ -46,7 +46,7 @@ import {
 import { BLOCKAGE_KIND_META, allocateBlockageName, deleteUserBlockage, restoreDefBlockage, translateBlockagePoints, upsertUserBlockage } from './blockageModel'
 import { CellPillOverlay } from './CellPillOverlay'
 import { CellSelectionBar } from './CellSelectionBar'
-import { FlylineOverlay } from './FlylineOverlay'
+import { FlylineOverlay, type FlylineOverlayHandle } from './FlylineOverlay'
 import { FlylineControlPanel } from './FlylineControlPanel'
 import { SchematicTraceOverlay } from './SchematicTraceOverlay'
 import type { SchematicPhysicalOverlayState } from '../schematicTraceApi'
@@ -112,6 +112,7 @@ export interface FloorplanStageOverlaysProps {
   flylineError: string | null
   flylineHoverIndex: number | null
   setFlylineHoverIndex: import("react").Dispatch<import("react").SetStateAction<number | null>>
+  flylineOverlayRef?: import("react").RefObject<FlylineOverlayHandle | null>
   schematicTraceOverlay?: SchematicPhysicalOverlayState | null
   onOpenSchematicSplit?: (target?: string) => void
   stageWidth: number
@@ -489,6 +490,7 @@ export function FloorplanStageOverlays({
   flylineError,
   flylineHoverIndex,
   setFlylineHoverIndex,
+  flylineOverlayRef,
   schematicTraceOverlay = null,
   onOpenSchematicSplit,
   stageWidth,
@@ -921,6 +923,7 @@ export function FloorplanStageOverlays({
             vbY={vbY}
             k={k}
             isDarkTheme={isDarkTheme}
+            overlayRef={flylineOverlayRef}
           />
         )}
 

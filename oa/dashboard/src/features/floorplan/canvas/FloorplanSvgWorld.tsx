@@ -248,6 +248,7 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
         return (
           <g
             key={m.inst_name}
+            data-macro-inst={m.inst_name}
             className={`fp-macro-node${m.locked ? ' is-locked' : ''}`}
             onMouseDown={e => { handlersRef.current.setHoveredName(''); handlersRef.current.onMacroMouseDown(e, m) }}
             onMouseEnter={e => handlersRef.current.onMacroHover(e, m)}
@@ -487,6 +488,7 @@ export interface FloorplanSvgWorldProps {
   onMacroHover: (e: MouseEvent<SVGGElement>, macro: EffectiveMacroBox) => void
   moduleShapes: { layer: ModuleLayer; mr: import("../floorplanApi").ModuleRegionSummary; prepared: PreparedModuleRegion; contour: import("../moduleContours").ModuleContour; }[]
   guides: Guide[]
+  liveGuidesRef?: import("react").RefObject<SVGGElement | null>
   visiblePins: VisiblePinEntry[]
   pinMarkerScale: number
   isOffscreenCapture: boolean
@@ -608,6 +610,7 @@ export function FloorplanSvgWorld({
   onMacroHover,
   moduleShapes,
   guides,
+  liveGuidesRef,
   visiblePins,
   pinMarkerScale,
   isOffscreenCapture,
@@ -1343,6 +1346,7 @@ export function FloorplanSvgWorld({
               dashPeriod: px(7),
             })
           )))}
+          <g ref={liveGuidesRef} className="fp-live-guides" pointerEvents="none" />
 
           {/* IO pins (Fusion Compiler square [I]/[O]/[IO] markers, dyadic spatial LOD + zoom-scaled markers + opt-in label layer + hover popover) */}
           {layers.pins && visiblePins.map(item => {

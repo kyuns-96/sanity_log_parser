@@ -57,6 +57,7 @@ import { useFloorplanImperativeHandle } from './canvas/useFloorplanImperativeHan
 import { useFloorplanGlLifecycle } from './canvas/useFloorplanGlLifecycle'
 import { useFloorplanNetRoutesGl } from './canvas/useFloorplanNetRoutesGl'
 import { useFloorplanNetRouteHover } from './canvas/useFloorplanNetRouteHover'
+import { type FlylineOverlayHandle } from './canvas/FlylineOverlay'
 import { useFloorplanFlylines } from './canvas/useFloorplanFlylines'
 import { useFloorplanPackGlRenderers } from './canvas/useFloorplanPackGlRenderers'
 import { useFloorplanCellSelection } from './canvas/useFloorplanCellSelection'
@@ -409,6 +410,8 @@ export function FloorplanCanvas({
   const ctsRendererRef = useRef<CtsOverlayRenderer | null>(null)
   const netRouteGlCanvasRef = useRef<HTMLCanvasElement>(null)
   const netRouteRendererRef = useRef<NetRouteOverlayRenderer | null>(null)
+  const flylineOverlayRef = useRef<FlylineOverlayHandle | null>(null)
+  const liveGuidesRef = useRef<SVGGElement | null>(null)
   const disposeAllGlRenderers = useCallback(() => {
     cellRendererRef.current?.dispose()
     cellRendererRef.current = null
@@ -4039,6 +4042,8 @@ export function FloorplanCanvas({
     onOverridesChange,
     guides,
     setGuides,
+    liveGuidesRef,
+    flylineOverlayRef,
     onStageContextMenu,
     onFinishDrawBound,
     boundTransformDraftRef,
@@ -4673,6 +4678,7 @@ export function FloorplanCanvas({
           onMacroHover={onMacroHover}
           moduleShapes={moduleShapes}
           guides={guides}
+          liveGuidesRef={liveGuidesRef}
           visiblePins={visiblePins}
           pinMarkerScale={pinMarkerScale}
           isOffscreenCapture={isOffscreenCapture}
@@ -4752,6 +4758,7 @@ export function FloorplanCanvas({
           flylineError={flylineError}
           flylineHoverIndex={flylineHoverIndex}
           setFlylineHoverIndex={setFlylineHoverIndex}
+          flylineOverlayRef={flylineOverlayRef}
           schematicTraceOverlay={schematicTraceOverlay}
           onOpenSchematicSplit={onOpenSchematicSplit}
           stageWidth={stageSize.w}
