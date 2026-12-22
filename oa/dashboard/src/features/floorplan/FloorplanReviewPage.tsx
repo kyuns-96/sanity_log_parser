@@ -249,6 +249,8 @@ export default function FloorplanReviewPage() {
   const viewTransitionRafsRef = useRef<number[]>([])
   const loadedFpIdRef = useRef('')
   const autoUploadIdRef = useRef('')
+  const workspaceReqSeqRef = useRef(0)
+  const viewerPresetsReqSeqRef = useRef(0)
   const pendingCellPackDefaultRef = useRef<{ itemId: string; viewId: string; itemTitle: string } | null>(null)
   const promotedPrimaryFpIdRef = useRef('')
   const pendingPrimaryViewRef = useRef<{ fpId: string; view: PaneInitialViewConfig } | null>(null)
@@ -327,9 +329,11 @@ export default function FloorplanReviewPage() {
 
   const loadWorkspace = useCallback(async (signal?: AbortSignal) => {
     if (!areaProjectId) {
+      workspaceReqSeqRef.current += 1
       setWorkspace(null); setDetail(null); setLoading(false)
       return
     }
+    const reqSeq = ++workspaceReqSeqRef.current
     setLoading(true); setError('')
     try {
       const targetProj = areaProjectId
@@ -378,9 +382,11 @@ export default function FloorplanReviewPage() {
         setDetail(null)
       }
     } catch (err) {
-      if (!signal?.aborted) setError(err instanceof Error ? err.message : 'Floorplan 현황을 불러오지 못했습니다.')
+      if (!signal?.aborted && workspaceReqSeqRef.current === reqSeq) {
+        setError(err instanceof Error ? err.message : 'Floorplan 현황을 불러오지 못했습니다.')
+      }
     } finally {
-      if (!signal?.aborted) setLoading(false)
+      if (workspaceReqSeqRef.current === reqSeq) setLoading(false)
     }
   }, [areaProjectId, auth.request, project?.id, selectedBlockId])
 
@@ -391,19 +397,20 @@ export default function FloorplanReviewPage() {
   }, [loadWorkspace])
 
   const loadViewerPresets = useCallback(async (signal?: AbortSignal) => {
+    const reqSeq = ++viewerPresetsReqSeqRef.current
     setViewerPresetsLoading(true)
     try {
       const res = await floorplanRequest<ViewerPresetsResponse>(
         auth.request, '/viewer-presets', undefined, signal,
       )
-      if (signal?.aborted) return
+      if (signal?.aborted || viewerPresetsReqSeqRef.current !== reqSeq) return
       setPersonalViewerPresets(res.personal || [])
       setSharedViewerPresets(res.shared || [])
       setCanManageSharedViewerPresets(Boolean(res.can_manage_shared))
     } catch {
       // Non-fatal background fetch; user sees feedback if they explicitly save/refresh
     } finally {
-      if (!signal?.aborted) setViewerPresetsLoading(false)
+      if (viewerPresetsReqSeqRef.current === reqSeq) setViewerPresetsLoading(false)
     }
   }, [auth.request])
 
@@ -486,7 +493,7 @@ export default function FloorplanReviewPage() {
         setSelectedUploadId(d.metrics.upload_id)
       }
     } finally {
-      if (!signal?.aborted && detailReqSeqRef.current === reqSeq) {
+      if (detailReqSeqRef.current === reqSeq) {
         setDetailLoading(false)
       }
     }
@@ -502,6 +509,7 @@ export default function FloorplanReviewPage() {
     }
     if (loadedFpIdRef.current === selectedFpId && selectedUploadId && autoUploadIdRef.current === selectedUploadId) {
       autoUploadIdRef.current = ''
+      setDetailLoading(false)
       return
     }
     const ctrl = new AbortController()

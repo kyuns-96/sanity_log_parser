@@ -42,6 +42,8 @@ export type SchematicNode = {
   const_val?: number | null
   clocks: string[]
   sdc_badges: SdcBadge[]
+  total_pin_count?: number
+  hidden_pin_count?: number
   pins: SchematicPin[]
   can_expand_fanin: boolean
   can_expand_fanout: boolean

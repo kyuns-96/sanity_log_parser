@@ -668,6 +668,7 @@ export function SecondarySplitPane({
   const lastApplyNonceRef = useRef<number>(initialSource.applyNonce ?? 0)
   const autoUploadIdRef = useRef('')
   const loadedFpIdRef = useRef('')
+  const wsReqSeqRef = useRef(0)
   const detailReqSeqRef = useRef(0)
 
   const [workspace, setWorkspace] = useState<FloorplanWorkspaceData | null>(null)
@@ -756,15 +757,28 @@ export function SecondarySplitPane({
     } : prev)
   }, [onSaveBlockTargetLvt, paneProjectKey, selectedBlockId])
 
+  const isLinkedToPrimarySchematicMode = Boolean(
+    paneMode === 'schematic'
+    && primarySchematicLink
+    && primarySchematicLink.fpId
+    && selectedFpId === primarySchematicLink.fpId,
+  )
+
   // Load workspace for this pane's (projectId, selectedBlockId)
   useEffect(() => {
-    if (paneMode === 'top_bus') return
+    if (paneMode === 'top_bus') {
+      wsReqSeqRef.current += 1
+      setWsLoading(false)
+      return
+    }
     if (!areaProjectId) {
+      wsReqSeqRef.current += 1
       setWorkspace(null)
       setDetail(null)
       setWsLoading(false)
       return
     }
+    const reqSeq = ++wsReqSeqRef.current
     const ctrl = new AbortController()
     setWsLoading(true)
     setError('')
@@ -777,7 +791,7 @@ export function SecondarySplitPane({
       ctrl.signal,
     )
       .then(ws => {
-        if (ctrl.signal.aborted) return
+        if (ctrl.signal.aborted || wsReqSeqRef.current !== reqSeq) return
         setWorkspace(ws)
         if (ws.versions.length > 0) {
           setSelectedFpId(prev => {
@@ -819,19 +833,26 @@ export function SecondarySplitPane({
         }
       })
       .catch(err => {
-        if (!ctrl.signal.aborted) {
+        if (!ctrl.signal.aborted && wsReqSeqRef.current === reqSeq) {
           setError(err instanceof Error ? err.message : 'Floorplan 현황을 불러오지 못했습니다.')
         }
       })
       .finally(() => {
-        if (!ctrl.signal.aborted) setWsLoading(false)
+        if (wsReqSeqRef.current === reqSeq) setWsLoading(false)
       })
-    return () => ctrl.abort()
+    return () => {
+      ctrl.abort()
+      if (wsReqSeqRef.current === reqSeq) setWsLoading(false)
+    }
   }, [areaProjectId, authRequest, paneMode, project?.id, selectedBlockId])
 
-  // Load version detail for selectedFpId
+  // Load version detail for selectedFpId (skipped for top_bus and primary-linked schematic panes)
   useEffect(() => {
-    if (paneMode === 'top_bus') return
+    if (paneMode === 'top_bus' || isLinkedToPrimarySchematicMode) {
+      detailReqSeqRef.current += 1
+      setDetailLoading(false)
+      return
+    }
     if (!selectedFpId) {
       detailReqSeqRef.current += 1
       loadedFpIdRef.current = ''
@@ -862,7 +883,7 @@ export function SecondarySplitPane({
         const sameFp = loadedFpIdRef.current === selectedFpId
         loadedFpIdRef.current = selectedFpId
         setDetail(d)
-        if (d.scene) {
+        if (d.scene && paneMode !== 'schematic') {
           if (d.cell_pack) setCellPackLoading(true)
           if (d.cts_pack) setCtsPackLoading(true)
         }
@@ -887,16 +908,22 @@ export function SecondarySplitPane({
         }
       })
       .finally(() => {
-        if (!ctrl.signal.aborted && detailReqSeqRef.current === reqSeq) {
+        if (detailReqSeqRef.current === reqSeq) {
           setDetailLoading(false)
         }
       })
-    return () => ctrl.abort()
-  }, [authRequest, paneMode, project?.process, selectedFpId, selectedUploadId])
+    return () => {
+      ctrl.abort()
+      if (detailReqSeqRef.current === reqSeq) setDetailLoading(false)
+    }
+  }, [authRequest, isLinkedToPrimarySchematicMode, paneMode, project?.process, selectedFpId, selectedUploadId])
+
+  // Schematic / TOP Bus panes do not render a FloorplanCanvas — never download duplicate heavy packs (DAFPCELL/NAME/PIN/CTS/SCAN/RTG)
+  const detailForPackLoaders = paneMode === 'schematic' || paneMode === 'top_bus' ? null : detail
 
   useCoreFloorplanPackLoaders({
     request: authRequest,
-    detail,
+    detail: detailForPackLoaders,
     cellPackStore,
     setCellPackLoading,
     setCellPackStore,
@@ -1526,7 +1553,7 @@ export function SecondarySplitPane({
           hasNetRoutePack={hasPaneNetRoutePack}
           initialTarget={initialSource.initialSchematicTarget || ''}
           initialDirection={initialSource.initialSchematicDirection || 'both'}
-          initialDepth={initialSource.initialSchematicDepth || 1}
+          initialDepth={initialSource.initialSchematicDepth ?? 0}
           linkedFloorplan={isLinkedToPrimarySchematic ? primarySchematicLink : null}
           linkedLayoutLabel={isLinkedToPrimarySchematic && primarySchematicLink ? `창 ${primarySchematicLink.paneNumber} 도면 연동` : undefined}
           onSwitchToLayout={() => setPaneMode('layout')}

@@ -45,7 +45,7 @@ from common.design_steps import (
     scoped_view_name,
     strip_step_view_prefix,
 )
-from common.circuit import extract_cone, list_net_endpoints, query_netlist_flylines
+from common.circuit import extract_cone, list_instance_pins, list_net_endpoints, query_netlist_flylines
 from common.circuit.storage_keys import NETLIST_INDEX_VIEW
 from oa.circuit.service import load_circuit_bundle, search_circuit
 from common.floorplan import (
@@ -2531,9 +2531,10 @@ class QueryConnectivityConeInput(BaseModel):
     target: str | None = Field(default=None, max_length=500)
     targets: list[str] = Field(default_factory=list, max_length=64)
     direction: Literal["auto", "fanin", "fanout", "both"] = "both"
-    fanin_depth: int | None = Field(default=1, ge=0, le=24)
-    fanout_depth: int | None = Field(default=1, ge=0, le=12)
+    fanin_depth: int | None = Field(default=0, ge=0, le=24)
+    fanout_depth: int | None = Field(default=0, ge=0, le=12)
     max_nodes: int = Field(default=120, ge=12, le=220)
+    max_pins_per_node: int = Field(default=24, ge=4, le=128)
     collapse_buffers: bool = True
     stop_at_seq: bool = True
     pull_control_hops: int = Field(default=0, ge=0, le=4)
@@ -3214,6 +3215,7 @@ def query_version_connectivity_cone(
         scene=scene_fallback,
         add_node_ids=body.add_node_ids,
         exclude_node_ids=body.exclude_node_ids,
+        max_pins_per_node=body.max_pins_per_node,
     )
 
 
@@ -3247,6 +3249,28 @@ def query_version_connectivity_net_endpoints(
         scene=scene_fallback,
         query=query,
         sort_by=sort_by,
+        limit=limit,
+    )
+
+
+def query_version_connectivity_inst_pins(
+    service: Any,
+    fp_version_id: UUID,
+    *,
+    inst_name: str,
+    query: str = "",
+    direction: Literal["all", "INPUT", "OUTPUT", "INOUT"] = "all",
+    offset: int = 0,
+    limit: int = 60,
+) -> dict[str, Any]:
+    """Fast paginated pin lookup for high-pin-count Macros/SRAMs over unified `DAFPNETL`."""
+    bundle, _ = _load_floorplan_circuit_bundle(service, fp_version_id, need_scene_fallback=False)
+    return list_instance_pins(
+        bundle.netlist_graph,
+        inst_name,
+        query=query,
+        direction=direction,
+        offset=offset,
         limit=limit,
     )
 

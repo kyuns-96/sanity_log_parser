@@ -1,6 +1,6 @@
 """Circuit Netlist + SDC Compression Pack & GCA Schematic Cone Analysis Engine."""
 from .cell_meta import CellMeta, CellMetaLibrary, GateEvalResult, PinMeta, evaluate_gate_constants, infer_logic_kind_from_master, infer_pin_meta
-from .cone_engine import build_ai_cone_context, extract_cone, find_common_root_cause, list_net_endpoints
+from .cone_engine import build_ai_cone_context, extract_cone, find_common_root_cause, list_instance_pins, list_net_endpoints
 from .def_netlist_extractor import build_def_netlist_pack, extract_def_elaborated_netlist
 from .flyline_query import query_netlist_flylines
 from .netlist_pack import (
@@ -93,6 +93,7 @@ __all__ = [
     "find_common_root_cause",
     "infer_logic_kind_from_master",
     "infer_pin_meta",
+    "list_instance_pins",
     "list_net_endpoints",
     "pack_netlist_frame",
     "pack_sdc_frame",

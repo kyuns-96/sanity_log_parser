@@ -732,7 +732,7 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
             out["direction"] = raw["direction"]
         dep = _coerce_num(raw.get("depth"))
         if dep is not None and _is_finite_num(dep):
-            out["depth"] = max(1, min(12, int(round(dep))))
+            out["depth"] = max(0, min(12, int(round(dep))))
         cb = _coerce_bool(raw.get("collapseBuffers") if raw.get("collapseBuffers") is not None else raw.get("collapse_buffers"))
         if cb is not None:
             out["collapseBuffers"] = cb

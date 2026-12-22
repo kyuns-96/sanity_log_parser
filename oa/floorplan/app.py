@@ -65,6 +65,7 @@ from .service import (
     preview_confluence_publish,
     query_version_connectivity_cone,
     query_version_connectivity_flylines,
+    query_version_connectivity_inst_pins,
     query_version_connectivity_net_endpoints,
     query_version_net_route_info,
     query_version_net_routes,
@@ -361,6 +362,29 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
                 net_name=net_name,
                 query=q,
                 sort_by=sort_by,
+                limit=limit,
+            )
+        )
+
+    @router.get("/versions/{fp_version_id}/connectivity/inst-pins")
+    def query_connectivity_inst_pins_route(
+        fp_version_id: UUID,
+        inst_name: str = Query(min_length=1, max_length=500),
+        q: str = Query(default="", max_length=200),
+        direction: Literal["all", "INPUT", "OUTPUT", "INOUT"] = Query(default="all"),
+        offset: int = Query(default=0, ge=0, le=500_000),
+        limit: int = Query(default=60, ge=1, le=200),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(
+            query_version_connectivity_inst_pins(
+                svc,
+                fp_version_id,
+                inst_name=inst_name,
+                query=q,
+                direction=direction,
+                offset=offset,
                 limit=limit,
             )
         )

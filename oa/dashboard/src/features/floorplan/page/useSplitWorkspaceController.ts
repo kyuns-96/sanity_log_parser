@@ -332,11 +332,11 @@ export function useSplitWorkspaceController({
     for (const [pid, ctrl] of secondaryControllersRef.current.entries()) {
       if (ctrl.getViewMode() === 'schematic' && ctrl.getSource().fpId === baseDb.fpId) {
         setFocusedPaneId(pid)
-        if (fallbackTarget || opts?.direction || opts?.depth) {
+        if (fallbackTarget || opts?.direction || opts?.depth !== undefined) {
           void ctrl.getSchematicHandle()?.applyCommand({
             ...(fallbackTarget ? { target: fallbackTarget } : {}),
             ...(opts?.direction ? { direction: opts.direction } : {}),
-            ...(opts?.depth ? { depth: opts.depth } : {}),
+            ...(opts?.depth !== undefined ? { depth: opts.depth } : {}),
           })
         }
         return
@@ -359,7 +359,7 @@ export function useSplitWorkspaceController({
         initialViewMode: 'schematic',
         initialSchematicTarget: fallbackTarget || undefined,
         initialSchematicDirection: opts?.direction || 'both',
-        initialSchematicDepth: opts?.depth || 1,
+        initialSchematicDepth: opts?.depth ?? 0,
       },
     }))
     setSplitRoot(prev => splitLeaf(prev, sourcePaneId, newPaneId, axis))
@@ -771,10 +771,10 @@ export function useSplitWorkspaceController({
           setHighlightedCell(entry)
         }
       },
-      onSelectNetInFloorplan: (netName, _edge, cone, { autoZoom }) => {
+      onSelectNetInFloorplan: (netName, _edge, cone, { autoZoom, loadRoutes }) => {
         schematicSyncOriginRef.current = { name: netName, ts: Date.now() }
         const h = canvasHandleRef.current
-        if (detail?.net_route_pack && h) {
+        if (loadRoutes && detail?.net_route_pack && h) {
           h.searchNetRoutes(netName, 'exact', true)
           return
         }

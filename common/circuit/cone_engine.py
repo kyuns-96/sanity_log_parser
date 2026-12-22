@@ -81,6 +81,12 @@ def _trace_backward_nodes(
         net_id, depth, is_ctrl = q.popleft()
         if depth > max_depth:
             continue
+        drv_cnt = graph.net_driver_count(net_id)
+        if drv_cnt == 0:
+            continue
+        if drv_cnt > 2048:
+            state.truncated = True
+            continue
         drivers = graph.net_drivers(net_id)
         for drv in drivers:
             if len(state.inst_ids) + len(state.port_ids) >= max_nodes:
@@ -140,13 +146,21 @@ def _trace_forward_nodes(
         q.append((nid, 0))
         seen_nets.add(nid)
 
+    multi_seed = len(start_nets) > 1
     while q:
         net_id, depth = q.popleft()
         if depth > max_depth:
             continue
+        max_branch = max_branch_root if depth == 0 else max_branch_deep
+        load_cnt = graph.net_load_count(net_id)
+        if load_cnt == 0:
+            continue
+        # Guard O(1) before FFI materialization: avoid unpacking 50k-load global clock/reset/tie nets
+        if load_cnt > 4096 and (depth > 0 or multi_seed or load_cnt > 32768):
+            state.truncated = True
+            continue
         loads = graph.net_loads(net_id)
         # Guard against high-fanout nets blowing up the schematic
-        max_branch = max_branch_root if depth == 0 else max_branch_deep
         if len(loads) > max_branch:
             state.truncated = True
         for ld in loads[:max_branch]:
@@ -305,11 +319,13 @@ def extract_cone(
     scene: dict[str, Any] | None = None,
     add_node_ids: list[str] | None = None,
     exclude_node_ids: list[str] | None = None,
+    max_pins_per_node: int | None = None,
 ) -> dict[str, Any]:
     """Slice an interactive GCA/Floorplan schematic cone with SDC overlay, constant propagation, and buffer collapsing."""
     max_nodes = max(12, min(220, int(max_nodes)))
     mb_root = max(1, min(64, int(max_branch))) if max_branch is not None else 12
     mb_deep = max(1, min(mb_root, mb_root // 2 if max_branch is not None else 6))
+    pin_cap = max(4, min(128, int(max_pins_per_node))) if max_pins_per_node is not None else None
 
     # 1. Resolve primary target and optional group root cause
     resolved_primary: ResolvedTarget | None = None
@@ -371,9 +387,13 @@ def extract_cone(
     def seed_nets_for_target(rt: ResolvedTarget, for_dir: str) -> tuple[list[int], list[int]]:
         in_nets: list[int] = []
         out_nets: list[int] = []
+        want_in = for_dir in ("fanin", "both") and f_in > 0
+        want_out = for_dir in ("fanout", "both") and f_out > 0
         if rt.kind == "port":
             state.port_ids.add(rt.node_id)
             state.focus_keys.add(_node_key_port(rt.node_id))
+            if not want_in and not want_out:
+                return in_nets, out_nets
             nid = int(graph.port_nets[rt.node_id])
             pdir = CODE_TO_PIN_DIR.get(int(graph.port_dirs[rt.node_id]), "UNKNOWN")
             if pdir in ("OUTPUT", "INOUT"):
@@ -387,23 +407,33 @@ def extract_cone(
             state.inst_ids.add(rt.node_id)
             state.focus_keys.add(_node_key_inst(rt.node_id))
             state.focus_pin = rt.pin_name
-            for ep in graph.inst_pins(rt.node_id):
+            if not want_in and not want_out:
+                return in_nets, out_nets
+            all_p = graph.inst_pins(rt.node_id)
+            is_huge = pin_cap is not None and len(all_p) > pin_cap
+            for ep in all_p:
                 if ep.pin_name == rt.pin_name:
                     if ep.direction == "OUTPUT":
                         out_nets.append(ep.net_id)
-                        # Also trace backward from this instance's inputs so we see why the output behaves so
-                        for iep in graph.inst_pins(rt.node_id):
-                            if iep.direction in ("INPUT", "INOUT"):
-                                in_nets.append(iep.net_id)
+                        if not is_huge:
+                            # Also trace backward from this instance's inputs so we see why the output behaves so
+                            for iep in all_p:
+                                if iep.direction in ("INPUT", "INOUT"):
+                                    in_nets.append(iep.net_id)
                     else:
                         in_nets.append(ep.net_id)
-                        for oep in graph.inst_pins(rt.node_id):
-                            if oep.direction in ("OUTPUT", "INOUT"):
-                                out_nets.append(oep.net_id)
+                        if not is_huge:
+                            for oep in all_p:
+                                if oep.direction in ("OUTPUT", "INOUT"):
+                                    out_nets.append(oep.net_id)
                     break
         elif rt.kind == "instance":
             state.inst_ids.add(rt.node_id)
             state.focus_keys.add(_node_key_inst(rt.node_id))
+            if pin_filter:
+                state.focus_pin = pin_filter
+            if not want_in and not want_out:
+                return in_nets, out_nets
             pins = graph.inst_pins(rt.node_id)
             if pin_filter:
                 matched = [p for p in pins if p.pin_name == pin_filter]
@@ -422,30 +452,42 @@ def extract_cone(
                     if p.direction == "OUTPUT":
                         out_nets.append(p.net_id)
             else:
+                cap_seed = mb_root if (pin_cap is not None and len(pins) > pin_cap) else None
                 for p in pins:
                     if p.direction in ("INPUT", "INOUT"):
-                        in_nets.append(p.net_id)
+                        if cap_seed is not None and len(in_nets) >= cap_seed:
+                            state.truncated = True
+                        else:
+                            in_nets.append(p.net_id)
                     if p.direction in ("OUTPUT", "INOUT"):
-                        out_nets.append(p.net_id)
+                        if cap_seed is not None and len(out_nets) >= cap_seed:
+                            state.truncated = True
+                        else:
+                            out_nets.append(p.net_id)
+                    if cap_seed is not None and len(in_nets) >= cap_seed and len(out_nets) >= cap_seed:
+                        break
         return in_nets, out_nets
 
     if resolved_primary is not None:
         in_nets, out_nets = seed_nets_for_target(resolved_primary, eff_dir)
-        if eff_dir in ("fanin", "both") and in_nets and f_in > 0:
+        # When starting directly on a net even at 0-hop, include its immediate driver & bounded loads so the net is visible
+        eff_f_in = 1 if (resolved_primary.kind == "net" and f_in == 0 and eff_dir in ("fanin", "both")) else f_in
+        eff_f_out = 1 if (resolved_primary.kind == "net" and f_out == 0 and eff_dir in ("fanout", "both")) else f_out
+        if eff_dir in ("fanin", "both") and in_nets and eff_f_in > 0:
             _trace_backward_nodes(
                 graph,
                 in_nets,
-                max_depth=f_in - 1 if pull_control_hops == 0 else f_in,
+                max_depth=eff_f_in - 1 if pull_control_hops == 0 else eff_f_in,
                 max_nodes=max_nodes,
                 state=state,
                 stop_at_seq=stop_at_seq,
                 pull_control_hops=pull_control_hops,
             )
-        if eff_dir in ("fanout", "both") and out_nets and f_out > 0:
+        if eff_dir in ("fanout", "both") and out_nets and eff_f_out > 0:
             _trace_forward_nodes(
                 graph,
                 out_nets,
-                max_depth=f_out - 1 if pull_control_hops == 0 else f_out,
+                max_depth=eff_f_out - 1 if pull_control_hops == 0 else eff_f_out,
                 max_nodes=max_nodes,
                 state=state,
                 stop_at_seq=stop_at_seq,
@@ -471,13 +513,25 @@ def extract_cone(
                 state.inst_ids.add(nid)
                 if not state.focus_keys:
                     state.focus_keys.add(expand_node_id)
-                for ep in graph.inst_pins(nid):
+                if pin_filter:
+                    state.focus_pin = pin_filter
+                exp_all = graph.inst_pins(nid)
+                cap_exp = mb_root if (not pin_filter and pin_cap is not None and len(exp_all) > pin_cap) else None
+                for ep in exp_all:
                     if pin_filter and ep.pin_name != pin_filter:
                         continue
                     if ep.direction in ("INPUT", "INOUT"):
-                        exp_in.append(ep.net_id)
+                        if cap_exp is not None and len(exp_in) >= cap_exp:
+                            state.truncated = True
+                        else:
+                            exp_in.append(ep.net_id)
                     if ep.direction in ("OUTPUT", "INOUT"):
-                        exp_out.append(ep.net_id)
+                        if cap_exp is not None and len(exp_out) >= cap_exp:
+                            state.truncated = True
+                        else:
+                            exp_out.append(ep.net_id)
+                    if cap_exp is not None and len(exp_in) >= cap_exp and len(exp_out) >= cap_exp:
+                        break
             exp_max_d = max(0, int(expand_depth) - 1) if expand_depth is not None else 3
             if expand_direction in ("fanin", "both") and exp_in:
                 _trace_backward_nodes(
@@ -528,16 +582,185 @@ def extract_cone(
         else:
             state.inst_ids.discard(nid)
 
-    # 3. Constant Propagation & Blocking Analysis inside the cone
+    # 2b. Pre-index included node pins ONCE and compute shared nets + included driver/load counts in O(included_pins)
+    # Eliminates O(pins * fanout) FFI scans on high-pin macros (10,000+ pins) and SRAMs (hundreds of pins).
+    total_included_nodes = len(state.inst_ids) + len(state.port_ids)
+    inst_total_pin_count: dict[int, int] = {}
+    inst_has_any_in: dict[int, bool] = {}
+    inst_has_any_out: dict[int, bool] = {}
+    visible_pins_by_inst: dict[int, list[PinEndpoint]] = {}
+    included_net_drv_cnt: Counter[int] = Counter()
+    included_net_ld_cnt: Counter[int] = Counter()
+    included_net_drvs: dict[int, list[PinEndpoint]] = {}
+    included_net_lds: dict[int, list[PinEndpoint]] = {}
+    shared_nets: set[int] = set()
+    net_first_owner: dict[int, str] = {}
+
+    rs_backend = getattr(graph, "_rs", None)
+    sorted_port_ids = sorted(state.port_ids)
+    sorted_inst_ids = sorted(state.inst_ids)
+
+    def _register_net_touch(nid: int, owner: str) -> None:
+        prev_owner = net_first_owner.get(nid)
+        if prev_owner is None:
+            net_first_owner[nid] = owner
+        elif prev_owner != owner:
+            shared_nets.add(nid)
+
+    for pid in sorted_port_ids:
+        nid = int(graph.port_nets[pid])
+        pdir = CODE_TO_PIN_DIR.get(int(graph.port_dirs[pid]), "UNKNOWN")
+        pkey = _node_key_port(pid)
+        _register_net_touch(nid, pkey)
+        pep = PinEndpoint(
+            is_port=True,
+            node_id=pid,
+            pin_name=graph.port_names[pid],
+            direction="OUTPUT" if pdir == "INPUT" else ("INPUT" if pdir == "OUTPUT" else "INOUT"),
+            role="DATA_OUT" if pdir == "INPUT" else ("DATA_IN" if pdir == "OUTPUT" else "INOUT"),
+            net_id=nid,
+        )
+        if pdir in ("INPUT", "INOUT"):
+            included_net_drv_cnt[nid] += 1
+            included_net_drvs.setdefault(nid, []).append(pep)
+        if pdir in ("OUTPUT", "INOUT"):
+            included_net_ld_cnt[nid] += 1
+            included_net_lds.setdefault(nid, []).append(pep)
+
+    # First collect compact/raw pins per instance. For single-node 0-hop huge macros, avoid building 10,000 PinEndpoints.
+    raw_inst_pins_map: dict[int, list[Any]] = {}
+    for iid in sorted_inst_ids:
+        if rs_backend is not None:
+            raw_rows = rs_backend.inst_pins_raw(iid)
+            n_p = len(raw_rows)
+            inst_total_pin_count[iid] = n_p
+            if total_included_nodes >= 2 or pin_cap is None or n_p <= pin_cap:
+                raw_inst_pins_map[iid] = raw_rows
+                nkey = _node_key_inst(iid)
+                any_in = False
+                any_out = False
+                for _pn, pd, _pr, nid in raw_rows:
+                    if pd == "INPUT":
+                        any_in = True
+                        included_net_ld_cnt[nid] += 1
+                    elif pd == "OUTPUT":
+                        any_out = True
+                        included_net_drv_cnt[nid] += 1
+                    else:
+                        any_in = True
+                        any_out = True
+                        included_net_ld_cnt[nid] += 1
+                        included_net_drv_cnt[nid] += 1
+                    _register_net_touch(nid, nkey)
+                inst_has_any_in[iid] = any_in
+                inst_has_any_out[iid] = any_out
+            else:
+                # Single huge macro at 0-hop: inspect only focus/filter pin + quick in/out existence check
+                raw_inst_pins_map[iid] = raw_rows
+                any_in = False
+                any_out = False
+                for _pn, pd, _pr, _nid in raw_rows:
+                    if pd == "INPUT":
+                        any_in = True
+                    elif pd == "OUTPUT":
+                        any_out = True
+                    else:
+                        any_in = True
+                        any_out = True
+                    if any_in and any_out:
+                        break
+                inst_has_any_in[iid] = any_in
+                inst_has_any_out[iid] = any_out
+        else:
+            eps = graph.inst_pins(iid)
+            n_p = len(eps)
+            inst_total_pin_count[iid] = n_p
+            raw_inst_pins_map[iid] = eps
+            nkey = _node_key_inst(iid)
+            any_in = False
+            any_out = False
+            if total_included_nodes >= 2 or pin_cap is None or n_p <= pin_cap:
+                for ep in eps:
+                    if ep.direction == "INPUT":
+                        any_in = True
+                        included_net_ld_cnt[ep.net_id] += 1
+                    elif ep.direction == "OUTPUT":
+                        any_out = True
+                        included_net_drv_cnt[ep.net_id] += 1
+                    else:
+                        any_in = True
+                        any_out = True
+                        included_net_ld_cnt[ep.net_id] += 1
+                        included_net_drv_cnt[ep.net_id] += 1
+                    _register_net_touch(ep.net_id, nkey)
+            else:
+                for ep in eps:
+                    if ep.direction == "INPUT":
+                        any_in = True
+                    elif ep.direction == "OUTPUT":
+                        any_out = True
+                    else:
+                        any_in = True
+                        any_out = True
+                    if any_in and any_out:
+                        break
+            inst_has_any_in[iid] = any_in
+            inst_has_any_out[iid] = any_out
+
+    # Only nets with BOTH an included driver and an included load across >=2 distinct nodes can form schematic edges
+    shared_nets = {
+        nid for nid in shared_nets
+        if included_net_drv_cnt.get(nid, 0) > 0 and included_net_ld_cnt.get(nid, 0) > 0
+    }
+
+    # Window visible pins per instance and collect endpoint lists ONLY for active edge nets
+    max_connected_cap = max(pin_cap or 96, 96)
+    for iid in sorted_inst_ids:
+        nkey = _node_key_inst(iid)
+        n_p = inst_total_pin_count[iid]
+        is_huge = pin_cap is not None and n_p > pin_cap
+        want_pin_names: set[str] = set()
+        if nkey in state.focus_keys and state.focus_pin:
+            want_pin_names.add(state.focus_pin)
+        if pin_filter:
+            want_pin_names.add(pin_filter)
+
+        vis: list[PinEndpoint] = []
+        raw_src = raw_inst_pins_map[iid]
+        if rs_backend is not None:
+            for pn, pd, pr, nid in raw_src:
+                is_shared = nid in shared_nets
+                if is_shared or not is_huge or (want_pin_names and pn in want_pin_names):
+                    ep = PinEndpoint(is_port=False, node_id=iid, pin_name=pn, direction=pd, role=pr, net_id=nid)
+                    if is_shared:
+                        if pd in ("OUTPUT", "INOUT"):
+                            included_net_drvs.setdefault(nid, []).append(ep)
+                        if pd in ("INPUT", "INOUT"):
+                            included_net_lds.setdefault(nid, []).append(ep)
+                    if not is_huge or len(vis) < max_connected_cap or pn in want_pin_names:
+                        vis.append(ep)
+        else:
+            for ep in raw_src:
+                is_shared = ep.net_id in shared_nets
+                if is_shared or not is_huge or (want_pin_names and ep.pin_name in want_pin_names):
+                    if is_shared:
+                        if ep.direction in ("OUTPUT", "INOUT"):
+                            included_net_drvs.setdefault(ep.net_id, []).append(ep)
+                        if ep.direction in ("INPUT", "INOUT"):
+                            included_net_lds.setdefault(ep.net_id, []).append(ep)
+                    if not is_huge or len(vis) < max_connected_cap or ep.pin_name in want_pin_names:
+                        vis.append(ep)
+        visible_pins_by_inst[iid] = vis
+
+    # 3. Constant Propagation & Blocking Analysis strictly on visible pins & shared nets
     net_const: dict[int, int] = {}
     net_const_source: dict[int, str] = {}
 
-    # Seed from netlist tie constants
-    relevant_nets: set[int] = set()
-    for pid in state.port_ids:
+    relevant_nets: set[int] = set(shared_nets)
+    for pid in sorted_port_ids:
         relevant_nets.add(int(graph.port_nets[pid]))
-    for iid in state.inst_ids:
-        for ep in graph.inst_pins(iid):
+    for iid in sorted_inst_ids:
+        for ep in visible_pins_by_inst[iid]:
             relevant_nets.add(ep.net_id)
 
     for nid in relevant_nets:
@@ -546,19 +769,22 @@ def extract_cone(
             net_const[nid] = cval
             net_const_source[nid] = "netlist_tie"
 
-    # Seed from SDC `set_case_analysis` on ports, instance pins, or nets
+    # Seed from SDC `set_case_analysis` on ports and visible instance pins
     pin_case_override: dict[tuple[int, str], tuple[int, str]] = {}
     if sdc is not None:
-        for pid in state.port_ids:
+        for pid in sorted_port_ids:
             pname = graph.port_names[pid]
             val, ca = sdc.case_value_for(pname)
             if val is not None and ca is not None:
                 nid = int(graph.port_nets[pid])
                 net_const[nid] = val
                 net_const_source[nid] = f"SDC set_case_analysis {ca.value} ({ca.source_file}:{ca.line_no})"
-        for iid in state.inst_ids:
+        for iid in sorted_inst_ids:
+            vis_eps = visible_pins_by_inst[iid]
+            if not vis_eps:
+                continue
             iname = graph.inst_names[iid]
-            for ep in graph.inst_pins(iid):
+            for ep in vis_eps:
                 full_pin = f"{iname}/{ep.pin_name}"
                 val, ca = sdc.case_value_for(full_pin)
                 if val is not None and ca is not None:
@@ -568,16 +794,19 @@ def extract_cone(
                         net_const[ep.net_id] = val
                         net_const_source[ep.net_id] = src
 
-    # Iterative combinational constant propagation
+    # Iterative combinational constant propagation (skip huge opaque macros with hidden pins)
     blocked_inst_pins: dict[tuple[int, str], tuple[str, str]] = {}  # (iid, pin) -> (reason, const_source)
     for _ in range(12):
         changed = False
-        for iid in state.inst_ids:
+        for iid in sorted_inst_ids:
+            vis_eps = visible_pins_by_inst[iid]
+            if not vis_eps or (pin_cap is not None and inst_total_pin_count[iid] > pin_cap):
+                continue
             kind = graph.inst_logic_kind(iid)
             in_vals: dict[str, tuple[int | None, str]] = {}
             in_sources: list[str] = []
             out_nets_local: list[int] = []
-            for ep in graph.inst_pins(iid):
+            for ep in vis_eps:
                 if ep.direction == "OUTPUT":
                     out_nets_local.append(ep.net_id)
                 else:
@@ -605,7 +834,7 @@ def extract_cone(
     # Apply SDC `set_disable_timing`
     disabled_inst_arcs: dict[int, list[tuple[str, str, str]]] = {}
     if sdc is not None:
-        for iid in state.inst_ids:
+        for iid in sorted_inst_ids:
             iname = graph.inst_names[iid]
             dts = sdc.disable_timings_on(iname)
             if dts:
@@ -617,16 +846,19 @@ def extract_cone(
     # 4. Forward Clock Propagation along non-blocked paths
     net_clocks: dict[int, set[str]] = {nid: set() for nid in relevant_nets}
     if sdc is not None:
-        for pid in state.port_ids:
+        for pid in sorted_port_ids:
             pname = graph.port_names[pid]
             nid = int(graph.port_nets[pid])
             for c in sdc.clocks_defined_on(pname):
                 net_clocks[nid].add(c.name)
             for gc in sdc.generated_clocks_defined_on(pname):
                 net_clocks[nid].add(gc.name)
-        for iid in state.inst_ids:
+        for iid in sorted_inst_ids:
+            vis_eps = visible_pins_by_inst[iid]
+            if not vis_eps:
+                continue
             iname = graph.inst_names[iid]
-            for ep in graph.inst_pins(iid):
+            for ep in vis_eps:
                 full_pin = f"{iname}/{ep.pin_name}"
                 for c in sdc.clocks_defined_on(full_pin):
                     net_clocks[ep.net_id].add(c.name)
@@ -635,13 +867,16 @@ def extract_cone(
 
     for _ in range(16):
         changed = False
-        for iid in state.inst_ids:
+        for iid in sorted_inst_ids:
             kind = graph.inst_logic_kind(iid)
             if kind in ("FF", "LATCH", "MACRO", "TIE_HI", "TIE_LO"):
                 continue
+            vis_eps = visible_pins_by_inst[iid]
+            if not vis_eps:
+                continue
             dt_arcs = disabled_inst_arcs.get(iid, [])
             incoming_clks: set[str] = set()
-            for ep in graph.inst_pins(iid):
+            for ep in vis_eps:
                 if ep.direction == "OUTPUT":
                     continue
                 if (iid, ep.pin_name) in blocked_inst_pins:
@@ -651,7 +886,7 @@ def extract_cone(
                 incoming_clks.update(net_clocks.get(ep.net_id, set()))
             if not incoming_clks:
                 continue
-            for ep in graph.inst_pins(iid):
+            for ep in vis_eps:
                 if ep.direction == "OUTPUT":
                     if any((not tp or tp == ep.pin_name) for _, tp, _ in dt_arcs):
                         continue
@@ -694,25 +929,17 @@ def extract_cone(
         return None, None
 
     nodes_by_id: dict[str, dict[str, Any]] = {}
-    included_ports = state.port_ids
-    included_insts = state.inst_ids
-    for pid in sorted(state.port_ids):
+    for pid in sorted_port_ids:
         pname = graph.port_names[pid]
         pdir = CODE_TO_PIN_DIR.get(int(graph.port_dirs[pid]), "UNKNOWN")
         nid = int(graph.port_nets[pid])
         nkey = _node_key_port(pid)
         badges = [b.__dict__ for b in (sdc.badges_for_object(pname, is_port=True) if sdc else [])]
         lkind = "PORT_IN" if pdir == "INPUT" else ("PORT_OUT" if pdir == "OUTPUT" else "PORT_INOUT")
-        unloaded_in = 0
-        unloaded_out = 0
-        if pdir in ("OUTPUT", "INOUT"):
-            for is_p, dn_id, _, _, _ in graph._net_drivers[nid]:
-                if (is_p and dn_id not in included_ports) or (not is_p and dn_id not in included_insts):
-                    unloaded_in += 1
-        if pdir in ("INPUT", "INOUT"):
-            for is_p, ln_id, _, _, _ in graph._net_loads[nid]:
-                if (is_p and ln_id not in included_ports) or (not is_p and ln_id not in included_insts):
-                    unloaded_out += 1
+        drv_cnt = graph.net_driver_count(nid)
+        fo_cnt = graph.net_load_count(nid)
+        unloaded_in = max(0, drv_cnt - included_net_drv_cnt.get(nid, 0)) if pdir in ("OUTPUT", "INOUT") else 0
+        unloaded_out = max(0, fo_cnt - included_net_ld_cnt.get(nid, 0)) if pdir in ("INPUT", "INOUT") else 0
         port_node: dict[str, Any] = {
             "id": nkey,
             "name": pname,
@@ -725,6 +952,8 @@ def extract_cone(
             "const_val": net_const.get(nid),
             "clocks": sorted(net_clocks.get(nid, set())),
             "sdc_badges": badges,
+            "total_pin_count": 1,
+            "hidden_pin_count": 0,
             "pins": [
                 {
                     "name": pname,
@@ -734,8 +963,8 @@ def extract_cone(
                     "const_val": net_const.get(nid),
                     "blocked_reason": None,
                     "sdc_badges": badges,
-                    "driver_count": graph.net_driver_count(nid),
-                    "fanout_count": graph.net_load_count(nid),
+                    "driver_count": drv_cnt,
+                    "fanout_count": fo_cnt,
                     "unloaded_fanin": unloaded_in,
                     "unloaded_fanout": unloaded_out,
                 }
@@ -749,7 +978,7 @@ def extract_cone(
             port_node["y_um"] = py
         nodes_by_id[nkey] = port_node
 
-    for iid in sorted(state.inst_ids):
+    for iid in sorted_inst_ids:
         iname = graph.inst_names[iid]
         nkey = _node_key_inst(iid)
         kind = graph.inst_logic_kind(iid)
@@ -760,10 +989,13 @@ def extract_cone(
             node_badges.extend(b.__dict__ for b in sdc.badges_for_object(iname, is_port=False))
         pin_views: list[dict[str, Any]] = []
         node_clks: set[str] = set()
-        has_unloaded_fanin = False
-        has_unloaded_fanout = False
+        vis_eps = visible_pins_by_inst[iid]
+        total_p = inst_total_pin_count[iid]
+        hidden_p = max(0, total_p - len(vis_eps))
+        has_unloaded_fanin = hidden_p > 0 and inst_has_any_in.get(iid, False)
+        has_unloaded_fanout = hidden_p > 0 and inst_has_any_out.get(iid, False)
 
-        for ep in graph.inst_pins(iid):
+        for ep in vis_eps:
             full_pin = f"{iname}/{ep.pin_name}"
             pbadges = [b.__dict__ for b in (sdc.badges_for_object(full_pin, is_port=False) if sdc else [])]
             pconst = pin_case_override[(iid, ep.pin_name)][0] if (iid, ep.pin_name) in pin_case_override else net_const.get(ep.net_id)
@@ -776,22 +1008,14 @@ def extract_cone(
                     ):
                         breason = dreason
                         break
-            pin_unloaded_in = 0
-            pin_unloaded_out = 0
             drv_cnt = graph.net_driver_count(ep.net_id)
             fo_cnt = graph.net_load_count(ep.net_id)
-            if ep.direction in ("INPUT", "INOUT"):
-                for is_p, dn_id, _, _, _ in graph._net_drivers[ep.net_id]:
-                    if (is_p and dn_id not in included_ports) or (not is_p and dn_id not in included_insts):
-                        pin_unloaded_in += 1
-                if pin_unloaded_in > 0:
-                    has_unloaded_fanin = True
-            if ep.direction in ("OUTPUT", "INOUT"):
-                for is_p, ln_id, _, _, _ in graph._net_loads[ep.net_id]:
-                    if (is_p and ln_id not in included_ports) or (not is_p and ln_id not in included_insts):
-                        pin_unloaded_out += 1
-                if pin_unloaded_out > 0:
-                    has_unloaded_fanout = True
+            pin_unloaded_in = max(0, drv_cnt - included_net_drv_cnt.get(ep.net_id, 0)) if ep.direction in ("INPUT", "INOUT") else 0
+            pin_unloaded_out = max(0, fo_cnt - included_net_ld_cnt.get(ep.net_id, 0)) if ep.direction in ("OUTPUT", "INOUT") else 0
+            if pin_unloaded_in > 0:
+                has_unloaded_fanin = True
+            if pin_unloaded_out > 0:
+                has_unloaded_fanout = True
 
             node_clks.update(net_clocks.get(ep.net_id, set()))
             pin_views.append(
@@ -825,6 +1049,8 @@ def extract_cone(
             "is_root_cause": common_root is not None and common_root["node_id"] == nkey,
             "clocks": sorted(node_clks),
             "sdc_badges": node_badges,
+            "total_pin_count": total_p,
+            "hidden_pin_count": hidden_p,
             "pins": pin_views,
             "can_expand_fanin": has_unloaded_fanin,
             "can_expand_fanout": has_unloaded_fanout,
@@ -835,24 +1061,17 @@ def extract_cone(
             inst_node["y_um"] = iy
         nodes_by_id[nkey] = inst_node
 
-    # Build directed edges between included nodes
+    # Build directed edges strictly over shared nets (connecting >= 2 distinct included nodes)
     edges: list[dict[str, Any]] = []
     seen_edge_keys: set[tuple[str, str, str, str, int]] = set()
-    included_keys = set(nodes_by_id.keys())
     blocking_findings: list[dict[str, Any]] = []
 
-    for nid in sorted(relevant_nets):
+    for nid in sorted(shared_nets):
+        drvs = included_net_drvs.get(nid)
+        lds = included_net_lds.get(nid)
+        if not drvs or not lds:
+            continue
         nname = graph.net_names[nid]
-        drvs = [
-            ep
-            for ep in graph.net_drivers(nid)
-            if (_node_key_port(ep.node_id) if ep.is_port else _node_key_inst(ep.node_id)) in included_keys
-        ]
-        lds = [
-            ep
-            for ep in graph.net_loads(nid)
-            if (_node_key_port(ep.node_id) if ep.is_port else _node_key_inst(ep.node_id)) in included_keys
-        ]
         cval = net_const.get(nid)
         clks = sorted(net_clocks.get(nid, set()))
         for drv in drvs:
@@ -1293,10 +1512,13 @@ def list_net_endpoints(
     q_low = query.strip().lower()
     loads_all: list[dict[str, Any]] = []
     for ep in raw_loads:
-        item = _serialize_ep(ep, ref_xy)
-        if q_low and q_low not in item["name"].lower() and q_low not in item["pin"].lower() and q_low not in item["logic_kind"].lower():
-            continue
-        loads_all.append(item)
+        if q_low:
+            ep_name = graph.port_names[ep.node_id] if ep.is_port else graph.inst_names[ep.node_id]
+            if q_low not in ep_name.lower() and q_low not in ep.pin_name.lower():
+                lkind_chk = "port" if ep.is_port else graph.inst_logic_kind(ep.node_id).lower()
+                if q_low not in lkind_chk:
+                    continue
+        loads_all.append(_serialize_ep(ep, ref_xy))
 
     if sort_by == "distance":
         loads_all.sort(key=lambda it: (it["dist_um"] is None, -(it["dist_um"] or 0.0), it["name"]))
@@ -1312,4 +1534,98 @@ def list_net_endpoints(
         "filtered_load_count": len(loads_all),
         "drivers": drivers_out[:32],
         "loads": loads_all[:lim],
+    }
+
+
+def list_instance_pins(
+    graph: NetlistGraph,
+    inst_name: str,
+    *,
+    query: str = "",
+    direction: Literal["all", "INPUT", "OUTPUT", "INOUT"] = "all",
+    offset: int = 0,
+    limit: int = 60,
+) -> dict[str, Any]:
+    """Fast paginated pin search for high-pin-count Macros/SRAMs (10,000+ pins) in O(N_pins) with O(limit) fanout lookups."""
+    clean = inst_name.strip()
+    iid = graph.find_inst_id(clean)
+    if iid is None and clean.startswith("/"):
+        iid = graph.find_inst_id(clean.lstrip("/"))
+    if iid is None:
+        return {
+            "found": False,
+            "inst_name": clean,
+            "node_id": None,
+            "logic_kind": "UNKNOWN",
+            "master": "",
+            "total_pin_count": 0,
+            "filtered_count": 0,
+            "offset": 0,
+            "limit": limit,
+            "pins": [],
+        }
+
+    q_low = query.strip().lower()
+    want_dir = direction if direction != "all" else None
+    lim = max(1, min(200, int(limit)))
+    off = max(0, int(offset))
+
+    rs_backend = getattr(graph, "_rs", None)
+    matched: list[tuple[str, str, str, int, str]] = []
+    if rs_backend is not None:
+        raw_rows = rs_backend.inst_pins_raw(iid)
+        total_pins = len(raw_rows)
+        for pn, pd, pr, nid in raw_rows:
+            if want_dir and pd != want_dir:
+                continue
+            if q_low:
+                if q_low in pn.lower():
+                    matched.append((pn, pd, pr, nid, graph.net_names[nid]))
+                else:
+                    nname = graph.net_names[nid]
+                    if q_low in nname.lower():
+                        matched.append((pn, pd, pr, nid, nname))
+            else:
+                matched.append((pn, pd, pr, nid, ""))
+    else:
+        eps = graph.inst_pins(iid)
+        total_pins = len(eps)
+        for ep in eps:
+            if want_dir and ep.direction != want_dir:
+                continue
+            if q_low:
+                if q_low in ep.pin_name.lower():
+                    matched.append((ep.pin_name, ep.direction, ep.role, ep.net_id, graph.net_names[ep.net_id]))
+                else:
+                    nname = graph.net_names[ep.net_id]
+                    if q_low in nname.lower():
+                        matched.append((ep.pin_name, ep.direction, ep.role, ep.net_id, nname))
+            else:
+                matched.append((ep.pin_name, ep.direction, ep.role, ep.net_id, ""))
+
+    matched.sort(key=lambda r: r[0])
+    filtered_count = len(matched)
+    page = matched[off : off + lim]
+    pins_out = [
+        {
+            "name": pn,
+            "direction": pd,
+            "role": pr,
+            "net": nname or graph.net_names[nid],
+            "driver_count": graph.net_driver_count(nid),
+            "fanout_count": graph.net_load_count(nid),
+        }
+        for pn, pd, pr, nid, nname in page
+    ]
+    return {
+        "found": True,
+        "inst_name": graph.inst_names[iid],
+        "node_id": _node_key_inst(iid),
+        "logic_kind": graph.inst_logic_kind(iid),
+        "master": graph.inst_master(iid),
+        "total_pin_count": total_pins,
+        "filtered_count": filtered_count,
+        "offset": off,
+        "limit": lim,
+        "pins": pins_out,
     }
