@@ -12,12 +12,16 @@ crate-type = ["cdylib"]
 base64 = "0.22"
 blake2 = "0.10"
 flate2 = { version = "1.1", default-features = false, features = ["zlib"] }
+itoa = "1.0"
 libz-sys = { version = "1.1", default-features = false, features = ["static"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 memchr = "2.7"
 memmap2 = "0.9"
 pyo3 = { version = "0.24", features = ["extension-module", "abi3-py39"] }
 rayon = "1.10"
 rustc-hash = "2.1"
+serde = "1.0"
+serde_json = "1.0"
 sha2 = "0.10"
 
 [profile.release]

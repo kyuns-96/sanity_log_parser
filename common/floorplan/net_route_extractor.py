@@ -1296,7 +1296,7 @@ def extract_def_net_routes_and_routing_pack(
         for cd in rs_enc["chunks"]:
             framed = cd["framed_bytes"]
             digest = cd["sha256"]
-            if codec == "lzma":
+            if codec == "lzma" and not digest:
                 comp = _compress_payload(framed, "lzma", lzma_preset=lzma_preset)
                 framed = pack_net_route_frame(NET_ROUTE_ARTIFACT_TYPE_CHUNK, comp, codec="lzma")
                 digest = sha256(framed).hexdigest()

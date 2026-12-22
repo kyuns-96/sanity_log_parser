@@ -658,237 +658,330 @@ def extract_and_build_scan_pack(
     # 6. Compute Scan Chain physical metrics & polylines
     long_hop_thresh = round(max(50.0, die_diag * 0.08), 1)
     chains_with_polylines: list[tuple[ScanChainSummary, bytes | None]] = []
-    all_hop_dists: list[float] = []
-    long_hop_candidates: list[ScanLongHopEntry] = []
-    part_acc: dict[str, dict[str, Any]] = {}
-    matched_scan_ff_set: set[str] = set()
+    top_long_hops: list[ScanLongHopEntry] = []
+    partitions: list[ScanPartitionSummary] = []
+    matched_n = 0
     unresolved_total = 0
     total_scan_bits = 0
+    min_bits = 0
+    median_bits = 0.0
+    max_bits = 0
+    imbalance_pct = 0.0
     total_wl = 0.0
+    mean_detour = 1.0
+    g_p95 = 0.0
+    g_max = 0.0
     total_long_hops = 0
     total_cross_macro = 0
-    chain_bit_counts: list[int] = []
-    detour_list: list[float] = []
 
-    for cid, ch in enumerate(parsed_chains):
-        poly_coords: list[tuple[float, float]] = []
-        poly_flags: list[int] = []
-        ff_coords: list[tuple[float, float]] = []
-
-        start_label: str | None = None
-        if ch.start_is_pin and ch.start_pin:
-            start_label = f"PIN:{ch.start_pin}"
-            pm = pin_by_name.get(ch.start_pin)
-            if pm is not None:
-                poly_coords.append((float(pm.x), float(pm.y)))
-                poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
-        elif ch.start_inst:
-            start_label = ch.start_inst
-            xy = inst_coords.get(ch.start_inst)
-            if xy is not None:
-                poly_coords.append(xy)
-                poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
-
-        ordered_cnt = 0
-        floating_cnt = 0
-        unresolved_cnt = 0
-        chain_bits = 0
-        for nd in ch.nodes:
-            chain_bits += nd.bits
-            if nd.is_ordered:
-                ordered_cnt += 1
-            else:
-                floating_cnt += 1
-            xy = inst_coords.get(nd.inst_name)
-            if xy is None:
-                unresolved_cnt += 1
-                continue
-            matched_scan_ff_set.add(nd.inst_name)
-            ff_coords.append(xy)
-            poly_coords.append(xy)
-            poly_flags.append(SCAN_NODE_FLAG_ORDERED if nd.is_ordered else 0)
-
-        stop_label: str | None = None
-        if ch.stop_is_pin and ch.stop_pin:
-            stop_label = f"PIN:{ch.stop_pin}"
-            pm = pin_by_name.get(ch.stop_pin)
-            if pm is not None:
-                poly_coords.append((float(pm.x), float(pm.y)))
-                poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
-        elif ch.stop_inst:
-            stop_label = ch.stop_inst
-            xy = inst_coords.get(ch.stop_inst)
-            if xy is not None:
-                poly_coords.append(xy)
-                poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
-
-        unresolved_total += unresolved_cnt
-        total_scan_bits += chain_bits
-        if chain_bits > 0:
-            chain_bit_counts.append(chain_bits)
-
-        # Compute hops along resolved polyline
-        hop_dists: list[float] = []
-        ch_wl = 0.0
-        ch_long = 0
-        ch_cross = 0
-        for h_idx in range(len(poly_coords) - 1):
-            x0, y0 = poly_coords[h_idx]
-            x1, y1 = poly_coords[h_idx + 1]
-            d_man = abs(x1 - x0) + abs(y1 - y0)
-            ch_wl += d_man
-            hop_dists.append(d_man)
-            all_hop_dists.append(d_man)
-
-            crossed_name: str | None = None
-            if hard_macros_strict and d_man > 2.0:
-                for mx0, my0, mx1, my1, mname in hard_macros_strict:
-                    if _segment_intersects_aabb(x0, y0, x1, y1, mx0, my0, mx1, my1):
-                        crossed_name = mname
-                        break
-            is_cross = crossed_name is not None
-            is_long = d_man >= long_hop_thresh
-            if is_cross:
-                ch_cross += 1
-                poly_flags[h_idx] |= SCAN_NODE_FLAG_CROSS_MACRO
-            if is_long:
-                ch_long += 1
-                poly_flags[h_idx] |= SCAN_NODE_FLAG_LONG_HOP
-            if is_long or is_cross:
-                long_hop_candidates.append(
-                    ScanLongHopEntry(
-                        chain_id=cid,
-                        chain_name=ch.name,
-                        hop_index=h_idx,
-                        x0_um=round(x0, 2),
-                        y0_um=round(y0, 2),
-                        x1_um=round(x1, 2),
-                        y1_um=round(y1, 2),
-                        manhattan_um=round(d_man, 2),
-                        crosses_macro=is_cross,
-                        crossed_macro_name=crossed_name,
-                    )
-                )
-
-        mst_lb = _compute_mst_manhattan_lb(poly_coords) if len(poly_coords) >= 2 else 0.0
-        detour = round(max(1.0, ch_wl / max(mst_lb, 1.0)), 2) if len(poly_coords) >= 2 and ch_wl > 0 else 1.0
-        if len(poly_coords) >= 2:
-            detour_list.append(detour)
-
-        mean_hop = (ch_wl / len(hop_dists)) if hop_dists else 0.0
-        if hop_dists:
-            sh = sorted(hop_dists)
-            p95_hop = sh[min(len(sh) - 1, int(0.95 * (len(sh) - 1)))]
-            max_hop = sh[-1]
-        else:
-            p95_hop = 0.0
-            max_hop = 0.0
-
-        cbbox: tuple[float, float, float, float] | None = None
-        if poly_coords:
-            xs = [c[0] for c in poly_coords]
-            ys = [c[1] for c in poly_coords]
-            cbbox = (round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2))
-
-        poly_bytes = (
-            encode_scan_chain_polyline(poly_coords, poly_flags, die_bbox)
-            if len(poly_coords) >= 2
-            else None
-        )
-
-        total_wl += ch_wl
-        total_long_hops += ch_long
-        total_cross_macro += ch_cross
-
-        pname = ch.partition or "default"
-        pa = part_acc.setdefault(
-            pname,
-            {"chains": 0, "ffs": 0, "bits": 0, "wl": 0.0, "bbox": None},
-        )
-        pa["chains"] += 1
-        pa["ffs"] += len(ch.nodes)
-        pa["bits"] += chain_bits
-        pa["wl"] += ch_wl
-        if cbbox is not None:
-            prev_b = pa["bbox"]
-            if prev_b is None:
-                pa["bbox"] = list(cbbox)
-            else:
-                prev_b[0] = min(prev_b[0], cbbox[0])
-                prev_b[1] = min(prev_b[1], cbbox[1])
-                prev_b[2] = max(prev_b[2], cbbox[2])
-                prev_b[3] = max(prev_b[3], cbbox[3])
-
-        summary = ScanChainSummary(
-            id=cid,
-            name=ch.name[:200],
-            partition=ch.partition[:160] if ch.partition else None,
-            start_name=start_label[:200] if start_label else None,
-            stop_name=stop_label[:200] if stop_label else None,
-            node_count=len(poly_coords),
-            ff_count=len(ch.nodes),
-            bit_count=chain_bits,
-            ordered_count=ordered_cnt,
-            floating_count=floating_cnt,
-            unresolved_count=unresolved_cnt,
-            bbox_um=cbbox,
-            total_wl_um=round(ch_wl, 2),
-            mst_lb_um=round(mst_lb, 2),
-            detour_ratio=detour,
-            mean_hop_um=round(mean_hop, 2),
-            p95_hop_um=round(p95_hop, 2),
-            max_hop_um=round(max_hop, 2),
-            long_hop_count=ch_long,
-            cross_macro_hop_count=ch_cross,
-        )
-        chains_with_polylines.append((summary, poly_bytes))
-
-    # Rank top long/cross-macro hops (prioritize cross-macro + longest Manhattan distance)
-    long_hop_candidates.sort(key=lambda h: (not h.crosses_macro, -h.manhattan_um))
-    top_long_hops = long_hop_candidates[:400]
-
-    partitions = [
-        ScanPartitionSummary(
-            name=pname[:160],
-            chain_count=int(pa["chains"]),
-            ff_count=int(pa["ffs"]),
-            bit_count=int(pa["bits"]),
-            total_wl_um=round(float(pa["wl"]), 2),
-            bbox_um=(
-                round(pa["bbox"][0], 2),
-                round(pa["bbox"][1], 2),
-                round(pa["bbox"][2], 2),
-                round(pa["bbox"][3], 2),
+    rs_scan_mod = get_rust_accel()
+    if rs_scan_mod is not None and hasattr(rs_scan_mod, "compute_scan_chains_metrics_rs") and parsed_chains:
+        rs_chains_in = [
+            (
+                ch.name,
+                ch.partition,
+                ch.maxbits,
+                ch.start_inst,
+                ch.start_pin,
+                bool(ch.start_is_pin),
+                ch.stop_inst,
+                ch.stop_pin,
+                bool(ch.stop_is_pin),
+                [(nd.inst_name, bool(nd.is_ordered), int(nd.bits)) for nd in ch.nodes],
             )
-            if pa["bbox"] is not None
-            else None,
+            for ch in parsed_chains
+        ]
+        pin_coords_rs = {p.name: (float(p.x), float(p.y)) for p in scene.pins}
+        eff_w = min(workers or (os.cpu_count() or 4), 16)
+        rs_out = rs_scan_mod.compute_scan_chains_metrics_rs(
+            rs_chains_in,
+            inst_coords,
+            pin_coords_rs,
+            hard_macros_strict,
+            die_bbox,
+            long_hop_thresh,
+            eff_w,
         )
-        for pname, pa in sorted(part_acc.items(), key=lambda kv: (-kv[1]["chains"], kv[0]))
-    ]
+        for row in rs_out["chains"]:
+            summary = ScanChainSummary(
+                id=row[0],
+                name=row[1],
+                partition=row[2],
+                start_name=row[3],
+                stop_name=row[4],
+                node_count=row[5],
+                ff_count=row[6],
+                bit_count=row[7],
+                ordered_count=row[8],
+                floating_count=row[9],
+                unresolved_count=row[10],
+                bbox_um=tuple(row[11]) if row[11] is not None else None,
+                total_wl_um=row[12],
+                mst_lb_um=row[13],
+                detour_ratio=row[14],
+                mean_hop_um=row[15],
+                p95_hop_um=row[16],
+                max_hop_um=row[17],
+                long_hop_count=row[18],
+                cross_macro_hop_count=row[19],
+            )
+            chains_with_polylines.append((summary, bytes(row[20]) if row[20] is not None else None))
+        top_long_hops = [
+            ScanLongHopEntry(
+                chain_id=lh[0],
+                chain_name=lh[1],
+                hop_index=lh[2],
+                x0_um=lh[3],
+                y0_um=lh[4],
+                x1_um=lh[5],
+                y1_um=lh[6],
+                manhattan_um=lh[7],
+                crosses_macro=bool(lh[8]),
+                crossed_macro_name=lh[9],
+            )
+            for lh in rs_out["long_hops"]
+        ]
+        partitions = [
+            ScanPartitionSummary(
+                name=pr[0],
+                chain_count=pr[1],
+                ff_count=pr[2],
+                bit_count=pr[3],
+                total_wl_um=pr[4],
+                bbox_um=tuple(pr[5]) if pr[5] is not None else None,
+            )
+            for pr in rs_out["partitions"]
+        ]
+        matched_n = int(rs_out["matched_ff_count"])
+        unresolved_total = int(rs_out["unresolved_total"])
+        total_scan_bits = int(rs_out["total_scan_bits"])
+        min_bits = int(rs_out["min_bits"])
+        median_bits = float(rs_out["median_bits"])
+        max_bits = int(rs_out["max_bits"])
+        imbalance_pct = float(rs_out["imbalance_pct"])
+        total_wl = float(rs_out["total_wl"])
+        mean_detour = float(rs_out["mean_detour"])
+        g_p95 = float(rs_out["g_p95"])
+        g_max = float(rs_out["g_max"])
+        total_long_hops = int(rs_out["total_long_hops"])
+        total_cross_macro = int(rs_out["total_cross_macro"])
+    elif parsed_chains:
+        all_hop_dists: list[float] = []
+        long_hop_candidates: list[ScanLongHopEntry] = []
+        part_acc: dict[str, dict[str, Any]] = {}
+        matched_scan_ff_set: set[str] = set()
+        chain_bit_counts: list[int] = []
+        detour_list: list[float] = []
 
-    min_bits = min(chain_bit_counts) if chain_bit_counts else 0
-    max_bits = max(chain_bit_counts) if chain_bit_counts else 0
-    if chain_bit_counts:
-        sb = sorted(chain_bit_counts)
-        mid = len(sb) // 2
-        median_bits = float(sb[mid] if len(sb) % 2 == 1 else 0.5 * (sb[mid - 1] + sb[mid]))
-        imbalance_pct = round(((max_bits - min_bits) / max_bits) * 100.0, 2) if max_bits > 0 else 0.0
-    else:
-        median_bits = 0.0
-        imbalance_pct = 0.0
+        for cid, ch in enumerate(parsed_chains):
+            poly_coords: list[tuple[float, float]] = []
+            poly_flags: list[int] = []
+            ff_coords: list[tuple[float, float]] = []
 
-    if all_hop_dists:
-        sah = sorted(all_hop_dists)
-        g_p95 = round(sah[min(len(sah) - 1, int(0.95 * (len(sah) - 1)))], 2)
-        g_max = round(sah[-1], 2)
-    else:
-        g_p95 = 0.0
-        g_max = 0.0
+            start_label: str | None = None
+            if ch.start_is_pin and ch.start_pin:
+                start_label = f"PIN:{ch.start_pin}"
+                pm = pin_by_name.get(ch.start_pin)
+                if pm is not None:
+                    poly_coords.append((float(pm.x), float(pm.y)))
+                    poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
+            elif ch.start_inst:
+                start_label = ch.start_inst
+                xy = inst_coords.get(ch.start_inst)
+                if xy is not None:
+                    poly_coords.append(xy)
+                    poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
+
+            ordered_cnt = 0
+            floating_cnt = 0
+            unresolved_cnt = 0
+            chain_bits = 0
+            for nd in ch.nodes:
+                chain_bits += nd.bits
+                if nd.is_ordered:
+                    ordered_cnt += 1
+                else:
+                    floating_cnt += 1
+                xy = inst_coords.get(nd.inst_name)
+                if xy is None:
+                    unresolved_cnt += 1
+                    continue
+                matched_scan_ff_set.add(nd.inst_name)
+                ff_coords.append(xy)
+                poly_coords.append(xy)
+                poly_flags.append(SCAN_NODE_FLAG_ORDERED if nd.is_ordered else 0)
+
+            stop_label: str | None = None
+            if ch.stop_is_pin and ch.stop_pin:
+                stop_label = f"PIN:{ch.stop_pin}"
+                pm = pin_by_name.get(ch.stop_pin)
+                if pm is not None:
+                    poly_coords.append((float(pm.x), float(pm.y)))
+                    poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
+            elif ch.stop_inst:
+                stop_label = ch.stop_inst
+                xy = inst_coords.get(ch.stop_inst)
+                if xy is not None:
+                    poly_coords.append(xy)
+                    poly_flags.append(SCAN_NODE_FLAG_ENDPOINT)
+
+            unresolved_total += unresolved_cnt
+            total_scan_bits += chain_bits
+            if chain_bits > 0:
+                chain_bit_counts.append(chain_bits)
+
+            hop_dists: list[float] = []
+            ch_wl = 0.0
+            ch_long = 0
+            ch_cross = 0
+            for h_idx in range(len(poly_coords) - 1):
+                x0, y0 = poly_coords[h_idx]
+                x1, y1 = poly_coords[h_idx + 1]
+                d_man = abs(x1 - x0) + abs(y1 - y0)
+                ch_wl += d_man
+                hop_dists.append(d_man)
+                all_hop_dists.append(d_man)
+
+                crossed_name: str | None = None
+                if hard_macros_strict and d_man > 2.0:
+                    for mx0, my0, mx1, my1, mname in hard_macros_strict:
+                        if _segment_intersects_aabb(x0, y0, x1, y1, mx0, my0, mx1, my1):
+                            crossed_name = mname
+                            break
+                is_cross = crossed_name is not None
+                is_long = d_man >= long_hop_thresh
+                if is_cross:
+                    ch_cross += 1
+                    poly_flags[h_idx] |= SCAN_NODE_FLAG_CROSS_MACRO
+                if is_long:
+                    ch_long += 1
+                    poly_flags[h_idx] |= SCAN_NODE_FLAG_LONG_HOP
+                if is_long or is_cross:
+                    long_hop_candidates.append(
+                        ScanLongHopEntry(
+                            chain_id=cid,
+                            chain_name=ch.name,
+                            hop_index=h_idx,
+                            x0_um=round(x0, 2),
+                            y0_um=round(y0, 2),
+                            x1_um=round(x1, 2),
+                            y1_um=round(y1, 2),
+                            manhattan_um=round(d_man, 2),
+                            crosses_macro=is_cross,
+                            crossed_macro_name=crossed_name,
+                        )
+                    )
+
+            mst_lb = _compute_mst_manhattan_lb(poly_coords) if len(poly_coords) >= 2 else 0.0
+            detour = round(max(1.0, ch_wl / max(mst_lb, 1.0)), 2) if len(poly_coords) >= 2 and ch_wl > 0 else 1.0
+            if len(poly_coords) >= 2:
+                detour_list.append(detour)
+
+            mean_hop = (ch_wl / len(hop_dists)) if hop_dists else 0.0
+            if hop_dists:
+                sh = sorted(hop_dists)
+                p95_hop = sh[min(len(sh) - 1, int(0.95 * (len(sh) - 1)))]
+                max_hop = sh[-1]
+            else:
+                p95_hop = 0.0
+                max_hop = 0.0
+
+            cbbox: tuple[float, float, float, float] | None = None
+            if poly_coords:
+                xs = [c[0] for c in poly_coords]
+                ys = [c[1] for c in poly_coords]
+                cbbox = (round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2))
+
+            poly_bytes = (
+                encode_scan_chain_polyline(poly_coords, poly_flags, die_bbox)
+                if len(poly_coords) >= 2
+                else None
+            )
+
+            total_wl += ch_wl
+            total_long_hops += ch_long
+            total_cross_macro += ch_cross
+
+            pname = ch.partition or "default"
+            pa = part_acc.setdefault(
+                pname,
+                {"chains": 0, "ffs": 0, "bits": 0, "wl": 0.0, "bbox": None},
+            )
+            pa["chains"] += 1
+            pa["ffs"] += len(ch.nodes)
+            pa["bits"] += chain_bits
+            pa["wl"] += ch_wl
+            if cbbox is not None:
+                prev_b = pa["bbox"]
+                if prev_b is None:
+                    pa["bbox"] = list(cbbox)
+                else:
+                    prev_b[0] = min(prev_b[0], cbbox[0])
+                    prev_b[1] = min(prev_b[1], cbbox[1])
+                    prev_b[2] = max(prev_b[2], cbbox[2])
+                    prev_b[3] = max(prev_b[3], cbbox[3])
+
+            summary = ScanChainSummary(
+                id=cid,
+                name=ch.name[:200],
+                partition=ch.partition[:160] if ch.partition else None,
+                start_name=start_label[:200] if start_label else None,
+                stop_name=stop_label[:200] if stop_label else None,
+                node_count=len(poly_coords),
+                ff_count=len(ch.nodes),
+                bit_count=chain_bits,
+                ordered_count=ordered_cnt,
+                floating_count=floating_cnt,
+                unresolved_count=unresolved_cnt,
+                bbox_um=cbbox,
+                total_wl_um=round(ch_wl, 2),
+                mst_lb_um=round(mst_lb, 2),
+                detour_ratio=detour,
+                mean_hop_um=round(mean_hop, 2),
+                p95_hop_um=round(p95_hop, 2),
+                max_hop_um=round(max_hop, 2),
+                long_hop_count=ch_long,
+                cross_macro_hop_count=ch_cross,
+            )
+            chains_with_polylines.append((summary, poly_bytes))
+
+        long_hop_candidates.sort(key=lambda h: (not h.crosses_macro, -h.manhattan_um))
+        top_long_hops = long_hop_candidates[:400]
+        partitions = [
+            ScanPartitionSummary(
+                name=pname[:160],
+                chain_count=int(pa["chains"]),
+                ff_count=int(pa["ffs"]),
+                bit_count=int(pa["bits"]),
+                total_wl_um=round(float(pa["wl"]), 2),
+                bbox_um=(
+                    round(pa["bbox"][0], 2),
+                    round(pa["bbox"][1], 2),
+                    round(pa["bbox"][2], 2),
+                    round(pa["bbox"][3], 2),
+                )
+                if pa["bbox"] is not None
+                else None,
+            )
+            for pname, pa in sorted(part_acc.items(), key=lambda kv: (-kv[1]["chains"], kv[0]))
+        ]
+        matched_n = len(matched_scan_ff_set)
+        min_bits = min(chain_bit_counts) if chain_bit_counts else 0
+        max_bits = max(chain_bit_counts) if chain_bit_counts else 0
+        if chain_bit_counts:
+            sb = sorted(chain_bit_counts)
+            mid = len(sb) // 2
+            median_bits = float(sb[mid] if len(sb) % 2 == 1 else 0.5 * (sb[mid - 1] + sb[mid]))
+            imbalance_pct = round(((max_bits - min_bits) / max_bits) * 100.0, 2) if max_bits > 0 else 0.0
+        if all_hop_dists:
+            sah = sorted(all_hop_dists)
+            g_p95 = round(sah[min(len(sah) - 1, int(0.95 * (len(sah) - 1)))], 2)
+            g_max = round(sah[-1], 2)
+        mean_detour = round(sum(detour_list) / len(detour_list), 2) if detour_list else 1.0
 
     non_scan_ffs: int | None = None
     scan_cov_pct: float | None = None
     if has_scan_def and total_def_ff_count is not None and total_def_ff_count > 0:
-        matched_n = len(matched_scan_ff_set)
         non_scan_ffs = max(0, int(total_def_ff_count) - matched_n)
         scan_cov_pct = round(min(100.0, (matched_n / float(total_def_ff_count)) * 100.0), 2)
 
@@ -917,7 +1010,7 @@ def extract_and_build_scan_pack(
         max_chain_bits=max_bits,
         imbalance_pct=imbalance_pct,
         total_wirelength_um=round(total_wl, 2),
-        mean_detour_ratio=round(sum(detour_list) / len(detour_list), 2) if detour_list else 1.0,
+        mean_detour_ratio=mean_detour,
         p95_hop_um=g_p95,
         max_hop_um=g_max,
         total_long_hops=total_long_hops,

@@ -18,7 +18,7 @@ use std::io::Read;
 
 use crate::net_encode::{parse_remaps, unpack_net, ShardRemap, UnpackedNet};
 use crate::nets_parse::RsNetRouteStore;
-use crate::util::{build_pool, push_uvarint, round5, sha256_hex, zlib_compress};
+use crate::util::{build_pool, push_uvarint, round5, sha256_hex, xz_decompress_bounded, zlib_compress};
 
 const NET_ROUTE_PACK_MAGIC: &[u8; 8] = b"DAFPNET1";
 const NET_ROUTE_PACK_FORMAT_VERSION: u8 = 1;
@@ -98,6 +98,7 @@ pub(crate) fn unpack_net_route_frame_raw(framed: &[u8], expected_type: u8) -> Re
             Ok(body.to_vec())
         }
         1 => zlib_decompress_bounded(body, MAX_INFLATE_BYTES),
+        2 => xz_decompress_bounded(body, MAX_INFLATE_BYTES),
         _ => Err(format!("Unsupported codec {codec} in Rust DAFPNET1 reader.")),
     }
 }

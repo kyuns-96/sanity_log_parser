@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crate::nets_parse::{DSeg, HSeg, ParsedShard, RsNetRouteStore, VSeg, SPATIAL_GLOBAL_BUCKET};
 use crate::util::{
     blake2b_var, build_pool, encode_str_table, f32_round5, gcd_u64, push_svarint, push_uvarint,
-    round5, zlib_compress,
+    round5, xz_compress, zlib_compress,
 };
 
 const WIDTH_LABELS: [&str; 5] = ["1x", "1.5x", "2x", "3x", "4x+"];
@@ -1912,10 +1912,18 @@ fn encode_one_chunk(
     let first_net = String::from_utf8_lossy(nets[0].name).into_owned();
     let last_net = String::from_utf8_lossy(nets[net_count - 1].name).into_owned();
 
-    // Compress & frame (`zlib` or `raw`; for `lzma` return raw uncompressed bytes with empty sha so Python compresses)
-    let (framed_bytes, sha256_hex) = if codec == "zlib" || codec == "raw" {
+    // Compress & frame (`raw`, `zlib`, or pure-Rust `lzma` / XZ)
+    let (framed_bytes, sha256_hex) = if codec == "zlib" || codec == "raw" || codec == "lzma" {
         let (codec_code, body) = if codec == "zlib" {
             (1u8, zlib_compress(&raw, 6)?)
+        } else if codec == "lzma" {
+            let bl = if raw.len() <= 1 {
+                16u32
+            } else {
+                (usize::BITS - (raw.len() - 1).leading_zeros()).max(16)
+            };
+            let dict_size = ((1u64 << bl.min(20)) as u32).clamp(65_536, 1 << 20);
+            (2u8, xz_compress(&raw, 6, dict_size)?)
         } else {
             (0u8, raw)
         };
