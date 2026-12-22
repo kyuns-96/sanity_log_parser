@@ -170,7 +170,7 @@ class WorkspaceReviewStore:
                 return True
         return False
 
-    def view(self, user_id, block_id, version_id, report_id):
+    def view(self, user_id, block_id, version_id, report_id, *, include_cases=True):
         context = self.context(user_id, block_id, version_id, report_id)
         current, revision = self.checked_current(context)
         history = self.db.execute("SELECT payload FROM {oa} WHERE record_type=%s "
@@ -181,14 +181,16 @@ class WorkspaceReviewStore:
                                    "AND " + self.report_ref + "=%s AND COALESCE(payload->>'group_id','')=%s "
                                    "ORDER BY created_at DESC,workspace_key LIMIT 1",
                                    (self.proposal_kind, record_id("WS_REPORT", report_id), context.get("group_id", ""))).fetchone()
-        cases = self.cases(context)
+        cases_loaded = bool(include_cases or not self.ai_case_policy)
+        cases = self.cases(context) if cases_loaded else []
         for row in history:
             validate_stored_review_exception(row["payload"])
         value = proposal["payload"] if proposal else None
         return shared_case_views({"current": current, "revision": revision, "history": [row["payload"] for row in history],
                 "facts": context["facts"], "ready": context["ready"], "can_review": context["can_review"],
                 "cases": cases[:50], "case_count": len(cases), "reusable_count": sum(case["reusable"] for case in cases),
-                "cases_displayed": min(50, len(cases)), "proposal": {**value, "stale": self.stale(value, context, revision, cases)} if value else None,
+                "cases_displayed": min(50, len(cases)), "cases_loaded": cases_loaded,
+                "proposal": {**value, "stale": self.stale(value, context, revision, cases if cases_loaded else None)} if value else None,
                 "corporate_ai_connected": False, "current_stale": bool(current and self.decision_stale(current, context)),
                 "blocked_reason": context.get("blocked_reason")})
 

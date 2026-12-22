@@ -67,6 +67,32 @@ class EvidenceChoices:
             'binding_sha256': fingerprint, 'enabled': enabled, 'eligible': eligible,
             'can_manage': context['can_review'], 'can_enable': can_enable, 'active': enabled and eligible}
 
+    def cluster_views_for_report(self, context, cluster, report_id, group_ids, *, head=None, is_stale=False):
+        """Batched CLUSTER evidence choice view for multiple groups of one report in 1 SQL query."""
+        by_gid = {g['id']: g for g in cluster['groups']}
+        choices = {r['group_id']: r for r in self.rows('CLUSTER', report_id)}
+        base_ready = bool(context['ready'] and not ai_job_active(head) and not is_stale)
+        confirmed_complete = bool(cluster['confirmed'] and rationale.complete(cluster))
+        can_manage = context['can_review']
+        result = {}
+        for gid in group_ids:
+            group = by_gid.get(gid)
+            if group is None:
+                continue
+            reviewed = rationale.state(cluster, group) == 'CONFIRMED'
+            can_enable = bool(base_ready and reviewed)
+            eligible = bool(can_enable and confirmed_complete)
+            fingerprint = binding(cluster, 'CLUSTER', gid)
+            choice = choices.get(gid)
+            enabled = bool(choice and choice['enabled'] and choice['binding_sha256'] == fingerprint)
+            result[gid] = {
+                'stage': 'CLUSTER', 'group_id': gid,
+                'revision': choice['revision'] if choice else 0,
+                'binding_sha256': fingerprint, 'enabled': enabled, 'eligible': eligible,
+                'can_manage': can_manage, 'can_enable': can_enable, 'active': enabled and eligible,
+            }
+        return result
+
     def save(self, user_id, block_id, version_id, report_id, group_id, stage, *, enabled, expected_revision,
              binding_sha256, request_id):
         check(type(enabled) is bool and type(expected_revision) is int and 0 <= expected_revision < 9999999999,

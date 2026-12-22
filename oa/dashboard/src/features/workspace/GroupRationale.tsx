@@ -6,8 +6,9 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { workspaceRequest as request, workspaceTime as time } from './workspaceApi'
+import { workspaceTime as time } from './workspaceApi'
 import type { RationaleContent, RationaleDetail, WorkspaceReport, WorkspaceVersion } from './workspaceApi'
+import { getCachedGroupRationale, loadGroupRationale } from './workbenchCache'
 
 export const rationaleLabels = { MISSING: '근거 누락', DRAFT: '검토 전', CONFIRMED: '검토 완료', STALE: '재검토' }
 const sources: Record<string, string> = { AI: 'AI 제안', HUMAN: '사용자 작성', REFERENCE_ENGINE: '참고 엔진 제안' }
@@ -22,7 +23,7 @@ export default function GroupRationale({ base, groupId, report, version, revisio
   editable: boolean; busy: boolean; selected: Set<string>; onSave: (body: Record<string, unknown>) => Promise<boolean>;
   onDirty: (value: boolean) => void; onError: (value: unknown) => void; onAccepted?: () => void; strip?: boolean }) {
   const id = useId()
-  const [data, setData] = useState<RationaleDetail | null>(null)
+  const [data, setData] = useState<RationaleDetail | null>(() => getCachedGroupRationale(base, groupId, revision, eventId, 0))
   const [editing, setEditing] = useState(false)
   const [reason, setReason] = useState('')
   const [summary, setSummary] = useState('')
@@ -34,10 +35,10 @@ export default function GroupRationale({ base, groupId, report, version, revisio
   const [moreSamples, setMoreSamples] = useState(false)
   const [more, setMore] = useState(false)
   useEffect(() => {
+    const hit = getCachedGroupRationale(base, groupId, revision, eventId, historyOffset)
+    if (hit) { setData(hit); return }
     const controller = new AbortController()
-    const params = new URLSearchParams({ expected_revision: String(revision), offset: String(historyOffset), limit: '5' })
-    if (eventId) params.set('event_id', eventId)
-    request<RationaleDetail>(`${base}/groups/${groupId}/rationale?${params}`, { signal: controller.signal })
+    loadGroupRationale(base, groupId, revision, eventId, historyOffset, controller.signal)
       .then(value => { if (!controller.signal.aborted) setData(value) }).catch(error => { if (!controller.signal.aborted) onError(error) })
     return () => controller.abort()
   }, [base, groupId, revision, eventId, historyOffset])

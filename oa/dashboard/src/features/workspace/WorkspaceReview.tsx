@@ -14,7 +14,8 @@ import { PreservedCitations } from './PreservedSources'
 import { WorkspaceAiNotices } from './WorkspaceAiNotices'
 import { useWorkspaceAiController } from './useWorkspaceAiController'
 import { aiJobMessage, aiExecutionLabel, handleWorkspaceFailure, WorkspaceError, toolResultStatus, workspaceLabels as labels, workspaceRequest as request, workspaceTime as time } from './workspaceApi'
-import type { CodexJob, Judgment, QuickGroupAnalysis, ReportReview, ReviewCase, WorkspaceReport, WorkspaceSession, WorkspaceVersion } from './workspaceApi'
+import type { CodexJob, EvidenceChoiceState, Judgment, QuickGroupAnalysis, ReportReview, ReviewCase, WorkspaceReport, WorkspaceSession, WorkspaceVersion } from './workspaceApi'
+import { getCachedGroupReview, invalidateGroupReviewCache, loadGroupReview, setCachedGroupReview } from './workbenchCache'
 
 const factNames: Record<string, string> = { rule: '검사 규칙', mode: '모드', object: '대상', check_point: '검사 지점', severity: '심각도', code: '메시지 코드', design: '설계' }
 
@@ -33,18 +34,26 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
 }) {
   const base = `/blocks/${report.block_id}/versions/${report.version_id}/reports/${report.id}${group ? `/groups/${group.id}` : ''}`
   const production = session.environment === 'PRODUCTION_SSO'
+  const clusterRev = group?.cluster_revision ?? 0
+  const deferCases = production && !!group
   const query = compact ? '?compact=true' : ''
   const inputId = useId()
-  const [data, setData] = useState<ReportReview | null>(null)
+  const initialCached = group ? getCachedGroupReview(base, clusterRev, compact) : null
+  const initialCurrent = initialCached && !initialCached.current_stale ? initialCached.current : null
+  const initialDefaultConclusion: Judgment = initialCached
+    ? (initialCurrent?.conclusion || (initialCached.ready ? (report.check_status === 'PASS' ? 'PASS' : 'FAIL') : 'DEFER'))
+    : 'DEFER'
+  const [data, setData] = useState<ReportReview | null>(() => initialCached)
+  const [casesLoading, setCasesLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [conclusion, setConclusion] = useState<Judgment>('DEFER')
-  const [reason, setReason] = useState('')
+  const [conclusion, setConclusion] = useState<Judgment>(() => initialDefaultConclusion)
+  const [reason, setReason] = useState(() => initialCurrent?.reason || '')
   const [reasonEditing, setReasonEditing] = useState(false)
-  const [exceptionEnabled, setExceptionEnabled] = useState(false)
-  const [exceptionRule, setExceptionRule] = useState('')
-  const [exceptionReason, setExceptionReason] = useState('')
-  const [exceptionConditions, setExceptionConditions] = useState('')
+  const [exceptionEnabled, setExceptionEnabled] = useState(() => !!initialCurrent?.exception && initialCurrent.conclusion !== 'DEFER')
+  const [exceptionRule, setExceptionRule] = useState(() => initialCurrent?.exception?.rule || initialCached?.facts.rule || '')
+  const [exceptionReason, setExceptionReason] = useState(() => initialCurrent?.exception?.reason || '')
+  const [exceptionConditions, setExceptionConditions] = useState(() => initialCurrent?.exception?.conditions || '')
   const [registerEvidence, setRegisterEvidence] = useState(true)
   const [proposalId, setProposalId] = useState<string | null>(null)
   const [busy, setBusy] = useState<'save' | 'proposal' | 'job' | 'quick' | null>(null)
@@ -108,7 +117,20 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
     alive.current = true
     const controller = new AbortController()
     const epoch = aiFetchEpoch.current
-    request<ReportReview>(`${base}/review${query}`, { signal: controller.signal }).then(value => { if (!controller.signal.aborted && epoch === aiFetchEpoch.current) initialize(value) }).catch(fail)
+    if (group) {
+      const hit = getCachedGroupReview(base, clusterRev, compact)
+      if (hit) {
+        if (data !== hit) initialize(hit)
+        return () => { alive.current = false; controller.abort() }
+      }
+      loadGroupReview(base, clusterRev, compact, !deferCases, controller.signal)
+        .then(value => { if (!controller.signal.aborted && epoch === aiFetchEpoch.current) initialize(value) })
+        .catch(fail)
+    } else {
+      request<ReportReview>(`${base}/review${query}`, { signal: controller.signal })
+        .then(value => { if (!controller.signal.aborted && epoch === aiFetchEpoch.current) initialize(value) })
+        .catch(fail)
+    }
     return () => { alive.current = false; controller.abort() }
   }, [base, group?.cluster_revision])
   const edit = () => { saveId.current = null; setNotice('') }
@@ -121,9 +143,29 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   }, [!!onAdvance])
   async function reload(reset = false, signal?: AbortSignal) {
     const epoch = aiFetchEpoch.current
-    const value = await request<ReportReview>(`${base}/review${query}`, { signal })
+    const includeCases = data?.cases_loaded === true || !deferCases
+    const value = group
+      ? await loadGroupReview(base, clusterRev, compact, includeCases, signal, true)
+      : await request<ReportReview>(`${base}/review${query}`, { signal })
     if (alive.current && !signal?.aborted && epoch === aiFetchEpoch.current) { if (reset) initialize(value); else setData(value) }
     return value
+  }
+  function loadCasesOnDemand() {
+    if (!group || !data || data.cases_loaded !== false || casesLoading) return
+    setCasesLoading(true)
+    const epoch = aiFetchEpoch.current
+    loadGroupReview(base, clusterRev, compact, true, undefined, true)
+      .then(value => { if (alive.current && epoch === aiFetchEpoch.current) setData(value) })
+      .catch(fail)
+      .finally(() => { if (alive.current) setCasesLoading(false) })
+  }
+  function updateEvidenceChoice(nextChoice: EvidenceChoiceState) {
+    setData(prev => {
+      if (!prev) return prev
+      const updated = { ...prev, evidence_choice: nextChoice }
+      if (group) setCachedGroupReview(base, clusterRev, compact, updated)
+      return updated
+    })
   }
   async function save(event: React.FormEvent) {
     event.preventDefault()
@@ -140,6 +182,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
         compatible_versions: legacy?.compatible_versions || false, expected_revision: data.revision, request_id: saveId.current, proposal_id: proposalId,
         ...(group ? { expected_cluster_revision: group.cluster_revision, register_evidence: production && conclusion !== 'DEFER' && registerEvidence } : {}),
       } })
+      if (group) invalidateGroupReviewCache(base)
       onSaved(result.event)
       await reload(true)
       if (alive.current) setNotice(production ? (registerEvidence && conclusion !== 'DEFER' ? '사용자 판정·근거를 저장하고 AI 참고 근거로 함께 등록했습니다.' : '사용자 판정과 근거를 저장했습니다. AI 참고에 사용하려면 판정 근거 AI 등록을 켜 주세요.') : '사용자 판정과 근거를 저장했습니다. 원본 규칙 판정은 보존됩니다.')
@@ -276,7 +319,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
     <div className="ws-judgment-summary ws-studio-meta-row"><div><span>도구 판정</span><Badge variant="outline" className={`ws-status ws-status-${report.check_status.toLowerCase()}`}>{labels[toolResultStatus(report)]}</Badge></div><div><span>사용자 판정</span><Badge variant="secondary">{data.current_stale ? `재검토 · 이전 ${labels[data.current!.conclusion]}` : data.current ? labels[data.current.conclusion] : '미판정'}</Badge></div></div>
     {data.current && <RationaleDisclosure key={`current-reason:${data.current.id}:${!!data.current_stale}`} label={data.current_stale ? '이전 판정 근거' : '판정 근거'} reason={data.current.reason} />}
     {!data.current_stale && data.current?.exception && <div className="ws-review-current-exception" aria-label="현재 확정된 규칙 예외"><ExceptionEvidence value={data.current.exception} /></div>}
-    {production && group && data.current && <EvidenceSharing key={`evidence:${data.current.id}:${group.cluster_revision}`} base={base} stage="REVIEW" disabled={!!busy || aiRunning} onError={fail} />}
+    {production && group && data.current && <EvidenceSharing key={`evidence:${data.current.id}:${group.cluster_revision}`} base={base} stage="REVIEW" initialChoice={data.evidence_choice} onUpdated={updateEvidenceChoice} disabled={!!busy || aiRunning} onError={fail} />}
     {production && group && (
       <section className="ws-quick-analysis-card" aria-label="빠른 AI 원인 분석 및 판정 초안">
         <header className="ws-quick-analysis-head">
@@ -397,9 +440,9 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
       {production && group && conclusion !== 'DEFER' && <label className="ws-review-checkbox"><input type="checkbox" checked={registerEvidence} disabled={!!busy} onChange={event => { edit(); setRegisterEvidence(event.target.checked) }} />저장 시 이 판정 근거를 AI 참고 사례로 함께 등록</label>}
       <div className="ws-human-review-actions ws-studio-form-footer"><span><UserRound size={14} />{session.user.name}</span><Button type="submit" disabled={!!busy || !reason.trim() || exceptionIncomplete}><Check size={15} />{busy === 'save' ? '저장 중…' : '판정 저장'}</Button></div>
     </form> : <p className="ws-review-readonly">{data.blocked_reason ? '분류 확정 후 현재 그룹의 판정을 기록할 수 있습니다. 이전 판정은 아래 이력에서 확인하세요.' : production ? '조회 전용입니다. 프로젝트 멤버의 현재 수정 권한을 확인해 주세요.' : '조회 전용입니다. 이 블록 담당자가 사용자 판정과 기준을 확정합니다.'}</p>}
-    <details className="ws-review-records"><summary><History size={15} />참고 사례와 이전 판정</summary>
-      <p className="ws-muted">{production ? `이번 조회에서 선정한 관련 후보 ${data.case_count}건 · 현재 AI 제안의 인용 사례 ${proposal?.references.length || 0}건` : `참고 사례 ${data.case_count}건 · 재사용 기준 ${data.reusable_count}건`}{group && ` · 분류 개정 ${group.cluster_revision}`}</p>
-      <details className="ws-review-cases"><summary><BookOpen size={15} />{production ? '이번 조회의 관련 공유 확정 사례 후보' : '누적된 확정 사례'} {data.case_count}건</summary><p>{production ? '모든 블록·revision·ECO의 확정 기록에서 관련성에 따라 한도 내로 선정한 후보이며 DB 전체 누적 건수가 아닙니다. 출처와 이번 조건의 차이를 확인해 다시 판단합니다. 과거 확정 근거를 참고하며 원문은 기존 조회 권한을 따릅니다. 보류·정정 전 판정은 현재 정답 후보에서 제외합니다.' : '현재 조건과 호환되는 다른 보고서의 최신 확정 사례입니다. 보류·정정 전 판정은 재사용하지 않습니다.'}</p>{data.cases.length ? data.cases.map(value => <CaseEvidence key={value.id} value={value} report={report} version={version} />) : <p className="ws-muted">{production ? '이번 조회에서 선정된 관련 확정 사례가 없습니다.' : '아직 참고할 다른 확정 사례가 없습니다.'}</p>}{data.case_count > data.cases_displayed && <p>{production ? `선정 후보 ${data.case_count}건 중 ${data.cases_displayed}건을 표시합니다. 실제 AI가 인용한 사례는 제안의 출처에서 확인하세요.` : `총 ${data.case_count}건 중 최근 ${data.cases_displayed}건을 표시합니다. 기준 적용은 전체 조회 범위를 사용합니다.`}</p>}</details>
+    <details className="ws-review-records" onToggle={e => { if (e.currentTarget.open) loadCasesOnDemand() }}><summary><History size={15} />참고 사례와 이전 판정</summary>
+      <p className="ws-muted">{production ? (data.cases_loaded === false ? (casesLoading ? '관련 확정 사례 후보를 조회 중입니다…' : `현재 AI 제안의 인용 사례 ${proposal?.references.length || 0}건`) : `이번 조회에서 선정한 관련 후보 ${data.case_count}건 · 현재 AI 제안의 인용 사례 ${proposal?.references.length || 0}건`) : `참고 사례 ${data.case_count}건 · 재사용 기준 ${data.reusable_count}건`}{group && ` · 분류 개정 ${group.cluster_revision}`}</p>
+      <details className="ws-review-cases" onToggle={e => { if (e.currentTarget.open) loadCasesOnDemand() }}><summary><BookOpen size={15} />{production ? (data.cases_loaded === false ? (casesLoading ? '관련 공유 확정 사례 후보 조회 중…' : '이번 조회의 관련 공유 확정 사례 후보 보기') : `이번 조회의 관련 공유 확정 사례 후보 ${data.case_count}건`) : `누적된 확정 사례 ${data.case_count}건`}</summary><p>{production ? '모든 블록·revision·ECO의 확정 기록에서 관련성에 따라 한도 내로 선정한 후보이며 DB 전체 누적 건수가 아닙니다. 출처와 이번 조건의 차이를 확인해 다시 판단합니다. 과거 확정 근거를 참고하며 원문은 기존 조회 권한을 따릅니다. 보류·정정 전 판정은 현재 정답 후보에서 제외합니다.' : '현재 조건과 호환되는 다른 보고서의 최신 확정 사례입니다. 보류·정정 전 판정은 재사용하지 않습니다.'}</p>{casesLoading ? <p className="ws-muted" role="status">관련 확정 사례를 조회 중입니다…</p> : data.cases.length ? data.cases.map(value => <CaseEvidence key={value.id} value={value} report={report} version={version} />) : <p className="ws-muted">{production ? '이번 조회에서 선정된 관련 확정 사례가 없습니다.' : '아직 참고할 다른 확정 사례가 없습니다.'}</p>}{data.case_count > data.cases_displayed && <p>{production ? `선정 후보 ${data.case_count}건 중 ${data.cases_displayed}건을 표시합니다. 실제 AI가 인용한 사례는 제안의 출처에서 확인하세요.` : `총 ${data.case_count}건 중 최근 ${data.cases_displayed}건을 표시합니다. 기준 적용은 전체 조회 범위를 사용합니다.`}</p>}</details>
       <section className="ws-human-history" aria-label="사용자 판정 이력"><h4>사용자 판정 이력</h4>{data.history.length ? data.history.map(value => <article key={value.id}><header><Badge variant="outline" className={`ws-status ws-status-${value.conclusion.toLowerCase()}`}>{labels[value.conclusion]} · 개정 {value.revision}</Badge><span>{value.actor.name} · {time(value.at)}</span></header><p>{value.reason}</p>{value.exception && <ExceptionEvidence value={value.exception} />}{value.reusable && <small>이전 참고 엔진의 동일 조건 규칙 적용 승인: {value.criteria}</small>}{value.proposal_conclusion && <small>제안 {labels[value.proposal_conclusion]} → 사용자 {labels[value.conclusion]} · {value.proposal_agreed ? '일치' : '사용자 수정'}</small>}</article>) : <p className="ws-muted">아직 기록된 판정이 없습니다.</p>}</section>
     </details>
     </div>

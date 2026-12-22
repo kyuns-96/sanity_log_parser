@@ -10,6 +10,7 @@ import { AtlasProvider } from './atlasContext'
 import AtlasShell from './AtlasShell'
 import AtlasHome from './AtlasHome'
 import { prefetchDashboardPage, routeLoaders } from './routePrefetch'
+import { clearAllWorkbenchCaches, prefetchWorkspaceEntry } from '@/features/workspace/workbenchCache'
 
 const Workspace = lazy(routeLoaders.workbench)
 const AreaPower = lazy(routeLoaders['area-power'])
@@ -78,6 +79,7 @@ export default function DashboardNavigation() {
   const current = useRef(state.route)
   const workbenchSearch = useRef(state.route.page === 'workbench' ? new URL(state.route.href, location.origin).search : '')
   const verified = useRef<string | null>(null)
+  const verifiedWorkspace = useRef<WorkspaceSession | null>(null)
   const pending = useRef<AbortController | null>(null)
   const positions = useRef(new Map<DashboardPage, { x: number; y: number }>())
   const [error, setError] = useState('')
@@ -97,12 +99,22 @@ export default function DashboardNavigation() {
       if (switchingPage) {
         // Warm target route JS chunk in parallel with live session validation.
         prefetchDashboardPage(next.page)
-        // If already in an authorized SSO session and entering Sanity workbench, fetch workbench session
-        // in parallel with /api/session (still gated strictly on the fresh /api/session outcome).
-        const speculativeWorkbench = next.page === 'workbench'
-          && auth.session?.auth_method === 'sso'
+        const ssoBusinessReady = auth.session?.auth_method === 'sso'
           && auth.session.authorization_ready === true
           && auth.session.can_read_business === true
+        const hasVerifiedWorkspace = next.page === 'workbench'
+          && ssoBusinessReady
+          && verifiedWorkspace.current !== null
+          && verifiedWorkspace.current.user.id === auth.session?.user_id
+        if (next.page === 'workbench' && ssoBusinessReady && !hasVerifiedWorkspace) {
+          // Warm /overview (and /versions when block is in URL) while /api/session validates.
+          prefetchWorkspaceEntry(next.href)
+        }
+        // If entering Sanity workbench for the first time in this verified SSO session, fetch
+        // /api/workbench/session in parallel with /api/session (still gated strictly on fresh /api/session).
+        const speculativeWorkbench = next.page === 'workbench'
+          && ssoBusinessReady
+          && !hasVerifiedWorkspace
           ? auth.request<WorkspaceSession>('/api/workbench/session', undefined, false, controller.signal)
             .then(value => ({ ok: true as const, value }), cause => ({ ok: false as const, cause }))
           : null
@@ -111,7 +123,7 @@ export default function DashboardNavigation() {
         try { session = await auth.refreshSession(controller.signal) }
         catch (cause) {
           if (!(cause instanceof DashboardRequestError) || cause.status !== 401 && cause.status !== 403) throw cause
-          next = destination('/'); discard = true; verified.current = null
+          next = destination('/'); discard = true; verified.current = null; verifiedWorkspace.current = null; clearAllWorkbenchCaches()
         }
         if (session) {
           if (session.auth_method !== auth.config?.mode) throw new Error('현재 로그인 방식을 다시 확인해 주세요.')
@@ -120,6 +132,7 @@ export default function DashboardNavigation() {
           const signature = JSON.stringify([session.user_id, session.auth_method, session.is_admin === true, session.can_read_business === true, ready])
           discard = (!!sourceUser && sourceUser !== session.user_id) || (verified.current !== null && verified.current !== signature)
           verified.current = signature
+          if (discard) { verifiedWorkspace.current = null; clearAllWorkbenchCaches() }
           const businessPages = ['versions', 'review', 'workbench', 'area-power', 'timing', 'floorplan']
           if ((!ready && !local) || next.page === 'admin' && (!ready || session.is_admin !== true)
             || businessPages.includes(next.page) && !local && (!ready || session.can_read_business !== true)) {
@@ -128,22 +141,27 @@ export default function DashboardNavigation() {
           if (current.current.page === 'admin' && session.is_admin !== true) discard = true
           if (ready && businessPages.includes(current.current.page) && session.can_read_business !== true) discard = true
           if (next.page === 'workbench' && ready) {
-            let value: WorkspaceSession
-            if (speculativeWorkbench) {
-              const outcome = await speculativeWorkbench
-              if (!outcome.ok) throw outcome.cause
-              value = outcome.value
+            if (!discard && verifiedWorkspace.current && verifiedWorkspace.current.user.id === session.user_id) {
+              initialWorkspace = verifiedWorkspace.current
             } else {
-              value = await auth.request<WorkspaceSession>('/api/workbench/session', undefined, false, controller.signal)
+              let value: WorkspaceSession
+              if (speculativeWorkbench) {
+                const outcome = await speculativeWorkbench
+                if (!outcome.ok) throw outcome.cause
+                value = outcome.value
+              } else {
+                value = await auth.request<WorkspaceSession>('/api/workbench/session', undefined, false, controller.signal)
+              }
+              if (value.environment !== 'PRODUCTION_SSO' || value.user.id !== session.user_id) throw new Error('현재 계정을 다시 확인해 주세요.')
+              verifiedWorkspace.current = value
+              initialWorkspace = value
             }
-            if (value.environment !== 'PRODUCTION_SSO' || value.user.id !== session.user_id) throw new Error('현재 계정을 다시 확인해 주세요.')
-            initialWorkspace = value
           }
         }
       }
       controller.signal.throwIfAborted()
       positions.current.set(current.current.page, { x: window.scrollX, y: window.scrollY })
-      if (discard) positions.current.clear()
+      if (discard) { verifiedWorkspace.current = null; clearAllWorkbenchCaches(); positions.current.clear() }
       if (historyMode === 'push') history.pushState(null, '', next.href)
       else if (next.href !== location.pathname + location.search) history.replaceState(null, '', next.href)
       if (next.page === 'workbench') workbenchSearch.current = new URL(next.href, location.origin).search

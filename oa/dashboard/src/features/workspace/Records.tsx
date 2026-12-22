@@ -13,6 +13,7 @@ import { toolResultStatus, workspaceLabels as labels, workspaceRequest as reques
 import type { GroupRecords, WorkspaceRecord } from './workspaceApi'
 import { extractRecordCode, extractRecordContext, extractRecordTarget } from './sanityItemRegistry'
 import type { FacetSelection } from './GroupPatternBoard'
+import { getCachedGroupRecords, loadGroupRecords } from './workbenchCache'
 
 const facetParam: Record<FacetSelection['kind'], string> = { pattern: 'pattern_key', hierarchy: 'hierarchy_prefix', mode: 'mode', code: 'code', severity: 'severity' }
 const fieldText = (value: unknown) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)
@@ -62,7 +63,8 @@ export default function Records({ base, revision, groupId, eventId, selected, se
   onOpenSchematic?: (target: string, rule?: string) => void;
   onLoaded?: (value: GroupRecords) => void; onError: (value: unknown) => void
 }) {
-  const [data, setData] = useState<GroupRecords | null>(null)
+  const initialCached = getCachedGroupRecords(base, groupId, revision, eventId)
+  const [data, setData] = useState<GroupRecords | null>(() => initialCached)
   const [offset, setOffset] = useState(0)
   const facetKey = facet ? `${facet.kind}:${facet.value}` : ''
   const [lastFacetKey, setLastFacetKey] = useState(facetKey)
@@ -73,14 +75,50 @@ export default function Records({ base, revision, groupId, eventId, selected, se
   const [severityFilter, setSeverityFilter] = useState('')
   const [diffFilter, setDiffFilter] = useState<'' | 'NEW' | 'CARRIED_OVER'>('')
   const [expandedRaw, setExpandedRaw] = useState(false)
-  const [recordId, setRecordId] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [recordId, setRecordId] = useState(() => initialCached?.items[0]?.id || '')
+  const [loading, setLoading] = useState(() => !initialCached)
   const [loadFailed, setLoadFailed] = useState(false)
   const [retry, setRetry] = useState(0)
   const [copyNotice, setCopyNotice] = useState('')
   const loaded = useRef(onLoaded)
   loaded.current = onLoaded
+  const prevTyped = useRef({ search: '', codeFilter: '', modeFilter: '' })
   useEffect(() => {
+    const typedChanged =
+      prevTyped.current.search !== search
+      || prevTyped.current.codeFilter !== codeFilter
+      || prevTyped.current.modeFilter !== modeFilter
+    prevTyped.current = { search, codeFilter, modeFilter }
+
+    const isDefaultGroupPage = Boolean(
+      groupId && offset === 0 && !search && !codeFilter.trim() && !modeFilter.trim()
+      && !severityFilter && !diffFilter && !facet && retry === 0,
+    )
+    if (isDefaultGroupPage) {
+      const hit = getCachedGroupRecords(base, groupId, revision, eventId)
+      if (hit) {
+        setData(hit)
+        setRecordId(previous => hit.items.some(record => record.id === previous) ? previous : hit.items[0]?.id || '')
+        setLoading(false)
+        setLoadFailed(false)
+        loaded.current?.(hit)
+        return
+      }
+      const controller = new AbortController()
+      setLoading(true)
+      setLoadFailed(false)
+      loadGroupRecords(base, groupId!, revision, eventId, controller.signal).then(value => {
+        if (controller.signal.aborted) return
+        setData(value)
+        setRecordId(previous => value.items.some(record => record.id === previous) ? previous : value.items[0]?.id || '')
+        setLoading(false)
+        loaded.current?.(value)
+      }).catch(value => {
+        if (!controller.signal.aborted) { setData(null); setRecordId(''); setLoading(false); setLoadFailed(true); onError(value) }
+      })
+      return () => controller.abort()
+    }
+
     const controller = new AbortController()
     const params = new URLSearchParams({ expected_revision: String(revision), offset: String(offset), limit: '50', search })
     if (groupId) params.set('group_id', groupId)
@@ -94,13 +132,18 @@ export default function Records({ base, revision, groupId, eventId, selected, se
     if (baselineReportId && diffFilter) params.set('baseline_report_id', baselineReportId)
     setLoading(true)
     setLoadFailed(false)
-    const timer = setTimeout(() => request<GroupRecords>(`${base}/clustering/records?${params}`, { signal: controller.signal }).then(value => {
+    const run = () => request<GroupRecords>(`${base}/clustering/records?${params}`, { signal: controller.signal }).then(value => {
       if (controller.signal.aborted) return
       setData(value)
       setRecordId(previous => value.items.some(record => record.id === previous) ? previous : value.items[0]?.id || '')
       setLoading(false)
       loaded.current?.(value)
-    }).catch(value => { if (!controller.signal.aborted) { setData(null); setRecordId(''); setLoading(false); setLoadFailed(true); onError(value) } }), 120)
+    }).catch(value => { if (!controller.signal.aborted) { setData(null); setRecordId(''); setLoading(false); setLoadFailed(true); onError(value) } })
+    if (!typedChanged) {
+      void run()
+      return () => controller.abort()
+    }
+    const timer = setTimeout(run, 120)
     return () => { clearTimeout(timer); controller.abort() }
   }, [base, revision, groupId, eventId, offset, search, codeFilter, modeFilter, severityFilter, diffFilter, baselineReportId, retry, facet?.kind, facet?.value])
   useEffect(() => {

@@ -1,16 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { BookOpenCheck, LoaderCircle } from 'lucide-react'
 import { WorkspaceError, workspaceRequest } from './workspaceApi'
+import type { EvidenceChoiceState } from './workspaceApi'
 import './workspace-addons.css'
 
-type Choice = { stage: 'CLUSTER' | 'REVIEW'; revision: number; binding_sha256: string; enabled: boolean; active: boolean; can_manage: boolean; can_enable: boolean; eligible: boolean }
+type Choice = EvidenceChoiceState
 type Command = { enabled: boolean; expected_revision: number; binding_sha256: string; request_id: string }
 
-export default function EvidenceSharing({ base, stage, disabled = false, onError }: {
-  base: string; stage: Choice['stage']; disabled?: boolean; onError: (error: unknown) => void
+export default function EvidenceSharing({ base, stage, disabled = false, initialChoice, onUpdated, onError }: {
+  base: string; stage: Choice['stage']; disabled?: boolean; initialChoice?: Choice | null;
+  onUpdated?: (choice: Choice) => void; onError: (error: unknown) => void
 }) {
   const id = useId()
-  const [choice, setChoice] = useState<Choice | null>(null)
+  const [choice, setChoice] = useState<Choice | null>(() => initialChoice ?? null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
@@ -19,6 +21,13 @@ export default function EvidenceSharing({ base, stage, disabled = false, onError
   const path = `${base}/evidence/${stage}`
   const label = stage === 'CLUSTER' ? '분류 근거 AI 등록' : '판정 근거 AI 등록'
   useEffect(() => {
+    if (initialChoice !== undefined && reload === 0) {
+      setChoice(initialChoice ?? null)
+      setError('')
+      setBusy(false)
+      pending.current = null
+      return
+    }
     const current = ++epoch.current
     const controller = new AbortController()
     setChoice(null); setError(''); setBusy(false); pending.current = null
@@ -31,7 +40,7 @@ export default function EvidenceSharing({ base, stage, disabled = false, onError
       }
     })
     return () => { epoch.current++; controller.abort() }
-  }, [path, reload])
+  }, [path, reload, initialChoice])
   const locked = disabled || busy || !choice?.can_manage || !choice.enabled && !choice.can_enable
   async function change(enabled: boolean) {
     if (locked || !choice || enabled === choice.enabled) return
@@ -42,7 +51,7 @@ export default function EvidenceSharing({ base, stage, disabled = false, onError
     setBusy(true); setError('')
     try {
       const result = await workspaceRequest<Choice>(path, { body: command })
-      if (current === epoch.current) { setChoice(result); pending.current = null }
+      if (current === epoch.current) { setChoice(result); pending.current = null; onUpdated?.(result) }
     } catch (value) {
       if (current !== epoch.current) return
       setError(value instanceof WorkspaceError && value.code === 'NETWORK_ERROR'

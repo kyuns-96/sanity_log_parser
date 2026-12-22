@@ -7,22 +7,132 @@ violations so engineers focus review effort on genuinely NEW violations.
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
+import threading
 
 from common.sanity_clustering_advice import evidence
 from common.sanity_common import digest
 from common.sanity_precluster import (
     batch_record_signatures, record_exact_signature, record_pattern_signature, record_signature_parts,
 )
+from common.sanity_submission import source_digest
 from oa.sanity_workspace_clustering import WorkspaceClusteringStore
 from oa.sanity_workspace_core import record_id
-from oa.sanity_workspace_sources import hydrate
+from oa.sanity_workspace_sources import hydrate_readonly
+
+# Immutable pair-level signature matching cache keyed by (cur_id, cur_sha, base_id, base_sha).
+# Mutable baseline/current judgments and active partition grouping are overlaid per request.
+_DIFF_PAIR_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_DIFF_PAIR_LOCK = threading.Lock()
+_DIFF_PAIR_MAX = 16
 
 
 def _load_report_records(db, report_payload: dict) -> list[dict]:
     if report_payload.get("source_storage") == "PARTS_V2":
-        report_payload = hydrate(db, report_payload)
+        report_payload = hydrate_readonly(db, report_payload)
     return evidence({"report": report_payload})
+
+
+def _pair_match_data(db, current_report: dict, base_report: dict) -> dict:
+    key = (
+        current_report["id"], source_digest(current_report),
+        base_report["id"], source_digest(base_report),
+    )
+    with _DIFF_PAIR_LOCK:
+        cached = _DIFF_PAIR_CACHE.get(key)
+        if cached is not None:
+            _DIFF_PAIR_CACHE.move_to_end(key)
+            return cached
+
+    cur_records = _load_report_records(db, current_report)
+    base_records = _load_report_records(db, base_report)
+
+    base_parts_list, base_exact_sigs, base_pat_sigs = batch_record_signatures(
+        base_records, base_report, include_exact=True, include_pattern=True
+    )
+    base_exact_rids: dict[str, list[str]] = {}
+    base_pat_rids: dict[str, list[str]] = {}
+    base_exact_counts: Counter[str] = Counter()
+    base_exact_meta: dict[str, dict] = {}
+
+    for idx, rec in enumerate(base_records):
+        rid = rec["id"]
+        exact_sig = base_exact_sigs[idx]
+        pat_sig = base_pat_sigs[idx]
+        parts = base_parts_list[idx]
+        base_exact_counts[exact_sig] += 1
+        base_exact_rids.setdefault(exact_sig, []).append(rid)
+        base_pat_rids.setdefault(pat_sig, []).append(rid)
+        if exact_sig not in base_exact_meta:
+            base_exact_meta[exact_sig] = {
+                "rule_code": parts["rule_code"],
+                "mode": parts["mode"],
+                "object": parts["object"],
+                "template": parts["template"],
+            }
+
+    rule_stats: dict[str, dict] = {}
+    cur_matches: list[tuple[str, str, str | None]] = []
+    seen_base_exact: set[str] = set()
+    new_count = carried_count = exact_count = pattern_count = 0
+
+    cur_parts_list, cur_exact_sigs, cur_pat_sigs = batch_record_signatures(
+        cur_records, current_report, include_exact=True, include_pattern=True
+    )
+    for idx, rec in enumerate(cur_records):
+        exact_sig = cur_exact_sigs[idx]
+        pat_sig = cur_pat_sigs[idx]
+        parts = cur_parts_list[idx]
+        code = parts["rule_code"] or "UNSPECIFIED"
+        stat = rule_stats.setdefault(code, {"rule_code": code, "new": 0, "carried_over": 0, "resolved": 0})
+        if exact_sig in base_exact_rids:
+            seen_base_exact.add(exact_sig)
+            carried_count += 1
+            exact_count += 1
+            stat["carried_over"] += 1
+            cur_matches.append((rec["id"], "EXACT", exact_sig))
+        elif pat_sig in base_pat_rids:
+            carried_count += 1
+            pattern_count += 1
+            stat["carried_over"] += 1
+            cur_matches.append((rec["id"], "PATTERN", pat_sig))
+        else:
+            new_count += 1
+            stat["new"] += 1
+            cur_matches.append((rec["id"], "NEW", None))
+
+    resolved_count = 0
+    resolved_raw: list[tuple[str, dict, int]] = []
+    for sig, count in base_exact_counts.items():
+        if sig not in seen_base_exact:
+            resolved_count += count
+            meta = base_exact_meta[sig]
+            code = meta["rule_code"] or "UNSPECIFIED"
+            stat = rule_stats.setdefault(code, {"rule_code": code, "new": 0, "carried_over": 0, "resolved": 0})
+            stat["resolved"] += count
+            if len(resolved_raw) < 25:
+                resolved_raw.append((sig, meta, count))
+
+    by_rule = sorted(rule_stats.values(), key=lambda r: (-r["new"], -r["carried_over"], r["rule_code"]))
+    entry = {
+        "total": len(cur_records),
+        "new_count": new_count,
+        "carried_count": carried_count,
+        "exact_count": exact_count,
+        "pattern_count": pattern_count,
+        "resolved_count": resolved_count,
+        "by_rule": by_rule,
+        "base_exact_rids": base_exact_rids,
+        "base_pat_rids": base_pat_rids,
+        "cur_matches": cur_matches,
+        "resolved_raw": resolved_raw,
+    }
+    with _DIFF_PAIR_LOCK:
+        _DIFF_PAIR_CACHE[key] = entry
+        _DIFF_PAIR_CACHE.move_to_end(key)
+        while len(_DIFF_PAIR_CACHE) > _DIFF_PAIR_MAX:
+            _DIFF_PAIR_CACHE.popitem(last=False)
+    return entry
 
 
 def _baseline_judgments(db, report_id: str) -> dict[str, dict]:
@@ -118,8 +228,7 @@ def compute_diff(
         chosen = baselines[0]
 
     base_report = ws.report(user_id, block_id, chosen["version_id"], chosen["report_id"], hydrate_source=False)
-    cur_records = _load_report_records(ws.db, current_report)
-    base_records = _load_report_records(ws.db, base_report)
+    pair = _pair_match_data(ws.db, current_report, base_report)
 
     base_judgments = _baseline_judgments(ws.db, base_report["id"])
     # Map baseline record_id -> judgment
@@ -136,86 +245,47 @@ def compute_diff(
         for rid in j["record_ids"]:
             base_rec_judgment[rid] = summary_j
 
-    base_exact: dict[str, dict] = {}
-    base_pattern: dict[str, dict] = {}
-    base_exact_counts: Counter[str] = Counter()
-    base_exact_meta: dict[str, dict] = {}
+    def _sig_judgment(sig_map: dict[str, list[str]], sig: str) -> dict | None:
+        for brid in sig_map.get(sig, ()):
+            j = base_rec_judgment.get(brid)
+            if j is not None:
+                return j
+        return None
 
-    base_parts_list, base_exact_sigs, base_pat_sigs = batch_record_signatures(
-        base_records, base_report, include_exact=True, include_pattern=True
-    )
-    for idx, rec in enumerate(base_records):
-        exact_sig = base_exact_sigs[idx]
-        pat_sig = base_pat_sigs[idx]
-        parts = base_parts_list[idx]
-        judgment = base_rec_judgment.get(rec["id"])
-        base_exact_counts[exact_sig] += 1
-        if exact_sig not in base_exact:
-            base_exact[exact_sig] = {"judgment": judgment, "parts": parts, "record_id": rec["id"]}
-            base_exact_meta[exact_sig] = {
-                "rule_code": parts["rule_code"],
-                "mode": parts["mode"],
-                "object": parts["object"],
-                "template": parts["template"],
-                "prior_judgment": judgment,
-            }
-        elif judgment and not base_exact[exact_sig]["judgment"]:
-            base_exact[exact_sig]["judgment"] = judgment
-            base_exact_meta[exact_sig]["prior_judgment"] = judgment
-        if pat_sig not in base_pattern:
-            base_pattern[pat_sig] = {"judgment": judgment, "parts": parts}
-        elif judgment and not base_pattern[pat_sig]["judgment"]:
-            base_pattern[pat_sig]["judgment"] = judgment
-
-    rule_stats: dict[str, dict] = {}
+    exact_judgment_cache: dict[str, dict | None] = {}
+    pat_judgment_cache: dict[str, dict | None] = {}
     record_status: dict[str, dict] = {}
-    seen_base_exact: set[str] = set()
-    new_count = carried_count = exact_count = pattern_count = 0
-
-    cur_parts_list, cur_exact_sigs, cur_pat_sigs = batch_record_signatures(
-        cur_records, current_report, include_exact=True, include_pattern=True
-    )
-    for idx, rec in enumerate(cur_records):
-        exact_sig = cur_exact_sigs[idx]
-        pat_sig = cur_pat_sigs[idx]
-        parts = cur_parts_list[idx]
-        code = parts["rule_code"] or "UNSPECIFIED"
-        stat = rule_stats.setdefault(code, {"rule_code": code, "new": 0, "carried_over": 0, "resolved": 0})
-        if exact_sig in base_exact:
-            seen_base_exact.add(exact_sig)
-            carried_count += 1
-            exact_count += 1
-            stat["carried_over"] += 1
-            record_status[rec["id"]] = {
+    for rid, kind, sig in pair["cur_matches"]:
+        if kind == "EXACT":
+            if sig not in exact_judgment_cache:
+                exact_judgment_cache[sig] = _sig_judgment(pair["base_exact_rids"], sig)
+            record_status[rid] = {
                 "status": "CARRIED_OVER",
                 "match_kind": "EXACT",
-                "prior": base_exact[exact_sig]["judgment"],
+                "prior": exact_judgment_cache[sig],
             }
-        elif pat_sig in base_pattern:
-            carried_count += 1
-            pattern_count += 1
-            stat["carried_over"] += 1
-            record_status[rec["id"]] = {
+        elif kind == "PATTERN":
+            if sig not in pat_judgment_cache:
+                pat_judgment_cache[sig] = _sig_judgment(pair["base_pat_rids"], sig)
+            record_status[rid] = {
                 "status": "CARRIED_OVER",
                 "match_kind": "PATTERN",
-                "prior": base_pattern[pat_sig]["judgment"],
+                "prior": pat_judgment_cache[sig],
             }
         else:
-            new_count += 1
-            stat["new"] += 1
-            record_status[rec["id"]] = {"status": "NEW", "match_kind": None, "prior": None}
+            record_status[rid] = {"status": "NEW", "match_kind": None, "prior": None}
 
-    resolved_count = 0
     resolved_samples = []
-    for sig, count in base_exact_counts.items():
-        if sig not in seen_base_exact:
-            resolved_count += count
-            meta = base_exact_meta[sig]
-            code = meta["rule_code"] or "UNSPECIFIED"
-            stat = rule_stats.setdefault(code, {"rule_code": code, "new": 0, "carried_over": 0, "resolved": 0})
-            stat["resolved"] += count
-            if len(resolved_samples) < 25:
-                resolved_samples.append({**meta, "count": count})
+    for sig, meta, count in pair["resolved_raw"]:
+        if sig not in exact_judgment_cache:
+            exact_judgment_cache[sig] = _sig_judgment(pair["base_exact_rids"], sig)
+        resolved_samples.append({**meta, "prior_judgment": exact_judgment_cache[sig], "count": count})
+
+    new_count = pair["new_count"]
+    carried_count = pair["carried_count"]
+    exact_count = pair["exact_count"]
+    pattern_count = pair["pattern_count"]
+    resolved_count = pair["resolved_count"]
 
     # Per-group summary for current report's active partition (if any)
     by_group: dict[str, dict] = {}
@@ -282,13 +352,13 @@ def compute_diff(
                 "carry_over_conclusion": carry_conclusion,
             }
 
-    by_rule = sorted(rule_stats.values(), key=lambda r: (-r["new"], -r["carried_over"], r["rule_code"]))
+    by_rule = pair["by_rule"]
     result = {
         "available": True,
         "baselines": baselines,
         "baseline": chosen,
         "summary": {
-            "total": len(cur_records),
+            "total": pair["total"],
             "new": new_count,
             "carried_over": carried_count,
             "resolved": resolved_count,

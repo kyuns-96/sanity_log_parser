@@ -16,7 +16,7 @@ from oa.sanity_workspace_core import (
     catalog_name_id, password_hash, record_id, token_hash, utcnow,
 )
 from oa.sanity_workspace_review import review_summaries
-from oa.sanity_workspace_sources import CURRENT_SOURCES_SQL, delivery_status
+from oa.sanity_workspace_sources import CURRENT_SOURCES_SQL, delivery_status, delivery_statuses, scoped_current_sources_sql
 
 def review_state(report, pipeline):
     """Return the next review step of a report, independent of its Sanity item.
@@ -44,11 +44,11 @@ class WorkspaceStore(WorkspaceCoreStore):
         if eco not in version["payload"]["ecos"]:
             raise ReviewError("INVALID_ECO", "Select an ECO from this version")
         predicates, parameters = ["record_type='WS_REPORT'", "workspace_version_ref=%s", "payload->>'eco' IS NOT DISTINCT FROM %s"], [version["record_id"], eco]
+        scoped_current = scoped_current_sources_sql("workspace_version_ref=%s")
         if not include_history:
-            predicates.append(CURRENT_SOURCES_SQL)
+            predicates.append(scoped_current)
+            parameters.append(version["record_id"])
         base = " AND ".join(predicates)
-        counts = self.db.execute("SELECT payload->>'check_status' AS status,count(*) AS count FROM {oa} WHERE " + base +
-                                 " GROUP BY payload->>'check_status'", parameters).fetchall()
         grouped = self.db.execute(
             "SELECT COALESCE(payload->>'item_id','') AS item_id,payload->>'family' AS family,"
             "payload->>'check_status' AS status,payload->>'parse_status' AS parse_status,"
@@ -56,8 +56,10 @@ class WorkspaceStore(WorkspaceCoreStore):
             "COALESCE(SUM(CASE WHEN (payload->>'record_count') ~ '^[0-9]+$' "
             "THEN (payload->>'record_count')::bigint ELSE 0 END), 0) AS record_count "
             "FROM {oa} WHERE " + base + " GROUP BY 1,2,3,4 ORDER BY 1,2,3,4", parameters).fetchall()
+        counts_map = {}
         groups = {}
         for row in grouped:
+            counts_map[row["status"]] = counts_map.get(row["status"], 0) + row["count"]
             group = groups.setdefault(row["item_id"], {
                 "item_id": row["item_id"], "total": 0, "record_count": 0,
                 "counts": {}, "parse_counts": {}, "families": [],
@@ -105,22 +107,32 @@ class WorkspaceStore(WorkspaceCoreStore):
             parameters.extend((search, search, search, search))
         where = " AND ".join(predicates)
         total = self.db.execute("SELECT count(*) AS n FROM {oa} WHERE " + where, parameters).fetchone()["n"]
-        rows = self.db.execute("SELECT payload - 'raw_report' - 'records' AS item," +
-                               CURRENT_SOURCES_SQL + " AS is_current FROM {oa} WHERE " + where +
-                               " ORDER BY COALESCE(payload->>'submitted_at',payload->>'analysis_created_at') DESC NULLS LAST,"
-                               "workspace_key LIMIT %s OFFSET %s", (*parameters, limit, offset)).fetchall()
+        if include_history:
+            rows = self.db.execute("SELECT payload - 'raw_report' - 'records' AS item," +
+                                   scoped_current + " AS is_current FROM {oa} WHERE " + where +
+                                   " ORDER BY COALESCE(payload->>'submitted_at',payload->>'analysis_created_at') DESC NULLS LAST,"
+                                   "workspace_key LIMIT %s OFFSET %s",
+                                   (version["record_id"], *parameters, limit, offset)).fetchall()
+        else:
+            rows = self.db.execute("SELECT payload - 'raw_report' - 'records' AS item, TRUE AS is_current "
+                                   "FROM {oa} WHERE " + where +
+                                   " ORDER BY COALESCE(payload->>'submitted_at',payload->>'analysis_created_at') DESC NULLS LAST,"
+                                   "workspace_key LIMIT %s OFFSET %s",
+                                   (*parameters, limit, offset)).fetchall()
         reviews = review_summaries(self.db, [row["item"]["id"] for row in rows])
         missing_pipe_ids = [row["item"]["id"] for row in rows if row["item"]["id"] not in all_pipes]
         pipelines = {**all_pipes, **(pipeline_summaries(self.db, missing_pipe_ids, compact=True, ws=self, user_id=user_id) if missing_pipe_ids and len(report_refs) >= 1000 else {})}
+        parts_v2_ids = [row["item"]["id"] for row in rows if row["item"].get("source_storage") == "PARTS_V2"]
+        deliveries = delivery_statuses(self.db, parts_v2_ids) if parts_v2_ids else {}
         for row in rows:
             row['item']['is_current'] = row['is_current']
             if row['item'].get('source_storage') == 'PARTS_V2':
-                row['item'].update(delivery_status(self.db, row['item']))
+                row['item'].update(deliveries.get(row['item']['id']) or delivery_status(self.db, row['item']))
             row["item"]["human_review"] = reviews.get(row["item"]["id"])
             row["item"]["group_review_summary"] = pipelines.get(row["item"]["id"])
             row["item"]["review_state"] = review_state(row["item"], row["item"]["group_review_summary"])
         return {"items": [row["item"] for row in rows], "total": total, "offset": offset, "limit": limit,
-                "counts": {row["status"]: row["count"] for row in counts}, "groups": list(groups.values()),
+                "counts": counts_map, "groups": list(groups.values()),
                 "version": version["payload"]}
 
 

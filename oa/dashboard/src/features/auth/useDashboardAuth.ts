@@ -4,6 +4,7 @@ import { appUrl } from '@/lib/appUrl'
 import { formatDashboardErrorMessage } from '@/lib/apiErrors'
 import { fetchJson, parseApiResponse, type ResponseFormat } from '@/lib/fetchJson'
 import { clearSliceCache, setSliceCacheUser } from '@/features/floorplan/sliceCacheIdb'
+import { clearAllWorkbenchCaches } from '@/features/workspace/workbenchCache'
 
 const AUTH_MODE_HINT_KEY = 'atlas-auth-mode-hint'
 const BOOT_AUTH_TIMEOUT_MS = 15_000
@@ -69,6 +70,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
 
   useEffect(() => {
     setSliceCacheUser(session?.user_id ?? null)
+    clearAllWorkbenchCaches()
   }, [session?.user_id])
 
   useEffect(() => {
@@ -173,14 +175,16 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
       if (version === generation.current && path !== '/api/session' && error instanceof DashboardRequestError &&
           (error.status === 401 || error.code === 'ACCOUNT_NOT_LINKED' || error.code === 'ACCOUNT_DISABLED')) {
         void clearSliceCache()
+        clearAllWorkbenchCaches()
         abortRequests(); setSession(null); setToken(''); setError(error.message)
         setAccountProblem(error.code === 'ACCOUNT_NOT_LINKED' || error.code === 'ACCOUNT_DISABLED')
       } else if (version === generation.current && error instanceof DashboardRequestError &&
           (error.status === 403 || error.code === 'RESOURCE_NOT_FOUND') &&
-          /^\/api\/(bundles(?:\/|\?|$)|evidence\/|receive(?:\?|$))/.test(path)) {
+          /^\/api\/(bundles(?:\/|\?|$)|evidence\/|receive(?:\?|$)|workbench\/)/.test(path)) {
         // A revoked scope must not be repopulated by another in-flight read.
         // Keep the verified identity, but invalidate responses already in flight.
         void clearSliceCache()
+        clearAllWorkbenchCaches()
         abortRequests()
         setBusinessDenied(value => value + 1)
       } else if (version === generation.current && error instanceof DashboardRequestError &&
@@ -204,6 +208,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
     } catch (error) {
       if (error instanceof DashboardRequestError && (error.status === 401 || error.code === 'ACCOUNT_NOT_LINKED' || error.code === 'ACCOUNT_DISABLED')) {
         void clearSliceCache()
+        clearAllWorkbenchCaches()
         abortRequests(); setSession(null); setToken(''); setError(error.message)
         setAccountProblem(error.code === 'ACCOUNT_NOT_LINKED' || error.code === 'ACCOUNT_DISABLED')
       }
@@ -251,6 +256,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
   const logout = async (): Promise<boolean> => {
     if (config?.mode === 'local_token') {
       void clearSliceCache()
+      clearAllWorkbenchCaches()
       abortRequests(); setSession(null); setToken(''); setError(''); setAccountProblem(false)
       return true
     }
@@ -259,6 +265,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
       return false
     }
     void clearSliceCache()
+    clearAllWorkbenchCaches()
     abortRequests(); setSigningOut(true); setError('')
     const controller = new AbortController()
     pending.current.add(controller)
@@ -280,6 +287,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
 
   const retry = () => {
     void clearSliceCache()
+    clearAllWorkbenchCaches()
     bootSessionHandledForConfig.current = null
     abortRequests(); setSession(null); setToken(''); setConfig(null); setError(''); setAccountProblem(false); setRetryCount(value => value + 1)
   }

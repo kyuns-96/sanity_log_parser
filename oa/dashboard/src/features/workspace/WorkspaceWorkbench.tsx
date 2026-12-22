@@ -24,6 +24,7 @@ import { reportDisplayName, aiJobMessage, aiValidationMessage, aiExecutionLabel,
 import type { BatchGroupAIResult, BulkAdoptResult, BulkEvidenceResult, BulkSaveResult, CarryOverResult, CodexJob, GroupBrief, GroupRecords, PageResult, PipelineTask, ProfileAIClusterResult, QuickTriageResult, ReportDiff, WorkbenchView, WorkspaceReport, WorkspaceReports, WorkspaceSession } from './workspaceApi'
 import { extractRecordTarget, formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
 import { AnatomySamples, GroupPatternBoard, LazyAnatomySnippets, anatomyIsMixed, prefetchGroupAnatomy, useGroupAnatomy, type FacetSelection, type FacetSplitRequest } from './GroupPatternBoard'
+import { invalidateGroupReviewCache, prefetchGroupRationale, prefetchGroupRecords, prefetchGroupReview } from './workbenchCache'
 import { GroupTriageMatrix, type BulkHumanJudgmentInput } from './GroupTriageMatrix'
 import { GcaSchematicDrawer } from './schematic/GcaSchematicDrawer'
 import { TriageExportDialog } from './TriageExportDialog'
@@ -146,6 +147,11 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const pending = useRef<{ key: string; id: string } | null>(null)
   const newGroup = useRef<string | null>(null)
   const lastRevision = useRef(-1)
+  const workbenchLoadedRef = useRef<{ base: string; at: number } | null>(null)
+  const diffLoadedRef = useRef<{ key: string; at: number } | null>(null)
+  const modeReportsLoadedRef = useRef<{ key: string; at: number } | null>(null)
+  const groupsLoadedRef = useRef<{ key: string; at: number } | null>(null)
+  const prevGroupSearchRef = useRef('')
 
   const fail = (err: unknown) => handleWorkspaceFailure(err, {
     alive: alive.current,
@@ -205,8 +211,12 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   })
   async function load(signal?: AbortSignal) {
     const epoch = aiFetchEpoch.current
+    invalidateGroupReviewCache(base)
     const value = await request<WorkbenchView>(`${base}/workbench`, { signal })
-    if (alive.current && !signal?.aborted && epoch === aiFetchEpoch.current) initialize(value)
+    if (alive.current && !signal?.aborted && epoch === aiFetchEpoch.current) {
+      workbenchLoadedRef.current = { base, at: Date.now() }
+      initialize(value)
+    }
     return value
   }
   const confirmed = !!data?.summary.confirmed && !activeTask(data.task) && !aiRunning
@@ -218,9 +228,17 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   function beginJudgment() { setMergeMode(false); setSelectedGroups(new Map()); setGroupSearch(''); setGroupOffset(0); setFilter(''); setStep(2) }
   useEffect(() => {
     alive.current = true
+    if (data !== null && workbenchLoadedRef.current && workbenchLoadedRef.current.base === base && Date.now() - workbenchLoadedRef.current.at < 30_000) {
+      return () => { alive.current = false; run.current++ }
+    }
     const controller = new AbortController()
     const epoch = aiFetchEpoch.current
-    request<WorkbenchView>(`${base}/workbench`, { signal: controller.signal }).then(value => { if (!controller.signal.aborted && epoch === aiFetchEpoch.current) initialize(value) }).catch(fail)
+    request<WorkbenchView>(`${base}/workbench`, { signal: controller.signal }).then(value => {
+      if (!controller.signal.aborted && epoch === aiFetchEpoch.current) {
+        workbenchLoadedRef.current = { base, at: Date.now() }
+        initialize(value)
+      }
+    }).catch(fail)
     return () => { alive.current = false; run.current++; controller.abort() }
   }, [base])
   useEffect(() => { if (data) panel.current?.scrollIntoView({ block: 'start' }) }, [!!data])
@@ -230,11 +248,18 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     row?.scrollIntoView({ block: 'nearest' })
   }, [groupId, groups])
   useEffect(() => {
-    if (!production) return
+    if (!production || !data) return
+    const key = `${base}|${baselineReportId}|${data.revision}|${data.summary.reviewed}`
+    if (diff !== null && diffLoadedRef.current && diffLoadedRef.current.key === key && Date.now() - diffLoadedRef.current.at < 30_000) return
     const controller = new AbortController()
     const query = baselineReportId ? `?baseline_report_id=${encodeURIComponent(baselineReportId)}` : ''
     request<ReportDiff>(`${base}/diff${query}`, { signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) setDiff(value) })
+      .then(value => {
+        if (!controller.signal.aborted) {
+          diffLoadedRef.current = { key, at: Date.now() }
+          setDiff(value)
+        }
+      })
       .catch(() => { if (!controller.signal.aborted) setDiff(null) })
     return () => controller.abort()
   }, [base, production, baselineReportId, data?.revision, data?.summary.reviewed])
@@ -244,11 +269,18 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const itemKey = data ? `${data.report.item_id || ''}\u0000${data.report.eco || ''}` : ''
   useEffect(() => {
     if (!data?.report.item_id) { setModeReports([]); return }
+    const key = `${blockId}|${versionId}|${itemKey}`
+    if (modeReportsLoadedRef.current && modeReportsLoadedRef.current.key === key && Date.now() - modeReportsLoadedRef.current.at < 30_000) return
     const controller = new AbortController()
     const params = new URLSearchParams({ item_id: data.report.item_id, limit: '100' })
     if (data.report.eco) params.set('eco', data.report.eco)
     request<WorkspaceReports>(`/blocks/${blockId}/versions/${versionId}/reports?${params}`, { signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) setModeReports(value.items.filter(r => r.is_current !== false && r.item_id === data.report.item_id)) })
+      .then(value => {
+        if (!controller.signal.aborted) {
+          modeReportsLoadedRef.current = { key, at: Date.now() }
+          setModeReports(value.items.filter(r => r.is_current !== false && r.item_id === data.report.item_id))
+        }
+      })
       .catch(() => { if (!controller.signal.aborted) setModeReports([]) })
     return () => controller.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -256,13 +288,18 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
 
   useEffect(() => {
     if (!data?.current) { setGroups(null); return }
-    const controller = new AbortController()
+    const searchChanged = prevGroupSearchRef.current !== groupSearch
+    prevGroupSearchRef.current = groupSearch
     const pageSize = '200'
     const params = new URLSearchParams({ expected_revision: String(data.revision), offset: String(groupOffset), limit: pageSize, search: groupSearch, status: step === 2 ? filter : '', rationale_status: step === 1 ? rationaleFilter : '' })
     if (groupSort && viewMode === 'detail') params.set('sort', groupSort)
     if (historyEvent) params.set('event_id', historyEvent)
-    const timer = setTimeout(() => request<PageResult<GroupBrief>>(`${base}/clustering/groups?${params}`, { signal: controller.signal }).then(value => {
+    const key = `${base}|${params.toString()}|${refresh}`
+    if (groups !== null && groupsLoadedRef.current && groupsLoadedRef.current.key === key && Date.now() - groupsLoadedRef.current.at < 30_000) return
+    const controller = new AbortController()
+    const runFetch = () => request<PageResult<GroupBrief>>(`${base}/clustering/groups?${params}`, { signal: controller.signal }).then(value => {
       if (controller.signal.aborted) return
+      groupsLoadedRef.current = { key, at: Date.now() }
       setGroups(value)
       const filtered = Boolean(groupSearch || (step === 2 ? filter : rationaleFilter))
       setGroupId(previous => {
@@ -271,7 +308,12 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         const first = value.items.reduce((best, g) => severityRank(groupSeverity(g)) < severityRank(groupSeverity(best)) ? g : best, value.items[0])
         return filtered ? first.id : (previous || first.id)
       })
-    }).catch(fail), 120)
+    }).catch(fail)
+    if (!searchChanged) {
+      void runFetch()
+      return () => controller.abort()
+    }
+    const timer = setTimeout(runFetch, 120)
     return () => { clearTimeout(timer); controller.abort() }
   }, [base, data?.revision, groupOffset, groupSearch, filter, rationaleFilter, step, historyEvent, refresh, viewMode, groupSort])
 
@@ -730,6 +772,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         csrf: session.csrf,
         body: { stage, enabled, request_id: crypto.randomUUID() },
       })
+      invalidateGroupReviewCache(base)
       setRefresh(v => v + 1)
       if (alive.current) {
         const label = stage === 'CLUSTER' ? '분류 근거' : '판정 근거'
@@ -832,15 +875,22 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     return [...modes.values()].sort((x, y) => x.mode.localeCompare(y.mode))
   }, [visibleGroups, step, modeReports, reportId, reportMode, data?.current])
   const queueGroups = useMemo(() => modeTree.flatMap(m => m.severities.flatMap(sev => sev.codes.flatMap(bucket => bucket.items))), [modeTree])
-  // Warm the group A/J opens next once the current one is shown, so moving on doesn't wait on its pattern analysis.
+  // Warm the group A/J opens next once the current one is shown, so moving on doesn't wait on network/DB.
   const anatomyReady = !!anatomy.data
   useEffect(() => {
     if (!anatomyReady || !groupId || !data?.revision || viewMode !== 'detail') return
     const idx = queueGroups.findIndex(group => group.id === groupId)
     const todo = (group: GroupBrief) => group.id !== groupId && (step === 1 ? group.rationale.status !== 'CONFIRMED' : !['PASS', 'FAIL'].includes(group.status))
     const next = [...queueGroups.slice(idx + 1), ...queueGroups.slice(0, Math.max(0, idx))].find(todo) || queueGroups[idx + 1]
-    if (next) prefetchGroupAnatomy(base, next.id, data.revision, historyEvent)
-  }, [anatomyReady, groupId, data?.revision, viewMode, queueGroups, step, base, historyEvent])
+    if (!next) return
+    prefetchGroupAnatomy(base, next.id, data.revision, historyEvent)
+    prefetchGroupRecords(base, next.id, data.revision, historyEvent)
+    if (step === 1) {
+      prefetchGroupRationale(base, next.id, data.revision, historyEvent)
+    } else if (confirmed && !historyEvent) {
+      prefetchGroupReview(base, next.id, data.revision, production)
+    }
+  }, [anatomyReady, groupId, data?.revision, viewMode, queueGroups, step, base, historyEvent, confirmed, production])
   const selectedPath = useMemo(() => {
     for (const m of modeTree) for (const bucket of m.codes) if (bucket.items.some(g => g.id === groupId)) return { mode: m.mode, key: bucket.key, severity: bucket.severity }
     return null
@@ -887,7 +937,13 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const mergeGroups = [...selectedGroups.values()]
   const mergeRecordCount = mergeGroups.reduce((total, group) => total + group.record_count, 0)
   const mergeConflict = new Set(mergeGroups.map(group => `${groupCode(group)}\u0000${groupMode(group)}`)).size > 1
-  const chosen = member?.group
+  const selectedBrief = groups?.items.find(group => group.id === groupId) ?? null
+  const chosen = (member?.group && member.group.id === groupId ? member.group : null) ?? (selectedBrief ? {
+    id: selectedBrief.id,
+    label: selectedBrief.label,
+    record_count: selectedBrief.record_count,
+    check_status: selectedBrief.check_status || data.report.check_status || 'UNKNOWN',
+  } : null)
   const reviewReport = { ...data.report, check_status: chosen?.check_status || 'UNKNOWN' }
   const transitionBlocked = !confirmed || dirtyName || dirtyRationale || identityChanged || !!historyEvent || busy || groupNavigating || aiRunning
   const missing = data.summary.rationale_counts.MISSING
@@ -1281,10 +1337,10 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       </section>
       <section className="ws-workbench-detail ws-studio-evidence" aria-label="선택 그룹 상세">
         {groupId ? <>
-          <header className="ws-selected-group-header"><div><h2>{chosen?.label || '선택 그룹 조회 중…'}</h2><span>{chosen ? `로그 ${n(chosen.record_count)}건` : '로그 조회 중'}{chosen && <> · 도구 판정 <Badge variant="outline" className={`ws-status ws-status-${chosen.check_status.toLowerCase()}`}>{labels[toolResultStatus({ ...data.report, check_status: chosen.check_status })]}</Badge></>}</span></div><div className="ws-selected-group-actions">{production && groupId && !historyEvent && <EvidenceSharing key={`evidence:${groupId}:${data.revision}`} base={`${base}/groups/${groupId}`} stage="CLUSTER" disabled={busy || dirtyName || dirtyRationale || aiRunning} onError={fail} />}<Button variant={schematicOpen ? 'default' : 'outline'} size="sm" onClick={() => openSchematic()}><CircuitBoard size={14} />회로도 보기</Button>{step === 1 && data.can_edit && chosen && !historyEvent && <Button variant="ghost" size="sm" disabled={!writable || dirtyRationale} onClick={() => { setEditReason(reason); setEditor('rename') }}><Pencil size={14} />이름 변경</Button>}</div></header>
+          <header className="ws-selected-group-header"><div><h2>{chosen?.label || '선택 그룹 조회 중…'}</h2><span>{chosen ? `로그 ${n(chosen.record_count)}건` : '로그 조회 중'}{chosen && <> · 도구 판정 <Badge variant="outline" className={`ws-status ws-status-${chosen.check_status.toLowerCase()}`}>{labels[toolResultStatus({ ...data.report, check_status: chosen.check_status })]}</Badge></>}</span></div><div className="ws-selected-group-actions">{production && groupId && !historyEvent && <EvidenceSharing key={`evidence:${groupId}:${data.revision}`} base={`${base}/groups/${groupId}`} stage="CLUSTER" initialChoice={selectedBrief?.evidence_choice} onUpdated={nextChoice => setGroups(prev => prev ? { ...prev, items: prev.items.map(g => g.id === groupId ? { ...g, evidence_choice: nextChoice } : g) } : prev)} disabled={busy || dirtyName || dirtyRationale || aiRunning} onError={fail} />}<Button variant={schematicOpen ? 'default' : 'outline'} size="sm" onClick={() => openSchematic()}><CircuitBoard size={14} />회로도 보기</Button>{step === 1 && data.can_edit && chosen && !historyEvent && <Button variant="ghost" size="sm" disabled={!writable || dirtyRationale} onClick={() => { setEditReason(reason); setEditor('rename') }}><Pencil size={14} />이름 변경</Button>}</div></header>
           {(() => { const brief = groups?.items.find(group => group.id === groupId); const line = brief?.rationale.summary || brief?.rationale.reason; return step === 2 && line ? <p className="ws-group-headline" title={line}><b>분류 근거</b>{line}</p> : null })()}
           {step === 1 && selectedRecords.size > 0 && <div className="ws-workbench-edit"><span>로그 {n(selectedRecords.size)}건 선택 · 페이지 간 선택 유지</span><div><Button variant="outline" size="sm" disabled={!writable || dirtyRationale} onClick={() => moveLogs(selectionMove(), groupId)}>선택 로그를 이 그룹으로 이동</Button><Button variant="outline" size="sm" disabled={!writable || dirtyRationale} onClick={() => moveLogs(selectionMove(), NEW_LOG_GROUP)}>새 그룹</Button><Button variant="ghost" size="icon" aria-label="로그 선택 해제" disabled={busy} onClick={() => { setSelectedRecords(new Set()); selectionGroups.current.clear() }}><X size={14} /></Button></div></div>}
-          <div className="ws-decide-slot">{step === 1 ? rationale : confirmed && (groupNavigating || !chosen ? <p role="status" className="ws-loading-status"><LoaderCircle size={16} className="spin" aria-hidden="true" />선택 그룹을 조회 중입니다.</p> : <><WorkspaceReview key={`${groupId}:${data.revision}`} compact strip report={reviewReport} version={data.version} session={session} group={{ id: groupId, cluster_revision: data.revision }} baselineReportId={diff?.baseline?.report_id || baselineReportId || undefined} onExpired={onExpired} onSaved={() => load().catch(fail)} onAdvance={() => advance(2)} /></>)}</div>
+          <div className="ws-decide-slot">{step === 1 ? rationale : confirmed && (groupNavigating || !chosen ? <p role="status" className="ws-loading-status"><LoaderCircle size={16} className="spin" aria-hidden="true" />선택 그룹을 조회 중입니다.</p> : <><WorkspaceReview key={`${groupId}:${data.revision}`} compact strip report={reviewReport} version={data.version} session={session} group={{ id: groupId, cluster_revision: data.revision }} baselineReportId={diff?.baseline?.report_id || baselineReportId || undefined} onExpired={onExpired} onSaved={savedEvent => { setGroups(prev => prev ? { ...prev, items: prev.items.map(g => g.id === groupId ? { ...g, status: savedEvent.conclusion, revision: savedEvent.revision } : g) } : prev); load().catch(fail) }} onAdvance={() => advance(2)} /></>)}</div>
           {records}
         </> : <p className="ws-muted">왼쪽에서 검토할 그룹을 선택하세요.</p>}
       </section>
