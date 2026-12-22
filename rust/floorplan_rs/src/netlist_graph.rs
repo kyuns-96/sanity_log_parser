@@ -6,15 +6,21 @@
 //! 3. Multi-million-string pure-Python `search()` and `resolve_object()` linear fallback scans.
 
 use flate2::read::ZlibDecoder;
+use memmap2::Mmap;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyBytes, PyDict, PyList};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use std::io::Read;
+use std::fs::{self, File};
+use std::io::{BufWriter, Read, Write};
+use std::path::Path;
 
 use crate::net_overlay::{check_tombstoned, read_svarint, read_uvarint};
 use crate::util::{build_pool, sha256_hex};
+
+const NGSC_MAGIC: &[u8; 8] = b"NGSC0001";
+const NGSC_FOOTER: &[u8; 8] = b"NGSCEND1";
 
 const NETLIST_MAGIC: &[u8; 8] = b"DAFPNETL";
 const NETLIST_VERSION: u16 = 2;
@@ -587,6 +593,173 @@ fn match_ci(name: &str, pat_low: &str, pat_chars: Option<&[char]>, use_glob: boo
     }
 }
 
+fn write_u64_le<W: Write>(w: &mut W, v: u64) -> Result<(), String> {
+    w.write_all(&v.to_le_bytes()).map_err(|e| format!("NGSC write error: {e}"))
+}
+
+fn write_str_vec<W: Write>(w: &mut W, items: &[String]) -> Result<(), String> {
+    let total_bytes: u64 = items.iter().map(|s| s.len() as u64).sum();
+    write_u64_le(w, items.len() as u64)?;
+    write_u64_le(w, total_bytes)?;
+    let mut off = 0u64;
+    write_u64_le(w, 0)?;
+    for s in items {
+        off += s.len() as u64;
+        write_u64_le(w, off)?;
+    }
+    for s in items {
+        w.write_all(s.as_bytes()).map_err(|e| format!("NGSC write error: {e}"))?;
+    }
+    Ok(())
+}
+
+fn write_u8_vec<W: Write>(w: &mut W, items: &[u8]) -> Result<(), String> {
+    write_u64_le(w, items.len() as u64)?;
+    w.write_all(items).map_err(|e| format!("NGSC write error: {e}"))
+}
+
+fn write_i8_vec<W: Write>(w: &mut W, items: &[i8]) -> Result<(), String> {
+    write_u64_le(w, items.len() as u64)?;
+    let mut buf = [0u8; 4096];
+    for chunk in items.chunks(4096) {
+        for (i, &v) in chunk.iter().enumerate() {
+            buf[i] = v as u8;
+        }
+        w.write_all(&buf[..chunk.len()]).map_err(|e| format!("NGSC write error: {e}"))?;
+    }
+    Ok(())
+}
+
+fn write_u32_vec<W: Write>(w: &mut W, items: &[u32]) -> Result<(), String> {
+    write_u64_le(w, items.len() as u64)?;
+    let mut buf = [0u8; 16384];
+    for chunk in items.chunks(4096) {
+        for (i, &v) in chunk.iter().enumerate() {
+            buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        w.write_all(&buf[..chunk.len() * 4]).map_err(|e| format!("NGSC write error: {e}"))?;
+    }
+    Ok(())
+}
+
+fn write_f32_vec<W: Write>(w: &mut W, items: &[f32]) -> Result<(), String> {
+    write_u64_le(w, items.len() as u64)?;
+    let mut buf = [0u8; 16384];
+    for chunk in items.chunks(4096) {
+        for (i, &v) in chunk.iter().enumerate() {
+            buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        w.write_all(&buf[..chunk.len() * 4]).map_err(|e| format!("NGSC write error: {e}"))?;
+    }
+    Ok(())
+}
+
+#[inline]
+fn read_u64_le(data: &[u8], pos: &mut usize) -> Result<u64, String> {
+    if 8 > data.len().saturating_sub(*pos) {
+        return Err("Truncated NGSC snapshot header/count.".to_string());
+    }
+    let v = u64::from_le_bytes(data[*pos..*pos + 8].try_into().unwrap());
+    *pos += 8;
+    Ok(v)
+}
+
+fn read_str_vec(data: &[u8], pos: &mut usize) -> Result<Vec<String>, String> {
+    let cnt = usize::try_from(read_u64_le(data, pos)?).map_err(|_| "NGSC string count overflow.".to_string())?;
+    let total_bytes =
+        usize::try_from(read_u64_le(data, pos)?).map_err(|_| "NGSC string blob overflow.".to_string())?;
+    let off_bytes = (cnt + 1)
+        .checked_mul(8)
+        .ok_or_else(|| "NGSC string offset table overflow.".to_string())?;
+    if off_bytes > data.len().saturating_sub(*pos) {
+        return Err("Truncated NGSC string offsets.".to_string());
+    }
+    let off_slice = &data[*pos..*pos + off_bytes];
+    *pos += off_bytes;
+    if total_bytes > data.len().saturating_sub(*pos) {
+        return Err("Truncated NGSC string blob.".to_string());
+    }
+    let blob = std::str::from_utf8(&data[*pos..*pos + total_bytes])
+        .map_err(|e| format!("Invalid UTF-8 in NGSC string blob: {e}"))?;
+    *pos += total_bytes;
+
+    let mut offsets = Vec::with_capacity(cnt + 1);
+    for ch in off_slice.chunks_exact(8) {
+        let o = usize::try_from(u64::from_le_bytes(ch.try_into().unwrap()))
+            .map_err(|_| "NGSC string offset overflow.".to_string())?;
+        if o > total_bytes {
+            return Err("NGSC string offset out of bounds.".to_string());
+        }
+        offsets.push(o);
+    }
+    for i in 0..cnt {
+        if offsets[i] > offsets[i + 1] || !blob.is_char_boundary(offsets[i]) {
+            return Err("Corrupt NGSC string boundary.".to_string());
+        }
+    }
+    if cnt >= 64_000 {
+        let out: Vec<String> = (0..cnt)
+            .into_par_iter()
+            .map(|i| blob[offsets[i]..offsets[i + 1]].to_owned())
+            .collect();
+        Ok(out)
+    } else {
+        let mut out = Vec::with_capacity(cnt);
+        for i in 0..cnt {
+            out.push(blob[offsets[i]..offsets[i + 1]].to_owned());
+        }
+        Ok(out)
+    }
+}
+
+fn read_u8_vec(data: &[u8], pos: &mut usize) -> Result<Vec<u8>, String> {
+    let cnt = usize::try_from(read_u64_le(data, pos)?).map_err(|_| "NGSC u8 count overflow.".to_string())?;
+    if cnt > data.len().saturating_sub(*pos) {
+        return Err("Truncated NGSC u8 vector.".to_string());
+    }
+    let out = data[*pos..*pos + cnt].to_vec();
+    *pos += cnt;
+    Ok(out)
+}
+
+fn read_i8_vec(data: &[u8], pos: &mut usize) -> Result<Vec<i8>, String> {
+    let cnt = usize::try_from(read_u64_le(data, pos)?).map_err(|_| "NGSC i8 count overflow.".to_string())?;
+    if cnt > data.len().saturating_sub(*pos) {
+        return Err("Truncated NGSC i8 vector.".to_string());
+    }
+    let out: Vec<i8> = data[*pos..*pos + cnt].iter().map(|&b| b as i8).collect();
+    *pos += cnt;
+    Ok(out)
+}
+
+fn read_u32_vec(data: &[u8], pos: &mut usize) -> Result<Vec<u32>, String> {
+    let cnt = usize::try_from(read_u64_le(data, pos)?).map_err(|_| "NGSC u32 count overflow.".to_string())?;
+    let nbytes = cnt.checked_mul(4).ok_or_else(|| "NGSC u32 byte overflow.".to_string())?;
+    if nbytes > data.len().saturating_sub(*pos) {
+        return Err("Truncated NGSC u32 vector.".to_string());
+    }
+    let out: Vec<u32> = data[*pos..*pos + nbytes]
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .collect();
+    *pos += nbytes;
+    Ok(out)
+}
+
+fn read_f32_vec(data: &[u8], pos: &mut usize) -> Result<Vec<f32>, String> {
+    let cnt = usize::try_from(read_u64_le(data, pos)?).map_err(|_| "NGSC f32 count overflow.".to_string())?;
+    let nbytes = cnt.checked_mul(4).ok_or_else(|| "NGSC f32 byte overflow.".to_string())?;
+    if nbytes > data.len().saturating_sub(*pos) {
+        return Err("Truncated NGSC f32 vector.".to_string());
+    }
+    let out: Vec<f32> = data[*pos..*pos + nbytes]
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+        .collect();
+    *pos += nbytes;
+    Ok(out)
+}
+
 /// Compact Rust CSR graph decoded directly from `DAFPNETL` v2 single-layer or overlay parts.
 #[pyclass]
 pub struct RsNetlistGraph {
@@ -676,17 +849,54 @@ impl RsNetlistGraph {
                 } else {
                     num_threads.clamp(1, 32)
                 };
-                let decoded_parts: Vec<DecodedCdcPart> = if eff <= 1 || specs.len() <= 1 {
+                let pool = if eff > 1 { Some(build_pool(eff)?) } else { None };
+                let mut decoded_parts: Vec<DecodedCdcPart> = if specs.len() <= 1 || pool.is_none() {
                     specs.iter().map(decode_one_cdc_part).collect::<Result<Vec<_>, _>>()?
                 } else {
-                    let pool = build_pool(eff)?;
-                    pool.install(|| specs.par_iter().map(decode_one_cdc_part).collect::<Result<Vec<_>, _>>())?
+                    pool.as_ref()
+                        .unwrap()
+                        .install(|| specs.par_iter().map(decode_one_cdc_part).collect::<Result<Vec<_>, _>>())?
                 };
 
-                // 1. Collect unique live instances across all parts & orphans
-                // Value: (master_name, logic_kind, x_um, y_um)
-                let mut inst_info: FxHashMap<String, (String, u8, f32, f32)> = FxHashMap::default();
+                // 1. Canonical sorted masters FIRST (tiny table ~1k entries -> avoids cloning 2M+ master strings!)
+                let mut master_set: FxHashMap<String, u32> = FxHashMap::default();
+                master_set.insert(String::new(), 0);
                 for ch in &decoded_parts {
+                    for m in &ch.local_masters {
+                        if !master_set.contains_key(m) {
+                            master_set.insert(m.clone(), 0);
+                        }
+                    }
+                }
+                for (_, mname, _, _, _) in &orphan_rows {
+                    if !master_set.contains_key(mname) {
+                        master_set.insert(mname.clone(), 0);
+                    }
+                }
+                let mut masters: Vec<String> = master_set.into_keys().collect();
+                masters.sort_unstable();
+                let mut master_to_id: FxHashMap<&str, u32> = FxHashMap::default();
+                master_to_id.reserve(masters.len());
+                for (i, m) in masters.iter().enumerate() {
+                    master_to_id.insert(m.as_str(), i as u32);
+                }
+                let empty_master_id = master_to_id[""];
+                let part_master_maps: Vec<Vec<u32>> = decoded_parts
+                    .iter()
+                    .map(|ch| {
+                        ch.local_masters
+                            .iter()
+                            .map(|m| master_to_id.get(m.as_str()).copied().unwrap_or(empty_master_id))
+                            .collect()
+                    })
+                    .collect();
+
+                // 2. Collect unique live instances across all parts & orphans with pre-reserved capacity & u32 master_id
+                let est_insts: usize = decoded_parts.iter().map(|c| c.local_insts.len()).sum::<usize>() + orphan_rows.len();
+                let mut inst_info: FxHashMap<String, (u32, u8, f32, f32)> = FxHashMap::default();
+                inst_info.reserve(est_insts);
+                for (pi, ch) in decoded_parts.iter().enumerate() {
+                    let mmap = &part_master_maps[pi];
                     for (li, iname) in ch.local_insts.iter().enumerate() {
                         if let Some(ref lim) = ch.live_inst_mask {
                             if lim[li] == 0 {
@@ -694,37 +904,41 @@ impl RsNetlistGraph {
                             }
                         }
                         if !inst_info.contains_key(iname) || is_overlay {
-                            let mid = ch.inst_master_ids[li] as usize;
-                            let mname = ch.local_masters.get(mid).cloned().unwrap_or_default();
+                            let lmid = ch.inst_master_ids[li] as usize;
+                            let gmid = mmap.get(lmid).copied().unwrap_or(empty_master_id);
                             let lk = ch.inst_logic_kinds[li];
                             let (ix, iy) = if ch.has_coords {
                                 (dequant_u16(ch.inst_x_q[li], x0, x1), dequant_u16(ch.inst_y_q[li], y0, y1))
                             } else {
                                 (x0 as f32, y0 as f32)
                             };
-                            inst_info.insert(iname.clone(), (mname, lk, ix, iy));
+                            inst_info.insert(iname.clone(), (gmid, lk, ix, iy));
                         }
                     }
                 }
                 for (iname, mname, lk, ix, iy) in orphan_rows {
-                    inst_info.entry(iname).or_insert((mname, lk, ix, iy));
+                    let gmid = master_to_id.get(mname.as_str()).copied().unwrap_or(empty_master_id);
+                    inst_info.entry(iname).or_insert((gmid, lk, ix, iy));
                 }
+                drop(master_to_id);
+                drop(part_master_maps);
 
-                let mut inst_names: Vec<String> = inst_info.keys().cloned().collect();
-                inst_names.sort_unstable();
-                let n_insts = inst_names.len();
-                let mut inst_to_id: FxHashMap<String, u32> = FxHashMap::default();
-                inst_to_id.reserve(n_insts);
-                for (i, nm) in inst_names.iter().enumerate() {
-                    inst_to_id.insert(nm.clone(), i as u32);
+                // Move entries out (ZERO inst_name clones!) and sort in parallel
+                let mut inst_entries: Vec<(String, (u32, u8, f32, f32))> = inst_info.into_iter().collect();
+                if let Some(ref p) = pool {
+                    p.install(|| inst_entries.par_sort_unstable_by(|a, b| a.0.cmp(&b.0)));
+                } else {
+                    inst_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
                 }
+                let n_insts = inst_entries.len();
 
-                // 2. Canonical sorted masters & hierarchies
-                let mut master_set: FxHashMap<String, u32> = FxHashMap::default();
+                let mut inst_names: Vec<String> = Vec::with_capacity(n_insts);
+                let mut inst_master_ids: Vec<u32> = Vec::with_capacity(n_insts);
+                let mut inst_logic_kinds: Vec<u8> = Vec::with_capacity(n_insts);
+                let mut inst_x_um: Vec<f32> = Vec::with_capacity(if has_coords { n_insts } else { 0 });
+                let mut inst_y_um: Vec<f32> = Vec::with_capacity(if has_coords { n_insts } else { 0 });
                 let mut hier_set: FxHashMap<String, u32> = FxHashMap::default();
-                for nm in &inst_names {
-                    let info = &inst_info[nm];
-                    master_set.entry(info.0.clone()).or_insert(0);
+                for (nm, (gmid, lk, ix, iy)) in inst_entries {
                     let h = match nm.rfind('/') {
                         Some(p) => &nm[..p],
                         None => "",
@@ -732,51 +946,55 @@ impl RsNetlistGraph {
                     if !hier_set.contains_key(h) {
                         hier_set.insert(h.to_owned(), 0);
                     }
-                }
-                let mut masters: Vec<String> = master_set.into_keys().collect();
-                masters.sort_unstable();
-                let mut master_to_id: FxHashMap<&str, u32> = FxHashMap::default();
-                for (i, m) in masters.iter().enumerate() {
-                    master_to_id.insert(m.as_str(), i as u32);
-                }
-                let mut hierarchies: Vec<String> = hier_set.into_keys().collect();
-                hierarchies.sort_unstable();
-                let mut hier_to_id: FxHashMap<&str, u32> = FxHashMap::default();
-                for (i, h) in hierarchies.iter().enumerate() {
-                    hier_to_id.insert(h.as_str(), i as u32);
-                }
-
-                let mut inst_master_ids = Vec::with_capacity(n_insts);
-                let mut inst_logic_kinds = Vec::with_capacity(n_insts);
-                let mut inst_hier_ids = Vec::with_capacity(n_insts);
-                let mut inst_x_um = Vec::with_capacity(if has_coords { n_insts } else { 0 });
-                let mut inst_y_um = Vec::with_capacity(if has_coords { n_insts } else { 0 });
-                for nm in &inst_names {
-                    let (ref mname, lk, ix, iy) = inst_info[nm];
-                    inst_master_ids.push(master_to_id[mname.as_str()]);
+                    inst_names.push(nm);
+                    inst_master_ids.push(gmid);
                     inst_logic_kinds.push(lk);
-                    let h = match nm.rfind('/') {
-                        Some(p) => &nm[..p],
-                        None => "",
-                    };
-                    inst_hier_ids.push(hier_to_id[h]);
                     if has_coords {
                         inst_x_um.push(ix);
                         inst_y_um.push(iy);
                     }
                 }
-                drop(master_to_id);
-                drop(hier_to_id);
-                drop(inst_info);
 
-                // 3. Collect all live nets (sort globally when overlay so net_names is lexicographically sorted!)
+                let mut hierarchies: Vec<String> = hier_set.into_keys().collect();
+                hierarchies.sort_unstable();
+                let mut hier_to_id: FxHashMap<&str, u32> = FxHashMap::default();
+                hier_to_id.reserve(hierarchies.len());
+                for (i, h) in hierarchies.iter().enumerate() {
+                    hier_to_id.insert(h.as_str(), i as u32);
+                }
+                let inst_hier_ids: Vec<u32> = if let Some(ref p) = pool {
+                    p.install(|| {
+                        inst_names
+                            .par_iter()
+                            .map(|nm| {
+                                let h = match nm.rfind('/') {
+                                    Some(pos) => &nm[..pos],
+                                    None => "",
+                                };
+                                hier_to_id[h]
+                            })
+                            .collect()
+                    })
+                } else {
+                    inst_names
+                        .iter()
+                        .map(|nm| {
+                            let h = match nm.rfind('/') {
+                                Some(pos) => &nm[..pos],
+                                None => "",
+                            };
+                            hier_to_id[h]
+                        })
+                        .collect()
+                };
+                drop(hier_to_id);
+
+                // 3. Collect all live nets (borrowed zero-clone inst_to_id + Rayon parallel part_inst_maps!)
                 let mut pin_names: Vec<String> = vec![String::new()];
                 let mut pin_name_to_id: FxHashMap<String, u32> = FxHashMap::default();
                 pin_name_to_id.insert(String::new(), 0);
 
-                // Build per-part local->global pin & inst maps
                 let mut part_pin_maps: Vec<Vec<u32>> = Vec::with_capacity(decoded_parts.len());
-                let mut part_inst_maps: Vec<Vec<u32>> = Vec::with_capacity(decoded_parts.len());
                 let mut total_nets = 0usize;
                 for ch in &decoded_parts {
                     total_nets += ch.net_names.len();
@@ -793,14 +1011,41 @@ impl RsNetlistGraph {
                         pmap.push(gpid);
                     }
                     part_pin_maps.push(pmap);
-                    let mut imap = Vec::with_capacity(ch.local_insts.len());
-                    for iname in &ch.local_insts {
-                        imap.push(inst_to_id.get(iname).copied().unwrap_or(u32::MAX));
-                    }
-                    part_inst_maps.push(imap);
                 }
 
-                // Order of (part_idx, local_net_idx)
+                // Borrowed `&str` map references `inst_names` directly (ZERO String clones!) and is Sync for Rayon
+                let part_inst_maps: Vec<Vec<u32>> = {
+                    let mut inst_to_id_ref: FxHashMap<&str, u32> = FxHashMap::default();
+                    inst_to_id_ref.reserve(n_insts);
+                    for (i, nm) in inst_names.iter().enumerate() {
+                        inst_to_id_ref.insert(nm.as_str(), i as u32);
+                    }
+                    if let Some(ref p) = pool {
+                        p.install(|| {
+                            decoded_parts
+                                .par_iter()
+                                .map(|ch| {
+                                    ch.local_insts
+                                        .iter()
+                                        .map(|iname| inst_to_id_ref.get(iname.as_str()).copied().unwrap_or(u32::MAX))
+                                        .collect()
+                                })
+                                .collect()
+                        })
+                    } else {
+                        decoded_parts
+                            .iter()
+                            .map(|ch| {
+                                ch.local_insts
+                                    .iter()
+                                    .map(|iname| inst_to_id_ref.get(iname.as_str()).copied().unwrap_or(u32::MAX))
+                                    .collect()
+                            })
+                            .collect()
+                    }
+                };
+
+                // Order of (part_idx, local_net_idx) — parallel sort for overlays!
                 let mut net_order: Vec<(usize, usize)> = Vec::with_capacity(total_nets);
                 for (pi, ch) in decoded_parts.iter().enumerate() {
                     for ni in 0..ch.net_names.len() {
@@ -808,16 +1053,22 @@ impl RsNetlistGraph {
                     }
                 }
                 if is_overlay {
-                    net_order.sort_by(|&(pa, na), &(pb, nb)| {
-                        decoded_parts[pa].net_names[na].cmp(&decoded_parts[pb].net_names[nb])
-                    });
+                    if let Some(ref p) = pool {
+                        p.install(|| {
+                            net_order.par_sort_unstable_by(|&(pa, na), &(pb, nb)| {
+                                decoded_parts[pa].net_names[na].cmp(&decoded_parts[pb].net_names[nb])
+                            });
+                        });
+                    } else {
+                        net_order.sort_unstable_by(|&(pa, na), &(pb, nb)| {
+                            decoded_parts[pa].net_names[na].cmp(&decoded_parts[pb].net_names[nb])
+                        });
+                    }
                 }
 
                 let mut net_names: Vec<String> = Vec::with_capacity(total_nets + ports.len());
                 let mut net_const_vals: Vec<i8> = Vec::with_capacity(total_nets + ports.len());
                 let mut net_is_clock: Vec<u8> = Vec::with_capacity(total_nets + ports.len());
-                let mut net_to_id: FxHashMap<String, u32> = FxHashMap::default();
-                net_to_id.reserve(total_nets + ports.len());
 
                 // Pass A: count pins per inst & total conns
                 let mut inst_pin_counts: Vec<u32> = vec![0u32; n_insts];
@@ -849,12 +1100,11 @@ impl RsNetlistGraph {
                 let mut inst_pin_net_ids = vec![0u32; total_conns];
                 let mut pin_offsets_um: FxHashMap<(u32, u32), (f32, f32)> = FxHashMap::default();
 
-                // Populate net_names, inst CSR, and pin offsets
+                // Populate net_names (MOVED, zero String clones!), inst CSR, and pin offsets
                 for &(pi, ni) in &net_order {
-                    let ch = &decoded_parts[pi];
+                    let ch = &mut decoded_parts[pi];
                     let gnid = net_names.len() as u32;
-                    let nname = ch.net_names[ni].clone();
-                    net_to_id.insert(nname.clone(), gnid);
+                    let nname = std::mem::take(&mut ch.net_names[ni]);
                     net_names.push(nname);
                     let nf = ch.net_flags[ni];
                     net_is_clock.push(if (nf & NET_FLAG_CLOCK) != 0 { 1 } else { 0 });
@@ -893,7 +1143,7 @@ impl RsNetlistGraph {
                 drop(part_inst_maps);
                 drop(net_order);
 
-                // 4. Ports
+                // 4. Ports — use O(log N) binary_search on sorted net_names (eliminates giant net_to_id HashMap!)
                 let sorted_net_prefix_len = net_names.len();
                 let mut extra_net_index: FxHashMap<String, usize> = FxHashMap::default();
                 let mut port_names: Vec<String> = Vec::with_capacity(ports.len());
@@ -904,13 +1154,16 @@ impl RsNetlistGraph {
                 let mut port_index: FxHashMap<String, u32> = FxHashMap::default();
 
                 for (pname, pdir_code, pnet, px, py_u) in ports {
-                    let pnid = if let Some(&id) = net_to_id.get(&pnet) {
-                        id
+                    let pnid = if let Ok(idx) = net_names[..sorted_net_prefix_len]
+                        .binary_search_by(|s| s.as_str().cmp(pnet.as_str()))
+                    {
+                        idx as u32
+                    } else if let Some(&idx) = extra_net_index.get(&pnet) {
+                        idx as u32
                     } else {
                         let id = net_names.len() as u32;
                         extra_net_index.insert(pnet.clone(), id as usize);
-                        net_names.push(pnet.clone());
-                        net_to_id.insert(pnet, id);
+                        net_names.push(pnet);
                         net_const_vals.push(-1);
                         net_is_clock.push(0);
                         id
@@ -925,7 +1178,6 @@ impl RsNetlistGraph {
                         port_y_um.push(py_u);
                     }
                 }
-                drop(net_to_id);
 
                 // 5. Build compact CSR net -> drivers and net -> loads (ports first, then insts in iid order — exact Python order!)
                 let n_nets = net_names.len();
@@ -1426,5 +1678,290 @@ impl RsNetlistGraph {
             }
             None
         })
+    }
+
+    /// Native GIL-free paginated pin search for high-pin Macros/SRAMs (10,000+ pins in < 1ms).
+    /// Returns `(total_pin_count, filtered_count, Vec<(pin_name, dir, role, net_name, driver_count, fanout_count)>)`.
+    fn list_instance_pins_rs(
+        &self,
+        py: Python<'_>,
+        inst_id: usize,
+        query: &str,
+        direction: &str,
+        offset: usize,
+        limit: usize,
+    ) -> PyResult<(usize, usize, Vec<(String, &'static str, &'static str, String, usize, usize)>)> {
+        if inst_id >= self.inst_names.len() {
+            return Err(PyValueError::new_err("inst_id out of range"));
+        }
+        let q_low = query.trim().to_ascii_lowercase();
+        let want_dir_code: u8 = match direction {
+            "INPUT" => PIN_DIR_INPUT,
+            "OUTPUT" => PIN_DIR_OUTPUT,
+            "INOUT" => PIN_DIR_INOUT,
+            _ => 0,
+        };
+        let lim = limit.clamp(1, 200);
+        let res = py.allow_threads(|| {
+            let s = self.inst_pin_offsets[inst_id] as usize;
+            let e = self.inst_pin_offsets[inst_id + 1] as usize;
+            let total_pins = e - s;
+            let mut matched: Vec<usize> = Vec::with_capacity(if q_low.is_empty() { total_pins } else { total_pins.min(256) });
+            for k in s..e {
+                let dr = self.inst_pin_dir_roles[k];
+                let pdir_code = (dr >> 4) & 0xF;
+                if want_dir_code != 0 && pdir_code != want_dir_code {
+                    continue;
+                }
+                if !q_low.is_empty() {
+                    let pnm = &self.pin_names[self.inst_pin_name_ids[k] as usize];
+                    if !pnm.to_ascii_lowercase().contains(&q_low) {
+                        let nnm = &self.net_names[self.inst_pin_net_ids[k] as usize];
+                        if !nnm.to_ascii_lowercase().contains(&q_low) {
+                            continue;
+                        }
+                    }
+                }
+                matched.push(k);
+            }
+            matched.sort_unstable_by(|&a, &b| {
+                self.pin_names[self.inst_pin_name_ids[a] as usize]
+                    .cmp(&self.pin_names[self.inst_pin_name_ids[b] as usize])
+            });
+            let filtered_count = matched.len();
+            let page_end = (offset.saturating_add(lim)).min(filtered_count);
+            let mut out = Vec::with_capacity(page_end.saturating_sub(offset));
+            if offset < page_end {
+                for &k in &matched[offset..page_end] {
+                    let dr = self.inst_pin_dir_roles[k];
+                    let nid = self.inst_pin_net_ids[k] as usize;
+                    let drv_cnt = (self.net_drv_offsets[nid + 1] - self.net_drv_offsets[nid]) as usize;
+                    let fo_cnt = (self.net_ld_offsets[nid + 1] - self.net_ld_offsets[nid]) as usize;
+                    out.push((
+                        self.pin_names[self.inst_pin_name_ids[k] as usize].clone(),
+                        code_to_pin_dir((dr >> 4) & 0xF),
+                        code_to_pin_role(dr & 0xF),
+                        self.net_names[nid].clone(),
+                        drv_cnt,
+                        fo_cnt,
+                    ));
+                }
+            }
+            (total_pins, filtered_count, out)
+        });
+        Ok(res)
+    }
+
+    /// Atomically serialize this pre-built CSR graph to local disk (`NGSC0001`) for instant cross-worker cold starts.
+    fn save_snapshot_rs(&self, py: Python<'_>, path: &str) -> PyResult<u64> {
+        let path_owned = path.to_string();
+        let written = py
+            .allow_threads(|| -> Result<u64, String> {
+                let dst = Path::new(&path_owned);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent).map_err(|e| format!("NGSC mkdir error: {e}"))?;
+                }
+                let pid = std::process::id();
+                let tid = format!("{:?}", std::thread::current().id())
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .collect::<String>();
+                let tmp_path = format!("{path_owned}.tmp.{pid}.{tid}");
+                let write_res = (|| -> Result<u64, String> {
+                    let file = File::create(&tmp_path).map_err(|e| format!("NGSC create error: {e}"))?;
+                    let mut w = BufWriter::with_capacity(1024 * 1024, file);
+                    w.write_all(NGSC_MAGIC).map_err(|e| format!("NGSC write error: {e}"))?;
+                    w.write_all(&[if self.has_coords { 1u8 } else { 0u8 }])
+                        .map_err(|e| format!("NGSC write error: {e}"))?;
+                    write_u64_le(&mut w, self.sorted_net_prefix_len as u64)?;
+                    write_str_vec(&mut w, &self.masters)?;
+                    write_str_vec(&mut w, &self.pin_names)?;
+                    write_str_vec(&mut w, &self.hierarchies)?;
+                    write_str_vec(&mut w, &self.inst_names)?;
+                    write_str_vec(&mut w, &self.net_names)?;
+                    write_str_vec(&mut w, &self.port_names)?;
+                    write_u8_vec(&mut w, &self.port_dirs)?;
+                    write_u32_vec(&mut w, &self.port_nets)?;
+                    write_f32_vec(&mut w, &self.port_x_um)?;
+                    write_f32_vec(&mut w, &self.port_y_um)?;
+                    write_u32_vec(&mut w, &self.inst_master_ids)?;
+                    write_u8_vec(&mut w, &self.inst_logic_kinds)?;
+                    write_u32_vec(&mut w, &self.inst_hier_ids)?;
+                    write_f32_vec(&mut w, &self.inst_x_um)?;
+                    write_f32_vec(&mut w, &self.inst_y_um)?;
+                    write_u32_vec(&mut w, &self.inst_pin_offsets)?;
+                    write_u32_vec(&mut w, &self.inst_pin_name_ids)?;
+                    write_u8_vec(&mut w, &self.inst_pin_dir_roles)?;
+                    write_u32_vec(&mut w, &self.inst_pin_net_ids)?;
+                    write_i8_vec(&mut w, &self.net_const_vals)?;
+                    write_u8_vec(&mut w, &self.net_is_clock)?;
+                    write_u32_vec(&mut w, &self.net_drv_offsets)?;
+                    write_u32_vec(&mut w, &self.net_drv_node)?;
+                    write_u32_vec(&mut w, &self.net_drv_pin_id)?;
+                    write_u8_vec(&mut w, &self.net_drv_dir_role)?;
+                    write_u32_vec(&mut w, &self.net_ld_offsets)?;
+                    write_u32_vec(&mut w, &self.net_ld_node)?;
+                    write_u32_vec(&mut w, &self.net_ld_pin_id)?;
+                    write_u8_vec(&mut w, &self.net_ld_dir_role)?;
+                    write_u64_le(&mut w, self.pin_offsets_um.len() as u64)?;
+                    let mut po_buf = [0u8; 16];
+                    for (&(iid, pid_k), &(dx, dy)) in &self.pin_offsets_um {
+                        po_buf[0..4].copy_from_slice(&iid.to_le_bytes());
+                        po_buf[4..8].copy_from_slice(&pid_k.to_le_bytes());
+                        po_buf[8..12].copy_from_slice(&dx.to_le_bytes());
+                        po_buf[12..16].copy_from_slice(&dy.to_le_bytes());
+                        w.write_all(&po_buf).map_err(|e| format!("NGSC write error: {e}"))?;
+                    }
+                    w.write_all(NGSC_FOOTER).map_err(|e| format!("NGSC write error: {e}"))?;
+                    w.flush().map_err(|e| format!("NGSC flush error: {e}"))?;
+                    let sz = fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
+                    Ok(sz)
+                })();
+                match write_res {
+                    Ok(sz) => {
+                        fs::rename(&tmp_path, dst).map_err(|e| {
+                            let _ = fs::remove_file(&tmp_path);
+                            format!("NGSC rename error: {e}")
+                        })?;
+                        Ok(sz)
+                    }
+                    Err(err) => {
+                        let _ = fs::remove_file(&tmp_path);
+                        Err(err)
+                    }
+                }
+            })
+            .map_err(PyValueError::new_err)?;
+        Ok(written)
+    }
+
+    /// Load a pre-built `NGSC0001` snapshot directly via `mmap` (zero DB/zlib/HashMap/sort overhead).
+    #[staticmethod]
+    fn load_snapshot_rs(py: Python<'_>, path: &str) -> PyResult<Self> {
+        let path_owned = path.to_string();
+        let loaded = py
+            .allow_threads(|| -> Result<RsNetlistGraph, String> {
+                let file = File::open(&path_owned).map_err(|e| format!("NGSC open error: {e}"))?;
+                let mmap = unsafe { Mmap::map(&file).map_err(|e| format!("NGSC mmap error: {e}"))? };
+                let data: &[u8] = &mmap;
+                if data.len() < 25 || &data[0..8] != NGSC_MAGIC {
+                    return Err("Invalid NGSC snapshot magic.".to_string());
+                }
+                if &data[data.len() - 8..] != NGSC_FOOTER {
+                    return Err("Truncated or corrupt NGSC snapshot footer.".to_string());
+                }
+                let payload = &data[..data.len() - 8];
+                let mut pos = 8usize;
+                let has_coords = payload[pos] != 0;
+                pos += 1;
+                let sorted_net_prefix_len = usize::try_from(read_u64_le(payload, &mut pos)?)
+                    .map_err(|_| "NGSC sorted_net_prefix_len overflow.".to_string())?;
+                let masters = read_str_vec(payload, &mut pos)?;
+                let pin_names = read_str_vec(payload, &mut pos)?;
+                let hierarchies = read_str_vec(payload, &mut pos)?;
+                let inst_names = read_str_vec(payload, &mut pos)?;
+                let net_names = read_str_vec(payload, &mut pos)?;
+                let port_names = read_str_vec(payload, &mut pos)?;
+                let port_dirs = read_u8_vec(payload, &mut pos)?;
+                let port_nets = read_u32_vec(payload, &mut pos)?;
+                let port_x_um = read_f32_vec(payload, &mut pos)?;
+                let port_y_um = read_f32_vec(payload, &mut pos)?;
+                let inst_master_ids = read_u32_vec(payload, &mut pos)?;
+                let inst_logic_kinds = read_u8_vec(payload, &mut pos)?;
+                let inst_hier_ids = read_u32_vec(payload, &mut pos)?;
+                let inst_x_um = read_f32_vec(payload, &mut pos)?;
+                let inst_y_um = read_f32_vec(payload, &mut pos)?;
+                let inst_pin_offsets = read_u32_vec(payload, &mut pos)?;
+                let inst_pin_name_ids = read_u32_vec(payload, &mut pos)?;
+                let inst_pin_dir_roles = read_u8_vec(payload, &mut pos)?;
+                let inst_pin_net_ids = read_u32_vec(payload, &mut pos)?;
+                let net_const_vals = read_i8_vec(payload, &mut pos)?;
+                let net_is_clock = read_u8_vec(payload, &mut pos)?;
+                let net_drv_offsets = read_u32_vec(payload, &mut pos)?;
+                let net_drv_node = read_u32_vec(payload, &mut pos)?;
+                let net_drv_pin_id = read_u32_vec(payload, &mut pos)?;
+                let net_drv_dir_role = read_u8_vec(payload, &mut pos)?;
+                let net_ld_offsets = read_u32_vec(payload, &mut pos)?;
+                let net_ld_node = read_u32_vec(payload, &mut pos)?;
+                let net_ld_pin_id = read_u32_vec(payload, &mut pos)?;
+                let net_ld_dir_role = read_u8_vec(payload, &mut pos)?;
+
+                let po_cnt = usize::try_from(read_u64_le(payload, &mut pos)?)
+                    .map_err(|_| "NGSC pin_offsets count overflow.".to_string())?;
+                let po_bytes = po_cnt
+                    .checked_mul(16)
+                    .ok_or_else(|| "NGSC pin_offsets byte overflow.".to_string())?;
+                if po_bytes > payload.len().saturating_sub(pos) {
+                    return Err("Truncated NGSC pin_offsets.".to_string());
+                }
+                let mut pin_offsets_um: FxHashMap<(u32, u32), (f32, f32)> = FxHashMap::default();
+                pin_offsets_um.reserve(po_cnt);
+                for ch in payload[pos..pos + po_bytes].chunks_exact(16) {
+                    let iid = u32::from_le_bytes(ch[0..4].try_into().unwrap());
+                    let pid_k = u32::from_le_bytes(ch[4..8].try_into().unwrap());
+                    let dx = f32::from_le_bytes(ch[8..12].try_into().unwrap());
+                    let dy = f32::from_le_bytes(ch[12..16].try_into().unwrap());
+                    pin_offsets_um.insert((iid, pid_k), (dx, dy));
+                }
+                pos += po_bytes;
+                if pos != payload.len() || sorted_net_prefix_len > net_names.len() {
+                    return Err("Corrupt NGSC snapshot trailing bytes or bounds.".to_string());
+                }
+
+                let mut extra_net_index: FxHashMap<String, usize> = FxHashMap::default();
+                for (i, nm) in net_names.iter().enumerate().skip(sorted_net_prefix_len) {
+                    extra_net_index.insert(nm.clone(), i);
+                }
+                let mut port_index: FxHashMap<String, u32> = FxHashMap::default();
+                port_index.reserve(port_names.len());
+                for (i, nm) in port_names.iter().enumerate() {
+                    port_index.insert(nm.clone(), i as u32);
+                }
+                let mut pin_name_to_id: FxHashMap<String, u32> = FxHashMap::default();
+                pin_name_to_id.reserve(pin_names.len());
+                for (i, nm) in pin_names.iter().enumerate() {
+                    pin_name_to_id.insert(nm.clone(), i as u32);
+                }
+
+                Ok(RsNetlistGraph {
+                    masters,
+                    pin_names,
+                    hierarchies,
+                    inst_names,
+                    net_names,
+                    sorted_net_prefix_len,
+                    extra_net_index,
+                    port_names,
+                    port_dirs,
+                    port_nets,
+                    port_x_um,
+                    port_y_um,
+                    inst_master_ids,
+                    inst_logic_kinds,
+                    inst_hier_ids,
+                    inst_x_um,
+                    inst_y_um,
+                    has_coords,
+                    inst_pin_offsets,
+                    inst_pin_name_ids,
+                    inst_pin_dir_roles,
+                    inst_pin_net_ids,
+                    net_const_vals,
+                    net_is_clock,
+                    net_drv_offsets,
+                    net_drv_node,
+                    net_drv_pin_id,
+                    net_drv_dir_role,
+                    net_ld_offsets,
+                    net_ld_node,
+                    net_ld_pin_id,
+                    net_ld_dir_role,
+                    pin_offsets_um,
+                    port_index,
+                    pin_name_to_id,
+                })
+            })
+            .map_err(PyValueError::new_err)?;
+        Ok(loaded)
     }
 }

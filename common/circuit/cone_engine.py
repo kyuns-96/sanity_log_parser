@@ -1180,6 +1180,7 @@ def extract_cone(
             "edge_count": len(edges),
             "clock_names": sorted(cone_clocks),
             "blocked_edge_count": sum(1 for e in edges if e["signal_state"] == "blocked"),
+            "rust_accel": rs_backend is not None,
         },
     }
 
@@ -1571,6 +1572,34 @@ def list_instance_pins(
     off = max(0, int(offset))
 
     rs_backend = getattr(graph, "_rs", None)
+    if rs_backend is not None and hasattr(rs_backend, "list_instance_pins_rs"):
+        total_pins, filtered_count, rs_rows = rs_backend.list_instance_pins_rs(
+            iid, query, direction, off, lim
+        )
+        pins_out = [
+            {
+                "name": pn,
+                "direction": pd,
+                "role": pr,
+                "net": nname,
+                "driver_count": int(drv_cnt),
+                "fanout_count": int(fo_cnt),
+            }
+            for pn, pd, pr, nname, drv_cnt, fo_cnt in rs_rows
+        ]
+        return {
+            "found": True,
+            "inst_name": graph.inst_names[iid],
+            "node_id": _node_key_inst(iid),
+            "logic_kind": graph.inst_logic_kind(iid),
+            "master": graph.inst_master(iid),
+            "total_pin_count": int(total_pins),
+            "filtered_count": int(filtered_count),
+            "offset": off,
+            "limit": lim,
+            "pins": pins_out,
+        }
+
     matched: list[tuple[str, str, str, int, str]] = []
     if rs_backend is not None:
         raw_rows = rs_backend.inst_pins_raw(iid)

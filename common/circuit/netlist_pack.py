@@ -31,8 +31,10 @@ from hashlib import blake2b, sha256
 import json
 import math
 import os
+from pathlib import Path
 import struct
 import sys
+import threading
 from typing import Any, Callable, Literal, Sequence
 import zlib
 
@@ -681,6 +683,68 @@ class NetlistGraph:
         obj._port_index = {name: i for i, name in enumerate(obj.port_names)}
         obj._pin_name_to_id = {name: i for i, name in enumerate(obj.pin_names)}
         return obj
+
+    def save_disk_snapshot(self, snapshot_path: str | Path) -> int:
+        """Atomically persist a Rust-backed `RsNetlistGraph` snapshot + `.meta.json` to local disk."""
+        if self._rs is None or not hasattr(self._rs, "save_snapshot_rs"):
+            return 0
+        dst = Path(snapshot_path)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        meta_path = dst.with_suffix(".meta.json")
+        meta_tmp = dst.with_suffix(f".meta.tmp.{os.getpid()}.{threading.get_ident()}.json")
+        meta_payload = {
+            "format": "NGSC0001",
+            "top_module": self.top_module,
+            "source_kind": self.source_kind,
+            "die_bbox_um": list(self.die_bbox_um) if self.die_bbox_um is not None else None,
+        }
+        written = int(self._rs.save_snapshot_rs(str(dst)))
+        try:
+            meta_tmp.write_text(json.dumps(meta_payload, separators=(",", ":")), encoding="utf-8")
+            os.replace(meta_tmp, meta_path)
+        except Exception:
+            try:
+                meta_tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            raise
+        return written
+
+    @classmethod
+    def load_disk_snapshot(
+        cls,
+        snapshot_path: str | Path,
+        *,
+        summary: NetlistPackSummary,
+    ) -> "NetlistGraph | None":
+        """Load a pre-built `NGSC0001` snapshot via Rust `mmap` (returns `None` on miss/mismatch)."""
+        rs_mod = get_rust_accel()
+        if rs_mod is None or not hasattr(rs_mod, "RsNetlistGraph") or not hasattr(rs_mod.RsNetlistGraph, "load_snapshot_rs"):
+            return None
+        dst = Path(snapshot_path)
+        meta_path = dst.with_suffix(".meta.json")
+        if not dst.is_file() or not meta_path.is_file():
+            return None
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("format") != "NGSC0001":
+                return None
+            raw_bbox = meta.get("die_bbox_um")
+            die_bbox = (
+                (float(raw_bbox[0]), float(raw_bbox[1]), float(raw_bbox[2]), float(raw_bbox[3]))
+                if isinstance(raw_bbox, list) and len(raw_bbox) == 4
+                else None
+            )
+            rs_g = rs_mod.RsNetlistGraph.load_snapshot_rs(str(dst))
+            return cls.from_rust(
+                rs_g,
+                top_module=str(meta.get("top_module") or summary.top_module or ""),
+                summary=summary,
+                source_kind=str(meta.get("source_kind") or summary.source_kind or "verilog"),
+                die_bbox_um=die_bbox,
+            )
+        except Exception:
+            return None
 
     def inst_master(self, inst_id: int) -> str:
         if self._rs is not None:

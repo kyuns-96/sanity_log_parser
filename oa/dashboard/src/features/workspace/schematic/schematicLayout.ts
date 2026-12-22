@@ -7,6 +7,7 @@
  * routes orthogonal Manhattan wires with non-overlapping routing channels.
  */
 import type { SchematicEdge, SchematicNode, SchematicPin } from './schematicTypes'
+import { isSymbolicLogicGate, resolveGateSymbolKind } from './schematicGateSymbols'
 
 export type PinAnchor = {
   pin: SchematicPin
@@ -46,8 +47,8 @@ export type SchematicLayout = {
 
 const PAD_X = 64
 const PAD_Y = 56
-const RANK_GAP_X = 112
-const NODE_GAP_Y = 54
+const RANK_GAP_X = 118
+const NODE_GAP_Y = 66
 const MAX_RENDERED_PINS_PER_SIDE = 32
 
 function hasHiddenPinBadge(node: SchematicNode): boolean {
@@ -55,7 +56,7 @@ function hasHiddenPinBadge(node: SchematicNode): boolean {
 }
 
 function nodeSize(node: SchematicNode): { width: number; height: number } {
-  const k = node.logic_kind
+  const k = resolveGateSymbolKind(node)
   if (k === 'PORT_IN' || k === 'PORT_OUT' || k === 'PORT_INOUT') {
     const w = Math.max(118, Math.min(188, 34 + node.short_name.length * 7.2))
     return { width: w, height: 34 }
@@ -63,11 +64,11 @@ function nodeSize(node: SchematicNode): { width: number; height: number } {
   if (k === 'BUF_CHAIN') {
     return { width: 148, height: 46 }
   }
-  if (k === 'BUF' || k === 'INV') {
-    return { width: 112, height: 48 }
-  }
   if (k === 'TIE_HI' || k === 'TIE_LO') {
-    return { width: 92, height: 34 }
+    return { width: 64, height: 42 }
+  }
+  if (k === 'BUF' || k === 'INV') {
+    return { width: k === 'INV' ? 78 : 70, height: 48 }
   }
   const leftCount = Math.min(
     MAX_RENDERED_PINS_PER_SIDE,
@@ -77,27 +78,34 @@ function nodeSize(node: SchematicNode): { width: number; height: number } {
     MAX_RENDERED_PINS_PER_SIDE,
     node.pins.filter(p => p.direction === 'OUTPUT').length,
   )
+  if (isSymbolicLogicGate(k)) {
+    const w = k === 'XOR' || k === 'XNOR' ? 96 : (k === 'NAND' || k === 'NOR' ? 90 : 84)
+    const rows = Math.max(2, leftCount, rightCount)
+    const h = Math.max(52, 16 + rows * 18)
+    return { width: w, height: h }
+  }
   const hasBottom = node.pins.some(p => isBottomPin(node, p))
   const hasHidden = hasHiddenPinBadge(node)
   const rows = Math.max(2, leftCount, rightCount)
   const baseH = Math.max(hasBottom ? 82 : 66, (hasBottom ? 38 : 26) + rows * 20)
   const h = hasHidden ? baseH + 24 : baseH
-  const baseW = k === 'FF' || k === 'LATCH' || k === 'ICG' ? 174 : k === 'MUX' ? 148 : k === 'MACRO' ? 186 : 154
+  const baseW = k === 'FF' || k === 'LATCH' || k === 'ICG' ? 174 : k === 'MUX' ? 148 : k === 'MACRO' ? 186 : 158
   const w = hasHidden ? Math.max(196, baseW) : baseW
   return { width: w, height: h }
 }
 
 function isBottomPin(node: SchematicNode, pin: SchematicPin): boolean {
   if (pin.direction === 'OUTPUT') return false
-  if (node.logic_kind === 'MUX' && pin.role === 'SELECT') return true
-  if (node.logic_kind === 'ICG' && pin.role === 'ENABLE') return true
-  if ((node.logic_kind === 'FF' || node.logic_kind === 'LATCH') && (pin.role === 'RESET' || pin.role === 'SET')) return true
+  const k = resolveGateSymbolKind(node)
+  if (k === 'MUX' && pin.role === 'SELECT') return true
+  if (k === 'ICG' && pin.role === 'ENABLE') return true
+  if ((k === 'FF' || k === 'LATCH') && (pin.role === 'RESET' || pin.role === 'SET')) return true
   return false
 }
 
 function computePinAnchors(node: SchematicNode, x: number, y: number, w: number, h: number): Map<string, PinAnchor> {
   const map = new Map<string, PinAnchor>()
-  const k = node.logic_kind
+  const k = resolveGateSymbolKind(node)
   if (k === 'PORT_IN') {
     const p = node.pins[0]
     if (p) map.set(p.name, { pin: p, side: 'right', x: x + w, y: y + h / 2 })
@@ -118,13 +126,35 @@ function computePinAnchors(node: SchematicNode, x: number, y: number, w: number,
   const bottomPins = node.pins
     .filter(p => isBottomPin(node, p))
     .slice(0, 8)
-  const pinZoneH = hasHiddenPinBadge(node) ? Math.max(42, h - 24) : h
+  const isSym = isSymbolicLogicGate(k)
+  const pinZoneH = !isSym && hasHiddenPinBadge(node) ? Math.max(42, h - 24) : h
 
   // Order FF left pins so D is top and CK is bottom-left
   leftPins.sort((a, b) => {
     const ord = (r: string) => (r === 'DATA_IN' ? 0 : r === 'ENABLE' ? 1 : r === 'CLOCK' ? 2 : 3)
     return ord(a.role) - ord(b.role) || a.name.localeCompare(b.name)
   })
+
+  if (isSym) {
+    // Keep inputs cleanly inside curved/slanted vertical span (16%..84%) and output centered on tip/bubble
+    const padTop = leftPins.length <= 1 ? 0 : h * 0.16
+    const span = Math.max(12, h - padTop * 2)
+    leftPins.forEach((p, idx) => {
+      const py =
+        leftPins.length <= 1
+          ? y + h / 2
+          : y + padTop + (idx * span) / Math.max(1, leftPins.length - 1)
+      map.set(p.name, { pin: p, side: 'left', x, y: py })
+    })
+    rightPins.forEach((p, idx) => {
+      const py =
+        rightPins.length <= 1
+          ? y + h / 2
+          : y + h * 0.25 + (idx * h * 0.5) / Math.max(1, rightPins.length - 1)
+      map.set(p.name, { pin: p, side: 'right', x: x + w, y: py })
+    })
+    return map
+  }
 
   leftPins.forEach((p, idx) => {
     const py = y + ((idx + 1) * pinZoneH) / (leftPins.length + 1)

@@ -136,6 +136,12 @@
 .sch-k-chain    { --nk-fill: #f8fafc; --nk-stroke: #64748b; --nk-badge: #e2e8f0; --nk-text: #334155; }
 .sch-k-tie      { --nk-fill: #fef3c7; --nk-stroke: #b45309; --nk-badge: #fde68a; --nk-text: #78350f; }
 .sch-k-macro    { --nk-fill: #fdf2f8; --nk-stroke: #be185d; --nk-badge: #fce7f3; --nk-text: #831843; }
+.sch-k-buf      { --nk-fill: #f0fdfa; --nk-stroke: #0f766e; --nk-badge: #ccfbf1; --nk-text: #115e59; }
+.sch-k-inv      { --nk-fill: #eef2ff; --nk-stroke: #4338ca; --nk-badge: #e0e7ff; --nk-text: #3730a3; }
+.sch-k-and      { --nk-fill: #ecfdf5; --nk-stroke: #047857; --nk-badge: #d1fae5; --nk-text: #065f46; }
+.sch-k-or       { --nk-fill: #fff7ed; --nk-stroke: #c2410c; --nk-badge: #ffedd5; --nk-text: #9a3412; }
+.sch-k-xor      { --nk-fill: #f0f9ff; --nk-stroke: #0369a1; --nk-badge: #e0f2fe; --nk-text: #075985; }
+.sch-k-combo    { --nk-fill: #f8fafc; --nk-stroke: #475569; --nk-badge: #e2e8f0; --nk-text: #334155; }
 .sch-k-default  { --nk-fill: #ffffff; --nk-stroke: #475569; --nk-badge: #f1f5f9; --nk-text: #1e293b; }
 
 :root[data-theme='dark'] .sch-k-portin  { --nk-fill: #12303a; --nk-stroke: #22b8d6; --nk-badge: #164352; --nk-text: #a5f3fc; }
@@ -146,6 +152,12 @@
 :root[data-theme='dark'] .sch-k-chain   { --nk-fill: #1d2d44; --nk-stroke: #8a9bb3; --nk-badge: #2a3f5c; --nk-text: #cbd5e1; }
 :root[data-theme='dark'] .sch-k-tie     { --nk-fill: #3a2d18; --nk-stroke: #d9a13a; --nk-badge: #54401b; --nk-text: #fde68a; }
 :root[data-theme='dark'] .sch-k-macro   { --nk-fill: #3a1f33; --nk-stroke: #ec6aa8; --nk-badge: #54274a; --nk-text: #fbcfe8; }
+:root[data-theme='dark'] .sch-k-buf     { --nk-fill: #133131; --nk-stroke: #2dd4bf; --nk-badge: #1a4746; --nk-text: #99f6e4; }
+:root[data-theme='dark'] .sch-k-inv     { --nk-fill: #1e2347; --nk-stroke: #818cf8; --nk-badge: #2c3368; --nk-text: #c7d2fe; }
+:root[data-theme='dark'] .sch-k-and     { --nk-fill: #133329; --nk-stroke: #34d399; --nk-badge: #194839; --nk-text: #a7f3d0; }
+:root[data-theme='dark'] .sch-k-or      { --nk-fill: #392418; --nk-stroke: #fb923c; --nk-badge: #52321e; --nk-text: #fed7aa; }
+:root[data-theme='dark'] .sch-k-xor     { --nk-fill: #142f45; --nk-stroke: #38bdf8; --nk-badge: #1c4463; --nk-text: #bae6fd; }
+:root[data-theme='dark'] .sch-k-combo   { --nk-fill: #1f2e42; --nk-stroke: #94a3b8; --nk-badge: #2d425c; --nk-text: #cbd5e1; }
 :root[data-theme='dark'] .sch-k-default { --nk-fill: #1d2d44; --nk-stroke: #94a3b8; --nk-badge: #2a3f5c; --nk-text: #e7effb; }
 
 .sch-drawer {

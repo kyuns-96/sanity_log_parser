@@ -2,6 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { LocateFixed, Minus, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { layoutSchematic, type LaidOutNode, type RoutedEdge } from './schematicLayout'
+import {
+  buildSymbolicGateGeometry,
+  GATE_BUBBLE_RADIUS,
+  gateLeftCurveX,
+  gateSymbolClass,
+  isSymbolicLogicGate,
+  resolveGateSymbolKind,
+  type GateSymbolKind,
+} from './schematicGateSymbols'
 import type { SchematicEdge, SchematicNode, SchematicPin } from './schematicTypes'
 
 type Props = {
@@ -61,54 +70,32 @@ const NODE_COLORS = {
   text: 'var(--nk-text)',
 }
 
-/** 노드 종류 → 팔레트 클래스(schematic.css의 .sch-k-*). 라이트/다크 색은 CSS가 결정한다. */
-function nodeKindClass(kind: string): string {
-  switch (kind) {
-    case 'PORT_IN':
-      return 'sch-k-portin'
-    case 'PORT_OUT':
-    case 'PORT_INOUT':
-      return 'sch-k-portout'
-    case 'MUX':
-      return 'sch-k-mux'
-    case 'ICG':
-      return 'sch-k-icg'
-    case 'FF':
-    case 'LATCH':
-      return 'sch-k-ff'
-    case 'BUF_CHAIN':
-      return 'sch-k-chain'
-    case 'TIE_HI':
-    case 'TIE_LO':
-      return 'sch-k-tie'
-    case 'MACRO':
-      return 'sch-k-macro'
-    default:
-      return 'sch-k-default'
-  }
-}
+function renderGateShape(
+  item: LaidOutNode,
+  symKind: GateSymbolKind,
+  colors: typeof NODE_COLORS,
+  strokeColor: string,
+  strokeWidth: number,
+) {
+  const { x, y, width: w, height: h } = item
 
-function renderGateShape(item: LaidOutNode, colors: typeof NODE_COLORS, strokeColor: string, strokeWidth: number) {
-  const { node, x, y, width: w, height: h } = item
-  const k = node.logic_kind
-
-  if (k === 'PORT_IN') {
+  if (symKind === 'PORT_IN') {
     const tip = 12
     const pts = `${x},${y} ${x + w - tip},${y} ${x + w},${y + h / 2} ${x + w - tip},${y + h} ${x},${y + h}`
     return <polygon points={pts} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} />
   }
-  if (k === 'PORT_OUT' || k === 'PORT_INOUT') {
+  if (symKind === 'PORT_OUT' || symKind === 'PORT_INOUT') {
     const tip = 12
     const pts = `${x},${y + h / 2} ${x + tip},${y} ${x + w},${y} ${x + w},${y + h} ${x + tip},${y + h}`
     return <polygon points={pts} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} />
   }
-  if (k === 'MUX') {
+  if (symKind === 'MUX') {
     // Classic EDA trapezoid (wider left input side, narrower right output side)
     const inset = 11
     const pts = `${x},${y} ${x + w},${y + inset} ${x + w},${y + h - inset} ${x},${y + h}`
     return <polygon points={pts} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} />
   }
-  if (k === 'BUF_CHAIN') {
+  if (symKind === 'BUF_CHAIN') {
     return (
       <g>
         <rect x={x} y={y} width={w} height={h} rx={10} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} strokeDasharray="5 3" />
@@ -117,16 +104,100 @@ function renderGateShape(item: LaidOutNode, colors: typeof NODE_COLORS, strokeCo
       </g>
     )
   }
-  if (k === 'BUF' || k === 'INV') {
-    const r = k === 'INV' ? 5 : 0
-    const bodyW = w - r * 2
+
+  // Authentic IEEE / Verdi symbolic logic gates (BUF, INV, AND, NAND, OR, NOR, XOR, XNOR, TIE_HI, TIE_LO)
+  const symGeom = buildSymbolicGateGeometry(symKind, x, y, w, h)
+  if (symGeom) {
+    if (symKind === 'TIE_HI' || symKind === 'TIE_LO') {
+      return (
+        <g>
+          <rect x={x} y={y} width={w} height={h} rx={6} fill={colors.fill} fillOpacity={0.35} stroke="none" />
+          <path d={symGeom.bodyPath} fill="none" stroke={strokeColor} strokeWidth={Math.max(2, strokeWidth)} strokeLinecap="round" strokeLinejoin="round" />
+          <text
+            x={x + w * 0.68}
+            y={symKind === 'TIE_HI' ? y + 13 : y + h - 10}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={10.5}
+            fontWeight={800}
+            fill={colors.text}
+          >
+            {symGeom.centerGlyph}
+          </text>
+        </g>
+      )
+    }
     return (
       <g>
-        <rect x={x} y={y} width={bodyW} height={h} rx={6} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} />
-        {k === 'INV' && <circle cx={x + w - r} cy={y + h / 2} r={r} fill="var(--sch-inv-bubble)" stroke={strokeColor} strokeWidth={strokeWidth} />}
+        <path
+          d={symGeom.bodyPath}
+          fill={colors.fill}
+          stroke={strokeColor}
+          strokeWidth={strokeWidth}
+          strokeLinejoin="round"
+        />
+        {symGeom.extraPaths?.map((ep, idx) => (
+          <path
+            key={idx}
+            d={ep}
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+          />
+        ))}
+        {symGeom.bubble && (
+          <circle
+            cx={symGeom.bubble.cx}
+            cy={symGeom.bubble.cy}
+            r={symGeom.bubble.r}
+            fill="var(--sch-inv-bubble)"
+            stroke={strokeColor}
+            strokeWidth={strokeWidth}
+          />
+        )}
+        {symGeom.centerGlyph && (
+          <text
+            x={x + w / 2 + (symGeom.centerOffsetX ?? 0)}
+            y={y + h / 2}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={11.5}
+            fontWeight={800}
+            fill={colors.text}
+            opacity={0.78}
+          >
+            {symGeom.centerGlyph}
+          </text>
+        )}
       </g>
     )
   }
+
+  // Compound inverted logic gates (AOI / OAI): chamfered body + output inversion bubble
+  if (symKind === 'AOI' || symKind === 'OAI') {
+    const r = GATE_BUBBLE_RADIUS
+    const bodyW = w - r * 2
+    const c = 8
+    const pts = `${x},${y} ${x + bodyW - c},${y} ${x + bodyW},${y + c} ${x + bodyW},${y + h - c} ${x + bodyW - c},${y + h} ${x},${y + h}`
+    return (
+      <g>
+        <polygon points={pts} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} strokeLinejoin="round" />
+        <circle cx={x + w - r} cy={y + h / 2} r={r} fill="var(--sch-inv-bubble)" stroke={strokeColor} strokeWidth={strokeWidth} />
+      </g>
+    )
+  }
+
+  // ICG: two-zone latch + clock-gate divider box
+  if (symKind === 'ICG') {
+    return (
+      <g>
+        <rect x={x} y={y} width={w} height={h} rx={6} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} />
+        <line x1={x + w * 0.64} y1={y + 4} x2={x + w * 0.64} y2={y + h - 4} stroke={colors.stroke} strokeWidth={1} strokeDasharray="3 2" opacity={0.5} />
+      </g>
+    )
+  }
+
   return <rect x={x} y={y} width={w} height={h} rx={6} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} />
 }
 
@@ -400,14 +471,16 @@ export function SchematicCanvas({
                       ? 'var(--sch-focus)'
                       : colors.stroke
               const strokeWidth = isAiRoot || isAiHl || isSelected ? 2.8 : isHovered || node.is_focus ? 2.4 : 1.6
-              const isPort = node.logic_kind.startsWith('PORT_')
-              const isChain = node.logic_kind === 'BUF_CHAIN'
+              const symKind = resolveGateSymbolKind(node)
+              const isPort = symKind.startsWith('PORT_')
+              const isChain = symKind === 'BUF_CHAIN'
+              const isSymGate = isSymbolicLogicGate(symKind)
 
               return (
                 <g
                   key={node.id}
                   data-sch-node={node.id}
-                  className={`sch-node ${nodeKindClass(node.logic_kind)}${isSelected ? ' sch-node-selected' : ''}${isHovered ? ' sch-node-hovered' : ''}${isAiRoot || isAiHl ? ' sch-node-ai-hl' : ''}`}
+                  className={`sch-node ${gateSymbolClass(symKind)}${isSelected ? ' sch-node-selected' : ''}${isHovered ? ' sch-node-hovered' : ''}${isAiRoot || isAiHl ? ' sch-node-ai-hl' : ''}`}
                   style={{ cursor: 'pointer' }}
                   onClick={() => onSelectNode(node.id)}
                   onDoubleClick={() => onDoubleClickNode?.(node)}
@@ -429,10 +502,10 @@ export function SchematicCanvas({
                     />
                   )}
 
-                  {renderGateShape(item, colors, strokeColor, strokeWidth)}
+                  {renderGateShape(item, symKind, colors, strokeColor, strokeWidth)}
 
-                  {/* Top status pills: AI Root / Common Root / Focus / SDC badges */}
-                  <g transform={`translate(${x}, ${y - 9})`}>
+                  {/* Top status pills: AI Root / Common Root / Focus */}
+                  <g transform={`translate(${x}, ${y - (isSymGate ? 22 : 9)})`}>
                     {isAiRoot && (
                       <g transform="translate(0, -14)">
                         <rect x={0} y={0} width={66} height={16} rx={4} fill="var(--sch-ai)" />
@@ -459,10 +532,10 @@ export function SchematicCanvas({
                     )}
                   </g>
 
-                  {/* Node body label */}
+                  {/* Node body label (Verdi external top/bottom labels for IEEE gate symbols) */}
                   {isPort ? (
                     <text
-                      x={x + (node.logic_kind === 'PORT_IN' ? (w - 10) / 2 : (w + 10) / 2)}
+                      x={x + (symKind === 'PORT_IN' ? (w - 10) / 2 : (w + 10) / 2)}
                       y={y + h / 2}
                       textAnchor="middle"
                       dominantBaseline="central"
@@ -481,6 +554,28 @@ export function SchematicCanvas({
                         더블클릭으로 펼치기
                       </text>
                     </g>
+                  ) : isSymGate ? (
+                    <g>
+                      <text
+                        x={x + w / 2}
+                        y={y - 7}
+                        textAnchor="middle"
+                        fontSize={10}
+                        fontWeight={700}
+                        fill="var(--sch-text)"
+                      >
+                        {node.short_name.length > 18 ? `${node.short_name.slice(0, 17)}…` : node.short_name}
+                      </text>
+                      <text
+                        x={x + w / 2}
+                        y={y + h + 11}
+                        textAnchor="middle"
+                        fontSize={8.5}
+                        fill="var(--sch-text-muted)"
+                      >
+                        {symKind} · {node.master.length > 14 ? `${node.master.slice(0, 13)}…` : node.master}
+                      </text>
+                    </g>
                   ) : (
                     (() => {
                       const hiddenCount = node.hidden_pin_count ?? Math.max(0, node.pins.length - anchors.size)
@@ -492,11 +587,12 @@ export function SchematicCanvas({
                         shownCount > 0
                           ? `표시 ${shownCount} / 총 ${totalPinCount.toLocaleString()}핀`
                           : `총 ${totalPinCount.toLocaleString()}핀 · 핀 검색`
+                      const kindBadgeLabel = symKind !== 'UNKNOWN' ? symKind : node.logic_kind
                       return (
                         <g>
-                          <rect x={x + 8} y={y + 6} width={Math.min(w - 16, 48)} height={15} rx={3} fill={colors.badgeBg} />
+                          <rect x={x + 8} y={y + 6} width={Math.min(w - 16, Math.max(42, kindBadgeLabel.length * 6.5 + 10))} height={15} rx={3} fill={colors.badgeBg} />
                           <text x={x + 12} y={y + 13.5} dominantBaseline="central" fontSize={9} fontWeight={700} fill={colors.text}>
-                            {node.logic_kind}
+                            {kindBadgeLabel}
                           </text>
                           <text x={x + w / 2} y={bodyCenterY - 2} textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700} fill="var(--sch-text)">
                             {node.short_name.length > 18 ? `${node.short_name.slice(0, 17)}…` : node.short_name}
@@ -557,8 +653,17 @@ export function SchematicCanvas({
                       const pinInteractive = Boolean(onClickPin || onDoubleClickPin)
                       const badgeText = unloadedCnt > 99 ? '+99' : `+${unloadedCnt}`
                       const badgeW = Math.max(18, badgeText.length * 5.6 + 6)
-                      const badgeX = anc.side === 'left' ? anc.x - badgeW - 4 : anc.side === 'right' ? anc.x + 4 : anc.x - badgeW / 2
+                      const badgeX = anc.side === 'left' ? anc.x - badgeW - (isSymGate ? 14 : 4) : anc.side === 'right' ? anc.x + (isSymGate ? 14 : 4) : anc.x - badgeW / 2
                       const badgeY = anc.side === 'bottom' ? anc.y + 4 : anc.y - 7
+                      const curveHitX = isSymGate && anc.side === 'left' ? gateLeftCurveX(symKind, x, y, w, h, anc.y) : anc.x
+                      const showPinLeadIn = isSymGate && anc.side === 'left' && curveHitX > anc.x + 0.5
+                      const labelX = isSymGate
+                        ? (anc.side === 'left' ? anc.x - 4 : anc.side === 'right' ? anc.x + 4 : anc.x)
+                        : (anc.side === 'left' ? anc.x + (isClock ? 11 : 6) : anc.side === 'right' ? anc.x - 6 : anc.x)
+                      const labelY = isSymGate && anc.side !== 'bottom' ? anc.y - 6 : (anc.side === 'bottom' ? anc.y - 6 : anc.y)
+                      const labelAnchor = isSymGate
+                        ? (anc.side === 'left' ? 'end' : anc.side === 'right' ? 'start' : 'middle')
+                        : (anc.side === 'left' ? 'start' : anc.side === 'right' ? 'end' : 'middle')
                       return (
                         <g
                           key={anc.pin.name}
@@ -575,14 +680,24 @@ export function SchematicCanvas({
                           </title>
                           {pinInteractive && (
                             <rect
-                              x={anc.side === 'left' ? anc.x - 10 : anc.side === 'right' ? anc.x - 36 : anc.x - 16}
+                              x={anc.side === 'left' ? anc.x - 16 : anc.side === 'right' ? anc.x - 16 : anc.x - 16}
                               y={anc.y - 8}
-                              width={anc.side === 'bottom' ? 32 : 46}
+                              width={isSymGate ? 32 : (anc.side === 'bottom' ? 32 : 46)}
                               height={16}
                               fill="transparent"
                             />
                           )}
-                          {isClock && anc.side === 'left' ? (
+                          {showPinLeadIn && (
+                            <line
+                              x1={anc.x}
+                              y1={anc.y}
+                              x2={curveHitX}
+                              y2={anc.y}
+                              stroke={isSelPinNet ? 'var(--sch-net-sel, #0ea5e9)' : strokeColor}
+                              strokeWidth={isSelPinNet ? 2.2 : 1.5}
+                            />
+                          )}
+                          {isClock && anc.side === 'left' && !isSymGate ? (
                             <polygon
                               points={`${anc.x},${anc.y - 5} ${anc.x + 8},${anc.y} ${anc.x},${anc.y + 5}`}
                               fill="var(--sch-sky-bg)"
@@ -590,14 +705,14 @@ export function SchematicCanvas({
                               strokeWidth={1.3}
                             />
                           ) : (
-                            <circle cx={anc.x} cy={anc.y} r={isSelPinNet ? 4.2 : 3.2} fill={dotColor} />
+                            <circle cx={anc.x} cy={anc.y} r={isSelPinNet ? 4.2 : (isSymGate ? 2.6 : 3.2)} fill={dotColor} />
                           )}
                           <text
-                            x={anc.side === 'left' ? anc.x + (isClock ? 11 : 6) : anc.side === 'right' ? anc.x - 6 : anc.x}
-                            y={anc.side === 'bottom' ? anc.y - 6 : anc.y}
-                            textAnchor={anc.side === 'left' ? 'start' : anc.side === 'right' ? 'end' : 'middle'}
+                            x={labelX}
+                            y={labelY}
+                            textAnchor={labelAnchor}
                             dominantBaseline="central"
-                            fontSize={9}
+                            fontSize={isSymGate ? 8.2 : 9}
                             fontWeight={isSelPinNet || isBlocked || isClock ? 700 : 500}
                             fill={isSelPinNet ? 'var(--sch-net-sel, #0ea5e9)' : isBlocked ? 'var(--sch-blocked)' : isClock ? 'var(--sch-clock-text)' : 'var(--sch-pin-text)'}
                           >
@@ -648,8 +763,9 @@ export function SchematicCanvas({
                           : 'var(--sch-text-2)'
                     const label = badge.label.length > 22 ? `${badge.label.slice(0, 21)}…` : badge.label
                     const bw = Math.max(66, Math.min(156, label.length * 6.2 + 12))
+                    const chipTopOffset = isSymGate ? 18 : 5
                     return (
-                      <g key={`${badge.kind}-${idx}`} transform={`translate(${x}, ${y + h + 5 + idx * 18})`}>
+                      <g key={`${badge.kind}-${idx}`} transform={`translate(${x}, ${y + h + chipTopOffset + idx * 18})`}>
                         <rect x={0} y={0} width={bw} height={16} rx={4} fill={bg} stroke={fg} strokeWidth={0.8} />
                         <text x={6} y={8} dominantBaseline="central" fontSize={9} fontWeight={700} fill={fg}>
                           {label}
