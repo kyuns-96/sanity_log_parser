@@ -11,13 +11,22 @@ import {
   type ScanPackStore,
   type ScanViewState,
 } from '../scanPack'
+import {
+  DASH_CLIP_THRESHOLD_PX,
+  renderClippedDashedPolyline,
+  renderClippedDashedSegment,
+  svgRectCorners,
+  type SvgClipRect,
+} from './helpers'
 
 export interface FloorplanScanOverlaySvgProps {
   scanPackStore: ScanPackStore
   scanView: ScanViewState
   isDarkTheme: boolean
+  k?: number
   px: (screenPx: number) => number
   screen: (x: number, y: number) => string
+  clipRect?: SvgClipRect
   onSelectCluster?: (cluster: OccClusterEntry) => void
   onSelectElement?: (el: ScanElementEntry) => void
   onSelectHop?: (hop: ScanLongHopEntry) => void
@@ -29,8 +38,10 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
   scanPackStore,
   scanView,
   isDarkTheme,
+  k,
   px,
   screen,
+  clipRect,
   onSelectCluster,
   onSelectElement,
   onSelectHop,
@@ -109,6 +120,7 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
 
   if (!scanView.enabled) return null
 
+  const effK = k ?? px(1)
   const haloStroke = isDarkTheme ? 'rgba(15, 23, 42, 0.9)' : 'rgba(255, 255, 255, 0.92)'
   const labelBg = isDarkTheme ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.92)'
   const labelInk = isDarkTheme ? '#f8fafc' : '#0f172a'
@@ -150,19 +162,22 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
                 strokeLinecap="round"
               />
             )}
-            {abnormalSegs.map(s => (
-              <line
-                key={s.key}
-                x1={s.x0}
-                y1={s.y0}
-                x2={s.x1}
-                y2={s.y1}
-                stroke={s.cross ? '#ef4444' : '#f59e0b'}
-                strokeWidth={px(s.cross ? 2.4 : 1.9)}
-                strokeDasharray={s.cross ? `${px(5)} ${px(3)}` : undefined}
-                strokeOpacity={0.92}
-              />
-            ))}
+            {abnormalSegs.map(s =>
+              renderClippedDashedSegment({
+                key: s.key,
+                x1: s.x0,
+                y1: s.y0,
+                x2: s.x1,
+                y2: s.y1,
+                clipRect,
+                k: effK,
+                stroke: s.cross ? '#ef4444' : '#f59e0b',
+                strokeWidth: px(s.cross ? 2.4 : 1.9),
+                dashArray: s.cross ? `${px(5)} ${px(3)}` : undefined,
+                dashPeriod: s.cross ? px(8) : 0,
+                strokeOpacity: 0.92,
+              }),
+            )}
             {/* Chain start / stop markers */}
             <circle cx={poly.xs[0]} cy={-poly.ys[0]} r={px(3.2)} fill="#22c55e" stroke={haloStroke} strokeWidth={px(1.1)} />
             <rect
@@ -207,16 +222,20 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
                 strokeLinecap="round"
               />
             )}
-            <line
-              x1={hop.x0_um}
-              y1={-hop.y0_um}
-              x2={hop.x1_um}
-              y2={-hop.y1_um}
-              stroke={stroke}
-              strokeWidth={px(isHi ? 3.2 : (hop.crosses_macro ? 2.0 : 1.4))}
-              strokeDasharray={hop.crosses_macro ? `${px(5)} ${px(3)}` : `${px(3)} ${px(2)}`}
-              strokeOpacity={isHi ? 1 : 0.85}
-            />
+            {renderClippedDashedSegment({
+              x1: hop.x0_um,
+              y1: -hop.y0_um,
+              x2: hop.x1_um,
+              y2: -hop.y1_um,
+              clipRect,
+              k: effK,
+              stroke,
+              strokeWidth: px(isHi ? 3.2 : (hop.crosses_macro ? 2.0 : 1.4)),
+              dashArray: hop.crosses_macro ? `${px(5)} ${px(3)}` : `${px(3)} ${px(2)}`,
+              dashPeriod: hop.crosses_macro ? px(8) : px(5),
+              strokeOpacity: isHi ? 1 : 0.85,
+              pointerEvents: 'stroke',
+            })}
             {isHi && (
               <>
                 <circle cx={hop.x0_um} cy={-hop.y0_um} r={px(4.5)} fill={stroke} stroke={haloStroke} strokeWidth={px(1.4)} />
@@ -246,17 +265,19 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
               {`${meta.label}: ${el.name} (${el.cell_count} cells, span ${el.intra_span_um.toFixed(1)}μm${el.nearest_pin_um !== null ? `, pin ${el.nearest_pin_name} ${el.nearest_pin_um.toFixed(1)}μm` : ''}${el.in_macro_channel ? ' · Macro 채널 끼임' : ''})`}
             </title>
             {el.nearest_pin_pos_um && (el.kind === 'edt' || el.kind === 'edt_decomp' || el.kind === 'edt_comp' || el.kind === 'wbr') && (
-              <line
-                x1={el.cx_um}
-                y1={-el.cy_um}
-                x2={el.nearest_pin_pos_um[0]}
-                y2={-el.nearest_pin_pos_um[1]}
-                stroke={meta.color}
-                strokeWidth={px(1.2)}
-                strokeDasharray={`${px(3)} ${px(3)}`}
-                strokeOpacity={0.65}
-                pointerEvents="none"
-              />
+              renderClippedDashedSegment({
+                x1: el.cx_um,
+                y1: -el.cy_um,
+                x2: el.nearest_pin_pos_um[0],
+                y2: -el.nearest_pin_pos_um[1],
+                clipRect,
+                k: effK,
+                stroke: meta.color,
+                strokeWidth: px(1.2),
+                dashArray: `${px(3)} ${px(3)}`,
+                dashPeriod: px(6),
+                strokeOpacity: 0.65,
+              })
             )}
             {bx1 - bx0 > 0.5 && by1 - by0 > 0.5 && (
               <rect
@@ -291,6 +312,11 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
         const pad = Math.max(px(10), 4)
         const isSel = scanView.selectedClusterId === cl.cluster_id
         const badgeTxt = `OCC 군집 #${cl.cluster_id + 1} · ${cl.size}개 (${cl.span_um.toFixed(0)}μm)`
+        const rx = bx0 - pad
+        const ry = -(by1 + pad)
+        const rw = Math.max(px(20), bx1 - bx0 + pad * 2)
+        const rh = Math.max(px(20), by1 - by0 + pad * 2)
+        const clipClusterDash = Boolean(clipRect && effK > 0 && (2 * (rw + rh)) / effK > DASH_CLIP_THRESHOLD_PX)
         return (
           <g
             key={`occ-cluster-${cl.cluster_id}`}
@@ -304,17 +330,27 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
               {`${badgeTxt} · min pair ${cl.min_pair_um.toFixed(1)}μm · mean ${cl.mean_pair_um.toFixed(1)}μm${cl.clock_domains.length ? ` · clocks: ${cl.clock_domains.join(', ')}` : ''}`}
             </title>
             <rect
-              x={bx0 - pad}
-              y={-(by1 + pad)}
-              width={Math.max(px(20), bx1 - bx0 + pad * 2)}
-              height={Math.max(px(20), by1 - by0 + pad * 2)}
+              x={rx}
+              y={ry}
+              width={rw}
+              height={rh}
               rx={px(8)}
               fill="#ef4444"
               fillOpacity={isSel ? 0.18 : 0.10}
-              stroke={isSel ? '#dc2626' : '#f97316'}
-              strokeWidth={px(isSel ? 2.6 : 1.9)}
-              strokeDasharray={`${px(6)} ${px(3)}`}
+              stroke={clipClusterDash ? 'none' : (isSel ? '#dc2626' : '#f97316')}
+              strokeWidth={clipClusterDash ? undefined : px(isSel ? 2.6 : 1.9)}
+              strokeDasharray={clipClusterDash ? undefined : `${px(6)} ${px(3)}`}
             />
+            {clipClusterDash && clipRect && renderClippedDashedPolyline({
+              keyPrefix: `occ-cl-${cl.cluster_id}`,
+              svgPts: svgRectCorners(rx, ry, rx + rw, ry + rh),
+              closed: true,
+              clipRect,
+              stroke: isSel ? '#dc2626' : '#f97316',
+              strokeWidth: px(isSel ? 2.6 : 1.9),
+              dashArray: `${px(6)} ${px(3)}`,
+              dashPeriod: px(9),
+            })}
             <g transform={screen(cl.cx_um, -(by1 + pad))}>
               <rect
                 x={-Math.min(110, badgeTxt.length * 3.3 + 8)}
@@ -362,16 +398,19 @@ export const FloorplanScanOverlaySvg = memo(function FloorplanScanOverlaySvg({
             </title>
             {scanView.showOccCtsLinks && occ.cts_root_um && (
               <g pointerEvents="none">
-                <line
-                  x1={occ.cx_um}
-                  y1={-occ.cy_um}
-                  x2={occ.cts_root_um[0]}
-                  y2={-occ.cts_root_um[1]}
-                  stroke="#38bdf8"
-                  strokeWidth={px(1.5)}
-                  strokeDasharray={`${px(4)} ${px(3)}`}
-                  strokeOpacity={0.85}
-                />
+                {renderClippedDashedSegment({
+                  x1: occ.cx_um,
+                  y1: -occ.cy_um,
+                  x2: occ.cts_root_um[0],
+                  y2: -occ.cts_root_um[1],
+                  clipRect,
+                  k: effK,
+                  stroke: '#38bdf8',
+                  strokeWidth: px(1.5),
+                  dashArray: `${px(4)} ${px(3)}`,
+                  dashPeriod: px(7),
+                  strokeOpacity: 0.85,
+                })}
                 <circle
                   cx={occ.cts_root_um[0]}
                   cy={-occ.cts_root_um[1]}

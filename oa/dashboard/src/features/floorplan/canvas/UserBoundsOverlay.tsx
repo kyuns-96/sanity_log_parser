@@ -15,7 +15,14 @@ import {
 } from '../boundCommands'
 import type { CanvasTool, DragState, LayerKey } from './types'
 import type { RegionStdUtilResult } from '../stdUtilization'
-import { formatUm } from './helpers'
+import {
+  DASH_CLIP_THRESHOLD_PX,
+  formatUm,
+  makeSvgClipRect,
+  polylinePerimeter,
+  renderClippedDashedPolyline,
+  svgRectCorners,
+} from './helpers'
 
 export interface BoundTransformDraft {
   boundId: string
@@ -153,6 +160,7 @@ export function UserBoundsOverlay({
           const popHolder: { v: { sx: number; sy: number; text: string; color: string; fail: boolean } | null } = { v: null }
           const allowEdit = !isOffscreenCapture && canWrite && tool === 'inspect' && !boundDrawMode
           const allowSelect = !isOffscreenCapture && tool === 'inspect' && !boundDrawMode
+          const clipRect = makeSvgClipRect(vbX, vbY, vbW, vbH, Math.max(k * 16, 2))
 
           return (
             <>
@@ -174,6 +182,13 @@ export function UserBoundsOverlay({
                 const stdUtil = boundStdUtils?.get(ub.id)
                 const polys = allBoundPolygons(effBound)
                 const [bx0, by0, bx1, by1] = boundBbox(effBound)
+                if (
+                  !isSelected
+                  && !isTransforming
+                  && (bx1 < vbX || bx0 > vbX + vbW || -by0 < vbY || -by1 > vbY + vbH)
+                ) {
+                  return null
+                }
                 const rect = polys.length === 1 ? isAxisAlignedRect(polys[0]) : null
                 const dash =
                   ub.bound_type === 'guide' || ub.bound_type === 'region'
@@ -181,6 +196,12 @@ export function UserBoundsOverlay({
                     : ub.bound_type === 'soft'
                       ? `${px(3)} ${px(3)}`
                       : `${px(6)} ${px(3.5)}`
+                const dashPeriod =
+                  ub.bound_type === 'guide' || ub.bound_type === 'region'
+                    ? px(11)
+                    : ub.bound_type === 'soft'
+                      ? px(6)
+                      : px(9.5)
                 const pctPart =
                   !isTransforming && analysis && analysis.insidePct !== null
                     ? ` · ${analysis.insidePct.toFixed(1)}%${analysis.outsideMacros.length > 0 ? ` (M-${analysis.outsideMacros.length})` : ''}`
@@ -241,36 +262,63 @@ export function UserBoundsOverlay({
                     {showUserBoundViolations && !isTransforming && analysis && macroByName && analysis.outsideMacros.map(mName => {
                       const m = macroByName.get(mName)
                       if (!m) return null
-                      const mPts = macroWorldPolygon(m).map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+                      const mSvgPts = macroWorldPolygon(m).map(([pxu, pyu]) => [pxu, -pyu] as [number, number])
+                      const mPts = mSvgPts.map(([pxu, pyu]) => `${pxu},${pyu}`).join(' ')
+                      const clipOobDash = polylinePerimeter(mSvgPts, true) / k > DASH_CLIP_THRESHOLD_PX
                       return (
-                        <polygon
-                          key={`om-${mName}`}
-                          points={mPts}
-                          fill="#ef4444"
-                          fillOpacity={0.18}
-                          stroke="#dc2626"
-                          strokeWidth={px(2.2)}
-                          strokeDasharray={`${px(4)} ${px(3)}`}
-                          pointerEvents="none"
-                        />
+                        <g key={`om-${mName}`} pointerEvents="none">
+                          <polygon
+                            points={mPts}
+                            fill="#ef4444"
+                            fillOpacity={0.18}
+                            stroke={clipOobDash ? 'none' : '#dc2626'}
+                            strokeWidth={clipOobDash ? undefined : px(2.2)}
+                            strokeDasharray={clipOobDash ? undefined : `${px(4)} ${px(3)}`}
+                          />
+                          {clipOobDash && renderClippedDashedPolyline({
+                            keyPrefix: `om-${ub.id}-${mName}`,
+                            svgPts: mSvgPts,
+                            closed: true,
+                            clipRect,
+                            stroke: '#dc2626',
+                            strokeWidth: px(2.2),
+                            dashArray: `${px(4)} ${px(3)}`,
+                            dashPeriod: px(7),
+                          })}
+                        </g>
                       )
                     })}
 
                     {/* Bound polygons */}
                     {polys.map((poly, pi) => {
-                      const ptsStr = poly.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+                      const svgPts = poly.map(([pxu, pyu]) => [pxu, -pyu] as [number, number])
+                      const ptsStr = svgPts.map(([pxu, pyu]) => `${pxu},${pyu}`).join(' ')
+                      const strokeW = px(isSelected ? 2.0 : (ub.bound_type === 'fence' || ub.bound_type === 'exclusive' ? 1.6 : 1.3))
+                      const strokeOp = isSelected ? 0.95 : 0.8
+                      const clipBoundDash = polylinePerimeter(svgPts, true) / k > DASH_CLIP_THRESHOLD_PX
                       return (
                         <g key={`p-${pi}`}>
                           <polygon
                             points={ptsStr}
                             fill={color}
                             fillOpacity={isSelected ? (isDarkTheme ? 0.17 : 0.12) : (isDarkTheme ? 0.11 : 0.08)}
-                            stroke={color}
-                            strokeWidth={px(isSelected ? 2.0 : (ub.bound_type === 'fence' || ub.bound_type === 'exclusive' ? 1.6 : 1.3))}
-                            strokeOpacity={isSelected ? 0.95 : 0.8}
-                            strokeDasharray={dash}
+                            stroke={clipBoundDash ? 'none' : color}
+                            strokeWidth={clipBoundDash ? undefined : strokeW}
+                            strokeOpacity={clipBoundDash ? undefined : strokeOp}
+                            strokeDasharray={clipBoundDash ? undefined : dash}
                             pointerEvents="none"
                           />
+                          {clipBoundDash && renderClippedDashedPolyline({
+                            keyPrefix: `ub-${ub.id}-${pi}`,
+                            svgPts,
+                            closed: true,
+                            clipRect,
+                            stroke: color,
+                            strokeOpacity: strokeOp,
+                            strokeWidth: strokeW,
+                            dashArray: dash,
+                            dashPeriod,
+                          })}
                           {allowSelect && (
                             <polygon
                               points={ptsStr}
@@ -396,6 +444,7 @@ export function UserBoundsOverlay({
                 const dhBox = dy1 - dy0
                 const dimLbl = `${boundDrawFfOnly ? '[FF only] ' : ''}(${formatUm(dx0)}, ${formatUm(dy0)}) ~ (${formatUm(dx1)}, ${formatUm(dy1)}) · ${formatUm(dwBox)}×${formatUm(dhBox)} µm`
                 const lblW = Math.max(120, dimLbl.length * 6.4 + 14)
+                const clipDraftDash = (2 * (dwBox + dhBox)) / k > DASH_CLIP_THRESHOLD_PX
                 return (
                   <g pointerEvents="none" className="fp-ubound-interactive-only">
                     <rect
@@ -405,10 +454,20 @@ export function UserBoundsOverlay({
                       height={Math.max(px(1), dhBox)}
                       fill="#f59e0b"
                       fillOpacity={0.14}
-                      stroke="#f59e0b"
-                      strokeWidth={px(2.2)}
-                      strokeDasharray={`${px(6)} ${px(4)}`}
+                      stroke={clipDraftDash ? 'none' : '#f59e0b'}
+                      strokeWidth={clipDraftDash ? undefined : px(2.2)}
+                      strokeDasharray={clipDraftDash ? undefined : `${px(6)} ${px(4)}`}
                     />
+                    {clipDraftDash && renderClippedDashedPolyline({
+                      keyPrefix: 'ub-draft',
+                      svgPts: svgRectCorners(dx0, -dy1, dx0 + Math.max(px(1), dwBox), -dy1 + Math.max(px(1), dhBox)),
+                      closed: true,
+                      clipRect,
+                      stroke: '#f59e0b',
+                      strokeWidth: px(2.2),
+                      dashArray: `${px(6)} ${px(4)}`,
+                      dashPeriod: px(10),
+                    })}
                     <g transform={screen(dx0, -dy1)}>
                       <rect
                         x={0}

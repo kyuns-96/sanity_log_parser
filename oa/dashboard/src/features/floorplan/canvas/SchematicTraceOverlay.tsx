@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import type { EffectiveMacroBox, MacroBox } from '../floorplanApi'
 import { buildLiveMacroTransformMap } from '../flylinePack'
 import type { SchematicPhysicalOverlayState } from '../schematicTraceApi'
+import { clipPolylineToRect } from '../topCanvasHelpers'
 
 export interface SchematicTraceOverlayProps {
   overlay: SchematicPhysicalOverlayState | null
@@ -108,7 +109,8 @@ export function SchematicTraceOverlay({
     ctx.lineCap = 'round'
     ctx.lineJoin = 'round'
 
-    // 1. Draw collapsed BUF_CHAIN physical repeater polylines
+    // 1. Draw collapsed BUF_CHAIN physical repeater polylines (screen-clipped so deep zoom never dashes off-screen megapixel spans)
+    const screenClip = { x0: -32, y0: -32, x1: cw + 32, y1: ch + 32 }
     for (const nd of overlay.nodes) {
       if (nd.logic_kind !== 'BUF_CHAIN' || !nd.collapsed_members?.length) continue
       const pts: [number, number][] = []
@@ -118,24 +120,32 @@ export function SchematicTraceOverlay({
         }
       }
       if (pts.length >= 2) {
+        const clippedSegs = clipPolylineToRect(pts, false, screenClip)
         const isSel = overlay.selectedNodeId === nd.id
         const isHov = overlay.hoveredNodeId === nd.id
-        ctx.save()
-        ctx.strokeStyle = isSel ? selNetColor : isHov ? hovColor : chainColor
-        ctx.lineWidth = isSel || isHov ? 3 : 2
-        ctx.setLineDash([5, 4])
-        ctx.beginPath()
-        ctx.moveTo(pts[0][0], pts[0][1])
-        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1])
-        ctx.stroke()
-        ctx.setLineDash([])
+        if (clippedSegs.length > 0) {
+          ctx.save()
+          ctx.strokeStyle = isSel ? selNetColor : isHov ? hovColor : chainColor
+          ctx.lineWidth = isSel || isHov ? 3 : 2
+          ctx.setLineDash([5, 4])
+          for (const seg of clippedSegs) {
+            ctx.lineDashOffset = -(seg.offsetDist % 9)
+            ctx.beginPath()
+            ctx.moveTo(seg.x1, seg.y1)
+            ctx.lineTo(seg.x2, seg.y2)
+            ctx.stroke()
+          }
+          ctx.setLineDash([])
+          ctx.lineDashOffset = 0
+          ctx.restore()
+        }
         ctx.fillStyle = isSel ? selNetColor : isHov ? hovColor : chainColor
         for (const [px, py] of pts) {
+          if (px < -16 || px > cw + 16 || py < -16 || py > ch + 16) continue
           ctx.beginPath()
           ctx.arc(px, py, isSel || isHov ? 3.5 : 2.5, 0, Math.PI * 2)
           ctx.fill()
         }
-        ctx.restore()
       }
     }
 

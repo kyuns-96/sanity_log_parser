@@ -428,6 +428,8 @@ interface PinGlState {
   }
 }
 
+const EMPTY_MATCHED_PINS: readonly MatchedNetPin[] = []
+
 export class PinOverlayRenderer {
   private canvas: HTMLCanvasElement
   private glState: PinGlState | null = null
@@ -447,6 +449,7 @@ export class PinOverlayRenderer {
   private cachedCadBox: [number, number, number, number] | null = null
   private cachedPxPerUm = 0
   private cachedBuildKey = ''
+  private cachedLodKey = ''
   private cachedPinStore: PinPackStore | null = null
   private cachedCellPackStore: CellPackStore | null = null
   private cachedMacrosRef: readonly EffectiveMacroBox[] | null = null
@@ -571,6 +574,7 @@ export class PinOverlayRenderer {
   dispose(): void {
     this.cachedCadBox = null
     this.cachedBuildKey = ''
+    this.cachedLodKey = ''
     this.cachedPinStore = null
     this.cachedCellPackStore = null
     this.cachedMacrosRef = null
@@ -1086,7 +1090,7 @@ export class PinOverlayRenderer {
       this.clear()
       return
     }
-    const matchedPins = params.matchedNetPins ?? []
+    const matchedPins = params.matchedNetPins ?? EMPTY_MATCHED_PINS
     if (!pinStore || (!params.showPhysicalPins && matchedPins.length === 0)) {
       this.clear()
       return
@@ -1111,11 +1115,11 @@ export class PinOverlayRenderer {
     const showStdPins = params.showPhysicalPins && Boolean(params.cellPackStore) && avgCellH * pxPerUm >= 4.5
     const drawPolyOutlines = params.showPhysicalPins && pxPerUm >= 16
 
-    const buildKey = [
+    // Separate data/config inputs from camera-only LOD thresholds so crossing showMacroPins /
+    // showStdPins / drawPolyOutlines mid-wheel-zoom defers cleanly until redrawSettled() instead of
+    // forcing a synchronous 100K-pin CPU rebuild during motion.
+    const dataBuildKey = [
       params.showPhysicalPins ? 1 : 0,
-      showMacroPins ? 1 : 0,
-      showStdPins ? 1 : 0,
-      drawPolyOutlines ? 1 : 0,
       params.colorMode,
       params.opacity ?? 0.88,
       params.kindMask ?? 7,
@@ -1123,6 +1127,7 @@ export class PinOverlayRenderer {
       params.darkMode ? 1 : 0,
       params.showPhysicalPins ? (params.dataRev ?? 0) : 0,
     ].join('|')
+    const lodKey = `${showMacroPins ? 1 : 0}|${showStdPins ? 1 : 0}|${drawPolyOutlines ? 1 : 0}`
 
     const box = this.cachedCadBox
     const insideCachedBox = Boolean(
@@ -1138,16 +1143,18 @@ export class PinOverlayRenderer {
       && zoomRatio > 2.5
     const physicalZoomRebuild = params.showPhysicalPins && ((this.cachedHitCap && zoomRatio > 1.35) || zoomRatio > 1.8)
     const inputsChanged =
-      buildKey !== this.cachedBuildKey
+      dataBuildKey !== this.cachedBuildKey
       || pinStore !== this.cachedPinStore
       || (params.showPhysicalPins && (params.cellPackStore ?? null) !== this.cachedCellPackStore)
       || (params.showPhysicalPins && params.effectiveMacros !== this.cachedMacrosRef)
       || matchedPins !== this.cachedMatchedRef
-    const needsRebuild = !insideCachedBox || inputsChanged || physicalZoomRebuild || matchedZoomRebuild
+    const lodChanged = lodKey !== this.cachedLodKey
+    const needsRebuild = !insideCachedBox || inputsChanged || lodChanged || physicalZoomRebuild || matchedZoomRebuild
     const canDeferRebuild = Boolean(params.deferRebuild) && this.cachedCadBox !== null && !inputsChanged
 
     if (needsRebuild && !canDeferRebuild) {
-      this.cachedBuildKey = buildKey
+      this.cachedBuildKey = dataBuildKey
+      this.cachedLodKey = lodKey
       this.cachedPinStore = pinStore
       this.cachedCellPackStore = params.cellPackStore ?? null
       this.cachedMacrosRef = params.effectiveMacros

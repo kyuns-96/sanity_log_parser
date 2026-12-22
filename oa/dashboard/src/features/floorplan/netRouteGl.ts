@@ -1089,15 +1089,16 @@ export class NetRouteOverlayRenderer {
       }
     }
 
-    // Draw vias when requested and zoom makes them distinguishable (skip dense sub-pixel via overdraw during active zoom/pan)
+    // Draw vias when requested and zoom makes them distinguishable (skip dense via overdraw during active zoom/pan,
+    // including deep zoom where coarse buckets can still queue >8K large via quads per wheel tick).
     const cssPxPerUm = params.width / safeVbW
     const viaZoomOk = this.uploadedViaCount <= 25_000
       ? true
       : this.uploadedViaCount <= 60_000
         ? cssPxPerUm >= 0.8
         : cssPxPerUm >= (colorModeInt === 1 ? 0.8 : 1.8)
-    const skipInteractiveVias = interactive && this.uploadedViaCount > 12_000 && cssPxPerUm < 14
-    const drawVias = params.showVias && !skipInteractiveVias && this.uploadedViaCount > 0 && params.layerMask !== 0 && viaZoomOk
+    const skipLowZoomInteractiveVias = interactive && this.uploadedViaCount > 12_000 && cssPxPerUm < 14
+    const drawVias = params.showVias && !skipLowZoomInteractiveVias && this.uploadedViaCount > 0 && params.layerMask !== 0 && viaZoomOk
     if (drawVias) {
       const viaPadUm = Math.max(this.maxViaWidthUm * 1.2, 8.0 * dpr * umPerFbPx)
       const viaRuns = this.collectVisibleRuns(
@@ -1109,7 +1110,7 @@ export class NetRouteOverlayRenderer {
         params.vbX + safeVbW + viaPadUm,
         -params.vbY + viaPadUm,
       )
-      if (viaRuns > 0) {
+      if (viaRuns > 0 && !(interactive && this.lastRunInstances > 8_000)) {
         gl.useProgram(st.viaProg)
         gl.uniform2f(st.vLoc.vbOrigin, params.vbX, params.vbY)
         gl.uniform2f(st.vLoc.camScale, scaleX, scaleY)

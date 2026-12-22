@@ -2,7 +2,207 @@ import type { ReactNode } from 'react'
 import { orientedSize, type EffectiveMacroBox } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
 import { DENSITY_MAP_META, type DensityMapMode } from '../densityMap'
+import {
+  bboxIntersectsRect,
+  clipPolygonToRect,
+  clipPolylineToRect,
+  clipSegmentToRect,
+  DASH_CLIP_THRESHOLD_PX,
+  polylinePerimeter,
+  svgPointsAttr,
+  svgRectCorners,
+  type SvgClipRect,
+} from '../topCanvasHelpers'
 import { MIN_ZOOM, PIN_MARKER_GLYPHS, type Box, type LayerKey } from './types'
+
+export {
+  DASH_CLIP_THRESHOLD_PX,
+  polylinePerimeter,
+  svgRectCorners,
+  type SvgClipRect,
+}
+
+export function makeSvgClipRect(
+  vbX: number,
+  vbY: number,
+  vbW: number,
+  vbH: number,
+  padUm: number,
+): SvgClipRect {
+  return {
+    x0: vbX - padUm,
+    y0: vbY - padUm,
+    x1: vbX + vbW + padUm,
+    y1: vbY + vbH + padUm,
+  }
+}
+
+export function renderClippedDashedPolyline(opts: {
+  keyPrefix: string
+  svgPts: readonly [number, number][]
+  closed: boolean
+  clipRect: SvgClipRect
+  dashArray: string
+  dashPeriod: number
+  strokeWidth: number
+  stroke?: string
+  strokeOpacity?: number
+  className?: string
+  strokeLinecap?: 'round' | 'butt' | 'square'
+  strokeLinejoin?: 'round' | 'miter' | 'bevel'
+}) {
+  const segs = clipPolylineToRect(opts.svgPts, opts.closed, opts.clipRect)
+  if (segs.length === 0) return null
+  const { dashPeriod } = opts
+  return segs.map((seg, i) => (
+    <line
+      key={`${opts.keyPrefix}-${i}`}
+      x1={seg.x1}
+      y1={seg.y1}
+      x2={seg.x2}
+      y2={seg.y2}
+      className={opts.className}
+      fill="none"
+      stroke={opts.stroke}
+      strokeOpacity={opts.strokeOpacity}
+      strokeWidth={opts.strokeWidth}
+      strokeDasharray={opts.dashArray}
+      strokeDashoffset={dashPeriod > 0 ? -(seg.offsetDist % dashPeriod) : undefined}
+      strokeLinecap={opts.strokeLinecap}
+      strokeLinejoin={opts.strokeLinejoin}
+      pointerEvents="none"
+    />
+  ))
+}
+
+export function renderClippedDashedSegment(opts: {
+  key?: string | number
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  clipRect?: SvgClipRect | null
+  k: number
+  dashArray?: string
+  dashPeriod?: number
+  strokeWidth: number
+  stroke?: string
+  strokeOpacity?: number
+  className?: string
+  strokeLinecap?: 'round' | 'butt' | 'square'
+  pointerEvents?: 'none' | 'auto' | 'stroke' | 'all'
+}) {
+  const len = Math.hypot(opts.x2 - opts.x1, opts.y2 - opts.y1)
+  const needsClip = Boolean(opts.dashArray && opts.clipRect && opts.k > 0 && len / opts.k > DASH_CLIP_THRESHOLD_PX)
+  const clipped = needsClip && opts.clipRect
+    ? clipSegmentToRect(opts.x1, opts.y1, opts.x2, opts.y2, opts.clipRect)
+    : { x1: opts.x1, y1: opts.y1, x2: opts.x2, y2: opts.y2, startDist: 0 }
+  if (!clipped) return null
+  const period = opts.dashPeriod ?? 0
+  return (
+    <line
+      key={opts.key}
+      x1={clipped.x1}
+      y1={clipped.y1}
+      x2={clipped.x2}
+      y2={clipped.y2}
+      className={opts.className}
+      stroke={opts.stroke}
+      strokeOpacity={opts.strokeOpacity}
+      strokeWidth={opts.strokeWidth}
+      strokeDasharray={opts.dashArray}
+      strokeDashoffset={opts.dashArray && clipped.startDist > 0 && period > 0 ? -(clipped.startDist % period) : undefined}
+      strokeLinecap={opts.strokeLinecap}
+      pointerEvents={opts.pointerEvents ?? 'none'}
+    />
+  )
+}
+
+export function renderClippedHatchPolygon(opts: {
+  svgPts: readonly [number, number][]
+  svgPointsStr: string
+  svgBbox: SvgClipRect
+  fillUrl: string
+  vbW: number
+  vbH: number
+  clipRect: SvgClipRect
+  className?: string
+}) {
+  const { svgBbox, clipRect } = opts
+  if (!bboxIntersectsRect(svgBbox.x0, svgBbox.y0, svgBbox.x1, svgBbox.y1, clipRect)) return null
+  if (svgBbox.x1 - svgBbox.x0 <= opts.vbW * 2 && svgBbox.y1 - svgBbox.y0 <= opts.vbH * 2) {
+    return (
+      <polygon
+        points={opts.svgPointsStr}
+        className={opts.className}
+        fill={opts.fillUrl}
+        stroke="none"
+        pointerEvents="none"
+      />
+    )
+  }
+  const clipped = clipPolygonToRect(opts.svgPts, clipRect)
+  if (clipped.length < 3) return null
+  return (
+    <polygon
+      points={svgPointsAttr(clipped)}
+      className={opts.className}
+      fill={opts.fillUrl}
+      stroke="none"
+      pointerEvents="none"
+    />
+  )
+}
+
+export function renderClippedHatchRect(opts: {
+  x: number
+  y: number
+  width: number
+  height: number
+  fillUrl: string
+  vbW: number
+  vbH: number
+  clipRect: SvgClipRect
+  className?: string
+}) {
+  const x0 = opts.x
+  const y0 = opts.y
+  const x1 = opts.x + opts.width
+  const y1 = opts.y + opts.height
+  const { clipRect } = opts
+  if (!bboxIntersectsRect(x0, y0, x1, y1, clipRect)) return null
+  if (opts.width <= opts.vbW * 2 && opts.height <= opts.vbH * 2) {
+    return (
+      <rect
+        x={x0}
+        y={y0}
+        width={opts.width}
+        height={opts.height}
+        className={opts.className}
+        fill={opts.fillUrl}
+        stroke="none"
+        pointerEvents="none"
+      />
+    )
+  }
+  const ix0 = Math.max(x0, clipRect.x0)
+  const iy0 = Math.max(y0, clipRect.y0)
+  const ix1 = Math.min(x1, clipRect.x1)
+  const iy1 = Math.min(y1, clipRect.y1)
+  if (ix1 <= ix0 || iy1 <= iy0) return null
+  return (
+    <rect
+      x={ix0}
+      y={iy0}
+      width={ix1 - ix0}
+      height={iy1 - iy0}
+      className={opts.className}
+      fill={opts.fillUrl}
+      stroke="none"
+      pointerEvents="none"
+    />
+  )
+}
 
 export function normalizeHierPath(raw: string, sep: string): string {
   const trimmed = raw.trim().replace(/\\/g, '')

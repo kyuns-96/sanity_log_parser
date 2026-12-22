@@ -34,7 +34,14 @@ import {
 } from '../utilProbePolygon'
 import type { CellPackStore } from '../cellPack'
 import type { CanvasTool, DragState } from './types'
-import { formatUm } from './helpers'
+import {
+  DASH_CLIP_THRESHOLD_PX,
+  formatUm,
+  makeSvgClipRect,
+  polylinePerimeter,
+  renderClippedDashedPolyline,
+  svgRectCorners,
+} from './helpers'
 import { UtilTermTip } from '../UtilTermTip'
 
 export interface UtilProbeTransformDraft {
@@ -223,7 +230,7 @@ export function UtilProbeOverlay({
   vbY,
   vbW,
   vbH,
-  k: _k,
+  k,
   px,
   screen,
   spaceRef,
@@ -314,6 +321,7 @@ export function UtilProbeOverlay({
 
   if (!hasAnySvg) return null
 
+  const svgClipRect = makeSvgClipRect(vbX, vbY, vbW, vbH, Math.max(k * 16, 2))
   const allowInteract = !isOffscreenCapture && (tool === 'inspect' || tool === 'util')
 
   const openEdgeContextMenu = (e: MouseEvent<SVGElement>, probe: UtilProbeRegion, pts: [number, number][], edgeIndex: number) => {
@@ -440,6 +448,13 @@ export function UtilProbeOverlay({
               const badgeText = `#${cl.rank} (${cl.sharePct.toFixed(0)}%) · STD ${utilStr}${selfStr ? ` · ${selfStr}` : ''}`
               const badgeW = Math.max(96, badgeText.length * 6.3 + 14)
 
+              const dashStr = isBboxMode ? `${px(6)} ${px(3.5)}` : `${px(4)} ${px(2.5)}`
+              const dashPeriod = isBboxMode ? px(9.5) : px(6.5)
+              const svgRings = cl.outlinePolygons.map(poly => poly.map(([x, y]) => [x, -y] as [number, number]))
+              let totalPerim = 0
+              for (const ring of svgRings) totalPerim += polylinePerimeter(ring, true)
+              const clipInstDash = k > 0 && totalPerim / k > DASH_CLIP_THRESHOLD_PX
+
               return (
                 <g key={`inst-cl-${cl.clusterId}`} data-util-cluster-id={cl.clusterId}>
                   <path
@@ -447,12 +462,25 @@ export function UtilProbeOverlay({
                     fillRule="evenodd"
                     fill={instanceUtilColor}
                     fillOpacity={isSelected ? (isDarkTheme ? 0.24 : 0.18) : (isDarkTheme ? 0.14 : 0.10)}
-                    stroke={instanceUtilColor}
-                    strokeWidth={px(isSelected ? 2.4 : 1.7)}
-                    strokeOpacity={isSelected ? 0.98 : 0.85}
-                    strokeDasharray={isBboxMode ? `${px(6)} ${px(3.5)}` : `${px(4)} ${px(2.5)}`}
+                    stroke={clipInstDash ? 'none' : instanceUtilColor}
+                    strokeWidth={clipInstDash ? undefined : px(isSelected ? 2.4 : 1.7)}
+                    strokeOpacity={clipInstDash ? undefined : (isSelected ? 0.98 : 0.85)}
+                    strokeDasharray={clipInstDash ? undefined : dashStr}
                     pointerEvents="none"
                   />
+                  {clipInstDash && svgRings.map((ring, ri) =>
+                    renderClippedDashedPolyline({
+                      keyPrefix: `inst-cl-${cl.clusterId}-${ri}`,
+                      svgPts: ring,
+                      closed: true,
+                      clipRect: svgClipRect,
+                      stroke: instanceUtilColor,
+                      strokeOpacity: isSelected ? 0.98 : 0.85,
+                      strokeWidth: px(isSelected ? 2.4 : 1.7),
+                      dashArray: dashStr,
+                      dashPeriod,
+                    }),
+                  )}
                   {!isOffscreenCapture && tool !== 'capture' && onSelectInstanceCluster && (
                     <path
                       d={pathD}
@@ -569,18 +597,32 @@ export function UtilProbeOverlay({
             })
           }
 
+          const svgPts = pts.map(([x, y]) => [x, -y] as [number, number])
+          const clipProbeDash = k > 0 && polylinePerimeter(svgPts, true) / k > DASH_CLIP_THRESHOLD_PX
+
           return (
             <g key={probe.id} data-util-probe-id={probe.id}>
               <polygon
                 points={ptsStr}
                 fill={probe.color}
                 fillOpacity={isSelected ? (isDarkTheme ? 0.18 : 0.13) : (isDarkTheme ? 0.11 : 0.08)}
-                stroke={probe.color}
-                strokeWidth={px(isSelected ? 2.2 : 1.6)}
-                strokeOpacity={isSelected ? 0.96 : 0.85}
-                strokeDasharray={`${px(6)} ${px(3)}`}
+                stroke={clipProbeDash ? 'none' : probe.color}
+                strokeWidth={clipProbeDash ? undefined : px(isSelected ? 2.2 : 1.6)}
+                strokeOpacity={clipProbeDash ? undefined : (isSelected ? 0.96 : 0.85)}
+                strokeDasharray={clipProbeDash ? undefined : `${px(6)} ${px(3)}`}
                 pointerEvents="none"
               />
+              {clipProbeDash && renderClippedDashedPolyline({
+                keyPrefix: `util-probe-${probe.id}`,
+                svgPts,
+                closed: true,
+                clipRect: svgClipRect,
+                stroke: probe.color,
+                strokeOpacity: isSelected ? 0.96 : 0.85,
+                strokeWidth: px(isSelected ? 2.2 : 1.6),
+                dashArray: `${px(6)} ${px(3)}`,
+                dashPeriod: px(9),
+              })}
 
               {/* Per-edge interactive hit targets (Right-click any edge to add vertex / carve L-corner; drag split edges in polygon mode) */}
               {allowInteract && pts.map((a, ei) => {
@@ -871,19 +913,32 @@ export function UtilProbeOverlay({
             : ''
           const lbl = `${formatUm(dw)}×${formatUm(dh)}µm${utilTxt}`
           const lblW = Math.max(110, lbl.length * 6.5 + 14)
+          const rw = Math.max(px(1), dw)
+          const rh = Math.max(px(1), dh)
+          const clipDraftDash = k > 0 && (2 * (rw + rh)) / k > DASH_CLIP_THRESHOLD_PX
           return (
             <g pointerEvents="none" className="fp-ubound-interactive-only">
               <rect
                 x={dx0}
                 y={-dy1}
-                width={Math.max(px(1), dw)}
-                height={Math.max(px(1), dh)}
+                width={rw}
+                height={rh}
                 fill="#06b6d4"
                 fillOpacity={0.14}
-                stroke="#06b6d4"
-                strokeWidth={px(2.2)}
-                strokeDasharray={`${px(6)} ${px(3.5)}`}
+                stroke={clipDraftDash ? 'none' : '#06b6d4'}
+                strokeWidth={clipDraftDash ? undefined : px(2.2)}
+                strokeDasharray={clipDraftDash ? undefined : `${px(6)} ${px(3.5)}`}
               />
+              {clipDraftDash && renderClippedDashedPolyline({
+                keyPrefix: 'util-rect-draft',
+                svgPts: svgRectCorners(dx0, -dy1, dx0 + rw, -dy1 + rh),
+                closed: true,
+                clipRect: svgClipRect,
+                stroke: '#06b6d4',
+                strokeWidth: px(2.2),
+                dashArray: `${px(6)} ${px(3.5)}`,
+                dashPeriod: px(9.5),
+              })}
               <g transform={screen(dx0, -dy1)}>
                 <rect x={0} y={-23} width={lblW} height={19} rx={4} fill="#0f172a" stroke="#06b6d4" strokeWidth={1.2} />
                 <text x={7} y={-10} className="fp-util-badge-txt" fill="#cffafe">

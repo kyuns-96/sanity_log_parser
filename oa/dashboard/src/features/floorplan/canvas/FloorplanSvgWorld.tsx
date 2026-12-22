@@ -9,7 +9,21 @@ import { type ChopSegment, type RulerItem, type RulerSnapResult } from '../ruler
 import { type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { KIND_LABEL, PIN_MARKER_HALF, PIN_MARKER_SIZE, type CanvasLayerKey, type CanvasTool, type DragState, type Guide, type MacroKind, type VisiblePinEntry } from './types'
-import { formatUm, hexWithAlpha, macroBox, truncate } from './helpers'
+import {
+  DASH_CLIP_THRESHOLD_PX,
+  formatUm,
+  hexWithAlpha,
+  macroBox,
+  makeSvgClipRect,
+  polylinePerimeter,
+  renderClippedDashedPolyline,
+  renderClippedDashedSegment,
+  renderClippedHatchPolygon,
+  renderClippedHatchRect,
+  svgRectCorners,
+  truncate,
+  type SvgClipRect,
+} from './helpers'
 import { PtTimingOverlay } from './PtTimingOverlay'
 import { RulerOverlay } from './RulerOverlay'
 import { FloorplanScanOverlaySvg } from './FloorplanScanOverlaySvg'
@@ -27,13 +41,17 @@ interface PrecomputedMacroSvg {
   ry: number
   isPoly: boolean
   worldPoly: [number, number][] | null
+  svgPolyPts: [number, number][] | null
   polyPoints: string
+  bodyPerimUm: number
   hl: number
   hb: number
   hr: number
   ht: number
   hasHalo: boolean
+  haloSvgPolyPts: [number, number][] | null
   haloPoints: string
+  haloPerimUm: number
   ncx: number
   ncy: number
   ix: number
@@ -58,6 +76,7 @@ interface HardMacrosSvgHandlers {
 
 interface HardMacrosSvgLayerProps {
   macros: PrecomputedMacroSvg[]
+  clipRect: SvgClipRect
   outOfBounds: Set<string>
   overlapping: Set<string>
   uid: string
@@ -91,6 +110,7 @@ interface HardMacrosSvgLayerProps {
  */
 const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
   macros,
+  clipRect,
   outOfBounds,
   overlapping,
   uid,
@@ -119,12 +139,14 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
 }: HardMacrosSvgLayerProps) {
   const px = (n: number) => n * k
   const screen = (x: number, y: number) => `translate(${x} ${y}) scale(${k})`
+  const clipW = clipRect.x1 - clipRect.x0
+  const clipH = clipRect.y1 - clipRect.y0
   return (
     <>
       {macros.map(pm => {
         const {
-          m, kind, ow, oh, rx, ry, isPoly, worldPoly, polyPoints,
-          hl, hb, hr, ht, hasHalo, haloPoints, ncx, ncy, ix, iy, p1SnapPt,
+          m, kind, ow, oh, rx, ry, isPoly, worldPoly, svgPolyPts, polyPoints, bodyPerimUm,
+          hl, hb, hr, ht, hasHalo, haloSvgPolyPts, haloPoints, haloPerimUm, ncx, ncy, ix, iy, p1SnapPt,
           labX0, labY0, labX1, labY1, shortName,
         } = pm
         const wPx = ow / k
@@ -220,6 +242,9 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
           ? offsetPolygonHalo(worldPoly, [px(3), px(3), px(3), px(3)]).map(([sx, sy]) => `${sx},${-sy}`).join(' ')
           : ''
 
+        const isBodyDashed = Boolean(m.unplaced || m.locked)
+        const clipBodyDash = isBodyDashed && bodyPerimUm / k > DASH_CLIP_THRESHOLD_PX
+        const clipHaloDash = hasHalo && haloPerimUm / k > DASH_CLIP_THRESHOLD_PX
         return (
           <g
             key={m.inst_name}
@@ -236,7 +261,20 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
             )}
             <g opacity={dimmed ? 0.28 : m.unplaced ? 0.82 : 1}>
               {!ctsActive && showHalo && hasHalo && (lod !== 'coarse' || Math.max(hl, hb, hr, ht) / k >= 1.5) && (
-                isPoly ? (
+                clipHaloDash ? (
+                  renderClippedDashedPolyline({
+                    keyPrefix: `mh-${m.inst_name}`,
+                    svgPts: isPoly && haloSvgPolyPts
+                      ? haloSvgPolyPts
+                      : svgRectCorners(rx - hl, ry - ht, rx + ow + hr, ry + oh + hb),
+                    closed: true,
+                    clipRect,
+                    className: 'fp-halo',
+                    strokeWidth: px(1),
+                    dashArray: `${px(2)} ${px(2)}`,
+                    dashPeriod: px(4),
+                  })
+                ) : isPoly ? (
                   <polygon
                     points={haloPoints}
                     className="fp-halo"
@@ -258,9 +296,9 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
               {isPoly ? (
                 <polygon
                   points={polyPoints}
-                  style={{ fill, stroke: line }}
-                  strokeDasharray={m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined}
-                  strokeWidth={px(strokePx)}
+                  style={{ fill, stroke: clipBodyDash ? 'none' : line }}
+                  strokeDasharray={!clipBodyDash ? (m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined) : undefined}
+                  strokeWidth={clipBodyDash ? undefined : px(strokePx)}
                   strokeLinejoin="miter"
                 />
               ) : (
@@ -269,16 +307,44 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
                   y={ry}
                   width={ow}
                   height={oh}
-                  style={{ fill, stroke: line }}
-                  strokeDasharray={m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined}
-                  strokeWidth={px(strokePx)}
+                  style={{ fill, stroke: clipBodyDash ? 'none' : line }}
+                  strokeDasharray={!clipBodyDash ? (m.unplaced ? `${px(4)} ${px(3)}` : m.locked ? `${px(5)} ${px(2.5)}` : undefined) : undefined}
+                  strokeWidth={clipBodyDash ? undefined : px(strokePx)}
                 />
               )}
+              {clipBodyDash && renderClippedDashedPolyline({
+                keyPrefix: `mb-${m.inst_name}`,
+                svgPts: isPoly && svgPolyPts ? svgPolyPts : svgRectCorners(rx, ry, rx + ow, ry + oh),
+                closed: true,
+                clipRect,
+                stroke: line,
+                strokeWidth: px(strokePx),
+                dashArray: m.unplaced ? `${px(4)} ${px(3)}` : `${px(5)} ${px(2.5)}`,
+                dashPeriod: m.unplaced ? px(7) : px(7.5),
+                strokeLinejoin: 'miter',
+              })}
               {hasCollision && (
-                isPoly ? (
-                  <polygon points={polyPoints} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
+                isPoly && svgPolyPts ? (
+                  renderClippedHatchPolygon({
+                    svgPts: svgPolyPts,
+                    svgPointsStr: polyPoints,
+                    svgBbox: { x0: rx, y0: ry, x1: rx + ow, y1: ry + oh },
+                    fillUrl: `url(#${uid}-hatch-danger)`,
+                    vbW: clipW,
+                    vbH: clipH,
+                    clipRect,
+                  })
                 ) : (
-                  <rect x={rx} y={ry} width={ow} height={oh} fill={`url(#${uid}-hatch-danger)`} pointerEvents="none" />
+                  renderClippedHatchRect({
+                    x: rx,
+                    y: ry,
+                    width: ow,
+                    height: oh,
+                    fillUrl: `url(#${uid}-hatch-danger)`,
+                    vbW: clipW,
+                    vbH: clipH,
+                    clipRect,
+                  })
                 )
               )}
               {!ctsActive && showNotches && notch > 0 && (lod !== 'coarse' || Math.min(wPx, hPx) >= 12) && (
@@ -593,12 +659,18 @@ export function FloorplanSvgWorld({
       const ry = -(m.lly + oh)
       const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
       const worldPoly = isPoly ? macroWorldPolygon(m) : null
-      const polyPoints = worldPoly ? worldPoly.map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ') : ''
+      const svgPolyPts = worldPoly ? worldPoly.map(([pxu, pyu]) => [pxu, -pyu] as [number, number]) : null
+      const polyPoints = svgPolyPts ? svgPolyPts.map(([pxu, pyu]) => `${pxu},${pyu}`).join(' ') : ''
+      const bodyPerimUm = svgPolyPts ? polylinePerimeter(svgPolyPts, true) : 2 * (ow + oh)
       const [hl, hb, hr, ht] = m.halo_um
       const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
-      const haloPoints = isPoly && worldPoly && hasHalo
-        ? offsetPolygonHalo(worldPoly, m.halo_um).map(([hx, hy]) => `${hx},${-hy}`).join(' ')
-        : ''
+      const haloSvgPolyPts = isPoly && worldPoly && hasHalo
+        ? offsetPolygonHalo(worldPoly, m.halo_um).map(([hx, hy]) => [hx, -hy] as [number, number])
+        : null
+      const haloPoints = haloSvgPolyPts ? haloSvgPolyPts.map(([hx, hy]) => `${hx},${hy}`).join(' ') : ''
+      const haloPerimUm = hasHalo
+        ? (haloSvgPolyPts ? polylinePerimeter(haloSvgPolyPts, true) : 2 * (ow + hl + hr + oh + hb + ht))
+        : 0
       const [nx, ny] = pin1Offset(m.width, m.height, m.orient)
       const p1UmX = m.llx + nx
       const p1UmY = m.lly + ny
@@ -628,13 +700,17 @@ export function FloorplanSvgWorld({
         ry,
         isPoly,
         worldPoly,
+        svgPolyPts,
         polyPoints,
+        bodyPerimUm,
         hl,
         hb,
         hr,
         ht,
         hasHalo,
+        haloSvgPolyPts,
         haloPoints,
+        haloPerimUm,
         ncx: p1UmX,
         ncy: -p1UmY,
         ix,
@@ -653,23 +729,31 @@ export function FloorplanSvgWorld({
     })
   }, [sandbox.effectiveMacros])
 
-  // Overscanned viewport macro culling for large designs (>64 macros):
-  // - Panning inside the 2.3x overscan box preserves the exact array reference (0 HardMacrosSvgLayer re-renders).
-  // - Zooming in on a 7500x10000um die reconciles only the ~10-40 visible macros instead of 1,000+ off-screen nodes.
+  // Overscanned viewport macro culling + clipRect for deep-zoom dash/hatch safety:
+  // - Panning inside the 2.1x overscan box preserves the exact array & clipRect references (0 HardMacrosSvgLayer re-renders).
+  // - Zooming in on a 7500x10000um die reconciles only visible macros and keeps dashed halos/hatches strictly bounded to the overscan rect.
   const macroCullCacheRef = useRef<{
     src: PrecomputedMacroSvg[]
     box: [number, number, number, number]
     list: PrecomputedMacroSvg[]
+    clipRect: SvgClipRect
   } | null>(null)
-  const visiblePrecomputedMacros = useMemo<PrecomputedMacroSvg[]>(() => {
-    if (isOffscreenCapture || precomputedMacros.length <= 64) {
-      macroCullCacheRef.current = null
-      return precomputedMacros
-    }
+  const { visiblePrecomputedMacros, macroClipRect } = useMemo<{
+    visiblePrecomputedMacros: PrecomputedMacroSvg[]
+    macroClipRect: SvgClipRect
+  }>(() => {
     const cadX0 = vbX
     const cadX1 = vbX + vbW
     const cadY0 = -(vbY + vbH)
     const cadY1 = -vbY
+    if (isOffscreenCapture) {
+      macroCullCacheRef.current = null
+      const padUm = Math.max(px(16), 2)
+      return {
+        visiblePrecomputedMacros: precomputedMacros,
+        macroClipRect: makeSvgClipRect(vbX, vbY, vbW, vbH, padUm),
+      }
+    }
     const prev = macroCullCacheRef.current
     if (prev && prev.src === precomputedMacros) {
       const [bx0, by0, bx1, by1] = prev.box
@@ -677,13 +761,13 @@ export function FloorplanSvgWorld({
       const bh = by1 - by0
       if (
         cadX0 >= bx0 && cadX1 <= bx1 && cadY0 >= by0 && cadY1 <= by1
-        && (prev.list.length <= 48 || (bw <= vbW * 3.8 && bh <= vbH * 3.8))
+        && bw <= vbW * 3.0 && bh <= vbH * 3.0
       ) {
-        return prev.list
+        return { visiblePrecomputedMacros: prev.list, macroClipRect: prev.clipRect }
       }
     }
-    const padX = vbW * 0.65
-    const padY = vbH * 0.65
+    const padX = vbW * 0.55
+    const padY = vbH * 0.55
     const nx0 = cadX0 - padX
     const ny0 = cadY0 - padY
     const nx1 = cadX1 + padX
@@ -694,9 +778,14 @@ export function FloorplanSvgWorld({
       if (pm.visMaxX < nx0 || pm.visMinX > nx1 || pm.visMaxY < ny0 || pm.visMinY > ny1) continue
       filtered.push(pm)
     }
-    macroCullCacheRef.current = { src: precomputedMacros, box: [nx0, ny0, nx1, ny1], list: filtered }
-    return filtered
-  }, [precomputedMacros, isOffscreenCapture, vbX, vbY, vbW, vbH])
+    const clipRect: SvgClipRect = { x0: nx0, y0: -ny1, x1: nx1, y1: -ny0 }
+    macroCullCacheRef.current = { src: precomputedMacros, box: [nx0, ny0, nx1, ny1], list: filtered, clipRect }
+    return { visiblePrecomputedMacros: filtered, macroClipRect: clipRect }
+  }, [precomputedMacros, isOffscreenCapture, vbX, vbY, vbW, vbH, k])
+  const svgClipRect = useMemo(
+    () => makeSvgClipRect(vbX, vbY, vbW, vbH, Math.max(k * 16, 2)),
+    [vbX, vbY, vbW, vbH, k],
+  )
 
   const unplacedTrayBounds = useMemo(() => {
     const unplacedList = sandbox.effectiveMacros.filter(m => m.unplaced)
@@ -784,15 +873,15 @@ export function FloorplanSvgWorld({
             <pattern id={`${uid}-grid-major`} width={gridMajor} height={gridMajor} patternUnits="userSpaceOnUse">
               <path d={`M ${gridMajor} 0 L 0 0 0 ${gridMajor}`} className="fp-grid-major" strokeWidth={px(2)} />
             </pattern>
-            <pattern id={`${uid}-hatch-danger`} width={px(6)} height={px(6)} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <line x1={0} y1={0} x2={0} y2={px(6)} className="fp-hatch-danger" strokeWidth={px(1.25)} />
+            <pattern id={`${uid}-hatch-danger`} width={6} height={6} patternUnits="userSpaceOnUse" patternTransform={`scale(${k}) rotate(45)`}>
+              <line x1={0} y1={0} x2={0} y2={6} className="fp-hatch-danger" strokeWidth={1.25} />
             </pattern>
-            <pattern id={`${uid}-hatch-warn`} width={px(7)} height={px(7)} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <line x1={0} y1={0} x2={0} y2={px(7)} className="fp-hatch-warn" strokeWidth={px(1)} />
+            <pattern id={`${uid}-hatch-warn`} width={7} height={7} patternUnits="userSpaceOnUse" patternTransform={`scale(${k}) rotate(45)`}>
+              <line x1={0} y1={0} x2={0} y2={7} className="fp-hatch-warn" strokeWidth={1} />
             </pattern>
-            <pattern id={`${uid}-hatch-partial`} width={px(9)} height={px(9)} patternUnits="userSpaceOnUse">
-              <circle cx={px(2.5)} cy={px(2.5)} r={px(1.1)} className="fp-hatch-partial" />
-              <circle cx={px(7)} cy={px(7)} r={px(1.1)} className="fp-hatch-partial" />
+            <pattern id={`${uid}-hatch-partial`} width={9} height={9} patternUnits="userSpaceOnUse" patternTransform={`scale(${k})`}>
+              <circle cx={2.5} cy={2.5} r={1.1} className="fp-hatch-partial" />
+              <circle cx={7} cy={7} r={1.1} className="fp-hatch-partial" />
             </pattern>
             <clipPath id={`${uid}-die`}>
               <polygon points={diePoints} />
@@ -888,7 +977,8 @@ export function FloorplanSvgWorld({
                 if (pts.length < 3) return null
                 const [bx0, by0, bx1, by1] = blockageBbox(pts)
                 if (bx1 < vbX || bx0 > vbX + vbW || -by0 < vbY || -by1 > vbY + vbH) return null
-                const ptsStr = pts.map(([x, y]) => `${x},${-y}`).join(' ')
+                const svgPts = pts.map(([x, y]) => [x, -y] as [number, number])
+                const ptsStr = svgPts.map(([x, y]) => `${x},${y}`).join(' ')
                 const fillUrl = blk.kind === 'blockage'
                   ? `url(#${uid}-hatch-danger)`
                   : blk.kind === 'partial_blockage'
@@ -904,15 +994,55 @@ export function FloorplanSvgWorld({
                   : blk.kind === 'partial_blockage'
                     ? `${px(5)} ${px(2.5)} ${px(1.5)} ${px(2.5)}`
                     : undefined
+                const dashPeriod = blk.kind === 'soft_blockage' ? px(7) : blk.kind === 'partial_blockage' ? px(11.5) : 0
+                const perimUm = polylinePerimeter(svgPts, true)
+                const clipDash = Boolean(dash && perimUm / k > DASH_CLIP_THRESHOLD_PX)
+                const clipHatch = (bx1 - bx0) > vbW * 2 || (by1 - by0) > vbH * 2
+                if (!clipDash && !clipHatch) {
+                  return (
+                    <polygon
+                      key={blk.id}
+                      points={ptsStr}
+                      className={cls}
+                      fill={fillUrl}
+                      strokeWidth={px(1.1)}
+                      strokeDasharray={dash}
+                    />
+                  )
+                }
                 return (
-                  <polygon
-                    key={blk.id}
-                    points={ptsStr}
-                    className={cls}
-                    fill={fillUrl}
-                    strokeWidth={px(1.1)}
-                    strokeDasharray={dash}
-                  />
+                  <g key={blk.id}>
+                    {renderClippedHatchPolygon({
+                      svgPts,
+                      svgPointsStr: ptsStr,
+                      svgBbox: { x0: bx0, y0: -by1, x1: bx1, y1: -by0 },
+                      fillUrl,
+                      vbW,
+                      vbH,
+                      clipRect: svgClipRect,
+                      className: cls,
+                    })}
+                    {clipDash ? (
+                      renderClippedDashedPolyline({
+                        keyPrefix: `blk-${blk.id}`,
+                        svgPts,
+                        closed: true,
+                        clipRect: svgClipRect,
+                        className: cls,
+                        strokeWidth: px(1.1),
+                        dashArray: dash!,
+                        dashPeriod,
+                      })
+                    ) : (
+                      <polygon
+                        points={ptsStr}
+                        className={cls}
+                        fill="none"
+                        strokeWidth={px(1.1)}
+                        strokeDasharray={dash}
+                      />
+                    )}
+                  </g>
                 )
               })}
             </g>
@@ -989,6 +1119,10 @@ export function FloorplanSvgWorld({
             const dash = bType === 'fence' || bType === 'exclusive' ? undefined
               : bType === 'soft' ? `${px(2.5)} ${px(2.5)}`
               : `${px(6)} ${px(3.5)}`
+            const dashPeriod = bType === 'soft' ? px(5) : px(9.5)
+            const regStrokeW = px(isBoundSelected ? 2.0 : (ctsActive ? 1.15 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2)))
+            const regSvgPts = dash ? reg.points.map(([pxu, pyu]) => [pxu, -pyu] as [number, number]) : null
+            const clipRegDash = Boolean(dash && regSvgPts && polylinePerimeter(regSvgPts, true) / k > DASH_CLIP_THRESHOLD_PX)
             const badgeText = `${reg.name} [${bType.toUpperCase()}]${ctsBound ? ` · ${ctsBound.sink_count.toLocaleString()} sinks${ctsBound.violation_sink_count > 0 ? ` · 이탈 ${ctsBound.violation_sink_count}` : ''}` : ''}`
             return (
               <g key={`${reg.name}-${idx}`} pointerEvents="none" opacity={isRegionDimmed ? 0.22 : 1}>
@@ -997,10 +1131,21 @@ export function FloorplanSvgWorld({
                   className="fp-region fp-bound-poly"
                   fill={boundColor}
                   fillOpacity={isBoundSelected ? (isDarkTheme ? 0.14 : 0.08) : (ctsActive ? (isDarkTheme ? 0.05 : 0.02) : (isDarkTheme ? 0.08 : 0.05))}
-                  stroke={boundColor}
-                  strokeDasharray={dash}
-                  strokeWidth={px(isBoundSelected ? 2.0 : (ctsActive ? 1.15 : (bType === 'fence' || bType === 'exclusive' ? 1.8 : 1.2)))}
+                  stroke={clipRegDash ? 'none' : boundColor}
+                  strokeDasharray={clipRegDash ? undefined : dash}
+                  strokeWidth={clipRegDash ? undefined : regStrokeW}
                 />
+                {clipRegDash && regSvgPts && renderClippedDashedPolyline({
+                  keyPrefix: `reg-${idx}`,
+                  svgPts: regSvgPts,
+                  closed: true,
+                  clipRect: svgClipRect,
+                  className: 'fp-region fp-bound-poly',
+                  stroke: boundColor,
+                  strokeWidth: regStrokeW,
+                  dashArray: dash!,
+                  dashPeriod,
+                })}
                 {(maxX - minX) / k > 70 && (
                   <g transform={screen(minX, -maxY)}>
                     <text
@@ -1022,7 +1167,24 @@ export function FloorplanSvgWorld({
             const [ow, oh] = orientedSize(pm.width, pm.height, pm.orient)
             if (pm.llx + ow < vbX || pm.llx > vbX + vbW || -(pm.lly) < vbY || -(pm.lly + oh) > vbY + vbH) return null
             if (pm.polygon && pm.polygon.length >= 3) {
-              const pts = macroWorldPolygon(pm).map(([pxu, pyu]) => `${pxu},${-pyu}`).join(' ')
+              const svgPts = macroWorldPolygon(pm).map(([pxu, pyu]) => [pxu, -pyu] as [number, number])
+              if (polylinePerimeter(svgPts, true) / k > DASH_CLIP_THRESHOLD_PX) {
+                return (
+                  <g key={`prev-${pm.inst_name}`} pointerEvents="none">
+                    {renderClippedDashedPolyline({
+                      keyPrefix: `prev-${pm.inst_name}`,
+                      svgPts,
+                      closed: true,
+                      clipRect: svgClipRect,
+                      className: 'fp-ghost',
+                      strokeWidth: px(1),
+                      dashArray: `${px(3)} ${px(3)}`,
+                      dashPeriod: px(6),
+                    })}
+                  </g>
+                )
+              }
+              const pts = svgPts.map(([pxu, pyu]) => `${pxu},${pyu}`).join(' ')
               return (
                 <polygon
                   key={`prev-${pm.inst_name}`}
@@ -1032,6 +1194,22 @@ export function FloorplanSvgWorld({
                   strokeWidth={px(1)}
                   pointerEvents="none"
                 />
+              )
+            }
+            if ((2 * (ow + oh)) / k > DASH_CLIP_THRESHOLD_PX) {
+              return (
+                <g key={`prev-${pm.inst_name}`} pointerEvents="none">
+                  {renderClippedDashedPolyline({
+                    keyPrefix: `prev-${pm.inst_name}`,
+                    svgPts: svgRectCorners(pm.llx, -(pm.lly + oh), pm.llx + ow, -pm.lly),
+                    closed: true,
+                    clipRect: svgClipRect,
+                    className: 'fp-ghost',
+                    strokeWidth: px(1),
+                    dashArray: `${px(3)} ${px(3)}`,
+                    dashPeriod: px(6),
+                  })}
+                </g>
               )
             }
             return (
@@ -1057,6 +1235,9 @@ export function FloorplanSvgWorld({
             const ty = -(uy1 + padUm)
             const tw = (ux1 - ux0) + padUm * 2
             const th = (uy1 - uy0) + padUm * 2
+            if (tx + tw < vbX || tx > vbX + vbW || ty + th < vbY || ty > vbY + vbH) return null
+            const clipTrayDash = (2 * (tw + th)) / k > DASH_CLIP_THRESHOLD_PX
+            const trayStroke = isDarkTheme ? 'rgba(148,163,184,0.55)' : 'rgba(100,116,139,0.5)'
             return (
               <g pointerEvents="none" className="fp-unplaced-tray">
                 <rect
@@ -1066,10 +1247,20 @@ export function FloorplanSvgWorld({
                   height={th}
                   rx={px(6)}
                   fill={isDarkTheme ? 'rgba(100,116,139,0.10)' : 'rgba(100,116,139,0.08)'}
-                  stroke={isDarkTheme ? 'rgba(148,163,184,0.55)' : 'rgba(100,116,139,0.5)'}
-                  strokeDasharray={`${px(6)} ${px(4)}`}
-                  strokeWidth={px(1.25)}
+                  stroke={clipTrayDash ? 'none' : trayStroke}
+                  strokeDasharray={clipTrayDash ? undefined : `${px(6)} ${px(4)}`}
+                  strokeWidth={clipTrayDash ? undefined : px(1.25)}
                 />
+                {clipTrayDash && renderClippedDashedPolyline({
+                  keyPrefix: 'unplaced-tray',
+                  svgPts: svgRectCorners(tx, ty, tx + tw, ty + th),
+                  closed: true,
+                  clipRect: svgClipRect,
+                  stroke: trayStroke,
+                  strokeWidth: px(1.25),
+                  dashArray: `${px(6)} ${px(4)}`,
+                  dashPeriod: px(10),
+                })}
                 <g transform={screen(tx, ty)}>
                   <text
                     x={8}
@@ -1088,6 +1279,7 @@ export function FloorplanSvgWorld({
           {/* Hard macros: SRAM / Macro / sub-block (memoized against pan & active zoom bursts + overscan-culled for 60-120fps WebGL camera motion) */}
           <HardMacrosSvgLayer
             macros={visiblePrecomputedMacros}
+            clipRect={macroClipRect}
             outOfBounds={sandbox.outOfBounds}
             overlapping={sandbox.overlapping}
             uid={uid}
@@ -1123,9 +1315,33 @@ export function FloorplanSvgWorld({
           ))}
 
           {guides.map((g, gi) => (g.axis === 'x' ? (
-            <line key={gi} x1={g.line} x2={g.line} y1={-g.span[1] - px(16)} y2={-g.span[0] + px(16)} className={`fp-guide is-${g.kind}`} strokeWidth={px(1)} strokeDasharray={g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined} pointerEvents="none" />
+            renderClippedDashedSegment({
+              key: gi,
+              x1: g.line,
+              y1: -g.span[1] - px(16),
+              x2: g.line,
+              y2: -g.span[0] + px(16),
+              clipRect: svgClipRect,
+              k,
+              className: `fp-guide is-${g.kind}`,
+              strokeWidth: px(1),
+              dashArray: g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined,
+              dashPeriod: px(7),
+            })
           ) : (
-            <line key={gi} y1={-g.line} y2={-g.line} x1={g.span[0] - px(16)} x2={g.span[1] + px(16)} className={`fp-guide is-${g.kind}`} strokeWidth={px(1)} strokeDasharray={g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined} pointerEvents="none" />
+            renderClippedDashedSegment({
+              key: gi,
+              x1: g.span[0] - px(16),
+              y1: -g.line,
+              x2: g.span[1] + px(16),
+              y2: -g.line,
+              clipRect: svgClipRect,
+              k,
+              className: `fp-guide is-${g.kind}`,
+              strokeWidth: px(1),
+              dashArray: g.kind === 'abut' ? `${px(4)} ${px(3)}` : undefined,
+              dashPeriod: px(7),
+            })
           )))}
 
           {/* IO pins (Fusion Compiler square [I]/[O]/[IO] markers, dyadic spatial LOD + zoom-scaled markers + opt-in label layer + hover popover) */}
@@ -1225,6 +1441,7 @@ export function FloorplanSvgWorld({
             k={k}
             px={px}
             screen={screen}
+            clipRect={svgClipRect}
             onPtPathHover={onPtPathHover}
             setHoveredPtOnCanvas={setHoveredPtOnCanvas}
             setHoveredPtPathId={setHoveredPtPathId}
@@ -1291,18 +1508,36 @@ export function FloorplanSvgWorld({
           {/* Selected Sink Pin Root → Sink Clock Path Trace & Hovered Sink Cross-Probe Frame */}
           {(ctsActive || ctsLongestSinksActive) && selectedSinkPath.length > 0 && (
             <g pointerEvents="none" className="fp-cts-trace-layer">
-              {selectedSinkPath.length >= 2 && (
-                <polyline
-                  points={selectedSinkPath.map(st => `${st.xUm},${-st.yUm}`).join(' ')}
-                  fill="none"
-                  stroke="var(--fp-cts-trace-ink)"
-                  strokeWidth={px(2.4)}
-                  strokeDasharray={`${px(6)} ${px(3)}`}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  opacity={0.92}
-                />
-              )}
+              {selectedSinkPath.length >= 2 && (() => {
+                const tracePts = selectedSinkPath.map(st => [st.xUm, -st.yUm] as [number, number])
+                if (polylinePerimeter(tracePts, false) / k > DASH_CLIP_THRESHOLD_PX) {
+                  return renderClippedDashedPolyline({
+                    keyPrefix: 'cts-trace',
+                    svgPts: tracePts,
+                    closed: false,
+                    clipRect: svgClipRect,
+                    stroke: 'var(--fp-cts-trace-ink)',
+                    strokeOpacity: 0.92,
+                    strokeWidth: px(2.4),
+                    dashArray: `${px(6)} ${px(3)}`,
+                    dashPeriod: px(9),
+                    strokeLinecap: 'round',
+                    strokeLinejoin: 'round',
+                  })
+                }
+                return (
+                  <polyline
+                    points={tracePts.map(([x, y]) => `${x},${y}`).join(' ')}
+                    fill="none"
+                    stroke="var(--fp-cts-trace-ink)"
+                    strokeWidth={px(2.4)}
+                    strokeDasharray={`${px(6)} ${px(3)}`}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity={0.92}
+                  />
+                )
+              })()}
               {selectedSinkPath.map((st, idx) => (
                 <g key={`stp-${idx}`} transform={screen(st.xUm, -st.yUm)}>
                   {st.kind === 'sink' ? (
@@ -1363,17 +1598,30 @@ export function FloorplanSvgWorld({
                     key={`drv-hs-${hs.rank}`}
                     className={`fp-drive-hs-marker is-${hs.severity}`}
                   >
-                    <rect
-                      x={bx0}
-                      y={-by1}
-                      width={bw}
-                      height={bh}
-                      rx={px(4)}
-                      className="fp-drive-hs-box"
-                      pointerEvents="none"
-                      strokeWidth={px(1.6)}
-                      strokeDasharray={`${px(5)} ${px(3)}`}
-                    />
+                    {(2 * (bw + bh)) / k > DASH_CLIP_THRESHOLD_PX ? (
+                      renderClippedDashedPolyline({
+                        keyPrefix: `drv-hs-${hs.rank}`,
+                        svgPts: svgRectCorners(bx0, -by1, bx0 + bw, -by1 + bh),
+                        closed: true,
+                        clipRect: svgClipRect,
+                        className: 'fp-drive-hs-box',
+                        strokeWidth: px(1.6),
+                        dashArray: `${px(5)} ${px(3)}`,
+                        dashPeriod: px(8),
+                      })
+                    ) : (
+                      <rect
+                        x={bx0}
+                        y={-by1}
+                        width={bw}
+                        height={bh}
+                        rx={px(4)}
+                        className="fp-drive-hs-box"
+                        pointerEvents="none"
+                        strokeWidth={px(1.6)}
+                        strokeDasharray={`${px(5)} ${px(3)}`}
+                      />
+                    )}
                     <g
                       transform={screen(hs.xUm, -hs.yUm)}
                       className="fp-drive-hs-pin"
@@ -1439,8 +1687,10 @@ export function FloorplanSvgWorld({
               scanPackStore={scanPackStore}
               scanView={scanView}
               isDarkTheme={isDarkTheme}
+              k={k}
               px={px}
               screen={screen}
+              clipRect={svgClipRect}
               onSelectCluster={onSelectScanCluster}
               onSelectElement={onSelectScanElement}
               onSelectHop={onSelectScanHop}
@@ -1458,6 +1708,7 @@ export function FloorplanSvgWorld({
             k={k}
             px={px}
             screen={screen}
+            clipRect={svgClipRect}
             commitRulers={commitRulers}
           />
         </svg>
