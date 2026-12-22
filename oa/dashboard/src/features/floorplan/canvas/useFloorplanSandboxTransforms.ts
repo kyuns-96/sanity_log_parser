@@ -90,6 +90,7 @@ export interface UseFloorplanSandboxTransformsParams {
   k: number
   startArrowPanLoop: () => void
   stopDrag: (clientX?: number, clientY?: number, altKey?: boolean, shiftKey?: boolean, button?: number) => void
+  updateMacroDrag: (drag: Extract<DragState, { kind: "macro"; }>, clientX: number, clientY: number, altKey: boolean) => void
   updateZoomBox: (drag: Extract<DragState, { kind: "zoom-box"; }>, clientX: number, clientY: number) => void
   updateCaptureBox: (drag: Extract<DragState, { kind: "capture-box"; }>, clientX: number, clientY: number) => void
   onCaptureFullViewport?: () => void
@@ -198,6 +199,7 @@ export function useFloorplanSandboxTransforms({
   k,
   startArrowPanLoop,
   stopDrag,
+  updateMacroDrag,
   updateZoomBox,
   updateCaptureBox,
   onCaptureFullViewport,
@@ -530,6 +532,8 @@ export function useFloorplanSandboxTransforms({
   }
   const stopDragRef = useRef(stopDrag)
   stopDragRef.current = stopDrag
+  const updateMacroDragRef = useRef(updateMacroDrag)
+  updateMacroDragRef.current = updateMacroDrag
   const updateZoomBoxRef = useRef(updateZoomBox)
   updateZoomBoxRef.current = updateZoomBox
   const updateCaptureBoxRef = useRef(updateCaptureBox)
@@ -546,7 +550,13 @@ export function useFloorplanSandboxTransforms({
     const up = (e: globalThis.KeyboardEvent) => keyRef.current(e, false)
     const onWindowMouseMove = (e: globalThis.MouseEvent) => {
       const drag = dragRef.current
-      if (drag?.kind === 'zoom-box' && !svgRef.current?.contains(e.target as Node | null)) {
+      if (drag?.kind === 'macro') {
+        if ((e.buttons & 1) === 0) {
+          stopDragRef.current(e.clientX, e.clientY, e.altKey, e.shiftKey, 0)
+        } else {
+          updateMacroDragRef.current(drag, e.clientX, e.clientY, e.altKey)
+        }
+      } else if (drag?.kind === 'zoom-box' && !svgRef.current?.contains(e.target as Node | null)) {
         updateZoomBoxRef.current(drag, e.clientX, e.clientY)
       } else if (drag?.kind === 'capture-box' && !svgRef.current?.contains(e.target as Node | null)) {
         updateCaptureBoxRef.current(drag, e.clientX, e.clientY)
