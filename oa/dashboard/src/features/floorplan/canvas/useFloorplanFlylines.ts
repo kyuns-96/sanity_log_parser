@@ -46,7 +46,7 @@ export function useFloorplanFlylines({
   const [flylineDirection, setFlylineDirection] = useState<FlylineDirection>('both')
   const [flylineMaxFanout, setFlylineMaxFanout] = useState(512)
   const [flylineMaxDepth, setFlylineMaxDepth] = useState(16)
-  const [flylineMaxLines, setFlylineMaxLines] = useState(600)
+  const [flylineMaxLines, setFlylineMaxLines] = useState(5000)
   const [flylineBundleByModule, setFlylineBundleByModule] = useState(false)
   const [flylineMinDistanceUm, setFlylineMinDistanceUm] = useState(0)
   const [flylinePinnedTargets, setFlylinePinnedTargets] = useState<string[] | null>(null)
@@ -108,7 +108,7 @@ export function useFloorplanFlylines({
   const activeTargets = flylinePinnedTargets ?? selectionTargets
   const activeTargetsKey = activeTargets.join('\u0000')
   const effectiveMaxLines = activeTargets.length > 1
-    ? Math.min(3000, Math.max(flylineMaxLines, activeTargets.length * 400))
+    ? Math.min(20000, Math.max(flylineMaxLines, activeTargets.length * 2500))
     : flylineMaxLines
 
   const clearFlylines = useCallback(() => {
