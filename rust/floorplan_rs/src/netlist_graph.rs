@@ -44,7 +44,7 @@ const PIN_ROLE_DATA_OUT: u8 = 2;
 const PIN_ROLE_INOUT: u8 = 9;
 
 #[inline]
-fn code_to_pin_dir(code: u8) -> &'static str {
+pub(crate) fn code_to_pin_dir(code: u8) -> &'static str {
     match code {
         1 => "INPUT",
         2 => "OUTPUT",
@@ -54,7 +54,7 @@ fn code_to_pin_dir(code: u8) -> &'static str {
 }
 
 #[inline]
-fn code_to_pin_role(code: u8) -> &'static str {
+pub(crate) fn code_to_pin_role(code: u8) -> &'static str {
     match code {
         1 => "DATA_IN",
         2 => "DATA_OUT",
@@ -70,7 +70,7 @@ fn code_to_pin_role(code: u8) -> &'static str {
 }
 
 #[inline]
-fn code_to_logic_kind(code: u8) -> &'static str {
+pub(crate) fn code_to_logic_kind(code: u8) -> &'static str {
     match code {
         1 => "FF",
         2 => "LATCH",
@@ -765,46 +765,58 @@ fn read_f32_vec(data: &[u8], pos: &mut usize) -> Result<Vec<f32>, String> {
 /// Compact Rust CSR graph decoded directly from `DAFPNETL` v2 single-layer or overlay parts.
 #[pyclass]
 pub struct RsNetlistGraph {
-    masters: Vec<String>,
-    pin_names: Vec<String>,
-    hierarchies: Vec<String>,
-    inst_names: Vec<String>,
-    net_names: Vec<String>,
-    sorted_net_prefix_len: usize,
-    extra_net_index: FxHashMap<String, usize>,
-    port_names: Vec<String>,
-    port_dirs: Vec<u8>,
-    port_nets: Vec<u32>,
-    port_x_um: Vec<f32>,
-    port_y_um: Vec<f32>,
-    inst_master_ids: Vec<u32>,
-    inst_logic_kinds: Vec<u8>,
-    inst_hier_ids: Vec<u32>,
-    inst_x_um: Vec<f32>,
-    inst_y_um: Vec<f32>,
-    has_coords: bool,
+    pub(crate) masters: Vec<String>,
+    pub(crate) pin_names: Vec<String>,
+    pub(crate) hierarchies: Vec<String>,
+    pub(crate) inst_names: Vec<String>,
+    pub(crate) net_names: Vec<String>,
+    pub(crate) sorted_net_prefix_len: usize,
+    pub(crate) extra_net_index: FxHashMap<String, usize>,
+    pub(crate) port_names: Vec<String>,
+    pub(crate) port_dirs: Vec<u8>,
+    pub(crate) port_nets: Vec<u32>,
+    pub(crate) port_x_um: Vec<f32>,
+    pub(crate) port_y_um: Vec<f32>,
+    pub(crate) inst_master_ids: Vec<u32>,
+    pub(crate) inst_logic_kinds: Vec<u8>,
+    pub(crate) inst_hier_ids: Vec<u32>,
+    pub(crate) inst_x_um: Vec<f32>,
+    pub(crate) inst_y_um: Vec<f32>,
+    pub(crate) has_coords: bool,
     // CSR: inst -> pins
-    inst_pin_offsets: Vec<u32>,
-    inst_pin_name_ids: Vec<u32>,
-    inst_pin_dir_roles: Vec<u8>,
-    inst_pin_net_ids: Vec<u32>,
+    pub(crate) inst_pin_offsets: Vec<u32>,
+    pub(crate) inst_pin_name_ids: Vec<u32>,
+    pub(crate) inst_pin_dir_roles: Vec<u8>,
+    pub(crate) inst_pin_net_ids: Vec<u32>,
     // Net metadata
-    net_const_vals: Vec<i8>,
-    net_is_clock: Vec<u8>,
+    pub(crate) net_const_vals: Vec<i8>,
+    pub(crate) net_is_clock: Vec<u8>,
     // Compact CSR: net -> drivers & net -> loads
     // node_tagged: bit 31 = is_port, bits 0..30 = node_id (port_id or inst_id)
-    net_drv_offsets: Vec<u32>,
-    net_drv_node: Vec<u32>,
-    net_drv_pin_id: Vec<u32>,
-    net_drv_dir_role: Vec<u8>,
-    net_ld_offsets: Vec<u32>,
-    net_ld_node: Vec<u32>,
-    net_ld_pin_id: Vec<u32>,
-    net_ld_dir_role: Vec<u8>,
+    pub(crate) net_drv_offsets: Vec<u32>,
+    pub(crate) net_drv_node: Vec<u32>,
+    pub(crate) net_drv_pin_id: Vec<u32>,
+    pub(crate) net_drv_dir_role: Vec<u8>,
+    pub(crate) net_ld_offsets: Vec<u32>,
+    pub(crate) net_ld_node: Vec<u32>,
+    pub(crate) net_ld_pin_id: Vec<u32>,
+    pub(crate) net_ld_dir_role: Vec<u8>,
     // Pin offsets (sparse, macro pins)
-    pin_offsets_um: FxHashMap<(u32, u32), (f32, f32)>,
-    port_index: FxHashMap<String, u32>,
-    pin_name_to_id: FxHashMap<String, u32>,
+    pub(crate) pin_offsets_um: FxHashMap<(u32, u32), (f32, f32)>,
+    pub(crate) port_index: FxHashMap<String, u32>,
+    pub(crate) pin_name_to_id: FxHashMap<String, u32>,
+}
+
+impl RsNetlistGraph {
+    #[inline]
+    pub(crate) fn find_net_id_inner(&self, name: &str) -> Option<usize> {
+        if let Ok(idx) = self.net_names[..self.sorted_net_prefix_len]
+            .binary_search_by(|s| s.as_str().cmp(name))
+        {
+            return Some(idx);
+        }
+        self.extra_net_index.get(name).copied()
+    }
 }
 
 #[pymethods]

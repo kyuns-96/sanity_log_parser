@@ -553,6 +553,48 @@ def elaborate_verilog_modules(
     )
 
 
+def _serialize_cell_lib_overrides(
+    cell_lib: CellMetaLibrary | None,
+) -> dict[str, tuple[str, list[tuple[str, str, str]]]] | None:
+    if cell_lib is None:
+        return None
+    raw_cells = getattr(cell_lib, "_cells", None)
+    if not raw_cells:
+        return None
+    return {
+        master: (
+            cmeta.logic_kind,
+            [(pname, pm.direction, pm.role) for pname, pm in cmeta.pins.items()],
+        )
+        for master, cmeta in raw_cells.items()
+    }
+
+
+def _elab_dict_to_netlist(res: dict) -> ElaboratedNetlist:
+    instances = [
+        ElaboratedInstance(
+            inst_name=inst_name,
+            master=master,
+            logic_kind=logic_kind,
+            parent_hier=parent_hier,
+            pins=[
+                ElaboratedPin(pin_name=pn, direction=pd, role=pr, net_name=nn)
+                for pn, pd, pr, nn in raw_pins
+            ],
+        )
+        for inst_name, master, logic_kind, parent_hier, raw_pins in res["instances"]
+    ]
+    return ElaboratedNetlist(
+        top_module=res["top_module"],
+        ports=list(res["ports"]),
+        instances=instances,
+        net_constants=dict(res["net_constants"]),
+        hierarchy_counts=dict(res["hierarchy_counts"]),
+        logic_kind_counts=dict(res["logic_kind_counts"]),
+        cell_master_counts=dict(res["cell_master_counts"]),
+    )
+
+
 def parse_verilog_files(
     paths: Iterable[str | Path],
     cell_lib: CellMetaLibrary | None = None,
@@ -561,8 +603,22 @@ def parse_verilog_files(
     workers: int | None = None,
 ) -> ElaboratedNetlist:
     path_list = [Path(p) for p in paths]
-    merged: dict[str, RawModule] = {}
     rs_mod = get_rust_accel()
+    if (
+        rs_mod is not None
+        and hasattr(rs_mod, "elaborate_verilog_files_rs")
+        and path_list
+        and all(p.is_file() for p in path_list)
+    ):
+        eff_workers = min(workers or (os.cpu_count() or 4), 16)
+        res = rs_mod.elaborate_verilog_files_rs(
+            [str(p) for p in path_list],
+            top_module,
+            _serialize_cell_lib_overrides(cell_lib),
+            eff_workers,
+        )
+        return _elab_dict_to_netlist(res)
+    merged: dict[str, RawModule] = {}
     if rs_mod is not None and hasattr(rs_mod, "prescan_verilog_files_rs") and path_list and all(p.is_file() for p in path_list):
         eff_workers = min(workers or (os.cpu_count() or 4), 16)
         raw_mods = rs_mod.prescan_verilog_files_rs([str(p) for p in path_list], eff_workers)
@@ -590,5 +646,13 @@ def parse_verilog_text(
     *,
     top_module: str | None = None,
 ) -> ElaboratedNetlist:
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "elaborate_verilog_text_rs"):
+        res = rs_mod.elaborate_verilog_text_rs(
+            text,
+            top_module,
+            _serialize_cell_lib_overrides(cell_lib),
+        )
+        return _elab_dict_to_netlist(res)
     modules = parse_verilog_modules(text)
     return elaborate_verilog_modules(modules, cell_lib=cell_lib, top_module=top_module)

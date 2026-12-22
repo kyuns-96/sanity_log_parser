@@ -23,6 +23,7 @@ import zlib
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.floorplan._pack_common import compress_zlib_deterministic
+from common.floorplan._rust_accel import get_rust_accel
 from .storage_keys import CIRCUIT_FRAME_HEADER_SIZE, pack_circuit_frame, unpack_circuit_frame
 
 SDC_PACK_MAGIC = b"DAFPSDC1"
@@ -438,6 +439,15 @@ def parse_sdc_text(
     _env: dict[str, str] | None = None,
     _depth: int = 0,
 ) -> SdcData:
+    if _env is None and _depth == 0:
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "parse_sdc_text_rs"):
+            raw_json = rs_mod.parse_sdc_text_rs(
+                text,
+                source_file,
+                str(base_dir) if base_dir is not None else None,
+            )
+            return SdcData.model_validate_json(raw_json)
     data = SdcData()
     env = dict(_env or {})
     if _depth > 8:
@@ -803,6 +813,11 @@ def parse_sdc_text(
 
 
 def parse_sdc_files(paths: list[str | Path]) -> SdcData:
+    path_list = [Path(p) for p in paths]
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "parse_sdc_files_rs") and path_list and all(p.is_file() for p in path_list):
+        raw_json = rs_mod.parse_sdc_files_rs([str(p) for p in path_list])
+        return SdcData.model_validate_json(raw_json)
     merged = SdcData()
     for raw_path in paths:
         path = Path(raw_path)
@@ -954,17 +969,48 @@ def _build_target_lookup(
 
 
 class SdcIndex:
-    """Fast query wrapper over `SdcData` for cone annotation and AI inspection."""
+    """Fast query wrapper over `SdcData` for cone annotation and AI inspection (Rust-accelerated when available)."""
 
     def __init__(self, data: SdcData) -> None:
         self.data = data
         self._clocks_by_name: dict[str, SdcClock] = {c.name: c for c in data.clocks}
         self._gen_clocks_by_name: dict[str, SdcGeneratedClock] = {g.name: g for g in data.generated_clocks}
-        self._ca_exact, self._ca_wild = _build_target_lookup(data.case_analyses, lambda x: x.targets)
-        self._clk_exact, self._clk_wild = _build_target_lookup(data.clocks, lambda x: x.targets)
-        self._gclk_exact, self._gclk_wild = _build_target_lookup(data.generated_clocks, lambda x: x.targets)
-        self._dt_exact, self._dt_wild = _build_target_lookup(data.disable_timings, lambda x: x.targets)
-        self._io_exact, self._io_wild = _build_target_lookup(data.io_delays, lambda x: x.targets)
+        self._rs: Any = None
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "RsSdcIndex"):
+            self._rs = rs_mod.RsSdcIndex(
+                [(c.name, c.period, c.line_no, c.source_file, [t.pattern for t in c.targets]) for c in data.clocks],
+                [
+                    (g.name, g.master_clock, g.divide_by, g.multiply_by, g.line_no, g.source_file, [t.pattern for t in g.targets])
+                    for g in data.generated_clocks
+                ],
+                [(ca.value, ca.line_no, ca.source_file, [t.pattern for t in ca.targets]) for ca in data.case_analyses],
+                [(dt.from_pin, dt.to_pin, dt.line_no, dt.source_file, [t.pattern for t in dt.targets]) for dt in data.disable_timings],
+                [(iod.direction, iod.clock, iod.value, iod.line_no, iod.source_file, [t.pattern for t in iod.targets]) for iod in data.io_delays],
+                [
+                    (
+                        ex.kind,
+                        [(r.kind, r.pattern) for r in (ex.from_targets + ex.through_targets + ex.to_targets)],
+                        [t.pattern for t in ex.from_targets],
+                        [t.pattern for t in ex.to_targets],
+                        ex.line_no,
+                        ex.source_file,
+                    )
+                    for ex in data.exceptions
+                ],
+                [cg.groups for cg in data.clock_groups],
+            )
+            self._ca_exact, self._ca_wild = {}, []
+            self._clk_exact, self._clk_wild = {}, []
+            self._gclk_exact, self._gclk_wild = {}, []
+            self._dt_exact, self._dt_wild = {}, []
+            self._io_exact, self._io_wild = {}, []
+        else:
+            self._ca_exact, self._ca_wild = _build_target_lookup(data.case_analyses, lambda x: x.targets)
+            self._clk_exact, self._clk_wild = _build_target_lookup(data.clocks, lambda x: x.targets)
+            self._gclk_exact, self._gclk_wild = _build_target_lookup(data.generated_clocks, lambda x: x.targets)
+            self._dt_exact, self._dt_wild = _build_target_lookup(data.disable_timings, lambda x: x.targets)
+            self._io_exact, self._io_wild = _build_target_lookup(data.io_delays, lambda x: x.targets)
 
     @staticmethod
     def _query_lookup(
@@ -988,10 +1034,16 @@ class SdcIndex:
 
     def case_value_for(self, target_name: str) -> tuple[int | None, SdcCaseAnalysis | None]:
         """Return `(0|1|None, SdcCaseAnalysis)` if `set_case_analysis` matches `target_name`."""
-        matches = self._query_lookup(target_name, self._ca_exact, self._ca_wild)
-        if not matches:
-            return None, None
-        ca = matches[0]
+        if self._rs is not None:
+            idx = self._rs.case_index_for(target_name)
+            if idx is None:
+                return None, None
+            ca = self.data.case_analyses[idx]
+        else:
+            matches = self._query_lookup(target_name, self._ca_exact, self._ca_wild)
+            if not matches:
+                return None, None
+            ca = matches[0]
         if ca.value == "0":
             return 0, ca
         if ca.value == "1":
@@ -999,12 +1051,18 @@ class SdcIndex:
         return None, ca
 
     def clocks_defined_on(self, target_name: str) -> list[SdcClock]:
+        if self._rs is not None:
+            return [self.data.clocks[i] for i in self._rs.clock_indices_for(target_name)]
         return self._query_lookup(target_name, self._clk_exact, self._clk_wild)
 
     def generated_clocks_defined_on(self, target_name: str) -> list[SdcGeneratedClock]:
+        if self._rs is not None:
+            return [self.data.generated_clocks[i] for i in self._rs.gen_clock_indices_for(target_name)]
         return self._query_lookup(target_name, self._gclk_exact, self._gclk_wild)
 
     def disable_timings_on(self, inst_name: str, pin_name: str | None = None) -> list[SdcDisableTiming]:
+        if self._rs is not None:
+            return [self.data.disable_timings[i] for i in self._rs.disable_indices_for(inst_name, pin_name)]
         c1 = inst_name.strip().lstrip("/")
         c2 = f"{inst_name}/{pin_name}".strip().lstrip("/") if pin_name else ""
         if not c1 and not c2:
@@ -1024,6 +1082,11 @@ class SdcIndex:
         return [hits[k] for k in sorted(hits)]
 
     def exceptions_touching(self, candidates: list[str], clock_names: list[str] | None = None) -> list[SdcException]:
+        if self._rs is not None:
+            return [
+                self.data.exceptions[i]
+                for i in self._rs.exception_indices_touching(candidates, clock_names)
+            ]
         cands = [c for c in candidates if c]
         clks = set(clock_names or [])
         out: list[SdcException] = []
@@ -1044,6 +1107,11 @@ class SdcIndex:
     def clock_groups_for(self, clock_names: set[str]) -> list[SdcClockGroup]:
         if not clock_names:
             return []
+        if self._rs is not None:
+            return [
+                self.data.clock_groups[i]
+                for i in self._rs.clock_group_indices_for(list(clock_names))
+            ]
         out: list[SdcClockGroup] = []
         for cg in self.data.clock_groups:
             if any(any(_match_sdc_pattern(pat, cn) for pat in grp for cn in clock_names) for grp in cg.groups):
@@ -1097,7 +1165,12 @@ class SdcIndex:
                 )
             )
         if is_port:
-            for iod in self._query_lookup(name, self._io_exact, self._io_wild):
+            io_hits = (
+                [self.data.io_delays[i] for i in self._rs.io_delay_indices_for(name)]
+                if self._rs is not None
+                else self._query_lookup(name, self._io_exact, self._io_wild)
+            )
+            for iod in io_hits:
                 vstr = f"{iod.value:g}ns" if iod.value is not None else "?"
                 badges.append(
                     MatchedSdcBadge(
@@ -1111,6 +1184,8 @@ class SdcIndex:
         return badges
 
     def search(self, query: str, *, limit: int = 30) -> list[dict[str, Any]]:
+        if self._rs is not None:
+            return self._rs.search_rs(query, limit)
         q = query.strip().lower()
         if not q:
             return []
