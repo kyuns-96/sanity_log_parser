@@ -67,6 +67,7 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<netlist_overlay::RsNetlistStore>()?;
     m.add_class::<netlist_overlay::RsNetlistOverlayPlan>()?;
     m.add_class::<netlist_graph::RsNetlistGraph>()?;
+    m.add_function(wrap_pyfunction!(netlist_graph::malloc_trim_rs, m)?)?;
     m.add_function(wrap_pyfunction!(netlist_overlay::parse_def_netlist_store_rs, m)?)?;
     m.add_function(wrap_pyfunction!(netlist_overlay::create_netlist_store_from_python_rs, m)?)?;
 

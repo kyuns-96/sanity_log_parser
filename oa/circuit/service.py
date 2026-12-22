@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 from typing import Any, Iterator, Literal
+import weakref
 
 from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field
@@ -38,15 +39,30 @@ logger = logging.getLogger(__name__)
 
 _CACHE_LOCK = threading.Lock()
 _CIRCUIT_CACHE: OrderedDict[tuple[str, str, str, str, str], "CircuitBundle"] = OrderedDict()
+_SHARED_GRAPHS: "weakref.WeakValueDictionary[tuple[str, str, str], NetlistGraph]" = weakref.WeakValueDictionary()
 _INFLIGHT_LOADS: dict[tuple[str, str, str, str, str], threading.Event] = {}
-_SNAPSHOT_WRITE_INFLIGHT: set[str] = set()
+_NETLIST_INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
 _WARNED_NO_RUST = False
 _MAX_CACHE_ENTRIES = 8
+_CIRCUIT_CACHE_MAX_RAM_BYTES = (
+    max(128, min(16384, int(os.environ.get("DESIGN_ATLAS_CIRCUIT_CACHE_MAX_RAM_MIB", "1024") or "1024")))
+    * 1024
+    * 1024
+)
 _DISK_CACHE_MAX_FILES = max(2, int(os.environ.get("DESIGN_ATLAS_CIRCUIT_CACHE_MAX_FILES", "6") or "6"))
 _DISK_CACHE_MAX_BYTES = max(
     256 * 1024 * 1024,
     int(float(os.environ.get("DESIGN_ATLAS_CIRCUIT_CACHE_MAX_GB", "4.0") or "4.0") * 1024 * 1024 * 1024),
 )
+
+
+def _maybe_trim_allocator() -> None:
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "malloc_trim_rs"):
+        try:
+            rs_mod.malloc_trim_rs()
+        except Exception:
+            pass
 
 
 def _disk_cache_dir() -> Path | None:
@@ -66,7 +82,17 @@ def _snapshot_path_for(project_id: str, block_id: str, nl_sha: str) -> Path | No
     return cdir / f"ngsc_{scope_h}_{nl_sha[:16]}.ngsc"
 
 
-def _prune_disk_snapshots(cdir: Path, keep_path: Path | None = None) -> None:
+def _active_snapshot_paths_locked() -> set[Path]:
+    keep: set[Path] = set()
+    for b in _CIRCUIT_CACHE.values():
+        if b.netlist_sha256:
+            sp = _snapshot_path_for(b.project_id, b.block_id, b.netlist_sha256)
+            if sp is not None:
+                keep.add(sp)
+    return keep
+
+
+def _prune_disk_snapshots(cdir: Path, keep_paths: set[Path] | None = None) -> None:
     try:
         snaps: list[tuple[float, int, Path]] = []
         for p in cdir.glob("ngsc_*.ngsc"):
@@ -79,7 +105,7 @@ def _prune_disk_snapshots(cdir: Path, keep_path: Path | None = None) -> None:
         kept = 0
         total_bytes = 0
         for _mtime, sz, p in snaps:
-            if keep_path is not None and p == keep_path:
+            if keep_paths and p in keep_paths:
                 kept += 1
                 total_bytes += sz
                 continue
@@ -96,33 +122,63 @@ def _prune_disk_snapshots(cdir: Path, keep_path: Path | None = None) -> None:
         pass
 
 
-def _schedule_disk_snapshot_save(graph: NetlistGraph, snap_path: Path) -> None:
-    if graph._rs is None or not hasattr(graph._rs, "save_snapshot_rs"):
-        return
-    key = str(snap_path)
-    with _CACHE_LOCK:
-        if key in _SNAPSHOT_WRITE_INFLIGHT or snap_path.is_file():
-            return
-        _SNAPSHOT_WRITE_INFLIGHT.add(key)
+def _find_cached_netlist_graph_locked(project_id: str, block_id: str, nl_sha: str) -> NetlistGraph | None:
+    if not nl_sha:
+        return None
+    shared = _SHARED_GRAPHS.get((project_id, block_id, nl_sha))
+    if shared is not None:
+        return shared
+    for b in reversed(_CIRCUIT_CACHE.values()):
+        if b.project_id == project_id and b.block_id == block_id and b.netlist_sha256 == nl_sha and b.netlist_graph is not None:
+            return b.netlist_graph
+    return None
 
-    def _writer() -> None:
-        t0 = time.perf_counter()
-        try:
-            written = graph.save_disk_snapshot(snap_path)
-            _prune_disk_snapshots(snap_path.parent, keep_path=snap_path)
+
+def _total_cached_graph_bytes_locked() -> int:
+    seen: set[int] = set()
+    total = 0
+    for b in _CIRCUIT_CACHE.values():
+        g = b.netlist_graph
+        if g is not None:
+            gid = id(g)
+            if gid not in seen:
+                seen.add(gid)
+                total += g.estimated_memory_bytes()
+    return total
+
+
+def _materialize_mmap_snapshot(
+    graph: NetlistGraph,
+    snap_path: Path,
+    summary: Any,
+) -> NetlistGraph:
+    """Persist a cold-decoded `Owned` Rust graph to `NGSC0002` and immediately re-open as zero-copy `Mmap`.
+
+    Drops private heap RSS for a 2.5M-cell graph from ~700+ MB down to ~15-30 MB and enables OS page
+    sharing across `OA_WEB_WORKERS`. Falls back cleanly to the in-memory `Owned` graph on any I/O error.
+    """
+    if graph._rs is None or not hasattr(graph._rs, "save_snapshot_rs") or graph.is_mmap_backed():
+        return graph
+    t0 = time.perf_counter()
+    try:
+        written = graph.save_disk_snapshot(snap_path)
+        mmap_graph = NetlistGraph.load_disk_snapshot(snap_path, summary=summary)
+        if mmap_graph is not None:
+            with _CACHE_LOCK:
+                keep_paths = _active_snapshot_paths_locked()
+            keep_paths.add(snap_path)
+            _prune_disk_snapshots(snap_path.parent, keep_paths=keep_paths)
             logger.info(
-                "[circuit] saved NGSC disk snapshot path=%s bytes=%d elapsed_ms=%.1f",
+                "[circuit] promoted NGSC0002 mmap snapshot path=%s bytes=%d private_bytes=%d elapsed_ms=%.1f",
                 snap_path.name,
                 written,
+                mmap_graph.estimated_memory_bytes(),
                 (time.perf_counter() - t0) * 1000.0,
             )
-        except Exception as exc:
-            logger.debug("[circuit] skipped NGSC disk snapshot %s: %s", snap_path.name, exc)
-        finally:
-            with _CACHE_LOCK:
-                _SNAPSHOT_WRITE_INFLIGHT.discard(key)
-
-    threading.Thread(target=_writer, name="circuit-ngsc-save", daemon=True).start()
+            return mmap_graph
+    except Exception as exc:
+        logger.debug("[circuit] skipped NGSC0002 mmap promotion %s: %s", snap_path.name, exc)
+    return graph
 
 
 @dataclass
@@ -359,6 +415,7 @@ def _load_cas_chunks_map(
                     )
                 else:
                     out[sh] = raw_b
+        rows.clear()
         if delta_batch:
             resolved = resolve_cas_artifacts_batch(conn, schema, [it for _, it in delta_batch])
             for (sh, _), rec_b in zip(delta_batch, resolved):
@@ -398,6 +455,7 @@ def _load_cas_chunks_map(
                 )
             else:
                 out[sh] = raw_b
+    rows.clear()
     if delta_batch2:
         resolved2 = resolve_cas_artifacts_batch(conn, schema, [it for _, it in delta_batch2])
         for (sh, _), rec_b in zip(delta_batch2, resolved2):
@@ -499,87 +557,129 @@ def load_circuit_bundle(
         nl_idx: NetlistPackIndex | None = None
         if nl_row is not None:
             nl_idx = decode_netlist_index(nl_row["artifact_bytes"])
-            snap_path = _snapshot_path_for(project_id, block_id, nl_sha)
-            if snap_path is not None:
-                nl_graph = NetlistGraph.load_disk_snapshot(snap_path, summary=nl_idx.summary)
-                if nl_graph is not None:
-                    load_source = "disk_snapshot"
-                    try:
-                        os.utime(snap_path, None)
-                    except OSError:
-                        pass
+            nl_key = (project_id, block_id, nl_sha)
+            # Singleflight & share immutable NetlistGraph by `(project_id, block_id, nl_sha)` across versions/SDC modes
+            nl_owner = False
+            if nl_sha:
+                while True:
+                    with _CACHE_LOCK:
+                        shared_g = _find_cached_netlist_graph_locked(project_id, block_id, nl_sha)
+                        if shared_g is not None:
+                            nl_graph = shared_g
+                            load_source = "shared_ram"
+                            break
+                        nl_ev = _NETLIST_INFLIGHT.get(nl_key)
+                        if nl_ev is None:
+                            nl_ev = threading.Event()
+                            _NETLIST_INFLIGHT[nl_key] = nl_ev
+                            nl_owner = True
+                            break
+                    nl_ev.wait(timeout=180.0)
 
-            if nl_graph is None:
-                load_source = "db_overlay" if nl_idx.overlay is not None else "db_base"
-                if nl_idx.overlay is None:
-                    chunks = _load_cas_chunks_map(
-                        conn,
-                        schema,
-                        project_id=project_id,
-                        block_id=block_id,
-                        pack_family="netlist_pack",
-                        sha256_list=[p.sha256 for p in nl_idx.parts],
-                        use_fallback=use_fallback,
-                    )
-                    nl_graph = decode_netlist_graph(nl_row["artifact_bytes"], lambda pref: chunks[pref.sha256])
-                else:
-                    # Prefetch full bounded-depth overlay chain (ancestor indices, tombstones, and parts) in minimal SQL batches
-                    cas_cache: dict[str, bytes] = {}
-                    need_shas: list[str] = [p.sha256 for p in nl_idx.parts]
-                    cur_idx = nl_idx
-                    visited_anc: set[str] = set()
-                    for _ in range(16):
-                        ov = cur_idx.overlay
-                        if ov is None:
-                            break
-                        batch_fetch: list[str] = []
-                        if ov.tombstone_sha256 and ov.tombstone_sha256 not in cas_cache:
-                            batch_fetch.append(ov.tombstone_sha256)
-                        psha = ov.parent_index_sha256
-                        if psha in visited_anc:
-                            break
-                        visited_anc.add(psha)
-                        if psha not in cas_cache:
-                            batch_fetch.append(psha)
-                        if batch_fetch:
-                            cas_cache.update(
-                                _load_cas_chunks_map(
-                                    conn,
-                                    schema,
-                                    project_id=project_id,
-                                    block_id=block_id,
-                                    pack_family="netlist_pack",
-                                    sha256_list=batch_fetch,
-                                    use_fallback=use_fallback,
-                                )
-                            )
-                        pframe = cas_cache.get(psha)
-                        if pframe is None:
-                            break
-                        cur_idx = decode_netlist_index(pframe)
-                        for ap in cur_idx.parts:
-                            if ap.kind in ("cdc_chunk", "orphans"):
-                                need_shas.append(ap.sha256)
-                    missing_parts = [s for s in dict.fromkeys(need_shas) if s not in cas_cache]
-                    if missing_parts:
-                        cas_cache.update(
-                            _load_cas_chunks_map(
+            try:
+                if nl_graph is None:
+                    snap_path = _snapshot_path_for(project_id, block_id, nl_sha)
+                    if snap_path is not None:
+                        nl_graph = NetlistGraph.load_disk_snapshot(snap_path, summary=nl_idx.summary)
+                        if nl_graph is not None:
+                            load_source = "disk_snapshot"
+                            try:
+                                os.utime(snap_path, None)
+                            except OSError:
+                                pass
+
+                    if nl_graph is None:
+                        load_source = "db_overlay" if nl_idx.overlay is not None else "db_base"
+                        if nl_idx.overlay is None:
+                            chunks = _load_cas_chunks_map(
                                 conn,
                                 schema,
                                 project_id=project_id,
                                 block_id=block_id,
                                 pack_family="netlist_pack",
-                                sha256_list=missing_parts,
+                                sha256_list=[p.sha256 for p in nl_idx.parts],
                                 use_fallback=use_fallback,
                             )
-                        )
-                    nl_graph = decode_netlist_graph(
-                        nl_row["artifact_bytes"],
-                        lambda pref: cas_cache[pref.sha256],
-                        load_cas_frame=lambda sh: cas_cache[sh],
-                    )
-                if snap_path is not None and nl_graph is not None and nl_graph._rs is not None:
-                    _schedule_disk_snapshot_save(nl_graph, snap_path)
+                            try:
+                                nl_graph = decode_netlist_graph(nl_row["artifact_bytes"], lambda pref: chunks[pref.sha256])
+                            finally:
+                                chunks.clear()
+                                del chunks
+                        else:
+                            # Prefetch full bounded-depth overlay chain (ancestor indices, tombstones, and parts) in minimal SQL batches
+                            cas_cache: dict[str, bytes] = {}
+                            need_shas: list[str] = [p.sha256 for p in nl_idx.parts]
+                            cur_idx = nl_idx
+                            visited_anc: set[str] = set()
+                            for _ in range(16):
+                                ov = cur_idx.overlay
+                                if ov is None:
+                                    break
+                                batch_fetch: list[str] = []
+                                if ov.tombstone_sha256 and ov.tombstone_sha256 not in cas_cache:
+                                    batch_fetch.append(ov.tombstone_sha256)
+                                psha = ov.parent_index_sha256
+                                if psha in visited_anc:
+                                    break
+                                visited_anc.add(psha)
+                                if psha not in cas_cache:
+                                    batch_fetch.append(psha)
+                                if batch_fetch:
+                                    cas_cache.update(
+                                        _load_cas_chunks_map(
+                                            conn,
+                                            schema,
+                                            project_id=project_id,
+                                            block_id=block_id,
+                                            pack_family="netlist_pack",
+                                            sha256_list=batch_fetch,
+                                            use_fallback=use_fallback,
+                                        )
+                                    )
+                                pframe = cas_cache.get(psha)
+                                if pframe is None:
+                                    break
+                                cur_idx = decode_netlist_index(pframe)
+                                for ap in cur_idx.parts:
+                                    if ap.kind in ("cdc_chunk", "orphans"):
+                                        need_shas.append(ap.sha256)
+                            missing_parts = [s for s in dict.fromkeys(need_shas) if s not in cas_cache]
+                            if missing_parts:
+                                cas_cache.update(
+                                    _load_cas_chunks_map(
+                                        conn,
+                                        schema,
+                                        project_id=project_id,
+                                        block_id=block_id,
+                                        pack_family="netlist_pack",
+                                        sha256_list=missing_parts,
+                                        use_fallback=use_fallback,
+                                    )
+                                )
+                            try:
+                                nl_graph = decode_netlist_graph(
+                                    nl_row["artifact_bytes"],
+                                    lambda pref: cas_cache[pref.sha256],
+                                    load_cas_frame=lambda sh: cas_cache[sh],
+                                )
+                            finally:
+                                cas_cache.clear()
+                                del cas_cache
+
+                        if snap_path is not None and nl_graph is not None and nl_graph._rs is not None:
+                            promoted = _materialize_mmap_snapshot(nl_graph, snap_path, nl_idx.summary)
+                            if promoted is not nl_graph:
+                                nl_graph = promoted
+                        _maybe_trim_allocator()
+                if nl_graph is not None and nl_sha:
+                    with _CACHE_LOCK:
+                        _SHARED_GRAPHS[nl_key] = nl_graph
+            finally:
+                if nl_owner:
+                    with _CACHE_LOCK:
+                        ev_nl = _NETLIST_INFLIGHT.pop(nl_key, None)
+                        if ev_nl is not None:
+                            ev_nl.set()
 
         sdc_idx_obj: SdcIndex | None = None
         sdc_pack_idx: SdcPackIndex | None = None
@@ -611,18 +711,27 @@ def load_circuit_bundle(
         )
         if nl_graph is not None:
             logger.info(
-                "[circuit] loaded netlist sha=%s source=%s rust=%s insts=%d nets=%d elapsed_ms=%.1f",
+                "[circuit] loaded netlist sha=%s source=%s rust=%s mmap=%s private_mb=%.1f insts=%d nets=%d elapsed_ms=%.1f",
                 nl_sha[:12],
                 load_source,
                 nl_graph._rs is not None,
+                nl_graph.is_mmap_backed(),
+                nl_graph.estimated_memory_bytes() / (1024.0 * 1024.0),
                 len(nl_graph.inst_names),
                 len(nl_graph.net_names),
                 (time.perf_counter() - t_load0) * 1000.0,
             )
+        evicted_any = False
         with _CACHE_LOCK:
             _CIRCUIT_CACHE[cache_key] = bundle
-            while len(_CIRCUIT_CACHE) > _MAX_CACHE_ENTRIES:
+            _CIRCUIT_CACHE.move_to_end(cache_key)
+            while len(_CIRCUIT_CACHE) > _MAX_CACHE_ENTRIES or (
+                len(_CIRCUIT_CACHE) > 1 and _total_cached_graph_bytes_locked() > _CIRCUIT_CACHE_MAX_RAM_BYTES
+            ):
                 _CIRCUIT_CACHE.popitem(last=False)
+                evicted_any = True
+        if evicted_any:
+            _maybe_trim_allocator()
         return bundle
     finally:
         if is_owner:

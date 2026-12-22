@@ -165,20 +165,19 @@ fn resolve_object_inner(
         if let Some(sl) = cand.rfind('/') {
             let inst_part = &cand[..sl];
             let pin_part = &cand[sl + 1..];
-            if let Ok(iid) = graph
-                .inst_names
-                .binary_search_by(|s| s.as_str().cmp(inst_part))
-            {
-                let ps = graph.inst_pin_offsets[iid] as usize;
-                let pe = graph.inst_pin_offsets[iid + 1] as usize;
+            if let Some(iid) = graph.find_inst_id_inner(inst_part) {
+                let ipo = graph.inst_pin_offsets();
+                let ipn = graph.inst_pin_name_ids();
+                let ps = ipo[iid] as usize;
+                let pe = ipo[iid + 1] as usize;
                 for k in ps..pe {
-                    let pnm = &graph.pin_names[graph.inst_pin_name_ids[k] as usize];
+                    let pnm = &graph.pin_names[ipn[k] as usize];
                     if pnm == pin_part {
                         return Some(ResolvedTarget {
                             kind: TargetKind::Pin,
                             node_id: iid,
                             pin_name: Some(pnm.clone()),
-                            canonical_name: format!("{}/{}", graph.inst_names[iid], pnm),
+                            canonical_name: format!("{}/{}", graph.inst_name_str(iid), pnm),
                         });
                     }
                 }
@@ -186,19 +185,16 @@ fn resolve_object_inner(
                     kind: TargetKind::Instance,
                     node_id: iid,
                     pin_name: None,
-                    canonical_name: graph.inst_names[iid].clone(),
+                    canonical_name: graph.inst_name_str(iid).to_owned(),
                 });
             }
         }
-        if let Ok(iid) = graph
-            .inst_names
-            .binary_search_by(|s| s.as_str().cmp(cand.as_str()))
-        {
+        if let Some(iid) = graph.find_inst_id_inner(cand.as_str()) {
             return Some(ResolvedTarget {
                 kind: TargetKind::Instance,
                 node_id: iid,
                 pin_name: None,
-                canonical_name: graph.inst_names[iid].clone(),
+                canonical_name: graph.inst_name_str(iid).to_owned(),
             });
         }
         if let Some(nid) = graph.find_net_id_inner(cand) {
@@ -206,24 +202,29 @@ fn resolve_object_inner(
                 kind: TargetKind::Net,
                 node_id: nid,
                 pin_name: None,
-                canonical_name: graph.net_names[nid].clone(),
+                canonical_name: graph.net_name_str(nid).to_owned(),
             });
         }
     }
 
     // Fallback suffix/case-insensitive search (exact match with `resolve_object_fallback`)
     let low = q.to_ascii_lowercase();
+    let n_insts = graph.inst_count();
+    let n_nets = graph.net_count();
+    let ipo = graph.inst_pin_offsets();
+    let ipn = graph.inst_pin_name_ids();
     if let Some(sl) = q.rfind('/') {
         let inst_part = &q[..sl];
         let pin_part_low = q[sl + 1..].to_ascii_lowercase();
         let inst_part_low = inst_part.to_ascii_lowercase();
         let suffix = format!("/{inst_part}");
-        for (iid, name) in graph.inst_names.iter().enumerate() {
+        for iid in 0..n_insts {
+            let name = graph.inst_name_str(iid);
             if name.ends_with(&suffix) || name.to_ascii_lowercase() == inst_part_low {
-                let ps = graph.inst_pin_offsets[iid] as usize;
-                let pe = graph.inst_pin_offsets[iid + 1] as usize;
+                let ps = ipo[iid] as usize;
+                let pe = ipo[iid + 1] as usize;
                 for k in ps..pe {
-                    let pnm = &graph.pin_names[graph.inst_pin_name_ids[k] as usize];
+                    let pnm = &graph.pin_names[ipn[k] as usize];
                     if pnm.to_ascii_lowercase() == pin_part_low {
                         return Some(ResolvedTarget {
                             kind: TargetKind::Pin,
@@ -237,28 +238,30 @@ fn resolve_object_inner(
                     kind: TargetKind::Instance,
                     node_id: iid,
                     pin_name: None,
-                    canonical_name: name.clone(),
+                    canonical_name: name.to_owned(),
                 });
             }
         }
     }
-    for (iid, name) in graph.inst_names.iter().enumerate() {
+    for iid in 0..n_insts {
+        let name = graph.inst_name_str(iid);
         if name.to_ascii_lowercase().ends_with(&low) {
             return Some(ResolvedTarget {
                 kind: TargetKind::Instance,
                 node_id: iid,
                 pin_name: None,
-                canonical_name: name.clone(),
+                canonical_name: name.to_owned(),
             });
         }
     }
-    for (nid, name) in graph.net_names.iter().enumerate() {
+    for nid in 0..n_nets {
+        let name = graph.net_name_str(nid);
         if name.to_ascii_lowercase().ends_with(&low) {
             return Some(ResolvedTarget {
                 kind: TargetKind::Net,
                 node_id: nid,
                 pin_name: None,
-                canonical_name: name.clone(),
+                canonical_name: name.to_owned(),
             });
         }
     }
@@ -551,32 +554,40 @@ fn find_common_root_cause_inner(
     let mut ancestor_min_dist: FxHashMap<u32, i32> = FxHashMap::default();
     let mut visited_order: Vec<u32> = Vec::new();
 
+    let ipo = graph.inst_pin_offsets();
+    let ipn = graph.inst_pin_name_ids();
+    let ipdr = graph.inst_pin_dir_roles();
+    let ipnet = graph.inst_pin_net_ids();
+    let ilks = graph.inst_logic_kinds();
+    let ndo = graph.net_drv_offsets();
+    let ndn = graph.net_drv_node();
+
     for rt in &resolved {
         let mut start_nets: Vec<u32> = Vec::new();
         match rt.kind {
             TargetKind::Pin => {
                 if let Some(ref pwant) = rt.pin_name {
-                    let ps = graph.inst_pin_offsets[rt.node_id] as usize;
-                    let pe = graph.inst_pin_offsets[rt.node_id + 1] as usize;
+                    let ps = ipo[rt.node_id] as usize;
+                    let pe = ipo[rt.node_id + 1] as usize;
                     for k in ps..pe {
-                        if graph.pin_names[graph.inst_pin_name_ids[k] as usize] == *pwant {
-                            start_nets.push(graph.inst_pin_net_ids[k]);
+                        if graph.pin_names[ipn[k] as usize] == *pwant {
+                            start_nets.push(ipnet[k]);
                             break;
                         }
                     }
                 }
             }
             TargetKind::Instance => {
-                let ps = graph.inst_pin_offsets[rt.node_id] as usize;
-                let pe = graph.inst_pin_offsets[rt.node_id + 1] as usize;
+                let ps = ipo[rt.node_id] as usize;
+                let pe = ipo[rt.node_id + 1] as usize;
                 let mut clk_nets = Vec::new();
                 let mut in_nets = Vec::new();
                 for k in ps..pe {
-                    let dr = graph.inst_pin_dir_roles[k];
+                    let dr = ipdr[k];
                     let d = (dr >> 4) & 0xF;
                     let r = dr & 0xF;
                     if d == PDIR_INPUT {
-                        let nid = graph.inst_pin_net_ids[k];
+                        let nid = ipnet[k];
                         in_nets.push(nid);
                         if r == PROLE_CLOCK {
                             clk_nets.push(nid);
@@ -605,10 +616,10 @@ fn find_common_root_cause_inner(
             if dist > max_depth {
                 continue;
             }
-            let ds = graph.net_drv_offsets[nid as usize] as usize;
-            let de = graph.net_drv_offsets[nid as usize + 1] as usize;
+            let ds = ndo[nid as usize] as usize;
+            let de = ndo[nid as usize + 1] as usize;
             for k in ds..de {
-                let tagged = graph.net_drv_node[k];
+                let tagged = ndn[k];
                 if visited_nodes.contains_key(&tagged) {
                     continue;
                 }
@@ -617,21 +628,21 @@ fn find_common_root_cause_inner(
                     continue;
                 }
                 let iid = (tagged & NODE_ID_MASK) as usize;
-                let lk = graph.inst_logic_kinds[iid];
+                let lk = ilks[iid];
                 if lk == LK_FF || lk == LK_LATCH || lk == LK_MACRO {
                     continue;
                 }
                 let step = if lk == LK_BUF || lk == LK_INV { 0 } else { 1 };
-                let ps = graph.inst_pin_offsets[iid] as usize;
-                let pe = graph.inst_pin_offsets[iid + 1] as usize;
+                let ps = ipo[iid] as usize;
+                let pe = ipo[iid + 1] as usize;
                 for pk in ps..pe {
-                    let dr = graph.inst_pin_dir_roles[pk];
+                    let dr = ipdr[pk];
                     let d = (dr >> 4) & 0xF;
                     let r = dr & 0xF;
                     if d == PDIR_INPUT
                         && !matches!(r, PROLE_SELECT | PROLE_ENABLE | PROLE_RESET | PROLE_SET)
                     {
-                        let pnet = graph.inst_pin_net_ids[pk];
+                        let pnet = ipnet[pk];
                         if seen_nets.insert(pnet) {
                             q.push_back((pnet, dist + step));
                         }
@@ -672,7 +683,7 @@ fn find_common_root_cause_inner(
         let kind = if is_port {
             "PORT_IN"
         } else {
-            code_to_logic_kind(graph.inst_logic_kinds[nid])
+            code_to_logic_kind(ilks[nid])
         };
         if kind == "BUF" || kind == "INV" {
             continue;
@@ -701,12 +712,12 @@ fn find_common_root_cause_inner(
     let name = if is_port {
         graph.port_names[nid].clone()
     } else {
-        graph.inst_names[nid].clone()
+        graph.inst_name_str(nid).to_owned()
     };
     let kind = if is_port {
         "PORT_IN"
     } else {
-        code_to_logic_kind(graph.inst_logic_kinds[nid])
+        code_to_logic_kind(ilks[nid])
     };
     let cnt = ancestor_counts[&tagged];
     let sdc_badges = match sdc {
@@ -790,12 +801,19 @@ fn trace_backward_nodes(
         seen_nets.insert((nid, false));
     }
 
+    let ndo = graph.net_drv_offsets();
+    let ndn = graph.net_drv_node();
+    let ilks = graph.inst_logic_kinds();
+    let ipo = graph.inst_pin_offsets();
+    let ipdr = graph.inst_pin_dir_roles();
+    let ipnet = graph.inst_pin_net_ids();
+
     while let Some((net_id, depth, is_ctrl)) = q.pop_front() {
         if depth > max_depth {
             continue;
         }
-        let ds = graph.net_drv_offsets[net_id as usize] as usize;
-        let de = graph.net_drv_offsets[net_id as usize + 1] as usize;
+        let ds = ndo[net_id as usize] as usize;
+        let de = ndo[net_id as usize + 1] as usize;
         let drv_cnt = de - ds;
         if drv_cnt == 0 {
             continue;
@@ -809,7 +827,7 @@ fn trace_backward_nodes(
                 state.truncated = true;
                 return;
             }
-            let tagged = graph.net_drv_node[k];
+            let tagged = ndn[k];
             if (tagged & PORT_TAG_BIT) != 0 {
                 state.port_ids.insert((tagged & NODE_ID_MASK) as usize);
                 continue;
@@ -819,21 +837,21 @@ fn trace_backward_nodes(
             if already {
                 continue;
             }
-            let lk = graph.inst_logic_kinds[iid];
+            let lk = ilks[iid];
             if stop_at_seq
                 && (lk == LK_FF || lk == LK_LATCH || lk == LK_MACRO)
                 && (depth > 0 || pull_control_hops == 0)
             {
                 if pull_control_hops > 0 {
-                    let ps = graph.inst_pin_offsets[iid] as usize;
-                    let pe = graph.inst_pin_offsets[iid + 1] as usize;
+                    let ps = ipo[iid] as usize;
+                    let pe = ipo[iid + 1] as usize;
                     for pk in ps..pe {
-                        let dr = graph.inst_pin_dir_roles[pk];
+                        let dr = ipdr[pk];
                         if ((dr >> 4) & 0xF) == PDIR_INPUT
                             && (dr & 0xF) == PROLE_CLOCK
                             && depth + 1 <= max_depth
                         {
-                            let pnet = graph.inst_pin_net_ids[pk];
+                            let pnet = ipnet[pk];
                             if seen_nets.insert((pnet, false)) {
                                 q.push_back((pnet, depth + 1, false));
                             }
@@ -850,10 +868,10 @@ fn trace_backward_nodes(
             if is_ctrl && next_depth > pull_control_hops {
                 continue;
             }
-            let ps = graph.inst_pin_offsets[iid] as usize;
-            let pe = graph.inst_pin_offsets[iid + 1] as usize;
+            let ps = ipo[iid] as usize;
+            let pe = ipo[iid + 1] as usize;
             for pk in ps..pe {
-                let dr = graph.inst_pin_dir_roles[pk];
+                let dr = ipdr[pk];
                 let d = (dr >> 4) & 0xF;
                 if d != PDIR_INPUT && d != PDIR_INOUT {
                     continue;
@@ -867,7 +885,7 @@ fn trace_backward_nodes(
                     max_depth
                 };
                 if next_depth <= limit {
-                    let pnet = graph.inst_pin_net_ids[pk];
+                    let pnet = ipnet[pk];
                     if seen_nets.insert((pnet, side_ctrl)) {
                         q.push_back((pnet, next_depth, side_ctrl));
                     }
@@ -895,6 +913,13 @@ fn trace_forward_nodes(
         seen_nets.insert(nid);
     }
 
+    let nlo = graph.net_ld_offsets();
+    let nln = graph.net_ld_node();
+    let ilks = graph.inst_logic_kinds();
+    let ipo = graph.inst_pin_offsets();
+    let ipdr = graph.inst_pin_dir_roles();
+    let ipnet = graph.inst_pin_net_ids();
+
     let multi_seed = start_nets.len() > 1;
     while let Some((net_id, depth)) = q.pop_front() {
         if depth > max_depth {
@@ -905,8 +930,8 @@ fn trace_forward_nodes(
         } else {
             max_branch_deep
         };
-        let ls = graph.net_ld_offsets[net_id as usize] as usize;
-        let le = graph.net_ld_offsets[net_id as usize + 1] as usize;
+        let ls = nlo[net_id as usize] as usize;
+        let le = nlo[net_id as usize + 1] as usize;
         let load_cnt = le - ls;
         if load_cnt == 0 {
             continue;
@@ -924,7 +949,7 @@ fn trace_forward_nodes(
                 state.truncated = true;
                 return;
             }
-            let tagged = graph.net_ld_node[k];
+            let tagged = nln[k];
             if (tagged & PORT_TAG_BIT) != 0 {
                 state.port_ids.insert((tagged & NODE_ID_MASK) as usize);
                 continue;
@@ -934,7 +959,7 @@ fn trace_forward_nodes(
             if already {
                 continue;
             }
-            let lk = graph.inst_logic_kinds[iid];
+            let lk = ilks[iid];
             if stop_at_seq && (lk == LK_FF || lk == LK_LATCH || lk == LK_MACRO) {
                 continue;
             }
@@ -944,12 +969,12 @@ fn trace_forward_nodes(
                 depth + 1
             };
             if next_depth <= max_depth {
-                let ps = graph.inst_pin_offsets[iid] as usize;
-                let pe = graph.inst_pin_offsets[iid + 1] as usize;
+                let ps = ipo[iid] as usize;
+                let pe = ipo[iid + 1] as usize;
                 for pk in ps..pe {
-                    let d = (graph.inst_pin_dir_roles[pk] >> 4) & 0xF;
+                    let d = (ipdr[pk] >> 4) & 0xF;
                     if d == PDIR_OUTPUT || d == PDIR_INOUT {
-                        let pnet = graph.inst_pin_net_ids[pk];
+                        let pnet = ipnet[pk];
                         if seen_nets.insert(pnet) {
                             q.push_back((pnet, next_depth));
                         }
@@ -1459,11 +1484,25 @@ pub fn extract_cone_rs<'py>(
             truncated: false,
         };
 
+        let n_insts = graph.inst_count();
+        let ipo = graph.inst_pin_offsets();
+        let ipn = graph.inst_pin_name_ids();
+        let ipdr = graph.inst_pin_dir_roles();
+        let ipnet = graph.inst_pin_net_ids();
+        let ilks = graph.inst_logic_kinds();
+        let imids = graph.inst_master_ids();
+        let ihids = graph.inst_hier_ids();
+        let inst_x_arr = graph.inst_x_um();
+        let inst_y_arr = graph.inst_y_um();
+        let net_consts = graph.net_const_vals();
+        let ndo = graph.net_drv_offsets();
+        let nlo = graph.net_ld_offsets();
+
         for raw_key in &existing_list {
             if let Some((is_p, nid)) = parse_node_key(raw_key) {
                 if is_p && nid < graph.port_names.len() {
                     state.port_ids.insert(nid);
-                } else if !is_p && nid < graph.inst_names.len() {
+                } else if !is_p && nid < n_insts {
                     state.inst_ids.insert(nid);
                 }
             }
@@ -1501,30 +1540,30 @@ pub fn extract_cone_rs<'py>(
                     state.focus_keys.insert(node_key_inst(rt.node_id));
                     state.focus_pin = rt.pin_name.clone();
                     if want_in || want_out {
-                        let ps = graph.inst_pin_offsets[rt.node_id] as usize;
-                        let pe = graph.inst_pin_offsets[rt.node_id + 1] as usize;
+                        let ps = ipo[rt.node_id] as usize;
+                        let pe = ipo[rt.node_id + 1] as usize;
                         let is_huge = pin_cap.map(|c| (pe - ps) > c).unwrap_or(false);
                         if let Some(ref pwant) = rt.pin_name {
                             for k in ps..pe {
-                                if graph.pin_names[graph.inst_pin_name_ids[k] as usize] == *pwant {
-                                    let d = (graph.inst_pin_dir_roles[k] >> 4) & 0xF;
+                                if graph.pin_names[ipn[k] as usize] == *pwant {
+                                    let d = (ipdr[k] >> 4) & 0xF;
                                     if d == PDIR_OUTPUT {
-                                        out_nets.push(graph.inst_pin_net_ids[k]);
+                                        out_nets.push(ipnet[k]);
                                         if !is_huge {
                                             for ik in ps..pe {
-                                                let id = (graph.inst_pin_dir_roles[ik] >> 4) & 0xF;
+                                                let id = (ipdr[ik] >> 4) & 0xF;
                                                 if id == PDIR_INPUT || id == PDIR_INOUT {
-                                                    in_nets.push(graph.inst_pin_net_ids[ik]);
+                                                    in_nets.push(ipnet[ik]);
                                                 }
                                             }
                                         }
                                     } else {
-                                        in_nets.push(graph.inst_pin_net_ids[k]);
+                                        in_nets.push(ipnet[k]);
                                         if !is_huge {
                                             for ok in ps..pe {
-                                                let od = (graph.inst_pin_dir_roles[ok] >> 4) & 0xF;
+                                                let od = (ipdr[ok] >> 4) & 0xF;
                                                 if od == PDIR_OUTPUT || od == PDIR_INOUT {
-                                                    out_nets.push(graph.inst_pin_net_ids[ok]);
+                                                    out_nets.push(ipnet[ok]);
                                                 }
                                             }
                                         }
@@ -1542,17 +1581,17 @@ pub fn extract_cone_rs<'py>(
                         state.focus_pin = Some(pf.to_string());
                     }
                     if want_in || want_out {
-                        let ps = graph.inst_pin_offsets[rt.node_id] as usize;
-                        let pe = graph.inst_pin_offsets[rt.node_id + 1] as usize;
-                        let lk = graph.inst_logic_kinds[rt.node_id];
+                        let ps = ipo[rt.node_id] as usize;
+                        let pe = ipo[rt.node_id + 1] as usize;
+                        let lk = ilks[rt.node_id];
                         if let Some(pf) = pf_ref {
                             for k in ps..pe {
-                                if graph.pin_names[graph.inst_pin_name_ids[k] as usize] == pf {
-                                    let d = (graph.inst_pin_dir_roles[k] >> 4) & 0xF;
+                                if graph.pin_names[ipn[k] as usize] == pf {
+                                    let d = (ipdr[k] >> 4) & 0xF;
                                     if d == PDIR_OUTPUT {
-                                        out_nets.push(graph.inst_pin_net_ids[k]);
+                                        out_nets.push(ipnet[k]);
                                     } else {
-                                        in_nets.push(graph.inst_pin_net_ids[k]);
+                                        in_nets.push(ipnet[k]);
                                     }
                                 }
                             }
@@ -1560,7 +1599,7 @@ pub fn extract_cone_rs<'py>(
                             let mut clk_ks = Vec::new();
                             let mut in_ks = Vec::new();
                             for k in ps..pe {
-                                let dr = graph.inst_pin_dir_roles[k];
+                                let dr = ipdr[k];
                                 if ((dr >> 4) & 0xF) == PDIR_INPUT {
                                     in_ks.push(k);
                                     if (dr & 0xF) == PROLE_CLOCK {
@@ -1570,16 +1609,14 @@ pub fn extract_cone_rs<'py>(
                             }
                             let chosen = if !clk_ks.is_empty() { clk_ks } else { in_ks };
                             for k in chosen {
-                                in_nets.push(graph.inst_pin_net_ids[k]);
+                                in_nets.push(ipnet[k]);
                                 if state.focus_pin.is_none() {
-                                    state.focus_pin = Some(
-                                        graph.pin_names[graph.inst_pin_name_ids[k] as usize].clone(),
-                                    );
+                                    state.focus_pin = Some(graph.pin_names[ipn[k] as usize].clone());
                                 }
                             }
                             for k in ps..pe {
-                                if ((graph.inst_pin_dir_roles[k] >> 4) & 0xF) == PDIR_OUTPUT {
-                                    out_nets.push(graph.inst_pin_net_ids[k]);
+                                if ((ipdr[k] >> 4) & 0xF) == PDIR_OUTPUT {
+                                    out_nets.push(ipnet[k]);
                                 }
                             }
                         } else {
@@ -1589,19 +1626,19 @@ pub fn extract_cone_rs<'py>(
                                 None
                             };
                             for k in ps..pe {
-                                let d = (graph.inst_pin_dir_roles[k] >> 4) & 0xF;
+                                let d = (ipdr[k] >> 4) & 0xF;
                                 if d == PDIR_INPUT || d == PDIR_INOUT {
                                     if cap_seed.map(|cs| in_nets.len() >= cs).unwrap_or(false) {
                                         state.truncated = true;
                                     } else {
-                                        in_nets.push(graph.inst_pin_net_ids[k]);
+                                        in_nets.push(ipnet[k]);
                                     }
                                 }
                                 if d == PDIR_OUTPUT || d == PDIR_INOUT {
                                     if cap_seed.map(|cs| out_nets.len() >= cs).unwrap_or(false) {
                                         state.truncated = true;
                                     } else {
-                                        out_nets.push(graph.inst_pin_net_ids[k]);
+                                        out_nets.push(ipnet[k]);
                                     }
                                 }
                                 if let Some(cs) = cap_seed {
@@ -1679,7 +1716,7 @@ pub fn extract_cone_rs<'py>(
                         let pnet = graph.port_nets[nid];
                         exp_in.push(pnet);
                         exp_out.push(pnet);
-                    } else if !is_p && nid < graph.inst_names.len() {
+                    } else if !is_p && nid < n_insts {
                         state.inst_ids.insert(nid);
                         if state.focus_keys.is_empty() {
                             state.focus_keys.insert(exp_id.clone());
@@ -1687,8 +1724,8 @@ pub fn extract_cone_rs<'py>(
                         if let Some(pf) = pf_ref {
                             state.focus_pin = Some(pf.to_string());
                         }
-                        let ps = graph.inst_pin_offsets[nid] as usize;
-                        let pe = graph.inst_pin_offsets[nid + 1] as usize;
+                        let ps = ipo[nid] as usize;
+                        let pe = ipo[nid + 1] as usize;
                         let cap_exp = if pf_ref.is_none()
                             && pin_cap.map(|c| (pe - ps) > c).unwrap_or(false)
                         {
@@ -1698,23 +1735,23 @@ pub fn extract_cone_rs<'py>(
                         };
                         for k in ps..pe {
                             if let Some(pf) = pf_ref {
-                                if graph.pin_names[graph.inst_pin_name_ids[k] as usize] != pf {
+                                if graph.pin_names[ipn[k] as usize] != pf {
                                     continue;
                                 }
                             }
-                            let d = (graph.inst_pin_dir_roles[k] >> 4) & 0xF;
+                            let d = (ipdr[k] >> 4) & 0xF;
                             if d == PDIR_INPUT || d == PDIR_INOUT {
                                 if cap_exp.map(|ce| exp_in.len() >= ce).unwrap_or(false) {
                                     state.truncated = true;
                                 } else {
-                                    exp_in.push(graph.inst_pin_net_ids[k]);
+                                    exp_in.push(ipnet[k]);
                                 }
                             }
                             if d == PDIR_OUTPUT || d == PDIR_INOUT {
                                 if cap_exp.map(|ce| exp_out.len() >= ce).unwrap_or(false) {
                                     state.truncated = true;
                                 } else {
-                                    exp_out.push(graph.inst_pin_net_ids[k]);
+                                    exp_out.push(ipnet[k]);
                                 }
                             }
                             if let Some(ce) = cap_exp {
@@ -1758,7 +1795,7 @@ pub fn extract_cone_rs<'py>(
                 if is_p && nid < graph.port_names.len() {
                     state.port_ids.insert(nid);
                     explicitly_added.insert(raw_key.clone());
-                } else if !is_p && nid < graph.inst_names.len() {
+                } else if !is_p && nid < n_insts {
                     state.inst_ids.insert(nid);
                     explicitly_added.insert(raw_key.clone());
                 }
@@ -1839,16 +1876,16 @@ pub fn extract_cone_rs<'py>(
         }
 
         for &iid in &sorted_inst_ids {
-            let ps = graph.inst_pin_offsets[iid] as usize;
-            let pe = graph.inst_pin_offsets[iid + 1] as usize;
+            let ps = ipo[iid] as usize;
+            let pe = ipo[iid + 1] as usize;
             let n_p = pe - ps;
             inst_total_pin_count.insert(iid, n_p);
             let mut any_in = false;
             let mut any_out = false;
             if total_included_nodes >= 2 || pin_cap.map(|c| n_p <= c).unwrap_or(true) {
                 for k in ps..pe {
-                    let d = (graph.inst_pin_dir_roles[k] >> 4) & 0xF;
-                    let nid = graph.inst_pin_net_ids[k];
+                    let d = (ipdr[k] >> 4) & 0xF;
+                    let nid = ipnet[k];
                     if d == PDIR_INPUT {
                         any_in = true;
                         *included_net_ld_cnt.entry(nid).or_insert(0) += 1;
@@ -1865,7 +1902,7 @@ pub fn extract_cone_rs<'py>(
                 }
             } else {
                 for k in ps..pe {
-                    let d = (graph.inst_pin_dir_roles[k] >> 4) & 0xF;
+                    let d = (ipdr[k] >> 4) & 0xF;
                     if d == PDIR_INPUT {
                         any_in = true;
                     } else if d == PDIR_OUTPUT {
@@ -1906,16 +1943,16 @@ pub fn extract_cone_rs<'py>(
             if let Some(pf) = pf_ref {
                 want_pins.insert(pf);
             }
-            let ps = graph.inst_pin_offsets[iid] as usize;
-            let pe = graph.inst_pin_offsets[iid + 1] as usize;
+            let ps = ipo[iid] as usize;
+            let pe = ipo[iid + 1] as usize;
             let mut vis: Vec<VisPin> = Vec::new();
             for k in ps..pe {
-                let nid = graph.inst_pin_net_ids[k];
-                let pn = &graph.pin_names[graph.inst_pin_name_ids[k] as usize];
+                let nid = ipnet[k];
+                let pn = &graph.pin_names[ipn[k] as usize];
                 let is_shared = shared_nets.contains(&nid);
                 let is_wanted = !want_pins.is_empty() && want_pins.contains(pn.as_str());
                 if is_shared || !is_huge || is_wanted {
-                    let dr = graph.inst_pin_dir_roles[k];
+                    let dr = ipdr[k];
                     let d = (dr >> 4) & 0xF;
                     let r = dr & 0xF;
                     let ep = VisPin {
@@ -1955,7 +1992,7 @@ pub fn extract_cone_rs<'py>(
             }
         }
         for &nid in &relevant_nets {
-            let cv = graph.net_const_vals[nid as usize];
+            let cv = net_consts[nid as usize];
             if cv >= 0 {
                 net_const.insert(nid, cv);
                 net_const_source.insert(nid, "netlist_tie".to_string());
@@ -1981,7 +2018,7 @@ pub fn extract_cone_rs<'py>(
                 if vis_eps.is_empty() {
                     continue;
                 }
-                let iname = &graph.inst_names[iid];
+                let iname = graph.inst_name_str(iid);
                 for ep in vis_eps {
                     let full_pin = format!("{iname}/{}", ep.pin_name);
                     let (val_opt, ca_opt) = sdc_idx.case_value_for_inner(&full_pin);
@@ -2013,7 +2050,7 @@ pub fn extract_cone_rs<'py>(
                 {
                     continue;
                 }
-                let kind = code_to_logic_kind(graph.inst_logic_kinds[iid]);
+                let kind = code_to_logic_kind(ilks[iid]);
                 let mut in_vals: Vec<(String, Option<i8>, u8)> = Vec::new();
                 let mut in_idx: FxHashMap<String, usize> = FxHashMap::default();
                 let mut in_sources: Vec<String> = Vec::new();
@@ -2062,7 +2099,7 @@ pub fn extract_cone_rs<'py>(
                             let note = if !src_note.is_empty() {
                                 src_note.clone()
                             } else {
-                                format!("propagated via {} ({kind})", graph.inst_names[iid])
+                                format!("propagated via {} ({kind})", graph.inst_name_str(iid))
                             };
                             net_const_source.insert(onid, note);
                             changed = true;
@@ -2079,7 +2116,7 @@ pub fn extract_cone_rs<'py>(
             FxHashMap::default();
         if let Some(sdc_idx) = sdc {
             for &iid in &sorted_inst_ids {
-                let dts = sdc_idx.disable_timings_on_inner(&graph.inst_names[iid], None);
+                let dts = sdc_idx.disable_timings_on_inner(graph.inst_name_str(iid), None);
                 if !dts.is_empty() {
                     disabled_inst_arcs.insert(
                         iid,
@@ -2119,7 +2156,7 @@ pub fn extract_cone_rs<'py>(
                 if vis_eps.is_empty() {
                     continue;
                 }
-                let iname = &graph.inst_names[iid];
+                let iname = graph.inst_name_str(iid);
                 for ep in vis_eps {
                     let full_pin = format!("{iname}/{}", ep.pin_name);
                     let entry = net_clocks.entry(ep.net_id).or_default();
@@ -2136,7 +2173,7 @@ pub fn extract_cone_rs<'py>(
         for _ in 0..16 {
             let mut changed = false;
             for &iid in &sorted_inst_ids {
-                let lk = graph.inst_logic_kinds[iid];
+                let lk = ilks[iid];
                 if matches!(lk, LK_FF | LK_LATCH | LK_MACRO | LK_TIE_HI | LK_TIE_LO) {
                     continue;
                 }
@@ -2196,8 +2233,7 @@ pub fn extract_cone_rs<'py>(
         }
 
         // 5. Assemble raw nodes & edges
-        let has_graph_coords =
-            include_coords && graph.has_coords && graph.inst_x_um.len() == graph.inst_names.len();
+        let has_graph_coords = include_coords && graph.has_coords && inst_x_arr.len() == n_insts;
         let has_port_coords =
             include_coords && graph.has_coords && graph.port_x_um.len() == graph.port_names.len();
         let s_inst_xy = scene_inst_xy.as_ref();
@@ -2209,12 +2245,12 @@ pub fn extract_cone_rs<'py>(
             }
             if has_graph_coords {
                 return (
-                    Some(round_n(graph.inst_x_um[iid] as f64, 1000.0)),
-                    Some(round_n(graph.inst_y_um[iid] as f64, 1000.0)),
+                    Some(round_n(inst_x_arr[iid] as f64, 1000.0)),
+                    Some(round_n(inst_y_arr[iid] as f64, 1000.0)),
                 );
             }
             if let Some(map) = s_inst_xy {
-                if let Some(&(x, y)) = map.get(&graph.inst_names[iid]) {
+                if let Some(&(x, y)) = map.get(graph.inst_name_str(iid)) {
                     return (Some(round_n(x, 1000.0)), Some(round_n(y, 1000.0)));
                 }
             }
@@ -2259,10 +2295,8 @@ pub fn extract_cone_rs<'py>(
             } else {
                 "PORT_INOUT"
             };
-            let drv_cnt =
-                (graph.net_drv_offsets[nid as usize + 1] - graph.net_drv_offsets[nid as usize]) as usize;
-            let fo_cnt =
-                (graph.net_ld_offsets[nid as usize + 1] - graph.net_ld_offsets[nid as usize]) as usize;
+            let drv_cnt = (ndo[nid as usize + 1] - ndo[nid as usize]) as usize;
+            let fo_cnt = (nlo[nid as usize + 1] - nlo[nid as usize]) as usize;
             let unloaded_in = if pdir == PDIR_OUTPUT || pdir == PDIR_INOUT {
                 drv_cnt.saturating_sub(included_net_drv_cnt.get(&nid).copied().unwrap_or(0))
             } else {
@@ -2311,7 +2345,7 @@ pub fn extract_cone_rs<'py>(
                     } else {
                         "DATA_IN"
                     },
-                    net: graph.net_names[nid as usize].clone(),
+                    net: graph.net_name_str(nid as usize).to_owned(),
                     const_val: cval,
                     blocked_reason: None,
                     sdc_badges: badges,
@@ -2333,11 +2367,11 @@ pub fn extract_cone_rs<'py>(
         }
 
         for &iid in &sorted_inst_ids {
-            let iname = &graph.inst_names[iid];
+            let iname = graph.inst_name_str(iid);
             let nkey = node_key_inst(iid);
-            let kind = code_to_logic_kind(graph.inst_logic_kinds[iid]);
-            let master = &graph.masters[graph.inst_master_ids[iid] as usize];
-            let hier_raw = &graph.hierarchies[graph.inst_hier_ids[iid] as usize];
+            let kind = code_to_logic_kind(ilks[iid]);
+            let master = &graph.masters[imids[iid] as usize];
+            let hier_raw = &graph.hierarchies[ihids[iid] as usize];
             let hier = if hier_raw.is_empty() {
                 "<top>"
             } else {
@@ -2384,10 +2418,8 @@ pub fn extract_cone_rs<'py>(
                         }
                     }
                 }
-                let drv_cnt = (graph.net_drv_offsets[ep.net_id as usize + 1]
-                    - graph.net_drv_offsets[ep.net_id as usize]) as usize;
-                let fo_cnt = (graph.net_ld_offsets[ep.net_id as usize + 1]
-                    - graph.net_ld_offsets[ep.net_id as usize]) as usize;
+                let drv_cnt = (ndo[ep.net_id as usize + 1] - ndo[ep.net_id as usize]) as usize;
+                let fo_cnt = (nlo[ep.net_id as usize + 1] - nlo[ep.net_id as usize]) as usize;
                 let pin_unloaded_in = if ep.dir_code == PDIR_INPUT || ep.dir_code == PDIR_INOUT {
                     drv_cnt.saturating_sub(included_net_drv_cnt.get(&ep.net_id).copied().unwrap_or(0))
                 } else {
@@ -2418,7 +2450,7 @@ pub fn extract_cone_rs<'py>(
                     name: ep.pin_name.clone(),
                     direction: code_to_pin_dir(ep.dir_code),
                     role: code_to_pin_role(ep.role_code),
-                    net: graph.net_names[ep.net_id as usize].clone(),
+                    net: graph.net_name_str(ep.net_id as usize).to_owned(),
                     const_val: pconst,
                     blocked_reason: breason,
                     sdc_badges: pbadges,
@@ -2429,15 +2461,11 @@ pub fn extract_cone_rs<'py>(
                 });
             }
 
-            let short_name = iname
-                .rsplit('/')
-                .next()
-                .unwrap_or(iname.as_str())
-                .to_string();
+            let short_name = iname.rsplit('/').next().unwrap_or(iname).to_string();
             let is_focus = state.focus_keys.contains(&nkey);
             let node = NodeOut {
                 id: nkey.clone(),
-                name: iname.clone(),
+                name: iname.to_owned(),
                 short_name,
                 master: master.clone(),
                 logic_kind: kind.to_string(),
@@ -2487,7 +2515,7 @@ pub fn extract_cone_rs<'py>(
             let Some(lds) = included_net_lds.get(&nid) else {
                 continue;
             };
-            let nname = &graph.net_names[nid as usize];
+            let nname = graph.net_name_str(nid as usize);
             let cval = net_const.get(&nid).copied();
             let clks: Vec<String> = net_clocks
                 .get(&nid)
@@ -2544,7 +2572,7 @@ pub fn extract_cone_rs<'py>(
                             node_id: dst_key.clone(),
                             node_name: nodes_map[&dst_key].name.clone(),
                             pin: ld.pin_name.clone(),
-                            net: nname.clone(),
+                            net: nname.to_owned(),
                             reason: br.clone(),
                             const_source: bsrc,
                         });
@@ -2565,7 +2593,7 @@ pub fn extract_cone_rs<'py>(
                         source_pin: drv.pin_name.clone(),
                         target: dst_key,
                         target_pin: ld.pin_name.clone(),
-                        net: nname.clone(),
+                        net: nname.to_owned(),
                         signal_state: sig_state,
                         const_val: cval,
                         clocks: clks.clone(),
@@ -2874,7 +2902,18 @@ pub fn list_net_endpoints_rs<'py>(
             return NetEpRes::NotFound(clean.clone());
         };
 
-        let has_graph_coords = graph.has_coords && graph.inst_x_um.len() == graph.inst_names.len();
+        let inst_x_arr = graph.inst_x_um();
+        let inst_y_arr = graph.inst_y_um();
+        let ilks = graph.inst_logic_kinds();
+        let imids = graph.inst_master_ids();
+        let ndo = graph.net_drv_offsets();
+        let ndn = graph.net_drv_node();
+        let ndp = graph.net_drv_pin_id();
+        let nlo = graph.net_ld_offsets();
+        let nln = graph.net_ld_node();
+        let nlp = graph.net_ld_pin_id();
+
+        let has_graph_coords = graph.has_coords && inst_x_arr.len() == graph.inst_count();
         let has_port_coords = graph.has_coords && graph.port_x_um.len() == graph.port_names.len();
         let s_inst = scene_inst_xy.as_ref();
         let s_port = scene_port_xy.as_ref();
@@ -2896,12 +2935,12 @@ pub fn list_net_endpoints_rs<'py>(
             }
             if has_graph_coords {
                 return (
-                    Some(round_n(graph.inst_x_um[node_id] as f64, 1000.0)),
-                    Some(round_n(graph.inst_y_um[node_id] as f64, 1000.0)),
+                    Some(round_n(inst_x_arr[node_id] as f64, 1000.0)),
+                    Some(round_n(inst_y_arr[node_id] as f64, 1000.0)),
                 );
             }
             if let Some(m) = s_inst {
-                if let Some(&(x, y)) = m.get(&graph.inst_names[node_id]) {
+                if let Some(&(x, y)) = m.get(graph.inst_name_str(node_id)) {
                     return (Some(round_n(x, 1000.0)), Some(round_n(y, 1000.0)));
                 }
             }
@@ -2924,10 +2963,10 @@ pub fn list_net_endpoints_rs<'py>(
                 };
                 (nm.clone(), nm, lk, lk.to_string(), node_key_port(node_id))
             } else {
-                let nm = graph.inst_names[node_id].clone();
+                let nm = graph.inst_name_str(node_id).to_owned();
                 let pnm = graph.pin_names[pin_id as usize].clone();
-                let lk = code_to_logic_kind(graph.inst_logic_kinds[node_id]);
-                let mst = graph.masters[graph.inst_master_ids[node_id] as usize].clone();
+                let lk = code_to_logic_kind(ilks[node_id]);
+                let mst = graph.masters[imids[node_id] as usize].clone();
                 (nm, pnm, lk, mst, node_key_inst(node_id))
             };
             let dist = match (ref_xy, x, y) {
@@ -2950,15 +2989,15 @@ pub fn list_net_endpoints_rs<'py>(
             }
         };
 
-        let ds = graph.net_drv_offsets[nid] as usize;
-        let de = graph.net_drv_offsets[nid + 1] as usize;
-        let ls = graph.net_ld_offsets[nid] as usize;
-        let le = graph.net_ld_offsets[nid + 1] as usize;
+        let ds = ndo[nid] as usize;
+        let de = ndo[nid + 1] as usize;
+        let ls = nlo[nid] as usize;
+        let le = nlo[nid + 1] as usize;
 
         let mut drivers_out: Vec<EpRowOut> = Vec::with_capacity(de - ds);
         let mut ref_xy: Option<(f64, f64)> = None;
         for k in ds..de {
-            let row = serialize_ep(graph.net_drv_node[k], graph.net_drv_pin_id[k], None);
+            let row = serialize_ep(ndn[k], ndp[k], None);
             if ref_xy.is_none() {
                 if let (Some(x), Some(y)) = (row.x_um, row.y_um) {
                     ref_xy = Some((x, y));
@@ -2969,20 +3008,20 @@ pub fn list_net_endpoints_rs<'py>(
 
         let mut loads_all: Vec<EpRowOut> = Vec::new();
         for k in ls..le {
-            let tagged = graph.net_ld_node[k];
-            let pid = graph.net_ld_pin_id[k];
+            let tagged = nln[k];
+            let pid = nlp[k];
             if !q_low.is_empty() {
                 let is_port = (tagged & PORT_TAG_BIT) != 0;
                 let node_id = (tagged & NODE_ID_MASK) as usize;
                 let ep_name = if is_port {
-                    &graph.port_names[node_id]
+                    graph.port_names[node_id].as_str()
                 } else {
-                    &graph.inst_names[node_id]
+                    graph.inst_name_str(node_id)
                 };
                 let ep_pin = if is_port {
-                    &graph.port_names[pid as usize]
+                    graph.port_names[pid as usize].as_str()
                 } else {
-                    &graph.pin_names[pid as usize]
+                    graph.pin_names[pid as usize].as_str()
                 };
                 if !ep_name.to_lowercase().contains(&q_low)
                     && !ep_pin.to_lowercase().contains(&q_low)
@@ -2990,7 +3029,7 @@ pub fn list_net_endpoints_rs<'py>(
                     let lk_low = if is_port {
                         "port".to_string()
                     } else {
-                        code_to_logic_kind(graph.inst_logic_kinds[node_id]).to_ascii_lowercase()
+                        code_to_logic_kind(ilks[node_id]).to_ascii_lowercase()
                     };
                     if !lk_low.contains(&q_low) {
                         continue;
@@ -3020,7 +3059,7 @@ pub fn list_net_endpoints_rs<'py>(
         loads_all.truncate(lim);
 
         NetEpRes::Found {
-            net: graph.net_names[nid].clone(),
+            net: graph.net_name_str(nid).to_owned(),
             driver_count: de - ds,
             load_count: le - ls,
             filtered_load_count,

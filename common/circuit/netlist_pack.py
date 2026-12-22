@@ -684,8 +684,19 @@ class NetlistGraph:
         obj._pin_name_to_id = {name: i for i, name in enumerate(obj.pin_names)}
         return obj
 
+    def is_mmap_backed(self) -> bool:
+        rs = self._rs
+        return bool(rs is not None and hasattr(rs, "is_mmap_backed") and rs.is_mmap_backed())
+
+    def estimated_memory_bytes(self) -> int:
+        rs = self._rs
+        if rs is not None and hasattr(rs, "memory_bytes"):
+            return int(rs.memory_bytes())
+        # Conservative estimate for pure-Python fallback
+        return int(len(self.inst_names) * 260 + len(self.net_names) * 260)
+
     def save_disk_snapshot(self, snapshot_path: str | Path) -> int:
-        """Atomically persist a Rust-backed `RsNetlistGraph` snapshot + `.meta.json` to local disk."""
+        """Atomically persist a Rust-backed `RsNetlistGraph` snapshot (`NGSC0002`) + `.meta.json` to local disk."""
         if self._rs is None or not hasattr(self._rs, "save_snapshot_rs"):
             return 0
         dst = Path(snapshot_path)
@@ -693,7 +704,7 @@ class NetlistGraph:
         meta_path = dst.with_suffix(".meta.json")
         meta_tmp = dst.with_suffix(f".meta.tmp.{os.getpid()}.{threading.get_ident()}.json")
         meta_payload = {
-            "format": "NGSC0001",
+            "format": "NGSC0002",
             "top_module": self.top_module,
             "source_kind": self.source_kind,
             "die_bbox_um": list(self.die_bbox_um) if self.die_bbox_um is not None else None,
@@ -717,7 +728,7 @@ class NetlistGraph:
         *,
         summary: NetlistPackSummary,
     ) -> "NetlistGraph | None":
-        """Load a pre-built `NGSC0001` snapshot via Rust `mmap` (returns `None` on miss/mismatch)."""
+        """Open a pre-built `NGSC0002` snapshot as a zero-copy Rust `mmap` (returns `None` on miss/mismatch)."""
         rs_mod = get_rust_accel()
         if rs_mod is None or not hasattr(rs_mod, "RsNetlistGraph") or not hasattr(rs_mod.RsNetlistGraph, "load_snapshot_rs"):
             return None
@@ -727,7 +738,7 @@ class NetlistGraph:
             return None
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if meta.get("format") != "NGSC0001":
+            if meta.get("format") != "NGSC0002":
                 return None
             raw_bbox = meta.get("die_bbox_um")
             die_bbox = (

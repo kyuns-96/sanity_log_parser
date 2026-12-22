@@ -21,8 +21,37 @@ use std::time::Instant;
 use crate::net_overlay::{check_tombstoned, read_svarint, read_uvarint};
 use crate::util::{build_pool, sha256_hex};
 
-const NGSC_MAGIC: &[u8; 8] = b"NGSC0001";
-const NGSC_FOOTER: &[u8; 8] = b"NGSCEND1";
+const NGSC_MAGIC: &[u8; 8] = b"NGSC0002";
+const NGSC_FOOTER: &[u8; 8] = b"NGSCEND2";
+
+#[cfg(not(target_endian = "little"))]
+compile_error!("NGSC0002 zero-copy mmap requires a little-endian target.");
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+extern "C" {
+    fn malloc_trim(pad: usize) -> i32;
+}
+
+#[inline]
+pub(crate) fn maybe_malloc_trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+/// Explicitly return unused glibc heap arena memory back to the OS (Linux GNU only; no-op elsewhere).
+#[pyfunction]
+pub fn malloc_trim_rs() -> bool {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        malloc_trim(0) != 0
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        false
+    }
+}
 
 const NETLIST_MAGIC: &[u8; 8] = b"DAFPNETL";
 const NETLIST_VERSION: u16 = 2;
@@ -146,11 +175,66 @@ fn read_interleaved_str_table(data: &[u8], pos: &mut usize) -> Result<Vec<String
     Ok(out)
 }
 
-fn read_front_coded_str_list(data: &[u8], pos: &mut usize, count: usize) -> Result<Vec<String>, String> {
+struct FlatStrPool32 {
+    offsets: Vec<u32>,
+    data: Vec<u8>,
+}
+
+impl FlatStrPool32 {
+    fn with_capacity(count: usize, bytes: usize) -> Self {
+        let mut offsets = Vec::with_capacity(count + 1);
+        offsets.push(0);
+        Self {
+            offsets,
+            data: Vec::with_capacity(bytes),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, b: &[u8]) -> Result<(), String> {
+        let end = self
+            .data
+            .len()
+            .checked_add(b.len())
+            .ok_or_else(|| "DAFPNETL chunk string pool overflow.".to_string())?;
+        if end > u32::MAX as usize {
+            return Err("DAFPNETL chunk string pool exceeds 4 GiB.".to_string());
+        }
+        self.data.extend_from_slice(b);
+        self.offsets.push(end as u32);
+        Ok(())
+    }
+
+    #[inline]
+    fn get_bytes(&self, i: usize) -> &[u8] {
+        let s = self.offsets[i] as usize;
+        let e = self.offsets[i + 1] as usize;
+        &self.data[s..e]
+    }
+
+    #[inline]
+    fn get_str(&self, i: usize) -> &str {
+        let b = self.get_bytes(i);
+        // All entries were UTF-8 validated when inserted
+        std::str::from_utf8(b).unwrap_or("")
+    }
+
+    fn clear_and_free(&mut self) {
+        self.offsets = Vec::new();
+        self.data = Vec::new();
+    }
+}
+
+fn read_front_coded_str_pool32(data: &[u8], pos: &mut usize, count: usize) -> Result<FlatStrPool32, String> {
     if count > MAX_NETLIST_TABLE_LEN || count > data.len().saturating_sub(*pos) / 2 {
         return Err("Corrupt front-coded strings in DAFPNETL chunk.".to_string());
     }
-    let mut out = Vec::with_capacity(count);
+    let mut pool = FlatStrPool32::with_capacity(count, count.saturating_mul(48).min(MAX_NETLIST_PART_RAW));
     let mut prev: Vec<u8> = Vec::with_capacity(128);
     for _ in 0..count {
         let lcp = usize::try_from(read_uvarint(data, pos)?)
@@ -163,12 +247,11 @@ fn read_front_coded_str_list(data: &[u8], pos: &mut usize, count: usize) -> Resu
         prev.truncate(lcp);
         prev.extend_from_slice(&data[*pos..*pos + slen]);
         *pos += slen;
-        let s = std::str::from_utf8(&prev)
-            .map_err(|e| format!("Invalid UTF-8 in DAFPNETL front-coded string: {e}"))?
-            .to_owned();
-        out.push(s);
+        std::str::from_utf8(&prev)
+            .map_err(|e| format!("Invalid UTF-8 in DAFPNETL front-coded string: {e}"))?;
+        pool.push_bytes(&prev)?;
     }
-    Ok(out)
+    Ok(pool)
 }
 
 struct DecodedCdcPart {
@@ -176,13 +259,13 @@ struct DecodedCdcPart {
     has_pin_offsets: bool,
     local_masters: Vec<String>,
     local_pins: Vec<String>,
-    local_insts: Vec<String>,
+    local_insts: FlatStrPool32,
     inst_master_ids: Vec<u32>,
     inst_logic_kinds: Vec<u8>,
     inst_x_q: Vec<u16>,
     inst_y_q: Vec<u16>,
     // Filtered live nets only
-    net_names: Vec<String>,
+    net_names: FlatStrPool32,
     net_flags: Vec<u8>,
     net_conn_offsets: Vec<u32>,
     conn_local_inst: Vec<u32>,
@@ -201,7 +284,7 @@ struct CdcPartSpec {
     tomb_offset: usize,
 }
 
-fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
+fn decode_one_cdc_part(spec: CdcPartSpec) -> Result<DecodedCdcPart, String> {
     let actual_sha = sha256_hex(&spec.frame);
     if actual_sha != spec.expected_sha {
         let short_sha: String = spec.expected_sha.chars().take(12).collect();
@@ -220,6 +303,8 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
         return Err("Invalid DAFPNETL part frame header.".to_string());
     }
     let raw = zlib_inflate_netlist(&spec.frame[16..])?;
+    drop(spec.frame); // Release compressed bytes immediately before allocating decoded chunk buffers
+
     if raw.len() < 20 || &raw[0..4] != NLC2_MAGIC {
         return Err("Invalid DAFPNETL CDC chunk body header.".to_string());
     }
@@ -240,7 +325,7 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
 
     let local_masters = read_interleaved_str_table(&raw, &mut pos)?;
     let local_pins = read_interleaved_str_table(&raw, &mut pos)?;
-    let local_insts = read_front_coded_str_list(&raw, &mut pos, inst_count)?;
+    let local_insts = read_front_coded_str_pool32(&raw, &mut pos, inst_count)?;
     let mut inst_master_ids = Vec::with_capacity(inst_count);
     for _ in 0..inst_count {
         inst_master_ids.push(read_uvarint(&raw, &mut pos)? as u32);
@@ -274,7 +359,7 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
         pos += inst_count * 2;
     }
 
-    let raw_net_names = read_front_coded_str_list(&raw, &mut pos, net_count)?;
+    let raw_net_names = read_front_coded_str_pool32(&raw, &mut pos, net_count)?;
     if net_count > raw.len().saturating_sub(pos) {
         return Err("Truncated DAFPNETL net flags.".to_string());
     }
@@ -324,54 +409,94 @@ fn decode_one_cdc_part(spec: &CdcPartSpec) -> Result<DecodedCdcPart, String> {
     let tomb = spec.tomb_bitset.as_deref();
     let has_tomb = tomb.is_some();
     let mut live_inst_mask = if has_tomb { Some(vec![0u8; inst_count]) } else { None };
-    let mut net_names = Vec::with_capacity(net_count);
-    let mut net_flags = Vec::with_capacity(net_count);
     let mut net_conn_offsets = Vec::with_capacity(net_count + 1);
     net_conn_offsets.push(0u32);
     let mut conn_local_inst = Vec::with_capacity(conn_count);
-    let mut conn_local_pin = Vec::with_capacity(conn_count);
-    let mut conn_dir_role = Vec::with_capacity(conn_count);
-    let mut conn_dx_q = if has_pin_offsets { Vec::with_capacity(conn_count) } else { Vec::new() };
-    let mut conn_dy_q = if has_pin_offsets { Vec::with_capacity(conn_count) } else { Vec::new() };
 
-    let mut cursor = 0usize;
-    for (ni, nname) in raw_net_names.into_iter().enumerate() {
-        let ccnt = net_conn_counts[ni];
-        if ccnt > conn_count.saturating_sub(cursor) {
-            return Err("DAFPNETL connection count overflow.".to_string());
-        }
-        if check_tombstoned(tomb, spec.tomb_offset + ni) {
+    let (net_names, net_flags, conn_local_pin, conn_dir_role, conn_dx_q, conn_dy_q) = if !has_tomb {
+        let mut cursor = 0usize;
+        for &ccnt in &net_conn_counts {
+            if ccnt > conn_count.saturating_sub(cursor) {
+                return Err("DAFPNETL connection count overflow.".to_string());
+            }
+            let mut acc = 0usize;
+            for k in 0..ccnt {
+                acc = acc
+                    .checked_add(conn_inst_deltas[cursor + k])
+                    .ok_or_else(|| "DAFPNETL connection instance index out of range.".to_string())?;
+                if acc >= inst_count {
+                    return Err("DAFPNETL connection instance index out of range.".to_string());
+                }
+                conn_local_inst.push(acc as u32);
+            }
+            net_conn_offsets.push(conn_local_inst.len() as u32);
             cursor += ccnt;
-            continue;
         }
-        net_names.push(nname);
-        net_flags.push(raw_net_flags[ni]);
-        let mut acc = 0usize;
-        for k in 0..ccnt {
-            let ci = cursor + k;
-            acc = acc
-                .checked_add(conn_inst_deltas[ci])
-                .ok_or_else(|| "DAFPNETL connection instance index out of range.".to_string())?;
-            if acc >= inst_count {
-                return Err("DAFPNETL connection instance index out of range.".to_string());
-            }
-            if let Some(ref mut lim) = live_inst_mask {
-                lim[acc] = 1;
-            }
-            conn_local_inst.push(acc as u32);
-            conn_local_pin.push(conn_pin_ids[ci]);
-            conn_dir_role.push(raw_dir_roles[ci]);
-            if has_pin_offsets {
-                conn_dx_q.push(raw_dx_q[ci]);
-                conn_dy_q.push(raw_dy_q[ci]);
-            }
+        if cursor != conn_count {
+            return Err("DAFPNETL connection count sum mismatch.".to_string());
         }
-        net_conn_offsets.push(conn_local_inst.len() as u32);
-        cursor += ccnt;
-    }
-    if cursor != conn_count {
-        return Err("DAFPNETL connection count sum mismatch.".to_string());
-    }
+        (
+            raw_net_names,
+            raw_net_flags.to_vec(),
+            conn_pin_ids,
+            raw_dir_roles.to_vec(),
+            raw_dx_q,
+            raw_dy_q,
+        )
+    } else {
+        let mut net_names_f = FlatStrPool32::with_capacity(net_count, raw_net_names.data.len());
+        let mut net_flags_f = Vec::with_capacity(net_count);
+        let mut conn_local_pin_f = Vec::with_capacity(conn_count);
+        let mut conn_dir_role_f = Vec::with_capacity(conn_count);
+        let mut conn_dx_q_f = if has_pin_offsets { Vec::with_capacity(conn_count) } else { Vec::new() };
+        let mut conn_dy_q_f = if has_pin_offsets { Vec::with_capacity(conn_count) } else { Vec::new() };
+        let mut cursor = 0usize;
+        for ni in 0..net_count {
+            let ccnt = net_conn_counts[ni];
+            if ccnt > conn_count.saturating_sub(cursor) {
+                return Err("DAFPNETL connection count overflow.".to_string());
+            }
+            if check_tombstoned(tomb, spec.tomb_offset + ni) {
+                cursor += ccnt;
+                continue;
+            }
+            net_names_f.push_bytes(raw_net_names.get_bytes(ni))?;
+            net_flags_f.push(raw_net_flags[ni]);
+            let mut acc = 0usize;
+            for k in 0..ccnt {
+                let ci = cursor + k;
+                acc = acc
+                    .checked_add(conn_inst_deltas[ci])
+                    .ok_or_else(|| "DAFPNETL connection instance index out of range.".to_string())?;
+                if acc >= inst_count {
+                    return Err("DAFPNETL connection instance index out of range.".to_string());
+                }
+                if let Some(ref mut lim) = live_inst_mask {
+                    lim[acc] = 1;
+                }
+                conn_local_inst.push(acc as u32);
+                conn_local_pin_f.push(conn_pin_ids[ci]);
+                conn_dir_role_f.push(raw_dir_roles[ci]);
+                if has_pin_offsets {
+                    conn_dx_q_f.push(raw_dx_q[ci]);
+                    conn_dy_q_f.push(raw_dy_q[ci]);
+                }
+            }
+            net_conn_offsets.push(conn_local_inst.len() as u32);
+            cursor += ccnt;
+        }
+        if cursor != conn_count {
+            return Err("DAFPNETL connection count sum mismatch.".to_string());
+        }
+        (
+            net_names_f,
+            net_flags_f,
+            conn_local_pin_f,
+            conn_dir_role_f,
+            conn_dx_q_f,
+            conn_dy_q_f,
+        )
+    };
 
     Ok(DecodedCdcPart {
         has_coords,
@@ -595,65 +720,139 @@ fn match_ci(name: &str, pat_low: &str, pat_chars: Option<&[char]>, use_glob: boo
     }
 }
 
-fn write_u64_le<W: Write>(w: &mut W, v: u64) -> Result<(), String> {
-    w.write_all(&v.to_le_bytes()).map_err(|e| format!("NGSC write error: {e}"))
+struct CountingWriter<W: Write> {
+    inner: W,
+    written: usize,
 }
 
-fn write_str_vec<W: Write>(w: &mut W, items: &[String]) -> Result<(), String> {
+impl<W: Write> CountingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self { inner, written: 0 }
+    }
+
+    fn write_all_checked(&mut self, buf: &[u8]) -> Result<(), String> {
+        self.inner
+            .write_all(buf)
+            .map_err(|e| format!("NGSC write error: {e}"))?;
+        self.written += buf.len();
+        Ok(())
+    }
+
+    fn pad_to_8(&mut self) -> Result<(), String> {
+        let rem = self.written & 7;
+        if rem != 0 {
+            let pad = [0u8; 8];
+            self.write_all_checked(&pad[..8 - rem])?;
+        }
+        Ok(())
+    }
+
+    fn write_u64_le(&mut self, v: u64) -> Result<(), String> {
+        self.write_all_checked(&v.to_le_bytes())
+    }
+
+    fn flush_checked(&mut self) -> Result<(), String> {
+        self.inner.flush().map_err(|e| format!("NGSC flush error: {e}"))
+    }
+}
+
+fn write_str_vec_c<W: Write>(w: &mut CountingWriter<W>, items: &[String]) -> Result<(), String> {
     let total_bytes: u64 = items.iter().map(|s| s.len() as u64).sum();
-    write_u64_le(w, items.len() as u64)?;
-    write_u64_le(w, total_bytes)?;
+    w.write_u64_le(items.len() as u64)?;
+    w.write_u64_le(total_bytes)?;
     let mut off = 0u64;
-    write_u64_le(w, 0)?;
+    w.write_u64_le(0)?;
     for s in items {
         off += s.len() as u64;
-        write_u64_le(w, off)?;
+        w.write_u64_le(off)?;
     }
     for s in items {
-        w.write_all(s.as_bytes()).map_err(|e| format!("NGSC write error: {e}"))?;
+        w.write_all_checked(s.as_bytes())?;
     }
     Ok(())
 }
 
-fn write_u8_vec<W: Write>(w: &mut W, items: &[u8]) -> Result<(), String> {
-    write_u64_le(w, items.len() as u64)?;
-    w.write_all(items).map_err(|e| format!("NGSC write error: {e}"))
+fn write_u8_slice_c<W: Write>(w: &mut CountingWriter<W>, items: &[u8]) -> Result<(), String> {
+    w.write_u64_le(items.len() as u64)?;
+    w.write_all_checked(items)
 }
 
-fn write_i8_vec<W: Write>(w: &mut W, items: &[i8]) -> Result<(), String> {
-    write_u64_le(w, items.len() as u64)?;
-    let mut buf = [0u8; 4096];
-    for chunk in items.chunks(4096) {
-        for (i, &v) in chunk.iter().enumerate() {
-            buf[i] = v as u8;
-        }
-        w.write_all(&buf[..chunk.len()]).map_err(|e| format!("NGSC write error: {e}"))?;
+fn write_u32_slice_c<W: Write>(w: &mut CountingWriter<W>, items: &[u32]) -> Result<(), String> {
+    w.write_u64_le(items.len() as u64)?;
+    if !items.is_empty() {
+        let bytes = unsafe {
+            std::slice::from_raw_parts(items.as_ptr() as *const u8, items.len() * std::mem::size_of::<u32>())
+        };
+        w.write_all_checked(bytes)?;
     }
     Ok(())
 }
 
-fn write_u32_vec<W: Write>(w: &mut W, items: &[u32]) -> Result<(), String> {
-    write_u64_le(w, items.len() as u64)?;
-    let mut buf = [0u8; 16384];
-    for chunk in items.chunks(4096) {
-        for (i, &v) in chunk.iter().enumerate() {
-            buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
-        }
-        w.write_all(&buf[..chunk.len() * 4]).map_err(|e| format!("NGSC write error: {e}"))?;
+fn write_f32_slice_c<W: Write>(w: &mut CountingWriter<W>, items: &[f32]) -> Result<(), String> {
+    w.write_u64_le(items.len() as u64)?;
+    if !items.is_empty() {
+        let bytes = unsafe {
+            std::slice::from_raw_parts(items.as_ptr() as *const u8, items.len() * std::mem::size_of::<f32>())
+        };
+        w.write_all_checked(bytes)?;
     }
     Ok(())
 }
 
-fn write_f32_vec<W: Write>(w: &mut W, items: &[f32]) -> Result<(), String> {
-    write_u64_le(w, items.len() as u64)?;
-    let mut buf = [0u8; 16384];
-    for chunk in items.chunks(4096) {
-        for (i, &v) in chunk.iter().enumerate() {
-            buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
-        }
-        w.write_all(&buf[..chunk.len() * 4]).map_err(|e| format!("NGSC write error: {e}"))?;
+fn write_aligned_u8_section<W: Write>(w: &mut CountingWriter<W>, items: &[u8]) -> Result<(), String> {
+    w.pad_to_8()?;
+    w.write_u64_le(items.len() as u64)?;
+    w.write_all_checked(items)
+}
+
+fn write_aligned_i8_section<W: Write>(w: &mut CountingWriter<W>, items: &[i8]) -> Result<(), String> {
+    w.pad_to_8()?;
+    w.write_u64_le(items.len() as u64)?;
+    if !items.is_empty() {
+        let bytes = unsafe { std::slice::from_raw_parts(items.as_ptr() as *const u8, items.len()) };
+        w.write_all_checked(bytes)?;
     }
     Ok(())
+}
+
+fn write_aligned_u32_section<W: Write>(w: &mut CountingWriter<W>, items: &[u32]) -> Result<(), String> {
+    w.pad_to_8()?;
+    w.write_u64_le(items.len() as u64)?;
+    if !items.is_empty() {
+        let bytes = unsafe {
+            std::slice::from_raw_parts(items.as_ptr() as *const u8, items.len() * std::mem::size_of::<u32>())
+        };
+        w.write_all_checked(bytes)?;
+    }
+    Ok(())
+}
+
+fn write_aligned_f32_section<W: Write>(w: &mut CountingWriter<W>, items: &[f32]) -> Result<(), String> {
+    w.pad_to_8()?;
+    w.write_u64_le(items.len() as u64)?;
+    if !items.is_empty() {
+        let bytes = unsafe {
+            std::slice::from_raw_parts(items.as_ptr() as *const u8, items.len() * std::mem::size_of::<f32>())
+        };
+        w.write_all_checked(bytes)?;
+    }
+    Ok(())
+}
+
+fn write_aligned_str_pool_section<W: Write>(
+    w: &mut CountingWriter<W>,
+    offsets: &[u64],
+    data: &[u8],
+) -> Result<(), String> {
+    let cnt = offsets.len().saturating_sub(1);
+    w.pad_to_8()?;
+    w.write_u64_le(cnt as u64)?;
+    w.write_u64_le(data.len() as u64)?;
+    let off_bytes = unsafe {
+        std::slice::from_raw_parts(offsets.as_ptr() as *const u8, offsets.len() * std::mem::size_of::<u64>())
+    };
+    w.write_all_checked(off_bytes)?;
+    w.write_all_checked(data)
 }
 
 #[inline]
@@ -664,6 +863,19 @@ fn read_u64_le(data: &[u8], pos: &mut usize) -> Result<u64, String> {
     let v = u64::from_le_bytes(data[*pos..*pos + 8].try_into().unwrap());
     *pos += 8;
     Ok(v)
+}
+
+#[inline]
+fn skip_pad_to_8(data: &[u8], pos: &mut usize) -> Result<(), String> {
+    let rem = *pos & 7;
+    if rem != 0 {
+        let pad = 8 - rem;
+        if pad > data.len().saturating_sub(*pos) {
+            return Err("Truncated NGSC alignment padding.".to_string());
+        }
+        *pos += pad;
+    }
+    Ok(())
 }
 
 fn read_str_vec(data: &[u8], pos: &mut usize) -> Result<Vec<String>, String> {
@@ -699,19 +911,11 @@ fn read_str_vec(data: &[u8], pos: &mut usize) -> Result<Vec<String>, String> {
             return Err("Corrupt NGSC string boundary.".to_string());
         }
     }
-    if cnt >= 64_000 {
-        let out: Vec<String> = (0..cnt)
-            .into_par_iter()
-            .map(|i| blob[offsets[i]..offsets[i + 1]].to_owned())
-            .collect();
-        Ok(out)
-    } else {
-        let mut out = Vec::with_capacity(cnt);
-        for i in 0..cnt {
-            out.push(blob[offsets[i]..offsets[i + 1]].to_owned());
-        }
-        Ok(out)
+    let mut out = Vec::with_capacity(cnt);
+    for i in 0..cnt {
+        out.push(blob[offsets[i]..offsets[i + 1]].to_owned());
     }
+    Ok(out)
 }
 
 fn read_u8_vec(data: &[u8], pos: &mut usize) -> Result<Vec<u8>, String> {
@@ -720,16 +924,6 @@ fn read_u8_vec(data: &[u8], pos: &mut usize) -> Result<Vec<u8>, String> {
         return Err("Truncated NGSC u8 vector.".to_string());
     }
     let out = data[*pos..*pos + cnt].to_vec();
-    *pos += cnt;
-    Ok(out)
-}
-
-fn read_i8_vec(data: &[u8], pos: &mut usize) -> Result<Vec<i8>, String> {
-    let cnt = usize::try_from(read_u64_le(data, pos)?).map_err(|_| "NGSC i8 count overflow.".to_string())?;
-    if cnt > data.len().saturating_sub(*pos) {
-        return Err("Truncated NGSC i8 vector.".to_string());
-    }
-    let out: Vec<i8> = data[*pos..*pos + cnt].iter().map(|&b| b as i8).collect();
     *pos += cnt;
     Ok(out)
 }
@@ -762,14 +956,281 @@ fn read_f32_vec(data: &[u8], pos: &mut usize) -> Result<Vec<f32>, String> {
     Ok(out)
 }
 
+#[derive(Clone, Copy)]
+struct MmapSpan {
+    byte_off: usize,
+    count: usize,
+}
+
+#[derive(Clone, Copy)]
+struct MmapStrPool {
+    offsets_byte_off: usize,
+    count: usize,
+    data_byte_off: usize,
+    data_len: usize,
+}
+
+fn read_aligned_span<T>(data: &[u8], pos: &mut usize) -> Result<MmapSpan, String> {
+    skip_pad_to_8(data, pos)?;
+    let count = usize::try_from(read_u64_le(data, pos)?)
+        .map_err(|_| "NGSC aligned section count overflow.".to_string())?;
+    let byte_off = *pos;
+    let nbytes = count
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or_else(|| "NGSC aligned section byte overflow.".to_string())?;
+    if nbytes > data.len().saturating_sub(byte_off) {
+        return Err("Truncated NGSC aligned section.".to_string());
+    }
+    let align = std::mem::align_of::<T>();
+    if count > 0 && ((data.as_ptr() as usize).wrapping_add(byte_off)) % align != 0 {
+        return Err("Misaligned NGSC mmap section.".to_string());
+    }
+    *pos += nbytes;
+    Ok(MmapSpan { byte_off, count })
+}
+
+fn read_aligned_str_pool(data: &[u8], pos: &mut usize) -> Result<MmapStrPool, String> {
+    skip_pad_to_8(data, pos)?;
+    let count = usize::try_from(read_u64_le(data, pos)?)
+        .map_err(|_| "NGSC string pool count overflow.".to_string())?;
+    let data_len = usize::try_from(read_u64_le(data, pos)?)
+        .map_err(|_| "NGSC string pool byte overflow.".to_string())?;
+    let offsets_byte_off = *pos;
+    let off_count = count
+        .checked_add(1)
+        .ok_or_else(|| "NGSC string pool offset count overflow.".to_string())?;
+    let off_bytes = off_count
+        .checked_mul(8)
+        .ok_or_else(|| "NGSC string pool offset bytes overflow.".to_string())?;
+    if off_bytes > data.len().saturating_sub(offsets_byte_off) {
+        return Err("Truncated NGSC string pool offsets.".to_string());
+    }
+    if ((data.as_ptr() as usize).wrapping_add(offsets_byte_off)) % std::mem::align_of::<u64>() != 0 {
+        return Err("Misaligned NGSC string pool offsets.".to_string());
+    }
+    *pos += off_bytes;
+    let data_byte_off = *pos;
+    if data_len > data.len().saturating_sub(data_byte_off) {
+        return Err("Truncated NGSC string pool bytes.".to_string());
+    }
+    *pos += data_len;
+    // O(1) sanity check on first and last offset without faulting the middle of the file
+    let first_off = u64::from_le_bytes(data[offsets_byte_off..offsets_byte_off + 8].try_into().unwrap());
+    let last_pos = offsets_byte_off + count * 8;
+    let last_off = u64::from_le_bytes(data[last_pos..last_pos + 8].try_into().unwrap());
+    if first_off != 0 || last_off != data_len as u64 {
+        return Err("Corrupt NGSC string pool offset bounds.".to_string());
+    }
+    Ok(MmapStrPool {
+        offsets_byte_off,
+        count,
+        data_byte_off,
+        data_len,
+    })
+}
+
+pub(crate) struct FlatStrPool {
+    pub(crate) offsets: Vec<u64>,
+    pub(crate) data: Vec<u8>,
+}
+
+impl FlatStrPool {
+    fn with_capacity(count: usize, bytes: usize) -> Self {
+        let mut offsets = Vec::with_capacity(count + 1);
+        offsets.push(0);
+        Self {
+            offsets,
+            data: Vec::with_capacity(bytes),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    #[inline]
+    fn push_bytes(&mut self, b: &[u8]) {
+        self.data.extend_from_slice(b);
+        self.offsets.push(self.data.len() as u64);
+    }
+
+    #[inline]
+    fn push_str(&mut self, s: &str) {
+        self.push_bytes(s.as_bytes());
+    }
+
+    #[inline]
+    fn get_str(&self, i: usize) -> &str {
+        let s = self.offsets[i] as usize;
+        let e = self.offsets[i + 1] as usize;
+        if s <= e && e <= self.data.len() {
+            std::str::from_utf8(&self.data[s..e]).unwrap_or("")
+        } else {
+            ""
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.offsets.capacity() * std::mem::size_of::<u64>() + self.data.capacity()
+    }
+}
+
+#[inline]
+fn pool_str_at<'a>(offsets: &[u64], data: &'a [u8], idx: usize) -> &'a str {
+    let s = offsets[idx] as usize;
+    let e = offsets[idx + 1] as usize;
+    if s <= e && e <= data.len() {
+        std::str::from_utf8(&data[s..e]).unwrap_or("")
+    } else {
+        ""
+    }
+}
+
+#[inline]
+fn binary_search_str_pool(offsets: &[u64], data: &[u8], prefix_len: usize, target: &str) -> Option<usize> {
+    let tb = target.as_bytes();
+    let mut lo = 0usize;
+    let mut hi = prefix_len;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let s = offsets[mid] as usize;
+        let e = offsets[mid + 1] as usize;
+        let cur = if s <= e && e <= data.len() { &data[s..e] } else { &[] };
+        match cur.cmp(tb) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => return Some(mid),
+        }
+    }
+    None
+}
+
+struct OwnedGraphData {
+    inst_names: FlatStrPool,
+    net_names: FlatStrPool,
+    inst_master_ids: Vec<u32>,
+    inst_logic_kinds: Vec<u8>,
+    inst_hier_ids: Vec<u32>,
+    inst_x_um: Vec<f32>,
+    inst_y_um: Vec<f32>,
+    inst_pin_offsets: Vec<u32>,
+    inst_pin_name_ids: Vec<u32>,
+    inst_pin_dir_roles: Vec<u8>,
+    inst_pin_net_ids: Vec<u32>,
+    net_const_vals: Vec<i8>,
+    net_is_clock: Vec<u8>,
+    net_drv_offsets: Vec<u32>,
+    net_drv_node: Vec<u32>,
+    net_drv_pin_id: Vec<u32>,
+    net_drv_dir_role: Vec<u8>,
+    net_ld_offsets: Vec<u32>,
+    net_ld_node: Vec<u32>,
+    net_ld_pin_id: Vec<u32>,
+    net_ld_dir_role: Vec<u8>,
+}
+
+impl OwnedGraphData {
+    fn heap_bytes(&self) -> usize {
+        self.inst_names.heap_bytes()
+            + self.net_names.heap_bytes()
+            + self.inst_master_ids.capacity() * 4
+            + self.inst_logic_kinds.capacity()
+            + self.inst_hier_ids.capacity() * 4
+            + self.inst_x_um.capacity() * 4
+            + self.inst_y_um.capacity() * 4
+            + self.inst_pin_offsets.capacity() * 4
+            + self.inst_pin_name_ids.capacity() * 4
+            + self.inst_pin_dir_roles.capacity()
+            + self.inst_pin_net_ids.capacity() * 4
+            + self.net_const_vals.capacity()
+            + self.net_is_clock.capacity()
+            + self.net_drv_offsets.capacity() * 4
+            + self.net_drv_node.capacity() * 4
+            + self.net_drv_pin_id.capacity() * 4
+            + self.net_drv_dir_role.capacity()
+            + self.net_ld_offsets.capacity() * 4
+            + self.net_ld_node.capacity() * 4
+            + self.net_ld_pin_id.capacity() * 4
+            + self.net_ld_dir_role.capacity()
+    }
+}
+
+struct MmapGraphData {
+    mmap: Mmap,
+    inst_names: MmapStrPool,
+    net_names: MmapStrPool,
+    inst_master_ids: MmapSpan,
+    inst_logic_kinds: MmapSpan,
+    inst_hier_ids: MmapSpan,
+    inst_x_um: MmapSpan,
+    inst_y_um: MmapSpan,
+    inst_pin_offsets: MmapSpan,
+    inst_pin_name_ids: MmapSpan,
+    inst_pin_dir_roles: MmapSpan,
+    inst_pin_net_ids: MmapSpan,
+    net_const_vals: MmapSpan,
+    net_is_clock: MmapSpan,
+    net_drv_offsets: MmapSpan,
+    net_drv_node: MmapSpan,
+    net_drv_pin_id: MmapSpan,
+    net_drv_dir_role: MmapSpan,
+    net_ld_offsets: MmapSpan,
+    net_ld_node: MmapSpan,
+    net_ld_pin_id: MmapSpan,
+    net_ld_dir_role: MmapSpan,
+}
+
+impl MmapGraphData {
+    #[inline]
+    fn slice_u8(&self, sp: MmapSpan) -> &[u8] {
+        &self.mmap[sp.byte_off..sp.byte_off + sp.count]
+    }
+    #[inline]
+    fn slice_i8(&self, sp: MmapSpan) -> &[i8] {
+        if sp.count == 0 {
+            return &[];
+        }
+        unsafe { std::slice::from_raw_parts(self.mmap.as_ptr().add(sp.byte_off) as *const i8, sp.count) }
+    }
+    #[inline]
+    fn slice_u32(&self, sp: MmapSpan) -> &[u32] {
+        if sp.count == 0 {
+            return &[];
+        }
+        unsafe { std::slice::from_raw_parts(self.mmap.as_ptr().add(sp.byte_off) as *const u32, sp.count) }
+    }
+    #[inline]
+    fn slice_f32(&self, sp: MmapSpan) -> &[f32] {
+        if sp.count == 0 {
+            return &[];
+        }
+        unsafe { std::slice::from_raw_parts(self.mmap.as_ptr().add(sp.byte_off) as *const f32, sp.count) }
+    }
+    #[inline]
+    fn pool_offsets(&self, p: MmapStrPool) -> &[u64] {
+        unsafe {
+            std::slice::from_raw_parts(self.mmap.as_ptr().add(p.offsets_byte_off) as *const u64, p.count + 1)
+        }
+    }
+    #[inline]
+    fn pool_data(&self, p: MmapStrPool) -> &[u8] {
+        &self.mmap[p.data_byte_off..p.data_byte_off + p.data_len]
+    }
+}
+
+enum GraphBacking {
+    Owned(OwnedGraphData),
+    Mmap(MmapGraphData),
+}
+
 /// Compact Rust CSR graph decoded directly from `DAFPNETL` v2 single-layer or overlay parts.
+/// Backed either by contiguous `FlatStrPool` heap arrays (`Owned`) or zero-copy OS-shared `Mmap` (`NGSC0002`).
 #[pyclass]
 pub struct RsNetlistGraph {
     pub(crate) masters: Vec<String>,
     pub(crate) pin_names: Vec<String>,
     pub(crate) hierarchies: Vec<String>,
-    pub(crate) inst_names: Vec<String>,
-    pub(crate) net_names: Vec<String>,
     pub(crate) sorted_net_prefix_len: usize,
     pub(crate) extra_net_index: FxHashMap<String, usize>,
     pub(crate) port_names: Vec<String>,
@@ -777,30 +1238,8 @@ pub struct RsNetlistGraph {
     pub(crate) port_nets: Vec<u32>,
     pub(crate) port_x_um: Vec<f32>,
     pub(crate) port_y_um: Vec<f32>,
-    pub(crate) inst_master_ids: Vec<u32>,
-    pub(crate) inst_logic_kinds: Vec<u8>,
-    pub(crate) inst_hier_ids: Vec<u32>,
-    pub(crate) inst_x_um: Vec<f32>,
-    pub(crate) inst_y_um: Vec<f32>,
     pub(crate) has_coords: bool,
-    // CSR: inst -> pins
-    pub(crate) inst_pin_offsets: Vec<u32>,
-    pub(crate) inst_pin_name_ids: Vec<u32>,
-    pub(crate) inst_pin_dir_roles: Vec<u8>,
-    pub(crate) inst_pin_net_ids: Vec<u32>,
-    // Net metadata
-    pub(crate) net_const_vals: Vec<i8>,
-    pub(crate) net_is_clock: Vec<u8>,
-    // Compact CSR: net -> drivers & net -> loads
-    // node_tagged: bit 31 = is_port, bits 0..30 = node_id (port_id or inst_id)
-    pub(crate) net_drv_offsets: Vec<u32>,
-    pub(crate) net_drv_node: Vec<u32>,
-    pub(crate) net_drv_pin_id: Vec<u32>,
-    pub(crate) net_drv_dir_role: Vec<u8>,
-    pub(crate) net_ld_offsets: Vec<u32>,
-    pub(crate) net_ld_node: Vec<u32>,
-    pub(crate) net_ld_pin_id: Vec<u32>,
-    pub(crate) net_ld_dir_role: Vec<u8>,
+    backing: GraphBacking,
     // Pin offsets (sparse, macro pins)
     pub(crate) pin_offsets_um: FxHashMap<(u32, u32), (f32, f32)>,
     pub(crate) port_index: FxHashMap<String, u32>,
@@ -809,13 +1248,222 @@ pub struct RsNetlistGraph {
 
 impl RsNetlistGraph {
     #[inline]
+    pub(crate) fn inst_count(&self) -> usize {
+        match &self.backing {
+            GraphBacking::Owned(o) => o.inst_names.len(),
+            GraphBacking::Mmap(m) => m.inst_names.count,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn net_count(&self) -> usize {
+        match &self.backing {
+            GraphBacking::Owned(o) => o.net_names.len(),
+            GraphBacking::Mmap(m) => m.net_names.count,
+        }
+    }
+
+    #[inline]
+    fn inst_names_raw_pool(&self) -> (&[u64], &[u8]) {
+        match &self.backing {
+            GraphBacking::Owned(o) => (&o.inst_names.offsets, &o.inst_names.data),
+            GraphBacking::Mmap(m) => (m.pool_offsets(m.inst_names), m.pool_data(m.inst_names)),
+        }
+    }
+
+    #[inline]
+    fn net_names_raw_pool(&self) -> (&[u64], &[u8]) {
+        match &self.backing {
+            GraphBacking::Owned(o) => (&o.net_names.offsets, &o.net_names.data),
+            GraphBacking::Mmap(m) => (m.pool_offsets(m.net_names), m.pool_data(m.net_names)),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn inst_name_str(&self, idx: usize) -> &str {
+        let (offs, data) = self.inst_names_raw_pool();
+        pool_str_at(offs, data, idx)
+    }
+
+    #[inline]
+    pub(crate) fn net_name_str(&self, idx: usize) -> &str {
+        let (offs, data) = self.net_names_raw_pool();
+        pool_str_at(offs, data, idx)
+    }
+
+    #[inline]
+    pub(crate) fn find_inst_id_inner(&self, name: &str) -> Option<usize> {
+        let (offs, data) = self.inst_names_raw_pool();
+        binary_search_str_pool(offs, data, self.inst_count(), name)
+    }
+
+    #[inline]
     pub(crate) fn find_net_id_inner(&self, name: &str) -> Option<usize> {
-        if let Ok(idx) = self.net_names[..self.sorted_net_prefix_len]
-            .binary_search_by(|s| s.as_str().cmp(name))
-        {
+        let (offs, data) = self.net_names_raw_pool();
+        if let Some(idx) = binary_search_str_pool(offs, data, self.sorted_net_prefix_len, name) {
             return Some(idx);
         }
         self.extra_net_index.get(name).copied()
+    }
+
+    #[inline]
+    pub(crate) fn inst_master_ids(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.inst_master_ids,
+            GraphBacking::Mmap(m) => m.slice_u32(m.inst_master_ids),
+        }
+    }
+    #[inline]
+    pub(crate) fn inst_logic_kinds(&self) -> &[u8] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.inst_logic_kinds,
+            GraphBacking::Mmap(m) => m.slice_u8(m.inst_logic_kinds),
+        }
+    }
+    #[inline]
+    pub(crate) fn inst_hier_ids(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.inst_hier_ids,
+            GraphBacking::Mmap(m) => m.slice_u32(m.inst_hier_ids),
+        }
+    }
+    #[inline]
+    pub(crate) fn inst_x_um(&self) -> &[f32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.inst_x_um,
+            GraphBacking::Mmap(m) => m.slice_f32(m.inst_x_um),
+        }
+    }
+    #[inline]
+    pub(crate) fn inst_y_um(&self) -> &[f32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.inst_y_um,
+            GraphBacking::Mmap(m) => m.slice_f32(m.inst_y_um),
+        }
+    }
+    #[inline]
+    pub(crate) fn inst_pin_offsets(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.inst_pin_offsets,
+            GraphBacking::Mmap(m) => m.slice_u32(m.inst_pin_offsets),
+        }
+    }
+    #[inline]
+    pub(crate) fn inst_pin_name_ids(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.inst_pin_name_ids,
+            GraphBacking::Mmap(m) => m.slice_u32(m.inst_pin_name_ids),
+        }
+    }
+    #[inline]
+    pub(crate) fn inst_pin_dir_roles(&self) -> &[u8] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.inst_pin_dir_roles,
+            GraphBacking::Mmap(m) => m.slice_u8(m.inst_pin_dir_roles),
+        }
+    }
+    #[inline]
+    pub(crate) fn inst_pin_net_ids(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.inst_pin_net_ids,
+            GraphBacking::Mmap(m) => m.slice_u32(m.inst_pin_net_ids),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_const_vals(&self) -> &[i8] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_const_vals,
+            GraphBacking::Mmap(m) => m.slice_i8(m.net_const_vals),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_is_clock(&self) -> &[u8] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_is_clock,
+            GraphBacking::Mmap(m) => m.slice_u8(m.net_is_clock),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_drv_offsets(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_drv_offsets,
+            GraphBacking::Mmap(m) => m.slice_u32(m.net_drv_offsets),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_drv_node(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_drv_node,
+            GraphBacking::Mmap(m) => m.slice_u32(m.net_drv_node),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_drv_pin_id(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_drv_pin_id,
+            GraphBacking::Mmap(m) => m.slice_u32(m.net_drv_pin_id),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_drv_dir_role(&self) -> &[u8] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_drv_dir_role,
+            GraphBacking::Mmap(m) => m.slice_u8(m.net_drv_dir_role),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_ld_offsets(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_ld_offsets,
+            GraphBacking::Mmap(m) => m.slice_u32(m.net_ld_offsets),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_ld_node(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_ld_node,
+            GraphBacking::Mmap(m) => m.slice_u32(m.net_ld_node),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_ld_pin_id(&self) -> &[u32] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_ld_pin_id,
+            GraphBacking::Mmap(m) => m.slice_u32(m.net_ld_pin_id),
+        }
+    }
+    #[inline]
+    pub(crate) fn net_ld_dir_role(&self) -> &[u8] {
+        match &self.backing {
+            GraphBacking::Owned(o) => &o.net_ld_dir_role,
+            GraphBacking::Mmap(m) => m.slice_u8(m.net_ld_dir_role),
+        }
+    }
+
+    fn small_tables_heap_bytes(&self) -> usize {
+        let str_vec_bytes = |v: &[String]| -> usize {
+            v.len() * std::mem::size_of::<String>() + v.iter().map(|s| s.capacity()).sum::<usize>()
+        };
+        str_vec_bytes(&self.masters)
+            + str_vec_bytes(&self.pin_names)
+            + str_vec_bytes(&self.hierarchies)
+            + str_vec_bytes(&self.port_names)
+            + self.port_dirs.capacity()
+            + self.port_nets.capacity() * 4
+            + self.port_x_um.capacity() * 4
+            + self.port_y_um.capacity() * 4
+            + self.pin_offsets_um.capacity() * 24
+            + self.port_index.capacity() * 40
+            + self.pin_name_to_id.capacity() * 40
+            + self.extra_net_index.capacity() * 48
+    }
+
+    pub(crate) fn private_heap_bytes(&self) -> usize {
+        let small = self.small_tables_heap_bytes();
+        match &self.backing {
+            GraphBacking::Owned(o) => small + o.heap_bytes(),
+            GraphBacking::Mmap(_) => small,
+        }
     }
 }
 
@@ -865,11 +1513,11 @@ impl RsNetlistGraph {
                 };
                 let pool = if eff > 1 { Some(build_pool(eff)?) } else { None };
                 let mut decoded_parts: Vec<DecodedCdcPart> = if specs.len() <= 1 || pool.is_none() {
-                    specs.iter().map(decode_one_cdc_part).collect::<Result<Vec<_>, _>>()?
+                    specs.into_iter().map(decode_one_cdc_part).collect::<Result<Vec<_>, _>>()?
                 } else {
                     pool.as_ref()
                         .unwrap()
-                        .install(|| specs.par_iter().map(decode_one_cdc_part).collect::<Result<Vec<_>, _>>())?
+                        .install(|| specs.into_par_iter().map(decode_one_cdc_part).collect::<Result<Vec<_>, _>>())?
                 };
 
                 // 1. Canonical sorted masters FIRST (tiny table ~1k entries -> avoids cloning 2M+ master strings!)
@@ -905,70 +1553,80 @@ impl RsNetlistGraph {
                     })
                     .collect();
 
-                // 2. Collect unique live instances across all parts & orphans with pre-reserved capacity & u32 master_id
-                let est_insts: usize = decoded_parts.iter().map(|c| c.local_insts.len()).sum::<usize>() + orphan_rows.len();
-                let mut inst_info: FxHashMap<String, (u32, u8, f32, f32)> = FxHashMap::default();
-                inst_info.reserve(est_insts);
-                for (pi, ch) in decoded_parts.iter().enumerate() {
-                    let mmap = &part_master_maps[pi];
-                    for (li, iname) in ch.local_insts.iter().enumerate() {
-                        if let Some(ref lim) = ch.live_inst_mask {
-                            if lim[li] == 0 {
-                                continue;
+                // 2. Deduplicate unique live instances using BORROWED `&str` keys (ZERO String clones!)
+                //    and realistic unique capacity (~1/3 of sum_local_insts, avoiding 3-4x hash table bloat).
+                let (inst_names, inst_master_ids, inst_logic_kinds, inst_x_um, inst_y_um, hier_set) = {
+                    let sum_local_insts: usize = decoded_parts.iter().map(|c| c.local_insts.len()).sum();
+                    let max_chunk_insts: usize = decoded_parts.iter().map(|c| c.local_insts.len()).max().unwrap_or(0);
+                    let est_insts = (sum_local_insts / 3).max(max_chunk_insts) + orphan_rows.len();
+                    let mut inst_info: FxHashMap<&str, (u32, u8, f32, f32)> = FxHashMap::default();
+                    inst_info.reserve(est_insts);
+                    for (pi, ch) in decoded_parts.iter().enumerate() {
+                        let mmap = &part_master_maps[pi];
+                        let n_li = ch.local_insts.len();
+                        for li in 0..n_li {
+                            if let Some(ref lim) = ch.live_inst_mask {
+                                if lim[li] == 0 {
+                                    continue;
+                                }
+                            }
+                            let iname = ch.local_insts.get_str(li);
+                            if is_overlay || !inst_info.contains_key(iname) {
+                                let lmid = ch.inst_master_ids[li] as usize;
+                                let gmid = mmap.get(lmid).copied().unwrap_or(empty_master_id);
+                                let lk = ch.inst_logic_kinds[li];
+                                let (ix, iy) = if ch.has_coords {
+                                    (dequant_u16(ch.inst_x_q[li], x0, x1), dequant_u16(ch.inst_y_q[li], y0, y1))
+                                } else {
+                                    (x0 as f32, y0 as f32)
+                                };
+                                inst_info.insert(iname, (gmid, lk, ix, iy));
                             }
                         }
-                        if !inst_info.contains_key(iname) || is_overlay {
-                            let lmid = ch.inst_master_ids[li] as usize;
-                            let gmid = mmap.get(lmid).copied().unwrap_or(empty_master_id);
-                            let lk = ch.inst_logic_kinds[li];
-                            let (ix, iy) = if ch.has_coords {
-                                (dequant_u16(ch.inst_x_q[li], x0, x1), dequant_u16(ch.inst_y_q[li], y0, y1))
-                            } else {
-                                (x0 as f32, y0 as f32)
-                            };
-                            inst_info.insert(iname.clone(), (gmid, lk, ix, iy));
+                    }
+                    for (iname, mname, lk, ix, iy) in &orphan_rows {
+                        let gmid = master_to_id.get(mname.as_str()).copied().unwrap_or(empty_master_id);
+                        inst_info.entry(iname.as_str()).or_insert((gmid, *lk, *ix, *iy));
+                    }
+
+                    let mut inst_entries: Vec<(&str, (u32, u8, f32, f32))> = inst_info.into_iter().collect();
+                    if let Some(ref p) = pool {
+                        p.install(|| inst_entries.par_sort_unstable_by(|a, b| a.0.cmp(b.0)));
+                    } else {
+                        inst_entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+                    }
+                    let n_insts = inst_entries.len();
+                    let total_inst_bytes: usize = inst_entries.iter().map(|(nm, _)| nm.len()).sum();
+
+                    let mut inst_names = FlatStrPool::with_capacity(n_insts, total_inst_bytes);
+                    let mut inst_master_ids: Vec<u32> = Vec::with_capacity(n_insts);
+                    let mut inst_logic_kinds: Vec<u8> = Vec::with_capacity(n_insts);
+                    let mut inst_x_um: Vec<f32> = Vec::with_capacity(if has_coords { n_insts } else { 0 });
+                    let mut inst_y_um: Vec<f32> = Vec::with_capacity(if has_coords { n_insts } else { 0 });
+                    let mut hier_set: FxHashMap<String, u32> = FxHashMap::default();
+                    for (nm, (gmid, lk, ix, iy)) in inst_entries {
+                        let h = match nm.rfind('/') {
+                            Some(p) => &nm[..p],
+                            None => "",
+                        };
+                        if !hier_set.contains_key(h) {
+                            hier_set.insert(h.to_owned(), 0);
+                        }
+                        inst_names.push_str(nm);
+                        inst_master_ids.push(gmid);
+                        inst_logic_kinds.push(lk);
+                        if has_coords {
+                            inst_x_um.push(ix);
+                            inst_y_um.push(iy);
                         }
                     }
-                }
-                for (iname, mname, lk, ix, iy) in orphan_rows {
-                    let gmid = master_to_id.get(mname.as_str()).copied().unwrap_or(empty_master_id);
-                    inst_info.entry(iname).or_insert((gmid, lk, ix, iy));
-                }
+                    (inst_names, inst_master_ids, inst_logic_kinds, inst_x_um, inst_y_um, hier_set)
+                };
+                drop(orphan_rows);
                 drop(master_to_id);
                 drop(part_master_maps);
 
-                // Move entries out (ZERO inst_name clones!) and sort in parallel
-                let mut inst_entries: Vec<(String, (u32, u8, f32, f32))> = inst_info.into_iter().collect();
-                if let Some(ref p) = pool {
-                    p.install(|| inst_entries.par_sort_unstable_by(|a, b| a.0.cmp(&b.0)));
-                } else {
-                    inst_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                }
-                let n_insts = inst_entries.len();
-
-                let mut inst_names: Vec<String> = Vec::with_capacity(n_insts);
-                let mut inst_master_ids: Vec<u32> = Vec::with_capacity(n_insts);
-                let mut inst_logic_kinds: Vec<u8> = Vec::with_capacity(n_insts);
-                let mut inst_x_um: Vec<f32> = Vec::with_capacity(if has_coords { n_insts } else { 0 });
-                let mut inst_y_um: Vec<f32> = Vec::with_capacity(if has_coords { n_insts } else { 0 });
-                let mut hier_set: FxHashMap<String, u32> = FxHashMap::default();
-                for (nm, (gmid, lk, ix, iy)) in inst_entries {
-                    let h = match nm.rfind('/') {
-                        Some(p) => &nm[..p],
-                        None => "",
-                    };
-                    if !hier_set.contains_key(h) {
-                        hier_set.insert(h.to_owned(), 0);
-                    }
-                    inst_names.push(nm);
-                    inst_master_ids.push(gmid);
-                    inst_logic_kinds.push(lk);
-                    if has_coords {
-                        inst_x_um.push(ix);
-                        inst_y_um.push(iy);
-                    }
-                }
-
+                let n_insts = inst_names.len();
                 let mut hierarchies: Vec<String> = hier_set.into_keys().collect();
                 hierarchies.sort_unstable();
                 let mut hier_to_id: FxHashMap<&str, u32> = FxHashMap::default();
@@ -978,9 +1636,10 @@ impl RsNetlistGraph {
                 }
                 let inst_hier_ids: Vec<u32> = if let Some(ref p) = pool {
                     p.install(|| {
-                        inst_names
-                            .par_iter()
-                            .map(|nm| {
+                        (0..n_insts)
+                            .into_par_iter()
+                            .map(|i| {
+                                let nm = inst_names.get_str(i);
                                 let h = match nm.rfind('/') {
                                     Some(pos) => &nm[..pos],
                                     None => "",
@@ -990,9 +1649,9 @@ impl RsNetlistGraph {
                             .collect()
                     })
                 } else {
-                    inst_names
-                        .iter()
-                        .map(|nm| {
+                    (0..n_insts)
+                        .map(|i| {
+                            let nm = inst_names.get_str(i);
                             let h = match nm.rfind('/') {
                                 Some(pos) => &nm[..pos],
                                 None => "",
@@ -1027,22 +1686,25 @@ impl RsNetlistGraph {
                     part_pin_maps.push(pmap);
                 }
 
-                // Borrowed `&str` map references `inst_names` directly (ZERO String clones!) and is Sync for Rayon
+                // Borrowed `&str` map references `inst_names` flat pool directly (ZERO String clones!)
                 let part_inst_maps: Vec<Vec<u32>> = {
                     let mut inst_to_id_ref: FxHashMap<&str, u32> = FxHashMap::default();
                     inst_to_id_ref.reserve(n_insts);
-                    for (i, nm) in inst_names.iter().enumerate() {
-                        inst_to_id_ref.insert(nm.as_str(), i as u32);
+                    for i in 0..n_insts {
+                        inst_to_id_ref.insert(inst_names.get_str(i), i as u32);
                     }
                     if let Some(ref p) = pool {
                         p.install(|| {
                             decoded_parts
                                 .par_iter()
                                 .map(|ch| {
-                                    ch.local_insts
-                                        .iter()
-                                        .map(|iname| inst_to_id_ref.get(iname.as_str()).copied().unwrap_or(u32::MAX))
-                                        .collect()
+                                    let n_li = ch.local_insts.len();
+                                    let mut imap = Vec::with_capacity(n_li);
+                                    for li in 0..n_li {
+                                        let iname = ch.local_insts.get_str(li);
+                                        imap.push(inst_to_id_ref.get(iname).copied().unwrap_or(u32::MAX));
+                                    }
+                                    imap
                                 })
                                 .collect()
                         })
@@ -1050,14 +1712,29 @@ impl RsNetlistGraph {
                         decoded_parts
                             .iter()
                             .map(|ch| {
-                                ch.local_insts
-                                    .iter()
-                                    .map(|iname| inst_to_id_ref.get(iname.as_str()).copied().unwrap_or(u32::MAX))
-                                    .collect()
+                                let n_li = ch.local_insts.len();
+                                let mut imap = Vec::with_capacity(n_li);
+                                for li in 0..n_li {
+                                    let iname = ch.local_insts.get_str(li);
+                                    imap.push(inst_to_id_ref.get(iname).copied().unwrap_or(u32::MAX));
+                                }
+                                imap
                             })
                             .collect()
                     }
                 };
+
+                // Immediately free chunk-local instance tables (~500-800 MB on 2.5M DB) BEFORE allocating net_names & CSR!
+                for ch in &mut decoded_parts {
+                    ch.local_insts.clear_and_free();
+                    ch.local_masters = Vec::new();
+                    ch.local_pins = Vec::new();
+                    ch.inst_master_ids = Vec::new();
+                    ch.inst_logic_kinds = Vec::new();
+                    ch.inst_x_q = Vec::new();
+                    ch.inst_y_q = Vec::new();
+                    ch.live_inst_mask = None;
+                }
 
                 // Order of (part_idx, local_net_idx) — parallel sort for overlays!
                 let mut net_order: Vec<(usize, usize)> = Vec::with_capacity(total_nets);
@@ -1070,25 +1747,29 @@ impl RsNetlistGraph {
                     if let Some(ref p) = pool {
                         p.install(|| {
                             net_order.par_sort_unstable_by(|&(pa, na), &(pb, nb)| {
-                                decoded_parts[pa].net_names[na].cmp(&decoded_parts[pb].net_names[nb])
+                                decoded_parts[pa]
+                                    .net_names
+                                    .get_bytes(na)
+                                    .cmp(decoded_parts[pb].net_names.get_bytes(nb))
                             });
                         });
                     } else {
                         net_order.sort_unstable_by(|&(pa, na), &(pb, nb)| {
-                            decoded_parts[pa].net_names[na].cmp(&decoded_parts[pb].net_names[nb])
+                            decoded_parts[pa]
+                                .net_names
+                                .get_bytes(na)
+                                .cmp(decoded_parts[pb].net_names.get_bytes(nb))
                         });
                     }
                 }
 
-                let mut net_names: Vec<String> = Vec::with_capacity(total_nets + ports.len());
-                let mut net_const_vals: Vec<i8> = Vec::with_capacity(total_nets + ports.len());
-                let mut net_is_clock: Vec<u8> = Vec::with_capacity(total_nets + ports.len());
-
-                // Pass A: count pins per inst & total conns
+                // Pass A: count pins per inst, total conns, and exact net name bytes
                 let mut inst_pin_counts: Vec<u32> = vec![0u32; n_insts];
                 let mut total_conns = 0usize;
+                let mut total_net_bytes = 0usize;
                 for &(pi, ni) in &net_order {
                     let ch = &decoded_parts[pi];
+                    total_net_bytes += ch.net_names.get_bytes(ni).len();
                     let cs = ch.net_conn_offsets[ni] as usize;
                     let ce = ch.net_conn_offsets[ni + 1] as usize;
                     total_conns += ce - cs;
@@ -1101,6 +1782,10 @@ impl RsNetlistGraph {
                     }
                 }
 
+                let mut net_names = FlatStrPool::with_capacity(total_nets + ports.len(), total_net_bytes);
+                let mut net_const_vals: Vec<i8> = Vec::with_capacity(total_nets + ports.len());
+                let mut net_is_clock: Vec<u8> = Vec::with_capacity(total_nets + ports.len());
+
                 let mut inst_pin_offsets: Vec<u32> = Vec::with_capacity(n_insts + 1);
                 let mut acc = 0u32;
                 inst_pin_offsets.push(0);
@@ -1108,18 +1793,18 @@ impl RsNetlistGraph {
                     acc += c;
                     inst_pin_offsets.push(acc);
                 }
+                drop(inst_pin_counts);
                 let mut inst_pin_cursor = inst_pin_offsets[..n_insts].to_vec();
                 let mut inst_pin_name_ids = vec![0u32; total_conns];
                 let mut inst_pin_dir_roles = vec![0u8; total_conns];
                 let mut inst_pin_net_ids = vec![0u32; total_conns];
                 let mut pin_offsets_um: FxHashMap<(u32, u32), (f32, f32)> = FxHashMap::default();
 
-                // Populate net_names (MOVED, zero String clones!), inst CSR, and pin offsets
+                // Populate flat `net_names` pool (ZERO per-net String allocs!), inst CSR, and pin offsets
                 for &(pi, ni) in &net_order {
-                    let ch = &mut decoded_parts[pi];
+                    let ch = &decoded_parts[pi];
                     let gnid = net_names.len() as u32;
-                    let nname = std::mem::take(&mut ch.net_names[ni]);
-                    net_names.push(nname);
+                    net_names.push_bytes(ch.net_names.get_bytes(ni));
                     let nf = ch.net_flags[ni];
                     net_is_clock.push(if (nf & NET_FLAG_CLOCK) != 0 { 1 } else { 0 });
                     let cbits = (nf >> NET_FLAG_CONST_SHIFT) & 0x3;
@@ -1156,6 +1841,8 @@ impl RsNetlistGraph {
                 drop(part_pin_maps);
                 drop(part_inst_maps);
                 drop(net_order);
+                drop(inst_pin_cursor);
+                drop(pool);
 
                 // 4. Ports — use O(log N) binary_search on sorted net_names (eliminates giant net_to_id HashMap!)
                 let sorted_net_prefix_len = net_names.len();
@@ -1168,16 +1855,19 @@ impl RsNetlistGraph {
                 let mut port_index: FxHashMap<String, u32> = FxHashMap::default();
 
                 for (pname, pdir_code, pnet, px, py_u) in ports {
-                    let pnid = if let Ok(idx) = net_names[..sorted_net_prefix_len]
-                        .binary_search_by(|s| s.as_str().cmp(pnet.as_str()))
-                    {
+                    let pnid = if let Some(idx) = binary_search_str_pool(
+                        &net_names.offsets,
+                        &net_names.data,
+                        sorted_net_prefix_len,
+                        pnet.as_str(),
+                    ) {
                         idx as u32
                     } else if let Some(&idx) = extra_net_index.get(&pnet) {
                         idx as u32
                     } else {
                         let id = net_names.len() as u32;
-                        extra_net_index.insert(pnet.clone(), id as usize);
-                        net_names.push(pnet);
+                        net_names.push_str(&pnet);
+                        extra_net_index.insert(pnet, id as usize);
                         net_const_vals.push(-1);
                         net_is_clock.push(0);
                         id
@@ -1238,6 +1928,7 @@ impl RsNetlistGraph {
                     d_acc += c;
                     net_drv_offsets.push(d_acc);
                 }
+                drop(drv_counts);
                 let mut net_ld_offsets = Vec::with_capacity(n_nets + 1);
                 let mut l_acc = 0u32;
                 net_ld_offsets.push(0);
@@ -1245,6 +1936,7 @@ impl RsNetlistGraph {
                     l_acc += c;
                     net_ld_offsets.push(l_acc);
                 }
+                drop(ld_counts);
 
                 let mut drv_cur = net_drv_offsets[..n_nets].to_vec();
                 let mut ld_cur = net_ld_offsets[..n_nets].to_vec();
@@ -1325,13 +2017,14 @@ impl RsNetlistGraph {
                         }
                     }
                 }
+                drop(drv_cur);
+                drop(ld_cur);
+                maybe_malloc_trim();
 
                 Ok(RsNetlistGraph {
                     masters,
                     pin_names,
                     hierarchies,
-                    inst_names,
-                    net_names,
                     sorted_net_prefix_len,
                     extra_net_index,
                     port_names,
@@ -1339,26 +2032,30 @@ impl RsNetlistGraph {
                     port_nets,
                     port_x_um,
                     port_y_um,
-                    inst_master_ids,
-                    inst_logic_kinds,
-                    inst_hier_ids,
-                    inst_x_um,
-                    inst_y_um,
                     has_coords,
-                    inst_pin_offsets,
-                    inst_pin_name_ids,
-                    inst_pin_dir_roles,
-                    inst_pin_net_ids,
-                    net_const_vals,
-                    net_is_clock,
-                    net_drv_offsets,
-                    net_drv_node,
-                    net_drv_pin_id,
-                    net_drv_dir_role,
-                    net_ld_offsets,
-                    net_ld_node,
-                    net_ld_pin_id,
-                    net_ld_dir_role,
+                    backing: GraphBacking::Owned(OwnedGraphData {
+                        inst_names,
+                        net_names,
+                        inst_master_ids,
+                        inst_logic_kinds,
+                        inst_hier_ids,
+                        inst_x_um,
+                        inst_y_um,
+                        inst_pin_offsets,
+                        inst_pin_name_ids,
+                        inst_pin_dir_roles,
+                        inst_pin_net_ids,
+                        net_const_vals,
+                        net_is_clock,
+                        net_drv_offsets,
+                        net_drv_node,
+                        net_drv_pin_id,
+                        net_drv_dir_role,
+                        net_ld_offsets,
+                        net_ld_node,
+                        net_ld_pin_id,
+                        net_ld_dir_role,
+                    }),
                     pin_offsets_um,
                     port_index,
                     pin_name_to_id,
@@ -1368,10 +2065,12 @@ impl RsNetlistGraph {
         Ok(built)
     }
 
-    fn n_insts(&self) -> usize { self.inst_names.len() }
-    fn n_nets(&self) -> usize { self.net_names.len() }
+    fn n_insts(&self) -> usize { self.inst_count() }
+    fn n_nets(&self) -> usize { self.net_count() }
     fn n_ports(&self) -> usize { self.port_names.len() }
     fn has_coords_flag(&self) -> bool { self.has_coords }
+    fn is_mmap_backed(&self) -> bool { matches!(self.backing, GraphBacking::Mmap(_)) }
+    fn memory_bytes(&self) -> usize { self.private_heap_bytes() }
 
     fn masters_list(&self) -> Vec<String> { self.masters.clone() }
     fn pin_names_list(&self) -> Vec<String> { self.pin_names.clone() }
@@ -1395,37 +2094,43 @@ impl RsNetlistGraph {
     }
 
     fn inst_name(&self, idx: usize) -> PyResult<String> {
-        self.inst_names.get(idx).cloned().ok_or_else(|| PyValueError::new_err("inst_id out of range"))
+        if idx >= self.inst_count() {
+            return Err(PyValueError::new_err("inst_id out of range"));
+        }
+        Ok(self.inst_name_str(idx).to_owned())
     }
     fn net_name(&self, idx: usize) -> PyResult<String> {
-        self.net_names.get(idx).cloned().ok_or_else(|| PyValueError::new_err("net_id out of range"))
+        if idx >= self.net_count() {
+            return Err(PyValueError::new_err("net_id out of range"));
+        }
+        Ok(self.net_name_str(idx).to_owned())
     }
     fn inst_master(&self, idx: usize) -> PyResult<String> {
-        let mid = *self.inst_master_ids.get(idx).ok_or_else(|| PyValueError::new_err("inst_id out of range"))? as usize;
+        let mid = *self.inst_master_ids().get(idx).ok_or_else(|| PyValueError::new_err("inst_id out of range"))? as usize;
         Ok(self.masters[mid].clone())
     }
     fn inst_logic_kind(&self, idx: usize) -> PyResult<&'static str> {
-        let lk = *self.inst_logic_kinds.get(idx).ok_or_else(|| PyValueError::new_err("inst_id out of range"))?;
+        let lk = *self.inst_logic_kinds().get(idx).ok_or_else(|| PyValueError::new_err("inst_id out of range"))?;
         Ok(code_to_logic_kind(lk))
     }
     fn inst_logic_kind_code(&self, idx: usize) -> PyResult<u8> {
-        self.inst_logic_kinds.get(idx).copied().ok_or_else(|| PyValueError::new_err("inst_id out of range"))
+        self.inst_logic_kinds().get(idx).copied().ok_or_else(|| PyValueError::new_err("inst_id out of range"))
     }
     fn inst_hier(&self, idx: usize) -> PyResult<String> {
-        let hid = *self.inst_hier_ids.get(idx).ok_or_else(|| PyValueError::new_err("inst_id out of range"))? as usize;
+        let hid = *self.inst_hier_ids().get(idx).ok_or_else(|| PyValueError::new_err("inst_id out of range"))? as usize;
         Ok(self.hierarchies[hid].clone())
     }
     fn inst_x(&self, idx: usize) -> PyResult<f32> {
-        self.inst_x_um.get(idx).copied().ok_or_else(|| PyValueError::new_err("inst_id out of range"))
+        self.inst_x_um().get(idx).copied().ok_or_else(|| PyValueError::new_err("inst_id out of range"))
     }
     fn inst_y(&self, idx: usize) -> PyResult<f32> {
-        self.inst_y_um.get(idx).copied().ok_or_else(|| PyValueError::new_err("inst_id out of range"))
+        self.inst_y_um().get(idx).copied().ok_or_else(|| PyValueError::new_err("inst_id out of range"))
     }
     fn net_const(&self, idx: usize) -> PyResult<i8> {
-        self.net_const_vals.get(idx).copied().ok_or_else(|| PyValueError::new_err("net_id out of range"))
+        self.net_const_vals().get(idx).copied().ok_or_else(|| PyValueError::new_err("net_id out of range"))
     }
     fn net_is_clock_val(&self, idx: usize) -> PyResult<u8> {
-        self.net_is_clock.get(idx).copied().ok_or_else(|| PyValueError::new_err("net_id out of range"))
+        self.net_is_clock().get(idx).copied().ok_or_else(|| PyValueError::new_err("net_id out of range"))
     }
     fn inst_pin_offset_um(&self, inst_id: u32, pin_name: &str) -> (f64, f64) {
         if self.pin_offsets_um.is_empty() || pin_name.is_empty() {
@@ -1441,15 +2146,10 @@ impl RsNetlistGraph {
     }
 
     fn find_inst_id(&self, name: &str) -> Option<usize> {
-        self.inst_names.binary_search_by(|s| s.as_str().cmp(name)).ok()
+        self.find_inst_id_inner(name)
     }
     fn find_net_id(&self, name: &str) -> Option<usize> {
-        if let Ok(idx) = self.net_names[..self.sorted_net_prefix_len]
-            .binary_search_by(|s| s.as_str().cmp(name))
-        {
-            return Some(idx);
-        }
-        self.extra_net_index.get(name).copied()
+        self.find_net_id_inner(name)
     }
     fn find_port_id(&self, name: &str) -> Option<usize> {
         self.port_index.get(name).map(|&id| id as usize)
@@ -1457,19 +2157,23 @@ impl RsNetlistGraph {
 
     /// Returns `[(pin_name, direction_str, role_str, net_id), ...]`.
     fn inst_pins_raw(&self, inst_id: usize) -> PyResult<Vec<(String, &'static str, &'static str, u32)>> {
-        if inst_id >= self.inst_names.len() {
+        if inst_id >= self.inst_count() {
             return Err(PyValueError::new_err("inst_id out of range"));
         }
-        let s = self.inst_pin_offsets[inst_id] as usize;
-        let e = self.inst_pin_offsets[inst_id + 1] as usize;
+        let ipo = self.inst_pin_offsets();
+        let ipn = self.inst_pin_name_ids();
+        let ipdr = self.inst_pin_dir_roles();
+        let ipnet = self.inst_pin_net_ids();
+        let s = ipo[inst_id] as usize;
+        let e = ipo[inst_id + 1] as usize;
         let mut out = Vec::with_capacity(e - s);
         for k in s..e {
-            let dr = self.inst_pin_dir_roles[k];
+            let dr = ipdr[k];
             out.push((
-                self.pin_names[self.inst_pin_name_ids[k] as usize].clone(),
+                self.pin_names[ipn[k] as usize].clone(),
                 code_to_pin_dir((dr >> 4) & 0xF),
                 code_to_pin_role(dr & 0xF),
-                self.inst_pin_net_ids[k],
+                ipnet[k],
             ));
         }
         Ok(out)
@@ -1477,78 +2181,90 @@ impl RsNetlistGraph {
 
     /// Returns `[(is_port, node_id, pin_name, direction_str, role_str), ...]`.
     fn net_drivers_raw(&self, net_id: usize) -> PyResult<Vec<(bool, u32, String, &'static str, &'static str)>> {
-        if net_id >= self.net_names.len() {
+        if net_id >= self.net_count() {
             return Err(PyValueError::new_err("net_id out of range"));
         }
-        let s = self.net_drv_offsets[net_id] as usize;
-        let e = self.net_drv_offsets[net_id + 1] as usize;
+        let ndo = self.net_drv_offsets();
+        let ndn = self.net_drv_node();
+        let ndp = self.net_drv_pin_id();
+        let nddr = self.net_drv_dir_role();
+        let s = ndo[net_id] as usize;
+        let e = ndo[net_id + 1] as usize;
         let mut out = Vec::with_capacity(e - s);
         for k in s..e {
-            let tagged = self.net_drv_node[k];
+            let tagged = ndn[k];
             let is_port = (tagged & 0x8000_0000) != 0;
             let nid = tagged & 0x7FFF_FFFF;
-            let pid = self.net_drv_pin_id[k] as usize;
+            let pid = ndp[k] as usize;
             let pname = if is_port {
                 self.port_names[pid].clone()
             } else {
                 self.pin_names[pid].clone()
             };
-            let dr = self.net_drv_dir_role[k];
+            let dr = nddr[k];
             out.push((is_port, nid, pname, code_to_pin_dir((dr >> 4) & 0xF), code_to_pin_role(dr & 0xF)));
         }
         Ok(out)
     }
 
     fn net_loads_raw(&self, net_id: usize) -> PyResult<Vec<(bool, u32, String, &'static str, &'static str)>> {
-        if net_id >= self.net_names.len() {
+        if net_id >= self.net_count() {
             return Err(PyValueError::new_err("net_id out of range"));
         }
-        let s = self.net_ld_offsets[net_id] as usize;
-        let e = self.net_ld_offsets[net_id + 1] as usize;
+        let nlo = self.net_ld_offsets();
+        let nln = self.net_ld_node();
+        let nlp = self.net_ld_pin_id();
+        let nldr = self.net_ld_dir_role();
+        let s = nlo[net_id] as usize;
+        let e = nlo[net_id + 1] as usize;
         let mut out = Vec::with_capacity(e - s);
         for k in s..e {
-            let tagged = self.net_ld_node[k];
+            let tagged = nln[k];
             let is_port = (tagged & 0x8000_0000) != 0;
             let nid = tagged & 0x7FFF_FFFF;
-            let pid = self.net_ld_pin_id[k] as usize;
+            let pid = nlp[k] as usize;
             let pname = if is_port {
                 self.port_names[pid].clone()
             } else {
                 self.pin_names[pid].clone()
             };
-            let dr = self.net_ld_dir_role[k];
+            let dr = nldr[k];
             out.push((is_port, nid, pname, code_to_pin_dir((dr >> 4) & 0xF), code_to_pin_role(dr & 0xF)));
         }
         Ok(out)
     }
 
     fn net_driver_count(&self, net_id: usize) -> usize {
-        if net_id >= self.net_names.len() {
+        if net_id >= self.net_count() {
             0
         } else {
-            (self.net_drv_offsets[net_id + 1] - self.net_drv_offsets[net_id]) as usize
+            let ndo = self.net_drv_offsets();
+            (ndo[net_id + 1] - ndo[net_id]) as usize
         }
     }
 
     fn net_load_count(&self, net_id: usize) -> usize {
-        if net_id >= self.net_names.len() {
+        if net_id >= self.net_count() {
             0
         } else {
-            (self.net_ld_offsets[net_id + 1] - self.net_ld_offsets[net_id]) as usize
+            let nlo = self.net_ld_offsets();
+            (nlo[net_id + 1] - nlo[net_id]) as usize
         }
     }
 
     fn net_has_clock_load(&self, net_id: usize) -> bool {
-        if net_id >= self.net_names.len() {
+        if net_id >= self.net_count() {
             return false;
         }
-        if self.net_is_clock[net_id] != 0 {
+        if self.net_is_clock()[net_id] != 0 {
             return true;
         }
-        let s = self.net_ld_offsets[net_id] as usize;
-        let e = self.net_ld_offsets[net_id + 1] as usize;
-        for k in s..e {
-            if (self.net_ld_dir_role[k] & 0xF) == 3 {
+        let nlo = self.net_ld_offsets();
+        let nldr = self.net_ld_dir_role();
+        let s = nlo[net_id] as usize;
+        let e = nlo[net_id + 1] as usize;
+        for &dr in &nldr[s..e] {
+            if (dr & 0xF) == 3 {
                 return true;
             }
         }
@@ -1590,11 +2306,15 @@ impl RsNetlistGraph {
                 }
             }
             if kind_s == "all" || kind_s == "instance" {
-                for (iid, iname) in self.inst_names.iter().enumerate() {
+                let n_insts = self.inst_count();
+                let imids = self.inst_master_ids();
+                let ilks = self.inst_logic_kinds();
+                for iid in 0..n_insts {
+                    let iname = self.inst_name_str(iid);
                     if match_ci(iname, &low, pchars_ref, use_glob) {
-                        let m = self.masters[self.inst_master_ids[iid] as usize].clone();
-                        let lk = code_to_logic_kind(self.inst_logic_kinds[iid]);
-                        out.push(Hit::Inst(iname.clone(), m, lk));
+                        let m = self.masters[imids[iid] as usize].clone();
+                        let lk = code_to_logic_kind(ilks[iid]);
+                        out.push(Hit::Inst(iname.to_owned(), m, lk));
                         if out.len() >= limit {
                             return out;
                         }
@@ -1602,14 +2322,18 @@ impl RsNetlistGraph {
                 }
             }
             if kind_s == "all" || kind_s == "net" {
-                for (nid, nname) in self.net_names.iter().enumerate() {
+                let n_nets = self.net_count();
+                let nlo = self.net_ld_offsets();
+                let ndo = self.net_drv_offsets();
+                for nid in 0..n_nets {
+                    let nname = self.net_name_str(nid);
                     if nname.starts_with("__CONST_") {
                         continue;
                     }
                     if match_ci(nname, &low, pchars_ref, use_glob) {
-                        let fanout = (self.net_ld_offsets[nid + 1] - self.net_ld_offsets[nid]) as usize;
-                        let drvs = (self.net_drv_offsets[nid + 1] - self.net_drv_offsets[nid]) as usize;
-                        out.push(Hit::Net(nname.clone(), fanout, drvs));
+                        let fanout = (nlo[nid + 1] - nlo[nid]) as usize;
+                        let drvs = (ndo[nid + 1] - ndo[nid]) as usize;
+                        out.push(Hit::Net(nname.to_owned(), fanout, drvs));
                         if out.len() >= limit {
                             return out;
                         }
@@ -1656,17 +2380,22 @@ impl RsNetlistGraph {
         let q_owned = q.to_string();
         py.allow_threads(|| {
             let low = q_owned.to_ascii_lowercase();
+            let n_insts = self.inst_count();
+            let n_nets = self.net_count();
+            let ipo = self.inst_pin_offsets();
+            let ipn = self.inst_pin_name_ids();
             if let Some(sl) = q_owned.rfind('/') {
                 let inst_part = &q_owned[..sl];
                 let pin_part_low = q_owned[sl + 1..].to_ascii_lowercase();
                 let inst_part_low = inst_part.to_ascii_lowercase();
                 let suffix = format!("/{inst_part}");
-                for (iid, name) in self.inst_names.iter().enumerate() {
+                for iid in 0..n_insts {
+                    let name = self.inst_name_str(iid);
                     if name.ends_with(&suffix) || name.to_ascii_lowercase() == inst_part_low {
-                        let s = self.inst_pin_offsets[iid] as usize;
-                        let e = self.inst_pin_offsets[iid + 1] as usize;
+                        let s = ipo[iid] as usize;
+                        let e = ipo[iid + 1] as usize;
                         for k in s..e {
-                            let pnm = &self.pin_names[self.inst_pin_name_ids[k] as usize];
+                            let pnm = &self.pin_names[ipn[k] as usize];
                             if pnm.to_ascii_lowercase() == pin_part_low {
                                 return Some((
                                     "pin".to_string(),
@@ -1676,18 +2405,20 @@ impl RsNetlistGraph {
                                 ));
                             }
                         }
-                        return Some(("instance".to_string(), iid, String::new(), name.clone()));
+                        return Some(("instance".to_string(), iid, String::new(), name.to_owned()));
                     }
                 }
             }
-            for (iid, name) in self.inst_names.iter().enumerate() {
+            for iid in 0..n_insts {
+                let name = self.inst_name_str(iid);
                 if name.to_ascii_lowercase().ends_with(&low) {
-                    return Some(("instance".to_string(), iid, String::new(), name.clone()));
+                    return Some(("instance".to_string(), iid, String::new(), name.to_owned()));
                 }
             }
-            for (nid, name) in self.net_names.iter().enumerate() {
+            for nid in 0..n_nets {
+                let name = self.net_name_str(nid);
                 if name.to_ascii_lowercase().ends_with(&low) {
-                    return Some(("net".to_string(), nid, String::new(), name.clone()));
+                    return Some(("net".to_string(), nid, String::new(), name.to_owned()));
                 }
             }
             None
@@ -1705,7 +2436,7 @@ impl RsNetlistGraph {
         offset: usize,
         limit: usize,
     ) -> PyResult<(usize, usize, Vec<(String, &'static str, &'static str, String, usize, usize)>)> {
-        if inst_id >= self.inst_names.len() {
+        if inst_id >= self.inst_count() {
             return Err(PyValueError::new_err("inst_id out of range"));
         }
         let q_low = query.trim().to_ascii_lowercase();
@@ -1717,20 +2448,26 @@ impl RsNetlistGraph {
         };
         let lim = limit.clamp(1, 200);
         let res = py.allow_threads(|| {
-            let s = self.inst_pin_offsets[inst_id] as usize;
-            let e = self.inst_pin_offsets[inst_id + 1] as usize;
+            let ipo = self.inst_pin_offsets();
+            let ipn = self.inst_pin_name_ids();
+            let ipdr = self.inst_pin_dir_roles();
+            let ipnet = self.inst_pin_net_ids();
+            let ndo = self.net_drv_offsets();
+            let nlo = self.net_ld_offsets();
+            let s = ipo[inst_id] as usize;
+            let e = ipo[inst_id + 1] as usize;
             let total_pins = e - s;
             let mut matched: Vec<usize> = Vec::with_capacity(if q_low.is_empty() { total_pins } else { total_pins.min(256) });
             for k in s..e {
-                let dr = self.inst_pin_dir_roles[k];
+                let dr = ipdr[k];
                 let pdir_code = (dr >> 4) & 0xF;
                 if want_dir_code != 0 && pdir_code != want_dir_code {
                     continue;
                 }
                 if !q_low.is_empty() {
-                    let pnm = &self.pin_names[self.inst_pin_name_ids[k] as usize];
+                    let pnm = &self.pin_names[ipn[k] as usize];
                     if !pnm.to_ascii_lowercase().contains(&q_low) {
-                        let nnm = &self.net_names[self.inst_pin_net_ids[k] as usize];
+                        let nnm = self.net_name_str(ipnet[k] as usize);
                         if !nnm.to_ascii_lowercase().contains(&q_low) {
                             continue;
                         }
@@ -1739,23 +2476,22 @@ impl RsNetlistGraph {
                 matched.push(k);
             }
             matched.sort_unstable_by(|&a, &b| {
-                self.pin_names[self.inst_pin_name_ids[a] as usize]
-                    .cmp(&self.pin_names[self.inst_pin_name_ids[b] as usize])
+                self.pin_names[ipn[a] as usize].cmp(&self.pin_names[ipn[b] as usize])
             });
             let filtered_count = matched.len();
             let page_end = (offset.saturating_add(lim)).min(filtered_count);
             let mut out = Vec::with_capacity(page_end.saturating_sub(offset));
             if offset < page_end {
                 for &k in &matched[offset..page_end] {
-                    let dr = self.inst_pin_dir_roles[k];
-                    let nid = self.inst_pin_net_ids[k] as usize;
-                    let drv_cnt = (self.net_drv_offsets[nid + 1] - self.net_drv_offsets[nid]) as usize;
-                    let fo_cnt = (self.net_ld_offsets[nid + 1] - self.net_ld_offsets[nid]) as usize;
+                    let dr = ipdr[k];
+                    let nid = ipnet[k] as usize;
+                    let drv_cnt = (ndo[nid + 1] - ndo[nid]) as usize;
+                    let fo_cnt = (nlo[nid + 1] - nlo[nid]) as usize;
                     out.push((
-                        self.pin_names[self.inst_pin_name_ids[k] as usize].clone(),
+                        self.pin_names[ipn[k] as usize].clone(),
                         code_to_pin_dir((dr >> 4) & 0xF),
                         code_to_pin_role(dr & 0xF),
-                        self.net_names[nid].clone(),
+                        self.net_name_str(nid).to_owned(),
                         drv_cnt,
                         fo_cnt,
                     ));
@@ -1766,7 +2502,7 @@ impl RsNetlistGraph {
         Ok(res)
     }
 
-    /// Atomically serialize this pre-built CSR graph to local disk (`NGSC0001`) for instant cross-worker cold starts.
+    /// Atomically serialize this pre-built CSR graph to local disk (`NGSC0002`, 8-byte aligned for zero-copy `mmap`).
     fn save_snapshot_rs(&self, py: Python<'_>, path: &str) -> PyResult<u64> {
         let path_owned = path.to_string();
         let written = py
@@ -1783,53 +2519,57 @@ impl RsNetlistGraph {
                 let tmp_path = format!("{path_owned}.tmp.{pid}.{tid}");
                 let write_res = (|| -> Result<u64, String> {
                     let file = File::create(&tmp_path).map_err(|e| format!("NGSC create error: {e}"))?;
-                    let mut w = BufWriter::with_capacity(1024 * 1024, file);
-                    w.write_all(NGSC_MAGIC).map_err(|e| format!("NGSC write error: {e}"))?;
-                    w.write_all(&[if self.has_coords { 1u8 } else { 0u8 }])
-                        .map_err(|e| format!("NGSC write error: {e}"))?;
-                    write_u64_le(&mut w, self.sorted_net_prefix_len as u64)?;
-                    write_str_vec(&mut w, &self.masters)?;
-                    write_str_vec(&mut w, &self.pin_names)?;
-                    write_str_vec(&mut w, &self.hierarchies)?;
-                    write_str_vec(&mut w, &self.inst_names)?;
-                    write_str_vec(&mut w, &self.net_names)?;
-                    write_str_vec(&mut w, &self.port_names)?;
-                    write_u8_vec(&mut w, &self.port_dirs)?;
-                    write_u32_vec(&mut w, &self.port_nets)?;
-                    write_f32_vec(&mut w, &self.port_x_um)?;
-                    write_f32_vec(&mut w, &self.port_y_um)?;
-                    write_u32_vec(&mut w, &self.inst_master_ids)?;
-                    write_u8_vec(&mut w, &self.inst_logic_kinds)?;
-                    write_u32_vec(&mut w, &self.inst_hier_ids)?;
-                    write_f32_vec(&mut w, &self.inst_x_um)?;
-                    write_f32_vec(&mut w, &self.inst_y_um)?;
-                    write_u32_vec(&mut w, &self.inst_pin_offsets)?;
-                    write_u32_vec(&mut w, &self.inst_pin_name_ids)?;
-                    write_u8_vec(&mut w, &self.inst_pin_dir_roles)?;
-                    write_u32_vec(&mut w, &self.inst_pin_net_ids)?;
-                    write_i8_vec(&mut w, &self.net_const_vals)?;
-                    write_u8_vec(&mut w, &self.net_is_clock)?;
-                    write_u32_vec(&mut w, &self.net_drv_offsets)?;
-                    write_u32_vec(&mut w, &self.net_drv_node)?;
-                    write_u32_vec(&mut w, &self.net_drv_pin_id)?;
-                    write_u8_vec(&mut w, &self.net_drv_dir_role)?;
-                    write_u32_vec(&mut w, &self.net_ld_offsets)?;
-                    write_u32_vec(&mut w, &self.net_ld_node)?;
-                    write_u32_vec(&mut w, &self.net_ld_pin_id)?;
-                    write_u8_vec(&mut w, &self.net_ld_dir_role)?;
-                    write_u64_le(&mut w, self.pin_offsets_um.len() as u64)?;
+                    let mut w = CountingWriter::new(BufWriter::with_capacity(1024 * 1024, file));
+                    // 16-byte aligned header: magic(8) + endian_le(1) + has_coords(1) + reserved(6)
+                    w.write_all_checked(NGSC_MAGIC)?;
+                    let hdr_flags = [1u8, if self.has_coords { 1u8 } else { 0u8 }, 0, 0, 0, 0, 0, 0];
+                    w.write_all_checked(&hdr_flags)?;
+                    w.write_u64_le(self.sorted_net_prefix_len as u64)?;
+                    // Small metadata tables (loaded into small heap Vecs/Maps on open)
+                    write_str_vec_c(&mut w, &self.masters)?;
+                    write_str_vec_c(&mut w, &self.pin_names)?;
+                    write_str_vec_c(&mut w, &self.hierarchies)?;
+                    write_str_vec_c(&mut w, &self.port_names)?;
+                    write_u8_slice_c(&mut w, &self.port_dirs)?;
+                    write_u32_slice_c(&mut w, &self.port_nets)?;
+                    write_f32_slice_c(&mut w, &self.port_x_um)?;
+                    write_f32_slice_c(&mut w, &self.port_y_um)?;
+                    w.write_u64_le(self.pin_offsets_um.len() as u64)?;
                     let mut po_buf = [0u8; 16];
                     for (&(iid, pid_k), &(dx, dy)) in &self.pin_offsets_um {
                         po_buf[0..4].copy_from_slice(&iid.to_le_bytes());
                         po_buf[4..8].copy_from_slice(&pid_k.to_le_bytes());
                         po_buf[8..12].copy_from_slice(&dx.to_le_bytes());
                         po_buf[12..16].copy_from_slice(&dy.to_le_bytes());
-                        w.write_all(&po_buf).map_err(|e| format!("NGSC write error: {e}"))?;
+                        w.write_all_checked(&po_buf)?;
                     }
-                    w.write_all(NGSC_FOOTER).map_err(|e| format!("NGSC write error: {e}"))?;
-                    w.flush().map_err(|e| format!("NGSC flush error: {e}"))?;
-                    let sz = fs::metadata(&tmp_path).map(|m| m.len()).unwrap_or(0);
-                    Ok(sz)
+                    // Large aligned zero-copy mmap sections
+                    let (inst_offs, inst_data) = self.inst_names_raw_pool();
+                    let (net_offs, net_data) = self.net_names_raw_pool();
+                    write_aligned_str_pool_section(&mut w, inst_offs, inst_data)?;
+                    write_aligned_str_pool_section(&mut w, net_offs, net_data)?;
+                    write_aligned_u32_section(&mut w, self.inst_master_ids())?;
+                    write_aligned_u8_section(&mut w, self.inst_logic_kinds())?;
+                    write_aligned_u32_section(&mut w, self.inst_hier_ids())?;
+                    write_aligned_f32_section(&mut w, self.inst_x_um())?;
+                    write_aligned_f32_section(&mut w, self.inst_y_um())?;
+                    write_aligned_u32_section(&mut w, self.inst_pin_offsets())?;
+                    write_aligned_u32_section(&mut w, self.inst_pin_name_ids())?;
+                    write_aligned_u8_section(&mut w, self.inst_pin_dir_roles())?;
+                    write_aligned_u32_section(&mut w, self.inst_pin_net_ids())?;
+                    write_aligned_i8_section(&mut w, self.net_const_vals())?;
+                    write_aligned_u8_section(&mut w, self.net_is_clock())?;
+                    write_aligned_u32_section(&mut w, self.net_drv_offsets())?;
+                    write_aligned_u32_section(&mut w, self.net_drv_node())?;
+                    write_aligned_u32_section(&mut w, self.net_drv_pin_id())?;
+                    write_aligned_u8_section(&mut w, self.net_drv_dir_role())?;
+                    write_aligned_u32_section(&mut w, self.net_ld_offsets())?;
+                    write_aligned_u32_section(&mut w, self.net_ld_node())?;
+                    write_aligned_u32_section(&mut w, self.net_ld_pin_id())?;
+                    write_aligned_u8_section(&mut w, self.net_ld_dir_role())?;
+                    w.write_all_checked(NGSC_FOOTER)?;
+                    w.flush_checked()?;
+                    Ok(w.written as u64)
                 })();
                 match write_res {
                     Ok(sz) => {
@@ -1849,7 +2589,7 @@ impl RsNetlistGraph {
         Ok(written)
     }
 
-    /// Load a pre-built `NGSC0001` snapshot directly via `mmap` (zero DB/zlib/HashMap/sort overhead).
+    /// Open a pre-built `NGSC0002` snapshot directly as a zero-copy OS-shared `mmap` (zero heap copy of CSR/strings).
     #[staticmethod]
     fn load_snapshot_rs(py: Python<'_>, path: &str) -> PyResult<Self> {
         let path_owned = path.to_string();
@@ -1857,92 +2597,198 @@ impl RsNetlistGraph {
             .allow_threads(|| -> Result<RsNetlistGraph, String> {
                 let file = File::open(&path_owned).map_err(|e| format!("NGSC open error: {e}"))?;
                 let mmap = unsafe { Mmap::map(&file).map_err(|e| format!("NGSC mmap error: {e}"))? };
-                let data: &[u8] = &mmap;
-                if data.len() < 25 || &data[0..8] != NGSC_MAGIC {
-                    return Err("Invalid NGSC snapshot magic.".to_string());
-                }
-                if &data[data.len() - 8..] != NGSC_FOOTER {
-                    return Err("Truncated or corrupt NGSC snapshot footer.".to_string());
-                }
-                let payload = &data[..data.len() - 8];
-                let mut pos = 8usize;
-                let has_coords = payload[pos] != 0;
-                pos += 1;
-                let sorted_net_prefix_len = usize::try_from(read_u64_le(payload, &mut pos)?)
-                    .map_err(|_| "NGSC sorted_net_prefix_len overflow.".to_string())?;
-                let masters = read_str_vec(payload, &mut pos)?;
-                let pin_names = read_str_vec(payload, &mut pos)?;
-                let hierarchies = read_str_vec(payload, &mut pos)?;
-                let inst_names = read_str_vec(payload, &mut pos)?;
-                let net_names = read_str_vec(payload, &mut pos)?;
-                let port_names = read_str_vec(payload, &mut pos)?;
-                let port_dirs = read_u8_vec(payload, &mut pos)?;
-                let port_nets = read_u32_vec(payload, &mut pos)?;
-                let port_x_um = read_f32_vec(payload, &mut pos)?;
-                let port_y_um = read_f32_vec(payload, &mut pos)?;
-                let inst_master_ids = read_u32_vec(payload, &mut pos)?;
-                let inst_logic_kinds = read_u8_vec(payload, &mut pos)?;
-                let inst_hier_ids = read_u32_vec(payload, &mut pos)?;
-                let inst_x_um = read_f32_vec(payload, &mut pos)?;
-                let inst_y_um = read_f32_vec(payload, &mut pos)?;
-                let inst_pin_offsets = read_u32_vec(payload, &mut pos)?;
-                let inst_pin_name_ids = read_u32_vec(payload, &mut pos)?;
-                let inst_pin_dir_roles = read_u8_vec(payload, &mut pos)?;
-                let inst_pin_net_ids = read_u32_vec(payload, &mut pos)?;
-                let net_const_vals = read_i8_vec(payload, &mut pos)?;
-                let net_is_clock = read_u8_vec(payload, &mut pos)?;
-                let net_drv_offsets = read_u32_vec(payload, &mut pos)?;
-                let net_drv_node = read_u32_vec(payload, &mut pos)?;
-                let net_drv_pin_id = read_u32_vec(payload, &mut pos)?;
-                let net_drv_dir_role = read_u8_vec(payload, &mut pos)?;
-                let net_ld_offsets = read_u32_vec(payload, &mut pos)?;
-                let net_ld_node = read_u32_vec(payload, &mut pos)?;
-                let net_ld_pin_id = read_u32_vec(payload, &mut pos)?;
-                let net_ld_dir_role = read_u8_vec(payload, &mut pos)?;
+                let (
+                    has_coords,
+                    sorted_net_prefix_len,
+                    masters,
+                    pin_names,
+                    hierarchies,
+                    port_names,
+                    port_dirs,
+                    port_nets,
+                    port_x_um,
+                    port_y_um,
+                    pin_offsets_um,
+                    inst_names_sp,
+                    net_names_sp,
+                    inst_master_ids_sp,
+                    inst_logic_kinds_sp,
+                    inst_hier_ids_sp,
+                    inst_x_um_sp,
+                    inst_y_um_sp,
+                    inst_pin_offsets_sp,
+                    inst_pin_name_ids_sp,
+                    inst_pin_dir_roles_sp,
+                    inst_pin_net_ids_sp,
+                    net_const_vals_sp,
+                    net_is_clock_sp,
+                    net_drv_offsets_sp,
+                    net_drv_node_sp,
+                    net_drv_pin_id_sp,
+                    net_drv_dir_role_sp,
+                    net_ld_offsets_sp,
+                    net_ld_node_sp,
+                    net_ld_pin_id_sp,
+                    net_ld_dir_role_sp,
+                    extra_net_index,
+                    port_index,
+                    pin_name_to_id,
+                ) = {
+                    let data: &[u8] = &mmap;
+                    if data.len() < 32 || &data[0..8] != NGSC_MAGIC {
+                        return Err("Invalid or outdated NGSC snapshot magic.".to_string());
+                    }
+                    if &data[data.len() - 8..] != NGSC_FOOTER {
+                        return Err("Truncated or corrupt NGSC snapshot footer.".to_string());
+                    }
+                    let payload = &data[..data.len() - 8];
+                    if payload[8] != 1 {
+                        return Err("Unsupported NGSC endianness.".to_string());
+                    }
+                    let has_coords = payload[9] != 0;
+                    let mut pos = 16usize;
+                    let sorted_net_prefix_len = usize::try_from(read_u64_le(payload, &mut pos)?)
+                        .map_err(|_| "NGSC sorted_net_prefix_len overflow.".to_string())?;
+                    let masters = read_str_vec(payload, &mut pos)?;
+                    let pin_names = read_str_vec(payload, &mut pos)?;
+                    let hierarchies = read_str_vec(payload, &mut pos)?;
+                    let port_names = read_str_vec(payload, &mut pos)?;
+                    let port_dirs = read_u8_vec(payload, &mut pos)?;
+                    let port_nets = read_u32_vec(payload, &mut pos)?;
+                    let port_x_um = read_f32_vec(payload, &mut pos)?;
+                    let port_y_um = read_f32_vec(payload, &mut pos)?;
 
-                let po_cnt = usize::try_from(read_u64_le(payload, &mut pos)?)
-                    .map_err(|_| "NGSC pin_offsets count overflow.".to_string())?;
-                let po_bytes = po_cnt
-                    .checked_mul(16)
-                    .ok_or_else(|| "NGSC pin_offsets byte overflow.".to_string())?;
-                if po_bytes > payload.len().saturating_sub(pos) {
-                    return Err("Truncated NGSC pin_offsets.".to_string());
-                }
-                let mut pin_offsets_um: FxHashMap<(u32, u32), (f32, f32)> = FxHashMap::default();
-                pin_offsets_um.reserve(po_cnt);
-                for ch in payload[pos..pos + po_bytes].chunks_exact(16) {
-                    let iid = u32::from_le_bytes(ch[0..4].try_into().unwrap());
-                    let pid_k = u32::from_le_bytes(ch[4..8].try_into().unwrap());
-                    let dx = f32::from_le_bytes(ch[8..12].try_into().unwrap());
-                    let dy = f32::from_le_bytes(ch[12..16].try_into().unwrap());
-                    pin_offsets_um.insert((iid, pid_k), (dx, dy));
-                }
-                pos += po_bytes;
-                if pos != payload.len() || sorted_net_prefix_len > net_names.len() {
-                    return Err("Corrupt NGSC snapshot trailing bytes or bounds.".to_string());
-                }
+                    let po_cnt = usize::try_from(read_u64_le(payload, &mut pos)?)
+                        .map_err(|_| "NGSC pin_offsets count overflow.".to_string())?;
+                    let po_bytes = po_cnt
+                        .checked_mul(16)
+                        .ok_or_else(|| "NGSC pin_offsets byte overflow.".to_string())?;
+                    if po_bytes > payload.len().saturating_sub(pos) {
+                        return Err("Truncated NGSC pin_offsets.".to_string());
+                    }
+                    let mut pin_offsets_um: FxHashMap<(u32, u32), (f32, f32)> = FxHashMap::default();
+                    pin_offsets_um.reserve(po_cnt);
+                    for ch in payload[pos..pos + po_bytes].chunks_exact(16) {
+                        let iid = u32::from_le_bytes(ch[0..4].try_into().unwrap());
+                        let pid_k = u32::from_le_bytes(ch[4..8].try_into().unwrap());
+                        let dx = f32::from_le_bytes(ch[8..12].try_into().unwrap());
+                        let dy = f32::from_le_bytes(ch[12..16].try_into().unwrap());
+                        pin_offsets_um.insert((iid, pid_k), (dx, dy));
+                    }
+                    pos += po_bytes;
 
-                let mut extra_net_index: FxHashMap<String, usize> = FxHashMap::default();
-                for (i, nm) in net_names.iter().enumerate().skip(sorted_net_prefix_len) {
-                    extra_net_index.insert(nm.clone(), i);
-                }
-                let mut port_index: FxHashMap<String, u32> = FxHashMap::default();
-                port_index.reserve(port_names.len());
-                for (i, nm) in port_names.iter().enumerate() {
-                    port_index.insert(nm.clone(), i as u32);
-                }
-                let mut pin_name_to_id: FxHashMap<String, u32> = FxHashMap::default();
-                pin_name_to_id.reserve(pin_names.len());
-                for (i, nm) in pin_names.iter().enumerate() {
-                    pin_name_to_id.insert(nm.clone(), i as u32);
-                }
+                    // Validate aligned zero-copy spans without copying bytes into heap
+                    let inst_names_sp = read_aligned_str_pool(payload, &mut pos)?;
+                    let net_names_sp = read_aligned_str_pool(payload, &mut pos)?;
+                    let inst_master_ids_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let inst_logic_kinds_sp = read_aligned_span::<u8>(payload, &mut pos)?;
+                    let inst_hier_ids_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let inst_x_um_sp = read_aligned_span::<f32>(payload, &mut pos)?;
+                    let inst_y_um_sp = read_aligned_span::<f32>(payload, &mut pos)?;
+                    let inst_pin_offsets_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let inst_pin_name_ids_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let inst_pin_dir_roles_sp = read_aligned_span::<u8>(payload, &mut pos)?;
+                    let inst_pin_net_ids_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let net_const_vals_sp = read_aligned_span::<i8>(payload, &mut pos)?;
+                    let net_is_clock_sp = read_aligned_span::<u8>(payload, &mut pos)?;
+                    let net_drv_offsets_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let net_drv_node_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let net_drv_pin_id_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let net_drv_dir_role_sp = read_aligned_span::<u8>(payload, &mut pos)?;
+                    let net_ld_offsets_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let net_ld_node_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let net_ld_pin_id_sp = read_aligned_span::<u32>(payload, &mut pos)?;
+                    let net_ld_dir_role_sp = read_aligned_span::<u8>(payload, &mut pos)?;
+
+                    let n_insts = inst_names_sp.count;
+                    let n_nets = net_names_sp.count;
+                    if pos != payload.len()
+                        || sorted_net_prefix_len > n_nets
+                        || inst_master_ids_sp.count != n_insts
+                        || inst_logic_kinds_sp.count != n_insts
+                        || inst_hier_ids_sp.count != n_insts
+                        || inst_pin_offsets_sp.count != n_insts + 1
+                        || inst_pin_name_ids_sp.count != inst_pin_dir_roles_sp.count
+                        || inst_pin_name_ids_sp.count != inst_pin_net_ids_sp.count
+                        || net_const_vals_sp.count != n_nets
+                        || net_is_clock_sp.count != n_nets
+                        || net_drv_offsets_sp.count != n_nets + 1
+                        || net_drv_node_sp.count != net_drv_pin_id_sp.count
+                        || net_drv_node_sp.count != net_drv_dir_role_sp.count
+                        || net_ld_offsets_sp.count != n_nets + 1
+                        || net_ld_node_sp.count != net_ld_pin_id_sp.count
+                        || net_ld_node_sp.count != net_ld_dir_role_sp.count
+                    {
+                        return Err("Corrupt NGSC snapshot section lengths or trailing bytes.".to_string());
+                    }
+
+                    let mut extra_net_index: FxHashMap<String, usize> = FxHashMap::default();
+                    if sorted_net_prefix_len < n_nets {
+                        let net_offs = unsafe {
+                            std::slice::from_raw_parts(
+                                payload.as_ptr().add(net_names_sp.offsets_byte_off) as *const u64,
+                                net_names_sp.count + 1,
+                            )
+                        };
+                        let net_blob = &payload[net_names_sp.data_byte_off..net_names_sp.data_byte_off + net_names_sp.data_len];
+                        for i in sorted_net_prefix_len..n_nets {
+                            extra_net_index.insert(pool_str_at(net_offs, net_blob, i).to_owned(), i);
+                        }
+                    }
+                    let mut port_index: FxHashMap<String, u32> = FxHashMap::default();
+                    port_index.reserve(port_names.len());
+                    for (i, nm) in port_names.iter().enumerate() {
+                        port_index.insert(nm.clone(), i as u32);
+                    }
+                    let mut pin_name_to_id: FxHashMap<String, u32> = FxHashMap::default();
+                    pin_name_to_id.reserve(pin_names.len());
+                    for (i, nm) in pin_names.iter().enumerate() {
+                        pin_name_to_id.insert(nm.clone(), i as u32);
+                    }
+
+                    (
+                        has_coords,
+                        sorted_net_prefix_len,
+                        masters,
+                        pin_names,
+                        hierarchies,
+                        port_names,
+                        port_dirs,
+                        port_nets,
+                        port_x_um,
+                        port_y_um,
+                        pin_offsets_um,
+                        inst_names_sp,
+                        net_names_sp,
+                        inst_master_ids_sp,
+                        inst_logic_kinds_sp,
+                        inst_hier_ids_sp,
+                        inst_x_um_sp,
+                        inst_y_um_sp,
+                        inst_pin_offsets_sp,
+                        inst_pin_name_ids_sp,
+                        inst_pin_dir_roles_sp,
+                        inst_pin_net_ids_sp,
+                        net_const_vals_sp,
+                        net_is_clock_sp,
+                        net_drv_offsets_sp,
+                        net_drv_node_sp,
+                        net_drv_pin_id_sp,
+                        net_drv_dir_role_sp,
+                        net_ld_offsets_sp,
+                        net_ld_node_sp,
+                        net_ld_pin_id_sp,
+                        net_ld_dir_role_sp,
+                        extra_net_index,
+                        port_index,
+                        pin_name_to_id,
+                    )
+                };
 
                 Ok(RsNetlistGraph {
                     masters,
                     pin_names,
                     hierarchies,
-                    inst_names,
-                    net_names,
                     sorted_net_prefix_len,
                     extra_net_index,
                     port_names,
@@ -1950,26 +2796,31 @@ impl RsNetlistGraph {
                     port_nets,
                     port_x_um,
                     port_y_um,
-                    inst_master_ids,
-                    inst_logic_kinds,
-                    inst_hier_ids,
-                    inst_x_um,
-                    inst_y_um,
                     has_coords,
-                    inst_pin_offsets,
-                    inst_pin_name_ids,
-                    inst_pin_dir_roles,
-                    inst_pin_net_ids,
-                    net_const_vals,
-                    net_is_clock,
-                    net_drv_offsets,
-                    net_drv_node,
-                    net_drv_pin_id,
-                    net_drv_dir_role,
-                    net_ld_offsets,
-                    net_ld_node,
-                    net_ld_pin_id,
-                    net_ld_dir_role,
+                    backing: GraphBacking::Mmap(MmapGraphData {
+                        mmap,
+                        inst_names: inst_names_sp,
+                        net_names: net_names_sp,
+                        inst_master_ids: inst_master_ids_sp,
+                        inst_logic_kinds: inst_logic_kinds_sp,
+                        inst_hier_ids: inst_hier_ids_sp,
+                        inst_x_um: inst_x_um_sp,
+                        inst_y_um: inst_y_um_sp,
+                        inst_pin_offsets: inst_pin_offsets_sp,
+                        inst_pin_name_ids: inst_pin_name_ids_sp,
+                        inst_pin_dir_roles: inst_pin_dir_roles_sp,
+                        inst_pin_net_ids: inst_pin_net_ids_sp,
+                        net_const_vals: net_const_vals_sp,
+                        net_is_clock: net_is_clock_sp,
+                        net_drv_offsets: net_drv_offsets_sp,
+                        net_drv_node: net_drv_node_sp,
+                        net_drv_pin_id: net_drv_pin_id_sp,
+                        net_drv_dir_role: net_drv_dir_role_sp,
+                        net_ld_offsets: net_ld_offsets_sp,
+                        net_ld_node: net_ld_node_sp,
+                        net_ld_pin_id: net_ld_pin_id_sp,
+                        net_ld_dir_role: net_ld_dir_role_sp,
+                    }),
                     pin_offsets_um,
                     port_index,
                     pin_name_to_id,
@@ -2074,8 +2925,29 @@ impl RsNetlistGraph {
             y_um: f64,
         }
 
-        struct LineRec {
+        // Compact 24-byte value inside `line_records` (coords/kinds resolved only for final shown lines or bundles!)
+        struct LineVal {
+            hops: u32,
+            net_id: u32,
+            weight: u32,
+            distance_um: f64,
+        }
+
+        // Compact 40-byte record during top-K bucketing/sorting (down from 112 bytes)
+        struct CompactLine {
             dir_u8: u8, // 0 = fanin, 1 = fanout
+            src_tagged: u32,
+            dst_tagged: u32,
+            src_pin_id: u32,
+            dst_pin_id: u32,
+            hops: u32,
+            net_id: u32,
+            weight: u32,
+            distance_um: f64,
+        }
+
+        struct ShownLineOut {
+            dir_u8: u8,
             src_tagged: u32,
             dst_tagged: u32,
             src_pin_id: u32,
@@ -2115,7 +2987,7 @@ impl RsNetlistGraph {
             eff_max_fanout: usize,
             resolved_targets: Vec<ResolvedTargetOut>,
             missing_targets: Vec<String>,
-            shown_lines: Vec<LineRec>,
+            shown_lines: Vec<ShownLineOut>,
             bundles: Vec<BundleOut>,
             total_fanin: usize,
             total_fanout: usize,
@@ -2135,6 +3007,24 @@ impl RsNetlistGraph {
 
         let result = py.allow_threads(|| -> FlylineResult {
             let t0 = Instant::now();
+
+            let n_insts = self.inst_count();
+            let n_nets = self.net_count();
+            let inst_x_arr = self.inst_x_um();
+            let inst_y_arr = self.inst_y_um();
+            let inst_lks = self.inst_logic_kinds();
+            let inst_pin_offs = self.inst_pin_offsets();
+            let inst_pin_nids = self.inst_pin_name_ids();
+            let inst_pin_drs = self.inst_pin_dir_roles();
+            let inst_pin_nets = self.inst_pin_net_ids();
+            let net_is_clk = self.net_is_clock();
+            let net_drv_offs = self.net_drv_offsets();
+            let net_drv_nodes = self.net_drv_node();
+            let net_drv_pids = self.net_drv_pin_id();
+            let net_ld_offs = self.net_ld_offsets();
+            let net_ld_nodes = self.net_ld_node();
+            let net_ld_pids = self.net_ld_pin_id();
+            let net_ld_drs = self.net_ld_dir_role();
 
             let is_direct_1hop = mode_owned == "direct_1hop";
             let is_multi_hop = mode_owned == "multi_hop";
@@ -2167,10 +3057,8 @@ impl RsNetlistGraph {
                 _ => 0x1F,
             };
 
-            let has_graph_coords =
-                self.has_coords && self.inst_x_um.len() == self.inst_names.len();
-            let has_port_coords =
-                self.has_coords && self.port_x_um.len() == self.port_names.len();
+            let has_graph_coords = self.has_coords && inst_x_arr.len() == n_insts;
+            let has_port_coords = self.has_coords && self.port_x_um.len() == self.port_names.len();
 
             // Resolve optional scene & extra coordinate fallbacks into integer-keyed maps
             let mut scene_inst_ids: FxHashSet<u32> = FxHashSet::default();
@@ -2181,7 +3069,7 @@ impl RsNetlistGraph {
                 if !has_graph_coords || !has_port_coords {
                     for (nm, &xy) in extra {
                         if !has_graph_coords {
-                            if let Ok(iid) = self.inst_names.binary_search_by(|s| s.as_str().cmp(nm.as_str())) {
+                            if let Some(iid) = self.find_inst_id_inner(nm.as_str()) {
                                 fallback_inst_xy.insert(iid as u32, xy);
                             }
                         }
@@ -2196,7 +3084,7 @@ impl RsNetlistGraph {
             if let Some(ref sinst) = scene_inst_xy {
                 scene_inst_ids.reserve(sinst.len());
                 for (nm, &xy) in sinst {
-                    if let Ok(iid) = self.inst_names.binary_search_by(|s| s.as_str().cmp(nm.as_str())) {
+                    if let Some(iid) = self.find_inst_id_inner(nm.as_str()) {
                         let id32 = iid as u32;
                         scene_inst_ids.insert(id32);
                         if !has_graph_coords {
@@ -2224,9 +3112,20 @@ impl RsNetlistGraph {
                         fallback_port_xy.get(&(nid as u32)).copied()
                     }
                 } else if has_graph_coords {
-                    Some((self.inst_x_um[nid] as f64, self.inst_y_um[nid] as f64))
+                    Some((inst_x_arr[nid] as f64, inst_y_arr[nid] as f64))
                 } else {
                     fallback_inst_xy.get(&(nid as u32)).copied()
+                }
+            };
+
+            let get_pin_offset = |tagged: u32, pin_id: u32| -> (f64, f64) {
+                if (tagged & PORT_TAG_BIT) != 0 || pin_id == PIN_NONE || self.pin_offsets_um.is_empty() {
+                    (0.0, 0.0)
+                } else {
+                    self.pin_offsets_um
+                        .get(&(tagged & NODE_ID_MASK, pin_id))
+                        .map(|&(x, y)| (x as f64, y as f64))
+                        .unwrap_or((0.0, 0.0))
                 }
             };
 
@@ -2235,7 +3134,7 @@ impl RsNetlistGraph {
                     return KIND_PORT;
                 }
                 let nid = (tagged & NODE_ID_MASK) as usize;
-                match self.inst_logic_kinds[nid] {
+                match inst_lks[nid] {
                     15 => KIND_MACRO,
                     1 => KIND_FF,
                     2 => KIND_LAT,
@@ -2249,7 +3148,7 @@ impl RsNetlistGraph {
                     return true;
                 }
                 let nid = (tagged & NODE_ID_MASK) as usize;
-                let lk = self.inst_logic_kinds[nid];
+                let lk = inst_lks[nid];
                 lk == 1 || lk == 2 || lk == 15 || scene_inst_ids.contains(&(nid as u32))
             };
 
@@ -2269,7 +3168,7 @@ impl RsNetlistGraph {
                 if (tagged & PORT_TAG_BIT) != 0 {
                     self.port_names[nid].as_str()
                 } else {
-                    self.inst_names[nid].as_str()
+                    self.inst_name_str(nid)
                 }
             };
 
@@ -2287,7 +3186,7 @@ impl RsNetlistGraph {
                 let stripped = s.trim_start_matches('/');
                 let mut found: Option<u32> = None;
                 for cand in [s, stripped] {
-                    if let Ok(iid) = self.inst_names.binary_search_by(|n| n.as_str().cmp(cand)) {
+                    if let Some(iid) = self.find_inst_id_inner(cand) {
                         found = Some(iid as u32);
                         break;
                     }
@@ -2324,7 +3223,6 @@ impl RsNetlistGraph {
             let mut skipped_high_fanout_nets: FxHashSet<u32> = FxHashSet::default();
             let mut skipped_clock_nets: FxHashSet<u32> = FxHashSet::default();
 
-            let n_nets = self.net_names.len();
             let check_net_allowed = |net_id: u32,
                                      net_status_cache: &mut FxHashMap<u32, u8>,
                                      skipped_clock_nets: &mut FxHashSet<u32>,
@@ -2347,17 +3245,17 @@ impl RsNetlistGraph {
                         _ => return false,
                     }
                 }
-                if self.net_names[nid].starts_with("__CONST_") {
+                if self.net_name_str(nid).starts_with("__CONST_") {
                     net_status_cache.insert(net_id, 0);
                     return false;
                 }
                 if !include_clock {
-                    let mut is_clk = self.net_is_clock[nid] != 0;
+                    let mut is_clk = net_is_clk[nid] != 0;
                     if !is_clk {
-                        let ls = self.net_ld_offsets[nid] as usize;
-                        let le = self.net_ld_offsets[nid + 1] as usize;
-                        for k in ls..le {
-                            if (self.net_ld_dir_role[k] & 0xF) == 3 {
+                        let ls = net_ld_offs[nid] as usize;
+                        let le = net_ld_offs[nid + 1] as usize;
+                        for &dr in &net_ld_drs[ls..le] {
+                            if (dr & 0xF) == 3 {
                                 is_clk = true;
                                 break;
                             }
@@ -2369,7 +3267,7 @@ impl RsNetlistGraph {
                         return false;
                     }
                 }
-                let load_cnt = (self.net_ld_offsets[nid + 1] - self.net_ld_offsets[nid]) as usize;
+                let load_cnt = (net_ld_offs[nid + 1] - net_ld_offs[nid]) as usize;
                 if load_cnt > eff_max_fanout {
                     net_status_cache.insert(net_id, 2);
                     skipped_high_fanout_nets.insert(net_id);
@@ -2379,7 +3277,7 @@ impl RsNetlistGraph {
                 true
             };
 
-            let mut line_records: FxHashMap<(u8, u32, u32, u32, u32), LineRec> = FxHashMap::default();
+            let mut line_records: FxHashMap<(u8, u32, u32, u32, u32), LineVal> = FxHashMap::default();
 
             let mut record_line = |dir_u8: u8,
                                    src_tagged: u32,
@@ -2394,28 +3292,14 @@ impl RsNetlistGraph {
                 let Some((dx0, dy0)) = get_coord(dst_tagged) else {
                     return;
                 };
-                let (sdx, sdy) = if (src_tagged & PORT_TAG_BIT) != 0 || src_pin_id == PIN_NONE || self.pin_offsets_um.is_empty() {
-                    (0.0, 0.0)
-                } else {
-                    self.pin_offsets_um
-                        .get(&(src_tagged & NODE_ID_MASK, src_pin_id))
-                        .map(|&(x, y)| (x as f64, y as f64))
-                        .unwrap_or((0.0, 0.0))
-                };
-                let (ddx, ddy) = if (dst_tagged & PORT_TAG_BIT) != 0 || dst_pin_id == PIN_NONE || self.pin_offsets_um.is_empty() {
-                    (0.0, 0.0)
-                } else {
-                    self.pin_offsets_um
-                        .get(&(dst_tagged & NODE_ID_MASK, dst_pin_id))
-                        .map(|&(x, y)| (x as f64, y as f64))
-                        .unwrap_or((0.0, 0.0))
-                };
+                let sp = if (src_tagged & PORT_TAG_BIT) != 0 { PIN_NONE } else { src_pin_id };
+                let dp = if (dst_tagged & PORT_TAG_BIT) != 0 { PIN_NONE } else { dst_pin_id };
+                let (sdx, sdy) = get_pin_offset(src_tagged, sp);
+                let (ddx, ddy) = get_pin_offset(dst_tagged, dp);
                 let dist = ((dx0 + ddx) - (sx0 + sdx)).abs() + ((dy0 + ddy) - (sy0 + sdy)).abs();
                 if dist < min_distance_um {
                     return;
                 }
-                let sp = if (src_tagged & PORT_TAG_BIT) != 0 { PIN_NONE } else { src_pin_id };
-                let dp = if (dst_tagged & PORT_TAG_BIT) != 0 { PIN_NONE } else { dst_pin_id };
                 let key = (dir_u8, src_tagged, dst_tagged, sp, dp);
                 if let Some(prev) = line_records.get_mut(&key) {
                     prev.weight += 1;
@@ -2427,26 +3311,11 @@ impl RsNetlistGraph {
                 }
                 line_records.insert(
                     key,
-                    LineRec {
-                        dir_u8,
-                        src_tagged,
-                        dst_tagged,
-                        src_pin_id: sp,
-                        dst_pin_id: dp,
-                        src_kind: get_fly_kind(src_tagged),
-                        dst_kind: get_fly_kind(dst_tagged),
-                        src_x: round_n(sx0, 1000.0),
-                        src_y: round_n(sy0, 1000.0),
-                        src_dx: round_n(sdx, 1000.0),
-                        src_dy: round_n(sdy, 1000.0),
-                        dst_x: round_n(dx0, 1000.0),
-                        dst_y: round_n(dy0, 1000.0),
-                        dst_dx: round_n(ddx, 1000.0),
-                        dst_dy: round_n(ddy, 1000.0),
+                    LineVal {
                         hops,
                         net_id,
-                        distance_um: round_n(dist, 100.0),
                         weight: 1,
+                        distance_um: round_n(dist, 100.0),
                     },
                 );
             };
@@ -2471,12 +3340,12 @@ impl RsNetlistGraph {
                         }
                     } else {
                         let iid = (t_tagged & NODE_ID_MASK) as usize;
-                        let ps = self.inst_pin_offsets[iid] as usize;
-                        let pe = self.inst_pin_offsets[iid + 1] as usize;
+                        let ps = inst_pin_offs[iid] as usize;
+                        let pe = inst_pin_offs[iid + 1] as usize;
                         for k in ps..pe {
-                            let d = (self.inst_pin_dir_roles[k] >> 4) & 0xF;
+                            let d = (inst_pin_drs[k] >> 4) & 0xF;
                             if d == PIN_DIR_OUTPUT || d == PIN_DIR_INOUT {
-                                pin_nets_buf.push((self.inst_pin_net_ids[k], self.inst_pin_name_ids[k]));
+                                pin_nets_buf.push((inst_pin_nets[k], inst_pin_nids[k]));
                             }
                         }
                     }
@@ -2485,20 +3354,20 @@ impl RsNetlistGraph {
                         if !check_net_allowed(net_id, &mut net_status_cache, &mut skipped_clock_nets, &mut skipped_high_fanout_nets) {
                             continue;
                         }
-                        let ls = self.net_ld_offsets[net_id as usize] as usize;
-                        let le = self.net_ld_offsets[net_id as usize + 1] as usize;
+                        let ls = net_ld_offs[net_id as usize] as usize;
+                        let le = net_ld_offs[net_id as usize + 1] as usize;
                         for k in ls..le {
-                            let n_tagged = self.net_ld_node[k];
+                            let n_tagged = net_ld_nodes[k];
                             if n_tagged == t_tagged {
                                 continue;
                             }
-                            if !include_clock && (self.net_ld_dir_role[k] & 0xF) == 3 {
+                            if !include_clock && (net_ld_drs[k] & 0xF) == 3 {
                                 continue;
                             }
                             let n_pin_id = if (n_tagged & PORT_TAG_BIT) != 0 {
                                 PIN_NONE
                             } else {
-                                self.net_ld_pin_id[k]
+                                net_ld_pids[k]
                             };
                             let is_stop = is_direct_1hop || is_boundary(n_tagged);
                             if (is_stop || is_multi_hop) && endpoint_allowed(n_tagged) {
@@ -2527,12 +3396,12 @@ impl RsNetlistGraph {
                             }
                         } else {
                             let iid = (cur & NODE_ID_MASK) as usize;
-                            let ps = self.inst_pin_offsets[iid] as usize;
-                            let pe = self.inst_pin_offsets[iid + 1] as usize;
+                            let ps = inst_pin_offs[iid] as usize;
+                            let pe = inst_pin_offs[iid + 1] as usize;
                             for k in ps..pe {
-                                let d = (self.inst_pin_dir_roles[k] >> 4) & 0xF;
+                                let d = (inst_pin_drs[k] >> 4) & 0xF;
                                 if d == PIN_DIR_OUTPUT || d == PIN_DIR_INOUT {
-                                    pin_nets_buf.push((self.inst_pin_net_ids[k], PIN_NONE));
+                                    pin_nets_buf.push((inst_pin_nets[k], PIN_NONE));
                                 }
                             }
                         }
@@ -2541,20 +3410,20 @@ impl RsNetlistGraph {
                             if !check_net_allowed(net_id, &mut net_status_cache, &mut skipped_clock_nets, &mut skipped_high_fanout_nets) {
                                 continue;
                             }
-                            let ls = self.net_ld_offsets[net_id as usize] as usize;
-                            let le = self.net_ld_offsets[net_id as usize + 1] as usize;
+                            let ls = net_ld_offs[net_id as usize] as usize;
+                            let le = net_ld_offs[net_id as usize + 1] as usize;
                             for k in ls..le {
-                                let n_tagged = self.net_ld_node[k];
+                                let n_tagged = net_ld_nodes[k];
                                 if n_tagged == t_tagged || n_tagged == cur {
                                     continue;
                                 }
-                                if !include_clock && (self.net_ld_dir_role[k] & 0xF) == 3 {
+                                if !include_clock && (net_ld_drs[k] & 0xF) == 3 {
                                     continue;
                                 }
                                 let n_pin_id = if (n_tagged & PORT_TAG_BIT) != 0 {
                                     PIN_NONE
                                 } else {
-                                    self.net_ld_pin_id[k]
+                                    net_ld_pids[k]
                                 };
                                 let is_ep = is_boundary(n_tagged);
                                 if (is_ep || is_multi_hop) && endpoint_allowed(n_tagged) {
@@ -2594,17 +3463,17 @@ impl RsNetlistGraph {
                         }
                     } else {
                         let iid = (t_tagged & NODE_ID_MASK) as usize;
-                        let ps = self.inst_pin_offsets[iid] as usize;
-                        let pe = self.inst_pin_offsets[iid + 1] as usize;
+                        let ps = inst_pin_offs[iid] as usize;
+                        let pe = inst_pin_offs[iid + 1] as usize;
                         for k in ps..pe {
-                            let dr = self.inst_pin_dir_roles[k];
+                            let dr = inst_pin_drs[k];
                             let d = (dr >> 4) & 0xF;
                             if d == PIN_DIR_INPUT || d == PIN_DIR_INOUT {
                                 if !include_clock && (dr & 0xF) == 3 {
-                                    skipped_clock_nets.insert(self.inst_pin_net_ids[k]);
+                                    skipped_clock_nets.insert(inst_pin_nets[k]);
                                     continue;
                                 }
-                                pin_nets_buf.push((self.inst_pin_net_ids[k], self.inst_pin_name_ids[k]));
+                                pin_nets_buf.push((inst_pin_nets[k], inst_pin_nids[k]));
                             }
                         }
                     }
@@ -2613,17 +3482,17 @@ impl RsNetlistGraph {
                         if !check_net_allowed(net_id, &mut net_status_cache, &mut skipped_clock_nets, &mut skipped_high_fanout_nets) {
                             continue;
                         }
-                        let ds = self.net_drv_offsets[net_id as usize] as usize;
-                        let de = self.net_drv_offsets[net_id as usize + 1] as usize;
+                        let ds = net_drv_offs[net_id as usize] as usize;
+                        let de = net_drv_offs[net_id as usize + 1] as usize;
                         for k in ds..de {
-                            let p_tagged = self.net_drv_node[k];
+                            let p_tagged = net_drv_nodes[k];
                             if p_tagged == t_tagged {
                                 continue;
                             }
                             let p_pin_id = if (p_tagged & PORT_TAG_BIT) != 0 {
                                 PIN_NONE
                             } else {
-                                self.net_drv_pin_id[k]
+                                net_drv_pids[k]
                             };
                             let is_stop = is_direct_1hop || is_boundary(p_tagged);
                             if (is_stop || is_multi_hop) && endpoint_allowed(p_tagged) {
@@ -2652,17 +3521,17 @@ impl RsNetlistGraph {
                             }
                         } else {
                             let iid = (cur & NODE_ID_MASK) as usize;
-                            let ps = self.inst_pin_offsets[iid] as usize;
-                            let pe = self.inst_pin_offsets[iid + 1] as usize;
+                            let ps = inst_pin_offs[iid] as usize;
+                            let pe = inst_pin_offs[iid + 1] as usize;
                             for k in ps..pe {
-                                let dr = self.inst_pin_dir_roles[k];
+                                let dr = inst_pin_drs[k];
                                 let d = (dr >> 4) & 0xF;
                                 if d == PIN_DIR_INPUT || d == PIN_DIR_INOUT {
                                     if !include_clock && (dr & 0xF) == 3 {
-                                        skipped_clock_nets.insert(self.inst_pin_net_ids[k]);
+                                        skipped_clock_nets.insert(inst_pin_nets[k]);
                                         continue;
                                     }
-                                    pin_nets_buf.push((self.inst_pin_net_ids[k], PIN_NONE));
+                                    pin_nets_buf.push((inst_pin_nets[k], PIN_NONE));
                                 }
                             }
                         }
@@ -2671,17 +3540,17 @@ impl RsNetlistGraph {
                             if !check_net_allowed(net_id, &mut net_status_cache, &mut skipped_clock_nets, &mut skipped_high_fanout_nets) {
                                 continue;
                             }
-                            let ds = self.net_drv_offsets[net_id as usize] as usize;
-                            let de = self.net_drv_offsets[net_id as usize + 1] as usize;
+                            let ds = net_drv_offs[net_id as usize] as usize;
+                            let de = net_drv_offs[net_id as usize + 1] as usize;
                             for k in ds..de {
-                                let p_tagged = self.net_drv_node[k];
+                                let p_tagged = net_drv_nodes[k];
                                 if p_tagged == t_tagged || p_tagged == cur {
                                     continue;
                                 }
                                 let p_pin_id = if (p_tagged & PORT_TAG_BIT) != 0 {
                                     PIN_NONE
                                 } else {
-                                    self.net_drv_pin_id[k]
+                                    net_drv_pids[k]
                                 };
                                 let is_ep = is_boundary(p_tagged);
                                 if (is_ep || is_multi_hop) && endpoint_allowed(p_tagged) {
@@ -2707,10 +3576,13 @@ impl RsNetlistGraph {
                     }
                 }
             }
+            drop(q);
+            drop(visited);
+            drop(pin_nets_buf);
+            drop(net_status_cache);
 
-            // 3. Stats aggregation over ALL lines
-            let mut all_lines: Vec<LineRec> = line_records.into_values().collect();
-            let total_lines = all_lines.len();
+            // 3. Stats aggregation over ALL lines directly from compact `line_records`
+            let total_lines = line_records.len();
             let mut total_fanin = 0usize;
             let mut total_fanout = 0usize;
             let mut uniq_in: FxHashSet<u32> = FxHashSet::default();
@@ -2718,18 +3590,18 @@ impl RsNetlistGraph {
             let mut max_dist = 0.0f64;
             let mut sum_dist = 0.0f64;
 
-            for ln in &all_lines {
-                if ln.dir_u8 == 0 {
+            for (&(dir_u8, src_tagged, dst_tagged, _, _), val) in &line_records {
+                if dir_u8 == 0 {
                     total_fanin += 1;
-                    uniq_in.insert(ln.src_tagged);
+                    uniq_in.insert(src_tagged);
                 } else {
                     total_fanout += 1;
-                    uniq_out.insert(ln.dst_tagged);
+                    uniq_out.insert(dst_tagged);
                 }
-                if ln.distance_um > max_dist {
-                    max_dist = ln.distance_um;
+                if val.distance_um > max_dist {
+                    max_dist = val.distance_um;
                 }
-                sum_dist += ln.distance_um;
+                sum_dist += val.distance_um;
             }
             let avg_dist = if total_lines > 0 {
                 round_n(sum_dist / (total_lines as f64), 100.0)
@@ -2744,7 +3616,7 @@ impl RsNetlistGraph {
                     self.pin_names[pid as usize].as_str()
                 }
             };
-            let cmp_lines = |a: &LineRec, b: &LineRec| {
+            let cmp_lines = |a: &CompactLine, b: &CompactLine| {
                 b.distance_um
                     .total_cmp(&a.distance_um)
                     .then_with(|| a.hops.cmp(&b.hops))
@@ -2755,145 +3627,18 @@ impl RsNetlistGraph {
                     .then_with(|| pin_name(a.dst_pin_id).cmp(pin_name(b.dst_pin_id)))
             };
 
-            // 4. Optional module bundling (must see all lines; sort first for deterministic sample_nets)
+            let truncated = total_lines > eff_max_lines;
             let mut bundles: Vec<BundleOut> = Vec::new();
-            if bundle_by_module && !all_lines.is_empty() {
-                all_lines.sort_unstable_by(cmp_lines);
-                struct BAcc {
-                    dir_u8: u8,
-                    target_tagged: u32,
-                    group_name: String,
-                    tx_sum: f64,
-                    ty_sum: f64,
-                    ex_sum: f64,
-                    ey_sum: f64,
-                    dist_sum: f64,
-                    max_dist: f64,
-                    count: u32,
-                    sample_nets: Vec<u32>,
-                }
-                let mut grp: FxHashMap<(u8, u32, String), BAcc> = FxHashMap::default();
-                for ln in &all_lines {
-                    let is_in = ln.dir_u8 == 0;
-                    let target_tagged = if is_in { ln.dst_tagged } else { ln.src_tagged };
-                    let ep_tagged = if is_in { ln.src_tagged } else { ln.dst_tagged };
-                    let ep_kind = if is_in { ln.src_kind } else { ln.dst_kind };
-                    let mod_key = module_group_key(node_name(ep_tagged), ep_kind);
-                    let tx = if is_in { ln.dst_x + ln.dst_dx } else { ln.src_x + ln.src_dx };
-                    let ty = if is_in { ln.dst_y + ln.dst_dy } else { ln.src_y + ln.src_dy };
-                    let ex = if is_in { ln.src_x + ln.src_dx } else { ln.dst_x + ln.dst_dx };
-                    let ey = if is_in { ln.src_y + ln.src_dy } else { ln.dst_y + ln.dst_dy };
-                    let bkey = (ln.dir_u8, target_tagged, mod_key.clone());
-                    if let Some(rec) = grp.get_mut(&bkey) {
-                        rec.tx_sum += tx;
-                        rec.ty_sum += ty;
-                        rec.ex_sum += ex;
-                        rec.ey_sum += ey;
-                        rec.dist_sum += ln.distance_um;
-                        if ln.distance_um > rec.max_dist {
-                            rec.max_dist = ln.distance_um;
-                        }
-                        rec.count += 1;
-                        if rec.sample_nets.len() < 4 && !rec.sample_nets.contains(&ln.net_id) {
-                            rec.sample_nets.push(ln.net_id);
-                        }
-                    } else {
-                        grp.insert(
-                            bkey,
-                            BAcc {
-                                dir_u8: ln.dir_u8,
-                                target_tagged,
-                                group_name: mod_key,
-                                tx_sum: tx,
-                                ty_sum: ty,
-                                ex_sum: ex,
-                                ey_sum: ey,
-                                dist_sum: ln.distance_um,
-                                max_dist: ln.distance_um,
-                                count: 1,
-                                sample_nets: vec![ln.net_id],
-                            },
-                        );
-                    }
-                }
-                bundles.reserve(grp.len());
-                for rec in grp.into_values() {
-                    let c = rec.count as f64;
-                    let is_in = rec.dir_u8 == 0;
-                    let tx = round_n(rec.tx_sum / c, 1000.0);
-                    let ty = round_n(rec.ty_sum / c, 1000.0);
-                    let ex = round_n(rec.ex_sum / c, 1000.0);
-                    let ey = round_n(rec.ey_sum / c, 1000.0);
-                    bundles.push(BundleOut {
-                        dir_u8: rec.dir_u8,
-                        target_name: node_name(rec.target_tagged).to_string(),
-                        group_name: rec.group_name,
-                        src_x_um: if is_in { ex } else { tx },
-                        src_y_um: if is_in { ey } else { ty },
-                        dst_x_um: if is_in { tx } else { ex },
-                        dst_y_um: if is_in { ty } else { ey },
-                        count: rec.count,
-                        avg_distance_um: round_n(rec.dist_sum / c, 100.0),
-                        max_distance_um: round_n(rec.max_dist, 100.0),
-                        sample_nets: rec
-                            .sample_nets
-                            .into_iter()
-                            .map(|nid| self.net_names[nid as usize].clone())
-                            .collect(),
-                    });
-                }
-                bundles.sort_unstable_by(|a, b| {
-                    b.count
-                        .cmp(&a.count)
-                        .then_with(|| b.avg_distance_um.total_cmp(&a.avg_distance_um))
-                        .then_with(|| a.group_name.cmp(&b.group_name))
-                        .then_with(|| a.target_name.cmp(&b.target_name))
-                        .then_with(|| a.dir_u8.cmp(&b.dir_u8))
-                });
+
+            struct TargetBucket {
+                owner_tagged: u32,
+                in_lines: Vec<CompactLine>,
+                out_lines: Vec<CompactLine>,
+                in_max_dist: f64,
+                out_max_dist: f64,
             }
 
-            // 5. Fair two-level water-filling top-K selection (per-target, then fanin/fanout)
-            let truncated = total_lines > eff_max_lines;
-            let shown_lines: Vec<LineRec> = if truncated {
-                struct TargetBucket {
-                    owner_tagged: u32,
-                    in_lines: Vec<LineRec>,
-                    out_lines: Vec<LineRec>,
-                    in_max_dist: f64,
-                    out_max_dist: f64,
-                }
-                let mut bucket_map: FxHashMap<u32, usize> = FxHashMap::default();
-                let mut buckets: Vec<TargetBucket> = Vec::new();
-                for ln in all_lines {
-                    let owner_tagged = if ln.dir_u8 == 0 { ln.dst_tagged } else { ln.src_tagged };
-                    let b_idx = if let Some(&idx) = bucket_map.get(&owner_tagged) {
-                        idx
-                    } else {
-                        let idx = buckets.len();
-                        bucket_map.insert(owner_tagged, idx);
-                        buckets.push(TargetBucket {
-                            owner_tagged,
-                            in_lines: Vec::new(),
-                            out_lines: Vec::new(),
-                            in_max_dist: -1.0,
-                            out_max_dist: -1.0,
-                        });
-                        idx
-                    };
-                    let b = &mut buckets[b_idx];
-                    if ln.dir_u8 == 0 {
-                        if ln.distance_um > b.in_max_dist {
-                            b.in_max_dist = ln.distance_um;
-                        }
-                        b.in_lines.push(ln);
-                    } else {
-                        if ln.distance_um > b.out_max_dist {
-                            b.out_max_dist = ln.distance_um;
-                        }
-                        b.out_lines.push(ln);
-                    }
-                }
-
+            let select_from_buckets = |mut buckets: Vec<TargetBucket>| -> Vec<CompactLine> {
                 let mut assigned = vec![0usize; buckets.len()];
                 let mut active: Vec<usize> = (0..buckets.len()).collect();
                 let mut remaining_budget = eff_max_lines;
@@ -2936,7 +3681,7 @@ impl RsNetlistGraph {
                     }
                 }
 
-                let take_top_k = |vec: &mut Vec<LineRec>, k: usize, out: &mut Vec<LineRec>| {
+                let take_top_k = |vec: &mut Vec<CompactLine>, k: usize, out: &mut Vec<CompactLine>| {
                     if k == 0 || vec.is_empty() {
                         return;
                     }
@@ -2947,32 +3692,32 @@ impl RsNetlistGraph {
                     out.append(vec);
                 };
 
-                let mut picked: Vec<LineRec> = Vec::with_capacity(eff_max_lines);
-                for (idx, mut b) in buckets.into_iter().enumerate() {
-                    let q = assigned[idx];
-                    if q == 0 {
+                let mut picked: Vec<CompactLine> = Vec::with_capacity(eff_max_lines);
+                for (idx, b) in buckets.iter_mut().enumerate() {
+                    let q_lim = assigned[idx];
+                    if q_lim == 0 {
                         continue;
                     }
                     let tlen = b.in_lines.len() + b.out_lines.len();
-                    if q >= tlen {
+                    if q_lim >= tlen {
                         picked.append(&mut b.in_lines);
                         picked.append(&mut b.out_lines);
                     } else if b.in_lines.is_empty() {
-                        take_top_k(&mut b.out_lines, q, &mut picked);
+                        take_top_k(&mut b.out_lines, q_lim, &mut picked);
                     } else if b.out_lines.is_empty() {
-                        take_top_k(&mut b.in_lines, q, &mut picked);
+                        take_top_k(&mut b.in_lines, q_lim, &mut picked);
                     } else {
-                        let half = q / 2;
+                        let half = q_lim / 2;
                         let (q_in, q_out) = if b.in_lines.len() <= half {
                             let qi = b.in_lines.len();
-                            (qi, q - qi)
+                            (qi, q_lim - qi)
                         } else if b.out_lines.len() <= half {
                             let qo = b.out_lines.len();
-                            (q - qo, qo)
+                            (q_lim - qo, qo)
                         } else {
-                            let rem = q - 2 * half;
+                            let rem = q_lim - 2 * half;
                             let qi = half + usize::from(rem == 1 && b.in_max_dist > b.out_max_dist);
-                            (qi, q - qi)
+                            (qi, q_lim - qi)
                         };
                         take_top_k(&mut b.in_lines, q_in, &mut picked);
                         take_top_k(&mut b.out_lines, q_out, &mut picked);
@@ -2980,12 +3725,239 @@ impl RsNetlistGraph {
                 }
                 picked.sort_unstable_by(cmp_lines);
                 picked
-            } else {
-                if !bundle_by_module {
-                    all_lines.sort_unstable_by(cmp_lines);
-                }
-                all_lines
             };
+
+            let shown_compact: Vec<CompactLine> = if !bundle_by_module && truncated {
+                // Drain `line_records` directly into per-target buckets without an intermediate `all_lines` Vec!
+                let mut bucket_map: FxHashMap<u32, usize> = FxHashMap::default();
+                let mut buckets: Vec<TargetBucket> = Vec::new();
+                for ((dir_u8, src_tagged, dst_tagged, src_pin_id, dst_pin_id), val) in line_records {
+                    let ln = CompactLine {
+                        dir_u8,
+                        src_tagged,
+                        dst_tagged,
+                        src_pin_id,
+                        dst_pin_id,
+                        hops: val.hops,
+                        net_id: val.net_id,
+                        weight: val.weight,
+                        distance_um: val.distance_um,
+                    };
+                    let owner_tagged = if dir_u8 == 0 { dst_tagged } else { src_tagged };
+                    let b_idx = if let Some(&idx) = bucket_map.get(&owner_tagged) {
+                        idx
+                    } else {
+                        let idx = buckets.len();
+                        bucket_map.insert(owner_tagged, idx);
+                        buckets.push(TargetBucket {
+                            owner_tagged,
+                            in_lines: Vec::new(),
+                            out_lines: Vec::new(),
+                            in_max_dist: -1.0,
+                            out_max_dist: -1.0,
+                        });
+                        idx
+                    };
+                    let b = &mut buckets[b_idx];
+                    if dir_u8 == 0 {
+                        if ln.distance_um > b.in_max_dist {
+                            b.in_max_dist = ln.distance_um;
+                        }
+                        b.in_lines.push(ln);
+                    } else {
+                        if ln.distance_um > b.out_max_dist {
+                            b.out_max_dist = ln.distance_um;
+                        }
+                        b.out_lines.push(ln);
+                    }
+                }
+                select_from_buckets(buckets)
+            } else {
+                let mut all_lines: Vec<CompactLine> = line_records
+                    .into_iter()
+                    .map(|((dir_u8, src_tagged, dst_tagged, src_pin_id, dst_pin_id), val)| CompactLine {
+                        dir_u8,
+                        src_tagged,
+                        dst_tagged,
+                        src_pin_id,
+                        dst_pin_id,
+                        hops: val.hops,
+                        net_id: val.net_id,
+                        weight: val.weight,
+                        distance_um: val.distance_um,
+                    })
+                    .collect();
+
+                if bundle_by_module && !all_lines.is_empty() {
+                    all_lines.sort_unstable_by(cmp_lines);
+                    struct BAcc {
+                        dir_u8: u8,
+                        target_tagged: u32,
+                        group_name: String,
+                        tx_sum: f64,
+                        ty_sum: f64,
+                        ex_sum: f64,
+                        ey_sum: f64,
+                        dist_sum: f64,
+                        max_dist: f64,
+                        count: u32,
+                        sample_nets: Vec<u32>,
+                    }
+                    let mut grp: FxHashMap<(u8, u32, String), BAcc> = FxHashMap::default();
+                    for ln in &all_lines {
+                        let is_in = ln.dir_u8 == 0;
+                        let target_tagged = if is_in { ln.dst_tagged } else { ln.src_tagged };
+                        let ep_tagged = if is_in { ln.src_tagged } else { ln.dst_tagged };
+                        let ep_kind = get_fly_kind(ep_tagged);
+                        let mod_key = module_group_key(node_name(ep_tagged), ep_kind);
+                        let (sx0, sy0) = get_coord(ln.src_tagged).unwrap_or((0.0, 0.0));
+                        let (dx0, dy0) = get_coord(ln.dst_tagged).unwrap_or((0.0, 0.0));
+                        let (sdx, sdy) = get_pin_offset(ln.src_tagged, ln.src_pin_id);
+                        let (ddx, ddy) = get_pin_offset(ln.dst_tagged, ln.dst_pin_id);
+                        let sx = round_n(sx0, 1000.0) + round_n(sdx, 1000.0);
+                        let sy = round_n(sy0, 1000.0) + round_n(sdy, 1000.0);
+                        let dx = round_n(dx0, 1000.0) + round_n(ddx, 1000.0);
+                        let dy = round_n(dy0, 1000.0) + round_n(ddy, 1000.0);
+                        let (tx, ty, ex, ey) = if is_in { (dx, dy, sx, sy) } else { (sx, sy, dx, dy) };
+                        let bkey = (ln.dir_u8, target_tagged, mod_key.clone());
+                        if let Some(rec) = grp.get_mut(&bkey) {
+                            rec.tx_sum += tx;
+                            rec.ty_sum += ty;
+                            rec.ex_sum += ex;
+                            rec.ey_sum += ey;
+                            rec.dist_sum += ln.distance_um;
+                            if ln.distance_um > rec.max_dist {
+                                rec.max_dist = ln.distance_um;
+                            }
+                            rec.count += 1;
+                            if rec.sample_nets.len() < 4 && !rec.sample_nets.contains(&ln.net_id) {
+                                rec.sample_nets.push(ln.net_id);
+                            }
+                        } else {
+                            grp.insert(
+                                bkey,
+                                BAcc {
+                                    dir_u8: ln.dir_u8,
+                                    target_tagged,
+                                    group_name: mod_key,
+                                    tx_sum: tx,
+                                    ty_sum: ty,
+                                    ex_sum: ex,
+                                    ey_sum: ey,
+                                    dist_sum: ln.distance_um,
+                                    max_dist: ln.distance_um,
+                                    count: 1,
+                                    sample_nets: vec![ln.net_id],
+                                },
+                            );
+                        }
+                    }
+                    bundles.reserve(grp.len());
+                    for rec in grp.into_values() {
+                        let c = rec.count as f64;
+                        let is_in = rec.dir_u8 == 0;
+                        let tx = round_n(rec.tx_sum / c, 1000.0);
+                        let ty = round_n(rec.ty_sum / c, 1000.0);
+                        let ex = round_n(rec.ex_sum / c, 1000.0);
+                        let ey = round_n(rec.ey_sum / c, 1000.0);
+                        bundles.push(BundleOut {
+                            dir_u8: rec.dir_u8,
+                            target_name: node_name(rec.target_tagged).to_string(),
+                            group_name: rec.group_name,
+                            src_x_um: if is_in { ex } else { tx },
+                            src_y_um: if is_in { ey } else { ty },
+                            dst_x_um: if is_in { tx } else { ex },
+                            dst_y_um: if is_in { ty } else { ey },
+                            count: rec.count,
+                            avg_distance_um: round_n(rec.dist_sum / c, 100.0),
+                            max_distance_um: round_n(rec.max_dist, 100.0),
+                            sample_nets: rec
+                                .sample_nets
+                                .into_iter()
+                                .map(|nid| self.net_name_str(nid as usize).to_owned())
+                                .collect(),
+                        });
+                    }
+                    bundles.sort_unstable_by(|a, b| {
+                        b.count
+                            .cmp(&a.count)
+                            .then_with(|| b.avg_distance_um.total_cmp(&a.avg_distance_um))
+                            .then_with(|| a.group_name.cmp(&b.group_name))
+                            .then_with(|| a.target_name.cmp(&b.target_name))
+                            .then_with(|| a.dir_u8.cmp(&b.dir_u8))
+                    });
+                }
+
+                if truncated {
+                    let mut bucket_map: FxHashMap<u32, usize> = FxHashMap::default();
+                    let mut buckets: Vec<TargetBucket> = Vec::new();
+                    for ln in all_lines {
+                        let owner_tagged = if ln.dir_u8 == 0 { ln.dst_tagged } else { ln.src_tagged };
+                        let b_idx = if let Some(&idx) = bucket_map.get(&owner_tagged) {
+                            idx
+                        } else {
+                            let idx = buckets.len();
+                            bucket_map.insert(owner_tagged, idx);
+                            buckets.push(TargetBucket {
+                                owner_tagged,
+                                in_lines: Vec::new(),
+                                out_lines: Vec::new(),
+                                in_max_dist: -1.0,
+                                out_max_dist: -1.0,
+                            });
+                            idx
+                        };
+                        let b = &mut buckets[b_idx];
+                        if ln.dir_u8 == 0 {
+                            if ln.distance_um > b.in_max_dist {
+                                b.in_max_dist = ln.distance_um;
+                            }
+                            b.in_lines.push(ln);
+                        } else {
+                            if ln.distance_um > b.out_max_dist {
+                                b.out_max_dist = ln.distance_um;
+                            }
+                            b.out_lines.push(ln);
+                        }
+                    }
+                    select_from_buckets(buckets)
+                } else {
+                    if !bundle_by_module {
+                        all_lines.sort_unstable_by(cmp_lines);
+                    }
+                    all_lines
+                }
+            };
+
+            // Resolve coordinates & kinds ONLY for the final <= eff_max_lines shown lines
+            let mut shown_lines: Vec<ShownLineOut> = Vec::with_capacity(shown_compact.len());
+            for ln in shown_compact {
+                let (sx0, sy0) = get_coord(ln.src_tagged).unwrap_or((0.0, 0.0));
+                let (dx0, dy0) = get_coord(ln.dst_tagged).unwrap_or((0.0, 0.0));
+                let (sdx, sdy) = get_pin_offset(ln.src_tagged, ln.src_pin_id);
+                let (ddx, ddy) = get_pin_offset(ln.dst_tagged, ln.dst_pin_id);
+                shown_lines.push(ShownLineOut {
+                    dir_u8: ln.dir_u8,
+                    src_tagged: ln.src_tagged,
+                    dst_tagged: ln.dst_tagged,
+                    src_pin_id: ln.src_pin_id,
+                    dst_pin_id: ln.dst_pin_id,
+                    src_kind: get_fly_kind(ln.src_tagged),
+                    dst_kind: get_fly_kind(ln.dst_tagged),
+                    src_x: round_n(sx0, 1000.0),
+                    src_y: round_n(sy0, 1000.0),
+                    src_dx: round_n(sdx, 1000.0),
+                    src_dy: round_n(sdy, 1000.0),
+                    dst_x: round_n(dx0, 1000.0),
+                    dst_y: round_n(dy0, 1000.0),
+                    dst_dx: round_n(ddx, 1000.0),
+                    dst_dy: round_n(ddy, 1000.0),
+                    hops: ln.hops,
+                    net_id: ln.net_id,
+                    distance_um: ln.distance_um,
+                    weight: ln.weight,
+                });
+            }
 
             let query_ms = round_n(t0.elapsed().as_secs_f64() * 1000.0, 100.0);
             FlylineResult {
@@ -3034,12 +4006,12 @@ impl RsNetlistGraph {
             let src_name = if (ln.src_tagged & PORT_TAG_BIT) != 0 {
                 self.port_names[(ln.src_tagged & NODE_ID_MASK) as usize].as_str()
             } else {
-                self.inst_names[(ln.src_tagged & NODE_ID_MASK) as usize].as_str()
+                self.inst_name_str((ln.src_tagged & NODE_ID_MASK) as usize)
             };
             let dst_name = if (ln.dst_tagged & PORT_TAG_BIT) != 0 {
                 self.port_names[(ln.dst_tagged & NODE_ID_MASK) as usize].as_str()
             } else {
-                self.inst_names[(ln.dst_tagged & NODE_ID_MASK) as usize].as_str()
+                self.inst_name_str((ln.dst_tagged & NODE_ID_MASK) as usize)
             };
             let src_pin = if ln.src_pin_id == PIN_NONE {
                 ""
@@ -3067,7 +4039,7 @@ impl RsNetlistGraph {
             d.set_item("dst_pin_dx_um", ln.dst_dx)?;
             d.set_item("dst_pin_dy_um", ln.dst_dy)?;
             d.set_item("hops", ln.hops)?;
-            d.set_item("net_name", self.net_names[ln.net_id as usize].as_str())?;
+            d.set_item("net_name", self.net_name_str(ln.net_id as usize))?;
             d.set_item("distance_um", ln.distance_um)?;
             d.set_item("weight", ln.weight)?;
             py_lines.append(d)?;
