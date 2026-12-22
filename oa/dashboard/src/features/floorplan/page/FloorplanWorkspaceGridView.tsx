@@ -1341,6 +1341,7 @@ export function FloorplanWorkspaceGridView({
                   : () => { pendingCellPackDefaultRef.current = null; setModuleLayers([]); setSelectedModules([]); setSelectedModule('') }
               }
               selectedSet={isSecondaryFocused ? focusedSecondaryBinding!.selectedSet : selectedSet}
+              onSelectedSetChange={isSecondaryFocused ? focusedSecondaryBinding!.onSelectedSetChange : setSelectedSet}
               overrides={isSecondaryFocused ? EMPTY_OVERRIDES_MAP : overrides}
               onOverridesChange={isSecondaryFocused ? undefined : setOverrides}
               userBlockages={isSecondaryFocused ? undefined : userBlockages}

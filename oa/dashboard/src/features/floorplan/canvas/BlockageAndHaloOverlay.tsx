@@ -368,6 +368,9 @@ export function BlockageAndHaloOverlay({
           { edge: 'bottom', x: (hx0 + hx1) * 0.5, y: hy0, val: hb, cursor: 'ns-resize', label: 'B' },
         ]
 
+        const macroMinPx = Math.min((mx1 - mx0) / Math.max(k, 1e-6), (my1 - my0) / Math.max(k, 1e-6))
+        const showHaloHandles = macroMinPx >= 34 || haloResizeDraft?.instName === m.inst_name
+
         return (
           <g className="fp-halo-edit-group" data-halo-macro-inst={m.inst_name}>
             {hasHalo && (
@@ -406,7 +409,7 @@ export function BlockageAndHaloOverlay({
               )
             )}
 
-            {edges.map(({ edge, x, y, val, cursor, label }) => {
+            {showHaloHandles && edges.map(({ edge, x, y, val, cursor, label }) => {
               const isHoriz = edge === 'top' || edge === 'bottom'
               const isActiveEdge = haloResizeDraft?.instName === m.inst_name && (haloResizeDraft.edge === edge || haloResizeDraft.uniform)
               return (

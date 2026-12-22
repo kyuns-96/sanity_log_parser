@@ -157,6 +157,7 @@ interface FloorplanInspectorProps {
   onToggleModuleLayer: (path: string) => void
   onClearModuleLayers: () => void
   selectedSet: Set<string>
+  onSelectedSetChange?: (next: Set<string>) => void
   overrides: Map<string, MacroOverride>
   onOverridesChange?: (next: Map<string, MacroOverride>) => void
   userBlockages?: EditableBlockage[]
@@ -415,6 +416,7 @@ export function FloorplanInspector({
   onToggleModuleLayer,
   onClearModuleLayers,
   selectedSet,
+  onSelectedSetChange,
   overrides,
   onOverridesChange,
   userBlockages = [],
@@ -550,10 +552,27 @@ export function FloorplanInspector({
     else onFocusUtilBbox?.(bbox)
   }
 
-  const focusMacroOnCanvas = (m: EffectiveMacroBox) => {
-    onSelectInst(m.inst_name)
-    const [ow, oh] = orientedSize(m.width, m.height, m.orient)
-    focusBboxOnCanvas([m.llx, m.lly, m.llx + ow, m.lly + oh], 0.35)
+  const selectMacroFromInspector = (instName: string, toggle = false) => {
+    if (toggle && onSelectedSetChange) {
+      const next = new Set(selectedSet.size > 0 ? selectedSet : (selectedInst ? [selectedInst] : []))
+      if (next.has(instName)) next.delete(instName)
+      else next.add(instName)
+      onSelectedSetChange(next)
+      onSelectInst(next.has(instName) ? instName : ([...next][0] || ''))
+      return
+    }
+    if (onSelectedSetChange) {
+      onSelectedSetChange(instName ? new Set([instName]) : new Set())
+    }
+    onSelectInst(instName)
+  }
+
+  const focusMacroOnCanvas = (m: EffectiveMacroBox, toggle = false) => {
+    selectMacroFromInspector(m.inst_name, toggle)
+    if (!toggle) {
+      const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+      focusBboxOnCanvas([m.llx, m.lly, m.llx + ow, m.lly + oh], 0.35)
+    }
   }
 
   const focusTreeModuleOnCanvas = (modPath: string) => {
@@ -2179,9 +2198,9 @@ export function FloorplanInspector({
                                     <button
                                       key={`tm-${m.inst_name}`}
                                       type="button"
-                                      className={`fp-list-row fp-macro-list-row${selectedInst === m.inst_name ? ' is-selected' : ''}`}
-                                      title={`${m.inst_name}\nMaster: ${m.master}\n클릭하면 해당 Hard Macro로 확대합니다.`}
-                                      onClick={() => focusMacroOnCanvas(m)}
+                                      className={`fp-list-row fp-macro-list-row${(selectedInst === m.inst_name || selectedSet.has(m.inst_name)) ? ' is-selected' : ''}`}
+                                      title={`${m.inst_name}\nMaster: ${m.master}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택`}
+                                      onClick={e => focusMacroOnCanvas(m, e.shiftKey || e.ctrlKey || e.metaKey)}
                                     >
                                       <span className="fp-macro-row-top">
                                         <span className={`fp-kind-tag kind-${m.kind}`}>{KIND_LABELS[m.kind]}</span>
@@ -2881,10 +2900,10 @@ export function FloorplanInspector({
                     <button
                       key={m.inst_name}
                       type="button"
-                      className={`fp-list-row fp-macro-list-row${selectedInst === m.inst_name ? ' is-selected' : ''}`}
+                      className={`fp-list-row fp-macro-list-row${(selectedInst === m.inst_name || selectedSet.has(m.inst_name)) ? ' is-selected' : ''}`}
                       style={macLayer ? { borderLeftColor: macLayer.color, borderLeftWidth: 3 } : undefined}
-                      title={`${m.inst_name}\nMaster: ${m.master}\n좌표: (${m.llx}, ${m.lly}) µm · ${m.orient}\n클릭하면 선택 후 도면에서 확대합니다.`}
-                      onClick={() => focusMacroOnCanvas(m)}
+                      title={`${m.inst_name}\nMaster: ${m.master}\n좌표: (${m.llx}, ${m.lly}) µm · ${m.orient}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택`}
+                      onClick={e => focusMacroOnCanvas(m, e.shiftKey || e.ctrlKey || e.metaKey)}
                     >
                       <span className="fp-macro-row-top">
                         {macLayer && (
@@ -3570,7 +3589,7 @@ export function FloorplanInspector({
                           type="button"
                           className="fp-cts-macro-row"
                           title={`${fullPin} · ${metricText}`}
-                          onClick={() => onSelectInst(ms.macro_inst)}
+                          onClick={e => selectMacroFromInspector(ms.macro_inst, e.shiftKey || e.ctrlKey || e.metaKey)}
                         >
                           <span className="fp-cts-macro-left">
                             <HierPathText path={fullPin} className="is-compact" tailSegments={2} />
@@ -4535,7 +4554,7 @@ export function FloorplanInspector({
                                   className="fp-ahb-inst-btn"
                                   disabled={!hit}
                                   title={entry.inst_name}
-                                  onClick={() => hit && onSelectInst(hit.inst_name)}
+                                  onClick={e => hit && selectMacroFromInspector(hit.inst_name, e.shiftKey || e.ctrlKey || e.metaKey)}
                                 >
                                   <code>{entry.inst_name}</code>
                                 </button>

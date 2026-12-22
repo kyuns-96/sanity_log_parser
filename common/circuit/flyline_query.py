@@ -409,10 +409,112 @@ def query_netlist_flylines(
     max_dist = max((ln["distance_um"] for ln in all_lines), default=0.0)
     avg_dist = round(sum(ln["distance_um"] for ln in all_lines) / len(all_lines), 2) if all_lines else 0.0
 
-    all_lines.sort(key=lambda ln: (-ln["distance_um"], ln["hops"], ln["src_name"], ln["dst_name"]))
+    def _line_sort_key(ln: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            -ln["distance_um"],
+            ln["hops"],
+            ln["src_name"],
+            ln["dst_name"],
+            ln["direction"],
+            ln["src_pin"],
+            ln["dst_pin"],
+        )
+
+    all_lines.sort(key=_line_sort_key)
     eff_max_lines = max(1, min(int(max_lines), 3000))
     truncated = len(all_lines) > eff_max_lines
-    shown_lines = all_lines[:eff_max_lines]
+
+    if truncated:
+        buckets: dict[tuple[bool, str], dict[str, Any]] = {}
+        for ln in all_lines:
+            is_in = ln["direction"] == "fanin"
+            owner_name = ln["dst_name"] if is_in else ln["src_name"]
+            owner_is_port = (ln["dst_kind"] == "port") if is_in else (ln["src_kind"] == "port")
+            bkey = (owner_is_port, owner_name)
+            b = buckets.get(bkey)
+            if b is None:
+                b = {
+                    "target_name": owner_name,
+                    "is_port": owner_is_port,
+                    "in_lines": [],
+                    "out_lines": [],
+                    "in_max_dist": -1.0,
+                    "out_max_dist": -1.0,
+                }
+                buckets[bkey] = b
+            if is_in:
+                if ln["distance_um"] > b["in_max_dist"]:
+                    b["in_max_dist"] = ln["distance_um"]
+                b["in_lines"].append(ln)
+            else:
+                if ln["distance_um"] > b["out_max_dist"]:
+                    b["out_max_dist"] = ln["distance_um"]
+                b["out_lines"].append(ln)
+
+        bucket_list = list(buckets.values())
+        assigned = [0] * len(bucket_list)
+        active = list(range(len(bucket_list)))
+        remaining_budget = eff_max_lines
+        while active and remaining_budget > 0:
+            rem_count = len(active)
+            fair_share = remaining_budget // rem_count
+            next_active: list[int] = []
+            any_satisfied = False
+            for idx in active:
+                tlen = len(bucket_list[idx]["in_lines"]) + len(bucket_list[idx]["out_lines"])
+                if tlen <= fair_share:
+                    assigned[idx] = tlen
+                    remaining_budget -= tlen
+                    any_satisfied = True
+                else:
+                    next_active.append(idx)
+            if any_satisfied:
+                active = next_active
+            else:
+                base = remaining_budget // rem_count
+                extra = remaining_budget % rem_count
+                active.sort(
+                    key=lambda idx: (
+                        -max(bucket_list[idx]["in_max_dist"], bucket_list[idx]["out_max_dist"]),
+                        bucket_list[idx]["target_name"],
+                        bucket_list[idx]["is_port"],
+                    )
+                )
+                for pos, idx in enumerate(active):
+                    assigned[idx] = base + (1 if pos < extra else 0)
+                break
+
+        shown_lines: list[dict[str, Any]] = []
+        for idx, b in enumerate(bucket_list):
+            q = assigned[idx]
+            if q <= 0:
+                continue
+            in_l = b["in_lines"]
+            out_l = b["out_lines"]
+            if q >= len(in_l) + len(out_l):
+                shown_lines.extend(in_l)
+                shown_lines.extend(out_l)
+            elif not in_l:
+                shown_lines.extend(out_l[:q])
+            elif not out_l:
+                shown_lines.extend(in_l[:q])
+            else:
+                half = q // 2
+                if len(in_l) <= half:
+                    q_in = len(in_l)
+                    q_out = q - q_in
+                elif len(out_l) <= half:
+                    q_out = len(out_l)
+                    q_in = q - q_out
+                else:
+                    rem = q - 2 * half
+                    q_in = half + (1 if rem == 1 and b["in_max_dist"] > b["out_max_dist"] else 0)
+                    q_out = q - q_in
+                shown_lines.extend(in_l[:q_in])
+                shown_lines.extend(out_l[:q_out])
+        shown_lines.sort(key=_line_sort_key)
+    else:
+        shown_lines = all_lines
 
     bundles: list[dict[str, Any]] = []
     if bundle_by_module and all_lines:
@@ -474,7 +576,7 @@ def query_netlist_flylines(
                 "max_distance_um": round(rec["max_distance_um"], 2),
                 "sample_nets": rec["sample_nets"],
             })
-        bundles.sort(key=lambda b: (-b["count"], -b["avg_distance_um"], b["group_name"]))
+        bundles.sort(key=lambda b: (-b["count"], -b["avg_distance_um"], b["group_name"], b["target_name"], b["direction"]))
 
     query_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     return {
