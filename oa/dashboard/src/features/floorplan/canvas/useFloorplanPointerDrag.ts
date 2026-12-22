@@ -464,6 +464,9 @@ export function useFloorplanPointerDrag({
     altKey: boolean,
   ) {
     const [ux, uy] = clientToUm(clientX, clientY)
+    if (readoutRef.current) {
+      readoutRef.current.textContent = `${ux.toFixed(1)}, ${uy.toFixed(1)} µm`
+    }
     const dx = ux - drag.startUmX
     const dy = uy - drag.startUmY
     const snapOn = snapEnabled && !altKey
@@ -493,6 +496,24 @@ export function useFloorplanPointerDrag({
     if (hitY) nextGuides.push({ axis: 'y', line: hitY.line, kind: hitY.kind, span: hitY.span })
     renderLiveSnapGuides(nextGuides)
     flylineOverlayRef?.current?.redrawLiveDrag(session.lastOffsets)
+  }
+
+  function updateMacroDrag(
+    drag: Extract<DragState, { kind: 'macro' }>,
+    clientX: number,
+    clientY: number,
+    altKey: boolean,
+  ) {
+    pendingMacroDragRef.current = { drag, clientX, clientY, altKey }
+    if (macroDragRafRef.current === null) {
+      macroDragRafRef.current = window.requestAnimationFrame(() => {
+        macroDragRafRef.current = null
+        const p = pendingMacroDragRef.current
+        pendingMacroDragRef.current = null
+        if (!p || dragRef.current !== p.drag) return
+        applyMacroDragFrame(p.drag, p.clientX, p.clientY, p.altKey)
+      })
+    }
   }
 
   function cancelPendingUtilDrag() {
@@ -1041,6 +1062,7 @@ export function useFloorplanPointerDrag({
       return
     }
     if (boundDrawMode || blockageDrawKind || cellSelectMode || tool === 'pin' || tool === 'ruler' || tool === 'util' || tool === 'capture' || e.button !== 0 || spaceRef.current) return
+    e.preventDefault()
     e.stopPropagation()
     if (selectedBlockageId) setSelectedBlockageId(null)
     stopArrowPan()
@@ -1074,7 +1096,7 @@ export function useFloorplanPointerDrag({
       }
     }
 
-    if (tool === 'sandbox' && canWrite && nextSel.has(macro.inst_name)) {
+    if (!toggle && tool === 'sandbox' && canWrite && nextSel.has(macro.inst_name)) {
       const [ux, uy] = clientToUm(e.clientX, e.clientY)
       const origins = new Map<string, MacroOrigin>()
       const moving: EffectiveMacroBox[] = []
@@ -1099,12 +1121,12 @@ export function useFloorplanPointerDrag({
           if (arr) arr.push(el)
           else domNodes.set(inst, [el])
         }
-        const rootEl = stageRef.current ?? svgRef.current
-        if (rootEl) {
-          const nodes = rootEl.querySelectorAll<SVGGElement>('.fp-macro-node[data-macro-inst], .fp-halo-edit-group[data-halo-macro-inst]')
+        const svgEl = svgRef.current
+        if (svgEl) {
+          const nodes = svgEl.querySelectorAll<SVGGElement>('.fp-macro-node[data-macro-inst]')
           for (let i = 0; i < nodes.length; i++) {
             const el = nodes[i]
-            const inst = el.dataset.macroInst ?? el.dataset.haloMacroInst
+            const inst = el.dataset.macroInst
             if (inst && origins.has(inst)) pushDom(inst, el)
           }
         }
@@ -1727,22 +1749,14 @@ export function useFloorplanPointerDrag({
       }
       return
     }
-    // Zero-React rAF-coalesced direct-DOM macro drag + direct-canvas Flyline redraw (60–144fps)
-    pendingMacroDragRef.current = { drag, clientX: e.clientX, clientY: e.clientY, altKey: e.altKey }
-    if (macroDragRafRef.current === null) {
-      macroDragRafRef.current = window.requestAnimationFrame(() => {
-        macroDragRafRef.current = null
-        const p = pendingMacroDragRef.current
-        pendingMacroDragRef.current = null
-        if (!p || dragRef.current !== p.drag) return
-        applyMacroDragFrame(p.drag, p.clientX, p.clientY, p.altKey)
-      })
-    }
+    // Macro drag is handled exclusively by the window mousemove listener so crossing floating HUDs/edges never drops grab
+    if (drag.kind === 'macro') return
   }
 
   function stopDrag(clientX?: number, clientY?: number, altKey = false, shiftKey = false, button?: number) {
     const drag = dragRef.current
     if (drag?.kind === 'zoom-box' && button !== undefined && button !== 2) return
+    if (drag?.kind === 'macro' && button !== undefined && button !== 0) return
     const narrow = narrowRef.current
     setCanvasDrag(null)
     narrowRef.current = null
@@ -1792,6 +1806,7 @@ export function useFloorplanPointerDrag({
         }
         onOverridesChange(next)
       }
+      flushLiveCamera?.()
       return
     }
     if (drag.kind === 'zoom-box') {
@@ -2126,7 +2141,7 @@ export function useFloorplanPointerDrag({
         clearCellSelection(true)
       }
       mouseDownCellRef.current = null
-      clearSelection()
+      if (!drag.toggleCell) clearSelection()
       if (!drag.toggleCell && !ctsActive && layers.halo && !boundDrawMode && !blockageDrawKind && !cellSelectMode && clientX !== undefined && clientY !== undefined) {
         const [ux, uy] = clientToUm(clientX, clientY)
         const hitBlk = findBlockageAtPoint(effectiveBlockagesRes.active, ux, uy)
@@ -2140,6 +2155,7 @@ export function useFloorplanPointerDrag({
     resolveLiveRulerEnd,
     hideMarquee,
     stopDrag,
+    updateMacroDrag,
     updateZoomBox,
     updateCaptureBox,
     updateBoundDrag,

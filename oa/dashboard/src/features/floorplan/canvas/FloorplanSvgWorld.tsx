@@ -838,7 +838,8 @@ export function FloorplanSvgWorld({
           onMouseLeave={e => {
             const dk = dragRef.current?.kind
             if (
-              dk !== 'ruler-draw'
+              dk !== 'macro'
+              && dk !== 'ruler-draw'
               && dk !== 'zoom-box'
               && dk !== 'capture-box'
               && dk !== 'bound-draw'

@@ -1401,6 +1401,7 @@ export function FloorplanCanvas({
     dragRef.current = next
     stageRef.current?.classList.toggle('is-canvas-dragging', next !== null)
     stageRef.current?.classList.toggle('is-zoom-boxing', next?.kind === 'zoom-box')
+    stageRef.current?.classList.toggle('is-macro-dragging', next?.kind === 'macro')
   }
 
   const [x0, y0, x1, y1] = scene.die_bbox
@@ -3461,7 +3462,7 @@ export function FloorplanCanvas({
       if (liveCamCommitTimerRef.current !== null) window.clearTimeout(liveCamCommitTimerRef.current)
       liveCamCommitTimerRef.current = window.setTimeout(() => {
         liveCamCommitTimerRef.current = null
-        if (pendingWheelZoomRef.current) return
+        if (pendingWheelZoomRef.current || dragRef.current?.kind === 'macro') return
         commitLiveCameraNow()
       }, 160)
     }
@@ -3899,6 +3900,7 @@ export function FloorplanCanvas({
     resolveLiveRulerEnd,
     hideMarquee,
     stopDrag,
+    updateMacroDrag,
     updateZoomBox,
     updateCaptureBox,
     updateBoundDrag,
@@ -4149,6 +4151,7 @@ export function FloorplanCanvas({
     k,
     startArrowPanLoop,
     stopDrag,
+    updateMacroDrag,
     updateZoomBox,
     updateCaptureBox,
     onCaptureFullViewport: handleCaptureFullViewport,

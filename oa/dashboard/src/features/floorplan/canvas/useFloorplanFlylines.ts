@@ -87,7 +87,8 @@ export function useFloorplanFlylines({
     }
     if (selectedSet.size > 0) {
       for (const inst of selectedSet) add(inst)
-    } else if (selectedInst) {
+    }
+    if (selectedInst) {
       add(selectedInst)
     }
     if (selectedCells.size > 0) {
@@ -106,6 +107,9 @@ export function useFloorplanFlylines({
 
   const activeTargets = flylinePinnedTargets ?? selectionTargets
   const activeTargetsKey = activeTargets.join('\u0000')
+  const effectiveMaxLines = activeTargets.length > 1
+    ? Math.min(3000, Math.max(flylineMaxLines, activeTargets.length * 400))
+    : flylineMaxLines
 
   const clearFlylines = useCallback(() => {
     setFlylinePinnedTargets(null)
@@ -145,7 +149,7 @@ export function useFloorplanFlylines({
       flylineDirection,
       flylineMaxFanout,
       flylineMaxDepth,
-      flylineMaxLines,
+      effectiveMaxLines,
       flylineBundleByModule,
       flylineMinDistanceUm,
     ])
@@ -177,7 +181,7 @@ export function useFloorplanFlylines({
           direction: flylineDirection,
           max_depth: flylineMaxDepth,
           max_fanout: flylineMaxFanout,
-          max_lines: flylineMaxLines,
+          max_lines: effectiveMaxLines,
           include_clock: false,
           include_port: true,
           min_distance_um: flylineMinDistanceUm,
@@ -223,7 +227,7 @@ export function useFloorplanFlylines({
     flylineDirection,
     flylineMaxFanout,
     flylineMaxDepth,
-    flylineMaxLines,
+    effectiveMaxLines,
     flylineBundleByModule,
     flylineMinDistanceUm,
     authRequest,
