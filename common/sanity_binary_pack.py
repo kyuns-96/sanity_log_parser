@@ -1200,16 +1200,41 @@ def _decode_evidence_page(body: bytes) -> dict[str, Any]:
 # ── Public Pack / Unpack Entrypoints ─────────────────────────────────────────
 
 
+def _parse_rust_dasan_error(exc: ValueError) -> BinaryPackError:
+    text = str(exc)
+    code, sep, msg = text.partition(": ")
+    if sep and code in ("BUNDLE_READ_ERROR", "SIZE_LIMIT", "INTEGRITY_ERROR", "INVALID_JSON"):
+        return BinaryPackError(code, msg)
+    return BinaryPackError("BUNDLE_READ_ERROR", text)
+
+
 def encode_dasan_json(
     value: Any,
     raw_canonical: bytes,
-    gzip_fallback: bytes,
+    gzip_fallback: bytes | None,
     *,
     record_id_seed: tuple[str, str, str, int] | None = None,
     evidence_run_id: str | None = None,
 ) -> bytes:
     """Return the smallest lossless encoding of `value` (`DASAN1` Kind 1/2/3/4 or `gzip_fallback`)."""
     raw_len = len(raw_canonical)
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "encode_dasan_from_json_rs"):
+        try:
+            seed_arg = (
+                (str(record_id_seed[0]), str(record_id_seed[1]), str(record_id_seed[2]), int(record_id_seed[3]))
+                if record_id_seed is not None
+                else None
+            )
+            ev_arg = str(evidence_run_id) if evidence_run_id is not None else None
+            return bytes(rs.encode_dasan_from_json_rs(raw_canonical, gzip_fallback, seed_arg, ev_arg))
+        except Exception:
+            if gzip_fallback is not None:
+                return gzip_fallback
+
+    if gzip_fallback is None:
+        import gzip as _gzip
+        gzip_fallback = _gzip.compress(raw_canonical, mtime=0)
     if raw_len < 512 or raw_len > 0xFFFFFFFF:
         return gzip_fallback
 
@@ -1233,8 +1258,35 @@ def encode_dasan_json(
     return best
 
 
+def decode_dasan_json_with_canonical(data: bytes, max_bytes: int) -> tuple[dict[str, Any], bytes]:
+    """Decode `DASAN1` returning `(obj, canonical_json_bytes)` with zero redundant Python serialization."""
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "decode_dasan_to_json_rs"):
+        try:
+            canon = bytes(rs.decode_dasan_to_json_rs(data, int(max_bytes)))
+        except ValueError as exc:
+            raise _parse_rust_dasan_error(exc) from exc
+        # Rust StrictValue already validated UTF-8, unique keys, and finite floats.
+        obj = json.loads(canon)
+        if not isinstance(obj, dict):
+            raise BinaryPackError("INVALID_JSON", "Expected JSON object")
+        return obj, canon
+    obj = decode_dasan_json(data, max_bytes)
+    return obj, _canonical_json(obj)
+
+
 def decode_dasan_json(data: bytes, max_bytes: int) -> dict[str, Any]:
     """Decode a `DASAN1` binary payload back into its exact logical JSON dict."""
+    rs = get_rust_accel()
+    if rs is not None and hasattr(rs, "decode_dasan_to_json_rs"):
+        try:
+            canon = bytes(rs.decode_dasan_to_json_rs(data, int(max_bytes)))
+        except ValueError as exc:
+            raise _parse_rust_dasan_error(exc) from exc
+        obj = json.loads(canon)
+        if not isinstance(obj, dict):
+            raise BinaryPackError("INVALID_JSON", "Expected JSON object")
+        return obj
     if not is_dasan_pack(data):
         raise BinaryPackError("BUNDLE_READ_ERROR", "Invalid DASAN1 header")
     _, version, kind, codec, reserved, declared_len = DASAN_HEADER.unpack_from(data, 0)

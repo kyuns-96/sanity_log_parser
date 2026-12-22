@@ -893,9 +893,39 @@ def extract_routing_density_from_def(
 
     is_gz = def_path.name.lower().endswith(".gz")
     n_workers = min(workers if workers is not None else (os.cpu_count() or 4), 16)
+    used_rust_nets = False
+    rs_mod_def = get_rust_accel()
+    if rs_mod_def is not None and hasattr(rs_mod_def, "accumulate_def_routing_nets_rs"):
+        ns_start, ns_end = nets_span if (not is_gz and nets_span is not None) else (0, 0)
+        rs_grids, rs_stats = rs_mod_def.accumulate_def_routing_nets_rs(
+            str(def_path),
+            int(ns_start),
+            int(ns_end),
+            int(cols),
+            int(rows),
+            float(x0_dbu),
+            float(y0_dbu),
+            float(x1_dbu),
+            float(y1_dbu),
+            float(bin_w_dbu),
+            float(bin_h_dbu),
+            float(inv_bin_w),
+            float(inv_bin_h),
+            int(n_workers),
+        )
+        for lname, raw_b in rs_grids.items():
+            arr = array("Q")
+            arr.frombytes(raw_b)
+            if sys.byteorder != "little":
+                arr.byteswap()
+            layer_grids[lname] = arr
+        for lname, st in rs_stats.items():
+            layer_stats[lname] = [int(st[0]), int(st[1]), int(st[2])]
+        used_rust_nets = True
+
     can_fork = hasattr(os, "fork") and "fork" in multiprocessing.get_all_start_methods()
 
-    if not is_gz and nets_span is not None:
+    if not used_rust_nets and not is_gz and nets_span is not None:
         n_start, n_end = nets_span
         slices = _split_semicolon_slices(def_path, n_start, n_end, n_workers if can_fork else 1)
         ctx = {
@@ -952,7 +982,7 @@ def extract_routing_density_from_def(
                 arr.frombytes(raw_b)
                 layer_grids[lname] = arr
             layer_stats = part_stats
-    else:
+    elif not used_rust_nets:
         # Streaming `.def.gz` (or fallback if NETS span wasn't found in header scan)
         in_nets = False
         buf = bytearray()
@@ -1236,8 +1266,46 @@ def extract_routing_density_from_dump(
     """
     if not dump_path.is_file():
         return None
-    text = _open_text_maybe_gz(dump_path)
     cols, rows = compute_adaptive_routing_dims(scene.die_bbox, grid_size)
+    rs_mod_dump = get_rust_accel()
+    if rs_mod_dump is not None and hasattr(rs_mod_dump, "parse_routing_dump_rs"):
+        rs_res = rs_mod_dump.parse_routing_dump_rs(
+            str(dump_path),
+            (
+                float(scene.die_bbox[0]),
+                float(scene.die_bbox[1]),
+                float(scene.die_bbox[2]),
+                float(scene.die_bbox[3]),
+            ),
+            int(cols),
+            int(rows),
+            int(MIN_ROUTING_GRID_SIZE),
+            int(MAX_ROUTING_GRID_SIZE),
+        )
+        if rs_res is None:
+            return None
+        raw_layers_rs = [
+            RawRoutingLayerGrid(
+                name=lname,
+                kind=lkind,
+                direction=ldir,
+                grid_u8=bytearray(gbytes),
+                pitch_um=lpitch,
+            )
+            for lname, lkind, ldir, lpitch, gbytes in rs_res["layers"]
+        ]
+        return build_routing_pack_artifacts(
+            fp_ver=fp_ver,
+            design_name=scene.design_name,
+            source_tool=rs_res["source_tool"],
+            metric_kind="congestion_pct",
+            die_bbox_um=scene.die_bbox,
+            grid_cols=int(rs_res["cols"]),
+            grid_rows=int(rs_res["rows"]),
+            raw_layers=raw_layers_rs,
+            design_stage=design_stage,
+        )
+    text = _open_text_maybe_gz(dump_path)
     die_x0, die_y0, die_x1, die_y1 = scene.die_bbox
     inv_w = cols / max(1e-6, die_x1 - die_x0)
     inv_h = rows / max(1e-6, die_y1 - die_y0)

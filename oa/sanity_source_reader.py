@@ -129,6 +129,54 @@ class SourceReader:
             cached = CACHE.get(key) if self.namespace is not None else None
             if cached is not None:
                 return cached
+            from common.binary_codec import get_rust_accel_optional
+
+            rs = get_rust_accel_optional()
+            if rs is not None and hasattr(rs, "unpack_source_part_bytes_rs"):
+                rs_out = rs.unpack_source_part_bytes_rs(compressed, size, PART_BYTES, self.guard.known)
+                envelope = json.loads(rs_out["envelope_json"])
+                validate_packet(envelope)
+                check(rs_out["encoded_len"] <= PART_BYTES, 'SOURCE_MESSAGE_LIMIT')
+                expected = {name: envelope[name] for name in HEADER}
+                if row['payload'].get(GATE) is True:
+                    expected[GATE] = True
+                check(
+                    row['payload'] == expected
+                    and row['message_id'] == rs_out['expected_message_id']
+                    and row['correlation_id'] == envelope['submission_id']
+                    and row['project'] == envelope['scope']['project_key']
+                    and row['run_id'] is None
+                    and row['bundle_id'] is None,
+                    'SHARED_SOURCE_CORRUPT',
+                )
+                raw = bytes(rs_out['body_json'])
+                body_sha = rs_out['body_sha256']
+                body_id = rs_out['body_id']
+                check(body_id == 'sp-' + body_sha, 'SHARED_SOURCE_CORRUPT')
+                if rs_out['is_preserved'] or not rs_out['is_public_clean']:
+                    body_obj = json.loads(raw)
+                    if not rs_out['is_public_clean']:
+                        self.guard.ensure_public_json({**envelope, 'body': {'id': body_id, 'body': body_obj}})
+                    owner, count = part_identity(body_obj)
+                    part_index = body_obj['part_index']
+                else:
+                    owner = rs_out['owner']
+                    count = int(rs_out['count'])
+                    part_index = int(rs_out['part_index'])
+                result = VerifiedBody(
+                    raw,
+                    body_sha,
+                    rs_out['records_bytes'],
+                    owner,
+                    part_index,
+                    count,
+                    rs_out['packet_sha256'],
+                    envelope['scope']['project_key'],
+                    envelope['scope']['block_key'],
+                )
+                if self.namespace is not None:
+                    CACHE.put(key, result)
+                return result
             packet = unpack_json(row, max_bytes=PART_BYTES)
             check(isinstance(packet.get('body'), dict) and set(packet['body']) == {'id', 'body'}
                   and isinstance(packet['body']['body'], dict), 'SHARED_SOURCE_CORRUPT')

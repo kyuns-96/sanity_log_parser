@@ -19,7 +19,10 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 
-use crate::util::{blake2b_var, build_pool, gzip_compress_deterministic, push_uvarint, zlib_compress};
+use crate::util::{
+    blake2b_var, build_pool, gzip_compress_deterministic, gzip_decompress_bounded_strict,
+    push_uvarint, xz_compress, xz_decompress_bounded, zlib_compress, zlib_decompress_bounded_strict,
+};
 
 pub const CAS_DELTA_MAGIC: &[u8; 8] = b"DAFPDLT1";
 pub const CAS_DELTA_VERSION: u16 = 1;
@@ -904,6 +907,56 @@ pub fn zlib_compress_rs<'py>(py: Python<'py>, data: &[u8], level: u32) -> PyResu
 pub fn gzip_compress_rs<'py>(py: Python<'py>, data: &[u8], level: u32) -> PyResult<Py<PyBytes>> {
     let out = py
         .allow_threads(|| gzip_compress_deterministic(data, level))
+        .map_err(PyValueError::new_err)?;
+    Ok(PyBytes::new(py, &out).unbind())
+}
+
+#[pyfunction]
+pub fn zlib_decompress_bounded_rs<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    max_bytes: usize,
+) -> PyResult<Py<PyBytes>> {
+    let out = py
+        .allow_threads(|| zlib_decompress_bounded_strict(data, max_bytes))
+        .map_err(PyValueError::new_err)?;
+    Ok(PyBytes::new(py, &out).unbind())
+}
+
+#[pyfunction]
+pub fn gzip_decompress_bounded_rs<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    max_bytes: usize,
+) -> PyResult<Py<PyBytes>> {
+    let out = py
+        .allow_threads(|| gzip_decompress_bounded_strict(data, max_bytes))
+        .map_err(PyValueError::new_err)?;
+    Ok(PyBytes::new(py, &out).unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (data, preset = 6, dict_size = 0))]
+pub fn xz_compress_rs<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    preset: u32,
+    dict_size: u32,
+) -> PyResult<Py<PyBytes>> {
+    let out = py
+        .allow_threads(|| xz_compress(data, preset, dict_size))
+        .map_err(PyValueError::new_err)?;
+    Ok(PyBytes::new(py, &out).unbind())
+}
+
+#[pyfunction]
+pub fn xz_decompress_bounded_rs<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    max_bytes: usize,
+) -> PyResult<Py<PyBytes>> {
+    let out = py
+        .allow_threads(|| xz_decompress_bounded(data, max_bytes))
         .map_err(PyValueError::new_err)?;
     Ok(PyBytes::new(py, &out).unbind())
 }

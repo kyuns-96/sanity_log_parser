@@ -94,6 +94,118 @@ pub fn gzip_compress_deterministic(data: &[u8], level: u32) -> Result<Vec<u8>, S
     enc.finish().map_err(|e| e.to_string())
 }
 
+#[inline]
+pub fn zlib_decompress_bounded_strict(comp: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut dec = flate2::Decompress::new(true);
+    let mut out = Vec::with_capacity((comp.len().saturating_mul(3)).min(max_bytes));
+    let mut tmp = [0u8; 65536];
+    let mut in_pos = 0usize;
+    loop {
+        let before_in = dec.total_in();
+        let before_out = dec.total_out();
+        let status = dec
+            .decompress(&comp[in_pos..], &mut tmp, flate2::FlushDecompress::None)
+            .map_err(|e| format!("Corrupt zlib stream: {e}"))?;
+        let consumed = (dec.total_in() - before_in) as usize;
+        let produced = (dec.total_out() - before_out) as usize;
+        in_pos += consumed;
+        if produced > 0 {
+            if out.len().saturating_add(produced) > max_bytes {
+                return Err("Decompressed zlib stream exceeds size limit.".to_string());
+            }
+            out.extend_from_slice(&tmp[..produced]);
+        }
+        match status {
+            flate2::Status::StreamEnd => {
+                if in_pos != comp.len() {
+                    return Err("Trailing bytes after zlib stream.".to_string());
+                }
+                return Ok(out);
+            }
+            flate2::Status::Ok => {
+                if consumed == 0 && produced == 0 {
+                    return Err("Truncated zlib stream.".to_string());
+                }
+            }
+            flate2::Status::BufError => {
+                if in_pos >= comp.len() && produced == 0 {
+                    return Err("Truncated zlib stream.".to_string());
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+pub fn gzip_decompress_bounded_strict(comp: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut cur = std::io::Cursor::new(comp);
+    let mut dec = MultiGzDecoder::new(&mut cur);
+    let mut out = Vec::with_capacity((comp.len().saturating_mul(3)).min(max_bytes));
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = dec
+            .read(&mut buf)
+            .map_err(|e| format!("Corrupt gzip stream: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if out.len().saturating_add(n) > max_bytes {
+            return Err("Decompressed gzip stream exceeds size limit.".to_string());
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    let pos = cur.position() as usize;
+    if pos != comp.len() {
+        return Err("Trailing bytes after gzip stream.".to_string());
+    }
+    Ok(out)
+}
+
+#[inline]
+pub fn xz_compress(data: &[u8], preset: u32, dict_size: u32) -> Result<Vec<u8>, String> {
+    if preset > 9 {
+        return Err(format!("Invalid XZ preset {preset} (expected 0..=9)."));
+    }
+    let mut opts = lzma_rust2::XzOptions::with_preset(preset);
+    if dict_size > 0 {
+        opts.lzma_options.dict_size = dict_size.clamp(4096, 64 * 1024 * 1024);
+    }
+    let mut enc = lzma_rust2::XzWriter::new(Vec::with_capacity(data.len() / 3 + 128), opts)
+        .map_err(|e| format!("XZ encoder init failed: {e}"))?;
+    enc.write_all(data)
+        .map_err(|e| format!("XZ write failed: {e}"))?;
+    enc.finish().map_err(|e| format!("XZ finish failed: {e}"))
+}
+
+#[inline]
+pub fn xz_decompress_bounded(comp: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+    if comp.is_empty() {
+        return Err("Empty XZ stream.".to_string());
+    }
+    let cur = std::io::Cursor::new(comp);
+    // Cap LZMA2 decoder dictionary memory at 256 MiB before allocating
+    let mut dec = lzma_rust2::XzReader::new_mem_limit(cur, false, 256 * 1024);
+    let mut out = Vec::with_capacity((comp.len().saturating_mul(4)).min(max_bytes));
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = dec
+            .read(&mut buf)
+            .map_err(|e| format!("Corrupt XZ stream: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if out.len().saturating_add(n) > max_bytes {
+            return Err("Decompressed XZ stream exceeds size limit.".to_string());
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    let pos = dec.into_inner().position() as usize;
+    if pos != comp.len() {
+        return Err("Trailing bytes after XZ stream.".to_string());
+    }
+    Ok(out)
+}
+
 pub fn maybe_gunzip_bytes(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
     if data.len() >= 2 && data[0] == 0x1F && data[1] == 0x8B {
         let mut dec = MultiGzDecoder::new(data);

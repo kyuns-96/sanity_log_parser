@@ -120,6 +120,16 @@ class SecretGuard:
         visit(value)
 
     def ensure_public(self, value):
+        from common.binary_codec import get_rust_accel_optional
+
+        rs = get_rust_accel_optional()
+        if rs is not None and hasattr(rs, "check_public_json_bytes_rs"):
+            try:
+                raw = canonical_json(value)
+            except ReviewError:
+                raw = None
+            if raw is not None and rs.check_public_json_bytes_rs(raw, self.known):
+                return
         if self.redact(value) != value:
             raise ReviewError("SENSITIVE_CONTENT", "Outbound content contains credentials; no data was exported")
         canonical_json(value)

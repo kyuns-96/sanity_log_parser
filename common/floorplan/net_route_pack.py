@@ -528,6 +528,9 @@ def _compress_payload(raw: bytes, codec: Literal["raw", "zlib", "lzma"], *, lzma
     if codec == "lzma":
         # Cap LZMA dictionary to chunk raw size (<= 1 MiB) to avoid wasting an 8 MiB dict on 256 KiB chunks.
         dict_size = min(1 << 20, max(65_536, 1 << max(16, (len(raw) - 1).bit_length())))
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "xz_compress_rs"):
+            return bytes(rs_mod.xz_compress_rs(raw, int(lzma_preset), int(dict_size)))
         filters = [{"id": lzma.FILTER_LZMA2, "preset": lzma_preset, "dict_size": dict_size}]
         return lzma.compress(raw, format=lzma.FORMAT_XZ, filters=filters)
     raise ValueError(f"Unsupported codec: {codec}")
@@ -539,6 +542,12 @@ def _decompress_payload(body: bytes, codec_code: int, *, max_bytes: int) -> byte
             raise DomainError("DAFPNET1 payload exceeds maximum raw byte limit.", code="invalid_net_route_pack", status_code=422)
         return body
     if codec_code == NET_ROUTE_CODEC_ZLIB:
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "zlib_decompress_bounded_rs"):
+            try:
+                return bytes(rs_mod.zlib_decompress_bounded_rs(body, int(max_bytes)))
+            except ValueError as exc:
+                raise DomainError("DAFPNET1 zlib stream is corrupt or exceeds size limit.", code="invalid_net_route_pack", status_code=422) from exc
         dobj = zlib.decompressobj()
         try:
             out = dobj.decompress(body, max_bytes + 1)
@@ -551,6 +560,12 @@ def _decompress_payload(body: bytes, codec_code: int, *, max_bytes: int) -> byte
         except zlib.error as exc:
             raise DomainError("DAFPNET1 zlib stream is corrupt.", code="invalid_net_route_pack", status_code=422) from exc
     if codec_code == NET_ROUTE_CODEC_LZMA:
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "xz_decompress_bounded_rs"):
+            try:
+                return bytes(rs_mod.xz_decompress_bounded_rs(body, int(max_bytes)))
+            except ValueError as exc:
+                raise DomainError("DAFPNET1 lzma stream is corrupt or exceeds size limit.", code="invalid_net_route_pack", status_code=422) from exc
         dobj = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
         try:
             out = dobj.decompress(body, max_length=max_bytes + 1)
@@ -3566,10 +3581,11 @@ def decode_net_route_chunk_into_arrays(
         src_bytes = raw_body
         can_rust = True
         if not src_bytes and framed_bytes is not None:
-            # Rust handles raw (0) and zlib (1) frames natively; lzma (2) falls back to Python decompress first.
+            # Rust handles raw (0), zlib (1), and lzma/XZ (2) frames natively without GIL.
             if len(framed_bytes) >= NET_ROUTE_PACK_HEADER_SIZE and framed_bytes[10] in (
                 NET_ROUTE_CODEC_RAW,
                 NET_ROUTE_CODEC_ZLIB,
+                NET_ROUTE_CODEC_LZMA,
             ):
                 src_bytes = framed_bytes
                 use_framed = True

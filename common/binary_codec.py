@@ -166,15 +166,45 @@ def compress_zlib_best(raw: bytes, *, level: int = 6) -> tuple[int, bytes]:
     return CODEC_ZLIB, compress_zlib_deterministic(raw, level=level)
 
 
+def compress_xz_deterministic(
+    raw: bytes | bytearray | memoryview,
+    *,
+    preset: int = 6,
+    dict_size: int = 0,
+) -> bytes:
+    """Compress to XZ (`FORMAT_XZ`) via pure-Rust `lzma-rust2` when available, falling back to stdlib `lzma`."""
+    payload = raw if isinstance(raw, bytes) else bytes(raw)
+    eff_preset = max(0, min(9, int(preset)))
+    eff_dict = max(0, int(dict_size))
+    rs_mod = get_rust_accel_optional()
+    if rs_mod is not None and hasattr(rs_mod, "xz_compress_rs"):
+        return bytes(rs_mod.xz_compress_rs(payload, eff_preset, eff_dict))
+    flt: dict[str, Any] = {"id": lzma.FILTER_LZMA2, "preset": eff_preset}
+    if eff_dict > 0:
+        flt["dict_size"] = eff_dict
+    return lzma.compress(payload, format=lzma.FORMAT_XZ, filters=[flt])
+
+
 def decompress_zlib_or_lzma_bounded(codec: int, payload: bytes, max_len: int) -> bytes:
+    rs_mod = get_rust_accel_optional()
     try:
         if codec == CODEC_ZLIB:
+            if rs_mod is not None and hasattr(rs_mod, "zlib_decompress_bounded_rs"):
+                try:
+                    return bytes(rs_mod.zlib_decompress_bounded_rs(payload, int(max_len)))
+                except ValueError as exc:
+                    raise BinaryCodecError("Corrupt or oversized zlib stream") from exc
             dec = zlib.decompressobj()
             out = dec.decompress(payload, max_len + 1)
             if len(out) > max_len or not dec.eof or dec.unused_data or dec.unconsumed_tail:
                 raise BinaryCodecError("Corrupt or oversized zlib stream")
             return out
         if codec == CODEC_LZMA:
+            if rs_mod is not None and hasattr(rs_mod, "xz_decompress_bounded_rs"):
+                try:
+                    return bytes(rs_mod.xz_decompress_bounded_rs(payload, int(max_len)))
+                except ValueError as exc:
+                    raise BinaryCodecError("Corrupt or oversized lzma stream") from exc
             dec = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
             out = dec.decompress(payload, max_length=max_len + 1)
             if len(out) > max_len or not dec.eof or dec.unused_data:

@@ -14,6 +14,8 @@ from pathlib import Path
 import re
 from typing import Iterator
 
+from ._rust_accel import get_rust_accel
+
 _DEF_UNESCAPE_RE = re.compile(r"\\(.)")
 _TOKEN_RE = re.compile(r"(?:[^\s;()]+|\\.)+|[;()]")
 
@@ -254,10 +256,45 @@ def _parse_single_scanchain_stmt(tokens: list[str]) -> ParsedScanChain | None:
     )
 
 
+def _rows_to_parsed_chains(rows: list[tuple]) -> list[ParsedScanChain]:
+    return [
+        ParsedScanChain(
+            name=name,
+            partition=partition,
+            maxbits=maxbits,
+            start_inst=start_inst,
+            start_pin=start_pin,
+            start_is_pin=bool(start_is_pin),
+            stop_inst=stop_inst,
+            stop_pin=stop_pin,
+            stop_is_pin=bool(stop_is_pin),
+            nodes=tuple(
+                ParsedScanNode(inst_name=iname, is_ordered=bool(is_ord), bits=int(bits))
+                for iname, is_ord, bits in nodes
+            ),
+        )
+        for (
+            name,
+            partition,
+            maxbits,
+            start_inst,
+            start_pin,
+            start_is_pin,
+            stop_inst,
+            stop_pin,
+            stop_is_pin,
+            nodes,
+        ) in rows
+    ]
+
+
 def parse_scanchains_from_bytes(body_bytes: bytes) -> list[ParsedScanChain]:
     """Parse `SCANCHAINS` statements directly from pre-indexed section body bytes (zero full-DEF re-scan)."""
     if not body_bytes:
         return []
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "parse_scanchains_from_bytes_rs"):
+        return _rows_to_parsed_chains(rs_mod.parse_scanchains_from_bytes_rs(bytes(body_bytes)))
     chains: list[ParsedScanChain] = []
     seen_names: set[str] = set()
     cur_tokens: list[str] = []
@@ -291,6 +328,9 @@ def parse_scanchains_from_bytes(body_bytes: bytes) -> list[ParsedScanChain]:
 
 def parse_scanchains_from_def(path: Path) -> list[ParsedScanChain]:
     """Parse all `SCANCHAINS` entries from a standalone Scan DEF or inline DEF file."""
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "parse_scanchains_from_def_rs") and path.is_file():
+        return _rows_to_parsed_chains(rs_mod.parse_scanchains_from_def_rs(str(path)))
     chains: list[ParsedScanChain] = []
     seen_names: set[str] = set()
     for stmt in _iter_scanchain_statements(path):

@@ -468,19 +468,30 @@ def coverage(payload, decisions=None) -> dict:
 
 def pack_json(value, max_bytes=67108864, *, record_id_seed=None, evidence_run_id=None):
     """Byte contract used by the shared DB, independent of local files."""
+    from common.binary_codec import get_rust_accel_optional
     from common.sanity_binary_pack import encode_dasan_json
 
     raw = canonical_json(value)
     if len(raw) > max_bytes:
         raise ReviewError("SIZE_LIMIT", "Expanded payload exceeds limit")
-    gz = gzip.compress(raw, mtime=0)
-    compressed = encode_dasan_json(
-        value,
-        raw,
-        gz,
-        record_id_seed=record_id_seed,
-        evidence_run_id=evidence_run_id,
-    )
+    rs = get_rust_accel_optional()
+    if rs is not None and hasattr(rs, "encode_dasan_from_json_rs"):
+        compressed = encode_dasan_json(
+            value,
+            raw,
+            None,
+            record_id_seed=record_id_seed,
+            evidence_run_id=evidence_run_id,
+        )
+    else:
+        gz = gzip.compress(raw, mtime=0)
+        compressed = encode_dasan_json(
+            value,
+            raw,
+            gz,
+            record_id_seed=record_id_seed,
+            evidence_run_id=evidence_run_id,
+        )
     if len(compressed) > max_bytes:
         raise ReviewError("SIZE_LIMIT", "Compressed payload exceeds limit")
     return {"payload_gzip": compressed, "payload_sha256": hashlib.sha256(compressed).hexdigest(),
@@ -488,7 +499,12 @@ def pack_json(value, max_bytes=67108864, *, record_id_seed=None, evidence_run_id
 
 
 def unpack_json(message, max_bytes=67108864):
-    from common.sanity_binary_pack import BinaryPackError, decode_dasan_json, is_dasan_pack
+    from common.binary_codec import get_rust_accel_optional
+    from common.sanity_binary_pack import (
+        BinaryPackError,
+        decode_dasan_json_with_canonical,
+        is_dasan_pack,
+    )
 
     try:
         compressed = message.get("payload_gzip")
@@ -501,16 +517,26 @@ def unpack_json(message, max_bytes=67108864):
             raise ReviewError("INTEGRITY_ERROR", "Compressed payload hash mismatch")
         if is_dasan_pack(compressed):
             try:
-                decoded = decode_dasan_json(compressed, size)
+                decoded, canon = decode_dasan_json_with_canonical(compressed, size)
             except BinaryPackError as exc:
                 raise ReviewError(exc.code, str(exc)) from exc
-            if len(canonical_json(decoded)) != size:
+            if len(canon) != size:
                 raise ReviewError("INTEGRITY_ERROR", "Expanded payload size mismatch")
             return decoded
-        with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
-            raw = stream.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ReviewError("SIZE_LIMIT", "Expanded payload exceeds limit")
+        rs = get_rust_accel_optional()
+        if rs is not None and hasattr(rs, "gzip_decompress_bounded_rs"):
+            try:
+                raw = bytes(rs.gzip_decompress_bounded_rs(compressed, int(max_bytes)))
+            except ValueError as exc:
+                msg = str(exc)
+                if "size limit" in msg:
+                    raise ReviewError("SIZE_LIMIT", "Expanded payload exceeds limit") from exc
+                raise ReviewError("BUNDLE_READ_ERROR", "Cannot decode complete compressed payload") from exc
+        else:
+            with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as stream:
+                raw = stream.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise ReviewError("SIZE_LIMIT", "Expanded payload exceeds limit")
         if len(raw) != size:
             raise ReviewError("INTEGRITY_ERROR", "Expanded payload size mismatch")
         return decode_json(raw.decode("utf-8"))

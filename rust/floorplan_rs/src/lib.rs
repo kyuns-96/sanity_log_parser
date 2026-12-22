@@ -5,6 +5,7 @@ mod cone_rs;
 mod cts_extract_rs;
 mod cts_pack_rs;
 mod cts_scan;
+mod dasan_rs;
 mod def_components;
 mod lef_parse;
 mod mbist_scan;
@@ -16,7 +17,9 @@ mod netlist_graph;
 mod netlist_overlay;
 mod nets_parse;
 mod pack_encoders;
+mod routing_rs;
 mod sanity_rs;
+mod scan_rs;
 mod sdc_rs;
 mod timing_rs;
 mod util;
@@ -67,9 +70,13 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(netlist_overlay::parse_def_netlist_store_rs, m)?)?;
     m.add_function(wrap_pyfunction!(netlist_overlay::create_netlist_store_from_python_rs, m)?)?;
 
-    // Universal DAFPDLT1 block-aware CAS binary delta + deterministic static-libz zlib/gzip
+    // Universal DAFPDLT1 block-aware CAS binary delta + deterministic static-libz zlib/gzip & pure-Rust XZ/LZMA
     m.add_function(wrap_pyfunction!(cas_delta::zlib_compress_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cas_delta::gzip_compress_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::zlib_decompress_bounded_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::gzip_decompress_bounded_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::xz_compress_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cas_delta::xz_decompress_bounded_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cas_delta::compute_cas_part_sketch_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cas_delta::compute_cas_part_sketches_batch_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cas_delta::encode_cas_delta_rs, m)?)?;
@@ -124,5 +131,19 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cts_extract_rs::scan_def_sram_recovery_nets_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts_extract_rs::extract_cts_graph_rs, m)?)?;
     m.add_function(wrap_pyfunction!(cts_extract_rs::build_cts_pack_rows_rs, m)?)?;
+
+    // P1 Scan / Routing / Sanity DASAN1 + SecretGuard acceleration kernels
+    m.add_function(wrap_pyfunction!(scan_rs::parse_scanchains_from_bytes_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(scan_rs::parse_scanchains_from_def_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(scan_rs::encode_scan_chain_polyline_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(scan_rs::decode_scan_chain_polyline_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(scan_rs::compute_scan_chains_metrics_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(scan_rs::compute_occ_clustering_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(routing_rs::accumulate_def_routing_nets_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(routing_rs::parse_routing_dump_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(dasan_rs::encode_dasan_from_json_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(dasan_rs::decode_dasan_to_json_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(dasan_rs::check_public_json_bytes_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(dasan_rs::unpack_source_part_bytes_rs, m)?)?;
     Ok(())
 }
