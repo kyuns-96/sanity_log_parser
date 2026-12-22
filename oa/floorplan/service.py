@@ -1403,6 +1403,10 @@ def get_version_detail(
         pub_rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
         publishes = [{"id": str(r["id"]), "created_at": r.get("created_at"), "created_by": r.get("created_by"), **r["payload"]} for r in pub_rows]
 
+        connectivity_pack = _resolve_unified_netlist_pack_summary(conn, schema, fp_row)
+        if connectivity_pack is not None:
+            _schedule_connectivity_prewarm(service, schema, fp_row)
+
         return {
             "fp_version": {"id": str(fp_row["id"]), "project_id": str(fp_row["project_id"]), "block_id": str(fp_row["block_id"]), **p},
             "scene": _normalize_scene_legacy_kinds(scene),
@@ -1416,7 +1420,7 @@ def get_version_detail(
             "routing_pack": p.get("routing_pack"),
             "scan_pack": p.get("scan_pack"),
             "net_route_pack": p.get("net_route_pack"),
-            "connectivity_pack": _resolve_unified_netlist_pack_summary(conn, schema, fp_row),
+            "connectivity_pack": connectivity_pack,
             "sibling_steps": sibling_steps,
             "attachments": attachments,
             "review": review or {
@@ -3112,7 +3116,62 @@ def _resolve_unified_netlist_pack_summary(conn: Any, schema: str, fp_row: dict[s
         "compressed_bytes": int(row.get("byte_length") or 0),
         "raw_bytes": 0,
         "total_bytes": int(row.get("byte_length") or 0),
+        "rust_accel": get_rust_accel() is not None,
     }
+
+
+_PREWARM_SEM = threading.Semaphore(1)
+_PREWARM_LOCK = threading.Lock()
+_PREWARM_INFLIGHT: set[tuple[str, str, str, str, str, str]] = set()
+
+
+def _schedule_connectivity_prewarm(service: Any, schema: str, fp_row: dict[str, Any]) -> None:
+    """Best-effort background pre-warm of `DAFPNETL` so opening Schematic Trace hits warm RAM/NGSC cache."""
+    if os.environ.get("DESIGN_ATLAS_DISABLE_PREWARM", "").strip().lower() in ("1", "true", "yes"):
+        return
+    if not hasattr(service, "db") or not hasattr(service.db, "connect"):
+        return
+    p = fp_row.get("payload") or {}
+    native_pid = str(p.get("native_project_id") or fp_row.get("project_id") or "")
+    native_bid = str(p.get("native_block_id") or fp_row.get("block_id") or "")
+    native_vid = str(p.get("native_version_id") or p.get("artifact_version_id") or "")
+    net_ver = p.get("net_ver") or p.get("linked_net_ver")
+    revision = p.get("revision") or p.get("linked_revision")
+    layout = p.get("layout") or p.get("linked_layout")
+    if not native_pid or not native_bid:
+        return
+    key = (native_pid, native_bid, native_vid, str(net_ver or ""), str(revision or ""), str(layout or ""))
+    with _PREWARM_LOCK:
+        if key in _PREWARM_INFLIGHT:
+            return
+        _PREWARM_INFLIGHT.add(key)
+
+    def _run() -> None:
+        acquired = _PREWARM_SEM.acquire(blocking=False)
+        if not acquired:
+            with _PREWARM_LOCK:
+                _PREWARM_INFLIGHT.discard(key)
+            return
+        try:
+            with service.db.connect() as conn:
+                load_circuit_bundle(
+                    conn,
+                    schema,
+                    project_id=native_pid,
+                    block_id=native_bid,
+                    version_id=native_vid,
+                    net_ver=net_ver,
+                    revision=revision,
+                    layout=layout,
+                )
+        except Exception:
+            pass
+        finally:
+            _PREWARM_SEM.release()
+            with _PREWARM_LOCK:
+                _PREWARM_INFLIGHT.discard(key)
+
+    threading.Thread(target=_run, name="fp-netlist-prewarm", daemon=True).start()
 
 
 def _load_floorplan_circuit_bundle(
