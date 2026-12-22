@@ -1,6 +1,8 @@
 mod area_power_rs;
 mod cas_delta;
 mod cell_pack_rs;
+mod cone_rs;
+mod cts_extract_rs;
 mod cts_pack_rs;
 mod cts_scan;
 mod def_components;
@@ -15,8 +17,10 @@ mod netlist_overlay;
 mod nets_parse;
 mod pack_encoders;
 mod sanity_rs;
+mod sdc_rs;
 mod timing_rs;
 mod util;
+mod verilog_rs;
 
 use pyo3::prelude::*;
 
@@ -106,5 +110,19 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sanity_rs::cdc_split_and_pack_raw_rs, m)?)?;
     m.add_function(wrap_pyfunction!(sanity_rs::best_anchor_window_rs, m)?)?;
     m.add_function(wrap_pyfunction!(sanity_rs::best_anchor_windows_batch_rs, m)?)?;
+
+    // P0 Circuit & CTS acceleration kernels: Verilog elaborator, SDC parser/index, Cone slicer, CTS extractor/builder
+    m.add_function(wrap_pyfunction!(verilog_rs::elaborate_verilog_files_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(verilog_rs::elaborate_verilog_text_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(sdc_rs::parse_sdc_text_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(sdc_rs::parse_sdc_files_rs, m)?)?;
+    m.add_class::<sdc_rs::RsSdcIndex>()?;
+    m.add_function(wrap_pyfunction!(cone_rs::find_common_root_cause_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cone_rs::extract_cone_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cone_rs::list_net_endpoints_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts_extract_rs::parse_cts_tsv_dump_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts_extract_rs::scan_def_sram_recovery_nets_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts_extract_rs::extract_cts_graph_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(cts_extract_rs::build_cts_pack_rows_rs, m)?)?;
     Ok(())
 }

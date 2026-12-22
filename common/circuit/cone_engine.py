@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import math
 from typing import Any, Literal
 
+from common.floorplan._rust_accel import get_rust_accel
 from .cell_meta import CODE_TO_PIN_DIR, evaluate_gate_constants
 from .flyline_query import _build_scene_coord_fallback
 from .netlist_pack import NetlistGraph, PinEndpoint, ResolvedTarget
@@ -195,6 +196,19 @@ def find_common_root_cause(
     max_depth: int = 24,
 ) -> dict[str, Any] | None:
     """Given multiple violation targets from a GCA group, find the closest shared upstream bottleneck node."""
+    rs_graph = getattr(graph, "_rs", None)
+    rs_sdc = getattr(sdc, "_rs", None) if sdc is not None else None
+    if rs_graph is not None and (sdc is None or rs_sdc is not None):
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "find_common_root_cause_rs"):
+            return rs_mod.find_common_root_cause_rs(
+                rs_graph,
+                graph.top_module,
+                rs_sdc,
+                list(raw_targets),
+                int(max_samples),
+                int(max_depth),
+            )
     resolved: list[ResolvedTarget] = []
     for raw in raw_targets:
         if len(resolved) >= max_samples:
@@ -322,6 +336,57 @@ def extract_cone(
     max_pins_per_node: int | None = None,
 ) -> dict[str, Any]:
     """Slice an interactive GCA/Floorplan schematic cone with SDC overlay, constant propagation, and buffer collapsing."""
+    rs_graph = getattr(graph, "_rs", None)
+    rs_sdc = getattr(sdc, "_rs", None) if sdc is not None else None
+    if rs_graph is not None and (sdc is None or rs_sdc is not None):
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "extract_cone_rs"):
+            scene_inst_xy: dict[str, tuple[float, float]] | None = None
+            scene_port_xy: dict[str, tuple[float, float]] | None = None
+            if include_coords and scene is not None:
+                scene_inst_xy, scene_port_xy = _build_scene_coord_fallback(scene)
+            res = rs_mod.extract_cone_rs(
+                rs_graph,
+                graph.top_module,
+                rs_sdc,
+                target,
+                list(targets) if targets is not None else None,
+                gca_rule,
+                direction,
+                fanin_depth,
+                fanout_depth,
+                int(max_nodes),
+                bool(collapse_buffers),
+                expand_node_id,
+                expand_direction,
+                list(existing_node_ids) if existing_node_ids is not None else None,
+                pin_filter,
+                bool(stop_at_seq),
+                int(pull_control_hops),
+                expand_depth,
+                max_branch,
+                bool(include_coords),
+                scene_inst_xy,
+                scene_port_xy,
+                list(add_node_ids) if add_node_ids is not None else None,
+                list(exclude_node_ids) if exclude_node_ids is not None else None,
+                max_pins_per_node,
+            )
+            if res.get("found"):
+                exc_idxs = res.pop("_matched_exception_indices", ())
+                cg_idxs = res.pop("_matched_clock_group_indices", ())
+                res["exceptions"] = (
+                    [sdc.data.exceptions[i].model_dump() for i in exc_idxs]
+                    if sdc is not None
+                    else []
+                )
+                res["clock_groups"] = (
+                    [sdc.data.clock_groups[i].model_dump() for i in cg_idxs]
+                    if sdc is not None
+                    else []
+                )
+            return res
+
     max_nodes = max(12, min(220, int(max_nodes)))
     mb_root = max(1, min(64, int(max_branch))) if max_branch is not None else 12
     mb_deep = max(1, min(mb_root, mb_root // 2 if max_branch is not None else 6))
@@ -1444,6 +1509,20 @@ def list_net_endpoints(
     limit: int = 80,
 ) -> dict[str, Any]:
     """List all drivers and loads of a net with physical coordinates and distance from primary driver."""
+    rs_graph = getattr(graph, "_rs", None)
+    if rs_graph is not None:
+        rs_mod = get_rust_accel()
+        if rs_mod is not None and hasattr(rs_mod, "list_net_endpoints_rs"):
+            scene_inst_xy, scene_port_xy = _build_scene_coord_fallback(scene) if scene is not None else (None, None)
+            return rs_mod.list_net_endpoints_rs(
+                rs_graph,
+                net_name,
+                scene_inst_xy,
+                scene_port_xy,
+                query,
+                sort_by,
+                int(limit),
+            )
     clean = net_name.strip()
     nid = graph.find_net_id(clean)
     if nid is None and clean.startswith("/"):
