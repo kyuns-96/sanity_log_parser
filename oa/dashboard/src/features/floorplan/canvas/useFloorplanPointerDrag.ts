@@ -1096,7 +1096,7 @@ export function useFloorplanPointerDrag({
       }
     }
 
-    if (tool === 'sandbox' && canWrite && nextSel.has(macro.inst_name)) {
+    if (!toggle && tool === 'sandbox' && canWrite && nextSel.has(macro.inst_name)) {
       const [ux, uy] = clientToUm(e.clientX, e.clientY)
       const origins = new Map<string, MacroOrigin>()
       const moving: EffectiveMacroBox[] = []
@@ -2141,7 +2141,7 @@ export function useFloorplanPointerDrag({
         clearCellSelection(true)
       }
       mouseDownCellRef.current = null
-      clearSelection()
+      if (!drag.toggleCell) clearSelection()
       if (!drag.toggleCell && !ctsActive && layers.halo && !boundDrawMode && !blockageDrawKind && !cellSelectMode && clientX !== undefined && clientY !== undefined) {
         const [ux, uy] = clientToUm(clientX, clientY)
         const hitBlk = findBlockageAtPoint(effectiveBlockagesRes.active, ux, uy)

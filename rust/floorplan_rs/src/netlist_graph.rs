@@ -2725,12 +2725,22 @@ impl RsNetlistGraph {
                 0.0
             };
 
+            let pin_name = |pid: u32| -> &str {
+                if pid == PIN_NONE {
+                    ""
+                } else {
+                    self.pin_names[pid as usize].as_str()
+                }
+            };
             let cmp_lines = |a: &LineRec, b: &LineRec| {
                 b.distance_um
                     .total_cmp(&a.distance_um)
                     .then_with(|| a.hops.cmp(&b.hops))
                     .then_with(|| node_name(a.src_tagged).cmp(node_name(b.src_tagged)))
                     .then_with(|| node_name(a.dst_tagged).cmp(node_name(b.dst_tagged)))
+                    .then_with(|| a.dir_u8.cmp(&b.dir_u8))
+                    .then_with(|| pin_name(a.src_pin_id).cmp(pin_name(b.src_pin_id)))
+                    .then_with(|| pin_name(a.dst_pin_id).cmp(pin_name(b.dst_pin_id)))
             };
 
             // 4. Optional module bundling (must see all lines; sort first for deterministic sample_nets)
@@ -2825,20 +2835,145 @@ impl RsNetlistGraph {
                         .cmp(&a.count)
                         .then_with(|| b.avg_distance_um.total_cmp(&a.avg_distance_um))
                         .then_with(|| a.group_name.cmp(&b.group_name))
+                        .then_with(|| a.target_name.cmp(&b.target_name))
+                        .then_with(|| a.dir_u8.cmp(&b.dir_u8))
                 });
-            } else if total_lines > eff_max_lines {
-                // O(N) partial selection + O(K log K) sort for top-K longest lines
-                all_lines.select_nth_unstable_by(eff_max_lines, cmp_lines);
-                all_lines.truncate(eff_max_lines);
-                all_lines.sort_unstable_by(cmp_lines);
-            } else {
-                all_lines.sort_unstable_by(cmp_lines);
             }
 
+            // 5. Fair two-level water-filling top-K selection (per-target, then fanin/fanout)
             let truncated = total_lines > eff_max_lines;
-            if all_lines.len() > eff_max_lines {
-                all_lines.truncate(eff_max_lines);
-            }
+            let shown_lines: Vec<LineRec> = if truncated {
+                struct TargetBucket {
+                    owner_tagged: u32,
+                    in_lines: Vec<LineRec>,
+                    out_lines: Vec<LineRec>,
+                    in_max_dist: f64,
+                    out_max_dist: f64,
+                }
+                let mut bucket_map: FxHashMap<u32, usize> = FxHashMap::default();
+                let mut buckets: Vec<TargetBucket> = Vec::new();
+                for ln in all_lines {
+                    let owner_tagged = if ln.dir_u8 == 0 { ln.dst_tagged } else { ln.src_tagged };
+                    let b_idx = if let Some(&idx) = bucket_map.get(&owner_tagged) {
+                        idx
+                    } else {
+                        let idx = buckets.len();
+                        bucket_map.insert(owner_tagged, idx);
+                        buckets.push(TargetBucket {
+                            owner_tagged,
+                            in_lines: Vec::new(),
+                            out_lines: Vec::new(),
+                            in_max_dist: -1.0,
+                            out_max_dist: -1.0,
+                        });
+                        idx
+                    };
+                    let b = &mut buckets[b_idx];
+                    if ln.dir_u8 == 0 {
+                        if ln.distance_um > b.in_max_dist {
+                            b.in_max_dist = ln.distance_um;
+                        }
+                        b.in_lines.push(ln);
+                    } else {
+                        if ln.distance_um > b.out_max_dist {
+                            b.out_max_dist = ln.distance_um;
+                        }
+                        b.out_lines.push(ln);
+                    }
+                }
+
+                let mut assigned = vec![0usize; buckets.len()];
+                let mut active: Vec<usize> = (0..buckets.len()).collect();
+                let mut remaining_budget = eff_max_lines;
+                while !active.is_empty() && remaining_budget > 0 {
+                    let rem_count = active.len();
+                    let fair_share = remaining_budget / rem_count;
+                    let mut next_active: Vec<usize> = Vec::with_capacity(rem_count);
+                    let mut any_satisfied = false;
+                    for &idx in &active {
+                        let tlen = buckets[idx].in_lines.len() + buckets[idx].out_lines.len();
+                        if tlen <= fair_share {
+                            assigned[idx] = tlen;
+                            remaining_budget -= tlen;
+                            any_satisfied = true;
+                        } else {
+                            next_active.push(idx);
+                        }
+                    }
+                    if any_satisfied {
+                        active = next_active;
+                    } else {
+                        let base = remaining_budget / rem_count;
+                        let extra = remaining_budget % rem_count;
+                        active.sort_unstable_by(|&a, &b| {
+                            let ba = &buckets[a];
+                            let bb = &buckets[b];
+                            let ma = ba.in_max_dist.max(ba.out_max_dist);
+                            let mb = bb.in_max_dist.max(bb.out_max_dist);
+                            mb.total_cmp(&ma)
+                                .then_with(|| node_name(ba.owner_tagged).cmp(node_name(bb.owner_tagged)))
+                                .then_with(|| {
+                                    ((ba.owner_tagged & PORT_TAG_BIT) != 0)
+                                        .cmp(&((bb.owner_tagged & PORT_TAG_BIT) != 0))
+                                })
+                        });
+                        for (pos, &idx) in active.iter().enumerate() {
+                            assigned[idx] = base + usize::from(pos < extra);
+                        }
+                        break;
+                    }
+                }
+
+                let take_top_k = |vec: &mut Vec<LineRec>, k: usize, out: &mut Vec<LineRec>| {
+                    if k == 0 || vec.is_empty() {
+                        return;
+                    }
+                    if k < vec.len() {
+                        vec.select_nth_unstable_by(k, cmp_lines);
+                        vec.truncate(k);
+                    }
+                    out.append(vec);
+                };
+
+                let mut picked: Vec<LineRec> = Vec::with_capacity(eff_max_lines);
+                for (idx, mut b) in buckets.into_iter().enumerate() {
+                    let q = assigned[idx];
+                    if q == 0 {
+                        continue;
+                    }
+                    let tlen = b.in_lines.len() + b.out_lines.len();
+                    if q >= tlen {
+                        picked.append(&mut b.in_lines);
+                        picked.append(&mut b.out_lines);
+                    } else if b.in_lines.is_empty() {
+                        take_top_k(&mut b.out_lines, q, &mut picked);
+                    } else if b.out_lines.is_empty() {
+                        take_top_k(&mut b.in_lines, q, &mut picked);
+                    } else {
+                        let half = q / 2;
+                        let (q_in, q_out) = if b.in_lines.len() <= half {
+                            let qi = b.in_lines.len();
+                            (qi, q - qi)
+                        } else if b.out_lines.len() <= half {
+                            let qo = b.out_lines.len();
+                            (q - qo, qo)
+                        } else {
+                            let rem = q - 2 * half;
+                            let qi = half + usize::from(rem == 1 && b.in_max_dist > b.out_max_dist);
+                            (qi, q - qi)
+                        };
+                        take_top_k(&mut b.in_lines, q_in, &mut picked);
+                        take_top_k(&mut b.out_lines, q_out, &mut picked);
+                    }
+                }
+                picked.sort_unstable_by(cmp_lines);
+                picked
+            } else {
+                if !bundle_by_module {
+                    all_lines.sort_unstable_by(cmp_lines);
+                }
+                all_lines
+            };
 
             let query_ms = round_n(t0.elapsed().as_secs_f64() * 1000.0, 100.0);
             FlylineResult {
@@ -2846,7 +2981,7 @@ impl RsNetlistGraph {
                 eff_max_fanout,
                 resolved_targets,
                 missing_targets,
-                shown_lines: all_lines,
+                shown_lines,
                 bundles,
                 total_fanin,
                 total_fanout,

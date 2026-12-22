@@ -392,9 +392,9 @@ export const FlylineOverlay = memo(function FlylineOverlay({
     const visKinds = visKindsRef.current
 
     const baseAlpha = isDarkTheme
-      ? (lineCount > 400 ? 0.45 : lineCount > 150 ? 0.62 : 0.82)
-      : (lineCount > 400 ? 0.52 : lineCount > 150 ? 0.68 : 0.86)
-    const baseWidth = lineCount > 400 ? 0.9 : lineCount > 150 ? 1.15 : 1.5
+      ? (lineCount > 1000 ? 0.36 : lineCount > 400 ? 0.45 : lineCount > 150 ? 0.62 : 0.82)
+      : (lineCount > 1000 ? 0.42 : lineCount > 400 ? 0.52 : lineCount > 150 ? 0.68 : 0.86)
+    const baseWidth = lineCount > 1000 ? 0.8 : lineCount > 400 ? 0.9 : lineCount > 150 ? 1.15 : 1.5
     const drawArrows = lineCount <= 260
     const dotR = lineCount > 300 ? 2.1 : 2.9
 

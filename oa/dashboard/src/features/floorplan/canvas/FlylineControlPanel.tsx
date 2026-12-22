@@ -198,7 +198,7 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
       {/* Target & Stats status */}
       {activeTargets.length === 0 ? (
         <div className="fp-flyline-hint">
-          Memory(Macro), Flip-Flop, Latch, 또는 Combi 셀을 클릭하면 Data Flyline이 표시됩니다.
+          Memory(Macro), Flip-Flop, Latch, 또는 Combi 셀을 클릭하면 Data Flyline이 표시됩니다. (Shift/Ctrl+클릭·드래그로 다중 선택)
         </div>
       ) : loading ? (
         <div className="fp-flyline-loading">
@@ -214,6 +214,11 @@ export const FlylineControlPanel = memo(function FlylineControlPanel({
             <span className="is-out">Out <b>{data.stats.total_fanout}</b> ({data.stats.unique_fanout_endpoints})</span>
             <span>Max <b>{data.stats.max_distance_um.toFixed(1)}µm</b></span>
             <span>Avg <b>{data.stats.avg_distance_um.toFixed(1)}µm</b></span>
+            {data.stats.truncated && (
+              <span className="is-muted" title="대상별 균등 배분으로 상위 원거리 연결 표시 중">
+                표시 <b>{data.stats.shown_lines}</b>/{data.stats.total_lines}
+              </span>
+            )}
             {data.stats.skipped_high_fanout_nets > 0 && (
               <span className="is-muted">HF제외 {data.stats.skipped_high_fanout_nets}</span>
             )}
