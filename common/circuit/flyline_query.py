@@ -70,7 +70,7 @@ def query_netlist_flylines(
     mode: Literal["through_combi", "direct_1hop", "multi_hop"] = "through_combi",
     direction: Literal["both", "fanin", "fanout"] = "both",
     max_depth: int = 16,
-    max_fanout: int = 64,
+    max_fanout: int = 512,
     max_lines: int = 600,
     include_clock: bool = False,
     include_port: bool = True,

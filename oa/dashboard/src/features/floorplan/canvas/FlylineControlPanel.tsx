@@ -42,6 +42,8 @@ const KIND_BADGE: Record<string, string> = {
   port: 'PORT',
 }
 
+const MAX_FANOUT_OPTIONS = [512, 1024, 2048, 4096, 8192] as const
+
 export function FlylineControlPanel({
   summary,
   mode,
@@ -64,6 +66,9 @@ export function FlylineControlPanel({
   onClose,
 }: FlylineControlPanelProps) {
   const [listExpanded, setListExpanded] = useState(false)
+  const fanoutOptions = MAX_FANOUT_OPTIONS.includes(maxFanout as (typeof MAX_FANOUT_OPTIONS)[number])
+    ? MAX_FANOUT_OPTIONS
+    : [...MAX_FANOUT_OPTIONS, maxFanout].sort((a, b) => a - b)
 
   return (
     <div
@@ -161,7 +166,7 @@ export function FlylineControlPanel({
             value={maxFanout}
             onChange={e => onMaxFanoutChange(Number(e.target.value))}
           >
-            {[16, 32, 64, 128, 256, 512].map(v => (
+            {fanoutOptions.map(v => (
               <option key={v} value={v}>{v}</option>
             ))}
           </select>

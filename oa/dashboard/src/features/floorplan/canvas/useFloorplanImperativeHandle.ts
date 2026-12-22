@@ -417,7 +417,7 @@ export function useFloorplanImperativeHandle({
         if (opts.enabled !== undefined) setFlylineEnabled(opts.enabled)
         if (opts.mode !== undefined) setFlylineMode(opts.mode)
         if (opts.direction !== undefined) setFlylineDirection(opts.direction)
-        if (opts.maxFanout !== undefined) setFlylineMaxFanout(Math.max(1, Math.min(1024, Math.round(opts.maxFanout))))
+        if (opts.maxFanout !== undefined) setFlylineMaxFanout(Math.max(1, Math.min(8192, Math.round(opts.maxFanout))))
         if (opts.maxDepth !== undefined) setFlylineMaxDepth(Math.max(1, Math.min(32, Math.round(opts.maxDepth))))
         if (opts.bundleByModule !== undefined) setFlylineBundleByModule(opts.bundleByModule)
         if (opts.minDistanceUm !== undefined) setFlylineMinDistanceUm(Math.max(0, opts.minDistanceUm))

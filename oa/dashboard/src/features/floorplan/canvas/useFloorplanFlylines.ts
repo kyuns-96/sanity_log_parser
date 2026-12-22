@@ -44,7 +44,7 @@ export function useFloorplanFlylines({
   const [flylineEnabled, setFlylineEnabled] = useState(false)
   const [flylineMode, setFlylineMode] = useState<FlylineMode>('through_combi')
   const [flylineDirection, setFlylineDirection] = useState<FlylineDirection>('both')
-  const [flylineMaxFanout, setFlylineMaxFanout] = useState(64)
+  const [flylineMaxFanout, setFlylineMaxFanout] = useState(512)
   const [flylineMaxDepth, setFlylineMaxDepth] = useState(16)
   const [flylineMaxLines, setFlylineMaxLines] = useState(600)
   const [flylineBundleByModule, setFlylineBundleByModule] = useState(false)
