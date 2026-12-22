@@ -2205,3 +2205,217 @@ pub fn search_cell_name_blocks_rs<'py>(
     out.set_item("failed_blocks", merged.failed_blocks)?;
     Ok(out.unbind())
 }
+
+// ── Compact Full-Depth Hierarchy Tree Codec (`HTR1` v1) for `DAFPNAME` ──────────────────────────
+
+const HTR1_MAGIC: &[u8; 4] = b"HTR1";
+const HTR1_VERSION: u32 = 1;
+const MAX_HTR1_BODY_BYTES: usize = 3_670_016 - 16;
+
+/// Build a compact zlib-compressed `HTR1` v1 full-depth hierarchy tree block from per-parent stats:
+/// `(parent_path, cell_count, ff_count, lat_count, min_x_q, min_y_q, max_x_q, max_y_q)`.
+///
+/// Nodes are emitted in deterministic preorder DFS sorted by `(cell_count DESC, name UTF-8 ASC)`,
+/// storing only short segment names (`\0`-joined) + columnar TypedArray-ready SoA columns.
+/// Returns `Ok(Some((compressed_bytes, raw_len, node_count, max_depth)))` or `Ok(None)` if empty/too large.
+pub(crate) fn encode_cell_name_hier_tree_pub(
+    parent_stats: &[(String, u32, u32, u32, u16, u16, u16, u16)],
+    sep: &str,
+    compress_level: u32,
+) -> Result<Option<(Vec<u8>, usize, usize, usize)>, String> {
+    if parent_stats.is_empty() {
+        return Ok(None);
+    }
+    let eff_sep = if sep.is_empty() { "/" } else { sep };
+
+    struct TrieNode {
+        name: String,
+        cells: u32,
+        ff: u32,
+        lat: u32,
+        x0: u16,
+        y0: u16,
+        x1: u16,
+        y1: u16,
+        children: Vec<usize>,
+    }
+
+    let mut nodes: Vec<TrieNode> = Vec::with_capacity(parent_stats.len().saturating_mul(2).min(262_144) + 1);
+    nodes.push(TrieNode {
+        name: String::new(),
+        cells: 0,
+        ff: 0,
+        lat: 0,
+        x0: u16::MAX,
+        y0: u16::MAX,
+        x1: 0,
+        y1: 0,
+        children: Vec::new(),
+    });
+    let mut child_lookup: FxHashMap<(usize, String), usize> = FxHashMap::default();
+    child_lookup.reserve(parent_stats.len());
+    let mut max_depth = 0usize;
+
+    for (p_str, cnt, ff, lat, x0, y0, x1, y1) in parent_stats {
+        if *cnt == 0 {
+            continue;
+        }
+        let segs: Vec<&str> = if p_str.is_empty() {
+            Vec::new()
+        } else {
+            p_str.split(eff_sep).filter(|s| !s.is_empty()).collect()
+        };
+        let is_top = segs.is_empty();
+        if !is_top && segs.len() > max_depth {
+            max_depth = segs.len();
+        }
+        let mut cur = 0usize;
+        let iter_segs: Vec<&str> = if is_top { vec!["(top)"] } else { segs };
+        for raw_seg in iter_segs {
+            let clean_seg = if raw_seg.contains('\0') {
+                raw_seg.replace('\0', "")
+            } else {
+                raw_seg.to_string()
+            };
+            if clean_seg.is_empty() {
+                continue;
+            }
+            let next_id = if let Some(&existing) = child_lookup.get(&(cur, clean_seg.clone())) {
+                existing
+            } else {
+                let nid = nodes.len();
+                nodes.push(TrieNode {
+                    name: clean_seg.clone(),
+                    cells: 0,
+                    ff: 0,
+                    lat: 0,
+                    x0: u16::MAX,
+                    y0: u16::MAX,
+                    x1: 0,
+                    y1: 0,
+                    children: Vec::new(),
+                });
+                nodes[cur].children.push(nid);
+                child_lookup.insert((cur, clean_seg), nid);
+                nid
+            };
+            let nd = &mut nodes[next_id];
+            nd.cells = nd.cells.saturating_add(*cnt);
+            nd.ff = nd.ff.saturating_add(*ff);
+            nd.lat = nd.lat.saturating_add(*lat);
+            if *x0 < nd.x0 { nd.x0 = *x0; }
+            if *y0 < nd.y0 { nd.y0 = *y0; }
+            if *x1 > nd.x1 { nd.x1 = *x1; }
+            if *y1 > nd.y1 { nd.y1 = *y1; }
+            cur = next_id;
+        }
+    }
+
+    let n_total = nodes.len().saturating_sub(1);
+    if n_total == 0 {
+        return Ok(None);
+    }
+
+    // Sort sibling lists deterministically by (subtree_cells DESC, name UTF-8 ASC)
+    let sort_keys: Vec<(u32, &[u8])> = nodes.iter().map(|nd| (nd.cells, nd.name.as_bytes())).collect();
+    let mut children_sorted: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|nd| {
+            let mut ch = nd.children.clone();
+            if ch.len() > 1 {
+                ch.sort_unstable_by(|&a, &b| {
+                    sort_keys[b]
+                        .0
+                        .cmp(&sort_keys[a].0)
+                        .then_with(|| sort_keys[a].1.cmp(sort_keys[b].1))
+                });
+            }
+            ch
+        })
+        .collect();
+
+    // Iterative preorder DFS emission
+    let mut parent_ids: Vec<i32> = Vec::with_capacity(n_total);
+    let mut cell_counts: Vec<u32> = Vec::with_capacity(n_total);
+    let mut ff_counts: Vec<u32> = Vec::with_capacity(n_total);
+    let mut lat_counts: Vec<u32> = Vec::with_capacity(n_total);
+    let mut bx0: Vec<u16> = Vec::with_capacity(n_total);
+    let mut by0: Vec<u16> = Vec::with_capacity(n_total);
+    let mut bx1: Vec<u16> = Vec::with_capacity(n_total);
+    let mut by1: Vec<u16> = Vec::with_capacity(n_total);
+    let mut name_blob: Vec<u8> = Vec::with_capacity(n_total * 14);
+
+    let mut stack: Vec<(usize, i32)> = Vec::with_capacity(64);
+    for &root_cid in children_sorted[0].iter().rev() {
+        stack.push((root_cid, -1i32));
+    }
+    while let Some((tid, out_parent)) = stack.pop() {
+        let out_id = parent_ids.len() as i32;
+        let nd = &nodes[tid];
+        parent_ids.push(out_parent);
+        cell_counts.push(nd.cells);
+        ff_counts.push(nd.ff);
+        lat_counts.push(nd.lat);
+        let (rx0, ry0, rx1, ry1) = if nd.x0 <= nd.x1 && nd.y0 <= nd.y1 {
+            (nd.x0, nd.y0, nd.x1, nd.y1)
+        } else {
+            (0, 0, 0, 0)
+        };
+        bx0.push(rx0);
+        by0.push(ry0);
+        bx1.push(rx1);
+        by1.push(ry1);
+        if out_id > 0 {
+            name_blob.push(0);
+        }
+        name_blob.extend_from_slice(nd.name.as_bytes());
+
+        let kids = std::mem::take(&mut children_sorted[tid]);
+        for &cid in kids.iter().rev() {
+            stack.push((cid, out_id));
+        }
+    }
+
+    let n_emit = parent_ids.len();
+    if n_emit == 0 {
+        return Ok(None);
+    }
+    let raw_len = 16 + n_emit * (4 + 4 + 4 + 4 + 2 + 2 + 2 + 2) + 4 + name_blob.len();
+    let mut raw = Vec::with_capacity(raw_len);
+    raw.extend_from_slice(HTR1_MAGIC);
+    raw.extend_from_slice(&HTR1_VERSION.to_le_bytes());
+    raw.extend_from_slice(&(n_emit as u32).to_le_bytes());
+    raw.extend_from_slice(&0u32.to_le_bytes());
+    for v in parent_ids {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in cell_counts {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in ff_counts {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in lat_counts {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in bx0 {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in by0 {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in bx1 {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in by1 {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    raw.extend_from_slice(&(name_blob.len() as u32).to_le_bytes());
+    raw.extend_from_slice(&name_blob);
+
+    let comp = zlib_compress(&raw, compress_level)?;
+    if comp.len() > MAX_HTR1_BODY_BYTES {
+        return Ok(None);
+    }
+    Ok(Some((comp, raw.len(), n_emit, max_depth.min(512))))
+}

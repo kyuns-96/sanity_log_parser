@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 
 use crate::cell_pack_rs::{
     compute_attr_raster_dims, compute_drive_raster_blocks_pub, compute_node_coverage_pub,
-    compute_vt_raster_blocks_pub, encode_chunk_cell_and_pins_pub, encode_chunk_cell_only_pub,
-    COVERAGE_LONG_SIDE,
+    compute_vt_raster_blocks_pub, encode_cell_name_hier_tree_pub, encode_chunk_cell_and_pins_pub,
+    encode_chunk_cell_only_pub, COVERAGE_LONG_SIDE,
 };
 use crate::util::{
     build_pool, eq_ignore_ascii_case, find_first_safe_def_semicolon, inst_hash64,
@@ -1978,6 +1978,7 @@ pub fn scan_def_components_rs<'py>(
     struct NamePackBuiltRs {
         blocks: Vec<(usize, usize, usize, usize, usize, usize, String, String, String, String, (u16, u16, u16, u16))>,
         parts: Vec<(usize, Vec<u8>, String)>,
+        hier_tree: Option<(usize, usize, usize, usize, usize, usize)>,
         total_cells: usize,
         total_ff: usize,
         total_lat: usize,
@@ -2988,8 +2989,8 @@ pub fn scan_def_components_rs<'py>(
                         .collect()
                 })?;
 
-                // 1 CDC block = 1 CAS part when <= 2048 blocks, else CDC-pack within 4096 parts!
-                let (name_locs, name_parts): (Vec<(usize, usize, usize)>, Vec<(usize, Vec<u8>, String)>) =
+                // 1 CDC block = 1 CAS part when <= 2048 blocks, else CDC-pack within 4095 parts (reserve last slot for HTR1)!
+                let (name_locs, mut name_parts): (Vec<(usize, usize, usize)>, Vec<(usize, Vec<u8>, String)>) =
                     if enc_blks.len() <= 2048 {
                         let parts: Vec<(usize, Vec<u8>, String)> = pool.install(|| {
                             enc_blks
@@ -3021,9 +3022,59 @@ pub fn scan_def_components_rs<'py>(
                             })
                             .collect();
                         pool.install(|| {
-                            pack_blocks_into_cdc_parts(&items, b"DAFPNAME", 1, 2, 4096)
+                            pack_blocks_into_cdc_parts(&items, b"DAFPNAME", 1, 2, 4095)
                         })
                     };
+
+                // Build compact full-depth hierarchy tree block (`HTR1` v1) in a dedicated last CAS part
+                let parent_stats: Vec<(String, u32, u32, u32, u16, u16, u16, u16)> = pool.install(|| {
+                    sorted_runs
+                        .par_iter()
+                        .filter_map(|(p_str, leaves, xs, ys, kinds)| {
+                            let n = leaves.len();
+                            if n == 0 {
+                                return None;
+                            }
+                            let mut ff_c = 0u32;
+                            let mut lat_c = 0u32;
+                            let mut x0 = u16::MAX;
+                            let mut y0 = u16::MAX;
+                            let mut x1 = 0u16;
+                            let mut y1 = 0u16;
+                            for i in 0..n {
+                                let kv = kinds[i] & 3;
+                                if kv == 1 {
+                                    ff_c += 1;
+                                } else if kv == 2 {
+                                    lat_c += 1;
+                                }
+                                let xv = xs[i];
+                                let yv = ys[i];
+                                if xv < x0 { x0 = xv; }
+                                if xv > x1 { x1 = xv; }
+                                if yv < y0 { y0 = yv; }
+                                if yv > y1 { y1 = yv; }
+                            }
+                            Some((p_str.clone(), n as u32, ff_c, lat_c, x0, y0, x1, y1))
+                        })
+                        .collect()
+                });
+                let hier_tree_ref = if name_parts.len() < 4096 {
+                    if let Some((ht_comp, ht_raw_len, ht_nodes, ht_max_depth)) =
+                        encode_cell_name_hier_tree_pub(&parent_stats, sep_str.as_str(), 6)?
+                    {
+                        let pno = name_parts.len();
+                        let blen = ht_comp.len();
+                        let framed = pack_dafp_frame(b"DAFPNAME", 1, 2, &ht_comp);
+                        let sha = sha256_hex(&framed);
+                        name_parts.push((pno, framed, sha));
+                        Some((pno, 0usize, blen, ht_nodes, ht_max_depth, ht_raw_len))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
 
                 let mut tot_cells = 0usize;
                 let mut tot_ff = 0usize;
@@ -3044,6 +3095,7 @@ pub fn scan_def_components_rs<'py>(
                     Some(NamePackBuiltRs {
                         blocks: blk_refs,
                         parts: name_parts,
+                        hier_tree: hier_tree_ref,
                         total_cells: tot_cells,
                         total_ff: tot_ff,
                         total_lat: tot_lat,
@@ -3443,6 +3495,9 @@ pub fn scan_def_components_rs<'py>(
             pl.append((pno, PyBytes::new(py, &f).unbind(), s))?;
         }
         d.set_item("parts", pl)?;
+        if let Some(ht) = np.hier_tree {
+            d.set_item("hier_tree", ht)?;
+        }
         d.set_item("total_cells", np.total_cells)?;
         d.set_item("total_ff", np.total_ff)?;
         d.set_item("total_lat", np.total_lat)?;

@@ -1880,20 +1880,21 @@ export function FloorplanCanvas({
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
     if (!cellPackStore) return []
     const order: string[] = []
-    const grouped = new Map<string, { path: string; color: string; focused: boolean; dimmed?: boolean; selected?: boolean; selectionPreview?: boolean; outlineOnly: boolean; nodeSet: Set<number> }>()
+    const grouped = new Map<string, { path: string; color: string; focused: boolean; dimmed?: boolean; selected?: boolean; selectionPreview?: boolean; outlineOnly: boolean; nodeSet: Set<number>; deepPaths: Set<string> }>()
     const paintedModulePaths = new Set<string>()
     for (const layer of moduleLayers) {
       if (layer.isMacro) continue
       paintedModulePaths.add(layer.path)
       const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
-      if (!nodeIds.length) continue
+      const isDeep = !nodeIds.length && Boolean(cellNamePackStore)
+      if (!nodeIds.length && !isDeep) continue
       const fKey = moduleLayerFocusKey(layer)
       const focused = fKey === activeFocusModule || layer.path === activeFocusModule
       const isSelectedMod = selectedModuleSet.has(layer.path)
       const outlineOnly = layer.fillStyle === 'outline'
       let entry = grouped.get(fKey)
       if (!entry) {
-        entry = { path: fKey, color: layer.color, focused, dimmed: Boolean(activeFocusBist), selected: isSelectedMod, outlineOnly, nodeSet: new Set<number>() }
+        entry = { path: fKey, color: layer.color, focused, dimmed: Boolean(activeFocusBist), selected: isSelectedMod, outlineOnly, nodeSet: new Set<number>(), deepPaths: new Set<string>() }
         grouped.set(fKey, entry)
         order.push(fKey)
       } else {
@@ -1901,8 +1902,12 @@ export function FloorplanCanvas({
         if (isSelectedMod) entry.selected = true
         if (!outlineOnly) entry.outlineOnly = false
       }
-      for (let i = 0; i < nodeIds.length; i++) {
-        entry.nodeSet.add(nodeIds[i])
+      if (isDeep) {
+        entry.deepPaths.add(layer.path)
+      } else {
+        for (let i = 0; i < nodeIds.length; i++) {
+          entry.nodeSet.add(nodeIds[i])
+        }
       }
     }
     if (selectedModules.length > 0) {
@@ -1912,7 +1917,8 @@ export function FloorplanCanvas({
         const multiVisible = order.length + unpaintedSelected.length > 1
         for (const path of unpaintedSelected) {
           const nodeIds = cellPackStore.descendantIdsForPath(path)
-          if (!nodeIds.length) continue
+          const isDeep = !nodeIds.length && Boolean(cellNamePackStore)
+          if (!nodeIds.length && !isDeep) continue
           const focused = path === activeFocusModule
           const dimmed = Boolean(activeFocusBist) || Boolean(multiVisible && activeFocusModule && !focused)
           grouped.set(path, {
@@ -1924,16 +1930,22 @@ export function FloorplanCanvas({
             selectionPreview: true,
             outlineOnly: false,
             nodeSet: new Set<number>(nodeIds),
+            deepPaths: new Set<string>(isDeep ? [path] : []),
           })
           order.push(path)
         }
       } else if (unpaintedSelected.length > 16) {
         const selNodeSet = new Set<number>()
+        const selDeepSet = new Set<string>()
         for (const path of unpaintedSelected) {
           const nodeIds = cellPackStore.descendantIdsForPath(path)
-          for (let i = 0; i < nodeIds.length; i++) selNodeSet.add(nodeIds[i])
+          if (nodeIds.length > 0) {
+            for (let i = 0; i < nodeIds.length; i++) selNodeSet.add(nodeIds[i])
+          } else if (cellNamePackStore) {
+            selDeepSet.add(path)
+          }
         }
-        if (selNodeSet.size > 0) {
+        if (selNodeSet.size > 0 || selDeepSet.size > 0) {
           const previewKey = `__sel_preview__:${unpaintedSelected.join('|')}`
           grouped.set(previewKey, {
             path: previewKey,
@@ -1944,6 +1956,7 @@ export function FloorplanCanvas({
             selectionPreview: true,
             outlineOnly: false,
             nodeSet: selNodeSet,
+            deepPaths: selDeepSet,
           })
           order.push(previewKey)
         }
@@ -1967,12 +1980,14 @@ export function FloorplanCanvas({
           dimmed,
           outlineOnly: false,
           nodeSet: new Set(bg.ctrlNodeIds),
+          deepPaths: new Set<string>(),
         })
         order.push(bg.key)
       }
     }
     return order.map(k => {
       const e = grouped.get(k)!
+      const dp = e.deepPaths.size > 0 ? Array.from(e.deepPaths) : undefined
       return {
         path: e.path,
         color: e.color,
@@ -1982,21 +1997,23 @@ export function FloorplanCanvas({
         ...(e.selectionPreview ? { selectionPreview: true } : {}),
         ...(e.outlineOnly ? { outlineOnly: true } : {}),
         nodeIds: Array.from(e.nodeSet),
+        ...(dp ? { deepPaths: dp } : {}),
       }
     })
-  }, [cellPackStore, moduleLayers, selectedModules, selectedModuleSet, isDarkTheme, activeFocusModule, isCtsEnabled, colorBy, bistVisualGroups, activeFocusBist])
+  }, [cellPackStore, cellNamePackStore, moduleLayers, selectedModules, selectedModuleSet, isDarkTheme, activeFocusModule, isCtsEnabled, colorBy, bistVisualGroups, activeFocusBist])
 
   // Aggregate grouped instances + memories (+ selected module previews) into ONE clean legend & on-core label per item
   const cellLegendItems = useMemo(
     () => computeCellLegendItems({
       cellPackStore,
+      cellNamePackStore,
       moduleLayers,
       selectedModules,
       selectionColor: isDarkTheme ? '#38bdf8' : '#2563eb',
       effectiveMacros: sandbox.effectiveMacros,
       regionByPath,
     }),
-    [cellPackStore, moduleLayers, selectedModules, isDarkTheme, sandbox.effectiveMacros, regionByPath],
+    [cellPackStore, cellNamePackStore, cellPackRev, moduleLayers, selectedModules, isDarkTheme, sandbox.effectiveMacros, regionByPath],
   )
 
   // Ordered map of colored Data Chain groups (1, 2, 3 ...) shared by pills, arrows, and legend
@@ -3179,6 +3196,7 @@ export function FloorplanCanvas({
     glHibernated,
     glCanvasEpoch,
     cellPackStore,
+    cellNamePackStore,
     cellRendererRef,
     setCellRenderMode,
     cellGlCanvasRef,
@@ -3653,6 +3671,19 @@ export function FloorplanCanvas({
       const anchor = cellPackStore?.anchorForPath(p)
       if (anchor?.bbox) {
         includeBbox(anchor.bbox)
+        continue
+      }
+      const ht = cellNamePackStore?.hierTree
+      if (ht) {
+        const hid = ht.findIdByPath(p)
+        if (hid >= 0) {
+          includeBbox(ht.getBboxUm(hid))
+          continue
+        }
+      }
+      const deep = cellNamePackStore?.getDeepModuleCells(p)
+      if (deep && deep.count > 0) {
+        includeBbox(deep.bboxUm)
         continue
       }
       const mr = regionByPath.get(p)
@@ -4721,6 +4752,7 @@ export function FloorplanCanvas({
 
         <FloorplanStageOverlays
           cellPackStore={cellPackStore}
+          cellNamePackStore={cellNamePackStore}
           glHibernated={glHibernated}
           glCanvasEpoch={glCanvasEpoch}
           cellGlCanvasRef={cellGlCanvasRef}
