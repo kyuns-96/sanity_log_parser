@@ -44,6 +44,9 @@ from .cts_pack import dequantize_coord_u16, quantize_coord_u16
 
 CELL_NAME_PACK_MAGIC = b"DAFPNAME"
 CELL_NAME_BLOCK_HEADER = struct.Struct("<III")  # n_cells(u32), n_parents(u32), flags(u32)
+CELL_NAME_HIER_TREE_MAGIC = b"HTR1"
+CELL_NAME_HIER_TREE_VERSION = 1
+CELL_NAME_HIER_TREE_HEADER = struct.Struct("<4sIII")  # magic(4), version(u32), node_count(u32), flags(u32)
 
 CELL_NAME_PACK_FORMAT = "design-atlas.fp-cell-names"
 CELL_NAME_PACK_FORMAT_VERSION = 1
@@ -115,6 +118,16 @@ class CellNamePartRef(BaseModel):
     byte_length: int = Field(gt=CELL_NAME_PACK_HEADER_SIZE, le=MAX_CELL_NAME_PACK_ARTIFACT_BYTES)
 
 
+class CellNameHierTreeRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    part_no: int = Field(ge=0, le=65_535)
+    offset: int = Field(ge=0)
+    length: int = Field(gt=0)
+    node_count: int = Field(gt=0)
+    max_depth: int = Field(ge=0, le=512)
+    uncompressed_bytes: int = Field(gt=0)
+
+
 class CellNamePackTotals(BaseModel):
     model_config = ConfigDict(extra="forbid")
     cell_count: int = Field(ge=0)
@@ -138,6 +151,7 @@ class CellNamePackIndex(BaseModel):
     die_bbox_um: tuple[float, float, float, float]
     blocks: list[CellNameBlockRef] = Field(default_factory=list, max_length=65_535)
     parts: list[CellNamePartRef] = Field(default_factory=list, max_length=4_096)
+    hier_tree: CellNameHierTreeRef | None = None
     totals: CellNamePackTotals
 
     @model_validator(mode="after")
@@ -164,6 +178,12 @@ class CellNamePackIndex(BaseModel):
             if prev_last is not None and cur_first < prev_last:
                 raise ValueError("Cell name pack blocks must be sorted by (parent, leaf).")
             prev_last = (blk.last_parent, blk.last_leaf)
+        if self.hier_tree is not None:
+            ht = self.hier_tree
+            if ht.part_no not in part_limits:
+                raise ValueError(f"hier_tree references unknown part_no {ht.part_no}.")
+            if ht.offset + ht.length > part_limits[ht.part_no]:
+                raise ValueError(f"hier_tree slice [{ht.offset}:{ht.offset + ht.length}] exceeds part {ht.part_no}.")
         if self.totals.ff_count + self.totals.lat_count + self.totals.std_count != self.totals.cell_count:
             raise ValueError("totals kind counts must sum to cell_count.")
         return self
@@ -297,6 +317,139 @@ def encode_cell_name_block(
     return compress_zlib_deterministic(raw, compress_level), len(raw), n_cells, ff_count, lat_count, (min_x, min_y, max_x, max_y)
 
 
+def encode_cell_name_hier_tree(
+    parent_stats: list[tuple[str, int, int, int, int, int, int, int]],
+    *,
+    hier_separator: str = "/",
+    compress_level: int = 6,
+) -> tuple[bytes, int, int, int] | None:
+    """Encode full-depth hierarchy tree (`HTR1` v1) matching Rust `encode_cell_name_hier_tree_pub` bit-for-bit.
+
+    Returns `(compressed_bytes, raw_bytes_len, node_count, max_depth)` or `None`.
+    """
+    if not parent_stats:
+        return None
+    eff_sep = hier_separator or "/"
+
+    names: list[str] = [""]
+    cells: list[int] = [0]
+    ffs: list[int] = [0]
+    lats: list[int] = [0]
+    bx0: list[int] = [65535]
+    by0: list[int] = [65535]
+    bx1: list[int] = [0]
+    by1: list[int] = [0]
+    children_of: list[list[int]] = [[]]
+    child_lookup: dict[tuple[int, str], int] = {}
+    max_depth = 0
+
+    for p_str, cnt, ff, lat, x0, y0, x1, y1 in parent_stats:
+        if cnt <= 0:
+            continue
+        segs = [s for s in p_str.split(eff_sep) if s] if p_str else []
+        is_top = not segs
+        if not is_top and len(segs) > max_depth:
+            max_depth = len(segs)
+        cur = 0
+        for raw_seg in ("(top)",) if is_top else segs:
+            clean_seg = raw_seg.replace("\0", "") if "\0" in raw_seg else raw_seg
+            if not clean_seg:
+                continue
+            key = (cur, clean_seg)
+            nid = child_lookup.get(key)
+            if nid is None:
+                nid = len(names)
+                names.append(clean_seg)
+                cells.append(0)
+                ffs.append(0)
+                lats.append(0)
+                bx0.append(65535)
+                by0.append(65535)
+                bx1.append(0)
+                by1.append(0)
+                children_of.append([])
+                children_of[cur].append(nid)
+                child_lookup[key] = nid
+            cells[nid] = min(0xFFFF_FFFF, cells[nid] + cnt)
+            ffs[nid] = min(0xFFFF_FFFF, ffs[nid] + ff)
+            lats[nid] = min(0xFFFF_FFFF, lats[nid] + lat)
+            if x0 < bx0[nid]:
+                bx0[nid] = x0
+            if y0 < by0[nid]:
+                by0[nid] = y0
+            if x1 > bx1[nid]:
+                bx1[nid] = x1
+            if y1 > by1[nid]:
+                by1[nid] = y1
+            cur = nid
+
+    n_total = len(names) - 1
+    if n_total <= 0:
+        return None
+
+    name_bytes = [nm.encode("utf-8") for nm in names]
+    for kids in children_of:
+        if len(kids) > 1:
+            kids.sort(key=lambda cid: (-cells[cid], name_bytes[cid]))
+
+    out_parent = array("i")
+    out_cells = array("I")
+    out_ff = array("I")
+    out_lat = array("I")
+    out_x0 = array("H")
+    out_y0 = array("H")
+    out_x1 = array("H")
+    out_y1 = array("H")
+    name_blob = bytearray()
+
+    stack: list[tuple[int, int]] = [(rc, -1) for rc in reversed(children_of[0])]
+    while stack:
+        tid, par_out = stack.pop()
+        out_id = len(out_parent)
+        out_parent.append(par_out)
+        out_cells.append(cells[tid])
+        out_ff.append(ffs[tid])
+        out_lat.append(lats[tid])
+        if bx0[tid] <= bx1[tid] and by0[tid] <= by1[tid]:
+            out_x0.append(bx0[tid])
+            out_y0.append(by0[tid])
+            out_x1.append(bx1[tid])
+            out_y1.append(by1[tid])
+        else:
+            out_x0.append(0)
+            out_y0.append(0)
+            out_x1.append(0)
+            out_y1.append(0)
+        if out_id > 0:
+            name_blob.append(0)
+        name_blob.extend(name_bytes[tid])
+        kids = children_of[tid]
+        if kids:
+            for cid in reversed(kids):
+                stack.append((cid, out_id))
+
+    n_emit = len(out_parent)
+    if n_emit == 0:
+        return None
+    raw = b"".join([
+        CELL_NAME_HIER_TREE_HEADER.pack(CELL_NAME_HIER_TREE_MAGIC, CELL_NAME_HIER_TREE_VERSION, n_emit, 0),
+        _arr_to_le_bytes(out_parent),
+        _arr_to_le_bytes(out_cells),
+        _arr_to_le_bytes(out_ff),
+        _arr_to_le_bytes(out_lat),
+        _arr_to_le_bytes(out_x0),
+        _arr_to_le_bytes(out_y0),
+        _arr_to_le_bytes(out_x1),
+        _arr_to_le_bytes(out_y1),
+        struct.pack("<I", len(name_blob)),
+        bytes(name_blob),
+    ])
+    comp = compress_zlib_deterministic(raw, compress_level)
+    if len(comp) > MAX_CELL_NAME_PACK_BODY_BYTES:
+        return None
+    return comp, len(raw), n_emit, min(512, max_depth)
+
+
 def _fork_encode_name_block(
     args: tuple[list[tuple[str, list[bytes], array, array, bytearray]], int],
 ) -> tuple[bytes, int, int, int, int, tuple[int, int, int, int]]:
@@ -332,6 +485,7 @@ def build_cell_name_pack_from_parent_stream(
     total_lat = 0
     total_parents = 0
     total_uncompressed = 0
+    parent_stats: list[tuple[str, int, int, int, int, int, int, int]] = []
 
     _NAME_CDC_MIN_RAW = 48 * 1024
     _NAME_CDC_TARGET_RAW = 192 * 1024
@@ -422,6 +576,9 @@ def build_cell_name_pack_from_parent_stream(
             if n == 0:
                 continue
             total_parents += 1
+            p_ff = kinds.count(CELL_KIND_FF)
+            p_lat = kinds.count(CELL_KIND_LAT)
+            parent_stats.append((parent_path, n, p_ff, p_lat, min(xs), min(ys), max(xs), max(ys)))
             run_raw = len(parent_path) + 8 + sum(len(lb) + 10 for lb in leaves_b)
             if pending_runs:
                 hit_hard = (
@@ -522,6 +679,29 @@ def build_cell_name_pack_from_parent_stream(
         built_parts.append((pno, frame, digest_hex))
         part_refs.append(CellNamePartRef(part_no=pno, sha256=digest_hex, byte_length=len(frame)))
 
+    hier_tree_ref: CellNameHierTreeRef | None = None
+    if len(built_parts) < 4096 and parent_stats:
+        ht_enc = encode_cell_name_hier_tree(
+            parent_stats,
+            hier_separator=hier_separator,
+            compress_level=compress_level,
+        )
+        if ht_enc is not None:
+            ht_comp, ht_raw_len, ht_nodes, ht_max_depth = ht_enc
+            ht_pno = len(built_parts)
+            ht_frame = pack_cell_name_frame(CELL_NAME_ARTIFACT_TYPE_PART, ht_comp)
+            ht_sha = sha256(ht_frame).hexdigest()
+            built_parts.append((ht_pno, ht_frame, ht_sha))
+            part_refs.append(CellNamePartRef(part_no=ht_pno, sha256=ht_sha, byte_length=len(ht_frame)))
+            hier_tree_ref = CellNameHierTreeRef(
+                part_no=ht_pno,
+                offset=0,
+                length=len(ht_comp),
+                node_count=ht_nodes,
+                max_depth=ht_max_depth,
+                uncompressed_bytes=ht_raw_len,
+            )
+
     index = CellNamePackIndex(
         format=CELL_NAME_PACK_FORMAT,
         format_version=CELL_NAME_PACK_FORMAT_VERSION,
@@ -533,6 +713,7 @@ def build_cell_name_pack_from_parent_stream(
         die_bbox_um=die_bbox_um,
         blocks=block_refs,
         parts=part_refs,
+        hier_tree=hier_tree_ref,
         totals=CellNamePackTotals(
             cell_count=total_cells,
             ff_count=total_ff,
@@ -604,6 +785,19 @@ def assemble_cell_name_pack_from_rust(
     ]
     total_ff = int(rs_np["total_ff"])
     total_lat = int(rs_np["total_lat"])
+    raw_ht = rs_np.get("hier_tree")
+    hier_tree_ref = (
+        CellNameHierTreeRef(
+            part_no=int(raw_ht[0]),
+            offset=int(raw_ht[1]),
+            length=int(raw_ht[2]),
+            node_count=int(raw_ht[3]),
+            max_depth=int(raw_ht[4]),
+            uncompressed_bytes=int(raw_ht[5]),
+        )
+        if raw_ht is not None
+        else None
+    )
     index = CellNamePackIndex(
         format=CELL_NAME_PACK_FORMAT,
         format_version=CELL_NAME_PACK_FORMAT_VERSION,
@@ -615,6 +809,7 @@ def assemble_cell_name_pack_from_rust(
         die_bbox_um=die_bbox_um,
         blocks=block_refs,
         parts=part_refs,
+        hier_tree=hier_tree_ref,
         totals=CellNamePackTotals(
             cell_count=total_cells,
             ff_count=total_ff,
@@ -1160,7 +1355,10 @@ __all__ = [
     "CELL_NAME_PACK_FORMAT_VERSION",
     "CELL_NAME_PACK_HEADER_SIZE",
     "CELL_NAME_PACK_MAGIC",
+    "CELL_NAME_HIER_TREE_MAGIC",
+    "CELL_NAME_HIER_TREE_VERSION",
     "CellNameBlockRef",
+    "CellNameHierTreeRef",
     "CellNamePackIndex",
     "CellNamePackTotals",
     "CellNamePartRef",
@@ -1171,6 +1369,7 @@ __all__ = [
     "decode_cell_name_index_artifact",
     "dequantize_coord_u16",
     "encode_cell_name_block",
+    "encode_cell_name_hier_tree",
     "pack_cell_name_frame",
     "quantize_coord_u16",
     "search_cell_name_blocks",

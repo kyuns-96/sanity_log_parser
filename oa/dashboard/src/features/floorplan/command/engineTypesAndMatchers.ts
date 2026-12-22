@@ -659,7 +659,23 @@ export function findMatchingModulePaths(
         cellCount: entry.subtreeCellCount,
       })
     }
-  } else if (pane.scene?.module_regions?.length) {
+  }
+  const ht = pane.cellNamePackStore?.hierTree
+  if (ht) {
+    for (const pat of cleaned) {
+      const res = ht.searchNodes(pat, { limit: 64 })
+      for (const hit of res.items) {
+        if (results.has(hit.path)) continue
+        const cp = pane.cellPackStore?.treeByPath.get(hit.path)
+        results.set(hit.path, {
+          path: hit.path,
+          bbox: cp ? (pane.cellPackStore?.anchorForPath(hit.path)?.bbox ?? hit.bbox) : hit.bbox,
+          areaUm2: cp ? cp.subtreeAreaUm2 : 0,
+          cellCount: hit.cellCount,
+        })
+      }
+    }
+  } else if (!pane.cellPackStore && pane.scene?.module_regions?.length) {
     for (const mr of pane.scene.module_regions) {
       const pNorm = normalizePathPattern(mr.hier_path)
       const pLower = pNorm.toLowerCase()

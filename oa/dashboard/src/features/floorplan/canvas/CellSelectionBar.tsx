@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import type { CellPackStore, CellTreeNode } from '../cellPack'
+import type { CellNamePackStore } from '../cellNamePack'
 import type { ModuleRegionSummary } from '../floorplanApi'
 import type { ColorFillStyle, ModuleLayer } from '../moduleContours'
 import { compileSearchPattern, scoreMatch } from '../checklistReuse'
@@ -34,6 +35,7 @@ import { useInstanceCopyMenu } from '../InstanceCopyContextMenu'
 
 export interface CellSelectionBarProps {
   cellPackStore: CellPackStore | null
+  cellNamePackStore?: CellNamePackStore | null
   moduleRegions: readonly ModuleRegionSummary[]
   moduleLayers: readonly ModuleLayer[]
   selectedModules: readonly string[]
@@ -142,6 +144,7 @@ function PaintedColorChips({
 
 export const CellSelectionBar = memo(function CellSelectionBar({
   cellPackStore,
+  cellNamePackStore = null,
   moduleRegions,
   moduleLayers,
   selectedModules,
@@ -171,7 +174,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
   const selCellCount = selectedCells.size
   const selModCount = selectedModules.length
   const selMacroCount = selectedMacros.length
-  const hasModules = Boolean((cellPackStore && cellPackStore.treeRoots.length > 0) || moduleRegions.length > 0)
+  const fullHierTree = cellNamePackStore?.hierTree ?? null
+  const hasModules = Boolean((fullHierTree && fullHierTree.rootIds.length > 0) || (cellPackStore && cellPackStore.treeRoots.length > 0) || moduleRegions.length > 0)
 
   const selKind: 'cell' | 'module' | 'macro' | 'none' =
     selCellCount > 0
@@ -192,7 +196,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
   const copyMenu = useInstanceCopyMenu()
   const copyMenuOpenRef = useRef(false)
   copyMenuOpenRef.current = copyMenu.isOpen
-  const hierSep = cellPackStore?.index.hier_separator || '/'
+  const hierSep = cellNamePackStore?.index.hier_separator || cellPackStore?.index.hier_separator || '/'
 
   const colorInputRef = useRef<HTMLInputElement | null>(null)
   const customLabelRef = useRef<HTMLLabelElement | null>(null)
@@ -332,8 +336,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
     const sample = cellStats.sole || selectedCells.values().next().value
     if (!sample) return [] as string[]
     const rawParent = sample.resolvedName?.parentPath || sample.nodePath
-    return getAncestorModulePaths(rawParent, cellPackStore, moduleRegions)
-  }, [selKind, hasModules, cellStats.sole, selectedCells, cellPackStore, moduleRegions])
+    return getAncestorModulePaths(rawParent, cellPackStore, moduleRegions, cellNamePackStore)
+  }, [selKind, hasModules, cellStats.sole, selectedCells, cellPackStore, moduleRegions, cellNamePackStore])
 
   const moduleOrMacroStats = useMemo(() => {
     const paths = selKind === 'module' ? selectedModules : selKind === 'macro' ? selectedMacros : []
@@ -350,6 +354,9 @@ export const CellSelectionBar = memo(function CellSelectionBar({
         if (node) {
           cellCount += node.subtreeCellCount
           areaUm2 += node.subtreeAreaUm2
+        } else if (fullHierTree) {
+          const hid = fullHierTree.findIdByPath(p)
+          if (hid >= 0) cellCount += fullHierTree.cellCounts[hid]
         } else {
           const mr = regionByPath.get(p)
           if (mr) {
@@ -383,7 +390,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           ? 'outline'
           : null
     return { cellCount, areaUm2, anyPainted, uniformColor, uniformStyle }
-  }, [selKind, selectedModules, selectedMacros, cellPackStore, regionByPath, moduleLayerByPath])
+  }, [selKind, selectedModules, selectedMacros, cellPackStore, fullHierTree, regionByPath, moduleLayerByPath])
 
   const activeAnyPainted = selKind === 'cell' ? cellStats.anyPainted : moduleOrMacroStats.anyPainted
   const activeUniformColor = selKind === 'cell' ? cellStats.uniformColor : moduleOrMacroStats.uniformColor
@@ -420,9 +427,9 @@ export const CellSelectionBar = memo(function CellSelectionBar({
     }
   }, [selCount > 0])
 
-  // Flattened hierarchy entries for picker search (computed lazily only when picker is open)
+  // Flattened hierarchy entries for picker search (computed lazily only when picker is open and no full HTR1 tree)
   const flatPickerModules = useMemo(() => {
-    if (!pickerOpen) return [] as { path: string; name: string; cellCount: number; areaUm2: number }[]
+    if (!pickerOpen || fullHierTree) return [] as { path: string; name: string; cellCount: number; areaUm2: number }[]
     if (cellPackStore) {
       const out: { path: string; name: string; cellCount: number; areaUm2: number }[] = []
       const walk = (nodes: CellTreeNode[]) => {
@@ -445,7 +452,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
       cellCount: mr.cell_count,
       areaUm2: mr.area_um2,
     }))
-  }, [pickerOpen, cellPackStore, moduleRegions])
+  }, [pickerOpen, fullHierTree, cellPackStore, moduleRegions])
 
   const compiledPickerPat = useMemo(
     () => (pickerOpen && pickerQuery.trim() ? compileSearchPattern(pickerQuery) : null),
@@ -453,6 +460,20 @@ export const CellSelectionBar = memo(function CellSelectionBar({
   )
 
   const matchedPickerModules = useMemo(() => {
+    if (!pickerOpen || !pickerQuery.trim()) return null
+    if (fullHierTree) {
+      const res = fullHierTree.searchNodes(pickerQuery.trim(), { limit: Math.max(200, pickerLimit + 80) })
+      return res.items.map(hit => {
+        const cp = cellPackStore?.treeByPath.get(hit.path)
+        return {
+          path: hit.path,
+          name: hit.name,
+          cellCount: hit.cellCount,
+          areaUm2: cp ? cp.subtreeAreaUm2 : 0,
+          score: hit.score,
+        }
+      })
+    }
     if (!compiledPickerPat) return null
     const hits: { path: string; name: string; cellCount: number; areaUm2: number; score: number }[] = []
     for (const item of flatPickerModules) {
@@ -461,7 +482,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
     }
     hits.sort((a, b) => (b.score - a.score) || (b.areaUm2 - a.areaUm2) || a.path.localeCompare(b.path))
     return hits
-  }, [compiledPickerPat, flatPickerModules])
+  }, [pickerOpen, pickerQuery, fullHierTree, pickerLimit, cellPackStore, compiledPickerPat, flatPickerModules])
 
   const topLevelModulePaths = useMemo(() => {
     if (cellPackStore) {
@@ -494,6 +515,84 @@ export const CellSelectionBar = memo(function CellSelectionBar({
     } else {
       onSelectModules([path])
     }
+  }
+
+  const renderPickerHierNode = (nid: number): ReactNode => {
+    if (!fullHierTree) return null
+    const path = fullHierTree.getPath(nid)
+    const name = fullHierTree.names[nid]
+    const depth = fullHierTree.depths[nid]
+    const cellCount = fullHierTree.cellCounts[nid]
+    const hasKids = fullHierTree.hasChildren(nid)
+    const isExp = pickerExpanded.has(path)
+    const isSel = selectedModSet.has(path)
+    const layer = moduleLayerByPath.get(path)
+    const cp = cellPackStore?.treeByPath.get(path)
+    return (
+      <div key={path} className="fp-mod-picker-node">
+        <div
+          className={`fp-mod-picker-row${isSel ? ' is-selected' : ''}${layer ? ' is-painted' : ''}`}
+          style={{ paddingLeft: `${Math.min(7, Math.max(0, depth - 1)) * 11 + 4}px` }}
+          onContextMenu={e =>
+            copyMenu.openMenu(e, {
+              fullPath: path,
+              leafName: name,
+              separator: hierSep,
+              badge: 'MOD',
+            })
+          }
+        >
+          {hasKids ? (
+            <button
+              type="button"
+              className="fp-mod-picker-chev"
+              aria-label={isExp ? `${name} 접기` : `${name} 펼치기`}
+              onClick={() => setPickerExpanded(prev => {
+                const next = new Set(prev)
+                if (next.has(path)) next.delete(path)
+                else next.add(path)
+                return next
+              })}
+            >
+              {isExp ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            </button>
+          ) : (
+            <span className="fp-mod-picker-spacer" aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={isSel}
+            aria-label={`${name} 다중 선택 토글`}
+            className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
+            onClick={e => {
+              e.stopPropagation()
+              toggleModuleInSelection(path, true)
+            }}
+          >
+            {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
+          </button>
+          <button
+            type="button"
+            className="fp-mod-picker-btn"
+            title={`${path} (${cellCount.toLocaleString()} cells${cp ? ` · ${formatCompactArea(cp.subtreeAreaUm2)}` : ''}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
+            onClick={e => toggleModuleInSelection(path, e.ctrlKey || e.metaKey || e.shiftKey)}
+          >
+            <span className="fp-mod-picker-name">{name}</span>
+            {layer && (
+              <i
+                className="fp-mod-picker-dot"
+                style={{ backgroundColor: layer.color }}
+                title={`색칠됨 (${layer.color})`}
+                aria-hidden="true"
+              />
+            )}
+            <small className="fp-mod-picker-meta">{cellCount.toLocaleString()}</small>
+          </button>
+        </div>
+        {hasKids && isExp && fullHierTree.getChildren(nid).slice(0, 80).map(renderPickerHierNode)}
+      </div>
+    )
   }
 
   const renderPickerTreeNode = (t: CellTreeNode): ReactNode => {
@@ -647,7 +746,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                 )}
                 {moduleOrMacroStats.cellCount > 0 && (
                   <span className="fp-cell-sel-meta">
-                    {moduleOrMacroStats.cellCount.toLocaleString()} cells · {formatCompactArea(moduleOrMacroStats.areaUm2)}
+                    {moduleOrMacroStats.cellCount.toLocaleString()} cells{moduleOrMacroStats.areaUm2 > 0 ? ` · ${formatCompactArea(moduleOrMacroStats.areaUm2)}` : ''}
                   </span>
                 )}
               </div>
@@ -1086,6 +1185,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                   )}
                 </>
               )
+            ) : fullHierTree && fullHierTree.rootIds.length > 0 ? (
+              fullHierTree.rootIds.slice(0, pickerLimit).map(renderPickerHierNode)
             ) : cellPackStore ? (
               cellPackStore.treeRoots.slice(0, pickerLimit).map(renderPickerTreeNode)
             ) : (

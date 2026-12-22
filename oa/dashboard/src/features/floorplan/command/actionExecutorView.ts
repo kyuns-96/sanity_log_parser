@@ -218,10 +218,19 @@ export async function executeViewCategoryAction(
                 })
                 const deepMod = deepRes.modules?.[0]
                 if (deepMod) {
+                  if (action.highlight !== false) {
+                    const existing = pane.moduleLayers.some(l => l.path === deepMod.path)
+                    if (!existing) {
+                      const used = new Set(pane.moduleLayers.map(l => l.color))
+                      const color = MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[pane.moduleLayers.length % MODULE_PALETTE.length]
+                      pane.setModuleLayers([...pane.moduleLayers, { path: deepMod.path, color }])
+                    }
+                  }
+                  pane.setSelectedModule(deepMod.path)
                   pane.canvasHandle.focusBbox(deepMod.bbox, 0.25)
                   const topCell = deepRes.items[0]
                   if (topCell && pane.setHighlightedCell) pane.setHighlightedCell(topCell)
-                  record(true, `깊은 계층 모듈 '${deepMod.path}' (${deepMod.cellCount.toLocaleString()} cells) 확대`)
+                  record(true, `깊은 계층 모듈 '${deepMod.path}' (${deepMod.cellCount.toLocaleString()} cells) 강조·확대`)
                   break
                 }
               } catch {
@@ -735,8 +744,13 @@ export async function executeViewCategoryAction(
               )
               if (action.focusFirst && pane.canvasHandle) {
                 const firstAnc = pane.cellPackStore?.anchorForPath(selMods[0])
+                const firstHt = pane.cellNamePackStore?.hierTree
+                const firstHid = !firstAnc && firstHt ? firstHt.findIdByPath(selMods[0]) : -1
                 const firstMr = pane.scene?.module_regions.find(r => r.hier_path === selMods[0])
-                const b: [number, number, number, number] | undefined = firstAnc?.bbox || (firstMr ? [firstMr.p10_x, firstMr.p10_y, firstMr.p90_x, firstMr.p90_y] : undefined)
+                const b: [number, number, number, number] | undefined =
+                  firstAnc?.bbox
+                  || (firstHt && firstHid >= 0 ? firstHt.getBboxUm(firstHid) : undefined)
+                  || (firstMr ? [firstMr.p10_x, firstMr.p10_y, firstMr.p90_x, firstMr.p90_y] : undefined)
                 if (b) pane.canvasHandle.focusBbox(b, 0.22)
               }
               record(true, `선택 모듈 ${selMods.length}개 색칠${action.distinctColors ? ' (개별 색)' : ` (${paintColor})`}${fillTag}`)

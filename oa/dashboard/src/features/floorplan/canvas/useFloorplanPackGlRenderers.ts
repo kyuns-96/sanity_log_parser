@@ -6,7 +6,7 @@ import { CellPlacementRenderer, type CellHeatmapGpuOverlay, type CellHighlightLa
 import { PinOverlayRenderer, type PinColorMode } from '../pinGl'
 import type { MatchedNetPinsSummary, PinPackStore } from '../pinPack'
 import { type DensityMapMode } from '../densityMap'
-import type { CellKindFilter, ResolvedCellNameEntry } from '../cellNamePack'
+import type { CellKindFilter, CellNamePackStore, ResolvedCellNameEntry } from '../cellNamePack'
 import { PIN_CLUSTER_SAMPLE_LIMIT, PIN_DEDUP_CELL_PX, PIN_DIR_ORDER, PIN_LABEL_MAX_COUNT, PIN_SIDE_ORDER, type CanvasLayerKey, type CanvasTool, type IndexedPin, type VisiblePinEntry } from './types'
 import { resolvePinMarker, resolvePinMarkerScale } from './helpers'
 import {
@@ -21,6 +21,7 @@ export interface UseFloorplanPackGlRenderersParams {
   glHibernated: boolean
   glCanvasEpoch: number
   cellPackStore: CellPackStore | null
+  cellNamePackStore?: CellNamePackStore | null
   cellRendererRef: import("react").RefObject<CellPlacementRenderer | null>
   setCellRenderMode: import("react").Dispatch<import("react").SetStateAction<CellRenderMode>>
   cellGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
@@ -92,6 +93,7 @@ export function useFloorplanPackGlRenderers({
   glHibernated,
   glCanvasEpoch,
   cellPackStore,
+  cellNamePackStore,
   cellRendererRef,
   setCellRenderMode,
   cellGlCanvasRef,
@@ -204,6 +206,7 @@ export function useFloorplanPackGlRenderers({
       vtColorOverlay: vtColorOverlay ?? null,
       heatmapGpuOverlay: heatmapGpuOverlay ?? null,
       isDarkTheme,
+      cellNamePackStore: cellNamePackStore ?? null,
       layers: cellHighlightLayers,
       backgroundOutline: !ctsActive && layers.cellOutline && allCellNodeIds.length > 0
         ? {
@@ -234,6 +237,7 @@ export function useFloorplanPackGlRenderers({
     setCellRenderMode(prev => (prev === mode ? prev : mode))
   }, [
     cellPackStore,
+    cellNamePackStore,
     cellPackRev,
     scheduleCellPackRev,
     scheduleCellCovRev,

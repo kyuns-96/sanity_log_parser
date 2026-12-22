@@ -4,6 +4,7 @@
  */
 
 import type { CellPackStore } from './cellPack'
+import type { CellNamePackStore } from './cellNamePack'
 import type { ModuleRegionSummary } from './floorplanApi'
 import { MODULE_PALETTE, type ColorFillStyle, type ModuleLayer } from './moduleContours'
 import type { PaintedCellItem } from './canvas/cellPaintOverlay'
@@ -235,14 +236,16 @@ export function getAncestorModulePaths(
   rawPath: string | null | undefined,
   cellPackStore: CellPackStore | null,
   moduleRegions?: readonly ModuleRegionSummary[],
+  cellNamePackStore?: CellNamePackStore | null,
 ): string[] {
   const clean = (rawPath || '').trim().replace(/^\/+|\/+$/g, '')
   if (!clean || clean === '(top)') return []
-  const sep = cellPackStore?.index.hier_separator || '/'
+  const sep = cellNamePackStore?.sep || cellPackStore?.index.hier_separator || '/'
   const parts = clean.split(sep).filter(Boolean)
   if (!parts.length) return []
 
-  const regionSet = !cellPackStore && moduleRegions?.length
+  const ht = cellNamePackStore?.hierTree ?? null
+  const regionSet = !cellPackStore && !ht && moduleRegions?.length
     ? new Set(moduleRegions.map(r => r.hier_path))
     : null
 
@@ -250,7 +253,9 @@ export function getAncestorModulePaths(
   let acc = ''
   for (let i = 0; i < parts.length; i++) {
     acc = i === 0 ? parts[0] : `${acc}${sep}${parts[i]}`
-    if (cellPackStore) {
+    if (ht) {
+      if (ht.findIdByPath(acc) >= 0 || cellPackStore?.treeByPath.has(acc)) out.push(acc)
+    } else if (cellPackStore) {
       if (cellPackStore.treeByPath.has(acc)) out.push(acc)
     } else if (regionSet) {
       if (regionSet.has(acc)) out.push(acc)

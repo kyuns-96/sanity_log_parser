@@ -786,7 +786,7 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
             out["bbox"] = bbox
     md = _coerce_num(raw.get("maxDepth"))
     if md is not None:
-        out["maxDepth"] = max(1, min(12, int(md)))
+        out["maxDepth"] = max(1, min(64, int(md)))
     return out
 
 

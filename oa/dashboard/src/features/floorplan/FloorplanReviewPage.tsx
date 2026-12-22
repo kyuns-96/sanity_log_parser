@@ -695,6 +695,14 @@ export default function FloorplanReviewPage() {
         return
       }
     }
+    const ht = cellNamePackStore?.hierTree
+    if (ht) {
+      const hid = ht.findIdByPath(path)
+      if (hid >= 0) {
+        addModuleLayer(ht.getPath(hid))
+        return
+      }
+    }
     const region = detail?.scene?.module_regions.find(mr => mr.hier_path === path || path.startsWith(mr.hier_path + '/'))
     if (region) addModuleLayer(region.hier_path)
   }
@@ -739,7 +747,26 @@ export default function FloorplanReviewPage() {
     for (const part of parts) {
       let clean = part.replace(/\\/g, '').replace(/^\/+|\/+$/g, '')
       if (rootPrefix && clean.startsWith(rootPrefix + '/')) clean = clean.slice(rootPrefix.length + 1)
+      let matchedExact = false
       if (cellPackStore) {
+        const directHit = cellPackStore.treeByPath.get(clean)
+        if (directHit) {
+          if (!firstResolved) firstResolved = directHit.node.path
+          const anchor = cellPackStore.anchorForPath(directHit.node.path)
+          if (anchor?.bbox) includeBox(anchor.bbox)
+          matchedExact = true
+        }
+      }
+      if (!matchedExact && cellNamePackStore?.hierTree) {
+        const ht = cellNamePackStore.hierTree
+        const hid = ht.findIdByPath(clean)
+        if (hid >= 0) {
+          if (!firstResolved) firstResolved = ht.getPath(hid)
+          includeBox(ht.getBboxUm(hid))
+          matchedExact = true
+        }
+      }
+      if (!matchedExact && cellPackStore) {
         let probe = clean
         let depthDiff = 0
         while (probe) {

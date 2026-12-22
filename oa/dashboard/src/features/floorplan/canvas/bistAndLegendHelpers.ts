@@ -9,6 +9,7 @@ import {
 } from '../floorplanApi'
 import { moduleLayerFocusKey, type ModuleLayer } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
+import type { CellNamePackStore } from '../cellNamePack'
 import {
   BIST_PILL_PREFIX,
   type BistVisualGroup,
@@ -182,6 +183,7 @@ export function computeBistVisualGroups(params: {
 
 export function computeCellLegendItems(params: {
   cellPackStore?: CellPackStore | null
+  cellNamePackStore?: CellNamePackStore | null
   moduleLayers: ModuleLayer[]
   selectedModules?: readonly string[]
   selectionColor?: string
@@ -190,6 +192,7 @@ export function computeCellLegendItems(params: {
 }): CellLegendItem[] {
   const {
     cellPackStore,
+    cellNamePackStore = null,
     moduleLayers,
     selectedModules = [],
     selectionColor = '#2563eb',
@@ -281,6 +284,35 @@ export function computeCellLegendItems(params: {
           if (anc.bbox[1] < acc.minY) acc.minY = anc.bbox[1]
           if (anc.bbox[2] > acc.maxX) acc.maxX = anc.bbox[2]
           if (anc.bbox[3] > acc.maxY) acc.maxY = anc.bbox[3]
+        } else if (!entry && cellNamePackStore) {
+          const ht = cellNamePackStore.hierTree
+          const hid = ht ? ht.findIdByPath(layer.path) : -1
+          if (ht && hid >= 0) {
+            const cnt = ht.cellCounts[hid]
+            const hAnc = ht.getAnchor(hid)
+            acc.cellCount += cnt
+            const w = Math.max(1, cnt)
+            acc.sumWX += hAnc.x * w
+            acc.sumWY += hAnc.y * w
+            acc.sumW += w
+            if (hAnc.bbox[0] < acc.minX) acc.minX = hAnc.bbox[0]
+            if (hAnc.bbox[1] < acc.minY) acc.minY = hAnc.bbox[1]
+            if (hAnc.bbox[2] > acc.maxX) acc.maxX = hAnc.bbox[2]
+            if (hAnc.bbox[3] > acc.maxY) acc.maxY = hAnc.bbox[3]
+          } else {
+            const deep = cellNamePackStore.getDeepModuleCells(layer.path)
+            if (deep && deep.count > 0) {
+              acc.cellCount += deep.count
+              const w = Math.max(1, deep.count)
+              acc.sumWX += deep.anchorUm[0] * w
+              acc.sumWY += deep.anchorUm[1] * w
+              acc.sumW += w
+              if (deep.bboxUm[0] < acc.minX) acc.minX = deep.bboxUm[0]
+              if (deep.bboxUm[1] < acc.minY) acc.minY = deep.bboxUm[1]
+              if (deep.bboxUm[2] > acc.maxX) acc.maxX = deep.bboxUm[2]
+              if (deep.bboxUm[3] > acc.maxY) acc.maxY = deep.bboxUm[3]
+            }
+          }
         }
       } else {
         const mr = regionByPath.get(layer.path)

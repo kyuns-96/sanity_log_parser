@@ -16,6 +16,7 @@
  */
 
 import type { CellPackIndex, CellPackStore, ChunkBlockMeta, DecodedChunkBlock } from './cellPack'
+import type { CellNamePackStore, DeepModuleCellPoints } from './cellNamePack'
 import type { DriveFocusBucket, VtFilterMode, VtFocusClass } from './densityMap'
 import { clearGlOr2dCanvas, hexToRgbTuple, linkProgram, loseGlContextSafely } from './glUtils'
 
@@ -67,6 +68,8 @@ export interface CellHighlightLayer {
   /** When true, draw crisp colored cell/region outlines only instead of solid interior fills. */
   outlineOnly?: boolean
   nodeIds: number[]
+  /** Deep-hierarchy module paths (`depth > cell_pack.hier_depth`) rendered on-demand via `cellNamePackStore`. */
+  deepPaths?: string[]
 }
 
 export interface CellOutlineBackground {
@@ -97,6 +100,8 @@ export interface CellRenderParams {
   heatmapGpuOverlay?: CellHeatmapGpuOverlay | null
   /** Theme flag for high-contrast selection frames matching `cellPaintOverlay.ts`. */
   isDarkTheme?: boolean
+  /** Optional `DAFPNAME` store for on-demand rendering of deep-hierarchy modules (`depth > cell_pack.hier_depth`). */
+  cellNamePackStore?: CellNamePackStore | null
   layers: CellHighlightLayer[]
   onDataReady: () => void
   /** Optional callback fired when L0 coverage blocks finish decoding (defaults to `onDataReady`). */
@@ -1064,6 +1069,10 @@ interface GpuCellBatch {
   chunkDecodeRev: number
   missingChunks: ChunkBlockMeta[]
   hasMissing: boolean
+  /** Deep-module batch cache fields (`DAFPNAME` on-demand paths). */
+  deepSignature?: string
+  deepRev?: number
+  deepExactMode?: boolean
   /** O(1) spatial tile index coalescing per-(node, cx, cy) chunks into the gx×gy grid. */
   useTileGrid: boolean
   tileGridW: number
@@ -2043,6 +2052,276 @@ export class CellPlacementRenderer {
     }
   }
 
+  private resolveDeepCellBatch(
+    gl: WebGL2RenderingContext,
+    store: CellPackStore,
+    nameStore: CellNamePackStore,
+    opts: {
+      cacheKey: string
+      deepPaths: readonly string[]
+      vx0: number
+      vy0: number
+      vx1: number
+      vy1: number
+      avgCellHeightCssPx: number
+      kindMask: number
+      deferChunkFetch: boolean
+      onDataReady: () => void
+      onDeferred: () => void
+    },
+  ): { batch: GpuCellBatch; vpHasMissing: boolean; estimatedCells: number; estimatedChunks: number } | null {
+    const {
+      cacheKey,
+      deepPaths,
+      vx0,
+      vy0,
+      vx1,
+      vy1,
+      avgCellHeightCssPx,
+      kindMask,
+      deferChunkFetch,
+      onDataReady,
+      onDeferred,
+    } = opts
+    if (!deepPaths.length) return null
+
+    const loadedSets: DeepModuleCellPoints[] = []
+    let anyMissingDeep = false
+    for (let i = 0; i < deepPaths.length; i++) {
+      const dp = deepPaths[i]
+      const cached = nameStore.getDeepModuleCells(dp)
+      if (cached) {
+        if (cached.count > 0) loadedSets.push(cached)
+      } else {
+        anyMissingDeep = true
+        if (deferChunkFetch) onDeferred()
+        else nameStore.ensureDeepModuleCells(dp, onDataReady)
+      }
+    }
+
+    const wantExactBoxes = avgCellHeightCssPx >= 1.1
+    const decodeRev = store.chunkDecodeRev
+    const deepRev = nameStore.deepModuleRev
+    const sig = deepPaths.join('\0')
+    const existing = this.cellBatches.get(cacheKey)
+    const exactFresh = !wantExactBoxes || (Boolean(existing?.deepExactMode) && existing?.chunkDecodeRev === decodeRev)
+    if (
+      existing
+      && existing.deepSignature === sig
+      && existing.kindMask === kindMask
+      && existing.deepRev === deepRev
+      && exactFresh
+      && (!existing.hasMissing || !wantExactBoxes)
+    ) {
+      this.cellBatches.delete(cacheKey)
+      this.cellBatches.set(cacheKey, existing)
+      return {
+        batch: existing,
+        vpHasMissing: anyMissingDeep,
+        estimatedCells: existing.count,
+        estimatedChunks: loadedSets.length,
+      }
+    }
+
+    if (!loadedSets.length) return null
+
+    const [dx0, dy0, dx1, dy1] = nameStore.index.die_bbox_um
+    const dieW = Math.max(dx1 - dx0, 1e-6)
+    const dieH = Math.max(dy1 - dy0, 1e-6)
+    const qStepX = dieW / 65535
+    const qStepY = dieH / 65535
+    const tolUm = Math.max(0.25, Math.hypot(qStepX, qStepY) * 1.8)
+    const avgH = Math.max(0.15, store.avgCellHeightUm)
+    const allKinds = (kindMask & 7) === 7
+
+    // When zoomed in to individual cells, ensure overlapping ancestor `cell_pack` chunks are fetched
+    // so every deep-module cell snaps to its exact `(llx, lly, width, height)` even if cellOutline is OFF.
+    let missingExactChunks: ChunkBlockMeta[] = []
+    const ancestorNodeSets: (ReadonlySet<number> | null)[] = loadedSets.map(ds => {
+      const ancIds = store.findDeepestAncestorNodeIds(ds.path)
+      return ancIds && ancIds.length > 0 ? new Set<number>(ancIds) : null
+    })
+    if (wantExactBoxes) {
+      const seenMissing = new Set<string>()
+      for (let si = 0; si < loadedSets.length; si++) {
+        const ds = loadedSets[si]
+        const [bx0, by0, bx1, by1] = ds.bboxUm
+        if (bx1 < vx0 || bx0 > vx1 || by1 < vy0 || by0 > vy1) continue
+        const ancIds = store.findDeepestAncestorNodeIds(ds.path)
+        if (!ancIds || !ancIds.length) continue
+        const qx0 = Math.max(vx0, bx0 - avgH * 4)
+        const qy0 = Math.max(vy0, by0 - avgH * 4)
+        const qx1 = Math.min(vx1, bx1 + avgH * 4)
+        const qy1 = Math.min(vy1, by1 + avgH * 4)
+        const res = store.visibleChunksForNodesCapped(ancIds, qx0, qy0, qx1, qy1, 500_000, 128)
+        if (!res) continue
+        for (let mi = 0; mi < res.metas.length; mi++) {
+          const m = res.metas[mi]
+          if (!store.getChunk(m.key) && !seenMissing.has(m.key)) {
+            seenMissing.add(m.key)
+            missingExactChunks.push(m)
+          }
+        }
+      }
+      if (missingExactChunks.length > 0) {
+        if (deferChunkFetch) onDeferred()
+        else store.ensureVisibleChunks(missingExactChunks, onDataReady)
+      }
+    }
+
+    let totalCap = 0
+    for (let i = 0; i < loadedSets.length; i++) totalCap += loadedSets[i].count
+    this.ensureStagingCapacity(Math.max(1, totalCap))
+    const f32 = this.stagingF32
+    const u32 = this.stagingU32
+    const anchorX = dx0
+    const anchorY = dy0
+    const tmpRect = new Float64Array(4)
+
+    const spanBounds = new Float32Array(loadedSets.length * 4)
+    const spanStarts = new Int32Array(loadedSets.length)
+    const spanCounts = new Int32Array(loadedSets.length)
+    let spanLen = 0
+    let outCount = 0
+    let wOff = 0
+
+    for (let si = 0; si < loadedSets.length; si++) {
+      const ds = loadedSets[si]
+      const ancSet = ancestorNodeSets[si]
+      const xq = ds.xq
+      const yq = ds.yq
+      const kinds = ds.kinds
+      const n = ds.count
+      const start = outCount
+      let bMinX = Infinity
+      let bMinY = Infinity
+      let bMaxX = -Infinity
+      let bMaxY = -Infinity
+
+      for (let i = 0; i < n; i++) {
+        const kCode = kinds[i] & 3
+        if (!allKinds && ((kindMask >> kCode) & 1) === 0) continue
+        let cx0 = dx0 + (xq[i] / 65535) * dieW
+        let cy0 = dy0 + (yq[i] / 65535) * dieH
+        let cw = kCode === 1 ? avgH * 2.4 : (kCode === 2 ? avgH * 1.9 : avgH * 1.15)
+        let chUm = avgH
+
+        if (wantExactBoxes && store.findCellBoxNearOrigin(cx0, cy0, tolUm, kCode, tmpRect, ancSet)) {
+          cx0 = tmpRect[0]
+          cy0 = tmpRect[1]
+          cw = tmpRect[2]
+          chUm = tmpRect[3]
+        }
+
+        const cx1 = cx0 + cw
+        const cy1 = cy0 + chUm
+        if (cx0 < bMinX) bMinX = cx0
+        if (cy0 < bMinY) bMinY = cy0
+        if (cx1 > bMaxX) bMaxX = cx1
+        if (cy1 > bMaxY) bMaxY = cy1
+        f32[wOff] = cx0 - anchorX
+        f32[wOff + 1] = cy0 - anchorY
+        f32[wOff + 2] = cw
+        f32[wOff + 3] = chUm
+        u32[wOff + 4] = kCode << 8
+        wOff += BATCH_STRIDE_WORDS
+        outCount += 1
+      }
+
+      if (outCount > start) {
+        const bo = spanLen * 4
+        spanBounds[bo] = bMinX
+        spanBounds[bo + 1] = bMinY
+        spanBounds[bo + 2] = bMaxX
+        spanBounds[bo + 3] = bMaxY
+        spanStarts[spanLen] = start
+        spanCounts[spanLen] = outCount - start
+        spanLen += 1
+      }
+    }
+
+    const byteLen = outCount * BATCH_STRIDE_BYTES
+    let vao: WebGLVertexArrayObject
+    let buf: WebGLBuffer
+    if (existing) {
+      vao = existing.vao
+      buf = existing.buf
+      this.gpuBatchBytes -= existing.bytes
+      this.cellBatches.delete(cacheKey)
+    } else {
+      vao = gl.createVertexArray()!
+      buf = gl.createBuffer()!
+      gl.bindVertexArray(vao)
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+      gl.enableVertexAttribArray(0)
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, BATCH_STRIDE_BYTES, 0)
+      gl.vertexAttribDivisor(0, 1)
+      gl.enableVertexAttribArray(1)
+      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, BATCH_STRIDE_BYTES, 16)
+      gl.vertexAttribDivisor(1, 1)
+      gl.bindVertexArray(null)
+    }
+
+    if (outCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(this.stagingBuf, 0, byteLen), gl.STATIC_DRAW)
+      gl.bindBuffer(gl.ARRAY_BUFFER, null)
+    }
+
+    const batch: GpuCellBatch = {
+      vao,
+      buf,
+      count: outCount,
+      bytes: byteLen,
+      builtVpCells: outCount,
+      builtVpChunks: loadedSets.length,
+      anchorX,
+      anchorY,
+      overscanBox: [-1e12, -1e12, 1e12, 1e12],
+      builtVbSpan: 0,
+      kindMask,
+      requireAttrs: false,
+      nodeIdsRef: [],
+      nodeIdsCopy: new Int32Array(0),
+      chunkDecodeRev: decodeRev,
+      missingChunks: missingExactChunks,
+      hasMissing: missingExactChunks.length > 0 || anyMissingDeep,
+      deepSignature: sig,
+      deepRev,
+      deepExactMode: wantExactBoxes,
+      useTileGrid: false,
+      tileGridW: 0,
+      tileGridH: 0,
+      tileOriginX: 0,
+      tileOriginY: 0,
+      tileStepX: 0,
+      tileStepY: 0,
+      tileNegSpillX: 0,
+      tilePosSpillX: 0,
+      tileNegSpillY: 0,
+      tilePosSpillY: 0,
+      tileStarts: new Int32Array(0),
+      tileCounts: new Int32Array(0),
+      tileBounds: new Float32Array(0),
+      nonEmptyTiles: 0,
+      singleTileIdx: -1,
+      chunkSpanBounds: spanBounds,
+      chunkSpanStarts: spanStarts,
+      chunkSpanCounts: spanCounts,
+      chunkSpanLen: spanLen,
+    }
+    this.cellBatches.set(cacheKey, batch)
+    this.gpuBatchBytes += byteLen
+    this.evictOldBatches(gl, cacheKey)
+
+    return {
+      batch,
+      vpHasMissing: anyMissingDeep || missingExactChunks.length > 0,
+      estimatedCells: outCount,
+      estimatedChunks: loadedSets.length,
+    }
+  }
+
   private ensureMultiDrawCapacity(runLen: number): void {
     if (runLen <= this.mdFirsts.length) return
     let cap = this.mdFirsts.length
@@ -2643,6 +2922,7 @@ export class CellPlacementRenderer {
     type LayerDrawSpec = {
       cacheKey: string
       nodeIds: number[]
+      deepPaths?: string[]
       color: string
       opacity: number
       isOutline: boolean
@@ -2651,6 +2931,7 @@ export class CellPlacementRenderer {
       selected: boolean
       selectionPreview: boolean
     }
+    const nameStore = params.cellNamePackStore ?? null
     const drawSpecs: LayerDrawSpec[] = []
     if (hasBg && backgroundOutline && !vtCellsReady && !gpuHeatmapActive) {
       drawSpecs.push({
@@ -2666,23 +2947,41 @@ export class CellPlacementRenderer {
       })
     }
     for (const layer of orderedLayers) {
-      if (!layer.nodeIds.length) continue
+      const hasNodes = layer.nodeIds.length > 0
+      const hasDeep = Boolean(nameStore && layer.deepPaths && layer.deepPaths.length > 0)
+      if (!hasNodes && !hasDeep) continue
       const isSelected = Boolean(layer.selected || layer.selectionPreview)
       const isDim = Boolean(layer.dimmed || (!isSelected && hasFocused && !layer.focused))
       const opacity = isDim
         ? Math.max(0.08, userOpacity * 0.22)
         : (isSelected || layer.focused ? Math.min(0.98, userOpacity * 1.24) : userOpacity)
-      drawSpecs.push({
-        cacheKey: `L:${layer.path}`,
-        nodeIds: layer.nodeIds,
-        color: layer.color,
-        opacity,
-        isOutline: Boolean(layer.outlineOnly),
-        userOutline: Boolean(layer.outlineOnly),
-        dimBorder: isDim,
-        selected: isSelected,
-        selectionPreview: Boolean(layer.selectionPreview),
-      })
+      if (hasNodes) {
+        drawSpecs.push({
+          cacheKey: `L:${layer.path}`,
+          nodeIds: layer.nodeIds,
+          color: layer.color,
+          opacity,
+          isOutline: Boolean(layer.outlineOnly),
+          userOutline: Boolean(layer.outlineOnly),
+          dimBorder: isDim,
+          selected: isSelected,
+          selectionPreview: Boolean(layer.selectionPreview),
+        })
+      }
+      if (hasDeep && layer.deepPaths) {
+        drawSpecs.push({
+          cacheKey: `D:${layer.path}`,
+          nodeIds: [],
+          deepPaths: layer.deepPaths,
+          color: layer.color,
+          opacity,
+          isOutline: Boolean(layer.outlineOnly),
+          userOutline: Boolean(layer.outlineOnly),
+          dimBorder: isDim,
+          selected: isSelected,
+          selectionPreview: Boolean(layer.selectionPreview),
+        })
+      }
     }
 
     // Always render real individual STD cells directly from cell chunks starting at 1x overview
@@ -2704,7 +3003,27 @@ export class CellPlacementRenderer {
       let batch: GpuCellBatch | null = null
       let vpHasMissing = false
       let useCellChunks = false
-      if (remFrameCells > 0 && remFrameChunks > 0) {
+      if (spec.deepPaths && spec.deepPaths.length > 0 && nameStore) {
+        const res = this.resolveDeepCellBatch(gl, store, nameStore, {
+          cacheKey: spec.cacheKey,
+          deepPaths: spec.deepPaths,
+          vx0,
+          vy0,
+          vx1,
+          vy1,
+          avgCellHeightCssPx,
+          kindMask,
+          deferChunkFetch,
+          onDataReady,
+          onDeferred: () => { deferredAnyFetch = true },
+        })
+        if (res) {
+          remFrameCells -= Math.min(remFrameCells, res.estimatedCells)
+          batch = res.batch
+          vpHasMissing = res.vpHasMissing
+          useCellChunks = true
+        }
+      } else if (remFrameCells > 0 && remFrameChunks > 0) {
         const res = this.resolveCellBatch(gl, store, {
           cacheKey: spec.cacheKey,
           nodeIds: spec.nodeIds,
@@ -2734,7 +3053,21 @@ export class CellPlacementRenderer {
     }
 
     const viewportAreaCssPx = Math.max(1, width * height)
-    const layerCellCounts = drawSpecs.map(spec => sumLayerNodeCells(store, spec.nodeIds))
+    const layerCellCounts = drawSpecs.map((spec, idx) => {
+      if (spec.deepPaths && spec.deepPaths.length > 0 && nameStore) {
+        let total = 0
+        for (const dp of spec.deepPaths) {
+          const cached = nameStore.getDeepModuleCells(dp)
+          if (cached) total += cached.count
+          else if (nameStore.hierTree) {
+            const nid = nameStore.hierTree.findIdByPath(dp)
+            if (nid >= 0) total += nameStore.hierTree.cellCounts[nid]
+          }
+        }
+        return total || (layerPlans[idx]?.batch?.count ?? 0)
+      }
+      return sumLayerNodeCells(store, spec.nodeIds)
+    })
     let totalVividCells = 0
     for (let pi = 0; pi < drawSpecs.length; pi++) {
       const spec = drawSpecs[pi]
@@ -3132,21 +3465,36 @@ export class CellPlacementRenderer {
       ...layers.filter(l => l.selected && !l.selectionPreview),
       ...layers.filter(l => l.selectionPreview),
     ]
-    const passes: { nodeIds: number[]; color: string; opacity: number; isOutline: boolean; userOutline: boolean; selected: boolean; selectionPreview: boolean; isDim: boolean }[] = []
+    const nameStore2d = params.cellNamePackStore ?? null
+    const passes: { nodeIds: number[]; deepPaths?: string[]; color: string; opacity: number; isOutline: boolean; userOutline: boolean; selected: boolean; selectionPreview: boolean; isDim: boolean }[] = []
     if (backgroundOutline && backgroundOutline.nodeIds.length > 0 && backgroundOutline.opacity > 0.005 && !vtCellsReady2d) {
       passes.push({ nodeIds: backgroundOutline.nodeIds, color: backgroundOutline.color, opacity: backgroundOutline.opacity, isOutline: true, userOutline: false, selected: false, selectionPreview: false, isDim: true })
     }
     for (const layer of orderedLayers) {
-      if (!layer.nodeIds.length) continue
+      const hasNodes = layer.nodeIds.length > 0
+      const hasDeep = Boolean(nameStore2d && layer.deepPaths && layer.deepPaths.length > 0)
+      if (!hasNodes && !hasDeep) continue
       const isSelected = Boolean(layer.selected || layer.selectionPreview)
       const isDim = Boolean(layer.dimmed || (!isSelected && hasFocused && !layer.focused))
       const layerOpacity = isDim
         ? Math.max(0.08, userOpacity * 0.22)
         : (isSelected || layer.focused ? Math.min(0.98, userOpacity * 1.24) : userOpacity)
-      passes.push({ nodeIds: layer.nodeIds, color: layer.color, opacity: layerOpacity, isOutline: Boolean(layer.outlineOnly), userOutline: Boolean(layer.outlineOnly), selected: isSelected, selectionPreview: Boolean(layer.selectionPreview), isDim })
+      if (hasNodes) {
+        passes.push({ nodeIds: layer.nodeIds, color: layer.color, opacity: layerOpacity, isOutline: Boolean(layer.outlineOnly), userOutline: Boolean(layer.outlineOnly), selected: isSelected, selectionPreview: Boolean(layer.selectionPreview), isDim })
+      }
+      if (hasDeep && layer.deepPaths) {
+        passes.push({ nodeIds: [], deepPaths: layer.deepPaths, color: layer.color, opacity: layerOpacity, isOutline: Boolean(layer.outlineOnly), userOutline: Boolean(layer.outlineOnly), selected: isSelected, selectionPreview: Boolean(layer.selectionPreview), isDim })
+      }
     }
     const viewportAreaCss2d = Math.max(1, width * height)
-    const passCellCounts2d = passes.map(p => sumLayerNodeCells(store, p.nodeIds))
+    const passCellCounts2d = passes.map(p => {
+      if (p.deepPaths && p.deepPaths.length > 0 && nameStore2d) {
+        let total = 0
+        for (const dp of p.deepPaths) total += nameStore2d.getDeepModuleCells(dp)?.count ?? 0
+        return total
+      }
+      return sumLayerNodeCells(store, p.nodeIds)
+    })
     let totalVividCells2d = 0
     for (let i = 0; i < passes.length; i++) {
       const p = passes[i]
@@ -3162,10 +3510,69 @@ export class CellPlacementRenderer {
       const b8 = Math.round(cb * 255)
       const layerOpacity = pass.opacity
 
-      const decodedChunks: DecodedChunkBlock[] = []
-      const missingChunks: ChunkBlockMeta[] = []
       const isBgOutline = pass.isOutline && !pass.userOutline
       const passVivid = !isBgOutline && !pass.isDim
+
+      if (pass.deepPaths && pass.deepPaths.length > 0 && nameStore2d) {
+        const deepSets: DeepModuleCellPoints[] = []
+        for (const dp of pass.deepPaths) {
+          const cached = nameStore2d.getDeepModuleCells(dp)
+          if (cached) {
+            if (cached.count > 0) deepSets.push(cached)
+          } else if (deferChunkFetch) {
+            deferredAnyFetch = true
+          } else {
+            nameStore2d.ensureDeepModuleCells(dp, onDataReady)
+          }
+        }
+        if (deepSets.length > 0) {
+          drawnCells = true
+          const [ndx0, ndy0, ndx1, ndy1] = nameStore2d.index.die_bbox_um
+          const ndW = Math.max(ndx1 - ndx0, 1e-6)
+          const ndH = Math.max(ndy1 - ndy0, 1e-6)
+          const avgH = Math.max(0.15, store.avgCellHeightUm)
+          const tolUm = Math.max(0.25, Math.hypot(ndW / 65535, ndH / 65535) * 1.8)
+          const tmpRect = new Float64Array(4)
+          const wantExact = avgCellHeightCssPx >= 1.1
+          const baseMin2d = pass.selected ? 2.7 : 2.3
+          const denseT2d = passVivid
+            ? computeLayerDenseFactor(passCellCounts2d[pi], passCellCounts2d[pi], totalVividCells2d, viewportAreaCss2d)
+            : 0
+          const minPx2d = passVivid ? baseMin2d + (1.0 - baseMin2d) * denseT2d : 1.0
+          ctx.filter = 'none'
+          ctx.fillStyle = `rgba(${r8},${g8},${b8},${pass.userOutline ? layerOpacity * 0.14 : (passVivid ? Math.min(0.94, layerOpacity * 0.92) : layerOpacity)})`
+          ctx.beginPath()
+          for (const ds of deepSets) {
+            const ancIds = wantExact ? store.findDeepestAncestorNodeIds(ds.path) : null
+            const ancSet = ancIds && ancIds.length > 0 ? new Set<number>(ancIds) : null
+            for (let i = 0; i < ds.count; i++) {
+              const kc = ds.kinds[i] & 3
+              if (((kindMask >> kc) & 1) === 0) continue
+              let ux = ndx0 + (ds.xq[i] / 65535) * ndW
+              let uy = ndy0 + (ds.yq[i] / 65535) * ndH
+              let uw = kc === 1 ? avgH * 2.4 : (kc === 2 ? avgH * 1.9 : avgH * 1.15)
+              let uh = avgH
+              if (wantExact && store.findCellBoxNearOrigin(ux, uy, tolUm, kc, tmpRect, ancSet)) {
+                ux = tmpRect[0]
+                uy = tmpRect[1]
+                uw = tmpRect[2]
+                uh = tmpRect[3]
+              }
+              if (ux + uw < vx0 || ux > vx1 || uy + uh < vy0 || uy > vy1) continue
+              const rawSx = (ux - vbX) * invK
+              const rawSy = (-(uy + uh) - vbY) * invK
+              const sw = Math.max(minPx2d, uw * invK)
+              const sh = Math.max(minPx2d, uh * invK)
+              ctx.rect(rawSx, rawSy, sw, sh)
+            }
+          }
+          ctx.fill()
+        }
+        continue
+      }
+
+      const decodedChunks: DecodedChunkBlock[] = []
+      const missingChunks: ChunkBlockMeta[] = []
       const res = store.visibleChunksForNodesCapped(pass.nodeIds, vx0, vy0, vx1, vy1, 500_000, 12_000)
       if (res) {
         const visMetas = res.metas
