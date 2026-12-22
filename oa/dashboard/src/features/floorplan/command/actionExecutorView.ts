@@ -472,6 +472,7 @@ export async function executeViewCategoryAction(
               stopAtSeq: action.stopAtSeq,
               followSelection: action.followSelection,
               autoZoom: action.autoZoom,
+              autoLoadRoutes: action.autoLoadRoutes,
               showPhysicalOverlay: action.showPhysicalOverlay,
               selectNode: action.selectNode,
               selectNet: action.selectNet,

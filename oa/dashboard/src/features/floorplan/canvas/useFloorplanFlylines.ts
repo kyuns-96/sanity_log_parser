@@ -57,14 +57,19 @@ export function useFloorplanFlylines({
   const [flylineError, setFlylineError] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
+  const reqSeqRef = useRef(0)
   const cacheRef = useRef<Map<string, FlylineQueryResponse>>(new Map())
 
   // Clear cache & results on version/pack switch
   const packKey = connectivityPackSummary?.pack_id ?? ''
   useEffect(() => {
+    reqSeqRef.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
     cacheRef.current.clear()
     setFlylineData(null)
     setFlylineError(null)
+    setFlylineLoading(false)
     setFlylinePinnedTargets(null)
     setFlylineHoverIndex(null)
   }, [fpVersionId, packKey])
@@ -116,12 +121,16 @@ export function useFloorplanFlylines({
   // Fetch flylines whenever enabled & targets/options change
   useEffect(() => {
     if (!flylineEnabled || !connectivityPackSummary || !fpVersionId || !authRequest) {
+      reqSeqRef.current += 1
       abortRef.current?.abort()
+      abortRef.current = null
       setFlylineLoading(false)
       return
     }
     if (activeTargets.length === 0) {
+      reqSeqRef.current += 1
       abortRef.current?.abort()
+      abortRef.current = null
       setFlylineLoading(false)
       setFlylineData(null)
       setFlylineError(null)
@@ -142,6 +151,9 @@ export function useFloorplanFlylines({
     ])
     const cached = cacheRef.current.get(reqKey)
     if (cached) {
+      reqSeqRef.current += 1
+      abortRef.current?.abort()
+      abortRef.current = null
       setFlylineData(cached)
       setFlylineError(null)
       setFlylineLoading(false)
@@ -151,6 +163,7 @@ export function useFloorplanFlylines({
     abortRef.current?.abort()
     const ctrl = new AbortController()
     abortRef.current = ctrl
+    const reqSeq = ++reqSeqRef.current
     setFlylineLoading(true)
     setFlylineError(null)
 
@@ -173,7 +186,7 @@ export function useFloorplanFlylines({
         ctrl.signal,
       )
         .then(res => {
-          if (ctrl.signal.aborted) return
+          if (ctrl.signal.aborted || reqSeqRef.current !== reqSeq) return
           if (cacheRef.current.size >= FLYLINE_CACHE_MAX) {
             const firstKey = cacheRef.current.keys().next().value
             if (firstKey !== undefined) cacheRef.current.delete(firstKey)
@@ -181,19 +194,24 @@ export function useFloorplanFlylines({
           cacheRef.current.set(reqKey, res)
           setFlylineData(res)
           setFlylineHoverIndex(null)
-          setFlylineLoading(false)
         })
         .catch(err => {
-          if (ctrl.signal.aborted) return
+          if (ctrl.signal.aborted || reqSeqRef.current !== reqSeq) return
           const msg = err instanceof Error ? err.message : String(err)
           setFlylineError(msg)
-          setFlylineLoading(false)
+        })
+        .finally(() => {
+          if (reqSeqRef.current === reqSeq) {
+            setFlylineLoading(false)
+            if (abortRef.current === ctrl) abortRef.current = null
+          }
         })
     }, 35)
 
     return () => {
       window.clearTimeout(timer)
       ctrl.abort()
+      if (reqSeqRef.current === reqSeq) setFlylineLoading(false)
     }
   }, [
     flylineEnabled,

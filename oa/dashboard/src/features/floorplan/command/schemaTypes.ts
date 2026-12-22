@@ -145,6 +145,7 @@ export type FloorplanAction =
       stopAtSeq?: boolean
       followSelection?: boolean
       autoZoom?: boolean
+      autoLoadRoutes?: boolean
       showPhysicalOverlay?: boolean
       selectNode?: string
       selectNet?: string

@@ -23,6 +23,29 @@ export interface FloorplanSchematicConeRequest {
   add_node_ids?: string[]
   exclude_node_ids?: string[]
   pin_filter?: string | null
+  max_pins_per_node?: number
+}
+
+export interface InstPinItem {
+  name: string
+  direction: 'INPUT' | 'OUTPUT' | 'INOUT' | 'UNKNOWN'
+  role: string
+  net: string
+  driver_count: number
+  fanout_count: number
+}
+
+export interface InstPinsResponse {
+  found: boolean
+  inst_name: string
+  node_id: string | null
+  logic_kind: string
+  master: string
+  total_pin_count: number
+  filtered_count: number
+  offset: number
+  limit: number
+  pins: InstPinItem[]
 }
 
 export interface NetEndpointItem {
@@ -76,7 +99,7 @@ export interface PrimarySchematicLink {
     netName: string,
     edge: SchematicEdge | null,
     cone: SchematicCone | null,
-    opts: { autoZoom: boolean },
+    opts: { autoZoom: boolean; loadRoutes?: boolean },
   ) => void
   onFocusPointInFloorplan: (xUm: number, yUm: number, minZoom?: number) => void
   onUpdatePhysicalOverlay: (overlay: SchematicPhysicalOverlayState | null) => void
@@ -94,6 +117,7 @@ export interface SchematicTraceStateSummary {
   stopAtSeq: boolean
   followSelection: boolean
   autoZoom: boolean
+  autoLoadRoutes: boolean
   showPhysicalOverlay: boolean
 }
 
@@ -108,6 +132,7 @@ export interface SchematicTraceCommandPatch {
   stopAtSeq?: boolean
   followSelection?: boolean
   autoZoom?: boolean
+  autoLoadRoutes?: boolean
   showPhysicalOverlay?: boolean
   selectNode?: string
   selectNet?: string
@@ -176,6 +201,33 @@ export async function fetchFloorplanNetEndpoints(
   if (opts?.q?.trim()) qs.set('q', opts.q.trim())
   return authRequest<NetEndpointsResponse>(
     `/api/floorplan/versions/${encodeURIComponent(fpVersionId)}/connectivity/net-endpoints?${qs.toString()}`,
+    undefined,
+    undefined,
+    signal,
+  )
+}
+
+export async function fetchFloorplanInstPins(
+  authRequest: FloorplanAuthRequest,
+  fpVersionId: string,
+  instName: string,
+  opts?: {
+    q?: string
+    direction?: 'all' | 'INPUT' | 'OUTPUT' | 'INOUT'
+    offset?: number
+    limit?: number
+  },
+  signal?: AbortSignal,
+): Promise<InstPinsResponse> {
+  const qs = new URLSearchParams({
+    inst_name: instName,
+    direction: opts?.direction ?? 'all',
+    offset: String(opts?.offset ?? 0),
+    limit: String(opts?.limit ?? 60),
+  })
+  if (opts?.q?.trim()) qs.set('q', opts.q.trim())
+  return authRequest<InstPinsResponse>(
+    `/api/floorplan/versions/${encodeURIComponent(fpVersionId)}/connectivity/inst-pins?${qs.toString()}`,
     undefined,
     undefined,
     signal,

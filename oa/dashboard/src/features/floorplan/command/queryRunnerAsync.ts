@@ -1009,7 +1009,7 @@ async function runSchematicConeQueryAsync(
     }
   }
   const dir = query.direction ?? 'both'
-  const depth = query.depth ?? 2
+  const depth = query.depth ?? 0
   try {
     const res = await fetchFloorplanSchematicCone(
       host.authRequest,
@@ -1020,6 +1020,7 @@ async function runSchematicConeQueryAsync(
         fanin_depth: dir === 'fanout' ? 0 : depth,
         fanout_depth: dir === 'fanin' ? 0 : depth,
         max_nodes: Math.min(140, Math.max(24, query.limit ?? 60)),
+        max_pins_per_node: 24,
         collapse_buffers: query.collapseBuffers ?? true,
         stop_at_seq: query.stopAtSeq ?? true,
         pull_control_hops: 0,

@@ -373,7 +373,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["direction"] = raw["direction"]
         dep = _coerce_num(raw.get("depth"))
         if dep is not None and _is_finite_num(dep):
-            out["depth"] = max(1, min(12, int(round(dep))))
+            out["depth"] = max(0, min(12, int(round(dep))))
         axis = _KO_LAYOUT_MAP.get(str(raw.get("axis") or "").strip().lower(), raw.get("axis"))
         if axis in ("row", "col"):
             out["axis"] = axis
@@ -387,7 +387,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["direction"] = raw["direction"]
         dep = _coerce_num(raw.get("depth"))
         if dep is not None and _is_finite_num(dep):
-            out["depth"] = max(1, min(12, int(round(dep))))
+            out["depth"] = max(0, min(12, int(round(dep))))
         exp_id = _clean_str(raw.get("expandNodeId") or raw.get("expand_node_id"), 120)
         if exp_id:
             out["expandNodeId"] = exp_id
@@ -402,6 +402,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             ("stopAtSeq", "stop_at_seq"),
             ("followSelection", "follow_selection"),
             ("autoZoom", "auto_zoom"),
+            ("autoLoadRoutes", "auto_load_routes"),
             ("showPhysicalOverlay", "show_physical_overlay"),
         ):
             bv = _coerce_bool(raw.get(camel) if raw.get(camel) is not None else raw.get(snake))

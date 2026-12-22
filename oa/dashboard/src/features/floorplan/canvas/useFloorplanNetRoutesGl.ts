@@ -197,6 +197,7 @@ export function useFloorplanNetRoutesGl({
 
   const netRouteTelemetryTimerRef = useRef<number | null>(null)
   const netRouteSettleTimerRef = useRef<number | null>(null)
+  const netRouteReqSeqRef = useRef(0)
   const pinMatchTimerRef = useRef<number | null>(null)
   const pinMatchIdleIdRef = useRef<number | null>(null)
   const pinMatchRevSeqRef = useRef(0)
@@ -204,6 +205,13 @@ export function useFloorplanNetRoutesGl({
     box: [number, number, number, number]
     rev: number
   } | null>(null)
+
+  const cancelNetRouteRequest = useCallback(() => {
+    netRouteReqSeqRef.current += 1
+    netRouteAbortRef.current?.abort()
+    netRouteAbortRef.current = null
+    setNetRouteLoading(false)
+  }, [netRouteAbortRef, setNetRouteLoading])
 
   const cancelPendingPinMatch = useCallback(() => {
     if (pinMatchTimerRef.current !== null) {
@@ -228,7 +236,7 @@ export function useFloorplanNetRoutesGl({
         netRouteSettleTimerRef.current = null
       }
       cancelPendingPinMatch()
-      netRouteAbortRef.current?.abort()
+      cancelNetRouteRequest()
       netRouteRendererRef.current?.dispose()
       netRouteRendererRef.current = null
       if (pinPackRevRafRef.current !== null) {
@@ -238,10 +246,10 @@ export function useFloorplanNetRoutesGl({
       pinRendererRef.current?.dispose()
       pinRendererRef.current = null
     }
-  }, [cancelPendingPinMatch])
+  }, [cancelNetRouteRequest, cancelPendingPinMatch])
 
   useEffect(() => {
-    netRouteAbortRef.current?.abort()
+    cancelNetRouteRequest()
     netRouteFetchedBoxRef.current = null
     netRouteFetchedViewRef.current = null
     netRouteFetchedTruncatedRef.current = false
@@ -253,7 +261,7 @@ export function useFloorplanNetRoutesGl({
     setNetRouteError(null)
     setNetRouteForceViewport(false)
     if (!netRoutePackSummary) setNetRouteEnabled(false)
-  }, [fpVersionId, netRoutePackSummary?.pack_id])
+  }, [cancelNetRouteRequest, fpVersionId, netRoutePackSummary?.pack_id])
 
   const focusNetRouteBbox = useCallback((bbox: [number, number, number, number]) => {
     const [bMinX, bMinY, bMaxX, bMaxY] = bbox
@@ -275,32 +283,40 @@ export function useFloorplanNetRoutesGl({
   runNetRouteSearchImplRef.current = (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => {
     const q = (overrideQuery ?? netRouteSearchQuery).trim()
     const kind = overrideKind ?? netRouteSearchKind
-    if (!q || !netRoutePackSummary) return
+    if (!q || !netRoutePackSummary) {
+      cancelNetRouteRequest()
+      return
+    }
     netRouteAbortRef.current?.abort()
     const ac = new AbortController()
     netRouteAbortRef.current = ac
+    const reqSeq = ++netRouteReqSeqRef.current
     setNetRouteLoading(true)
     setNetRouteError(null)
 
     if (!fpVersionId || !authRequest) {
-      setNetRouteLoading(false)
+      if (netRouteReqSeqRef.current === reqSeq) setNetRouteLoading(false)
       setNetRouteError('인증 클라이언트를 사용할 수 없습니다.')
       return
     }
     const params = kind === 'exact'
-      ? { net_names: q.split(/[\s,]+/).filter(Boolean), include_vias: true, max_nets: 2000, max_segments: 200_000 }
-      : { net_prefix: q, include_vias: true, max_nets: 5000, max_segments: 200_000 }
+      ? { net_names: q.split(/[\s,]+/).filter(Boolean), include_vias: true, max_nets: 256, max_segments: 60_000 }
+      : { net_prefix: q, include_vias: true, max_nets: 5000, max_segments: 120_000 }
     fetchNetRouteBinary(authRequest, fpVersionId, params, ac.signal)
       .then(buf => {
-        if (!ac.signal.aborted) {
+        if (!ac.signal.aborted && netRouteReqSeqRef.current === reqSeq) {
           setNetRouteBuffer(buf)
-          setNetRouteLoading(false)
         }
       })
       .catch(err => {
-        if (ac.signal.aborted) return
+        if (ac.signal.aborted || netRouteReqSeqRef.current !== reqSeq) return
         setNetRouteError(err instanceof Error ? err.message : '배선 조회 실패')
-        setNetRouteLoading(false)
+      })
+      .finally(() => {
+        if (netRouteReqSeqRef.current === reqSeq) {
+          setNetRouteLoading(false)
+          if (netRouteAbortRef.current === ac) netRouteAbortRef.current = null
+        }
       })
   }
   const runNetRouteSearch = useCallback((overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => {
@@ -314,15 +330,17 @@ export function useFloorplanNetRoutesGl({
   // Viewport auto-LOD debounced loader + client LRU viewport cache
   useEffect(() => {
     if (!netRouteEnabled) {
-      netRouteAbortRef.current?.abort()
+      cancelNetRouteRequest()
       netRouteFetchedBoxRef.current = null
       netRouteFetchedViewRef.current = null
       netRouteFetchedTruncatedRef.current = false
       netRouteFetchedViasRef.current = false
-      setNetRouteLoading(false)
       return
     }
-    if (!netRoutePackSummary) return
+    if (!netRoutePackSummary) {
+      cancelNetRouteRequest()
+      return
+    }
     if (netRouteMode !== 'viewport') {
       netRouteFetchedBoxRef.current = null
       netRouteFetchedViewRef.current = null
@@ -331,13 +349,12 @@ export function useFloorplanNetRoutesGl({
       return
     }
     if (netRouteZoomedOutForAutoLod) {
-      netRouteAbortRef.current?.abort()
+      cancelNetRouteRequest()
       netRouteFetchedBoxRef.current = null
       netRouteFetchedViewRef.current = null
       netRouteFetchedTruncatedRef.current = false
       netRouteFetchedViasRef.current = false
       setNetRouteBuffer(null)
-      setNetRouteLoading(false)
       return
     }
     const cadX0 = vbX
@@ -418,7 +435,7 @@ export function useFloorplanNetRoutesGl({
     }
     if (hitIdx >= 0) {
       const entry = cache[hitIdx]
-      netRouteAbortRef.current?.abort()
+      cancelNetRouteRequest()
       if (hitIdx > 0) {
         cache.splice(hitIdx, 1)
         cache.unshift(entry)
@@ -428,7 +445,6 @@ export function useFloorplanNetRoutesGl({
       netRouteFetchedTruncatedRef.current = entry.buf.truncated
       netRouteFetchedViasRef.current = entry.includeVias
       setNetRouteBuffer(entry.buf)
-      setNetRouteLoading(false)
       setNetRouteError(null)
       return
     }
@@ -436,10 +452,15 @@ export function useFloorplanNetRoutesGl({
     const remainMotionMs = isOffscreenCapture ? 0 : Math.max(0, cameraMovingUntilRef.current - performance.now())
     const fetchDelayMs = isOffscreenCapture ? 0 : Math.max(260, Math.ceil(remainMotionMs) + 60)
 
+    let activeSeq: number | null = null
+    let activeAc: AbortController | null = null
     const timer = window.setTimeout(() => {
       netRouteAbortRef.current?.abort()
       const ac = new AbortController()
       netRouteAbortRef.current = ac
+      activeAc = ac
+      const reqSeq = ++netRouteReqSeqRef.current
+      activeSeq = reqSeq
       const viewBox: [number, number, number, number] = [cadX0, cadY0, cadX1, cadY1]
       // Avoid spending the 200K segment cap on off-screen overscan when already hitting cap or force-loading
       const padRatio = (prevTruncated || netRouteForceViewport) ? 0.05 : 0.25
@@ -454,7 +475,7 @@ export function useFloorplanNetRoutesGl({
       setNetRouteLoading(true)
       setNetRouteError(null)
       if (!fpVersionId || !authRequest) {
-        setNetRouteLoading(false)
+        if (netRouteReqSeqRef.current === reqSeq) setNetRouteLoading(false)
         return
       }
       fetchNetRouteBinary(
@@ -470,7 +491,7 @@ export function useFloorplanNetRoutesGl({
         ac.signal,
       )
         .then(buf => {
-          if (!ac.signal.aborted) {
+          if (!ac.signal.aborted && netRouteReqSeqRef.current === reqSeq) {
             netRouteFetchedBoxRef.current = reqBox
             netRouteFetchedViewRef.current = viewBox
             netRouteFetchedTruncatedRef.current = buf.truncated
@@ -487,17 +508,28 @@ export function useFloorplanNetRoutesGl({
             }
             if (lru.length > keep) lru.length = keep
             setNetRouteBuffer(buf)
-            setNetRouteLoading(false)
           }
         })
         .catch(err => {
-          if (ac.signal.aborted) return
+          if (ac.signal.aborted || netRouteReqSeqRef.current !== reqSeq) return
           setNetRouteError(err instanceof Error ? err.message : '배선 로드 실패')
-          setNetRouteLoading(false)
+        })
+        .finally(() => {
+          if (netRouteReqSeqRef.current === reqSeq) {
+            setNetRouteLoading(false)
+            if (netRouteAbortRef.current === ac) netRouteAbortRef.current = null
+          }
         })
     }, fetchDelayMs)
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      activeAc?.abort()
+      if (activeSeq !== null && netRouteReqSeqRef.current === activeSeq) {
+        setNetRouteLoading(false)
+      }
+    }
   }, [
+    cancelNetRouteRequest,
     netRouteEnabled,
     netRoutePackSummary,
     netRouteMode,
@@ -523,33 +555,42 @@ export function useFloorplanNetRoutesGl({
   useEffect(() => {
     if (!netRouteEnabled || !netRoutePackSummary || netRouteMode !== 'diff') return
     if (!netRouteCanRunDiff) {
+      cancelNetRouteRequest()
       setNetRouteBuffer(null)
       return
     }
     netRouteAbortRef.current?.abort()
     const ac = new AbortController()
     netRouteAbortRef.current = ac
+    const reqSeq = ++netRouteReqSeqRef.current
     setNetRouteLoading(true)
     setNetRouteError(null)
 
     if (!fpVersionId || !compareFpVersionId || !authRequest) {
-      setNetRouteLoading(false)
+      if (netRouteReqSeqRef.current === reqSeq) setNetRouteLoading(false)
       return
     }
     fetchNetRouteDiffBinary(authRequest, fpVersionId, compareFpVersionId, { maxChangedNets: 2000, maxSegments: 250_000, includeVias: true }, ac.signal)
       .then(buf => {
-        if (!ac.signal.aborted) {
+        if (!ac.signal.aborted && netRouteReqSeqRef.current === reqSeq) {
           setNetRouteBuffer(buf)
-          setNetRouteLoading(false)
         }
       })
       .catch(err => {
-        if (ac.signal.aborted) return
+        if (ac.signal.aborted || netRouteReqSeqRef.current !== reqSeq) return
         setNetRouteError(err instanceof Error ? err.message : 'ECO Diff 로드 실패')
-        setNetRouteLoading(false)
       })
-    return () => ac.abort()
-  }, [netRouteEnabled, netRoutePackSummary, netRouteMode, netRouteCanRunDiff, fpVersionId, compareFpVersionId, authRequest, scene.die_bbox, netRouteDiffTick])
+      .finally(() => {
+        if (netRouteReqSeqRef.current === reqSeq) {
+          setNetRouteLoading(false)
+          if (netRouteAbortRef.current === ac) netRouteAbortRef.current = null
+        }
+      })
+    return () => {
+      ac.abort()
+      if (netRouteReqSeqRef.current === reqSeq) setNetRouteLoading(false)
+    }
+  }, [cancelNetRouteRequest, netRouteEnabled, netRoutePackSummary, netRouteMode, netRouteCanRunDiff, fpVersionId, compareFpVersionId, authRequest, scene.die_bbox, netRouteDiffTick])
 
   // Pure GPU draw on every camera/uniform change (zero VBO rebuild during pan/zoom)
   useLayoutEffect(() => {

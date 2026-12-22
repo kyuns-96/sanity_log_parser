@@ -482,18 +482,56 @@ export function SchematicCanvas({
                       </text>
                     </g>
                   ) : (
-                    <g>
-                      <rect x={x + 8} y={y + 6} width={Math.min(w - 16, 48)} height={15} rx={3} fill={colors.badgeBg} />
-                      <text x={x + 12} y={y + 13.5} dominantBaseline="central" fontSize={9} fontWeight={700} fill={colors.text}>
-                        {node.logic_kind}
-                      </text>
-                      <text x={x + w / 2} y={y + h / 2 - 2} textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700} fill="var(--sch-text)">
-                        {node.short_name.length > 16 ? `${node.short_name.slice(0, 15)}…` : node.short_name}
-                      </text>
-                      <text x={x + w / 2} y={y + h / 2 + 12} textAnchor="middle" fontSize={9} fill="var(--sch-text-muted)">
-                        {node.master.length > 18 ? `${node.master.slice(0, 17)}…` : node.master}
-                      </text>
-                    </g>
+                    (() => {
+                      const hiddenCount = node.hidden_pin_count ?? Math.max(0, node.pins.length - anchors.size)
+                      const totalPinCount = node.total_pin_count ?? node.pins.length
+                      const hasHidden = hiddenCount > 0
+                      const bodyCenterY = y + (hasHidden ? (h - 22) / 2 : h / 2)
+                      const shownCount = anchors.size
+                      const pillLabel =
+                        shownCount > 0
+                          ? `표시 ${shownCount} / 총 ${totalPinCount.toLocaleString()}핀`
+                          : `총 ${totalPinCount.toLocaleString()}핀 · 핀 검색`
+                      return (
+                        <g>
+                          <rect x={x + 8} y={y + 6} width={Math.min(w - 16, 48)} height={15} rx={3} fill={colors.badgeBg} />
+                          <text x={x + 12} y={y + 13.5} dominantBaseline="central" fontSize={9} fontWeight={700} fill={colors.text}>
+                            {node.logic_kind}
+                          </text>
+                          <text x={x + w / 2} y={bodyCenterY - 2} textAnchor="middle" dominantBaseline="central" fontSize={11} fontWeight={700} fill="var(--sch-text)">
+                            {node.short_name.length > 18 ? `${node.short_name.slice(0, 17)}…` : node.short_name}
+                          </text>
+                          <text x={x + w / 2} y={bodyCenterY + 12} textAnchor="middle" fontSize={9} fill="var(--sch-text-muted)">
+                            {node.master.length > 20 ? `${node.master.slice(0, 19)}…` : node.master}
+                          </text>
+                          {hasHidden && (
+                            <g transform={`translate(${x + 8}, ${y + h - 22})`}>
+                              <rect
+                                x={0}
+                                y={0}
+                                width={Math.max(80, w - 16)}
+                                height={16}
+                                rx={8}
+                                fill="var(--sch-sky-bg)"
+                                stroke="var(--sch-sky-line)"
+                                strokeWidth={0.9}
+                              />
+                              <text
+                                x={Math.max(80, w - 16) / 2}
+                                y={8}
+                                textAnchor="middle"
+                                dominantBaseline="central"
+                                fontSize={8.5}
+                                fontWeight={700}
+                                fill="var(--sch-sky-fg)"
+                              >
+                                {pillLabel}
+                              </text>
+                            </g>
+                          )}
+                        </g>
+                      )
+                    })()
                   )}
 
                   {/* Pin stubs & labels */}

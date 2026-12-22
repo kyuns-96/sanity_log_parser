@@ -48,6 +48,11 @@ const PAD_X = 64
 const PAD_Y = 56
 const RANK_GAP_X = 112
 const NODE_GAP_Y = 54
+const MAX_RENDERED_PINS_PER_SIDE = 32
+
+function hasHiddenPinBadge(node: SchematicNode): boolean {
+  return (node.hidden_pin_count ?? 0) > 0 || node.pins.length > MAX_RENDERED_PINS_PER_SIDE * 2
+}
 
 function nodeSize(node: SchematicNode): { width: number; height: number } {
   const k = node.logic_kind
@@ -64,12 +69,21 @@ function nodeSize(node: SchematicNode): { width: number; height: number } {
   if (k === 'TIE_HI' || k === 'TIE_LO') {
     return { width: 92, height: 34 }
   }
-  const leftCount = node.pins.filter(p => p.direction !== 'OUTPUT' && !isBottomPin(node, p)).length
-  const rightCount = node.pins.filter(p => p.direction === 'OUTPUT').length
+  const leftCount = Math.min(
+    MAX_RENDERED_PINS_PER_SIDE,
+    node.pins.filter(p => p.direction !== 'OUTPUT' && !isBottomPin(node, p)).length,
+  )
+  const rightCount = Math.min(
+    MAX_RENDERED_PINS_PER_SIDE,
+    node.pins.filter(p => p.direction === 'OUTPUT').length,
+  )
   const hasBottom = node.pins.some(p => isBottomPin(node, p))
+  const hasHidden = hasHiddenPinBadge(node)
   const rows = Math.max(2, leftCount, rightCount)
-  const h = Math.max(hasBottom ? 82 : 66, (hasBottom ? 38 : 26) + rows * 20)
-  const w = k === 'FF' || k === 'LATCH' || k === 'ICG' ? 174 : k === 'MUX' ? 148 : 154
+  const baseH = Math.max(hasBottom ? 82 : 66, (hasBottom ? 38 : 26) + rows * 20)
+  const h = hasHidden ? baseH + 24 : baseH
+  const baseW = k === 'FF' || k === 'LATCH' || k === 'ICG' ? 174 : k === 'MUX' ? 148 : k === 'MACRO' ? 186 : 154
+  const w = hasHidden ? Math.max(196, baseW) : baseW
   return { width: w, height: h }
 }
 
@@ -95,9 +109,16 @@ function computePinAnchors(node: SchematicNode, x: number, y: number, w: number,
     return map
   }
 
-  const leftPins = node.pins.filter(p => p.direction !== 'OUTPUT' && !isBottomPin(node, p))
-  const rightPins = node.pins.filter(p => p.direction === 'OUTPUT')
-  const bottomPins = node.pins.filter(p => isBottomPin(node, p))
+  const leftPins = node.pins
+    .filter(p => p.direction !== 'OUTPUT' && !isBottomPin(node, p))
+    .slice(0, MAX_RENDERED_PINS_PER_SIDE)
+  const rightPins = node.pins
+    .filter(p => p.direction === 'OUTPUT')
+    .slice(0, MAX_RENDERED_PINS_PER_SIDE)
+  const bottomPins = node.pins
+    .filter(p => isBottomPin(node, p))
+    .slice(0, 8)
+  const pinZoneH = hasHiddenPinBadge(node) ? Math.max(42, h - 24) : h
 
   // Order FF left pins so D is top and CK is bottom-left
   leftPins.sort((a, b) => {
@@ -106,11 +127,11 @@ function computePinAnchors(node: SchematicNode, x: number, y: number, w: number,
   })
 
   leftPins.forEach((p, idx) => {
-    const py = y + ((idx + 1) * h) / (leftPins.length + 1)
+    const py = y + ((idx + 1) * pinZoneH) / (leftPins.length + 1)
     map.set(p.name, { pin: p, side: 'left', x, y: py })
   })
   rightPins.forEach((p, idx) => {
-    const py = y + ((idx + 1) * h) / (rightPins.length + 1)
+    const py = y + ((idx + 1) * pinZoneH) / (rightPins.length + 1)
     map.set(p.name, { pin: p, side: 'right', x: x + w, y: py })
   })
   bottomPins.forEach((p, idx) => {

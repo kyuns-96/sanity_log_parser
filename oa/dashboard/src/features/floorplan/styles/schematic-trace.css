@@ -326,7 +326,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
+  padding: 4px 8px 4px 9px;
   border-radius: 999px;
   background: var(--sch-overlay);
   border: 1px solid var(--sch-line);
@@ -334,7 +334,28 @@
   font-weight: 600;
   color: var(--sch-text);
   box-shadow: var(--sch-shadow-xs);
-  pointer-events: none;
+  pointer-events: auto;
+  z-index: 20;
+}
+
+.fp-sch-cancel-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 1px solid var(--sch-line-soft);
+  background: var(--sch-surface);
+  color: var(--sch-text-muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.fp-sch-cancel-inline:hover {
+  background: var(--sch-red-bg);
+  color: var(--sch-red-fg);
+  border-color: var(--sch-red-line-soft);
 }
 
 /* High-fanout selective load picker */
@@ -492,8 +513,12 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 160px;
+  max-height: 168px;
   overflow-y: auto;
+}
+
+.fp-sch-inspector.is-pin-explorer {
+  max-height: 290px;
 }
 
 .fp-sch-net-bar {
@@ -697,4 +722,199 @@
 .fp-sch-chain-chip:hover {
   border-color: var(--sch-net-sel);
   color: var(--sch-sky-fg);
+}
+
+/* On-demand paginated pin explorer (for high-pin Macros & SRAMs) */
+.fp-sch-pin-explorer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--sch-line-soft);
+  border-radius: 6px;
+  background: var(--sch-surface);
+  padding: 5px 6px;
+}
+
+.fp-sch-pe-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fp-sch-pe-summary {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--sch-sky-bg);
+  color: var(--sch-sky-fg);
+  border: 1px solid var(--sch-sky-line);
+  white-space: nowrap;
+}
+
+.fp-sch-pe-search {
+  position: relative;
+  flex: 1 1 160px;
+  min-width: 120px;
+  display: flex;
+  align-items: center;
+}
+
+.fp-sch-pe-search svg:first-child {
+  position: absolute;
+  left: 7px;
+  color: var(--sch-text-muted);
+  pointer-events: none;
+}
+
+.fp-sch-pe-search input {
+  width: 100%;
+  height: 23px;
+  padding: 0 22px 0 22px;
+  border-radius: 5px;
+  border: 1px solid var(--sch-line);
+  background: var(--sch-surface-2);
+  color: var(--sch-text-input);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.fp-sch-pe-search input:focus {
+  outline: none;
+  border-color: var(--sch-net-sel);
+}
+
+.fp-sch-pe-clear {
+  position: absolute;
+  right: 4px;
+  border: none;
+  background: transparent;
+  color: var(--sch-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+}
+
+.fp-sch-pe-count {
+  font-size: 10px;
+  color: var(--sch-text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  margin-left: auto;
+}
+
+.fp-sch-pe-list {
+  max-height: 154px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fp-sch-pe-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px;
+  font-size: 11px;
+  color: var(--sch-text-muted);
+}
+
+.fp-sch-pe-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--sch-surface-2);
+  font-size: 10.5px;
+}
+
+.fp-sch-pe-row.is-selected {
+  background: var(--sch-sky-soft);
+  box-shadow: inset 0 0 0 1px var(--sch-sky-line);
+}
+
+.fp-sch-pe-dir {
+  flex: 0 0 26px;
+  text-align: center;
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--sch-chip-bg);
+  color: var(--sch-text-2);
+}
+
+.fp-sch-pe-dir.is-in {
+  background: var(--sch-sky-bg);
+  color: var(--sch-sky-fg);
+}
+
+.fp-sch-pe-dir.is-out {
+  background: var(--sch-amber-bg, var(--sch-chip-bg));
+  color: var(--sch-amber-fg);
+}
+
+.fp-sch-pe-pinbtn {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: var(--sch-text);
+  text-align: left;
+  cursor: pointer;
+  padding: 1px 2px;
+  font-size: 10.5px;
+}
+
+.fp-sch-pe-pinbtn b {
+  flex: 0 0 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.fp-sch-pe-pinbtn code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sch-text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+}
+
+.fp-sch-pe-pinbtn em {
+  flex: 0 0 auto;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--sch-amber-fg);
+}
+
+.fp-sch-pe-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.fp-sch-pe-more {
+  margin-top: 2px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px dashed var(--sch-line);
+  background: transparent;
+  color: var(--sch-sky-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fp-sch-pe-more:hover:not(:disabled) {
+  background: var(--sch-hover);
 }

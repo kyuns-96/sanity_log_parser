@@ -558,7 +558,7 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
           type,
           ...(target ? { target } : {}),
           ...(direction ? { direction } : {}),
-          ...(depth !== undefined ? { depth: Math.max(1, Math.min(12, Math.round(depth))) } : {}),
+          ...(depth !== undefined ? { depth: Math.max(0, Math.min(12, Math.round(depth))) } : {}),
           ...(collapseBuffers !== undefined ? { collapseBuffers } : {}),
           ...(stopAtSeq !== undefined ? { stopAtSeq } : {}),
           ...(limit !== undefined ? { limit: Math.max(1, Math.min(140, Math.round(limit))) } : {}),
