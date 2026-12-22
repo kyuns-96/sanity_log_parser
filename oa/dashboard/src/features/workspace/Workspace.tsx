@@ -26,6 +26,7 @@ import SubmissionIntake from './SubmissionIntake'
 import WorkspaceRemoval from './WorkspaceRemoval'
 import { ReportReviewState, SanityItemStatusTable } from './SanityItemStatus'
 import { formatFamilyLabel, getSanityItemMeta } from './sanityItemRegistry'
+import { consumePrefetchedOverview, consumePrefetchedVersions, clearAllWorkbenchCaches } from './workbenchCache'
 import './workspace.css'
 
 const itemName = (id: string, families?: string[]) => getSanityItemMeta(id, families).title
@@ -97,7 +98,7 @@ export default function Workspace({ routeSearch, initialSession }: { routeSearch
     finally { setBusy(false) }
   }
   if (checking) return atlas ? <Loading /> : <div className="ws-session-loading ws-studio-session"><WorkspaceBrand /><Loading /></div>
-  if (session) return <WorkspacePage key={session.user.id} session={session} routeSearch={atlas?.routeSearch ?? routeSearch} onExpired={() => { setSession(null); setError('로그인 세션이 만료되었습니다. 다시 연결해 주세요.') }} onLogout={() => { setSession(null); setError('') }} />
+  if (session) return <WorkspacePage key={session.user.id} session={session} routeSearch={atlas?.routeSearch ?? routeSearch} onExpired={() => { clearAllWorkbenchCaches(); setSession(null); setError('로그인 세션이 만료되었습니다. 다시 연결해 주세요.') }} onLogout={() => { clearAllWorkbenchCaches(); setSession(null); setError('') }} />
   if (atlas) return <section className="ws-empty"><h1>Sanity 검토에 연결할 수 없습니다.</h1><p role="alert">{error || '운영 Sanity 검토는 권한이 확인된 SSO 세션이 필요합니다. 로컬 토큰은 지원하지 않습니다.'}</p><Button asChild><a href={appUrl('/')}>홈에서 프로젝트·권한 확인<ArrowRight size={15} /></a></Button></section>
   if (production) return <div className="ws-session-loading ws-studio-session"><WorkspaceBrand /><h1>AI 검토 워크스페이스</h1><p role="alert">{error || 'SSO 로그인 후 접근할 수 있습니다.'}</p><Button asChild><a href={appUrl('/')}>포털에서 로그인·권한 확인<ArrowRight size={15} /></a></Button></div>
   return <div className="ws-login ws-studio-login">
@@ -147,21 +148,41 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
   const { isMobile, sidebarRef, triggerRef } = useWorkspaceNavigation(mobile, closeMobile, !atlas && !reviewing)
   const detailRequest = useRef(0)
   const loadedBlock = useRef(blockId)
+  const overviewLoadedRef = useRef<{ key: string; at: number } | null>(null)
+  const versionsLoadedRef = useRef<{ key: string; at: number } | null>(null)
+  const reportsLoadedRef = useRef<{ key: string; at: number } | null>(null)
+  const historyLoadedRef = useRef<{ key: string; at: number } | null>(null)
+  const prevReportSearchRef = useRef('')
+  const prevCatalogRef = useRef(atlas?.catalog)
+  const [catalogEpoch, setCatalogEpoch] = useState(0)
+  if (atlas?.catalog && prevCatalogRef.current && atlas.catalog !== prevCatalogRef.current) {
+    prevCatalogRef.current = atlas.catalog
+    setCatalogEpoch(v => v + 1)
+  } else if (atlas?.catalog && !prevCatalogRef.current) {
+    prevCatalogRef.current = atlas.catalog
+  }
   const orderedOverviewProjects = useMemo(
     () => sortProjectsByPreferences(overview?.projects || [], atlas?.projectPreferences),
     [overview?.projects, atlas?.projectPreferences],
   )
+  const selectorProjects = useMemo(
+    () => overview ? orderedOverviewProjects : (atlas?.catalog?.projects || []),
+    [overview, orderedOverviewProjects, atlas?.catalog?.projects],
+  )
   const project = orderedOverviewProjects.find(project => project.id === projectId)
+  const effectiveProject = overview ? project : (atlas?.project?.id === projectId ? atlas.project : undefined)
   const block = project?.blocks.find(block => block.id === blockId)
+  const effectiveBlock = overview ? block : (effectiveProject && atlas?.block?.id === blockId ? atlas.block : undefined)
   const version = versions?.items.find(version => version.id === versionId)
+  const effectiveVersion = versions ? version : (effectiveBlock && atlas?.version?.id === versionId ? atlas.version : undefined)
   const por = versions?.por
-  const isPor = !!version && por?.version?.id === version.id
-  const versionItems = versions?.items || []
+  const isPor = !!effectiveVersion && por?.version?.id === effectiveVersion.id
+  const versionItems = versions?.items || (effectiveBlock && 'versions' in effectiveBlock ? effectiveBlock.versions : []) || []
   const netVersions = useMemo(
     () => [...new Set(versionItems.map(item => item.net_ver))],
     [versionItems],
   )
-  const activeNetVer = version?.net_ver ?? (netVersions.includes(selectedNetVer) ? selectedNetVer : '')
+  const activeNetVer = effectiveVersion?.net_ver ?? (netVersions.includes(selectedNetVer) ? selectedNetVer : '')
   const netMatchedVersions = useMemo(
     () => (activeNetVer ? versionItems.filter(item => item.net_ver === activeNetVer) : []),
     [versionItems, activeNetVer],
@@ -170,19 +191,19 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
     () => groupVersionsByRevision(netMatchedVersions),
     [netMatchedVersions],
   )
-  const activeRevKey = version
-    ? revisionGroupKey(version)
+  const activeRevKey = effectiveVersion
+    ? revisionGroupKey(effectiveVersion)
     : (revisionGroups.some(group => group.key === selectedRevKey) ? selectedRevKey : '')
   const ecoOptions = useMemo(() => {
     const revVersions = revisionGroups.find(group => group.key === activeRevKey)?.versions || []
     return buildWorkspaceEcoOptions(revVersions, por?.version?.id)
   }, [revisionGroups, activeRevKey, por?.version?.id])
   const activeEcoOptionKey = useMemo(() => {
-    if (!version) return ''
-    const exact = ecoOptions.find(opt => opt.versionId === version.id && opt.eco === eco)
+    if (!effectiveVersion) return ''
+    const exact = ecoOptions.find(opt => opt.versionId === effectiveVersion.id && opt.eco === eco)
     if (exact) return exact.key
-    return ecoOptions.find(opt => opt.versionId === version.id)?.key || ''
-  }, [version, ecoOptions, eco])
+    return ecoOptions.find(opt => opt.versionId === effectiveVersion.id)?.key || ''
+  }, [effectiveVersion, ecoOptions, eco])
   const selectedItem = reports?.groups.find(group => group.item_id === itemId)
   const handleError = useCallback((e: unknown, resource?: keyof typeof readLabels) => {
     if (e instanceof DOMException && e.name === 'AbortError') return
@@ -195,77 +216,103 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
   useLayoutEffect(() => {
     if (routeSearch === undefined) return
     const params = new URLSearchParams(routeSearch)
+    // Ignore routeSearch updates for other Atlas pages while hidden inside <Activity>.
+    if (atlas && params.get('page') !== 'workbench') return
     const nextProject = params.get('project') || (atlas ? '' : projectId)
     const nextBlock = params.get('block') || (atlas ? '' : blockId)
     const nextVersion = params.get('version') || (atlas ? '' : versionId)
-    const nextEco = params.get('eco') || ''
-    const nextItem = params.get('item')
-    const scopeChanged = nextProject !== projectId || nextBlock !== blockId || nextVersion !== versionId || nextEco !== eco || nextItem !== itemId
+    const sameBaseScope = nextProject === projectId && nextBlock === blockId && nextVersion === versionId
+    // Sidebar links carry only project/block/version; keep active eco/item/review when returning to the same scope.
+    const nextEco = params.has('eco') ? (params.get('eco') || '') : (sameBaseScope ? eco : '')
+    const nextItem = params.has('item') ? params.get('item') : (sameBaseScope ? itemId : null)
+    const scopeChanged = !sameBaseScope || nextEco !== eco || nextItem !== itemId
     if (scopeChanged) {
       resetSelection(); setReports(null)
+      reportsLoadedRef.current = null
       if (nextProject !== projectId || nextBlock !== blockId) {
         setSelectedNetVer(''); setSelectedRevKey('')
       }
-      if (nextBlock !== blockId) setVersions(null)
+      if (nextBlock !== blockId) { setVersions(null); versionsLoadedRef.current = null }
       setProjectId(nextProject); setBlockId(nextBlock); setVersionId(nextVersion); setEco(nextEco); setItemId(nextItem)
     }
     const nextView = params.get('tab')
-    setView(nextView && ['overview', 'reports', 'history'].includes(nextView) ? nextView : params.has('block') ? 'reports' : 'overview')
-    setWorkbenchId(params.get('review') || '')
+    if (nextView && ['overview', 'reports', 'history'].includes(nextView)) {
+      setView(nextView)
+    } else if (!sameBaseScope || !reports) {
+      setView(params.has('block') ? 'reports' : 'overview')
+    }
+    if (params.has('review')) {
+      setWorkbenchId(params.get('review') || '')
+    } else if (!sameBaseScope) {
+      setWorkbenchId('')
+    }
     setAppliedRouteSearch(routeSearch)
   }, [routeSearch])
 
   useEffect(() => {
+    const key = `${refresh}|${catalogEpoch}`
+    if (overview !== null && overviewLoadedRef.current && overviewLoadedRef.current.key === key && Date.now() - overviewLoadedRef.current.at < 30_000) return
     setReadErrors(previous => ({ ...previous, overview: '' }))
     const controller = new AbortController()
-    request<WorkspaceOverview>('/overview', { signal: controller.signal }).then(value => {
+    const pendingOverview = (refresh === 0 && catalogEpoch === 0 ? consumePrefetchedOverview(controller.signal) : null)
+      ?? request<WorkspaceOverview>('/overview', { signal: controller.signal })
+    pendingOverview.then(value => {
       if (controller.signal.aborted) return
+      overviewLoadedRef.current = { key, at: Date.now() }
       setOverview(value)
       if (!atlas) setProjectId(previous => value.projects.some(project => project.id === previous) ? previous : value.projects[0]?.id || '')
     }).catch(e => { if (!controller.signal.aborted) handleError(e, 'overview') })
     return () => controller.abort()
-  }, [refresh]) // Account is fixed for the lifetime of this keyed page.
+  }, [refresh, catalogEpoch]) // Account is fixed for the lifetime of this keyed page.
   useEffect(() => {
     if (!project || atlas) return
     if (!project.blocks.some(block => block.id === blockId)) setBlockId(project.blocks[0]?.id || '')
   }, [project, blockId, !!atlas])
   useEffect(() => {
     setReadErrors(previous => ({ ...previous, versions: '' }))
-    if (!blockId || !block) return
+    if (!blockId || !effectiveBlock) return
+    const key = `${blockId}|${refresh}|${catalogEpoch}`
+    if (versions !== null && loadedBlock.current === blockId && versionsLoadedRef.current && versionsLoadedRef.current.key === key && Date.now() - versionsLoadedRef.current.at < 30_000) return
     const controller = new AbortController()
     if (loadedBlock.current !== blockId) {
       setVersions(null); setReports(null); setEvents([]); setSelectedReport(null)
+      versionsLoadedRef.current = null
+      reportsLoadedRef.current = null
+      historyLoadedRef.current = null
       loadedBlock.current = blockId
     }
-    request<WorkspaceVersions>(`/blocks/${blockId}/versions`, { signal: controller.signal }).then(value => {
+    const pendingVersions = (refresh === 0 && catalogEpoch === 0 ? consumePrefetchedVersions(blockId, controller.signal) : null)
+      ?? request<WorkspaceVersions>(`/blocks/${blockId}/versions`, { signal: controller.signal })
+    pendingVersions.then(value => {
       if (controller.signal.aborted) return
+      versionsLoadedRef.current = { key, at: Date.now() }
       setVersions(value)
       if (!atlas) setVersionId(previous => value.items.some(version => version.id === previous) ? previous
         : value.por.version?.id || value.items.find(version => version.layout === 'POST')?.id || value.items[0]?.id || '')
     }).catch(e => { if (!controller.signal.aborted) handleError(e, 'versions') })
     return () => controller.abort()
-  }, [blockId, refresh, !!block])
+  }, [blockId, refresh, catalogEpoch, !!effectiveBlock])
   useEffect(() => {
-    if (!version) return
-    setSelectedNetVer(version.net_ver)
-    setSelectedRevKey(revisionGroupKey(version))
-  }, [version?.id, version?.net_ver, version?.revision, version?.layout])
+    if (!effectiveVersion) return
+    setSelectedNetVer(effectiveVersion.net_ver)
+    setSelectedRevKey(revisionGroupKey(effectiveVersion))
+  }, [effectiveVersion?.id, effectiveVersion?.net_ver, effectiveVersion?.revision, effectiveVersion?.layout])
   useEffect(() => {
-    if (!version) return
-    const selectedEco = version.ecos.find(item => (item || '') === eco)
-    if (selectedEco === undefined) setEco(version.ecos[0] || '')
-  }, [version, eco])
+    if (!effectiveVersion) return
+    const selectedEco = effectiveVersion.ecos.find(item => (item || '') === eco)
+    if (selectedEco === undefined) setEco(effectiveVersion.ecos[0] || '')
+  }, [effectiveVersion, eco])
   useEffect(() => {
     setReadErrors(previous => ({ ...previous, reports: '' }))
-    if (!version) { setReportsLoading(false); return }
-    if (!version.ecos.length) {
-      setReports({ items: [], total: 0, offset: 0, limit: 25, counts: {}, groups: [], version })
+    if (!effectiveVersion) { setReportsLoading(false); return }
+    if (!effectiveVersion.ecos.length) {
+      setReports({ items: [], total: 0, offset: 0, limit: 25, counts: {}, groups: [], version: effectiveVersion })
       setReportsLoading(false)
       return
     }
-    if (!version.ecos.some(item => (item || '') === eco)) { setReportsLoading(false); return }
-    const controller = new AbortController()
-    setReportsLoading(true)
+    if (!effectiveVersion.ecos.some(item => (item || '') === eco)) { setReportsLoading(false); return }
+    const searchChanged = prevReportSearchRef.current !== search
+    prevReportSearchRef.current = search
     const params = new URLSearchParams({ offset: String(offset), limit: '25' })
     if (eco) params.set('eco', eco)
     if (itemId !== null) params.set('item_id', itemId)
@@ -273,7 +320,14 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
     if (status) params.set('status', status)
     if (search) params.set('search', search)
     if (includeHistory) params.set('include_history', 'true')
-    const timer = setTimeout(() => request<WorkspaceReports>(`/blocks/${blockId}/versions/${version.id}/reports?${params}`, { signal: controller.signal })
+    const key = `${blockId}|${effectiveVersion.id}|${params.toString()}|${refresh}`
+    if (reports !== null && reportsLoadedRef.current && reportsLoadedRef.current.key === key && Date.now() - reportsLoadedRef.current.at < 30_000) {
+      setReportsLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    setReportsLoading(true)
+    const runFetch = () => request<WorkspaceReports>(`/blocks/${blockId}/versions/${effectiveVersion.id}/reports?${params}`, { signal: controller.signal })
       .then(value => {
         if (controller.signal.aborted) return
         const matched = itemId !== null ? value.groups.find(group => group.item_id === itemId) : null
@@ -282,21 +336,38 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
           setItemId(fallback); setOffset(0); return
         }
         if (itemId === null && value.groups.length === 1) {
-          setItemId(value.groups[0].item_id); setOffset(0); return
+          const singleItemId = value.groups[0].item_id
+          const itemParams = new URLSearchParams(params)
+          itemParams.set('item_id', singleItemId)
+          itemParams.set('offset', '0')
+          reportsLoadedRef.current = { key: `${blockId}|${effectiveVersion.id}|${itemParams.toString()}|${refresh}`, at: Date.now() }
+          setReports(value)
+          setItemId(singleItemId); setOffset(0); return
         }
+        reportsLoadedRef.current = { key, at: Date.now() }
         setReports(value)
-      }).catch(e => { if (!controller.signal.aborted) handleError(e, 'reports') }).finally(() => { if (!controller.signal.aborted) setReportsLoading(false) }), 120)
+      }).catch(e => { if (!controller.signal.aborted) handleError(e, 'reports') }).finally(() => { if (!controller.signal.aborted) setReportsLoading(false) })
+    if (!searchChanged) {
+      void runFetch()
+      return () => controller.abort()
+    }
+    const timer = setTimeout(runFetch, 120)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [blockId, version, eco, itemId, offset, family, status, search, refresh, includeHistory])
+  }, [blockId, effectiveVersion, eco, itemId, offset, family, status, search, refresh, includeHistory])
   useEffect(() => {
     setReadErrors(previous => ({ ...previous, history: '' }))
-    if (!block) return
+    if (view !== 'history' || !effectiveBlock) return
+    const key = `${blockId}|${refresh}`
+    if (historyLoadedRef.current && historyLoadedRef.current.key === key && Date.now() - historyLoadedRef.current.at < 30_000) return
     const controller = new AbortController()
     request<{ items: WorkspaceEvent[] }>(`/blocks/${blockId}/history`, { signal: controller.signal }).then(value => {
-      if (!controller.signal.aborted) setEvents(value.items)
+      if (!controller.signal.aborted) {
+        historyLoadedRef.current = { key, at: Date.now() }
+        setEvents(value.items)
+      }
     }).catch(e => { if (!controller.signal.aborted) handleError(e, 'history') })
     return () => controller.abort()
-  }, [blockId, refresh, !!block])
+  }, [blockId, refresh, view, !!effectiveBlock])
   useEffect(() => {
     // Do not publish the previous render's selection while applying a new route.
     if (appliedRouteSearch !== routeSearch) return
@@ -485,40 +556,39 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
       <main id="ws-main" className={`ws-main${reviewing ? ' ws-main-reviewing' : ''}`} tabIndex={-1}>
         {!reviewing && atlas && <div className="ws-heading ws-studio-content-heading ws-heading-inline"><div><h1>Sanity 검토</h1><nav className="ws-view-tabs" aria-label="Sanity 검토 기능">{[{ id: 'overview', label: '프로젝트 현황' }, { id: 'reports', label: '검사 대장' }, { id: 'history', label: 'PoR 변경 이력' }].map(item => <button key={item.id} aria-current={view === item.id ? 'page' : undefined} aria-pressed={view === item.id} onClick={() => setView(item.id)}>{item.label}</button>)}</nav></div><div className="ws-heading-actions">{production && <AIJobsButton />}<Button variant="outline" size="sm" onClick={() => { setError(''); setRefresh(value => value + 1) }}><RefreshCw size={14} />새로고침</Button></div></div>}
         {!reviewing && !atlas && <div className="ws-heading ws-studio-content-heading"><div><span className="eyebrow">{view === 'overview' ? '프로젝트' : view === 'history' ? '기준 버전 이력' : 'Sanity 검토'}</span><h1>{view === 'overview' ? `${project?.name || session.user.name} 프로젝트` : view === 'history' ? 'PoR 변경 이력' : `${block?.name || '블록'} · Sanity 검토 현황`}</h1><p>{view === 'overview' ? '담당 블록의 기준 버전과 Sanity 검사 현황을 확인합니다.' : view === 'history' ? '기준 버전의 변경 사유와 확정자를 확인합니다.' : '버전과 Sanity 항목을 선택하고 보고서 검토를 시작하세요.'}</p></div><div className="ws-heading-actions">{production && <AIJobsButton />}<Button variant="outline" size="sm" onClick={() => { setError(''); setRefresh(value => value + 1) }}><RefreshCw size={14} />새로고침</Button></div></div>}
-        {atlas && !reviewing && overview && (
+        {atlas && !reviewing && (overview || atlas.catalog) && (
           <section className="atlas-scope atlas-scope-inline" aria-label="Sanity 검토 범위">
             <div className="atlas-scope-fields">
-              <label>프로젝트<select aria-label="조회 프로젝트" value={projectId} onChange={e => chooseProject(e.target.value)}><option value="">프로젝트 선택</option>{orderedOverviewProjects.map(item => <option key={item.id} value={item.id}>{formatProjectOptionLabel(item, atlas?.projectPreferences)}</option>)}</select></label>
-              <label>블록<select aria-label="조회 블록" disabled={!project} value={blockId} onChange={e => chooseBlock(e.target.value)}><option value="">블록 선택</option>{project?.blocks.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-              <label>NET_VER<select aria-label="조회 NET_VER" disabled={!block || !netVersions.length} value={activeNetVer} onChange={e => chooseNetVer(e.target.value)}><option value="">{block && versions && !versionItems.length ? '수신된 버전 없음' : 'NET_VER 선택'}</option>{netVersions.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
-              <label>REVISION<select aria-label="조회 REVISION" disabled={!block || !activeNetVer} value={activeRevKey} onChange={e => chooseRevKey(e.target.value)}><option value="">REVISION 선택</option>{revisionGroups.map(group => <option key={group.key} value={group.key}>{group.label}</option>)}</select></label>
-              <label>ECO_NUM<select aria-label="조회 ECO_NUM" disabled={!block || !activeNetVer || !activeRevKey} value={activeEcoOptionKey} onChange={e => chooseEcoOption(e.target.value)}><option value="">ECO_NUM 선택</option>{ecoOptions.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
+              <label>프로젝트<select aria-label="조회 프로젝트" value={projectId} onChange={e => chooseProject(e.target.value)}><option value="">프로젝트 선택</option>{selectorProjects.map(item => <option key={item.id} value={item.id}>{formatProjectOptionLabel(item, atlas?.projectPreferences)}</option>)}</select></label>
+              <label>블록<select aria-label="조회 블록" disabled={!effectiveProject} value={blockId} onChange={e => chooseBlock(e.target.value)}><option value="">블록 선택</option>{effectiveProject?.blocks.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+              <label>NET_VER<select aria-label="조회 NET_VER" disabled={!effectiveBlock || !netVersions.length} value={activeNetVer} onChange={e => chooseNetVer(e.target.value)}><option value="">{effectiveBlock && versions && !versionItems.length ? '수신된 버전 없음' : 'NET_VER 선택'}</option>{netVersions.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+              <label>REVISION<select aria-label="조회 REVISION" disabled={!effectiveBlock || !activeNetVer} value={activeRevKey} onChange={e => chooseRevKey(e.target.value)}><option value="">REVISION 선택</option>{revisionGroups.map(group => <option key={group.key} value={group.key}>{group.label}</option>)}</select></label>
+              <label>ECO_NUM<select aria-label="조회 ECO_NUM" disabled={!effectiveBlock || !activeNetVer || !activeRevKey} value={activeEcoOptionKey} onChange={e => chooseEcoOption(e.target.value)}><option value="">ECO_NUM 선택</option>{ecoOptions.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
             </div>
           </section>
         )}
         {error && <div className="ws-error" role="alert">{error}</div>}{Object.entries(readErrors).filter(([, message]) => message).map(([resource, message]) => <div key={resource} className="ws-error" role="alert">{readLabels[resource as keyof typeof readLabels]} 조회 실패 · {message}</div>)}{notice && <div className="ws-notice" role="status"><Check size={16} />{notice}</div>}
-        {!overview ? readErrors.overview ? <div className="ws-empty"><FolderKanban /><h2>프로젝트 현황을 불러오지 못했습니다.</h2><p>위 오류를 확인하고 새로고침하세요.</p></div> : <Loading lines={4} /> : !project ? <div className="ws-empty"><FolderKanban /><h2>{atlas ? !overview.projects.length ? '배정된 프로젝트가 없습니다.' : projectId ? '선택한 프로젝트의 로그를 조회할 수 없습니다.' : '조회할 프로젝트를 선택해 주세요.' : '배정된 프로젝트가 없습니다.'}</h2><p>{atlas ? !overview.projects.length ? production ? '홈에서 담당 프로젝트의 멤버 권한을 신청해 주세요.' : '프로젝트 담당자에게 배정을 요청해 주세요.' : '위에서 프로젝트를 선택하면 블록별 현황과 검사 결과를 확인할 수 있습니다.' : production ? '홈에서 담당 프로젝트의 멤버 권한을 신청해 주세요.' : '프로젝트 담당자에게 배정을 요청해 주세요.'}</p>{production && <a href={appUrl('/')}>홈에서 프로젝트·권한 확인</a>}</div> : <>
-          {view === 'overview' ? <>
+        {!overview && (view === 'overview' || !effectiveProject) ? readErrors.overview ? <div className="ws-empty"><FolderKanban /><h2>프로젝트 현황을 불러오지 못했습니다.</h2><p>위 오류를 확인하고 새로고침하세요.</p></div> : <Loading lines={4} /> : !effectiveProject ? <div className="ws-empty"><FolderKanban /><h2>{atlas ? !(overview?.projects.length) ? '배정된 프로젝트가 없습니다.' : projectId ? '선택한 프로젝트의 로그를 조회할 수 없습니다.' : '조회할 프로젝트를 선택해 주세요.' : '배정된 프로젝트가 없습니다.'}</h2><p>{atlas ? !(overview?.projects.length) ? production ? '홈에서 담당 프로젝트의 멤버 권한을 신청해 주세요.' : '프로젝트 담당자에게 배정을 요청해 주세요.' : '위에서 프로젝트를 선택하면 블록별 현황과 검사 결과를 확인할 수 있습니다.' : production ? '홈에서 담당 프로젝트의 멤버 권한을 신청해 주세요.' : '프로젝트 담당자에게 배정을 요청해 주세요.'}</p>{production && <a href={appUrl('/')}>홈에서 프로젝트·권한 확인</a>}</div> : <>
+          {view === 'overview' && project ? <>
             <div className="ws-statistics"><section><span>수신 보고서</span><strong>{n(totals!.total)}<small>건</small></strong></section><section><span>도구 결과 FAIL</span><strong className="ws-danger-text">{n(totals!.fail)}<small>건</small></strong></section><section><span>판정 보류·미수신</span><strong>{n(totals!.unknown)}<small>건</small></strong></section><section><span>PoR 지정</span><strong>{totals!.por}<small>/ {project.blocks.length}블록</small></strong></section></div>
             <nav className="ws-overview-blocks" aria-label="블록 검사 바로가기">{project.blocks.map(item => <Button key={item.id} variant="outline" aria-label={`${item.name} 검사 바로 보기`} onClick={() => chooseBlock(item.id)}>{item.name} 블록 열기<ArrowRight size={14} /></Button>)}</nav>
             <section className="ws-panel"><header className="ws-panel-header"><div><h2>블록별 현재 PoR</h2><p>프로젝트의 블록별 기준 버전과 검사 현황을 확인합니다.</p></div><span className="ws-caption">내 조회 범위 {project.blocks.length}개 블록</span></header><div className="ws-table-scroll"><table className="ws-block-table"><thead><tr><th>블록</th><th>현재 PoR</th><th>검사 현황</th><th>최근 지정</th><th /></tr></thead><tbody>{project.blocks.map(item => <tr key={item.id}><td><strong>{item.name}</strong></td><td>{item.por.version ? <><span className="ws-netver">{item.por.version.net_ver} <b>{item.por.version.layout}</b></span><code title={item.por.version.revision}>{item.por.version.revision}</code></> : <span className="ws-muted">PoR 미지정</span>}</td><td><span className="ws-block-count">{item.total ? `보고서 ${n(item.total)}건` : '미수신'}</span><small>{item.report_version?.net_ver} · {item.por.version ? 'PoR 버전' : '최신 수신'}</small>{item.total > 0 && <small>FAIL {item.counts.FAIL || 0} · 보류 {item.counts.UNKNOWN || 0}</small>}</td><td><small>{item.por.assigned_by?.name || '—'}<br />{time(item.por.assigned_at)}</small></td><td><Button variant="outline" size="sm" aria-label={`${item.name} 버전과 검사 보기`} onClick={() => chooseBlock(item.id)}>블록 열기<ArrowRight size={14} /></Button></td></tr>)}</tbody></table></div></section>
             <div className="ws-overview-foot"><p><Layers3 size={16} />{production ? '배정된 프로젝트 멤버가 결과를 조회·검토하고 PoR을 지정할 수 있습니다.' : 'PoR은 블록 담당자가 지정합니다. TOP 권한은 프로젝트 전체의 조회 범위입니다.'}</p><p>{production ? '수신된 검사 결과' : '수신된 예시 검사 결과'} · PoR 변경은 검사 판정과 기존 근거를 바꾸지 않습니다.</p></div>
           </> : <>
-            {!atlas && !reviewing && <div className="ws-block-strip" aria-label="담당 블록 선택">{project.blocks.map(item => <button key={item.id} aria-pressed={blockId === item.id} onClick={() => chooseBlock(item.id)}><Layers3 size={15} />{item.name}</button>)}</div>}
-            {production && view === 'reports' && !reviewing && block && <SubmissionIntake key={blockId} blockId={blockId} refresh={refresh} onComplete={() => setRefresh(value => value + 1)} />}
-            {atlas && !block ? <div className="ws-empty"><Layers3 /><h3>{blockId ? '선택한 블록의 로그를 조회할 수 없습니다.' : '조회할 블록을 선택해 주세요.'}</h3><p>위에서 블록을 선택하거나 프로젝트 현황에서 블록을 열어 주세요.</p></div> : !versions || !block ? readErrors.versions ? <div className="ws-empty"><Layers3 /><h3>블록 버전을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <Loading lines={4} /> : !version ? <div className="ws-empty"><FileSearch /><h3>{atlas ? versions.items.length ? versionId ? '선택한 버전의 로그를 조회할 수 없습니다.' : '조회할 버전을 선택해 주세요.' : '수신된 버전이 아직 없습니다.' : '수신된 버전이 아직 없습니다.'}</h3><p>{atlas ? versions.items.length ? 'PoR이나 첫 버전을 자동으로 선택하지 않습니다. 위에서 조회할 NET_VER · REVISION · ECO_NUM을 선택해 주세요.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.'}</p></div> : <>
-              {!reviewing && view === 'history' && <PorSummary por={versions.por} />}
-              {view === 'history' ? <section className="ws-panel"><header className="ws-panel-header"><div><h2>{block.name} · 변경 기록</h2><p>최신 50건 · 서버에 저장된 지정 이력</p></div><span className="ws-caption">현재 개정 {por?.revision}</span></header>{events.length ? <ol className="ws-history">{events.map(event => <li key={event.id}><div className="ws-history-marker"><Check size={13} /></div><div><header><strong>{event.actor.name}</strong><span>{time(event.at)} · 개정 {event.revision}</span></header><h3>{event.version.net_ver}<span>{event.version.layout}</span></h3><code>{event.version.revision}</code><p>{event.reason}</p></div></li>)}</ol> : readErrors.history ? <div className="ws-empty"><History /><h3>PoR 변경 이력을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <div className="ws-empty"><History /><h3>아직 PoR 지정 이력이 없습니다.</h3><p>{production ? '프로젝트 멤버가 버전을 지정하면 이곳에 기록됩니다.' : '블록 담당자가 버전을 지정하면 이곳에 기록됩니다.'}</p><Button variant="outline" onClick={() => setView('reports')}>버전 목록 보기<ArrowRight size={14} /></Button></div>}</section> : <>
-                {!reviewing && <>{!atlas && <section className="ws-version-bar ws-studio-version-toolbar" aria-label="조회할 버전 선택"><div className="ws-layout-toggle" role="group" aria-label="Layout 단계">{(['PRE', 'POST'] as const).map(layout => <button key={layout} disabled={!versions.items.some(item => item.layout === layout && item.net_ver === version.net_ver)} aria-pressed={version.layout === layout} onClick={() => { const next = versions.items.find(item => item.layout === layout && item.net_ver === version.net_ver); if (next) chooseVersion(next.id) }}>{layout}</button>)}</div><label>NET_VER · REVISION<select aria-label="조회 버전" value={versionId} onChange={e => chooseVersion(e.target.value)}>{versions.items.filter(item => item.layout === version.layout).map(item => <option value={item.id} key={item.id}>{[item.net_ver, item.revision, item.eco_num].filter(Boolean).join(' · ')}</option>)}</select></label>{version.layout === 'POST' && <label>ECO<select aria-label="조회 ECO" value={eco} onChange={e => { resetSelection(); setEco(e.target.value); setReports(null) }}>{version.ecos.map(value => <option key={value || '__none'} value={value || ''}>{value || 'ECO 없음'}</option>)}</select></label>}</section>}
-                <div className="ws-version-comparison"><PorSummary por={versions.por} /><section className="ws-version-context"><div><span className="ws-caption">조회 중인 버전</span><h2>{version.net_ver}<span>{version.layout}{eco || version.eco_num ? ` / ${eco || version.eco_num}` : ''}</span>{isPor && <b className="ws-por-tag"><Check size={12} />현재 PoR</b>}</h2><code title={version.revision}>{version.revision}</code></div><span className="ws-readonly">{isPor ? '현재 PoR 버전입니다.' : <>PoR 지정은 <a href={atlas ? atlas.href('/') : appUrl('/')}>홈 · 프로젝트</a>에서 합니다.</>}</span>{production && versions.can_assign_por && <WorkspaceRemoval key={version.id} base={`/blocks/${blockId}/versions/${version.id}`} title={`${version.net_ver} · ${version.revision} · ${version.layout}`} kind="버전" onRemoved={() => { setWorkbenchId(''); if (atlas) { void atlas.selectScope({ projectId, blockId, versionId: '' }).then(atlas.reload).catch(handleError) } else setVersionId(''); setVersions(null); setReports(null); setNotice('버전과 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setVersions(null); setReports(null); setRefresh(v => v + 1) }} />}</section></div></>}
+            {!atlas && !reviewing && project && <div className="ws-block-strip" aria-label="담당 블록 선택">{project.blocks.map(item => <button key={item.id} aria-pressed={blockId === item.id} onClick={() => chooseBlock(item.id)}><Layers3 size={15} />{item.name}</button>)}</div>}
+            {production && view === 'reports' && !reviewing && effectiveBlock && <SubmissionIntake key={blockId} blockId={blockId} refresh={refresh} onComplete={() => setRefresh(value => value + 1)} />}
+            {atlas && !effectiveBlock ? <div className="ws-empty"><Layers3 /><h3>{blockId ? '선택한 블록의 로그를 조회할 수 없습니다.' : '조회할 블록을 선택해 주세요.'}</h3><p>위에서 블록을 선택하거나 프로젝트 현황에서 블록을 열어 주세요.</p></div> : !effectiveBlock || (!versions && !effectiveVersion) ? readErrors.versions ? <div className="ws-empty"><Layers3 /><h3>블록 버전을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <Loading lines={4} /> : !effectiveVersion ? <div className="ws-empty"><FileSearch /><h3>{atlas ? versionItems.length ? versionId ? '선택한 버전의 로그를 조회할 수 없습니다.' : '조회할 버전을 선택해 주세요.' : '수신된 버전이 아직 없습니다.' : '수신된 버전이 아직 없습니다.'}</h3><p>{atlas ? versionItems.length ? 'PoR이나 첫 버전을 자동으로 선택하지 않습니다. 위에서 조회할 NET_VER · REVISION · ECO_NUM을 선택해 주세요.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.' : 'VWP에서 보고서를 제출하면 버전과 검사 항목이 표시됩니다.'}</p></div> : <>
+              {!reviewing && view === 'history' && versions && <PorSummary por={versions.por} />}
+              {view === 'history' ? <section className="ws-panel"><header className="ws-panel-header"><div><h2>{effectiveBlock.name} · 변경 기록</h2><p>최신 50건 · 서버에 저장된 지정 이력</p></div><span className="ws-caption">현재 개정 {por?.revision}</span></header>{events.length ? <ol className="ws-history">{events.map(event => <li key={event.id}><div className="ws-history-marker"><Check size={13} /></div><div><header><strong>{event.actor.name}</strong><span>{time(event.at)} · 개정 {event.revision}</span></header><h3>{event.version.net_ver}<span>{event.version.layout}</span></h3><code>{event.version.revision}</code><p>{event.reason}</p></div></li>)}</ol> : readErrors.history ? <div className="ws-empty"><History /><h3>PoR 변경 이력을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <div className="ws-empty"><History /><h3>아직 PoR 지정 이력이 없습니다.</h3><p>{production ? '프로젝트 멤버가 버전을 지정하면 이곳에 기록됩니다.' : '블록 담당자가 버전을 지정하면 이곳에 기록됩니다.'}</p><Button variant="outline" onClick={() => setView('reports')}>버전 목록 보기<ArrowRight size={14} /></Button></div>}</section> : workbenchId ? (
+                <WorkspaceWorkbench context={{ projectName: effectiveProject.name, blockName: effectiveBlock.name, porLabel: por?.version ? `${por.version.net_ver} · ${por.version.layout}` : undefined }} siblingReports={reports?.items} onSelectReport={id => setWorkbenchId(id)} key={`${blockId}:${versionId}:${workbenchId}`} reportId={workbenchId} blockId={blockId} versionId={versionId} session={session} onBack={() => { setWorkbenchId(''); setRefresh(value => value+1) }} onExpired={onExpired} onChanged={value => {
+                  const summary = { cluster_revision: value.revision, confirmed: value.summary.confirmed, total: value.summary.total, reviewed: value.summary.reviewed, stale: value.summary.counts.STALE, groups: {}, removed: [] }
+                  setReports(previous => previous ? { ...previous, items: previous.items.map(item => item.id === value.report.id ? { ...item, group_review_summary: summary } : item) } : previous)
+                }} />
+              ) : <>
+                {!atlas && versions && <section className="ws-version-bar ws-studio-version-toolbar" aria-label="조회할 버전 선택"><div className="ws-layout-toggle" role="group" aria-label="Layout 단계">{(['PRE', 'POST'] as const).map(layout => <button key={layout} disabled={!versions.items.some(item => item.layout === layout && item.net_ver === effectiveVersion.net_ver)} aria-pressed={effectiveVersion.layout === layout} onClick={() => { const next = versions.items.find(item => item.layout === layout && item.net_ver === effectiveVersion.net_ver); if (next) chooseVersion(next.id) }}>{layout}</button>)}</div><label>NET_VER · REVISION<select aria-label="조회 버전" value={versionId} onChange={e => chooseVersion(e.target.value)}>{versions.items.filter(item => item.layout === effectiveVersion.layout).map(item => <option value={item.id} key={item.id}>{[item.net_ver, item.revision, item.eco_num].filter(Boolean).join(' · ')}</option>)}</select></label>{effectiveVersion.layout === 'POST' && <label>ECO<select aria-label="조회 ECO" value={eco} onChange={e => { resetSelection(); setEco(e.target.value); setReports(null) }}>{effectiveVersion.ecos.map(value => <option key={value || '__none'} value={value || ''}>{value || 'ECO 없음'}</option>)}</select></label>}</section>}
+                <div className="ws-version-comparison">{versions && <PorSummary por={versions.por} />}<section className="ws-version-context"><div><span className="ws-caption">조회 중인 버전</span><h2>{effectiveVersion.net_ver}<span>{effectiveVersion.layout}{eco || effectiveVersion.eco_num ? ` / ${eco || effectiveVersion.eco_num}` : ''}</span>{isPor && <b className="ws-por-tag"><Check size={12} />현재 PoR</b>}</h2><code title={effectiveVersion.revision}>{effectiveVersion.revision}</code></div><span className="ws-readonly">{isPor ? '현재 PoR 버전입니다.' : <>PoR 지정은 <a href={atlas ? atlas.href('/') : appUrl('/')}>홈 · 프로젝트</a>에서 합니다.</>}</span>{production && versions?.can_assign_por && <WorkspaceRemoval key={effectiveVersion.id} base={`/blocks/${blockId}/versions/${effectiveVersion.id}`} title={`${effectiveVersion.net_ver} · ${effectiveVersion.revision} · ${effectiveVersion.layout}`} kind="버전" onRemoved={() => { setWorkbenchId(''); if (atlas) { void atlas.selectScope({ projectId, blockId, versionId: '' }).then(atlas.reload).catch(handleError) } else setVersionId(''); setVersions(null); setReports(null); setNotice('버전과 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setVersions(null); setReports(null); setRefresh(v => v + 1) }} />}</section></div>
                 {!reports ? reportsLoading || !readErrors.reports ? <Loading /> : <div className="ws-empty"><FileSearch /><h3>검사 대장을 불러오지 못했습니다.</h3><p>위 오류를 확인하고 새로고침하세요.</p></div> : <>
-                  {!reviewing && <>
                   <SanityItemStatusTable groups={reports.groups} selectedItemId={itemId} onSelectItem={chooseItem} />
-                  </>}
-                  {workbenchId ? <WorkspaceWorkbench context={{ projectName: project.name, blockName: block.name, porLabel: por?.version ? `${por.version.net_ver} · ${por.version.layout}` : undefined }} siblingReports={reports.items} onSelectReport={id => setWorkbenchId(id)} key={`${blockId}:${versionId}:${workbenchId}`} reportId={workbenchId} blockId={blockId} versionId={versionId} session={session} onBack={() => { setWorkbenchId(''); setRefresh(value => value+1) }} onExpired={onExpired} onChanged={value => {
-                    const summary = { cluster_revision: value.revision, confirmed: value.summary.confirmed, total: value.summary.total, reviewed: value.summary.reviewed, stale: value.summary.counts.STALE, groups: {}, removed: [] }
-                    setReports(previous => previous ? { ...previous, items: previous.items.map(item => item.id === value.report.id ? { ...item, group_review_summary: summary } : item) } : previous)
-                  }} /> : <>
                   <section className="ws-panel" aria-busy={reportsLoading} aria-label={selectedItem ? `${itemName(selectedItem.item_id, selectedItem.families)} 검사 대장` : '전체 Sanity 검사 대장'}>
                     {(() => {
                       const availableFamilies = selectedItem ? selectedItem.families : [...new Set(reports.groups.flatMap(g => g.families))]
@@ -534,12 +604,11 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
                     {reportsLoading ? <Loading lines={4} /> : reports.total ? <div className="ws-table-scroll"><table className="ws-report-table ws-report-table-compact"><thead><tr>{!selectedItem && <th>Sanity 항목</th>}<th>보고서</th><th>도구의 검사 결과</th><th>검토 상태</th><th>로그 수</th>{showReportDetails && <><th>검사 규칙</th><th>보고서 전체 판정</th><th>분석 상태</th></>}<th>검토</th></tr></thead><tbody>{reports.items.map(item => {
                       const meta = getSanityItemMeta(item.item_id, [item.family])
                       const showFamily = ((selectedItem || reports.groups.find(group => group.item_id === item.item_id))?.families.length ?? 0) > 1
-                      return <tr key={item.id} data-item-id={item.item_id || ''}>{!selectedItem && <td><button type="button" className="ws-table-item-link" onClick={() => chooseItem(item.item_id || '')}><strong>{meta.shortTitle}</strong><small>{meta.domainLabel}</small></button></td>}<td><strong title={item.id}>{reportDisplayName(item)}</strong>{(showFamily || item.source_storage === 'PARTS_V2') && <small>{[showFamily ? formatFamilyLabel(item.family) : '', item.source_storage === 'PARTS_V2' ? item.is_current === false ? '이전 제출' : '최신 제출' : ''].filter(Boolean).join(' · ')}</small>}</td><td><Status value={toolResultStatus(item)} /></td><td><ReportReviewState report={item} /></td><td>{n(item.record_count)}건</td>{showReportDetails && <><td><code>{item.rule}</code></td><td>{item.human_review ? <Status value={item.human_review.conclusion} /> : <span className="ws-muted">미검토</span>}</td><td><Status value={item.parse_status} /></td></>}<td><div className="ws-report-row-actions"><Button size="sm" variant="outline" className="ws-row-primary" aria-label={`${item.id} 검토 시작`} onClick={() => setWorkbenchId(item.id)}>검토 시작<ArrowRight size={14} /></Button><Button size="sm" variant="ghost" aria-label={`${item.id} 보고서 보기`} onClick={() => item.record_count > 1000 ? setWorkbenchId(item.id) : openReport(item.id)}>보고서 보기</Button>{production && versions.can_assign_por && <WorkspaceRemoval base={`/blocks/${blockId}/versions/${version.id}/reports/${item.id}`} title={reportDisplayName(item)} kind="보고서" onRemoved={() => { setSelectedReport(null); setReports(null); setNotice('보고서와 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setReports(null); setRefresh(v => v + 1) }} />}</div></td></tr>
+                      return <tr key={item.id} data-item-id={item.item_id || ''}>{!selectedItem && <td><button type="button" className="ws-table-item-link" onClick={() => chooseItem(item.item_id || '')}><strong>{meta.shortTitle}</strong><small>{meta.domainLabel}</small></button></td>}<td><strong title={item.id}>{reportDisplayName(item)}</strong>{(showFamily || item.source_storage === 'PARTS_V2') && <small>{[showFamily ? formatFamilyLabel(item.family) : '', item.source_storage === 'PARTS_V2' ? item.is_current === false ? '이전 제출' : '최신 제출' : ''].filter(Boolean).join(' · ')}</small>}</td><td><Status value={toolResultStatus(item)} /></td><td><ReportReviewState report={item} /></td><td>{n(item.record_count)}건</td>{showReportDetails && <><td><code>{item.rule}</code></td><td>{item.human_review ? <Status value={item.human_review.conclusion} /> : <span className="ws-muted">미검토</span>}</td><td><Status value={item.parse_status} /></td></>}<td><div className="ws-report-row-actions"><Button size="sm" variant="outline" className="ws-row-primary" aria-label={`${item.id} 검토 시작`} onClick={() => setWorkbenchId(item.id)}>검토 시작<ArrowRight size={14} /></Button><Button size="sm" variant="ghost" aria-label={`${item.id} 보고서 보기`} onClick={() => item.record_count > 1000 ? setWorkbenchId(item.id) : openReport(item.id)}>보고서 보기</Button>{production && versions?.can_assign_por && <WorkspaceRemoval base={`/blocks/${blockId}/versions/${effectiveVersion.id}/reports/${item.id}`} title={reportDisplayName(item)} kind="보고서" onRemoved={() => { setSelectedReport(null); setReports(null); setNotice('보고서와 연관 원본·판정 이력을 삭제했습니다.'); setRefresh(v => v + 1) }} onAccessDenied={() => { setReports(null); setRefresh(v => v + 1) }} />}</div></td></tr>
                     })}</tbody></table></div>
                       : <div className="ws-empty"><FileSearch /><h3>{reports.groups.length > 0 && (search || family || status) ? '조건에 맞는 Sanity 보고서가 없습니다.' : '이 버전의 Sanity 검사 결과가 아직 수신되지 않았습니다.'}</h3><p>{reports.groups.length > 0 && (search || family || status) ? '검색어나 필터를 바꿔서 확인해 주세요.' : '결과가 도착하면 현재 버전·ECO의 Sanity 검사 대장에 표시됩니다.'}</p></div>}
                     <PaginationBar className="ws-pagination" offset={offset} limit={25} total={reports.total} label="검사" disabled={reportsLoading} statusText={reportsLoading ? '조회 중…' : undefined} onChange={setOffset} />
                   </section>
-                  </>}
                 </>}
               </>}
             </>}

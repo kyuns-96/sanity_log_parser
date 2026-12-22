@@ -29,47 +29,66 @@ def part_identity(body):
 class SharedSourcePackets:
     def __init__(self, db):
         self.db = db
-        columns = db.conn.execute(
-            "SELECT t.relname,a.atttypid='varchar'::regtype AND a.atttypmod=132 AND a.attgenerated='' AS valid "
-            "FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
-            "WHERE n.nspname=%s AND t.relname IN ('sanity_vwp_data','sanity_oa_data') "
-            "AND a.attname='source_packet_ref' AND a.attnum>0 AND NOT a.attisdropped", (db.schema,)).fetchall()
-        constraints = db.conn.execute(
-            "SELECT t.relname,c.conname,c.contype,c.confdeltype,c.confupdtype,c.condeferrable,"
-            "cardinality(c.conkey) AS key_count,"
-            "(SELECT a.attname FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attnum=c.conkey[1]) AS key_column,"
-            "(SELECT a.attname FROM pg_attribute a WHERE a.attrelid=c.confrelid AND a.attnum=c.confkey[1]) AS ref_column,"
-            "c.confrelid="
-            "(SELECT q.oid FROM pg_class q JOIN pg_namespace s ON s.oid=q.relnamespace "
-            "WHERE s.nspname=%s AND q.relname='sanity_vwp_to_oa') AS shared_fk "
-            "FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
-            "WHERE n.nspname=%s AND c.convalidated AND (c.contype='f' OR NOT c.connoinherit) AND c.conname IN "
-            "('sanity_vwp_shared_source_v1','sanity_oa_shared_source_v1','sanity_vwp_source_gate_v1',"
-            "'sanity_vwp_source_packet_fk','sanity_oa_source_packet_fk')", (db.schema, db.schema)).fetchall()
+        cached = getattr(db, '_shared_source_packets_enabled', None)
+        if cached is not None:
+            self.enabled = cached
+            return
+        snap = db.conn.execute(
+            "WITH cols AS ("
+            "  SELECT t.relname,a.atttypid='varchar'::regtype AND a.atttypmod=132 AND a.attgenerated='' AS valid "
+            "  FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
+            "  WHERE n.nspname=%s AND t.relname IN ('sanity_vwp_data','sanity_oa_data') "
+            "  AND a.attname='source_packet_ref' AND a.attnum>0 AND NOT a.attisdropped"
+            "), cons AS ("
+            "  SELECT t.relname,c.conname,c.contype,c.confdeltype,c.confupdtype,c.condeferrable,"
+            "  cardinality(c.conkey) AS key_count,"
+            "  (SELECT a.attname FROM pg_attribute a WHERE a.attrelid=c.conrelid AND a.attnum=c.conkey[1]) AS key_column,"
+            "  (SELECT a.attname FROM pg_attribute a WHERE a.attrelid=c.confrelid AND a.attnum=c.confkey[1]) AS ref_column,"
+            "  c.confrelid="
+            "  (SELECT q.oid FROM pg_class q JOIN pg_namespace s ON s.oid=q.relnamespace "
+            "  WHERE s.nspname=%s AND q.relname='sanity_vwp_to_oa') AS shared_fk "
+            "  FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
+            "  WHERE n.nspname=%s AND c.convalidated AND (c.contype='f' OR NOT c.connoinherit) AND c.conname IN "
+            "  ('sanity_vwp_shared_source_v1','sanity_oa_shared_source_v1','sanity_vwp_source_gate_v1',"
+            "  'sanity_vwp_source_packet_fk','sanity_oa_source_packet_fk')"
+            ") "
+            "SELECT "
+            "COALESCE((SELECT json_agg(row_to_json(cols)) FROM cols), '[]'::json) AS columns, "
+            "COALESCE((SELECT json_agg(row_to_json(cons)) FROM cons), '[]'::json) AS constraints, "
+            "EXISTS(SELECT 1 FROM pg_index i JOIN pg_class t ON t.oid=i.indrelid "
+            "JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_class x ON x.oid=i.indexrelid "
+            "WHERE n.nspname=%s AND t.relname='sanity_vwp_to_oa' "
+            "AND x.relname='sanity_vwp_source_commit_gate_idx' AND i.indisvalid AND i.indisready AND i.indislive "
+            "AND i.indnkeyatts=2 AND i.indnatts=2 AND pg_get_indexdef(i.indexrelid,1,false)='correlation_id' "
+            "AND pg_get_indexdef(i.indexrelid,2,false)='project' AND pg_get_expr(i.indpred,i.indrelid)=%s) AS index_valid",
+            (db.schema, db.schema, db.schema, db.schema, "((message_type)::text = 'SOURCE_COMMIT'::text)"),
+        ).fetchone()
+        columns = snap['columns'] or []
+        constraints = snap['constraints'] or []
         self.enabled = bool(columns or constraints)
         if not self.enabled:
+            try:
+                setattr(db, '_shared_source_packets_enabled', False)
+            except AttributeError:
+                pass
             return
         expected = {('sanity_vwp_data', 'sanity_vwp_shared_source_v1', 'c'),
                     ('sanity_oa_data', 'sanity_oa_shared_source_v1', 'c'),
                     ('sanity_vwp_to_oa', 'sanity_vwp_source_gate_v1', 'c'),
                     ('sanity_vwp_data', 'sanity_vwp_source_packet_fk', 'f'),
                     ('sanity_oa_data', 'sanity_oa_source_packet_fk', 'f')}
-        index = db.conn.execute(
-            "SELECT EXISTS(SELECT 1 FROM pg_index i JOIN pg_class t ON t.oid=i.indrelid "
-            "JOIN pg_namespace n ON n.oid=t.relnamespace JOIN pg_class x ON x.oid=i.indexrelid "
-            "WHERE n.nspname=%s AND t.relname='sanity_vwp_to_oa' "
-            "AND x.relname='sanity_vwp_source_commit_gate_idx' AND i.indisvalid AND i.indisready AND i.indislive "
-            "AND i.indnkeyatts=2 AND i.indnatts=2 AND pg_get_indexdef(i.indexrelid,1,false)='correlation_id' "
-            "AND pg_get_indexdef(i.indexrelid,2,false)='project' AND pg_get_expr(i.indpred,i.indrelid)=%s) AS valid",
-            (db.schema, "((message_type)::text = 'SOURCE_COMMIT'::text)")).fetchone()
         if not ({row['relname'] for row in columns} == {'sanity_vwp_data', 'sanity_oa_data'}
                 and all(row['valid'] for row in columns)
                 and {(r['relname'], r['conname'], r['contype']) for r in constraints} == expected
                 and all(r['shared_fk'] and r['confdeltype'] == 'a' and r['confupdtype'] == 'a'
                         and not r['condeferrable'] and r['key_count'] == 1
                         and r['key_column'] == 'source_packet_ref' and r['ref_column'] == 'message_id'
-                        for r in constraints if r['contype'] == 'f') and index['valid']):
+                        for r in constraints if r['contype'] == 'f') and snap['index_valid']):
             raise ReviewError('SHARED_SOURCE_SCHEMA_REQUIRED', 'DBA migration 013 must be complete')
+        try:
+            setattr(db, '_shared_source_packets_enabled', True)
+        except AttributeError:
+            pass
 
     def packet(self, key, *, gated=False):
         check(self.enabled)

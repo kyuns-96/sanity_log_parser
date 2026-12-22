@@ -18,7 +18,7 @@ from oa.sanity_workspace_clustering import (
     ConfirmedPartitionAdvisor, WorkspaceClusteringStore, ai_job_active, apply_operation,
     evidence, identity_fields_valid, partition, reference_rationales, validate_clustering_advice,
 )
-from oa.sanity_workspace_sources import hydrate, records_page as source_records_page
+from oa.sanity_workspace_sources import hydrate, hydrate_readonly, records_by_ids, records_page as source_records_page
 
 ACTIVE = ("PENDING", "RUNNING", "FAILED", "STALE")
 # Group anatomy is deterministic for (report source, classification event, group): reviewers revisit
@@ -27,6 +27,13 @@ ACTIVE = ("PENDING", "RUNNING", "FAILED", "STALE")
 _ANATOMY_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
 _ANATOMY_LOCK = threading.Lock()
 _ANATOMY_MAX = 512
+# Deterministic partition validation and per-group summary metadata for immutable (source_sha256, event_id).
+_VERIFIED_PARTITIONS: "OrderedDict[tuple, bool]" = OrderedDict()
+_VERIFIED_PARTITIONS_LOCK = threading.Lock()
+_VERIFIED_PARTITIONS_MAX = 256
+_GROUP_META_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
+_GROUP_META_LOCK = threading.Lock()
+_GROUP_META_MAX = 256
 CHUNK_SIZE = 500
 
 
@@ -139,15 +146,28 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                 "counts": counts, "complete": bool(valid and total > 0 and reviewed == total)}
 
     def view_paged(self, user_id, block_id, version_id, report_id):
-        context = self.reviews.context(user_id, block_id, version_id, report_id,hydrate_source=False)
+        context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
         current, revision = self.current(report_id)
-        if current or context['report'].get('source_storage')!='PARTS_V2':
-            if context['report'].get('source_storage') == 'PARTS_V2':
-                context['report'] = hydrate(self.db, context['report'])
-            records = evidence(context)
         if current:
             check(current["source_sha256"] == context["source_sha256"], "STATE_CORRUPT")
-            partition(current["groups"], records)
+            part_key = (report_id, context["source_sha256"], current["id"])
+            with _VERIFIED_PARTITIONS_LOCK:
+                verified = part_key in _VERIFIED_PARTITIONS
+                if verified:
+                    _VERIFIED_PARTITIONS.move_to_end(part_key)
+            if not verified:
+                if context['report'].get('source_storage') == 'PARTS_V2':
+                    records = evidence({**context, "report": hydrate_readonly(self.db, context['report'])})
+                else:
+                    records = evidence(context)
+                partition(current["groups"], records)
+                with _VERIFIED_PARTITIONS_LOCK:
+                    _VERIFIED_PARTITIONS[part_key] = True
+                    _VERIFIED_PARTITIONS.move_to_end(part_key)
+                    while len(_VERIFIED_PARTITIONS) > _VERIFIED_PARTITIONS_MAX:
+                        _VERIFIED_PARTITIONS.popitem(last=False)
+        elif context['report'].get('source_storage') != 'PARTS_V2':
+            evidence(context)
         cases = self.view_cases(context, current)
         head = self.reviews.row("WS_CLUSTER", report_id)
         task = head["state"].get("task") if head else None
@@ -180,9 +200,51 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             check(event["source_sha256"] == context["source_sha256"], "STATE_CORRUPT")
         return event
 
+    def _group_metadata_map(self, context, event):
+        if not event or not event.get("groups"):
+            return {}
+        report = context["report"]
+        cache_key = (report["id"], context["source_sha256"], event["id"])
+        with _GROUP_META_LOCK:
+            cached = _GROUP_META_CACHE.get(cache_key)
+            if cached is not None:
+                _GROUP_META_CACHE.move_to_end(cache_key)
+                return cached
+        if report.get("source_storage") == "PARTS_V2":
+            hydrated = hydrate_readonly(self.db, report)
+            record_list = evidence({**context, "report": hydrated})
+        else:
+            record_list = evidence(context)
+        records = {record["id"]: record for record in record_list}
+        from common.sanity_precluster import hierarchy_prefix as _hier_prefix, _extract_object, target_patterns
+        meta = {}
+        report_rule = report.get("rule") or ""
+        for group in event["groups"]:
+            rids = group["record_ids"]
+            first = records[rids[0]]
+            fields = first.get("fields") or {}
+            group_rows = [records[key] for key in rids]
+            rc = str(fields.get("code") or fields.get("rule") or fields.get("check_point") or report_rule).strip()
+            hpref = _hier_prefix(_extract_object(first))
+            meta[group["id"]] = {
+                "rule_code": rc,
+                "hierarchy_prefix": hpref,
+                "check_status": tool_status(group_rows),
+                "target": _target_summary(target_patterns(group_rows)),
+                "severity": _severity_summary(group_rows),
+                "example": {key: fields[key] for key in ("code", "object", "mode", "severity") if key in fields},
+                "first_fields_cf": str(fields).casefold(),
+            }
+        with _GROUP_META_LOCK:
+            _GROUP_META_CACHE[cache_key] = meta
+            _GROUP_META_CACHE.move_to_end(cache_key)
+            while len(_GROUP_META_CACHE) > _GROUP_META_MAX:
+                _GROUP_META_CACHE.popitem(last=False)
+        return meta
+
     def groups_page(self, user_id, block_id, version_id, report_id, *, expected_revision, offset=0, limit=25,
-                    search="", status="", event_id=None, rationale_status="", sort=""):
-        context = self.context(user_id, block_id, version_id, report_id)
+                    search="", status="", event_id=None, rationale_status="", sort="", include_cluster_evidence=False):
+        context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
         event = self.selected_event(context, expected_revision, event_id)
         decisions = self.judgments(report_id)
         proposal_rows = self.db.execute(
@@ -196,10 +258,10 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             (record_id("WS_REPORT", report_id),),
         ).fetchall() if event else []
         proposals = {r["group_id"]: r for r in proposal_rows if r["group_id"]}
-        valid = bool(event and event["confirmed"] and rationale.complete(event) and not event_id and not self.stale(event, context))
+        is_stale = bool(event and self.stale(event, context))
+        valid = bool(event and event["confirmed"] and rationale.complete(event) and not event_id and not is_stale)
         case_ids = {case["id"] for case in self.view_cases(context, event)}
-        records = {record["id"]: record for record in context["report"]["records"]}
-        from common.sanity_precluster import hierarchy_prefix as _hier_prefix, _extract_object, target_patterns
+        meta_by_gid = self._group_metadata_map(context, event)
         items, needle = [], search.casefold()
         for ordinal, group in enumerate(event["groups"] if event else [], 1):
             group_rationale = rationale.brief(event, group, case_ids)
@@ -209,15 +271,13 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             decision = decisions.get(group["id"])
             state = ("STALE" if decision and (not valid or not self._decision_matches_group(decision, event, group))
                      else decision["conclusion"] if decision else "PENDING")
-            first = records[group["record_ids"][0]]
+            gmeta = meta_by_gid[group["id"]]
             if status and (state not in ("PENDING", "STALE", "DEFER") if status == "UNREVIEWED" else state != status):
                 continue
-            if needle and not (needle in (group["id"]+" "+group["label"]+" "+str(first["fields"])).casefold()
+            if needle and not (needle in (group["id"]+" "+group["label"]).casefold()
+                               or needle in gmeta["first_fields_cf"]
                                or any(needle in key.casefold() for key in group["record_ids"])):
                 continue
-            fields = first.get("fields") or {}
-            rc = str(fields.get("code") or fields.get("rule") or fields.get("check_point") or context["report"].get("rule") or "").strip()
-            hpref = _hier_prefix(_extract_object(first))
             prop = proposals.get(group["id"])
             prop_summary = (
                 {
@@ -230,19 +290,30 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             )
             items.append({
                 "id": group["id"], "ordinal": ordinal, "label": group["label"], "record_count": len(group["record_ids"]),
+                "check_status": gmeta["check_status"],
                 "status": state, "revision": decision["revision"] if decision else 0,
                 "rationale": group_rationale,
-                "rule_code": rc,
-                "hierarchy_prefix": hpref,
-                **_target_summary(target_patterns([records[key] for key in group["record_ids"]])),
-                **_severity_summary(records[key] for key in group["record_ids"]),
+                "rule_code": gmeta["rule_code"],
+                "hierarchy_prefix": gmeta["hierarchy_prefix"],
+                **gmeta["target"],
+                **gmeta["severity"],
                 "proposal": prop_summary,
-                "example": {key: fields[key] for key in ("code", "object", "mode", "severity") if key in fields},
+                "example": gmeta["example"],
             })
         if sort == "COUNT":
             # Review queue: largest groups first; the ordinal keeps the original position.
             items.sort(key=lambda item: (-item["record_count"], item["ordinal"]))
-        return {"items": items[offset:offset+limit], "total": len(items), "offset": offset, "limit": limit,
+        page_items = items[offset:offset+limit]
+        if include_cluster_evidence and event and not event_id and page_items:
+            from oa.sanity_ai_evidence_choices import EvidenceChoices
+            head = self.reviews.row("WS_CLUSTER", report_id)
+            ev_views = EvidenceChoices(self.db, self.ws).cluster_views_for_report(
+                context, event, report_id, [item["id"] for item in page_items], head=head, is_stale=is_stale,
+            )
+            for item in page_items:
+                if item["id"] in ev_views:
+                    item["evidence_choice"] = ev_views[item["id"]]
+        return {"items": page_items, "total": len(items), "offset": offset, "limit": limit,
                 "cluster_revision": event["revision"] if event else 0, "event_id": event["id"] if event else None}
 
     def _diff_member_filter(self, user_id, block_id, version_id, report_id, diff_status, baseline_report_id):
@@ -397,23 +468,23 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
 
         # Cheap header-only context: authorization, revision and source identity without hydrating logs.
         light = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
+        event = self.selected_event(light, expected_revision, event_id)
+        group = next((g for g in event["groups"] if g["id"] == group_id), None) if event else None
+        check(group is not None, "NOT_FOUND")
         key = None
         if light["report"].get("source_storage") == "PARTS_V2":
-            light_event = self.selected_event(light, expected_revision, event_id)
-            check(light_event is not None and any(g["id"] == group_id for g in light_event["groups"]), "NOT_FOUND")
-            key = (report_id, light["source_sha256"], light_event["id"], group_id, bool(snippets))
+            key = (report_id, light["source_sha256"], event["id"], group_id, bool(snippets))
             with _ANATOMY_LOCK:
                 cached = _ANATOMY_CACHE.get(key)
                 if cached is not None:
                     _ANATOMY_CACHE.move_to_end(key)
                     return cached
 
-        context = self.context(user_id, block_id, version_id, report_id)
-        event = self.selected_event(context, expected_revision, event_id)
-        group = next((g for g in event["groups"] if g["id"] == group_id), None) if event else None
-        check(group is not None, "NOT_FOUND")
         member_ids = set(group["record_ids"])
-        group_records = [r for r in context["report"]["records"] if r["id"] in member_ids]
+        if light["report"].get("source_storage") == "PARTS_V2":
+            group_records = records_by_ids(self.db, light["report"], member_ids)
+        else:
+            group_records = [r for r in evidence(light) if r["id"] in member_ids]
         def _safe_stream(gen):
             try:
                 yield from gen
@@ -424,12 +495,12 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         try:
             preserved_evidence = [] if not snippets else [
                 {"source_id": item["source_id"], "segments": _safe_stream(item["segments"])}
-                for item in stream_preserved_evidence(self.db, context["report"])
+                for item in stream_preserved_evidence(self.db, light["report"])
             ]
         except Exception:
             preserved_evidence = []
         anatomy = analyze_group_anatomy(
-            group_records, context["report"], preserved_evidence=preserved_evidence,
+            group_records, light["report"], preserved_evidence=preserved_evidence,
         )
         result = {
             "group_id": group_id,
@@ -466,26 +537,39 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
 
     def rationale_detail(self, user_id, block_id, version_id, report_id, group_id, *, expected_revision,
                          event_id=None, offset=0, limit=10):
-        context = self.context(user_id, block_id, version_id, report_id)
+        context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
         event = self.selected_event(context, expected_revision, event_id)
         group = next((g for g in event["groups"] if g["id"] == group_id), None) if event else None
         check(group is not None, "NOT_FOUND")
         cases = self.view_cases(context, event)
         row = event.get("rationales", {}).get(group_id)
         ids = set(row["content"]["evidence_ids"]) & set(group["record_ids"]) if row else set()
+        if not ids:
+            matched_samples = []
+        elif context["report"].get("source_storage") == "PARTS_V2":
+            matched_samples = records_by_ids(self.db, context["report"], ids)
+        else:
+            matched_samples = [r for r in evidence(context) if r["id"] in ids]
         samples = [{**r, "raw": r.get("raw", "")[:4096], "raw_display_truncated": len(r.get("raw", "")) > 4096}
-                   for r in context["report"]["records"] if r["id"] in ids]
+                   for r in matched_samples]
         # Only this group's rationale is materialized, including its deletion
         # history. Never transfer all partitions/rationales for the history panel.
         parameters = (record_id("WS_REPORT", report_id), group_id)
         condition = "record_type='WS_CLUSTER_EVENT' AND workspace_pipeline_report_ref=%s AND payload->'rationales' ? %s"
-        total = self.db.execute("SELECT count(*) AS n FROM {oa} WHERE " + condition, parameters).fetchone()["n"]
         history = self.db.execute("SELECT payload->>'id' AS id,(payload->>'revision')::int AS revision,"
             "payload->>'at' AS at,payload->'actor' AS actor,payload->'rationales'->%s AS rationale,"
-            "payload->'rationale_chunks'->(payload->'rationales'->>%s) AS packed_rationale FROM {oa} WHERE "
+            "payload->'rationale_chunks'->(payload->'rationales'->>%s) AS packed_rationale,"
+            "count(*) OVER() AS _total FROM {oa} WHERE "
             + condition + " ORDER BY created_at DESC,workspace_key LIMIT %s OFFSET %s",
             (group_id, group_id, *parameters, limit, offset)).fetchall()
+        if history:
+            total = history[0]["_total"]
+        elif offset == 0:
+            total = 0
+        else:
+            total = self.db.execute("SELECT count(*) AS n FROM {oa} WHERE " + condition, parameters).fetchone()["n"]
         for item in history:
+            item.pop("_total", None)
             packed = item.pop("packed_rationale")
             if isinstance(item["rationale"], str):
                 item["rationale"] = rationale.unpack_group(group_id, item["rationale"], packed)

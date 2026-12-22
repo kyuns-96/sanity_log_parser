@@ -26,10 +26,17 @@ export default function SubmissionIntake({ blockId, refresh, onComplete }: { blo
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const command = useRef<{ key: string; id: string } | null>(null)
+  const loadedListRef = useRef<{ key: string; at: number } | null>(null)
   const base = `/blocks/${blockId}/intake`
   useEffect(() => {
+    const key = `${base}|${offset}|${refresh}`
+    if (loadedListRef.current && loadedListRef.current.key === key && Date.now() - loadedListRef.current.at < 30_000) return
     const abort = new AbortController()
-    request<Listing>(`${base}?offset=${offset}&limit=25`, { signal: abort.signal }).then(setListing).catch(e => {
+    request<Listing>(`${base}?offset=${offset}&limit=25`, { signal: abort.signal }).then(value => {
+      if (abort.signal.aborted) return
+      loadedListRef.current = { key, at: Date.now() }
+      setListing(value)
+    }).catch(e => {
       if (!abort.signal.aborted) setError(e instanceof Error ? e.message : '제출 목록을 불러오지 못했습니다.')
     })
     return () => abort.abort()

@@ -51,6 +51,11 @@ export function prefetchGroupAnatomy(base: string, groupId: string, revision: nu
   loadAnatomy(base, groupId, revision, eventId, false).catch(() => {})
 }
 
+export function clearAnatomyCache() {
+  anatomyCache.clear()
+  anatomyInflight.clear()
+}
+
 export function useGroupAnatomy(base: string, groupId: string, revision: number, eventId?: string | null, snippets = false) {
   const key = anatomyKey(base, groupId, revision, eventId, snippets)
   const [state, setState] = useState<{ key: string; data: GroupAnatomy | null; error: string }>({ key: '', data: null, error: '' })

@@ -8,6 +8,7 @@ from __future__ import annotations
 from common.sanity_common import ReviewError
 from oa.sanity_access import AccessStore
 from oa.sanity_workspace import WorkspaceStore, record_id
+from oa.sanity_workspace_sources import scoped_current_sources_sql
 
 
 class ProductionWorkspaceStore(WorkspaceStore):
@@ -89,6 +90,103 @@ class ProductionWorkspaceStore(WorkspaceStore):
         registry = self.authorization.registry_state()
         member_projects = {grant["project_id"] for grant in registry["grants"].values() if grant["user_id"] == user_id}
 
+        target_block_ids = sorted(
+            value["id"] for value in registry["blocks"].values() if value["id"] in readable_blocks
+        )
+        block_rows = {}
+        por_rows = {}
+        if target_block_ids:
+            for row in self.db.execute(
+                "SELECT * FROM {oa} WHERE record_type IN ('WS_BLOCK','WS_POR') AND workspace_key = ANY(%s)",
+                (target_block_ids,),
+            ).fetchall():
+                if row["record_type"] == "WS_BLOCK":
+                    block_rows[row["workspace_key"]] = row
+                else:
+                    por_rows[row["workspace_key"]] = row
+
+        por_version_ids = []
+        blocks_without_por_refs = []
+        for bid in target_block_ids:
+            prow = por_rows.get(bid)
+            if prow is not None:
+                brow = block_rows.get(bid)
+                if (brow is None
+                        or prow["record_id"] != record_id("WS_POR", bid)
+                        or prow["workspace_block_ref"] != brow["record_id"]
+                        or prow["workspace_project_ref"] != brow["workspace_project_ref"]):
+                    raise ReviewError("STATE_CORRUPT", "PoR block scope differs")
+                vid = (prow["state"] or {}).get("version_id")
+                if vid:
+                    por_version_ids.append(vid)
+                else:
+                    blocks_without_por_refs.append(record_id("WS_BLOCK", bid))
+            else:
+                blocks_without_por_refs.append(record_id("WS_BLOCK", bid))
+
+        por_versions_by_id = {}
+        if por_version_ids:
+            for vrow in self.db.execute(
+                "SELECT * FROM {oa} WHERE record_type='WS_VERSION' AND workspace_key = ANY(%s)",
+                (list(dict.fromkeys(por_version_ids)),),
+            ).fetchall():
+                por_versions_by_id[vrow["workspace_key"]] = vrow
+
+        latest_version_by_block_ref = {}
+        if blocks_without_por_refs:
+            latest_rows = self.db.execute(
+                "SELECT DISTINCT ON (v.workspace_block_ref) v.* "
+                "FROM {oa} v WHERE v.record_type='WS_VERSION' "
+                "AND v.workspace_block_ref = ANY(%s) "
+                "AND EXISTS (SELECT 1 FROM {oa} r WHERE r.record_type='WS_REPORT' AND r.workspace_version_ref=v.record_id) "
+                "ORDER BY v.workspace_block_ref, v.payload->>'net_ver' DESC, v.created_at DESC",
+                (blocks_without_por_refs,),
+            ).fetchall()
+            hydrated_latest = self.versions_ecos_batch(latest_rows)
+            for vrow, vpayload in zip(latest_rows, hydrated_latest):
+                latest_version_by_block_ref[vrow["workspace_block_ref"]] = vpayload
+
+        por_by_block = {}
+        report_version_by_block = {}
+        version_refs_needed = []
+        for bid in target_block_ids:
+            prow = por_rows.get(bid)
+            if prow is None:
+                por = {"revision": 0, "version": None, "assigned_by": None, "assigned_at": None}
+            else:
+                state = prow["state"] or {}
+                vid = state.get("version_id")
+                vpayload = None
+                if vid:
+                    vrow = por_versions_by_id.get(vid)
+                    if vrow is None:
+                        raise ReviewError("NOT_FOUND", "Workspace resource not found")
+                    if (vrow["record_id"] != prow["workspace_version_ref"]
+                            or vrow["workspace_block_ref"] != prow["workspace_block_ref"]
+                            or vrow["workspace_project_ref"] != prow["workspace_project_ref"]):
+                        raise ReviewError("STATE_CORRUPT", "PoR version scope mismatch")
+                    vpayload = vrow["payload"]
+                por = {"revision": prow["version"], "version": vpayload,
+                       "assigned_by": state.get("assigned_by"), "assigned_at": state.get("assigned_at")}
+            por_by_block[bid] = por
+            rv = por["version"] if por["version"] is not None else latest_version_by_block_ref.get(record_id("WS_BLOCK", bid))
+            report_version_by_block[bid] = rv
+            if rv is not None:
+                version_refs_needed.append(record_id("WS_VERSION", rv["id"]))
+
+        counts_by_pair = {}
+        if version_refs_needed:
+            unique_vrefs = list(dict.fromkeys(version_refs_needed))
+            for rrow in self.db.execute(
+                "SELECT workspace_block_ref, workspace_version_ref, payload->>'check_status' AS check_status, count(*) AS count "
+                "FROM {oa} WHERE record_type='WS_REPORT' AND workspace_version_ref = ANY(%s) "
+                "AND " + scoped_current_sources_sql("workspace_version_ref = ANY(%s)") + " "
+                "GROUP BY workspace_block_ref, workspace_version_ref, payload->>'check_status'",
+                (unique_vrefs, unique_vrefs),
+            ).fetchall():
+                key = (rrow["workspace_block_ref"], rrow["workspace_version_ref"])
+                counts_by_pair.setdefault(key, {})[rrow["check_status"]] = rrow["count"]
+
         projects = []
         for project in sorted(registry["projects"].values(), key=lambda value: value["id"]):
             blocks = []
@@ -96,8 +194,13 @@ class ProductionWorkspaceStore(WorkspaceStore):
                 if value["project_id"] != project["id"] or value["id"] not in readable_blocks:
                     continue
                 block_id = value["id"]
-                por = self.por(block_id)
-                report_version, counts, total = self._block_report_summary(record_id("WS_BLOCK", block_id), por)
+                por = por_by_block[block_id]
+                report_version = report_version_by_block[block_id]
+                counts = (
+                    counts_by_pair.get((record_id("WS_BLOCK", block_id), record_id("WS_VERSION", report_version["id"])), {})
+                    if report_version is not None else {}
+                )
+                total = sum(counts.values())
                 # Keep the response shape for older dashboards without enumerating
                 # everyone who can access this project on each block card.
                 blocks.append({**value, "owners": [],

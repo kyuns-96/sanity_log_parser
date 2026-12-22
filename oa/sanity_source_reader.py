@@ -42,6 +42,64 @@ class VerifiedBody:
         # Return an independent tree, never the cache's mutable object graph.
         return json.loads(self.body_json)
 
+    def records_readonly(self):
+        """Return cached (records, by_id, id_pos) for internal read-only paths.
+
+        Callers MUST NEVER mutate returned record dicts; external or mutating
+        callers must use ``decode()``.
+        """
+        cached = DECODED_CACHE.get(self.sha256)
+        if cached is not None:
+            return cached
+        records = json.loads(self.body_json)['records']
+        by_id = {}
+        id_pos = {}
+        for idx, rec in enumerate(records):
+            rid = rec['id']
+            by_id[rid] = rec
+            id_pos[rid] = idx
+        entry = (records, by_id, id_pos)
+        DECODED_CACHE.put(self.sha256, entry, len(self.body_json))
+        return entry
+
+
+class DecodedRecordsCache:
+    """Bounded LRU of parsed records + ID indexes keyed by verified body SHA-256."""
+
+    def __init__(self, maximum_bytes=CACHE_BYTES, maximum_entries=64, ttl=CACHE_SECONDS):
+        self.maximum_bytes, self.maximum_entries, self.ttl = maximum_bytes, maximum_entries, ttl
+        self.lock = threading.RLock()
+        self.values = OrderedDict()
+        self.bytes = 0
+
+    def clear(self):
+        with self.lock:
+            self.values.clear(); self.bytes = 0
+
+    def get(self, key):
+        with self.lock:
+            found = self.values.get(key)
+            if found is None: return None
+            at, size, value = found
+            if time.monotonic() - at >= self.ttl:
+                self.values.pop(key); self.bytes -= size
+                return None
+            self.values.move_to_end(key)
+            return value
+
+    def put(self, key, value, size):
+        if size > self.maximum_bytes or self.maximum_entries < 1: return
+        with self.lock:
+            old = self.values.pop(key, None)
+            if old is not None: self.bytes -= old[1]
+            self.values[key] = (time.monotonic(), size, value); self.bytes += size
+            while self.bytes > self.maximum_bytes or len(self.values) > self.maximum_entries:
+                _, (_, removed_size, _) = self.values.popitem(last=False)
+                self.bytes -= removed_size
+
+
+DECODED_CACHE = DecodedRecordsCache()
+
 
 class BodyCache:
     def __init__(self, maximum_bytes=CACHE_BYTES, maximum_entries=CACHE_ENTRIES, ttl=CACHE_SECONDS):
@@ -53,6 +111,7 @@ class BodyCache:
     def clear(self):
         with self.lock:
             self.values.clear(); self.bytes = 0
+        DECODED_CACHE.clear()
 
     def get(self, key):
         with self.lock:
@@ -203,7 +262,7 @@ class SourceReader:
         except (ReviewError, KeyError, TypeError, ValueError, AttributeError) as exc:
             raise ReviewError('SHARED_SOURCE_CORRUPT', 'Cannot restore complete source packet') from exc
 
-    def _restore(self, row, messages, report):
+    def _restore(self, row, messages, report, pre_cached=None):
         check(row is not None and row['record_type'] == 'WS_SOURCE_PART'
               and row['workspace_project_ref'] == stable_uuid('workspace-v1', 'WS_PROJECT', report['project_id'])
               and row['workspace_block_ref'] == stable_uuid('workspace-v1', 'WS_BLOCK', report['block_id']), 'STATE_CORRUPT')
@@ -217,7 +276,9 @@ class SourceReader:
                                 '', report['project_id'], report['block_id'])
         check(self.shared.enabled and isinstance(header.get(MARKER), dict)
               and key == header[MARKER].get('message_id'), 'SHARED_SOURCE_CORRUPT')
-        value = self._shared_body(messages.get(key))
+        value = pre_cached.get(key) if pre_cached is not None else None
+        if value is None:
+            value = self._shared_body(messages.get(key))
         expected = {'report_id': value.owner, 'part_index': value.index, MARKER: {
             'message_id': key, 'packet_sha256': value.packet_sha256, 'body_sha256': value.sha256,
             'record_count': value.count}}
@@ -241,10 +302,55 @@ class SourceReader:
             check(all(r['workspace_project_ref'] == project and r['workspace_block_ref'] == block for r in rows),
                   'STATE_CORRUPT')
             shared_keys = list({r['source_packet_ref'] for r in rows if r.get('source_packet_ref') is not None})
-            messages = self.db.execute('SELECT * FROM {vwp_to_oa} WHERE message_id=ANY(%s)',
-                                       (shared_keys,)).fetchall() if shared_keys else []
-            by_message = {r['message_id']: r for r in messages}
+            by_message = {}
+            pre_cached = {}
+            if shared_keys and self.namespace is not None:
+                # Verify live payload_gzip SHA-256 and metadata in PostgreSQL first so
+                # cache hits skip transferring megabytes of payload_gzip over the wire.
+                meta_rows = self.db.execute(
+                    "SELECT message_id,message_type,payload,correlation_id,project,run_id,bundle_id,"
+                    "uncompressed_bytes,payload_sha256,octet_length(payload_gzip) AS compressed_len,"
+                    "encode(sha256(payload_gzip),'hex') AS actual_sha256 "
+                    "FROM {vwp_to_oa} WHERE message_id=ANY(%s)",
+                    (shared_keys,),
+                ).fetchall()
+                miss_ids = []
+                for mrow in meta_rows:
+                    mid = mrow['message_id']
+                    try:
+                        size = mrow['uncompressed_bytes']
+                        clen = mrow['compressed_len']
+                        actual = mrow['actual_sha256']
+                        check(mrow['message_type'] == 'SOURCE_PART'
+                              and isinstance(clen, int) and 0 < clen <= PART_BYTES
+                              and type(size) is int and 0 < size <= PART_BYTES
+                              and isinstance(actual, str) and actual == mrow['payload_sha256'],
+                              'SHARED_SOURCE_CORRUPT')
+                        binding = {k: mrow[k] for k in ('message_id', 'message_type', 'payload', 'correlation_id',
+                                                        'project', 'run_id', 'bundle_id', 'uncompressed_bytes')}
+                        ckey = (self.namespace, self.policy, actual, digest(binding))
+                    except (ReviewError, KeyError, TypeError, ValueError, AttributeError) as exc:
+                        raise ReviewError('SHARED_SOURCE_CORRUPT', 'Cannot restore complete source packet') from exc
+                    hit = CACHE.get(ckey)
+                    if hit is not None:
+                        pre_cached[mid] = hit
+                    else:
+                        by_message[mid] = dict(mrow)
+                        miss_ids.append(mid)
+                if miss_ids:
+                    gz_rows = self.db.execute(
+                        "SELECT message_id,payload_gzip FROM {vwp_to_oa} WHERE message_id=ANY(%s)",
+                        (miss_ids,),
+                    ).fetchall()
+                    for gz_row in gz_rows:
+                        target = by_message.get(gz_row['message_id'])
+                        if target is not None:
+                            target['payload_gzip'] = gz_row['payload_gzip']
+            elif shared_keys:
+                messages = self.db.execute('SELECT * FROM {vwp_to_oa} WHERE message_id=ANY(%s)',
+                                           (shared_keys,)).fetchall()
+                by_message = {r['message_id']: r for r in messages}
             for ref in batch:
-                value = self._restore(by_key.get(ref['id']), by_message, report)
+                value = self._restore(by_key.get(ref['id']), by_message, report, pre_cached=pre_cached)
                 check(value.sha256 == ref['sha256'] and value.count == ref['count'], 'STATE_CORRUPT')
                 yield value

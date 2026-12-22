@@ -12,6 +12,7 @@ from oa.sanity_preserved_text import enrich
 from oa.sanity_workspace_core import record_id, utcnow
 from oa.sanity_workspace_clustering import WorkspaceClusteringStore
 from oa.sanity_workspace_review import WorkspaceReviewStore, validate_ai_receipt
+from oa.sanity_workspace_sources import records_by_ids
 
 
 class WorkspaceGroupReviewStore(WorkspaceReviewStore):
@@ -39,7 +40,7 @@ class WorkspaceGroupReviewStore(WorkspaceReviewStore):
         return event, revision
 
     def context(self, user_id, block_id, version_id, report_id, write=False):
-        context = super().context(user_id, block_id, version_id, report_id, write)
+        context = super().context(user_id, block_id, version_id, report_id, write, hydrate_source=False)
         cluster, revision = self.clustering.current(report_id)
         check(cluster is not None, "CLUSTER_NOT_READY")
         check(cluster["source_sha256"] == context["source_sha256"], "STATE_CORRUPT")
@@ -50,7 +51,10 @@ class WorkspaceGroupReviewStore(WorkspaceReviewStore):
             check(old is not None, "NOT_FOUND")
             group = old["group_snapshot"]
         member_ids = set(group["record_ids"])
-        records = [value for value in context["report"]["records"] if value["id"] in member_ids]
+        if context["report"].get("source_storage") == "PARTS_V2":
+            records = records_by_ids(self.db, context["report"], member_ids)
+        else:
+            records = [value for value in context["report"]["records"] if value["id"] in member_ids]
         check(len(records) == len(group["record_ids"]), "STATE_CORRUPT")
         valid = cluster["confirmed"] and complete(cluster) and not removed and not self.clustering.stale(cluster, context)
         context.update(group_id=self.group_id, group_snapshot=group, cluster_revision=revision,

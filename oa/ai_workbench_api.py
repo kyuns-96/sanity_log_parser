@@ -332,7 +332,8 @@ def create_workbench_router(authorized_actor, authenticated=None):
         return WorkspacePipelineStore(scope.db, ws=scope.ws).groups_page(
             scope.user_id, block_id, version_id, report_id, expected_revision=expected_revision,
             offset=offset, limit=limit, search=search, status=status,
-            event_id=str(event_id) if event_id else None, rationale_status=rationale_status, sort=sort)
+            event_id=str(event_id) if event_id else None, rationale_status=rationale_status, sort=sort,
+            include_cluster_evidence=(event_id is None))
 
     @router.get(report_path + "/diff")
     def report_diff(block_id: ID, version_id: ID, report_id: ID,
@@ -578,10 +579,18 @@ def create_workbench_router(authorized_actor, authenticated=None):
 
     @router.get(report_path + "/groups/{group_id}/review")
     def group_review_detail(block_id: ID, version_id: ID, report_id: ID, group_id: ID,
-                            compact: bool = False, scope=Depends(workspace)):
-        value = WorkspaceGroupReviewStore(scope.db, group_id, ws=scope.ws).view(scope.user_id, block_id, version_id, report_id)
+                            compact: bool = False, include_cases: bool = True, scope=Depends(workspace)):
+        value = WorkspaceGroupReviewStore(scope.db, group_id, ws=scope.ws).view(
+            scope.user_id, block_id, version_id, report_id, include_cases=include_cases)
         value["ai"] = jobs(scope).capability(scope.user_id, block_id, version_id, report_id, group_id=group_id)
         value["corporate_ai_connected"] = value["ai"]["enabled"]
+        if value.get("current") is not None:
+            from oa.sanity_ai_evidence_choices import EvidenceChoices
+            try:
+                value["evidence_choice"] = EvidenceChoices(scope.db, scope.ws).view(
+                    scope.user_id, block_id, version_id, report_id, group_id, "REVIEW")
+            except ReviewError:
+                pass
         return compact_review(value) if compact else value
 
     @router.post(report_path + '/evidence/bulk')
@@ -678,7 +687,7 @@ def create_workbench_router(authorized_actor, authenticated=None):
         for gid in targets:
             store = WorkspaceGroupReviewStore(scope.db, gid, cluster_rev, ws=scope.ws)
             try:
-                detail = store.view(scope.user_id, block_id, version_id, report_id)
+                detail = store.view(scope.user_id, block_id, version_id, report_id, include_cases=False)
                 proposal = detail.get("proposal")
                 current_ev = detail.get("current")
                 if not proposal or proposal.get("stale") or proposal.get("conclusion") not in allowed_conclusions:
@@ -729,7 +738,7 @@ def create_workbench_router(authorized_actor, authenticated=None):
                 continue
             store = WorkspaceGroupReviewStore(scope.db, gid, cluster_rev, ws=scope.ws)
             try:
-                detail = store.view(scope.user_id, block_id, version_id, report_id)
+                detail = store.view(scope.user_id, block_id, version_id, report_id, include_cases=False)
                 current_ev = detail.get("current")
                 if not body.overwrite_existing and current_ev and not detail.get("stale") and current_ev.get("conclusion") in ("PASS", "FAIL"):
                     skipped.append({"group_id": gid, "reason": "ALREADY_JUDGED"})
@@ -818,7 +827,7 @@ def create_workbench_router(authorized_actor, authenticated=None):
             prior = ginfo.get("prior_sample") or {}
             store = WorkspaceGroupReviewStore(scope.db, gid, cluster_rev, ws=scope.ws)
             try:
-                detail = store.view(scope.user_id, block_id, version_id, report_id)
+                detail = store.view(scope.user_id, block_id, version_id, report_id, include_cases=False)
                 current_ev = detail.get("current")
                 if not body.overwrite_existing and current_ev and not detail.get("stale") and current_ev.get("conclusion") in ("PASS", "FAIL"):
                     skipped.append({"group_id": gid, "reason": "ALREADY_JUDGED"})

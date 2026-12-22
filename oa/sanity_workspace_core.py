@@ -9,7 +9,7 @@ import secrets
 from common.sanity_common import ReviewError, digest, require_id
 from common.sanity_db import json_value, lock_key, stable_uuid, uuid_value
 from common.sanity_submission_core import catalog_name_id
-from oa.sanity_workspace_sources import CURRENT_SOURCES_SQL, delivery_status, hydrate
+from oa.sanity_workspace_sources import CURRENT_SOURCES_SQL, delivery_status, hydrate, scoped_current_sources_sql
 
 SYNTHETIC_PASSWORD = "sanity-workspace"  # Public test fixture, never a company credential.
 CONFIG_KEY = "workspace-v1"
@@ -237,6 +237,31 @@ class WorkspaceCoreStore:
             return {**value, 'ecos': received}
         return {**value, 'ecos': received if value['layout'] == 'POST' else [None]}
 
+    def versions_ecos_batch(self, rows):
+        """Batched equivalent of [self.version_ecos(r) for r in rows] in 1 SQL query."""
+        needed_refs = [r['record_id'] for r in rows if (r['payload'] or {}).get('source_namespace') is not None]
+        ecos_by_ver = {}
+        if needed_refs:
+            for erow in self.db.execute(
+                "SELECT DISTINCT workspace_version_ref, payload->>'eco' AS eco "
+                "FROM {oa} WHERE record_type='WS_REPORT' AND workspace_version_ref = ANY(%s) "
+                "ORDER BY 1, 2",
+                (needed_refs,),
+            ).fetchall():
+                ecos_by_ver.setdefault(erow['workspace_version_ref'], []).append(erow['eco'])
+        result = []
+        for row in rows:
+            value = row['payload']
+            if value.get('source_namespace') is None:
+                result.append(value)
+                continue
+            received = ecos_by_ver.get(row['record_id'], [])
+            if value.get('eco_num') is not None:
+                result.append({**value, 'ecos': received})
+            else:
+                result.append({**value, 'ecos': received if value['layout'] == 'POST' else [None]})
+        return result
+
     def por(self, block_id):
         row = self.get("WS_POR", block_id)
         state = row["state"]
@@ -259,11 +284,14 @@ class WorkspaceCoreStore:
                 (block_record_id,),
             ).fetchone()
             report_version = self.version_ecos(received) if received else None
+        if report_version is None:
+            return None, {}, 0
+        ver_ref = record_id("WS_VERSION", report_version["id"])
         reports = self.db.execute(
             "SELECT payload->>'check_status' AS check_status,count(*) AS count FROM {oa} "
             "WHERE record_type='WS_REPORT' AND workspace_block_ref=%s AND workspace_version_ref=%s "
-            "AND " + CURRENT_SOURCES_SQL + " GROUP BY payload->>'check_status'",
-            (block_record_id, record_id("WS_VERSION", report_version["id"]) if report_version else None),
+            "AND " + scoped_current_sources_sql("workspace_version_ref=%s") + " GROUP BY payload->>'check_status'",
+            (block_record_id, ver_ref, ver_ref),
         ).fetchall()
         counts = {row["check_status"]: row["count"] for row in reports}
         return report_version, counts, sum(counts.values())
@@ -295,7 +323,7 @@ class WorkspaceCoreStore:
         block, _ = self.access(user_id, block_id)
         rows = self.db.execute("SELECT * FROM {oa} WHERE record_type='WS_VERSION' AND workspace_block_ref=%s "
                                "ORDER BY payload->>'net_ver' DESC,payload->>'layout' DESC", (block["record_id"],)).fetchall()
-        return {"items": [self.version_ecos(row) for row in rows], "por": self.por(block_id),
+        return {"items": self.versions_ecos_batch(rows), "por": self.por(block_id),
                 "can_assign_por": self.can_write(user_id, block)}
 
     def report(self, user_id, block_id, version_id, report_id, *, hydrate_source=True):
