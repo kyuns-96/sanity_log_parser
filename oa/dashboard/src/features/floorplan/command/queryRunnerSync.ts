@@ -149,6 +149,46 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         bbox?: [number, number, number, number]
       }
       const items: ModRow[] = []
+      const ht = pane.cellNamePackStore?.hierTree
+
+      if (ht) {
+        const sortMode = query.sortBy === 'name' ? 'name' : 'cells'
+        const res = ht.searchNodes(query.pattern || '', {
+          maxDepth: query.maxDepth,
+          parentPath: query.parentPath,
+          limit: query.sortBy === 'area' ? Math.max(limit * 4, 200) : limit,
+          sortBy: query.pattern ? 'score' : sortMode,
+        })
+        for (const h of res.items) {
+          const cp = pane.cellPackStore?.treeByPath.get(h.path)
+          items.push({
+            path: h.path,
+            depth: h.depth,
+            cells: h.cellCount,
+            area_um2: cp ? Number(cp.subtreeAreaUm2.toFixed(1)) : 0,
+            bbox: cp ? (pane.cellPackStore?.anchorForPath(h.path)?.bbox ?? h.bbox) : h.bbox,
+          })
+        }
+        if (query.sortBy === 'cell_count') items.sort((a, b) => b.cells - a.cells)
+        else if (query.sortBy === 'name') items.sort((a, b) => a.path.localeCompare(b.path))
+        else if (query.sortBy === 'area') items.sort((a, b) => (b.area_um2 - a.area_um2) || (b.cells - a.cells))
+        const sliced = items.slice(0, limit)
+        return {
+          queryType: query.type,
+          title: `모듈 계층 조회 (${res.totalMatches.toLocaleString()}건 중 상위 ${sliced.length}건 · 최대 depth ${ht.maxDepth})`,
+          summary: `총 ${res.totalMatches.toLocaleString()}개 모듈 일치`,
+          rows: sliced.map(r => ({
+            path: r.path,
+            depth: r.depth,
+            cells: r.cells,
+            ...(r.area_um2 > 0 ? { area_um2: r.area_um2 } : {}),
+          })),
+          focusTargets: sliced
+            .filter(r => Boolean(r.bbox))
+            .slice(0, 8)
+            .map(r => ({ label: r.path, bbox: r.bbox, paneId: pane.paneId })),
+        }
+      }
 
       if (pane.cellPackStore) {
         for (const [path, entry] of pane.cellPackStore.treeByPath.entries()) {
@@ -160,7 +200,6 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             depth: entry.node.depth,
             cells: entry.subtreeCellCount,
             area_um2: Number(entry.subtreeAreaUm2.toFixed(1)),
-            bbox: pane.cellPackStore.anchorForPath(path)?.bbox,
           })
         }
       } else {
@@ -183,7 +222,10 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       else if (query.sortBy === 'name') items.sort((a, b) => a.path.localeCompare(b.path))
       else items.sort((a, b) => b.area_um2 - a.area_um2)
 
-      const sliced = items.slice(0, limit)
+      const sliced = items.slice(0, limit).map(r => ({
+        ...r,
+        bbox: r.bbox ?? pane.cellPackStore?.anchorForPath(r.path)?.bbox,
+      }))
       return {
         queryType: query.type,
         title: `모듈 계층 조회 (${items.length}건 중 상위 ${sliced.length}건)`,

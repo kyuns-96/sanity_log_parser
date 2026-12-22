@@ -1002,18 +1002,19 @@ export function SecondarySplitPane({
 
   const handleSelectModule = useCallback((path: string) => {
     setSelectedModule(path)
-    if (cellPackStore) {
-      const hit = cellPackStore.treeByPath.get(path)
-      if (hit) {
-        setModuleLayers(prev => {
-          if (prev.some(l => l.path === path)) return prev
-          const used = new Set(prev.map(l => l.color))
-          const color = MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[prev.length % MODULE_PALETTE.length]
-          return [...prev, { path, color }]
-        })
-      }
+    const cpHit = cellPackStore?.treeByPath.get(path)
+    const ht = cellNamePackStore?.hierTree
+    const htId = !cpHit && ht ? ht.findIdByPath(path) : -1
+    const resolvedPath = cpHit ? cpHit.node.path : (ht && htId >= 0 ? ht.getPath(htId) : null)
+    if (resolvedPath) {
+      setModuleLayers(prev => {
+        if (prev.some(l => l.path === resolvedPath)) return prev
+        const used = new Set(prev.map(l => l.color))
+        const color = MODULE_PALETTE.find(c => !used.has(c)) || MODULE_PALETTE[prev.length % MODULE_PALETTE.length]
+        return [...prev, { path: resolvedPath, color }]
+      })
     }
-  }, [cellPackStore])
+  }, [cellPackStore, cellNamePackStore])
 
   const handleToggleAllInstances = useCallback(() => {
     if (!cellPackStore) return

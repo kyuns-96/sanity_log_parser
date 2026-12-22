@@ -761,6 +761,132 @@ export class CellPackStore {
     return hit ? hit.descendantIds : []
   }
 
+  /**
+   * Resolve the deepest ancestor node in `cell_pack` covering a deep-hierarchy `path`
+   * (e.g. `u_cpu/u_core0/u_alu/u_mul` -> `u_cpu/u_core0`'s descendant IDs).
+   * Used to narrow exact-box cell lookups when rendering deep modules from `cell_name_pack`.
+   */
+  findDeepestAncestorNodeIds(path: string): number[] | null {
+    const sep = this.index.hier_separator || '/'
+    let probe = path.trim()
+    while (probe) {
+      const hit = this.treeByPath.get(probe)
+      if (hit) return hit.descendantIds
+      const cut = probe.lastIndexOf(sep)
+      if (cut <= 0) break
+      probe = probe.slice(0, cut)
+    }
+    const top = this.treeByPath.get('(top)')
+    return top ? top.descendantIds : null
+  }
+
+  /**
+   * Zero-allocation O(1) lookup of an exact individual std-cell rect `(llx, lly, w, h)` in
+   * already-decoded `cell_pack` chunks matching quantized DEF origin `(xUm, yUm)` within `tolUm`.
+   * Writes `[llx, lly, w, h]` into `outRect` and returns `true` on match.
+   */
+  findCellBoxNearOrigin(
+    xUm: number,
+    yUm: number,
+    tolUm: number,
+    kindCode: number,
+    outRect: Float64Array,
+    allowedNodes?: ReadonlySet<number> | null,
+  ): boolean {
+    const [dx0, dy0] = this.index.die_bbox_dbu
+    const [spanX, spanY] = this.index.chunk_span_dbu
+    const [gx, gy] = this.index.chunk_grid
+    const dbu = this.index.dbu
+    const invDbu = 1 / dbu
+    const qUm = this.index.pos_quantum_dbu * invDbu
+
+    const cx = Math.max(0, Math.min(gx - 1, Math.floor((xUm * dbu - dx0) / spanX)))
+    const cy = Math.max(0, Math.min(gy - 1, Math.floor((yUm * dbu - dy0) / spanY)))
+    const metas = this.chunksByGridKey.get(cy * gx + cx)
+    if (!metas || !metas.length) return false
+
+    const sizeTable = this.index.size_table_dbu
+    const hasKinds = this.hasCellKinds
+    const tol2 = tolUm * tolUm
+    let bestD2 = tol2 + 1e-9
+    let bestKindMatch = -1
+    let found = false
+
+    for (let m = 0; m < metas.length; m++) {
+      const meta = metas[m]
+      if (allowedNodes && !allowedNodes.has(meta.nodeId)) continue
+      const dec = this.chunkCache.get(meta.key)
+      if (!dec) continue
+      const sp = this.getChunkSpatialIndex(dec)
+      if (
+        sp.maxX < sp.minX
+        || xUm < sp.minX - tolUm
+        || xUm > sp.maxX + tolUm
+        || yUm < sp.minY - tolUm
+        || yUm > sp.maxY + tolUm
+      ) {
+        continue
+      }
+      const origX = (dx0 + dec.cx * spanX) * invDbu
+      const origY = (dy0 + dec.cy * spanY) * invDbu
+      const xs = dec.xs
+      const ys = dec.ys
+      const sids = dec.sizeIdx
+
+      const checkIdx = (i: number) => {
+        const cx0 = origX + xs[i] * qUm
+        const dx = cx0 - xUm
+        if (dx > tolUm || dx < -tolUm) return
+        const cy0 = origY + ys[i] * qUm
+        const dy = cy0 - yUm
+        if (dy > tolUm || dy < -tolUm) return
+        const d2 = dx * dx + dy * dy
+        if (d2 > tol2) return
+        const rawSid = sids[i]
+        const kc = hasKinds ? ((rawSid >> CELL_PACK_KIND_SHIFT) & 3) : 0
+        const sid = hasKinds ? (rawSid & CELL_PACK_SIZE_MASK) : rawSid
+        const sz = sizeTable[sid]
+        if (!sz) return
+        const km = hasKinds && kindCode >= 0 && kc === kindCode ? 1 : 0
+        if (!found || km > bestKindMatch || (km === bestKindMatch && d2 < bestD2)) {
+          found = true
+          bestKindMatch = km
+          bestD2 = d2
+          outRect[0] = cx0
+          outRect[1] = cy0
+          outRect[2] = sz[0] * invDbu
+          outRect[3] = sz[1] * invDbu
+        }
+      }
+
+      if (sp.offsets && sp.indices && sp.gridDim > 0) {
+        const gd = sp.gridDim
+        const maxBin = gd - 1
+        const bxMin = Math.max(0, Math.min(maxBin, Math.floor((xUm - tolUm - sp.minX) * sp.invStepX)))
+        const bxMax = Math.max(0, Math.min(maxBin, Math.floor((xUm + tolUm - sp.minX) * sp.invStepX)))
+        const byMin = Math.max(0, Math.min(maxBin, Math.floor((yUm - tolUm - sp.minY) * sp.invStepY)))
+        const byMax = Math.max(0, Math.min(maxBin, Math.floor((yUm + tolUm - sp.minY) * sp.invStepY)))
+        const offsets = sp.offsets
+        const indices = sp.indices
+        for (let by = byMin; by <= byMax; by++) {
+          const bRow = by * gd
+          for (let bx = bxMin; bx <= bxMax; bx++) {
+            const b = bRow + bx
+            const start = offsets[b]
+            const end = offsets[b + 1]
+            for (let kIdx = start; kIdx < end; kIdx++) {
+              checkIdx(indices[kIdx])
+            }
+          }
+        }
+      } else {
+        const n = dec.cellCount
+        for (let i = 0; i < n; i++) checkIdx(i)
+      }
+    }
+    return found
+  }
+
   /** Monotonic revision incremented whenever an L0 coverage block finishes decoding. */
   get coverageRev(): number {
     return this._coverageRev

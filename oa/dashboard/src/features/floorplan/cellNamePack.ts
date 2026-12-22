@@ -82,6 +82,15 @@ export interface CellNamePartRef {
   byte_length: number
 }
 
+export interface CellNameHierTreeRef {
+  part_no: number
+  offset: number
+  length: number
+  node_count: number
+  max_depth: number
+  uncompressed_bytes: number
+}
+
 export interface CellNamePackIndex {
   format: 'design-atlas.fp-cell-names'
   format_version: 1
@@ -93,6 +102,7 @@ export interface CellNamePackIndex {
   die_bbox_um: [number, number, number, number]
   blocks: CellNameBlockRef[]
   parts: CellNamePartRef[]
+  hier_tree?: CellNameHierTreeRef | null
   totals: {
     cell_count: number
     ff_count: number
@@ -102,6 +112,30 @@ export interface CellNamePackIndex {
     block_count: number
     uncompressed_bytes: number
   }
+}
+
+export interface CellNameHierSearchHit {
+  id: number
+  path: string
+  name: string
+  depth: number
+  cellCount: number
+  ffCount: number
+  latCount: number
+  bbox: [number, number, number, number]
+  score: number
+}
+
+export interface DeepModuleCellPoints {
+  path: string
+  count: number
+  xq: Uint16Array
+  yq: Uint16Array
+  kinds: Uint8Array
+  bboxUm: [number, number, number, number]
+  anchorUm: [number, number]
+  truncated: boolean
+  byteSize: number
 }
 
 export interface DecodedCellNameBlock {
@@ -173,6 +207,8 @@ export type FetchArtifactSlice = (
 ) => Promise<ArrayBuffer>
 
 const MAX_BLOCK_CACHE_BYTES = 64 * 1024 * 1024 // 64 MiB strict client LRU cap
+const MAX_DEEP_MODULE_CACHE_BYTES = 24 * 1024 * 1024 // 24 MiB LRU cap for extracted deep-module cell point arrays
+const MAX_DEEP_MODULE_CELLS = 600_000 // Safety ceiling for a single on-demand deep module overlay
 const MAX_CONCURRENT_BLOCK_FETCHES = 4
 const SEARCH_WAVE_BLOCKS = 48
 const SPATIAL_WAVE_BLOCKS = 8
@@ -534,6 +570,413 @@ export async function decodeCellNameBlockBytes(compressed: Uint8Array, blockInde
   }
 }
 
+export class CellNameHierTree {
+  readonly nodeCount: number
+  readonly maxDepth: number
+  readonly sep: string
+  readonly dieBboxUm: [number, number, number, number]
+  readonly parentIds: Int32Array
+  readonly cellCounts: Uint32Array
+  readonly ffCounts: Uint32Array
+  readonly latCounts: Uint32Array
+  readonly bboxX0: Uint16Array
+  readonly bboxY0: Uint16Array
+  readonly bboxX1: Uint16Array
+  readonly bboxY1: Uint16Array
+  readonly names: string[]
+  readonly depths: Uint16Array
+  readonly firstChild: Int32Array
+  readonly nextSibling: Int32Array
+  readonly rootIds: number[]
+  private readonly pathCache = new Map<number, string>()
+
+  constructor(params: {
+    nodeCount: number
+    sep: string
+    dieBboxUm: [number, number, number, number]
+    parentIds: Int32Array
+    cellCounts: Uint32Array
+    ffCounts: Uint32Array
+    latCounts: Uint32Array
+    bboxX0: Uint16Array
+    bboxY0: Uint16Array
+    bboxX1: Uint16Array
+    bboxY1: Uint16Array
+    names: string[]
+  }) {
+    const n = params.nodeCount
+    this.nodeCount = n
+    this.sep = params.sep || '/'
+    this.dieBboxUm = params.dieBboxUm
+    this.parentIds = params.parentIds
+    this.cellCounts = params.cellCounts
+    this.ffCounts = params.ffCounts
+    this.latCounts = params.latCounts
+    this.bboxX0 = params.bboxX0
+    this.bboxY0 = params.bboxY0
+    this.bboxX1 = params.bboxX1
+    this.bboxY1 = params.bboxY1
+    this.names = params.names
+
+    const depths = new Uint16Array(n)
+    const firstChild = new Int32Array(n).fill(-1)
+    const lastChild = new Int32Array(n).fill(-1)
+    const nextSibling = new Int32Array(n).fill(-1)
+    const rootIds: number[] = []
+    let maxD = 0
+
+    for (let i = 0; i < n; i++) {
+      const p = params.parentIds[i]
+      if (p < 0 || p >= i) {
+        rootIds.push(i)
+        const d = params.names[i] === '(top)' ? 0 : 1
+        depths[i] = d
+        if (d > maxD) maxD = d
+      } else {
+        const d = depths[p] + 1
+        depths[i] = d
+        if (d > maxD) maxD = d
+        const prevLast = lastChild[p]
+        if (prevLast < 0) firstChild[p] = i
+        else nextSibling[prevLast] = i
+        lastChild[p] = i
+      }
+    }
+    this.depths = depths
+    this.firstChild = firstChild
+    this.nextSibling = nextSibling
+    this.rootIds = rootIds
+    this.maxDepth = maxD
+  }
+
+  hasChildren(id: number): boolean {
+    return id >= 0 && id < this.nodeCount && this.firstChild[id] >= 0
+  }
+
+  getChildren(id: number): number[] {
+    if (id < 0 || id >= this.nodeCount) return []
+    const out: number[] = []
+    let cid = this.firstChild[id]
+    while (cid >= 0) {
+      out.push(cid)
+      cid = this.nextSibling[cid]
+    }
+    return out
+  }
+
+  getPath(id: number): string {
+    if (id < 0 || id >= this.nodeCount) return ''
+    const hit = this.pathCache.get(id)
+    if (hit !== undefined) return hit
+    const p = this.parentIds[id]
+    const full = p < 0 ? this.names[id] : `${this.getPath(p)}${this.sep}${this.names[id]}`
+    this.pathCache.set(id, full)
+    return full
+  }
+
+  getBboxUm(id: number): [number, number, number, number] {
+    const [dx0, dy0, dx1, dy1] = this.dieBboxUm
+    return [
+      dequantizeCoord(this.bboxX0[id] ?? 0, dx0, dx1),
+      dequantizeCoord(this.bboxY0[id] ?? 0, dy0, dy1),
+      dequantizeCoord(this.bboxX1[id] ?? 0, dx0, dx1),
+      dequantizeCoord(this.bboxY1[id] ?? 0, dy0, dy1),
+    ]
+  }
+
+  getAnchor(id: number): { x: number; y: number; bbox: [number, number, number, number] } {
+    const bbox = this.getBboxUm(id)
+    return {
+      x: Number(((bbox[0] + bbox[2]) * 0.5).toFixed(2)),
+      y: Number(((bbox[1] + bbox[3]) * 0.5).toFixed(2)),
+      bbox,
+    }
+  }
+
+  findIdByPath(rawPath: string): number {
+    const clean = trimSepEnds(rawPath.trim().replace(/\\/g, ''), this.sep, true, true)
+    if (!clean) return -1
+    if (clean === '(top)') {
+      for (let i = 0; i < this.rootIds.length; i++) {
+        if (this.names[this.rootIds[i]] === '(top)') return this.rootIds[i]
+      }
+      return -1
+    }
+    const segs = clean.split(this.sep).filter(Boolean)
+    if (!segs.length) return -1
+    let cur = -1
+    for (let si = 0; si < segs.length; si++) {
+      const seg = segs[si]
+      let found = -1
+      if (si === 0) {
+        for (let i = 0; i < this.rootIds.length; i++) {
+          if (this.names[this.rootIds[i]] === seg) {
+            found = this.rootIds[i]
+            break
+          }
+        }
+        if (found < 0) {
+          const segLo = seg.toLowerCase()
+          for (let i = 0; i < this.rootIds.length; i++) {
+            if (this.names[this.rootIds[i]].toLowerCase() === segLo) {
+              found = this.rootIds[i]
+              break
+            }
+          }
+        }
+      } else {
+        let cid = this.firstChild[cur]
+        while (cid >= 0) {
+          if (this.names[cid] === seg) {
+            found = cid
+            break
+          }
+          cid = this.nextSibling[cid]
+        }
+        if (found < 0) {
+          const segLo = seg.toLowerCase()
+          cid = this.firstChild[cur]
+          while (cid >= 0) {
+            if (this.names[cid].toLowerCase() === segLo) {
+              found = cid
+              break
+            }
+            cid = this.nextSibling[cid]
+          }
+        }
+      }
+      if (found < 0) return -1
+      cur = found
+    }
+    return cur
+  }
+
+  searchNodes(
+    rawQuery: string,
+    opts?: {
+      maxDepth?: number
+      parentPath?: string
+      limit?: number
+      sortBy?: 'score' | 'cells' | 'name'
+    },
+  ): { items: CellNameHierSearchHit[]; totalMatches: number } {
+    const qRaw = trimSepEnds(rawQuery.trim().replace(/\\/g, ''), this.sep, true, true)
+    const qLower = qRaw.toLowerCase()
+    const hasWildcard = qLower.includes('*') || qLower.includes('?')
+    const hasSep = Boolean(this.sep && qLower.includes(this.sep))
+    const maxDepth = opts?.maxDepth
+    const parentPrefix = opts?.parentPath
+      ? `${trimSepEnds(opts.parentPath.trim().replace(/\\/g, ''), this.sep, true, true)}${this.sep}`
+      : ''
+    const parentPrefixLower = parentPrefix.toLowerCase()
+    const limit = Math.max(1, opts?.limit ?? 200)
+    const sortBy = opts?.sortBy ?? 'score'
+
+    // If a parentPath filter is specified, restrict DFS traversal solely to that subtree!
+    let startIds: number[] | null = null
+    if (parentPrefix) {
+      const pid = this.findIdByPath(parentPrefix.slice(0, -this.sep.length))
+      if (pid < 0) return { items: [], totalMatches: 0 }
+      startIds = []
+      const stack = this.getChildren(pid).reverse()
+      while (stack.length > 0) {
+        const cur = stack.pop()!
+        startIds.push(cur)
+        let cid = this.firstChild[cur]
+        while (cid >= 0) {
+          stack.push(cid)
+          cid = this.nextSibling[cid]
+        }
+      }
+    }
+
+    const qSub = hasWildcard ? `*${qLower}*` : qLower
+    const matches: { id: number; score: number; cells: number }[] = []
+    const totalN = startIds ? startIds.length : this.nodeCount
+    const names = this.names
+    const depths = this.depths
+    const cellCounts = this.cellCounts
+
+    for (let idx = 0; idx < totalN; idx++) {
+      const id = startIds ? startIds[idx] : idx
+      if (maxDepth !== undefined && depths[id] > maxDepth) continue
+      if (!qLower) {
+        matches.push({ id, score: 100, cells: cellCounts[id] })
+        continue
+      }
+      const nameLo = names[id].toLowerCase()
+      let score = 0
+      if (!hasSep) {
+        if (hasWildcard) {
+          if (globMatchLower(qLower, nameLo)) score = 320
+          else if (globMatchLower(qSub, nameLo)) score = 220
+          else {
+            const pLo = this.getPath(id).toLowerCase()
+            if (globMatchLower(qLower, pLo) || globMatchLower(qSub, pLo)) score = 110
+          }
+        } else if (nameLo === qLower) {
+          score = 400
+        } else if (nameLo.startsWith(qLower)) {
+          score = 300
+        } else if (nameLo.includes(qLower)) {
+          score = 200
+        }
+      } else {
+        const pLo = this.getPath(id).toLowerCase()
+        if (parentPrefixLower && !pLo.startsWith(parentPrefixLower)) continue
+        if (hasWildcard) {
+          if (globMatchLower(qLower, pLo)) score = 380
+          else if (globMatchLower(qSub, pLo)) score = 200
+        } else if (pLo === qLower) {
+          score = 450
+        } else if (pLo.endsWith(`${this.sep}${qLower}`)) {
+          score = 380
+        } else if (pLo.startsWith(qLower)) {
+          score = 300
+        } else if (pLo.includes(qLower)) {
+          score = 180
+        }
+      }
+      if (score > 0) {
+        matches.push({ id, score, cells: cellCounts[id] })
+      }
+    }
+
+    const totalMatches = matches.length
+    if (sortBy === 'cells') {
+      matches.sort((a, b) => (b.cells - a.cells) || (b.score - a.score) || (depths[a.id] - depths[b.id]))
+    } else if (sortBy === 'name') {
+      matches.sort((a, b) => compareStr(this.getPath(a.id), this.getPath(b.id)))
+    } else {
+      matches.sort(
+        (a, b) =>
+          (b.score - a.score)
+          || (b.cells - a.cells)
+          || (depths[a.id] - depths[b.id])
+          || compareStr(names[a.id], names[b.id]),
+      )
+    }
+
+    const shown = matches.slice(0, limit)
+    const items: CellNameHierSearchHit[] = shown.map(m => ({
+      id: m.id,
+      path: this.getPath(m.id),
+      name: names[m.id],
+      depth: depths[m.id],
+      cellCount: cellCounts[m.id],
+      ffCount: this.ffCounts[m.id],
+      latCount: this.latCounts[m.id],
+      bbox: this.getBboxUm(m.id),
+      score: m.score,
+    }))
+    return { items, totalMatches }
+  }
+}
+
+export async function decodeCellNameHierTreeBytes(
+  compressed: Uint8Array,
+  sep: string,
+  dieBboxUm: [number, number, number, number],
+): Promise<CellNameHierTree> {
+  const raw = await inflateZlib(compressed)
+  if (raw.byteLength < 20) {
+    throw new Error('Cell name hierarchy tree block is truncated.')
+  }
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+  const magic = String.fromCharCode(raw[0], raw[1], raw[2], raw[3])
+  if (magic !== 'HTR1') {
+    throw new Error(`Invalid hierarchy tree magic: ${magic}`)
+  }
+  const version = dv.getUint32(4, true)
+  if (version !== 1) {
+    throw new Error(`Unsupported hierarchy tree version: ${version}`)
+  }
+  const n = dv.getUint32(8, true)
+  const fixedBytes = 16 + n * 24 + 4
+  if (raw.byteLength < fixedBytes) {
+    throw new Error('Cell name hierarchy tree payload is truncated.')
+  }
+
+  let off = 16
+  const readI32 = (count: number): Int32Array => {
+    const byteLen = count * 4
+    let out: Int32Array
+    if (IS_LITTLE_ENDIAN && ((raw.byteOffset + off) & 3) === 0) {
+      out = new Int32Array(raw.buffer, raw.byteOffset + off, count)
+    } else if (IS_LITTLE_ENDIAN) {
+      const cp = raw.slice(off, off + byteLen)
+      out = new Int32Array(cp.buffer, 0, count)
+    } else {
+      out = new Int32Array(count)
+      for (let i = 0; i < count; i++) out[i] = dv.getInt32(off + i * 4, true)
+    }
+    off += byteLen
+    return out
+  }
+  const readU32 = (count: number): Uint32Array => {
+    const byteLen = count * 4
+    let out: Uint32Array
+    if (IS_LITTLE_ENDIAN && ((raw.byteOffset + off) & 3) === 0) {
+      out = new Uint32Array(raw.buffer, raw.byteOffset + off, count)
+    } else if (IS_LITTLE_ENDIAN) {
+      const cp = raw.slice(off, off + byteLen)
+      out = new Uint32Array(cp.buffer, 0, count)
+    } else {
+      out = new Uint32Array(count)
+      for (let i = 0; i < count; i++) out[i] = dv.getUint32(off + i * 4, true)
+    }
+    off += byteLen
+    return out
+  }
+  const readU16 = (count: number): Uint16Array => {
+    const byteLen = count * 2
+    let out: Uint16Array
+    if (IS_LITTLE_ENDIAN && ((raw.byteOffset + off) & 1) === 0) {
+      out = new Uint16Array(raw.buffer, raw.byteOffset + off, count)
+    } else if (IS_LITTLE_ENDIAN) {
+      const cp = raw.slice(off, off + byteLen)
+      out = new Uint16Array(cp.buffer, 0, count)
+    } else {
+      out = new Uint16Array(count)
+      for (let i = 0; i < count; i++) out[i] = dv.getUint16(off + i * 2, true)
+    }
+    off += byteLen
+    return out
+  }
+
+  const parentIds = readI32(n)
+  const cellCounts = readU32(n)
+  const ffCounts = readU32(n)
+  const latCounts = readU32(n)
+  const bboxX0 = readU16(n)
+  const bboxY0 = readU16(n)
+  const bboxX1 = readU16(n)
+  const bboxY1 = readU16(n)
+  const nameBlobLen = dv.getUint32(off, true)
+  off += 4
+  if (off + nameBlobLen > raw.byteLength) {
+    throw new Error('Cell name hierarchy tree name blob is truncated.')
+  }
+  const names = n === 0 ? [] : textDecoder.decode(raw.subarray(off, off + nameBlobLen)).split('\0')
+  if (names.length !== n) {
+    throw new Error(`Cell name hierarchy tree name count mismatch (${names.length} vs ${n}).`)
+  }
+  return new CellNameHierTree({
+    nodeCount: n,
+    sep,
+    dieBboxUm,
+    parentIds,
+    cellCounts,
+    ffCounts,
+    latCounts,
+    bboxX0,
+    bboxY0,
+    bboxX1,
+    bboxY1,
+    names,
+  })
+}
+
 export class CellNamePackStore {
   readonly index: CellNamePackIndex
   readonly partArtifactIds = new Map<number, string>()
@@ -549,6 +992,17 @@ export class CellNamePackStore {
   private readonly blockInflight = new Map<number, Promise<DecodedCellNameBlock>>()
   private cacheBytes = 0
   private readonly preloaded: boolean
+  private disposed = false
+
+  /** Full-depth module hierarchy tree decoded from `HTR1` v1 (null on legacy packs without `hier_tree`). */
+  public hierTree: CellNameHierTree | null = null
+  private hierTreePromise: Promise<CellNameHierTree | null> | null = null
+
+  private readonly deepModuleCache = new Map<string, DeepModuleCellPoints>()
+  private readonly deepModuleInflight = new Set<string>()
+  private readonly deepModuleListeners = new Set<() => void>()
+  private deepModuleCacheBytes = 0
+  private _deepModuleRev = 0
 
   constructor(
     index: CellNamePackIndex,
@@ -584,10 +1038,281 @@ export class CellNamePackStore {
     return this.index.hier_separator || '/'
   }
 
+  get deepModuleRev(): number {
+    return this._deepModuleRev
+  }
+
+  get hasPendingDeepModules(): boolean {
+    return this.deepModuleInflight.size > 0
+  }
+
   dispose(): void {
+    this.disposed = true
     this.blockInflight.clear()
     this.blockCache.clear()
     this.cacheBytes = 0
+    this.deepModuleCache.clear()
+    this.deepModuleInflight.clear()
+    this.deepModuleListeners.clear()
+    this.deepModuleCacheBytes = 0
+    this.hierTree = null
+    this.hierTreePromise = null
+  }
+
+  /** Fetch & decode the single compact `HTR1` full-depth hierarchy tree block (cached in IndexedDB via slice client). */
+  async loadHierTree(signal?: AbortSignal): Promise<CellNameHierTree | null> {
+    if (this.hierTree) return this.hierTree
+    const ref = this.index.hier_tree
+    if (!ref) return null
+    if (this.hierTreePromise) return this.hierTreePromise
+    const artId = this.partArtifactIds.get(ref.part_no)
+    if (!artId) return null
+
+    const sliceStart = CELL_NAME_PACK_HEADER_SIZE + ref.offset
+    const run = (async (): Promise<CellNameHierTree | null> => {
+      let compBytes: Uint8Array | null = null
+      if (this.fetchMultiSlices) {
+        try {
+          const [[sl]] = await this.fetchMultiSlices(
+            [{ artifactId: artId, slices: [[sliceStart, ref.length]] }],
+            signal,
+          )
+          compBytes = sl
+        } catch (err) {
+          if (signal?.aborted || isAbortLikeError(err)) throw err
+        }
+      }
+      if (!compBytes && this.fetchSlice) {
+        const buf = await this.fetchSlice(artId, sliceStart, ref.length, signal)
+        if (buf.byteLength === ref.length) compBytes = new Uint8Array(buf)
+        else if (buf.byteLength >= sliceStart + ref.length) compBytes = new Uint8Array(buf, sliceStart, ref.length)
+        else compBytes = new Uint8Array(buf)
+      }
+      if (!compBytes || this.disposed || signal?.aborted) return null
+      const decoded = await decodeCellNameHierTreeBytes(compBytes, this.sep, this.index.die_bbox_um)
+      if (!this.disposed) this.hierTree = decoded
+      return decoded
+    })().finally(() => {
+      this.hierTreePromise = null
+    })
+    this.hierTreePromise = run
+    return run
+  }
+
+  /**
+   * Exact contiguous binary search for all `DAFPNAME` blocks that can contain cells under `modulePath`
+   * (`parent === modulePath` or `parent.startsWith(modulePath + sep)`, or `parent === ''` for `'(top)'`).
+   */
+  findBlockIndicesForModulePrefix(modulePath: string): number[] {
+    const blocks = this.index.blocks
+    const n = blocks.length
+    if (!n) return []
+    const sep = this.sep
+    const clean = trimSepEnds(modulePath.trim().replace(/\\/g, ''), sep, true, true)
+    if (!clean) return []
+
+    if (clean === '(top)') {
+      const hits: number[] = []
+      for (let i = 0; i < n; i++) {
+        if (blocks[i].first_parent > '') break
+        hits.push(i)
+      }
+      return hits
+    }
+
+    const childLo = `${clean}${sep}`
+    const childHi = `${childLo}\uffff`
+    // Binary search for first block with last_parent >= clean
+    let lo = 0
+    let hi = n - 1
+    let first = n
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (compareStr(blocks[mid].last_parent, clean) >= 0) {
+        first = mid
+        hi = mid - 1
+      } else {
+        lo = mid + 1
+      }
+    }
+    const hits: number[] = []
+    for (let i = first; i < n; i++) {
+      const b = blocks[i]
+      if (compareStr(b.first_parent, childHi) > 0) break
+      const overlapsExact = compareStr(b.first_parent, clean) <= 0 && compareStr(b.last_parent, clean) >= 0
+      const overlapsSub = compareStr(b.last_parent, childLo) >= 0 && compareStr(b.first_parent, childHi) <= 0
+      if (overlapsExact || overlapsSub) {
+        hits.push(i)
+      }
+    }
+    return hits
+  }
+
+  getDeepModuleCells(modulePath: string): DeepModuleCellPoints | undefined {
+    const hit = this.deepModuleCache.get(modulePath)
+    if (hit) {
+      this.deepModuleCache.delete(modulePath)
+      this.deepModuleCache.set(modulePath, hit)
+    }
+    return hit
+  }
+
+  private putDeepModuleCells(path: string, item: DeepModuleCellPoints): void {
+    const prev = this.deepModuleCache.get(path)
+    if (prev) {
+      this.deepModuleCache.delete(path)
+      this.deepModuleCacheBytes -= prev.byteSize
+    }
+    this.deepModuleCache.set(path, item)
+    this.deepModuleCacheBytes += item.byteSize
+    while (this.deepModuleCacheBytes > MAX_DEEP_MODULE_CACHE_BYTES && this.deepModuleCache.size > 1) {
+      const oldestKey = this.deepModuleCache.keys().next().value as string | undefined
+      if (oldestKey === undefined || oldestKey === path) break
+      const ev = this.deepModuleCache.get(oldestKey)
+      this.deepModuleCache.delete(oldestKey)
+      if (ev) this.deepModuleCacheBytes -= ev.byteSize
+    }
+  }
+
+  private notifyDeepModuleReady(): void {
+    if (!this.deepModuleListeners.size) return
+    const list = Array.from(this.deepModuleListeners)
+    this.deepModuleListeners.clear()
+    for (const cb of list) cb()
+  }
+
+  /**
+   * On-demand loader for individual cell coordinates `(xq, yq, kind)` belonging to ANY deep module
+   * `modulePath`. Because `DAFPNAME` blocks are sorted by `parent_path`, a deep submodule typically
+   * spans only 1–3 contiguous blocks (~30–100 KB), loading in < 50 ms without touching `DAFPCELL`.
+   */
+  ensureDeepModuleCells(modulePath: string, onReady: () => void): void {
+    if (this.disposed || this.deepModuleCache.has(modulePath)) return
+    this.deepModuleListeners.add(onReady)
+    if (this.deepModuleInflight.has(modulePath)) return
+
+    const sep = this.sep
+    const clean = trimSepEnds(modulePath.trim().replace(/\\/g, ''), sep, true, true)
+    const blockIndices = this.findBlockIndicesForModulePrefix(clean)
+    if (!blockIndices.length) {
+      const [dx0, dy0] = this.index.die_bbox_um
+      this.putDeepModuleCells(modulePath, {
+        path: modulePath,
+        count: 0,
+        xq: new Uint16Array(0),
+        yq: new Uint16Array(0),
+        kinds: new Uint8Array(0),
+        bboxUm: [dx0, dy0, dx0, dy0],
+        anchorUm: [dx0, dy0],
+        truncated: false,
+        byteSize: 64,
+      })
+      this._deepModuleRev += 1
+      this.notifyDeepModuleReady()
+      return
+    }
+
+    this.deepModuleInflight.add(modulePath)
+    const isTop = clean === '(top)'
+    const childPrefix = `${clean}${sep}`
+    const [dx0, dy0, dx1, dy1] = this.index.die_bbox_um
+
+    void (async () => {
+      try {
+        const capBlocks = blockIndices.slice(0, 128)
+        const loaded = await this.loadBlocksParallel(capBlocks, undefined, capBlocks.length > 8)
+        if (this.disposed) return
+
+        // Pass 1: count matching cells to allocate exact-sized TypedArrays in one shot
+        let totalCount = 0
+        let truncated = capBlocks.length < blockIndices.length
+        const matchedRuns: { blk: DecodedCellNameBlock; start: number; end: number }[] = []
+        for (let bi = 0; bi < capBlocks.length; bi++) {
+          const blk = loaded.get(capBlocks[bi])
+          if (!blk) continue
+          for (let pi = 0; pi < blk.parents.length; pi++) {
+            const p = blk.parents[pi]
+            const match = isTop ? p === '' : (p === clean || p.startsWith(childPrefix))
+            if (!match) continue
+            const start = blk.parentOffsets[pi]
+            const cnt = blk.parentCounts[pi]
+            if (cnt <= 0) continue
+            const take = Math.min(cnt, MAX_DEEP_MODULE_CELLS - totalCount)
+            if (take <= 0) {
+              truncated = true
+              break
+            }
+            if (take < cnt) truncated = true
+            matchedRuns.push({ blk, start, end: start + take })
+            totalCount += take
+          }
+          if (totalCount >= MAX_DEEP_MODULE_CELLS) {
+            truncated = true
+            break
+          }
+        }
+
+        const xq = new Uint16Array(totalCount)
+        const yq = new Uint16Array(totalCount)
+        const kinds = new Uint8Array(totalCount)
+        let cursor = 0
+        let minX = 65535
+        let minY = 65535
+        let maxX = 0
+        let maxY = 0
+        let sumX = 0
+        let sumY = 0
+        for (let ri = 0; ri < matchedRuns.length; ri++) {
+          const { blk, start, end } = matchedRuns[ri]
+          const len = end - start
+          xq.set(blk.xq.subarray(start, end), cursor)
+          yq.set(blk.yq.subarray(start, end), cursor)
+          kinds.set(blk.kinds.subarray(start, end), cursor)
+          for (let i = start; i < end; i++) {
+            const xv = blk.xq[i]
+            const yv = blk.yq[i]
+            if (xv < minX) minX = xv
+            if (xv > maxX) maxX = xv
+            if (yv < minY) minY = yv
+            if (yv > maxY) maxY = yv
+            sumX += xv
+            sumY += yv
+          }
+          cursor += len
+        }
+
+        const bboxUm: [number, number, number, number] = totalCount > 0
+          ? [
+              dequantizeCoord(minX, dx0, dx1),
+              dequantizeCoord(minY, dy0, dy1),
+              dequantizeCoord(maxX, dx0, dx1),
+              dequantizeCoord(maxY, dy0, dy1),
+            ]
+          : [dx0, dy0, dx0, dy0]
+        const anchorUm: [number, number] = totalCount > 0
+          ? [
+              dequantizeCoord(sumX / totalCount, dx0, dx1),
+              dequantizeCoord(sumY / totalCount, dy0, dy1),
+            ]
+          : [dx0, dy0]
+
+        this.putDeepModuleCells(modulePath, {
+          path: modulePath,
+          count: totalCount,
+          xq,
+          yq,
+          kinds,
+          bboxUm,
+          anchorUm,
+          truncated,
+          byteSize: totalCount * 5 + 128,
+        })
+        this._deepModuleRev += 1
+        this.notifyDeepModuleReady()
+      } finally {
+        this.deepModuleInflight.delete(modulePath)
+      }
+    })()
   }
 
   private touchBlock(blockIndex: number, blk: DecodedCellNameBlock, softCache = false): void {
@@ -1752,6 +2477,10 @@ export async function loadCellNamePackStore(
 ): Promise<CellNamePackStore> {
   const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
   const index = await decodeCellNameIndexFrame(indexBuf)
-  return new CellNamePackStore(index, summary, fetchSlice, undefined, fetchMultiSlices, searchRemote)
+  const store = new CellNamePackStore(index, summary, fetchSlice, undefined, fetchMultiSlices, searchRemote)
+  if (index.hier_tree) {
+    await store.loadHierTree(signal).catch(() => {})
+  }
+  return store
 }
 

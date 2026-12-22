@@ -266,7 +266,7 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
           type,
           ...(pattern ? { pattern } : {}),
           ...(parentPath ? { parentPath } : {}),
-          ...(maxDepth !== undefined ? { maxDepth: Math.max(1, Math.min(12, Math.trunc(maxDepth))) } : {}),
+          ...(maxDepth !== undefined ? { maxDepth: Math.max(1, Math.min(64, Math.trunc(maxDepth))) } : {}),
           ...(sortBy ? { sortBy } : {}),
           ...(limit !== undefined ? { limit } : {}),
           ...(pane !== undefined ? { pane } : {}),

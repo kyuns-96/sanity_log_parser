@@ -20,7 +20,7 @@ import { type RenderedRoutingHeatmap, type RoutingPackStore, type RoutingPackSum
 import { type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { type ResolvedPtTimingPath } from '../ptTiming'
-import type { ResolvedCellNameEntry } from '../cellNamePack'
+import type { CellNamePackStore, ResolvedCellNameEntry } from '../cellNamePack'
 import { type BoundContainmentSummary, type UserFloorplanBound } from '../boundCommands'
 import { type AlignEdge, type BistVisualGroup, type CanvasLayerKey, type CanvasTool, type CanvasViewState, type CapturedCanvasSnapshot, type CellLabelMode, type CellLegendItem, type DragState, type VisiblePinEntry } from './types'
 import { downloadCapturedSnapshot } from './canvasCapture'
@@ -72,6 +72,7 @@ export interface CaptureFlashRect {
 
 export interface FloorplanStageOverlaysProps {
   cellPackStore: CellPackStore | null
+  cellNamePackStore?: CellNamePackStore | null
   glHibernated: boolean
   glCanvasEpoch: number
   cellGlCanvasRef: import("react").RefObject<HTMLCanvasElement | null>
@@ -450,6 +451,7 @@ export interface FloorplanStageOverlaysProps {
 
 export function FloorplanStageOverlays({
   cellPackStore,
+  cellNamePackStore = null,
   glHibernated,
   glCanvasEpoch,
   cellGlCanvasRef,
@@ -1459,6 +1461,7 @@ export function FloorplanStageOverlays({
         {!isOffscreenCapture && tool === 'inspect' && !ctsActive && !boundDrawMode && !blockageDrawKind && !selectedBlockage && (cellPackStore || scene.module_regions.length > 0 || scene.macros.length > 0) && (
           <CellSelectionBar
             cellPackStore={cellPackStore}
+            cellNamePackStore={cellNamePackStore}
             moduleRegions={scene.module_regions}
             moduleLayers={moduleLayers}
             selectedModules={selectedModules}
