@@ -82,6 +82,30 @@ def query_netlist_flylines(
     max_visited_per_target: int = 25_000,
 ) -> dict[str, Any]:
     """Compute Data Flylines directly over a cached `NetlistGraph` (`DAFPNETL` v2)."""
+    rs_graph = getattr(graph, "_rs", None)
+    if rs_graph is not None and hasattr(rs_graph, "query_flylines_rs"):
+        scene_inst_xy: dict[str, tuple[float, float]] | None = None
+        scene_port_xy: dict[str, tuple[float, float]] | None = None
+        if scene is not None:
+            scene_inst_xy, scene_port_xy = _build_scene_coord_fallback(scene)
+        return rs_graph.query_flylines_rs(
+            list(targets),
+            mode,
+            direction,
+            int(max_depth),
+            int(max_fanout),
+            int(max_lines),
+            bool(include_clock),
+            bool(include_port),
+            list(endpoint_kinds) if endpoint_kinds is not None else None,
+            float(min_distance_um),
+            bool(bundle_by_module),
+            scene_inst_xy,
+            scene_port_xy,
+            dict(extra_coords_um) if extra_coords_um else None,
+            int(max_visited_per_target),
+        )
+
     t0 = time.perf_counter()
 
     scene_inst_xy, scene_port_xy = _build_scene_coord_fallback(scene)

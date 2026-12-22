@@ -30,7 +30,7 @@ export interface UseFloorplanFlylinesParams {
   highlightedCell: ResolvedCellNameEntry | null
 }
 
-const FLYLINE_CACHE_MAX = 48
+const FLYLINE_CACHE_MAX = 128
 
 export function useFloorplanFlylines({
   fpVersionId,
@@ -206,7 +206,7 @@ export function useFloorplanFlylines({
             if (abortRef.current === ctrl) abortRef.current = null
           }
         })
-    }, 35)
+    }, 16)
 
     return () => {
       window.clearTimeout(timer)

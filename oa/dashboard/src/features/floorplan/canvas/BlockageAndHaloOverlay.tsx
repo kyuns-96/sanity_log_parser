@@ -369,7 +369,7 @@ export function BlockageAndHaloOverlay({
         ]
 
         return (
-          <g className="fp-halo-edit-group">
+          <g className="fp-halo-edit-group" data-halo-macro-inst={m.inst_name}>
             {hasHalo && (
               clipHaloDash ? (
                 renderClippedDashedPolyline({

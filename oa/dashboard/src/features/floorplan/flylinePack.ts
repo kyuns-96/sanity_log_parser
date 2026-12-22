@@ -53,6 +53,21 @@ export interface LiveMacroTransform {
   curOrient: Orient
 }
 
+const origMacroIndexCache = new WeakMap<readonly MacroBox[], Map<string, MacroBox>>()
+
+function getOrigMacroIndex(origMacros: readonly MacroBox[]): Map<string, MacroBox> {
+  let index = origMacroIndexCache.get(origMacros)
+  if (!index) {
+    index = new Map<string, MacroBox>()
+    for (let i = 0; i < origMacros.length; i++) {
+      const m = origMacros[i]
+      index.set(m.inst_name, m)
+    }
+    origMacroIndexCache.set(origMacros, index)
+  }
+  return index
+}
+
 /**
  * Build a fast map of currently moved/rotated macros so Data Flylines follow interactive
  * macro drag and orientation changes (R0/MX/MY/R180) in real time like Fusion Compiler.
@@ -63,9 +78,9 @@ export function buildLiveMacroTransformMap(
 ): Map<string, LiveMacroTransform> {
   const map = new Map<string, LiveMacroTransform>()
   if (!origMacros?.length || !effectiveMacros.length) return map
-  const origByInst = new Map<string, MacroBox>()
-  for (const m of origMacros) origByInst.set(m.inst_name, m)
-  for (const em of effectiveMacros) {
+  const origByInst = getOrigMacroIndex(origMacros)
+  for (let i = 0; i < effectiveMacros.length; i++) {
+    const em = effectiveMacros[i]
     const om = origByInst.get(em.inst_name)
     if (!om) continue
     const [ow, oh] = orientedSize(em.width, em.height, em.orient)

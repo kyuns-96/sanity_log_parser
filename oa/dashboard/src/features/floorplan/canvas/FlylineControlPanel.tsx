@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { ArrowRight, ChevronDown, ChevronUp, CircuitBoard, Layers, Lock, Unlock, X } from 'lucide-react'
 import type {
   ConnectivityPackSummary,
@@ -44,7 +44,7 @@ const KIND_BADGE: Record<string, string> = {
 
 const MAX_FANOUT_OPTIONS = [512, 1024, 2048, 4096, 8192] as const
 
-export function FlylineControlPanel({
+export const FlylineControlPanel = memo(function FlylineControlPanel({
   summary,
   mode,
   onModeChange,
@@ -271,4 +271,4 @@ export function FlylineControlPanel({
       ) : null}
     </div>
   )
-}
+})
