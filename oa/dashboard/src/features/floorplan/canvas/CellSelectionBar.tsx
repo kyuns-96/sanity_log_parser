@@ -31,6 +31,7 @@ import {
   type SelectedCellItem,
 } from './cellPaintOverlay'
 import { formatCellArea, formatCellUm } from './helpers'
+import { useInstanceCopyMenu } from '../InstanceCopyContextMenu'
 
 export interface CellSelectionBarProps {
   cellPackStore: CellPackStore | null
@@ -192,6 +193,10 @@ export const CellSelectionBar = memo(function CellSelectionBar({
   const [pickerLimit, setPickerLimit] = useState(80)
   const barRootRef = useRef<HTMLDivElement | null>(null)
   const pickerInputRef = useRef<HTMLInputElement | null>(null)
+  const copyMenu = useInstanceCopyMenu()
+  const copyMenuOpenRef = useRef(false)
+  copyMenuOpenRef.current = copyMenu.isOpen
+  const hierSep = cellNamePackStore?.index.hier_separator || cellPackStore?.index.hier_separator || '/'
 
   const colorInputRef = useRef<HTMLInputElement | null>(null)
   const customLabelRef = useRef<HTMLLabelElement | null>(null)
@@ -244,11 +249,14 @@ export const CellSelectionBar = memo(function CellSelectionBar({
     if (!pickerOpen) return
     const t = window.setTimeout(() => pickerInputRef.current?.focus(), 0)
     const onPointerDown = (e: PointerEvent) => {
-      if (barRootRef.current?.contains(e.target as Node | null)) return
+      const target = e.target as HTMLElement | null
+      if (barRootRef.current?.contains(target)) return
+      if (target?.closest?.('[data-fp-instance-ctx-menu="true"]')) return
       setPickerOpen(false)
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (copyMenuOpenRef.current) return
         e.preventDefault()
         e.stopPropagation()
         setPickerOpen(false)
@@ -262,6 +270,14 @@ export const CellSelectionBar = memo(function CellSelectionBar({
       document.removeEventListener('keydown', onKeyDown, true)
     }
   }, [pickerOpen])
+
+  const prevPickerOpenRef = useRef(pickerOpen)
+  useEffect(() => {
+    if (prevPickerOpenRef.current && !pickerOpen) {
+      copyMenu.closeMenu()
+    }
+    prevPickerOpenRef.current = pickerOpen
+  }, [pickerOpen, copyMenu.closeMenu])
 
   useEffect(() => {
     setPickerLimit(80)
@@ -517,6 +533,14 @@ export const CellSelectionBar = memo(function CellSelectionBar({
         <div
           className={`fp-mod-picker-row${isSel ? ' is-selected' : ''}${layer ? ' is-painted' : ''}`}
           style={{ paddingLeft: `${Math.min(7, Math.max(0, depth - 1)) * 11 + 4}px` }}
+          onContextMenu={e =>
+            copyMenu.openMenu(e, {
+              fullPath: path,
+              leafName: name,
+              separator: hierSep,
+              badge: 'MOD',
+            })
+          }
         >
           {hasKids ? (
             <button
@@ -551,7 +575,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <button
             type="button"
             className="fp-mod-picker-btn"
-            title={`${path} (${cellCount.toLocaleString()} cells${cp ? ` · ${formatCompactArea(cp.subtreeAreaUm2)}` : ''}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제`}
+            title={`${path} (${cellCount.toLocaleString()} cells${cp ? ` · ${formatCompactArea(cp.subtreeAreaUm2)}` : ''}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
             onClick={e => toggleModuleInSelection(path, e.ctrlKey || e.metaKey || e.shiftKey)}
           >
             <span className="fp-mod-picker-name">{name}</span>
@@ -581,6 +605,14 @@ export const CellSelectionBar = memo(function CellSelectionBar({
         <div
           className={`fp-mod-picker-row${isSel ? ' is-selected' : ''}${layer ? ' is-painted' : ''}`}
           style={{ paddingLeft: `${Math.min(4, Math.max(0, t.node.depth - 1)) * 12 + 4}px` }}
+          onContextMenu={e =>
+            copyMenu.openMenu(e, {
+              fullPath: t.node.path,
+              leafName: t.node.name,
+              separator: hierSep,
+              badge: 'MOD',
+            })
+          }
         >
           {hasKids ? (
             <button
@@ -615,7 +647,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <button
             type="button"
             className="fp-mod-picker-btn"
-            title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${formatCompactArea(t.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제`}
+            title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${formatCompactArea(t.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
             onClick={e => toggleModuleInSelection(t.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
           >
             <span className="fp-mod-picker-name">{t.node.name}</span>
@@ -689,10 +721,22 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                 드래그로 영역 선택 · 클릭으로 셀 추가/해제
               </span>
             ) : selKind === 'module' ? (
-              <div className="fp-cell-sel-summary">
+              <div
+                className="fp-cell-sel-summary"
+                onContextMenu={
+                  selModCount === 1
+                    ? e =>
+                        copyMenu.openMenu(e, {
+                          fullPath: selectedModules[0],
+                          separator: hierSep,
+                          badge: 'MOD',
+                        })
+                    : undefined
+                }
+              >
                 <span className="fp-sel-scope-tag is-mod">MOD</span>
                 {selModCount === 1 ? (
-                  <span className="fp-cell-sel-name" title={selectedModules[0]}>
+                  <span className="fp-cell-sel-name" title={`${selectedModules[0]} — 우클릭: 경로·이름 복사`}>
                     {selectedModules[0].split('/').slice(-2).join('/')}
                   </span>
                 ) : (
@@ -707,10 +751,22 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                 )}
               </div>
             ) : selKind === 'macro' ? (
-              <div className="fp-cell-sel-summary">
+              <div
+                className="fp-cell-sel-summary"
+                onContextMenu={
+                  selMacroCount === 1
+                    ? e =>
+                        copyMenu.openMenu(e, {
+                          fullPath: selectedMacros[0],
+                          separator: hierSep,
+                          badge: 'MACRO',
+                        })
+                    : undefined
+                }
+              >
                 <span className="fp-sel-scope-tag is-macro">MACRO</span>
                 {selMacroCount === 1 ? (
-                  <span className="fp-cell-sel-name" title={selectedMacros[0]}>
+                  <span className="fp-cell-sel-name" title={`${selectedMacros[0]} — 우클릭: 경로·이름 복사`}>
                     {selectedMacros[0].split('/').pop() || selectedMacros[0]}
                   </span>
                 ) : (
@@ -720,13 +776,25 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                 )}
               </div>
             ) : selCellCount === 1 && cellStats.sole ? (
-              <div className="fp-cell-sel-summary">
+              <div
+                className="fp-cell-sel-summary"
+                onContextMenu={e => {
+                  const sole = cellStats.sole
+                  if (!sole) return
+                  copyMenu.openMenu(e, {
+                    fullPath: sole.resolvedName?.fullPath || sole.nodePath,
+                    leafName: sole.resolvedName?.leafName,
+                    separator: hierSep,
+                    badge: KIND_SHORT[sole.kind],
+                  })
+                }}
+              >
                 <span className={`fp-cell-kind-tag is-${cellStats.sole.kind}`}>
                   {KIND_SHORT[cellStats.sole.kind]}
                 </span>
                 <span
                   className="fp-cell-sel-name"
-                  title={cellStats.sole.resolvedName?.fullPath || `${cellStats.sole.nodePath} (${formatCellUm(cellStats.sole.llx)}, ${formatCellUm(cellStats.sole.lly)} µm)`}
+                  title={`${cellStats.sole.resolvedName?.fullPath || `${cellStats.sole.nodePath} (${formatCellUm(cellStats.sole.llx)}, ${formatCellUm(cellStats.sole.lly)} µm)`} — 우클릭: 경로·이름 복사`}
                 >
                   {cellStats.sole.resolvedName?.leafName || cellStats.sole.nodePath}
                 </span>
@@ -767,8 +835,16 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                         <button
                           type="button"
                           className="fp-cell-mod-crumb-btn"
-                          title={`모듈 "${ancPath}" 전체를 즉시 색칠·라벨 표시하기`}
+                          title={`모듈 "${ancPath}" 전체를 즉시 색칠·라벨 표시하기 · 우클릭: 경로·이름 복사`}
                           onClick={() => (onClickModule ? onClickModule(ancPath, false) : onSelectModules([ancPath]))}
+                          onContextMenu={e =>
+                            copyMenu.openMenu(e, {
+                              fullPath: ancPath,
+                              leafName: seg,
+                              separator: hierSep,
+                              badge: 'MOD',
+                            })
+                          }
                         >
                           {seg}
                         </button>
@@ -1057,6 +1133,14 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                       <div
                         key={item.path}
                         className={`fp-mod-picker-row${isSel ? ' is-selected' : ''}${layer ? ' is-painted' : ''}`}
+                        onContextMenu={e =>
+                          copyMenu.openMenu(e, {
+                            fullPath: item.path,
+                            leafName: item.name,
+                            separator: hierSep,
+                            badge: 'MOD',
+                          })
+                        }
                       >
                         <button
                           type="button"
@@ -1074,7 +1158,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                         <button
                           type="button"
                           className="fp-mod-picker-btn"
-                          title={`${item.path} (${item.cellCount.toLocaleString()} cells · ${formatCompactArea(item.areaUm2)})`}
+                          title={`${item.path} (${item.cellCount.toLocaleString()} cells · ${formatCompactArea(item.areaUm2)}) — 우클릭: 경로·이름 복사`}
                           onClick={e => toggleModuleInSelection(item.path, e.ctrlKey || e.metaKey || e.shiftKey)}
                         >
                           <span className="fp-mod-picker-name">{item.path}</span>
@@ -1113,6 +1197,13 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                   <div
                     key={mr.hier_path}
                     className={`fp-mod-picker-row${isSel ? ' is-selected' : ''}${layer ? ' is-painted' : ''}`}
+                    onContextMenu={e =>
+                      copyMenu.openMenu(e, {
+                        fullPath: mr.hier_path,
+                        separator: hierSep,
+                        badge: 'MOD',
+                      })
+                    }
                   >
                     <button
                       type="button"
@@ -1129,7 +1220,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                     <button
                       type="button"
                       className="fp-mod-picker-btn"
-                      title={`${mr.hier_path} (${mr.cell_count.toLocaleString()} cells)`}
+                      title={`${mr.hier_path} (${mr.cell_count.toLocaleString()} cells) — 우클릭: 경로·이름 복사`}
                       onClick={e => toggleModuleInSelection(mr.hier_path, e.ctrlKey || e.metaKey || e.shiftKey)}
                     >
                       <span className="fp-mod-picker-name">{mr.hier_path}</span>
@@ -1145,6 +1236,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           </div>
         </div>
       )}
+      {copyMenu.portalNode}
     </div>
   )
 })

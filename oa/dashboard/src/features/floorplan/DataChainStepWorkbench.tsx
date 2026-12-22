@@ -32,6 +32,7 @@ import type { EffectiveMacroBox, FloorplanScene } from './floorplanApi'
 import type { CellPackStore, CellTreeNode } from './cellPack'
 import { compileSearchPattern, scoreMatch } from './checklistReuse'
 import { MODULE_PALETTE, moduleLayerFocusKey, type ModuleLayer } from './moduleContours'
+import { useInstanceCopyMenu } from './InstanceCopyContextMenu'
 
 interface DataChainStepWorkbenchProps {
   scene: FloorplanScene | null
@@ -107,6 +108,8 @@ export function DataChainStepWorkbench({
   const [editingGroup, setEditingGroup] = useState<{ id: string; name: string } | null>(null)
   const [searchRowLimit, setSearchRowLimit] = useState(120)
   const [drawerRowLimit, setDrawerRowLimit] = useState(100)
+  const copyMenu = useInstanceCopyMenu()
+  const hierSep = cellPackStore?.index.hier_separator || '/'
 
   // Flatten ALL std-cell hierarchy depths once for strict search + relevance ranking
   const allInstances = useMemo<FlatInstanceEntry[]>(() => {
@@ -701,7 +704,18 @@ export function DataChainStepWorkbench({
                       </div>
                     )}
                     {grp.members.slice(0, drawerRowLimit).map(m => (
-                      <div key={m.path} className="fp-dc-mdrawer-row" title={m.path}>
+                      <div
+                        key={m.path}
+                        className="fp-dc-mdrawer-row"
+                        title={`${m.path} — 우클릭: 경로·이름 복사`}
+                        onContextMenu={e =>
+                          copyMenu.openMenu(e, {
+                            fullPath: m.path,
+                            separator: hierSep,
+                            badge: m.isMacro ? 'MACRO' : 'MOD',
+                          })
+                        }
+                      >
                         <span className="fp-dc-mdrawer-name">
                           {m.isMacro && <em className="fp-dc-mtag">M</em>}
                           <span>{m.path}</span>
@@ -744,7 +758,16 @@ export function DataChainStepWorkbench({
                 const isChecked = checkedItems.has(item.path)
                 return (
                   <div key={item.path} className="fp-dc-single-wrap">
-                    <div className={`fp-dc-single-row${isFocused ? ' is-focused' : ''}`}>
+                    <div
+                      className={`fp-dc-single-row${isFocused ? ' is-focused' : ''}`}
+                      onContextMenu={e =>
+                        copyMenu.openMenu(e, {
+                          fullPath: item.path,
+                          separator: hierSep,
+                          badge: item.isMacro ? 'MACRO' : 'MOD',
+                        })
+                      }
+                    >
                       {canWrite && !activeGroup && (
                         <input
                           type="checkbox"
@@ -930,6 +953,15 @@ export function DataChainStepWorkbench({
                   key={opts.path}
                   className={`fp-dc-pick-row${layer ? ' is-painted' : ''}${inActive ? ' is-in-target' : ''}`}
                   style={opts.paddingLeft ? { paddingLeft: opts.paddingLeft } : undefined}
+                  onContextMenu={e =>
+                    copyMenu.openMenu(e, {
+                      fullPath: opts.path,
+                      separator: hierSep,
+                      badge: opts.kindPill
+                        ? (opts.kindPill === 'sram' ? 'SRAM' : opts.kindPill.toUpperCase())
+                        : (opts.isMacro ? 'MACRO' : 'MOD'),
+                    })
+                  }
                 >
                   {canWrite && !activeGroup && (
                     <input
@@ -1082,6 +1114,7 @@ export function DataChainStepWorkbench({
           })()}
         </div>
       </div>
+      {copyMenu.portalNode}
     </div>
   )
 }
