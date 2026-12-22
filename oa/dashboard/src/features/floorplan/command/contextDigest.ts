@@ -255,7 +255,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         enabled: auxState?.flylineEnabled ?? false,
         mode: auxState?.flylineMode ?? 'through_combi',
         direction: auxState?.flylineDirection ?? 'both',
-        max_fanout: auxState?.flylineMaxFanout ?? 64,
+        max_fanout: auxState?.flylineMaxFanout ?? 512,
         bundle_by_module: auxState?.flylineBundleByModule ?? false,
         shown_lines: auxState?.flylineShownLines ?? 0,
         fanin_count: auxState?.flylineFaninCount ?? 0,

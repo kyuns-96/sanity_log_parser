@@ -534,7 +534,7 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
           ...(targets?.length ? { targets } : {}),
           ...(mode ? { mode } : {}),
           ...(direction ? { direction } : {}),
-          ...(maxFanout !== undefined ? { maxFanout: Math.max(1, Math.min(1024, Math.round(maxFanout))) } : {}),
+          ...(maxFanout !== undefined ? { maxFanout: Math.max(1, Math.min(8192, Math.round(maxFanout))) } : {}),
           ...(maxDepth !== undefined ? { maxDepth: Math.max(1, Math.min(32, Math.round(maxDepth))) } : {}),
           ...(bundleByModule !== undefined ? { bundleByModule } : {}),
           ...(minDistanceUm !== undefined ? { minDistanceUm: Math.max(0, minDistanceUm) } : {}),

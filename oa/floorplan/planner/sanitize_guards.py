@@ -713,7 +713,7 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
             out["direction"] = raw["direction"]
         mfo = _coerce_num(raw.get("maxFanout") if raw.get("maxFanout") is not None else raw.get("max_fanout"))
         if mfo is not None and _is_finite_num(mfo):
-            out["maxFanout"] = max(1, min(1024, int(round(mfo))))
+            out["maxFanout"] = max(1, min(8192, int(round(mfo))))
         mdp = _coerce_num(raw.get("maxDepth") if raw.get("maxDepth") is not None else raw.get("max_depth"))
         if mdp is not None and _is_finite_num(mdp):
             out["maxDepth"] = max(1, min(32, int(round(mdp))))

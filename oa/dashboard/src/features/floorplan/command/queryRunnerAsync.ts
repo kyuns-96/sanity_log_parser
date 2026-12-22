@@ -948,7 +948,7 @@ async function runFlylinesQueryAsync(
         targets: targets.slice(0, 200),
         mode: query.mode ?? 'through_combi',
         direction: query.direction ?? 'both',
-        max_fanout: query.maxFanout ?? 64,
+        max_fanout: query.maxFanout ?? 512,
         max_depth: query.maxDepth ?? 16,
         max_lines: Math.min(600, Math.max(20, (query.limit ?? 30) * 2)),
         bundle_by_module: query.bundleByModule ?? false,

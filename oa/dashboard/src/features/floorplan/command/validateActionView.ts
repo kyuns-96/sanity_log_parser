@@ -380,7 +380,7 @@ export function validateViewCategoryAction(
       if (raw.mode === 'through_combi' || raw.mode === 'direct_1hop' || raw.mode === 'multi_hop') out.mode = raw.mode
       if (raw.direction === 'both' || raw.direction === 'fanin' || raw.direction === 'fanout') out.direction = raw.direction
       const maxFanout = asFiniteNumber(raw.maxFanout ?? raw.max_fanout)
-      if (maxFanout !== undefined) out.maxFanout = Math.max(1, Math.min(1024, Math.round(maxFanout)))
+      if (maxFanout !== undefined) out.maxFanout = Math.max(1, Math.min(8192, Math.round(maxFanout)))
       const maxDepth = asFiniteNumber(raw.maxDepth ?? raw.max_depth)
       if (maxDepth !== undefined) out.maxDepth = Math.max(1, Math.min(32, Math.round(maxDepth)))
       const bundle = asBoolean(raw.bundleByModule ?? raw.bundle_by_module)
