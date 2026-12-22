@@ -44,6 +44,7 @@ import {
 import { DataChainStepWorkbench } from './DataChainStepWorkbench'
 import { CmuBoundWorkbench } from './CmuBoundWorkbench'
 import { InstanceUtilPanel } from './InstanceUtilPanel'
+import { useInstanceCopyMenu } from './InstanceCopyContextMenu'
 import type { BoundContainmentSummary, BoundSourceTool, UserFloorplanBound } from './boundCommands'
 import type {
   InstanceStdUtilResult,
@@ -546,6 +547,9 @@ export function FloorplanInspector({
   const deferredPmkQuery = useDeferredValue(pmkQuery)
   const [macroListOpen, setMacroListOpen] = useState(false)
   const [blkCardOpen, setBlkCardOpen] = useState(false)
+  const copyMenu = useInstanceCopyMenu()
+  const hierSep = cellPackStore?.index.hier_separator || cellNamePackStore?.index.hier_separator || '/'
+  const cellNameSep = cellNamePackStore?.index.hier_separator || hierSep
 
   const focusBboxOnCanvas = (bbox: [number, number, number, number], pad = 0.25) => {
     if (onFocusScanBbox) onFocusScanBbox(bbox, pad)
@@ -2101,6 +2105,14 @@ export function FloorplanInspector({
                                     key={entry.node.path}
                                     className={`fp-tree-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
                                     style={layer ? { borderLeftColor: layer.color, borderLeftWidth: 3 } : undefined}
+                                    onContextMenu={e =>
+                                      copyMenu.openMenu(e, {
+                                        fullPath: entry.node.path,
+                                        leafName: entry.node.name,
+                                        separator: hierSep,
+                                        badge: 'MOD',
+                                      })
+                                    }
                                   >
                                     {onSelectedModulesChange && (
                                       <button
@@ -2122,7 +2134,7 @@ export function FloorplanInspector({
                                       aria-pressed={isSel}
                                       className="fp-tree-btn"
                                       onClick={e => handleToggleModuleSelection(entry.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                                      title={`${entry.node.path} (${entry.subtreeCellCount.toLocaleString()} cells · ${fmtArea(entry.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제`}
+                                      title={`${entry.node.path} (${entry.subtreeCellCount.toLocaleString()} cells · ${fmtArea(entry.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
                                     >
                                       <span className="fp-mod-name">
                                         {layer && (
@@ -2199,8 +2211,15 @@ export function FloorplanInspector({
                                       key={`tm-${m.inst_name}`}
                                       type="button"
                                       className={`fp-list-row fp-macro-list-row${(selectedInst === m.inst_name || selectedSet.has(m.inst_name)) ? ' is-selected' : ''}`}
-                                      title={`${m.inst_name}\nMaster: ${m.master}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택`}
+                                      title={`${m.inst_name}\nMaster: ${m.master}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택 · 우클릭: 경로·이름 복사`}
                                       onClick={e => focusMacroOnCanvas(m, e.shiftKey || e.ctrlKey || e.metaKey)}
+                                      onContextMenu={e =>
+                                        copyMenu.openMenu(e, {
+                                          fullPath: m.inst_name,
+                                          separator: hierSep,
+                                          badge: KIND_LABELS[m.kind],
+                                        })
+                                      }
                                     >
                                       <span className="fp-macro-row-top">
                                         <span className={`fp-kind-tag kind-${m.kind}`}>{KIND_LABELS[m.kind]}</span>
@@ -2270,6 +2289,14 @@ export function FloorplanInspector({
                                   paddingLeft: `${Math.min(4, Math.max(0, t.node.depth - 1)) * 12 + 4}px`,
                                   ...(layer ? { borderLeftColor: layer.color, borderLeftWidth: 3 } : {}),
                                 }}
+                                onContextMenu={e =>
+                                  copyMenu.openMenu(e, {
+                                    fullPath: t.node.path,
+                                    leafName: t.node.name,
+                                    separator: hierSep,
+                                    badge: 'MOD',
+                                  })
+                                }
                               >
                                 {hasChildren ? (
                                   <button
@@ -2308,7 +2335,7 @@ export function FloorplanInspector({
                                   aria-pressed={isSel}
                                   className="fp-tree-btn"
                                   onClick={e => handleToggleModuleSelection(t.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                                  title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제`}
+                                  title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
                                 >
                                   <span className="fp-mod-name">
                                     {layer && (
@@ -2425,14 +2452,24 @@ export function FloorplanInspector({
                         const focused = Boolean(isSel || (layer && selectedModule === mr.hier_path))
                         const areaText = mr.area_um2 >= 1000 ? `${(mr.area_um2 / 1000).toFixed(1)}k` : `${Math.round(mr.area_um2)}`
                         return (
-                          <div key={mr.hier_path} className="fp-mod-fallback-row">
+                          <div
+                            key={mr.hier_path}
+                            className="fp-mod-fallback-row"
+                            onContextMenu={e =>
+                              copyMenu.openMenu(e, {
+                                fullPath: mr.hier_path,
+                                separator: hierSep,
+                                badge: 'MOD',
+                              })
+                            }
+                          >
                             <button
                               type="button"
                               aria-pressed={isSel}
                               className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
                               style={layer ? { borderLeftColor: layer.color, borderLeftWidth: 3 } : undefined}
                               onClick={e => handleToggleModuleSelection(mr.hier_path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                              title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 추가/해제`}
+                              title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 추가/해제 · 우클릭: 경로·이름 복사`}
                             >
                               <span className="fp-macro-row-top">
                                 {layer && (
@@ -2569,7 +2606,7 @@ export function FloorplanInspector({
                                     key={`${cell.kind}:${cell.name}`}
                                     type="button"
                                     className="fp-list-row fp-macro-list-row"
-                                    title={`${meta.label}\n${cell.name}\n(${cell.x.toFixed(1)}, ${cell.y.toFixed(1)}) µm`}
+                                    title={`${meta.label}\n${cell.name}\n(${cell.x.toFixed(1)}, ${cell.y.toFixed(1)}) µm\n우클릭: 경로·이름 복사`}
                                     onClick={() => {
                                       const pad = Math.max(8, Math.max(cell.w, cell.h) * 4)
                                       if (onFocusScanBbox || onFocusUtilBbox) {
@@ -2578,6 +2615,13 @@ export function FloorplanInspector({
                                         onFocusCtsPoint?.(cell.x + cell.w * 0.5, cell.y + cell.h * 0.5)
                                       }
                                     }}
+                                    onContextMenu={e =>
+                                      copyMenu.openMenu(e, {
+                                        fullPath: cell.name,
+                                        separator: hierSep,
+                                        badge: meta.shortLabel,
+                                      })
+                                    }
                                   >
                                     <span className="fp-pmk-match-row">
                                       <span className="fp-pmk-swatch" style={{ background: meta.color }} aria-hidden="true" />
@@ -2612,7 +2656,17 @@ export function FloorplanInspector({
               </div>
 
               {highlightedCell && (
-                <div className="fp-selected-cell-card">
+                <div
+                  className="fp-selected-cell-card"
+                  onContextMenu={e =>
+                    copyMenu.openMenu(e, {
+                      fullPath: highlightedCell.fullPath,
+                      leafName: highlightedCell.leafName,
+                      separator: cellNameSep,
+                      badge: highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : '일반',
+                    })
+                  }
+                >
                   <div className="fp-selected-cell-head">
                     <span className={`fp-cell-kind-tag is-${highlightedCell.kind}`}>
                       {highlightedCell.kind === 'ff' ? 'FF' : highlightedCell.kind === 'lat' ? 'LAT' : '일반'}
@@ -2753,7 +2807,14 @@ export function FloorplanInspector({
                                 onToggleModuleLayer(mod.path)
                               }
                             }}
-                            title={`${mod.path}\n${mod.cellCount.toLocaleString()} cells · bbox [${mod.bbox.map(v => Math.round(v)).join(', ')}] µm`}
+                            onContextMenu={e =>
+                              copyMenu.openMenu(e, {
+                                fullPath: mod.path,
+                                separator: cellNameSep,
+                                badge: 'MOD',
+                              })
+                            }
+                            title={`${mod.path}\n${mod.cellCount.toLocaleString()} cells · bbox [${mod.bbox.map(v => Math.round(v)).join(', ')}] µm\n우클릭: 경로·이름 복사`}
                           >
                             <span className="fp-macro-row-top">
                               <span className="fp-cell-kind-tag is-std">MOD</span>
@@ -2788,13 +2849,22 @@ export function FloorplanInspector({
                       <div className="fp-compact-list">
                         {cellSearchResult.items.map(cell => {
                           const active = highlightedCell?.fullPath === cell.fullPath
+                          const kindBadge = cell.kind === 'ff' ? 'FF' : cell.kind === 'lat' ? 'LAT' : '일반'
                           return (
                             <button
                               key={cell.fullPath}
                               type="button"
                               className={`fp-list-row fp-macro-list-row${active ? ' is-selected' : ''}`}
                               onClick={() => onFocusCell?.(cell)}
-                              title={`${cell.fullPath}\n${cell.kind.toUpperCase()} · (${cell.x}, ${cell.y}) µm`}
+                              onContextMenu={e =>
+                                copyMenu.openMenu(e, {
+                                  fullPath: cell.fullPath,
+                                  leafName: cell.leafName,
+                                  separator: cellNameSep,
+                                  badge: kindBadge,
+                                })
+                              }
+                              title={`${cell.fullPath}\n${cell.kind.toUpperCase()} · (${cell.x}, ${cell.y}) µm\n우클릭: 경로·이름 복사`}
                             >
                               <span className="fp-macro-row-top">
                                 <span className={`fp-cell-kind-tag is-${cell.kind}`}>
@@ -2902,8 +2972,15 @@ export function FloorplanInspector({
                       type="button"
                       className={`fp-list-row fp-macro-list-row${(selectedInst === m.inst_name || selectedSet.has(m.inst_name)) ? ' is-selected' : ''}`}
                       style={macLayer ? { borderLeftColor: macLayer.color, borderLeftWidth: 3 } : undefined}
-                      title={`${m.inst_name}\nMaster: ${m.master}\n좌표: (${m.llx}, ${m.lly}) µm · ${m.orient}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택`}
+                      title={`${m.inst_name}\nMaster: ${m.master}\n좌표: (${m.llx}, ${m.lly}) µm · ${m.orient}\n클릭: 선택·확대 · Shift/Ctrl+클릭: 다중 선택 · 우클릭: 경로·이름 복사`}
                       onClick={e => focusMacroOnCanvas(m, e.shiftKey || e.ctrlKey || e.metaKey)}
+                      onContextMenu={e =>
+                        copyMenu.openMenu(e, {
+                          fullPath: m.inst_name,
+                          separator: hierSep,
+                          badge: KIND_LABELS[m.kind],
+                        })
+                      }
                     >
                       <span className="fp-macro-row-top">
                         {macLayer && (
@@ -4880,6 +4957,7 @@ export function FloorplanInspector({
           )}
         </div>
       )}
+      {copyMenu.portalNode}
     </aside>
   )
 }

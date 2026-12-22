@@ -551,6 +551,102 @@
   color: var(--text-muted);
 }
 
+/* Instance Full-Hierarchy / Leaf-Name Copy Context Menu & Toast */
+.fp-inst-copy-menu {
+  z-index: 200;
+  min-width: 260px;
+  max-width: 360px;
+}
+.fp-inst-copy-head-path {
+  font-family: var(--font-mono);
+}
+.fp-ctx-copy-item {
+  height: auto;
+  min-height: 40px;
+  padding: 6px 8px;
+  align-items: flex-start;
+}
+.fp-ctx-copy-item svg {
+  margin-top: 2px;
+}
+.fp-ctx-copy-item-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fp-ctx-copy-item-title {
+  font-size: var(--text-caption);
+  font-weight: 600;
+  line-height: 1.25;
+}
+.fp-ctx-copy-item-preview {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--text-muted);
+}
+.fp-ctx-copy-item:hover:not(:disabled) .fp-ctx-copy-item-preview {
+  color: color-mix(in srgb, var(--accent) 82%, var(--ink));
+}
+.fp-inst-copy-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 210;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 7px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 10px 28px rgb(15 23 42 / 22%), 0 2px 6px rgb(15 23 42 / 10%);
+  font-size: var(--text-caption);
+  cursor: pointer;
+}
+:root[data-theme='dark'] .fp-inst-copy-toast {
+  background: #131c2b;
+  border-color: color-mix(in srgb, var(--accent) 55%, #2b3a52);
+  box-shadow: 0 14px 36px rgb(0 0 0 / 56%);
+}
+.fp-inst-copy-toast svg {
+  flex: none;
+  color: var(--accent);
+}
+.fp-inst-copy-toast.is-error {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+}
+.fp-inst-copy-toast.is-error svg {
+  color: var(--danger);
+}
+.fp-inst-copy-toast-label {
+  flex: none;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.fp-inst-copy-toast-val {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-recessed);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
 /* ── Std-cell Kind Filter (FF / LAT / 일반) & On-demand Cell Name Search ── */
 .fp-cell-kind-bar {
   display: flex;
