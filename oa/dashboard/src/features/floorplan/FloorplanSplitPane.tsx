@@ -193,6 +193,7 @@ export interface SplitPaneInspectorBinding {
   onToggleModuleLayer: (path: string) => void
   onClearModuleLayers: () => void
   selectedSet: Set<string>
+  onSelectedSetChange: (next: Set<string>) => void
   activeDensityMap: DensityMapMode
   onToggleDensityMap: (mode: DensityMapMode) => void
   targetLvtPct: number | null
@@ -1363,6 +1364,7 @@ export function SecondarySplitPane({
         setSelectedModule('')
       },
       selectedSet,
+      onSelectedSetChange: setSelectedSet,
       activeDensityMap,
       onToggleDensityMap: handleToggleDensityMap,
       targetLvtPct: paneTargetLvtPct,
