@@ -29,10 +29,14 @@ interface SegGrid {
   items: Uint32Array
   /** Long spanning segments whose grid footprint exceeds MAX_CELLS_PER_SEG (prevents O(N*grid) blowup). */
   longSegs: Uint32Array
+  longMinX: number
+  longMinY: number
+  longMaxX: number
+  longMaxY: number
 }
 
 const MAX_GRID_CELLS = 16384
-const MAX_CELLS_PER_SEG = 16
+const MAX_CELLS_PER_SEG = 32
 const segGridCache = new WeakMap<Float32Array, SegGrid>()
 
 function buildSegGrid(segFloats: Float32Array, segCount: number): SegGrid {
@@ -66,6 +70,10 @@ function buildSegGrid(segFloats: Float32Array, segCount: number): SegGrid {
       offsets: new Uint32Array(2),
       items: new Uint32Array(0),
       longSegs: new Uint32Array(0),
+      longMinX: Infinity,
+      longMinY: Infinity,
+      longMaxX: -Infinity,
+      longMaxY: -Infinity,
     }
   }
   const w = Math.max(1e-3, maxX - minX)
@@ -105,6 +113,10 @@ function buildSegGrid(segFloats: Float32Array, segCount: number): SegGrid {
   const cursor = counts.slice(0, cols * rows)
   const longSegs = new Uint32Array(longCount)
   let longWrite = 0
+  let longMinX = Infinity
+  let longMinY = Infinity
+  let longMaxX = -Infinity
+  let longMaxY = -Infinity
   for (let i = 0; i < segCount; i++) {
     const o = i * 6
     const hw = segFloats[o + 4] * 0.5
@@ -112,12 +124,20 @@ function buildSegGrid(segFloats: Float32Array, segCount: number): SegGrid {
     const y0 = segFloats[o + 1]
     const x1 = segFloats[o + 2]
     const y1 = segFloats[o + 3]
-    const cx0 = Math.max(0, Math.min(maxCol, Math.floor(((x0 < x1 ? x0 : x1) - hw - minX) * invCell)))
-    const cx1 = Math.max(0, Math.min(maxCol, Math.floor(((x0 > x1 ? x0 : x1) + hw - minX) * invCell)))
-    const cy0 = Math.max(0, Math.min(maxRow, Math.floor(((y0 < y1 ? y0 : y1) - hw - minY) * invCell)))
-    const cy1 = Math.max(0, Math.min(maxRow, Math.floor(((y0 > y1 ? y0 : y1) + hw - minY) * invCell)))
+    const lx0 = (x0 < x1 ? x0 : x1) - hw
+    const lx1 = (x0 > x1 ? x0 : x1) + hw
+    const ly0 = (y0 < y1 ? y0 : y1) - hw
+    const ly1 = (y0 > y1 ? y0 : y1) + hw
+    const cx0 = Math.max(0, Math.min(maxCol, Math.floor((lx0 - minX) * invCell)))
+    const cx1 = Math.max(0, Math.min(maxCol, Math.floor((lx1 - minX) * invCell)))
+    const cy0 = Math.max(0, Math.min(maxRow, Math.floor((ly0 - minY) * invCell)))
+    const cy1 = Math.max(0, Math.min(maxRow, Math.floor((ly1 - minY) * invCell)))
     if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > MAX_CELLS_PER_SEG) {
       longSegs[longWrite++] = i
+      if (lx0 < longMinX) longMinX = lx0
+      if (lx1 > longMaxX) longMaxX = lx1
+      if (ly0 < longMinY) longMinY = ly0
+      if (ly1 > longMaxY) longMaxY = ly1
       continue
     }
     for (let cy = cy0; cy <= cy1; cy++) {
@@ -125,7 +145,7 @@ function buildSegGrid(segFloats: Float32Array, segCount: number): SegGrid {
       for (let cx = cx0; cx <= cx1; cx++) items[cursor[rowOff + cx]++] = i
     }
   }
-  return { x0: minX, y0: minY, cell, cols, rows, offsets: counts, items, longSegs }
+  return { x0: minX, y0: minY, cell, cols, rows, offsets: counts, items, longSegs, longMinX, longMinY, longMaxX, longMaxY }
 }
 
 /**
@@ -205,8 +225,16 @@ export function pickNetRouteSegment(
     }
   }
   const longSegs = grid.longSegs
-  for (let k = 0; k < longSegs.length; k++) {
-    testSeg(longSegs[k])
+  if (
+    longSegs.length > 0
+    && xUm + tolUm >= grid.longMinX
+    && xUm - tolUm <= grid.longMaxX
+    && yUm + tolUm >= grid.longMinY
+    && yUm - tolUm <= grid.longMaxY
+  ) {
+    for (let k = 0; k < longSegs.length; k++) {
+      testSeg(longSegs[k])
+    }
   }
   if (best < 0) return null
   const o = best * 6

@@ -973,7 +973,10 @@ body.fp-tab-dragging * {
 .fp-svg-stage.is-gpu-camera-active .fp-cts-longest-overlay,
 .fp-svg-stage.is-gpu-camera-active .fp-group-flow-overlay,
 .fp-svg-stage.is-gpu-camera-active .fp-cell-pill-layer,
-.fp-svg-stage.is-gpu-camera-active .fp-flyline-canvas {
+.fp-svg-stage.is-gpu-camera-active .fp-flyline-canvas,
+.fp-svg-stage.is-gpu-camera-active .fp-pmk-canvas,
+.fp-svg-stage.is-gpu-camera-active .fp-routing-canvas,
+.fp-svg-stage.is-gpu-camera-active .fp-schematic-trace-canvas {
   will-change: transform;
   transform-origin: 0 0;
 }

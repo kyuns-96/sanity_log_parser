@@ -324,7 +324,31 @@ export function useFloorplanPointerDrag({
     clientY: number
     altKey: boolean
   } | null>(null)
+  const netRouteHoverRafRef = useRef<number | null>(null)
+  const pendingNetRouteHoverUmRef = useRef<[number, number] | null>(null)
+  const hoverCallbacksRef = useRef({
+    probeNetRouteHover,
+    clearHoveredCell,
+    placePopover,
+    setHoveredDrive,
+    cellHoverZoomReady,
+  })
+  hoverCallbacksRef.current = {
+    probeNetRouteHover,
+    clearHoveredCell,
+    placePopover,
+    setHoveredDrive,
+    cellHoverZoomReady,
+  }
+  const cancelNetRouteHoverRaf = () => {
+    pendingNetRouteHoverUmRef.current = null
+    if (netRouteHoverRafRef.current !== null) {
+      window.cancelAnimationFrame(netRouteHoverRafRef.current)
+      netRouteHoverRafRef.current = null
+    }
+  }
   useEffect(() => () => {
+    cancelNetRouteHoverRaf()
     if (panRafRef.current !== null) {
       window.cancelAnimationFrame(panRafRef.current)
       panRafRef.current = null
@@ -726,6 +750,7 @@ export function useFloorplanPointerDrag({
     }
     if (hoveredPinId !== null) setHoveredPinId(null)
     if (hoveredName) setHoveredName('')
+    cancelNetRouteHoverRaf()
     clearHoveredCell()
     clearHoveredNetRoute()
     if (e.button === 0 || e.button === 1 || e.button === 2) {
@@ -1226,10 +1251,12 @@ export function useFloorplanPointerDrag({
     const drag = dragRef.current
     if (!drag) {
       if (tool === 'util' || tool === 'capture') {
+        cancelNetRouteHoverRaf()
         clearHoveredNetRoute()
         return
       }
       if (tool === 'ruler') {
+        cancelNetRouteHoverRaf()
         clearHoveredNetRoute()
         const snapLimit = 10 * k
         if (rulerSubMode === 'chop') {
@@ -1251,6 +1278,7 @@ export function useFloorplanPointerDrag({
         return
       }
       if (ctsActive && ctsPackStore && ctsView?.showSinks && tool === 'inspect' && hoveredPinId === null) {
+        cancelNetRouteHoverRaf()
         clearHoveredCell()
         clearHoveredNetRoute()
         const hit = ctsPackStore.findNearestSink(ux, uy, Math.max(8, 12 * k), ctsView, ctsSubtreeNodeIds)
@@ -1266,6 +1294,7 @@ export function useFloorplanPointerDrag({
       if (ctsLongestSinksActive && ctsPackStore && tool === 'inspect' && hoveredPinId === null) {
         const hit = ctsPackStore.findNearestSinkForClockMap(ux, uy, Math.max(6, 10 * k), ctsLongestPathSinkClockMap)
         if (hit !== null) {
+          cancelNetRouteHoverRaf()
           clearHoveredCell()
           clearHoveredNetRoute()
           if (hit !== ctsHoveredSinkIdx) onCtsHoverSink?.(hit)
@@ -1283,6 +1312,7 @@ export function useFloorplanPointerDrag({
       }
       const targetEl = e.target as Element | null
       if (targetEl?.closest('.fp-macro-node, .fp-io-pin, .fp-pt-paths-layer, .fp-drive-hs-pin')) {
+        cancelNetRouteHoverRaf()
         clearHoveredCell()
         clearHoveredNetRoute()
         if (hoveredDriveBinRef.current !== -1) {
@@ -1292,31 +1322,15 @@ export function useFloorplanPointerDrag({
         return
       }
       pointerRef.current = { x: e.clientX, y: e.clientY }
-      if (
+      const canProbeNetRoute =
         tool === 'inspect'
         && !ctsActive
         && !boundDrawMode
         && !blockageDrawKind
         && arrowPanRef.current.keys.size === 0
         && performance.now() >= cameraMovingUntilRef.current
-        && probeNetRouteHover(ux, uy)
-      ) {
-        clearHoveredCell()
-        if (hoveredDriveBinRef.current !== -1) {
-          hoveredDriveBinRef.current = -1
-          setHoveredDrive(null)
-        }
-        placePopover()
-        return
-      }
-      if (
-        tool !== 'inspect'
-        || ctsActive
-        || boundDrawMode
-        || blockageDrawKind
-        || arrowPanRef.current.keys.size > 0
-        || performance.now() < cameraMovingUntilRef.current
-      ) {
+      if (!canProbeNetRoute) {
+        cancelNetRouteHoverRaf()
         clearHoveredNetRoute()
       }
       // Update floating Drive Strength cursor popover (O(1) bin lookup, re-renders only on bin change)
@@ -1348,12 +1362,53 @@ export function useFloorplanPointerDrag({
         hoveredDriveBinRef.current = -1
         setHoveredDrive(null)
       }
-      if (
-        !cellHoverZoomReady
-        || arrowPanRef.current.keys.size > 0
-        || performance.now() < cameraMovingUntilRef.current
-      ) {
+      const canProbeCell =
+        cellHoverZoomReady
+        && arrowPanRef.current.keys.size === 0
+        && performance.now() >= cameraMovingUntilRef.current
+      if (!canProbeCell) {
         clearHoveredCell()
+      }
+      if (!canProbeNetRoute && !canProbeCell) {
+        return
+      }
+      placePopover()
+      // Coalesce both wire hit-testing and cell hit-testing into a single rAF per frame
+      // (avoids synchronous 100k-wire spatial probes on every raw mousemove during high-Hz pointer motion).
+      if (canProbeNetRoute) {
+        pendingNetRouteHoverUmRef.current = [ux, uy]
+        if (netRouteHoverRafRef.current === null) {
+          netRouteHoverRafRef.current = window.requestAnimationFrame(() => {
+            netRouteHoverRafRef.current = null
+            const pt = pendingNetRouteHoverUmRef.current
+            pendingNetRouteHoverUmRef.current = null
+            if (!pt || !pointerInsideRef.current || dragRef.current || flowDragRef.current || arrowPanRef.current.keys.size > 0) return
+            if (performance.now() < cameraMovingUntilRef.current) return
+            const cb = hoverCallbacksRef.current
+            if (cb.probeNetRouteHover(pt[0], pt[1])) {
+              cb.clearHoveredCell()
+              if (hoveredDriveBinRef.current !== -1) {
+                hoveredDriveBinRef.current = -1
+                cb.setHoveredDrive(null)
+              }
+              cb.placePopover()
+              return
+            }
+            if (!cb.cellHoverZoomReady) return
+            const curHover = hoveredCellRef.current
+            if (
+              curHover
+              && pt[0] >= curHover.hit.llx
+              && pt[0] <= curHover.hit.llx + curHover.hit.width
+              && pt[1] >= curHover.hit.lly
+              && pt[1] <= curHover.hit.lly + curHover.hit.height
+            ) {
+              cb.placePopover()
+              return
+            }
+            probeHoveredCellAtRef.current(pt[0], pt[1])
+          })
+        }
         return
       }
       const curHover = hoveredCellRef.current

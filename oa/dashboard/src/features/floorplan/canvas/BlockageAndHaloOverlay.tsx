@@ -25,7 +25,14 @@ import {
   makeRectPoints,
 } from './blockageModel'
 import type { CanvasTool, DragState, LayerKey } from './types'
-import { formatUm } from './helpers'
+import {
+  DASH_CLIP_THRESHOLD_PX,
+  formatUm,
+  makeSvgClipRect,
+  polylinePerimeter,
+  renderClippedDashedPolyline,
+  svgRectCorners,
+} from './helpers'
 
 export interface BlockageTransformDraft {
   blockageId: string
@@ -118,6 +125,7 @@ export function BlockageAndHaloOverlay({
   vbY,
   vbW,
   vbH,
+  k,
   px,
   screen,
   isDarkTheme,
@@ -138,6 +146,7 @@ export function BlockageAndHaloOverlay({
 
   const allowSelect = !isOffscreenCapture && (tool === 'inspect' || tool === 'sandbox') && !boundDrawMode && !blockageDrawKind && !cellSelectMode
   const allowEdit = allowSelect && canWrite
+  const clipRect = makeSvgClipRect(vbX, vbY, vbW, vbH, Math.max(k * 16, 2))
 
   return (
     <svg
@@ -161,7 +170,10 @@ export function BlockageAndHaloOverlay({
           : blk.kind === 'partial_blockage'
             ? `${px(6)} ${px(2.5)} ${px(1.8)} ${px(2.5)}`
             : undefined
-        const ptsStr = pts.map(([x, y]) => `${x},${-y}`).join(' ')
+        const dashPeriod = blk.kind === 'soft_blockage' ? px(8) : blk.kind === 'partial_blockage' ? px(12.8) : 0
+        const svgPts = pts.map(([x, y]) => [x, -y] as [number, number])
+        const ptsStr = svgPts.map(([x, y]) => `${x},${y}`).join(' ')
+        const clipBlkDash = Boolean(dash && polylinePerimeter(svgPts, true) / k > DASH_CLIP_THRESHOLD_PX)
 
         const handles: { h: BoundResizeHandle; x: number; y: number }[] = (allowEdit && isRect)
           ? [
@@ -212,13 +224,24 @@ export function BlockageAndHaloOverlay({
             <polygon
               points={ptsStr}
               fill={pal.fill}
-              stroke={pal.stroke}
-              strokeWidth={px(2.2)}
-              strokeDasharray={dash}
+              stroke={clipBlkDash ? 'none' : pal.stroke}
+              strokeWidth={clipBlkDash ? undefined : px(2.2)}
+              strokeDasharray={clipBlkDash ? undefined : dash}
               strokeLinejoin="miter"
               style={allowSelect ? { pointerEvents: 'auto', cursor: allowEdit ? 'move' : 'pointer' } : { pointerEvents: 'none' }}
               onMouseDown={onBodyMouseDown}
             />
+            {clipBlkDash && renderClippedDashedPolyline({
+              keyPrefix: `sel-blk-${blk.id}`,
+              svgPts,
+              closed: true,
+              clipRect,
+              stroke: pal.stroke,
+              strokeWidth: px(2.2),
+              dashArray: dash!,
+              dashPeriod,
+              strokeLinejoin: 'miter',
+            })}
 
             {/* Compact dimension readout while selected */}
             <g transform={screen((bx0 + bx1) * 0.5, -by0)} pointerEvents="none">
@@ -272,18 +295,31 @@ export function BlockageAndHaloOverlay({
         const by = Math.min(y0, y1)
         const ty = Math.max(y0, y1)
         const pal = blockagePalette(blockageDrawKind, isDarkTheme)
+        const draftW = Math.max(0.1, rx - lx)
+        const draftH = Math.max(0.1, ty - by)
+        const clipDraftDash = (2 * (draftW + draftH)) / k > DASH_CLIP_THRESHOLD_PX
         return (
           <g pointerEvents="none">
             <rect
               x={lx}
               y={-ty}
-              width={Math.max(0.1, rx - lx)}
-              height={Math.max(0.1, ty - by)}
+              width={draftW}
+              height={draftH}
               fill={pal.fill}
-              stroke={pal.stroke}
-              strokeWidth={px(2)}
-              strokeDasharray={`${px(5)} ${px(3)}`}
+              stroke={clipDraftDash ? 'none' : pal.stroke}
+              strokeWidth={clipDraftDash ? undefined : px(2)}
+              strokeDasharray={clipDraftDash ? undefined : `${px(5)} ${px(3)}`}
             />
+            {clipDraftDash && renderClippedDashedPolyline({
+              keyPrefix: 'blk-draw-draft',
+              svgPts: svgRectCorners(lx, -ty, lx + draftW, -ty + draftH),
+              closed: true,
+              clipRect,
+              stroke: pal.stroke,
+              strokeWidth: px(2),
+              dashArray: `${px(5)} ${px(3)}`,
+              dashPeriod: px(8),
+            })}
             <g transform={screen((lx + rx) * 0.5, -ty)}>
               <rect x={-56} y={-22} width={112} height={17} rx={4} fill={pal.stroke} />
               <text x={0} y={-10.5} textAnchor="middle" fontSize={10} fontWeight={700} fill="#ffffff" fontFamily="var(--font-mono)">
@@ -314,9 +350,16 @@ export function BlockageAndHaloOverlay({
         const hy1 = my1 + ht
         const haloColor = isDarkTheme ? '#38bdf8' : '#0284c7'
         const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
-        const polyStr = isPoly && worldPoly && hasHalo
-          ? offsetPolygonHalo(worldPoly, activeHalo).map(([x, y]) => `${x},${-y}`).join(' ')
-          : ''
+        const haloSvgPts = isPoly && worldPoly && hasHalo
+          ? offsetPolygonHalo(worldPoly, activeHalo).map(([x, y]) => [x, -y] as [number, number])
+          : null
+        const polyStr = haloSvgPts ? haloSvgPts.map(([x, y]) => `${x},${y}`).join(' ') : ''
+        const haloW = Math.max(0.1, hx1 - hx0)
+        const haloH = Math.max(0.1, hy1 - hy0)
+        const haloPerim = hasHalo
+          ? (haloSvgPts ? polylinePerimeter(haloSvgPts, true) : 2 * (haloW + haloH))
+          : 0
+        const clipHaloDash = hasHalo && haloPerim / k > DASH_CLIP_THRESHOLD_PX
 
         const edges: { edge: 'left' | 'bottom' | 'right' | 'top'; x: number; y: number; val: number; cursor: string; label: string }[] = [
           { edge: 'left', x: hx0, y: (hy0 + hy1) * 0.5, val: hl, cursor: 'ew-resize', label: 'L' },
@@ -328,7 +371,18 @@ export function BlockageAndHaloOverlay({
         return (
           <g className="fp-halo-edit-group">
             {hasHalo && (
-              isPoly && polyStr ? (
+              clipHaloDash ? (
+                renderClippedDashedPolyline({
+                  keyPrefix: `sel-halo-${m.inst_name}`,
+                  svgPts: isPoly && haloSvgPts ? haloSvgPts : svgRectCorners(hx0, -hy1, hx0 + haloW, -hy1 + haloH),
+                  closed: true,
+                  clipRect,
+                  stroke: haloColor,
+                  strokeWidth: px(1.8),
+                  dashArray: `${px(4)} ${px(2.5)}`,
+                  dashPeriod: px(6.5),
+                })
+              ) : isPoly && polyStr ? (
                 <polygon
                   points={polyStr}
                   fill="none"
@@ -341,8 +395,8 @@ export function BlockageAndHaloOverlay({
                 <rect
                   x={hx0}
                   y={-hy1}
-                  width={Math.max(0.1, hx1 - hx0)}
-                  height={Math.max(0.1, hy1 - hy0)}
+                  width={haloW}
+                  height={haloH}
                   fill="none"
                   stroke={haloColor}
                   strokeWidth={px(1.8)}

@@ -1031,6 +1031,21 @@ const BATCH_STRIDE_WORDS = 5
 const MAX_GPU_BATCHES = 24
 const MAX_GPU_BATCH_BYTES = 256 * 1024 * 1024 // 256 MiB retained GPU VBO pool (up to 12.8M cells resident)
 
+interface WebGLMultiDrawInstancedBaseVertexBaseInstance {
+  multiDrawArraysInstancedBaseInstanceWEBGL(
+    mode: GLenum,
+    firstsList: Int32Array,
+    firstsOffset: GLuint,
+    countsList: Int32Array,
+    countsOffset: GLuint,
+    instanceCountsList: Int32Array,
+    instanceCountsOffset: GLuint,
+    baseInstancesList: Uint32Array,
+    baseInstancesOffset: GLuint,
+    drawcount: GLsizei,
+  ): void
+}
+
 interface GpuCellBatch {
   vao: WebGLVertexArrayObject
   buf: WebGLBuffer
@@ -1049,6 +1064,24 @@ interface GpuCellBatch {
   chunkDecodeRev: number
   missingChunks: ChunkBlockMeta[]
   hasMissing: boolean
+  /** O(1) spatial tile index coalescing per-(node, cx, cy) chunks into the gx×gy grid. */
+  useTileGrid: boolean
+  tileGridW: number
+  tileGridH: number
+  tileOriginX: number
+  tileOriginY: number
+  tileStepX: number
+  tileStepY: number
+  tileNegSpillX: number
+  tilePosSpillX: number
+  tileNegSpillY: number
+  tilePosSpillY: number
+  tileStarts: Int32Array
+  tileCounts: Int32Array
+  tileBounds: Float32Array
+  nonEmptyTiles: number
+  singleTileIdx: number
+  /** Fallback per-chunk span list when tile grid is unavailable. */
   chunkSpanBounds: Float32Array
   chunkSpanStarts: Int32Array
   chunkSpanCounts: Int32Array
@@ -1201,6 +1234,11 @@ export class CellPlacementRenderer {
   private progHeatmapShade: WebGLProgram | null = null
   private emptyVao: WebGLVertexArrayObject | null = null
   private chunkSliceVao: WebGLVertexArrayObject | null = null
+  private multiDrawInstancedExt: WebGLMultiDrawInstancedBaseVertexBaseInstance | null = null
+  private mdFirsts = new Int32Array(256)
+  private mdCounts = new Int32Array(256).fill(4)
+  private mdInstCounts = new Int32Array(256)
+  private mdBaseInsts = new Uint32Array(256)
   private drawRunStarts: number[] = []
   private drawRunCounts: number[] = []
 
@@ -1282,6 +1320,9 @@ export class CellPlacementRenderer {
   }
 
   private initGl(gl: WebGL2RenderingContext): void {
+    this.multiDrawInstancedExt = gl.getExtension(
+      'WEBGL_multi_draw_instanced_base_vertex_base_instance',
+    ) as WebGLMultiDrawInstancedBaseVertexBaseInstance | null
     this.progCellAccum = linkProgram(gl, CELL_ACCUM_VS, CELL_ACCUM_FS)
     this.progCellDirect = linkProgram(gl, CELL_DIRECT_VS, CELL_DIRECT_FS)
     this.progBlur = linkProgram(gl, COMPOSITE_VS, BLUR_FS)
@@ -1771,10 +1812,24 @@ export class CellPlacementRenderer {
     }
 
     // Sort decoded chunks in row-major grid order (cy, cx) so spatially adjacent chunks sit in
-    // contiguous VBO byte ranges; drawBatchVisible then culls 95-99% of off-screen chunks on zoom!
+    // contiguous VBO byte ranges; coalescing per-(node, cx, cy) chunks into the gx×gy tile grid
+    // lets drawBatchVisible cull in O(1) tile bounds (typically 1-4 tiles at deep zoom) instead of
+    // scanning tens of thousands of per-node chunk AABBs.
     const gx = Math.max(1, index.chunk_grid[0])
+    const gy = Math.max(1, index.chunk_grid[1])
     if (decoded.length > 1) {
       decoded.sort((a, b) => (a.cy * gx + a.cx) - (b.cy * gx + b.cx))
+    }
+
+    let useTileGrid = gx > 0 && gy > 0 && gx * gy <= 65_536 && spanX > 0 && spanY > 0
+    if (useTileGrid) {
+      for (let ci = 0; ci < decoded.length; ci++) {
+        const ch = decoded[ci]
+        if (ch.cx < 0 || ch.cx >= gx || ch.cy < 0 || ch.cy >= gy) {
+          useTileGrid = false
+          break
+        }
+      }
     }
 
     // Anchor at die origin for full-die VBOs (nanometer-accurate in Float32 across 20mm+ dies) or viewport origin
@@ -1788,9 +1843,24 @@ export class CellPlacementRenderer {
     const hasCellKinds = store.hasCellKinds
     const allKinds = !hasCellKinds || (kindMask & 7) === 7
 
-    const spanBounds = new Float32Array(decoded.length * 4)
-    const spanStarts = new Int32Array(decoded.length)
-    const spanCounts = new Int32Array(decoded.length)
+    const tileCount = useTileGrid ? gx * gy : 0
+    const tileOriginX = dx0 * invDbu
+    const tileOriginY = dy0 * invDbu
+    const tileStepX = spanX * invDbu
+    const tileStepY = spanY * invDbu
+    const tileStarts = useTileGrid ? new Int32Array(tileCount) : new Int32Array(0)
+    const tileCounts = useTileGrid ? new Int32Array(tileCount) : new Int32Array(0)
+    const tileBounds = useTileGrid ? new Float32Array(tileCount * 4) : new Float32Array(0)
+    let nonEmptyTiles = 0
+    let singleTileIdx = -1
+    let tileNegSpillX = 0
+    let tilePosSpillX = 0
+    let tileNegSpillY = 0
+    let tilePosSpillY = 0
+
+    const spanBounds = useTileGrid ? new Float32Array(0) : new Float32Array(decoded.length * 4)
+    const spanStarts = useTileGrid ? new Int32Array(0) : new Int32Array(decoded.length)
+    const spanCounts = useTileGrid ? new Int32Array(0) : new Int32Array(decoded.length)
     let spanLen = 0
     let outCount = 0
     let wOff = 0
@@ -1839,14 +1909,44 @@ export class CellPlacementRenderer {
         outCount += 1
       }
       if (outCount > chunkStart) {
-        const bo = spanLen * 4
-        spanBounds[bo] = bMinX
-        spanBounds[bo + 1] = bMinY
-        spanBounds[bo + 2] = bMaxX
-        spanBounds[bo + 3] = bMaxY
-        spanStarts[spanLen] = chunkStart
-        spanCounts[spanLen] = outCount - chunkStart
-        spanLen += 1
+        const added = outCount - chunkStart
+        if (useTileGrid) {
+          const ti = ch.cy * gx + ch.cx
+          const tbo = ti * 4
+          if (tileCounts[ti] === 0) {
+            tileStarts[ti] = chunkStart
+            tileCounts[ti] = added
+            tileBounds[tbo] = bMinX
+            tileBounds[tbo + 1] = bMinY
+            tileBounds[tbo + 2] = bMaxX
+            tileBounds[tbo + 3] = bMaxY
+            nonEmptyTiles += 1
+            singleTileIdx = ti
+          } else {
+            tileCounts[ti] += added
+            if (bMinX < tileBounds[tbo]) tileBounds[tbo] = bMinX
+            if (bMinY < tileBounds[tbo + 1]) tileBounds[tbo + 1] = bMinY
+            if (bMaxX > tileBounds[tbo + 2]) tileBounds[tbo + 2] = bMaxX
+            if (bMaxY > tileBounds[tbo + 3]) tileBounds[tbo + 3] = bMaxY
+          }
+          const nomX0 = tileOriginX + ch.cx * tileStepX
+          const nomX1 = nomX0 + tileStepX
+          const nomY0 = tileOriginY + ch.cy * tileStepY
+          const nomY1 = nomY0 + tileStepY
+          if (nomX0 - bMinX > tileNegSpillX) tileNegSpillX = nomX0 - bMinX
+          if (bMaxX - nomX1 > tilePosSpillX) tilePosSpillX = bMaxX - nomX1
+          if (nomY0 - bMinY > tileNegSpillY) tileNegSpillY = nomY0 - bMinY
+          if (bMaxY - nomY1 > tilePosSpillY) tilePosSpillY = bMaxY - nomY1
+        } else {
+          const bo = spanLen * 4
+          spanBounds[bo] = bMinX
+          spanBounds[bo + 1] = bMinY
+          spanBounds[bo + 2] = bMaxX
+          spanBounds[bo + 3] = bMaxY
+          spanStarts[spanLen] = chunkStart
+          spanCounts[spanLen] = added
+          spanLen += 1
+        }
       }
     }
 
@@ -1896,6 +1996,22 @@ export class CellPlacementRenderer {
       chunkDecodeRev: decodeRev,
       missingChunks: missing,
       hasMissing: missing.length > 0,
+      useTileGrid,
+      tileGridW: gx,
+      tileGridH: gy,
+      tileOriginX,
+      tileOriginY,
+      tileStepX,
+      tileStepY,
+      tileNegSpillX,
+      tilePosSpillX,
+      tileNegSpillY,
+      tilePosSpillY,
+      tileStarts,
+      tileCounts,
+      tileBounds,
+      nonEmptyTiles,
+      singleTileIdx,
       chunkSpanBounds: spanBounds,
       chunkSpanStarts: spanStarts,
       chunkSpanCounts: spanCounts,
@@ -1927,13 +2043,21 @@ export class CellPlacementRenderer {
     }
   }
 
+  private ensureMultiDrawCapacity(runLen: number): void {
+    if (runLen <= this.mdFirsts.length) return
+    let cap = this.mdFirsts.length
+    while (cap < runLen) cap <<= 1
+    this.mdFirsts = new Int32Array(cap)
+    this.mdCounts = new Int32Array(cap).fill(4)
+    this.mdInstCounts = new Int32Array(cap)
+    this.mdBaseInsts = new Uint32Array(cap)
+  }
+
   /**
-   * Draw only the VBO instance ranges belonging to chunks overlapping `[vx0..vx1, vy0..vy1]`.
-   * Adjacent visible chunks in row-major order are merged into contiguous runs so deep zoom draws
-   * 1-2% of a 1M+ cell VBO in a handful of draw calls with ZERO CPU VBO rebuilds and ZERO uploads!
-   * When `interactiveBudget > 0` (active wheel-zoom/pan frame) and `totalVis > interactiveBudget`,
-   * uses hardware-strided instancing (`stride <= 240 B`) to cap GPU vertices during motion and
-   * signals `strided: true` so the caller schedules a 100%-exact settle pass once motion stops.
+   * Draw only the VBO instance ranges belonging to tiles/chunks overlapping `[vx0..vx1, vy0..vy1]`.
+   * Coalesced grid tiles let deep zoom index only 1-4 tiles in O(1) and merge adjacent row tiles
+   * into 1-2 contiguous runs drawn via single-call `WEBGL_multi_draw_instanced_base_vertex_base_instance`
+   * (or `chunkSliceVao` fallback) with ZERO CPU VBO rebuilds and ZERO uploads!
    */
   private drawBatchVisible(
     gl: WebGL2RenderingContext,
@@ -1945,18 +2069,28 @@ export class CellPlacementRenderer {
     interactiveBudget = 0,
   ): { drew: boolean; strided: boolean } {
     if (batch.count <= 0) return { drew: false, strided: false }
-    const spanLen = batch.chunkSpanLen
     const padUm = Math.max(4, this.avgCellHeightUm * 4)
     const qx0 = vx0 - padUm
     const qy0 = vy0 - padUm
     const qx1 = vx1 + padUm
     const qy1 = vy1 + padUm
-    const bounds = batch.chunkSpanBounds
+    const regionCount = batch.useTileGrid ? batch.nonEmptyTiles : batch.chunkSpanLen
 
-    if (spanLen <= 1 || batch.count <= 32_000 || !this.chunkSliceVao) {
-      if (spanLen === 1) {
-        if (bounds[2] < qx0 || bounds[0] > qx1 || bounds[3] < qy0 || bounds[1] > qy1) {
-          return { drew: false, strided: false }
+    if (regionCount <= 1 || batch.count <= 32_000 || (!this.multiDrawInstancedExt && !this.chunkSliceVao)) {
+      if (regionCount === 1) {
+        if (batch.useTileGrid) {
+          const bo = batch.singleTileIdx * 4
+          if (bo >= 0) {
+            const tb = batch.tileBounds
+            if (tb[bo + 2] < qx0 || tb[bo] > qx1 || tb[bo + 3] < qy0 || tb[bo + 1] > qy1) {
+              return { drew: false, strided: false }
+            }
+          }
+        } else {
+          const bounds = batch.chunkSpanBounds
+          if (bounds[2] < qx0 || bounds[0] > qx1 || bounds[3] < qy0 || bounds[1] > qy1) {
+            return { drew: false, strided: false }
+          }
         }
       }
       if (interactiveBudget > 0 && batch.count > interactiveBudget && this.chunkSliceVao) {
@@ -1978,26 +2112,66 @@ export class CellPlacementRenderer {
       return { drew: true, strided: false }
     }
 
-    const starts = batch.chunkSpanStarts
-    const counts = batch.chunkSpanCounts
     const runStarts = this.drawRunStarts
     const runCounts = this.drawRunCounts
     let runLen = 0
     let totalVis = 0
-    for (let s = 0; s < spanLen; s++) {
-      const bo = s * 4
-      if (bounds[bo + 2] < qx0 || bounds[bo] > qx1 || bounds[bo + 3] < qy0 || bounds[bo + 1] > qy1) {
-        continue
+
+    if (batch.useTileGrid) {
+      const gx = batch.tileGridW
+      const gy = batch.tileGridH
+      const invStepX = 1 / batch.tileStepX
+      const invStepY = 1 / batch.tileStepY
+      const cxMin = Math.max(0, Math.ceil((qx0 - batch.tilePosSpillX - batch.tileOriginX) * invStepX - 1e-6) - 1)
+      const cxMax = Math.min(gx - 1, Math.floor((qx1 + batch.tileNegSpillX - batch.tileOriginX) * invStepX + 1e-6))
+      const cyMin = Math.max(0, Math.ceil((qy0 - batch.tilePosSpillY - batch.tileOriginY) * invStepY - 1e-6) - 1)
+      const cyMax = Math.min(gy - 1, Math.floor((qy1 + batch.tileNegSpillY - batch.tileOriginY) * invStepY + 1e-6))
+      if (cxMin > cxMax || cyMin > cyMax) return { drew: false, strided: false }
+
+      const starts = batch.tileStarts
+      const counts = batch.tileCounts
+      const bounds = batch.tileBounds
+      for (let cy = cyMin; cy <= cyMax; cy++) {
+        const rowBase = cy * gx
+        for (let cx = cxMin; cx <= cxMax; cx++) {
+          const ti = rowBase + cx
+          const ct = counts[ti]
+          if (ct === 0) continue
+          const bo = ti * 4
+          if (bounds[bo + 2] < qx0 || bounds[bo] > qx1 || bounds[bo + 3] < qy0 || bounds[bo + 1] > qy1) {
+            continue
+          }
+          const st = starts[ti]
+          totalVis += ct
+          if (runLen > 0 && runStarts[runLen - 1] + runCounts[runLen - 1] === st) {
+            runCounts[runLen - 1] += ct
+          } else {
+            runStarts[runLen] = st
+            runCounts[runLen] = ct
+            runLen += 1
+          }
+        }
       }
-      const st = starts[s]
-      const ct = counts[s]
-      totalVis += ct
-      if (runLen > 0 && runStarts[runLen - 1] + runCounts[runLen - 1] === st) {
-        runCounts[runLen - 1] += ct
-      } else {
-        runStarts[runLen] = st
-        runCounts[runLen] = ct
-        runLen += 1
+    } else {
+      const spanLen = batch.chunkSpanLen
+      const bounds = batch.chunkSpanBounds
+      const starts = batch.chunkSpanStarts
+      const counts = batch.chunkSpanCounts
+      for (let s = 0; s < spanLen; s++) {
+        const bo = s * 4
+        if (bounds[bo + 2] < qx0 || bounds[bo] > qx1 || bounds[bo + 3] < qy0 || bounds[bo + 1] > qy1) {
+          continue
+        }
+        const st = starts[s]
+        const ct = counts[s]
+        totalVis += ct
+        if (runLen > 0 && runStarts[runLen - 1] + runCounts[runLen - 1] === st) {
+          runCounts[runLen - 1] += ct
+        } else {
+          runStarts[runLen] = st
+          runCounts[runLen] = ct
+          runLen += 1
+        }
       }
     }
     if (runLen === 0 || totalVis === 0) return { drew: false, strided: false }
@@ -2007,6 +2181,38 @@ export class CellPlacementRenderer {
       : 1
 
     if (strideStep === 1 && runLen === 1 && runStarts[0] === 0 && runCounts[0] === batch.count) {
+      gl.bindVertexArray(batch.vao)
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count)
+      gl.bindVertexArray(null)
+      return { drew: true, strided: false }
+    }
+
+    if (strideStep === 1 && this.multiDrawInstancedExt) {
+      this.ensureMultiDrawCapacity(runLen)
+      const instCounts = this.mdInstCounts
+      const baseInsts = this.mdBaseInsts
+      for (let r = 0; r < runLen; r++) {
+        instCounts[r] = runCounts[r]
+        baseInsts[r] = runStarts[r]
+      }
+      gl.bindVertexArray(batch.vao)
+      this.multiDrawInstancedExt.multiDrawArraysInstancedBaseInstanceWEBGL(
+        gl.TRIANGLE_STRIP,
+        this.mdFirsts,
+        0,
+        this.mdCounts,
+        0,
+        instCounts,
+        0,
+        baseInsts,
+        0,
+        runLen,
+      )
+      gl.bindVertexArray(null)
+      return { drew: true, strided: false }
+    }
+
+    if (!this.chunkSliceVao) {
       gl.bindVertexArray(batch.vao)
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, batch.count)
       gl.bindVertexArray(null)

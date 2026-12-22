@@ -3314,7 +3314,7 @@ export function FloorplanCanvas({
   const liveCamCommitTimerRef = useRef<number | null>(null)
   const gpuWorldElsRef = useRef<HTMLElement[] | null>(null)
   const wheelStageRectRef = useRef<DOMRect | null>(null)
-  const GPU_COMPOSITE_WORLD_SELECTOR = '.fp-svg, .fp-ubound-overlay-svg, .fp-util-overlay-svg, .fp-blockage-overlay, .fp-cts-longest-overlay, .fp-group-flow-overlay, .fp-cell-pill-layer, .fp-flyline-canvas, .fp-pmk-canvas, .fp-routing-canvas'
+  const GPU_COMPOSITE_WORLD_SELECTOR = '.fp-svg, .fp-ubound-overlay-svg, .fp-util-overlay-svg, .fp-blockage-overlay, .fp-cts-longest-overlay, .fp-group-flow-overlay, .fp-cell-pill-layer, .fp-flyline-canvas, .fp-pmk-canvas, .fp-routing-canvas, .fp-schematic-trace-canvas'
 
   function clearGpuCameraTransform() {
     wheelStageRectRef.current = null
@@ -3416,8 +3416,11 @@ export function FloorplanCanvas({
 
     onCameraChangeRef.current?.({ zoom: next.zoom, panX: next.panX, panY: next.panY, dieW: cm.dw, dieH: cm.dh })
 
-    // Periodic React checkpoint only when zoom drifts >2.25x or pan exceeds 45% of stage so SVG lines/macros stay sharp
-    if (scale >= 2.25 || scale <= 0.44 || Math.abs(tx) > cm.w * 0.45 || Math.abs(ty) > cm.h * 0.45) {
+    // Periodic React checkpoint only when zoom drifts far or actual exposed blank margin exceeds 45% of stage
+    // (For zoom-in scale > 1, off-center cursor zoom produces large |tx|/|ty| while still covering 100% of the stage.)
+    const maxBlankX = Math.max(Math.max(0, tx), Math.max(0, cm.w - (tx + scale * cm.w)))
+    const maxBlankY = Math.max(Math.max(0, ty), Math.max(0, cm.h - (ty + scale * cm.h)))
+    if (scale >= 2.4 || scale <= 0.42 || maxBlankX > cm.w * 0.45 || maxBlankY > cm.h * 0.45) {
       if (liveCamCommitTimerRef.current !== null) {
         window.clearTimeout(liveCamCommitTimerRef.current)
         liveCamCommitTimerRef.current = null
@@ -3455,8 +3458,9 @@ export function FloorplanCanvas({
       if (liveCamCommitTimerRef.current !== null) window.clearTimeout(liveCamCommitTimerRef.current)
       liveCamCommitTimerRef.current = window.setTimeout(() => {
         liveCamCommitTimerRef.current = null
+        if (pendingWheelZoomRef.current) return
         commitLiveCameraNow()
-      }, 125)
+      }, 160)
     }
   }
 

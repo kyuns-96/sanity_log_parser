@@ -1,5 +1,11 @@
 import type { Dispatch, MouseEvent, SetStateAction } from 'react'
 import { formatPtTime, type ResolvedPtTimingPath } from '../ptTiming'
+import {
+  DASH_CLIP_THRESHOLD_PX,
+  renderClippedDashedPolyline,
+  svgRectCorners,
+  type SvgClipRect,
+} from './helpers'
 import type { CanvasTool } from './types'
 
 export interface PtTimingOverlayProps {
@@ -12,6 +18,7 @@ export interface PtTimingOverlayProps {
   k: number
   px: (n: number) => number
   screen: (x: number, y: number) => string
+  clipRect?: SvgClipRect
   onPtPathHover: (e: MouseEvent<SVGElement>, pathId: string) => void
   setHoveredPtOnCanvas: Dispatch<SetStateAction<boolean>>
   setHoveredPtPathId: Dispatch<SetStateAction<string>>
@@ -30,6 +37,7 @@ export function PtTimingOverlay({
   k,
   px,
   screen,
+  clipRect,
   onPtPathHover,
   setHoveredPtOnCanvas,
   setHoveredPtPathId,
@@ -154,32 +162,72 @@ export function PtTimingOverlay({
                   return (
                     <g key={rp.path.id} opacity={pathOpacity} className={`fp-pt-path${isFocused ? ' is-focused' : ''}`}>
                       {/* Focused Start / End physical footprint highlight */}
-                      {isFocused && rp.start.bbox && (
-                        <rect
-                          x={rp.start.bbox[0]}
-                          y={-rp.start.bbox[3]}
-                          width={Math.max(1, rp.start.bbox[2] - rp.start.bbox[0])}
-                          height={Math.max(1, rp.start.bbox[3] - rp.start.bbox[1])}
-                          className="fp-pt-bbox is-start"
-                          stroke={rp.color}
-                          strokeWidth={px(1.75)}
-                          strokeDasharray={`${px(5)} ${px(3)}`}
-                          pointerEvents="none"
-                        />
-                      )}
-                      {isFocused && rp.end.bbox && (
-                        <rect
-                          x={rp.end.bbox[0]}
-                          y={-rp.end.bbox[3]}
-                          width={Math.max(1, rp.end.bbox[2] - rp.end.bbox[0])}
-                          height={Math.max(1, rp.end.bbox[3] - rp.end.bbox[1])}
-                          className="fp-pt-bbox is-end"
-                          stroke={rp.color}
-                          strokeWidth={px(1.75)}
-                          strokeDasharray={`${px(5)} ${px(3)}`}
-                          pointerEvents="none"
-                        />
-                      )}
+                      {isFocused && rp.start.bbox && (() => {
+                        const bx = rp.start.bbox[0]
+                        const by = -rp.start.bbox[3]
+                        const bw = Math.max(1, rp.start.bbox[2] - rp.start.bbox[0])
+                        const bh = Math.max(1, rp.start.bbox[3] - rp.start.bbox[1])
+                        const clipDash = Boolean(clipRect && k > 0 && (2 * (bw + bh)) / k > DASH_CLIP_THRESHOLD_PX)
+                        return (
+                          <>
+                            <rect
+                              x={bx}
+                              y={by}
+                              width={bw}
+                              height={bh}
+                              className="fp-pt-bbox is-start"
+                              stroke={clipDash ? 'none' : rp.color}
+                              strokeWidth={clipDash ? undefined : px(1.75)}
+                              strokeDasharray={clipDash ? undefined : `${px(5)} ${px(3)}`}
+                              pointerEvents="none"
+                            />
+                            {clipDash && clipRect && renderClippedDashedPolyline({
+                              keyPrefix: `pt-sb-${rp.path.id}`,
+                              svgPts: svgRectCorners(bx, by, bx + bw, by + bh),
+                              closed: true,
+                              clipRect,
+                              className: 'fp-pt-bbox is-start',
+                              stroke: rp.color,
+                              strokeWidth: px(1.75),
+                              dashArray: `${px(5)} ${px(3)}`,
+                              dashPeriod: px(8),
+                            })}
+                          </>
+                        )
+                      })()}
+                      {isFocused && rp.end.bbox && (() => {
+                        const bx = rp.end.bbox[0]
+                        const by = -rp.end.bbox[3]
+                        const bw = Math.max(1, rp.end.bbox[2] - rp.end.bbox[0])
+                        const bh = Math.max(1, rp.end.bbox[3] - rp.end.bbox[1])
+                        const clipDash = Boolean(clipRect && k > 0 && (2 * (bw + bh)) / k > DASH_CLIP_THRESHOLD_PX)
+                        return (
+                          <>
+                            <rect
+                              x={bx}
+                              y={by}
+                              width={bw}
+                              height={bh}
+                              className="fp-pt-bbox is-end"
+                              stroke={clipDash ? 'none' : rp.color}
+                              strokeWidth={clipDash ? undefined : px(1.75)}
+                              strokeDasharray={clipDash ? undefined : `${px(5)} ${px(3)}`}
+                              pointerEvents="none"
+                            />
+                            {clipDash && clipRect && renderClippedDashedPolyline({
+                              keyPrefix: `pt-eb-${rp.path.id}`,
+                              svgPts: svgRectCorners(bx, by, bx + bw, by + bh),
+                              closed: true,
+                              clipRect,
+                              className: 'fp-pt-bbox is-end',
+                              stroke: rp.color,
+                              strokeWidth: px(1.75),
+                              dashArray: `${px(5)} ${px(3)}`,
+                              dashPeriod: px(8),
+                            })}
+                          </>
+                        )
+                      })()}
 
                       {rp.sameLocation ? (
                         <g
