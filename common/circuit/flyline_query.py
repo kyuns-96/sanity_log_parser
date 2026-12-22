@@ -421,7 +421,7 @@ def query_netlist_flylines(
         )
 
     all_lines.sort(key=_line_sort_key)
-    eff_max_lines = max(1, min(int(max_lines), 3000))
+    eff_max_lines = max(1, min(int(max_lines), 20000))
     truncated = len(all_lines) > eff_max_lines
 
     if truncated:

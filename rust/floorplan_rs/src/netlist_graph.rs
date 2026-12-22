@@ -2146,7 +2146,7 @@ impl RsNetlistGraph {
                 max_depth.clamp(1, 32) as u32
             };
             let eff_max_fanout: usize = max_fanout.max(1) as usize;
-            let eff_max_lines: usize = max_lines.clamp(1, 3000) as usize;
+            let eff_max_lines: usize = max_lines.clamp(1, 20000) as usize;
 
             // Allowed endpoint kinds bitmask
             let allowed_mask: u8 = match &endpoint_kinds {

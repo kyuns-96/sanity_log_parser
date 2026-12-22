@@ -2520,7 +2520,7 @@ class QueryConnectivityFlylinesInput(BaseModel):
     direction: Literal["both", "fanin", "fanout"] = "both"
     max_depth: int = Field(default=16, ge=1, le=32)
     max_fanout: int = Field(default=512, ge=1, le=8192)
-    max_lines: int = Field(default=600, ge=10, le=3000)
+    max_lines: int = Field(default=600, ge=10, le=20000)
     include_clock: bool = False
     include_port: bool = True
     endpoint_kinds: list[Literal["macro", "ff", "lat", "std", "port"]] | None = None

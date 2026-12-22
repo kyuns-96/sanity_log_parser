@@ -81,7 +81,12 @@ function appendMarkerPath(
   y: number,
   kindCode: number,
   radius: number,
+  fastRect = false,
 ) {
+  if (fastRect) {
+    ctx.rect(x - radius, y - radius, radius * 2, radius * 2)
+    return
+  }
   if (kindCode === KIND_MACRO) {
     ctx.rect(x - radius, y - radius, radius * 2, radius * 2)
   } else if (kindCode === KIND_SEQ) {
@@ -392,11 +397,12 @@ export const FlylineOverlay = memo(function FlylineOverlay({
     const visKinds = visKindsRef.current
 
     const baseAlpha = isDarkTheme
-      ? (lineCount > 1000 ? 0.36 : lineCount > 400 ? 0.45 : lineCount > 150 ? 0.62 : 0.82)
-      : (lineCount > 1000 ? 0.42 : lineCount > 400 ? 0.52 : lineCount > 150 ? 0.68 : 0.86)
-    const baseWidth = lineCount > 1000 ? 0.8 : lineCount > 400 ? 0.9 : lineCount > 150 ? 1.15 : 1.5
+      ? (lineCount > 4000 ? 0.24 : lineCount > 1000 ? 0.36 : lineCount > 400 ? 0.45 : lineCount > 150 ? 0.62 : 0.82)
+      : (lineCount > 4000 ? 0.28 : lineCount > 1000 ? 0.42 : lineCount > 400 ? 0.52 : lineCount > 150 ? 0.68 : 0.86)
+    const baseWidth = lineCount > 4000 ? 0.7 : lineCount > 1000 ? 0.8 : lineCount > 400 ? 0.9 : lineCount > 150 ? 1.15 : 1.5
     const drawArrows = lineCount <= 260
-    const dotR = lineCount > 300 ? 2.1 : 2.9
+    const fastMarkers = lineCount > 4000
+    const dotR = lineCount > 4000 ? 1.6 : lineCount > 300 ? 2.1 : 2.9
 
     const drawPass = (wantDirCode: 0 | 1) => {
       const strokeRgb = wantDirCode === 0
@@ -469,9 +475,9 @@ export const FlylineOverlay = memo(function FlylineOverlay({
           appendArrowHeadPath(ctx, x0, y0, x1, y1, 5.2)
         }
         if (wantDirCode === 0) {
-          appendMarkerPath(ctx, x0, y0, visKinds[i], dotR)
+          appendMarkerPath(ctx, x0, y0, visKinds[i], dotR, fastMarkers)
         } else {
-          appendMarkerPath(ctx, x1, y1, visKinds[i], dotR)
+          appendMarkerPath(ctx, x1, y1, visKinds[i], dotR, fastMarkers)
         }
       }
       ctx.fill()
