@@ -10,7 +10,7 @@ import { AtlasProvider } from './atlasContext'
 import AtlasShell from './AtlasShell'
 import AtlasHome from './AtlasHome'
 import { prefetchDashboardPage, routeLoaders } from './routePrefetch'
-import { prefetchWorkspaceEntry } from '@/features/workspace/workbenchCache'
+import { clearAllWorkbenchCaches, prefetchWorkspaceEntry } from '@/features/workspace/workbenchCache'
 
 const Workspace = lazy(routeLoaders.workbench)
 const AreaPower = lazy(routeLoaders['area-power'])
@@ -123,7 +123,7 @@ export default function DashboardNavigation() {
         try { session = await auth.refreshSession(controller.signal) }
         catch (cause) {
           if (!(cause instanceof DashboardRequestError) || cause.status !== 401 && cause.status !== 403) throw cause
-          next = destination('/'); discard = true; verified.current = null; verifiedWorkspace.current = null
+          next = destination('/'); discard = true; verified.current = null; verifiedWorkspace.current = null; clearAllWorkbenchCaches()
         }
         if (session) {
           if (session.auth_method !== auth.config?.mode) throw new Error('현재 로그인 방식을 다시 확인해 주세요.')
@@ -132,7 +132,7 @@ export default function DashboardNavigation() {
           const signature = JSON.stringify([session.user_id, session.auth_method, session.is_admin === true, session.can_read_business === true, ready])
           discard = (!!sourceUser && sourceUser !== session.user_id) || (verified.current !== null && verified.current !== signature)
           verified.current = signature
-          if (discard) verifiedWorkspace.current = null
+          if (discard) { verifiedWorkspace.current = null; clearAllWorkbenchCaches() }
           const businessPages = ['versions', 'review', 'workbench', 'area-power', 'timing', 'floorplan']
           if ((!ready && !local) || next.page === 'admin' && (!ready || session.is_admin !== true)
             || businessPages.includes(next.page) && !local && (!ready || session.can_read_business !== true)) {
@@ -161,7 +161,7 @@ export default function DashboardNavigation() {
       }
       controller.signal.throwIfAborted()
       positions.current.set(current.current.page, { x: window.scrollX, y: window.scrollY })
-      if (discard) positions.current.clear()
+      if (discard) { verifiedWorkspace.current = null; clearAllWorkbenchCaches(); positions.current.clear() }
       if (historyMode === 'push') history.pushState(null, '', next.href)
       else if (next.href !== location.pathname + location.search) history.replaceState(null, '', next.href)
       if (next.page === 'workbench') workbenchSearch.current = new URL(next.href, location.origin).search
