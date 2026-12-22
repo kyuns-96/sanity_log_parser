@@ -984,6 +984,20 @@ body.fp-tab-dragging * {
 .fp-svg-stage.is-canvas-dragging .fp-stage-subbar,
 .fp-svg-stage.is-canvas-dragging .fp-cell-select-bar,
 .fp-svg-stage.is-canvas-dragging .fp-cts-lp-bar { pointer-events: none; }
+.fp-svg-stage.is-macro-dragging { cursor: grabbing; user-select: none; }
+.fp-svg-stage.is-macro-dragging .fp-halo-edit-group,
+.fp-svg-stage.is-macro-dragging .fp-halo-edit-group * {
+  visibility: hidden;
+  pointer-events: none !important;
+}
+.fp-svg-stage.is-macro-dragging .fp-flyline-panel,
+.fp-svg-stage.is-macro-dragging .fp-netroute-hud,
+.fp-svg-stage.is-macro-dragging .fp-density-hud,
+.fp-svg-stage.is-macro-dragging .fp-floating-legend,
+.fp-svg-stage.is-macro-dragging .fp-zoom-controls,
+.fp-svg-stage.is-macro-dragging .fp-ai-cmd-bar {
+  pointer-events: none;
+}
 .fp-svg-stage.is-flow-dragging { cursor: grabbing; user-select: none; }
 .fp-svg-stage.is-flow-dragging .fp-svg,
 .fp-svg-stage.is-flow-dragging .fp-cell-pill,
