@@ -75,9 +75,25 @@
   4. `docs/floorplan/FLOORPLAN_AI_COMMANDS.md` 카탈로그 갱신 및 JSON 카탈로그/TS/Python 패리티 검증 통과.
 - 보안 경계는 예외 없이 유지한다: DB 영구 저장·삭제는 반드시 Tier 2(사용자 확인 + `canWrite`)로 제한하고, Confluence PAT 등록·실제 페이지 발행은 자동화하지 않으며(`confluence.open` 대화상자 열기만 허용), 원본 DEF/LEF·비밀값을 AI 컨텍스트에 노출하지 않는다. 이 지침은 사내 AI의 공통 코드 수정 권한을 넓히지 않는다.
 
+## Rust 네이티브 커널 우선 작성 규칙 (Compute/Codec Rust-First)
+
+- **2026-12-22 사용자 결정:** 대용량 연산·파싱·바이너리 코덱·그래프/공간 탐색 경로를 신규 작성하거나 기존 핫패스를 대폭 개편할 때는 순수 Python 루프 대신 **`rust/floorplan_rs/`(`_floorplan_rs` PyO3 + Rayon 네이티브 확장)에 Rust 커널로 우선 구현**한다.
+- **Rust 우선 구현 대상:**
+  1. **대용량 EDA·리포트·로그 파서/스캐너:** DEF/LEF/Liberty/Verilog/SDC/SCANCHAINS, STA `report_timing`/QoR, EDA CTS·Congestion dump, 대형 Area/Power CSV, Sanity 대량 로그 스캔·정규화.
+  2. **바이너리 팩 코덱·압축·델타·해시:** `DAFP*`·`DATIM*`·`DAAP*`·`DASAN*`·`DAFPDLT1` 인코더/디코더, CDC 청킹, `static-libz`/LZMA 압축, 일괄 해시·레코드 ID 파생.
+  3. **그래프·공간·래스터·검색/디프 커널:** 회로 Cone 슬라이싱/상수 전파/Flyline BFS, CTS 클록 트리 BFS·집계, Scan MST/OCC 클러스터링, 공간 히트테스트·래스터화·소프트웨어 PNG 렌더링, 대용량 셀/넷 검색 및 ECO Overlay/Diff.
+- **현행 Python / TypeScript 유지 대상 (전면 재작성 비대상):**
+  - OA FastAPI 라우터·인증/권한·DB 트랜잭션·LLM 오케스트레이션·AI Python AST 샌드박스(`oa/floorplan/ai_python_sandbox.py`), 사내 Python SDK/어댑터(`oa/integration/`, `vwp/integration/`, `vwp_bridge/integration/`), 프론트엔드 React/TypeScript UI(`oa/dashboard/`)는 현행 생태계를 유지한다. Python 층은 계약 검증·오케스트레이션·권한/DB 경계 및 폴백 래퍼 역할에 집중한다.
+  - 브라우저 측 고부하 바이너리 디코딩·공간/라우팅 계산이 실측 병목일 때는 React UI를 유지한 채 순수 Rust 코어 분리 후 선택적 WASM 도입을 별도 검토한다.
+- **빌드·호환성·패리티·권한 경계:**
+  - `rust/floorplan_rs/` 변경 시 [rust/floorplan_rs/README.md](rust/floorplan_rs/README.md) 절차에 따라 **`manylinux_2_28` (`GLIBC <= 2.28`) · `abi3-py39` · static `zlib`** 조건으로 `common/floorplan/_floorplan_rs.abi3.so`를 재빌드하고 `objdump -T`로 `GLIBC` 상한을 검증한다.
+  - Python 폴백과 공존하는 커널은 바이너리/출력 계약과 **bit-exact 또는 동등 의미 패리티**를 유지하며, 보안 경계(원본 DEF/LEF·비밀값 비반출 및 `tests.test_submission_files` 통과)를 지킨다.
+  - 이 지침은 외부 설계 AI의 공통 커널 작성 규칙이며, **사내 내부 AI에게 `rust/`·`common/`·`.abi3.so` 수정이나 사내 Rust 빌드 권한을 부여하지 않는다.**
+
 ## 주요 코드 구조 및 토큰 절약 탐색 규칙
 
 - **역할별 핵심 경로 (새 대화 빠른 진입용):**
+  - `rust/`: `rust/floorplan_rs/src/`(`lib.rs` PyO3 모듈 진입점, `def_components.rs`·`lef_parse.rs`·`nets_parse.rs`·`netlist_*.rs`·`cell_pack_rs.rs`·`cts_*.rs`·`mbist_scan.rs`·`pack_encoders.rs`·`cas_delta.rs`·`timing_rs.rs`·`area_power_rs.rs`·`sanity_rs.rs` → `common/floorplan/_floorplan_rs.abi3.so`)
   - `common/`: `common/design_steps.py`(PnR·ECO 단계 정규화·정렬), `common/floorplan/`(`lef_parser.py`, `def_lef_parser.py`, `cts_extractor.py`, `cts_pack.py`, `pin_pack.py`, `net_route_pack.py` 등 파서·바이너리 팩)
   - `vwp/` · `vwp_bridge/`: `vwp/floorplan/cli.py`(로컬 DEF/LEF 추출 CLI), `vwp_bridge/area_power/floorplan_ingest.py`(중앙 수집 적재)
   - `oa/` (백엔드): `oa/floorplan/service.py`(워크스페이스·버전·아티팩트 API), `oa/floorplan/planner/`(`ai_command_catalog.json`, `catalog.py`, `prompts.py`, `lenient_json.py`, `weak_normalizer.py`, `sanitize_review.py`, `sanitize_guards.py`, `runtime.py` — 파사드 `ai_planner.py`)·`ai_python_sandbox.py`(AI 플래너·Python 샌드박스)
