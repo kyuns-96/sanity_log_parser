@@ -488,16 +488,19 @@ function parseClauseToPlan(
     return true
   }
   if (
-    /(자동\s*배치|auto[\s_-]*place|알아서\s*배치|깔끔하게\s*배치|센스있게\s*배치|외곽\s*배치|매크로\s*(?:재)?배치|sram\s*(?:재)?배치)/i.test(t)
+    /((?:flyline|플라이라인).*배치|자동\s*배치|auto[\s_-]*place|알아서\s*배치|깔끔하게\s*배치|센스있게\s*배치|외곽\s*배치|매크로\s*(?:재)?배치|sram\s*(?:재)?배치)/i.test(t)
     && !/(제안|proposal|저장|save|초기화|리셋|reset)/i.test(t)
   ) {
     const kind = /비\s*sram|non[_-]?sram/i.test(t)
       ? 'non_sram'
-      : /(sram|메모리)/i.test(t)
+      : /(sram|메모리|memor(?:y|ies))/i.test(t)
         ? 'sram'
         : /\b(?:hard\s*)?ip\b/i.test(t)
           ? 'macro'
           : undefined
+    const wantsIn = /(입력|input|fan[\s-]*in|팬인)/i.test(t)
+    const wantsOut = /(출력|output|fan[\s-]*out|팬아웃)/i.test(t)
+    const flylineDirection = wantsIn === wantsOut ? 'both' : wantsIn ? 'fanin' : 'fanout'
     const strategy = /(bist|비스트)/i.test(t)
       ? 'bist_grouped'
       : /(코너|구석|corner)/i.test(t)
@@ -529,6 +532,7 @@ function parseClauseToPlan(
       scope,
       strategy,
       optimizeFor,
+      ...(/(flyline|플라이라인)/i.test(t) ? { flyline: { direction: flylineDirection, pins: 'data' } } : {}),
       ...(kind ? { kind } : {}),
       ...(edges.length ? { edges } : {}),
     })

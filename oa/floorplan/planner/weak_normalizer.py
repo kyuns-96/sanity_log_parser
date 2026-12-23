@@ -896,6 +896,24 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             norm["zonePlan"] = norm.pop("zones")
         if "optimize_for" in norm and "optimizeFor" not in norm:
             norm["optimizeFor"] = norm.pop("optimize_for")
+        if str(norm.get("optimizeFor") or "").strip().lower() in ("flyline", "flylines", "data_flyline"):
+            norm.pop("optimizeFor")
+            norm.setdefault("flyline", True)
+        fly = norm.get("flyline")
+        if fly is True:
+            norm["flyline"] = {}
+        elif isinstance(fly, str):
+            norm["flyline"] = {"direction": fly}
+        if isinstance(norm.get("flyline"), dict):
+            fly = dict(norm["flyline"])
+            if "data_pins" in fly and "dataPins" not in fly:
+                fly["dataPins"] = fly.pop("data_pins")
+            if isinstance(fly.get("dataPins"), str):
+                fly["dataPins"] = [fly["dataPins"]]
+            _fly_dir_map = {"input": "fanin", "in": "fanin", "입력": "fanin", "output": "fanout", "out": "fanout", "출력": "fanout"}
+            fd = str(fly.get("direction") or "").strip().lower()
+            fly["direction"] = _fly_dir_map.get(fd, fd)
+            norm["flyline"] = fly
         if "pin_channel_um" in norm and "pinChannelUm" not in norm:
             norm["pinChannelUm"] = norm.pop("pin_channel_um")
         if isinstance(norm.get("zonePlan"), list):

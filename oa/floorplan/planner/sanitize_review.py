@@ -7,6 +7,7 @@ from .catalog import (
     ALLOWED_ACTION_TYPES,
     ALLOWED_ALIGN_EDGES,
     ALLOWED_AUTO_PLACE_EDGES,
+    ALLOWED_AUTO_PLACE_FLYLINE_DIRECTIONS,
     ALLOWED_AUTO_PLACE_OPTIMIZE_FOR,
     ALLOWED_AUTO_PLACE_SCOPES,
     ALLOWED_AUTO_PLACE_STRATEGIES,
@@ -1451,6 +1452,18 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         opt_raw = str(raw.get("optimizeFor") or "").strip().lower()
         if opt_raw in ALLOWED_AUTO_PLACE_OPTIMIZE_FOR:
             out["optimizeFor"] = opt_raw
+        fly_raw = raw.get("flyline")
+        if isinstance(fly_raw, dict):
+            fly_dir = str(fly_raw.get("direction") or "").strip().lower()
+            fly: dict[str, Any] = {
+                "direction": fly_dir if fly_dir in ALLOWED_AUTO_PLACE_FLYLINE_DIRECTIONS else "fanin",
+                "pins": "all" if fly_raw.get("pins") == "all" else "data",
+            }
+            if isinstance(fly_raw.get("dataPins"), list):
+                dps = [s for s in (_clean_str(t, 64) for t in fly_raw["dataPins"][:24]) if s]
+                if dps:
+                    fly["dataPins"] = dps
+            out["flyline"] = fly
         cand_v = _coerce_num(raw.get("candidates"))
         if cand_v is not None:
             out["candidates"] = max(1, min(12, int(cand_v)))

@@ -30,6 +30,12 @@ export type SandboxUnplaceSide = 'bottom' | 'right' | 'top' | 'left'
 export type SandboxAutoPlaceEdge = 'left' | 'right' | 'top' | 'bottom'
 export type SandboxAutoPlaceStrategy = 'perimeter' | 'affinity' | 'bist_grouped' | 'corners'
 export type SandboxAutoPlaceScope = 'auto' | 'unplaced' | 'all' | 'selected'
+/** Place by real netlist distance (`DAFPNETL`), looking through one flop stage that follows the macro. */
+export interface SandboxAutoPlaceFlyline {
+  direction: 'fanin' | 'fanout' | 'both'
+  pins?: 'data' | 'all'
+  dataPins?: string[]
+}
 export type SandboxAutoPlaceOptimizeFor = 'balanced' | 'core_area' | 'wirelength' | 'pin_facing' | 'bist_compact'
 export interface SandboxZonePlanEntry {
   target: string
@@ -494,6 +500,7 @@ export type FloorplanAction =
       respectHalo?: boolean
       avoidCongestion?: boolean
       optimizeFor?: SandboxAutoPlaceOptimizeFor
+      flyline?: SandboxAutoPlaceFlyline
       candidates?: number
     }
   | { type: 'sandbox.orient'; op: 'flip_x' | 'flip_y' | 'rotate_90' | 'rotate_cw' | 'rotate_180' | 'set'; orient?: Orient; targets?: string[] }

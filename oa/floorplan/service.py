@@ -20,7 +20,7 @@ import struct
 import sys
 import threading
 import time
-from typing import Any, Literal, Sequence
+from typing import Annotated, Any, Literal, Sequence
 from uuid import UUID, uuid4
 import zlib
 
@@ -45,7 +45,7 @@ from common.design_steps import (
     scoped_view_name,
     strip_step_view_prefix,
 )
-from common.circuit import extract_cone, list_instance_pins, list_net_endpoints, query_netlist_flylines
+from common.circuit import extract_cone, list_instance_pins, list_net_endpoints, query_macro_placement_anchors, query_netlist_flylines
 from common.circuit.storage_keys import NETLIST_INDEX_VIEW
 from oa.circuit.service import load_circuit_bundle, search_circuit
 from common.floorplan import (
@@ -2528,6 +2528,18 @@ class QueryConnectivityFlylinesInput(BaseModel):
     bundle_by_module: bool = False
 
 
+class QueryPlacementAnchorsInput(BaseModel):
+    """Per-macro data connectivity anchors used by flyline-driven macro auto placement."""
+
+    model_config = ConfigDict(extra="forbid")
+    targets: list[str] = Field(min_length=1, max_length=4000)
+    direction: Literal["fanin", "fanout"] = "fanin"
+    pins: Literal["data", "all"] = "data"
+    data_pins: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(default=None, max_length=24)
+    near_um: float = Field(default=30.0, ge=0.0, le=1000.0)
+    max_fanout: int = Field(default=512, ge=1, le=8192)
+
+
 class QueryConnectivityConeInput(BaseModel):
     """On-demand structural schematic cone & Verdi-style step expansion query over unified `DAFPNETL`."""
 
@@ -3243,6 +3255,32 @@ def query_version_connectivity_flylines(
         bundle_by_module=body.bundle_by_module,
         scene=scene_fallback,
     )
+
+
+def query_version_placement_anchors(
+    service: Any,
+    fp_version_id: UUID,
+    body: QueryPlacementAnchorsInput,
+) -> dict[str, Any]:
+    """Aggregate macro placement anchors over the shared unified `DAFPNETL` NetlistGraph."""
+    bundle, scene_fallback = _load_floorplan_circuit_bundle(service, fp_version_id, need_scene_fallback=True)
+    result = query_macro_placement_anchors(
+        bundle.netlist_graph,
+        targets=body.targets,
+        direction=body.direction,
+        pins=body.pins,
+        data_pins=body.data_pins,
+        near_um=body.near_um,
+        max_fanout=body.max_fanout,
+        scene=scene_fallback,
+    )
+    if result is None:
+        raise DomainError(
+            "The native netlist kernel required for flyline placement is not available on this server.",
+            code="native_kernel_unavailable",
+            status_code=503,
+        )
+    return result
 
 
 def query_version_connectivity_cone(

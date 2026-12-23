@@ -15,6 +15,8 @@ import { boundBbox, formatBoundCommand, parseBoundCommands, pickUserBoundColor, 
 import { classifyActionRisk, describeActionShort, type FloorplanAction, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
 import { type ActionExecutionReport, type ActionTraceItem, type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatcher, filterMacrosByCriteria, findMatchingMacros, getEffectiveMacrosForPane, macroBoundsOf } from './engineTypesAndMatchers'
 import { computeMultiTierPacking } from './packingAndHotspots'
+import { fetchPlacementAnchors } from '../flylinePack'
+import { computeFlylineMacroPlacement } from './flylinePlacement'
 import { computeSmartMacroAutoPlacement, computeUnplaceStaging } from './macroPlacementSolver'
 import {
   captureUndoSnapshot,
@@ -1081,6 +1083,81 @@ export async function executeFloorplanActions(
 
           const movableNames = new Set(movable.map(m => m.inst_name))
           const fixedMacros = allEffective.filter(m => !movableNames.has(m.inst_name))
+          if (action.flyline) {
+            const { direction, pins = 'data', dataPins } = action.flyline
+            if (!primary.hasConnectivityPack || !primary.fpId || !host.authRequest) {
+              record(false, 'Netlist 팩(DAFPNETL)이 없어 flyline 기준 배치를 실행하지 않았습니다.')
+              break
+            }
+            const dirs = direction === 'both' ? (['fanin', 'fanout'] as const) : [direction]
+            const { authRequest } = host
+            const { fpId, scene } = primary
+            let anchorSets
+            try {
+              anchorSets = await Promise.all(dirs.map(async dir => (await fetchPlacementAnchors(authRequest, fpId, {
+                targets: movable.map(m => m.inst_name),
+                direction: dir,
+                pins,
+                // Custom names describe one side only; with both directions the server defaults apply.
+                ...(dataPins?.length && direction !== 'both' ? { data_pins: dataPins } : {}),
+              })).macros))
+            } catch (err) {
+              record(false, `Flyline 연결 조회 실패로 배치하지 않았습니다: ${err instanceof Error ? err.message : String(err)}`)
+              break
+            }
+            const res = await computeFlylineMacroPlacement(movable, scene, allEffective, anchorSets, {
+              channelGapUm: action.channelGapUm,
+              pinChannelUm: action.pinChannelUm,
+              pairGapUm: action.pairGapUm,
+              edgeMarginUm: action.edgeMarginUm,
+              respectHalo: action.respectHalo !== false,
+              edges: action.edges,
+              zonePlan: action.zonePlan,
+              userBlockages: workingUserBlockages,
+              existingOverrides: workingOverrides,
+              pinPackStore: primary.pinPackStore,
+            })
+            const infos = anchorSets.flat()
+            if (!res.ok) {
+              const samples = Array.from(new Set(infos.flatMap(a => a.unmatched_pin_samples))).slice(0, 8)
+              record(false, res.reason === 'no_space'
+                ? '겹침 없이 배치할 공간이 부족해 기존 배치를 유지했습니다.'
+                : `추적 가능한 data 연결이 없어 배치하지 않았습니다.${samples.length ? ` data 핀 이름을 지정해 주세요 (발견된 핀: ${samples.join(', ')})` : ''}`)
+              break
+            }
+            const dirKo = direction === 'fanin' ? '입력' : direction === 'fanout' ? '출력' : '입출력'
+            const lengthNote = res.beforeUm === null
+              ? `bit당 평균 ${res.afterUm.toFixed(1)}µm`
+              : `bit당 평균 ${res.beforeUm.toFixed(1)} → ${res.afterUm.toFixed(1)}µm`
+            if (!res.improved) {
+              record(false, `${dirKo} flyline이 더 짧아지는 배치를 찾지 못해 기존 배치를 유지했습니다 (${lengthNote}).`)
+              break
+            }
+            for (const p of res.placements) {
+              const prev = allEffective.find(m => m.inst_name === p.inst_name)
+              workingOverrides.set(p.inst_name, { ...p, halo_um: prev?.halo_um, locked: false, unplaced: false })
+            }
+            workingSelectedSet = new Set(res.placements.map(p => p.inst_name))
+            host.setSelectedSet(new Set(workingSelectedSet))
+            primary.setSelectedInst(res.placements[0].inst_name)
+            host.setTool('sandbox')
+            host.setOverrides(new Map(workingOverrides))
+            primary.canvasHandle?.fitToDie()
+            const sum = (pick: (a: (typeof infos)[number]) => number) => infos.reduce((s, a) => s + pick(a), 0)
+            const passed = sum(a => a.attached_ffs + a.dedicated_far_ffs)
+            const untraced = new Set(infos.filter(a => !a.anchors.length).map(a => a.name)).size
+            const notes = [
+              `data 핀 ${sum(a => a.traced_pins)}/${sum(a => a.data_pins)}개 추적`,
+              ...(passed ? [`매크로를 따라다니는 FF ${passed}개(인접 ${sum(a => a.attached_ffs)})는 앞뒤 단 기준`] : []),
+              ...(sum(a => a.shared_ffs) ? [`매크로 공유 FF ${sum(a => a.shared_ffs)}개`] : []),
+              ...(untraced ? [`연결 미확인 ${untraced}개`] : []),
+              ...(matched.length > movable.length ? [`잠금 유지 ${matched.length - movable.length}개`] : []),
+              `가장 먼 매크로: ${res.worst.map(w => `${w.name} ${w.avgUm.toFixed(0)}µm`).join(', ')}`,
+            ]
+            record(true, `${res.placements.length}개를 ${dirKo} flyline 기준으로 배치 (${lengthNote}) · ${notes.join(' · ')}`)
+            break
+          }
+
           const res = computeSmartMacroAutoPlacement(movable, primary.scene, fixedMacros, {
             strategy: action.strategy ?? 'perimeter',
             edges: action.edges,

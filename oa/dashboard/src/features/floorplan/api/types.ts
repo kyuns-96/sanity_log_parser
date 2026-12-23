@@ -792,6 +792,45 @@ export interface FlylineQueryResponse {
   stats: FlylineQueryStats
 }
 
+export interface PlacementAnchorParams {
+  targets: string[]
+  direction: 'fanin' | 'fanout'
+  pins: 'data' | 'all'
+  data_pins?: string[]
+}
+
+export interface PlacementAnchor {
+  kind: 'ff' | 'macro' | 'port'
+  /** Macro instance name, FF module path or port bus name. */
+  name: string
+  x_um: number
+  y_um: number
+  pin_dx_um: number
+  pin_dy_um: number
+  /** Number of data bits this anchor accounts for (a bit with several sources is split between them). */
+  weight: number
+  bits: number
+}
+
+export interface MacroPlacementAnchors {
+  name: string
+  data_pins: number
+  traced_pins: number
+  attached_ffs: number
+  dedicated_far_ffs: number
+  shared_ffs: number
+  free_ffs: number
+  unmatched_pin_samples: string[]
+  anchors: PlacementAnchor[]
+}
+
+export interface PlacementAnchorResponse {
+  direction: 'fanin' | 'fanout'
+  data_pin_patterns: string[] | null
+  macros: MacroPlacementAnchors[]
+  missing_targets: string[]
+}
+
 export type { CellNamePackSummary, PmkPackSummary, ScanPackSummary }
 
 export interface FloorplanVersionDetail {

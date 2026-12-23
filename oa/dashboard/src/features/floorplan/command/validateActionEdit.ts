@@ -10,6 +10,7 @@ import type {
   SandboxPackFlow,
   SpatialSide,
   ValidationOutcome,
+  SandboxAutoPlaceFlyline,
 } from './schemaTypes'
 import {
   VALID_ALIGN_EDGES,
@@ -448,6 +449,16 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const optimizeFor = typeof raw.optimizeFor === 'string' && VALID_AUTO_PLACE_OPTIMIZE_FOR.has(raw.optimizeFor as never)
         ? (raw.optimizeFor as 'balanced' | 'core_area' | 'wirelength' | 'pin_facing' | 'bist_compact')
         : undefined
+      let flyline: SandboxAutoPlaceFlyline | undefined
+      if (isRecord(raw.flyline)) {
+        const dir = raw.flyline.direction
+        const dataPins = asStringArray(raw.flyline.dataPins, 24, 64)
+        flyline = {
+          direction: dir === 'fanout' || dir === 'both' ? dir : 'fanin',
+          pins: raw.flyline.pins === 'all' ? 'all' : 'data',
+          ...(dataPins?.length ? { dataPins } : {}),
+        }
+      }
       const candidates = asFiniteNumber(raw.candidates)
       return {
         ok: true,
@@ -466,6 +477,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(respectHalo !== undefined ? { respectHalo } : {}),
           ...(avoidCongestion !== undefined ? { avoidCongestion } : {}),
           ...(optimizeFor ? { optimizeFor } : {}),
+          ...(flyline ? { flyline } : {}),
           ...(candidates !== undefined ? { candidates: Math.max(1, Math.min(12, Math.trunc(candidates))) } : {}),
         },
         errors: [],
