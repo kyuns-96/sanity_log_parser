@@ -80,6 +80,7 @@ export function GcaSchematicDrawer({
   const [targetInput, setTargetInput] = useState(initialTarget)
   const [direction, setDirection] = useState<'auto' | 'fanin' | 'fanout' | 'both'>('auto')
   const [collapseBuffers, setCollapseBuffers] = useState(true)
+  const [foldModules, setFoldModules] = useState(true)
   const [modeName, setModeName] = useState('')
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; tick: number } | null>(null)
@@ -375,6 +376,11 @@ export function GcaSchematicDrawer({
             <span className="sch-collapsed-pill">-{cone.collapsed_buffer_count}단</span>
           )}
         </label>
+
+        <label className="sch-toggle" title="추적 대상 모듈 밖의 셀을 모듈 블록 하나로 묶어 표시">
+          <input type="checkbox" checked={foldModules} onChange={e => setFoldModules(e.target.checked)} />
+          외부 모듈 접기
+        </label>
       </div>
 
       {cone?.found && (cone.common_root_cause || cone.blocking_findings.length > 0) && (
@@ -429,6 +435,7 @@ export function GcaSchematicDrawer({
                 highlightedEdges={highlightedEdges}
                 aiRootNodeId={analysis?.root_cause_node_id || null}
                 focusRequest={focusRequest}
+                foldModules={foldModules}
                 onSelectNode={nid => setSelectedNodeId(nid)}
                 onDoubleClickNode={node => {
                   if (node.logic_kind === 'BUF_CHAIN') {
@@ -444,8 +451,11 @@ export function GcaSchematicDrawer({
                   <div className="sch-inspector-head">
                     <div>
                       <Badge variant="outline">{selectedNode.logic_kind}</Badge>
-                      <strong className="sch-mono">{selectedNode.name}</strong>
+                      <strong className="sch-mono" title={selectedNode.name}>{selectedNode.short_name}</strong>
                       <span className="sch-muted">({selectedNode.master})</span>
+                      {selectedNode.hierarchy && !selectedNode.logic_kind.startsWith('PORT_') && (
+                        <div className="sch-muted sch-mono sch-inspector-path" title={selectedNode.hierarchy}>{selectedNode.hierarchy}</div>
+                      )}
                     </div>
                     <div className="sch-inspector-actions">
                       {selectedNode.logic_kind === 'BUF_CHAIN' ? (
@@ -508,7 +518,7 @@ export function GcaSchematicDrawer({
                           title={pin.blocked_reason || `net: ${pin.net}`}
                         >
                           <b>{pin.name}</b>
-                          <small>{pin.net}</small>
+                          <small>{pin.net.split('/').slice(-1)[0]}</small>
                           {pin.const_val !== null && <em>={pin.const_val}</em>}
                         </span>
                       ))

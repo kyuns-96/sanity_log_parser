@@ -379,6 +379,37 @@ def create_workbench_router(authorized_actor, authenticated=None):
             review_enricher=_enrich_group_review(scope, block_id, version_id, report_id),
         )
 
+    def _enrich_group_reviews_batch(scope, block_id: str, version_id: str, report_id: str):
+        def _enrich(reviews_by_gid, context, event, *, is_stale=False):
+            if not reviews_by_gid:
+                return
+            gids = list(reviews_by_gid.keys())
+            caps = jobs(scope).capabilities_for_groups(
+                scope.user_id, block_id, version_id, report_id, gids, event=event
+            )
+            events_by_gid = {
+                gid: val["current"]
+                for gid, val in reviews_by_gid.items()
+                if val.get("current") is not None
+            }
+            ev_choices = {}
+            if events_by_gid:
+                from oa.sanity_ai_evidence_choices import EvidenceChoices
+                try:
+                    ev_choices = EvidenceChoices(scope.db, scope.ws).review_views_for_report(
+                        context, event, report_id, events_by_gid, is_stale=is_stale
+                    )
+                except ReviewError:
+                    ev_choices = {}
+            for gid, val in reviews_by_gid.items():
+                cap = caps.get(gid)
+                if cap is not None:
+                    val["ai"] = cap
+                    val["corporate_ai_connected"] = cap["enabled"]
+                if gid in ev_choices:
+                    val["evidence_choice"] = ev_choices[gid]
+        return _enrich
+
     @router.get(report_path + "/clustering/local-pack")
     def clustering_local_pack(
         block_id: ID,
@@ -388,6 +419,7 @@ def create_workbench_router(authorized_actor, authenticated=None):
         event_id: UUID | None = None,
         baseline_report_id: ID | None = None,
         include_diff: bool = False,
+        include_groups: bool = False,
         scope=Depends(workspace),
     ):
         return WorkspacePipelineStore(scope.db, ws=scope.ws).local_pack(
@@ -399,6 +431,8 @@ def create_workbench_router(authorized_actor, authenticated=None):
             event_id=str(event_id) if event_id else None,
             baseline_report_id=baseline_report_id,
             include_diff=include_diff,
+            include_groups=include_groups,
+            review_batch_enricher=_enrich_group_reviews_batch(scope, block_id, version_id, report_id),
         )
 
     @router.get(report_path + "/clustering/ai")

@@ -295,6 +295,65 @@ class AIJobService:
                 "synthetic_only": False, "job": latest_job, **credential,
                 **({'task_default': task_default} if task_default is not None else {})}
 
+    def capabilities_for_groups(self, user_id, block_id, version_id, report_id, group_ids, *, event=None):
+        """Batched capability() for all groups of one report in ~2 SQL queries instead of N."""
+        ids = list(dict.fromkeys(group_ids))
+        if not ids:
+            return {}
+        base_cmd = {
+            "user_id": user_id, "block_id": block_id, "version_id": version_id,
+            "report_id": report_id, "group_id": None, "expected_cluster_revision": None,
+        }
+        base_ctx = header(self, base_cmd)
+        event_group_ids = {g["id"] for g in (event.get("groups") or [])} if event else set()
+        cluster_confirmed = bool(event and event.get("confirmed") is True)
+        base_connections, base_first, task_default = task_selection(self.connections, user_id, 'REVIEW')
+        monitor = Monitor(self)
+        target_by_gid = {gid: self._target(report_id, gid) for gid in ids}
+        latest_by_target = monitor.latest_map(list(target_by_gid.values()))
+        base_supported_common = bool(base_ctx["ready"] and base_ctx["can_review"] and base_ctx["record_count"])
+        out = {}
+        for gid in ids:
+            group_ready = bool(cluster_confirmed and gid in event_group_ids) if event is not None else True
+            supported = bool(base_supported_common and group_ready)
+            conns = [
+                {
+                    **c,
+                    "available": bool(supported and c["credential_ready"]),
+                    "enabled": True,
+                    "supported": supported,
+                    "credential_required": c.get("credential_required", True),
+                }
+                for c in base_connections
+            ]
+            first = conns[0] if conns else {}
+            credential = {
+                key: first[key]
+                for key in ("credential_required", "credential_ready", "credential_error")
+                if key in first
+            }
+            latest = latest_by_target.get(target_by_gid[gid])
+            latest_job = (
+                monitor.unknown_availability(latest, user_id, {**base_ctx, "group_ready": group_ready})
+                if latest else None
+            )
+            out[gid] = {
+                "available": first.get("available", False),
+                "supported": supported,
+                "enabled": bool(conns),
+                "model": first.get("model", ""),
+                "remaining": None,
+                "models": first.get("models", []),
+                "connections": conns,
+                "connection_id": first.get("id", ""),
+                "provider": "VWP_OPENAI_COMPATIBLE" if first.get("execution_site") == "vwp" else PROVIDER,
+                "synthetic_only": False,
+                "job": latest_job,
+                **credential,
+                **({"task_default": task_default} if task_default is not None else {}),
+            }
+        return out
+
     def request(self, *args, **kwargs):
         return Submissions(self).submit(*args, **kwargs)
 

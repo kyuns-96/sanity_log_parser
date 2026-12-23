@@ -114,6 +114,7 @@ export interface SchematicTraceStateSummary {
   selectedNodeName: string | null
   selectedNetName: string | null
   collapseBuffers: boolean
+  foldModules: boolean
   stopAtSeq: boolean
   followSelection: boolean
   autoZoom: boolean
@@ -129,6 +130,7 @@ export interface SchematicTraceCommandPatch {
   expandDirection?: 'fanin' | 'fanout' | 'both'
   pinFilter?: string
   collapseBuffers?: boolean
+  foldModules?: boolean
   stopAtSeq?: boolean
   followSelection?: boolean
   autoZoom?: boolean

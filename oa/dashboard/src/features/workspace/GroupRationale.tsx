@@ -35,6 +35,7 @@ export default function GroupRationale({ base, groupId, report, version, revisio
   const [change, setChange] = useState('')
   const [historyOffset, setHistoryOffset] = useState(0)
   const [showHistory, setShowHistory] = useState(false)
+  const [historyLoading, setHistoryLoading] = useState(false)
   const [moreSamples, setMoreSamples] = useState(false)
   const [more, setMore] = useState(false)
   useEffect(() => {
@@ -51,6 +52,14 @@ export default function GroupRationale({ base, groupId, report, version, revisio
       .then(value => { if (!controller.signal.aborted) setData(value) }).catch(error => { if (!controller.signal.aborted) onError(error) })
     return () => controller.abort()
   }, [base, groupId, revision, eventId, historyOffset, prefetched, detailPending])
+  function loadHistoryOnDemand() {
+    if (!data || data.history_loaded !== false || data.history.total === 0 || historyLoading) return
+    setHistoryLoading(true)
+    loadGroupRationale(base, groupId, revision, eventId, historyOffset, undefined, true)
+      .then(value => setData(value))
+      .catch(onError)
+      .finally(() => setHistoryLoading(false))
+  }
   useEffect(() => { onDirty(editing); return () => onDirty(false) }, [editing])
   // A = accept this group's rationale and move on, like "waive & next" in a checker GUI.
   const acceptKey = useRef<(() => void) | null>(null)
@@ -118,7 +127,7 @@ export default function GroupRationale({ base, groupId, report, version, revisio
       const source = data.references.find(value => value.id === ref.case_id && value.group.id === ref.group_id)
       return <article key={`${ref.case_id}:${ref.group_id}`}><strong>{source ? `${source.report_id} · 개정 ${source.revision} · ${source.group.label}` : '만료되었거나 더 이상 사용할 수 없는 사례'}</strong><p>{ref.reason}</p><small>{ref.case_id} / {ref.group_id}</small>{source && <CaseSource value={source} report={report} version={version} />}{source?.rationale && <p>{source.rationale.content.reason}</p>}</article>
     })}</details>}
-    <details className="ws-rationale-disclosure" onToggle={e => setShowHistory(e.currentTarget.open)}><summary>이 그룹의 근거 변경 이력 · {data.history.total}건</summary>{showHistory && <>{data.history.items.map(event => <article key={event.id}><strong>분류 개정 {event.revision} · {event.actor.name}</strong><small>{time(event.at)} · {rationaleLabels[event.rationale.status]}</small><p>{event.rationale.content.reason}</p>{event.rationale.change_reason && <p className="ws-muted">변경·확인 사유: {event.rationale.change_reason}</p>}</article>)}{data.history.total > 5 && <div className="ws-rationale-actions"><Button variant="outline" size="sm" disabled={!historyOffset} onClick={() => setHistoryOffset(Math.max(0, historyOffset-5))}>이전 근거 이력</Button><span>{historyOffset+1}–{Math.min(historyOffset+5, data.history.total)} / {data.history.total}</span><Button variant="outline" size="sm" disabled={historyOffset+5 >= data.history.total} onClick={() => setHistoryOffset(historyOffset+5)}>다음 근거 이력</Button></div>}</>}</details>
+    <details className="ws-rationale-disclosure" onToggle={e => { const open = e.currentTarget.open; setShowHistory(open); if (open) loadHistoryOnDemand() }}><summary>이 그룹의 근거 변경 이력 · {data.history.total}건</summary>{showHistory && (historyLoading ? <p className="ws-muted" role="status">근거 변경 이력을 불러오는 중…</p> : <>{data.history.items.map(event => <article key={event.id}><strong>분류 개정 {event.revision} · {event.actor.name}</strong><small>{time(event.at)} · {rationaleLabels[event.rationale.status]}</small><p>{event.rationale.content.reason}</p>{event.rationale.change_reason && <p className="ws-muted">변경·확인 사유: {event.rationale.change_reason}</p>}</article>)}{data.history.total > 5 && <div className="ws-rationale-actions"><Button variant="outline" size="sm" disabled={!historyOffset} onClick={() => setHistoryOffset(Math.max(0, historyOffset-5))}>이전 근거 이력</Button><span>{historyOffset+1}–{Math.min(historyOffset+5, data.history.total)} / {data.history.total}</span><Button variant="outline" size="sm" disabled={historyOffset+5 >= data.history.total} onClick={() => setHistoryOffset(historyOffset+5)}>다음 근거 이력</Button></div>}</>)}</details>
     </details>
   </section>
 }

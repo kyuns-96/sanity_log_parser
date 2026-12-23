@@ -12,6 +12,7 @@ export type GateSymbolKind =
   | 'PORT_OUT'
   | 'PORT_INOUT'
   | 'BUF_CHAIN'
+  | 'HIER'
   | 'BUF'
   | 'INV'
   | 'AND'
@@ -33,7 +34,7 @@ export type GateSymbolKind =
   | 'COMBO'
   | 'UNKNOWN'
 
-export const GATE_BUBBLE_RADIUS = 4.6
+export const GATE_BUBBLE_RADIUS = 4
 
 /**
  * Resolve the visual gate symbol kind from `node.logic_kind`, falling back to `node.master`
@@ -48,6 +49,7 @@ export function resolveGateSymbolKind(node: SchematicNode): GateSymbolKind {
     k === 'PORT_OUT' ||
     k === 'PORT_INOUT' ||
     k === 'BUF_CHAIN' ||
+    k === 'HIER' ||
     k === 'BUF' ||
     k === 'INV' ||
     k === 'AND' ||
@@ -153,7 +155,6 @@ export interface GateShapeGeometry {
   extraPaths?: string[]
   bubble?: { cx: number; cy: number; r: number }
   centerGlyph?: string
-  centerOffsetX?: number
 }
 
 /**
@@ -176,8 +177,6 @@ export function buildSymbolicGateGeometry(
     return {
       bodyPath,
       bubble: r > 0 ? { cx: x + w - r, cy, r } : undefined,
-      centerGlyph: kind === 'BUF' ? '1' : undefined,
-      centerOffsetX: -w * 0.14,
     }
   }
 
@@ -196,8 +195,6 @@ export function buildSymbolicGateGeometry(
     return {
       bodyPath,
       bubble: r > 0 ? { cx: x + w - r, cy, r } : undefined,
-      centerGlyph: '&',
-      centerOffsetX: -r * 0.5,
     }
   }
 
@@ -217,13 +214,11 @@ export function buildSymbolicGateGeometry(
     return {
       bodyPath,
       bubble: r > 0 ? { cx: x + w - r, cy, r } : undefined,
-      centerGlyph: '≥1',
-      centerOffsetX: curveIn * 0.18 - r * 0.4,
     }
   }
 
   if (kind === 'XOR' || kind === 'XNOR') {
-    const xorGap = 7.5
+    const xorGap = 6
     const bodyX = x + xorGap
     const bw = Math.max(24, bodyEnd - bodyX)
     const curveIn = Math.min(16, w * 0.22)
@@ -243,31 +238,29 @@ export function buildSymbolicGateGeometry(
       bodyPath,
       extraPaths: [extraArc],
       bubble: r > 0 ? { cx: x + w - r, cy, r } : undefined,
-      centerGlyph: '=1',
-      centerOffsetX: xorGap * 0.5 - r * 0.4,
     }
   }
 
   if (kind === 'TIE_HI') {
     // Classic VDD T-bar + output tap to (x + w, cy)
     const stemX = x + w * 0.36
-    const topY = y + 8
-    const bodyPath = `M ${(stemX - 13).toFixed(1)} ${topY.toFixed(1)} L ${(stemX + 13).toFixed(1)} ${topY.toFixed(1)} M ${stemX.toFixed(1)} ${topY.toFixed(1)} L ${stemX.toFixed(1)} ${cy.toFixed(1)} L ${(x + w).toFixed(1)} ${cy.toFixed(1)}`
-    return { bodyPath, centerGlyph: '1', centerOffsetX: 0 }
+    const topY = y + 5
+    const bodyPath = `M ${(stemX - 9).toFixed(1)} ${topY.toFixed(1)} L ${(stemX + 9).toFixed(1)} ${topY.toFixed(1)} M ${stemX.toFixed(1)} ${topY.toFixed(1)} L ${stemX.toFixed(1)} ${cy.toFixed(1)} L ${(x + w).toFixed(1)} ${cy.toFixed(1)}`
+    return { bodyPath, centerGlyph: '1' }
   }
 
   if (kind === 'TIE_LO') {
     // Classic 3-bar GND symbol + output tap to (x + w, cy)
     const stemX = x + w * 0.36
-    const gndY = y + h - 13
+    const gndY = y + h - 10
     const bodyPath = [
       `M ${stemX.toFixed(1)} ${cy.toFixed(1)} L ${(x + w).toFixed(1)} ${cy.toFixed(1)}`,
       `M ${stemX.toFixed(1)} ${cy.toFixed(1)} L ${stemX.toFixed(1)} ${gndY.toFixed(1)}`,
-      `M ${(stemX - 12).toFixed(1)} ${gndY.toFixed(1)} L ${(stemX + 12).toFixed(1)} ${gndY.toFixed(1)}`,
-      `M ${(stemX - 8).toFixed(1)} ${(gndY + 4.5).toFixed(1)} L ${(stemX + 8).toFixed(1)} ${(gndY + 4.5).toFixed(1)}`,
-      `M ${(stemX - 4).toFixed(1)} ${(gndY + 9).toFixed(1)} L ${(stemX + 4).toFixed(1)} ${(gndY + 9).toFixed(1)}`,
+      `M ${(stemX - 9).toFixed(1)} ${gndY.toFixed(1)} L ${(stemX + 9).toFixed(1)} ${gndY.toFixed(1)}`,
+      `M ${(stemX - 6).toFixed(1)} ${(gndY + 3.5).toFixed(1)} L ${(stemX + 6).toFixed(1)} ${(gndY + 3.5).toFixed(1)}`,
+      `M ${(stemX - 3).toFixed(1)} ${(gndY + 7).toFixed(1)} L ${(stemX + 3).toFixed(1)} ${(gndY + 7).toFixed(1)}`,
     ].join(' ')
-    return { bodyPath, centerGlyph: '0', centerOffsetX: 0 }
+    return { bodyPath, centerGlyph: '0' }
   }
 
   return null
@@ -290,6 +283,8 @@ export function gateSymbolClass(kind: GateSymbolKind): string {
       return 'sch-k-ff'
     case 'BUF_CHAIN':
       return 'sch-k-chain'
+    case 'HIER':
+      return 'sch-k-hier'
     case 'TIE_HI':
     case 'TIE_LO':
       return 'sch-k-tie'
