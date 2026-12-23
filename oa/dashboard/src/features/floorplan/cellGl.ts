@@ -1067,6 +1067,7 @@ interface GpuCellBatch {
   nodeIdsRef: readonly number[]
   nodeIdsCopy: Int32Array
   chunkDecodeRev: number
+  builtAtMs: number
   missingChunks: ChunkBlockMeta[]
   hasMissing: boolean
   /** Deep-module batch cache fields (`DAFPNAME` on-demand paths). */
@@ -1271,6 +1272,10 @@ export class CellPlacementRenderer {
 
   private packId = ''
   private avgCellHeightUm = 1.5
+  private sizeTableWUm = new Float32Array(0)
+  private sizeTableHUm = new Float32Array(0)
+  private sortTileCounts = new Int32Array(0)
+  private sortTileOffsets = new Int32Array(0)
   private readonly cellBatches = new Map<string, GpuCellBatch>()
   private gpuBatchBytes = 0
   private stagingBuf = new ArrayBuffer(65_536 * BATCH_STRIDE_BYTES)
@@ -1561,15 +1566,25 @@ export class CellPlacementRenderer {
     this.clearPackResources()
     this.packId = index.pack_id
 
-    // Estimate median/average cell height for crisp 1px border threshold (>= 3px on screen)
+    // Estimate median/average cell height and precompute flat µm size tables for the VBO hot loop
     const sizes = index.size_table_dbu
+    const invDbu = 1 / index.dbu
+    const wArr = new Float32Array(sizes.length)
+    const hArr = new Float32Array(sizes.length)
     if (sizes.length > 0) {
       let sumH = 0
-      for (const [, h] of sizes) sumH += h
-      this.avgCellHeightUm = Math.max(0.05, (sumH / sizes.length) / index.dbu)
+      for (let i = 0; i < sizes.length; i++) {
+        const s = sizes[i]
+        wArr[i] = s[0] * invDbu
+        hArr[i] = s[1] * invDbu
+        sumH += s[1]
+      }
+      this.avgCellHeightUm = Math.max(0.05, (sumH / sizes.length) * invDbu)
     } else {
       this.avgCellHeightUm = 1.5
     }
+    this.sizeTableWUm = wArr
+    this.sizeTableHUm = hArr
   }
 
   private ensureAccumTarget(gl: WebGL2RenderingContext, fbW: number, fbH: number): void {
@@ -1722,10 +1737,53 @@ export class CellPlacementRenderer {
       && vy1 <= existing.overscanBox[3],
     )
     const existingIsFullDie = Boolean(existing && existing.overscanBox[0] <= -1e11)
-    // Prefer reusing the retained full-die GPU VBO (spatial chunk-span culling in drawBatchVisible
+    const existingGeomReusable = Boolean(
+      existingMatchesSpec
+      && existingCoversViewport
+      && (existingIsFullDie || existing!.count <= 120_000 || curVbSpan >= existing!.builtVbSpan * 0.25),
+    )
+
+    // Avoid O(N^2) full-VBO rebuilds while parts are still streaming in:
+    //  1) If none of THIS layer's missing chunks arrived yet, keep reusing the VBO (0 ms).
+    //  2) While `store.hasPendingLoads` is true and this layer already rendered cells, coalesce
+    //     intermediate VBO rebuilds to >= 450 ms or >= +45% (+250k) newly decoded cells, then
+    //     immediately perform the final full build as soon as all missing chunks arrive or streaming settles.
+    let deferStreamingRebuild = false
+    let skipBecauseNoNewChunks = false
+    let existingHasUnfetched = false
+    if (existing && existingGeomReusable && existing.hasMissing && existing.chunkDecodeRev !== decodeRev) {
+      const mList = existing.missingChunks
+      let newlyReadyCells = 0
+      let stillMissing = 0
+      for (let i = 0; i < mList.length; i++) {
+        const m = mList[i]
+        const dec = store.peekChunk(m.key)
+        if (dec && (!requireAttrs || dec.attrs)) {
+          newlyReadyCells += dec.cellCount
+        } else {
+          stillMissing += 1
+          if (!existingHasUnfetched && !store.isChunkInflight(m.key)) {
+            existingHasUnfetched = true
+          }
+        }
+      }
+      if (newlyReadyCells === 0) {
+        skipBecauseNoNewChunks = true
+        existing.chunkDecodeRev = decodeRev
+      } else if (existing.count > 0 && stillMissing > 0 && store.hasPendingLoads) {
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        const elapsed = nowMs - existing.builtAtMs
+        const growthThreshold = Math.max(250_000, Math.floor(existing.count * 0.45))
+        if (elapsed < 450 && newlyReadyCells < growthThreshold) {
+          deferStreamingRebuild = true
+        }
+      }
+    }
+
+    // Prefer reusing the retained full-die GPU VBO (spatial tile culling in drawBatchVisible
     // skips off-screen chunks on GPU in 0.01 ms with zero CPU VBO rebuilds during pan or zoom!).
     const reuseExisting = existingMatchesSpec && (
-      (existingCoversViewport && (existingIsFullDie || existing!.count <= 120_000 || curVbSpan >= existing!.builtVbSpan * 0.25) && (!existing!.hasMissing || existing!.chunkDecodeRev === decodeRev))
+      (existingGeomReusable && (!existing!.hasMissing || existing!.chunkDecodeRev === decodeRev || skipBecauseNoNewChunks || deferStreamingRebuild))
       || (deferChunkFetch && existing!.count > 0)
     )
     if (existing && reuseExisting) {
@@ -1733,8 +1791,14 @@ export class CellPlacementRenderer {
       this.cellBatches.set(cacheKey, existing)
       let vpHasMissing = false
       if (existing.hasMissing && existing.missingChunks.length > 0) {
-        if (deferChunkFetch) onDeferred()
-        else store.ensureVisibleChunks(existing.missingChunks, onDataReady)
+        if (deferChunkFetch) {
+          onDeferred()
+        } else if (deferStreamingRebuild || skipBecauseNoNewChunks) {
+          if (existingHasUnfetched) store.ensureVisibleChunks(existing.missingChunks, onDataReady)
+          else store.registerChunkReadyListener(onDataReady)
+        } else {
+          store.ensureVisibleChunks(existing.missingChunks, onDataReady)
+        }
         const spillUm = Math.max(20, this.avgCellHeightUm * 20)
         vpHasMissing = hasChunkOverlappingBox(
           existing.missingChunks,
@@ -1802,12 +1866,12 @@ export class CellPlacementRenderer {
     }
 
     const visMetas = chosenRes.metas
-    const decoded: DecodedChunkBlock[] = []
+    let decoded: DecodedChunkBlock[] = []
     const missing: ChunkBlockMeta[] = []
     let maxDecodedCells = 0
     for (let i = 0; i < visMetas.length; i++) {
       const m = visMetas[i]
-      const dec = store.getChunk(m.key)
+      const dec = store.peekChunk(m.key)
       if (dec && (!requireAttrs || dec.attrs)) {
         decoded.push(dec)
         maxDecodedCells += dec.cellCount
@@ -1826,10 +1890,6 @@ export class CellPlacementRenderer {
     // scanning tens of thousands of per-node chunk AABBs.
     const gx = Math.max(1, index.chunk_grid[0])
     const gy = Math.max(1, index.chunk_grid[1])
-    if (decoded.length > 1) {
-      decoded.sort((a, b) => (a.cy * gx + a.cx) - (b.cy * gx + b.cx))
-    }
-
     let useTileGrid = gx > 0 && gy > 0 && gx * gy <= 65_536 && spanX > 0 && spanY > 0
     if (useTileGrid) {
       for (let ci = 0; ci < decoded.length; ci++) {
@@ -1841,18 +1901,51 @@ export class CellPlacementRenderer {
       }
     }
 
+    const tileCount = useTileGrid ? gx * gy : 0
+    if (decoded.length > 1) {
+      if (useTileGrid && decoded.length >= 64) {
+        // O(M + tileCount) linear counting sort avoids O(M log M) JS comparator overhead on 30k+ chunks
+        if (this.sortTileCounts.length < tileCount) {
+          this.sortTileCounts = new Int32Array(tileCount)
+          this.sortTileOffsets = new Int32Array(tileCount)
+        }
+        const counts = this.sortTileCounts
+        const offsets = this.sortTileOffsets
+        counts.fill(0, 0, tileCount)
+        for (let ci = 0; ci < decoded.length; ci++) {
+          const ch = decoded[ci]
+          counts[ch.cy * gx + ch.cx] += 1
+        }
+        let acc = 0
+        for (let ti = 0; ti < tileCount; ti++) {
+          offsets[ti] = acc
+          acc += counts[ti]
+        }
+        const sorted = new Array<DecodedChunkBlock>(decoded.length)
+        for (let ci = 0; ci < decoded.length; ci++) {
+          const ch = decoded[ci]
+          const ti = ch.cy * gx + ch.cx
+          sorted[offsets[ti]++] = ch
+        }
+        decoded = sorted
+      } else {
+        decoded.sort((a, b) => (a.cy * gx + a.cx) - (b.cy * gx + b.cx))
+      }
+    }
+
     // Anchor at die origin for full-die VBOs (nanometer-accurate in Float32 across 20mm+ dies) or viewport origin
     const anchorX = isFullDieBatch ? dieX0Um : vx0
     const anchorY = isFullDieBatch ? dieY0Um : vy1
     this.ensureStagingCapacity(Math.max(1, maxDecodedCells))
     const f32 = this.stagingF32
     const u32 = this.stagingU32
-    const sizeTable = index.size_table_dbu
+    const sizeWUm = this.sizeTableWUm
+    const sizeHUm = this.sizeTableHUm
+    const sizeTableLen = sizeWUm.length
     const qUm = index.pos_quantum_dbu * invDbu
     const hasCellKinds = store.hasCellKinds
     const allKinds = !hasCellKinds || (kindMask & 7) === 7
 
-    const tileCount = useTileGrid ? gx * gy : 0
     const tileOriginX = dx0 * invDbu
     const tileOriginY = dy0 * invDbu
     const tileStepX = spanX * invDbu
@@ -1896,12 +1989,11 @@ export class CellPlacementRenderer {
           if (!allKinds && ((kindMask >> kind) & 1) === 0) continue
           sid = rawSid & 0x3fff
         }
-        const sz = sizeTable[sid]
-        if (!sz) continue
+        if (sid >= sizeTableLen) continue
         const cx0 = origX + xs[i] * qUm
         const cy0 = origY + ys[i] * qUm
-        const cw = sz[0] * invDbu
-        const chUm = sz[1] * invDbu
+        const cw = sizeWUm[sid]
+        const chUm = sizeHUm[sid]
         if (!isFullDieBatch && (cx0 + cw < ox0 || cx0 > ox1 || cy0 + chUm < oy0 || cy0 > oy1)) continue
         const cx1 = cx0 + cw
         const cy1 = cy0 + chUm
@@ -2003,6 +2095,7 @@ export class CellPlacementRenderer {
       nodeIdsRef: nodeIds,
       nodeIdsCopy: existing && sameNodeIds(existing, nodeIds) ? existing.nodeIdsCopy : Int32Array.from(nodeIds),
       chunkDecodeRev: decodeRev,
+      builtAtMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
       missingChunks: missing,
       hasMissing: missing.length > 0,
       useTileGrid,
@@ -2284,6 +2377,7 @@ export class CellPlacementRenderer {
       nodeIdsRef: [],
       nodeIdsCopy: new Int32Array(0),
       chunkDecodeRev: decodeRev,
+      builtAtMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
       missingChunks: missingExactChunks,
       hasMissing: missingExactChunks.length > 0 || anyMissingDeep,
       deepSignature: sig,

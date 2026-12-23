@@ -3,7 +3,14 @@
  * hierarchy tree builder, and LRU cache for `DAFPCELL` v1 std-cell packs.
  */
 
-import { decodeDafpJsonIndex, inflateZlib, PartBodyCache, unpackDafpFrame } from './binaryPackCommon'
+import {
+  decodeDafpJsonIndex,
+  inflateZlib,
+  PartBodyCache,
+  startPartPrefetch,
+  unpackDafpFrame,
+  type PartPrefetchHandle,
+} from './binaryPackCommon'
 import type { CellPackSummary } from './floorplanApi'
 import type { FetchMultiArtifactSlices } from './packSliceClient'
 
@@ -402,6 +409,7 @@ export class CellPackStore {
       chunks?: Map<string, DecodedChunkBlock>
     },
     fetchMultiSlices?: FetchMultiArtifactSlices | null,
+    prefetchedParts?: PartPrefetchHandle | null,
   ) {
     this.index = index
     this.hasCellKinds = index.format_version >= 2
@@ -428,6 +436,9 @@ export class CellPackStore {
     })
     this.partArtifactIds = this.parts.partArtifactIds
     this.parts.addParts(summary?.parts)
+    if (prefetchedParts) {
+      this.parts.adoptPrefetched(prefetchedParts)
+    }
     const built = buildCellTree(index.nodes)
     this.treeRoots = built.roots
     this.treeById = built.byId
@@ -754,6 +765,15 @@ export class CellPackStore {
     if (pending === this.lastNotifiedPending) return
     this.lastNotifiedPending = pending
     for (const listener of this.pendingListeners) listener(pending)
+    // Guarantee any deferred renderer waiting for streaming settlement gets a final wakeup
+    if (!pending && !this.disposed) {
+      this.notifyChunkReady()
+    }
+  }
+
+  /** Register a one-shot callback invoked when the next chunk batch finishes decoding or streaming settles. */
+  registerChunkReadyListener(onReady: () => void): void {
+    if (!this.disposed) this.chunkReadyListeners.add(onReady)
   }
 
   descendantIdsForPath(path: string): number[] {
@@ -950,25 +970,28 @@ export class CellPackStore {
     }
     if (!missing.length) return
 
+    const commitVt = (m: VtRasterBlockMeta, raw: Uint8Array): boolean => {
+      if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+      this.vtRasterCache.set(m.channel, {
+        channelIdx: m.channelIdx,
+        channel: m.channel,
+        bx: m.bx,
+        by: m.by,
+        bw: m.bw,
+        bh: m.bh,
+        data: raw,
+      })
+      this.parts.addCachedBytes(raw.byteLength)
+      return true
+    }
+
     this.parts.dispatchSliceBatch({
       items: missing,
       inflight: this.vtRasterInflight,
       getKey: m => m.channel,
-      decodeItem: async (m, slice) => {
-        const raw = await inflateZlib(slice)
-        if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
-        this.vtRasterCache.set(m.channel, {
-          channelIdx: m.channelIdx,
-          channel: m.channel,
-          bx: m.bx,
-          by: m.by,
-          bw: m.bw,
-          bh: m.bh,
-          data: raw,
-        })
-        this.parts.addCachedBytes(raw.byteLength)
-        return true
-      },
+      expectedLength: m => m.bw * m.bh,
+      commitDecoded: commitVt,
+      decodeItem: async (m, slice) => commitVt(m, await inflateZlib(slice, m.bw * m.bh)),
       onReady: () => this.notifyVtRasterReady(),
     })
   }
@@ -1003,25 +1026,28 @@ export class CellPackStore {
     }
     if (!missing.length) return
 
+    const commitDrive = (m: DriveRasterBlockMeta, raw: Uint8Array): boolean => {
+      if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+      this.driveRasterCache.set(m.channel, {
+        channelIdx: m.channelIdx,
+        channel: m.channel,
+        bx: m.bx,
+        by: m.by,
+        bw: m.bw,
+        bh: m.bh,
+        data: raw,
+      })
+      this.parts.addCachedBytes(raw.byteLength)
+      return true
+    }
+
     this.parts.dispatchSliceBatch({
       items: missing,
       inflight: this.driveRasterInflight,
       getKey: m => m.channel,
-      decodeItem: async (m, slice) => {
-        const raw = await inflateZlib(slice)
-        if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
-        this.driveRasterCache.set(m.channel, {
-          channelIdx: m.channelIdx,
-          channel: m.channel,
-          bx: m.bx,
-          by: m.by,
-          bw: m.bw,
-          bh: m.bh,
-          data: raw,
-        })
-        this.parts.addCachedBytes(raw.byteLength)
-        return true
-      },
+      expectedLength: m => m.bw * m.bh,
+      commitDecoded: commitDrive,
+      decodeItem: async (m, slice) => commitDrive(m, await inflateZlib(slice, m.bw * m.bh)),
       onReady: () => this.notifyDriveRasterReady(),
     })
   }
@@ -1033,6 +1059,11 @@ export class CellPackStore {
       this.chunkCache.set(key, hit)
     }
     return hit
+  }
+
+  /** Fast O(1) cache read without mutating LRU Map order (for bulk VBO builds / streaming scans). */
+  peekChunk(key: string): DecodedChunkBlock | undefined {
+    return this.chunkCache.get(key)
   }
 
   isChunkInflight(key: string): boolean {
@@ -1085,28 +1116,31 @@ export class CellPackStore {
     }
     if (!missing.length) return
 
+    const commitCov = (m: CovBlockMeta, raw: Uint8Array): boolean => {
+      if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
+      if (!this.covCache.has(m.nodeId) && this.coverageMetaByNode.has(m.nodeId)) {
+        this.loadedMetaCovCount += 1
+      }
+      this.covCache.set(m.nodeId, {
+        nodeId: m.nodeId,
+        bx: m.bx,
+        by: m.by,
+        bw: m.bw,
+        bh: m.bh,
+        data: raw,
+      })
+      this._coverageRev += 1
+      this.parts.addCachedBytes(raw.byteLength)
+      return true
+    }
+
     this.parts.dispatchSliceBatch({
       items: missing,
       inflight: this.covInflight,
       getKey: m => m.nodeId,
-      decodeItem: async (m, slice) => {
-        const raw = await inflateZlib(slice)
-        if (this.disposed || raw.byteLength !== m.bw * m.bh) return false
-        if (!this.covCache.has(m.nodeId) && this.coverageMetaByNode.has(m.nodeId)) {
-          this.loadedMetaCovCount += 1
-        }
-        this.covCache.set(m.nodeId, {
-          nodeId: m.nodeId,
-          bx: m.bx,
-          by: m.by,
-          bw: m.bw,
-          bh: m.bh,
-          data: raw,
-        })
-        this._coverageRev += 1
-        this.parts.addCachedBytes(raw.byteLength)
-        return true
-      },
+      expectedLength: m => m.bw * m.bh,
+      commitDecoded: commitCov,
+      decodeItem: async (m, slice) => commitCov(m, await inflateZlib(slice, m.bw * m.bh)),
       onReady: () => this.notifyCovReady(),
     })
   }
@@ -1983,58 +2017,70 @@ export class CellPackStore {
     }
     if (!toFetch.length) return false
 
+    const bytesPerCell = this.hasCellAttrs ? 7 : 6
+    const commitChunk = (ch: ChunkBlockMeta, raw: Uint8Array): boolean => {
+      if (this.disposed) return false
+      const n = ch.cellCount
+      const hasAttrs = raw.byteLength === n * 7
+      if (!hasAttrs && raw.byteLength !== n * 6) return false
+      const n2 = n * 2
+      let xs: Uint16Array
+      let ys: Uint16Array
+      let sizeIdx: Uint16Array
+      if (IS_LITTLE_ENDIAN && (raw.byteOffset & 1) === 0) {
+        xs = new Uint16Array(raw.buffer, raw.byteOffset, n)
+        ys = new Uint16Array(raw.buffer, raw.byteOffset + n2, n)
+        sizeIdx = new Uint16Array(raw.buffer, raw.byteOffset + n2 * 2, n)
+      } else {
+        xs = new Uint16Array(n)
+        ys = new Uint16Array(n)
+        sizeIdx = new Uint16Array(n)
+        const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+        for (let i = 0; i < n; i++) {
+          xs[i] = dv.getUint16(i * 2, true)
+          ys[i] = dv.getUint16(n2 + i * 2, true)
+          sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
+        }
+      }
+      const attrs = hasAttrs ? new Uint8Array(raw.buffer, raw.byteOffset + n * 6, n) : null
+      const decoded: DecodedChunkBlock = {
+        key: ch.key,
+        chunkIndex: ch.chunkIndex,
+        nodeId: ch.nodeId,
+        cx: ch.cx,
+        cy: ch.cy,
+        cellCount: n,
+        xs,
+        ys,
+        sizeIdx,
+        attrs,
+        byteSize: hasAttrs ? n * 7 : n * 6,
+      }
+      this.chunkCache.set(ch.key, decoded)
+      this._chunkDecodeRev += 1
+      this.parts.addCachedBytes(decoded.byteSize)
+      return true
+    }
+
     this.parts.dispatchSliceBatch({
       items: toFetch,
       inflight: this.chunkInflight,
       getKey: ch => ch.key,
-      decodeItem: async (ch, slice) => {
-        const raw = await inflateZlib(slice)
-        if (this.disposed) return false
-        const n = ch.cellCount
-        const hasAttrs = raw.byteLength === n * 7
-        if (!hasAttrs && raw.byteLength !== n * 6) return false
-        const n2 = n * 2
-        let xs: Uint16Array
-        let ys: Uint16Array
-        let sizeIdx: Uint16Array
-        if (IS_LITTLE_ENDIAN && (raw.byteOffset & 1) === 0) {
-          xs = new Uint16Array(raw.buffer, raw.byteOffset, n)
-          ys = new Uint16Array(raw.buffer, raw.byteOffset + n2, n)
-          sizeIdx = new Uint16Array(raw.buffer, raw.byteOffset + n2 * 2, n)
-        } else {
-          xs = new Uint16Array(n)
-          ys = new Uint16Array(n)
-          sizeIdx = new Uint16Array(n)
-          const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
-          for (let i = 0; i < n; i++) {
-            xs[i] = dv.getUint16(i * 2, true)
-            ys[i] = dv.getUint16(n2 + i * 2, true)
-            sizeIdx[i] = dv.getUint16(n2 * 2 + i * 2, true)
-          }
-        }
-        const attrs = hasAttrs ? new Uint8Array(raw.buffer, raw.byteOffset + n * 6, n) : null
-        const decoded: DecodedChunkBlock = {
-          key: ch.key,
-          chunkIndex: ch.chunkIndex,
-          nodeId: ch.nodeId,
-          cx: ch.cx,
-          cy: ch.cy,
-          cellCount: n,
-          xs,
-          ys,
-          sizeIdx,
-          attrs,
-          byteSize: hasAttrs ? n * 7 : n * 6,
-        }
-        this.chunkCache.set(ch.key, decoded)
-        this._chunkDecodeRev += 1
-        this.parts.addCachedBytes(decoded.byteSize)
-        return true
-      },
+      expectedLength: ch => ch.cellCount * bytesPerCell,
+      commitDecoded: commitChunk,
+      decodeItem: async (ch, slice) => commitChunk(ch, await inflateZlib(slice, ch.cellCount * bytesPerCell)),
       onReady: () => this.notifyChunkReady(),
     })
     return false
   }
+}
+
+export interface LoadCellPackOptions {
+  /**
+   * Overlap downloading the first data parts with index fetch + JSON decode so 1x real-cell
+   * rendering starts immediately without serial index->render->part RTT delay.
+   */
+  prefetchParts?: boolean
 }
 
 export async function loadCellPackStore(
@@ -2042,23 +2088,29 @@ export async function loadCellPackStore(
   fetchBytes: FetchArtifactBytes,
   signal?: AbortSignal,
   fetchMultiSlices?: FetchMultiArtifactSlices | null,
+  options?: LoadCellPackOptions,
 ): Promise<CellPackStore> {
-  const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
-  const index = await decodeIndexFrame(indexBuf)
-  const store = new CellPackStore(index, summary, fetchBytes, undefined, fetchMultiSlices)
-  const covBlocks = index.coverage?.blocks
-  if (!signal?.aborted && fetchMultiSlices && covBlocks && covBlocks.length > 0 && covBlocks.length <= 4096) {
-    // Overlap L0 coverage slice load (IDB hit or 1 batched POST) with React state commit
-    store.ensureCoverage(covBlocks.map(b => b[0]), () => {})
+  const indexPromise = fetchBytes(summary.index_artifact_id, signal)
+  const prefetched = options?.prefetchParts && summary.parts?.length
+    ? startPartPrefetch({
+        parts: summary.parts,
+        fetchBytes,
+        frameSpec: CELL_PACK_FRAME_SPEC,
+        signal,
+        maxParts: 4,
+      })
+    : null
+  try {
+    const indexBuf = await indexPromise
+    const index = await decodeIndexFrame(indexBuf)
+    if (signal?.aborted) {
+      prefetched?.abort()
+      throw new DOMException('Aborted', 'AbortError')
+    }
+    return new CellPackStore(index, summary, fetchBytes, undefined, fetchMultiSlices, prefetched)
+  } catch (err) {
+    prefetched?.abort()
+    throw err
   }
-  if (!signal?.aborted && fetchMultiSlices && store.hasVtRaster) {
-    // Overlap tiny zoom-out Vth raster channels (<= 9 slices in part_0) cleanly
-    store.ensureVtRaster(() => {})
-  }
-  if (!signal?.aborted && fetchMultiSlices && store.hasDriveRaster) {
-    // Overlap zoom-out Drive-Strength raster channels (<= 8 slices in part_0) cleanly
-    store.ensureDriveRaster(() => {})
-  }
-  return store
 }
 

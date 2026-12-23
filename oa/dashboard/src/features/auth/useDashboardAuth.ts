@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { AuthConfig, Session } from '@/lib/types'
 import { appUrl } from '@/lib/appUrl'
 import { formatDashboardErrorMessage } from '@/lib/apiErrors'
-import { fetchJson, parseApiResponse, type ResponseFormat } from '@/lib/fetchJson'
+import { fetchJson, parseApiResponse, type FetchPriorityHint, type ResponseFormat } from '@/lib/fetchJson'
 import { clearSliceCache, setSliceCacheUser } from '@/features/floorplan/sliceCacheIdb'
 import { clearAllWorkbenchCaches } from '@/features/workspace/workbenchCache'
 
@@ -144,7 +144,13 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
 
   useEffect(() => () => abortRequests(), [enabled, abortRequests])
 
-  const request = useCallback(async <T,>(path: string, body?: Record<string, unknown> | string, plain: ResponseFormat = false, signal?: AbortSignal): Promise<T> => {
+  const request = useCallback(async <T,>(
+    path: string,
+    body?: Record<string, unknown> | string,
+    plain: ResponseFormat = false,
+    signal?: AbortSignal,
+    priority?: FetchPriorityHint,
+  ): Promise<T> => {
     if (!enabled || !config) throw new DashboardRequestError('AUTH_CONFIG', 503)
     if (config.mode === 'local_token' && !token) throw new DashboardRequestError('UNAUTHORIZED', 401)
     const controller = new AbortController()
@@ -160,6 +166,7 @@ function useDashboardAuthState(enabled: boolean, initial?: DashboardAuthSnapshot
         body,
         rawBody: typeof body === 'string',
         cache: immutableArtifactGet ? 'default' : 'no-store',
+        ...(priority ? { priority } : {}),
         redirect: 'error',
         plain,
         signal: controller.signal,

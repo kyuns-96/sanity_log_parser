@@ -29,20 +29,24 @@ import {
 import { type FloorplanVersionDetail } from '../floorplanApi'
 import { createMultiArtifactSliceFetcher } from '../packSliceClient'
 
+import type { FetchPriorityHint } from '@/lib/fetchJson'
+
 type AuthRequestFn = <T>(
   path: string,
   body?: Record<string, unknown>,
   plain?: 'blob',
   signal?: AbortSignal,
+  priority?: FetchPriorityHint,
 ) => Promise<T>
 
-function createArtifactBytesFetcher(request: AuthRequestFn) {
+function createArtifactBytesFetcher(request: AuthRequestFn, priority?: FetchPriorityHint) {
   return async (artifactId: string, sig?: AbortSignal): Promise<ArrayBuffer> => {
     const blob = await request<Blob>(
       `/api/floorplan/artifacts/${encodeURIComponent(artifactId)}/content`,
       undefined,
       'blob',
       sig,
+      priority,
     )
     return blob.arrayBuffer()
   }
@@ -253,11 +257,11 @@ export function useCoreFloorplanPackLoaders({
       replaceDisposable(setCellPackStore, null)
       return
     }
-    const fetchBytes = createArtifactBytesFetcher(request)
+    const fetchBytes = createArtifactBytesFetcher(request, 'high')
     const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
     return loadDisposableAsync(
       setCellPackStore,
-      sig => loadCellPackStore(cp, fetchBytes, sig, fetchMultiSlices),
+      sig => loadCellPackStore(cp, fetchBytes, sig, fetchMultiSlices, { prefetchParts: true }),
       setCellPackLoading,
     )
   }, [request, detail?.cell_pack, detail?.scene])
@@ -314,7 +318,7 @@ export function useCoreFloorplanPackLoaders({
       replaceDisposable(setCellNamePackStore, null)
       return
     }
-    const fetchBytes = createArtifactBytesFetcher(request)
+    const fetchBytes = createArtifactBytesFetcher(request, 'low')
     const fetchSlice = createArtifactSliceFetcher(request)
     const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
     const searchRemote = fpVerId ? createCellNameRemoteSearcher(request, fpVerId) : null
@@ -331,7 +335,7 @@ export function useCoreFloorplanPackLoaders({
       replaceDisposable(setPinPackStore, null)
       return
     }
-    const fetchBytes = createArtifactBytesFetcher(request)
+    const fetchBytes = createArtifactBytesFetcher(request, 'low')
     const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
     return loadDisposableAsync(
       setPinPackStore,
@@ -383,7 +387,7 @@ export function useCoreFloorplanPackLoaders({
       replaceDisposable(setScanPackStore, null)
       return
     }
-    const fetchBytes = createArtifactBytesFetcher(request)
+    const fetchBytes = createArtifactBytesFetcher(request, 'low')
     const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
     return loadDisposableAsync(
       setScanPackStore,

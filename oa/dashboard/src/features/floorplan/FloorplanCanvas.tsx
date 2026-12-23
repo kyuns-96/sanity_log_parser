@@ -1652,10 +1652,10 @@ export function FloorplanCanvas({
       cellPackStore.ensureDriveRaster(scheduleCellCovRev)
     }
     if (!allCellNodeIds.length) return
-    if (densityMap !== 'off' || densityDeltaOn || layers.cellOutline) {
+    if (densityMap !== 'off' || densityDeltaOn) {
       cellPackStore.ensureCoverage(allCellNodeIds, scheduleCellCovRev)
     }
-  }, [cellPackStore, allCellNodeIds, densityMap, densityDeltaOn, layers.cellOutline, scheduleCellCovRev])
+  }, [cellPackStore, allCellNodeIds, densityMap, densityDeltaOn, scheduleCellCovRev])
   useEffect(() => {
     if (!compareCellPackStore) return
     if (compareCellPackStore.hasVtRaster && densityDeltaOn) {

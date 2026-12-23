@@ -1,10 +1,14 @@
 /**
  * Shared binary pack primitives for Design Atlas client-side decoders:
- * - Native `DecompressionStream` (`deflate` / `gzip`) byte decompression
+ * - Fast table-driven RFC-1950/1951 synchronous inflate (<= 32 KiB) & off-thread Worker pool
+ *   with transparent native `DecompressionStream` (`deflate` / `gzip`) fallback
  * - 16-byte `<8sHHI` (`magic[8], version, artifact_type, body_length`) DAFP frame unpacker & JSON index decoder
- * - Two-tier bounded LRU `PartBodyCache` with batched `fetchMultiSlices` + full-part fallback
+ * - Two-tier bounded LRU `PartBodyCache` with batched `fetchMultiSlices`, pipelined part prefetch,
+ *   concurrency-capped full-part loads, and zero-copy Worker slab decompression
  */
 
+import { inflateSliceBatchOffThread } from './cellPackWorkerPool'
+import { inflateZlibSync } from './fastInflate'
 import type { FetchMultiArtifactSlices, MultiArtifactSliceItem } from './packSliceClient'
 
 export const DAFP_FRAME_HEADER_SIZE = 16
@@ -53,12 +57,27 @@ async function decompressBytes(
   return new Uint8Array(outBuf)
 }
 
-export function inflateZlib(compressed: Uint8Array): Promise<Uint8Array> {
+const FAST_SYNC_INFLATE_MAX_BYTES = 32_768 // Native C++ DecompressionStream wins above ~32 KiB single streams
+const WORKER_BATCH_MIN_ITEMS = 24
+const MAX_CONCURRENT_PART_LOADS = 6
+
+export function inflateZlibNative(compressed: Uint8Array): Promise<Uint8Array> {
   return decompressBytes(
     compressed,
     'deflate',
     'Browser does not support DecompressionStream("deflate").',
   )
+}
+
+export function inflateZlib(compressed: Uint8Array, expectedLen?: number): Promise<Uint8Array> {
+  if (compressed.byteLength <= FAST_SYNC_INFLATE_MAX_BYTES) {
+    try {
+      return Promise.resolve(inflateZlibSync(compressed, expectedLen))
+    } catch {
+      // Fall back to native DecompressionStream on FDICT or non-standard streams
+    }
+  }
+  return inflateZlibNative(compressed)
 }
 
 export function inflateGzip(compressed: Uint8Array): Promise<Uint8Array> {
@@ -130,6 +149,91 @@ export interface PartBodyCacheOptions {
   onPendingChange?: () => void
 }
 
+export interface PartPrefetchHandle {
+  readonly completed: Map<number, Uint8Array>
+  readonly inflight: Map<number, Promise<Uint8Array>>
+  abort: () => void
+  stopUnstarted: () => void
+}
+
+/**
+ * Overlap the first few immutable data-part GETs with index download/JSON parsing so
+ * HTTP/1.1 connection slots don't sit idle waiting for index decode + React commit.
+ * Unstarted parts are cancelled cleanly when handed off or aborted.
+ */
+export function startPartPrefetch(opts: {
+  parts: readonly { part_no: number; artifact_id: string; byte_length?: number }[]
+  fetchBytes: FetchBinaryArtifactBytes
+  frameSpec: Omit<DafpFrameSpec, 'expectedArtifactType'>
+  signal?: AbortSignal
+  maxParts?: number
+  maxTotalBytes?: number
+}): PartPrefetchHandle {
+  const completed = new Map<number, Uint8Array>()
+  const inflight = new Map<number, Promise<Uint8Array>>()
+  const ctrl = new AbortController()
+  let stopped = false
+
+  const abort = () => {
+    stopped = true
+    if (!ctrl.signal.aborted) ctrl.abort()
+  }
+  if (opts.signal) {
+    if (opts.signal.aborted) {
+      abort()
+    } else {
+      opts.signal.addEventListener('abort', abort, { once: true })
+    }
+  }
+
+  const maxParts = Math.max(0, opts.maxParts ?? 4)
+  const maxTotalBytes = opts.maxTotalBytes ?? (48 * 1024 * 1024)
+  if (!stopped && maxParts > 0 && opts.parts.length > 0) {
+    const sorted = [...opts.parts].sort((a, b) => a.part_no - b.part_no)
+    let launched = 0
+    let launchedBytes = 0
+    for (const p of sorted) {
+      if (launched >= maxParts) break
+      const blen = p.byte_length ?? 0
+      if (launched > 0 && blen > 0 && launchedBytes + blen > maxTotalBytes) break
+      launched += 1
+      launchedBytes += blen
+      const partNo = p.part_no
+      const promise = opts.fetchBytes(p.artifact_id, ctrl.signal)
+        .then(buf => {
+          const { body } = unpackDafpFrame(buf, {
+            ...opts.frameSpec,
+            expectedArtifactType: DAFP_ARTIFACT_TYPE_PART,
+          })
+          const copy = new Uint8Array(body.byteLength)
+          copy.set(body)
+          if (!ctrl.signal.aborted) {
+            completed.set(partNo, copy)
+          }
+          return copy
+        })
+        .finally(() => {
+          inflight.delete(partNo)
+        })
+      // Prevent unhandled rejection if caller aborts or never awaits this speculative part
+      promise.catch(() => {})
+      inflight.set(partNo, promise)
+    }
+  }
+
+  return {
+    completed,
+    inflight,
+    abort,
+    stopUnstarted: () => {
+      stopped = true
+      if (opts.signal) {
+        opts.signal.removeEventListener('abort', abort)
+      }
+    },
+  }
+}
+
 export class PartBodyCache {
   readonly partArtifactIds = new Map<number, string>()
   private readonly frameSpec: Omit<DafpFrameSpec, 'expectedArtifactType'>
@@ -142,6 +246,10 @@ export class PartBodyCache {
   private readonly onPendingChange?: () => void
   private readonly partCache = new Map<number, Uint8Array>()
   private readonly partInflight = new Map<number, Promise<Uint8Array>>()
+  private readonly abortCtrl = new AbortController()
+  private readonly partFetchQueue: (() => void)[] = []
+  private activePartFetches = 0
+  private readonly adoptedAborters: (() => void)[] = []
   private cachedBytes = 0
   private disposed = false
 
@@ -177,6 +285,44 @@ export class PartBodyCache {
     for (const p of parts) this.partArtifactIds.set(p.part_no, p.artifact_id)
   }
 
+  /** Adopt completed & in-flight speculative part fetches started while index was loading. */
+  adoptPrefetched(handle: PartPrefetchHandle): void {
+    if (this.disposed) {
+      handle.abort()
+      return
+    }
+    handle.stopUnstarted()
+    this.adoptedAborters.push(handle.abort)
+    for (const [partNo, body] of handle.completed) {
+      if (!this.partCache.has(partNo)) {
+        this.partCache.set(partNo, body)
+        this.cachedBytes += body.byteLength
+      }
+    }
+    let addedInflight = false
+    for (const [partNo, basePromise] of handle.inflight) {
+      if (this.partCache.has(partNo) || this.partInflight.has(partNo)) continue
+      const wrapped = basePromise
+        .then(copy => {
+          if (!this.disposed && !this.partCache.has(partNo)) {
+            this.partCache.set(partNo, copy)
+            this.cachedBytes += copy.byteLength
+            this.evictIfNeeded()
+          }
+          return copy
+        })
+        .finally(() => {
+          this.partInflight.delete(partNo)
+          this.onPendingChange?.()
+        })
+      wrapped.catch(() => {})
+      this.partInflight.set(partNo, wrapped)
+      addedInflight = true
+    }
+    this.evictIfNeeded()
+    if (addedInflight) this.onPendingChange?.()
+  }
+
   setPreloadedPart(partNo: number, body: Uint8Array, countBytes = true): void {
     this.partCache.set(partNo, body)
     if (countBytes) this.cachedBytes += body.byteLength
@@ -188,6 +334,15 @@ export class PartBodyCache {
 
   dispose(): void {
     this.disposed = true
+    if (!this.abortCtrl.signal.aborted) this.abortCtrl.abort()
+    while (this.adoptedAborters.length > 0) {
+      try {
+        this.adoptedAborters.pop()!()
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    this.partFetchQueue.length = 0
     this.partCache.clear()
     this.partInflight.clear()
     this.cachedBytes = 0
@@ -196,7 +351,14 @@ export class PartBodyCache {
   evictIfNeeded(): void {
     if (this.cachedBytes <= this.maxCacheBytes) return
     const target = this.maxCacheBytes * 0.8
-    if (this.primaryCache) {
+    // Evict raw compressed part bodies first (cheap to reload from browser HTTP cache)
+    // so decoded primary chunks stay resident and never thrash under memory pressure.
+    for (const [pno, body] of this.partCache) {
+      this.partCache.delete(pno)
+      this.cachedBytes -= body.byteLength
+      if (this.cachedBytes <= target) break
+    }
+    if (this.cachedBytes > this.maxCacheBytes && this.primaryCache) {
       let evicted = false
       for (const [k, ch] of this.primaryCache) {
         this.primaryCache.delete(k)
@@ -206,12 +368,13 @@ export class PartBodyCache {
       }
       if (evicted) this.onPrimaryEvict?.()
     }
-    if (this.cachedBytes > this.maxCacheBytes) {
-      for (const [pno, body] of this.partCache) {
-        this.partCache.delete(pno)
-        this.cachedBytes -= body.byteLength
-        if (this.cachedBytes <= target) break
-      }
+  }
+
+  private pumpPartFetchQueue(): void {
+    while (this.activePartFetches < MAX_CONCURRENT_PART_LOADS && this.partFetchQueue.length > 0) {
+      const start = this.partFetchQueue.shift()!
+      this.activePartFetches += 1
+      start()
     }
   }
 
@@ -228,26 +391,48 @@ export class PartBodyCache {
     if (!aid || !this.fetchBytes) {
       return Promise.reject(new Error(`Missing artifact id for ${this.frameSpec.label.toLowerCase()} part ${partNo}.`))
     }
-    const promise = this.fetchBytes(aid, signal)
-      .then(buf => {
-        const { body } = unpackDafpFrame(buf, {
-          ...this.frameSpec,
-          expectedArtifactType: DAFP_ARTIFACT_TYPE_PART,
-        })
-        // Copy body out of full frame ArrayBuffer so header overhead isn't retained if sliced
-        const copy = new Uint8Array(body.byteLength)
-        copy.set(body)
-        if (!this.disposed) {
-          this.partCache.set(partNo, copy)
-          this.cachedBytes += copy.byteLength
-          this.evictIfNeeded()
+    const fetchBytes = this.fetchBytes
+    const promise = new Promise<Uint8Array>((resolve, reject) => {
+      const run = () => {
+        if (this.disposed || signal?.aborted) {
+          this.activePartFetches = Math.max(0, this.activePartFetches - 1)
+          this.pumpPartFetchQueue()
+          reject(new DOMException('Aborted', 'AbortError'))
+          return
         }
-        return copy
-      })
-      .finally(() => {
-        this.partInflight.delete(partNo)
-        this.onPendingChange?.()
-      })
+        const reqCtrl = new AbortController()
+        const onAbort = () => reqCtrl.abort()
+        this.abortCtrl.signal.addEventListener('abort', onAbort, { once: true })
+        signal?.addEventListener('abort', onAbort, { once: true })
+        fetchBytes(aid, reqCtrl.signal)
+          .then(buf => {
+            const { body } = unpackDafpFrame(buf, {
+              ...this.frameSpec,
+              expectedArtifactType: DAFP_ARTIFACT_TYPE_PART,
+            })
+            const copy = new Uint8Array(body.byteLength)
+            copy.set(body)
+            if (!this.disposed) {
+              this.partCache.set(partNo, copy)
+              this.cachedBytes += copy.byteLength
+              this.evictIfNeeded()
+            }
+            resolve(copy)
+          })
+          .catch(reject)
+          .finally(() => {
+            this.abortCtrl.signal.removeEventListener('abort', onAbort)
+            signal?.removeEventListener('abort', onAbort)
+            this.activePartFetches = Math.max(0, this.activePartFetches - 1)
+            this.pumpPartFetchQueue()
+          })
+      }
+      this.partFetchQueue.push(run)
+      this.pumpPartFetchQueue()
+    }).finally(() => {
+      this.partInflight.delete(partNo)
+      this.onPendingChange?.()
+    })
     this.partInflight.set(partNo, promise)
     this.onPendingChange?.()
     return promise
@@ -283,6 +468,10 @@ export class PartBodyCache {
     inflight: Set<TKey>
     getKey: (item: TMeta) => TKey
     decodeItem: (item: TMeta, slice: Uint8Array) => Promise<boolean>
+    /** Optional expected uncompressed byte length per item for zero-resize slab inflation. */
+    expectedLength?: (item: TMeta) => number
+    /** Optional synchronous commit callback enabling off-thread Worker batch inflation. */
+    commitDecoded?: (item: TMeta, raw: Uint8Array) => boolean
     onReady: () => void
     concurrency?: number
   }): void {
@@ -298,14 +487,11 @@ export class PartBodyCache {
     }
     this.onPendingChange?.()
 
-    const decodeBatch = async (
+    const decodeBatchFallback = async (
       metas: readonly TMeta[],
       slices: readonly Uint8Array[],
-      emitProgressiveReady = false,
     ): Promise<boolean> => {
       let decodedAny = false
-      let lastReadyTs = typeof performance !== 'undefined' ? performance.now() : Date.now()
-      let dirtySinceNotify = false
       for (let start = 0; start < metas.length; start += concurrency) {
         if (this.disposed) return decodedAny
         const batch = metas.slice(start, start + concurrency)
@@ -314,7 +500,6 @@ export class PartBodyCache {
             try {
               if (await opts.decodeItem(m, slices[start + offsetIdx])) {
                 decodedAny = true
-                dirtySinceNotify = true
               }
             } catch {
               // Skip failed block
@@ -323,17 +508,81 @@ export class PartBodyCache {
             }
           }),
         )
-        if (emitProgressiveReady && dirtySinceNotify && !this.disposed && start + concurrency < metas.length) {
-          const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-          if (now - lastReadyTs >= 240) {
-            lastReadyTs = now
-            dirtySinceNotify = false
-            this.evictIfNeeded()
-            opts.onReady()
-          }
-        }
       }
       return decodedAny
+    }
+
+    const decodePartFast = async (metas: readonly TMeta[], body: Uint8Array): Promise<boolean> => {
+      if (this.disposed || !metas.length) return false
+      if (opts.commitDecoded && metas.length >= WORKER_BATCH_MIN_ITEMS) {
+        const count = metas.length
+        const srcOffsets = new Uint32Array(count)
+        const srcLengths = new Uint32Array(count)
+        const expectedLengths = new Uint32Array(count)
+        const getExp = opts.expectedLength
+        for (let i = 0; i < count; i++) {
+          const m = metas[i]
+          srcOffsets[i] = m.offset
+          srcLengths[i] = m.length
+          expectedLengths[i] = getExp ? Math.max(0, getExp(m) | 0) : 0
+        }
+        const workerRes = await inflateSliceBatchOffThread({
+          srcBytes: body,
+          srcOffsets,
+          srcLengths,
+          expectedLengths,
+        })
+        if (this.disposed) return false
+
+        const { slabViews, outSlabIndex, outOffsets, outLengths } = workerRes
+        let decodedAny = false
+        let failedIndices: number[] | null = null
+        const commit = opts.commitDecoded
+        for (let i = 0; i < count; i++) {
+          const sIdx = outSlabIndex[i]
+          if (sIdx >= 0) {
+            const off = outOffsets[i]
+            const len = outLengths[i]
+            if (commit(metas[i], slabViews[sIdx].subarray(off, off + len))) {
+              decodedAny = true
+            }
+          } else {
+            if (!failedIndices) failedIndices = []
+            failedIndices.push(i)
+          }
+        }
+        // Transparently retry any rare unsupported/FDICT slices with native DecompressionStream
+        if (failedIndices && failedIndices.length > 0 && !this.disposed) {
+          for (let start = 0; start < failedIndices.length; start += concurrency) {
+            if (this.disposed) break
+            const sliceBatch = failedIndices.slice(start, start + concurrency)
+            await Promise.all(
+              sliceBatch.map(async idx => {
+                const m = metas[idx]
+                try {
+                  if (await opts.decodeItem(m, body.subarray(m.offset, m.offset + m.length))) {
+                    decodedAny = true
+                  }
+                } catch {
+                  // Skip corrupt block
+                }
+              }),
+            )
+          }
+        }
+        return decodedAny
+      }
+      return decodeBatchFallback(
+        metas,
+        metas.map(m => body.subarray(m.offset, m.offset + m.length)),
+      )
+    }
+
+    const finalizeMetas = (metas: readonly TMeta[], decodedAny: boolean): void => {
+      for (const m of metas) opts.inflight.delete(opts.getKey(m))
+      if (decodedAny && !this.disposed) this.evictIfNeeded()
+      this.onPendingChange?.()
+      if (decodedAny && !this.disposed) opts.onReady()
     }
 
     if (this.fetchMultiSlices) {
@@ -349,8 +598,9 @@ export class PartBodyCache {
           continue
         }
         // Large batch for one part (e.g. initial full-chip real-cell load): fetch the entire
-        // part once via streaming GET instead of dozens of 512-slice POST queries, then decode in RAM.
-        if (this.fetchBytes && this.partArtifactIds.has(partNo) && (metas.length >= 96 || this.partInflight.has(partNo))) {
+        // part once via immutable cached GET instead of dozens of 512-slice POST queries,
+        // then decompress the entire part off-thread in the Worker pool.
+        if (this.fetchBytes && this.partArtifactIds.has(partNo) && (metas.length >= 64 || this.partInflight.has(partNo))) {
           fullPartLoads.push([partNo, metas])
           continue
         }
@@ -366,44 +616,37 @@ export class PartBodyCache {
         }
       }
 
-      if (cachedParts.length > 0) {
-        const allCachedMetas = cachedParts.flatMap(([ms]) => ms)
-        const allCachedSlices = cachedParts.flatMap(([ms, body]) =>
-          ms.map(m => body.subarray(m.offset, m.offset + m.length)),
-        )
-        void decodeBatch(allCachedMetas, allCachedSlices, allCachedMetas.length >= 256)
+      // Dispatch each already-cached part to its own Worker slot in parallel
+      for (const [ms, body] of cachedParts) {
+        void decodePartFast(ms, body)
           .then(decodedAny => {
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              opts.onReady()
-            }
+            finalizeMetas(ms, decodedAny)
           })
-          .finally(() => {
-            for (const m of allCachedMetas) opts.inflight.delete(opts.getKey(m))
-            this.onPendingChange?.()
+          .catch(() => {
+            finalizeMetas(ms, false)
           })
       }
+
+      // Prioritize already-prefetched inflight parts first, then largest chunk count / ascending partNo
+      fullPartLoads.sort((a, b) => {
+        const aIn = this.partInflight.has(a[0]) ? 0 : 1
+        const bIn = this.partInflight.has(b[0]) ? 0 : 1
+        if (aIn !== bIn) return aIn - bIn
+        return a[0] - b[0]
+      })
 
       for (const [partNo, metas] of fullPartLoads) {
         void this.loadPartBody(partNo)
           .then(async body => {
-            if (this.disposed) return
-            const decodedAny = await decodeBatch(
-              metas,
-              metas.map(m => body.subarray(m.offset, m.offset + m.length)),
-              metas.length >= 256,
-            )
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              opts.onReady()
+            if (this.disposed) {
+              finalizeMetas(metas, false)
+              return
             }
+            const decodedAny = await decodePartFast(metas, body)
+            finalizeMetas(metas, decodedAny)
           })
           .catch(() => {
-            // Clear inflight markers in finally
-          })
-          .finally(() => {
-            for (const m of metas) opts.inflight.delete(opts.getKey(m))
-            this.onPendingChange?.()
+            finalizeMetas(metas, false)
           })
       }
 
@@ -411,23 +654,19 @@ export class PartBodyCache {
         const flatMetas = sliceMetas.flat()
         void this.fetchMultiSlices(sliceItems)
           .then(async groups => {
-            if (this.disposed) return
+            if (this.disposed) {
+              finalizeMetas(flatMetas, false)
+              return
+            }
             const flatSlices: Uint8Array[] = []
             for (const g of groups) {
               for (const s of g) flatSlices.push(s)
             }
-            const decodedAny = await decodeBatch(flatMetas, flatSlices, flatMetas.length >= 256)
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              opts.onReady()
-            }
+            const decodedAny = await decodeBatchFallback(flatMetas, flatSlices)
+            finalizeMetas(flatMetas, decodedAny)
           })
           .catch(() => {
-            // Clear inflight markers in finally
-          })
-          .finally(() => {
-            for (const m of flatMetas) opts.inflight.delete(opts.getKey(m))
-            this.onPendingChange?.()
+            finalizeMetas(flatMetas, false)
           })
       } else if (cachedParts.length === 0 && fullPartLoads.length === 0) {
         this.onPendingChange?.()
@@ -438,24 +677,15 @@ export class PartBodyCache {
     for (const [partNo, metas] of byPart) {
       void this.loadPartBody(partNo)
         .then(async body => {
-          if (this.disposed) return
-          try {
-            const decodedAny = await decodeBatch(
-              metas,
-              metas.map(m => body.subarray(m.offset, m.offset + m.length)),
-            )
-            if (decodedAny && !this.disposed) {
-              this.evictIfNeeded()
-              opts.onReady()
-            }
-          } finally {
-            for (const m of metas) opts.inflight.delete(opts.getKey(m))
-            this.onPendingChange?.()
+          if (this.disposed) {
+            finalizeMetas(metas, false)
+            return
           }
+          const decodedAny = await decodePartFast(metas, body)
+          finalizeMetas(metas, decodedAny)
         })
         .catch(() => {
-          for (const m of metas) opts.inflight.delete(opts.getKey(m))
-          this.onPendingChange?.()
+          finalizeMetas(metas, false)
         })
     }
   }
