@@ -274,8 +274,9 @@ export function SchematicCanvas({
   const hoveredNet = localHoverNet ?? netOfEdge(hoveredEdgeId)
   const activeNets = new Set([selectedNet, hoveredNet].filter(net => net && layout.edges.some(r => r.edge.net === net)))
   const wrapRef = useRef<HTMLDivElement>(null)
-  const [scale, setScale] = useState(1)
-  const [pan, setPan] = useState({ x: 16, y: 16 })
+  const svgRef = useRef<SVGSVGElement>(null)
+  const [camera, setCamera] = useState({ scale: 1, x: 16, y: 16 })
+  const { scale } = camera
   const [dragging, setDragging] = useState(false)
   const dragOrigin = useRef({ mx: 0, my: 0, px: 0, py: 0 })
 
@@ -289,8 +290,7 @@ export function SchematicCanvas({
     const nextScale = Math.max(0.35, Math.min(1.18, Math.min(sx, sy)))
     const nx = (rect.width - layout.width * nextScale) / 2
     const ny = (rect.height - layout.height * nextScale) / 2
-    setScale(nextScale)
-    setPan({ x: Math.round(nx), y: Math.round(ny) })
+    setCamera({ scale: nextScale, x: Math.round(nx), y: Math.round(ny) })
   }
 
   useEffect(() => {
@@ -306,14 +306,14 @@ export function SchematicCanvas({
     if (!item || !el) return
     const rect = el.getBoundingClientRect()
     // If the entire schematic fits comfortably at current scale, keep all nodes visible; only pan if node is near/outside edge
-    const screenX = pan.x + (item.x + item.width / 2) * scale
-    const screenY = pan.y + (item.y + item.height / 2) * scale
+    const screenX = camera.x + (item.x + item.width / 2) * scale
+    const screenY = camera.y + (item.y + item.height / 2) * scale
     const inSafeBox =
       screenX > 120 && screenX < rect.width - 120 && screenY > 80 && screenY < rect.height - 80
     if (inSafeBox) return
     const targetScale = Math.max(scale, 0.85)
-    setScale(targetScale)
-    setPan({
+    setCamera({
+      scale: targetScale,
       x: Math.round(rect.width / 2 - (item.x + item.width / 2) * targetScale),
       y: Math.round(rect.height / 2 - (item.y + item.height / 2) * targetScale),
     })
@@ -323,16 +323,15 @@ export function SchematicCanvas({
   function handlePointerDown(e: React.PointerEvent<SVGSVGElement>) {
     if ((e.target as Element).closest('[data-sch-node], [data-sch-edge], [data-sch-pin]')) return
     setDragging(true)
-    dragOrigin.current = { mx: e.clientX, my: e.clientY, px: pan.x, py: pan.y }
+    dragOrigin.current = { mx: e.clientX, my: e.clientY, px: camera.x, py: camera.y }
     e.currentTarget.setPointerCapture(e.pointerId)
   }
 
   function handlePointerMove(e: React.PointerEvent<SVGSVGElement>) {
     if (!dragging) return
-    setPan({
-      x: dragOrigin.current.px + (e.clientX - dragOrigin.current.mx),
-      y: dragOrigin.current.py + (e.clientY - dragOrigin.current.my),
-    })
+    const x = dragOrigin.current.px + (e.clientX - dragOrigin.current.mx)
+    const y = dragOrigin.current.py + (e.clientY - dragOrigin.current.my)
+    setCamera(prev => ({ ...prev, x, y }))
   }
 
   function handlePointerUp(e: React.PointerEvent<SVGSVGElement>) {
@@ -345,19 +344,39 @@ export function SchematicCanvas({
     }
   }
 
-  function handleWheel(e: React.WheelEvent<SVGSVGElement>) {
-    e.preventDefault()
-    const factor = e.deltaY < 0 ? 1.12 : 0.89
-    setScale(prev => Math.max(0.28, Math.min(2.4, prev * factor)))
+  /** Zoom while keeping the schematic point under `(px, py)` (canvas-local px, default: center) in place. */
+  function zoomAt(factor: number, px?: number, py?: number) {
+    const rect = wrapRef.current?.getBoundingClientRect()
+    const ax = px ?? (rect?.width ?? 0) / 2
+    const ay = py ?? (rect?.height ?? 0) / 2
+    setCamera(prev => {
+      const next = Math.max(0.28, Math.min(2.4, prev.scale * factor))
+      const ratio = next / prev.scale
+      return { scale: next, x: ax - (ax - prev.x) * ratio, y: ay - (ay - prev.y) * ratio }
+    })
   }
+
+  // React attaches wheel listeners as passive, so preventDefault only works from a native listener.
+  useEffect(() => {
+    const svg = svgRef.current
+    if (!svg) return
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      if (e.deltaY === 0) return
+      const rect = svg.getBoundingClientRect()
+      zoomAt(e.deltaY < 0 ? 1.12 : 0.89, e.clientX - rect.left, e.clientY - rect.top)
+    }
+    svg.addEventListener('wheel', onWheel, { passive: false })
+    return () => svg.removeEventListener('wheel', onWheel)
+  }, [])
 
   return (
     <div ref={wrapRef} className="sch-canvas-wrap">
       <div className="sch-canvas-controls" role="toolbar" aria-label="회로도 확대 및 맞춤">
-        <Button variant="outline" size="icon-sm" aria-label="확대" onClick={() => setScale(s => Math.min(2.4, s * 1.18))}>
+        <Button variant="outline" size="icon-sm" aria-label="확대" onClick={() => zoomAt(1.18)}>
           <Plus size={14} />
         </Button>
-        <Button variant="outline" size="icon-sm" aria-label="축소" onClick={() => setScale(s => Math.max(0.28, s * 0.85))}>
+        <Button variant="outline" size="icon-sm" aria-label="축소" onClick={() => zoomAt(0.85)}>
           <Minus size={14} />
         </Button>
         <Button variant="outline" size="sm" aria-label="화면에 맞추기" onClick={fitView}>
@@ -372,13 +391,13 @@ export function SchematicCanvas({
       </div>
 
       <svg
+        ref={svgRef}
         className={`sch-svg${dragging ? ' sch-svg-dragging' : ''}`}
         role="img"
         aria-label="GCA 게이트 레벨 인터랙티브 회로도"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onWheel={handleWheel}
       >
         <defs>
           <pattern id="sch-grid-dots" width="24" height="24" patternUnits="userSpaceOnUse">
@@ -388,7 +407,7 @@ export function SchematicCanvas({
 
         <rect width="100%" height="100%" fill="url(#sch-grid-dots)" />
 
-        <g transform={`translate(${pan.x}, ${pan.y}) scale(${scale})`}>
+        <g transform={`translate(${camera.x}, ${camera.y}) scale(${scale})`}>
           {/* Wires layer */}
           <g className="sch-edges-layer">
             {drawnEdges.map((routed: RoutedEdge) => {
