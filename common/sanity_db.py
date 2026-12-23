@@ -159,8 +159,22 @@ class Database:
                     self._conn_tainted = True
                     self.close()
                     self._conn_tainted = False
-            self.conn = connect(**params, autocommit=True, cursor_factory=RealDictCursor, connect_timeout=10,
-                                application_name=f"sanity-{side}-bridge")
+            connect_kwargs = {
+                **params,
+                "autocommit": True,
+                "cursor_factory": RealDictCursor,
+                "connect_timeout": 10,
+                "application_name": f"sanity-{side}-bridge",
+            }
+            if _DEFAULT_CONNECT is not None and connect is _DEFAULT_CONNECT:
+                # Keep idle/in-flight TCP sockets alive across corporate firewalls/LBs.
+                connect_kwargs.update(
+                    keepalives=1,
+                    keepalives_idle=30,
+                    keepalives_interval=10,
+                    keepalives_count=3,
+                )
+            self.conn = connect(**connect_kwargs)
             self.conn.execute(
                 "SET statement_timeout = '60s'; SET lock_timeout = '5s'; SET idle_in_transaction_session_timeout = '60s'"
             )
