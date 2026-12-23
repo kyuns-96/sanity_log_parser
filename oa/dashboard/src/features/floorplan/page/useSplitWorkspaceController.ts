@@ -729,6 +729,7 @@ export function useSplitWorkspaceController({
                 x: m.x_um,
                 y: m.y_um,
                 kind: 'std',
+                anchor: 'center',
               })
             }
           }
@@ -765,6 +766,7 @@ export function useSplitWorkspaceController({
             x: node.x_um,
             y: node.y_um,
             kind: node.logic_kind === 'FF' ? 'ff' : node.logic_kind === 'LATCH' ? 'lat' : 'std',
+            anchor: 'center',
           }
           schematicSyncOriginRef.current = { name: entry.fullPath, ts: Date.now() }
           h?.controlCellsSelection({ mode: 'replace', entries: [entry], focus: autoZoom })
@@ -774,13 +776,10 @@ export function useSplitWorkspaceController({
       onSelectNetInFloorplan: (netName, _edge, cone, { autoZoom, loadRoutes }) => {
         schematicSyncOriginRef.current = { name: netName, ts: Date.now() }
         const h = canvasHandleRef.current
-        if (loadRoutes && detail?.net_route_pack && h) {
-          h.searchNetRoutes(netName, 'exact', true)
-          return
-        }
-        if (!cone || !h) return
+        if (!h) return
+        const wantRoutes = Boolean(loadRoutes && detail?.net_route_pack)
         const touchedIds = new Set<string>()
-        for (const e of cone.edges) {
+        for (const e of cone?.edges ?? []) {
           if (e.net === netName) {
             touchedIds.add(e.source)
             touchedIds.add(e.target)
@@ -790,7 +789,7 @@ export function useSplitWorkspaceController({
         const cellEntries: ResolvedCellNameEntry[] = []
         const macroSet = new Set<string>()
         const macroByName = new Map((detail?.scene?.macros || []).map(m => [m.inst_name, m]))
-        for (const nd of cone.nodes) {
+        for (const nd of cone?.nodes ?? []) {
           if (!touchedIds.has(nd.id)) continue
           if (macroByName.has(nd.name)) {
             macroSet.add(nd.name)
@@ -803,6 +802,7 @@ export function useSplitWorkspaceController({
               x: nd.x_um,
               y: nd.y_um,
               kind: nd.logic_kind === 'FF' ? 'ff' : nd.logic_kind === 'LATCH' ? 'lat' : 'std',
+              anchor: 'center',
             })
           }
           if (typeof nd.x_um === 'number' && typeof nd.y_um === 'number') {
@@ -819,19 +819,15 @@ export function useSplitWorkspaceController({
           schematicSyncOriginRef.current = { name: cellEntries[0].fullPath, ts: Date.now() }
           h.controlCellsSelection({ mode: 'replace', entries: cellEntries, focus: false })
         }
-        if (autoZoom && pts.length > 0) {
-          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-          for (const [x, y] of pts) {
-            if (x < minX) minX = x
-            if (y < minY) minY = y
-            if (x > maxX) maxX = x
-            if (y > maxY) maxY = y
-          }
-          if (maxX - minX < 4 && maxY - minY < 4) {
-            h.focusPoint(minX, minY, 3.2)
-          } else {
-            h.focusBbox([minX, minY, maxX, maxY], 0.35)
-          }
+        let bbox: [number, number, number, number] | null = null
+        for (const [x, y] of pts) {
+          if (!bbox) bbox = [x, y, x, y]
+          else bbox = [Math.min(bbox[0], x), Math.min(bbox[1], y), Math.max(bbox[2], x), Math.max(bbox[3], y)]
+        }
+        if (wantRoutes && h.searchNetRoutes(netName, 'exact', true, autoZoom ? { fallbackBbox: bbox } : undefined).ok) return
+        if (autoZoom && bbox) {
+          if (bbox[2] - bbox[0] < 4 && bbox[3] - bbox[1] < 4) h.focusPoint(bbox[0], bbox[1], 3.2)
+          else h.focusBbox(bbox, 0.35)
         }
       },
     }

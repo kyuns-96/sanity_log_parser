@@ -377,6 +377,7 @@ export function useFloorplanPackGlRenderers({
       const res = cellPackStore.findCellByOrigin(highlightedCell.x, highlightedCell.y, {
         preferredPath: highlightedCell.parentPath,
         kind: highlightedCell.kind,
+        anchor: highlightedCell.anchor,
       })
       if (res.hit) {
         return {

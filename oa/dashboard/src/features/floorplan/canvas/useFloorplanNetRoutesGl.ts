@@ -279,8 +279,8 @@ export function useFloorplanNetRoutesGl({
     })
   }, [effectiveMaxZoom, baseW, baseH, centerX, centerY, setView])
 
-  const runNetRouteSearchImplRef = useRef<(overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => void>(() => {})
-  runNetRouteSearchImplRef.current = (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => {
+  const runNetRouteSearchImplRef = useRef<(overrideQuery?: string, overrideKind?: 'prefix' | 'exact', fit?: { fallbackBbox: [number, number, number, number] | null }) => void>(() => {})
+  runNetRouteSearchImplRef.current = (overrideQuery?: string, overrideKind?: 'prefix' | 'exact', fit?: { fallbackBbox: [number, number, number, number] | null }) => {
     const q = (overrideQuery ?? netRouteSearchQuery).trim()
     const kind = overrideKind ?? netRouteSearchKind
     if (!q || !netRoutePackSummary) {
@@ -306,11 +306,14 @@ export function useFloorplanNetRoutesGl({
       .then(buf => {
         if (!ac.signal.aborted && netRouteReqSeqRef.current === reqSeq) {
           setNetRouteBuffer(buf)
+          const target = (buf.segCount > 0 && buf.meta.data_bbox_um) || fit?.fallbackBbox
+          if (fit && target) focusNetRouteBbox(target)
         }
       })
       .catch(err => {
         if (ac.signal.aborted || netRouteReqSeqRef.current !== reqSeq) return
         setNetRouteError(err instanceof Error ? err.message : '배선 조회 실패')
+        if (fit?.fallbackBbox) focusNetRouteBbox(fit.fallbackBbox)
       })
       .finally(() => {
         if (netRouteReqSeqRef.current === reqSeq) {
@@ -319,8 +322,8 @@ export function useFloorplanNetRoutesGl({
         }
       })
   }
-  const runNetRouteSearch = useCallback((overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => {
-    runNetRouteSearchImplRef.current(overrideQuery, overrideKind)
+  const runNetRouteSearch = useCallback((overrideQuery?: string, overrideKind?: 'prefix' | 'exact', fit?: { fallbackBbox: [number, number, number, number] | null }) => {
+    runNetRouteSearchImplRef.current(overrideQuery, overrideKind, fit)
   }, [])
 
   // Request vias from OA server when vias are enabled AND zoomed in enough for WebGL2 to draw them cleanly

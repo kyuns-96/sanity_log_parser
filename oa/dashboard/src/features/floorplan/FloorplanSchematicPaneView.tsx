@@ -115,7 +115,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
     const [pullControlPins, setPullControlPins] = useState(false)
     const [followSelection, setFollowSelection] = useState(true)
     const [autoZoom, setAutoZoom] = useState(true)
-    const [autoLoadRoutes, setAutoLoadRoutes] = useState(false)
+    const [autoLoadRoutes, setAutoLoadRoutes] = useState(true)
     const [showPhysicalOverlay, setShowPhysicalOverlay] = useState(true)
 
     const [cone, setCone] = useState<SchematicCone | null>(null)
@@ -1099,8 +1099,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                   onClick={() => setAutoLoadRoutes(v => !v)}
                   title={
                     autoLoadRoutes
-                      ? '와이어/핀 클릭 시 실제 메탈 배선(DAFPNET1) 자동 점등 (ON — 대형 넷은 느릴 수 있음)'
-                      : '와이어/핀 클릭 시 배선 자동 로드 꺼짐 (OFF 기본 — 필요할 때 하단 배선 점등 버튼으로 수동 로드)'
+                      ? '와이어/핀 클릭 시 실제 메탈 배선(DAFPNET1) 자동 점등 (ON 기본 — 대형 넷은 느릴 수 있음)'
+                      : '와이어/핀 클릭 시 핀-핀 직선만 표시 (OFF — 하단 배선 점등 버튼으로 수동 로드)'
                   }
                 >
                   <Route size={11} />

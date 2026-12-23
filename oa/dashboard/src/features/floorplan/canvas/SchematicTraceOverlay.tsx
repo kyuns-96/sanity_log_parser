@@ -1,5 +1,8 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { CellPackStore } from '../cellPack'
 import type { EffectiveMacroBox, MacroBox } from '../floorplanApi'
+import type { PinPackStore } from '../pinPack'
+import { resolveSchematicPinAnchors, schematicPinKey } from '../schematicPinAnchors'
 import { buildLiveMacroTransformMap } from '../flylinePack'
 import type { SchematicPhysicalOverlayState } from '../schematicTraceApi'
 import { clipPolylineToRect } from '../topCanvasHelpers'
@@ -8,6 +11,11 @@ export interface SchematicTraceOverlayProps {
   overlay: SchematicPhysicalOverlayState | null
   origMacros: readonly MacroBox[] | undefined
   effectiveMacros: readonly EffectiveMacroBox[]
+  cellPackStore: CellPackStore | null
+  pinPackStore: PinPackStore | null
+  pinPackRev: number
+  /** Whether the real metal route of the selected net is drawn by the Net Routes layer. */
+  netRouteState: 'none' | 'loading' | 'shown'
   width: number
   height: number
   vbX: number
@@ -49,6 +57,10 @@ export function SchematicTraceOverlay({
   overlay,
   origMacros,
   effectiveMacros,
+  cellPackStore,
+  pinPackStore,
+  pinPackRev,
+  netRouteState,
   width,
   height,
   vbX,
@@ -62,6 +74,25 @@ export function SchematicTraceOverlay({
     () => buildLiveMacroTransformMap(origMacros, effectiveMacros),
     [origMacros, effectiveMacros],
   )
+
+  const nodes = overlay?.enabled ? overlay.nodes : undefined
+  const edges = overlay?.enabled ? overlay.edges : undefined
+  const selNetName = overlay?.selectedNetName || null
+  const [chunkRev, setChunkRev] = useState(0)
+  const anchors = useMemo(
+    () => (nodes && edges
+      ? resolveSchematicPinAnchors(nodes, edges, selNetName, cellPackStore, pinPackStore, effectiveMacros)
+      : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- chunkRev / pinPackRev re-resolve after chunks decode
+    [nodes, edges, selNetName, cellPackStore, pinPackStore, effectiveMacros, chunkRev, pinPackRev],
+  )
+  useEffect(() => {
+    // Whole-cone views reuse already decoded chunks; only a selected net is worth fetching pins for.
+    if (!anchors || !selNetName) return
+    const onReady = () => setChunkRev(v => v + 1)
+    if (anchors.missingCellChunks.length > 0) cellPackStore?.ensureVisibleChunks(anchors.missingCellChunks, onReady)
+    if (anchors.missingPinChunks.length > 0) pinPackStore?.ensureChunks(anchors.missingPinChunks, onReady)
+  }, [anchors, selNetName, cellPackStore, pinPackStore])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -80,14 +111,13 @@ export function SchematicTraceOverlay({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.clearRect(0, 0, cw, ch)
 
-    if (!overlay || !overlay.enabled || overlay.nodes.length === 0 || k <= 0) return
+    if (!overlay || !overlay.enabled || overlay.nodes.length === 0 || k <= 0 || !anchors) return
 
     const invK = 1 / k
     const toSx = (xUm: number) => (xUm - vbX) * invK
     const toSy = (yUm: number) => (-yUm - vbY) * invK
 
     const nodeXY = new Map<string, [number, number]>()
-    const nodeById = new Map(overlay.nodes.map(n => [n.id, n]))
     for (const nd of overlay.nodes) {
       const tr = macroTransforms.get(nd.name)
       if (tr) {
@@ -111,7 +141,7 @@ export function SchematicTraceOverlay({
 
     // 1. Draw collapsed BUF_CHAIN physical repeater polylines (screen-clipped so deep zoom never dashes off-screen megapixel spans)
     const screenClip = { x0: -32, y0: -32, x1: cw + 32, y1: ch + 32 }
-    for (const nd of overlay.nodes) {
+    for (const nd of selNetName ? [] : overlay.nodes) {
       if (nd.logic_kind !== 'BUF_CHAIN' || !nd.collapsed_members?.length) continue
       const pts: [number, number][] = []
       for (const m of nd.collapsed_members) {
@@ -156,13 +186,15 @@ export function SchematicTraceOverlay({
         const isHov = Boolean(overlay.hoveredEdgeId && e.id === overlay.hoveredEdgeId)
         const isSpecial = isSelNet || isHov
         if (highlightPass !== isSpecial) continue
-        const p0 = nodeXY.get(e.source)
-        const p1 = nodeXY.get(e.target)
+        // With a net selected only that net is drawn, and its real route replaces the straight lines.
+        if (selNetName && (!isSelNet || netRouteState !== 'none')) continue
+        const p0 = anchors.byKey.get(schematicPinKey(e.source, e.source_pin))
+        const p1 = anchors.byKey.get(schematicPinKey(e.target, e.target_pin))
         if (!p0 || !p1) continue
-        const x0 = toSx(p0[0])
-        const y0 = toSy(p0[1])
-        const x1 = toSx(p1[0])
-        const y1 = toSy(p1[1])
+        const x0 = toSx(p0.x)
+        const y0 = toSy(p0.y)
+        const x1 = toSx(p1.x)
+        const y1 = toSy(p1.y)
 
         if (isSpecial) {
           ctx.strokeStyle = haloBg
@@ -185,8 +217,8 @@ export function SchematicTraceOverlay({
         drawChevron(ctx, x0, y0, x1, y1, isSpecial ? 8 : 5.5)
 
         if (isSpecial) {
-          const distUm = Math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-          if (distUm >= 1) {
+          const distUm = Math.hypot(p1.x - p0.x, p1.y - p0.y)
+          if (distUm >= 1 && (isHov || anchors.byKey.size <= 12)) {
             const mx = (x0 + x1) * 0.5
             const my = (y0 + y1) * 0.5
             const txt = `${distUm.toFixed(0)}µm`
@@ -210,8 +242,40 @@ export function SchematicTraceOverlay({
     drawEdgePass(false)
     drawEdgePass(true)
 
-    // 3. Draw traced node markers + prominent ring/label for selected / hovered / focus nodes
+    // 3. Selected net: mark its physical pins (driver = square, load = circle; hollow = pin not resolved, cell center)
+    if (selNetName) {
+      const labelled = anchors.byKey.size <= 12
+      ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+      for (const a of anchors.byKey.values()) {
+        const sx = toSx(a.x)
+        const sy = toSy(a.y)
+        if (sx < -16 || sx > cw + 16 || sy < -16 || sy > ch + 16) continue
+        const color = a.isDriver ? hovColor : selNetColor
+        const r = a.isDriver ? 5 : 4
+        ctx.beginPath()
+        if (a.isDriver) ctx.rect(sx - r, sy - r, r * 2, r * 2)
+        else ctx.arc(sx, sy, r, 0, Math.PI * 2)
+        ctx.fillStyle = a.exact ? color : haloBg
+        ctx.strokeStyle = a.exact ? haloBg : color
+        ctx.lineWidth = 1.6
+        ctx.fill()
+        ctx.stroke()
+        if (labelled) {
+          ctx.textAlign = 'left'
+          ctx.textBaseline = 'middle'
+          ctx.lineWidth = 3
+          ctx.strokeStyle = haloBg
+          const label = a.pin.replace(/\\/g, '')
+          ctx.strokeText(label, sx + r + 4, sy)
+          ctx.fillStyle = color
+          ctx.fillText(label, sx + r + 4, sy)
+        }
+      }
+    }
+
+    // 4. Draw traced node markers + prominent ring/label for selected / hovered / focus nodes
     for (const nd of overlay.nodes) {
+      if (selNetName && nd.id !== overlay.hoveredNodeId) continue
       const p = nodeXY.get(nd.id)
       if (!p) continue
       const sx = toSx(p[0])
@@ -283,10 +347,7 @@ export function SchematicTraceOverlay({
         ctx.fillText(label, lx + 6, ly + 10)
       }
     }
-
-    // Ensure selected net endpoints from nodeById remain cleanly referenced (keeps TS strict)
-    void nodeById
-  }, [overlay, macroTransforms, width, height, vbX, vbY, k, isDarkTheme])
+  }, [overlay, anchors, selNetName, netRouteState, macroTransforms, width, height, vbX, vbY, k, isDarkTheme])
 
   if (!overlay || !overlay.enabled || overlay.nodes.length === 0) return null
 

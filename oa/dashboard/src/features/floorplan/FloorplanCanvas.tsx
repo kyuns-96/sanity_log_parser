@@ -2632,7 +2632,7 @@ export function FloorplanCanvas({
     connectivityPackSummary: ConnectivityPackSummary | null | undefined
     netRouteBuffer: NetRouteRenderBuffer | null
     netRouteCanRunDiff: boolean
-    runNetRouteSearch: (overrideQuery?: string, overrideKind?: 'prefix' | 'exact') => void
+    runNetRouteSearch: (overrideQuery?: string, overrideKind?: 'prefix' | 'exact', fit?: { fallbackBbox: [number, number, number, number] | null }) => void
     matchedNetPinsSummary: MatchedNetPinsSummary | null
     focusMatchedPin: (mp: MatchedNetPin) => void
     clearCellSelection: (syncExternal?: boolean) => void
