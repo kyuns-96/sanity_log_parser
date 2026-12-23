@@ -399,6 +399,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             out["pinFilter"] = pin_f
         for camel, snake in (
             ("collapseBuffers", "collapse_buffers"),
+            ("foldModules", "fold_modules"),
             ("stopAtSeq", "stop_at_seq"),
             ("followSelection", "follow_selection"),
             ("autoZoom", "auto_zoom"),

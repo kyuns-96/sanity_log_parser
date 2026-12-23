@@ -425,6 +425,8 @@ export function validateViewCategoryAction(
       if (pinF) out.pinFilter = pinF
       const cb = asBoolean(raw.collapseBuffers ?? raw.collapse_buffers)
       if (cb !== undefined) out.collapseBuffers = cb
+      const fm = asBoolean(raw.foldModules ?? raw.fold_modules)
+      if (fm !== undefined) out.foldModules = fm
       const sas = asBoolean(raw.stopAtSeq ?? raw.stop_at_seq)
       if (sas !== undefined) out.stopAtSeq = sas
       const fs = asBoolean(raw.followSelection ?? raw.follow_selection)

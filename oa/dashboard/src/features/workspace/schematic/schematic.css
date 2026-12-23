@@ -134,6 +134,7 @@
 .sch-k-icg      { --nk-fill: #eff6ff; --nk-stroke: #2563eb; --nk-badge: #dbeafe; --nk-text: #1e40af; }
 .sch-k-ff       { --nk-fill: #f5f3ff; --nk-stroke: #7c3aed; --nk-badge: #ede9fe; --nk-text: #5b21b6; }
 .sch-k-chain    { --nk-fill: #f8fafc; --nk-stroke: #64748b; --nk-badge: #e2e8f0; --nk-text: #334155; }
+.sch-k-hier     { --nk-fill: #f1f5f9; --nk-stroke: #64748b; --nk-badge: #e2e8f0; --nk-text: #1e293b; }
 .sch-k-tie      { --nk-fill: #fef3c7; --nk-stroke: #b45309; --nk-badge: #fde68a; --nk-text: #78350f; }
 .sch-k-macro    { --nk-fill: #fdf2f8; --nk-stroke: #be185d; --nk-badge: #fce7f3; --nk-text: #831843; }
 .sch-k-buf      { --nk-fill: #f0fdfa; --nk-stroke: #0f766e; --nk-badge: #ccfbf1; --nk-text: #115e59; }
@@ -150,6 +151,7 @@
 :root[data-theme='dark'] .sch-k-icg     { --nk-fill: #182c4a; --nk-stroke: #5b9bff; --nk-badge: #1f3a66; --nk-text: #bfdbfe; }
 :root[data-theme='dark'] .sch-k-ff      { --nk-fill: #251f45; --nk-stroke: #a78bfa; --nk-badge: #35296b; --nk-text: #ddd6fe; }
 :root[data-theme='dark'] .sch-k-chain   { --nk-fill: #1d2d44; --nk-stroke: #8a9bb3; --nk-badge: #2a3f5c; --nk-text: #cbd5e1; }
+:root[data-theme='dark'] .sch-k-hier    { --nk-fill: #1a2a40; --nk-stroke: #8a9bb3; --nk-badge: #2a3f5c; --nk-text: #e7effb; }
 :root[data-theme='dark'] .sch-k-tie     { --nk-fill: #3a2d18; --nk-stroke: #d9a13a; --nk-badge: #54401b; --nk-text: #fde68a; }
 :root[data-theme='dark'] .sch-k-macro   { --nk-fill: #3a1f33; --nk-stroke: #ec6aa8; --nk-badge: #54274a; --nk-text: #fbcfe8; }
 :root[data-theme='dark'] .sch-k-buf     { --nk-fill: #133131; --nk-stroke: #2dd4bf; --nk-badge: #1a4746; --nk-text: #99f6e4; }
@@ -787,4 +789,30 @@
 
 .sch-pin-group.is-interactive:hover circle {
   r: 4.5;
+}
+
+.sch-edge,
+.sch-junction {
+  transition: opacity 0.12s ease;
+}
+
+.sch-edge.is-dimmed,
+.sch-junction.is-dimmed {
+  opacity: 0.22;
+}
+
+.sch-net-label,
+.sch-node-label {
+  paint-order: stroke;
+  stroke: var(--sch-canvas);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.sch-inspector-path {
+  flex-basis: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
