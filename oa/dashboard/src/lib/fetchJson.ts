@@ -1,11 +1,14 @@
 export type ResponseFormat = boolean | 'blob' | 'response'
 
+export type FetchPriorityHint = 'high' | 'low' | 'auto'
+
 export interface FetchJsonOptions<E extends Error> {
   body?: unknown
   rawBody?: boolean
   headers?: Record<string, string>
   signal?: AbortSignal
   cache?: RequestCache
+  priority?: FetchPriorityHint
   redirect?: RequestRedirect
   plain?: ResponseFormat
   createError: (code: string, status: number) => E
@@ -63,17 +66,19 @@ export async function fetchJson<T, E extends Error>(url: string, options: FetchJ
   }
   let response: Response
   try {
-    response = await fetch(url, {
+    const init: RequestInit & { priority?: FetchPriorityHint } = {
       method: hasBody ? 'POST' : 'GET',
       credentials: 'same-origin',
       cache: options.cache ?? 'no-store',
+      ...(options.priority ? { priority: options.priority } : {}),
       ...(options.redirect ? { redirect: options.redirect } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(hasBody
         ? { body: options.rawBody && typeof options.body === 'string' ? options.body : JSON.stringify(options.body) }
         : {}),
       signal: options.signal,
-    })
+    }
+    response = await fetch(url, init)
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
     if (options.networkErrorCode) throw options.createError(options.networkErrorCode, 0)
