@@ -274,11 +274,26 @@ export function CellPillOverlay({
             {groupFlowOverlay.segments.map(seg => {
               const d = `M ${seg.x1} ${seg.y1} Q ${seg.qx} ${seg.qy} ${seg.x2} ${seg.y2}`
               const isDrag = draggingFlowId === seg.id
+              const styleCls = seg.style === 'thick' ? ' is-thick' : seg.style === 'dashed' ? ' is-dashed' : ''
+              const detourCls = seg.isDetour ? ' is-detour' : ''
+              const arrowStr = seg.bidirectional ? '↔' : '→'
+              const distStr = seg.manhattanUm !== null ? ` · ${seg.manhattanUm.toLocaleString()} µm` : ''
+              const lblStr = seg.label ? ` · ${seg.label}` : ''
+              const detourStr = seg.isDetour ? ' · ⚠ 역행/우회 의심' : ''
+              const segTitle = `${seg.fromName} ${arrowStr} ${seg.toName}${lblStr}${distStr}${detourStr} (드래그: 곡선 조정${seg.isManual ? ' · 더블클릭: 자동 복원' : ''})`
+              const badgeText = seg.label
+                ? (seg.manhattanUm !== null && seg.highlighted ? `${seg.label} · ${seg.manhattanUm.toLocaleString()}µm` : seg.label)
+                : (seg.highlighted && seg.manhattanUm !== null ? `${seg.manhattanUm.toLocaleString()}µm` : '')
+              const badgeW = badgeText ? Math.min(148, Math.max(32, badgeText.length * 6.2 + 12)) : 0
+              // Offset edge label perpendicular to the edge so it never overlaps the midpoint arrow
+              const isSteepVertical = Math.abs(seg.uy) > 0.72
+              const lblOffsetX = isSteepVertical ? badgeW * 0.5 + 11 : 0
+              const lblOffsetY = isSteepVertical ? 0 : -15
               return (
                 <g
                   key={seg.id}
-                  className={`fp-gf-seg${seg.highlighted ? ' is-highlighted' : ''}${isDrag ? ' is-dragging' : ''}`}
-                  opacity={seg.dimmed ? 0.22 : 1}
+                  className={`fp-gf-seg${styleCls}${detourCls}${seg.highlighted ? ' is-highlighted' : ''}${isDrag ? ' is-dragging' : ''}`}
+                  opacity={seg.dimmed ? 0.18 : 1}
                 >
                   <path d={d} className="fp-gf-halo" />
                   <path d={d} className="fp-gf-line" />
@@ -304,12 +319,30 @@ export function CellPillOverlay({
                       emitViewStateNow(nextState)
                     }}
                   >
-                    <title>드래그하여 화살표 곡선 위치 조정{seg.isManual ? ' · 더블클릭으로 자동 경로 복원' : ''}</title>
+                    <title>{segTitle}</title>
                     <circle r={12} className="fp-gf-hit" />
                     <circle r={8.5} className="fp-gf-ring" />
                     <g transform={`rotate(${seg.angleDeg})`}>
-                      <path d="M-8 -5.5 L5 0 L-8 5.5 L-5 0 Z" className="fp-gf-arrow" />
+                      {seg.bidirectional ? (
+                        <>
+                          <path d="M1 -4.8 L9.5 0 L1 4.8 L3.2 0 Z" className="fp-gf-arrow" />
+                          <path d="M-1 -4.8 L-9.5 0 L-1 4.8 L-3.2 0 Z" className="fp-gf-arrow" />
+                        </>
+                      ) : (
+                        <path
+                          d={seg.style === 'thick' ? 'M-9 -6.2 L6.5 0 L-9 6.2 L-5.5 0 Z' : 'M-8 -5.5 L5 0 L-8 5.5 L-5 0 Z'}
+                          className="fp-gf-arrow"
+                        />
+                      )}
                     </g>
+                    {badgeText && (
+                      <g transform={`translate(${lblOffsetX}, ${lblOffsetY})`} className="fp-gf-edge-label-wrap">
+                        <rect x={-badgeW * 0.5} y={-8} width={badgeW} height={16} rx={8} className="fp-gf-edge-label-bg" />
+                        <text x={0} y={3.2} textAnchor="middle" className="fp-gf-edge-label-text">
+                          {badgeText}
+                        </text>
+                      </g>
+                    )}
                   </g>
                 </g>
               )

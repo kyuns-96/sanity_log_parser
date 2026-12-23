@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetMap, orientedSize, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
 import { MODULE_PALETTE, getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from './moduleContours'
+import { analyzeDataFlowPlacement, resolvePinPattern, type DataFlowEdge } from './mermaidDataPath'
 import {
   clearModuleLayersByColor,
   clickModuleWithAutoColor,
@@ -186,6 +187,8 @@ interface FloorplanCanvasProps {
   overrides: Map<string, MacroOverride>
   onOverridesChange: (next: Map<string, MacroOverride>) => void
   datapaths: DatapathFlow[]
+  flowEdges?: DataFlowEdge[]
+  showControlFlowEdges?: boolean
   reviewPins: ReviewPin[]
   onAddPinAt: (xUm: number, yUm: number) => void
   /** False on pure-viewing Window tabs (hides Review Pin & Confluence add-view actions). */
@@ -343,6 +346,8 @@ export function FloorplanCanvas({
   overrides,
   onOverridesChange,
   datapaths,
+  flowEdges,
+  showControlFlowEdges = true,
   reviewPins,
   onAddPinAt,
   allowReviewTools = true,
@@ -1856,6 +1861,7 @@ export function FloorplanCanvas({
     const exactByInst = new Map<string, ModuleLayer>()
     const prefixLayers: ModuleLayer[] = []
     for (const layer of moduleLayers) {
+      if (layer.isPin || layer.path.toLowerCase().startsWith('pin:')) continue
       exactByInst.set(layer.path, layer)
       if (!layer.isMacro) prefixLayers.push(layer)
     }
@@ -1883,7 +1889,7 @@ export function FloorplanCanvas({
     const grouped = new Map<string, { path: string; color: string; focused: boolean; dimmed?: boolean; selected?: boolean; selectionPreview?: boolean; outlineOnly: boolean; nodeSet: Set<number>; deepPaths: Set<string> }>()
     const paintedModulePaths = new Set<string>()
     for (const layer of moduleLayers) {
-      if (layer.isMacro) continue
+      if (layer.isMacro || layer.isPin || layer.path.toLowerCase().startsWith('pin:')) continue
       paintedModulePaths.add(layer.path)
       const nodeIds = cellPackStore.descendantIdsForPath(layer.path)
       const isDeep = !nodeIds.length && Boolean(cellNamePackStore)
@@ -2002,7 +2008,7 @@ export function FloorplanCanvas({
     })
   }, [cellPackStore, cellNamePackStore, moduleLayers, selectedModules, selectedModuleSet, isDarkTheme, activeFocusModule, isCtsEnabled, colorBy, bistVisualGroups, activeFocusBist])
 
-  // Aggregate grouped instances + memories (+ selected module previews) into ONE clean legend & on-core label per item
+  // Aggregate grouped instances + memories + boundary IO pin groups (+ selected module previews) into ONE clean legend & on-core label per item
   const cellLegendItems = useMemo(
     () => computeCellLegendItems({
       cellPackStore,
@@ -2011,10 +2017,47 @@ export function FloorplanCanvas({
       selectedModules,
       selectionColor: isDarkTheme ? '#38bdf8' : '#2563eb',
       effectiveMacros: sandbox.effectiveMacros,
+      pins: scene.pins,
       regionByPath,
     }),
-    [cellPackStore, cellNamePackStore, cellPackRev, moduleLayers, selectedModules, isDarkTheme, sandbox.effectiveMacros, regionByPath],
+    [cellPackStore, cellNamePackStore, cellPackRev, moduleLayers, selectedModules, isDarkTheme, sandbox.effectiveMacros, scene.pins, regionByPath],
   )
+
+  // Highlight matched boundary IO pins for any `isPin` Data-path layers
+  const pinHighlightMarkers = useMemo(() => {
+    const pinLayers = moduleLayers.filter(l => l.isPin || l.path.toLowerCase().startsWith('pin:'))
+    if (!pinLayers.length || !scene.pins.length) return [] as { x: number; y: number; color: string; dimmed: boolean }[]
+    const out: { x: number; y: number; color: string; dimmed: boolean }[] = []
+    const hasFocus = Boolean(activeFocusModule && cellLegendItems.some(it => it.key === activeFocusModule))
+    for (const layer of pinLayers) {
+      const fKey = moduleLayerFocusKey(layer)
+      const dimmed = hasFocus && fKey !== activeFocusModule
+      const matched = resolvePinPattern(layer.path, scene.pins)
+      // Cap per-group markers cleanly while preserving spatial spread across the die edge
+      const stride = matched.length > 64 ? Math.ceil(matched.length / 64) : 1
+      for (let i = 0; i < matched.length; i += stride) {
+        const p = matched[i]
+        out.push({ x: p.x, y: p.y, color: layer.color, dimmed })
+      }
+    }
+    return out
+  }, [moduleLayers, scene.pins, activeFocusModule, cellLegendItems])
+
+  // Physical detour / backtracking analysis for Mermaid DAG flowEdges
+  const dataFlowDetourEdgeIds = useMemo(() => {
+    if (!flowEdges || flowEdges.length < 2) return undefined
+    const anchorMap = new Map<string, { x: number; y: number; name: string }>()
+    for (const it of cellLegendItems) {
+      if (!it.anchor || !it.layer.groupId) continue
+      anchorMap.set(it.layer.groupId, {
+        x: it.anchor.x,
+        y: it.anchor.y,
+        name: it.groupName || it.layer.groupName || it.layer.path,
+      })
+    }
+    const analysis = analyzeDataFlowPlacement(flowEdges, anchorMap, { includeControlEdges: showControlFlowEdges })
+    return analysis.detourEdgeIds.size > 0 ? analysis.detourEdgeIds : undefined
+  }, [flowEdges, showControlFlowEdges, cellLegendItems])
 
   // Ordered map of colored Data Chain groups (1, 2, 3 ...) shared by pills, arrows, and legend
   const groupOrderByKey = useMemo(() => {
@@ -2074,7 +2117,7 @@ export function FloorplanCanvas({
     ],
   )
 
-  // Ordered colored Data Chain group flow arrows (Group 1 -> Group 2 -> Group 3 ...)
+  // Ordered colored Data Chain group flow arrows (linear Group 1 -> 2 -> 3, or Mermaid DAG edges when present)
   const groupFlowOverlay = useMemo(
     () => computeGroupFlowOverlay({
       cellLegendItems,
@@ -2082,6 +2125,9 @@ export function FloorplanCanvas({
       ctsPackStore,
       ctsView,
       layersDatapaths: layers.datapaths,
+      flowEdges,
+      showControlFlowEdges,
+      detourEdgeIds: dataFlowDetourEdgeIds,
       cellLabelLayout,
       groupPillOffsets,
       groupFlowArcOffsets,
@@ -2100,6 +2146,9 @@ export function FloorplanCanvas({
       ctsPackStore,
       ctsView?.enabled,
       layers.datapaths,
+      flowEdges,
+      showControlFlowEdges,
+      dataFlowDetourEdgeIds,
       cellLabelLayout,
       groupPillOffsets,
       groupFlowArcOffsets,
@@ -4721,6 +4770,7 @@ export function FloorplanCanvas({
           allowReviewTools={allowReviewTools}
           datapaths={datapaths}
           groupFlowOverlay={groupFlowOverlay}
+          pinHighlightMarkers={pinHighlightMarkers}
           reviewPins={reviewPins}
           visiblePtPaths={visiblePtPaths}
           hoveredPtPathId={hoveredPtPathId}

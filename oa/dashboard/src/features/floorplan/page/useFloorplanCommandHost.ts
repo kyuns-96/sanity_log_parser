@@ -12,6 +12,7 @@ import { normalizeDensityMapMode, type DensityMapMode } from '../densityMap'
 import { pickLatestStageVersion, resolveVersionStage, type DesignStep } from '../designSteps'
 import { type RebindReport } from '../checklistReuse'
 import { type ModuleLayer } from '../moduleContours'
+import { type DataFlowEdge } from '../mermaidDataPath'
 import { type CellPackStore } from '../cellPack'
 import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
 import { type PinPackStore } from '../pinPack'
@@ -132,6 +133,9 @@ export interface UseFloorplanCommandHostParams {
   blockageDrawKind: BlockageKind | null
   ahbSramList: AhbSramEntry[]
   datapaths: DatapathFlow[]
+  mermaidSource: string
+  flowEdges: DataFlowEdge[]
+  showControlFlowEdges: boolean
   boundDrawMode: boolean
   boundDrawFfOnly: boolean
   boundPreferredTool: BoundSourceTool
@@ -170,6 +174,15 @@ export interface UseFloorplanCommandHostParams {
   setBlockageDrawKind: import("react").Dispatch<import("react").SetStateAction<BlockageKind | null>>
   setAhbSramList: import("react").Dispatch<import("react").SetStateAction<AhbSramEntry[]>>
   setDatapaths: import("react").Dispatch<import("react").SetStateAction<DatapathFlow[]>>
+  handleApplyMermaidDataPath: (payload: {
+    mermaidSource: string
+    moduleLayers: ModuleLayer[]
+    flowEdges: DataFlowEdge[]
+    showControlFlowEdges?: boolean
+    enableDatapathsLayer?: boolean
+  }) => void
+  handleClearMermaidDataPath: (opts?: { clearLayers?: boolean }) => void
+  setShowControlFlowEdges: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setBoundDrawMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setBoundDrawFfOnly: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setBoundPreferredTool: import("react").Dispatch<import("react").SetStateAction<BoundSourceTool>>
@@ -325,6 +338,9 @@ export function useFloorplanCommandHost({
   blockageDrawKind,
   ahbSramList,
   datapaths,
+  mermaidSource,
+  flowEdges,
+  showControlFlowEdges,
   boundDrawMode,
   boundDrawFfOnly,
   boundPreferredTool,
@@ -363,6 +379,9 @@ export function useFloorplanCommandHost({
   setBlockageDrawKind,
   setAhbSramList,
   setDatapaths,
+  handleApplyMermaidDataPath,
+  handleClearMermaidDataPath,
+  setShowControlFlowEdges,
   setBoundDrawMode,
   setBoundDrawFfOnly,
   setBoundPreferredTool,
@@ -556,6 +575,9 @@ export function useFloorplanCommandHost({
     blockageDrawKind,
     ahbSramList,
     datapaths,
+    mermaidSource,
+    flowEdges,
+    showControlFlowEdges,
     boundDrawMode,
     boundDrawFfOnly,
     boundPreferredTool,
@@ -620,6 +642,9 @@ export function useFloorplanCommandHost({
     setBlockageDrawKind,
     setAhbSramList,
     setDatapaths,
+    applyMermaidDataPath: handleApplyMermaidDataPath,
+    clearMermaidDataPath: handleClearMermaidDataPath,
+    setShowControlFlowEdges,
     setBoundDrawMode,
     setBoundDrawFfOnly,
     setBoundPreferredTool,

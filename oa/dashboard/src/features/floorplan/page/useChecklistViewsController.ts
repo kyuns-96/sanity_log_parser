@@ -4,6 +4,7 @@ import { type InspectorTab } from '../FloorplanInspector'
 import { type CtsPanelTab } from '../CtsAnalyzerDock'
 import { extractGroupRulesFromLayers } from '../checklistReuse'
 import { type ModuleLayer } from '../moduleContours'
+import { type DataFlowEdge } from '../mermaidDataPath'
 import { type CellPackStore } from '../cellPack'
 import { type CtsViewState } from '../ctsPack'
 import { BIST_CHECKLIST_ITEM_ID, CMU_CHECKLIST_ITEM_ID, normalizeOffsetMap, type CapturedCanvasSnapshot, type ChecklistTemplateItem, type ChecklistViewConfig, type ColorBy, type FloorplanVersionDetail } from '../floorplanApi'
@@ -44,6 +45,9 @@ export interface UseChecklistViewsControllerParams {
   checklistViews: Record<string, ChecklistViewConfig[]>
   suppressViewSyncRef: import("react").RefObject<boolean>
   moduleLayers: ModuleLayer[]
+  mermaidSource: string
+  flowEdges: DataFlowEdge[]
+  showControlFlowEdges: boolean
   withCtsNames: (view: CtsViewState) => CtsViewState
   ctsView: CtsViewState
   colorBy: ColorBy
@@ -90,6 +94,9 @@ export function useChecklistViewsController({
   checklistViews,
   suppressViewSyncRef,
   moduleLayers,
+  mermaidSource,
+  flowEdges,
+  showControlFlowEdges,
   withCtsNames,
   ctsView,
   colorBy,
@@ -473,6 +480,9 @@ export function useChecklistViewsController({
             highlightAhb: highlightAhbOnCanvas,
             moduleLayers: moduleLayers.map(l => ({ ...l })),
             groupRules: nextRules.length ? nextRules : (v.moduleLayers.length === 0 ? v.groupRules : undefined),
+            ...(mermaidSource.trim() ? { mermaidSource } : { mermaidSource: undefined }),
+            ...(flowEdges.length > 0 ? { flowEdges } : { flowEdges: undefined }),
+            ...(showControlFlowEdges === false ? { showControlFlowEdges: false } : { showControlFlowEdges: undefined }),
             selectedModule,
             selectedInst,
             selectedBistGroup,
@@ -488,6 +498,9 @@ export function useChecklistViewsController({
         highlightAhb: highlightAhbOnCanvas,
         moduleLayers: moduleLayers.map(l => ({ ...l })),
         groupRules: nextRules.length ? nextRules : v.groupRules,
+        ...(mermaidSource.trim() ? { mermaidSource } : { mermaidSource: undefined }),
+        ...(flowEdges.length > 0 ? { flowEdges } : { flowEdges: undefined }),
+        ...(showControlFlowEdges === false ? { showControlFlowEdges: false } : { showControlFlowEdges: undefined }),
         selectedModule,
         selectedInst,
         selectedBistGroup,
@@ -495,7 +508,7 @@ export function useChecklistViewsController({
       } : v))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sync live viewer edits into active view only
-  }, [colorBy, highlightAhbOnCanvas, moduleLayers, selectedModule, selectedInst, selectedBistGroup, ctsView])
+  }, [colorBy, highlightAhbOnCanvas, moduleLayers, mermaidSource, flowEdges, showControlFlowEdges, selectedModule, selectedInst, selectedBistGroup, ctsView])
 
   const handleCanvasViewStateChange = useCallback((st: CanvasViewState) => {
     if (suppressViewSyncRef.current) return
@@ -562,6 +575,8 @@ export function useChecklistViewsController({
     colorBy,
     highlightAhbOnCanvas,
     moduleLayers,
+    flowEdges,
+    showControlFlowEdges,
     selectedModule,
     selectedInst,
     selectedBistGroup,
@@ -588,6 +603,8 @@ export function useChecklistViewsController({
     customViews,
     highlightAhbOnCanvas,
     moduleLayers,
+    flowEdges,
+    showControlFlowEdges,
     resolvedChecklistViews,
     selectedBistGroup,
     selectedInst,

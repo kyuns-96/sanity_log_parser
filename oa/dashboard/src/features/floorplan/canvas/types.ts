@@ -431,6 +431,7 @@ export interface CellLegendItem {
   memberPaths: string[]
   cellCount: number
   macroCount: number
+  pinCount?: number
   areaUm2: number
   anchor: { x: number; y: number; bbox: [number, number, number, number] } | null
   isSelectionPreview?: boolean

@@ -6,8 +6,10 @@ import {
   type EffectiveMacroBox,
   type MacroBox,
   type ModuleRegionSummary,
+  type PinMarker,
 } from '../floorplanApi'
 import { moduleLayerFocusKey, type ModuleLayer } from '../moduleContours'
+import { resolvePinPattern } from '../mermaidDataPath'
 import type { CellPackStore } from '../cellPack'
 import type { CellNamePackStore } from '../cellNamePack'
 import {
@@ -188,6 +190,7 @@ export function computeCellLegendItems(params: {
   selectedModules?: readonly string[]
   selectionColor?: string
   effectiveMacros: EffectiveMacroBox[]
+  pins?: readonly PinMarker[]
   regionByPath: Map<string, ModuleRegionSummary>
 }): CellLegendItem[] {
   const {
@@ -197,6 +200,7 @@ export function computeCellLegendItems(params: {
     selectedModules = [],
     selectionColor = '#2563eb',
     effectiveMacros,
+    pins = [],
     regionByPath,
   } = params
   const sandbox = { effectiveMacros }
@@ -210,6 +214,7 @@ export function computeCellLegendItems(params: {
       cellCount: number
       areaUm2: number
       macroCount: number
+      pinCount: number
       sumWX: number
       sumWY: number
       sumW: number
@@ -235,6 +240,7 @@ export function computeCellLegendItems(params: {
           cellCount: 0,
           areaUm2: 0,
           macroCount: 0,
+          pinCount: 0,
           sumWX: 0,
           sumWY: 0,
           sumW: 0,
@@ -249,6 +255,23 @@ export function computeCellLegendItems(params: {
       }
       acc.memberPaths.push(layer.path)
       if (layer.groupId && layer.groupName) acc.groupName = layer.groupName
+
+      if (layer.isPin || layer.path.toLowerCase().startsWith('pin:')) {
+        const matchedPins = resolvePinPattern(layer.path, pins)
+        if (matchedPins.length > 0) {
+          acc.pinCount += matchedPins.length
+          for (const p of matchedPins) {
+            acc.sumWX += p.x
+            acc.sumWY += p.y
+            acc.sumW += 1
+            if (p.x < acc.minX) acc.minX = p.x
+            if (p.y < acc.minY) acc.minY = p.y
+            if (p.x > acc.maxX) acc.maxX = p.x
+            if (p.y > acc.maxY) acc.maxY = p.y
+          }
+        }
+        return
+      }
 
       const mac = macroByInst.get(layer.path)
       if (mac) {
@@ -350,7 +373,7 @@ export function computeCellLegendItems(params: {
             bbox: [acc.minX, acc.minY, acc.maxX, acc.maxY] as [number, number, number, number],
           }
         : null
-      if (!anchor && acc.cellCount === 0 && acc.macroCount === 0) return []
+      if (!anchor && acc.cellCount === 0 && acc.macroCount === 0 && acc.pinCount === 0) return []
       return [{
         key: acc.key,
         layer: acc.layer,
@@ -358,6 +381,7 @@ export function computeCellLegendItems(params: {
         memberPaths: acc.memberPaths,
         cellCount: acc.cellCount,
         macroCount: acc.macroCount,
+        ...(acc.pinCount > 0 ? { pinCount: acc.pinCount } : {}),
         areaUm2: acc.areaUm2,
         anchor,
         ...(acc.isSelectionPreview ? { isSelectionPreview: true } : {}),

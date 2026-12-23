@@ -1,4 +1,5 @@
 import { normalizeDensityMapMode } from './densityMap'
+import { MERMAID_MAX_SOURCE_LEN, normalizeDataFlowEdges } from './mermaidDataPath'
 import type {
   ChecklistViewConfig,
   FloorplanScene,
@@ -119,6 +120,13 @@ function normalizeViewConfig(raw: ChecklistViewConfig): ChecklistViewConfig {
     layers: raw.layers && typeof raw.layers === 'object' ? { ...raw.layers } : {},
     ...(raw.densityMap !== undefined ? { densityMap: normalizeDensityMapMode(raw.densityMap) } : {}),
     moduleLayers: Array.isArray(raw.moduleLayers) ? raw.moduleLayers.map(l => ({ ...l })) : [],
+    ...(typeof raw.mermaidSource === 'string' && raw.mermaidSource.trim()
+      ? { mermaidSource: raw.mermaidSource.slice(0, MERMAID_MAX_SOURCE_LEN) }
+      : {}),
+    ...(Array.isArray(raw.flowEdges) && raw.flowEdges.length > 0
+      ? { flowEdges: normalizeDataFlowEdges(raw.flowEdges) }
+      : {}),
+    ...(raw.showControlFlowEdges === false ? { showControlFlowEdges: false } : {}),
     highlightAhb: Boolean(raw.highlightAhb),
     zoom: toNum(raw.zoom, 1),
     panX: toNum(raw.panX, 0),

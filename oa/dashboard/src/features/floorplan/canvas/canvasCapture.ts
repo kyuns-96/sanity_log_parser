@@ -824,35 +824,88 @@ export async function captureFloorplanCanvasSnapshot(
         ctx.lineCap = 'round'
         ctx.lineJoin = 'round'
         for (const seg of groupFlowOverlay.segments) {
+          const isThick = seg.style === 'thick'
+          const isDashed = seg.style === 'dashed'
+          const lineStroke = seg.isDetour ? '#d97706' : (isDashed ? '#475569' : '#0f172a')
+          const lineW = isThick ? 3.5 : (isDashed ? 1.8 : 2.4)
+          const haloW = isThick ? 6.8 : (isDashed ? 4.4 : 5.5)
+
           ctx.save()
-          ctx.globalAlpha = seg.dimmed ? 0.22 : 1
+          ctx.globalAlpha = seg.dimmed ? 0.18 : 1
           ctx.strokeStyle = 'rgba(255,255,255,0.92)'
-          ctx.lineWidth = 5.5
+          ctx.lineWidth = haloW
+          if (isDashed) ctx.setLineDash([6, 4])
           ctx.beginPath()
           ctx.moveTo(seg.x1, seg.y1)
           ctx.quadraticCurveTo(seg.qx, seg.qy, seg.x2, seg.y2)
           ctx.stroke()
 
-          ctx.strokeStyle = '#0f172a'
-          ctx.lineWidth = 2.4
+          ctx.strokeStyle = lineStroke
+          ctx.lineWidth = lineW
           ctx.beginPath()
           ctx.moveTo(seg.x1, seg.y1)
           ctx.quadraticCurveTo(seg.qx, seg.qy, seg.x2, seg.y2)
           ctx.stroke()
+          ctx.setLineDash([])
 
+          ctx.save()
           ctx.translate(seg.mx, seg.my)
           ctx.rotate((seg.angleDeg * Math.PI) / 180)
-          ctx.beginPath()
-          ctx.moveTo(-8, -5.5)
-          ctx.lineTo(5, 0)
-          ctx.lineTo(-8, 5.5)
-          ctx.lineTo(-5, 0)
-          ctx.closePath()
           ctx.strokeStyle = 'rgba(255,255,255,0.95)'
           ctx.lineWidth = 2.2
-          ctx.stroke()
-          ctx.fillStyle = '#0f172a'
-          ctx.fill()
+          ctx.fillStyle = lineStroke
+          if (seg.bidirectional) {
+            for (const dir of [1, -1]) {
+              ctx.beginPath()
+              ctx.moveTo(dir * 1, -4.8)
+              ctx.lineTo(dir * 9.5, 0)
+              ctx.lineTo(dir * 1, 4.8)
+              ctx.lineTo(dir * 3.2, 0)
+              ctx.closePath()
+              ctx.stroke()
+              ctx.fill()
+            }
+          } else {
+            ctx.beginPath()
+            if (isThick) {
+              ctx.moveTo(-9, -6.2)
+              ctx.lineTo(6.5, 0)
+              ctx.lineTo(-9, 6.2)
+              ctx.lineTo(-5.5, 0)
+            } else {
+              ctx.moveTo(-8, -5.5)
+              ctx.lineTo(5, 0)
+              ctx.lineTo(-8, 5.5)
+              ctx.lineTo(-5, 0)
+            }
+            ctx.closePath()
+            ctx.stroke()
+            ctx.fill()
+          }
+          ctx.restore()
+
+          if (seg.label) {
+            ctx.save()
+            ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
+            const tw = ctx.measureText(seg.label).width
+            const bw = Math.min(140, Math.max(30, tw + 12))
+            const isSteep = Math.abs(seg.uy) > 0.72
+            const lx = isSteep ? seg.mx + 11 : seg.mx - bw * 0.5
+            const ly = isSteep ? seg.my - 8 : seg.my - 23
+            ctx.fillStyle = 'rgba(255,255,255,0.94)'
+            ctx.strokeStyle = seg.isDetour ? '#d97706' : '#cbd5e1'
+            ctx.lineWidth = 1
+            ctx.beginPath()
+            if (typeof ctx.roundRect === 'function') ctx.roundRect(lx, ly, bw, 16, 8)
+            else ctx.rect(lx, ly, bw, 16)
+            ctx.fill()
+            ctx.stroke()
+            ctx.fillStyle = seg.isDetour ? '#b45309' : '#0f172a'
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(seg.label, lx + bw * 0.5, ly + 8.5, bw - 8)
+            ctx.restore()
+          }
           ctx.restore()
         }
         for (const nd of groupFlowOverlay.nodes) {

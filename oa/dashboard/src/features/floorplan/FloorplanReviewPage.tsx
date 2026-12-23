@@ -18,6 +18,7 @@ import { DENSITY_MAP_META, normalizeDensityMapMode, type DensityMapMode } from '
 import { getStageSpec, groupVersionsByCatalog, normalizeDesignStep, pickLatestStageVersion, resolveVersionStage, type DesignStep } from './designSteps'
 import { extractGroupRulesFromLayers } from './checklistReuse'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
+import { normalizeDataFlowEdges, type DataFlowEdge } from './mermaidDataPath'
 import { type CellPackStore } from './cellPack'
 import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from './cellNamePack'
 import { type PinPackStore } from './pinPack'
@@ -166,10 +167,19 @@ export default function FloorplanReviewPage() {
   const [selectedModule, setSelectedModule] = useState('')
   const [selectedModules, setSelectedModules] = useState<string[]>([])
   const [moduleLayers, setModuleLayers] = useState<ModuleLayer[]>([])
+  const [mermaidSource, setMermaidSource] = useState('')
+  const [flowEdges, setFlowEdges] = useState<DataFlowEdge[]>([])
+  const [showControlFlowEdges, setShowControlFlowEdges] = useState(true)
   const selectedModulesRef = useRef<string[]>(selectedModules)
   selectedModulesRef.current = selectedModules
   const moduleLayersRef = useRef<ModuleLayer[]>(moduleLayers)
   moduleLayersRef.current = moduleLayers
+  const mermaidSourceRef = useRef<string>(mermaidSource)
+  mermaidSourceRef.current = mermaidSource
+  const flowEdgesRef = useRef<DataFlowEdge[]>(flowEdges)
+  flowEdgesRef.current = flowEdges
+  const showControlFlowEdgesRef = useRef<boolean>(showControlFlowEdges)
+  showControlFlowEdgesRef.current = showControlFlowEdges
   const [selectedSet, setSelectedSet] = useState<Set<string>>(new Set())
   const [colorBy, setColorBy] = useState<ColorBy>('kind')
   const [selectedBistGroup, setSelectedBistGroup] = useState('')
@@ -454,6 +464,9 @@ export default function FloorplanReviewPage() {
         setSelectedModule('')
         setSelectedModules([])
         setModuleLayers([])
+        setMermaidSource('')
+        setFlowEdges([])
+        setShowControlFlowEdges(true)
         setSelectedSet(new Set())
         setColorBy('kind')
         setSelectedBistGroup('')
@@ -1021,6 +1034,9 @@ export default function FloorplanReviewPage() {
     setColorBy(cfg.colorBy === 'bist' ? 'bist' : 'kind')
     setHighlightAhbOnCanvas(Boolean(cfg.highlightAhb))
     setModuleLayers(cfg.moduleLayers || [])
+    setMermaidSource(typeof cfg.mermaidSource === 'string' ? cfg.mermaidSource : '')
+    setFlowEdges(normalizeDataFlowEdges(cfg.flowEdges))
+    setShowControlFlowEdges(cfg.showControlFlowEdges !== false)
     setSelectedModule(cfg.selectedModule || '')
     setSelectedInst(cfg.selectedInst || '')
     setSelectedBistGroup(cfg.selectedBistGroup || '')
@@ -1082,6 +1098,9 @@ export default function FloorplanReviewPage() {
       highlightAhb: highlightAhbOnCanvas,
       moduleLayers: moduleLayers.map(l => ({ ...l })),
       groupRules: nextRules.length ? nextRules : (cfg.moduleLayers.length === 0 ? cfg.groupRules : undefined),
+      ...(mermaidSource.trim() ? { mermaidSource } : { mermaidSource: undefined }),
+      ...(flowEdges.length > 0 ? { flowEdges } : { flowEdges: undefined }),
+      ...(showControlFlowEdges === false ? { showControlFlowEdges: false } : { showControlFlowEdges: undefined }),
       selectedModule,
       selectedInst,
       selectedBistGroup,
@@ -1626,6 +1645,9 @@ export default function FloorplanReviewPage() {
       densityMap: curCanvas?.densityMap ?? 'off',
       moduleLayers: moduleLayers.map(l => ({ ...l })),
       ...(rules.length ? { groupRules: rules } : {}),
+      ...(mermaidSource.trim() ? { mermaidSource } : {}),
+      ...(flowEdges.length > 0 ? { flowEdges } : {}),
+      ...(showControlFlowEdges === false ? { showControlFlowEdges: false } : {}),
       selectedModule,
       selectedInst,
       selectedBistGroup,
@@ -1719,6 +1741,9 @@ export default function FloorplanReviewPage() {
     checklistViews,
     suppressViewSyncRef,
     moduleLayers,
+    mermaidSource,
+    flowEdges,
+    showControlFlowEdges,
     withCtsNames,
     ctsView,
     colorBy,
@@ -2119,6 +2144,43 @@ export default function FloorplanReviewPage() {
       setSelectedInstanceClusterId(null)
     }
   }, [])
+
+  const handleApplyMermaidDataPath = useCallback((payload: {
+    mermaidSource: string
+    moduleLayers: ModuleLayer[]
+    flowEdges: DataFlowEdge[]
+    showControlFlowEdges?: boolean
+    enableDatapathsLayer?: boolean
+  }) => {
+    pendingCellPackDefaultRef.current = null
+    mermaidSourceRef.current = payload.mermaidSource
+    flowEdgesRef.current = payload.flowEdges
+    setMermaidSource(payload.mermaidSource)
+    setFlowEdges(payload.flowEdges)
+    if (payload.showControlFlowEdges !== undefined) {
+      showControlFlowEdgesRef.current = payload.showControlFlowEdges
+      setShowControlFlowEdges(payload.showControlFlowEdges)
+    }
+    handleModuleLayersStateChange(payload.moduleLayers)
+    if (payload.enableDatapathsLayer !== false && canvasHandleRef.current) {
+      const cur = canvasHandleRef.current.getViewState()
+      if (!cur.layers.datapaths) {
+        canvasHandleRef.current.applyViewState({ layers: { ...cur.layers, datapaths: true } })
+      }
+    }
+  }, [handleModuleLayersStateChange])
+
+  const handleClearMermaidDataPath = useCallback((opts?: { clearLayers?: boolean }) => {
+    mermaidSourceRef.current = ''
+    flowEdgesRef.current = []
+    showControlFlowEdgesRef.current = true
+    setMermaidSource('')
+    setFlowEdges([])
+    setShowControlFlowEdges(true)
+    if (opts?.clearLayers) {
+      handleModuleLayersStateChange([])
+    }
+  }, [handleModuleLayersStateChange])
 
   const handleInstanceUtilOptionsChange = useCallback((patch: Partial<InstanceUtilOptions>) => {
     setInstanceUtilOptions(prev => ({ ...prev, ...patch }))
@@ -3054,6 +3116,9 @@ export default function FloorplanReviewPage() {
     blockageDrawKind,
     ahbSramList,
     datapaths,
+    mermaidSource,
+    flowEdges,
+    showControlFlowEdges,
     boundDrawMode,
     boundDrawFfOnly,
     boundPreferredTool,
@@ -3092,6 +3157,9 @@ export default function FloorplanReviewPage() {
     setBlockageDrawKind,
     setAhbSramList,
     setDatapaths,
+    handleApplyMermaidDataPath,
+    handleClearMermaidDataPath,
+    setShowControlFlowEdges,
     setBoundDrawMode,
     setBoundDrawFfOnly,
     setBoundPreferredTool,
@@ -3440,6 +3508,12 @@ export default function FloorplanReviewPage() {
           selectedModules={selectedModules}
           setSelectedModules={handleSelectedModulesChange}
           moduleLayers={moduleLayers}
+          mermaidSource={mermaidSource}
+          flowEdges={flowEdges}
+          showControlFlowEdges={showControlFlowEdges}
+          onApplyMermaidDataPath={handleApplyMermaidDataPath}
+          onClearMermaidDataPath={handleClearMermaidDataPath}
+          onShowControlFlowEdgesChange={setShowControlFlowEdges}
           toggleModuleLayer={toggleModuleLayer}
           setSelectedModule={setSelectedModule}
           selectedBistGroup={selectedBistGroup}

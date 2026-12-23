@@ -69,6 +69,9 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
       ...d,
       waypoints: d.waypoints.map(wp => ({ ...wp })),
     })),
+    mermaidSource: host.mermaidSource || '',
+    flowEdges: (host.flowEdges || []).map(e => ({ ...e })),
+    showControlFlowEdges: host.showControlFlowEdges !== false,
     showStepProgression: Boolean(host.showStepProgression),
     reviewPins: host.reviewPins.map(p => ({ ...p })),
     checklistVerdicts: host.checklistVerdicts.map(v => ({ ...v })),
@@ -168,6 +171,20 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
   if (snap.showInstanceOutliers !== undefined) host.setShowInstanceOutliers?.(snap.showInstanceOutliers)
   host.setAhbSramList?.(snap.ahbSramList)
   host.setDatapaths?.(snap.datapaths)
+  if (snap.flowEdges !== undefined || snap.mermaidSource !== undefined) {
+    if ((snap.flowEdges && snap.flowEdges.length > 0) || (snap.mermaidSource && snap.mermaidSource.trim())) {
+      const primaryPane = snap.panes.find(p => p.paneId === host.panes.find(hp => hp.isPrimary)?.paneId)
+      host.applyMermaidDataPath?.({
+        mermaidSource: snap.mermaidSource || '',
+        moduleLayers: primaryPane ? primaryPane.moduleLayers.map(l => ({ ...l })) : [],
+        flowEdges: (snap.flowEdges || []).map(e => ({ ...e })),
+        showControlFlowEdges: snap.showControlFlowEdges !== false,
+        enableDatapathsLayer: false,
+      })
+    } else {
+      host.clearMermaidDataPath?.({ clearLayers: false })
+    }
+  }
   host.setShowStepProgression?.(snap.showStepProgression)
   host.setReviewPins(snap.reviewPins)
   host.setChecklistVerdicts(snap.checklistVerdicts)

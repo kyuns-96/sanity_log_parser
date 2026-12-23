@@ -1699,6 +1699,40 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
                 return None
         return out
 
+    if action_type == "datapath.import_mermaid":
+        op = raw.get("operation") if isinstance(raw.get("operation"), str) else "apply"
+        if op not in ("apply", "clear", "remap_node", "toggle_control"):
+            return None
+        out["operation"] = op
+        if op == "apply":
+            mmd = raw.get("mermaid")
+            if not isinstance(mmd, str) or not mmd.strip():
+                return None
+            out["mermaid"] = mmd[:24000]
+            cp = _coerce_bool(raw.get("clearPrevious"))
+            if cp is not None:
+                out["clearPrevious"] = cp
+            sc = _coerce_bool(raw.get("showControlEdges"))
+            if sc is not None:
+                out["showControlEdges"] = sc
+        elif op == "clear":
+            cp = _coerce_bool(raw.get("clearPrevious"))
+            if cp is not None:
+                out["clearPrevious"] = cp
+        elif op == "remap_node":
+            nid = _clean_str(raw.get("nodeId"), 120)
+            pat = _clean_str(raw.get("pattern"), 240)
+            if not nid or not pat:
+                return None
+            out["nodeId"] = nid
+            out["pattern"] = pat
+        elif op == "toggle_control":
+            sc = _coerce_bool(raw.get("showControlEdges"))
+            if sc is None:
+                return None
+            out["showControlEdges"] = sc
+        return out
+
     if action_type == "review.set_summary":
         if raw.get("overallVerdict") in ALLOWED_OVERALL_VERDICTS:
             out["overallVerdict"] = raw["overallVerdict"]

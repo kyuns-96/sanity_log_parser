@@ -910,6 +910,40 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       }
     }
 
+    case 'datapath.import_mermaid': {
+      const rawOp = typeof raw.operation === 'string' ? raw.operation : 'apply'
+      if (rawOp !== 'apply' && rawOp !== 'clear' && rawOp !== 'remap_node' && rawOp !== 'toggle_control') {
+        return { ok: false, errors: ["datapath.import_mermaid requires operation: 'apply' | 'clear' | 'remap_node' | 'toggle_control'."] }
+      }
+      const mermaid = typeof raw.mermaid === 'string' && raw.mermaid.trim() ? raw.mermaid.slice(0, 24000) : undefined
+      const clearPrevious = typeof raw.clearPrevious === 'boolean' ? raw.clearPrevious : undefined
+      const nodeId = asNonEmptyString(raw.nodeId, 120)
+      const pattern = asNonEmptyString(raw.pattern, 240)
+      const showControlEdges = typeof raw.showControlEdges === 'boolean' ? raw.showControlEdges : undefined
+      if (rawOp === 'apply' && !mermaid) {
+        return { ok: false, errors: ['datapath.import_mermaid (apply) requires mermaid text.'] }
+      }
+      if (rawOp === 'remap_node' && (!nodeId || !pattern)) {
+        return { ok: false, errors: ['datapath.import_mermaid (remap_node) requires nodeId and pattern.'] }
+      }
+      if (rawOp === 'toggle_control' && showControlEdges === undefined) {
+        return { ok: false, errors: ['datapath.import_mermaid (toggle_control) requires showControlEdges boolean.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          operation: rawOp,
+          ...(mermaid ? { mermaid } : {}),
+          ...(clearPrevious !== undefined ? { clearPrevious } : {}),
+          ...(nodeId ? { nodeId } : {}),
+          ...(pattern ? { pattern } : {}),
+          ...(showControlEdges !== undefined ? { showControlEdges } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'review.save':
     case 'confluence.open':
       return { ok: true, value: { type }, errors: [] }

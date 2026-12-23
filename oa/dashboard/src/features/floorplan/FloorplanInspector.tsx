@@ -42,6 +42,7 @@ import {
   type ReviewPin,
 } from './floorplanApi'
 import { DataChainStepWorkbench } from './DataChainStepWorkbench'
+import type { DataFlowEdge } from './mermaidDataPath'
 import { CmuBoundWorkbench } from './CmuBoundWorkbench'
 import { InstanceUtilPanel } from './InstanceUtilPanel'
 import { useInstanceCopyMenu } from './InstanceCopyContextMenu'
@@ -155,6 +156,18 @@ interface FloorplanInspectorProps {
   onFocusModule?: (key: string) => void
   moduleLayers: ModuleLayer[]
   onModuleLayersChange?: (next: ModuleLayer[]) => void
+  mermaidSource?: string
+  flowEdges?: DataFlowEdge[]
+  showControlFlowEdges?: boolean
+  onApplyMermaidDataPath?: (payload: {
+    mermaidSource: string
+    moduleLayers: ModuleLayer[]
+    flowEdges: DataFlowEdge[]
+    showControlFlowEdges?: boolean
+    enableDatapathsLayer?: boolean
+  }) => void
+  onClearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
+  onShowControlFlowEdgesChange?: (show: boolean) => void
   onToggleModuleLayer: (path: string) => void
   onClearModuleLayers: () => void
   selectedSet: Set<string>
@@ -414,6 +427,12 @@ export function FloorplanInspector({
   onFocusModule,
   moduleLayers,
   onModuleLayersChange,
+  mermaidSource = '',
+  flowEdges = [],
+  showControlFlowEdges = true,
+  onApplyMermaidDataPath,
+  onClearMermaidDataPath,
+  onShowControlFlowEdgesChange,
   onToggleModuleLayer,
   onClearModuleLayers,
   selectedSet,
@@ -4624,6 +4643,7 @@ export function FloorplanInspector({
                   <DataChainStepWorkbench
                     scene={scene}
                     cellPackStore={cellPackStore}
+                    cellNamePackStore={cellNamePackStore}
                     macros={allMacros}
                     moduleLayers={moduleLayers}
                     onModuleLayersChange={onModuleLayersChange}
@@ -4633,6 +4653,13 @@ export function FloorplanInspector({
                     selectedInst={selectedInst}
                     selectedSet={selectedSet}
                     canWrite={canWrite}
+                    isTop={isTop}
+                    mermaidSource={mermaidSource}
+                    flowEdges={flowEdges}
+                    showControlFlowEdges={showControlFlowEdges}
+                    onApplyMermaidDataPath={onApplyMermaidDataPath}
+                    onClearMermaidDataPath={onClearMermaidDataPath}
+                    onShowControlFlowEdgesChange={onShowControlFlowEdgesChange}
                   />
                 )}
 

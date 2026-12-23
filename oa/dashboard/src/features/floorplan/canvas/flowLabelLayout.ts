@@ -2,6 +2,7 @@ import type { ModuleLayer } from '../moduleContours'
 import type { ColorBy } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
 import type { CtsPackStore, CtsViewState } from '../ctsPack'
+import type { DataFlowEdge, DataFlowEdgeStyle } from '../mermaidDataPath'
 import type {
   BistVisualGroup,
   CellLabelMode,
@@ -453,6 +454,9 @@ export interface ComputeGroupFlowOverlayParams {
   ctsPackStore?: CtsPackStore | null
   ctsView?: CtsViewState | null
   layersDatapaths: boolean
+  flowEdges?: readonly DataFlowEdge[]
+  showControlFlowEdges?: boolean
+  detourEdgeIds?: ReadonlySet<string>
   cellLabelLayout: CellLabelLayoutResult
   groupPillOffsets: Record<string, [number, number]>
   groupFlowArcOffsets: Record<string, [number, number]>
@@ -473,6 +477,9 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
     ctsPackStore,
     ctsView,
     layersDatapaths,
+    flowEdges,
+    showControlFlowEdges = true,
+    detourEdgeIds,
     cellLabelLayout,
     groupPillOffsets,
     groupFlowArcOffsets,
@@ -489,8 +496,13 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
     const orderedGroups = cellLegendItems.filter(it => Boolean(it.layer.groupId || it.groupName) && Boolean(it.anchor))
     const orderByKey = groupOrderByKey
     const isCtsOn = Boolean(ctsPackStore && ctsView?.enabled)
+    const hasExplicitDag = Boolean(flowEdges && flowEdges.length > 0)
+    const activeDagEdges = hasExplicitDag
+      ? (showControlFlowEdges ? flowEdges! : flowEdges!.filter(e => e.style !== 'dashed'))
+      : []
     type FlowNode = {
       key: string
+      name: string
       order: number
       sx: number
       sy: number
@@ -508,6 +520,8 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       id: string
       fromKey: string
       toKey: string
+      fromName: string
+      toName: string
       x1: number
       y1: number
       qx: number
@@ -525,15 +539,34 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       isManual: boolean
       ux: number
       uy: number
+      style: DataFlowEdgeStyle
+      bidirectional: boolean
+      label: string
+      bitWidth: number | null
+      manhattanUm: number | null
+      isDetour: boolean
     }
     if (isCtsOn || !layers.datapaths || orderedGroups.length < 2 || !(k > 0)) {
-      return { orderByKey, nodes: [] as FlowNode[], segments: [] as FlowSeg[] }
+      return { orderByKey, nodes: [] as FlowNode[], segments: [] as FlowSeg[], isDag: hasExplicitDag }
+    }
+    if (hasExplicitDag && activeDagEdges.length === 0) {
+      return { orderByKey, nodes: [] as FlowNode[], segments: [] as FlowSeg[], isDag: true }
     }
     const invK = 1 / k
     const W = Math.max(1, stageSize.w)
     const H = Math.max(1, stageSize.h)
     const hasFocus = Boolean(activeFocusModule && orderedGroups.some(g => g.key === activeFocusModule))
+    const focusNeighborKeys = new Set<string>()
+    if (hasFocus && hasExplicitDag) {
+      for (const e of activeDagEdges) {
+        const fk = `grp:${e.fromGroupId}`
+        const tk = `grp:${e.toGroupId}`
+        if (fk === activeFocusModule) focusNeighborKeys.add(tk)
+        else if (tk === activeFocusModule) focusNeighborKeys.add(fk)
+      }
+    }
     const placedByKey = new Map(cellLabelLayout.items.map(it => [it.key, it]))
+    const anchorByKey = new Map(orderedGroups.map(g => [g.key, g.anchor!]))
     const allPillBoxes = cellLabelLayout.items.map(it => ({
       key: it.key,
       x0: it.px,
@@ -547,9 +580,12 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       const rawSy = (-g.anchor!.y - vbY) * invK
       const placed = placedByKey.get(g.key)
       const manualOff = groupPillOffsets[g.key]
+      const name = g.groupName || g.layer.groupName || g.layer.path
+      const nodeDimmed = hasFocus && g.key !== activeFocusModule && !focusNeighborKeys.has(g.key)
       if (placed) {
         return {
           key: g.key,
+          name,
           order: idx + 1,
           sx: placed.px + placed.pillW * 0.5,
           sy: placed.py + placed.pillH * 0.5,
@@ -561,13 +597,14 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           hw: placed.pillW * 0.5 + 4,
           hh: placed.pillH * 0.5 + 4,
           color: g.layer.color,
-          dimmed: hasFocus && g.key !== activeFocusModule,
+          dimmed: nodeDimmed,
         }
       }
       const sx = manualOff ? (g.anchor!.x + manualOff[0] - vbX) * invK : rawSx
       const sy = manualOff ? (-(g.anchor!.y + manualOff[1]) - vbY) * invK : rawSy
       return {
         key: g.key,
+        name,
         order: idx + 1,
         sx,
         sy,
@@ -579,7 +616,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         hw: 7,
         hh: 7,
         color: g.layer.color,
-        dimmed: hasFocus && g.key !== activeFocusModule,
+        dimmed: nodeDimmed,
       }
     })
 
@@ -593,11 +630,66 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       return best
     }
 
+    type EdgeSpec = {
+      id: string
+      a: FlowNode
+      b: FlowNode
+      style: DataFlowEdgeStyle
+      bidirectional: boolean
+      label: string
+      bitWidth: number | null
+      isDetour: boolean
+    }
+    const edgeSpecs: EdgeSpec[] = []
+    if (hasExplicitDag) {
+      const nodeByKey = new Map(nodes.map(n => [n.key, n]))
+      for (const e of activeDagEdges) {
+        const a = nodeByKey.get(`grp:${e.fromGroupId}`)
+        const b = nodeByKey.get(`grp:${e.toGroupId}`)
+        if (!a || !b || a.key === b.key) continue
+        edgeSpecs.push({
+          id: e.id,
+          a,
+          b,
+          style: e.style,
+          bidirectional: Boolean(e.bidirectional),
+          label: e.label || '',
+          bitWidth: e.bitWidth ?? null,
+          isDetour: Boolean(detourEdgeIds?.has(e.id)),
+        })
+      }
+    } else {
+      for (let i = 0; i < nodes.length - 1; i++) {
+        const a = nodes[i]
+        const b = nodes[i + 1]
+        edgeSpecs.push({
+          id: `${a.key}->${b.key}`,
+          a,
+          b,
+          style: 'normal',
+          bidirectional: false,
+          label: '',
+          bitWidth: null,
+          isDetour: false,
+        })
+      }
+    }
+
+    const pairTotals = new Map<string, number>()
+    const pairSeen = new Map<string, number>()
+    for (const sp of edgeSpecs) {
+      const pk = sp.a.key < sp.b.key ? `${sp.a.key}|${sp.b.key}` : `${sp.b.key}|${sp.a.key}`
+      pairTotals.set(pk, (pairTotals.get(pk) || 0) + 1)
+    }
+
     const segments: FlowSeg[] = []
-    for (let i = 0; i < nodes.length - 1; i++) {
-      const a = nodes[i]
-      const b = nodes[i + 1]
-      const segId = `${a.key}->${b.key}`
+    for (const spec of edgeSpecs) {
+      const { id: segId, a, b, style, bidirectional, label, bitWidth, isDetour } = spec
+      const ancA = anchorByKey.get(a.key)
+      const ancB = anchorByKey.get(b.key)
+      const manhattanUm = ancA && ancB
+        ? Math.round(Math.abs(ancB.x - ancA.x) + Math.abs(ancB.y - ancA.y))
+        : null
       const dx = b.sx - a.sx
       const dy = b.sy - a.sy
       const dist = Math.hypot(dx, dy)
@@ -625,6 +717,8 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           id: segId,
           fromKey: a.key,
           toKey: b.key,
+          fromName: a.name,
+          toName: b.name,
           x1: sx1,
           y1: sy1,
           qx,
@@ -642,6 +736,12 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           isManual: false,
           ux: 0.707,
           uy: -0.707,
+          style,
+          bidirectional,
+          label,
+          bitWidth,
+          manhattanUm,
+          isDetour,
         })
         continue
       }
@@ -650,6 +750,11 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       const uy = dist >= 1 ? dy / dist : 0
       const nx = -uy
       const ny = ux
+
+      const pairKey = a.key < b.key ? `${a.key}|${b.key}` : `${b.key}|${a.key}`
+      const pairCount = pairTotals.get(pairKey) || 1
+      const pairSlot = pairSeen.get(pairKey) || 0
+      pairSeen.set(pairKey, pairSlot + 1)
 
       let targetMx = baseMx
       let targetMy = baseMy
@@ -684,7 +789,16 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           return midDist < 48 && align > 0.8
         })
 
-        if (straightClear < 18 || edgeGap < 44 || blockedByOther || overlapsPrev) {
+        if (pairCount > 1) {
+          const slotOffset = pairSlot - (pairCount - 1) * 0.5
+          const sign = slotOffset >= 0 ? 1 : -1
+          const tier = Math.abs(slotOffset) + 0.5
+          const bow = Math.min(110, Math.max(28, tier * 36))
+          // Use canonical normal direction so A->B and B->A bow to opposite sides cleanly
+          const canonSign = a.key < b.key ? 1 : -1
+          targetMx = baseMx + sign * canonSign * nx * bow
+          targetMy = baseMy + sign * canonSign * ny * bow
+        } else if (straightClear < 18 || edgeGap < 44 || blockedByOther || overlapsPrev) {
           const projA = Math.abs(nx) * a.hw + Math.abs(ny) * a.hh
           const projB = Math.abs(nx) * b.hw + Math.abs(ny) * b.hh
           const neededBow = Math.max(
@@ -728,6 +842,8 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         id: segId,
         fromKey: a.key,
         toKey: b.key,
+        fromName: a.name,
+        toName: b.name,
         x1: sx1,
         y1: sy1,
         qx,
@@ -745,10 +861,16 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         isManual: Boolean(arcOff),
         ux,
         uy,
+        style,
+        bidirectional,
+        label,
+        bitWidth,
+        manhattanUm,
+        isDetour,
       })
     }
 
-    return { orderByKey, nodes, segments }
+    return { orderByKey, nodes, segments, isDag: hasExplicitDag }
 }
 
 export type GroupFlowOverlayResult = ReturnType<typeof computeGroupFlowOverlay>

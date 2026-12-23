@@ -13,6 +13,7 @@ import type { RoutingPackStore } from '../routingPack'
 import { normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { evaluateSandboxState, orientedSize, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type FloorplanVersionDetail, type FloorplanVersionSummary, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type ModuleLayer } from '../moduleContours'
+import { type DataFlowEdge } from '../mermaidDataPath'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import {
   type InstanceStdUtilResult,
@@ -183,6 +184,9 @@ export interface FloorplanCommandHost {
   blockageDrawKind?: BlockageKind | null
   ahbSramList?: AhbSramEntry[]
   datapaths?: DatapathFlow[]
+  mermaidSource?: string
+  flowEdges?: DataFlowEdge[]
+  showControlFlowEdges?: boolean
   boundDrawMode?: boolean
   boundDrawFfOnly?: boolean
   boundPreferredTool?: BoundSourceTool
@@ -236,6 +240,15 @@ export interface FloorplanCommandHost {
   setBlockageDrawKind?: (kind: BlockageKind | null) => void
   setAhbSramList?: (next: AhbSramEntry[]) => void
   setDatapaths?: (next: DatapathFlow[]) => void
+  applyMermaidDataPath?: (payload: {
+    mermaidSource: string
+    moduleLayers: ModuleLayer[]
+    flowEdges: DataFlowEdge[]
+    showControlFlowEdges?: boolean
+    enableDatapathsLayer?: boolean
+  }) => void
+  clearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
+  setShowControlFlowEdges?: (show: boolean) => void
   setBoundDrawMode?: (on: boolean) => void
   setBoundDrawFfOnly?: (on: boolean) => void
   setBoundPreferredTool?: (tool: BoundSourceTool) => void
@@ -399,6 +412,9 @@ export interface FloorplanUndoSnapshot {
   showInstanceOutliers?: boolean
   ahbSramList: AhbSramEntry[]
   datapaths: DatapathFlow[]
+  mermaidSource?: string
+  flowEdges?: DataFlowEdge[]
+  showControlFlowEdges?: boolean
   showStepProgression: boolean
   reviewPins: ReviewPin[]
   checklistVerdicts: ChecklistVerdict[]

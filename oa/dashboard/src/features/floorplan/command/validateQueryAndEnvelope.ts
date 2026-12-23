@@ -590,6 +590,21 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
       return { ok: true, value: { type, ...(section ? { section } : {}) }, errors: [] }
     }
 
+    case 'query.datapath_flow': {
+      const includeEdges = typeof raw.includeEdges === 'boolean' ? raw.includeEdges : undefined
+      const onlyDetours = typeof raw.onlyDetours === 'boolean' ? raw.onlyDetours : undefined
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(includeEdges !== undefined ? { includeEdges } : {}),
+          ...(onlyDetours !== undefined ? { onlyDetours } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        },
+        errors: [],
+      }
+    }
+
     case 'query.workspace_catalog': {
       const section = typeof raw.section === 'string' && ['all', 'projects', 'presets', 'uploads'].includes(raw.section)
         ? (raw.section as 'all' | 'projects' | 'presets' | 'uploads')
@@ -1006,6 +1021,13 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'review.set_summary': return '리뷰 종합 의견 수정'
     case 'ahb.manage': return `AHB SRAM 목록 (${action.operation})`
     case 'datapath.manage': return `Datapath (${action.operation})`
+    case 'datapath.import_mermaid': {
+      const op = action.operation || 'apply'
+      if (op === 'clear') return 'Mermaid Data-path 해제'
+      if (op === 'remap_node') return `Mermaid 노드 '${action.nodeId}' 재매핑`
+      if (op === 'toggle_control') return `제어 경로(-.->) ${action.showControlEdges ? '표시' : '숨김'}`
+      return 'Mermaid Data-path 도면 적용'
+    }
     case 'review.save': return '리뷰 DB 저장 (확인 필요)'
     case 'proposal.save': return `배치 제안 '${action.title}' 저장 (확인 필요)`
     case 'confluence.open': return 'Confluence 내보내기 열기'
