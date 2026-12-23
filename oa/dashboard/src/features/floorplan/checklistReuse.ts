@@ -663,9 +663,25 @@ export function rebindViewConfigForTarget(
     }
 
     // Stage 2 & 3: Exact path -> tail2/leaf suffix fallback for explicitly listed paths
-    const fallbackPaths: { path: string; isMacro?: boolean; matchPattern?: string }[] =
+    const fallbackPaths: { path: string; isMacro?: boolean; isPin?: boolean; matchPattern?: string }[] =
       groupedPathsById.get(rule.groupId) || rule.paths || []
     for (const item of fallbackPaths) {
+      if (item.isPin || item.path.toLowerCase().startsWith('pin:')) {
+        if (!usedPaths.has(item.path)) {
+          usedPaths.add(item.path)
+          newLayers.push({
+            path: item.path,
+            color: rule.color,
+            groupId: rule.groupId,
+            groupName: rule.groupName,
+            isPin: true,
+            ...(item.matchPattern ? { matchPattern: item.matchPattern } : {}),
+          })
+          report.matchedByRule += 1
+        }
+        groupMatchedAny = true
+        continue
+      }
       const res = resolveSinglePath(item.path, Boolean(item.isMacro), index)
       if (res) {
         if (!usedPaths.has(res.targetPath)) {

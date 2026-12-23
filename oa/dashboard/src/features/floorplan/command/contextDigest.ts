@@ -6,6 +6,7 @@ import { resolveVersionStage } from '../designSteps'
 import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost } from './engineTypesAndMatchers'
 import { countCornerVertices, hasRoiSplitVertices } from '../utilProbePolygon'
+import { parseMermaidDataPath } from '../mermaidDataPath'
 
 /* -------------------------------------------------------------------------- */
 /* Compact Context Digest (Phase 2 LLM Input Contract, ~3–8 KB)               */
@@ -280,8 +281,25 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       module_layers: (focusedPane?.moduleLayers || []).slice(0, 20).map(l => ({
         path: l.path,
         group: l.groupName || null,
+        ...(l.isPin ? { is_pin: true } : {}),
         ...(l.fillStyle ? { fill_style: l.fillStyle } : {}),
       })),
+      mermaid_datapath: (() => {
+        const edges = host.flowEdges || []
+        const src = (host.mermaidSource || '').trim()
+        if (!edges.length && !src) return null
+        const parsed = src ? parseMermaidDataPath(src) : null
+        const placedGids = new Set((primaryPane?.moduleLayers || []).map(l => l.groupId).filter((x): x is string => Boolean(x)))
+        const unmappedIds = parsed ? parsed.nodes.filter(n => !placedGids.has(n.groupId)).map(n => n.id) : []
+        return {
+          active: true,
+          node_count: parsed ? parsed.nodes.length : placedGids.size,
+          mapped_count: parsed ? parsed.nodes.length - unmappedIds.length : placedGids.size,
+          unmapped_nodes: unmappedIds.slice(0, 12),
+          edge_count: edges.length,
+          show_control_edges: host.showControlFlowEdges !== false,
+        }
+      })(),
       cts: focusedPane?.ctsView || DEFAULT_CTS_VIEW_STATE,
       pmk: focusedPane?.pmkView || { enabled: false, types: [], opacity: 0.9 },
       inspector_tab: focusedPane?.inspectorTab || 'layout',

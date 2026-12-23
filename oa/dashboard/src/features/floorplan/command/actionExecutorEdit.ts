@@ -10,6 +10,7 @@ import {
   upsertUserBlockage,
 } from '../canvas/blockageModel'
 import { MODULE_PALETTE } from '../moduleContours'
+import { resolveMermaidToFloorplan } from '../mermaidDataPath'
 import { boundBbox, formatBoundCommand, parseBoundCommands, pickUserBoundColor, rectToPolygon, type UserFloorplanBound } from '../boundCommands'
 import { classifyActionRisk, describeActionShort, type FloorplanAction, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
 import { type ActionExecutionReport, type ActionTraceItem, type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatcher, filterMacrosByCriteria, findMatchingMacros, getEffectiveMacrosForPane, macroBoundsOf } from './engineTypesAndMatchers'
@@ -1744,6 +1745,106 @@ export async function executeFloorplanActions(
             if (!cur.layers.datapaths) primary.canvasHandle.applyViewState({ layers: { ...cur.layers, datapaths: true } })
           }
           record(true, `Data-path '${dp.name}' (${dp.waypoints.length}개 점) 추가`)
+          break
+        }
+
+        case 'datapath.import_mermaid': {
+          const primary = host.panes.find(p => p.isPrimary) || host.panes[0]
+          const op = action.operation || 'apply'
+          if (op === 'clear') {
+            host.clearMermaidDataPath?.({ clearLayers: action.clearPrevious === true })
+            record(true, action.clearPrevious ? 'Mermaid Data-path 및 색칠 그룹 초기화' : 'Mermaid Data-path 화살표 해제')
+            break
+          }
+          if (op === 'toggle_control') {
+            const show = Boolean(action.showControlEdges)
+            host.setShowControlFlowEdges?.(show)
+            record(true, `Mermaid 제어 경로(-.->) ${show ? '표시' : '숨김'}`)
+            break
+          }
+          if (!primary?.scene) {
+            record(false, '활성 Sub-block Floorplan 도면이 없습니다.')
+            break
+          }
+          if (primary.scene.scope_kind === 'top') {
+            record(false, 'Mermaid Data-path는 Sub-block 내부 도면 전용입니다.')
+            break
+          }
+          const macros = getEffectiveMacrosForPane(host, primary)
+          const resolveCtx = {
+            scene: primary.scene,
+            cellPackStore: primary.cellPackStore,
+            cellNamePackStore: primary.cellNamePackStore ?? null,
+            macros,
+          }
+          if (op === 'remap_node') {
+            const baseSrc = (host.mermaidSource || '').trim()
+            if (!baseSrc) {
+              record(false, '먼저 적용된 Mermaid Data-path가 없습니다.')
+              break
+            }
+            const targetId = (action.nodeId || '').trim()
+            const pat = (action.pattern || '').trim()
+            const parsedCheck = resolveMermaidToFloorplan(baseSrc, resolveCtx)
+            const matchedNode = parsedCheck.nodes.find(
+              rn => rn.node.id.toLowerCase() === targetId.toLowerCase() || rn.node.label.toLowerCase() === targetId.toLowerCase(),
+            )
+            if (!matchedNode) {
+              record(false, `Mermaid 노드 '${targetId}'를 찾지 못했습니다.`)
+              break
+            }
+            const nid = matchedNode.node.id
+            const mapLineRe = new RegExp(`^%%\\s*@?map\\s+${nid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[:=].*$`, 'im')
+            const directive = `  %% @map ${nid} = ${pat}`
+            const updatedSrc = mapLineRe.test(baseSrc)
+              ? baseSrc.replace(mapLineRe, directive)
+              : `${baseSrc}\n${directive}`
+            const nextRes = resolveMermaidToFloorplan(updatedSrc, resolveCtx)
+            const remapped = nextRes.nodes.find(rn => rn.node.id === nid)
+            if (!remapped || remapped.layers.length === 0) {
+              record(false, `패턴 '${pat}'에 일치하는 인스턴스/SRAM/핀이 없습니다.`)
+              break
+            }
+            const nextLayers = [
+              ...primary.moduleLayers.filter(l => l.groupId !== remapped.node.groupId),
+              ...remapped.layers,
+            ]
+            host.applyMermaidDataPath?.({
+              mermaidSource: updatedSrc,
+              moduleLayers: nextLayers,
+              flowEdges: nextRes.flowEdges.length > 0 ? nextRes.flowEdges : (host.flowEdges || []),
+              showControlFlowEdges: host.showControlFlowEdges !== false,
+              enableDatapathsLayer: true,
+            })
+            record(true, `Mermaid 노드 '${remapped.node.label}' 재매핑 완료 (${remapped.layers.length}개 항목)`)
+            break
+          }
+
+          // operation === 'apply'
+          const src = (action.mermaid || '').trim()
+          const res = resolveMermaidToFloorplan(src, resolveCtx)
+          if (res.parsed.nodes.length === 0) {
+            record(false, '해석 가능한 Mermaid 노드/경로를 찾지 못했습니다.')
+            break
+          }
+          const clearPrev = action.clearPrevious !== false
+          const nextLayers = clearPrev
+            ? res.moduleLayers
+            : [
+                ...primary.moduleLayers.filter(l => !res.moduleLayers.some(nl => nl.path === l.path || (nl.groupId && nl.groupId === l.groupId))),
+                ...res.moduleLayers,
+              ]
+          host.applyMermaidDataPath?.({
+            mermaidSource: src,
+            moduleLayers: nextLayers,
+            flowEdges: res.flowEdges,
+            ...(action.showControlEdges !== undefined ? { showControlFlowEdges: action.showControlEdges } : {}),
+            enableDatapathsLayer: true,
+          })
+          const unmapMsg = res.unmappedNodes.length > 0
+            ? ` · 미매핑 ${res.unmappedNodes.length}개(${res.unmappedNodes.slice(0, 4).map(u => u.node.id).join(', ')})`
+            : ''
+          record(true, `Mermaid Data-path 적용: 노드 ${res.mappedCount}/${res.parsed.nodes.length} 매핑 · 경로 ${res.flowEdges.length}개${unmapMsg}`)
           break
         }
 

@@ -26,6 +26,7 @@ import { type AlignEdge, type BistVisualGroup, type CanvasLayerKey, type CanvasT
 import { downloadCapturedSnapshot } from './canvasCapture'
 import { IconButton, formatLength } from './helpers'
 import { FloatingCtsAndPtPanels } from './FloatingCtsAndPtPanels'
+import type { GroupFlowOverlayResult } from './flowLabelLayout'
 import { DensityHudOverlay } from './DensityHudOverlay'
 import { CanvasHoverPopover } from './CanvasHoverPopover'
 import type { HoveredNetRouteInfo } from './useFloorplanNetRouteHover'
@@ -266,7 +267,7 @@ export interface FloorplanStageOverlaysProps {
   clearAllPaintedCells: () => void
   clearHoveredCell: () => void
   cellLabelLayout: { items: { kind: "module" | "bist"; key: string; layer: ModuleLayer; groupName: string | null; bistGroup: string | null; bistMemberCount: number; bistMaxSpanUm: number; bistController: string | null; bistCtrlMacroCount: number; isNumOnly: boolean; hasManualOffset: boolean; memberPaths: string[]; label: string; cellCount: number; macroCount: number; areaUm2: number; focused: boolean; hovered: boolean; dimmed: boolean; rawAx: number; rawAy: number; ax: number; ay: number; px: number; py: number; pillW: number; pillH: number; compact: boolean; }[]; hiddenCount: number; }
-  groupFlowOverlay: { orderByKey: Map<string, number>; nodes: { key: string; order: number; sx: number; sy: number; rawSx: number; rawSy: number; hasPill: boolean; hasManualOffset: boolean; shape: "rect" | "circle"; hw: number; hh: number; color: string; dimmed: boolean; }[]; segments: { id: string; fromKey: string; toKey: string; x1: number; y1: number; qx: number; qy: number; x2: number; y2: number; baseMx: number; baseMy: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean; highlighted: boolean; isManual: boolean; ux: number; uy: number; }[]; }
+  groupFlowOverlay: GroupFlowOverlayResult
   groupOrderByKey: Map<string, number>
   cellLegendItems: CellLegendItem[]
   draggingFlowId: string

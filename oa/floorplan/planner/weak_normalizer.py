@@ -118,6 +118,12 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "focus_cluster": "focusCluster",
     "edge_index": "edgeIndex",
     "vertex_index": "vertexIndex",
+    "node_id": "nodeId",
+    "show_control_edges": "showControlEdges",
+    "include_edges": "includeEdges",
+    "only_detours": "onlyDetours",
+    "mermaid_source": "mermaid",
+    "mermaid_text": "mermaid",
     "copy_to_clipboard": "copyToClipboard",
     "to_clipboard": "copyToClipboard",
     "include_legend": "includeLegend",
@@ -397,6 +403,10 @@ _REVIEW_QUERY_ALIASES: dict[str, str] = {
     "get_flylines": "query.flylines",
     "connectivity": "query.flylines",
     "fanin_fanout": "query.flylines",
+    "datapath_flow": "query.datapath_flow",
+    "mermaid_datapath": "query.datapath_flow",
+    "datapath_analysis": "query.datapath_flow",
+    "datapath_detours": "query.datapath_flow",
     "schematic_cone": "query.schematic_cone",
     "trace_cone": "query.schematic_cone",
     "get_schematic": "query.schematic_cone",
@@ -827,6 +837,10 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "detect_ahb": "ahb.manage",
             "manage_datapath": "datapath.manage",
             "add_datapath": "datapath.manage",
+            "import_mermaid": "datapath.import_mermaid",
+            "apply_mermaid": "datapath.import_mermaid",
+            "mermaid_datapath": "datapath.import_mermaid",
+            "remap_mermaid_node": "datapath.import_mermaid",
         }
         orig_atype = atype
         atype = review_aliases.get(atype, atype)
@@ -838,6 +852,8 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             norm["operation"] = "auto_detect"
         elif orig_atype == "add_datapath" and "operation" not in norm:
             norm["operation"] = "add"
+        elif orig_atype == "remap_mermaid_node" and "operation" not in norm:
+            norm["operation"] = "remap_node"
         elif orig_atype == "resolve_pin" and "operation" not in norm:
             norm["operation"] = "resolve"
         elif orig_atype == "clear_top_block" and "clear" not in norm:

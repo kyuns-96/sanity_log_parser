@@ -19,6 +19,8 @@ import { type FloorplanCommandHost, type QueryResultEntry, compileWildcardMatche
 import { buildFloorplanContextDigest } from './contextDigest'
 import { findGridHotspots } from './packingAndHotspots'
 import { buildPlacementBrief } from './macroPlacementAnalysis'
+import { computeCellLegendItems } from '../canvas/bistAndLegendHelpers'
+import { analyzeDataFlowPlacement, resolveMermaidToFloorplan } from '../mermaidDataPath'
 import { runGetCellsSyncFallback, runGetNetsSyncFallback, runGetPinsSyncFallback } from './queryRunnerAsync'
 
 /* -------------------------------------------------------------------------- */
@@ -1629,7 +1631,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       return {
         queryType: query.type,
         title: `리뷰 항목 요약 (종합 ${host.overallVerdict})`,
-        summary: `핀 ${host.reviewPins.length} · AHB ${host.ahbSramList?.length || 0} · Datapath ${host.datapaths?.length || 0} · Blockage ${blkCount} · Bound ${host.userBounds.length}`,
+        summary: `핀 ${host.reviewPins.length} · AHB ${host.ahbSramList?.length || 0} · Datapath ${host.datapaths?.length || 0} · Mermaid 경로 ${host.flowEdges?.length || 0} · Blockage ${blkCount} · Bound ${host.userBounds.length}`,
         rows: [
           {
             overall_verdict: host.overallVerdict,
@@ -1637,6 +1639,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             unresolved_pins: host.reviewPins.filter(p => !p.resolved).length,
             ahb_srams: host.ahbSramList?.length || 0,
             datapaths: host.datapaths?.length || 0,
+            mermaid_flow_edges: host.flowEdges?.length || 0,
             active_blockages: blkCount,
             user_bounds: host.userBounds.length,
             checklist_pass: host.checklistVerdicts.filter(v => v.verdict === 'PASS').length,
@@ -1644,6 +1647,140 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             checklist_action: host.checklistVerdicts.filter(v => v.verdict === 'ACTION').length,
           },
         ],
+      }
+    }
+
+    case 'query.datapath_flow': {
+      const primary = host.panes.find(p => p.isPrimary) || host.panes[0]
+      const flowEdges = host.flowEdges || []
+      const mermaidSource = (host.mermaidSource || '').trim()
+      if (!flowEdges.length && !mermaidSource) {
+        return {
+          queryType: query.type,
+          title: 'Mermaid Data-path 분석',
+          summary: '현재 적용된 Mermaid Data-path가 없습니다.',
+          rows: [],
+        }
+      }
+      const sc = primary?.scene || null
+      const macros = primary ? getEffectiveMacrosForPane(host, primary) : []
+      const regionByPath = new Map((sc?.module_regions || []).map(mr => [mr.hier_path, mr]))
+      const legendItems = primary
+        ? computeCellLegendItems({
+            cellPackStore: primary.cellPackStore,
+            cellNamePackStore: primary.cellNamePackStore ?? null,
+            moduleLayers: primary.moduleLayers,
+            effectiveMacros: macros,
+            pins: sc?.pins,
+            regionByPath,
+          })
+        : []
+      const anchorMap = new Map<string, { x: number; y: number; name: string }>()
+      for (const it of legendItems) {
+        if (!it.anchor || !it.layer.groupId) continue
+        anchorMap.set(it.layer.groupId, {
+          x: it.anchor.x,
+          y: it.anchor.y,
+          name: it.groupName || it.layer.groupName || it.layer.path,
+        })
+      }
+      const analysis = analyzeDataFlowPlacement(flowEdges, anchorMap, {
+        includeControlEdges: host.showControlFlowEdges !== false,
+      })
+      const parsedRes = mermaidSource && sc
+        ? resolveMermaidToFloorplan(mermaidSource, {
+            scene: sc,
+            cellPackStore: primary?.cellPackStore ?? null,
+            cellNamePackStore: primary?.cellNamePackStore ?? null,
+            macros,
+          })
+        : null
+      const placedGids = new Set((primary?.moduleLayers || []).map(l => l.groupId).filter((x): x is string => Boolean(x)))
+      const unmapped = parsedRes
+        ? parsedRes.nodes
+            .filter(rn => !placedGids.has(rn.node.groupId))
+            .map(rn => ({ id: rn.node.id, label: rn.node.label, kind: rn.node.kind, patterns: rn.node.patterns }))
+        : []
+
+      const limit = query.limit ?? 50
+      const onlyDetours = Boolean(query.onlyDetours)
+      const includeEdges = query.includeEdges !== false
+      const rows: Record<string, unknown>[] = []
+
+      if (onlyDetours) {
+        for (const dt of analysis.detours.slice(0, limit)) {
+          rows.push({
+            kind: 'detour',
+            from: dt.fromName,
+            via: dt.viaName,
+            to: dt.toName,
+            total_manhattan_um: dt.totalManhattanUm,
+            direct_manhattan_um: dt.directManhattanUm,
+            extra_um: dt.extraUm,
+            detour_ratio: dt.detourRatio,
+            turn_angle_deg: dt.turnAngleDeg,
+          })
+        }
+      } else {
+        rows.push({
+          kind: 'summary',
+          node_count: parsedRes?.parsed.nodes.length ?? anchorMap.size,
+          mapped_node_count: anchorMap.size,
+          unmapped_nodes: unmapped,
+          edge_count: analysis.totalEdges,
+          resolved_edge_count: analysis.resolvedEdges,
+          total_manhattan_um: analysis.totalManhattanUm,
+          critical_manhattan_um: analysis.criticalManhattanUm,
+          max_edge_um: analysis.maxEdgeUm,
+          detour_count: analysis.detours.length,
+          show_control_edges: host.showControlFlowEdges !== false,
+        })
+        for (const dt of analysis.detours.slice(0, 12)) {
+          rows.push({
+            kind: 'detour',
+            from: dt.fromName,
+            via: dt.viaName,
+            to: dt.toName,
+            total_manhattan_um: dt.totalManhattanUm,
+            direct_manhattan_um: dt.directManhattanUm,
+            extra_um: dt.extraUm,
+            detour_ratio: dt.detourRatio,
+            turn_angle_deg: dt.turnAngleDeg,
+          })
+        }
+        if (includeEdges) {
+          for (const ea of analysis.edges.slice(0, limit)) {
+            rows.push({
+              kind: 'edge',
+              from: ea.fromName,
+              to: ea.toName,
+              label: ea.edge.label || '',
+              style: ea.edge.style,
+              bidirectional: Boolean(ea.edge.bidirectional),
+              bit_width: ea.edge.bitWidth ?? null,
+              resolved: ea.resolved,
+              manhattan_um: ea.manhattanUm,
+              weighted_score: ea.weightedScore,
+              is_detour: analysis.detourEdgeIds.has(ea.edge.id),
+            })
+          }
+        }
+      }
+
+      const focusTargets = analysis.detours
+        .slice(0, 5)
+        .map(dt => {
+          const via = anchorMap.get(dt.viaGroupId)
+          return via ? { label: `${dt.viaName} (역행 ${dt.detourRatio}×)`, x: via.x, y: via.y, paneId: PRIMARY_PANE_ID } : null
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+
+      return {
+        queryType: query.type,
+        title: `Mermaid Data-path 분석 (${analysis.resolvedEdges}/${analysis.totalEdges} 경로)`,
+        summary: `총 ${analysis.totalManhattanUm.toLocaleString()} µm · 핵심 ${analysis.criticalManhattanUm.toLocaleString()} µm · 역행 ${analysis.detours.length}건${unmapped.length ? ` · 미매핑 ${unmapped.length}노드` : ''}`,
+        rows,
+        focusTargets,
       }
     }
 

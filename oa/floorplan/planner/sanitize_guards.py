@@ -765,6 +765,14 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         if raw.get("section") in ("all", "pins", "ahb", "datapaths", "verdicts", "blockages"):
             out["section"] = raw["section"]
         return out
+    if qtype == "query.datapath_flow":
+        ie = _coerce_bool(raw.get("includeEdges"))
+        if ie is not None:
+            out["includeEdges"] = ie
+        od = _coerce_bool(raw.get("onlyDetours"))
+        if od is not None:
+            out["onlyDetours"] = od
+        return out
     if qtype == "query.workspace_catalog":
         if raw.get("section") in ("all", "projects", "presets", "uploads"):
             out["section"] = raw["section"]

@@ -8,6 +8,7 @@ import type { TopBusLink, TopBusProtocol } from '../topFloorplan'
 import type { DensityMapMode } from '../densityMap'
 import type { DesignStep } from '../designSteps'
 import type { ChecklistCopiedFrom, DataChainGroupRule } from '../checklistReuse'
+import type { DataFlowEdge } from '../mermaidDataPath'
 
 export type Orient = 'N' | 'S' | 'E' | 'W' | 'FN' | 'FS' | 'FE' | 'FW'
 
@@ -242,8 +243,11 @@ export interface ChecklistViewConfig {
   colorBy: ColorBy | 'memgroup'
   layers: Partial<Record<'density' | 'cellOutline' | 'halo' | 'bounds' | 'notches' | 'labels' | 'pins' | 'pinLabels' | 'datapaths' | 'reviewPins' | 'diffOverlay', boolean>>
   densityMap?: DensityMapMode
-  moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean; matchPattern?: string; fillStyle?: 'outline' | 'fill' }[]
+  moduleLayers: { path: string; color: string; groupId?: string; groupName?: string; isMacro?: boolean; isPin?: boolean; matchPattern?: string; fillStyle?: 'outline' | 'fill' }[]
   groupRules?: DataChainGroupRule[]
+  mermaidSource?: string
+  flowEdges?: DataFlowEdge[]
+  showControlFlowEdges?: boolean
   selectedModule?: string
   selectedInst?: string
   selectedBistGroup?: string

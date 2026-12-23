@@ -490,6 +490,10 @@
       "tier": 1,
       "hint": "Data-path 관리"
     },
+    "datapath.import_mermaid": {
+      "tier": 1,
+      "hint": "Mermaid Data-path 적용"
+    },
     "review.save": {
       "tier": 2,
       "hint": "리뷰 DB 저장"
@@ -581,6 +585,9 @@
     },
     "query.review_items": {
       "hint": "리뷰 항목 조회"
+    },
+    "query.datapath_flow": {
+      "hint": "Data-path 배치·역행 분석 조회"
     },
     "query.workspace_catalog": {
       "hint": "카탈로그·프리셋 조회"

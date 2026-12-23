@@ -21,6 +21,7 @@ import {
   ChevronRight,
   Crosshair,
   FolderPlus,
+  GitFork,
   Layers,
   RotateCcw,
   Search,
@@ -30,13 +31,17 @@ import {
 } from 'lucide-react'
 import type { EffectiveMacroBox, FloorplanScene } from './floorplanApi'
 import type { CellPackStore, CellTreeNode } from './cellPack'
+import type { CellNamePackStore } from './cellNamePack'
 import { compileSearchPattern, scoreMatch } from './checklistReuse'
 import { MODULE_PALETTE, moduleLayerFocusKey, type ModuleLayer } from './moduleContours'
 import { useInstanceCopyMenu } from './InstanceCopyContextMenu'
+import { MermaidDataPathPanel } from './MermaidDataPathPanel'
+import type { DataFlowEdge } from './mermaidDataPath'
 
 interface DataChainStepWorkbenchProps {
   scene: FloorplanScene | null
   cellPackStore: CellPackStore | null
+  cellNamePackStore?: CellNamePackStore | null
   macros: EffectiveMacroBox[]
   moduleLayers: ModuleLayer[]
   onModuleLayersChange: (next: ModuleLayer[]) => void
@@ -46,6 +51,19 @@ interface DataChainStepWorkbenchProps {
   selectedInst: string
   selectedSet: Set<string>
   canWrite: boolean
+  isTop?: boolean
+  mermaidSource?: string
+  flowEdges?: DataFlowEdge[]
+  showControlFlowEdges?: boolean
+  onApplyMermaidDataPath?: (payload: {
+    mermaidSource: string
+    moduleLayers: ModuleLayer[]
+    flowEdges: DataFlowEdge[]
+    showControlFlowEdges?: boolean
+    enableDatapathsLayer?: boolean
+  }) => void
+  onClearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
+  onShowControlFlowEdgesChange?: (show: boolean) => void
 }
 
 interface DraftGroup {
@@ -86,6 +104,7 @@ function shortInstLabel(path: string): string {
 export function DataChainStepWorkbench({
   scene,
   cellPackStore,
+  cellNamePackStore = null,
   macros,
   moduleLayers,
   onModuleLayersChange,
@@ -95,8 +114,16 @@ export function DataChainStepWorkbench({
   selectedInst,
   selectedSet,
   canWrite,
+  isTop = false,
+  mermaidSource = '',
+  flowEdges = [],
+  showControlFlowEdges = true,
+  onApplyMermaidDataPath,
+  onClearMermaidDataPath,
+  onShowControlFlowEdgesChange,
 }: DataChainStepWorkbenchProps) {
   const hasInstances = Boolean(cellPackStore || (scene?.module_regions?.length ?? 0) > 0)
+  const [mermaidEditorOpen, setMermaidEditorOpen] = useState(false)
   const [draftGroups, setDraftGroups] = useState<DraftGroup[]>([])
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null)
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<string>>(() => new Set())
@@ -510,6 +537,17 @@ export function DataChainStepWorkbench({
           )}
         </span>
         <div className="fp-dc-actions">
+          {!isTop && onApplyMermaidDataPath && (
+            <button
+              type="button"
+              className={`fp-dc-btn${mermaidEditorOpen || flowEdges.length > 0 ? ' is-mmd-on' : ''}`}
+              title="설계팀 Mermaid flowchart로 Sub-block Data-path 자동 배치·화살표 시각화"
+              onClick={() => setMermaidEditorOpen(v => !v)}
+            >
+              <GitFork size={12} aria-hidden="true" />
+              Mermaid{flowEdges.length > 0 ? ` (${flowEdges.length})` : ''}
+            </button>
+          )}
           {canWrite && (
             <button type="button" className="fp-dc-btn is-primary" onClick={createNewGroup}>
               <FolderPlus size={12} aria-hidden="true" />새 그룹
@@ -520,13 +558,41 @@ export function DataChainStepWorkbench({
               <Layers size={12} aria-hidden="true" />전체 색칠
             </button>
           )}
-          {canWrite && hasAnyColored && (
-            <button type="button" className="fp-dc-btn is-ghost" onClick={clearAll} title="모든 색칠·그룹 해제">
+          {canWrite && (hasAnyColored || flowEdges.length > 0) && (
+            <button
+              type="button"
+              className="fp-dc-btn is-ghost"
+              onClick={() => {
+                clearAll()
+                onClearMermaidDataPath?.({ clearLayers: false })
+              }}
+              title="모든 색칠·그룹·Mermaid 경로 해제"
+            >
               <RotateCcw size={11} aria-hidden="true" />
             </button>
           )}
         </div>
       </div>
+
+      {!isTop && onApplyMermaidDataPath && onClearMermaidDataPath && onShowControlFlowEdgesChange && (
+        <MermaidDataPathPanel
+          scene={scene}
+          cellPackStore={cellPackStore}
+          cellNamePackStore={cellNamePackStore}
+          macros={macros}
+          moduleLayers={moduleLayers}
+          mermaidSource={mermaidSource}
+          flowEdges={flowEdges}
+          showControlFlowEdges={showControlFlowEdges}
+          onApplyMermaidDataPath={onApplyMermaidDataPath}
+          onClearMermaidDataPath={onClearMermaidDataPath}
+          onShowControlFlowEdgesChange={onShowControlFlowEdgesChange}
+          onFocusModule={onFocusModule}
+          canWrite={canWrite}
+          editorOpen={mermaidEditorOpen}
+          onEditorOpenChange={setMermaidEditorOpen}
+        />
+      )}
 
       {/* Compact Scrollable Active Groups & Colored Items (never bloats even with 100+ members) */}
       {hasAnyColored && (
@@ -717,6 +783,7 @@ export function DataChainStepWorkbench({
                         }
                       >
                         <span className="fp-dc-mdrawer-name">
+                          {m.isPin && <em className="fp-dc-mtag">P</em>}
                           {m.isMacro && <em className="fp-dc-mtag">M</em>}
                           <span>{m.path}</span>
                         </span>

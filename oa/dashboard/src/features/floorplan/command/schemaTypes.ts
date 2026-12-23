@@ -599,6 +599,15 @@ export type FloorplanAction =
       color?: string
       points?: [number, number][]
     }
+  | {
+      type: 'datapath.import_mermaid'
+      operation?: 'apply' | 'clear' | 'remap_node' | 'toggle_control'
+      mermaid?: string
+      clearPrevious?: boolean
+      nodeId?: string
+      pattern?: string
+      showControlEdges?: boolean
+    }
   | { type: 'review.save' }
   | { type: 'proposal.save'; title: string; note?: string }
   | { type: 'confluence.open' }
@@ -794,6 +803,7 @@ export type FloorplanQuery =
   | { type: 'query.route_matched_pins'; direction?: 'INPUT' | 'OUTPUT' | 'INOUT' | 'FEEDTHRU'; limit?: number; pane?: PaneTarget }
   | { type: 'query.pt_paths'; limit?: number; pane?: PaneTarget }
   | { type: 'query.review_items'; section?: 'all' | 'pins' | 'ahb' | 'datapaths' | 'verdicts' | 'blockages' }
+  | { type: 'query.datapath_flow'; includeEdges?: boolean; onlyDetours?: boolean; limit?: number }
   | { type: 'query.workspace_catalog'; section?: 'all' | 'projects' | 'presets' | 'uploads' }
   | { type: 'query.metrics'; pattern?: string; limit?: number; pane?: PaneTarget }
   | { type: 'query.ppa_deltas'; pattern?: string; metric?: 'power' | 'area'; limit?: number }

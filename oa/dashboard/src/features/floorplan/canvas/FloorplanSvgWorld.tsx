@@ -9,6 +9,7 @@ import { type ChopSegment, type RulerItem, type RulerSnapResult } from '../ruler
 import { type ResolvedPtTimingPath } from '../ptTiming'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { KIND_LABEL, PIN_MARKER_HALF, PIN_MARKER_SIZE, type CanvasLayerKey, type CanvasTool, type DragState, type Guide, type MacroKind, type VisiblePinEntry } from './types'
+import type { GroupFlowOverlayResult } from './flowLabelLayout'
 import {
   DASH_CLIP_THRESHOLD_PX,
   formatUm,
@@ -496,7 +497,8 @@ export interface FloorplanSvgWorldProps {
   onPinHover: (e: MouseEvent<SVGGElement>, pinEntry: VisiblePinEntry) => void
   allowReviewTools: boolean
   datapaths: DatapathFlow[]
-  groupFlowOverlay: { orderByKey: Map<string, number>; nodes: { key: string; order: number; sx: number; sy: number; rawSx: number; rawSy: number; hasPill: boolean; hasManualOffset: boolean; shape: "rect" | "circle"; hw: number; hh: number; color: string; dimmed: boolean; }[]; segments: { id: string; fromKey: string; toKey: string; x1: number; y1: number; qx: number; qy: number; x2: number; y2: number; baseMx: number; baseMy: number; mx: number; my: number; angleDeg: number; color: string; dimmed: boolean; highlighted: boolean; isManual: boolean; ux: number; uy: number; }[]; }
+  groupFlowOverlay: GroupFlowOverlayResult
+  pinHighlightMarkers?: { x: number; y: number; color: string; dimmed: boolean }[]
   reviewPins: ReviewPin[]
   visiblePtPaths: ResolvedPtTimingPath[]
   hoveredPtPathId: string
@@ -619,6 +621,7 @@ export function FloorplanSvgWorld({
   allowReviewTools,
   datapaths,
   groupFlowOverlay,
+  pinHighlightMarkers,
   reviewPins,
   visiblePtPaths,
   hoveredPtPathId,
@@ -1395,6 +1398,17 @@ export function FloorplanSvgWorld({
               </g>
             )
           })}
+
+          {/* Highlighted Data-path IO pin group markers */}
+          {!ctsActive && pinHighlightMarkers && pinHighlightMarkers.length > 0 && (
+            <g className="fp-dc-pin-marker">
+              {pinHighlightMarkers.map((pm, idx) => (
+                <g key={idx} transform={screen(pm.x, -pm.y)} opacity={pm.dimmed ? 0.2 : 0.95}>
+                  <polygon points="0,-5.5 5.5,0 0,5.5 -5.5,0" fill={pm.color} />
+                </g>
+              ))}
+            </g>
+          )}
 
           {/* Data-path flows (dimmed subtly when live Group Data Chain arrows are active) */}
           {!ctsActive && allowReviewTools && layers.datapaths && datapaths.map(dp => {

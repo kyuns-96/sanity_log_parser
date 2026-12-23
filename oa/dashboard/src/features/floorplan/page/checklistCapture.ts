@@ -2,6 +2,7 @@ import type { MutableRefObject } from 'react'
 import type { CanvasHandle, CanvasLayerKey } from '../FloorplanCanvas'
 import { normalizeDensityMapMode } from '../densityMap'
 import type { ModuleLayer } from '../moduleContours'
+import type { DataFlowEdge } from '../mermaidDataPath'
 import type { CellPackStore } from '../cellPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsViewState } from '../ctsPack'
 import {
@@ -20,6 +21,8 @@ export interface CaptureAllChecklistViewsParams {
   colorBy: ColorBy
   highlightAhbOnCanvas: boolean
   moduleLayers: ModuleLayer[]
+  flowEdges?: DataFlowEdge[]
+  showControlFlowEdges?: boolean
   selectedModule: string
   selectedInst: string
   selectedBistGroup: string
@@ -47,6 +50,8 @@ export async function captureAllChecklistViewsOffscreen(
     colorBy,
     highlightAhbOnCanvas,
     moduleLayers,
+    flowEdges = [],
+    showControlFlowEdges = true,
     selectedModule,
     selectedInst,
     selectedBistGroup,
@@ -101,6 +106,8 @@ export async function captureAllChecklistViewsOffscreen(
       colorBy: prevPage.colorBy,
       highlightAhb: prevPage.highlightAhbOnCanvas,
       moduleLayers: prevPage.moduleLayers.map(l => ({ ...l })),
+      ...(flowEdges.length > 0 ? { flowEdges } : {}),
+      ...(showControlFlowEdges === false ? { showControlFlowEdges: false } : {}),
       selectedModule: prevPage.selectedModule,
       selectedInst: prevPage.selectedInst,
       selectedBistGroup: prevPage.selectedBistGroup,
@@ -151,6 +158,8 @@ export async function captureAllChecklistViewsOffscreen(
           colorBy: cfg.colorBy === 'bist' ? 'bist' : 'kind',
           highlightAhbOnCanvas: Boolean(cfg.highlightAhb),
           moduleLayers: cfg.moduleLayers || [],
+          flowEdges: cfg.flowEdges,
+          showControlFlowEdges: cfg.showControlFlowEdges !== false,
           selectedModule: cfg.selectedModule || '',
           selectedInst: cfg.selectedInst || '',
           selectedBistGroup: cfg.selectedBistGroup || '',

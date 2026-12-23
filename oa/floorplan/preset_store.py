@@ -310,6 +310,8 @@ def sanitize_view_config(raw: Any, *, strip_design_specific: bool = False, fallb
             item["groupName"] = gname
         if entry.get("isMacro"):
             item["isMacro"] = True
+        if entry.get("isPin"):
+            item["isPin"] = True
         if mp:
             item["matchPattern"] = mp
         parsed_layers.append(item)
@@ -346,6 +348,44 @@ def sanitize_view_config(raw: Any, *, strip_design_specific: bool = False, fallb
         out["densityMap"] = "off"
     if group_rules:
         out["groupRules"] = group_rules
+    raw_mermaid = raw.get("mermaidSource")
+    if isinstance(raw_mermaid, str) and raw_mermaid.strip():
+        out["mermaidSource"] = raw_mermaid[:24000]
+    raw_flow_edges = raw.get("flowEdges")
+    if isinstance(raw_flow_edges, list) and raw_flow_edges:
+        clean_edges: list[dict[str, Any]] = []
+        seen_eids: set[str] = set()
+        for fe in raw_flow_edges:
+            if len(clean_edges) >= 160 or not isinstance(fe, dict):
+                continue
+            fg = _safe_str(fe.get("fromGroupId"), 80)
+            tg = _safe_str(fe.get("toGroupId"), 80)
+            if not fg or not tg or fg == tg:
+                continue
+            eid = _safe_str(fe.get("id"), 180) or f"grp:{fg}->grp:{tg}"
+            if eid in seen_eids:
+                continue
+            seen_eids.add(eid)
+            style = fe.get("style") if fe.get("style") in ("thick", "normal", "dashed") else "normal"
+            edge_item: dict[str, Any] = {
+                "id": eid,
+                "fromGroupId": fg,
+                "toGroupId": tg,
+                "style": style,
+            }
+            lbl = _safe_str(fe.get("label"), 80)
+            if lbl:
+                edge_item["label"] = lbl
+            if fe.get("bidirectional"):
+                edge_item["bidirectional"] = True
+            bw = _safe_int_or_none(fe.get("bitWidth"), 1, 65536)
+            if bw is not None:
+                edge_item["bitWidth"] = bw
+            clean_edges.append(edge_item)
+        if clean_edges:
+            out["flowEdges"] = clean_edges
+    if raw.get("showControlFlowEdges") is False:
+        out["showControlFlowEdges"] = False
     cts = sanitize_cts_view(raw.get("cts"), strip_design_specific=strip_design_specific)
     if cts is not None:
         out["cts"] = cts
