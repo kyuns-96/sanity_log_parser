@@ -109,13 +109,14 @@ export function guardPlanCapabilities(
     if (
       !paneHasConnectivity &&
       ((act.type === 'flyline.set_state' && act.enabled !== false && !act.clear) ||
+        (act.type === 'sandbox.auto_place' && Boolean(act.flyline)) ||
         act.type === 'schematic.open_split' ||
         (act.type === 'schematic.trace' && !act.clear) ||
         (act.type === 'split.set_pane_view' && act.viewMode === 'schematic'))
     ) {
       return {
         mode: 'unsupported',
-        reply: '현재 버전에 통합 Netlist 팩(DAFPNETL)이 없어 Data Flyline / Schematic Trace를 실행할 수 없습니다.',
+        reply: '현재 버전에 통합 Netlist 팩(DAFPNETL)이 없어 Data Flyline / Schematic Trace / Flyline 기준 배치를 실행할 수 없습니다.',
         unsupported: {
           reasonCode: 'data_not_loaded',
           missingRequirement: '현재 버전에 DAFPNETL Netlist 팩이 업로드되지 않았습니다.',

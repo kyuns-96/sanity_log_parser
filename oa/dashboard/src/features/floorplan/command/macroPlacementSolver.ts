@@ -77,7 +77,7 @@ export interface SmartAutoPlaceResult {
   sliversCleaned: number
 }
 
-interface ObstacleBox {
+export interface ObstacleBox {
   source: 'macro' | 'hard_blockage' | 'soft_blockage'
   key: string
   bx0: number
@@ -329,7 +329,7 @@ function findBlockingObstacle(
   return null
 }
 
-function clusterKeyOf(m: EffectiveMacroBox): string {
+export function clusterKeyOf(m: EffectiveMacroBox): string {
   if (m.bist_group) return `bist:${m.bist_group}`
   const raw = m.hier_prefix || (() => {
     const idx = m.inst_name.lastIndexOf('/')
@@ -342,7 +342,7 @@ function clusterKeyOf(m: EffectiveMacroBox): string {
   return `master:${m.master}`
 }
 
-function matchZonePlanEntry(
+export function matchZonePlanEntry(
   m: EffectiveMacroBox,
   cKey: string,
   zonePlan: readonly ZonePlanEntry[],

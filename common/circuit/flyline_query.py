@@ -11,6 +11,8 @@ from collections import deque
 import time
 from typing import Any, Literal, Sequence
 
+from common.floorplan._rust_accel import get_rust_accel
+
 from .netlist_pack import NetlistGraph
 
 # Logic kinds treated as sequential/macro stop boundaries in `through_combi` mode
@@ -61,6 +63,41 @@ def _build_scene_coord_fallback(
             continue
         port_xy[str(p["name"])] = (float(p.get("x") or 0.0), float(p.get("y") or 0.0))
     return inst_xy, port_xy
+
+
+# Memory data pin names (bus index and port digits removed); a trailing `*` matches by prefix.
+DEFAULT_DATA_IN_PINS = ("D", "DI", "DIN", "DA", "DB", "DINA", "DINB", "DIA", "DIB", "DATA", "DATAIN", "DATA_IN", "WD", "WDATA")
+DEFAULT_DATA_OUT_PINS = ("Q", "QA", "QB", "DO", "DOUT", "DOUTA", "DOUTB", "DOA", "DOB", "DATAOUT", "DATA_OUT", "RD", "RDATA")
+
+
+def query_macro_placement_anchors(
+    graph: NetlistGraph,
+    *,
+    targets: Sequence[str],
+    direction: Literal["fanin", "fanout"] = "fanin",
+    pins: Literal["data", "all"] = "data",
+    data_pins: Sequence[str] | None = None,
+    near_um: float = 30.0,
+    max_fanout: int = 512,
+    scene: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Per-macro weighted placement anchors, looking through one macro-following flop stage.
+
+    Rust-only kernel: returns `None` when the native extension is unavailable.
+    """
+    rs_mod = get_rust_accel()
+    rs_graph = getattr(graph, "_rs", None)
+    if rs_graph is None or not hasattr(rs_mod, "macro_placement_anchors_rs"):
+        return None
+    fanin = direction == "fanin"
+    patterns: list[str] | None = None
+    if pins == "data":
+        patterns = list(data_pins or (DEFAULT_DATA_IN_PINS if fanin else DEFAULT_DATA_OUT_PINS))
+    inst_xy, port_xy = _build_scene_coord_fallback(scene) if scene is not None else (None, None)
+    out = rs_mod.macro_placement_anchors_rs(
+        rs_graph, list(targets), fanin, patterns, float(near_um), int(max_fanout), inst_xy, port_xy
+    )
+    return {"direction": direction, "data_pin_patterns": patterns, **out}
 
 
 def query_netlist_flylines(

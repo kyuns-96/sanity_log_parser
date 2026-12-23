@@ -995,6 +995,10 @@ export function describeActionShort(action: FloorplanAction): string {
       const optLabel = action.optimizeFor && action.optimizeFor !== 'balanced' ? ` · ${action.optimizeFor}` : ''
       const zpLabel = action.zonePlan?.length ? ` · 구역 ${action.zonePlan.length}건` : ''
       const edgeNote = action.edges?.length ? ` · ${action.edges.join('/')}` : ''
+      if (action.flyline) {
+        const dirLabel = action.flyline.direction === 'fanin' ? '입력' : action.flyline.direction === 'fanout' ? '출력' : '입출력'
+        return `매크로 자동 배치 (${dirLabel} flyline 기준${zpLabel}${edgeNote})`
+      }
       return `매크로 자동 배치 (${action.strategy || 'perimeter'}${optLabel}${zpLabel}${edgeNote})`
     }
     case 'sandbox.orient': return `매크로 방향 (${action.orient || action.op})`

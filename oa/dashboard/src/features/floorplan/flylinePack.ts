@@ -8,6 +8,8 @@ import {
   type FlylineQueryResponse,
   type MacroBox,
   type Orient,
+  type PlacementAnchorParams,
+  type PlacementAnchorResponse,
 } from './floorplanApi'
 
 export async function fetchConnectivityFlylines(
@@ -24,7 +26,18 @@ export async function fetchConnectivityFlylines(
   )
 }
 
-function applyCenterOrient(dx: number, dy: number, orient: Orient): [number, number] {
+export async function fetchPlacementAnchors(
+  authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>,
+  fpVersionId: string,
+  params: PlacementAnchorParams,
+): Promise<PlacementAnchorResponse> {
+  return authRequest<PlacementAnchorResponse>(
+    `/api/floorplan/versions/${encodeURIComponent(fpVersionId)}/connectivity/placement-anchors`,
+    params as unknown as Record<string, unknown>,
+  )
+}
+
+export function applyCenterOrient(dx: number, dy: number, orient: Orient): [number, number] {
   switch (orient) {
     case 'N': return [dx, dy]
     case 'S': return [-dx, -dy]
@@ -38,7 +51,7 @@ function applyCenterOrient(dx: number, dy: number, orient: Orient): [number, num
   }
 }
 
-function invertCenterOrient(dx: number, dy: number, orient: Orient): [number, number] {
+export function invertCenterOrient(dx: number, dy: number, orient: Orient): [number, number] {
   switch (orient) {
     case 'W': return applyCenterOrient(dx, dy, 'E')
     case 'E': return applyCenterOrient(dx, dy, 'W')
