@@ -660,6 +660,8 @@ body.fp-tab-dragging * {
   scrollbar-width: thin;
 }
 .fp-canvas-toolbar > * { flex: none; }
+.fp-gpu-warn { display: inline-flex; align-items: center; gap: 6px; height: 30px; margin-left: auto; padding: 0 9px; border: 1px solid var(--warning-line); border-radius: 7px; background: var(--warning-soft); color: var(--warning); font-size: var(--text-caption); font-weight: 600; white-space: nowrap; cursor: help; }
+.fp-gpu-warn + .fp-toolbar-legend-toggles { margin-left: 0; }
 .fp-canvas-toolbar::-webkit-scrollbar { height: 4px; }
 .fp-canvas-toolbar::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; }
 

@@ -101,3 +101,26 @@ export function loseGlContextSafely(gl: WebGL2RenderingContext | null | undefine
     // Ignore context-loss extension errors during teardown
   }
 }
+
+export type WebGlAccelStatus = 'hardware' | 'software' | 'unavailable'
+
+let cachedAccelStatus: WebGlAccelStatus | null = null
+
+/** Probe once per page whether WebGL2 runs on a real GPU, a CPU rasterizer (SwiftShader/WARP/llvmpipe), or not at all. */
+export function getWebGlAccelStatus(): WebGlAccelStatus {
+  if (cachedAccelStatus) return cachedAccelStatus
+  let status: WebGlAccelStatus = 'unavailable'
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2')
+    if (gl) {
+      const info = gl.getExtension('WEBGL_debug_renderer_info')
+      const renderer = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? '')
+      status = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(renderer) ? 'software' : 'hardware'
+      loseGlContextSafely(gl)
+    }
+  } catch {
+    // Treated as unavailable
+  }
+  cachedAccelStatus = status
+  return status
+}

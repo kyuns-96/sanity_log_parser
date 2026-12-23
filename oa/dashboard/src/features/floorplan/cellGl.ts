@@ -1033,7 +1033,8 @@ void main() {
 
 const BATCH_STRIDE_BYTES = 20 // 4x float32 rect + 1x uint32 meta
 const BATCH_STRIDE_WORDS = 5
-const MAX_GPU_BATCHES = 24
+// Soft cap for idle batches only; batches drawn in the current frame are never evicted.
+const MAX_GPU_BATCHES = 256
 const MAX_GPU_BATCH_BYTES = 256 * 1024 * 1024 // 256 MiB retained GPU VBO pool (up to 12.8M cells resident)
 
 interface WebGLMultiDrawInstancedBaseVertexBaseInstance {
@@ -1277,6 +1278,8 @@ export class CellPlacementRenderer {
   private sortTileCounts = new Int32Array(0)
   private sortTileOffsets = new Int32Array(0)
   private readonly cellBatches = new Map<string, GpuCellBatch>()
+  /** Batch keys resolved during the current `render()`; evicting these would delete VAOs about to be drawn. */
+  private readonly frameBatchKeys = new Set<string>()
   private gpuBatchBytes = 0
   private stagingBuf = new ArrayBuffer(65_536 * BATCH_STRIDE_BYTES)
   private stagingF32 = new Float32Array(this.stagingBuf)
@@ -1656,10 +1659,10 @@ export class CellPlacementRenderer {
     this.stagingU32 = new Uint32Array(this.stagingBuf)
   }
 
-  private evictOldBatches(gl: WebGL2RenderingContext, keepKey: string): void {
+  private evictOldBatches(gl: WebGL2RenderingContext): void {
     if (this.cellBatches.size <= MAX_GPU_BATCHES && this.gpuBatchBytes <= MAX_GPU_BATCH_BYTES) return
     for (const [k, old] of this.cellBatches) {
-      if (k === keepKey) continue
+      if (this.frameBatchKeys.has(k)) continue
       this.cellBatches.delete(k)
       this.gpuBatchBytes -= old.bytes
       gl.deleteVertexArray(old.vao)
@@ -1711,6 +1714,7 @@ export class CellPlacementRenderer {
       onDataReady,
       onDeferred,
     } = opts
+    this.frameBatchKeys.add(cacheKey)
     const index = store.index
     const [dx0, dy0, dx1, dy1] = index.die_bbox_dbu
     const [spanX, spanY] = index.chunk_span_dbu
@@ -2121,7 +2125,7 @@ export class CellPlacementRenderer {
     }
     this.cellBatches.set(cacheKey, batch)
     this.gpuBatchBytes += byteLen
-    this.evictOldBatches(gl, cacheKey)
+    this.evictOldBatches(gl)
 
     const spillUm = Math.max(20, this.avgCellHeightUm * 20)
     const vpHasMissing = missing.length > 0 && hasChunkOverlappingBox(
@@ -2177,6 +2181,7 @@ export class CellPlacementRenderer {
       onDeferred,
     } = opts
     if (!deepPaths.length) return null
+    this.frameBatchKeys.add(cacheKey)
 
     const loadedSets: DeepModuleCellPoints[] = []
     let anyMissingDeep = false
@@ -2406,7 +2411,7 @@ export class CellPlacementRenderer {
     }
     this.cellBatches.set(cacheKey, batch)
     this.gpuBatchBytes += byteLen
-    this.evictOldBatches(gl, cacheKey)
+    this.evictOldBatches(gl)
 
     return {
       batch,
@@ -2610,6 +2615,7 @@ export class CellPlacementRenderer {
   render(store: CellPackStore | null, params: CellRenderParams): CellRenderMode {
     this.lastRenderStore = store
     this.lastRenderParams = params
+    this.frameBatchKeys.clear()
     if (this.contextLost || (this.gl && this.gl.isContextLost())) {
       this.contextLost = true
       return 'idle'
