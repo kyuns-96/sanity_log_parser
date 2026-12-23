@@ -9,6 +9,7 @@ import type { DashboardNavigate } from '@/lib/dashboardMode'
 import { AtlasProvider } from './atlasContext'
 import AtlasShell from './AtlasShell'
 import AtlasHome from './AtlasHome'
+import SurfaceErrorBoundary from './SurfaceErrorBoundary'
 import { prefetchDashboardPage, routeLoaders } from './routePrefetch'
 import { clearAllWorkbenchCaches, prefetchWorkspaceEntry } from '@/features/workspace/workbenchCache'
 
@@ -213,13 +214,17 @@ export default function DashboardNavigation() {
       setError(error instanceof Error ? error.message : '화면을 열지 못했습니다. 다시 시도해 주세요.')
     }) }
     window.addEventListener('popstate', pop)
-    return () => { window.removeEventListener('popstate', pop); pending.current?.abort(); history.scrollRestoration = restoration }
+    return () => { window.removeEventListener('popstate', pop); history.scrollRestoration = restoration }
   }, [change])
+
+  // Abort only on unmount: refreshSession() replaces auth.session mid-navigation, which recreates `change`
+  // and re-runs the effect above. Aborting there silently dropped the navigation still awaiting its response.
+  useEffect(() => () => pending.current?.abort(), [])
 
   return <DashboardAuthContext value={auth}><DashboardNavigationContext value={navigate}><DashboardSidebarContext value={sidebar}>
     <AtlasProvider routeSearch={new URL(state.route.href, location.origin).search} replaceRoute={replaceRoute}><AtlasShell navigatingPage={navigatingPage}>
       {state.visited.map(page => <Activity key={`${state.epoch}:${page}`} mode={state.route.page === page ? 'visible' : 'hidden'}>
-        <DashboardSurface page={page} positions={positions}><Suspense fallback={<main className="atlas-home" role="status"><p>화면을 불러오고 있습니다…</p></main>}>{page === 'home' ? <AtlasHome /> : page === 'versions' ? <VersionInventoryPage /> : page === 'workbench' ? auth.session?.auth_method === 'local_token' ? <main className="atlas-home"><h1>회사 SSO 전용 Sanity 검토</h1><p>현재는 실제 로컬 모드입니다. 회사 계정·권한이 필요한 Sanity 검토 워크스페이스를 사용할 수 없습니다. 실제 수신 보고서는 Sanity 수신 대장에서 확인하세요.</p><button className="atlas-button" onClick={() => { const url = new URL(location.href); url.searchParams.set('page', 'review'); void navigate(url.pathname + url.search).catch(cause => setError(String(cause))) }}>Sanity 수신 대장 열기</button></main> : <Workspace routeSearch={workbenchSearch.current} initialSession={state.initialWorkspace} /> : page === 'area-power' ? <AreaPower /> : page === 'timing' ? <TimingPage /> : page === 'floorplan' ? <FloorplanReviewPage /> : <AtlasRouteSurface page={page} />}</Suspense></DashboardSurface>
+        <DashboardSurface page={page} positions={positions}><SurfaceErrorBoundary><Suspense fallback={<main className="atlas-home" role="status"><p>화면을 불러오고 있습니다…</p></main>}>{page === 'home' ? <AtlasHome /> : page === 'versions' ? <VersionInventoryPage /> : page === 'workbench' ? auth.session?.auth_method === 'local_token' ? <main className="atlas-home"><h1>회사 SSO 전용 Sanity 검토</h1><p>현재는 실제 로컬 모드입니다. 회사 계정·권한이 필요한 Sanity 검토 워크스페이스를 사용할 수 없습니다. 실제 수신 보고서는 Sanity 수신 대장에서 확인하세요.</p><button className="atlas-button" onClick={() => { const url = new URL(location.href); url.searchParams.set('page', 'review'); void navigate(url.pathname + url.search).catch(cause => setError(String(cause))) }}>Sanity 수신 대장 열기</button></main> : <Workspace routeSearch={workbenchSearch.current} initialSession={state.initialWorkspace} /> : page === 'area-power' ? <AreaPower /> : page === 'timing' ? <TimingPage /> : page === 'floorplan' ? <FloorplanReviewPage /> : <AtlasRouteSurface page={page} />}</Suspense></SurfaceErrorBoundary></DashboardSurface>
       </Activity>)}
     </AtlasShell></AtlasProvider>
     {error && <p className="dashboard-navigation-error" role="alert">{error}<button type="button" onClick={() => setError('')}>닫기</button></p>}
