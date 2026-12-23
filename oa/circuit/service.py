@@ -211,31 +211,72 @@ class CircuitConeRequest(BaseModel):
     expand_direction: Literal["fanin", "fanout", "both"] = "fanin"
     existing_node_ids: list[str] = Field(default_factory=list, max_length=220)
     pin_filter: str | None = Field(default=None, max_length=120)
+    include_status: bool = False
+
+
+def _build_single_db_dsn() -> tuple[str, str] | None:
+    """Build a psycopg3 conninfo string from `SANITY_DB_*` for single-DB deployments."""
+    try:
+        from psycopg.conninfo import make_conninfo
+        from common.sanity_config import load_environment, postgres_parameters
+
+        env = load_environment()
+        params = postgres_parameters(env, "oa")
+        schema = str(env.get("SANITY_DB_SCHEMA") or "public").strip() or "public"
+        dsn = make_conninfo(**{k: v for k, v in params.items() if v is not None})
+        return dsn, schema
+    except Exception:
+        return None
 
 
 @contextmanager
 def open_circuit_db_connection(host_db: Any = None) -> Iterator[tuple[Any, str] | tuple[None, None]]:
-    """Open a read connection to the DB schema hosting `di_design_artifact`.
+    """Open a pooled psycopg3 read connection to the DB schema hosting `di_design_artifact`.
 
-    Prefers `AREA_POWER_DB_*` if configured (matching Floorplan/Area-Power storage), and falls back
-    to the caller's `host_db` connection/schema if single-DB mode is active.
+    Prefers `AREA_POWER_DB_DSN` if configured (matching Floorplan/Area-Power storage),
+    falling back to a pooled psycopg3 connection built from `SANITY_DB_*` (holding NO
+    RBAC advisory lock) for single-DB deployments. Only uses `host_db.conn` when it is
+    already a psycopg3 connection.
     """
+    adb = None
+    schema = ""
     try:
         from common.area_power.config import Settings
         from common.area_power.db import Database as AreaDatabase
 
         settings = Settings.from_env()
         adb = AreaDatabase(settings)
-        with adb.connect() as conn:
-            yield conn, settings.db_schema
-            return
+        schema = settings.db_schema
     except Exception:
-        pass
+        adb = None
+
+    if adb is not None:
+        with adb.connect() as conn:
+            yield conn, schema
+        return
+
+    # Single-DB mode: open a pooled psycopg3 connection from SANITY_DB_* (no psycopg2/psycopg3 mismatch).
+    fallback = _build_single_db_dsn()
+    if fallback is not None:
+        fb_dsn, fb_schema = fallback
+        try:
+            from common.area_power.config import Settings
+            from common.area_power.db import Database as AreaDatabase
+
+            adb = AreaDatabase(Settings(database_url=fb_dsn, db_schema=fb_schema))
+            schema = fb_schema
+        except Exception:
+            adb = None
+        if adb is not None:
+            with adb.connect() as conn:
+                yield conn, schema
+            return
 
     if host_db is not None and getattr(host_db, "conn", None) is not None:
-        schema = getattr(host_db, "schema", None) or "public"
-        yield host_db.conn, schema
-        return
+        host_conn = host_db.conn
+        if type(host_conn).__module__.startswith("psycopg."):
+            yield host_conn, getattr(host_db, "schema", None) or "public"
+            return
 
     yield None, None
 
@@ -250,7 +291,7 @@ def _decode_bytes(val: Any) -> bytes:
     return b""
 
 
-def _fetch_latest_index_rows(
+def _fetch_latest_index_meta(
     conn: Any,
     schema: str,
     *,
@@ -261,14 +302,14 @@ def _fetch_latest_index_rows(
     revision: str | None = None,
     layout: str | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], bool]:
-    """Return `(netlist_index_row, sdc_index_rows, is_temp_fallback)`."""
+    """Metadata-only index probe (NEVER reads `artifact_bytes` / CAS deltas before cache check)."""
     use_fallback = should_write_temp_fallback(design_artifact_table_exists(conn, schema))
 
     if use_fallback:
         tbl = sql.Identifier(schema, "di_area_power_tracking_record")
         rows = conn.execute(
             sql.SQL(
-                "SELECT id, payload FROM {} "
+                "SELECT id, payload - 'artifact_bytes_b64' AS payload FROM {} "
                 "WHERE record_type='fp_temp_artifact' AND state='active' "
                 "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
                 "AND payload->>'artifact_kind'='other' "
@@ -283,28 +324,14 @@ def _fetch_latest_index_rows(
             if p.get("version_id") == version_id or (
                 net_ver and p.get("net_ver") == net_ver and (not revision or p.get("revision") == revision)
             ):
-                raw_b = _decode_bytes(p.get("artifact_bytes_b64", ""))
                 meta_d = p.get("metadata") if isinstance(p.get("metadata"), dict) else {}
                 vn = str(p.get("view_name") or "")
-                if is_cas_delta_bytes(raw_b):
-                    raw_b = resolve_cas_artifact_bytes(
-                        conn,
-                        schema,
-                        raw_bytes=raw_b,
-                        metadata=meta_d,
-                        artifact_id=r["id"],
-                        project_id=project_id,
-                        block_id=block_id,
-                        pack_family="netlist_pack" if vn == NETLIST_INDEX_VIEW else "sdc_pack",
-                        artifact_kind="other",
-                    )
                 logical_sha = str(meta_d.get("sha256") or p.get("sha256") or "").lower()
                 matched_rows.append(
                     {
                         "id": r["id"],
                         "view_name": vn,
                         "sha256": logical_sha,
-                        "artifact_bytes": raw_b,
                         "metadata": meta_d,
                     }
                 )
@@ -315,7 +342,7 @@ def _fetch_latest_index_rows(
     tbl = sql.Identifier(schema, "di_design_artifact")
     rows = conn.execute(
         sql.SQL(
-            "SELECT id, version_id, net_ver, revision, layout, view_name, sha256, artifact_bytes, metadata "
+            "SELECT id, version_id, net_ver, revision, layout, view_name, sha256, metadata "
             "FROM {} "
             "WHERE project_id=%s AND block_id=%s AND artifact_kind='other' AND state='active' "
             "AND (view_name=%s OR view_name LIKE %s) "
@@ -332,21 +359,8 @@ def _fetch_latest_index_rows(
             and (not revision or r.get("revision") == revision)
             and (not layout or r.get("layout") == layout)
         ):
-            raw_b = _decode_bytes(r.get("artifact_bytes"))
             meta_d = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
             vn = str(r.get("view_name") or "")
-            if is_cas_delta_bytes(raw_b):
-                raw_b = resolve_cas_artifact_bytes(
-                    conn,
-                    schema,
-                    raw_bytes=raw_b,
-                    metadata=meta_d,
-                    artifact_id=r["id"],
-                    project_id=project_id,
-                    block_id=block_id,
-                    pack_family="netlist_pack" if vn == NETLIST_INDEX_VIEW else "sdc_pack",
-                    artifact_kind="other",
-                )
             sha_raw = r.get("sha256")
             phys_sha = _decode_bytes(sha_raw).hex() if isinstance(sha_raw, (bytes, bytearray, memoryview)) else str(sha_raw or "")
             sha_hex = str(meta_d.get("sha256") or phys_sha).lower()
@@ -355,13 +369,52 @@ def _fetch_latest_index_rows(
                     "id": r["id"],
                     "view_name": vn,
                     "sha256": sha_hex,
-                    "artifact_bytes": raw_b,
                     "metadata": meta_d,
                 }
             )
     nl_row = next((r for r in filtered if r["view_name"] == NETLIST_INDEX_VIEW), None)
     sdc_rows = [r for r in filtered if str(r["view_name"]).startswith(SDC_INDEX_VIEW)]
     return nl_row, sdc_rows, False
+
+
+def _fetch_index_artifact_bytes(
+    conn: Any,
+    schema: str,
+    row_meta: dict[str, Any],
+    *,
+    project_id: str,
+    block_id: str,
+    pack_family: str,
+    use_fallback: bool,
+) -> bytes:
+    """Fetch binary index frame for a single artifact row ONLY on `_CIRCUIT_CACHE` miss."""
+    if use_fallback:
+        tbl = sql.Identifier(schema, "di_area_power_tracking_record")
+        row = conn.execute(
+            sql.SQL("SELECT payload->>'artifact_bytes_b64' AS b64 FROM {} WHERE id=%s").format(tbl),
+            (row_meta["id"],),
+        ).fetchone()
+        raw_b = _decode_bytes((row or {}).get("b64", ""))
+    else:
+        tbl = sql.Identifier(schema, "di_design_artifact")
+        row = conn.execute(
+            sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s").format(tbl),
+            (row_meta["id"],),
+        ).fetchone()
+        raw_b = _decode_bytes((row or {}).get("artifact_bytes"))
+    if is_cas_delta_bytes(raw_b):
+        raw_b = resolve_cas_artifact_bytes(
+            conn,
+            schema,
+            raw_bytes=raw_b,
+            metadata=row_meta.get("metadata") if isinstance(row_meta.get("metadata"), dict) else None,
+            artifact_id=row_meta["id"],
+            project_id=project_id,
+            block_id=block_id,
+            pack_family=pack_family,
+            artifact_kind="other",
+        )
+    return raw_b
 
 
 def _load_cas_chunks_map(
@@ -495,7 +548,7 @@ def load_circuit_bundle(
     layout: str | None = None,
     mode_name: str = "",
 ) -> CircuitBundle:
-    nl_row, sdc_rows, use_fallback = _fetch_latest_index_rows(
+    nl_row, sdc_rows, use_fallback = _fetch_latest_index_meta(
         conn,
         schema,
         project_id=project_id,
@@ -556,7 +609,16 @@ def load_circuit_bundle(
         nl_graph: NetlistGraph | None = None
         nl_idx: NetlistPackIndex | None = None
         if nl_row is not None:
-            nl_idx = decode_netlist_index(nl_row["artifact_bytes"])
+            nl_index_bytes = _fetch_index_artifact_bytes(
+                conn,
+                schema,
+                nl_row,
+                project_id=project_id,
+                block_id=block_id,
+                pack_family="netlist_pack",
+                use_fallback=use_fallback,
+            )
+            nl_idx = decode_netlist_index(nl_index_bytes)
             nl_key = (project_id, block_id, nl_sha)
             # Singleflight & share immutable NetlistGraph by `(project_id, block_id, nl_sha)` across versions/SDC modes
             nl_owner = False
@@ -601,7 +663,7 @@ def load_circuit_bundle(
                                 use_fallback=use_fallback,
                             )
                             try:
-                                nl_graph = decode_netlist_graph(nl_row["artifact_bytes"], lambda pref: chunks[pref.sha256])
+                                nl_graph = decode_netlist_graph(nl_index_bytes, lambda pref: chunks[pref.sha256])
                             finally:
                                 chunks.clear()
                                 del chunks
@@ -658,7 +720,7 @@ def load_circuit_bundle(
                                 )
                             try:
                                 nl_graph = decode_netlist_graph(
-                                    nl_row["artifact_bytes"],
+                                    nl_index_bytes,
                                     lambda pref: cas_cache[pref.sha256],
                                     load_cas_frame=lambda sh: cas_cache[sh],
                                 )
@@ -684,7 +746,16 @@ def load_circuit_bundle(
         sdc_idx_obj: SdcIndex | None = None
         sdc_pack_idx: SdcPackIndex | None = None
         if sdc_row is not None:
-            sdc_pack_idx = decode_sdc_index(sdc_row["artifact_bytes"])
+            sdc_index_bytes = _fetch_index_artifact_bytes(
+                conn,
+                schema,
+                sdc_row,
+                project_id=project_id,
+                block_id=block_id,
+                pack_family="sdc_pack",
+                use_fallback=use_fallback,
+            )
+            sdc_pack_idx = decode_sdc_index(sdc_index_bytes)
             chunks = _load_cas_chunks_map(
                 conn,
                 schema,
@@ -694,7 +765,7 @@ def load_circuit_bundle(
                 sha256_list=[p.sha256 for p in sdc_pack_idx.parts],
                 use_fallback=use_fallback,
             )
-            sdc_pack_idx, sdc_data = decode_sdc_data(sdc_row["artifact_bytes"], lambda pref: chunks[pref.sha256])
+            sdc_pack_idx, sdc_data = decode_sdc_data(sdc_index_bytes, lambda pref: chunks[pref.sha256])
             sdc_idx_obj = SdcIndex(sdc_data)
 
         bundle = CircuitBundle(
@@ -754,7 +825,7 @@ def get_circuit_status(bundle: CircuitBundle) -> dict[str, Any]:
 
 def query_circuit_cone(bundle: CircuitBundle, req: CircuitConeRequest) -> dict[str, Any]:
     if bundle.netlist_graph is None:
-        return {
+        result: dict[str, Any] = {
             "found": False,
             "query": req.target or "",
             "message": "이 버전에 적재된 Netlist 팩이 없습니다. VWP에서 `python -m vwp.circuit`으로 Netlist/SDC 팩을 업로드해 주세요.",
@@ -765,7 +836,10 @@ def query_circuit_cone(bundle: CircuitBundle, req: CircuitConeRequest) -> dict[s
             "clock_groups": [],
             "common_root_cause": None,
         }
-    return extract_cone(
+        if req.include_status:
+            result["status"] = get_circuit_status(bundle)
+        return result
+    result = extract_cone(
         bundle.netlist_graph,
         bundle.sdc_index,
         target=req.target,
@@ -781,6 +855,9 @@ def query_circuit_cone(bundle: CircuitBundle, req: CircuitConeRequest) -> dict[s
         existing_node_ids=req.existing_node_ids,
         pin_filter=req.pin_filter,
     )
+    if req.include_status:
+        result["status"] = get_circuit_status(bundle)
+    return result
 
 
 def search_circuit(

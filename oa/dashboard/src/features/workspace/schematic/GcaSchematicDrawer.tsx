@@ -31,6 +31,8 @@ import './schematic.css'
 
 export type GcaSchematicDrawerProps = {
   base: string
+  /** Decoupled version-scoped circuit API prefix (`/blocks/{blockId}/versions/{versionId}`). */
+  circuitBase?: string
   csrf: string
   groupId?: string
   groupLabel?: string
@@ -57,6 +59,7 @@ const VERDICT_LABELS: Record<SchematicAiAnalysis['verdict'], string> = {
 
 export function GcaSchematicDrawer({
   base,
+  circuitBase,
   csrf,
   groupId,
   groupLabel,
@@ -67,6 +70,7 @@ export function GcaSchematicDrawer({
   modelId,
   onClose,
 }: GcaSchematicDrawerProps) {
+  const apiPrefix = circuitBase || base
   const [status, setStatus] = useState<CircuitStatus | null>(null)
   const [cone, setCone] = useState<SchematicCone | null>(null)
   const [analysis, setAnalysis] = useState<SchematicAiAnalysis | null>(null)
@@ -90,29 +94,12 @@ export function GcaSchematicDrawer({
     setTargetInput(initialTarget)
   }, [initialTarget])
 
-  // Load circuit status once per report/mode
-  useEffect(() => {
-    const controller = new AbortController()
-    const qs = modeName ? `?mode_name=${encodeURIComponent(modeName)}` : ''
-    request<CircuitStatus>(`${base}/circuit/status${qs}`, { signal: controller.signal })
-      .then(res => {
-        if (!controller.signal.aborted) {
-          setStatus(res)
-          if (!modeName && res.available_modes.length > 0) {
-            setModeName(res.available_modes[0])
-          }
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setStatus(null)
-      })
-    return () => controller.abort()
-  }, [base, modeName])
-
   async function fetchCone(opts?: {
     target?: string
     dir?: 'auto' | 'fanin' | 'fanout' | 'both'
     collapse?: boolean
+    mode?: string
+    includeStatus?: boolean
     expandNodeId?: string
     expandDirection?: 'fanin' | 'fanout' | 'both'
     keepExisting?: boolean
@@ -122,24 +109,33 @@ export function GcaSchematicDrawer({
     const effTarget = (opts?.target ?? targetInput).trim()
     const effDir = opts?.dir ?? direction
     const effCollapse = opts?.collapse ?? collapseBuffers
+    const effMode = opts?.mode ?? modeName
+    const wantStatus = opts?.includeStatus ?? status === null
     try {
       const existing = opts?.keepExisting && cone ? cone.nodes.filter(n => !n.id.startsWith('C:')).map(n => n.id) : []
-      const res = await request<SchematicCone>(`${base}/circuit/cone`, {
+      const res = await request<SchematicCone>(`${apiPrefix}/circuit/cone`, {
         csrf,
         body: {
           target: effTarget || undefined,
           targets: groupTargets.slice(0, 48),
           group_id: groupId || undefined,
           gca_rule: gcaRule || undefined,
-          mode_name: modeName || '',
+          mode_name: effMode || '',
           direction: effDir,
           collapse_buffers: effCollapse,
           expand_node_id: opts?.expandNodeId,
           expand_direction: opts?.expandDirection || 'fanin',
           existing_node_ids: existing,
+          include_status: wantStatus,
         },
       })
       setCone(res)
+      if (res.status) {
+        setStatus(res.status)
+        if (!effMode && res.status.available_modes.length > 0) {
+          setModeName(res.status.available_modes[0])
+        }
+      }
       if (!opts?.keepExisting) setAnalysis(null)
       const firstSelect =
         opts?.expandNodeId ||
@@ -156,9 +152,9 @@ export function GcaSchematicDrawer({
   }
 
   useEffect(() => {
-    void fetchCone({ target: initialTarget, dir: 'auto', collapse: true })
+    void fetchCone({ target: initialTarget, dir: 'auto', collapse: true, includeStatus: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, initialTarget, groupId, gcaRule])
+  }, [apiPrefix, initialTarget, groupId, gcaRule])
 
   // Debounced circuit search autocomplete
   useEffect(() => {
@@ -171,7 +167,7 @@ export function GcaSchematicDrawer({
     const timer = setTimeout(() => {
       const params = new URLSearchParams({ q, kind: 'all', limit: '12' })
       if (modeName) params.set('mode_name', modeName)
-      request<{ items: CircuitSearchItem[] }>(`${base}/circuit/search?${params}`, { signal: controller.signal })
+      request<{ items: CircuitSearchItem[] }>(`${apiPrefix}/circuit/search?${params}`, { signal: controller.signal })
         .then(res => {
           if (!controller.signal.aborted) setSearchHits(res.items || [])
         })
@@ -183,13 +179,13 @@ export function GcaSchematicDrawer({
       clearTimeout(timer)
       controller.abort()
     }
-  }, [base, modeName, targetInput, showSearchHits])
+  }, [apiPrefix, modeName, targetInput, showSearchHits])
 
   async function runAiAnalysis() {
     setLoadingAi(true)
     setError('')
     try {
-      const res = await request<{ cone: SchematicCone; analysis: SchematicAiAnalysis }>(`${base}/circuit/ai-analyze`, {
+      const res = await request<{ cone: SchematicCone; analysis: SchematicAiAnalysis }>(`${apiPrefix}/circuit/ai-analyze`, {
         csrf,
         body: {
           target: targetInput.trim() || undefined,
@@ -353,8 +349,9 @@ export function GcaSchematicDrawer({
             aria-label="SDC 모드 선택"
             value={modeName}
             onChange={e => {
-              setModeName(e.target.value)
-              void fetchCone()
+              const nextMode = e.target.value
+              setModeName(nextMode)
+              void fetchCone({ mode: nextMode, includeStatus: true })
             }}
           >
             {status.available_modes.map(m => (

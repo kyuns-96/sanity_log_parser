@@ -13,7 +13,7 @@ import { toolResultStatus, workspaceLabels as labels, workspaceRequest as reques
 import type { GroupRecords, WorkspaceRecord } from './workspaceApi'
 import { extractRecordCode, extractRecordContext, extractRecordTarget } from './sanityItemRegistry'
 import type { FacetSelection } from './GroupPatternBoard'
-import { getCachedGroupRecords, loadGroupRecords } from './workbenchCache'
+import { getCachedGroupRecords, loadGroupRecords, queryLocalPackRecords, type IndexedLocalPack } from './workbenchCache'
 
 const facetParam: Record<FacetSelection['kind'], string> = { pattern: 'pattern_key', hierarchy: 'hierarchy_prefix', mode: 'mode', code: 'code', severity: 'severity' }
 const fieldText = (value: unknown) => value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)
@@ -53,7 +53,7 @@ function fieldStats(rows: RowView[]) {
   return { columns, common }
 }
 
-export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, diffAvailable = false, baselineReportId, dock, facet, onClearFacet, onSelect, onMoveMatching, onOpenSchematic, onLoaded, onError }: {
+export default function Records({ base, revision, groupId, eventId, selected, selectEnabled = false, drag, moveForRecord, diffAvailable = false, baselineReportId, dock, facet, onClearFacet, onSelect, onMoveMatching, onOpenSchematic, onLoaded, onError, localPack, prefetched, detailPending = false }: {
   base: string; revision: number; groupId?: string; eventId?: string | null; selected: Set<string>; selectEnabled?: boolean;
   drag?: ReturnType<typeof useLogDrag>; moveForRecord?: (id: string, preview: string) => LogMove;
   diffAvailable?: boolean; baselineReportId?: string | null; dock?: RecordDock;
@@ -61,9 +61,13 @@ export default function Records({ base, revision, groupId, eventId, selected, se
   onSelect: (ids: string[], checked: boolean) => void;
   onMoveMatching?: (filters: RecordFilters, count: number) => void;
   onOpenSchematic?: (target: string, rule?: string) => void;
-  onLoaded?: (value: GroupRecords) => void; onError: (value: unknown) => void
+  onLoaded?: (value: GroupRecords) => void; onError: (value: unknown) => void;
+  localPack?: IndexedLocalPack | null;
+  prefetched?: GroupRecords | null;
+  detailPending?: boolean;
 }) {
-  const initialCached = getCachedGroupRecords(base, groupId, revision, eventId)
+  const initialLocal = localPack ? queryLocalPackRecords(localPack, { groupId, offset: 0, limit: 50 }) : null
+  const initialCached = initialLocal ?? prefetched ?? getCachedGroupRecords(base, groupId, revision, eventId)
   const [data, setData] = useState<GroupRecords | null>(() => initialCached)
   const [offset, setOffset] = useState(0)
   const facetKey = facet ? `${facet.kind}:${facet.value}` : ''
@@ -90,18 +94,48 @@ export default function Records({ base, revision, groupId, eventId, selected, se
       || prevTyped.current.modeFilter !== modeFilter
     prevTyped.current = { search, codeFilter, modeFilter }
 
+    // Tier 1: Local-first report pack (<= 10k records) — 0ms synchronous filter/search/facet/pagination, 0 DB calls!
+    if (localPack) {
+      const localResult = queryLocalPackRecords(localPack, {
+        groupId,
+        offset,
+        limit: 50,
+        search,
+        code: facet?.kind === 'code' ? facet.value : codeFilter,
+        mode: facet?.kind === 'mode' ? facet.value : modeFilter,
+        severity: facet?.kind === 'severity' ? facet.value : severityFilter,
+        diffStatus: diffFilter,
+        hierarchyPrefix: facet?.kind === 'hierarchy' ? facet.value : '',
+        patternKey: facet?.kind === 'pattern' ? facet.value : '',
+      })
+      if (localResult) {
+        setData(localResult)
+        setRecordId(previous => localResult.items.some(record => record.id === previous) ? previous : localResult.items[0]?.id || '')
+        setLoading(false)
+        setLoadFailed(false)
+        loaded.current?.(localResult)
+        return
+      }
+    }
+
     const isDefaultGroupPage = Boolean(
       groupId && offset === 0 && !search && !codeFilter.trim() && !modeFilter.trim()
       && !severityFilter && !diffFilter && !facet && retry === 0,
     )
     if (isDefaultGroupPage) {
-      const hit = getCachedGroupRecords(base, groupId, revision, eventId)
+      const hit = prefetched ?? getCachedGroupRecords(base, groupId, revision, eventId)
       if (hit) {
         setData(hit)
         setRecordId(previous => hit.items.some(record => record.id === previous) ? previous : hit.items[0]?.id || '')
         setLoading(false)
         setLoadFailed(false)
         loaded.current?.(hit)
+        return
+      }
+      // Parent's single composite GET .../groups/{id}/detail is already fetching records; don't fire a duplicate call.
+      if (detailPending) {
+        setLoading(true)
+        setLoadFailed(false)
         return
       }
       const controller = new AbortController()
@@ -145,7 +179,7 @@ export default function Records({ base, revision, groupId, eventId, selected, se
     }
     const timer = setTimeout(run, 120)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [base, revision, groupId, eventId, offset, search, codeFilter, modeFilter, severityFilter, diffFilter, baselineReportId, retry, facet?.kind, facet?.value])
+  }, [base, revision, groupId, eventId, offset, search, codeFilter, modeFilter, severityFilter, diffFilter, baselineReportId, retry, facet?.kind, facet?.value, localPack, prefetched, detailPending])
   useEffect(() => {
     setCopyNotice('')
   }, [recordId])

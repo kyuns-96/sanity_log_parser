@@ -8,8 +8,11 @@ on every request; neither SSO sessions nor project payloads contain grants.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import copy
 from datetime import datetime, timezone
 import re
+import threading
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -25,6 +28,31 @@ ACCESS_LOCK_KEY = lock_key("oa-rbac-v1:all-access-control")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 _TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z\Z")
 _EVENT_FIELDS = {"namespace", "schema_version", "revision", "kind", "command_id", "actor_id", "created_at", "data"}
+
+# Process-local LRU cache of strictly validated (state, overlay_cache) keyed by
+# (db_pool_key, db_schema, rbac_row_count, db_side_full_row_md5). Every read
+# transaction still acquires pg_advisory_xact_lock_shared, validates the live
+# SSO_IDENTITY row, and verifies the exact full-row MD5 computed inside Postgres
+# so any grant, revoke, registry change, overlay update, or direct SQL tamper
+# misses the cache immediately on the very next request.
+_RBAC_SNAPSHOT_LOCK = threading.Lock()
+_RBAC_SNAPSHOT_CACHE: "OrderedDict[tuple, tuple[dict, tuple[dict, dict]]]" = OrderedDict()
+_RBAC_SNAPSHOT_MAX = 32
+
+
+def clear_rbac_snapshot_cache() -> None:
+    with _RBAC_SNAPSHOT_LOCK:
+        _RBAC_SNAPSHOT_CACHE.clear()
+
+
+def _invalidate_rbac_namespace(db) -> None:
+    pool_key = getattr(db, "_pool_key", None)
+    schema = getattr(db, "schema", "public")
+    if pool_key is None:
+        return
+    with _RBAC_SNAPSHOT_LOCK:
+        for key in [k for k in _RBAC_SNAPSHOT_CACHE if k[0] == pool_key and k[1] == schema]:
+            _RBAC_SNAPSHOT_CACHE.pop(key, None)
 
 
 def _error(code="AUTHORIZATION_STATE_CORRUPT"):
@@ -199,26 +227,20 @@ class AccessStore:
                 or (role == "OWNER" and not _identifier(block_id))):
             _error(code)
 
-    def _hydrate_preloaded(self, user_id, rows):
-        id_row = None
+    def _hydrate_rbac_rows(self, rows):
         event_rows = []
         registry_rows = []
         overlay_rows = []
         for row in rows:
             rt = row.get("record_type")
             wk = row.get("workspace_key") or ""
-            if rt == "SSO_IDENTITY" and wk == user_id:
-                id_row = row
-            elif rt == "WS_CONFIG":
+            if rt == "WS_CONFIG":
                 if wk.startswith(PREFIX):
                     event_rows.append(row)
                 elif wk.startswith(("atlas.pmeta.", "atlas.phide.")):
                     overlay_rows.append(row)
             elif rt in ("WS_PROJECT", "WS_BLOCK"):
                 registry_rows.append(row)
-        info = self._validate_identity_row(user_id, id_row, require_active=True)
-        self._identities[(user_id, True)] = info
-        self._identities[(user_id, False)] = info
         self._preloaded_state_rows = (event_rows, registry_rows)
         overlay_rows.sort(
             key=lambda r: (
@@ -239,6 +261,17 @@ class AccessStore:
             elif wk.startswith("atlas.phide.") and isinstance(p.get("hidden"), bool):
                 hide_map[pid] = p
         self._overlay_cache = (meta_map, hide_map)
+
+    def _hydrate_preloaded(self, user_id, rows):
+        id_row = None
+        for row in rows:
+            if row.get("record_type") == "SSO_IDENTITY" and (row.get("workspace_key") or "") == user_id:
+                id_row = row
+                break
+        info = self._validate_identity_row(user_id, id_row, require_active=True)
+        self._identities[(user_id, True)] = info
+        self._identities[(user_id, False)] = info
+        self._hydrate_rbac_rows(rows)
 
     def _state(self):
         self.require_ready(ingestion=self._ingestion)
@@ -449,6 +482,7 @@ class AccessStore:
         self._cached = None
         self._preloaded_state_rows = None
         self._overlay_cache = None
+        _invalidate_rbac_namespace(self.db)
         return revision
 
     def record_project_deleted(self, actor, project_id, *, force=False, reason=""):
@@ -727,7 +761,14 @@ class AccessStore:
 
 
 def lock_and_open_access(db, admin_id, actor, *, exclusive=False, readonly=False):
-    """Acquire the transaction advisory lock and preload actor + RBAC + overlay rows in 1 RTT."""
+    """Acquire the transaction advisory lock and open an authorized AccessStore.
+
+    For shared (non-exclusive) transactions backed by a pooled Database, verifies
+    the live SSO_IDENTITY row AND a PostgreSQL full-row MD5 fingerprint over all
+    RBAC ledger, registry, and overlay rows in 1 RTT; cache hits skip transferring
+    or replaying the event log while preserving immediate revocation and tamper
+    detection.
+    """
     if type(exclusive) is not bool or type(readonly) is not bool:
         _error("AUTHORIZATION_CONFIG")
     if not isinstance(actor, Actor) or actor.auth_method != "sso":
@@ -739,6 +780,66 @@ def lock_and_open_access(db, admin_id, actor, *, exclusive=False, readonly=False
     iso = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED" + (
         " READ ONLY" if readonly else (" READ WRITE" if exclusive else "")
     )
+    pool_key = getattr(db, "_pool_key", None)
+    schema = getattr(db, "schema", "public")
+
+    if not exclusive and pool_key is not None:
+        probe = db.execute(
+            iso + "; SELECT pg_advisory_xact_lock_shared(%s); "
+            "WITH rbac_rows AS ("
+            "  SELECT t.record_id, t::text AS row_txt FROM {oa} t "
+            "  WHERE t.record_type='WS_CONFIG' AND t.workspace_key IS NOT NULL "
+            "    AND (t.workspace_key LIKE %s OR t.workspace_key LIKE %s OR t.workspace_key LIKE %s) "
+            "  UNION ALL "
+            "  SELECT t.record_id, t::text AS row_txt FROM {oa} t "
+            "  WHERE t.record_type IN ('WS_PROJECT','WS_BLOCK') AND t.workspace_key IS NOT NULL "
+            "    AND t.payload->>'registry_namespace'=%s"
+            "), fp AS ("
+            "  SELECT count(*)::bigint AS _rbac_count, "
+            "         COALESCE(md5(string_agg(md5(row_txt), ',' ORDER BY record_id)), '') AS _rbac_hash "
+            "  FROM rbac_rows"
+            ") "
+            "SELECT id_row.*, fp._rbac_count, fp._rbac_hash "
+            "FROM fp LEFT JOIN {oa} id_row "
+            "  ON id_row.record_type='SSO_IDENTITY' AND id_row.workspace_key=%s",
+            (ACCESS_LOCK_KEY, PREFIX + "%", "atlas.pmeta.%", "atlas.phide.%", NAMESPACE, actor.user_id),
+        ).fetchone()
+        rbac_count = int(probe.pop("_rbac_count"))
+        rbac_hash = str(probe.pop("_rbac_hash"))
+        id_row = probe if probe.get("record_id") is not None else None
+        info = store._validate_identity_row(actor.user_id, id_row, require_active=True)
+        store._identities[(actor.user_id, True)] = info
+        store._identities[(actor.user_id, False)] = info
+
+        cache_key = (pool_key, schema, rbac_count, rbac_hash)
+        with _RBAC_SNAPSHOT_LOCK:
+            hit = _RBAC_SNAPSHOT_CACHE.get(cache_key)
+            if hit is not None:
+                _RBAC_SNAPSHOT_CACHE.move_to_end(cache_key)
+        if hit is not None:
+            cached_state, cached_overlay = hit
+            store._cached = copy.deepcopy(cached_state)
+            store._overlay_cache = copy.deepcopy(cached_overlay)
+            return store
+
+        rbac_rows = db.execute(
+            "SELECT * FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key IS NOT NULL "
+            "AND (workspace_key LIKE %s OR workspace_key LIKE %s OR workspace_key LIKE %s) "
+            "UNION ALL "
+            "SELECT * FROM {oa} WHERE record_type IN ('WS_PROJECT','WS_BLOCK') AND workspace_key IS NOT NULL "
+            "AND payload->>'registry_namespace'=%s",
+            (PREFIX + "%", "atlas.pmeta.%", "atlas.phide.%", NAMESPACE),
+        ).fetchall()
+        store._hydrate_rbac_rows(rbac_rows)
+        validated_state = store._state()
+        snapshot_entry = (copy.deepcopy(validated_state), copy.deepcopy(store._overlay_cache))
+        with _RBAC_SNAPSHOT_LOCK:
+            _RBAC_SNAPSHOT_CACHE[cache_key] = snapshot_entry
+            _RBAC_SNAPSHOT_CACHE.move_to_end(cache_key)
+            while len(_RBAC_SNAPSHOT_CACHE) > _RBAC_SNAPSHOT_MAX:
+                _RBAC_SNAPSHOT_CACHE.popitem(last=False)
+        return store
+
     lock_fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
     rows = db.execute(
         iso + "; SELECT " + lock_fn + "(%s); "

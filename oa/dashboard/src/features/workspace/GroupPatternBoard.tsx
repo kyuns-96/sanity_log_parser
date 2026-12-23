@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, LoaderCircle, Scissors } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { formatKoNumber as n } from '@/lib/utils'
-import { workspaceRequest as request } from './workspaceApi'
 import type { GroupAnatomy } from './workspaceApi'
+import { getCachedGroupAnatomy, groupAnatomyCacheKey, loadGroupAnatomy } from './workbenchCache'
 
 // A group of thousands of logs is reviewed by its patterns, not row by row:
 // the board lists the group's distribution, a row narrows the log table to that
@@ -15,55 +15,20 @@ export type FacetSplitRequest = FacetSelection & { count: number }
 const FACET_LABELS: Record<FacetKind, string> = { pattern: '패턴', hierarchy: '계층', mode: '모드 · 컨텍스트', code: '룰 코드', severity: '심각도' }
 const FACET_ORDER: FacetKind[] = ['pattern', 'hierarchy', 'mode', 'code', 'severity']
 
-// Client cache of recent group anatomies (the server keeps its own bounded cache too):
-// revisiting a group or opening the pre-fetched next group shows its patterns at once.
-const anatomyCache = new Map<string, GroupAnatomy>()
-const anatomyInflight = new Map<string, Promise<GroupAnatomy>>()
-const ANATOMY_CACHE_MAX = 64
-function anatomyKey(base: string, groupId: string, revision: number, eventId: string | null | undefined, snippets: boolean) {
-  return `${base}|${groupId}|${revision}|${eventId || ''}|${snippets ? 's' : ''}`
-}
-function loadAnatomy(base: string, groupId: string, revision: number, eventId: string | null | undefined, snippets: boolean, signal?: AbortSignal) {
-  const key = anatomyKey(base, groupId, revision, eventId, snippets)
-  const cached = anatomyCache.get(key)
-  if (cached) return Promise.resolve(cached)
-  let pending = anatomyInflight.get(key)
-  if (!pending) {
-    const params = new URLSearchParams({ expected_revision: String(revision), snippets: String(snippets) })
-    if (eventId) params.set('event_id', eventId)
-    // Shared by every caller (view + pre-fetch), so one caller leaving must not abort it.
-    pending = request<GroupAnatomy>(`${base}/groups/${groupId}/anatomy?${params}`).then(data => {
-      anatomyCache.set(key, data)
-      while (anatomyCache.size > ANATOMY_CACHE_MAX) anatomyCache.delete(anatomyCache.keys().next().value!)
-      return data
-    }).finally(() => anatomyInflight.delete(key))
-    anatomyInflight.set(key, pending)
-  }
-  return signal ? new Promise<GroupAnatomy>((resolve, reject) => {
-    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
-    pending!.then(resolve, reject)
-  }) : pending
-}
-
 /** Warm the next group's anatomy while the reviewer is still on the current one. */
 export function prefetchGroupAnatomy(base: string, groupId: string, revision: number, eventId?: string | null) {
   if (!groupId || revision < 1) return
-  loadAnatomy(base, groupId, revision, eventId, false).catch(() => {})
-}
-
-export function clearAnatomyCache() {
-  anatomyCache.clear()
-  anatomyInflight.clear()
+  loadGroupAnatomy(base, groupId, revision, eventId, false).catch(() => {})
 }
 
 export function useGroupAnatomy(base: string, groupId: string, revision: number, eventId?: string | null, snippets = false) {
-  const key = anatomyKey(base, groupId, revision, eventId, snippets)
+  const key = groupAnatomyCacheKey(base, groupId, revision, eventId, snippets)
   const [state, setState] = useState<{ key: string; data: GroupAnatomy | null; error: string }>({ key: '', data: null, error: '' })
-  const cached = anatomyCache.get(key)
+  const cached = getCachedGroupAnatomy(base, groupId, revision, eventId, snippets)
   useEffect(() => {
-    if (!groupId || revision < 1 || anatomyCache.has(key)) return
+    if (!groupId || revision < 1 || getCachedGroupAnatomy(base, groupId, revision, eventId, snippets)) return
     const controller = new AbortController()
-    loadAnatomy(base, groupId, revision, eventId, snippets, controller.signal)
+    loadGroupAnatomy(base, groupId, revision, eventId, snippets, controller.signal)
       .then(data => { if (!controller.signal.aborted) setState({ key, data, error: '' }) })
       .catch(cause => { if (!controller.signal.aborted) setState({ key, data: null, error: cause instanceof Error ? cause.message : '그룹 구성 요약을 불러오지 못했습니다.' }) })
     return () => controller.abort()

@@ -126,6 +126,7 @@ export type SchematicCone = {
     clock_names: string[]
     blocked_edge_count: number
   }
+  status?: CircuitStatus
 }
 
 export type SchematicAiAnalysis = {

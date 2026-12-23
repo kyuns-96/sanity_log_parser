@@ -312,6 +312,95 @@ def create_workbench_router(authorized_actor, authenticated=None):
         value["corporate_ai_connected"] = value["ai"]["enabled"]
         return value
 
+    def _enrich_group_review(scope, block_id: str, version_id: str, report_id: str):
+        def _enrich(value, gid: str):
+            value["ai"] = jobs(scope).capability(scope.user_id, block_id, version_id, report_id, group_id=gid)
+            value["corporate_ai_connected"] = value["ai"]["enabled"]
+            if value.get("current") is not None:
+                from oa.sanity_ai_evidence_choices import EvidenceChoices
+                try:
+                    value["evidence_choice"] = EvidenceChoices(scope.db, scope.ws).view(
+                        scope.user_id, block_id, version_id, report_id, gid, "REVIEW")
+                except ReviewError:
+                    pass
+        return _enrich
+
+    @router.get(report_path + "/workbench/bootstrap")
+    def workbench_bootstrap(
+        block_id: ID,
+        version_id: ID,
+        report_id: ID,
+        initial_group_id: ID | None = None,
+        step: Annotated[int | None, Query(ge=1, le=2)] = None,
+        scope=Depends(workspace),
+    ):
+        def _enrich_wb(value):
+            value["ai"] = jobs(scope).capability(scope.user_id, block_id, version_id, report_id)
+            value["corporate_ai_connected"] = value["ai"]["enabled"]
+
+        return WorkspacePipelineStore(scope.db, ws=scope.ws).workbench_bootstrap(
+            scope.user_id,
+            block_id,
+            version_id,
+            report_id,
+            initial_group_id=initial_group_id,
+            step=step,
+            include_cluster_evidence=True,
+            workbench_enricher=_enrich_wb,
+            review_enricher=_enrich_group_review(scope, block_id, version_id, report_id),
+        )
+
+    @router.get(report_path + "/groups/{group_id}/detail")
+    def group_detail_view(
+        block_id: ID,
+        version_id: ID,
+        report_id: ID,
+        group_id: ID,
+        expected_revision: Annotated[int, Query(ge=1)],
+        event_id: UUID | None = None,
+        step: Annotated[int, Query(ge=1, le=2)] = 1,
+        include_records: bool = True,
+        include_cases: bool = False,
+        compact: bool = True,
+        scope=Depends(workspace),
+    ):
+        return WorkspacePipelineStore(scope.db, ws=scope.ws).group_detail(
+            scope.user_id,
+            block_id,
+            version_id,
+            report_id,
+            group_id,
+            expected_revision=expected_revision,
+            event_id=str(event_id) if event_id else None,
+            step=step,
+            include_records=include_records,
+            include_cases=include_cases,
+            compact=compact,
+            review_enricher=_enrich_group_review(scope, block_id, version_id, report_id),
+        )
+
+    @router.get(report_path + "/clustering/local-pack")
+    def clustering_local_pack(
+        block_id: ID,
+        version_id: ID,
+        report_id: ID,
+        expected_revision: Annotated[int | None, Query(ge=0)] = None,
+        event_id: UUID | None = None,
+        baseline_report_id: ID | None = None,
+        include_diff: bool = False,
+        scope=Depends(workspace),
+    ):
+        return WorkspacePipelineStore(scope.db, ws=scope.ws).local_pack(
+            scope.user_id,
+            block_id,
+            version_id,
+            report_id,
+            expected_revision=expected_revision,
+            event_id=str(event_id) if event_id else None,
+            baseline_report_id=baseline_report_id,
+            include_diff=include_diff,
+        )
+
     @router.get(report_path + "/clustering/ai")
     def cluster_ai_status(block_id: ID, version_id: ID, report_id: ID, scope=Depends(workspace)):
         return jobs(scope).capability(scope.user_id, block_id, version_id, report_id)
@@ -963,13 +1052,30 @@ def create_workbench_router(authorized_actor, authenticated=None):
 
     from oa.circuit.workbench_routes import register_circuit_routes
 
-    register_circuit_routes(
-        router,
-        report_path=report_path,
-        auth_dep=workspace,
-        open_scope=lambda scope: nullcontext((scope.ws, scope.db, scope.user_id)),
-        id_type=ID,
-        is_sso=True,
-    )
+    if authenticated is not None and authorization_scope is not None:
+        @contextmanager
+        def _circuit_auth_scope(request: Request, actor):
+            with authorization_scope(request, actor) as scoped:
+                scope = _scope_from_actor(scoped)
+                yield scope.ws, scope.db, scope.user_id
+
+        register_circuit_routes(
+            router,
+            report_path=report_path,
+            auth_dep=authenticated,
+            open_scope=_circuit_auth_scope,
+            id_type=ID,
+            is_sso=True,
+            scope_needs_request=True,
+        )
+    else:
+        register_circuit_routes(
+            router,
+            report_path=report_path,
+            auth_dep=workspace,
+            open_scope=lambda scope: nullcontext((scope.ws, scope.db, scope.user_id)),
+            id_type=ID,
+            is_sso=True,
+        )
 
     return router

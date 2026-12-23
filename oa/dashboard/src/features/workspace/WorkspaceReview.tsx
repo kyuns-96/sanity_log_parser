@@ -24,11 +24,12 @@ function isTypingTarget(e: KeyboardEvent) {
   const target = e.target as HTMLElement | null
   return !!target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable || !!target.closest('[role="dialog"]'))
 }
-export default function WorkspaceReview({ report, session, onSaved, onExpired, group, version, baselineReportId, compact = false, onAdvance, strip = false }: {
+export default function WorkspaceReview({ report, session, onSaved, onExpired, group, version, baselineReportId, compact = false, onAdvance, strip = false, prefetched, detailPending = false }: {
   report: WorkspaceReport; session: WorkspaceSession; onSaved: (event: ReviewCase) => void; onExpired: () => void;
   group?: { id: string; cluster_revision: number }
   baselineReportId?: string
   compact?: boolean; version?: WorkspaceVersion; strip?: boolean
+  prefetched?: ReportReview | null; detailPending?: boolean
   /** Called after a one-click proposal confirmation so the workbench can open the next group. */
   onAdvance?: () => void
 }) {
@@ -38,7 +39,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
   const deferCases = production && !!group
   const query = compact ? '?compact=true' : ''
   const inputId = useId()
-  const initialCached = group ? getCachedGroupReview(base, clusterRev, compact) : null
+  const initialCached = group ? (prefetched ?? getCachedGroupReview(base, clusterRev, compact)) : null
   const initialCurrent = initialCached && !initialCached.current_stale ? initialCached.current : null
   const initialDefaultConclusion: Judgment = initialCached
     ? (initialCurrent?.conclusion || (initialCached.ready ? (report.check_status === 'PASS' ? 'PASS' : 'FAIL') : 'DEFER'))
@@ -118,9 +119,13 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
     const controller = new AbortController()
     const epoch = aiFetchEpoch.current
     if (group) {
-      const hit = getCachedGroupReview(base, clusterRev, compact)
+      const hit = prefetched ?? getCachedGroupReview(base, clusterRev, compact)
       if (hit) {
         if (data !== hit) initialize(hit)
+        return () => { alive.current = false; controller.abort() }
+      }
+      // Parent's single composite GET .../groups/{id}/detail is in flight; avoid duplicate /review fetch.
+      if (detailPending) {
         return () => { alive.current = false; controller.abort() }
       }
       loadGroupReview(base, clusterRev, compact, !deferCases, controller.signal)
@@ -132,7 +137,7 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
         .catch(fail)
     }
     return () => { alive.current = false; controller.abort() }
-  }, [base, group?.cluster_revision])
+  }, [base, group?.cluster_revision, prefetched, detailPending])
   const edit = () => { saveId.current = null; setNotice('') }
   const acceptKey = useRef<(() => void) | null>(null)
   useEffect(() => {

@@ -34,6 +34,12 @@ _VERIFIED_PARTITIONS_MAX = 256
 _GROUP_META_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
 _GROUP_META_LOCK = threading.Lock()
 _GROUP_META_MAX = 256
+# Bounded cache of display-truncated, facet-tagged records for small/medium local-first reports (<= 10k records).
+_LOCAL_PACK_CACHE: "OrderedDict[tuple, list[dict]]" = OrderedDict()
+_LOCAL_PACK_LOCK = threading.Lock()
+_LOCAL_PACK_MAX = 8
+LOCAL_PACK_MAX_RECORDS = 10_000
+LOCAL_PACK_MAX_BYTES = 24 * 1024 * 1024
 CHUNK_SIZE = 500
 
 
@@ -456,21 +462,12 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             matched.append(record["id"])
         return matched
 
-    def group_anatomy(self, user_id, block_id, version_id, report_id, group_id, *, expected_revision, event_id=None,
-                      snippets=True):
-        """Return deterministic homogeneity, facets, outlier samples, and (optionally) matched SDC snippets.
-
-        ``snippets=False`` skips the full preserved-source scan; the workbench asks for snippets only
-        when their tab is opened.
-        """
+    def _group_anatomy_for_event(self, light, event, group, *, snippets=True, preloaded_records=None):
         from common.sanity_group_anatomy import analyze_group_anatomy
         from oa.sanity_preserved_text import stream_preserved_evidence
 
-        # Cheap header-only context: authorization, revision and source identity without hydrating logs.
-        light = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
-        event = self.selected_event(light, expected_revision, event_id)
-        group = next((g for g in event["groups"] if g["id"] == group_id), None) if event else None
-        check(group is not None, "NOT_FOUND")
+        report_id = light["report"]["id"]
+        group_id = group["id"]
         key = None
         if light["report"].get("source_storage") == "PARTS_V2":
             key = (report_id, light["source_sha256"], event["id"], group_id, bool(snippets))
@@ -480,11 +477,15 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                     _ANATOMY_CACHE.move_to_end(key)
                     return cached
 
-        member_ids = set(group["record_ids"])
-        if light["report"].get("source_storage") == "PARTS_V2":
-            group_records = records_by_ids(self.db, light["report"], member_ids)
+        if preloaded_records is not None:
+            group_records = preloaded_records
         else:
-            group_records = [r for r in evidence(light) if r["id"] in member_ids]
+            member_ids = set(group["record_ids"])
+            if light["report"].get("source_storage") == "PARTS_V2":
+                group_records = records_by_ids(self.db, light["report"], member_ids)
+            else:
+                group_records = [r for r in evidence(light) if r["id"] in member_ids]
+
         def _safe_stream(gen):
             try:
                 yield from gen
@@ -517,6 +518,20 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                     _ANATOMY_CACHE.popitem(last=False)
         return result
 
+    def group_anatomy(self, user_id, block_id, version_id, report_id, group_id, *, expected_revision, event_id=None,
+                      snippets=True):
+        """Return deterministic homogeneity, facets, outlier samples, and (optionally) matched SDC snippets.
+
+        ``snippets=False`` skips the full preserved-source scan; the workbench asks for snippets only
+        when their tab is opened.
+        """
+        # Cheap header-only context: authorization, revision and source identity without hydrating logs.
+        light = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
+        event = self.selected_event(light, expected_revision, event_id)
+        group = next((g for g in event["groups"] if g["id"] == group_id), None) if event else None
+        check(group is not None, "NOT_FOUND")
+        return self._group_anatomy_for_event(light, event, group, snippets=snippets)
+
     def history_page(self, user_id, block_id, version_id, report_id, *, offset=0, limit=25, removed=False):
         self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
         if removed:
@@ -535,17 +550,16 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         return shared_case_views({"items": [{**row["event"], "group_count": row["group_count"]} for row in rows],
                 "total": count, "offset": offset, "limit": limit})
 
-    def rationale_detail(self, user_id, block_id, version_id, report_id, group_id, *, expected_revision,
-                         event_id=None, offset=0, limit=10):
-        context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
-        event = self.selected_event(context, expected_revision, event_id)
-        group = next((g for g in event["groups"] if g["id"] == group_id), None) if event else None
-        check(group is not None, "NOT_FOUND")
+    def _rationale_detail_for_event(self, context, event, group, *, offset=0, limit=10, preloaded_by_id=None):
+        report_id = context["report"]["id"]
+        group_id = group["id"]
         cases = self.view_cases(context, event)
         row = event.get("rationales", {}).get(group_id)
         ids = set(row["content"]["evidence_ids"]) & set(group["record_ids"]) if row else set()
         if not ids:
             matched_samples = []
+        elif preloaded_by_id is not None:
+            matched_samples = [preloaded_by_id[rid] for rid in group["record_ids"] if rid in ids and rid in preloaded_by_id]
         elif context["report"].get("source_storage") == "PARTS_V2":
             matched_samples = records_by_ids(self.db, context["report"], ids)
         else:
@@ -584,6 +598,353 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                     for case in cases for g in case["groups"]
                     if row and any(ref["case_id"] == case["id"] and ref["group_id"] == g["id"]
                                    for ref in row["content"]["reference_groups"])]})
+
+    def rationale_detail(self, user_id, block_id, version_id, report_id, group_id, *, expected_revision,
+                         event_id=None, offset=0, limit=10):
+        context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
+        event = self.selected_event(context, expected_revision, event_id)
+        group = next((g for g in event["groups"] if g["id"] == group_id), None) if event else None
+        check(group is not None, "NOT_FOUND")
+        return self._rationale_detail_for_event(context, event, group, offset=offset, limit=limit)
+
+    def _records_page0_from_group_records(self, group, event, group_records, *, limit=50):
+        page = [
+            {**r, "raw": r.get("raw", "")[:4096], "raw_display_truncated": len(r.get("raw", "")) > 4096}
+            for r in group_records[:limit]
+        ]
+        return {
+            "items": page,
+            "total": len(group_records),
+            "offset": 0,
+            "limit": limit,
+            "group": {
+                "id": group["id"],
+                "label": group["label"],
+                "record_count": len(group["record_ids"]),
+                "check_status": tool_status(group_records) if group_records else "UNKNOWN",
+            },
+            "cluster_revision": event["revision"] if event else 0,
+        }
+
+    def group_detail(
+        self,
+        user_id,
+        block_id,
+        version_id,
+        report_id,
+        group_id,
+        *,
+        expected_revision,
+        event_id=None,
+        step=1,
+        include_records=True,
+        include_cases=False,
+        compact=True,
+        review_enricher=None,
+    ):
+        """Composite single-RTT read for selecting a group (anatomy + optional records + rationale/review)."""
+        context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
+        event = self.selected_event(context, expected_revision, event_id)
+        group = next((g for g in event["groups"] if g["id"] == group_id), None) if event else None
+        check(group is not None, "NOT_FOUND")
+        return self._group_detail_for_event(
+            context,
+            event,
+            group,
+            user_id=user_id,
+            block_id=block_id,
+            version_id=version_id,
+            report_id=report_id,
+            event_id=event_id,
+            step=step,
+            include_records=include_records,
+            include_cases=include_cases,
+            compact=compact,
+            review_enricher=review_enricher,
+        )
+
+    def _group_detail_for_event(
+        self,
+        context,
+        event,
+        group,
+        *,
+        user_id,
+        block_id,
+        version_id,
+        report_id,
+        event_id=None,
+        step=1,
+        include_records=True,
+        include_cases=False,
+        compact=True,
+        review_enricher=None,
+    ):
+        group_id = group["id"]
+        is_parts = context["report"].get("source_storage") == "PARTS_V2"
+        anatomy_key = (report_id, context["source_sha256"], event["id"], group_id, False) if is_parts else None
+        anatomy_cached = None
+        if anatomy_key is not None:
+            with _ANATOMY_LOCK:
+                anatomy_cached = _ANATOMY_CACHE.get(anatomy_key)
+                if anatomy_cached is not None:
+                    _ANATOMY_CACHE.move_to_end(anatomy_key)
+
+        need_group_records = bool(include_records or anatomy_cached is None)
+        loaded_records = None
+        loaded_by_id = None
+        if need_group_records:
+            member_ids = set(group["record_ids"])
+            if is_parts:
+                loaded_records = records_by_ids(self.db, context["report"], member_ids)
+            else:
+                loaded_records = [r for r in evidence(context) if r["id"] in member_ids]
+            loaded_by_id = {r["id"]: r for r in loaded_records}
+
+        anatomy = (
+            anatomy_cached
+            if anatomy_cached is not None
+            else self._group_anatomy_for_event(context, event, group, snippets=False, preloaded_records=loaded_records)
+        )
+        records_payload = (
+            self._records_page0_from_group_records(group, event, loaded_records, limit=50)
+            if include_records and loaded_records is not None
+            else None
+        )
+        rationale_payload = None
+        review_payload = None
+        if step == 1 or event_id is not None:
+            rationale_payload = self._rationale_detail_for_event(
+                context, event, group, offset=0, limit=5, preloaded_by_id=loaded_by_id
+            )
+        if step == 2 and event_id is None and event.get("confirmed"):
+            from oa.sanity_workspace_group_review import WorkspaceGroupReviewStore
+            review_val = WorkspaceGroupReviewStore(self.db, group_id, ws=self.ws).view(
+                user_id, block_id, version_id, report_id, include_cases=include_cases
+            )
+            if review_enricher is not None:
+                review_enricher(review_val, group_id)
+            review_payload = compact_review(review_val) if compact else review_val
+        return {
+            "group_id": group_id,
+            "cluster_revision": event["revision"],
+            "event_id": event["id"],
+            "anatomy": anatomy,
+            "records": records_payload,
+            "rationale": rationale_payload,
+            "review": review_payload,
+        }
+
+    def local_pack(
+        self,
+        user_id,
+        block_id,
+        version_id,
+        report_id,
+        *,
+        expected_revision=None,
+        event_id=None,
+        baseline_report_id=None,
+        include_diff=False,
+    ):
+        """Return display-truncated, facet-tagged records for client-side zero-DB exploration (<= 10k records)."""
+        context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
+        report = context["report"]
+        rec_count = int(report.get("record_count") or 0)
+        src_bytes = int(report.get("source_bytes") or 0)
+        if rec_count > LOCAL_PACK_MAX_RECORDS or src_bytes > LOCAL_PACK_MAX_BYTES:
+            return {
+                "eligible": False,
+                "report_id": report_id,
+                "record_count": rec_count,
+                "max_records": LOCAL_PACK_MAX_RECORDS,
+            }
+        event = None
+        if expected_revision is not None or event_id is not None:
+            event = self.selected_event(context, expected_revision if expected_revision is not None else 0, event_id)
+        else:
+            event, _ = self.current(report_id)
+            if event:
+                check(event["source_sha256"] == context["source_sha256"], "STATE_CORRUPT")
+
+        cache_key = (report_id, context["source_sha256"])
+        with _LOCAL_PACK_LOCK:
+            packed_records = _LOCAL_PACK_CACHE.get(cache_key)
+            if packed_records is not None:
+                _LOCAL_PACK_CACHE.move_to_end(cache_key)
+        if packed_records is None:
+            from common.sanity_precluster import (
+                _extract_object,
+                hierarchy_prefix as _hier_prefix,
+                record_pattern_signature,
+            )
+            if report.get("source_storage") == "PARTS_V2":
+                hydrated = hydrate_readonly(self.db, report)
+                raw_records = evidence({**context, "report": hydrated})
+            else:
+                raw_records = evidence(context)
+            packed_records = []
+            for r in raw_records:
+                raw_txt = r.get("raw") or ""
+                entry = {
+                    "id": r["id"],
+                    "fields": r.get("fields") or {},
+                    "check_status": r.get("check_status") or "UNKNOWN",
+                    "raw": raw_txt[:4096],
+                    "raw_display_truncated": len(raw_txt) > 4096,
+                    "line_start": r.get("line_start", 0),
+                    "line_end": r.get("line_end", 0),
+                    "_h": _hier_prefix(_extract_object(r)) or "(root)",
+                    "_p": record_pattern_signature(r, report),
+                }
+                if r.get("reasons"):
+                    entry["reasons"] = r["reasons"]
+                if r.get("evaluation_status"):
+                    entry["evaluation_status"] = r["evaluation_status"]
+                packed_records.append(entry)
+            with _LOCAL_PACK_LOCK:
+                _LOCAL_PACK_CACHE[cache_key] = packed_records
+                _LOCAL_PACK_CACHE.move_to_end(cache_key)
+                while len(_LOCAL_PACK_CACHE) > _LOCAL_PACK_MAX:
+                    _LOCAL_PACK_CACHE.popitem(last=False)
+
+        group_record_ids = {}
+        group_meta = {}
+        if event:
+            meta_by_gid = self._group_metadata_map(context, event)
+            for grp in event["groups"]:
+                gid = grp["id"]
+                group_record_ids[gid] = grp["record_ids"]
+                gmeta = meta_by_gid.get(gid) or {}
+                group_meta[gid] = {
+                    "id": gid,
+                    "label": grp["label"],
+                    "record_count": len(grp["record_ids"]),
+                    "check_status": gmeta.get("check_status", "UNKNOWN"),
+                }
+
+        diff_record_status = None
+        if include_diff:
+            from oa.sanity_workspace_diff import compute_diff
+            diff_res = compute_diff(
+                self.ws, user_id, block_id, version_id, report_id,
+                baseline_report_id=baseline_report_id, include_record_map=True,
+            )
+            if diff_res.get("available"):
+                diff_record_status = diff_res.get("record_status") or {}
+
+        return {
+            "eligible": True,
+            "report_id": report_id,
+            "source_sha256": context["source_sha256"],
+            "cluster_revision": event["revision"] if event else 0,
+            "event_id": event["id"] if event else None,
+            "record_count": len(packed_records),
+            "records": packed_records,
+            "group_record_ids": group_record_ids,
+            "group_meta": group_meta,
+            "diff_record_status": diff_record_status,
+        }
+
+    def workbench_bootstrap(
+        self,
+        user_id,
+        block_id,
+        version_id,
+        report_id,
+        *,
+        initial_group_id=None,
+        step=None,
+        include_cluster_evidence=False,
+        workbench_enricher=None,
+        review_enricher=None,
+    ):
+        """Single-RTT workbench entry: workbench + first 200 groups + mode reports + initial group detail."""
+        wb = self.view_paged(user_id, block_id, version_id, report_id)
+        if workbench_enricher is not None:
+            workbench_enricher(wb)
+
+        groups = None
+        initial_gid = None
+        initial_detail = None
+        if wb.get("current"):
+            groups = self.groups_page(
+                user_id,
+                block_id,
+                version_id,
+                report_id,
+                expected_revision=wb["revision"],
+                offset=0,
+                limit=200,
+                include_cluster_evidence=include_cluster_evidence,
+            )
+            items = groups.get("items") or []
+            if items:
+                if initial_group_id and any(g["id"] == initial_group_id for g in items):
+                    initial_gid = initial_group_id
+                else:
+                    best = min(
+                        items,
+                        key=lambda g: SEVERITY_RANK.get(
+                            {"ERR": "ERROR", "WARN": "WARNING"}.get(
+                                str(g.get("severity") or (g.get("example") or {}).get("severity") or "").strip().upper(),
+                                str(g.get("severity") or (g.get("example") or {}).get("severity") or "").strip().upper(),
+                            ),
+                            len(SEVERITY_RANK),
+                        ),
+                    )
+                    initial_gid = best["id"]
+                task = wb.get("task")
+                task_active = bool(task and task.get("status") in ACTIVE)
+                ai_job = (wb.get("ai") or {}).get("job")
+                ai_active = bool(ai_job and ai_job.get("status") in ("PENDING", "RUNNING", "RESULT_READY"))
+                confirmed_step2 = bool(wb["summary"]["confirmed"] and not task_active and not ai_active)
+                if step == 2 and confirmed_step2:
+                    initial_step = 2
+                elif step == 1:
+                    initial_step = 1
+                else:
+                    initial_step = 2 if (initial_group_id and confirmed_step2) else 1
+                initial_detail = self.group_detail(
+                    user_id,
+                    block_id,
+                    version_id,
+                    report_id,
+                    initial_gid,
+                    expected_revision=wb["revision"],
+                    step=initial_step,
+                    include_records=True,
+                    include_cases=False,
+                    compact=True,
+                    review_enricher=review_enricher,
+                )
+
+        mode_reports = []
+        rep = wb.get("report") or {}
+        if rep.get("item_id"):
+            try:
+                reps = self.ws.reports(
+                    user_id,
+                    block_id,
+                    version_id,
+                    eco=rep.get("eco"),
+                    item_id=rep.get("item_id"),
+                    limit=100,
+                )
+                mode_reports = [
+                    r for r in (reps.get("items") or [])
+                    if r.get("is_current") is not False and r.get("item_id") == rep.get("item_id")
+                ]
+            except ReviewError:
+                mode_reports = []
+
+        return {
+            "workbench": wb,
+            "groups": groups,
+            "mode_reports": mode_reports,
+            "initial_group_id": initial_gid,
+            "initial_group_detail": initial_detail,
+        }
 
     def write_task(self, report_id, task, history=None):
         head = self.reviews.row("WS_CLUSTER", report_id)
