@@ -136,7 +136,7 @@ export function dieWalls(scene: FloorplanScene): Wall[] {
   return walls
 }
 
-export function wallDistance(walls: readonly Wall[], x: number, y: number, w: number, h: number): number {
+function wallDistance(walls: readonly Wall[], x: number, y: number, w: number, h: number): number {
   let best = Infinity
   for (const wall of walls) {
     const vert = wall.edge === 'left' || wall.edge === 'right'

@@ -16,7 +16,7 @@ import {
 } from '../floorplanApi'
 import type { PinPackStore } from '../pinPack'
 import { extractMacroPinProfiles } from './macroPlacementAnalysis'
-import { dieWalls, mulberry32, wallDistance, type Obstacle, type Sides, type Wall } from './flylinePlacement'
+import { dieWalls, mulberry32, type Obstacle, type Sides, type Wall } from './flylinePlacement'
 import {
   buildPlacementObstacles,
   clusterKeyOf,
@@ -26,6 +26,7 @@ import {
   type ZonePlanEntry,
 } from './macroPlacementSolver'
 import type { FlowGroup, PlacementFlow } from './macroDataflow'
+import { outlineDistance } from './outlineDistance'
 
 /** Provisional spacing rules; every value can be overridden per request until site rules are known. */
 export const MACRO_GRID_DEFAULTS = {
@@ -214,6 +215,22 @@ function weightedMean(v: readonly [number, number][]): number {
   return v.reduce((s, e) => s + e[0] * e[1], 0) / v.reduce((s, e) => s + e[1], 0)
 }
 
+/** Distance to the closest wall plus the length of the block side that this wall does not cover. */
+function offWall(walls: readonly Wall[], x: number, y: number, w: number, h: number): number {
+  let best = Infinity
+  for (const wall of walls) {
+    const vert = wall.edge === 'left' || wall.edge === 'right'
+    const depth = wall.edge === 'left' ? x - wall.at
+      : wall.edge === 'right' ? wall.at - x - w
+        : wall.edge === 'bottom' ? y - wall.at : wall.at - y - h
+    if (depth < -0.01) continue
+    const lo = vert ? y : x
+    const hi = lo + (vert ? h : w)
+    best = Math.min(best, depth + (hi - lo) - (Math.min(hi, wall.hi) - Math.max(lo, wall.lo)))
+  }
+  return best
+}
+
 export async function computeDataflowMacroPlacement(
   targets: EffectiveMacroBox[],
   scene: FloorplanScene,
@@ -233,7 +250,8 @@ export async function computeDataflowMacroPlacement(
 
   const moving = new Set(targets.map(m => m.inst_name))
   const fixed = allMacros.filter(m => !moving.has(m.inst_name) && !m.unplaced)
-  const points = new Map(flow.points)
+  const outline = outlineDistance(scene)
+  const points = new Map(Array.from(flow.points, ([k, p]) => [k, outline.inside(p)] as const))
   for (const m of fixed) {
     const [w, h] = orientedSize(m.width, m.height, m.orient)
     points.set(`m:${m.inst_name}`, [m.llx + w / 2, m.lly + h / 2])
@@ -342,7 +360,7 @@ export async function computeDataflowMacroPlacement(
         }
       })
       const free = new Map<string, [number, number]>()
-      for (const [k, v] of xs) free.set(k, [weightedMedian(v), weightedMedian(ys.get(k)!)])
+      for (const [k, v] of xs) free.set(k, outline.inside([weightedMedian(v), weightedMedian(ys.get(k)!)]))
       return free
     }
     const locate = (key: string, st: State, free: Map<string, [number, number]>, self = -1): [number, number] | null => {
@@ -407,22 +425,23 @@ export async function computeDataflowMacroPlacement(
     }
     const wallTerm = (b: Block, l: Layout, x: number, y: number) => {
       // Only the wall the grid was built for counts; a row touching a side wall would be a deep stack.
-      const off = wallDistance(b.walls[l.edge], x, y, l.w, l.h)
+      const off = offWall(b.walls[l.edge], x, y, l.w, l.h)
       return b.weight * (b.wallCost * off + l.shapeCost
         + EXCESS_DEPTH_COST * Math.max(0, off - margin + l.depth - l.depthLimit))
     }
     /** Linear in distance, plus a term that spreads a chain evenly over the flop stages it crosses. */
-    const linkCost = (l: BlockLink, a: [number, number], b: [number, number]) => {
-      const d = Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1])
-      return l.w * d * (1 + d / (stageSpan * (l.stages + 1)))
-    }
+    const costAt = (l: BlockLink, d: number) => l.w * d * (1 + d / (stageSpan * (l.stages + 1)))
+    const linkCost = (l: BlockLink, a: [number, number], b: [number, number]) => costAt(l, outline.between(a, b))
 
     /** Links between members of the same block; listed from both ends, hence the half. */
     const innerCost = (i: number, s: Spot) => {
       let c = 0
       for (const l of blocks[i].links) {
         const home = homeOf.get(l.other)
-        if (home?.[0] === i) c += linkCost(l, pinAt(s, l.member), pinAt(s, home[1])) / 2
+        if (home?.[0] !== i) continue
+        const [ax, ay] = pinAt(s, l.member)
+        const [bx, by] = pinAt(s, home[1])
+        c += costAt(l, Math.abs(ax - bx) + Math.abs(ay - by)) / 2
       }
       return c
     }
@@ -473,7 +492,10 @@ export async function computeDataflowMacroPlacement(
           for (const [k, perm] of orders.entries()) {
             const s: Spot = { x, y, layout: l, perm }
             let cost = base + inner[k]
-            for (const { l: link, at } of outside) cost += linkCost(link, pinAt(s, link.member), at)
+            for (const { l: link, at } of outside) {
+              cost += linkCost(link, pinAt(s, link.member), at)
+              if (cost >= bestCost) break
+            }
             if (cost >= bestCost - 1e-6) continue
             slivers ??= b.weight * POCKET_COST * pocket(l, x, y, around)
             cost += slivers
@@ -662,7 +684,7 @@ export async function computeDataflowMacroPlacement(
       const { m } = placed.get(p.inst_name)!
       const [w, h] = orientedSize(m.width, m.height, p.orient)
       at.set(`m:${p.inst_name}`, [p.llx + w / 2, p.lly + h / 2])
-      wall += WALL_COST * wallDistance(allWalls, p.llx, p.lly, w, h)
+      wall += WALL_COST * offWall(allWalls, p.llx, p.lly, w, h)
     }
     // Two groups of a diagram meet in a free point: both halves of the way together are one link.
     const meets = new Map<string, { xs: [number, number][]; ys: [number, number][] }>()
@@ -674,14 +696,14 @@ export async function computeDataflowMacroPlacement(
       e.ys.push([a[1], l.w])
       meets.set(l.b, e)
     }
-    for (const [k, e] of meets) at.set(k, [weightedMedian(e.xs), weightedMedian(e.ys)])
+    for (const [k, e] of meets) at.set(k, outline.inside([weightedMedian(e.xs), weightedMedian(e.ys)]))
     let sum = 0
     let weight = 0
     for (const l of wires) {
       const a = at.get(l.a)
       const b = at.get(l.b)
       if (!a || !b) continue
-      sum += l.w * (Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]))
+      sum += l.w * outline.between(a, b)
       weight += meets.has(l.b) ? l.w / 2 : l.w
     }
     const avg = sum / Math.max(1e-6, weight)
