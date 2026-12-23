@@ -66,12 +66,13 @@ export function highlightedEntryToFallbackCell(
 ): SelectedCellItem {
   const ch = Math.max(0.4, avgCellHeightUm || 1.8)
   const cw = Number((ch * 1.4).toFixed(4))
+  const centered = entry.anchor === 'center'
   return {
     key: `name:${entry.fullPath}`,
     nodeId: -1,
     nodePath: entry.parentPath || '(top)',
-    llx: entry.x,
-    lly: entry.y,
+    llx: centered ? entry.x - cw * 0.5 : entry.x,
+    lly: centered ? entry.y - ch * 0.5 : entry.y,
     width: cw,
     height: Number(ch.toFixed(4)),
     areaUm2: Number((cw * ch).toFixed(4)),

@@ -856,6 +856,13 @@ export function FloorplanStageOverlays({
     setNetRouteDiffTick(t => t + 1)
   }, [setNetRouteDiffTick])
 
+  // The schematic overlay hides its straight pin-to-pin lines once the real route of that net is on screen.
+  const schematicNet = schematicTraceOverlay?.selectedNetName
+  const schematicNetRouteState = !schematicNet
+    || !netRouteEnabled || netRouteMode !== 'search' || netRouteSearchKind !== 'exact' || netRouteSearchQuery !== schematicNet
+    ? 'none'
+    : netRouteLoading ? 'loading' : (!netRouteError && (netRouteBuffer?.segCount ?? 0) > 0 ? 'shown' : 'none')
+
   return (
     <>
       {routingCanvasRef && routingPackStore && densityMap === 'routing_density' && !ctsActive && !densityDeltaResult && (
@@ -935,6 +942,10 @@ export function FloorplanStageOverlays({
             overlay={schematicTraceOverlay}
             origMacros={scene.macros}
             effectiveMacros={sandbox.effectiveMacros}
+            cellPackStore={cellPackStore}
+            pinPackStore={pinPackStore}
+            pinPackRev={pinPackRev}
+            netRouteState={schematicNetRouteState}
             width={stageWidth}
             height={stageHeight}
             vbX={vbX}

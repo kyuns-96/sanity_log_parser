@@ -157,6 +157,8 @@ export interface ResolvedCellNameEntry {
   x: number
   y: number
   kind: CellNameKind
+  /** What `(x, y)` refers to: lower-left placement origin (default) or instance center (schematic / DAFPNETL). */
+  anchor?: 'origin' | 'center'
 }
 
 export interface CellNameSearchModuleHit {

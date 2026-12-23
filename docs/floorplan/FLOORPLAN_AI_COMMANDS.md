@@ -87,7 +87,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - `routes.focus_pin` — 활성 배선과 매칭된 물리 핀 포커스 (`pinId?`, `index?`, `pinName?`)
 - `flyline.set_state` — Data Flyline(통합 `DAFPNETL` v2) 오버레이 상태 (`enabled?`, `mode?: "through_combi"|"direct_1hop"|"multi_hop"`, `direction?: "both"|"fanin"|"fanout"`, `maxFanout?: 1..8192` 기본 `512`, `maxDepth?`, `bundleByModule?`, `minDistanceUm?`, `targets?`, `clear?`)
 - `schematic.open_split` — 좌우/상하 분할 창에 Verdi 스타일 Structural Schematic Trace 뷰 열기 (`target?`, `direction?: "both"|"fanin"|"fanout"`, `depth?: 0..12` 기본 `0`, `axis?: "row"|"col"`)
-- `schematic.trace` — 활성 Schematic Trace 창 제어·확장·도면 양방향 선택 연동 (`target?`, `direction?`, `depth?: 0..12`, `expandNodeId?`, `expandDirection?`, `pinFilter?`, `collapseBuffers?`, `foldModules?` 기본 `true` — 추적 대상 모듈 밖의 셀을 모듈 블록으로 접기, `stopAtSeq?`, `followSelection?`, `autoZoom?`, `autoLoadRoutes?` 기본 `false`, `showPhysicalOverlay?`, `selectNode?`, `selectNet?`, `clear?`)
+- `schematic.trace` — 활성 Schematic Trace 창 제어·확장·도면 양방향 선택 연동 (`target?`, `direction?`, `depth?: 0..12`, `expandNodeId?`, `expandDirection?`, `pinFilter?`, `collapseBuffers?`, `foldModules?` 기본 `true` — 추적 대상 모듈 밖의 셀을 모듈 블록으로 접기, `stopAtSeq?`, `followSelection?`, `autoZoom?`, `autoLoadRoutes?` 기본 `true` — 넷 클릭 시 실제 배선 표시, 배선이 없으면 핀-핀 직선, `showPhysicalOverlay?`, `selectNode?`, `selectNet?`, `clear?`)
 - `cells.set_filter` — 표준셀 종류 필터 (`kind: "all"|"ff"|"lat"|"seq"|"std"`)
 - `cells.select` — 표준셀 및 모듈(Instance 계층) 다중 선택/해제 (`scope?: "cell"|"module"`, `mode?: "replace"|"add"|"clear"`, `names?`, `modules?`, `allTopModules?`, `pattern?`, `cellType?`, `bbox?`, `limit?`, `focus?`, `selectMode?`)
 - `cells.clear_highlight` — 셀·모듈 강조 및 선택 해제

@@ -162,7 +162,13 @@ export interface CanvasHandle {
     forceViewport?: boolean
     layers?: string[] | 'all' | 'none'
   }) => { ok: boolean; detail: string }
-  searchNetRoutes: (query: string, kind?: 'prefix' | 'exact', enable?: boolean) => { ok: boolean; detail: string }
+  searchNetRoutes: (
+    query: string,
+    kind?: 'prefix' | 'exact',
+    enable?: boolean,
+    /** Move the camera to the returned routes, or to `fallbackBbox` when no route is found. */
+    fit?: { fallbackBbox: [number, number, number, number] | null },
+  ) => { ok: boolean; detail: string }
   setFlylineState: (opts: {
     enabled?: boolean
     mode?: FlylineMode

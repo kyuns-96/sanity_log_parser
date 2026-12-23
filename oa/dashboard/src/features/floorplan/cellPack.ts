@@ -1858,6 +1858,8 @@ export class CellPackStore {
       preferredPath?: string
       kind?: CellPackCellKind
       tolUm?: number
+      /** Match `(xUm, yUm)` against the cell center instead of its lower-left origin. */
+      anchor?: 'origin' | 'center'
     },
   ): { hit: CellPackCellHit | null; missingChunks: ChunkBlockMeta[] } {
     const [dx0, dy0, dx1, dy1] = this.index.die_bbox_dbu
@@ -1883,6 +1885,7 @@ export class CellPackStore {
     const wantKindCode = opts?.kind === 'ff' ? 1 : opts?.kind === 'lat' ? 2 : opts?.kind === 'std' ? 0 : -1
     const sizeTable = this.index.size_table_dbu
     const hasKinds = this.hasCellKinds
+    const halfDbu = opts?.anchor === 'center' ? invDbu * 0.5 : 0
 
     const preferredMissing: ChunkBlockMeta[] = []
     const fallbackMissing: ChunkBlockMeta[] = []
@@ -1932,19 +1935,18 @@ export class CellPackStore {
           const sids = dec.sizeIdx
 
           for (let i = 0; i < n; i++) {
+            const rawSid = sids[i]
+            const sz = sizeTable[hasKinds ? (rawSid & CELL_PACK_SIZE_MASK) : rawSid]
+            if (!sz) continue
             const cx0 = origX + xs[i] * qUm
-            const dx = cx0 - xUm
+            const dx = cx0 + sz[0] * halfDbu - xUm
             if (dx * dx > tol2) continue
             const cy0 = origY + ys[i] * qUm
-            const dy = cy0 - yUm
+            const dy = cy0 + sz[1] * halfDbu - yUm
             const d2 = dx * dx + dy * dy
             if (d2 > tol2) continue
 
-            const rawSid = sids[i]
             const kindCode = hasKinds ? ((rawSid >> CELL_PACK_KIND_SHIFT) & 3) : 0
-            const sid = hasKinds ? (rawSid & CELL_PACK_SIZE_MASK) : rawSid
-            const sz = sizeTable[sid]
-            if (!sz) continue
             const kindMatch = hasKinds && wantKindCode >= 0 && kindCode === wantKindCode
             const score = (pathMatch ? 2 : 0) + (kindMatch ? 1 : 0)
             if (!best || score > best.score || (score === best.score && d2 < best.d2)) {
