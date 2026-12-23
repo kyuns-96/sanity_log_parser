@@ -34,12 +34,14 @@ _VERIFIED_PARTITIONS_MAX = 256
 _GROUP_META_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
 _GROUP_META_LOCK = threading.Lock()
 _GROUP_META_MAX = 256
-# Bounded cache of display-truncated, facet-tagged records for small/medium local-first reports (<= 10k records).
-_LOCAL_PACK_CACHE: "OrderedDict[tuple, list[dict]]" = OrderedDict()
+# Bounded cache of display-truncated, facet-tagged records for local-first reports (<= 50k records).
+_LOCAL_PACK_CACHE: "OrderedDict[tuple, tuple[list[dict], int]]" = OrderedDict()
 _LOCAL_PACK_LOCK = threading.Lock()
 _LOCAL_PACK_MAX = 8
-LOCAL_PACK_MAX_RECORDS = 10_000
-LOCAL_PACK_MAX_BYTES = 24 * 1024 * 1024
+LOCAL_PACK_MAX_RECORDS = 50_000
+LOCAL_PACK_MAX_BYTES = 64 * 1024 * 1024
+LOCAL_PACK_MAX_EST_JSON_BYTES = 26 * 1024 * 1024
+LOCAL_PACK_MAX_GROUPS = 300
 CHUNK_SIZE = 500
 
 
@@ -735,6 +737,225 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             "review": review_payload,
         }
 
+    def _all_group_rationales_for_event(self, context, event, raw_by_id):
+        """Build RationaleDetail for every group of an event in 1 batched history-count SQL query."""
+        report_id = context["report"]["id"]
+        cases = self.view_cases(context, event)
+        case_ids = {case["id"] for case in cases}
+        count_rows = self.db.execute(
+            "SELECT k AS group_id, count(*)::int AS n "
+            "FROM {oa}, LATERAL jsonb_object_keys(payload->'rationales') AS k "
+            "WHERE record_type='WS_CLUSTER_EVENT' AND workspace_pipeline_report_ref=%s "
+            "AND jsonb_typeof(payload->'rationales')='object' "
+            "GROUP BY k",
+            (record_id("WS_REPORT", report_id),),
+        ).fetchall()
+        hist_counts = {r["group_id"]: int(r["n"]) for r in count_rows}
+        case_group_refs = [
+            (
+                case["id"],
+                g["id"],
+                {
+                    "id": case["id"], "report_id": case["report_id"], "revision": case["revision"],
+                    "scope": case.get("scope"), "source_version": case.get("source_version"),
+                    "source_record_count": case.get("source_record_count"),
+                    "group": {"id": g["id"], "label": g["label"]},
+                    "rationale": case.get("rationales", {}).get(g["id"]),
+                },
+            )
+            for case in cases
+            for g in case["groups"]
+        ]
+        rationales_map = event.get("rationales") or {}
+        out = {}
+        for grp in event["groups"]:
+            gid = grp["id"]
+            row = rationales_map.get(gid)
+            ids = set(row["content"]["evidence_ids"]) & set(grp["record_ids"]) if row else set()
+            matched_samples = (
+                [raw_by_id[rid] for rid in grp["record_ids"] if rid in ids and rid in raw_by_id]
+                if ids else []
+            )
+            samples = [
+                {**r, "raw": r.get("raw", "")[:4096], "raw_display_truncated": len(r.get("raw", "")) > 4096}
+                for r in matched_samples
+            ]
+            ref_pairs = (
+                {(ref["case_id"], ref["group_id"]) for ref in row["content"]["reference_groups"]}
+                if row else set()
+            )
+            refs = [entry for cid, cgid, entry in case_group_refs if (cid, cgid) in ref_pairs] if ref_pairs else []
+            hist_total = hist_counts.get(gid, 0)
+            out[gid] = shared_case_views({
+                "group_id": gid,
+                "cluster_revision": event["revision"],
+                "event_id": event["id"],
+                "status": rationale.state(event, grp, case_ids),
+                "rationale": rationale.materialized(row),
+                "samples": samples,
+                "history": {"items": [], "total": hist_total, "offset": 0, "limit": 5},
+                "history_loaded": hist_total == 0,
+                "references": refs,
+            })
+        return out
+
+    def _all_group_reviews_for_event(
+        self,
+        context,
+        event,
+        *,
+        report_id,
+        grp_records_map,
+        compact=True,
+        review_batch_enricher=None,
+    ):
+        """Build ReportReview for every group of a confirmed production event in ~5 batched SQL queries."""
+        from common.sanity_review_advice import report_facts, validate_stored_review_exception
+        from oa.sanity_ai_criteria import load_criteria
+
+        is_cluster_stale = bool(self.stale(event, context))
+        valid_cluster = bool(event["confirmed"] and rationale.complete(event) and not is_cluster_stale)
+        blocked_reason = None if valid_cluster else "CLUSTER_NOT_CONFIRMED"
+        group_ready = bool(context["ready"] and valid_cluster)
+        group_can_review = bool(context["can_review"] and valid_cluster)
+        report_ref = record_id("WS_REPORT", report_id)
+        head_key_to_gid = {"group-" + digest([report_id, g["id"]]): g["id"] for g in event["groups"]}
+
+        head_rows = self.db.execute(
+            "SELECT h.workspace_key, h.version, h.workspace_pipeline_event_ref, "
+            "h.state->>'event_id' AS state_event_id, "
+            "e.record_id AS event_record_id, e.payload AS event_payload "
+            "FROM {oa} h LEFT JOIN {oa} e ON e.record_id=h.workspace_pipeline_event_ref "
+            "WHERE h.record_type='WS_GROUP_REVIEW' AND h.workspace_pipeline_report_ref=%s",
+            (report_ref,),
+        ).fetchall()
+        current_by_gid = {}
+        rev_by_gid = {}
+        for hrow in head_rows:
+            gid = head_key_to_gid.get(hrow["workspace_key"])
+            if gid is None:
+                continue
+            ev = hrow["event_payload"]
+            if (not ev or ev.get("id") != hrow["state_event_id"]
+                    or ev.get("revision") != hrow["version"]
+                    or ev.get("report_id") != report_id
+                    or hrow["event_record_id"] != hrow["workspace_pipeline_event_ref"]
+                    or ev.get("group_id") != gid
+                    or ev.get("source_sha256") != context["source_sha256"]):
+                raise ReviewError("STATE_CORRUPT", "Review head and immutable event differ")
+            validate_stored_review_exception(ev)
+            current_by_gid[gid] = ev
+            rev_by_gid[gid] = int(hrow["version"])
+
+        hist_rows = self.db.execute(
+            "SELECT group_id, payload FROM ("
+            "  SELECT COALESCE(payload->>'group_id','') AS group_id, payload, "
+            "         row_number() OVER ("
+            "           PARTITION BY COALESCE(payload->>'group_id','') "
+            "           ORDER BY (payload->>'revision')::int DESC, created_at DESC, workspace_key"
+            "         ) AS rn "
+            "  FROM {oa} WHERE record_type='WS_GROUP_REVIEW_EVENT' AND workspace_pipeline_report_ref=%s"
+            ") sub WHERE rn <= 50",
+            (report_ref,),
+        ).fetchall()
+        history_by_gid = {}
+        for row in hist_rows:
+            ev = row["payload"]
+            validate_stored_review_exception(ev)
+            history_by_gid.setdefault(row["group_id"], []).append(ev)
+
+        prop_rows = self.db.execute(
+            "SELECT DISTINCT ON (COALESCE(payload->>'group_id','')) "
+            "COALESCE(payload->>'group_id','') AS group_id, payload "
+            "FROM {oa} WHERE record_type='WS_GROUP_REVIEW_PROPOSAL' AND workspace_pipeline_report_ref=%s "
+            "ORDER BY COALESCE(payload->>'group_id',''), created_at DESC, workspace_key",
+            (report_ref,),
+        ).fetchall()
+        proposal_by_gid = {r["group_id"]: r["payload"] for r in prop_rows if r["group_id"]}
+
+        def _decision_stale(ev, grp_sorted_ids):
+            if blocked_reason:
+                return True
+            if (ev.get("cluster_event_id") == event["id"]
+                    and ev.get("membership_sha256") == event["membership_sha256"]):
+                return False
+            saved_ids = sorted((ev.get("group_snapshot") or {}).get("record_ids") or [])
+            return not saved_ids or saved_ids != grp_sorted_ids
+
+        criteria_digest = None
+        reviews_raw = {}
+        for grp in event["groups"]:
+            gid = grp["id"]
+            grp_records = grp_records_map[gid]
+            check(len(grp_records) == len(grp["record_ids"]), "STATE_CORRUPT")
+            grp_sorted_ids = sorted(grp["record_ids"])
+            facts = report_facts({**context["report"], "records": grp_records})
+            cur_ev = current_by_gid.get(gid)
+            rev = rev_by_gid.get(gid, 0)
+            prop = proposal_by_gid.get(gid)
+            prop_view = None
+            if prop is not None:
+                if (prop.get("source_sha256") != context["source_sha256"]
+                        or prop.get("review_revision") != rev
+                        or _decision_stale(prop, grp_sorted_ids)):
+                    prop_stale = True
+                elif prop.get("case_policy") == "OA_RETRIEVAL_V1":
+                    prop_stale = False
+                    if "criteria_sha256" in prop:
+                        if criteria_digest is None:
+                            criteria_digest = digest(load_criteria({
+                                **context,
+                                "scope": {**context["scope"], "target_type": "GROUP"},
+                            }))
+                        if prop["criteria_sha256"] != criteria_digest:
+                            prop_stale = True
+                    if not prop_stale and prop.get("references"):
+                        gctx = {
+                            **context,
+                            "group_id": gid,
+                            "group_snapshot": grp,
+                            "cluster_revision": event["revision"],
+                            "cluster_event_id": event["id"],
+                            "membership_sha256": event["membership_sha256"],
+                            "clustering_rationale": (event.get("rationales") or {}).get(gid),
+                            "scope": {**context["scope"], "target_type": "GROUP"},
+                            "facts": facts,
+                            "group_evidence": grp_records,
+                        }
+                        resolved = CaseRetriever(self.db, self.ws).resolve_references(
+                            gctx, prop["references"], stage="REVIEW"
+                        )
+                        prop_stale = bool(resolved["stale_ids"] or resolved["over_budget_ids"])
+                else:
+                    prop_stale = True
+                prop_view = {**prop, "stale": prop_stale}
+
+            reviews_raw[gid] = {
+                "current": cur_ev,
+                "revision": rev,
+                "history": history_by_gid.get(gid, []),
+                "facts": facts,
+                "ready": group_ready,
+                "can_review": group_can_review,
+                "cases": [],
+                "case_count": 0,
+                "reusable_count": 0,
+                "cases_displayed": 0,
+                "cases_loaded": False,
+                "proposal": prop_view,
+                "corporate_ai_connected": False,
+                "current_stale": bool(cur_ev and _decision_stale(cur_ev, grp_sorted_ids)),
+                "blocked_reason": blocked_reason,
+            }
+
+        if review_batch_enricher is not None:
+            review_batch_enricher(reviews_raw, context, event, is_stale=is_cluster_stale)
+
+        return {
+            gid: shared_case_views(compact_review(val) if compact else val)
+            for gid, val in reviews_raw.items()
+        }
+
     def local_pack(
         self,
         user_id,
@@ -746,19 +967,17 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
         event_id=None,
         baseline_report_id=None,
         include_diff=False,
+        include_groups=False,
+        compact=True,
+        review_batch_enricher=None,
     ):
-        """Return display-truncated, facet-tagged records for client-side zero-DB exploration (<= 10k records)."""
+        """Return local-first report records (<= 50k) plus optional all-groups anatomy/rationale/review/diff bundle."""
         context = self.reviews.context(user_id, block_id, version_id, report_id, hydrate_source=False)
         report = context["report"]
         rec_count = int(report.get("record_count") or 0)
         src_bytes = int(report.get("source_bytes") or 0)
-        if rec_count > LOCAL_PACK_MAX_RECORDS or src_bytes > LOCAL_PACK_MAX_BYTES:
-            return {
-                "eligible": False,
-                "report_id": report_id,
-                "record_count": rec_count,
-                "max_records": LOCAL_PACK_MAX_RECORDS,
-            }
+        records_eligible = rec_count <= LOCAL_PACK_MAX_RECORDS and src_bytes <= LOCAL_PACK_MAX_BYTES
+
         event = None
         if expected_revision is not None or event_id is not None:
             event = self.selected_event(context, expected_revision if expected_revision is not None else 0, event_id)
@@ -767,46 +986,127 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             if event:
                 check(event["source_sha256"] == context["source_sha256"], "STATE_CORRUPT")
 
-        cache_key = (report_id, context["source_sha256"])
-        with _LOCAL_PACK_LOCK:
-            packed_records = _LOCAL_PACK_CACHE.get(cache_key)
-            if packed_records is not None:
-                _LOCAL_PACK_CACHE.move_to_end(cache_key)
-        if packed_records is None:
-            from common.sanity_precluster import (
-                _extract_object,
-                hierarchy_prefix as _hier_prefix,
-                record_pattern_signature,
-            )
-            if report.get("source_storage") == "PARTS_V2":
-                hydrated = hydrate_readonly(self.db, report)
-                raw_records = evidence({**context, "report": hydrated})
-            else:
-                raw_records = evidence(context)
-            packed_records = []
-            for r in raw_records:
-                raw_txt = r.get("raw") or ""
-                entry = {
-                    "id": r["id"],
-                    "fields": r.get("fields") or {},
-                    "check_status": r.get("check_status") or "UNKNOWN",
-                    "raw": raw_txt[:4096],
-                    "raw_display_truncated": len(raw_txt) > 4096,
-                    "line_start": r.get("line_start", 0),
-                    "line_end": r.get("line_end", 0),
-                    "_h": _hier_prefix(_extract_object(r)) or "(root)",
-                    "_p": record_pattern_signature(r, report),
-                }
-                if r.get("reasons"):
-                    entry["reasons"] = r["reasons"]
-                if r.get("evaluation_status"):
-                    entry["evaluation_status"] = r["evaluation_status"]
-                packed_records.append(entry)
+        groups_bundled = bool(include_groups and event and len(event["groups"]) <= LOCAL_PACK_MAX_GROUPS)
+        if not records_eligible and not groups_bundled and not include_diff:
+            return {
+                "eligible": False,
+                "report_id": report_id,
+                "record_count": rec_count,
+                "max_records": LOCAL_PACK_MAX_RECORDS,
+            }
+
+        raw_records_cache = None
+
+        def _load_raw_records():
+            nonlocal raw_records_cache
+            if raw_records_cache is None:
+                if report.get("source_storage") == "PARTS_V2":
+                    hydrated = hydrate_readonly(self.db, report)
+                    raw_records_cache = evidence({**context, "report": hydrated})
+                else:
+                    raw_records_cache = evidence(context)
+            return raw_records_cache
+
+        packed_records = None
+        if records_eligible:
+            cache_key = (report_id, context["source_sha256"])
             with _LOCAL_PACK_LOCK:
-                _LOCAL_PACK_CACHE[cache_key] = packed_records
-                _LOCAL_PACK_CACHE.move_to_end(cache_key)
-                while len(_LOCAL_PACK_CACHE) > _LOCAL_PACK_MAX:
-                    _LOCAL_PACK_CACHE.popitem(last=False)
+                cached_entry = _LOCAL_PACK_CACHE.get(cache_key)
+                if cached_entry is not None:
+                    _LOCAL_PACK_CACHE.move_to_end(cache_key)
+            if cached_entry is not None:
+                packed_records, est_bytes = cached_entry
+            else:
+                from common.sanity_precluster import (
+                    _extract_object,
+                    hierarchy_prefix as _hier_prefix,
+                    record_pattern_signature,
+                )
+                raw_records = _load_raw_records()
+                packed_records = []
+                est_bytes = 0
+                for r in raw_records:
+                    raw_txt = r.get("raw") or ""
+                    truncated_raw = raw_txt[:4096]
+                    entry = {
+                        "id": r["id"],
+                        "fields": r.get("fields") or {},
+                        "check_status": r.get("check_status") or "UNKNOWN",
+                        "raw": truncated_raw,
+                        "raw_display_truncated": len(raw_txt) > 4096,
+                        "line_start": r.get("line_start", 0),
+                        "line_end": r.get("line_end", 0),
+                        "_h": _hier_prefix(_extract_object(r)) or "(root)",
+                        "_p": record_pattern_signature(r, report),
+                    }
+                    if r.get("reasons"):
+                        entry["reasons"] = r["reasons"]
+                    if r.get("evaluation_status"):
+                        entry["evaluation_status"] = r["evaluation_status"]
+                    est_bytes += len(truncated_raw) + 320
+                    packed_records.append(entry)
+                with _LOCAL_PACK_LOCK:
+                    _LOCAL_PACK_CACHE[cache_key] = (packed_records, est_bytes)
+                    _LOCAL_PACK_CACHE.move_to_end(cache_key)
+                    while len(_LOCAL_PACK_CACHE) > _LOCAL_PACK_MAX:
+                        _LOCAL_PACK_CACHE.popitem(last=False)
+            if est_bytes > LOCAL_PACK_MAX_EST_JSON_BYTES:
+                records_eligible = False
+                packed_records = None
+
+        diff_payload = None
+        diff_record_status = None
+        if include_diff:
+            from oa.sanity_workspace_diff import compute_diff
+            diff_res = compute_diff(
+                self.ws, user_id, block_id, version_id, report_id,
+                baseline_report_id=baseline_report_id, include_record_map=records_eligible,
+            )
+            if records_eligible and diff_res.get("available"):
+                diff_record_status = diff_res.pop("record_status", None) or {}
+            else:
+                diff_res.pop("record_status", None)
+            diff_payload = diff_res
+
+        anatomies = None
+        rationales = None
+        reviews = None
+        if groups_bundled:
+            raw_records = _load_raw_records()
+            raw_by_id = {r["id"]: r for r in raw_records}
+            grp_records_map = {
+                grp["id"]: [raw_by_id[rid] for rid in grp["record_ids"] if rid in raw_by_id]
+                for grp in event["groups"]
+            }
+            anatomies = {
+                grp["id"]: self._group_anatomy_for_event(
+                    context, event, grp, snippets=False, preloaded_records=grp_records_map[grp["id"]]
+                )
+                for grp in event["groups"]
+            }
+            rationales = self._all_group_rationales_for_event(context, event, raw_by_id)
+            if event_id is None and event.get("confirmed") and self.ai_case_policy:
+                reviews = self._all_group_reviews_for_event(
+                    context,
+                    event,
+                    report_id=report_id,
+                    grp_records_map=grp_records_map,
+                    compact=compact,
+                    review_batch_enricher=review_batch_enricher,
+                )
+
+        if not records_eligible:
+            return {
+                "eligible": False,
+                "report_id": report_id,
+                "record_count": rec_count,
+                "max_records": LOCAL_PACK_MAX_RECORDS,
+                "cluster_revision": event["revision"] if event else 0,
+                "event_id": event["id"] if event else None,
+                **({"diff": diff_payload} if include_diff else {}),
+                **({"anatomies": anatomies, "rationales": rationales, "reviews": reviews, "groups_bundled": True}
+                   if groups_bundled else {}),
+            }
 
         group_record_ids = {}
         group_meta = {}
@@ -823,16 +1123,6 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
                     "check_status": gmeta.get("check_status", "UNKNOWN"),
                 }
 
-        diff_record_status = None
-        if include_diff:
-            from oa.sanity_workspace_diff import compute_diff
-            diff_res = compute_diff(
-                self.ws, user_id, block_id, version_id, report_id,
-                baseline_report_id=baseline_report_id, include_record_map=True,
-            )
-            if diff_res.get("available"):
-                diff_record_status = diff_res.get("record_status") or {}
-
         return {
             "eligible": True,
             "report_id": report_id,
@@ -844,6 +1134,9 @@ class WorkspacePipelineStore(WorkspaceClusteringStore):
             "group_record_ids": group_record_ids,
             "group_meta": group_meta,
             "diff_record_status": diff_record_status,
+            **({"diff": diff_payload} if include_diff else {}),
+            **({"anatomies": anatomies, "rationales": rationales, "reviews": reviews, "groups_bundled": True}
+               if groups_bundled else {}),
         }
 
     def workbench_bootstrap(

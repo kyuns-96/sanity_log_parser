@@ -24,15 +24,15 @@ import { AnatomySamples, GroupPatternBoard, LazyAnatomySnippets, anatomyIsMixed,
 import {
   getCachedGroupAnatomy,
   getCachedGroupDetail,
-  getCachedLocalPack,
+  getCachedLocalPackResult,
   getLocalGroupSampleTargets,
   invalidateGroupReviewCache,
+  invalidateLocalPackCache,
   loadGroupDetail,
   loadLocalPack,
-  LOCAL_PACK_RECORD_LIMIT,
   prefetchGroupDetail,
   seedGroupDetail,
-  type IndexedLocalPack,
+  type LocalPackLoadResult,
 } from './workbenchCache'
 import { GroupTriageMatrix, type BulkHumanJudgmentInput } from './GroupTriageMatrix'
 import { GcaSchematicDrawer } from './schematic/GcaSchematicDrawer'
@@ -119,8 +119,13 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const [schematicOpen, setSchematicOpen] = useState(false)
   const [schematicTarget, setSchematicTarget] = useState('')
   const [schematicRule, setSchematicRule] = useState('')
-  // Local-first report pack (<= 10,000 records) enables 0-DB search/filter/facet/pagination.
-  const [localPackState, setLocalPackState] = useState<{ key: string; pack: IndexedLocalPack | null }>({ key: '', pack: null })
+  // Local-first report pack (records <= 50k + all-groups anatomy/rationale/review + diff) => 0 DB hits on click.
+  const [localPackState, setLocalPackState] = useState<{
+    key: string
+    status: 'idle' | 'loading' | 'done' | 'failed'
+    result: LocalPackLoadResult | null
+  }>({ key: '', status: 'idle', result: null })
+  const [localPackEpoch, setLocalPackEpoch] = useState(0)
   // Single composite GroupDetail bundle (anatomy + optional records + rationale/review) per active group.
   const [groupDetailState, setGroupDetailState] = useState<{ key: string; data: GroupDetailBundle | null; error: string }>({ key: '', data: null, error: '' })
 
@@ -135,6 +140,8 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const diffLoadedRef = useRef<{ key: string; at: number } | null>(null)
   const modeReportsLoadedRef = useRef<{ key: string; at: number } | null>(null)
   const groupsLoadedRef = useRef<{ key: string; at: number } | null>(null)
+  // Full unfiltered group list when total <= 200 (from bootstrap), enabling 0-DB group filter/sort/search.
+  const allGroupsRef = useRef<{ revision: number; items: GroupBrief[]; total: number } | null>(null)
   const prevGroupSearchRef = useRef('')
 
   const fail = (err: unknown) => handleWorkspaceFailure(err, {
@@ -181,8 +188,12 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
         rationale_status: '',
       })
       groupsLoadedRef.current = { key: `${base}|${defaultParams.toString()}|${nextRefresh}`, at: Date.now() }
+      allGroupsRef.current = boot.groups.total <= boot.groups.items.length
+        ? { revision: value.revision, items: boot.groups.items, total: boot.groups.total }
+        : null
       setGroups(boot.groups)
     } else if (revChanged) {
+      allGroupsRef.current = null
       setGroups(null)
     }
 
@@ -242,6 +253,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   async function load(signal?: AbortSignal) {
     const epoch = aiFetchEpoch.current
     invalidateGroupReviewCache(base)
+    invalidateLocalPackCache(base)
     const params = new URLSearchParams()
     const targetGid = initialGroupParam.current || groupId
     if (targetGid) params.set('initial_group_id', targetGid)
@@ -250,6 +262,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     const boot = await request<WorkbenchBootstrap>(`${base}/workbench/bootstrap${qs ? `?${qs}` : ''}`, { signal })
     if (alive.current && !signal?.aborted && epoch === aiFetchEpoch.current) {
       workbenchLoadedRef.current = { base, at: Date.now() }
+      setLocalPackEpoch(v => v + 1)
       applyBootstrap(boot)
     }
     return boot.workbench
@@ -261,31 +274,54 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   const writable = !!data?.can_edit && !busy && !triageBusy && !groupNavigating && !historyEvent && !activeTask(data.task) && !aiRunning
   const drag = useLogDrag({ scope: panel, enabled: writable && step === 1 && !editor && !dirtyRationale, revision: data?.revision ?? -1, onDrop: moveLogs })
 
-  // Local-first pack key & background load for <= 10,000-record reports.
-  const localPackEligible = !!data?.current && data.record_count <= LOCAL_PACK_RECORD_LIMIT
-  const effectiveBaseline = diff?.baseline?.report_id || baselineReportId || ''
-  const localPackKey = localPackEligible ? `${base}|${data!.revision}|${historyEvent || ''}|${effectiveBaseline}` : ''
-  const cachedLocalPack = localPackEligible ? getCachedLocalPack(base, data!.revision, historyEvent, effectiveBaseline || null) : null
-  const localPack = cachedLocalPack ?? (localPackState.key === localPackKey ? localPackState.pack : null)
+  // Local-first snapshot (records <= 50k + all-groups anatomy/rationale/review + diff in 1 single call).
+  // Key strictly on explicit `baselineReportId` (never `diff?.baseline?.report_id`) so diff arrival never aborts & refires.
+  const localPackEnabled = !!data?.current
+  const localPackKey = localPackEnabled ? `${base}|${data!.revision}|${historyEvent || ''}|${baselineReportId}|${localPackEpoch}` : ''
+  const cachedPackResult = localPackEnabled ? getCachedLocalPackResult(base, data!.revision, historyEvent, baselineReportId || null) : null
+  const activePackResult = cachedPackResult ?? (localPackState.key === localPackKey ? localPackState.result : null)
+  const localPack = activePackResult?.pack ?? null
+  const groupsBundled = Boolean(activePackResult?.groupsBundled)
+  const localPackFailed = Boolean(localPackEnabled && !cachedPackResult && localPackState.key === localPackKey && localPackState.status === 'failed')
+  const localPackLoading = Boolean(localPackEnabled && !cachedPackResult && !localPackFailed && (localPackState.key !== localPackKey || localPackState.status !== 'done'))
 
   useEffect(() => {
-    if (!localPackEligible || !data) return
-    if (getCachedLocalPack(base, data.revision, historyEvent, effectiveBaseline || null)) return
+    if (!localPackEnabled || !data) return
+    const cached = getCachedLocalPackResult(base, data.revision, historyEvent, baselineReportId || null)
+    if (cached) {
+      if (cached.diff !== undefined) {
+        const dKey = `${base}|${baselineReportId}|${data.revision}`
+        diffLoadedRef.current = { key: dKey, at: Date.now() }
+        setDiff(cached.diff ?? null)
+      }
+      setLocalPackState({ key: localPackKey, status: 'done', result: cached })
+      return
+    }
     const controller = new AbortController()
+    setLocalPackState({ key: localPackKey, status: 'loading', result: null })
     loadLocalPack(base, data.revision, {
       eventId: historyEvent,
-      baselineReportId: effectiveBaseline || null,
+      baselineReportId: baselineReportId || null,
       includeDiff: production,
+      includeGroups: true,
       signal: controller.signal,
-    }).then(pack => {
-      if (!controller.signal.aborted) setLocalPackState({ key: localPackKey, pack })
+    }).then(result => {
+      if (controller.signal.aborted) return
+      if (result.diff !== undefined) {
+        const dKey = `${base}|${baselineReportId}|${data.revision}`
+        diffLoadedRef.current = { key: dKey, at: Date.now() }
+        setDiff(result.diff ?? null)
+      }
+      setLocalPackState({ key: localPackKey, status: 'done', result })
     }).catch(() => {
-      // Local pack is an optimization; seamlessly fall back to server pagination on failure.
+      if (!controller.signal.aborted) {
+        setLocalPackState({ key: localPackKey, status: 'failed', result: null })
+      }
     })
     return () => controller.abort()
-  }, [base, localPackEligible, data?.revision, historyEvent, effectiveBaseline, production, localPackKey])
+  }, [base, localPackEnabled, data?.revision, historyEvent, baselineReportId, production, localPackKey])
 
-  // Single composite GroupDetail fetch per active group (anatomy + optional records + rationale/review).
+  // Single composite GroupDetail fetch per active group (ONLY on fallback when not already in local-pack cache).
   const activeDetailRev = data?.revision ?? 0
   const activeDetailGroup = viewMode === 'detail' && data?.current ? groupId : ''
   const detailKey = activeDetailGroup && activeDetailRev >= 1
@@ -308,6 +344,8 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   useEffect(() => {
     if (!detailKey || !activeDetailGroup || activeDetailRev < 1) return
     if (cachedDetail) return
+    // Wait for the single in-flight local-pack bundle instead of firing a competing /groups/{id}/detail DB request.
+    if (localPackLoading) return
     const controller = new AbortController()
     loadGroupDetail(base, activeDetailGroup, activeDetailRev, {
       step,
@@ -328,7 +366,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       }
     })
     return () => controller.abort()
-  }, [base, detailKey, activeDetailGroup, activeDetailRev, step, historyEvent, needDetailRecords, confirmed, production, cachedDetail])
+  }, [base, detailKey, activeDetailGroup, activeDetailRev, step, historyEvent, needDetailRecords, confirmed, production, cachedDetail, localPackLoading])
 
   const anatomyData = activeDetail?.anatomy ?? (activeDetailGroup && activeDetailRev >= 1 ? getCachedGroupAnatomy(base, activeDetailGroup, activeDetailRev, historyEvent, false) : null)
   const anatomy = { data: anatomyData, loading: detailLoading && !anatomyData, error: detailError }
@@ -384,7 +422,10 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
 
   useEffect(() => {
     if (!production || !data) return
-    const key = `${base}|${baselineReportId}|${data.revision}|${data.summary.reviewed}`
+    // When a classification exists, local-pack already delivers the full ReportDiff in the same single call;
+    // only call standalone /diff for unclustered reports (launchpad) or if local-pack failed.
+    if (data.current && !localPackFailed) return
+    const key = `${base}|${baselineReportId}|${data.revision}`
     if (diff !== null && diffLoadedRef.current && diffLoadedRef.current.key === key && Date.now() - diffLoadedRef.current.at < 30_000) return
     const controller = new AbortController()
     const query = baselineReportId ? `?baseline_report_id=${encodeURIComponent(baselineReportId)}` : ''
@@ -397,7 +438,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       })
       .catch(() => { if (!controller.signal.aborted) setDiff(null) })
     return () => controller.abort()
-  }, [base, production, baselineReportId, data?.revision, data?.summary.reviewed])
+  }, [base, production, baselineReportId, data?.revision, !!data?.current, localPackFailed])
 
   const itemKey = data ? `${data.report.item_id || ''}\u0000${data.report.eco || ''}` : ''
   useEffect(() => {
@@ -423,15 +464,66 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     if (!data?.current) { setGroups(null); return }
     const searchChanged = prevGroupSearchRef.current !== groupSearch
     prevGroupSearchRef.current = groupSearch
+    const activeStatus = step === 2 ? filter : ''
+    const activeRationaleStatus = step === 1 ? rationaleFilter : ''
+    const activeSort = viewMode === 'detail' ? groupSort : ''
+    // Local-first group filtering/sorting/searching when all groups of this revision are already loaded.
+    const allGroups = allGroupsRef.current
+    if (
+      !historyEvent
+      && allGroups
+      && allGroups.revision === data.revision
+      && allGroups.total <= allGroups.items.length
+      && (!groupSearch.trim() || localPack)
+    ) {
+      const needle = groupSearch.trim().toLowerCase()
+      let items = allGroups.items.filter(group => {
+        if (activeRationaleStatus) {
+          const rs = group.rationale.status
+          if (activeRationaleStatus === 'UNRESOLVED' ? rs === 'CONFIRMED' : rs !== activeRationaleStatus) return false
+        }
+        if (activeStatus) {
+          const st = group.status
+          if (activeStatus === 'UNREVIEWED' ? !['PENDING', 'STALE', 'DEFER'].includes(st) : st !== activeStatus) return false
+        }
+        if (needle) {
+          if ((`${group.id} ${group.label}`).toLowerCase().includes(needle)) return true
+          if (group.example && JSON.stringify(group.example).toLowerCase().includes(needle)) return true
+          const rids = localPack?.group_record_ids?.[group.id]
+          if (rids && rids.length > 0) {
+            const firstRec = localPack.byId.get(rids[0])
+            if (firstRec && JSON.stringify(firstRec.fields || {}).toLowerCase().includes(needle)) return true
+            if (rids.some(rid => rid.toLowerCase().includes(needle))) return true
+          }
+          return false
+        }
+        return true
+      })
+      if (activeSort === 'COUNT') {
+        items = [...items].sort((a, b) => (b.record_count - a.record_count) || ((a.ordinal ?? 0) - (b.ordinal ?? 0)))
+      }
+      const pageItems = items.slice(groupOffset, groupOffset + 200)
+      const localPage: PageResult<GroupBrief> = { items: pageItems, total: items.length, offset: groupOffset, limit: 200 }
+      setGroups(localPage)
+      const filtered = Boolean(groupSearch || activeStatus || activeRationaleStatus)
+      setGroupId(previous => {
+        if (!pageItems.length) return filtered ? '' : previous
+        if (previous && pageItems.some(g => g.id === previous)) return previous
+        const first = pageItems.reduce((best, g) => severityRank(groupSeverity(g)) < severityRank(groupSeverity(best)) ? g : best, pageItems[0])
+        return filtered ? first.id : (previous || first.id)
+      })
+      return
+    }
+
     const params = new URLSearchParams({
       expected_revision: String(data.revision),
       offset: String(groupOffset),
       limit: '200',
       search: groupSearch,
-      status: step === 2 ? filter : '',
-      rationale_status: step === 1 ? rationaleFilter : '',
+      status: activeStatus,
+      rationale_status: activeRationaleStatus,
     })
-    if (groupSort && viewMode === 'detail') params.set('sort', groupSort)
+    if (activeSort) params.set('sort', activeSort)
     if (historyEvent) params.set('event_id', historyEvent)
     const key = `${base}|${params.toString()}|${refresh}`
     if (groups !== null && groupsLoadedRef.current && groupsLoadedRef.current.key === key && Date.now() - groupsLoadedRef.current.at < 30_000) return
@@ -439,8 +531,11 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     const runFetch = () => request<PageResult<GroupBrief>>(`${base}/clustering/groups?${params}`, { signal: controller.signal }).then(value => {
       if (controller.signal.aborted) return
       groupsLoadedRef.current = { key, at: Date.now() }
+      if (!historyEvent && !groupSearch && !activeStatus && !activeRationaleStatus && !activeSort && groupOffset === 0 && value.total <= value.items.length) {
+        allGroupsRef.current = { revision: data.revision, items: value.items, total: value.total }
+      }
       setGroups(value)
-      const filtered = Boolean(groupSearch || (step === 2 ? filter : rationaleFilter))
+      const filtered = Boolean(groupSearch || activeStatus || activeRationaleStatus)
       setGroupId(previous => {
         if (!value.items.length) return filtered ? '' : previous
         if (previous && value.items.some(g => g.id === previous)) return previous
@@ -454,7 +549,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
     }
     const timer = setTimeout(runFetch, 120)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [base, data?.revision, groupOffset, groupSearch, filter, rationaleFilter, step, historyEvent, refresh, viewMode, groupSort])
+  }, [base, data?.revision, groupOffset, groupSearch, filter, rationaleFilter, step, historyEvent, refresh, viewMode, groupSort, localPack])
 
   async function mutate(path: string, body: Record<string, unknown>, success: string, destination?: string) {
     if (!data) return false
@@ -616,6 +711,22 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
 
   async function nextGroup() {
     if (!data) return
+    const all = allGroupsRef.current
+    if (!historyEvent && all && all.revision === data.revision && all.total <= all.items.length) {
+      const items = all.items.filter(g => ['PENDING', 'STALE', 'DEFER'].includes(g.status))
+      if (!items.length) {
+        setNotice('현재 분류의 모든 그룹 판정을 확정했습니다.')
+        return
+      }
+      const currentIdx = items.findIndex(group => group.id === groupId)
+      const next = currentIdx >= 0 ? items[(currentIdx + 1) % items.length] : items[0]
+      if (next.id !== groupId) setMember(null)
+      setFilter('UNREVIEWED')
+      setGroupOffset(0)
+      setGroupId(next.id)
+      setNotice(items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다.' : '다음 미검토·보류·재검토 그룹을 선택했습니다.')
+      return
+    }
     setGroupNavigating(true)
     try {
       const value = await request<PageResult<GroupBrief>>(`${base}/clustering/groups?expected_revision=${data.revision}&status=UNREVIEWED&limit=100`)
@@ -644,6 +755,22 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
 
   async function nextExplanation() {
     if (!data || dirtyRationale || dirtyName) return
+    const all = allGroupsRef.current
+    if (!historyEvent && all && all.revision === data.revision && all.total <= all.items.length) {
+      const items = all.items.filter(g => g.rationale.status !== 'CONFIRMED')
+      if (!items.length) {
+        setNotice('모든 그룹의 근거 검토가 완료되었습니다. 분류를 확정한 뒤 판정을 시작하세요.')
+        return
+      }
+      const currentIdx = items.findIndex(group => group.id === groupId)
+      const next = currentIdx >= 0 ? items[(currentIdx + 1) % items.length] : items[0]
+      if (next.id !== groupId) setMember(null)
+      setNotice(items.length === 1 && next.id === groupId ? '현재 그룹이 마지막 미검토 대상입니다. 분류 근거를 검토하세요.' : '다음 미검토 그룹을 선택했습니다.')
+      setRationaleFilter('UNRESOLVED'); setGroupSearch('')
+      setGroupOffset(0)
+      setGroupId(next.id)
+      return
+    }
     setGroupNavigating(true); setNotice('')
     try {
       const value = await request<PageResult<GroupBrief>>(`${base}/clustering/groups?expected_revision=${data.revision}&rationale_status=UNRESOLVED&limit=100`)
@@ -1035,10 +1162,11 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
   }, [visibleGroups, step, modeReports, reportId, reportMode, data?.current])
   const queueGroups = useMemo(() => modeTree.flatMap(m => m.severities.flatMap(sev => sev.codes.flatMap(bucket => bucket.items))), [modeTree])
 
-  // Warm the next group in ONE composite HTTP call (with include_records=false when localPack is ready).
+  // Warm the next group ONLY when all-groups local-pack is unavailable (e.g. >300 groups or failed).
   const anatomyReady = !!anatomy.data
   useEffect(() => {
     if (!anatomyReady || !groupId || !data?.revision || viewMode !== 'detail') return
+    if (localPackLoading || groupsBundled) return
     const idx = queueGroups.findIndex(group => group.id === groupId)
     const todo = (group: GroupBrief) => group.id !== groupId && (step === 1 ? group.rationale.status !== 'CONFIRMED' : !['PASS', 'FAIL'].includes(group.status))
     const next = [...queueGroups.slice(idx + 1), ...queueGroups.slice(0, Math.max(0, idx))].find(todo) || queueGroups[idx + 1]
@@ -1050,7 +1178,7 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
       confirmed,
       production,
     })
-  }, [anatomyReady, groupId, data?.revision, viewMode, queueGroups, step, base, historyEvent, confirmed, production, localPack])
+  }, [anatomyReady, groupId, data?.revision, viewMode, queueGroups, step, base, historyEvent, confirmed, production, localPack, localPackLoading, groupsBundled])
 
   const selectedPath = useMemo(() => {
     for (const m of modeTree) for (const bucket of m.codes) if (bucket.items.some(g => g.id === groupId)) return { mode: m.mode, key: bucket.key, severity: bucket.severity }
@@ -1487,7 +1615,15 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
                         base={`${base}/groups/${groupId}`}
                         stage="CLUSTER"
                         initialChoice={selectedBrief?.evidence_choice}
-                        onUpdated={nextChoice => setGroups(prev => prev ? { ...prev, items: prev.items.map(g => g.id === groupId ? { ...g, evidence_choice: nextChoice } : g) } : prev)}
+                        onUpdated={nextChoice => {
+                          if (allGroupsRef.current) {
+                            allGroupsRef.current = {
+                              ...allGroupsRef.current,
+                              items: allGroupsRef.current.items.map(g => g.id === groupId ? { ...g, evidence_choice: nextChoice } : g),
+                            }
+                          }
+                          setGroups(prev => prev ? { ...prev, items: prev.items.map(g => g.id === groupId ? { ...g, evidence_choice: nextChoice } : g) } : prev)
+                        }}
                         disabled={busy || dirtyName || dirtyRationale || aiRunning}
                         onError={fail}
                       />
@@ -1534,8 +1670,47 @@ export default function WorkspaceWorkbench({ reportId, blockId, versionId, sessi
                       detailPending={detailLoading}
                       onExpired={onExpired}
                       onSaved={savedEvent => {
-                        setGroups(prev => prev ? { ...prev, items: prev.items.map(g => g.id === groupId ? { ...g, status: savedEvent.conclusion, revision: savedEvent.revision } : g) } : prev)
-                        load().catch(fail)
+                        const prevStatus = (allGroupsRef.current?.items.find(g => g.id === groupId) ?? groups?.items.find(g => g.id === groupId))?.status
+                        const nextStatus = savedEvent.conclusion
+                        if (allGroupsRef.current) {
+                          allGroupsRef.current = {
+                            ...allGroupsRef.current,
+                            items: allGroupsRef.current.items.map(g => g.id === groupId ? { ...g, status: nextStatus, revision: savedEvent.revision } : g),
+                          }
+                        }
+                        setGroups(prev => prev ? {
+                          ...prev,
+                          items: prev.items.map(g => g.id === groupId ? { ...g, status: nextStatus, revision: savedEvent.revision } : g),
+                        } : prev)
+                        if (prevStatus && prevStatus !== nextStatus) {
+                          setData(prev => {
+                            if (!prev) return prev
+                            const counts = { ...prev.summary.counts }
+                            if (counts[prevStatus] != null) counts[prevStatus] = Math.max(0, counts[prevStatus] - 1)
+                            counts[nextStatus] = (counts[nextStatus] || 0) + 1
+                            const reviewed = (counts.PASS || 0) + (counts.FAIL || 0)
+                            const pending = Math.max(0, prev.summary.total - reviewed)
+                            const complete = Boolean(prev.summary.confirmed && prev.summary.total > 0 && reviewed >= prev.summary.total)
+                            const nextData: WorkbenchView = {
+                              ...prev,
+                              summary: { ...prev.summary, counts, reviewed, pending, complete },
+                            }
+                            onChanged(nextData)
+                            return nextData
+                          })
+                        }
+                        if (nextStatus === 'PASS' || nextStatus === 'FAIL') {
+                          setDiff(prev => {
+                            if (!prev?.by_group?.[groupId]) return prev
+                            return {
+                              ...prev,
+                              by_group: {
+                                ...prev.by_group,
+                                [groupId]: { ...prev.by_group[groupId], carry_over_pending: false },
+                              },
+                            }
+                          })
+                        }
                       }}
                       onAdvance={() => advance(2)}
                     />

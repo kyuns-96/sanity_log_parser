@@ -136,7 +136,7 @@ export type PipelineGroup = { id: string; label: string; record_ids: string[] }
 export type RationaleStatus = 'MISSING' | 'DRAFT' | 'CONFIRMED' | 'STALE'
 export type RationaleContent = { reason: string; summary?: string; evidence_ids: string[]; reference_groups: { case_id: string; group_id: string; reason: string }[] }
 export type GroupRationale = { content: RationaleContent; proposal?: { content: RationaleContent; source: string; event_id: string }; source: string; status: RationaleStatus; binding: { source_sha256: string; cluster_event_id: string; cluster_revision: number; group_id: string; label: string; membership_sha256: string }; reviewed_by: WorkspaceUser | null; reviewed_at: string | null; change_reason: string; previous_event_id: string | null; edited_by?: WorkspaceUser; edited_at?: string }
-export type RationaleDetail = { group_id: string; cluster_revision: number; event_id: string; status: RationaleStatus; rationale: GroupRationale | null; samples: WorkspaceRecord[]; references: (CaseSourceMetadata & { id: string; report_id: string; revision: number; group: { id: string; label: string }; rationale: GroupRationale | null })[]; history: PageResult<{ id: string; revision: number; at: string; actor: WorkspaceUser; rationale: GroupRationale }> }
+export type RationaleDetail = { group_id: string; cluster_revision: number; event_id: string; status: RationaleStatus; rationale: GroupRationale | null; samples: WorkspaceRecord[]; references: (CaseSourceMetadata & { id: string; report_id: string; revision: number; group: { id: string; label: string }; rationale: GroupRationale | null })[]; history: PageResult<{ id: string; revision: number; at: string; actor: WorkspaceUser; rationale: GroupRationale }>; history_loaded?: boolean }
 export type PipelineSummary = { cluster_revision: number; confirmed: boolean; total: number; reviewed: number; stale: number; groups: Record<string, { conclusion: Judgment | null; stale: boolean; revision: number }>; removed: { id: string; label: string; conclusion: Judgment }[]; outcome?: GroupOutcome }
 // Next review step of one report, computed by the server (oa/sanity_workspace.py:review_state).
 export type ReviewState = 'NOT_RECEIVED' | 'BLOCKED' | 'NO_LOGS' | 'NOT_STARTED' | 'GROUPING' | 'JUDGING' | 'STALE' | 'COMPLETE'
@@ -157,7 +157,14 @@ export type GroupBrief = { id: string; ordinal?: number; label: string; record_c
 export type PageResult<T> = { items: T[]; total: number; offset: number; limit: number }
 export type GroupRecords = PageResult<WorkspaceRecord & { raw_display_truncated: boolean }> & { group: { id: string; label: string; record_count: number; check_status: string } | null; cluster_revision: number }
 export type LocalPackRecord = WorkspaceRecord & { raw_display_truncated: boolean; _h?: string; _p?: string }
-export type LocalReportPackReady = {
+export type LocalReportPackShared = {
+  diff?: ReportDiff | null
+  anatomies?: Record<string, GroupAnatomy> | null
+  rationales?: Record<string, RationaleDetail> | null
+  reviews?: Record<string, ReportReview> | null
+  groups_bundled?: boolean
+}
+export type LocalReportPackReady = LocalReportPackShared & {
   eligible: true
   report_id: string
   source_sha256: string
@@ -169,7 +176,15 @@ export type LocalReportPackReady = {
   group_meta: Record<string, { id: string; label: string; record_count: number; check_status: string }>
   diff_record_status?: Record<string, RecordDiffInfo> | null
 }
-export type LocalReportPack = LocalReportPackReady | { eligible: false; report_id: string; record_count: number; max_records: number }
+export type LocalReportPackIneligible = LocalReportPackShared & {
+  eligible: false
+  report_id: string
+  record_count: number
+  max_records: number
+  cluster_revision?: number
+  event_id?: string | null
+}
+export type LocalReportPack = LocalReportPackReady | LocalReportPackIneligible
 export type GroupDetailBundle = {
   group_id: string
   cluster_revision: number

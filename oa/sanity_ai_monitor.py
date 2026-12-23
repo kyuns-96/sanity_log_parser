@@ -91,6 +91,50 @@ class Monitor:
         return self.display_unknown({"id": row['id'], "actor_id": row['actor_id'], "target": row['target'],
             "job": {**row["job"], "id": row["id"], "status": row["status"]}}) if row else None
 
+    def latest_map(self, targets):
+        """Batched latest(target) || legacy(target) lookup for many targets in 1-2 SQL queries."""
+        unique = list(dict.fromkeys(t for t in targets if t))
+        if not unique:
+            return {}
+        result = {}
+        rows = self.db.execute(
+            "SELECT DISTINCT ON (payload->>'target') * "
+            "FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s "
+            "AND payload->>'target' = ANY(%s) "
+            "ORDER BY payload->>'target', created_at DESC, workspace_key DESC",
+            (PREFIX + "%", unique),
+        ).fetchall()
+        for row in rows:
+            val = self.display_unknown(validate(row))
+            if val is not None:
+                result[val["target"]] = val
+        missing = [t for t in unique if t not in result]
+        if missing:
+            legacy_rows = self.db.execute(
+                "SELECT DISTINCT ON (payload->'data'->>'target') "
+                "payload->>'job_id' AS id, payload->>'status' AS status, "
+                "payload->'data'->'command'->>'user_id' AS actor_id, "
+                "payload->'data'->>'target' AS target, "
+                "jsonb_build_object('model',payload->'data'->'model','created_at',payload->'data'->'created_at',"
+                "'finished_at',payload->'data'->'finished_at','error',payload->'data'->'error',"
+                "'connection_id',payload->'data'->'command'->'connection_id','connection_label',payload->'data'->'connection_label',"
+                "'expected_revision',payload->'data'->'command'->'expected_revision',"
+                "'input_case_count',jsonb_array_length(payload->'data'->'pins'->'cases'),"
+                "'model_called',payload->'data'->'model_called','model_attempted',payload->'data'->'model_attempted') AS job "
+                "FROM {oa} WHERE record_type='WS_CONFIG' AND workspace_key LIKE %s "
+                "AND payload->>'namespace'='oa-ai-v1' AND payload->'data'->>'target' = ANY(%s) "
+                "ORDER BY payload->'data'->>'target', created_at DESC, workspace_key DESC",
+                ("ai1.job.%", missing),
+            ).fetchall()
+            for row in legacy_rows:
+                val = self.display_unknown({
+                    "id": row["id"], "actor_id": row["actor_id"], "target": row["target"],
+                    "job": {**row["job"], "id": row["id"], "status": row["status"]},
+                })
+                if val is not None:
+                    result[row["target"]] = val
+        return result
+
     def items(self, user_id, *, limit=12):
         require(type(limit) is int and 1 <= limit <= 20, "INVALID_REQUEST")
         rows = self.db.execute("SELECT * FROM (SELECT DISTINCT ON (payload->>'id') * FROM {oa} "

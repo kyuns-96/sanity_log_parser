@@ -137,6 +137,10 @@ class BodyCache:
 
 
 CACHE = BodyCache()
+# In-flight singleflight deduplication for cold SOURCE_PART hydration so concurrent
+# requests for the same report do not download/decompress the same payload_gzip N times.
+_PART_INFLIGHT_LOCK = threading.Lock()
+_PART_INFLIGHT: dict[tuple, threading.Event] = {}
 
 
 def _sha(value):
@@ -314,7 +318,7 @@ class SourceReader:
                     "FROM {vwp_to_oa} WHERE message_id=ANY(%s)",
                     (shared_keys,),
                 ).fetchall()
-                miss_ids = []
+                miss_items: list[tuple[str, tuple]] = []
                 for mrow in meta_rows:
                     mid = mrow['message_id']
                     try:
@@ -336,16 +340,64 @@ class SourceReader:
                         pre_cached[mid] = hit
                     else:
                         by_message[mid] = dict(mrow)
-                        miss_ids.append(mid)
-                if miss_ids:
-                    gz_rows = self.db.execute(
-                        "SELECT message_id,payload_gzip FROM {vwp_to_oa} WHERE message_id=ANY(%s)",
-                        (miss_ids,),
-                    ).fetchall()
-                    for gz_row in gz_rows:
-                        target = by_message.get(gz_row['message_id'])
-                        if target is not None:
-                            target['payload_gzip'] = gz_row['payload_gzip']
+                        miss_items.append((mid, ckey))
+                if miss_items:
+                    owned: list[tuple[str, tuple, threading.Event]] = []
+                    waiting: list[tuple[str, tuple, threading.Event]] = []
+                    with _PART_INFLIGHT_LOCK:
+                        for mid, ckey in miss_items:
+                            hit = CACHE.get(ckey)
+                            if hit is not None:
+                                pre_cached[mid] = hit
+                                continue
+                            ev = _PART_INFLIGHT.get(ckey)
+                            if ev is not None:
+                                waiting.append((mid, ckey, ev))
+                            else:
+                                ev = threading.Event()
+                                _PART_INFLIGHT[ckey] = ev
+                                owned.append((mid, ckey, ev))
+                    # Always finish and signal owned keys BEFORE waiting on follower keys
+                    # so AB-BA deadlocks across concurrent batches are impossible.
+                    if owned:
+                        try:
+                            owned_ids = [mid for mid, _, _ in owned]
+                            gz_rows = self.db.execute(
+                                "SELECT message_id,payload_gzip FROM {vwp_to_oa} WHERE message_id=ANY(%s)",
+                                (owned_ids,),
+                            ).fetchall()
+                            for gz_row in gz_rows:
+                                target = by_message.get(gz_row['message_id'])
+                                if target is not None:
+                                    target['payload_gzip'] = gz_row['payload_gzip']
+                            for mid, _ckey, _ev in owned:
+                                msg = by_message.get(mid)
+                                if msg is not None and 'payload_gzip' in msg:
+                                    pre_cached[mid] = self._shared_body(msg)
+                        finally:
+                            with _PART_INFLIGHT_LOCK:
+                                for _mid, ckey, ev in owned:
+                                    if _PART_INFLIGHT.get(ckey) is ev:
+                                        _PART_INFLIGHT.pop(ckey, None)
+                                    ev.set()
+                    if waiting:
+                        fallback_ids: list[str] = []
+                        for mid, ckey, ev in waiting:
+                            ev.wait(timeout=60.0)
+                            hit = CACHE.get(ckey)
+                            if hit is not None:
+                                pre_cached[mid] = hit
+                            else:
+                                fallback_ids.append(mid)
+                        if fallback_ids:
+                            gz_rows = self.db.execute(
+                                "SELECT message_id,payload_gzip FROM {vwp_to_oa} WHERE message_id=ANY(%s)",
+                                (fallback_ids,),
+                            ).fetchall()
+                            for gz_row in gz_rows:
+                                target = by_message.get(gz_row['message_id'])
+                                if target is not None:
+                                    target['payload_gzip'] = gz_row['payload_gzip']
             elif shared_keys:
                 messages = self.db.execute('SELECT * FROM {vwp_to_oa} WHERE message_id=ANY(%s)',
                                            (shared_keys,)).fetchall()

@@ -7,15 +7,16 @@ import type {
   LocalReportPack,
   LocalReportPackReady,
   RationaleDetail,
+  ReportDiff,
   ReportReview,
   WorkspaceOverview,
   WorkspaceVersions,
 } from './workspaceApi'
 
-const CACHE_MAX = 64
+const CACHE_MAX = 512
 const LOCAL_PACK_MAX = 2
 const ENTRY_PREFETCH_TTL_MS = 15_000
-export const LOCAL_PACK_RECORD_LIMIT = 10_000
+export const LOCAL_PACK_RECORD_LIMIT = 50_000
 
 function setLru<K, V>(map: Map<K, V>, key: K, value: V, max = CACHE_MAX) {
   if (map.has(key)) map.delete(key)
@@ -192,11 +193,14 @@ export function loadGroupRationale(
   eventId?: string | null,
   offset = 0,
   signal?: AbortSignal,
+  bypassCache = false,
 ): Promise<RationaleDetail> {
   const key = groupRationaleCacheKey(base, groupId, revision, eventId, offset)
-  const cached = touchLru(rationaleCache, key)
-  if (cached) return Promise.resolve(cached)
-  let pending = rationaleInflight.get(key)
+  if (!bypassCache) {
+    const cached = touchLru(rationaleCache, key)
+    if (cached) return Promise.resolve(cached)
+  }
+  let pending = !bypassCache ? rationaleInflight.get(key) : undefined
   if (!pending) {
     const params = new URLSearchParams({ expected_revision: String(revision), offset: String(offset), limit: '5' })
     if (eventId) params.set('event_id', eventId)
@@ -205,8 +209,10 @@ export function loadGroupRationale(
         setLru(rationaleCache, key, value)
         return value
       })
-      .finally(() => { rationaleInflight.delete(key) })
-    rationaleInflight.set(key, pending)
+      .finally(() => {
+        if (rationaleInflight.get(key) === pending) rationaleInflight.delete(key)
+      })
+    if (!bypassCache) rationaleInflight.set(key, pending)
   }
   return withSignal(pending, signal)
 }
@@ -416,17 +422,32 @@ export function prefetchGroupDetail(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Local-First Report Pack Store (<= 10,000 records => 0 DB hits for records/filter/paginate)
+// 6. Local-First Report Pack & All-Groups Snapshot Store (0 DB hits on click/filter/paginate)
 // ---------------------------------------------------------------------------
 export type IndexedLocalPack = LocalReportPackReady & {
   byId: Map<string, LocalPackRecord>
 }
 
-const localPackCache = new Map<string, IndexedLocalPack>()
-const localPackInflight = new Map<string, Promise<IndexedLocalPack | null>>()
+export type LocalPackLoadResult = {
+  pack: IndexedLocalPack | null
+  diff?: ReportDiff | null
+  groupsBundled: boolean
+}
+
+const localPackCache = new Map<string, LocalPackLoadResult>()
+const localPackInflight = new Map<string, Promise<LocalPackLoadResult>>()
 
 export function localPackCacheKey(base: string, revision: number, eventId?: string | null, baselineReportId?: string | null) {
   return `${base}|${revision}|${eventId || ''}|${baselineReportId || ''}`
+}
+
+export function getCachedLocalPackResult(
+  base: string,
+  revision: number,
+  eventId?: string | null,
+  baselineReportId?: string | null,
+): LocalPackLoadResult | null {
+  return touchLru(localPackCache, localPackCacheKey(base, revision, eventId, baselineReportId))
 }
 
 export function getCachedLocalPack(
@@ -435,14 +456,59 @@ export function getCachedLocalPack(
   eventId?: string | null,
   baselineReportId?: string | null,
 ): IndexedLocalPack | null {
-  return touchLru(localPackCache, localPackCacheKey(base, revision, eventId, baselineReportId))
+  return getCachedLocalPackResult(base, revision, eventId, baselineReportId)?.pack ?? null
+}
+
+export function invalidateLocalPackCache(basePrefix?: string) {
+  if (!basePrefix) {
+    localPackCache.clear()
+    localPackInflight.clear()
+    return
+  }
+  for (const key of [...localPackCache.keys()]) {
+    if (key.startsWith(basePrefix)) localPackCache.delete(key)
+  }
+  for (const key of [...localPackInflight.keys()]) {
+    if (key.startsWith(basePrefix)) localPackInflight.delete(key)
+  }
+}
+
+export function seedLocalPackGroups(
+  base: string,
+  revision: number,
+  pack: LocalReportPack,
+  eventId?: string | null,
+) {
+  const rev = pack.cluster_revision ?? revision
+  if (rev < 1) return
+  if (pack.anatomies) {
+    for (const [gid, anatomy] of Object.entries(pack.anatomies)) {
+      setCachedGroupAnatomy(base, gid, rev, anatomy, eventId, false)
+    }
+  }
+  if (pack.rationales) {
+    for (const [gid, rationale] of Object.entries(pack.rationales)) {
+      setCachedGroupRationale(base, gid, rev, rationale, eventId, 0)
+    }
+  }
+  if (pack.reviews && !eventId) {
+    for (const [gid, review] of Object.entries(pack.reviews)) {
+      setCachedGroupReview(`${base}/groups/${gid}`, rev, true, review)
+    }
+  }
 }
 
 export function loadLocalPack(
   base: string,
   revision: number,
-  opts: { eventId?: string | null; baselineReportId?: string | null; includeDiff?: boolean; signal?: AbortSignal } = {},
-): Promise<IndexedLocalPack | null> {
+  opts: {
+    eventId?: string | null
+    baselineReportId?: string | null
+    includeDiff?: boolean
+    includeGroups?: boolean
+    signal?: AbortSignal
+  } = {},
+): Promise<LocalPackLoadResult> {
   const key = localPackCacheKey(base, revision, opts.eventId, opts.baselineReportId)
   const hit = touchLru(localPackCache, key)
   if (hit) return Promise.resolve(hit)
@@ -452,14 +518,25 @@ export function loadLocalPack(
     if (opts.eventId) params.set('event_id', opts.eventId)
     if (opts.baselineReportId) params.set('baseline_report_id', opts.baselineReportId)
     if (opts.includeDiff) params.set('include_diff', 'true')
+    if (opts.includeGroups) params.set('include_groups', 'true')
     pending = request<LocalReportPack>(`${base}/clustering/local-pack?${params}`)
       .then(value => {
-        if (!value.eligible) return null
-        const byId = new Map<string, LocalPackRecord>()
-        for (const rec of value.records) byId.set(rec.id, rec)
-        const indexed: IndexedLocalPack = { ...value, byId }
-        setLru(localPackCache, key, indexed, LOCAL_PACK_MAX)
-        return indexed
+        if (value.groups_bundled) {
+          seedLocalPackGroups(base, revision, value, opts.eventId)
+        }
+        let indexed: IndexedLocalPack | null = null
+        if (value.eligible) {
+          const byId = new Map<string, LocalPackRecord>()
+          for (const rec of value.records) byId.set(rec.id, rec)
+          indexed = { ...value, byId }
+        }
+        const result: LocalPackLoadResult = {
+          pack: indexed,
+          diff: value.diff,
+          groupsBundled: Boolean(value.groups_bundled),
+        }
+        setLru(localPackCache, key, result, LOCAL_PACK_MAX)
+        return result
       })
       .finally(() => {
         if (localPackInflight.get(key) === pending) localPackInflight.delete(key)

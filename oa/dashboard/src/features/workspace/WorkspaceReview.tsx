@@ -188,8 +188,11 @@ export default function WorkspaceReview({ report, session, onSaved, onExpired, g
         ...(group ? { expected_cluster_revision: group.cluster_revision, register_evidence: production && conclusion !== 'DEFER' && registerEvidence } : {}),
       } })
       if (group) invalidateGroupReviewCache(base)
-      onSaved(result.event)
-      await reload(true)
+      try {
+        await reload(true)
+      } finally {
+        onSaved(result.event)
+      }
       if (alive.current) setNotice(production ? (registerEvidence && conclusion !== 'DEFER' ? '사용자 판정·근거를 저장하고 AI 참고 근거로 함께 등록했습니다.' : '사용자 판정과 근거를 저장했습니다. AI 참고에 사용하려면 판정 근거 AI 등록을 켜 주세요.') : '사용자 판정과 근거를 저장했습니다. 원본 규칙 판정은 보존됩니다.')
       return true
     } catch (error) {

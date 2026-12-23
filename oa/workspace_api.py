@@ -288,6 +288,7 @@ def create_app(*, origins, static_dir=None, codex_service=None, mock_report_ids=
         event_id: UUID | None = None,
         baseline_report_id: ID | None = None,
         include_diff: bool = False,
+        include_groups: bool = False,
         actor=Depends(authenticated),
     ):
         with workspace_transaction(readonly=True) as db:
@@ -300,6 +301,7 @@ def create_app(*, origins, static_dir=None, codex_service=None, mock_report_ids=
                 event_id=str(event_id) if event_id else None,
                 baseline_report_id=baseline_report_id,
                 include_diff=include_diff,
+                include_groups=include_groups,
             )
 
     @app.get(API + "/blocks/{block_id}/versions/{version_id}/reports/{report_id}/clustering/ai")

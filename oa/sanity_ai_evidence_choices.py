@@ -93,6 +93,37 @@ class EvidenceChoices:
             }
         return result
 
+    def review_views_for_report(self, context, cluster, report_id, events_by_gid, *, is_stale=False):
+        """Batched REVIEW evidence choice view for multiple groups of one report in 1 SQL query."""
+        if not events_by_gid:
+            return {}
+        choices = {r['group_id']: r for r in self.rows('REVIEW', report_id)}
+        cluster_ok = bool(cluster['confirmed'] and rationale.complete(cluster) and not is_stale)
+        can_manage = context['can_review']
+        result = {}
+        for gid, event in events_by_gid.items():
+            if event is None:
+                continue
+            check(event['source_sha256'] == context['source_sha256'], 'STATE_CORRUPT')
+            eligible = bool(
+                context['ready']
+                and event['conclusion'] in ('PASS', 'FAIL')
+                and cluster_ok
+                and event['cluster_event_id'] == cluster['id']
+                and event['membership_sha256'] == cluster['membership_sha256']
+            )
+            can_enable = eligible
+            fingerprint = binding(event, 'REVIEW', gid)
+            choice = choices.get(gid)
+            enabled = bool(choice and choice['enabled'] and choice['binding_sha256'] == fingerprint)
+            result[gid] = {
+                'stage': 'REVIEW', 'group_id': gid,
+                'revision': choice['revision'] if choice else 0,
+                'binding_sha256': fingerprint, 'enabled': enabled, 'eligible': eligible,
+                'can_manage': can_manage, 'can_enable': can_enable, 'active': enabled and eligible,
+            }
+        return result
+
     def save(self, user_id, block_id, version_id, report_id, group_id, stage, *, enabled, expected_revision,
              binding_sha256, request_id):
         check(type(enabled) is bool and type(expected_revision) is int and 0 <= expected_revision < 9999999999,
