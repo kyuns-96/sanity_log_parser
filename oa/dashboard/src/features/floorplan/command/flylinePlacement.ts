@@ -34,7 +34,7 @@ const WALL_COST = 1.2
 const FORCED_WALL_COST = 3
 const MIN_GAIN = 0.005
 
-type Sides = [left: number, bottom: number, right: number, top: number]
+export type Sides = [left: number, bottom: number, right: number, top: number]
 
 interface Link {
   w: number
@@ -66,9 +66,9 @@ interface Node {
 
 interface Spot { x: number; y: number; o: Orient }
 
-interface Wall { edge: AutoPlaceEdge; at: number; lo: number; hi: number }
+export interface Wall { edge: AutoPlaceEdge; at: number; lo: number; hi: number }
 
-interface Obstacle {
+export interface Obstacle {
   box: Sides
   halo: Sides
   gap: Sides
@@ -102,7 +102,7 @@ export type FlylinePlacementResult =
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
-function mulberry32(seed: number): () => number {
+export function mulberry32(seed: number): () => number {
   let a = seed
   return () => {
     a = (a + 0x6d2b79f5) | 0
@@ -113,7 +113,7 @@ function mulberry32(seed: number): () => number {
 }
 
 /** Axis-aligned die walls labelled by the side of the core they bound (notch walls included). */
-function dieWalls(scene: FloorplanScene): Wall[] {
+export function dieWalls(scene: FloorplanScene): Wall[] {
   const [x0, y0, x1, y1] = scene.die_bbox
   const poly: [number, number][] = scene.die_polygon.length > 4
     ? scene.die_polygon
@@ -136,7 +136,7 @@ function dieWalls(scene: FloorplanScene): Wall[] {
   return walls
 }
 
-function wallDistance(walls: readonly Wall[], x: number, y: number, w: number, h: number): number {
+export function wallDistance(walls: readonly Wall[], x: number, y: number, w: number, h: number): number {
   let best = Infinity
   for (const wall of walls) {
     const vert = wall.edge === 'left' || wall.edge === 'right'

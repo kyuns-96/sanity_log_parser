@@ -37,6 +37,7 @@ from .service import (
     ConfluencePublishOptionsInput,
     QueryConnectivityConeInput,
     QueryConnectivityFlylinesInput,
+    QueryMacroDataflowInput,
     QueryPlacementAnchorsInput,
     QueryNetRouteInfoInput,
     QueryNetRoutesBinaryInput,
@@ -66,6 +67,7 @@ from .service import (
     preview_confluence_publish,
     query_version_connectivity_cone,
     query_version_connectivity_flylines,
+    query_version_macro_dataflow,
     query_version_placement_anchors,
     query_version_connectivity_inst_pins,
     query_version_connectivity_net_endpoints,
@@ -335,6 +337,15 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     ):
         svc, _ = ctx
         return json_resp(query_version_placement_anchors(svc, fp_version_id, body))
+
+    @router.post("/versions/{fp_version_id}/connectivity/macro-dataflow")
+    def query_macro_dataflow_route(
+        fp_version_id: UUID,
+        body: QueryMacroDataflowInput,
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(query_version_macro_dataflow(svc, fp_version_id, body))
 
     @router.post("/versions/{fp_version_id}/connectivity/cone")
     def query_connectivity_cone_route(

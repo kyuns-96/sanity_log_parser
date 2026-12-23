@@ -30,9 +30,15 @@ export type SandboxUnplaceSide = 'bottom' | 'right' | 'top' | 'left'
 export type SandboxAutoPlaceEdge = 'left' | 'right' | 'top' | 'bottom'
 export type SandboxAutoPlaceStrategy = 'perimeter' | 'affinity' | 'bist_grouped' | 'corners'
 export type SandboxAutoPlaceScope = 'auto' | 'unplaced' | 'all' | 'selected'
-/** Place by real netlist distance (`DAFPNETL`), looking through one flop stage that follows the macro. */
+/** Place by real netlist connectivity (`DAFPNETL`). */
 export interface SandboxAutoPlaceFlyline {
   direction: 'fanin' | 'fanout' | 'both'
+  /**
+   * `netlist` (default): group macros into grids and place them by macro/port dataflow, ignoring all cell locations.
+   * `diagram`: same, with the groups and links of the Mermaid Data-path on screen.
+   * `placed`: fine-tune single macros by distance to the flops where they are placed now.
+   */
+  basis?: 'netlist' | 'diagram' | 'placed'
   pins?: 'data' | 'all'
   dataPins?: string[]
 }
@@ -501,6 +507,8 @@ export type FloorplanAction =
       avoidCongestion?: boolean
       optimizeFor?: SandboxAutoPlaceOptimizeFor
       flyline?: SandboxAutoPlaceFlyline
+      /** Most macros between the die wall and the core (netlist/diagram basis). */
+      maxStack?: number
       candidates?: number
     }
   | { type: 'sandbox.orient'; op: 'flip_x' | 'flip_y' | 'rotate_90' | 'rotate_cw' | 'rotate_180' | 'set'; orient?: Orient; targets?: string[] }
@@ -609,11 +617,15 @@ export type FloorplanAction =
     }
   | {
       type: 'datapath.import_mermaid'
-      operation?: 'apply' | 'clear' | 'remap_node' | 'toggle_control'
+      operation?: 'apply' | 'clear' | 'remap_node' | 'toggle_control' | 'extract' | 'set_link'
       mermaid?: string
       clearPrevious?: boolean
       nodeId?: string
       pattern?: string
+      /** `set_link`: node id or label at each end, and the link strength in bits (0 removes the link). */
+      fromNode?: string
+      toNode?: string
+      bits?: number
       showControlEdges?: boolean
     }
   | { type: 'review.save' }

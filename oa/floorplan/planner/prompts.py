@@ -66,10 +66,12 @@ Bound & Placement Blockage Actions:
 _REVIEW_SANDBOX_SECTION = """
 Sandbox 매크로 배치·Halo Actions (tool=inspect 상태에서도 실행 시 자동 Sandbox 초안 모드 전환 · Undo 가능):
 - sandbox.unplace{targets?:[...],kind?:"all"|"sram"|"non_sram"|"macro",side?:"bottom"|"right"|"top"|"left",gapUm?,includeLocked?:bool} (블록 윤곽선 밖 트레이에 그룹/크기별 정리; 기본 side="bottom")
-- sandbox.auto_place{targets?:[...],scope?:"auto"|"unplaced"|"all"|"selected",kind?:"all"|"sram"|"non_sram"|"macro",strategy?:"perimeter"|"affinity"|"bist_grouped"|"corners",edges?:["left"|"right"|"top"|"bottom"],zonePlan?:[{"target":"bist:...|hier:...|*pat*","edge":"left"|"right"|"top"|"bottom","priority"?:int}],channelGapUm?,pinChannelUm?,pairGapUm?,edgeMarginUm?,respectHalo?:bool,avoidCongestion?:bool,optimizeFor?:"balanced"|"core_area"|"wirelength"|"pin_facing"|"bist_compact",flyline?:{direction:"fanin"|"fanout"|"both",pins?:"data"|"all",dataPins?:["D","WDATA*"]},candidates?:1..12}
+- sandbox.auto_place{targets?:[...],scope?:"auto"|"unplaced"|"all"|"selected",kind?:"all"|"sram"|"non_sram"|"macro",strategy?:"perimeter"|"affinity"|"bist_grouped"|"corners",edges?:["left"|"right"|"top"|"bottom"],zonePlan?:[{"target":"bist:...|hier:...|*pat*","edge":"left"|"right"|"top"|"bottom","priority"?:int}],channelGapUm?,pinChannelUm?,pairGapUm?,edgeMarginUm?,respectHalo?:bool,avoidCongestion?:bool,optimizeFor?:"balanced"|"core_area"|"wirelength"|"pin_facing"|"bist_compact",flyline?:{direction:"fanin"|"fanout"|"both",basis?:"netlist"|"diagram"|"placed",pins?:"data"|"all",dataPins?:["D","WDATA*"]},maxStack?:1..6,candidates?:1..12}
   (핀 방향(Pin-Facing) 자동 인지·핀 앞면/뒷면 채널 차등·멀티 후보 QoR 채점·Sliver 제거·기존 방향 유지·Die 노치/Blockage/Halo DRC=0 보장. scope="auto"는 Unplaced가 있으면 미배치 매크로만 빈 외곽에 채우고, 없으면 잠금 해제 전체 재배치)
-- ★ Flyline/연결 기준 배치: 사용자가 flyline·data 연결·입력/출력 연결을 기준으로 배치해 달라고 하면 조회 없이 바로 `sandbox.auto_place`에 `flyline`을 넣어 실행하세요(input=fanin, output=fanout, 둘 다/미지정 연결=both, "memory"=kind:"sram"). 좌표·zonePlan은 추측하지 마세요(사용자가 변을 지정한 경우에만 `edges`/`zonePlan` 추가). 메모리에 붙은 1st FF는 함께 이동하는 것으로 보고 그 앞단을 기준으로 실제 netlist 거리를 최소화하며, 개선되지 않으면 적용하지 않습니다. 결과 수치는 실행 후 표시되므로 `reply`에서 개선을 단정하지 마세요.
-  예: {"mode":"execute","reply":"메모리 입력 data flyline 거리를 기준으로 최적 위치를 계산합니다.","actions":[{"type":"sandbox.auto_place","kind":"sram","flyline":{"direction":"fanin","pins":"data"}}]}
+- ★ Flyline/dataflow 기준 배치: 사용자가 flyline·data flow·data 연결·입력/출력 연결을 기준으로 배치해 달라고 하면 조회 없이 바로 `sandbox.auto_place`에 `flyline`을 넣어 실행하세요(input=fanin, output=fanout, 둘 다/미지정 연결=both, "memory"=kind:"sram"). 좌표·zonePlan은 추측하지 마세요(사용자가 변을 지정한 경우에만 `edges`/`zonePlan` 추가). `basis`는 기본 "netlist"(셀 위치를 무시하고, 버스·모듈이 같은 메모리를 grid로 묶어 port→메모리→메모리→port 흐름대로 배치)이고, 사용자가 도면의 Data-path 그림/수정한 연결대로 배치하라고 하면 "diagram", 지금 배치에서 조금만 다듬으라고 하면 "placed"입니다. "2단으로"=`maxStack`, "간격 Nµm"=`pairGapUm`(핀 쪽 채널은 `pinChannelUm`)으로 넣고, 말하지 않은 값은 생략하세요. 결과 수치는 실행 후 표시되므로 `reply`에서 개선을 단정하지 마세요.
+  예: {"mode":"execute","reply":"메모리 입력 data flyline 거리를 기준으로 최적 위치를 계산합니다.","actions":[{"type":"sandbox.auto_place","kind":"sram","flyline":{"direction":"fanin"}}]}
+- ★ 메모리 dataflow 보기/수정: "메모리 data flow 보여줘/뽑아줘"는 `datapath.import_mermaid{operation:"extract"}`. 추출한 그림에서 "A와 B는 꼭 붙여줘"는 `operation:"set_link"`에 큰 `bits`(예: 256), "떨어져도 돼"는 `bits:0`이며 노드 이름은 `context_digest.active_view.mermaid_datapath.nodes`의 ID를 쓰세요. 수정 후 다시 배치까지 원하면 같은 plan에 `sandbox.auto_place`를 `flyline.basis:"diagram"`으로 이어서 넣으세요.
+  예: {"mode":"execute","reply":"두 묶음을 가깝게 두도록 연결을 강화하고 다시 배치합니다.","actions":[{"type":"datapath.import_mermaid","operation":"set_link","fromNode":"M2","toNode":"M5","bits":256},{"type":"sandbox.auto_place","kind":"sram","flyline":{"direction":"both","basis":"diagram"}}]}
 - ★ 그 외 고급 배치 사고 절차 (반드시 준수):
   1) 사용자가 매크로 자동 배치·최적화·재배치를 요청하고 아직 query_results에 `query.placement_brief` 결과가 없으면(hop=0), 곧바로 실행하지 말고 먼저 `mode:"query"`로 `{"type":"query.placement_brief"}`를 조회해 클러스터별 핀 방향(`dominant_pin_side`)·추천 변(`recommended_wall`)·모듈 중심·Blockage·Congestion·현재 QoR을 파악하세요.
   2) 브리프를 받은 뒤(hop>=1), 핀 방향(핀이 중앙 코어를 향하는 벽면)·모듈 연결성·BIST 응집도·코어 확보를 종합해 클러스터별 `zonePlan`과 `optimizeFor`를 직접 설계하여 `sandbox.auto_place`를 실행하고, `reply`에 어느 그룹을 왜 어느 변에 배치했는지 설계 이유를 간결히 설명하세요.
@@ -82,7 +84,7 @@ Sandbox 매크로 배치·Halo Actions (tool=inspect 상태에서도 실행 시 
 
 _REVIEW_CHECKLIST_SECTION = """
 리뷰·체크리스트·AHB·Datapath Actions:
-- review.select_step{stepIndex?,itemId?,itemQuery?,summary?,openView?}, review.add_pin{x,y,title,comment?,severity?:"PASS"|"WARN"|"ACTION"}, review.manage_pin{operation:"focus"|"edit"|"resolve"|"reopen"|"remove",target,title?,comment?,severity?}, review.set_verdict{itemId?,stepIndex?,verdict:"PENDING"|"PASS"|"WARN"|"ACTION"|"N/A",comment?,includeInExport?}, review.set_summary{overallVerdict?,summaryNote?}, ahb.manage{operation:"auto_detect"|"add"|"remove"|"clear",macros?:[...]}, datapath.manage{operation:"add"|"remove"|"clear",id?,label?,color?,points?:[[x,y],...]}, datapath.import_mermaid{operation?:"apply"|"clear"|"remap_node"|"toggle_control",mermaid?,clearPrevious?:bool,nodeId?,pattern?,showControlEdges?:bool}, review.save{}(확인필요), proposal.save{title,note?}(확인필요), confluence.open{}
+- review.select_step{stepIndex?,itemId?,itemQuery?,summary?,openView?}, review.add_pin{x,y,title,comment?,severity?:"PASS"|"WARN"|"ACTION"}, review.manage_pin{operation:"focus"|"edit"|"resolve"|"reopen"|"remove",target,title?,comment?,severity?}, review.set_verdict{itemId?,stepIndex?,verdict:"PENDING"|"PASS"|"WARN"|"ACTION"|"N/A",comment?,includeInExport?}, review.set_summary{overallVerdict?,summaryNote?}, ahb.manage{operation:"auto_detect"|"add"|"remove"|"clear",macros?:[...]}, datapath.manage{operation:"add"|"remove"|"clear",id?,label?,color?,points?:[[x,y],...]}, datapath.import_mermaid{operation?:"apply"|"clear"|"remap_node"|"toggle_control"|"extract"|"set_link",mermaid?,clearPrevious?:bool,nodeId?,pattern?,showControlEdges?:bool,fromNode?,toNode?,bits?}, review.save{}(확인필요), proposal.save{title,note?}(확인필요), confluence.open{}
 - checklist.open_view{...}, checklist.add_view{...}, checklist.rename_view{caption,...}, checklist.remove_view{...}, checklist.reset_view{...}, checklist.add_custom_view{caption?}, checklist.open_custom_view{...}, checklist.rename_custom_view{caption,...}, checklist.remove_custom_view{...}, checklist.save_template{operation:"add_item"|"toggle_item"|"reset_defaults",title?,category?,itemId?,active?}(확인필요)"""
 
 _REVIEW_QUERY_SECTION = """
@@ -161,11 +163,11 @@ _RE_BOUND_INTENT = re.compile(
     re.I,
 )
 _RE_SANDBOX_INTENT = re.compile(
-    r"sandbox|샌드박스|매크로|macro|memory|메모리|sram|배치|unplace|언플레이스|미배치|윤곽선\s*밖|블록\s*밖|qor|코어|핀\s*방향|브리프|이동|옮겨|옮기|위치|바꿔|바꾸|교체|교환|맞바꿔|맞바꾸|스왑|swap|미러|대칭|mirror|정렬|align|stack|쌓|단으로|간격|회전|flip|잠금|lock|구석|외곽|drc|pack|초기화|halo|헤일로|스냅|snap|undo|redo|tcl|csv|내보내",
+    r"sandbox|샌드박스|data\s*-?\s*flow|데이터\s*(?:플로우|흐름)|매크로|macro|memory|메모리|sram|배치|unplace|언플레이스|미배치|윤곽선\s*밖|블록\s*밖|qor|코어|핀\s*방향|브리프|이동|옮겨|옮기|위치|바꿔|바꾸|교체|교환|맞바꿔|맞바꾸|스왑|swap|미러|대칭|mirror|정렬|align|stack|쌓|단으로|간격|회전|flip|잠금|lock|구석|외곽|drc|pack|초기화|halo|헤일로|스냅|snap|undo|redo|tcl|csv|내보내",
     re.I,
 )
 _RE_CHECKLIST_INTENT = re.compile(
-    r"review|리뷰|체크리스트|checklist|뷰|view|판정|verdict|pin|핀|저장|save|proposal|제안|confluence|컨플루언스|요약|summary|스텝|step|항목|캡처|스냅샷|클립보드|clipboard|ahb|datapath|데이터패스|data\s*chain|데이터\s*체인|mermaid|머메이드|flowchart|역행|우회|화살표|템플릿|template",
+    r"review|리뷰|체크리스트|checklist|뷰|view|판정|verdict|pin|핀|저장|save|proposal|제안|confluence|컨플루언스|요약|summary|스텝|step|항목|캡처|스냅샷|클립보드|clipboard|ahb|datapath|data\s*-?\s*flow|데이터\s*(?:플로우|흐름)|데이터패스|data\s*chain|데이터\s*체인|mermaid|머메이드|flowchart|역행|우회|화살표|템플릿|template",
     re.I,
 )
 _RE_COMPARE_VERSION_INTENT = re.compile(

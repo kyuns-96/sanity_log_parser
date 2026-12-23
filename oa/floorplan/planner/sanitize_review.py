@@ -7,6 +7,7 @@ from .catalog import (
     ALLOWED_ACTION_TYPES,
     ALLOWED_ALIGN_EDGES,
     ALLOWED_AUTO_PLACE_EDGES,
+    ALLOWED_AUTO_PLACE_FLYLINE_BASES,
     ALLOWED_AUTO_PLACE_FLYLINE_DIRECTIONS,
     ALLOWED_AUTO_PLACE_OPTIMIZE_FOR,
     ALLOWED_AUTO_PLACE_SCOPES,
@@ -27,6 +28,7 @@ from .catalog import (
     ALLOWED_LAYERS,
     ALLOWED_MACRO_HIGHLIGHT_KINDS,
     ALLOWED_ORIENTS,
+    ALLOWED_MERMAID_OPERATIONS,
     ALLOWED_OVERALL_VERDICTS,
     ALLOWED_PACK_CORNERS,
     ALLOWED_PACK_FLOWS,
@@ -1455,15 +1457,20 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         fly_raw = raw.get("flyline")
         if isinstance(fly_raw, dict):
             fly_dir = str(fly_raw.get("direction") or "").strip().lower()
+            fly_basis = str(fly_raw.get("basis") or "").strip().lower()
             fly: dict[str, Any] = {
                 "direction": fly_dir if fly_dir in ALLOWED_AUTO_PLACE_FLYLINE_DIRECTIONS else "fanin",
                 "pins": "all" if fly_raw.get("pins") == "all" else "data",
+                "basis": fly_basis if fly_basis in ALLOWED_AUTO_PLACE_FLYLINE_BASES else "netlist",
             }
             if isinstance(fly_raw.get("dataPins"), list):
                 dps = [s for s in (_clean_str(t, 64) for t in fly_raw["dataPins"][:24]) if s]
                 if dps:
                     fly["dataPins"] = dps
             out["flyline"] = fly
+        stack_v = _coerce_num(raw.get("maxStack"))
+        if stack_v is not None:
+            out["maxStack"] = max(1, min(6, int(stack_v)))
         cand_v = _coerce_num(raw.get("candidates"))
         if cand_v is not None:
             out["candidates"] = max(1, min(12, int(cand_v)))
@@ -1714,7 +1721,7 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
 
     if action_type == "datapath.import_mermaid":
         op = raw.get("operation") if isinstance(raw.get("operation"), str) else "apply"
-        if op not in ("apply", "clear", "remap_node", "toggle_control"):
+        if op not in ALLOWED_MERMAID_OPERATIONS:
             return None
         out["operation"] = op
         if op == "apply":
@@ -1739,6 +1746,12 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
                 return None
             out["nodeId"] = nid
             out["pattern"] = pat
+        elif op == "set_link":
+            src, dst = _clean_str(raw.get("fromNode"), 120), _clean_str(raw.get("toNode"), 120)
+            bits = _coerce_num(raw.get("bits"))
+            if not src or not dst or bits is None:
+                return None
+            out.update(fromNode=src, toNode=dst, bits=max(0, min(65536, round(bits))))
         elif op == "toggle_control":
             sc = _coerce_bool(raw.get("showControlEdges"))
             if sc is None:

@@ -841,6 +841,10 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "apply_mermaid": "datapath.import_mermaid",
             "mermaid_datapath": "datapath.import_mermaid",
             "remap_mermaid_node": "datapath.import_mermaid",
+            "extract_dataflow": "datapath.import_mermaid",
+            "extract_data_flow": "datapath.import_mermaid",
+            "show_dataflow": "datapath.import_mermaid",
+            "set_datapath_link": "datapath.import_mermaid",
         }
         orig_atype = atype
         atype = review_aliases.get(atype, atype)
@@ -854,11 +858,21 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             norm["operation"] = "add"
         elif orig_atype == "remap_mermaid_node" and "operation" not in norm:
             norm["operation"] = "remap_node"
+        elif orig_atype in ("extract_dataflow", "extract_data_flow", "show_dataflow") and "operation" not in norm:
+            norm["operation"] = "extract"
+        elif orig_atype == "set_datapath_link" and "operation" not in norm:
+            norm["operation"] = "set_link"
         elif orig_atype == "resolve_pin" and "operation" not in norm:
             norm["operation"] = "resolve"
         elif orig_atype == "clear_top_block" and "clear" not in norm:
             norm["clear"] = True
     norm["type"] = atype
+
+    if atype == "datapath.import_mermaid":
+        if norm.get("operation") == "set_link":
+            for alias, key in (("from", "fromNode"), ("to", "toNode"), ("bitWidth", "bits"), ("weight", "bits")):
+                if alias in norm and key not in norm:
+                    norm[key] = norm.pop(alias)
 
     # Normalize common weak-model string/enum variants
     if "targets" in norm and isinstance(norm["targets"], str) and norm["targets"].strip():
@@ -913,7 +927,16 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             _fly_dir_map = {"input": "fanin", "in": "fanin", "입력": "fanin", "output": "fanout", "out": "fanout", "출력": "fanout"}
             fd = str(fly.get("direction") or "").strip().lower()
             fly["direction"] = _fly_dir_map.get(fd, fd)
+            _fly_basis_map = {"dataflow": "netlist", "flow": "netlist", "mermaid": "diagram", "datapath": "diagram", "cells": "placed", "def": "placed"}
+            fb = str(fly.get("basis") or "").strip().lower()
+            fly["basis"] = _fly_basis_map.get(fb, fb)
             norm["flyline"] = fly
+        for alias in ("max_stack", "tiers", "maxTiers", "stack"):
+            if alias in norm and "maxStack" not in norm:
+                norm["maxStack"] = norm.pop(alias)
+        if str(norm.get("optimizeFor") or "").strip().lower() in ("dataflow", "data_flow"):
+            norm.pop("optimizeFor")
+            norm.setdefault("flyline", {"direction": "both", "basis": "netlist"})
         if "pin_channel_um" in norm and "pinChannelUm" not in norm:
             norm["pinChannelUm"] = norm.pop("pin_channel_um")
         if isinstance(norm.get("zonePlan"), list):

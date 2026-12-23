@@ -488,7 +488,14 @@ function parseClauseToPlan(
     return true
   }
   if (
-    /((?:flyline|플라이라인).*배치|자동\s*배치|auto[\s_-]*place|알아서\s*배치|깔끔하게\s*배치|센스있게\s*배치|외곽\s*배치|매크로\s*(?:재)?배치|sram\s*(?:재)?배치)/i.test(t)
+    /((?:data\s*-?\s*flow|데이터\s*(?:플로우|흐름)).*(?:추출|뽑|보여|표시|그려)|(?:추출|뽑|보여|표시).*(?:data\s*-?\s*flow|데이터\s*(?:플로우|흐름)))/i.test(t)
+    && !/배치/.test(t)
+  ) {
+    actions.push({ type: 'datapath.import_mermaid', operation: 'extract' })
+    return true
+  }
+  if (
+    /((?:flyline|플라이라인|data\s*-?\s*flow|데이터\s*(?:플로우|흐름)).*배치|자동\s*배치|auto[\s_-]*place|알아서\s*배치|깔끔하게\s*배치|센스있게\s*배치|외곽\s*배치|매크로\s*(?:재)?배치|sram\s*(?:재)?배치)/i.test(t)
     && !/(제안|proposal|저장|save|초기화|리셋|reset)/i.test(t)
   ) {
     const kind = /비\s*sram|non[_-]?sram/i.test(t)
@@ -532,7 +539,17 @@ function parseClauseToPlan(
       scope,
       strategy,
       optimizeFor,
-      ...(/(flyline|플라이라인)/i.test(t) ? { flyline: { direction: flylineDirection, pins: 'data' } } : {}),
+      ...(/(flyline|플라이라인|data\s*-?\s*flow|데이터\s*(?:플로우|흐름))/i.test(t)
+        ? {
+            flyline: {
+              direction: flylineDirection,
+              pins: 'data' as const,
+              basis: /(그린|그림|도면의|diagram|mermaid)/i.test(t) ? 'diagram' as const
+                : /(미세|조금만|살짝)/i.test(t) ? 'placed' as const : 'netlist' as const,
+            },
+          }
+        : {}),
+      ...(/(\d)\s*단/.test(t) ? { maxStack: Math.max(1, Math.min(6, Number(/(\d)\s*단/.exec(t)![1]))) } : {}),
       ...(kind ? { kind } : {}),
       ...(edges.length ? { edges } : {}),
     })
@@ -1247,6 +1264,8 @@ function detectLocalPackGrid(text: string, host: FloorplanCommandHost): Floorpla
   const t = text.trim()
   const hasPackVerb = /(쌓아|쌓기|쌓고|배치|정렬|몰아|모아|pack|grid|배열|줄세워)/i.test(t)
   if (!hasPackVerb) return null
+  // Dataflow placement picks the walls itself; the tier count is only its upper bound.
+  if (/(flyline|플라이라인|data\s*-?\s*flow|데이터\s*(?:플로우|흐름))/i.test(t)) return null
 
   const hasTierSpec = /(\d+)\s*(?:단|열|행|줄|층|tiers?|cols?|rows?)/i.test(t)
   const hasCornerSpec = /(구석|코너|모서리|좌하단?|좌상단?|우하단?|우상단?|corner|(?:왼쪽|왼쪾|오른쪽|오른쪾)\s*(?:아래|위|끝|벽|가장자리|구석))/i.test(t)

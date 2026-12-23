@@ -68,6 +68,7 @@ def _build_scene_coord_fallback(
 # Memory data pin names (bus index and port digits removed); a trailing `*` matches by prefix.
 DEFAULT_DATA_IN_PINS = ("D", "DI", "DIN", "DA", "DB", "DINA", "DINB", "DIA", "DIB", "DATA", "DATAIN", "DATA_IN", "WD", "WDATA")
 DEFAULT_DATA_OUT_PINS = ("Q", "QA", "QB", "DO", "DOUT", "DOUTA", "DOUTB", "DOA", "DOB", "DATAOUT", "DATA_OUT", "RD", "RDATA")
+DEFAULT_ADDR_PINS = ("A", "AA", "AB", "RA", "WA", "AR", "AW", "ADR", "ADDR", "ADDRA", "ADDRB", "ADRA", "ADRB", "RADDR", "WADDR", "RADR", "WADR", "ADDRESS")
 
 
 def query_macro_placement_anchors(
@@ -98,6 +99,39 @@ def query_macro_placement_anchors(
         rs_graph, list(targets), fanin, patterns, float(near_um), int(max_fanout), inst_xy, port_xy
     )
     return {"direction": direction, "data_pin_patterns": patterns, **out}
+
+
+def query_macro_dataflow(
+    graph: NetlistGraph,
+    *,
+    targets: Sequence[str],
+    data_in_pins: Sequence[str] | None = None,
+    data_out_pins: Sequence[str] | None = None,
+    addr_pins: Sequence[str] | None = None,
+    max_hops: int = 4,
+    max_fanout: int = 512,
+    scene: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Macro/port dataflow links and address-bus groups; never reads a std-cell location.
+
+    Rust-only kernel: returns `None` when the native extension is unavailable.
+    """
+    rs_mod = get_rust_accel()
+    rs_graph = getattr(graph, "_rs", None)
+    if rs_graph is None or not hasattr(rs_mod, "macro_dataflow_rs"):
+        return None
+    inst_xy, port_xy = _build_scene_coord_fallback(scene)
+    return rs_mod.macro_dataflow_rs(
+        rs_graph,
+        list(targets),
+        list(data_in_pins or DEFAULT_DATA_IN_PINS),
+        list(data_out_pins or DEFAULT_DATA_OUT_PINS),
+        list(addr_pins or DEFAULT_ADDR_PINS),
+        int(max_hops),
+        int(max_fanout),
+        list(inst_xy),
+        port_xy,
+    )
 
 
 def query_netlist_flylines(

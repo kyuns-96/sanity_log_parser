@@ -45,7 +45,7 @@ from common.design_steps import (
     scoped_view_name,
     strip_step_view_prefix,
 )
-from common.circuit import extract_cone, list_instance_pins, list_net_endpoints, query_macro_placement_anchors, query_netlist_flylines
+from common.circuit import extract_cone, list_instance_pins, list_net_endpoints, query_macro_dataflow, query_macro_placement_anchors, query_netlist_flylines
 from common.circuit.storage_keys import NETLIST_INDEX_VIEW
 from oa.circuit.service import load_circuit_bundle, search_circuit
 from common.floorplan import (
@@ -2540,6 +2540,17 @@ class QueryPlacementAnchorsInput(BaseModel):
     max_fanout: int = Field(default=512, ge=1, le=8192)
 
 
+class QueryMacroDataflowInput(BaseModel):
+    """Position-free macro/port dataflow links used by the flow diagram and grouped macro placement."""
+
+    model_config = ConfigDict(extra="forbid")
+    targets: list[str] = Field(min_length=1, max_length=4000)
+    data_in_pins: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(default=None, max_length=24)
+    data_out_pins: list[Annotated[str, Field(min_length=1, max_length=64)]] | None = Field(default=None, max_length=24)
+    max_hops: int = Field(default=4, ge=0, le=6)
+    max_fanout: int = Field(default=512, ge=1, le=8192)
+
+
 class QueryConnectivityConeInput(BaseModel):
     """On-demand structural schematic cone & Verdi-style step expansion query over unified `DAFPNETL`."""
 
@@ -3277,6 +3288,31 @@ def query_version_placement_anchors(
     if result is None:
         raise DomainError(
             "The native netlist kernel required for flyline placement is not available on this server.",
+            code="native_kernel_unavailable",
+            status_code=503,
+        )
+    return result
+
+
+def query_version_macro_dataflow(
+    service: Any,
+    fp_version_id: UUID,
+    body: QueryMacroDataflowInput,
+) -> dict[str, Any]:
+    """Macro/port dataflow links over the shared unified `DAFPNETL` NetlistGraph."""
+    bundle, scene_fallback = _load_floorplan_circuit_bundle(service, fp_version_id, need_scene_fallback=True)
+    result = query_macro_dataflow(
+        bundle.netlist_graph,
+        targets=body.targets,
+        data_in_pins=body.data_in_pins,
+        data_out_pins=body.data_out_pins,
+        max_hops=body.max_hops,
+        max_fanout=body.max_fanout,
+        scene=scene_fallback,
+    )
+    if result is None:
+        raise DomainError(
+            "The native netlist kernel required for macro dataflow is not available on this server.",
             code="native_kernel_unavailable",
             status_code=503,
         )

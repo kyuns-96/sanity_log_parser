@@ -109,7 +109,8 @@ export function guardPlanCapabilities(
     if (
       !paneHasConnectivity &&
       ((act.type === 'flyline.set_state' && act.enabled !== false && !act.clear) ||
-        (act.type === 'sandbox.auto_place' && Boolean(act.flyline)) ||
+        (act.type === 'sandbox.auto_place' && Boolean(act.flyline) && act.flyline?.basis !== 'diagram') ||
+        (act.type === 'datapath.import_mermaid' && act.operation === 'extract') ||
         act.type === 'schematic.open_split' ||
         (act.type === 'schematic.trace' && !act.clear) ||
         (act.type === 'split.set_pane_view' && act.viewMode === 'schematic'))
