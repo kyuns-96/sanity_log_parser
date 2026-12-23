@@ -997,7 +997,10 @@ export function describeActionShort(action: FloorplanAction): string {
       const edgeNote = action.edges?.length ? ` · ${action.edges.join('/')}` : ''
       if (action.flyline) {
         const dirLabel = action.flyline.direction === 'fanin' ? '입력' : action.flyline.direction === 'fanout' ? '출력' : '입출력'
-        return `매크로 자동 배치 (${dirLabel} flyline 기준${zpLabel}${edgeNote})`
+        const basis = action.flyline.basis === 'placed' ? `${dirLabel} flyline 미세 조정`
+          : action.flyline.basis === 'diagram' ? '도면의 Data-path 기준' : `${dirLabel} dataflow 기준`
+        const stackNote = action.maxStack ? ` · 최대 ${action.maxStack}단` : ''
+        return `매크로 자동 배치 (${basis}${zpLabel}${edgeNote}${stackNote})`
       }
       return `매크로 자동 배치 (${action.strategy || 'perimeter'}${optLabel}${zpLabel}${edgeNote})`
     }
@@ -1029,6 +1032,8 @@ export function describeActionShort(action: FloorplanAction): string {
       const op = action.operation || 'apply'
       if (op === 'clear') return 'Mermaid Data-path 해제'
       if (op === 'remap_node') return `Mermaid 노드 '${action.nodeId}' 재매핑`
+      if (op === 'extract') return 'Netlist에서 메모리 dataflow 추출'
+      if (op === 'set_link') return `Data-path 연결 ${action.fromNode} ↔ ${action.toNode} ${action.bits ? `${action.bits}b` : '제거'}`
       if (op === 'toggle_control') return `제어 경로(-.->) ${action.showControlEdges ? '표시' : '숨김'}`
       return 'Mermaid Data-path 도면 적용'
     }

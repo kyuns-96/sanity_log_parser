@@ -10,12 +10,12 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-const PORT_TAG: u32 = 0x8000_0000;
-const ID_MASK: u32 = 0x7FFF_FFFF;
-const DIR_INPUT: u8 = 1;
-const DIR_OUTPUT: u8 = 2;
-const DIR_INOUT: u8 = 3;
-const ROLE_CLOCK: u8 = 3;
+pub(crate) const PORT_TAG: u32 = 0x8000_0000;
+pub(crate) const ID_MASK: u32 = 0x7FFF_FFFF;
+pub(crate) const DIR_INPUT: u8 = 1;
+pub(crate) const DIR_OUTPUT: u8 = 2;
+pub(crate) const DIR_INOUT: u8 = 3;
+pub(crate) const ROLE_CLOCK: u8 = 3;
 const LK_FF: u8 = 1;
 const LK_LATCH: u8 = 2;
 const LK_ICG: u8 = 3;
@@ -34,32 +34,32 @@ const FAR_FLOP_WEIGHT: f64 = 0.25;
 const SPATIAL_BINS: f64 = 16.0;
 
 /// Upper-cased pin name without its bus index: `d[3]`, `D<3>`, `D_3` and `D3` all give `D`.
-fn pin_base(name: &str) -> String {
+pub(crate) fn pin_base(name: &str) -> String {
     let cut = name.find(['[', '<']).unwrap_or(name.len());
     let up = name[..cut].to_ascii_uppercase();
     let base = up.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
     if base.is_empty() { up } else { base.to_string() }
 }
 
-fn is_scan_in(name: &str) -> bool {
+pub(crate) fn is_scan_in(name: &str) -> bool {
     matches!(pin_base(name).as_str(), "SI" | "SIN" | "TI" | "SCAN_IN" | "SCANIN")
 }
 
-fn matches_pattern(name: &str, base: &str, pat: &str) -> bool {
+pub(crate) fn matches_pattern(name: &str, base: &str, pat: &str) -> bool {
     match pat.strip_suffix('*') {
         Some(prefix) => name.to_ascii_uppercase().starts_with(prefix),
         None => base == pat || name.eq_ignore_ascii_case(pat),
     }
 }
 
-struct Ctx<'a> {
-    g: &'a RsNetlistGraph,
-    scan_in_pin: Vec<bool>,
-    targets: FxHashSet<u32>,
-    max_fanout: usize,
-    inst_xy: FxHashMap<u32, (f64, f64)>,
-    port_xy: FxHashMap<u32, (f64, f64)>,
-    bin_um: (f64, f64),
+pub(crate) struct Ctx<'a> {
+    pub(crate) g: &'a RsNetlistGraph,
+    pub(crate) scan_in_pin: Vec<bool>,
+    pub(crate) targets: FxHashSet<u32>,
+    pub(crate) max_fanout: usize,
+    pub(crate) inst_xy: FxHashMap<u32, (f64, f64)>,
+    pub(crate) port_xy: FxHashMap<u32, (f64, f64)>,
+    pub(crate) bin_um: (f64, f64),
 }
 
 impl Ctx<'_> {
@@ -83,12 +83,12 @@ impl Ctx<'_> {
         self.g.pin_offsets_um.get(&(inst, pin)).map_or((0.0, 0.0), |&(x, y)| (x as f64, y as f64))
     }
 
-    fn is_macro(&self, tag: u32) -> bool {
+    pub(crate) fn is_macro(&self, tag: u32) -> bool {
         tag & PORT_TAG == 0
             && (self.targets.contains(&tag) || self.g.inst_logic_kinds()[tag as usize] == LK_MACRO)
     }
 
-    fn is_flop(&self, tag: u32) -> bool {
+    pub(crate) fn is_flop(&self, tag: u32) -> bool {
         tag & PORT_TAG == 0
             && !self.is_macro(tag)
             && matches!(self.g.inst_logic_kinds()[tag as usize], LK_FF | LK_LATCH)
@@ -107,7 +107,7 @@ impl Ctx<'_> {
     }
 
     /// Data nets entering (`rev`) or leaving a cell; clock, scan, select, enable and reset pins are not data.
-    fn cell_nets(&self, inst: u32, rev: bool, out: &mut Vec<u32>) {
+    pub(crate) fn cell_nets(&self, inst: u32, rev: bool, out: &mut Vec<u32>) {
         out.clear();
         let offs = self.g.inst_pin_offsets();
         let (s, e) = (offs[inst as usize] as usize, offs[inst as usize + 1] as usize);
@@ -128,7 +128,7 @@ impl Ctx<'_> {
     }
 
     /// First sequential/macro/port nodes reached from `starts` through combinational logic.
-    fn endpoints(&self, starts: &[u32], rev: bool, origin: u32) -> Vec<u32> {
+    pub(crate) fn endpoints(&self, starts: &[u32], rev: bool, origin: u32) -> Vec<u32> {
         let (offs, nodes) = if rev {
             (self.g.net_drv_offsets(), self.g.net_drv_node())
         } else {
@@ -168,7 +168,7 @@ impl Ctx<'_> {
         found
     }
 
-    fn group_of(&self, tag: u32) -> (&'static str, String) {
+    pub(crate) fn group_of(&self, tag: u32) -> (&'static str, String) {
         let id = (tag & ID_MASK) as usize;
         if tag & PORT_TAG != 0 {
             return ("port", pin_base(&self.g.port_names[id]));

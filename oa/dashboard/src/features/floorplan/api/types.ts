@@ -831,6 +831,35 @@ export interface PlacementAnchorResponse {
   missing_targets: string[]
 }
 
+/** Effective bits flowing from one macro or port bus to another through `ff_stages` flop stages. */
+export interface MacroDataflowEdge {
+  src: string
+  dst: string
+  src_port: boolean
+  dst_port: boolean
+  bits: number
+  ff_stages: number
+  /** `bits` halved per flop stage: how strongly the two ends want to be close. */
+  weight: number
+}
+
+export interface MacroDataflowResponse {
+  macros: {
+    name: string
+    data_in_pins: number
+    data_out_pins: number
+    /** True when no pin matched the known data pin names and every signal pin was used instead. */
+    pattern_missed: boolean
+    /** Macros with the same id read the same address sources. */
+    bus_group: number
+    modules_in: [module: string, bits: number][]
+    modules_out: [module: string, bits: number][]
+  }[]
+  edges: MacroDataflowEdge[]
+  ports: { name: string; pins: number; sample: string; x_um: number | null; y_um: number | null }[]
+  missing_targets: string[]
+}
+
 export type { CellNamePackSummary, PmkPackSummary, ScanPackSummary }
 
 export interface FloorplanVersionDetail {

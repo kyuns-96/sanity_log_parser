@@ -296,6 +296,7 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
           node_count: parsed ? parsed.nodes.length : placedGids.size,
           mapped_count: parsed ? parsed.nodes.length - unmappedIds.length : placedGids.size,
           unmapped_nodes: unmappedIds.slice(0, 12),
+          nodes: parsed ? parsed.nodes.slice(0, 48).map(n => `${n.id}=${n.label}`) : [],
           edge_count: edges.length,
           show_control_edges: host.showControlFlowEdges !== false,
         }

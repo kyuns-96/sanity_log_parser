@@ -15,7 +15,9 @@ import { boundBbox, formatBoundCommand, parseBoundCommands, pickUserBoundColor, 
 import { classifyActionRisk, describeActionShort, type FloorplanAction, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
 import { type ActionExecutionReport, type ActionTraceItem, type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatcher, filterMacrosByCriteria, findMatchingMacros, getEffectiveMacrosForPane, macroBoundsOf } from './engineTypesAndMatchers'
 import { computeMultiTierPacking } from './packingAndHotspots'
-import { fetchPlacementAnchors } from '../flylinePack'
+import { fetchMacroDataflow, fetchPlacementAnchors } from '../flylinePack'
+import { computeDataflowMacroPlacement } from './dataflowPlacement'
+import { dataflowToMermaid, flowFromDiagram, flowFromNetlist } from './macroDataflow'
 import { computeFlylineMacroPlacement } from './flylinePlacement'
 import { computeSmartMacroAutoPlacement, computeUnplaceStaging } from './macroPlacementSolver'
 import {
@@ -49,6 +51,7 @@ export async function executeFloorplanActions(
   let workingUserBlockages = [...(host.userBlockages || [])]
   let workingAhbSramList = [...(host.ahbSramList || [])]
   let workingDatapaths = [...(host.datapaths || [])]
+  let workingMermaidSource = (host.mermaidSource || '').trim()
   let workingReviewPins = [...host.reviewPins]
   let workingChecklistVerdicts = [...host.checklistVerdicts]
 
@@ -1084,7 +1087,94 @@ export async function executeFloorplanActions(
           const movableNames = new Set(movable.map(m => m.inst_name))
           const fixedMacros = allEffective.filter(m => !movableNames.has(m.inst_name))
           if (action.flyline) {
-            const { direction, pins = 'data', dataPins } = action.flyline
+            const { direction, pins = 'data', dataPins, basis = 'netlist' } = action.flyline
+            const dirKo = direction === 'fanin' ? '입력' : direction === 'fanout' ? '출력' : '입출력'
+            const applyPlacements = (placements: { inst_name: string; llx: number; lly: number; orient: Orient }[]) => {
+              for (const p of placements) {
+                const prev = allEffective.find(m => m.inst_name === p.inst_name)
+                workingOverrides.set(p.inst_name, { ...p, halo_um: prev?.halo_um, locked: false, unplaced: false })
+              }
+              workingSelectedSet = new Set(placements.map(p => p.inst_name))
+              host.setSelectedSet(new Set(workingSelectedSet))
+              primary.setSelectedInst(placements[0].inst_name)
+              host.setTool('sandbox')
+              host.setOverrides(new Map(workingOverrides))
+              primary.canvasHandle?.fitToDie()
+            }
+
+            if (basis !== 'placed') {
+              const { scene } = primary
+              let flow
+              if (basis === 'diagram') {
+                const res = resolveMermaidToFloorplan(workingMermaidSource, {
+                  scene,
+                  cellPackStore: primary.cellPackStore,
+                  cellNamePackStore: primary.cellNamePackStore ?? null,
+                  macros: allEffective,
+                })
+                if (!res.flowEdges.length) {
+                  record(false, '도면에 적용된 Data-path 연결이 없습니다. 먼저 netlist에서 dataflow를 추출하거나 Mermaid를 적용해 주세요.')
+                  break
+                }
+                flow = flowFromDiagram(res, scene, allEffective, movable)
+              } else {
+                if (!primary.hasConnectivityPack || !primary.fpId || !host.authRequest) {
+                  record(false, 'Netlist 팩(DAFPNETL)이 없어 dataflow 기준 배치를 실행하지 않았습니다.')
+                  break
+                }
+                const names = pins === 'all' ? ['*'] : direction !== 'both' && dataPins?.length ? dataPins : undefined
+                try {
+                  const raw = await fetchMacroDataflow(host.authRequest, primary.fpId, {
+                    targets: allEffective.map(m => m.inst_name),
+                    ...(names && direction !== 'fanout' ? { data_in_pins: names } : {}),
+                    ...(names && direction !== 'fanin' ? { data_out_pins: names } : {}),
+                  })
+                  flow = flowFromNetlist(raw, movable, direction)
+                } catch (err) {
+                  record(false, `메모리 dataflow 조회 실패로 배치하지 않았습니다: ${err instanceof Error ? err.message : String(err)}`)
+                  break
+                }
+              }
+              const res = await computeDataflowMacroPlacement(movable, scene, allEffective, flow, {
+                channelGapUm: action.channelGapUm,
+                pinChannelUm: action.pinChannelUm,
+                pairGapUm: action.pairGapUm,
+                edgeMarginUm: action.edgeMarginUm,
+                maxStack: action.maxStack,
+                respectHalo: action.respectHalo !== false,
+                edges: action.edges,
+                zonePlan: action.zonePlan,
+                userBlockages: workingUserBlockages,
+                existingOverrides: workingOverrides,
+                pinPackStore: primary.pinPackStore,
+              })
+              if (!res.ok) {
+                record(false, res.reason === 'no_space'
+                  ? '겹침 없이 배치할 공간이 부족해 기존 배치를 유지했습니다.'
+                  : '메모리와 이어진 port·macro·모듈을 찾지 못해 배치하지 않았습니다. data 핀 이름을 지정하거나 Data-path를 직접 그려 주세요.')
+                break
+              }
+              const lengthNote = res.beforeUm === null
+                ? `연결 평균 ${res.afterUm.toFixed(0)}µm`
+                : `연결 평균 ${res.beforeUm.toFixed(0)} → ${res.afterUm.toFixed(0)}µm`
+              if (!res.improved) {
+                record(false, `더 나은 배치를 찾지 못해 기존 배치를 유지했습니다 (${lengthNote}). 새로 배치하려면 먼저 Unplace해 주세요.`)
+                break
+              }
+              applyPlacements(res.placements)
+              const wallKo = { left: '좌', right: '우', top: '상', bottom: '하' }
+              const shown = [...res.blocks].sort((a, b) => b.count - a.count).slice(0, 5)
+              const notes = [
+                `묶음 ${res.blocks.length}개: ${shown.map(b => `${b.label}×${b.count} ${wallKo[b.edge]}변 ${b.stack}단`).join(', ')}${res.blocks.length > shown.length ? ' 외' : ''}`,
+                ...(res.anchored ? [] : ['위치가 정해진 port·고정 매크로가 연결돼 있지 않아 메모리끼리의 상대 위치만 의미가 있습니다']),
+                ...(flow.unplacedPorts ? [`위치 없는 port 버스 ${flow.unplacedPorts}개 제외`] : []),
+                ...(res.unlinked ? [`연결 미확인 ${res.unlinked}개`] : []),
+                ...(matched.length > movable.length ? [`잠금 유지 ${matched.length - movable.length}개`] : []),
+              ]
+              record(true, `${res.placements.length}개를 ${basis === 'diagram' ? '도면의 Data-path' : `${dirKo} dataflow`} 기준으로 배치 (${lengthNote}, 셀 위치 미사용 추정치) · ${notes.join(' · ')}`)
+              break
+            }
+
             if (!primary.hasConnectivityPack || !primary.fpId || !host.authRequest) {
               record(false, 'Netlist 팩(DAFPNETL)이 없어 flyline 기준 배치를 실행하지 않았습니다.')
               break
@@ -1125,7 +1215,6 @@ export async function executeFloorplanActions(
                 : `추적 가능한 data 연결이 없어 배치하지 않았습니다.${samples.length ? ` data 핀 이름을 지정해 주세요 (발견된 핀: ${samples.join(', ')})` : ''}`)
               break
             }
-            const dirKo = direction === 'fanin' ? '입력' : direction === 'fanout' ? '출력' : '입출력'
             const lengthNote = res.beforeUm === null
               ? `bit당 평균 ${res.afterUm.toFixed(1)}µm`
               : `bit당 평균 ${res.beforeUm.toFixed(1)} → ${res.afterUm.toFixed(1)}µm`
@@ -1133,16 +1222,7 @@ export async function executeFloorplanActions(
               record(false, `${dirKo} flyline이 더 짧아지는 배치를 찾지 못해 기존 배치를 유지했습니다 (${lengthNote}).`)
               break
             }
-            for (const p of res.placements) {
-              const prev = allEffective.find(m => m.inst_name === p.inst_name)
-              workingOverrides.set(p.inst_name, { ...p, halo_um: prev?.halo_um, locked: false, unplaced: false })
-            }
-            workingSelectedSet = new Set(res.placements.map(p => p.inst_name))
-            host.setSelectedSet(new Set(workingSelectedSet))
-            primary.setSelectedInst(res.placements[0].inst_name)
-            host.setTool('sandbox')
-            host.setOverrides(new Map(workingOverrides))
-            primary.canvasHandle?.fitToDie()
+            applyPlacements(res.placements)
             const sum = (pick: (a: (typeof infos)[number]) => number) => infos.reduce((s, a) => s + pick(a), 0)
             const passed = sum(a => a.attached_ffs + a.dedicated_far_ffs)
             const untraced = new Set(infos.filter(a => !a.anchors.length).map(a => a.name)).size
@@ -1829,6 +1909,7 @@ export async function executeFloorplanActions(
           const primary = host.panes.find(p => p.isPrimary) || host.panes[0]
           const op = action.operation || 'apply'
           if (op === 'clear') {
+            workingMermaidSource = ''
             host.clearMermaidDataPath?.({ clearLayers: action.clearPrevious === true })
             record(true, action.clearPrevious ? 'Mermaid Data-path 및 색칠 그룹 초기화' : 'Mermaid Data-path 화살표 해제')
             break
@@ -1854,28 +1935,54 @@ export async function executeFloorplanActions(
             cellNamePackStore: primary.cellNamePackStore ?? null,
             macros,
           }
-          if (op === 'remap_node') {
-            const baseSrc = (host.mermaidSource || '').trim()
+          if (op === 'remap_node' || op === 'set_link') {
+            const baseSrc = workingMermaidSource
             if (!baseSrc) {
               record(false, '먼저 적용된 Mermaid Data-path가 없습니다.')
               break
             }
-            const targetId = (action.nodeId || '').trim()
-            const pat = (action.pattern || '').trim()
             const parsedCheck = resolveMermaidToFloorplan(baseSrc, resolveCtx)
-            const matchedNode = parsedCheck.nodes.find(
-              rn => rn.node.id.toLowerCase() === targetId.toLowerCase() || rn.node.label.toLowerCase() === targetId.toLowerCase(),
-            )
+            const findNode = (raw: string | undefined) => {
+              const key = (raw || '').trim().toLowerCase()
+              return parsedCheck.nodes.find(rn => rn.node.id.toLowerCase() === key || rn.node.label.toLowerCase() === key)
+            }
+            // An earlier action of this plan may have replaced the diagram whose layers the pane still shows.
+            const baseLayers = baseSrc === (host.mermaidSource || '').trim() ? primary.moduleLayers : parsedCheck.moduleLayers
+            /** Replaces the directive line of the same kind and node(s), or appends it. */
+            const withDirective = (head: string, value: string) => {
+              const lineRe = new RegExp(`^\\s*%%\\s*@?${head.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')}\\s*[:=].*$`, 'im')
+              const directive = `  %% @${head} = ${value}`
+              return lineRe.test(baseSrc) ? baseSrc.replace(lineRe, () => directive) : `${baseSrc}\n${directive}`
+            }
+            if (op === 'set_link') {
+              const from = findNode(action.fromNode)
+              const to = findNode(action.toNode)
+              if (!from || !to || from === to) {
+                record(false, `Data-path 노드 '${!from ? action.fromNode : action.toNode}'를 찾지 못했습니다.`)
+                break
+              }
+              const bits = action.bits ?? 0
+              // Ordered pair, so that a later change of the same link replaces this one.
+              const reversed = new RegExp(`%%\\s*@?link\\s+${to.node.id}\\s+${from.node.id}\\s*[:=]`, 'i').test(baseSrc)
+              const [a, b] = reversed ? [to.node.id, from.node.id] : [from.node.id, to.node.id]
+              workingMermaidSource = withDirective(`link ${a} ${b}`, String(bits))
+              host.applyMermaidDataPath?.({
+                mermaidSource: workingMermaidSource,
+                moduleLayers: baseLayers,
+                flowEdges: resolveMermaidToFloorplan(workingMermaidSource, resolveCtx).flowEdges,
+                enableDatapathsLayer: true,
+              })
+              record(true, `Data-path 연결 ${from.node.label} ↔ ${to.node.label} ${bits ? `${bits}b로 설정` : '제거'}`)
+              break
+            }
+            const pat = (action.pattern || '').trim()
+            const matchedNode = findNode(action.nodeId)
             if (!matchedNode) {
-              record(false, `Mermaid 노드 '${targetId}'를 찾지 못했습니다.`)
+              record(false, `Mermaid 노드 '${(action.nodeId || '').trim()}'를 찾지 못했습니다.`)
               break
             }
             const nid = matchedNode.node.id
-            const mapLineRe = new RegExp(`^%%\\s*@?map\\s+${nid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[:=].*$`, 'im')
-            const directive = `  %% @map ${nid} = ${pat}`
-            const updatedSrc = mapLineRe.test(baseSrc)
-              ? baseSrc.replace(mapLineRe, directive)
-              : `${baseSrc}\n${directive}`
+            const updatedSrc = withDirective(`map ${nid}`, pat)
             const nextRes = resolveMermaidToFloorplan(updatedSrc, resolveCtx)
             const remapped = nextRes.nodes.find(rn => rn.node.id === nid)
             if (!remapped || remapped.layers.length === 0) {
@@ -1883,9 +1990,10 @@ export async function executeFloorplanActions(
               break
             }
             const nextLayers = [
-              ...primary.moduleLayers.filter(l => l.groupId !== remapped.node.groupId),
+              ...baseLayers.filter(l => l.groupId !== remapped.node.groupId),
               ...remapped.layers,
             ]
+            workingMermaidSource = updatedSrc
             host.applyMermaidDataPath?.({
               mermaidSource: updatedSrc,
               moduleLayers: nextLayers,
@@ -1897,8 +2005,26 @@ export async function executeFloorplanActions(
             break
           }
 
-          // operation === 'apply'
-          const src = (action.mermaid || '').trim()
+          let src = (action.mermaid || '').trim()
+          let extractNote = ''
+          if (op === 'extract') {
+            if (!primary.hasConnectivityPack || !primary.fpId || !host.authRequest) {
+              record(false, 'Netlist 팩(DAFPNETL)이 없어 메모리 dataflow를 추출할 수 없습니다.')
+              break
+            }
+            if (!macros.length) {
+              record(false, '도면에 매크로가 없습니다.')
+              break
+            }
+            const raw = await fetchMacroDataflow(host.authRequest, primary.fpId, { targets: macros.map(m => m.inst_name) })
+            const diagram = dataflowToMermaid(raw, macros)
+            src = diagram.mermaid
+            const guessed = raw.macros.filter(m => m.pattern_missed).length
+            extractNote = `Netlist dataflow 추출: 메모리 묶음 ${diagram.groupCount}개${diagram.hiddenGroups ? `(연결이 약한 ${diagram.hiddenGroups}개 생략)` : ''} · 연결 ${diagram.edgeCount}개`
+              + (guessed ? ` · data 핀 이름을 몰라 전체 핀으로 추적 ${guessed}개` : '')
+              + (raw.missing_targets.length ? ` · netlist에 없는 매크로 ${raw.missing_targets.length}개` : '')
+              + ' · '
+          }
           const res = resolveMermaidToFloorplan(src, resolveCtx)
           if (res.parsed.nodes.length === 0) {
             record(false, '해석 가능한 Mermaid 노드/경로를 찾지 못했습니다.')
@@ -1911,6 +2037,7 @@ export async function executeFloorplanActions(
                 ...primary.moduleLayers.filter(l => !res.moduleLayers.some(nl => nl.path === l.path || (nl.groupId && nl.groupId === l.groupId))),
                 ...res.moduleLayers,
               ]
+          workingMermaidSource = src
           host.applyMermaidDataPath?.({
             mermaidSource: src,
             moduleLayers: nextLayers,
@@ -1921,7 +2048,7 @@ export async function executeFloorplanActions(
           const unmapMsg = res.unmappedNodes.length > 0
             ? ` · 미매핑 ${res.unmappedNodes.length}개(${res.unmappedNodes.slice(0, 4).map(u => u.node.id).join(', ')})`
             : ''
-          record(true, `Mermaid Data-path 적용: 노드 ${res.mappedCount}/${res.parsed.nodes.length} 매핑 · 경로 ${res.flowEdges.length}개${unmapMsg}`)
+          record(true, `${extractNote}Mermaid Data-path 적용: 노드 ${res.mappedCount}/${res.parsed.nodes.length} 매핑 · 경로 ${res.flowEdges.length}개${unmapMsg}`)
           break
         }
 

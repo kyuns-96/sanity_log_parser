@@ -455,16 +455,19 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
         const dataPins = asStringArray(raw.flyline.dataPins, 24, 64)
         flyline = {
           direction: dir === 'fanout' || dir === 'both' ? dir : 'fanin',
+          basis: raw.flyline.basis === 'diagram' || raw.flyline.basis === 'placed' ? raw.flyline.basis : 'netlist',
           pins: raw.flyline.pins === 'all' ? 'all' : 'data',
           ...(dataPins?.length ? { dataPins } : {}),
         }
       }
       const candidates = asFiniteNumber(raw.candidates)
+      const maxStack = asFiniteNumber(raw.maxStack)
       return {
         ok: true,
         value: {
           type,
           ...(targets?.length ? { targets } : {}),
+          ...(maxStack !== undefined ? { maxStack: Math.max(1, Math.min(6, Math.trunc(maxStack))) } : {}),
           ...(scope ? { scope } : {}),
           ...(kind ? { kind } : {}),
           ...(strategy ? { strategy } : {}),
@@ -924,8 +927,17 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
 
     case 'datapath.import_mermaid': {
       const rawOp = typeof raw.operation === 'string' ? raw.operation : 'apply'
-      if (rawOp !== 'apply' && rawOp !== 'clear' && rawOp !== 'remap_node' && rawOp !== 'toggle_control') {
-        return { ok: false, errors: ["datapath.import_mermaid requires operation: 'apply' | 'clear' | 'remap_node' | 'toggle_control'."] }
+      if (
+        rawOp !== 'apply' && rawOp !== 'clear' && rawOp !== 'remap_node' && rawOp !== 'toggle_control'
+        && rawOp !== 'extract' && rawOp !== 'set_link'
+      ) {
+        return { ok: false, errors: ["datapath.import_mermaid requires operation: 'apply' | 'clear' | 'remap_node' | 'toggle_control' | 'extract' | 'set_link'."] }
+      }
+      const fromNode = asNonEmptyString(raw.fromNode, 120)
+      const toNode = asNonEmptyString(raw.toNode, 120)
+      const bits = asFiniteNumber(raw.bits)
+      if (rawOp === 'set_link' && (!fromNode || !toNode || bits === undefined)) {
+        return { ok: false, errors: ['datapath.import_mermaid (set_link) requires fromNode, toNode and bits.'] }
       }
       const mermaid = typeof raw.mermaid === 'string' && raw.mermaid.trim() ? raw.mermaid.slice(0, 24000) : undefined
       const clearPrevious = typeof raw.clearPrevious === 'boolean' ? raw.clearPrevious : undefined
@@ -950,6 +962,9 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(clearPrevious !== undefined ? { clearPrevious } : {}),
           ...(nodeId ? { nodeId } : {}),
           ...(pattern ? { pattern } : {}),
+          ...(fromNode ? { fromNode } : {}),
+          ...(toNode ? { toNode } : {}),
+          ...(bits !== undefined ? { bits: Math.max(0, Math.min(65536, Math.round(bits))) } : {}),
           ...(showControlEdges !== undefined ? { showControlEdges } : {}),
         },
         errors: [],

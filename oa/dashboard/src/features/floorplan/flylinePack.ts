@@ -7,6 +7,7 @@ import {
   type FlylineQueryParams,
   type FlylineQueryResponse,
   type MacroBox,
+  type MacroDataflowResponse,
   type Orient,
   type PlacementAnchorParams,
   type PlacementAnchorResponse,
@@ -33,6 +34,17 @@ export async function fetchPlacementAnchors(
 ): Promise<PlacementAnchorResponse> {
   return authRequest<PlacementAnchorResponse>(
     `/api/floorplan/versions/${encodeURIComponent(fpVersionId)}/connectivity/placement-anchors`,
+    params as unknown as Record<string, unknown>,
+  )
+}
+
+export async function fetchMacroDataflow(
+  authRequest: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>,
+  fpVersionId: string,
+  params: { targets: string[]; data_in_pins?: string[]; data_out_pins?: string[] },
+): Promise<MacroDataflowResponse> {
+  return authRequest<MacroDataflowResponse>(
+    `/api/floorplan/versions/${encodeURIComponent(fpVersionId)}/connectivity/macro-dataflow`,
     params as unknown as Record<string, unknown>,
   )
 }

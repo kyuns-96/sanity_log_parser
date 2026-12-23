@@ -976,7 +976,8 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
             }
         if has_connectivity is False and (
             (atype == "flyline.set_state" and act.get("enabled") is not False and not act.get("clear"))
-            or (atype == "sandbox.auto_place" and act.get("flyline"))
+            or (atype == "sandbox.auto_place" and act.get("flyline") and act["flyline"].get("basis") != "diagram")
+            or (atype == "datapath.import_mermaid" and act.get("operation") == "extract")
             or atype == "schematic.open_split"
             or (atype == "schematic.trace" and not act.get("clear"))
             or (atype == "split.set_pane_view" and act.get("viewMode") == "schematic")

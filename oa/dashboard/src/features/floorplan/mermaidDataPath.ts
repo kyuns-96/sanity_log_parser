@@ -12,6 +12,7 @@
  *      line 1 = display label, lines 2..N = comma/semicolon-separated match patterns
  *      optional prefixes: `pin:`, `sram:`, `macro:`, `inst:`, `mod:`
  *  - Comment map directives: `%% @map NODE_ID = pattern1, pattern2`
+ *  - Comment link directives: `%% @link NODE_A NODE_B = 128` replaces every link between the two (0 removes them)
  *  - Edge styles: `==>` (thick/critical), `-->` (normal), `-.->` (dashed/control),
  *    bidirectional `<-->` / `<==>` / `<-.->`, pipe & inline labels (`-->|128b|`, `-- 128b -->`),
  *    chained edges (`A --> B ==> C`), and `&` fan-out/fan-in (`A & B --> C`).
@@ -492,6 +493,7 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
   const subgraphs: MermaidSubgraphInfo[] = []
   const subgraphStack: MermaidSubgraphInfo[] = []
   const commentMaps = new Map<string, string[]>()
+  const commentLinks: { a: string; b: string; bits: number }[] = []
 
   if (!src) {
     return { direction, nodes: [], edges: [], subgraphs: [], warnings: [] }
@@ -552,6 +554,8 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
           commentMaps.set(nid, arr)
         }
       }
+      const linkMatch = /^%%\s*@?link\s+([A-Za-z0-9_.-]+)\s+([A-Za-z0-9_.-]+)\s*[:=]\s*(\d{1,5})\b/i.exec(line)
+      if (linkMatch) commentLinks.push({ a: linkMatch[1], b: linkMatch[2], bits: Number(linkMatch[3]) })
       continue
     }
 
@@ -661,6 +665,17 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
     }
     if (nd.patterns.every(p => /^pin:/i.test(p))) nd.kind = 'pin'
     else if (nd.patterns.every(p => /^(?:sram|macro):/i.test(p))) nd.kind = 'sram'
+  }
+
+  for (const { a, b, bits } of commentLinks) {
+    if (!nodeMap.has(a) || !nodeMap.has(b)) continue
+    for (let i = edges.length - 1; i >= 0; i--) {
+      const e = edges[i]
+      if ((e.fromId === a && e.toId === b) || (e.fromId === b && e.toId === a)) edges.splice(i, 1)
+    }
+    if (bits > 0) {
+      edges.push({ fromId: a, toId: b, label: `${bits}b`, style: bits >= 64 ? 'thick' : 'normal', bidirectional: false, bitWidth: bits })
+    }
   }
 
   if (!sawHeader && nodeOrder.length > 0) {
