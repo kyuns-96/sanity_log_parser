@@ -96,7 +96,32 @@ function renderGateShape(
   strokeColor: string,
   strokeWidth: number,
 ) {
-  const { x, y, width: w, height: h } = item
+  const { x, y, width: w, height: h, compound } = item
+
+  if (compound) {
+    return (
+      <g transform={`translate(${x}, ${y})`} strokeLinejoin="round" strokeLinecap="round">
+        {/* The body has gaps between its stages; keep the whole cell clickable. */}
+        <rect width={w} height={h} fill="transparent" />
+        {compound.wires.map((l, i) => (
+          <line key={i} x1={l.x1} y1={l.y} x2={l.x2} y2={l.y} stroke={strokeColor} strokeWidth={1.3} />
+        ))}
+        {compound.stages.map((s, i) => {
+          const geom = buildSymbolicGateGeometry(s.kind, s.x, s.y, s.width, s.height)!
+          return (
+            <g key={i} className={gateSymbolClass(s.kind)}>
+              {s.back && <path d={`M${s.x} ${s.back.y1}V${s.y}M${s.x} ${s.y + s.height}V${s.back.y2}`} stroke={strokeColor} strokeWidth={strokeWidth} />}
+              <path d={geom.bodyPath} fill={colors.fill} stroke={strokeColor} strokeWidth={strokeWidth} />
+              {geom.bubble && <circle {...geom.bubble} fill="var(--sch-inv-bubble)" stroke={strokeColor} strokeWidth={strokeWidth} />}
+            </g>
+          )
+        })}
+        {compound.bubbles.map((b, i) => (
+          <circle key={i} {...b} fill="var(--sch-inv-bubble)" stroke={strokeColor} strokeWidth={1.3} />
+        ))}
+      </g>
+    )
+  }
 
   if (symKind === 'PORT_IN') {
     const tip = 9
@@ -187,7 +212,7 @@ function renderGateShape(
     )
   }
 
-  // Compound inverted logic gates (AOI / OAI): chamfered body + output inversion bubble
+  // AOI / OAI whose pins do not match the name: chamfered body + output inversion bubble
   if (symKind === 'AOI' || symKind === 'OAI') {
     const r = GATE_BUBBLE_RADIUS
     const bodyW = w - r * 2
@@ -453,7 +478,7 @@ export function SchematicCanvas({
               const isPort = symKind.startsWith('PORT_')
               const isBlock = symKind === 'HIER'
               const bodyOnly = symKind === 'BUF' || symKind === 'INV' || symKind === 'BUF_CHAIN' || symKind.startsWith('TIE_')
-              const isSymGate = isSymbolicLogicGate(symKind)
+              const isSymGate = isSymbolicLogicGate(symKind) || !!item.compound
 
               return (
                 <g
@@ -585,7 +610,7 @@ export function SchematicCanvas({
                       const badgeW = Math.max(18, badgeText.length * 5.6 + 6)
                       const badgeX = anc.side === 'left' ? anc.x - badgeW - (isSymGate ? 12 : 5) : anc.side === 'right' ? anc.x + (isSymGate ? 12 : 5) : anc.x - badgeW / 2
                       const badgeY = anc.side === 'bottom' ? anc.y + 4 : anc.y - 7
-                      const curveHitX = isSymGate && anc.side === 'left' ? gateLeftCurveX(symKind, x, y, w, h, anc.y) : anc.x
+                      const curveHitX = isSymGate && !item.compound && anc.side === 'left' ? gateLeftCurveX(symKind, x, y, w, h, anc.y) : anc.x
                       const showPinLeadIn = isSymGate && anc.side === 'left' && curveHitX > anc.x + 0.5
                       const labelX = isSymGate
                         ? (anc.side === 'left' ? anc.x - 4 : anc.side === 'right' ? anc.x + 4 : anc.x)

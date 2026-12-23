@@ -8,6 +8,7 @@
  * - Feedback nets run in dedicated lanes above or below the whole drawing.
  */
 import type { SchematicEdge, SchematicNode, SchematicPin } from './schematicTypes'
+import { layoutCompound, resolveCompoundLogic, type CompoundGeometry } from './schematicCompoundGates'
 import { isSymbolicLogicGate, resolveGateSymbolKind, type GateSymbolKind } from './schematicGateSymbols'
 
 export type PinAnchor = {
@@ -27,6 +28,8 @@ export type LaidOutNode = {
   height: number
   /** Distance from the body bottom to the first SDC chip (clears bottom-pin wires). */
   chipOffset: number
+  /** AND/OR stages of an AOI/OAI-style cell; absent for every other symbol. */
+  compound: CompoundGeometry | null
   anchors: Map<string, PinAnchor>
 }
 
@@ -110,6 +113,7 @@ type Cell = {
   bottom: number
   halfWidth: number
   chipOffset: number
+  compound: CompoundGeometry | null
   /** Pin key -> position relative to the body origin; `entry` is the y where its wire arrives. */
   pins: Map<string, { pin: SchematicPin; side: PinAnchor['side']; dx: number; dy: number; entry: number }>
 }
@@ -141,13 +145,20 @@ function buildCell(node: SchematicNode, driven: Set<string>, driving: Set<string
   l.sort(free ? byWire('l') : (a, b) => roleOrder(a) - roleOrder(b) || a.name.localeCompare(b.name))
   if (free) r.sort(byWire('r'))
 
+  const canCompound = /^(AOI|OAI|COMBO|UNKNOWN|N?AND|N?OR)$/.test(kind) && r.length === 1 && !bottom.length
+  const logic = canCompound ? resolveCompoundLogic(node, left) : null
+  const compound = logic && layoutCompound(logic, sortKey && (p => sortKey.get(`l:${p.name}`) ?? 1e9))
+
   const rows = Math.max(1, l.length, r.length)
   const hidden = (node.hidden_pin_count ?? 0) > 0 || left.length > l.length || right.length > r.length
   let width: number
   let height: number
   let pinTop = 0
   let pinSpan: number
-  if (port) {
+  if (compound) {
+    width = compound.width
+    height = compound.height
+  } else if (port) {
     width = Math.max(56, shortLabel(node.short_name).length * 6.6 + 26)
     height = 24
   } else if (kind === 'BUF_CHAIN') {
@@ -189,7 +200,8 @@ function buildCell(node: SchematicNode, driven: Set<string>, driving: Set<string
       pins.set(key, { pin, side, dx: side === 'left' ? 0 : width, dy, entry: dy })
     })
   }
-  place(l, 'left')
+  if (compound) for (const { pin, y } of compound.inputs) pins.set(pin.name, { pin, side: 'left', dx: 0, dy: y, entry: y })
+  else place(l, 'left')
   const wiredBottom = bottom.filter(p => driven.has(p.name)).length
   bottom.forEach((pin, i) => {
     pins.set(pin.name, {
@@ -200,7 +212,8 @@ function buildCell(node: SchematicNode, driven: Set<string>, driving: Set<string
       entry: height + BOTTOM_LANE * (i + 1),
     })
   })
-  place(r, 'right')
+  if (compound) pins.set(pins.has(r[0].name) ? `${r[0].name}>` : r[0].name, { pin: r[0], side: 'right', dx: width, dy: compound.outY, entry: compound.outY })
+  else place(r, 'right')
 
   const chips = node.sdc_badges.slice(0, 2)
   const chipOffset = wiredBottom ? bottom.length * BOTTOM_LANE + 8 : 7
@@ -215,6 +228,7 @@ function buildCell(node: SchematicNode, driven: Set<string>, driving: Set<string
     bottom: chips.length ? chipOffset + chips.length * CHIP_PITCH : bottom.length ? Math.max(18, chipOffset) : 4,
     halfWidth: Math.ceil(Math.max(width / 2 + badge, labelW / 2, ...chips.map(b => sdcChipWidth(b.label) / 2)) + 4),
     chipOffset,
+    compound,
     pins,
   }
 }
@@ -641,7 +655,7 @@ export function layoutSchematic(nodes: SchematicNode[], edges: SchematicEdge[]):
     const anchors = new Map<string, PinAnchor>()
     for (const [key, p] of cell.pins) anchors.set(key, { pin: p.pin, side: p.side, x: x + p.dx, y: s.y + p.dy })
     nodeById.set(n.id, {
-      node: n, kind: cell.kind, rank: r, x, y: s.y, width: cell.width, height: cell.height, chipOffset: cell.chipOffset, anchors,
+      node: n, kind: cell.kind, rank: r, x, y: s.y, width: cell.width, height: cell.height, chipOffset: cell.chipOffset, compound: cell.compound, anchors,
     })
   }
 
