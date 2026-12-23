@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react'
 import { SchematicCanvas } from '@/features/workspace/schematic/SchematicCanvas'
+import { shortLabel } from '@/features/workspace/schematic/schematicLayout'
 import type {
   CircuitSearchItem,
   SchematicCone,
@@ -109,6 +110,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
     const [direction, setDirection] = useState<'fanin' | 'fanout' | 'both'>(initialDirection)
     const [depth, setDepth] = useState<number>(initialDepth)
     const [collapseBuffers, setCollapseBuffers] = useState(true)
+    const [foldModules, setFoldModules] = useState(true)
     const [stopAtSeq, setStopAtSeq] = useState(true)
     const [pullControlPins, setPullControlPins] = useState(false)
     const [followSelection, setFollowSelection] = useState(true)
@@ -162,6 +164,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
       direction,
       depth,
       collapseBuffers,
+      foldModules,
       stopAtSeq,
       pullControlPins,
       followSelection,
@@ -177,6 +180,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
       direction,
       depth,
       collapseBuffers,
+      foldModules,
       stopAtSeq,
       pullControlPins,
       followSelection,
@@ -731,6 +735,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
         selectedNodeName: selNode?.name ?? null,
         selectedNetName: s.selectedNetName,
         collapseBuffers: s.collapseBuffers,
+        foldModules: s.foldModules,
         stopAtSeq: s.stopAtSeq,
         followSelection: s.followSelection,
         autoZoom: s.autoZoom,
@@ -759,6 +764,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
           if (patch.direction !== undefined) setDirection(patch.direction)
           if (patch.depth !== undefined) setDepth(Math.max(0, Math.min(12, Math.round(patch.depth))))
           if (patch.collapseBuffers !== undefined) setCollapseBuffers(patch.collapseBuffers)
+          if (patch.foldModules !== undefined) setFoldModules(patch.foldModules)
           if (patch.stopAtSeq !== undefined) setStopAtSeq(patch.stopAtSeq)
           if (patch.followSelection !== undefined) setFollowSelection(patch.followSelection)
           if (patch.autoZoom !== undefined) setAutoZoom(patch.autoZoom)
@@ -1017,6 +1023,15 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
           </button>
           <button
             type="button"
+            className={`fp-sch-toggle${foldModules ? ' is-on' : ''}`}
+            aria-pressed={foldModules}
+            onClick={() => setFoldModules(v => !v)}
+            title="추적 대상 모듈 밖의 셀을 모듈 블록 하나로 묶어 표시 (블록 더블클릭: 펼치기)"
+          >
+            <span>모듈 접기</span>
+          </button>
+          <button
+            type="button"
             className={`fp-sch-toggle${stopAtSeq ? ' is-on' : ''}`}
             aria-pressed={stopAtSeq}
             onClick={() => {
@@ -1144,6 +1159,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                 highlightedEdges={EMPTY_STRING_SET}
                 aiRootNodeId={null}
                 focusRequest={focusRequest}
+                foldModules={foldModules}
                 focusBadgeLabel="추적 기준"
                 showGcaLegend={false}
                 onSelectNode={handleSelectNode}
@@ -1323,8 +1339,11 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
                 <div className="fp-sch-insp-head">
                   <div className="fp-sch-insp-ident">
                     <span className="fp-sch-kind-pill">{selectedNode.logic_kind}</span>
-                    <strong className="fp-sch-mono" title={selectedNode.name}>{selectedNode.name}</strong>
+                    <strong className="fp-sch-mono" title={selectedNode.name}>{selectedNode.short_name}</strong>
                     <span className="fp-sch-muted">({selectedNode.master})</span>
+                    {selectedNode.hierarchy && !selectedNode.logic_kind.startsWith('PORT_') && (
+                      <span className="fp-sch-muted" title={selectedNode.hierarchy}>{shortLabel(selectedNode.hierarchy, 40)}</span>
+                    )}
                     {typeof selectedNode.x_um === 'number' && typeof selectedNode.y_um === 'number' && (
                       <span className="fp-sch-coord">
                         ({selectedNode.x_um.toFixed(1)}, {selectedNode.y_um.toFixed(1)}µm)

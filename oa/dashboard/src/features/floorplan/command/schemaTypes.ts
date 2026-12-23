@@ -142,6 +142,7 @@ export type FloorplanAction =
       expandDirection?: 'both' | 'fanin' | 'fanout'
       pinFilter?: string
       collapseBuffers?: boolean
+      foldModules?: boolean
       stopAtSeq?: boolean
       followSelection?: boolean
       autoZoom?: boolean

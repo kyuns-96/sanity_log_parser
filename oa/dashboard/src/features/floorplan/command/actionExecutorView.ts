@@ -478,6 +478,7 @@ export async function executeViewCategoryAction(
               expandDirection: action.expandDirection,
               pinFilter: action.pinFilter,
               collapseBuffers: action.collapseBuffers,
+              foldModules: action.foldModules,
               stopAtSeq: action.stopAtSeq,
               followSelection: action.followSelection,
               autoZoom: action.autoZoom,
