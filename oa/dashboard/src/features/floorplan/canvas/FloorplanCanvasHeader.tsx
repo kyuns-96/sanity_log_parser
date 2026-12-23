@@ -1,6 +1,6 @@
-import { memo, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { memo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { DropdownMenu, Popover } from 'radix-ui'
-import { BoxSelect, Camera, Check, ChevronDown, CircuitBoard, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, Waypoints, X } from 'lucide-react'
+import { BoxSelect, Camera, Check, ChevronDown, CircuitBoard, Cpu, GitBranch, Layers, LoaderCircle, MapPin, Maximize2, Minimize2, MousePointer2, Move, Plus, Route, Ruler, ShieldBan, TriangleAlert, Waypoints, X } from 'lucide-react'
 import { type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type FloorplanScene, type NetRoutePackSummary } from '../floorplanApi'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type CtsClockLongestPath } from './ctsLongestPath'
@@ -12,6 +12,7 @@ import { DENSITY_MAP_META, DRIVE_FOCUS_META, formatVtPct, isDriveDensityMapMode,
 import { type RulerItem } from '../rulerGeometry'
 import { type PtTimingPath, type ResolvedPtTimingPath } from '../ptTiming'
 import { DENSITY_MODE_ORDER, type ActiveChecklistBanner, type CanvasLayerKey, type CanvasTool, type LayerKey, type ViewerTabItem } from './types'
+import { getWebGlAccelStatus } from '../glUtils'
 import { DensitySwatch, LayerSwatch } from './helpers'
 import { BLOCKAGE_KIND_META } from './blockageModel'
 
@@ -286,6 +287,7 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
   compareScene,
   hasViewerTabbar,
 }: FloorplanCanvasHeaderProps) {
+  const [accelStatus] = useState(() => (isOffscreenCapture ? 'hardware' : getWebGlAccelStatus()))
   // Heatmap은 densityMap 모드와 밀도 증감(Δ) 중 하나만 켠다. Routing Density는 CTS와도 배타적이다.
   const pickHeatmap = (mode: DensityMapMode) => {
     if (mode === 'routing_density') {
@@ -1084,6 +1086,16 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
             <i aria-hidden="true" />
             <span className="fp-compare-note-text">{compareScene.fp_ver.includes('@') ? compareScene.fp_ver.split('@').pop()!.toUpperCase() : compareScene.fp_ver}</span>
             <span className="fp-compare-note-suffix">윤곽 비교 중</span>
+          </span>
+        )}
+
+        {accelStatus !== 'hardware' && (
+          <span
+            className="fp-gpu-warn"
+            role="status"
+            title={`${accelStatus === 'software' ? 'WebGL이 GPU 대신 CPU로 렌더링 중입니다.' : 'WebGL2를 사용할 수 없습니다.'} 대형 도면에서 줌·이동이 매우 느릴 수 있습니다.\n브라우저 설정 > 시스템 > '가능한 경우 하드웨어 가속 사용'을 켜고 브라우저를 다시 시작하세요. (상태 확인: chrome://gpu)`}
+          >
+            <TriangleAlert size={13} aria-hidden="true" />하드웨어 가속 꺼짐 · 느릴 수 있음
           </span>
         )}
 
