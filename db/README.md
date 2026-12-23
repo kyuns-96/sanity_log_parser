@@ -43,6 +43,7 @@ OA 브라우저의 로컬 API 접속은 브리지 간 통신과 별개다.
 | [012_source_evidence_pages.sql](012_source_evidence_pages.sql) | 새 V2 근거를 최대 256건씩 `page_bytes`에 무손실 보관 | 011 이후 선택형. [근거 묶음·호환 reader·기존 데이터 경계](EVIDENCE_PAGES.md). 빈 포털은 `--evidence-pages`의 61/62번 |
 | [013_shared_source_packets.sql](013_shared_source_packets.sql) | SOURCE_PART 본문 한 개와 VWP/OA private FK 참조·발행 gate | 012 이후 선택형. [네 테이블 합 20MB 목표](TOTAL_STORAGE.md). 양쪽 호환 코드 선배포. 빈 포털은 `--shared-source-packets`의 63~66번 |
 | [014_compressed_raw_chunks.sql](014_compressed_raw_chunks.sql) | VWP private `RAW_CHUNK`의 `payload_bytes` `zlib-raw-chunk-v1` 압축 허용(CHECK 2개 갱신, 새 테이블/컬럼/권한 없음) | 013 이후 선택형. VWP 호환 코드 선배포 후 DBA 적용. OA 서버/브라우저 영향 없음 |
+| [015_sanity_read_performance.sql](015_sanity_read_performance.sql) | OA `sanity_oa_data` 읽기 성능 전용 부분/표현식/GIN 인덱스 7종(`WS_CONFIG` 접두어·RBAC 레지스트리·`WS_REPORT` 버전/ECO/최신 제출·`WS_SUBMISSION` GIN·그룹 제안·근거 이력). 테이블 재작성·새 컬럼·권한 변경 없음 | 009 이후 선택형(단일 문장 포털 1줄씩 실행 가능). 미적용 상태에서도 앱은 동일 동작하며 적용 시 대량 데이터 조회 속도 향상 |
 
 기본 모드의 전체 준비 순서는 **신청한 `form`으로 생성 → `002` → 역할 준비 → `003` → `004`**다. 단일 모드는 역할 준비/`003` 대신 위 단일 계정 계약을 확인한다.
 이미 완료한 단계는 반복하지 않는다. 생성·`002`·`003`까지 완료했다면 **`004`만 실행**한다.

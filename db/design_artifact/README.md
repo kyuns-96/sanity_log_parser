@@ -13,7 +13,9 @@
 5. **기존 생성 테이블 증분 마이그레이션 (이미 테이블이 생성된 환경)**: [04_step_and_pack_migration.sql](04_step_and_pack_migration.sql) 실행.
    - `di_design_artifact_mime_ck`에 `'application/octet-stream'`(`DAFPCELL`/`DAFPCTS1` 바이너리 팩) 허용 추가.
    - `design_stage`(`eco_num` 정규화 단계: `syn`~`chip_finish`, `eco00`~`eco99` 등) 포함 조회 인덱스(`di_design_artifact_version_stage_idx`) 및 `di_design_artifact_dedupe_uq` 갱신.
-6. **권한 부여**: OA/VWP 앱 계정에 `SELECT, INSERT, UPDATE, DELETE` 부여(단일 계정 모드는 기존 공용 계정에 동일 부여).
+6. **회로도(Circuit/Schematic) 조회 인덱스 최적화 (선택형, 1줄씩 포털 실행 가능)**: [07_circuit_index_opt.sql](07_circuit_index_opt.sql) 실행.
+   - `view_name varchar_pattern_ops` 기반 메타 선조회 인덱스 및 CAS 청크 조회 전용 부분 인덱스 2종 추가.
+7. **권한 부여**: OA/VWP 앱 계정에 `SELECT, INSERT, UPDATE, DELETE` 부여(단일 계정 모드는 기존 공용 계정에 동일 부여).
 
 ## 2. 컬럼 구조 및 설계 의도
 

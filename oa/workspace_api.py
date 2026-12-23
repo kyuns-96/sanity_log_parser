@@ -225,6 +225,83 @@ def create_app(*, origins, static_dir=None, codex_service=None, mock_report_ids=
                 value["ai"] = codex.view(db, actor["user"]["id"], block_id, version_id, report_id)
             return value
 
+    @app.get(API + "/blocks/{block_id}/versions/{version_id}/reports/{report_id}/workbench/bootstrap")
+    def workbench_bootstrap(
+        block_id: ID,
+        version_id: ID,
+        report_id: ID,
+        initial_group_id: ID | None = None,
+        step: Annotated[int | None, Query(ge=1, le=2)] = None,
+        actor=Depends(authenticated),
+    ):
+        with workspace_transaction(readonly=True) as db:
+            def _enrich_wb(value):
+                if codex is not None and report_id in mock_report_ids:
+                    value["ai"] = codex.view(db, actor["user"]["id"], block_id, version_id, report_id)
+
+            return WorkspacePipelineStore(db).workbench_bootstrap(
+                actor["user"]["id"],
+                block_id,
+                version_id,
+                report_id,
+                initial_group_id=initial_group_id,
+                step=step,
+                include_cluster_evidence=False,
+                workbench_enricher=_enrich_wb,
+            )
+
+    @app.get(API + "/blocks/{block_id}/versions/{version_id}/reports/{report_id}/groups/{group_id}/detail")
+    def group_detail_view(
+        block_id: ID,
+        version_id: ID,
+        report_id: ID,
+        group_id: ID,
+        expected_revision: Annotated[int, Query(ge=1)],
+        event_id: UUID | None = None,
+        step: Annotated[int, Query(ge=1, le=2)] = 1,
+        include_records: bool = True,
+        include_cases: bool = False,
+        compact: bool = True,
+        actor=Depends(authenticated),
+    ):
+        with workspace_transaction(readonly=True) as db:
+            return WorkspacePipelineStore(db).group_detail(
+                actor["user"]["id"],
+                block_id,
+                version_id,
+                report_id,
+                group_id,
+                expected_revision=expected_revision,
+                event_id=str(event_id) if event_id else None,
+                step=step,
+                include_records=include_records,
+                include_cases=include_cases,
+                compact=compact,
+            )
+
+    @app.get(API + "/blocks/{block_id}/versions/{version_id}/reports/{report_id}/clustering/local-pack")
+    def clustering_local_pack(
+        block_id: ID,
+        version_id: ID,
+        report_id: ID,
+        expected_revision: Annotated[int | None, Query(ge=0)] = None,
+        event_id: UUID | None = None,
+        baseline_report_id: ID | None = None,
+        include_diff: bool = False,
+        actor=Depends(authenticated),
+    ):
+        with workspace_transaction(readonly=True) as db:
+            return WorkspacePipelineStore(db).local_pack(
+                actor["user"]["id"],
+                block_id,
+                version_id,
+                report_id,
+                expected_revision=expected_revision,
+                event_id=str(event_id) if event_id else None,
+                baseline_report_id=baseline_report_id,
+                include_diff=include_diff,
+            )
+
     @app.get(API + "/blocks/{block_id}/versions/{version_id}/reports/{report_id}/clustering/ai")
     def codex_status(block_id: ID, version_id: ID, report_id: ID, actor=Depends(authenticated)):
         with workspace_transaction(readonly=True) as db:

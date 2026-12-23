@@ -1,9 +1,21 @@
 import { aiJobActive, workspaceRequest as request } from './workspaceApi'
-import type { GroupRecords, RationaleDetail, ReportReview, WorkspaceOverview, WorkspaceVersions } from './workspaceApi'
-import { clearAnatomyCache } from './GroupPatternBoard'
+import type {
+  GroupAnatomy,
+  GroupDetailBundle,
+  GroupRecords,
+  LocalPackRecord,
+  LocalReportPack,
+  LocalReportPackReady,
+  RationaleDetail,
+  ReportReview,
+  WorkspaceOverview,
+  WorkspaceVersions,
+} from './workspaceApi'
 
 const CACHE_MAX = 64
+const LOCAL_PACK_MAX = 2
 const ENTRY_PREFETCH_TTL_MS = 15_000
+export const LOCAL_PACK_RECORD_LIMIT = 10_000
 
 function setLru<K, V>(map: Map<K, V>, key: K, value: V, max = CACHE_MAX) {
   if (map.has(key)) map.delete(key)
@@ -13,6 +25,14 @@ function setLru<K, V>(map: Map<K, V>, key: K, value: V, max = CACHE_MAX) {
     if (oldest === undefined) break
     map.delete(oldest)
   }
+}
+
+function touchLru<K, V>(map: Map<K, V>, key: K): V | null {
+  const hit = map.get(key)
+  if (hit === undefined) return null
+  map.delete(key)
+  map.set(key, hit)
+  return hit
 }
 
 function withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -29,7 +49,71 @@ function withSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Group records (default unfiltered page 0) — immutable per (report, rev, group)
+// 1. Group anatomy — immutable per (report, rev, group, eventId, snippets)
+// ---------------------------------------------------------------------------
+const anatomyCache = new Map<string, GroupAnatomy>()
+const anatomyInflight = new Map<string, Promise<GroupAnatomy>>()
+
+export function groupAnatomyCacheKey(
+  base: string,
+  groupId: string,
+  revision: number,
+  eventId?: string | null,
+  snippets = false,
+) {
+  return `${base}|${groupId}|${revision}|${eventId || ''}|${snippets ? 's' : ''}`
+}
+
+export function getCachedGroupAnatomy(
+  base: string,
+  groupId: string,
+  revision: number,
+  eventId?: string | null,
+  snippets = false,
+): GroupAnatomy | null {
+  if (!groupId || revision < 1) return null
+  return touchLru(anatomyCache, groupAnatomyCacheKey(base, groupId, revision, eventId, snippets))
+}
+
+export function setCachedGroupAnatomy(
+  base: string,
+  groupId: string,
+  revision: number,
+  value: GroupAnatomy,
+  eventId?: string | null,
+  snippets = false,
+) {
+  setLru(anatomyCache, groupAnatomyCacheKey(base, groupId, revision, eventId, snippets), value)
+}
+
+export function loadGroupAnatomy(
+  base: string,
+  groupId: string,
+  revision: number,
+  eventId?: string | null,
+  snippets = false,
+  signal?: AbortSignal,
+): Promise<GroupAnatomy> {
+  const key = groupAnatomyCacheKey(base, groupId, revision, eventId, snippets)
+  const cached = touchLru(anatomyCache, key)
+  if (cached) return Promise.resolve(cached)
+  let pending = anatomyInflight.get(key)
+  if (!pending) {
+    const params = new URLSearchParams({ expected_revision: String(revision), snippets: String(snippets) })
+    if (eventId) params.set('event_id', eventId)
+    pending = request<GroupAnatomy>(`${base}/groups/${groupId}/anatomy?${params}`)
+      .then(value => {
+        setLru(anatomyCache, key, value)
+        return value
+      })
+      .finally(() => { anatomyInflight.delete(key) })
+    anatomyInflight.set(key, pending)
+  }
+  return withSignal(pending, signal)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Group records (default unfiltered page 0) — immutable per (report, rev, group)
 // ---------------------------------------------------------------------------
 const recordsCache = new Map<string, GroupRecords>()
 const recordsInflight = new Map<string, Promise<GroupRecords>>()
@@ -40,12 +124,11 @@ export function groupRecordsCacheKey(base: string, groupId: string, revision: nu
 
 export function getCachedGroupRecords(base: string, groupId: string | undefined, revision: number, eventId?: string | null): GroupRecords | null {
   if (!groupId) return null
-  const key = groupRecordsCacheKey(base, groupId, revision, eventId)
-  const hit = recordsCache.get(key)
-  if (!hit) return null
-  recordsCache.delete(key)
-  recordsCache.set(key, hit)
-  return hit
+  return touchLru(recordsCache, groupRecordsCacheKey(base, groupId, revision, eventId))
+}
+
+export function setCachedGroupRecords(base: string, groupId: string, revision: number, value: GroupRecords, eventId?: string | null) {
+  setLru(recordsCache, groupRecordsCacheKey(base, groupId, revision, eventId), value)
 }
 
 export function loadGroupRecords(
@@ -56,7 +139,7 @@ export function loadGroupRecords(
   signal?: AbortSignal,
 ): Promise<GroupRecords> {
   const key = groupRecordsCacheKey(base, groupId, revision, eventId)
-  const cached = recordsCache.get(key)
+  const cached = touchLru(recordsCache, key)
   if (cached) return Promise.resolve(cached)
   let pending = recordsInflight.get(key)
   if (!pending) {
@@ -85,7 +168,7 @@ export function prefetchGroupRecords(base: string, groupId: string, revision: nu
 }
 
 // ---------------------------------------------------------------------------
-// 2. Group rationale — immutable per (report, rev, group, historyOffset)
+// 3. Group rationale — immutable per (report, rev, group, historyOffset)
 // ---------------------------------------------------------------------------
 const rationaleCache = new Map<string, RationaleDetail>()
 const rationaleInflight = new Map<string, Promise<RationaleDetail>>()
@@ -95,12 +178,11 @@ export function groupRationaleCacheKey(base: string, groupId: string, revision: 
 }
 
 export function getCachedGroupRationale(base: string, groupId: string, revision: number, eventId?: string | null, offset = 0): RationaleDetail | null {
-  const key = groupRationaleCacheKey(base, groupId, revision, eventId, offset)
-  const hit = rationaleCache.get(key)
-  if (!hit) return null
-  rationaleCache.delete(key)
-  rationaleCache.set(key, hit)
-  return hit
+  return touchLru(rationaleCache, groupRationaleCacheKey(base, groupId, revision, eventId, offset))
+}
+
+export function setCachedGroupRationale(base: string, groupId: string, revision: number, value: RationaleDetail, eventId?: string | null, offset = 0) {
+  setLru(rationaleCache, groupRationaleCacheKey(base, groupId, revision, eventId, offset), value)
 }
 
 export function loadGroupRationale(
@@ -112,7 +194,7 @@ export function loadGroupRationale(
   signal?: AbortSignal,
 ): Promise<RationaleDetail> {
   const key = groupRationaleCacheKey(base, groupId, revision, eventId, offset)
-  const cached = rationaleCache.get(key)
+  const cached = touchLru(rationaleCache, key)
   if (cached) return Promise.resolve(cached)
   let pending = rationaleInflight.get(key)
   if (!pending) {
@@ -135,7 +217,7 @@ export function prefetchGroupRationale(base: string, groupId: string, revision: 
 }
 
 // ---------------------------------------------------------------------------
-// 3. Group review — cached while idle, bypassed/invalidated on writes & active AI jobs
+// 4. Group review — cached while idle, bypassed/invalidated on writes & active AI jobs
 // ---------------------------------------------------------------------------
 const reviewCache = new Map<string, ReportReview>()
 const reviewInflight = new Map<string, Promise<ReportReview>>()
@@ -170,6 +252,7 @@ export function invalidateGroupReviewCache(basePrefix?: string) {
   if (!basePrefix) {
     reviewCache.clear()
     reviewInflight.clear()
+    detailInflight.clear()
     return
   }
   for (const key of [...reviewCache.keys()]) {
@@ -177,6 +260,9 @@ export function invalidateGroupReviewCache(basePrefix?: string) {
   }
   for (const key of [...reviewInflight.keys()]) {
     if (key.startsWith(basePrefix)) reviewInflight.delete(key)
+  }
+  for (const key of [...detailInflight.keys()]) {
+    if (key.startsWith(basePrefix)) detailInflight.delete(key)
   }
 }
 
@@ -222,7 +308,277 @@ export function prefetchGroupReview(reportBase: string, groupId: string, cluster
 }
 
 // ---------------------------------------------------------------------------
-// 4. Speculative sidebar-navigation prefetch for /overview & /versions
+// 5. Composite single-RTT GroupDetail loader & atomic seeder
+// ---------------------------------------------------------------------------
+const detailInflight = new Map<string, Promise<GroupDetailBundle>>()
+
+export function seedGroupDetail(
+  base: string,
+  detail: GroupDetailBundle,
+  eventId?: string | null,
+  compact = true,
+) {
+  const { group_id: groupId, cluster_revision: rev } = detail
+  if (detail.anatomy) {
+    setCachedGroupAnatomy(base, groupId, rev, detail.anatomy, eventId, false)
+  }
+  if (detail.records) {
+    setCachedGroupRecords(base, groupId, rev, detail.records, eventId)
+  }
+  if (detail.rationale) {
+    setCachedGroupRationale(base, groupId, rev, detail.rationale, eventId, 0)
+  }
+  if (detail.review) {
+    setCachedGroupReview(`${base}/groups/${groupId}`, rev, compact, detail.review)
+  }
+}
+
+export function getCachedGroupDetail(
+  base: string,
+  groupId: string,
+  revision: number,
+  opts: { step: 1 | 2; eventId?: string | null; needRecords: boolean; needReview: boolean },
+): GroupDetailBundle | null {
+  if (!groupId || revision < 1) return null
+  const anatomy = getCachedGroupAnatomy(base, groupId, revision, opts.eventId, false)
+  if (!anatomy) return null
+  const records = opts.needRecords ? getCachedGroupRecords(base, groupId, revision, opts.eventId) : null
+  if (opts.needRecords && !records) return null
+  const rationale = opts.step === 1 || opts.eventId ? getCachedGroupRationale(base, groupId, revision, opts.eventId, 0) : null
+  if ((opts.step === 1 || opts.eventId) && !rationale) return null
+  const review = opts.needReview ? getCachedGroupReview(`${base}/groups/${groupId}`, revision, true) : null
+  if (opts.needReview && !review) return null
+  return {
+    group_id: groupId,
+    cluster_revision: revision,
+    event_id: opts.eventId || '',
+    anatomy,
+    records,
+    rationale,
+    review,
+  }
+}
+
+export function loadGroupDetail(
+  base: string,
+  groupId: string,
+  revision: number,
+  opts: {
+    step: 1 | 2
+    eventId?: string | null
+    includeRecords: boolean
+    confirmed: boolean
+    production: boolean
+    signal?: AbortSignal
+  },
+): Promise<GroupDetailBundle> {
+  const needReview = opts.step === 2 && opts.confirmed && !opts.eventId
+  const cached = getCachedGroupDetail(base, groupId, revision, {
+    step: opts.step,
+    eventId: opts.eventId,
+    needRecords: opts.includeRecords,
+    needReview,
+  })
+  if (cached) return Promise.resolve(cached)
+
+  const key = `${base}|${groupId}|${revision}|${opts.eventId || ''}|s${opts.step}|r${opts.includeRecords ? 1 : 0}|rv${needReview ? 1 : 0}`
+  let pending = detailInflight.get(key)
+  if (!pending) {
+    const params = new URLSearchParams({
+      expected_revision: String(revision),
+      step: String(opts.step),
+      include_records: String(opts.includeRecords),
+      include_cases: String(!opts.production),
+      compact: 'true',
+    })
+    if (opts.eventId) params.set('event_id', opts.eventId)
+    pending = request<GroupDetailBundle>(`${base}/groups/${groupId}/detail?${params}`)
+      .then(value => {
+        seedGroupDetail(base, value, opts.eventId, true)
+        return value
+      })
+      .finally(() => {
+        if (detailInflight.get(key) === pending) detailInflight.delete(key)
+      })
+    detailInflight.set(key, pending)
+  }
+  return withSignal(pending, opts.signal)
+}
+
+export function prefetchGroupDetail(
+  base: string,
+  groupId: string,
+  revision: number,
+  opts: { step: 1 | 2; eventId?: string | null; includeRecords: boolean; confirmed: boolean; production: boolean },
+) {
+  if (!groupId || revision < 1) return
+  loadGroupDetail(base, groupId, revision, opts).catch(() => {})
+}
+
+// ---------------------------------------------------------------------------
+// 6. Local-First Report Pack Store (<= 10,000 records => 0 DB hits for records/filter/paginate)
+// ---------------------------------------------------------------------------
+export type IndexedLocalPack = LocalReportPackReady & {
+  byId: Map<string, LocalPackRecord>
+}
+
+const localPackCache = new Map<string, IndexedLocalPack>()
+const localPackInflight = new Map<string, Promise<IndexedLocalPack | null>>()
+
+export function localPackCacheKey(base: string, revision: number, eventId?: string | null, baselineReportId?: string | null) {
+  return `${base}|${revision}|${eventId || ''}|${baselineReportId || ''}`
+}
+
+export function getCachedLocalPack(
+  base: string,
+  revision: number,
+  eventId?: string | null,
+  baselineReportId?: string | null,
+): IndexedLocalPack | null {
+  return touchLru(localPackCache, localPackCacheKey(base, revision, eventId, baselineReportId))
+}
+
+export function loadLocalPack(
+  base: string,
+  revision: number,
+  opts: { eventId?: string | null; baselineReportId?: string | null; includeDiff?: boolean; signal?: AbortSignal } = {},
+): Promise<IndexedLocalPack | null> {
+  const key = localPackCacheKey(base, revision, opts.eventId, opts.baselineReportId)
+  const hit = touchLru(localPackCache, key)
+  if (hit) return Promise.resolve(hit)
+  let pending = localPackInflight.get(key)
+  if (!pending) {
+    const params = new URLSearchParams({ expected_revision: String(revision) })
+    if (opts.eventId) params.set('event_id', opts.eventId)
+    if (opts.baselineReportId) params.set('baseline_report_id', opts.baselineReportId)
+    if (opts.includeDiff) params.set('include_diff', 'true')
+    pending = request<LocalReportPack>(`${base}/clustering/local-pack?${params}`)
+      .then(value => {
+        if (!value.eligible) return null
+        const byId = new Map<string, LocalPackRecord>()
+        for (const rec of value.records) byId.set(rec.id, rec)
+        const indexed: IndexedLocalPack = { ...value, byId }
+        setLru(localPackCache, key, indexed, LOCAL_PACK_MAX)
+        return indexed
+      })
+      .finally(() => {
+        if (localPackInflight.get(key) === pending) localPackInflight.delete(key)
+      })
+    localPackInflight.set(key, pending)
+  }
+  return withSignal(pending, opts.signal)
+}
+
+export function queryLocalPackRecords(
+  pack: IndexedLocalPack,
+  opts: {
+    groupId?: string
+    offset: number
+    limit: number
+    search?: string
+    code?: string
+    mode?: string
+    severity?: string
+    checkStatus?: string
+    diffStatus?: '' | 'NEW' | 'CARRIED_OVER'
+    hierarchyPrefix?: string
+    patternKey?: string
+  },
+): GroupRecords | null {
+  let sourceRecords: LocalPackRecord[]
+  let groupInfo: GroupRecords['group'] = null
+  if (opts.groupId) {
+    const ids = pack.group_record_ids[opts.groupId]
+    const meta = pack.group_meta[opts.groupId]
+    if (!ids || !meta) return null
+    sourceRecords = []
+    for (const id of ids) {
+      const rec = pack.byId.get(id)
+      if (rec) sourceRecords.push(rec)
+    }
+    groupInfo = meta
+  } else {
+    sourceRecords = pack.records
+  }
+
+  const needle = (opts.search || '').trim().toLowerCase()
+  const codeF = (opts.code || '').trim().toLowerCase()
+  const modeF = (opts.mode || '').trim().toLowerCase()
+  const sevF = (opts.severity || '').trim().toUpperCase()
+  const statusF = (opts.checkStatus || '').trim().toUpperCase()
+  const diffF = opts.diffStatus || ''
+  const hierF = (opts.hierarchyPrefix || '').trim()
+  const patF = (opts.patternKey || '').trim()
+  const diffMap = pack.diff_record_status || null
+
+  // If diff filter is requested but pack wasn't loaded with diff map, let caller fall back to server.
+  if (diffF && diffMap === null) return null
+
+  const matched: (LocalPackRecord & { diff?: LocalPackRecord['diff'] })[] = []
+  for (const rec of sourceRecords) {
+    const fields = rec.fields || {}
+    if (codeF) {
+      const rc = String(fields.code ?? fields.rule ?? fields.check_point ?? '').toLowerCase()
+      if (rc !== codeF) continue
+    }
+    if (modeF) {
+      const rm = String(fields.mode ?? fields.scenario ?? fields.corner ?? fields.power_domain ?? fields.domain ?? fields.layer ?? '').toLowerCase()
+      if (rm !== modeF) continue
+    }
+    if (sevF) {
+      const rs = String(fields.severity ?? '').toUpperCase()
+      if (rs !== sevF) continue
+    }
+    if (statusF && String(rec.check_status || '').toUpperCase() !== statusF) continue
+    if (hierF && (rec._h || '(root)') !== hierF) continue
+    if (patF && rec._p !== patF) continue
+    const diffInfo = diffMap ? diffMap[rec.id] : undefined
+    if (diffF && diffInfo?.status !== diffF) continue
+    if (needle) {
+      let ok = rec.id.toLowerCase().includes(needle) || rec.raw.toLowerCase().includes(needle)
+      if (!ok) {
+        for (const val of Object.values(fields)) {
+          if (val != null && String(val).toLowerCase().includes(needle)) {
+            ok = true
+            break
+          }
+        }
+      }
+      if (!ok) continue
+    }
+    matched.push(diffInfo ? { ...rec, diff: diffInfo } : rec)
+  }
+
+  return {
+    items: matched.slice(opts.offset, opts.offset + opts.limit),
+    total: matched.length,
+    offset: opts.offset,
+    limit: opts.limit,
+    group: groupInfo,
+    cluster_revision: pack.cluster_revision,
+  }
+}
+
+export function getLocalGroupSampleTargets(pack: IndexedLocalPack, groupId: string, extractTarget: (fields: Record<string, unknown>, id: string) => string, limit = 48): string[] {
+  const ids = pack.group_record_ids[groupId]
+  if (!ids) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const id of ids) {
+    const rec = pack.byId.get(id)
+    if (!rec) continue
+    const t = extractTarget(rec.fields, rec.id).trim()
+    if (t && !seen.has(t)) {
+      seen.add(t)
+      out.push(t)
+      if (out.length >= limit) break
+    }
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// 7. Speculative sidebar-navigation prefetch (only when actually landing on overview)
 // ---------------------------------------------------------------------------
 type EntryPrefetch<T> = { at: number; promise: Promise<T> }
 let prefetchedOverview: EntryPrefetch<WorkspaceOverview> | null = null
@@ -230,24 +586,19 @@ const prefetchedVersions = new Map<string, EntryPrefetch<WorkspaceVersions>>()
 
 export function prefetchWorkspaceEntry(href: string) {
   const now = Date.now()
-  if (!prefetchedOverview || now - prefetchedOverview.at > ENTRY_PREFETCH_TTL_MS) {
-    const p = request<WorkspaceOverview>('/overview')
-    p.catch(() => {
-      if (prefetchedOverview?.promise === p) prefetchedOverview = null
-    })
-    prefetchedOverview = { at: now, promise: p }
-  }
   try {
     const url = new URL(href, location.origin)
+    const tab = url.searchParams.get('tab') || ''
     const blockId = url.searchParams.get('block') || ''
-    if (blockId) {
-      const existing = prefetchedVersions.get(blockId)
-      if (!existing || now - existing.at > ENTRY_PREFETCH_TTL_MS) {
-        const vp = request<WorkspaceVersions>(`/blocks/${blockId}/versions`)
-        vp.catch(() => {
-          if (prefetchedVersions.get(blockId)?.promise === vp) prefetchedVersions.delete(blockId)
+    // When Atlas navigates directly to reports (block selected), /overview and /versions
+    // are NOT needed on mount (AtlasCatalog supplies scope/versions/PoR; /overview is lazy).
+    if (!blockId || tab === 'overview') {
+      if (!prefetchedOverview || now - prefetchedOverview.at > ENTRY_PREFETCH_TTL_MS) {
+        const p = request<WorkspaceOverview>('/overview')
+        p.catch(() => {
+          if (prefetchedOverview?.promise === p) prefetchedOverview = null
         })
-        prefetchedVersions.set(blockId, { at: now, promise: vp })
+        prefetchedOverview = { at: now, promise: p }
       }
     }
   } catch {
@@ -270,13 +621,17 @@ export function consumePrefetchedVersions(blockId: string, signal?: AbortSignal)
 }
 
 export function clearAllWorkbenchCaches() {
+  anatomyCache.clear()
+  anatomyInflight.clear()
   recordsCache.clear()
   recordsInflight.clear()
   rationaleCache.clear()
   rationaleInflight.clear()
   reviewCache.clear()
   reviewInflight.clear()
+  detailInflight.clear()
+  localPackCache.clear()
+  localPackInflight.clear()
   prefetchedOverview = null
   prefetchedVersions.clear()
-  clearAnatomyCache()
 }

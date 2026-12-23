@@ -19,11 +19,14 @@ function isTypingTarget(e: KeyboardEvent) {
 }
 
 export default function GroupRationale({ base, groupId, report, version, revision, eventId, editable, busy, selected,
+  prefetched, detailPending = false,
   onSave, onDirty, onError, onAccepted, strip = false }: { base: string; groupId: string; report?: WorkspaceReport; version?: WorkspaceVersion; revision: number; eventId: string | null;
-  editable: boolean; busy: boolean; selected: Set<string>; onSave: (body: Record<string, unknown>) => Promise<boolean>;
+  editable: boolean; busy: boolean; selected: Set<string>;
+  prefetched?: RationaleDetail | null; detailPending?: boolean;
+  onSave: (body: Record<string, unknown>) => Promise<boolean>;
   onDirty: (value: boolean) => void; onError: (value: unknown) => void; onAccepted?: () => void; strip?: boolean }) {
   const id = useId()
-  const [data, setData] = useState<RationaleDetail | null>(() => getCachedGroupRationale(base, groupId, revision, eventId, 0))
+  const [data, setData] = useState<RationaleDetail | null>(() => prefetched ?? getCachedGroupRationale(base, groupId, revision, eventId, 0))
   const [editing, setEditing] = useState(false)
   const [reason, setReason] = useState('')
   const [summary, setSummary] = useState('')
@@ -35,13 +38,19 @@ export default function GroupRationale({ base, groupId, report, version, revisio
   const [moreSamples, setMoreSamples] = useState(false)
   const [more, setMore] = useState(false)
   useEffect(() => {
+    if (historyOffset === 0) {
+      const provided = prefetched ?? getCachedGroupRationale(base, groupId, revision, eventId, 0)
+      if (provided) { setData(provided); return }
+      // Parent's single composite GET .../groups/{id}/detail is in flight; avoid duplicate /rationale fetch.
+      if (detailPending) return
+    }
     const hit = getCachedGroupRationale(base, groupId, revision, eventId, historyOffset)
     if (hit) { setData(hit); return }
     const controller = new AbortController()
     loadGroupRationale(base, groupId, revision, eventId, historyOffset, controller.signal)
       .then(value => { if (!controller.signal.aborted) setData(value) }).catch(error => { if (!controller.signal.aborted) onError(error) })
     return () => controller.abort()
-  }, [base, groupId, revision, eventId, historyOffset])
+  }, [base, groupId, revision, eventId, historyOffset, prefetched, detailPending])
   useEffect(() => { onDirty(editing); return () => onDirty(false) }, [editing])
   // A = accept this group's rationale and move on, like "waive & next" in a checker GUI.
   const acceptKey = useRef<(() => void) | null>(null)
