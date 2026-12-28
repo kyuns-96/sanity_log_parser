@@ -10,7 +10,7 @@ import {
   upsertUserBlockage,
 } from '../canvas/blockageModel'
 import { MODULE_PALETTE } from '../moduleContours'
-import { resolveMermaidToFloorplan } from '../mermaidDataPath'
+import { confirmGuesses, replaceNodeLayers, resolveMermaidToFloorplan, withMermaidDirective } from '../mermaidDataPath'
 import { boundBbox, formatBoundCommand, parseBoundCommands, pickUserBoundColor, rectToPolygon, type UserFloorplanBound } from '../boundCommands'
 import { classifyActionRisk, describeActionShort, type FloorplanAction, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
 import { type ActionExecutionReport, type ActionTraceItem, type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatcher, filterMacrosByCriteria, findMatchingMacros, getEffectiveMacrosForPane, macroBoundsOf } from './engineTypesAndMatchers'
@@ -1151,6 +1151,7 @@ export async function executeFloorplanActions(
               if (!res.ok) {
                 record(false, res.reason === 'no_space'
                   ? '겹침 없이 배치할 공간이 부족해 기존 배치를 유지했습니다.'
+                  : flow.guessedNodes ? `확정된 연결이 없어 배치하지 않았습니다. Data-path의 추정 노드 ${flow.guessedNodes}개를 먼저 확정해 주세요.`
                   : '메모리와 이어진 port·macro·모듈을 찾지 못해 배치하지 않았습니다. data 핀 이름을 지정하거나 Data-path를 직접 그려 주세요.')
                 break
               }
@@ -1168,6 +1169,7 @@ export async function executeFloorplanActions(
                 `묶음 ${res.blocks.length}개: ${shown.map(b => `${b.label}×${b.count} ${wallKo[b.edge]}변 ${b.stack}단`).join(', ')}${res.blocks.length > shown.length ? ' 외' : ''}`,
                 ...(res.anchored ? [] : ['위치가 정해진 port·고정 매크로가 연결돼 있지 않아 메모리끼리의 상대 위치만 의미가 있습니다']),
                 ...(flow.unplacedPorts ? [`위치 없는 port 버스 ${flow.unplacedPorts}개 제외`] : []),
+                ...(flow.guessedNodes ? [`확정하지 않은 추정 노드 ${flow.guessedNodes}개 제외`] : []),
                 ...(res.unlinked ? [`연결 미확인 ${res.unlinked}개`] : []),
                 ...(matched.length > movable.length ? [`잠금 유지 ${matched.length - movable.length}개`] : []),
               ]
@@ -1980,7 +1982,7 @@ export async function executeFloorplanActions(
             cellNamePackStore: primary.cellNamePackStore ?? null,
             macros,
           }
-          if (op === 'remap_node' || op === 'set_link') {
+          if (op === 'remap_node' || op === 'set_link' || op === 'confirm_guess') {
             const baseSrc = workingMermaidSource
             if (!baseSrc) {
               record(false, '먼저 적용된 Mermaid Data-path가 없습니다.')
@@ -1993,11 +1995,27 @@ export async function executeFloorplanActions(
             }
             // An earlier action of this plan may have replaced the diagram whose layers the pane still shows.
             const baseLayers = baseSrc === (host.mermaidSource || '').trim() ? primary.moduleLayers : parsedCheck.moduleLayers
-            /** Replaces the directive line of the same kind and node(s), or appends it. */
-            const withDirective = (head: string, value: string) => {
-              const lineRe = new RegExp(`^\\s*%%\\s*@?${head.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')}\\s*[:=].*$`, 'im')
-              const directive = `  %% @${head} = ${value}`
-              return lineRe.test(baseSrc) ? baseSrc.replace(lineRe, () => directive) : `${baseSrc}\n${directive}`
+            if (op === 'confirm_guess') {
+              const wanted = action.nodeId ? findNode(action.nodeId) : null
+              if (action.nodeId && !wanted) {
+                record(false, `Mermaid 노드 '${action.nodeId}'를 찾지 못했습니다.`)
+                break
+              }
+              const guesses = parsedCheck.guessedNodes.filter(g => !wanted || g === wanted)
+              if (!guesses.length) {
+                record(false, '확정할 추정 노드가 없습니다.')
+                break
+              }
+              workingMermaidSource = confirmGuesses(baseSrc, guesses)
+              const confirmed = resolveMermaidToFloorplan(workingMermaidSource, resolveCtx)
+              host.applyMermaidDataPath?.({
+                mermaidSource: workingMermaidSource,
+                moduleLayers: replaceNodeLayers(baseLayers, confirmed.nodes.filter(n => guesses.some(g => g.node.id === n.node.id))),
+                flowEdges: confirmed.flowEdges,
+                enableDatapathsLayer: true,
+              })
+              record(true, `추정 노드 ${guesses.length}개 확정: ${guesses.slice(0, 4).map(g => g.node.label).join(', ')}${guesses.length > 4 ? ' 외' : ''}`)
+              break
             }
             if (op === 'set_link') {
               const from = findNode(action.fromNode)
@@ -2010,7 +2028,7 @@ export async function executeFloorplanActions(
               // Ordered pair, so that a later change of the same link replaces this one.
               const reversed = new RegExp(`%%\\s*@?link\\s+${to.node.id}\\s+${from.node.id}\\s*[:=]`, 'i').test(baseSrc)
               const [a, b] = reversed ? [to.node.id, from.node.id] : [from.node.id, to.node.id]
-              workingMermaidSource = withDirective(`link ${a} ${b}`, String(bits))
+              workingMermaidSource = withMermaidDirective(baseSrc, `link ${a} ${b}`, String(bits))
               host.applyMermaidDataPath?.({
                 mermaidSource: workingMermaidSource,
                 moduleLayers: baseLayers,
@@ -2027,17 +2045,14 @@ export async function executeFloorplanActions(
               break
             }
             const nid = matchedNode.node.id
-            const updatedSrc = withDirective(`map ${nid}`, pat)
+            const updatedSrc = withMermaidDirective(baseSrc, `map ${nid}`, pat)
             const nextRes = resolveMermaidToFloorplan(updatedSrc, resolveCtx)
             const remapped = nextRes.nodes.find(rn => rn.node.id === nid)
             if (!remapped || remapped.layers.length === 0) {
-              record(false, `패턴 '${pat}'에 일치하는 인스턴스/SRAM/핀이 없습니다.`)
+              record(false, remapped?.takenBy ? `'${pat}' 블록은 이미 노드 '${remapped.takenBy}'에 연결돼 있습니다.` : `패턴 '${pat}'에 일치하는 인스턴스/SRAM/핀이 없습니다.`)
               break
             }
-            const nextLayers = [
-              ...baseLayers.filter(l => l.groupId !== remapped.node.groupId),
-              ...remapped.layers,
-            ]
+            const nextLayers = replaceNodeLayers(baseLayers, [remapped])
             workingMermaidSource = updatedSrc
             host.applyMermaidDataPath?.({
               mermaidSource: updatedSrc,
@@ -2046,7 +2061,7 @@ export async function executeFloorplanActions(
               showControlFlowEdges: host.showControlFlowEdges !== false,
               enableDatapathsLayer: true,
             })
-            record(true, `Mermaid 노드 '${remapped.node.label}' 재매핑 완료 (${remapped.layers.length}개 항목)`)
+            record(true, `Mermaid 노드 '${remapped.node.label}' 재매핑 완료 (${remapped.layers.length}개 항목${remapped.confidence === 'guess' ? ` · 비슷한 이름 ${remapped.layers[0].path}로 추정, 확인 필요` : ''})`)
             break
           }
 
@@ -2090,10 +2105,15 @@ export async function executeFloorplanActions(
             ...(action.showControlEdges !== undefined ? { showControlFlowEdges: action.showControlEdges } : {}),
             enableDatapathsLayer: true,
           })
-          const unmapMsg = res.unmappedNodes.length > 0
-            ? ` · 미매핑 ${res.unmappedNodes.length}개(${res.unmappedNodes.slice(0, 4).map(u => u.node.id).join(', ')})`
-            : ''
-          record(true, `${extractNote}Mermaid Data-path 적용: 노드 ${res.mappedCount}/${res.parsed.nodes.length} 매핑 · 경로 ${res.flowEdges.length}개${unmapMsg}`)
+          const list = (nodes: typeof res.nodes) => `${nodes.length}개(${nodes.slice(0, 4).map(n => n.node.label).join(', ')}${nodes.length > 4 ? ' 외' : ''})`
+          const notes = [
+            `노드 ${res.mappedCount}/${res.parsed.nodes.length} 매핑`,
+            ...(res.guessedNodes.length ? [`확인할 추정 ${list(res.guessedNodes)}`] : []),
+            ...(res.unmappedNodes.length ? [`미매핑 ${list(res.unmappedNodes)}`] : []),
+            `연결 ${res.flowEdges.length}개`,
+            ...res.parsed.warnings,
+          ]
+          record(true, `${extractNote}Mermaid Data-path 적용: ${notes.join(' · ')}`)
           break
         }
 

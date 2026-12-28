@@ -19,7 +19,7 @@ import { type FloorplanCommandHost, type QueryResultEntry, compileWildcardMatche
 import { buildFloorplanContextDigest } from './contextDigest'
 import { findGridHotspots } from './packingAndHotspots'
 import { buildPlacementBrief } from './macroPlacementAnalysis'
-import { computeCellLegendItems } from '../canvas/bistAndLegendHelpers'
+import { computeCellLegendItems, groupAnchorsOf } from '../canvas/bistAndLegendHelpers'
 import { analyzeDataFlowPlacement, resolveMermaidToFloorplan } from '../mermaidDataPath'
 import { runGetCellsSyncFallback, runGetNetsSyncFallback, runGetPinsSyncFallback } from './queryRunnerAsync'
 
@@ -1675,15 +1675,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             regionByPath,
           })
         : []
-      const anchorMap = new Map<string, { x: number; y: number; name: string }>()
-      for (const it of legendItems) {
-        if (!it.anchor || !it.layer.groupId) continue
-        anchorMap.set(it.layer.groupId, {
-          x: it.anchor.x,
-          y: it.anchor.y,
-          name: it.groupName || it.layer.groupName || it.layer.path,
-        })
-      }
+      const anchorMap = groupAnchorsOf(legendItems)
       const analysis = analyzeDataFlowPlacement(flowEdges, anchorMap, {
         includeControlEdges: host.showControlFlowEdges !== false,
       })
@@ -1701,6 +1693,9 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
             .filter(rn => !placedGids.has(rn.node.groupId))
             .map(rn => ({ id: rn.node.id, label: rn.node.label, kind: rn.node.kind, patterns: rn.node.patterns }))
         : []
+      const guessed = (parsedRes?.guessedNodes || [])
+        .filter(rn => placedGids.has(rn.node.groupId))
+        .map(rn => ({ id: rn.node.id, label: rn.node.label, blocks: rn.layers.slice(0, 4).map(l => l.path), block_count: rn.layers.length }))
 
       const limit = query.limit ?? 50
       const onlyDetours = Boolean(query.onlyDetours)
@@ -1726,6 +1721,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           kind: 'summary',
           node_count: parsedRes?.parsed.nodes.length ?? anchorMap.size,
           mapped_node_count: anchorMap.size,
+          guessed_nodes: guessed,
           unmapped_nodes: unmapped,
           edge_count: analysis.totalEdges,
           resolved_edge_count: analysis.resolvedEdges,
@@ -1778,7 +1774,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       return {
         queryType: query.type,
         title: `Mermaid Data-path 분석 (${analysis.resolvedEdges}/${analysis.totalEdges} 경로)`,
-        summary: `총 ${analysis.totalManhattanUm.toLocaleString()} µm · 핵심 ${analysis.criticalManhattanUm.toLocaleString()} µm · 역행 ${analysis.detours.length}건${unmapped.length ? ` · 미매핑 ${unmapped.length}노드` : ''}`,
+        summary: `총 ${analysis.totalManhattanUm.toLocaleString()} µm · 핵심 ${analysis.criticalManhattanUm.toLocaleString()} µm · 역행 ${analysis.detours.length}건${guessed.length ? ` · 추정 ${guessed.length}노드` : ''}${unmapped.length ? ` · 미매핑 ${unmapped.length}노드` : ''}`,
         rows,
         focusTargets,
       }

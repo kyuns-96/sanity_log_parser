@@ -50,7 +50,7 @@ import { formatLength, niceStep, round2, scrollOffset } from './canvas/helpers'
 import { computeCellLabelLayout, computeGroupFlowOverlay } from './canvas/flowLabelLayout'
 import { captureFloorplanCanvasSnapshot, copyCanvasCaptureToClipboard } from './canvas/canvasCapture'
 import { computeCtsMacroOutlineMap, computeCtsMacroSinkBindings } from './canvas/ctsCanvasHelpers'
-import { computeBistVisualGroups, computeCellLegendItems } from './canvas/bistAndLegendHelpers'
+import { computeBistVisualGroups, computeCellLegendItems, groupAnchorsOf } from './canvas/bistAndLegendHelpers'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './canvas/BlockageAndHaloOverlay'
 import { resolveEffectiveBlockages } from './canvas/blockageModel'
 import { CellPaintOverlayRenderer, type PaintedCellItem, type SelectedCellItem } from './canvas/cellPaintOverlay'
@@ -2058,16 +2058,7 @@ export function FloorplanCanvas({
   // Physical detour / backtracking analysis for Mermaid DAG flowEdges
   const dataFlowDetourEdgeIds = useMemo(() => {
     if (!flowEdges || flowEdges.length < 2) return undefined
-    const anchorMap = new Map<string, { x: number; y: number; name: string }>()
-    for (const it of cellLegendItems) {
-      if (!it.anchor || !it.layer.groupId) continue
-      anchorMap.set(it.layer.groupId, {
-        x: it.anchor.x,
-        y: it.anchor.y,
-        name: it.groupName || it.layer.groupName || it.layer.path,
-      })
-    }
-    const analysis = analyzeDataFlowPlacement(flowEdges, anchorMap, { includeControlEdges: showControlFlowEdges })
+    const analysis = analyzeDataFlowPlacement(flowEdges, groupAnchorsOf(cellLegendItems), { includeControlEdges: showControlFlowEdges })
     return analysis.detourEdgeIds.size > 0 ? analysis.detourEdgeIds : undefined
   }, [flowEdges, showControlFlowEdges, cellLegendItems])
 

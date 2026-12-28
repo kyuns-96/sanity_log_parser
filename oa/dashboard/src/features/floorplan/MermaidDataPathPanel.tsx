@@ -1,32 +1,25 @@
 /**
- * Inline Mermaid Data-path importer, live auto-mapper, unmapped node quick-fixer,
- * and placement geometry diagnostics card embedded inside Step 1 DataChainStepWorkbench.
+ * Inline Mermaid Data-path editor, review list for nodes whose block is not certain,
+ * and placement geometry diagnostics embedded inside Step 1 DataChainStepWorkbench.
  */
 
-import { useEffect, useMemo, useState } from 'react'
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  GitFork,
-  Sparkles,
-  Trash2,
-  X,
-} from 'lucide-react'
+import { useDeferredValue, useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, GitFork, Sparkles, Trash2, X } from 'lucide-react'
 import type { EffectiveMacroBox, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 import type { CellNamePackStore } from './cellNamePack'
 import type { ModuleLayer } from './moduleContours'
+import { computeCellLegendItems, groupAnchorsOf } from './canvas/bistAndLegendHelpers'
 import {
   analyzeDataFlowPlacement,
   buildStarterMermaidFromScene,
+  confirmGuesses,
+  replaceNodeLayers,
   resolveMermaidToFloorplan,
-  resolvePinPattern,
+  withMermaidDirective,
   type DataFlowEdge,
-  type MermaidResolveResult,
+  type ResolvedMermaidNode,
 } from './mermaidDataPath'
-import { orientedSize } from './floorplanApi'
 
 export interface MermaidDataPathPanelProps {
   scene: FloorplanScene | null
@@ -52,6 +45,72 @@ export interface MermaidDataPathPanelProps {
   onEditorOpenChange: (open: boolean) => void
 }
 
+const NAME_HINT = { pin: 'axi_rdata*', sram: 'u_buf/mem_*', module: 'u_top/u_dma', mux: 'u_top/u_mux' } as const
+
+/** One node to check: accept the guessed block, or write the name of the right one. */
+function ReviewRow({ item, canWrite, onFocus, onAccept, onMap }: {
+  item: ResolvedMermaidNode
+  canWrite: boolean
+  onFocus: () => void
+  onAccept: () => void
+  /** Returns why the name cannot be used, or null once it is. */
+  onMap: (name: string) => string | null
+}) {
+  const { node, layers, takenBy } = item
+  const [editing, setEditing] = useState(false)
+  const [name, setName] = useState('')
+  const [problem, setProblem] = useState(takenBy ? `블록이 이미 '${takenBy}'에 연결됨` : null)
+  const isGuess = layers.length > 0
+  const paths = layers.map(l => l.path)
+  const submit = () => {
+    if (!name.trim()) return
+    const why = onMap(name.trim())
+    setProblem(why)
+    if (!why) setEditing(false)
+  }
+  return (
+    <div className="fp-dc-mmd-rv-row">
+      <button type="button" className="fp-dc-mmd-rv-name" disabled={!isGuess} title={isGuess ? '도면에서 보기' : node.label} onClick={onFocus}>
+        {node.label}
+      </button>
+      {isGuess && !editing ? (
+        <>
+          <code className="fp-dc-mmd-rv-path" title={paths.join('\n')}>
+            <bdi>{paths[0]}</bdi>
+          </code>
+          {paths.length > 1 && <small>외 {paths.length - 1}</small>}
+          {canWrite && (
+            <span className="fp-dc-actions">
+              <button type="button" className="fp-dc-btn" onClick={onAccept}>맞음</button>
+              <button type="button" className="fp-dc-btn is-ghost" onClick={() => setEditing(true)}>변경</button>
+            </span>
+          )}
+        </>
+      ) : canWrite ? (
+        <>
+          <input
+            type="text"
+            autoFocus={editing}
+            aria-label={`${node.label} 블록 이름`}
+            value={name}
+            placeholder={NAME_HINT[node.kind]}
+            title={node.patterns.join(', ')}
+            onChange={e => setName(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter') submit()
+              if (e.key === 'Escape') setEditing(false)
+            }}
+          />
+          <button type="button" className="fp-dc-btn" disabled={!name.trim()} onClick={submit}>연결</button>
+          {problem && <small className="fp-dc-mmd-rv-problem">{problem}</small>}
+        </>
+      ) : (
+        <small>연결된 블록 없음</small>
+      )}
+    </div>
+  )
+}
+
 export function MermaidDataPathPanel({
   scene,
   cellPackStore,
@@ -71,178 +130,84 @@ export function MermaidDataPathPanel({
 }: MermaidDataPathPanelProps) {
   const [draft, setDraft] = useState(mermaidSource)
   const [replaceExisting, setReplaceExisting] = useState(true)
-  const [nodeOverrides, setNodeOverrides] = useState<Record<string, string>>({})
-  const [inlinePatternDrafts, setInlinePatternDrafts] = useState<Record<string, string>>({})
   const [edgesExpanded, setEdgesExpanded] = useState(false)
 
   // Keep draft synced when switching checklist views or AI applies a new Mermaid graph
-  useEffect(() => {
-    setDraft(mermaidSource)
-    setNodeOverrides({})
-    setInlinePatternDrafts({})
-  }, [mermaidSource])
+  useEffect(() => setDraft(mermaidSource), [mermaidSource])
 
   const resolveCtx = useMemo(
     () => ({ scene, cellPackStore, cellNamePackStore, macros }),
     [scene, cellPackStore, cellNamePackStore, macros],
   )
 
-  const preview: MermaidResolveResult | null = useMemo(() => {
-    if (!editorOpen || !draft.trim()) return null
-    return resolveMermaidToFloorplan(draft, resolveCtx, nodeOverrides)
-  }, [editorOpen, draft, resolveCtx, nodeOverrides])
-
-  const activeResolved: MermaidResolveResult | null = useMemo(() => {
-    if (!mermaidSource.trim()) return null
-    return resolveMermaidToFloorplan(mermaidSource, resolveCtx, nodeOverrides)
-  }, [mermaidSource, resolveCtx, nodeOverrides])
-
-  // Compute physical anchor map directly from current moduleLayers for live distance/detour KPIs
-  const anchorByGroupId = useMemo(() => {
-    const out = new Map<string, { x: number; y: number; name: string }>()
-    if (!flowEdges.length || !moduleLayers.length) return out
-    const macroByInst = new Map(macros.map(m => [m.inst_name, m]))
-    const regionByPath = new Map((scene?.module_regions || []).map(mr => [mr.hier_path, mr]))
-    const pins = scene?.pins || []
-    type Acc = { name: string; swx: number; swy: number; sw: number }
-    const accMap = new Map<string, Acc>()
-
-    for (const layer of moduleLayers) {
-      if (!layer.groupId) continue
-      let acc = accMap.get(layer.groupId)
-      if (!acc) {
-        acc = { name: layer.groupName || layer.groupId, swx: 0, swy: 0, sw: 0 }
-        accMap.set(layer.groupId, acc)
-      }
-      if (layer.isPin || layer.path.toLowerCase().startsWith('pin:')) {
-        const matched = resolvePinPattern(layer.path, pins)
-        for (const p of matched) {
-          acc.swx += p.x
-          acc.swy += p.y
-          acc.sw += 1
-        }
-        continue
-      }
-      const mac = macroByInst.get(layer.path)
-      if (mac) {
-        const [ow, oh] = orientedSize(mac.width, mac.height, mac.orient)
-        const w = Math.max(1, ow * oh)
-        acc.swx += (mac.llx + ow * 0.5) * w
-        acc.swy += (mac.lly + oh * 0.5) * w
-        acc.sw += w
-        continue
-      }
-      if (cellPackStore) {
-        const anc = cellPackStore.anchorForPath(layer.path)
-        if (anc) {
-          const entry = cellPackStore.treeByPath.get(layer.path)
-          const w = Math.max(1, entry?.subtreeAreaUm2 || entry?.subtreeCellCount || 1)
-          acc.swx += anc.x * w
-          acc.swy += anc.y * w
-          acc.sw += w
-          continue
-        }
-        const ht = cellNamePackStore?.hierTree
-        const hid = ht ? ht.findIdByPath(layer.path) : -1
-        if (ht && hid >= 0) {
-          const hAnc = ht.getAnchor(hid)
-          const w = Math.max(1, ht.cellCounts[hid])
-          acc.swx += hAnc.x * w
-          acc.swy += hAnc.y * w
-          acc.sw += w
-          continue
-        }
-      }
-      const mr = regionByPath.get(layer.path)
-      if (mr) {
-        const w = Math.max(1, mr.area_um2 || mr.cell_count || 1)
-        acc.swx += mr.cx * w
-        acc.swy += mr.cy * w
-        acc.sw += w
-      }
-    }
-    for (const [gid, acc] of accMap.entries()) {
-      if (acc.sw > 0) {
-        out.set(gid, { x: acc.swx / acc.sw, y: acc.swy / acc.sw, name: acc.name })
-      }
-    }
-    return out
-  }, [flowEdges.length, moduleLayers, macros, scene?.module_regions, scene?.pins, cellPackStore, cellNamePackStore])
+  const previewText = useDeferredValue(draft)
+  const preview = useMemo(
+    () => (editorOpen && previewText.trim() ? resolveMermaidToFloorplan(previewText, resolveCtx) : null),
+    [editorOpen, previewText, resolveCtx],
+  )
+  const active = useMemo(
+    () => (mermaidSource.trim() ? resolveMermaidToFloorplan(mermaidSource, resolveCtx) : null),
+    [mermaidSource, resolveCtx],
+  )
 
   const analysis = useMemo(() => {
     if (!flowEdges.length) return null
-    return analyzeDataFlowPlacement(flowEdges, anchorByGroupId, { includeControlEdges: showControlFlowEdges })
-  }, [flowEdges, anchorByGroupId, showControlFlowEdges])
+    const items = computeCellLegendItems({
+      cellPackStore,
+      cellNamePackStore,
+      moduleLayers,
+      effectiveMacros: macros,
+      pins: scene?.pins,
+      regionByPath: new Map((scene?.module_regions || []).map(r => [r.hier_path, r])),
+    })
+    return analyzeDataFlowPlacement(flowEdges, groupAnchorsOf(items), { includeControlEdges: showControlFlowEdges })
+  }, [flowEdges, moduleLayers, macros, scene, cellPackStore, cellNamePackStore, showControlFlowEdges])
 
-  const hasControlEdges = useMemo(
-    () => flowEdges.some(e => e.style === 'dashed'),
-    [flowEdges],
-  )
+  const hasControlEdges = useMemo(() => flowEdges.some(e => e.style === 'dashed'), [flowEdges])
 
-  const activeUnmappedNodes = useMemo(() => {
-    if (!activeResolved) return []
-    const placedGroupIds = new Set(moduleLayers.map(l => l.groupId).filter((x): x is string => Boolean(x)))
-    return activeResolved.nodes.filter(rn => !placedGroupIds.has(rn.node.groupId))
-  }, [activeResolved, moduleLayers])
+  const { guesses, toReview } = useMemo(() => {
+    const placed = new Set(moduleLayers.map(l => l.groupId))
+    const guesses = active?.guessedNodes.filter(n => placed.has(n.node.groupId)) || []
+    // A block the user removed from the view, or never had, is offered again.
+    const missing = active?.nodes.filter(n => !placed.has(n.node.groupId)).map(n => ({ ...n, layers: [] })) || []
+    return { guesses, toReview: [...guesses, ...missing] }
+  }, [active, moduleLayers])
 
-  function applyResolved(srcText: string, overrides: Record<string, string>, clearPrev: boolean) {
-    const res = resolveMermaidToFloorplan(srcText, resolveCtx, overrides)
-    if (res.parsed.nodes.length === 0) return
-    const nextLayers = clearPrev
-      ? res.moduleLayers
-      : [
-          ...moduleLayers.filter(l => !res.moduleLayers.some(nl => nl.path === l.path || (nl.groupId && nl.groupId === l.groupId))),
-          ...res.moduleLayers,
-        ]
+  function handleApplyDraft() {
+    if (!canWrite || !draft.trim()) return
+    const res = resolveMermaidToFloorplan(draft, resolveCtx)
+    if (!res.parsed.nodes.length) return
+    const kept = replaceExisting
+      ? []
+      : moduleLayers.filter(l => !res.moduleLayers.some(nl => nl.path === l.path || nl.groupId === l.groupId))
     onApplyMermaidDataPath({
-      mermaidSource: srcText,
-      moduleLayers: nextLayers,
+      mermaidSource: draft,
+      moduleLayers: [...kept, ...res.moduleLayers],
       flowEdges: res.flowEdges,
       showControlFlowEdges,
       enableDatapathsLayer: true,
     })
-  }
-
-  function handleApplyDraft() {
-    if (!canWrite || !draft.trim()) return
-    applyResolved(draft, nodeOverrides, replaceExisting)
     onEditorOpenChange(false)
   }
 
-  function handleInsertSample() {
-    const sample = buildStarterMermaidFromScene(resolveCtx)
-    setDraft(sample)
-    setNodeOverrides({})
-  }
-
-  function handleQuickMapUnmapped(nodeId: string) {
-    const pat = (inlinePatternDrafts[nodeId] || '').trim()
-    if (!pat || !canWrite || !mermaidSource.trim()) return
-    const nextOverrides = { ...nodeOverrides, [nodeId]: pat }
-    setNodeOverrides(nextOverrides)
-    // Append or replace `%% @map NODE_ID = pat` inside mermaidSource so mapping persists on DB save!
-    const mapLineRe = new RegExp(`^%%\\s*@?map\\s+${nodeId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[:=].*$`, 'im')
-    const directive = `  %% @map ${nodeId} = ${pat}`
-    const updatedSrc = mapLineRe.test(mermaidSource)
-      ? mermaidSource.replace(mapLineRe, directive)
-      : `${mermaidSource.trimEnd()}\n${directive}`
-    const res = resolveMermaidToFloorplan(updatedSrc, resolveCtx)
-    const targetNode = res.nodes.find(rn => rn.node.id === nodeId)
-    if (!targetNode || targetNode.layers.length === 0) return
-    const filteredExisting = moduleLayers.filter(l => l.groupId !== targetNode.node.groupId)
+  /** Stores the choice in the diagram text, so that it survives saving, and repaints only these nodes. */
+  function applyChoice(source: string, nodeIds: readonly string[]): string | null {
+    const res = resolveMermaidToFloorplan(source, resolveCtx)
+    const chosen = res.nodes.filter(n => nodeIds.includes(n.node.id))
+    const failed = chosen.find(n => !n.layers.length)
+    if (failed) return failed.takenBy ? `블록이 이미 '${failed.takenBy}'에 연결됨` : '도면에 이 이름의 블록이 없음'
     onApplyMermaidDataPath({
-      mermaidSource: updatedSrc,
-      moduleLayers: [...filteredExisting, ...targetNode.layers],
-      flowEdges: res.flowEdges.length > 0 ? res.flowEdges : flowEdges,
+      mermaidSource: source,
+      moduleLayers: replaceNodeLayers(moduleLayers, chosen),
+      flowEdges: res.flowEdges,
       showControlFlowEdges,
       enableDatapathsLayer: true,
     })
-    setInlinePatternDrafts(prev => {
-      const next = { ...prev }
-      delete next[nodeId]
-      return next
-    })
+    return null
   }
+
+  const acceptGuesses = (nodes: readonly ResolvedMermaidNode[]) =>
+    applyChoice(confirmGuesses(mermaidSource, nodes), nodes.map(n => n.node.id))
 
   const hasActiveDag = flowEdges.length > 0 || Boolean(mermaidSource.trim())
   if (!editorOpen && !hasActiveDag) return null
@@ -261,7 +226,7 @@ export function MermaidDataPathPanel({
                 type="button"
                 className="fp-dc-btn is-ghost"
                 title="현재 도면의 실제 모듈·SRAM·핀 기준 샘플 채우기"
-                onClick={handleInsertSample}
+                onClick={() => setDraft(buildStarterMermaidFromScene(resolveCtx))}
               >
                 <Sparkles size={11} aria-hidden="true" />예시 넣기
               </button>
@@ -284,10 +249,11 @@ export function MermaidDataPathPanel({
             value={draft}
             onChange={e => setDraft(e.target.value)}
             placeholder={
+              '설계팀 Mermaid를 그대로 붙여 넣으세요.\n\n' +
               'flowchart LR\n' +
-              '  IN(("AXI In<br/>pin:axi_r*"))\n' +
-              '  DMA["DMA Read<br/>*u_dma_rd*"]\n' +
-              '  BUF[("SRAM<br/>*u_sram_*")]\n' +
+              '  IN(("axi_rdata[127:0]"))\n' +
+              '  DMA["u_top.u_dma_rd<br/>(DMA read)"]\n' +
+              '  BUF[("Input SRAM<br/>u_top.u_ibuf")]\n' +
               '  IN ==>|256b| DMA ==>|256b| BUF'
             }
           />
@@ -295,16 +261,12 @@ export function MermaidDataPathPanel({
           {preview && (
             <div className="fp-dc-mmd-preview">
               <span className="fp-dc-mmd-stat">
-                노드 <b>{preview.parsed.nodes.length}</b>
-                {' · '}자동 매핑 <b className="is-ok">{preview.mappedCount}</b>
-                {preview.unmappedNodes.length > 0 && (
-                  <span className="is-warn"> · 미매핑 <b>{preview.unmappedNodes.length}</b></span>
-                )}
-                {' · '}연결 <b>{preview.flowEdges.length}</b>
+                노드 <b>{preview.nodes.length}</b> · 연결 <b>{preview.flowEdges.length}</b>
+                {' · '}확정 <b className="is-ok">{preview.mappedCount - preview.guessedNodes.length}</b>
+                {preview.guessedNodes.length > 0 && <> · 추정 <b className="is-warn">{preview.guessedNodes.length}</b></>}
+                {preview.unmappedNodes.length > 0 && <> · 미매핑 <b className="is-warn">{preview.unmappedNodes.length}</b></>}
               </span>
-              {preview.parsed.warnings.length > 0 && (
-                <div className="fp-dc-mmd-warn-line">{preview.parsed.warnings[0]}</div>
-              )}
+              {preview.parsed.warnings.map(w => <div key={w} className="fp-dc-mmd-warn-line">{w}</div>)}
             </div>
           )}
 
@@ -334,12 +296,37 @@ export function MermaidDataPathPanel({
               <button
                 type="button"
                 className="fp-dc-btn is-primary"
-                disabled={!canWrite || !preview || preview.parsed.nodes.length === 0}
+                disabled={!canWrite || !preview || preview.nodes.length === 0}
                 onClick={handleApplyDraft}
               >
                 도면에 적용
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {hasActiveDag && !editorOpen && toReview.length > 0 && (
+        <div className="fp-dc-mmd-review">
+          <div className="fp-dc-mmd-subhead">
+            <span>확인할 노드 {toReview.length}</span>
+            {canWrite && guesses.length > 1 && (
+              <button type="button" className="fp-link-btn" onClick={() => acceptGuesses(guesses)}>
+                추정 {guesses.length}개 모두 맞음
+              </button>
+            )}
+          </div>
+          <div className="fp-dc-mmd-rv-list">
+            {toReview.map(item => (
+              <ReviewRow
+                key={item.node.id}
+                item={item}
+                canWrite={canWrite}
+                onFocus={() => onFocusModule(`grp:${item.node.groupId}`)}
+                onAccept={() => acceptGuesses([item])}
+                onMap={name => applyChoice(withMermaidDirective(mermaidSource, `map ${item.node.id}`, name), [item.node.id])}
+              />
+            ))}
           </div>
         </div>
       )}
@@ -405,51 +392,6 @@ export function MermaidDataPathPanel({
               )}
             </div>
           </div>
-
-          {activeUnmappedNodes.length > 0 && (
-            <div className="fp-dc-mmd-unmapped">
-              <div className="fp-dc-mmd-subhead">
-                <AlertTriangle size={11} aria-hidden="true" />
-                미매핑 노드 {activeUnmappedNodes.length}개 — 패턴 입력으로 즉시 연결
-              </div>
-              {activeUnmappedNodes.slice(0, 6).map(rn => {
-                const val = inlinePatternDrafts[rn.node.id] ?? (rn.node.patterns.join(', ') || '')
-                const kindTag = rn.node.kind === 'sram' ? 'SRAM' : rn.node.kind === 'pin' ? 'PIN' : 'MOD'
-                return (
-                  <div key={rn.node.id} className="fp-dc-mmd-unmap-row">
-                    <span className="fp-dc-mmd-unmap-lbl" title={`${rn.node.id}: ${rn.node.label}`}>
-                      <em className="fp-dc-mtag">{kindTag}</em>
-                      {rn.node.label}
-                    </span>
-                    {canWrite && (
-                      <div className="fp-dc-mmd-unmap-in">
-                        <input
-                          type="text"
-                          value={val}
-                          placeholder={rn.node.kind === 'pin' ? 'pin:axi_*' : rn.node.kind === 'sram' ? 'sram:*mem*' : '*inst*'}
-                          onChange={e => setInlinePatternDrafts(prev => ({ ...prev, [rn.node.id]: e.target.value }))}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault()
-                              handleQuickMapUnmapped(rn.node.id)
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="fp-dc-btn"
-                          disabled={!val.trim()}
-                          onClick={() => handleQuickMapUnmapped(rn.node.id)}
-                        >
-                          연결
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
 
           {analysis.detours.length > 0 && (
             <div className="fp-dc-mmd-detours">

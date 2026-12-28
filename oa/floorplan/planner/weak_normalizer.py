@@ -875,6 +875,7 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "apply_mermaid": "datapath.import_mermaid",
             "mermaid_datapath": "datapath.import_mermaid",
             "remap_mermaid_node": "datapath.import_mermaid",
+            "confirm_mermaid_guess": "datapath.import_mermaid",
             "extract_dataflow": "datapath.import_mermaid",
             "extract_data_flow": "datapath.import_mermaid",
             "show_dataflow": "datapath.import_mermaid",
@@ -892,6 +893,8 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             norm["operation"] = "add"
         elif orig_atype == "remap_mermaid_node" and "operation" not in norm:
             norm["operation"] = "remap_node"
+        elif orig_atype == "confirm_mermaid_guess" and "operation" not in norm:
+            norm["operation"] = "confirm_guess"
         elif orig_atype in ("extract_dataflow", "extract_data_flow", "show_dataflow") and "operation" not in norm:
             norm["operation"] = "extract"
         elif orig_atype == "set_datapath_link" and "operation" not in norm:
