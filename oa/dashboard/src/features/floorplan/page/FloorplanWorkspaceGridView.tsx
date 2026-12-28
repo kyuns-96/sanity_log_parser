@@ -241,6 +241,12 @@ export interface FloorplanWorkspaceGridViewProps {
   handleAddPinAt: (xUm: number, yUm: number) => void
   onlyChangedTcl: boolean
   setOnlyChangedTcl: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  cleanSlateTcl?: boolean
+  setCleanSlateTcl?: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  miniDrcViolations?: readonly import("../drc/miniDrcEngine").MiniDrcViolation[] | null
+  showMiniDrcOverlay?: boolean
+  miniDrcBadge?: { errors: number; warnings: number } | null
+  onOpenAutoPlacementDock?: (tab?: 'candidates' | 'drc' | 'corpus') => void
   handleSaveProposal: (title: string, note: string) => Promise<void>
   fullscreenContextLabel: string
   floatingNavRightSpan: number
@@ -548,6 +554,12 @@ export function FloorplanWorkspaceGridView({
   handleAddPinAt,
   onlyChangedTcl,
   setOnlyChangedTcl,
+  cleanSlateTcl,
+  setCleanSlateTcl,
+  miniDrcViolations,
+  showMiniDrcOverlay,
+  miniDrcBadge,
+  onOpenAutoPlacementDock,
   handleSaveProposal,
   fullscreenContextLabel,
   floatingNavRightSpan,
@@ -1121,6 +1133,12 @@ export function FloorplanWorkspaceGridView({
                     canWrite={canWrite}
                     onlyChangedTcl={onlyChangedTcl}
                     onOnlyChangedTclChange={setOnlyChangedTcl}
+                    cleanSlateTcl={cleanSlateTcl}
+                    onCleanSlateTclChange={setCleanSlateTcl}
+                    miniDrcViolations={miniDrcViolations}
+                    showMiniDrcOverlay={showMiniDrcOverlay}
+                    miniDrcBadge={miniDrcBadge}
+                    onOpenAutoPlacementDock={onOpenAutoPlacementDock}
                     onSaveProposal={handleSaveProposal}
                     isFullscreen={isFullscreen}
                     onToggleFullscreen={isSplit ? undefined : handleToggleFullscreen}

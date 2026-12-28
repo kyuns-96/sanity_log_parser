@@ -516,8 +516,28 @@ export type FloorplanAction =
   | { type: 'sandbox.set_halo'; targets?: string[]; haloUm?: number | [number, number, number, number]; reset?: boolean }
   | { type: 'sandbox.set_snap'; enabled?: boolean; gridUm?: 0 | 1 | 5 | 10; onlyChangedTcl?: boolean }
   | { type: 'sandbox.history'; direction: 'undo' | 'redo' }
-  | { type: 'sandbox.export_tcl'; format: 'innovus' | 'icc2' | 'csv'; onlyChanged?: boolean }
+  | { type: 'sandbox.export_tcl'; format: 'innovus' | 'icc2' | 'csv'; onlyChanged?: boolean; cleanSlate?: boolean }
   | { type: 'sandbox.reset'; targets?: string[] }
+  | {
+      type: 'auto_place.run'
+      mode?: 'top_partition' | 'macro_place' | 'clean_slate_re_floorplan'
+      ignoreExistingCells?: boolean
+      targetUtil?: number
+      haloUm?: number
+      channelUm?: number
+      pdnSnap?: boolean
+      enableGwtw?: boolean
+      applyBest?: boolean
+    }
+  | { type: 'auto_place.select_candidate'; candidateId?: string; index?: number; apply?: boolean }
+  | { type: 'auto_place.toggle_drc_overlay'; enabled?: boolean; openDock?: boolean }
+  | {
+      type: 'auto_place.save_decision'
+      title: string
+      approvalReason?: string
+      applicabilityConditions?: string
+      isCorpusEnabled?: boolean
+    }
 
   // ── B3. Review, Checklist, AHB SRAM & Datapaths (Tier 0 / Tier 1 Draft / Tier 2 Persist) ──
   | {
@@ -834,6 +854,8 @@ export type FloorplanQuery =
   | { type: 'query.checklist_views'; itemQuery?: string }
   | { type: 'query.sandbox_drc' }
   | { type: 'query.placement_brief' }
+  | { type: 'query.auto_place_status' }
+  | { type: 'query.mini_drc_report' }
 
 export type FloorplanClarificationReason = 'ambiguous_target' | 'missing_parameter' | 'confirm_scope'
 

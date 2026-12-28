@@ -198,7 +198,7 @@ export interface CanvasHandle {
   fitCtsLongestPaths: () => { ok: boolean; detail: string }
   setSandboxSnapOptions: (opts: { enabled?: boolean; gridUm?: 0 | 1 | 5 | 10 }) => void
   runSandboxHistory: (direction: 'undo' | 'redo') => { ok: boolean; detail: string }
-  exportSandboxTcl: (format: 'innovus' | 'icc2' | 'csv', onlyChanged?: boolean) => { ok: boolean; detail: string }
+  exportSandboxTcl: (format: 'innovus' | 'icc2' | 'csv', onlyChanged?: boolean, cleanSlate?: boolean) => { ok: boolean; detail: string }
   addRuler: (x1: number, y1: number, x2: number, y2: number, opts?: { manhattan?: boolean }) => void
   setRulers: (items: RulerItem[]) => void
   clearRulers: () => void

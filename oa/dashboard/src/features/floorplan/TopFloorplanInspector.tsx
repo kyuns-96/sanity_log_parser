@@ -95,6 +95,7 @@ interface TopFloorplanInspectorProps {
   isDirty: boolean
   canWrite: boolean
   onFocusPoint: (x: number, y: number) => void
+  onOpenAutoPartition?: () => void
   onOpenVisioExport?: () => void
   onOpenVisioImport?: () => void
   onNotify?: (msg: string) => void
@@ -269,6 +270,7 @@ export function TopFloorplanInspector({
   isDirty,
   canWrite,
   onFocusPoint,
+  onOpenAutoPartition,
   onOpenVisioExport,
   onOpenVisioImport,
   onNotify,
@@ -633,6 +635,17 @@ export function TopFloorplanInspector({
           >
             <FilePlus2 size={12} /><span>백지 TOP</span>
           </button>
+          {onOpenAutoPartition && (
+            <button
+              type="button"
+              className="fp-top-mini-btn"
+              data-testid="top-auto-partition-btn"
+              onClick={onOpenAutoPartition}
+              title="TritonPart · RPolyPlan · WISP 기반 TOP Sub-block 자동 파티셔닝 & L자 직교 Shaping"
+            >
+              <Layers size={12} /><span>자동 분할 · L자</span>
+            </button>
+          )}
           {onOpenVisioImport && (
             <button
               type="button"
@@ -1823,7 +1836,18 @@ export function TopFloorplanInspector({
                     <Download size={13} /><span>Visio (.vsdx) 내보내기</span>
                   </Button>
                 )}
-                {onOpenVisioImport && (
+                {onOpenAutoPartition && (
+            <button
+              type="button"
+              className="fp-top-mini-btn"
+              data-testid="top-auto-partition-btn"
+              onClick={onOpenAutoPartition}
+              title="TritonPart · RPolyPlan · WISP 기반 TOP Sub-block 자동 파티셔닝 & L자 직교 Shaping"
+            >
+              <Layers size={12} /><span>자동 분할 · L자</span>
+            </button>
+          )}
+          {onOpenVisioImport && (
                   <Button
                     size="sm"
                     variant="outline"

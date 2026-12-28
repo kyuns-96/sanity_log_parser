@@ -14,7 +14,28 @@ from pydantic import BaseModel, ConfigDict, Field
 from common.area_power.config import Settings
 from common.area_power.db import Database as AreaDatabase
 from common.area_power.errors import DomainError
-from common.floorplan import ConfluenceNotConfigured, ConfluencePublishError, TopVisioParseRequest
+from common.floorplan import (
+    AutoPlacementRequest,
+    ConfluenceNotConfigured,
+    ConfluencePublishError,
+    PnrFeedbackModel,
+    SaveAutoPlacementDecisionInput,
+    TopVisioParseRequest,
+)
+from .auto_placement_service import (
+    EvaluateLivePlacementInput,
+    TopAutoPartitionInput,
+    cancel_auto_placement_job,
+    evaluate_auto_placement_live,
+    get_auto_placement_input_status,
+    get_auto_placement_job,
+    list_auto_placement_decisions,
+    list_auto_placement_jobs,
+    record_auto_placement_pnr_feedback,
+    run_top_auto_partition,
+    save_auto_placement_decision,
+    submit_auto_placement_job,
+)
 from common.floorplan._rust_accel import get_rust_accel
 from common.sanity_common import ReviewError
 from common.sanity_db import Database as HostDatabase
@@ -744,15 +765,68 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
         proposal_id: UUID,
         fmt: Literal["innovus", "icc2", "csv"] = Query(default="innovus"),
         only_changed: bool = Query(default=False),
+        clean_slate: bool = Query(default=False),
         ctx=Depends(context),
     ):
         svc, _ = ctx
-        text_body, fname, mime = export_proposal_script(svc, proposal_id, fmt=fmt, only_changed=only_changed)
+        text_body, fname, mime = export_proposal_script(
+            svc, proposal_id, fmt=fmt, only_changed=only_changed, clean_slate=clean_slate
+        )
         return Response(
             content=text_body.encode("utf-8"),
             media_type=mime,
             headers={"Content-Disposition": f'attachment; filename="{fname}"'},
         )
+
+    @router.get("/versions/{fp_version_id}/auto-placement/input-status")
+    def auto_placement_input_status_route(fp_version_id: UUID, ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(get_auto_placement_input_status(svc, fp_version_id))
+
+    @router.post("/versions/{fp_version_id}/auto-placement/jobs", status_code=201)
+    def submit_auto_placement_job_route(fp_version_id: UUID, body: AutoPlacementRequest, ctx=Depends(context)):
+        svc, identity = ctx
+        return json_resp(submit_auto_placement_job(svc, fp_version_id, body, identity.user_id), status_code=201)
+
+    @router.get("/versions/{fp_version_id}/auto-placement/jobs")
+    def list_auto_placement_jobs_route(fp_version_id: UUID, ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(list_auto_placement_jobs(svc, fp_version_id))
+
+    @router.get("/auto-placement/jobs/{job_id}")
+    def get_auto_placement_job_route(job_id: str, ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(get_auto_placement_job(svc, job_id))
+
+    @router.post("/auto-placement/jobs/{job_id}/cancel")
+    def cancel_auto_placement_job_route(job_id: str, ctx=Depends(context)):
+        svc, identity = ctx
+        return json_resp(cancel_auto_placement_job(svc, job_id, identity.user_id))
+
+    @router.post("/versions/{fp_version_id}/auto-placement/evaluate")
+    def evaluate_auto_placement_live_route(fp_version_id: UUID, body: EvaluateLivePlacementInput, ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(evaluate_auto_placement_live(svc, fp_version_id, body))
+
+    @router.post("/versions/{fp_version_id}/auto-placement/decisions", status_code=201)
+    def save_auto_placement_decision_route(fp_version_id: UUID, body: SaveAutoPlacementDecisionInput, ctx=Depends(context)):
+        svc, identity = ctx
+        return json_resp(save_auto_placement_decision(svc, fp_version_id, body, identity.user_id), status_code=201)
+
+    @router.get("/versions/{fp_version_id}/auto-placement/decisions")
+    def list_auto_placement_decisions_route(fp_version_id: UUID, ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(list_auto_placement_decisions(svc, fp_version_id))
+
+    @router.post("/auto-placement/decisions/{decision_id}/pnr-feedback")
+    def record_auto_placement_pnr_feedback_route(decision_id: str, body: PnrFeedbackModel, ctx=Depends(context)):
+        svc, identity = ctx
+        return json_resp(record_auto_placement_pnr_feedback(svc, decision_id, body, identity.user_id))
+
+    @router.post("/projects/{project_id}/top-auto-partition")
+    def run_top_auto_partition_route(project_id: UUID, body: TopAutoPartitionInput, ctx=Depends(context)):
+        svc, identity = ctx
+        return json_resp(run_top_auto_partition(svc, project_id, body, identity.user_id))
 
     @router.post("/versions/{fp_version_id}/confluence-preview")
     def confluence_preview_route(fp_version_id: UUID, body: ConfluencePublishOptionsInput, ctx=Depends(context)):

@@ -5391,6 +5391,7 @@ def export_proposal_script(
     *,
     fmt: Literal["innovus", "icc2", "csv"] = "innovus",
     only_changed: bool = False,
+    clean_slate: bool = False,
 ) -> tuple[str, str, str]:
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
@@ -5402,11 +5403,11 @@ def export_proposal_script(
         overrides = [MacroOverride.model_validate(item) for item in (prop["payload"].get("overrides") or [])]
         title = prop["payload"].get("title") or "proposal"
         fp_ver = fp_row["payload"].get("fp_ver") or "fp"
-        safe_base = f"{scene.design_name}_{fp_ver}"
+        safe_base = f"{scene.design_name}_{fp_ver}{'_clean_slate' if clean_slate else ''}"
         if fmt == "innovus":
-            return (export_innovus_tcl(scene, overrides, proposal_title=title, only_changed=only_changed), f"{safe_base}_innovus.tcl", "text/plain; charset=utf-8")
+            return (export_innovus_tcl(scene, overrides, proposal_title=title, only_changed=only_changed, clean_slate=clean_slate), f"{safe_base}_innovus.tcl", "text/plain; charset=utf-8")
         if fmt == "icc2":
-            return (export_icc2_tcl(scene, overrides, proposal_title=title, only_changed=only_changed), f"{safe_base}_icc2.tcl", "text/plain; charset=utf-8")
+            return (export_icc2_tcl(scene, overrides, proposal_title=title, only_changed=only_changed, clean_slate=clean_slate), f"{safe_base}_icc2.tcl", "text/plain; charset=utf-8")
         return (export_delta_csv(scene, overrides), f"{safe_base}_delta.csv", "text/csv; charset=utf-8")
 
 

@@ -140,6 +140,30 @@ export interface UseFloorplanCommandHostParams {
   boundDrawFfOnly: boolean
   boundPreferredTool: BoundSourceTool
   onlyChangedTcl: boolean
+  cleanSlateTcl?: boolean
+  setCleanSlateTcl?: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  autoPlacementJob?: import("../autoPlacementApi").AutoPlacementJobRecord | null
+  selectedAutoPlacementCandidateId?: string | null
+  miniDrcReport?: import("../drc/miniDrcEngine").MiniDrcReport | null
+  showMiniDrcOverlay?: boolean
+  setShowMiniDrcOverlay?: (on: boolean, openDock?: boolean) => void
+  runAutoPlacement?: (opts: {
+    mode?: 'top_partition' | 'macro_place' | 'clean_slate_re_floorplan'
+    ignoreExistingCells?: boolean
+    targetUtil?: number
+    haloUm?: number
+    channelUm?: number
+    pdnSnap?: boolean
+    enableGwtw?: boolean
+    applyBest?: boolean
+  }) => Promise<{ ok: boolean; detail: string }>
+  selectAutoPlacementCandidate?: (opts: { candidateId?: string; index?: number; apply?: boolean }) => { ok: boolean; detail: string }
+  saveAutoPlacementDecision?: (opts: {
+    title: string
+    approvalReason?: string
+    applicabilityConditions?: string
+    isCorpusEnabled?: boolean
+  }) => Promise<{ ok: boolean; detail: string }>
   showStepProgression: boolean
   inspectorWidthOverride: "auto" | "narrow" | "wide"
   topReviewMode: "planner" | "viewer"
@@ -345,6 +369,16 @@ export function useFloorplanCommandHost({
   boundDrawFfOnly,
   boundPreferredTool,
   onlyChangedTcl,
+  cleanSlateTcl,
+  setCleanSlateTcl,
+  autoPlacementJob,
+  selectedAutoPlacementCandidateId,
+  miniDrcReport,
+  showMiniDrcOverlay,
+  setShowMiniDrcOverlay,
+  runAutoPlacement,
+  selectAutoPlacementCandidate,
+  saveAutoPlacementDecision,
   showStepProgression,
   inspectorWidthOverride,
   topReviewMode,
@@ -582,6 +616,11 @@ export function useFloorplanCommandHost({
     boundDrawFfOnly,
     boundPreferredTool,
     onlyChangedTcl,
+    cleanSlateTcl,
+    autoPlacementJob,
+    selectedAutoPlacementCandidateId,
+    miniDrcReport,
+    showMiniDrcOverlay,
     showStepProgression,
     inspectorWidthOverride,
     topReviewMode,
@@ -774,6 +813,11 @@ export function useFloorplanCommandHost({
     openConfluenceDialog: openPublishDialog,
     saveReview: handleSaveReview,
     saveProposal: handleSaveProposal,
+    setCleanSlateTcl,
+    runAutoPlacement,
+    selectAutoPlacementCandidate,
+    setShowMiniDrcOverlay,
+    saveAutoPlacementDecision,
     setNotice,
     ppaContext,
     highlightPpaFindings: handleHighlightPpaFindings,

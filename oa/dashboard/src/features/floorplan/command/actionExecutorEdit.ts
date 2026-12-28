@@ -1434,8 +1434,53 @@ export async function executeFloorplanActions(
             record(false, '대상 캔버스 없음')
             break
           }
-          const res = primary.canvasHandle.exportSandboxTcl(action.format, action.onlyChanged)
+          if (action.cleanSlate !== undefined) host.setCleanSlateTcl?.(action.cleanSlate)
+          const res = primary.canvasHandle.exportSandboxTcl(action.format, action.onlyChanged, action.cleanSlate)
           record(res.ok, res.detail)
+          break
+        }
+
+        case 'auto_place.run': {
+          if (!host.runAutoPlacement) {
+            record(false, '자동 배치 실행기가 연결되지 않았습니다.')
+            break
+          }
+          const res = await host.runAutoPlacement({
+            mode: action.mode,
+            ignoreExistingCells: action.ignoreExistingCells,
+            targetUtil: action.targetUtil,
+            haloUm: action.haloUm,
+            channelUm: action.channelUm,
+            pdnSnap: action.pdnSnap,
+            enableGwtw: action.enableGwtw,
+            applyBest: action.applyBest,
+          })
+          record(res.ok, res.detail)
+          break
+        }
+
+        case 'auto_place.select_candidate': {
+          if (!host.selectAutoPlacementCandidate) {
+            record(false, '자동 배치 후보 선택기가 연결되지 않았습니다.')
+            break
+          }
+          const res = host.selectAutoPlacementCandidate({
+            candidateId: action.candidateId,
+            index: action.index,
+            apply: action.apply,
+          })
+          record(res.ok, res.detail)
+          break
+        }
+
+        case 'auto_place.toggle_drc_overlay': {
+          if (!host.setShowMiniDrcOverlay) {
+            record(false, '간이 DRC 오버레이 제어기가 연결되지 않았습니다.')
+            break
+          }
+          const next = action.enabled !== undefined ? action.enabled : !host.showMiniDrcOverlay
+          host.setShowMiniDrcOverlay(next, action.openDock)
+          record(true, next ? '브라우저 간이 DRC 오버레이 표시' : '브라우저 간이 DRC 오버레이 숨김')
           break
         }
 
@@ -2166,6 +2211,17 @@ export async function executeConfirmedTier2Action(
     }
     await host.saveChecklistTemplate(nextItems)
     return { ok: true, detail: `체크리스트 템플릿 (${nextItems.length}개 항목)을 DB에 저장했습니다.` }
+  }
+  if (action.type === 'auto_place.save_decision') {
+    if (!host.saveAutoPlacementDecision) {
+      return { ok: false, detail: '배치 확정안 저장 기능이 연결되지 않았습니다.' }
+    }
+    return await host.saveAutoPlacementDecision({
+      title: action.title,
+      approvalReason: action.approvalReason,
+      applicabilityConditions: action.applicabilityConditions,
+      isCorpusEnabled: action.isCorpusEnabled,
+    })
   }
   return { ok: false, detail: `확인 실행 대상이 아닌 액션입니다: ${action.type}` }
 }

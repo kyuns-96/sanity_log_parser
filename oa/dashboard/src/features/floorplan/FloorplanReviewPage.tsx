@@ -14,6 +14,15 @@ import { type ViewerPreset, type ViewerPresetsResponse } from './viewerPresets'
 import { type CtsPanelTab } from './CtsAnalyzerDock'
 import { StepProgressionPanel } from './StepProgressionPanel'
 import { TopFloorplanWorkspace } from './TopFloorplanWorkspace'
+import { AutoPlacementDock, type AutoPlacementDockTab } from './AutoPlacementDock'
+import {
+  saveAutoPlacementDecision,
+  submitAutoPlacementJob,
+  type AutoPlacementCandidate,
+  type AutoPlacementJobRecord,
+} from './autoPlacementApi'
+import { DEFAULT_MINI_DRC_CONFIG, useMiniDrcWorker } from './drc/useMiniDrcWorker'
+import type { MiniDrcConfig } from './drc/miniDrcEngine'
 import { DENSITY_MAP_META, normalizeDensityMapMode, type DensityMapMode } from './densityMap'
 import { getStageSpec, groupVersionsByCatalog, normalizeDesignStep, pickLatestStageVersion, resolveVersionStage, type DesignStep } from './designSteps'
 import { extractGroupRulesFromLayers } from './checklistReuse'
@@ -236,6 +245,13 @@ export default function FloorplanReviewPage() {
   const [activeViewerTabId, setActiveViewerTabId] = useState<string>('win-1')
   const [pendingViewerTabId, setPendingViewerTabId] = useState<string | null>(null)
   const [onlyChangedTcl, setOnlyChangedTcl] = useState(false)
+  const [cleanSlateTcl, setCleanSlateTcl] = useState(false)
+  const [autoPlaceDockOpen, setAutoPlaceDockOpen] = useState(false)
+  const [autoPlaceDockTab, setAutoPlaceDockTab] = useState<AutoPlacementDockTab>('candidates')
+  const [showMiniDrcOverlay, setShowMiniDrcOverlay] = useState(false)
+  const [miniDrcConfig, setMiniDrcConfig] = useState<MiniDrcConfig>(DEFAULT_MINI_DRC_CONFIG)
+  const [activeAutoPlaceJob, setActiveAutoPlaceJob] = useState<AutoPlacementJobRecord | null>(null)
+  const [selectedAutoPlaceCandId, setSelectedAutoPlaceCandId] = useState<string | null>(null)
   const [publishOpen, setPublishOpen] = useState(false)
   const [reuseOpen, setReuseOpen] = useState(false)
   const [reuseInitialTab, setReuseInitialTab] = useState<ReuseDialogTab>('project')
@@ -3012,6 +3028,120 @@ export default function FloorplanReviewPage() {
     }
   }, [atlas, auth, blocks, project])
 
+  const { report: miniDrcReport, running: miniDrcRunning } = useMiniDrcWorker(
+    detail?.scene ?? null,
+    overrides,
+    userBlockages,
+    miniDrcConfig,
+    Boolean(detail?.scene && (autoPlaceDockOpen || showMiniDrcOverlay || tool === 'sandbox')),
+  )
+
+  const handleApplyAutoPlaceCandidate = useCallback((cand: AutoPlacementCandidate) => {
+    const sc = detail?.scene
+    if (!sc || !cand.macro_placements?.length) return
+    const next = new Map<string, MacroOverride>(overrides)
+    for (const mp of cand.macro_placements) {
+      const existing = next.get(mp.inst_name)
+      if (existing?.locked) continue
+      next.set(mp.inst_name, {
+        inst_name: mp.inst_name,
+        llx: mp.x,
+        lly: mp.y,
+        orient: mp.orient,
+        halo_um: mp.halo_um,
+        locked: mp.locked,
+        unplaced: false,
+      })
+    }
+    setOverrides(next)
+    setTool('sandbox')
+  }, [detail?.scene, overrides])
+
+  const handleOpenAutoPlacementDock = useCallback((tab: AutoPlacementDockTab = 'candidates') => {
+    setAutoPlaceDockTab(tab)
+    setAutoPlaceDockOpen(true)
+  }, [])
+
+  const handleFocusMiniDrcBbox = useCallback((bbox: [number, number, number, number]) => {
+    canvasHandleRef.current?.focusBbox(bbox, 0.25)
+  }, [])
+
+  const handleDownloadCleanSlateTcl = useCallback((format: 'innovus' | 'icc2', cs: boolean) => {
+    canvasHandleRef.current?.exportSandboxTcl(format, false, cs)
+  }, [])
+
+  const handleRunAutoPlacementCmd = useCallback(async (opts: {
+    mode?: 'top_partition' | 'macro_place' | 'clean_slate_re_floorplan'
+    ignoreExistingCells?: boolean
+    targetUtil?: number
+    haloUm?: number
+    channelUm?: number
+    pdnSnap?: boolean
+    enableGwtw?: boolean
+    applyBest?: boolean
+  }) => {
+    if (!selectedFpId || !detail?.scene) return { ok: false, detail: '활성 Floorplan 버전이 없습니다.' }
+    const locked = detail.scene.macros
+      .map(m => {
+        const ov = overrides.get(m.inst_name)
+        if (!ov?.locked || ov.unplaced) return null
+        return { inst_name: m.inst_name, llx: ov.llx, lly: ov.lly, orient: ov.orient, halo_um: ov.halo_um ?? m.halo_um }
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+    const job = await submitAutoPlacementJob(auth.request, selectedFpId, {
+      mode: opts.mode || 'clean_slate_re_floorplan',
+      ignore_existing_cells: opts.ignoreExistingCells ?? true,
+      locked_macros: locked,
+      target_util: opts.targetUtil ?? 0.65,
+      halo_um: opts.haloUm ?? 3.0,
+      channel_um: opts.channelUm ?? 20.0,
+      pdn_snap: opts.pdnSnap ?? true,
+      enable_llm_review: true,
+      enable_gwtw: Boolean(opts.enableGwtw),
+      run_inline: true,
+    })
+    setActiveAutoPlaceJob(job)
+    setAutoPlaceDockTab('candidates')
+    setAutoPlaceDockOpen(true)
+    const cands = job.result?.candidates ?? []
+    if (cands.length > 0) {
+      const recId = job.result?.llm_review_summary?.recommended_candidate_id || cands[0].candidate_id
+      const chosen = cands.find(c => c.candidate_id === recId) || cands[0]
+      setSelectedAutoPlaceCandId(chosen.candidate_id)
+      if (opts.applyBest !== false) handleApplyAutoPlaceCandidate(chosen)
+      return { ok: true, detail: `자동 배치 완료 (${cands.length}개 후보안 · 추천: ${chosen.label})` }
+    }
+    return { ok: true, detail: `자동 배치 작업(${job.job_id.slice(0, 8)}) 제출됨` }
+  }, [auth.request, detail?.scene, handleApplyAutoPlaceCandidate, overrides, selectedFpId])
+
+  const handleSaveAutoPlaceDecisionCmd = useCallback(async (opts: {
+    title?: string
+    approvalReason?: string
+    applicabilityConditions?: string
+    isCorpusEnabled?: boolean
+  }) => {
+    if (!selectedFpId || !detail?.scene) return { ok: false, detail: '활성 Floorplan 버전이 없습니다.' }
+    const ovList = detail.scene.macros.map(m => overrides.get(m.inst_name) ?? {
+      inst_name: m.inst_name, llx: m.llx, lly: m.lly, orient: m.orient, halo_um: m.halo_um, locked: false, unplaced: false,
+    })
+    const saved = await saveAutoPlacementDecision(auth.request, selectedFpId, {
+      job_id: activeAutoPlaceJob?.job_id ?? null,
+      selected_candidate_id: selectedAutoPlaceCandId ?? '',
+      title: (opts.title || '').trim() || 'AI 확정 배치안',
+      overrides: ovList,
+      approval_reason: (opts.approvalReason || '').trim(),
+      applicability_conditions: (opts.applicabilityConditions || '').trim(),
+      is_corpus_enabled: opts.isCorpusEnabled ?? true,
+      create_proposal: true,
+    })
+    void loadDetail(selectedFpId)
+    return { ok: true, detail: `배치 확정안 저장 완료 (${saved.is_corpus_enabled ? '코퍼스 등록됨' : '이력 저장'})` }
+  }, [activeAutoPlaceJob?.job_id, auth.request, detail?.scene, loadDetail, overrides, selectedAutoPlaceCandId, selectedFpId])
+
+  const miniDrcBadge = miniDrcReport
+    ? { errors: miniDrcReport.errorCount, warnings: miniDrcReport.warningCount }
+    : null
+
   const {
     aiCommandHostRef,
   } = useFloorplanCommandHost({
@@ -3123,6 +3253,34 @@ export default function FloorplanReviewPage() {
     boundDrawFfOnly,
     boundPreferredTool,
     onlyChangedTcl,
+    cleanSlateTcl,
+    setCleanSlateTcl,
+    autoPlacementJob: activeAutoPlaceJob,
+    selectedAutoPlacementCandidateId: selectedAutoPlaceCandId,
+    miniDrcReport,
+    showMiniDrcOverlay,
+    setShowMiniDrcOverlay: (on, openDock) => {
+      setShowMiniDrcOverlay(on)
+      if (openDock) {
+        setAutoPlaceDockTab('drc')
+        setAutoPlaceDockOpen(true)
+      }
+    },
+    runAutoPlacement: handleRunAutoPlacementCmd,
+    selectAutoPlacementCandidate: opts => {
+      const cands = activeAutoPlaceJob?.result?.candidates ?? []
+      if (!cands.length) return { ok: false, detail: '선택할 자동 배치 후보안이 없습니다.' }
+      const target = opts.candidateId
+        ? cands.find(c => c.candidate_id === opts.candidateId)
+        : opts.index !== undefined
+          ? cands[Math.max(0, Math.min(cands.length - 1, opts.index - 1))]
+          : cands[0]
+      if (!target) return { ok: false, detail: `후보안 '${opts.candidateId || opts.index}'을 찾지 못했습니다.` }
+      setSelectedAutoPlaceCandId(target.candidate_id)
+      if (opts.apply !== false) handleApplyAutoPlaceCandidate(target)
+      return { ok: true, detail: `후보안 '${target.label}' 선택${opts.apply !== false ? ' 및 샌드박스 적용' : ''}` }
+    },
+    saveAutoPlacementDecision: handleSaveAutoPlaceDecisionCmd,
     showStepProgression,
     inspectorWidthOverride,
     topReviewMode,
@@ -3566,6 +3724,12 @@ export default function FloorplanReviewPage() {
           handleAddPinAt={handleAddPinAt}
           onlyChangedTcl={onlyChangedTcl}
           setOnlyChangedTcl={setOnlyChangedTcl}
+          cleanSlateTcl={cleanSlateTcl}
+          setCleanSlateTcl={setCleanSlateTcl}
+          miniDrcViolations={miniDrcReport?.violations ?? null}
+          showMiniDrcOverlay={showMiniDrcOverlay}
+          miniDrcBadge={miniDrcBadge}
+          onOpenAutoPlacementDock={handleOpenAutoPlacementDock}
           handleSaveProposal={handleSaveProposal}
           fullscreenContextLabel={fullscreenContextLabel}
           floatingNavRightSpan={floatingNavRightSpan}
@@ -3755,6 +3919,34 @@ export default function FloorplanReviewPage() {
         handleApplyViewerPreset={handleApplyViewerPreset}
         captureViewerPresetDraft={captureViewerPresetDraft}
       />
+      {detail?.scene && selectedFpId && (
+        <AutoPlacementDock
+          open={autoPlaceDockOpen}
+          onClose={() => setAutoPlaceDockOpen(false)}
+          fpVersionId={selectedFpId}
+          scene={detail.scene}
+          overrides={overrides}
+          userBlockages={userBlockages}
+          canWrite={canWrite}
+          authRequest={auth.request}
+          activeTab={autoPlaceDockTab}
+          onActiveTabChange={setAutoPlaceDockTab}
+          drcReport={miniDrcReport}
+          drcRunning={miniDrcRunning}
+          drcConfig={miniDrcConfig}
+          onDrcConfigChange={setMiniDrcConfig}
+          showDrcOverlay={showMiniDrcOverlay}
+          onShowDrcOverlayChange={setShowMiniDrcOverlay}
+          activeJob={activeAutoPlaceJob}
+          onActiveJobChange={setActiveAutoPlaceJob}
+          selectedCandidateId={selectedAutoPlaceCandId}
+          onSelectCandidateId={setSelectedAutoPlaceCandId}
+          onApplyCandidate={handleApplyAutoPlaceCandidate}
+          onFocusBbox={handleFocusMiniDrcBbox}
+          onDownloadCleanSlateTcl={handleDownloadCleanSlateTcl}
+          onProposalSaved={() => { if (selectedFpId) void loadDetail(selectedFpId) }}
+        />
+      )}
     </main>
   )
 }

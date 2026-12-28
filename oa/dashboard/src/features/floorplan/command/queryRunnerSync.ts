@@ -1895,5 +1895,68 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         rows: [brief as unknown as Record<string, unknown>],
       }
     }
+
+    case 'query.auto_place_status': {
+      const job = host.autoPlacementJob
+      if (!job) {
+        return {
+          queryType: query.type,
+          title: '자동 배치 작업 현황',
+          summary: '현재 버전에서 실행된 자동 배치 작업이 없습니다.',
+          rows: [],
+        }
+      }
+      const cands = job.result?.candidates ?? []
+      return {
+        queryType: query.type,
+        title: `자동 배치 현황 (${job.mode} · ${job.status})`,
+        summary: `후보 ${cands.length}개 · 추천=${job.result?.llm_review_summary?.recommended_candidate_id || cands[0]?.candidate_id || '없음'} · 선택=${host.selectedAutoPlacementCandidateId || '없음'}`,
+        rows: cands.map(c => ({
+          candidate_id: c.candidate_id,
+          label: c.label,
+          legality_pass: c.legality_check.passed,
+          composite_score: c.human_likeness_scores.composite_score,
+          notch_score: c.human_likeness_scores.notch_score,
+          whitespace_score: c.human_likeness_scores.whitespace_score,
+          pocket_score: c.human_likeness_scores.pocket_score,
+          alignment_score: c.human_likeness_scores.alignment_score,
+          weighted_hpwl_um: c.proxy_metrics.weighted_hpwl_um,
+          core_open_pct: c.proxy_metrics.core_open_pct,
+          recommended: Boolean(c.llm_review?.recommended),
+        })),
+      }
+    }
+
+    case 'query.mini_drc_report': {
+      const rep = host.miniDrcReport
+      if (!rep) {
+        return {
+          queryType: query.type,
+          title: '브라우저 간이 DRC 점검',
+          summary: '간이 DRC 보고서가 아직 계산되지 않았습니다 (Sandbox 또는 DRC 패널을 여세요).',
+          rows: [],
+        }
+      }
+      return {
+        queryType: query.type,
+        title: `브라우저 간이 DRC (${rep.legalityPass ? 'PASS' : 'FAIL'} · 오류 ${rep.errorCount} / 경고 ${rep.warningCount})`,
+        summary: `Notch=${rep.scores.notchScore} · Whitespace=${rep.scores.whitespaceScore} · Pocket=${rep.scores.pocketScore} · Alignment=${rep.scores.alignmentScore} · 코어 여백=${rep.scores.coreOpenPct}%`,
+        rows: [
+          {
+            legality_pass: rep.legalityPass,
+            error_count: rep.errorCount,
+            warning_count: rep.warningCount,
+            counts_by_rule: rep.countsByRule,
+            scores: rep.scores,
+            top_violations: rep.violations.slice(0, 15).map(v => ({
+              rule: v.rule,
+              severity: v.severity,
+              message: v.message,
+              targets: v.targets,
+            })),
+          },
+        ],
+      }
+    }
   }
 }

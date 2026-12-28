@@ -38,6 +38,12 @@ from common.timing.ingest import (
     ingest_timing_reverse_deltas_batch,
     ingest_timing_summary,
 )
+from vwp_bridge.area_power.auto_placement_ingest import (
+    FloorplanAutoPlaceInputMeta,
+    FloorplanPnrFeedbackInput,
+    ingest_floorplan_auto_place_input,
+    ingest_floorplan_pnr_feedback,
+)
 from vwp_bridge.area_power.circuit_ingest import (
     CircuitCasBatchInput,
     CircuitCasFetchInput,
@@ -410,6 +416,7 @@ def create_app(settings=None, db=None) -> FastAPI:
         ("/api/area-power/floorplans/chunks/batch", "upload_floorplan_cas_chunks_batch", FloorplanCasBatchInput, ingest_floorplan_cas_chunks_batch, "CAS chunk batch metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
         ("/api/area-power/floorplans/chunks/reverse-deltas", "upload_floorplan_reverse_deltas_batch", FloorplanCasReverseDeltaInput, ingest_floorplan_reverse_deltas_batch, "CAS reverse-delta metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
         ("/api/area-power/floorplans/net-route-pack", "upload_floorplan_net_route_pack", FloorplanNetRoutePackInput, ingest_floorplan_net_route_pack, "Net-route pack metadata is invalid.", _METADATA_LIMIT),
+        ("/api/area-power/floorplans/auto-place-input", "upload_floorplan_auto_place_input", FloorplanAutoPlaceInputMeta, ingest_floorplan_auto_place_input, "Auto-placement input pack metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/circuit/chunks", "upload_circuit_cas_chunk", CircuitCasPartInput, ingest_circuit_cas_part, "Circuit CAS part metadata is invalid.", _METADATA_LIMIT),
         ("/api/area-power/circuit/chunks/batch", "upload_circuit_cas_chunks_batch", CircuitCasBatchInput, ingest_circuit_cas_chunks_batch, "Circuit CAS chunk batch metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
         ("/api/area-power/circuit/chunks/reverse-deltas", "upload_circuit_reverse_deltas_batch", CircuitCasReverseDeltaInput, ingest_circuit_reverse_deltas_batch, "Circuit CAS reverse-delta metadata is invalid.", _FLOORPLAN_METADATA_LIMIT),
@@ -428,6 +435,7 @@ def create_app(settings=None, db=None) -> FastAPI:
         ("/api/area-power/circuit/netlist-anchors", "list_circuit_netlist_anchors", CircuitNetlistAnchorsInput, list_circuit_netlist_anchors, "Netlist overlay anchor metadata is invalid.", "Anchor request exceeds 1 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/timing/chunks/missing", "check_timing_cas_chunks_missing", TimingCasMissingInput, check_missing_timing_cas_chunks, "Timing CAS missing-chunks metadata is invalid.", "Timing CAS missing-chunks request exceeds 4 MiB limit.", "payload_too_large", 200, False),
         ("/api/area-power/timing/summary", "upload_timing_summary", TimingSummaryIngestInput, ingest_timing_summary, "Timing summary payload is invalid.", "Timing summary exceeds the size limit.", "file_too_large", 201, True),
+        ("/api/area-power/floorplans/pnr-feedback", "upload_floorplan_pnr_feedback", FloorplanPnrFeedbackInput, ingest_floorplan_pnr_feedback, "P&R feedback payload is invalid.", "P&R feedback exceeds the size limit.", "file_too_large", 201, True),
     ):
         _register_json_route(
             path,

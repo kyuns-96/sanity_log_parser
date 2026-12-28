@@ -1,4 +1,6 @@
 mod area_power_rs;
+mod auto_place_metrics;
+mod auto_place_types;
 mod cas_delta;
 mod cell_pack_rs;
 mod cone_rs;
@@ -15,6 +17,7 @@ mod net_query;
 mod netlist_extract;
 mod netlist_graph;
 mod macro_dataflow;
+mod macro_place_rs;
 mod placement_anchors;
 mod netlist_overlay;
 mod nets_parse;
@@ -24,6 +27,7 @@ mod sanity_rs;
 mod scan_rs;
 mod sdc_rs;
 mod timing_rs;
+mod top_partition_rs;
 mod util;
 mod verilog_rs;
 
@@ -150,5 +154,13 @@ fn _floorplan_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dasan_rs::decode_dasan_to_json_rs, m)?)?;
     m.add_function(wrap_pyfunction!(dasan_rs::check_public_json_bytes_rs, m)?)?;
     m.add_function(wrap_pyfunction!(dasan_rs::unpack_source_part_bytes_rs, m)?)?;
+
+    // Top Partitioning & Clean-Slate Macro Placement Automation kernels (Phases 1-2)
+    m.add_function(wrap_pyfunction!(auto_place_types::parse_pdn_spec_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(auto_place_types::build_auto_placement_input_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(auto_place_metrics::evaluate_placement_metrics_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(macro_place_rs::run_macro_placement_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(macro_place_rs::legalize_macro_placement_rs, m)?)?;
+    m.add_function(wrap_pyfunction!(top_partition_rs::run_top_partition_shaping_rs, m)?)?;
     Ok(())
 }

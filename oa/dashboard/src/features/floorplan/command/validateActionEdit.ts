@@ -583,12 +583,103 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
         return { ok: false, errors: ["sandbox.export_tcl requires format: 'innovus' | 'icc2' | 'csv'."] }
       }
       const onlyChanged = asBoolean(raw.onlyChanged)
-      return { ok: true, value: { type, format, ...(onlyChanged !== undefined ? { onlyChanged } : {}) }, errors: [] }
+      const cleanSlate = asBoolean(raw.cleanSlate)
+      return {
+        ok: true,
+        value: {
+          type,
+          format,
+          ...(onlyChanged !== undefined ? { onlyChanged } : {}),
+          ...(cleanSlate !== undefined ? { cleanSlate } : {}),
+        },
+        errors: [],
+      }
     }
 
     case 'sandbox.reset': {
       const targets = asStringArray(raw.targets, 60, 240)
       return { ok: true, value: { type, ...(targets?.length ? { targets } : {}) }, errors: [] }
+    }
+
+    case 'auto_place.run': {
+      const modeRaw = raw.mode
+      const mode = modeRaw === 'top_partition' || modeRaw === 'macro_place' || modeRaw === 'clean_slate_re_floorplan'
+        ? modeRaw
+        : undefined
+      const ignoreExistingCells = asBoolean(raw.ignoreExistingCells)
+      const targetUtil = asFiniteNumber(raw.targetUtil)
+      const haloUm = asFiniteNumber(raw.haloUm)
+      const channelUm = asFiniteNumber(raw.channelUm)
+      const pdnSnap = asBoolean(raw.pdnSnap)
+      const enableGwtw = asBoolean(raw.enableGwtw)
+      const applyBest = asBoolean(raw.applyBest)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(mode ? { mode } : {}),
+          ...(ignoreExistingCells !== undefined ? { ignoreExistingCells } : {}),
+          ...(targetUtil !== undefined ? { targetUtil: Math.max(0.2, Math.min(0.95, targetUtil)) } : {}),
+          ...(haloUm !== undefined ? { haloUm: Math.max(0, Math.min(30, haloUm)) } : {}),
+          ...(channelUm !== undefined ? { channelUm: Math.max(2, Math.min(200, channelUm)) } : {}),
+          ...(pdnSnap !== undefined ? { pdnSnap } : {}),
+          ...(enableGwtw !== undefined ? { enableGwtw } : {}),
+          ...(applyBest !== undefined ? { applyBest } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'auto_place.select_candidate': {
+      const candidateId = asNonEmptyString(raw.candidateId, 120)
+      const index = asFiniteNumber(raw.index)
+      const apply = asBoolean(raw.apply)
+      if (!candidateId && index === undefined) {
+        return { ok: false, errors: ['auto_place.select_candidate requires candidateId or index.'] }
+      }
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(candidateId ? { candidateId } : {}),
+          ...(index !== undefined ? { index: Math.max(1, Math.trunc(index)) } : {}),
+          ...(apply !== undefined ? { apply } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'auto_place.toggle_drc_overlay': {
+      const enabled = asBoolean(raw.enabled)
+      const openDock = asBoolean(raw.openDock)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(enabled !== undefined ? { enabled } : {}),
+          ...(openDock !== undefined ? { openDock } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'auto_place.save_decision': {
+      const title = asNonEmptyString(raw.title, 200)
+      if (!title) return { ok: false, errors: ['auto_place.save_decision requires non-empty title.'] }
+      const approvalReason = asOptionalString(raw.approvalReason, 4000)
+      const applicabilityConditions = asOptionalString(raw.applicabilityConditions, 2000)
+      const isCorpusEnabled = asBoolean(raw.isCorpusEnabled)
+      return {
+        ok: true,
+        value: {
+          type,
+          title,
+          ...(approvalReason !== undefined ? { approvalReason } : {}),
+          ...(applicabilityConditions !== undefined ? { applicabilityConditions } : {}),
+          ...(isCorpusEnabled !== undefined ? { isCorpusEnabled } : {}),
+        },
+        errors: [],
+      }
     }
 
     // ── B3. Review & Checklist ──
