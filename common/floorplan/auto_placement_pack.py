@@ -67,8 +67,16 @@ def ui_to_openroad_orient(orient: str | None) -> str:
 
 
 def _load_rs():
-    from common.floorplan import _floorplan_rs  # type: ignore[attr-defined]
-    return _floorplan_rs
+    from common.floorplan._rust_accel import get_rust_accel
+
+    rs = get_rust_accel()
+    if rs is None:
+        raise DomainError(
+            "Rust floorplan acceleration module is unavailable.",
+            code="rust_accel_unavailable",
+            status_code=503,
+        )
+    return rs
 
 
 def _compress_bytes(raw: bytes) -> bytes:

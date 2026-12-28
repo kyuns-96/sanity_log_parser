@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (123 Actions / 37 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (127 Actions / 39 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)

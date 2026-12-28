@@ -21,7 +21,9 @@ from common.floorplan.auto_placement_pack import (
 from common.floorplan.models import MacroOverride
 from oa.floorplan.auto_placement_store import (
     MAX_CONCURRENT_PLACEMENT_JOBS,
+    claim_specific_placement_job,
     enqueue_placement_job,
+    get_decision_scope,
     get_input_pack_status,
     get_job_with_result,
     list_corpus_examples,
@@ -142,14 +144,9 @@ def _run_job_body(
 
     try:
         with service.db.connect() as conn:
+            if not claim_specific_placement_job(conn, schema, job_id, "oa-inline-worker"):
+                return {}
             fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
-            update_job_metadata(conn, schema, job_id, {
-                "status": "running",
-                "progress_stage": "loading_input",
-                "progress_pct": 10,
-                "started_at": datetime.now(timezone.utc).isoformat(),
-                "worker_owner": "oa-inline-worker",
-            })
             input_pack = _load_input_pack_or_synthesize(service, conn, schema, fp_row, req_dict)
             p = fp_row.get("payload") or {}
             scope = {
@@ -284,17 +281,40 @@ def list_auto_placement_jobs(service: Any, fp_version_id: UUID) -> dict[str, Any
         return {"jobs": jobs}
 
 
+def _authorize_artifact_project(
+    service: Any,
+    conn: Any,
+    *,
+    fp_version_id: str | None = None,
+    area_project_id: str | None = None,
+    write: bool = False,
+) -> None:
+    """Fail-closed project authorization for artifact-backed job/decision endpoints."""
+    if fp_version_id:
+        fp_row = service.db.record(conn, UUID(str(fp_version_id)), kind="fp_version")
+        proj = service.db.record(conn, fp_row["project_id"], kind="project")
+        service.authorize(conn, proj, write=write)
+        return
+    if area_project_id:
+        proj = service.db.record(conn, UUID(str(area_project_id)), kind="project")
+        service.authorize(conn, proj, write=write)
+        return
+    raise DomainError("Project scope could not be authorized.", code="forbidden", status_code=403)
+
+
 def get_auto_placement_job(service: Any, job_id: str) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
         job = get_job_with_result(conn, schema, job_id)
         if job is None:
             raise DomainError("Auto-placement job not found.", code="job_not_found", status_code=404)
-        fp_vid = job.get("fp_version_id")
-        if fp_vid:
-            fp_row = service.db.record(conn, UUID(str(fp_vid)), kind="fp_version")
-            proj = service.db.record(conn, fp_row["project_id"], kind="project")
-            service.authorize(conn, proj, write=False)
+        _authorize_artifact_project(
+            service,
+            conn,
+            fp_version_id=job.get("fp_version_id"),
+            area_project_id=job.get("area_project_id"),
+            write=False,
+        )
         return job
 
 
@@ -304,11 +324,13 @@ def cancel_auto_placement_job(service: Any, job_id: str, actor: str) -> dict[str
         job = get_job_with_result(conn, schema, job_id)
         if job is None:
             raise DomainError("Auto-placement job not found.", code="job_not_found", status_code=404)
-        fp_vid = job.get("fp_version_id")
-        if fp_vid:
-            fp_row = service.db.record(conn, UUID(str(fp_vid)), kind="fp_version")
-            proj = service.db.record(conn, fp_row["project_id"], kind="project")
-            service.authorize(conn, proj, write=True)
+        _authorize_artifact_project(
+            service,
+            conn,
+            fp_version_id=job.get("fp_version_id"),
+            area_project_id=job.get("area_project_id"),
+            write=True,
+        )
         meta = update_job_metadata(conn, schema, job_id, {
             "status": "cancelled",
             "progress_stage": "cancelled",
@@ -384,6 +406,16 @@ def record_auto_placement_pnr_feedback(
 ) -> dict[str, Any]:
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
+        scope = get_decision_scope(conn, schema, decision_id)
+        if scope is None:
+            raise DomainError("Placement decision not found.", code="decision_not_found", status_code=404)
+        _authorize_artifact_project(
+            service,
+            conn,
+            fp_version_id=scope.get("fp_version_id"),
+            area_project_id=scope.get("area_project_id"),
+            write=True,
+        )
         return record_decision_pnr_feedback(conn, schema, decision_id, body.model_dump(mode="python"))
 
 

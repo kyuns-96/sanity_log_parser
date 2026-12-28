@@ -271,6 +271,47 @@ def update_job_metadata(
     return meta
 
 
+def claim_specific_placement_job(
+    conn: Any,
+    schema: str,
+    job_id: str,
+    worker_owner: str,
+) -> bool:
+    """Atomically transition a specific `queued` job to `running` so inline & external workers never double-run."""
+    if not _table_exists(conn, schema):
+        return False
+    conn.execute("SELECT pg_advisory_xact_lock(%s)", (_JOB_QUEUE_LOCK_KEY,))
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    view = f"{VIEW_PREFIX_JOB}{job_id}"
+    row = conn.execute(
+        sql.SQL(
+            "SELECT id, metadata FROM {} "
+            "WHERE artifact_kind=%s AND view_name=%s AND state='active' "
+            "ORDER BY created_at DESC LIMIT 1 FOR UPDATE"
+        ).format(tbl),
+        (ARTIFACT_KIND_PLACEMENT_JOB, view),
+    ).fetchone()
+    if row is None:
+        return False
+    meta = dict(row["metadata"] or {})
+    if str(meta.get("status") or "") != "queued":
+        return False
+    now = _now_iso()
+    meta["status"] = "running"
+    meta["progress_stage"] = "loading_input"
+    meta["progress_pct"] = 10
+    meta["worker_owner"] = worker_owner
+    meta["heartbeat_at"] = now
+    meta["attempt"] = int(meta.get("attempt") or 0) + 1
+    if not meta.get("started_at"):
+        meta["started_at"] = now
+    conn.execute(
+        sql.SQL("UPDATE {} SET metadata=%s::jsonb, updated_at=CURRENT_TIMESTAMP WHERE id=%s").format(tbl),
+        (json.dumps(meta, ensure_ascii=False), row["id"]),
+    )
+    return True
+
+
 def claim_next_placement_job(
     conn: Any,
     schema: str,
@@ -466,7 +507,7 @@ def get_job_with_result(
     tbl = sql.Identifier(schema, "di_design_artifact")
     jrow = conn.execute(
         sql.SQL(
-            "SELECT id, project_id, block_id, version_id, metadata, artifact_bytes, created_at, updated_at, uploaded_by "
+            "SELECT id, project_id, block_id, version_id, area_project_id, metadata, artifact_bytes, created_at, updated_at, uploaded_by "
             "FROM {} WHERE artifact_kind=%s AND view_name=%s AND state='active' "
             "ORDER BY created_at DESC LIMIT 1"
         ).format(tbl),
@@ -500,6 +541,7 @@ def get_job_with_result(
         "project_id": jrow["project_id"],
         "block_id": jrow["block_id"],
         "version_id": jrow["version_id"],
+        "area_project_id": str(jrow["area_project_id"]) if jrow.get("area_project_id") else None,
         "created_by": jrow["uploaded_by"],
         "created_at": jrow["created_at"].isoformat() if jrow.get("created_at") else None,
         "updated_at": jrow["updated_at"].isoformat() if jrow.get("updated_at") else None,
@@ -526,6 +568,7 @@ def save_human_decision(
 
     meta = {
         "decision_id": decision_id,
+        "fp_version_id": str(fp_row["id"]),
         "job_id": decision_doc.get("job_id"),
         "selected_candidate_id": decision_doc.get("selected_candidate_id") or "",
         "proposal_id": decision_doc.get("proposal_id"),
@@ -576,6 +619,35 @@ def save_human_decision(
         "artifact_id": str(res["id"]),
         **meta,
         "decision": decision_doc,
+    }
+
+
+def get_decision_scope(
+    conn: Any,
+    schema: str,
+    decision_id: str,
+) -> dict[str, Any] | None:
+    """Resolve authorization scope (`area_project_id`, `fp_version_id`) for a stored placement decision."""
+    if not _table_exists(conn, schema):
+        return None
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    view = f"{VIEW_PREFIX_FEEDBACK}{decision_id}"
+    row = conn.execute(
+        sql.SQL(
+            "SELECT id, project_id, area_project_id, metadata FROM {} "
+            "WHERE artifact_kind=%s AND view_name=%s AND state='active' "
+            "ORDER BY created_at DESC LIMIT 1"
+        ).format(tbl),
+        (ARTIFACT_KIND_PLACEMENT_FEEDBACK, view),
+    ).fetchone()
+    if row is None:
+        return None
+    meta = dict(row["metadata"] or {})
+    return {
+        "artifact_id": str(row["id"]),
+        "project_id": row["project_id"],
+        "area_project_id": str(row["area_project_id"]) if row.get("area_project_id") else None,
+        "fp_version_id": str(meta["fp_version_id"]) if meta.get("fp_version_id") else None,
     }
 
 
@@ -677,8 +749,8 @@ def list_corpus_examples(
     block_id: str | None = None,
     limit: int = 5,
 ) -> list[dict[str, Any]]:
-    """Retrieve human-approved placement strategies with `is_corpus_enabled = true` for LLM review prompts."""
-    if not _table_exists(conn, schema):
+    """Retrieve project-scoped human-approved placement strategies with `is_corpus_enabled = true`."""
+    if not project_id or not _table_exists(conn, schema):
         return []
     tbl = sql.Identifier(schema, "di_design_artifact")
     rows = conn.execute(
@@ -686,14 +758,15 @@ def list_corpus_examples(
             "SELECT project_id, block_id, net_ver, revision, eco_num, metadata, artifact_bytes, created_at "
             "FROM {} "
             "WHERE artifact_kind=%s AND state='active' AND (metadata->>'is_corpus_enabled')='true' "
-            "ORDER BY (CASE WHEN project_id=%s AND block_id=%s THEN 0 WHEN project_id=%s THEN 1 ELSE 2 END), "
+            "AND (project_id=%s OR area_project_id::text=%s) "
+            "ORDER BY (CASE WHEN block_id=%s THEN 0 ELSE 1 END), "
             "created_at DESC LIMIT %s"
         ).format(tbl),
         (
             ARTIFACT_KIND_PLACEMENT_FEEDBACK,
-            project_id or "",
+            project_id,
+            project_id,
             block_id or "",
-            project_id or "",
             max(1, min(10, limit)),
         ),
     ).fetchall()
