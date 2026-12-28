@@ -884,7 +884,7 @@ export async function captureFloorplanCanvasSnapshot(
           }
           ctx.restore()
 
-          if (seg.label) {
+          if (seg.showLabel && seg.label) {
             ctx.save()
             ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
             const tw = ctx.measureText(seg.label).width

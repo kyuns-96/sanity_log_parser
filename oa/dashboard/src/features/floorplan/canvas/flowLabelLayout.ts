@@ -2,7 +2,7 @@ import type { ModuleLayer } from '../moduleContours'
 import type { ColorBy } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
 import type { CtsPackStore, CtsViewState } from '../ctsPack'
-import type { DataFlowEdge, DataFlowEdgeStyle } from '../mermaidDataPath'
+import { currentFlowView, type DataFlowEdge, type DataFlowEdgeStyle, type FlowView } from '../mermaidDataPath'
 import type {
   BistVisualGroup,
   CellLabelMode,
@@ -28,11 +28,19 @@ export interface ComputeCellLabelLayoutParams {
   groupOrderByKey: Map<string, number>
   groupPillOffsets: Record<string, [number, number]>
   activeFocusModule: string
+  /** Blocks joined to the focused one, which stay readable with it. */
+  linkedKeys: ReadonlySet<string>
   hoveredModule: string
   selectedModule: string
   activeFocusBist: string
   hoveredBistGroup: string
   selectedBistGroup: string
+}
+
+/** Blocks joined to this one by an arrow of the diagram. */
+export function linkedGroupKeys(edges: readonly DataFlowEdge[], key: string): Set<string> {
+  const ends = edges.map(e => [`grp:${e.fromGroupId}`, `grp:${e.toGroupId}`])
+  return new Set(ends.filter(pair => pair.includes(key)).flat())
 }
 
 export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
@@ -50,6 +58,7 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
     groupOrderByKey,
     groupPillOffsets,
     activeFocusModule,
+    linkedKeys,
     hoveredModule,
     selectedModule,
     activeFocusBist,
@@ -162,7 +171,7 @@ export function computeCellLabelLayout(params: ComputeCellLabelLayoutParams) {
         selected: key === selectedModule,
         focused: key === activeFocusModule,
         hovered: key === hoveredModule,
-        dimmed: (hasActiveFocus && key !== activeFocusModule) || hasBistFocus,
+        dimmed: (hasActiveFocus && key !== activeFocusModule && !linkedKeys.has(key)) || hasBistFocus,
         rawAx,
         rawAy,
         ax,
@@ -455,7 +464,7 @@ export interface ComputeGroupFlowOverlayParams {
   ctsView?: CtsViewState | null
   layersDatapaths: boolean
   flowEdges?: readonly DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   detourEdgeIds?: ReadonlySet<string>
   cellLabelLayout: CellLabelLayoutResult
   groupPillOffsets: Record<string, [number, number]>
@@ -465,10 +474,15 @@ export interface ComputeGroupFlowOverlayParams {
   vbY: number
   stageSize: { w: number; h: number }
   activeFocusModule: string
+  /** Blocks joined to the focused one, which stay readable with it. */
+  linkedKeys: ReadonlySet<string>
   hoveredModule: string
   hoveredFlowSegId: string | null
   draggingFlowId: string | null
 }
+
+/** With more arrows than this, bit widths show only on the arrows of the block or arrow pointed at. */
+const MAX_LABELED_ARROWS = 12
 
 export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
   const {
@@ -478,7 +492,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
     ctsView,
     layersDatapaths,
     flowEdges,
-    showControlFlowEdges = true,
+    flowView = null,
     detourEdgeIds,
     cellLabelLayout,
     groupPillOffsets,
@@ -488,6 +502,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
     vbY,
     stageSize,
     activeFocusModule,
+    linkedKeys,
     hoveredModule,
     hoveredFlowSegId,
     draggingFlowId,
@@ -497,9 +512,15 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
     const orderByKey = groupOrderByKey
     const isCtsOn = Boolean(ctsPackStore && ctsView?.enabled)
     const hasExplicitDag = Boolean(flowEdges && flowEdges.length > 0)
-    const activeDagEdges = hasExplicitDag
-      ? (showControlFlowEdges ? flowEdges! : flowEdges!.filter(e => e.style !== 'dashed'))
-      : []
+    const hasFocus = Boolean(activeFocusModule && orderedGroups.some(g => g.key === activeFocusModule))
+    // The chosen view, plus every other arrow of the block being looked at.
+    const inView = new Set(currentFlowView(flowEdges || [], flowView)?.edges)
+    const activeDagEdges = [...inView]
+    if (hasFocus) {
+      for (const e of flowEdges || []) {
+        if (!inView.has(e) && linkedGroupKeys([e], activeFocusModule).size) activeDagEdges.push(e)
+      }
+    }
     type FlowNode = {
       key: string
       name: string
@@ -542,6 +563,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       style: DataFlowEdgeStyle
       bidirectional: boolean
       label: string
+      showLabel: boolean
       bitWidth: number | null
       manhattanUm: number | null
       isDetour: boolean
@@ -555,16 +577,6 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
     const invK = 1 / k
     const W = Math.max(1, stageSize.w)
     const H = Math.max(1, stageSize.h)
-    const hasFocus = Boolean(activeFocusModule && orderedGroups.some(g => g.key === activeFocusModule))
-    const focusNeighborKeys = new Set<string>()
-    if (hasFocus && hasExplicitDag) {
-      for (const e of activeDagEdges) {
-        const fk = `grp:${e.fromGroupId}`
-        const tk = `grp:${e.toGroupId}`
-        if (fk === activeFocusModule) focusNeighborKeys.add(tk)
-        else if (tk === activeFocusModule) focusNeighborKeys.add(fk)
-      }
-    }
     const placedByKey = new Map(cellLabelLayout.items.map(it => [it.key, it]))
     const anchorByKey = new Map(orderedGroups.map(g => [g.key, g.anchor!]))
     const allPillBoxes = cellLabelLayout.items.map(it => ({
@@ -581,7 +593,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
       const placed = placedByKey.get(g.key)
       const manualOff = groupPillOffsets[g.key]
       const name = g.groupName || g.layer.groupName || g.layer.path
-      const nodeDimmed = hasFocus && g.key !== activeFocusModule && !focusNeighborKeys.has(g.key)
+      const nodeDimmed = hasFocus && g.key !== activeFocusModule && !linkedKeys.has(g.key)
       if (placed) {
         return {
           key: g.key,
@@ -701,6 +713,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         hoveredFlowSegId === segId ||
         (hoveredModule && (a.key === hoveredModule || b.key === hoveredModule)),
       )
+      const showLabel = highlighted || (!hoveredFlowSegId && ((hasFocus && !segDimmed) || edgeSpecs.length <= MAX_LABELED_ARROWS))
       const arcOff = groupFlowArcOffsets[segId]
 
       // Identical-coordinate fallback (e.g., labels OFF + exact same centroid) -> crisp mini loop arc
@@ -739,6 +752,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
           style,
           bidirectional,
           label,
+          showLabel,
           bitWidth,
           manhattanUm,
           isDetour,
@@ -864,6 +878,7 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         style,
         bidirectional,
         label,
+        showLabel,
         bitWidth,
         manhattanUm,
         isDetour,

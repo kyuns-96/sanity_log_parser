@@ -18,6 +18,10 @@ import { matchDiagramNodes, splitHierPath, type ResolveMermaidContext } from './
 export { resolvePinPattern, type ResolveMermaidContext } from './mermaidNodeMatcher'
 
 export type DataFlowEdgeStyle = 'thick' | 'normal' | 'dashed'
+/** Which arrows are drawn: the main ones, every data arrow, or the dashed control arrows too. */
+export type FlowView = 'key' | 'data' | 'all'
+export const FLOW_VIEW_LABEL: Record<FlowView, string> = { key: '핵심', data: '데이터', all: '전체' }
+export const isFlowView = (v: unknown): v is FlowView => v === 'key' || v === 'data' || v === 'all'
 export type MermaidNodeKind = 'module' | 'sram' | 'pin' | 'mux'
 export type MermaidDirection = 'LR' | 'RL' | 'TD' | 'TB' | 'BT'
 /** `sure`: the diagram gives the block's own name; `guess`: a similar name that the user still confirms. */
@@ -104,6 +108,7 @@ export interface DataFlowDetourWarning {
   fromGroupId: string
   viaGroupId: string
   toGroupId: string
+  edgeIds: [string, string]
   fromName: string
   viaName: string
   toName: string
@@ -819,6 +824,35 @@ export function replaceNodeLayers(layers: readonly ModuleLayer[], nodes: readonl
   return out
 }
 
+/** Above this many arrows a diagram opens with its main ones only. */
+const MAX_ARROWS_AT_OPEN = 16
+
+/** The main arrows: the ones drawn thick (`==>`), or the widest connections of a diagram without any. */
+function mainEdges(edges: readonly DataFlowEdge[]): DataFlowEdge[] {
+  const thick = edges.filter(e => e.style === 'thick')
+  if (thick.length) return thick
+  const data = edges.filter(e => e.style !== 'dashed')
+  const widest = Math.max(0, ...data.map(e => e.bitWidth ?? 0))
+  return widest > 0 ? data.filter(e => (e.bitWidth ?? 0) >= widest / 2) : data
+}
+
+/** The views that differ for this diagram, fewest arrows first; the last one holds every arrow. */
+export function flowViewsOf(edges: readonly DataFlowEdge[]): { view: FlowView; edges: DataFlowEdge[] }[] {
+  const views: { view: FlowView; edges: DataFlowEdge[] }[] = [
+    { view: 'key', edges: mainEdges(edges) },
+    { view: 'data', edges: edges.filter(e => e.style !== 'dashed') },
+    { view: 'all', edges: [...edges] },
+  ]
+  return views.filter((v, i) => v.edges.length > 0 && v.edges.length !== views[i + 1]?.edges.length)
+}
+
+/** The view to draw: the user's choice, or the main arrows when the diagram is too dense to open whole. */
+export function currentFlowView(edges: readonly DataFlowEdge[], chosen: FlowView | null | undefined) {
+  const order: FlowView[] = ['key', 'data', 'all']
+  const wanted = order.indexOf(chosen ?? (edges.length > MAX_ARROWS_AT_OPEN ? 'key' : 'all'))
+  return flowViewsOf(edges).find(v => order.indexOf(v.view) >= wanted)
+}
+
 /**
  * Analyze physical Manhattan distances and detect 2-hop backtracking / detour chains
  * across active `flowEdges` using actual placed group anchors.
@@ -826,10 +860,8 @@ export function replaceNodeLayers(layers: readonly ModuleLayer[], nodes: readonl
 export function analyzeDataFlowPlacement(
   flowEdges: readonly DataFlowEdge[],
   anchorByGroupId: ReadonlyMap<string, { x: number; y: number; name: string }>,
-  opts?: { includeControlEdges?: boolean },
 ): DataFlowAnalysisSummary {
-  const includeControl = opts?.includeControlEdges !== false
-  const activeEdges = includeControl ? flowEdges : flowEdges.filter(e => e.style !== 'dashed')
+  const main = new Set(mainEdges(flowEdges))
 
   const edgeAnalyses: DataFlowEdgeAnalysis[] = []
   let resolvedEdges = 0
@@ -837,7 +869,7 @@ export function analyzeDataFlowPlacement(
   let criticalManhattanUm = 0
   let maxEdgeUm = 0
 
-  for (const edge of activeEdges) {
+  for (const edge of flowEdges) {
     const a = anchorByGroupId.get(edge.fromGroupId)
     const b = anchorByGroupId.get(edge.toGroupId)
     if (a && b) {
@@ -847,7 +879,7 @@ export function analyzeDataFlowPlacement(
       const euclidean = Math.hypot(dx, dy)
       resolvedEdges += 1
       totalManhattanUm += manhattan
-      if (edge.style === 'thick') criticalManhattanUm += manhattan
+      if (main.has(edge)) criticalManhattanUm += manhattan
       if (manhattan > maxEdgeUm) maxEdgeUm = manhattan
       edgeAnalyses.push({
         edge,
@@ -925,6 +957,7 @@ export function analyzeDataFlowPlacement(
         fromGroupId: e1.edge.fromGroupId,
         viaGroupId: e1.edge.toGroupId,
         toGroupId: e2.edge.toGroupId,
+        edgeIds: [e1.edge.id, e2.edge.id],
         fromName: a.name,
         viaName: b.name,
         toName: c.name,
@@ -940,7 +973,7 @@ export function analyzeDataFlowPlacement(
   detours.sort((a, b) => (b.extraUm - a.extraUm) || (b.detourRatio - a.detourRatio))
 
   return {
-    totalEdges: activeEdges.length,
+    totalEdges: flowEdges.length,
     resolvedEdges,
     totalManhattanUm: Math.round(totalManhattanUm),
     criticalManhattanUm: Math.round(criticalManhattanUm),
@@ -949,6 +982,30 @@ export function analyzeDataFlowPlacement(
     detours,
     detourEdgeIds,
   }
+}
+
+export interface DetourPlace {
+  viaGroupId: string
+  viaName: string
+  /** Detours through this block, worst first. */
+  paths: DataFlowDetourWarning[]
+}
+
+/** Detours by the block they pass through, worst first: they share the one block to look at. */
+export function detourPlaces(detours: readonly DataFlowDetourWarning[]): DetourPlace[] {
+  const places = new Map<string, DetourPlace>()
+  for (const d of detours) {
+    const place = places.get(d.viaGroupId)
+    if (place) place.paths.push(d)
+    else places.set(d.viaGroupId, { viaGroupId: d.viaGroupId, viaName: d.viaName, paths: [d] })
+  }
+  return [...places.values()]
+}
+
+/** Arrows to mark on the drawing: the detours at least half as long as the worst one, so that the mark stays rare. */
+export function worstDetourEdgeIds(detours: readonly DataFlowDetourWarning[]): Set<string> {
+  const worst = Math.max(0, ...detours.map(d => d.extraUm))
+  return new Set(detours.filter(d => d.extraUm >= worst / 2).flatMap(d => d.edgeIds))
 }
 
 /** Normalize raw `flowEdges` from API / saved view config safely. */

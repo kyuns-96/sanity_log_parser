@@ -8,7 +8,7 @@ import type { TopBusLink, TopBusProtocol } from '../topFloorplan'
 import type { DensityMapMode } from '../densityMap'
 import type { DesignStep } from '../designSteps'
 import type { ChecklistCopiedFrom, DataChainGroupRule } from '../checklistReuse'
-import type { DataFlowEdge } from '../mermaidDataPath'
+import type { DataFlowEdge, FlowView } from '../mermaidDataPath'
 
 export type Orient = 'N' | 'S' | 'E' | 'W' | 'FN' | 'FS' | 'FE' | 'FW'
 
@@ -252,7 +252,7 @@ export interface ChecklistViewConfig {
   groupRules?: DataChainGroupRule[]
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   selectedModule?: string
   selectedInst?: string
   selectedBistGroup?: string

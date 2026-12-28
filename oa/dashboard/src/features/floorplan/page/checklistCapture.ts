@@ -2,7 +2,7 @@ import type { MutableRefObject } from 'react'
 import type { CanvasHandle, CanvasLayerKey } from '../FloorplanCanvas'
 import { normalizeDensityMapMode } from '../densityMap'
 import type { ModuleLayer } from '../moduleContours'
-import type { DataFlowEdge } from '../mermaidDataPath'
+import type { DataFlowEdge, FlowView } from '../mermaidDataPath'
 import type { CellPackStore } from '../cellPack'
 import { DEFAULT_CTS_VIEW_STATE, type CtsViewState } from '../ctsPack'
 import {
@@ -22,7 +22,7 @@ export interface CaptureAllChecklistViewsParams {
   highlightAhbOnCanvas: boolean
   moduleLayers: ModuleLayer[]
   flowEdges?: DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   selectedModule: string
   selectedInst: string
   selectedBistGroup: string
@@ -51,7 +51,7 @@ export async function captureAllChecklistViewsOffscreen(
     highlightAhbOnCanvas,
     moduleLayers,
     flowEdges = [],
-    showControlFlowEdges = true,
+    flowView = null,
     selectedModule,
     selectedInst,
     selectedBistGroup,
@@ -107,7 +107,7 @@ export async function captureAllChecklistViewsOffscreen(
       highlightAhb: prevPage.highlightAhbOnCanvas,
       moduleLayers: prevPage.moduleLayers.map(l => ({ ...l })),
       ...(flowEdges.length > 0 ? { flowEdges } : {}),
-      ...(showControlFlowEdges === false ? { showControlFlowEdges: false } : {}),
+      ...(flowView ? { flowView } : {}),
       selectedModule: prevPage.selectedModule,
       selectedInst: prevPage.selectedInst,
       selectedBistGroup: prevPage.selectedBistGroup,
@@ -159,7 +159,7 @@ export async function captureAllChecklistViewsOffscreen(
           highlightAhbOnCanvas: Boolean(cfg.highlightAhb),
           moduleLayers: cfg.moduleLayers || [],
           flowEdges: cfg.flowEdges,
-          showControlFlowEdges: cfg.showControlFlowEdges !== false,
+          flowView: cfg.flowView,
           selectedModule: cfg.selectedModule || '',
           selectedInst: cfg.selectedInst || '',
           selectedBistGroup: cfg.selectedBistGroup || '',

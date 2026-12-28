@@ -20,7 +20,7 @@ import { buildFloorplanContextDigest } from './contextDigest'
 import { findGridHotspots } from './packingAndHotspots'
 import { buildPlacementBrief } from './macroPlacementAnalysis'
 import { computeCellLegendItems, groupAnchorsOf } from '../canvas/bistAndLegendHelpers'
-import { analyzeDataFlowPlacement, resolveMermaidToFloorplan } from '../mermaidDataPath'
+import { analyzeDataFlowPlacement, currentFlowView, detourPlaces, resolveMermaidToFloorplan } from '../mermaidDataPath'
 import { runGetCellsSyncFallback, runGetNetsSyncFallback, runGetPinsSyncFallback } from './queryRunnerAsync'
 
 /* -------------------------------------------------------------------------- */
@@ -1676,9 +1676,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           })
         : []
       const anchorMap = groupAnchorsOf(legendItems)
-      const analysis = analyzeDataFlowPlacement(flowEdges, anchorMap, {
-        includeControlEdges: host.showControlFlowEdges !== false,
-      })
+      const analysis = analyzeDataFlowPlacement(flowEdges, anchorMap)
+      const places = detourPlaces(analysis.detours)
       const parsedRes = mermaidSource && sc
         ? resolveMermaidToFloorplan(mermaidSource, {
             scene: sc,
@@ -1729,7 +1728,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           critical_manhattan_um: analysis.criticalManhattanUm,
           max_edge_um: analysis.maxEdgeUm,
           detour_count: analysis.detours.length,
-          show_control_edges: host.showControlFlowEdges !== false,
+          detour_places: places.slice(0, 12).map(p => ({ via: p.viaName, path_count: p.paths.length, max_extra_um: p.paths[0].extraUm })),
+          flow_view: currentFlowView(flowEdges, host.flowView)?.view ?? null,
         })
         for (const dt of analysis.detours.slice(0, 12)) {
           rows.push({
@@ -1763,18 +1763,18 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         }
       }
 
-      const focusTargets = analysis.detours
+      const focusTargets = places
         .slice(0, 5)
-        .map(dt => {
-          const via = anchorMap.get(dt.viaGroupId)
-          return via ? { label: `${dt.viaName} (역행 ${dt.detourRatio}×)`, x: via.x, y: via.y, paneId: PRIMARY_PANE_ID } : null
+        .map(p => {
+          const via = anchorMap.get(p.viaGroupId)
+          return via ? { label: `${p.viaName} (역행 +${p.paths[0].extraUm.toLocaleString()}µm)`, x: via.x, y: via.y, paneId: PRIMARY_PANE_ID } : null
         })
         .filter((x): x is NonNullable<typeof x> => Boolean(x))
 
       return {
         queryType: query.type,
         title: `Mermaid Data-path 분석 (${analysis.resolvedEdges}/${analysis.totalEdges} 경로)`,
-        summary: `총 ${analysis.totalManhattanUm.toLocaleString()} µm · 핵심 ${analysis.criticalManhattanUm.toLocaleString()} µm · 역행 ${analysis.detours.length}건${guessed.length ? ` · 추정 ${guessed.length}노드` : ''}${unmapped.length ? ` · 미매핑 ${unmapped.length}노드` : ''}`,
+        summary: `총 ${analysis.totalManhattanUm.toLocaleString()} µm · 핵심 ${analysis.criticalManhattanUm.toLocaleString()} µm · 역행 ${places.length}곳${guessed.length ? ` · 추정 ${guessed.length}노드` : ''}${unmapped.length ? ` · 미매핑 ${unmapped.length}노드` : ''}`,
         rows,
         focusTargets,
       }

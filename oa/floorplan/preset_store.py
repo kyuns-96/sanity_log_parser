@@ -384,8 +384,10 @@ def sanitize_view_config(raw: Any, *, strip_design_specific: bool = False, fallb
             clean_edges.append(edge_item)
         if clean_edges:
             out["flowEdges"] = clean_edges
-    if raw.get("showControlFlowEdges") is False:
-        out["showControlFlowEdges"] = False
+    if raw.get("flowView") in ("key", "data", "all"):
+        out["flowView"] = raw["flowView"]
+    elif raw.get("showControlFlowEdges") is False:  # saved before flowView
+        out["flowView"] = "data"
     cts = sanitize_cts_view(raw.get("cts"), strip_design_specific=strip_design_specific)
     if cts is not None:
         out["cts"] = cts

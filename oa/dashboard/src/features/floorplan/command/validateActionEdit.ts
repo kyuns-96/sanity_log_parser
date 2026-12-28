@@ -1,6 +1,7 @@
 /** Validator for Category B Floorplan Review actions (Bounds, Blockages, Sandbox, Checklist, Review, AHB, Datapath, Persistence) & master validateAction. */
 import type { BlockageKind, Orient } from '../floorplanApi'
 import type { BoundSourceTool, UserBoundType } from '../boundCommands'
+import { isFlowView } from '../mermaidDataPath'
 import type {
   FloorplanAction,
   MacroHighlightKind,
@@ -1019,10 +1020,10 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
     case 'datapath.import_mermaid': {
       const rawOp = typeof raw.operation === 'string' ? raw.operation : 'apply'
       if (
-        rawOp !== 'apply' && rawOp !== 'clear' && rawOp !== 'remap_node' && rawOp !== 'toggle_control'
+        rawOp !== 'apply' && rawOp !== 'clear' && rawOp !== 'remap_node' && rawOp !== 'set_view'
         && rawOp !== 'extract' && rawOp !== 'set_link' && rawOp !== 'confirm_guess'
       ) {
-        return { ok: false, errors: ["datapath.import_mermaid requires operation: 'apply' | 'clear' | 'remap_node' | 'confirm_guess' | 'toggle_control' | 'extract' | 'set_link'."] }
+        return { ok: false, errors: ["datapath.import_mermaid requires operation: 'apply' | 'clear' | 'remap_node' | 'confirm_guess' | 'set_view' | 'extract' | 'set_link'."] }
       }
       const fromNode = asNonEmptyString(raw.fromNode, 120)
       const toNode = asNonEmptyString(raw.toNode, 120)
@@ -1034,15 +1035,15 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const clearPrevious = typeof raw.clearPrevious === 'boolean' ? raw.clearPrevious : undefined
       const nodeId = asNonEmptyString(raw.nodeId, 120)
       const pattern = asNonEmptyString(raw.pattern, 240)
-      const showControlEdges = typeof raw.showControlEdges === 'boolean' ? raw.showControlEdges : undefined
+      const flowView = isFlowView(raw.flowView) ? raw.flowView : undefined
       if (rawOp === 'apply' && !mermaid) {
         return { ok: false, errors: ['datapath.import_mermaid (apply) requires mermaid text.'] }
       }
       if (rawOp === 'remap_node' && (!nodeId || !pattern)) {
         return { ok: false, errors: ['datapath.import_mermaid (remap_node) requires nodeId and pattern.'] }
       }
-      if (rawOp === 'toggle_control' && showControlEdges === undefined) {
-        return { ok: false, errors: ['datapath.import_mermaid (toggle_control) requires showControlEdges boolean.'] }
+      if (rawOp === 'set_view' && !flowView) {
+        return { ok: false, errors: ["datapath.import_mermaid (set_view) requires flowView: 'key' | 'data' | 'all'."] }
       }
       return {
         ok: true,
@@ -1056,7 +1057,7 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(fromNode ? { fromNode } : {}),
           ...(toNode ? { toNode } : {}),
           ...(bits !== undefined ? { bits: Math.max(0, Math.min(65536, Math.round(bits))) } : {}),
-          ...(showControlEdges !== undefined ? { showControlEdges } : {}),
+          ...(flowView ? { flowView } : {}),
         },
         errors: [],
       }

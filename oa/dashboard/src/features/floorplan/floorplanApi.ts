@@ -1,5 +1,5 @@
 import { normalizeDensityMapMode } from './densityMap'
-import { MERMAID_MAX_SOURCE_LEN, normalizeDataFlowEdges } from './mermaidDataPath'
+import { isFlowView, MERMAID_MAX_SOURCE_LEN, normalizeDataFlowEdges } from './mermaidDataPath'
 import type {
   ChecklistViewConfig,
   FloorplanScene,
@@ -111,7 +111,7 @@ export function normalizeOffsetMap(raw: unknown): Record<string, [number, number
   return out
 }
 
-function normalizeViewConfig(raw: ChecklistViewConfig): ChecklistViewConfig {
+function normalizeViewConfig(raw: ChecklistViewConfig & { showControlFlowEdges?: boolean }): ChecklistViewConfig {
   const cellLabelMode = raw.cellLabelMode === 'number' || raw.cellLabelMode === 'focus' || raw.cellLabelMode === 'off'
     ? raw.cellLabelMode
     : 'auto'
@@ -126,7 +126,8 @@ function normalizeViewConfig(raw: ChecklistViewConfig): ChecklistViewConfig {
     ...(Array.isArray(raw.flowEdges) && raw.flowEdges.length > 0
       ? { flowEdges: normalizeDataFlowEdges(raw.flowEdges) }
       : {}),
-    ...(raw.showControlFlowEdges === false ? { showControlFlowEdges: false } : {}),
+    // Views saved before the arrow switch only recorded that control arrows were hidden.
+    flowView: isFlowView(raw.flowView) ? raw.flowView : raw.showControlFlowEdges === false ? 'data' : undefined,
     highlightAhb: Boolean(raw.highlightAhb),
     zoom: toNum(raw.zoom, 1),
     panX: toNum(raw.panX, 0),
