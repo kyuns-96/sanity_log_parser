@@ -428,6 +428,24 @@ def run_top_partition_shaping(
     return json.loads(out)
 
 
+def _points_bbox(points: list[tuple[float, float]] | None) -> list[float] | None:
+    if not points:
+        return None
+    xs: list[float] = []
+    ys: list[float] = []
+    for pt in points:
+        if len(pt) >= 2:
+            xs.append(float(pt[0]))
+            ys.append(float(pt[1]))
+    if not xs:
+        return None
+    x0, x1 = min(xs), max(xs)
+    y0, y1 = min(ys), max(ys)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return [x0, y0, x1, y1]
+
+
 def synthesize_input_pack_from_scene(
     scene: FloorplanScene,
     *,
@@ -451,10 +469,15 @@ def synthesize_input_pack_from_scene(
     blockages: list[dict[str, Any]] = []
     for reg in scene.regions:
         kind_l = (reg.kind or "").lower()
-        if kind_l in ("blockage", "hard_blockage", "placement_blockage"):
-            blockages.append({"name": reg.name, "kind": "hard", "bbox": [float(v) for v in reg.bbox]})
-        elif kind_l in ("soft_blockage", "partial_blockage"):
-            blockages.append({"name": reg.name, "kind": "soft" if "soft" in kind_l else "partial", "bbox": [float(v) for v in reg.bbox]})
+        bound_l = (reg.bound_type or "").lower()
+        bbox = _points_bbox(reg.points)
+        if bbox is None:
+            continue
+        if kind_l in ("blockage", "hard_blockage", "placement_blockage") or bound_l == "blockage":
+            blockages.append({"name": reg.name, "kind": "hard", "bbox": bbox})
+        elif kind_l in ("soft_blockage", "partial_blockage") or bound_l in ("soft_blockage", "partial_blockage"):
+            blk_kind = "soft" if ("soft" in kind_l or "soft" in bound_l) else "partial"
+            blockages.append({"name": reg.name, "kind": blk_kind, "bbox": bbox})
 
     # Build macro masters & instances
     masters: dict[str, dict[str, Any]] = {}
@@ -519,13 +542,17 @@ def synthesize_input_pack_from_scene(
     # Soft clusters from module_regions (never keeping std-cell coordinates!)
     std_groups: list[dict[str, Any]] = []
     for mr in scene.module_regions:
-        bx0, by0, bx1, by1 = mr.bbox
-        est_area = max(0.0, (bx1 - bx0) * (by1 - by0)) * 0.55
-        if mr.cell_count > 0:
-            est_area = max(est_area, float(mr.cell_count) * 1.2)
+        hier_name = (mr.hier_path or "").strip() or "(top)"
+        est_area = float(mr.area_um2 or 0.0)
+        if est_area <= 0.0:
+            span_area = max(
+                0.0,
+                (float(mr.p90_x) - float(mr.p10_x)) * (float(mr.p90_y) - float(mr.p10_y)),
+            ) * 0.55
+            est_area = max(span_area, float(mr.cell_count) * 1.2 if mr.cell_count > 0 else 0.0)
         std_groups.append({
-            "hier_name": mr.name,
-            "parent_hier": mr.name.rsplit("/", 1)[0] if "/" in mr.name else "(top)",
+            "hier_name": hier_name,
+            "parent_hier": hier_name.rsplit("/", 1)[0] if "/" in hier_name else "(top)",
             "std_cell_count": int(mr.cell_count),
             "ff_count": int(round(mr.cell_count * 0.18)),
             "total_std_area_um2": round(est_area, 3),
@@ -533,16 +560,31 @@ def synthesize_input_pack_from_scene(
         })
 
     # Convert scene top_bus_links into summary hyperedges when present
+    macro_names = {m.inst_name for m in scene.macros}
     existing_hyperedges: list[dict[str, Any]] = []
     for idx, link in enumerate(scene.top_bus_links or []):
-        if link.src_block and link.dst_block:
+        src = (link.src_inst or "").strip()
+        dst = (link.dst_inst or "").strip()
+        bus_name = (link.bus_name or link.id or f"bus_{idx}").strip()
+        if not src or not dst or src == dst:
+            continue
+
+        def _node_ref(inst: str) -> str:
+            if inst == "__TOP_IO__":
+                return f"port:{bus_name}"
+            if inst in macro_names:
+                return f"macro:{inst}"
+            return f"sc:{inst}"
+
+        nodes = [_node_ref(src), _node_ref(dst)]
+        if nodes[0] != nodes[1]:
             existing_hyperedges.append({
-                "net_id": f"top_bus_{idx}_{link.name}",
+                "net_id": f"top_bus_{idx}_{bus_name}",
                 "weight": float(max(1, link.bit_width)),
                 "timing_weight": 1.0,
                 "is_virtual_ff_hop": False,
                 "ff_hops": 0,
-                "nodes": [f"sc:{link.src_block}", f"sc:{link.dst_block}"],
+                "nodes": nodes,
             })
 
     build_payload = {

@@ -468,8 +468,8 @@ def run_top_auto_partition(
             })
         hyperedges = []
         for idx, bl in enumerate(body.bus_links):
-            src = str(bl.get("src_block") or bl.get("src") or "")
-            dst = str(bl.get("dst_block") or bl.get("dst") or "")
+            src = str(bl.get("src_block") or bl.get("src_inst") or bl.get("src") or "")
+            dst = str(bl.get("dst_block") or bl.get("dst_inst") or bl.get("dst") or "")
             if src and dst and src != dst:
                 hyperedges.append({
                     "net_id": f"top_bus_{idx}",
