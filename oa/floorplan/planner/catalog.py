@@ -113,7 +113,7 @@ ALLOWED_TOP_TOOLS = frozenset({"inspect", "place", "polygon", "bus", "ruler"})
 ALLOWED_TOP_SELECT_FILTERS = frozenset({"all", "subblock", "macro", "real_db", "blackbox", "clear"})
 ALLOWED_TOP_LAYERS = frozenset({
     "internalMacros", "ports", "buses", "utilTint", "halo", "origOutline", "labels",
-    "macroLabels", "leafNames",
+    "macroLabels", "pads", "drawing", "leafNames",
 })
 ALLOWED_TOP_CORNERS = frozenset({"nw", "ne", "se", "sw"})
 ALLOWED_TOP_AUTOFIT_AXES = frozenset({"both", "width", "height"})
@@ -121,3 +121,7 @@ ALLOWED_TOP_VISIO_PAGE_SIZES = frozenset({"A3", "A4", "LETTER", "CUSTOM"})
 ALLOWED_TOP_VISIO_ORIENTATIONS = frozenset({"landscape", "portrait"})
 ALLOWED_TOP_VISIO_SCALE_MODES = frozenset({"paper_fit", "visio_mm", "visio_um"})
 ALLOWED_TOP_VISIO_APPLY_MODES = frozenset({"replace", "merge"})
+ALLOWED_TOP_DRAWING_OPS = frozenset({
+    "open", "close", "accept", "assign", "size", "move_die", "show_hidden", "undo", "page", "apply",
+})
+ALLOWED_TOP_DRAWING_ROLES = frozenset({"die", "macro", "pad", "block", "hide", "none"})

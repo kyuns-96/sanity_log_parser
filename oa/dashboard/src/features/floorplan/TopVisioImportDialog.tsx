@@ -27,6 +27,7 @@ import {
   type TopCatalogData,
   type TopFloorplanPlan,
 } from './topFloorplan'
+import type { TopDrawingUpload } from './topDrawing'
 import {
   applyVisioImportToPlan,
   computeVisioMergePreview,
@@ -49,6 +50,8 @@ export interface TopVisioImportDialogProps {
   catalog: TopCatalogData | null
   initialApplyMode?: TopVisioApplyMode
   onApplyPlan: (nextPlan: TopFloorplanPlan, summary: string) => void
+  /** Any page not exported by Design Atlas opens for sorting instead of this preview. */
+  onOpenDrawing: (drawing: TopDrawingUpload, fileBase64: string) => void
 }
 
 function fmtBytes(n: number): string {
@@ -73,6 +76,7 @@ export function TopVisioImportDialog({
   catalog,
   initialApplyMode = 'replace',
   onApplyPlan,
+  onOpenDrawing,
 }: TopVisioImportDialogProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const fileBase64Ref = useRef<string>('')
@@ -186,9 +190,13 @@ export function TopVisioImportDialog({
         snapGridUm: opts.snap ?? 0,
         signal: ctrl.signal,
       })
-      if (!ctrl.signal.aborted) {
-        hydrateFromResult(res, Boolean(opts.isFirstLoad))
+      if (ctrl.signal.aborted) return
+      if (res.drawing) {
+        onOpenDrawing(res.drawing, opts.base64)
+        onOpenChange(false)
+        return
       }
+      hydrateFromResult(res, Boolean(opts.isFirstLoad))
     } catch (err) {
       if (!ctrl.signal.aborted) {
         setParseError(err instanceof Error ? err.message : 'Visio(.vsdx) 분석에 실패했습니다.')
@@ -196,7 +204,7 @@ export function TopVisioImportDialog({
     } finally {
       if (!ctrl.signal.aborted) setParsing(false)
     }
-  }, [authRequest, areaProjectId, hydrateFromResult])
+  }, [authRequest, areaProjectId, hydrateFromResult, onOpenDrawing, onOpenChange])
 
   const handleSelectedFile = useCallback(async (file: File) => {
     if (!file) return
@@ -380,7 +388,7 @@ export function TopVisioImportDialog({
             <span>Visio (.vsdx) 가져오기 · 미리보기</span>
           </DialogTitle>
           <DialogDescription>
-            Design Atlas에서 내보낸 Round-trip 파일과 일반 수기 Visio 도면(<code>.vsdx</code>)을 모두 인식합니다.
+            Design Atlas에서 내보낸 파일은 그대로 복원하고, 그 밖의 도면은 도형을 골라 정리하는 화면으로 엽니다.
           </DialogDescription>
         </DialogHeader>
 
@@ -420,13 +428,13 @@ export function TopVisioImportDialog({
               <>
                 <LoaderCircle size={32} className="spin" aria-hidden="true" />
                 <strong>{fileName} 분석 중…</strong>
-                <span>페이지·도형·직교 폴리곤·버스 커넥터 및 축척을 파싱하고 있습니다.</span>
+                <span>도형을 읽고 있습니다.</span>
               </>
             ) : (
               <>
                 <Upload size={32} aria-hidden="true" />
                 <strong>Visio (.vsdx) 파일을 여기에 끌어놓거나 클릭해 선택하세요</strong>
-                <span>Microsoft Visio 2013+ (.vsdx, 최대 25 MB) · 사각형 · L/T 폴리곤 · 그룹 · 커넥터 지원</span>
+                <span>Microsoft Visio 2013+ (.vsdx, 최대 25 MB)</span>
               </>
             )}
           </div>

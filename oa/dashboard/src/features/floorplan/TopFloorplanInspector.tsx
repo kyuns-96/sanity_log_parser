@@ -14,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Shapes,
   Scissors,
   Search,
   Sparkles,
@@ -98,6 +99,7 @@ interface TopFloorplanInspectorProps {
   onOpenAutoPartition?: () => void
   onOpenVisioExport?: () => void
   onOpenVisioImport?: () => void
+  onOpenDrawing?: () => void
   onNotify?: (msg: string) => void
 }
 
@@ -273,6 +275,7 @@ export function TopFloorplanInspector({
   onOpenAutoPartition,
   onOpenVisioExport,
   onOpenVisioImport,
+  onOpenDrawing,
   onNotify,
 }: TopFloorplanInspectorProps) {
   const [showNewBlankForm, setShowNewBlankForm] = useState(false)
@@ -655,6 +658,17 @@ export function TopFloorplanInspector({
               title="Visio (.vsdx) 도면을 불러오거나 현재 TOP 계획에 병합"
             >
               <Upload size={12} /><span>Visio 가져오기</span>
+            </button>
+          )}
+          {onOpenDrawing && (
+            <button
+              type="button"
+              className="fp-top-mini-btn"
+              data-testid="top-drawing-open-btn"
+              onClick={onOpenDrawing}
+              title="가져온 Visio 도면에서 Die · Macro · Pad를 다시 고르기"
+            >
+              <Shapes size={12} /><span>도면 정리</span>
             </button>
           )}
           {onOpenVisioExport && (

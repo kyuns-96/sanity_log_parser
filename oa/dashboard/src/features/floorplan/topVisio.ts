@@ -1,6 +1,7 @@
 import type { ResponseFormat } from '@/lib/fetchJson'
 import type { Orient, PinMarker } from './floorplanApi'
 import { routeTopBusesInFreeSpace } from './topBusRouter'
+import type { TopDrawingUpload } from './topDrawing'
 import {
   TOP_IO_INST,
   TOP_SUBBLOCK_PALETTE,
@@ -12,6 +13,7 @@ import {
   type TopBusProtocol,
   type TopCatalogData,
   type TopFloorplanPlan,
+  type TopPad,
   type TopSubblockEntry,
 } from './topFloorplan'
 
@@ -108,6 +110,7 @@ export interface TopVisioParseResult {
   subblocks: TopVisioParsedSubblock[]
   bus_links: TopVisioParsedBusLink[]
   top_pins: PinMarker[]
+  pads: TopPad[]
   warnings: string[]
   stats: {
     total_shapes: number
@@ -118,6 +121,9 @@ export interface TopVisioParseResult {
     pin_count: number
   }
 }
+
+/** Pages exported by Design Atlas come back parsed; any other page comes back as plain shapes. */
+export type TopVisioFileResult = (TopVisioParseResult & { drawing?: undefined }) | { drawing: TopDrawingUpload }
 
 export type AuthRequestFn = <T>(
   path: string,
@@ -168,6 +174,7 @@ export function buildCleanTopPlanPayload(plan: TopFloorplanPlan, fallbackProject
     })),
     bus_links: plan.bus_links,
     top_pins: plan.top_pins || [],
+    pads: plan.pads || [],
   }
 }
 
@@ -281,7 +288,7 @@ export async function parseTopVisioFile(params: {
   targetDieHeightUm?: number | null
   snapGridUm?: number
   signal?: AbortSignal
-}): Promise<TopVisioParseResult> {
+}): Promise<TopVisioFileResult> {
   const body: Record<string, unknown> = {
     filename: params.filename,
     content_base64: params.contentBase64,
@@ -293,7 +300,7 @@ export async function parseTopVisioFile(params: {
   if (params.targetDieWidthUm && params.targetDieWidthUm > 10) body.target_die_width_um = params.targetDieWidthUm
   if (params.targetDieHeightUm && params.targetDieHeightUm > 10) body.target_die_height_um = params.targetDieHeightUm
 
-  return params.authRequest<TopVisioParseResult>(
+  return params.authRequest<TopVisioFileResult>(
     `/api/floorplan/projects/${encodeURIComponent(params.areaProjectId)}/top-visio/parse`,
     body,
     false,
@@ -558,6 +565,7 @@ export function applyVisioImportToPlan(params: {
       subblocks: nextSubblocks,
       bus_links: nextBuses,
       top_pins: config.includeTopPins ? [...parsed.top_pins] : [],
+      pads: config.includeTopPins ? parsed.pads : [],
     }
     return {
       nextPlan,
@@ -681,6 +689,7 @@ export function applyVisioImportToPlan(params: {
     subblocks: nextSubblocks,
     bus_links: finalBuses,
     top_pins: config.includeTopPins && parsed.top_pins.length > 0 ? [...parsed.top_pins] : currentPlan.top_pins,
+    pads: config.includeTopPins && parsed.pads.length > 0 ? parsed.pads : currentPlan.pads,
   }
 
   const parts = [`업데이트 ${updatedCount}개`]

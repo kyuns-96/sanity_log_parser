@@ -114,7 +114,7 @@ class RequestBoundary:
                     ceiling = 25 * 1024 * 1024
                 elif scope["path"].endswith("/top-visio/export"):
                     ceiling = 16 * 1024 * 1024
-                elif scope["path"].endswith("/review"):
+                elif scope["path"].endswith(("/review", "/top-plans")):
                     ceiling = 4 * 1024 * 1024
                 else:
                     ceiling = 1024 * 1024

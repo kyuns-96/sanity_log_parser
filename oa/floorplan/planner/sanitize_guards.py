@@ -18,6 +18,8 @@ from .catalog import (
     ALLOWED_TOP_ACTION_TYPES,
     ALLOWED_TOP_AUTOFIT_AXES,
     ALLOWED_TOP_CORNERS,
+    ALLOWED_TOP_DRAWING_OPS,
+    ALLOWED_TOP_DRAWING_ROLES,
     ALLOWED_TOP_INSPECTOR_TABS,
     ALLOWED_TOP_LAYERS,
     ALLOWED_TOP_PROTOCOLS,
@@ -208,6 +210,46 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
         am = str(raw.get("applyMode") or "").strip().lower()
         if am in ALLOWED_TOP_VISIO_APPLY_MODES:
             out["applyMode"] = am
+        return out
+
+    if action_type == "top.drawing":
+        op = str(raw.get("op") or "").strip()
+        if op not in ALLOWED_TOP_DRAWING_OPS:
+            return None
+        out["op"] = op
+        look = _clean_str(raw.get("look"), 80)
+        pattern = _clean_str(raw.get("pattern"), 160)
+        if op in {"assign", "size"}:
+            if look:
+                out["look"] = look
+            if pattern:
+                out["pattern"] = pattern
+        if op == "assign":
+            role = str(raw.get("role") or "").strip()
+            if role not in ALLOWED_TOP_DRAWING_ROLES or not (look or pattern):
+                return None
+            out["role"] = role
+        elif op == "size":
+            for key in ("widthUm", "heightUm"):
+                um = _coerce_num(raw.get(key))
+                if um is not None and um > 0:
+                    out[key] = min(1_000_000.0, um)
+            if "widthUm" not in out and "heightUm" not in out:
+                return None
+        elif op == "move_die":
+            shift = {key: _coerce_num(raw.get(key)) for key in ("dxUm", "dyUm")}
+            if all(v is None for v in shift.values()):
+                return None
+            out.update({key: v or 0.0 for key, v in shift.items()})
+        elif op == "page":
+            page = _coerce_num(raw.get("page"))
+            if page is None:
+                return None
+            out["page"] = max(1, int(page))
+        elif op == "apply":
+            keep = _coerce_bool(raw.get("keepBlocks"))
+            if keep is not None:
+                out["keepBlocks"] = keep
         return out
 
     if action_type == "top.auto_partition":

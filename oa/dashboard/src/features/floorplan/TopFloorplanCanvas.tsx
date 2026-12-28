@@ -97,7 +97,9 @@ import {
   type RulerItem,
   type RulerSnapResult,
 } from './rulerGeometry'
+import { DrawingShapes } from './canvas/DrawingShapes'
 import { RulerOverlay } from './canvas/RulerOverlay'
+import { underlayOf } from './topDrawing'
 import {
   alignTopSubblocks,
   bboxIntersectsRect,
@@ -2157,6 +2159,7 @@ export function TopFloorplanCanvas({
   }
 
   const bgCanvas = isDark ? '#0f172a' : '#f1f5f9'
+  const underlay = useMemo(() => (plan.drawing ? underlayOf(plan.drawing) : null), [plan.drawing])
   const dieFill = isDark ? '#1e293b' : '#ffffff'
   const dieStroke = isDark ? '#94a3b8' : '#334155'
   const gridColor = isDark ? 'rgba(148,163,184,0.12)' : 'rgba(100,116,139,0.14)'
@@ -2278,6 +2281,29 @@ export function TopFloorplanCanvas({
               strokeWidth={2 * invS}
               onPointerDown={handleStageBackgroundPointerDown}
             />
+
+            {underlay && layers.drawing && plan.drawing && (
+              <g
+                transform={`matrix(${underlay.scale[0]} 0 0 ${underlay.scale[1]} ${-underlay.box[0] * underlay.scale[0]} ${dieH + (underlay.box[1] - plan.drawing.height) * underlay.scale[1]})`}
+                data-layer="top-source-drawing"
+              >
+                <DrawingShapes shapes={underlay.shapes} pageHeight={plan.drawing.height} outline />
+              </g>
+            )}
+            {layers.pads && plan.pads?.map(pad => (
+              <rect
+                key={pad.id}
+                x={pad.llx}
+                y={dieH - pad.lly - pad.height}
+                width={pad.width}
+                height={pad.height}
+                className="fp-top-pad"
+                vectorEffect="non-scaling-stroke"
+                onPointerDown={handleStageBackgroundPointerDown}
+              >
+                <title>{pad.name}</title>
+              </rect>
+            ))}
 
             {/* Coordinate grid & axis ruler ticks (viewport-culled & clamped) */}
             {(() => {

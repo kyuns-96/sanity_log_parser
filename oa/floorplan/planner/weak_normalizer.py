@@ -218,6 +218,16 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "apply_mode": "applyMode",
 }
 
+_TOP_DRAWING_OP_ALIASES = {
+    "열기": "open", "닫기": "close", "확정": "accept", "accept_all": "accept", "confirm": "accept",
+    "지정": "assign", "set_role": "assign", "크기": "size", "set_size": "size", "scale": "size",
+    "적용": "apply", "되돌리기": "undo", "페이지": "page",
+}
+_TOP_DRAWING_ROLE_ALIASES = {
+    "매크로": "macro", "memory": "macro", "메모리": "macro", "sram": "macro", "ip": "macro",
+    "패드": "pad", "pin": "pad", "핀": "pad", "blk": "block", "subblock": "block", "블록": "block",
+    "숨김": "hide", "ignore": "hide", "outline": "die", "외곽": "die", "clear": "none",
+}
 _TOP_ACTION_ALIASES: dict[str, str] = {
     "top.select": "top.select_block",
     "top.select_multi": "top.select_blocks",
@@ -242,6 +252,8 @@ _TOP_ACTION_ALIASES: dict[str, str] = {
     "top.import_visio": "top.open_visio_import",
     "top.vsdx_import": "top.open_visio_import",
     "top.import_vsdx": "top.open_visio_import",
+    "top.sort_drawing": "top.drawing",
+    "top.visio_drawing": "top.drawing",
     "top.partition": "top.auto_partition",
     "top.auto_shaping": "top.auto_partition",
     "top.shaping": "top.auto_partition",
@@ -1175,6 +1187,7 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
                     "iplabels": "macroLabels", "ipnames": "macroLabels",
                     "hardiplabels": "macroLabels", "hardipnames": "macroLabels",
                     "leafname": "leafNames", "leafnames": "leafNames", "leafonly": "leafNames",
+                    "pad": "pads", "sourcedrawing": "drawing", "underlay": "drawing", "visio": "drawing",
                     "shortnames": "leafNames", "cellnameonly": "leafNames", "leafcellname": "leafNames",
                 }
                 norm["layers"] = {
@@ -1194,6 +1207,16 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
                     "bus": "bus", "buses": "bus", "버스": "bus",
                     "ruler": "ruler", "measure": "ruler", "자": "ruler", "측정": "ruler", "룰러": "ruler",
                 }.get(t_raw, norm["tool"].strip())
+        if atype == "top.drawing":
+            if "pattern" not in norm:
+                for alt in ("label", "inst"):
+                    if isinstance(norm.get(alt), str) and norm[alt].strip():
+                        norm["pattern"] = norm[alt].strip()
+                        break
+            for key, words in (("op", _TOP_DRAWING_OP_ALIASES), ("role", _TOP_DRAWING_ROLE_ALIASES)):
+                if isinstance(norm.get(key), str):
+                    word = norm[key].strip().lower().replace("-", "_").replace(" ", "")
+                    norm[key] = words.get(word, word)
         if atype in {"top.swap_real_db", "top.switch_to_blackbox"}:
             if "inst" not in norm and (norm.get("all") is True or norm.get("targets") == ["*"]):
                 norm["inst"] = "*"

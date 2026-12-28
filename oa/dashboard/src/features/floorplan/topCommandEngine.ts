@@ -45,6 +45,7 @@ import {
 } from './topCanvasHelpers'
 import { compileWildcardMatcher } from './command/engineTypesAndMatchers'
 import type { TopVisioApplyMode, TopVisioExportOptions } from './topVisio'
+import type { DrawingCommand } from './topDrawing'
 
 export interface TopCommandHost {
   getPlan: () => TopFloorplanPlan | null
@@ -101,6 +102,9 @@ export interface TopCommandHost {
   resetFromBaseDef: () => void
   exportVisio?: (opts?: Partial<TopVisioExportOptions> & { openDialog?: boolean }) => Promise<void> | void
   openVisioImport?: (mode?: TopVisioApplyMode) => void
+  /** Visio page being sorted, if there is one. */
+  getDrawingDigest?: () => Record<string, unknown> | null
+  runDrawing?: (cmd: DrawingCommand) => Promise<{ ok: boolean; detail: string }>
   runAutoPartition?: (opts?: {
     targetSubblockCount?: number
     targetUtil?: number
@@ -303,6 +307,8 @@ export function buildTopContextDigest(host: TopCommandHost): Record<string, unkn
       ruler_count: ui.rulerCount ?? 0,
       is_fullscreen: ui.isFullscreen ?? false,
     },
+    pad_count: plan.pads?.length ?? 0,
+    drawing: host.getDrawingDigest?.() ?? null,
     subblocks,
     bus_protocol_counts: protoCounts,
     top_buses: topBuses,
@@ -744,6 +750,21 @@ export async function executeTopActions(
           }
           host.openVisioImport(action.applyMode)
           applied.push({ type: action.type, label })
+          break
+        }
+
+        case 'top.drawing': {
+          if (!host.runDrawing) {
+            skipped.push({ type: action.type, label, detail: '도면 정리 화면 미연결' })
+            break
+          }
+          flushWorkingPlan()
+          const r = await host.runDrawing(action)
+          const latest = host.getPlan()
+          if (r.ok && action.op === 'apply' && latest) {
+            workingPlan = { ...latest, subblocks: [...latest.subblocks], bus_links: [...latest.bus_links] }
+          }
+          ;(r.ok ? applied : skipped).push({ type: action.type, label, detail: r.detail })
           break
         }
 
@@ -1504,6 +1525,34 @@ function extractCorner(text: string): CornerKey | null {
   return null
 }
 
+/** Short sentences for the drawing screen; most of them count only while it is open. */
+function localDrawingCommand(host: TopCommandHost, text: string): Extract<TopFloorplanAction, { type: 'top.drawing' }> | null {
+  const digest = host.getDrawingDigest?.()
+  if (!digest) return null
+  const type = 'top.drawing' as const
+  if (/도면\s*(정리|레이어)/.test(text) && /열|보여|시작|다시/.test(text)) return { type, op: 'open' }
+  if (!digest.open) return null
+  if (/^(도면\s*정리\s*)?(닫아|닫기|그만)/.test(text)) return { type, op: 'close' }
+  if (text === '/undo' || /^(실행\s*취소|되돌려|언두|undo)/i.test(text)) return { type, op: 'undo' }
+  if (/추정.*(맞|확정|수락)|^모두\s*맞/.test(text)) return { type, op: 'accept' }
+  if (/꺼\s*(둔|진)\s*레이어/.test(text)) return { type, op: 'show_hidden' }
+  if (/(계획|top)에?\s*적용|^적용/i.test(text)) return { type, op: 'apply', ...(/(블록|기존).*(남기|유지)/.test(text) ? { keepBlocks: true } : {}) }
+  const page = text.match(/(\d+)\s*(페이지|쪽)/)
+  if (page) return { type, op: 'page', page: Number(page[1]) }
+  const name = text.match(/[A-Za-z][\w$*.-]*/g)?.find(w => !/^(die|macro|pad|pin|block|um|x|to|as)s?$/i.test(w))
+  const size = text.match(/(\d[\d,.]*)\s*[x×*]\s*(\d[\d,.]*)/i)
+  if (size) {
+    const [widthUm, heightUm] = [size[1], size[2]].map(v => Number(v.replaceAll(',', '')))
+    return widthUm > 0 && heightUm > 0 ? { type, op: 'size', widthUm, heightUm, ...(name ? { pattern: name } : {}) } : null
+  }
+  const role = /숨겨|숨김|빼/.test(text) ? 'hide'
+    : /(die|다이|외곽)(으로|로)/i.test(text) ? 'die'
+      : /(macro|매크로|메모리)(으로|로)?/i.test(text) ? 'macro'
+        : /(pad|패드|pin|핀)(으로|로)/i.test(text) ? 'pad'
+          : /(block|블록)(으로|로)/i.test(text) ? 'block' : null
+  return role && name ? { type, op: 'assign', role, pattern: name } : null
+}
+
 export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string): TopAiPlanEnvelope {
   const text = rawInput.trim()
   const plan = host.getPlan()
@@ -1521,6 +1570,9 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
     }
   }
 
+  const drawingCmd = localDrawingCommand(host, text)
+  if (drawingCmd) return { mode: 'execute', reply: `${describeTopActionShort(drawingCmd)}`, actions: [drawingCmd] }
+
   // Slash commands
   if (text === '/help' || /^도움말|help$/i.test(text)) {
     return {
@@ -1531,6 +1583,7 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
         '• 블록 편집: "GPU 우상단 L자 깎아줘", "CPU target util 65%로 자동 맞춤", "블랙박스 \'u_ai_npu\' 600x500 추가해줘", "u_ai_npu 오른쪽으로 100um 이동"',
         '• 버스/필터: "AXI 버스만 보여줘", "모든 버스 보여줘", "포트 자동 매칭 돌려줘"',
         '• 정렬/배치: "u_cpu, u_gpu 왼쪽 정렬", "전체 블록 가로로 30um 간격 쌓아줘"',
+        '• Visio 도면 정리: "도면 정리 열어줘", "추정 모두 확정", "SRAM은 macro로", "pad는 숨겨", "Die 5100 x 4500", "계획에 적용"',
         '• 저장/이력: "현재 계획 저장해줘" (확인 후 저장), "/undo", "/redo", "/context"',
       ].join('\n'),
     }

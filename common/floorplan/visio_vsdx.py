@@ -20,6 +20,9 @@ import re
 import threading
 import xml.etree.ElementTree as ET
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -92,6 +95,7 @@ VISIO_LAYERS: list[tuple[str, str, str]] = [
     ("Buses", "Bus Links", "#7c3aed"),
     ("TopPins", "TOP IO Pins", "#0f766e"),
     ("Annotations", "Title & KPI Summary", "#334155"),
+    ("Pads", "Pads", "#b45309"),
 ]
 
 LAYER_DIE = 0
@@ -102,6 +106,7 @@ LAYER_HALO = 4
 LAYER_BUSES = 5
 LAYER_TOP_PINS = 6
 LAYER_ANNOTATIONS = 7
+LAYER_PADS = 8
 
 _XML_SER_LOCK = threading.Lock()
 _FORBIDDEN_XML_DECL_RE = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.I)
@@ -1130,6 +1135,32 @@ def export_top_plan_to_vsdx(
             })
             _rel_polygon_geometry(psh, [(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)])
 
+    # Pads: plain boxes at their real size
+    for pad in list(plan.get("pads") or []):
+        pw_d = float(pad["width"]) / um_per_drawing_in
+        ph_d = float(pad["height"]) / um_per_drawing_in
+        pad_sh = ET.SubElement(shapes_el, f"{{{VISIO_NS}}}Shape", {
+            "ID": str(alloc_id()),
+            "NameU": f"Pad_{pad['id']}",
+            "Type": "Shape",
+            "LineStyle": "1",
+            "FillStyle": "1",
+            "TextStyle": "1",
+        })
+        _cell(pad_sh, "PinX", f"{to_vx(float(pad['llx']) + float(pad['width']) * 0.5):.6f}")
+        _cell(pad_sh, "PinY", f"{to_vy(float(pad['lly']) + float(pad['height']) * 0.5):.6f}")
+        _cell(pad_sh, "Width", f"{pw_d:.6f}")
+        _cell(pad_sh, "Height", f"{ph_d:.6f}")
+        _cell(pad_sh, "LocPinX", f"{pw_d * 0.5:.6f}", formula="Width*0.5")
+        _cell(pad_sh, "LocPinY", f"{ph_d * 0.5:.6f}", formula="Height*0.5")
+        _cell(pad_sh, "FillForegnd", "#fde68a")
+        _cell(pad_sh, "FillPattern", "1")
+        _cell(pad_sh, "LineColor", "#b45309")
+        _cell(pad_sh, "LineWeight", f"{0.35 / PT_PER_INCH:.6f}", unit="PT")
+        _layer_mem(pad_sh, LAYER_PADS)
+        _user_section(pad_sh, {"da_role": "pad", "da_id": str(pad["id"]), "da_pad_name": str(pad["name"])})
+        _rel_polygon_geometry(pad_sh, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)])
+
     # 5. Bus Connectors (1-D Visio connectors with routed waypoints + <Connects> gluing)
     if opts.include_buses and bus_links:
         routed_by_id: dict[str, dict[str, Any]] = {
@@ -1904,6 +1935,9 @@ def _load_masters(zf: zipfile.ZipFile, doc_rels: dict[str, tuple[str, str]]) -> 
                             "cells": _extract_cells(sh),
                             "geos": _extract_geometries(sh),
                             "user": _extract_user_dict(sh),
+                            "text": _extract_shape_text(sh),
+                            "fill_style": sh.get("FillStyle"),
+                            "line_style": sh.get("LineStyle"),
                         }
                         if info["id"]:
                             shapes_by_id[info["id"]] = info
@@ -2040,10 +2074,35 @@ def _bbox_overlap_ratio(a: tuple[float, float, float, float], b: tuple[float, fl
     return inter / min_a if min_a > 1e-9 else 0.0
 
 
-def parse_vsdx_for_top_plan(req: TopVisioParseRequest) -> dict[str, Any]:
-    """Parse a base64-encoded Visio `.vsdx` into a TOP Planning preview & draft."""
+@dataclass(frozen=True)
+class VsdxDocument:
+    colors: dict[int, str]
+    styles: dict[str, dict[str, Any]]
+    masters: dict[str, dict[str, Any]]
+    pages: list[dict[str, Any]]
+
+
+def _load_styles(doc_root: ET.Element) -> dict[str, dict[str, Any]]:
+    """Style sheets by ID: their own cells and the fill/line styles they are based on."""
+    out: dict[str, dict[str, Any]] = {}
+    for ch in doc_root:
+        if _local_tag(ch) != "StyleSheets":
+            continue
+        for el in ch:
+            if _local_tag(el) == "StyleSheet" and el.get("ID"):
+                out[el.get("ID") or ""] = {
+                    "cells": _extract_cells(el),
+                    "fill_style": el.get("FillStyle"),
+                    "line_style": el.get("LineStyle"),
+                }
+    return out
+
+
+@contextmanager
+def open_vsdx(content_base64: str) -> Iterator[VsdxDocument]:
+    """Check a base64 `.vsdx` against the size/zip limits and open its readable pages."""
     try:
-        raw_bytes = base64.b64decode(req.content_base64, validate=True)
+        raw_bytes = base64.b64decode(content_base64, validate=True)
     except Exception as exc:
         raise VisioVsdxError("업로드된 파일의 Base64 디코딩에 실패했습니다.") from exc
 
@@ -2134,11 +2193,14 @@ def parse_vsdx_for_top_plan(req: TopVisioParseRequest) -> dict[str, Any]:
             ps_cells = _extract_cells(page_sheet_el) if page_sheet_el is not None else {}
             ps_user = _extract_user_dict(page_sheet_el) if page_sheet_el is not None else {}
             ps_layers: dict[int, str] = {}
+            hidden_layers: set[int] = set()
             if page_sheet_el is not None:
                 for lrow in _extract_section_rows(page_sheet_el, "Layer"):
                     if lrow["IX"] and re.fullmatch(r"\d+", lrow["IX"]):
                         lname = lrow["cells"].get("Name", ("", "", ""))[0] or lrow["cells"].get("NameUniv", ("", "", ""))[0]
                         ps_layers[int(lrow["IX"])] = lname
+                        if lrow["cells"].get("Visible", ("1", "", ""))[0] == "0":
+                            hidden_layers.add(int(lrow["IX"]))
 
             page_w_in = _safe_float(ps_cells.get("PageWidth", ("11", "", ""))[0], 11.0)
             page_h_in = _safe_float(ps_cells.get("PageHeight", ("8.5", "", ""))[0], 8.5)
@@ -2164,6 +2226,7 @@ def parse_vsdx_for_top_plan(req: TopVisioParseRequest) -> dict[str, Any]:
                 "drawing_unit": draw_unit,
                 "ps_user": ps_user,
                 "ps_layers": ps_layers,
+                "hidden_layers": hidden_layers,
                 "pc_root": pc_root,
             })
 
@@ -2171,6 +2234,14 @@ def parse_vsdx_for_top_plan(req: TopVisioParseRequest) -> dict[str, Any]:
         usable_pages = fg_pages if fg_pages else page_entries
         if not usable_pages:
             raise VisioVsdxError("Visio 파일에 읽을 수 있는 페이지가 없습니다.")
+
+        yield VsdxDocument(colors=color_table, styles=_load_styles(doc_root), masters=masters, pages=usable_pages)
+
+
+def parse_vsdx_for_top_plan(req: TopVisioParseRequest) -> dict[str, Any]:
+    """Parse a base64-encoded Visio `.vsdx` into a TOP Planning preview & draft."""
+    with open_vsdx(req.content_base64) as doc:
+        color_table, masters, usable_pages = doc.colors, doc.masters, doc.pages
 
         # Choose target page
         if req.page_index is not None and 0 <= req.page_index < len(usable_pages):
@@ -2444,7 +2515,7 @@ def parse_vsdx_for_top_plan(req: TopVisioParseRequest) -> dict[str, Any]:
         connectors = [s for s in parsed_shapes if s["kind_type"] == "connector"]
 
         # Separate explicit non-block round-trip roles
-        non_block_roles = {"annotation", "halo", "internal_macro", "top_pin"}
+        non_block_roles = {"annotation", "halo", "internal_macro", "top_pin", "pad"}
         top_pin_shapes = [s for s in shapes_2d if s["da_role"] == "top_pin"]
         candidate_2d = [s for s in shapes_2d if s["da_role"] not in non_block_roles]
 
@@ -2813,6 +2884,20 @@ def parse_vsdx_for_top_plan(req: TopVisioParseRequest) -> dict[str, Any]:
                 "direction": um.get("da_pin_direction") or "INOUT",
             })
 
+        pads_out: list[dict[str, Any]] = []
+        for pad_sh in (s for s in shapes_2d if s["da_role"] == "pad"):
+            (llx, lly), (urx, ury) = to_um(pad_sh["bbox_in"][:2]), to_um(pad_sh["bbox_in"][2:])
+            if urx > llx and ury > lly:
+                name = pad_sh["user"].get("da_pad_name") or pad_sh["text"] or f"pad_{len(pads_out) + 1}"
+                pads_out.append({
+                    "id": f"pad_{pad_sh['id']}",
+                    "name": name[:200],
+                    "llx": llx,
+                    "lly": lly,
+                    "width": round(urx - llx, 2),
+                    "height": round(ury - lly, 2),
+                })
+
         # Extract Bus Links from 1-D connectors
         bus_links_out: list[dict[str, Any]] = []
         spatial_tol_um = max(25.0, min(die_width_um, die_height_um) * 0.06)
@@ -3004,6 +3089,7 @@ def parse_vsdx_for_top_plan(req: TopVisioParseRequest) -> dict[str, Any]:
             "subblocks": subblocks_out,
             "bus_links": bus_links_out,
             "top_pins": top_pins_out,
+            "pads": pads_out,
             "warnings": warnings,
             "stats": {
                 "total_shapes": len(parsed_shapes),

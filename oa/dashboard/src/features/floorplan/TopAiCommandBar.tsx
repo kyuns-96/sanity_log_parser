@@ -75,6 +75,8 @@ export interface TopAiCommandBarProps {
   selectedInst: string
   selectedCount?: number
   subblockCount: number
+  /** The Visio sorting screen is open. */
+  sortingDrawing?: boolean
 }
 
 const STORAGE_KEY = 'design_atlas.top.ai_cmd_bar.v1'
@@ -112,6 +114,7 @@ export function TopAiCommandBar({
   selectedInst,
   selectedCount = 0,
   subblockCount,
+  sortingDrawing = false,
 }: TopAiCommandBarProps) {
   const [collapsed, setCollapsed] = useState(true)
   const [focusSignal, setFocusSignal] = useState(0)
@@ -130,6 +133,9 @@ export function TopAiCommandBar({
   }, [])
 
   const quickPrompts = useMemo(() => {
+    if (sortingDrawing) {
+      return ['추정 모두 확정', '꺼 둔 레이어 보이기', '되돌려', '계획에 적용'].map(prompt => ({ label: prompt, prompt }))
+    }
     const focusName = selectedInst || 'u_gpu'
     return [
       { label: '전체 진단', prompt: '전체 진단해줘' },
@@ -139,7 +145,7 @@ export function TopAiCommandBar({
       { label: 'AXI 버스만', prompt: 'AXI 버스만 보여줘' },
       { label: '계획 저장', prompt: '현재 계획 저장해줘' },
     ]
-  }, [selectedInst])
+  }, [selectedInst, sortingDrawing])
 
   const hasHost = useCallback(() => Boolean(hostRef.current), [hostRef])
 
