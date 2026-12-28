@@ -52,6 +52,7 @@ export const DASHBOARD_ERROR_MESSAGES: Record<string, string> = {
   AREA_PREVIOUS_NOT_PREPARED: '명시적으로 선택한 이전 수치 버전을 먼저 준비하세요. 이전 범위 선택 → 수치 분석 준비 후 이 범위로 돌아오세요.',
   AREA_LINEAGE_REQUIRED: '이 버전의 수치 계보를 명시적으로 선언하세요. 계보 시작 또는 실제 이전 버전을 선택해야 합니다.',
   INVALID_REQUEST: '입력한 값이나 설정 형식을 확인해 주세요.',
+  REQUEST_TOO_LARGE: '요청 크기가 서버 허용 한도를 초과했습니다. 파일 크기나 범위를 줄여 다시 시도해 주세요.',
   CONFLICT: '다른 작업이 항목을 먼저 변경했습니다. 새로고침 후 다시 시도해 주세요.',
   SCOPE_MISMATCH: '선택한 프로젝트·블록·버전 범위가 일치하지 않습니다.',
   INVALID_BASELINE: '기준 프로젝트 지정이 올바르지 않습니다. 자기 자신이나 미연결 프로젝트는 기준으로 지정할 수 없습니다.',
