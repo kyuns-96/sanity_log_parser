@@ -69,6 +69,13 @@ from common.floorplan import (
     PinMarker,
     ReviewPin,
     TopBusLink,
+    TopVisioExportOptions,
+    TopVisioParseRequest,
+    VisioInternalMacroInput,
+    VisioRoutedBusInput,
+    VisioVsdxError,
+    export_top_plan_to_vsdx,
+    parse_vsdx_for_top_plan,
     bitset_or_bytes,
     bitset_slice_all_dead,
     bitset_slice_any_set,
@@ -6253,6 +6260,57 @@ def delete_top_plan(service: Any, plan_id: UUID, actor: str) -> dict[str, Any]:
             previous_id=latest_prev["id"],
         )
         return {"id": str(saved["id"]), "deleted": True}
+
+
+class ExportTopVisioInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    plan: SaveTopFloorplanPlanInput
+    options: TopVisioExportOptions = Field(default_factory=TopVisioExportOptions)
+    routed_buses: list[VisioRoutedBusInput] = Field(default_factory=list, max_length=2000)
+    internal_macros: dict[str, list[VisioInternalMacroInput]] = Field(default_factory=dict)
+
+
+def export_top_visio_vsdx(
+    service: Any,
+    project_id: UUID,
+    body: ExportTopVisioInput,
+) -> tuple[bytes, str]:
+    """Authorize project read access and export a TOP Floorplan plan to a native Visio `.vsdx` binary."""
+    with service.db.connect() as conn:
+        proj = service.db.record(conn, project_id, kind="project")
+        service.authorize(conn, proj, write=False)
+    plan_dict = body.plan.model_dump(mode="python")
+    if plan_dict.get("base_fp_version_id") is not None:
+        plan_dict["base_fp_version_id"] = str(plan_dict["base_fp_version_id"])
+    routed = [rb.model_dump(mode="python") for rb in body.routed_buses]
+    int_macros = {
+        k: [m.model_dump(mode="python") for m in v[:320]]
+        for k, v in list(body.internal_macros.items())[:500]
+    }
+    try:
+        return export_top_plan_to_vsdx(
+            plan_dict,
+            options=body.options,
+            routed_buses=routed,
+            internal_macros=int_macros,
+        )
+    except VisioVsdxError as exc:
+        raise DomainError(str(exc), code="invalid_visio_export", status_code=422) from None
+
+
+def parse_top_visio_vsdx(
+    service: Any,
+    project_id: UUID,
+    body: TopVisioParseRequest,
+) -> dict[str, Any]:
+    """Authorize project read access and parse an uploaded `.vsdx` into a TOP Planning preview."""
+    with service.db.connect() as conn:
+        proj = service.db.record(conn, project_id, kind="project")
+        service.authorize(conn, proj, write=False)
+    try:
+        return parse_vsdx_for_top_plan(body)
+    except VisioVsdxError as exc:
+        raise DomainError(str(exc), code=exc.code, status_code=422) from None
 
 
 def _strip_hier_root(raw: str | None, root_prefix: str, sep: str) -> str:

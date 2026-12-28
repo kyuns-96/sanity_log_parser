@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from common.area_power.config import Settings
 from common.area_power.db import Database as AreaDatabase
 from common.area_power.errors import DomainError
-from common.floorplan import ConfluenceNotConfigured, ConfluencePublishError
+from common.floorplan import ConfluenceNotConfigured, ConfluencePublishError, TopVisioParseRequest
 from common.floorplan._rust_accel import get_rust_accel
 from common.sanity_common import ReviewError
 from common.sanity_db import Database as HostDatabase
@@ -35,6 +35,7 @@ from .ai_planner import (
 from .preset_store import ChecklistPresetStore, ViewerPresetStore
 from .service import (
     ConfluencePublishOptionsInput,
+    ExportTopVisioInput,
     QueryConnectivityConeInput,
     QueryConnectivityFlylinesInput,
     QueryMacroDataflowInput,
@@ -57,6 +58,7 @@ from .service import (
     diff_version_net_routes_binary,
     execute_confluence_publish,
     export_proposal_script,
+    export_top_visio_vsdx,
     get_reusable_review_settings,
     get_top_catalog,
     get_top_subblock_bundle,
@@ -64,6 +66,7 @@ from .service import (
     get_version_ppa_context,
     get_workspace_overview,
     list_reusable_checklist_sources,
+    parse_top_visio_vsdx,
     preview_confluence_publish,
     query_version_connectivity_cone,
     query_version_connectivity_flylines,
@@ -717,6 +720,24 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     def delete_top_plan_route(plan_id: UUID, ctx=Depends(context)):
         svc, identity = ctx
         return json_resp(delete_top_plan(svc, plan_id, identity.user_id))
+
+    @router.post("/projects/{project_id}/top-visio/export")
+    def export_top_visio_route(project_id: UUID, body: ExportTopVisioInput, ctx=Depends(context)):
+        svc, _ = ctx
+        vsdx_bytes, fname = export_top_visio_vsdx(svc, project_id, body)
+        return Response(
+            content=vsdx_bytes,
+            media_type="application/vnd.ms-visio.drawing.main+xml",
+            headers={
+                "Content-Disposition": f'attachment; filename="{fname}"',
+                "Cache-Control": "private, no-store",
+            },
+        )
+
+    @router.post("/projects/{project_id}/top-visio/parse")
+    def parse_top_visio_route(project_id: UUID, body: TopVisioParseRequest, ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(parse_top_visio_vsdx(svc, project_id, body))
 
     @router.get("/proposals/{proposal_id}/export")
     def export_proposal_route(

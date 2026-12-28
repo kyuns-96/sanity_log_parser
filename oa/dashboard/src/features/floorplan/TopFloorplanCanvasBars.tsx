@@ -329,7 +329,7 @@ export interface TopFloorplanPlacementSubbarProps {
   isDirty: boolean
   savingPlan: boolean
   onSavePlan: () => Promise<void>
-  onExport: (format: 'innovus' | 'icc2' | 'csv') => void
+  onExport: (format: 'innovus' | 'icc2' | 'csv' | 'visio') => void
   // Ruler bar props
   rulerAutoChop: boolean
   onToggleRulerAutoChop: () => void
@@ -585,11 +585,12 @@ export const TopFloorplanPlacementSubbar = memo(function TopFloorplanPlacementSu
               <i className="fp-divider" aria-hidden="true" />
             </>
           )}
-          <span className="fp-sb-label" title="Tcl/CSV 내보내기"><Download size={14} aria-hidden="true" /></span>
+          <span className="fp-sb-label" title="Tcl/CSV/Visio 내보내기"><Download size={14} aria-hidden="true" /></span>
           <div className="fp-seg is-small" role="group" aria-label="TOP 내보내기 형식">
             <button type="button" title="Innovus Tcl 내려받기" onClick={() => onExport('innovus')}>Innovus</button>
             <button type="button" title="ICC2 Tcl 내려받기" onClick={() => onExport('icc2')}>ICC2</button>
             <button type="button" title="CSV 내려받기" onClick={() => onExport('csv')}>CSV</button>
+            <button type="button" title="Visio (.vsdx) 내보내기 옵션" data-testid="top-subbar-visio-export-btn" onClick={() => onExport('visio')}>Visio</button>
           </div>
         </div>
       </div>

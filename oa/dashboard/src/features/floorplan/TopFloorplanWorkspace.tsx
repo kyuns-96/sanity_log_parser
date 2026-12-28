@@ -5,6 +5,14 @@ import { floorplanRequest, type FloorplanScene } from './floorplanApi'
 import { TopFloorplanCanvas } from './TopFloorplanCanvas'
 import { TopFloorplanInspector, type TopInspectorTab } from './TopFloorplanInspector'
 import { TopAiCommandBar } from './TopAiCommandBar'
+import { TopVisioExportDialog } from './TopVisioExportDialog'
+import { TopVisioImportDialog } from './TopVisioImportDialog'
+import {
+  DEFAULT_TOP_VISIO_EXPORT_OPTIONS,
+  exportTopPlanToVisio,
+  type TopVisioApplyMode,
+  type TopVisioExportOptions,
+} from './topVisio'
 import type { TopCommandHost } from './topCommandEngine'
 import type { RulerItem } from './rulerGeometry'
 import {
@@ -60,6 +68,11 @@ export function TopFloorplanWorkspace({
   const [historyFuture, setHistoryFuture] = useState<TopFloorplanPlan[]>([])
   const [isDirty, setIsDirty] = useState(false)
   const [savingPlan, setSavingPlan] = useState(false)
+  const [visioExportOpen, setVisioExportOpen] = useState(false)
+  const [visioExportInitialOpts, setVisioExportInitialOpts] = useState<Partial<TopVisioExportOptions> | null>(null)
+  const [visioExporting, setVisioExporting] = useState(false)
+  const [visioImportOpen, setVisioImportOpen] = useState(false)
+  const [visioImportInitialMode, setVisioImportInitialMode] = useState<TopVisioApplyMode>('replace')
 
   const [loadingBundleFpId, setLoadingBundleFpId] = useState('')
   const {
@@ -494,6 +507,53 @@ export function TopFloorplanWorkspace({
     onNotify?.('현재 TOP DEF 기준으로 레이아웃과 버스 연결을 초기화했습니다.')
   }, [baseScene, baseFpVersionId, topCatalog, prepareAutoBoundPlan, commitPlanChange, onNotify, setSelectedInst])
 
+  const handleOpenVisioExport = useCallback((initialOpts?: Partial<TopVisioExportOptions> | null) => {
+    setVisioExportInitialOpts(initialOpts ? { ...initialOpts } : null)
+    setVisioExportOpen(true)
+  }, [])
+
+  const handleExecuteVisioExport = useCallback(async (opts: TopVisioExportOptions) => {
+    const curPlan = planRef.current
+    if (!curPlan) return
+    if (!areaProjectId) {
+      onError?.('프로젝트 연결 정보가 없어 Visio(.vsdx)로 내보낼 수 없습니다.')
+      return
+    }
+    setVisioExporting(true)
+    try {
+      const filename = await exportTopPlanToVisio({
+        authRequest,
+        areaProjectId,
+        projectName,
+        plan: curPlan,
+        resolvedBuses,
+        macroLayoutsByInst,
+        options: opts,
+      })
+      setVisioExportOpen(false)
+      onNotify?.(`Visio 도면 "${filename}"을(를) 다운로드했습니다.`)
+    } catch (err) {
+      onError?.(err instanceof Error ? err.message : 'Visio(.vsdx) 내보내기 실패')
+    } finally {
+      setVisioExporting(false)
+    }
+  }, [areaProjectId, authRequest, projectName, resolvedBuses, macroLayoutsByInst, onNotify, onError])
+
+  const handleOpenVisioImport = useCallback((mode: TopVisioApplyMode = 'replace') => {
+    setVisioImportInitialMode(mode)
+    setVisioImportOpen(true)
+  }, [])
+
+  const handleApplyVisioImport = useCallback((nextPlan: TopFloorplanPlan, summary: string) => {
+    pendingAutoHydrateRef.current.clear()
+    commitPlanChange(nextPlan)
+    setSelectedInst(nextPlan.subblocks[0]?.inst_name || '')
+    setSelectedBusId('')
+    setFocusTarget(null)
+    triggerFit()
+    onNotify?.(summary)
+  }, [commitPlanChange, pendingAutoHydrateRef, setSelectedInst, triggerFit, onNotify])
+
   topCommandHostRef.current = {
     getPlan: () => planRef.current,
     getCatalog: () => topCatalog,
@@ -562,6 +622,18 @@ export function TopFloorplanWorkspace({
     selectSavedPlan: handleSelectSavedPlan,
     createBlankPlan: handleCreateBlankPlan,
     resetFromBaseDef: handleResetFromBaseDef,
+    exportVisio: async opts => {
+      if (opts?.openDialog) {
+        handleOpenVisioExport(opts)
+        return
+      }
+      await handleExecuteVisioExport({
+        ...DEFAULT_TOP_VISIO_EXPORT_OPTIONS,
+        leafNamesOnly: topLayers.leafNames,
+        ...(opts || {}),
+      })
+    },
+    openVisioImport: mode => handleOpenVisioImport(mode ?? 'replace'),
     notify: msg => onNotify?.(msg),
     error: msg => onError?.(msg),
   }
@@ -627,6 +699,7 @@ export function TopFloorplanWorkspace({
         onRedo={handleRedo}
         focusTarget={focusTarget}
         fitSeq={fitSeq}
+        onOpenVisioExport={() => handleOpenVisioExport({ leafNamesOnly: topLayers.leafNames })}
         onNotify={onNotify}
       />
       {!isFullscreen && (
@@ -683,9 +756,31 @@ export function TopFloorplanWorkspace({
           isDirty={isDirty}
           canWrite={canWrite}
           onFocusPoint={triggerFocusPoint}
+          onOpenVisioExport={() => handleOpenVisioExport({ leafNamesOnly: topLayers.leafNames })}
+          onOpenVisioImport={() => handleOpenVisioImport(plan.subblocks.length > 0 ? 'merge' : 'replace')}
           onNotify={onNotify}
         />
       )}
+      <TopVisioExportDialog
+        open={visioExportOpen}
+        onOpenChange={setVisioExportOpen}
+        plan={plan}
+        resolvedBuses={resolvedBuses}
+        macroLayoutsByInst={macroLayoutsByInst}
+        initialOptions={visioExportInitialOpts}
+        exporting={visioExporting}
+        onConfirmExport={handleExecuteVisioExport}
+      />
+      <TopVisioImportDialog
+        open={visioImportOpen}
+        onOpenChange={setVisioImportOpen}
+        areaProjectId={areaProjectId}
+        authRequest={authRequest}
+        currentPlan={plan}
+        catalog={topCatalog}
+        initialApplyMode={visioImportInitialMode}
+        onApplyPlan={handleApplyVisioImport}
+      />
       <TopAiCommandBar
         hostRef={topCommandHostRef}
         workspaceRef={workspaceRef}

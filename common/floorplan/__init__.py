@@ -488,6 +488,16 @@ from .via_resolver import (
     ViaResolutionResult,
     normalize_via_resolution,
 )
+from .visio_vsdx import (
+    DA_VSDX_FORMAT,
+    TopVisioExportOptions,
+    TopVisioParseRequest,
+    VisioInternalMacroInput,
+    VisioRoutedBusInput,
+    VisioVsdxError,
+    export_top_plan_to_vsdx,
+    parse_vsdx_for_top_plan,
+)
 
 __all__ = [
     "ALLOWED_CAS_PACK_FAMILIES", "ARTIFACT_TYPE_INDEX", "ARTIFACT_TYPE_PART", "BIST_PALETTE", "BistGroupSummary",
@@ -597,4 +607,6 @@ __all__ = [
     "select_chunks_for_bbox", "select_chunks_for_nets", "select_chunks_for_prefix",
     "simplify_polygon", "transform_local_point", "unpack_cas_chunk_batch",
     "unpack_cell_name_frame", "unpack_cts_frame", "unpack_frame", "unpack_frame_ex", "unpack_net_route_frame", "unpack_pin_frame", "unpack_routing_frame",
+    "DA_VSDX_FORMAT", "TopVisioExportOptions", "TopVisioParseRequest", "VisioInternalMacroInput",
+    "VisioRoutedBusInput", "VisioVsdxError", "export_top_plan_to_vsdx", "parse_vsdx_for_top_plan",
 ]

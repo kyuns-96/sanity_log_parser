@@ -116,3 +116,7 @@ ALLOWED_TOP_LAYERS = frozenset({
 })
 ALLOWED_TOP_CORNERS = frozenset({"nw", "ne", "se", "sw"})
 ALLOWED_TOP_AUTOFIT_AXES = frozenset({"both", "width", "height"})
+ALLOWED_TOP_VISIO_PAGE_SIZES = frozenset({"A3", "A4", "LETTER", "CUSTOM"})
+ALLOWED_TOP_VISIO_ORIENTATIONS = frozenset({"landscape", "portrait"})
+ALLOWED_TOP_VISIO_SCALE_MODES = frozenset({"paper_fit", "visio_mm", "visio_um"})
+ALLOWED_TOP_VISIO_APPLY_MODES = frozenset({"replace", "merge"})

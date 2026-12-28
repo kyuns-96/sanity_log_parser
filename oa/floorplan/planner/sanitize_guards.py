@@ -24,6 +24,10 @@ from .catalog import (
     ALLOWED_TOP_QUERY_TYPES,
     ALLOWED_TOP_SELECT_FILTERS,
     ALLOWED_TOP_TOOLS,
+    ALLOWED_TOP_VISIO_APPLY_MODES,
+    ALLOWED_TOP_VISIO_ORIENTATIONS,
+    ALLOWED_TOP_VISIO_PAGE_SIZES,
+    ALLOWED_TOP_VISIO_SCALE_MODES,
     ALLOWED_UNSUPPORTED_REASONS,
     MAX_ACTIONS_PER_PLAN,
     MAX_HOPS,
@@ -174,6 +178,36 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
             out["planId"] = pid
         if ptitle:
             out["planTitle"] = ptitle
+        return out
+
+    if action_type == "top.export_visio":
+        ps = str(raw.get("pageSize") or "").strip().upper()
+        if ps in ALLOWED_TOP_VISIO_PAGE_SIZES:
+            out["pageSize"] = ps
+        ori = str(raw.get("orientation") or "").strip().lower()
+        if ori in ALLOWED_TOP_VISIO_ORIENTATIONS:
+            out["orientation"] = ori
+        sm = str(raw.get("scaleMode") or "").strip().lower()
+        if sm in ALLOWED_TOP_VISIO_SCALE_MODES:
+            out["scaleMode"] = sm
+        for bk in (
+            "openDialog",
+            "includeBuses",
+            "includeInternalMacros",
+            "includeHalo",
+            "includeTopPins",
+            "includeKpiBox",
+            "leafNamesOnly",
+        ):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+        return out
+
+    if action_type == "top.open_visio_import":
+        am = str(raw.get("applyMode") or "").strip().lower()
+        if am in ALLOWED_TOP_VISIO_APPLY_MODES:
+            out["applyMode"] = am
         return out
 
     if action_type == "top.set_die":
