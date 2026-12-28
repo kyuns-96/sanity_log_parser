@@ -10,6 +10,12 @@ import type { TopBusProtocol } from './topFloorplan'
 import type { CornerKey } from './topFloorplanPolygon'
 import type { TopInspectorTab } from './TopFloorplanInspector'
 import type { TopCanvasLayers, TopCanvasTool, TopQuickSelectFilter } from './topCanvasHelpers'
+import type {
+  TopVisioApplyMode,
+  TopVisioOrientation,
+  TopVisioPageSize,
+  TopVisioScaleMode,
+} from './topVisio'
 
 export const TOP_COMMAND_SCHEMA_VERSION = aiCommandCatalog.schemaVersions.top as 'design_atlas.top_ai_command.v1'
 
@@ -42,6 +48,20 @@ export type TopFloorplanAction =
   | { type: 'top.set_focus_connected'; enabled: boolean }
   | { type: 'top.set_inspector_tab'; tab: TopInspectorTab }
   | { type: 'top.select_saved_plan'; planId?: string; planTitle?: string }
+  | {
+      type: 'top.export_visio'
+      openDialog?: boolean
+      pageSize?: TopVisioPageSize
+      orientation?: TopVisioOrientation
+      scaleMode?: TopVisioScaleMode
+      includeBuses?: boolean
+      includeInternalMacros?: boolean
+      includeHalo?: boolean
+      includeTopPins?: boolean
+      includeKpiBox?: boolean
+      leafNamesOnly?: boolean
+    }
+  | { type: 'top.open_visio_import'; applyMode?: TopVisioApplyMode }
   // Tier 1: Undoable Plan Edits
   | { type: 'top.set_die'; widthUm?: number; heightUm?: number; targetUtilPct?: number; title?: string }
   | { type: 'top.create_blank_plan'; widthUm: number; heightUm: number; populate?: boolean }
@@ -156,6 +176,10 @@ const VALID_TOP_LAYERS = new Set<string>(['internalMacros', 'ports', 'buses', 'u
 const VALID_CORNERS = new Set<string>(['nw', 'ne', 'se', 'sw'])
 const VALID_EDGES = new Set<string>(['left', 'right', 'top', 'bottom', 'hcenter', 'vcenter'])
 const VALID_ORIENTS = new Set<string>(['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW'])
+const VALID_VISIO_PAGE_SIZES = new Set<string>(['A3', 'A4', 'LETTER', 'CUSTOM'])
+const VALID_VISIO_ORIENTATIONS = new Set<string>(['landscape', 'portrait'])
+const VALID_VISIO_SCALE_MODES = new Set<string>(['paper_fit', 'visio_mm', 'visio_um'])
+const VALID_VISIO_APPLY_MODES = new Set<string>(['replace', 'merge'])
 const VALID_UNSUP_REASONS = new Set<string>([
   'capability_not_supported',
   'data_not_loaded',
@@ -201,6 +225,8 @@ export function describeTopActionShort(action: TopFloorplanAction): string {
     case 'top.set_focus_connected': return `연결 버스만 보기 ${action.enabled ? 'ON' : 'OFF'}`
     case 'top.set_inspector_tab': return `인스펙터 탭 (${action.tab})`
     case 'top.select_saved_plan': return `저장 계획 불러오기 (${action.planTitle || action.planId || ''})`
+    case 'top.export_visio': return action.openDialog ? 'Visio(.vsdx) 내보내기 옵션 열기' : `Visio(.vsdx) 내보내기${action.pageSize ? ` (${action.pageSize})` : ''}`
+    case 'top.open_visio_import': return `Visio(.vsdx) 가져오기 창 열기${action.applyMode === 'merge' ? ' (병합 모드)' : ''}`
     case 'top.set_die': return `Die 설정 (${action.widthUm ?? '-'}×${action.heightUm ?? '-'}µm)`
     case 'top.create_blank_plan': return `백지 TOP 생성 (${action.widthUm}×${action.heightUm}µm)`
     case 'top.reset_from_base_def': return '기준 TOP DEF로 초기화'
@@ -303,6 +329,31 @@ export function validateTopAction(raw: unknown): TopFloorplanAction | null {
       const planId = cleanStr(r.planId, 120)
       const planTitle = cleanStr(r.planTitle, 160)
       return planId || planTitle ? { type, planId, planTitle } : null
+    }
+    case 'top.export_visio': {
+      const psRaw = cleanStr(r.pageSize, 16)?.toUpperCase()
+      const oriRaw = cleanStr(r.orientation, 16)?.toLowerCase()
+      const smRaw = cleanStr(r.scaleMode, 24)?.toLowerCase()
+      return {
+        type,
+        openDialog: typeof r.openDialog === 'boolean' ? r.openDialog : undefined,
+        pageSize: psRaw && VALID_VISIO_PAGE_SIZES.has(psRaw) ? (psRaw as TopVisioPageSize) : undefined,
+        orientation: oriRaw && VALID_VISIO_ORIENTATIONS.has(oriRaw) ? (oriRaw as TopVisioOrientation) : undefined,
+        scaleMode: smRaw && VALID_VISIO_SCALE_MODES.has(smRaw) ? (smRaw as TopVisioScaleMode) : undefined,
+        includeBuses: typeof r.includeBuses === 'boolean' ? r.includeBuses : undefined,
+        includeInternalMacros: typeof r.includeInternalMacros === 'boolean' ? r.includeInternalMacros : undefined,
+        includeHalo: typeof r.includeHalo === 'boolean' ? r.includeHalo : undefined,
+        includeTopPins: typeof r.includeTopPins === 'boolean' ? r.includeTopPins : undefined,
+        includeKpiBox: typeof r.includeKpiBox === 'boolean' ? r.includeKpiBox : undefined,
+        leafNamesOnly: typeof r.leafNamesOnly === 'boolean' ? r.leafNamesOnly : undefined,
+      }
+    }
+    case 'top.open_visio_import': {
+      const amRaw = cleanStr(r.applyMode, 16)?.toLowerCase()
+      return {
+        type,
+        applyMode: amRaw && VALID_VISIO_APPLY_MODES.has(amRaw) ? (amRaw as TopVisioApplyMode) : undefined,
+      }
     }
     case 'top.set_die': {
       const widthUm = isFiniteNum(r.widthUm) ? Math.max(200, Math.min(100000, r.widthUm)) : undefined

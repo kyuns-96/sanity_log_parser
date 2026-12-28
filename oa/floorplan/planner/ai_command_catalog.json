@@ -657,6 +657,14 @@
       "tier": 0,
       "hint": "저장 계획 불러오기"
     },
+    "top.export_visio": {
+      "tier": 0,
+      "hint": "Visio(.vsdx) 내보내기"
+    },
+    "top.open_visio_import": {
+      "tier": 0,
+      "hint": "Visio(.vsdx) 가져오기 창 열기"
+    },
     "top.set_die": {
       "tier": 1,
       "hint": "TOP Die 크기 설정"

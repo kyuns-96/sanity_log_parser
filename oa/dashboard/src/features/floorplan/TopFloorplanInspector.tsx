@@ -19,6 +19,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Upload,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { Orient, PinMarker } from './floorplanApi'
@@ -94,6 +95,8 @@ interface TopFloorplanInspectorProps {
   isDirty: boolean
   canWrite: boolean
   onFocusPoint: (x: number, y: number) => void
+  onOpenVisioExport?: () => void
+  onOpenVisioImport?: () => void
   onNotify?: (msg: string) => void
 }
 
@@ -266,6 +269,8 @@ export function TopFloorplanInspector({
   isDirty,
   canWrite,
   onFocusPoint,
+  onOpenVisioExport,
+  onOpenVisioImport,
   onNotify,
 }: TopFloorplanInspectorProps) {
   const [showNewBlankForm, setShowNewBlankForm] = useState(false)
@@ -628,6 +633,28 @@ export function TopFloorplanInspector({
           >
             <FilePlus2 size={12} /><span>백지 TOP</span>
           </button>
+          {onOpenVisioImport && (
+            <button
+              type="button"
+              className="fp-top-mini-btn"
+              data-testid="top-visio-import-btn"
+              onClick={onOpenVisioImport}
+              title="Visio (.vsdx) 도면을 불러오거나 현재 TOP 계획에 병합"
+            >
+              <Upload size={12} /><span>Visio 가져오기</span>
+            </button>
+          )}
+          {onOpenVisioExport && (
+            <button
+              type="button"
+              className="fp-top-mini-btn"
+              data-testid="top-visio-export-btn"
+              onClick={onOpenVisioExport}
+              title="현재 TOP 계획을 Visio (.vsdx) 도면으로 내보내기"
+            >
+              <Download size={12} /><span>Visio</span>
+            </button>
+          )}
           {hasBaseDef && onResetFromBaseDef && (
             <button
               type="button"
@@ -1786,6 +1813,26 @@ export function TopFloorplanInspector({
                 >
                   <Download size={13} /><span>ICC2 / FC Tcl</span>
                 </Button>
+                {onOpenVisioExport && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="top-summary-visio-export-btn"
+                    onClick={onOpenVisioExport}
+                  >
+                    <Download size={13} /><span>Visio (.vsdx) 내보내기</span>
+                  </Button>
+                )}
+                {onOpenVisioImport && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="top-summary-visio-import-btn"
+                    onClick={onOpenVisioImport}
+                  >
+                    <Upload size={13} /><span>Visio (.vsdx) 가져오기</span>
+                  </Button>
+                )}
                 <Button size="sm" disabled={savingPlan || !canWrite} onClick={() => void onSavePlan()}>
                   <Save size={13} /><span>DB에 계획 저장</span>
                 </Button>

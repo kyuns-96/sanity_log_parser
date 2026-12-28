@@ -67,6 +67,10 @@ export const DASHBOARD_ERROR_MESSAGES: Record<string, string> = {
   PROPOSAL_NOT_READY: 'AI 제안 작업이 아직 완료되지 않았습니다. 완료 후 승인해 주세요.',
   ANALYSIS_NOT_FINISHED: '분석 실행이 아직 진행 중입니다. 완료 후 다시 시도해 주세요.',
   COMPARISON_NOT_READY: '비교 준비가 완료된 뒤 AI 분석을 실행할 수 있습니다.',
+  VISIO_LEGACY_VSD: '구형 바이너리 Visio(.vsd) 파일은 직접 읽을 수 없습니다. Visio에서 [다른 이름으로 저장 → Visio 드로잉(*.vsdx)]으로 변환 후 다시 업로드해 주세요.',
+  VISIO_FILE_TOO_LARGE: 'Visio(.vsdx) 파일 크기가 허용 한도(25 MB)를 초과했습니다.',
+  INVALID_VISIO_FILE: '유효한 Visio(.vsdx) 파일이 아니거나 손상된 패키지입니다. Visio에서 다시 저장한 뒤 시도해 주세요.',
+  INVALID_VISIO_EXPORT: '현재 TOP Floorplan 계획을 Visio(.vsdx)로 내보내지 못했습니다. 입력 값을 확인해 주세요.',
 }
 
 export const WORKSPACE_ERROR_MESSAGES: Record<string, string> = {

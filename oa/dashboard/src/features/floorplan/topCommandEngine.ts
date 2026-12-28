@@ -44,6 +44,7 @@ import {
   type TopCanvasTool,
 } from './topCanvasHelpers'
 import { compileWildcardMatcher } from './command/engineTypesAndMatchers'
+import type { TopVisioApplyMode, TopVisioExportOptions } from './topVisio'
 
 export interface TopCommandHost {
   getPlan: () => TopFloorplanPlan | null
@@ -98,6 +99,8 @@ export interface TopCommandHost {
   selectSavedPlan: (planId: string) => void
   createBlankPlan: (dieW: number, dieH: number, populate: boolean) => void
   resetFromBaseDef: () => void
+  exportVisio?: (opts?: Partial<TopVisioExportOptions> & { openDialog?: boolean }) => Promise<void> | void
+  openVisioImport?: (mode?: TopVisioApplyMode) => void
   notify: (msg: string) => void
   error: (msg: string) => void
 }
@@ -251,6 +254,7 @@ export function buildTopContextDigest(host: TopCommandHost): Record<string, unkn
       can_undo: ui.canUndo,
       can_redo: ui.canRedo,
       loaded_bundles: Object.keys(bundlesByFpId).length,
+      visio_supported: true,
     },
     plan: {
       id: plan.id || null,
@@ -676,6 +680,38 @@ export async function executeTopActions(
           host.selectSavedPlan(found.id)
           workingPlan = { ...found, subblocks: [...found.subblocks], bus_links: [...found.bus_links] }
           applied.push({ type: action.type, label, detail: found.title })
+          break
+        }
+
+        case 'top.export_visio': {
+          if (!host.exportVisio) {
+            skipped.push({ type: action.type, label, detail: 'Visio 내보내기 핸들러 미연결' })
+            break
+          }
+          flushWorkingPlan()
+          await host.exportVisio({
+            openDialog: action.openDialog,
+            ...(action.pageSize ? { pageSize: action.pageSize } : {}),
+            ...(action.orientation ? { orientation: action.orientation } : {}),
+            ...(action.scaleMode ? { scaleMode: action.scaleMode } : {}),
+            ...(action.includeBuses !== undefined ? { includeBuses: action.includeBuses } : {}),
+            ...(action.includeInternalMacros !== undefined ? { includeInternalMacros: action.includeInternalMacros } : {}),
+            ...(action.includeHalo !== undefined ? { includeHalo: action.includeHalo } : {}),
+            ...(action.includeTopPins !== undefined ? { includeTopPins: action.includeTopPins } : {}),
+            ...(action.includeKpiBox !== undefined ? { includeKpiBox: action.includeKpiBox } : {}),
+            ...(action.leafNamesOnly !== undefined ? { leafNamesOnly: action.leafNamesOnly } : {}),
+          })
+          applied.push({ type: action.type, label })
+          break
+        }
+
+        case 'top.open_visio_import': {
+          if (!host.openVisioImport) {
+            skipped.push({ type: action.type, label, detail: 'Visio 가져오기 핸들러 미연결' })
+            break
+          }
+          host.openVisioImport(action.applyMode)
+          applied.push({ type: action.type, label })
           break
         }
 
@@ -1488,6 +1524,46 @@ export function interpretLocalTopCommand(host: TopCommandHost, rawInput: string)
   }
 
   // Save / Delete plan (Tier 2 confirmation)
+  // Visio (.vsdx) Export / Import
+  if (/(visio|비지오|vsdx)/i.test(text)) {
+    const wantsImport = /(가져오|불러오|임포트|import|병합|merge|열어|업로드|upload|적용)/i.test(text)
+      && !/(내보내|엑스포트|export|다운로드|download|추출|저장)/i.test(text)
+    if (wantsImport) {
+      const mergeMode = /(병합|merge|업데이트|반영)/i.test(text)
+      return {
+        mode: 'execute',
+        reply: mergeMode
+          ? 'Visio(.vsdx) 가져오기 창을 현재 계획 병합 모드로 엽니다.'
+          : 'Visio(.vsdx) 가져오기 창을 엽니다.',
+        actions: [{ type: 'top.open_visio_import', applyMode: mergeMode ? 'merge' : 'replace' }],
+      }
+    }
+    const openDialog = /(옵션|설정|창|다이얼로그|모달|dialog|open)/i.test(text)
+    const pageSize = /\ba4\b/i.test(text) ? 'A4'
+      : /\bletter\b/i.test(text) ? 'LETTER'
+        : /\b(custom|맞춤)\b/i.test(text) ? 'CUSTOM'
+          : /\ba3\b/i.test(text) ? 'A3' : undefined
+    const orientation = /세로|portrait/i.test(text) ? 'portrait'
+      : /가로|landscape/i.test(text) ? 'landscape' : undefined
+    const scaleMode = /1\s*mm\s*=\s*1\s*[uµ]?m|um\s*축척/i.test(text) ? 'visio_um'
+      : /실제\s*mm|mm\s*축척/i.test(text) ? 'visio_mm' : undefined
+    const noBus = /(버스|bus).*(제외|빼|없이|끄)/i.test(text)
+    return {
+      mode: 'execute',
+      reply: openDialog
+        ? 'Visio(.vsdx) 내보내기 옵션 창을 엽니다.'
+        : '현재 TOP Floorplan 계획을 Visio(.vsdx) 파일로 내보냅니다.',
+      actions: [{
+        type: 'top.export_visio',
+        ...(openDialog ? { openDialog: true } : {}),
+        ...(pageSize ? { pageSize } : {}),
+        ...(orientation ? { orientation } : {}),
+        ...(scaleMode ? { scaleMode } : {}),
+        ...(noBus ? { includeBuses: false } : {}),
+      }],
+    }
+  }
+
   if (/(계획|플랜|plan|현재).*(저장|세이브|save)|^저장해줘$/i.test(text)) {
     if (!ui.canWrite) {
       return {

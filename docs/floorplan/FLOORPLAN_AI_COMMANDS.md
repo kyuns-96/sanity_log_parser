@@ -142,12 +142,16 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 4. TOP Floorplan Planning 커맨드 카탈로그 (27 Actions / 4 Queries)
+## 4. TOP Floorplan Planning 커맨드 카탈로그 (29 Actions / 4 Queries)
 
-- **Tier 0 (조회/UI)**: `top.select_block`, `top.select_blocks`, `top.focus_point`, `top.set_view`, `top.measure`, `top.set_protocol_filter`, `top.set_focus_connected`, `top.set_inspector_tab`, `top.select_saved_plan`
+- **Tier 0 (조회/UI)**: `top.select_block`, `top.select_blocks`, `top.focus_point`, `top.set_view`, `top.measure`, `top.set_protocol_filter`, `top.set_focus_connected`, `top.set_inspector_tab`, `top.select_saved_plan`, `top.export_visio`, `top.open_visio_import`
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (4)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`
+- 2026-12-28: **TOP Planning ↔ Microsoft Visio(`.vsdx`) 양방향 Export / Import 지원**(`common/floorplan/visio_vsdx.py`, `POST /api/floorplan/projects/{project_id}/top-visio/export`, `POST /api/floorplan/projects/{project_id}/top-visio/parse`, `topVisio.ts`, `TopVisioExportDialog.tsx`, `TopVisioImportDialog.tsx`):
+  - **Export(`.vsdx`)**: 외부 Visio/LibreOffice 없이 표준 Visio 2013+ OOXML 패키지 생성. 8개 Visio 레이어(`Die`, `Subblocks`, `Macros`, `InternalMacros`, `Halo`, `Buses`, `TopPins`, `Annotations`) 분리, 직교 L/T 폴리곤(`RelMoveTo`/`RelLineTo`), 채널 라우팅 버스 1-D 커넥터 + `<Connects>` 글루잉, Real DB 내부 매크로, Halo, TOP IO 핀, KPI 요약표, 3종 축척(`paper_fit` / `visio_mm` / `visio_um`) 및 `Shape Data`(`Property`)·`User` Round-trip 메타데이터 내장.
+  - **Import(`.vsdx`)**: Round-trip 무손실 복원(DB 바인딩·면적·방향·Halo·커스텀 핀·버스 유지)과 일반 수기 Visio 도면 자동 인식(다중 페이지 선택, Master/Style 상속, 그룹 평탄화, Die 외곽 프레임 자동 감지/변경, 축척·Die W×H 보정 및 그리드 스냅, 직교 폴리곤 복원, `<Connects>` + 근접 매칭 버스 추출, 인터랙티브 SVG 미리보기, 항목별 포함/이름/유형 편집, **새 TOP 초안** / **현재 계획 병합(Merge)** 선택, Undo 가능). 구형 바이너리 `.vsd` 업로드 시 `.vsdx` 변환 안내 에러 반환.
+  - **AI 커맨드 동기화**: Tier 0 액션 `top.export_visio`(`openDialog?`, `pageSize?`, `orientation?`, `scaleMode?`, `includeBuses?`, `includeInternalMacros?`, `includeHalo?`, `includeTopPins?`, `includeKpiBox?`, `leafNamesOnly?`)와 `top.open_visio_import`(`applyMode?:"replace"|"merge"`), `context_digest.scope.visio_supported`를 단일 JSON 카탈로그(`aiCommandCatalog.json` ↔ `ai_command_catalog.json`), TS 스키마·엔진·로컬 해석기, Python 플래너(`catalog.py`/`weak_normalizer.py`/`sanitize_guards.py`/`prompts.py`)에 100% 동기화했다.
 - 2026-12-23: **메모리 dataflow 추출·표시 및 묶음/grid 배치**(`rust/floorplan_rs/src/macro_dataflow.rs`, `POST /api/floorplan/versions/{id}/connectivity/macro-dataflow`, `command/macroDataflow.ts`, `command/dataflowPlacement.ts`):
   - **관계 추출:** 메모리 data 핀에서 FF를 최대 4단 통과하며 만나는 port·매크로를 찾고, 강도를 `bit 수 / 2^FF단수`로 둔다. 주소 핀의 source가 60% 이상 같은 메모리는 같은 버스 묶음이다. **셀 좌표는 쓰지 않으며** 위치로 쓰는 값은 port와 고정 매크로뿐이다.
   - **표시·수정:** `datapath.import_mermaid`의 `extract`가 결과를 Mermaid Data-path로 그린다(최대 48묶음·100연결). `set_link`는 원문에 `%% @link A B = bits`를 남긴다. 고친 그림은 `flyline.basis: "diagram"`으로 배치 입력이 된다.

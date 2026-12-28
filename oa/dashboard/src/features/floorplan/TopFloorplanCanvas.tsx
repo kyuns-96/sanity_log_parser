@@ -214,6 +214,7 @@ interface TopFloorplanCanvasProps {
   onRedo: () => void
   focusTarget?: { x: number; y: number; seq: number } | null
   fitSeq?: number
+  onOpenVisioExport?: () => void
   onNotify?: (msg: string) => void
   embeddedReadOnly?: boolean
   autoZoomSelectedBuses?: boolean
@@ -336,6 +337,7 @@ export function TopFloorplanCanvas({
   onRedo,
   focusTarget,
   fitSeq = 0,
+  onOpenVisioExport,
   onNotify,
   embeddedReadOnly = false,
   autoZoomSelectedBuses = false,
@@ -1511,10 +1513,14 @@ export function TopFloorplanCanvas({
     onSelectBusId('')
   }, [onSelectedSetChange, onSelectBusId])
   const handleToggleSnapEnabled = useCallback(() => onSnapEnabledChange(v => !v), [onSnapEnabledChange])
-  const handleExportPlan = useCallback((fmt: 'innovus' | 'icc2' | 'csv') => {
+  const handleExportPlan = useCallback((fmt: 'innovus' | 'icc2' | 'csv' | 'visio') => {
+    if (fmt === 'visio') {
+      onOpenVisioExport?.()
+      return
+    }
     downloadTopPlanExport(planRef.current, fmt)
     onNotify?.(`TOP 계획 ${fmt.toUpperCase()} 내보내기 완료`)
-  }, [onNotify])
+  }, [onNotify, onOpenVisioExport])
   const handleToggleRulerAutoChop = useCallback(() => setRulerAutoChop(v => !v), [])
   const handleToggleRulerChannelsOnly = useCallback(() => setRulerChannelsOnly(v => !v), [])
   const handleRemoveLastRuler = useCallback(() => onRulersChange(prev => prev.slice(0, -1)), [onRulersChange])
