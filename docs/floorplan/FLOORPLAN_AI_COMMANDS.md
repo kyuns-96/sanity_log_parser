@@ -143,12 +143,17 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 4. TOP Floorplan Planning 커맨드 카탈로그 (31 Actions / 5 Queries)
+## 4. TOP Floorplan Planning 커맨드 카탈로그 (32 Actions / 5 Queries)
 
 - **Tier 0 (조회/UI)**: `top.select_block`, `top.select_blocks`, `top.focus_point`, `top.set_view`, `top.measure`, `top.set_protocol_filter`, `top.set_focus_connected`, `top.set_inspector_tab`, `top.select_saved_plan`, `top.export_visio`, `top.open_visio_import`
-- **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`
+- **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`, `top.drawing`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (5)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`, `query.top_partition_candidates`
+- 2026-12-28: **비정형 Visio 도면을 그대로 받아 사람이 정리**(`common/floorplan/visio_drawing.py`, `topDrawing.ts`, `TopDrawingView.tsx`, `useTopDrawing.ts`, `canvas/DrawingShapes.tsx`, `GET /api/floorplan/top-plans/{plan_id}/drawing`): Design Atlas가 내보내지 않은 `.vsdx`는 블록을 추정해 넣지 않고 도형을 그린 그대로 연다. 기존 자동 인식(수기 도면)은 이 화면으로 바뀌었고, 내보낸 파일의 복원은 그대로다.
+  - **정리:** Die 외곽을 정하고 실제 크기(µm)를 넣은 뒤, 같은 모양끼리 묶인 도형을 `Macro·메모리` / `Pad·핀` / `블록` / `숨김`으로 지정한다. 자동 판단은 점선 추정이며 확인 전에는 계획에 들어가지 않는다. 외곽과 배치가 따로 그려져 있으면 외곽을 배치 위로 옮긴다.
+  - **버리지 않는다:** 도면 글자는 이름 후보와 메모로만 쓴다. 지정하지 않은 도형은 TOP 캔버스의 `원본 도면 배경`으로 남는다. 읽지 못한 그림·초과 도형·꺼 둔 레이어는 개수를 알린다. 없는 pad는 만들지 않는다.
+  - **Pad:** TOP 계획에 `pads`를 추가했다. 표시·저장·Visio 내보내기/복원만 하며 겹침·Util·버스 계산에는 쓰지 않는다. 도면은 계획의 JSON에 함께 저장하고(DB 스키마 변경 없음) 목록 응답에는 `has_drawing`만 넣는다.
+  - **AI 동기화:** Tier 1 `top.drawing`(`op`: `open`·`close`·`accept`·`assign`·`size`·`move_die`·`show_hidden`·`undo`·`page`·`apply`), `top.set_view.layers.{pads,drawing}`, `context_digest.{drawing,pad_count}`를 양쪽 JSON 카탈로그·TS·Python에 반영했다.
 - 2026-12-28: **Mermaid Data-path 화살표 보기 정리**(`mermaidDataPath.ts`, `canvas/flowLabelLayout.ts`, `MermaidDataPathPanel.tsx`): 화살표가 많은 그림도 핵심 흐름부터 읽는다.
   - **핵심 / 데이터 / 전체:** 제어 경로 체크박스를 대신한다. 핵심은 `==>` 화살표이며, 없으면 가장 넓은 폭의 절반 이상인 연결이다. 사용자가 고르기 전에는 화살표가 16개를 넘으면 핵심, 아니면 전체를 그린다. 거리·역행 분석은 보기와 관계없이 그림 전체를 계산한다.
   - **블록을 가리키거나 누르면** 보기에 없는 연결까지 그 블록의 화살표를 모두 그리고, 연결된 블록의 이름은 흐려지지 않는다. 폭 라벨은 화살표가 12개 이하이거나 가리킨 화살표·블록일 때만 보인다. 캡처 이미지도 같은 규칙이다.

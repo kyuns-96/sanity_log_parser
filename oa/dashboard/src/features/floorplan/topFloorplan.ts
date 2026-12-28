@@ -11,6 +11,7 @@ import {
   type Orient,
   type PinMarker,
 } from './floorplanApi'
+import type { TopDrawing } from './topDrawing'
 
 export const TOP_IO_INST = '__TOP_IO__'
 
@@ -163,6 +164,16 @@ export interface TopSubblockEntry {
   note?: string
 }
 
+/** A pad or pin box at its real size; shown on the plan, not counted as a block. */
+export interface TopPad {
+  id: string
+  name: string
+  llx: number
+  lly: number
+  width: number
+  height: number
+}
+
 export interface TopFloorplanPlan {
   id?: string
   entity_id?: string
@@ -180,6 +191,10 @@ export interface TopFloorplanPlan {
   subblocks: TopSubblockEntry[]
   bus_links: TopBusLink[]
   top_pins: PinMarker[]
+  pads?: TopPad[]
+  /** Source drawing under the plan. Saved plans only say `has_drawing` until it is loaded. */
+  drawing?: TopDrawing | null
+  has_drawing?: boolean
 }
 
 export interface TopCatalogFpVersion {

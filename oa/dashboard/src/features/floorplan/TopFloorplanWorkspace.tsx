@@ -8,6 +8,9 @@ import { TopAiCommandBar } from './TopAiCommandBar'
 import { TopVisioExportDialog } from './TopVisioExportDialog'
 import { TopVisioImportDialog } from './TopVisioImportDialog'
 import { TopAutoPartitionDialog } from './TopAutoPartitionDialog'
+import { TopDrawingView } from './TopDrawingView'
+import { applyDrawing, type TopDrawing } from './topDrawing'
+import { useTopDrawing } from './useTopDrawing'
 import {
   runTopAutoPartition,
   type AutoPlacementCandidate,
@@ -426,12 +429,16 @@ export function TopFloorplanWorkspace({
         subblocks: curPlan.subblocks,
         bus_links: curPlan.bus_links,
         top_pins: curPlan.top_pins,
+        pads: curPlan.pads ?? [],
+        drawing: curPlan.drawing ?? null,
+        keep_drawing: Boolean(curPlan.has_drawing && !curPlan.drawing),
       }
-      const saved = await floorplanRequest<TopFloorplanPlan>(
+      const response = await floorplanRequest<TopFloorplanPlan>(
         authRequest,
         `/projects/${encodeURIComponent(pid)}/top-plans`,
         body,
       )
+      const saved = { ...response, drawing: curPlan.drawing }
       pendingAutoHydrateRef.current.clear()
       planRef.current = saved
       setPlan(saved)
@@ -566,6 +573,28 @@ export function TopFloorplanWorkspace({
     triggerFit()
     onNotify?.(summary)
   }, [commitPlanChange, pendingAutoHydrateRef, setSelectedInst, triggerFit, onNotify])
+
+  const handlePlanDrawing = useCallback((planId: string, drawing: TopDrawing | null) => {
+    const attach = (p: TopFloorplanPlan | null) => (p?.id === planId ? { ...p, drawing, has_drawing: Boolean(drawing) } : p)
+    planRef.current = attach(planRef.current)
+    setPlan(attach)
+  }, [])
+  const drawing = useTopDrawing({ plan, authRequest, areaProjectId, onPlanDrawing: handlePlanDrawing, onError })
+
+  const handleApplyDrawing = useCallback((keepBlocks: boolean) => {
+    const now = drawing.latest()
+    const cur = planRef.current
+    if (!now || !cur) return { ok: false, detail: '정리할 도면이 없습니다.' }
+    const res = applyDrawing(now.drawing, now.state, cur, keepBlocks)
+    if ('error' in res) {
+      onError?.(res.error)
+      return { ok: false, detail: res.error }
+    }
+    drawing.settle(res.plan.drawing ?? now.drawing)
+    drawing.close()
+    handleApplyVisioImport(res.plan, res.summary)
+    return { ok: true, detail: res.summary }
+  }, [drawing, handleApplyVisioImport, onError])
 
   const handleApplyTopPartitionCandidate = useCallback((cand: AutoPlacementCandidate) => {
     const cur = planRef.current
@@ -775,6 +804,8 @@ export function TopFloorplanWorkspace({
       })
     },
     openVisioImport: mode => handleOpenVisioImport(mode ?? 'replace'),
+    getDrawingDigest: drawing.digest,
+    runDrawing: async cmd => (cmd.op === 'apply' ? handleApplyDrawing(cmd.keepBlocks ?? false) : drawing.run(cmd)),
     notify: msg => onNotify?.(msg),
     error: msg => onError?.(msg),
   }
@@ -797,6 +828,9 @@ export function TopFloorplanWorkspace({
       className={`fp-top-workspace${isFullscreen ? ' is-fullscreen' : ''}${inspectorResizing ? ' is-inspector-resizing' : ''}`}
       style={{ '--fp-inspector-width': `${effectiveInspectorWidth}px` } as CSSProperties}
     >
+      {drawing.open && drawing.session ? (
+        <TopDrawingView session={drawing.session} plan={plan} onApply={handleApplyDrawing} onClose={drawing.close} />
+      ) : (<>
       <TopFloorplanCanvas
         plan={plan}
         bundlesByFpId={bundlesByFpId}
@@ -900,9 +934,11 @@ export function TopFloorplanWorkspace({
           onOpenAutoPartition={() => setAutoPartOpen(true)}
           onOpenVisioExport={() => handleOpenVisioExport({ leafNamesOnly: topLayers.leafNames })}
           onOpenVisioImport={() => handleOpenVisioImport(plan.subblocks.length > 0 ? 'merge' : 'replace')}
+          onOpenDrawing={drawing.available ? drawing.reopen : undefined}
           onNotify={onNotify}
         />
       )}
+      </>)}
       <TopAutoPartitionDialog
         open={autoPartOpen}
         onClose={() => setAutoPartOpen(false)}
@@ -936,6 +972,7 @@ export function TopFloorplanWorkspace({
         catalog={topCatalog}
         initialApplyMode={visioImportInitialMode}
         onApplyPlan={handleApplyVisioImport}
+        onOpenDrawing={drawing.start}
       />
       <TopAiCommandBar
         hostRef={topCommandHostRef}
@@ -945,6 +982,7 @@ export function TopFloorplanWorkspace({
         authRequest={authRequest}
         areaProjectId={areaProjectId}
         canWrite={canWrite}
+        sortingDrawing={drawing.open}
         canUndo={historyPast.length > 0}
         canRedo={historyFuture.length > 0}
         onUndo={handleUndo}

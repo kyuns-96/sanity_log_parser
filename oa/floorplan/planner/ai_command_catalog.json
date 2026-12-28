@@ -759,6 +759,10 @@
       "tier": 1,
       "hint": "TOP 파티셔닝 후보안 전환"
     },
+    "top.drawing": {
+      "tier": 1,
+      "hint": "Visio 도면 정리"
+    },
     "top.save_plan": {
       "tier": 2,
       "hint": "계획 저장"

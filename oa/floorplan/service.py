@@ -102,6 +102,7 @@ from common.floorplan import (
     parse_confluence_parent_config,
     quantize_coord_u16,
     read_cas_chunk_bytes,
+    read_visio_drawing,
     reject_raw_def_or_lef,
     render_scene_png,
     render_scene_svg,
@@ -6006,6 +6007,58 @@ class TopSubblockEntryInput(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class TopPadInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=200)
+    llx: float
+    lly: float
+    width: float = Field(gt=0, le=1_000_000)
+    height: float = Field(gt=0, le=1_000_000)
+
+
+class DrawingShapeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=64)
+    kind: Literal["area", "line", "text", "picture"]
+    paths: list[list[float]] = Field(min_length=1, max_length=2000)
+    fill: str | None = Field(default=None, max_length=16)
+    line: str | None = Field(default=None, max_length=16)
+    text: str | None = Field(default=None, max_length=400)
+    font: float | None = Field(default=None, ge=0)
+    turn: int | None = None
+    layer: str | None = Field(default=None, max_length=80)
+    hidden: bool | None = None
+
+
+class DrawingDieInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[str] = Field(min_length=1, max_length=200)
+    dx: float = 0.0
+    dy: float = 0.0
+
+
+class DrawingScaleInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ref: str | None = Field(default=None, max_length=64)
+    width_um: float = Field(gt=0, le=1_000_000)
+    height_um: float = Field(gt=0, le=1_000_000)
+
+
+class TopDrawingInput(BaseModel):
+    """Source drawing under a TOP plan: shapes as drawn plus what people said each one is."""
+    model_config = ConfigDict(extra="forbid")
+    v: Literal[1]
+    source: str = Field(max_length=260)
+    page: str = Field(max_length=200)
+    width: float
+    height: float
+    shapes: list[DrawingShapeInput] = Field(max_length=6000)
+    roles: dict[str, Literal["macro", "pad", "block", "hide"]] = Field(default_factory=dict, max_length=6000)
+    die: DrawingDieInput | None = None
+    scale: DrawingScaleInput | None = None
+
+
 class SaveTopFloorplanPlanInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     plan_id: UUID | None = None
@@ -6019,6 +6072,10 @@ class SaveTopFloorplanPlanInput(BaseModel):
     subblocks: list[TopSubblockEntryInput] = Field(default_factory=list, max_length=500)
     bus_links: list[TopBusLink] = Field(default_factory=list, max_length=2000)
     top_pins: list[PinMarker] = Field(default_factory=list, max_length=1000)
+    pads: list[TopPadInput] = Field(default_factory=list, max_length=2000)
+    drawing: TopDrawingInput | None = None
+    keep_drawing: bool = False
+    """The client has not loaded the saved drawing: carry it over from the previous version."""
 
     @field_validator("bus_links", mode="before")
     @classmethod
@@ -6054,6 +6111,18 @@ def _upload_area_summary(upload_row: dict[str, Any], unit_area: float | None) ->
         "gate_count": gc,
         "created_at": upload_row.get("created_at"),
     }
+
+
+def _without_drawing(payload: dict[str, Any]) -> dict[str, Any]:
+    """A source drawing can be large, so plans say only that they have one; `get_top_plan_drawing` loads it."""
+    return {**{k: v for k, v in payload.items() if k != "drawing"}, "has_drawing": bool(payload.get("drawing"))}
+
+
+def get_top_plan_drawing(service: Any, plan_id: UUID) -> dict[str, Any]:
+    with service.db.connect() as conn:
+        row = service.db.record(conn, plan_id, kind="fp_top_plan")
+        service.authorize(conn, service.db.record(conn, row["project_id"], kind="project"), write=False)
+        return {"drawing": row["payload"].get("drawing")}
 
 
 def get_top_catalog(service: Any, project_id: UUID, *, unit_area: float | None = None) -> dict[str, Any]:
@@ -6127,7 +6196,7 @@ def get_top_catalog(service: Any, project_id: UUID, *, unit_area: float | None =
                 "created_by": r.get("created_by") or "",
                 "created_at": r.get("created_at"),
                 "updated_at": r.get("updated_at"),
-                **r["payload"],
+                **_without_drawing(r["payload"]),
                 "subblocks": [
                     ({**sb, "kind": "macro"} if isinstance(sb, dict) and sb.get("kind") == "ip" else sb)
                     for sb in (r["payload"].get("subblocks") or [])
@@ -6211,6 +6280,8 @@ def save_top_plan(
         payload["title"] = body.title.strip()
         payload["base_fp_version_id"] = str(body.base_fp_version_id) if body.base_fp_version_id else None
         payload.pop("plan_id", None)
+        payload.pop("keep_drawing", None)
+        payload["drawing"] = body.drawing.model_dump(mode="python", exclude_none=True) if body.drawing else None
 
         fields: dict[str, Any] = {
             "project_id": project_id,
@@ -6222,6 +6293,8 @@ def save_top_plan(
             if prev["project_id"] != project_id:
                 raise DomainError("TOP plan does not belong to project.", code="scope_mismatch", status_code=422)
             latest_prev = service.db.latest_record(conn, "fp_top_plan", prev["entity_id"], lock=True)
+            if body.keep_drawing:
+                payload["drawing"] = latest_prev["payload"].get("drawing")
             fields.update(
                 entity_id=latest_prev["entity_id"],
                 revision=latest_prev["revision"] + 1,
@@ -6236,7 +6309,7 @@ def save_top_plan(
             "created_by": saved.get("created_by") or actor,
             "created_at": saved.get("created_at"),
             "updated_at": saved.get("updated_at"),
-            **saved["payload"],
+            **_without_drawing(saved["payload"]),
         }
 
 
@@ -6304,12 +6377,17 @@ def parse_top_visio_vsdx(
     project_id: UUID,
     body: TopVisioParseRequest,
 ) -> dict[str, Any]:
-    """Authorize project read access and parse an uploaded `.vsdx` into a TOP Planning preview."""
+    """Authorize project read access and read an uploaded `.vsdx`.
+
+    A page exported by Design Atlas comes back as a TOP Planning preview; any other page comes
+    back as `drawing`, the plain shapes for people to sort on the screen.
+    """
     with service.db.connect() as conn:
         proj = service.db.record(conn, project_id, kind="project")
         service.authorize(conn, proj, write=False)
     try:
-        return parse_vsdx_for_top_plan(body)
+        drawing = read_visio_drawing(body)
+        return {"drawing": drawing} if drawing is not None else parse_vsdx_for_top_plan(body)
     except VisioVsdxError as exc:
         raise DomainError(str(exc), code=exc.code, status_code=422) from None
 

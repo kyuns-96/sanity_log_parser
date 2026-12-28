@@ -518,6 +518,7 @@ from .via_resolver import (
     ViaResolutionResult,
     normalize_via_resolution,
 )
+from .visio_drawing import read_visio_drawing
 from .visio_vsdx import (
     DA_VSDX_FORMAT,
     TopVisioExportOptions,
@@ -638,7 +639,7 @@ __all__ = [
     "simplify_polygon", "transform_local_point", "unpack_cas_chunk_batch",
     "unpack_cell_name_frame", "unpack_cts_frame", "unpack_frame", "unpack_frame_ex", "unpack_net_route_frame", "unpack_pin_frame", "unpack_routing_frame",
     "DA_VSDX_FORMAT", "TopVisioExportOptions", "TopVisioParseRequest", "VisioInternalMacroInput",
-    "VisioRoutedBusInput", "VisioVsdxError", "export_top_plan_to_vsdx", "parse_vsdx_for_top_plan",
+    "VisioRoutedBusInput", "VisioVsdxError", "export_top_plan_to_vsdx", "parse_vsdx_for_top_plan", "read_visio_drawing",
     "ARTIFACT_KIND_PLACEMENT_FEEDBACK", "ARTIFACT_KIND_PLACEMENT_INPUT",
     "ARTIFACT_KIND_PLACEMENT_JOB", "ARTIFACT_KIND_PLACEMENT_RESULT",
     "AUTO_PLACEMENT_PACK_MAGIC", "AUTO_PLACEMENT_PACK_VERSION", "DEFAULT_INPUT_VIEW_NAME",

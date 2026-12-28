@@ -34,6 +34,10 @@ export type TopCanvasLayers = {
   labels: boolean
   /** Names of Hard IP / Macro entries (under `labels`). */
   macroLabels: boolean
+  /** Pads named on the source drawing. */
+  pads: boolean
+  /** What is left of the source drawing, as a thin background. */
+  drawing: boolean
   /** Show only the last hierarchy segment of instance names (`u_soc/u_ddr/u_phy0` → `u_phy0`). */
   leafNames: boolean
 }
@@ -47,6 +51,8 @@ export const DEFAULT_TOP_CANVAS_LAYERS: TopCanvasLayers = {
   origOutline: true,
   labels: true,
   macroLabels: true,
+  pads: true,
+  drawing: true,
   leafNames: true,
 }
 
@@ -59,6 +65,8 @@ export const TOP_LAYER_META: { key: keyof TopCanvasLayers; label: string }[] = [
   { key: 'origOutline', label: '리사이즈 시 원본 DB 외곽' },
   { key: 'labels', label: '블록 · Util · 버스 라벨' },
   { key: 'macroLabels', label: 'Hard IP · Macro 이름' },
+  { key: 'pads', label: 'Pad·핀' },
+  { key: 'drawing', label: '원본 도면 배경' },
 ]
 
 /** Name display options listed under the layers (not counted as layers). */

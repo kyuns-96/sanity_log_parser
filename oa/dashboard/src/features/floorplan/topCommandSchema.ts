@@ -9,6 +9,7 @@ import type {
 import type { TopBusProtocol } from './topFloorplan'
 import type { CornerKey } from './topFloorplanPolygon'
 import type { TopInspectorTab } from './TopFloorplanInspector'
+import { DRAWING_COMMAND_ROLES, DRAWING_OPS, DRAWING_ROLE_LABEL, type DrawingCommand } from './topDrawing'
 import type { TopCanvasLayers, TopCanvasTool, TopQuickSelectFilter } from './topCanvasHelpers'
 import type {
   TopVisioApplyMode,
@@ -131,6 +132,7 @@ export type TopFloorplanAction =
       applyBest?: boolean
     }
   | { type: 'top.select_partition_candidate'; candidateId?: string; index?: number; apply?: boolean }
+  | ({ type: 'top.drawing' } & DrawingCommand)
   // Tier 2: Confirmation-Gated DB Persistence
   | { type: 'top.save_plan'; title?: string; note?: string }
   | { type: 'top.delete_plan'; planId?: string; planTitle?: string }
@@ -182,7 +184,7 @@ const TOP_TOOL_LABEL: Record<TopCanvasTool, string> = {
   ruler: '자',
 }
 const VALID_TOP_SELECT_FILTERS = new Set<string>(['all', 'subblock', 'macro', 'real_db', 'blackbox', 'clear'])
-const VALID_TOP_LAYERS = new Set<string>(['internalMacros', 'ports', 'buses', 'utilTint', 'halo', 'origOutline', 'labels', 'macroLabels', 'leafNames'])
+const VALID_TOP_LAYERS = new Set<string>(['internalMacros', 'ports', 'buses', 'utilTint', 'halo', 'origOutline', 'labels', 'macroLabels', 'pads', 'drawing', 'leafNames'])
 const VALID_CORNERS = new Set<string>(['nw', 'ne', 'se', 'sw'])
 const VALID_EDGES = new Set<string>(['left', 'right', 'top', 'bottom', 'hcenter', 'vcenter'])
 const VALID_ORIENTS = new Set<string>(['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW'])
@@ -190,6 +192,18 @@ const VALID_VISIO_PAGE_SIZES = new Set<string>(['A3', 'A4', 'LETTER', 'CUSTOM'])
 const VALID_VISIO_ORIENTATIONS = new Set<string>(['landscape', 'portrait'])
 const VALID_VISIO_SCALE_MODES = new Set<string>(['paper_fit', 'visio_mm', 'visio_um'])
 const VALID_VISIO_APPLY_MODES = new Set<string>(['replace', 'merge'])
+const DRAWING_OP_LABEL: Record<DrawingCommand['op'], string> = {
+  open: '열기',
+  close: '닫기',
+  accept: '추정 모두 확정',
+  assign: '도형 지정',
+  size: '실제 크기',
+  move_die: 'Die 위치',
+  show_hidden: '꺼 둔 레이어 보이기',
+  undo: '되돌리기',
+  page: '페이지 전환',
+  apply: 'TOP 계획에 적용',
+}
 const VALID_UNSUP_REASONS = new Set<string>([
   'capability_not_supported',
   'data_not_loaded',
@@ -255,6 +269,11 @@ export function describeTopActionShort(action: TopFloorplanAction): string {
     case 'top.stack_blocks': return `블록 쌓기 (${action.axis.toUpperCase()}축 ${action.gapUm ?? 20}µm)`
     case 'top.auto_partition': return `TOP 자동 파티셔닝 · L자 Shaping${action.targetSubblockCount ? ` (${action.targetSubblockCount}블록)` : ''}`
     case 'top.select_partition_candidate': return `TOP 파티셔닝 후보 전환 (${action.candidateId || `#${action.index}`})`
+    case 'top.drawing': {
+      const role = action.role === 'die' ? 'Die 외곽' : action.role === 'none' ? '지정 취소' : action.role && DRAWING_ROLE_LABEL[action.role]
+      const what = action.op === 'assign' ? ` (${action.pattern ?? '같은 모양'} → ${role})` : action.op === 'size' ? ` (${action.pattern ?? 'Die'} ${action.widthUm ?? '-'}×${action.heightUm ?? '-'}µm)` : ''
+      return `도면 정리 · ${DRAWING_OP_LABEL[action.op]}${what}`
+    }
     case 'top.save_plan': return `TOP 계획 DB 저장${action.title ? ` ("${action.title}")` : ''}`
     case 'top.delete_plan': return `저장된 TOP 계획 삭제${action.planTitle ? ` ("${action.planTitle}")` : ''}`
   }
@@ -538,6 +557,29 @@ export function validateTopAction(raw: unknown): TopFloorplanAction | null {
         ...(isFiniteNum(r.wispBeta) ? { wispBeta: Math.max(0, Math.min(1, r.wispBeta)) } : {}),
         ...(typeof r.applyBest === 'boolean' ? { applyBest: r.applyBest } : {}),
       }
+    case 'top.drawing': {
+      const op = DRAWING_OPS.find(o => o === r.op)
+      const role = DRAWING_COMMAND_ROLES.find(o => o === r.role)
+      const look = cleanStr(r.look, 80)
+      const pattern = cleanStr(r.pattern, 160)
+      const um = (v: unknown) => (isFiniteNum(v) && v > 0 ? Math.min(1_000_000, v) : undefined)
+      const [widthUm, heightUm] = [um(r.widthUm), um(r.heightUm)]
+      if (!op) return null
+      if (op === 'assign' && (!role || (!look && !pattern))) return null
+      if (op === 'size' && widthUm === undefined && heightUm === undefined) return null
+      if (op === 'move_die' && !isFiniteNum(r.dxUm) && !isFiniteNum(r.dyUm)) return null
+      if (op === 'page' && !isFiniteNum(r.page)) return null
+      return {
+        type,
+        op,
+        ...(op === 'assign' ? { role } : {}),
+        ...(op === 'assign' || op === 'size' ? { ...(look ? { look } : {}), ...(pattern ? { pattern } : {}) } : {}),
+        ...(op === 'size' ? { widthUm, heightUm } : {}),
+        ...(op === 'move_die' ? { dxUm: isFiniteNum(r.dxUm) ? r.dxUm : 0, dyUm: isFiniteNum(r.dyUm) ? r.dyUm : 0 } : {}),
+        ...(op === 'page' && isFiniteNum(r.page) ? { page: Math.max(1, Math.trunc(r.page)) } : {}),
+        ...(op === 'apply' && typeof r.keepBlocks === 'boolean' ? { keepBlocks: r.keepBlocks } : {}),
+      }
+    }
     case 'top.select_partition_candidate': {
       const candidateId = cleanStr(r.candidateId, 120)
       const index = isFiniteNum(r.index) ? Math.max(1, Math.trunc(r.index)) : undefined

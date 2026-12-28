@@ -82,6 +82,7 @@ from .service import (
     export_top_visio_vsdx,
     get_reusable_review_settings,
     get_top_catalog,
+    get_top_plan_drawing,
     get_top_subblock_bundle,
     get_version_detail,
     get_version_ppa_context,
@@ -736,6 +737,11 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     def save_top_plan_route(project_id: UUID, body: SaveTopFloorplanPlanInput, ctx=Depends(context)):
         svc, identity = ctx
         return json_resp(save_top_plan(svc, project_id, body, identity.user_id))
+
+    @router.get("/top-plans/{plan_id}/drawing")
+    def top_plan_drawing_route(plan_id: UUID, ctx=Depends(context)):
+        svc, _ = ctx
+        return json_resp(get_top_plan_drawing(svc, plan_id))
 
     @router.post("/top-plans/{plan_id}/delete")
     def delete_top_plan_route(plan_id: UUID, ctx=Depends(context)):
