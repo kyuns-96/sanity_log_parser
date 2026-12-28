@@ -248,24 +248,27 @@ export function drawCellSelectionAndPaintCanvas(
       }
       ctx.fill()
 
-      ctx.globalAlpha = 0.88
+      ctx.globalAlpha = 0.86
       ctx.fillStyle = color
       ctx.fill()
 
       let hasBorder = false
+      let maxSh = 0
       ctx.beginPath()
       for (let i = 0; i < largeX.length; i++) {
         const sw = largeW[i]
         const sh = largeH[i]
-        if (sh >= 2.2) {
+        if (sh >= 4.0 && sw >= 3.2) {
           ctx.rect(largeX[i] + 0.5, largeY[i] + 0.5, Math.max(0.5, sw - 1), Math.max(0.5, sh - 1))
           hasBorder = true
+          if (sh > maxSh) maxSh = sh
         }
       }
       if (hasBorder) {
-        ctx.globalAlpha = 0.92
-        ctx.strokeStyle = darkenHex(color, isDarkTheme ? 0.68 : 0.56)
-        ctx.lineWidth = 1
+        const borderFade = Math.max(0, Math.min(1, (maxSh - 4.0) / 5.0))
+        ctx.globalAlpha = (isDarkTheme ? 0.48 : 0.40) * borderFade
+        ctx.strokeStyle = darkenHex(color, isDarkTheme ? 0.44 : 0.62)
+        ctx.lineWidth = 0.85
         ctx.stroke()
       }
     }
@@ -371,27 +374,30 @@ export function drawCellSelectionAndPaintCanvas(
     ctx.fill()
 
     let hasEdge = false
+    let maxSelH = 0
     ctx.beginPath()
     for (let i = 0; i < unpaintedX.length; i++) {
       const dw = unpaintedW[i]
       const dh = unpaintedH[i]
-      if (dh >= 2.2) {
+      if (dh >= 3.6 && dw >= 3.0) {
         ctx.rect(unpaintedX[i] + 0.5, unpaintedY[i] + 0.5, Math.max(0.5, dw - 1), Math.max(0.5, dh - 1))
         hasEdge = true
+        if (dh > maxSelH) maxSelH = dh
       }
     }
     if (hasEdge) {
-      ctx.globalAlpha = 0.96
+      const fade = Math.max(0, Math.min(1, (maxSelH - 3.6) / 4.8))
+      ctx.globalAlpha = 0.64 * fade
       ctx.strokeStyle = selEdge
-      ctx.lineWidth = 1.4
+      ctx.lineWidth = 1.0
       ctx.stroke()
     }
   }
 
   if (paintedSmallX.length > 0) {
-    ctx.globalAlpha = 0.96
+    ctx.globalAlpha = 0.84
     ctx.strokeStyle = selOuterContrast
-    ctx.lineWidth = 1.4
+    ctx.lineWidth = 1.1
     ctx.beginPath()
     for (let i = 0; i < paintedSmallX.length; i++) {
       ctx.rect(paintedSmallX[i], paintedSmallY[i], paintedSmallW[i], paintedSmallH[i])
@@ -400,9 +406,9 @@ export function drawCellSelectionAndPaintCanvas(
   }
 
   if (paintedLargeX.length > 0) {
-    ctx.globalAlpha = 0.96
+    ctx.globalAlpha = 0.86
     ctx.strokeStyle = selOuterContrast
-    ctx.lineWidth = 2
+    ctx.lineWidth = 1.25
     ctx.beginPath()
     for (let i = 0; i < paintedLargeX.length; i++) {
       ctx.rect(paintedLargeX[i] + 0.5, paintedLargeY[i] + 0.5, Math.max(1, paintedLargeW[i] - 1), Math.max(1, paintedLargeH[i] - 1))
@@ -414,15 +420,15 @@ export function drawCellSelectionAndPaintCanvas(
     for (let i = 0; i < paintedLargeX.length; i++) {
       const dw = paintedLargeW[i]
       const dh = paintedLargeH[i]
-      if (dw >= 7 && dh >= 7) {
-        ctx.rect(paintedLargeX[i] + 2, paintedLargeY[i] + 2, Math.max(0.5, dw - 4), Math.max(0.5, dh - 4))
+      if (dw >= 12 && dh >= 12) {
+        ctx.rect(paintedLargeX[i] + 1.75, paintedLargeY[i] + 1.75, Math.max(0.5, dw - 3.5), Math.max(0.5, dh - 3.5))
         hasInner = true
       }
     }
     if (hasInner) {
-      ctx.globalAlpha = 0.88
+      ctx.globalAlpha = 0.58
       ctx.strokeStyle = selInnerContrast
-      ctx.lineWidth = 1
+      ctx.lineWidth = 0.75
       ctx.stroke()
     }
   }
@@ -506,36 +512,37 @@ void main() {
   float edge = min(dx, dy);
 
   if (v_mode >= 1.5) {
-    float strokePx = (v_mode < 2.5 ? 1.25 : 1.5) * u_dpr;
-    if (edge > strokePx) discard;
-    float a = 0.96;
+    float strokePx = min((v_mode < 2.5 ? 1.0 : 1.15) * u_dpr, max(0.65, min(v_sizePx.x, v_sizePx.y) * 0.42));
+    float cov = clamp(strokePx + 0.5 - edge, 0.0, 1.0);
+    if (cov <= 0.004) discard;
+    float a = 0.92 * cov;
     o_color = vec4(v_rgb * a, a);
     return;
   }
 
   if (v_mode < 0.5) {
-    float a = 0.94;
+    float a = 0.88;
     o_color = vec4(v_rgb * a, a);
     return;
   }
 
   vec3 backRgb = u_isDark != 0 ? vec3(0.043, 0.071, 0.125) : vec3(1.0);
-  float backA = u_isDark != 0 ? 0.36 : 0.38;
-  float fillA = 0.88 + backA * 0.12;
-  vec3 fillPremul = v_rgb * 0.88 + backRgb * (backA * 0.12);
+  float backA = u_isDark != 0 ? 0.28 : 0.30;
+  float fillA = 0.86 + backA * 0.14;
+  vec3 fillPremul = v_rgb * 0.86 + backRgb * (backA * 0.14);
 
-  float b = 1.0 * u_dpr;
-  if (v_sizePx.y >= 1.3 * b) {
-    bool edgeY = (v_sizePx.y >= 2.5 * b)
-      ? (dy <= b)
-      : (v_localPx.y <= b);
-    bool edgeX = (v_sizePx.x >= 2.5 * b)
-      ? (dx <= b)
-      : (v_sizePx.x >= 1.4 * b && v_localPx.x <= min(b, v_sizePx.x * 0.5));
-    float bScale = (edgeY || edgeX) ? 1.0 : ((v_sizePx.x < 1.4 * b && v_localPx.x <= 0.55 * b) ? 0.55 : 0.0);
-    if (bScale > 0.0) {
-      vec3 bRgb = v_rgb * (u_isDark != 0 ? 0.68 : 0.56);
-      float bA = 0.92 * bScale;
+  // Progressive size-gated subpixel-AA hairline (matches cellGl.ts CELL_DIRECT_FS)
+  float minY = 3.6 * u_dpr;
+  float minX = 3.2 * u_dpr;
+  float showY = smoothstep(minY, minY * 2.4, v_sizePx.y);
+  float showX = smoothstep(minX, minX * 2.35, v_sizePx.x);
+  if (showY > 0.001 || showX > 0.001) {
+    float bY = min(0.55 * u_dpr, v_sizePx.y * 0.25);
+    float bX = min(0.55 * u_dpr, v_sizePx.x * 0.25);
+    float edgeCov = max(clamp(bY + 0.5 - dy, 0.0, 1.0) * showY, clamp(bX + 0.5 - dx, 0.0, 1.0) * showX);
+    if (edgeCov > 0.002) {
+      vec3 bRgb = u_isDark != 0 ? (v_rgb * 0.30 + vec3(0.015, 0.025, 0.044)) : (v_rgb * 0.58);
+      float bA = (u_isDark != 0 ? 0.56 : 0.50) * edgeCov;
       float outA = bA + fillA * (1.0 - bA);
       vec3 outPremul = bRgb * bA + fillPremul * (1.0 - bA);
       o_color = vec4(outPremul, outA);
@@ -629,20 +636,19 @@ void main() {
   if (v_kind < 0.5) {
     vec3 selFill = u_isDark != 0 ? vec3(0.220, 0.741, 0.973) : vec3(0.145, 0.388, 0.922);
     vec3 selEdge = u_isDark != 0 ? vec3(0.878, 0.949, 0.996) : vec3(0.118, 0.251, 0.686);
-    float sA = u_isDark != 0 ? 0.82 : 0.78;
+    float sA = u_isDark != 0 ? 0.80 : 0.76;
     float fillA = sA + backA * (1.0 - sA);
     vec3 fillPremul = selFill * sA + backRgb * (backA * (1.0 - sA));
-    float b = (v_sizePx.x >= 4.0 * u_dpr && v_sizePx.y >= 4.0 * u_dpr) ? 1.4 * u_dpr : 1.0 * u_dpr;
-    if (v_sizePx.y >= 1.3 * b) {
-      bool edgeY = (v_sizePx.y >= 2.5 * b)
-        ? (dy <= b)
-        : (v_localPx.y <= b);
-      bool edgeX = (v_sizePx.x >= 2.5 * b)
-        ? (dx <= b)
-        : (v_sizePx.x >= 1.4 * b && v_localPx.x <= min(b, v_sizePx.x * 0.5));
-      float bScale = (edgeY || edgeX) ? 1.0 : ((v_sizePx.x < 1.4 * b && v_localPx.x <= 0.55 * b) ? 0.55 : 0.0);
-      if (bScale > 0.0) {
-        float eA = 0.96 * bScale;
+    float minY = 3.4 * u_dpr;
+    float minX = 3.0 * u_dpr;
+    float showY = smoothstep(minY, minY * 2.3, v_sizePx.y);
+    float showX = smoothstep(minX, minX * 2.25, v_sizePx.x);
+    if (showY > 0.001 || showX > 0.001) {
+      float bY = min(0.65 * u_dpr, v_sizePx.y * 0.25);
+      float bX = min(0.65 * u_dpr, v_sizePx.x * 0.25);
+      float edgeCov = max(clamp(bY + 0.5 - dy, 0.0, 1.0) * showY, clamp(bX + 0.5 - dx, 0.0, 1.0) * showX);
+      if (edgeCov > 0.002) {
+        float eA = 0.62 * edgeCov;
         float outA = eA + fillA * (1.0 - eA);
         vec3 outPremul = selEdge * eA + fillPremul * (1.0 - eA);
         o_color = vec4(outPremul, outA);
@@ -657,11 +663,11 @@ void main() {
   float baseA = 0.0;
   if (u_hasPreview != 0) {
     if (v_kind < 1.5) {
-      baseA = 0.94;
+      baseA = 0.88;
       basePremul = u_previewRgb * baseA;
     } else {
-      baseA = 0.88 + backA * 0.12;
-      basePremul = u_previewRgb * 0.88 + backRgb * (backA * 0.12);
+      baseA = 0.86 + backA * 0.14;
+      basePremul = u_previewRgb * 0.86 + backRgb * (backA * 0.14);
     }
   }
 
@@ -669,8 +675,9 @@ void main() {
   vec3 innerCol = u_isDark != 0 ? vec3(0.059, 0.090, 0.165) : vec3(1.0);
 
   if (v_kind < 1.5) {
-    if (edge <= 1.4 * u_dpr) {
-      float rA = 0.96;
+    float outerCov = clamp(1.0 * u_dpr + 0.5 - edge, 0.0, 1.0);
+    if (outerCov > 0.002) {
+      float rA = 0.84 * outerCov;
       float outA = rA + baseA * (1.0 - rA);
       o_color = vec4(outerCol * rA + basePremul * (1.0 - rA), outA);
       return;
@@ -680,16 +687,20 @@ void main() {
     return;
   }
 
-  if (edge <= 2.0 * u_dpr) {
-    float rA = 0.96;
-    float outA = rA + baseA * (1.0 - rA);
-    o_color = vec4(outerCol * rA + basePremul * (1.0 - rA), outA);
-    return;
+  float outerW = 1.15 * u_dpr;
+  float outerCov = clamp(outerW + 0.5 - edge, 0.0, 1.0);
+  float innerCov = 0.0;
+  if (v_sizePx.x >= 12.0 * u_dpr && v_sizePx.y >= 12.0 * u_dpr) {
+    float innerW = outerW + 0.75 * u_dpr;
+    innerCov = clamp(innerW + 0.5 - edge, 0.0, 1.0) * (1.0 - outerCov);
   }
-  if (v_sizePx.x >= 7.0 * u_dpr && v_sizePx.y >= 7.0 * u_dpr && edge <= 3.0 * u_dpr) {
-    float iA = 0.88;
-    float outA = iA + baseA * (1.0 - iA);
-    o_color = vec4(innerCol * iA + basePremul * (1.0 - iA), outA);
+  if (outerCov > 0.002 || innerCov > 0.002) {
+    float iA = 0.58 * innerCov;
+    vec3 curPremul = innerCol * iA + basePremul * (1.0 - iA);
+    float curA = iA + baseA * (1.0 - iA);
+    float rA = 0.86 * outerCov;
+    float outA = rA + curA * (1.0 - rA);
+    o_color = vec4(outerCol * rA + curPremul * (1.0 - rA), outA);
     return;
   }
   if (baseA <= 0.004) discard;

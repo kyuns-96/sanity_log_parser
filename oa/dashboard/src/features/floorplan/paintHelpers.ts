@@ -30,26 +30,42 @@ function pickDistinctPaletteColor(usedLower: ReadonlySet<string>, startIdx: numb
   return { color: MODULE_PALETTE[base], nextIdx: (base + 1) % n }
 }
 
+export interface ClickModuleOptions {
+  /** When true (e.g. Alt+click), isolate ONLY this module (clearing other painted modules while keeping painted macros). Default: false (cumulative multi-color toggle). */
+  isolate?: boolean
+  /** When true (e.g. expanding from a selected cell breadcrumb), ensure `path` is painted without toggling it off if already painted. */
+  ensureOn?: boolean
+}
+
 /**
- * Instant click-to-color module selection with Ctrl+click multi-module support:
- * - Plain click (`additive = false`): immediately colors ONLY the clicked module with a fresh
- *   rotating palette color (so every click visibly changes color + stamps label + opens STD Util).
- *   Clicking the sole active module again toggles it off. Preserves separately painted Hard Macros.
- * - `Ctrl/Cmd/Shift+click` or checkbox (`additive = true`): keeps existing colored modules and
- *   toggles `path` ON (in the next unused distinct color) or OFF.
+ * Instant click-to-color module selection (cumulative multi-color toggle by default):
+ * - Plain click / Ctrl+click / checkbox (`isolate = false`): keeps existing colored modules and
+ *   toggles `path` ON (in the next unused distinct rotating palette color) or OFF, so clicking
+ *   instances in sequence paints each one in a distinct color without holding Ctrl.
+ * - `Alt+click` (`isolate = true`): immediately colors ONLY the clicked module with a fresh
+ *   rotating palette color (clicking the sole active module again toggles it off).
+ * Always preserves separately painted Hard Macros.
  */
 export function clickModuleWithAutoColor(
   prevLayers: readonly ModuleLayer[],
   path: string,
-  additive: boolean,
+  options: boolean | ClickModuleOptions = false,
 ): { nextLayers: ModuleLayer[]; nextSelected: string[] } {
   const clean = path.trim()
   if (!clean) return { nextLayers: [...prevLayers], nextSelected: [] }
+  const isolate = typeof options === 'boolean' ? options : Boolean(options.isolate)
+  const ensureOn = typeof options === 'object' && Boolean(options.ensureOn)
   const macroLayers = prevLayers.filter(l => l.isMacro)
   const modLayers = prevLayers.filter(l => !l.isMacro)
 
-  if (additive) {
+  if (!isolate) {
     if (modLayers.some(l => l.path === clean)) {
+      if (ensureOn) {
+        return {
+          nextLayers: [...prevLayers],
+          nextSelected: modLayers.map(l => l.path),
+        }
+      }
       const nextMods = modLayers.filter(l => l.path !== clean)
       return {
         nextLayers: [...macroLayers, ...nextMods],
@@ -66,12 +82,15 @@ export function clickModuleWithAutoColor(
     }
   }
 
-  // Plain click on the already-sole colored module toggles it off
+  // Isolate mode (Alt+click): clicking the already-sole colored module toggles it off
   if (modLayers.length === 1 && modLayers[0].path === clean) {
+    if (ensureOn) {
+      return { nextLayers: [...prevLayers], nextSelected: [clean] }
+    }
     return { nextLayers: [...macroLayers], nextSelected: [] }
   }
 
-  // Plain click on any other module switches immediately to it with a fresh rotating vivid color
+  // Isolate mode: switch immediately to ONLY this module with a fresh rotating vivid color
   const avoid = new Set<string>()
   const lastModColor = modLayers[modLayers.length - 1]?.color?.trim().toLowerCase()
   if (lastModColor) avoid.add(lastModColor)

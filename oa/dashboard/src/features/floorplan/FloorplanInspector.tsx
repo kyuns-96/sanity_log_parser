@@ -978,14 +978,22 @@ export function FloorplanInspector({
     return (scene?.module_regions || []).slice(0, 16).map(mr => mr.hier_path)
   }, [cellPackStore, scene?.module_regions])
 
-  const handleToggleModuleSelection = (path: string, additive: boolean) => {
+  const handleToggleModuleSelection = (path: string, isolate = false) => {
     if (!onModuleLayersChange || !onSelectedModulesChange) {
       onToggleModuleLayer(path)
       return
     }
-    const { nextLayers, nextSelected } = clickModuleWithAutoColor(moduleLayers, path, additive)
+    const { nextLayers, nextSelected } = clickModuleWithAutoColor(moduleLayers, path, { isolate })
     onModuleLayersChange(nextLayers)
     onSelectedModulesChange(nextSelected)
+  }
+
+  const handleToggleModuleCheckbox = (path: string) => {
+    if (onSelectedModulesChange && moduleLayerByPath.has(path) && !selectedModuleSet.has(path)) {
+      onSelectedModulesChange([...selectedModules, path])
+      return
+    }
+    handleToggleModuleSelection(path, false)
   }
 
   const flatCellTreeNodes = useMemo(() => {
@@ -2197,7 +2205,7 @@ export function FloorplanInspector({
                                         className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
                                         onClick={e => {
                                           e.stopPropagation()
-                                          handleToggleModuleSelection(item.path, true)
+                                          handleToggleModuleCheckbox(item.path)
                                         }}
                                       >
                                         {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
@@ -2207,8 +2215,8 @@ export function FloorplanInspector({
                                       type="button"
                                       aria-pressed={isSel}
                                       className="fp-tree-btn"
-                                      onClick={e => handleToggleModuleSelection(item.path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                                      title={`${item.path} (${metaStr}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
+                                      onClick={e => handleToggleModuleSelection(item.path, e.altKey)}
+                                      title={`${item.path} (${metaStr}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
                                     >
                                       <span className="fp-mod-name">
                                         {layer && (
@@ -2408,7 +2416,7 @@ export function FloorplanInspector({
                                       className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
                                       onClick={e => {
                                         e.stopPropagation()
-                                        handleToggleModuleSelection(path, true)
+                                        handleToggleModuleCheckbox(path)
                                       }}
                                     >
                                       {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
@@ -2418,8 +2426,8 @@ export function FloorplanInspector({
                                     type="button"
                                     aria-pressed={isSel}
                                     className="fp-tree-btn"
-                                    onClick={e => handleToggleModuleSelection(path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                                    title={`${path} (${cellCount.toLocaleString()} cells${cpEntry ? ` · ${fmtArea(cpEntry.subtreeAreaUm2)}` : ''}${ffCount > 0 ? ` · FF ${ffCount.toLocaleString()}` : ''}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
+                                    onClick={e => handleToggleModuleSelection(path, e.altKey)}
+                                    title={`${path} (${cellCount.toLocaleString()} cells${cpEntry ? ` · ${fmtArea(cpEntry.subtreeAreaUm2)}` : ''}${ffCount > 0 ? ` · FF ${ffCount.toLocaleString()}` : ''}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
                                   >
                                     <span className="fp-mod-name">
                                       {layer && (
@@ -2555,7 +2563,7 @@ export function FloorplanInspector({
                                     className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
                                     onClick={e => {
                                       e.stopPropagation()
-                                      handleToggleModuleSelection(t.node.path, true)
+                                      handleToggleModuleCheckbox(t.node.path)
                                     }}
                                   >
                                     {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
@@ -2565,8 +2573,8 @@ export function FloorplanInspector({
                                   type="button"
                                   aria-pressed={isSel}
                                   className="fp-tree-btn"
-                                  onClick={e => handleToggleModuleSelection(t.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                                  title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
+                                  onClick={e => handleToggleModuleSelection(t.node.path, e.altKey)}
+                                  title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${fmtArea(t.subtreeAreaUm2)}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
                                 >
                                   <span className="fp-mod-name">
                                     {layer && (
@@ -2699,8 +2707,8 @@ export function FloorplanInspector({
                               aria-pressed={isSel}
                               className={`fp-list-row fp-macro-list-row fp-mod-row${layer ? ' is-on' : ''}${focused ? ' is-selected' : ''}`}
                               style={layer ? { borderLeftColor: layer.color, borderLeftWidth: 3 } : undefined}
-                              onClick={e => handleToggleModuleSelection(mr.hier_path, e.ctrlKey || e.metaKey || e.shiftKey)}
-                              title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 추가/해제 · 우클릭: 경로·이름 복사`}
+                              onClick={e => handleToggleModuleSelection(mr.hier_path, e.altKey)}
+                              title={`${mr.hier_path}\n${mr.cell_count.toLocaleString()} cells · ${areaText} µm² · 중심 (${mr.cx}, ${mr.cy}) µm — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
                             >
                               <span className="fp-macro-row-top">
                                 {layer && (

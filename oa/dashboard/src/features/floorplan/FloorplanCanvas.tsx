@@ -11,6 +11,7 @@ import {
   selectModulesDistinctAutoColor,
   setModulePathsFillStyle,
   unpaintModulePaths,
+  type ClickModuleOptions,
 } from './paintHelpers'
 import type { CellPackStore } from './cellPack'
 import { areCellsDistinguishable, CellPlacementRenderer, type CellGpuHeatmapKind, type CellHeatmapGpuOverlay, type CellHighlightLayer, type CellRenderMode } from './cellGl'
@@ -3782,12 +3783,12 @@ export function FloorplanCanvas({
     onSelectedModulesChange?.(next)
   }
 
-  function handleClickModuleUnified(path: string, additive: boolean) {
+  function handleClickModuleUnified(path: string, options: boolean | ClickModuleOptions = false) {
     if (!onModuleLayersChange) {
       onToggleModuleLayer(path)
       return
     }
-    const { nextLayers, nextSelected } = clickModuleWithAutoColor(moduleLayers, path, additive)
+    const { nextLayers, nextSelected } = clickModuleWithAutoColor(moduleLayers, path, options)
     if (nextSelected.length > 0) {
       if (selectedCellsRef.current.size > 0 || highlightedCell) clearCellSelection(true)
       if (selectedInst || selectedSet.size > 0) clearSelection()

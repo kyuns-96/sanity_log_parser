@@ -23,6 +23,7 @@ import { compileSearchPattern, scoreMatch } from '../checklistReuse'
 import {
   buildUnifiedPaintedColorGroups,
   getAncestorModulePaths,
+  type ClickModuleOptions,
   type UnifiedPaintedColorGroup,
 } from '../paintHelpers'
 import {
@@ -40,7 +41,7 @@ export interface CellSelectionBarProps {
   moduleLayers: readonly ModuleLayer[]
   selectedModules: readonly string[]
   onSelectModules: (next: string[]) => void
-  onClickModule?: (path: string, additive: boolean) => void
+  onClickModule?: (path: string, options?: boolean | ClickModuleOptions) => void
   onSelectModulesDistinct?: (paths: string[]) => void
   selectedMacros: readonly string[]
   cellHoverZoomReady: boolean
@@ -499,22 +500,32 @@ export const CellSelectionBar = memo(function CellSelectionBar({
 
   const expanded = selCount > 0 || cellSelectMode
 
-  const toggleModuleInSelection = (path: string, additive: boolean) => {
+  const toggleModuleInSelection = (path: string, options: boolean | ClickModuleOptions = false) => {
     if (onClickModule) {
-      onClickModule(path, additive)
+      onClickModule(path, options)
       return
     }
-    if (additive) {
+    const isolate = typeof options === 'boolean' ? options : Boolean(options.isolate)
+    const ensureOn = typeof options === 'object' && Boolean(options.ensureOn)
+    if (!isolate) {
       if (selectedModSet.has(path)) {
-        onSelectModules(selectedModules.filter(p => p !== path))
+        if (!ensureOn) onSelectModules(selectedModules.filter(p => p !== path))
       } else {
         onSelectModules([...selectedModules, path])
       }
     } else if (selectedModules.length === 1 && selectedModules[0] === path) {
-      onSelectModules([])
+      if (!ensureOn) onSelectModules([])
     } else {
       onSelectModules([path])
     }
+  }
+
+  const toggleModuleCheckbox = (path: string) => {
+    if (moduleLayerByPath.has(path) && !selectedModSet.has(path)) {
+      onSelectModules([...selectedModules, path])
+      return
+    }
+    toggleModuleInSelection(path, false)
   }
 
   const renderPickerHierNode = (nid: number): ReactNode => {
@@ -567,7 +578,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
             onClick={e => {
               e.stopPropagation()
-              toggleModuleInSelection(path, true)
+              toggleModuleCheckbox(path)
             }}
           >
             {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
@@ -575,8 +586,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <button
             type="button"
             className="fp-mod-picker-btn"
-            title={`${path} (${cellCount.toLocaleString()} cells${cp ? ` · ${formatCompactArea(cp.subtreeAreaUm2)}` : ''}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
-            onClick={e => toggleModuleInSelection(path, e.ctrlKey || e.metaKey || e.shiftKey)}
+            title={`${path} (${cellCount.toLocaleString()} cells${cp ? ` · ${formatCompactArea(cp.subtreeAreaUm2)}` : ''}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+            onClick={e => toggleModuleInSelection(path, e.altKey)}
           >
             <span className="fp-mod-picker-name">{name}</span>
             {layer && (
@@ -639,7 +650,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
             className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
             onClick={e => {
               e.stopPropagation()
-              toggleModuleInSelection(t.node.path, true)
+              toggleModuleCheckbox(t.node.path)
             }}
           >
             {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
@@ -647,8 +658,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           <button
             type="button"
             className="fp-mod-picker-btn"
-            title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${formatCompactArea(t.subtreeAreaUm2)}) — 클릭: 즉시 색칠·라벨 표시 · Ctrl+클릭: 다중 모듈 추가/해제 · 우클릭: 경로·이름 복사`}
-            onClick={e => toggleModuleInSelection(t.node.path, e.ctrlKey || e.metaKey || e.shiftKey)}
+            title={`${t.node.path} (${t.subtreeCellCount.toLocaleString()} cells · ${formatCompactArea(t.subtreeAreaUm2)}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+            onClick={e => toggleModuleInSelection(t.node.path, e.altKey)}
           >
             <span className="fp-mod-picker-name">{t.node.name}</span>
             {layer && (
@@ -836,7 +847,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                           type="button"
                           className="fp-cell-mod-crumb-btn"
                           title={`모듈 "${ancPath}" 전체를 즉시 색칠·라벨 표시하기 · 우클릭: 경로·이름 복사`}
-                          onClick={() => (onClickModule ? onClickModule(ancPath, false) : onSelectModules([ancPath]))}
+                          onClick={() => (onClickModule ? onClickModule(ancPath, { ensureOn: true }) : toggleModuleInSelection(ancPath, { ensureOn: true }))}
                           onContextMenu={e =>
                             copyMenu.openMenu(e, {
                               fullPath: ancPath,
@@ -1150,7 +1161,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                           className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
                           onClick={e => {
                             e.stopPropagation()
-                            toggleModuleInSelection(item.path, true)
+                            toggleModuleCheckbox(item.path)
                           }}
                         >
                           {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
@@ -1158,8 +1169,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                         <button
                           type="button"
                           className="fp-mod-picker-btn"
-                          title={`${item.path} (${item.cellCount.toLocaleString()} cells · ${formatCompactArea(item.areaUm2)}) — 우클릭: 경로·이름 복사`}
-                          onClick={e => toggleModuleInSelection(item.path, e.ctrlKey || e.metaKey || e.shiftKey)}
+                          title={`${item.path} (${item.cellCount.toLocaleString()} cells · ${formatCompactArea(item.areaUm2)}) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+                          onClick={e => toggleModuleInSelection(item.path, e.altKey)}
                         >
                           <span className="fp-mod-picker-name">{item.path}</span>
                           {layer && (
@@ -1212,7 +1223,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                       className={`fp-mod-check${isSel ? ' is-checked' : ''}`}
                       onClick={e => {
                         e.stopPropagation()
-                        toggleModuleInSelection(mr.hier_path, true)
+                        toggleModuleCheckbox(mr.hier_path)
                       }}
                     >
                       {isSel && <Check size={9} strokeWidth={3} aria-hidden="true" />}
@@ -1220,8 +1231,8 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                     <button
                       type="button"
                       className="fp-mod-picker-btn"
-                      title={`${mr.hier_path} (${mr.cell_count.toLocaleString()} cells) — 우클릭: 경로·이름 복사`}
-                      onClick={e => toggleModuleInSelection(mr.hier_path, e.ctrlKey || e.metaKey || e.shiftKey)}
+                      title={`${mr.hier_path} (${mr.cell_count.toLocaleString()} cells) — 클릭: 색칠 추가/해제 (자동 색상 순환) · Alt+클릭: 이 모듈만 단독 표시 · 우클릭: 경로·이름 복사`}
+                      onClick={e => toggleModuleInSelection(mr.hier_path, e.altKey)}
                     >
                       <span className="fp-mod-picker-name">{mr.hier_path}</span>
                       {layer && (
