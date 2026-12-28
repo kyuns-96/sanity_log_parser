@@ -251,7 +251,7 @@ export interface FloorplanStageOverlaysProps {
   rulerDraft: { x1: number; y1: number; x2: number; y2: number; manhattan?: "hv" | "vh"; clickMode: boolean; } | null
   selectedModules: string[]
   onSelectModules: (next: string[]) => void
-  onClickModule?: (path: string, additive: boolean) => void
+  onClickModule?: (path: string, options?: boolean | import("../paintHelpers").ClickModuleOptions) => void
   onSelectModulesDistinct?: (paths: string[]) => void
   selectedMacros: string[]
   cellHoverZoomReady: boolean
