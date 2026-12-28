@@ -526,6 +526,8 @@ export interface FloorplanSvgWorldProps {
   onSelectScanCluster?: (cl: OccClusterEntry) => void
   onSelectScanElement?: (el: ScanElementEntry) => void
   onSelectScanHop?: (hop: ScanLongHopEntry) => void
+  miniDrcViolations?: readonly import('../drc/miniDrcEngine').MiniDrcViolation[] | null
+  showMiniDrcOverlay?: boolean
 }
 
 export function FloorplanSvgWorld({
@@ -649,6 +651,8 @@ export function FloorplanSvgWorld({
   onSelectScanCluster,
   onSelectScanElement,
   onSelectScanHop,
+  miniDrcViolations,
+  showMiniDrcOverlay = false,
 }: FloorplanSvgWorldProps) {
   const macroHandlersRef = useRef<HardMacrosSvgHandlers>({
     onMacroMouseDown,
@@ -1714,6 +1718,32 @@ export function FloorplanSvgWorld({
               onSelectElement={onSelectScanElement}
               onSelectHop={onSelectScanHop}
             />
+          )}
+
+          {showMiniDrcOverlay && miniDrcViolations && miniDrcViolations.length > 0 && (
+            <g className="fp-mini-drc-overlay" pointerEvents="none">
+              {miniDrcViolations.slice(0, 120).map(v => {
+                const [bx0, by0, bx1, by1] = v.bbox
+                const w = Math.max(0.5, bx1 - bx0)
+                const h = Math.max(0.5, by1 - by0)
+                const col = v.severity === 'error' ? '#ef4444' : '#f59e0b'
+                return (
+                  <g key={v.id}>
+                    <rect
+                      x={bx0}
+                      y={-by1}
+                      width={w}
+                      height={h}
+                      fill={col}
+                      fillOpacity={v.severity === 'error' ? 0.22 : 0.14}
+                      stroke={col}
+                      strokeWidth={px(1.6)}
+                      strokeDasharray={`${px(4)} ${px(2.5)}`}
+                    />
+                  </g>
+                )
+              })}
+            </g>
           )}
 
           <RulerOverlay

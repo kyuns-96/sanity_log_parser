@@ -422,6 +422,22 @@
       "tier": 1,
       "hint": "Sandbox 배치 초기화"
     },
+    "auto_place.run": {
+      "tier": 1,
+      "hint": "Clean-Slate / Macro 자동 배치 실행"
+    },
+    "auto_place.select_candidate": {
+      "tier": 1,
+      "hint": "자동 배치 후보안 전환·적용"
+    },
+    "auto_place.toggle_drc_overlay": {
+      "tier": 0,
+      "hint": "브라우저 간이 DRC 오버레이 전환"
+    },
+    "auto_place.save_decision": {
+      "tier": 2,
+      "hint": "배치 확정안·사례 코퍼스 DB 저장"
+    },
     "review.select_step": {
       "tier": 0,
       "hint": "체크리스트 항목 이동"
@@ -618,6 +634,12 @@
     },
     "query.placement_brief": {
       "hint": "배치 브리프·핀/QoR 분석"
+    },
+    "query.auto_place_status": {
+      "hint": "자동 배치 작업·후보안 상태 조회"
+    },
+    "query.mini_drc_report": {
+      "hint": "브라우저 간이 DRC·4대 품질 지표 조회"
     }
   },
   "topActions": {
@@ -729,6 +751,14 @@
       "tier": 1,
       "hint": "블록 배치"
     },
+    "top.auto_partition": {
+      "tier": 1,
+      "hint": "TOP 자동 파티셔닝 · L자 Shaping"
+    },
+    "top.select_partition_candidate": {
+      "tier": 1,
+      "hint": "TOP 파티셔닝 후보안 전환"
+    },
     "top.save_plan": {
       "tier": 2,
       "hint": "계획 저장"
@@ -750,6 +780,9 @@
     },
     "query.top_catalog": {
       "hint": "TOP 카탈로그 조회"
+    },
+    "query.top_partition_candidates": {
+      "hint": "TOP 자동 파티셔닝 후보안 조회"
     }
   },
   "extraHints": {

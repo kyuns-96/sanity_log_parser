@@ -191,6 +191,11 @@ export interface FloorplanCommandHost {
   boundDrawFfOnly?: boolean
   boundPreferredTool?: BoundSourceTool
   onlyChangedTcl?: boolean
+  cleanSlateTcl?: boolean
+  autoPlacementJob?: import('../autoPlacementApi').AutoPlacementJobRecord | null
+  selectedAutoPlacementCandidateId?: string | null
+  miniDrcReport?: import('../drc/miniDrcEngine').MiniDrcReport | null
+  showMiniDrcOverlay?: boolean
   showStepProgression?: boolean
   inspectorWidthOverride?: 'auto' | 'narrow' | 'wide'
   topReviewMode?: 'planner' | 'viewer'
@@ -253,6 +258,25 @@ export interface FloorplanCommandHost {
   setBoundDrawFfOnly?: (on: boolean) => void
   setBoundPreferredTool?: (tool: BoundSourceTool) => void
   setOnlyChangedTcl?: (on: boolean) => void
+  setCleanSlateTcl?: (on: boolean) => void
+  runAutoPlacement?: (opts: {
+    mode?: 'top_partition' | 'macro_place' | 'clean_slate_re_floorplan'
+    ignoreExistingCells?: boolean
+    targetUtil?: number
+    haloUm?: number
+    channelUm?: number
+    pdnSnap?: boolean
+    enableGwtw?: boolean
+    applyBest?: boolean
+  }) => Promise<{ ok: boolean; detail: string }>
+  selectAutoPlacementCandidate?: (opts: { candidateId?: string; index?: number; apply?: boolean }) => { ok: boolean; detail: string }
+  setShowMiniDrcOverlay?: (on: boolean, openDock?: boolean) => void
+  saveAutoPlacementDecision?: (opts: {
+    title: string
+    approvalReason?: string
+    applicabilityConditions?: string
+    isCorpusEnabled?: boolean
+  }) => Promise<{ ok: boolean; detail: string }>
   setShowStepProgression?: (on: boolean) => void
   setInspectorWidthOverride?: (mode: 'auto' | 'narrow' | 'wide') => void
   setTopReviewMode?: (mode: 'planner' | 'viewer') => void

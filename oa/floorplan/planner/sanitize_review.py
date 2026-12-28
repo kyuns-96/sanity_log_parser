@@ -1535,6 +1535,65 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
         oc = _coerce_bool(raw.get("onlyChanged"))
         if oc is not None:
             out["onlyChanged"] = oc
+        cs = _coerce_bool(raw.get("cleanSlate"))
+        if cs is not None:
+            out["cleanSlate"] = cs
+        return out
+
+    if action_type == "auto_place.run":
+        mode_raw = str(raw.get("mode") or "").strip().lower()
+        if mode_raw in ("top_partition", "macro_place", "clean_slate_re_floorplan"):
+            out["mode"] = mode_raw
+        for bk in ("ignoreExistingCells", "pdnSnap", "enableGwtw", "applyBest"):
+            bv = _coerce_bool(raw.get(bk))
+            if bv is not None:
+                out[bk] = bv
+        tu = _coerce_num(raw.get("targetUtil"))
+        if tu is not None:
+            out["targetUtil"] = max(0.2, min(0.95, tu))
+        hu = _coerce_num(raw.get("haloUm"))
+        if hu is not None:
+            out["haloUm"] = max(0.0, min(30.0, hu))
+        cu = _coerce_num(raw.get("channelUm"))
+        if cu is not None:
+            out["channelUm"] = max(2.0, min(200.0, cu))
+        return out
+
+    if action_type == "auto_place.select_candidate":
+        cid = _clean_str(raw.get("candidateId"), 120)
+        idx = _coerce_num(raw.get("index"))
+        ap = _coerce_bool(raw.get("apply"))
+        if not cid and idx is None:
+            return None
+        if cid:
+            out["candidateId"] = cid
+        if idx is not None:
+            out["index"] = max(1, int(idx))
+        if ap is not None:
+            out["apply"] = ap
+        return out
+
+    if action_type == "auto_place.toggle_drc_overlay":
+        en = _coerce_bool(raw.get("enabled"))
+        od = _coerce_bool(raw.get("openDock"))
+        if en is not None:
+            out["enabled"] = en
+        if od is not None:
+            out["openDock"] = od
+        return out
+
+    if action_type == "auto_place.save_decision":
+        title = _clean_str(raw.get("title"), 200)
+        if not title:
+            return None
+        out["title"] = title
+        if isinstance(raw.get("approvalReason"), str):
+            out["approvalReason"] = raw["approvalReason"][:4000]
+        if isinstance(raw.get("applicabilityConditions"), str):
+            out["applicabilityConditions"] = raw["applicabilityConditions"][:2000]
+        ce = _coerce_bool(raw.get("isCorpusEnabled"))
+        if ce is not None:
+            out["isCorpusEnabled"] = ce
         return out
 
     if action_type == "review.select_step":

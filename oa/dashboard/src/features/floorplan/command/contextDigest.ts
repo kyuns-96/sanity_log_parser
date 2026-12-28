@@ -411,6 +411,23 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       blockage_count: resolveEffectiveBlockages(primaryPane?.scene?.regions, host.userBlockages).active.length,
       ahb_sram_count: host.ahbSramList?.length || 0,
       datapath_count: host.datapaths?.length || 0,
+      auto_placement: {
+        job_id: host.autoPlacementJob?.job_id || null,
+        status: host.autoPlacementJob?.status || null,
+        mode: host.autoPlacementJob?.mode || null,
+        candidate_count: host.autoPlacementJob?.result?.candidates?.length || 0,
+        selected_candidate_id: host.selectedAutoPlacementCandidateId || null,
+        clean_slate_tcl: Boolean(host.cleanSlateTcl),
+      },
+      mini_drc: host.miniDrcReport
+        ? {
+            legality_pass: host.miniDrcReport.legalityPass,
+            errors: host.miniDrcReport.errorCount,
+            warnings: host.miniDrcReport.warningCount,
+            composite_score: host.miniDrcReport.scores.compositeScore,
+            overlay_on: Boolean(host.showMiniDrcOverlay),
+          }
+        : null,
       ppa: {
         has_power: Boolean(primaryPane?.metrics?.has_power || primaryPane?.metrics?.root?.power?.total_mw != null),
         stage_mismatch: Boolean(primaryPane?.metrics?.stage_mismatch),

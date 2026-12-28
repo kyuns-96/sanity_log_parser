@@ -101,6 +101,15 @@ export interface TopCommandHost {
   resetFromBaseDef: () => void
   exportVisio?: (opts?: Partial<TopVisioExportOptions> & { openDialog?: boolean }) => Promise<void> | void
   openVisioImport?: (mode?: TopVisioApplyMode) => void
+  runAutoPartition?: (opts?: {
+    targetSubblockCount?: number
+    targetUtil?: number
+    channelUm?: number
+    wispBeta?: number
+    applyBest?: boolean
+  }) => Promise<{ ok: boolean; detail: string }>
+  selectPartitionCandidate?: (opts: { candidateId?: string; index?: number; apply?: boolean }) => { ok: boolean; detail: string }
+  getPartitionResult?: () => import('./autoPlacementApi').AutoPlacementJobResult | null
   notify: (msg: string) => void
   error: (msg: string) => void
 }
@@ -491,6 +500,29 @@ export function runTopQuery(host: TopCommandHost, query: TopFloorplanQuery): Top
         },
       }
     }
+
+    case 'query.top_partition_candidates': {
+      const res = host.getPartitionResult?.()
+      const cands = res?.candidates ?? []
+      return {
+        type: query.type,
+        summary: cands.length
+          ? `TOP 자동 파티셔닝 후보 ${cands.length}개 생성됨`
+          : '아직 실행된 TOP 자동 파티셔닝 후보안이 없습니다.',
+        data: {
+          count: cands.length,
+          candidates: cands.map(c => ({
+            candidate_id: c.candidate_id,
+            label: c.label,
+            subblock_count: c.sub_block_polygons.length,
+            l_shape_count: c.sub_block_polygons.filter(s => s.is_rectilinear_l).length,
+            recycled_area_pct: c.proxy_metrics.recycled_area_pct,
+            manhattan_bus_wl_um: c.proxy_metrics.manhattan_bus_wl_um,
+            composite_score: c.human_likeness_scores.composite_score,
+          })),
+        },
+      }
+    }
   }
 }
 
@@ -712,6 +744,49 @@ export async function executeTopActions(
           }
           host.openVisioImport(action.applyMode)
           applied.push({ type: action.type, label })
+          break
+        }
+
+        case 'top.auto_partition': {
+          if (!host.runAutoPartition) {
+            skipped.push({ type: action.type, label, detail: 'TOP 자동 파티셔닝 핸들러 미연결' })
+            break
+          }
+          flushWorkingPlan()
+          const r = await host.runAutoPartition({
+            targetSubblockCount: action.targetSubblockCount,
+            targetUtil: action.targetUtil,
+            channelUm: action.channelUm,
+            wispBeta: action.wispBeta,
+            applyBest: action.applyBest,
+          })
+          if (r.ok) {
+            const latest = host.getPlan()
+            if (latest) workingPlan = { ...latest, subblocks: [...latest.subblocks], bus_links: [...latest.bus_links] }
+            applied.push({ type: action.type, label, detail: r.detail })
+          } else {
+            skipped.push({ type: action.type, label, detail: r.detail })
+          }
+          break
+        }
+
+        case 'top.select_partition_candidate': {
+          if (!host.selectPartitionCandidate) {
+            skipped.push({ type: action.type, label, detail: 'TOP 파티셔닝 후보 선택기 미연결' })
+            break
+          }
+          const r = host.selectPartitionCandidate({
+            candidateId: action.candidateId,
+            index: action.index,
+            apply: action.apply,
+          })
+          if (r.ok) {
+            const latest = host.getPlan()
+            if (latest) workingPlan = { ...latest, subblocks: [...latest.subblocks], bus_links: [...latest.bus_links] }
+            applied.push({ type: action.type, label, detail: r.detail })
+          } else {
+            skipped.push({ type: action.type, label, detail: r.detail })
+          }
           break
         }
 

@@ -196,6 +196,12 @@ interface FloorplanCanvasProps {
   canWrite: boolean
   onlyChangedTcl: boolean
   onOnlyChangedTclChange: (val: boolean) => void
+  cleanSlateTcl?: boolean
+  onCleanSlateTclChange?: (val: boolean) => void
+  miniDrcViolations?: readonly import('./drc/miniDrcEngine').MiniDrcViolation[] | null
+  showMiniDrcOverlay?: boolean
+  miniDrcBadge?: { errors: number; warnings: number } | null
+  onOpenAutoPlacementDock?: (tab?: 'candidates' | 'drc' | 'corpus') => void
   onSaveProposal: (title: string, note: string) => Promise<void>
   isFullscreen?: boolean
   onToggleFullscreen?: () => void
@@ -354,6 +360,12 @@ export function FloorplanCanvas({
   canWrite,
   onlyChangedTcl,
   onOnlyChangedTclChange,
+  cleanSlateTcl = false,
+  onCleanSlateTclChange,
+  miniDrcViolations = null,
+  showMiniDrcOverlay = false,
+  miniDrcBadge = null,
+  onOpenAutoPlacementDock,
   onSaveProposal,
   isFullscreen = false,
   onToggleFullscreen,
@@ -2648,7 +2660,7 @@ export function FloorplanCanvas({
     undo: () => void
     redo: () => void
     canWrite: boolean
-    downloadClientExport: (format: 'innovus' | 'icc2' | 'csv', overrideOnlyChanged?: boolean) => void
+    downloadClientExport: (format: 'innovus' | 'icc2' | 'csv', overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) => void
     onSelectCell?: (entry: ResolvedCellNameEntry | null) => void
     onRequestRoutingPack?: () => void
     routingPackSummary?: RoutingPackSummary | null
@@ -4399,11 +4411,12 @@ export function FloorplanCanvas({
     if (v > 0 && !layers.halo) setLayers(prev => ({ ...prev, halo: true }))
   }
 
-  function downloadClientExport(format: 'innovus' | 'icc2' | 'csv', overrideOnlyChanged?: boolean) {
+  function downloadClientExport(format: 'innovus' | 'icc2' | 'csv', overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) {
     const useOnlyChanged = overrideOnlyChanged !== undefined ? overrideOnlyChanged : onlyChangedTcl
-    const content = generateClientTcl(scene, overrides, format, proposalTitle || 'Designer_Draft', useOnlyChanged, userBlockages)
+    const useCleanSlate = overrideCleanSlate !== undefined ? overrideCleanSlate : cleanSlateTcl
+    const content = generateClientTcl(scene, overrides, format, proposalTitle || 'Designer_Draft', useOnlyChanged, userBlockages, useCleanSlate)
     const ext = format === 'csv' ? 'csv' : 'tcl'
-    const suffix = useOnlyChanged ? '_delta' : ''
+    const suffix = useCleanSlate ? '_clean_slate' : useOnlyChanged ? '_delta' : ''
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
     const a = document.createElement('a')
     a.href = URL.createObjectURL(blob)
@@ -4798,6 +4811,8 @@ export function FloorplanCanvas({
           onSelectScanCluster={onSelectScanCluster}
           onSelectScanElement={onSelectScanElement}
           onSelectScanHop={onSelectScanHop}
+          miniDrcViolations={miniDrcViolations}
+          showMiniDrcOverlay={showMiniDrcOverlay}
         />
 
         <FloorplanStageOverlays
@@ -4953,6 +4968,10 @@ export function FloorplanCanvas({
           downloadClientExport={downloadClientExport}
           onlyChangedTcl={onlyChangedTcl}
           onOnlyChangedTclChange={onOnlyChangedTclChange}
+          cleanSlateTcl={cleanSlateTcl}
+          onCleanSlateTclChange={onCleanSlateTclChange}
+          onOpenAutoPlacementDock={onOpenAutoPlacementDock}
+          miniDrcBadge={miniDrcBadge}
           rulerSubMode={rulerSubMode}
           setRulerSubMode={setRulerSubMode}
           setChopBox={setChopBox}

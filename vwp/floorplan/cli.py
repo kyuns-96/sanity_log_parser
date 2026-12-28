@@ -74,6 +74,7 @@ from common.floorplan._rust_accel import get_rust_accel
 from common.floorplan import (
     ARTIFACT_TYPE_INDEX,
     ARTIFACT_TYPE_PART,
+    DEFAULT_INPUT_VIEW_NAME,
     BuiltCellNamePack,
     BuiltCellPack,
     BuiltCtsPack,
@@ -148,6 +149,9 @@ from common.floorplan import (
     parse_def_with_all_packs,
     parse_lef_macros,
     parse_lef_tech_routing_rules,
+    parse_pdn_spec,
+    encode_auto_placement_input_pack,
+    synthesize_input_pack_from_scene,
     reject_raw_def_or_lef,
     render_scene_svg,
     unpack_cas_chunk_batch,
@@ -1356,6 +1360,16 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Optional prior local dry-run netlist_pack directory (repeatable) for offline overlay chaining")
     p.add_argument("--dry-run-netlist-pack", "--dry-run-connectivity-pack", dest="dry_run_netlist_pack", type=Path,
                    help="Write extracted unified DAFPNETL v2 netlist pack index/chunks locally into DIR and exit without HTTP upload")
+    p.add_argument("--pdn-spec", dest="pdn_spec_path", type=Path, default=None,
+                   help="Optional local PDN config (.tcl/.json/DEF SPECIALNETS) parsed statically for power strap pitch/offset (NEVER executed)")
+    p.add_argument("--auto-place-input", dest="auto_place_input", action=argparse.BooleanOptionalAction, default=False,
+                   help="Extract and upload compact DAFPOPT1 summary input pack for Top Partitioning & Clean-Slate Macro Placement")
+    p.add_argument("--ignore-existing-cells", dest="ignore_existing_cells", action=argparse.BooleanOptionalAction, default=True,
+                   help="Clean-Slate mode when building DAFPOPT1 summary pack: discard existing std-cell & free-macro coordinates (default: enabled)")
+    p.add_argument("--dry-run-auto-place-input", dest="dry_run_auto_place_input", type=Path, default=None,
+                   help="Write extracted DAFPOPT1 summary input pack to FILE and exit without HTTP upload")
+    p.add_argument("--upload-auto-place-input", dest="upload_auto_place_input", type=Path, default=None,
+                   help="Upload a pre-built DAFPOPT1 summary input pack FILE via VWP-bridge")
     p.add_argument("--workers", type=int, default=None, help="Parallel worker processes for large uncompressed DEF parsing (default: auto)")
     p.add_argument("--url", default=os.environ.get("AREA_POWER_SERVER_URL"), help="VWP-bridge base URL (or AREA_POWER_SERVER_URL)")
     p.add_argument("--timeout", type=float, default=180.0, help="HTTP timeout seconds")
@@ -1500,6 +1514,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_scan_pack
         or args.dry_run_net_route_pack
         or args.dry_run_netlist_pack
+        or args.dry_run_auto_place_input
     )
 
     if is_upload_mode and (args.def_path or is_dry_run):
@@ -1538,6 +1553,7 @@ def main(argv: list[str] | None = None) -> int:
         or args.dry_run_scan_pack
         or args.dry_run_net_route_pack
         or args.dry_run_netlist_pack
+        or args.dry_run_auto_place_input
     ) and not args.def_path:
         print("--dry-run-svg / --dry-run-*-pack options require --def.", file=sys.stderr)
         return 2
@@ -1556,6 +1572,7 @@ def main(argv: list[str] | None = None) -> int:
     built_scan_pack: BuiltScanPack | None = None
     built_net_route_pack: BuiltNetRoutePack | None = None
     built_netlist_pack: _BuiltUnifiedNetlistPack | None = None
+    built_auto_place_input_bytes: bytes | None = None
     attachments_to_upload: list[tuple[str, str, str, str, bytes]] = []
 
     if is_upload_mode:
@@ -1607,6 +1624,8 @@ def main(argv: list[str] | None = None) -> int:
                 built_net_route_pack = _PACK_IO_BY_KEY["net_route_pack"].load_dir(args.upload_net_route_pack)
             if args.upload_netlist_pack:
                 built_netlist_pack = _PACK_IO_BY_KEY["netlist_pack"].load_dir(args.upload_netlist_pack)
+            if args.upload_auto_place_input:
+                built_auto_place_input_bytes = args.upload_auto_place_input.read_bytes()
             for spec in args.extra_images:
                 attachments_to_upload.append(_parse_extra_image_spec(spec))
         except Exception as exc:
@@ -2421,6 +2440,19 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
 
+        if (args.auto_place_input or args.dry_run_auto_place_input or args.pdn_spec_path) and scene_dict is not None:
+            pdn_dict: dict[str, Any] = {}
+            if args.pdn_spec_path and args.pdn_spec_path.is_file():
+                pdn_text = args.pdn_spec_path.read_text(encoding="utf-8", errors="replace")
+                pdn_dict = parse_pdn_spec(pdn_text)
+            scene_obj = FloorplanScene.model_validate(scene_dict)
+            input_pack_dict = synthesize_input_pack_from_scene(
+                scene_obj,
+                pdn_spec=pdn_dict,
+                ignore_existing_cells=bool(args.ignore_existing_cells),
+            )
+            built_auto_place_input_bytes = encode_auto_placement_input_pack(input_pack_dict)
+
     if is_dry_run:
         dry_summary: dict[str, Any] = {
             "status": "dry_run_ok",
@@ -2583,6 +2615,17 @@ def main(argv: list[str] | None = None) -> int:
                 dry_summary["netlist_pack"] = _netlist_pack_summary(args.dry_run_netlist_pack, built_netlist_pack)
             else:
                 dry_summary["netlist_pack"] = None
+        if args.dry_run_auto_place_input:
+            args.dry_run_auto_place_input.parent.mkdir(parents=True, exist_ok=True)
+            if built_auto_place_input_bytes is not None:
+                args.dry_run_auto_place_input.write_bytes(built_auto_place_input_bytes)
+                dry_summary["auto_place_input"] = {
+                    "path": str(args.dry_run_auto_place_input),
+                    "bytes": len(built_auto_place_input_bytes),
+                    "sha256": sha256(built_auto_place_input_bytes).hexdigest(),
+                }
+            else:
+                dry_summary["auto_place_input"] = None
         print(dumps(dry_summary))
         return 0
 
@@ -2827,6 +2870,23 @@ def main(argv: list[str] | None = None) -> int:
                     print(cresp.text)
             except Exception:
                 print(cresp.text)
+
+        if built_auto_place_input_bytes is not None:
+            ap_meta = {
+                **common_identity,
+                "view_name": DEFAULT_INPUT_VIEW_NAME,
+                "sha256": sha256(built_auto_place_input_bytes).hexdigest(),
+                "title": f"{title_s or safe_file_stem} — Auto-Placement Input Pack",
+            }
+            ap_resp = client.post(
+                f"{base}/api/area-power/floorplans/auto-place-input",
+                data={"metadata": dumps(ap_meta)},
+                files={"file": (f"{safe_file_stem}_auto_place.fpopt", built_auto_place_input_bytes, "application/octet-stream")},
+            )
+            if ap_resp.status_code not in (200, 201):
+                print(ap_resp.text, file=sys.stderr)
+                return 1
+            print(ap_resp.text)
 
         for kind, view_name, mime, orig_name, img_bytes in attachments_to_upload:
             att_meta = {

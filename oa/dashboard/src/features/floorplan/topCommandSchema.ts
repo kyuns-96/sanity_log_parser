@@ -122,6 +122,15 @@ export type TopFloorplanAction =
     }
   | { type: 'top.align_blocks'; targets: string[]; edge: TopAlignEdge }
   | { type: 'top.stack_blocks'; targets: string[]; axis: 'x' | 'y'; gapUm?: number }
+  | {
+      type: 'top.auto_partition'
+      targetSubblockCount?: number
+      targetUtil?: number
+      channelUm?: number
+      wispBeta?: number
+      applyBest?: boolean
+    }
+  | { type: 'top.select_partition_candidate'; candidateId?: string; index?: number; apply?: boolean }
   // Tier 2: Confirmation-Gated DB Persistence
   | { type: 'top.save_plan'; title?: string; note?: string }
   | { type: 'top.delete_plan'; planId?: string; planTitle?: string }
@@ -131,6 +140,7 @@ export type TopFloorplanQuery =
   | { type: 'query.top_blocks'; pattern?: string; onlyIssues?: boolean }
   | { type: 'query.top_buses'; protocol?: TopBusProtocol | 'ALL'; inst?: string; onlyDetour?: boolean }
   | { type: 'query.top_catalog'; pattern?: string }
+  | { type: 'query.top_partition_candidates' }
 
 export interface TopClarificationOption {
   label: string
@@ -243,6 +253,8 @@ export function describeTopActionShort(action: TopFloorplanAction): string {
     case 'top.add_bus_link': return `버스 추가 (${action.srcInst}→${action.dstInst} ${action.busName})`
     case 'top.align_blocks': return `블록 정렬 (${action.edge})`
     case 'top.stack_blocks': return `블록 쌓기 (${action.axis.toUpperCase()}축 ${action.gapUm ?? 20}µm)`
+    case 'top.auto_partition': return `TOP 자동 파티셔닝 · L자 Shaping${action.targetSubblockCount ? ` (${action.targetSubblockCount}블록)` : ''}`
+    case 'top.select_partition_candidate': return `TOP 파티셔닝 후보 전환 (${action.candidateId || `#${action.index}`})`
     case 'top.save_plan': return `TOP 계획 DB 저장${action.title ? ` ("${action.title}")` : ''}`
     case 'top.delete_plan': return `저장된 TOP 계획 삭제${action.planTitle ? ` ("${action.planTitle}")` : ''}`
   }
@@ -517,6 +529,26 @@ export function validateTopAction(raw: unknown): TopFloorplanAction | null {
         planId: cleanStr(r.planId, 120),
         planTitle: cleanStr(r.planTitle, 160),
       }
+    case 'top.auto_partition':
+      return {
+        type,
+        ...(isFiniteNum(r.targetSubblockCount) ? { targetSubblockCount: Math.max(2, Math.min(16, Math.trunc(r.targetSubblockCount))) } : {}),
+        ...(isFiniteNum(r.targetUtil) ? { targetUtil: Math.max(0.2, Math.min(0.95, r.targetUtil)) } : {}),
+        ...(isFiniteNum(r.channelUm) ? { channelUm: Math.max(2, Math.min(200, r.channelUm)) } : {}),
+        ...(isFiniteNum(r.wispBeta) ? { wispBeta: Math.max(0, Math.min(1, r.wispBeta)) } : {}),
+        ...(typeof r.applyBest === 'boolean' ? { applyBest: r.applyBest } : {}),
+      }
+    case 'top.select_partition_candidate': {
+      const candidateId = cleanStr(r.candidateId, 120)
+      const index = isFiniteNum(r.index) ? Math.max(1, Math.trunc(r.index)) : undefined
+      if (!candidateId && index === undefined) return null
+      return {
+        type,
+        ...(candidateId ? { candidateId } : {}),
+        ...(index !== undefined ? { index } : {}),
+        ...(typeof r.apply === 'boolean' ? { apply: r.apply } : {}),
+      }
+    }
     default:
       return null
   }
@@ -547,6 +579,8 @@ export function validateTopQuery(raw: unknown): TopFloorplanQuery | null {
     }
     case 'query.top_catalog':
       return { type, pattern: cleanStr(r.pattern, 160) }
+    case 'query.top_partition_candidates':
+      return { type }
     default:
       return null
   }

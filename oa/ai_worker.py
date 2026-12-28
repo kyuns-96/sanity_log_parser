@@ -72,6 +72,22 @@ def main(argv=None):
                     except Exception as exc:
                         code = exc.code if isinstance(exc, ReviewError) else type(exc).__name__
                         print("code=VWP_CATALOG_" + code, file=sys.stderr, flush=True)
+                try:
+                    from common.area_power.config import Settings as AreaSettings
+                    from common.area_power.db import Database as AreaDatabase
+                    from oa.floorplan.auto_placement_worker import process_one_queued_placement_job
+                    ap_settings = AreaSettings.from_env()
+                    ap_db = AreaDatabase(ap_settings)
+                    fp_res = process_one_queued_placement_job(
+                        ap_db,
+                        ap_settings.db_schema,
+                        scheduler.owner,
+                        advisor=advisor,
+                    )
+                    if fp_res:
+                        print("status=" + fp_res["status"] + (" code=" + fp_res["error"] if fp_res.get("error") else ""), flush=True)
+                except Exception:
+                    pass
             def process(identity):
                 with executing_on(args.site),executing_job(identity,scheduler.owner):
                     return run_once(factory,workspace,advisor,job_id=identity)

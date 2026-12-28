@@ -210,6 +210,38 @@ def _sanitize_top_action(raw: Any) -> dict[str, Any] | None:
             out["applyMode"] = am
         return out
 
+    if action_type == "top.auto_partition":
+        tsc = _coerce_num(raw.get("targetSubblockCount"))
+        if tsc is not None:
+            out["targetSubblockCount"] = max(2, min(16, int(tsc)))
+        tu = _coerce_num(raw.get("targetUtil"))
+        if tu is not None:
+            out["targetUtil"] = max(0.2, min(0.95, tu))
+        cu = _coerce_num(raw.get("channelUm"))
+        if cu is not None:
+            out["channelUm"] = max(2.0, min(200.0, cu))
+        wb = _coerce_num(raw.get("wispBeta"))
+        if wb is not None:
+            out["wispBeta"] = max(0.0, min(1.0, wb))
+        ab = _coerce_bool(raw.get("applyBest"))
+        if ab is not None:
+            out["applyBest"] = ab
+        return out
+
+    if action_type == "top.select_partition_candidate":
+        cid = _clean_str(raw.get("candidateId"), 120)
+        idx = _coerce_num(raw.get("index"))
+        ap = _coerce_bool(raw.get("apply"))
+        if not cid and idx is None:
+            return None
+        if cid:
+            out["candidateId"] = cid
+        if idx is not None:
+            out["index"] = max(1, int(idx))
+        if ap is not None:
+            out["apply"] = ap
+        return out
+
     if action_type == "top.set_die":
         w = _coerce_num(raw.get("widthUm"))
         h = _coerce_num(raw.get("heightUm"))
@@ -459,6 +491,8 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         elif qtype == "query.top_catalog":
             if _clean_str(raw.get("pattern"), 160):
                 out["pattern"] = _clean_str(raw.get("pattern"), 160)
+        elif qtype == "query.top_partition_candidates":
+            pass
         return out
 
     if not qtype or qtype not in ALLOWED_QUERY_TYPES:
@@ -1046,7 +1080,7 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
                     ],
                 },
             }
-        if can_write is False and atype in {"review.save", "proposal.save", "heatmap.save_target_lvt", "checklist.save_template", "scope.set_top_block"}:
+        if can_write is False and atype in {"review.save", "proposal.save", "auto_place.run", "auto_place.save_decision", "heatmap.save_target_lvt", "checklist.save_template", "scope.set_top_block"}:
             return {
                 "mode": "unsupported",
                 "reply": "현재 계정은 읽기 전용 권한이므로 리뷰·제안·Target LVT·체크리스트 템플릿·TOP 블록 지정을 DB에 저장할 수 없습니다.",

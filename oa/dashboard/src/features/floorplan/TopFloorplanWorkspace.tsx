@@ -7,6 +7,12 @@ import { TopFloorplanInspector, type TopInspectorTab } from './TopFloorplanInspe
 import { TopAiCommandBar } from './TopAiCommandBar'
 import { TopVisioExportDialog } from './TopVisioExportDialog'
 import { TopVisioImportDialog } from './TopVisioImportDialog'
+import { TopAutoPartitionDialog } from './TopAutoPartitionDialog'
+import {
+  runTopAutoPartition,
+  type AutoPlacementCandidate,
+  type AutoPlacementJobResult,
+} from './autoPlacementApi'
 import {
   DEFAULT_TOP_VISIO_EXPORT_OPTIONS,
   exportTopPlanToVisio,
@@ -23,11 +29,14 @@ import {
 import { useInspectorResize } from './page/useInspectorResize'
 import { INSPECTOR_MIN_WIDTH } from './page/pageHelpers'
 import {
+  TOP_SUBBLOCK_PALETTE,
   buildBlankTopPlan,
   buildTopPlanFromScene,
+  type TopBusLink,
   type TopBusProtocol,
   type TopCatalogData,
   type TopFloorplanPlan,
+  type TopSubblockEntry,
 } from './topFloorplan'
 import { useTopSelectionSet, useTopSubblockBundles } from './useTopSubblockBundles'
 
@@ -73,6 +82,10 @@ export function TopFloorplanWorkspace({
   const [visioExporting, setVisioExporting] = useState(false)
   const [visioImportOpen, setVisioImportOpen] = useState(false)
   const [visioImportInitialMode, setVisioImportInitialMode] = useState<TopVisioApplyMode>('replace')
+  const [autoPartOpen, setAutoPartOpen] = useState(false)
+  const [autoPartResult, setAutoPartResult] = useState<AutoPlacementJobResult | null>(null)
+  const autoPartResultRef = useRef<AutoPlacementJobResult | null>(null)
+  autoPartResultRef.current = autoPartResult
 
   const [loadingBundleFpId, setLoadingBundleFpId] = useState('')
   const {
@@ -554,6 +567,120 @@ export function TopFloorplanWorkspace({
     onNotify?.(summary)
   }, [commitPlanChange, pendingAutoHydrateRef, setSelectedInst, triggerFit, onNotify])
 
+  const handleApplyTopPartitionCandidate = useCallback((cand: AutoPlacementCandidate) => {
+    const cur = planRef.current
+    if (!cur || !cand.sub_block_polygons?.length) return
+    const nextSubblocks: TopSubblockEntry[] = cand.sub_block_polygons.map((sb, idx) => {
+      const [bx0, by0, bx1, by1] = sb.bbox
+      const w = Math.max(10, Math.round((bx1 - bx0) * 100) / 100)
+      const h = Math.max(10, Math.round((by1 - by0) * 100) / 100)
+      const localPoly: [number, number][] | null = sb.polygon && sb.polygon.length > 4
+        ? sb.polygon.map(([px, py]) => [Math.round((px - bx0) * 100) / 100, Math.round((py - by0) * 100) / 100])
+        : null
+      const customPins = (sb.boundary_pins || []).map(bp => ({
+        name: bp.bus_name,
+        direction: 'INOUT' as const,
+        x: Math.round((bp.x_um - bx0) * 100) / 100,
+        y: Math.round((bp.y_um - by0) * 100) / 100,
+        side: (bp.edge === 'left' ? 'L' : bp.edge === 'right' ? 'R' : bp.edge === 'top' ? 'T' : 'B') as 'L' | 'R' | 'B' | 'T',
+      }))
+      return {
+        id: `auto_${sb.block_id}_${idx}`,
+        inst_name: sb.name,
+        master: sb.name,
+        kind: 'subblock',
+        mode: 'blackbox',
+        llx: Math.round(bx0 * 100) / 100,
+        lly: Math.round(by0 * 100) / 100,
+        width: w,
+        height: h,
+        orient: 'N',
+        halo_um: [2, 2, 2, 2],
+        core_margin_um: 5,
+        polygon: localPoly,
+        color: TOP_SUBBLOCK_PALETTE[idx % TOP_SUBBLOCK_PALETTE.length],
+        locked: false,
+        est_std_area_um2: sb.std_area_um2,
+        est_macro_area_um2: sb.macro_area_um2,
+        area_source: 'manual',
+        target_util_pct: Math.round(sb.utilization_pct),
+        custom_pins: customPins,
+        note: `Auto-partition (${cand.label}): ${sb.is_rectilinear_l ? 'L-shape' : 'Rect'}, recycled ${sb.recycled_area_um2.toFixed(0)}um²`,
+      }
+    })
+    const sbNameById = new Map(cand.sub_block_polygons.map(s => [s.block_id, s.name]))
+    const seenPairs = new Set<string>()
+    const nextBuses: TopBusLink[] = []
+    for (const sb of cand.sub_block_polygons) {
+      for (const bp of sb.boundary_pins || []) {
+        const peerName = sbNameById.get(bp.peer_block)
+        if (!peerName || peerName === sb.name) continue
+        const pairKey = [sb.name, peerName].sort().join('::') + `::${bp.bus_name}`
+        if (seenPairs.has(pairKey)) continue
+        seenPairs.add(pairKey)
+        nextBuses.push({
+          id: `auto_bus_${nextBuses.length + 1}`,
+          bus_name: bp.bus_name,
+          protocol: 'DATA',
+          src_inst: sb.name,
+          dst_inst: peerName,
+          bit_width: bp.bit_width || 32,
+          source: 'manual',
+          note: `Auto-aligned facing edge (${bp.edge})`,
+        })
+      }
+    }
+    const nextPlan: TopFloorplanPlan = {
+      ...cur,
+      subblocks: nextSubblocks,
+      bus_links: nextBuses.length > 0 ? nextBuses : cur.bus_links,
+    }
+    commitPlanChange(nextPlan)
+    setSelectedInst(nextSubblocks[0]?.inst_name || '')
+    triggerFit()
+    onNotify?.(`TOP 자동 파티셔닝 '${cand.label}' 적용 (${nextSubblocks.length}개 Sub-block, 여백 재활용 ${cand.proxy_metrics.recycled_area_pct.toFixed(1)}%)`)
+  }, [commitPlanChange, triggerFit, onNotify])
+
+  const handleRunTopAutoPartitionCmd = useCallback(async (opts?: {
+    targetSubblockCount?: number
+    targetUtil?: number
+    channelUm?: number
+    wispBeta?: number
+    applyBest?: boolean
+  }) => {
+    const cur = planRef.current
+    if (!cur) return { ok: false, detail: '활성 TOP 계획이 없습니다.' }
+    const res = await runTopAutoPartition(authRequest, areaProjectId, {
+      base_fp_version_id: cur.base_fp_version_id || baseFpVersionId || null,
+      die_width_um: cur.die_width_um,
+      die_height_um: cur.die_height_um,
+      subblocks: cur.subblocks.map(sb => ({
+        name: sb.inst_name || sb.bound_block_name || sb.master,
+        width_um: sb.width,
+        height_um: sb.height,
+        area_um2: sb.width * sb.height,
+      })),
+      bus_links: cur.bus_links.map(bl => ({
+        src_block: bl.src_inst,
+        dst_block: bl.dst_inst,
+        bit_width: bl.bit_width || 32,
+      })),
+      target_subblock_count: opts?.targetSubblockCount || Math.max(2, Math.min(8, cur.subblocks.length || 4)),
+      target_util: opts?.targetUtil ?? 0.68,
+      channel_um: opts?.channelUm ?? 20,
+      wisp_alpha: Math.max(0, 1 - (opts?.wispBeta ?? 0.95)),
+      wisp_beta: opts?.wispBeta ?? 0.95,
+      candidate_count: 3,
+    })
+    setAutoPartResult(res)
+    if (opts?.applyBest !== false && res.candidates?.[0]) {
+      handleApplyTopPartitionCandidate(res.candidates[0])
+    } else {
+      setAutoPartOpen(true)
+    }
+    return { ok: true, detail: `TOP 자동 파티셔닝 완료 (${res.candidates.length}개 후보안 생성)`, result: res }
+  }, [areaProjectId, authRequest, baseFpVersionId, handleApplyTopPartitionCandidate])
+
   topCommandHostRef.current = {
     getPlan: () => planRef.current,
     getCatalog: () => topCatalog,
@@ -622,6 +749,20 @@ export function TopFloorplanWorkspace({
     selectSavedPlan: handleSelectSavedPlan,
     createBlankPlan: handleCreateBlankPlan,
     resetFromBaseDef: handleResetFromBaseDef,
+    runAutoPartition: handleRunTopAutoPartitionCmd,
+    selectPartitionCandidate: opts => {
+      const cands = autoPartResultRef.current?.candidates ?? []
+      if (!cands.length) return { ok: false, detail: '선택할 TOP 파티셔닝 후보안이 없습니다.' }
+      const target = opts.candidateId
+        ? cands.find(c => c.candidate_id === opts.candidateId)
+        : opts.index !== undefined
+          ? cands[Math.max(0, Math.min(cands.length - 1, opts.index - 1))]
+          : cands[0]
+      if (!target) return { ok: false, detail: `후보안 '${opts.candidateId || opts.index}'을 찾지 못했습니다.` }
+      if (opts.apply !== false) handleApplyTopPartitionCandidate(target)
+      return { ok: true, detail: `TOP 후보안 '${target.label}' 적용` }
+    },
+    getPartitionResult: () => autoPartResultRef.current,
     exportVisio: async opts => {
       if (opts?.openDialog) {
         handleOpenVisioExport(opts)
@@ -756,11 +897,26 @@ export function TopFloorplanWorkspace({
           isDirty={isDirty}
           canWrite={canWrite}
           onFocusPoint={triggerFocusPoint}
+          onOpenAutoPartition={() => setAutoPartOpen(true)}
           onOpenVisioExport={() => handleOpenVisioExport({ leafNamesOnly: topLayers.leafNames })}
           onOpenVisioImport={() => handleOpenVisioImport(plan.subblocks.length > 0 ? 'merge' : 'replace')}
           onNotify={onNotify}
         />
       )}
+      <TopAutoPartitionDialog
+        open={autoPartOpen}
+        onClose={() => setAutoPartOpen(false)}
+        projectId={areaProjectId}
+        dieWidthUm={plan.die_width_um}
+        dieHeightUm={plan.die_height_um}
+        subblocks={plan.subblocks}
+        busLinks={plan.bus_links}
+        baseFpVersionId={plan.base_fp_version_id || baseFpVersionId}
+        authRequest={authRequest}
+        lastResult={autoPartResult}
+        onResultChange={setAutoPartResult}
+        onApplyCandidate={handleApplyTopPartitionCandidate}
+      />
       <TopVisioExportDialog
         open={visioExportOpen}
         onOpenChange={setVisioExportOpen}

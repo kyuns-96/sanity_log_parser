@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, AlertCircle, ArrowDownToLine, Camera, ClipboardCheck, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
+import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, AlertCircle, ArrowDownToLine, Camera, ClipboardCheck, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, Sparkles, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type FlylineDirection, type FlylineMode, type FlylineQueryResponse, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
 import { type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
@@ -221,9 +221,13 @@ export interface FloorplanStageOverlaysProps {
   savingProp: boolean
   setSavingProp: import("react").Dispatch<import("react").SetStateAction<boolean>>
   onSaveProposal: (title: string, note: string) => Promise<void>
-  downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean) => void
+  downloadClientExport: (format: "innovus" | "icc2" | "csv", overrideOnlyChanged?: boolean, overrideCleanSlate?: boolean) => void
   onlyChangedTcl: boolean
   onOnlyChangedTclChange: (val: boolean) => void
+  cleanSlateTcl?: boolean
+  onCleanSlateTclChange?: (val: boolean) => void
+  onOpenAutoPlacementDock?: (tab?: 'candidates' | 'drc' | 'corpus') => void
+  miniDrcBadge?: { errors: number; warnings: number } | null
   rulerSubMode: "measure" | "chop"
   setRulerSubMode: import("react").Dispatch<import("react").SetStateAction<"measure" | "chop">>
   setChopBox: import("react").Dispatch<import("react").SetStateAction<{ x1: number; y1: number; x2: number; y2: number; } | null>>
@@ -603,6 +607,10 @@ export function FloorplanStageOverlays({
   downloadClientExport,
   onlyChangedTcl,
   onOnlyChangedTclChange,
+  cleanSlateTcl = false,
+  onCleanSlateTclChange,
+  onOpenAutoPlacementDock,
+  miniDrcBadge = null,
   rulerSubMode,
   setRulerSubMode,
   setChopBox,
@@ -1302,6 +1310,27 @@ export function FloorplanStageOverlays({
                     <input type="checkbox" checked={onlyChangedTcl} onChange={e => onOnlyChangedTclChange(e.target.checked)} />
                     <span>변경분만</span>
                   </label>
+                  {onCleanSlateTclChange && (
+                    <label className="fp-check" title="기존 표준 셀 배치를 해제(unplace)하고 place_design부터 재시작하는 Clean-Slate Tcl 시퀀스 포함">
+                      <input type="checkbox" checked={cleanSlateTcl} onChange={e => onCleanSlateTclChange(e.target.checked)} />
+                      <span>Clean-Slate</span>
+                    </label>
+                  )}
+                  {onOpenAutoPlacementDock && (
+                    <>
+                      <i className="fp-divider" aria-hidden="true" />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        title="다중 후보안 자동 배치 · 브라우저 간이 DRC · 확정 코퍼스 패널 열기"
+                        onClick={() => onOpenAutoPlacementDock('candidates')}
+                      >
+                        <Sparkles size={13} />
+                        자동 배치 · DRC
+                        {miniDrcBadge ? ` (${miniDrcBadge.errors}/${miniDrcBadge.warnings})` : ''}
+                      </Button>
+                    </>
+                  )}
                 </div>
               </div>
             )}

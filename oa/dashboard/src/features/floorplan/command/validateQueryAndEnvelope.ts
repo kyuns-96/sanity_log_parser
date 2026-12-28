@@ -657,6 +657,8 @@ export function validateQuery(raw: unknown): ValidationOutcome<FloorplanQuery> {
     }
 
     case 'query.ppa_tracking':
+    case 'query.auto_place_status':
+    case 'query.mini_drc_report':
       return { ok: true, value: { type }, errors: [] }
 
     default:
@@ -1009,8 +1011,12 @@ export function describeActionShort(action: FloorplanAction): string {
     case 'sandbox.set_halo': return action.reset ? '매크로 Halo 원복' : '매크로 Halo 설정'
     case 'sandbox.set_snap': return 'Sandbox 스냅/그리드 설정'
     case 'sandbox.history': return action.direction === 'undo' ? 'Sandbox 실행 취소' : 'Sandbox 다시 실행'
-    case 'sandbox.export_tcl': return `배치 ${action.format.toUpperCase()} 내보내기`
+    case 'sandbox.export_tcl': return `배치 ${action.format.toUpperCase()}${action.cleanSlate ? ' (Clean-Slate)' : ''} 내보내기`
     case 'sandbox.reset': return 'Sandbox 배치 초기화'
+    case 'auto_place.run': return `자동 배치 실행 (${action.mode || 'clean_slate_re_floorplan'}${action.enableGwtw ? ' · GWTW' : ''})`
+    case 'auto_place.select_candidate': return `자동 배치 후보안 전환 (${action.candidateId || `#${action.index}`})`
+    case 'auto_place.toggle_drc_overlay': return action.enabled === false ? '브라우저 간이 DRC 오버레이 숨김' : '브라우저 간이 DRC 오버레이 표시'
+    case 'auto_place.save_decision': return `배치 확정 '${action.title}' 저장 (확인 필요)`
     case 'review.select_step': return action.summary ? '체크리스트 요약' : `체크리스트 이동`
     case 'checklist.open_view': return `체크리스트 뷰 열기`
     case 'checklist.add_view': return `체크리스트 뷰 추가${action.caption ? ` '${action.caption}'` : ''}`

@@ -16,6 +16,11 @@ export const DEF_TO_ICC2: Record<Orient, string> = {
   N: 'R0', S: 'R180', FN: 'MY', FS: 'MX', W: 'R90', E: 'R270', FW: 'MX90', FE: 'MY90',
 }
 
+export const OPENROAD_TO_DEF: Record<string, Orient> = {
+  R0: 'N', R180: 'S', MY: 'FN', MX: 'FS', R90: 'W', R270: 'E', MX90: 'FW', MY90: 'FE',
+  N: 'N', S: 'S', FN: 'FN', FS: 'FS', W: 'W', E: 'E', FW: 'FW', FE: 'FE',
+}
+
 export const BIST_PALETTE = [
   '#2563eb', '#dc2626', '#16a34a', '#d97706', '#9333ea',
   '#0891b2', '#db2777', '#4f46e5', '#65a30d', '#ea580c',

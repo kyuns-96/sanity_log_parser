@@ -487,6 +487,7 @@ export function generateClientTcl(
   title: string,
   onlyChanged = false,
   userBlockages?: readonly EditableBlockage[],
+  cleanSlate = false,
 ): string {
   const { outOfBounds, overlapping, unplaced } = evaluateSandboxState(scene, overrideMap)
   if (format === 'csv') {
@@ -502,16 +503,50 @@ export function generateClientTcl(
     }
     return rows.join('\n')
   }
+  const modeLabel = cleanSlate
+    ? 'CLEAN_SLATE_RE_FLOORPLAN'
+    : onlyChanged
+      ? 'MODIFIED_ONLY'
+      : 'ALL_HARD_MACROS'
   const lines = [
-    `# Design Atlas — ${format === 'innovus' ? 'Cadence Innovus' : 'Synopsys ICC2 / FC'} Hard Macro Placement Script (SRAM / IP / Macro / Sub-block)`,
-    `# Design: ${scene.design_name} | FP_VER: ${scene.fp_ver} | Proposal: ${title} | Mode: ${onlyChanged ? 'MODIFIED_ONLY' : 'ALL_HARD_MACROS'}`,
+    `# Design Atlas — ${format === 'innovus' ? 'Cadence Innovus' : 'Synopsys ICC2 / FC'} Hard Macro Placement Script${cleanSlate ? ' [CLEAN-SLATE]' : ''} (SRAM / IP / Macro / Sub-block)`,
+    `# Design: ${scene.design_name} | FP_VER: ${scene.fp_ver} | Proposal: ${title} | Mode: ${modeLabel}`,
     `# Out-of-bounds: ${outOfBounds.size} | Overlaps: ${overlapping.size} | Unplaced: ${unplaced.size}`,
     '',
   ]
+  if (cleanSlate && format === 'innovus') {
+    lines.push(
+      '# --- Phase 1: Clean-Slate Reset (unplace existing std cells & clear stale routes/CTS) ---',
+      'puts "[DesignAtlas] Clean-Slate mode: unplacing non-fixed standard cells before macro re-placement"',
+      'deleteTrialRoute',
+      'catch { deleteRouteBlk -all }',
+      'dbForEachCellInst [dbgTopCell] _da_inst {',
+      '  if {[dbIsInstStdCell $_da_inst] && [dbInstPStatus $_da_inst] ne "fixed"} {',
+      '    dbSet $_da_inst.pStatus unplaced',
+      '  }',
+      '}',
+      'unset -nocomplain _da_inst',
+      '',
+      '# --- Phase 2: Apply Hard Macro Coordinates, 8-Way Orientations, Halos & Blockages ---',
+    )
+  } else if (cleanSlate && format === 'icc2') {
+    lines.push(
+      '# --- Phase 1: Clean-Slate Reset (unplace non-fixed std cells & invalidate old routes/CTS) ---',
+      'puts "[DesignAtlas] Clean-Slate mode: unplacing non-fixed standard cells before macro re-placement"',
+      'set _da_std_cells [get_cells -quiet -hierarchical -filter "is_hard_macro==false && physical_status!=fixed && physical_status!=locked"]',
+      'if {[sizeof_collection $_da_std_cells] > 0} {',
+      '  set_attribute $_da_std_cells physical_status unplaced',
+      '}',
+      'unset -nocomplain _da_std_cells',
+      'catch { remove_routes -global_route -detail_route }',
+      '',
+      '# --- Phase 2: Apply Hard Macro Coordinates, 8-Way Orientations, Keepout Margins & Blockages ---',
+    )
+  }
   for (const m of scene.macros) {
     const ov = overrideMap.get(m.inst_name)
     const ch = isMacroModified(m, ov)
-    if (onlyChanged && !ch) continue
+    if (onlyChanged && !cleanSlate && !ch) continue
     if (ov?.unplaced) {
       lines.push(`# [UNPLACED] ${m.inst_name} (staged outside die; skipped from placement)`)
       continue
@@ -544,7 +579,23 @@ export function generateClientTcl(
   }
   if (format === 'icc2') lines.push('unset -nocomplain _da_cell')
   const { active: activeBlks, deletedDef: deletedBlks } = resolveEffectiveBlockages(scene.regions, userBlockages)
-  const blkLines = formatBlockagesTcl(activeBlks, deletedBlks, format, onlyChanged)
+  const blkLines = formatBlockagesTcl(activeBlks, deletedBlks, format, onlyChanged && !cleanSlate)
   if (blkLines.length > 0) lines.push(...blkLines)
+  if (cleanSlate && format === 'innovus') {
+    lines.push(
+      '',
+      '# --- Phase 3: Clean-Slate P&R Restart (re-run standard cell placement from scratch) ---',
+      'checkPlace',
+      'place_design',
+    )
+  } else if (cleanSlate && format === 'icc2') {
+    lines.push(
+      '',
+      '# --- Phase 3: Clean-Slate P&R Restart (re-run standard cell placement from scratch) ---',
+      'check_legality -verbose',
+      'create_placement -effort medium',
+      'legalize_placement',
+    )
+  }
   return lines.join('\n') + '\n'
 }
