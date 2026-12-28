@@ -108,8 +108,12 @@ class RequestBoundary:
             elif scope["path"].startswith("/api/floorplan/"):
                 if scope["path"].endswith(("/confluence-preview", "/confluence-publish")):
                     ceiling = 48 * 1024 * 1024
+                elif scope["path"].endswith("/top-visio/parse"):
+                    ceiling = 36 * 1024 * 1024
                 elif scope["path"].endswith("/attachments"):
                     ceiling = 25 * 1024 * 1024
+                elif scope["path"].endswith("/top-visio/export"):
+                    ceiling = 16 * 1024 * 1024
                 elif scope["path"].endswith("/review"):
                     ceiling = 4 * 1024 * 1024
                 else:
