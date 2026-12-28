@@ -281,9 +281,10 @@ export function CellPillOverlay({
               const lblStr = seg.label ? ` · ${seg.label}` : ''
               const detourStr = seg.isDetour ? ' · ⚠ 역행/우회 의심' : ''
               const segTitle = `${seg.fromName} ${arrowStr} ${seg.toName}${lblStr}${distStr}${detourStr} (드래그: 곡선 조정${seg.isManual ? ' · 더블클릭: 자동 복원' : ''})`
-              const badgeText = seg.label
-                ? (seg.manhattanUm !== null && seg.highlighted ? `${seg.label} · ${seg.manhattanUm.toLocaleString()}µm` : seg.label)
-                : (seg.highlighted && seg.manhattanUm !== null ? `${seg.manhattanUm.toLocaleString()}µm` : '')
+              const badgeText = [
+                seg.showLabel ? seg.label : '',
+                seg.highlighted && seg.manhattanUm !== null ? `${seg.manhattanUm.toLocaleString()}µm` : '',
+              ].filter(Boolean).join(' · ')
               const badgeW = badgeText ? Math.min(148, Math.max(32, badgeText.length * 6.2 + 12)) : 0
               // Offset edge label perpendicular to the edge so it never overlaps the midpoint arrow
               const isSteepVertical = Math.abs(seg.uy) > 0.72

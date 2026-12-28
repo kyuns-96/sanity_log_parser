@@ -660,6 +660,8 @@ export function FloorplanSvgWorld({
     setHoveredName,
   })
   macroHandlersRef.current = { onMacroMouseDown, onMacroHover, setHoveredName }
+  // Blocks named by a pill need no second marker under it.
+  const pillKeys = new Set(groupFlowOverlay.nodes.filter(n => n.hasPill).map(n => n.key))
 
   const precomputedMacros = useMemo<PrecomputedMacroSvg[]>(() => {
     return sandbox.effectiveMacros.map(m => {
@@ -1318,7 +1320,7 @@ export function FloorplanSvgWorld({
             handlersRef={macroHandlersRef}
           />
 
-          {moduleShapes.map(({ layer, mr }) => (
+          {moduleShapes.filter(({ layer }) => !pillKeys.has(moduleLayerFocusKey(layer))).map(({ layer, mr }) => (
             <g key={`mod-${layer.path}`} transform={screen(mr.cx, -mr.cy)} pointerEvents="none" className={`fp-mod-marker${layer.path === selectedModule ? ' is-focused' : ''}`} style={{ color: layer.color }}>
               <circle r={4} />
               <text x={9} y={4}>{layer.path}</text>

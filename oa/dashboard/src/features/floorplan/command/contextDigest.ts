@@ -6,7 +6,7 @@ import { resolveVersionStage } from '../designSteps'
 import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
 import { getEffectiveMacrosForPane, type FloorplanCommandHost } from './engineTypesAndMatchers'
 import { countCornerVertices, hasRoiSplitVertices } from '../utilProbePolygon'
-import { resolveMermaidToFloorplan } from '../mermaidDataPath'
+import { currentFlowView, flowViewsOf, resolveMermaidToFloorplan } from '../mermaidDataPath'
 
 /* -------------------------------------------------------------------------- */
 /* Compact Context Digest (Phase 2 LLM Input Contract, ~3–8 KB)               */
@@ -307,7 +307,8 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
           unmapped_nodes: unmappedIds.slice(0, 12),
           nodes: parsed ? parsed.nodes.slice(0, 48).map(n => `${n.id}=${n.label}`) : [],
           edge_count: edges.length,
-          show_control_edges: host.showControlFlowEdges !== false,
+          flow_view: currentFlowView(edges, host.flowView)?.view ?? null,
+          flow_view_counts: Object.fromEntries(flowViewsOf(edges).map(v => [v.view, v.edges.length])),
         }
       })(),
       cts: focusedPane?.ctsView || DEFAULT_CTS_VIEW_STATE,

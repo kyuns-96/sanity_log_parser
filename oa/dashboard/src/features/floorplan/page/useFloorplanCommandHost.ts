@@ -12,7 +12,7 @@ import { normalizeDensityMapMode, type DensityMapMode } from '../densityMap'
 import { pickLatestStageVersion, resolveVersionStage, type DesignStep } from '../designSteps'
 import { type RebindReport } from '../checklistReuse'
 import { type ModuleLayer } from '../moduleContours'
-import { type DataFlowEdge } from '../mermaidDataPath'
+import { type DataFlowEdge, type FlowView } from '../mermaidDataPath'
 import { type CellPackStore } from '../cellPack'
 import { type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
 import { type PinPackStore } from '../pinPack'
@@ -135,7 +135,7 @@ export interface UseFloorplanCommandHostParams {
   datapaths: DatapathFlow[]
   mermaidSource: string
   flowEdges: DataFlowEdge[]
-  showControlFlowEdges: boolean
+  flowView: FlowView | null
   boundDrawMode: boolean
   boundDrawFfOnly: boolean
   boundPreferredTool: BoundSourceTool
@@ -202,11 +202,11 @@ export interface UseFloorplanCommandHostParams {
     mermaidSource: string
     moduleLayers: ModuleLayer[]
     flowEdges: DataFlowEdge[]
-    showControlFlowEdges?: boolean
+    flowView?: FlowView | null
     enableDatapathsLayer?: boolean
   }) => void
   handleClearMermaidDataPath: (opts?: { clearLayers?: boolean }) => void
-  setShowControlFlowEdges: import("react").Dispatch<import("react").SetStateAction<boolean>>
+  setFlowView: (view: FlowView | null) => void
   setBoundDrawMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setBoundDrawFfOnly: import("react").Dispatch<import("react").SetStateAction<boolean>>
   setBoundPreferredTool: import("react").Dispatch<import("react").SetStateAction<BoundSourceTool>>
@@ -364,7 +364,7 @@ export function useFloorplanCommandHost({
   datapaths,
   mermaidSource,
   flowEdges,
-  showControlFlowEdges,
+  flowView,
   boundDrawMode,
   boundDrawFfOnly,
   boundPreferredTool,
@@ -415,7 +415,7 @@ export function useFloorplanCommandHost({
   setDatapaths,
   handleApplyMermaidDataPath,
   handleClearMermaidDataPath,
-  setShowControlFlowEdges,
+  setFlowView,
   setBoundDrawMode,
   setBoundDrawFfOnly,
   setBoundPreferredTool,
@@ -611,7 +611,7 @@ export function useFloorplanCommandHost({
     datapaths,
     mermaidSource,
     flowEdges,
-    showControlFlowEdges,
+    flowView,
     boundDrawMode,
     boundDrawFfOnly,
     boundPreferredTool,
@@ -683,7 +683,7 @@ export function useFloorplanCommandHost({
     setDatapaths,
     applyMermaidDataPath: handleApplyMermaidDataPath,
     clearMermaidDataPath: handleClearMermaidDataPath,
-    setShowControlFlowEdges,
+    setFlowView,
     setBoundDrawMode,
     setBoundDrawFfOnly,
     setBoundPreferredTool,

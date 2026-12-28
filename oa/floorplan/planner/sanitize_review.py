@@ -28,6 +28,7 @@ from .catalog import (
     ALLOWED_LAYERS,
     ALLOWED_MACRO_HIGHLIGHT_KINDS,
     ALLOWED_ORIENTS,
+    ALLOWED_FLOW_VIEWS,
     ALLOWED_MERMAID_OPERATIONS,
     ALLOWED_OVERALL_VERDICTS,
     ALLOWED_PACK_CORNERS,
@@ -1791,9 +1792,8 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             cp = _coerce_bool(raw.get("clearPrevious"))
             if cp is not None:
                 out["clearPrevious"] = cp
-            sc = _coerce_bool(raw.get("showControlEdges"))
-            if sc is not None:
-                out["showControlEdges"] = sc
+            if raw.get("flowView") in ALLOWED_FLOW_VIEWS:
+                out["flowView"] = raw["flowView"]
         elif op == "clear":
             cp = _coerce_bool(raw.get("clearPrevious"))
             if cp is not None:
@@ -1815,11 +1815,10 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
             if not src or not dst or bits is None:
                 return None
             out.update(fromNode=src, toNode=dst, bits=max(0, min(65536, round(bits))))
-        elif op == "toggle_control":
-            sc = _coerce_bool(raw.get("showControlEdges"))
-            if sc is None:
+        elif op == "set_view":
+            if raw.get("flowView") not in ALLOWED_FLOW_VIEWS:
                 return None
-            out["showControlEdges"] = sc
+            out["flowView"] = raw["flowView"]
         return out
 
     if action_type == "review.set_summary":

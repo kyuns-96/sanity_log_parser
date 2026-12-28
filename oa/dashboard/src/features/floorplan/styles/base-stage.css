@@ -1230,7 +1230,7 @@ body.fp-tab-dragging * {
 .fp-legend-reset-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 6px 5px; margin-bottom: 3px; border-bottom: 1px solid var(--line-soft); font-size: var(--text-micro); color: var(--text-muted); }
 .fp-legend-reset-bar button { border: 1px solid var(--line); border-radius: 4px; background: var(--surface-soft); color: var(--ink); font-size: var(--text-micro); font-weight: 600; padding: 1px 6px; cursor: pointer; }
 .fp-legend-reset-bar button:hover { border-color: var(--accent); color: var(--accent); }
-.fp-cell-pill span { overflow: hidden; text-overflow: ellipsis; }
+.fp-cell-pill span { overflow: hidden; text-overflow: ellipsis; line-height: 1.5; }
 .fp-cell-pill:hover, .fp-cell-pill.is-focused { max-width: 260px; background: var(--surface); box-shadow: 0 3px 12px rgb(15 23 42 / 26%), 0 0 0 1px var(--fp-die); font-weight: 700; z-index: 8; }
 .fp-cell-pill.is-dragging { cursor: grabbing; z-index: 9; box-shadow: 0 4px 14px rgb(15 23 42 / 30%); }
 .fp-cell-pill.is-dimmed { opacity: 0.2; }

@@ -36,7 +36,7 @@ import { compileSearchPattern, scoreMatch } from './checklistReuse'
 import { MODULE_PALETTE, moduleLayerFocusKey, type ModuleLayer } from './moduleContours'
 import { useInstanceCopyMenu } from './InstanceCopyContextMenu'
 import { MermaidDataPathPanel } from './MermaidDataPathPanel'
-import type { DataFlowEdge } from './mermaidDataPath'
+import type { DataFlowEdge, FlowView } from './mermaidDataPath'
 
 interface DataChainStepWorkbenchProps {
   scene: FloorplanScene | null
@@ -54,16 +54,16 @@ interface DataChainStepWorkbenchProps {
   isTop?: boolean
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   onApplyMermaidDataPath?: (payload: {
     mermaidSource: string
     moduleLayers: ModuleLayer[]
     flowEdges: DataFlowEdge[]
-    showControlFlowEdges?: boolean
+    flowView?: FlowView | null
     enableDatapathsLayer?: boolean
   }) => void
   onClearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
-  onShowControlFlowEdgesChange?: (show: boolean) => void
+  onFlowViewChange?: (view: FlowView | null) => void
 }
 
 interface DraftGroup {
@@ -117,10 +117,10 @@ export function DataChainStepWorkbench({
   isTop = false,
   mermaidSource = '',
   flowEdges = [],
-  showControlFlowEdges = true,
+  flowView = null,
   onApplyMermaidDataPath,
   onClearMermaidDataPath,
-  onShowControlFlowEdgesChange,
+  onFlowViewChange,
 }: DataChainStepWorkbenchProps) {
   const hasInstances = Boolean(cellPackStore || (scene?.module_regions?.length ?? 0) > 0)
   const [mermaidEditorOpen, setMermaidEditorOpen] = useState(false)
@@ -574,7 +574,7 @@ export function DataChainStepWorkbench({
         </div>
       </div>
 
-      {!isTop && onApplyMermaidDataPath && onClearMermaidDataPath && onShowControlFlowEdgesChange && (
+      {!isTop && onApplyMermaidDataPath && onClearMermaidDataPath && onFlowViewChange && (
         <MermaidDataPathPanel
           scene={scene}
           cellPackStore={cellPackStore}
@@ -583,10 +583,10 @@ export function DataChainStepWorkbench({
           moduleLayers={moduleLayers}
           mermaidSource={mermaidSource}
           flowEdges={flowEdges}
-          showControlFlowEdges={showControlFlowEdges}
+          flowView={flowView}
           onApplyMermaidDataPath={onApplyMermaidDataPath}
           onClearMermaidDataPath={onClearMermaidDataPath}
-          onShowControlFlowEdgesChange={onShowControlFlowEdgesChange}
+          onFlowViewChange={onFlowViewChange}
           onFocusModule={onFocusModule}
           canWrite={canWrite}
           editorOpen={mermaidEditorOpen}

@@ -4,7 +4,7 @@
  */
 
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, GitFork, Sparkles, Trash2, X } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, GitFork, Sparkles, Trash2, X } from 'lucide-react'
 import type { EffectiveMacroBox, FloorplanScene } from './floorplanApi'
 import type { CellPackStore } from './cellPack'
 import type { CellNamePackStore } from './cellNamePack'
@@ -14,10 +14,16 @@ import {
   analyzeDataFlowPlacement,
   buildStarterMermaidFromScene,
   confirmGuesses,
+  currentFlowView,
+  detourPlaces,
+  FLOW_VIEW_LABEL,
+  flowViewsOf,
   replaceNodeLayers,
   resolveMermaidToFloorplan,
   withMermaidDirective,
+  worstDetourEdgeIds,
   type DataFlowEdge,
+  type FlowView,
   type ResolvedMermaidNode,
 } from './mermaidDataPath'
 
@@ -29,21 +35,28 @@ export interface MermaidDataPathPanelProps {
   moduleLayers: ModuleLayer[]
   mermaidSource: string
   flowEdges: DataFlowEdge[]
-  showControlFlowEdges: boolean
+  flowView: FlowView | null
   onApplyMermaidDataPath: (payload: {
     mermaidSource: string
     moduleLayers: ModuleLayer[]
     flowEdges: DataFlowEdge[]
-    showControlFlowEdges?: boolean
+    flowView?: FlowView | null
     enableDatapathsLayer?: boolean
   }) => void
   onClearMermaidDataPath: (opts?: { clearLayers?: boolean }) => void
-  onShowControlFlowEdgesChange: (show: boolean) => void
+  onFlowViewChange: (view: FlowView | null) => void
   onFocusModule: (key: string) => void
   canWrite: boolean
   editorOpen: boolean
   onEditorOpenChange: (open: boolean) => void
 }
+
+const FLOW_VIEW_HINT: Record<FlowView, string> = {
+  key: '굵은 화살표(==>)만 표시. 없으면 폭이 넓은 연결',
+  data: '제어(-.->)를 뺀 화살표 표시',
+  all: '제어(-.->)까지 모든 화살표 표시',
+}
+const MAX_DETOUR_ROWS = 4
 
 const NAME_HINT = { pin: 'axi_rdata*', sram: 'u_buf/mem_*', module: 'u_top/u_dma', mux: 'u_top/u_mux' } as const
 
@@ -119,10 +132,10 @@ export function MermaidDataPathPanel({
   moduleLayers,
   mermaidSource,
   flowEdges,
-  showControlFlowEdges,
+  flowView,
   onApplyMermaidDataPath,
   onClearMermaidDataPath,
-  onShowControlFlowEdgesChange,
+  onFlowViewChange,
   onFocusModule,
   canWrite,
   editorOpen,
@@ -131,6 +144,7 @@ export function MermaidDataPathPanel({
   const [draft, setDraft] = useState(mermaidSource)
   const [replaceExisting, setReplaceExisting] = useState(true)
   const [edgesExpanded, setEdgesExpanded] = useState(false)
+  const [detoursExpanded, setDetoursExpanded] = useState(false)
 
   // Keep draft synced when switching checklist views or AI applies a new Mermaid graph
   useEffect(() => setDraft(mermaidSource), [mermaidSource])
@@ -160,10 +174,13 @@ export function MermaidDataPathPanel({
       pins: scene?.pins,
       regionByPath: new Map((scene?.module_regions || []).map(r => [r.hier_path, r])),
     })
-    return analyzeDataFlowPlacement(flowEdges, groupAnchorsOf(items), { includeControlEdges: showControlFlowEdges })
-  }, [flowEdges, moduleLayers, macros, scene, cellPackStore, cellNamePackStore, showControlFlowEdges])
+    return analyzeDataFlowPlacement(flowEdges, groupAnchorsOf(items))
+  }, [flowEdges, moduleLayers, macros, scene, cellPackStore, cellNamePackStore])
 
-  const hasControlEdges = useMemo(() => flowEdges.some(e => e.style === 'dashed'), [flowEdges])
+  const views = useMemo(() => flowViewsOf(flowEdges), [flowEdges])
+  const shownView = currentFlowView(flowEdges, flowView)?.view
+  const detours = detourPlaces(analysis?.detours || [])
+  const markedEdgeIds = worstDetourEdgeIds(analysis?.detours || [])
 
   const { guesses, toReview } = useMemo(() => {
     const placed = new Set(moduleLayers.map(l => l.groupId))
@@ -184,7 +201,6 @@ export function MermaidDataPathPanel({
       mermaidSource: draft,
       moduleLayers: [...kept, ...res.moduleLayers],
       flowEdges: res.flowEdges,
-      showControlFlowEdges,
       enableDatapathsLayer: true,
     })
     onEditorOpenChange(false)
@@ -200,7 +216,6 @@ export function MermaidDataPathPanel({
       mermaidSource: source,
       moduleLayers: replaceNodeLayers(moduleLayers, chosen),
       flowEdges: res.flowEdges,
-      showControlFlowEdges,
       enableDatapathsLayer: true,
     })
     return null
@@ -333,47 +348,23 @@ export function MermaidDataPathPanel({
 
       {hasActiveDag && analysis && (
         <div className="fp-dc-mmd-summary">
-          <div className="fp-dc-mmd-kpi-row">
-            <span className="fp-dc-mmd-kpi">
-              <CheckCircle2 size={11} aria-hidden="true" />
-              경로 <b>{analysis.resolvedEdges}/{analysis.totalEdges}</b>
-            </span>
-            <span className="fp-dc-mmd-kpi">
-              총 <b>{analysis.totalManhattanUm.toLocaleString()} µm</b>
-            </span>
-            {analysis.criticalManhattanUm > 0 && (
-              <span className="fp-dc-mmd-kpi is-crit" title="==> 핵심 경로 합계">
-                핵심 <b>{analysis.criticalManhattanUm.toLocaleString()} µm</b>
-              </span>
-            )}
-            {analysis.detours.length > 0 && (
-              <span className="fp-dc-mmd-kpi is-warn" title="2-hop 역행·우회 의심 구간">
-                <AlertTriangle size={11} aria-hidden="true" />
-                역행 <b>{analysis.detours.length}</b>
-              </span>
-            )}
-          </div>
-
           <div className="fp-dc-mmd-bar-tools">
-            {hasControlEdges && (
-              <label className="fp-dc-mmd-chk">
-                <input
-                  type="checkbox"
-                  checked={showControlFlowEdges}
-                  onChange={e => onShowControlFlowEdgesChange(e.target.checked)}
-                />
-                <span>제어 경로(-.→) 표시</span>
-              </label>
+            {views.length > 1 && (
+              <div className="fp-seg is-small" role="group" aria-label="표시할 화살표">
+                {views.map(v => (
+                  <button
+                    key={v.view}
+                    type="button"
+                    aria-pressed={v.view === shownView}
+                    title={FLOW_VIEW_HINT[v.view]}
+                    onClick={() => onFlowViewChange(v.view)}
+                  >
+                    {FLOW_VIEW_LABEL[v.view]} <small>{v.edges.length}</small>
+                  </button>
+                ))}
+              </div>
             )}
             <div className="fp-dc-actions">
-              <button
-                type="button"
-                className="fp-link-btn"
-                onClick={() => setEdgesExpanded(v => !v)}
-              >
-                {edgesExpanded ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
-                경로 상세 ({analysis.edges.length})
-              </button>
               {!editorOpen && (
                 <button type="button" className="fp-link-btn" onClick={() => onEditorOpenChange(true)}>
                   편집
@@ -393,33 +384,48 @@ export function MermaidDataPathPanel({
             </div>
           </div>
 
-          {analysis.detours.length > 0 && (
+          {detours.length > 0 && (
             <div className="fp-dc-mmd-detours">
-              {analysis.detours.slice(0, 4).map(dt => (
+              <div className="fp-dc-mmd-subhead">
+                <span title="앞뒤 블록 사이에서 배선이 되돌아가는 블록입니다. 누르면 도면에 표시합니다.">
+                  <AlertTriangle size={11} aria-hidden="true" /> 역행 지점 {detours.length}
+                </span>
+                {detours.length > MAX_DETOUR_ROWS && (
+                  <button type="button" className="fp-link-btn" onClick={() => setDetoursExpanded(v => !v)}>
+                    {detoursExpanded ? '접기' : '모두 보기'}
+                  </button>
+                )}
+              </div>
+              {detours.slice(0, detoursExpanded ? undefined : MAX_DETOUR_ROWS).map(({ viaGroupId, viaName, paths }) => (
                 <button
-                  key={dt.id}
+                  key={viaGroupId}
                   type="button"
                   className="fp-dc-mmd-detour-row"
-                  title="클릭하여 중간 경유 블록 도면 강조"
-                  onClick={() => onFocusModule(`grp:${dt.viaGroupId}`)}
+                  title={paths.map(d => `${d.fromName} → ${viaName} → ${d.toName}: 직선의 ${d.detourRatio.toFixed(1)}배, +${d.extraUm.toLocaleString()} µm`).join('\n')}
+                  onClick={() => onFocusModule(`grp:${viaGroupId}`)}
                 >
-                  <AlertTriangle size={10} aria-hidden="true" />
-                  <span className="fp-dc-mmd-detour-chain">
-                    {dt.fromName} → <b>{dt.viaName}</b> → {dt.toName}
-                  </span>
-                  <small>
-                    {dt.detourRatio.toFixed(1)}× · +{dt.extraUm.toLocaleString()}µm ({dt.turnAngleDeg}°)
-                  </small>
+                  <b>{viaName}</b>
+                  <span>{paths.length > 1 ? `경로 ${paths.length}개` : `${paths[0].fromName} → ${paths[0].toName}`}</span>
+                  <small>{paths.length > 1 && '최대 '}+{paths[0].extraUm.toLocaleString()} µm</small>
                 </button>
               ))}
             </div>
           )}
 
+          <button type="button" className="fp-dc-mmd-total" aria-expanded={edgesExpanded} onClick={() => setEdgesExpanded(v => !v)}>
+            {edgesExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+            <span>연결 {analysis.totalEdges}개</span>
+            <small>
+              총 {analysis.totalManhattanUm.toLocaleString()} µm
+              {analysis.criticalManhattanUm < analysis.totalManhattanUm && ` · 핵심 ${analysis.criticalManhattanUm.toLocaleString()} µm`}
+            </small>
+          </button>
+
           {edgesExpanded && (
             <div className="fp-dc-mmd-edge-list">
               {analysis.edges.map(ea => {
                 const arrow = ea.edge.bidirectional ? '↔' : ea.edge.style === 'thick' ? '⇒' : ea.edge.style === 'dashed' ? '⇢' : '→'
-                const isDetour = analysis.detourEdgeIds.has(ea.edge.id)
+                const isDetour = markedEdgeIds.has(ea.edge.id)
                 return (
                   <button
                     key={ea.edge.id}

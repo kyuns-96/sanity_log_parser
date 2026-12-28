@@ -42,7 +42,7 @@ import {
   type ReviewPin,
 } from './floorplanApi'
 import { DataChainStepWorkbench } from './DataChainStepWorkbench'
-import type { DataFlowEdge } from './mermaidDataPath'
+import type { DataFlowEdge, FlowView } from './mermaidDataPath'
 import { CmuBoundWorkbench } from './CmuBoundWorkbench'
 import { InstanceUtilPanel } from './InstanceUtilPanel'
 import { useInstanceCopyMenu } from './InstanceCopyContextMenu'
@@ -158,16 +158,16 @@ interface FloorplanInspectorProps {
   onModuleLayersChange?: (next: ModuleLayer[]) => void
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   onApplyMermaidDataPath?: (payload: {
     mermaidSource: string
     moduleLayers: ModuleLayer[]
     flowEdges: DataFlowEdge[]
-    showControlFlowEdges?: boolean
+    flowView?: FlowView | null
     enableDatapathsLayer?: boolean
   }) => void
   onClearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
-  onShowControlFlowEdgesChange?: (show: boolean) => void
+  onFlowViewChange?: (view: FlowView | null) => void
   onToggleModuleLayer: (path: string) => void
   onClearModuleLayers: () => void
   selectedSet: Set<string>
@@ -429,10 +429,10 @@ export function FloorplanInspector({
   onModuleLayersChange,
   mermaidSource = '',
   flowEdges = [],
-  showControlFlowEdges = true,
+  flowView = null,
   onApplyMermaidDataPath,
   onClearMermaidDataPath,
-  onShowControlFlowEdgesChange,
+  onFlowViewChange,
   onToggleModuleLayer,
   onClearModuleLayers,
   selectedSet,
@@ -4656,10 +4656,10 @@ export function FloorplanInspector({
                     isTop={isTop}
                     mermaidSource={mermaidSource}
                     flowEdges={flowEdges}
-                    showControlFlowEdges={showControlFlowEdges}
+                    flowView={flowView}
                     onApplyMermaidDataPath={onApplyMermaidDataPath}
                     onClearMermaidDataPath={onClearMermaidDataPath}
-                    onShowControlFlowEdgesChange={onShowControlFlowEdgesChange}
+                    onFlowViewChange={onFlowViewChange}
                   />
                 )}
 

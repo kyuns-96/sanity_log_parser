@@ -7,7 +7,7 @@ import {
 import type { RulerItem } from '../rulerGeometry'
 import type { ModuleLayer } from '../moduleContours'
 import type { CellPackStore } from '../cellPack'
-import type { DataFlowEdge } from '../mermaidDataPath'
+import type { DataFlowEdge, FlowView } from '../mermaidDataPath'
 import type { RoutingPackStore } from '../routingPack'
 import type { CtsPackStore, CtsViewState } from '../ctsPack'
 import type {
@@ -30,7 +30,7 @@ export interface OffscreenCaptureJob {
   highlightAhbOnCanvas: boolean
   moduleLayers: ModuleLayer[]
   flowEdges?: DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   selectedModule: string
   selectedInst: string
   selectedBistGroup: string
@@ -138,7 +138,7 @@ export function OffscreenFloorplanCaptureHost({
         onOverridesChange={NOOP}
         datapaths={datapaths}
         flowEdges={job.flowEdges}
-        showControlFlowEdges={job.showControlFlowEdges !== false}
+        flowView={job.flowView}
         reviewPins={reviewPins}
         onAddPinAt={NOOP}
         canWrite={false}

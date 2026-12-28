@@ -120,6 +120,7 @@ _COMMON_SNAKE_TO_CAMEL: dict[str, str] = {
     "vertex_index": "vertexIndex",
     "node_id": "nodeId",
     "show_control_edges": "showControlEdges",
+    "flow_view": "flowView",
     "include_edges": "includeEdges",
     "only_detours": "onlyDetours",
     "mermaid_source": "mermaid",
@@ -876,6 +877,7 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             "mermaid_datapath": "datapath.import_mermaid",
             "remap_mermaid_node": "datapath.import_mermaid",
             "confirm_mermaid_guess": "datapath.import_mermaid",
+            "set_flow_view": "datapath.import_mermaid",
             "extract_dataflow": "datapath.import_mermaid",
             "extract_data_flow": "datapath.import_mermaid",
             "show_dataflow": "datapath.import_mermaid",
@@ -895,6 +897,8 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
             norm["operation"] = "remap_node"
         elif orig_atype == "confirm_mermaid_guess" and "operation" not in norm:
             norm["operation"] = "confirm_guess"
+        elif orig_atype == "set_flow_view" and "operation" not in norm:
+            norm["operation"] = "set_view"
         elif orig_atype in ("extract_dataflow", "extract_data_flow", "show_dataflow") and "operation" not in norm:
             norm["operation"] = "extract"
         elif orig_atype == "set_datapath_link" and "operation" not in norm:
@@ -906,6 +910,11 @@ def _normalize_weak_action_dict(raw: Any, workspace_mode: str) -> dict[str, Any]
     norm["type"] = atype
 
     if atype == "datapath.import_mermaid":
+        show_control = norm.pop("showControlEdges", None)
+        if isinstance(show_control, bool):
+            norm.setdefault("flowView", "all" if show_control else "data")
+        if norm.get("operation") == "toggle_control":
+            norm["operation"] = "set_view"
         if norm.get("operation") == "set_link":
             for alias, key in (("from", "fromNode"), ("to", "toNode"), ("bitWidth", "bits"), ("weight", "bits")):
                 if alias in norm and key not in norm:

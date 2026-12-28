@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import { BIST_PALETTE, evaluateSandboxState, generateClientTcl, normalizeOffsetMap, orientedSize, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
 import { MODULE_PALETTE, getLodTier, moduleLayerFocusKey, prepareModuleRegion, type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from './moduleContours'
-import { analyzeDataFlowPlacement, resolvePinPattern, type DataFlowEdge } from './mermaidDataPath'
+import { analyzeDataFlowPlacement, resolvePinPattern, worstDetourEdgeIds, type DataFlowEdge, type FlowView } from './mermaidDataPath'
 import {
   clearModuleLayersByColor,
   clickModuleWithAutoColor,
@@ -47,7 +47,7 @@ import { createUtilDraftStore } from './canvas/UtilProbeOverlay'
 
 import { ARROW_PAN_HOLD_DELAY_MS, BIST_PILL_PREFIX, DEFAULT_CANVAS_LAYERS, EMPTY_OFFSET_MAP, EMPTY_RULERS, KIND_ORDER, LAYER_ITEMS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type ActiveChecklistBanner, type ArrowKey, type CanvasCameraSnapshot, type CanvasCaptureFn, type CanvasHandle, type CanvasTool, type CanvasViewState, type CaptureStageRect, type CellLabelMode, type ClipboardCaptureResult, type DragState, type Guide, type HoveredCellInfo, type LayerKey, type StageContextMenuTarget, type ViewerTabItem, type VisiblePinEntry } from './canvas/types'
 import { formatLength, niceStep, round2, scrollOffset } from './canvas/helpers'
-import { computeCellLabelLayout, computeGroupFlowOverlay } from './canvas/flowLabelLayout'
+import { computeCellLabelLayout, computeGroupFlowOverlay, linkedGroupKeys } from './canvas/flowLabelLayout'
 import { captureFloorplanCanvasSnapshot, copyCanvasCaptureToClipboard } from './canvas/canvasCapture'
 import { computeCtsMacroOutlineMap, computeCtsMacroSinkBindings } from './canvas/ctsCanvasHelpers'
 import { computeBistVisualGroups, computeCellLegendItems, groupAnchorsOf } from './canvas/bistAndLegendHelpers'
@@ -188,7 +188,7 @@ interface FloorplanCanvasProps {
   onOverridesChange: (next: Map<string, MacroOverride>) => void
   datapaths: DatapathFlow[]
   flowEdges?: DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   reviewPins: ReviewPin[]
   onAddPinAt: (xUm: number, yUm: number) => void
   /** False on pure-viewing Window tabs (hides Review Pin & Confluence add-view actions). */
@@ -353,7 +353,7 @@ export function FloorplanCanvas({
   onOverridesChange,
   datapaths,
   flowEdges,
-  showControlFlowEdges = true,
+  flowView = null,
   reviewPins,
   onAddPinAt,
   allowReviewTools = true,
@@ -2058,13 +2058,15 @@ export function FloorplanCanvas({
   // Physical detour / backtracking analysis for Mermaid DAG flowEdges
   const dataFlowDetourEdgeIds = useMemo(() => {
     if (!flowEdges || flowEdges.length < 2) return undefined
-    const analysis = analyzeDataFlowPlacement(flowEdges, groupAnchorsOf(cellLegendItems), { includeControlEdges: showControlFlowEdges })
-    return analysis.detourEdgeIds.size > 0 ? analysis.detourEdgeIds : undefined
-  }, [flowEdges, showControlFlowEdges, cellLegendItems])
+    return worstDetourEdgeIds(analyzeDataFlowPlacement(flowEdges, groupAnchorsOf(cellLegendItems)).detours)
+  }, [flowEdges, cellLegendItems])
 
-  // Ordered map of colored Data Chain groups (1, 2, 3 ...) shared by pills, arrows, and legend
+  // Ordered map of colored Data Chain groups (1, 2, 3 ...) shared by pills, arrows, and legend.
+  // Diagram blocks branch and merge, so they get a number only when it stands in for the name.
+  const isNumbered = !flowEdges?.length || cellLabelMode === 'number'
   const groupOrderByKey = useMemo(() => {
     const map = new Map<string, number>()
+    if (!isNumbered) return map
     let idx = 0
     for (const it of cellLegendItems) {
       if ((it.layer.groupId || it.groupName) && it.anchor) {
@@ -2073,7 +2075,12 @@ export function FloorplanCanvas({
       }
     }
     return map
-  }, [cellLegendItems])
+  }, [cellLegendItems, isNumbered])
+
+  const linkedKeys = useMemo(
+    () => linkedGroupKeys(layers.datapaths && !isCtsEnabled && flowEdges || [], activeFocusModule),
+    [layers.datapaths, isCtsEnabled, flowEdges, activeFocusModule],
+  )
 
   // Direct-on-core centered labels for Instance groups AND BIST groups (collision-free slots + drag offsets)
   const cellLabelLayout = useMemo(
@@ -2091,6 +2098,7 @@ export function FloorplanCanvas({
       groupOrderByKey,
       groupPillOffsets,
       activeFocusModule,
+      linkedKeys,
       hoveredModule,
       selectedModule,
       activeFocusBist,
@@ -2112,6 +2120,7 @@ export function FloorplanCanvas({
       groupOrderByKey,
       groupPillOffsets,
       activeFocusModule,
+      linkedKeys,
       hoveredModule,
       selectedModule,
       activeFocusBist,
@@ -2129,7 +2138,7 @@ export function FloorplanCanvas({
       ctsView,
       layersDatapaths: layers.datapaths,
       flowEdges,
-      showControlFlowEdges,
+      flowView,
       detourEdgeIds: dataFlowDetourEdgeIds,
       cellLabelLayout,
       groupPillOffsets,
@@ -2139,6 +2148,7 @@ export function FloorplanCanvas({
       vbY,
       stageSize,
       activeFocusModule,
+      linkedKeys,
       hoveredModule,
       hoveredFlowSegId,
       draggingFlowId,
@@ -2150,7 +2160,7 @@ export function FloorplanCanvas({
       ctsView?.enabled,
       layers.datapaths,
       flowEdges,
-      showControlFlowEdges,
+      flowView,
       dataFlowDetourEdgeIds,
       cellLabelLayout,
       groupPillOffsets,
@@ -2161,6 +2171,7 @@ export function FloorplanCanvas({
       stageSize.w,
       stageSize.h,
       activeFocusModule,
+      linkedKeys,
       hoveredModule,
       hoveredFlowSegId,
       draggingFlowId,

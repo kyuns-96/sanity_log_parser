@@ -10,7 +10,7 @@ import {
   upsertUserBlockage,
 } from '../canvas/blockageModel'
 import { MODULE_PALETTE } from '../moduleContours'
-import { confirmGuesses, replaceNodeLayers, resolveMermaidToFloorplan, withMermaidDirective } from '../mermaidDataPath'
+import { confirmGuesses, FLOW_VIEW_LABEL, replaceNodeLayers, resolveMermaidToFloorplan, withMermaidDirective } from '../mermaidDataPath'
 import { boundBbox, formatBoundCommand, parseBoundCommands, pickUserBoundColor, rectToPolygon, type UserFloorplanBound } from '../boundCommands'
 import { classifyActionRisk, describeActionShort, type FloorplanAction, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
 import { type ActionExecutionReport, type ActionTraceItem, type FloorplanCommandHost, SPATIAL_SIDE_KO_LABEL, compileWildcardMatcher, filterMacrosByCriteria, findMatchingMacros, getEffectiveMacrosForPane, macroBoundsOf } from './engineTypesAndMatchers'
@@ -1961,10 +1961,13 @@ export async function executeFloorplanActions(
             record(true, action.clearPrevious ? 'Mermaid Data-path 및 색칠 그룹 초기화' : 'Mermaid Data-path 화살표 해제')
             break
           }
-          if (op === 'toggle_control') {
-            const show = Boolean(action.showControlEdges)
-            host.setShowControlFlowEdges?.(show)
-            record(true, `Mermaid 제어 경로(-.->) ${show ? '표시' : '숨김'}`)
+          if (op === 'set_view') {
+            if (!action.flowView || (!workingMermaidSource && !host.flowEdges?.length)) {
+              record(false, '적용된 Mermaid Data-path가 없습니다.')
+              break
+            }
+            host.setFlowView?.(action.flowView)
+            record(true, `Data-path 화살표 보기: ${FLOW_VIEW_LABEL[action.flowView]}`)
             break
           }
           if (!primary?.scene) {
@@ -2058,7 +2061,6 @@ export async function executeFloorplanActions(
               mermaidSource: updatedSrc,
               moduleLayers: nextLayers,
               flowEdges: nextRes.flowEdges.length > 0 ? nextRes.flowEdges : (host.flowEdges || []),
-              showControlFlowEdges: host.showControlFlowEdges !== false,
               enableDatapathsLayer: true,
             })
             record(true, `Mermaid 노드 '${remapped.node.label}' 재매핑 완료 (${remapped.layers.length}개 항목${remapped.confidence === 'guess' ? ` · 비슷한 이름 ${remapped.layers[0].path}로 추정, 확인 필요` : ''})`)
@@ -2102,7 +2104,7 @@ export async function executeFloorplanActions(
             mermaidSource: src,
             moduleLayers: nextLayers,
             flowEdges: res.flowEdges,
-            ...(action.showControlEdges !== undefined ? { showControlFlowEdges: action.showControlEdges } : {}),
+            ...(action.flowView ? { flowView: action.flowView } : {}),
             enableDatapathsLayer: true,
           })
           const list = (nodes: typeof res.nodes) => `${nodes.length}개(${nodes.slice(0, 4).map(n => n.node.label).join(', ')}${nodes.length > 4 ? ' 외' : ''})`

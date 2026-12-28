@@ -19,7 +19,7 @@ import { type DensityMapMode } from '../densityMap'
 import { resolveVersionStage, type DesignStep } from '../designSteps'
 import { type RebindReport } from '../checklistReuse'
 import { type ModuleLayer } from '../moduleContours'
-import { type DataFlowEdge } from '../mermaidDataPath'
+import { type DataFlowEdge, type FlowView } from '../mermaidDataPath'
 import { type CellPackStore } from '../cellPack'
 import { computeCellFocusMinZoom, type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
 import { type PinPackStore } from '../pinPack'
@@ -179,16 +179,16 @@ export interface FloorplanWorkspaceGridViewProps {
   moduleLayers: ModuleLayer[]
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   onApplyMermaidDataPath?: (payload: {
     mermaidSource: string
     moduleLayers: ModuleLayer[]
     flowEdges: DataFlowEdge[]
-    showControlFlowEdges?: boolean
+    flowView?: FlowView | null
     enableDatapathsLayer?: boolean
   }) => void
   onClearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
-  onShowControlFlowEdgesChange?: (show: boolean) => void
+  onFlowViewChange?: (view: FlowView | null) => void
   toggleModuleLayer: (path: string) => void
   setSelectedModule: import("react").Dispatch<import("react").SetStateAction<string>>
   selectedBistGroup: string
@@ -498,10 +498,10 @@ export function FloorplanWorkspaceGridView({
   moduleLayers,
   mermaidSource = '',
   flowEdges = [],
-  showControlFlowEdges = true,
+  flowView = null,
   onApplyMermaidDataPath,
   onClearMermaidDataPath,
-  onShowControlFlowEdgesChange,
+  onFlowViewChange,
   toggleModuleLayer,
   setSelectedModule,
   selectedBistGroup,
@@ -1126,7 +1126,7 @@ export function FloorplanWorkspaceGridView({
                     onOverridesChange={setOverrides}
                     datapaths={datapaths}
                     flowEdges={flowEdges}
-                    showControlFlowEdges={showControlFlowEdges}
+                    flowView={flowView}
                     reviewPins={reviewPins}
                     onAddPinAt={handleAddPinAt}
                     allowReviewTools={!isWindowTabActive}
@@ -1370,10 +1370,10 @@ export function FloorplanWorkspaceGridView({
               moduleLayers={isSecondaryFocused ? focusedSecondaryBinding!.moduleLayers : moduleLayers}
               mermaidSource={isSecondaryFocused ? '' : mermaidSource}
               flowEdges={isSecondaryFocused ? [] : flowEdges}
-              showControlFlowEdges={isSecondaryFocused ? true : showControlFlowEdges}
+              flowView={isSecondaryFocused ? null : flowView}
               onApplyMermaidDataPath={isSecondaryFocused ? undefined : onApplyMermaidDataPath}
               onClearMermaidDataPath={isSecondaryFocused ? undefined : onClearMermaidDataPath}
-              onShowControlFlowEdgesChange={isSecondaryFocused ? undefined : onShowControlFlowEdgesChange}
+              onFlowViewChange={isSecondaryFocused ? undefined : onFlowViewChange}
               onModuleLayersChange={
                 isSecondaryFocused
                   ? focusedSecondaryBinding!.onModuleLayersChange

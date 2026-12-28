@@ -13,7 +13,7 @@ import type { RoutingPackStore } from '../routingPack'
 import { normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { evaluateSandboxState, orientedSize, type AhbSramEntry, type BlockageKind, type ChecklistTemplateItem, type ChecklistVerdict, type ChecklistViewConfig, type ColorBy, type DatapathFlow, type EditableBlockage, type EffectiveMacroBox, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type FloorplanVersionDetail, type FloorplanVersionSummary, type MacroOverride, type ReviewPin } from '../floorplanApi'
 import { type ModuleLayer } from '../moduleContours'
-import { type DataFlowEdge } from '../mermaidDataPath'
+import { type DataFlowEdge, type FlowView } from '../mermaidDataPath'
 import { type BoundContainmentSummary, type BoundSourceTool, type UserFloorplanBound } from '../boundCommands'
 import {
   type InstanceStdUtilResult,
@@ -186,7 +186,7 @@ export interface FloorplanCommandHost {
   datapaths?: DatapathFlow[]
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   boundDrawMode?: boolean
   boundDrawFfOnly?: boolean
   boundPreferredTool?: BoundSourceTool
@@ -249,11 +249,11 @@ export interface FloorplanCommandHost {
     mermaidSource: string
     moduleLayers: ModuleLayer[]
     flowEdges: DataFlowEdge[]
-    showControlFlowEdges?: boolean
+    flowView?: FlowView | null
     enableDatapathsLayer?: boolean
   }) => void
   clearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
-  setShowControlFlowEdges?: (show: boolean) => void
+  setFlowView?: (view: FlowView | null) => void
   setBoundDrawMode?: (on: boolean) => void
   setBoundDrawFfOnly?: (on: boolean) => void
   setBoundPreferredTool?: (tool: BoundSourceTool) => void
@@ -438,7 +438,7 @@ export interface FloorplanUndoSnapshot {
   datapaths: DatapathFlow[]
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
-  showControlFlowEdges?: boolean
+  flowView?: FlowView | null
   showStepProgression: boolean
   reviewPins: ReviewPin[]
   checklistVerdicts: ChecklistVerdict[]
