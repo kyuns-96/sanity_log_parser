@@ -1,34 +1,27 @@
 /**
- * Sub-block Mermaid Data-path parser, physical auto-mapper, pin-group resolver,
- * and placement geometry analyzer (distance & 2-hop backtracking/detour checks).
+ * Sub-block Mermaid Data-path parser, block resolver, and placement geometry analyzer
+ * (distance & 2-hop backtracking/detour checks).
  *
  * Supports standard Mermaid `flowchart LR|TD|TB|RL|BT` and `graph ...` syntax:
- *  - Node shapes:
- *      [Label]               -> std-cell hierarchy module
- *      [(Label)]             -> SRAM / Hard Macro
- *      ((Label)) / ([Label]) -> block boundary IO pin group
- *      {Label}               -> mux / arbiter / branch point
- *  - Multi-line labels (`<br/>`, `<br>`, `\n`, or literal newline):
- *      line 1 = display label, lines 2..N = comma/semicolon-separated match patterns
- *      optional prefixes: `pin:`, `sram:`, `macro:`, `inst:`, `mod:`
- *  - Comment map directives: `%% @map NODE_ID = pattern1, pattern2`
- *  - Comment link directives: `%% @link NODE_A NODE_B = 128` replaces every link between the two (0 removes them)
- *  - Edge styles: `==>` (thick/critical), `-->` (normal), `-.->` (dashed/control),
- *    bidirectional `<-->` / `<==>` / `<-.->`, pipe & inline labels (`-->|128b|`, `-- 128b -->`),
- *    chained edges (`A --> B ==> C`), and `&` fan-out/fan-in (`A & B --> C`).
- *  - `subgraph ... end` blocks (for domain grouping / palette hints).
+ *  - Node shapes: `[Label]` module, `[(Label)]` SRAM / hard macro, `((Label))` / `([Label])` IO pin group, `{Label}` mux
+ *  - Labels: any line may name the block (`u_sub.u_dma`, `u_sub/u_dma`, `*u_dma*`), optionally with a `pin:`, `sram:`,
+ *    `macro:`, `inst:` or `mod:` prefix. Descriptions, sizes and units are ignored.
+ *  - `%% @map NODE = name1, name2` replaces what the label says; `%% @link A B = 128` replaces every link between the
+ *    two (0 removes them). `%%` and `//` start a comment.
+ *  - Edge styles: `==>` (thick/critical), `-->` (normal), `-.->` (dashed/control), bidirectional `<-->`,
+ *    labels (`-->|128b|`, `-- 128b -->`), chains (`A --> B ==> C`), `&` groups, and arrows to a whole `subgraph`.
  */
 
-import { compileSearchPattern, scoreMatch } from './checklistReuse'
-import type { CellPackStore, CellTreeNode } from './cellPack'
-import type { CellNamePackStore } from './cellNamePack'
 import { MODULE_PALETTE, type ModuleLayer } from './moduleContours'
-import type { EffectiveMacroBox, FloorplanScene, PinMarker } from './floorplanApi'
+import { matchDiagramNodes, splitHierPath, type ResolveMermaidContext } from './mermaidNodeMatcher'
+
+export { resolvePinPattern, type ResolveMermaidContext } from './mermaidNodeMatcher'
 
 export type DataFlowEdgeStyle = 'thick' | 'normal' | 'dashed'
 export type MermaidNodeKind = 'module' | 'sram' | 'pin' | 'mux'
 export type MermaidDirection = 'LR' | 'RL' | 'TD' | 'TB' | 'BT'
-export type MermaidMatchConfidence = 'pattern' | 'fuzzy' | 'unmapped'
+/** `sure`: the diagram gives the block's own name; `guess`: a similar name that the user still confirms. */
+export type MermaidMatchConfidence = 'sure' | 'guess' | 'unmapped'
 
 export interface DataFlowEdge {
   id: string
@@ -44,11 +37,12 @@ export interface MermaidParsedNode {
   id: string
   groupId: string
   label: string
-  rawLabel: string
   kind: MermaidNodeKind
+  /** Block names written in the diagram. */
   patterns: string[]
+  /** The names come from `%% @map`, so the label no longer matters. */
+  mapped?: boolean
   subgraph: string | null
-  order: number
 }
 
 export interface MermaidParsedEdge {
@@ -78,12 +72,9 @@ export interface ResolvedMermaidNode {
   node: MermaidParsedNode
   color: string
   confidence: MermaidMatchConfidence
-  matchedKind: 'module' | 'sram' | 'pin' | 'mixed' | 'none'
-  matchedPaths: string[]
-  matchedMacroCount: number
-  matchedModuleCount: number
-  matchedPinCount: number
   layers: ModuleLayer[]
+  /** Unmapped because this other node already stands for the block. */
+  takenBy?: string
 }
 
 export interface MermaidResolveResult {
@@ -92,6 +83,7 @@ export interface MermaidResolveResult {
   moduleLayers: ModuleLayer[]
   flowEdges: DataFlowEdge[]
   mappedCount: number
+  guessedNodes: ResolvedMermaidNode[]
   unmappedNodes: ResolvedMermaidNode[]
 }
 
@@ -134,8 +126,10 @@ export interface DataFlowAnalysisSummary {
 }
 
 export const MERMAID_MAX_SOURCE_LEN = 24_000
-export const MERMAID_MAX_NODES = 80
-export const MERMAID_MAX_EDGES = 160
+export const MERMAID_MAX_NODES = 120
+export const MERMAID_MAX_EDGES = 320
+/** An arrow between subgraphs with more end nodes than this has no clear meaning. */
+const MAX_SUBGRAPH_FANOUT = 4
 
 /** Build deterministic ModuleLayer groupId from a Mermaid node ID. */
 export function mermaidNodeGroupId(nodeId: string): string {
@@ -143,42 +137,19 @@ export function mermaidNodeGroupId(nodeId: string): string {
   return `mmd_${safe || 'node'}`
 }
 
-/** Extract bit-width integer (e.g. `256b`, `128-bit`, `AXI 64bit`) from an edge label. */
+/** Bus width in bits written on an arrow: `256b`, `4x128b`, `64B` (bytes), or bit ranges such as `data[127:0]`. */
 export function parseEdgeBitWidth(label: string | undefined | null): number | null {
   if (!label) return null
-  const m = /(?:^|[^\w])(\d{1,5})\s*(?:-?\s*bits?|-?b)(?:$|[^\w])/i.exec(label)
-  if (!m) return null
-  const n = Number.parseInt(m[1], 10)
-  return Number.isFinite(n) && n > 0 && n <= 65536 ? n : null
-}
-
-/** Resolve one or more comma-separated `pin:` patterns against `scene.pins`. */
-export function resolvePinPattern(
-  rawPathOrPattern: string,
-  pins: readonly PinMarker[] | undefined,
-): PinMarker[] {
-  if (!pins || pins.length === 0) return []
-  const stripped = rawPathOrPattern.trim().replace(/^pin:/i, '').trim()
-  if (!stripped) return []
-  const parts = stripped.split(/[,;]+/).map(s => s.trim()).filter(Boolean)
-  if (parts.length === 0) return []
-  const compiled = parts
-    .map(p => compileSearchPattern(p))
-    .filter((x): x is NonNullable<typeof x> => Boolean(x))
-  if (compiled.length === 0) return []
-  const hits: PinMarker[] = []
-  const seen = new Set<string>()
-  for (const pin of pins) {
-    if (seen.has(pin.name)) continue
-    for (const pat of compiled) {
-      if (scoreMatch(pin.name, pin.name, pat) !== null) {
-        seen.add(pin.name)
-        hits.push(pin)
-        break
-      }
-    }
+  let bits = 0
+  // Adjacent ranges are the dimensions of one bus; separate ones are buses side by side.
+  for (const [bus] of label.matchAll(/(?:\[\s*\d+\s*:\s*\d+\s*\])+/g)) {
+    bits += Array.from(bus.matchAll(/(\d+)\s*:\s*(\d+)/g)).reduce((w, [, msb, lsb]) => w * (Math.abs(+msb - +lsb) + 1), 1)
   }
-  return hits
+  if (!bits) {
+    const m = /(?:^|[^\w.])(?:(\d{1,4})\s*[x×*]\s*)?(\d{1,5})\s*-?\s*(bits?|bytes?|b)(?:\s*[x×*]\s*(\d{1,4}))?(?!\w)/i.exec(label)
+    if (m) bits = +(m[1] || 1) * +m[2] * +(m[4] || 1) * (m[3] === 'B' || /^byte/i.test(m[3]) ? 8 : 1)
+  }
+  return bits > 0 && bits <= 65536 ? bits : null
 }
 
 function decodeHtmlEntities(raw: string): string {
@@ -191,7 +162,7 @@ function decodeHtmlEntities(raw: string): string {
 }
 
 function unwrapMermaidSource(raw: string): string {
-  const trimmed = raw.slice(0, MERMAID_MAX_SOURCE_LEN).trim()
+  const trimmed = raw.slice(0, MERMAID_MAX_SOURCE_LEN).trim().replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '')
   if (!trimmed) return ''
   // 1. HTML `<pre class="mermaid">` or `<div class="mermaid">`
   const htmlMatch = /<(?:pre|div)\b[^>]*class\s*=\s*["'][^"']*mermaid[^"']*["'][^>]*>([\s\S]*?)<\/(?:pre|div)>/i.exec(trimmed)
@@ -212,11 +183,17 @@ function splitMermaidStatements(src: string): string[] {
   const stmts: string[] = []
   let cur = ''
   let inQuote = false
+  let inPipe = false
   let bracketDepth = 0
 
   for (let i = 0; i < normalized.length; i++) {
     const ch = normalized[i]
     const prev = i > 0 ? normalized[i - 1] : ''
+    if (!inQuote && !inPipe && bracketDepth === 0 && ch === '/' && normalized[i + 1] === '/' && prev !== ':') {
+      const eol = normalized.indexOf('\n', i)
+      i = (eol < 0 ? normalized.length : eol) - 1
+      continue
+    }
     if (!inQuote && ch === '%' && normalized[i + 1] === '%') {
       // Flush any statement before inline comment, then consume comment to EOL
       const before = cur.trim()
@@ -237,10 +214,13 @@ function splitMermaidStatements(src: string): string[] {
     if (!inQuote) {
       if (ch === '[' || ch === '(' || ch === '{') bracketDepth += 1
       else if ((ch === ']' || ch === ')' || ch === '}') && bracketDepth > 0) bracketDepth -= 1
+      else if (ch === '|' && bracketDepth === 0) inPipe = !inPipe
       if (ch === '\n' || (ch === ';' && bracketDepth === 0)) {
         const s = cur.trim()
         if (s) stmts.push(s)
         cur = ''
+        inPipe = false
+        bracketDepth = 0
         continue
       }
     }
@@ -259,52 +239,48 @@ function stripOuterQuotes(s: string): string {
   return t
 }
 
-function splitLabelAndPatterns(rawLabel: string, fallbackId: string): { label: string; patterns: string[]; inferredPin?: boolean; inferredSram?: boolean } {
-  const unquoted = stripOuterQuotes(rawLabel)
-  const lines = unquoted
-    .split(/(?:<br\s*\/?>|\\n|\n)/gi)
-    .map(s => s.trim())
-    .filter(Boolean)
+const NAME_PREFIX = /^\s*(pin|sram|macro|inst|mod):\s*/i
 
-  if (lines.length === 0) {
-    return { label: fallbackId, patterns: [] }
-  }
-  if (lines.length >= 2) {
-    const label = lines[0]
-    const patterns = lines
-      .slice(1)
-      .flatMap(l => l.split(/[,;]+/))
-      .map(s => s.trim())
-      .filter(Boolean)
-    const inferredPin = patterns.length > 0 && patterns.every(p => /^pin:/i.test(p))
-    const inferredSram = patterns.length > 0 && patterns.every(p => /^(?:sram|macro):/i.test(p))
-    return { label, patterns, inferredPin, inferredSram }
-  }
+/** Whether a word is an instance path, wildcard or RTL name. `alone`: it is all that its line says. */
+function isBlockName(word: string, alone: boolean): boolean {
+  if (!/^[\\/]?[A-Za-z_*?][\w$*?./\\[\]:<>-]*$/.test(word)) return false
+  if (word.includes('*')) return /\w/.test(word)
+  const levels = splitHierPath(word)
+  if (levels.length > 1) return alone || (word.includes('_') && levels.every(l => /^[A-Za-z_]/.test(l)))
+  return alone || /^(?:u|i|inst)_\w/i.test(word)
+}
 
-  const single = lines[0]
-  if (/^(?:pin|sram|macro|inst|mod):/i.test(single) || /[*?/]/.test(single)) {
-    const cleanLbl = single
-      .replace(/^(?:pin|sram|macro|inst|mod):/i, '')
-      .replace(/^[*?/\s]+|[*?/\s]+$/g, '')
-      .split('/')
-      .pop() || single
-    return {
-      label: cleanLbl || fallbackId,
-      patterns: single.split(/[,;]+/).map(s => s.trim()).filter(Boolean),
-      inferredPin: /^pin:/i.test(single),
-      inferredSram: /^(?:sram|macro):/i.test(single),
-    }
-  }
-  return { label: single, patterns: [] }
+/** Block names in one label line. The title line needs to look like RTL; `dma` alone there is only a title. */
+function namesInLine(line: string, isTitle: boolean): string[] {
+  const text = line.replace(/(^|\s)(?:\([^)]*\)|\[[^\]]*\])/g, ' ')
+  return text.split(/[,;]+/).flatMap(piece => {
+    const prefix = NAME_PREFIX.exec(piece)
+    const words = piece.slice(prefix?.[0].length ?? 0).trim().split(/\s+/).filter(Boolean)
+    if (prefix) return words.length ? [`${prefix[1].toLowerCase()}:${words[0]}`] : []
+    return words.filter(w => isBlockName(w, words.length === 1 && (!isTitle || (w.includes('_') && splitHierPath(w).length === 1))))
+  })
+}
+
+function splitLabelAndPatterns(rawLabel: string, fallbackId: string): { label: string; patterns: string[]; levels: string[] } {
+  const lines = stripOuterQuotes(rawLabel).split(/<br\s*\/?>|\\n|\n/gi).map(s => s.trim()).filter(Boolean)
+  if (!lines.length) return { label: fallbackId, patterns: [], levels: [] }
+  const patterns = lines.slice(1).flatMap(l => namesInLine(l, false))
+  if (patterns.length) return { label: lines[0], patterns, levels: [] }
+  const own = namesInLine(lines[0], true)
+  // A title that is nothing but the block's name reads better as its last level.
+  const title = lines[0].replace(/\s+[([].*$/, '')
+  const isName = own.length === 1 && !/\s/.test(title.replace(NAME_PREFIX, ''))
+  const levels = isName ? splitHierPath(own[0].replace(NAME_PREFIX, '').replace(/^[*?/\s]+|[*?/\s]+$/g, '')) : []
+  return { label: levels.at(-1) || lines[0], patterns: own, levels }
 }
 
 interface ParsedNodeToken {
   id: string
   hasDecl: boolean
   kind: MermaidNodeKind
-  rawLabel: string
   label: string
   patterns: string[]
+  levels: string[]
 }
 
 const NODE_SHAPES: ReadonlyArray<{ open: string; close: string; kind: MermaidNodeKind }> = [
@@ -322,6 +298,13 @@ const NODE_SHAPES: ReadonlyArray<{ open: string; close: string; kind: MermaidNod
   { open: '>', close: ']', kind: 'module' },
 ]
 
+/** A prefix on every name says more about the block than the shape it is drawn in. */
+function kindOf(patterns: readonly string[], shape: MermaidNodeKind): MermaidNodeKind {
+  if (!patterns.length) return shape
+  if (patterns.every(p => /^pin:/i.test(p))) return 'pin'
+  return patterns.every(p => /^(?:sram|macro):/i.test(p)) ? 'sram' : shape
+}
+
 function parseNodeToken(rawToken: string): ParsedNodeToken | null {
   // Strip trailing Mermaid class shorthand (`:::myClass`)
   const cleaned = rawToken.trim().replace(/:::[A-Za-z0-9_-]+$/g, '').trim()
@@ -331,26 +314,16 @@ function parseNodeToken(rawToken: string): ParsedNodeToken | null {
   const id = idMatch[1]
   const rest = idMatch[2].trim()
   if (!rest) {
-    return { id, hasDecl: false, kind: 'module', rawLabel: id, label: id, patterns: [] }
+    return { id, hasDecl: false, kind: 'module', ...splitLabelAndPatterns(id, id) }
   }
   for (const sh of NODE_SHAPES) {
     if (rest.startsWith(sh.open) && rest.endsWith(sh.close) && rest.length >= sh.open.length + sh.close.length) {
       const inner = rest.slice(sh.open.length, rest.length - sh.close.length).trim()
       const parsed = splitLabelAndPatterns(inner, id)
-      let kind = sh.kind
-      if (parsed.inferredPin) kind = 'pin'
-      else if (parsed.inferredSram) kind = 'sram'
-      return {
-        id,
-        hasDecl: true,
-        kind,
-        rawLabel: inner,
-        label: parsed.label,
-        patterns: parsed.patterns,
-      }
+      return { id, hasDecl: true, kind: kindOf(parsed.patterns, sh.kind), ...parsed }
     }
   }
-  return { id, hasDecl: false, kind: 'module', rawLabel: id, label: id, patterns: [] }
+  return { id, hasDecl: false, kind: 'module', ...splitLabelAndPatterns(id, id) }
 }
 
 interface ScannedArrow {
@@ -482,6 +455,41 @@ function splitAmpersandGroup(chunk: string): string[] {
   return out
 }
 
+/**
+ * Rewrites arrows to or from a subgraph as arrows between the nodes where its own flow starts or ends.
+ * Returns how many had too many such nodes to be drawn.
+ */
+function expandSubgraphLinks(
+  subgraphs: readonly MermaidSubgraphInfo[],
+  nodes: ReadonlyMap<string, MermaidParsedNode>,
+  edges: MermaidParsedEdge[],
+): number {
+  const members = new Map(subgraphs.map(s => [s.id, s.nodeIds]))
+  if (!edges.some(e => members.has(e.fromId) || members.has(e.toId))) return 0
+  const flowEnds = (id: string, side: 'fromId' | 'toId'): string[] => {
+    const own = members.get(id)?.filter(n => !members.has(n))
+    if (!own) return [id]
+    const inside = edges.filter(e => own.includes(e.fromId) && own.includes(e.toId) && e.style !== 'dashed' && !e.bidirectional)
+    const onFlow = own.filter(n => inside.some(e => e.fromId === n || e.toId === n))
+    const open = onFlow.filter(n => !inside.some(e => e[side] === n))
+    if (onFlow.length) return open.length ? open : onFlow
+    const active = own.filter(n => nodes.get(n)?.kind !== 'sram')
+    return active.length ? active : own
+  }
+  let unclear = 0
+  const out = edges.flatMap(e => {
+    if (!members.has(e.fromId) && !members.has(e.toId)) return [e]
+    const from = flowEnds(e.fromId, 'fromId')
+    const to = flowEnds(e.toId, 'toId')
+    const links = from.flatMap(f => to.filter(t => t !== f).map(t => ({ ...e, fromId: f, toId: t })))
+    if (links.length <= MAX_SUBGRAPH_FANOUT) return links
+    unclear += 1
+    return []
+  })
+  edges.splice(0, edges.length, ...out)
+  return unclear
+}
+
 /** Parse Mermaid `flowchart`/`graph` source text into a structured Data-path graph. */
 export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
   const src = unwrapMermaidSource(rawSource)
@@ -494,45 +502,42 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
   const subgraphStack: MermaidSubgraphInfo[] = []
   const commentMaps = new Map<string, string[]>()
   const commentLinks: { a: string; b: string; bits: number }[] = []
+  const declared = new Set<string>()
+  const levelsOf = new Map<string, string[]>()
+  const groupIds = new Set<string>()
+  const overflowNodes = new Set<string>()
+  let overflowEdges = 0
 
   if (!src) {
     return { direction, nodes: [], edges: [], subgraphs: [], warnings: [] }
   }
 
   const upsertNode = (tok: ParsedNodeToken) => {
-    const curSg = subgraphStack.length > 0 ? subgraphStack[subgraphStack.length - 1] : null
-    let existing = nodeMap.get(tok.id)
-    if (!existing) {
-      if (nodeOrder.length >= MERMAID_MAX_NODES) return null
-      existing = {
-        id: tok.id,
-        groupId: mermaidNodeGroupId(tok.id),
-        label: tok.label,
-        rawLabel: tok.rawLabel,
-        kind: tok.kind,
-        patterns: [...tok.patterns],
-        subgraph: curSg ? curSg.title : null,
-        order: nodeOrder.length,
+    let node = nodeMap.get(tok.id)
+    if (!node) {
+      if (nodeOrder.length >= MERMAID_MAX_NODES) {
+        overflowNodes.add(tok.id)
+        return null
       }
-      nodeMap.set(tok.id, existing)
+      // Long or punctuated ids can shorten to the same group id, which would merge two nodes.
+      const base = mermaidNodeGroupId(tok.id)
+      let groupId = base
+      for (let n = 2; groupIds.has(groupId); n++) groupId = `${base}_${n}`
+      groupIds.add(groupId)
+      node = { id: tok.id, groupId, label: tok.label, kind: tok.kind, patterns: tok.patterns, subgraph: null }
+      nodeMap.set(tok.id, node)
       nodeOrder.push(tok.id)
+      levelsOf.set(tok.id, tok.levels)
     } else if (tok.hasDecl) {
-      existing.label = tok.label
-      existing.rawLabel = tok.rawLabel
-      existing.kind = tok.kind
-      if (tok.patterns.length > 0) {
-        const seen = new Set(existing.patterns)
-        for (const p of tok.patterns) {
-          if (!seen.has(p)) {
-            existing.patterns.push(p)
-            seen.add(p)
-          }
-        }
-      }
+      node.label = tok.label
+      node.kind = tok.kind
+      node.patterns = declared.has(tok.id) ? Array.from(new Set([...node.patterns, ...tok.patterns])) : tok.patterns
+      levelsOf.set(tok.id, tok.levels)
     }
-    if (curSg && !existing.subgraph) existing.subgraph = curSg.title
-    if (curSg && !curSg.nodeIds.includes(tok.id)) curSg.nodeIds.push(tok.id)
-    return existing
+    if (tok.hasDecl) declared.add(tok.id)
+    node.subgraph ??= subgraphStack.at(-1)?.title ?? null
+    for (const sg of subgraphStack) if (!sg.nodeIds.includes(tok.id)) sg.nodeIds.push(tok.id)
+    return node
   }
 
   const stmts = splitMermaidStatements(src)
@@ -638,7 +643,10 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
       const a = arrows[ai]
       for (const fid of fromIds) {
         for (const tid of toIds) {
-          if (edges.length >= MERMAID_MAX_EDGES) break
+          if (edges.length >= MERMAID_MAX_EDGES) {
+            overflowEdges += 1
+            continue
+          }
           edges.push({
             fromId: fid,
             toId: tid,
@@ -652,19 +660,27 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
     }
   }
 
-  // Merge any `%% @map` comment patterns into nodes
-  for (const [nid, pats] of commentMaps.entries()) {
-    const nd = nodeMap.get(nid)
-    if (!nd) continue
-    const seen = new Set(nd.patterns)
-    for (const p of pats) {
-      if (!seen.has(p)) {
-        nd.patterns.push(p)
-        seen.add(p)
-      }
+  const unclearLinks = expandSubgraphLinks(subgraphs.filter(sg => !declared.has(sg.id)), nodeMap, edges)
+  for (const { id } of subgraphs) {
+    if (declared.has(id) || !nodeMap.delete(id)) continue
+    nodeOrder.splice(nodeOrder.indexOf(id), 1)
+    for (const sg of subgraphs) sg.nodeIds = sg.nodeIds.filter(n => n !== id)
+  }
+
+  const sameLabel = new Map<string, MermaidParsedNode[]>()
+  for (const [id, node] of nodeMap) {
+    const mapped = commentMaps.get(id)
+    if (mapped) {
+      node.patterns = mapped
+      node.mapped = true
+      node.kind = kindOf(mapped, node.kind)
+    } else if (!node.patterns.length) {
+      node.patterns = namesInLine(id, true)
     }
-    if (nd.patterns.every(p => /^pin:/i.test(p))) nd.kind = 'pin'
-    else if (nd.patterns.every(p => /^(?:sram|macro):/i.test(p))) nd.kind = 'sram'
+    sameLabel.set(node.label, [...(sameLabel.get(node.label) || []), node])
+  }
+  for (const nodes of sameLabel.values()) {
+    if (nodes.length > 1) for (const n of nodes) n.label = levelsOf.get(n.id)?.slice(-2).join('/') || n.label
   }
 
   for (const { a, b, bits } of commentLinks) {
@@ -686,6 +702,15 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
   } else if (edges.length === 0) {
     warnings.push('연결 화살표(-->, ==>, -.->)가 없어 노드 색칠만 적용됩니다.')
   }
+  if (rawSource.trim().length > MERMAID_MAX_SOURCE_LEN) {
+    warnings.push(`원문이 ${MERMAID_MAX_SOURCE_LEN.toLocaleString()}자를 넘어 뒷부분은 읽지 않았습니다.`)
+  }
+  if (overflowNodes.size || overflowEdges) {
+    warnings.push(`한도(노드 ${MERMAID_MAX_NODES} · 연결 ${MERMAID_MAX_EDGES})를 넘어 노드 ${overflowNodes.size}개 · 연결 ${overflowEdges}개를 뺐습니다.`)
+  }
+  if (unclearLinks) {
+    warnings.push(`subgraph끼리 이은 화살표 ${unclearLinks}개는 시작·끝 노드가 많아 뺐습니다. 노드끼리 이어 주세요.`)
+  }
 
   return {
     direction,
@@ -696,46 +721,6 @@ export function parseMermaidDataPath(rawSource: string): MermaidParseResult {
   }
 }
 
-interface FlatHierEntry {
-  path: string
-  leafName: string
-  cellCount: number
-}
-
-function stripCommonInstPrefix(s: string): string {
-  return s.toLowerCase().replace(/^(?:u|i|inst|blk|sub|mod)_+/i, '')
-}
-
-function normAlphaNum(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9]/g, '')
-}
-
-/** Drop descendant hierarchy paths when an ancestor path is already selected, preventing double counting. */
-function collapseRedundantDescendants(paths: string[], sep: string): string[] {
-  if (paths.length <= 1) return paths
-  const sorted = [...new Set(paths)].sort((a, b) => a.length - b.length || a.localeCompare(b))
-  const kept: string[] = []
-  for (const p of sorted) {
-    const covered = kept.some(anc => p === anc || p.startsWith(anc + sep))
-    if (!covered) kept.push(p)
-  }
-  return kept
-}
-
-function pickNodeColor(node: MermaidParsedNode, idx: number, subgraphColorMap: Map<string, string>): string {
-  // Distinct per-node color from MODULE_PALETTE keeps adjacent blocks visually separable on the floorplan.
-  // Subgraphs still have stable palette offsets when desired, while avoiding identical adjacent colors.
-  void subgraphColorMap
-  return MODULE_PALETTE[idx % MODULE_PALETTE.length]
-}
-
-export interface ResolveMermaidContext {
-  scene: FloorplanScene | null
-  cellPackStore?: CellPackStore | null
-  cellNamePackStore?: CellNamePackStore | null
-  macros: readonly EffectiveMacroBox[]
-}
-
 /**
  * Auto-map parsed Mermaid nodes onto actual Floorplan std-cell hierarchies,
  * Hard Macros/SRAMs, and boundary IO pins.
@@ -743,376 +728,34 @@ export interface ResolveMermaidContext {
 export function resolveMermaidToFloorplan(
   rawSourceOrParsed: string | MermaidParseResult,
   ctx: ResolveMermaidContext,
-  overridePatternsByNodeId?: Readonly<Record<string, string>>,
 ): MermaidResolveResult {
   const parsed = typeof rawSourceOrParsed === 'string'
     ? parseMermaidDataPath(rawSourceOrParsed)
     : rawSourceOrParsed
 
-  const sep = ctx.cellPackStore?.index.hier_separator || '/'
-  const pins = ctx.scene?.pins || []
-  const macros = ctx.macros || []
-  const sramMacros = macros.filter(m => m.kind === 'sram')
-
-  // Build flat std-cell hierarchy list from CellPackStore (or module_regions fallback)
-  const flatModules: FlatHierEntry[] = []
-  const flatModuleSet = new Set<string>()
-  if (ctx.cellPackStore) {
-    const walk = (nodes: CellTreeNode[]) => {
-      for (const t of nodes) {
-        if (!flatModuleSet.has(t.node.path)) {
-          flatModuleSet.add(t.node.path)
-          flatModules.push({ path: t.node.path, leafName: t.node.name, cellCount: t.subtreeCellCount })
-        }
-        if (t.children.length) walk(t.children)
-      }
+  const matches = matchDiagramNodes(parsed.nodes, ctx)
+  const nodes = parsed.nodes.map((node, i): ResolvedMermaidNode => {
+    const { blocks, sure, takenBy } = matches[i]
+    const color = MODULE_PALETTE[i % MODULE_PALETTE.length]
+    const group = { color, groupId: node.groupId, groupName: node.label }
+    const layers: ModuleLayer[] = blocks.filter(b => b.kind !== 'pin').map(b => ({
+      path: b.path,
+      ...group,
+      ...(b.kind === 'macro' ? { isMacro: true } : {}),
+      ...(b.pattern ? { matchPattern: b.pattern } : {}),
+    }))
+    const pins = blocks.filter(b => b.kind === 'pin').map(b => b.path.replace(/^pin:/, ''))
+    if (pins.length) {
+      const path = `pin:${pins.join(',')}`
+      layers.push({ path, ...group, isPin: true, matchPattern: path })
     }
-    walk(ctx.cellPackStore.treeRoots)
-  } else {
-    for (const mr of (ctx.scene?.module_regions || [])) {
-      if (!flatModuleSet.has(mr.hier_path)) {
-        flatModuleSet.add(mr.hier_path)
-        flatModules.push({
-          path: mr.hier_path,
-          leafName: mr.hier_path.split(sep).pop() || mr.hier_path,
-          cellCount: mr.cell_count,
-        })
-      }
-    }
-  }
-
-  const hierTree = ctx.cellNamePackStore?.hierTree || null
-
-  const matchModulesByPattern = (rawPat: string, cap = 32): string[] => {
-    const pat = compileSearchPattern(rawPat)
-    if (!pat) return []
-    const hits: { path: string; score: number }[] = []
-    for (const inst of flatModules) {
-      const sc = scoreMatch(inst.path, inst.leafName, pat)
-      if (sc !== null) hits.push({ path: inst.path, score: sc })
-    }
-    if (hits.length === 0 && hierTree) {
-      const deep = hierTree.searchNodes(rawPat, { limit: cap })
-      for (const it of deep.items) {
-        hits.push({ path: it.path, score: it.score })
-      }
-    }
-    hits.sort((a, b) => (b.score - a.score) || (a.path.length - b.path.length) || a.path.localeCompare(b.path))
-    return collapseRedundantDescendants(hits.slice(0, cap).map(h => h.path), sep)
-  }
-
-  const matchMacrosByPattern = (rawPat: string, preferSramOnly: boolean, cap = 64): string[] => {
-    const pat = compileSearchPattern(rawPat)
-    if (!pat) return []
-    const runPool = (pool: readonly EffectiveMacroBox[]) => {
-      const hits: { path: string; score: number }[] = []
-      for (const m of pool) {
-        const leaf = m.inst_name.split(sep).pop() || m.inst_name
-        const sc = scoreMatch(m.inst_name, leaf, pat)
-        if (sc !== null) hits.push({ path: m.inst_name, score: sc })
-      }
-      hits.sort((a, b) => (b.score - a.score) || (a.path.length - b.path.length) || a.path.localeCompare(b.path))
-      return hits.slice(0, cap).map(h => h.path)
-    }
-    if (preferSramOnly && sramMacros.length > 0) {
-      const sramHits = runPool(sramMacros)
-      if (sramHits.length > 0) return sramHits
-    }
-    return runPool(macros)
-  }
-
-  const fuzzyMatchBest = (node: MermaidParsedNode): {
-    kind: 'module' | 'sram' | 'pin' | 'none'
-    paths: string[]
-    pinPattern?: string
-    pinCount?: number
-  } => {
-    const cands = [node.id, node.label]
-      .map(s => s.trim())
-      .filter(s => s.length >= 2)
-    const tokens: string[] = []
-    const seenTok = new Set<string>()
-    for (const c of cands) {
-      for (const t of [c, stripCommonInstPrefix(c), normAlphaNum(c)]) {
-        if (t.length >= 2 && !seenTok.has(t)) {
-          seenTok.add(t)
-          tokens.push(t)
-        }
-      }
-    }
-    if (tokens.length === 0) return { kind: 'none', paths: [] }
-
-    const tryPins = () => {
-      for (const tok of tokens) {
-        const matched = resolvePinPattern(`*${tok}*`, pins)
-        if (matched.length > 0 && matched.length < Math.max(20, pins.length * 0.6)) {
-          return { kind: 'pin' as const, paths: [`pin:*${tok}*`], pinPattern: `pin:*${tok}*`, pinCount: matched.length }
-        }
-      }
-      return null
-    }
-    const tryMacros = (preferSram: boolean) => {
-      const pool = preferSram && sramMacros.length > 0 ? sramMacros : macros
-      for (const tok of tokens) {
-        const hits: { path: string; score: number }[] = []
-        for (const m of pool) {
-          const leaf = m.inst_name.split(sep).pop() || m.inst_name
-          const normLeaf = normAlphaNum(stripCommonInstPrefix(leaf))
-          const normFull = normAlphaNum(m.inst_name)
-          const tokNorm = normAlphaNum(tok)
-          if (!tokNorm) continue
-          if (normLeaf === tokNorm) hits.push({ path: m.inst_name, score: 1000 })
-          else if (normLeaf.includes(tokNorm)) hits.push({ path: m.inst_name, score: 650 })
-          else if (tokNorm.length >= 3 && normFull.includes(tokNorm)) hits.push({ path: m.inst_name, score: 420 })
-        }
-        if (hits.length > 0) {
-          hits.sort((a, b) => (b.score - a.score) || a.path.localeCompare(b.path))
-          const topScore = hits[0].score
-          const best = hits.filter(h => h.score >= topScore - 50).slice(0, 32).map(h => h.path)
-          return { kind: 'sram' as const, paths: best }
-        }
-      }
-      return null
-    }
-    const tryModules = () => {
-      for (const tok of tokens) {
-        const tokNorm = normAlphaNum(tok)
-        if (tokNorm.length < 2) continue
-        const hits: { path: string; score: number }[] = []
-        for (const inst of flatModules) {
-          const leafNorm = normAlphaNum(stripCommonInstPrefix(inst.leafName))
-          if (leafNorm === tokNorm) hits.push({ path: inst.path, score: 1000 })
-          else if (tokNorm.length >= 3 && leafNorm.includes(tokNorm)) hits.push({ path: inst.path, score: 650 })
-        }
-        if (hits.length === 0 && hierTree && tokNorm.length >= 3) {
-          const deep = hierTree.searchNodes(`*${tok}*`, { limit: 12 })
-          for (const it of deep.items) hits.push({ path: it.path, score: it.score })
-        }
-        if (hits.length > 0) {
-          hits.sort((a, b) => (b.score - a.score) || (a.path.length - b.path.length) || a.path.localeCompare(b.path))
-          const topScore = hits[0].score
-          const collapsed = collapseRedundantDescendants(
-            hits.filter(h => h.score >= topScore - 60).slice(0, 16).map(h => h.path),
-            sep,
-          )
-          return { kind: 'module' as const, paths: collapsed }
-        }
-      }
-      return null
-    }
-
-    if (node.kind === 'pin') return tryPins() || tryModules() || tryMacros(false) || { kind: 'none', paths: [] }
-    if (node.kind === 'sram') return tryMacros(true) || tryModules() || { kind: 'none', paths: [] }
-    return tryModules() || tryMacros(false) || tryPins() || { kind: 'none', paths: [] }
-  }
-
-  const subgraphColorMap = new Map<string, string>()
-  const resolvedNodes: ResolvedMermaidNode[] = []
-  const allLayers: ModuleLayer[] = []
-  const claimedLayerKey = new Set<string>()
-
-  parsed.nodes.forEach((node, idx) => {
-    const color = pickNodeColor(node, idx, subgraphColorMap)
-    const overridePat = overridePatternsByNodeId?.[node.id]?.trim()
-    const explicitPatterns = overridePat
-      ? overridePat.split(/[,;]+/).map(s => s.trim()).filter(Boolean)
-      : node.patterns
-
-    const layers: ModuleLayer[] = []
-    let matchedMacroCount = 0
-    let matchedModuleCount = 0
-    let matchedPinCount = 0
-    const pinPatternsCollected: string[] = []
-    let confidence: MermaidMatchConfidence = 'unmapped'
-
-    const pushLayer = (layer: ModuleLayer) => {
-      const dedupKey = `${layer.isPin ? 'P' : layer.isMacro ? 'M' : 'I'}:${layer.path}`
-      if (claimedLayerKey.has(dedupKey)) return
-      claimedLayerKey.add(dedupKey)
-      layers.push(layer)
-    }
-
-    if (explicitPatterns.length > 0) {
-      for (const rawPat of explicitPatterns) {
-        const lower = rawPat.toLowerCase()
-        if (lower.startsWith('pin:')) {
-          const cleanPinPat = rawPat.slice(4).trim()
-          const matchedPins = resolvePinPattern(cleanPinPat, pins)
-          if (matchedPins.length > 0) {
-            pinPatternsCollected.push(cleanPinPat)
-            matchedPinCount += matchedPins.length
-          }
-          continue
-        }
-        if (lower.startsWith('sram:') || lower.startsWith('macro:')) {
-          const clean = rawPat.slice(rawPat.indexOf(':') + 1).trim()
-          const hits = matchMacrosByPattern(clean, lower.startsWith('sram:'))
-          for (const h of hits) {
-            pushLayer({
-              path: h,
-              color,
-              groupId: node.groupId,
-              groupName: node.label,
-              isMacro: true,
-              matchPattern: rawPat,
-            })
-            matchedMacroCount += 1
-          }
-          continue
-        }
-        if (lower.startsWith('inst:') || lower.startsWith('mod:')) {
-          const clean = rawPat.slice(rawPat.indexOf(':') + 1).trim()
-          const hits = matchModulesByPattern(clean)
-          for (const h of hits) {
-            pushLayer({
-              path: h,
-              color,
-              groupId: node.groupId,
-              groupName: node.label,
-              matchPattern: rawPat,
-            })
-            matchedModuleCount += 1
-          }
-          continue
-        }
-
-        // Unprefixed explicit pattern: order search by node shape hint
-        if (node.kind === 'pin') {
-          const matchedPins = resolvePinPattern(rawPat, pins)
-          if (matchedPins.length > 0) {
-            pinPatternsCollected.push(rawPat)
-            matchedPinCount += matchedPins.length
-            continue
-          }
-        }
-        if (node.kind === 'sram') {
-          const mHits = matchMacrosByPattern(rawPat, true)
-          if (mHits.length > 0) {
-            for (const h of mHits) {
-              pushLayer({
-                path: h,
-                color,
-                groupId: node.groupId,
-                groupName: node.label,
-                isMacro: true,
-                matchPattern: rawPat,
-              })
-              matchedMacroCount += 1
-            }
-            continue
-          }
-        }
-        const modHits = matchModulesByPattern(rawPat)
-        if (modHits.length > 0) {
-          for (const h of modHits) {
-            pushLayer({
-              path: h,
-              color,
-              groupId: node.groupId,
-              groupName: node.label,
-              matchPattern: rawPat,
-            })
-            matchedModuleCount += 1
-          }
-          continue
-        }
-        const macFallback = matchMacrosByPattern(rawPat, false)
-        if (macFallback.length > 0) {
-          for (const h of macFallback) {
-            pushLayer({
-              path: h,
-              color,
-              groupId: node.groupId,
-              groupName: node.label,
-              isMacro: true,
-              matchPattern: rawPat,
-            })
-            matchedMacroCount += 1
-          }
-          continue
-        }
-        const pinFallback = resolvePinPattern(rawPat, pins)
-        if (pinFallback.length > 0) {
-          pinPatternsCollected.push(rawPat)
-          matchedPinCount += pinFallback.length
-        }
-      }
-
-      if (pinPatternsCollected.length > 0) {
-        const combined = `pin:${pinPatternsCollected.join(',')}`
-        pushLayer({
-          path: combined,
-          color,
-          groupId: node.groupId,
-          groupName: node.label,
-          isPin: true,
-          matchPattern: combined,
-        })
-      }
-      if (layers.length > 0) confidence = 'pattern'
-    } else {
-      const fz = fuzzyMatchBest(node)
-      if (fz.kind === 'pin' && fz.pinPattern) {
-        pushLayer({
-          path: fz.pinPattern,
-          color,
-          groupId: node.groupId,
-          groupName: node.label,
-          isPin: true,
-          matchPattern: fz.pinPattern,
-        })
-        matchedPinCount = fz.pinCount || 0
-        confidence = 'fuzzy'
-      } else if (fz.kind === 'sram' && fz.paths.length > 0) {
-        for (const h of fz.paths) {
-          pushLayer({
-            path: h,
-            color,
-            groupId: node.groupId,
-            groupName: node.label,
-            isMacro: true,
-          })
-          matchedMacroCount += 1
-        }
-        confidence = 'fuzzy'
-      } else if (fz.kind === 'module' && fz.paths.length > 0) {
-        for (const h of fz.paths) {
-          pushLayer({
-            path: h,
-            color,
-            groupId: node.groupId,
-            groupName: node.label,
-          })
-          matchedModuleCount += 1
-        }
-        confidence = 'fuzzy'
-      }
-    }
-
-    const kindFlags = [matchedModuleCount > 0, matchedMacroCount > 0, matchedPinCount > 0].filter(Boolean).length
-    const matchedKind: ResolvedMermaidNode['matchedKind'] =
-      kindFlags === 0
-        ? 'none'
-        : kindFlags > 1
-          ? 'mixed'
-          : matchedPinCount > 0
-            ? 'pin'
-            : matchedMacroCount > 0
-              ? 'sram'
-              : 'module'
-
-    allLayers.push(...layers)
-    resolvedNodes.push({
+    return {
       node,
       color,
-      confidence,
-      matchedKind,
-      matchedPaths: layers.map(l => l.path),
-      matchedMacroCount,
-      matchedModuleCount,
-      matchedPinCount,
+      confidence: !layers.length ? 'unmapped' : sure ? 'sure' : 'guess',
       layers,
-    })
+      ...(takenBy ? { takenBy } : {}),
+    }
   })
 
   // Build deterministic DataFlowEdges using resolved groupIds
@@ -1138,15 +781,42 @@ export function resolveMermaidToFloorplan(
     })
   }
 
-  const unmappedNodes = resolvedNodes.filter(r => r.layers.length === 0)
+  const unmappedNodes = nodes.filter(n => n.confidence === 'unmapped')
   return {
     parsed,
-    nodes: resolvedNodes,
-    moduleLayers: allLayers,
+    nodes,
+    moduleLayers: nodes.flatMap(n => n.layers),
     flowEdges,
-    mappedCount: resolvedNodes.length - unmappedNodes.length,
+    mappedCount: nodes.length - unmappedNodes.length,
+    guessedNodes: nodes.filter(n => n.confidence === 'guess'),
     unmappedNodes,
   }
+}
+
+/** Replaces the `%% @<head> = ...` line of the diagram, or appends it. */
+export function withMermaidDirective(source: string, head: string, value: string): string {
+  const name = head.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+')
+  const line = new RegExp(`^\\s*%%\\s*@?${name}\\s*[:=].*$`, 'im')
+  const directive = `  %% @${head} = ${value}`
+  return line.test(source) ? source.replace(line, () => directive) : `${source.trimEnd()}\n${directive}`
+}
+
+/** Writes guessed blocks into the diagram as `%% @map` lines, which makes them the user's own choice. */
+export function confirmGuesses(source: string, guesses: readonly ResolvedMermaidNode[]): string {
+  return guesses.reduce((src, g) => withMermaidDirective(src, `map ${g.node.id}`,
+    g.layers.map(l => (l.isPin ? l.path : `${l.isMacro ? 'macro' : 'mod'}:${l.path}`)).join(', ')), source)
+}
+
+/** Swaps in the layers of these nodes, keeping the user's colours, order and other layers. */
+export function replaceNodeLayers(layers: readonly ModuleLayer[], nodes: readonly ResolvedMermaidNode[]): ModuleLayer[] {
+  let out = [...layers]
+  for (const { node, layers: next } of nodes) {
+    const at = out.findIndex(l => l.groupId === node.groupId)
+    const color = at < 0 ? undefined : out[at].color
+    out = out.filter(l => l.groupId !== node.groupId)
+    out.splice(at < 0 ? out.length : at, 0, ...next.map(l => (color ? { ...l, color } : l)))
+  }
+  return out
 }
 
 /**

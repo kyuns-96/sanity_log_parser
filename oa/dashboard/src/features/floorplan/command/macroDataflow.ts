@@ -41,6 +41,8 @@ export interface PlacementFlow {
   points: Map<string, [number, number]>
   /** Port buses that carry data but have no location yet. */
   unplacedPorts: number
+  /** Diagram nodes left out because the user has not confirmed which block they are. */
+  guessedNodes: number
 }
 
 const byName = (a: EffectiveMacroBox, b: EffectiveMacroBox) =>
@@ -197,7 +199,7 @@ export function flowFromNetlist(
 
   const raw = rawGroups(flow, movable)
   addGrouping(links, raw)
-  return { groups: splitByFootprint(raw), links, points, unplacedPorts: lostPorts.size }
+  return { groups: splitByFootprint(raw), links, points, unplacedPorts: lostPorts.size, guessedNodes: 0 }
 }
 
 /** Shortest wildcard pattern list that selects exactly `members` among all macros. */
@@ -335,6 +337,8 @@ export function flowFromDiagram(
   const taken = new Set<string>()
   let unplacedPorts = 0
   for (const n of res.nodes) {
+    // A wrong guess would move the wrong macros.
+    if (n.confidence === 'guess') continue
     const members = n.layers.filter(l => l.isMacro).map(l => macroOf.get(l.path)).filter((m): m is EffectiveMacroBox => Boolean(m))
     const { groupId } = n.node
     if (members.length) {
@@ -377,5 +381,5 @@ export function flowFromDiagram(
   const rest = movable.filter(m => !taken.has(m.inst_name)).sort(byName)
   for (const members of groupBy(rest, clusterKeyOf).values()) raw.push({ bus: false, members })
   addGrouping(links, raw)
-  return { groups: splitByFootprint(raw), links, points, unplacedPorts }
+  return { groups: splitByFootprint(raw), links, points, unplacedPorts, guessedNodes: res.guessedNodes.length }
 }

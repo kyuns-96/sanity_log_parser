@@ -4,9 +4,9 @@ import { hasDriveClockSplitData, hasDriveD8Data, hasDriveDeltaData, normalizeDen
 import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import { resolveVersionStage } from '../designSteps'
 import { FLOORPLAN_COMMAND_SCHEMA_VERSION } from '../floorplanCommandSchema'
-import { type FloorplanCommandHost } from './engineTypesAndMatchers'
+import { getEffectiveMacrosForPane, type FloorplanCommandHost } from './engineTypesAndMatchers'
 import { countCornerVertices, hasRoiSplitVertices } from '../utilProbePolygon'
-import { parseMermaidDataPath } from '../mermaidDataPath'
+import { resolveMermaidToFloorplan } from '../mermaidDataPath'
 
 /* -------------------------------------------------------------------------- */
 /* Compact Context Digest (Phase 2 LLM Input Contract, ~3–8 KB)               */
@@ -288,13 +288,22 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         const edges = host.flowEdges || []
         const src = (host.mermaidSource || '').trim()
         if (!edges.length && !src) return null
-        const parsed = src ? parseMermaidDataPath(src) : null
+        const resolved = src
+          ? resolveMermaidToFloorplan(src, {
+              scene: primaryPane?.scene ?? null,
+              cellPackStore: primaryPane?.cellPackStore,
+              cellNamePackStore: primaryPane?.cellNamePackStore,
+              macros: primaryPane ? getEffectiveMacrosForPane(host, primaryPane) : [],
+            })
+          : null
+        const parsed = resolved?.parsed
         const placedGids = new Set((primaryPane?.moduleLayers || []).map(l => l.groupId).filter((x): x is string => Boolean(x)))
         const unmappedIds = parsed ? parsed.nodes.filter(n => !placedGids.has(n.groupId)).map(n => n.id) : []
         return {
           active: true,
           node_count: parsed ? parsed.nodes.length : placedGids.size,
           mapped_count: parsed ? parsed.nodes.length - unmappedIds.length : placedGids.size,
+          guessed_nodes: (resolved?.guessedNodes || []).slice(0, 12).map(g => `${g.node.id}=${g.layers[0].path}`),
           unmapped_nodes: unmappedIds.slice(0, 12),
           nodes: parsed ? parsed.nodes.slice(0, 48).map(n => `${n.id}=${n.label}`) : [],
           edge_count: edges.length,

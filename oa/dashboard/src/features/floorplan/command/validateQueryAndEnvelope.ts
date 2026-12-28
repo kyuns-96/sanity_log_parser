@@ -1038,6 +1038,7 @@ export function describeActionShort(action: FloorplanAction): string {
       const op = action.operation || 'apply'
       if (op === 'clear') return 'Mermaid Data-path 해제'
       if (op === 'remap_node') return `Mermaid 노드 '${action.nodeId}' 재매핑`
+      if (op === 'confirm_guess') return action.nodeId ? `Mermaid 추정 노드 '${action.nodeId}' 확정` : 'Mermaid 추정 노드 모두 확정'
       if (op === 'extract') return 'Netlist에서 메모리 dataflow 추출'
       if (op === 'set_link') return `Data-path 연결 ${action.fromNode} ↔ ${action.toNode} ${action.bits ? `${action.bits}b` : '제거'}`
       if (op === 'toggle_control') return `제어 경로(-.->) ${action.showControlEdges ? '표시' : '숨김'}`

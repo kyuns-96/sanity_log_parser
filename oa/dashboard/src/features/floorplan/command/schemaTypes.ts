@@ -637,7 +637,8 @@ export type FloorplanAction =
     }
   | {
       type: 'datapath.import_mermaid'
-      operation?: 'apply' | 'clear' | 'remap_node' | 'toggle_control' | 'extract' | 'set_link'
+      /** `confirm_guess` accepts the guessed block of `nodeId`, or of every guessed node without it. */
+      operation?: 'apply' | 'clear' | 'remap_node' | 'confirm_guess' | 'toggle_control' | 'extract' | 'set_link'
       mermaid?: string
       clearPrevious?: boolean
       nodeId?: string

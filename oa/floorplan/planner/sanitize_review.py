@@ -1805,6 +1805,10 @@ def _sanitize_action(raw: Any) -> dict[str, Any] | None:
                 return None
             out["nodeId"] = nid
             out["pattern"] = pat
+        elif op == "confirm_guess":
+            nid = _clean_str(raw.get("nodeId"), 120)
+            if nid:
+                out["nodeId"] = nid
         elif op == "set_link":
             src, dst = _clean_str(raw.get("fromNode"), 120), _clean_str(raw.get("toNode"), 120)
             bits = _coerce_num(raw.get("bits"))

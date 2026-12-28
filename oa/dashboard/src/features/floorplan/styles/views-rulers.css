@@ -370,7 +370,6 @@
 .fp-dc-mmd-kpi.is-warn b { color: #b45309; }
 :root[data-theme='dark'] .fp-dc-mmd-kpi.is-warn,
 :root[data-theme='dark'] .fp-dc-mmd-kpi.is-warn b { color: #fcd34d; }
-.fp-dc-mmd-unmapped,
 .fp-dc-mmd-detours {
   display: flex;
   flex-direction: column;
@@ -378,41 +377,74 @@
   padding-top: 4px;
   border-top: 1px dashed var(--line);
 }
-.fp-dc-mmd-subhead {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10.5px;
-  font-weight: 600;
-  color: #b45309;
+.fp-dc-mmd-review {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, var(--line));
+  background: color-mix(in srgb, #f59e0b 6%, var(--surface));
 }
-:root[data-theme='dark'] .fp-dc-mmd-subhead { color: #fcd34d; }
-.fp-dc-mmd-unmap-row {
+.fp-dc-mmd-subhead {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-}
-.fp-dc-mmd-unmap-lbl {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--ink);
+}
+.fp-dc-mmd-rv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 196px;
+  overflow-y: auto;
+}
+.fp-dc-mmd-rv-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 11px;
+}
+.fp-dc-mmd-rv-row small { font-size: 10px; color: var(--text-muted); }
+.fp-dc-mmd-rv-row .fp-dc-mmd-rv-problem { flex-basis: 100%; color: #b45309; }
+:root[data-theme='dark'] .fp-dc-mmd-rv-row .fp-dc-mmd-rv-problem { color: #fcd34d; }
+.fp-dc-mmd-rv-name {
+  flex: 0 0 92px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fp-dc-mmd-rv-name:disabled { cursor: default; }
+.fp-dc-mmd-rv-name:not(:disabled):hover { color: var(--accent); }
+/* The end of a path tells blocks apart, so a long one is cut at the front. */
+.fp-dc-mmd-rv-path {
+  flex: 1 1 60px;
+  min-width: 0;
+  direction: rtl;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.fp-dc-mmd-unmap-in {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-.fp-dc-mmd-unmap-in input {
-  width: 116px;
+.fp-dc-mmd-rv-row input {
+  flex: 1 1 60px;
+  min-width: 0;
   height: 22px;
   padding: 0 6px;
   border-radius: 4px;

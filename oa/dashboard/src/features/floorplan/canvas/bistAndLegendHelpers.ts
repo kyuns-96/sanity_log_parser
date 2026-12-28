@@ -183,6 +183,15 @@ export function computeBistVisualGroups(params: {
     return { bistVisualGroups: groups, bistControllerMacroMap: ctrlMacroMap }
 }
 
+/** Centre of every colored group, for measuring the distances of a Data-path. */
+export function groupAnchorsOf(items: readonly CellLegendItem[]): Map<string, { x: number; y: number; name: string }> {
+  const out = new Map<string, { x: number; y: number; name: string }>()
+  for (const { anchor, layer, groupName } of items) {
+    if (anchor && layer.groupId) out.set(layer.groupId, { x: anchor.x, y: anchor.y, name: groupName || layer.groupName || layer.path })
+  }
+  return out
+}
+
 export function computeCellLegendItems(params: {
   cellPackStore?: CellPackStore | null
   cellNamePackStore?: CellNamePackStore | null

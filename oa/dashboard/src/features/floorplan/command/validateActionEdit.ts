@@ -1020,9 +1020,9 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const rawOp = typeof raw.operation === 'string' ? raw.operation : 'apply'
       if (
         rawOp !== 'apply' && rawOp !== 'clear' && rawOp !== 'remap_node' && rawOp !== 'toggle_control'
-        && rawOp !== 'extract' && rawOp !== 'set_link'
+        && rawOp !== 'extract' && rawOp !== 'set_link' && rawOp !== 'confirm_guess'
       ) {
-        return { ok: false, errors: ["datapath.import_mermaid requires operation: 'apply' | 'clear' | 'remap_node' | 'toggle_control' | 'extract' | 'set_link'."] }
+        return { ok: false, errors: ["datapath.import_mermaid requires operation: 'apply' | 'clear' | 'remap_node' | 'confirm_guess' | 'toggle_control' | 'extract' | 'set_link'."] }
       }
       const fromNode = asNonEmptyString(raw.fromNode, 120)
       const toNode = asNonEmptyString(raw.toNode, 120)

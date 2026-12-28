@@ -292,7 +292,7 @@ def sanitize_view_config(raw: Any, *, strip_design_specific: bool = False, fallb
     module_layers_raw = raw.get("moduleLayers") if isinstance(raw.get("moduleLayers"), list) else []
     parsed_layers: list[dict[str, Any]] = []
     for entry in module_layers_raw:
-        if len(parsed_layers) >= 400 or not isinstance(entry, dict):
+        if len(parsed_layers) >= 800 or not isinstance(entry, dict):
             continue
         path = _safe_str(entry.get("path"), 512)
         if not path:
@@ -356,7 +356,7 @@ def sanitize_view_config(raw: Any, *, strip_design_specific: bool = False, fallb
         clean_edges: list[dict[str, Any]] = []
         seen_eids: set[str] = set()
         for fe in raw_flow_edges:
-            if len(clean_edges) >= 160 or not isinstance(fe, dict):
+            if len(clean_edges) >= 320 or not isinstance(fe, dict):
                 continue
             fg = _safe_str(fe.get("fromGroupId"), 80)
             tg = _safe_str(fe.get("toGroupId"), 80)
