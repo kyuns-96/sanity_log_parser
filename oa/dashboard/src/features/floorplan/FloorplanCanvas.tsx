@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
-import { evaluateSandboxState, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
+import { evaluateSandboxState, macroWorldPolygon, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
 import { getLodTier, type ModuleLayer } from './moduleContours'
 import type { DataFlowEdge, FlowView } from './mermaidDataPath'
 import type { CellPackStore } from './cellPack'
@@ -27,7 +27,7 @@ import { type CtsClockLongestPath } from './canvas/ctsLongestPath'
 import { type BlockageTransformDraft, type HaloResizeDraft } from './canvas/BlockageAndHaloOverlay'
 import { resolveEffectiveBlockages } from './canvas/blockageModel'
 import { CellPaintOverlayRenderer, type PaintedCellItem, type SelectedCellItem } from './canvas/cellPaintOverlay'
-import { selectedCellsPairDistance } from './canvas/cellPairDistance'
+import { selectedPairDistance } from './canvas/cellPairDistance'
 import { useFloorplanImperativeHandle } from './canvas/useFloorplanImperativeHandle'
 import { useFloorplanGlLifecycle } from './canvas/useFloorplanGlLifecycle'
 import { useFloorplanNetRoutesGl } from './canvas/useFloorplanNetRoutesGl'
@@ -496,8 +496,19 @@ export function FloorplanCanvas({
   const [cellSelectMode, setCellSelectMode] = useState(false)
   const [selectedCells, setSelectedCells] = useState<Map<string, SelectedCellItem>>(() => new Map())
   const selectedCellsRef = useRef<Map<string, SelectedCellItem>>(selectedCells); selectedCellsRef.current = selectedCells
-  /** Exactly two Ctrl+click selected cells → temporary shortest boundary distance overlay. */
-  const cellPairDistance = useMemo(() => selectedCellsPairDistance(selectedCells), [selectedCells])
+  /** Exactly two Ctrl+click selected items (cell + cell, macro + cell, macro + macro) → temporary shortest distance overlay. */
+  const cellPairDistance = useMemo(() => {
+    if (selectedCells.size + selectedSet.size !== 2) return null
+    const macroPolys: [number, number][][] = []
+    for (const name of selectedSet) {
+      const m = sandbox.effectiveMacros.find(x => x.inst_name === name)
+      if (!m) return null
+      macroPolys.push(macroWorldPolygon(m))
+    }
+    return selectedPairDistance(selectedCells, macroPolys)
+  }, [selectedCells, selectedSet, sandbox.effectiveMacros])
+  const cellPairDistanceRef = useRef<number | null>(null)
+  cellPairDistanceRef.current = cellPairDistance?.distUm ?? null
   const [selectionTruncated, setSelectionTruncated] = useState(false)
   const [paintedCells, setPaintedCells] = useState<Map<string, PaintedCellItem>>(() => new Map())
   const paintedCellsRef = useRef<Map<string, PaintedCellItem>>(paintedCells); paintedCellsRef.current = paintedCells
@@ -749,7 +760,7 @@ export function FloorplanCanvas({
 
   useFloorplanImperativeHandle({
     canvasHandleRef, captureFnRef, copyCaptureToClipboardFnRef, currentViewStateRef, stageSizeRef,
-    rulersRef, stopArrowPan, viewSyncTimerRef, applyGenRef, suppressViewSyncRef, setLayers,
+    rulersRef, cellPairDistanceRef, stopArrowPan, viewSyncTimerRef, applyGenRef, suppressViewSyncRef, setLayers,
     canvasOpsRef, setDensityMap, setView, setCellLabelMode, setGroupPillOffsets, setGroupFlowArcOffsets,
     setHoveredName, setHoveredPinId, setHoveredModule, releaseViewSyncSuppression,
     suppressCameraBroadcastRef, centerX, centerY, canvasAuxRef,

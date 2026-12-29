@@ -2065,7 +2065,7 @@ export function useFloorplanPointerDrag({
           }
         }
         if (hit) {
-          clearSelection()
+          // Ctrl/Shift toggles keep the macro selection so a macro + cell pair can be selected.
           selectSingleOrToggleCell(hit, resolvedName, true)
         } else if (!drag.additive) {
           clearCellSelection(true)
@@ -2160,7 +2160,7 @@ export function useFloorplanPointerDrag({
           }
         }
         if (hit) {
-          clearSelection()
+          if (!drag.toggleCell) clearSelection()
           selectSingleOrToggleCell(hit, resolvedName, Boolean(drag.toggleCell))
           return
         }
