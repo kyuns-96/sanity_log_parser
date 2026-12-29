@@ -631,15 +631,33 @@ def process_one_queued_placement_job(
                 block_id=str(scope["block_id"]),
                 limit=5,
             )
-            golden_entries = list_golden_fp_profiles(
-                conn,
-                schema,
-                project_filter=req_dict.get("golden_project_filter"),
-                prefer_project_id=str(scope["project_id"]),
-                include_full_pack=False,
-                limit=20,
-            )
-            playbook = load_latest_golden_playbook(conn, schema)
+            use_golden = bool(req_dict.get("use_golden_pool", True))
+            if use_golden:
+                raw_allowed = req_dict.get("allowed_golden_project_ids")
+                if isinstance(raw_allowed, list):
+                    allowed_ids: set[str] | None = {str(x) for x in raw_allowed if x}
+                else:
+                    allowed_ids = {str(scope["project_id"])}
+                    if scope.get("area_project_id"):
+                        allowed_ids.add(str(scope["area_project_id"]))
+                golden_entries = list_golden_fp_profiles(
+                    conn,
+                    schema,
+                    project_filter=req_dict.get("golden_project_filter"),
+                    prefer_project_id=str(scope["project_id"]),
+                    allowed_project_ids=allowed_ids,
+                    include_full_pack=False,
+                    limit=20,
+                )
+                playbook = load_latest_golden_playbook(
+                    conn,
+                    schema,
+                    allowed_project_ids=allowed_ids,
+                    project_filter=req_dict.get("golden_project_filter"),
+                )
+            else:
+                golden_entries = []
+                playbook = None
 
         def _on_progress(stage: str, pct: int, done_calls: int, eta: float | None) -> None:
             try:

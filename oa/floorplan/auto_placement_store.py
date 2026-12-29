@@ -911,11 +911,14 @@ def list_golden_fp_profiles(
     *,
     project_filter: str | None = None,
     prefer_project_id: str | None = None,
+    allowed_project_ids: set[str] | None = None,
     include_full_pack: bool = False,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    """Retrieve cross-project Golden FP pool (D9), prioritizing `prefer_project_id`."""
+    """Retrieve Golden FP pool (D9), restricted to `allowed_project_ids` when provided."""
     if not _table_exists(conn, schema):
+        return []
+    if allowed_project_ids is not None and not allowed_project_ids:
         return []
     tbl = sql.Identifier(schema, "di_design_artifact")
     where_parts = [
@@ -924,6 +927,12 @@ def list_golden_fp_profiles(
         "view_name LIKE %s",
     ]
     params: list[Any] = [ARTIFACT_KIND_PLACEMENT_FEEDBACK, f"{VIEW_PREFIX_GOLDEN_PROFILE}%"]
+    if allowed_project_ids is not None:
+        allowed_list = sorted(str(x) for x in allowed_project_ids if x)
+        if not allowed_list:
+            return []
+        where_parts.append("(project_id = ANY(%s) OR area_project_id::text = ANY(%s))")
+        params.extend([allowed_list, allowed_list])
     if project_filter:
         where_parts.append("(project_id=%s OR area_project_id::text=%s)")
         params.extend([project_filter, project_filter])
@@ -969,26 +978,52 @@ def list_golden_fp_profiles(
     return out
 
 
+def _row_source_projects(row: dict[str, Any], doc: dict[str, Any]) -> set[str]:
+    meta = row.get("metadata") or {}
+    raw = doc.get("source_project_ids") or meta.get("source_project_ids")
+    if isinstance(raw, list) and raw:
+        return {str(x) for x in raw if x}
+    fallback: set[str] = set()
+    if row.get("project_id") and str(row["project_id"]) != "global":
+        fallback.add(str(row["project_id"]))
+    if row.get("area_project_id"):
+        fallback.add(str(row["area_project_id"]))
+    return fallback
+
+
 def save_golden_playbook(
     conn: Any,
     schema: str,
     scope: dict[str, Any],
     playbook: dict[str, Any],
     actor: str,
+    *,
+    source_project_ids: list[str] | None = None,
+    scope_key: str | None = None,
 ) -> dict[str, Any]:
     tbl = sql.Identifier(schema, "di_design_artifact")
+    src_projects = sorted({str(x) for x in (source_project_ids or []) if x})
+    if not src_projects and scope.get("project_id") and str(scope["project_id"]) != "global":
+        src_projects = [str(scope["project_id"])]
+    playbook = {**playbook, "source_project_ids": src_projects}
+    view_name = (
+        f"{VIEW_NAME_GOLDEN_PLAYBOOK}:{scope_key}"
+        if scope_key
+        else VIEW_NAME_GOLDEN_PLAYBOOK
+    )
     if _table_exists(conn, schema):
         conn.execute(
             sql.SQL(
                 "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
                 "WHERE artifact_kind=%s AND view_name=%s AND state='active'"
             ).format(tbl),
-            (ARTIFACT_KIND_PLACEMENT_FEEDBACK, VIEW_NAME_GOLDEN_PLAYBOOK),
+            (ARTIFACT_KIND_PLACEMENT_FEEDBACK, view_name),
         )
     meta = {
         "golden_playbook": True,
         "golden_count": int(playbook.get("golden_count") or 0),
         "vlm_induced": bool(playbook.get("vlm_induced")),
+        "source_project_ids": src_projects,
         "generated_at": playbook.get("generated_at") or _now_iso(),
         "summary_preview": str(playbook.get("summary_ko") or "")[:240],
     }
@@ -1011,7 +1046,7 @@ def save_golden_playbook(
         area_version_id=scope.get("area_version_id"),
         area_upload_id=scope.get("area_upload_id"),
         artifact_kind=ARTIFACT_KIND_PLACEMENT_FEEDBACK,
-        view_name=VIEW_NAME_GOLDEN_PLAYBOOK,
+        view_name=view_name,
         title="Team Floorplan Golden Playbook",
         caption=meta["summary_preview"],
         metadata=meta,
@@ -1026,23 +1061,39 @@ def save_golden_playbook(
     return {"artifact_id": str(res["id"]), **meta, "playbook": playbook}
 
 
-def load_latest_golden_playbook(conn: Any, schema: str) -> dict[str, Any] | None:
+def load_latest_golden_playbook(
+    conn: Any,
+    schema: str,
+    *,
+    allowed_project_ids: set[str] | None = None,
+    project_filter: str | None = None,
+) -> dict[str, Any] | None:
     if not _table_exists(conn, schema):
         return None
+    if allowed_project_ids is not None and not allowed_project_ids:
+        return None
     tbl = sql.Identifier(schema, "di_design_artifact")
-    row = conn.execute(
+    rows = conn.execute(
         sql.SQL(
-            "SELECT artifact_bytes FROM {} WHERE artifact_kind=%s AND view_name=%s AND state='active' "
-            "ORDER BY created_at DESC LIMIT 1"
+            "SELECT project_id, area_project_id, metadata, artifact_bytes FROM {} "
+            "WHERE artifact_kind=%s AND view_name LIKE %s AND state='active' "
+            "ORDER BY created_at DESC LIMIT 20"
         ).format(tbl),
-        (ARTIFACT_KIND_PLACEMENT_FEEDBACK, VIEW_NAME_GOLDEN_PLAYBOOK),
-    ).fetchone()
-    if row is None:
-        return None
-    try:
-        return json.loads(bytes(row["artifact_bytes"]).decode("utf-8"))
-    except Exception:
-        return None
+        (ARTIFACT_KIND_PLACEMENT_FEEDBACK, f"{VIEW_NAME_GOLDEN_PLAYBOOK}%"),
+    ).fetchall()
+    for row in rows:
+        try:
+            doc = json.loads(bytes(row["artifact_bytes"]).decode("utf-8"))
+        except Exception:
+            continue
+        src = _row_source_projects(row, doc)
+        if allowed_project_ids is not None:
+            if not src or not src.issubset(allowed_project_ids):
+                continue
+        if project_filter and src and project_filter not in src:
+            continue
+        return doc
+    return None
 
 
 def save_golden_loo_report(
@@ -1051,12 +1102,18 @@ def save_golden_loo_report(
     scope: dict[str, Any],
     loo_report: dict[str, Any],
     actor: str,
+    *,
+    source_project_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     run_id = str(uuid4())
-    loo_report["run_id"] = run_id
+    src_projects = sorted({str(x) for x in (source_project_ids or []) if x})
+    if not src_projects and scope.get("project_id") and str(scope["project_id"]) != "global":
+        src_projects = [str(scope["project_id"])]
+    loo_report = {**loo_report, "run_id": run_id, "source_project_ids": src_projects}
     meta = {
         "golden_loo_report": True,
         "run_id": run_id,
+        "source_project_ids": src_projects,
         "total_cases": int(loo_report.get("total_cases") or 0),
         "legal_pass_rate_pct": float(loo_report.get("legal_pass_rate_pct") or 0.0),
         "avg_b2b_regularity": float(loo_report.get("avg_b2b_regularity") or 0.0),
@@ -1097,20 +1154,36 @@ def save_golden_loo_report(
     return {"artifact_id": str(res["id"]), **meta, "report": loo_report}
 
 
-def load_latest_golden_loo_report(conn: Any, schema: str) -> dict[str, Any] | None:
+def load_latest_golden_loo_report(
+    conn: Any,
+    schema: str,
+    *,
+    allowed_project_ids: set[str] | None = None,
+    project_filter: str | None = None,
+) -> dict[str, Any] | None:
     if not _table_exists(conn, schema):
         return None
+    if allowed_project_ids is not None and not allowed_project_ids:
+        return None
     tbl = sql.Identifier(schema, "di_design_artifact")
-    row = conn.execute(
+    rows = conn.execute(
         sql.SQL(
-            "SELECT artifact_bytes FROM {} WHERE artifact_kind=%s AND view_name LIKE %s AND state='active' "
-            "ORDER BY created_at DESC LIMIT 1"
+            "SELECT project_id, area_project_id, metadata, artifact_bytes FROM {} "
+            "WHERE artifact_kind=%s AND view_name LIKE %s AND state='active' "
+            "ORDER BY created_at DESC LIMIT 20"
         ).format(tbl),
         (ARTIFACT_KIND_PLACEMENT_FEEDBACK, f"{VIEW_PREFIX_GOLDEN_LOO}%"),
-    ).fetchone()
-    if row is None:
-        return None
-    try:
-        return json.loads(bytes(row["artifact_bytes"]).decode("utf-8"))
-    except Exception:
-        return None
+    ).fetchall()
+    for row in rows:
+        try:
+            doc = json.loads(bytes(row["artifact_bytes"]).decode("utf-8"))
+        except Exception:
+            continue
+        src = _row_source_projects(row, doc)
+        if allowed_project_ids is not None:
+            if not src or not src.issubset(allowed_project_ids):
+                continue
+        if project_filter and src and project_filter not in src:
+            continue
+        return doc
+    return None

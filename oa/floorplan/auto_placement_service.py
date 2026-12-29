@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from hashlib import sha256
 import logging
 import threading
 from typing import Any
@@ -105,7 +106,10 @@ def _resolve_optional_advisor(
         from oa.sanity_ai_connections import resolve_oa_direct_advisor
 
         user_id = getattr(identity, "user_id", None) if identity is not None else None
-        is_sso = bool(getattr(identity, "is_sso", False)) if identity is not None else False
+        is_sso = (
+            getattr(identity, "auth_method", None) == "sso"
+            or bool(getattr(identity, "is_sso", False))
+        ) if identity is not None else False
         with HostDatabase("oa") as hdb:
             return resolve_oa_direct_advisor(
                 hdb,
@@ -280,6 +284,38 @@ def get_auto_placement_input_status(service: Any, fp_version_id: UUID) -> dict[s
         return get_input_pack_status(conn, schema, fp_row)
 
 
+def _authorized_project_ids(
+    service: Any,
+    conn: Any,
+    *,
+    write: bool = False,
+) -> set[str] | None:
+    """Return authorized project IDs (native + area UUIDs) for SSO users, or None in local dev mode."""
+    access = getattr(service, "access", None)
+    if access is None:
+        return set()
+    if getattr(access, "development", False):
+        return None
+    if write:
+        host_ids = {str(p) for p in (getattr(access, "writable_projects", None) or ()) if p}
+    else:
+        projs = getattr(access, "projects", None) or {}
+        host_ids = {str(p) for p in (projs.keys() if isinstance(projs, dict) else projs) if p}
+    if not host_ids:
+        return set()
+    allowed = set(host_ids)
+    try:
+        raw_db = getattr(getattr(service, "db", None), "raw", None)
+        if raw_db is not None and hasattr(raw_db, "records"):
+            for row in raw_db.records(conn, "project", limit=500, offset=0):
+                payload = row.get("payload") or {}
+                if str(payload.get("sanity_project_id") or "") in host_ids and row.get("id") is not None:
+                    allowed.add(str(row["id"]))
+    except Exception:
+        pass
+    return allowed
+
+
 def _run_job_body(
     service: Any,
     fp_version_id: UUID,
@@ -289,11 +325,15 @@ def _run_job_body(
     *,
     identity: Any | None = None,
     advisor: Any | None = None,
+    fp_row: dict[str, Any] | None = None,
+    allowed_project_ids: set[str] | None = None,
+    advisor_resolved: bool = False,
 ) -> dict[str, Any]:
-    schema = service.db.raw.settings.db_schema
+    raw_db = getattr(service.db, "raw", service.db)
+    schema = raw_db.settings.db_schema
     acquired = _LOCAL_JOB_SEMAPHORE.acquire(timeout=300)
     if not acquired:
-        with service.db.connect() as conn:
+        with raw_db.connect() as conn:
             update_job_metadata(conn, schema, job_id, {
                 "status": "failed",
                 "progress_stage": "queue_timeout",
@@ -303,24 +343,24 @@ def _run_job_body(
         raise DomainError("Auto-placement worker pool is busy.", code="queue_busy", status_code=503)
 
     try:
-        with service.db.connect() as conn:
+        with raw_db.connect() as conn:
             if not claim_specific_placement_job(conn, schema, job_id, "oa-inline-worker"):
                 return {}
-            fp_row = service.db.record(conn, fp_version_id, kind="fp_version")
-            input_pack = _load_input_pack_or_synthesize(service, conn, schema, fp_row, req_dict)
-            p = fp_row.get("payload") or {}
+            eff_fp_row = fp_row if fp_row is not None else raw_db.record(conn, fp_version_id, kind="fp_version")
+            input_pack = _load_input_pack_or_synthesize(service, conn, schema, eff_fp_row, req_dict)
+            p = eff_fp_row.get("payload") or {}
             scope = {
-                "project_id": str(p.get("native_project_id") or fp_row["project_id"]),
-                "block_id": str(p.get("native_block_id") or fp_row["block_id"]),
-                "version_id": str(p.get("native_version_id") or fp_row["id"]),
+                "project_id": str(p.get("native_project_id") or eff_fp_row["project_id"]),
+                "block_id": str(p.get("native_block_id") or eff_fp_row["block_id"]),
+                "version_id": str(p.get("native_version_id") or eff_fp_row["id"]),
                 "design_stage": str(p.get("design_stage") or p.get("eco_num") or "floorplan"),
                 "tool_name": str(p.get("tool_name") or "design_atlas_floorplan"),
                 "net_ver": p.get("net_ver") or p.get("linked_net_ver"),
                 "revision": p.get("revision") or p.get("linked_revision"),
                 "eco_num": p.get("eco_num") or p.get("linked_eco_num"),
                 "layout": p.get("layout") or p.get("linked_layout"),
-                "area_project_id": fp_row.get("project_id"),
-                "area_block_id": fp_row.get("block_id"),
+                "area_project_id": eff_fp_row.get("project_id"),
+                "area_block_id": eff_fp_row.get("block_id"),
                 "area_version_id": p.get("area_version_id"),
                 "area_upload_id": p.get("area_upload_id"),
             }
@@ -331,19 +371,34 @@ def _run_job_body(
                 block_id=scope["block_id"],
                 limit=5,
             )
+            eff_allowed = allowed_project_ids
+            if eff_allowed is None and not getattr(getattr(service, "access", None), "development", False):
+                raw_snap = req_dict.get("allowed_golden_project_ids")
+                if isinstance(raw_snap, list):
+                    eff_allowed = {str(x) for x in raw_snap if x}
+                else:
+                    eff_allowed = {scope["project_id"]}
+                    if scope.get("area_project_id"):
+                        eff_allowed.add(str(scope["area_project_id"]))
             golden_entries = list_golden_fp_profiles(
                 conn,
                 schema,
                 project_filter=req_dict.get("golden_project_filter"),
                 prefer_project_id=scope["project_id"],
+                allowed_project_ids=eff_allowed,
                 include_full_pack=False,
                 limit=20,
             ) if req_dict.get("use_golden_pool", True) else []
-            playbook = load_latest_golden_playbook(conn, schema) if req_dict.get("use_golden_pool", True) else None
+            playbook = load_latest_golden_playbook(
+                conn,
+                schema,
+                allowed_project_ids=eff_allowed,
+                project_filter=req_dict.get("golden_project_filter"),
+            ) if req_dict.get("use_golden_pool", True) else None
 
         def _on_progress(stage: str, pct: int, done_calls: int, eta: float | None) -> None:
             try:
-                with service.db.connect() as pconn:
+                with raw_db.connect() as pconn:
                     update_job_metadata(pconn, schema, job_id, {
                         "status": "reviewing" if ("llm" in stage or "vlm" in stage or "gwtw" in stage) else "running",
                         "progress_stage": stage,
@@ -357,7 +412,7 @@ def _run_job_body(
         eff_conn_id = req_dict.get("vlm_connection_id") or req_dict.get("connection_id")
         eff_model_id = req_dict.get("vlm_model_id") or req_dict.get("model_id")
         eff_advisor = advisor
-        if eff_advisor is None and req_dict.get("enable_llm_review", True):
+        if eff_advisor is None and not advisor_resolved and req_dict.get("enable_llm_review", True):
             eff_advisor = _resolve_optional_advisor(
                 service,
                 identity=identity,
@@ -383,7 +438,7 @@ def _run_job_body(
         )
         result_doc["job_id"] = job_id
 
-        with service.db.connect() as conn:
+        with raw_db.connect() as conn:
             saved_res = save_placement_result(conn, schema, scope, job_id, result_doc, actor)
             update_job_metadata(conn, schema, job_id, {
                 "status": "completed",
@@ -398,7 +453,7 @@ def _run_job_body(
     except Exception as exc:
         _LOG.exception("Auto-placement execution failed for job %s", job_id)
         try:
-            with service.db.connect() as conn:
+            with raw_db.connect() as conn:
                 update_job_metadata(conn, schema, job_id, {
                     "status": "failed",
                     "progress_stage": "failed",
@@ -425,11 +480,36 @@ def submit_auto_placement_job(
     req_dict = body.model_dump(mode="python")
     with service.db.connect() as conn:
         fp_row, _ = service.authorize_fp_version(conn, fp_version_id, write=True)
+        allowed_ids = _authorized_project_ids(service, conn, write=False)
+        if allowed_ids is not None:
+            req_dict["allowed_golden_project_ids"] = sorted(allowed_ids)
         job = enqueue_placement_job(conn, schema, fp_row, req_dict, actor)
+
+    # Resolve VLM/LLM advisor synchronously while the request identity is still live.
+    eff_advisor = advisor
+    if eff_advisor is None and req_dict.get("enable_llm_review", True):
+        eff_conn_id = req_dict.get("vlm_connection_id") or req_dict.get("connection_id")
+        eff_model_id = req_dict.get("vlm_model_id") or req_dict.get("model_id")
+        eff_advisor = _resolve_optional_advisor(
+            service,
+            identity=identity,
+            connection_id=eff_conn_id,
+            model_id=eff_model_id,
+        )
 
     job_id = str(job["job_id"])
     if body.run_inline:
-        result_doc = _run_job_body(service, fp_version_id, job_id, req_dict, actor, identity=identity, advisor=advisor)
+        result_doc = _run_job_body(
+            service,
+            fp_version_id,
+            job_id,
+            req_dict,
+            actor,
+            advisor=eff_advisor,
+            fp_row=fp_row,
+            allowed_project_ids=allowed_ids,
+            advisor_resolved=True,
+        )
         return {
             **job,
             "status": "completed",
@@ -438,11 +518,16 @@ def submit_auto_placement_job(
             "result": result_doc,
         }
 
-    # Execute asynchronously on bounded 2-slot worker pool so HTTP returns immediately without blocking UI
+    # Execute asynchronously on bounded 2-slot worker pool using pre-authorized scope & advisor
     t = threading.Thread(
         target=_run_job_body,
         args=(service, fp_version_id, job_id, req_dict, actor),
-        kwargs={"identity": identity, "advisor": advisor},
+        kwargs={
+            "advisor": eff_advisor,
+            "fp_row": fp_row,
+            "allowed_project_ids": allowed_ids,
+            "advisor_resolved": True,
+        },
         daemon=True,
         name=f"auto-place-{job_id[:8]}",
     )
@@ -688,19 +773,31 @@ def get_golden_pool_summary(
     project_filter: str | None = None,
     prefer_project_id: str | None = None,
 ) -> dict[str, Any]:
-    """Return cross-project Golden FP pool, cached Team Playbook, and latest Leave-One-Out report (D8/D9)."""
+    """Return authorized Golden FP pool, cached Team Playbook, and latest Leave-One-Out report (D8/D9)."""
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
+        allowed_ids = _authorized_project_ids(service, conn, write=False)
         goldens = list_golden_fp_profiles(
             conn,
             schema,
             project_filter=project_filter,
             prefer_project_id=prefer_project_id,
+            allowed_project_ids=allowed_ids,
             include_full_pack=False,
             limit=30,
         )
-        playbook = load_latest_golden_playbook(conn, schema)
-        loo_report = load_latest_golden_loo_report(conn, schema)
+        playbook = load_latest_golden_playbook(
+            conn,
+            schema,
+            allowed_project_ids=allowed_ids,
+            project_filter=project_filter,
+        )
+        loo_report = load_latest_golden_loo_report(
+            conn,
+            schema,
+            allowed_project_ids=allowed_ids,
+            project_filter=project_filter,
+        )
     return {
         "golden_fps": [
             {
@@ -783,13 +880,19 @@ def run_golden_playbook_and_loo(
     identity: Any | None = None,
     advisor: Any | None = None,
 ) -> dict[str, Any]:
-    """1-click VLM Team Playbook induction + Leave-One-Out verification across registered Golden FPs (D4/D8)."""
+    """1-click VLM Team Playbook induction + Leave-One-Out verification across authorized Golden FPs (D4/D8)."""
     schema = service.db.raw.settings.db_schema
     with service.db.connect() as conn:
+        writable_ids = _authorized_project_ids(service, conn, write=True)
+        if writable_ids is not None and not writable_ids:
+            raise DomainError("Write permission is required to rebuild Golden Playbook & LOO.", code="forbidden", status_code=403)
+        if body.project_filter and writable_ids is not None and body.project_filter not in writable_ids:
+            raise DomainError("Write permission is required for the requested project.", code="forbidden", status_code=403)
         goldens = list_golden_fp_profiles(
             conn,
             schema,
             project_filter=body.project_filter,
+            allowed_project_ids=writable_ids,
             include_full_pack=True,
             limit=20,
         )
@@ -814,6 +917,12 @@ def run_golden_playbook_and_loo(
         goldens,
         vlm_caller=vlm_caller,
     )
+    source_project_ids = sorted({str(g.get("project_id")) for g in goldens if g.get("project_id")})
+    scope_key = (
+        sha256(",".join(source_project_ids).encode("utf-8")).hexdigest()[:12]
+        if (writable_ids is not None or body.project_filter) and source_project_ids
+        else None
+    )
     first_scope = {
         "project_id": goldens[0].get("project_id") or "global",
         "block_id": goldens[0].get("block_id") or "global",
@@ -822,11 +931,26 @@ def run_golden_playbook_and_loo(
         "tool_name": "design_atlas_floorplan",
     }
     with service.db.connect() as conn:
-        saved_pb = save_golden_playbook(conn, schema, first_scope, playbook, actor)
-        saved_loo = save_golden_loo_report(conn, schema, first_scope, loo_report, actor)
+        saved_pb = save_golden_playbook(
+            conn,
+            schema,
+            first_scope,
+            playbook,
+            actor,
+            source_project_ids=source_project_ids,
+            scope_key=scope_key,
+        )
+        saved_loo = save_golden_loo_report(
+            conn,
+            schema,
+            first_scope,
+            loo_report,
+            actor,
+            source_project_ids=source_project_ids,
+        )
     return {
-        "playbook": playbook,
+        "playbook": saved_pb["playbook"],
         "playbook_artifact_id": saved_pb["artifact_id"],
-        "loo_report": loo_report,
+        "loo_report": saved_loo["report"],
         "loo_artifact_id": saved_loo["artifact_id"],
     }

@@ -843,6 +843,7 @@ def induce_team_playbook_and_run_loo(
 
         loo_cases.append({
             "golden_id": holdout.get("golden_id") or holdout.get("fp_version_id"),
+            "project_id": holdout.get("project_id"),
             "design_name": holdout["profile"].get("design_name"),
             "legality_passed": bool(best and (best.get("legality_check") or {}).get("passed")),
             "b2b_regularity_score": float(best.get("b2b_regularity_score") or 0.0) if best else 0.0,

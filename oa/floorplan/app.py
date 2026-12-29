@@ -716,7 +716,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     @router.post("/auto-placement/golden/playbook-loo")
     def build_golden_playbook_loo_route(body: BuildPlaybookLooInput, ctx=Depends(context)):
         svc, identity = ctx
-        if not getattr(identity, "can_write", True):
+        if not svc.access.development and not svc.access.writable_projects:
             raise DomainError("Write permission is required to rebuild Golden Playbook & LOO.", code="forbidden", status_code=403)
         return json_resp(run_golden_playbook_and_loo(svc, body, identity.user_id, identity=identity))
 
