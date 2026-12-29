@@ -15,6 +15,7 @@ import {
 } from '../floorplanApi'
 import { fetchMacroDataflow } from '../flylinePack'
 import {
+  DEFAULT_FLOW_STEP_MODE,
   FLOW_STEP_MODE_LABEL,
   FLOW_STEP_UNIT_LABEL,
   FLOW_VIEW_LABEL,
@@ -575,9 +576,9 @@ export async function executeEditChecklistReviewAndDatapathAction(
           break
         }
         const nextUnit = action.flowStepUnit ?? host.flowStepUnit ?? 'stage'
-        const curMode = host.flowStepMode ?? 'step'
+        const curMode = host.flowStepMode ?? DEFAULT_FLOW_STEP_MODE
         const nextMode = action.flowStepMode ?? (action.flowStep !== undefined && curMode === 'all' ? 'step' : curMode)
-        const viewEdges = currentFlowView(edges, host.flowView, nextMode)?.edges || edges
+        const viewEdges = currentFlowView(edges, host.flowView)?.edges || edges
         const nameByGroupId = new Map<string, string>()
         for (const l of primary?.moduleLayers || []) {
           if (l.groupId && !nameByGroupId.has(l.groupId)) nameByGroupId.set(l.groupId, l.groupName || l.path)
@@ -747,7 +748,7 @@ export async function executeEditChecklistReviewAndDatapathAction(
         moduleLayers: nextLayers,
         flowEdges: res.flowEdges,
         ...(action.flowView ? { flowView: action.flowView } : {}),
-        flowStepMode: action.flowStepMode ?? 'step',
+        flowStepMode: action.flowStepMode ?? DEFAULT_FLOW_STEP_MODE,
         ...(action.flowStepUnit ? { flowStepUnit: action.flowStepUnit } : {}),
         flowStep: typeof action.flowStep === 'number' ? action.flowStep : 1,
         enableDatapathsLayer: true,

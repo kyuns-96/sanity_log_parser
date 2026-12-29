@@ -23,6 +23,8 @@ export interface UseFloorplanViewSyncAndHistoryParams {
   isFullscreen: boolean
   fillContainer: boolean
   bottomDock: ReactNode
+  /** Height of the flowchart under the drawing. */
+  flowDockH: number
   tool: CanvasTool
   scene: FloorplanScene
   dw: number
@@ -79,6 +81,7 @@ export function useFloorplanViewSyncAndHistory({
   isFullscreen,
   fillContainer,
   bottomDock,
+  flowDockH,
   tool,
   scene,
   dw,
@@ -394,8 +397,8 @@ export function useFloorplanViewSyncAndHistory({
       const el = stageRef.current
       if (!el) return
       const top = el.getBoundingClientRect().top + scrollOffset(el)
-      const dockReserve = hasBottomDock ? 276 : 0
-      const nextH = Math.max(hasBottomDock ? 340 : 480, Math.round(window.innerHeight - top - 58 - dockReserve))
+      const dockReserve = (hasBottomDock ? 276 : 0) + flowDockH
+      const nextH = Math.max(dockReserve ? 340 : 480, Math.round(window.innerHeight - top - 58 - dockReserve))
       setStageHeight(prev => (prev === nextH ? prev : nextH))
       const nextW = Math.round(el.clientWidth || el.getBoundingClientRect().width)
       if (nextW > 0) {
@@ -405,7 +408,7 @@ export function useFloorplanViewSyncAndHistory({
     measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [isOffscreenCapture, isFullscreen, fillContainer, hasBottomDock, stageRef, setStageSize])
+  }, [isOffscreenCapture, isFullscreen, fillContainer, hasBottomDock, flowDockH, stageRef, setStageSize])
 
   useLayoutEffect(() => {
     if (!hasStageSubbar) {

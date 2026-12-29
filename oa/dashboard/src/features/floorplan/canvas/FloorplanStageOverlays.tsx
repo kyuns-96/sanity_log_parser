@@ -27,8 +27,7 @@ import { downloadCapturedSnapshot } from './canvasCapture'
 import { IconButton, formatLength } from './helpers'
 import { FloatingCtsAndPtPanels } from './FloatingCtsAndPtPanels'
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
-import { DataFlowStepBar } from './DataFlowStepBar'
-import type { DataFlowStepPlan, FlowStepMode, FlowStepUnit } from '../mermaidDataPath'
+import type { FlowStepMode } from '../mermaidDataPath'
 import { DensityHudOverlay } from './DensityHudOverlay'
 import { CanvasHoverPopover } from './CanvasHoverPopover'
 import type { HoveredNetRouteInfo } from './useFloorplanNetRouteHover'
@@ -276,17 +275,9 @@ export interface FloorplanStageOverlaysProps {
   cellLabelLayout: CellLabelLayoutResult
   groupFlowOverlay: GroupFlowOverlayResult
   groupOrderByKey: Map<string, number>
-  dataFlowStepPlan?: DataFlowStepPlan | null
-  activeFlowStepIndex?: number
   flowStepMode?: FlowStepMode
-  flowStepUnit?: FlowStepUnit
-  flowTotalEdgeCount?: number
-  isPaneActive?: boolean
   onFlowStepChange?: (step: number) => void
   onFlowStepModeChange?: (mode: FlowStepMode) => void
-  onFlowStepUnitChange?: (unit: FlowStepUnit) => void
-  onFocusCurrentFlowStep?: () => void
-  canFocusCurrentFlowStep?: boolean
   cellLegendItems: CellLegendItem[]
   draggingFlowId: string
   selectedModule: string
@@ -670,17 +661,9 @@ export function FloorplanStageOverlays({
   cellLabelLayout,
   groupFlowOverlay,
   groupOrderByKey,
-  dataFlowStepPlan = null,
-  activeFlowStepIndex = 0,
-  flowStepMode = 'step',
-  flowStepUnit = 'stage',
-  flowTotalEdgeCount = 0,
-  isPaneActive = true,
+  flowStepMode = 'all',
   onFlowStepChange,
   onFlowStepModeChange,
-  onFlowStepUnitChange,
-  onFocusCurrentFlowStep,
-  canFocusCurrentFlowStep = false,
   cellLegendItems,
   draggingFlowId,
   selectedModule,
@@ -1798,22 +1781,6 @@ export function FloorplanStageOverlays({
           <button type="button" title="축소" aria-label="축소" onClick={() => zoomAt(1 / 1.4)}><Minus size={15} /></button>
           <button type="button" title="화면 맞춤" aria-label="화면 맞춤" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}><Scan size={14} /></button>
         </div>
-
-        {!isOffscreenCapture && !ctsActive && layers.datapaths && dataFlowStepPlan && dataFlowStepPlan.steps.length > 0 && onFlowStepChange && onFlowStepModeChange && onFlowStepUnitChange && (
-          <DataFlowStepBar
-            stepPlan={dataFlowStepPlan}
-            activeStepIndex={activeFlowStepIndex}
-            flowStepMode={flowStepMode}
-            flowStepUnit={flowStepUnit}
-            totalEdgeCount={flowTotalEdgeCount}
-            isPaneActive={isPaneActive}
-            onStepChange={onFlowStepChange}
-            onStepModeChange={onFlowStepModeChange}
-            onStepUnitChange={onFlowStepUnitChange}
-            onFocusCurrentStep={onFocusCurrentFlowStep}
-            canFocusCurrentStep={canFocusCurrentFlowStep}
-          />
-        )}
 
         {ctsLongestPaths.length > 0 && ctsView && onCtsViewChange && (
           <CtsLongestPathBar

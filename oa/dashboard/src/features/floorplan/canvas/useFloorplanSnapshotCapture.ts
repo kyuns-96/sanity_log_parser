@@ -1,3 +1,4 @@
+import type { FlowchartDrawing } from './flowchartDrawing'
 import { useCallback, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
 import type { BoundContainmentSummary, UserFloorplanBound } from '../boundCommands'
 import type { CellHighlightLayer, CellPlacementRenderer } from '../cellGl'
@@ -70,6 +71,7 @@ export interface UseFloorplanSnapshotCaptureParams {
   moduleLayers: ModuleLayer[]
   cellLabelLayout: CellLabelLayoutResult
   groupFlowOverlay: GroupFlowOverlayResult
+  flowchart: FlowchartDrawing | null
   groupOrderByKey: Map<string, number>
   isDarkTheme: boolean
   view: { zoom: number; panX: number; panY: number }
@@ -138,6 +140,7 @@ export function useFloorplanSnapshotCapture({
   moduleLayers,
   cellLabelLayout,
   groupFlowOverlay,
+  flowchart,
   groupOrderByKey,
   isDarkTheme,
   view,
@@ -203,6 +206,7 @@ export function useFloorplanSnapshotCapture({
         moduleLayers,
         cellLabelLayout,
         groupFlowOverlay,
+        flowchart,
         groupOrderByKey,
         isDarkTheme,
         view,

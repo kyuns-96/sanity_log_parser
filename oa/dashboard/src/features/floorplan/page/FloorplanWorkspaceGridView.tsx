@@ -19,7 +19,7 @@ import { type DensityMapMode } from '../densityMap'
 import { resolveVersionStage, type DesignStep } from '../designSteps'
 import { type RebindReport } from '../checklistReuse'
 import { type ModuleLayer } from '../moduleContours'
-import { type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
+import { DEFAULT_FLOW_STEP_MODE, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from '../mermaidDataPath'
 import { type CellPackStore } from '../cellPack'
 import { computeCellFocusMinZoom, type CellKindFilter, type CellNamePackStore, type ResolvedCellNameEntry } from '../cellNamePack'
 import { type PinPackStore } from '../pinPack'
@@ -190,7 +190,6 @@ export interface FloorplanWorkspaceGridViewProps {
   onClearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
   onFlowViewChange?: (view: FlowView | null) => void
   onFlowStepModeChange?: (mode: FlowStepMode) => void
-  onFlowStepUnitChange?: (unit: FlowStepUnit) => void
   onFlowStepChange?: (step: number) => void
   toggleModuleLayer: (path: string) => void
   setSelectedModule: import("react").Dispatch<import("react").SetStateAction<string>>
@@ -496,14 +495,13 @@ export function FloorplanWorkspaceGridView({
   mermaidSource = '',
   flowEdges = [],
   flowView = null,
-  flowStepMode = 'step',
+  flowStepMode = DEFAULT_FLOW_STEP_MODE,
   flowStepUnit = 'stage',
   flowStep = 1,
   onApplyMermaidDataPath,
   onClearMermaidDataPath,
   onFlowViewChange,
   onFlowStepModeChange,
-  onFlowStepUnitChange,
   onFlowStepChange,
   toggleModuleLayer,
   setSelectedModule,
@@ -1112,13 +1110,14 @@ export function FloorplanWorkspaceGridView({
                     overrides={overrides}
                     onOverridesChange={setOverrides}
                     datapaths={datapaths}
+                    mermaidSource={mermaidSource}
                     flowEdges={flowEdges}
                     flowView={flowView}
                     flowStepMode={flowStepMode}
                     flowStepUnit={flowStepUnit}
                     flowStep={flowStep}
                     onFlowStepModeChange={onFlowStepModeChange}
-                    onFlowStepUnitChange={onFlowStepUnitChange}
+                    onFlowViewChange={onFlowViewChange}
                     onFlowStepChange={onFlowStepChange}
                     reviewPins={reviewPins}
                     onAddPinAt={handleAddPinAt}
@@ -1363,16 +1362,8 @@ export function FloorplanWorkspaceGridView({
               moduleLayers={isSecondaryFocused ? focusedSecondaryBinding!.moduleLayers : moduleLayers}
               mermaidSource={isSecondaryFocused ? '' : mermaidSource}
               flowEdges={isSecondaryFocused ? [] : flowEdges}
-              flowView={isSecondaryFocused ? null : flowView}
-              flowStepMode={isSecondaryFocused ? 'step' : flowStepMode}
-              flowStepUnit={isSecondaryFocused ? 'stage' : flowStepUnit}
-              flowStep={isSecondaryFocused ? 1 : flowStep}
               onApplyMermaidDataPath={isSecondaryFocused ? undefined : onApplyMermaidDataPath}
               onClearMermaidDataPath={isSecondaryFocused ? undefined : onClearMermaidDataPath}
-              onFlowViewChange={isSecondaryFocused ? undefined : onFlowViewChange}
-              onFlowStepModeChange={isSecondaryFocused ? undefined : onFlowStepModeChange}
-              onFlowStepUnitChange={isSecondaryFocused ? undefined : onFlowStepUnitChange}
-              onFlowStepChange={isSecondaryFocused ? undefined : onFlowStepChange}
               onModuleLayersChange={
                 isSecondaryFocused
                   ? focusedSecondaryBinding!.onModuleLayersChange

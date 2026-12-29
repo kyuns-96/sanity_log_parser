@@ -1,3 +1,4 @@
+import { drawFlowchart, type FlowchartDrawing } from './flowchartDrawing'
 import { downloadBlob } from '@/lib/download'
 import { clamp } from '@/lib/math'
 import {
@@ -88,6 +89,8 @@ export interface CaptureCanvasContext {
   moduleLayers: ModuleLayer[]
   cellLabelLayout: CellLabelLayoutResult
   groupFlowOverlay: GroupFlowOverlayResult
+  /** Drawn under the stage: the drawing alone no longer carries every arrow. */
+  flowchart: FlowchartDrawing | null
   groupOrderByKey: Map<string, number>
   isDarkTheme: boolean
   view: { zoom: number; panX: number; panY: number }
@@ -143,6 +146,7 @@ export async function captureFloorplanCanvasSnapshot(
     moduleLayers,
     cellLabelLayout,
     groupFlowOverlay,
+    flowchart,
     groupOrderByKey,
     isDarkTheme,
     view,
@@ -224,7 +228,10 @@ export async function captureFloorplanCanvasSnapshot(
         : hasBistFooter
           ? Math.min(2, Math.ceil(bistVisualGroups.length / 6))
           : (hasCtsFooter || hasDensityFooter ? 1 : 0)
-    const footerH = legendRows > 0 ? Math.round((legendRows * 22 + 12) * scale) : 0
+    const chartFit = !isCropped && flowchart ? Math.min(1, (cropW - 12) / flowchart.layout.width) : 0
+    const chartH = flowchart ? flowchart.layout.height * chartFit : 0
+    // The chart names every block with its colour, so it replaces the legend.
+    const footerH = Math.round((chartH || (legendRows > 0 ? legendRows * 22 + 12 : 0)) * scale)
     const outH = Math.max(1, Math.round(cropH * scale)) + footerH
 
     const cs = getComputedStyle(stage)
@@ -998,7 +1005,11 @@ export async function captureFloorplanCanvasSnapshot(
         ctx.textBaseline = 'middle'
         let cx = 12
         let cy = cropH + 16
-        if (moduleLayers.length > 0) {
+        if (flowchart && chartH) {
+          ctx.translate((cropW - flowchart.layout.width * chartFit) / 2, cropH)
+          ctx.scale(chartFit, chartFit)
+          drawFlowchart(ctx, flowchart, isDarkTheme)
+        } else if (moduleLayers.length > 0) {
           const footerEntries: { label: string; color: string }[] = []
           const seenKeys = new Set<string>()
           for (const l of moduleLayers) {

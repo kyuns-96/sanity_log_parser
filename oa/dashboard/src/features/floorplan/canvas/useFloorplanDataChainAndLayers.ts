@@ -10,6 +10,7 @@ import {
   buildDataFlowStepPlan,
   clampFlowStep,
   currentFlowView,
+  parseMermaidDataPath,
   resolvePinPattern,
   worstDetourEdgeIds,
   type DataFlowEdge,
@@ -19,6 +20,7 @@ import {
 } from '../mermaidDataPath'
 import { moduleLayerFocusKey, prepareModuleRegion, type ModuleLayer, type ModuleLodTier, type PreparedModuleRegion } from '../moduleContours'
 import { computeBistVisualGroups, computeCellLegendItems, groupAnchorsOf } from './bistAndLegendHelpers'
+import { layoutFlowchart } from '../flowchartLayout'
 import { computeCellLabelLayout, computeGroupFlowOverlay, linkedGroupKeys } from './flowLabelLayout'
 import { BIST_PILL_PREFIX, type CanvasTool, type CanvasViewState, type CellLabelMode, type LayerKey } from './types'
 
@@ -45,6 +47,7 @@ export interface UseFloorplanDataChainAndLayersParams {
   hoveredName: string
   setHoveredName: Dispatch<SetStateAction<string>>
   layers: Record<LayerKey, boolean>
+  mermaidSource?: string
   flowEdges?: DataFlowEdge[]
   flowView: FlowView | null
   flowStepMode?: FlowStepMode
@@ -89,6 +92,7 @@ export function useFloorplanDataChainAndLayers({
   hoveredName,
   setHoveredName,
   layers,
+  mermaidSource = '',
   flowEdges,
   flowView,
   flowStepMode = 'step',
@@ -173,7 +177,7 @@ export function useFloorplanDataChainAndLayers({
 
   const dataFlowStepPlan = useMemo(() => {
     if (!flowEdges || flowEdges.length === 0) return null
-    const viewEdges = currentFlowView(flowEdges, flowView, flowStepMode)?.edges || []
+    const viewEdges = currentFlowView(flowEdges, flowView)?.edges || []
     const allGroupIds: string[] = []
     const nameByGroupId = new Map<string, string>()
     for (const it of cellLegendItems) {
@@ -192,7 +196,23 @@ export function useFloorplanDataChainAndLayers({
       anchorByGroupId: groupAnchorsOf(cellLegendItems),
       detourEdgeIds: dataFlowDetourEdgeIds,
     })
-  }, [flowEdges, flowView, flowStepMode, flowStepUnit, cellLegendItems, dataFlowDetourEdgeIds])
+  }, [flowEdges, flowView, flowStepUnit, cellLegendItems, dataFlowDetourEdgeIds])
+
+  const diagram = useMemo(() => parseMermaidDataPath(mermaidSource), [mermaidSource])
+  // Views saved without their diagram text still know which groups are joined.
+  const joinedGroups = useMemo(() => {
+    const names = new Map(moduleLayers.map(l => [l.groupId, l.groupName]))
+    const ids = [...new Set((flowEdges || []).flatMap(e => [e.fromGroupId, e.toGroupId]))]
+    return {
+      nodes: ids.map(id => ({ id, groupId: id, label: names.get(id) || id.replace(/^mmd_/, ''), kind: 'module' as const, patterns: [], subgraph: null })),
+      subgraphs: [],
+    }
+  }, [flowEdges, moduleLayers])
+  const chartSource = diagram.nodes.length ? diagram : joinedGroups
+  const flowchartLayout = useMemo(
+    () => (hasMermaidFlow && flowEdges ? layoutFlowchart(chartSource, flowEdges) : null),
+    [hasMermaidFlow, chartSource, flowEdges],
+  )
 
   const activeFlowStepIndex = useMemo(
     () => (dataFlowStepPlan ? clampFlowStep(flowStep, dataFlowStepPlan.steps.length) : 0),
@@ -206,7 +226,7 @@ export function useFloorplanDataChainAndLayers({
 
   const isStepIsolated = Boolean(hasMermaidFlow && flowStepMode !== 'all' && currentFlowStep)
 
-  const { stepActiveKeys, stepTrailKeys, stepFromKeys, stepToKeys, currentStepBbox } = useMemo(() => {
+  const { stepActiveKeys, stepTrailKeys, stepFromKeys, stepToKeys } = useMemo(() => {
     const activeSet = new Set<string>()
     const trailSet = new Set<string>()
     const fromSet = new Set<string>()
@@ -224,30 +244,13 @@ export function useFloorplanDataChainAndLayers({
         }
       }
     }
-    let bbox: [number, number, number, number] | null = null
-    if (activeSet.size > 0) {
-      let x0 = Infinity
-      let y0 = Infinity
-      let x1 = -Infinity
-      let y1 = -Infinity
-      for (const it of cellLegendItems) {
-        if (!activeSet.has(it.key) || !it.anchor) continue
-        const [bx0, by0, bx1, by1] = it.anchor.bbox
-        if (bx0 < x0) x0 = bx0
-        if (by0 < y0) y0 = by0
-        if (bx1 > x1) x1 = bx1
-        if (by1 > y1) y1 = by1
-      }
-      if (Number.isFinite(x0) && Number.isFinite(x1)) bbox = [x0, y0, x1, y1]
-    }
     return {
       stepActiveKeys: activeSet,
       stepTrailKeys: trailSet,
       stepFromKeys: fromSet,
       stepToKeys: toSet,
-      currentStepBbox: bbox,
     }
-  }, [isStepIsolated, currentFlowStep, dataFlowStepPlan, flowStepMode, activeFlowStepIndex, cellLegendItems])
+  }, [isStepIsolated, currentFlowStep, dataFlowStepPlan, flowStepMode, activeFlowStepIndex])
 
   const linkedKeys = useMemo(
     () => linkedGroupKeys(layers.datapaths && !isCtsEnabled && flowEdges || [], activeFocusModule),
@@ -643,7 +646,6 @@ export function useFloorplanDataChainAndLayers({
       ctsView,
       layersDatapaths: layers.datapaths,
       flowEdges,
-      flowView,
       flowStepMode,
       stepPlan: dataFlowStepPlan,
       activeStepIndex: activeFlowStepIndex,
@@ -669,7 +671,6 @@ export function useFloorplanDataChainAndLayers({
       ctsView?.enabled,
       layers.datapaths,
       flowEdges,
-      flowView,
       flowStepMode,
       dataFlowStepPlan,
       activeFlowStepIndex,
@@ -913,12 +914,13 @@ export function useFloorplanDataChainAndLayers({
     groupOrderByKey,
     dataFlowStepPlan,
     activeFlowStepIndex,
+    flowchartLayout,
     currentFlowStep,
-    currentStepBbox,
     cellLabelLayout,
     groupFlowOverlay,
     hasCustomFlowOffsets,
     draggingFlowId,
+    hoveredFlowSegId,
     setHoveredFlowSegId,
     flowDragRef,
     flowDragMovedRef,

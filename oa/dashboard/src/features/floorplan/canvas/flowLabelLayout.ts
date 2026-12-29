@@ -3,12 +3,10 @@ import type { ColorBy } from '../floorplanApi'
 import type { CellPackStore } from '../cellPack'
 import type { CtsPackStore, CtsViewState } from '../ctsPack'
 import {
-  currentFlowView,
   type DataFlowEdge,
   type DataFlowEdgeStyle,
   type DataFlowStepPlan,
   type FlowStepMode,
-  type FlowView,
 } from '../mermaidDataPath'
 import type {
   BistVisualGroup,
@@ -525,7 +523,6 @@ export interface ComputeGroupFlowOverlayParams {
   ctsView?: CtsViewState | null
   layersDatapaths: boolean
   flowEdges?: readonly DataFlowEdge[]
-  flowView?: FlowView | null
   flowStepMode?: FlowStepMode
   stepPlan?: DataFlowStepPlan | null
   activeStepIndex?: number
@@ -556,7 +553,6 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
     ctsView,
     layersDatapaths,
     flowEdges,
-    flowView = null,
     flowStepMode = 'all',
     stepPlan = null,
     activeStepIndex = 0,
@@ -602,17 +598,11 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         activeDagEdges.push({ edge: e, isTrail: false, stepIndex: currentStep.index })
       }
     } else if (hasExplicitDag) {
-      // Overview ('all'): the chosen view, plus every other arrow of the block being looked at.
-      const inView = new Set(currentFlowView(flowEdges || [], flowView, 'all')?.edges)
-      for (const e of inView) {
+      // The flowchart shows the whole flow; the drawing adds only the arrows being pointed at.
+      const pointed = draggingFlowId || hoveredFlowSegId
+      for (const e of flowEdges || []) {
+        if (e.id !== pointed && !(hasFocus && linkedGroupKeys([e], activeFocusModule).size)) continue
         activeDagEdges.push({ edge: e, isTrail: false, stepIndex: stepPlan?.edgeStepIndex.get(e.id) ?? null })
-      }
-      if (hasFocus) {
-        for (const e of flowEdges || []) {
-          if (!inView.has(e) && linkedGroupKeys([e], activeFocusModule).size) {
-            activeDagEdges.push({ edge: e, isTrail: false, stepIndex: stepPlan?.edgeStepIndex.get(e.id) ?? null })
-          }
-        }
       }
     }
     type FlowNode = {
@@ -671,18 +661,6 @@ export function computeGroupFlowOverlay(params: ComputeGroupFlowOverlayParams) {
         nodes: [] as FlowNode[],
         segments: [] as FlowSeg[],
         isDag: hasExplicitDag,
-        stepMode: flowStepMode,
-        activeStepIndex: isStepIsolated ? activeStepIndex : 0,
-        stepCount: stepPlan?.steps.length ?? 0,
-        currentStepTitle: currentStep?.title ?? '',
-      }
-    }
-    if (hasExplicitDag && activeDagEdges.length === 0) {
-      return {
-        orderByKey,
-        nodes: [] as FlowNode[],
-        segments: [] as FlowSeg[],
-        isDag: true,
         stepMode: flowStepMode,
         activeStepIndex: isStepIsolated ? activeStepIndex : 0,
         stepCount: stepPlan?.steps.length ?? 0,
