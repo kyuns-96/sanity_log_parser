@@ -29,7 +29,10 @@ from common.floorplan.auto_placement_pack import (
     ARTIFACT_KIND_PLACEMENT_JOB,
     ARTIFACT_KIND_PLACEMENT_RESULT,
     DEFAULT_INPUT_VIEW_NAME,
+    VIEW_NAME_GOLDEN_PLAYBOOK,
     VIEW_PREFIX_FEEDBACK,
+    VIEW_PREFIX_GOLDEN_LOO,
+    VIEW_PREFIX_GOLDEN_PROFILE,
     VIEW_PREFIX_INPUT,
     VIEW_PREFIX_JOB,
     VIEW_PREFIX_RESULT,
@@ -791,3 +794,396 @@ def list_corpus_examples(
             "pnr_feedback": full.get("pnr_feedback"),
         })
     return examples
+
+
+# ---------------------------------------------------------------------------
+# Golden-10 Cross-Project Pool, Playbook & Leave-One-Out Persistence
+# (Zero SQL Migration: reuses `di_design_artifact` with `placement_feedback`)
+# ---------------------------------------------------------------------------
+
+
+def save_golden_fp_profile(
+    conn: Any,
+    schema: str,
+    fp_row: dict[str, Any],
+    profile: dict[str, Any],
+    *,
+    input_pack: dict[str, Any] | None = None,
+    diagnostic_png_data_uri: str | None = None,
+    note: str = "",
+    actor: str = "system",
+) -> dict[str, Any]:
+    """Register or update a Golden FP profile in `di_design_artifact` (zero DB migration)."""
+    scope = _extract_scope_from_fp_row(fp_row)
+    fp_ver_id = str(fp_row["id"])
+    view_name = f"{VIEW_PREFIX_GOLDEN_PROFILE}{fp_ver_id}"
+    tbl = sql.Identifier(schema, "di_design_artifact")
+
+    # Archive any previous active golden profile for the same fp_version_id
+    if _table_exists(conn, schema):
+        conn.execute(
+            sql.SQL(
+                "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
+                "WHERE artifact_kind=%s AND view_name=%s AND state='active'"
+            ).format(tbl),
+            (ARTIFACT_KIND_PLACEMENT_FEEDBACK, view_name),
+        )
+
+    doc = {
+        "golden_id": fp_ver_id,
+        "fp_version_id": fp_ver_id,
+        "project_id": scope["project_id"],
+        "block_id": scope["block_id"],
+        "design_name": profile.get("design_name") or "",
+        "note": note[:1000],
+        "registered_by": actor,
+        "registered_at": _now_iso(),
+        "profile": profile,
+        "input_pack": input_pack,
+        "diagnostic_png_data_uri": diagnostic_png_data_uri,
+    }
+    meta = {
+        "golden_fp": True,
+        "golden_id": fp_ver_id,
+        "fp_version_id": fp_ver_id,
+        "design_name": profile.get("design_name") or "",
+        "analog_ip_count": int(profile.get("analog_ip_count") or 0),
+        "sram_count": int(profile.get("sram_count") or 0),
+        "bank_count": len(profile.get("banks") or []),
+        "quality_score": float(profile.get("quality_score") or 1.0),
+        "congestion_peak_pct": float(profile.get("congestion_peak_pct") or 0.0),
+        "note": note[:240],
+        "registered_by": actor,
+        "registered_at": doc["registered_at"],
+    }
+    raw_bytes = _json_bytes(doc)
+    res = insert_design_artifact_row(
+        conn,
+        schema,
+        artifact_id=uuid4(),
+        project_id=scope["project_id"],
+        block_id=scope["block_id"],
+        version_id=scope["version_id"],
+        design_stage=scope["design_stage"],
+        tool_name=scope["tool_name"],
+        net_ver=scope["net_ver"],
+        revision=scope["revision"],
+        eco_num=scope["eco_num"],
+        layout=scope["layout"],
+        area_project_id=scope["area_project_id"],
+        area_block_id=scope["area_block_id"],
+        area_version_id=scope["area_version_id"],
+        area_upload_id=scope["area_upload_id"],
+        artifact_kind=ARTIFACT_KIND_PLACEMENT_FEEDBACK,
+        view_name=view_name,
+        title=f"Golden FP: {meta['design_name'] or fp_ver_id[:8]}",
+        caption=meta["note"],
+        metadata=meta,
+        original_filename=f"golden_fp_{fp_ver_id[:8]}.json",
+        mime_type="application/json",
+        width_px=None,
+        height_px=None,
+        artifact_bytes=raw_bytes,
+        thumbnail_bytes=None,
+        uploaded_by=actor,
+    )
+    return {"artifact_id": str(res["id"]), **meta, "diagnostic_png_data_uri": diagnostic_png_data_uri}
+
+
+def unregister_golden_fp_profile(conn: Any, schema: str, fp_version_id: str) -> dict[str, Any]:
+    if not _table_exists(conn, schema):
+        return {"fp_version_id": fp_version_id, "removed": False}
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    view_name = f"{VIEW_PREFIX_GOLDEN_PROFILE}{fp_version_id}"
+    cur = conn.execute(
+        sql.SQL(
+            "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
+            "WHERE artifact_kind=%s AND view_name=%s AND state='active'"
+        ).format(tbl),
+        (ARTIFACT_KIND_PLACEMENT_FEEDBACK, view_name),
+    )
+    return {"fp_version_id": fp_version_id, "removed": (cur.rowcount or 0) > 0}
+
+
+def list_golden_fp_profiles(
+    conn: Any,
+    schema: str,
+    *,
+    project_filter: str | None = None,
+    prefer_project_id: str | None = None,
+    allowed_project_ids: set[str] | None = None,
+    include_full_pack: bool = False,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Retrieve Golden FP pool (D9), restricted to `allowed_project_ids` when provided."""
+    if not _table_exists(conn, schema):
+        return []
+    if allowed_project_ids is not None and not allowed_project_ids:
+        return []
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    where_parts = [
+        "artifact_kind=%s",
+        "state='active'",
+        "view_name LIKE %s",
+    ]
+    params: list[Any] = [ARTIFACT_KIND_PLACEMENT_FEEDBACK, f"{VIEW_PREFIX_GOLDEN_PROFILE}%"]
+    if allowed_project_ids is not None:
+        allowed_list = sorted(str(x) for x in allowed_project_ids if x)
+        if not allowed_list:
+            return []
+        where_parts.append("(project_id = ANY(%s) OR area_project_id::text = ANY(%s))")
+        params.extend([allowed_list, allowed_list])
+    if project_filter:
+        where_parts.append("(project_id=%s OR area_project_id::text=%s)")
+        params.extend([project_filter, project_filter])
+    params.extend([prefer_project_id or "", prefer_project_id or "", max(1, min(50, limit))])
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT id, project_id, block_id, metadata, artifact_bytes, created_at, uploaded_by "
+            "FROM {} WHERE "
+            + " AND ".join(where_parts)
+            + " ORDER BY (CASE WHEN project_id=%s OR area_project_id::text=%s THEN 0 ELSE 1 END), "
+            "created_at DESC LIMIT %s"
+        ).format(tbl),
+        tuple(params),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        meta = dict(r["metadata"] or {})
+        try:
+            doc = json.loads(bytes(r["artifact_bytes"]).decode("utf-8"))
+        except Exception:
+            doc = {}
+        entry = {
+            "artifact_id": str(r["id"]),
+            "golden_id": doc.get("golden_id") or meta.get("golden_id") or "",
+            "fp_version_id": doc.get("fp_version_id") or meta.get("fp_version_id") or "",
+            "project_id": r["project_id"],
+            "block_id": r["block_id"],
+            "design_name": doc.get("design_name") or meta.get("design_name") or "",
+            "note": doc.get("note") or meta.get("note") or "",
+            "registered_by": doc.get("registered_by") or r["uploaded_by"],
+            "registered_at": doc.get("registered_at") or (r["created_at"].isoformat() if r.get("created_at") else None),
+            "analog_ip_count": int(meta.get("analog_ip_count") or 0),
+            "sram_count": int(meta.get("sram_count") or 0),
+            "bank_count": int(meta.get("bank_count") or 0),
+            "quality_score": float(meta.get("quality_score") or 1.0),
+            "congestion_peak_pct": float(meta.get("congestion_peak_pct") or 0.0),
+            "profile": doc.get("profile") or {},
+            "diagnostic_png_data_uri": doc.get("diagnostic_png_data_uri"),
+        }
+        if include_full_pack:
+            entry["input_pack"] = doc.get("input_pack")
+        out.append(entry)
+    return out
+
+
+def _row_source_projects(row: dict[str, Any], doc: dict[str, Any]) -> set[str]:
+    meta = row.get("metadata") or {}
+    raw = doc.get("source_project_ids") or meta.get("source_project_ids")
+    if isinstance(raw, list) and raw:
+        return {str(x) for x in raw if x}
+    fallback: set[str] = set()
+    if row.get("project_id") and str(row["project_id"]) != "global":
+        fallback.add(str(row["project_id"]))
+    if row.get("area_project_id"):
+        fallback.add(str(row["area_project_id"]))
+    return fallback
+
+
+def save_golden_playbook(
+    conn: Any,
+    schema: str,
+    scope: dict[str, Any],
+    playbook: dict[str, Any],
+    actor: str,
+    *,
+    source_project_ids: list[str] | None = None,
+    scope_key: str | None = None,
+) -> dict[str, Any]:
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    src_projects = sorted({str(x) for x in (source_project_ids or []) if x})
+    if not src_projects and scope.get("project_id") and str(scope["project_id"]) != "global":
+        src_projects = [str(scope["project_id"])]
+    playbook = {**playbook, "source_project_ids": src_projects}
+    view_name = (
+        f"{VIEW_NAME_GOLDEN_PLAYBOOK}:{scope_key}"
+        if scope_key
+        else VIEW_NAME_GOLDEN_PLAYBOOK
+    )
+    if _table_exists(conn, schema):
+        conn.execute(
+            sql.SQL(
+                "UPDATE {} SET state='archived', updated_at=CURRENT_TIMESTAMP "
+                "WHERE artifact_kind=%s AND view_name=%s AND state='active'"
+            ).format(tbl),
+            (ARTIFACT_KIND_PLACEMENT_FEEDBACK, view_name),
+        )
+    meta = {
+        "golden_playbook": True,
+        "golden_count": int(playbook.get("golden_count") or 0),
+        "vlm_induced": bool(playbook.get("vlm_induced")),
+        "source_project_ids": src_projects,
+        "generated_at": playbook.get("generated_at") or _now_iso(),
+        "summary_preview": str(playbook.get("summary_ko") or "")[:240],
+    }
+    raw_bytes = _json_bytes(playbook)
+    res = insert_design_artifact_row(
+        conn,
+        schema,
+        artifact_id=uuid4(),
+        project_id=str(scope.get("project_id") or "global"),
+        block_id=str(scope.get("block_id") or "global"),
+        version_id=scope.get("version_id"),
+        design_stage=str(scope.get("design_stage") or "floorplan"),
+        tool_name=str(scope.get("tool_name") or "design_atlas_floorplan"),
+        net_ver=scope.get("net_ver"),
+        revision=scope.get("revision"),
+        eco_num=scope.get("eco_num"),
+        layout=scope.get("layout"),
+        area_project_id=scope.get("area_project_id"),
+        area_block_id=scope.get("area_block_id"),
+        area_version_id=scope.get("area_version_id"),
+        area_upload_id=scope.get("area_upload_id"),
+        artifact_kind=ARTIFACT_KIND_PLACEMENT_FEEDBACK,
+        view_name=view_name,
+        title="Team Floorplan Golden Playbook",
+        caption=meta["summary_preview"],
+        metadata=meta,
+        original_filename="golden_playbook.json",
+        mime_type="application/json",
+        width_px=None,
+        height_px=None,
+        artifact_bytes=raw_bytes,
+        thumbnail_bytes=None,
+        uploaded_by=actor,
+    )
+    return {"artifact_id": str(res["id"]), **meta, "playbook": playbook}
+
+
+def load_latest_golden_playbook(
+    conn: Any,
+    schema: str,
+    *,
+    allowed_project_ids: set[str] | None = None,
+    project_filter: str | None = None,
+) -> dict[str, Any] | None:
+    if not _table_exists(conn, schema):
+        return None
+    if allowed_project_ids is not None and not allowed_project_ids:
+        return None
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT project_id, area_project_id, metadata, artifact_bytes FROM {} "
+            "WHERE artifact_kind=%s AND view_name LIKE %s AND state='active' "
+            "ORDER BY created_at DESC LIMIT 20"
+        ).format(tbl),
+        (ARTIFACT_KIND_PLACEMENT_FEEDBACK, f"{VIEW_NAME_GOLDEN_PLAYBOOK}%"),
+    ).fetchall()
+    for row in rows:
+        try:
+            doc = json.loads(bytes(row["artifact_bytes"]).decode("utf-8"))
+        except Exception:
+            continue
+        src = _row_source_projects(row, doc)
+        if allowed_project_ids is not None:
+            if not src or not src.issubset(allowed_project_ids):
+                continue
+        if project_filter and src and project_filter not in src:
+            continue
+        return doc
+    return None
+
+
+def save_golden_loo_report(
+    conn: Any,
+    schema: str,
+    scope: dict[str, Any],
+    loo_report: dict[str, Any],
+    actor: str,
+    *,
+    source_project_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    run_id = str(uuid4())
+    src_projects = sorted({str(x) for x in (source_project_ids or []) if x})
+    if not src_projects and scope.get("project_id") and str(scope["project_id"]) != "global":
+        src_projects = [str(scope["project_id"])]
+    loo_report = {**loo_report, "run_id": run_id, "source_project_ids": src_projects}
+    meta = {
+        "golden_loo_report": True,
+        "run_id": run_id,
+        "source_project_ids": src_projects,
+        "total_cases": int(loo_report.get("total_cases") or 0),
+        "legal_pass_rate_pct": float(loo_report.get("legal_pass_rate_pct") or 0.0),
+        "avg_b2b_regularity": float(loo_report.get("avg_b2b_regularity") or 0.0),
+        "avg_zone_match_pct": float(loo_report.get("avg_zone_match_pct") or 0.0),
+        "generated_at": loo_report.get("generated_at") or _now_iso(),
+    }
+    raw_bytes = _json_bytes(loo_report)
+    res = insert_design_artifact_row(
+        conn,
+        schema,
+        artifact_id=uuid4(),
+        project_id=str(scope.get("project_id") or "global"),
+        block_id=str(scope.get("block_id") or "global"),
+        version_id=scope.get("version_id"),
+        design_stage=str(scope.get("design_stage") or "floorplan"),
+        tool_name=str(scope.get("tool_name") or "design_atlas_floorplan"),
+        net_ver=scope.get("net_ver"),
+        revision=scope.get("revision"),
+        eco_num=scope.get("eco_num"),
+        layout=scope.get("layout"),
+        area_project_id=scope.get("area_project_id"),
+        area_block_id=scope.get("area_block_id"),
+        area_version_id=scope.get("area_version_id"),
+        area_upload_id=scope.get("area_upload_id"),
+        artifact_kind=ARTIFACT_KIND_PLACEMENT_FEEDBACK,
+        view_name=f"{VIEW_PREFIX_GOLDEN_LOO}{run_id}",
+        title=f"Golden Leave-One-Out Verification ({meta['total_cases']} cases)",
+        caption=f"Pass {meta['legal_pass_rate_pct']:.1f}% / B2B {meta['avg_b2b_regularity']:.2f}",
+        metadata=meta,
+        original_filename=f"golden_loo_{run_id[:8]}.json",
+        mime_type="application/json",
+        width_px=None,
+        height_px=None,
+        artifact_bytes=raw_bytes,
+        thumbnail_bytes=None,
+        uploaded_by=actor,
+    )
+    return {"artifact_id": str(res["id"]), **meta, "report": loo_report}
+
+
+def load_latest_golden_loo_report(
+    conn: Any,
+    schema: str,
+    *,
+    allowed_project_ids: set[str] | None = None,
+    project_filter: str | None = None,
+) -> dict[str, Any] | None:
+    if not _table_exists(conn, schema):
+        return None
+    if allowed_project_ids is not None and not allowed_project_ids:
+        return None
+    tbl = sql.Identifier(schema, "di_design_artifact")
+    rows = conn.execute(
+        sql.SQL(
+            "SELECT project_id, area_project_id, metadata, artifact_bytes FROM {} "
+            "WHERE artifact_kind=%s AND view_name LIKE %s AND state='active' "
+            "ORDER BY created_at DESC LIMIT 20"
+        ).format(tbl),
+        (ARTIFACT_KIND_PLACEMENT_FEEDBACK, f"{VIEW_PREFIX_GOLDEN_LOO}%"),
+    ).fetchall()
+    for row in rows:
+        try:
+            doc = json.loads(bytes(row["artifact_bytes"]).decode("utf-8"))
+        except Exception:
+            continue
+        src = _row_source_projects(row, doc)
+        if allowed_project_ids is not None:
+            if not src or not src.issubset(allowed_project_ids):
+                continue
+        if project_filter and src and project_filter not in src:
+            continue
+        return doc
+    return None

@@ -13,7 +13,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Mapping
+from typing import Any, Mapping
 from uuid import uuid4
 
 from common.sanity_ai_contracts import review_evidence, validate_criteria, validate_review_v2
@@ -51,6 +51,35 @@ REVIEW_PROMPT_VERSION = "oa-direct-evidence-review-v5"
 PROVIDER = "OA_OPENAI_COMPATIBLE"
 MAX_BYTES = 64 * 1024 * 1024
 _LOG = logging.getLogger(__name__)
+
+_MAX_INLINE_IMAGES = 6
+_MAX_INLINE_IMAGE_URI_LEN = 6 * 1024 * 1024  # 6 MiB base64 data URI per image
+
+
+def _validate_inline_images(images: Any) -> list[dict[str, str]]:
+    """Validate optional server-generated base64 PNG/JPEG inline images (never external URLs)."""
+    if not images:
+        return []
+    if not isinstance(images, (list, tuple)):
+        raise ReviewError("AI_CONFIG", "images must be a list of inline image dicts.")
+    out: list[dict[str, str]] = []
+    for item in images[:_MAX_INLINE_IMAGES]:
+        if isinstance(item, str):
+            uri = item.strip()
+            detail = "high"
+        elif isinstance(item, Mapping):
+            uri = str(item.get("data_uri") or item.get("url") or "").strip()
+            detail = str(item.get("detail") or "high").strip().lower()
+        else:
+            continue
+        if not (uri.startswith("data:image/png;base64,") or uri.startswith("data:image/jpeg;base64,")):
+            raise ReviewError("AI_CONFIG", "Only server-generated base64 PNG/JPEG data URIs are permitted.")
+        if len(uri) > _MAX_INLINE_IMAGE_URI_LEN:
+            raise ReviewError("AI_INPUT_LIMIT", "Inline image exceeds per-image size bound.")
+        if detail not in ("low", "high", "auto"):
+            detail = "high"
+        out.append({"data_uri": uri, "detail": detail})
+    return out
 
 
 def _unwrap_model_json_text(content: str) -> str:
@@ -742,13 +771,15 @@ class OAAdvisor:
         max_output_tokens=None,
         stream=False,
         on_chunk=None,
+        images=None,
     ):
-        """Use the same bounded provider with a caller-owned domain schema."""
+        """Use the same bounded provider with a caller-owned domain schema (optional base64 PNG images)."""
         advisor = copy(self)
         advisor._json_decoder = decoder
         advisor._lenient_content = bool(lenient_content and decoder is not None)
         advisor._stream_response = bool(stream and advisor._lenient_content)
         advisor._on_chunk = on_chunk if advisor._stream_response else None
+        advisor._images = _validate_inline_images(images)
         advisor._max_output_tokens = (
             int(max_output_tokens)
             if isinstance(max_output_tokens, int) and not isinstance(max_output_tokens, bool) and max_output_tokens > 0
@@ -835,8 +866,27 @@ class OAAdvisor:
         input_tokens = None
         encoded = canonical_json(packet)
         self._guard.ensure_public_json(packet)
-        messages = [{"role": "system", "content": instruction},
-                    {"role": "user", "content": encoded.decode("utf-8")}]
+        inline_images = getattr(self, "_images", None) or []
+        if inline_images:
+            if settings.api == "chat_completions":
+                user_content: Any = [{"type": "text", "text": encoded.decode("utf-8")}]
+                for img in inline_images:
+                    user_content.append({
+                        "type": "image_url",
+                        "image_url": {"url": img["data_uri"], "detail": img["detail"]},
+                    })
+            else:
+                user_content = [{"type": "input_text", "text": encoded.decode("utf-8")}]
+                for img in inline_images:
+                    user_content.append({
+                        "type": "input_image",
+                        "image_url": img["data_uri"],
+                        "detail": img["detail"],
+                    })
+            messages = [{"role": "system", "content": instruction}, {"role": "user", "content": user_content}]
+        else:
+            messages = [{"role": "system", "content": instruction},
+                        {"role": "user", "content": encoded.decode("utf-8")}]
         body = {"model": settings.model, "stream": bool(getattr(self, "_stream_response", False))}
         if settings.reasoning is not None:
             body.update(settings.reasoning.body(settings.api))
@@ -878,7 +928,9 @@ class OAAdvisor:
                                  "sessionId": str(uuid4()) if settings.session_mode == "per_request" else settings.session_id}
             self._guard.ensure_public(body["extraData"])
         data = canonical_json(body)
-        check(len(data) <= settings.max_input_bytes, "AI_INPUT_LIMIT",
+        has_images = bool(getattr(self, "_images", None))
+        input_limit = max(settings.max_input_bytes, 16 * 1024 * 1024) if has_images else settings.max_input_bytes
+        check(len(data) <= min(input_limit, MAX_BYTES), "AI_INPUT_LIMIT",
               "Complete OA AI input exceeds the configured bound; no records were dropped")
         return data, headers, input_tokens
 

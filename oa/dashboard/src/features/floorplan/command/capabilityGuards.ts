@@ -140,7 +140,7 @@ export function guardPlanCapabilities(
         },
       }
     }
-    if (!host.canWrite && (act.type === 'review.save' || act.type === 'proposal.save' || act.type === 'auto_place.run' || act.type === 'auto_place.save_decision' || act.type === 'heatmap.save_target_lvt' || act.type === 'checklist.save_template' || act.type === 'scope.set_top_block')) {
+    if (!host.canWrite && (act.type === 'review.save' || act.type === 'proposal.save' || act.type === 'auto_place.run' || act.type === 'auto_place.save_decision' || act.type === 'auto_place.register_golden' || act.type === 'auto_place.build_playbook_loo' || act.type === 'heatmap.save_target_lvt' || act.type === 'checklist.save_template' || act.type === 'scope.set_top_block')) {
       return {
         mode: 'unsupported',
         reply: '현재 계정은 읽기 전용 권한이라 리뷰·제안·Target LVT·체크리스트 템플릿·TOP 블록 지정을 DB에 저장할 수 없습니다.',

@@ -902,6 +902,11 @@ def _sanitize_query(raw: Any, workspace_mode: str = "review") -> dict[str, Any] 
         bbox = _clean_bbox(raw.get("bbox"))
         if bbox is not None:
             out["bbox"] = bbox
+    if qtype == "query.auto_place_golden_pool":
+        pf = _clean_str(raw.get("projectFilter") or raw.get("project_filter"), 120)
+        if pf:
+            out["projectFilter"] = pf
+        return out
     md = _coerce_num(raw.get("maxDepth"))
     if md is not None:
         out["maxDepth"] = max(1, min(64, int(md)))
@@ -1122,7 +1127,7 @@ def _apply_capability_guard(plan: dict[str, Any], context_digest: dict[str, Any]
                     ],
                 },
             }
-        if can_write is False and atype in {"review.save", "proposal.save", "auto_place.run", "auto_place.save_decision", "heatmap.save_target_lvt", "checklist.save_template", "scope.set_top_block"}:
+        if can_write is False and atype in {"review.save", "proposal.save", "auto_place.run", "auto_place.save_decision", "auto_place.register_golden", "auto_place.build_playbook_loo", "heatmap.save_target_lvt", "checklist.save_template", "scope.set_top_block"}:
             return {
                 "mode": "unsupported",
                 "reply": "현재 계정은 읽기 전용 권한이므로 리뷰·제안·Target LVT·체크리스트 템플릿·TOP 블록 지정을 DB에 저장할 수 없습니다.",

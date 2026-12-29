@@ -23,13 +23,18 @@ from common.floorplan import (
     TopVisioParseRequest,
 )
 from .auto_placement_service import (
+    BuildPlaybookLooInput,
+    RegisterGoldenFpInput,
     TopAutoPartitionInput,
     cancel_auto_placement_job,
     get_auto_placement_input_status,
     get_auto_placement_job,
+    get_golden_pool_summary,
     list_auto_placement_decisions,
     list_auto_placement_jobs,
     record_auto_placement_pnr_feedback,
+    register_version_as_golden_fp,
+    run_golden_playbook_and_loo,
     run_top_auto_partition,
     save_auto_placement_decision,
     submit_auto_placement_job,
@@ -683,7 +688,37 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     @router.post("/versions/{fp_version_id}/auto-placement/jobs", status_code=201)
     def submit_auto_placement_job_route(fp_version_id: UUID, body: AutoPlacementRequest, ctx=Depends(context)):
         svc, identity = ctx
-        return json_resp(submit_auto_placement_job(svc, fp_version_id, body, identity.user_id), status_code=201)
+        return json_resp(
+            submit_auto_placement_job(svc, fp_version_id, body, identity.user_id, identity=identity),
+            status_code=201,
+        )
+
+    @router.get("/auto-placement/golden-pool")
+    def get_golden_pool_route(
+        project_filter: str | None = Query(default=None),
+        prefer_project_id: str | None = Query(default=None),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(
+            get_golden_pool_summary(
+                svc,
+                project_filter=project_filter,
+                prefer_project_id=prefer_project_id,
+            )
+        )
+
+    @router.post("/versions/{fp_version_id}/auto-placement/golden")
+    def register_golden_fp_route(fp_version_id: UUID, body: RegisterGoldenFpInput, ctx=Depends(context)):
+        svc, identity = ctx
+        return json_resp(register_version_as_golden_fp(svc, fp_version_id, body, identity.user_id))
+
+    @router.post("/auto-placement/golden/playbook-loo")
+    def build_golden_playbook_loo_route(body: BuildPlaybookLooInput, ctx=Depends(context)):
+        svc, identity = ctx
+        if not svc.access.development and not svc.access.writable_projects:
+            raise DomainError("Write permission is required to rebuild Golden Playbook & LOO.", code="forbidden", status_code=403)
+        return json_resp(run_golden_playbook_and_loo(svc, body, identity.user_id, identity=identity))
 
     @router.get("/versions/{fp_version_id}/auto-placement/jobs")
     def list_auto_placement_jobs_route(fp_version_id: UUID, ctx=Depends(context)):
@@ -718,7 +753,7 @@ def create_floorplan_router(authorized_dependency, authenticated_dependency=None
     @router.post("/projects/{project_id}/top-auto-partition")
     def run_top_auto_partition_route(project_id: UUID, body: TopAutoPartitionInput, ctx=Depends(context)):
         svc, identity = ctx
-        return json_resp(run_top_auto_partition(svc, project_id, body, identity.user_id))
+        return json_resp(run_top_auto_partition(svc, project_id, body, identity.user_id, identity=identity))
 
     @router.post("/versions/{fp_version_id}/confluence-preview")
     def confluence_preview_route(fp_version_id: UUID, body: ConfluencePublishOptionsInput, ctx=Depends(context)):

@@ -1056,6 +1056,14 @@ export async function executeEditSandboxMacrosAction(
         respectBlockages: action.respectBlockages,
         enableGwtw: action.enableGwtw,
         applyBest: action.applyBest,
+        vlmConnectionId: action.vlmConnectionId,
+        vlmModelId: action.vlmModelId,
+        imagePackingMode: action.imagePackingMode,
+        llmRounds: action.llmRounds,
+        forbidSramRot90: action.forbidSramRot90,
+        forbidAnalogOrientChange: action.forbidAnalogOrientChange,
+        useGoldenPool: action.useGoldenPool,
+        goldenProjectFilter: action.goldenProjectFilter,
       })
       record(res.ok, res.detail)
       break
@@ -1119,6 +1127,28 @@ export async function executeConfirmedSandboxTier2Action(
       approvalReason: action.approvalReason,
       applicabilityConditions: action.applicabilityConditions,
       isCorpusEnabled: action.isCorpusEnabled,
+    })
+  }
+  if (action.type === 'auto_place.register_golden') {
+    if (!host.registerGoldenFp) {
+      return { ok: false, detail: 'Golden FP 등록 기능이 연결되지 않았습니다.' }
+    }
+    return await host.registerGoldenFp({
+      registered: action.registered,
+      note: action.note,
+    })
+  }
+  if (action.type === 'auto_place.build_playbook_loo') {
+    if (!host.buildGoldenPlaybookLoo) {
+      return { ok: false, detail: 'Golden Playbook·LOO 검증 기능이 연결되지 않았습니다.' }
+    }
+    return await host.buildGoldenPlaybookLoo({
+      projectFilter: action.projectFilter,
+      vlmConnectionId: action.vlmConnectionId,
+      vlmModelId: action.vlmModelId,
+      imagePackingMode: action.imagePackingMode,
+      llmRounds: action.llmRounds,
+      forbidSramRot90: action.forbidSramRot90,
     })
   }
   return null

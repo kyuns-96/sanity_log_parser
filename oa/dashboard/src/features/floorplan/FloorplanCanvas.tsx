@@ -180,7 +180,7 @@ interface FloorplanCanvasProps {
   miniDrcViolations?: readonly import('./drc/miniDrcEngine').MiniDrcViolation[] | null
   showMiniDrcOverlay?: boolean
   miniDrcBadge?: { errors: number; warnings: number } | null
-  onOpenAutoPlacementDock?: (tab?: 'candidates' | 'drc' | 'corpus') => void
+  onOpenAutoPlacementDock?: (tab?: 'candidates' | 'golden' | 'drc' | 'corpus') => void
   onSaveProposal: (title: string, note: string) => Promise<void>
   isFullscreen?: boolean
   onToggleFullscreen?: () => void

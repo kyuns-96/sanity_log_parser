@@ -147,6 +147,7 @@ export interface UseFloorplanCommandHostParams {
   setCleanSlateTcl?: import("react").Dispatch<import("react").SetStateAction<boolean>>
   autoPlacementJob?: import("../autoPlacementApi").AutoPlacementJobRecord | null
   selectedAutoPlacementCandidateId?: string | null
+  goldenPoolSummary?: import("../autoPlacementApi").GoldenPoolSummaryResponse | null
   miniDrcReport?: import("../drc/miniDrcEngine").MiniDrcReport | null
   showMiniDrcOverlay?: boolean
   setShowMiniDrcOverlay?: (on: boolean, openDock?: boolean) => void
@@ -160,6 +161,14 @@ export interface UseFloorplanCommandHostParams {
     respectBlockages?: boolean
     enableGwtw?: boolean
     applyBest?: boolean
+    vlmConnectionId?: string
+    vlmModelId?: string
+    imagePackingMode?: 'auto' | 'multi' | 'composite'
+    llmRounds?: number
+    forbidSramRot90?: boolean
+    forbidAnalogOrientChange?: boolean
+    useGoldenPool?: boolean
+    goldenProjectFilter?: string
   }) => Promise<{ ok: boolean; detail: string }>
   selectAutoPlacementCandidate?: (opts: { candidateId?: string; index?: number; apply?: boolean }) => { ok: boolean; detail: string }
   saveAutoPlacementDecision?: (opts: {
@@ -167,6 +176,18 @@ export interface UseFloorplanCommandHostParams {
     approvalReason?: string
     applicabilityConditions?: string
     isCorpusEnabled?: boolean
+  }) => Promise<{ ok: boolean; detail: string }>
+  registerGoldenFp?: (opts: {
+    registered?: boolean
+    note?: string
+  }) => Promise<{ ok: boolean; detail: string }>
+  buildGoldenPlaybookLoo?: (opts: {
+    projectFilter?: string
+    vlmConnectionId?: string
+    vlmModelId?: string
+    imagePackingMode?: 'auto' | 'multi' | 'composite'
+    llmRounds?: number
+    forbidSramRot90?: boolean
   }) => Promise<{ ok: boolean; detail: string }>
   showStepProgression: boolean
   inspectorWidthOverride: "auto" | "narrow" | "wide"
@@ -386,12 +407,15 @@ export function useFloorplanCommandHost({
   setCleanSlateTcl,
   autoPlacementJob,
   selectedAutoPlacementCandidateId,
+  goldenPoolSummary,
   miniDrcReport,
   showMiniDrcOverlay,
   setShowMiniDrcOverlay,
   runAutoPlacement,
   selectAutoPlacementCandidate,
   saveAutoPlacementDecision,
+  registerGoldenFp,
+  buildGoldenPlaybookLoo,
   showStepProgression,
   inspectorWidthOverride,
   topReviewMode,
@@ -638,6 +662,7 @@ export function useFloorplanCommandHost({
     cleanSlateTcl,
     autoPlacementJob,
     selectedAutoPlacementCandidateId,
+    goldenPoolSummary,
     miniDrcReport,
     showMiniDrcOverlay,
     showStepProgression,
@@ -832,6 +857,8 @@ export function useFloorplanCommandHost({
     selectAutoPlacementCandidate,
     setShowMiniDrcOverlay,
     saveAutoPlacementDecision,
+    registerGoldenFp,
+    buildGoldenPlaybookLoo,
     setNotice,
     ppaContext,
     highlightPpaFindings: handleHighlightPpaFindings,
