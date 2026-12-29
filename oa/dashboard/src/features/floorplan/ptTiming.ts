@@ -24,6 +24,8 @@ import type { CtsPackStore } from './ctsPack'
 
 export type PtSlackStatus = 'VIOLATED' | 'MET' | 'UNKNOWN'
 
+export type PtStageSection = 'launch_clock' | 'data' | 'capture_clock'
+
 export interface PtTimingStage {
   point: string
   cellType: string
@@ -32,6 +34,13 @@ export interface PtTimingStage {
   arrival: number | null
   edge: 'r' | 'f' | null
   reportCoord: [number, number] | null
+  section?: PtStageSection
+  isCommonPoint?: boolean
+  cellDelayPs?: number
+  netDelayPs?: number
+  tranPs?: number
+  capFf?: number
+  fanout?: number
 }
 
 export interface PtTimingPath {
@@ -52,6 +61,12 @@ export interface PtTimingPath {
   status: PtSlackStatus
   timeUnit: string
   stages: PtTimingStage[]
+  source?: 'paste' | 'db'
+  skewPs?: number
+  crprPs?: number
+  cellDelayPs?: number
+  netDelayPs?: number
+  logicDepth?: number
 }
 
 export interface PtParseResult {
@@ -96,7 +111,8 @@ export interface ResolvedPtWaypoint {
   y: number
   arrival: number | null
   incr: number | null
-  role: 'start' | 'mid' | 'end'
+  role: 'start' | 'mid' | 'end' | 'launch_clk' | 'capture_clk' | 'common_clk'
+  isCommonPoint?: boolean
 }
 
 export interface ResolvedPtTimingPath {
@@ -105,13 +121,20 @@ export interface ResolvedPtTimingPath {
   start: ResolvedPtPoint
   end: ResolvedPtPoint
   stages: ResolvedPtStage[]
-  /** Deduplicated Start -> distinct intermediate hops -> End coordinates. */
+  /** Deduplicated Start -> distinct intermediate Data hops -> End coordinates. */
   waypoints: ResolvedPtWaypoint[]
+  /** Optional physical Launch Clock Path polyline (clock root -> startpoint CK). */
+  launchClockWaypoints: ResolvedPtWaypoint[]
+  /** Optional physical Capture Clock Path polyline (clock root -> endpoint CK). */
+  captureClockWaypoints: ResolvedPtWaypoint[]
+  /** Optional resolved CRPR common clock divergence point. */
+  commonClockPoint: ResolvedPtWaypoint | null
   resolved: boolean
   sameLocation: boolean
   manhattanUm: number | null
   euclideanUm: number | null
   hopManhattanUm: number | null
+  detourRatio: number | null
   resolvedStageCount: number
 }
 
@@ -1160,8 +1183,11 @@ export function resolvePtTimingPaths(
       resolved: resolvePointName(stage.point, stage.reportCoord, ctx, { isPortHint: stage.isPort }),
     }))
 
-    const firstStageRes = resolvedStages.length > 0 ? resolvedStages[0].resolved : null
-    const lastStageRes = resolvedStages.length > 0 ? resolvedStages[resolvedStages.length - 1].resolved : null
+    const dataStages = resolvedStages.filter(rs => rs.stage.section !== 'launch_clock' && rs.stage.section !== 'capture_clock')
+    const launchClkStages = resolvedStages.filter(rs => rs.stage.section === 'launch_clock')
+    const captureClkStages = resolvedStages.filter(rs => rs.stage.section === 'capture_clock')
+    const firstStageRes = dataStages.length > 0 ? dataStages[0].resolved : (resolvedStages.length > 0 ? resolvedStages[0].resolved : null)
+    const lastStageRes = dataStages.length > 0 ? dataStages[dataStages.length - 1].resolved : (resolvedStages.length > 0 ? resolvedStages[resolvedStages.length - 1].resolved : null)
 
     const startBase = resolvePointName(path.startpoint, null, ctx, {
       isPortHint: /input\s+port/i.test(path.startpointDesc),
@@ -1175,7 +1201,7 @@ export function resolvePtTimingPaths(
 
     const resolved = start.x !== null && start.y !== null && end.x !== null && end.y !== null
 
-    // Build deduplicated intermediate waypoints when stage points resolve to distinct locations
+    // Build deduplicated intermediate Data Path waypoints
     const waypoints: ResolvedPtWaypoint[] = []
     if (resolved && start.x !== null && start.y !== null && end.x !== null && end.y !== null) {
       waypoints.push({
@@ -1183,12 +1209,12 @@ export function resolvePtTimingPaths(
         kind: start.kind,
         x: start.x,
         y: start.y,
-        arrival: resolvedStages[0]?.stage.arrival ?? null,
-        incr: resolvedStages[0]?.stage.incr ?? null,
+        arrival: dataStages[0]?.stage.arrival ?? resolvedStages[0]?.stage.arrival ?? null,
+        incr: dataStages[0]?.stage.incr ?? resolvedStages[0]?.stage.incr ?? null,
         role: 'start',
       })
-      for (let i = 0; i < resolvedStages.length; i++) {
-        const rs = resolvedStages[i]
+      for (let i = 0; i < dataStages.length; i++) {
+        const rs = dataStages[i]
         if (rs.resolved.x === null || rs.resolved.y === null) continue
         const prev = waypoints[waypoints.length - 1]
         if (Math.hypot(rs.resolved.x - prev.x, rs.resolved.y - prev.y) < 1.0) continue
@@ -1208,11 +1234,61 @@ export function resolvePtTimingPaths(
         kind: end.kind,
         x: end.x,
         y: end.y,
-        arrival: path.arrivalTime ?? resolvedStages[resolvedStages.length - 1]?.stage.arrival ?? null,
-        incr: resolvedStages[resolvedStages.length - 1]?.stage.incr ?? null,
+        arrival: path.arrivalTime ?? dataStages[dataStages.length - 1]?.stage.arrival ?? null,
+        incr: dataStages[dataStages.length - 1]?.stage.incr ?? null,
         role: 'end',
       })
     }
+
+    // Build Launch & Capture Clock polylines + CRPR Common Clock Point
+    let commonClockPoint: ResolvedPtWaypoint | null = null
+    const buildClockLine = (
+      src: ResolvedPtStage[],
+      role: 'launch_clk' | 'capture_clk',
+      anchorEnd: ResolvedPtPoint,
+    ): ResolvedPtWaypoint[] => {
+      const pts: ResolvedPtWaypoint[] = []
+      for (const rs of src) {
+        if (rs.resolved.x === null || rs.resolved.y === null) continue
+        const wp: ResolvedPtWaypoint = {
+          label: shortPtName(rs.stage.point),
+          kind: rs.resolved.kind,
+          x: rs.resolved.x,
+          y: rs.resolved.y,
+          arrival: rs.stage.arrival,
+          incr: rs.stage.incr,
+          role: rs.stage.isCommonPoint ? 'common_clk' : role,
+          isCommonPoint: rs.stage.isCommonPoint,
+        }
+        if (rs.stage.isCommonPoint && !commonClockPoint) commonClockPoint = wp
+        const prev = pts[pts.length - 1]
+        if (prev && Math.hypot(wp.x - prev.x, wp.y - prev.y) < 1.0) {
+          if (wp.isCommonPoint) {
+            pts[pts.length - 1] = wp
+          }
+          continue
+        }
+        pts.push(wp)
+      }
+      if (anchorEnd.x !== null && anchorEnd.y !== null && pts.length > 0) {
+        const last = pts[pts.length - 1]
+        if (Math.hypot(anchorEnd.x - last.x, anchorEnd.y - last.y) >= 1.0) {
+          pts.push({
+            label: shortPtName(anchorEnd.rawName),
+            kind: anchorEnd.kind,
+            x: anchorEnd.x,
+            y: anchorEnd.y,
+            arrival: null,
+            incr: null,
+            role,
+          })
+        }
+      }
+      return pts
+    }
+
+    const launchClockWaypoints = buildClockLine(launchClkStages, 'launch_clk', start)
+    const captureClockWaypoints = buildClockLine(captureClkStages, 'capture_clk', end)
 
     const manhattanUm =
       resolved && start.x !== null && start.y !== null && end.x !== null && end.y !== null
@@ -1232,6 +1308,11 @@ export function resolvePtTimingPaths(
       hopManhattanUm = Number(sum.toFixed(1))
     }
 
+    const detourRatio =
+      manhattanUm !== null && hopManhattanUm !== null && manhattanUm >= 8
+        ? Number((hopManhattanUm / manhattanUm).toFixed(2))
+        : null
+
     const sameLocation = Boolean(resolved && euclideanUm !== null && euclideanUm < 0.5)
     const resolvedStageCount = resolvedStages.filter(rs => rs.resolved.kind !== 'unresolved').length
 
@@ -1242,11 +1323,15 @@ export function resolvePtTimingPaths(
       end,
       stages: resolvedStages,
       waypoints,
+      launchClockWaypoints,
+      captureClockWaypoints,
+      commonClockPoint,
       resolved,
       sameLocation,
       manhattanUm,
       euclideanUm,
       hopManhattanUm,
+      detourRatio,
       resolvedStageCount,
     }
   })

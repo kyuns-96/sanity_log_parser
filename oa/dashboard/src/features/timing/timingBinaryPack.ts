@@ -9,12 +9,16 @@ import {
   readUvarint,
   readUvarints,
 } from '../floorplan/binaryPackCommon'
+import { createMultiArtifactSliceFetcher } from '../floorplan/packSliceClient'
 import type {
   DecodedTimingEndpoint,
   DecodedTimingPack,
   DecodedTimingStage,
   DecodedTimingTrace,
   TimingCheckType,
+  TimingPackPartRef,
+  TimingPackRef,
+  TimingScenarioMeta,
 } from './types'
 
 const DATIM_MAGIC = [0x44, 0x41, 0x54, 0x49, 0x4d, 0x31, 0x00, 0x01] // "DATIM1\0\x01"
@@ -186,6 +190,8 @@ export async function decodeDatimPack(buffer: ArrayBuffer): Promise<DecodedTimin
           is_rising: (fl & 4) !== 0,
           x_um,
           y_um,
+          is_capture_clock: (fl & 8) !== 0,
+          is_common_point: (fl & 16) !== 0,
         })
         si++
       }
@@ -279,5 +285,189 @@ export async function decodeDatim2PackFromParts(partBuffers: readonly ArrayBuffe
     pathGroups: Array.from(pathGroupSet),
     endpoints: mergedEndpoints,
     traces: mergedTraces,
+  }
+}
+
+export function inferModeCorner(
+  scenario: string,
+  metaMap?: Record<string, TimingScenarioMeta> | null,
+  explicitMode?: string | null,
+  explicitCorner?: string | null,
+): TimingScenarioMeta {
+  const fromMeta = metaMap?.[scenario]
+  if (fromMeta?.mode && fromMeta?.corner) return fromMeta
+  if (explicitMode && explicitCorner) {
+    return { mode: explicitMode, corner: explicitCorner, pvt: fromMeta?.pvt, rc: fromMeta?.rc }
+  }
+  const sc = (scenario || 'default').trim()
+  let mode = explicitMode || ''
+  let corner = explicitCorner || sc
+  if (!mode) {
+    if (sc.includes('__')) {
+      const idx = sc.indexOf('__')
+      mode = sc.slice(0, idx)
+      corner = sc.slice(idx + 2)
+    } else if (sc.includes(':')) {
+      const idx = sc.indexOf(':')
+      mode = sc.slice(0, idx)
+      corner = sc.slice(idx + 1)
+    } else if (sc.includes('/')) {
+      const idx = sc.indexOf('/')
+      mode = sc.slice(0, idx)
+      corner = sc.slice(idx + 1)
+    } else {
+      const m = sc.match(
+        /^(func(?:_[a-z0-9]+)?|mission(?:_[a-z0-9]+)?|scan(?:_shift|_capture|_atpg)?|mbist|bist|jtag|test|sleep|idle|low_power|turbo|od|nom)[_.-]((?:ss|ff|tt|sf|fs)[a-z0-9_.-]+)$/i,
+      )
+      if (m) {
+        mode = m[1]
+        corner = m[2]
+      }
+    }
+  }
+  if (!mode) mode = 'default'
+  const rcMatch = corner.match(/[_.-]((?:rc|c)(?:worst|best|typ|min|max)[a-z0-9]*)$/i)
+  const rc = fromMeta?.rc || (rcMatch ? rcMatch[1] : '')
+  const pvt = fromMeta?.pvt || (rcMatch ? corner.slice(0, rcMatch.index) : corner)
+  return { mode, corner, pvt, rc }
+}
+
+export function isEnvelopePart(part: TimingPackPartRef): boolean {
+  return Boolean(part.is_envelope || (part.scenario === '__ALL_WORST__' && part.path_group === '__ENVELOPE__'))
+}
+
+export function hasEnvelopeParts(packRef: TimingPackRef | null | undefined): boolean {
+  return Boolean(packRef?.format === 'DATIM2' && packRef.parts?.some(isEnvelopePart))
+}
+
+export interface Datim2OnDemandOptions {
+  /** 'envelope' loads only `__ALL_WORST__` parts (instant 50-scenario load), 'all' loads all real parts, or pass a specific scenario name. */
+  scope: 'envelope' | 'all' | string
+  checkType?: TimingCheckType | 'all'
+}
+
+type TimingBlobGetter = (artifactId: string) => Promise<ArrayBuffer>
+type TimingSliceFetcher = ReturnType<typeof createMultiArtifactSliceFetcher>
+
+export interface DatimTransport {
+  getArtifactBuffer: TimingBlobGetter
+  fetchMultiSlices?: TimingSliceFetcher
+}
+
+export type DatimRequestFn = <T = unknown>(
+  path: string,
+  body?: Record<string, unknown>,
+  plain?: 'blob',
+  signal?: AbortSignal,
+) => Promise<T>
+
+export function makeDatimTransport(request: DatimRequestFn): DatimTransport {
+  return {
+    getArtifactBuffer: async (artifactId: string) => {
+      const blob = await request<Blob>(
+        `/api/timing/artifacts/${encodeURIComponent(artifactId)}/content`,
+        undefined,
+        'blob',
+      )
+      return blob.arrayBuffer()
+    },
+    fetchMultiSlices: createMultiArtifactSliceFetcher(request as never),
+  }
+}
+
+/**
+ * Fetch and decode only the requested `DATIM2` CAS parts on demand with per-part ArrayBuffer caching.
+ * Keeps 50-scenario MCMM packs near-instant (<100ms for envelope, ~20-40ms per clicked scenario).
+ */
+export async function fetchDatimPackOnDemand(
+  transport: DatimTransport,
+  packRef: TimingPackRef,
+  opts: Datim2OnDemandOptions,
+  partBufferCache: Map<string, ArrayBuffer>,
+): Promise<DecodedTimingPack> {
+  if (packRef.format !== 'DATIM2' || !packRef.parts || packRef.parts.length === 0) {
+    let buf = partBufferCache.get(packRef.artifact_id)
+    if (!buf) {
+      buf = await transport.getArtifactBuffer(packRef.artifact_id)
+      partBufferCache.set(packRef.artifact_id, buf)
+    }
+    const dec = await decodeDatimPack(buf)
+    return { ...dec, isEnvelope: false, loadedScenario: opts.scope === 'all' || opts.scope === 'envelope' ? null : opts.scope }
+  }
+
+  const allParts = packRef.parts
+  const envParts = allParts.filter(isEnvelopePart)
+  const realParts = allParts.filter(p => !isEnvelopePart(p))
+
+  let selected: TimingPackPartRef[]
+  let isEnv = false
+  let loadedScenario: string | null = null
+
+  if (opts.scope === 'envelope' && envParts.length > 0) {
+    selected = envParts
+    isEnv = true
+  } else if (opts.scope === 'all' || opts.scope === 'envelope') {
+    selected = realParts
+    isEnv = false
+  } else {
+    selected = realParts.filter(p => p.scenario === opts.scope)
+    loadedScenario = opts.scope
+  }
+
+  if (opts.checkType && opts.checkType !== 'all') {
+    selected = selected.filter(p => !p.check_type || p.check_type === opts.checkType)
+  }
+
+  if (!selected.length) {
+    return {
+      compressedBytes: 0,
+      uncompressedBytes: 0,
+      decodeMs: 0,
+      scenarios: [],
+      checkTypes: [],
+      pathGroups: [],
+      endpoints: [],
+      traces: [],
+      isEnvelope: isEnv,
+      loadedScenario,
+    }
+  }
+
+  const missing = selected.filter(p => !partBufferCache.has(p.artifact_id))
+  if (missing.length > 0) {
+    let slicedOk = false
+    if (transport.fetchMultiSlices) {
+      try {
+        const sliceRes = await transport.fetchMultiSlices(
+          missing.map(p => ({ artifactId: p.artifact_id, slices: [[0, p.byte_length]] as const })),
+        )
+        missing.forEach((p, idx) => {
+          const u8 = sliceRes[idx]?.[0]
+          if (!u8) throw new Error(`Missing DATIM2 chunk ${p.part_no}`)
+          const copy = new Uint8Array(u8.byteLength)
+          copy.set(u8)
+          partBufferCache.set(p.artifact_id, copy.buffer)
+        })
+        slicedOk = true
+      } catch {
+        slicedOk = false
+      }
+    }
+    if (!slicedOk) {
+      await Promise.all(
+        missing.map(async p => {
+          const buf = await transport.getArtifactBuffer(p.artifact_id)
+          partBufferCache.set(p.artifact_id, buf)
+        }),
+      )
+    }
+  }
+
+  const buffers = selected.map(p => partBufferCache.get(p.artifact_id)!).filter(Boolean)
+  const decoded = await decodeDatim2PackFromParts(buffers)
+  return {
+    ...decoded,
+    isEnvelope: isEnv,
+    loadedScenario,
   }
 }

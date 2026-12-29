@@ -193,6 +193,23 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
         related_srams: (bi.related_srams || []).slice(0, 8),
       })),
       pt_path_count: auxState?.ptPathCount ?? 0,
+      has_db_sta: Boolean(auxState?.hasDbSta),
+      sta_summary: auxState?.hasDbSta
+        ? {
+            active: auxState.staActive,
+            scenario_count: auxState.staScenarioCount,
+            scenario: auxState.staScenario,
+            check_filter: auxState.staCheckFilter,
+            cause_filter: auxState.staCauseFilter,
+            heatmap_metric: auxState.staHeatmapMetric,
+            show_bundles: auxState.staShowBundles,
+            show_clock_paths: auxState.staShowClockPaths,
+            setup_wns_ps: auxState.staSetupWnsPs,
+            hold_wns_ps: auxState.staHoldWnsPs,
+            setup_nvp: auxState.staSetupNvp,
+            hold_nvp: auxState.staHoldNvp,
+          }
+        : null,
     },
     workspace: {
       is_fullscreen: host.isFullscreen,

@@ -1537,23 +1537,37 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
     case 'query.pt_paths': {
       const pane = resolveTargetPanes(host, query.pane)[0]
       const paths = pane?.canvasHandle?.getPtPaths() || []
+      const aux = pane?.canvasHandle?.getCanvasAuxState()
       const limited = paths.slice(0, query.limit ?? 30)
+      const staInfo = aux?.hasDbSta
+        ? ` · DB STA(${aux.staScenarioCount}시나리오, S WNS ${aux.staSetupWnsPs ?? '—'}ps / H WNS ${aux.staHoldWnsPs ?? '—'}ps, 히트맵:${aux.staHeatmapMetric})`
+        : ''
       return {
         queryType: query.type,
-        title: `임포트된 PT 타이밍 경로 ${limited.length}개 (전체 ${paths.length}개)`,
+        title: `STA / PT 타이밍 경로 ${limited.length}개 (전체 ${paths.length}개)`,
         summary: limited.length
-          ? `해석 완료 ${paths.filter(p => p.resolved).length}/${paths.length} · 위반 ${paths.filter(p => p.path.status === 'VIOLATED').length}개`
-          : '임포트된 PrimeTime 타이밍 경로가 없습니다.',
+          ? `해석 완료 ${paths.filter(p => p.resolved).length}/${paths.length} · 위반 ${paths.filter(p => p.path.status === 'VIOLATED').length}개${staInfo}`
+          : (aux?.hasDbSta
+            ? `DB STA(${aux.staScenarioCount}시나리오)가 연결되어 있습니다. pt.control{action:"load_db"}로 로드할 수 있습니다.${staInfo}`
+            : '임포트된 PrimeTime 타이밍 경로가 없습니다.'),
         rows: limited.map(rp => ({
           index: rp.path.index + 1,
           id: rp.path.id,
+          scenario: rp.path.scenario || '',
+          path_type: rp.path.pathType || '',
+          path_group: rp.path.pathGroup || '',
           startpoint: rp.path.startpoint,
           endpoint: rp.path.endpoint,
           slack: rp.path.slack,
+          skew_ps: rp.path.skewPs ?? null,
           status: rp.path.status,
           resolved: rp.resolved,
           manhattan_um: rp.manhattanUm !== null ? Number(rp.manhattanUm.toFixed(1)) : null,
+          detour_ratio: rp.detourRatio,
           stages: rp.stages.length,
+          launch_clock_stages: rp.launchClockWaypoints.length,
+          capture_clock_stages: rp.captureClockWaypoints.length,
+          has_common_point: Boolean(rp.commonClockPoint),
         })),
         focusTargets: limited.filter(rp => rp.resolved && rp.start.x !== null && rp.start.y !== null && rp.end.x !== null && rp.end.y !== null).slice(0, 10).map(rp => ({
           label: `PT #${rp.path.index + 1} (${rp.path.status})`,

@@ -10,6 +10,7 @@ import { type RoutingPackStore, type RoutingPackSummary } from '../routingPack'
 import { DEFAULT_VT_TARGET_LVT_PCT, normalizeDensityMapMode, type DensityMapMode, type DriveFocusBucket, type VtFilterMode, type VtFocusClass } from '../densityMap'
 import { buildRulerObstacles, explodeRulerSegments, type RulerItem } from '../rulerGeometry'
 import { parsePrimeTimeTimingReport, type PtTimingPath, type ResolvedPtTimingPath } from '../ptTiming'
+import type { FloorplanStaController } from './useFloorplanPtTimingPaths'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { DEFAULT_CANVAS_LAYERS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasViewState, type CellLabelMode } from './types'
 import { highlightedEntryToFallbackCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
@@ -39,7 +40,7 @@ export interface UseFloorplanImperativeHandleParams {
   suppressCameraBroadcastRef: import("react").RefObject<boolean>
   centerX: number
   centerY: number
-  canvasAuxRef: import("react").RefObject<{ vtFilterMode: VtFilterMode; vtSplitLlp: boolean; vtFocusClass: VtFocusClass; effectiveTargetLvtPct: number | null; targetLvtPct: number | null; driveFocusBucket: DriveFocusBucket; driveMinPct: number; driveRelativeScale: boolean; driveExcludeClock: boolean; driveShowHotspots: boolean; hasVtData: boolean; hasDriveData: boolean; routingLayerId: number; routingMinPct: number; modLegendOpen: boolean; ctsLegendOpen: boolean; ptPanelOpen: boolean; ptShowWaypoints: boolean; ptPathsCount: number; resolvedPtPaths: ResolvedPtTimingPath[]; visiblePtPaths: ResolvedPtTimingPath[]; dw: number; dh: number; baseW: number; baseH: number; centerX: number; centerY: number; rulerSubMode: "measure" | "chop"; rulerAutoChop: boolean; rulerChannelsOnly: boolean; rulerSnapOn: boolean; rulerManhattan: boolean; utilProbeCount: number; utilInspectInstancePath: string | null; utilTerritoryMode: InstanceTerritoryMode; showPhysicalPins: boolean; pinColorMode: PinColorMode; netRouteEnabled: boolean; netRouteMode: NetRouteOverlayMode; netRouteShowVias: boolean; netRouteOpacity: number; netRouteShowDiffContext: boolean; netRouteLayerMask: number; netRouteSearchQuery: string; netRouteSearchKind: "prefix" | "exact"; flylineEnabled: boolean; flylineMode: FlylineMode; flylineDirection: FlylineDirection; flylineMaxFanout: number; flylineMaxDepth: number; flylineBundleByModule: boolean; flylineMinDistanceUm: number; flylinePinnedTargets: string[] | null; flylineShownLines: number; flylineFaninCount: number; flylineFanoutCount: number; cellSelectMode: boolean; snapEnabled: boolean; snapUm: number; moduleLayers: ModuleLayer[]; onToggleModuleLayer: (path: string) => void; setVtSplitLlp: (next: boolean) => void; setVtTargetDraftPct: (next: number | null) => void; resetAllFlowOffsets: () => void; handleApplyPtPaths: (incoming: PtTimingPath[], mode: "replace" | "append") => void; clearAllPtPaths: () => void; removePtPath: (id: string) => void; togglePtPathVisibility: (id: string) => void; focusPtCoord: (xUm: number, yUm: number) => void; undoRulers: () => void; onOnlyChangedTclChange: (val: boolean) => void; }>
+  canvasAuxRef: import("react").RefObject<{ vtFilterMode: VtFilterMode; vtSplitLlp: boolean; vtFocusClass: VtFocusClass; effectiveTargetLvtPct: number | null; targetLvtPct: number | null; driveFocusBucket: DriveFocusBucket; driveMinPct: number; driveRelativeScale: boolean; driveExcludeClock: boolean; driveShowHotspots: boolean; hasVtData: boolean; hasDriveData: boolean; routingLayerId: number; routingMinPct: number; modLegendOpen: boolean; ctsLegendOpen: boolean; ptPanelOpen: boolean; ptShowWaypoints: boolean; ptPathsCount: number; resolvedPtPaths: ResolvedPtTimingPath[]; visiblePtPaths: ResolvedPtTimingPath[]; staCtrl: FloorplanStaController; dw: number; dh: number; baseW: number; baseH: number; centerX: number; centerY: number; rulerSubMode: "measure" | "chop"; rulerAutoChop: boolean; rulerChannelsOnly: boolean; rulerSnapOn: boolean; rulerManhattan: boolean; utilProbeCount: number; utilInspectInstancePath: string | null; utilTerritoryMode: InstanceTerritoryMode; showPhysicalPins: boolean; pinColorMode: PinColorMode; netRouteEnabled: boolean; netRouteMode: NetRouteOverlayMode; netRouteShowVias: boolean; netRouteOpacity: number; netRouteShowDiffContext: boolean; netRouteLayerMask: number; netRouteSearchQuery: string; netRouteSearchKind: "prefix" | "exact"; flylineEnabled: boolean; flylineMode: FlylineMode; flylineDirection: FlylineDirection; flylineMaxFanout: number; flylineMaxDepth: number; flylineBundleByModule: boolean; flylineMinDistanceUm: number; flylinePinnedTargets: string[] | null; flylineShownLines: number; flylineFaninCount: number; flylineFanoutCount: number; cellSelectMode: boolean; snapEnabled: boolean; snapUm: number; moduleLayers: ModuleLayer[]; onToggleModuleLayer: (path: string) => void; setVtSplitLlp: (next: boolean) => void; setVtTargetDraftPct: (next: number | null) => void; resetAllFlowOffsets: () => void; handleApplyPtPaths: (incoming: PtTimingPath[], mode: "replace" | "append") => void; clearAllPtPaths: () => void; removePtPath: (id: string) => void; togglePtPathVisibility: (id: string) => void; focusPtCoord: (xUm: number, yUm: number) => void; undoRulers: () => void; onOnlyChangedTclChange: (val: boolean) => void; }>
   setVtFocusClass: import("react").Dispatch<import("react").SetStateAction<VtFocusClass>>
   setVtFilterMode: import("react").Dispatch<import("react").SetStateAction<VtFilterMode>>
   setDriveFocusBucket: import("react").Dispatch<import("react").SetStateAction<DriveFocusBucket>>
@@ -634,6 +635,52 @@ export function useFloorplanImperativeHandle({
           setPtShowWaypoints(prev => (cmd.showWaypoints !== undefined ? cmd.showWaypoints : !prev))
           return { ok: true, detail: 'PT 경유지 표시 전환' }
         }
+        if (cmd.action === 'load_db') {
+          if (!aux.staCtrl?.matched) {
+            return { ok: false, detail: '현재 블록/버전에 연결된 DB STA(DATIM2) 팩이 없습니다.' }
+          }
+          void aux.staCtrl.loadFromDb({
+            scenario: cmd.scenario,
+            mode: cmd.mode,
+            checkType: cmd.checkType,
+            cause: cmd.cause,
+            topN: cmd.topN,
+            openPanel: true,
+          })
+          return { ok: true, detail: `DB STA(${cmd.scenario || 'ALL_WORST'}) 로드 요청 시작` }
+        }
+        if (cmd.action === 'set_sta_filter') {
+          if (!aux.staCtrl?.matched) {
+            return { ok: false, detail: '연결된 DB STA(DATIM2) 팩이 없습니다.' }
+          }
+          if (!aux.staCtrl.active) {
+            void aux.staCtrl.loadFromDb({
+              scenario: cmd.scenario,
+              mode: cmd.mode,
+              checkType: cmd.checkType,
+              cause: cmd.cause,
+              topN: cmd.topN,
+              openPanel: true,
+            })
+            return { ok: true, detail: 'DB STA 로드 및 필터 적용' }
+          }
+          if (cmd.scenario !== undefined) aux.staCtrl.setScenario(cmd.scenario)
+          if (cmd.mode !== undefined) aux.staCtrl.setModeFilter(cmd.mode)
+          if (cmd.checkType !== undefined) aux.staCtrl.setCheckFilter(cmd.checkType)
+          if (cmd.cause !== undefined) aux.staCtrl.setCauseFilter(cmd.cause)
+          if (cmd.topN !== undefined) aux.staCtrl.setTopN(cmd.topN)
+          return { ok: true, detail: 'DB STA 필터 업데이트' }
+        }
+        if (cmd.action === 'set_sta_overlay') {
+          if (cmd.heatmap !== undefined) aux.staCtrl?.setHeatmapMetric(cmd.heatmap)
+          if (cmd.showBundles !== undefined) aux.staCtrl?.setShowBundles(cmd.showBundles)
+          if (cmd.showClockPaths !== undefined) aux.staCtrl?.setShowClockPaths(cmd.showClockPaths)
+          if (cmd.showWaypoints !== undefined) setPtShowWaypoints(cmd.showWaypoints)
+          if (aux.staCtrl?.matched && !aux.staCtrl.active && (cmd.heatmap && cmd.heatmap !== 'off' || cmd.showBundles || cmd.showClockPaths)) {
+            void aux.staCtrl.loadFromDb({ openPanel: true })
+          }
+          return { ok: true, detail: 'STA 공간 오버레이 설정 업데이트' }
+        }
         if (!aux.resolvedPtPaths.length) {
           return { ok: false, detail: '임포트된 PT 타이밍 경로가 없습니다.' }
         }
@@ -719,6 +766,19 @@ export function useFloorplanImperativeHandle({
           ptPanelOpen: aux.ptPanelOpen,
           ptShowWaypoints: aux.ptShowWaypoints,
           ptPathCount: aux.ptPathsCount,
+          hasDbSta: Boolean(aux.staCtrl?.matched),
+          staActive: Boolean(aux.staCtrl?.active),
+          staScenarioCount: aux.staCtrl?.scenarioCount ?? 0,
+          staScenario: aux.staCtrl?.scenario ?? '__ALL_WORST__',
+          staCheckFilter: aux.staCtrl?.checkFilter ?? 'all',
+          staCauseFilter: aux.staCtrl?.causeFilter ?? 'all',
+          staHeatmapMetric: aux.staCtrl?.heatmapMetric ?? 'off',
+          staShowBundles: Boolean(aux.staCtrl?.showBundles),
+          staShowClockPaths: Boolean(aux.staCtrl?.showClockPaths),
+          staSetupWnsPs: aux.staCtrl?.setupWnsPs ?? null,
+          staHoldWnsPs: aux.staCtrl?.holdWnsPs ?? null,
+          staSetupNvp: aux.staCtrl?.setupNvp ?? 0,
+          staHoldNvp: aux.staCtrl?.holdNvp ?? 0,
           rulerCount: rulersRef.current.length,
           rulerSubMode: aux.rulerSubMode,
           rulerAutoChop: aux.rulerAutoChop,

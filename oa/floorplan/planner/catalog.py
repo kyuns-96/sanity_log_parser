@@ -69,7 +69,13 @@ ALLOWED_PT_ACTIONS = frozenset({
     "fit_all", "select", "toggle_waypoints", "color_hierarchies",
     "open_panel", "close_panel", "open_import", "import_text",
     "toggle_path", "remove_path", "clear_all", "focus_stage",
+    "load_db", "set_sta_filter", "set_sta_overlay",
 })
+ALLOWED_STA_CHECK_FILTERS = frozenset({"all", "setup", "hold"})
+ALLOWED_STA_CAUSES = frozenset({
+    "all", "detour", "long_flight", "logic_depth", "clock_skew", "drv_slew", "cell_dominated",
+})
+ALLOWED_STA_HEATMAP_METRICS = frozenset({"off", "wns", "tns", "nvp"})
 ALLOWED_CTS_ROUTE_COLORS = frozenset({"metal", "depth", "clock", "trunk_leaf"})
 ALLOWED_INSPECTOR_TABS = frozenset({"layout", "cts", "scan", "metrics", "review"})
 ALLOWED_CTS_TABS = frozenset({"overview", "sinks", "tree"})

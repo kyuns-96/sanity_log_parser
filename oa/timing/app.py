@@ -17,6 +17,7 @@ from oa.timing.service import (
     get_timing_workspace,
     ingest_timing_web_upload,
     lookup_timing_sdc_snippets,
+    match_timing_for_floorplan,
     read_timing_artifact_binary,
     save_timing_spec,
 )
@@ -39,6 +40,33 @@ def create_timing_router(authorized_dependency, authenticated_dependency=None):
     ):
         svc, _ = ctx
         return json_resp(get_timing_workspace(svc, project_id, block_id=block_id))
+
+    @router.get("/match")
+    def timing_match_floorplan_route(
+        project_id: UUID = Query(...),
+        block_id: UUID = Query(...),
+        version_id: UUID | None = Query(default=None),
+        net_ver: str | None = Query(default=None),
+        revision: str | None = Query(default=None),
+        layout: str | None = Query(default=None),
+        eco_num: str | None = Query(default=None),
+        design_stage: str | None = Query(default=None),
+        ctx=Depends(context),
+    ):
+        svc, _ = ctx
+        return json_resp(
+            match_timing_for_floorplan(
+                svc,
+                project_id,
+                block_id,
+                version_id=version_id,
+                net_ver=net_ver,
+                revision=revision,
+                layout=layout,
+                eco_num=eco_num,
+                design_stage=design_stage,
+            )
+        )
 
     @router.get("/versions/{tm_summary_id}")
     def timing_version_detail_route(tm_summary_id: UUID, ctx=Depends(context)):

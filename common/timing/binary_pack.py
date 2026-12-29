@@ -100,6 +100,8 @@ def _tr_to_rs_tuple(tr: TimingPathTrace) -> tuple[int, list[tuple[Any, ...]]]:
                 bool(st.is_rising),
                 float(st.x_um) if st.x_um is not None else None,
                 float(st.y_um) if st.y_um is not None else None,
+                bool(st.is_capture_clock),
+                bool(st.is_common_point),
             )
             for st in tr.stages
         ],
@@ -257,7 +259,13 @@ def encode_timing_pack(
             st_pins.append(st.pin)
             st_refs.append(_intern(cell_refs, ref_map, st.cell_ref) + 1 if st.cell_ref else 0)
             has_xy = st.x_um is not None and st.y_um is not None
-            fl = (1 if st.is_clock_path else 0) | (2 if has_xy else 0) | (4 if st.is_rising else 0)
+            fl = (
+                (1 if st.is_clock_path else 0)
+                | (2 if has_xy else 0)
+                | (4 if st.is_rising else 0)
+                | (8 if st.is_capture_clock else 0)
+                | (16 if st.is_common_point else 0)
+            )
             st_flags.append(fl)
             st_cdly.append(_ps_to_i(st.cell_delay_ps))
             st_ndly.append(_ps_to_i(st.net_delay_ps))
@@ -381,12 +389,15 @@ def encode_timing_pack_v2(
     *,
     compresslevel: int = 6,
     workers: int | None = None,
+    include_envelope: bool = True,
 ) -> BuiltTimingPackV2:
     """Encode Timing endpoints + traces into ECO-deduplicating `DATIM2` manifest + self-contained `DATIM1` CDC CAS parts.
 
     Endpoints are isolated by `(scenario, check_type, path_group)`, sorted canonically by `(endpoint, startpoint)`,
     and cut at deterministic `blake2b(endpoint)` CDC boundaries so untouched scenarios, path groups, and endpoint
     ranges preserve 100% identical SHA-256 across ECO revisions.
+    When `include_envelope=True` and `>= 2` scenarios exist, also emits compact `__ALL_WORST__` cross-scenario
+    envelope part(s) marked `is_envelope=True` in the manifest for instant <100ms 50-scenario browser loading.
     """
     ep_models = [e if isinstance(e, TimingEndpointRow) else TimingEndpointRow.model_validate(e) for e in endpoints]
     tr_models = [t if isinstance(t, TimingPathTrace) else TimingPathTrace.model_validate(t) for t in traces]
@@ -403,12 +414,23 @@ def encode_timing_pack_v2(
         rs_mod = get_rust_accel()
         if rs_mod is not None and hasattr(rs_mod, "build_timing_pack_v2_cdc_rs"):
             eff_workers = min(workers or (os.cpu_count() or 4), 16)
-            rs_chunks = rs_mod.build_timing_pack_v2_cdc_rs(
-                [_ep_to_rs_tuple(e) for e in ep_models],
-                [_tr_to_rs_tuple(t) for t in tr_models],
-                int(compresslevel),
-                eff_workers,
-            )
+            rs_eps = [_ep_to_rs_tuple(e) for e in ep_models]
+            rs_trs = [_tr_to_rs_tuple(t) for t in tr_models]
+            try:
+                rs_chunks = rs_mod.build_timing_pack_v2_cdc_rs(
+                    rs_eps,
+                    rs_trs,
+                    int(compresslevel),
+                    eff_workers,
+                    bool(include_envelope),
+                )
+            except TypeError:
+                rs_chunks = rs_mod.build_timing_pack_v2_cdc_rs(
+                    rs_eps,
+                    rs_trs,
+                    int(compresslevel),
+                    eff_workers,
+                )
             for cbytes, csha, rlen, ep_cnt, tr_cnt, sc, ct, pg in rs_chunks:
                 chunk_records.append(
                     (bytes(cbytes), str(csha), int(rlen), int(ep_cnt), int(tr_cnt), str(sc), str(ct), str(pg))
@@ -468,6 +490,58 @@ def encode_timing_pack_v2(
                         )
                     )
 
+            # Pure-Python `__ALL_WORST__` cross-scenario worst-slack envelope
+            if include_envelope and len({e.scenario for e in ep_models}) >= 2:
+                best_by_key: dict[tuple[str, str], int] = {}
+                for idx, ep in enumerate(ep_models):
+                    k = (ep.check_type, ep.endpoint)
+                    prev_i = best_by_key.get(k)
+                    if prev_i is None or ep.slack_ps < ep_models[prev_i].slack_ps:
+                        best_by_key[k] = idx
+                env_by_ct: dict[str, list[int]] = {}
+                for (ct, _), idx in best_by_key.items():
+                    env_by_ct.setdefault(ct, []).append(idx)
+                for ct in sorted(env_by_ct.keys()):
+                    idxs = sorted(
+                        env_by_ct[ct],
+                        key=lambda i: (ep_models[i].slack_ps, ep_models[i].endpoint, ep_models[i].startpoint),
+                    )
+                    cur = []
+                    cur_est = 0
+                    env_plans: list[list[int]] = []
+                    for ei in idxs:
+                        ep = ep_models[ei]
+                        tr_est = sum(len(t.stages) * 48 for t in trace_by_ep.get(ei, ()))
+                        est = 48 + len(ep.startpoint) + len(ep.endpoint) + tr_est
+                        if cur and cur_est + est > _MAX_RAW:
+                            env_plans.append(cur)
+                            cur = []
+                            cur_est = 0
+                        cur.append(ei)
+                        cur_est += est
+                    if cur:
+                        env_plans.append(cur)
+                    for ep_slice in env_plans:
+                        sub_eps = [ep_models[i] for i in ep_slice]
+                        sub_trs = []
+                        for local_i, orig_i in enumerate(ep_slice):
+                            for tr in trace_by_ep.get(orig_i, ()):
+                                sub_trs.append(TimingPathTrace.model_construct(endpoint_index=local_i, stages=tr.stages))
+                        cbytes = encode_timing_pack(sub_eps, sub_trs, compresslevel=compresslevel, _presorted=True)
+                        hinfo = unpack_timing_pack_header(cbytes)
+                        chunk_records.append(
+                            (
+                                cbytes,
+                                sha256(cbytes).hexdigest(),
+                                int(hinfo["uncompressed_bytes"]),
+                                len(sub_eps),
+                                len(sub_trs),
+                                "__ALL_WORST__",
+                                ct,
+                                "__ENVELOPE__",
+                            )
+                        )
+
     if len(chunk_records) > MAX_DATIM2_PARTS:
         raise DomainError(
             f"DATIM2 timing pack exceeded maximum {MAX_DATIM2_PARTS} chunks ({len(chunk_records)}).",
@@ -485,37 +559,45 @@ def encode_timing_pack_v2(
     built_parts: list[tuple[int, bytes, str]] = []
     total_ep = 0
     total_tr = 0
+    env_parts = 0
+    env_ep = 0
     total_raw = 0
     total_comp = 0
 
     for pno, (cbytes, csha, rlen, ep_cnt, tr_cnt, sc, ct, pg) in enumerate(chunk_records):
-        if sc not in seen_sc:
-            seen_sc.add(sc)
-            scenarios.append(sc)
-        if ct not in seen_ct:
-            seen_ct.add(ct)
-            check_types.append(ct)
-        if pg not in seen_pg:
-            seen_pg.add(pg)
-            path_groups.append(pg)
-        total_ep += ep_cnt
-        total_tr += tr_cnt
+        is_env = sc == "__ALL_WORST__" and pg == "__ENVELOPE__"
+        if not is_env:
+            if sc not in seen_sc:
+                seen_sc.add(sc)
+                scenarios.append(sc)
+            if ct not in seen_ct:
+                seen_ct.add(ct)
+                check_types.append(ct)
+            if pg not in seen_pg:
+                seen_pg.add(pg)
+                path_groups.append(pg)
+            total_ep += ep_cnt
+            total_tr += tr_cnt
+        else:
+            env_parts += 1
+            env_ep += ep_cnt
         total_raw += rlen
         total_comp += len(cbytes)
         built_parts.append((pno, cbytes, csha))
-        parts_meta.append(
-            {
-                "part_no": pno,
-                "sha256": csha,
-                "byte_length": len(cbytes),
-                "raw_byte_length": rlen,
-                "endpoint_count": ep_cnt,
-                "trace_count": tr_cnt,
-                "scenario": sc,
-                "check_type": ct,
-                "path_group": pg,
-            }
-        )
+        p_meta: dict[str, Any] = {
+            "part_no": pno,
+            "sha256": csha,
+            "byte_length": len(cbytes),
+            "raw_byte_length": rlen,
+            "endpoint_count": ep_cnt,
+            "trace_count": tr_cnt,
+            "scenario": sc,
+            "check_type": ct,
+            "path_group": pg,
+        }
+        if is_env:
+            p_meta["is_envelope"] = True
+        parts_meta.append(p_meta)
 
     manifest = {
         "schema": 2,
@@ -525,6 +607,8 @@ def encode_timing_pack_v2(
         "endpoint_count": total_ep,
         "trace_count": total_tr,
         "part_count": len(parts_meta),
+        "envelope_part_count": env_parts,
+        "envelope_endpoint_count": env_ep,
         "uncompressed_bytes": total_raw,
         "compressed_part_bytes": total_comp,
         "parts": parts_meta,

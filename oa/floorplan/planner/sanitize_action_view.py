@@ -20,6 +20,9 @@ from .catalog import (
     ALLOWED_LAYERS,
     ALLOWED_PMK_KINDS,
     ALLOWED_PT_ACTIONS,
+    ALLOWED_STA_CAUSES,
+    ALLOWED_STA_CHECK_FILTERS,
+    ALLOWED_STA_HEATMAP_METRICS,
     ALLOWED_SCAN_ELEMENT_KINDS,
     ALLOWED_SCAN_TABS,
     ALLOWED_SPATIAL_SIDES,
@@ -1230,6 +1233,30 @@ def _sanitize_pt_control(raw: dict[str, Any]) -> dict[str, Any] | None:
     si = _coerce_num(raw.get("stageIndex"))
     if si is not None:
         out["stageIndex"] = max(0, int(si))
+    sc = _clean_str(raw.get("scenario"), 200)
+    if sc:
+        out["scenario"] = sc
+    md = _clean_str(raw.get("mode"), 100)
+    if md:
+        out["mode"] = md
+    ct = raw.get("checkType")
+    if isinstance(ct, str) and ct in ALLOWED_STA_CHECK_FILTERS:
+        out["checkType"] = ct
+    cs = raw.get("cause")
+    if isinstance(cs, str) and cs in ALLOWED_STA_CAUSES:
+        out["cause"] = cs
+    tn = _coerce_num(raw.get("topN"))
+    if tn is not None:
+        out["topN"] = max(5, min(200, int(tn)))
+    hm = raw.get("heatmap")
+    if isinstance(hm, str) and hm in ALLOWED_STA_HEATMAP_METRICS:
+        out["heatmap"] = hm
+    sb = _coerce_bool(raw.get("showBundles"))
+    if sb is not None:
+        out["showBundles"] = sb
+    sck = _coerce_bool(raw.get("showClockPaths"))
+    if sck is not None:
+        out["showClockPaths"] = sck
     return out
 
 

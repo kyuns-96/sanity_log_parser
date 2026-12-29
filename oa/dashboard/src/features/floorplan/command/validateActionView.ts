@@ -43,6 +43,9 @@ import {
   VALID_LAYERS,
   VALID_PRESET_MODES,
   VALID_PT_ACTIONS,
+  VALID_STA_CAUSES,
+  VALID_STA_CHECK_FILTERS,
+  VALID_STA_HEATMAP_METRICS,
   VALID_SCAN_ELEMENT_KINDS,
   VALID_SCAN_PANEL_TABS,
   VALID_SPATIAL_SIDES,
@@ -1213,6 +1216,21 @@ export function validateViewCategoryAction(
       const reportText = asOptionalString(raw.reportText, 120_000)
       const importMode = raw.importMode === 'append' || raw.importMode === 'replace' ? raw.importMode : undefined
       const stageIndex = asFiniteNumber(raw.stageIndex)
+      const scenario = asNonEmptyString(raw.scenario, 200)
+      const mode = asNonEmptyString(raw.mode, 100)
+      const checkType = typeof raw.checkType === 'string' && VALID_STA_CHECK_FILTERS.has(raw.checkType)
+        ? raw.checkType as 'all' | 'setup' | 'hold'
+        : undefined
+      const cause = typeof raw.cause === 'string' && VALID_STA_CAUSES.has(raw.cause)
+        ? raw.cause as import('../staFloorplanAnalysis').StaRootCause
+        : undefined
+      const topNRaw = asFiniteNumber(raw.topN)
+      const topN = topNRaw !== undefined ? Math.max(5, Math.min(200, Math.trunc(topNRaw))) : undefined
+      const heatmap = typeof raw.heatmap === 'string' && VALID_STA_HEATMAP_METRICS.has(raw.heatmap)
+        ? raw.heatmap as import('../staFloorplanAnalysis').StaHeatmapMetric
+        : undefined
+      const showBundles = asBoolean(raw.showBundles)
+      const showClockPaths = asBoolean(raw.showClockPaths)
       if (raw.action === 'import_text' && (!reportText || !reportText.trim())) {
         return { ok: false, errors: ['pt.control (import_text) requires non-empty reportText.'] }
       }
@@ -1226,6 +1244,14 @@ export function validateViewCategoryAction(
           ...(reportText !== undefined ? { reportText } : {}),
           ...(importMode ? { importMode } : {}),
           ...(stageIndex !== undefined ? { stageIndex: Math.max(0, Math.trunc(stageIndex)) } : {}),
+          ...(scenario ? { scenario } : {}),
+          ...(mode ? { mode } : {}),
+          ...(checkType ? { checkType } : {}),
+          ...(cause ? { cause } : {}),
+          ...(topN !== undefined ? { topN } : {}),
+          ...(heatmap ? { heatmap } : {}),
+          ...(showBundles !== undefined ? { showBundles } : {}),
+          ...(showClockPaths !== undefined ? { showClockPaths } : {}),
           ...(pane !== undefined ? { pane } : {}),
         },
         errors: [],

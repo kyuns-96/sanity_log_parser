@@ -341,59 +341,220 @@ _RE_PT_STAGE = re.compile(
 )
 
 
+def infer_mode_corner_from_scenario(scenario: str) -> tuple[str, str, str, str]:
+    """Infer `(mode, corner, pvt, rc)` from common MCMM scenario naming conventions.
+
+    Examples:
+      - `func__ss_0p67v_m40c_rcworst` -> (`func`, `ss_0p67v_m40c_rcworst`, `ss_0p67v_m40c`, `rcworst`)
+      - `scan_shift_ff_0p82v_125c_cbest` -> (`scan_shift`, `ff_0p82v_125c_cbest`, `ff_0p82v_125c`, `cbest`)
+    """
+    sc = (scenario or "default").strip()
+    mode = ""
+    corner = sc
+    if "__" in sc:
+        m_part, c_part = sc.split("__", 1)
+        if m_part and c_part:
+            mode, corner = m_part, c_part
+    elif ":" in sc:
+        m_part, c_part = sc.split(":", 1)
+        if m_part and c_part:
+            mode, corner = m_part, c_part
+    elif "/" in sc:
+        m_part, c_part = sc.split("/", 1)
+        if m_part and c_part:
+            mode, corner = m_part, c_part
+    else:
+        m_pat = re.match(
+            r"^(func(?:_[a-z0-9]+)?|mission(?:_[a-z0-9]+)?|scan(?:_shift|_capture|_atpg)?|mbist|bist|jtag|test|sleep|idle|low_power|turbo|od|nom)[_.-]((?:ss|ff|tt|sf|fs)[a-z0-9_.-]+)$",
+            sc,
+            re.IGNORECASE,
+        )
+        if m_pat:
+            mode, corner = m_pat.group(1), m_pat.group(2)
+        else:
+            m_pvt = re.search(r"[_.-]((?:ss|ff|tt|sf|fs)[a-z0-9]*_(?:[0-9]+p[0-9]+v|m?[0-9]+c)[a-z0-9_.-]*)$", sc, re.IGNORECASE)
+            if m_pvt and m_pvt.start() > 0:
+                mode = sc[: m_pvt.start()]
+                corner = m_pvt.group(1)
+    if not mode:
+        mode = "default"
+    rc = ""
+    pvt = corner
+    rc_match = re.search(r"[_.-]((?:rc|c)(?:worst|best|typ|min|max)[a-z0-9]*)$", corner, re.IGNORECASE)
+    if rc_match:
+        rc = rc_match.group(1)
+        pvt = corner[: rc_match.start()]
+    return mode, corner, pvt, rc
+
+
+def parse_atlas_qor_tsv(
+    data: bytes,
+    *,
+    default_scenario: str = "default",
+    default_unit: str = "ns",
+) -> tuple[list[TimingPathGroupQor], list[TimingDrvSummary], dict[str, dict[str, str]]]:
+    """Parse `ATLAS_STA_QOR_V1` TSV (or tab-delimited QoR export) emitted by `export_atlas_sta.tcl`."""
+    raw = _maybe_gunzip(data).decode("utf-8-sig", errors="replace")
+    meta_kv: dict[str, str] = {}
+    body_lines: list[str] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("#"):
+            for tok in s[1:].split():
+                if "=" in tok:
+                    k, v = tok.split("=", 1)
+                    meta_kv[k.strip().lower()] = v.strip()
+            continue
+        body_lines.append(line)
+    if not body_lines:
+        return [], [], {}
+
+    delimiter = "\t" if "\t" in body_lines[0] else ","
+    reader = csv.DictReader(io.StringIO("\n".join(body_lines), newline=""), delimiter=delimiter)
+    if not reader.fieldnames:
+        return [], [], {}
+
+    hdr_sc = meta_kv.get("scenario") or default_scenario
+    hdr_mode = meta_kv.get("mode") or ""
+    hdr_corner = meta_kv.get("corner") or ""
+    hdr_pvt = meta_kv.get("pvt") or ""
+    hdr_rc = meta_kv.get("rc") or ""
+    hdr_unit = (meta_kv.get("time_unit") or default_unit).lower()
+    hdr_cap_unit = (meta_kv.get("cap_unit") or ("pF" if hdr_unit == "ns" else "fF")).lower()
+
+    qor_rows: list[TimingPathGroupQor] = []
+    drv_by_sc: dict[str, TimingDrvSummary] = {}
+    scenario_meta: dict[str, dict[str, str]] = {}
+
+    for row in reader:
+        norm = {str(k).strip().lower(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k}
+        scenario = norm.get("scenario") or hdr_sc or "default"
+        mode = norm.get("mode") or hdr_mode
+        corner = norm.get("corner") or hdr_corner
+        inf_m, inf_c, inf_pvt, inf_rc = infer_mode_corner_from_scenario(scenario)
+        if not mode:
+            mode = inf_m
+        if not corner:
+            corner = inf_c
+        pvt = hdr_pvt or inf_pvt
+        rc = hdr_rc or inf_rc
+        scenario_meta.setdefault(scenario, {"mode": mode, "corner": corner, "pvt": pvt, "rc": rc})
+
+        unit = (norm.get("unit") or norm.get("time_unit") or hdr_unit).lower()
+        ct = _norm_check_type(norm.get("check_type") or norm.get("type") or "setup")
+        if ct in ("drv_tran", "drv_cap", "drv_fanout", "mpw"):
+            drv = drv_by_sc.get(scenario) or TimingDrvSummary(scenario=scenario)
+            cnt = _parse_int(norm.get("nvp") or norm.get("count") or norm.get("violations"), 0)
+            worst = _parse_opt_float(norm.get("wns_ps") or norm.get("wns") or norm.get("worst"))
+            if ct == "drv_tran":
+                drv.max_tran_count += cnt
+                if worst is not None:
+                    drv.max_tran_worst_ps = _to_ps(worst, unit)
+            elif ct == "drv_cap":
+                drv.max_cap_count += cnt
+                if worst is not None:
+                    cap_is_pf = unit == "pf" or (unit not in ("ff", "pf") and hdr_cap_unit == "pf")
+                    drv.max_cap_worst_ff = round(worst * 1000.0, 3) if cap_is_pf else round(worst, 3)
+            elif ct == "drv_fanout":
+                drv.max_fanout_count += cnt
+                if worst is not None:
+                    drv.max_fanout_worst = int(round(worst))
+            elif ct == "mpw":
+                drv.mpw_count += cnt
+                if worst is not None:
+                    drv.mpw_worst_ps = _to_ps(worst, unit)
+            drv_by_sc[scenario] = drv
+            continue
+
+        wns_raw = _parse_float(norm.get("wns_ps") if "wns_ps" in norm else norm.get("wns"), 0.0)
+        tns_raw = _parse_float(norm.get("tns_ps") if "tns_ps" in norm else norm.get("tns"), 0.0)
+        tp_raw = _parse_opt_float(norm.get("target_period_ps") if "target_period_ps" in norm else norm.get("target_period") or norm.get("period"))
+        use_unit = "ps" if "wns_ps" in norm else unit
+        tp_unit = "ps" if "target_period_ps" in norm else unit
+        qor_rows.append(
+            TimingPathGroupQor(
+                scenario=scenario,
+                mode=mode or None,
+                corner=corner or None,
+                check_type=ct,  # type: ignore[arg-type]
+                path_group=norm.get("path_group") or norm.get("group") or "ALL",
+                clock_name=norm.get("clock") or norm.get("clock_name") or None,
+                target_period_ps=_to_ps(tp_raw, tp_unit) if tp_raw is not None and tp_raw > 0 else None,
+                wns_ps=_to_ps(wns_raw, use_unit),
+                tns_ps=_to_ps(tns_raw, use_unit),
+                nvp=_parse_int(norm.get("nvp") or norm.get("violating_paths") or norm.get("count"), 0),
+                total_endpoints=_parse_int(norm["total_endpoints"], 0) if norm.get("total_endpoints") else None,
+            )
+        )
+    return qor_rows, list(drv_by_sc.values()), scenario_meta
+
+
+def _stage_from_rs_tuple(st: Any) -> TimingPathStage:
+    return TimingPathStage.model_construct(
+        pin=str(st[0])[:1024],
+        cell_ref=str(st[1])[:200],
+        cell_delay_ps=float(st[2]),
+        net_delay_ps=float(st[3]),
+        arrival_ps=float(st[4]),
+        tran_ps=float(st[5]),
+        cap_ff=float(st[6]),
+        fanout=min(65535, max(0, int(st[7]))),
+        is_clock_path=bool(st[8]),
+        is_rising=bool(st[9]),
+        x_um=float(st[10]) if st[10] is not None else None,
+        y_um=float(st[11]) if st[11] is not None else None,
+        is_capture_clock=bool(st[12]) if len(st) > 12 else False,
+        is_common_point=bool(st[13]) if len(st) > 13 else False,
+    )
+
+
+def _endpoint_from_rs_tuple(r: Any) -> TimingEndpointRow:
+    return TimingEndpointRow.model_construct(
+        scenario=str(r[0])[:200] or "default",
+        check_type=r[1] if r[1] in ALLOWED_CHECK_TYPES else "setup",
+        path_group=str(r[2])[:160] or "reg2reg",
+        startpoint=str(r[3])[:1024] or "(input)",
+        endpoint=str(r[4])[:1024],
+        launch_clock=str(r[5])[:160],
+        capture_clock=str(r[6])[:160],
+        slack_ps=float(r[7]),
+        arrival_ps=float(r[8]),
+        required_ps=float(r[9]),
+        cell_delay_ps=float(r[10]),
+        net_delay_ps=float(r[11]),
+        skew_ps=float(r[12]),
+        uncertainty_ps=float(r[13]),
+        crpr_ps=float(r[14]),
+        logic_depth=min(65535, max(0, int(r[15]))),
+    )
+
+
 def parse_native_report_timing(
     text: str,
     *,
     scenario: str = "default",
     time_unit: str = "ns",
-    max_traces: int = 500,
+    cap_unit: str = "",
+    default_check_type: str = "",
+    max_traces: int = 50000,
 ) -> tuple[list[TimingEndpointRow], list[TimingPathTrace]]:
-    """Parse standard PrimeTime / ICC2 / Tempus `report_timing` output into Endpoints + Top-N Traces."""
+    """Parse PrimeTime / ICC2 / Tempus `report_timing` (incl. `full_clock_expanded`) into Endpoints + Traces."""
     eff_max_traces = max(0, int(max_traces))
     rs_mod = get_rust_accel()
     if rs_mod is not None and hasattr(rs_mod, "parse_native_report_timing_rs"):
-        rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(text, scenario, time_unit, eff_max_traces)
-        endpoints_rs = [
-            TimingEndpointRow.model_construct(
-                scenario=str(r[0])[:200] or "default",
-                check_type=r[1] if r[1] in ALLOWED_CHECK_TYPES else "setup",
-                path_group=str(r[2])[:160] or "reg2reg",
-                startpoint=str(r[3])[:1024] or "(input)",
-                endpoint=str(r[4])[:1024],
-                launch_clock=str(r[5])[:160],
-                capture_clock=str(r[6])[:160],
-                slack_ps=float(r[7]),
-                arrival_ps=float(r[8]),
-                required_ps=float(r[9]),
-                cell_delay_ps=float(r[10]),
-                net_delay_ps=float(r[11]),
-                skew_ps=float(r[12]),
-                uncertainty_ps=float(r[13]),
-                crpr_ps=float(r[14]),
-                logic_depth=min(65535, max(0, int(r[15]))),
+        try:
+            rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(
+                text, scenario, time_unit, eff_max_traces, cap_unit, default_check_type
             )
-            for r in rs_eps
-        ]
+        except TypeError:
+            rs_eps, rs_trs = rs_mod.parse_native_report_timing_rs(text, scenario, time_unit, eff_max_traces)
+        endpoints_rs = [_endpoint_from_rs_tuple(r) for r in rs_eps]
         traces_rs = [
             TimingPathTrace.model_construct(
                 endpoint_index=int(ep_i),
-                stages=[
-                    TimingPathStage.model_construct(
-                        pin=str(st[0])[:1024],
-                        cell_ref=str(st[1])[:200],
-                        cell_delay_ps=float(st[2]),
-                        net_delay_ps=float(st[3]),
-                        arrival_ps=float(st[4]),
-                        tran_ps=float(st[5]),
-                        cap_ff=float(st[6]),
-                        fanout=min(65535, max(0, int(st[7]))),
-                        is_clock_path=bool(st[8]),
-                        is_rising=bool(st[9]),
-                        x_um=float(st[10]) if st[10] is not None else None,
-                        y_um=float(st[11]) if st[11] is not None else None,
-                    )
-                    for st in stages[:4096]
-                ],
+                stages=[_stage_from_rs_tuple(st) for st in stages[:4096]],
             )
             for ep_i, stages in rs_trs
         ]
@@ -401,26 +562,98 @@ def parse_native_report_timing(
 
     endpoints: list[TimingEndpointRow] = []
     traces: list[TimingPathTrace] = []
+    cap_is_pf = (cap_unit.lower() == "pf") if cap_unit else (time_unit.lower() == "ns")
 
     cur: dict[str, Any] | None = None
     cur_stages: list[TimingPathStage] = []
-    in_data = False
+    section = "none"  # none | launch | data | capture
+    seen_sp_ck = False
+    saw_clock_hdr = False
+    expect_start_cont = False
+    expect_end_cont = False
+    launch_edge_ps: float | None = None
+    capture_edge_ps: float | None = None
+    launch_ck_arr: float | None = None
+    capture_ck_arr: float | None = None
+    launch_net_dly: float | None = None
+    capture_net_dly: float | None = None
+
+    def _matches_inst(pin: str, inst: str) -> bool:
+        return bool(inst) and (pin == inst or pin.startswith(inst + "/"))
+
+    def _is_clk_leaf(pin: str) -> bool:
+        leaf = pin.rsplit("/", 1)[-1].lower()
+        return leaf in {"ck", "cp", "clk", "clkb", "clkn", "clk_n", "ckn", "cpn", "c", "g", "gn", "e", "en"}
+
+    def _inst_of(pin: str) -> str:
+        return pin.rsplit("/", 1)[0] if "/" in pin else pin
 
     def _finish() -> None:
-        nonlocal cur, cur_stages, in_data
+        nonlocal cur, cur_stages, section, seen_sp_ck, saw_clock_hdr
+        nonlocal expect_start_cont, expect_end_cont
+        nonlocal launch_edge_ps, capture_edge_ps, launch_ck_arr, capture_ck_arr, launch_net_dly, capture_net_dly
         if cur is None or not cur.get("endpoint") or "slack_ps" not in cur:
             cur = None
             cur_stages = []
-            in_data = False
+            section = "none"
             return
+        if not any(not s.is_clock_path for s in cur_stages) and not saw_clock_hdr:
+            for s in cur_stages:
+                if not s.is_capture_clock:
+                    s.is_clock_path = False
+        # Attribute interconnect delay on input pins in `-input_pins` reports
+        has_pairs = False
+        has_nets = any((not s.is_clock_path and not s.cell_ref) for s in cur_stages)
+        for i in range(len(cur_stages) - 1):
+            a, b = cur_stages[i], cur_stages[i + 1]
+            if not a.is_clock_path and not b.is_clock_path and a.cell_ref and b.cell_ref and _inst_of(a.pin) == _inst_of(b.pin):
+                has_pairs = True
+                if a.cell_delay_ps != 0.0 and a.net_delay_ps == 0.0:
+                    a.net_delay_ps = a.cell_delay_ps
+                    a.cell_delay_ps = 0.0
+        if has_pairs or has_nets:
+            data_cell_idxs = [i for i, s in enumerate(cur_stages) if not s.is_clock_path and s.cell_ref]
+            if data_cell_idxs:
+                li = data_cell_idxs[-1]
+                if _matches_inst(cur_stages[li].pin, cur["endpoint"]) and li > 0 and _inst_of(cur_stages[li - 1].pin) != _inst_of(cur_stages[li].pin):
+                    if cur_stages[li].cell_delay_ps != 0.0 and cur_stages[li].net_delay_ps == 0.0:
+                        cur_stages[li].net_delay_ps = cur_stages[li].cell_delay_ps
+                        cur_stages[li].cell_delay_ps = 0.0
+
         cell_sum = round(sum(s.cell_delay_ps for s in cur_stages if not s.is_clock_path), 3)
         net_sum = round(sum(s.net_delay_ps for s in cur_stages if not s.is_clock_path), 3)
-        depth = sum(1 for s in cur_stages if not s.is_clock_path and s.cell_ref)
+        distinct_cells: set[str] = set()
+        for s in cur_stages:
+            if not s.is_clock_path and s.cell_ref:
+                if not (_matches_inst(s.pin, cur["endpoint"]) and len(distinct_cells) >= 1):
+                    distinct_cells.add(_inst_of(s.pin))
+        depth = len(distinct_cells)
+
+        l_idxs = [i for i, s in enumerate(cur_stages) if s.is_clock_path and not s.is_capture_clock]
+        c_idxs = [i for i, s in enumerate(cur_stages) if s.is_clock_path and s.is_capture_clock]
+        common_any = None
+        common_cell = None
+        for li, ci in zip(l_idxs, c_idxs):
+            if cur_stages[li].pin == cur_stages[ci].pin:
+                common_any = (li, ci)
+                if cur_stages[li].cell_ref:
+                    common_cell = (li, ci)
+            else:
+                break
+        chosen = common_cell or common_any
+        if chosen is not None:
+            cur_stages[chosen[0]].is_common_point = True
+            cur_stages[chosen[1]].is_common_point = True
+
+        l_lat = (launch_ck_arr - launch_edge_ps) if (launch_ck_arr is not None and launch_edge_ps is not None) else launch_net_dly
+        c_lat = (capture_ck_arr - capture_edge_ps) if (capture_ck_arr is not None and capture_edge_ps is not None) else capture_net_dly
+        skew_ps = round(c_lat - l_lat, 3) if (l_lat is not None and c_lat is not None) else 0.0
+
         ep_idx = len(endpoints)
         endpoints.append(
             TimingEndpointRow(
                 scenario=cur.get("scenario") or scenario,
-                check_type=_norm_check_type(cur.get("check_type") or "setup"),  # type: ignore[arg-type]
+                check_type=_norm_check_type(cur.get("check_type") or default_check_type or "setup"),  # type: ignore[arg-type]
                 path_group=cur.get("path_group") or "reg2reg",
                 startpoint=cur.get("startpoint") or "(input)",
                 endpoint=cur["endpoint"],
@@ -431,33 +664,54 @@ def parse_native_report_timing(
                 required_ps=cur.get("required_ps", 0.0),
                 cell_delay_ps=cell_sum,
                 net_delay_ps=net_sum,
+                skew_ps=skew_ps,
                 uncertainty_ps=cur.get("uncertainty_ps", 0.0),
                 crpr_ps=cur.get("crpr_ps", 0.0),
                 logic_depth=depth,
             )
         )
-        if cur_stages and len(traces) < max_traces:
+        if cur_stages and len(traces) < eff_max_traces:
             traces.append(TimingPathTrace(endpoint_index=ep_idx, stages=list(cur_stages)))
         cur = None
         cur_stages = []
-        in_data = False
+        section = "none"
+        seen_sp_ck = False
+        saw_clock_hdr = False
+        expect_start_cont = False
+        expect_end_cont = False
+        launch_edge_ps = capture_edge_ps = launch_ck_arr = capture_ck_arr = launch_net_dly = capture_net_dly = None
 
     for line in text.splitlines():
+        st = line.strip()
         if (m := _RE_PT_START.match(line)):
             _finish()
-            cur = {
-                "scenario": scenario,
-                "startpoint": m.group(1).strip(),
-                "launch_clock": (m.group(2) or "").strip(),
-            }
-            cur_stages = []
-            in_data = False
+            lclk = (m.group(2) or "").strip()
+            cur = {"scenario": scenario, "startpoint": m.group(1).strip(), "launch_clock": lclk}
+            expect_start_cont = not lclk
+            expect_end_cont = False
             continue
         if cur is None:
             continue
+        if expect_start_cont and st.startswith("("):
+            cm = re.search(r"clocked by\s+([^\)\s]+)", st, re.IGNORECASE)
+            if cm:
+                cur["launch_clock"] = cm.group(1).strip()
+            expect_start_cont = False
+            continue
+        if expect_end_cont and st.startswith("("):
+            cm = re.search(r"clocked by\s+([^\)\s]+)", st, re.IGNORECASE)
+            if cm:
+                cur["capture_clock"] = cm.group(1).strip()
+            expect_end_cont = False
+            continue
+        expect_start_cont = False
+        expect_end_cont = False
+
         if (m := _RE_PT_END.match(line)):
+            cclk = (m.group(2) or "").strip()
             cur["endpoint"] = m.group(1).strip()
-            cur["capture_clock"] = (m.group(2) or "").strip()
+            cur["capture_clock"] = cclk
+            expect_end_cont = not cclk
         elif (m := _RE_PT_SCENARIO.match(line)):
             cur["scenario"] = m.group(1).strip()
         elif (m := _RE_PT_GROUP.match(line)):
@@ -469,37 +723,272 @@ def parse_native_report_timing(
         elif (m := _RE_PT_CRPR.match(line)):
             cur["crpr_ps"] = _to_ps(float(m.group(1)), time_unit)
         elif (m := _RE_PT_ARRIVAL.match(line)):
-            cur["arrival_ps"] = _to_ps(float(m.group(1)), time_unit)
-            in_data = False
+            if "arrival_ps" not in cur:
+                cur["arrival_ps"] = _to_ps(float(m.group(1)), time_unit)
+                section = "capture"
         elif (m := _RE_PT_REQUIRED.match(line)):
             cur["required_ps"] = _to_ps(float(m.group(1)), time_unit)
+            section = "none"
         elif (m := _RE_PT_SLACK.match(line)):
             cur["slack_ps"] = _to_ps(float(m.group(1)), time_unit)
             _finish()
         elif "Point" in line and "Incr" in line and "Path" in line:
-            in_data = True
-        elif in_data and (m := _RE_PT_STAGE.match(line)):
-            pin = m.group(1).strip()
-            ref_raw = m.group(2).strip()
-            tran_v = _to_ps(float(m.group(3)), time_unit) if m.group(3) else 0.0
-            incr_ps = _to_ps(float(m.group(4)), time_unit)
-            arr_ps = _to_ps(float(m.group(5)), time_unit)
-            edge = (m.group(6) or "r").lower()
-            is_net = ref_raw.lower() == "net"
-            cur_stages.append(
-                TimingPathStage(
-                    pin=pin,
-                    cell_ref="" if is_net else ref_raw,
-                    cell_delay_ps=0.0 if is_net else incr_ps,
-                    net_delay_ps=incr_ps if is_net else 0.0,
-                    arrival_ps=arr_ps,
-                    tran_ps=max(0.0, tran_v),
-                    is_clock_path=False,
-                    is_rising=(edge != "f"),
+            section = "launch"
+        elif section != "none":
+            low = st.lower()
+            if low.startswith("clock ") and ("(rise edge)" in low or "(fall edge)" in low):
+                nums = re.findall(r"[+-]?[0-9]+\.[0-9]+|[+-]?[0-9]+", st)
+                if nums:
+                    v = _to_ps(float(nums[-1]), time_unit)
+                    if section == "launch":
+                        launch_edge_ps = v
+                        saw_clock_hdr = True
+                    elif section == "capture":
+                        capture_edge_ps = v
+                continue
+            if low.startswith("clock network delay"):
+                nums = re.findall(r"[+-]?[0-9]+\.[0-9]+|[+-]?[0-9]+", st)
+                if nums:
+                    v = _to_ps(float(nums[0]), time_unit)
+                    if section == "launch":
+                        launch_net_dly = v
+                        saw_clock_hdr = True
+                    elif section == "capture":
+                        capture_net_dly = v
+                continue
+            if low.startswith("input external delay") and section == "launch":
+                section = "data"
+                continue
+            if (m := _RE_PT_STAGE.match(line)):
+                pin = m.group(1).strip()
+                ref_raw = m.group(2).strip()
+                is_net = ref_raw.lower() == "net"
+                tran_v = _to_ps(float(m.group(3)), time_unit) if (m.group(3) and not is_net) else 0.0
+                cap_v = (round(float(m.group(3)) * 1000.0, 3) if cap_is_pf else round(float(m.group(3)), 3)) if (m.group(3) and is_net) else 0.0
+                incr_ps = _to_ps(float(m.group(4)), time_unit)
+                arr_ps = _to_ps(float(m.group(5)), time_unit)
+                edge = (m.group(6) or "r").lower()
+                is_clk = False
+                is_cap_clk = False
+                if section == "launch":
+                    if _matches_inst(pin, cur.get("startpoint", "")):
+                        if not seen_sp_ck and _is_clk_leaf(pin):
+                            seen_sp_ck = True
+                            launch_ck_arr = arr_ps
+                            is_clk = True
+                        else:
+                            section = "data"
+                    elif seen_sp_ck:
+                        section = "data"
+                    else:
+                        is_clk = True
+                elif section == "capture":
+                    is_clk = True
+                    is_cap_clk = True
+                    if not is_net:
+                        capture_ck_arr = arr_ps
+                cur_stages.append(
+                    TimingPathStage(
+                        pin=pin,
+                        cell_ref="" if is_net else ref_raw,
+                        cell_delay_ps=0.0 if is_net else incr_ps,
+                        net_delay_ps=incr_ps if is_net else 0.0,
+                        arrival_ps=arr_ps,
+                        tran_ps=max(0.0, tran_v),
+                        cap_ff=max(0.0, cap_v),
+                        is_clock_path=is_clk,
+                        is_rising=(edge != "f"),
+                        is_capture_clock=is_cap_clk,
+                        is_common_point=False,
+                    )
                 )
-            )
     _finish()
     return endpoints, traces
+
+
+def parse_atlas_sta_batch(
+    items: list[tuple[str, str, str, str, bytes]],
+    *,
+    max_traces_per_file: int = 50000,
+    workers: int | None = None,
+) -> tuple[list[TimingEndpointRow], list[TimingPathTrace]]:
+    """Parse multiple MCMM STA `.rpt`/`.rpt.gz` files in parallel via Rust Rayon (with Python fallback).
+
+    Each item is `(scenario, default_check_type, time_unit, cap_unit, raw_or_gzip_bytes)`.
+    """
+    if not items:
+        return [], []
+    rs_mod = get_rust_accel()
+    if rs_mod is not None and hasattr(rs_mod, "parse_atlas_sta_batch_rs"):
+        eff_workers = int(workers or 0)
+        rs_eps, rs_trs = rs_mod.parse_atlas_sta_batch_rs(items, max(0, int(max_traces_per_file)), eff_workers)
+        endpoints_rs = [_endpoint_from_rs_tuple(r) for r in rs_eps]
+        traces_rs = [
+            TimingPathTrace.model_construct(
+                endpoint_index=int(ep_i),
+                stages=[_stage_from_rs_tuple(st) for st in stages[:4096]],
+            )
+            for ep_i, stages in rs_trs
+        ]
+        return endpoints_rs, traces_rs
+
+    all_eps: list[TimingEndpointRow] = []
+    all_trs: list[TimingPathTrace] = []
+    for sc, ct, tu, cu, raw_bytes in items:
+        txt = _maybe_gunzip(raw_bytes, max_bytes=256 * 1024 * 1024).decode("utf-8-sig", errors="replace")
+        base_off = len(all_eps)
+        eps, trs = parse_native_report_timing(
+            txt,
+            scenario=sc,
+            time_unit=tu,
+            cap_unit=cu,
+            default_check_type=ct,
+            max_traces=max_traces_per_file,
+        )
+        all_eps.extend(eps)
+        for t in trs:
+            all_trs.append(TimingPathTrace.model_construct(endpoint_index=base_off + t.endpoint_index, stages=t.stages))
+    return all_eps, all_trs
+
+
+def load_atlas_sta_directory(
+    sta_dir: Any,
+    *,
+    default_time_unit: str = "ns",
+    max_traces_per_file: int = 50000,
+    workers: int | None = None,
+) -> dict[str, Any]:
+    """Auto-discover and parse an `ATLAS_STA_V1` directory tree (e.g. 5 modes x 10 corners).
+
+    Discovers `<sta_dir>/**/meta.json` emitted by `vwp/timing/export_atlas_sta.tcl`, or falls back
+    to scanning `<sta_dir>/<mode>/<corner>/{qor.tsv,qor.rpt,setup.rpt*,hold.rpt*}`.
+    """
+    from pathlib import Path
+
+    root = Path(sta_dir)
+    if not root.is_dir():
+        raise DomainError(f"STA directory not found: {root}", code="invalid_timing_input", status_code=400)
+
+    qor_rows: list[TimingPathGroupQor] = []
+    drv_rows: list[TimingDrvSummary] = []
+    scenario_meta: dict[str, dict[str, str]] = {}
+    batch_items: list[tuple[str, str, str, str, bytes]] = []
+    detected_tool_version: str | None = None
+
+    meta_files = sorted(root.rglob("meta.json"))
+    if meta_files:
+        for mf in meta_files:
+            try:
+                mobj = json.loads(mf.read_text(encoding="utf-8-sig"))
+            except Exception:
+                continue
+            if not isinstance(mobj, dict):
+                continue
+            sc_dir = mf.parent
+            mode = str(mobj.get("mode") or "").strip()
+            corner = str(mobj.get("corner") or "").strip()
+            sc = str(mobj.get("scenario") or (f"{mode}__{corner}" if mode and corner else sc_dir.name)).strip()
+            inf_m, inf_c, inf_pvt, inf_rc = infer_mode_corner_from_scenario(sc)
+            mode = mode or inf_m
+            corner = corner or inf_c
+            pvt = str(mobj.get("pvt") or inf_pvt).strip()
+            rc = str(mobj.get("rc") or inf_rc).strip()
+            tu = str(mobj.get("time_unit") or default_time_unit).strip().lower()
+            cu = str(mobj.get("cap_unit") or ("pF" if tu == "ns" else "fF")).strip()
+            tv = str(mobj.get("tool_version") or "").strip()
+            if tv and tv != "unknown" and not detected_tool_version:
+                detected_tool_version = tv
+            scenario_meta[sc] = {"mode": mode, "corner": corner, "pvt": pvt, "rc": rc}
+
+            qor_file = str(mobj.get("qor_file") or "").strip()
+            qor_rpt = str(mobj.get("qor_report") or "").strip()
+            if qor_file and (sc_dir / qor_file).is_file():
+                q, d, sm = parse_atlas_qor_tsv((sc_dir / qor_file).read_bytes(), default_scenario=sc, default_unit=tu)
+                qor_rows.extend(q)
+                drv_rows.extend(d)
+                scenario_meta.update(sm)
+            elif qor_rpt and (sc_dir / qor_rpt).is_file():
+                q, d = parse_native_report_qor((sc_dir / qor_rpt).read_text(encoding="utf-8-sig", errors="replace"), scenario=sc, time_unit=tu)
+                for row in q:
+                    row.mode = row.mode or mode
+                    row.corner = row.corner or corner
+                qor_rows.extend(q)
+                drv_rows.extend(d)
+
+            for key, ct_hint in (
+                ("setup_file", "setup"),
+                ("hold_file", "hold"),
+                ("recovery_file", "recovery"),
+                ("removal_file", "removal"),
+            ):
+                fn = str(mobj.get(key) or "").strip()
+                if fn and (sc_dir / fn).is_file():
+                    batch_items.append((sc, ct_hint, tu, cu, (sc_dir / fn).read_bytes()))
+    else:
+        # Fallback: scan `<root>/<mode>/<corner>/` or `<root>/<scenario>/`
+        cand_dirs = sorted({p.parent for p in root.rglob("*") if p.is_file() and p.suffix in (".rpt", ".gz", ".tsv", ".csv")})
+        for sc_dir in cand_dirs:
+            rel = sc_dir.relative_to(root).parts
+            if len(rel) >= 2:
+                mode, corner = rel[-2], rel[-1]
+                sc = f"{mode}__{corner}"
+            elif len(rel) == 1:
+                sc = rel[0]
+                mode, corner, _, _ = infer_mode_corner_from_scenario(sc)
+            else:
+                sc = "default"
+                mode, corner = "default", "default"
+            _, _, pvt, rc = infer_mode_corner_from_scenario(sc)
+            scenario_meta[sc] = {"mode": mode, "corner": corner, "pvt": pvt, "rc": rc}
+            for qf in ("qor.tsv", "qor.tsv.gz", "qor.csv", "qor.csv.gz"):
+                if (sc_dir / qf).is_file():
+                    q, d, sm = parse_atlas_qor_tsv((sc_dir / qf).read_bytes(), default_scenario=sc, default_unit=default_time_unit)
+                    qor_rows.extend(q)
+                    drv_rows.extend(d)
+                    scenario_meta.update(sm)
+                    break
+            else:
+                if (sc_dir / "qor.rpt").is_file():
+                    q, d = parse_native_report_qor((sc_dir / "qor.rpt").read_text(encoding="utf-8-sig", errors="replace"), scenario=sc, time_unit=default_time_unit)
+                    for row in q:
+                        row.mode = row.mode or mode
+                        row.corner = row.corner or corner
+                    qor_rows.extend(q)
+                    drv_rows.extend(d)
+            for fname, ct_hint in (
+                ("setup.rpt.gz", "setup"),
+                ("setup.rpt", "setup"),
+                ("hold.rpt.gz", "hold"),
+                ("hold.rpt", "hold"),
+                ("recovery.rpt.gz", "recovery"),
+                ("removal.rpt.gz", "removal"),
+            ):
+                if (sc_dir / fname).is_file():
+                    cu = "pF" if default_time_unit == "ns" else "fF"
+                    batch_items.append((sc, ct_hint, default_time_unit, cu, (sc_dir / fname).read_bytes()))
+
+    endpoints, traces = parse_atlas_sta_batch(
+        batch_items,
+        max_traces_per_file=max_traces_per_file,
+        workers=workers,
+    )
+    if not qor_rows and endpoints:
+        qor_rows = build_qor_from_endpoints(endpoints)
+        for r in qor_rows:
+            sm = scenario_meta.get(r.scenario)
+            if sm:
+                r.mode = r.mode or sm.get("mode")
+                r.corner = r.corner or sm.get("corner")
+
+    return {
+        "qor_rows": qor_rows,
+        "drv_rows": drv_rows,
+        "endpoints": endpoints,
+        "traces": traces,
+        "scenario_meta": scenario_meta,
+        "tool_version": detected_tool_version,
+        "file_count": len(batch_items),
+    }
 
 
 def build_qor_from_endpoints(endpoints: list[TimingEndpointRow]) -> list[TimingPathGroupQor]:

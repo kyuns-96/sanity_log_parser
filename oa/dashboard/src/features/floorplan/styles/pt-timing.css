@@ -676,3 +676,110 @@
   gap: 8px;
   margin-left: auto;
 }
+
+/* ── DB STA (DATIM2) Floorplan Integration Strip & 3-Color Clock/Data Overlay ── */
+.fp-sta-db-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+.fp-sta-db-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--text-micro);
+}
+.fp-sta-db-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.fp-sta-db-kpi {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted-ink, var(--ink-muted));
+  margin-left: auto;
+}
+.fp-sta-load-btn {
+  width: 100%;
+  justify-content: center;
+}
+.fp-sta-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fp-sta-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.fp-sta-select {
+  flex: 1 1 110px;
+  min-width: 0;
+  height: 23px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+.fp-sta-select.is-sm { flex: 1 1 82px; font-family: inherit; }
+.fp-sta-select.is-xs { flex: 0 0 64px; font-family: inherit; }
+.fp-sta-err {
+  font-size: 11px;
+  color: #dc2626;
+}
+.fp-sta-cause-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(234, 88, 12, 0.14);
+  color: #c2410c;
+}
+.fp-sta-cause-chip.is-clock_skew { background: rgba(13, 148, 136, 0.15); color: #0f766e; }
+.fp-sta-cause-chip.is-long_flight { background: rgba(220, 38, 38, 0.14); color: #b91c1c; }
+.fp-sta-cause-chip.is-logic_depth { background: rgba(124, 58, 237, 0.14); color: #6d28d9; }
+.fp-sta-cause-chip.is-drv_slew { background: rgba(217, 119, 6, 0.16); color: #b45309; }
+
+.fp-pt-cp-txt {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  fill: #ca8a04;
+  pointer-events: none;
+}
+.fp-pt-sec-pill {
+  display: inline-block;
+  padding: 0 3px;
+  margin-right: 4px;
+  border-radius: 3px;
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+}
+.fp-pt-sec-pill.is-launch_clock { background: rgba(37, 99, 235, 0.16); color: #1d4ed8; }
+.fp-pt-sec-pill.is-data { background: rgba(234, 88, 12, 0.14); color: #c2410c; }
+.fp-pt-sec-pill.is-capture_clock { background: rgba(13, 148, 136, 0.16); color: #0f766e; }
+.fp-pt-stage-row.is-common { background: rgba(234, 179, 8, 0.14); }
+.fp-pt-cp-star {
+  display: inline;
+  color: #ca8a04;
+  margin-right: 3px;
+  vertical-align: -1px;
+}

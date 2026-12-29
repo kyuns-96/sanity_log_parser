@@ -27,6 +27,7 @@ import {
 } from './helpers'
 import { FloorplanSvgGridAndHatchDefs } from './svgViewportPrimitives'
 import { PtTimingOverlay } from './PtTimingOverlay'
+import type { FloorplanStaController } from './useFloorplanPtTimingPaths'
 import { RulerOverlay } from './RulerOverlay'
 import { CellPairDistanceOverlay } from './CellPairDistanceOverlay'
 import type { CellPairDistance } from './cellPairDistance'
@@ -514,6 +515,7 @@ export interface FloorplanSvgWorldProps {
   selectedPtPathId: string
   ptShowWaypoints: boolean
   ptPanelOpen: boolean
+  staCtrl?: FloorplanStaController
   onPtPathHover: (e: MouseEvent<SVGElement>, pathId: string) => void
   setSelectedPtPathId: import("react").Dispatch<import("react").SetStateAction<string>>
   setPtPanelOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>
@@ -641,6 +643,7 @@ export function FloorplanSvgWorld({
   selectedPtPathId,
   ptShowWaypoints,
   ptPanelOpen,
+  staCtrl,
   onPtPathHover,
   setSelectedPtPathId,
   setPtPanelOpen,
@@ -1468,6 +1471,7 @@ export function FloorplanSvgWorld({
             tool={tool}
             ptShowWaypoints={ptShowWaypoints}
             ptPanelOpen={ptPanelOpen}
+            staCtrl={staCtrl}
             k={k}
             px={px}
             screen={screen}

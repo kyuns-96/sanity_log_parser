@@ -15,6 +15,7 @@ import type { NetRouteOverlayMode } from '../netRoutePack'
 import type { MatchedNetPin } from '../pinPack'
 import type { PinColorMode } from '../pinGl'
 import type { ResolvedPtTimingPath } from '../ptTiming'
+import type { StaHeatmapMetric, StaRootCause } from '../staFloorplanAnalysis'
 import type { ModuleLayer } from '../moduleContours'
 import type { RulerItem } from '../rulerGeometry'
 import type { BoundResizeHandle } from '../boundCommands'
@@ -67,6 +68,19 @@ export interface CanvasAuxStateSnapshot {
   ptPanelOpen: boolean
   ptShowWaypoints: boolean
   ptPathCount: number
+  hasDbSta: boolean
+  staActive: boolean
+  staScenarioCount: number
+  staScenario: string
+  staCheckFilter: 'all' | 'setup' | 'hold'
+  staCauseFilter: StaRootCause
+  staHeatmapMetric: StaHeatmapMetric
+  staShowBundles: boolean
+  staShowClockPaths: boolean
+  staSetupWnsPs: number | null
+  staHoldWnsPs: number | null
+  staSetupNvp: number
+  staHoldNvp: number
   rulerCount: number
   rulerSubMode: 'measure' | 'chop'
   rulerAutoChop: boolean
@@ -233,11 +247,22 @@ export interface PtTimingControlCommand {
     | 'remove_path'
     | 'clear_all'
     | 'focus_stage'
+    | 'load_db'
+    | 'set_sta_filter'
+    | 'set_sta_overlay'
   pathId?: string
   showWaypoints?: boolean
   reportText?: string
   importMode?: 'replace' | 'append'
   stageIndex?: number
+  scenario?: string
+  mode?: string
+  checkType?: 'all' | 'setup' | 'hold'
+  cause?: StaRootCause
+  topN?: number
+  heatmap?: StaHeatmapMetric
+  showBundles?: boolean
+  showClockPaths?: boolean
 }
 
 export interface ActiveChecklistBanner {

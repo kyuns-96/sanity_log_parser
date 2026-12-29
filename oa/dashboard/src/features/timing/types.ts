@@ -103,6 +103,7 @@ export interface TimingPackPartRef {
   scenario?: string
   check_type?: string
   path_group?: string
+  is_envelope?: boolean
 }
 
 export interface TimingPackRef {
@@ -118,7 +119,16 @@ export interface TimingPackRef {
   path_groups: string[]
   deduplicated?: boolean
   part_count?: number
+  envelope_part_count?: number
+  envelope_endpoint_count?: number
   parts?: TimingPackPartRef[]
+}
+
+export interface TimingScenarioMeta {
+  mode: string
+  corner: string
+  pvt?: string
+  rc?: string
 }
 
 export interface TimingLinkedPpa {
@@ -175,7 +185,32 @@ export interface TimingVersionDetail {
   qor_rows: TimingPathGroupQor[]
   drv_rows: TimingDrvSummary[]
   timing_pack?: TimingPackRef | null
+  metadata?: {
+    scenario_meta?: Record<string, TimingScenarioMeta>
+    [key: string]: unknown
+  }
   updated_at?: string | null
+}
+
+export interface TimingFloorplanMatchVersionOption {
+  id: string
+  version_id: string
+  version_label: string
+  net_ver?: string | null
+  revision?: string | null
+  layout?: string | null
+  eco_num?: string | null
+  design_stage?: string | null
+  kpi?: TimingKpi | null
+  has_pack?: boolean
+  updated_at?: string | null
+}
+
+export interface TimingFloorplanMatchResponse {
+  matched: boolean
+  match_kind: 'exact_version' | 'exact_eco' | 'same_revision' | 'latest_block' | 'none'
+  available_versions: TimingFloorplanMatchVersionOption[]
+  detail: TimingVersionDetail | null
 }
 
 export interface TimingWorkspaceResponse {
@@ -221,6 +256,8 @@ export interface DecodedTimingStage {
   is_rising: boolean
   x_um: number | null
   y_um: number | null
+  is_capture_clock: boolean
+  is_common_point: boolean
 }
 
 export interface DecodedTimingTrace {
@@ -237,6 +274,8 @@ export interface DecodedTimingPack {
   pathGroups: string[]
   endpoints: DecodedTimingEndpoint[]
   traces: DecodedTimingTrace[]
+  isEnvelope?: boolean
+  loadedScenario?: string | null
 }
 
 export interface TimingSdcSnippet {

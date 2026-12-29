@@ -4,7 +4,9 @@ import { Button } from '@/components/ui/button'
 import { extractErrorMessage } from '@/lib/apiErrors'
 import { isExplicitTopBlock, isProjectTopBlock, useAtlasScopedProject } from '@/features/atlas/atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
+import { useDashboardNavigation } from '@/lib/dashboardMode'
 import { Toast } from '@/components/ui/toast'
+import type { FloorplanStaScope } from './canvas/useFloorplanStaDb'
 import type { CanvasHandle } from './FloorplanCanvas'
 import type { InspectorTab } from './FloorplanInspector'
 import type { FloorplanContextMenuState } from './FloorplanContextMenu'
@@ -46,7 +48,23 @@ import { useFloorplanCommandHost } from './page/useFloorplanCommandHost'
 export default function FloorplanReviewPage() {
   const { atlas, projects, projectId, project, areaProjectId } = useAtlasScopedProject()
   const auth = useDashboardAuth(true)
+  const navigateDashboard = useDashboardNavigation()
   const blocks = project?.blocks || []
+
+  const initialStaLinkRef = useRef<{ open: boolean; scenario?: string; check?: string; endpoint?: string } | null>(
+    typeof window !== 'undefined'
+      ? (() => {
+          const sp = new URLSearchParams(window.location.search)
+          if (sp.get('sta_open') !== '1' && !sp.get('sta_ep') && !sp.get('sta_scenario')) return null
+          return {
+            open: true,
+            scenario: sp.get('sta_scenario') || undefined,
+            check: sp.get('sta_check') || undefined,
+            endpoint: sp.get('sta_ep') || undefined,
+          }
+        })()
+      : null,
+  )
 
   const [selectedBlockId, setSelectedBlockId] = useState('')
   const initialUrlStepRef = useRef<DesignStep | null>(
@@ -960,6 +978,38 @@ export default function FloorplanReviewPage() {
     if (openedProjectId && openedBlockId) rememberFloorplanBlock(userId, openedProjectId, openedBlockId)
   }, [userId, openedProjectId, openedBlockId])
 
+  const primaryStaScope = useMemo<FloorplanStaScope | null>(() => {
+    const bid = selectedBlock?.area_id || selectedBlockId
+    if (!areaProjectId || !bid || !detail?.fp_version) return null
+    const fpv = detail.fp_version
+    const init = initialStaLinkRef.current
+    return {
+      projectId: areaProjectId,
+      blockId: bid,
+      versionId: fpv.area_version_id || null,
+      netVer: fpv.linked_net_ver || fpv.net_ver || null,
+      revision: fpv.linked_revision || fpv.revision || null,
+      layout: fpv.linked_layout || fpv.layout || null,
+      ecoNum: fpv.linked_eco_num || fpv.eco_num || null,
+      designStage: String(fpv.design_stage || fpv.step || '') || null,
+      initialOpen: Boolean(init?.open),
+      initialScenario: init?.scenario,
+      initialCheck: init?.check,
+      initialEndpoint: init?.endpoint,
+    }
+  }, [areaProjectId, selectedBlock?.area_id, selectedBlockId, detail?.fp_version])
+
+  const handleOpenTimingPage = useCallback(() => {
+    if (!projectId) return
+    const url = new URL(window.location.origin + '/')
+    url.searchParams.set('page', 'timing')
+    url.searchParams.set('project', projectId)
+    if (selectedBlock?.id || selectedBlockId) {
+      url.searchParams.set('block', selectedBlock?.id || selectedBlockId)
+    }
+    void navigateDashboard(url.pathname + url.search, auth.session?.user_id).catch(e => setError(String(e)))
+  }, [projectId, selectedBlock?.id, selectedBlockId, navigateDashboard, auth.session?.user_id, setError])
+
   if (atlas.catalog && !selectedBlock && !atlas.block) {
     return (
       <main className="fp-page" aria-label="Floorplan 리뷰">
@@ -1334,6 +1384,8 @@ export default function FloorplanReviewPage() {
           primarySchematicHandleRef={schematicState.primarySchematicHandleRef}
           schematicTraceOverlay={schematicState.schematicTraceOverlay}
           handleOpenSchematicSplit={splitCtrl.handleOpenSchematicSplit}
+          staScope={primaryStaScope}
+          onOpenTimingPage={handleOpenTimingPage}
           splitLayout={splitLayout}
           handleSplitRatioChange={splitCtrl.handleSplitRatioChange}
           setSplitResizing={setSplitResizing}

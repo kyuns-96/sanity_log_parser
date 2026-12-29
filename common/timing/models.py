@@ -124,6 +124,8 @@ class TimingPathStage(_StrictModel):
     is_rising: bool = True
     x_um: float | None = None
     y_um: float | None = None
+    is_capture_clock: bool = False
+    is_common_point: bool = False
 
 
 class TimingPathTrace(_StrictModel):

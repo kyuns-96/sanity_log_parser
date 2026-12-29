@@ -1,5 +1,6 @@
 import type { Dispatch, MouseEvent, SetStateAction } from 'react'
 import { formatPtTime, type ResolvedPtTimingPath } from '../ptTiming'
+import type { FloorplanStaController } from './useFloorplanPtTimingPaths'
 import {
   DASH_CLIP_THRESHOLD_PX,
   renderClippedDashedPolyline,
@@ -15,6 +16,7 @@ export interface PtTimingOverlayProps {
   tool: CanvasTool
   ptShowWaypoints: boolean
   ptPanelOpen: boolean
+  staCtrl?: FloorplanStaController
   k: number
   px: (n: number) => number
   screen: (x: number, y: number) => string
@@ -34,6 +36,7 @@ export function PtTimingOverlay({
   tool,
   ptShowWaypoints,
   ptPanelOpen,
+  staCtrl,
   k,
   px,
   screen,
@@ -45,9 +48,92 @@ export function PtTimingOverlay({
   setPtPanelOpen,
   setFrontLegend,
 }: PtTimingOverlayProps) {
+  const showClockPaths = Boolean(staCtrl?.showClockPaths)
+  const heatmap = staCtrl?.heatmap ?? null
+  const bundles = staCtrl?.bundles ?? []
+  const interactive = tool === 'inspect'
   return (
     <>
-          {/* Imported PrimeTime Timing Paths (Start → End / optional intermediate waypoints) */}
+          {/* Layer 1: STA Violation Spatial Heatmap (WNS / TNS / NVP) */}
+          {heatmap && heatmap.cells.length > 0 && (
+            <g className="fp-sta-heatmap-layer" pointerEvents="none">
+              {heatmap.cells.map(cell => {
+                const fill =
+                  cell.intensity >= 0.75
+                    ? '#dc2626'
+                    : cell.intensity >= 0.45
+                      ? '#ea580c'
+                      : '#f59e0b'
+                const opacity = 0.16 + cell.intensity * 0.42
+                return (
+                  <rect
+                    key={`sta-hm-${cell.gx}-${cell.gy}`}
+                    x={cell.x0}
+                    y={-cell.y1}
+                    width={Math.max(0.5, cell.x1 - cell.x0)}
+                    height={Math.max(0.5, cell.y1 - cell.y0)}
+                    fill={fill}
+                    fillOpacity={opacity}
+                    stroke={fill}
+                    strokeOpacity={Math.min(0.75, opacity + 0.15)}
+                    strokeWidth={px(0.6)}
+                  >
+                    <title>{`STA Grid (${cell.gx},${cell.gy}) · WNS ${cell.wnsPs} ps · TNS ${cell.tnsPs} ps · NVP ${cell.nvp}`}</title>
+                  </rect>
+                )
+              })}
+            </g>
+          )}
+
+          {/* Layer 2: Macro / Region Critical Path Bundles */}
+          {bundles.length > 0 && (
+            <g className="fp-sta-bundles-layer">
+              {bundles.map(b => {
+                const isSel = staCtrl?.activeBundleId === b.id
+                const vx = b.x2 - b.x1
+                const vy = -(b.y2 - b.y1)
+                const len = Math.max(Math.hypot(vx, vy), 1e-6)
+                const nx = -vy / len
+                const ny = vx / len
+                const bow = Math.min(len * 0.14, px(24))
+                const cx = (b.x1 + b.x2) * 0.5 + nx * bow
+                const cySvg = -((b.y1 + b.y2) * 0.5) + ny * bow
+                const d = `M ${b.x1} ${-b.y1} Q ${cx} ${cySvg} ${b.x2} ${-b.y2}`
+                const midX = 0.25 * b.x1 + 0.5 * cx + 0.25 * b.x2
+                const midY = -(0.25 * (-b.y1) + 0.5 * cySvg + 0.25 * (-b.y2))
+                const angle = (Math.atan2(-b.y2 - cySvg, b.x2 - cx) * 180) / Math.PI
+                const strokeW = Math.min(10, 2.5 + Math.log2(Math.max(1, b.count)) * 1.4)
+                const color = b.worstSlackPs < -80 ? '#dc2626' : b.worstSlackPs < -20 ? '#ea580c' : '#d97706'
+                const lbl = `${b.count}건 · ${b.worstSlackPs}ps`
+                const pillW = Math.max(58, lbl.length * 6.2 + 12)
+                return (
+                  <g
+                    key={b.id}
+                    opacity={staCtrl?.activeBundleId && !isSel ? 0.22 : 0.9}
+                    style={{ cursor: interactive ? 'pointer' : undefined }}
+                    onClick={e => {
+                      if (!interactive || !staCtrl) return
+                      e.stopPropagation()
+                      staCtrl.selectBundle(b.id)
+                    }}
+                  >
+                    <path d={d} fill="none" stroke="var(--fp-die)" strokeWidth={px(strokeW + 2.4)} strokeLinecap="round" opacity={0.85} />
+                    <path d={d} fill="none" stroke={color} strokeWidth={px(strokeW)} strokeLinecap="round" strokeDasharray={isSel ? undefined : `${px(8)} ${px(4)}`} />
+                    <g transform={`${screen(b.x2, -b.y2)} rotate(${angle})`} pointerEvents="none">
+                      <path d="M-16 -6 L-4 0 L-16 6 Z" fill={color} stroke="var(--fp-die)" strokeWidth={1.4} />
+                    </g>
+                    <g transform={screen(midX, -midY)}>
+                      <rect x={-pillW / 2} y={-9} width={pillW} height={18} rx={9} fill={color} stroke="var(--fp-die)" strokeWidth={1.5} />
+                      <text x={0} y={3.5} textAnchor="middle" className="fp-pt-badge-txt">{lbl}</text>
+                      <title>{`${b.fromLabel} → ${b.toLabel}\n위반 ${b.count}건 · WNS ${b.worstSlackPs} ps · TNS ${b.tnsPs} ps (${b.dominantScenario})`}</title>
+                    </g>
+                  </g>
+                )
+              })}
+            </g>
+          )}
+
+          {/* Imported PrimeTime Timing Paths (Start → End / optional intermediate waypoints + Launch/Capture Clock Paths) */}
           {visiblePtPaths.length > 0 && (() => {
             const activePtId = hoveredPtPathId || selectedPtPathId
             // Count overlapping Start-End pairs so duplicate pairs fan out gently with Bezier bow
@@ -272,6 +358,73 @@ export function PtTimingOverlay({
                             opacity={0.9}
                             pointerEvents="none"
                           />
+                          {/* Optional Launch Clock (blue) & Capture Clock (teal) + CRPR Common Point (gold) */}
+                          {showClockPaths && (isFocused || visiblePtPaths.length <= 8) && (
+                            <g className="fp-pt-clock-overlay" pointerEvents="none">
+                              {rp.launchClockWaypoints.length >= 2 && (
+                                <>
+                                  <path
+                                    d={rp.launchClockWaypoints.map((w, wi) => `${wi === 0 ? 'M' : 'L'} ${w.x} ${-w.y}`).join(' ')}
+                                    fill="none"
+                                    stroke="#2563eb"
+                                    strokeWidth={px(isFocused ? 2.4 : 1.7)}
+                                    strokeDasharray={`${px(6)} ${px(3)}`}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    opacity={0.92}
+                                  />
+                                  {rp.launchClockWaypoints.slice(0, -1).map((w, wi) => (
+                                    <circle
+                                      key={`lc-${wi}`}
+                                      cx={w.x}
+                                      cy={-w.y}
+                                      r={px(2.4)}
+                                      fill="#2563eb"
+                                      stroke="var(--fp-die)"
+                                      strokeWidth={px(0.9)}
+                                    />
+                                  ))}
+                                </>
+                              )}
+                              {rp.captureClockWaypoints.length >= 2 && (
+                                <>
+                                  <path
+                                    d={rp.captureClockWaypoints.map((w, wi) => `${wi === 0 ? 'M' : 'L'} ${w.x} ${-w.y}`).join(' ')}
+                                    fill="none"
+                                    stroke="#0d9488"
+                                    strokeWidth={px(isFocused ? 2.4 : 1.7)}
+                                    strokeDasharray={`${px(4)} ${px(3)}`}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                    opacity={0.92}
+                                  />
+                                  {rp.captureClockWaypoints.slice(0, -1).map((w, wi) => (
+                                    <circle
+                                      key={`cc-${wi}`}
+                                      cx={w.x}
+                                      cy={-w.y}
+                                      r={px(2.4)}
+                                      fill="#0d9488"
+                                      stroke="var(--fp-die)"
+                                      strokeWidth={px(0.9)}
+                                    />
+                                  ))}
+                                </>
+                              )}
+                              {rp.commonClockPoint && (
+                                <g transform={screen(rp.commonClockPoint.x, -rp.commonClockPoint.y)}>
+                                  <polygon
+                                    points="0,-7.5 7.5,0 0,7.5 -7.5,0"
+                                    fill="#eab308"
+                                    stroke="var(--fp-die)"
+                                    strokeWidth={1.8}
+                                  />
+                                  <text x={0} y={-10} textAnchor="middle" className="fp-pt-cp-txt">CP</text>
+                                </g>
+                              )}
+                            </g>
+                          )}
+
                           {/* Primary Start -> End vector */}
                           <path
                             d={pathD}
