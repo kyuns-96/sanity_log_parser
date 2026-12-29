@@ -1,5 +1,5 @@
 /** Multi-tier corner macro packing solver, ruler endpoint resolver, and grid hotspot detector. */
-import { macroWorldPolygon, offsetPolygonHalo, orientedSize, pointInPolygon, polygonsOverlap, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type Orient } from '../floorplanApi'
+import { macroWorldBodyRects, macroWorldHaloRects, macroWorldPolygon, offsetPolygonHalo, orientedSize, pointInPolygon, polygonsOverlap, rectInsidePolygonExact, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type Orient } from '../floorplanApi'
 import { resolveEffectiveBlockages } from '../canvas/blockageModel'
 import { type RulerEndpointSpec, type SandboxPackCorner, type SandboxPackFlow } from '../floorplanCommandSchema'
 import { findMatchingMacros, macroBoundsOf } from './engineTypesAndMatchers'
@@ -48,6 +48,8 @@ export interface PackObstacle {
   hy1: number
   isPoly: boolean
   poly?: [number, number][]
+  bodyRects?: [number, number, number, number][] | null
+  haloRects?: [number, number, number, number][] | null
 }
 
 export function computeMultiTierPacking(
@@ -132,6 +134,8 @@ export function computeMultiTierPacking(
     const haloPoly = isPoly && worldPoly
       ? (opts.respectHalo && (hl > 0 || hb > 0 || hr > 0 || ht > 0) ? offsetPolygonHalo(worldPoly, o.halo_um) : worldPoly)
       : undefined
+    const bodyRects = macroWorldBodyRects(o)
+    const haloRects = macroWorldHaloRects(o, opts.respectHalo)
     obsList.push({
       source: 'macro',
       key: `m:${o.inst_name}`,
@@ -145,6 +149,8 @@ export function computeMultiTierPacking(
       hy1: o.lly + oh + ht,
       isPoly,
       poly: haloPoly,
+      bodyRects,
+      haloRects,
     })
   }
   if (opts.respectBlockages) {
@@ -186,13 +192,7 @@ export function computeMultiTierPacking(
     if (llx < usableMinX - 0.01 || llx + ow > usableMaxX + 0.01) return false
     if (lly < usableMinY - 0.01 || lly + oh > usableMaxY + 0.01) return false
     if (!hasPolyDie) return true
-    const corners: [number, number][] = [
-      [llx, lly],
-      [llx + ow, lly],
-      [llx + ow, lly + oh],
-      [llx, lly + oh],
-    ]
-    return corners.every(([px, py]) => pointInPolygon(px, py, scene.die_polygon, true, 0.02))
+    return rectInsidePolygonExact([llx, lly, llx + ow, lly + oh], scene.die_polygon, 0.02)
   }
 
   interface ObstacleHit {
@@ -221,6 +221,23 @@ export function computeMultiTierPacking(
       const topWall = isMacroOb ? Math.max(ob.by1 + opts.obstacleGapYUm, ob.hy1 + it.hb) : ob.by1
 
       if (cx0 < rightWall - 0.01 && cx1 > leftWall + 0.01 && cy0 < topWall - 0.01 && cy1 > bottomWall + 0.01) {
+        if (ob.isPoly && ob.bodyRects && ob.haloRects) {
+          let hitSub: { leftWall: number; bottomWall: number; rightWall: number; topWall: number } | null = null
+          for (let oi = 0; oi < ob.bodyRects.length; oi++) {
+            const sb = ob.bodyRects[oi]
+            const sh = isMacroOb ? ob.haloRects[oi] : sb
+            const subL = isMacroOb ? Math.min(sb[0] - opts.obstacleGapXUm, sh[0] - it.hr) : sb[0]
+            const subR = isMacroOb ? Math.max(sb[2] + opts.obstacleGapXUm, sh[2] + it.hl) : sb[2]
+            const subB = isMacroOb ? Math.min(sb[1] - opts.obstacleGapYUm, sh[1] - it.ht) : sb[1]
+            const subT = isMacroOb ? Math.max(sb[3] + opts.obstacleGapYUm, sh[3] + it.hb) : sb[3]
+            if (cx0 < subR - 0.01 && cx1 > subL + 0.01 && cy0 < subT - 0.01 && cy1 > subB + 0.01) {
+              hitSub = { leftWall: subL, bottomWall: subB, rightWall: subR, topWall: subT }
+              break
+            }
+          }
+          if (!hitSub) continue
+          return { ob, ...hitSub }
+        }
         if (ob.isPoly && ob.poly) {
           const padL = isMacroOb ? Math.max(opts.obstacleGapXUm, it.hl) : 0
           const padB = isMacroOb ? Math.max(opts.obstacleGapYUm, it.hb) : 0
@@ -330,8 +347,8 @@ export function computeMultiTierPacking(
           }
         }
 
-        // Try up to 64 obstacle / polygon notch skips along primary axis
-        for (let guard = 0; guard < 64; guard++) {
+        // Try up to 256 obstacle / polygon notch skips along primary axis
+        for (let guard = 0; guard < 256; guard++) {
           const llx = flow === 'column_first'
             ? (xGrowDir === 1 ? tierEdge : tierEdge - it.ow)
             : (xGrowDir === 1 ? candidatePrimary : candidatePrimary - it.ow)

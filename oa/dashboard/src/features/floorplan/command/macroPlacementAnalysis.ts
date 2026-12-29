@@ -1,6 +1,7 @@
 /** Macro Pin-Facing extraction, Congestion hotspot extraction, PnR QoR scoring, and AI Placement Brief builder. */
 import {
   evaluateSandboxState,
+  macroWorldHaloRects,
   orientedSize,
   pointInPolygon,
   type EditableBlockage,
@@ -243,9 +244,14 @@ function measureCoreAndSlivers(
 
   const boxes: [number, number, number, number][] = []
   for (const m of placedMacros) {
-    const [ow, oh] = orientedSize(m.width, m.height, m.orient)
-    const [hl, hb, hr, ht] = m.halo_um
-    boxes.push([m.llx - hl, m.lly - hb, m.llx + ow + hr, m.lly + oh + ht])
+    const hRects = macroWorldHaloRects(m, true)
+    if (hRects && hRects.length > 0) {
+      for (const hr of hRects) boxes.push(hr)
+    } else {
+      const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+      const [hl, hb, hr, ht] = m.halo_um
+      boxes.push([m.llx - hl, m.lly - hb, m.llx + ow + hr, m.lly + oh + ht])
+    }
   }
   for (const b of hardBlockages) boxes.push(b)
 

@@ -245,20 +245,32 @@ export async function computeFlylineMacroPlacement(
     profiles,
     Boolean(opts.respectBlockages),
   )
-    .map(ob => {
+    .flatMap(ob => {
       const isBlockage = ob.source !== 'macro'
       const gapOn = (side: AutoPlaceEdge) => {
         if (isBlockage) return 0
         const p = ob.pinProfile
         return p && p.totalPins > 0 && p.pinCounts[side] / p.totalPins >= 0.2 ? pinChannel : channel
       }
-      return {
-        box: [ob.bx0, ob.by0, ob.bx1, ob.by1],
-        halo: isBlockage ? [0, 0, 0, 0] : [ob.bx0 - ob.hx0, ob.by0 - ob.hy0, ob.hx1 - ob.bx1, ob.hy1 - ob.by1],
-        gap: [gapOn('left'), gapOn('bottom'), gapOn('right'), gapOn('top')],
+      const gap: Sides = [gapOn('left'), gapOn('bottom'), gapOn('right'), gapOn('top')]
+      const halo: Sides = isBlockage ? [0, 0, 0, 0] : [ob.bx0 - ob.hx0, ob.by0 - ob.hy0, ob.hx1 - ob.bx1, ob.hy1 - ob.by1]
+      // Decompose complex rectilinear polygon obstacles (e.g., 30~40-vertex Analog IPs) into exact sub-rects
+      // so concave cavities remain open and inner edges generate candidate alignment coordinates.
+      if (ob.isPoly && ob.bodyRects && ob.bodyRects.length > 0) {
+        return ob.bodyRects.map(r => ({
+          box: r as Sides,
+          halo,
+          gap,
+          isBlockage,
+        }))
+      }
+      return [{
+        box: [ob.bx0, ob.by0, ob.bx1, ob.by1] as Sides,
+        halo,
+        gap,
         isBlockage,
         poly: ob.isPoly ? ob.poly : undefined,
-      }
+      }]
     })
 
   type State = (Spot | null)[]
@@ -300,6 +312,9 @@ export async function computeFlylineMacroPlacement(
       if (polygonsOverlap(reach, ob.poly, 0.01)) return false
     }
     // Connected pin sides need their routing channel towards the die wall as well.
+    if (n.m.polygon && n.m.polygon.length >= 3) {
+      return macroFitsInsideDie(n.m, s.x, s.y, s.o, scene)
+    }
     const c = n.pinClear.get(s.o)!.map(v => Math.max(margin, v))
     return macroFitsInsideDie(
       { ...n.m, polygon: undefined, width: n.w + c[0] + c[2], height: n.h + c[1] + c[3] },

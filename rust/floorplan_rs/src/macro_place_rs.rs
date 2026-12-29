@@ -5,10 +5,10 @@
 //! - Stage 4: MacroAgent 4-step regularity legalization + Halo/Channel + PDN Power-Strap grid snap + Legal Repair
 use crate::auto_place_metrics::{evaluate_bundle, min_channel_um, normalize_placements};
 use crate::auto_place_types::{
-    def_to_openroad_orient, effective_hard_blockages, normalize_def_orient, oriented_size,
-    polygon_area, rect_inside_polygon, rects_overlap, round4, snap_to_step,
-    transform_local_point, AutoPlacementInputPack, MacroInstanceSpec, MacroPlacementOut,
-    PlacementCandidate, PlacementRequest, SplitMix64, ALL_DEF_ORIENTS,
+    def_to_openroad_orient, effective_hard_blockages, expand_rects_halo, macro_body_rects_local,
+    normalize_def_orient, oriented_size, polygon_area, rect_inside_polygon, rects_overlap, round4,
+    shift_rects, snap_to_step, transform_local_point, AutoPlacementInputPack, MacroInstanceSpec,
+    MacroPlacementOut, PlacementCandidate, PlacementRequest, SplitMix64, ALL_DEF_ORIENTS,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -17,6 +17,63 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 const EPS: f64 = 0.02;
+
+#[inline]
+fn orient_index(orient: &str) -> usize {
+    match normalize_def_orient(orient) {
+        "N" => 0,
+        "W" => 1,
+        "S" => 2,
+        "E" => 3,
+        "FN" => 4,
+        "FS" => 5,
+        "FW" => 6,
+        "FE" => 7,
+        _ => 0,
+    }
+}
+
+#[inline]
+fn rects_inside_polygon_shifted(
+    local_rects: &[[f64; 4]],
+    dx: f64,
+    dy: f64,
+    poly: &[[f64; 2]],
+    eps: f64,
+) -> bool {
+    local_rects
+        .iter()
+        .all(|&r| rect_inside_polygon([r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy], poly, eps))
+}
+
+#[inline]
+fn rects_overlap_area_shifted(
+    a: &[[f64; 4]],
+    ax: f64,
+    ay: f64,
+    b: &[[f64; 4]],
+    bx: f64,
+    by: f64,
+    eps: f64,
+) -> f64 {
+    let mut area = 0.0;
+    for &ra in a {
+        let a0 = ra[0] + ax;
+        let a1 = ra[1] + ay;
+        let a2 = ra[2] + ax;
+        let a3 = ra[3] + ay;
+        for &rb in b {
+            let b0 = rb[0] + bx;
+            let b1 = rb[1] + by;
+            let b2 = rb[2] + bx;
+            let b3 = rb[3] + by;
+            if a0 < b2 - eps && a2 > b0 + eps && a1 < b3 - eps && a3 > b1 + eps {
+                area += (a2.min(b2) - a0.max(b0)).max(0.0) * (a3.min(b3) - a1.max(b1)).max(0.0);
+            }
+        }
+    }
+    area
+}
 
 #[derive(Debug, Clone)]
 struct PhysicalCluster {
@@ -52,6 +109,18 @@ struct MacroNode {
     preferred_edge: Option<String>,
     /// Optional fence bbox
     fence_bbox: Option<[f64; 4]>,
+    /// True when this macro has a non-rectangular rectilinear polygon (e.g. 30~40-vertex Analog IP)
+    is_poly: bool,
+    /// Pre-decomposed local body sub-rectangles per orientation (indexed by `orient_index`)
+    local_body_by_orient: [Vec<[f64; 4]>; 8],
+    /// Pre-expanded local halo sub-rectangles per orientation (indexed by `orient_index`)
+    local_halo_by_orient: [Vec<[f64; 4]>; 8],
+    /// Exact silicon body area (sum of decomposed sub-rectangles)
+    actual_area: f64,
+    /// Preserved original placement coordinates (helps exact-fit polygon macros re-seat cleanly)
+    orig_xy: Option<(f64, f64)>,
+    /// Original DEF orientation
+    orig_orient: &'static str,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +147,17 @@ impl WorkingState {
             self.x[i] + ow + h[2],
             self.y[i] + oh + h[3],
         ]
+    }
+    #[inline]
+    fn local_body<'a>(&self, nodes: &'a [MacroNode], i: usize) -> &'a [[f64; 4]] {
+        &nodes[i].local_body_by_orient[orient_index(self.orient[i])]
+    }
+    #[inline]
+    fn local_halo<'a>(&self, nodes: &'a [MacroNode], i: usize) -> &'a [[f64; 4]] {
+        &nodes[i].local_halo_by_orient[orient_index(self.orient[i])]
+    }
+    fn halo_rects(&self, nodes: &[MacroNode], i: usize) -> Vec<[f64; 4]> {
+        shift_rects(self.local_halo(nodes, i), self.x[i], self.y[i])
     }
 }
 
@@ -408,11 +488,32 @@ fn build_macro_nodes(
                 m.hier_group,
                 m.master
             );
+            let eff_mw = mw.max(0.5);
+            let eff_mh = mh.max(0.5);
+            let orig_orient = normalize_def_orient(&m.orient);
+            let orig_xy = match (m.orig_llx.or(m.llx), m.orig_lly.or(m.lly)) {
+                (Some(ox), Some(oy)) => Some((ox, oy)),
+                _ => None,
+            };
+            let local_body_by_orient: [Vec<[f64; 4]>; 8] = std::array::from_fn(|oi| {
+                macro_body_rects_local(&m.polygon, eff_mw, eff_mh, ALL_DEF_ORIENTS[oi])
+            });
+            let local_halo_by_orient: [Vec<[f64; 4]>; 8] = std::array::from_fn(|oi| {
+                expand_rects_halo(&local_body_by_orient[oi], halo)
+            });
+            let actual_area: f64 = local_body_by_orient[0]
+                .iter()
+                .map(|r| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0))
+                .sum::<f64>()
+                .max(0.25);
+            let is_poly = m.polygon.len() >= 3
+                && (local_body_by_orient[0].len() > 1
+                    || (actual_area - eff_mw * eff_mh).abs() > 1.0);
             MacroNode {
                 idx,
                 spec: m.clone(),
-                master_w: mw.max(0.5),
-                master_h: mh.max(0.5),
+                master_w: eff_mw,
+                master_h: eff_mh,
                 halo,
                 locked: is_locked,
                 fixed_x,
@@ -425,6 +526,12 @@ fn build_macro_nodes(
                 cluster_links: Vec::new(),
                 preferred_edge: None,
                 fence_bbox: None,
+                is_poly,
+                local_body_by_orient,
+                local_halo_by_orient,
+                actual_area,
+                orig_xy,
+                orig_orient,
             }
         })
         .collect();
@@ -549,34 +656,39 @@ fn build_macro_nodes(
 // Legal Slot Finder & Initializers (Spiral, Greedy, Re^2MaP Corner Packing Tree)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn position_legal_against(
-    rect_body: [f64; 4],
-    rect_halo: [f64; 4],
+    local_body: &[[f64; 4]],
+    local_halo: &[[f64; 4]],
+    x: f64,
+    y: f64,
     core_poly: &[[f64; 2]],
     hard_blockages: &[[f64; 4]],
     placed_halos: &[[f64; 4]],
     fence: Option<[f64; 4]>,
 ) -> bool {
-    if !rect_inside_polygon(rect_body, core_poly, EPS) {
-        return false;
-    }
-    if let Some(f) = fence {
-        if rect_body[0] < f[0] - EPS
-            || rect_body[1] < f[1] - EPS
-            || rect_body[2] > f[2] + EPS
-            || rect_body[3] > f[3] + EPS
-        {
+    for &rb in local_body {
+        let b = [rb[0] + x, rb[1] + y, rb[2] + x, rb[3] + y];
+        if !rect_inside_polygon(b, core_poly, EPS) {
             return false;
         }
-    }
-    for &blk in hard_blockages {
-        if rects_overlap(rect_body, blk, EPS) {
-            return false;
+        if let Some(f) = fence {
+            if b[0] < f[0] - EPS || b[1] < f[1] - EPS || b[2] > f[2] + EPS || b[3] > f[3] + EPS {
+                return false;
+            }
+        }
+        for &blk in hard_blockages {
+            if rects_overlap(b, blk, EPS) {
+                return false;
+            }
         }
     }
-    for &ph in placed_halos {
-        if rects_overlap(rect_halo, ph, EPS) {
-            return false;
+    for &rh in local_halo {
+        let h = [rh[0] + x, rh[1] + y, rh[2] + x, rh[3] + y];
+        for &ph in placed_halos {
+            if rects_overlap(h, ph, EPS) {
+                return false;
+            }
         }
     }
     true
@@ -591,6 +703,10 @@ fn find_legal_position(
     ow: f64,
     oh: f64,
     halo: [f64; 4],
+    local_body: &[[f64; 4]],
+    local_halo: &[[f64; 4]],
+    orig_xy: Option<(f64, f64)>,
+    is_poly: bool,
     core_bbox: [f64; 4],
     core_poly: &[[f64; 2]],
     hard_blockages: &[[f64; 4]],
@@ -607,11 +723,11 @@ fn find_legal_position(
     let test = |cx: f64, cy: f64, use_fence: bool| -> Option<(f64, f64)> {
         let x = cx.clamp(min_x, max_x);
         let y = cy.clamp(min_y, max_y);
-        let body = [x, y, x + ow, y + oh];
-        let hr = [x - halo[0], y - halo[1], x + ow + halo[2], y + oh + halo[3]];
         if position_legal_against(
-            body,
-            hr,
+            local_body,
+            local_halo,
+            x,
+            y,
             core_poly,
             hard_blockages,
             placed_halos,
@@ -626,30 +742,58 @@ fn find_legal_position(
     if let Some(p) = test(target_x, target_y, true) {
         return Some(p);
     }
+    if is_poly {
+        if let Some((ox, oy)) = orig_xy {
+            if let Some(p) = test(ox, oy, true).or_else(|| test(ox, oy, false)) {
+                return Some(p);
+            }
+        }
+    }
 
     // 1) Candidate coordinates derived from core walls, polygon vertices & existing obstacle edges
     let mut xs: Vec<f64> = vec![min_x, max_x, target_x.clamp(min_x, max_x)];
     let mut ys: Vec<f64> = vec![min_y, max_y, target_y.clamp(min_y, max_y)];
+    if let Some((ox, oy)) = orig_xy {
+        xs.push(ox.clamp(min_x, max_x));
+        ys.push(oy.clamp(min_y, max_y));
+    }
     for &[vx, vy] in core_poly {
         xs.push(vx.clamp(min_x, max_x));
         xs.push((vx - ow).clamp(min_x, max_x));
         ys.push(vy.clamp(min_y, max_y));
         ys.push((vy - oh).clamp(min_y, max_y));
+        if is_poly {
+            for &rb in local_body {
+                xs.push((vx - rb[0]).clamp(min_x, max_x));
+                xs.push((vx - rb[2]).clamp(min_x, max_x));
+                ys.push((vy - rb[1]).clamp(min_y, max_y));
+                ys.push((vy - rb[3]).clamp(min_y, max_y));
+            }
+        }
     }
     for &ph in placed_halos {
+        // Include exact-fit (0 margin) AND +0.02 margin coords so tight cavities succeed cleanly
+        xs.push((ph[2] + halo[0]).clamp(min_x, max_x));
         xs.push((ph[2] + halo[0] + 0.02).clamp(min_x, max_x));
+        xs.push((ph[0] - ow - halo[2]).clamp(min_x, max_x));
         xs.push((ph[0] - ow - halo[2] - 0.02).clamp(min_x, max_x));
         xs.push((ph[0] + halo[0]).clamp(min_x, max_x));
         xs.push((ph[2] - ow - halo[2]).clamp(min_x, max_x));
+        ys.push((ph[3] + halo[1]).clamp(min_y, max_y));
         ys.push((ph[3] + halo[1] + 0.02).clamp(min_y, max_y));
+        ys.push((ph[1] - oh - halo[3]).clamp(min_y, max_y));
         ys.push((ph[1] - oh - halo[3] - 0.02).clamp(min_y, max_y));
         ys.push((ph[1] + halo[1]).clamp(min_y, max_y));
         ys.push((ph[3] - oh - halo[3]).clamp(min_y, max_y));
     }
     for &b in hard_blockages {
+        xs.push(b[2].clamp(min_x, max_x));
         xs.push((b[2] + 0.02).clamp(min_x, max_x));
+        xs.push((b[0] - ow).clamp(min_x, max_x));
         xs.push((b[0] - ow - 0.02).clamp(min_x, max_x));
+        ys.push(b[3].clamp(min_y, max_y));
         ys.push((b[3] + 0.02).clamp(min_y, max_y));
+        ys.push((b[1] - oh).clamp(min_y, max_y));
         ys.push((b[1] - oh - 0.02).clamp(min_y, max_y));
     }
     // Always add coarse grid samples across core (never starved by large macro counts)
@@ -673,18 +817,28 @@ fn find_legal_position(
     xs.dedup_by(|a, b| (*a - *b).abs() < 0.25);
     ys.sort_by(|a, b| a.total_cmp(b));
     ys.dedup_by(|a, b| (*a - *b).abs() < 0.25);
-    if xs.len() > 160 {
-        let stride = (xs.len() + 159) / 160;
+    if xs.len() > 320 {
+        let stride = (xs.len() + 319) / 320;
         let last = *xs.last().unwrap();
-        xs = xs.into_iter().enumerate().filter(|(i, _)| i % stride == 0).map(|(_, v)| v).collect();
+        xs = xs
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| i % stride == 0)
+            .map(|(_, v)| v)
+            .collect();
         if (*xs.last().unwrap() - last).abs() > 0.25 {
             xs.push(last);
         }
     }
-    if ys.len() > 160 {
-        let stride = (ys.len() + 159) / 160;
+    if ys.len() > 320 {
+        let stride = (ys.len() + 319) / 320;
         let last = *ys.last().unwrap();
-        ys = ys.into_iter().enumerate().filter(|(i, _)| i % stride == 0).map(|(_, v)| v).collect();
+        ys = ys
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| i % stride == 0)
+            .map(|(_, v)| v)
+            .collect();
         if (*ys.last().unwrap() - last).abs() > 0.25 {
             ys.push(last);
         }
@@ -729,36 +883,36 @@ fn initialize_state(
         .collect();
     let mut x = vec![core_bbox[0]; n];
     let mut y = vec![core_bbox[1]; n];
-    let mut orient: Vec<&'static str> = vec!["N"; n];
-    let mut placed_halos: Vec<[f64; 4]> = Vec::with_capacity(n);
+    let mut orient: Vec<&'static str> = nodes
+        .iter()
+        .map(|nd| if nd.is_poly { nd.orig_orient } else { "N" })
+        .collect();
+    let mut placed_halos: Vec<[f64; 4]> = Vec::with_capacity(n * 2);
 
-    // 1) Locked macros first
+    // 1) Locked macros first (push ALL rectilinear halo sub-rects so concave cavities remain open!)
     for node in nodes {
         if node.locked {
             let o = normalize_def_orient(&node.fixed_orient);
-            let (ow, oh) = oriented_size(node.master_w, node.master_h, o);
+            let oi = orient_index(o);
             x[node.idx] = node.fixed_x;
             y[node.idx] = node.fixed_y;
             orient[node.idx] = o;
-            placed_halos.push([
-                node.fixed_x - node.halo[0],
-                node.fixed_y - node.halo[1],
-                node.fixed_x + ow + node.halo[2],
-                node.fixed_y + oh + node.halo[3],
-            ]);
+            placed_halos.extend(shift_rects(
+                &node.local_halo_by_orient[oi],
+                node.fixed_x,
+                node.fixed_y,
+            ));
         }
     }
 
-    // Order free macros by family group and area descending
+    // Order free macros: complex polygon macros FIRST, then family group & actual area descending
     let mut free_order: Vec<usize> = nodes.iter().filter(|m| !m.locked).map(|m| m.idx).collect();
     free_order.sort_by(|&a, &b| {
-        nodes[a]
-            .family_key
-            .cmp(&nodes[b].family_key)
-            .then_with(|| {
-                (nodes[b].master_w * nodes[b].master_h)
-                    .total_cmp(&(nodes[a].master_w * nodes[a].master_h))
-            })
+        nodes[b]
+            .is_poly
+            .cmp(&nodes[a].is_poly)
+            .then_with(|| nodes[a].family_key.cmp(&nodes[b].family_key))
+            .then_with(|| nodes[b].actual_area.total_cmp(&nodes[a].actual_area))
     });
 
     let cw = (core_bbox[2] - core_bbox[0]).max(1.0);
@@ -771,8 +925,11 @@ fn initialize_state(
     for (rank, &mi) in free_order.iter().enumerate() {
         let node = &nodes[mi];
         let o = orient[mi];
+        let oi = orient_index(o);
         let (ow, oh) = oriented_size(node.master_w, node.master_h, o);
-        let (tx, ty) = if let Some(ref edge) = node.preferred_edge {
+        let (tx, ty) = if node.is_poly {
+            node.orig_xy.unwrap_or((core_bbox[0], core_bbox[1]))
+        } else if let Some(ref edge) = node.preferred_edge {
             let frac = (rank as f64 + 0.5) / total_free as f64;
             match edge.as_str() {
                 "left" => (core_bbox[0], core_bbox[1] + frac * (ch - oh).max(0.0)),
@@ -832,12 +989,16 @@ fn initialize_state(
             }
         };
 
-        let (lx, ly) = find_legal_position(
+        let mut placed_opt = find_legal_position(
             tx,
             ty,
             ow,
             oh,
             node.halo,
+            &node.local_body_by_orient[oi],
+            &node.local_halo_by_orient[oi],
+            node.orig_xy,
+            node.is_poly,
             core_bbox,
             &core_poly,
             &hard_blockages,
@@ -845,19 +1006,46 @@ fn initialize_state(
             node.fence_bbox,
             step_x,
             step_y,
-        )
-        .unwrap_or((
+        );
+        let mut chosen_oi = oi;
+        if placed_opt.is_none() && node.is_poly {
+            for (alt_oi, &alt_o) in ALL_DEF_ORIENTS.iter().enumerate() {
+                if alt_oi == oi {
+                    continue;
+                }
+                let (aw, ah) = oriented_size(node.master_w, node.master_h, alt_o);
+                if let Some(p) = find_legal_position(
+                    tx,
+                    ty,
+                    aw,
+                    ah,
+                    node.halo,
+                    &node.local_body_by_orient[alt_oi],
+                    &node.local_halo_by_orient[alt_oi],
+                    node.orig_xy,
+                    true,
+                    core_bbox,
+                    &core_poly,
+                    &hard_blockages,
+                    &placed_halos,
+                    node.fence_bbox,
+                    step_x,
+                    step_y,
+                ) {
+                    orient[mi] = alt_o;
+                    chosen_oi = alt_oi;
+                    placed_opt = Some(p);
+                    break;
+                }
+            }
+        }
+        let (lx, ly) = placed_opt.unwrap_or((
             tx.clamp(core_bbox[0], (core_bbox[2] - ow).max(core_bbox[0])),
             ty.clamp(core_bbox[1], (core_bbox[3] - oh).max(core_bbox[1])),
         ));
         x[mi] = lx;
         y[mi] = ly;
-        placed_halos.push([
-            lx - node.halo[0],
-            ly - node.halo[1],
-            lx + ow + node.halo[2],
-            ly + oh + node.halo[3],
-        ]);
+        placed_halos.extend(shift_rects(&node.local_halo_by_orient[chosen_oi], lx, ly));
     }
 
     WorkingState { x, y, orient }
@@ -901,13 +1089,17 @@ fn fast_sa_cost(
     let tile_area = (cw * ch / 16.0).max(1.0);
 
     for i in 0..n {
+        let xi = state.x[i];
+        let yi = state.y[i];
         let b = state.body_rect(nodes, i);
         let h = state.halo_rect(nodes, i);
+        let local_b = state.local_body(nodes, i);
+        let local_h = state.local_halo(nodes, i);
         let cx = 0.5 * (b[0] + b[2]);
         let cy = 0.5 * (b[1] + b[3]);
 
-        // Containment & blockage penalty
-        if !rect_inside_polygon(b, core_poly, EPS) {
+        // Exact rectilinear containment & blockage penalty
+        if !rects_inside_polygon_shifted(local_b, xi, yi, core_poly, EPS) {
             let ex = (core_bbox[0] - b[0]).max(0.0) + (b[2] - core_bbox[2]).max(0.0);
             let ey = (core_bbox[1] - b[1]).max(0.0) + (b[3] - core_bbox[3]).max(0.0);
             oob_pen += 50.0 + (ex + ey) / diag * 20.0;
@@ -921,19 +1113,29 @@ fn fast_sa_cost(
         }
         for &blk in hard_blockages {
             if rects_overlap(b, blk, EPS) {
-                let ox = (b[2].min(blk[2]) - b[0].max(blk[0])).max(0.0);
-                let oy = (b[3].min(blk[3]) - b[1].max(blk[1])).max(0.0);
-                overlap_pen += 40.0 + (ox * oy) / (cw * ch).max(1.0) * 100.0;
+                let ov_area = rects_overlap_area_shifted(local_b, xi, yi, &[blk], 0.0, 0.0, EPS);
+                if ov_area > 0.0 {
+                    overlap_pen += 40.0 + ov_area / (cw * ch).max(1.0) * 100.0;
+                }
             }
         }
 
-        // Pairwise macro halo overlap & family compactness
+        // Exact rectilinear pairwise macro halo overlap & family compactness
         for j in (i + 1)..n {
             let hb = state.halo_rect(nodes, j);
             if rects_overlap(h, hb, EPS) {
-                let ox = (h[2].min(hb[2]) - h[0].max(hb[0])).max(0.0);
-                let oy = (h[3].min(hb[3]) - h[1].max(hb[1])).max(0.0);
-                overlap_pen += 30.0 + (ox * oy) / (cw * ch).max(1.0) * 120.0;
+                let ov_area = rects_overlap_area_shifted(
+                    local_h,
+                    xi,
+                    yi,
+                    state.local_halo(nodes, j),
+                    state.x[j],
+                    state.y[j],
+                    EPS,
+                );
+                if ov_area > 0.0 {
+                    overlap_pen += 30.0 + ov_area / (cw * ch).max(1.0) * 120.0;
+                }
             }
             if nodes[i].family_key == nodes[j].family_key {
                 let bj = state.body_rect(nodes, j);
@@ -973,9 +1175,13 @@ fn fast_sa_cost(
             boundary_pen += 2.5 * pref_d / diag;
         }
 
-        let gx = (((cx - core_bbox[0]) / cw * 4.0).floor() as isize).clamp(0, 3) as usize;
-        let gy = (((cy - core_bbox[1]) / ch * 4.0).floor() as isize).clamp(0, 3) as usize;
-        tile[gy * 4 + gx] += ((b[2] - b[0]) * (b[3] - b[1])) / tile_area;
+        for &rb in local_b {
+            let scx = xi + 0.5 * (rb[0] + rb[2]);
+            let scy = yi + 0.5 * (rb[1] + rb[3]);
+            let gx = (((scx - core_bbox[0]) / cw * 4.0).floor() as isize).clamp(0, 3) as usize;
+            let gy = (((scy - core_bbox[1]) / ch * 4.0).floor() as isize).clamp(0, 3) as usize;
+            tile[gy * 4 + gx] += ((rb[2] - rb[0]) * (rb[3] - rb[1])) / tile_area;
+        }
     }
 
     // Density & center-congestion penalty (preserve open center for std cells)
@@ -1065,27 +1271,29 @@ fn run_tilos_sa(
                 2 => {
                     // mirror (horizontal/vertical flip across core center + orient flip)
                     let a = free[rng.gen_range(free.len())];
-                    let (ow, oh) = state.sizes(nodes, a);
-                    if rng.gen_range(2) == 0 {
-                        state.x[a] = (core_bbox[0] + core_bbox[2] - state.x[a] - ow)
-                            .clamp(core_bbox[0], (core_bbox[2] - ow).max(core_bbox[0]));
-                        state.orient[a] = match state.orient[a] {
-                            "N" => "FN",
-                            "FN" => "N",
-                            "S" => "FS",
-                            "FS" => "S",
-                            other => other,
-                        };
-                    } else {
-                        state.y[a] = (core_bbox[1] + core_bbox[3] - state.y[a] - oh)
-                            .clamp(core_bbox[1], (core_bbox[3] - oh).max(core_bbox[1]));
-                        state.orient[a] = match state.orient[a] {
-                            "N" => "FS",
-                            "FS" => "N",
-                            "S" => "FN",
-                            "FN" => "S",
-                            other => other,
-                        };
+                    if !nodes[a].is_poly {
+                        let (ow, oh) = state.sizes(nodes, a);
+                        if rng.gen_range(2) == 0 {
+                            state.x[a] = (core_bbox[0] + core_bbox[2] - state.x[a] - ow)
+                                .clamp(core_bbox[0], (core_bbox[2] - ow).max(core_bbox[0]));
+                            state.orient[a] = match state.orient[a] {
+                                "N" => "FN",
+                                "FN" => "N",
+                                "S" => "FS",
+                                "FS" => "S",
+                                other => other,
+                            };
+                        } else {
+                            state.y[a] = (core_bbox[1] + core_bbox[3] - state.y[a] - oh)
+                                .clamp(core_bbox[1], (core_bbox[3] - oh).max(core_bbox[1]));
+                            state.orient[a] = match state.orient[a] {
+                                "N" => "FS",
+                                "FS" => "N",
+                                "S" => "FN",
+                                "FN" => "S",
+                                other => other,
+                            };
+                        }
                     }
                 }
                 3 => {
@@ -1233,7 +1441,7 @@ fn refine_pin_orientations_8way(
         };
         let other_halos: Vec<[f64; 4]> = (0..nodes.len())
             .filter(|&j| j != i)
-            .map(|j| state.halo_rect(nodes, j))
+            .flat_map(|j| state.halo_rects(nodes, j))
             .collect();
         let cur_b = state.body_rect(nodes, i);
         let cur_cx = 0.5 * (cur_b[0] + cur_b[2]);
@@ -1272,27 +1480,23 @@ fn refine_pin_orientations_8way(
         let mut best_xy = (state.x[i], state.y[i]);
         let mut best_score = f64::INFINITY;
 
-        for &cand_o in &ALL_DEF_ORIENTS {
+        for (cand_oi, &cand_o) in ALL_DEF_ORIENTS.iter().enumerate() {
             let (ow, oh) = oriented_size(nodes[i].master_w, nodes[i].master_h, cand_o);
             let cand_x = (cur_cx - 0.5 * ow).clamp(core_bbox[0], (core_bbox[2] - ow).max(core_bbox[0]));
             let cand_y = (cur_cy - 0.5 * oh).clamp(core_bbox[1], (core_bbox[3] - oh).max(core_bbox[1]));
-            let body = [cand_x, cand_y, cand_x + ow, cand_y + oh];
-            let hr = [
-                cand_x - nodes[i].halo[0],
-                cand_y - nodes[i].halo[1],
-                cand_x + ow + nodes[i].halo[2],
-                cand_y + oh + nodes[i].halo[3],
-            ];
             let ok = position_legal_against(
-                body,
-                hr,
+                &nodes[i].local_body_by_orient[cand_oi],
+                &nodes[i].local_halo_by_orient[cand_oi],
+                cand_x,
+                cand_y,
                 &core_poly,
                 &hard_blockages,
                 &other_halos,
                 nodes[i].fence_bbox,
             );
-            // If 90-deg rotation collides slightly, keep same-aspect orientations (N/S/FN/FS) always eligible
-            if !ok && (ow - (cur_b[2] - cur_b[0])).abs() > 0.1 {
+            // For asymmetric polygon macros, NEVER allow an illegal orientation flip (even same-aspect)!
+            // For rectangular macros, keep same-aspect orientations eligible if 90-deg collides slightly.
+            if !ok && (nodes[i].is_poly || (ow - (cur_b[2] - cur_b[0])).abs() > 0.1) {
                 continue;
             }
             let mut pin_wl = 0.0;
@@ -1360,10 +1564,10 @@ fn legalize_and_snap_state(
     let mfg = pack.tech_spec.manufacturing_grid_um.max(0.005);
     let mut pdn_snapped = vec![false; n];
 
-    // 4a) MacroAgent contour & same-family rail snapping (reduces jagged notches)
+    // 4a) MacroAgent contour & same-family rail snapping (reduces jagged notches; skip complex polygon macros)
     let mut family_buckets: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for m in nodes {
-        if !m.locked {
+        if !m.locked && !m.is_poly {
             family_buckets
                 .entry(m.family_key.clone())
                 .or_default()
@@ -1431,18 +1635,20 @@ fn legalize_and_snap_state(
         }
     }
 
-    // 4b) Deterministic legal placement pass (locked first, then free sorted by area descending)
-    let mut placed_halos: Vec<[f64; 4]> = Vec::with_capacity(n);
+    // 4b) Deterministic legal placement pass (locked first, then complex polygon macros, then area descending)
+    let mut placed_halos: Vec<[f64; 4]> = Vec::with_capacity(n * 2);
     for m in nodes {
         if m.locked {
-            placed_halos.push(state.halo_rect(nodes, m.idx));
+            placed_halos.extend(state.halo_rects(nodes, m.idx));
         }
     }
 
     let mut free_order: Vec<usize> = nodes.iter().filter(|m| !m.locked).map(|m| m.idx).collect();
     free_order.sort_by(|&a, &b| {
-        (nodes[b].master_w * nodes[b].master_h)
-            .total_cmp(&(nodes[a].master_w * nodes[a].master_h))
+        nodes[b]
+            .is_poly
+            .cmp(&nodes[a].is_poly)
+            .then_with(|| nodes[b].actual_area.total_cmp(&nodes[a].actual_area))
             .then_with(|| nodes[a].spec.inst_name.cmp(&nodes[b].spec.inst_name))
     });
 
@@ -1464,13 +1670,16 @@ fn legalize_and_snap_state(
     let mut all_free_placed = true;
     for &mi in &free_order {
         let node = &nodes[mi];
+        let oi = orient_index(state.orient[mi]);
+        let local_b = &node.local_body_by_orient[oi];
+        let local_h = &node.local_halo_by_orient[oi];
         let (ow, oh) = state.sizes(nodes, mi);
         let target_x = state.x[mi];
         let target_y = state.y[mi];
 
-        // Try PDN-snapped neighborhood around target first
+        // Try PDN-snapped neighborhood around target first (for non-poly, or if poly fits on PDN)
         let mut chosen: Option<(f64, f64, bool)> = None;
-        if px_opt.is_some() || py_opt.is_some() {
+        if (px_opt.is_some() || py_opt.is_some()) && !node.is_poly {
             let base_x = px_opt.map_or(target_x, |p| snap_to_step(target_x, ox, p));
             let base_y = py_opt.map_or(target_y, |p| snap_to_step(target_y, oy, p));
             let mut best_d = f64::INFINITY;
@@ -1478,16 +1687,11 @@ fn legalize_and_snap_state(
                 for ky in -3..=3 {
                     let cx = base_x + kx as f64 * px_opt.unwrap_or(0.0);
                     let cy = base_y + ky as f64 * py_opt.unwrap_or(0.0);
-                    let body = [cx, cy, cx + ow, cy + oh];
-                    let hr = [
-                        cx - node.halo[0],
-                        cy - node.halo[1],
-                        cx + ow + node.halo[2],
-                        cy + oh + node.halo[3],
-                    ];
                     if position_legal_against(
-                        body,
-                        hr,
+                        local_b,
+                        local_h,
+                        cx,
+                        cy,
                         &core_poly,
                         &hard_blockages,
                         &placed_halos,
@@ -1510,6 +1714,10 @@ fn legalize_and_snap_state(
                 ow,
                 oh,
                 node.halo,
+                local_b,
+                local_h,
+                node.orig_xy,
+                node.is_poly,
                 core_bbox,
                 &core_poly,
                 &hard_blockages,
@@ -1518,18 +1726,20 @@ fn legalize_and_snap_state(
                 step_x,
                 step_y,
             ) {
-                // Attempt micro-snap to PDN or manufacturing grid if legal
+                // Attempt micro-snap to PDN or manufacturing grid if strictly legal
                 let sx = px_opt.map_or(snap_to_step(lx, 0.0, mfg), |p| snap_to_step(lx, ox, p));
                 let sy = py_opt.map_or(snap_to_step(ly, 0.0, mfg), |p| snap_to_step(ly, oy, p));
-                let sb = [sx, sy, sx + ow, sy + oh];
-                let sh = [
-                    sx - node.halo[0],
-                    sy - node.halo[1],
-                    sx + ow + node.halo[2],
-                    sy + oh + node.halo[3],
-                ];
                 if (px_opt.is_some() || py_opt.is_some())
-                    && position_legal_against(sb, sh, &core_poly, &hard_blockages, &placed_halos, None)
+                    && position_legal_against(
+                        local_b,
+                        local_h,
+                        sx,
+                        sy,
+                        &core_poly,
+                        &hard_blockages,
+                        &placed_halos,
+                        None,
+                    )
                 {
                     chosen = Some((round4(sx), round4(sy), true));
                 } else {
@@ -1538,13 +1748,51 @@ fn legalize_and_snap_state(
             }
         }
 
-        // Last-resort try 90-degree rotated orientation if current orientation couldn't fit
-        if chosen.is_none() && (ow - oh).abs() > 0.1 {
+        // Last-resort orientation retry if current orientation couldn't fit
+        if chosen.is_none() && node.is_poly {
+            // Try original orientation first, then remaining 7 orientations
+            let mut try_orients = vec![node.orig_orient];
+            for &o in &ALL_DEF_ORIENTS {
+                if o != node.orig_orient && o != state.orient[mi] {
+                    try_orients.push(o);
+                }
+            }
+            for alt_o in try_orients {
+                if alt_o == state.orient[mi] {
+                    continue;
+                }
+                let alt_oi = orient_index(alt_o);
+                let (aw, ah) = oriented_size(node.master_w, node.master_h, alt_o);
+                if let Some((lx, ly)) = find_legal_position(
+                    target_x,
+                    target_y,
+                    aw,
+                    ah,
+                    node.halo,
+                    &node.local_body_by_orient[alt_oi],
+                    &node.local_halo_by_orient[alt_oi],
+                    node.orig_xy,
+                    true,
+                    core_bbox,
+                    &core_poly,
+                    &hard_blockages,
+                    &placed_halos,
+                    None,
+                    step_x,
+                    step_y,
+                ) {
+                    state.orient[mi] = alt_o;
+                    chosen = Some((round4(lx), round4(ly), false));
+                    break;
+                }
+            }
+        } else if chosen.is_none() && (ow - oh).abs() > 0.1 {
             let alt_o = if matches!(state.orient[mi], "N" | "S" | "FN" | "FS") {
                 "W"
             } else {
                 "N"
             };
+            let alt_oi = orient_index(alt_o);
             let (aw, ah) = oriented_size(node.master_w, node.master_h, alt_o);
             if let Some((lx, ly)) = find_legal_position(
                 target_x,
@@ -1552,6 +1800,10 @@ fn legalize_and_snap_state(
                 aw,
                 ah,
                 node.halo,
+                &node.local_body_by_orient[alt_oi],
+                &node.local_halo_by_orient[alt_oi],
+                None,
+                false,
                 core_bbox,
                 &core_poly,
                 &hard_blockages,
@@ -1572,7 +1824,7 @@ fn legalize_and_snap_state(
         } else {
             all_free_placed = false;
         }
-        placed_halos.push(state.halo_rect(nodes, mi));
+        placed_halos.extend(state.halo_rects(nodes, mi));
     }
 
     // 4c) Deterministic Full-Die MaxRects Repack Fallback whenever 4b could not legally place
@@ -1706,13 +1958,13 @@ fn prune_free_rects(rects: &mut Vec<[f64; 4]>) {
         idx += 1;
         k
     });
-    if rects.len() > 256 {
+    if rects.len() > 512 {
         rects.sort_by(|a, b| {
             let aa = (a[2] - a[0]) * (a[3] - a[1]);
             let ba = (b[2] - b[0]) * (b[3] - b[1]);
             ba.total_cmp(&aa)
         });
-        rects.truncate(256);
+        rects.truncate(512);
     }
 }
 
@@ -1764,17 +2016,10 @@ fn repack_all_free_macros_legally(
         let mut fr = decompose_polygon_to_free_rects(core_poly, core_bbox);
         for m in nodes {
             if m.locked {
-                let o = normalize_def_orient(&m.fixed_orient);
-                let (ow, oh) = oriented_size(m.master_w, m.master_h, o);
-                subtract_from_free_rects(
-                    &mut fr,
-                    [
-                        m.fixed_x - m.halo[0],
-                        m.fixed_y - m.halo[1],
-                        m.fixed_x + ow + m.halo[2],
-                        m.fixed_y + oh + m.halo[3],
-                    ],
-                );
+                let oi = orient_index(&m.fixed_orient);
+                for hr in shift_rects(&m.local_halo_by_orient[oi], m.fixed_x, m.fixed_y) {
+                    subtract_from_free_rects(&mut fr, hr);
+                }
             }
         }
         for &blk in hard_blockages {
@@ -1783,48 +2028,46 @@ fn repack_all_free_macros_legally(
         fr
     };
 
-    for attempt in 0..4 {
-        let allow_rot90 = attempt == 3;
+    for attempt in 0..6 {
+        let bottom_left_mode = attempt % 2 == 1;
+        let allow_rot90 = attempt >= 4;
         let mut order = free_indices.clone();
-        match attempt {
-            0 | 3 => order.sort_by(|&a, &b| {
-                (nodes[b].master_w * nodes[b].master_h)
-                    .total_cmp(&(nodes[a].master_w * nodes[a].master_h))
+        match attempt / 2 {
+            0 | 2 => order.sort_by(|&a, &b| {
+                nodes[b]
+                    .is_poly
+                    .cmp(&nodes[a].is_poly)
+                    .then_with(|| nodes[b].actual_area.total_cmp(&nodes[a].actual_area))
                     .then_with(|| nodes[a].spec.inst_name.cmp(&nodes[b].spec.inst_name))
             }),
-            1 => order.sort_by(|&a, &b| {
-                nodes[b]
-                    .master_w
-                    .max(nodes[b].master_h)
-                    .total_cmp(&nodes[a].master_w.max(nodes[a].master_h))
-                    .then_with(|| {
-                        (nodes[b].master_w * nodes[b].master_h)
-                            .total_cmp(&(nodes[a].master_w * nodes[a].master_h))
-                    })
-            }),
             _ => order.sort_by(|&a, &b| {
-                let (_, ah) = state.sizes(nodes, a);
-                let (_, bh) = state.sizes(nodes, b);
-                bh.total_cmp(&ah)
-                    .then_with(|| nodes[b].master_w.total_cmp(&nodes[a].master_w))
+                nodes[b]
+                    .is_poly
+                    .cmp(&nodes[a].is_poly)
+                    .then_with(|| {
+                        nodes[b]
+                            .master_w
+                            .max(nodes[b].master_h)
+                            .total_cmp(&nodes[a].master_w.max(nodes[a].master_h))
+                    })
+                    .then_with(|| nodes[b].actual_area.total_cmp(&nodes[a].actual_area))
             }),
         }
 
         let mut cand_state = state.clone();
-        let mut placed_halos: Vec<[f64; 4]> = Vec::with_capacity(n);
+        let mut placed_halos: Vec<[f64; 4]> = Vec::with_capacity(n * 2);
         for m in nodes {
             if m.locked {
                 let o = normalize_def_orient(&m.fixed_orient);
-                let (ow, oh) = oriented_size(m.master_w, m.master_h, o);
+                let oi = orient_index(o);
                 cand_state.x[m.idx] = m.fixed_x;
                 cand_state.y[m.idx] = m.fixed_y;
                 cand_state.orient[m.idx] = o;
-                placed_halos.push([
-                    m.fixed_x - m.halo[0],
-                    m.fixed_y - m.halo[1],
-                    m.fixed_x + ow + m.halo[2],
-                    m.fixed_y + oh + m.halo[3],
-                ]);
+                placed_halos.extend(shift_rects(
+                    &m.local_halo_by_orient[oi],
+                    m.fixed_x,
+                    m.fixed_y,
+                ));
             }
         }
         let mut free_rects = base_free.clone();
@@ -1832,7 +2075,11 @@ fn repack_all_free_macros_legally(
 
         for &mi in &order {
             let node = &nodes[mi];
-            let orig_o = cand_state.orient[mi];
+            let orig_o = if node.is_poly {
+                node.orig_orient
+            } else {
+                cand_state.orient[mi]
+            };
             let tx = state.x[mi];
             let ty = state.y[mi];
             let alt_o = if matches!(orig_o, "N" | "S" | "FN" | "FS") {
@@ -1840,7 +2087,18 @@ fn repack_all_free_macros_legally(
             } else {
                 "N"
             };
-            let orients_to_try: Vec<&'static str> = if allow_rot90 && (node.master_w - node.master_h).abs() > 0.1 {
+            let orients_to_try: Vec<&'static str> = if node.is_poly {
+                let mut v = vec![orig_o];
+                if cand_state.orient[mi] != orig_o {
+                    v.push(cand_state.orient[mi]);
+                }
+                for &o in &ALL_DEF_ORIENTS {
+                    if !v.contains(&o) {
+                        v.push(o);
+                    }
+                }
+                v
+            } else if allow_rot90 && (node.master_w - node.master_h).abs() > 0.1 {
                 vec![orig_o, alt_o]
             } else {
                 vec![orig_o]
@@ -1848,14 +2106,82 @@ fn repack_all_free_macros_legally(
 
             let mut best_pick: Option<(f64, f64, &'static str, f64)> = None;
             for &try_o in &orients_to_try {
+                let try_oi = orient_index(try_o);
+                let local_b = &node.local_body_by_orient[try_oi];
+                let local_h = &node.local_halo_by_orient[try_oi];
                 let (ow, oh) = oriented_size(node.master_w, node.master_h, try_o);
                 let h = node.halo;
+
+                // Complex polygon macros (e.g. 30~40-vertex Analog IPs) span notched dies whose
+                // individual freeRects are smaller than (ow, oh): test exact original & die-vertex alignments directly!
+                if node.is_poly {
+                    let mut poly_cands: Vec<(f64, f64)> = Vec::new();
+                    if let Some((ox0, oy0)) = node.orig_xy {
+                        poly_cands.push((ox0, oy0));
+                    }
+                    poly_cands.push((tx, ty));
+                    for &(px, py) in &poly_cands {
+                        if position_legal_against(
+                            local_b,
+                            local_h,
+                            px,
+                            py,
+                            core_poly,
+                            hard_blockages,
+                            &placed_halos,
+                            None,
+                        ) {
+                            best_pick = Some((round4(px), round4(py), try_o, 0.0));
+                            break;
+                        }
+                    }
+                    if best_pick.is_some() {
+                        break;
+                    }
+                    if let Some((lx, ly)) = find_legal_position(
+                        node.orig_xy.map_or(tx, |p| p.0),
+                        node.orig_xy.map_or(ty, |p| p.1),
+                        ow,
+                        oh,
+                        h,
+                        local_b,
+                        local_h,
+                        node.orig_xy,
+                        true,
+                        core_bbox,
+                        core_poly,
+                        hard_blockages,
+                        &placed_halos,
+                        None,
+                        step_x,
+                        step_y,
+                    ) {
+                        best_pick = Some((lx, ly, try_o, 0.0));
+                        break;
+                    }
+                    continue;
+                }
+
                 for &fr in &free_rects {
                     if fr[2] - fr[0] + 0.02 < ow || fr[3] - fr[1] + 0.02 < oh {
                         continue;
                     }
-                    let x_cands = [fr[0], fr[0] + h[0] + 0.02, fr[2] - ow, fr[2] - ow - h[2] - 0.02];
-                    let y_cands = [fr[1], fr[1] + h[1] + 0.02, fr[3] - oh, fr[3] - oh - h[3] - 0.02];
+                    let x_cands = [
+                        fr[0],
+                        fr[0] + h[0],
+                        fr[0] + h[0] + 0.02,
+                        fr[2] - ow,
+                        fr[2] - ow - h[2],
+                        fr[2] - ow - h[2] - 0.02,
+                    ];
+                    let y_cands = [
+                        fr[1],
+                        fr[1] + h[1],
+                        fr[1] + h[1] + 0.02,
+                        fr[3] - oh,
+                        fr[3] - oh - h[3],
+                        fr[3] - oh - h[3] - 0.02,
+                    ];
                     for &cx in &x_cands {
                         if cx < core_bbox[0] - 0.01 || cx + ow > core_bbox[2] + 0.01 {
                             continue;
@@ -1864,11 +2190,11 @@ fn repack_all_free_macros_legally(
                             if cy < core_bbox[1] - 0.01 || cy + oh > core_bbox[3] + 0.01 {
                                 continue;
                             }
-                            let body = [cx, cy, cx + ow, cy + oh];
-                            let hr = [cx - h[0], cy - h[1], cx + ow + h[2], cy + oh + h[3]];
                             if !position_legal_against(
-                                body,
-                                hr,
+                                local_b,
+                                local_h,
+                                cx,
+                                cy,
                                 core_poly,
                                 hard_blockages,
                                 &placed_halos,
@@ -1884,7 +2210,11 @@ fn repack_all_free_macros_legally(
                             let short_fit = (fr[2] - fr[0] - ow).min(fr[3] - fr[1] - oh).max(0.0);
                             let target_d = (cx - tx).abs() + (cy - ty).abs();
                             let rot_pen = if try_o == orig_o { 0.0 } else { diag * 0.25 };
-                            let score = wall_d * 1.4 + target_d * 0.35 + short_fit * 0.15 + rot_pen;
+                            let score = if bottom_left_mode {
+                                (cy - core_bbox[1]) * 2.0 + (cx - core_bbox[0]) + short_fit * 0.1 + rot_pen
+                            } else {
+                                wall_d * 1.4 + target_d * 0.35 + short_fit * 0.15 + rot_pen
+                            };
                             if best_pick.map_or(true, |b| score < b.3) {
                                 best_pick = Some((round4(cx), round4(cy), try_o, score));
                             }
@@ -1900,6 +2230,10 @@ fn repack_all_free_macros_legally(
                     ow,
                     oh,
                     h,
+                    local_b,
+                    local_h,
+                    None,
+                    false,
                     core_bbox,
                     core_poly,
                     hard_blockages,
@@ -1917,9 +2251,10 @@ fn repack_all_free_macros_legally(
                 cand_state.x[mi] = lx;
                 cand_state.y[mi] = ly;
                 cand_state.orient[mi] = chosen_o;
-                let hr = cand_state.halo_rect(nodes, mi);
-                placed_halos.push(hr);
-                subtract_from_free_rects(&mut free_rects, hr);
+                for hr in cand_state.halo_rects(nodes, mi) {
+                    placed_halos.push(hr);
+                    subtract_from_free_rects(&mut free_rects, hr);
+                }
             } else {
                 all_ok = false;
                 break;
@@ -1931,21 +2266,23 @@ fn repack_all_free_macros_legally(
             if px_opt.is_some() || py_opt.is_some() {
                 for &mi in &order {
                     let node = &nodes[mi];
-                    let (ow, oh) = cand_state.sizes(nodes, mi);
+                    let oi = orient_index(cand_state.orient[mi]);
                     let sx = px_opt.map_or(cand_state.x[mi], |p| snap_to_step(cand_state.x[mi], ox, p));
                     let sy = py_opt.map_or(cand_state.y[mi], |p| snap_to_step(cand_state.y[mi], oy, p));
-                    let sb = [sx, sy, sx + ow, sy + oh];
-                    let sh = [
-                        sx - node.halo[0],
-                        sy - node.halo[1],
-                        sx + ow + node.halo[2],
-                        sy + oh + node.halo[3],
-                    ];
                     let others: Vec<[f64; 4]> = (0..n)
                         .filter(|&j| j != mi)
-                        .map(|j| cand_state.halo_rect(nodes, j))
+                        .flat_map(|j| cand_state.halo_rects(nodes, j))
                         .collect();
-                    if position_legal_against(sb, sh, core_poly, hard_blockages, &others, None) {
+                    if position_legal_against(
+                        &node.local_body_by_orient[oi],
+                        &node.local_halo_by_orient[oi],
+                        sx,
+                        sy,
+                        core_poly,
+                        hard_blockages,
+                        &others,
+                        None,
+                    ) {
                         cand_state.x[mi] = round4(sx);
                         cand_state.y[mi] = round4(sy);
                         snapped[mi] = true;
@@ -2006,7 +2343,7 @@ pub fn run_macro_placement_rs(
         let (clusters, macro_to_cluster) = build_hier_rtlmp_clusters(&pack, &req);
         let nodes = build_macro_nodes(&pack, &req, &macro_to_cluster);
         let core_area = polygon_area(&pack.canvas.effective_core_polygon()).max(1.0);
-        let macro_area: f64 = nodes.iter().map(|n| n.master_w * n.master_h).sum();
+        let macro_area: f64 = nodes.iter().map(|n| n.actual_area).sum();
         let macro_util = macro_area / core_area;
 
         let want = req.candidate_count.clamp(1, 4);

@@ -2,11 +2,14 @@
 import { clamp, round2 } from '@/lib/math'
 import {
   evaluateSandboxState,
+  macroWorldBodyRects,
+  macroWorldHaloRects,
   macroWorldPolygon,
   offsetPolygonHalo,
   orientedSize,
   pointInPolygon,
   polygonsOverlap,
+  rectInsidePolygonExact,
   type EditableBlockage,
   type EffectiveMacroBox,
   type FloorplanScene,
@@ -93,6 +96,10 @@ export interface ObstacleBox {
   hy1: number
   isPoly: boolean
   poly?: [number, number][]
+  /** Exact rectilinear decomposition of the obstacle body (null if non-rectilinear). */
+  bodyRects?: [number, number, number, number][] | null
+  /** Exact rectilinear decomposition of the obstacle halo footprint (null if non-rectilinear). */
+  haloRects?: [number, number, number, number][] | null
   pinProfile?: MacroPinProfile
 }
 
@@ -105,6 +112,8 @@ interface MacroItem {
   hr: number
   ht: number
   isPoly: boolean
+  /** Exact oriented body sub-rectangles relative to (llx=0, lly=0), or null if diagonal polygon. */
+  localBodyRects?: [number, number, number, number][] | null
   clusterKey: string
   isAnchor: boolean
   pinProfile?: MacroPinProfile
@@ -174,6 +183,12 @@ export function macroFitsInsideDie(
   const diePoly = scene.die_polygon
   if (!diePoly || diePoly.length <= 4) return true
 
+  // Exact rectilinear sub-rectangle containment (handles 30~40-vertex Analog IPs flush-fitting into notched dies!)
+  const bodyRects = macroWorldBodyRects({ ...m, llx, lly, orient })
+  if (bodyRects && bodyRects.length > 0) {
+    return bodyRects.every(r => rectInsidePolygonExact(r, diePoly, 0.02))
+  }
+
   const worldPoly = macroWorldPolygon({ ...m, llx, lly, orient })
   for (let i = 0; i < worldPoly.length; i++) {
     const [ax, ay] = worldPoly[i]
@@ -207,10 +222,13 @@ function macroToObstacle(
   const [ow, oh] = orientedSize(m.width, m.height, orient)
   const [hl, hb, hr, ht] = respectHalo ? m.halo_um : [0, 0, 0, 0]
   const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
-  const worldPoly = isPoly ? macroWorldPolygon({ ...m, llx, lly, orient }) : undefined
+  const placedM = { ...m, llx, lly, orient }
+  const worldPoly = isPoly ? macroWorldPolygon(placedM) : undefined
   const haloPoly = isPoly && worldPoly
     ? (respectHalo && (hl > 0 || hb > 0 || hr > 0 || ht > 0) ? offsetPolygonHalo(worldPoly, m.halo_um) : worldPoly)
     : undefined
+  const bodyRects = macroWorldBodyRects(placedM)
+  const haloRects = macroWorldHaloRects(placedM, respectHalo)
   return {
     source: 'macro',
     key: `m:${m.inst_name}`,
@@ -224,6 +242,8 @@ function macroToObstacle(
     hy1: lly + oh + ht,
     isPoly,
     poly: haloPoly,
+    bodyRects,
+    haloRects,
     pinProfile,
   }
 }
@@ -300,6 +320,35 @@ function findBlockingObstacle(
     const topWall = isMacroOb ? Math.max(ob.by1 + effGapY, ob.hy1 + it.hb) : ob.by1
 
     if (cx0 < rightWall - 0.01 && cx1 > leftWall + 0.01 && cy0 < topWall - 0.01 && cy1 > bottomWall + 0.01) {
+      // Exact rectilinear sub-rectangle collision check:
+      // Allows SRAMs to fit inside concave cavities of 30~40-vertex Analog IP polygons AND returns
+      // the colliding sub-rect's exact wall so strip sweep steps cleanly into the next bay!
+      const obBodyRects = ob.bodyRects
+      const obHaloRects = isMacroOb ? ob.haloRects : ob.bodyRects
+      const candLocalRects = it.localBodyRects
+      if ((ob.isPoly || it.isPoly) && obBodyRects && obHaloRects && candLocalRects) {
+        let hitWall: { leftWall: number; bottomWall: number; rightWall: number; topWall: number } | null = null
+        for (let oi = 0; oi < obBodyRects.length && !hitWall; oi++) {
+          const obB = obBodyRects[oi]
+          const obH = obHaloRects[oi]
+          const subL = isMacroOb ? Math.min(obB[0] - effGapX, obH[0] - it.hr) : obB[0]
+          const subR = isMacroOb ? Math.max(obB[2] + effGapX, obH[2] + it.hl) : obB[2]
+          const subB = isMacroOb ? Math.min(obB[1] - effGapY, obH[1] - it.ht) : obB[1]
+          const subT = isMacroOb ? Math.max(obB[3] + effGapY, obH[3] + it.hb) : obB[3]
+          for (const cr of candLocalRects) {
+            const r0 = llx + cr[0]
+            const r1 = lly + cr[1]
+            const r2 = llx + cr[2]
+            const r3 = lly + cr[3]
+            if (r0 < subR - 0.01 && r2 > subL + 0.01 && r1 < subT - 0.01 && r3 > subB + 0.01) {
+              hitWall = { leftWall: subL, bottomWall: subB, rightWall: subR, topWall: subT }
+              break
+            }
+          }
+        }
+        if (!hitWall) continue
+        return { ob, ...hitWall }
+      }
       if (ob.isPoly && ob.poly) {
         const padL = isMacroOb ? Math.max(effGapX, it.hl) : 0
         const padB = isMacroOb ? Math.max(effGapY, it.hb) : 0
@@ -401,6 +450,8 @@ function buildClusters(
     if (zp) zonePlanAppliedCount++
     // If a zonePlan splits part of a cluster to a specific edge, keep that slice grouped cleanly
     const cKey = zp ? `${baseKey}@${zp.edge}` : baseKey
+    const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
+    const localBodyRects = macroWorldBodyRects({ ...m, llx: 0, lly: 0 })
     const item: MacroItem = {
       m,
       ow,
@@ -409,7 +460,8 @@ function buildClusters(
       hb,
       hr,
       ht,
-      isPoly: Boolean(m.polygon && m.polygon.length >= 3),
+      isPoly,
+      localBodyRects,
       clusterKey: cKey,
       isAnchor,
       pinProfile: pinProfiles.get(m.inst_name),
@@ -998,7 +1050,7 @@ function runSinglePlacementCandidate(
         }
 
         let placedOne = false
-        for (let guard = 0; guard < 48; guard++) {
+        for (let guard = 0; guard < 256; guard++) {
           const llx = isVert
             ? (secDir === 1 ? tierEdge : tierEdge - it.ow)
             : (primDir === 1 ? candPrim : candPrim - it.ow)
@@ -1015,22 +1067,16 @@ function runSinglePlacementCandidate(
             recordHit(hit.ob)
             tierHits.push(hit)
             if (isVert) {
-              const stepFallback = Math.max(8, it.oh * 0.2)
               if (primDir === 1) {
-                const targetY = hit.ob.isPoly ? Math.min(hit.topWall, candPrim + stepFallback) : hit.topWall
-                candPrim = Math.max(candPrim + 0.5, targetY)
+                candPrim = Math.max(candPrim + 0.5, hit.topWall)
               } else {
-                const targetY = hit.ob.isPoly ? Math.max(hit.bottomWall, candPrim - stepFallback) : hit.bottomWall
-                candPrim = Math.min(candPrim - 0.5, targetY)
+                candPrim = Math.min(candPrim - 0.5, hit.bottomWall)
               }
             } else {
-              const stepFallback = Math.max(8, it.ow * 0.2)
               if (primDir === 1) {
-                const targetX = hit.ob.isPoly ? Math.min(hit.rightWall, candPrim + stepFallback) : hit.rightWall
-                candPrim = Math.max(candPrim + 0.5, targetX)
+                candPrim = Math.max(candPrim + 0.5, hit.rightWall)
               } else {
-                const targetX = hit.ob.isPoly ? Math.max(hit.leftWall, candPrim - stepFallback) : hit.leftWall
-                candPrim = Math.min(candPrim - 0.5, targetX)
+                candPrim = Math.min(candPrim - 0.5, hit.leftWall)
               }
             }
             continue
@@ -1185,28 +1231,52 @@ function runSinglePlacementCandidate(
 
     const xsSet = new Set<number>([round2(minX), round2(maxX)])
     const ysSet = new Set<number>([round2(minY), round2(maxY)])
+    // Preserve exact-fit original coordinates as candidates for complex polygon macros
+    if (it.isPoly && !it.m.unplaced) {
+      if (it.m.llx >= minX - 0.01 && it.m.llx <= maxX + 0.01) xsSet.add(round2(it.m.llx))
+      if (it.m.lly >= minY - 0.01 && it.m.lly <= maxY + 0.01) ysSet.add(round2(it.m.lly))
+    }
     for (const ob of obstacles) {
       if (ob.source === 'soft_blockage' && !respectSoft) continue
-      const eg = ob.source === 'macro' ? gap : 0
-      const rx = Math.max(ob.bx1 + eg, ob.hx1 + it.hl)
-      const lx = Math.min(ob.bx0 - eg, ob.hx0 - it.hr) - it.ow
-      const ty = Math.max(ob.by1 + eg, ob.hy1 + it.hb)
-      const by = Math.min(ob.by0 - eg, ob.hy0 - it.ht) - it.oh
-      if (rx >= minX - 0.01 && rx <= maxX + 0.01) xsSet.add(round2(clamp(rx, minX, effMaxX)))
-      if (lx >= minX - 0.01 && lx <= maxX + 0.01) xsSet.add(round2(clamp(lx, minX, effMaxX)))
-      if (ty >= minY - 0.01 && ty <= maxY + 0.01) ysSet.add(round2(clamp(ty, minY, effMaxY)))
-      if (by >= minY - 0.01 && by <= maxY + 0.01) ysSet.add(round2(clamp(by, minY, effMaxY)))
-      if (ob.bx0 >= minX && ob.bx0 <= maxX) xsSet.add(round2(ob.bx0))
-      if (ob.by0 >= minY && ob.by0 <= maxY) ysSet.add(round2(ob.by0))
+      const isMacroOb = ob.source === 'macro'
+      const eg = isMacroOb ? gap : 0
+      const subBodies = ob.bodyRects && ob.bodyRects.length > 0 ? ob.bodyRects : [[ob.bx0, ob.by0, ob.bx1, ob.by1] as [number, number, number, number]]
+      const subHalos = isMacroOb && ob.haloRects && ob.haloRects.length === subBodies.length ? ob.haloRects : subBodies
+      for (let si = 0; si < subBodies.length; si++) {
+        const sb = subBodies[si]
+        const sh = subHalos[si]
+        const rx = isMacroOb ? Math.max(sb[2] + eg, sh[2] + it.hl) : sb[2]
+        const lx = (isMacroOb ? Math.min(sb[0] - eg, sh[0] - it.hr) : sb[0]) - it.ow
+        const ty = isMacroOb ? Math.max(sb[3] + eg, sh[3] + it.hb) : sb[3]
+        const by = (isMacroOb ? Math.min(sb[1] - eg, sh[1] - it.ht) : sb[1]) - it.oh
+        if (rx >= minX - 0.01 && rx <= maxX + 0.01) xsSet.add(round2(clamp(rx, minX, effMaxX)))
+        if (lx >= minX - 0.01 && lx <= maxX + 0.01) xsSet.add(round2(clamp(lx, minX, effMaxX)))
+        if (ty >= minY - 0.01 && ty <= maxY + 0.01) ysSet.add(round2(clamp(ty, minY, effMaxY)))
+        if (by >= minY - 0.01 && by <= maxY + 0.01) ysSet.add(round2(clamp(by, minY, effMaxY)))
+        if (sb[0] >= minX && sb[0] <= maxX) xsSet.add(round2(sb[0]))
+        if (sb[1] >= minY && sb[1] <= maxY) ysSet.add(round2(sb[1]))
+      }
     }
     if (hasPolyDie) {
       for (const px of diePolyXs) {
         if (px >= minX && px <= maxX) xsSet.add(round2(px))
         if (px - it.ow >= minX && px - it.ow <= maxX) xsSet.add(round2(px - it.ow))
+        if (it.isPoly && it.localBodyRects) {
+          for (const rb of it.localBodyRects) {
+            if (px - rb[0] >= minX - 0.01 && px - rb[0] <= maxX + 0.01) xsSet.add(round2(clamp(px - rb[0], minX, effMaxX)))
+            if (px - rb[2] >= minX - 0.01 && px - rb[2] <= maxX + 0.01) xsSet.add(round2(clamp(px - rb[2], minX, effMaxX)))
+          }
+        }
       }
       for (const py of diePolyYs) {
         if (py >= minY && py <= maxY) ysSet.add(round2(py))
         if (py - it.oh >= minY && py - it.oh <= maxY) ysSet.add(round2(py - it.oh))
+        if (it.isPoly && it.localBodyRects) {
+          for (const rb of it.localBodyRects) {
+            if (py - rb[1] >= minY - 0.01 && py - rb[1] <= maxY + 0.01) ysSet.add(round2(clamp(py - rb[1], minY, effMaxY)))
+            if (py - rb[3] >= minY - 0.01 && py - rb[3] <= maxY + 0.01) ysSet.add(round2(clamp(py - rb[3], minY, effMaxY)))
+          }
+        }
       }
     }
     const gridSteps = 12
@@ -1217,7 +1287,7 @@ function runSinglePlacementCandidate(
 
     const xs = Array.from(xsSet).sort((a, b) => a - b)
     const ys = Array.from(ysSet).sort((a, b) => a - b)
-    const maxAxis = 120
+    const maxAxis = 240
     const pickXs = xs.length > maxAxis ? xs.filter((_, i) => i % Math.ceil(xs.length / maxAxis) === 0 || i === xs.length - 1) : xs
     const pickYs = ys.length > maxAxis ? ys.filter((_, i) => i % Math.ceil(ys.length / maxAxis) === 0 || i === ys.length - 1) : ys
 
@@ -1474,9 +1544,9 @@ function pruneFreeRects(rects: [number, number, number, number][]): [number, num
     }
   }
   const out = rects.filter((_, i) => keep[i] === 1)
-  if (out.length > 220) {
+  if (out.length > 480) {
     out.sort((a, b) => (b[2] - b[0]) * (b[3] - b[1]) - (a[2] - a[0]) * (a[3] - a[1]))
-    out.length = 220
+    out.length = 480
   }
   return out
 }
@@ -1529,18 +1599,39 @@ function runMaxRectsCompactFallback(
     [0, 0, 0],
   ]
   const sorters: Array<(a: MacroItem, b: MacroItem) => number> = [
-    (a, b) => (b.ow * b.oh - a.ow * a.oh) || a.m.inst_name.localeCompare(b.m.inst_name),
-    (a, b) => (Math.max(b.ow, b.oh) - Math.max(a.ow, a.oh)) || (b.ow * b.oh - a.ow * a.oh),
-    (a, b) => (b.oh - a.oh) || (b.ow - a.ow),
+    (a, b) => (Number(b.isPoly) - Number(a.isPoly)) || (b.ow * b.oh - a.ow * a.oh) || a.m.inst_name.localeCompare(b.m.inst_name),
+    (a, b) => (Number(b.isPoly) - Number(a.isPoly)) || (Math.max(b.ow, b.oh) - Math.max(a.ow, a.oh)) || (b.ow * b.oh - a.ow * a.oh),
+    (a, b) => (Number(b.isPoly) - Number(a.isPoly)) || (b.oh - a.oh) || (b.ow - a.ow),
   ]
+
+  const subtractObstacleFromFree = (
+    rects: [number, number, number, number][],
+    ob: ObstacleBox,
+    gap: number,
+  ): [number, number, number, number][] => {
+    let cur = rects
+    if (ob.source === 'macro') {
+      const subHalos = ob.haloRects && ob.haloRects.length > 0
+        ? ob.haloRects
+        : [[ob.hx0, ob.hy0, ob.hx1, ob.hy1] as [number, number, number, number]]
+      for (const hr of subHalos) {
+        cur = subtractFreeRect(cur, [hr[0] - gap, hr[1] - gap, hr[2] + gap, hr[3] + gap])
+      }
+    } else {
+      const subBodies = ob.bodyRects && ob.bodyRects.length > 0
+        ? ob.bodyRects
+        : [[ob.bx0, ob.by0, ob.bx1, ob.by1] as [number, number, number, number]]
+      for (const br of subBodies) {
+        cur = subtractFreeRect(cur, br)
+      }
+    }
+    return cur
+  }
 
   for (const [gap, mX, mY] of gapMarginTiers) {
     let baseFree = decomposeDieToFreeRects(scene, mX, mY)
     for (const ob of baseObstacles) {
-      const cut: [number, number, number, number] = ob.source === 'macro'
-        ? [ob.hx0 - gap, ob.hy0 - gap, ob.hx1 + gap, ob.hy1 + gap]
-        : [ob.bx0, ob.by0, ob.bx1, ob.by1]
-      baseFree = subtractFreeRect(baseFree, cut)
+      baseFree = subtractObstacleFromFree(baseFree, ob, gap)
     }
     if (!baseFree.length) continue
 
@@ -1555,32 +1646,74 @@ function runMaxRectsCompactFallback(
 
         for (const it of ordered) {
           let best: { llx: number; lly: number; edge: AutoPlaceEdge; score: number } | null = null
+          const tryCandidate = (cxRaw: number, cyRaw: number, fr: [number, number, number, number] | null, mXUse: number, mYUse: number) => {
+            const cx = round2(cxRaw)
+            const cy = round2(cyRaw)
+            if (cx < dx0 + mXUse - 0.01 || cx + it.ow > dx1 - mXUse + 0.01) return
+            if (cy < dy0 + mYUse - 0.01 || cy + it.oh > dy1 - mYUse + 0.01) return
+            if (!macroFitsInsideDie(it.m, cx, cy, it.m.orient, scene, mXUse, mYUse)) return
+            if (findBlockingObstacle(cx, cy, it, obstacles, gap, gap, false)) return
+
+            const dL = (cx - dx0) / dieW
+            const dR = (dx1 - (cx + it.ow)) / dieW
+            const dB = (cy - dy0) / dieH
+            const dT = (dy1 - (cy + it.oh)) / dieH
+            const edgeDists: [AutoPlaceEdge, number][] = [['left', dL], ['right', dR], ['bottom', dB], ['top', dT]]
+            edgeDists.sort((a, b) => a[1] - b[1])
+            const shortFit = fr ? Math.min(fr[2] - fr[0] - it.ow, fr[3] - fr[1] - it.oh) / Math.max(dieW, dieH) : 0
+            const score = scoringMode === 'perimeter'
+              ? edgeDists[0][1] * 2.0 + Math.max(0, shortFit) * 0.35
+              : dB * 2.0 + dL * 1.0 + Math.max(0, shortFit) * 0.1
+            if (!best || score < best.score) {
+              best = { llx: cx, lly: cy, edge: edgeDists[0][0], score }
+            }
+          }
+
+          // For complex rectilinear polygon macros (e.g., 30~40-vertex exact-fit Analog IP),
+          // their bounding box may span multiple cavities/notches so no single freeRect holds (ow, oh).
+          // Always test their exact original position (including pre-unplace scene coord) and die-vertex alignments directly!
+          if (it.isPoly) {
+            if (!it.m.unplaced) {
+              tryCandidate(it.m.llx, it.m.lly, null, 0, 0)
+            }
+            if (!best) {
+              const origSceneM = scene.macros.find(sm => sm.inst_name === it.m.inst_name)
+              if (origSceneM) {
+                tryCandidate(origSceneM.llx, origSceneM.lly, null, 0, 0)
+              }
+            }
+            if (!best && scene.die_polygon.length >= 3) {
+              const pxs = Array.from(new Set(scene.die_polygon.map(p => round2(p[0])))).slice(0, 32)
+              const pys = Array.from(new Set(scene.die_polygon.map(p => round2(p[1])))).slice(0, 32)
+              const xOffs = new Set<number>([0, it.ow])
+              const yOffs = new Set<number>([0, it.oh])
+              if (it.localBodyRects) {
+                for (const rb of it.localBodyRects) {
+                  xOffs.add(rb[0]); xOffs.add(rb[2])
+                  yOffs.add(rb[1]); yOffs.add(rb[3])
+                }
+              }
+              const xsPoly = new Set<number>()
+              const ysPoly = new Set<number>()
+              for (const vx of pxs) for (const xo of xOffs) xsPoly.add(round2(vx - xo))
+              for (const vy of pys) for (const yo of yOffs) ysPoly.add(round2(vy - yo))
+              for (const cx of xsPoly) {
+                if (best) break
+                for (const cy of ysPoly) {
+                  tryCandidate(cx, cy, null, 0, 0)
+                  if (best) break
+                }
+              }
+            }
+          }
+
           for (const fr of freeRects) {
             if (fr[2] - fr[0] + 0.02 < it.ow || fr[3] - fr[1] + 0.02 < it.oh) continue
-            const xCands = [fr[0], fr[0] + it.hl + 0.02, fr[2] - it.ow, fr[2] - it.ow - it.hr - 0.02]
-            const yCands = [fr[1], fr[1] + it.hb + 0.02, fr[3] - it.oh, fr[3] - it.oh - it.ht - 0.02]
+            const xCands = [fr[0], fr[0] + it.hl, fr[0] + it.hl + 0.02, fr[2] - it.ow, fr[2] - it.ow - it.hr, fr[2] - it.ow - it.hr - 0.02]
+            const yCands = [fr[1], fr[1] + it.hb, fr[1] + it.hb + 0.02, fr[3] - it.oh, fr[3] - it.oh - it.ht, fr[3] - it.oh - it.ht - 0.02]
             for (const rawX of xCands) {
-              const cx = round2(rawX)
-              if (cx < dx0 + mX - 0.01 || cx + it.ow > dx1 - mX + 0.01) continue
               for (const rawY of yCands) {
-                const cy = round2(rawY)
-                if (cy < dy0 + mY - 0.01 || cy + it.oh > dy1 - mY + 0.01) continue
-                if (!macroFitsInsideDie(it.m, cx, cy, it.m.orient, scene, mX, mY)) continue
-                if (findBlockingObstacle(cx, cy, it, obstacles, gap, gap, false)) continue
-
-                const dL = (cx - dx0) / dieW
-                const dR = (dx1 - (cx + it.ow)) / dieW
-                const dB = (cy - dy0) / dieH
-                const dT = (dy1 - (cy + it.oh)) / dieH
-                const edgeDists: [AutoPlaceEdge, number][] = [['left', dL], ['right', dR], ['bottom', dB], ['top', dT]]
-                edgeDists.sort((a, b) => a[1] - b[1])
-                const shortFit = Math.min(fr[2] - fr[0] - it.ow, fr[3] - fr[1] - it.oh) / Math.max(dieW, dieH)
-                const score = scoringMode === 'perimeter'
-                  ? edgeDists[0][1] * 2.0 + Math.max(0, shortFit) * 0.35
-                  : dB * 2.0 + dL * 1.0 + Math.max(0, shortFit) * 0.1
-                if (!best || score < best.score) {
-                  best = { llx: cx, lly: cy, edge: edgeDists[0][0], score }
-                }
+                tryCandidate(rawX, rawY, fr, mX, mY)
               }
             }
           }
@@ -1588,22 +1721,23 @@ function runMaxRectsCompactFallback(
             okAll = false
             break
           }
+          const picked = best as { llx: number; lly: number; edge: AutoPlaceEdge; score: number }
           placed.push({
             inst_name: it.m.inst_name,
-            llx: best.llx,
-            lly: best.lly,
+            llx: picked.llx,
+            lly: picked.lly,
             ow: it.ow,
             oh: it.oh,
             orient: it.m.orient,
             halo_um: it.m.halo_um,
             unplaced: false,
-            assignedEdge: best.edge,
+            assignedEdge: picked.edge,
             clusterKey: it.clusterKey,
           })
-          usedEdgesSet.add(best.edge)
-          const ob = macroToObstacle(it.m, best.llx, best.lly, it.m.orient, cfg.respectHalo, it.pinProfile)
+          usedEdgesSet.add(picked.edge)
+          const ob = macroToObstacle(it.m, picked.llx, picked.lly, it.m.orient, cfg.respectHalo, it.pinProfile)
           obstacles.push(ob)
-          freeRects = subtractFreeRect(freeRects, [ob.hx0 - gap, ob.hy0 - gap, ob.hx1 + gap, ob.hy1 + gap])
+          freeRects = subtractObstacleFromFree(freeRects, ob, gap)
         }
 
         if (!okAll || placed.length !== allItems.length) continue

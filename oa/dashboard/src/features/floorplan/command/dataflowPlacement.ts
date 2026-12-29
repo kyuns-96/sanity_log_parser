@@ -319,7 +319,7 @@ export async function computeDataflowMacroPlacement(
     fixedProfiles,
     Boolean(opts.respectBlockages),
   )
-    .map(ob => {
+    .flatMap(ob => {
       const isBlockage = ob.source !== 'macro'
       const p = ob.pinProfile
       const gapOn = (side: AutoPlaceEdge) => {
@@ -327,13 +327,23 @@ export async function computeDataflowMacroPlacement(
         if (!p?.totalPins) return open
         return p.pinCounts[side] / p.totalPins >= 0.2 ? channel(p.pinCounts[side]) : abut
       }
-      return {
-        box: [ob.bx0, ob.by0, ob.bx1, ob.by1],
-        halo: isBlockage ? [0, 0, 0, 0] : [ob.bx0 - ob.hx0, ob.by0 - ob.hy0, ob.hx1 - ob.bx1, ob.hy1 - ob.by1],
-        gap: [gapOn('left'), gapOn('bottom'), gapOn('right'), gapOn('top')],
+      const gap: Sides = [gapOn('left'), gapOn('bottom'), gapOn('right'), gapOn('top')]
+      const halo: Sides = isBlockage ? [0, 0, 0, 0] : [ob.bx0 - ob.hx0, ob.by0 - ob.hy0, ob.hx1 - ob.bx1, ob.hy1 - ob.by1]
+      if (ob.isPoly && ob.bodyRects && ob.bodyRects.length > 0) {
+        return ob.bodyRects.map(r => ({
+          box: r as Sides,
+          halo,
+          gap,
+          isBlockage,
+        }))
+      }
+      return [{
+        box: [ob.bx0, ob.by0, ob.bx1, ob.by1] as Sides,
+        halo,
+        gap,
         isBlockage,
         poly: ob.isPoly ? ob.poly : undefined,
-      }
+      }]
     })
 
   let lastYield = performance.now()
@@ -396,7 +406,7 @@ export async function computeDataflowMacroPlacement(
       ...st.flatMap((s, j) => (s && j !== i
         ? [{ k: keepOut(blocks[i], l, boxOf(s), blocks[j].halo, s.layout.clear, abut), box: boxOf(s) }] : [])),
     ]
-    const legal = (l: Layout, x: number, y: number, around: Around[]): boolean => {
+    const legal = (b: Block, l: Layout, x: number, y: number, around: Around[]): boolean => {
       for (const { k, box, poly } of around) {
         if (!inside(k, x, y)) continue
         if (!poly) return false
@@ -404,6 +414,9 @@ export async function computeDataflowMacroPlacement(
         if (polygonsOverlap([
           [x - pr, y - pt], [x + l.w + pl, y - pt], [x + l.w + pl, y + l.h + pb], [x - pr, y + l.h + pb],
         ], poly, 0.01)) return false
+      }
+      if (b.members.length === 1 && b.members[0].polygon && b.members[0].polygon.length >= 3) {
+        return macroFitsInsideDie(b.members[0], x, y, l.slots[0]?.o ?? b.members[0].orient, scene)
       }
       const c = l.clear.map(v => Math.max(margin, v))
       return macroFitsInsideDie(
@@ -513,7 +526,7 @@ export async function computeDataflowMacroPlacement(
             slivers ??= b.weight * POCKET_COST * pocket(l, x, y, around)
             cost += slivers
             if (cost >= bestCost - 1e-6) continue
-            if (!legal(l, x, y, around)) return
+            if (!legal(b, l, x, y, around)) return
             best = s
             bestCost = cost
           }
