@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, type MouseEvent } from 'react'
 import { orientedSize, type BlockageKind, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type MacroOverride } from '../floorplanApi'
 import { MAX_MULTI_SELECT_CELLS, type CellPackStore } from '../cellPack'
+import type { PinPackStore } from '../pinPack'
 import { type CtsPackStore, type CtsViewState } from '../ctsPack'
 import { type RenderedRoutingHeatmap, type RoutingPackStore } from '../routingPack'
 import { formatVtPct, isVtLvtFocus, sampleDensityAtUm, sampleDensityDeltaAtUm, sampleDriveDetailAtUm, sampleVtAtUm, VT_DETAIL_CLASS_MAP, type DriveHoverDetail } from '../densityMap'
-import { buildRulerObstacles, chopRulersByBox, computeChopSegments, expandChannelRuler, findClosestRulerHit, getRulerLegs, resolveRulerEnd, snapRulerPoint, splitRulerAtParam, type ChopSegment, type RulerDragGuide, type RulerItem, type RulerSnapResult } from '../rulerGeometry'
+import { buildRulerObstacles, chopRulersByBox, computeChopSegments, expandChannelRuler, findClosestRulerHit, getRulerLegs, resolveRulerEnd, snapRulerPoint, splitRulerAtParam, type ChopSegment, type RulerDragGuide, type RulerItem, type RulerObstacle, type RulerSnapResult } from '../rulerGeometry'
+import { collectRulerCellObstacles, EMPTY_RULER_CELL_RESULT, MAX_RULER_CHUNK_FETCH, type RulerCellObstacleResult } from './rulerCellObstacles'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { rectToPolygon, resizeRectFromHandle, translateBoundPoints } from '../boundCommands'
 import type { UtilProbeShape } from '../stdUtilization'
@@ -67,6 +69,12 @@ export interface UseFloorplanPointerDragParams {
   rulerAutoChop: boolean
   rulerChannelsOnly: boolean
   rulerManhattan: boolean
+  pinPackStore: PinPackStore | null
+  cellPackRev: number
+  pinPackRev: number
+  allCellNodeIdSet: ReadonlySet<number>
+  showPhysicalPins: boolean
+  schedulePinPackRev: () => void
   k: number
   rulerSnapOn: boolean
   rulerGuideRef: import("react").RefObject<RulerDragGuide>
@@ -215,6 +223,12 @@ export function useFloorplanPointerDrag({
   rulerDraft,
   rulerAutoChop,
   rulerChannelsOnly,
+  pinPackStore,
+  cellPackRev,
+  pinPackRev,
+  allCellNodeIdSet,
+  showPhysicalPins,
+  schedulePinPackRev,
   rulerManhattan,
   k,
   rulerSnapOn,
@@ -807,10 +821,82 @@ export function useFloorplanPointerDrag({
     visibleSegs: ChopSegment[]
   }
 
-  const computeLegsForRuler = (r: RulerItem): { legs: ComputedRulerLeg[]; totalUm: number } => {
+  // Std-cell / physical-pin Chop obstacles (lazy packs): only cells & pins touching each ruler leg are collected.
+  const pinsDrawn = showPhysicalPins && !ctsActive && Boolean(pinPackStore)
+  const cellPinsLod = pinsDrawn && Boolean(cellPackStore) && (cellPackStore?.avgCellHeightUm ?? 1.8) / k >= 4.5
+  const macroPinsLod = pinsDrawn && k <= 1 / 0.55
+  const cellOutlineLod = cellHoverZoomReady
+
+  const visibleCellNodeSet = useMemo(() => {
+    const merged = new Set<number>()
+    for (const layer of cellHoverLayers.nodeIdSets) for (const nid of layer) merged.add(nid)
+    return merged
+  }, [cellHoverLayers.nodeIdSets])
+
+  const collectForRuler = (r: RulerItem): RulerCellObstacleResult => {
+    if (!r.autoChop) return EMPTY_RULER_CELL_RESULT
+    const cells = cellOutlineLod
+    if (!cells && !cellPinsLod && !macroPinsLod) return EMPTY_RULER_CELL_RESULT
+    return collectRulerCellObstacles(getRulerLegs(r), {
+      cellPackStore,
+      pinPackStore,
+      nodeIdLayers: cellPinsLod ? [allCellNodeIdSet] : cellHoverLayers.nodeIdSets,
+      cellRectNodeFilter: cellPinsLod ? visibleCellNodeSet : null,
+      kindMask: cellKindMask,
+      effectiveMacros: sandbox.effectiveMacros,
+      cells,
+      cellPins: cellPinsLod,
+      macroPins: macroPinsLod,
+    })
+  }
+
+  const rulerCellChopRes = useMemo(() => {
+    const byId = new Map<string, RulerObstacle[]>()
+    const missingCellChunks = new Map<string, import('../cellPack').ChunkBlockMeta>()
+    const missingPinChunks = new Set<number>()
+    for (const r of rulers) {
+      const res = collectForRuler(r)
+      if (res.obstacles.length > 0) byId.set(r.id, res.obstacles)
+      for (const m of res.missingCellChunks) missingCellChunks.set(m.key, m)
+      for (const c of res.missingPinChunks) missingPinChunks.add(c)
+    }
+    return { byId, missingCellChunks: [...missingCellChunks.values()], missingPinChunks: [...missingPinChunks] }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- collectForRuler only reads the listed deps
+  }, [rulers, cellPackStore, pinPackStore, cellPackRev, pinPackRev, cellHoverLayers.nodeIdSets, visibleCellNodeSet, allCellNodeIdSet, cellKindMask, sandbox.effectiveMacros, cellOutlineLod, cellPinsLod, macroPinsLod])
+
+  const draftCellChopRes = useMemo(() => {
+    if (!rulerDraft) return EMPTY_RULER_CELL_RESULT
+    return collectForRuler({
+      id: '__draft__',
+      x1: rulerDraft.x1,
+      y1: rulerDraft.y1,
+      x2: rulerDraft.x2,
+      y2: rulerDraft.y2,
+      manhattan: rulerDraft.manhattan,
+      autoChop: rulerAutoChop,
+      channelsOnly: rulerChannelsOnly,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- collectForRuler only reads the listed deps
+  }, [rulerDraft, rulerAutoChop, rulerChannelsOnly, cellPackStore, pinPackStore, cellPackRev, pinPackRev, cellHoverLayers.nodeIdSets, visibleCellNodeSet, allCellNodeIdSet, cellKindMask, sandbox.effectiveMacros, cellOutlineLod, cellPinsLod, macroPinsLod])
+
+  // Fetch undecoded cell / pin chunks touched by rulers so Chop completes once they arrive (bounded per recompute).
+  useEffect(() => {
+    const cellMissing = [...rulerCellChopRes.missingCellChunks, ...draftCellChopRes.missingCellChunks].slice(0, MAX_RULER_CHUNK_FETCH)
+    if (cellPackStore && cellMissing.length > 0) cellPackStore.ensureVisibleChunks(cellMissing, scheduleCellPackRev)
+    const pinMissing = [...rulerCellChopRes.missingPinChunks, ...draftCellChopRes.missingPinChunks].slice(0, MAX_RULER_CHUNK_FETCH)
+    if (pinPackStore && pinMissing.length > 0) pinPackStore.ensureChunks(pinMissing, schedulePinPackRev)
+  }, [rulerCellChopRes, draftCellChopRes, cellPackStore, pinPackStore, scheduleCellPackRev, schedulePinPackRev])
+
+  /** Base (Die / Macro / Halo / Blockage) obstacles plus this ruler's cell / pin Chop obstacles. */
+  const rulerObstaclesFor = (r: RulerItem): RulerObstacle[] => {
+    const extra = rulerCellChopRes.byId.get(r.id)
+    return extra ? [...rulerObstacles, ...extra] : rulerObstacles
+  }
+
+  const computeLegsForRuler = (r: RulerItem, obstacles: RulerObstacle[] = rulerObstacles): { legs: ComputedRulerLeg[]; totalUm: number } => {
     const rawLegs = getRulerLegs(r)
     const legs: ComputedRulerLeg[] = rawLegs.map(leg => {
-      const allSegs = computeChopSegments(leg, rulerObstacles)
+      const allSegs = computeChopSegments(leg, obstacles)
       const visibleSegs = leg.autoChop && leg.channelsOnly ? allSegs.filter(s => s.kind === 'channel') : allSegs
       return { x1: leg.x1, y1: leg.y1, x2: leg.x2, y2: leg.y2, allSegs, visibleSegs }
     })
@@ -822,11 +908,11 @@ export function useFloorplanPointerDrag({
 
   const computedRulers = useMemo(
     () => rulers.map(r => {
-      const { legs, totalUm } = computeLegsForRuler(r)
+      const { legs, totalUm } = computeLegsForRuler(r, rulerObstaclesFor(r))
       return { ruler: r, legs, totalUm }
     }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- computeLegsForRuler only depends on rulerObstacles
-    [rulers, rulerObstacles],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- computeLegsForRuler only depends on rulerObstacles / rulerCellChopRes
+    [rulers, rulerObstacles, rulerCellChopRes],
   )
 
   const draftComputed = useMemo(() => {
@@ -841,9 +927,10 @@ export function useFloorplanPointerDrag({
       autoChop: rulerAutoChop,
       channelsOnly: rulerChannelsOnly,
     }
-    return { ruler: item, ...computeLegsForRuler(item) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- computeLegsForRuler only depends on rulerObstacles
-  }, [rulerDraft, rulerAutoChop, rulerChannelsOnly, rulerObstacles])
+    const obstacles = draftCellChopRes.obstacles.length > 0 ? [...rulerObstacles, ...draftCellChopRes.obstacles] : rulerObstacles
+    return { ruler: item, ...computeLegsForRuler(item, obstacles) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- computeLegsForRuler only depends on rulerObstacles / draftCellChopRes
+  }, [rulerDraft, rulerAutoChop, rulerChannelsOnly, rulerObstacles, draftCellChopRes])
 
   const hasAutoChoppedRuler = useMemo(
     () => computedRulers.some(cr => cr.legs.length > 1 || cr.legs.some(leg => cr.ruler.autoChop && leg.allSegs.length > 1)),
@@ -1987,7 +2074,7 @@ export function useFloorplanPointerDrag({
       } else {
         const hit = findClosestRulerHit(ux, uy, rulers, Math.max(10 * k, 0.5))
         if (hit) {
-          const pieces = splitRulerAtParam(hit.ruler, hit.t, rulerObstacles, rulerSnapOn ? 10 * k : 0, makeRulerId, hit.legIndex)
+          const pieces = splitRulerAtParam(hit.ruler, hit.t, rulerObstaclesFor(hit.ruler), rulerSnapOn ? 10 * k : 0, makeRulerId, hit.legIndex)
           if (pieces.length >= 2) {
             commitRulers(prev => prev.flatMap(r => r.id === hit.ruler.id ? pieces : [r]))
           }
@@ -2162,6 +2249,7 @@ export function useFloorplanPointerDrag({
     updateUtilDrag,
     updateBlockageOrHaloDrag,
     rulerObstacles,
+    rulerObstaclesFor,
     onCanvasMouseDown,
     onCanvasDoubleClick,
     onMouseMove,

@@ -1018,6 +1018,8 @@
 .fp-ruler-line-channel { stroke: #d97706; stroke-linecap: butt; }
 .fp-ruler-line-macro { stroke: #6366f1; stroke-linecap: butt; }
 .fp-ruler-line-blockage { stroke: #dc2626; stroke-linecap: butt; }
+.fp-ruler-line-cell { stroke: #0d9488; stroke-linecap: butt; }
+.fp-ruler-line-pin { stroke: #c026d3; stroke-linecap: butt; }
 .fp-ruler-tick { stroke: #b45309; }
 .fp-ruler-cut-tick { stroke: #dc2626; }
 .fp-ruler-elbow { fill: none; stroke: #b45309; }
@@ -1030,6 +1032,10 @@
 .fp-ruler-pill.is-macro > text { fill: #3730a3; }
 .fp-ruler-pill.is-blockage > rect { fill: #fef2f2; stroke: #dc2626; }
 .fp-ruler-pill.is-blockage > text { fill: #991b1b; }
+.fp-ruler-pill.is-cell > rect { fill: #f0fdfa; stroke: #0d9488; }
+.fp-ruler-pill.is-cell > text { fill: #115e59; }
+.fp-ruler-pill.is-pin > rect { fill: #fdf4ff; stroke: #c026d3; }
+.fp-ruler-pill.is-pin > text { fill: #86198f; }
 .fp-ruler-pill.is-total > rect { fill: #0f172a; stroke: #0f172a; }
 .fp-ruler-pill.is-total > text { fill: #ffffff; }
 :root[data-theme='dark'] .fp-ruler-pill > rect { fill: #292524; stroke: #f59e0b; }
@@ -1038,6 +1044,20 @@
 :root[data-theme='dark'] .fp-ruler-pill.is-macro > text { fill: #c7d2fe; }
 :root[data-theme='dark'] .fp-ruler-pill.is-blockage > rect { fill: #450a0a; stroke: #f87171; }
 :root[data-theme='dark'] .fp-ruler-pill.is-blockage > text { fill: #fecaca; }
+:root[data-theme='dark'] .fp-ruler-pill.is-cell > rect { fill: #042f2e; stroke: #2dd4bf; }
+:root[data-theme='dark'] .fp-ruler-pill.is-cell > text { fill: #99f6e4; }
+:root[data-theme='dark'] .fp-ruler-pill.is-pin > rect { fill: #4a044e; stroke: #e879f9; }
+:root[data-theme='dark'] .fp-ruler-pill.is-pin > text { fill: #f5d0fe; }
+
+/* Temporary shortest distance between exactly two Ctrl+click selected cells */
+.fp-cellpair-line { stroke: #0891b2; stroke-linecap: round; }
+.fp-cellpair-dot { fill: #0891b2; stroke: #ffffff; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.fp-cellpair-pill > rect { fill: #ecfeff; stroke: #0891b2; }
+.fp-cellpair-pill > text { font-family: var(--font-sans); font-size: 10.5px; font-weight: 700; fill: #155e75; }
+:root[data-theme='dark'] .fp-cellpair-line { stroke: #22d3ee; }
+:root[data-theme='dark'] .fp-cellpair-dot { fill: #22d3ee; stroke: #0b1220; }
+:root[data-theme='dark'] .fp-cellpair-pill > rect { fill: #083344; stroke: #22d3ee; }
+:root[data-theme='dark'] .fp-cellpair-pill > text { fill: #a5f3fc; }
 :root[data-theme='dark'] .fp-ruler-pill.is-total > rect { fill: #1e293b; stroke: #f59e0b; }
 
 .fp-ruler-del { cursor: pointer; opacity: 0.72; transition: opacity 0.12s; }

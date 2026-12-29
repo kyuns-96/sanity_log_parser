@@ -55,6 +55,7 @@ import { computeBistVisualGroups, computeCellLegendItems, groupAnchorsOf } from 
 import { type BlockageTransformDraft, type HaloResizeDraft } from './canvas/BlockageAndHaloOverlay'
 import { resolveEffectiveBlockages } from './canvas/blockageModel'
 import { CellPaintOverlayRenderer, type PaintedCellItem, type SelectedCellItem } from './canvas/cellPaintOverlay'
+import { selectedCellsPairDistance } from './canvas/cellPairDistance'
 import { useFloorplanImperativeHandle } from './canvas/useFloorplanImperativeHandle'
 import { useFloorplanGlLifecycle } from './canvas/useFloorplanGlLifecycle'
 import { useFloorplanNetRoutesGl } from './canvas/useFloorplanNetRoutesGl'
@@ -898,6 +899,8 @@ export function FloorplanCanvas({
   const [selectedCells, setSelectedCells] = useState<Map<string, SelectedCellItem>>(() => new Map())
   const selectedCellsRef = useRef<Map<string, SelectedCellItem>>(selectedCells)
   selectedCellsRef.current = selectedCells
+  /** Exactly two Ctrl+click selected cells → temporary shortest boundary distance overlay. */
+  const cellPairDistance = useMemo(() => selectedCellsPairDistance(selectedCells), [selectedCells])
   const {
     flylineEnabled,
     setFlylineEnabled,
@@ -2660,6 +2663,7 @@ export function FloorplanCanvas({
     clearAllPaintedCells: () => void
     clearFlylines: () => void
     rulerObstacles: ReturnType<typeof buildRulerObstacles>
+    rulerObstaclesFor: (r: RulerItem) => ReturnType<typeof buildRulerObstacles>
     undo: () => void
     redo: () => void
     canWrite: boolean
@@ -3025,6 +3029,8 @@ export function FloorplanCanvas({
       cellBlurStrength,
     )
   }, [isOffscreenCapture, cellPackStore, k, view.zoom, stageSize.w, stageSize.h, cellBlurStrength])
+
+  const allCellNodeIdSet = useMemo<ReadonlySet<number>>(() => new Set(allCellNodeIds), [allCellNodeIds])
 
   const cellHoverLayers = useMemo(() => {
     const emptyBistMap = new Map<number, string>()
@@ -4002,6 +4008,7 @@ export function FloorplanCanvas({
     updateUtilDrag,
     updateBlockageOrHaloDrag,
     rulerObstacles,
+    rulerObstaclesFor,
     onCanvasMouseDown,
     onCanvasDoubleClick,
     onMouseMove,
@@ -4059,6 +4066,12 @@ export function FloorplanCanvas({
     rulerAutoChop,
     rulerChannelsOnly,
     rulerManhattan,
+    pinPackStore,
+    cellPackRev,
+    pinPackRev,
+    allCellNodeIdSet,
+    showPhysicalPins,
+    schedulePinPackRev,
     k,
     rulerSnapOn,
     rulerGuideRef,
@@ -4448,6 +4461,7 @@ export function FloorplanCanvas({
     clearAllPaintedCells,
     clearFlylines,
     rulerObstacles,
+    rulerObstaclesFor,
     undo,
     redo,
     canWrite,
@@ -4806,6 +4820,7 @@ export function FloorplanCanvas({
           computedRulers={computedRulers}
           draftComputed={draftComputed}
           rulerSnapPreview={rulerSnapPreview}
+          cellPairDistance={cellPairDistance}
           chopHover={chopHover}
           chopBox={chopBox}
           commitRulers={commitRulers}
@@ -4991,7 +5006,7 @@ export function FloorplanCanvas({
           rulerManhattan={rulerManhattan}
           setRulerManhattan={setRulerManhattan}
           hasAutoChoppedRuler={hasAutoChoppedRuler}
-          rulerObstacles={rulerObstacles}
+          rulerObstaclesFor={rulerObstaclesFor}
           makeRulerId={makeRulerId}
           rulerUndoCount={rulerUndoCount}
           undoRulers={undoRulers}
