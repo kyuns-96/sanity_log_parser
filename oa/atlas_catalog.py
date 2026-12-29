@@ -599,12 +599,14 @@ class AtlasCatalog:
         *,
         favorite_project_ids: list[str],
         default_project_id: str | None,
+        favorite_blocks: list[dict[str, str]] | None = None,
     ) -> dict:
         allowed = self._accessible_project_ids(include_hidden=self.can_manage)
         return UserProjectPreferencesStore(self.db).save(
             self.actor.user_id,
             favorite_project_ids=favorite_project_ids,
             default_project_id=default_project_id,
+            favorite_blocks=favorite_blocks,
             allowed_project_ids=allowed,
         )
 

@@ -230,6 +230,9 @@ export interface UseFloorplanCommandHostParams {
   handleTogglePaneViewMode: (paneId: string, nextMode: SplitPaneViewMode) => void
   handleSavePrimaryTargetLvt: (nextVal: number | null) => Promise<void>
   handleSetProjectTopBlock: (topBlockId: string | null) => Promise<void>
+  setFavorite: (projectId: string, blockId: string | null, favorite: boolean) => Promise<void>
+  isFavoriteProject: boolean
+  isFavoriteBlock: boolean
   handleSaveViewerPreset: (input: SaveViewerPresetDialogInput) => Promise<ViewerPreset>
   handleDeleteViewerPreset: (preset: ViewerPreset) => Promise<void>
   handleSaveChecklistTemplate: (items: ChecklistTemplateItem[]) => Promise<void>
@@ -439,6 +442,9 @@ export function useFloorplanCommandHost({
   handleTogglePaneViewMode,
   handleSavePrimaryTargetLvt,
   handleSetProjectTopBlock,
+  setFavorite,
+  isFavoriteProject,
+  isFavoriteBlock,
   handleSaveViewerPreset,
   handleDeleteViewerPreset,
   handleSaveChecklistTemplate,
@@ -765,6 +771,9 @@ export function useFloorplanCommandHost({
     setPaneViewMode: handleTogglePaneViewMode,
     saveBlockTargetLvt: handleSavePrimaryTargetLvt,
     setProjectTopBlock: handleSetProjectTopBlock,
+    setFavorite,
+    isFavoriteProject,
+    isFavoriteBlock,
     saveViewerPreset: async input => handleSaveViewerPreset({
       name: input.name,
       description: input.description || '',

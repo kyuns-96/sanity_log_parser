@@ -11,8 +11,10 @@ export type AtlasPor = { revision: number; version_id: string | null; assigned_b
 export type AtlasVersion = { id: string; project_id: string; block_id: string; source_namespace: string; net_ver: string; revision: string; layout: 'PRE' | 'POST'; eco_num?: string | null; ecos: (string | null)[]; declared_ecos?: (string | null)[]; source_pre_id: string | null; previous_version_id?: string | null; area_id?: string | null }
 export type AtlasBlock = { id: string; name: string; versions: AtlasVersion[]; area_id?: string | null; por?: AtlasPor }
 export type AtlasProject = { id: string; process?: string | null; status?: 'active' | 'completed'; name: string; description?: string; top_block_id?: string | null; hidden?: boolean; hidden_reason?: string; can_write: boolean; blocks: AtlasBlock[]; area_id?: string | null }
+export type AtlasFavoriteBlock = { project_id: string; block_id: string }
 export type AtlasProjectPreferences = {
   favorite_project_ids: string[]
+  favorite_blocks: AtlasFavoriteBlock[]
   default_project_id: string | null
   revision: number
   updated_at?: string | null
@@ -49,9 +51,10 @@ export type AtlasContextValue = {
   favoriteProjectIds: string[]
   defaultProjectId: string | null
   savingProjectPreferences: boolean
-  saveProjectPreferences: (next: { favoriteProjectIds: string[]; defaultProjectId: string | null }) => Promise<AtlasProjectPreferences>
+  saveProjectPreferences: (next: { favoriteProjectIds: string[]; defaultProjectId: string | null; favoriteBlocks?: AtlasFavoriteBlock[] }) => Promise<AtlasProjectPreferences>
   toggleFavoriteProject: (projectId: string) => Promise<{ starred: boolean; isDefault: boolean }>
   setDefaultFocusProject: (projectId: string | null) => Promise<void>
+  setFavorite: (projectId: string, blockId: string | null, favorite: boolean) => Promise<void>
   reload: () => Promise<void>
   selectScope: (scope: AtlasScope) => Promise<void>
   selectNetVer: (netVer: string) => Promise<void>
@@ -61,6 +64,7 @@ export type AtlasContextValue = {
 
 export const EMPTY_PROJECT_PREFERENCES: AtlasProjectPreferences = {
   favorite_project_ids: [],
+  favorite_blocks: [],
   default_project_id: null,
   revision: 0,
   updated_at: null,
@@ -88,6 +92,7 @@ export function normalizeProjectPreferences(
   return {
     favorite_project_ids: favs,
     default_project_id: defaultId,
+    favorite_blocks: (prefs?.favorite_blocks || []).filter(row => !validProjectIds || validProjectIds.has(row.project_id)),
     revision: typeof prefs?.revision === 'number' ? prefs.revision : 0,
     updated_at: prefs?.updated_at ?? null,
   }
@@ -308,12 +313,13 @@ export function AtlasProvider({ routeSearch, replaceRoute, children }: { routeSe
     await selectScope({ projectId: scope.projectId, blockId: scope.blockId, versionId: '' })
   }, [selectScope, scope.projectId, scope.blockId])
 
-  const saveProjectPreferences = useCallback((next: { favoriteProjectIds: string[]; defaultProjectId: string | null }) => {
+  const saveProjectPreferences = useCallback((next: { favoriteProjectIds: string[]; defaultProjectId: string | null; favoriteBlocks?: AtlasFavoriteBlock[] }) => {
     const validIds = rawCatalog ? new Set(rawCatalog.projects.map(item => item.id)) : null
     const optimistic = normalizeProjectPreferences(
       {
         favorite_project_ids: next.favoriteProjectIds,
         default_project_id: next.defaultProjectId,
+        favorite_blocks: next.favoriteBlocks ?? latestPrefsRef.current.favorite_blocks,
         revision: latestPrefsRef.current.revision,
         updated_at: latestPrefsRef.current.updated_at,
       },
@@ -335,6 +341,7 @@ export function AtlasProvider({ routeSearch, replaceRoute, children }: { routeSe
           const saved = await auth.request<AtlasProjectPreferences>('/api/atlas/preferences/projects', {
             favorite_project_ids: optimistic.favorite_project_ids,
             default_project_id: optimistic.default_project_id,
+            favorite_blocks: optimistic.favorite_blocks,
           })
           lastConfirmedPrefsRef.current = saved
           if (seq === prefsSeqRef.current) {
@@ -399,6 +406,22 @@ export function AtlasProvider({ routeSearch, replaceRoute, children }: { routeSe
     })
   }, [saveProjectPreferences])
 
+  // Idempotent: a block when blockId is given, otherwise the project.
+  const setFavorite = useCallback(async (projectId: string, blockId: string | null, favorite: boolean) => {
+    const current = latestPrefsRef.current
+    if (!blockId) {
+      if (current.favorite_project_ids.includes(projectId) !== favorite) await toggleFavoriteProject(projectId)
+      return
+    }
+    const others = current.favorite_blocks.filter(row => row.project_id !== projectId || row.block_id !== blockId)
+    if ((others.length < current.favorite_blocks.length) === favorite) return
+    await saveProjectPreferences({
+      favoriteProjectIds: current.favorite_project_ids,
+      defaultProjectId: current.default_project_id,
+      favoriteBlocks: favorite ? [...others, { project_id: projectId, block_id: blockId }] : others,
+    })
+  }, [saveProjectPreferences, toggleFavoriteProject])
+
   return (
     <AtlasContext
       value={{
@@ -419,6 +442,7 @@ export function AtlasProvider({ routeSearch, replaceRoute, children }: { routeSe
         saveProjectPreferences,
         toggleFavoriteProject,
         setDefaultFocusProject,
+        setFavorite,
         loading,
         error,
         reload,

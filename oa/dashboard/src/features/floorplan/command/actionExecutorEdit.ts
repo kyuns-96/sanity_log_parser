@@ -140,6 +140,24 @@ export async function executeConfirmedTier2Action(
     await host.deleteViewerPreset(hit)
     return { ok: true, detail: `뷰어 프리셋 '${hit.name}'을 삭제했습니다.` }
   }
+  // A personal preference like a preset, so it needs confirmation but no project write access.
+  if (action.type === 'scope.set_favorite') {
+    if (!host.setFavorite) return { ok: false, detail: '즐겨찾기 저장 기능이 연결되지 않았습니다.' }
+    const find = <T extends { id: string; name: string }>(rows: T[], query: string) => {
+      const wanted = query.trim().toLowerCase()
+      return rows.find(row => row.id === query || row.name.toLowerCase() === wanted) || rows.find(row => row.name.toLowerCase().includes(wanted))
+    }
+    const project = action.project ? find(host.projects, action.project) : host.projects.find(p => p.id === host.projectId)
+    if (!project) return { ok: false, detail: `프로젝트 '${action.project || ''}'를 찾지 못했습니다.` }
+    let block: (typeof project.blocks)[number] | undefined
+    if (action.target === 'block') {
+      block = action.block ? find(project.blocks, action.block) : project.blocks.find(b => b.id === host.selectedBlockId)
+      if (!block) return { ok: false, detail: `블록 '${action.block || ''}'을 찾지 못했습니다.` }
+    }
+    await host.setFavorite(project.id, block ? block.nativeId || block.id : null, action.favorite)
+    const name = block ? `${project.name} / ${block.name}` : project.name
+    return { ok: true, detail: `'${name}'을(를) 즐겨찾기${action.favorite ? '에 추가했습니다.' : '에서 해제했습니다.'}` }
+  }
   if (!host.canWrite) {
     return { ok: false, detail: '현재 계정에 쓰기 권한이 없습니다.' }
   }

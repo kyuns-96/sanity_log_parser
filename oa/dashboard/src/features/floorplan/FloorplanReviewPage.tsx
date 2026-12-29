@@ -80,7 +80,7 @@ export default function FloorplanReviewPage() {
       return
     }
     if (selectedBlockId && !blocks.some(b => (b.area_id || b.id) === selectedBlockId)) {
-      // Commands name a block by its catalog id; anything unknown goes back to the picker.
+      // A block opened by its catalog id follows its linked id once bound; anything unknown goes back to the picker.
       const named = blocks.find(b => b.id === selectedBlockId)
       setSelectedBlockId(named ? named.area_id || named.id : '')
     }
@@ -150,7 +150,7 @@ export default function FloorplanReviewPage() {
     projectId: project?.id,
     projectName: project?.name,
     processName: project?.process,
-    selectedBlockId,
+    selectedBlockId: selectedBlock?.area_id || '',
     selectedBlockName: selectedBlock?.name,
     isTopBlock,
     initialScopeVersionRef,
@@ -219,7 +219,7 @@ export default function FloorplanReviewPage() {
   })
 
   const catalogLoading = Boolean(atlas.loading && !atlas.catalog)
-  const workspacePending = loading || Boolean(project && areaProjectId && selectedBlockId && !workspace && !error)
+  const workspacePending = loading || Boolean(project && areaProjectId && selectedBlock?.area_id && !workspace && !error)
   const detailPending = detailLoading || Boolean(selectedFpId && !error && (!detail || detail.fp_version.id !== selectedFpId))
 
   const tabsCtrl = useViewerModeAndTabsController({
@@ -887,6 +887,9 @@ export default function FloorplanReviewPage() {
     handleTogglePaneViewMode: splitCtrl.handleTogglePaneViewMode,
     handleSavePrimaryTargetLvt,
     handleSetProjectTopBlock,
+    setFavorite: atlas.setFavorite,
+    isFavoriteProject: atlas.favoriteProjectIds.includes(project?.id || ''),
+    isFavoriteBlock: atlas.projectPreferences.favorite_blocks.some(row => row.project_id === project?.id && row.block_id === selectedBlock?.id),
     handleSaveViewerPreset: presetsCtrl.handleSaveViewerPreset,
     handleDeleteViewerPreset: presetsCtrl.handleDeleteViewerPreset,
     handleSaveChecklistTemplate,
@@ -930,7 +933,6 @@ export default function FloorplanReviewPage() {
         <FloorplanLanding
           projects={projects}
           focusProjectId={atlas.scope.projectId}
-          defaultProjectId={atlas.defaultProjectId}
           onOpen={(nextProject, nextBlock) => {
             setSelectedFpId('')
             setCompareFpId('')

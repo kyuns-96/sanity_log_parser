@@ -286,6 +286,9 @@ export interface FloorplanCommandHost {
   closeReuseDialog?: () => void
   selectWorkspaceScope?: (opts: { projectId?: string; blockId?: string; versionGroupKey?: string }) => void
   setProjectTopBlock?: (topBlockId: string | null) => Promise<void>
+  setFavorite?: (projectId: string, blockId: string | null, favorite: boolean) => Promise<void>
+  isFavoriteProject?: boolean
+  isFavoriteBlock?: boolean
   reorderViewerTabs?: (fromTabId: string, toIndex: number) => void
   setSplitRatio?: (branchId: string, ratio: number) => void
   openCtsTreeSplit?: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void

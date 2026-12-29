@@ -93,6 +93,8 @@ export function buildFloorplanContextDigest(host: FloorplanCommandHost): Record<
       is_top_block: host.isTop,
       top_block_name: effectiveTopBlock?.name || null,
       top_block_explicit: Boolean(explicitTopId),
+      is_favorite_project: Boolean(host.isFavoriteProject),
+      is_favorite_block: Boolean(host.isFavoriteBlock),
       design_name: sc?.design_name || '',
       fp_ver: host.detail?.fp_version?.fp_ver || sc?.fp_ver || '',
       design_stage: host.detail?.fp_version?.design_stage || sc?.design_stage || null,
