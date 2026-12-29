@@ -111,8 +111,8 @@ def load_inputs(db, settings, comparison, *, observations=False):
         cu_base = load_base_upload(db, conn, cu)
         bu_base = load_base_upload(db, conn, bu) if bu else None
         chain = version_chain(db, conn, cu['version_id'])
-        if bu and request.comparison_kind == 'previous_version' and (str(bu['project_id']) != str(cu['project_id']) or str(bu['version_id']) not in chain):
-            raise DomainError('Previous-version baseline must be on the selected explicit project ancestry', code='invalid_baseline_interval')
+        if bu and request.comparison_kind == 'previous_version' and str(bu['project_id']) != str(cu['project_id']):
+            raise DomainError('Previous-version baseline must belong to the current project', code='invalid_baseline_interval')
         if bu and request.comparison_kind == 'previous_project' and str(bu['project_id']) == str(cu['project_id']):
             raise DomainError('Previous-project baseline requires a different explicit project', code='invalid_baseline_project')
         frozen = comparison['payload'].get('frozen', {})

@@ -492,8 +492,10 @@ def collect_applicable_triage_inputs(
     chain = [str(v) for v in lineage_fn(conn, current_upload["version_id"])] if lineage_fn else version_chain(db, conn, current_upload["version_id"])
     interval = chain
     bvid_str = str(baseline_upload["version_id"])
+    unrelated_baseline = kind == "previous_version" and bvid_str not in chain
     if kind == "previous_version":
-        interval = chain[: chain.index(bvid_str)] if bvid_str in chain else chain
+        # Without a lineage path to the baseline, what older versions changed relative to it is unknown.
+        interval = chain[:1] if unrelated_baseline else chain[: chain.index(bvid_str)]
     wanted = list(dict.fromkeys([*interval, *([bvid_str] if kind == "previous_version" else [])]))
 
     cached_bindings = None
@@ -531,6 +533,8 @@ def collect_applicable_triage_inputs(
         warnings.append({"code": "net_ver_unresolved", "count": unresolved})
     if kind == "previous_version" and baseline_net is None:
         warnings.append({"code": "baseline_net_ver_unresolved", "count": 1})
+    if unrelated_baseline:
+        warnings.append({"code": "baseline_lineage_unresolved", "count": 1})
     same_rtl = kind == "previous_version" and current_net is not None and current_net == baseline_net
 
     notes = []
