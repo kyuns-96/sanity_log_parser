@@ -230,6 +230,10 @@
       "tier": 0,
       "hint": "프로젝트·블록 전환"
     },
+    "scope.open_home": {
+      "tier": 0,
+      "hint": "Floorplan 홈 열기"
+    },
     "scope.set_favorite": {
       "tier": 2,
       "hint": "즐겨찾기 설정"

@@ -60,7 +60,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 
 ---
 
-## 3. Floorplan Review 커맨드 카탈로그 (128 Actions / 39 Queries)
+## 3. Floorplan Review 커맨드 카탈로그 (129 Actions / 39 Queries)
 
 ### A1. 카메라 & 뷰포트 (8)
 - `camera.fit` — 전체 Die 맞춤 (`pane?`)
@@ -112,7 +112,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 ### A5. 탭·분할 창·워크스페이스·UI·프리셋·자·영역 Util·PT·도구·캡처 (34)
 - 탭(5): `tabs.create`, `tabs.select`, `tabs.rename`, `tabs.close`, `tabs.reorder`
 - 분할(9): `split.split`, `split.compare`, `split.focus`, `split.close`, `split.unsplit_all`, `split.swap`, `split.set_camera_sync`, `split.set_pane_view` (`layout` / `cts_tree` / `schematic` / `top_bus`), `split.set_ratio` (`0.2..0.8`)
-- 범위(5): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?`), `scope.set_favorite` **(Tier 2)** (`target: "project"|"block"`, `favorite: bool`, `project?`, `block?` — 개인 즐겨찾기라 쓰기 권한은 요구하지 않음), `scope.set_top_block` **(Tier 2)** (`block?: string|null`, `clear?: bool` — 프로젝트 TOP/Full-chip 블록 별도 지정 또는 해제)
+- 범위(6): `scope.switch_step`, `scope.set_compare`, `scope.select_workspace` (`project?`, `block?`, `version?` — `project`만 주면 그 프로젝트에서 마지막으로 본 블록, 없으면 TOP), `scope.open_home` (블록 선택 홈으로 이동), `scope.set_favorite` **(Tier 2)** (`target: "project"|"block"`, `favorite: bool`, `project?`, `block?` — 개인 즐겨찾기라 쓰기 권한은 요구하지 않음), `scope.set_top_block` **(Tier 2)** (`block?: string|null`, `clear?: bool` — 프로젝트 TOP/Full-chip 블록 별도 지정 또는 해제)
 - UI(3): `ui.set_inspector_tab`, `ui.set_floating_panel` (`mod`/`cts`/`pt`/`nav`), `ui.set_layout` (`stepProgression?`, `inspectorWidth?`, `reuseDialog?`, `topReviewMode?`, `metricsUploadId?`)
 - 프리셋(3): `preset.apply`, `preset.save` **(Tier 2)**, `preset.delete` **(Tier 2)**
 - 자/측정(3): `ruler.measure`, `ruler.clear`, `ruler.set_options` (`subMode`, `autoChop`, `channelsOnly`, `snapOn`, `manhattan`, `explode`, `undo`, `removeIndex`)
@@ -149,6 +149,7 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`, `top.drawing`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (5)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`, `query.top_partition_candidates`
+- 2026-12-29: **블록·프로젝트 전환은 도면 화면에 머문다**(`FloorplanReviewPage.tsx:openScope`): 상단·분할 창·AI 커맨드의 전환이 모두 URL과 함께 바뀌고, 프로젝트만 바꾸면 그 프로젝트에서 마지막으로 본 블록(없으면 TOP)을 연다. 블록 선택 화면은 상단 **홈** 버튼(`scope.open_home`, Tier 0)으로 돌아간다.
 - 2026-12-29: **블록을 열 때의 기본 버전**(`designSteps.ts:pickDefaultVersion`): PoR 버전에 도면이 있으면 그것, 없으면 업로드 순서가 아니라 가장 높은 NET_VER · REV · LAYOUT의 마지막 단계를 연다. 첫 화면 타일도 같은 기준이다. URL의 버전 지정이 있으면 그것이 우선한다. 새 액션/쿼리 ID는 없다.
 - 2026-12-29: **블록 선택 첫 화면**(`page/FloorplanLanding.tsx`, `GET /api/floorplan/overview`): URL이나 사용자가 블록을 지정하지 않으면 첫 블록을 임의로 열지 않고 프로젝트별 블록 목록(최신 NET_VER·단계, 데이터 없음, 최근 본 블록, 검색)을 보여준다. 선택 동작은 기존 `scope.select_workspace`와 같다. 블록 카드는 언제나 TOP 다음 이름 순이며, 프로젝트·블록 즐겨찾기를 별표로 지정하면 즐겨찾기 줄과 프로젝트 목록 앞에 보이며(`POST /api/atlas/preferences/projects`의 `favorite_blocks`, 생략 시 기존 값 유지), 도면을 연 뒤에는 `scope.set_favorite`로도 지정한다. AI 커맨드 바는 도면을 연 뒤에만 있다.
 - 2026-12-28: **비정형 Visio 도면을 그대로 받아 사람이 정리**(`common/floorplan/visio_drawing.py`, `topDrawing.ts`, `TopDrawingView.tsx`, `useTopDrawing.ts`, `canvas/DrawingShapes.tsx`, `GET /api/floorplan/top-plans/{plan_id}/drawing`): Design Atlas가 내보내지 않은 `.vsdx`는 블록을 추정해 넣지 않고 도형을 그린 그대로 연다. 기존 자동 인식(수기 도면)은 이 화면으로 바뀌었고, 내보낸 파일의 복원은 그대로다.

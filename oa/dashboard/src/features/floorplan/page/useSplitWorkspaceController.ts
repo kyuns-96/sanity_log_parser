@@ -45,8 +45,7 @@ export interface UseSplitWorkspaceControllerParams {
   primaryViewApplyTick: number
   compareApplyNonceRef: import("react").RefObject<number>
   promotedPrimaryFpIdRef: import("react").RefObject<string>
-  setProjectId: import("react").Dispatch<import("react").SetStateAction<string>>
-  setSelectedBlockId: import("react").Dispatch<import("react").SetStateAction<string>>
+  openScope: (projectId: string, blockId?: string) => void
   setSelectedFpId: import("react").Dispatch<import("react").SetStateAction<string>>
   setCompareFpId: import("react").Dispatch<import("react").SetStateAction<string>>
   setSelectedUploadId: import("react").Dispatch<import("react").SetStateAction<string>>
@@ -110,8 +109,7 @@ export function useSplitWorkspaceController({
   primaryViewApplyTick,
   compareApplyNonceRef,
   promotedPrimaryFpIdRef,
-  setProjectId,
-  setSelectedBlockId,
+  openScope,
   setSelectedFpId,
   setCompareFpId,
   setSelectedUploadId,
@@ -466,8 +464,7 @@ export function useSplitWorkspaceController({
       (primarySpec.blockId && primarySpec.blockId !== selectedBlockId)
     if (switchingProjOrBlock) {
       if (primarySpec.fpId) promotedPrimaryFpIdRef.current = primarySpec.fpId
-      if (primarySpec.projectId) setProjectId(primarySpec.projectId)
-      if (primarySpec.blockId) setSelectedBlockId(primarySpec.blockId)
+      openScope(primarySpec.projectId || projectId, primarySpec.blockId)
       if (primarySpec.fpId) setSelectedFpId(primarySpec.fpId)
       setCompareFpId('')
       setSelectedUploadId('')
@@ -510,7 +507,7 @@ export function useSplitWorkspaceController({
     setFocusedPaneId(PRIMARY_PANE_ID)
     setFocusedSecondaryBinding(null)
     setCameraSync(cfg.cameraSync)
-  }, [projectId, selectedBlockId, selectedFpId, workspace?.versions, selectSnapshot])
+  }, [openScope, projectId, selectedBlockId, selectedFpId, workspace?.versions, selectSnapshot])
 
   const handleCloseSplitPane = useCallback((targetPaneId: string) => {
     if (targetPaneId === autoTopBusPaneIdRef.current) {
@@ -554,14 +551,13 @@ export function useSplitWorkspaceController({
     }
     if (promotedSrc) {
       promotedPrimaryFpIdRef.current = promotedSrc.fpId
-      setProjectId(promotedSrc.projectId)
-      setSelectedBlockId(promotedSrc.blockId)
+      if (promotedSrc.projectId !== projectId || promotedSrc.blockId !== selectedBlockId) openScope(promotedSrc.projectId, promotedSrc.blockId)
       setSelectedFpId(promotedSrc.fpId)
       setCompareFpId('')
       setSelectedUploadId('')
       initialScopeVersionRef.current = ''
     }
-  }, [secondaryPaneConfigs])
+  }, [openScope, projectId, secondaryPaneConfigs, selectedBlockId])
 
   const handleCloseAutoTopBusSplit = useCallback(() => {
     const paneId = autoTopBusPaneIdRef.current

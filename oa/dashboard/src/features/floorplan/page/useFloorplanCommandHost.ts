@@ -217,11 +217,8 @@ export interface UseFloorplanCommandHostParams {
   setSelectedUploadId: import("react").Dispatch<import("react").SetStateAction<string>>
   openReuseDialog: (initial?: ReuseDialogTab) => void
   setReuseOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>
-  setProjectId: import("react").Dispatch<import("react").SetStateAction<string>>
-  setSelectedBlockId: import("react").Dispatch<import("react").SetStateAction<string>>
-  setSelectedFpId: import("react").Dispatch<import("react").SetStateAction<string>>
-  initialScopeVersionRef: import("react").RefObject<string>
-  initialUrlStepRef: import("react").RefObject<string | null>
+  openScope: (projectId: string, blockId?: string) => void
+  openHome: () => void
   handleReorderViewerTabs: (fromTabId: string, toIndex: number) => void
   setSplitRoot: import("react").Dispatch<import("react").SetStateAction<SplitNode>>
   handleOpenCtsTreeSplit: (sourcePaneId: string, axis: SplitAxis, graphMode?: CtsTreeGraphMode) => void
@@ -429,11 +426,8 @@ export function useFloorplanCommandHost({
   setSelectedUploadId,
   openReuseDialog,
   setReuseOpen,
-  setProjectId,
-  setSelectedBlockId,
-  setSelectedFpId,
-  initialScopeVersionRef,
-  initialUrlStepRef,
+  openScope,
+  openHome,
   handleReorderViewerTabs,
   setSplitRoot,
   handleOpenCtsTreeSplit,
@@ -700,22 +694,11 @@ export function useFloorplanCommandHost({
     setSelectedUploadId,
     openReuseDialog: tab => openReuseDialog(tab || 'project'),
     closeReuseDialog: () => setReuseOpen(false),
+    openHome,
     selectWorkspaceScope: opts => {
-      if (opts.projectId && opts.projectId !== projectId) {
-        setProjectId(opts.projectId)
-        if (opts.blockId) setSelectedBlockId(opts.blockId)
-        setSelectedFpId('')
-        setSelectedUploadId('')
-        initialScopeVersionRef.current = ''
-        initialUrlStepRef.current = null
-        return
-      }
-      if (opts.blockId && opts.blockId !== selectedBlockId) {
-        setSelectedBlockId(opts.blockId)
-        setSelectedFpId('')
-        setSelectedUploadId('')
-        initialScopeVersionRef.current = ''
-        initialUrlStepRef.current = null
+      const nextProjectId = opts.projectId || projectId
+      if (nextProjectId !== projectId || (opts.blockId && opts.blockId !== selectedBlockId)) {
+        openScope(nextProjectId, opts.blockId)
         return
       }
       if (opts.versionGroupKey) {

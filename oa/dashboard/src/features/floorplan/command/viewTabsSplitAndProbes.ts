@@ -62,6 +62,7 @@ export type ViewTabsSplitAndProbesActionType =
   | 'scope.switch_step'
   | 'scope.set_compare'
   | 'scope.select_workspace'
+  | 'scope.open_home'
   | 'ui.set_inspector_tab'
   | 'ui.set_floating_panel'
   | 'ui.set_layout'
@@ -96,6 +97,7 @@ const TABS_SPLIT_AND_PROBES_TYPES: ReadonlySet<FloorplanAction['type']> = new Se
   'scope.switch_step',
   'scope.set_compare',
   'scope.select_workspace',
+  'scope.open_home',
   'ui.set_inspector_tab',
   'ui.set_floating_panel',
   'ui.set_layout',
@@ -328,6 +330,16 @@ export async function executeViewTabsSplitAndProbesAction(
       return
     }
 
+    case 'scope.open_home': {
+      if (!host.openHome) {
+        record(false, 'Floorplan 홈 기능이 연결되지 않았습니다.')
+        return
+      }
+      host.openHome()
+      record(true, 'Floorplan 홈(블록 선택)으로 이동')
+      return
+    }
+
     case 'scope.select_workspace': {
       if (!host.selectWorkspaceScope) {
         record(false, '워크스페이스 전환 기능이 연결되지 않았습니다.')
@@ -348,7 +360,11 @@ export async function executeViewTabsSplitAndProbesAction(
           const bq = action.block.toLowerCase()
           const bHit = pHit.blocks.find(b => b.id === action.block || b.name.toLowerCase() === bq)
             || pHit.blocks.find(b => b.name.toLowerCase().includes(bq))
-          if (bHit) targetBlkId = bHit.id
+          if (!bHit) {
+            record(false, `블록 '${action.block}'을 찾지 못했습니다.`)
+            return
+          }
+          targetBlkId = bHit.id
         }
       } else if (action.block) {
         const curProj = host.projects.find(p => p.id === host.projectId)
