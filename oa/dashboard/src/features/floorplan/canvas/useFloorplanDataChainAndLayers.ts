@@ -1,3 +1,4 @@
+import { buildFlowOverview, flowAround } from '../flowOverview'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MouseEvent as ReactMouseEvent, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
 import { round2 } from '@/lib/math'
 import type { CellHighlightLayer } from '../cellGl'
@@ -252,10 +253,40 @@ export function useFloorplanDataChainAndLayers({
     }
   }, [isStepIsolated, currentFlowStep, dataFlowStepPlan, flowStepMode, activeFlowStepIndex])
 
-  const linkedKeys = useMemo(
-    () => linkedGroupKeys(layers.datapaths && !isCtsEnabled && flowEdges || [], activeFocusModule),
-    [layers.datapaths, isCtsEnabled, flowEdges, activeFocusModule],
+  const flowOverview = useMemo(
+    () => (hasMermaidFlow && flowEdges && !flowView && flowStepMode === 'all' ? buildFlowOverview(chartSource, flowEdges, cellLegendItems) : null),
+    [hasMermaidFlow, chartSource, flowEdges, flowView, flowStepMode, cellLegendItems],
   )
+  // The first click on a subgraph keeps it open; the next one, on a block inside it, narrows to that block.
+  const [openUnitKey, setOpenUnitKey] = useState('')
+  const flowAlone = activeFocusModule === selectedModule && openUnitKey !== selectedModule
+  function openFlowUnit(key: string): boolean {
+    const unit = flowOverview?.unitByKey.get(key)
+    if (!unit || unit.keys.length === 1) return false
+    if (key === openUnitKey && key === selectedModule) {
+      setOpenUnitKey('')
+      return true
+    }
+    if (unit.keys.includes(selectedModule)) {
+      setOpenUnitKey('')
+      return false
+    }
+    setOpenUnitKey(key)
+    return false
+  }
+  const flowScope = useMemo(() => {
+    if (!flowOverview || !flowEdges || !flowOverview.unitByKey.has(activeFocusModule)) return null
+    return flowAround(flowOverview, flowEdges, activeFocusModule, flowAlone)
+  }, [flowOverview, flowEdges, activeFocusModule, flowAlone])
+  const linkedKeys = useMemo(() => {
+    if (flowScope) {
+      return new Set([
+        ...(flowAlone ? [] : flowOverview?.unitByKey.get(activeFocusModule)?.keys || []),
+        ...flowScope.flatMap(e => [`grp:${e.fromGroupId}`, `grp:${e.toGroupId}`]),
+      ])
+    }
+    return linkedGroupKeys(hasMermaidFlow && flowEdges || [], activeFocusModule)
+  }, [flowScope, flowOverview, hasMermaidFlow, flowEdges, activeFocusModule, flowAlone])
 
   const moduleShapes = useMemo(() => {
     if (cellPackStore) return []
@@ -337,7 +368,9 @@ export function useFloorplanDataChainAndLayers({
     const sep = cellPackStore?.index.hier_separator || '/'
     const exactByInst = new Map<string, ModuleLayer>()
     const prefixLayers: ModuleLayer[] = []
-    for (const layer of moduleLayers) {
+    for (const painted of moduleLayers) {
+      // Behind a data flow, tinted macros read as areas; heavy outlines would compete with the arrows.
+      const layer = hasMermaidFlow && painted.groupId ? { ...painted, fillStyle: 'fill' as const } : painted
       if (layer.isPin || layer.path.toLowerCase().startsWith('pin:')) continue
       const fKey = moduleLayerFocusKey(layer)
       if (
@@ -368,7 +401,7 @@ export function useFloorplanDataChainAndLayers({
       }
     }
     return out
-  }, [moduleLayers, effectiveMacros, cellPackStore, isStepIsolated, stepActiveKeys, flowStepMode, stepTrailKeys, activeFocusModule, linkedKeys])
+  }, [moduleLayers, hasMermaidFlow, effectiveMacros, cellPackStore, isStepIsolated, stepActiveKeys, flowStepMode, stepTrailKeys, activeFocusModule, linkedKeys])
 
   // Merge all grouped std-cell layers + active selected-module previews + BIST controller std-cells into ONE WebGL2 draw per group
   const cellHighlightLayers: CellHighlightLayer[] = useMemo(() => {
@@ -601,6 +634,7 @@ export function useFloorplanDataChainAndLayers({
       hoveredBistGroup,
       selectedBistGroup,
       hasMermaidFlow,
+      flowOverview,
       flowStepMode,
       stepActiveKeys,
       stepTrailKeys,
@@ -630,6 +664,7 @@ export function useFloorplanDataChainAndLayers({
       hoveredBistGroup,
       selectedBistGroup,
       hasMermaidFlow,
+      flowOverview,
       flowStepMode,
       stepActiveKeys,
       stepTrailKeys,
@@ -647,6 +682,8 @@ export function useFloorplanDataChainAndLayers({
       layersDatapaths: layers.datapaths,
       flowEdges,
       flowView,
+      flowOverview,
+      flowScope,
       flowStepMode,
       stepPlan: dataFlowStepPlan,
       activeStepIndex: activeFlowStepIndex,
@@ -673,6 +710,8 @@ export function useFloorplanDataChainAndLayers({
       layers.datapaths,
       flowEdges,
       flowView,
+      flowOverview,
+      flowScope,
       flowStepMode,
       dataFlowStepPlan,
       activeFlowStepIndex,
@@ -909,6 +948,9 @@ export function useFloorplanDataChainAndLayers({
     moduleShapes,
     allLegacyShapes,
     activeFocusModule,
+    linkedKeys,
+    flowOverview,
+    openFlowUnit,
     macroModuleMap,
     cellHighlightLayers,
     cellLegendItems,

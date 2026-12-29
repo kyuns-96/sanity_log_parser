@@ -101,6 +101,9 @@ interface HardMacrosSvgLayerProps {
   hasModuleLayers: boolean
   bistControllerMacroMap: Map<string, { bistGroup: string; color: string; controller: string }>
   macroModuleMap: Map<string, ModuleLayer>
+  linkedKeys: ReadonlySet<string>
+  /** Tints macros lightly, as the ground of a data flow. */
+  soft: boolean
   bistColorMap: Map<string, string>
   ahbHighlightInsts: Set<string> | undefined
   ctsMacroOutlineMap: Map<string, { color: string; isSelected: boolean; isSibling: boolean; dimmed: boolean; primarySinkIdx: number | null; outOfBound: boolean }>
@@ -135,6 +138,8 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
   hasModuleLayers,
   bistControllerMacroMap,
   macroModuleMap,
+  linkedKeys,
+  soft,
   bistColorMap,
   ahbHighlightInsts,
   ctsMacroOutlineMap,
@@ -164,7 +169,7 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
         const modLayer = !activeFocusBist ? macroModuleMap.get(m.inst_name) : undefined
         const modFocusKey = modLayer ? moduleLayerFocusKey(modLayer) : ''
         const isModFocused = Boolean(activeFocusModule && modLayer && (modFocusKey === activeFocusModule || modLayer.path === activeFocusModule))
-        const modDimmed = Boolean(activeFocusModule && hasModuleLayers && !isModFocused)
+        const modDimmed = Boolean(activeFocusModule && hasModuleLayers && !isModFocused && !linkedKeys.has(modFocusKey))
         const dimmed = bistDimmed || modDimmed
         const hasCollision = outOfBounds.has(m.inst_name) || overlapping.has(m.inst_name)
         const bCol = colorBy === 'bist' && effBistGroup ? (ctrlBistInfo?.color || bistColorMap.get(effBistGroup)) : undefined
@@ -176,6 +181,8 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
         const ctsMacroEntry = (ctsActive || ctsLongestSinksActive) ? ctsMacroOutlineMap.get(m.inst_name) : undefined
         const ctsMacroCol = ctsMacroEntry?.color
         const ctsMacroDimmed = Boolean(ctsMacroEntry?.dimmed)
+        const isMacroFilled = Boolean(modLayer && modLayer.fillStyle === 'fill')
+        const isFlowTint = Boolean(soft && isMacroFilled)
         const line = hasCollision
           ? 'var(--fp-danger)'
           : m.unplaced
@@ -186,11 +193,10 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
                 ? '#7c3aed'
                 : m.locked
                   ? 'var(--fp-locked)'
-                  : accentCol
+                  : (isFlowTint && accentCol ? hexWithAlpha(accentCol, 0.55) : accentCol)
                     || (ctsLongestSinksActive && ctsMacroCol
                       ? (ctsMacroDimmed ? hexWithAlpha(ctsMacroCol, 0.38) : ctsMacroCol)
                       : (m.changed ? 'var(--fp-changed)' : `var(--fp-${kind}-line)`))
-        const isMacroFilled = Boolean(modLayer && modLayer.fillStyle === 'fill')
         const fill = ctsActive
           ? (ctsMacroCol
               ? hexWithAlpha(
@@ -203,7 +209,7 @@ const HardMacrosSvgLayer = memo(function HardMacrosSvgLayer({
                 )
               : 'var(--fp-cts-macro-fill)')
           : modLayer
-            ? (isMacroFilled
+            ? isFlowTint ? hexWithAlpha(modLayer.color, isDarkTheme ? 0.24 : 0.16) : (isMacroFilled
                 ? hexWithAlpha(modLayer.color, isModFocused ? Math.min(0.56, Math.max(0.24, cellOpacity * 0.62)) : Math.min(0.40, Math.max(0.14, cellOpacity * 0.42)))
                 : `var(--fp-${kind}-fill)`)
             : bCol
@@ -483,6 +489,7 @@ export interface FloorplanSvgWorldProps {
   colorBy: ColorBy
   bistControllerMacroMap: Map<string, { bistGroup: string; color: string; controller: string; }>
   macroModuleMap: Map<string, ModuleLayer>
+  linkedKeys: ReadonlySet<string>
   bistColorMap: Map<string, string>
   ahbHighlightInsts: Set<string> | undefined
   ctsMacroOutlineMap: Map<string, { color: string; isSelected: boolean; isSibling: boolean; dimmed: boolean; primarySinkIdx: number | null; outOfBound: boolean; }>
@@ -609,6 +616,7 @@ export function FloorplanSvgWorld({
   colorBy,
   bistControllerMacroMap,
   macroModuleMap,
+  linkedKeys,
   bistColorMap,
   ahbHighlightInsts,
   ctsMacroOutlineMap,
@@ -666,6 +674,7 @@ export function FloorplanSvgWorld({
   macroHandlersRef.current = { onMacroMouseDown, onMacroHover, setHoveredName }
   // Blocks named by a pill need no second marker under it.
   const pillKeys = new Set(groupFlowOverlay.nodes.filter(n => n.hasPill).map(n => n.key))
+  const inFlow = (layer: ModuleLayer) => Boolean(groupFlowOverlay.isDag && layer.groupId)
 
   const precomputedMacros = useMemo<PrecomputedMacroSvg[]>(() => {
     return sandbox.effectiveMacros.map(m => {
@@ -1058,6 +1067,8 @@ export function FloorplanSvgWorld({
             <g clipPath={`url(#${uid}-die)`} mask={`url(#${uid}-cells)`} pointerEvents="none">
               {allLegacyShapes.map(({ layer, mr, prepared, contour }) => {
                 const focused = layer.path === selectedModule || (Boolean(layer.groupName) && layer.groupName === activeFocusBist)
+                const flat = inFlow(layer)
+                const faded = flat && linkedKeys.size > 0 && !linkedKeys.has(moduleLayerFocusKey(layer)) && moduleLayerFocusKey(layer) !== activeFocusModule
                 const outerFillOp = lod === 'detail'
                   ? (focused ? 0.05 : 0.025) * contour.fillScale
                   : lod === 'regional'
@@ -1070,14 +1081,14 @@ export function FloorplanSvgWorld({
                     : (focused ? 0.29 : 0.18) * contour.fillScale
                 const hasPoints = Boolean(prepared.pointsUm && prepared.pointsUm.length > 0)
                 return (
-                  <g key={layer.path}>
+                  <g key={layer.path} opacity={faded ? 0.25 : undefined}>
                     {contour.outer ? (
                       <path
                         d={contour.outer}
                         fillRule="evenodd"
                         style={{ fill: layer.color, stroke: layer.color }}
                         fillOpacity={outerFillOp}
-                        strokeOpacity={lod === 'detail' ? (focused ? 0.72 : 0.45) : 0.9}
+                        strokeOpacity={lod === 'detail' ? (focused ? 0.72 : 0.45) : flat ? 0.55 : 0.9}
                         strokeDasharray={lod === 'detail' ? `${px(4)} ${px(3)}` : undefined}
                         strokeWidth={px(focused ? 1.9 : 1.2)}
                         strokeLinejoin="round"
@@ -1096,7 +1107,7 @@ export function FloorplanSvgWorld({
                         />
                       )
                     )}
-                    {contour.core && coreFillOp > 0 && (
+                    {contour.core && coreFillOp > 0 && !flat && (
                       <path d={contour.core} fillRule="evenodd" style={{ fill: layer.color }} fillOpacity={coreFillOp} />
                     )}
                   </g>
@@ -1305,6 +1316,8 @@ export function FloorplanSvgWorld({
             hasModuleLayers={moduleLayers.length > 0}
             bistControllerMacroMap={bistControllerMacroMap}
             macroModuleMap={macroModuleMap}
+            linkedKeys={linkedKeys}
+            soft={groupFlowOverlay.isDag}
             bistColorMap={bistColorMap}
             ahbHighlightInsts={ahbHighlightInsts}
             ctsMacroOutlineMap={ctsMacroOutlineMap}
@@ -1312,7 +1325,7 @@ export function FloorplanSvgWorld({
             handlersRef={macroHandlersRef}
           />
 
-          {moduleShapes.filter(({ layer }) => !pillKeys.has(moduleLayerFocusKey(layer))).map(({ layer, mr }) => (
+          {moduleShapes.filter(({ layer }) => !inFlow(layer) && !pillKeys.has(moduleLayerFocusKey(layer))).map(({ layer, mr }) => (
             <g key={`mod-${layer.path}`} transform={screen(mr.cx, -mr.cy)} pointerEvents="none" className={`fp-mod-marker${layer.path === selectedModule ? ' is-focused' : ''}`} style={{ color: layer.color }}>
               <circle r={4} />
               <text x={9} y={4}>{layer.path}</text>

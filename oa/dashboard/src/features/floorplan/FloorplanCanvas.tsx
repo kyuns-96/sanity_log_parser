@@ -609,7 +609,7 @@ export function FloorplanCanvas({
   // 6. Data Chain, BIST Groups, Module Highlights & Pill/Arc Flow Layout
   const {
     activeFocusBist, bistColorMap, regionByPath, bistVisualGroups, bistControllerMacroMap,
-    moduleShapes, allLegacyShapes, activeFocusModule, macroModuleMap, cellHighlightLayers,
+    moduleShapes, allLegacyShapes, activeFocusModule, linkedKeys, flowOverview, openFlowUnit, macroModuleMap, cellHighlightLayers,
     cellLegendItems, pinHighlightMarkers, groupOrderByKey, dataFlowStepPlan, activeFlowStepIndex,
     flowchartLayout, currentFlowStep, cellLabelLayout, groupFlowOverlay,
     hasCustomFlowOffsets, draggingFlowId, hoveredFlowSegId, setHoveredFlowSegId, flowDragRef, flowDragMovedRef,
@@ -1071,7 +1071,7 @@ export function FloorplanCanvas({
           k={k} isCameraMoving={cameraMovingUntilRef.current > performance.now()}
           compareScene={compareScene} selectedInst={selectedInst} selectedSet={selectedSet}
           hoveredName={hoveredName} colorBy={colorBy} bistControllerMacroMap={bistControllerMacroMap}
-          macroModuleMap={macroModuleMap} bistColorMap={bistColorMap} ahbHighlightInsts={ahbHighlightInsts}
+          macroModuleMap={macroModuleMap} linkedKeys={linkedKeys} bistColorMap={bistColorMap} ahbHighlightInsts={ahbHighlightInsts}
           ctsMacroOutlineMap={ctsMacroOutlineMap} cellOpacity={cellOpacity}
           onMacroMouseDown={onMacroMouseDown} onMacroHover={onMacroHover}
           moduleShapes={moduleShapes} guides={guides} liveGuidesRef={liveGuidesRef}
@@ -1197,7 +1197,7 @@ export function FloorplanCanvas({
           startArcDrag={startArcDrag} setGroupPillOffsets={setGroupPillOffsets}
           setGroupFlowArcOffsets={setGroupFlowArcOffsets} emitViewStateNow={emitViewStateNow}
           setHoveredBistGroup={setHoveredBistGroup} setHoveredModule={setHoveredModule}
-          hoveredFlowSegId={hoveredFlowSegId} setHoveredFlowSegId={setHoveredFlowSegId} onSelectBistGroup={onSelectBistGroup}
+          openFlowUnit={openFlowUnit} hoveredFlowSegId={hoveredFlowSegId} setHoveredFlowSegId={setHoveredFlowSegId} onSelectBistGroup={onSelectBistGroup}
           onFocusModule={onFocusModule} stageRef={stageRef} marqueeRef={marqueeRef}
           hasCtsLegend={hasCtsLegend} onCtsViewChange={onCtsViewChange}
           ctsDefaultRight={ctsDefaultRight} ctsLegendZIndex={ctsLegendZIndex}
@@ -1282,7 +1282,7 @@ export function FloorplanCanvas({
       {flowDock && (
         <FlowchartDock
           layout={flowDock.layout} flowEdges={flowEdges || []} legendItems={cellLegendItems} orderByKey={groupOrderByKey}
-          stepPlan={flowDock.stepPlan} activeStepIndex={activeFlowStepIndex} stepMode={effectiveFlowStepMode} flowView={flowView}
+          stepPlan={flowDock.stepPlan} activeStepIndex={activeFlowStepIndex} stepMode={effectiveFlowStepMode} flowView={flowView} omitted={flowOverview?.omitted ?? 0}
           focusKey={activeFocusModule} selectedKey={selectedModule} hoveredEdgeId={draggingFlowId || hoveredFlowSegId}
           stageW={stageSize.w} open={flowDockOpen} isPaneActive={isPaneActive} onOpenChange={setFlowDockOpen}
           onHoverNode={setHoveredModule} onHoverEdge={setHoveredFlowSegId} onSelectNode={onFocusModule}
