@@ -2,10 +2,12 @@
 //! and MAGE / PlaceReasoner-Beta 4 Normalized Human-Likeness Metrics (S_notch, S_whitespace,
 //! S_pocket, S_alignment) + Proxy QoR Metrics.
 use crate::auto_place_types::{
-    def_to_openroad_orient, effective_hard_blockages, normalize_def_orient, oriented_size,
-    point_in_polygon, polygon_area, rect_gap_distance, rect_inside_polygon, rects_overlap, round4,
+    def_to_openroad_orient, effective_hard_blockages, expand_rects_halo, macro_body_rects_local,
+    normalize_def_orient, oriented_size, point_in_polygon, polygon_area, rect_gap_distance,
+    rects_inside_polygon, rects_list_overlap, rects_overlap, round4, shift_rects,
     transform_local_point, AutoPlacementInputPack, DrcViolationItem, HumanLikenessScores,
-    LegalityCheck, MacroPlacementOut, PlacementRequest, ProxyMetrics, SubBlockPolygonOut,
+    LegalityCheck, MacroInstanceSpec, MacroPlacementOut, PlacementRequest, ProxyMetrics,
+    SubBlockPolygonOut,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -37,6 +39,25 @@ pub fn macro_halo_rect(m: &MacroPlacementOut) -> [f64; 4] {
     ]
 }
 
+fn macro_body_rects_world(
+    m: &MacroPlacementOut,
+    spec_by_name: &FxHashMap<&str, &MacroInstanceSpec>,
+    pack: &AutoPlacementInputPack,
+) -> Vec<[f64; 4]> {
+    if let Some(spec) = spec_by_name.get(m.inst_name.as_str()) {
+        if spec.polygon.len() >= 3 {
+            let (mw, mh) = pack
+                .macro_masters
+                .get(&spec.master)
+                .map(|mm| (mm.width_um, mm.height_um))
+                .unwrap_or((spec.width_um, spec.height_um));
+            let local = macro_body_rects_local(&spec.polygon, mw, mh, &m.orient);
+            return shift_rects(&local, m.x, m.y);
+        }
+    }
+    vec![macro_body_rect(m)]
+}
+
 pub fn min_channel_um(pack: &AutoPlacementInputPack, req: &PlacementRequest) -> f64 {
     let ten_std_rows = (pack.tech_spec.site_height_um * 10.0).max(10.0);
     req.channel_um.max(ten_std_rows)
@@ -61,10 +82,26 @@ pub fn check_legality(
     let mut pdn_snap_misaligned = 0usize;
 
     let hard_blockages = effective_hard_blockages(pack, req);
+    let spec_by_name: FxHashMap<&str, &MacroInstanceSpec> = pack
+        .hypergraph_summary
+        .macros
+        .iter()
+        .map(|s| (s.inst_name.as_str(), s))
+        .collect();
+    let body_rects_all: Vec<Vec<[f64; 4]>> = placements
+        .iter()
+        .map(|m| macro_body_rects_world(m, &spec_by_name, pack))
+        .collect();
+    let halo_rects_all: Vec<Vec<[f64; 4]>> = placements
+        .iter()
+        .zip(body_rects_all.iter())
+        .map(|(m, brs)| expand_rects_halo(brs, m.halo_um))
+        .collect();
 
-    for m in placements {
+    for (idx, m) in placements.iter().enumerate() {
         let body = macro_body_rect(m);
-        if !rect_inside_polygon(body, &core_poly, EPS) {
+        let body_rects = &body_rects_all[idx];
+        if !rects_inside_polygon(body_rects, &core_poly, EPS) {
             out_of_bounds.push(m.inst_name.clone());
             violations.push(DrcViolationItem {
                 rule: "containment".to_string(),
@@ -76,7 +113,7 @@ pub fn check_legality(
         }
         // Hard blockage check (only active when req.respect_blockages is explicitly enabled)
         for (blk_name, blk_bbox) in &hard_blockages {
-            if rects_overlap(body, *blk_bbox, EPS) {
+            if body_rects.iter().any(|&r| rects_overlap(r, *blk_bbox, EPS)) {
                 blockage_collisions.push(format!("{} <-> {}", m.inst_name, blk_name));
                 violations.push(DrcViolationItem {
                     rule: "hard_blockage".to_string(),
@@ -123,21 +160,25 @@ pub fn check_legality(
         if !pack.boundary_pins.is_empty() {
             let mut near_io = false;
             for pin in &pack.boundary_pins {
-                let dx = if pin.x_um < body[0] {
-                    body[0] - pin.x_um
-                } else if pin.x_um > body[2] {
-                    pin.x_um - body[2]
-                } else {
-                    0.0
-                };
-                let dy = if pin.y_um < body[1] {
-                    body[1] - pin.y_um
-                } else if pin.y_um > body[3] {
-                    pin.y_um - body[3]
-                } else {
-                    0.0
-                };
-                if dx + dy < io_keepout.min(req.halo_um.max(2.0)) - EPS {
+                let mut min_d = f64::INFINITY;
+                for &r in body_rects {
+                    let dx = if pin.x_um < r[0] {
+                        r[0] - pin.x_um
+                    } else if pin.x_um > r[2] {
+                        pin.x_um - r[2]
+                    } else {
+                        0.0
+                    };
+                    let dy = if pin.y_um < r[1] {
+                        r[1] - pin.y_um
+                    } else if pin.y_um > r[3] {
+                        pin.y_um - r[3]
+                    } else {
+                        0.0
+                    };
+                    min_d = min_d.min(dx + dy);
+                }
+                if min_d < io_keepout.min(req.halo_um.max(2.0)) - EPS {
                     near_io = true;
                     break;
                 }
@@ -155,14 +196,18 @@ pub fn check_legality(
         }
     }
 
-    // Pairwise macro body & halo non-overlap + channel width
+    // Pairwise macro body & halo non-overlap + channel width (exact rectilinear sub-rect support)
     for i in 0..placements.len() {
         let a_body = macro_body_rect(&placements[i]);
         let a_halo = macro_halo_rect(&placements[i]);
+        let a_body_rects = &body_rects_all[i];
+        let a_halo_rects = &halo_rects_all[i];
         for j in (i + 1)..placements.len() {
             let b_body = macro_body_rect(&placements[j]);
             let b_halo = macro_halo_rect(&placements[j]);
-            if rects_overlap(a_body, b_body, EPS) {
+            let b_body_rects = &body_rects_all[j];
+            let b_halo_rects = &halo_rects_all[j];
+            if rects_overlap(a_body, b_body, EPS) && rects_list_overlap(a_body_rects, b_body_rects, EPS) {
                 overlaps.push(format!("{} <-> {}", placements[i].inst_name, placements[j].inst_name));
                 violations.push(DrcViolationItem {
                     rule: "overlap".to_string(),
@@ -179,7 +224,7 @@ pub fn check_legality(
                         a_body[3].min(b_body[3]),
                     ]),
                 });
-            } else if rects_overlap(a_halo, b_halo, EPS) {
+            } else if rects_overlap(a_halo, b_halo, EPS) && rects_list_overlap(a_halo_rects, b_halo_rects, EPS) {
                 overlaps.push(format!(
                     "{} <-> {} (halo)",
                     placements[i].inst_name, placements[j].inst_name
@@ -200,17 +245,23 @@ pub fn check_legality(
                     ]),
                 });
             } else {
-                // Check narrow non-abutted channel (< ch_min but > halo_sum)
-                let (dx, dy) = rect_gap_distance(a_body, b_body);
-                let x_overlap = a_body[0] < b_body[2] - EPS && a_body[2] > b_body[0] + EPS;
-                let y_overlap = a_body[1] < b_body[3] - EPS && a_body[3] > b_body[1] + EPS;
-                let gap = if y_overlap && !x_overlap {
-                    dx
-                } else if x_overlap && !y_overlap {
-                    dy
-                } else {
-                    f64::INFINITY
-                };
+                // Check narrow non-abutted channel (< ch_min but > halo_sum) across sub-rects
+                let mut gap = f64::INFINITY;
+                for &ar in a_body_rects {
+                    for &br in b_body_rects {
+                        let (dx, dy) = rect_gap_distance(ar, br);
+                        let x_overlap = ar[0] < br[2] - EPS && ar[2] > br[0] + EPS;
+                        let y_overlap = ar[1] < br[3] - EPS && ar[3] > br[1] + EPS;
+                        let g = if y_overlap && !x_overlap {
+                            dx
+                        } else if x_overlap && !y_overlap {
+                            dy
+                        } else {
+                            f64::INFINITY
+                        };
+                        gap = gap.min(g);
+                    }
+                }
                 // Narrow unusable channel (wider than tight abutment but narrower than routing channel)
                 let abut_tol = (placements[i].halo_um[0] + placements[j].halo_um[2]).max(2.0) + 0.5;
                 if gap > abut_tol && gap < ch_min - EPS {
@@ -297,7 +348,19 @@ pub fn compute_human_likeness_scores(
         .into_iter()
         .map(|(_, bbox)| bbox)
         .collect();
-    let macro_rects: Vec<[f64; 4]> = placements.iter().map(macro_halo_rect).collect();
+    let spec_by_name: FxHashMap<&str, &MacroInstanceSpec> = pack
+        .hypergraph_summary
+        .macros
+        .iter()
+        .map(|s| (s.inst_name.as_str(), s))
+        .collect();
+    let macro_rects: Vec<[f64; 4]> = placements
+        .iter()
+        .flat_map(|m| {
+            let brs = macro_body_rects_world(m, &spec_by_name, pack);
+            expand_rects_halo(&brs, m.halo_um)
+        })
+        .collect();
 
     for gy in 0..GRID {
         let py = cy0 + (gy as f64 + 0.5) * dy;

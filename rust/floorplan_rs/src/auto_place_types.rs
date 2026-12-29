@@ -225,6 +225,14 @@ pub struct MacroInstanceSpec {
     pub orient: String,
     #[serde(default)]
     pub halo_um: [f64; 4],
+    /// Optional local unrotated rectilinear polygon vertices [[u, v], ...] (e.g., 30~40-vertex Analog IP)
+    #[serde(default)]
+    pub polygon: Vec<[f64; 2]>,
+    /// Preserved original placement hint for complex polygon macros in Clean-Slate mode
+    #[serde(default)]
+    pub orig_llx: Option<f64>,
+    #[serde(default)]
+    pub orig_lly: Option<f64>,
     #[serde(default)]
     pub locked: bool,
 }
@@ -864,6 +872,125 @@ pub fn rects_overlap(a: [f64; 4], b: [f64; 4], eps: f64) -> bool {
     a[0] < b[2] - eps && a[2] > b[0] + eps && a[1] < b[3] - eps && a[3] > b[1] + eps
 }
 
+#[inline]
+pub fn rects_list_overlap(a: &[[f64; 4]], b: &[[f64; 4]], eps: f64) -> bool {
+    for &ra in a {
+        for &rb in b {
+            if rects_overlap(ra, rb, eps) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Exact horizontal-slab rectilinear decomposition of a polygon into disjoint axis-aligned rectangles.
+/// Handles 30~40-vertex Analog IP polygons cleanly without collapsing concave cavities to a bounding box.
+pub fn decompose_rectilinear_polygon(poly: &[[f64; 2]]) -> Vec<[f64; 4]> {
+    let n = poly.len();
+    if n < 4 {
+        return Vec::new();
+    }
+    // Check rectilinear (all edges axis-aligned)
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        if (a[0] - b[0]).abs() > 0.05 && (a[1] - b[1]).abs() > 0.05 {
+            return Vec::new();
+        }
+    }
+    let mut ys: Vec<f64> = poly.iter().map(|p| round4(p[1])).collect();
+    ys.sort_by(|a, b| a.total_cmp(b));
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+    if ys.len() < 2 {
+        return Vec::new();
+    }
+    let mut out: Vec<[f64; 4]> = Vec::new();
+    let mut prev_runs: Vec<(f64, f64, usize)> = Vec::new();
+    for w in ys.windows(2) {
+        let (y0, y1) = (w[0], w[1]);
+        if y1 - y0 <= 1e-3 {
+            continue;
+        }
+        let ym = 0.5 * (y0 + y1);
+        let mut hits: Vec<f64> = Vec::new();
+        for i in 0..n {
+            let a = poly[i];
+            let b = poly[(i + 1) % n];
+            if (a[1] <= ym && ym < b[1]) || (b[1] <= ym && ym < a[1]) {
+                let x = a[0] + ((ym - a[1]) * (b[0] - a[0])) / (b[1] - a[1]);
+                hits.push(round4(x));
+            }
+        }
+        hits.sort_by(|a, b| a.total_cmp(b));
+        let mut next_runs: Vec<(f64, f64, usize)> = Vec::new();
+        for pair in hits.chunks_exact(2) {
+            let (x0, x1) = (pair[0], pair[1]);
+            if x1 - x0 <= 1e-3 {
+                continue;
+            }
+            if let Some(&(_, _, ridx)) = prev_runs
+                .iter()
+                .find(|&&(px0, px1, idx)| (px0 - x0).abs() <= 1e-2 && (px1 - x1).abs() <= 1e-2 && (out[idx][3] - y0).abs() <= 1e-2)
+            {
+                out[ridx][3] = y1;
+                next_runs.push((x0, x1, ridx));
+            } else {
+                let ridx = out.len();
+                out.push([x0, y0, x1, y1]);
+                next_runs.push((x0, x1, ridx));
+            }
+        }
+        prev_runs = next_runs;
+    }
+    out
+}
+
+/// Returns oriented body sub-rectangles relative to `(llx=0, lly=0)` for a macro.
+pub fn macro_body_rects_local(
+    local_poly: &[[f64; 2]],
+    mw: f64,
+    mh: f64,
+    orient: &str,
+) -> Vec<[f64; 4]> {
+    if local_poly.len() >= 3 {
+        let world: Vec<[f64; 2]> = local_poly
+            .iter()
+            .map(|&[u, v]| {
+                let (wx, wy) = transform_local_point(u, v, mw, mh, orient, 0.0, 0.0);
+                [round4(wx), round4(wy)]
+            })
+            .collect();
+        let rects = decompose_rectilinear_polygon(&world);
+        if !rects.is_empty() {
+            return rects;
+        }
+    }
+    let (ow, oh) = oriented_size(mw, mh, orient);
+    vec![[0.0, 0.0, round4(ow), round4(oh)]]
+}
+
+#[inline]
+pub fn shift_rects(local_rects: &[[f64; 4]], dx: f64, dy: f64) -> Vec<[f64; 4]> {
+    local_rects
+        .iter()
+        .map(|&r| [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy])
+        .collect()
+}
+
+#[inline]
+pub fn expand_rects_halo(body_rects: &[[f64; 4]], halo: [f64; 4]) -> Vec<[f64; 4]> {
+    body_rects
+        .iter()
+        .map(|&r| [r[0] - halo[0], r[1] - halo[1], r[2] + halo[2], r[3] + halo[3]])
+        .collect()
+}
+
+#[inline]
+pub fn rects_inside_polygon(rects: &[[f64; 4]], poly: &[[f64; 2]], eps: f64) -> bool {
+    rects.iter().all(|&r| rect_inside_polygon(r, poly, eps))
+}
+
 /// Returns active hard blockages for macro placement & legality checks.
 /// When `req.respect_blockages` is false (the default), placement blockages are ignored
 /// because DEF hard/soft blockages are primarily std-cell keepouts around prior macro positions.
@@ -1275,6 +1402,10 @@ pub fn build_auto_placement_input_rs<'py>(
             m.locked = is_locked;
             if m.hier_group.is_empty() {
                 m.hier_group = hier_prefix(&m.inst_name, raw.hier_depth);
+            }
+            if m.polygon.len() >= 3 && m.orig_llx.is_none() && m.orig_lly.is_none() {
+                m.orig_llx = m.llx;
+                m.orig_lly = m.lly;
             }
             if raw.ignore_existing_cells && !is_locked {
                 m.llx = None;

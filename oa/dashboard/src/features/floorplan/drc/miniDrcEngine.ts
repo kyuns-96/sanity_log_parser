@@ -10,7 +10,17 @@
  * 5. PDN Grid Alignment: macro origin alignment error == 0 against PDN strap pitch/offset
  */
 import type { EditableBlockage, FloorplanScene, MacroOverride, Orient } from '../api/types'
-import { orientedSize, pointInPolygon, polygonsOverlap } from '../api/geometry'
+import {
+  macroWorldBodyRects,
+  macroWorldHaloRects,
+  macroWorldPolygon,
+  offsetPolygonHalo,
+  orientedSize,
+  pointInPolygon,
+  polygonsOverlap,
+  rectInsidePolygonExact,
+  rectListsOverlap,
+} from '../api/geometry'
 
 export type MiniDrcRuleId =
   | 'legality_containment'
@@ -74,42 +84,6 @@ export interface MiniDrcWorkerInput {
 }
 
 const EPS = 0.02
-
-function rectInsidePolygon(rect: [number, number, number, number], poly: [number, number][]): boolean {
-  const [x0, y0, x1, y1] = rect
-  if (poly.length < 3) return true
-  if (poly.length === 4) {
-    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity
-    for (const [px, py] of poly) {
-      if (px < bx0) bx0 = px
-      if (py < by0) by0 = py
-      if (px > bx1) bx1 = px
-      if (py > by1) by1 = py
-    }
-    let area = 0
-    for (let i = 0; i < 4; i++) {
-      const [ax, ay] = poly[i]
-      const [bx, by] = poly[(i + 1) % 4]
-      area += ax * by - bx * ay
-    }
-    if (Math.abs(Math.abs(area) * 0.5 - (bx1 - bx0) * (by1 - by0)) < 0.05) {
-      return x0 >= bx0 - EPS && y0 >= by0 - EPS && x1 <= bx1 + EPS && y1 <= by1 + EPS
-    }
-  }
-  const mx = 0.5 * (x0 + x1)
-  const my = 0.5 * (y0 + y1)
-  const pts: [number, number][] = [
-    [x0, y0], [x1, y0], [x1, y1], [x0, y1],
-    [mx, y0], [mx, y1], [x0, my], [x1, my], [mx, my],
-  ]
-  for (const [px, py] of pts) {
-    if (!pointInPolygon(px, py, poly, true, EPS)) return false
-  }
-  for (const [vx, vy] of poly) {
-    if (vx > x0 + EPS && vx < x1 - EPS && vy > y0 + EPS && vy < y1 - EPS) return false
-  }
-  return true
-}
 
 function rectsOverlap(a: [number, number, number, number], b: [number, number, number, number]): boolean {
   return a[0] < b[2] - EPS && a[2] > b[0] + EPS && a[1] < b[3] - EPS && a[3] > b[1] + EPS
@@ -201,6 +175,11 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
     halo: [number, number, number, number]
     body: [number, number, number, number]
     haloBox: [number, number, number, number]
+    isPoly: boolean
+    worldPoly: [number, number][]
+    haloPoly: [number, number][]
+    bodyRects: [number, number, number, number][] | null
+    haloRects: [number, number, number, number][] | null
   }
   const placed: EffMacro[] = []
 
@@ -214,7 +193,16 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
     const [ow, oh] = orientedSize(m.width, m.height, orient)
     const body: [number, number, number, number] = [x, y, x + ow, y + oh]
     const haloBox: [number, number, number, number] = [x - halo[0], y - halo[1], x + ow + halo[2], y + oh + halo[3]]
-    placed.push({ name: m.inst_name, x, y, ow, oh, orient, halo, body, haloBox })
+    const effM = { ...m, llx: x, lly: y, orient, halo_um: halo }
+    const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
+    const worldPoly = macroWorldPolygon(effM)
+    const hasHalo = halo.some(v => v > 0)
+    const haloPoly: [number, number][] = isPoly
+      ? (hasHalo ? offsetPolygonHalo(worldPoly, halo) : worldPoly)
+      : [[haloBox[0], haloBox[1]], [haloBox[2], haloBox[1]], [haloBox[2], haloBox[3]], [haloBox[0], haloBox[3]]]
+    const bodyRects = macroWorldBodyRects(effM)
+    const haloRects = macroWorldHaloRects(effM, true)
+    placed.push({ name: m.inst_name, x, y, ow, oh, orient, halo, body, haloBox, isPoly, worldPoly, haloPoly, bodyRects, haloRects })
   }
 
   // 1. Containment, Hard Blockage, Halo minimum, I/O Keepout, PDN Snap
@@ -224,15 +212,26 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
   const ioKeep = Math.max(0, config.ioKeepoutUm || 10)
 
   for (const m of placed) {
-    if (!rectInsidePolygon(m.body, diePoly)) {
+    const insideOk = m.bodyRects
+      ? m.bodyRects.every(r => rectInsidePolygonExact(r, diePoly, EPS))
+      : m.worldPoly.every(([px, py]) => pointInPolygon(px, py, diePoly, true, EPS))
+    if (!insideOk) {
       pushViolation('legality_containment', 'error', `매크로 ${m.name}이(가) 코어/다이 경계를 이탈했습니다.`, [m.name], m.body)
     }
     for (const blk of hardBlockages) {
       if (rectsOverlap(m.body, blk.bbox)) {
-        const rectPoly: [number, number][] = [
-          [m.body[0], m.body[1]], [m.body[2], m.body[1]], [m.body[2], m.body[3]], [m.body[0], m.body[3]],
-        ]
-        if (blk.pts.length <= 4 || polygonsOverlap(rectPoly, blk.pts)) {
+        let hit = false
+        if (m.isPoly) {
+          hit = polygonsOverlap(m.worldPoly, blk.pts, EPS)
+        } else if (blk.pts.length <= 4) {
+          hit = true
+        } else {
+          const rectPoly: [number, number][] = [
+            [m.body[0], m.body[1]], [m.body[2], m.body[1]], [m.body[2], m.body[3]], [m.body[0], m.body[3]],
+          ]
+          hit = polygonsOverlap(rectPoly, blk.pts, EPS)
+        }
+        if (hit) {
           pushViolation('legality_blockage', 'error', `매크로 ${m.name}이(가) Hard Blockage(${blk.name})와 겹칩니다.`, [m.name, blk.name], m.body)
         }
       }
@@ -252,10 +251,15 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
     }
     // I/O keepout check
     if (ioKeep > 0 && scene.pins.length > 0) {
+      const checkRects = m.bodyRects ?? [m.body]
       for (const pin of scene.pins) {
-        const dx = pin.x < m.body[0] ? m.body[0] - pin.x : pin.x > m.body[2] ? pin.x - m.body[2] : 0
-        const dy = pin.y < m.body[1] ? m.body[1] - pin.y : pin.y > m.body[3] ? pin.y - m.body[3] : 0
-        if (dx + dy < ioKeep - EPS) {
+        let minD = Infinity
+        for (const r of checkRects) {
+          const dx = pin.x < r[0] ? r[0] - pin.x : pin.x > r[2] ? pin.x - r[2] : 0
+          const dy = pin.y < r[1] ? r[1] - pin.y : pin.y > r[3] ? pin.y - r[3] : 0
+          if (dx + dy < minD) minD = dx + dy
+        }
+        if (minD < ioKeep - EPS) {
           pushViolation('halo_io_keepout', 'warning', `매크로 ${m.name}이(가) I/O 핀(${pin.name}) 여유 공간(${ioKeep}µm)을 침범했습니다.`, [m.name, pin.name], m.body)
           break
         }
@@ -281,36 +285,52 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
     }
   }
 
-  // 2. Pairwise Macro Overlap & Channel Width
+  // 2. Pairwise Macro Overlap & Channel Width (exact polygon/sub-rect support for complex Analog IPs)
   for (let i = 0; i < placed.length; i++) {
     const a = placed[i]
     for (let j = i + 1; j < placed.length; j++) {
       const b = placed[j]
-      if (rectsOverlap(a.body, b.body)) {
+      const bodyOv = rectsOverlap(a.body, b.body) && (
+        !(a.isPoly || b.isPoly)
+        || (a.bodyRects && b.bodyRects ? rectListsOverlap(a.bodyRects, b.bodyRects, EPS) : polygonsOverlap(a.worldPoly, b.worldPoly, EPS))
+      )
+      const haloOv = !bodyOv && rectsOverlap(a.haloBox, b.haloBox) && (
+        !(a.isPoly || b.isPoly)
+        || (a.haloRects && b.haloRects ? rectListsOverlap(a.haloRects, b.haloRects, EPS) : polygonsOverlap(a.haloPoly, b.haloPoly, EPS))
+      )
+      if (bodyOv) {
         const inter: [number, number, number, number] = [
           Math.max(a.body[0], b.body[0]), Math.max(a.body[1], b.body[1]),
           Math.min(a.body[2], b.body[2]), Math.min(a.body[3], b.body[3]),
         ]
         pushViolation('legality_overlap', 'error', `매크로 본체 겹침: ${a.name} ↔ ${b.name}`, [a.name, b.name], inter)
-      } else if (rectsOverlap(a.haloBox, b.haloBox)) {
+      } else if (haloOv) {
         const inter: [number, number, number, number] = [
           Math.max(a.haloBox[0], b.haloBox[0]), Math.max(a.haloBox[1], b.haloBox[1]),
           Math.min(a.haloBox[2], b.haloBox[2]), Math.min(a.haloBox[3], b.haloBox[3]),
         ]
         pushViolation('legality_overlap', 'error', `매크로 Halo 겹침: ${a.name} ↔ ${b.name}`, [a.name, b.name], inter)
       } else {
-        const xOv = a.body[0] < b.body[2] - EPS && a.body[2] > b.body[0] + EPS
-        const yOv = a.body[1] < b.body[3] - EPS && a.body[3] > b.body[1] + EPS
-        const gapX = a.body[2] < b.body[0] ? b.body[0] - a.body[2] : b.body[2] < a.body[0] ? a.body[0] - b.body[2] : 0
-        const gapY = a.body[3] < b.body[1] ? b.body[1] - a.body[3] : b.body[3] < a.body[1] ? a.body[1] - b.body[3] : 0
-        const gap = yOv && !xOv ? gapX : xOv && !yOv ? gapY : Infinity
+        const aRects = a.bodyRects ?? [a.body]
+        const bRects = b.bodyRects ?? [b.body]
+        let minGap = Infinity
+        for (const ar of aRects) {
+          for (const br of bRects) {
+            const xOv = ar[0] < br[2] - EPS && ar[2] > br[0] + EPS
+            const yOv = ar[1] < br[3] - EPS && ar[3] > br[1] + EPS
+            const gapX = ar[2] < br[0] ? br[0] - ar[2] : br[2] < ar[0] ? ar[0] - br[2] : 0
+            const gapY = ar[3] < br[1] ? br[1] - ar[3] : br[3] < ar[1] ? ar[1] - br[3] : 0
+            const g = yOv && !xOv ? gapX : xOv && !yOv ? gapY : Infinity
+            if (g < minGap) minGap = g
+          }
+        }
         const abutTol = Math.max(2, a.halo[0] + b.halo[2]) + 0.5
-        if (gap > abutTol && gap < chMin - EPS) {
+        if (minGap > abutTol && minGap < chMin - EPS) {
           const box: [number, number, number, number] = [
             Math.min(a.body[0], b.body[0]), Math.min(a.body[1], b.body[1]),
             Math.max(a.body[2], b.body[2]), Math.max(a.body[3], b.body[3]),
           ]
-          pushViolation('channel_width', 'warning', `좁은 채널 (${gap.toFixed(1)}µm < ${chMin}µm): ${a.name} ↔ ${b.name}`, [a.name, b.name], box)
+          pushViolation('channel_width', 'warning', `좁은 채널 (${minGap.toFixed(1)}µm < ${chMin}µm): ${a.name} ↔ ${b.name}`, [a.name, b.name], box)
         }
       }
     }
@@ -331,7 +351,14 @@ export function runBrowserMiniDrc(input: MiniDrcWorkerInput): MiniDrcReport {
       coreCells++
       let occ = false
       for (const m of placed) {
-        if (px >= m.haloBox[0] && px <= m.haloBox[2] && py >= m.haloBox[1] && py <= m.haloBox[3]) {
+        if (px < m.haloBox[0] || px > m.haloBox[2] || py < m.haloBox[1] || py > m.haloBox[3]) continue
+        if (m.isPoly) {
+          if (m.haloRects) {
+            if (m.haloRects.some(r => px >= r[0] && px <= r[2] && py >= r[1] && py <= r[3])) { occ = true; break }
+          } else if (pointInPolygon(px, py, m.haloPoly, true, 0.02)) {
+            occ = true; break
+          }
+        } else {
           occ = true
           break
         }

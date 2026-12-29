@@ -520,6 +520,7 @@ def synthesize_input_pack_from_scene(
             "lly": float(m.lly),
             "orient": normalize_ui_orient(m.orient),
             "halo_um": [float(v) for v in m.halo_um],
+            "polygon": [[float(px), float(py)] for px, py in (m.polygon or [])],
             "locked": m.inst_name in locked_set,
         })
 

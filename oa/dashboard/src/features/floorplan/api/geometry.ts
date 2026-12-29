@@ -284,12 +284,297 @@ function polygonSelfIntersects(poly: [number, number][]): boolean {
   return false
 }
 
+export function isRectilinearPolygon(pts: readonly [number, number][], eps = 0.05): boolean {
+  const n = pts.length
+  if (n < 4) return false
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = pts[i]
+    const [bx, by] = pts[(i + 1) % n]
+    if (Math.abs(ax - bx) > eps && Math.abs(ay - by) > eps) return false
+  }
+  return true
+}
+
+/**
+ * Exact horizontal-slab rectangle decomposition of a rectilinear polygon.
+ * Merges vertically adjacent slabs with matching X runs so a 30~40-vertex Analog IP
+ * decomposes into a compact set of disjoint rectangles whose union equals the polygon.
+ * Returns `null` if the polygon has non-axis-aligned (diagonal) edges.
+ */
+export function decomposeRectilinearPolygon(pts: readonly [number, number][]): [number, number, number, number][] | null {
+  if (!isRectilinearPolygon(pts)) return null
+  const n = pts.length
+  const ys = [...new Set(pts.map(p => Number(p[1].toFixed(4))))].sort((a, b) => a - b)
+  if (ys.length < 2) return null
+
+  const out: [number, number, number, number][] = []
+  let prevRuns: Array<{ x0: number; x1: number; rectIdx: number }> = []
+
+  for (let si = 0; si < ys.length - 1; si++) {
+    const y0 = ys[si]
+    const y1 = ys[si + 1]
+    if (y1 - y0 <= 1e-4) continue
+    const ym = 0.5 * (y0 + y1)
+    const hits: number[] = []
+    for (let i = 0; i < n; i++) {
+      const [ax, ay] = pts[i]
+      const [bx, by] = pts[(i + 1) % n]
+      if ((ay <= ym && ym < by) || (by <= ym && ym < ay)) {
+        hits.push(Number((ax + ((ym - ay) * (bx - ax)) / (by - ay)).toFixed(4)))
+      }
+    }
+    hits.sort((a, b) => a - b)
+    const nextRuns: Array<{ x0: number; x1: number; rectIdx: number }> = []
+    for (let k = 0; k + 1 < hits.length; k += 2) {
+      const x0 = hits[k]
+      const x1 = hits[k + 1]
+      if (x1 - x0 <= 1e-4) continue
+      const match = prevRuns.find(p => Math.abs(p.x0 - x0) <= 1e-3 && Math.abs(p.x1 - x1) <= 1e-3)
+      if (match && Math.abs(out[match.rectIdx][3] - y0) <= 1e-3) {
+        out[match.rectIdx][3] = y1
+        nextRuns.push({ x0, x1, rectIdx: match.rectIdx })
+      } else {
+        const rectIdx = out.length
+        out.push([x0, y0, x1, y1])
+        nextRuns.push({ x0, x1, rectIdx })
+      }
+    }
+    prevRuns = nextRuns
+  }
+  return out.length > 0 ? out : null
+}
+
+/**
+ * Exact outer boundary contour (CCW rectilinear polygon) of a union of axis-aligned rectangles.
+ * Eliminates self-intersection collapse when offsetting 30~40-vertex Analog IP polygons with jogs.
+ */
+export function rectilinearUnionOuterPolygon(
+  rects: readonly [number, number, number, number][],
+): [number, number][] | null {
+  if (!rects.length) return null
+  if (rects.length === 1) {
+    const [x0, y0, x1, y1] = rects[0]
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+  }
+
+  const dedupSorted = (vals: number[]) => {
+    vals.sort((a, b) => a - b)
+    const res: number[] = []
+    for (const v of vals) {
+      if (!res.length || v - res[res.length - 1] > 1e-3) res.push(v)
+    }
+    return res
+  }
+  const xs = dedupSorted(rects.flatMap(r => [Number(r[0].toFixed(4)), Number(r[2].toFixed(4))]))
+  const ys = dedupSorted(rects.flatMap(r => [Number(r[1].toFixed(4)), Number(r[3].toFixed(4))]))
+  const nx = xs.length - 1
+  const ny = ys.length - 1
+  if (nx < 1 || ny < 1 || nx * ny > 60_000) return null
+
+  const filled = new Uint8Array(nx * ny)
+  for (let iy = 0; iy < ny; iy++) {
+    const my = 0.5 * (ys[iy] + ys[iy + 1])
+    for (let ix = 0; ix < nx; ix++) {
+      const mx = 0.5 * (xs[ix] + xs[ix + 1])
+      for (const r of rects) {
+        if (mx > r[0] && mx < r[2] && my > r[1] && my < r[3]) {
+          filled[iy * nx + ix] = 1
+          break
+        }
+      }
+    }
+  }
+
+  // Emit CCW directed boundary edges around filled cells.
+  // Direction codes: 0=right(+x), 1=up(+y), 2=left(-x), 3=down(-y).
+  const stride = xs.length
+  const outEdges = new Map<number, Array<{ to: number; dir: number; used: boolean }>>()
+  const addEdge = (gx0: number, gy0: number, gx1: number, gy1: number, dir: number) => {
+    const from = gy0 * stride + gx0
+    const to = gy1 * stride + gx1
+    const arr = outEdges.get(from)
+    const e = { to, dir, used: false }
+    if (arr) arr.push(e)
+    else outEdges.set(from, [e])
+  }
+
+  for (let iy = 0; iy < ny; iy++) {
+    for (let ix = 0; ix < nx; ix++) {
+      if (!filled[iy * nx + ix]) continue
+      if (iy === 0 || !filled[(iy - 1) * nx + ix]) addEdge(ix, iy, ix + 1, iy, 0)
+      if (ix === nx - 1 || !filled[iy * nx + (ix + 1)]) addEdge(ix + 1, iy, ix + 1, iy + 1, 1)
+      if (iy === ny - 1 || !filled[(iy + 1) * nx + ix]) addEdge(ix + 1, iy + 1, ix, iy + 1, 2)
+      if (ix === 0 || !filled[iy * nx + (ix - 1)]) addEdge(ix, iy + 1, ix, iy, 3)
+    }
+  }
+
+  // Trace all boundary loops, preferring right-turn at 4-way saddle points so loops don't cross.
+  let bestPoly: [number, number][] | null = null
+  let bestSignedArea = -Infinity
+
+  for (const [startKey, edges] of outEdges.entries()) {
+    for (const first of edges) {
+      if (first.used) continue
+      const loop: [number, number][] = []
+      let curKey = startKey
+      let curEdge = first
+      let guard = 0
+      const maxSteps = nx * ny * 4 + 16
+      while (!curEdge.used && guard++ < maxSteps) {
+        curEdge.used = true
+        const gx = curKey % stride
+        const gy = (curKey / stride) | 0
+        loop.push([xs[gx], ys[gy]])
+        const nextKey = curEdge.to
+        if (nextKey === startKey) break
+        const nextList = outEdges.get(nextKey)
+        if (!nextList) break
+        const avail = nextList.filter(e => !e.used)
+        if (!avail.length) break
+        if (avail.length === 1) {
+          curEdge = avail[0]
+        } else {
+          // Prefer right turn ((dir + 3) % 4), then straight, then left turn
+          const pref = [(curEdge.dir + 3) % 4, curEdge.dir, (curEdge.dir + 1) % 4]
+          curEdge = avail.find(e => e.dir === pref[0])
+            ?? avail.find(e => e.dir === pref[1])
+            ?? avail[0]
+        }
+        curKey = nextKey
+      }
+      if (loop.length >= 4) {
+        const cleaned = simplifyPolygon(loop)
+        const sa = polygonSignedArea(cleaned)
+        if (cleaned.length >= 3 && sa > bestSignedArea) {
+          bestSignedArea = sa
+          bestPoly = cleaned
+        }
+      }
+    }
+  }
+  return bestPoly
+}
+
+export function rectsOverlap2d(
+  a: readonly [number, number, number, number],
+  b: readonly [number, number, number, number],
+  eps = 0.01,
+): boolean {
+  return a[0] < b[2] - eps && a[2] > b[0] + eps && a[1] < b[3] - eps && a[3] > b[1] + eps
+}
+
+export function rectListsOverlap(
+  a: readonly [number, number, number, number][],
+  b: readonly [number, number, number, number][],
+  eps = 0.01,
+): boolean {
+  for (const ra of a) {
+    for (const rb of b) {
+      if (rectsOverlap2d(ra, rb, eps)) return true
+    }
+  }
+  return false
+}
+
+/** Exact containment check for an axis-aligned rectangle inside an arbitrary rectilinear/concave polygon. */
+export function rectInsidePolygonExact(
+  rect: readonly [number, number, number, number],
+  poly: [number, number][],
+  eps = 0.02,
+): boolean {
+  const [x0, y0, x1, y1] = rect
+  if (x1 < x0 - eps || y1 < y0 - eps) return false
+  if (poly.length < 3) return true
+  if (poly.length === 4) {
+    let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity
+    for (const [px, py] of poly) {
+      if (px < bx0) bx0 = px
+      if (py < by0) by0 = py
+      if (px > bx1) bx1 = px
+      if (py > by1) by1 = py
+    }
+    if (Math.abs((bx1 - bx0) * (by1 - by0) - polygonArea(poly)) <= 0.05) {
+      return x0 >= bx0 - eps && y0 >= by0 - eps && x1 <= bx1 + eps && y1 <= by1 + eps
+    }
+  }
+  const mx = 0.5 * (x0 + x1)
+  const my = 0.5 * (y0 + y1)
+  const samples: [number, number][] = [
+    [x0, y0], [x1, y0], [x1, y1], [x0, y1],
+    [mx, y0], [mx, y1], [x0, my], [x1, my], [mx, my],
+  ]
+  for (const [sx, sy] of samples) {
+    if (!pointInPolygon(sx, sy, poly, true, eps)) return false
+  }
+  for (const [vx, vy] of poly) {
+    if (vx > x0 + eps && vx < x1 - eps && vy > y0 + eps && vy < y1 - eps) return false
+  }
+  const n = poly.length
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = poly[i]
+    const [bx, by] = poly[(i + 1) % n]
+    if (Math.abs(ax - bx) <= eps) {
+      const ex = 0.5 * (ax + bx)
+      const ey0 = Math.min(ay, by)
+      const ey1 = Math.max(ay, by)
+      if (ex > x0 + eps && ex < x1 - eps && ey0 < y1 - eps && ey1 > y0 + eps) return false
+    } else if (Math.abs(ay - by) <= eps) {
+      const ey = 0.5 * (ay + by)
+      const ex0 = Math.min(ax, bx)
+      const ex1 = Math.max(ax, bx)
+      if (ey > y0 + eps && ey < y1 - eps && ex0 < x1 - eps && ex1 > x0 + eps) return false
+    } else {
+      const rectEdges: [[number, number], [number, number]][] = [
+        [[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]],
+      ]
+      for (const [r1, r2] of rectEdges) {
+        if (segIntersectStrict(r1, r2, [ax, ay], [bx, by], 1e-3)) return false
+      }
+    }
+  }
+  return true
+}
+
+/** Exact rectilinear sub-rectangle decomposition of a macro body in world coordinates (null if diagonal polygon). */
+export function macroWorldBodyRects(
+  m: Pick<MacroBox, 'llx' | 'lly' | 'width' | 'height' | 'orient' | 'polygon'>,
+): [number, number, number, number][] | null {
+  if (m.polygon && m.polygon.length >= 3) {
+    return decomposeRectilinearPolygon(macroWorldPolygon(m))
+  }
+  const [ow, oh] = orientedSize(m.width, m.height, m.orient)
+  return [[m.llx, m.lly, m.llx + ow, m.lly + oh]]
+}
+
+/** Exact rectilinear sub-rectangle decomposition of a macro's halo footprint (null if diagonal polygon). */
+export function macroWorldHaloRects(
+  m: Pick<MacroBox, 'llx' | 'lly' | 'width' | 'height' | 'orient' | 'polygon' | 'halo_um'>,
+  respectHalo = true,
+): [number, number, number, number][] | null {
+  const body = macroWorldBodyRects(m)
+  if (!body) return null
+  if (!respectHalo) return body
+  const [hl, hb, hr, ht] = m.halo_um
+  if (hl <= 0 && hb <= 0 && hr <= 0 && ht <= 0) return body
+  return body.map(([x0, y0, x1, y1]) => [x0 - hl, y0 - hb, x1 + hr, y1 + ht] as [number, number, number, number])
+}
+
 export function offsetPolygonHalo(worldPts: [number, number][], haloUm: [number, number, number, number]): [number, number][] {
   const [hl, hb, hr, ht] = haloUm
   if (hl <= 0 && hb <= 0 && hr <= 0 && ht <= 0) return worldPts
   const pts = ensureCcw(simplifyPolygon(worldPts))
   const n = pts.length
   if (n < 3) return pts
+
+  // Exact Minkowski sum via rectilinear decomposition + union contour:
+  // Handles 30~40-vertex Analog IP polygons with small concave jogs cleanly without collapsing to bbox!
+  const bodyRects = decomposeRectilinearPolygon(pts)
+  if (bodyRects && bodyRects.length > 0) {
+    const expanded = bodyRects.map(([x0, y0, x1, y1]) => [x0 - hl, y0 - hb, x1 + hr, y1 + ht] as [number, number, number, number])
+    const contour = rectilinearUnionOuterPolygon(expanded)
+    if (contour && contour.length >= 3) return contour
+  }
+
   const lines: [number, number, number, number][] = []
   for (let i = 0; i < n; i++) {
     const [ax, ay] = pts[i]
@@ -414,8 +699,13 @@ export function evaluateSandboxState(scene: FloorplanScene, overrideMap: Map<str
       const ury = m.lly + oh
       const isPoly = Boolean(m.polygon && m.polygon.length >= 3)
       const worldPoly = macroWorldPolygon(m)
+      const bodyRects = macroWorldBodyRects(m)
       if (hasPolyDie) {
-        if (worldPoly.some(([px, py]) => !pointInPolygon(px, py, scene.die_polygon, true, 0.02))) {
+        if (bodyRects && bodyRects.length > 0) {
+          if (bodyRects.some(r => !rectInsidePolygonExact(r, scene.die_polygon, 0.02))) {
+            outOfBounds.add(m.inst_name)
+          }
+        } else if (worldPoly.some(([px, py]) => !pointInPolygon(px, py, scene.die_polygon, true, 0.02))) {
           outOfBounds.add(m.inst_name)
         }
       } else if (m.llx < x0 - 0.01 || m.lly < y0 - 0.01 || urx > x1 + 0.01 || ury > y1 + 0.01) {
@@ -423,17 +713,26 @@ export function evaluateSandboxState(scene: FloorplanScene, overrideMap: Map<str
       }
       const [hl, hb, hr, ht] = m.halo_um
       const hasHalo = hl > 0 || hb > 0 || hr > 0 || ht > 0
+      const haloRects = bodyRects
+        ? (hasHalo ? bodyRects.map(([rx0, ry0, rx1, ry1]) => [rx0 - hl, ry0 - hb, rx1 + hr, ry1 + ht] as [number, number, number, number]) : bodyRects)
+        : null
       const haloPoly: [number, number][] = isPoly
         ? (hasHalo ? offsetPolygonHalo(worldPoly, m.halo_um) : worldPoly)
         : [[m.llx - hl, m.lly - hb], [urx + hr, m.lly - hb], [urx + hr, ury + ht], [m.llx - hl, ury + ht]]
-      return { name: m.inst_name, ax0: m.llx - hl, ay0: m.lly - hb, ax1: urx + hr, ay1: ury + ht, isPoly, haloPoly }
+      return { name: m.inst_name, ax0: m.llx - hl, ay0: m.lly - hb, ax1: urx + hr, ay1: ury + ht, isPoly, haloPoly, haloRects }
     })
 
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
       const a = boxes[i], b = boxes[j]
       if (a.ax0 < b.ax1 - 0.01 && a.ax1 > b.ax0 + 0.01 && a.ay0 < b.ay1 - 0.01 && a.ay1 > b.ay0 + 0.01) {
-        if ((a.isPoly || b.isPoly) && !polygonsOverlap(a.haloPoly, b.haloPoly, 0.01)) continue
+        if (a.isPoly || b.isPoly) {
+          if (a.haloRects && b.haloRects) {
+            if (!rectListsOverlap(a.haloRects, b.haloRects, 0.01)) continue
+          } else if (!polygonsOverlap(a.haloPoly, b.haloPoly, 0.01)) {
+            continue
+          }
+        }
         overlapping.add(a.name)
         overlapping.add(b.name)
         overlapPairs.push([a.name, b.name])
