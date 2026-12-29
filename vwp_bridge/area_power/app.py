@@ -449,40 +449,33 @@ def create_app(settings=None, db=None) -> FastAPI:
             include_actor=inc_actor,
         )
 
-    @app.post("/api/area-power/floorplans/chunks/fetch")
-    async def fetch_floorplan_cas_chunks(request: Request) -> Response:
-        raw = await request.body()
-        if len(raw) > _METADATA_LIMIT:
-            raise DomainError("CAS fetch request exceeds limit.", code="payload_too_large", status_code=413)
-        try:
-            parsed = FloorplanCasFetchInput.model_validate(loads(raw.decode("utf-8")))
-        except (UnicodeDecodeError, ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("CAS fetch metadata is invalid.", code="invalid_metadata", status_code=422) from exc
-        batch_bytes = await run_in_threadpool(fetch_floorplan_cas_digest_batch, db, settings, parsed)
-        return Response(content=batch_bytes, media_type="application/octet-stream")
+    def _register_binary_fetch_route(
+        path: str,
+        name: str,
+        model_cls: type[BaseModel],
+        handler,
+        invalid_msg: str,
+        too_large_msg: str,
+    ) -> None:
+        async def _endpoint(request: Request) -> Response:
+            raw = await request.body()
+            if len(raw) > _METADATA_LIMIT:
+                raise DomainError(too_large_msg, code="payload_too_large", status_code=413)
+            try:
+                parsed = model_cls.model_validate(loads(raw.decode("utf-8")))
+            except (UnicodeDecodeError, ValueError, TypeError, ValidationError) as exc:
+                raise DomainError(invalid_msg, code="invalid_metadata", status_code=422) from exc
+            batch_bytes = await run_in_threadpool(handler, db, settings, parsed)
+            return Response(content=batch_bytes, media_type="application/octet-stream")
 
-    @app.post("/api/area-power/circuit/chunks/fetch")
-    async def fetch_circuit_cas_chunks(request: Request) -> Response:
-        raw = await request.body()
-        if len(raw) > _METADATA_LIMIT:
-            raise DomainError("Circuit CAS fetch request exceeds limit.", code="payload_too_large", status_code=413)
-        try:
-            parsed = CircuitCasFetchInput.model_validate(loads(raw.decode("utf-8")))
-        except (UnicodeDecodeError, ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Circuit CAS fetch metadata is invalid.", code="invalid_metadata", status_code=422) from exc
-        batch_bytes = await run_in_threadpool(fetch_circuit_cas_digest_batch, db, settings, parsed)
-        return Response(content=batch_bytes, media_type="application/octet-stream")
+        _endpoint.__name__ = name
+        app.post(path)(_endpoint)
 
-    @app.post("/api/area-power/timing/chunks/fetch")
-    async def fetch_timing_cas_chunks(request: Request) -> Response:
-        raw = await request.body()
-        if len(raw) > _METADATA_LIMIT:
-            raise DomainError("Timing CAS fetch request exceeds limit.", code="payload_too_large", status_code=413)
-        try:
-            parsed = TimingCasFetchInput.model_validate(loads(raw.decode("utf-8")))
-        except (UnicodeDecodeError, ValueError, TypeError, ValidationError) as exc:
-            raise DomainError("Timing CAS fetch metadata is invalid.", code="invalid_metadata", status_code=422) from exc
-        batch_bytes = await run_in_threadpool(fetch_timing_cas_l0_batch, db, settings, parsed)
-        return Response(content=batch_bytes, media_type="application/octet-stream")
+    for path, name, model_cls, handler, invalid_msg, too_large_msg in (
+        ("/api/area-power/floorplans/chunks/fetch", "fetch_floorplan_cas_chunks", FloorplanCasFetchInput, fetch_floorplan_cas_digest_batch, "CAS fetch metadata is invalid.", "CAS fetch request exceeds limit."),
+        ("/api/area-power/circuit/chunks/fetch", "fetch_circuit_cas_chunks", CircuitCasFetchInput, fetch_circuit_cas_digest_batch, "Circuit CAS fetch metadata is invalid.", "Circuit CAS fetch request exceeds limit."),
+        ("/api/area-power/timing/chunks/fetch", "fetch_timing_cas_chunks", TimingCasFetchInput, fetch_timing_cas_l0_batch, "Timing CAS fetch metadata is invalid.", "Timing CAS fetch request exceeds limit."),
+    ):
+        _register_binary_fetch_route(path, name, model_cls, handler, invalid_msg, too_large_msg)
 
     return app

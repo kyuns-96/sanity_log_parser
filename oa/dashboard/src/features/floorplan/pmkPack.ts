@@ -6,7 +6,13 @@
  * Lazy-loaded ONLY when the user or AI enables the Floorplan low-power PMK overlay.
  */
 
-import { decodeDafpJsonIndex, inflateZlib, PartBodyCache } from './binaryPackCommon'
+import {
+  decodeDafpJsonIndex,
+  decodeFrontCodedStrings,
+  dequantizeU16,
+  inflateZlib,
+  PartBodyCache,
+} from './binaryPackCommon'
 import type { FetchMultiArtifactSlices } from './packSliceClient'
 
 export const PMK_PACK_MAGIC = 'DAFPPMK1'
@@ -158,10 +164,6 @@ export interface PmkQueryOptions {
 
 const textDecoder = new TextDecoder('utf-8')
 
-function dequantizeU16(q: number, lo: number, hi: number): number {
-  return lo + (q / 65535) * (hi - lo)
-}
-
 async function decodeBlockSlice(
   rawSlice: Uint8Array,
   dieBbox: [number, number, number, number],
@@ -191,18 +193,11 @@ async function decodeBlockSlice(
     pos += 2
   }
 
+  let leaves: string[]
+  ;[leaves, pos] = decodeFrontCodedStrings(inflated, pos, nCells, 'u16_u16')
   const names: string[] = new Array(nCells)
-  let prevLeaf = new Uint8Array(0)
   for (let i = 0; i < nCells; i++) {
-    const pfx = dv.getUint16(pos, true)
-    const sfx = dv.getUint16(pos + 2, true)
-    pos += 4
-    const cur = new Uint8Array(pfx + sfx)
-    if (pfx > 0) cur.set(prevLeaf.subarray(0, pfx), 0)
-    if (sfx > 0) cur.set(inflated.subarray(pos, pos + sfx), pfx)
-    pos += sfx
-    prevLeaf = cur
-    const leaf = textDecoder.decode(cur)
+    const leaf = leaves[i]
     const parent = parents[parentIds[i]] || ''
     names[i] = parent ? `${parent}${sep}${leaf}` : leaf
   }
@@ -367,56 +362,6 @@ export class PmkPackStore {
       }
     }
     return { totalMatched, items }
-  }
-
-  hitTestPoint(
-    worldX: number,
-    worldY: number,
-    toleranceUm: number,
-    activeTypes: PmkKind[],
-  ): PmkCellEntry | null {
-    const data = this.loaded
-    if (!data || data.count === 0) return null
-    let typeMask = 0
-    if (activeTypes.length > 0) {
-      for (const t of activeTypes) {
-        const code = PMK_KIND_TO_CODE[t]
-        if (code) typeMask |= 1 << code
-      }
-    }
-    let bestIdx = -1
-    let bestDistSq = toleranceUm * toleranceUm
-    for (let i = 0; i < data.count; i++) {
-      const kc = data.kinds[i]
-      if (typeMask !== 0 && (typeMask & (1 << kc)) === 0) continue
-      const x = data.xs[i]
-      const y = data.ys[i]
-      const w = data.ws[i]
-      const h = data.hs[i]
-      if (worldX >= x && worldX <= x + w && worldY >= y && worldY <= y + h) {
-        const kind = (PMK_KIND_BY_CODE[kc] || 'other') as PmkKind
-        return { name: data.names[i], kind, x, y, w, h }
-      }
-      const cx = x + w * 0.5
-      const cy = y + h * 0.5
-      const dx = worldX - cx
-      const dy = worldY - cy
-      const dSq = dx * dx + dy * dy
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq
-        bestIdx = i
-      }
-    }
-    if (bestIdx < 0) return null
-    const kc = data.kinds[bestIdx]
-    return {
-      name: data.names[bestIdx],
-      kind: (PMK_KIND_BY_CODE[kc] || 'other') as PmkKind,
-      x: data.xs[bestIdx],
-      y: data.ys[bestIdx],
-      w: data.ws[bestIdx],
-      h: data.hs[bestIdx],
-    }
   }
 
   dispose(): void {

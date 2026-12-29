@@ -23,21 +23,21 @@ import struct
 import sys
 from typing import Any, Literal, Sequence
 from uuid import UUID
-import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from common.area_power.errors import DomainError
 from ._pack_common import (
     PACK_FRAME_HEADER as PMK_PACK_HEADER,
     PACK_FRAME_HEADER_SIZE as PMK_PACK_HEADER_SIZE,
     PackFrameSpec,
     compress_zlib_deterministic,
+    dequantize_coord_u16,
     is_printable_ascii as _is_printable,
     pack_blocks_into_cdc_parts,
+    quantize_coord_u16,
     should_cut_cdc_masked,
 )
-from ._rust_accel import get_rust_accel
+from ._rust_accel import require_rust_accel
 from .classifier import (
     PMK_KIND_AON,
     PMK_KIND_ELS,
@@ -51,7 +51,6 @@ from .classifier import (
     PMK_KIND_TO_CODE,
     PmkKind,
 )
-from .cts_pack import dequantize_coord_u16, quantize_coord_u16
 
 PMK_PACK_MAGIC = b"DAFPPMK1"
 PMK_BLOCK_HEADER = struct.Struct("<III")  # n_cells(u32), n_parents(u32), flags(u32)
@@ -257,115 +256,6 @@ def decode_pmk_index_artifact(raw: bytes) -> PmkPackIndex:
     )
 
 
-def _encode_pmk_block(
-    parents: list[bytes],
-    parent_ids: array,
-    leaves: list[bytes],
-    xs_q: array,
-    ys_q: array,
-    size_indices: array,
-    kinds: bytearray,
-) -> tuple[bytes, int]:
-    n_cells = len(leaves)
-    n_parents = len(parents)
-    parts: list[bytes] = [PMK_BLOCK_HEADER.pack(n_cells, n_parents, 0)]
-    for pb in parents:
-        parts.append(struct.pack("<H", len(pb)))
-        parts.append(pb)
-    parts.append(_arr_to_le_bytes(parent_ids))
-    prev = b""
-    leaf_chunks: list[bytes] = []
-    for lb in leaves:
-        max_p = min(len(prev), len(lb), 65535)
-        plen = 0
-        while plen < max_p and prev[plen] == lb[plen]:
-            plen += 1
-        suffix = lb[plen:]
-        leaf_chunks.append(struct.pack("<HH", plen, len(suffix)))
-        leaf_chunks.append(suffix)
-        prev = lb
-    parts.extend(leaf_chunks)
-    parts.append(_arr_to_le_bytes(xs_q))
-    parts.append(_arr_to_le_bytes(ys_q))
-    parts.append(_arr_to_le_bytes(size_indices))
-    parts.append(bytes(kinds))
-    raw = b"".join(parts)
-    compressed = compress_zlib_deterministic(raw, 6)
-    return compressed, len(raw)
-
-
-def decode_pmk_block(raw_slice: bytes) -> DecodedPmkBlock:
-    try:
-        data = zlib.decompress(raw_slice)
-    except zlib.error as exc:
-        raise DomainError("Failed to decompress PMK pack block.", code="invalid_pmk_pack", status_code=422) from exc
-    if len(data) < PMK_BLOCK_HEADER.size:
-        raise DomainError("PMK pack block truncated.", code="invalid_pmk_pack", status_code=422)
-    n_cells, n_parents, _flags = PMK_BLOCK_HEADER.unpack_from(data, 0)
-    pos = PMK_BLOCK_HEADER.size
-    parents: list[str] = []
-    for _ in range(n_parents):
-        if pos + 2 > len(data):
-            raise DomainError("PMK pack parent table truncated.", code="invalid_pmk_pack", status_code=422)
-        plen = struct.unpack_from("<H", data, pos)[0]
-        pos += 2
-        if pos + plen > len(data):
-            raise DomainError("PMK pack parent string truncated.", code="invalid_pmk_pack", status_code=422)
-        parents.append(data[pos : pos + plen].decode("utf-8", "replace"))
-        pos += plen
-
-    pid_bytes = n_cells * 2
-    if pos + pid_bytes > len(data):
-        raise DomainError("PMK pack parent_ids truncated.", code="invalid_pmk_pack", status_code=422)
-    pid_arr = array("H")
-    pid_arr.frombytes(data[pos : pos + pid_bytes])
-    if sys.byteorder != "little":
-        pid_arr.byteswap()
-    pos += pid_bytes
-
-    leaves: list[str] = []
-    prev = b""
-    for _ in range(n_cells):
-        if pos + 4 > len(data):
-            raise DomainError("PMK pack leaf table truncated.", code="invalid_pmk_pack", status_code=422)
-        pfx, sfx = struct.unpack_from("<HH", data, pos)
-        pos += 4
-        if pos + sfx > len(data) or pfx > len(prev):
-            raise DomainError("PMK pack leaf entry corrupted.", code="invalid_pmk_pack", status_code=422)
-        cur = prev[:pfx] + data[pos : pos + sfx]
-        pos += sfx
-        leaves.append(cur.decode("utf-8", "replace"))
-        prev = cur
-
-    tail_needed = n_cells * (2 + 2 + 2 + 1)
-    if pos + tail_needed > len(data):
-        raise DomainError("PMK pack coordinates truncated.", code="invalid_pmk_pack", status_code=422)
-
-    xs_arr = array("H")
-    xs_arr.frombytes(data[pos : pos + n_cells * 2])
-    pos += n_cells * 2
-    ys_arr = array("H")
-    ys_arr.frombytes(data[pos : pos + n_cells * 2])
-    pos += n_cells * 2
-    sid_arr = array("H")
-    sid_arr.frombytes(data[pos : pos + n_cells * 2])
-    pos += n_cells * 2
-    if sys.byteorder != "little":
-        xs_arr.byteswap()
-        ys_arr.byteswap()
-        sid_arr.byteswap()
-    kinds = list(data[pos : pos + n_cells])
-    return DecodedPmkBlock(
-        parents=parents,
-        parent_ids=list(pid_arr),
-        leaves=leaves,
-        xs_q=list(xs_arr),
-        ys_q=list(ys_arr),
-        size_indices=list(sid_arr),
-        kinds=kinds,
-    )
-
-
 def build_pmk_pack(
     collector: PmkCellCollector,
     *,
@@ -525,21 +415,16 @@ def build_pmk_pack(
         b_raw_est += est
     _stage_block()
 
-    # 3. Encode all CDC blocks (Rust Rayon or Python fallback)
-    rs_mod = get_rust_accel()
+    # 3. Encode all CDC blocks via Rust Rayon
+    rs_mod = require_rust_accel()
     eff_workers = min(workers or (os.cpu_count() or 4), 16)
-    encoded_pairs: list[tuple[bytes, int]]
-    if rs_mod is not None and hasattr(rs_mod, "encode_pmk_blocks_rs"):
-        rs_in = [
-            (bp, _arr_to_le_bytes(bpids), bl, _arr_to_le_bytes(bxs), _arr_to_le_bytes(bys), _arr_to_le_bytes(bsids), bytes(bk))
-            for bp, bpids, bl, bxs, bys, bsids, bk, _kc, _bb, _fp in staged_blocks
-        ]
-        encoded_pairs = [(bytes(c), int(rl)) for c, rl in rs_mod.encode_pmk_blocks_rs(rs_in, 6, eff_workers)]
-    else:
-        encoded_pairs = [
-            _encode_pmk_block(bp, bpids, bl, bxs, bys, bsids, bk)
-            for bp, bpids, bl, bxs, bys, bsids, bk, _kc, _bb, _fp in staged_blocks
-        ]
+    rs_in = [
+        (bp, _arr_to_le_bytes(bpids), bl, _arr_to_le_bytes(bxs), _arr_to_le_bytes(bys), _arr_to_le_bytes(bsids), bytes(bk))
+        for bp, bpids, bl, bxs, bys, bsids, bk, _kc, _bb, _fp in staged_blocks
+    ]
+    encoded_pairs: list[tuple[bytes, int]] = [
+        (bytes(c), int(rl)) for c, rl in rs_mod.encode_pmk_blocks_rs(rs_in, 6, eff_workers)
+    ]
 
     total_uncompressed = sum(rl for _, rl in encoded_pairs)
     # 1 CDC block = 1 CAS part when <= 1024 blocks; else CDC-group
@@ -817,7 +702,6 @@ __all__ = [
     "PmkTypeSummary",
     "build_pmk_pack",
     "build_pmk_scene_stats",
-    "decode_pmk_block",
     "decode_pmk_index_artifact",
     "dequantize_coord_u16",
     "pack_pmk_frame",

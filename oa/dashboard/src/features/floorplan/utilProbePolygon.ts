@@ -1,3 +1,4 @@
+import { clamp, round2 } from '@/lib/math'
 import {
   countCornerVertices,
   isCollinearVertex,
@@ -22,10 +23,6 @@ export { countCornerVertices, isCollinearVertex, isReflexVertex }
 const EPS = 0.05
 const ROI_MIN_SPAN = 1.5
 const ROI_VAL_OPTS = { minEdgeLen: 0.5, minRectSpan: 1.0, maxComponents: 1 } as const
-
-function round2(v: number): number {
-  return Math.round(v * 100) / 100
-}
 
 function snapCoord(v: number, step: number): number {
   if (step <= 0) return round2(v)
@@ -136,12 +133,12 @@ export function insertRoiEdgeVertex(
     const lo = Math.min(a[1], b[1]) + pad
     const hi = Math.max(a[1], b[1]) - pad
     const rawY = snapCoord(clickY, snapUm)
-    newPt = [round2(a[0]), round2(Math.max(lo, Math.min(hi, rawY)))]
+    newPt = [round2(a[0]), round2(clamp(rawY, lo, hi))]
   } else {
     const lo = Math.min(a[0], b[0]) + pad
     const hi = Math.max(a[0], b[0]) - pad
     const rawX = snapCoord(clickX, snapUm)
-    newPt = [round2(Math.max(lo, Math.min(hi, rawX))), round2(a[1])]
+    newPt = [round2(clamp(rawX, lo, hi)), round2(a[1])]
   }
 
   return {

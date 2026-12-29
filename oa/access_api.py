@@ -25,6 +25,7 @@ from oa.access_notifications import (
     try_enqueue_access_request_mail,
 )
 from oa.atlas_area_sync import resolve_project_sync_metadata, try_auto_prepare_area_scope
+from oa.atlas_catalog import AtlasCatalog
 from oa.sanity_auth import Actor
 from oa.sanity_workspace import WorkspaceStore
 from oa.sanity_access import AccessStore, access_lock, administrator_id, lock_and_open_access, require_mutation_request
@@ -146,6 +147,13 @@ def _access(actor, *, write=False):
         # taken before waiting for another transaction's revocation to finish.
         store = lock_and_open_access(db, configured, actor, exclusive=write, readonly=not write)
         yield store
+
+
+@contextmanager
+def _admin_catalog(actor, *, write: bool = True):
+    with _access(actor, write=write) as store:
+        store.require_admin(actor)
+        yield AtlasCatalog(store.db, actor, access_store=store, admin_direct=True)
 
 
 def create_access_router(authenticated_dependency):
@@ -305,56 +313,45 @@ def create_access_router(authenticated_dependency):
     @router.post("/api/admin/projects/{project_id}/update")
     def update_project_admin(project_id: Identifier, body: ProjectUpdateCommand, request: Request, actor=Depends(authenticated_dependency)):
         require_mutation_request(request)
-        from oa.project_lifecycle import _UNSET, update_project
-        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
-        top_arg = body.top_block_id if "top_block_id" in body.model_fields_set else _UNSET
-        with _access(actor, write=True) as store:
-            store.require_admin(actor)
-            return update_project(
-                store.db, actor.user_id, project_id,
+        top_arg = body.top_block_id if "top_block_id" in body.model_fields_set else ...
+        with _admin_catalog(actor) as cat:
+            return cat.update_project(
+                project_id,
                 name=body.name, description=body.description, process=body.process,
-                top_block_id=top_arg, area_enabled=area_on,
+                top_block_id=top_arg, area_enabled=bool(getattr(request.app.state, "area_power_enabled", False)),
             )
 
     @router.post("/api/admin/projects/{project_id}/top-block")
     def set_project_top_block_admin(project_id: Identifier, body: ProjectTopBlockCommand, request: Request, actor=Depends(authenticated_dependency)):
         require_mutation_request(request)
-        from oa.project_lifecycle import set_project_top_block
-        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
-        with _access(actor, write=True) as store:
-            store.require_admin(actor)
-            return set_project_top_block(
-                store.db, actor.user_id, project_id,
-                top_block_id=body.top_block_id, area_enabled=area_on,
+        with _admin_catalog(actor) as cat:
+            return cat.set_project_top_block(
+                project_id,
+                top_block_id=body.top_block_id,
+                area_enabled=bool(getattr(request.app.state, "area_power_enabled", False)),
             )
 
     @router.post("/api/admin/projects/{project_id}/visibility")
     def project_visibility_admin(project_id: Identifier, body: ProjectVisibilityCommand, request: Request, actor=Depends(authenticated_dependency)):
         require_mutation_request(request)
-        from oa.project_lifecycle import set_project_hidden
-        with _access(actor, write=True) as store:
-            store.require_admin(actor)
-            return set_project_hidden(store.db, actor.user_id, project_id, hidden=body.hidden, reason=body.reason)
+        with _admin_catalog(actor) as cat:
+            return cat.set_project_hidden(project_id, hidden=body.hidden, reason=body.reason)
 
     @router.get("/api/admin/projects/{project_id}/delete-preview")
     def project_delete_preview_admin(project_id: Identifier, request: Request, actor=Depends(authenticated_dependency)):
-        from oa.project_lifecycle import project_delete_preview
-        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
-        with _access(actor) as store:
-            store.require_admin(actor)
-            return project_delete_preview(store.db, project_id, area_enabled=area_on)
+        with _admin_catalog(actor, write=False) as cat:
+            return cat.project_delete_preview(
+                project_id, area_enabled=bool(getattr(request.app.state, "area_power_enabled", False)),
+            )
 
     @router.post("/api/admin/projects/{project_id}/delete")
     def delete_project_admin(project_id: Identifier, body: ProjectDeleteCommand, request: Request, actor=Depends(authenticated_dependency)):
         require_mutation_request(request)
-        from oa.project_lifecycle import delete_project
-        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
-        with _access(actor, write=True) as store:
-            store.require_admin(actor)
-            return delete_project(
-                store.db, actor, project_id,
+        with _admin_catalog(actor) as cat:
+            return cat.delete_project(
+                project_id,
                 force=body.force, confirm_name=body.confirm_name, reason=body.reason,
-                access_store=store, area_enabled=area_on,
+                area_enabled=bool(getattr(request.app.state, "area_power_enabled", False)),
             )
 
     @router.post("/api/admin/projects/{project_id}/blocks")
@@ -376,23 +373,19 @@ def create_access_router(authenticated_dependency):
 
     @router.get("/api/admin/projects/{project_id}/blocks/{block_id}/delete-preview")
     def block_delete_preview_admin(project_id: Identifier, block_id: Identifier, request: Request, actor=Depends(authenticated_dependency)):
-        from oa.block_lifecycle import block_delete_preview
-        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
-        with _access(actor) as store:
-            store.require_admin(actor)
-            return block_delete_preview(store.db, project_id, block_id, area_enabled=area_on)
+        with _admin_catalog(actor, write=False) as cat:
+            return cat.block_delete_preview(
+                project_id, block_id, area_enabled=bool(getattr(request.app.state, "area_power_enabled", False)),
+            )
 
     @router.post("/api/admin/projects/{project_id}/blocks/{block_id}/delete")
     def delete_block_admin(project_id: Identifier, block_id: Identifier, body: ProjectDeleteCommand, request: Request, actor=Depends(authenticated_dependency)):
         require_mutation_request(request)
-        from oa.block_lifecycle import delete_block
-        area_on = bool(getattr(request.app.state, "area_power_enabled", False))
-        with _access(actor, write=True) as store:
-            store.require_admin(actor)
-            return delete_block(
-                store.db, actor, project_id, block_id,
+        with _admin_catalog(actor) as cat:
+            return cat.delete_block(
+                project_id, block_id,
                 force=body.force, confirm_name=body.confirm_name, reason=body.reason,
-                access_store=store, area_enabled=area_on,
+                area_enabled=bool(getattr(request.app.state, "area_power_enabled", False)),
             )
 
     @router.post("/api/admin/requests/{request_id}/decision")

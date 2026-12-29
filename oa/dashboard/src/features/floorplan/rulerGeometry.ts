@@ -14,6 +14,7 @@
  *      trimming endpoints or splitting into 2 remaining segments.
  * - One-click Channel Expand: double-click open space to shoot a ruler to the nearest edges.
  */
+import { clamp, round2 } from '@/lib/math'
 import {
   macroWorldPolygon,
   offsetPolygonHalo,
@@ -88,10 +89,6 @@ export interface ChopSegment {
 }
 
 const EPS = 1e-6
-
-function round2(v: number): number {
-  return Number(v.toFixed(2))
-}
 
 export function polygonBbox(pts: readonly Pt[]): [number, number, number, number] {
   if (!pts.length) return [0, 0, 0, 0]
@@ -178,7 +175,7 @@ function closestPointOnSegment(px: number, py: number, ax: number, ay: number, b
   if (len2 <= 1e-12) {
     return { x: ax, y: ay, t: 0, dist: Math.hypot(px - ax, py - ay) }
   }
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2))
+  const t = clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0, 1)
   const x = ax + t * dx
   const y = ay + t * dy
   return { x, y, t, dist: Math.hypot(px - x, py - y) }
@@ -513,7 +510,7 @@ function segmentIntersectionParams(
   const t = (qpx * sdy - qpy * sdx) / denom
   const u = (qpx * rdy - qpy * rdx) / denom
   if (t >= -EPS && t <= 1 + EPS && u >= -EPS && u <= 1 + EPS) {
-    return [Math.max(0, Math.min(1, t))]
+    return [clamp(t, 0, 1)]
   }
   return []
 }
@@ -718,7 +715,7 @@ export function splitRulerAtParam(
   if (legs.length === 1) {
     return splitStraightRulerAtParam(ruler, rawT, obstacles, snapThresholdUm, makeId)
   }
-  const targetIdx = Math.max(0, Math.min(legs.length - 1, legIndex))
+  const targetIdx = clamp(legIndex, 0, legs.length - 1)
   const splitPieces = splitStraightRulerAtParam(legs[targetIdx], rawT, obstacles, snapThresholdUm, makeId)
   if (splitPieces.length < 2) return [ruler]
   const out: RulerItem[] = []

@@ -13,16 +13,12 @@ DATA & SECURITY CONTRACT (updated 2026-12-09):
 """
 from __future__ import annotations
 
-from array import array
 from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
-import struct
-import sys
 from typing import Any, Literal
 from uuid import UUID
-import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -32,11 +28,13 @@ from ._pack_common import (
     PACK_FRAME_HEADER_SIZE as CTS_PACK_HEADER_SIZE,
     PackFrameSpec,
     compress_zlib_deterministic,
+    dequantize_coord_u16,
     is_printable_ascii as _is_printable,
     pack_blocks_into_cdc_parts,
+    quantize_coord_u16,
     should_cut_cdc_item,
 )
-from ._rust_accel import get_rust_accel
+from ._rust_accel import require_rust_accel
 
 CTS_PACK_MAGIC = b"DAFPCTS1"
 
@@ -119,18 +117,6 @@ def _sanitize_sink_name(value: str) -> str:
     if not _is_printable(s):
         s = "".join(ch for ch in s if ord(ch) >= 32 and ord(ch) != 127)
     return s[:MAX_CTS_SINK_NAME_LEN]
-
-
-def quantize_coord_u16(val: float, lo: float, hi: float) -> int:
-    span = hi - lo
-    if span <= 1e-9:
-        return 0
-    q = int(round(((val - lo) / span) * 65535.0))
-    return 0 if q < 0 else (65535 if q > 65535 else q)
-
-
-def dequantize_coord_u16(q: int, lo: float, hi: float) -> float:
-    return lo + (float(q) / 65535.0) * (hi - lo)
 
 
 CtsClockOrigin = Literal[
@@ -447,192 +433,29 @@ def decode_cts_index_artifact(raw: bytes) -> CtsPackIndex:
     )
 
 
-def _arr_to_le_bytes(arr: array) -> bytes:
-    if sys.byteorder != "little" and arr.itemsize > 1:
-        cp = array(arr.typecode, arr)
-        cp.byteswap()
-        return cp.tobytes()
-    return arr.tobytes()
-
-
 def encode_cts_nodes_block(rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int, int, int, int]]) -> tuple[bytes, int]:
-    """Encode clock tree cell nodes (alignment-ordered SoA) into zlib bytes.
-
-    Row tuple: (node_id, parent_id, arrival_0p1ps, sink_count,
-                clock_id, skew_group_id, x_q, y_q, slew_0p1ps, fanout, bound_id,
-                depth, role, flags)
-    """
-    n = len(rows)
-    node_id = array("I")
-    parent_id = array("i")
-    arrival = array("i")
-    sink_count = array("I")
-    clock_id = array("H")
-    skew_gid = array("H")
-    xq = array("H")
-    yq = array("H")
-    slew = array("H")
-    fanout = array("H")
-    bound_id = array("H")
-    depth = array("B")
-    role = array("B")
-    flags = array("B")
-    for r in rows:
-        node_id.append(r[0])
-        parent_id.append(r[1])
-        arrival.append(r[2])
-        sink_count.append(r[3])
-        clock_id.append(r[4])
-        skew_gid.append(r[5])
-        xq.append(r[6])
-        yq.append(r[7])
-        slew.append(r[8])
-        fanout.append(r[9])
-        bound_id.append(r[10])
-        depth.append(r[11])
-        role.append(r[12])
-        flags.append(r[13])
-    raw = b"".join([
-        struct.pack("<I", n),
-        _arr_to_le_bytes(node_id),
-        _arr_to_le_bytes(parent_id),
-        _arr_to_le_bytes(arrival),
-        _arr_to_le_bytes(sink_count),
-        _arr_to_le_bytes(clock_id),
-        _arr_to_le_bytes(skew_gid),
-        _arr_to_le_bytes(xq),
-        _arr_to_le_bytes(yq),
-        _arr_to_le_bytes(slew),
-        _arr_to_le_bytes(fanout),
-        _arr_to_le_bytes(bound_id),
-        _arr_to_le_bytes(depth),
-        _arr_to_le_bytes(role),
-        _arr_to_le_bytes(flags),
-    ])
-    return compress_zlib_deterministic(raw, 6), len(raw)
+    """Encode clock tree cell nodes (alignment-ordered SoA) into zlib bytes via Rust."""
+    comp, raw_len = require_rust_accel().encode_cts_blocks_rs([rows], [], [], [], 6, 1)[0][0]
+    return bytes(comp), int(raw_len)
 
 
 def encode_cts_sinks_block(rows: list[tuple[int, int, int, int, int, int, int, int, int, int, int]]) -> tuple[bytes, int]:
-    """Encode clock sink pins (alignment-ordered SoA) into zlib bytes.
-
-    Row tuple: (parent_node_id, arrival_0p1ps,
-                clock_id, skew_group_id, x_q, y_q, skew_0p1ps, slew_0p1ps, bound_id,
-                depth, flags)
-    """
-    n = len(rows)
-    parent_id = array("i")
-    arrival = array("i")
-    clock_id = array("H")
-    skew_gid = array("H")
-    xq = array("H")
-    yq = array("H")
-    skew = array("h")
-    slew = array("H")
-    bound_id = array("H")
-    depth = array("B")
-    flags = array("B")
-    for r in rows:
-        parent_id.append(r[0])
-        arrival.append(r[1])
-        clock_id.append(r[2])
-        skew_gid.append(r[3])
-        xq.append(r[4])
-        yq.append(r[5])
-        skew.append(r[6])
-        slew.append(r[7])
-        bound_id.append(r[8])
-        depth.append(r[9])
-        flags.append(r[10])
-    raw = b"".join([
-        struct.pack("<I", n),
-        _arr_to_le_bytes(parent_id),
-        _arr_to_le_bytes(arrival),
-        _arr_to_le_bytes(clock_id),
-        _arr_to_le_bytes(skew_gid),
-        _arr_to_le_bytes(xq),
-        _arr_to_le_bytes(yq),
-        _arr_to_le_bytes(skew),
-        _arr_to_le_bytes(slew),
-        _arr_to_le_bytes(bound_id),
-        _arr_to_le_bytes(depth),
-        _arr_to_le_bytes(flags),
-    ])
-    return compress_zlib_deterministic(raw, 6), len(raw)
+    """Encode clock sink pins (alignment-ordered SoA) into zlib bytes via Rust."""
+    comp, raw_len = require_rust_accel().encode_cts_blocks_rs([], [rows], [], [], 6, 1)[1][0]
+    return bytes(comp), int(raw_len)
 
 
 def encode_cts_routes_block(rows: list[tuple[int, int, int, int, int, int, int, int, int]]) -> tuple[bytes, int]:
-    """Encode clock routed wire segments (alignment-ordered SoA) into zlib bytes.
-
-    Row tuple: (clock_id, x0_q, y0_q, x1_q, y1_q, depth, layer_idx, width_idx, flags)
-    """
-    n = len(rows)
-    clock_id = array("H")
-    x0q = array("H")
-    y0q = array("H")
-    x1q = array("H")
-    y1q = array("H")
-    depth = array("B")
-    layer_idx = array("B")
-    width_idx = array("B")
-    flags = array("B")
-    for r in rows:
-        clock_id.append(r[0])
-        x0q.append(r[1])
-        y0q.append(r[2])
-        x1q.append(r[3])
-        y1q.append(r[4])
-        depth.append(r[5])
-        layer_idx.append(r[6])
-        width_idx.append(r[7])
-        flags.append(r[8])
-    raw = b"".join([
-        struct.pack("<I", n),
-        _arr_to_le_bytes(clock_id),
-        _arr_to_le_bytes(x0q),
-        _arr_to_le_bytes(y0q),
-        _arr_to_le_bytes(x1q),
-        _arr_to_le_bytes(y1q),
-        _arr_to_le_bytes(depth),
-        _arr_to_le_bytes(layer_idx),
-        _arr_to_le_bytes(width_idx),
-        _arr_to_le_bytes(flags),
-    ])
-    return compress_zlib_deterministic(raw, 6), len(raw)
+    """Encode clock routed wire segments (alignment-ordered SoA) into zlib bytes via Rust."""
+    comp, raw_len = require_rust_accel().encode_cts_blocks_rs([], [], [], [rows], 6, 1)[3][0]
+    return bytes(comp), int(raw_len)
 
 
 def encode_cts_sink_names_block(names: list[str]) -> tuple[bytes, int]:
-    """Encode front-coded UTF-8 sink instance names (1-to-1 with `sinks` order) into zlib bytes.
-
-    Layout:
-      u32 LE n
-      repeat n times:
-        u16 LE prefix_len (shared UTF-8 byte prefix with previous non-empty entry)
-        u16 LE suffix_len
-        bytes[suffix_len]
-    """
-    n = len(names)
-    out = bytearray()
-    out.extend(struct.pack("<I", n))
-    prev = b""
-    for raw_name in names:
-        clean = _sanitize_sink_name(raw_name)
-        cur = clean.encode("utf-8") if clean else b""
-        if not cur:
-            out.extend(b"\x00\x00\x00\x00")
-            continue
-        lim = min(len(prev), len(cur), 65_535)
-        plen = 0
-        while plen < lim and prev[plen] == cur[plen]:
-            plen += 1
-        suffix = cur[plen:]
-        if len(suffix) > 65_535:
-            suffix = suffix[:65_535]
-            cur = prev[:plen] + suffix
-        out.extend(struct.pack("<HH", plen, len(suffix)))
-        out.extend(suffix)
-        prev = cur
-    raw = bytes(out)
-    return compress_zlib_deterministic(raw, 6), len(raw)
+    """Encode front-coded UTF-8 sink instance names into zlib bytes via Rust."""
+    clean = [_sanitize_sink_name(raw_name) for raw_name in names]
+    comp, raw_len = require_rust_accel().encode_cts_blocks_rs([], [], [clean], [], 6, 1)[2][0]
+    return bytes(comp), int(raw_len)
 
 
 def build_cts_pack_artifacts(
@@ -767,23 +590,17 @@ def build_cts_pack_artifacts(
     )
     route_chunks = [sorted_routes[s:e] for _, s, e in route_slices]
 
-    # Parallel block encoding via Rust Rayon (transparent Python fallback)
-    rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "encode_cts_blocks_rs"):
-        eff_workers = min(workers or (os.cpu_count() or 4), 16)
-        enc_nodes, enc_sinks, enc_snames, enc_routes = rs_mod.encode_cts_blocks_rs(
-            node_chunks,
-            sink_chunks,
-            sink_name_chunks,
-            route_chunks,
-            6,
-            eff_workers,
-        )
-    else:
-        enc_nodes = [encode_cts_nodes_block(ch) for ch in node_chunks]
-        enc_sinks = [encode_cts_sinks_block(ch) for ch in sink_chunks]
-        enc_snames = [encode_cts_sink_names_block(ch) for ch in sink_name_chunks]
-        enc_routes = [encode_cts_routes_block(ch) for ch in route_chunks]
+    # Parallel block encoding via Rust Rayon
+    rs_mod = require_rust_accel()
+    eff_workers = min(workers or (os.cpu_count() or 4), 16)
+    enc_nodes, enc_sinks, enc_snames, enc_routes = rs_mod.encode_cts_blocks_rs(
+        node_chunks,
+        sink_chunks,
+        sink_name_chunks,
+        route_chunks,
+        6,
+        eff_workers,
+    )
 
     # Collect (kind, clock_id, block_idx_in_kind, comp_bytes, item_count)
     staged: list[tuple[Literal["nodes", "sinks", "routes", "sink_names"], int, int, bytes, int]] = []

@@ -1,24 +1,15 @@
-"""DEF COMPONENTS / PINS / REGIONS / BLOCKAGES / GROUPS byte-stream & fork-parallel parsers.
+"""DEF component master classification, hard-macro builder, and PINS / REGIONS / BLOCKAGES / GROUPS parsers.
 
-Split out of `def_lef_parser.py` to isolate high-throughput component classification,
-flat-grid density binning, and fork worker state (`_FORK_CTX`).
+Std-cell streaming, density binning, and binary Cell/Name/Pin/PMK pack generation run in native Rust
+(`scan_def_components_rs`); this module provides LEF master seeding, corporate classifier callbacks,
+std-cell module region accumulators (`_FastModAcc`), hard-macro enrichment, and small header-section parsers.
 """
 from __future__ import annotations
 
-from array import array
-from pathlib import Path
 import re
-import sys
 from typing import Any, Literal
 
-from .cell_pack import (
-    CHUNK_GRID_SIZE,
-    MAX_NODE_DEPTH,
-    pack_cell_attr,
-)
 from .classifier import (
-    CELL_KIND_FF,
-    CELL_KIND_LAT,
     CELL_KIND_STD,
     CELL_KIND_TO_CODE,
     CellClassification,
@@ -37,15 +28,6 @@ from .classifier import (
     infer_vt_class_from_master,
     sanitize_macro_attributes,
 )
-from .pmk_pack import PmkCellCollector
-from .def_cell_pack_collector import (
-    MAX_MOD_SAMPLES,
-    MODULE_TILE_COUNT,
-    MODULE_TILE_GRID,
-    _CellNameCollector,
-    _CellPackCollector,
-    _FastModAcc,
-)
 from .lef_parser import _COMMENT_B_RE, _SEQ_MASTER_RE
 from .models import (
     MacroBox,
@@ -55,50 +37,16 @@ from .models import (
     VALID_ORIENTS,
     ensure_ccw,
     is_rect_polygon,
-    oriented_size,
     simplify_polygon,
 )
 
-COMP_BLOCK_BYTES = 8 * 1024 * 1024  # 8 MiB semicolon-aligned component blocks
+MODULE_TILE_GRID = 64  # 64x64 absolute area occupancy grid per std-cell hierarchy module
+MODULE_TILE_COUNT = MODULE_TILE_GRID * MODULE_TILE_GRID
+MAX_MOD_SAMPLES = 1200  # Keep 100% of cells for <= 1,200-cell modules; uniform reservoir for larger modules
 
 _DEFAULT_OUT_PINS_B: frozenset[bytes] = frozenset(
     {b"Y", b"Z", b"ZN", b"Q", b"QN", b"O", b"OUT", b"CO", b"SO", b"SUM", b"YN", b"ZB", b"X", b"GCLK", b"ECK", b"OUTP", b"OUTN"}
 )
-
-# Top-level DEF keyword matcher (skips ROW/TRACKS/GCELLGRID/comments in C without line splitting)
-_TOP_KW_B_RE = re.compile(
-    rb"^[ \t]*(DESIGN|UNITS|DIEAREA|COMPONENTS|PINS|BLOCKAGES|REGIONS|"
-    rb"VIAS|NONDEFAULTRULES|PROPERTYDEFINITIONS|PINPROPERTIES|SLOTS|FILLS|"
-    rb"SPECIALNETS|NETS|SCANCHAINS|GROUPS|STYLES|BEGINEXT)\b",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-_END_SEC_RES: dict[bytes, re.Pattern[bytes]] = {
-    s: re.compile(rb"^[ \t]*END[ \t]+" + s + rb"\b", re.IGNORECASE | re.MULTILINE)
-    for s in (b"COMPONENTS", b"PINS", b"BLOCKAGES", b"REGIONS", b"GROUPS")
-}
-
-_SKIP_SECTIONS: dict[bytes, bytes] = {
-    b"VIAS": b"END VIAS",
-    b"NONDEFAULTRULES": b"END NONDEFAULTRULES",
-    b"PROPERTYDEFINITIONS": b"END PROPERTYDEFINITIONS",
-    b"PINPROPERTIES": b"END PINPROPERTIES",
-    b"SLOTS": b"END SLOTS",
-    b"FILLS": b"END FILLS",
-    b"SPECIALNETS": b"END SPECIALNETS",
-    b"NETS": b"END NETS",
-    b"SCANCHAINS": b"END SCANCHAINS",
-    b"STYLES": b"END STYLES",
-    b"BEGINEXT": b"ENDEXT",
-}
-
-if sys.hash_info.width >= 64:
-    _inst_hash = hash
-else:
-    import hashlib as _hashlib
-
-    def _inst_hash(b: bytes) -> int:  # type: ignore[misc]
-        return int.from_bytes(_hashlib.blake2b(b, digest_size=8).digest(), "little", signed=True)
 
 _COMP_PLACE_B_RE = re.compile(rb"\+\s*(FIXED|PLACED|COVER)\s*\(\s*([+-]?\d+)\s+([+-]?\d+)\s*\)\s*(\S+)", re.IGNORECASE)
 _HALO_B_RE = re.compile(rb"\+\s*HALO(?:\s+SOFT)?\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", re.IGNORECASE)
@@ -106,30 +54,51 @@ _PT_B_RE = re.compile(rb"\(\s*([+-]?\d+|\*)\s+([+-]?\d+|\*)\s*\)")
 _VALID_ORIENTS_B: dict[bytes, Orient] = {k.encode("ascii"): k for k in VALID_ORIENTS}
 
 
-def _parse_orient_code_b(ob: bytes) -> int:
-    """Fast 0-alloc byte parser for DEF orientation -> 3-bit code (0=N,1=S,2=E,3=W,4=FN,5=FS,6=FE,7=FW)."""
-    if not ob:
-        return 0
-    c0 = ob[0]
-    if c0 in (78, 110):  # N/n
-        return 0
-    if c0 in (83, 115):  # S/s
-        return 1
-    if c0 in (69, 101):  # E/e
-        return 2
-    if c0 in (87, 119):  # W/w
-        return 3
-    if c0 in (70, 102) and len(ob) >= 2:  # F/f
-        c1 = ob[1]
-        if c1 in (78, 110):
-            return 4
-        if c1 in (83, 115):
-            return 5
-        if c1 in (69, 101):
-            return 6
-        if c1 in (87, 119):
-            return 7
-    return 0
+class _FastModAcc:
+    __slots__ = ("count", "area", "sum_ix", "sum_iy", "ixs", "iys", "tiles")
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.area = 0.0
+        self.sum_ix = 0
+        self.sum_iy = 0
+        self.ixs: list[int] = []
+        self.iys: list[int] = []
+        self.tiles: list[float] = [0.0] * MODULE_TILE_COUNT
+
+    def merge_from(self, other: "_FastModAcc") -> None:
+        n1 = self.count
+        n2 = other.count
+        total = n1 + n2
+        self.count = total
+        self.area += other.area
+        self.sum_ix += other.sum_ix
+        self.sum_iy += other.sum_iy
+        if total <= MAX_MOD_SAMPLES:
+            self.ixs.extend(other.ixs)
+            self.iys.extend(other.iys)
+        elif other.ixs:
+            target1 = min(len(self.ixs), max(1, int(round(MAX_MOD_SAMPLES * (n1 / total))))) if n1 > 0 else 0
+            target2 = min(len(other.ixs), MAX_MOD_SAMPLES - target1)
+            if target1 + target2 < MAX_MOD_SAMPLES and len(self.ixs) > target1:
+                target1 = min(len(self.ixs), MAX_MOD_SAMPLES - target2)
+            if target1 < len(self.ixs):
+                step1 = len(self.ixs) / target1 if target1 > 0 else 1.0
+                self.ixs = [self.ixs[int(i * step1)] for i in range(target1)]
+                self.iys = [self.iys[int(i * step1)] for i in range(target1)]
+            if target2 < len(other.ixs):
+                step2 = len(other.ixs) / target2 if target2 > 0 else 1.0
+                self.ixs.extend(other.ixs[int(i * step2)] for i in range(target2))
+                self.iys.extend(other.iys[int(i * step2)] for i in range(target2))
+            else:
+                self.ixs.extend(other.ixs)
+                self.iys.extend(other.iys)
+        t_self = self.tiles
+        t_other = other.tiles
+        for idx in range(MODULE_TILE_COUNT):
+            v = t_other[idx]
+            if v:
+                t_self[idx] += v
 
 
 def _expand_def_points_b(raw_pts: list[tuple[bytes, bytes]], dbu: float) -> list[tuple[float, float]]:
@@ -184,13 +153,7 @@ def _classify_cell_with_fallback(
 
 
 class _MbistMasterIndex:
-    """Immutable LEF pin-direction & sequential lookup shared read-only across Pass 1 and NETS fork workers.
-
-    `mcode` encoding per std-cell master:
-      0              -> standard combinational cell (matches universal output/input pin sets; zero per-cell storage)
-      1              -> standard sequential cell (store 64-bit hash in `seq_hashes` only)
-      ((pid+1)<<1)|s -> exceptional master whose pins conflict with universal sets (store hash + `pid`, plus seq if `s`)
-    """
+    """Immutable LEF pin-direction & sequential lookup for Rust MBIST NETS fanout solving."""
 
     __slots__ = (
         "profiles",
@@ -281,7 +244,7 @@ _DRIVE_CLASS_FALLBACK_X10: dict[int, int] = {
 
 
 def _resolve_drive_code(cres: CellClassification, master: str) -> int:
-    """Bit-pack std-cell drive metadata into one int (zero tuple-layout overhead):
+    """Bit-pack std-cell drive metadata into one int:
     - bits 0..1: class code (1=sub1x, 2=d1_d3, 3=d4_plus)
     - bit 2 (4): is_d8_plus (>=8x ultra-high drive)
     - bit 3 (8): is_clock_cell (clock buffer/inverter/ICG)
@@ -322,7 +285,6 @@ def _build_mbist_master_index(
             profile_map[out_pins] = pid
         return pid
 
-    # Pass A: collect union of output and input pin names across non-macro, non-excluded LEF masters
     all_std_outs: set[bytes] = set()
     all_std_ins: set[bytes] = set()
     parsed_std: list[tuple[str, bytes, frozenset[bytes] | None, frozenset[bytes] | None, bool, bool]] = []
@@ -372,16 +334,13 @@ def _build_mbist_master_index(
     univ_in_upper = frozenset(all_std_ins - univ_out_upper)
     default_in_univ = _DEFAULT_OUT_PINS_B <= univ_out_upper
 
-    # Pass B: assign compact `mcode` per std-cell master and patch `master_seed` tuples in place
     clean_master_codes: dict[str, int] = {}
     for master, mb, out_set, in_set, is_seq, has_bracket in parsed_std:
         seq_bit = 1 if is_seq else 0
         pid = clean_macro_pids[master]
         if out_set is None:
-            # No LEF PIN block -> fallback to _DEFAULT_OUT_PINS_B (pid == 0)
             mcode = seq_bit if default_in_univ else (2 | seq_bit)
         elif not has_bracket and in_set is not None and (out_set <= univ_out_upper) and univ_out_upper.isdisjoint(in_set):
-            # Matches universal pin sets cleanly -> zero per-instance profile storage
             mcode = seq_bit
         else:
             mcode = ((pid + 1) << 1) | seq_bit
@@ -417,7 +376,7 @@ def _build_master_seed(
     cell_classifier: FloorplanCellClassifier | None,
     default_cell_classifier: DefaultCellClassifier,
 ) -> dict[bytes, tuple[float, float, float, int, int, int, int, int] | MacroClassification | Literal[False]]:
-    """Pre-classify all LEF masters once into (w_um, h_um, area_um2, mbist_code, vt_code, kind_code, drv_code, pmk_code), MacroClassification, or False (ignored)."""
+    """Pre-classify all LEF masters once into std-cell tuple, `MacroClassification`, or `False` (ignored)."""
     seed: dict[bytes, tuple[float, float, float, int, int, int, int, int] | MacroClassification | Literal[False]] = {}
     for master, info in lef_macros.items():
         mb = master.encode("utf-8")
@@ -469,123 +428,37 @@ def _build_master_seed(
     return seed
 
 
-def _process_components_block(
+def _parse_macro_components_block(
     block: bytes,
     *,
     master_cache: dict[bytes, tuple[float, float, float, int, int, int, int, int] | MacroClassification | Literal[False]],
     lef_macros: dict[str, dict[str, Any]],
     classifier: FloorplanMacroClassifier | None,
     default_classifier: DefaultMacroClassifier,
-    cell_classifier: FloorplanCellClassifier | None,
-    default_cell_classifier: DefaultCellClassifier,
-    ignored_inst_prefixes_b: tuple[bytes, ...],
-    has_ignored_inst_prefixes: bool,
     scope_kind: str,
     exact_macro_b_set: set[bytes],
     has_exact_macros: bool,
     bist_b_lookup: dict[bytes, tuple[str, str | None]],
     has_bist: bool,
     dbu: float,
-    die_x0_i: int,
-    die_y0_i: int,
-    inv_span_x_grid: float,
-    inv_span_y_grid: float,
-    inv_span_x_tile: float,
-    inv_span_y_tile: float,
-    grid_size: int,
     sep_b: bytes,
     macros_out: list[MacroBox],
-    density_out: list[float],
-    mod_accs: dict[bytes, _FastModAcc],
-    vt_outs: tuple[list[float] | None, ...] | None = None,
-    drv_sub1x_out: list[float] | None = None,
-    drv_d1_d3_out: list[float] | None = None,
-    drv_d4_plus_out: list[float] | None = None,
-    drv_d8_plus_out: list[float] | None = None,
-    drv_weighted_x10_out: list[float] | None = None,
-    drv_logic_area_out: list[float] | None = None,
-    drv_logic_d4_plus_out: list[float] | None = None,
-    drv_logic_d8_plus_out: list[float] | None = None,
-    cell_pack_collector: _CellPackCollector | None = None,
-    cell_name_collector: _CellNameCollector | None = None,
-    pmk_collector: PmkCellCollector | None = None,
-    inv_span_x_name: float = 0.0,
-    inv_span_y_name: float = 0.0,
-    chunk_span_x: int = 1,
-    chunk_span_y: int = 1,
-    pos_quantum: int = 1,
-    cell_hier_depth: int = 2,
-    mbist_ctrl_re: re.Pattern[bytes] | None = None,
-    controller_cells_out: dict[bytes, tuple[str, str]] | None = None,
-    mbist_index: _MbistMasterIndex | None = None,
-    mbist_seq_hashes_out: array | None = None,
-    mbist_exc_hashes_out: array | None = None,
-    mbist_exc_pids_out: array | None = None,
-    bist_ctrl_prefixes_b: tuple[tuple[bytes, bytes], ...] = (),
-) -> tuple[int, float, int, int, int]:
-    """Ultra-fast zero-regex bytes parser for a semicolon-aligned COMPONENTS block.
-
-    NEVER runs regexes against `inst_name` hierarchy paths (avoids false positives on std cells inside
-    e.g. `u_sram_ctrl/...`). Macro promotion uses ONLY `master` / LEF / corporate classifier / exact instance sets,
-    and filler / physical-only exclusion is memoized per unique master (`False` sentinel in `master_cache`).
-    """
+) -> None:
+    """Build `MacroBox` records (including corporate `enrich_macro_instance`) from Rust-filtered macro statements."""
     if b"#" in block:
         block = _COMMENT_B_RE.sub(b"", block)
 
-    std_count = 0
-    std_area = 0.0
-    ignored_count = 0
-    ff_count = 0
-    lat_count = 0
-    grid_m1 = grid_size - 1
-    check_mbist_ctrl = (
-        mbist_ctrl_re is not None
-        and controller_cells_out is not None
-        and (b"tessent_mbist" in block or b"TESSENT_MBIST" in block or b"tessent_mbist" in block.lower())
-    )
-    collect_mbist_state = mbist_seq_hashes_out is not None
-    ihash = _inst_hash
-
+    sep_str = sep_b.decode("ascii")
     for st in block.split(b";"):
+        if len(macros_out) >= 4000:
+            break
         st_s = st.lstrip()
-        if len(st_s) < 5 or st_s[0] != 45 or st_s[1] > 32:  # Must start with '- '
+        if len(st_s) < 5 or st_s[0] != 45 or st_s[1] > 32:
             continue
         head = st_s[2:].split(None, 2)
-        if len(head) < 2:
-            continue
-        raw_inst_b = head[0]
-        master_b = head[1]
         if len(head) < 3:
-            if check_mbist_ctrl or collect_mbist_state:
-                u_info = master_cache.get(master_b)
-                if u_info is not False:
-                    clean_inst_b: bytes | None = None
-                    if check_mbist_ctrl and (b"tessent_mbist" in raw_inst_b.lower()):
-                        clean_inst_b = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
-                        cm_bist = mbist_ctrl_re.match(clean_inst_b)  # type: ignore[union-attr]
-                        if cm_bist is not None:
-                            controller_cells_out[clean_inst_b] = (  # type: ignore[index]
-                                cm_bist.group(1).decode("utf-8", "replace"),
-                                cm_bist.group(2).decode("ascii", "replace"),
-                            )
-                    if collect_mbist_state:
-                        if isinstance(u_info, tuple):
-                            u_mcode = u_info[3]
-                        elif u_info is None and mbist_index is not None:
-                            u_mcode = mbist_index.classify_master_bytes(master_b)
-                        else:
-                            u_mcode = 0
-                        if u_mcode:
-                            if clean_inst_b is None:
-                                clean_inst_b = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
-                            ih = ihash(clean_inst_b)
-                            if u_mcode & 1:
-                                mbist_seq_hashes_out.append(ih)  # type: ignore[union-attr]
-                            if u_mcode >= 2:
-                                mbist_exc_hashes_out.append(ih)  # type: ignore[union-attr]
-                                mbist_exc_pids_out.append((u_mcode >> 1) - 1)  # type: ignore[union-attr]
             continue
-        rest_b = head[2]
+        raw_inst_b, master_b, rest_b = head[0], head[1], head[2]
 
         info = master_cache.get(master_b)
         if info is None:
@@ -610,70 +483,16 @@ def _process_components_block(
                         polygon=tuple(poly) if poly else None,
                     )
                 info = res
-            elif res.exclude_from_std_cells:
-                info = False
             else:
-                cres = _classify_cell_with_fallback(
-                    clean_master_str,
-                    lef_info,
-                    scope_kind=scope_kind,
-                    cell_classifier=cell_classifier,
-                    default_cell_classifier=default_cell_classifier,
-                )
-                if not cres.include:
-                    info = False
-                else:
-                    sw = float(cres.width_um or (lef_info.get("width") if lef_info else 0.0) or 0.5)
-                    sh = float(cres.height_um or (lef_info.get("height") if lef_info else 0.0) or 0.5)
-                    mcode = mbist_index.classify_master_bytes(master_b) if mbist_index is not None else 0
-                    info = (
-                        sw,
-                        sh,
-                        sw * sh,
-                        mcode,
-                        _resolve_vt_code(cres, clean_master_str),
-                        _resolve_cell_kind_code(cres, clean_master_str, lef_info),
-                        _resolve_drive_code(cres, clean_master_str),
-                        _resolve_pmk_code(cres, clean_master_str, lef_info),
-                    )
+                info = False
             master_cache[master_b] = info
 
-        if info is False and not has_bist and not has_exact_macros:
-            ignored_count += 1
-            continue
-
         clean_inst_cached: bytes | None = None
-        bist_ctrl_node_b: bytes | None = None
-        if (
-            check_mbist_ctrl
-            and info is not False
-            and (b"tessent_mbist" in raw_inst_b.lower())
-        ):
-            clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
-            cm_bist = mbist_ctrl_re.match(clean_inst_cached)  # type: ignore[union-attr]
-            if cm_bist is not None:
-                ctrl_path_b = cm_bist.group(1)
-                controller_cells_out[clean_inst_cached] = (  # type: ignore[index]
-                    ctrl_path_b.decode("utf-8", "replace"),
-                    cm_bist.group(2).decode("ascii", "replace"),
-                )
-                if ctrl_path_b.count(sep_b) + 1 <= MAX_NODE_DEPTH:
-                    bist_ctrl_node_b = ctrl_path_b
-        if bist_ctrl_node_b is None and bist_ctrl_prefixes_b and info is not False:
-            if clean_inst_cached is None:
-                clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
-            for cp_b, cp_sep_b in bist_ctrl_prefixes_b:
-                if clean_inst_cached == cp_b or clean_inst_cached.startswith(cp_sep_b):
-                    bist_ctrl_node_b = cp_b
-                    break
-
-        # Optional exact instance promotion (O(1) bytes lookup ONLY when corporate set or BIST map is non-empty)
         bist_entry = None
         if has_bist:
             bist_entry = bist_b_lookup.get(raw_inst_b)
             if bist_entry is None and b"\\" in raw_inst_b:
-                if clean_inst_cached is None:
-                    clean_inst_cached = raw_inst_b.replace(b"\\", b"")
+                clean_inst_cached = raw_inst_b.replace(b"\\", b"")
                 bist_entry = bist_b_lookup.get(clean_inst_cached)
 
         exact_hit = False
@@ -684,222 +503,9 @@ def _process_components_block(
                     clean_inst_cached = raw_inst_b.replace(b"\\", b"")
                 exact_hit = clean_inst_cached in exact_macro_b_set
 
-        is_macro = isinstance(info, MacroClassification) or (bist_entry is not None) or exact_hit
-
-        if not is_macro:
-            if info is False:
-                ignored_count += 1
-                continue
-            c_w_um, c_h_um, c_area, c_mcode, c_vt, c_kind, c_drv, c_pmk = info  # type: ignore[misc]
-            if c_mcode and collect_mbist_state:
-                if clean_inst_cached is None:
-                    clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
-                ih = ihash(clean_inst_cached)
-                if c_mcode & 1:
-                    mbist_seq_hashes_out.append(ih)  # type: ignore[union-attr]
-                if c_mcode >= 2:
-                    mbist_exc_hashes_out.append(ih)  # type: ignore[union-attr]
-                    mbist_exc_pids_out.append((c_mcode >> 1) - 1)  # type: ignore[union-attr]
-            if has_ignored_inst_prefixes:
-                if raw_inst_b.startswith(ignored_inst_prefixes_b) or (
-                    b"\\" in raw_inst_b and raw_inst_b.replace(b"\\", b"").startswith(ignored_inst_prefixes_b)
-                ):
-                    ignored_count += 1
-                    continue
-            # === HOT PATH: 99.99% Standard Cell ===
-            orient_code = 0
-            orient_rot = False
-            kw = rest_b.find(b"+ PLACED")
-            if kw < 0:
-                kw = rest_b.find(b"+ FIXED")
-                if kw < 0:
-                    kw = rest_b.find(b"+ COVER")
-                    if kw < 0:
-                        pm_std = _COMP_PLACE_B_RE.search(rest_b)
-                        if pm_std is None:
-                            continue
-                        ix = int(pm_std.group(2))
-                        iy = int(pm_std.group(3))
-                        ob = pm_std.group(4)
-                        if ob:
-                            orient_code = _parse_orient_code_b(ob)
-                            orient_rot = orient_code in (2, 3, 6, 7)
-                        kw = -2
-            if kw >= 0:
-                lp = rest_b.find(b"(", kw + 7)
-                if lp < 0:
-                    continue
-                rp = rest_b.find(b")", lp + 1)
-                if rp < 0:
-                    continue
-                xy = rest_b[lp + 1 : rp].split()
-                if len(xy) < 2:
-                    continue
-                ix = int(xy[0])
-                iy = int(xy[1])
-                if cell_pack_collector is not None or (c_pmk and pmk_collector is not None):
-                    tail = rest_b[rp + 1 :].lstrip()
-                    if tail:
-                        orient_code = _parse_orient_code_b(tail)
-                        orient_rot = orient_code in (2, 3, 6, 7)
-
-            std_count += 1
-            std_area += c_area
-            if c_kind == CELL_KIND_FF:
-                ff_count += 1
-            elif c_kind == CELL_KIND_LAT:
-                lat_count += 1
-            if c_pmk and pmk_collector is not None:
-                if clean_inst_cached is None:
-                    clean_inst_cached = raw_inst_b.replace(b"\\", b"") if b"\\" in raw_inst_b else raw_inst_b
-                pmk_w = c_h_um if orient_rot else c_w_um
-                pmk_h = c_w_um if orient_rot else c_h_um
-                pmk_collector.add(c_pmk, clean_inst_cached, ix / dbu, iy / dbu, pmk_w, pmk_h)
-
-            gx = int((ix - die_x0_i) * inv_span_x_grid)
-            if gx < 0:
-                gx = 0
-            elif gx > grid_m1:
-                gx = grid_m1
-            gy = int((iy - die_y0_i) * inv_span_y_grid)
-            if gy < 0:
-                gy = 0
-            elif gy > grid_m1:
-                gy = grid_m1
-            t_idx = gy * grid_size + gx
-            density_out[t_idx] += c_area
-            if c_vt and vt_outs is not None:
-                vt_buf = vt_outs[c_vt]
-                if vt_buf is not None:
-                    vt_buf[t_idx] += c_area
-            if c_drv:
-                drv_cls = c_drv & 3
-                if drv_cls == 1 and drv_sub1x_out is not None:
-                    drv_sub1x_out[t_idx] += c_area
-                elif drv_cls == 2 and drv_d1_d3_out is not None:
-                    drv_d1_d3_out[t_idx] += c_area
-                elif drv_cls == 3 and drv_d4_plus_out is not None:
-                    drv_d4_plus_out[t_idx] += c_area
-                if (c_drv & 4) and drv_d8_plus_out is not None:
-                    drv_d8_plus_out[t_idx] += c_area
-                if drv_weighted_x10_out is not None:
-                    x10 = c_drv >> 4
-                    if x10 > 0:
-                        drv_weighted_x10_out[t_idx] += c_area * x10
-                if not (c_drv & 8):
-                    if drv_logic_area_out is not None:
-                        drv_logic_area_out[t_idx] += c_area
-                    if drv_cls == 3 and drv_logic_d4_plus_out is not None:
-                        drv_logic_d4_plus_out[t_idx] += c_area
-                    if (c_drv & 4) and drv_logic_d8_plus_out is not None:
-                        drv_logic_d8_plus_out[t_idx] += c_area
-
-            s1 = raw_inst_b.find(sep_b)
-            if cell_pack_collector is not None:
-                if bist_ctrl_node_b is not None:
-                    cp_node_b = bist_ctrl_node_b
-                elif s1 <= 0:
-                    cp_node_b = b"(top)"
-                else:
-                    d_found = 1
-                    p_sep = s1
-                    while d_found < cell_hier_depth:
-                        nxt_sep = raw_inst_b.find(sep_b, p_sep + 1)
-                        if nxt_sep < 0:
-                            break
-                        p_sep = nxt_sep
-                        d_found += 1
-                    cp_node_b = raw_inst_b[:p_sep]
-                dx_rel = ix - die_x0_i
-                dy_rel = iy - die_y0_i
-                if dx_rel <= 0:
-                    cx = 0
-                    x_q = 0
-                else:
-                    cx = dx_rel // chunk_span_x
-                    if cx >= CHUNK_GRID_SIZE:
-                        cx = CHUNK_GRID_SIZE - 1
-                        x_q = 65535
-                    else:
-                        x_q = ((dx_rel - cx * chunk_span_x) + (pos_quantum >> 1)) // pos_quantum
-                        if x_q > 65535:
-                            x_q = 65535
-                if dy_rel <= 0:
-                    cy = 0
-                    y_q = 0
-                else:
-                    cy = dy_rel // chunk_span_y
-                    if cy >= CHUNK_GRID_SIZE:
-                        cy = CHUNK_GRID_SIZE - 1
-                        y_q = 65535
-                    else:
-                        y_q = ((dy_rel - cy * chunk_span_y) + (pos_quantum >> 1)) // pos_quantum
-                        if y_q > 65535:
-                            y_q = 65535
-                sid = cell_pack_collector.get_size_idx(master_b, orient_rot, c_w_um, c_h_um, dbu)
-                c_attr = pack_cell_attr(c_vt, c_drv)
-                if cell_pack_collector.collect_pins:
-                    lmid = cell_pack_collector.get_local_master_idx(master_b)
-                    cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind, lmid, orient_code, c_attr)
-                else:
-                    cell_pack_collector.add_cell(cp_node_b, cx, cy, x_q, y_q, sid, c_area, c_kind, cell_attr=c_attr)
-
-            if cell_name_collector is not None:
-                nx_q = int((ix - die_x0_i) * inv_span_x_name + 0.5)
-                if nx_q < 0:
-                    nx_q = 0
-                elif nx_q > 65535:
-                    nx_q = 65535
-                ny_q = int((iy - die_y0_i) * inv_span_y_name + 0.5)
-                if ny_q < 0:
-                    ny_q = 0
-                elif ny_q > 65535:
-                    ny_q = 65535
-                cell_name_collector.add_cell(raw_inst_b, sep_b, nx_q, ny_q, c_kind)
-
-            if bist_ctrl_node_b is not None or s1 > 0:
-                if bist_ctrl_node_b is not None:
-                    prefix_b = bist_ctrl_node_b
-                else:
-                    s2 = raw_inst_b.find(sep_b, s1 + 1)
-                    prefix_b = raw_inst_b[:s2] if s2 > 0 else raw_inst_b[:s1]
-                acc = mod_accs.get(prefix_b)
-                if acc is None:
-                    if len(mod_accs) < 600 or (bist_ctrl_node_b is not None and len(mod_accs) < 1000):
-                        acc = _FastModAcc()
-                        mod_accs[prefix_b] = acc
-                    else:
-                        continue
-                cnt = acc.count + 1
-                acc.count = cnt
-                acc.area += c_area
-                acc.sum_ix += ix
-                acc.sum_iy += iy
-                if cnt <= MAX_MOD_SAMPLES:
-                    acc.ixs.append(ix)
-                    acc.iys.append(iy)
-                else:
-                    h = (cnt * 2654435761) & 0xFFFFFFFF
-                    r = ((h ^ (h >> 16)) * cnt) >> 32
-                    if r < MAX_MOD_SAMPLES:
-                        acc.ixs[r] = ix
-                        acc.iys[r] = iy
-                tx = int((ix - die_x0_i) * inv_span_x_tile)
-                if tx < 0:
-                    tx = 0
-                elif tx > 63:
-                    tx = 63
-                ty = int((iy - die_y0_i) * inv_span_y_tile)
-                if ty < 0:
-                    ty = 0
-                elif ty > 63:
-                    ty = 63
-                acc.tiles[(ty << 6) | tx] += c_area
+        if not (isinstance(info, MacroClassification) or (bist_entry is not None) or exact_hit):
             continue
 
-        # === COLD PATH: Hard Macro (SRAM / IP / Custom Macro / Sub-block) ===
-        if len(macros_out) >= 4000:
-            continue
         pm = _COMP_PLACE_B_RE.search(rest_b)
         if pm is None:
             continue
@@ -917,9 +523,15 @@ def _process_components_block(
         if isinstance(info, MacroClassification):
             base_cls = info
         else:
+            raw_m_s = master_b.decode("utf-8", "replace")
+            linfo_fb = lef_macros.get(master_str) or lef_macros.get(raw_m_s)
+            fb_poly = linfo_fb.get("polygon") if linfo_fb else None
             base_cls = MacroClassification(
                 is_hard_macro=True,
                 kind="sram" if bist_entry is not None else "macro",
+                width_um=float(linfo_fb["width"]) if (linfo_fb and linfo_fb.get("width")) else None,
+                height_um=float(linfo_fb["height"]) if (linfo_fb and linfo_fb.get("height")) else None,
+                polygon=tuple(fb_poly) if fb_poly else None,
             )
 
         final_cls: MacroClassification | None = base_cls
@@ -949,7 +561,6 @@ def _process_components_block(
             if hm:
                 halo = tuple(round(int(hm.group(i)) / dbu, 3) for i in range(1, 5))  # type: ignore[assignment]
 
-        sep_str = sep_b.decode("ascii")
         hier_pref = ""
         if sep_str in inst_str:
             parts = [p for p in inst_str.split(sep_str) if p]
@@ -981,229 +592,6 @@ def _process_components_block(
                 attributes=attrs,
             )
         )
-
-    return std_count, std_area, ignored_count, ff_count, lat_count
-
-
-# Globals populated right before `fork` so child processes inherit read-only state with zero IPC pickling
-_FORK_CTX: dict[str, Any] = {}
-
-
-_ForkWorkerResult = tuple[
-    list[MacroBox],
-    list[float],
-    tuple[list[float], ...],
-    tuple[list[float], list[float], list[float]],
-    dict[bytes, _FastModAcc],
-    _CellPackCollector | None,
-    _CellNameCollector | None,
-    PmkCellCollector | None,
-    dict[bytes, tuple[str, str]],
-    array | None,
-    array | None,
-    array | None,
-    int,
-    float,
-    int,
-    int,
-    int,
-]
-
-
-def _run_fork_worker_blocks(blocks: Any) -> _ForkWorkerResult:
-    """Execute `_process_components_block` over an iterable of byte blocks using `_FORK_CTX`."""
-    ctx = _FORK_CTX
-    grid_size: int = ctx["grid_size"]
-    include_cell_pack: bool = ctx["include_cell_pack"]
-    include_pin_pack: bool = bool(ctx.get("include_pin_pack"))
-    include_cell_name_pack: bool = ctx["include_cell_name_pack"]
-    include_pmk_pack: bool = bool(ctx.get("include_pmk_pack", True))
-    mbist_index: _MbistMasterIndex | None = ctx["mbist_index"]
-
-    macros_part: list[MacroBox] = []
-    grid_len = grid_size * grid_size
-    density_part = [0.0] * grid_len
-    vt_lvt_part = [0.0] * grid_len
-    vt_rvt_part = [0.0] * grid_len
-    vt_hvt_part = [0.0] * grid_len
-    vt_slvt_part = [0.0] * grid_len
-    vt_lvt_llp_part = [0.0] * grid_len
-    vt_rvt_llp_part = [0.0] * grid_len
-    vt_hvt_llp_part = [0.0] * grid_len
-    vt_slvt_llp_part = [0.0] * grid_len
-    vt_outs_part: tuple[list[float] | None, ...] = (
-        None,
-        vt_lvt_part,
-        vt_rvt_part,
-        vt_hvt_part,
-        vt_slvt_part,
-        vt_lvt_llp_part,
-        vt_rvt_llp_part,
-        vt_hvt_llp_part,
-        vt_slvt_llp_part,
-    )
-    drv_sub1x_part = [0.0] * grid_len
-    drv_d1_d3_part = [0.0] * grid_len
-    drv_d4_plus_part = [0.0] * grid_len
-    drv_d8_plus_part = [0.0] * grid_len
-    drv_weighted_x10_part = [0.0] * grid_len
-    drv_logic_area_part = [0.0] * grid_len
-    drv_logic_d4_plus_part = [0.0] * grid_len
-    drv_logic_d8_plus_part = [0.0] * grid_len
-    mod_accs_part: dict[bytes, _FastModAcc] = {}
-    cp_collector = _CellPackCollector(collect_pins=include_pin_pack) if include_cell_pack else None
-    cn_collector = _CellNameCollector() if include_cell_name_pack else None
-    pmk_collector = PmkCellCollector() if include_pmk_pack else None
-    controller_cells_part: dict[bytes, tuple[str, str]] = {}
-    seq_hashes_part: array | None = array("q") if mbist_index is not None else None
-    exc_hashes_part: array | None = array("q") if mbist_index is not None else None
-    exc_pids_part: array | None = array("I") if mbist_index is not None else None
-
-    block_kwargs: dict[str, Any] = {
-        "master_cache": dict(ctx["master_seed"]),
-        "lef_macros": ctx["lef_macros"],
-        "classifier": ctx["classifier"],
-        "default_classifier": ctx["default_classifier"],
-        "cell_classifier": ctx["cell_classifier"],
-        "default_cell_classifier": ctx["default_cell_classifier"],
-        "ignored_inst_prefixes_b": ctx["ignored_inst_prefixes_b"],
-        "has_ignored_inst_prefixes": ctx["has_ignored_inst_prefixes"],
-        "scope_kind": ctx["scope_kind"],
-        "exact_macro_b_set": ctx["exact_macro_b_set"],
-        "has_exact_macros": ctx["has_exact_macros"],
-        "bist_b_lookup": ctx["bist_b_lookup"],
-        "has_bist": ctx["has_bist"],
-        "dbu": ctx["dbu"],
-        "die_x0_i": ctx["die_x0_i"],
-        "die_y0_i": ctx["die_y0_i"],
-        "inv_span_x_grid": ctx["inv_span_x_grid"],
-        "inv_span_y_grid": ctx["inv_span_y_grid"],
-        "inv_span_x_tile": ctx["inv_span_x_tile"],
-        "inv_span_y_tile": ctx["inv_span_y_tile"],
-        "grid_size": grid_size,
-        "sep_b": ctx["sep_b"],
-        "macros_out": macros_part,
-        "density_out": density_part,
-        "mod_accs": mod_accs_part,
-        "vt_outs": vt_outs_part,
-        "drv_sub1x_out": drv_sub1x_part,
-        "drv_d1_d3_out": drv_d1_d3_part,
-        "drv_d4_plus_out": drv_d4_plus_part,
-        "drv_d8_plus_out": drv_d8_plus_part,
-        "drv_weighted_x10_out": drv_weighted_x10_part,
-        "drv_logic_area_out": drv_logic_area_part,
-        "drv_logic_d4_plus_out": drv_logic_d4_plus_part,
-        "drv_logic_d8_plus_out": drv_logic_d8_plus_part,
-        "cell_pack_collector": cp_collector,
-        "cell_name_collector": cn_collector,
-        "pmk_collector": pmk_collector,
-        "inv_span_x_name": ctx["inv_span_x_name"],
-        "inv_span_y_name": ctx["inv_span_y_name"],
-        "chunk_span_x": ctx["chunk_span_x"],
-        "chunk_span_y": ctx["chunk_span_y"],
-        "pos_quantum": ctx["pos_quantum"],
-        "cell_hier_depth": ctx["cell_hier_depth"],
-        "mbist_ctrl_re": ctx["mbist_ctrl_re"],
-        "controller_cells_out": controller_cells_part,
-        "mbist_index": mbist_index,
-        "mbist_seq_hashes_out": seq_hashes_part,
-        "mbist_exc_hashes_out": exc_hashes_part,
-        "mbist_exc_pids_out": exc_pids_part,
-        "bist_ctrl_prefixes_b": ctx["bist_ctrl_prefixes_b"],
-    }
-
-    total_cnt = 0
-    total_area = 0.0
-    total_ignored = 0
-    total_ff = 0
-    total_lat = 0
-    for block in blocks:
-        c, a, ign, ffc, latc = _process_components_block(block, **block_kwargs)
-        total_cnt += c
-        total_area += a
-        total_ignored += ign
-        total_ff += ffc
-        total_lat += latc
-
-    return (
-        macros_part,
-        density_part,
-        (
-            vt_lvt_part,
-            vt_rvt_part,
-            vt_hvt_part,
-            vt_slvt_part,
-            vt_lvt_llp_part,
-            vt_rvt_llp_part,
-            vt_hvt_llp_part,
-            vt_slvt_llp_part,
-        ),
-        (
-            drv_sub1x_part,
-            drv_d1_d3_part,
-            drv_d4_plus_part,
-            drv_d8_plus_part,
-            drv_weighted_x10_part,
-            drv_logic_area_part,
-            drv_logic_d4_plus_part,
-            drv_logic_d8_plus_part,
-        ),
-        mod_accs_part,
-        cp_collector,
-        cn_collector,
-        pmk_collector,
-        controller_cells_part,
-        seq_hashes_part,
-        exc_hashes_part,
-        exc_pids_part,
-        total_cnt,
-        total_area,
-        total_ignored,
-        total_ff,
-        total_lat,
-    )
-
-
-def _iter_def_range_blocks(def_path: Path, start_off: int, end_off: int) -> Any:
-    rem = b""
-    pos = start_off
-    with def_path.open("rb") as f:
-        f.seek(start_off)
-        while pos < end_off:
-            to_read = min(COMP_BLOCK_BYTES, end_off - pos)
-            chunk = f.read(to_read)
-            if not chunk:
-                break
-            pos += len(chunk)
-            buf = rem + chunk
-            last_semi = buf.rfind(b";")
-            if last_semi < 0:
-                rem = buf
-                continue
-            yield buf[: last_semi + 1]
-            rem = buf[last_semi + 1 :]
-    if rem.strip():
-        yield rem
-
-
-def _fork_parse_range(args: tuple[int, int]) -> _ForkWorkerResult:
-    start_off, end_off = args
-    return _run_fork_worker_blocks(_iter_def_range_blocks(_FORK_CTX["def_path"], start_off, end_off))
-
-
-def _gz_components_queue_worker(task_q: Any, out_q: Any) -> None:
-    """Persistent fork worker consuming `.def.gz` semicolon-aligned `COMPONENTS` blocks from `task_q`."""
-    try:
-        def _iter_q() -> Any:
-            while True:
-                block = task_q.get()
-                if block is None:
-                    break
-                yield block
-
-        out_q.put(_run_fork_worker_blocks(_iter_q()))
-    except BaseException as exc:
-        out_q.put(exc)
 
 
 def _parse_pins_bytes(buf: bytes, dbu: float, die_bbox: tuple[float, float, float, float], pins_out: list[PinMarker]) -> None:

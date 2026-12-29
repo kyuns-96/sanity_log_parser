@@ -42,14 +42,6 @@ pub fn min_channel_um(pack: &AutoPlacementInputPack, req: &PlacementRequest) -> 
     req.channel_um.max(ten_std_rows)
 }
 
-pub fn min_boundary_clearance_um(pack: &AutoPlacementInputPack, req: &PlacementRequest) -> f64 {
-    if let Some(v) = req.boundary_clearance_um {
-        return v.max(0.0);
-    }
-    let _ = pack;
-    (req.halo_um * 2.0).max(10.0).min(req.channel_um.max(10.0))
-}
-
 pub fn check_legality(
     pack: &AutoPlacementInputPack,
     placements: &[MacroPlacementOut],

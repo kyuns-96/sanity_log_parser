@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { PaginationBar } from '@/components/ui/pagination-bar'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatKoNumber as n } from '@/lib/utils'
 import type { LogMove, useLogDrag } from './useLogDrag'
@@ -221,10 +222,9 @@ export default function Records({ base, revision, groupId, eventId, selected, se
 
   async function copyOriginal() {
     if (!record || loading) return
-    try {
-      await navigator.clipboard.writeText(record.raw)
+    if (await copyTextToClipboard(record.raw)) {
       setCopyNotice('표시된 원문을 복사했습니다.')
-    } catch {
+    } else {
       setCopyNotice('복사를 허용하지 않았습니다. 아래 원문을 선택해 복사할 수 있습니다.')
     }
   }

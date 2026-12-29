@@ -6,24 +6,21 @@ DATA & SECURITY BOUNDARY (approved 2026-12-03):
 - NEVER stores library master names, Vth/drive strength, nets/connectivity, pin names, routing,
   vias, PG (`SPECIALNETS`), orient, timing/power numbers, or raw DEF/LEF text.
 - Blocks are sorted lexicographically by `(parent_path, leaf_name)` and front-coded + zlib-compressed
-  into <= 32,768-cell blocks packed inside <= 3.5 MiB artifacts so browsers perform on-demand
-  HTTP slice/Range lookups with zero server-side decompression overhead and bounded client RAM.
+  via native Rust (`encode_cell_name_blocks_rs`) into <= 32,768-cell blocks packed inside <= 3.5 MiB
+  artifacts, and searched via native Rust (`search_cell_name_blocks_rs`).
 - Index JSON is strictly validated with Pydantic `extra="forbid"`.
 """
 from __future__ import annotations
 
 from array import array
-from collections import deque
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-import multiprocessing as mp
 import os
 import struct
 import sys
 from typing import Any, Iterable, Literal
 from uuid import UUID
-import zlib
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -38,7 +35,7 @@ from ._pack_common import (
     should_cut_cdc_item,
     should_cut_cdc_masked,
 )
-from ._rust_accel import get_rust_accel
+from ._rust_accel import require_rust_accel
 from .classifier import CELL_KIND_FF, CELL_KIND_LAT, CELL_KIND_STD
 from .cts_pack import dequantize_coord_u16, quantize_coord_u16
 
@@ -59,7 +56,7 @@ MAX_CELL_NAME_INDEX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024  # 32 MiB zip-bomb gua
 
 MAX_CELLS_PER_NAME_BLOCK = 32_768
 MAX_PARENTS_PER_NAME_BLOCK = 4_096
-TARGET_RAW_BYTES_PER_NAME_BLOCK = 2 * 1024 * 1024  # Flush block early if long names exceed 2 MiB raw
+TARGET_RAW_BYTES_PER_NAME_BLOCK = 2 * 1024 * 1024
 
 _CELL_NAME_FRAME_SPEC = PackFrameSpec(
     magic=CELL_NAME_PACK_MAGIC,
@@ -194,7 +191,6 @@ class BuiltCellNamePack:
     index: CellNamePackIndex
     index_bytes: bytes
     index_sha256: str
-    # list of (part_no, frame_bytes, sha256_hex)
     parts: list[tuple[int, bytes, str]]
 
     @property
@@ -218,103 +214,32 @@ def decode_cell_name_index_artifact(data: bytes) -> CellNamePackIndex:
     )
 
 
-def _common_prefix_len(a: bytes, b: bytes, max_len: int) -> int:
-    lim = min(len(a), len(b), max_len)
-    i = 0
-    while i < lim and a[i] == b[i]:
-        i += 1
-    return i
-
-
 def encode_cell_name_block(
     parent_runs: list[tuple[str, list[bytes], array, array, bytearray]],
     *,
     compress_level: int = 6,
 ) -> tuple[bytes, int, int, int, int, tuple[int, int, int, int]]:
-    """Encode sorted `(parent_path, leaves_utf8, xs_u16, ys_u16, kinds_u8)` runs into a zlib block.
-
-    Returns `(compressed_bytes, raw_bytes_len, n_cells, ff_count, lat_count, bbox_q)`.
-    """
+    """Encode sorted `(parent_path, leaves_utf8, xs_u16, ys_u16, kinds_u8)` runs via native Rust."""
     n_parents = len(parent_runs)
     n_cells = sum(len(leaves) for _, leaves, _, _, _ in parent_runs)
     if n_cells == 0 or n_parents == 0:
         raise ValueError("Cannot encode an empty cell name block.")
-
-    p_buf = bytearray()
-    prev_p = b""
-    counts = array("I")
-    leaf_buf = bytearray()
-    all_xs = array("H")
-    all_ys = array("H")
-    kind_packed = bytearray((n_cells + 3) // 4)
-
-    min_x = 65535
-    min_y = 65535
-    max_x = 0
-    max_y = 0
-    ff_count = 0
-    lat_count = 0
-    cell_idx = 0
-    pack_uu = struct.Struct("<HH").pack
-    pack_bu = struct.Struct("<BH").pack
-
-    for p_str, leaves_b, xs, ys, kinds in parent_runs:
-        p_b = p_str.encode("utf-8")
-        if len(p_b) > 65535:
-            p_b = p_b[:65535]
-        lcp_p = _common_prefix_len(prev_p, p_b, 65535)
-        suf_p = p_b[lcp_p:]
-        p_buf.extend(pack_uu(lcp_p, len(suf_p)))
-        p_buf.extend(suf_p)
-        prev_p = p_b
-
-        cnt = len(leaves_b)
-        counts.append(cnt)
-        all_xs.extend(xs)
-        all_ys.extend(ys)
-        lx_min = min(xs)
-        lx_max = max(xs)
-        ly_min = min(ys)
-        ly_max = max(ys)
-        if lx_min < min_x:
-            min_x = lx_min
-        if lx_max > max_x:
-            max_x = lx_max
-        if ly_min < min_y:
-            min_y = ly_min
-        if ly_max > max_y:
-            max_y = ly_max
-
-        prev_l = b""
-        for i in range(cnt):
-            lb = leaves_b[i]
-            if len(lb) > 65535:
-                lb = lb[:65535]
-            lcp_l = _common_prefix_len(prev_l, lb, 255)
-            suf_l = lb[lcp_l:]
-            leaf_buf.extend(pack_bu(lcp_l, len(suf_l)))
-            leaf_buf.extend(suf_l)
-            prev_l = lb
-
-            kv = kinds[i] & 3
-            if kv:
-                if kv == CELL_KIND_FF:
-                    ff_count += 1
-                elif kv == CELL_KIND_LAT:
-                    lat_count += 1
-                kind_packed[cell_idx >> 2] |= kv << ((cell_idx & 3) * 2)
-            cell_idx += 1
-
-    raw = b"".join([
-        CELL_NAME_BLOCK_HEADER.pack(n_cells, n_parents, 0),
-        bytes(p_buf),
-        _arr_to_le_bytes(counts),
-        bytes(leaf_buf),
-        _arr_to_le_bytes(all_xs),
-        _arr_to_le_bytes(all_ys),
-        bytes(kind_packed),
-    ])
-    return compress_zlib_deterministic(raw, compress_level), len(raw), n_cells, ff_count, lat_count, (min_x, min_y, max_x, max_y)
+    rs_mod = require_rust_accel()
+    rs_runs = [
+        (p_str, l_b, _arr_to_le_bytes(xs), _arr_to_le_bytes(ys), bytes(ks))
+        for p_str, l_b, xs, ys, ks in parent_runs
+    ]
+    comp, raw_len, out_cells, ff_cnt, lat_cnt, bbox_q = rs_mod.encode_cell_name_blocks_rs(
+        [rs_runs],
+        compress_level,
+        1,
+    )[0]
+    return bytes(comp), int(raw_len), int(out_cells), int(ff_cnt), int(lat_cnt), (
+        int(bbox_q[0]),
+        int(bbox_q[1]),
+        int(bbox_q[2]),
+        int(bbox_q[3]),
+    )
 
 
 def encode_cell_name_hier_tree(
@@ -323,10 +248,7 @@ def encode_cell_name_hier_tree(
     hier_separator: str = "/",
     compress_level: int = 6,
 ) -> tuple[bytes, int, int, int] | None:
-    """Encode full-depth hierarchy tree (`HTR1` v1) matching Rust `encode_cell_name_hier_tree_pub` bit-for-bit.
-
-    Returns `(compressed_bytes, raw_bytes_len, node_count, max_depth)` or `None`.
-    """
+    """Encode full-depth hierarchy tree (`HTR1` v1) matching Rust `encode_cell_name_hier_tree_pub` bit-for-bit."""
     if not parent_stats:
         return None
     eff_sep = hier_separator or "/"
@@ -450,13 +372,6 @@ def encode_cell_name_hier_tree(
     return comp, len(raw), n_emit, min(512, max_depth)
 
 
-def _fork_encode_name_block(
-    args: tuple[list[tuple[str, list[bytes], array, array, bytearray]], int],
-) -> tuple[bytes, int, int, int, int, tuple[int, int, int, int]]:
-    runs, compress_level = args
-    return encode_cell_name_block(runs, compress_level=compress_level)
-
-
 def build_cell_name_pack_from_parent_stream(
     *,
     fp_ver: str,
@@ -469,10 +384,8 @@ def build_cell_name_pack_from_parent_stream(
     compress_level: int = 6,
     workers: int | None = None,
 ) -> BuiltCellNamePack | None:
-    """Stream sorted `(parent_path, sorted_leaves_utf8, xs_u16, ys_u16, kinds_u8)` into `DAFPNAME` v1 artifacts.
-
-    Memory-bounded: flushes & zlib-compresses blocks as soon as cell count, parent count, or raw byte target is hit.
-    """
+    """Stream sorted `(parent_path, sorted_leaves_utf8, xs_u16, ys_u16, kinds_u8)` into `DAFPNAME` v1 via Rust."""
+    rs_mod = require_rust_accel()
     explicit_pid = (pack_id or "").strip() or None
     encoded_blocks: list[tuple[bytes, int, int, int, tuple[int, int, int, int], str, str, str, str]] = []
 
@@ -493,16 +406,6 @@ def build_cell_name_pack_from_parent_stream(
     _NAME_CDC_MAX_CELLS = MAX_CELLS_PER_NAME_BLOCK
 
     eff_workers = min(workers or (os.cpu_count() or 1), 16)
-    rs_mod = get_rust_accel()
-    use_fork = (
-        rs_mod is None
-        and eff_workers >= 2
-        and sys.platform.startswith("linux")
-        and "fork" in mp.get_all_start_methods()
-    )
-    enc_pool: Any = None
-    in_flight: deque[tuple[Any, str, str, str, str]] = deque()
-    max_inflight = max(2, eff_workers * 2)
     rs_batch: list[tuple[list[tuple[str, list[bytes], bytes, bytes, bytes]], str, str, str, str]] = []
     rs_batch_cap = max(4, eff_workers * 2)
 
@@ -540,108 +443,86 @@ def build_cell_name_pack_from_parent_stream(
         rs_batch.clear()
 
     def _flush_block() -> None:
-        nonlocal pending_runs, pending_cells, pending_raw_est, enc_pool
+        nonlocal pending_runs, pending_cells, pending_raw_est
         if not pending_runs:
             return
         first_p, first_leaves, _, _, _ = pending_runs[0]
         last_p, last_leaves, _, _, _ = pending_runs[-1]
         first_leaf_s = first_leaves[0].decode("utf-8", "replace")
         last_leaf_s = last_leaves[-1].decode("utf-8", "replace")
-        if rs_mod is not None:
-            rs_runs = [
-                (p_str, l_b, _arr_to_le_bytes(xs), _arr_to_le_bytes(ys), bytes(ks))
-                for p_str, l_b, xs, ys, ks in pending_runs
-            ]
-            rs_batch.append((rs_runs, first_p, first_leaf_s, last_p, last_leaf_s))
-            if len(rs_batch) >= rs_batch_cap:
-                _drain_rs_batch()
-        elif use_fork:
-            if enc_pool is None:
-                enc_pool = mp.get_context("fork").Pool(processes=eff_workers)
-            fut = enc_pool.apply_async(_fork_encode_name_block, ((pending_runs, compress_level),))
-            in_flight.append((fut, first_p, first_leaf_s, last_p, last_leaf_s))
-            while len(in_flight) >= max_inflight:
-                f0, fp0, fl0, lp0, ll0 = in_flight.popleft()
-                _consume_encoded(f0.get(), fp0, fl0, lp0, ll0)
-        else:
-            res = encode_cell_name_block(pending_runs, compress_level=compress_level)
-            _consume_encoded(res, first_p, first_leaf_s, last_p, last_leaf_s)
+        rs_runs = [
+            (p_str, l_b, _arr_to_le_bytes(xs), _arr_to_le_bytes(ys), bytes(ks))
+            for p_str, l_b, xs, ys, ks in pending_runs
+        ]
+        rs_batch.append((rs_runs, first_p, first_leaf_s, last_p, last_leaf_s))
+        if len(rs_batch) >= rs_batch_cap:
+            _drain_rs_batch()
         pending_runs = []
         pending_cells = 0
         pending_raw_est = 0
 
-    try:
-        for parent_path, leaves_b, xs, ys, kinds in sorted_parent_runs:
-            n = len(leaves_b)
-            if n == 0:
-                continue
-            total_parents += 1
-            p_ff = kinds.count(CELL_KIND_FF)
-            p_lat = kinds.count(CELL_KIND_LAT)
-            parent_stats.append((parent_path, n, p_ff, p_lat, min(xs), min(ys), max(xs), max(ys)))
-            run_raw = len(parent_path) + 8 + sum(len(lb) + 10 for lb in leaves_b)
-            if pending_runs:
-                hit_hard = (
-                    pending_cells + n > _NAME_CDC_MAX_CELLS
-                    or len(pending_runs) >= MAX_PARENTS_PER_NAME_BLOCK
-                    or pending_raw_est + run_raw > _NAME_CDC_MAX_RAW
-                )
-                hit_cdc = should_cut_cdc_masked(
-                    parent_path.encode("utf-8"),
-                    pending_raw_est,
-                    _NAME_CDC_MIN_RAW,
-                    _NAME_CDC_TARGET_RAW,
-                    _NAME_CDC_MAX_RAW,
-                    0x3F,
-                    0x0F,
-                )
-                if hit_hard or hit_cdc:
-                    _flush_block()
+    for parent_path, leaves_b, xs, ys, kinds in sorted_parent_runs:
+        n = len(leaves_b)
+        if n == 0:
+            continue
+        total_parents += 1
+        p_ff = kinds.count(CELL_KIND_FF)
+        p_lat = kinds.count(CELL_KIND_LAT)
+        parent_stats.append((parent_path, n, p_ff, p_lat, min(xs), min(ys), max(xs), max(ys)))
+        run_raw = len(parent_path) + 8 + sum(len(lb) + 10 for lb in leaves_b)
+        if pending_runs:
+            hit_hard = (
+                pending_cells + n > _NAME_CDC_MAX_CELLS
+                or len(pending_runs) >= MAX_PARENTS_PER_NAME_BLOCK
+                or pending_raw_est + run_raw > _NAME_CDC_MAX_RAW
+            )
+            hit_cdc = should_cut_cdc_masked(
+                parent_path.encode("utf-8"),
+                pending_raw_est,
+                _NAME_CDC_MIN_RAW,
+                _NAME_CDC_TARGET_RAW,
+                _NAME_CDC_MAX_RAW,
+                0x3F,
+                0x0F,
+            )
+            if hit_hard or hit_cdc:
+                _flush_block()
 
-            if n <= _NAME_CDC_MAX_CELLS and run_raw <= _NAME_CDC_MAX_RAW:
-                pending_runs.append((parent_path, leaves_b, xs, ys, kinds))
-                pending_cells += n
-                pending_raw_est += run_raw
-            else:
-                # Huge single parent: deterministic leaf-level CDC cuts (matches Rust def_components.rs)
-                start = 0
-                while start < n:
-                    acc_cells = 0
-                    acc_raw = len(parent_path) + 8
-                    end = start
-                    while end < n:
-                        leaf_cost = len(leaves_b[end]) + 10
-                        if acc_cells > 0 and (
-                            acc_cells >= _NAME_CDC_MAX_CELLS
-                            or acc_raw + leaf_cost > _NAME_CDC_MAX_RAW
-                            or should_cut_cdc_item(leaves_b[end], acc_cells, 2048, 8192, _NAME_CDC_MAX_CELLS)
-                        ):
-                            break
-                        acc_cells += 1
-                        acc_raw += leaf_cost
-                        end += 1
-                    if end == start:
-                        end = start + 1
-                    pending_runs.append((parent_path, leaves_b[start:end], xs[start:end], ys[start:end], kinds[start:end]))
-                    pending_cells += end - start
-                    pending_raw_est += acc_raw
-                    _flush_block()
-                    start = end
+        if n <= _NAME_CDC_MAX_CELLS and run_raw <= _NAME_CDC_MAX_RAW:
+            pending_runs.append((parent_path, leaves_b, xs, ys, kinds))
+            pending_cells += n
+            pending_raw_est += run_raw
+        else:
+            start = 0
+            while start < n:
+                acc_cells = 0
+                acc_raw = len(parent_path) + 8
+                end = start
+                while end < n:
+                    leaf_cost = len(leaves_b[end]) + 10
+                    if acc_cells > 0 and (
+                        acc_cells >= _NAME_CDC_MAX_CELLS
+                        or acc_raw + leaf_cost > _NAME_CDC_MAX_RAW
+                        or should_cut_cdc_item(leaves_b[end], acc_cells, 2048, 8192, _NAME_CDC_MAX_CELLS)
+                    ):
+                        break
+                    acc_cells += 1
+                    acc_raw += leaf_cost
+                    end += 1
+                if end == start:
+                    end = start + 1
+                pending_runs.append((parent_path, leaves_b[start:end], xs[start:end], ys[start:end], kinds[start:end]))
+                pending_cells += end - start
+                pending_raw_est += acc_raw
+                _flush_block()
+                start = end
 
-        _flush_block()
-        _drain_rs_batch()
-        while in_flight:
-            f0, fp0, fl0, lp0, ll0 = in_flight.popleft()
-            _consume_encoded(f0.get(), fp0, fl0, lp0, ll0)
-    finally:
-        if enc_pool is not None:
-            enc_pool.close()
-            enc_pool.join()
+    _flush_block()
+    _drain_rs_batch()
 
     if total_cells == 0:
         return None
 
-    # 1 CDC block = 1 CAS part when <= 2048 blocks (zero cross-ECO shift); else CDC-group into <= 2048 parts
     block_refs: list[CellNameBlockRef] = []
     if len(encoded_blocks) <= 2048:
         part_bodies = [eb[0] for eb in encoded_blocks]
@@ -886,15 +767,12 @@ def _block_overlaps_parent_leaf_prefix(
         p_lo = p
         p_hi = p + "\uffff"
 
-    # 1) Parent prefix match (`parent` starts with `p`)
     if blk.last_parent >= p_lo and blk.first_parent <= p_hi:
         return True
 
-    # 2) Top-level leaf match (`parent == ""` and `leaf` starts with `p`)
     if blk.first_parent == "" and (blk.last_parent > "" or blk.last_leaf >= p_lo) and blk.first_leaf <= p_hi:
         return True
 
-    # 3) Exact `parent + sep + leaf_prefix` match when `sep` is present
     if sep and sep in p:
         cut = p.rfind(sep)
         p_part = p[:cut]
@@ -929,7 +807,6 @@ def select_cell_name_blocks_for_query(
     if sep:
         clean_scope = clean_scope.strip(sep)
 
-    # First token literal prefix hint for fast exact/prefix prioritization
     first_tok = ""
     for part in clean_q.split():
         p = part
@@ -964,10 +841,8 @@ def select_cell_name_blocks_for_query(
             if bx1 < bbox_q[0] or bx0 > bbox_q[2] or by1 < bbox_q[1] or by0 > bbox_q[3]:
                 continue
         if clean_scope:
-            # Mathematically guaranteed zero-false-negative ASCII case-insensitive parent envelope
             in_env = _block_overlaps_parent_leaf_prefix(blk, clean_scope, sep, case_insensitive_envelope=True)
             if not in_env:
-                # Non-ASCII safety fallback: keep if boundary parents match lowercased prefix
                 if not (blk.first_parent.lower().startswith(scope_lo) or blk.last_parent.lower().startswith(scope_lo)):
                     continue
             if _block_overlaps_parent_leaf_prefix(blk, clean_scope, sep, case_insensitive_envelope=False):
@@ -997,300 +872,6 @@ def select_cell_name_blocks_for_query(
     return priority, rest
 
 
-def _glob_match_str(pat: str, text: str) -> bool:
-    pi = 0
-    ti = 0
-    plen = len(pat)
-    tlen = len(text)
-    star_p = -1
-    star_t = 0
-    while ti < tlen:
-        if pi < plen and (pat[pi] == "?" or pat[pi] == text[ti]):
-            pi += 1
-            ti += 1
-        elif pi < plen and pat[pi] == "*":
-            star_p = pi
-            pi += 1
-            star_t = ti
-        elif star_p >= 0:
-            pi = star_p + 1
-            star_t += 1
-            ti = star_t
-        else:
-            return False
-    while pi < plen and pat[pi] == "*":
-        pi += 1
-    return pi == plen
-
-
-def _search_cell_name_blocks_py(
-    compressed_blocks: list[bytes],
-    *,
-    query: str,
-    hier_sep: str,
-    scope_prefix: str,
-    kind_mask: int,
-    bbox_q: tuple[int, int, int, int] | None,
-    limit: int,
-    max_per_parent_desc: int,
-    collect_modules: bool,
-) -> dict[str, Any]:
-    """Pure-Python fallback matching `search_cell_name_blocks_rs` semantics."""
-    sep = hier_sep or "/"
-    eff_limit = max(1, min(2000, int(limit)))
-    keep_cap = min(2000, max(200, eff_limit * 2))
-    scope_lo = scope_prefix.strip().replace("\\", "").strip(sep).lower()
-    want_mask = kind_mask & 7
-
-    tokens: list[dict[str, Any]] = []
-    for part in query.strip().replace("\\", "").split():
-        p = part.lstrip(sep)
-        if not p or p == "*":
-            continue
-        pl = p.lower()
-        has_w = ("*" in pl) or ("?" in pl)
-        has_s = sep in pl
-        tail = ""
-        lpref = ""
-        if not has_w and has_s:
-            cut = pl.rfind(sep)
-            tail = pl[:cut]
-            lpref = pl[cut + len(sep) :]
-        tokens.append({
-            "lower": pl,
-            "has_w": has_w,
-            "has_s": has_s,
-            "glob_full": pl,
-            "glob_sub": f"*{pl}*",
-            "tail": tail,
-            "lpref": lpref,
-            "trailing_sep": pl.endswith(sep),
-            "trimmed": pl.rstrip(sep),
-        })
-
-    def _tok_sub(tok: dict[str, Any], s: str) -> bool:
-        return _glob_match_str(tok["glob_sub"], s) if tok["has_w"] else (tok["lower"] in s)
-
-    def _tok_exact(tok: dict[str, Any], s: str) -> bool:
-        return _glob_match_str(tok["glob_full"], s) if tok["has_w"] else (s == tok["lower"])
-
-    hits: list[tuple[int, str, str, int, int, int]] = []
-    modules: dict[str, list[int]] = {}
-    total_matches = 0
-    high_tier_matches = 0
-    failed_blocks = 0
-
-    for comp in compressed_blocks:
-        try:
-            raw = zlib.decompress(comp)
-            if len(raw) < 12:
-                failed_blocks += 1
-                continue
-            n_cells, n_parents, _ = CELL_NAME_BLOCK_HEADER.unpack_from(raw, 0)
-            if n_cells == 0 or n_parents == 0:
-                continue
-            off = 12
-            parents: list[str] = []
-            prev_p = bytearray()
-            for _ in range(n_parents):
-                lcp, sl = struct.unpack_from("<HH", raw, off)
-                off += 4
-                del prev_p[lcp:]
-                prev_p.extend(raw[off : off + sl])
-                off += sl
-                parents.append(prev_p.decode("utf-8", "replace"))
-            counts = struct.unpack_from(f"<{n_parents}I", raw, off)
-            off += n_parents * 4
-            tail_bytes = n_cells * 4 + ((n_cells + 3) >> 2)
-            xs_off = len(raw) - tail_bytes
-            ys_off = xs_off + n_cells * 2
-            ks_off = ys_off + n_cells * 2
-            xs = struct.unpack_from(f"<{n_cells}H", raw, xs_off)
-            ys = struct.unpack_from(f"<{n_cells}H", raw, ys_off)
-            ks_raw = raw[ks_off:]
-        except Exception:
-            failed_blocks += 1
-            continue
-
-        cidx = 0
-        for p_str, cnt in zip(parents, counts):
-            p_lo = p_str.lower()
-            if scope_lo and p_lo != scope_lo and not p_lo.startswith(scope_lo + sep):
-                for _ in range(cnt):
-                    sl = struct.unpack_from("<H", raw, off + 1)[0]
-                    off += 3 + sl
-                cidx += cnt
-                continue
-
-            prev_l = bytearray()
-            p_desc_emitted = 0
-            all_p_match = bool(tokens) and all(_tok_sub(t, p_lo) for t in tokens)
-            mod_keys: list[tuple[str, int]] = []
-            if collect_modules and tokens and p_str:
-                if len(tokens) == 1 and not tokens[0]["has_w"] and not tokens[0]["has_s"] and all_p_match:
-                    t0 = tokens[0]["lower"]
-                    segs = p_str.split(sep)
-                    acc_parts: list[str] = []
-                    for sg in segs:
-                        acc_parts.append(sg)
-                        sgl = sg.lower()
-                        if sgl == t0:
-                            mod_keys.append((sep.join(acc_parts), 400))
-                        elif sgl.startswith(t0):
-                            mod_keys.append((sep.join(acc_parts), 300))
-                        elif t0 in sgl:
-                            mod_keys.append((sep.join(acc_parts), 200))
-                elif len(tokens) == 1 and not tokens[0]["has_w"] and tokens[0]["has_s"]:
-                    needle = tokens[0]["trimmed"] or tokens[0]["lower"]
-                    pos = p_lo.find(needle) if needle else -1
-                    if pos >= 0:
-                        after = pos + len(needle)
-                        nxt = p_lo.find(sep, after)
-                        end = after if (after >= len(p_lo) or p_lo[after:].startswith(sep)) else (nxt if nxt >= 0 else len(p_lo))
-                        mod_keys.append((p_str[:end], 450 if p_lo[:end] == needle else 300))
-                elif all_p_match:
-                    segs = p_str.split(sep)
-                    acc_parts = []
-                    for sg in segs:
-                        acc_parts.append(sg)
-                        cand = sep.join(acc_parts)
-                        if all(_tok_sub(t, cand.lower()) for t in tokens):
-                            mod_keys.append((cand, 260))
-                            break
-
-            m_cnt = 0
-            m_x0, m_y0, m_x1, m_y1 = 65535, 65535, 0, 0
-
-            for j in range(cnt):
-                lcp = raw[off]
-                sl = struct.unpack_from("<H", raw, off + 1)[0]
-                off += 3
-                del prev_l[lcp:]
-                prev_l.extend(raw[off : off + sl])
-                off += sl
-                ci = cidx + j
-                kv = (ks_raw[ci >> 2] >> ((ci & 3) * 2)) & 3
-                if ((want_mask >> kv) & 1) == 0:
-                    continue
-                xq = xs[ci]
-                yq = ys[ci]
-                if bbox_q is not None and (xq < bbox_q[0] or xq > bbox_q[2] or yq < bbox_q[1] or yq > bbox_q[3]):
-                    continue
-                leaf = prev_l.decode("utf-8", "replace")
-                l_lo = leaf.lower()
-                full_lo = f"{p_lo}{sep}{l_lo}" if p_lo else l_lo
-
-                if not tokens:
-                    total_matches += 1
-                    hits.append((100, p_str, leaf, xq, yq, kv))
-                    continue
-
-                if mod_keys:
-                    m_cnt += 1
-                    if xq < m_x0:
-                        m_x0 = xq
-                    if yq < m_y0:
-                        m_y0 = yq
-                    if xq > m_x1:
-                        m_x1 = xq
-                    if yq > m_y1:
-                        m_y1 = yq
-
-                score = 0
-                if len(tokens) == 1 and not tokens[0]["has_w"] and not tokens[0]["has_s"]:
-                    tl = tokens[0]["lower"]
-                    if l_lo == tl:
-                        score = 500 if not p_lo else 400
-                    elif l_lo.startswith(tl):
-                        score = 300
-                    elif tl in l_lo:
-                        score = 200
-                    elif all_p_match:
-                        score = 150 if (p_lo == tl or p_lo.endswith(sep + tl)) else 100
-                elif len(tokens) == 1 and not tokens[0]["has_w"] and tokens[0]["has_s"]:
-                    t0 = tokens[0]
-                    ptail_ok = bool(p_lo) and (not t0["tail"] or p_lo.endswith(t0["tail"]))
-                    if ptail_ok and (not t0["lpref"] or l_lo.startswith(t0["lpref"])):
-                        if not t0["lpref"]:
-                            score = 260
-                        elif l_lo == t0["lpref"] and p_lo == t0["tail"]:
-                            score = 500
-                        elif l_lo == t0["lpref"]:
-                            score = 450
-                        else:
-                            score = 350
-                    elif all_p_match:
-                        score = 140
-                else:
-                    if not all(_tok_sub(t, full_lo) for t in tokens):
-                        continue
-                    if len(tokens) == 1:
-                        t0 = tokens[0]
-                        if _tok_exact(t0, full_lo):
-                            score = 480
-                        elif _tok_exact(t0, l_lo):
-                            score = 400
-                        elif _tok_sub(t0, l_lo):
-                            score = 260
-                        elif all_p_match:
-                            score = 120
-                        else:
-                            score = 220
-                    else:
-                        best_l = 0
-                        for t in tokens:
-                            if _tok_exact(t, l_lo):
-                                best_l = max(best_l, 400)
-                            elif not t["has_w"] and l_lo.startswith(t["lower"]):
-                                best_l = max(best_l, 320)
-                            elif _tok_sub(t, l_lo):
-                                best_l = max(best_l, 240)
-                        score = best_l if best_l > 0 else 120
-
-                if score == 0:
-                    continue
-                total_matches += 1
-                if score >= 400:
-                    high_tier_matches += 1
-                is_desc_only = score < 200
-                if is_desc_only and max_per_parent_desc > 0 and not (len(tokens) == 1 and tokens[0]["trailing_sep"]):
-                    if p_desc_emitted >= max_per_parent_desc:
-                        continue
-                    p_desc_emitted += 1
-                hits.append((score, p_str, leaf, xq, yq, kv))
-                if len(hits) >= keep_cap * 2:
-                    hits.sort(key=lambda h: (-h[0], len(h[1]) + len(h[2]), h[1], h[2]))
-                    del hits[keep_cap:]
-
-            if m_cnt > 0 and mod_keys:
-                for mp_str, msc in mod_keys:
-                    cur = modules.get(mp_str)
-                    if cur is not None:
-                        cur[0] = max(cur[0], msc)
-                        cur[1] += m_cnt
-                        cur[2] = min(cur[2], m_x0)
-                        cur[3] = min(cur[3], m_y0)
-                        cur[4] = max(cur[4], m_x1)
-                        cur[5] = max(cur[5], m_y1)
-                    elif len(modules) < 2048:
-                        modules[mp_str] = [msc, m_cnt, m_x0, m_y0, m_x1, m_y1]
-            cidx += cnt
-
-    hits.sort(key=lambda h: (-h[0], len(h[1]) + len(h[2]), h[1], h[2]))
-    del hits[eff_limit:]
-    mods_sorted = sorted(
-        ((v[0], k, v[1], v[2], v[3], v[4], v[5]) for k, v in modules.items()),
-        key=lambda m: (-m[0], -m[2], len(m[1]), m[1]),
-    )[:64]
-    return {
-        "items": hits,
-        "modules": mods_sorted,
-        "total_matches": total_matches,
-        "high_tier_matches": high_tier_matches,
-        "failed_blocks": failed_blocks,
-    }
-
-
 def search_cell_name_blocks(
     compressed_blocks: list[bytes],
     *,
@@ -1304,42 +885,27 @@ def search_cell_name_blocks(
     collect_modules: bool = True,
     num_threads: int | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Search compressed `DAFPNAME` v1 blocks via native Rust kernel (with pure-Python fallback)."""
+    """Search compressed `DAFPNAME` v1 blocks via native Rust kernel (`search_cell_name_blocks_rs`)."""
     if not compressed_blocks:
         return (
             {"items": [], "modules": [], "total_matches": 0, "high_tier_matches": 0, "failed_blocks": 0},
             "none",
         )
-    rs_mod = get_rust_accel()
-    if rs_mod is not None and hasattr(rs_mod, "search_cell_name_blocks_rs"):
-        eff_threads = max(1, min(4, num_threads if num_threads is not None else (os.cpu_count() or 1)))
-        res = rs_mod.search_cell_name_blocks_rs(
-            compressed_blocks,
-            query,
-            hier_sep or "/",
-            scope_prefix or "",
-            int(kind_mask) & 7,
-            bbox_q,
-            int(limit),
-            int(max_per_parent_desc),
-            bool(collect_modules),
-            eff_threads,
-        )
-        return res, "rust"
-    return (
-        _search_cell_name_blocks_py(
-            compressed_blocks,
-            query=query,
-            hier_sep=hier_sep or "/",
-            scope_prefix=scope_prefix or "",
-            kind_mask=int(kind_mask) & 7,
-            bbox_q=bbox_q,
-            limit=int(limit),
-            max_per_parent_desc=int(max_per_parent_desc),
-            collect_modules=bool(collect_modules),
-        ),
-        "python",
+    rs_mod = require_rust_accel()
+    eff_threads = max(1, min(4, num_threads if num_threads is not None else (os.cpu_count() or 1)))
+    res = rs_mod.search_cell_name_blocks_rs(
+        compressed_blocks,
+        query,
+        hier_sep or "/",
+        scope_prefix or "",
+        int(kind_mask) & 7,
+        bbox_q,
+        int(limit),
+        int(max_per_parent_desc),
+        bool(collect_modules),
+        eff_threads,
     )
+    return res, "rust"
 
 
 __all__ = [

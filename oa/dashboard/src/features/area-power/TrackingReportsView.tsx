@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Copy, FileText, LoaderCircle, Mail } from 'lucide-react'
 import { date, request, type Auth } from './api'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { Badge, Button, Empty } from './components/workspace'
 import { MAIL_STATE_LABEL, trackingReportsSchema, type TrackingReportsData } from './trackingApi'
 import { MailPreviewFrame } from './tracking/MailPreviewFrame'
@@ -125,10 +126,11 @@ export function ReportsView({ auth, areaProjectId, refreshVersion, onOpenCompari
 
   function copyBody() {
     if (!selected) return
-    void navigator.clipboard?.writeText(`${selected.subject}\n\n${selected.body}`).then(() => {
+    void copyTextToClipboard(`${selected.subject}\n\n${selected.body}`).then(ok => {
+      if (!ok) return
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1800)
-    }).catch(() => undefined)
+    })
   }
 
   if (loading && !data) {

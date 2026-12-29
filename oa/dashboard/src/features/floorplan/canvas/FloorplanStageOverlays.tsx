@@ -254,7 +254,6 @@ export interface FloorplanStageOverlaysProps {
   onClickModule?: (path: string, options?: boolean | import("../paintHelpers").ClickModuleOptions) => void
   onSelectModulesDistinct?: (paths: string[]) => void
   selectedMacros: string[]
-  cellHoverZoomReady: boolean
   setCellSelectMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
   selectedCells: Map<string, SelectedCellItem>
   selectionTruncated: boolean
@@ -372,7 +371,6 @@ export interface FloorplanStageOverlaysProps {
   setVtSplitLlp: (next: boolean) => void
   vtFocusClass: VtFocusClass
   setVtFocusClass: import("react").Dispatch<import("react").SetStateAction<VtFocusClass>>
-  driveFocusBucket: DriveFocusBucket
   setDriveFocusBucket: import("react").Dispatch<import("react").SetStateAction<DriveFocusBucket>>
   driveMinPct: number
   setDriveMinPct: import("react").Dispatch<import("react").SetStateAction<number>>
@@ -637,7 +635,6 @@ export function FloorplanStageOverlays({
   onClickModule,
   onSelectModulesDistinct,
   selectedMacros,
-  cellHoverZoomReady,
   setCellSelectMode,
   selectedCells,
   selectionTruncated,
@@ -755,7 +752,6 @@ export function FloorplanStageOverlays({
   setVtSplitLlp,
   vtFocusClass,
   setVtFocusClass,
-  driveFocusBucket,
   setDriveFocusBucket,
   driveMinPct,
   setDriveMinPct,
@@ -1016,7 +1012,6 @@ export function FloorplanStageOverlays({
 
         <UtilProbeOverlay
           stdUtilContext={stdUtilContext}
-          cellPackStore={cellPackStore}
           utilProbes={utilProbes}
           utilProbeResults={utilProbeResults ?? new Map()}
           selectedUtilProbeId={selectedUtilProbeId}
@@ -1510,7 +1505,6 @@ export function FloorplanStageOverlays({
             onClickModule={onClickModule}
             onSelectModulesDistinct={onSelectModulesDistinct}
             selectedMacros={selectedMacros}
-            cellHoverZoomReady={cellHoverZoomReady}
             cellSelectMode={cellSelectMode}
             onToggleCellSelectMode={() => setCellSelectMode(v => !v)}
             selectedCells={selectedCells}
@@ -1665,7 +1659,6 @@ export function FloorplanStageOverlays({
           setVtSplitLlp={setVtSplitLlp}
           vtFocusClass={vtFocusClass}
           setVtFocusClass={setVtFocusClass}
-          driveFocusBucket={driveFocusBucket}
           setDriveFocusBucket={setDriveFocusBucket}
           driveMinPct={driveMinPct}
           setDriveMinPct={setDriveMinPct}

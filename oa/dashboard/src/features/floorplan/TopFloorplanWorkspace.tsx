@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { LoaderCircle } from 'lucide-react'
+import { extractErrorMessage } from '@/lib/apiErrors'
 import type { ResponseFormat } from '@/lib/fetchJson'
+import { clamp, round1, round2 } from '@/lib/math'
 import { floorplanRequest, type FloorplanScene } from './floorplanApi'
 import { TopFloorplanCanvas } from './TopFloorplanCanvas'
 import { TopFloorplanInspector, type TopInspectorTab } from './TopFloorplanInspector'
@@ -195,7 +197,7 @@ export function TopFloorplanWorkspace({
       } catch (err) {
         if (!signal?.aborted) {
           setTopCatalog(null)
-          onError?.(err instanceof Error ? err.message : 'TOP 카탈로그 조회 실패')
+          onError?.(extractErrorMessage(err, 'TOP 카탈로그 조회 실패'))
         }
         return null
       } finally {
@@ -334,12 +336,12 @@ export function TopFloorplanWorkspace({
         const latestPlan = planRef.current
         if (!latestPlan) return
         pendingAutoHydrateRef.current.delete(instName)
-        const origW = Math.max(40, Math.round((bundle.die_bbox[2] - bundle.die_bbox[0]) * 10) / 10)
-        const origH = Math.max(40, Math.round((bundle.die_bbox[3] - bundle.die_bbox[1]) * 10) / 10)
+        const origW = Math.max(40, round1(bundle.die_bbox[2] - bundle.die_bbox[0]))
+        const origH = Math.max(40, round1(bundle.die_bbox[3] - bundle.die_bbox[1]))
         const shiftedPoly: [number, number][] | null = bundle.die_polygon && bundle.die_polygon.length >= 3
           ? bundle.die_polygon.map(([px, py]) => [
-              Math.round((px - bundle.die_bbox[0]) * 100) / 100,
-              Math.round((py - bundle.die_bbox[1]) * 100) / 100,
+              round2(px - bundle.die_bbox[0]),
+              round2(py - bundle.die_bbox[1]),
             ])
           : null
         const stdArea = Number(bundle.stats?.std_cell_area_um2 || bundle.area_summary?.logic_area || 0)
@@ -379,7 +381,7 @@ export function TopFloorplanWorkspace({
         commitPlanChange({ ...latestPlan, subblocks: nextSubblocks })
         onNotify?.(`${instName}을(를) 실제 DB [${blockName} · ${bundle.fp_ver}]로 교체했습니다 (내부 매크로 ${bundle.macros.length}개 · 포트 ${bundle.pins.length}개).`)
       } catch (err) {
-        onError?.(err instanceof Error ? err.message : '실제 Sub-block DB 로드 실패')
+        onError?.(extractErrorMessage(err, '실제 Sub-block DB 로드 실패'))
       }
     },
     [fetchSubblockBundle, commitPlanChange, onNotify, onError],
@@ -446,7 +448,7 @@ export function TopFloorplanWorkspace({
       await loadTopCatalog()
       onNotify?.(`TOP Floorplan 계획 "${saved.title}"을(를) 저장했습니다.`)
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'TOP 계획 저장 실패')
+      onError?.(extractErrorMessage(err, 'TOP 계획 저장 실패'))
     } finally {
       setSavingPlan(false)
     }
@@ -475,7 +477,7 @@ export function TopFloorplanWorkspace({
         setIsDirty(false)
         onNotify?.('저장된 TOP 계획을 삭제했습니다.')
       } catch (err) {
-        onError?.(err instanceof Error ? err.message : 'TOP 계획 삭제 실패')
+        onError?.(extractErrorMessage(err, 'TOP 계획 삭제 실패'))
       }
     },
     [authRequest, loadTopCatalog, baseScene, baseFpVersionId, projectName, prepareAutoBoundPlan, onNotify, onError],
@@ -553,7 +555,7 @@ export function TopFloorplanWorkspace({
       setVisioExportOpen(false)
       onNotify?.(`Visio 도면 "${filename}"을(를) 다운로드했습니다.`)
     } catch (err) {
-      onError?.(err instanceof Error ? err.message : 'Visio(.vsdx) 내보내기 실패')
+      onError?.(extractErrorMessage(err, 'Visio(.vsdx) 내보내기 실패'))
     } finally {
       setVisioExporting(false)
     }
@@ -601,16 +603,16 @@ export function TopFloorplanWorkspace({
     if (!cur || !cand.sub_block_polygons?.length) return
     const nextSubblocks: TopSubblockEntry[] = cand.sub_block_polygons.map((sb, idx) => {
       const [bx0, by0, bx1, by1] = sb.bbox
-      const w = Math.max(10, Math.round((bx1 - bx0) * 100) / 100)
-      const h = Math.max(10, Math.round((by1 - by0) * 100) / 100)
+      const w = Math.max(10, round2(bx1 - bx0))
+      const h = Math.max(10, round2(by1 - by0))
       const localPoly: [number, number][] | null = sb.polygon && sb.polygon.length > 4
-        ? sb.polygon.map(([px, py]) => [Math.round((px - bx0) * 100) / 100, Math.round((py - by0) * 100) / 100])
+        ? sb.polygon.map(([px, py]) => [round2(px - bx0), round2(py - by0)])
         : null
       const customPins = (sb.boundary_pins || []).map(bp => ({
         name: bp.bus_name,
         direction: 'INOUT' as const,
-        x: Math.round((bp.x_um - bx0) * 100) / 100,
-        y: Math.round((bp.y_um - by0) * 100) / 100,
+        x: round2(bp.x_um - bx0),
+        y: round2(bp.y_um - by0),
         side: (bp.edge === 'left' ? 'L' : bp.edge === 'right' ? 'R' : bp.edge === 'top' ? 'T' : 'B') as 'L' | 'R' | 'B' | 'T',
       }))
       return {
@@ -619,8 +621,8 @@ export function TopFloorplanWorkspace({
         master: sb.name,
         kind: 'subblock',
         mode: 'blackbox',
-        llx: Math.round(bx0 * 100) / 100,
-        lly: Math.round(by0 * 100) / 100,
+        llx: round2(bx0),
+        lly: round2(by0),
         width: w,
         height: h,
         orient: 'N',
@@ -694,7 +696,7 @@ export function TopFloorplanWorkspace({
         dst_block: bl.dst_inst,
         bit_width: bl.bit_width || 32,
       })),
-      target_subblock_count: opts?.targetSubblockCount || Math.max(2, Math.min(8, cur.subblocks.length || 4)),
+      target_subblock_count: opts?.targetSubblockCount || clamp(cur.subblocks.length || 4, 2, 8),
       target_util: opts?.targetUtil ?? 0.68,
       channel_um: opts?.channelUm ?? 20,
       wisp_alpha: Math.max(0, 1 - (opts?.wispBeta ?? 0.95)),
@@ -785,7 +787,7 @@ export function TopFloorplanWorkspace({
       const target = opts.candidateId
         ? cands.find(c => c.candidate_id === opts.candidateId)
         : opts.index !== undefined
-          ? cands[Math.max(0, Math.min(cands.length - 1, opts.index - 1))]
+          ? cands[clamp(opts.index - 1, 0, cands.length - 1)]
           : cands[0]
       if (!target) return { ok: false, detail: `후보안 '${opts.candidateId || opts.index}'을 찾지 못했습니다.` }
       if (opts.apply !== false) handleApplyTopPartitionCandidate(target)

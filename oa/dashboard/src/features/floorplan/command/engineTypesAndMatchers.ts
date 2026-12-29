@@ -28,6 +28,7 @@ import type { PaneDbSource, PaneInitialViewConfig, SplitPaneViewMode } from '../
 import type { SchematicTraceCommandPatch, SchematicTraceStateSummary } from '../schematicTraceApi'
 import type { ReuseDialogTab } from '../ChecklistReuseDialog'
 import type { ViewerPreset, ViewerPresetApplyMode, ViewerPresetKind } from '../viewerPresets'
+import { formatVersionLabel as formatCatalogVersionLabel } from '@/lib/versionUtils'
 import { resolveVersionStage } from '../designSteps'
 import { type CompareLayoutMode, type ComparePaneSpec, type FloorplanAction, type FloorplanQuery, type MacroHighlightKind, type PaneTarget, type SpatialSide } from '../floorplanCommandSchema'
 
@@ -803,7 +804,7 @@ export function formatVersionLabel(v: FloorplanVersionSummary): string {
   const eco = (v.eco_num || v.linked_eco_num || '').trim()
   if (stage) return stage.toUpperCase()
   if (eco) return /^eco/i.test(eco) ? eco.toUpperCase() : `ECO${eco}`
-  return v.fp_ver || v.id
+  return v.fp_ver || formatCatalogVersionLabel(v) || v.id
 }
 
 export function scoreVersionMatch(v: FloorplanVersionSummary, rawQuery: string): number {

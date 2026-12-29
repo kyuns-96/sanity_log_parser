@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Camera, Check, CheckCircle2, Copy, Download, ExternalLink, Eye, FileText, KeyRound, LayoutGrid, Plus, RefreshCw, Rows3, Send, SlidersHorizontal, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { extractErrorMessage } from '@/lib/apiErrors'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { downloadText } from '@/lib/download'
 import {
   AHB_CHECKLIST_ITEM_ID,
   CMU_CHECKLIST_ITEM_ID,
@@ -337,7 +340,7 @@ export function ConfluencePublishDialog({
       setError('')
       void onPreview(buildPayload)
         .then(data => { if (!cancelled) setPreview(data) })
-        .catch(err => { if (!cancelled) setError(err instanceof Error ? err.message : '미리보기 생성 실패') })
+        .catch(err => { if (!cancelled) setError(extractErrorMessage(err, '미리보기 생성 실패')) })
         .finally(() => { if (!cancelled) setPreviewLoading(false) })
     }, 180)
     return () => {
@@ -349,21 +352,19 @@ export function ConfluencePublishDialog({
 
   function downloadStandaloneHtml() {
     if (!preview) return
-    const blob = new Blob([preview.standalone_html], { type: 'text/html;charset=utf-8' })
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(blob)
-    a.download = `${projectName}_${blockName}_${fpVer}_review.html`
-    a.click()
-    URL.revokeObjectURL(a.href)
+    downloadText(
+      preview.standalone_html,
+      `${projectName}_${blockName}_${fpVer}_review.html`,
+      'text/html;charset=utf-8',
+    )
   }
 
   async function copyStorageXhtml() {
     if (!preview) return
-    try {
-      await navigator.clipboard.writeText(preview.storage_xhtml)
+    if (await copyTextToClipboard(preview.storage_xhtml)) {
       setCopiedXhtml(true)
       window.setTimeout(() => setCopiedXhtml(false), 1800)
-    } catch {
+    } else {
       setError('클립보드 복사에 실패했습니다. 단독 HTML 다운로드를 이용하세요.')
     }
   }

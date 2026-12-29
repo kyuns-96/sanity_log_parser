@@ -17,11 +17,11 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use sha2::{Digest, Sha256};
 
 use crate::util::{
-    blake2b_var, build_pool, gzip_compress_deterministic, gzip_decompress_bounded_strict,
-    push_uvarint, xz_compress, xz_decompress_bounded, zlib_compress, zlib_decompress_bounded_strict,
+    blake2b_var, build_pool, encode_hex_lower, gzip_compress_deterministic,
+    gzip_decompress_bounded_strict, push_uvarint, read_uvarint, sha256_bytes, xz_compress,
+    xz_decompress_bounded, zlib_compress, zlib_decompress_bounded_strict,
 };
 
 pub const CAS_DELTA_MAGIC: &[u8; 8] = b"DAFPDLT1";
@@ -96,37 +96,6 @@ fn mix64(mut x: u64) -> u64 {
 #[inline]
 fn hash_bytes_64(data: &[u8]) -> u64 {
     u64::from_le_bytes(blake2b_var::<8>(data))
-}
-
-#[inline]
-fn sha256_bytes(data: &[u8]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(data);
-    let dig = h.finalize();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&dig);
-    out
-}
-
-#[inline]
-fn read_uvarint(buf: &[u8], pos: &mut usize) -> Result<u64, String> {
-    let mut val = 0u64;
-    let mut shift = 0u32;
-    loop {
-        if *pos >= buf.len() {
-            return Err("Unexpected EOF reading uvarint.".to_string());
-        }
-        let b = buf[*pos];
-        *pos += 1;
-        val |= ((b & 0x7F) as u64) << shift;
-        if (b & 0x80) == 0 {
-            return Ok(val);
-        }
-        shift += 7;
-        if shift >= 64 {
-            return Err("Malformed uvarint overflow.".to_string());
-        }
-    }
 }
 
 /// Inflate a single zlib stream starting at `input[0..]` and return `(bytes_consumed, raw_bytes)`.
@@ -1128,18 +1097,8 @@ pub fn inspect_cas_delta_header_rs(delta_frame: &[u8]) -> PyResult<(String, usiz
     if version != CAS_DELTA_VERSION {
         return Err(PyValueError::new_err(format!("Unsupported DAFPDLT1 version {version}.")));
     }
-    let base_sha = hex_encode(&delta_frame[12..44]);
+    let base_sha = encode_hex_lower(&delta_frame[12..44]);
     let orig_len = u32::from_le_bytes(delta_frame[44..48].try_into().unwrap()) as usize;
-    let orig_sha = hex_encode(&delta_frame[48..80]);
+    let orig_sha = encode_hex_lower(&delta_frame[48..80]);
     Ok((base_sha, orig_len, orig_sha))
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        s.push(HEX[(b >> 4) as usize] as char);
-        s.push(HEX[(b & 0x0F) as usize] as char);
-    }
-    s
 }

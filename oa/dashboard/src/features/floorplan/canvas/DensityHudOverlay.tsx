@@ -73,7 +73,6 @@ export interface DensityHudOverlayProps {
   setVtSplitLlp: (next: boolean) => void
   vtFocusClass: VtFocusClass
   setVtFocusClass: Dispatch<SetStateAction<VtFocusClass>>
-  driveFocusBucket: DriveFocusBucket
   setDriveFocusBucket: Dispatch<SetStateAction<DriveFocusBucket>>
   driveMinPct: number
   setDriveMinPct: Dispatch<SetStateAction<number>>
@@ -121,7 +120,6 @@ export function DensityHudOverlay({
   setVtSplitLlp,
   vtFocusClass,
   setVtFocusClass,
-  driveFocusBucket,
   setDriveFocusBucket,
   driveMinPct,
   setDriveMinPct,

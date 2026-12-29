@@ -977,6 +977,124 @@ fn common_prefix_len(a: &[u8], b: &[u8], cap: usize) -> usize {
     i
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum NameCoordSlice<'a> {
+    LeBytes(&'a [u8]),
+    U16(&'a [u16]),
+}
+
+pub(crate) type EncodedCellNameBlock = (Vec<u8>, usize, usize, usize, usize, (u16, u16, u16, u16));
+
+/// Shared `DAFPNAME` v1 single-block encoder used by both `encode_cell_name_blocks_rs` and `def_components`.
+pub(crate) fn encode_one_cell_name_block<'a, I>(
+    runs: I,
+    n_parents: usize,
+    n_cells: usize,
+    compress_level: u32,
+) -> Result<EncodedCellNameBlock, String>
+where
+    I: IntoIterator<Item = (&'a [u8], &'a [Vec<u8>], NameCoordSlice<'a>, NameCoordSlice<'a>, &'a [u8])>,
+{
+    if n_cells == 0 || n_parents == 0 {
+        return Err("Cannot encode an empty cell name block.".to_string());
+    }
+    let mut p_buf: Vec<u8> = Vec::with_capacity(n_parents * 20);
+    let mut prev_p: &[u8] = &[];
+    let mut counts: Vec<u32> = Vec::with_capacity(n_parents);
+    let mut leaf_buf: Vec<u8> = Vec::with_capacity(n_cells * 12);
+    let mut all_xs: Vec<u8> = Vec::with_capacity(n_cells * 2);
+    let mut all_ys: Vec<u8> = Vec::with_capacity(n_cells * 2);
+    let mut kind_packed = vec![0u8; (n_cells + 3) / 4];
+
+    let mut min_x = u16::MAX;
+    let mut min_y = u16::MAX;
+    let mut max_x = 0u16;
+    let mut max_y = 0u16;
+    let mut ff_count = 0usize;
+    let mut lat_count = 0usize;
+    let mut cell_idx = 0usize;
+
+    for (pb_full, leaves_b, xs_src, ys_src, kinds_b) in runs {
+        let p_b = &pb_full[..pb_full.len().min(65535)];
+        let lcp_p = common_prefix_len(prev_p, p_b, 65535);
+        let suf_p = &p_b[lcp_p..];
+        p_buf.extend_from_slice(&(lcp_p as u16).to_le_bytes());
+        p_buf.extend_from_slice(&(suf_p.len() as u16).to_le_bytes());
+        p_buf.extend_from_slice(suf_p);
+        prev_p = p_b;
+
+        let cnt = leaves_b.len();
+        counts.push(cnt as u32);
+        if let NameCoordSlice::LeBytes(xb) = xs_src {
+            all_xs.extend_from_slice(xb);
+        }
+        if let NameCoordSlice::LeBytes(yb) = ys_src {
+            all_ys.extend_from_slice(yb);
+        }
+
+        let mut prev_l: &[u8] = &[];
+        for i in 0..cnt {
+            let lb_full = &leaves_b[i];
+            let lb = &lb_full[..lb_full.len().min(65535)];
+            let lcp_l = common_prefix_len(prev_l, lb, 255);
+            let suf_l = &lb[lcp_l..];
+            leaf_buf.push(lcp_l as u8);
+            leaf_buf.extend_from_slice(&(suf_l.len() as u16).to_le_bytes());
+            leaf_buf.extend_from_slice(suf_l);
+            prev_l = lb;
+
+            let xv = match xs_src {
+                NameCoordSlice::LeBytes(xb) => u16::from_le_bytes([xb[i * 2], xb[i * 2 + 1]]),
+                NameCoordSlice::U16(xu) => {
+                    let v = xu[i];
+                    all_xs.extend_from_slice(&v.to_le_bytes());
+                    v
+                }
+            };
+            let yv = match ys_src {
+                NameCoordSlice::LeBytes(yb) => u16::from_le_bytes([yb[i * 2], yb[i * 2 + 1]]),
+                NameCoordSlice::U16(yu) => {
+                    let v = yu[i];
+                    all_ys.extend_from_slice(&v.to_le_bytes());
+                    v
+                }
+            };
+            if xv < min_x { min_x = xv; }
+            if xv > max_x { max_x = xv; }
+            if yv < min_y { min_y = yv; }
+            if yv > max_y { max_y = yv; }
+
+            let kv = kinds_b[i] & 3;
+            if kv == 1 {
+                ff_count += 1;
+            } else if kv == 2 {
+                lat_count += 1;
+            }
+            if kv != 0 {
+                kind_packed[cell_idx >> 2] |= kv << ((cell_idx & 3) * 2);
+            }
+            cell_idx += 1;
+        }
+    }
+
+    let raw_len = 12 + p_buf.len() + counts.len() * 4 + leaf_buf.len() + all_xs.len() + all_ys.len() + kind_packed.len();
+    let mut raw = Vec::with_capacity(raw_len);
+    raw.extend_from_slice(&(n_cells as u32).to_le_bytes());
+    raw.extend_from_slice(&(n_parents as u32).to_le_bytes());
+    raw.extend_from_slice(&0u32.to_le_bytes());
+    raw.extend_from_slice(&p_buf);
+    for c in counts {
+        raw.extend_from_slice(&c.to_le_bytes());
+    }
+    raw.extend_from_slice(&leaf_buf);
+    raw.extend_from_slice(&all_xs);
+    raw.extend_from_slice(&all_ys);
+    raw.extend_from_slice(&kind_packed);
+
+    let comp = zlib_compress(&raw, compress_level)?;
+    Ok((comp, raw.len(), n_cells, ff_count, lat_count, (min_x, min_y, max_x, max_y)))
+}
+
 #[pyfunction]
 #[pyo3(signature = (blocks, compress_level, num_threads))]
 pub fn encode_cell_name_blocks_rs<'py>(
@@ -985,7 +1103,7 @@ pub fn encode_cell_name_blocks_rs<'py>(
     compress_level: u32,
     num_threads: usize,
 ) -> PyResult<Py<PyList>> {
-    let res = py.allow_threads(|| -> Result<Vec<(Vec<u8>, usize, usize, usize, usize, (u16, u16, u16, u16))>, String> {
+    let res = py.allow_threads(|| -> Result<Vec<EncodedCellNameBlock>, String> {
         let pool = build_pool(num_threads)?;
         pool.install(|| {
             blocks
@@ -993,87 +1111,20 @@ pub fn encode_cell_name_blocks_rs<'py>(
                 .map(|runs| {
                     let n_parents = runs.len();
                     let n_cells: usize = runs.iter().map(|r| r.1.len()).sum();
-                    if n_cells == 0 || n_parents == 0 {
-                        return Err("Cannot encode an empty cell name block.".to_string());
-                    }
-                    let mut p_buf: Vec<u8> = Vec::with_capacity(n_parents * 16);
-                    let mut prev_p: &[u8] = &[];
-                    let mut counts: Vec<u32> = Vec::with_capacity(n_parents);
-                    let mut leaf_buf: Vec<u8> = Vec::with_capacity(n_cells * 12);
-                    let mut all_xs: Vec<u8> = Vec::with_capacity(n_cells * 2);
-                    let mut all_ys: Vec<u8> = Vec::with_capacity(n_cells * 2);
-                    let mut kind_packed = vec![0u8; (n_cells + 3) / 4];
-
-                    let mut min_x = u16::MAX;
-                    let mut min_y = u16::MAX;
-                    let mut max_x = 0u16;
-                    let mut max_y = 0u16;
-                    let mut ff_count = 0usize;
-                    let mut lat_count = 0usize;
-                    let mut cell_idx = 0usize;
-
-                    for (p_str, leaves_b, xs_b, ys_b, kinds_b) in runs {
-                        let pb_full = p_str.as_bytes();
-                        let p_b = &pb_full[..pb_full.len().min(65535)];
-                        let lcp_p = common_prefix_len(prev_p, p_b, 65535);
-                        let suf_p = &p_b[lcp_p..];
-                        p_buf.extend_from_slice(&(lcp_p as u16).to_le_bytes());
-                        p_buf.extend_from_slice(&(suf_p.len() as u16).to_le_bytes());
-                        p_buf.extend_from_slice(suf_p);
-                        prev_p = p_b;
-
-                        let cnt = leaves_b.len();
-                        counts.push(cnt as u32);
-                        all_xs.extend_from_slice(xs_b);
-                        all_ys.extend_from_slice(ys_b);
-
-                        let mut prev_l: &[u8] = &[];
-                        for i in 0..cnt {
-                            let lb_full = &leaves_b[i];
-                            let lb = &lb_full[..lb_full.len().min(65535)];
-                            let lcp_l = common_prefix_len(prev_l, lb, 255);
-                            let suf_l = &lb[lcp_l..];
-                            leaf_buf.push(lcp_l as u8);
-                            leaf_buf.extend_from_slice(&(suf_l.len() as u16).to_le_bytes());
-                            leaf_buf.extend_from_slice(suf_l);
-                            prev_l = lb;
-
-                            let xv = u16::from_le_bytes([xs_b[i * 2], xs_b[i * 2 + 1]]);
-                            let yv = u16::from_le_bytes([ys_b[i * 2], ys_b[i * 2 + 1]]);
-                            if xv < min_x { min_x = xv; }
-                            if xv > max_x { max_x = xv; }
-                            if yv < min_y { min_y = yv; }
-                            if yv > max_y { max_y = yv; }
-
-                            let kv = kinds_b[i] & 3;
-                            if kv == 1 {
-                                ff_count += 1;
-                            } else if kv == 2 {
-                                lat_count += 1;
-                            }
-                            if kv != 0 {
-                                kind_packed[cell_idx >> 2] |= kv << ((cell_idx & 3) * 2);
-                            }
-                            cell_idx += 1;
-                        }
-                    }
-
-                    let raw_len = 12 + p_buf.len() + counts.len() * 4 + leaf_buf.len() + all_xs.len() + all_ys.len() + kind_packed.len();
-                    let mut raw = Vec::with_capacity(raw_len);
-                    raw.extend_from_slice(&(n_cells as u32).to_le_bytes());
-                    raw.extend_from_slice(&(n_parents as u32).to_le_bytes());
-                    raw.extend_from_slice(&0u32.to_le_bytes());
-                    raw.extend_from_slice(&p_buf);
-                    for c in counts {
-                        raw.extend_from_slice(&c.to_le_bytes());
-                    }
-                    raw.extend_from_slice(&leaf_buf);
-                    raw.extend_from_slice(&all_xs);
-                    raw.extend_from_slice(&all_ys);
-                    raw.extend_from_slice(&kind_packed);
-
-                    let comp = zlib_compress(&raw, compress_level)?;
-                    Ok((comp, raw.len(), n_cells, ff_count, lat_count, (min_x, min_y, max_x, max_y)))
+                    encode_one_cell_name_block(
+                        runs.iter().map(|(p_str, leaves_b, xs_b, ys_b, kinds_b)| {
+                            (
+                                p_str.as_bytes(),
+                                leaves_b.as_slice(),
+                                NameCoordSlice::LeBytes(xs_b.as_slice()),
+                                NameCoordSlice::LeBytes(ys_b.as_slice()),
+                                kinds_b.as_slice(),
+                            )
+                        }),
+                        n_parents,
+                        n_cells,
+                        compress_level,
+                    )
                 })
                 .collect()
         })

@@ -1,11 +1,10 @@
-import { useCallback, useMemo, useState, type RefObject } from 'react'
+import { useCallback, useMemo, type RefObject } from 'react'
 import {
   AiCommandBarShell,
-  buildAiShellLogEntry,
   formatTelemetryBadge,
   isTransientOaAiError,
+  useAiCommandPersistence,
   type AiEngineSource,
-  type AiShellApplyMeta,
   type AiShellClarification,
   type AiShellFocusTarget,
   type AiShellLogEntry,
@@ -107,7 +106,65 @@ export function FloorplanAiCommandBar({
   focusedPaneNumber,
   canWrite,
 }: FloorplanAiCommandBarProps) {
-  const [undoStack, setUndoStack] = useState<{ id: string; snapshot: FloorplanUndoSnapshot }[]>([])
+  const session = useAiCommandPersistence<
+    FloorplanCommandHost,
+    FloorplanAction,
+    FloorplanAiPlanEnvelope,
+    FloorplanQuery,
+    QueryResultEntry,
+    ActionTraceItem,
+    FloorplanUndoSnapshot
+  >({
+    storageKey: STORAGE_KEY,
+    hostRef,
+    maxUndoStack: MAX_UNDO_STACK,
+    onRestoreUndoSnapshot: (host, snapshot) => {
+      restoreUndoSnapshot(host, snapshot)
+      host.setNotice(`AI 커맨드 되돌리기 완료 (${snapshot.label})`)
+    },
+    buildDigest: buildFloorplanContextDigest,
+    guardCapabilities: (host, env) => guardPlanCapabilities(env, host),
+    runQuery: runFloorplanQueryAsync,
+    serializeQuery: qRes => ({
+      summary: `${qRes.title}: ${qRes.summary}`,
+      payload: {
+        queryType: qRes.queryType,
+        title: qRes.title,
+        summary: qRes.summary,
+        rows: qRes.rows.slice(0, 50),
+      },
+    }),
+    toQueryCard: q => ({
+      title: q.title,
+      summary: q.summary,
+      rows: q.rows,
+      hideRows: q.queryType === 'query.context',
+      focusTargets: q.focusTargets?.map(ft => ({ label: ft.label, payload: ft })),
+      rawData: q.rawData,
+      preferRawJson: q.queryType === 'query.context',
+    }),
+    runActions: (host, actions, rawInput) =>
+      executeFloorplanActions(host, actions, {
+        label: rawInput.length > 36 ? `${rawInput.slice(0, 36)}…` : rawInput,
+      }),
+    toAppliedTrace: item => ({
+      label: item.label,
+      detail: item.detail,
+      status: item.status === 'confirm' ? 'confirm' : 'ok',
+      preferDetail:
+        item.actionType === 'sandbox.pack_grid'
+        || item.actionType === 'sandbox.swap'
+        || item.actionType === 'split.compare'
+        || item.actionType.startsWith('checklist.')
+        || item.actionType === 'review.select_step',
+    }),
+    toSkippedTrace: item => ({
+      label: item.label,
+      detail: item.detail,
+      status: 'skip',
+    }),
+    confirmTier2Action: executeConfirmedTier2Action,
+  })
 
   const quickPrompts = useMemo(() => {
     const list: { label: string; prompt: string }[] = []
@@ -127,25 +184,6 @@ export function FloorplanAiCommandBar({
     list.push({ label: '컨텍스트 JSON', prompt: '/context' })
     return list
   }, [hasCtsPack, hasRoutingPack, hasCompareScene, isSplit])
-
-  const handleUndoLatest = useCallback(() => {
-    const host = hostRef.current
-    if (!host) return
-    setUndoStack(prev => {
-      if (!prev.length) return prev
-      const last = prev[prev.length - 1]
-      restoreUndoSnapshot(host, last.snapshot)
-      host.setNotice(`AI 커맨드 되돌리기 완료 (${last.snapshot.label})`)
-      return prev.slice(0, -1)
-    })
-  }, [hostRef])
-
-  const hasHost = useCallback(() => Boolean(hostRef.current), [hostRef])
-
-  const buildContextDigest = useCallback(
-    () => (hostRef.current ? buildFloorplanContextDigest(hostRef.current) : {}),
-    [hostRef],
-  )
 
   const interpretLocal = useCallback(
     (text: string, latestClar: AiShellClarification<FloorplanAction> | null) => {
@@ -167,105 +205,6 @@ export function FloorplanAiCommandBar({
     return { ok: true as const, envelope: res.value }
   }, [])
 
-  const executeQueries = useCallback(async (queries: FloorplanQuery[], signal?: AbortSignal) => {
-    const host = hostRef.current!
-    const raw: QueryResultEntry[] = []
-    const serialized: Record<string, unknown>[] = []
-    const summaries: string[] = []
-    for (const q of queries) {
-      const qRes = await runFloorplanQueryAsync(host, q, signal)
-      raw.push(qRes)
-      summaries.push(`${qRes.title}: ${qRes.summary}`)
-      serialized.push({
-        queryType: qRes.queryType,
-        title: qRes.title,
-        summary: qRes.summary,
-        rows: qRes.rows.slice(0, 50),
-      })
-    }
-    return { raw, serialized, summaries }
-  }, [hostRef])
-
-  const applyEnvelope = useCallback(async (
-    rawInput: string,
-    rawEnvelope: FloorplanAiPlanEnvelope,
-    opts: AiShellApplyMeta<QueryResultEntry>,
-  ): Promise<AiShellLogEntry<FloorplanAction, FloorplanAiPlanEnvelope, QueryResultEntry> | null> => {
-    const host = hostRef.current
-    if (!host) return null
-    const envelope = guardPlanCapabilities(rawEnvelope, host)
-    const queries: QueryResultEntry[] = [...(opts.preExecutedQueries || [])]
-    if (envelope.mode === 'query' && envelope.queries?.length) {
-      for (const q of envelope.queries) {
-        queries.push(await runFloorplanQueryAsync(host, q))
-      }
-    }
-
-    let applied: ActionTraceItem[] = []
-    let skipped: ActionTraceItem[] = []
-    let pendingConfirmations: AiShellLogEntry<FloorplanAction, FloorplanAiPlanEnvelope, QueryResultEntry>['pendingConfirmations'] = []
-    let undoSnapshotId: string | undefined
-    let capturedSnapshotDataUrl: string | undefined
-
-    if (envelope.mode === 'execute' && envelope.actions?.length) {
-      const res = await executeFloorplanActions(host, envelope.actions, {
-        label: rawInput.length > 36 ? `${rawInput.slice(0, 36)}…` : rawInput,
-      })
-      applied = res.applied
-      skipped = res.skipped
-      capturedSnapshotDataUrl = res.capturedSnapshotDataUrl
-      pendingConfirmations = res.pendingConfirmations.map(a => ({
-        action: a,
-        status: 'pending' as const,
-      }))
-      if (res.undoSnapshot) {
-        undoSnapshotId = `undo_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`
-        const snap = res.undoSnapshot
-        setUndoStack(prev => [...prev.slice(-(MAX_UNDO_STACK - 1)), { id: undoSnapshotId!, snapshot: snap }])
-      }
-    }
-
-    return buildAiShellLogEntry({
-      input: rawInput,
-      envelope,
-      meta: opts,
-      applied: applied.map(item => ({
-        label: item.label,
-        detail: item.detail,
-        status: item.status === 'confirm' ? 'confirm' : 'ok',
-        preferDetail:
-          item.actionType === 'sandbox.pack_grid'
-          || item.actionType === 'sandbox.swap'
-          || item.actionType === 'split.compare'
-          || item.actionType.startsWith('checklist.')
-          || item.actionType === 'review.select_step',
-      })),
-      skipped: skipped.map(item => ({
-        label: item.label,
-        detail: item.detail,
-        status: 'skip',
-      })),
-      queryCards: queries.map(q => ({
-        title: q.title,
-        summary: q.summary,
-        rows: q.rows,
-        hideRows: q.queryType === 'query.context',
-        focusTargets: q.focusTargets?.map(ft => ({ label: ft.label, payload: ft })),
-        rawData: q.rawData,
-        preferRawJson: q.queryType === 'query.context',
-      })),
-      rawQueries: queries,
-      pendingConfirmations,
-      undoSnapshotId,
-      capturedSnapshotDataUrl,
-    })
-  }, [hostRef])
-
-  const confirmTier2 = useCallback(async (action: FloorplanAction) => {
-    const host = hostRef.current!
-    return executeConfirmedTier2Action(host, action)
-  }, [hostRef])
-
   const handleFocusQueryTarget = useCallback((target: AiShellFocusTarget) => {
     const host = hostRef.current
     if (!host) return
@@ -285,9 +224,9 @@ export function FloorplanAiCommandBar({
   }, [hostRef])
 
   const handleLocalUndo = useCallback(() => {
-    handleUndoLatest()
-    return undoStack.length ? '직전 AI 커맨드 배치를 되돌렸습니다.' : '되돌릴 실행 이력이 없습니다.'
-  }, [handleUndoLatest, undoStack.length])
+    session.undoLatest()
+    return session.undoStack.length ? '직전 AI 커맨드 배치를 되돌렸습니다.' : '되돌릴 실행 이력이 없습니다.'
+  }, [session.undoLatest, session.undoStack.length])
 
   const bindWindowAgent = useCallback((
     bridge: AiShellWindowBridge<
@@ -313,7 +252,7 @@ export function FloorplanAiCommandBar({
     w.__DESIGN_ATLAS_FP_AGENT__ = {
       runCommand: text => bridge.runCommand(text),
       executePlan: plan => bridge.applyDirectEnvelope('[programmatic]', plan),
-      undo: handleUndoLatest,
+      undo: session.undoLatest,
       getContextDigest: () => (
         hostRef.current
           ? runFloorplanQuery(hostRef.current, { type: 'query.context' }).rawData as Record<string, unknown>
@@ -323,7 +262,7 @@ export function FloorplanAiCommandBar({
       runQueryAsync: q => (hostRef.current ? runFloorplanQueryAsync(hostRef.current, q) : Promise.resolve(null)),
       refreshOaModels: bridge.refreshOaModels,
     }
-  }, [handleUndoLatest, hostRef])
+  }, [hostRef, session.undoLatest])
 
   const stageW = Math.max(360, stageBounds.w)
   const stageH = Math.max(320, stageBounds.h)
@@ -335,9 +274,12 @@ export function FloorplanAiCommandBar({
     ? Math.max(10, usableH - 28)
     : Math.max(10, usableH - defaultH + 4)
 
+  const undoCount = session.undoStack.length
+  const latestUndoLabel = undoCount ? session.undoStack[undoCount - 1].snapshot.label : ''
+
   return (
     <AiCommandBarShell<FloorplanAction, FloorplanAiPlanEnvelope, FloorplanQuery, QueryResultEntry>
-      storageKey={STORAGE_KEY}
+      storageKey={session.storageKey}
       workspaceMode="review"
       ariaLabel="Floorplan AI 자연어 커맨드 바"
       titleText="AI 커맨드"
@@ -388,18 +330,18 @@ export function FloorplanAiCommandBar({
         </span>
       }
       quickPrompts={quickPrompts}
-      canUndo={undoStack.length > 0}
-      undoTitle={undoStack.length ? `직전 실행 되돌리기 (${undoStack[undoStack.length - 1].snapshot.label})` : '되돌릴 항목 없음'}
-      undoLabel={`되돌리기${undoStack.length ? ` (${undoStack.length})` : ''}`}
-      onUndo={handleUndoLatest}
+      canUndo={undoCount > 0}
+      undoTitle={undoCount ? `직전 실행 되돌리기 (${latestUndoLabel})` : '되돌릴 항목 없음'}
+      undoLabel={`되돌리기${undoCount ? ` (${undoCount})` : ''}`}
+      onUndo={session.undoLatest}
       isDeterministicLocalInput={isDeterministicLocalInput}
-      hasHost={hasHost}
-      buildContextDigest={buildContextDigest}
+      hasHost={session.hasHost}
+      buildContextDigest={session.buildContextDigest}
       interpretLocal={interpretLocal}
       validateEnvelope={validateEnvelope}
-      executeQueries={executeQueries}
-      applyEnvelope={applyEnvelope}
-      confirmTier2={confirmTier2}
+      executeQueries={session.executeQueries}
+      applyEnvelope={session.applyEnvelope}
+      confirmTier2={session.confirmTier2}
       describeActionShort={describeActionShort}
       onFocusQueryTarget={handleFocusQueryTarget}
       onHandleLocalUndo={handleLocalUndo}

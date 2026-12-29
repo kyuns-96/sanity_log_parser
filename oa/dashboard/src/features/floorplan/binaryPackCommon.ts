@@ -16,6 +16,12 @@ export const DAFP_ARTIFACT_TYPE_INDEX = 1
 export const DAFP_ARTIFACT_TYPE_PART = 2
 
 export type FetchBinaryArtifactBytes = (artifactId: string, signal?: AbortSignal) => Promise<ArrayBuffer>
+export type FetchBinaryArtifactSlice = (
+  artifactId: string,
+  byteOffset: number,
+  byteLength: number,
+  signal?: AbortSignal,
+) => Promise<ArrayBuffer>
 
 export interface DafpFrameSpec {
   magic: string
@@ -38,6 +44,195 @@ export interface PartSliceRef {
 }
 
 const utf8Decoder = new TextDecoder('utf-8')
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
+
+export function quantizeU16(val: number, lo: number, hi: number): number {
+  const span = hi - lo
+  if (span <= 1e-9) return 0
+  const q = Math.round(((val - lo) / span) * 65535)
+  return q < 0 ? 0 : q > 65535 ? 65535 : q
+}
+
+export function dequantizeU16(q: number, lo: number, hi: number): number {
+  return lo + (q / 65535) * (hi - lo)
+}
+
+export function readUvarint(buf: Uint8Array, pos: number): [number, number] {
+  const n = buf.byteLength
+  if (pos >= n) throw new Error('Truncated uvarint stream.')
+  let b = buf[pos++]
+  if (b < 0x80) return [b, pos]
+  let val = b & 0x7f
+  let mult = 128
+  let steps = 1
+  while (true) {
+    if (pos >= n) throw new Error('Truncated uvarint stream.')
+    b = buf[pos++]
+    val += (b & 0x7f) * mult
+    if (b < 0x80) return [val, pos]
+    mult *= 128
+    steps++
+    if (steps > 9) throw new Error('Corrupt uvarint overflow.')
+  }
+}
+
+export function readUvarints(buf: Uint8Array, startPos: number, count: number): [number[], number] {
+  const values = new Array<number>(count)
+  let pos = startPos
+  for (let i = 0; i < count; i++) {
+    ;[values[i], pos] = readUvarint(buf, pos)
+  }
+  return [values, pos]
+}
+
+export function readSvarint(buf: Uint8Array, pos: number): [number, number] {
+  const [u, next] = readUvarint(buf, pos)
+  return [u % 2 === 0 ? u / 2 : -((u + 1) / 2), next]
+}
+
+export function readSvarints(
+  buf: Uint8Array,
+  startPos: number,
+  count: number,
+  delta = false,
+): [number[], number] {
+  const values = new Array<number>(count)
+  let pos = startPos
+  let prev = 0
+  for (let i = 0; i < count; i++) {
+    let v: number
+    ;[v, pos] = readSvarint(buf, pos)
+    if (delta) {
+      v = prev + v
+      prev = v
+    }
+    values[i] = v
+  }
+  return [values, pos]
+}
+
+function growScratchBytes(buf: Uint8Array, minSize: number, copyLen: number): Uint8Array {
+  let nextCap = Math.max(256, buf.length)
+  while (nextCap < minSize) nextCap *= 2
+  const next = new Uint8Array(nextCap)
+  if (copyLen > 0) next.set(buf.subarray(0, copyLen), 0)
+  return next
+}
+
+export type FrontCodedHeaderMode = 'varint' | 'u16_u16' | 'u8_u16'
+
+export function decodeFrontCodedStrings(
+  buf: Uint8Array,
+  startPos: number,
+  count: number,
+  mode: FrontCodedHeaderMode = 'varint',
+): [string[], number] {
+  if (count <= 0) return [[], startPos]
+  const n = buf.byteLength
+  const dv = mode === 'varint' ? null : new DataView(buf.buffer, buf.byteOffset, n)
+  let pos = startPos
+  let scratch: Uint8Array = new Uint8Array(1024)
+  let prevLen = 0
+  let packed: Uint8Array = new Uint8Array(Math.max(256, count * 24))
+  let pPos = 0
+  let hasNullByte = false
+  const offsets = new Uint32Array(count + 1)
+
+  for (let i = 0; i < count; i++) {
+    let lcp: number
+    let slen: number
+    if (mode === 'varint') {
+      ;[lcp, pos] = readUvarint(buf, pos)
+      ;[slen, pos] = readUvarint(buf, pos)
+    } else if (mode === 'u16_u16') {
+      if (pos + 4 > n) throw new Error('Truncated front-coded string header.')
+      lcp = dv!.getUint16(pos, true)
+      slen = dv!.getUint16(pos + 2, true)
+      pos += 4
+    } else {
+      if (pos + 3 > n) throw new Error('Truncated front-coded string header.')
+      lcp = buf[pos]
+      slen = dv!.getUint16(pos + 1, true)
+      pos += 3
+    }
+    if (lcp > prevLen || pos + slen > n) {
+      throw new Error('Corrupt front-coded string column.')
+    }
+    const curLen = lcp + slen
+    if (curLen > scratch.length) scratch = growScratchBytes(scratch, curLen, lcp)
+    if (slen > 0) {
+      for (let k = pos; k < pos + slen; k++) {
+        if (buf[k] === 0) hasNullByte = true
+      }
+      scratch.set(buf.subarray(pos, pos + slen), lcp)
+      pos += slen
+    }
+    prevLen = curLen
+    const need = pPos + (i > 0 ? 1 : 0) + curLen
+    if (need > packed.length) packed = growScratchBytes(packed, need, pPos)
+    if (i > 0) packed[pPos++] = 0
+    const startOff = pPos
+    if (curLen > 0) {
+      packed.set(scratch.subarray(0, curLen), pPos)
+      pPos += curLen
+    }
+    offsets[i] = startOff
+  }
+  offsets[count] = pPos + 1
+
+  if (!hasNullByte) {
+    return [utf8Decoder.decode(packed.subarray(0, pPos)).split('\0'), pos]
+  }
+  const out = new Array<string>(count)
+  for (let i = 0; i < count; i++) {
+    const s = offsets[i]
+    const e = offsets[i + 1] - 1
+    out[i] = utf8Decoder.decode(packed.subarray(s, e))
+  }
+  return [out, pos]
+}
+
+export function readLeU16Array(raw: Uint8Array, byteOffset: number, count: number): Uint16Array {
+  if (IS_LITTLE_ENDIAN && ((raw.byteOffset + byteOffset) & 1) === 0) {
+    return new Uint16Array(raw.buffer, raw.byteOffset + byteOffset, count)
+  }
+  if (IS_LITTLE_ENDIAN) {
+    const cp = raw.slice(byteOffset, byteOffset + count * 2)
+    return new Uint16Array(cp.buffer, 0, count)
+  }
+  const out = new Uint16Array(count)
+  const dv = new DataView(raw.buffer, raw.byteOffset + byteOffset, count * 2)
+  for (let i = 0; i < count; i++) out[i] = dv.getUint16(i * 2, true)
+  return out
+}
+
+export function readLeU32Array(raw: Uint8Array, byteOffset: number, count: number): Uint32Array {
+  if (IS_LITTLE_ENDIAN && ((raw.byteOffset + byteOffset) & 3) === 0) {
+    return new Uint32Array(raw.buffer, raw.byteOffset + byteOffset, count)
+  }
+  if (IS_LITTLE_ENDIAN) {
+    const cp = raw.slice(byteOffset, byteOffset + count * 4)
+    return new Uint32Array(cp.buffer, 0, count)
+  }
+  const out = new Uint32Array(count)
+  const dv = new DataView(raw.buffer, raw.byteOffset + byteOffset, count * 4)
+  for (let i = 0; i < count; i++) out[i] = dv.getUint32(i * 4, true)
+  return out
+}
+
+export function readLeI32Array(raw: Uint8Array, byteOffset: number, count: number): Int32Array {
+  if (IS_LITTLE_ENDIAN && ((raw.byteOffset + byteOffset) & 3) === 0) {
+    return new Int32Array(raw.buffer, raw.byteOffset + byteOffset, count)
+  }
+  if (IS_LITTLE_ENDIAN) {
+    const cp = raw.slice(byteOffset, byteOffset + count * 4)
+    return new Int32Array(cp.buffer, 0, count)
+  }
+  const out = new Int32Array(count)
+  const dv = new DataView(raw.buffer, raw.byteOffset + byteOffset, count * 4)
+  for (let i = 0; i < count; i++) out[i] = dv.getInt32(i * 4, true)
+  return out
+}
 
 async function decompressBytes(
   compressed: Uint8Array,
@@ -141,11 +336,11 @@ export async function decodeDafpJsonIndex<T>(
 export interface PartBodyCacheOptions {
   frameSpec: Omit<DafpFrameSpec, 'expectedArtifactType'>
   fetchBytes: FetchBinaryArtifactBytes | null
+  fetchSlice?: FetchBinaryArtifactSlice | null
   fetchMultiSlices?: FetchMultiArtifactSlices | null
   maxCacheBytes?: number
   headerSize?: number
   primaryCache?: Map<unknown, { byteSize: number }>
-  onPrimaryEvict?: () => void
   onPendingChange?: () => void
 }
 
@@ -238,11 +433,11 @@ export class PartBodyCache {
   readonly partArtifactIds = new Map<number, string>()
   private readonly frameSpec: Omit<DafpFrameSpec, 'expectedArtifactType'>
   private readonly fetchBytes: FetchBinaryArtifactBytes | null
+  private readonly fetchSlice: FetchBinaryArtifactSlice | null
   private readonly fetchMultiSlices: FetchMultiArtifactSlices | null
   private readonly maxCacheBytes: number
   private readonly headerSize: number
   private readonly primaryCache: Map<unknown, { byteSize: number }> | null
-  private readonly onPrimaryEvict?: () => void
   private readonly onPendingChange?: () => void
   private readonly partCache = new Map<number, Uint8Array>()
   private readonly partInflight = new Map<number, Promise<Uint8Array>>()
@@ -256,24 +451,24 @@ export class PartBodyCache {
   constructor(opts: PartBodyCacheOptions) {
     this.frameSpec = opts.frameSpec
     this.fetchBytes = opts.fetchBytes
+    this.fetchSlice = opts.fetchSlice ?? null
     this.fetchMultiSlices = opts.fetchMultiSlices ?? null
     this.maxCacheBytes = opts.maxCacheBytes ?? Infinity
     this.headerSize = opts.headerSize ?? DAFP_FRAME_HEADER_SIZE
     this.primaryCache = opts.primaryCache ?? null
-    this.onPrimaryEvict = opts.onPrimaryEvict
     this.onPendingChange = opts.onPendingChange
   }
 
   get hasFetchers(): boolean {
-    return Boolean(this.fetchMultiSlices || this.fetchBytes)
+    return Boolean(this.fetchMultiSlices || this.fetchSlice || this.fetchBytes)
   }
 
   get hasPendingParts(): boolean {
     return this.partInflight.size > 0
   }
 
-  get isDisposed(): boolean {
-    return this.disposed
+  get totalCachedBytes(): number {
+    return this.cachedBytes
   }
 
   hasPart(partNo: number): boolean {
@@ -359,14 +554,11 @@ export class PartBodyCache {
       if (this.cachedBytes <= target) break
     }
     if (this.cachedBytes > this.maxCacheBytes && this.primaryCache) {
-      let evicted = false
       for (const [k, ch] of this.primaryCache) {
         this.primaryCache.delete(k)
         this.cachedBytes -= ch.byteSize
-        evicted = true
         if (this.cachedBytes <= target) break
       }
-      if (evicted) this.onPrimaryEvict?.()
     }
   }
 
@@ -438,6 +630,31 @@ export class PartBodyCache {
     return promise
   }
 
+  private async loadSliceSingleFallback(
+    partNo: number,
+    offset: number,
+    length: number,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array | null> {
+    const cachedPart = this.partCache.get(partNo)
+    if (cachedPart) {
+      return cachedPart.subarray(offset, offset + length)
+    }
+    const aid = this.partArtifactIds.get(partNo)
+    if (this.fetchSlice && aid) {
+      const sliceStart = this.headerSize + offset
+      const buf = await this.fetchSlice(aid, sliceStart, length, signal)
+      if (buf.byteLength === length) return new Uint8Array(buf)
+      if (buf.byteLength >= sliceStart + length) return new Uint8Array(buf, sliceStart, length)
+      return new Uint8Array(buf)
+    }
+    if (this.fetchBytes) {
+      const pBody = await this.loadPartBody(partNo, signal)
+      return pBody.subarray(offset, offset + length)
+    }
+    return null
+  }
+
   async loadSlice(
     partNo: number,
     offset: number,
@@ -450,17 +667,102 @@ export class PartBodyCache {
     }
     const aid = this.partArtifactIds.get(partNo)
     if (this.fetchMultiSlices && aid) {
-      const [[sl]] = await this.fetchMultiSlices(
-        [{ artifactId: aid, slices: [[this.headerSize + offset, length]] }],
-        signal,
+      try {
+        const [[sl]] = await this.fetchMultiSlices(
+          [{ artifactId: aid, slices: [[this.headerSize + offset, length]] }],
+          signal,
+        )
+        if (sl) return sl
+      } catch (err) {
+        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err
+        if (!this.fetchSlice && !this.fetchBytes) throw err
+      }
+    }
+    return this.loadSliceSingleFallback(partNo, offset, length, signal)
+  }
+
+  async loadSlicesBatch(
+    refs: readonly PartSliceRef[],
+    signal?: AbortSignal,
+    concurrency = 4,
+  ): Promise<(Uint8Array | null)[]> {
+    const out: (Uint8Array | null)[] = new Array(refs.length).fill(null)
+    if (!refs.length || this.disposed) return out
+
+    const uncachedIndices: number[] = []
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i]
+      const cached = this.partCache.get(r.partNo)
+      if (cached) {
+        out[i] = cached.subarray(r.offset, r.offset + r.length)
+      } else {
+        uncachedIndices.push(i)
+      }
+    }
+    if (!uncachedIndices.length) return out
+
+    let fallbackIndices: number[] = uncachedIndices
+    if (this.fetchMultiSlices) {
+      const byPart = new Map<number, number[]>()
+      const missingAid: number[] = []
+      for (const idx of uncachedIndices) {
+        const r = refs[idx]
+        if (!this.partArtifactIds.has(r.partNo)) {
+          missingAid.push(idx)
+          continue
+        }
+        const list = byPart.get(r.partNo)
+        if (list) list.push(idx)
+        else byPart.set(r.partNo, [idx])
+      }
+      const items: MultiArtifactSliceItem[] = []
+      const itemGroups: number[][] = []
+      for (const [partNo, idxs] of byPart) {
+        const aid = this.partArtifactIds.get(partNo)!
+        items.push({
+          artifactId: aid,
+          slices: idxs.map(i => [this.headerSize + refs[i].offset, refs[i].length] as const),
+        })
+        itemGroups.push(idxs)
+      }
+      if (items.length > 0) {
+        try {
+          const groups = await this.fetchMultiSlices(items, signal)
+          fallbackIndices = [...missingAid]
+          for (let gi = 0; gi < itemGroups.length; gi++) {
+            const idxs = itemGroups[gi]
+            for (let si = 0; si < idxs.length; si++) {
+              const sl = groups[gi]?.[si]
+              if (sl) out[idxs[si]] = sl
+              else fallbackIndices.push(idxs[si])
+            }
+          }
+        } catch (err) {
+          if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err
+          if (!this.fetchSlice && !this.fetchBytes) throw err
+        }
+      }
+    }
+
+    if (fallbackIndices.length > 0 && (this.fetchSlice || this.fetchBytes)) {
+      let cursor = 0
+      const worker = async () => {
+        while (cursor < fallbackIndices.length) {
+          if (signal?.aborted || this.disposed) return
+          const idx = fallbackIndices[cursor++]
+          const r = refs[idx]
+          try {
+            out[idx] = await this.loadSliceSingleFallback(r.partNo, r.offset, r.length, signal)
+          } catch (err) {
+            if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err
+          }
+        }
+      }
+      await Promise.all(
+        Array.from({ length: Math.min(Math.max(1, concurrency), fallbackIndices.length) }, () => worker()),
       )
-      return sl
     }
-    if (this.fetchBytes) {
-      const pBody = await this.loadPartBody(partNo, signal)
-      return pBody.subarray(offset, offset + length)
-    }
-    return null
+    return out
   }
 
   dispatchSliceBatch<TMeta extends PartSliceRef, TKey>(opts: {

@@ -5,8 +5,14 @@
  * Uses native `DecompressionStream('deflate')` with zero external libraries.
  */
 
-import { DAFP_ARTIFACT_TYPE_PART, decodeDafpJsonIndex, inflateZlib, unpackDafpFrame } from './binaryPackCommon'
-import type { FetchMultiArtifactSlices, MultiArtifactSliceItem } from './packSliceClient'
+import {
+  decodeDafpJsonIndex,
+  dequantizeU16,
+  inflateZlib,
+  PartBodyCache,
+  quantizeU16,
+} from './binaryPackCommon'
+import type { FetchMultiArtifactSlices } from './packSliceClient'
 
 export const CTS_PACK_MAGIC = 'DAFPCTS1'
 export const CTS_HEADER_SIZE = 16
@@ -24,8 +30,6 @@ export const CTS_ROLE_MUX = 4
 export const CTS_ROLE_DIV = 5
 
 export const CTS_ROLE_LABELS: readonly string[] = ['Root', 'BUF', 'INV', 'ICG', 'MUX', 'DIV', 'Logic']
-
-export const CTS_NODE_FLAG_SLEW_VIOL = 1 << 2
 
 export const CTS_SINK_FLAG_MACRO_CLK = 1 << 0
 export const CTS_SINK_FLAG_LATCH = 1 << 1
@@ -863,8 +867,8 @@ export class CtsPackStore {
           macroKeyToPid.set(mkey, pid)
         }
       } else {
-        const qx = Math.max(0, Math.min(65535, Math.round(((sinks.xUm[i] - dx0) / spanX) * 65535)))
-        const qy = Math.max(0, Math.min(65535, Math.round(((sinks.yUm[i] - dy0) / spanY) * 65535)))
+        const qx = quantizeU16(sinks.xUm[i], dx0, dx0 + spanX)
+        const qy = quantizeU16(sinks.yUm[i], dy0, dy0 + spanY)
         const kindBits = (sinks.flags[i] & CTS_SINK_FLAG_MACRO_CLK ? 2 : 0) | (sinks.flags[i] & CTS_SINK_FLAG_LATCH ? 1 : 0)
         // 34-bit safe integer key (<= 2^53 - 1): zero string allocations for 500K+ std-cell sinks
         const ckey = ((kindBits * 65536) + qx) * 65536 + qy
@@ -2172,10 +2176,6 @@ const CTS_PACK_FRAME_SPEC = {
   label: 'CTS pack',
 } as const
 
-function dequant(q: number, lo: number, span: number): number {
-  return lo + (q / 65535) * span
-}
-
 function emptyNodes(): DecodedCtsNodes {
   return {
     count: 0,
@@ -2237,51 +2237,30 @@ export async function loadCtsPackStore(
   const idxBuf = await fetchBinary(summary.index_artifact_id, signal)
   const index = await decodeDafpJsonIndex<CtsPackIndex>(idxBuf, CTS_PACK_FRAME_SPEC)
 
-  const partBodies = new Map<number, Uint8Array>()
-  const parts = summary.parts
-  if (parts.length > 0) {
-    let loadedViaSlices = false
-    if (fetchMultiSlices && parts.every(p => p.byte_length > CTS_HEADER_SIZE)) {
-      try {
-        const items: MultiArtifactSliceItem[] = parts.map(p => ({
-          artifactId: p.artifact_id,
-          slices: [[CTS_HEADER_SIZE, p.byte_length - CTS_HEADER_SIZE]] as const,
-        }))
-        const sliceRes = await fetchMultiSlices(items, signal)
-        for (let i = 0; i < parts.length; i++) {
-          const body = sliceRes[i]?.[0]
-          if (!body) throw new Error('Missing CTS part slice')
-          partBodies.set(parts[i].part_no, body)
-        }
-        loadedViaSlices = true
-      } catch (err) {
-        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err
-        partBodies.clear()
+  const partCache = new PartBodyCache({
+    frameSpec: CTS_PACK_FRAME_SPEC,
+    fetchBytes: fetchBinary,
+    fetchMultiSlices: fetchMultiSlices ?? null,
+    headerSize: CTS_HEADER_SIZE,
+  })
+  partCache.addParts(summary.parts)
+  if (summary.parts.length > 0) {
+    const sliceParts = summary.parts.filter(p => p.byte_length > CTS_HEADER_SIZE)
+    if (sliceParts.length > 0) {
+      const preSlices = await partCache.loadSlicesBatch(
+        sliceParts.map(p => ({ partNo: p.part_no, offset: 0, length: p.byte_length - CTS_HEADER_SIZE })),
+        signal,
+      )
+      for (let i = 0; i < sliceParts.length; i++) {
+        const body = preSlices[i]
+        if (body) partCache.setPreloadedPart(sliceParts[i].part_no, body, false)
       }
-    }
-    if (!loadedViaSlices) {
-      const maxConcurrency = Math.min(4, parts.length)
-      let nextIdx = 0
-      const worker = async () => {
-        while (true) {
-          const idx = nextIdx++
-          if (idx >= parts.length) return
-          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-          const p = parts[idx]
-          const pBuf = await fetchBinary(p.artifact_id, signal)
-          partBodies.set(
-            p.part_no,
-            unpackDafpFrame(pBuf, { ...CTS_PACK_FRAME_SPEC, expectedArtifactType: DAFP_ARTIFACT_TYPE_PART }).body,
-          )
-        }
-      }
-      await Promise.all(Array.from({ length: maxConcurrency }, () => worker()))
     }
   }
 
   const [x0, y0, x1, y1] = index.die_bbox_um
-  const dx = Math.max(1e-6, x1 - x0)
-  const dy = Math.max(1e-6, y1 - y0)
+  const xEnd = x0 + Math.max(1e-6, x1 - x0)
+  const yEnd = y0 + Math.max(1e-6, y1 - y0)
 
   let totalNodes = 0
   let totalSinks = 0
@@ -2360,9 +2339,9 @@ export async function loadCtsPackStore(
   }
 
   for (const blk of index.blocks) {
-    const pBody = partBodies.get(blk.part_no)
-    if (!pBody) continue
-    const raw = await inflateZlib(pBody.subarray(blk.offset, blk.offset + blk.length))
+    const slice = await partCache.loadSlice(blk.part_no, blk.offset, blk.length, signal)
+    if (!slice) continue
+    const raw = await inflateZlib(slice)
     const ab = raw.buffer
     const base = raw.byteOffset
     const n = new DataView(ab, base, 4).getUint32(0, true)
@@ -2397,8 +2376,8 @@ export async function loadCtsPackStore(
       for (let i = 0; i < n; i++) {
         nodes.arrivalPs[nOff + i] = arrQ[i] === CTS_NO_TIMING_I32 ? Number.NaN : arrQ[i] * 0.1
         nodes.slewPs[nOff + i] = slewQ[i] * 0.1
-        nodes.xUm[nOff + i] = dequant(xq[i], x0, dx)
-        nodes.yUm[nOff + i] = dequant(yq[i], y0, dy)
+        nodes.xUm[nOff + i] = dequantizeU16(xq[i], x0, xEnd)
+        nodes.yUm[nOff + i] = dequantizeU16(yq[i], y0, yEnd)
       }
       nOff += n
     } else if (blk.kind === 'sinks') {
@@ -2424,8 +2403,8 @@ export async function loadCtsPackStore(
         sinks.arrivalPs[sOff + i] = arrQ[i] === CTS_NO_TIMING_I32 ? Number.NaN : arrQ[i] * 0.1
         sinks.skewPs[sOff + i] = skewQ[i] === CTS_NO_SKEW_I16 ? Number.NaN : skewQ[i] * 0.1
         sinks.slewPs[sOff + i] = slewQ[i] * 0.1
-        sinks.xUm[sOff + i] = dequant(xq[i], x0, dx)
-        sinks.yUm[sOff + i] = dequant(yq[i], y0, dy)
+        sinks.xUm[sOff + i] = dequantizeU16(xq[i], x0, xEnd)
+        sinks.yUm[sOff + i] = dequantizeU16(yq[i], y0, yEnd)
       }
       sOff += n
     } else if (blk.kind === 'routes') {
@@ -2445,10 +2424,10 @@ export async function loadCtsPackStore(
       routes.widthIdx.set(wid, rOff)
       routes.flags.set(flg, rOff)
       for (let i = 0; i < n; i++) {
-        routes.x0Um[rOff + i] = dequant(x0q[i], x0, dx)
-        routes.y0Um[rOff + i] = dequant(y0q[i], y0, dy)
-        routes.x1Um[rOff + i] = dequant(x1q[i], x0, dx)
-        routes.y1Um[rOff + i] = dequant(y1q[i], y0, dy)
+        routes.x0Um[rOff + i] = dequantizeU16(x0q[i], x0, xEnd)
+        routes.y0Um[rOff + i] = dequantizeU16(y0q[i], y0, yEnd)
+        routes.x1Um[rOff + i] = dequantizeU16(x1q[i], x0, xEnd)
+        routes.y1Um[rOff + i] = dequantizeU16(y1q[i], y0, yEnd)
       }
       rOff += n
     } else if (blk.kind === 'sink_names' && nameBuf && nameOffsets) {
@@ -2493,6 +2472,7 @@ export async function loadCtsPackStore(
     sinks.nameOffsets = nameOffsets
   }
 
+  partCache.dispose()
   return new CtsPackStore(index, nodes, sinks, routes)
 }
 

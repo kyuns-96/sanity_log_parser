@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Check, Copy, Database, Download, LoaderCircle, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { extractErrorMessage } from '@/lib/apiErrors'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { downloadText } from '@/lib/download'
 import { pretty, type TrackingRecord, nameOf, text } from '@/features/area-power/api'
 
 export { Button }
@@ -47,12 +50,14 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => { clearTimeout(timer.current) }, [])
   async function copy() {
-    try { await navigator.clipboard.writeText(value); setCopied(true); setError(''); clearTimeout(timer.current); timer.current = setTimeout(() => setCopied(false), 1800) }
-    catch { setError('클립보드 접근 불가: JSON 파일을 내려받아 사용하세요.') }
+    if (await copyTextToClipboard(value)) {
+      setCopied(true); setError(''); clearTimeout(timer.current); timer.current = setTimeout(() => setCopied(false), 1800)
+    } else {
+      setError('클립보드 접근 불가: JSON 파일을 내려받아 사용하세요.')
+    }
   }
   function download() {
-    const url = URL.createObjectURL(new Blob([value], { type: 'application/json' }))
-    const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'metadata.json'; anchor.click(); URL.revokeObjectURL(url)
+    downloadText(value, 'metadata.json', 'application/json')
   }
   return <span className="copy-control"><Button type="button" variant="ghost" size="sm" onClick={copy} aria-label={label}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? '복사됨' : label}</Button>{error && <small role="alert">{error}<Button type="button" variant="ghost" size="sm" onClick={download}><Download size={14} />JSON 내려받기</Button></small>}</span>
 }
@@ -72,7 +77,7 @@ export function useAction() {
   async function run(action: () => Promise<void>, success = '저장되었습니다.') {
     if (active.current) return
     active.current = true; setBusy(true); setError(''); setNotice('')
-    try { await action(); setNotice(success) } catch (cause) { setError(cause instanceof Error ? cause.message : '요청에 실패했습니다.') }
+    try { await action(); setNotice(success) } catch (cause) { setError(extractErrorMessage(cause, '요청에 실패했습니다.')) }
     finally { active.current = false; setBusy(false) }
   }
   return { busy, error, notice, run, feedback: <>{error && <div className="notice error" role="alert">{error}</div>}{notice && <div className="notice success" role="status">{notice}</div>}</> }

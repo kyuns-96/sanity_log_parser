@@ -31,9 +31,10 @@ from common.circuit import (
     extract_cone,
 )
 from common.floorplan._rust_accel import get_rust_accel
+from common.floorplan.cas_chunk_store import read_cas_chunk_bytes
 from common.floorplan.temp_artifact_fallback import should_write_temp_fallback
-from common.circuit.storage_keys import CAS_SENTINEL, NETLIST_INDEX_VIEW, SDC_INDEX_VIEW, cas_view_name
-from common.floorplan.cas_delta import is_cas_delta_bytes, resolve_cas_artifact_bytes, resolve_cas_artifacts_batch
+from common.circuit.storage_keys import NETLIST_INDEX_VIEW, SDC_INDEX_VIEW
+from oa.common_artifacts import decode_artifact_bytes as _decode_bytes, fetch_artifact_resolved_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -281,16 +282,6 @@ def open_circuit_db_connection(host_db: Any = None) -> Iterator[tuple[Any, str] 
     yield None, None
 
 
-def _decode_bytes(val: Any) -> bytes:
-    if isinstance(val, memoryview):
-        return bytes(val)
-    if isinstance(val, (bytes, bytearray)):
-        return bytes(val)
-    if isinstance(val, str):
-        return base64.b64decode(val)
-    return b""
-
-
 def _fetch_latest_index_meta(
     conn: Any,
     schema: str,
@@ -388,132 +379,18 @@ def _fetch_index_artifact_bytes(
     use_fallback: bool,
 ) -> bytes:
     """Fetch binary index frame for a single artifact row ONLY on `_CIRCUIT_CACHE` miss."""
-    if use_fallback:
-        tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-        row = conn.execute(
-            sql.SQL("SELECT payload->>'artifact_bytes_b64' AS b64 FROM {} WHERE id=%s").format(tbl),
-            (row_meta["id"],),
-        ).fetchone()
-        raw_b = _decode_bytes((row or {}).get("b64", ""))
-    else:
-        tbl = sql.Identifier(schema, "di_design_artifact")
-        row = conn.execute(
-            sql.SQL("SELECT artifact_bytes FROM {} WHERE id=%s").format(tbl),
-            (row_meta["id"],),
-        ).fetchone()
-        raw_b = _decode_bytes((row or {}).get("artifact_bytes"))
-    if is_cas_delta_bytes(raw_b):
-        raw_b = resolve_cas_artifact_bytes(
-            conn,
-            schema,
-            raw_bytes=raw_b,
-            metadata=row_meta.get("metadata") if isinstance(row_meta.get("metadata"), dict) else None,
-            artifact_id=row_meta["id"],
-            project_id=project_id,
-            block_id=block_id,
-            pack_family=pack_family,
-            artifact_kind="other",
-        )
-    return raw_b
-
-
-def _load_cas_chunks_map(
-    conn: Any,
-    schema: str,
-    *,
-    project_id: str,
-    block_id: str,
-    pack_family: str,
-    sha256_list: list[str],
-    use_fallback: bool,
-) -> dict[str, bytes]:
-    if not sha256_list:
-        return {}
-    views = [cas_view_name(pack_family, s) for s in sha256_list]
-    prefix = f"cas_chunk:{pack_family}:"
-    out: dict[str, bytes] = {}
-    if use_fallback:
-        tbl = sql.Identifier(schema, "di_area_power_tracking_record")
-        rows = conn.execute(
-            sql.SQL(
-                "SELECT id, payload FROM {} "
-                "WHERE record_type='fp_temp_artifact' AND state='active' "
-                "AND payload->>'project_id'=%s AND payload->>'block_id'=%s "
-                "AND payload->>'version_id'=%s AND payload->>'artifact_kind'='other' "
-                "AND payload->>'view_name' = ANY(%s)"
-            ).format(tbl),
-            (project_id, block_id, CAS_SENTINEL, views),
-        ).fetchall()
-        delta_batch: list[tuple[str, dict[str, Any]]] = []
-        for r in rows:
-            p = r.get("payload") or {}
-            vn = str(p.get("view_name") or "")
-            if vn.startswith(prefix):
-                raw_b = _decode_bytes(p.get("artifact_bytes_b64", ""))
-                sh = vn[len(prefix) :]
-                if is_cas_delta_bytes(raw_b):
-                    delta_batch.append(
-                        (
-                            sh,
-                            {
-                                "raw_bytes": raw_b,
-                                "metadata": p.get("metadata") if isinstance(p.get("metadata"), dict) else None,
-                                "artifact_id": r["id"],
-                                "project_id": project_id,
-                                "block_id": block_id,
-                                "pack_family": pack_family,
-                                "artifact_kind": "other",
-                            },
-                        )
-                    )
-                else:
-                    out[sh] = raw_b
-        rows.clear()
-        if delta_batch:
-            resolved = resolve_cas_artifacts_batch(conn, schema, [it for _, it in delta_batch])
-            for (sh, _), rec_b in zip(delta_batch, resolved):
-                out[sh] = rec_b
-        return out
-
-    tbl = sql.Identifier(schema, "di_design_artifact")
-    rows = conn.execute(
-        sql.SQL(
-            "SELECT id, view_name, artifact_bytes, metadata FROM {} "
-            "WHERE project_id=%s AND block_id=%s AND COALESCE(version_id,'')=%s "
-            "AND COALESCE(design_stage,'')=%s AND artifact_kind='other' "
-            "AND view_name = ANY(%s) AND state='active'"
-        ).format(tbl),
-        (project_id, block_id, CAS_SENTINEL, CAS_SENTINEL, views),
-    ).fetchall()
-    delta_batch2: list[tuple[str, dict[str, Any]]] = []
-    for r in rows:
-        vn = str(r.get("view_name") or "")
-        if vn.startswith(prefix):
-            raw_b = _decode_bytes(r.get("artifact_bytes"))
-            sh = vn[len(prefix) :]
-            if is_cas_delta_bytes(raw_b):
-                delta_batch2.append(
-                    (
-                        sh,
-                        {
-                            "raw_bytes": raw_b,
-                            "metadata": r.get("metadata") if isinstance(r.get("metadata"), dict) else None,
-                            "artifact_id": r["id"],
-                            "project_id": project_id,
-                            "block_id": block_id,
-                            "pack_family": pack_family,
-                            "artifact_kind": "other",
-                        },
-                    )
-                )
-            else:
-                out[sh] = raw_b
-    rows.clear()
-    if delta_batch2:
-        resolved2 = resolve_cas_artifacts_batch(conn, schema, [it for _, it in delta_batch2])
-        for (sh, _), rec_b in zip(delta_batch2, resolved2):
-            out[sh] = rec_b
-    return out
+    raw_b, _ = fetch_artifact_resolved_bytes(
+        conn,
+        schema,
+        row_meta["id"],
+        use_circuit_temp_fallback=use_fallback,
+        preloaded_metadata=row_meta.get("metadata") if isinstance(row_meta.get("metadata"), dict) else None,
+        project_id=project_id,
+        block_id=block_id,
+        pack_family=pack_family,
+        artifact_kind="other",
+    )
+    return raw_b or b""
 
 
 def _select_sdc_row(sdc_rows: list[dict[str, Any]], mode_name: str) -> tuple[dict[str, Any] | None, list[str]]:
@@ -653,14 +530,13 @@ def load_circuit_bundle(
                     if nl_graph is None:
                         load_source = "db_overlay" if nl_idx.overlay is not None else "db_base"
                         if nl_idx.overlay is None:
-                            chunks = _load_cas_chunks_map(
+                            chunks = read_cas_chunk_bytes(
                                 conn,
                                 schema,
                                 project_id=project_id,
                                 block_id=block_id,
                                 pack_family="netlist_pack",
-                                sha256_list=[p.sha256 for p in nl_idx.parts],
-                                use_fallback=use_fallback,
+                                sha256_hexes=[p.sha256 for p in nl_idx.parts],
                             )
                             try:
                                 nl_graph = decode_netlist_graph(nl_index_bytes, lambda pref: chunks[pref.sha256])
@@ -688,14 +564,13 @@ def load_circuit_bundle(
                                     batch_fetch.append(psha)
                                 if batch_fetch:
                                     cas_cache.update(
-                                        _load_cas_chunks_map(
+                                        read_cas_chunk_bytes(
                                             conn,
                                             schema,
                                             project_id=project_id,
                                             block_id=block_id,
                                             pack_family="netlist_pack",
-                                            sha256_list=batch_fetch,
-                                            use_fallback=use_fallback,
+                                            sha256_hexes=batch_fetch,
                                         )
                                     )
                                 pframe = cas_cache.get(psha)
@@ -708,14 +583,13 @@ def load_circuit_bundle(
                             missing_parts = [s for s in dict.fromkeys(need_shas) if s not in cas_cache]
                             if missing_parts:
                                 cas_cache.update(
-                                    _load_cas_chunks_map(
+                                    read_cas_chunk_bytes(
                                         conn,
                                         schema,
                                         project_id=project_id,
                                         block_id=block_id,
                                         pack_family="netlist_pack",
-                                        sha256_list=missing_parts,
-                                        use_fallback=use_fallback,
+                                        sha256_hexes=missing_parts,
                                     )
                                 )
                             try:
@@ -756,14 +630,13 @@ def load_circuit_bundle(
                 use_fallback=use_fallback,
             )
             sdc_pack_idx = decode_sdc_index(sdc_index_bytes)
-            chunks = _load_cas_chunks_map(
+            chunks = read_cas_chunk_bytes(
                 conn,
                 schema,
                 project_id=project_id,
                 block_id=block_id,
                 pack_family="sdc_pack",
-                sha256_list=[p.sha256 for p in sdc_pack_idx.parts],
-                use_fallback=use_fallback,
+                sha256_hexes=[p.sha256 for p in sdc_pack_idx.parts],
             )
             sdc_pack_idx, sdc_data = decode_sdc_data(sdc_index_bytes, lambda pref: chunks[pref.sha256])
             sdc_idx_obj = SdcIndex(sdc_data)

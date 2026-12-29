@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Copy, Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -131,9 +132,11 @@ export function TimingUploadDialog({
   const cliCmd = `bin/timing --project "${projectName}" --block "${blockName}" --net-ver ${netVer} --revision ${rev} --layout ${layout} --eco-num ${ecoNum} --register-version --tool ${tool} --time-unit ${unit} --qor-report ${scenario}=qor.rpt --timing-report ${scenario}=setup.rpt`
 
   function copyCli() {
-    void navigator.clipboard?.writeText(cliCmd)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
+    void copyTextToClipboard(cliCmd).then(ok => {
+      if (!ok) return
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1800)
+    })
   }
 
   async function submitWeb() {

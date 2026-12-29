@@ -9,14 +9,12 @@
 //! - `NLTB` v1 (`artifact_type = 3`, zlib) per-ancestor-layer 1-bit tombstone bitsets for both
 //!   ancestor nets and ancestor orphans (`0=ALL_ALIVE`, `1=BITSET`, `2=ALL_DEAD`).
 
-use flate2::read::ZlibDecoder;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
-use std::io::Read;
 
 use crate::netlist_extract::{
     encode_nlc2_chunk_pub, parse_def_netlist_to_parsed_pub, ParsedDefNetlist,
@@ -25,7 +23,7 @@ use crate::netlist_extract::{
 };
 use crate::util::{
     blake2b_var, build_pool, pack_dafp_frame, quantize_coord_u16, sha256_hex, should_cut_cdc_key,
-    zlib_compress,
+    zlib_compress, zlib_decompress_bounded_strict,
 };
 
 pub const NETLIST_ARTIFACT_TYPE_TOMBSTONE: u16 = 3;
@@ -138,13 +136,9 @@ fn unpack_netlist_digest_shard(frame: &[u8]) -> Result<(Vec<(u64, u32)>, Vec<(u6
     if ver != NETLIST_PACK_FORMAT_VERSION || atype != NETLIST_ARTIFACT_TYPE_DIGEST || frame.len() != 16 + blen {
         return Err("Malformed DAFPNETL digest frame.".to_string());
     }
-    let mut dec = ZlibDecoder::new(&frame[16..]);
-    let mut raw = Vec::new();
-    dec.by_ref()
-        .take((MAX_DIGEST_RAW_BYTES + 1) as u64)
-        .read_to_end(&mut raw)
+    let raw = zlib_decompress_bounded_strict(&frame[16..], MAX_DIGEST_RAW_BYTES)
         .map_err(|e| format!("Digest shard inflate failed: {e}"))?;
-    if raw.len() > MAX_DIGEST_RAW_BYTES || raw.len() < 16 || &raw[..4] != NLDG_MAGIC {
+    if raw.len() < 16 || &raw[..4] != NLDG_MAGIC {
         return Err("Invalid NLDG header.".to_string());
     }
     let nver = u16::from_le_bytes([raw[4], raw[5]]);

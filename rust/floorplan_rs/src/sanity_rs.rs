@@ -6,67 +6,11 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rayon::prelude::*;
-use sha2::{Digest, Sha256};
 
-use crate::util::{blake2b_var, build_pool, sha256_hex, zlib_compress};
-
-// ── Canonical Python JSON string encoding + SHA-256 helpers ──────────────────
-
-#[inline]
-fn push_py_json_str(out: &mut Vec<u8>, s: &str) {
-    out.push(b'"');
-    let bytes = s.as_bytes();
-    let mut start = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
-        let esc: Option<&[u8]> = match b {
-            b'"' => Some(b"\\\""),
-            b'\\' => Some(b"\\\\"),
-            0x08 => Some(b"\\b"),
-            0x0C => Some(b"\\f"),
-            b'\n' => Some(b"\\n"),
-            b'\r' => Some(b"\\r"),
-            b'\t' => Some(b"\\t"),
-            0x00..=0x1F => None, // handled below
-            _ => continue,
-        };
-        if i > start {
-            out.extend_from_slice(&bytes[start..i]);
-        }
-        if let Some(e) = esc {
-            out.extend_from_slice(e);
-        } else {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            out.extend_from_slice(&[
-                b'\\',
-                b'u',
-                b'0',
-                b'0',
-                HEX[(b >> 4) as usize],
-                HEX[(b & 0x0F) as usize],
-            ]);
-        }
-        start = i + 1;
-    }
-    if start < bytes.len() {
-        out.extend_from_slice(&bytes[start..]);
-    }
-    out.push(b'"');
-}
-
-#[inline]
-fn sha256_hex_digest(d: [u8; 32], prefix: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(prefix.len() + 64);
-    out.push_str(prefix);
-    let mut hex_buf = [0u8; 64];
-    for (i, &b) in d.iter().enumerate() {
-        hex_buf[i * 2] = HEX[(b >> 4) as usize];
-        hex_buf[i * 2 + 1] = HEX[(b & 0x0F) as usize];
-    }
-    // SAFETY: hex_buf contains strictly ASCII hex digits.
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&hex_buf) });
-    out
-}
+use crate::util::{
+    blake2b_var, build_pool, build_sanity_record_id_hasher, finish_sanity_record_id,
+    push_py_json_str, sha256_hex, zlib_compress,
+};
 
 #[inline]
 fn digest_str_list(items: &[&str], buf: &mut Vec<u8>) -> String {
@@ -79,10 +23,7 @@ fn digest_str_list(items: &[&str], buf: &mut Vec<u8>) -> String {
         push_py_json_str(buf, s);
     }
     buf.push(b']');
-    let mut h = Sha256::new();
-    Digest::update(&mut h, &buf[..]);
-    let d: [u8; 32] = h.finalize().into();
-    sha256_hex_digest(d, "")
+    sha256_hex(buf)
 }
 
 // ── Sanity pre-cluster normalizer (100% parity with common/sanity_precluster.py) ─
@@ -986,52 +927,6 @@ pub fn normalize_and_sign_records_rs(
 
 // ── Deterministic Sanity Record ID Derivation (Pre-hashed SHA-256 prefix) ────
 
-fn build_record_id_prefix_hasher(exec_id: &str, unit_key: &str, fid: &str) -> Sha256 {
-    let mut prefix = Vec::with_capacity(exec_id.len() + unit_key.len() + fid.len() + 16);
-    prefix.push(b'[');
-    push_py_json_str(&mut prefix, exec_id);
-    prefix.push(b',');
-    push_py_json_str(&mut prefix, unit_key);
-    prefix.push(b',');
-    push_py_json_str(&mut prefix, fid);
-    prefix.push(b',');
-    let mut h = Sha256::new();
-    Digest::update(&mut h, &prefix);
-    h
-}
-
-#[inline]
-fn finish_record_id(base: &Sha256, idx: i64) -> String {
-    let mut buf = [0u8; 24];
-    let neg = idx < 0;
-    let mut pos = buf.len();
-    pos -= 1;
-    buf[pos] = b']';
-    if idx == 0 {
-        pos -= 1;
-        buf[pos] = b'0';
-    } else {
-        let mut mag: u64 = if neg {
-            idx.unsigned_abs()
-        } else {
-            idx as u64
-        };
-        while mag > 0 {
-            pos -= 1;
-            buf[pos] = b'0' + (mag % 10) as u8;
-            mag /= 10;
-        }
-        if neg {
-            pos -= 1;
-            buf[pos] = b'-';
-        }
-    }
-    let mut h = base.clone();
-    Digest::update(&mut h, &buf[pos..]);
-    let d: [u8; 32] = h.finalize().into();
-    sha256_hex_digest(d, "r-")
-}
-
 /// Derive `["r-" + sha256(canonical_json([exec_id, unit_key, fid, idx])) for idx in indices]`.
 #[pyfunction]
 #[pyo3(signature = (exec_id, unit_key, fid, indices, num_threads = 0))]
@@ -1046,7 +941,7 @@ pub fn derive_sanity_record_ids_batch_rs(
     if indices.is_empty() {
         return Ok(Vec::new());
     }
-    let base = build_record_id_prefix_hasher(exec_id, unit_key, fid);
+    let base = build_sanity_record_id_hasher(exec_id, unit_key, fid);
     let threads = if num_threads == 0 {
         std::thread::available_parallelism()
             .map(|p| p.get())
@@ -1061,12 +956,15 @@ pub fn derive_sanity_record_ids_batch_rs(
                 return pool.install(|| {
                     indices
                         .par_iter()
-                        .map(|&idx| finish_record_id(&base, idx))
+                        .map(|&idx| finish_sanity_record_id(&base, idx))
                         .collect()
                 });
             }
         }
-        indices.iter().map(|&idx| finish_record_id(&base, idx)).collect()
+        indices
+            .iter()
+            .map(|&idx| finish_sanity_record_id(&base, idx))
+            .collect()
     });
     Ok(out)
 }
@@ -1090,7 +988,7 @@ pub fn derive_sanity_record_ids_range_rs(
         .ok()
         .and_then(|delta| start_idx.checked_add(delta))
         .ok_or_else(|| PyValueError::new_err("record_id range overflows i64"))?;
-    let base = build_record_id_prefix_hasher(exec_id, unit_key, fid);
+    let base = build_sanity_record_id_hasher(exec_id, unit_key, fid);
     let threads = if num_threads == 0 {
         std::thread::available_parallelism()
             .map(|p| p.get())
@@ -1105,13 +1003,13 @@ pub fn derive_sanity_record_ids_range_rs(
                 return pool.install(|| {
                     (0..count)
                         .into_par_iter()
-                        .map(|i| finish_record_id(&base, start_idx + i as i64))
+                        .map(|i| finish_sanity_record_id(&base, start_idx + i as i64))
                         .collect()
                 });
             }
         }
         (0..count)
-            .map(|i| finish_record_id(&base, start_idx + i as i64))
+            .map(|i| finish_sanity_record_id(&base, start_idx + i as i64))
             .collect()
     });
     Ok(out)

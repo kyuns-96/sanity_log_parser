@@ -2,7 +2,7 @@
 
 Parses gate-level Verilog netlist(s) + optional SDC + optional LEF/Liberty metadata locally
 inside VWP, compresses them into `DAFPNETL` / `DAFPSDC1` binary packs (<= 3.5 MiB parts),
-and optionally uploads them via 2-step CAS deduplication to `vwp_bridge`.
+and optionally uploads them via 3-step CAS + `DAFPDLT1` Reverse-Delta deduplication to `vwp_bridge`.
 """
 from __future__ import annotations
 
@@ -29,9 +29,8 @@ from common.floorplan.net_route_pack import unpack_cas_chunk_batch
 from common.floorplan.vwp_reverse_delta import (
     DEFAULT_REVERSE_DELTA_STRIDE,
     VwpCasLocalCache,
-    commit_index_reverse_delta,
     default_vwp_cas_cache_dir,
-    upload_cas_with_reverse_delta,
+    upload_cas_pack_and_index,
 )
 
 
@@ -57,63 +56,44 @@ def _upload_pack_cas(
     base = bridge_url.rstrip("/")
     items: list[tuple[str, bytes]] = [(r.sha256, f) for r, f in zip(part_refs, part_frames)]
     if extra_cas_frames:
-        for sh, f in extra_cas_frames.items():
-            items.append((sh, f))
+        items.extend(extra_cas_frames.items())
     idx_sha = sha256(index_frame).hexdigest()
     use_rev = bool(enable_reverse_delta and not extra_cas_frames and not digest_shas)
-    cas_res = upload_cas_with_reverse_delta(
+    idx_endpoint = "netlist-pack" if pack_family == "netlist_pack" else "sdc-pack"
+
+    res = upload_cas_pack_and_index(
         client,
         f"{base}/api/area-power/circuit",
         scope_meta,
         pack_family=pack_family,
         items=items,
+        index_endpoint=idx_endpoint,
+        index_bytes=index_frame,
+        index_sha256=idx_sha,
+        index_filename=f"{pack_family}_index.bin",
+        index_metadata={
+            "pack_id": pack_id,
+            "mode_name": mode_name,
+            "source_label": source_label,
+            **({"digest_shas": list(digest_shas)} if digest_shas else {}),
+        },
         file_stem=pack_family,
-        include_pack_family=True,
         enable_reverse_delta=use_rev,
         checkpoint_stride=checkpoint_stride,
         workers=workers,
         local_cache=local_cache,
-        want_index_plan=use_rev,
-        index_sha256=idx_sha,
         extra_missing_fields={"mode_name": mode_name} if mode_name else None,
     )
-    if not cas_res.get("ok"):
-        raise RuntimeError(f"Circuit CAS upload failed (HTTP {cas_res.get('status_code')}): {cas_res.get('error_text')}")
-    idx_plan = cas_res.get("index_plan")
+    if not res.get("ok"):
+        if res.get("stage") == "cas":
+            raise RuntimeError(f"Circuit CAS upload failed (HTTP {res.get('status_code')}): {res.get('error_text')}")
+        res["response"].raise_for_status()
 
-    idx_endpoint = "netlist-pack" if pack_family == "netlist_pack" else "sdc-pack"
-    idx_meta: dict[str, Any] = {
-        **scope_meta,
-        "pack_id": pack_id,
-        "sha256": idx_sha,
-        "mode_name": mode_name,
-        "source_label": source_label,
-        **({"digest_shas": list(digest_shas)} if digest_shas else {}),
-        **({"rev_chain_len": int(idx_plan.get("next_chain_len") or 0)} if idx_plan is not None else {}),
-    }
-    idx_resp = client.post(
-        f"{base}/api/area-power/circuit/{idx_endpoint}",
-        data={"metadata": json.dumps(idx_meta)},
-        files={"file": (f"{pack_family}_index.bin", index_frame, "application/octet-stream")},
-    )
-    idx_resp.raise_for_status()
-    payload = idx_resp.json()
-    if use_rev and idx_plan is not None and payload.get("artifact_id"):
-        idx_rev = commit_index_reverse_delta(
-            client,
-            f"{base}/api/area-power/circuit",
-            scope_meta,
-            pack_family=pack_family,
-            new_index_artifact_id=str(payload["artifact_id"]),
-            new_index_bytes=index_frame,
-            new_index_sha256=idx_sha,
-            index_plan=idx_plan,
-            include_pack_family=True,
-            workers=workers,
-            local_cache=local_cache,
-        )
-        if idx_rev.get("flipped_indices") or idx_rev.get("frozen_indices"):
-            payload["index_reverse_delta"] = idx_rev
+    cas_res = res["cas_result"]
+    payload = dict(res.get("payload") or res["response"].json())
+    idx_rev = res.get("index_reverse_delta")
+    if idx_rev and (idx_rev.get("flipped_indices") or idx_rev.get("frozen_indices")):
+        payload["index_reverse_delta"] = idx_rev
     payload["uploaded_parts"] = int(cas_res.get("uploaded_parts") or 0)
     payload["reused_cas_parts"] = int(cas_res.get("reused_parts") or 0)
     payload["reverse_delta"] = cas_res.get("reverse_delta")

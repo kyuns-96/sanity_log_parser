@@ -27,15 +27,19 @@ import {
   Unlock,
   X,
 } from 'lucide-react'
+import { extractErrorMessage } from '@/lib/apiErrors'
 import { SchematicCanvas } from '@/features/workspace/schematic/SchematicCanvas'
 import { shortLabel } from '@/features/workspace/schematic/schematicLayout'
 import type {
-  CircuitSearchItem,
   SchematicCone,
   SchematicEdge,
   SchematicNode,
   SchematicPin,
 } from '@/features/workspace/schematic/schematicTypes'
+import {
+  expandExistingConeNodeIds,
+  useSchematicConeControls,
+} from '@/features/workspace/schematic/useSchematicConeControls'
 import '@/features/workspace/schematic/schematic.css'
 import {
   fetchFloorplanInstPins,
@@ -76,19 +80,6 @@ interface TraceHistorySnapshot {
 const EMPTY_STRING_SET = new Set<string>()
 const MAX_HISTORY = 24
 
-function expandNodesForExisting(cone: SchematicCone | null): string[] {
-  if (!cone) return []
-  const ids: string[] = []
-  for (const n of cone.nodes) {
-    if (n.id.startsWith('C:') && n.collapsed_members?.length) {
-      for (const m of n.collapsed_members) ids.push(m.id)
-    } else if (!n.id.startsWith('C:')) {
-      ids.push(n.id)
-    }
-  }
-  return ids
-}
-
 export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, FloorplanSchematicPaneViewProps>(
   function FloorplanSchematicPaneView(
     {
@@ -106,11 +97,48 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
     },
     ref,
   ) {
-    const [targetInput, setTargetInput] = useState(initialTarget)
-    const [direction, setDirection] = useState<'fanin' | 'fanout' | 'both'>(initialDirection)
+    const searchConnectivity = useCallback(
+      async (q: string, signal: AbortSignal) => {
+        const res = await searchFloorplanConnectivity(authRequest, fpVersionId, q, 'all', 14, signal)
+        return res.items || []
+      },
+      [authRequest, fpVersionId],
+    )
+
+    const {
+      targetInput,
+      setTargetInput,
+      direction,
+      setDirection,
+      collapseBuffers,
+      setCollapseBuffers,
+      foldModules,
+      setFoldModules,
+      cone,
+      setCone,
+      loading,
+      setLoading,
+      error,
+      setError,
+      selectedNodeId,
+      setSelectedNodeId,
+      selectedNode,
+      focusRequest,
+      requestFocusNode,
+      searchHits,
+      showSearchHits,
+      setShowSearchHits,
+      openSearchHits,
+      closeSearchHitsSoon,
+    } = useSchematicConeControls<'fanin' | 'fanout' | 'both'>({
+      initialTarget,
+      initialDirection,
+      searchEnabled: Boolean(fpVersionId && hasConnectivityPack),
+      debounceMs: 170,
+      searchFn: searchConnectivity,
+    })
+
     const [depth, setDepth] = useState<number>(initialDepth)
-    const [collapseBuffers, setCollapseBuffers] = useState(true)
-    const [foldModules, setFoldModules] = useState(true)
     const [stopAtSeq, setStopAtSeq] = useState(true)
     const [pullControlPins, setPullControlPins] = useState(false)
     const [followSelection, setFollowSelection] = useState(true)
@@ -118,19 +146,10 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
     const [autoLoadRoutes, setAutoLoadRoutes] = useState(true)
     const [showPhysicalOverlay, setShowPhysicalOverlay] = useState(true)
 
-    const [cone, setCone] = useState<SchematicCone | null>(null)
-    const [loading, setLoading] = useState(false)
-    const [error, setError] = useState('')
-
-    const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
     const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null)
     const [selectedNetName, setSelectedNetName] = useState<string | null>(null)
     const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
     const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
-    const [focusRequest, setFocusRequest] = useState<{ nodeId: string; tick: number } | null>(null)
-
-    const [searchHits, setSearchHits] = useState<CircuitSearchItem[]>([])
-    const [showSearchHits, setShowSearchHits] = useState(false)
 
     // High-fanout selective load picker state
     const [netPickerNet, setNetPickerNet] = useState<string | null>(null)
@@ -197,11 +216,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
       coneAbortRef.current?.abort()
       coneAbortRef.current = null
       setLoading(false)
-    }, [])
-
-    const requestFocusNode = useCallback((nodeId: string) => {
-      setFocusRequest(prev => ({ nodeId, tick: (prev?.tick || 0) + 1 }))
-    }, [])
+    }, [setLoading])
 
     const pushHistory = useCallback((snap: TraceHistorySnapshot) => {
       setHistory(prev => {
@@ -241,7 +256,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
         const effStopSeq = opts.stopSeq ?? st.stopAtSeq
         const effPullCtrl = opts.pullCtrl ?? st.pullControlPins
         const keepExisting = Boolean(opts.keepExisting)
-        const existingIds = keepExisting ? expandNodesForExisting(st.cone) : []
+        const existingIds = keepExisting ? expandExistingConeNodeIds(st.cone, true) : []
         const effTarget = opts.target !== undefined ? (opts.target || '').trim() : (keepExisting ? '' : st.targetInput.trim())
 
         if (!effTarget && !opts.expandNodeId && existingIds.length === 0 && !opts.addNodeIds?.length) {
@@ -309,7 +324,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
           return res
         } catch (err) {
           if (ctrl.signal.aborted || coneReqSeqRef.current !== reqSeq) return null
-          setError(err instanceof Error ? err.message : '회로도 트레이스를 불러오지 못했습니다.')
+          setError(extractErrorMessage(err, '회로도 트레이스를 불러오지 못했습니다.'))
           return null
         } finally {
           if (coneReqSeqRef.current === reqSeq) {
@@ -430,30 +445,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
         setTargetInput(sig.target)
         void runConeQuery({ target: sig.target, keepExisting: false })
       }
-    }, [linkedFloorplan?.externalSelection, hasConnectivityPack, requestFocusNode, runConeQuery])
-
-    // Debounced autocomplete search
-    useEffect(() => {
-      const q = targetInput.trim()
-      if (!showSearchHits || q.length < 2 || !fpVersionId || !hasConnectivityPack) {
-        setSearchHits([])
-        return
-      }
-      const ctrl = new AbortController()
-      const timer = window.setTimeout(() => {
-        searchFloorplanConnectivity(authRequest, fpVersionId, q, 'all', 14, ctrl.signal)
-          .then(res => {
-            if (!ctrl.signal.aborted) setSearchHits(res.items || [])
-          })
-          .catch(() => {
-            if (!ctrl.signal.aborted) setSearchHits([])
-          })
-      }, 170)
-      return () => {
-        window.clearTimeout(timer)
-        ctrl.abort()
-      }
-    }, [authRequest, fpVersionId, hasConnectivityPack, targetInput, showSearchHits])
+    }, [linkedFloorplan?.externalSelection, hasConnectivityPack, requestFocusNode, runConeQuery, setSelectedNodeId, setTargetInput])
 
     // Load High-Fanout net endpoints when net picker is open
     useEffect(() => {
@@ -490,11 +482,6 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
         if (netPickerReqSeqRef.current === reqSeq) setNetPickerLoading(false)
       }
     }, [authRequest, fpVersionId, hasConnectivityPack, netPickerNet, netPickerQuery, netPickerSort])
-
-    const selectedNode = useMemo<SchematicNode | null>(
-      () => cone?.nodes.find(n => n.id === selectedNodeId) ?? null,
-      [cone, selectedNodeId],
-    )
 
     const selectedNodeIsHighPin = Boolean(
       selectedNode &&
@@ -553,7 +540,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
           })
           .catch(err => {
             if (ctrl.signal.aborted || instPinReqSeqRef.current !== reqSeq) return
-            setPinSearchError(err instanceof Error ? err.message : '핀 목록을 불러오지 못했습니다.')
+            setPinSearchError(extractErrorMessage(err, '핀 목록을 불러오지 못했습니다.'))
           })
           .finally(() => {
             if (instPinReqSeqRef.current === reqSeq) setPinSearchLoading(false)
@@ -577,7 +564,7 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
     ])
 
     const existingNodeIdSet = useMemo(
-      () => new Set(expandNodesForExisting(cone)),
+      () => new Set(expandExistingConeNodeIds(cone, true)),
       [cone],
     )
 
@@ -895,8 +882,8 @@ export const FloorplanSchematicPaneView = forwardRef<SchematicTraceHandle, Floor
               aria-label="Schematic Trace 대상 검색 (인스턴스 · 넷 · 포트)"
               placeholder="셀 · 매크로 · 넷 · 포트 검색 또는 도면에서 클릭…"
               value={targetInput}
-              onFocus={() => setShowSearchHits(true)}
-              onBlur={() => window.setTimeout(() => setShowSearchHits(false), 180)}
+              onFocus={openSearchHits}
+              onBlur={closeSearchHitsSoon}
               onChange={e => {
                 setTargetInput(e.target.value)
                 setShowSearchHits(true)

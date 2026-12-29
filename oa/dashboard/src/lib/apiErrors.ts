@@ -198,3 +198,9 @@ export function formatCredentialErrorMessage(code: string, fallback: string): st
 export function formatUnknownRecoveryError(code: string): string | undefined {
   return UNKNOWN_RECOVERY_ERROR_MESSAGES[code]
 }
+
+export function extractErrorMessage(err: unknown, fallback = '요청을 처리하지 못했습니다.'): string {
+  if (err instanceof Error && err.message) return err.message
+  if (typeof err === 'string' && err.trim()) return err
+  return fallback
+}

@@ -25,6 +25,7 @@ import {
   truncate,
   type SvgClipRect,
 } from './helpers'
+import { FloorplanSvgGridAndHatchDefs } from './svgViewportPrimitives'
 import { PtTimingOverlay } from './PtTimingOverlay'
 import { RulerOverlay } from './RulerOverlay'
 import { CellPairDistanceOverlay } from './CellPairDistanceOverlay'
@@ -418,7 +419,6 @@ export interface FloorplanSvgWorldProps {
   boundDrawMode: boolean
   blockageDrawKind: BlockageKind | null
   cellSelectMode: boolean
-  cellHoverZoomReady: boolean
   onCanvasMouseDown: (e: MouseEvent<SVGSVGElement>) => void
   onCanvasDoubleClick: (e: MouseEvent<SVGSVGElement>) => void
   onMouseMove: (e: MouseEvent<SVGSVGElement>) => void
@@ -545,7 +545,6 @@ export function FloorplanSvgWorld({
   boundDrawMode,
   blockageDrawKind,
   cellSelectMode,
-  cellHoverZoomReady,
   onCanvasMouseDown,
   onCanvasDoubleClick,
   onMouseMove,
@@ -884,26 +883,14 @@ export function FloorplanSvgWorld({
             if (readoutRef.current) readoutRef.current.textContent = '—'
           }}
         >
-          <defs>
-            <pattern id={`${uid}-grid-minor`} width={gridMinor} height={gridMinor} patternUnits="userSpaceOnUse">
-              <path d={`M ${gridMinor} 0 L 0 0 0 ${gridMinor}`} className="fp-grid-minor" strokeWidth={px(2)} />
-            </pattern>
-            <pattern id={`${uid}-grid-major`} width={gridMajor} height={gridMajor} patternUnits="userSpaceOnUse">
-              <path d={`M ${gridMajor} 0 L 0 0 0 ${gridMajor}`} className="fp-grid-major" strokeWidth={px(2)} />
-            </pattern>
-            <pattern id={`${uid}-hatch-danger`} width={6} height={6} patternUnits="userSpaceOnUse" patternTransform={`scale(${k}) rotate(45)`}>
-              <line x1={0} y1={0} x2={0} y2={6} className="fp-hatch-danger" strokeWidth={1.25} />
-            </pattern>
-            <pattern id={`${uid}-hatch-warn`} width={7} height={7} patternUnits="userSpaceOnUse" patternTransform={`scale(${k}) rotate(45)`}>
-              <line x1={0} y1={0} x2={0} y2={7} className="fp-hatch-warn" strokeWidth={1} />
-            </pattern>
-            <pattern id={`${uid}-hatch-partial`} width={9} height={9} patternUnits="userSpaceOnUse" patternTransform={`scale(${k})`}>
-              <circle cx={2.5} cy={2.5} r={1.1} className="fp-hatch-partial" />
-              <circle cx={7} cy={7} r={1.1} className="fp-hatch-partial" />
-            </pattern>
-            <clipPath id={`${uid}-die`}>
-              <polygon points={diePoints} />
-            </clipPath>
+          <FloorplanSvgGridAndHatchDefs
+            uid={uid}
+            gridMinor={gridMinor}
+            gridMajor={gridMajor}
+            k={k}
+            strokeWidthUm={px(2)}
+            diePoints={diePoints}
+          >
             {allLegacyShapes.length > 0 && (
               <mask id={`${uid}-cells`} maskUnits="userSpaceOnUse" x={vbX} y={vbY} width={vbW} height={vbH}>
                 <rect x={vbX} y={vbY} width={vbW} height={vbH} fill="white" />
@@ -917,7 +904,7 @@ export function FloorplanSvgWorld({
                 })}
               </mask>
             )}
-          </defs>
+          </FloorplanSvgGridAndHatchDefs>
 
           {/* Die, Cell Density Map and µm grid */}
           <polygon points={diePoints} className="fp-die-fill" />

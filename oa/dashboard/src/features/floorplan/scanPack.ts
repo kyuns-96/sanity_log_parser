@@ -5,16 +5,15 @@
  * Uses native `DecompressionStream('deflate')` via `binaryPackCommon.ts` with zero external deps.
  */
 
-import { decodeDafpJsonIndex, inflateZlib, PartBodyCache } from './binaryPackCommon'
+import { round2 } from '@/lib/math'
+import { decodeDafpJsonIndex, dequantizeU16, inflateZlib, PartBodyCache } from './binaryPackCommon'
 import type { FetchMultiArtifactSlices } from './packSliceClient'
 
 export const SCAN_PACK_MAGIC = 'DAFPSCAN'
 export const SCAN_HEADER_SIZE = 16
 
-export const SCAN_NODE_FLAG_ORDERED = 0x01
 export const SCAN_NODE_FLAG_CROSS_MACRO = 0x02
 export const SCAN_NODE_FLAG_LONG_HOP = 0x04
-export const SCAN_NODE_FLAG_ENDPOINT = 0x08
 
 const SCAN_PACK_FRAME_SPEC = {
   magic: SCAN_PACK_MAGIC,
@@ -441,10 +440,6 @@ export function recomputeOccClusters(
   }
 }
 
-function round2(v: number): number {
-  return Math.round(v * 100) / 100
-}
-
 export async function decodeScanChainPolyline(
   compBytes: Uint8Array,
   chainId: number,
@@ -459,8 +454,8 @@ export async function decodeScanChainPolyline(
   const expected = 6 + n * 5
   if (raw.byteLength !== expected) throw new Error('Scan chain polyline length mismatch')
   const [x0, y0, x1, y1] = dieBboxUm
-  const dx = Math.max(1e-9, x1 - x0)
-  const dy = Math.max(1e-9, y1 - y0)
+  const xEnd = x1 > x0 ? x1 : x0 + 1e-9
+  const yEnd = y1 > y0 ? y1 : y0 + 1e-9
   const xs = new Float32Array(n)
   const ys = new Float32Array(n)
   const flags = new Uint8Array(n)
@@ -468,10 +463,8 @@ export async function decodeScanChainPolyline(
   const yOff = 6 + n * 2
   const fOff = 6 + n * 4
   for (let i = 0; i < n; i++) {
-    const xq = dv.getUint16(xOff + i * 2, true)
-    const yq = dv.getUint16(yOff + i * 2, true)
-    xs[i] = x0 + (xq / 65535) * dx
-    ys[i] = y0 + (yq / 65535) * dy
+    xs[i] = dequantizeU16(dv.getUint16(xOff + i * 2, true), x0, xEnd)
+    ys[i] = dequantizeU16(dv.getUint16(yOff + i * 2, true), y0, yEnd)
     flags[i] = raw[fOff + i]
   }
   return { chainId, xs, ys, flags }

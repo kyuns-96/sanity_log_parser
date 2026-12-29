@@ -1,9 +1,15 @@
 /* Floorplan Review stylesheet entrypoint (ordered imports preserve exact CSS cascade). */
-@import './styles/base-stage.css';
+@import './styles/stage-layout.css';
+@import './styles/density-drive-hud.css';
+@import './styles/inspector-cards.css';
+@import './styles/legends-pills.css';
 @import './styles/cts-dock.css';
 @import './styles/views-rulers.css';
-@import './styles/cts-sidebar-pt.css';
-@import './styles/split-context-bounds.css';
+@import './styles/cts-inspector.css';
+@import './styles/pt-timing.css';
+@import './styles/split-pane.css';
+@import './styles/context-menu.css';
+@import './styles/user-bounds.css';
 @import './styles/top-floorplan.css';
 @import './styles/util-probe.css';
 @import './styles/ai-command-bar.css';

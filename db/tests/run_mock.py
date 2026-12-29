@@ -24,6 +24,7 @@ SOURCE_PATTERNS = (
     "common/area_power/**/*.py",
     "common/circuit/**/*.py",
     "common/floorplan/**/*.py",
+    "common/floorplan/_floorplan_rs.abi3.so",
     "common/timing/**/*.py",
     "devtools/*.py",
     "tests/*.py",

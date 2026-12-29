@@ -9,17 +9,6 @@ import { fetchConnectivityFlylines } from '../flylinePack'
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import type { SelectedCellItem } from './cellPaintOverlay'
 
-export interface FlylineStateSnapshot {
-  enabled: boolean
-  mode: FlylineMode
-  direction: FlylineDirection
-  maxFanout: number
-  maxDepth: number
-  bundleByModule: boolean
-  minDistanceUm: number
-  pinnedTargets: string[] | null
-}
-
 export interface UseFloorplanFlylinesParams {
   fpVersionId: string | null | undefined
   authRequest?: <R>(path: string, body?: Record<string, unknown>, plain?: boolean | 'blob', signal?: AbortSignal) => Promise<R>

@@ -84,10 +84,6 @@ function scheduleLegacyIdbPurge(): void {
   }, LEGACY_PURGE_DELAY_MS)
 }
 
-export function closeSliceCacheDb(): void {
-  // No-op: IndexedDB backend has been retired in favor of bounded in-memory LRU caching.
-}
-
 export function setSliceCacheUser(userId: string | null): void {
   const next = (userId || '').trim()
   if (next === activeUserScope) return

@@ -15,12 +15,11 @@ from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field
 
 from common.area_power.analysis import advisory_lock, existing_dedupe
-from common.area_power.db import design_artifact_table_exists as _artifact_table_exists
 from common.area_power.errors import DomainError
 from common.sanity_common import ReviewError
 from common.area_power.jsonutil import digest, dumps
 from common.design_steps import design_step_order
-from common.floorplan.cas_delta import is_cas_delta_bytes, resolve_cas_artifact_bytes
+from oa.common_artifacts import read_authorized_artifact_binary
 from common.timing import (
     TimingDrvSummary,
     TimingEndpointRow,
@@ -118,24 +117,7 @@ def get_timing_workspace(
             ).format(tr_tbl),
             tuple(params),
         ).fetchall()
-        if getattr(service, "access", None) is not None and tm_rows:
-            prefetch = getattr(service.db, "prefetch_references", None)
-            if prefetch is not None:
-                prefetch(conn, tm_rows, upload=False)
-            visible_tm_rows = []
-            for tr in tm_rows:
-                try:
-                    service.authorize(conn, tr, write=False)
-                except ReviewError as exc:
-                    if exc.code != "RESOURCE_NOT_FOUND":
-                        raise
-                    continue
-                except DomainError as exc:
-                    if exc.code != "not_found":
-                        raise
-                    continue
-                visible_tm_rows.append(tr)
-            tm_rows = visible_tm_rows
+        tm_rows = service.authorize_visible_batch(conn, tm_rows)
 
         # Fetch latest Area/Power root_summary per version for unified PPA correlation!
         ap_rows = conn.execute(
@@ -265,85 +247,15 @@ def read_timing_artifact_binary(
     *,
     if_none_match: str | None = None,
 ) -> dict[str, Any]:
-    """Read raw `DATIM1` bytes from `di_design_artifact(artifact_kind='timing_map')` with zero OA decompression."""
-    schema = service.db.raw.settings.db_schema
-    tbl = sql.Identifier(schema, "di_design_artifact")
-    tr_tbl = service.db.table("di_area_power_tracking_record")
-    clean_inm = (if_none_match or "").strip().strip('"')
-
-    def _auth_proj(conn: Any, area_project_id: UUID | None, proj_row: dict[str, Any] | None) -> None:
-        if area_project_id:
-            if proj_row is None:
-                raise DomainError("Record not found", "not_found", 404)
-            cache = getattr(service.db, "_record_cache", None)
-            if isinstance(cache, dict):
-                cache[(id(conn), str(area_project_id))] = proj_row
-            service.authorize(conn, proj_row, write=False)
-        elif service.access is not None and not service.access.development:
-            raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
-
-    with service.db.connect() as conn:
-        if not _artifact_table_exists(conn, schema):
-            raise DomainError("Design artifact table is not provisioned.", code="not_found", status_code=404)
-        if clean_inm:
-            meta = conn.execute(
-                sql.SQL(
-                    "SELECT a.area_project_id, a.mime_type, a.sha256, a.byte_length, a.metadata, to_jsonb(p) AS _proj_row "
-                    "FROM {} a "
-                    "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
-                    "WHERE a.id=%s AND (a.artifact_kind='timing_map' OR a.view_name LIKE 'cas_chunk:timing_pack:%%') AND a.state='active'"
-                ).format(tbl, tr_tbl),
-                (artifact_id,),
-            ).fetchone()
-            if not meta:
-                raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
-            _auth_proj(conn, meta["area_project_id"], meta.get("_proj_row"))
-            mjson = meta.get("metadata") if isinstance(meta.get("metadata"), dict) else {}
-            sha_hex = str(mjson.get("sha256") or bytes(meta["sha256"]).hex()).lower() if mjson else bytes(meta["sha256"]).hex()
-            eff_len = int(mjson.get("logical_byte_length") or meta["byte_length"] or 0) if mjson else int(meta["byte_length"] or 0)
-            if clean_inm == sha_hex:
-                return {
-                    "not_modified": True,
-                    "bytes": b"",
-                    "mime_type": meta["mime_type"],
-                    "etag": sha_hex,
-                    "byte_length": eff_len,
-                }
-        row = conn.execute(
-            sql.SQL(
-                "SELECT a.project_id, a.block_id, a.area_project_id, a.mime_type, a.sha256, a.byte_length, "
-                "a.metadata, a.artifact_bytes, to_jsonb(p) AS _proj_row "
-                "FROM {} a "
-                "LEFT JOIN {} p ON p.id = a.area_project_id AND p.record_type = 'project' "
-                "WHERE a.id=%s AND (a.artifact_kind='timing_map' OR a.view_name LIKE 'cas_chunk:timing_pack:%%') AND a.state='active'"
-            ).format(tbl, tr_tbl),
-            (artifact_id,),
-        ).fetchone()
-        if not row:
-            raise DomainError("Timing pack artifact not found.", code="not_found", status_code=404)
-        if not clean_inm:
-            _auth_proj(conn, row["area_project_id"], row.get("_proj_row"))
-        raw = bytes(row["artifact_bytes"])
-        rjson = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-        if is_cas_delta_bytes(raw):
-            raw = resolve_cas_artifact_bytes(
-                conn,
-                schema,
-                raw_bytes=raw,
-                metadata=rjson,
-                artifact_id=artifact_id,
-                project_id=str(row.get("project_id") or "") or None,
-                block_id=str(row.get("block_id") or "") or None,
-                pack_family="timing_pack",
-                artifact_kind="routing",
-            )
-        etag_sha = str(rjson.get("sha256") or bytes(row["sha256"]).hex()).lower() if rjson else bytes(row["sha256"]).hex()
-        return {
-            "bytes": raw,
-            "mime_type": row["mime_type"],
-            "etag": etag_sha,
-            "byte_length": len(raw),
-        }
+    """Read raw `DATIM1`/`DATIM2` bytes from `di_design_artifact` (or temp fallback) with zero OA decompression."""
+    return read_authorized_artifact_binary(
+        service,
+        artifact_id,
+        if_none_match=if_none_match,
+        timing_only=True,
+        pack_family="timing_pack",
+        not_found_msg="Timing pack artifact not found.",
+    )
 
 
 def save_timing_spec(

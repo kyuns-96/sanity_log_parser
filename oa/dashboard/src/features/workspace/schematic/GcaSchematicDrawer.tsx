@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -18,6 +18,8 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { copyTextToClipboard } from '@/lib/clipboard'
+import { extractErrorMessage } from '@/lib/apiErrors'
 import { workspaceRequest as request } from '../workspaceApi'
 import { SchematicCanvas } from './SchematicCanvas'
 import type {
@@ -25,8 +27,8 @@ import type {
   CircuitStatus,
   SchematicAiAnalysis,
   SchematicCone,
-  SchematicNode,
 } from './schematicTypes'
+import { expandExistingConeNodeIds, useSchematicConeControls } from './useSchematicConeControls'
 import './schematic.css'
 
 export type GcaSchematicDrawerProps = {
@@ -72,28 +74,59 @@ export function GcaSchematicDrawer({
 }: GcaSchematicDrawerProps) {
   const apiPrefix = circuitBase || base
   const [status, setStatus] = useState<CircuitStatus | null>(null)
-  const [cone, setCone] = useState<SchematicCone | null>(null)
   const [analysis, setAnalysis] = useState<SchematicAiAnalysis | null>(null)
-  const [loadingCone, setLoadingCone] = useState(true)
   const [loadingAi, setLoadingAi] = useState(false)
-  const [error, setError] = useState('')
-  const [targetInput, setTargetInput] = useState(initialTarget)
-  const [direction, setDirection] = useState<'auto' | 'fanin' | 'fanout' | 'both'>('auto')
-  const [collapseBuffers, setCollapseBuffers] = useState(true)
-  const [foldModules, setFoldModules] = useState(true)
   const [modeName, setModeName] = useState('')
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
-  const [focusRequest, setFocusRequest] = useState<{ nodeId: string; tick: number } | null>(null)
-  const requestFocusNode = (nodeId: string) => setFocusRequest(prev => ({ nodeId, tick: (prev?.tick || 0) + 1 }))
   const [expanded, setExpanded] = useState(false)
   const [aiQuestion, setAiQuestion] = useState('')
-  const [searchHits, setSearchHits] = useState<CircuitSearchItem[]>([])
-  const [showSearchHits, setShowSearchHits] = useState(false)
   const [copiedFix, setCopiedFix] = useState(false)
+
+  const searchCircuit = useCallback(
+    async (q: string, signal: AbortSignal) => {
+      const params = new URLSearchParams({ q, kind: 'all', limit: '12' })
+      if (modeName) params.set('mode_name', modeName)
+      const res = await request<{ items: CircuitSearchItem[] }>(`${apiPrefix}/circuit/search?${params}`, { signal })
+      return res.items || []
+    },
+    [apiPrefix, modeName],
+  )
+
+  const {
+    targetInput,
+    setTargetInput,
+    direction,
+    setDirection,
+    collapseBuffers,
+    setCollapseBuffers,
+    foldModules,
+    setFoldModules,
+    cone,
+    setCone,
+    loading: loadingCone,
+    setLoading: setLoadingCone,
+    error,
+    setError,
+    selectedNodeId,
+    setSelectedNodeId,
+    selectedNode,
+    focusRequest,
+    requestFocusNode,
+    searchHits,
+    showSearchHits,
+    setShowSearchHits,
+    openSearchHits,
+    closeSearchHitsSoon,
+  } = useSchematicConeControls<'auto' | 'fanin' | 'fanout' | 'both'>({
+    initialTarget,
+    initialDirection: 'auto',
+    initialLoading: true,
+    debounceMs: 180,
+    searchFn: searchCircuit,
+  })
 
   useEffect(() => {
     setTargetInput(initialTarget)
-  }, [initialTarget])
+  }, [initialTarget, setTargetInput])
 
   async function fetchCone(opts?: {
     target?: string
@@ -113,7 +146,7 @@ export function GcaSchematicDrawer({
     const effMode = opts?.mode ?? modeName
     const wantStatus = opts?.includeStatus ?? status === null
     try {
-      const existing = opts?.keepExisting && cone ? cone.nodes.filter(n => !n.id.startsWith('C:')).map(n => n.id) : []
+      const existing = opts?.keepExisting ? expandExistingConeNodeIds(cone, false) : []
       const res = await request<SchematicCone>(`${apiPrefix}/circuit/cone`, {
         csrf,
         body: {
@@ -146,7 +179,7 @@ export function GcaSchematicDrawer({
         null
       setSelectedNodeId(firstSelect)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '회로도 콘을 불러오지 못했습니다.')
+      setError(extractErrorMessage(err, '회로도 콘을 불러오지 못했습니다.'))
     } finally {
       setLoadingCone(false)
     }
@@ -156,31 +189,6 @@ export function GcaSchematicDrawer({
     void fetchCone({ target: initialTarget, dir: 'auto', collapse: true, includeStatus: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiPrefix, initialTarget, groupId, gcaRule])
-
-  // Debounced circuit search autocomplete
-  useEffect(() => {
-    const q = targetInput.trim()
-    if (!showSearchHits || q.length < 2) {
-      setSearchHits([])
-      return
-    }
-    const controller = new AbortController()
-    const timer = setTimeout(() => {
-      const params = new URLSearchParams({ q, kind: 'all', limit: '12' })
-      if (modeName) params.set('mode_name', modeName)
-      request<{ items: CircuitSearchItem[] }>(`${apiPrefix}/circuit/search?${params}`, { signal: controller.signal })
-        .then(res => {
-          if (!controller.signal.aborted) setSearchHits(res.items || [])
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) setSearchHits([])
-        })
-    }, 180)
-    return () => {
-      clearTimeout(timer)
-      controller.abort()
-    }
-  }, [apiPrefix, modeName, targetInput, showSearchHits])
 
   async function runAiAnalysis() {
     setLoadingAi(true)
@@ -207,16 +215,11 @@ export function GcaSchematicDrawer({
         requestFocusNode(res.analysis.root_cause_node_id)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'AI 회로도 분석을 완료하지 못했습니다.')
+      setError(extractErrorMessage(err, 'AI 회로도 분석을 완료하지 못했습니다.'))
     } finally {
       setLoadingAi(false)
     }
   }
-
-  const selectedNode: SchematicNode | null = useMemo(
-    () => cone?.nodes.find(n => n.id === selectedNodeId) || null,
-    [cone, selectedNodeId],
-  )
 
   const highlightedNodes = useMemo(
     () => new Set(analysis?.highlight_nodes || []),
@@ -229,12 +232,9 @@ export function GcaSchematicDrawer({
 
   async function copySuggestedFix() {
     if (!analysis?.suggested_fix_or_waiver) return
-    try {
-      await navigator.clipboard.writeText(analysis.suggested_fix_or_waiver)
+    if (await copyTextToClipboard(analysis.suggested_fix_or_waiver)) {
       setCopiedFix(true)
       setTimeout(() => setCopiedFix(false), 1800)
-    } catch {
-      // ignore clipboard denial
     }
   }
 
@@ -291,8 +291,8 @@ export function GcaSchematicDrawer({
             aria-label="핀, 인스턴스, 넷 또는 포트 검색"
             value={targetInput}
             placeholder="핀/인스턴스/넷 이름 (예: u_pipe_reg0/CK)"
-            onFocus={() => setShowSearchHits(true)}
-            onBlur={() => setTimeout(() => setShowSearchHits(false), 180)}
+            onFocus={openSearchHits}
+            onBlur={closeSearchHitsSoon}
             onChange={e => setTargetInput(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Enter') {

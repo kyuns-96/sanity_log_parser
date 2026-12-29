@@ -31,10 +31,10 @@ import { createMultiArtifactSliceFetcher } from '../packSliceClient'
 
 import type { FetchPriorityHint } from '@/lib/fetchJson'
 
-type AuthRequestFn = <T>(
+export type AuthRequestFn = <T>(
   path: string,
   body?: Record<string, unknown>,
-  plain?: 'blob',
+  plain?: boolean | 'blob',
   signal?: AbortSignal,
   priority?: FetchPriorityHint,
 ) => Promise<T>
@@ -445,6 +445,47 @@ export function useCoreFloorplanPackLoaders({
   }, [request, detail?.routing_pack, detail?.scene, routingPackNeeded])
 }
 
+export interface UseCompareCellPackLoaderParams {
+  request: AuthRequestFn
+  detail: FloorplanVersionDetail | null
+  compareFpId: string
+  selectedFpId: string
+  densityDeltaOn: boolean
+  setDensityDeltaOn: Dispatch<SetStateAction<boolean>>
+  setCompareCellPackStore: Dispatch<SetStateAction<CellPackStore | null>>
+}
+
+export function useCompareCellPackLoader({
+  request,
+  detail,
+  compareFpId,
+  selectedFpId,
+  densityDeltaOn,
+  setDensityDeltaOn,
+  setCompareCellPackStore,
+}: UseCompareCellPackLoaderParams) {
+  useEffect(() => {
+    if (!compareFpId || compareFpId === selectedFpId) {
+      setDensityDeltaOn(false)
+    }
+  }, [compareFpId, selectedFpId])
+
+  useEffect(() => {
+    const cmpScene = detail?.compare_scene
+    const cmpPack = detail?.compare_fp_version?.cell_pack
+    if (!densityDeltaOn || !cmpScene || !cmpPack) {
+      replaceDisposable(setCompareCellPackStore, null)
+      return
+    }
+    const fetchBytes = createArtifactBytesFetcher(request)
+    const fetchMultiSlices = createMultiArtifactSliceFetcher(request)
+    return loadDisposableAsync(
+      setCompareCellPackStore,
+      sig => loadCellPackStore(cmpPack, fetchBytes, sig, fetchMultiSlices),
+    )
+  }, [request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
+}
+
 export interface UseFloorplanPackLoadersParams {
   detail: FloorplanVersionDetail | null
   setCellPackLoading: Dispatch<SetStateAction<boolean>>
@@ -555,28 +596,13 @@ export function useFloorplanPackLoaders({
     setRoutingPackStore,
   })
 
-  useEffect(() => {
-    if (!compareFpId || compareFpId === selectedFpId) {
-      setDensityDeltaOn(false)
-    }
-  }, [compareFpId, selectedFpId])
-
-  useEffect(() => {
-    const cmpScene = detail?.compare_scene
-    const cmpPack = detail?.compare_fp_version?.cell_pack
-    if (!densityDeltaOn || !cmpScene) {
-      replaceDisposable(setCompareCellPackStore, null)
-      return
-    }
-    if (!cmpPack) {
-      replaceDisposable(setCompareCellPackStore, null)
-      return
-    }
-    const fetchBytes = createArtifactBytesFetcher(auth.request)
-    const fetchMultiSlices = createMultiArtifactSliceFetcher(auth.request)
-    return loadDisposableAsync(
-      setCompareCellPackStore,
-      sig => loadCellPackStore(cmpPack, fetchBytes, sig, fetchMultiSlices),
-    )
-  }, [auth.request, densityDeltaOn, detail?.compare_scene, detail?.compare_fp_version?.cell_pack])
+  useCompareCellPackLoader({
+    request: auth.request,
+    detail,
+    compareFpId,
+    selectedFpId,
+    densityDeltaOn,
+    setDensityDeltaOn,
+    setCompareCellPackStore,
+  })
 }

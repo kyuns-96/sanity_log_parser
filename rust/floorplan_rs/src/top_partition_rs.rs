@@ -22,7 +22,6 @@ struct PartVertex {
     label: String,
     std_area: f64,
     macro_area: f64,
-    pin_count: u32,
     member_macros: Vec<String>,
     fixed_part: Option<usize>,
     community: Option<usize>,
@@ -42,7 +41,6 @@ struct PartEdge {
 
 #[derive(Debug, Clone)]
 struct SubBlockBox {
-    part_idx: usize,
     name: String,
     x0: f64,
     y0: f64,
@@ -53,8 +51,6 @@ struct SubBlockBox {
     macro_area: f64,
     member_clusters: Vec<String>,
     member_macros: Vec<String>,
-    preferred_edge: Option<String>,
-    aspect_range: (f64, f64),
     /// Optional rectilinear L-shape corner cutout: (corner 0=NE,1=NW,2=SE,3=SW, cut_w, cut_h)
     l_cutout: Option<(u8, f64, f64)>,
     recycled_area: f64,
@@ -111,15 +107,6 @@ impl SubBlockBox {
         }
         vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
     }
-
-    fn effective_area(&self) -> f64 {
-        let base = ((self.x1 - self.x0) * (self.y1 - self.y0)).max(0.0);
-        if let Some((_, cw, ch)) = self.l_cutout {
-            (base - cw * ch).max(0.0)
-        } else {
-            base
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -154,7 +141,6 @@ fn build_partition_graph(
             label: sc.hier_name.clone(),
             std_area: sc.total_std_area_um2.max(10.0),
             macro_area: m_area,
-            pin_count: sc.pin_count.max(1),
             member_macros: sc.member_macros.clone(),
             fixed_part: None,
             community: None,
@@ -173,7 +159,6 @@ fn build_partition_graph(
                 },
                 std_area: 0.0,
                 macro_area: (m.width_um * m.height_um).max(10.0),
-                pin_count: 8,
                 member_macros: vec![m.inst_name.clone()],
                 fixed_part: None,
                 community: None,
@@ -191,7 +176,6 @@ fn build_partition_graph(
                 label: format!("subblock_{i}"),
                 std_area: area / k as f64 * req.target_util,
                 macro_area: 0.0,
-                pin_count: 16,
                 member_macros: Vec::new(),
                 fixed_part: None,
                 community: None,
@@ -875,7 +859,6 @@ pub fn run_top_partition_shaping_rs(
                             .unwrap_or_else(|| format!("subblock_{p}"));
                         let (x0, y0, x1, y1) = best_boxes[p];
                         SubBlockBox {
-                            part_idx: p,
                             name,
                             x0,
                             y0,
@@ -886,8 +869,6 @@ pub fn run_top_partition_shaping_rs(
                             macro_area: part_macro[p],
                             member_clusters: part_clusters[p].clone(),
                             member_macros: part_macros[p].clone(),
-                            preferred_edge: preferred_edges[p].clone(),
-                            aspect_range: (0.4, 2.5),
                             l_cutout: None,
                             recycled_area: 0.0,
                         }

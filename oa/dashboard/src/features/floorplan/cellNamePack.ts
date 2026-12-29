@@ -9,12 +9,22 @@
  *   on demand via `?offset=...&length=...`, keeping client RAM under a strict 64 MiB LRU cap.
  */
 
-import { decodeDafpJsonIndex, inflateZlib, unpackDafpFrame } from './binaryPackCommon'
-import type { FetchMultiArtifactSlices, MultiArtifactSliceItem } from './packSliceClient'
+import { round3 } from '@/lib/math'
+import {
+  decodeDafpJsonIndex,
+  decodeFrontCodedStrings,
+  dequantizeU16,
+  inflateZlib,
+  PartBodyCache,
+  quantizeU16,
+  readLeI32Array,
+  readLeU16Array,
+  readLeU32Array,
+} from './binaryPackCommon'
+import type { FetchMultiArtifactSlices } from './packSliceClient'
 
 export const CELL_NAME_PACK_MAGIC = 'DAFPNAME'
 export const CELL_NAME_PACK_HEADER_SIZE = 16
-export const CELL_NAME_ARTIFACT_TYPE_INDEX = 1
 
 export type CellNameKind = 'std' | 'ff' | 'lat'
 export type CellKindFilter = 'all' | CellNameKind | 'seq'
@@ -367,14 +377,6 @@ function isRemoteFallbackStatus(err: unknown): boolean {
   return status === 404 || status === 405 || status === 501 || status === 503
 }
 
-function growUint8(buf: Uint8Array, minSize: number, copyLen: number): Uint8Array<ArrayBuffer> {
-  let nextCap = Math.max(256, buf.length)
-  while (nextCap < minSize) nextCap *= 2
-  const next = new Uint8Array(nextCap)
-  if (copyLen > 0) next.set(buf.subarray(0, copyLen), 0)
-  return next
-}
-
 function compareStr(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
@@ -384,15 +386,10 @@ function comparePair(pA: string, lA: string, pB: string, lB: string): number {
   return pc !== 0 ? pc : compareStr(lA, lB)
 }
 
-function quantizeCoord(val: number, lo: number, hi: number): number {
-  const span = hi - lo
-  if (span <= 1e-9) return 0
-  const q = Math.round(((val - lo) / span) * 65535)
-  return q < 0 ? 0 : q > 65535 ? 65535 : q
-}
+const quantizeCoord = quantizeU16
 
 function dequantizeCoord(q: number, lo: number, hi: number): number {
-  return Number((lo + (q / 65535) * (hi - lo)).toFixed(3))
+  return round3(dequantizeU16(q, lo, hi))
 }
 
 export function splitCellInstancePath(raw: string, sep = '/'): { parentPath: string; leafName: string } {
@@ -438,16 +435,9 @@ const CELL_NAME_FRAME_SPEC = {
   label: 'Cell name pack',
 } as const
 
-export function unpackCellNameFrame(buf: ArrayBuffer): { artifactType: number; body: Uint8Array } {
-  const { artifactType, body } = unpackDafpFrame(buf, CELL_NAME_FRAME_SPEC)
-  return { artifactType, body }
-}
-
 export function decodeCellNameIndexFrame(buf: ArrayBuffer): Promise<CellNamePackIndex> {
   return decodeDafpJsonIndex<CellNamePackIndex>(buf, CELL_NAME_FRAME_SPEC)
 }
-
-const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
 
 export async function decodeCellNameBlockBytes(compressed: Uint8Array, blockIndex: number): Promise<DecodedCellNameBlock> {
   const raw = await inflateZlib(compressed)
@@ -459,32 +449,10 @@ export async function decodeCellNameBlockBytes(compressed: Uint8Array, blockInde
   const nParents = dv.getUint32(4, true)
   let off = 12
 
-  // Fast single-buffer front-code decoder: 2 TextDecoder calls per 16k-cell block instead of 16,384+.
-  // Printable ASCII validation guarantees 0x00 never appears inside parent paths or leaf names.
-  let scratch = new Uint8Array(2048)
-  let packedParents = new Uint8Array(Math.max(256, nParents * 40))
-  let pPos = 0
+  let parents: string[]
+  ;[parents, off] = decodeFrontCodedStrings(raw, off, nParents, 'u16_u16')
   let stringBytesEst = 0
-  for (let i = 0; i < nParents; i++) {
-    const lcp = dv.getUint16(off, true)
-    const sufLen = dv.getUint16(off + 2, true)
-    off += 4
-    const curLen = lcp + sufLen
-    if (curLen > scratch.length) scratch = growUint8(scratch, curLen, lcp)
-    if (sufLen > 0) {
-      scratch.set(raw.subarray(off, off + sufLen), lcp)
-      off += sufLen
-    }
-    const need = pPos + (i > 0 ? 1 : 0) + curLen
-    if (need > packedParents.length) packedParents = growUint8(packedParents, need, pPos)
-    if (i > 0) packedParents[pPos++] = 0
-    if (curLen > 0) {
-      packedParents.set(scratch.subarray(0, curLen), pPos)
-      pPos += curLen
-    }
-  }
-  const parents: string[] = nParents === 0 ? [] : textDecoder.decode(packedParents.subarray(0, pPos)).split('\0')
-  stringBytesEst += pPos * 2 + nParents * 24
+  for (let i = 0; i < nParents; i++) stringBytesEst += parents[i].length * 2 + 24
 
   const parentCounts = new Uint32Array(nParents)
   const parentOffsets = new Uint32Array(nParents)
@@ -497,59 +465,14 @@ export async function decodeCellNameBlockBytes(compressed: Uint8Array, blockInde
     running += cnt
   }
 
-  let packedLeaves = new Uint8Array(Math.max(512, nCells * 18))
-  let lPos = 0
-  let cellIdx = 0
-  for (let pi = 0; pi < nParents; pi++) {
-    const cnt = parentCounts[pi]
-    for (let j = 0; j < cnt; j++) {
-      const lcp = raw[off]
-      const sufLen = dv.getUint16(off + 1, true)
-      off += 3
-      const curLen = lcp + sufLen
-      if (curLen > scratch.length) scratch = growUint8(scratch, curLen, lcp)
-      if (sufLen > 0) {
-        scratch.set(raw.subarray(off, off + sufLen), lcp)
-        off += sufLen
-      }
-      const need = lPos + (cellIdx > 0 ? 1 : 0) + curLen
-      if (need > packedLeaves.length) packedLeaves = growUint8(packedLeaves, need, lPos)
-      if (cellIdx > 0) packedLeaves[lPos++] = 0
-      if (curLen > 0) {
-        packedLeaves.set(scratch.subarray(0, curLen), lPos)
-        lPos += curLen
-      }
-      cellIdx += 1
-    }
-  }
-  const leaves: string[] = nCells === 0 ? [] : textDecoder.decode(packedLeaves.subarray(0, lPos)).split('\0')
-  stringBytesEst += lPos * 2 + nCells * 24
+  let leaves: string[]
+  ;[leaves, off] = decodeFrontCodedStrings(raw, off, nCells, 'u8_u16')
+  for (let i = 0; i < nCells; i++) stringBytesEst += leaves[i].length * 2 + 24
 
-  let xq: Uint16Array
-  let yq: Uint16Array
   const xyBytes = nCells * 2
-  if (IS_LITTLE_ENDIAN) {
-    if (((raw.byteOffset + off) & 1) === 0) {
-      xq = new Uint16Array(raw.buffer, raw.byteOffset + off, nCells)
-      yq = new Uint16Array(raw.buffer, raw.byteOffset + off + xyBytes, nCells)
-    } else {
-      const aligned = raw.slice(off, off + xyBytes * 2)
-      xq = new Uint16Array(aligned.buffer, 0, nCells)
-      yq = new Uint16Array(aligned.buffer, xyBytes, nCells)
-    }
-    off += xyBytes * 2
-  } else {
-    xq = new Uint16Array(nCells)
-    for (let i = 0; i < nCells; i++) {
-      xq[i] = dv.getUint16(off, true)
-      off += 2
-    }
-    yq = new Uint16Array(nCells)
-    for (let i = 0; i < nCells; i++) {
-      yq[i] = dv.getUint16(off, true)
-      off += 2
-    }
-  }
+  const xq = readLeU16Array(raw, off, nCells)
+  const yq = readLeU16Array(raw, off + xyBytes, nCells)
+  off += xyBytes * 2
 
   const kinds = new Uint8Array(nCells)
   const kindByteLen = (nCells + 3) >> 2
@@ -900,60 +823,14 @@ export async function decodeCellNameHierTreeBytes(
   }
 
   let off = 16
-  const readI32 = (count: number): Int32Array => {
-    const byteLen = count * 4
-    let out: Int32Array
-    if (IS_LITTLE_ENDIAN && ((raw.byteOffset + off) & 3) === 0) {
-      out = new Int32Array(raw.buffer, raw.byteOffset + off, count)
-    } else if (IS_LITTLE_ENDIAN) {
-      const cp = raw.slice(off, off + byteLen)
-      out = new Int32Array(cp.buffer, 0, count)
-    } else {
-      out = new Int32Array(count)
-      for (let i = 0; i < count; i++) out[i] = dv.getInt32(off + i * 4, true)
-    }
-    off += byteLen
-    return out
-  }
-  const readU32 = (count: number): Uint32Array => {
-    const byteLen = count * 4
-    let out: Uint32Array
-    if (IS_LITTLE_ENDIAN && ((raw.byteOffset + off) & 3) === 0) {
-      out = new Uint32Array(raw.buffer, raw.byteOffset + off, count)
-    } else if (IS_LITTLE_ENDIAN) {
-      const cp = raw.slice(off, off + byteLen)
-      out = new Uint32Array(cp.buffer, 0, count)
-    } else {
-      out = new Uint32Array(count)
-      for (let i = 0; i < count; i++) out[i] = dv.getUint32(off + i * 4, true)
-    }
-    off += byteLen
-    return out
-  }
-  const readU16 = (count: number): Uint16Array => {
-    const byteLen = count * 2
-    let out: Uint16Array
-    if (IS_LITTLE_ENDIAN && ((raw.byteOffset + off) & 1) === 0) {
-      out = new Uint16Array(raw.buffer, raw.byteOffset + off, count)
-    } else if (IS_LITTLE_ENDIAN) {
-      const cp = raw.slice(off, off + byteLen)
-      out = new Uint16Array(cp.buffer, 0, count)
-    } else {
-      out = new Uint16Array(count)
-      for (let i = 0; i < count; i++) out[i] = dv.getUint16(off + i * 2, true)
-    }
-    off += byteLen
-    return out
-  }
-
-  const parentIds = readI32(n)
-  const cellCounts = readU32(n)
-  const ffCounts = readU32(n)
-  const latCounts = readU32(n)
-  const bboxX0 = readU16(n)
-  const bboxY0 = readU16(n)
-  const bboxX1 = readU16(n)
-  const bboxY1 = readU16(n)
+  const parentIds = readLeI32Array(raw, off, n); off += n * 4
+  const cellCounts = readLeU32Array(raw, off, n); off += n * 4
+  const ffCounts = readLeU32Array(raw, off, n); off += n * 4
+  const latCounts = readLeU32Array(raw, off, n); off += n * 4
+  const bboxX0 = readLeU16Array(raw, off, n); off += n * 2
+  const bboxY0 = readLeU16Array(raw, off, n); off += n * 2
+  const bboxX1 = readLeU16Array(raw, off, n); off += n * 2
+  const bboxY1 = readLeU16Array(raw, off, n); off += n * 2
   const nameBlobLen = dv.getUint32(off, true)
   off += 4
   if (off + nameBlobLen > raw.byteLength) {
@@ -981,9 +858,8 @@ export async function decodeCellNameHierTreeBytes(
 
 export class CellNamePackStore {
   readonly index: CellNamePackIndex
-  readonly partArtifactIds = new Map<number, string>()
-  private readonly fetchSlice: FetchArtifactSlice | null
-  private readonly fetchMultiSlices: FetchMultiArtifactSlices | null
+  readonly partArtifactIds: Map<number, string>
+  private readonly parts: PartBodyCache
   private readonly searchRemote: SearchCellsRemoteFn | null
   private remoteUnavailable = false
   private readonly blockCache = new Map<number, DecodedCellNameBlock>()
@@ -992,7 +868,6 @@ export class CellNamePackStore {
     return this.blockCache.size
   }
   private readonly blockInflight = new Map<number, Promise<DecodedCellNameBlock>>()
-  private cacheBytes = 0
   private readonly preloaded: boolean
   private disposed = false
 
@@ -1013,21 +888,26 @@ export class CellNamePackStore {
     preloadedBlocks?: Map<number, DecodedCellNameBlock>,
     fetchMultiSlices?: FetchMultiArtifactSlices | null,
     searchRemote?: SearchCellsRemoteFn | null,
+    fetchBytes?: FetchArtifactBytes | null,
   ) {
     this.index = index
-    this.fetchSlice = fetchSlice
-    this.fetchMultiSlices = fetchMultiSlices ?? null
     this.searchRemote = searchRemote ?? null
     this.preloaded = Boolean(preloadedBlocks)
-    if (summary) {
-      for (const p of summary.parts) {
-        this.partArtifactIds.set(p.part_no, p.artifact_id)
-      }
-    }
+    this.parts = new PartBodyCache({
+      frameSpec: CELL_NAME_FRAME_SPEC,
+      fetchBytes: fetchBytes ?? null,
+      fetchSlice,
+      fetchMultiSlices: fetchMultiSlices ?? null,
+      maxCacheBytes: this.preloaded ? Infinity : MAX_BLOCK_CACHE_BYTES,
+      headerSize: CELL_NAME_PACK_HEADER_SIZE,
+      primaryCache: this.blockCache,
+    })
+    this.partArtifactIds = this.parts.partArtifactIds
+    this.parts.addParts(summary?.parts)
     if (preloadedBlocks) {
       for (const [idx, blk] of preloadedBlocks.entries()) {
         this.blockCache.set(idx, blk)
-        this.cacheBytes += blk.byteSize
+        this.parts.addCachedBytes(blk.byteSize)
       }
     }
   }
@@ -1044,15 +924,11 @@ export class CellNamePackStore {
     return this._deepModuleRev
   }
 
-  get hasPendingDeepModules(): boolean {
-    return this.deepModuleInflight.size > 0
-  }
-
   dispose(): void {
     this.disposed = true
+    this.parts.dispose()
     this.blockInflight.clear()
     this.blockCache.clear()
-    this.cacheBytes = 0
     this.deepModuleCache.clear()
     this.deepModuleInflight.clear()
     this.deepModuleListeners.clear()
@@ -1061,35 +937,15 @@ export class CellNamePackStore {
     this.hierTreePromise = null
   }
 
-  /** Fetch & decode the single compact `HTR1` full-depth hierarchy tree block (cached in IndexedDB via slice client). */
+  /** Fetch & decode the single compact `HTR1` full-depth hierarchy tree block (cached via slice client). */
   async loadHierTree(signal?: AbortSignal): Promise<CellNameHierTree | null> {
     if (this.hierTree) return this.hierTree
     const ref = this.index.hier_tree
-    if (!ref) return null
+    if (!ref || !this.partArtifactIds.has(ref.part_no)) return null
     if (this.hierTreePromise) return this.hierTreePromise
-    const artId = this.partArtifactIds.get(ref.part_no)
-    if (!artId) return null
 
-    const sliceStart = CELL_NAME_PACK_HEADER_SIZE + ref.offset
     const run = (async (): Promise<CellNameHierTree | null> => {
-      let compBytes: Uint8Array | null = null
-      if (this.fetchMultiSlices) {
-        try {
-          const [[sl]] = await this.fetchMultiSlices(
-            [{ artifactId: artId, slices: [[sliceStart, ref.length]] }],
-            signal,
-          )
-          compBytes = sl
-        } catch (err) {
-          if (signal?.aborted || isAbortLikeError(err)) throw err
-        }
-      }
-      if (!compBytes && this.fetchSlice) {
-        const buf = await this.fetchSlice(artId, sliceStart, ref.length, signal)
-        if (buf.byteLength === ref.length) compBytes = new Uint8Array(buf)
-        else if (buf.byteLength >= sliceStart + ref.length) compBytes = new Uint8Array(buf, sliceStart, ref.length)
-        else compBytes = new Uint8Array(buf)
-      }
+      const compBytes = await this.parts.loadSlice(ref.part_no, ref.offset, ref.length, signal)
       if (!compBytes || this.disposed || signal?.aborted) return null
       const decoded = await decodeCellNameHierTreeBytes(compBytes, this.sep, this.index.die_bbox_um)
       if (!this.disposed) this.hierTree = decoded
@@ -1318,61 +1174,18 @@ export class CellNamePackStore {
   }
 
   private touchBlock(blockIndex: number, blk: DecodedCellNameBlock, softCache = false): void {
-    if (this.preloaded) return
+    if (this.preloaded || this.disposed) return
     if (this.blockCache.has(blockIndex)) {
       this.blockCache.delete(blockIndex)
       this.blockCache.set(blockIndex, blk)
       return
     }
-    if (softCache && this.cacheBytes + blk.byteSize > MAX_BLOCK_CACHE_BYTES) {
+    if (softCache && this.parts.totalCachedBytes + blk.byteSize > MAX_BLOCK_CACHE_BYTES) {
       return
     }
     this.blockCache.set(blockIndex, blk)
-    this.cacheBytes += blk.byteSize
-    while (this.cacheBytes > MAX_BLOCK_CACHE_BYTES && this.blockCache.size > 1) {
-      const oldestKey = this.blockCache.keys().next().value as number | undefined
-      if (oldestKey === undefined || oldestKey === blockIndex) break
-      const evicted = this.blockCache.get(oldestKey)
-      this.blockCache.delete(oldestKey)
-      if (evicted) this.cacheBytes -= evicted.byteSize
-    }
-  }
-
-  private async loadBlock(blockIndex: number, signal?: AbortSignal, softCache = false): Promise<DecodedCellNameBlock | null> {
-    const cached = this.blockCache.get(blockIndex)
-    if (cached) {
-      this.touchBlock(blockIndex, cached)
-      return cached
-    }
-    const existing = this.blockInflight.get(blockIndex)
-    if (existing) return existing
-
-    const meta = this.index.blocks[blockIndex]
-    if (!meta || !this.fetchSlice) return null
-    const artId = this.partArtifactIds.get(meta.part_no)
-    if (!artId) return null
-
-    const sliceStart = CELL_NAME_PACK_HEADER_SIZE + meta.offset
-    const promise = this.fetchSlice(artId, sliceStart, meta.length, signal)
-      .then(async buf => {
-        let compBytes: Uint8Array
-        if (buf.byteLength === meta.length) {
-          compBytes = new Uint8Array(buf)
-        } else if (buf.byteLength >= sliceStart + meta.length) {
-          // Graceful fallback if proxy/endpoint returned the full part instead of slice
-          compBytes = new Uint8Array(buf, sliceStart, meta.length)
-        } else {
-          compBytes = new Uint8Array(buf)
-        }
-        const decoded = await decodeCellNameBlockBytes(compBytes, blockIndex)
-        this.touchBlock(blockIndex, decoded, softCache)
-        return decoded
-      })
-      .finally(() => {
-        this.blockInflight.delete(blockIndex)
-      })
-    this.blockInflight.set(blockIndex, promise)
-    return promise
+    this.parts.addCachedBytes(blk.byteSize)
+    this.parts.evictIfNeeded()
   }
 
   private async loadBlocksParallel(
@@ -1396,8 +1209,6 @@ export class CellNamePackStore {
       }
     }
 
-    // Await any already-in-flight blocks FIRST; if another caller aborted them while OUR signal is
-    // still active, re-queue them into `missing` instead of silently dropping those blocks!
     if (awaitingInflight.length > 0) {
       await Promise.all(
         awaitingInflight.map(async ([idx, p]) => {
@@ -1413,90 +1224,29 @@ export class CellNamePackStore {
       if (signal?.aborted) return out
     }
 
-    if (!missing.length) return out
+    if (!missing.length || !this.parts.hasFetchers || this.disposed) return out
 
-    const fallbackToSingle: number[] = []
-
-    if (this.fetchMultiSlices && missing.length > 0) {
-      const byPart = new Map<number, number[]>()
-      for (const idx of missing) {
-        const meta = this.index.blocks[idx]
-        if (!meta) continue
-        const list = byPart.get(meta.part_no)
-        if (list) list.push(idx)
-        else byPart.set(meta.part_no, [idx])
-      }
-      const items: MultiArtifactSliceItem[] = []
-      const itemBlockIndices: number[][] = []
-      for (const [partNo, idxs] of byPart) {
-        const aid = this.partArtifactIds.get(partNo)
-        if (!aid) continue
-        items.push({
-          artifactId: aid,
-          slices: idxs.map(bi => {
-            const m = this.index.blocks[bi]
-            return [CELL_NAME_PACK_HEADER_SIZE + m.offset, m.length] as const
-          }),
+    const refs = missing.map(bi => {
+      const m = this.index.blocks[bi]
+      return { partNo: m.part_no, offset: m.offset, length: m.length }
+    })
+    const batchPromise = this.parts.loadSlicesBatch(refs, signal, MAX_CONCURRENT_BLOCK_FETCHES)
+    const tasks = missing.map((bi, i) => {
+      const p = batchPromise
+        .then(async slices => {
+          const sl = slices[i]
+          if (!sl) throw new Error(`Missing slice for cell name block ${bi}`)
+          const decoded = await decodeCellNameBlockBytes(sl, bi)
+          this.touchBlock(bi, decoded, softCache)
+          return decoded
         })
-        itemBlockIndices.push(idxs)
-      }
-      if (items.length > 0) {
-        const batchPromise = this.fetchMultiSlices(items, signal)
-        const resolvers = new Map<number, Promise<DecodedCellNameBlock>>()
-        for (let gi = 0; gi < itemBlockIndices.length; gi++) {
-          const idxs = itemBlockIndices[gi]
-          for (let si = 0; si < idxs.length; si++) {
-            const bi = idxs[si]
-            const p = batchPromise
-              .then(async groups => {
-                const decoded = await decodeCellNameBlockBytes(groups[gi][si], bi)
-                this.touchBlock(bi, decoded, softCache)
-                return decoded
-              })
-              .finally(() => {
-                if (this.blockInflight.get(bi) === p) {
-                  this.blockInflight.delete(bi)
-                }
-              })
-            this.blockInflight.set(bi, p)
-            resolvers.set(bi, p)
-          }
-        }
-        await Promise.all(
-          Array.from(resolvers.entries()).map(async ([idx, p]) => {
-            try {
-              const blk = await p
-              if (blk) out.set(idx, blk)
-              else if (!signal?.aborted) fallbackToSingle.push(idx)
-            } catch {
-              if (!signal?.aborted) fallbackToSingle.push(idx)
-            }
-          }),
-        )
-        if (signal?.aborted || !fallbackToSingle.length || !this.fetchSlice) {
-          return out
-        }
-      }
-    }
-
-    const toFetchSingle = this.fetchMultiSlices ? fallbackToSingle : missing
-    if (!toFetchSingle.length || !this.fetchSlice) return out
-
-    let cursor = 0
-    const worker = async () => {
-      while (cursor < toFetchSingle.length) {
-        if (signal?.aborted) return
-        const idx = toFetchSingle[cursor++]
-        try {
-          const blk = await this.loadBlock(idx, signal, softCache)
-          if (blk) out.set(idx, blk)
-        } catch {
-          // Recorded as missing in `out` so caller can report `failedBlocks` accurately
-        }
-      }
-    }
-    const runners = Array.from({ length: Math.min(MAX_CONCURRENT_BLOCK_FETCHES, toFetchSingle.length) }, () => worker())
-    await Promise.all(runners)
+        .finally(() => {
+          if (this.blockInflight.get(bi) === p) this.blockInflight.delete(bi)
+        })
+      this.blockInflight.set(bi, p)
+      return p.then(blk => { out.set(bi, blk) }).catch(() => {})
+    })
+    await Promise.all(tasks)
     return out
   }
 
@@ -1884,8 +1634,8 @@ export class CellNamePackStore {
             for (let ci = start; ci < end; ci++) {
               if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
               if (bboxQ) {
-                const x = dx0 + (blk.xq[ci] / 65535) * (dx1 - dx0)
-                const y = dy0 + (blk.yq[ci] / 65535) * (dy1 - dy0)
+                const x = dequantizeU16(blk.xq[ci], dx0, dx1)
+                const y = dequantizeU16(blk.yq[ci], dy0, dy1)
                 if (x < rx0 || x > rx1 || y < ry0 || y > ry1) continue
               }
               blockMatched = true
@@ -1957,8 +1707,8 @@ export class CellNamePackStore {
             const xq = blk.xq[ci]
             const yq = blk.yq[ci]
             if (bboxQ) {
-              const x = dx0 + (xq / 65535) * (dx1 - dx0)
-              const y = dy0 + (yq / 65535) * (dy1 - dy0)
+              const x = dequantizeU16(xq, dx0, dx1)
+              const y = dequantizeU16(yq, dy0, dy1)
               if (x < rx0 || x > rx1 || y < ry0 || y > ry1) continue
             }
             if (modKeys.length > 0) {
@@ -2251,8 +2001,8 @@ export class CellNamePackStore {
         const end = start + blk.parentCounts[pi]
         for (let ci = start; ci < end; ci++) {
           if (((wantMask >> blk.kinds[ci]) & 1) === 0) continue
-          const cx = x0 + (blk.xq[ci] / 65535) * (x1 - x0)
-          const cy = y0 + (blk.yq[ci] / 65535) * (y1 - y0)
+          const cx = dequantizeU16(blk.xq[ci], x0, x1)
+          const cy = dequantizeU16(blk.yq[ci], y0, y1)
           const dx = cx - xUm
           const dy = cy - yUm
           const d2 = dx * dx + dy * dy
@@ -2479,7 +2229,7 @@ export async function loadCellNamePackStore(
 ): Promise<CellNamePackStore> {
   const indexBuf = await fetchBytes(summary.index_artifact_id, signal)
   const index = await decodeCellNameIndexFrame(indexBuf)
-  const store = new CellNamePackStore(index, summary, fetchSlice, undefined, fetchMultiSlices, searchRemote)
+  const store = new CellNamePackStore(index, summary, fetchSlice, undefined, fetchMultiSlices, searchRemote, fetchBytes)
   if (index.hier_tree) {
     await store.loadHierTree(signal).catch(() => {})
   }

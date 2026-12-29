@@ -45,7 +45,7 @@ def get_rust_accel_optional() -> Any:
     return loaded
 
 
-def compress_zlib_deterministic(raw: bytes | bytearray | memoryview, *, level: int = 6) -> bytes:
+def compress_zlib_deterministic(raw: bytes | bytearray | memoryview, level: int = 6) -> bytes:
     """Compress with static-libz via Rust (`_floorplan_rs`) when available for cross-OS determinism."""
     payload = raw if isinstance(raw, bytes) else bytes(raw)
     lvl = 6 if int(level) == -1 else int(level)

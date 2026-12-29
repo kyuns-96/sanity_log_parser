@@ -14,6 +14,7 @@ import zlib
 
 from common.area_power.errors import DomainError
 from common.area_power.jsonutil import loads
+from common.binary_codec import compress_zlib_deterministic
 from ._rust_accel import get_rust_accel
 
 PACK_FRAME_HEADER = struct.Struct("<8sHHI")  # magic(8), format_version(u16), artifact_type(u16), body_length(u32)
@@ -22,15 +23,18 @@ PACK_FRAME_HEADER_SIZE = PACK_FRAME_HEADER.size  # 16 bytes
 _TModel = TypeVar("_TModel")
 
 
-def compress_zlib_deterministic(data: bytes | bytearray | memoryview, level: int = 6) -> bytes:
-    """Compress with static-libz via Rust (`_floorplan_rs`) when available for 100% cross-OS bit-exactness."""
-    payload = data if isinstance(data, bytes) else bytes(data)
-    lvl = 6 if int(level) == -1 else int(level)
-    if 0 <= lvl <= 9:
-        rs = get_rust_accel()
-        if rs is not None and hasattr(rs, "zlib_compress_rs"):
-            return bytes(rs.zlib_compress_rs(payload, lvl))
-    return zlib.compress(payload, level=int(level))
+def quantize_coord_u16(val: float, lo: float, hi: float) -> int:
+    """Quantize a floating-point micron coordinate in `[lo, hi]` into `0..65535`."""
+    span = hi - lo
+    if span <= 1e-9:
+        return 0
+    q = int(round(((val - lo) / span) * 65535.0))
+    return 0 if q < 0 else (65535 if q > 65535 else q)
+
+
+def dequantize_coord_u16(q: int, lo: float, hi: float) -> float:
+    """Dequantize a `0..65535` coordinate back into `[lo, hi]`."""
+    return lo + (float(q) / 65535.0) * (hi - lo)
 
 
 def compress_gzip_deterministic(data: bytes | bytearray | memoryview, level: int = 6) -> bytes:
