@@ -26,7 +26,7 @@
 @keyframes fp-gf-run { to { stroke-dashoffset: -36px; } }
 @media (prefers-reduced-motion: reduce) { .fp-gf-run { display: none; } }
 .fp-gf-hit { stroke: transparent; stroke-width: 8px; fill: none; pointer-events: stroke; }
-.fp-gf-text { fill: var(--ink); stroke: var(--surface); stroke-width: 3px; paint-order: stroke; stroke-linejoin: round; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; }
+.fp-gf-text { fill: var(--ink); stroke: var(--surface); stroke-width: 5px; paint-order: stroke; stroke-linejoin: round; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; }
 .fp-gf-text.is-detour { fill: #b45309; }
 :root[data-theme='dark'] .fp-gf-text.is-detour { fill: #fbbf24; }
 .fp-gf-handle { pointer-events: none; }
@@ -48,13 +48,17 @@
 .fp-cell-pill.is-num-only { width: 22px; height: 22px; min-width: 22px; max-width: 22px; padding: 0; justify-content: center; border-radius: 999px; border: 2px solid #ffffff; color: #ffffff; font-size: 11px; font-weight: 700; box-shadow: 0 2px 6px rgb(15 23 42 / 28%); }
 .fp-cell-pill.is-num-only:hover, .fp-cell-pill.is-num-only.is-focused { max-width: 22px; transform: scale(1.12); box-shadow: 0 3px 10px rgb(15 23 42 / 35%), 0 0 0 2px var(--accent); }
 .fp-cell-pill.is-num-only.is-small { width: 16px; height: 16px; min-width: 16px; max-width: 16px; border-width: 1px; font-size: 9px; box-shadow: none; }
-.fp-cell-pill.is-tag { height: 17px; gap: 3px; padding: 0 3px; border: 0; border-radius: 4px; background: color-mix(in srgb, var(--surface) 90%, transparent); box-shadow: none; font-family: inherit; font-size: 11px; }
-.fp-cell-pill.is-tag .fp-cell-pill-order { width: 14px; height: 14px; overflow: visible; font-size: 9px; letter-spacing: -0.5px; font-family: inherit; }
-.fp-cell-pill.is-tag { justify-content: center; }
+/* A Mermaid node: the shape is drawn by the SVG behind the text. */
+.fp-cell-pill.is-tag { justify-content: center; height: auto; padding: 0; border: 0; background: none; box-shadow: none; font-family: inherit; font-size: 11.5px; }
+.fp-cell-pill.is-tag > svg { position: absolute; inset: 0; overflow: visible; }
+.fp-fn-base { fill: var(--surface); }
+.fp-fn-line { fill: none; stroke-linejoin: round; }
+.fp-cell-pill .fp-fn-text { fill: var(--ink); stroke: none; text-anchor: middle; font: inherit; }
 /* The text inside changes while pointed at, and a click whose target is gone never arrives. */
 .fp-cell-pill > * { pointer-events: none; }
-.fp-cell-pill.is-tag.is-unit { height: 22px; padding: 0 6px; border: 1.5px solid; border-radius: 6px; background: var(--surface); font-size: 13px; font-weight: 700; }
-.fp-cell-pill.is-tag:hover, .fp-cell-pill.is-tag.is-focused { background: var(--surface); box-shadow: 0 0 0 1px currentColor; font-weight: 600; }
+.fp-cell-pill.is-tag.is-unit { font-size: 13px; font-weight: 700; }
+.fp-cell-pill.is-tag:hover, .fp-cell-pill.is-tag.is-focused { background: none; box-shadow: none; font-weight: 600; filter: drop-shadow(0 1px 3px rgb(15 23 42 / 30%)); }
+.fp-cell-pill.is-tag.is-unit:hover { font-weight: 700; }
 .fp-cell-pill-layer.is-passthrough .fp-cell-pill { pointer-events: none; }
 .fp-cell-pill i { flex: none; width: 6px; height: 6px; border-radius: 999px; }
 .fp-cell-pill-order { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 999px; color: #fff; font-style: normal; font-size: 9px; font-weight: 700; line-height: 1; font-family: var(--font-mono); }
@@ -102,14 +106,10 @@
 .fp-fc-shape { fill: color-mix(in srgb, currentColor 9%, var(--surface)); stroke: currentColor; stroke-width: 1.3px; stroke-linejoin: round; }
 .fp-fc-node.is-on .fp-fc-shape,
 .fp-fc-node:focus-visible .fp-fc-shape { fill: color-mix(in srgb, currentColor 20%, var(--surface)); stroke-width: 2.2px; }
-.fp-fc-dot { fill: currentColor; }
-.fp-fc-order { fill: #ffffff; font-size: 9.5px; font-weight: 700; text-anchor: middle; }
-.fp-fc-label { fill: var(--ink); font-size: 12px; font-weight: 600; }
+.fp-fc-lost { fill: var(--warning); font-size: 11px; font-weight: 700; text-anchor: middle; }
+.fp-fc-label { fill: var(--ink); font-size: 12px; font-weight: 600; text-anchor: middle; }
 .fp-fc-node.is-faint { opacity: 0.32; }
-.fp-fc-node.is-absent { --fc-dot: var(--text-muted); color: var(--text-muted); cursor: default; }
-.fp-fc-node.is-lost { --fc-dot: var(--warning); }
-.fp-fc-node.is-absent .fp-fc-dot { fill: var(--surface); stroke: var(--fc-dot); stroke-width: 1.2px; }
-.fp-fc-node.is-absent .fp-fc-order { fill: var(--fc-dot); }
+.fp-fc-node.is-absent { color: var(--text-muted); cursor: default; }
 .fp-legend-label-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 1px 4px 5px; margin-bottom: 2px; border-bottom: 1px solid var(--line-soft); font-size: var(--text-micro); color: var(--text-muted); }
 .fp-legend-label-row > span { flex: none; min-width: 28px; }
 .fp-label-seg { margin-left: auto; display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: var(--surface-soft); }

@@ -6,10 +6,10 @@ import { inkOn } from '../mermaidStyle'
 
 export interface FlowchartHighlight { edgeIds: ReadonlySet<string>; keys: ReadonlySet<string> }
 
-/** What stands out: the arrow pointed at, else the block with its arrows, else the current step. */
+/** What stands out: the arrow pointed at, else what the floorplan shows around the block, else the current step. */
 export function flowchartHighlight(
   edges: readonly DataFlowEdge[],
-  at: { hoveredEdgeId: string; focusKey: string; step: DataFlowStep | null },
+  at: { hoveredEdgeId: string; focusKey: string; step: DataFlowStep | null; scope?: readonly DataFlowEdge[] | null },
 ): FlowchartHighlight | null {
   const pick = (list: readonly DataFlowEdge[], ...more: string[]): FlowchartHighlight => ({
     edgeIds: new Set(list.map(e => e.id)),
@@ -17,6 +17,7 @@ export function flowchartHighlight(
   })
   const hovered = edges.find(e => e.id === at.hoveredEdgeId)
   if (hovered) return pick([hovered])
+  if (at.scope?.length) return pick(at.scope, at.focusKey)
   const own = edges.filter(e => `grp:${e.fromGroupId}` === at.focusKey || `grp:${e.toGroupId}` === at.focusKey)
   if (own.length) return pick(own, at.focusKey)
   return at.step ? pick(at.step.edges) : null
@@ -35,7 +36,7 @@ export const isLost = (n: FlowchartNodeBox, color: string | undefined) => !color
 export const nodeInk = ({ style }: FlowchartNodeBox) => style?.color ?? (style?.fill && style.fill !== 'none' && style.fill !== 'transparent' ? inkOn(style.fill) : undefined)
 
 /** The Mermaid shape of a node: pins are pills, memories are cylinders, muxes are hexagons. */
-export function nodeShapePath({ kind, x, y, w, h }: FlowchartNodeBox): string {
+export function nodeShapePath({ kind, x, y, w, h }: Pick<FlowchartNodeBox, 'kind' | 'x' | 'y' | 'w' | 'h'>): string {
   const [r, b] = [x + w, y + h]
   if (kind === 'mux') return `M${x + 8} ${y}H${r - 8}L${r} ${y + h / 2}L${r - 8} ${b}H${x + 8}L${x} ${y + h / 2}Z`
   if (kind === 'sram') {
@@ -46,10 +47,12 @@ export function nodeShapePath({ kind, x, y, w, h }: FlowchartNodeBox): string {
   return `M${x + q} ${y}H${r - q}A${q} ${q} 0 0 1 ${r} ${y + q}V${b - q}A${q} ${q} 0 0 1 ${r - q} ${b}H${x + q}A${q} ${q} 0 0 1 ${x} ${b - q}V${y + q}A${q} ${q} 0 0 1 ${x + q} ${y}Z`
 }
 
+/** Middle of the label: the lid of a cylinder pushes it down a little. */
+export const labelY = (n: Pick<FlowchartNodeBox, 'kind' | 'y' | 'h'>) => n.y + n.h / 2 + (n.kind === 'sram' ? 2 : 0)
+
 export interface FlowchartDrawing {
   layout: FlowchartLayout
   colorByKey: ReadonlyMap<string, string>
-  orderByKey: ReadonlyMap<string, number>
   lit: FlowchartHighlight | null
 }
 
@@ -57,7 +60,7 @@ const dashOf = (dash: string | undefined) => (dash ? dash.split(' ').map(Number)
 const FONT = 'Pretendard, ui-sans-serif, system-ui, sans-serif'
 
 /** Draws the chart at the origin of `ctx`, in the size of its layout. */
-export function drawFlowchart(ctx: CanvasRenderingContext2D, { layout, colorByKey, orderByKey, lit }: FlowchartDrawing, isDark: boolean) {
+export function drawFlowchart(ctx: CanvasRenderingContext2D, { layout, colorByKey, lit }: FlowchartDrawing, isDark: boolean) {
   const surface = isDark ? '#172437' : '#ffffff'
   const ink = isDark ? '#e7effb' : '#0f172a'
   const muted = isDark ? '#a3b6d0' : '#64748b'
@@ -128,24 +131,16 @@ export function drawFlowchart(ctx: CanvasRenderingContext2D, { layout, colorByKe
     ctx.stroke(shape)
     ctx.setLineDash([])
     const lost = isLost(n, color)
-    const dot = lost ? '#d97706' : color || muted
-    ctx.beginPath()
-    ctx.arc(n.x + 13, n.y + n.h / 2, color ? 8 : 7.4, 0, Math.PI * 2)
-    ctx.fillStyle = color || surface
-    ctx.fill()
-    if (!color) {
-      ctx.strokeStyle = dot
-      ctx.lineWidth = 1.2
-      ctx.stroke()
-    }
-    ctx.fillStyle = color ? '#ffffff' : dot
     ctx.textAlign = 'center'
-    ctx.font = `700 9.5px ${FONT}`
-    ctx.fillText(lost ? '?' : String(orderByKey.get(key) ?? ''), n.x + 13, n.y + n.h / 2 + 0.5)
-    ctx.textAlign = 'left'
     ctx.fillStyle = nodeInk(n) || ink
     ctx.font = `600 12px ${FONT}`
-    ctx.fillText(n.label, n.x + 24, n.y + n.h / 2 + 0.5, n.w - 28)
+    ctx.fillText(n.label, n.x + n.w / 2, labelY(n) + 0.5, n.w - 12)
+    if (lost) {
+      ctx.fillStyle = '#d97706'
+      ctx.font = `700 11px ${FONT}`
+      ctx.fillText('?', n.x + n.w - 9, n.y + 10)
+    }
+    ctx.textAlign = 'left'
   }
   ctx.font = `500 10px ${FONT}`
   ctx.textAlign = 'center'

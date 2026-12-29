@@ -609,7 +609,7 @@ export function FloorplanCanvas({
   // 6. Data Chain, BIST Groups, Module Highlights & Pill/Arc Flow Layout
   const {
     activeFocusBist, bistColorMap, regionByPath, bistVisualGroups, bistControllerMacroMap,
-    moduleShapes, allLegacyShapes, activeFocusModule, linkedKeys, flowOverview, openFlowUnit, macroModuleMap, cellHighlightLayers,
+    moduleShapes, allLegacyShapes, activeFocusModule, linkedKeys, flowOverview, flowScope, openFlowUnit, macroModuleMap, cellHighlightLayers,
     cellLegendItems, pinHighlightMarkers, groupOrderByKey, dataFlowStepPlan, activeFlowStepIndex,
     flowchartLayout, currentFlowStep, cellLabelLayout, groupFlowOverlay,
     hasCustomFlowOffsets, draggingFlowId, hoveredFlowSegId, setHoveredFlowSegId, flowDragRef, flowDragMovedRef,
@@ -626,19 +626,20 @@ export function FloorplanCanvas({
     currentViewStateRef, emitViewStateFnRef, clearHoveredCellFnRef,
   })
 
-  const [flowDockOpen, setFlowDockOpen] = useState(false)
+  const [flowDockChoice, setFlowDockOpen] = useState<boolean | null>(null)
   const flowDock = !isOffscreenCapture && !bottomDock && flowchartLayout && dataFlowStepPlan
     ? { layout: flowchartLayout, stepPlan: dataFlowStepPlan }
     : null
+  // A chart that would push the floorplan aside starts folded.
+  const flowDockOpen = flowDockChoice ?? Boolean(flowDock && flowchartFit(flowDock.layout, stageSize.w, true).dockH <= 280)
   const flowDockH = flowDock ? flowchartFit(flowDock.layout, stageSize.w, flowDockOpen).dockH : 0
   const flowchart = useMemo((): FlowchartDrawing | null => flowchartLayout && {
     layout: flowchartLayout,
     colorByKey: new Map(cellLegendItems.map(it => [it.key, it.layer.color])),
-    orderByKey: groupOrderByKey,
     lit: flowchartHighlight(flowEdges || [], {
-      hoveredEdgeId: '', focusKey: selectedModule, step: effectiveFlowStepMode === 'all' ? null : currentFlowStep,
+      hoveredEdgeId: '', focusKey: selectedModule, step: effectiveFlowStepMode === 'all' ? null : currentFlowStep, scope: flowScope,
     }),
-  }, [flowchartLayout, cellLegendItems, groupOrderByKey, flowEdges, selectedModule, effectiveFlowStepMode, currentFlowStep])
+  }, [flowchartLayout, cellLegendItems, flowEdges, selectedModule, effectiveFlowStepMode, currentFlowStep, flowScope])
 
   // 7. Live GPU Heatmaps, Routing Canvas & Zero-React GPU-Direct Camera
   const {
@@ -1281,8 +1282,8 @@ export function FloorplanCanvas({
 
       {flowDock && (
         <FlowchartDock
-          layout={flowDock.layout} flowEdges={flowEdges || []} legendItems={cellLegendItems} orderByKey={groupOrderByKey}
-          stepPlan={flowDock.stepPlan} activeStepIndex={activeFlowStepIndex} stepMode={effectiveFlowStepMode} flowView={flowView} omitted={flowOverview?.omitted ?? 0}
+          layout={flowDock.layout} flowEdges={flowEdges || []} legendItems={cellLegendItems}
+          stepPlan={flowDock.stepPlan} activeStepIndex={activeFlowStepIndex} stepMode={effectiveFlowStepMode} flowView={flowView} omitted={flowOverview?.omitted ?? 0} scope={flowScope}
           focusKey={activeFocusModule} selectedKey={selectedModule} hoveredEdgeId={draggingFlowId || hoveredFlowSegId}
           stageW={stageSize.w} open={flowDockOpen} isPaneActive={isPaneActive} onOpenChange={setFlowDockOpen}
           onHoverNode={setHoveredModule} onHoverEdge={setHoveredFlowSegId} onSelectNode={onFocusModule}

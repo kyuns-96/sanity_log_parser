@@ -1,11 +1,14 @@
 /** What the floorplan shows of a data flow: the few arrows between subgraphs, or the inside of the one pointed at. */
 
 import type { CellLegendItem } from './canvas/types'
+import type { MermaidStyle } from './mermaidStyle'
 import { flowViewsOf, type DataFlowEdge, type MermaidParseResult } from './mermaidDataPath'
 
 /** A subgraph, or a block outside any. */
 export interface FlowUnit {
   title: string
+  /** The subgraph's own style. */
+  style?: MermaidStyle
   keys: string[]
   /** The block that carries the title: the one nearest to the middle of the unit. */
   rep: string
@@ -78,7 +81,8 @@ export function buildFlowOverview(
   const unitByKey = new Map<string, FlowUnit>()
   for (const [id, own] of members) {
     const title = id.startsWith('sg:') ? diagram.subgraphs[Number(id.slice(3))].title : own[0].groupName || own[0].layer.path
-    const unit = { title, keys: own.map(it => it.key), rep: middleBlock(own) }
+    const style = id.startsWith('sg:') ? diagram.subgraphs[Number(id.slice(3))].style : undefined
+    const unit = { title, style, keys: own.map(it => it.key), rep: middleBlock(own) }
     for (const key of unit.keys) unitByKey.set(key, unit)
   }
 
