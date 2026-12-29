@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Mail, Pencil, Plus, RefreshCw } from 'lucide-react'
 import { date, request, revision, text, unknownSchema, type Auth } from '../api'
 import { Badge, Button, Field } from '../components/workspace'
@@ -110,6 +111,87 @@ export function TrackingRoundsCard({
 
   const skippedCount = Math.max(0, areaBlocks.length - targetBlocks.length)
 
+  // A new round opens under its button; an edit opens under the row it belongs to, so that row stays put.
+  const roundForm = (
+    <div className="tracking-round-form-panel admin-round-form">
+      <div className="tracking-form-row">
+        <Field label={editingRound ? '수정 대상 버전 (NET_VER)' : '버전 (NET_VER)'}>
+          <input
+            type="text"
+            list="admin-net-ver-options"
+            value={netVerDraft}
+            disabled={Boolean(editingRound)}
+            onChange={event => setNetVerDraft(event.target.value)}
+            placeholder="예: NET_023"
+          />
+          <datalist id="admin-net-ver-options">
+            {knownNetVers.map(nv => <option key={nv} value={nv} />)}
+          </datalist>
+        </Field>
+        <Field label="Netlist 도착일">
+          <input type="date" value={arrivedDraft} onChange={event => setArrivedDraft(event.target.value)} />
+          <small>마감: 도착일 + {deadlineDays}일 {deadlineTime}</small>
+        </Field>
+      </div>
+      <div className="tracking-block-checks">
+        <div className="tracking-check-head">
+          <span>
+            추적 대상 블록 ({targetBlocks.length}/{areaBlocks.length}개 선택
+            {skippedCount > 0 ? ` · ${skippedCount}개 제외` : ''})
+          </span>
+          {areaBlocks.length > 0 && (
+            <div className="actions">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={targetBlocks.length === areaBlocks.length}
+                onClick={() => setTargetBlocks(areaBlocks.map(b => b.area_id!))}
+              >
+                전체 선택
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={targetBlocks.length === 0}
+                onClick={() => setTargetBlocks([])}
+              >
+                전체 해제
+              </Button>
+            </div>
+          )}
+        </div>
+        <div className="tracking-check-grid">
+          {areaBlocks.map(block => {
+            const id = block.area_id!
+            const checked = targetBlocks.includes(id)
+            const isFc = isProjectTopBlock(project, block)
+            return (
+              <label key={id} className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={event => setTargetBlocks(prev => event.target.checked ? [...prev, id] : prev.filter(item => item !== id))}
+                />
+                <span>{block.name}{isFc ? ' (Full-chip)' : ''}</span>
+              </label>
+            )
+          })}
+          {!areaBlocks.length && <small className="text-muted">먼저 블록이 연결되어야 합니다.</small>}
+        </div>
+      </div>
+      <div className="actions">
+        <Button
+          size="sm"
+          disabled={busy || !project.can_write || !areaBlocks.length}
+          onClick={() => runAction(submitRound, editingRound ? '회차 대상 블록을 수정했습니다.' : '버전 회차를 등록했습니다.')}
+        >
+          {editingRound ? '회차 변경 저장' : '회차 등록'}
+        </Button>
+        <Button variant="ghost" size="sm" onClick={closeForm}>취소</Button>
+      </div>
+    </div>
+  )
+
   return (
     <section className="panel" aria-label="버전 회차 관리">
       <div className="section-heading">
@@ -119,90 +201,12 @@ export function TrackingRoundsCard({
         </div>
         {project.can_write && (
           <Button variant="outline" size="sm" onClick={openNewRoundForm}>
-            <Plus size={14} />{formOpen && !editingRound ? '입력 닫기' : '새 버전 회차 등록'}
+            <Plus size={14} /><StableLabel reserve="새 버전 회차 등록">{formOpen && !editingRound ? '입력 닫기' : '새 버전 회차 등록'}</StableLabel>
           </Button>
         )}
       </div>
 
-      {formOpen && (
-        <div className="tracking-round-form-panel admin-round-form">
-          <div className="tracking-form-row">
-            <Field label={editingRound ? '수정 대상 버전 (NET_VER)' : '버전 (NET_VER)'}>
-              <input
-                type="text"
-                list="admin-net-ver-options"
-                value={netVerDraft}
-                disabled={Boolean(editingRound)}
-                onChange={event => setNetVerDraft(event.target.value)}
-                placeholder="예: NET_023"
-              />
-              <datalist id="admin-net-ver-options">
-                {knownNetVers.map(nv => <option key={nv} value={nv} />)}
-              </datalist>
-            </Field>
-            <Field label="Netlist 도착일">
-              <input type="date" value={arrivedDraft} onChange={event => setArrivedDraft(event.target.value)} />
-              <small>마감: 도착일 + {deadlineDays}일 {deadlineTime}</small>
-            </Field>
-          </div>
-          <div className="tracking-block-checks">
-            <div className="tracking-check-head">
-              <span>
-                추적 대상 블록 ({targetBlocks.length}/{areaBlocks.length}개 선택
-                {skippedCount > 0 ? ` · ${skippedCount}개 제외` : ''})
-              </span>
-              {areaBlocks.length > 0 && (
-                <div className="actions">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={targetBlocks.length === areaBlocks.length}
-                    onClick={() => setTargetBlocks(areaBlocks.map(b => b.area_id!))}
-                  >
-                    전체 선택
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={targetBlocks.length === 0}
-                    onClick={() => setTargetBlocks([])}
-                  >
-                    전체 해제
-                  </Button>
-                </div>
-              )}
-            </div>
-            <div className="tracking-check-grid">
-              {areaBlocks.map(block => {
-                const id = block.area_id!
-                const checked = targetBlocks.includes(id)
-                const isFc = isProjectTopBlock(project, block)
-                return (
-                  <label key={id} className="checkbox">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={event => setTargetBlocks(prev => event.target.checked ? [...prev, id] : prev.filter(item => item !== id))}
-                    />
-                    <span>{block.name}{isFc ? ' (Full-chip)' : ''}</span>
-                  </label>
-                )
-              })}
-              {!areaBlocks.length && <small className="text-muted">먼저 블록이 연결되어야 합니다.</small>}
-            </div>
-          </div>
-          <div className="actions">
-            <Button
-              size="sm"
-              disabled={busy || !project.can_write || !areaBlocks.length}
-              onClick={() => runAction(submitRound, editingRound ? '회차 대상 블록을 수정했습니다.' : '버전 회차를 등록했습니다.')}
-            >
-              {editingRound ? '회차 변경 저장' : '회차 등록'}
-            </Button>
-            <Button variant="ghost" size="sm" onClick={closeForm}>취소</Button>
-          </div>
-        </div>
-      )}
+      {formOpen && !editingRound && roundForm}
 
       {rounds.length > 0 ? (
         <div className="table-scroll">
@@ -225,7 +229,8 @@ export function TrackingRoundsCard({
                   : areaBlocks.filter(b => !targetSet.has(b.area_id!)).map(b => b.name)
                 const includedNames = r.target_block_ids.map(id => blockNameByAreaId.get(id) || r.blocks.find(b => b.block_id === id)?.block_name || id)
                 return (
-                  <tr key={r.id}>
+                  <Fragment key={r.id}>
+                  <tr>
                     <td>
                       <strong>{r.net_ver}</strong>
                       {r.has_post_top_revisions && <Badge value="발송 후 수정" />}
@@ -251,7 +256,7 @@ export function TrackingRoundsCard({
                     <td>
                       <div className="actions">
                         {project.can_write && (
-                          <Button variant="outline" size="sm" disabled={busy} onClick={() => openEditRoundForm(r)}>
+                          <Button variant="outline" size="sm" disabled={busy || (formOpen && !editingRound)} title={formOpen && !editingRound ? '새 버전 회차 입력을 먼저 닫으세요.' : undefined} onClick={() => openEditRoundForm(r)}>
                             <Pencil size={13} />대상 블록 수정
                           </Button>
                         )}
@@ -268,6 +273,8 @@ export function TrackingRoundsCard({
                       </div>
                     </td>
                   </tr>
+                  {formOpen && editingRound?.id === r.id && <tr className="tracking-round-edit"><td colSpan={6}>{roundForm}</td></tr>}
+                  </Fragment>
                 )
               })}
             </tbody>

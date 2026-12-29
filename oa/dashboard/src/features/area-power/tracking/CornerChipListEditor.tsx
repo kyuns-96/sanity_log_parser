@@ -92,11 +92,9 @@ export function CornerChipListEditor({
           <Button variant="outline" size="sm" onClick={addCorner}>
             <Plus size={14} />추가
           </Button>
-          {!hasAreaOnly && (
-            <Button variant="outline" size="sm" onClick={addAreaOnly} title="코너·Power 없이 Area/Vth/Drive만 추적합니다.">
-              <Plus size={14} />Area 전용
-            </Button>
-          )}
+          <Button variant="outline" size="sm" disabled={hasAreaOnly} onClick={addAreaOnly} title="코너·Power 없이 Area/Vth/Drive만 추적합니다.">
+            <Plus size={14} />Area 전용
+          </Button>
           {allowPvtDetail && (
             <button type="button" className="tracking-link-inline" onClick={() => setShowDetail(v => !v)}>
               <StableLabel reserve="세부 조건 숨기기">{showDetail ? '세부 조건 숨기기' : '전압·온도 지정'}</StableLabel>

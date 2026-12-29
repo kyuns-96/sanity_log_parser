@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, Columns3, LoaderCircle, Maximize2, Minimize2, StepBack, StepForward, X } from 'lucide-react'
 import { compareNumber, isNumber } from 'lossless-json'
+import { StableLabel } from '@/components/ui/stable-label'
 import { add, compare as compareFraction, divide, fraction, magnitude as absFraction, multiply, parseDecimal, subtract, type Fraction } from './fraction'
 import { gateCountRow, type GateBases } from './gateCount'
 import { format, formatPercent, text, type TrackingRecord } from './api'
@@ -26,6 +27,8 @@ const fieldsOf = (metric: MetricDef, pctField: 'effective_pct' | 'relative_chang
   metric.ratio
     ? [['baseline', '기준'], ['current', '현재'], ['pct_point_change', 'Δ%p']]
     : [['baseline', '기준'], ['current', '현재'], ['delta', 'Δ'], [pctField, pctField === 'effective_pct' ? 'Eff. Δ%' : 'Δ%']]
+const PCT_FIELDS: Field[] = ['effective_pct', 'relative_change_pct']
+const changeFields = (metric: MetricDef): Field[] => metric.ratio ? ['pct_point_change'] : [...PCT_FIELDS, 'delta']
 const unitOf = (metric: MetricDef) => metric.unit && metric.unit !== 'GE' ? ` ${metric.unit}` : ''
 const ABS_PERCENT_FIELDS = new Set<Field>(['effective_pct', 'relative_change_pct', 'pct_point_change'])
 // Option B (power-oriented polarity for Vth/Drive/CTS ratio shifts):
@@ -558,22 +561,26 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
   const splitColumns = 2 + metrics.length * 3 + 1
   const singleColumns = 1 + metrics.reduce((sum, metric) => sum + fieldsOf(metric, singlePctField).length, 0) + 1
   const stateOf = (row: BrowserRow) => row.result ? overall(row) : hasResult ? 'unavailable' : 'pending'
-  // Widest shown value per column (px) among the loaded rows.
+  // Widest shown value per column (px) among the rows loaded so far. It only grows while one result is
+  // shown, so closing a branch or switching the change unit does not move the columns.
+  const widest = useRef({ rootKeys: '', gate: false, widths: new Map<string, number>() })
+  if (widest.current.rootKeys !== rootKeys || widest.current.gate !== !!gateBases) widest.current = { rootKeys, gate: !!gateBases, widths: new Map() }
   const longest = useMemo(() => {
-    const result = new Map<string, number>()
+    const result = widest.current.widths
     const note = (key: string, width: number) => { if (width > (result.get(key) || 0)) result.set(key, width) }
     for (const line of lines) {
       if (line.kind !== 'row') continue
       note('state', stateWidth(stateLabel[stateOf(line.row)] || stateOf(line.row)))
-      for (const metric of metrics) for (const field of mode === 'split' ? ['baseline', 'current', activeChangeOf(metric)[0]] as Field[] : fieldsOf(metric, singlePctField).map(([field]) => field)) note(`${metric.id}.${field}`, valueWidth(cellText(line.row, metric, field)))
+      for (const metric of metrics) for (const field of mode === 'split' ? ['baseline', 'current', ...changeFields(metric)] as Field[] : fieldsOf(metric).flatMap(([field]) => field === 'effective_pct' ? PCT_FIELDS : [field])) note(`${metric.id}.${field}`, valueWidth(cellText(line.row, metric, field)))
     }
     return result
-  }, [lines, columns.join('\n'), mode, changeMode, hasResult, gateBases])
-  const widthOf = (metric: MetricDef, field: Field, label: string) => columnWidth(label, longest.get(`${metric.id}.${field}`) || 0, sort.key === `${metric.id}.${field}`)
+  }, [lines, columns.join('\n'), mode, hasResult, gateBases])
+  const widthOf = (metric: MetricDef, field: Field, label: string) => columnWidth(label, longest.get(`${metric.id}.${field}`) || 0)
+  const widestOf = (metric: MetricDef, fields: readonly Field[], label: string) => Math.max(...fields.map(field => widthOf(metric, field, label)))
   // Both panes use one width per metric so the two sides line up.
   const paneWidth = (metric: MetricDef) => Math.max(widthOf(metric, 'baseline', `${metric.label}${unitOf(metric)}`), widthOf(metric, 'current', `${metric.label}${unitOf(metric)}`))
-  const gutterWidth = (metric: MetricDef) => widthOf(metric, activeChangeOf(metric)[0], metric.label)
-  const singleWidths = metrics.flatMap(metric => fieldsOf(metric, singlePctField).map(([field, label]) => widthOf(metric, field, label)))
+  const gutterWidth = (metric: MetricDef) => widestOf(metric, changeFields(metric), metric.label)
+  const singleWidths = metrics.flatMap(metric => fieldsOf(metric).map(([field, label]) => field === 'effective_pct' ? widestOf(metric, PCT_FIELDS, 'Eff. Δ%') : widthOf(metric, field, label)))
   const stateColumn = Math.max(52, longest.get('state') || 0)
   const minWidth = mode === 'split'
     ? 2 * PANE_MIN + metrics.reduce((sum, metric) => sum + 2 * paneWidth(metric) + gutterWidth(metric), 0) + stateColumn
@@ -789,16 +796,14 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
       <div className="view-switch" role="group" aria-label="보기 방식">{([['single', '단일 표'], ['split', '좌우 비교']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>{label}</button>)}</div>
       <div className="toolbar-change-group">
         <div className="view-switch" role="group" aria-label="변화 표시">
-          {(mode === 'split'
-            ? ([['eff', 'Effective Δ%'], ['pct', '단순 Δ%'], ['abs', '변화 Δ']] as const)
-            : ([['eff', 'Effective Δ%'], ['pct', '단순 Δ%']] as const)
-          ).map(([val, lbl]) => (
+          {([['eff', 'Effective Δ%'], ['pct', '단순 Δ%'], ['abs', '변화 Δ']] as const).map(([val, lbl]) => (
             <button
               key={val}
               type="button"
-              aria-pressed={mode === 'split' ? changeMode === val : singlePctField === (val === 'pct' ? 'relative_change_pct' : 'effective_pct')}
+              disabled={val === 'abs' && mode === 'single'}
+              aria-pressed={mode === 'split' ? changeMode === val : val !== 'abs' && singlePctField === (val === 'pct' ? 'relative_change_pct' : 'effective_pct')}
               onClick={() => switchChangeMode(val)}
-              title={val === 'eff' ? '미소 분모 노이즈를 완충한 Effective Δ% 표시 및 정렬 (기본)' : val === 'pct' ? '원시 단순 상대 변화율 (C−B)/B 표시 및 정렬' : '절대 변화량(Δ) 표시 및 크기순 정렬'}
+              title={val === 'eff' ? '미소 분모 노이즈를 완충한 Effective Δ% 표시 및 정렬 (기본)' : val === 'pct' ? '원시 단순 상대 변화율 (C−B)/B 표시 및 정렬' : mode === 'single' ? '단일 표에는 Δ 열이 항상 함께 표시됩니다' : '절대 변화량(Δ) 표시 및 크기순 정렬'}
             >
               {lbl}
             </button>
@@ -815,21 +820,21 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         onClick={() => setChoosing(value => !value)}
         title={choosing ? '열 선택 닫기 (다시 클릭 또는 Esc)' : '표시할 지표 열 선택'}
       >
-        <Columns3 size={13} />열 선택 · {metrics.length}
+        <Columns3 size={13} /><StableLabel reserve={`열 선택 · ${MAX_COLUMNS}`}>열 선택 · {metrics.length}</StableLabel>
       </Button>
-      <label className="browser-threshold" title="현재·기준 중 큰 total area가 이 값보다 작은 하위 instance를 숨깁니다. 비우면 모두 표시합니다. 루트는 항상 표시합니다.">{gateBases ? '원본 Area' : 'Area'} ≥<input type="text" inputMode="decimal" value={areaDraft} placeholder="전체" onChange={event => setAreaDraft(event.target.value)} onBlur={commitArea} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); commitArea() } if (event.key === 'Escape') setAreaDraft(minArea) }} aria-invalid={areaDraft.trim() !== '' && !AREA_THRESHOLD.test(areaDraft.trim())} /></label>
+      <label className="browser-threshold" title="현재·기준 중 큰 total area가 이 값보다 작은 하위 instance를 숨깁니다. 비우면 모두 표시합니다. 루트는 항상 표시합니다."><StableLabel align="end" reserve="원본 Area ≥">{gateBases ? '원본 Area' : 'Area'} ≥</StableLabel><input type="text" inputMode="decimal" value={areaDraft} placeholder="전체" onChange={event => setAreaDraft(event.target.value)} onBlur={commitArea} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); commitArea() } if (event.key === 'Escape') setAreaDraft(minArea) }} aria-invalid={areaDraft.trim() !== '' && !AREA_THRESHOLD.test(areaDraft.trim())} /></label>
       <Button variant="outline" size="xs" disabled={!differences} onClick={() => jump(-1)} title="이전 차이 (Alt+↑)"><StepBack size={13} />이전 차이</Button>
       <Button variant="outline" size="xs" disabled={!differences} onClick={() => jump(1)} title="다음 차이 (Alt+↓)"><StepForward size={13} />다음 차이</Button>
-      <span className="diff-count">표시 중 차이 {differences.toLocaleString()}</span>
+      <span className="diff-count"><StableLabel align="start" reserve="표시 중 차이 9,999">표시 중 차이 {differences.toLocaleString()}</StableLabel></span>
       <Button variant="outline" size="xs" aria-pressed={maximized} onClick={() => setMaximized(value => !value)} title={maximized ? '원래 크기 (Esc)' : '표만 화면 전체로 보기'}>{maximized ? <><Minimize2 size={13} />원래 크기</> : <><Maximize2 size={13} />크게 보기</>}</Button>
-      {!flat && <Button variant="outline" size="xs" onClick={() => setExpanded(new Set())} disabled={!expanded.size}><ChevronsDownUp size={14} />모두 접기</Button>}
+      <Button variant="outline" size="xs" onClick={() => setExpanded(new Set())} disabled={flat || !expanded.size}><ChevronsDownUp size={14} />모두 접기</Button>
       <TableExportActions rowCount={rowLines.length} buildCopyTable={buildHierarchyCopyTable} buildExportTable={buildHierarchyExportTable} ariaLabel="Hierarchy 비교 표 복사 및 내보내기" />
       <label className="browser-check"><input type="checkbox" checked={changedOnly} onChange={event => setChangedOnly(event.target.checked)} />변화·미대응만</label>
-      {sort.key === 'size' ? <span className="diff-count">정렬 · {gateBases ? 'Gate Count' : 'Area'} 큰 순</span> : <Button variant="ghost" size="xs" onClick={() => setSort(defaultSort)}>정렬 초기화 ({gateBases ? 'Gate Count' : 'Area'} 큰 순)</Button>}
-      {mode === 'single' && <span className="side-legend">{sideName('baseline')} <span aria-hidden="true">↔</span> {sideName('current')}</span>}
+      <Button variant="ghost" size="xs" disabled={sort.key === 'size'} onClick={() => setSort(defaultSort)} title={`${gateBases ? 'Gate Count' : 'Area'} 큰 순으로 되돌리기`}>정렬 초기화</Button>
+      <span className="side-legend">{sideName('baseline')} <span aria-hidden="true">↔</span> {sideName('current')}</span>
+      {gateBases && <span className={`gate-count-basis${!gateBases.baseline.factor || !gateBases.current.factor ? ' is-missing' : ''}`} role="status" title={`기준 · ${gateBases.baseline.note}\n현재 · ${gateBases.current.note}`}>기준 · {gateBases.baseline.note} / 현재 · {gateBases.current.note}</span>}
       <small>{flat ? '검색 결과 · instance 전체 경로 · ' : ''}부모 값에는 자식이 포함됩니다 · 수치 비교이며 정상/이상 판정이 아님</small>
     </div>
-    {gateBases && <p className={`gate-count-basis${!gateBases.baseline.factor || !gateBases.current.factor ? ' is-missing' : ''}`} role="status"><span>기준 · {gateBases.baseline.note}</span><span>현재 · {gateBases.current.note}</span></p>}
     {choosing && <div className="column-chooser" role="group" aria-label="표시할 지표">
       <div className="chooser-header">
         <div className="chooser-title">

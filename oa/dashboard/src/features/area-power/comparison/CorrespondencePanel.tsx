@@ -61,6 +61,7 @@ export function CorrespondencePanel({
   onRefresh,
 }: CorrespondencePanelProps) {
   const detailsRef = useRef<HTMLDetailsElement>(null)
+  const clickedOpen = useRef(false)
   const mappingFile = useRef<HTMLInputElement>(null)
   const mappingInputs = useRef('')
   mappingInputs.current = `${selectedBefore.id}:${selectedCurrent.id}`
@@ -77,9 +78,11 @@ export function CorrespondencePanel({
   }, [selectedCurrent.id, selectedBefore.id])
 
   useEffect(() => {
-    if (open) {
+    // Bring it into view only when another screen opened it; a click here already has it under the pointer.
+    if (open && !clickedOpen.current) {
       window.requestAnimationFrame(() => detailsRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
     }
+    clickedOpen.current = false
   }, [open])
 
   const validBaselinePath = !beforeHierarchy.loading && !beforeHierarchy.error && !!beforeHierarchy.data?.items.some(row => row.path === baselinePath)
@@ -143,7 +146,7 @@ export function CorrespondencePanel({
 
   return (
     <details ref={detailsRef} open={open} onToggle={event => onOpenChange(event.currentTarget.open)} className="correspondence-settings">
-      <summary>구조 대응 · AI 자동 매핑 설정 (다른 Block / hierarchy 연결)</summary>
+      <summary onClick={() => { clickedOpen.current = true }}>구조 대응 · AI 자동 매핑 설정 (다른 Block / hierarchy 연결)</summary>
       <p className="muted">규칙이 없는 instance는 양쪽 design 루트 아래 상대 경로가 같으면 자동으로 대응합니다. 이름이나 위치가 달라진 경로만 규칙을 추가하세요. 경로 일부를 검색하거나 전체 경로를 붙여넣고, ‘하위 트리 전체’는 상대 경로가 같은 자식까지 함께 대응합니다.</p>
       <MappingSuggestions
         key={JSON.stringify([selectedCurrent.id, selectedBefore.id, mappingId, mappingDraft])}

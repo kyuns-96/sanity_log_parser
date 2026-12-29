@@ -35,5 +35,6 @@ export function headWidth(label: string) {
   return width
 }
 
-export const columnWidth = (label: string, longest: number, sorted: boolean) =>
-  Math.min(COLUMN_MAX, Math.max(COLUMN_MIN, headWidth(label) + CELL_SLACK + (sorted ? SORT_MARK : 0), longest + CELL_SLACK))
+// Room for the sort mark is always kept, so sorting a column does not widen it.
+export const columnWidth = (label: string, longest: number) =>
+  Math.min(COLUMN_MAX, Math.max(COLUMN_MIN, headWidth(label) + CELL_SLACK + SORT_MARK, longest + CELL_SLACK))

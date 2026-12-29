@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { ChevronDown, ChevronUp, RotateCcw, TrendingUp } from 'lucide-react'
 import { format, formatPercent } from '../api'
 import { Button } from '../components/workspace'
@@ -369,16 +370,16 @@ export function MultiVersionTrendChart({
           <TrendingUp size={15} />
           <strong>버전 추이</strong>
           <code title={row.path}>{row.path}</code>
-          {!isRootFocus && onResetFocus && (
-            <Button variant="ghost" size="xs" onClick={onResetFocus}>
-              <RotateCcw size={12} />Top 전체로 돌아가기
-            </Button>
-          )}
           {metrics.length > 4 && <small>상위 4개 선택 지표 표시</small>}
         </div>
-        <Button variant="ghost" size="xs" onClick={onToggleCollapsed}>
-          {collapsed ? <><ChevronDown size={13} />추이 차트 펼치기</> : <><ChevronUp size={13} />추이 차트 접기</>}
-        </Button>
+        <div className="multi-trend-actions">
+          <Button variant="ghost" size="xs" disabled={isRootFocus} onClick={onResetFocus}>
+            <RotateCcw size={12} />Top 전체로 돌아가기
+          </Button>
+          <Button variant="ghost" size="xs" onClick={onToggleCollapsed}>
+            {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}<StableLabel reserve="추이 차트 펼치기">{collapsed ? '추이 차트 펼치기' : '추이 차트 접기'}</StableLabel>
+          </Button>
+        </div>
       </div>
       {!collapsed && (
         <div className={`multi-trend-grid cols-${Math.min(shownMetrics.length, 2)}`}>

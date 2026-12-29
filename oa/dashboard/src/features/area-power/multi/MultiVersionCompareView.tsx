@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { StableLabel } from '@/components/ui/stable-label'
+import { ActionNote } from '../comparison/ActionNote'
+import { ResultSearchBar } from '../comparison/ResultSearchBar'
 import { LoaderCircle, RefreshCw } from 'lucide-react'
 import { cornerKey, formatCornerLabel, isAreaOnlyUpload, text, type Auth, type TrackingRecord, type Upload } from '../api'
-import { Button, Empty, Field } from '../components/workspace'
+import { Button, Empty } from '../components/workspace'
 import { useAtlas, type AtlasProject } from '@/features/atlas/atlasContext'
 import { formatVersionLabel } from '@/lib/versionUtils'
 import { gateBasis } from '../gateCount'
@@ -331,29 +334,22 @@ export function MultiVersionCompareView({
         </section>
       ) : (
         <section className="panel comparison-workspace">
-          {(response?.warnings.some_area_only || clientSomeAreaOnly) && (
-            <div className="notice">
-              Area 전용 실행이 포함되어 있습니다. 해당 버전의 Power 열은 비어 있으며 Area · Vth · Drive · Cells 지표만 비교합니다.
-            </div>
-          )}
-          {(response?.warnings.power_conditions_differ || clientCornerMismatch) && (
-            <div className="notice warning">
-              선택한 버전 간 corner 또는 Power 분석 조건이 다릅니다. 각 버전 헤더의 corner를 확인하세요. 같은 이름으로 조건을 추정하지 않습니다.
-            </div>
-          )}
-          {response?.warnings.structural_metadata_differs && (
-            <div className="notice">
-              버전 간 설계 단계(design_stage)·라이브러리·제약 메타데이터가 일부 다르거나 미확인 상태입니다. 비교 시 참고하세요.
-            </div>
-          )}
-
           <div className="comparison-actions">
-            <div>
-              <h2 title="부모 값에는 자식이 포함됩니다. 행을 다시 합산하지 않습니다.">
-                {block?.name || 'Block'} · {versionColumns.length}개 버전 {gateCount ? 'Gate Count' : 'Area'} · Power 비교
-              </h2>
-            </div>
+            <h2 title="부모 값에는 자식이 포함됩니다. 행을 다시 합산하지 않습니다.">
+              <StableLabel align="start" reserve={`${block?.name || 'Block'} · ${MAX_MULTI_VERSIONS}개 버전 Gate Count · Power 비교`}>{block?.name || 'Block'} · {versionColumns.length}개 버전 {gateCount ? 'Gate Count' : 'Area'} · Power 비교</StableLabel>
+            </h2>
             {unitSwitch}
+            <div className="action-notes">
+              {(response?.warnings.power_conditions_differ || clientCornerMismatch) && (
+                <ActionNote tone="warn" title="선택한 버전 간 corner 또는 Power 분석 조건이 다릅니다. 각 버전 헤더의 corner를 확인하세요. 같은 이름으로 조건을 추정하지 않습니다.">corner·Power 조건이 다릅니다</ActionNote>
+              )}
+              {(response?.warnings.some_area_only || clientSomeAreaOnly) && (
+                <ActionNote title="Area 전용 실행이 포함되어 있습니다. 해당 버전의 Power 열은 비어 있으며 Area · Vth · Drive · Cells 지표만 비교합니다.">Area 전용 실행 포함</ActionNote>
+              )}
+              {response?.warnings.structural_metadata_differs && (
+                <ActionNote title="버전 간 설계 단계(design_stage)·라이브러리·제약 메타데이터가 일부 다르거나 미확인 상태입니다. 비교 시 참고하세요.">설계 단계·라이브러리 일부 다름</ActionNote>
+              )}
+            </div>
             <Button variant="outline" size="sm" disabled={loading} onClick={reload}>
               <RefreshCw size={14} className={loading ? 'spin' : ''} />결과 갱신
             </Button>
@@ -383,65 +379,17 @@ export function MultiVersionCompareView({
 
           {response && (
             <>
-              <form
-                className="comparison-result-search"
-                onSubmit={e => {
-                  e.preventDefault()
-                  setResultQuery({ offset: 0, search: resultSearch.trim() })
-                }}
-              >
-                <Field label="경로 검색">
-                  <input
-                    type="search"
-                    value={resultSearch}
-                    onChange={e => setResultSearch(e.target.value)}
-                    placeholder="instance 경로 부분 검색 (예: u_core, sram)"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </Field>
-                <Button type="submit" disabled={loading}>검색</Button>
-                {resultQuery.search && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      setResultSearch('')
-                      setResultQuery({ offset: 0, search: '' })
-                    }}
-                  >
-                    검색 해제
-                  </Button>
-                )}
-              </form>
-
-              {loading && (
-                <p role="status"><LoaderCircle size={15} className="spin" />비교 수치 조회 중…</p>
-              )}
-
-              {(flatResults || response.total_paths > response.limit) && (
-                <div className="comparison-result-pages">
-                  <p role="status">
-                    {response.total_paths
-                      ? `${(response.offset + 1).toLocaleString()}–${Math.min(response.offset + response.limit, response.total_paths).toLocaleString()} / ${response.total_paths.toLocaleString()}경로`
-                      : '검색 조건에 맞는 경로가 없습니다.'}
-                  </p>
-                  <Button
-                    variant="outline"
-                    disabled={loading || response.offset === 0}
-                    onClick={() => setResultQuery({ offset: Math.max(0, response.offset - response.limit), search: response.search })}
-                  >
-                    이전
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={loading || response.offset + response.limit >= response.total_paths}
-                    onClick={() => setResultQuery({ offset: response.offset + response.limit, search: response.search })}
-                  >
-                    다음
-                  </Button>
-                </div>
-              )}
+              <ResultSearchBar
+                label="경로 검색"
+                placeholder="instance 경로 부분 검색 (예: u_core, sram)"
+                value={resultSearch}
+                onChange={setResultSearch}
+                applied={resultQuery.search}
+                onSearch={search => setResultQuery({ offset: 0, search })}
+                loading={loading}
+                page={{ offset: response.offset, limit: response.limit, total: response.total_paths, unit: '경로' }}
+                onPage={offset => setResultQuery({ offset, search: response.search })}
+              />
 
               {response.items.length > 0 ? (
                 <MultiVersionBrowser

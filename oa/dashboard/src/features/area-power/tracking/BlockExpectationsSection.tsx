@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Check, ChevronRight, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { array, format, object, request, text, unknownSchema, type Auth } from '../api'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '../components/workspace'
 
 interface BlockExpectationsSectionProps {
@@ -277,11 +278,9 @@ export function BlockExpectationsSection({
               <input placeholder="최대 %" value={expMax} onChange={e => setExpMax(e.target.value)} />
               <input placeholder="사유 메모" value={expQuote} onChange={e => setExpQuote(e.target.value)} />
               <Button variant="outline" size="sm" disabled={busy} onClick={() => runAction(saveExpectation, editingEntityId ? '예상 변화를 수정했습니다.' : '예상 변화를 등록했습니다.')}>
-                <Plus size={14} />{editingEntityId ? '수정 저장' : '등록'}
+                <Plus size={14} /><StableLabel reserve="수정 저장">{editingEntityId ? '수정 저장' : '등록'}</StableLabel>
               </Button>
-              {editingEntityId && (
-                <Button variant="ghost" size="sm" disabled={busy} onClick={resetForm}>취소</Button>
-              )}
+              <Button variant="ghost" size="sm" disabled={busy || !editingEntityId} onClick={resetForm}>수정 취소</Button>
             </div>
             <div className="tracking-ai-propose">
               <textarea rows={2} value={expText} onChange={e => setExpText(e.target.value)} placeholder="Design info 변경 메모를 붙여넣으면 중앙 VWP AI가 예상 증감 범위를 추출해 제안합니다." />
