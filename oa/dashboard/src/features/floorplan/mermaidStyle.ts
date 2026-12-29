@@ -86,7 +86,7 @@ const names = (list: string) => list.split(',').map(s => s.trim()).filter(Boolea
 
 /** Dark or light text for a fill given as hex or rgb; named colours are mostly light. */
 export function inkOn(fill: string): string {
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})/i.exec(fill)?.[1]
+  const hex = /^#([0-9a-f]{6}|[0-9a-f]{3})/i.exec(fill)?.[1]
   const rgb = hex
     ? (hex.length === 3 ? [...hex].map(c => c + c) : hex.match(/../g)!).map(h => parseInt(h, 16))
     : /^rgb/i.test(fill) ? (fill.match(/[\d.]+/g) || []).slice(0, 3).map(Number) : [255, 255, 255]
