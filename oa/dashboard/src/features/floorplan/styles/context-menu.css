@@ -707,6 +707,16 @@
   gap: 6px;
   min-height: 24px;
 }
+/* While picking modules, everything a pick adds goes below the list so the list itself stays put. */
+.fp-cell-select-bar.is-picking { flex-flow: row wrap; align-items: center; width: 436px; }
+.fp-cell-select-bar.is-picking > .fp-cell-select-row { display: contents; }
+.fp-cell-select-bar.is-picking > .fp-mod-picker-pop { order: 1; flex: 0 0 100%; width: auto; margin-top: 0; }
+.fp-cell-select-bar.is-picking > .fp-cell-select-row > :not(.fp-cell-mode-btn) { order: 2; }
+.fp-cell-select-bar.is-picking > .fp-cell-select-row > .fp-cell-sel-sep { display: none; }
+.fp-cell-select-bar.is-picking > .fp-cell-select-row > .fp-cell-sel-summary { flex: 1 1 0; }
+.fp-cell-select-bar.is-picking > .fp-cell-select-row > .fp-cell-mod-crumbs { order: 3; flex: 0 0 100%; }
+.fp-cell-select-bar.is-picking > .fp-cell-select-row > .fp-cell-paint-palette { order: 4; flex: 0 0 100%; flex-wrap: wrap; }
+.fp-cell-select-bar.is-picking > .fp-cell-painted-strip { order: 5; flex: 0 0 100%; }
 .fp-cell-mode-btn {
   display: inline-flex;
   align-items: center;
@@ -958,7 +968,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 15px;
+  min-width: 22px;
   height: 15px;
   padding: 0 4px;
   border-radius: 999px;

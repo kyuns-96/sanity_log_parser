@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowLeft, ArrowLeftRight, ArrowRight, ChevronDown, ChevronUp, Layers, Search, Star, X } from 'lucide-react'
 import { cornerKey, formatCornerLabel, isAreaOnlyUpload, text, uploadName, type Upload } from '../api'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button, Empty } from '../components/workspace'
 import type { AtlasBlock, AtlasProject, AtlasVersion } from '@/features/atlas/atlasContext'
 import { formatVersionLabel } from '@/lib/versionUtils'
@@ -335,14 +336,10 @@ export function MultiVersionSelector({
             <Button variant="outline" size="xs" onClick={() => selectRecent(MAX_MULTI_VERSIONS)}>
               전체 ({Math.min(eligibleForCorner || candidates.length, MAX_MULTI_VERSIONS)})
             </Button>
-            {selectedUploadIds.length >= 2 && (
-              <Button variant="ghost" size="xs" onClick={reverseOrder} title="버전 좌우 순서 뒤집기">
-                <ArrowLeftRight size={13} />순서 반전
-              </Button>
-            )}
-            {selectedUploadIds.length > 0 && (
-              <Button variant="ghost" size="xs" onClick={() => onSelectionChange([], 0)}>초기화</Button>
-            )}
+            <Button variant="ghost" size="xs" disabled={selectedUploadIds.length < 2} onClick={reverseOrder} title="버전 좌우 순서 뒤집기">
+              <ArrowLeftRight size={13} />순서 반전
+            </Button>
+            <Button variant="ghost" size="xs" disabled={!selectedUploadIds.length} onClick={() => onSelectionChange([], 0)}>초기화</Button>
           </div>
         )}
 
@@ -352,102 +349,6 @@ export function MultiVersionSelector({
           </Button>
         )}
       </div>
-
-      {/* Selected versions order strip (always visible when >= 1 version selected) */}
-      {selectedEntries.length > 0 && (
-        <div className="multi-selected-strip" aria-label="선택된 비교 버전 순서">
-          <div className="multi-selected-head">
-            <strong>
-              <Layers size={14} />
-              선택된 버전 {selectedEntries.length} / {MAX_MULTI_VERSIONS}
-            </strong>
-            <small>★ 버튼으로 기준 버전을 바꾸거나 ←/→로 열 순서를 조정할 수 있습니다.</small>
-          </div>
-          <div className="multi-selected-chips">
-            {selectedEntries.map((entry, idx) => {
-              const isBaseline = idx === baselineIndex
-              const color = VERSION_SLOT_COLORS[idx % VERSION_SLOT_COLORS.length]
-              const verUploads = entry.candidate?.uploads || [entry.upload]
-              const cornerLabel = formatCornerLabel(entry.upload)
-              const mismatchCorner = Boolean(cornerFilter && cornerKey(entry.upload) !== cornerFilter)
-              return (
-                <div
-                  key={entry.upload.id}
-                  className={`multi-slot-card${isBaseline ? ' is-baseline' : ''}${mismatchCorner ? ' is-corner-mismatch' : ''}`}
-                  style={{ '--slot-color': color } as React.CSSProperties}
-                >
-                  <div className="multi-slot-top">
-                    <span className="multi-slot-tag">
-                      <i className="multi-slot-dot" aria-hidden="true" />
-                      V{idx + 1}
-                    </span>
-                    <button
-                      type="button"
-                      className={`multi-pin-btn${isBaseline ? ' is-active' : ''}`}
-                      onClick={() => onBaselineIndexChange(idx)}
-                      title={isBaseline ? '현재 비교 기준 버전' : '이 버전을 비교 기준으로 설정'}
-                      aria-pressed={isBaseline}
-                    >
-                      <Star size={12} fill={isBaseline ? 'currentColor' : 'none'} />
-                      {isBaseline ? '기준' : '기준 지정'}
-                    </button>
-                    <div className="multi-slot-moves">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => moveSlot(idx, -1)}
-                        aria-label={`V${idx + 1} 왼쪽으로 이동`}
-                        title="왼쪽으로 이동"
-                      >
-                        <ArrowLeft size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === selectedEntries.length - 1}
-                        onClick={() => moveSlot(idx, 1)}
-                        aria-label={`V${idx + 1} 오른쪽으로 이동`}
-                        title="오른쪽으로 이동"
-                      >
-                        <ArrowRight size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeSlot(idx)}
-                        aria-label={`V${idx + 1} 제거`}
-                        title="제거"
-                      >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="multi-slot-name" title={entry.version ? formatVersionLabel(entry.version) : uploadName(entry.upload)}>
-                    <strong>{shortVersionLabel(entry.version, entry.upload)}</strong>
-                    {entry.version?.layout && <span className="tracking-layout-pill">{entry.version.layout}</span>}
-                    {entry.candidate?.isPor && <span className="tracking-por-pill">PoR</span>}
-                  </div>
-                  {verUploads.length > 1 ? (
-                    <select
-                      className="multi-slot-upload-select"
-                      value={entry.upload.id}
-                      onChange={e => replaceSlotUpload(idx, e.target.value)}
-                      aria-label={`V${idx + 1} 실행 파일 선택`}
-                      title={uploadName(entry.upload)}
-                    >
-                      {verUploads.map(u => (
-                        <option key={u.id} value={u.id} disabled={u.id !== entry.upload.id && selectedUploadIds.includes(u.id)}>
-                          {uploadName(u)}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <small className="multi-slot-corner" title={uploadName(entry.upload)}>{cornerLabel}</small>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </div>
-      )}
 
       {!collapsed && (
         !block ? (
@@ -530,6 +431,103 @@ export function MultiVersionSelector({
             </div>
           </div>
         )
+      )}
+
+      {/* Selected versions order strip (always visible when >= 1 version selected).
+          Below the picker, so ticking a version does not push the list away. */}
+      {selectedEntries.length > 0 && (
+        <div className="multi-selected-strip" aria-label="선택된 비교 버전 순서">
+          <div className="multi-selected-head">
+            <strong>
+              <Layers size={14} />
+              선택된 버전 {selectedEntries.length} / {MAX_MULTI_VERSIONS}
+            </strong>
+            <small>★ 버튼으로 기준 버전을 바꾸거나 ←/→로 열 순서를 조정할 수 있습니다.</small>
+          </div>
+          <div className="multi-selected-chips">
+            {selectedEntries.map((entry, idx) => {
+              const isBaseline = idx === baselineIndex
+              const color = VERSION_SLOT_COLORS[idx % VERSION_SLOT_COLORS.length]
+              const verUploads = entry.candidate?.uploads || [entry.upload]
+              const cornerLabel = formatCornerLabel(entry.upload)
+              const mismatchCorner = Boolean(cornerFilter && cornerKey(entry.upload) !== cornerFilter)
+              return (
+                <div
+                  key={entry.upload.id}
+                  className={`multi-slot-card${isBaseline ? ' is-baseline' : ''}${mismatchCorner ? ' is-corner-mismatch' : ''}`}
+                  style={{ '--slot-color': color } as React.CSSProperties}
+                >
+                  <div className="multi-slot-top">
+                    <span className="multi-slot-tag">
+                      <i className="multi-slot-dot" aria-hidden="true" />
+                      V{idx + 1}
+                    </span>
+                    <button
+                      type="button"
+                      className={`multi-pin-btn${isBaseline ? ' is-active' : ''}`}
+                      onClick={() => onBaselineIndexChange(idx)}
+                      title={isBaseline ? '현재 비교 기준 버전' : '이 버전을 비교 기준으로 설정'}
+                      aria-pressed={isBaseline}
+                    >
+                      <Star size={12} fill={isBaseline ? 'currentColor' : 'none'} />
+                      <StableLabel reserve="기준 지정">{isBaseline ? '기준' : '기준 지정'}</StableLabel>
+                    </button>
+                    <div className="multi-slot-moves">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveSlot(idx, -1)}
+                        aria-label={`V${idx + 1} 왼쪽으로 이동`}
+                        title="왼쪽으로 이동"
+                      >
+                        <ArrowLeft size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === selectedEntries.length - 1}
+                        onClick={() => moveSlot(idx, 1)}
+                        aria-label={`V${idx + 1} 오른쪽으로 이동`}
+                        title="오른쪽으로 이동"
+                      >
+                        <ArrowRight size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeSlot(idx)}
+                        aria-label={`V${idx + 1} 제거`}
+                        title="제거"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="multi-slot-name" title={entry.version ? formatVersionLabel(entry.version) : uploadName(entry.upload)}>
+                    <strong>{shortVersionLabel(entry.version, entry.upload)}</strong>
+                    {entry.version?.layout && <span className="tracking-layout-pill">{entry.version.layout}</span>}
+                    {entry.candidate?.isPor && <span className="tracking-por-pill">PoR</span>}
+                  </div>
+                  {verUploads.length > 1 ? (
+                    <select
+                      className="multi-slot-upload-select"
+                      value={entry.upload.id}
+                      onChange={e => replaceSlotUpload(idx, e.target.value)}
+                      aria-label={`V${idx + 1} 실행 파일 선택`}
+                      title={uploadName(entry.upload)}
+                    >
+                      {verUploads.map(u => (
+                        <option key={u.id} value={u.id} disabled={u.id !== entry.upload.id && selectedUploadIds.includes(u.id)}>
+                          {uploadName(u)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <small className="multi-slot-corner" title={uploadName(entry.upload)}>{cornerLabel}</small>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
       )}
     </section>
   )

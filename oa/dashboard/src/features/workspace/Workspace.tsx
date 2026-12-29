@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, FileSearch, FolderKanban, History, Layers3, LogOut, Menu, RefreshCw, Search, X } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
@@ -22,6 +23,7 @@ import AIJobsButton from '@/features/ai/AIJobsButton'
 import WorkspaceWorkbench from './WorkspaceWorkbench'
 import { WorkspaceReportDialog } from './WorkspaceReportDialog'
 import PersonalAiToken from '@/features/ai/PersonalAiToken'
+import { Toast } from '@/components/ui/toast'
 import SubmissionIntake from './SubmissionIntake'
 import WorkspaceRemoval from './WorkspaceRemoval'
 import { ReportReviewState, SanityItemStatusTable } from './SanityItemStatus'
@@ -599,7 +601,7 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
             </div>
           </section>
         )}
-        {error && <div className="ws-error" role="alert">{error}</div>}{Object.entries(readErrors).filter(([, message]) => message).map(([resource, message]) => <div key={resource} className="ws-error" role="alert">{readLabels[resource as keyof typeof readLabels]} 조회 실패 · {message}</div>)}{notice && <div className="ws-notice" role="status"><Check size={16} />{notice}</div>}
+        <Toast tone="error" message={error} onDismiss={() => setError('')} />{Object.entries(readErrors).filter(([, message]) => message).map(([resource, message]) => <div key={resource} className="ws-error" role="alert">{readLabels[resource as keyof typeof readLabels]} 조회 실패 · {message}</div>)}<Toast message={notice} onDismiss={() => setNotice('')} />
         {!overview && (view === 'overview' || (!atlas && !effectiveProject) || (atlas && !atlas.catalog)) ? readErrors.overview ? <div className="ws-empty"><FolderKanban /><h2>프로젝트 현황을 불러오지 못했습니다.</h2><p>위 오류를 확인하고 새로고침하세요.</p></div> : <Loading lines={4} /> : !effectiveProject ? <div className="ws-empty"><FolderKanban /><h2>{atlas ? !(selectorProjects.length) ? '배정된 프로젝트가 없습니다.' : projectId ? '선택한 프로젝트의 로그를 조회할 수 없습니다.' : '조회할 프로젝트를 선택해 주세요.' : '배정된 프로젝트가 없습니다.'}</h2><p>{atlas ? !(selectorProjects.length) ? production ? '홈에서 담당 프로젝트의 멤버 권한을 신청해 주세요.' : '프로젝트 담당자에게 배정을 요청해 주세요.' : '위에서 프로젝트를 선택하면 블록별 현황과 검사 결과를 확인할 수 있습니다.' : production ? '홈에서 담당 프로젝트의 멤버 권한을 신청해 주세요.' : '프로젝트 담당자에게 배정을 요청해 주세요.'}</p>{production && <a href={appUrl('/')}>홈에서 프로젝트·권한 확인</a>}</div> : <>
           {view === 'overview' && project ? <>
             <div className="ws-statistics"><section><span>수신 보고서</span><strong>{n(totals!.total)}<small>건</small></strong></section><section><span>도구 결과 FAIL</span><strong className="ws-danger-text">{n(totals!.fail)}<small>건</small></strong></section><section><span>판정 보류·미수신</span><strong>{n(totals!.unknown)}<small>건</small></strong></section><section><span>PoR 지정</span><strong>{totals!.por}<small>/ {project.blocks.length}블록</small></strong></section></div>
@@ -628,8 +630,8 @@ function WorkspacePage({ session, routeSearch, onExpired, onLogout }: { session:
                         {reports.groups.length > 0 && <div className="ws-report-filters"><div className="ws-search"><Search size={15} /><Input aria-label="Sanity 보고서 검색" value={search} placeholder="보고서, 항목, 규칙 검색" onChange={e => { setSearch(e.target.value); setOffset(0) }} /></div>
                           {availableFamilies.length > 1 && <select aria-label="도구 필터" value={family} onChange={e => { setFamily(e.target.value); setOffset(0) }}><option value="">모든 도구</option>{availableFamilies.map(tool => <option key={tool} value={tool}>{formatFamilyLabel(tool)}</option>)}</select>}
                           <select aria-label="결과 필터" value={status} onChange={e => { setStatus(e.target.value); setOffset(0) }}><option value="">모든 결과</option>{['PASS', 'FAIL', 'UNKNOWN', 'MISSING'].map(value => <option key={value} value={value}>{labels[value]}</option>)}</select>
-                          <Button variant="ghost" size="sm" aria-pressed={showReportDetails} onClick={() => setShowReportDetails(value => !value)}>{showReportDetails ? '기본 열 보기' : '상세 열 보기'}</Button>
-                          <Button variant="outline" size="sm" aria-pressed={includeHistory} onClick={() => { setIncludeHistory(v => !v); setOffset(0) }}>{includeHistory ? '최신 제출만 보기' : '제출 이력 포함'}</Button>
+                          <Button variant="ghost" size="sm" aria-pressed={showReportDetails} onClick={() => setShowReportDetails(value => !value)}><StableLabel reserve="기본 열 보기">{showReportDetails ? '기본 열 보기' : '상세 열 보기'}</StableLabel></Button>
+                          <Button variant="outline" size="sm" aria-pressed={includeHistory} onClick={() => { setIncludeHistory(v => !v); setOffset(0) }}><StableLabel reserve="최신 제출만 보기">{includeHistory ? '최신 제출만 보기' : '제출 이력 포함'}</StableLabel></Button>
                         </div>}
                       </header>
                     })()}

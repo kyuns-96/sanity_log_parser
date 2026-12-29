@@ -580,18 +580,6 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
           >
             <Camera size={14} aria-hidden="true" />캡처
           </button>
-          {canWrite && allowReviewTools && (
-            <button
-              type="button"
-              className="fp-seg-icon"
-              aria-pressed={tool === 'pin'}
-              aria-label="리뷰 핀"
-              title="리뷰 핀 — 도면을 클릭해 코멘트 핀 남기기"
-              onClick={() => onToolChange('pin')}
-            >
-              <MapPin size={14} aria-hidden="true" />
-            </button>
-          )}
           <button
             type="button"
             aria-pressed={tool === 'sandbox'}
@@ -639,6 +627,18 @@ export const FloorplanCanvasHeader = memo(function FloorplanCanvasHeader({
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
+          )}
+          {canWrite && allowReviewTools && (
+            <button
+              type="button"
+              className="fp-seg-icon"
+              aria-pressed={tool === 'pin'}
+              aria-label="리뷰 핀"
+              title="리뷰 핀 — 도면을 클릭해 코멘트 핀 남기기"
+              onClick={() => onToolChange('pin')}
+            >
+              <MapPin size={14} aria-hidden="true" />
+            </button>
           )}
         </div>
 

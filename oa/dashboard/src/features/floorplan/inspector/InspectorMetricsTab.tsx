@@ -443,7 +443,7 @@ export function InspectorMetricsTab({
                 title="LVT_LLP · RVT_LLP · HVT_LLP를 일반 Vth와 구분해 상세히 봅니다 (히트맵 연동)"
                 onClick={() => onVtSplitLlpChange(!vtSplitLlp)}
               >
-                {vtSplitLlp ? 'LLP 구분 켜짐' : 'LLP 구분'}
+                LLP 구분
               </button>
             </div>
             {vtSplitLlp && (
@@ -526,7 +526,7 @@ export function InspectorMetricsTab({
                   title="LVT_LLP · RVT_LLP · HVT_LLP 구분 보기 켜기/끄기"
                   onClick={() => onVtSplitLlpChange(!vtSplitLlp)}
                 >
-                  {vtSplitLlp ? 'LLP 구분 켜짐' : 'LLP 구분'}
+                  LLP 구분
                 </button>
               </div>
               <VtTargetAndHeatmapBlock

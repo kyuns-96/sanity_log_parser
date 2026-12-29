@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowRight, Boxes, Check, CheckCircle2, ChevronRight, Clock3, Crown, FolderPlus, KeyRound, Link2, Pencil, Pin, Plus, RefreshCw, ShieldCheck, Star, Trash2 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { isExplicitTopBlock, isProjectTopBlock, sortProjectBlocks, useAtlas } from './atlasContext'
 import type { AtlasBlock, AtlasProject, AtlasVersion, UnboundArea } from './atlasContext'
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
@@ -19,6 +20,7 @@ import {
 } from './HomeProjectAccess'
 import type { ProjectFilterKind } from './HomeProjectAccess'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Toast } from '@/components/ui/toast'
 
 export default function AtlasHome() {
   const atlas = useAtlas()!
@@ -38,6 +40,10 @@ export default function AtlasHome() {
   const [projectFilter, setProjectFilter] = useState<ProjectFilterKind>('all')
   const [requestDialog, setRequestDialog] = useState<{ initialProjectId: string | null } | null>(null)
   const [historyDialog, setHistoryDialog] = useState<{ initialTab: 'grants' | 'requests' } | null>(null)
+  // Starring a project must not reorder the list under the pointer: the order and groups seen at the
+  // first change hold until the user leaves this page (hiding it runs this cleanup too).
+  const [heldOrder, setHeldOrder] = useState<{ ids: string[]; favorites: Set<string> } | null>(null)
+  useEffect(() => () => setHeldOrder(null), [])
 
   const catalog = atlas.catalog
   const canWrite = !!atlas.project?.can_write
@@ -89,7 +95,11 @@ export default function AtlasHome() {
   )
 
   const homeProjects = useMemo<AtlasProject[]>(() => {
-    const grantedList = catalog?.projects || []
+    let grantedList = catalog?.projects || []
+    if (heldOrder) {
+      const rank = (id: string) => { const index = heldOrder.ids.indexOf(id); return index < 0 ? heldOrder.ids.length : index }
+      grantedList = [...grantedList].sort((a, b) => rank(a.id) - rank(b.id))
+    }
     if (!accessEnabled || !accessCatalog?.projects?.length) return grantedList
     const byId = new Map<string, AtlasProject>(grantedList.map(project => [project.id, project]))
     const merged: AtlasProject[] = [...grantedList]
@@ -104,7 +114,7 @@ export default function AtlasHome() {
       })
     }
     return merged
-  }, [catalog?.projects, accessEnabled, accessCatalog])
+  }, [catalog?.projects, accessEnabled, accessCatalog, heldOrder])
 
   const accessState = useMemo(
     () => buildProjectAccessState(homeProjects, myAccess),
@@ -141,15 +151,17 @@ export default function AtlasHome() {
   }, [homeProjects, accessEnabled, projectFilter, accessState.byProjectId, accessibleProjectIds, favoriteIdSet])
 
   const favoriteFilteredCount = useMemo(
-    () => filteredProjects.filter(project => accessibleProjectIds.has(project.id) && favoriteIdSet.has(project.id)).length,
-    [filteredProjects, accessibleProjectIds, favoriteIdSet],
+    () => filteredProjects.filter(project => accessibleProjectIds.has(project.id) && (heldOrder?.favorites || favoriteIdSet).has(project.id)).length,
+    [filteredProjects, accessibleProjectIds, favoriteIdSet, heldOrder],
   )
   const showGroupLabels = projectFilter !== 'favorites'
     && favoriteFilteredCount > 0
     && favoriteFilteredCount < filteredProjects.length
 
+  const holdOrder = () => setHeldOrder(previous => previous || { ids: homeProjects.map(item => item.id), favorites: favoriteIdSet })
+
   async function handleToggleFavorite(project: AtlasProject) {
-    setError(''); setNotice('')
+    setError(''); setNotice(''); holdOrder()
     try {
       const hadDefault = Boolean(atlas.defaultProjectId)
       const wasDefault = atlas.defaultProjectId === project.id
@@ -173,7 +185,7 @@ export default function AtlasHome() {
   }
 
   async function handleToggleDefaultFocus(project: AtlasProject) {
-    setError(''); setNotice('')
+    setError(''); setNotice(''); holdOrder()
     const clearing = atlas.defaultProjectId === project.id
     try {
       await atlas.setDefaultFocusProject(clearing ? null : project.id)
@@ -294,7 +306,7 @@ export default function AtlasHome() {
         onRetry={() => void loadMyAccess()}
       />
     )}
-    {error && <p className="atlas-message error" role="alert">{error}</p>}{notice && <p className="atlas-message" role="status">{notice}</p>}
+    <Toast tone="error" message={error} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} />
     <section className="atlas-selection" aria-label="선택한 범위">
       <div className="atlas-selection-path"><span>선택한 범위</span>
         <ol>
@@ -349,16 +361,14 @@ export default function AtlasHome() {
             </div>
           )}
         </header>
-        {(accessEnabled || favoriteCount > 0) && homeProjects.length > 0 && (
+        {homeProjects.length > 0 && (
           <div className="atlas-picker-filter" role="group" aria-label="프로젝트 필터">
             <button type="button" aria-pressed={projectFilter === 'all'} onClick={() => setProjectFilter('all')}>
               전체 <span>{homeProjects.length}</span>
             </button>
-            {favoriteCount > 0 && (
-              <button type="button" aria-pressed={projectFilter === 'favorites'} onClick={() => setProjectFilter('favorites')}>
-                <Star size={12} fill="currentColor" aria-hidden="true" className="atlas-filter-star" />관심 <span>{favoriteCount}</span>
-              </button>
-            )}
+            <button type="button" disabled={!favoriteCount} aria-pressed={projectFilter === 'favorites'} onClick={() => setProjectFilter('favorites')}>
+              <Star size={12} fill="currentColor" aria-hidden="true" className="atlas-filter-star" />관심 <span>{favoriteCount}</span>
+            </button>
             {accessEnabled && (
               <>
                 <button type="button" aria-pressed={projectFilter === 'member'} onClick={() => setProjectFilter('member')}>
@@ -514,7 +524,7 @@ export default function AtlasHome() {
                     : '선택한 블록을 이 프로젝트의 TOP(Full-chip)으로 지정합니다'}
                   onClick={() => void updateTopBlock(isSelectedExplicitTop ? null : atlas.block!.id)}
                 >
-                  <Crown size={14} />{isSelectedExplicitTop ? 'TOP 해제' : 'TOP 지정'}
+                  <Crown size={14} /><StableLabel reserve="TOP 해제">{isSelectedExplicitTop ? 'TOP 해제' : 'TOP 지정'}</StableLabel>
                 </button>
               )}
               {catalog?.can_manage_catalog && atlas.block && <button type="button" className="atlas-button secondary" onClick={() => setDeletingBlock({ project: atlas.project!, block: atlas.block! })}><Trash2 size={14} />블록 삭제</button>}
@@ -767,6 +777,6 @@ function LocalBinding() {
       {atlas.block && <label>기존 수치 블록{atlas.block.area_id ? <span>연결됨</span> : <select required value={block} onChange={event => { setBlock(event.target.value); setVersion('') }}><option value="">블록 선택</option>{rows.blocks.filter(row => row.project_id === projectId).map(row => <option key={row.id} value={row.id}>{label(row)}</option>)}</select>}</label>}
       {atlas.version && <label>기존 수치 버전<select required value={version} onChange={event => setVersion(event.target.value)}><option value="">버전 선택</option>{rows.versions.filter(row => row.project_id === projectId && (!row.block_id || row.block_id === blockId)).map(row => <option key={row.id} value={row.id}>{label(row)}</option>)}</select></label>}
       {needsLineage && <label>명시적 수치 계보<select required value={previous} onChange={event => setPrevious(event.target.value)}><option value="">계보 시작 또는 이전 버전 선택</option><option value="null">이 버전에서 계보 시작</option>{atlas.block?.versions.filter(item => item.id !== atlas.version?.id).map(item => <option key={item.id} value={JSON.stringify(item.id)}>{item.net_ver} · {item.revision} · {item.layout}</option>)}</select></label>}
-    </div>{error && <p className="atlas-message error" role="alert">{error} 화면을 새로고침한 후 필요한 경우 직접 다시 연결하세요. 자동 재시도하지 않습니다.</p>}{notice && <p className="atlas-message" role="status">{notice}</p>}<button className="atlas-button secondary" disabled={busy || !!atlas.version?.area_id || needsLineage && !previous}>{busy ? '연결 중…' : atlas.version?.area_id ? '이미 연결된 버전' : '선택한 실제 데이터 연결'}</button></form>}
+    </div>{error && <p className="atlas-message error" role="alert">{error} 화면을 새로고침한 후 필요한 경우 직접 다시 연결하세요. 자동 재시도하지 않습니다.</p>}<Toast message={notice} onDismiss={() => setNotice('')} /><button className="atlas-button secondary" disabled={busy || !!atlas.version?.area_id || needsLineage && !previous}>{busy ? '연결 중…' : atlas.version?.area_id ? '이미 연결된 버전' : '선택한 실제 데이터 연결'}</button></form>}
   </details>
 }

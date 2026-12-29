@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Copy, FileText, LoaderCircle, Mail } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { date, request, type Auth } from './api'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { Badge, Button, Empty } from './components/workspace'
@@ -206,7 +207,7 @@ export function ReportsView({ auth, areaProjectId, refreshVersion, onOpenCompari
                   </small>
                 </div>
                 <Button variant="outline" size="sm" onClick={copyBody}>
-                  <Copy size={14} />{copied ? '복사됨' : '본문 복사'}
+                  <Copy size={14} /><StableLabel reserve="본문 복사">{copied ? '복사됨' : '본문 복사'}</StableLabel>
                 </Button>
               </div>
 

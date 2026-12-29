@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { appUrl } from '@/lib/appUrl'
 import { CREDENTIAL_ERROR_MESSAGES, formatCredentialErrorMessage } from '@/lib/apiErrors'
 import { fetchJson } from '@/lib/fetchJson'
+import { Toast } from '@/components/ui/toast'
 import './ai.css'
 
 type Status = { registered: boolean; revision: number; connection_changed?: boolean; expired?: boolean; expires_soon?: boolean; expires_at?: string | null }
@@ -63,7 +64,7 @@ export default function ConnectionCredentials({ onBusyChange }: { onBusyChange: 
   }
   return <section className="ai-personal-connections" aria-label="AI 연결별 개인 인증값">
     {loading && <p role="status">등록된 AI 연결을 확인하고 있습니다.</p>}
-    {error && <p role="alert" className="ws-error">{error}</p>}{notice && <p role="status" className="ws-notice">{notice}</p>}
+    {error && <p role="alert" className="ws-error">{error}</p>}<Toast message={notice} onDismiss={() => setNotice('')} />
     {!loading && !error && !entries.length && <p>등록된 AI 연결이 없습니다. 관리자에게 AI 연결 등록을 요청해 주세요.</p>}
     {entries.map(entry => <Credentials key={entry.id} connection={entry} busy={busy} onSave={token => void change(entry, token)} />)}
   </section>

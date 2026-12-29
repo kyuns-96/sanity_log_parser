@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react'
 import { ChevronDown, ChevronRight, GitBranch, ListFilter, LoaderCircle, Maximize2, Minimize2, Route, Search, SlidersHorizontal } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Badge } from '@/components/ui/badge'
 import { CtsAnalyzerDock, type CtsPanelTab } from '../CtsAnalyzerDock'
 import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
@@ -275,7 +276,7 @@ export function InspectorCtsTab({
                   aria-pressed={ctsView.enabled}
                   onClick={() => onCtsViewChange({ ...ctsView, enabled: !ctsView.enabled })}
                 >
-                  {ctsView.enabled ? '오버레이 켜짐' : '오버레이 꺼짐'}
+                  <StableLabel reserve="오버레이 켜짐">{ctsView.enabled ? '오버레이 켜짐' : '오버레이 꺼짐'}</StableLabel>
                 </button>
               </div>
             </div>

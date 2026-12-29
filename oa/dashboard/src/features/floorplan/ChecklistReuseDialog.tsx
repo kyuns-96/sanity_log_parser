@@ -19,11 +19,13 @@ import {
   Upload,
   User,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { downloadText } from '@/lib/download'
+import { Toast } from '@/components/ui/toast'
 import {
   floorplanRequest,
   type AhbSramEntry,
@@ -780,7 +782,7 @@ export function ChecklistReuseDialog({
         </div>
 
         {error && <div className="fp-error-banner" role="alert">{error}</div>}
-        {presetNotice && <div className="fp-notice-banner" role="status">{presetNotice}</div>}
+        <Toast message={presetNotice} onDismiss={() => setPresetNotice('')} />
 
         {lastReport && (
           <div className="fp-reuse-report" role="status">
@@ -1091,7 +1093,7 @@ export function ChecklistReuseDialog({
                     disabled={savingPreset || !saveName.trim() || (!saveIncTpl && !saveIncViews && !(saveScope !== 'shared' && saveIncAhb))}
                     onClick={() => void handleSavePreset()}
                   >
-                    <Bookmark size={13} />{savingPreset ? '저장 중…' : '프리셋으로 저장'}
+                    <Bookmark size={13} /><StableLabel reserve="프리셋으로 저장">{savingPreset ? '저장 중…' : '프리셋으로 저장'}</StableLabel>
                   </Button>
                 </div>
               </section>
@@ -1281,7 +1283,7 @@ export function ChecklistReuseDialog({
                     disabled={vpSaving || !hasActiveVersion || !vpSaveName.trim()}
                     onClick={() => void handleSaveViewerPresetInDialog()}
                   >
-                    <Bookmark size={13} />{vpSaving ? '저장 중…' : '뷰어 프리셋으로 저장'}
+                    <Bookmark size={13} /><StableLabel reserve="뷰어 프리셋으로 저장">{vpSaving ? '저장 중…' : '뷰어 프리셋으로 저장'}</StableLabel>
                   </Button>
                 </div>
               </section>
@@ -1621,7 +1623,7 @@ export function ChecklistReuseDialog({
                           disabled={vpSaving}
                           onClick={() => void handleSaveViewerJsonToLibrary()}
                         >
-                          <Bookmark size={12} />{vpSaving ? '저장 중…' : '내 프리셋에 저장'}
+                          <Bookmark size={12} /><StableLabel reserve="내 프리셋에 저장">{vpSaving ? '저장 중…' : '내 프리셋에 저장'}</StableLabel>
                         </Button>
                       </div>
                     </div>

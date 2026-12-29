@@ -192,7 +192,6 @@
 .tm-seg-btn.is-active {
   background: var(--primary, #2563eb);
   color: #ffffff;
-  font-weight: 600;
 }
 
 .tm-qor-layout {

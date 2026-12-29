@@ -5,6 +5,8 @@ import { extractErrorMessage } from '@/lib/apiErrors'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { downloadText } from '@/lib/download'
 import { pretty, type TrackingRecord, nameOf, text } from '@/features/area-power/api'
+import { StableLabel } from '@/components/ui/stable-label'
+import { Toast } from '@/components/ui/toast'
 
 export { Button }
 export function Field({ label, hint, children, className = '' }: { label: string; hint?: string; children: ReactNode; className?: string }) {
@@ -59,7 +61,7 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
   function download() {
     downloadText(value, 'metadata.json', 'application/json')
   }
-  return <span className="copy-control"><Button type="button" variant="ghost" size="sm" onClick={copy} aria-label={label}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? '복사됨' : label}</Button>{error && <small role="alert">{error}<Button type="button" variant="ghost" size="sm" onClick={download}><Download size={14} />JSON 내려받기</Button></small>}</span>
+  return <span className="copy-control"><Button type="button" variant="ghost" size="sm" onClick={copy} aria-label={label}>{copied ? <Check size={14} /> : <Copy size={14} />}<StableLabel reserve={label.length > 3 ? label : '복사됨'}>{copied ? '복사됨' : label}</StableLabel></Button>{error && <small role="alert">{error}<Button type="button" variant="ghost" size="sm" onClick={download}><Download size={14} />JSON 내려받기</Button></small>}</span>
 }
 export function RecordOptions({ records }: { records: TrackingRecord[] }) {
   return <>{records.map(record => <option key={record.id} value={record.id}>{nameOf(record)} · r{record.revision} · {record.id.slice(0, 8)}</option>)}</>
@@ -80,7 +82,9 @@ export function useAction() {
     try { await action(); setNotice(success) } catch (cause) { setError(extractErrorMessage(cause, '요청에 실패했습니다.')) }
     finally { active.current = false; setBusy(false) }
   }
-  return { busy, error, notice, run, feedback: <>{error && <div className="notice error" role="alert">{error}</div>}{notice && <div className="notice success" role="status">{notice}</div>}</> }
+  return { busy, error, notice, run, feedback: <><Toast tone="error" message={error} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} /></>,
+    /** For native modal dialogs, which sit above every toast. */
+    inlineFeedback: <>{error && <div className="notice error" role="alert">{error}</div>}{notice && <div className="notice success" role="status">{notice}</div>}</> }
 }
 export function Submit({ busy, children }: { busy: boolean; children: ReactNode }) {
   return <Button type="submit" disabled={busy}>{busy && <LoaderCircle size={16} className="spin" />}{children}</Button>

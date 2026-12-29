@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Download, Info, Layers, LoaderCircle } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -225,7 +226,7 @@ export function TopVisioExportDialog({
             onClick={() => void onConfirmExport(opts)}
           >
             {exporting ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}
-            <span>{exporting ? '생성 중…' : '.vsdx 다운로드'}</span>
+            <span><StableLabel reserve=".vsdx 다운로드">{exporting ? '생성 중…' : '.vsdx 다운로드'}</StableLabel></span>
           </Button>
         </DialogFooter>
       </DialogContent>

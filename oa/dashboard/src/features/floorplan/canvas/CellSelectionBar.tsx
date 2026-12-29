@@ -15,6 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import type { CellPackStore, CellTreeNode } from '../cellPack'
 import type { CellNamePackStore } from '../cellNamePack'
 import type { ModuleRegionSummary } from '../floorplanApi'
@@ -679,7 +680,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
   return (
     <div
       ref={barRootRef}
-      className={`fp-cell-select-bar${expanded ? ' is-expanded' : ''}`}
+      className={`fp-cell-select-bar${expanded ? ' is-expanded' : ''}${pickerOpen && hasModules ? ' is-picking' : ''}`}
       style={topOffset > 0 ? { top: 10 + topOffset } : undefined}
       role="region"
       aria-label="통합 선택 및 색칠 도구"
@@ -698,7 +699,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
           >
             <Layers size={13} aria-hidden="true" />
             <span>모듈 선택</span>
-            {selKind === 'module' && <b className="fp-cell-mode-badge">{selModCount}</b>}
+            {(selKind === 'module' || pickerOpen) && <b className="fp-cell-mode-badge" style={selKind === 'module' ? undefined : { visibility: 'hidden' }}>{selKind === 'module' ? selModCount : 0}</b>}
             <ChevronDown size={11} aria-hidden="true" />
           </button>
         )}
@@ -947,10 +948,11 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                     </button>
                   )}
 
-                  {(selKind === 'module' || selKind === 'macro') && activeAnyPainted && onSetSelectedFillStyle && (
+                  {(selKind === 'module' || selKind === 'macro') && onSetSelectedFillStyle && (
                     <button
                       type="button"
                       className="fp-cell-bar-btn"
+                      disabled={!activeAnyPainted}
                       title={
                         moduleOrMacroStats.uniformStyle === 'outline'
                           ? '내부 전체 채우기로 전환'
@@ -964,7 +966,7 @@ export const CellSelectionBar = memo(function CellSelectionBar({
                       {moduleOrMacroStats.uniformStyle === 'outline'
                         ? <Square size={11} aria-hidden="true" />
                         : <SquareDashed size={11} aria-hidden="true" />}
-                      <span>{moduleOrMacroStats.uniformStyle === 'outline' ? '채우기' : '윤곽선'}</span>
+                      <StableLabel reserve="윤곽선">{moduleOrMacroStats.uniformStyle === 'outline' ? '채우기' : '윤곽선'}</StableLabel>
                     </button>
                   )}
 

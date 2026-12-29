@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react'
 import { formatKoNumber as n } from '@/lib/utils'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -168,39 +169,6 @@ export function WorkbenchGroupTree({
           })}
         </div>
       )}
-      {step === 1 && mergeMode && !historyEvent && (
-        <div className="ws-merge-selection" aria-label="그룹 병합 선택">
-          <p>같은 에러 코드·모드의 그룹을 2개 이상 선택하세요. 검색·페이지를 바꿔도 선택이 유지됩니다.</p>
-          <strong role="status">{n(selectedGroups.size)}개 그룹 · 로그 {n(mergeRecordCount)}건 선택</strong>
-          {!!selectedGroups.size && (
-            <ul aria-label="병합할 그룹">
-              {mergeGroups.map(group => (
-                <li key={group.id}>
-                  <span>{group.label}<small>로그 {n(group.record_count)}건</small></span>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`${group.label} 병합 선택 해제`}
-                    disabled={!writable}
-                    onClick={() => onSelectGroups([group.id], false)}
-                  >
-                    <X size={13} />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-          {mergeConflict && <p role="alert" className="ws-error">에러 코드나 모드가 다른 그룹은 병합할 수 없습니다.</p>}
-          <Button
-            className="ws-group-merge"
-            variant="outline"
-            disabled={!writable || dirtyName || dirtyRationale || selectedGroups.size < 2 || mergeConflict}
-            onClick={onOpenMergeEditor}
-          >
-            선택한 {selectedGroups.size}개 그룹 병합
-          </Button>
-        </div>
-      )}
       <div className="ws-tree-toolbar">
         <label>
           <span className="sr-only">그룹 검색</span>
@@ -245,7 +213,7 @@ export function WorkbenchGroupTree({
             disabled={!writable || dirtyName || dirtyRationale || totalSummaryGroups < 2}
             onClick={onToggleMergeMode}
           >
-            {mergeMode ? '취소' : '병합'}
+            <StableLabel reserve="병합">{mergeMode ? '취소' : '병합'}</StableLabel>
           </Button>
         )}
       </div>
@@ -391,6 +359,39 @@ export function WorkbenchGroupTree({
         })}
       </div>
       {groups && !groups.total && <p className="ws-muted">검색 결과가 없습니다.</p>}
+      {step === 1 && mergeMode && !historyEvent && (
+        <div className="ws-merge-selection" aria-label="그룹 병합 선택">
+          <p>같은 에러 코드·모드의 그룹을 2개 이상 선택하세요. 검색·페이지를 바꿔도 선택이 유지됩니다.</p>
+          <strong role="status">{n(selectedGroups.size)}개 그룹 · 로그 {n(mergeRecordCount)}건 선택</strong>
+          {!!selectedGroups.size && (
+            <ul aria-label="병합할 그룹">
+              {mergeGroups.map(group => (
+                <li key={group.id}>
+                  <span>{group.label}<small>로그 {n(group.record_count)}건</small></span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`${group.label} 병합 선택 해제`}
+                    disabled={!writable}
+                    onClick={() => onSelectGroups([group.id], false)}
+                  >
+                    <X size={13} />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {mergeConflict && <p role="alert" className="ws-error">에러 코드나 모드가 다른 그룹은 병합할 수 없습니다.</p>}
+          <Button
+            className="ws-group-merge"
+            variant="outline"
+            disabled={!writable || dirtyName || dirtyRationale || selectedGroups.size < 2 || mergeConflict}
+            onClick={onOpenMergeEditor}
+          >
+            선택한 {selectedGroups.size}개 그룹 병합
+          </Button>
+        </div>
+      )}
       {step === 1 && canEdit && !historyEvent && (selectedRecordsCount > 0 || !!drag.drag) && (
         <button
           type="button"

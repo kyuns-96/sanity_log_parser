@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Camera, Check, CheckCircle2, Copy, Download, ExternalLink, Eye, FileText, KeyRound, LayoutGrid, Plus, RefreshCw, Rows3, Send, SlidersHorizontal, X } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { extractErrorMessage } from '@/lib/apiErrors'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { downloadText } from '@/lib/download'
+import { Toast } from '@/components/ui/toast'
 import {
   AHB_CHECKLIST_ITEM_ID,
   CMU_CHECKLIST_ITEM_ID,
@@ -406,7 +408,7 @@ export function ConfluencePublishDialog({
 
         {error && <p className="fp-error-banner" role="alert">{error}</p>}
         {capturing && captureProgress && <p className="fp-notice-banner" role="status">{captureProgress}</p>}
-        {!capturing && notice && <p className="fp-notice-banner" role="status">{notice}</p>}
+        <Toast message={capturing ? '' : notice} onDismiss={() => setNotice('')} />
 
         {dialogTab === 'compose' ? (
           <div className="fp-conf-grid">
@@ -452,7 +454,7 @@ export function ConfluencePublishDialog({
                     disabled={capturing}
                     onClick={() => void runBatchCapture()}
                   >
-                    <RefreshCw size={12} />{capturing ? '캡처 중…' : '다시 캡처'}
+                    <RefreshCw size={12} /><StableLabel reserve="다시 캡처">{capturing ? '캡처 중…' : '다시 캡처'}</StableLabel>
                   </Button>
                 </div>
               </div>
@@ -473,7 +475,7 @@ export function ConfluencePublishDialog({
                             {snap ? (
                               <img src={snap.data_url} alt={cv.caption} title={`${cv.caption} (${fmtKb(snap.byte_length)})`} />
                             ) : (
-                              <span className="fp-muted-note">{capturing ? '캡처 중…' : '대기 중'}</span>
+                              <span className="fp-muted-note"><StableLabel reserve="캡처 중…">{capturing ? '캡처 중…' : '대기 중'}</StableLabel></span>
                             )}
                           </div>
                           <div className="fp-custom-shot-foot">

@@ -73,7 +73,7 @@ test('single-log drag saves a real MOVE, keeps source/PoR, and reloads in the de
   await expect(page.locator('.ws-heading, .ws-version-bar, .ws-por-summary, .ws-item-catalog')).toHaveCount(0)
   await expect(page.locator('.ws-workbench-support details[open]')).toHaveCount(0)
   await pointerDrop(page, 'single', target(page))
-  await expect(page.locator('.ws-notice')).toContainText('변경 이력을 저장')
+  await expect(page.locator('.app-toast')).toContainText('변경 이력을 저장')
   const after = await assertPartition(page, 'single')
   expect(after.revision).toBe(before.revision+1)
   expect(after.current.groups.find(group => group.id === 'qa-delay')?.record_ids).toContain(`${report('single')}-e-001`)

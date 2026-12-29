@@ -418,7 +418,6 @@ html.fp-inspector-pointer-resizing * {
   cursor: default;
   padding-right: 4px;
 }
-.fp-vtab.is-active .fp-vtab-btn { font-weight: 650; }
 .fp-vtab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 5px; }
 .fp-vtab-label {
   overflow: hidden;

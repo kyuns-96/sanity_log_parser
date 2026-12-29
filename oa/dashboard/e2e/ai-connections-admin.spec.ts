@@ -69,7 +69,7 @@ test('administrators can cancel and explicitly delete OA and VWP connections', a
   await row('OA').getByRole('button', { name: '삭제', exact: true }).click()
   await dialog.getByRole('button', { name: '연결 삭제', exact: true }).click()
   await expect(row('OA')).toHaveCount(0)
-  await expect(panel.getByRole('status').filter({ hasText: '연결을 삭제했습니다' })).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: '연결을 삭제했습니다' })).toBeVisible()
   await row('VWP').getByRole('button', { name: '삭제', exact: true }).click()
   await dialog.getByRole('button', { name: '연결 삭제', exact: true }).click()
   await expect(row('VWP')).toHaveCount(0)

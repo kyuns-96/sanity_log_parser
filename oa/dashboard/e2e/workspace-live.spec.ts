@@ -99,7 +99,7 @@ test.describe.serial('two-stage group review with separate multi-record QA fixtu
     await pipelineReport(page, 'qa-cluster-source')
     const pipeline = page.locator('.ws-workbench')
     await makeWorkbenchGroups(pipeline)
-    await expect(pipeline.locator('.ws-notice')).toContainText('분류 초안을 저장')
+    await expect(page.locator('.app-toast')).toContainText('분류 초안을 저장')
     await expect(pipeline.locator('.ws-review-progress > span').first()).toContainText('3개 그룹')
     const draft = (await (await page.request.get(pipelineBase + 'qa-cluster-source/clustering')).json()).current
     const targetGroup = draft.groups.find((group: { record_ids: string[] }) => group.record_ids.includes('qa-cluster-source-e-1'))
@@ -122,7 +122,7 @@ test.describe.serial('two-stage group review with separate multi-record QA fixtu
     await review.getByRole('radio', { name: /PASS/ }).check()
     await review.getByLabel('판정 근거', { exact: true }).fill('M1 구성에서 허용한 그룹의 예외를 확인했습니다.')
     await review.getByRole('button', { name: '판정 저장', exact: true }).click()
-    await expect(review.getByRole('status')).toContainText('사용자 판정과 근거를 저장했습니다.')
+    await expect(page.locator('.app-toast')).toContainText('사용자 판정과 근거를 저장했습니다.')
     const reviewPath = `/groups/${targetGroup.id}/review`
     const currentReview = await (await page.request.get(pipelineBase + 'qa-cluster-source' + reviewPath)).json()
     await pipelinePost(page, 'qa-cluster-source', reviewPath, {
@@ -163,7 +163,7 @@ test.describe.serial('two-stage group review with separate multi-record QA fixtu
     await gpuWorkspace(page); await pipelineReport(page, 'qa-cluster-target')
     const pipeline = page.locator('.ws-workbench')
     await makeWorkbenchGroups(pipeline)
-    await expect(pipeline.locator('.ws-notice')).toContainText('분류 초안을 저장')
+    await expect(page.locator('.app-toast')).toContainText('분류 초안을 저장')
     await expect(pipeline.locator('.ws-review-progress > span').first()).toContainText('2개 그룹')
     await openWorkbenchSupport(pipeline)
     await pipeline.getByText('현재 분류의 기준과 출처', { exact: true }).click()
@@ -226,7 +226,7 @@ test('all records are classified, cross-page edits precede group judgment, and a
     await expect(work.getByRole('button', { name: '분류 작업 취소', exact: true })).toHaveCount(0)
   }
   await makeWorkbenchGroups(work)
-  await expect(work.locator('.ws-notice')).toContainText('분류 초안을 저장', { timeout: 120000 })
+  await expect(page.locator('.app-toast')).toContainText('분류 초안을 저장', { timeout: 120000 })
   // One scrolling queue lists every group (up to 200) instead of 25 per page.
   await expect(work.locator('.ws-workbench-group-list button')).toHaveCount(100)
   await expect(work.locator('.ws-paged-record')).toHaveCount(50)

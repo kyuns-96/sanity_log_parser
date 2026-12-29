@@ -1,5 +1,7 @@
 import { useCallback } from 'react'
 import { AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeStart, AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeStart, AlertCircle, ArrowDownToLine, Camera, ClipboardCheck, Download, FlipHorizontal2, FlipVertical2, LayoutGrid, LoaderCircle, Lock, Magnet, Minus, Plus, Redo2, RotateCcw, RotateCw, Ruler, Save, Scan, Scissors, Sparkles, SplitSquareHorizontal, Trash2, Undo2, Unlock, X } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
+import { Toast } from '@/components/ui/toast'
 import { Button } from '@/components/ui/button'
 import { flipOrientX, flipOrientY, rotateOrient90, rotateOrientCw90, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type EditableBlockage, type EffectiveMacroBox, type FloorplanScene, type FlylineDirection, type FlylineMode, type FlylineQueryResponse, type MacroOverride, type NetRoutePackSummary } from '../floorplanApi'
 import { type ColorFillStyle, type ModuleLayer, type PreparedModuleRegion } from '../moduleContours'
@@ -1278,22 +1280,7 @@ export function FloorplanStageOverlays({
                     {(sandbox.unplacedCount ?? 0) > 0 ? <> · 미배치 <b>{sandbox.unplacedCount}</b></> : null}
                     {' · '}잠금 <b>{sandbox.lockedCount}</b>
                   </span>
-                  {sandboxNotice && (
-                    <span className="fp-sb-status is-warn" role="alert" title={sandboxNotice}>
-                      <i aria-hidden="true" />
-                      {sandboxNotice}
-                      {onDismissSandboxNotice && (
-                        <button
-                          type="button"
-                          onClick={onDismissSandboxNotice}
-                          aria-label="알림 닫기"
-                          style={{ marginLeft: 4, border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0 }}
-                        >
-                          <X size={11} />
-                        </button>
-                      )}
-                    </span>
-                  )}
+                  <Toast tone="error" message={sandboxNotice} onDismiss={() => onDismissSandboxNotice?.()} />
                   <span className="fp-push-right" />
                   {canWrite && (
                     <>
@@ -1391,23 +1378,22 @@ export function FloorplanStageOverlays({
                     <Scissors size={12} aria-hidden="true" />경계 자동 Chop
                   </button>
 
-                  {rulerAutoChop && (
-                    <button
-                      type="button"
-                      className={`fp-ruler-chip${rulerChannelsOnly ? ' is-on' : ''}`}
-                      aria-pressed={rulerChannelsOnly}
-                      title="자동 Chop 시 매크로·Blockage 내부 구간을 잘라내고 빈 채널 간격만 표시합니다"
-                      onClick={() => {
-                        const nextVal = !rulerChannelsOnly
-                        setRulerChannelsOnly(nextVal)
-                        if (rulers.some(r => r.autoChop)) {
-                          commitRulers(prev => prev.map(r => (r.autoChop ? { ...r, channelsOnly: nextVal } : r)))
-                        }
-                      }}
-                    >
-                      채널만 표시
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className={`fp-ruler-chip${rulerChannelsOnly ? ' is-on' : ''}`}
+                    aria-pressed={rulerChannelsOnly}
+                    disabled={!rulerAutoChop}
+                    title="자동 Chop 시 매크로·Blockage 내부 구간을 잘라내고 빈 채널 간격만 표시합니다"
+                    onClick={() => {
+                      const nextVal = !rulerChannelsOnly
+                      setRulerChannelsOnly(nextVal)
+                      if (rulers.some(r => r.autoChop)) {
+                        commitRulers(prev => prev.map(r => (r.autoChop ? { ...r, channelsOnly: nextVal } : r)))
+                      }
+                    }}
+                  >
+                    채널만 표시
+                  </button>
 
                   <button
                     type="button"
@@ -1426,23 +1412,22 @@ export function FloorplanStageOverlays({
                     title="가로·세로 L자 맨하탄 거리 측정 모드 (기본은 자유 대각선 · Shift+드래그로 즉시 전환)"
                     onClick={() => setRulerManhattan(v => !v)}
                   >
-                    {rulerManhattan ? '맨하탄 L자' : '자유 (Shift: 맨하탄)'}
+                    <StableLabel reserve="자유 (Shift: 맨하탄)">{rulerManhattan ? '맨하탄 L자' : '자유 (Shift: 맨하탄)'}</StableLabel>
                   </button>
 
                   <i className="fp-divider" aria-hidden="true" />
 
-                  {hasAutoChoppedRuler && (
-                    <button
-                      type="button"
-                      className="fp-ruler-action-btn"
-                      title="자동 Chop되거나 L자로 펼쳐진 구간을 개별 자(Ruler)로 분리 확정해 개별 삭제·재분할할 수 있게 합니다"
-                      onClick={() => {
-                        commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, rulerObstacles, makeRulerId) : [r])))
-                      }}
-                    >
-                      <SplitSquareHorizontal size={13} aria-hidden="true" />구간 개별화
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="fp-ruler-action-btn"
+                    disabled={!hasAutoChoppedRuler}
+                    title="자동 Chop되거나 L자로 펼쳐진 구간을 개별 자(Ruler)로 분리 확정해 개별 삭제·재분할할 수 있게 합니다"
+                    onClick={() => {
+                      commitRulers(prev => prev.flatMap(r => (r.autoChop || r.manhattan ? explodeRulerSegments(r, rulerObstacles, makeRulerId) : [r])))
+                    }}
+                  >
+                    <SplitSquareHorizontal size={13} aria-hidden="true" />구간 개별화
+                  </button>
 
                   <span className="fp-sb-count">측정 <b>{rulers.length}</b>개</span>
                   <IconButton label="자 실행 취소 (Ctrl+Z)" disabled={rulerUndoCount === 0} onClick={undoRulers}><Undo2 size={14} /></IconButton>

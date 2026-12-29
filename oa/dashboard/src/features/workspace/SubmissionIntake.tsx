@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Toast } from '@/components/ui/toast'
 import { WorkspaceError, workspaceRequest as request, workspaceTime as time } from './workspaceApi'
 import './workspace-addons.css'
 import PreservedSources, { type PreservedSource } from './PreservedSources'
@@ -91,7 +92,7 @@ export default function SubmissionIntake({ blockId, refresh, onComplete }: { blo
       </tr>)}</tbody></table></div>}
       {listing && listing.total > 25 && <div className="submission-intake-actions"><Button variant="outline" disabled={!offset} onClick={() => setOffset(v => Math.max(0, v - 25))}>이전 제출</Button><span>{offset + 1}–{Math.min(offset + 25, listing.total)} / {listing.total}</span><Button variant="outline" disabled={offset + 25 >= listing.total} onClick={() => setOffset(v => v + 25)}>다음 제출</Button></div>}
     </details>
-    {notice && <p role="status">{notice}</p>}{error && !selected && <p className="ws-error" role="alert">{error}</p>}
+    <Toast message={notice} onDismiss={() => setNotice('')} /><Toast tone="error" message={selected ? '' : error} onDismiss={() => setError('')} />
     <Dialog open={!!selected} onOpenChange={value => { if (!busy && !value) setSelected('') }}><DialogContent className="submission-intake-dialog">
       <DialogHeader><DialogTitle>제출 검사 범위 확인</DialogTitle><DialogDescription>제출자 표시는 인증된 계정이 아닙니다. 현재 블록 담당자의 계정으로 전체 예상 범위와 누락·제외 근거를 확정합니다.</DialogDescription></DialogHeader>
       {!detail ? <p role="status">제출을 불러오는 중입니다.</p> : <>

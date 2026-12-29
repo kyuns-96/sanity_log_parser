@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import type { CtsPanelTab } from './CtsAnalyzerDock'
@@ -96,6 +96,15 @@ export function FloorplanInspector(props: FloorplanInspectorProps) {
     setLocalTab(next)
     onInspectorTabChange?.(next)
   }
+  // The selected-macro card opens at the top of the tab. When the pick came from the list below it,
+  // scroll by the same amount so the clicked row stays under the pointer.
+  const clickedRow = useRef<{ row: HTMLElement; top: number } | null>(null)
+  useLayoutEffect(() => {
+    const clicked = clickedRow.current
+    clickedRow.current = null
+    const body = clicked?.row.isConnected ? clicked.row.closest<HTMLElement>('.fp-tab-body') : null
+    if (clicked && body) body.scrollTop += clicked.row.getBoundingClientRect().top - clicked.top
+  }, [selectedInst])
   const [pendingTab, setPendingTab] = useState<'layout' | 'cts' | 'review' | null>(null)
   useEffect(() => {
     if (!viewTransitionActive) setPendingTab(null)
@@ -410,7 +419,13 @@ export function FloorplanInspector(props: FloorplanInspectorProps) {
       </div>
 
       {tab === 'layout' && (
-        <div className="fp-tab-body">
+        <div
+          className="fp-tab-body"
+          onClickCapture={event => {
+            const row = (event.target as HTMLElement).closest<HTMLElement>('.fp-macro-list-row')
+            clickedRow.current = row && { row, top: row.getBoundingClientRect().top }
+          }}
+        >
           <InspectorSelectedMacroCard inspectorProps={props} liveSandbox={liveSandbox} />
           <InspectorLayoutHierarchySection
             inspectorProps={props}

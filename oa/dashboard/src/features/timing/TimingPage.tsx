@@ -4,6 +4,7 @@ import { formatProjectOptionLabel, useAtlasScopedProject } from '@/features/atla
 import { useDashboardAuth } from '@/features/auth/useDashboardAuth'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Toast } from '@/components/ui/toast'
 import { createMultiArtifactSliceFetcher } from '../floorplan/packSliceClient'
 import { decodeDatim2PackFromParts, decodeDatimPack } from './timingBinaryPack'
 import { TimingQorMatrix } from './TimingQorMatrix'
@@ -309,7 +310,8 @@ export default function TimingPage() {
         </div>
       </header>
 
-      {error && <div className="tm-error-banner" role="alert">{error}</div>}
+      {error && !workspace && <div className="tm-error-banner" role="alert">{error}</div>}
+      <Toast tone="error" message={workspace ? error : ''} onDismiss={() => setError('')} />
 
       {kpi && detail ? (
         <>

@@ -11,6 +11,7 @@ import {
   Trash2,
   User,
 } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import type { ChecklistPresetScope } from './checklistReuse'
 import {
@@ -278,7 +279,7 @@ export function ViewerPresetMenu({
           )}
           <div className="fp-vpreset-save-actions">
             <Button size="sm" disabled={saving || !saveName.trim()} onClick={() => void handleQuickSave()}>
-              {saving ? '저장 중…' : '저장'}
+              <StableLabel reserve="저장 중…">{saving ? '저장 중…' : '저장'}</StableLabel>
             </Button>
             <Button size="sm" variant="outline" onClick={() => setSaveOpen(false)}>
               취소

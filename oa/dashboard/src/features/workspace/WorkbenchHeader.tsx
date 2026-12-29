@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, CircuitBoard, Download, FileDown, GitMerge, Layers3, LayoutList, LoaderCircle, RefreshCw, Sparkles, TableProperties, Zap } from 'lucide-react'
 import { appUrl } from '@/lib/appUrl'
 import { formatKoNumber as n } from '@/lib/utils'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import AiModelSelect from '@/features/ai/AiModelSelect'
@@ -147,6 +148,8 @@ export function WorkbenchHeader({
                   data.version.layout,
                   data.version.revision,
                   data.report.eco && `ECO ${data.report.eco}`,
+                  `PoR ${context?.porLabel || '미지정'}`,
+                  data.can_edit ? '검토 가능' : '조회 전용',
                 ].filter(Boolean).join(' · ')}
               >
                 {[context?.projectName, context?.blockName].filter(Boolean).join(' / ')}
@@ -206,7 +209,7 @@ export function WorkbenchHeader({
           {data.report.source_storage === 'PARTS_V2' ? (
             <span className="ws-muted">원본 파일은 VWP에 보관 · 추출 로그는 아래에서 조회</span>
           ) : (
-            <a className="ws-source-download" href={appUrl(`${workspaceApiBase()}${base}/source`)}>
+            <a className="ws-source-download" title="원본 내려받기" href={appUrl(`${workspaceApiBase()}${base}/source`)}>
               <Download size={16} />원본 내려받기
             </a>
           )}
@@ -269,7 +272,7 @@ export function WorkbenchHeader({
           <button type="button" aria-current={step === 1 ? 'step' : undefined} onClick={() => setStep(1)}>
             <b>{confirmed ? <Check size={16} /> : '1'}</b>
             <span>로그 분류</span>
-            <small>{confirmed ? '확정' : '검토 중'}</small>
+            <small><StableLabel reserve="검토 중">{confirmed ? '확정' : '검토 중'}</StableLabel></small>
           </button>
           <ArrowRight size={15} />
           <button
@@ -296,6 +299,20 @@ export function WorkbenchHeader({
               label="분류 AI 모델"
             />
           )}
+          {data.current && (
+            <div className="ws-stage-primary">
+              {step === 1 && confirmed && (
+                <Button disabled={transitionBlocked} onClick={onBeginJudgment}>
+                  {data.can_edit ? '그룹 판정 계속' : '판정 보기'}<ArrowRight size={16} />
+                </Button>
+              )}
+              {step === 1 && data.current && data.can_edit && !historyEvent && !confirmed && (
+                <Button aria-describedby={`${inputId}-confirm-hint`} disabled={confirmBlocked} onClick={onConfirmCluster}>
+                  분류 확정 · 판정 시작<ArrowRight size={16} />
+                </Button>
+              )}
+            </div>
+          )}
           {data.current && data.can_edit && !historyEvent && (
             <Button
               variant="outline"
@@ -307,21 +324,11 @@ export function WorkbenchHeader({
               <GitMerge size={15} />그룹 병합
             </Button>
           )}
-          {step === 1 && confirmed && (
-            <Button disabled={transitionBlocked} onClick={onBeginJudgment}>
-              {data.can_edit ? '그룹 판정 계속' : '판정 보기'}<ArrowRight size={16} />
-            </Button>
-          )}
-          {step === 1 && data.current && data.can_edit && !historyEvent && !confirmed && (
-            <Button aria-describedby={`${inputId}-confirm-hint`} disabled={confirmBlocked} onClick={onConfirmCluster}>
-              분류 확정 · 판정 시작<ArrowRight size={16} />
-            </Button>
-          )}
           {step === 1 && !data.current && data.can_edit && !historyEvent && (
             production ? (
               <Button disabled={!writable || !data.ready || dirtyName || dirtyRationale} onClick={onRunQuickTriage}>
                 {triageBusy === 'quick' ? <LoaderCircle size={15} className="animate-spin" /> : <Zap size={15} />}
-                {triageBusy === 'quick' ? '자동 정리 중…' : '즉시 자동 정리 · 시작'}
+                <StableLabel reserve="즉시 자동 정리 · 시작">{triageBusy === 'quick' ? '자동 정리 중…' : '즉시 자동 정리 · 시작'}</StableLabel>
               </Button>
             ) : data.ai?.enabled && data.ai.supported ? (
               <div className="ws-workbench-ai">
@@ -330,7 +337,7 @@ export function WorkbenchHeader({
                   onClick={onProposeAI}
                 >
                   {aiRunning || aiSubmitting ? <LoaderCircle size={15} className="animate-spin" /> : <Layers3 size={15} />}
-                  {aiRunning || aiSubmitting ? 'AI 분류 중…' : 'AI로 그룹 만들기'}
+                  <StableLabel reserve="AI로 그룹 만들기">{aiRunning || aiSubmitting ? 'AI 분류 중…' : 'AI로 그룹 만들기'}</StableLabel>
                 </Button>
                 <span>합성 보고서 전용</span>
               </div>
@@ -340,28 +347,28 @@ export function WorkbenchHeader({
               </Button>
             )
           )}
-          {production && confirmed && data.can_edit && !historyEvent && (
-            <details className="ws-bulk-menu">
+          {production && data.current && data.can_edit && !historyEvent && (
+            <details className="ws-bulk-menu" inert={!confirmed}>
               <summary>일괄 작업</summary>
               <div className="ws-bulk-review-bar" role="region" aria-label="일괄 검토 작업">
                 {step === 2 ? (
                   <>
                     <Button variant="outline" size="sm" disabled={!!bulkBusy || busy || !choice?.available} onClick={onRunBatchReviewAI}>
-                      <Sparkles size={14} />{bulkBusy === 'ai-batch' ? '일괄 요청 중…' : '미판정 그룹 전체 AI 판정'}
+                      <Sparkles size={14} /><StableLabel reserve="미판정 그룹 전체 AI 판정">{bulkBusy === 'ai-batch' ? '일괄 요청 중…' : '미판정 그룹 전체 AI 판정'}</StableLabel>
                     </Button>
                     <Button variant="outline" size="sm" disabled={!!bulkBusy || busy} onClick={() => onRunBulkAdopt(false)}>
-                      <Check size={14} />{bulkBusy === 'bulk-adopt' ? '채택 중…' : 'AI 제안 일괄 채택'}
+                      <Check size={14} /><StableLabel reserve="AI 제안 일괄 채택">{bulkBusy === 'bulk-adopt' ? '채택 중…' : 'AI 제안 일괄 채택'}</StableLabel>
                     </Button>
                     <Button variant="ghost" size="sm" disabled={!!bulkBusy || busy} onClick={() => onRunBulkAdopt(true)}>
                       일괄 채택 + AI 근거 등록
                     </Button>
                     <Button variant="ghost" size="sm" disabled={!!bulkBusy || busy} onClick={() => onRunBulkEvidence('REVIEW', true)}>
-                      {bulkBusy === 'evidence-REVIEW' ? '등록 중…' : '확정 판정 전체 AI 등록'}
+                      <StableLabel reserve="확정 판정 전체 AI 등록">{bulkBusy === 'evidence-REVIEW' ? '등록 중…' : '확정 판정 전체 AI 등록'}</StableLabel>
                     </Button>
                   </>
                 ) : (
                   <Button variant="ghost" size="sm" disabled={!!bulkBusy || busy} onClick={() => onRunBulkEvidence('CLUSTER', true)}>
-                    {bulkBusy === 'evidence-CLUSTER' ? '등록 중…' : '확정 분류 근거 전체 AI 등록'}
+                    <StableLabel reserve="확정 분류 근거 전체 AI 등록">{bulkBusy === 'evidence-CLUSTER' ? '등록 중…' : '확정 분류 근거 전체 AI 등록'}</StableLabel>
                   </Button>
                 )}
               </div>

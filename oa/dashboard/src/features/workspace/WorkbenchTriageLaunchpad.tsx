@@ -1,4 +1,5 @@
 import { CheckCheck, Cpu, GitCompareArrows, Layers3, LoaderCircle, Sparkles, Zap } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { formatKoNumber as n } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -83,7 +84,7 @@ export function WorkbenchTriageLaunchpad({
               onClick={onRunQuickTriage}
             >
               {triageBusy === 'quick' ? <LoaderCircle size={15} className="animate-spin" /> : <Zap size={15} />}
-              {triageBusy === 'quick' ? '자동 정리 중…' : autoConfirmTriage ? '즉시 분류 · 바로 판정 시작' : '즉시 분류 초안 만들기'}
+              <StableLabel reserve="즉시 분류 · 바로 판정 시작">{triageBusy === 'quick' ? '자동 정리 중…' : autoConfirmTriage ? '즉시 분류 · 바로 판정 시작' : '즉시 분류 초안 만들기'}</StableLabel>
             </Button>
           </article>
 
@@ -105,7 +106,7 @@ export function WorkbenchTriageLaunchpad({
               onClick={onRunProfileAI}
             >
               {triageBusy === 'profile-ai' ? <LoaderCircle size={15} className="animate-spin" /> : <Sparkles size={15} />}
-              {triageBusy === 'profile-ai' ? '프로파일 AI 분석 중…' : '프로파일 AI 분류 실행'}
+              <StableLabel reserve="프로파일 AI 분석 중…">{triageBusy === 'profile-ai' ? '프로파일 AI 분석 중…' : '프로파일 AI 분류 실행'}</StableLabel>
             </Button>
           </article>
 
@@ -127,7 +128,7 @@ export function WorkbenchTriageLaunchpad({
               onClick={onProposeAI}
             >
               {aiRunning || aiSubmitting ? <LoaderCircle size={15} className="animate-spin" /> : <Layers3 size={15} />}
-              {aiRunning || aiSubmitting ? '배치 AI 실행 중…' : '정밀 배치 AI 시작'}
+              <StableLabel reserve="배치 AI 실행 중…">{aiRunning || aiSubmitting ? '배치 AI 실행 중…' : '정밀 배치 AI 시작'}</StableLabel>
             </Button>
           </article>
         </div>

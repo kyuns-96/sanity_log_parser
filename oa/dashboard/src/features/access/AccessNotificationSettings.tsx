@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Bell, BellOff, CheckCircle2, Clock, Mail, RefreshCw, Send, TriangleAlert, X } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { formatKoDateTime } from '@/lib/utils'
+import { Toast } from '@/components/ui/toast'
 import { accessError } from './accessApi'
 import type {
   AccessApi,
@@ -285,8 +287,8 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
       </div>
 
       <form className="am-form an-form" onSubmit={event => void handleSave(event)}>
-        {error && <p className="am-error" role="alert">{error}</p>}
-        {notice && <p className="am-notice" role="status">{notice}</p>}
+        {error && !data && <p className="am-error" role="alert">{error}</p>}
+        <Toast tone="error" message={data ? error : ''} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} />
 
         {loading && !data ? (
           <p className="an-muted" role="status">알림 설정을 불러오고 있습니다.</p>
@@ -437,7 +439,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
             <div className="an-actions-bar">
               <div className="an-actions-buttons">
                 <Button type="submit" disabled={!canSave}>
-                  {busy ? '저장 중…' : '알림 설정 저장'}
+                  <StableLabel reserve="알림 설정 저장">{busy ? '저장 중…' : '알림 설정 저장'}</StableLabel>
                 </Button>
                 <Button
                   type="button"
@@ -455,7 +457,7 @@ export default function AccessNotificationSettings({ api, initialData, users }: 
                   onClick={() => void handleSendTest()}
                 >
                   <Send size={14} />
-                  {testing ? '발송 요청 중…' : '테스트 메일 발송'}
+                  <StableLabel reserve="테스트 메일 발송">{testing ? '발송 요청 중…' : '테스트 메일 발송'}</StableLabel>
                 </Button>
                 <Button
                   type="button"

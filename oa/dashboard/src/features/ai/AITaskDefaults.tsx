@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import type { AccessApi } from '@/features/access/accessApi'
+import { Toast } from '@/components/ui/toast'
 import type { ManagedConnection } from './aiConnectionTypes'
 
 type Choice = { connection_id: string; model_id: string } | null
@@ -43,7 +44,7 @@ export default function AITaskDefaults({ api, connections }: { api: AccessApi; c
   }
   return <section className="ai-task-defaults" aria-label="작업별 기본 AI 모델">
     <header><div><h3>작업별 기본 AI 모델</h3><p>로그 분류·그룹 판정의 초기 선택과 Area · Power 비교 AI 분석에 사용할 연결·모델을 정합니다. Area · Power 비교는 아래에 지정한 모델과 요청자 본인의 인증값을 사용하며 중앙 VWP에서 실행합니다.</p></div><Button size="sm" variant="outline" disabled={busy} onClick={() => void load()}>다시 조회</Button></header>
-    {error && <p className="am-error" role="alert">{error}</p>}{notice && <p className="am-notice" role="status">{notice}</p>}
+    {error && !value && <p className="am-error" role="alert">{error}</p>}<Toast tone="error" message={value ? error : ''} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} />
     {!value && !error && <p role="status">작업별 기본 모델을 불러오는 중…</p>}
     {value && <><div className="ai-task-default-grid">{(Object.keys(TASK_LABELS) as Task[]).map(kind => {
       const choice = value.defaults[kind], entry = connections.find(item => item.id === choice?.connection_id)

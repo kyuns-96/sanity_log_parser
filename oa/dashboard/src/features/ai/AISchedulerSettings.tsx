@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { AccessApi } from '@/features/access/accessApi'
+import { Toast } from '@/components/ui/toast'
 
 type Limits = { max_concurrency: number; max_jobs: number }
 type Settings = { revision: number; limits: Limits }
@@ -38,7 +39,7 @@ export default function AISchedulerSettings({ api }: { api: AccessApi }) {
   }
   return <section className="ai-task-defaults" aria-label="전역 AI 작업 슬롯">
     <header><div><h3>전역 AI 작업 슬롯</h3><p>분류·판정 작업이 전체 호출 슬롯을 함께 사용합니다. 접수순으로 작업을 선택하고 실행 중인 작업에 슬롯을 나눠 배분합니다.</p></div><Button size="sm" variant="outline" disabled={busy} onClick={() => void load()}>다시 조회</Button></header>
-    {error && <p className="am-error" role="alert">{error}</p>}{notice && <p className="am-notice" role="status">{notice}</p>}
+    {error && !value && <p className="am-error" role="alert">{error}</p>}<Toast tone="error" message={value ? error : ''} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} />
     <div className="ai-connection-fields">
       <label>전체 동시 호출 상한<Input aria-label="전체 동시 호출 상한" type="number" min={1} max={1000000} step={1} disabled={busy || !value} value={draft.max_concurrency} onChange={e => setDraft(v => ({ ...v, max_concurrency: Number(e.target.value) }))} /><small>모든 연결·분류·판정 작업에 걸쳐 적용합니다. 기존 8개 제한을 해제했습니다.</small></label>
       <label>동시 진행 작업 수<Input aria-label="동시 진행 작업 수" type="number" min={1} max={1000000} step={1} disabled={busy || !value} value={draft.max_jobs} onChange={e => setDraft(v => ({ ...v, max_jobs: Number(e.target.value) }))} /><small>전체 호출 슬롯 수 이내에서 여러 작업을 함께 진행합니다.</small></label>

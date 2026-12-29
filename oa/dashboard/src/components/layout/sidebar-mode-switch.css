@@ -1,8 +1,6 @@
 .sidebar-mode-switch { flex-shrink: 0; margin: 22px 0 18px; }
 .dashboard-surface { overflow-x: clip; }
 .sidebar-mode-error { margin: 9px 0 0; color: var(--danger); font-size: var(--text-data); line-height: 1.5; }
-.dashboard-navigation-error { position: fixed; z-index: 40; inset: auto 20px 20px; margin: 0; padding: 14px 18px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow-soft); }
-.dashboard-navigation-error button { float: right; margin-left: 12px; }
 .ws-studio-workspace.ws-mode-enabled .ws-studio-sidebar-header { margin-bottom: 0; }
 @media (min-width: 721px) { .ws-studio-workspace.ws-mode-enabled:not(.ws-collapsed):not(.ws-studio-workbench-open) { --ws-sidebar-width: var(--sidebar-width); } }
 @media (min-width: 721px) {

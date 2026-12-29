@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { ArrowRight, CheckCircle2, ChevronRight, Clock3, FileCheck2, FolderKanban, Layers3, LogOut, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings2, ShieldCheck, X } from 'lucide-react'
+import { ArrowRight, ChevronRight, Clock3, FileCheck2, FolderKanban, Layers3, LogOut, Menu, PanelLeftClose, PanelLeftOpen, RefreshCw, Settings2, ShieldCheck, X } from 'lucide-react'
+import { StableLabel } from '@/components/ui/stable-label'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { WorkspaceBrand } from '@/components/layout/WorkspaceBrand'
@@ -14,6 +15,7 @@ import type { Session } from '@/lib/types'
 import { accessError, requestStatus, roleLabel, scopeName } from './accessApi'
 import type { AccessApi, AccessCatalog, AccessPage, MyAccess } from './accessApi'
 import { useAtlas } from '@/features/atlas/atlasContext'
+import { Toast } from '@/components/ui/toast'
 import './access.css'
 
 export type AccessScreenProps = {
@@ -110,14 +112,14 @@ export default function AccessWelcome(props: AccessScreenProps) {
     finally { setBusy(false) }
   }
   return <AccessLayout {...props} page="welcome" title="내 프로젝트·권한" description="배정된 프로젝트 멤버만 설계 자료를 조회·검토할 수 있습니다. 담당 프로젝트의 멤버 권한을 요청하세요.">
-    {(error || props.notice) && <p className="am-error" role="alert">{error || props.notice}</p>}
-    {notice && <p className="am-notice" role="status"><CheckCircle2 size={17} />{notice}</p>}
+    {props.notice && <p className="am-error" role="alert">{props.notice}</p>}
+    <Toast tone="error" message={error} onDismiss={() => setError('')} /><Toast message={notice} onDismiss={() => setNotice('')} />
     <div className="am-section-heading"><span className="am-login-status"><ShieldCheck size={16} />회사 계정 연결 완료</span><Button variant="outline" size="sm" onClick={() => void reload()} disabled={busy || loading}><RefreshCw size={15} />권한 상태 새로고침</Button></div>
     {loading ? <p role="status" className="am-loading">프로젝트와 내 권한을 확인하고 있습니다.</p> : <div className="am-columns">
       <section className="am-panel"><div className="am-panel-heading"><div><h2>권한 요청</h2><p className="studio-section-description">프로젝트의 검토·수정 권한을 관리자에게 요청하세요.</p></div><Badge variant="secondary">신규 요청</Badge></div>
         {!catalog.projects.length ? <div className="am-empty"><FolderKanban size={28} /><h3>아직 등록된 프로젝트가 없습니다</h3><p>관리자가 프로젝트를 등록하면 멤버 권한을 요청할 수 있습니다.</p>{props.session.is_admin && <Button onClick={() => props.onNavigate('admin')}>프로젝트 등록하기<ArrowRight size={15} /></Button>}</div> : <form className="am-form" onSubmit={submit}>
           <label>프로젝트<select className="studio-native-select" aria-label="프로젝트" value={projectId} required disabled={busy} onChange={event => { setProjectId(event.target.value); edited() }}><option value="">프로젝트를 선택하세요</option>{catalog.projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
-          <Button type="submit" disabled={busy || !projectId}>{busy ? '처리 중…' : '권한 요청 보내기'}<ArrowRight size={15} /></Button>
+          <Button type="submit" disabled={busy || !projectId}><StableLabel reserve="권한 요청 보내기">{busy ? '처리 중…' : '권한 요청 보내기'}</StableLabel><ArrowRight size={15} /></Button>
         </form>}
       </section>
       <div className="am-stack"><section className="am-panel"><div className="am-panel-heading"><h2>내 프로젝트 권한</h2><Badge variant="secondary">{mine?.grants.length || 0}개</Badge></div>{mine?.grants.length ? <ul className="am-list">{mine.grants.map(grant => <li key={grant.grant_id}><div><strong>{scopeName(catalog, grant)}</strong><span>{roleLabel(grant.role)}</span></div><ShieldCheck size={18} /></li>)}</ul> : <div className="am-empty am-empty-small"><ShieldCheck size={25} /><h3>아직 승인된 프로젝트 권한이 없습니다</h3><p>승인된 프로젝트의 설계 자료만 조회할 수 있습니다. 담당 프로젝트의 멤버 권한을 요청하세요.</p></div>}{(mine?.grants.length || 0) > 0 && <div className="am-panel-footer"><Button onClick={() => { void onRefreshSession().then(() => props.onNavigate('review')).catch(error => setError(accessError(error))) }}>검토 대장 열기<ArrowRight size={15} /></Button></div>}</section>
