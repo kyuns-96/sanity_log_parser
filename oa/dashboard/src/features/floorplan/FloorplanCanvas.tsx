@@ -736,7 +736,6 @@ export function FloorplanCanvas({
     clearAllPaintedCells: () => void
     clearFlylines: () => void
     rulerObstacles: ReturnType<typeof buildRulerObstacles>
-    rulerObstaclesFor: (r: RulerItem) => ReturnType<typeof buildRulerObstacles>
     undo: () => void
     redo: () => void
     canWrite: boolean
@@ -823,7 +822,7 @@ export function FloorplanCanvas({
   // 15. Pointer Drag & Sandbox Keyboard / Transform Actions
   const {
     resolveLiveRulerEnd, hideMarquee, stopDrag, updateMacroDrag, updateZoomBox, updateCaptureBox,
-    updateBoundDrag, updateUtilDrag, updateBlockageOrHaloDrag, rulerObstacles, rulerObstaclesFor,
+    updateBoundDrag, updateUtilDrag, updateBlockageOrHaloDrag, rulerObstacles,
     onCanvasMouseDown, onCanvasDoubleClick, onMouseMove, onMacroMouseDown,
     computedRulers, draftComputed, hasAutoChoppedRuler,
   } = useFloorplanPointerDrag({
@@ -835,8 +834,8 @@ export function FloorplanCanvas({
     setSelectionTruncated, marqueeSelectReqRef, scheduleCellPackRev, highlightedCell, onSelectCell,
     lastCanvasEmittedCellRef, sandbox, clearCellSelection, currentSelection, setSelectedSet,
     onSelectInst, selectedInst, scene, layers, effectiveBlockagesRes, rulers, rulerDraft,
-    rulerAutoChop, rulerChannelsOnly, rulerManhattan, pinPackStore, cellPackRev, pinPackRev,
-    allCellNodeIdSet, showPhysicalPins, schedulePinPackRev, k, rulerSnapOn, rulerGuideRef, tool,
+    rulerAutoChop, rulerChannelsOnly, rulerManhattan, pinPackStore,
+    allCellNodeIdSet, showPhysicalPins, k, rulerSnapOn, rulerGuideRef, tool,
     rulerSubMode, setRulerDraft, rulerLastPtrRef, setCanvasDrag, makeRulerId, commitRulers,
     hoveredCellRef, pendingHoverUmRef, mouseDownCellRef, hoveredPinId, setHoveredPinId,
     hoveredName, setHoveredName, clearHoveredCell, probeNetRouteHover, clearHoveredNetRoute,
@@ -891,7 +890,7 @@ export function FloorplanCanvas({
     netRouteCanRunDiff, runNetRouteSearch, matchedNetPinsSummary, focusMatchedPin,
     clearCellSelection, paintSelectedCells, unpaintSelectedCells, focusSelectedCells, focusCellsList,
     selectPaintedColorGroup, clearPaintedColorGroup, clearAllPaintedCells, clearFlylines,
-    rulerObstacles, rulerObstaclesFor, undo, redo, canWrite, downloadClientExport, onSelectCell, onRequestRoutingPack,
+    rulerObstacles, undo, redo, canWrite, downloadClientExport, onSelectCell, onRequestRoutingPack,
     routingPackSummary, routingPackStore, avgCellHeightUm: cellPackStore?.avgCellHeightUm ?? 1.2,
   }
 
@@ -1119,7 +1118,7 @@ export function FloorplanCanvas({
           rulerChannelsOnly={rulerChannelsOnly} setRulerChannelsOnly={setRulerChannelsOnly}
           rulers={rulers} commitRulers={commitRulers} rulerSnapOn={rulerSnapOn} setRulerSnapOn={setRulerSnapOn}
           rulerManhattan={rulerManhattan} setRulerManhattan={setRulerManhattan}
-          hasAutoChoppedRuler={hasAutoChoppedRuler} rulerObstaclesFor={rulerObstaclesFor}
+          hasAutoChoppedRuler={hasAutoChoppedRuler} rulerObstacles={rulerObstacles}
           makeRulerId={makeRulerId} rulerUndoCount={rulerUndoCount} undoRulers={undoRulers}
           rulerDraft={rulerDraft} selectedModules={selectedModules}
           onSelectModules={handleSelectModulesUnified} onClickModule={handleClickModuleUnified}
