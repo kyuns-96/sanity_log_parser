@@ -13,7 +13,6 @@ import { parsePrimeTimeTimingReport, type PtTimingPath, type ResolvedPtTimingPat
 import type { ResolvedCellNameEntry } from '../cellNamePack'
 import { DEFAULT_CANVAS_LAYERS, MAX_ZOOM, MAX_ZOOM_ABS, MIN_ZOOM, type CanvasCaptureFn, type CanvasHandle, type CanvasLayerKey, type CanvasViewState, type CellLabelMode } from './types'
 import { highlightedEntryToFallbackCell, type PaintedCellItem, type SelectedCellItem } from './cellPaintOverlay'
-import { selectedCellsPairDistance } from './cellPairDistance'
 
 export interface UseFloorplanImperativeHandleParams {
   canvasHandleRef: MutableRefObject<CanvasHandle | null> | undefined
@@ -75,6 +74,8 @@ export interface UseFloorplanImperativeHandleParams {
   setFlylinePinnedTargets: import("react").Dispatch<import("react").SetStateAction<string[] | null>>
   setCellSelectMode: import("react").Dispatch<import("react").SetStateAction<boolean>>
   selectedCellsRef: import("react").RefObject<Map<string, SelectedCellItem>>
+  /** Shortest distance (µm) of the exactly-two selected items (cells and/or macros), else `null`. */
+  cellPairDistanceRef: import("react").RefObject<number | null>
   setSelectedCells: import("react").Dispatch<import("react").SetStateAction<Map<string, SelectedCellItem>>>
   setSelectionTruncated: import("react").Dispatch<import("react").SetStateAction<boolean>>
   marqueeSelectReqRef: import("react").RefObject<number>
@@ -160,6 +161,7 @@ export function useFloorplanImperativeHandle({
   setFlylinePinnedTargets,
   setCellSelectMode,
   selectedCellsRef,
+  cellPairDistanceRef,
   setSelectedCells,
   setSelectionTruncated,
   marqueeSelectReqRef,
@@ -750,7 +752,7 @@ export function useFloorplanImperativeHandle({
           flylineFanoutCount: aux.flylineFanoutCount,
           cellSelectMode: aux.cellSelectMode,
           selectedCellsCount: selectedCellsRef.current.size,
-          selectedCellsPairDistanceUm: selectedCellsPairDistance(selectedCellsRef.current)?.distUm ?? null,
+          selectedCellsPairDistanceUm: cellPairDistanceRef.current,
           paintedCellsCount: paintedCellsRef.current.size,
           snapEnabled: aux.snapEnabled,
           snapUm: aux.snapUm,
