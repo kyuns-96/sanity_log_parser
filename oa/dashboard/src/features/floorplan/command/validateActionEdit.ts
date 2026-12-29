@@ -619,6 +619,15 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const respectBlockages = asBoolean(raw.respectBlockages)
       const enableGwtw = asBoolean(raw.enableGwtw)
       const applyBest = asBoolean(raw.applyBest)
+      const vlmConnectionId = asNonEmptyString(raw.vlmConnectionId, 120)
+      const vlmModelId = asNonEmptyString(raw.vlmModelId, 160)
+      const ipmRaw = raw.imagePackingMode
+      const imagePackingMode = ipmRaw === 'auto' || ipmRaw === 'multi' || ipmRaw === 'composite' ? ipmRaw : undefined
+      const llmRounds = asFiniteNumber(raw.llmRounds)
+      const forbidSramRot90 = asBoolean(raw.forbidSramRot90)
+      const forbidAnalogOrientChange = asBoolean(raw.forbidAnalogOrientChange)
+      const useGoldenPool = asBoolean(raw.useGoldenPool)
+      const goldenProjectFilter = asOptionalString(raw.goldenProjectFilter, 120)
       return {
         ok: true,
         value: {
@@ -632,6 +641,14 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(respectBlockages !== undefined ? { respectBlockages } : {}),
           ...(enableGwtw !== undefined ? { enableGwtw } : {}),
           ...(applyBest !== undefined ? { applyBest } : {}),
+          ...(vlmConnectionId ? { vlmConnectionId } : {}),
+          ...(vlmModelId ? { vlmModelId } : {}),
+          ...(imagePackingMode ? { imagePackingMode } : {}),
+          ...(llmRounds !== undefined ? { llmRounds: Math.max(1, Math.min(3, Math.trunc(llmRounds))) } : {}),
+          ...(forbidSramRot90 !== undefined ? { forbidSramRot90 } : {}),
+          ...(forbidAnalogOrientChange !== undefined ? { forbidAnalogOrientChange } : {}),
+          ...(useGoldenPool !== undefined ? { useGoldenPool } : {}),
+          ...(goldenProjectFilter !== undefined ? { goldenProjectFilter } : {}),
         },
         errors: [],
       }
@@ -684,6 +701,43 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(approvalReason !== undefined ? { approvalReason } : {}),
           ...(applicabilityConditions !== undefined ? { applicabilityConditions } : {}),
           ...(isCorpusEnabled !== undefined ? { isCorpusEnabled } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'auto_place.register_golden': {
+      const registered = asBoolean(raw.registered)
+      const note = asOptionalString(raw.note, 1000)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(registered !== undefined ? { registered } : {}),
+          ...(note !== undefined ? { note } : {}),
+        },
+        errors: [],
+      }
+    }
+
+    case 'auto_place.build_playbook_loo': {
+      const projectFilter = asOptionalString(raw.projectFilter, 120)
+      const vlmConnectionId = asNonEmptyString(raw.vlmConnectionId, 120)
+      const vlmModelId = asNonEmptyString(raw.vlmModelId, 160)
+      const ipmRaw = raw.imagePackingMode
+      const imagePackingMode = ipmRaw === 'auto' || ipmRaw === 'multi' || ipmRaw === 'composite' ? ipmRaw : undefined
+      const llmRounds = asFiniteNumber(raw.llmRounds)
+      const forbidSramRot90 = asBoolean(raw.forbidSramRot90)
+      return {
+        ok: true,
+        value: {
+          type,
+          ...(projectFilter !== undefined ? { projectFilter } : {}),
+          ...(vlmConnectionId ? { vlmConnectionId } : {}),
+          ...(vlmModelId ? { vlmModelId } : {}),
+          ...(imagePackingMode ? { imagePackingMode } : {}),
+          ...(llmRounds !== undefined ? { llmRounds: Math.max(1, Math.min(3, Math.trunc(llmRounds))) } : {}),
+          ...(forbidSramRot90 !== undefined ? { forbidSramRot90 } : {}),
         },
         errors: [],
       }

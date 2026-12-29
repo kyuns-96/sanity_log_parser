@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
   Cpu,
   Download,
   Eye,
   EyeOff,
   History,
+  Image as ImageIcon,
   Lock,
   Play,
   RefreshCw,
@@ -26,13 +28,17 @@ import {
   type MacroOverride,
   type Orient,
 } from './floorplanApi'
+import type { OaFloorplanModelsResponse } from './AiCommandBarShell'
 import { resolveEffectiveBlockages } from './canvas/blockageModel'
 import {
+  buildGoldenPlaybookAndLoo,
   fetchAutoPlacementDecisions,
   fetchAutoPlacementInputStatus,
   fetchAutoPlacementJob,
   fetchAutoPlacementJobs,
+  fetchGoldenPoolSummary,
   recordAutoPlacementPnrFeedback,
+  registerGoldenFpVersion,
   saveAutoPlacementDecision,
   submitAutoPlacementJob,
   type AutoPlacementCandidate,
@@ -40,11 +46,12 @@ import {
   type AutoPlacementInputStatus,
   type AutoPlacementJobRecord,
   type AutoPlacementMode,
+  type GoldenPoolSummaryResponse,
 } from './autoPlacementApi'
 import type { MiniDrcConfig, MiniDrcReport, MiniDrcRuleId } from './drc/miniDrcEngine'
 import './styles/auto-placement.css'
 
-export type AutoPlacementDockTab = 'candidates' | 'drc' | 'corpus'
+export type AutoPlacementDockTab = 'candidates' | 'golden' | 'drc' | 'corpus'
 
 interface AutoPlacementDockProps {
   open: boolean
@@ -67,6 +74,8 @@ interface AutoPlacementDockProps {
   onActiveJobChange: (job: AutoPlacementJobRecord | null) => void
   selectedCandidateId: string | null
   onSelectCandidateId: (candId: string | null) => void
+  goldenPoolSummary?: GoldenPoolSummaryResponse | null
+  onGoldenPoolSummaryChange?: (summary: GoldenPoolSummaryResponse | null) => void
   onApplyCandidate: (cand: AutoPlacementCandidate) => void
   onFocusBbox?: (bbox: [number, number, number, number]) => void
   onDownloadCleanSlateTcl: (format: 'innovus' | 'icc2', cleanSlate: boolean) => void
@@ -118,6 +127,8 @@ export function AutoPlacementDock({
   onActiveJobChange,
   selectedCandidateId,
   onSelectCandidateId,
+  goldenPoolSummary,
+  onGoldenPoolSummaryChange,
   onApplyCandidate,
   onFocusBbox,
   onDownloadCleanSlateTcl,
@@ -126,6 +137,9 @@ export function AutoPlacementDock({
   const [inputStatus, setInputStatus] = useState<AutoPlacementInputStatus | null>(null)
   const [recentJobs, setRecentJobs] = useState<AutoPlacementJobRecord[]>([])
   const [decisions, setDecisions] = useState<AutoPlacementDecisionRecord[]>([])
+  const [modelsInfo, setModelsInfo] = useState<OaFloorplanModelsResponse | null>(null)
+  const [localGoldenPool, setLocalGoldenPool] = useState<GoldenPoolSummaryResponse | null>(null)
+
   const [mode, setMode] = useState<AutoPlacementMode>('clean_slate_re_floorplan')
   const [ignoreExistingCells, setIgnoreExistingCells] = useState(true)
   const [targetUtil, setTargetUtil] = useState(0.65)
@@ -133,10 +147,24 @@ export function AutoPlacementDock({
   const [channelUm, setChannelUm] = useState(20.0)
   const [pdnSnap, setPdnSnap] = useState(true)
   const [respectBlockages, setRespectBlockages] = useState(false)
+  const [forbidSramRot90, setForbidSramRot90] = useState(true)
+  const [forbidAnalogOrientChange, setForbidAnalogOrientChange] = useState(true)
+  const [useGoldenPool, setUseGoldenPool] = useState(true)
   const [enableLlm, setEnableLlm] = useState(true)
   const [enableGwtw, setEnableGwtw] = useState(false)
+  const [llmRounds, setLlmRounds] = useState(3)
+  const [imagePackingMode, setImagePackingMode] = useState<'auto' | 'multi' | 'composite'>('auto')
+  const [vlmConnectionId, setVlmConnectionId] = useState('')
+  const [vlmModelId, setVlmModelId] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+
+  // Golden · Playbook · LOO state
+  const [goldenNote, setGoldenNote] = useState('')
+  const [goldenProjectFilter, setGoldenProjectFilter] = useState('')
+  const [savingGolden, setSavingGolden] = useState(false)
+  const [runningLoo, setRunningLoo] = useState(false)
+  const [goldenSuccess, setGoldenSuccess] = useState<string | null>(null)
 
   // Confirmation & Corpus state
   const [decisionTitle, setDecisionTitle] = useState('')
@@ -156,6 +184,12 @@ export function AutoPlacementDock({
   const [pnrNotes, setPnrNotes] = useState('')
   const [savingPnr, setSavingPnr] = useState(false)
 
+  const goldenPool = goldenPoolSummary ?? localGoldenPool
+  const setGoldenPool = (next: GoldenPoolSummaryResponse | null) => {
+    setLocalGoldenPool(next)
+    onGoldenPoolSummaryChange?.(next)
+  }
+
   const lockedMacros = useMemo(() => {
     const out: Array<{ inst_name: string; llx: number; lly: number; orient: Orient; halo_um: [number, number, number, number] }> = []
     for (const m of scene.macros) {
@@ -173,7 +207,36 @@ export function AutoPlacementDock({
     return out
   }, [scene, overrides])
 
-  // Load input status, recent jobs, and decisions when dock opens
+  const selectedConn = useMemo(
+    () => (modelsInfo?.connections || []).find(c => c.id === vlmConnectionId) || null,
+    [modelsInfo, vlmConnectionId],
+  )
+
+  const modelOptions = useMemo(() => {
+    if (selectedConn) {
+      const list = selectedConn.models?.length ? selectedConn.models : (selectedConn.model ? [selectedConn.model] : [])
+      return Array.from(new Set(list.filter(Boolean)))
+    }
+    if (modelsInfo?.legacy_models?.length) {
+      return modelsInfo.legacy_models
+    }
+    return []
+  }, [selectedConn, modelsInfo])
+
+  const currentGoldenItem = useMemo(
+    () => (goldenPool?.golden_fps || []).find(it => it.fp_version_id === fpVersionId) || null,
+    [goldenPool, fpVersionId],
+  )
+
+  const availableProjects = useMemo(() => {
+    const set = new Set<string>()
+    for (const it of goldenPool?.golden_fps || []) {
+      if (it.project_id) set.add(it.project_id)
+    }
+    return Array.from(set).sort()
+  }, [goldenPool])
+
+  // Load input status, recent jobs, decisions, AI models, and Golden pool when dock opens
   useEffect(() => {
     if (!open || !fpVersionId) return
     let cancelled = false
@@ -181,7 +244,9 @@ export function AutoPlacementDock({
       fetchAutoPlacementInputStatus(authRequest, fpVersionId),
       fetchAutoPlacementJobs(authRequest, fpVersionId),
       fetchAutoPlacementDecisions(authRequest, fpVersionId),
-    ]).then(([stRes, jobsRes, decRes]) => {
+      authRequest<OaFloorplanModelsResponse>('/api/floorplan/ai/models'),
+      fetchGoldenPoolSummary(authRequest, { projectFilter: goldenProjectFilter || null }),
+    ]).then(([stRes, jobsRes, decRes, modRes, goldRes]) => {
       if (cancelled) return
       if (stRes.status === 'fulfilled') {
         setInputStatus(stRes.value)
@@ -202,6 +267,12 @@ export function AutoPlacementDock({
       }
       if (decRes.status === 'fulfilled') {
         setDecisions(decRes.value.decisions || [])
+      }
+      if (modRes.status === 'fulfilled') {
+        setModelsInfo(modRes.value)
+      }
+      if (goldRes.status === 'fulfilled') {
+        setGoldenPool(goldRes.value)
       }
     })
     return () => { cancelled = true }
@@ -229,6 +300,16 @@ export function AutoPlacementDock({
 
   const candidates = activeJob?.result?.candidates ?? []
   const selectedCand = candidates.find(c => c.candidate_id === selectedCandidateId) ?? candidates[0] ?? null
+  const reviewSum = activeJob?.result?.llm_review_summary
+
+  async function refreshGoldenPool(projFilter: string) {
+    try {
+      const next = await fetchGoldenPoolSummary(authRequest, { projectFilter: projFilter || null })
+      setGoldenPool(next)
+    } catch {
+      // ignore transient error
+    }
+  }
 
   async function handleRunJob() {
     setErrorMsg(null)
@@ -267,7 +348,14 @@ export function AutoPlacementDock({
         candidate_count: 3,
         enable_llm_review: enableLlm,
         enable_gwtw: enableGwtw,
-        llm_rounds: enableGwtw ? 2 : 1,
+        llm_rounds: llmRounds,
+        forbid_sram_rot90: forbidSramRot90,
+        forbid_analog_orient_change: forbidAnalogOrientChange,
+        use_golden_pool: useGoldenPool,
+        golden_project_filter: goldenProjectFilter,
+        image_packing_mode: imagePackingMode,
+        ...(vlmConnectionId ? { vlm_connection_id: vlmConnectionId } : {}),
+        ...(vlmModelId ? { vlm_model_id: vlmModelId } : {}),
       })
       onActiveJobChange(job)
       setRecentJobs(prev => [job, ...prev.filter(j => j.job_id !== job.job_id)])
@@ -276,6 +364,50 @@ export function AutoPlacementDock({
       setErrorMsg(err instanceof Error ? err.message : '자동 배치 작업 제출에 실패했습니다.')
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  async function handleToggleGolden(enabled: boolean) {
+    setErrorMsg(null)
+    setGoldenSuccess(null)
+    setSavingGolden(true)
+    try {
+      await registerGoldenFpVersion(authRequest, fpVersionId, {
+        enabled,
+        note: goldenNote.trim(),
+      })
+      await refreshGoldenPool(goldenProjectFilter)
+      setGoldenNote('')
+      setGoldenSuccess(enabled ? '현재 FP를 Golden 풀에 등록하고 B2B/Pin/Congestion 프로파일을 즉시 추출했습니다.' : '현재 FP를 Golden 풀에서 해제했습니다.')
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Golden FP 등록 처리에 실패했습니다.')
+    } finally {
+      setSavingGolden(false)
+    }
+  }
+
+  async function handleBuildPlaybookAndLoo() {
+    setErrorMsg(null)
+    setGoldenSuccess(null)
+    setRunningLoo(true)
+    try {
+      const res = await buildGoldenPlaybookAndLoo(authRequest, {
+        project_filter: goldenProjectFilter || null,
+        vlm_connection_id: vlmConnectionId || null,
+        vlm_model_id: vlmModelId || null,
+        image_packing_mode: imagePackingMode,
+        enable_vlm: enableLlm,
+      })
+      await refreshGoldenPool(goldenProjectFilter)
+      setGoldenSuccess(
+        `팀 Playbook 귀납(규칙 ${res.playbook.rules.length}개) + LOO 검증 완료: `
+        + `Legality ${res.loo_report.legal_pass_count}/${res.loo_report.total_cases} (${res.loo_report.legal_pass_rate_pct.toFixed(0)}%) · `
+        + `B2B ${(res.loo_report.avg_b2b_regularity * 100).toFixed(0)}% · Open-Pin ${res.loo_report.avg_pin_open_pct.toFixed(0)}%`,
+      )
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : '팀 Playbook 귀납 / LOO 검증 실행에 실패했습니다.')
+    } finally {
+      setRunningLoo(false)
     }
   }
 
@@ -348,11 +480,11 @@ export function AutoPlacementDock({
   }
 
   return (
-    <aside className="fp-ap-dock" aria-label="자동 배치 · 브라우저 간이 DRC · 확정 코퍼스">
+    <aside className="fp-ap-dock" aria-label="Golden-10 VLM 자동 배치 · 간이 DRC · 확정 코퍼스">
       <header className="fp-ap-header">
         <div className="fp-ap-title">
           <Cpu size={15} />
-          <span>자동 배치 & 간이 DRC</span>
+          <span>VLM B2B 자동 배치 & DRC</span>
           {drcReport && (
             <Badge variant={drcReport.errorCount > 0 ? 'destructive' : drcReport.warningCount > 0 ? 'secondary' : 'default'}>
               {drcReport.errorCount > 0 ? `DRC 오류 ${drcReport.errorCount}` : drcReport.warningCount > 0 ? `경고 ${drcReport.warningCount}` : 'DRC PASS'}
@@ -376,17 +508,21 @@ export function AutoPlacementDock({
 
       <nav className="fp-ap-tabs" role="tablist">
         <button type="button" role="tab" aria-selected={activeTab === 'candidates'} className={activeTab === 'candidates' ? 'is-active' : ''} onClick={() => onActiveTabChange('candidates')}>
-          <Sparkles size={13} />다중 후보안 ({candidates.length})
+          <Sparkles size={13} />후보안 ({candidates.length})
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === 'golden'} className={activeTab === 'golden' ? 'is-active' : ''} onClick={() => onActiveTabChange('golden')}>
+          <Award size={13} />Golden ({goldenPool?.golden_fps?.length ?? 0})
         </button>
         <button type="button" role="tab" aria-selected={activeTab === 'drc'} className={activeTab === 'drc' ? 'is-active' : ''} onClick={() => onActiveTabChange('drc')}>
-          <ShieldAlert size={13} />간이 DRC {drcReport ? `(${drcReport.errorCount}/${drcReport.warningCount})` : ''}
+          <ShieldAlert size={13} />DRC {drcReport ? `(${drcReport.errorCount}/${drcReport.warningCount})` : ''}
         </button>
         <button type="button" role="tab" aria-selected={activeTab === 'corpus'} className={activeTab === 'corpus' ? 'is-active' : ''} onClick={() => onActiveTabChange('corpus')}>
-          <History size={13} />확정 · P&R ({decisions.length})
+          <History size={13} />확정 ({decisions.length})
         </button>
       </nav>
 
       {errorMsg && <div className="fp-ap-alert is-error">{errorMsg}</div>}
+      {goldenSuccess && <div className="fp-ap-alert is-ok">{goldenSuccess}</div>}
       {decisionSuccess && <div className="fp-ap-alert is-ok">{decisionSuccess}</div>}
 
       <div className="fp-ap-body">
@@ -394,17 +530,79 @@ export function AutoPlacementDock({
           <div className="fp-ap-section">
             <div className="fp-ap-meta-strip">
               <span>
-                입력 팩: <b>{inputStatus?.available ? 'DAFPOPT1 적재됨' : 'Scene 합성 폴백'}</b>
+                입력 팩: <b>{inputStatus?.available ? 'DAFPOPT1 + Netlist/Pin' : 'Scene + Netlist/Pin 합성'}</b>
               </span>
-              <span><Lock size={11} /> 잠금 매크로 <b>{lockedMacros.length}</b>개 유지</span>
+              <span><Lock size={11} /> 잠금 <b>{lockedMacros.length}</b>개 · Golden <b>{goldenPool?.golden_fps?.length ?? 0}</b>개</span>
+            </div>
+
+            <div className="fp-ap-vlm-box">
+              <div className="fp-ap-vlm-head">
+                <span><ImageIcon size={12} style={{ display: 'inline', marginRight: 4 }} />자동 배치 전용 VLM · 이미지 패킹</span>
+                <Badge variant={modelsInfo?.available ? 'default' : 'outline'}>
+                  {modelsInfo?.available ? 'OA AI 연결 가능' : '미연결 · 결정론 폴백'}
+                </Badge>
+              </div>
+              <div className="fp-ap-form-grid">
+                <label>
+                  <span>VLM 연결</span>
+                  <select
+                    value={vlmConnectionId}
+                    onChange={e => {
+                      setVlmConnectionId(e.target.value)
+                      setVlmModelId('')
+                    }}
+                  >
+                    <option value="">기본 Floorplan AI 연결 사용</option>
+                    {(modelsInfo?.connections || []).map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.label} {!c.credential_ready ? '(키 미설정)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>VLM 모델</span>
+                  {modelOptions.length > 0 ? (
+                    <select value={vlmModelId} onChange={e => setVlmModelId(e.target.value)}>
+                      <option value="">연결 기본 모델</option>
+                      {modelOptions.map(m => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      placeholder="기본 모델 (예: gpt-4o)"
+                      value={vlmModelId}
+                      onChange={e => setVlmModelId(e.target.value)}
+                    />
+                  )}
+                </label>
+                <label>
+                  <span>이미지 패킹 모드</span>
+                  <select value={imagePackingMode} onChange={e => setImagePackingMode(e.target.value as 'auto' | 'multi' | 'composite')}>
+                    <option value="auto">자동 (Multi → 2×2 → Text)</option>
+                    <option value="multi">Multi-Image (최대 4장)</option>
+                    <option value="composite">2×2 단일 합성 PNG</option>
+                  </select>
+                </label>
+                <label>
+                  <span>VLM 교정 라운드 (1~3)</span>
+                  <select value={llmRounds} onChange={e => setLlmRounds(Number(e.target.value))}>
+                    <option value={1}>1 Round (초안 배치)</option>
+                    <option value={2}>2 Rounds (초안 + 1차 교정)</option>
+                    <option value={3}>3 Rounds (권장 · 시각 결함 교정)</option>
+                  </select>
+                </label>
+              </div>
             </div>
 
             <div className="fp-ap-form-grid">
               <label>
                 <span>실행 모드</span>
                 <select value={mode} onChange={e => setMode(e.target.value as AutoPlacementMode)}>
-                  <option value="clean_slate_re_floorplan">Clean-Slate (기존 셀 무시)</option>
-                  <option value="macro_place">Macro Place (F/F 미배치 통합)</option>
+                  <option value="clean_slate_re_floorplan">Clean-Slate B2B (기존 셀 무시)</option>
+                  <option value="macro_place">Macro Place (B2B + F/F 통합)</option>
                   <option value="top_partition">Top Sub-block Partitioning</option>
                 </select>
               </label>
@@ -417,15 +615,19 @@ export function AutoPlacementDock({
                 <input type="number" step={0.5} min={0} max={20} value={haloUm} onChange={e => setHaloUm(Number(e.target.value))} />
               </label>
               <label>
-                <span>최소 채널 (µm)</span>
+                <span>핀 채널 (µm)</span>
                 <input type="number" step={2} min={4} max={100} value={channelUm} onChange={e => setChannelUm(Number(e.target.value))} />
               </label>
             </div>
 
             <div className="fp-ap-checks">
-              <label><input type="checkbox" checked={ignoreExistingCells} onChange={e => setIgnoreExistingCells(e.target.checked)} /> 기존 셀 좌표 무시 (`Unplace`)</label>
+              <label><input type="checkbox" checked={forbidSramRot90} onChange={e => setForbidSramRot90(e.target.checked)} /> SRAM 90° 회전 금지 (권장)</label>
+              <label><input type="checkbox" checked={forbidAnalogOrientChange} onChange={e => setForbidAnalogOrientChange(e.target.checked)} /> Analog IP 방향 보존</label>
+              <label><input type="checkbox" checked={useGoldenPool} onChange={e => setUseGoldenPool(e.target.checked)} /> Golden-10 + Playbook 활용</label>
+              <label><input type="checkbox" checked={enableLlm} onChange={e => setEnableLlm(e.target.checked)} /> 멀티모달 VLM 추론</label>
+              <label><input type="checkbox" checked={ignoreExistingCells} onChange={e => setIgnoreExistingCells(e.target.checked)} /> 기존 셀 좌표 무시</label>
               <label><input type="checkbox" checked={pdnSnap} onChange={e => setPdnSnap(e.target.checked)} /> PDN 격자 스냅</label>
-              <label title="기본 해제: 기존 Hard Blockage는 표준셀 배치 금지용이므로 매크로 자동 배치 시 무시합니다. 체크하면 Hard Blockage를 회피합니다.">
+              <label title="기본 해제: 기존 Hard Blockage는 표준셀 배치 금지용이므로 매크로 자동 배치 시 무시합니다.">
                 <input
                   type="checkbox"
                   checked={respectBlockages}
@@ -436,14 +638,13 @@ export function AutoPlacementDock({
                   }}
                 /> Hard Blockage 회피
               </label>
-              <label><input type="checkbox" checked={enableLlm} onChange={e => setEnableLlm(e.target.checked)} /> 텍스트 LLM 검수</label>
               <label><input type="checkbox" checked={enableGwtw} disabled={!enableLlm} onChange={e => setEnableGwtw(e.target.checked)} /> GWTW 토너먼트</label>
             </div>
 
             <div className="fp-ap-run-row">
               <Button size="sm" disabled={!canWrite || submitting} onClick={handleRunJob}>
                 {submitting ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
-                {lockedMacros.length > 0 ? '잠금 유지 재탐색 실행' : '다중 후보안 자동 배치 실행'}
+                {lockedMacros.length > 0 ? '잠금 유지 VLM B2B 재탐색' : 'VLM B2B 자동 배치 실행'}
               </Button>
               {activeJob && ['queued', 'running', 'reviewing'].includes(activeJob.status) && (
                 <span className="fp-ap-progress">
@@ -452,6 +653,34 @@ export function AutoPlacementDock({
                 </span>
               )}
             </div>
+
+            {activeJob?.status === 'completed' && reviewSum && (
+              <div className={`fp-ap-status-banner ${reviewSum.vlm_applied ? 'is-vlm-on' : 'is-vlm-off'}`}>
+                <span>
+                  {reviewSum.vlm_applied
+                    ? `VLM 적용됨 (${reviewSum.effective_image_mode || 'auto'} · ${reviewSum.rounds_completed ?? 1}R · 호출 ${reviewSum.llm_calls_completed ?? 0}회)`
+                    : 'VLM 미적용 · 결정론 Golden-Guided B2B 폴백'}
+                </span>
+                <span>
+                  참조 Golden {activeJob.result?.golden_references_used?.length ?? 0}건
+                  {reviewSum.playbook_used ? ' · Playbook 활성' : ''}
+                </span>
+              </div>
+            )}
+
+            {reviewSum?.round_logs && reviewSum.round_logs.length > 0 && (
+              <div className="fp-ap-round-logs">
+                <b>라운드별 VLM 시각 교정 로그</b>
+                {reviewSum.round_logs.map((rl, idx) => (
+                  <div key={idx}>
+                    R{rl.round} [{rl.mode}]
+                    {rl.plans_proposed ? ` · 제안 ${rl.plans_proposed}안` : ''}
+                    {rl.repaired_plans ? ` · 교정 ${rl.repaired_plans}안` : ''}
+                    {rl.critique_preview ? ` — ${rl.critique_preview}` : ''}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {recentJobs.length > 1 && (
               <div className="fp-ap-job-picker">
@@ -474,13 +703,13 @@ export function AutoPlacementDock({
             )}
 
             {candidates.length === 0 ? (
-              activeJob?.status === 'completed' && activeJob.result?.llm_review_summary?.critique_summary ? (
+              activeJob?.status === 'completed' && reviewSum?.critique_summary ? (
                 <div className="fp-ap-alert is-error">
-                  {activeJob.result.llm_review_summary.critique_summary}
+                  {reviewSum.critique_summary}
                 </div>
               ) : (
                 <div className="fp-ap-empty">
-                  아직 생성된 다중 후보안이 없습니다. 위 버튼으로 Hier-RTLMP + Rayon SA 기반 2~3개 후보안을 생성해 비교하세요.
+                  아직 생성된 후보안이 없습니다. 위 버튼으로 Golden-10 + VLM B2B Bank-in-Bay 다중 후보안을 생성하세요.
                 </div>
               )
             ) : (
@@ -501,23 +730,49 @@ export function AutoPlacementDock({
                               <span className="is-fail"><AlertTriangle size={12} /> 불법 {cand.legality_check.out_of_bounds.length + cand.legality_check.overlaps.length}건</span>
                             )}
                             {cand.llm_review?.recommended && <Badge variant="default">AI 추천</Badge>}
+                            {cand.llm_review?.vlm_applied ? (
+                              <Badge variant="secondary">VLM {cand.llm_review.effective_image_mode || ''}</Badge>
+                            ) : (
+                              <Badge variant="outline">결정론 B2B</Badge>
+                            )}
                           </div>
                         </div>
                         <span className="fp-ap-comp-badge">{(sc.composite_score * 100).toFixed(0)}점</span>
                       </div>
+
+                      {cand.diagnostic_png_data_uri && (
+                        <img
+                          src={cand.diagnostic_png_data_uri}
+                          alt={`${cand.label} 진단 PNG`}
+                          className="fp-ap-diag-preview"
+                        />
+                      )}
 
                       <div className="fp-ap-scores">
                         <ScoreBar label="Notch" value={sc.notch_score} />
                         <ScoreBar label="Whitespace" value={sc.whitespace_score} />
                         <ScoreBar label="Pocket" value={sc.pocket_score} />
                         <ScoreBar label="Alignment" value={sc.alignment_score} />
+                        {typeof cand.b2b_regularity_score === 'number' && (
+                          <ScoreBar label="B2B 정렬" value={cand.b2b_regularity_score} />
+                        )}
                       </div>
 
                       <div className="fp-ap-proxy-row">
                         <span>HPWL <b>{Math.round(pm.weighted_hpwl_um).toLocaleString()}µm</b></span>
                         <span>코어 여백 <b>{pm.core_open_pct.toFixed(1)}%</b></span>
-                        <span>Pin Facing <b>{pm.pin_facing_pct.toFixed(0)}%</b></span>
+                        <span>Open Pin <b>{(cand.pin_facing_open_pct ?? pm.pin_facing_pct).toFixed(0)}%</b></span>
                       </div>
+
+                      {cand.bank_bay_summary && cand.bank_bay_summary.length > 0 && (
+                        <div className="fp-ap-chip-row">
+                          {cand.bank_bay_summary.slice(0, 6).map((bb, i) => (
+                            <span key={i} className="fp-ap-chip">
+                              {bb.bank_id}→{bb.bay_id} ({bb.wall_edge}·{bb.stack_tiers}단·{bb.count}개)
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       <p className="fp-ap-rationale">{cand.llm_review?.critique_summary || cand.rationale_summary}</p>
 
@@ -566,6 +821,175 @@ export function AutoPlacementDock({
                   <Download size={12} />ICC2 Clean-Slate
                 </Button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'golden' && (
+          <div className="fp-ap-section">
+            <div className="fp-ap-confirm-box">
+              <div className="fp-ap-dec-head">
+                <h4>현재 버전 Golden FP 등록</h4>
+                <Badge variant={currentGoldenItem ? 'default' : 'outline'}>
+                  {currentGoldenItem ? 'Golden 등록됨' : '미등록'}
+                </Badge>
+              </div>
+              <p className="fp-ap-rationale">
+                잘 배치된 완료 Floorplan(10개 내외)을 Golden으로 등록하면 Rust가 B2B 갭·핀 방향·혼잡도 프로파일과 진단 PNG를 즉시 추출해 팀 Playbook과 새 블록 배치에 활용합니다.
+              </p>
+              {canWrite && (
+                <>
+                  <input
+                    type="text"
+                    placeholder="등록 메모 (예: 38꼭짓점 Analog IP 노치 블록, 좌우 2단 B2B SRAM)"
+                    value={goldenNote}
+                    onChange={e => setGoldenNote(e.target.value)}
+                  />
+                  <div className="fp-ap-cand-actions">
+                    <Button size="sm" disabled={savingGolden} onClick={() => handleToggleGolden(true)}>
+                      <Award size={13} />
+                      <StableLabel reserve="Golden 등록·갱신">{savingGolden ? '추출 중…' : currentGoldenItem ? 'Golden 프로파일 갱신' : '현재 FP Golden 등록'}</StableLabel>
+                    </Button>
+                    {currentGoldenItem && (
+                      <Button size="sm" variant="outline" disabled={savingGolden} onClick={() => handleToggleGolden(false)}>
+                        등록 해제
+                      </Button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="fp-ap-vlm-box">
+              <div className="fp-ap-vlm-head">
+                <span>팀 Playbook 귀납 & Leave-One-Out 검증</span>
+                <select
+                  value={goldenProjectFilter}
+                  onChange={e => {
+                    const next = e.target.value
+                    setGoldenProjectFilter(next)
+                    void refreshGoldenPool(next)
+                  }}
+                >
+                  <option value="">전체 프로젝트 공유 풀</option>
+                  {availableProjects.map(p => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </select>
+              </div>
+              <p className="fp-ap-rationale">
+                등록된 Golden FP에서 팀 공통 규칙(Playbook)을 귀납하고, 매크로를 전부 비운 상태에서 1개씩 빼고 나머지 Golden을 참고해 재현하는 Leave-One-Out 검증을 원클릭 실행합니다.
+              </p>
+              <Button
+                size="sm"
+                disabled={!canWrite || runningLoo || (goldenPool?.golden_fps?.length ?? 0) === 0}
+                onClick={handleBuildPlaybookAndLoo}
+              >
+                {runningLoo ? <RefreshCw size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                <StableLabel reserve="팀 Playbook 생성 & LOO 검증">
+                  {runningLoo ? 'Playbook·LOO 실행 중…' : '팀 Playbook 생성 & LOO 검증'}
+                </StableLabel>
+              </Button>
+            </div>
+
+            {goldenPool?.playbook && (
+              <div className="fp-ap-playbook-box">
+                <div className="fp-ap-dec-head">
+                  <b>팀 Floorplan Playbook ({goldenPool.playbook.golden_count}개 Golden 기반)</b>
+                  <Badge variant={goldenPool.playbook.vlm_induced ? 'default' : 'secondary'}>
+                    {goldenPool.playbook.vlm_induced ? `VLM 귀납 (${goldenPool.playbook.effective_image_mode || 'auto'})` : '통계 기반'}
+                  </Badge>
+                </div>
+                <p className="fp-ap-rationale">{goldenPool.playbook.summary_ko}</p>
+                <ol className="fp-ap-playbook-rules">
+                  {goldenPool.playbook.rules.map((r, i) => (
+                    <li key={i}>{r}</li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
+            {goldenPool?.loo_report && (
+              <div className="fp-ap-dec-list">
+                <div className="fp-ap-dec-head">
+                  <h4>Leave-One-Out 재현 벤치마크 ({goldenPool.loo_report.total_cases}건)</h4>
+                  <Badge variant={goldenPool.loo_report.legal_pass_rate_pct >= 100 ? 'default' : 'destructive'}>
+                    Legality {goldenPool.loo_report.legal_pass_rate_pct.toFixed(0)}%
+                  </Badge>
+                </div>
+                <div className="fp-ap-pnr-metrics">
+                  <span>B2B <b>{(goldenPool.loo_report.avg_b2b_regularity * 100).toFixed(0)}%</b></span>
+                  <span>Open Pin <b>{goldenPool.loo_report.avg_pin_open_pct.toFixed(0)}%</b></span>
+                  <span>구역 일치 <b>{goldenPool.loo_report.avg_zone_match_pct.toFixed(0)}%</b></span>
+                  <span>종합 <b>{(goldenPool.loo_report.avg_composite_score * 100).toFixed(0)}점</b></span>
+                </div>
+                {goldenPool.loo_report.cases.map(cs => (
+                  <div key={cs.golden_id} className="fp-ap-loo-card">
+                    <div className="fp-ap-dec-head">
+                      <b>{cs.design_name}</b>
+                      <div className="fp-ap-dec-badges">
+                        <Badge variant={cs.legality_passed ? 'default' : 'destructive'}>
+                          {cs.legality_passed ? 'Legality PASS' : 'FAIL'}
+                        </Badge>
+                        <Badge variant={cs.vlm_applied ? 'secondary' : 'outline'}>
+                          {cs.vlm_applied ? 'VLM' : '결정론'}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="fp-ap-proxy-row">
+                      <span>B2B <b>{(cs.b2b_regularity_score * 100).toFixed(0)}%</b></span>
+                      <span>Pin <b>{cs.pin_facing_open_pct.toFixed(0)}%</b></span>
+                      <span>구역 <b>{cs.zone_match_pct.toFixed(0)}%</b></span>
+                      <span>코어 <b>{cs.core_open_pct.toFixed(1)}%</b></span>
+                    </div>
+                    {(cs.original_png_data_uri || cs.reproduced_png_data_uri) && (
+                      <div className="fp-ap-loo-pair">
+                        <div className="fp-ap-loo-fig">
+                          <span>원본 Golden</span>
+                          {cs.original_png_data_uri && (
+                            <img src={cs.original_png_data_uri} alt={`${cs.design_name} 원본`} className="fp-ap-diag-preview" />
+                          )}
+                        </div>
+                        <div className="fp-ap-loo-fig">
+                          <span>LOO 자동 재현</span>
+                          {cs.reproduced_png_data_uri && (
+                            <img src={cs.reproduced_png_data_uri} alt={`${cs.design_name} 재현`} className="fp-ap-diag-preview" />
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="fp-ap-dec-list">
+              <h4>등록된 Golden FP 풀 ({goldenPool?.golden_fps?.length ?? 0}개)</h4>
+              {!goldenPool?.golden_fps?.length ? (
+                <div className="fp-ap-empty">
+                  아직 등록된 Golden FP가 없습니다. 완성도 높은 블록 버전에서 위 버튼으로 Golden을 등록하세요.
+                </div>
+              ) : (
+                <div className="fp-ap-golden-grid">
+                  {goldenPool.golden_fps.map(item => (
+                    <div key={item.golden_id} className={`fp-ap-golden-card${item.fp_version_id === fpVersionId ? ' is-current' : ''}`}>
+                      <b>{item.design_name}</b>
+                      <div className="fp-ap-proxy-row">
+                        <span>IP {item.analog_ip_count} · SRAM {item.sram_count}</span>
+                        <span>Bank {item.bank_count}</span>
+                      </div>
+                      {item.diagnostic_png_data_uri && (
+                        <img src={item.diagnostic_png_data_uri} alt={item.design_name} className="fp-ap-diag-preview" />
+                      )}
+                      <div className="fp-ap-proxy-row">
+                        <span>품질 {(item.quality_score * 100).toFixed(0)}</span>
+                        <span>혼잡 {item.congestion_peak_pct.toFixed(0)}%</span>
+                      </div>
+                      {item.note && <p className="fp-ap-rationale">{item.note}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

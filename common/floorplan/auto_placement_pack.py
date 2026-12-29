@@ -40,6 +40,9 @@ VIEW_PREFIX_INPUT = "auto_place_input:"
 VIEW_PREFIX_JOB = "auto_place_job:"
 VIEW_PREFIX_RESULT = "auto_place_result:"
 VIEW_PREFIX_FEEDBACK = "auto_place_feedback:"
+VIEW_PREFIX_GOLDEN_PROFILE = "golden_fp_profile:"
+VIEW_NAME_GOLDEN_PLAYBOOK = "golden_playbook:global"
+VIEW_PREFIX_GOLDEN_LOO = "golden_loo_report:"
 
 DEFAULT_INPUT_VIEW_NAME = "auto_place_input:v1"
 
@@ -266,10 +269,17 @@ class AutoPlacementRequest(BaseModel):
     target_subblock_count: int = Field(default=0, ge=0, le=16)
     wisp_alpha: float = Field(default=0.05, ge=0.0, le=1.0)
     wisp_beta: float = Field(default=0.95, ge=0.0, le=1.0)
-    # Phase 3 text-LLM review options (VLM image review is deferred to Phase 3b)
+    # Golden-10 VLM + B2B Bay/Bank options (D1-D16)
+    forbid_sram_rot90: bool = True
+    forbid_analog_orient_change: bool = True
+    use_golden_pool: bool = True
+    golden_project_filter: str | None = Field(default=None, max_length=160)
+    image_packing_mode: Literal["auto", "multi", "composite"] = "auto"
+    vlm_connection_id: str | None = Field(default=None, max_length=160)
+    vlm_model_id: str | None = Field(default=None, max_length=160)
     enable_llm_review: bool = True
     enable_gwtw: bool = False
-    llm_rounds: int = Field(default=1, ge=1, le=3)
+    llm_rounds: int = Field(default=3, ge=1, le=3)
     model_id: str | None = Field(default=None, max_length=160)
     connection_id: str | None = Field(default=None, max_length=160)
     run_inline: bool = False
@@ -426,6 +436,122 @@ def run_top_partition_shaping(
     out = rs.run_top_partition_shaping_rs(
         json.dumps(input_pack, separators=(",", ":")),
         json.dumps(req_dict, separators=(",", ":")),
+    )
+    return json.loads(out)
+
+
+def decode_pin_templates_summary(
+    compressed_pint: bytes,
+    *,
+    coord_gcd_dbu: int,
+    dbu: int,
+    pin_layers: list[str],
+    max_pins_per_template: int = 128,
+) -> list[dict[str, Any]]:
+    """Decode zlib-compressed DAFPPIN1 `PINT` v1 binary template table via Rust."""
+    rs = _load_rs()
+    out = rs.decode_pin_templates_summary_rs(
+        compressed_pint,
+        int(coord_gcd_dbu),
+        int(dbu),
+        list(pin_layers),
+        int(max_pins_per_template),
+    )
+    return json.loads(out)
+
+
+def render_floorplan_diagnostic_png(spec: dict[str, Any]) -> bytes:
+    """Render a high-contrast diagnostic floorplan PNG via pure Rust (zero browser dependency)."""
+    rs = _load_rs()
+    return bytes(rs.render_floorplan_diagnostic_png_rs(json.dumps(spec, separators=(",", ":"))))
+
+
+def render_floorplan_composite_png(
+    specs: list[dict[str, Any]],
+    *,
+    panel_width: int = 768,
+    panel_height: int = 768,
+) -> tuple[bytes, str]:
+    """Render up to 4 floorplan diagnostic panels into a single 2x2 composite PNG + data URI."""
+    rs = _load_rs()
+    raw_specs = [json.dumps(s, separators=(",", ":")) for s in specs[:4]]
+    png_bytes, data_uri = rs.render_floorplan_composite_png_rs(raw_specs, int(panel_width), int(panel_height))
+    return bytes(png_bytes), str(data_uri)
+
+
+def extract_golden_fp_profile(
+    input_pack: dict[str, Any],
+    *,
+    congestion_summary: dict[str, Any] | None = None,
+    ppa_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Automatically reverse-engineer B2B banks, gaps, pin facing, and diagnostic PNG spec from an existing Golden FP."""
+    rs = _load_rs()
+    out = rs.extract_golden_fp_profile_rs(
+        json.dumps(input_pack, separators=(",", ":")),
+        json.dumps(congestion_summary, separators=(",", ":")) if congestion_summary else None,
+        json.dumps(ppa_summary, separators=(",", ":")) if ppa_summary else None,
+    )
+    return json.loads(out)
+
+
+def analyze_block_bays_and_banks(
+    input_pack: dict[str, Any],
+    request: dict[str, Any] | AutoPlacementRequest | None = None,
+) -> dict[str, Any]:
+    """Run Stage 1: exact-fit/movable Analog IP placement, disjoint rectilinear Bay carving, and SRAM Bank clustering."""
+    rs = _load_rs()
+    req_dict = request.model_dump(mode="python") if isinstance(request, AutoPlacementRequest) else (request or {})
+    out = rs.analyze_block_bays_and_banks_rs(
+        json.dumps(input_pack, separators=(",", ":")),
+        json.dumps(req_dict, separators=(",", ":")),
+    )
+    return json.loads(out)
+
+
+def run_b2b_bay_placement(
+    input_pack: dict[str, Any],
+    analysis: dict[str, Any],
+    plan: dict[str, Any],
+    request: dict[str, Any] | AutoPlacementRequest | None = None,
+) -> dict[str, Any]:
+    """Run Stage 3: deterministic B2B Bank-in-Bay placement enforcing D7 rules & returning structured diagnostics."""
+    rs = _load_rs()
+    req_dict = request.model_dump(mode="python") if isinstance(request, AutoPlacementRequest) else (request or {})
+    out = rs.run_b2b_bay_placement_rs(
+        json.dumps(input_pack, separators=(",", ":")),
+        json.dumps(analysis, separators=(",", ":")),
+        json.dumps(plan, separators=(",", ":")),
+        json.dumps(req_dict, separators=(",", ":")),
+    )
+    return json.loads(out)
+
+
+def rank_golden_profiles(
+    target_analysis: dict[str, Any],
+    golden_entries: list[dict[str, Any]],
+    *,
+    target_project_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Rank cross-project Golden FP profiles by structural, hierarchy-token, and macro-ratio similarity."""
+    rs = _load_rs()
+    out = rs.rank_golden_profiles_rs(
+        json.dumps(target_analysis, separators=(",", ":")),
+        json.dumps(golden_entries, separators=(",", ":")),
+        target_project_id,
+    )
+    return json.loads(out)
+
+
+def build_deterministic_b2b_plans(
+    analysis: dict[str, Any],
+    golden_profiles: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Build 3 diverse Golden-guided deterministic B2B Bay/Bank plans (baseline & D16 VLM-outage fallback)."""
+    rs = _load_rs()
+    out = rs.build_deterministic_b2b_plans_rs(
+        json.dumps(analysis, separators=(",", ":")),
+        json.dumps(golden_profiles, separators=(",", ":")) if golden_profiles else None,
     )
     return json.loads(out)
 

@@ -855,12 +855,15 @@ export default function FloorplanReviewPage() {
     setCleanSlateTcl: autoPlaceCtrl.setCleanSlateTcl,
     autoPlacementJob: autoPlaceCtrl.activeAutoPlaceJob,
     selectedAutoPlacementCandidateId: autoPlaceCtrl.selectedAutoPlaceCandId,
+    goldenPoolSummary: autoPlaceCtrl.goldenPoolSummary,
     miniDrcReport: autoPlaceCtrl.miniDrcReport,
     showMiniDrcOverlay: autoPlaceCtrl.showMiniDrcOverlay,
     setShowMiniDrcOverlay: autoPlaceCtrl.handleSetShowMiniDrcOverlayCmd,
     runAutoPlacement: autoPlaceCtrl.handleRunAutoPlacementCmd,
     selectAutoPlacementCandidate: autoPlaceCtrl.handleSelectAutoPlaceCandidateCmd,
     saveAutoPlacementDecision: autoPlaceCtrl.handleSaveAutoPlaceDecisionCmd,
+    registerGoldenFp: autoPlaceCtrl.handleRegisterGoldenFpCmd,
+    buildGoldenPlaybookLoo: autoPlaceCtrl.handleBuildGoldenPlaybookLooCmd,
     showStepProgression: tabsCtrl.showStepProgression,
     inspectorWidthOverride: tabsCtrl.inspectorWidthOverride,
     topReviewMode: tabsCtrl.topReviewMode,
@@ -1528,6 +1531,8 @@ export default function FloorplanReviewPage() {
           onActiveJobChange={autoPlaceCtrl.setActiveAutoPlaceJob}
           selectedCandidateId={autoPlaceCtrl.selectedAutoPlaceCandId}
           onSelectCandidateId={autoPlaceCtrl.setSelectedAutoPlaceCandId}
+          goldenPoolSummary={autoPlaceCtrl.goldenPoolSummary}
+          onGoldenPoolSummaryChange={autoPlaceCtrl.setGoldenPoolSummary}
           onApplyCandidate={autoPlaceCtrl.handleApplyAutoPlaceCandidate}
           onFocusBbox={autoPlaceCtrl.handleFocusMiniDrcBbox}
           onDownloadCleanSlateTcl={autoPlaceCtrl.handleDownloadCleanSlateTcl}

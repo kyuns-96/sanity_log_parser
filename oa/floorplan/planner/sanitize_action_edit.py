@@ -476,7 +476,16 @@ def _sanitize_auto_place_run(raw: dict[str, Any]) -> dict[str, Any] | None:
     mode_raw = str(raw.get("mode") or "").strip().lower()
     if mode_raw in ("top_partition", "macro_place", "clean_slate_re_floorplan"):
         out["mode"] = mode_raw
-    for bk in ("ignoreExistingCells", "pdnSnap", "respectBlockages", "enableGwtw", "applyBest"):
+    for bk in (
+        "ignoreExistingCells",
+        "pdnSnap",
+        "respectBlockages",
+        "enableGwtw",
+        "applyBest",
+        "forbidSramRot90",
+        "forbidAnalogOrientChange",
+        "useGoldenPool",
+    ):
         bv = _coerce_bool(raw.get(bk))
         if bv is not None:
             out[bk] = bv
@@ -489,6 +498,21 @@ def _sanitize_auto_place_run(raw: dict[str, Any]) -> dict[str, Any] | None:
     cu = _coerce_num(raw.get("channelUm"))
     if cu is not None:
         out["channelUm"] = max(2.0, min(200.0, cu))
+    vcid = _clean_str(raw.get("vlmConnectionId"), 120)
+    if vcid:
+        out["vlmConnectionId"] = vcid
+    vmid = _clean_str(raw.get("vlmModelId"), 160)
+    if vmid:
+        out["vlmModelId"] = vmid
+    ipm = str(raw.get("imagePackingMode") or "").strip().lower()
+    if ipm in ("auto", "multi", "composite"):
+        out["imagePackingMode"] = ipm
+    lr = _coerce_num(raw.get("llmRounds"))
+    if lr is not None:
+        out["llmRounds"] = max(1, min(3, int(lr)))
+    gpf = _clean_str(raw.get("goldenProjectFilter"), 120)
+    if gpf:
+        out["goldenProjectFilter"] = gpf
     return out
 
 
@@ -532,6 +556,39 @@ def _sanitize_auto_place_save_decision(raw: dict[str, Any]) -> dict[str, Any] | 
     ce = _coerce_bool(raw.get("isCorpusEnabled"))
     if ce is not None:
         out["isCorpusEnabled"] = ce
+    return out
+
+
+def _sanitize_auto_place_register_golden(raw: dict[str, Any]) -> dict[str, Any] | None:
+    out = _init_action_out(raw)
+    reg = _coerce_bool(raw.get("registered"))
+    if reg is not None:
+        out["registered"] = reg
+    if isinstance(raw.get("note"), str):
+        out["note"] = raw["note"][:1000]
+    return out
+
+
+def _sanitize_auto_place_build_playbook_loo(raw: dict[str, Any]) -> dict[str, Any] | None:
+    out = _init_action_out(raw)
+    pf = _clean_str(raw.get("projectFilter"), 120)
+    if pf:
+        out["projectFilter"] = pf
+    vcid = _clean_str(raw.get("vlmConnectionId"), 120)
+    if vcid:
+        out["vlmConnectionId"] = vcid
+    vmid = _clean_str(raw.get("vlmModelId"), 160)
+    if vmid:
+        out["vlmModelId"] = vmid
+    ipm = str(raw.get("imagePackingMode") or "").strip().lower()
+    if ipm in ("auto", "multi", "composite"):
+        out["imagePackingMode"] = ipm
+    lr = _coerce_num(raw.get("llmRounds"))
+    if lr is not None:
+        out["llmRounds"] = max(1, min(3, int(lr)))
+    fsr = _coerce_bool(raw.get("forbidSramRot90"))
+    if fsr is not None:
+        out["forbidSramRot90"] = fsr
     return out
 
 
@@ -859,6 +916,8 @@ EDIT_ACTION_HANDLERS: dict[str, ActionHandler] = {
     "auto_place.select_candidate": _sanitize_auto_place_select_candidate,
     "auto_place.toggle_drc_overlay": _sanitize_auto_place_toggle_drc_overlay,
     "auto_place.save_decision": _sanitize_auto_place_save_decision,
+    "auto_place.register_golden": _sanitize_auto_place_register_golden,
+    "auto_place.build_playbook_loo": _sanitize_auto_place_build_playbook_loo,
     "review.select_step": _sanitize_review_select_step,
     "checklist.open_view": _sanitize_checklist_item_view,
     "checklist.add_view": _sanitize_checklist_item_view,

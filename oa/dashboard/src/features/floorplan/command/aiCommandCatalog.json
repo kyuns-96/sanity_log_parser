@@ -446,6 +446,14 @@
       "tier": 2,
       "hint": "배치 확정안·사례 코퍼스 DB 저장"
     },
+    "auto_place.register_golden": {
+      "tier": 2,
+      "hint": "Golden FP 프로파일 등록·해제"
+    },
+    "auto_place.build_playbook_loo": {
+      "tier": 2,
+      "hint": "Golden 팀 Playbook 귀납·LOO 검증 실행"
+    },
     "review.select_step": {
       "tier": 0,
       "hint": "체크리스트 항목 이동"
@@ -645,6 +653,9 @@
     },
     "query.auto_place_status": {
       "hint": "자동 배치 작업·후보안 상태 조회"
+    },
+    "query.auto_place_golden_pool": {
+      "hint": "Golden FP 풀·Playbook·LOO 검증 결과 조회"
     },
     "query.mini_drc_report": {
       "hint": "브라우저 간이 DRC·4대 품질 지표 조회"

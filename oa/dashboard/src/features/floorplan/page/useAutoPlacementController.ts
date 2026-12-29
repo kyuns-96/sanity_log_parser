@@ -13,10 +13,14 @@ import type { SecondaryPaneController, SplitPaneViewMode } from '../FloorplanSpl
 import { PRIMARY_PANE_ID } from '../splitLayout'
 import type { AutoPlacementDockTab } from '../AutoPlacementDock'
 import {
+  buildGoldenPlaybookAndLoo,
+  fetchGoldenPoolSummary,
+  registerGoldenFpVersion,
   saveAutoPlacementDecision,
   submitAutoPlacementJob,
   type AutoPlacementCandidate,
   type AutoPlacementJobRecord,
+  type GoldenPoolSummaryResponse,
 } from '../autoPlacementApi'
 import { DEFAULT_MINI_DRC_CONFIG, useMiniDrcWorker } from '../drc/useMiniDrcWorker'
 import type { MiniDrcConfig } from '../drc/miniDrcEngine'
@@ -83,6 +87,7 @@ export function useAutoPlacementController({
   const [miniDrcConfig, setMiniDrcConfig] = useState<MiniDrcConfig>(DEFAULT_MINI_DRC_CONFIG)
   const [activeAutoPlaceJob, setActiveAutoPlaceJob] = useState<AutoPlacementJobRecord | null>(null)
   const [selectedAutoPlaceCandId, setSelectedAutoPlaceCandId] = useState<string | null>(null)
+  const [goldenPoolSummary, setGoldenPoolSummary] = useState<GoldenPoolSummaryResponse | null>(null)
 
   const { report: miniDrcReport, running: miniDrcRunning } = useMiniDrcWorker(
     detail?.scene ?? null,
@@ -155,6 +160,14 @@ export function useAutoPlacementController({
     respectBlockages?: boolean
     enableGwtw?: boolean
     applyBest?: boolean
+    vlmConnectionId?: string
+    vlmModelId?: string
+    imagePackingMode?: 'auto' | 'multi' | 'composite'
+    llmRounds?: number
+    forbidSramRot90?: boolean
+    forbidAnalogOrientChange?: boolean
+    useGoldenPool?: boolean
+    goldenProjectFilter?: string
   }) => {
     if (!selectedFpId || !detail?.scene) return { ok: false, detail: '활성 Floorplan 버전이 없습니다.' }
     const locked = detail.scene.macros
@@ -192,6 +205,14 @@ export function useAutoPlacementController({
       pdn_snap: opts.pdnSnap ?? true,
       enable_llm_review: true,
       enable_gwtw: Boolean(opts.enableGwtw),
+      llm_rounds: opts.llmRounds ?? 3,
+      forbid_sram_rot90: opts.forbidSramRot90 ?? true,
+      forbid_analog_orient_change: opts.forbidAnalogOrientChange ?? true,
+      use_golden_pool: opts.useGoldenPool ?? true,
+      golden_project_filter: opts.goldenProjectFilter ?? '',
+      image_packing_mode: opts.imagePackingMode ?? 'auto',
+      ...(opts.vlmConnectionId ? { vlm_connection_id: opts.vlmConnectionId } : {}),
+      ...(opts.vlmModelId ? { vlm_model_id: opts.vlmModelId } : {}),
       run_inline: true,
     })
     setActiveAutoPlaceJob(job)
@@ -199,6 +220,9 @@ export function useAutoPlacementController({
     setAutoPlaceDockOpen(true)
     const cands = job.result?.candidates ?? []
     const legalCands = cands.filter(c => c.legality_check?.passed)
+    const vlmLabel = job.result?.llm_review_summary?.vlm_applied
+      ? `VLM(${job.result.llm_review_summary.effective_image_mode || 'auto'})`
+      : 'VLM 미적용·결정론 폴백'
     if (legalCands.length > 0) {
       const recId = job.result?.llm_review_summary?.recommended_candidate_id || legalCands[0].candidate_id
       const chosen = legalCands.find(c => c.candidate_id === recId) || legalCands[0]
@@ -209,7 +233,7 @@ export function useAutoPlacementController({
           return { ok: false, detail: '후보안의 Die 경계·비겹침 검증에 실패해 기존 배치를 유지했습니다.' }
         }
       }
-      return { ok: true, detail: `자동 배치 완료 (${legalCands.length}개 합법 후보안 · 추천: ${chosen.label})` }
+      return { ok: true, detail: `자동 배치 완료 [${vlmLabel}] (${legalCands.length}개 합법 후보안 · 추천: ${chosen.label})` }
     }
     if (job.status === 'completed') {
       return {
@@ -272,6 +296,54 @@ export function useAutoPlacementController({
     void loadDetail(selectedFpId)
     return { ok: true, detail: `배치 확정안 저장 완료 (${saved.is_corpus_enabled ? '코퍼스 등록됨' : '이력 저장'})` }
   }, [activeAutoPlaceJob?.job_id, authRequest, detail?.scene, loadDetail, overrides, selectedAutoPlaceCandId, selectedFpId])
+
+  const handleRegisterGoldenFpCmd = useCallback(async (opts: {
+    registered?: boolean
+    note?: string
+  }) => {
+    if (!selectedFpId) return { ok: false, detail: '활성 Floorplan 버전이 없습니다.' }
+    const enabled = opts.registered !== false
+    await registerGoldenFpVersion(authRequest, selectedFpId, {
+      enabled,
+      note: (opts.note || '').trim(),
+    })
+    const refreshed = await fetchGoldenPoolSummary(authRequest).catch(() => null)
+    if (refreshed) setGoldenPoolSummary(refreshed)
+    setAutoPlaceDockTab('golden')
+    setAutoPlaceDockOpen(true)
+    return {
+      ok: true,
+      detail: enabled
+        ? `현재 버전을 Golden FP 풀에 등록하고 Rust B2B 패턴을 추출했습니다 (총 ${refreshed?.golden_fps?.length ?? '?'}개).`
+        : `현재 버전을 Golden FP 풀에서 해제했습니다.`,
+    }
+  }, [authRequest, selectedFpId])
+
+  const handleBuildGoldenPlaybookLooCmd = useCallback(async (opts: {
+    projectFilter?: string
+    vlmConnectionId?: string
+    vlmModelId?: string
+    imagePackingMode?: 'auto' | 'multi' | 'composite'
+    llmRounds?: number
+    forbidSramRot90?: boolean
+  }) => {
+    const res = await buildGoldenPlaybookAndLoo(authRequest, {
+      project_filter: opts.projectFilter || null,
+      vlm_connection_id: opts.vlmConnectionId || null,
+      vlm_model_id: opts.vlmModelId || null,
+      image_packing_mode: opts.imagePackingMode || 'auto',
+      enable_vlm: true,
+    })
+    const refreshed = await fetchGoldenPoolSummary(authRequest, { projectFilter: opts.projectFilter || null }).catch(() => null)
+    if (refreshed) setGoldenPoolSummary(refreshed)
+    setAutoPlaceDockTab('golden')
+    setAutoPlaceDockOpen(true)
+    const loo = res.loo_report
+    return {
+      ok: true,
+      detail: `팀 Playbook(규칙 ${res.playbook.rules.length}개) 귀납 및 LOO 검증 완료: ${loo.legal_pass_count}/${loo.total_cases} 합법 (${loo.legal_pass_rate_pct.toFixed(0)}%) · B2B ${(loo.avg_b2b_regularity * 100).toFixed(0)}% · Open-Pin ${loo.avg_pin_open_pct.toFixed(0)}%`,
+    }
+  }, [authRequest])
 
   const contextMenuMeta = useMemo(() => {
     if (!contextMenu) {
@@ -423,6 +495,8 @@ export function useAutoPlacementController({
     setActiveAutoPlaceJob,
     selectedAutoPlaceCandId,
     setSelectedAutoPlaceCandId,
+    goldenPoolSummary,
+    setGoldenPoolSummary,
     miniDrcReport,
     miniDrcRunning,
     miniDrcBadge,
@@ -434,6 +508,8 @@ export function useAutoPlacementController({
     handleRunAutoPlacementCmd,
     handleSelectAutoPlaceCandidateCmd,
     handleSaveAutoPlaceDecisionCmd,
+    handleRegisterGoldenFpCmd,
+    handleBuildGoldenPlaybookLooCmd,
     contextMenuMeta,
     handleContextOrientMacros,
     handleContextToggleLockMacros,

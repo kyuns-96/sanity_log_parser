@@ -34,9 +34,15 @@ from common.floorplan.auto_placement_pack import (
 from oa.floorplan.auto_placement_store import (
     claim_next_placement_job,
     list_corpus_examples,
+    list_golden_fp_profiles,
     load_input_pack_for_version,
+    load_latest_golden_playbook,
     save_placement_result,
     update_job_metadata,
+)
+from oa.floorplan.golden_vlm_engine import (
+    MultimodalVlmCaller,
+    run_golden_vlm_b2b_pipeline,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -484,6 +490,20 @@ def build_default_advisor_caller(
             target = advisor
 
     def _call(system_prompt: str, user_prompt: str) -> str:
+        if hasattr(target, "infer_json"):
+            try:
+                pkt = json.loads(user_prompt)
+            except Exception:
+                pkt = {"prompt": user_prompt}
+            val, _meta = target.infer_json(
+                pkt,
+                system_prompt,
+                "oa-floorplan-auto-place-text-v1",
+                decoder=_parse_json_object,
+                lenient_content=True,
+                max_output_tokens=2048,
+            )
+            return json.dumps(val, ensure_ascii=False)
         if hasattr(target, "complete_text"):
             return str(target.complete_text(system_prompt, user_prompt))
         if hasattr(target, "call"):
@@ -497,7 +517,7 @@ def build_default_advisor_caller(
             if isinstance(resp, dict):
                 return str(resp.get("text") or resp.get("content") or json.dumps(resp))
             return str(resp)
-        raise RuntimeError("Advisor does not expose a supported text completion interface.")
+        raise RuntimeError("Advisor does not expose a supported completion interface.")
 
     return _call
 
@@ -507,22 +527,43 @@ def execute_placement_job_core(
     req_dict: dict[str, Any],
     *,
     corpus_examples: list[dict[str, Any]] | None = None,
+    golden_entries: list[dict[str, Any]] | None = None,
+    playbook: dict[str, Any] | None = None,
     llm_call: Callable[[str, str], str] | None = None,
+    vlm_caller: MultimodalVlmCaller | None = None,
     on_progress: Callable[[str, int, int, float | None], None] | None = None,
 ) -> dict[str, Any]:
-    """Pure execution pipeline: Phase 2 Rust solver -> Phase 3 Text-LLM review + hard geometric gate."""
+    """Pure execution pipeline:
+    - Macro placement modes -> Golden-10 VLM + Rust Bay/Bank B2B Engine (with exact-polygon & MaxRects fallback)
+    - Top partition mode -> TritonPart + RPolyPlan/PARSAC + WISP + optional text-LLM review
+    """
     t0 = time.monotonic()
     req = AutoPlacementRequest.model_validate(req_dict)
     clean_req = req.model_dump(mode="python")
     mode = clean_req["mode"]
 
+    if mode != "top_partition":
+        eff_vlm = vlm_caller
+        if eff_vlm is None and llm_call is not None and clean_req.get("enable_llm_review", True):
+            # Wrap legacy text-only llm_call into MultimodalVlmCaller for test/compat callers
+            def _text_bridge(instruction: str, packet: dict[str, Any], _images: list[dict[str, str]]) -> dict[str, Any]:
+                raw = llm_call(instruction, json.dumps(packet, ensure_ascii=False, separators=(",", ":")))
+                return _parse_json_object(raw)
+
+            eff_vlm = MultimodalVlmCaller(None, image_packing_mode="auto", custom_fn=_text_bridge)
+        return run_golden_vlm_b2b_pipeline(
+            input_pack,
+            {**clean_req, "_target_project_id": req_dict.get("_target_project_id")},
+            golden_entries=golden_entries,
+            playbook=playbook,
+            vlm_caller=eff_vlm,
+            on_progress=on_progress,
+        )
+
     if on_progress:
         on_progress("rust_solver", 20, 0, None)
 
-    if mode == "top_partition":
-        raw_candidates = run_top_partition_shaping(input_pack, clean_req)
-    else:
-        raw_candidates = run_macro_placement(input_pack, clean_req)
+    raw_candidates = run_top_partition_shaping(input_pack, clean_req)
 
     if on_progress:
         on_progress("llm_review", 60, 0, None)
@@ -590,12 +631,21 @@ def process_one_queued_placement_job(
                 block_id=str(scope["block_id"]),
                 limit=5,
             )
+            golden_entries = list_golden_fp_profiles(
+                conn,
+                schema,
+                project_filter=req_dict.get("golden_project_filter"),
+                prefer_project_id=str(scope["project_id"]),
+                include_full_pack=False,
+                limit=20,
+            )
+            playbook = load_latest_golden_playbook(conn, schema)
 
         def _on_progress(stage: str, pct: int, done_calls: int, eta: float | None) -> None:
             try:
                 with area_db.connect() as pconn:
                     update_job_metadata(pconn, schema, job_id, {
-                        "status": "reviewing" if "llm" in stage or "gwtw" in stage else "running",
+                        "status": "reviewing" if "llm" in stage or "vlm" in stage or "gwtw" in stage else "running",
                         "progress_stage": stage,
                         "progress_pct": pct,
                         "completed_calls": done_calls,
@@ -604,12 +654,21 @@ def process_one_queued_placement_job(
             except Exception:
                 pass
 
-        llm_caller = build_default_advisor_caller(advisor, model_id=req_dict.get("model_id"))
+        eff_model_id = req_dict.get("vlm_model_id") or req_dict.get("model_id")
+        vlm_caller = MultimodalVlmCaller(
+            advisor,
+            model_id=eff_model_id,
+            image_packing_mode=str(req_dict.get("image_packing_mode") or "auto"),
+        )
+        llm_caller = build_default_advisor_caller(advisor, model_id=eff_model_id)
         result_doc = execute_placement_job_core(
             input_pack,
-            req_dict,
+            {**req_dict, "_target_project_id": str(scope["project_id"])},
             corpus_examples=corpus,
+            golden_entries=golden_entries,
+            playbook=playbook,
             llm_call=llm_caller,
+            vlm_caller=vlm_caller,
             on_progress=_on_progress,
         )
         result_doc["job_id"] = job_id

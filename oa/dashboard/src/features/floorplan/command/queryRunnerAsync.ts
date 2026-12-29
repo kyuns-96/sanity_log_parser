@@ -6,6 +6,7 @@ import { computeClockLongestPaths } from '../canvas/ctsLongestPath'
 import { fetchNetRouteDiffBinary, fetchNetRouteInfo } from '../netRoutePack'
 import { fetchConnectivityFlylines } from '../flylinePack'
 import { fetchFloorplanSchematicCone } from '../schematicTraceApi'
+import { fetchGoldenPoolSummary } from '../autoPlacementApi'
 import { MAX_QUERY_LIMIT, type FloorplanQuery } from '../floorplanCommandSchema'
 import { type FloorplanCommandHost, type PaneCommandAccessor, type QueryResultEntry, compileWildcardMatcher, getEffectiveMacrosForPane, bboxIntersects, macroBoundsOf, pointInBbox, pointMatchesSpatialSide, resolveClockId, resolveSpatialSideBbox, resolveTargetPanes } from './engineTypesAndMatchers'
 import { runFloorplanQuery } from './queryRunnerSync'
@@ -906,7 +907,74 @@ export async function runFloorplanQueryAsync(
   if (query.type === 'query.schematic_cone') return runSchematicConeQueryAsync(host, query, signal)
   if (query.type === 'query.cts_sinks') return runCtsSinksQueryAsync(host, query, signal)
   if (query.type === 'query.cts_details') return runCtsDetailsQueryAsync(host, query, signal)
+  if (query.type === 'query.auto_place_golden_pool') return runGoldenPoolQueryAsync(host, query)
   return runFloorplanQuery(host, query)
+}
+
+async function runGoldenPoolQueryAsync(
+  host: FloorplanCommandHost,
+  query: Extract<FloorplanQuery, { type: 'query.auto_place_golden_pool' }>,
+): Promise<QueryResultEntry> {
+  if (!host.authRequest) {
+    return runFloorplanQuery(host, query)
+  }
+  try {
+    const res = await fetchGoldenPoolSummary(host.authRequest, {
+      projectFilter: query.projectFilter || null,
+      preferProjectId: host.projectId || null,
+    })
+    const items = res.golden_fps || []
+    const pb = res.playbook
+    const loo = res.loo_report
+    const looSummary = loo
+      ? `LOO ${loo.total_cases}건 (Legality ${loo.legal_pass_rate_pct.toFixed(0)}% · B2B ${(loo.avg_b2b_regularity * 100).toFixed(0)}% · Open-Pin ${loo.avg_pin_open_pct.toFixed(0)}%)`
+      : 'LOO 미실행'
+    return {
+      queryType: query.type,
+      title: `Golden FP 풀 (${items.length}개${query.projectFilter ? ` · ${query.projectFilter}` : ''})`,
+      summary: `Golden ${items.length}개 · Playbook=${pb ? `규칙 ${pb.rules.length}개` : '미생성'} · ${looSummary}`,
+      rows: [
+        ...items.slice(0, 30).map(item => ({
+          row_kind: 'golden_fp',
+          golden_id: item.golden_id,
+          fp_version_id: item.fp_version_id,
+          project_id: item.project_id,
+          block_id: item.block_id,
+          design_name: item.design_name,
+          analog_ip_count: item.analog_ip_count,
+          sram_count: item.sram_count,
+          bank_count: item.bank_count,
+          quality_score: item.quality_score,
+          congestion_peak_pct: item.congestion_peak_pct,
+          note: item.note || '',
+        })),
+        ...(pb ? [{
+          row_kind: 'team_playbook',
+          golden_count: pb.golden_count,
+          vlm_induced: pb.vlm_induced,
+          rules: pb.rules,
+          summary_ko: pb.summary_ko,
+        }] : []),
+        ...(loo ? [{
+          row_kind: 'loo_summary',
+          total_cases: loo.total_cases,
+          legal_pass_count: loo.legal_pass_count,
+          legal_pass_rate_pct: loo.legal_pass_rate_pct,
+          avg_b2b_regularity: loo.avg_b2b_regularity,
+          avg_pin_open_pct: loo.avg_pin_open_pct,
+          avg_zone_match_pct: loo.avg_zone_match_pct,
+          avg_composite_score: loo.avg_composite_score,
+        }] : []),
+      ],
+    }
+  } catch (err) {
+    return {
+      queryType: query.type,
+      title: 'Golden FP 풀 조회',
+      summary: `Golden FP 풀 조회 실패: ${err instanceof Error ? err.message : String(err)}`,
+      rows: [],
+    }
+  }
 }
 
 async function runFlylinesQueryAsync(
