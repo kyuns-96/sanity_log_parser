@@ -1,15 +1,19 @@
 /**
- * Layout of a Mermaid Data-path as a left-to-right flowchart: blocks in columns by stage, subgraphs as boxes that never
- * overlap other blocks, and right-angled arrows. Arrows leaving one block share a trunk, an SRAM that serves a single
+ * Layout of a Mermaid Data-path as a left-to-right flowchart: blocks in columns by stage, subgraphs as boxes (nested as
+ * they are written) that never overlap other blocks, and right-angled arrows. Arrows leaving one block share a trunk, an SRAM that serves a single
  * block hangs under it, and arrows going back run around the blocks in between.
  */
 
 import type { DataFlowEdge, MermaidNodeKind, MermaidParseResult } from './mermaidDataPath'
+import type { MermaidStyle } from './mermaidStyle'
 
 export interface FlowchartNodeBox {
   groupId: string
   label: string
   kind: MermaidNodeKind
+  style?: MermaidStyle
+  virtual?: boolean
+  undeclared?: boolean
   x: number
   y: number
   w: number
@@ -26,7 +30,11 @@ export interface FlowchartEdgePath {
 }
 
 export interface FlowchartGroupBox {
+  id: string
   title: string
+  style?: MermaidStyle
+  /** Group ids of the nodes directly in it, not those of subgraphs inside. */
+  memberIds: string[]
   x: number
   y: number
   w: number
@@ -41,6 +49,7 @@ export interface FlowchartLayout {
   edges: FlowchartEdgePath[]
   /** Control arrows (`-.->`) take no room of their own: they are drawn only on request. */
   controlEdges: FlowchartEdgePath[]
+  /** Outer boxes before the ones inside them. */
   groups: FlowchartGroupBox[]
 }
 
@@ -227,21 +236,13 @@ function columnsOf(ids: readonly string[], pairs: readonly (readonly [string, st
 }
 
 /** A block, with the memories that serve only this block stacked under it. */
-interface Unit { id: string; served: string[]; box: string; col: number; h: number }
-interface Box { id: string; title: string | null; units: Unit[]; c0: number; c1: number; h: number }
+interface Unit { id: string; served: string[]; col: number; h: number }
+/** A subgraph, or the whole page: its blocks and the subgraphs inside it, over columns `c0`..`c1`. */
+interface Box { id: string; children: string[]; c0: number; c1: number; h: number }
 /** A level stretch of an arrow. `ch`: the gap between columns where it changes to the next stretch. */
 interface Run { id: string; y: number; ch: number }
 
-/** The outermost subgraph that holds blocks of its own, for each node: a wrapper around everything is left out. */
-function boxTitles(parsed: Pick<MermaidParseResult, 'nodes' | 'subgraphs'>): Map<string, { id: string; title: string }> {
-  const out = new Map<string, { id: string; title: string }>()
-  const named = new Set(parsed.nodes.map(n => n.subgraph).filter(Boolean))
-  parsed.subgraphs.forEach((sg, i) => {
-    if (!named.has(sg.title) || sg.nodeIds.length === parsed.nodes.length) return
-    for (const id of sg.nodeIds) if (!out.has(id)) out.set(id, { id: `box:${i}`, title: sg.title })
-  })
-  return out
-}
+const PAGE = 'page'
 
 function roundedPath(points: readonly (readonly [number, number])[]): string {
   const pts = points.filter((p, i) => {
@@ -276,8 +277,15 @@ export function layoutFlowchart(
   const known = flowEdges.filter(e => byId.has(e.fromGroupId) && byId.has(e.toGroupId) && e.fromGroupId !== e.toGroupId)
   const data = known.filter(e => e.style !== 'dashed')
   const control = known.filter(e => e.style === 'dashed')
-  const titles = boxTitles(parsed)
-  const boxOf = new Map(nodes.map(n => [n.groupId, titles.get(n.id)?.id ?? `free:${n.groupId}`]))
+  // What directly holds each block, subgraph box and, later, arrow stretch.
+  const parentOf = new Map<string, string>()
+  for (const n of nodes) {
+    parentOf.set(n.groupId, n.subgraph === null ? PAGE : `box:${n.subgraph}`)
+    for (let i = n.subgraph; i !== null; i = parsed.subgraphs[i].parent) {
+      const outer = parsed.subgraphs[i].parent
+      parentOf.set(`box:${i}`, outer === null ? PAGE : `box:${outer}`)
+    }
+  }
 
   // 1. A memory that only trades data with one block belongs to that block.
   const hostOf = new Map<string, string>()
@@ -286,7 +294,7 @@ export function layoutFlowchart(
     const others = new Set(own.map(e => (e.fromGroupId === id ? e.toGroupId : e.fromGroupId)))
     const [host] = others
     const bothWays = own.some(e => e.bidirectional) || (own.some(e => e.fromGroupId === id) && own.some(e => e.toGroupId === id))
-    if (others.size !== 1 || !bothWays || hostOf.has(host) || boxOf.get(host) !== boxOf.get(id)) continue
+    if (others.size !== 1 || !bothWays || hostOf.has(host) || parentOf.get(host) !== parentOf.get(id)) continue
     if (![...hostOf.values()].includes(id)) hostOf.set(id, host)
   }
   const isServed = (e: DataFlowEdge) => hostOf.get(e.fromGroupId) === e.toGroupId || hostOf.get(e.toGroupId) === e.fromGroupId
@@ -296,194 +304,195 @@ export function layoutFlowchart(
   const unitIds = nodes.map(n => n.groupId).filter(id => !hostOf.has(id))
   const directed = routed.filter(e => !e.bidirectional).map(e => [e.fromGroupId, e.toGroupId] as const)
   const back = backPairs(unitIds, directed)
-  const boxIds = [...new Set(unitIds.map(id => boxOf.get(id)!))]
-  const acrossBoxes = (p: readonly [string, string]) => [boxOf.get(p[0])!, boxOf.get(p[1])!] as const
-  const backBoxes = backPairs(boxIds, directed.filter(([a, b]) => !back.has(`${a}>${b}`)).map(acrossBoxes).filter(([a, b]) => a !== b))
-  const isBack = ([a, b]: readonly [string, string]) => back.has(`${a}>${b}`) || backBoxes.has(acrossBoxes([a, b]).join('>'))
-  const forward = directed.filter(p => !isBack(p)).map(p => [...p] as [string, string])
-  const graph: Graph = { out: new Map() }
-  const boxGraph: Graph = { out: new Map() }
-  const connect = ([a, b]: readonly [string, string]) => {
-    graph.out.set(a, (graph.out.get(a) || new Set()).add(b))
-    const [ba, bb] = acrossBoxes([a, b])
-    if (ba !== bb) boxGraph.out.set(ba, (boxGraph.out.get(ba) || new Set()).add(bb))
+  const boxes = new Map<string, Box>([[PAGE, { id: PAGE, children: [], c0: 0, c1: 0, h: 0 }]])
+  /** The boxes around something, innermost first. */
+  const around = (id: string): string[] => {
+    const out: string[] = []
+    for (let p = parentOf.get(id); p; p = parentOf.get(p)) out.push(p)
+    return out
   }
-  forward.forEach(connect)
+  for (const id of unitIds) {
+    let child = id
+    for (const b of around(id)) {
+      const box = boxes.get(b) || { id: b, children: [], c0: 0, c1: 0, h: 0 }
+      boxes.set(b, box)
+      if (!box.children.includes(child)) box.children.push(child)
+      child = b
+    }
+  }
+  const outerFirst = [...boxes.values()].sort((a, b) => around(a.id).length - around(b.id).length)
+  const innerFirst = [...outerFirst].reverse()
+  /** The part of `box` that is or holds `id`. */
+  const partOf = (id: string, box: string): string | null => {
+    let at = id
+    while (parentOf.has(at) && parentOf.get(at) !== box) at = parentOf.get(at)!
+    return parentOf.has(at) ? at : null
+  }
+  /** The innermost box around both ends of an arrow, and the two parts of it that the arrow joins. */
+  const joint = (a: string, b: string) => {
+    const other = new Set(around(b))
+    const box = around(a).find(x => other.has(x))!
+    return { box, a: partOf(a, box)!, b: partOf(b, box)! }
+  }
+  const backParts = new Map(outerFirst.map(box => [box.id, backPairs(box.children, directed
+    .filter(([a, b]) => !back.has(`${a}>${b}`)).map(([a, b]) => joint(a, b))
+    .filter(j => j.box === box.id).map(j => [j.a, j.b] as const))]))
+  const isBack = (a: string, b: string) => {
+    const j = joint(a, b)
+    return back.has(`${a}>${b}`) || backParts.get(j.box)!.has(`${j.a}>${j.b}`)
+  }
+  /** Forward arrows between the parts of each box. */
+  const graphs = new Map(outerFirst.map(box => [box.id, { pairs: [] as [string, string][], out: new Map<string, Set<string>>() }]))
+  const connect = (a: string, b: string) => {
+    const j = joint(a, b)
+    const g = graphs.get(j.box)!
+    g.pairs.push([j.a, j.b])
+    g.out.set(j.a, (g.out.get(j.a) || new Set()).add(j.b))
+  }
+  for (const [a, b] of directed) if (!isBack(a, b)) connect(a, b)
   /** Ends of an arrow in drawing order, and whether it was turned around (only two-way arrows can be). */
   const endsOf = new Map<string, { a: string; b: string; flipped: boolean; back: boolean }>()
   for (const e of routed) {
     let [a, b] = [e.fromGroupId, e.toGroupId]
     let flipped = false
     if (e.bidirectional) {
-      const [ba, bb] = acrossBoxes([a, b])
-      if (ba === bb ? reaches(graph, b, a) : reaches(boxGraph, bb, ba)) [a, b, flipped] = [b, a, true]
-      forward.push([a, b])
-      connect([a, b])
+      const j = joint(a, b)
+      if (reaches(graphs.get(j.box)!, j.b, j.a)) [a, b, flipped] = [b, a, true]
+      connect(a, b)
     }
-    endsOf.set(e.id, { a, b, flipped, back: !e.bidirectional && isBack([a, b]) })
+    endsOf.set(e.id, { a, b, flipped, back: !e.bidirectional && isBack(a, b) })
   }
 
-  // 3. Columns: first inside each subgraph, then for the subgraphs as wholes.
-  const servedBy = (id: string) => nodes.map(n => n.groupId).filter(s => hostOf.get(s) === id)
-  const boxes = new Map<string, Box>()
-  for (const id of boxIds) {
-    const members = unitIds.filter(u => boxOf.get(u) === id)
-    const inside = forward.filter(([a, b]) => members.includes(a) && members.includes(b))
-    const col = columnsOf(members, inside, () => 1)
-    for (const u of members) {
-      if (routed.some(e => e.fromGroupId === u || e.toGroupId === u)) continue
-      const peer = control.map(e => (e.fromGroupId === u ? e.toGroupId : e.toGroupId === u ? e.fromGroupId : '')).find(p => p && p !== u && members.includes(p))
-      if (peer) col.set(u, col.get(peer)!)
+  // 3. Columns: inside the innermost subgraphs first, then for each box around them.
+  const unitOf = new Map(unitIds.map((id): [string, Unit] => {
+    const served = nodes.map(n => n.groupId).filter(s => hostOf.get(s) === id)
+    return [id, { id, served, col: 0, h: NODE_H + served.length * (NODE_H + SIDE_GAP) }]
+  }))
+  const span = new Map<string, number>()
+  const colIn = new Map<string, number>()
+  const spanOf = (id: string) => span.get(id) ?? 1
+  for (const box of innerFirst) {
+    const { pairs } = graphs.get(box.id)!
+    const col = columnsOf(box.children, pairs, spanOf)
+    for (const id of box.children) {
+      if (pairs.some(p => p.includes(id)) || (unitOf.has(id) && routed.some(e => e.fromGroupId === id || e.toGroupId === id))) continue
+      const peer = control.map(e => joint(hostOf.get(e.fromGroupId) ?? e.fromGroupId, hostOf.get(e.toGroupId) ?? e.toGroupId))
+        .find(j => j.box === box.id && j.a !== j.b && (j.a === id || j.b === id))
+      if (peer) col.set(id, col.get(peer.a === id ? peer.b : peer.a)!)
     }
     const min = Math.min(...col.values())
-    const units = members.map((u): Unit => {
-      const served = servedBy(u)
-      return { id: u, served, box: id, col: col.get(u)! - min, h: NODE_H + served.length * (NODE_H + SIDE_GAP) }
-    })
-    boxes.set(id, {
-      id, units, h: 0, c0: 0,
-      title: id.startsWith('box:') ? [...titles.values()].find(t => t.id === id)!.title : null,
-      c1: Math.max(...units.map(u => u.col)),
-    })
+    const last = Math.max(...box.children.map(id => col.get(id)! + spanOf(id))) - 1
+    // An arrow going back inside a subgraph turns inside its frame: an empty column at that side makes room.
+    const loops = box.id === PAGE ? [] : routed.map(e => endsOf.get(e.id)!).filter(e => e.back).map(e => joint(e.a, e.b)).filter(j => j.box === box.id)
+    const left = loops.some(j => col.get(j.b) === min) ? 1 : 0
+    const right = loops.some(j => col.get(j.a)! + spanOf(j.a) - 1 === last) ? 1 : 0
+    for (const id of box.children) colIn.set(id, col.get(id)! - min + left)
+    span.set(box.id, last - min + 1 + left + right)
   }
-  const boxPairs = forward.map(acrossBoxes).filter(([a, b]) => a !== b)
-  const start = columnsOf(boxIds, boxPairs, id => boxes.get(id)!.c1 + 1)
-  for (const id of boxIds) {
-    if (boxPairs.some(p => p.includes(id))) continue
-    const peer = control.map(e => acrossBoxes([e.fromGroupId, e.toGroupId])).find(p => p[0] !== p[1] && p.includes(id))?.find(b => b !== id)
-    if (peer) start.set(id, start.get(peer)!)
+  for (const box of outerFirst) {
+    box.c0 = box.id === PAGE ? 0 : boxes.get(parentOf.get(box.id)!)!.c0 + colIn.get(box.id)!
+    box.c1 = box.c0 + spanOf(box.id) - 1
   }
-  const minStart = Math.min(...start.values())
-  const unitOf = new Map<string, Unit>()
-  for (const box of boxes.values()) {
-    box.c0 = start.get(box.id)! - minStart
-    box.c1 += box.c0
-    for (const u of box.units) {
-      u.col += box.c0
-      unitOf.set(u.id, u)
-    }
-  }
+  for (const u of unitOf.values()) u.col = boxes.get(parentOf.get(u.id)!)!.c0 + colIn.get(u.id)!
 
-  // 4. Stretches of every arrow: out of its subgraph, past the ones in between, and into the target's.
-  const lanes = new Map<string, { box: string | null; r0: number; r1: number }>()
-  const lane = (id: string, box: string | null, r0: number, r1: number) => {
+  // 4. Stretches of every arrow: out of the subgraphs around its start, past the ones in between, and into the target's.
+  const lanes = new Map<string, { r0: number; r1: number }>()
+  const lane = (kind: string, box: string, from: string, r0: number, r1: number) => {
+    const id = `${kind}:${box}:${from}`
     const l = lanes.get(id)
-    if (l) { l.r0 = Math.min(l.r0, r0); l.r1 = Math.max(l.r1, r1) } else lanes.set(id, { box, r0, r1 })
+    if (l) { l.r0 = Math.min(l.r0, r0); l.r1 = Math.max(l.r1, r1) } else lanes.set(id, { r0, r1 })
+    parentOf.set(id, box)
     return id
   }
+  const startOf = (id: string) => unitOf.get(id)?.col ?? boxes.get(id)!.c0
   const routes = routed.map(edge => {
     const ends = endsOf.get(edge.id)!
-    const [ua, ub] = [unitOf.get(ends.a)!, unitOf.get(ends.b)!]
-    const [ba, bb] = [boxes.get(ua.box)!, boxes.get(ub.box)!]
-    const runs: { id: string; ch: number }[] = [{ id: ua.id, ch: ua.col }]
-    if (ba === bb) {
-      if (ends.back || ub.col <= ua.col) runs.push({ id: lane(`back:${ua.id}`, ba.id, ub.col, ua.col), ch: ub.col - 1 })
-      else if (ub.col - ua.col > 1) runs.push({ id: lane(`on:${ua.id}`, ba.id, ua.col + 1, ub.col - 1), ch: ub.col - 1 })
-    } else {
-      if (ua.col < ba.c1) runs.push({ id: lane(`on:${ua.id}`, ba.id, ua.col + 1, ba.c1), ch: ba.c1 })
-      if (ends.back || bb.c0 <= ba.c1) runs.push({ id: lane(`return:${ua.id}`, null, bb.c0, ba.c1), ch: bb.c0 - 1 })
-      else if (bb.c0 - ba.c1 > 1) runs.push({ id: lane(`past:${ua.id}`, null, ba.c1 + 1, bb.c0 - 1), ch: bb.c0 - 1 })
-      if (ub.col > bb.c0) runs.push({ id: lane(`in:${bb.id}:${ua.id}`, bb.id, bb.c0, ub.col - 1), ch: ub.col - 1 })
+    const { a, b } = ends
+    const { box, b: into } = joint(a, b)
+    let col = unitOf.get(a)!.col
+    const runs: { id: string; ch: number }[] = [{ id: a, ch: col }]
+    for (const x of around(a)) {
+      if (x === box) break
+      const { c1 } = boxes.get(x)!
+      if (col < c1) runs.push({ id: lane('on', x, a, col + 1, c1), ch: c1 })
+      col = c1
     }
-    return { edge, ends, runs, target: ub.id, w: edge.style === 'thick' ? 2 : 1 }
+    const start = startOf(into)
+    if (ends.back || start <= col) runs.push({ id: lane('return', box, a, start, col), ch: start - 1 })
+    else if (start - col > 1) runs.push({ id: lane('on', box, a, col + 1, start - 1), ch: start - 1 })
+    const inside = around(b)
+    for (let i = inside.indexOf(box) - 1; i >= 0; i--) {
+      const { c0 } = boxes.get(inside[i])!
+      const next = startOf(i ? inside[i - 1] : b)
+      if (next > c0) runs.push({ id: lane('in', inside[i], a, c0, next - 1), ch: next - 1 })
+    }
+    return { edge, ends, runs, target: b, w: edge.style === 'thick' ? 2 : 1 }
   })
 
-  // 5. Heights: inside each subgraph, then for subgraphs, free blocks and passing arrows together. The second round
-  // knows where the arrows enter each block and where they come from.
-  const top = new Map<string, number>()
-  const boxTop = new Map<string, number>()
+  // 5. Heights: inside the innermost subgraphs first, then for each box around them. The later rounds know where the
+  // arrows enter each block and where they come from.
+  const top = new Map<string, number>([[PAGE, 0]])
   const port = new Map<string, number>()
-  const headOf = (b: Box) => (b.title ? BOX_HEAD : 0)
-  const padOf = (b: Box) => (b.title ? BOX_PAD : 0)
-  const absY = (id: string): number => {
-    const u = unitOf.get(id)
-    const boxId = u ? u.box : lanes.get(id)!.box
-    const base = boxId ? boxTop.get(boxId)! : 0
-    return base + top.get(id)! + (u ? NODE_H / 2 : 0)
-  }
+  const absTop = (id: string): number => top.get(id)! + (parentOf.has(id) ? absTop(parentOf.get(id)!) : 0)
+  const midOf = (id: string) => (unitOf.has(id) ? NODE_H / 2 : 0)
+  const absY = (id: string): number => absTop(id) + midOf(id)
   const portKey = (r: { target: string; runs: { id: string }[] }) => `${r.target}<${r.runs.at(-1)!.id}`
   const portOff = (r: (typeof routes)[number]) => port.get(portKey(r)) ?? 0
 
   for (let round = 0; round < 3; round++) {
-    for (const box of boxes.values()) {
-      const ids = [...box.units.map(u => u.id), ...[...lanes].filter(([, l]) => l.box === box.id).map(([id]) => id)]
+    for (const box of innerFirst) {
+      const isPage = box.id === PAGE
+      const ids = [...box.children, ...[...lanes.keys()].filter(id => parentOf.get(id) === box.id)]
       const at = new Map(ids.map((id, i) => [id, i]))
       const items = ids.map((id): Item => {
-        const u = unitOf.get(id)
-        return u ? { r0: u.col, r1: u.col, h: u.h, gap: 14 } : { ...lanes.get(id)!, h: 0, gap: 10 }
+        const [u, b] = [unitOf.get(id), boxes.get(id)]
+        if (u) return { r0: u.col, r1: u.col, h: u.h, gap: 14 }
+        return b ? { r0: b.c0, r1: b.c1, h: b.h, gap: 16 } : { ...lanes.get(id)!, h: 0, gap: isPage ? 12 : 10 }
       })
+      /** The item that holds a stretch or block, and how far below its top that lies. */
+      const place = (id: string): { i: number; off: number } | null => {
+        const part = partOf(id, box.id)
+        if (!part) return null
+        let off = midOf(id)
+        for (let x = id; x !== part; x = parentOf.get(x)!) off += top.get(x)!
+        return { i: at.get(part)!, off }
+      }
       const links: Link[] = []
-      const mid = (id: string) => (unitOf.has(id) ? NODE_H / 2 : 0)
+      const outside: { link: number; end: 'a' | 'b'; y: number }[] = []
       const seen = new Set<string>()
       for (const r of routes) {
-        const stops = [...r.runs.map(run => ({ ...run, off: mid(run.id) })), { id: r.target, ch: 0, off: NODE_H / 2 + portOff(r) }]
+        const stops = [...r.runs.map(run => ({ ...run, extra: 0 })), { id: r.target, ch: 0, extra: portOff(r) }]
         for (let i = 0; i + 1 < stops.length; i++) {
           const [p, q] = [stops[i], stops[i + 1]]
-          const [a, b] = [at.get(p.id), at.get(q.id)]
           const key = `${p.id}>${q.id}`
           if (seen.has(key)) continue
           seen.add(key)
-          if (a !== undefined && b !== undefined) links.push({ a, ao: p.off, b, bo: q.off, ch: p.ch, w: r.w })
-          else if (round > 0 && box.title && (a !== undefined || b !== undefined)) {
+          const [a, b] = [place(p.id), place(q.id)]
+          if (a && b) {
+            if (a.i !== b.i) links.push({ a: a.i, ao: a.off, b: b.i, bo: b.off + q.extra, ch: p.ch, w: r.w })
+          } else if ((a || b) && round > 0) {
             // The far end is outside: a fixed point at the height it has now.
-            const outside = a === undefined ? p : q
-            const y = absY(outside.id) + (outside.id === r.target ? portOff(r) : 0) - boxTop.get(box.id)!
-            items.push({ r0: -1000 - items.length, r1: -1000 - items.length, h: 0, gap: 0 })
-            const fixed = items.length - 1
-            ids.push(`fixed:${y}`)
-            if (a === undefined) links.push({ a: fixed, ao: 0, b: b!, bo: q.off, ch: p.ch, w: r.w * 0.5 })
-            else links.push({ a, ao: p.off, b: fixed, bo: 0, ch: p.ch, w: r.w * 0.5 })
+            const y = (a ? absY(q.id) + q.extra : absY(p.id)) - absTop(box.id)
+            outside.push({ link: links.length, end: a ? 'b' : 'a', y })
+            links.push({ a: a?.i ?? 0, ao: a?.off ?? 0, b: b?.i ?? 0, bo: b ? b.off + q.extra : 0, ch: p.ch, w: r.w * 0.5 })
           }
         }
       }
-      // Fixed points become one tall ruler that everything outside is measured on.
-      const rulers = ids.map((id, i) => ({ id, i })).filter(({ id }) => id.startsWith('fixed:'))
-      if (rulers.length) {
-        const first = rulers[0].i
-        const ys = rulers.map(({ id }) => Number(id.slice(6)))
-        const base = Math.min(...ys)
-        const offBy = new Map(rulers.map(({ i }, k) => [i, ys[k] - base]))
-        for (const l of links) {
-          if (offBy.has(l.a)) { l.ao = offBy.get(l.a)!; l.a = first }
-          if (offBy.has(l.b)) { l.bo = offBy.get(l.b)!; l.b = first }
+      // Fixed points are marks on one ruler beside the box.
+      if (outside.length) {
+        const base = Math.min(...outside.map(o => o.y))
+        items.push({ r0: -1000, r1: -1000, h: 0, gap: 0 })
+        for (const { link, end, y } of outside) {
+          if (end === 'a') Object.assign(links[link], { a: ids.length, ao: y - base })
+          else Object.assign(links[link], { b: ids.length, bo: y - base })
         }
-        items.length = first + 1
-        ids.length = first + 1
       }
       const ys = arrange(items, links)
-      const real = ids.map((id, i) => ({ id, y: ys[i], h: items[i].h })).filter(({ id }) => !id.startsWith('fixed:'))
-      const lo = Math.min(...real.map(r => r.y))
-      const head = headOf(box) + padOf(box)
-      for (const r of real) top.set(r.id, r.y - lo + head)
-      box.h = Math.max(...real.map(r => r.y - lo + r.h)) + head + padOf(box)
+      const lo = Math.min(...ids.map((_, i) => ys[i]))
+      const head = isPage ? 0 : BOX_HEAD + BOX_PAD
+      ids.forEach((id, i) => top.set(id, ys[i] - lo + head))
+      box.h = Math.max(...ids.map((_, i) => ys[i] - lo + items[i].h)) + head + (isPage ? 0 : BOX_PAD)
     }
-
-    const outer = [...boxIds, ...[...lanes].filter(([, l]) => l.box === null).map(([id]) => id)]
-    const at = new Map(outer.map((id, i) => [id, i]))
-    const items = outer.map((id): Item => {
-      const b = boxes.get(id)
-      return b ? { r0: b.c0, r1: b.c1, h: b.h, gap: 16 } : { ...lanes.get(id)!, h: 0, gap: 12 }
-    })
-    const place = (id: string): { i: number; off: number } => {
-      const u = unitOf.get(id)
-      const l = lanes.get(id)
-      const boxId = u ? u.box : l!.box
-      return boxId ? { i: at.get(boxId)!, off: top.get(id)! + (u ? NODE_H / 2 : 0) } : { i: at.get(id)!, off: 0 }
-    }
-    const links: Link[] = []
-    const seen = new Set<string>()
-    for (const r of routes) {
-      const stops = [...r.runs.map(run => ({ ...run, extra: 0 })), { id: r.target, ch: 0, extra: portOff(r) }]
-      for (let i = 0; i + 1 < stops.length; i++) {
-        const [a, b] = [place(stops[i].id), place(stops[i + 1].id)]
-        const key = `${stops[i].id}>${stops[i + 1].id}`
-        if (a.i === b.i || seen.has(key)) continue
-        seen.add(key)
-        links.push({ a: a.i, ao: a.off, b: b.i, bo: b.off + stops[i + 1].extra, ch: stops[i].ch, w: r.w })
-      }
-    }
-    const ys = arrange(items, links)
-    outer.forEach((id, i) => (boxes.has(id) ? boxTop : top).set(id, ys[i]))
 
     // Arrows arriving at one block spread over its side in the order they come in.
     for (const id of unitIds) {
@@ -512,7 +521,7 @@ export function layoutFlowchart(
   }))
   interface Trunk { key: string; lo: number; hi: number; left: Set<number>; right: Set<number>; track: number }
   const gaps = new Map<number, Map<string, Trunk>>()
-  const isReverse = (id: string) => id.startsWith('back:') || id.startsWith('return:')
+  const isReverse = (id: string) => id.startsWith('return:') && lanes.has(id)
   for (const p of paths) {
     for (let i = 0; i + 1 < p.stops.length; i++) {
       const [a, b] = [p.stops[i], p.stops[i + 1]]
@@ -560,24 +569,29 @@ export function layoutFlowchart(
 
   // 7. Column positions: room for the turns, the bus widths and the subgraph frames.
   const shortText = (e: DataFlowEdge) => (e.bitWidth ? `${e.bitWidth}b` : fitText(e.label || '', 58, 10))
-  const cols = Math.max(...[...boxes.values()].map(b => b.c1)) + 1
-  const colW = Array.from({ length: cols }, (_, c) => Math.min(NODE_MAX_W, Math.max(NODE_MIN_W, ...nodes
-    .filter(n => unitOf.get(hostOf.get(n.groupId) ?? n.groupId)!.col === c)
-    .map(n => textWidth(n.label) + 33))))
+  const cols = boxes.get(PAGE)!.c1 + 1
+  const colW = Array.from({ length: cols }, (_, c) => {
+    const labels = nodes.filter(n => unitOf.get(hostOf.get(n.groupId) ?? n.groupId)!.col === c).map(n => textWidth(n.label) + 33)
+    return labels.length ? Math.min(NODE_MAX_W, Math.max(NODE_MIN_W, ...labels)) : 0
+  })
+  // A frame stands clear of the frames inside it that start or end at the same column.
+  const frames = outerFirst.filter(b => b.id !== PAGE)
+  const padAt = (b: Box, side: 'c0' | 'c1'): number =>
+    BOX_PAD + Math.max(0, ...b.children.map(id => boxes.get(id)).map(k => (k && k[side] === b[side] ? padAt(k, side) : 0)))
+  const room = (side: 'c0' | 'c1', c: number) => Math.max(0, ...frames.filter(b => b[side] === c).map(b => padAt(b, side)))
   const colX: number[] = []
   const trackX = new Map<number, number>()
   let x = MARGIN
   for (let c = 0; c <= cols; c++) {
     const ch = c - 1
-    const list = [...boxes.values()].filter(b => b.title)
     const tracks = trackCount.get(ch) || 0
-    if (c > 0 || tracks) x += list.some(b => b.c1 === ch) ? BOX_PAD + 7 : 8
+    if (c > 0 || tracks) x += room('c1', ch) ? room('c1', ch) + 7 : 8
     trackX.set(ch, x)
     x += tracks * TRACK
     const texts = paths.filter(p => unitOf.get(p.target)!.col === c).map(p => shortText(p.edge)).filter(Boolean)
     if (c < cols) {
       if (texts.length) x += Math.max(...texts.map(t => textWidth(t, 10))) + 5
-      x += (list.some(b => b.c0 === c) ? BOX_PAD : 0) + (c > 0 || tracks ? 9 : 0)
+      x += room('c0', c) + (c > 0 || tracks ? 9 : 0)
       colX.push(x)
       x += colW[c]
     }
@@ -588,7 +602,7 @@ export function layoutFlowchart(
   for (const u of unitOf.values()) {
     [u.id, ...u.served].forEach((id, i) => {
       const n = byId.get(id)!
-      const nb = { groupId: id, label: fitText(n.label, colW[u.col] - 32), kind: n.kind, x: colX[u.col], y: absY(u.id) - NODE_H / 2 + i * (NODE_H + SIDE_GAP), w: colW[u.col], h: NODE_H }
+      const nb = { groupId: id, label: fitText(n.label, colW[u.col] - 32), kind: n.kind, style: n.style, virtual: n.virtual, undeclared: n.undeclared, x: colX[u.col], y: absY(u.id) - NODE_H / 2 + i * (NODE_H + SIDE_GAP), w: colW[u.col], h: NODE_H }
       nodeBoxes.push(nb)
       boxAt.set(id, nb)
     })
@@ -608,12 +622,13 @@ export function layoutFlowchart(
     const last = p.stops.at(-1)!
     pts.push([to.x, last.y])
     const text = shortText(p.edge)
-    const framed = boxes.get(unitOf.get(p.target)!.box)!.title && unitOf.get(p.target)!.col === boxes.get(unitOf.get(p.target)!.box)!.c0
+    const { col } = unitOf.get(p.target)!
+    const framed = Math.max(0, ...around(p.target).map(id => boxes.get(id)!).map(b => (b.id !== PAGE && b.c0 === col ? padAt(b, 'c0') : 0)))
     return {
       edge: p.edge,
       d: roundedPath(p.ends.flipped ? pts.reverse() : pts),
       text,
-      textX: to.x - 10 - (framed ? BOX_PAD : 0) - textWidth(text, 10) / 2,
+      textX: to.x - 10 - framed - textWidth(text, 10) / 2,
       textY: last.y,
     }
   }).sort((a, b) => a.edge.fromGroupId.localeCompare(b.edge.fromGroupId))
@@ -629,9 +644,16 @@ export function layoutFlowchart(
     edges.push({ edge: e, d: `M${px} ${y0}L${px} ${y1}`, text, textX: px + 6 + textWidth(text, 10) / 2, textY: (y0 + y1) / 2 })
   }
 
-  const groups = [...boxes.values()].filter(b => b.title).map((b): FlowchartGroupBox => {
-    const gx = colX[b.c0] - BOX_PAD
-    return { title: b.title!, x: gx, y: boxTop.get(b.id)!, w: colX[b.c1] + colW[b.c1] + BOX_PAD - gx, h: b.h }
+  const groups = frames.map((b): FlowchartGroupBox => {
+    const index = Number(b.id.slice(4))
+    const sg = parsed.subgraphs[index]
+    const gx = colX[b.c0] - padAt(b, 'c0')
+    const w = colX[b.c1] + colW[b.c1] + padAt(b, 'c1') - gx
+    return {
+      id: b.id, title: fitText(sg.title, w - 22, 11), style: sg.style,
+      memberIds: nodes.filter(n => n.subgraph === index).map(n => n.groupId),
+      x: gx, y: absTop(b.id), w, h: b.h,
+    }
   })
   const lineYs = [...lanes.keys()].map(absY)
   const minY = Math.min(...nodeBoxes.map(n => n.y), ...groups.map(g => g.y), ...lineYs) - MARGIN

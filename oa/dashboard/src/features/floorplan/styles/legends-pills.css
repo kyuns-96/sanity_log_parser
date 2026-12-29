@@ -105,7 +105,8 @@
 .fp-fc-dash { stroke: currentColor; stroke-width: 1.5px; stroke-dasharray: 4 2; }
 .fp-fc-body { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
 .fp-fc-body svg { display: block; margin: 0 auto; text-rendering: geometricPrecision; }
-.fp-fc-group rect { fill: var(--surface-recessed); opacity: 0.75; }
+.fp-fc-group { color: var(--text-muted); }
+.fp-fc-group rect { fill: color-mix(in srgb, currentColor 6%, var(--surface)); stroke: color-mix(in srgb, currentColor 45%, transparent); stroke-width: 1px; }
 .fp-fc-group text { fill: var(--text-muted); font-size: 11px; font-weight: 600; }
 .fp-fc-edge { --fc-line: #64748b; transition: opacity 120ms ease; }
 .fp-fc-line { fill: none; stroke: var(--fc-line); stroke-width: 1.3px; pointer-events: none; }
@@ -126,10 +127,10 @@
 .fp-fc-order { fill: #ffffff; font-size: 9.5px; font-weight: 700; text-anchor: middle; }
 .fp-fc-label { fill: var(--ink); font-size: 12px; font-weight: 600; }
 .fp-fc-node.is-faint { opacity: 0.32; }
-.fp-fc-node.is-missing { color: var(--text-muted); cursor: default; }
-.fp-fc-node.is-missing .fp-fc-shape { stroke-dasharray: 4 3; }
-.fp-fc-node.is-missing .fp-fc-order { fill: var(--surface); }
-.fp-fc-node.is-missing .fp-fc-label { fill: var(--text-muted); }
+.fp-fc-node.is-absent { --fc-dot: var(--text-muted); color: var(--text-muted); cursor: default; }
+.fp-fc-node.is-lost { --fc-dot: var(--warning); }
+.fp-fc-node.is-absent .fp-fc-dot { fill: var(--surface); stroke: var(--fc-dot); stroke-width: 1.2px; }
+.fp-fc-node.is-absent .fp-fc-order { fill: var(--fc-dot); }
 .fp-legend-label-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 1px 4px 5px; margin-bottom: 2px; border-bottom: 1px solid var(--line-soft); font-size: var(--text-micro); color: var(--text-muted); }
 .fp-legend-label-row > span { flex: none; min-width: 28px; }
 .fp-label-seg { margin-left: auto; display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: var(--surface-soft); }

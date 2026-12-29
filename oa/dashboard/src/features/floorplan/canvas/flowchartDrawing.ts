@@ -1,7 +1,8 @@
 /** Shapes and highlight rules of the data-flow chart, shared by the dock and the captured image. */
 
-import type { FlowchartLayout, FlowchartNodeBox } from '../flowchartLayout'
+import type { FlowchartGroupBox, FlowchartLayout, FlowchartNodeBox } from '../flowchartLayout'
 import type { DataFlowEdge, DataFlowStep } from '../mermaidDataPath'
+import { inkOn } from '../mermaidStyle'
 
 export interface FlowchartHighlight { edgeIds: ReadonlySet<string>; keys: ReadonlySet<string> }
 
@@ -20,6 +21,18 @@ export function flowchartHighlight(
   if (own.length) return pick(own, at.focusKey)
   return at.step ? pick(at.step.edges) : null
 }
+
+/** Colour of a subgraph on the drawing, while its blocks still share one. */
+export function groupColor(g: FlowchartGroupBox, colorByKey: ReadonlyMap<string, string>): string | undefined {
+  const colors = new Set(g.memberIds.map(id => colorByKey.get(`grp:${id}`)).filter(Boolean))
+  return colors.size === 1 ? [...colors][0] : undefined
+}
+
+/** A block the floorplan should have but does not: marked `?`, unlike one the diagram draws only for context. */
+export const isLost = (n: FlowchartNodeBox, color: string | undefined) => !color && !n.virtual
+
+/** Text colour for a node with the diagram's own style, if that decides it. */
+export const nodeInk = ({ style }: FlowchartNodeBox) => style?.color ?? (style?.fill && style.fill !== 'none' && style.fill !== 'transparent' ? inkOn(style.fill) : undefined)
 
 /** The Mermaid shape of a node: pins are pills, memories are cylinders, muxes are hexagons. */
 export function nodeShapePath({ kind, x, y, w, h }: FlowchartNodeBox): string {
@@ -40,6 +53,7 @@ export interface FlowchartDrawing {
   lit: FlowchartHighlight | null
 }
 
+const dashOf = (dash: string | undefined) => (dash ? dash.split(' ').map(Number) : [])
 const FONT = 'Pretendard, ui-sans-serif, system-ui, sans-serif'
 
 /** Draws the chart at the origin of `ctx`, in the size of its layout. */
@@ -48,16 +62,29 @@ export function drawFlowchart(ctx: CanvasRenderingContext2D, { layout, colorByKe
   const ink = isDark ? '#e7effb' : '#0f172a'
   const muted = isDark ? '#a3b6d0' : '#64748b'
   const line = isDark ? '#94a3b8' : '#475569'
-  const frame = isDark ? '#1e2f47' : '#f1f5f9'
+  const frame = isDark ? '#1b2a3f' : '#f8fafc'
   ctx.save()
   ctx.textBaseline = 'middle'
   ctx.lineJoin = 'round'
   for (const g of layout.groups) {
-    ctx.fillStyle = frame
-    ctx.beginPath()
-    ctx.roundRect(g.x, g.y, g.w, g.h, 8)
-    ctx.fill()
-    ctx.fillStyle = muted
+    const color = groupColor(g, colorByKey)
+    const box = new Path2D()
+    box.roundRect(g.x, g.y, g.w, g.h, 8)
+    ctx.fillStyle = g.style?.fill || frame
+    ctx.fill(box)
+    if (color && !g.style?.fill) {
+      ctx.globalAlpha = 0.05
+      ctx.fillStyle = color
+      ctx.fill(box)
+    }
+    ctx.globalAlpha = g.style?.stroke ? 1 : 0.45
+    ctx.strokeStyle = g.style?.stroke || color || muted
+    ctx.lineWidth = g.style?.strokeWidth ?? 1
+    ctx.setLineDash(dashOf(g.style?.dash))
+    ctx.stroke(box)
+    ctx.setLineDash([])
+    ctx.globalAlpha = 1
+    ctx.fillStyle = g.style?.color || (g.style?.fill ? inkOn(g.style.fill) : muted)
     ctx.font = `600 11px ${FONT}`
     ctx.fillText(g.title, g.x + 11, g.y + 12)
   }
@@ -91,24 +118,32 @@ export function drawFlowchart(ctx: CanvasRenderingContext2D, { layout, colorByKe
     ctx.globalAlpha = 1
     ctx.fillStyle = surface
     ctx.fill(shape)
-    ctx.globalAlpha = 0.1 * alpha
-    ctx.fillStyle = color || muted
+    ctx.globalAlpha = n.style?.fill ? alpha : 0.1 * alpha
+    ctx.fillStyle = n.style?.fill || color || muted
     ctx.fill(shape)
     ctx.globalAlpha = alpha
-    ctx.strokeStyle = color || muted
-    ctx.lineWidth = 1.3
-    ctx.setLineDash(color ? [] : [4, 3])
+    ctx.strokeStyle = n.style?.stroke || color || muted
+    ctx.lineWidth = n.style?.strokeWidth ?? 1.3
+    ctx.setLineDash(dashOf(n.style?.dash))
     ctx.stroke(shape)
     ctx.setLineDash([])
+    const lost = isLost(n, color)
+    const dot = lost ? '#d97706' : color || muted
     ctx.beginPath()
-    ctx.arc(n.x + 13, n.y + n.h / 2, 8, 0, Math.PI * 2)
+    ctx.arc(n.x + 13, n.y + n.h / 2, color ? 8 : 7.4, 0, Math.PI * 2)
+    ctx.fillStyle = color || surface
     ctx.fill()
-    ctx.fillStyle = '#ffffff'
+    if (!color) {
+      ctx.strokeStyle = dot
+      ctx.lineWidth = 1.2
+      ctx.stroke()
+    }
+    ctx.fillStyle = color ? '#ffffff' : dot
     ctx.textAlign = 'center'
     ctx.font = `700 9.5px ${FONT}`
-    ctx.fillText(String(orderByKey.get(key) ?? ''), n.x + 13, n.y + n.h / 2 + 0.5)
+    ctx.fillText(lost ? '?' : String(orderByKey.get(key) ?? ''), n.x + 13, n.y + n.h / 2 + 0.5)
     ctx.textAlign = 'left'
-    ctx.fillStyle = color ? ink : muted
+    ctx.fillStyle = nodeInk(n) || ink
     ctx.font = `600 12px ${FONT}`
     ctx.fillText(n.label, n.x + 24, n.y + n.h / 2 + 0.5, n.w - 28)
   }

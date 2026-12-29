@@ -1697,7 +1697,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
       const placedGids = new Set((primary?.moduleLayers || []).map(l => l.groupId).filter((x): x is string => Boolean(x)))
       const unmapped = parsedRes
         ? parsedRes.nodes
-            .filter(rn => !placedGids.has(rn.node.groupId))
+            .filter(rn => !placedGids.has(rn.node.groupId) && !rn.node.virtual)
             .map(rn => ({ id: rn.node.id, label: rn.node.label, kind: rn.node.kind, patterns: rn.node.patterns }))
         : []
       const guessed = (parsedRes?.guessedNodes || [])
@@ -1750,6 +1750,8 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           mapped_node_count: anchorMap.size,
           guessed_nodes: guessed,
           unmapped_nodes: unmapped,
+          virtual_nodes: (parsedRes?.virtualNodes || []).map(rn => rn.node.id),
+          undeclared_nodes: (parsedRes?.parsed.nodes || []).filter(n => n.undeclared).map(n => n.id),
           edge_count: analysis.totalEdges,
           resolved_edge_count: analysis.resolvedEdges,
           total_manhattan_um: analysis.totalManhattanUm,

@@ -6,6 +6,7 @@
 import { clamp } from '@/lib/math'
 import type { CellKindFilter, ResolvedCellNameEntry } from '../cellNamePack'
 import type { EffectiveMacroBox } from '../floorplanApi'
+import { parseMermaidDataPath, subgraphGroups } from '../mermaidDataPath'
 import { MODULE_PALETTE, type ModuleLayer } from '../moduleContours'
 import {
   paintModulePaths,
@@ -677,6 +678,11 @@ export async function executeViewCellsAndColoringAction(
         return
       }
       const targetStr = (action.target || '').trim()
+      // The title of a Mermaid subgraph stands for every block in it, except when renaming.
+      const inSubgraph = new Set(targetStr && action.operation !== 'rename' && host.mermaidSource && pane.isPrimary
+        ? subgraphGroups(parseMermaidDataPath(host.mermaidSource))
+          .filter(sg => sg.title.toLowerCase() === targetStr.toLowerCase()).flatMap(sg => sg.groupIds)
+        : [])
       if (action.operation === 'set_style') {
         if (!action.fillStyle) {
           record(false, '적용할 스타일(outline 또는 fill)이 필요합니다.')
@@ -691,7 +697,7 @@ export async function executeViewCellsAndColoringAction(
         const matchesStyle = (l: ModuleLayer) => applyAll
           || l.path.toLowerCase() === targetStr.toLowerCase()
           || (l.groupName && l.groupName.toLowerCase() === targetStr.toLowerCase())
-          || (l.groupId && l.groupId === targetStr)
+          || (l.groupId && (l.groupId === targetStr || inSubgraph.has(l.groupId)))
           || Boolean(m && (m(l.path) || (l.groupName && m(l.groupName))))
         const matchedCount = pane.moduleLayers.filter(matchesStyle).length
         if (!matchedCount) {
@@ -710,7 +716,7 @@ export async function executeViewCellsAndColoringAction(
       const matchesLayer = (l: ModuleLayer) =>
         l.path.toLowerCase() === targetStr.toLowerCase()
         || (l.groupName && l.groupName.toLowerCase() === targetStr.toLowerCase())
-        || (l.groupId && l.groupId === targetStr)
+        || (l.groupId && (l.groupId === targetStr || inSubgraph.has(l.groupId)))
         || m(l.path)
         || Boolean(l.groupName && m(l.groupName))
       const matchedCount = pane.moduleLayers.filter(matchesLayer).length
