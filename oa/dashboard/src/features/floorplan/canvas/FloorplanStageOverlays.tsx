@@ -276,7 +276,6 @@ export interface FloorplanStageOverlaysProps {
   groupFlowOverlay: GroupFlowOverlayResult
   groupOrderByKey: Map<string, number>
   flowStepMode?: FlowStepMode
-  isPaneActive?: boolean
   onFlowStepChange?: (step: number) => void
   onFlowStepModeChange?: (mode: FlowStepMode) => void
   cellLegendItems: CellLegendItem[]
@@ -663,7 +662,6 @@ export function FloorplanStageOverlays({
   groupFlowOverlay,
   groupOrderByKey,
   flowStepMode = 'all',
-  isPaneActive = true,
   onFlowStepChange,
   onFlowStepModeChange,
   cellLegendItems,
