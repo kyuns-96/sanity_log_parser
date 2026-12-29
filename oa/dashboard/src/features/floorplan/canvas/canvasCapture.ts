@@ -1,3 +1,4 @@
+import { flowStroke } from './flowStroke'
 import { drawFlowchart, type FlowchartDrawing } from './flowchartDrawing'
 import { downloadBlob } from '@/lib/download'
 import { clamp } from '@/lib/math'
@@ -727,6 +728,82 @@ export async function captureFloorplanCanvasSnapshot(
         ctx.restore()
       }
 
+      // Data-flow lines, under the names
+      if (groupFlowOverlay.segments.length > 0) {
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(0, 0, outW, stageOutH)
+        ctx.clip()
+        ctx.scale(scale, scale)
+        if (isCropped) ctx.translate(-cropX, -cropY)
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        for (const seg of groupFlowOverlay.segments) {
+          const look = flowStroke(seg)
+          const line = new Path2D(look.d)
+          ctx.save()
+          ctx.globalAlpha = look.opacity
+          ctx.strokeStyle = isDarkTheme ? 'rgba(14,22,34,0.8)' : 'rgba(255,255,255,0.8)'
+          ctx.lineWidth = look.width + 2.4
+          ctx.stroke(line)
+          ctx.strokeStyle = ctx.fillStyle = look.color
+          ctx.lineWidth = look.width
+          if (look.dash) ctx.setLineDash(look.dash.split(' ').map(Number))
+          ctx.stroke(line)
+          ctx.setLineDash([])
+          ctx.fill(new Path2D(look.heads))
+          if (seg.showLabel && seg.label) {
+            ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif'
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'alphabetic'
+            ctx.strokeStyle = isDarkTheme ? '#0e1622' : '#ffffff'
+            ctx.lineWidth = 3
+            ctx.strokeText(seg.label, seg.mx, seg.my - 8)
+            ctx.fillStyle = seg.isDetour ? (isDarkTheme ? '#fbbf24' : '#b45309') : (isDarkTheme ? '#e7effb' : '#334155')
+            ctx.fillText(seg.label, seg.mx, seg.my - 8)
+          }
+          ctx.restore()
+        }
+        for (const nd of groupFlowOverlay.nodes) {
+          if (nd.hasPill) continue
+          ctx.save()
+          ctx.globalAlpha = nd.dimmed ? 0.25 : 1
+          ctx.beginPath()
+          ctx.arc(nd.sx, nd.sy, 4.2, 0, Math.PI * 2)
+          ctx.fillStyle = nd.color
+          ctx.fill()
+          ctx.lineWidth = 1.8
+          ctx.strokeStyle = '#ffffff'
+          ctx.stroke()
+          ctx.restore()
+        }
+        // Subtle step caption badge at top-left when capturing a specific Data-path step
+        if (groupFlowOverlay.stepMode !== 'all' && groupFlowOverlay.activeStepIndex > 0 && groupFlowOverlay.stepCount > 0) {
+          const capText = `Step ${groupFlowOverlay.activeStepIndex}/${groupFlowOverlay.stepCount}${groupFlowOverlay.currentStepTitle ? ` · ${groupFlowOverlay.currentStepTitle}` : ''}`
+          ctx.save()
+          ctx.setTransform(scale, 0, 0, scale, 0, 0)
+          ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif'
+          const tw = Math.min(cropW - 44, ctx.measureText(capText).width)
+          const bw = tw + 20
+          const bx = 12
+          const by = 12
+          ctx.fillStyle = isDarkTheme ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.92)'
+          ctx.strokeStyle = isDarkTheme ? '#334155' : '#cbd5e1'
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          if (typeof ctx.roundRect === 'function') ctx.roundRect(bx, by, bw, 24, 6)
+          else ctx.rect(bx, by, bw, 24)
+          ctx.fill()
+          ctx.stroke()
+          ctx.fillStyle = isDarkTheme ? '#f8fafc' : '#0f172a'
+          ctx.textAlign = 'left'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(capText, bx + 10, by + 12.5, bw - 16)
+          ctx.restore()
+        }
+        ctx.restore()
+      }
+
       // Draw crisp direct-on-core Instance / Group labels on top of captured cell view
       if (cellLabelLayout.items.length > 0) {
         ctx.save()
@@ -781,6 +858,26 @@ export async function captureFloorplanCanvasSnapshot(
             ctx.restore()
             continue
           }
+          if (it.isTag) {
+            ctx.fillStyle = isDarkTheme ? 'rgba(23,36,55,0.9)' : 'rgba(255,255,255,0.9)'
+            ctx.beginPath()
+            ctx.roundRect(it.px, it.py, it.pillW, it.pillH, 4)
+            ctx.fill()
+            ctx.fillStyle = it.layer.color
+            ctx.beginPath()
+            ctx.arc(it.px + 10, it.py + it.pillH / 2, 7, 0, Math.PI * 2)
+            ctx.fill()
+            ctx.fillStyle = '#ffffff'
+            ctx.textAlign = 'center'
+            ctx.font = '700 8.5px ui-sans-serif, system-ui, sans-serif'
+            ctx.fillText(String(groupOrderByKey.get(it.key) ?? ''), it.px + 10, it.py + it.pillH / 2 + 0.5)
+            ctx.textAlign = 'left'
+            ctx.fillStyle = isDarkTheme ? '#e7effb' : '#0f172a'
+            ctx.font = '600 11px Pretendard, ui-sans-serif, system-ui, sans-serif'
+            ctx.fillText(it.label, it.px + 20, it.py + it.pillH / 2 + 0.5, it.pillW - 23)
+            ctx.restore()
+            continue
+          }
           const pillH = it.pillH
           const textW = ctx.measureText(it.label).width
           const leftPad = grpOrder ? 23 : 16
@@ -821,168 +918,6 @@ export async function captureFloorplanCanvasSnapshot(
           }
           ctx.fillStyle = '#0f172a'
           ctx.fillText(it.label, it.px + leftPad, it.py + pillH / 2 + 0.5, pillW - leftPad - 6)
-          ctx.restore()
-        }
-        ctx.restore()
-      }
-
-      // Draw ordered colored group Data Path curved arrows cleanly between pill boundaries
-      if (groupFlowOverlay.segments.length > 0) {
-        ctx.save()
-        ctx.beginPath()
-        ctx.rect(0, 0, outW, stageOutH)
-        ctx.clip()
-        ctx.scale(scale, scale)
-        if (isCropped) ctx.translate(-cropX, -cropY)
-        ctx.lineCap = 'round'
-        ctx.lineJoin = 'round'
-        for (const seg of groupFlowOverlay.segments) {
-          const isThick = seg.style === 'thick'
-          const isDashed = seg.style === 'dashed'
-          if (seg.isTrail) {
-            ctx.save()
-            ctx.globalAlpha = 0.28
-            ctx.strokeStyle = isDarkTheme ? '#94a3b8' : '#475569'
-            ctx.lineWidth = 1.6
-            if (isDashed) ctx.setLineDash([5, 4])
-            ctx.beginPath()
-            ctx.moveTo(seg.x1, seg.y1)
-            ctx.quadraticCurveTo(seg.qx, seg.qy, seg.x2, seg.y2)
-            ctx.stroke()
-            ctx.setLineDash([])
-            ctx.translate(seg.mx, seg.my)
-            ctx.rotate((seg.angleDeg * Math.PI) / 180)
-            ctx.fillStyle = isDarkTheme ? '#94a3b8' : '#475569'
-            ctx.beginPath()
-            ctx.moveTo(-6, -4)
-            ctx.lineTo(4, 0)
-            ctx.lineTo(-6, 4)
-            ctx.lineTo(-3.6, 0)
-            ctx.closePath()
-            ctx.fill()
-            ctx.restore()
-            continue
-          }
-          const lineStroke = seg.isDetour ? '#d97706' : (isDashed ? '#475569' : '#0f172a')
-          const lineW = seg.denseBg ? 1.7 : (isThick ? 3.5 : (isDashed ? 1.8 : 2.4))
-          const haloW = isThick ? 6.8 : (isDashed ? 4.4 : 5.5)
-
-          ctx.save()
-          ctx.globalAlpha = seg.dimmed ? 0.18 : seg.denseBg ? 0.45 : 1
-          if (!seg.denseBg) {
-            ctx.strokeStyle = 'rgba(255,255,255,0.92)'
-            ctx.lineWidth = haloW
-            if (isDashed) ctx.setLineDash([6, 4])
-            ctx.beginPath()
-            ctx.moveTo(seg.x1, seg.y1)
-            ctx.quadraticCurveTo(seg.qx, seg.qy, seg.x2, seg.y2)
-            ctx.stroke()
-          }
-
-          ctx.strokeStyle = lineStroke
-          ctx.lineWidth = lineW
-          if (isDashed) ctx.setLineDash([6, 4])
-          ctx.beginPath()
-          ctx.moveTo(seg.x1, seg.y1)
-          ctx.quadraticCurveTo(seg.qx, seg.qy, seg.x2, seg.y2)
-          ctx.stroke()
-          ctx.setLineDash([])
-
-          ctx.save()
-          ctx.translate(seg.mx, seg.my)
-          ctx.rotate((seg.angleDeg * Math.PI) / 180)
-          ctx.strokeStyle = 'rgba(255,255,255,0.95)'
-          ctx.lineWidth = 2.2
-          ctx.fillStyle = lineStroke
-          if (seg.bidirectional) {
-            for (const dir of [1, -1]) {
-              ctx.beginPath()
-              ctx.moveTo(dir * 1, -4.8)
-              ctx.lineTo(dir * 9.5, 0)
-              ctx.lineTo(dir * 1, 4.8)
-              ctx.lineTo(dir * 3.2, 0)
-              ctx.closePath()
-              ctx.stroke()
-              ctx.fill()
-            }
-          } else {
-            ctx.beginPath()
-            if (isThick) {
-              ctx.moveTo(-9, -6.2)
-              ctx.lineTo(6.5, 0)
-              ctx.lineTo(-9, 6.2)
-              ctx.lineTo(-5.5, 0)
-            } else {
-              ctx.moveTo(-8, -5.5)
-              ctx.lineTo(5, 0)
-              ctx.lineTo(-8, 5.5)
-              ctx.lineTo(-5, 0)
-            }
-            ctx.closePath()
-            ctx.stroke()
-            ctx.fill()
-          }
-          ctx.restore()
-
-          if (seg.showLabel && seg.label) {
-            ctx.save()
-            ctx.font = '600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace'
-            const tw = ctx.measureText(seg.label).width
-            const bw = Math.min(140, Math.max(30, tw + 12))
-            const isSteep = Math.abs(seg.uy) > 0.72
-            const lx = isSteep ? seg.mx + 11 : seg.mx - bw * 0.5
-            const ly = isSteep ? seg.my - 8 : seg.my - 23
-            ctx.fillStyle = 'rgba(255,255,255,0.94)'
-            ctx.strokeStyle = seg.isDetour ? '#d97706' : '#cbd5e1'
-            ctx.lineWidth = 1
-            ctx.beginPath()
-            if (typeof ctx.roundRect === 'function') ctx.roundRect(lx, ly, bw, 16, 8)
-            else ctx.rect(lx, ly, bw, 16)
-            ctx.fill()
-            ctx.stroke()
-            ctx.fillStyle = seg.isDetour ? '#b45309' : '#0f172a'
-            ctx.textAlign = 'center'
-            ctx.textBaseline = 'middle'
-            ctx.fillText(seg.label, lx + bw * 0.5, ly + 8.5, bw - 8)
-            ctx.restore()
-          }
-          ctx.restore()
-        }
-        for (const nd of groupFlowOverlay.nodes) {
-          if (nd.hasPill) continue
-          ctx.save()
-          ctx.globalAlpha = nd.dimmed ? 0.25 : 1
-          ctx.beginPath()
-          ctx.arc(nd.sx, nd.sy, 4.2, 0, Math.PI * 2)
-          ctx.fillStyle = nd.color
-          ctx.fill()
-          ctx.lineWidth = 1.8
-          ctx.strokeStyle = '#ffffff'
-          ctx.stroke()
-          ctx.restore()
-        }
-        // Subtle step caption badge at top-left when capturing a specific Data-path step
-        if (groupFlowOverlay.stepMode !== 'all' && groupFlowOverlay.activeStepIndex > 0 && groupFlowOverlay.stepCount > 0) {
-          const capText = `Step ${groupFlowOverlay.activeStepIndex}/${groupFlowOverlay.stepCount}${groupFlowOverlay.currentStepTitle ? ` · ${groupFlowOverlay.currentStepTitle}` : ''}`
-          ctx.save()
-          ctx.setTransform(scale, 0, 0, scale, 0, 0)
-          ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif'
-          const tw = Math.min(cropW - 44, ctx.measureText(capText).width)
-          const bw = tw + 20
-          const bx = 12
-          const by = 12
-          ctx.fillStyle = isDarkTheme ? 'rgba(15,23,42,0.88)' : 'rgba(255,255,255,0.92)'
-          ctx.strokeStyle = isDarkTheme ? '#334155' : '#cbd5e1'
-          ctx.lineWidth = 1
-          ctx.beginPath()
-          if (typeof ctx.roundRect === 'function') ctx.roundRect(bx, by, bw, 24, 6)
-          else ctx.rect(bx, by, bw, 24)
-          ctx.fill()
-          ctx.stroke()
-          ctx.fillStyle = isDarkTheme ? '#f8fafc' : '#0f172a'
-          ctx.textAlign = 'left'
-          ctx.textBaseline = 'middle'
-          ctx.fillText(capText, bx + 10, by + 12.5, bw - 16)
           ctx.restore()
         }
         ctx.restore()

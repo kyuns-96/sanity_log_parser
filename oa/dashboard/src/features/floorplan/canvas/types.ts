@@ -442,6 +442,8 @@ export interface CellLegendItem {
   pinCount?: number
   areaUm2: number
   anchor: { x: number; y: number; bbox: [number, number, number, number] } | null
+  /** Where the name goes for macros and pins: on one in their midst, since the centre may lie on empty ground. */
+  mark?: { x: number; y: number }
   isSelectionPreview?: boolean
 }
 

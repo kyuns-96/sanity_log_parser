@@ -3,6 +3,7 @@ import type { CanvasTool, CanvasViewState, CellLegendItem, HoveredCellInfo } fro
 import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
 import type { BoundTransformDraft } from './UserBoundsOverlay'
 import type { HoveredCellStore } from './useFloorplanCellHover'
+import { flowStroke } from './flowStroke'
 import { formatArea } from './helpers'
 
 const NOOP_SUBSCRIBE = () => () => {}
@@ -96,6 +97,7 @@ export interface CellPillOverlayProps {
   onSelectBistGroup?: (group: string) => void
   onFocusModule: (path: string) => void
   onSelectFlowStep?: (stepIndex: number) => void
+  hoveredFlowSegId: string
 }
 
 export function CellPillOverlay({
@@ -130,7 +132,9 @@ export function CellPillOverlay({
   onSelectBistGroup,
   onFocusModule,
   onSelectFlowStep,
+  hoveredFlowSegId,
 }: CellPillOverlayProps) {
+  const hoveredOne = draggingFlowId || hoveredFlowSegId
   return (
     <>
         {cellLabelLayout.items.length > 0 && (
@@ -147,6 +151,7 @@ export function CellPillOverlay({
                 bistController,
                 bistCtrlMacroCount,
                 isNumOnly,
+                isTag,
                 stepRole,
                 isStepTrail,
                 hasManualOffset,
@@ -176,7 +181,7 @@ export function CellPillOverlay({
               const roleCls = stepRole === 'from' ? ' is-step-from' : stepRole === 'to' ? ' is-step-to' : isStepTrail ? ' is-step-trail' : ''
               return (
                 <div key={`cell-lbl-${key}`}>
-                  {(compact || isHov || hasManualOffset) && (
+                  {(hasManualOffset || (!isTag && (compact || isHov))) && (
                     <span
                       className={`fp-cell-anchor-dot${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}`}
                       style={{ left: rawAx, top: rawAy, color: layer.color }}
@@ -187,7 +192,7 @@ export function CellPillOverlay({
                     type="button"
                     data-pill-key={key}
                     data-bist-group={isBist ? bistGroup || undefined : undefined}
-                    className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : ''}${roleCls}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
+                    className={`fp-cell-pill fp-mod-marker${isNumOnly ? ' is-num-only' : isTag ? ' is-tag' : ''}${isNumOnly && groupFlowOverlay.isDag ? ' is-small' : ''}${roleCls}${focused ? ' is-focused' : ''}${dimmed ? ' is-dimmed' : ''}${isDraggingThis ? ' is-dragging' : ''}`}
                     style={isNumOnly
                       ? { left: lx, top: ly, background: layer.color }
                       : {
@@ -278,28 +283,8 @@ export function CellPillOverlay({
             })}
 
             {groupFlowOverlay.segments.map(seg => {
-              const d = `M ${seg.x1} ${seg.y1} Q ${seg.qx} ${seg.qy} ${seg.x2} ${seg.y2}`
-              if (seg.isTrail) {
-                return (
-                  <g key={seg.id} className="fp-gf-seg is-trail">
-                    <path d={d} className="fp-gf-line" />
-                    <g transform={`translate(${seg.mx}, ${seg.my}) rotate(${seg.angleDeg})`}>
-                      {seg.bidirectional ? (
-                        <>
-                          <path d="M1 -3.4 L6.5 0 L1 3.4 L2.4 0 Z" className="fp-gf-arrow" />
-                          <path d="M-1 -3.4 L-6.5 0 L-1 3.4 L-2.4 0 Z" className="fp-gf-arrow" />
-                        </>
-                      ) : (
-                        <path d="M-6 -4 L4 0 L-6 4 L-3.6 0 Z" className="fp-gf-arrow" />
-                      )}
-                    </g>
-                  </g>
-                )
-              }
+              const look = flowStroke(seg)
               const isDrag = draggingFlowId === seg.id
-              const styleCls = seg.style === 'thick' ? ' is-thick' : seg.style === 'dashed' ? ' is-dashed' : ''
-              const detourCls = seg.isDetour ? ' is-detour' : ''
-              const denseCls = seg.denseBg ? ' is-dense-bg' : ''
               const arrowStr = seg.bidirectional ? '↔' : '→'
               const stepTag = seg.stepIndex ? `Step ${seg.stepIndex} · ` : ''
               const distStr = seg.manhattanUm !== null ? ` · ${seg.manhattanUm.toLocaleString()} µm` : ''
@@ -311,25 +296,29 @@ export function CellPillOverlay({
               const segTitle = `${stepTag}${seg.fromName} ${arrowStr} ${seg.toName}${lblStr}${distStr}${detourStr} (드래그: 곡선 조정${seg.isManual ? ' · 더블클릭: 자동 복원' : ''}${clickHint})`
               const badgeText = [
                 seg.showLabel ? seg.label : '',
-                seg.highlighted && seg.manhattanUm !== null ? `${seg.manhattanUm.toLocaleString()}µm` : '',
+                hoveredOne === seg.id && seg.manhattanUm !== null ? `${seg.manhattanUm.toLocaleString()}µm` : '',
               ].filter(Boolean).join(' · ')
-              const badgeW = badgeText ? Math.min(168, Math.max(32, badgeText.length * 6.2 + 12)) : 0
-              // Offset edge label perpendicular to the edge so it never overlaps the midpoint arrow
-              const isSteepVertical = Math.abs(seg.uy) > 0.72
-              const lblOffsetX = isSteepVertical ? badgeW * 0.5 + 11 : 0
-              const lblOffsetY = isSteepVertical ? 0 : -15
+              const canPoint = tool === 'inspect' && !seg.isTrail
+              const point = {
+                onMouseEnter: () => { if (!flowDragRef.current) setHoveredFlowSegId(seg.id) },
+                onMouseLeave: () => { if (!flowDragRef.current) setHoveredFlowSegId(prev => (prev === seg.id ? '' : prev)) },
+              }
               return (
                 <g
                   key={seg.id}
-                  className={`fp-gf-seg${styleCls}${detourCls}${denseCls}${seg.highlighted ? ' is-highlighted' : ''}${isDrag ? ' is-dragging' : ''}`}
-                  opacity={seg.dimmed ? 0.18 : seg.denseBg ? 0.45 : 1}
+                  className={`fp-gf-seg${seg.highlighted || seg.showLabel ? ' is-live' : ''}${isDrag ? ' is-dragging' : ''}`}
+                  style={{ color: look.color, opacity: look.opacity }}
                 >
-                  {!seg.denseBg && <path d={d} className="fp-gf-halo" />}
-                  <path d={d} className="fp-gf-line" />
+                  <path d={look.d} className="fp-gf-halo" strokeWidth={look.width + 2.4} />
+                  <path d={look.d} className="fp-gf-line" strokeWidth={look.width} strokeDasharray={look.dash || undefined} />
+                  <path d={look.heads} className="fp-gf-head" />
+                  {(seg.highlighted || seg.showLabel) && !seg.bidirectional && <path d={look.d} className="fp-gf-run" strokeWidth={look.width + 2.6} />}
+                  {canPoint && <path d={look.d} className="fp-gf-hit" {...point}><title>{segTitle}</title></path>}
                   <g
                     data-flow-seg-id={seg.id}
-                    className={`fp-gf-handle${tool === 'inspect' ? ' is-interactive' : ''}${seg.isManual ? ' is-manual' : ''}`}
+                    className={`fp-gf-handle${canPoint ? ' is-interactive' : ''}`}
                     transform={`translate(${seg.mx}, ${seg.my})`}
+                    {...point}
                     onMouseDown={e => startArcDrag(e, seg)}
                     onClick={e => {
                       if (flowDragMovedRef.current) return
@@ -337,12 +326,6 @@ export function CellPillOverlay({
                         e.stopPropagation()
                         onSelectFlowStep(seg.stepIndex)
                       }
-                    }}
-                    onMouseEnter={() => {
-                      if (!flowDragRef.current) setHoveredFlowSegId(seg.id)
-                    }}
-                    onMouseLeave={() => {
-                      if (!flowDragRef.current) setHoveredFlowSegId(prev => (prev === seg.id ? '' : prev))
                     }}
                     onDoubleClick={e => {
                       e.stopPropagation()
@@ -356,29 +339,9 @@ export function CellPillOverlay({
                     }}
                   >
                     <title>{segTitle}</title>
-                    <circle r={12} className="fp-gf-hit" />
-                    <circle r={8.5} className="fp-gf-ring" />
-                    <g transform={`rotate(${seg.angleDeg})`}>
-                      {seg.bidirectional ? (
-                        <>
-                          <path d="M1 -4.8 L9.5 0 L1 4.8 L3.2 0 Z" className="fp-gf-arrow" />
-                          <path d="M-1 -4.8 L-9.5 0 L-1 4.8 L-3.2 0 Z" className="fp-gf-arrow" />
-                        </>
-                      ) : (
-                        <path
-                          d={seg.style === 'thick' ? 'M-9 -6.2 L6.5 0 L-9 6.2 L-5.5 0 Z' : 'M-8 -5.5 L5 0 L-8 5.5 L-5 0 Z'}
-                          className="fp-gf-arrow"
-                        />
-                      )}
-                    </g>
-                    {badgeText && (
-                      <g transform={`translate(${lblOffsetX}, ${lblOffsetY})`} className="fp-gf-edge-label-wrap">
-                        <rect x={-badgeW * 0.5} y={-8} width={badgeW} height={16} rx={8} className="fp-gf-edge-label-bg" />
-                        <text x={0} y={3.2} textAnchor="middle" className="fp-gf-edge-label-text">
-                          {badgeText}
-                        </text>
-                      </g>
-                    )}
+                    <circle r={7} className="fp-gf-grip" />
+                    <circle r={3.5} className="fp-gf-ring" />
+                    {badgeText && <text y={-8} textAnchor="middle" className={`fp-gf-text${seg.isDetour ? ' is-detour' : ''}`}>{badgeText}</text>}
                   </g>
                 </g>
               )

@@ -16,66 +16,41 @@
 .fp-lod-badge b { color: inherit; font-weight: 600; }
 .fp-detail-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .fp-cell-paint-canvas { z-index: 3; }
-.fp-group-flow-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 6; overflow: visible; }
+.fp-group-flow-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; overflow: visible; }
 .fp-gf-tether { stroke-width: 1.3px; stroke-dasharray: 3 3; fill: none; pointer-events: none; }
-.fp-gf-halo { stroke: rgb(255 255 255 / 92%); stroke-width: 5.5px; stroke-linecap: round; stroke-linejoin: round; fill: none; }
-.fp-gf-line { stroke: #0f172a; stroke-width: 2.4px; stroke-linecap: round; stroke-linejoin: round; fill: none; transition: stroke-width 100ms ease; }
-.fp-gf-arrow { fill: #0f172a; stroke: rgb(255 255 255 / 95%); stroke-width: 2.2px; stroke-linejoin: round; paint-order: stroke; }
-.fp-gf-seg.is-thick .fp-gf-halo { stroke-width: 7px; }
-.fp-gf-seg.is-thick .fp-gf-line { stroke-width: 3.6px; }
-.fp-gf-seg.is-dashed .fp-gf-halo { stroke-width: 4.4px; stroke-dasharray: 6 4; }
-.fp-gf-seg.is-dashed .fp-gf-line { stroke: #475569; stroke-width: 1.8px; stroke-dasharray: 6 4; }
-.fp-gf-seg.is-dashed .fp-gf-arrow { fill: #475569; }
-.fp-gf-seg.is-detour .fp-gf-line { stroke: #d97706; }
-.fp-gf-seg.is-detour .fp-gf-arrow { fill: #d97706; }
-.fp-gf-seg.is-highlighted .fp-gf-line,
-.fp-gf-seg.is-dragging .fp-gf-line { stroke: var(--accent); stroke-width: 3.2px; }
-.fp-gf-seg.is-thick.is-highlighted .fp-gf-line,
-.fp-gf-seg.is-thick.is-dragging .fp-gf-line { stroke-width: 4.2px; }
-.fp-gf-seg.is-highlighted .fp-gf-arrow,
-.fp-gf-seg.is-dragging .fp-gf-arrow { fill: var(--accent); }
-.fp-gf-seg.is-trail { pointer-events: none; opacity: 0.28; }
-.fp-gf-seg.is-trail .fp-gf-line { stroke: #475569; stroke-width: 1.6px; }
-.fp-gf-seg.is-trail .fp-gf-arrow { fill: #475569; stroke: none; }
-.fp-gf-seg.is-dense-bg .fp-gf-line { stroke-width: 1.7px; }
-.fp-gf-seg.is-dense-bg.is-thick .fp-gf-line { stroke-width: 2.4px; }
-.fp-gf-edge-label-wrap { pointer-events: none; }
-.fp-gf-edge-label-bg { fill: rgb(255 255 255 / 94%); stroke: #cbd5e1; stroke-width: 1px; }
-.fp-gf-edge-label-text { fill: #0f172a; font-family: var(--font-mono); font-size: 9.5px; font-weight: 600; }
-.fp-gf-seg.is-detour .fp-gf-edge-label-bg { stroke: #f59e0b; fill: #fffbeb; }
-.fp-gf-seg.is-detour .fp-gf-edge-label-text { fill: #b45309; }
-.fp-gf-seg.is-highlighted .fp-gf-edge-label-bg { stroke: var(--accent); }
+.fp-gf-seg { transition: opacity 120ms ease; }
+.fp-gf-halo { stroke: rgb(255 255 255 / 80%); stroke-linecap: round; fill: none; }
+.fp-gf-line { stroke: currentColor; stroke-linecap: round; fill: none; }
+.fp-gf-head { fill: currentColor; }
+.fp-gf-run { stroke: currentColor; stroke-linecap: round; stroke-dasharray: 0.1 35.9; fill: none; animation: fp-gf-run 1100ms linear infinite; }
+@keyframes fp-gf-run { to { stroke-dashoffset: -36px; } }
+@media (prefers-reduced-motion: reduce) { .fp-gf-run { display: none; } }
+.fp-gf-hit { stroke: transparent; stroke-width: 8px; fill: none; pointer-events: stroke; }
+.fp-gf-text { fill: var(--ink); stroke: var(--surface); stroke-width: 3px; paint-order: stroke; stroke-linejoin: round; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; }
+.fp-gf-text.is-detour { fill: #b45309; }
+:root[data-theme='dark'] .fp-gf-text.is-detour { fill: #fbbf24; }
 .fp-gf-handle { pointer-events: none; }
 .fp-gf-handle.is-interactive { pointer-events: auto; cursor: grab; }
 .fp-gf-seg.is-dragging .fp-gf-handle.is-interactive { cursor: grabbing; }
-.fp-gf-hit { fill: transparent; }
-.fp-gf-ring { fill: rgb(255 255 255 / 80%); stroke: var(--accent); stroke-width: 1.5px; opacity: 0; transition: opacity 120ms ease; }
+.fp-gf-grip { fill: transparent; }
+.fp-gf-ring { fill: var(--surface); stroke: currentColor; stroke-width: 1.5px; opacity: 0; transition: opacity 120ms ease; }
 .fp-gf-handle:hover .fp-gf-ring,
 .fp-gf-seg.is-dragging .fp-gf-ring { opacity: 1; }
-:root[data-theme='dark'] .fp-gf-halo { stroke: rgb(14 22 34 / 92%); }
-:root[data-theme='dark'] .fp-gf-line { stroke: #f8fafc; }
-:root[data-theme='dark'] .fp-gf-arrow { fill: #f8fafc; stroke: rgb(14 22 34 / 95%); }
-:root[data-theme='dark'] .fp-gf-seg.is-dashed .fp-gf-line { stroke: #94a3b8; }
-:root[data-theme='dark'] .fp-gf-seg.is-dashed .fp-gf-arrow { fill: #94a3b8; }
-:root[data-theme='dark'] .fp-gf-seg.is-detour .fp-gf-line { stroke: #fbbf24; }
-:root[data-theme='dark'] .fp-gf-seg.is-detour .fp-gf-arrow { fill: #fbbf24; }
-:root[data-theme='dark'] .fp-gf-edge-label-bg { fill: rgb(15 23 42 / 94%); stroke: #475569; }
-:root[data-theme='dark'] .fp-gf-edge-label-text { fill: #f8fafc; }
-:root[data-theme='dark'] .fp-gf-seg.is-detour .fp-gf-edge-label-bg { fill: rgb(69 26 3 / 92%); stroke: #f59e0b; }
-:root[data-theme='dark'] .fp-gf-seg.is-detour .fp-gf-edge-label-text { fill: #fde68a; }
-:root[data-theme='dark'] .fp-gf-ring { fill: rgb(14 22 34 / 85%); }
-:root[data-theme='dark'] .fp-gf-seg.is-trail .fp-gf-line { stroke: #94a3b8; }
-:root[data-theme='dark'] .fp-gf-seg.is-trail .fp-gf-arrow { fill: #94a3b8; }
+:root[data-theme='dark'] .fp-gf-halo { stroke: rgb(14 22 34 / 80%); }
 .fp-dc-pin-marker { pointer-events: none; }
 .fp-dc-pin-marker polygon { stroke: #ffffff; stroke-width: 1.5px; }
 :root[data-theme='dark'] .fp-dc-pin-marker polygon { stroke: #0f172a; }
-.fp-cell-pill-layer { position: absolute; inset: 0; pointer-events: none; z-index: 5; overflow: hidden; }
+.fp-cell-pill-layer { position: absolute; inset: 0; pointer-events: none; z-index: 6; overflow: hidden; }
 .fp-cell-anchor-dot { position: absolute; width: 7px; height: 7px; border-radius: 999px; background: currentColor; border: 1.5px solid var(--fp-die); transform: translate(-50%, -50%); pointer-events: none; box-shadow: 0 1px 3px rgb(15 23 42 / 28%); }
 .fp-cell-anchor-dot.is-focused { width: 9px; height: 9px; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 28%, transparent), 0 1px 4px rgb(15 23 42 / 35%); z-index: 7; }
 .fp-cell-anchor-dot.is-dimmed { opacity: 0.2; }
 .fp-cell-pill { position: absolute; pointer-events: auto; cursor: grab; display: inline-flex; align-items: center; gap: 5px; height: 20px; max-width: 176px; padding: 0 7px 0 5px; border: 1px solid var(--line); border-left-width: 3px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 92%, transparent); color: var(--ink); font-family: var(--font-mono); font-size: var(--text-micro); font-weight: 600; line-height: 1; white-space: nowrap; box-shadow: 0 1px 4px rgb(15 23 42 / 16%); transition: opacity 100ms ease, box-shadow 100ms ease; user-select: none; }
 .fp-cell-pill.is-num-only { width: 22px; height: 22px; min-width: 22px; max-width: 22px; padding: 0; justify-content: center; border-radius: 999px; border: 2px solid #ffffff; color: #ffffff; font-size: 11px; font-weight: 700; box-shadow: 0 2px 6px rgb(15 23 42 / 28%); }
 .fp-cell-pill.is-num-only:hover, .fp-cell-pill.is-num-only.is-focused { max-width: 22px; transform: scale(1.12); box-shadow: 0 3px 10px rgb(15 23 42 / 35%), 0 0 0 2px var(--accent); }
+.fp-cell-pill.is-num-only.is-small { width: 16px; height: 16px; min-width: 16px; max-width: 16px; border-width: 1px; font-size: 9px; box-shadow: none; }
+.fp-cell-pill.is-tag { height: 17px; gap: 3px; padding: 0 3px; border: 0; border-radius: 4px; background: color-mix(in srgb, var(--surface) 90%, transparent); box-shadow: none; font-family: inherit; font-size: 11px; }
+.fp-cell-pill.is-tag .fp-cell-pill-order { width: 14px; height: 14px; overflow: visible; font-size: 9px; letter-spacing: -0.5px; font-family: inherit; }
+.fp-cell-pill.is-tag:hover, .fp-cell-pill.is-tag.is-focused { background: var(--surface); box-shadow: 0 0 0 1px currentColor; font-weight: 600; }
 .fp-cell-pill-layer.is-passthrough .fp-cell-pill { pointer-events: none; }
 .fp-cell-pill i { flex: none; width: 6px; height: 6px; border-radius: 999px; }
 .fp-cell-pill-order { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 999px; color: #fff; font-style: normal; font-size: 9px; font-weight: 700; line-height: 1; font-family: var(--font-mono); }
