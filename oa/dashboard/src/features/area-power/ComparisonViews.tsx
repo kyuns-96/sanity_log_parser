@@ -193,7 +193,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
   }
   const triageLabels = { current: runLabel(currentOwner, displayedCurrent, sideLabels.current), baseline: runLabel(beforeOwner, displayedBefore, sideLabels.baseline) }
   const marks = useMemo(() => new Map(triageItems.map(item => [item.group_id, item.verdict])), [triageItems])
-  const ready = mode === 'version' ? !!selectedBefore && selectedBefore.id !== selectedCurrent?.id : !!baseline?.baseline_project_id && (!before.upload || !!selectedBefore)
+  const ready = mode === 'version' ? !!selectedBefore && selectedBefore.version_id !== selectedCurrent?.version_id : !!baseline?.baseline_project_id && (!before.upload || !!selectedBefore)
   const canCompare = project.can_write && !!selectedCurrent && ready && !mappingDraft.length && (!mappingId || mappings.some(row => row.id === mappingId))
 
   function resetCorrespondence() {
@@ -468,12 +468,12 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
     {(!currentAreaId || section === 'compare') && <>
     <section className="panel comparison-workspace">
       <div className="compare-mode-bar">
-        <div className="view-switch" role="group" aria-label="비교 대상">{([['project', '기준 프로젝트와 비교'], ['version', '같은 프로젝트의 이전 버전과 비교']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={!!comparisonId} onClick={() => chooseMode(value)}>{label}</button>)}</div>
-        <small>{mode === 'version' ? '같은 블록의 이전 NET_VER·버전과 RTL 변경 사항을 비교합니다.' : `기준 프로젝트(${baselineName})의 실행과 비교합니다.`}</small>
+        <div className="view-switch" role="group" aria-label="비교 대상">{([['project', '기준 프로젝트와 비교'], ['version', '같은 프로젝트의 다른 버전과 비교']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={!!comparisonId} onClick={() => chooseMode(value)}>{label}</button>)}</div>
+        <small>{mode === 'version' ? '같은 블록의 다른 NET_VER·버전과 비교합니다.' : `기준 프로젝트(${baselineName})의 실행과 비교합니다.`}</small>
       </div>
       {setupOpen || (!comparisonId && !selectedCurrent) ? <div className="compare-sides">
         <RunSelector label="현재" project={project} selection={current} onChange={chooseCurrent} uploads={currentUploads} busy={action.busy} onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
-        {mode === 'version' ? <RunSelector label="기준" project={project} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} lockedBlock hint="기준 버전은 현재 버전의 명시적 이전 버전(계보)이어야 합니다. NET_VER가 다르면 RTL 변경 비교입니다." onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
+        {mode === 'version' ? <RunSelector label="기준" project={project} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} lockedBlock hint="현재와 다른 버전을 고르세요. 계보상 이전 버전이 아니면 AI 분석에는 현재 NET_VER 메모만 적용합니다." onPrepare={(selection, previous) => action.run(() => prepare(project, selection, previous))} />
           : savedProject && baseline?.status === 'available' ? <RunSelector label="기준" project={savedProject} selection={before} onChange={chooseBefore} uploads={beforeUploads} busy={action.busy} onPrepare={(selection, previous) => action.run(() => prepare(savedProject, selection, previous))} /> : <Empty title={baseline?.status === 'unavailable' ? '기준 프로젝트 조회 불가' : '비교 기준을 저장하세요'}>현재 실행의 관측값은 기준이 없어도 볼 수 있습니다. 기준·대응이 없는 Δ/%는 unavailable입니다.</Empty>}
       </div> : !comparisonId && <p className="setup-summary">현재 {selectedCurrent ? uploadName(selectedCurrent) : '실행 미선택'} <span aria-hidden="true">↔</span> 기준 {selectedBefore ? uploadName(selectedBefore) : '실행 없음'}</p>}
       {selectedCurrent && selectedBefore && (isAreaOnlyUpload(selectedCurrent) || isAreaOnlyUpload(selectedBefore))

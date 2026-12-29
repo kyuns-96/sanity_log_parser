@@ -55,7 +55,7 @@ export const DASHBOARD_ERROR_MESSAGES: Record<string, string> = {
   REQUEST_TOO_LARGE: '요청 크기가 서버 허용 한도를 초과했습니다. 파일 크기나 범위를 줄여 다시 시도해 주세요.',
   CONFLICT: '다른 작업이 항목을 먼저 변경했습니다. 새로고침 후 다시 시도해 주세요.',
   SCOPE_MISMATCH: '선택한 프로젝트·블록·버전 범위가 일치하지 않습니다.',
-  INVALID_BASELINE: '기준 프로젝트 지정이 올바르지 않습니다. 자기 자신이나 미연결 프로젝트는 기준으로 지정할 수 없습니다.',
+  INVALID_BASELINE: '기준 선택이 올바르지 않습니다. 같은 프로젝트는 서로 다른 버전끼리, 다른 프로젝트는 지정된 기준 프로젝트의 실행과 비교해 주세요. 자기 자신은 기준 프로젝트로 지정할 수 없습니다.',
   BASELINE_NOT_CONFIGURED: '현재 프로젝트의 기준 프로젝트가 지정되지 않았습니다.',
   BASELINE_REQUIRED: '비교 분석을 실행하려면 기준 실행(Baseline)이 필요합니다.',
   INVALID_RECIPIENT: '메일 수신자 이메일 형식이 올바르지 않습니다.',

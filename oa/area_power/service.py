@@ -377,8 +377,9 @@ class Service:
                 if body.comparison_kind == "previous_version":
                     if baseline["project_id"] != current["project_id"] or baseline["block_id"] != current["block_id"]:
                         reject("Previous-version comparison must stay in the same project and block.", "scope_mismatch")
-                    if baseline["version_id"] == current["version_id"] or baseline["version_id"] not in self.lineage(conn, current["version_id"]):
-                        reject("Baseline version is not an explicit predecessor.", "invalid_baseline")
+                    # Any other version of the block; declared lineage only limits which notes apply.
+                    if baseline["version_id"] == current["version_id"]:
+                        reject("Previous-version comparison requires another version.", "invalid_baseline")
                 elif baseline["project_id"] == current["project_id"]:
                     reject("Previous-project comparison requires another project.", "invalid_baseline")
             self.mapping_for(conn, body.mapping_id, current, baseline)

@@ -29,9 +29,8 @@ def submit(service, body, actor):
         baseline = service.ready_upload(conn, body.baseline_upload_id)
         service.authorize(conn, current, write=True)
         if current['project_id'] == baseline['project_id']:
-            if (current['block_id'] != baseline['block_id']
-                    or baseline['version_id'] not in service.lineage(conn, current['version_id'])[1:]):
-                reject('Select a predecessor of the current version in the same block.', 'invalid_baseline')
+            if current['block_id'] != baseline['block_id'] or current['version_id'] == baseline['version_id']:
+                reject('Select another version in the same block.', 'invalid_baseline')
         else:
             service.designated_baseline(conn, current['project_id'], baseline['project_id'])
         mapping = service.mapping_for(conn, body.mapping_id, current, baseline)

@@ -302,6 +302,7 @@ export function TriagePanel({ auth, comparisonId, canWrite, labels, onItems, onL
       {(['power', 'area'] as const).map(part => object(previewContext[part]).analyzed === false && <p className="notice warning" key={part}>{part === 'power' ? 'Power' : 'Area'}는 분석에서 뺍니다 · {EXCLUSION_LABEL[text(object(previewContext[part]).reason)] || text(object(previewContext[part]).reason)}</p>)}
       {preview.missing_watched.length > 0 && <p className="notice warning">현재 실행에 없는 주요 instance {preview.missing_watched.length}개 · {preview.missing_watched.slice(0, 5).join(', ')}</p>}
       {preview.note_warnings.some(warning => text(warning.code).includes('net_ver_unresolved')) && <p className="notice warning">공통 카탈로그와 연결되지 않은 버전이 계보에 있어 일부 NET_VER 메모를 적용하지 못합니다.</p>}
+      {preview.note_warnings.some(warning => warning.code === 'baseline_lineage_unresolved') && <p className="notice warning">기준이 현재 버전의 계보상 이전 버전이 아니어서 현재 NET_VER 메모만 적용합니다.</p>}
       {preview.notes.length === 0 && <p className="notice">적용할 메모가 없습니다. 눈에 띄는 변화는 모두 이상 또는 확인 필요로 분류됩니다.</p>}
     </div>}
     {run && <details className="triage-result" open>
