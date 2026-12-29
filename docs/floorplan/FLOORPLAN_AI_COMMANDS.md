@@ -149,6 +149,11 @@ Floorplan 리뷰 또는 TOP Planning 페이지에 **새 버튼·토글·슬라�
 - **Tier 1 (Undo 가능 편집)**: `top.set_die`, `top.create_blank_plan`, `top.reset_from_base_def`, `top.add_blackbox`, `top.remove_block`, `top.move_block`, `top.resize_block`, `top.autofit_block`, `top.orient_block`, `top.toggle_lock`, `top.carve_l_notch`, `top.swap_real_db`, `top.switch_to_blackbox`, `top.add_bus_link`, `top.align_blocks`, `top.stack_blocks`, `top.auto_partition`, `top.select_partition_candidate`, `top.drawing`
 - **Tier 2 (DB 저장/삭제, 확인 필수)**: `top.save_plan`, `top.delete_plan`
 - **TOP Queries (5)**: `query.top_diagnose`, `query.top_blocks`, `query.top_buses`, `query.top_catalog`, `query.top_partition_candidates`
+- 2026-12-29: **도면의 데이터 흐름을 Mermaid 모양으로**(`canvas/flowStroke.ts`, `canvas/flowLabelLayout.ts`, `canvas/CellPillOverlay.tsx`, `canvas/FlowchartDock.tsx`, `canvas/flowchartDrawing.ts`, `flowchartLayout.ts`, `flowOverview.ts`, `canvas/canvasCapture.ts`): 무엇을 언제 그리는지는 아래 항목과 같고, 그리는 모양을 바꾼다.
+  - **노드:** 도면의 이름표를 Mermaid 노드 모양(사각형·SRAM 원통·포트 알약·MUX 육각형)으로 그리고 `classDef`·`style`의 색·테두리·점선을 따른다. 블록이 여럿인 subgraph는 겹친 종이처럼 그려 펼칠 수 있음을 보인다. 번호는 노드에서 뺐고 우측 목록과 `번호` 라벨 모드에 남는다.
+  - **선:** 노드 옆면에서 나와 옆면으로 들어가는 곡선이며, 한 변에 모인 선은 나란히 벌린다. 비트폭은 선 가운데에 쓴다. 흐름도의 꺾은 선도 둥글게 바꿨다.
+  - **흐름도:** 한눈에 들어오는 크기면 펼친 채, 도면을 밀어낼 만큼 크면 접힌 채 시작한다. 도면에서 묶음이나 블록을 펼치면 같은 연결이 흐름도에도 강조된다.
+  - **AI 동기화:** `prompts.py`의 흐름도 설명을 맞췄다. 액션 ID·JSON 카탈로그 변경은 없다.
 - 2026-12-29: **데이터 흐름은 큰 흐름부터**(`flowOverview.ts`, `canvas/flowLabelLayout.ts`, `canvas/flowStroke.ts`, `canvas/CellPillOverlay.tsx`, `canvas/FloorplanSvgWorld.tsx`, `canvas/FlowchartDock.tsx`, `canvas/canvasCapture.ts`): 모든 화살표와 이름을 한꺼번에 그리던 아래 항목의 기본 화면을 대신한다.
   - **기본 화면:** subgraph(밖에 있는 노드는 노드 하나)마다 이름표를 하나 두고, 두 묶음 사이의 주 흐름을 화살표 하나로 합쳐 한 가지 색으로 그린다. 8개를 넘으면 가장 긴 흐름 한 줄기만 그리고 숨긴 개수를 `데이터 흐름` 줄에 적는다.
   - **가리키기·누르기:** 묶음을 가리키면 안쪽 데이터 화살표와 드나드는 주 흐름이 보이고, 누르면 펼친 채로 남는다. 그 안의 블록을 누르면 그 블록의 모든 연결과 비트폭만 남는다. 확대해서 블록이 충분히 커지면 이름이 나온다.

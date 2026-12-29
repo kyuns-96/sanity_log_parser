@@ -260,29 +260,6 @@ export function hexWithAlpha(hex: string, alpha: number): string {
 }
 
 
-export function clipRayToNodeBoundary(
-  cx: number,
-  cy: number,
-  tx: number,
-  ty: number,
-  shape: 'rect' | 'circle',
-  hw: number,
-  hh: number,
-): [number, number] {
-  const vx = tx - cx
-  const vy = ty - cy
-  const len = Math.hypot(vx, vy)
-  if (len < 1e-3) return [cx, cy]
-  if (shape === 'circle') {
-    const d = Math.min(len * 0.45, hw)
-    return [cx + (vx / len) * d, cy + (vy / len) * d]
-  }
-  const sx = Math.abs(vx) > 1e-4 ? hw / Math.abs(vx) : Infinity
-  const sy = Math.abs(vy) > 1e-4 ? hh / Math.abs(vy) : Infinity
-  const s = Math.min(Math.min(sx, sy), 0.82)
-  return [cx + vx * s, cy + vy * s]
-}
-
 export function distPointToBox(px: number, py: number, b: { x0: number; y0: number; x1: number; y1: number }): number {
   const dx = px < b.x0 ? b.x0 - px : px > b.x1 ? px - b.x1 : 0
   const dy = py < b.y0 ? b.y0 - py : py > b.y1 ? py - b.y1 : 0
