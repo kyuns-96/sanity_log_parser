@@ -25,7 +25,10 @@ from .groups import (
     Group,
     METRICS,
     POWER,
+    STD_UTIL_METRICS,
+    VTH_GROUP_METRICS,
     group_tree,
+    nonoverlap,
     parse_upload,
     resolve_groups,
     select_groups,
@@ -285,7 +288,7 @@ DEFAULT_OBSERVED = ('total_area', 'pwr_all_total_mw')
 OBSERVABLE = tuple(
     metric
     for metric in METRICS
-    if metric in DEFAULT_OBSERVED + EAGER_OBSERVED_KEYS + OBSERVED_EXTRA + ('cts_area_pct',) + DRIVE_GROUP_METRICS
+    if metric in DEFAULT_OBSERVED + EAGER_OBSERVED_KEYS + OBSERVED_EXTRA + ('cts_area_pct',) + VTH_GROUP_METRICS + DRIVE_GROUP_METRICS + STD_UTIL_METRICS
 )
 MAX_OBSERVED = 16
 
@@ -370,6 +373,25 @@ def comparison_observations(db, settings, comparison, offset=0, limit=200, searc
     selected = candidates if nodes and not parent else [position for position in candidates if shown(position)]
     groups = [view.groups[position] for position in selected[offset:offset + limit]]
     total_count = len(selected)
+    current_util = None
+    baseline_util = None
+    if any(metric in STD_UTIL_METRICS for metric in metrics):
+        from common.floorplan.std_utilization import load_floorplan_std_util_context
+
+        current_util = load_floorplan_std_util_context(db, cu)
+        baseline_util = load_floorplan_std_util_context(db, bu) if bu else None
+        if current_util is not None:
+            current_util.evaluate_paths_batch([
+                (group.current_paths, current.root_path, cm.hierarchy_separator)
+                for group in groups
+                if group.current_paths and nonoverlap(group.current_paths, cm.hierarchy_separator)
+            ])
+        if baseline_util is not None and baseline is not None and bm is not None:
+            baseline_util.evaluate_paths_batch([
+                (group.baseline_paths, baseline.root_path, bm.hierarchy_separator)
+                for group in groups
+                if group.baseline_paths and nonoverlap(group.baseline_paths, bm.hierarchy_separator)
+            ])
     pair = _power_pair(cu, bu, current, baseline, None)
     precision = _pair_precision(current, baseline)
     items = []
@@ -377,7 +399,14 @@ def comparison_observations(db, settings, comparison, offset=0, limit=200, searc
         context.prec = precision
         for group in groups:
             for metric in metrics:
-                items.append(evaluate_metric(metric, group, current, baseline, cm, bm, cu, bu, request.policy, pair if metric in POWER else None))
+                items.append(
+                    evaluate_metric(
+                        metric, group, current, baseline, cm, bm, cu, bu, request.policy,
+                        pair if metric in POWER else None,
+                        current_util=current_util if metric in STD_UTIL_METRICS else None,
+                        baseline_util=baseline_util if metric in STD_UTIL_METRICS else None,
+                    )
+                )
     page = {'items': items, 'total_groups': total_count, 'hidden_groups': len(candidates) - total_count, 'offset': offset, 'limit': limit, 'search': search,
             'metrics': list(metrics), 'min_area': min_area}
     if nodes:

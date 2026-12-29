@@ -30,19 +30,25 @@ const ABS_PERCENT_FIELDS = new Set<Field>(['effective_pct', 'relative_change_pct
 // Low-power bins (RVT/HVT, sub-1x, D1~D3): increase (+) is power-friendly (cool/down), decrease (-) is warm/up.
 // High-power bins (SLVT/LVT, D4+, D4~D16, CTS): increase (+) is warm/up, decrease (-) is cool/down.
 const LOW_POWER_RATIO_METRICS = new Set([
+  'vt_rvt_all_pct', 'vt_hvt_all_pct',
   'vt_rvt_pct', 'vt_rvt_llp_pct', 'vt_hvt_pct', 'vt_hvt_llp_pct',
   'drv_sub1x_pct', 'drv_d1_d3_pct', 'drv_D0P5_pct', 'drv_D0P7_pct',
   'drv_D1_pct', 'drv_D2_pct', 'drv_D3_pct',
 ])
 const HIGH_POWER_RATIO_METRICS = new Set([
+  'vt_slvt_all_pct', 'vt_lvt_all_pct',
   'vt_slvt_pct', 'vt_slvt_llp_pct', 'vt_lvt_pct', 'vt_lvt_llp_pct',
   'drv_d4_plus_pct', 'drv_D4_pct', 'drv_D5_pct', 'drv_D6_pct', 'drv_D7_pct',
   'drv_D8_pct', 'drv_D10_pct', 'drv_D12_pct', 'drv_D14_pct', 'drv_D16_pct',
   'cts_area_pct',
 ])
+const STD_UTIL_RATIO_METRICS = new Set(['std_util_pct', 'std_self_util_pct'])
 const RATIO_REASON_LABEL: Record<string, string> = {
   library_or_classification_mapping_unconfirmed: '참고용 · library/분류 기준 미확인 또는 다름',
   structural_metadata_unknown_or_different: '참고용 · 구조 메타데이터 미확인 또는 다름',
+  floorplan_source_different: '참고용 · 양쪽 Floorplan 산출 소스 다름 (cell_pack vs module_regions)',
+  floorplan_not_linked: '연동된 Floorplan 없음',
+  module_not_in_floorplan: 'Floorplan에 해당 모듈 배치 데이터 없음',
 }
 const MARK_LABEL: Record<string, string> = { unexpected: '이상', needs_review: '확인', expected: '설명됨', minor: '미미' }
 const stateLabel: Record<string, string> = { comparable: '비교', contextual: '조건 차이', unavailable: '불가', pending: '실행 전' }
@@ -491,6 +497,8 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
         const hintParts: string[] = [`기준 ${bText} → 현재 ${cText} (${label}%p)`]
         if (minorShift) {
           hintParts.push(ppFrac.n === 0n ? '변화 없음' : '1%p 미만 미세 변동')
+        } else if (STD_UTIL_RATIO_METRICS.has(metric.id)) {
+          hintParts.push(direction > 0 ? '배치 밀도(STD Util) 증가' : '배치 밀도(STD Util) 감소')
         } else if (LOW_POWER_RATIO_METRICS.has(metric.id)) {
           hintParts.push(direction > 0 ? '저전력/저드라이브 비중 증가' : '저전력/저드라이브 비중 감소')
         } else if (HIGH_POWER_RATIO_METRICS.has(metric.id)) {
@@ -500,8 +508,23 @@ export function HierarchyBrowser({ roots, designRoots, childrenOf, onRequestChil
           hintParts.push(RATIO_REASON_LABEL[reasonKey] || '참고용 · 조건 차이')
         }
         tooltip = hintParts.join(' · ')
+      } else if (STD_UTIL_RATIO_METRICS.has(metric.id) && reasonKey) {
+        tooltip = RATIO_REASON_LABEL[reasonKey] || reasonKey
       }
     } else {
+      if (STD_UTIL_RATIO_METRICS.has(metric.id) && (field === 'baseline' || field === 'current')) {
+        const numVal = mResult?.[field === 'baseline' ? 'baseline_numerator' : 'current_numerator']
+        const denVal = mResult?.[field === 'baseline' ? 'baseline_denominator' : 'current_denominator']
+        const fpSource = (mResult?.evidence as Record<string, unknown> | undefined)?.floorplan_source as Record<string, unknown> | undefined
+        const sideSrc = text(fpSource?.[field])
+        if (raw != null && raw !== '' && numVal != null && denVal != null) {
+          const kindLabel = metric.id === 'std_self_util_pct' ? '자체 STD' : '구역 전체 STD'
+          tooltip = `${percent(raw)} · ${kindLabel} ${format(numVal)} / Placeable ${format(denVal)} µm²${sideSrc ? ` (${sideSrc})` : ''}`
+        } else {
+          const reasonKey = text(mResult?.reason)
+          if (reasonKey) tooltip = RATIO_REASON_LABEL[reasonKey] || reasonKey
+        }
+      }
       if (isChangeField && direction && !metric.ratio && !isNoise && scale?.rootSharePct) {
         const absShare = absFraction(scale.rootSharePct)
         if (compareFraction(absShare, fraction(40n)) >= 0) {

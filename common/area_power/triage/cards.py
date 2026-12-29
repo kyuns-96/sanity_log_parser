@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from common.area_power.analysis import DRIVE, DRIVE_GROUP_NAMES, VT, metric_value
+from common.area_power.analysis import DRIVE, DRIVE_GROUP_NAMES, VT, VTH_GROUP_NAMES, metric_value
 from common.area_power.jsonutil import dumps
 from .selection import (
     AREA,
@@ -127,6 +127,7 @@ def build_card(view, item: Item, context, thresholds: Thresholds) -> dict:
         'flags': flags,
         'area': area,
         'power_mw': power,
+        'vth_groups': _shares(view, group, VTH_GROUP_NAMES),
         'vth': _shares(view, group, VT),
         'drive_groups': _shares(view, group, DRIVE_GROUP_NAMES),
         'drive': _shares(view, group, DRIVE),
@@ -163,7 +164,7 @@ For every instance in `instances`, follow the reviewer's order:
    root total; `ranking_tags` marks major budget drivers (`*_abs_top`) vs localized spikes (`*_damped_top`). When
    `distributed_metrics` is non-empty, the increase is spread across multiple children in `top_children_by_metric` rather than
    one single leaf.
-3. If power rose while area stayed similar, look at the Vth mix (`vth`): a larger low-Vth share raises power.
+3. If power rose while area stayed similar, look at the Vth mix (`vth_groups` for combined SLVT+SLVT_LLP, LVT+LVT_LLP, RVT+RVT_LLP, HVT+HVT_LLP summary and `vth` for individual standard/LLP bins): a larger low-Vth share raises power.
 4. If the Vth mix does not explain it, look at the drive-strength mix (`drive_groups` for sub-1x (<D1), D1-D3, D4+ summary and `drive` for individual bins): more high-drive cells raise power.
 5. Otherwise the cause is unknown.
 Verdicts:

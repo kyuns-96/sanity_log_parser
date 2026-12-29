@@ -226,8 +226,9 @@ def _item_card_html(
                 f'<div style="margin-top:5px;font-family:{FONT_SANS};font-size:11.5px;color:#475569;">{esc(dist)}</div>'
             )
 
+    vth_title = "Vth (세부)" if card.get("vth_groups") else "Vth"
     drive_title = "Drive (세부)" if card.get("drive_groups") else "Drive"
-    for title, key in (("Vth", "vth"), ("Drive (그룹)", "drive_groups"), (drive_title, "drive")):
+    for title, key in (("Vth (합산)", "vth_groups"), (vth_title, "vth"), ("Drive (그룹)", "drive_groups"), (drive_title, "drive")):
         chips = []
         for share in card.get(key, [])[:6]:
             lbl = share_label_fn(share["name"], key)
