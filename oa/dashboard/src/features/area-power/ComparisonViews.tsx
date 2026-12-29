@@ -527,7 +527,7 @@ function ProjectComparison(props: ComparisonProps & { project: AtlasProject; pic
           onRefresh={props.refresh}
         />
       )}
-      {browser.roots.length ? <HierarchyBrowser roots={browser.roots} designRoots={referenceComparison ? designRoots : undefined} childrenOf={childrenOf} onRequestChildren={referenceComparison ? (key, offset) => void loadChildren(key, offset) : undefined} flat={flatResults} hasResult={!!detail} separator={currentHierarchy.data?.hierarchy_separator} columns={columns} onColumns={chooseColumns} minArea={minArea} onMinArea={chooseMinArea} labels={sideLabels} gateBases={gateBases} unitSwitch={props.unitSwitch} marks={marks} locate={locate} onOpenFloorplan={hier => {
+      {browser.roots.length ? <HierarchyBrowser roots={browser.roots} designRoots={referenceComparison ? designRoots : undefined} childrenOf={childrenOf} onRequestChildren={referenceComparison ? (key, offset) => void loadChildren(key, offset) : undefined} flat={flatResults} hasResult={!!detail} separator={currentHierarchy.data?.hierarchy_separator} columns={columns} onColumns={chooseColumns} minArea={minArea} onMinArea={chooseMinArea} labels={sideLabels} runLabels={triageLabels} gateBases={gateBases} unitSwitch={props.unitSwitch} marks={marks} locate={locate} onOpenFloorplan={hier => {
         const params = new URLSearchParams({ page: 'floorplan', project: project.id })
         const blkId = currentBlock?.id || project.blocks.find(b => b.area_id === displayedCurrent?.block_id)?.id
         const verId = currentVersion?.id || project.blocks.flatMap(b => b.versions).find(v => v.area_id === displayedCurrent?.version_id)?.id
