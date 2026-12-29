@@ -1,6 +1,6 @@
 /** Query validator, PlanEnvelope validator, and concise Korean action summary formatter. */
 import type { BlockageKind } from '../floorplanApi'
-import { FLOW_VIEW_LABEL } from '../mermaidDataPath'
+import { FLOW_STEP_MODE_LABEL, FLOW_STEP_UNIT_LABEL, FLOW_VIEW_LABEL } from '../mermaidDataPath'
 import type {
   FloorplanAction,
   FloorplanAiPlanEnvelope,
@@ -1045,6 +1045,21 @@ export function describeActionShort(action: FloorplanAction): string {
       if (op === 'extract') return 'Netlist에서 메모리 dataflow 추출'
       if (op === 'set_link') return `Data-path 연결 ${action.fromNode} ↔ ${action.toNode} ${action.bits ? `${action.bits}b` : '제거'}`
       if (op === 'set_view') return `Data-path 화살표 보기: ${FLOW_VIEW_LABEL[action.flowView || 'all']}`
+      if (op === 'set_step') {
+        const parts: string[] = []
+        if (action.flowStepMode) parts.push(FLOW_STEP_MODE_LABEL[action.flowStepMode])
+        if (action.flowStepUnit) parts.push(FLOW_STEP_UNIT_LABEL[action.flowStepUnit])
+        if (action.flowStep !== undefined) {
+          parts.push(
+            action.flowStep === 'next' ? '다음 Step'
+              : action.flowStep === 'prev' ? '이전 Step'
+                : action.flowStep === 'first' ? '첫 Step'
+                  : action.flowStep === 'last' ? '마지막 Step'
+                    : `Step ${action.flowStep}`,
+          )
+        }
+        return `Data-path 단계 전환: ${parts.join(' · ') || '단계'}`
+      }
       return 'Mermaid Data-path 도면 적용'
     }
     case 'review.save': return '리뷰 DB 저장 (확인 필요)'

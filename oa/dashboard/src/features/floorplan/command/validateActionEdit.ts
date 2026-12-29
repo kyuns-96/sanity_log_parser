@@ -1,7 +1,7 @@
 /** Validator for Category B Floorplan Review actions (Bounds, Blockages, Sandbox, Checklist, Review, AHB, Datapath, Persistence) & master validateAction. */
 import type { BlockageKind, Orient } from '../floorplanApi'
 import type { BoundSourceTool, UserBoundType } from '../boundCommands'
-import { isFlowView } from '../mermaidDataPath'
+import { isFlowStepMode, isFlowStepUnit, isFlowView } from '../mermaidDataPath'
 import type {
   FloorplanAction,
   MacroHighlightKind,
@@ -1027,9 +1027,9 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const rawOp = typeof raw.operation === 'string' ? raw.operation : 'apply'
       if (
         rawOp !== 'apply' && rawOp !== 'clear' && rawOp !== 'remap_node' && rawOp !== 'set_view'
-        && rawOp !== 'extract' && rawOp !== 'set_link' && rawOp !== 'confirm_guess'
+        && rawOp !== 'set_step' && rawOp !== 'extract' && rawOp !== 'set_link' && rawOp !== 'confirm_guess'
       ) {
-        return { ok: false, errors: ["datapath.import_mermaid requires operation: 'apply' | 'clear' | 'remap_node' | 'confirm_guess' | 'set_view' | 'extract' | 'set_link'."] }
+        return { ok: false, errors: ["datapath.import_mermaid requires operation: 'apply' | 'clear' | 'remap_node' | 'confirm_guess' | 'set_view' | 'set_step' | 'extract' | 'set_link'."] }
       }
       const fromNode = asNonEmptyString(raw.fromNode, 120)
       const toNode = asNonEmptyString(raw.toNode, 120)
@@ -1042,6 +1042,15 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       const nodeId = asNonEmptyString(raw.nodeId, 120)
       const pattern = asNonEmptyString(raw.pattern, 240)
       const flowView = isFlowView(raw.flowView) ? raw.flowView : undefined
+      const flowStepMode = isFlowStepMode(raw.flowStepMode) ? raw.flowStepMode : undefined
+      const flowStepUnit = isFlowStepUnit(raw.flowStepUnit) ? raw.flowStepUnit : undefined
+      let flowStep: number | 'next' | 'prev' | 'first' | 'last' | undefined
+      if (raw.flowStep === 'next' || raw.flowStep === 'prev' || raw.flowStep === 'first' || raw.flowStep === 'last') {
+        flowStep = raw.flowStep
+      } else {
+        const fsNum = asFiniteNumber(raw.flowStep)
+        if (fsNum !== undefined && fsNum >= 1) flowStep = Math.min(1000, Math.trunc(fsNum))
+      }
       if (rawOp === 'apply' && !mermaid) {
         return { ok: false, errors: ['datapath.import_mermaid (apply) requires mermaid text.'] }
       }
@@ -1050,6 +1059,9 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
       }
       if (rawOp === 'set_view' && !flowView) {
         return { ok: false, errors: ["datapath.import_mermaid (set_view) requires flowView: 'key' | 'data' | 'all'."] }
+      }
+      if (rawOp === 'set_step' && !flowStepMode && !flowStepUnit && flowStep === undefined) {
+        return { ok: false, errors: ['datapath.import_mermaid (set_step) requires flowStep, flowStepMode, or flowStepUnit.'] }
       }
       return {
         ok: true,
@@ -1064,6 +1076,9 @@ export function validateAction(raw: unknown): ValidationOutcome<FloorplanAction>
           ...(toNode ? { toNode } : {}),
           ...(bits !== undefined ? { bits: Math.max(0, Math.min(65536, Math.round(bits))) } : {}),
           ...(flowView ? { flowView } : {}),
+          ...(flowStepMode ? { flowStepMode } : {}),
+          ...(flowStepUnit ? { flowStepUnit } : {}),
+          ...(flowStep !== undefined ? { flowStep } : {}),
         },
         errors: [],
       }

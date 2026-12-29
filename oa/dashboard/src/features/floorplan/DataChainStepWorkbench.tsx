@@ -36,7 +36,7 @@ import { compileSearchPattern, scoreMatch } from './checklistReuse'
 import { MODULE_PALETTE, moduleLayerFocusKey, type ModuleLayer } from './moduleContours'
 import { useInstanceCopyMenu } from './InstanceCopyContextMenu'
 import { MermaidDataPathPanel } from './MermaidDataPathPanel'
-import type { DataFlowEdge, FlowView } from './mermaidDataPath'
+import { buildDataFlowStepPlan, type DataFlowEdge, type FlowStepMode, type FlowStepUnit, type FlowView } from './mermaidDataPath'
 
 interface DataChainStepWorkbenchProps {
   scene: FloorplanScene | null
@@ -55,15 +55,24 @@ interface DataChainStepWorkbenchProps {
   mermaidSource?: string
   flowEdges?: DataFlowEdge[]
   flowView?: FlowView | null
+  flowStepMode?: FlowStepMode
+  flowStepUnit?: FlowStepUnit
+  flowStep?: number
   onApplyMermaidDataPath?: (payload: {
     mermaidSource: string
     moduleLayers: ModuleLayer[]
     flowEdges: DataFlowEdge[]
     flowView?: FlowView | null
+    flowStepMode?: FlowStepMode
+    flowStepUnit?: FlowStepUnit
+    flowStep?: number
     enableDatapathsLayer?: boolean
   }) => void
   onClearMermaidDataPath?: (opts?: { clearLayers?: boolean }) => void
   onFlowViewChange?: (view: FlowView | null) => void
+  onFlowStepModeChange?: (mode: FlowStepMode) => void
+  onFlowStepUnitChange?: (unit: FlowStepUnit) => void
+  onFlowStepChange?: (step: number) => void
 }
 
 interface DraftGroup {
@@ -118,9 +127,15 @@ export function DataChainStepWorkbench({
   mermaidSource = '',
   flowEdges = [],
   flowView = null,
+  flowStepMode = 'step',
+  flowStepUnit = 'stage',
+  flowStep = 1,
   onApplyMermaidDataPath,
   onClearMermaidDataPath,
   onFlowViewChange,
+  onFlowStepModeChange,
+  onFlowStepUnitChange,
+  onFlowStepChange,
 }: DataChainStepWorkbenchProps) {
   const hasInstances = Boolean(cellPackStore || (scene?.module_regions?.length ?? 0) > 0)
   const [mermaidEditorOpen, setMermaidEditorOpen] = useState(false)
@@ -521,6 +536,17 @@ export function DataChainStepWorkbench({
   }
 
   const hasAnyColored = groups.length > 0 || ungrouped.length > 0
+  const flowTopoOrder = useMemo(() => {
+    if (!flowEdges.length) return null
+    return buildDataFlowStepPlan(flowEdges, {
+      allEdges: flowEdges,
+      allGroupIds: groups.map(g => g.id),
+    }).nodeOrderByGroupId
+  }, [flowEdges, groups])
+  const displayGroups = useMemo(() => {
+    if (!flowTopoOrder) return groups
+    return [...groups].sort((a, b) => (flowTopoOrder.get(a.id) ?? 9999) - (flowTopoOrder.get(b.id) ?? 9999))
+  }, [groups, flowTopoOrder])
 
   return (
     <div className="fp-dc-wb">
@@ -584,9 +610,15 @@ export function DataChainStepWorkbench({
           mermaidSource={mermaidSource}
           flowEdges={flowEdges}
           flowView={flowView}
+          flowStepMode={flowStepMode}
+          flowStepUnit={flowStepUnit}
+          flowStep={flowStep}
           onApplyMermaidDataPath={onApplyMermaidDataPath}
           onClearMermaidDataPath={onClearMermaidDataPath}
           onFlowViewChange={onFlowViewChange}
+          onFlowStepModeChange={onFlowStepModeChange ?? (() => {})}
+          onFlowStepUnitChange={onFlowStepUnitChange ?? (() => {})}
+          onFlowStepChange={onFlowStepChange ?? (() => {})}
           onFocusModule={onFocusModule}
           canWrite={canWrite}
           editorOpen={mermaidEditorOpen}
@@ -597,15 +629,17 @@ export function DataChainStepWorkbench({
       {/* Compact Scrollable Active Groups & Colored Items (never bloats even with 100+ members) */}
       {hasAnyColored && (
         <div className="fp-dc-active-list">
-          {groups.map((grp, gIdx) => {
+          {displayGroups.map((grp, gIdx) => {
             const isTarget = activeGroupId === grp.id
             const isExpanded = expandedGroupIds.has(grp.id)
             const focusKey = `grp:${grp.id}`
             const isFocused = selectedModule === focusKey
             const isEditing = editingGroup?.id === grp.id
             const showPalette = colorPickerKey === focusKey
-            const canMoveUp = canWrite && gIdx > 0 && groups[gIdx - 1].isDraftOnly === grp.isDraftOnly
-            const canMoveDown = canWrite && gIdx < groups.length - 1 && groups[gIdx + 1].isDraftOnly === grp.isDraftOnly
+            const orderNum = flowTopoOrder?.get(grp.id) ?? (gIdx + 1)
+            const canReorderManual = !flowTopoOrder && canWrite && groups.length >= 2
+            const canMoveUp = canReorderManual && gIdx > 0 && groups[gIdx - 1].isDraftOnly === grp.isDraftOnly
+            const canMoveDown = canReorderManual && gIdx < groups.length - 1 && groups[gIdx + 1].isDraftOnly === grp.isDraftOnly
             return (
               <div
                 key={grp.id}
@@ -622,8 +656,13 @@ export function DataChainStepWorkbench({
                     disabled={!canWrite}
                     onClick={() => setColorPickerKey(showPalette ? null : focusKey)}
                   />
-                  <span className="fp-dc-order" title="Data Path 화살표 순서">{gIdx + 1}</span>
-                  {canWrite && groups.length >= 2 && (
+                  <span
+                    className="fp-dc-order"
+                    title={flowTopoOrder ? 'Mermaid Data-path 흐름 순서 번호' : 'Data Path 화살표 순서'}
+                  >
+                    {orderNum}
+                  </span>
+                  {canReorderManual && (
                     <span className="fp-dc-order-ctrl">
                       <button
                         type="button"

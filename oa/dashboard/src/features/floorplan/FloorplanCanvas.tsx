@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExtern
 import { getColorMode, subscribeColorMode } from '@/lib/colorMode'
 import { evaluateSandboxState, macroWorldPolygon, type BlockageKind, type ColorBy, type ConnectivityPackSummary, type DatapathFlow, type EditableBlockage, type FloorplanMetricsData, type FloorplanPpaContext, type FloorplanScene, type MacroOverride, type NetRoutePackSummary, type ReviewPin } from './floorplanApi'
 import { getLodTier, type ModuleLayer } from './moduleContours'
-import type { DataFlowEdge, FlowView } from './mermaidDataPath'
+import type { DataFlowEdge, FlowStepMode, FlowStepUnit, FlowView } from './mermaidDataPath'
 import type { CellPackStore } from './cellPack'
 import { CellPlacementRenderer, type CellRenderMode } from './cellGl'
 import { type CtsPackStore, type CtsViewState } from './ctsPack'
@@ -160,6 +160,12 @@ interface FloorplanCanvasProps {
   datapaths: DatapathFlow[]
   flowEdges?: DataFlowEdge[]
   flowView?: FlowView | null
+  flowStepMode?: FlowStepMode
+  flowStepUnit?: FlowStepUnit
+  flowStep?: number
+  onFlowStepModeChange?: (mode: FlowStepMode) => void
+  onFlowStepUnitChange?: (unit: FlowStepUnit) => void
+  onFlowStepChange?: (step: number) => void
   reviewPins: ReviewPin[]
   onAddPinAt: (xUm: number, yUm: number) => void
   allowReviewTools?: boolean
@@ -242,6 +248,8 @@ export function FloorplanCanvas({
   moduleLayers, onModuleLayersChange, onToggleModuleLayer, onFocusModule,
   selectedBistGroup, onSelectBistGroup, selectedSet, onSelectedSetChange, colorBy, onColorByChange,
   ahbHighlightInsts, overrides, onOverridesChange, datapaths, flowEdges, flowView = null,
+  flowStepMode: flowStepModeProp, flowStepUnit: flowStepUnitProp, flowStep: flowStepProp,
+  onFlowStepModeChange, onFlowStepUnitChange, onFlowStepChange,
   reviewPins, onAddPinAt, allowReviewTools = true, canWrite,
   onlyChangedTcl, onOnlyChangedTclChange, cleanSlateTcl = false, onCleanSlateTclChange,
   miniDrcViolations = null, showMiniDrcOverlay = false, miniDrcBadge = null, onOpenAutoPlacementDock,
@@ -587,11 +595,22 @@ export function FloorplanCanvas({
     isDarkTheme, stageSize, vbX, vbY, vbW, vbH, zoom: view.zoom, dw, dh, baseW, baseH, centerX, centerY, setView,
   })
 
+  const [localFlowStepMode, setLocalFlowStepMode] = useState<FlowStepMode>('step')
+  const [localFlowStepUnit, setLocalFlowStepUnit] = useState<FlowStepUnit>('stage')
+  const [localFlowStep, setLocalFlowStep] = useState<number>(1)
+  const effectiveFlowStepMode = flowStepModeProp ?? localFlowStepMode
+  const effectiveFlowStepUnit = flowStepUnitProp ?? localFlowStepUnit
+  const effectiveFlowStep = flowStepProp ?? localFlowStep
+  const handleFlowStepModeChange = onFlowStepModeChange ?? setLocalFlowStepMode
+  const handleFlowStepUnitChange = onFlowStepUnitChange ?? setLocalFlowStepUnit
+  const handleFlowStepChange = onFlowStepChange ?? setLocalFlowStep
+
   // 6. Data Chain, BIST Groups, Module Highlights & Pill/Arc Flow Layout
   const {
     activeFocusBist, bistColorMap, regionByPath, bistVisualGroups, bistControllerMacroMap,
     moduleShapes, allLegacyShapes, activeFocusModule, macroModuleMap, cellHighlightLayers,
-    cellLegendItems, pinHighlightMarkers, groupOrderByKey, cellLabelLayout, groupFlowOverlay,
+    cellLegendItems, pinHighlightMarkers, groupOrderByKey, dataFlowStepPlan, activeFlowStepIndex,
+    currentStepBbox, cellLabelLayout, groupFlowOverlay,
     hasCustomFlowOffsets, draggingFlowId, setHoveredFlowSegId, flowDragRef, flowDragMovedRef,
     resetAllFlowOffsets, resetFlowInteractionState, startPillDrag, startArcDrag,
   } = useFloorplanDataChainAndLayers({
@@ -599,7 +618,9 @@ export function FloorplanCanvas({
     cellPackStore, cellNamePackStore, cellPackRev, ctsPackStore, ctsView, colorBy, isDarkTheme, lod,
     moduleLayers, selectedModule, selectedModules, selectedBistGroup,
     hoveredModule, setHoveredModule, hoveredBistGroup, setHoveredBistGroup, hoveredName, setHoveredName,
-    layers, flowEdges, flowView, cellLabelMode, groupPillOffsets, setGroupPillOffsets,
+    layers, flowEdges, flowView,
+    flowStepMode: effectiveFlowStepMode, flowStepUnit: effectiveFlowStepUnit, flowStep: effectiveFlowStep,
+    cellLabelMode, groupPillOffsets, setGroupPillOffsets,
     groupFlowArcOffsets, setGroupFlowArcOffsets, k, vbX, vbY, stageSize, tool, stageRef,
     currentViewStateRef, emitViewStateFnRef, clearHoveredCellFnRef,
   })
@@ -1151,6 +1172,13 @@ export function FloorplanCanvas({
           clearAllPaintedCells={handleUnifiedClearAllPainted}
           clearHoveredCell={clearHoveredCell} cellLabelLayout={cellLabelLayout}
           groupFlowOverlay={groupFlowOverlay} groupOrderByKey={groupOrderByKey}
+          dataFlowStepPlan={dataFlowStepPlan} activeFlowStepIndex={activeFlowStepIndex}
+          flowStepMode={effectiveFlowStepMode} flowStepUnit={effectiveFlowStepUnit}
+          flowTotalEdgeCount={flowEdges?.length ?? 0} isPaneActive={isPaneActive}
+          onFlowStepChange={handleFlowStepChange} onFlowStepModeChange={handleFlowStepModeChange}
+          onFlowStepUnitChange={handleFlowStepUnitChange}
+          canFocusCurrentFlowStep={Boolean(currentStepBbox)}
+          onFocusCurrentFlowStep={currentStepBbox ? () => canvasHandleRef?.current?.focusBbox(currentStepBbox, 0.18) : undefined}
           cellLegendItems={cellLegendItems} draggingFlowId={draggingFlowId}
           selectedModule={selectedModule} selectedBistGroup={selectedBistGroup}
           stageSize={stageSize} hoveredCellStore={hoveredCellStore} hoveredNetRoute={hoveredNetRoute}

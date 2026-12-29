@@ -14,7 +14,7 @@ import type { BoundSourceTool, UserBoundType } from '../boundCommands'
 import type { InstanceTerritoryMode } from '../stdUtilization'
 import type { SplitAxis } from '../splitLayout'
 import type { ViewerPresetApplyMode } from '../viewerPresets'
-import type { FlowView } from '../mermaidDataPath'
+import type { FlowStepMode, FlowStepUnit, FlowView } from '../mermaidDataPath'
 
 export const FLOORPLAN_COMMAND_SCHEMA_VERSION = aiCommandCatalog.schemaVersions.review as 'design_atlas.fp_ai_command.v1'
 
@@ -643,8 +643,8 @@ export type FloorplanAction =
     }
   | {
       type: 'datapath.import_mermaid'
-      /** `set_view` picks the arrows to draw. `confirm_guess` accepts the guessed block of `nodeId`, or of every guessed node without it. */
-      operation?: 'apply' | 'clear' | 'remap_node' | 'confirm_guess' | 'set_view' | 'extract' | 'set_link'
+      /** `set_view` picks the arrows to draw. `set_step` steps through pipeline stages/edges or changes step display mode. `confirm_guess` accepts the guessed block of `nodeId`, or of every guessed node without it. */
+      operation?: 'apply' | 'clear' | 'remap_node' | 'confirm_guess' | 'set_view' | 'set_step' | 'extract' | 'set_link'
       mermaid?: string
       clearPrevious?: boolean
       nodeId?: string
@@ -654,6 +654,9 @@ export type FloorplanAction =
       toNode?: string
       bits?: number
       flowView?: FlowView
+      flowStepMode?: FlowStepMode
+      flowStepUnit?: FlowStepUnit
+      flowStep?: number | 'next' | 'prev' | 'first' | 'last'
     }
   | { type: 'review.save' }
   | { type: 'proposal.save'; title: string; note?: string }

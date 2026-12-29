@@ -20,7 +20,14 @@ import { buildFloorplanContextDigest } from './contextDigest'
 import { findGridHotspots } from './packingAndHotspots'
 import { buildPlacementBrief } from './macroPlacementAnalysis'
 import { computeCellLegendItems, groupAnchorsOf } from '../canvas/bistAndLegendHelpers'
-import { analyzeDataFlowPlacement, currentFlowView, detourPlaces, resolveMermaidToFloorplan } from '../mermaidDataPath'
+import {
+  analyzeDataFlowPlacement,
+  buildDataFlowStepPlan,
+  clampFlowStep,
+  currentFlowView,
+  detourPlaces,
+  resolveMermaidToFloorplan,
+} from '../mermaidDataPath'
 import { runGetCellsSyncFallback, runGetNetsSyncFallback, runGetPinsSyncFallback } from './queryRunnerAsync'
 
 /* -------------------------------------------------------------------------- */
@@ -1696,6 +1703,26 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
         .filter(rn => placedGids.has(rn.node.groupId))
         .map(rn => ({ id: rn.node.id, label: rn.node.label, blocks: rn.layers.slice(0, 4).map(l => l.path), block_count: rn.layers.length }))
 
+      const stepMode = host.flowStepMode ?? 'step'
+      const stepUnit = host.flowStepUnit ?? 'stage'
+      const curVw = currentFlowView(flowEdges, host.flowView, stepMode)
+      const nameByGroupId = new Map<string, string>()
+      for (const it of legendItems) {
+        if (it.layer.groupId && !nameByGroupId.has(it.layer.groupId)) {
+          nameByGroupId.set(it.layer.groupId, it.groupName || it.layer.groupName || it.layer.path)
+        }
+      }
+      const stepPlan = buildDataFlowStepPlan(curVw?.edges || [], {
+        unit: stepUnit,
+        allEdges: flowEdges,
+        allGroupIds: Array.from(nameByGroupId.keys()),
+        nameByGroupId,
+        anchorByGroupId: anchorMap,
+        detourEdgeIds: analysis.detourEdgeIds,
+      })
+      const activeStepIdx = clampFlowStep(host.flowStep, stepPlan.steps.length)
+      const currentStepObj = activeStepIdx > 0 ? stepPlan.steps[activeStepIdx - 1] : null
+
       const limit = query.limit ?? 50
       const onlyDetours = Boolean(query.onlyDetours)
       const includeEdges = query.includeEdges !== false
@@ -1729,7 +1756,20 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           max_edge_um: analysis.maxEdgeUm,
           detour_count: analysis.detours.length,
           detour_places: places.slice(0, 12).map(p => ({ via: p.viaName, path_count: p.paths.length, max_extra_um: p.paths[0].extraUm })),
-          flow_view: currentFlowView(flowEdges, host.flowView)?.view ?? null,
+          flow_view: curVw?.view ?? null,
+          flow_step_mode: stepMode,
+          flow_step_unit: stepUnit,
+          flow_step: stepMode === 'all' ? null : (activeStepIdx || null),
+          flow_step_count: stepPlan.steps.length,
+          current_step_title: stepMode === 'all' ? null : (currentStepObj?.title ?? null),
+          steps: stepPlan.steps.slice(0, 32).map(st => ({
+            step: st.index,
+            title: st.title,
+            kind: st.kind,
+            edge_count: st.edges.length,
+            total_manhattan_um: st.totalManhattanUm,
+            has_detour: st.hasDetour,
+          })),
         })
         for (const dt of analysis.detours.slice(0, 12)) {
           rows.push({
@@ -1748,6 +1788,7 @@ export function runFloorplanQuery(host: FloorplanCommandHost, query: FloorplanQu
           for (const ea of analysis.edges.slice(0, limit)) {
             rows.push({
               kind: 'edge',
+              step_index: stepPlan.edgeStepIndex.get(ea.edge.id) ?? null,
               from: ea.fromName,
               to: ea.toName,
               label: ea.edge.label || '',

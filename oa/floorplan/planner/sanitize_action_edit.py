@@ -12,6 +12,9 @@ from .catalog import (
     ALLOWED_AUTO_PLACE_SCOPES,
     ALLOWED_AUTO_PLACE_STRATEGIES,
     ALLOWED_BLOCKAGE_KINDS,
+    ALLOWED_FLOW_STEP_MODES,
+    ALLOWED_FLOW_STEP_NAV,
+    ALLOWED_FLOW_STEP_UNITS,
     ALLOWED_FLOW_VIEWS,
     ALLOWED_MACRO_HIGHLIGHT_KINDS,
     ALLOWED_MERMAID_OPERATIONS,
@@ -738,6 +741,26 @@ def _sanitize_datapath_manage(raw: dict[str, Any]) -> dict[str, Any] | None:
     return out
 
 
+def _sanitize_flow_step_fields(raw: dict[str, Any], out: dict[str, Any]) -> bool:
+    added = False
+    if raw.get("flowStepMode") in ALLOWED_FLOW_STEP_MODES:
+        out["flowStepMode"] = raw["flowStepMode"]
+        added = True
+    if raw.get("flowStepUnit") in ALLOWED_FLOW_STEP_UNITS:
+        out["flowStepUnit"] = raw["flowStepUnit"]
+        added = True
+    fs = raw.get("flowStep")
+    if isinstance(fs, str) and fs in ALLOWED_FLOW_STEP_NAV:
+        out["flowStep"] = fs
+        added = True
+    else:
+        fs_num = _coerce_num(fs)
+        if fs_num is not None and fs_num >= 1:
+            out["flowStep"] = min(1000, int(fs_num))
+            added = True
+    return added
+
+
 def _sanitize_datapath_import_mermaid(raw: dict[str, Any]) -> dict[str, Any] | None:
     out = _init_action_out(raw)
     op = raw.get("operation") if isinstance(raw.get("operation"), str) else "apply"
@@ -754,6 +777,11 @@ def _sanitize_datapath_import_mermaid(raw: dict[str, Any]) -> dict[str, Any] | N
             out["clearPrevious"] = cp
         if raw.get("flowView") in ALLOWED_FLOW_VIEWS:
             out["flowView"] = raw["flowView"]
+        _sanitize_flow_step_fields(raw, out)
+    elif op == "extract":
+        if raw.get("flowView") in ALLOWED_FLOW_VIEWS:
+            out["flowView"] = raw["flowView"]
+        _sanitize_flow_step_fields(raw, out)
     elif op == "clear":
         cp = _coerce_bool(raw.get("clearPrevious"))
         if cp is not None:
@@ -779,6 +807,10 @@ def _sanitize_datapath_import_mermaid(raw: dict[str, Any]) -> dict[str, Any] | N
         if raw.get("flowView") not in ALLOWED_FLOW_VIEWS:
             return None
         out["flowView"] = raw["flowView"]
+        _sanitize_flow_step_fields(raw, out)
+    elif op == "set_step":
+        if not _sanitize_flow_step_fields(raw, out):
+            return None
     return out
 
 

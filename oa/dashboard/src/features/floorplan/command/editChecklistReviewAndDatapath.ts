@@ -15,8 +15,13 @@ import {
 } from '../floorplanApi'
 import { fetchMacroDataflow } from '../flylinePack'
 import {
+  FLOW_STEP_MODE_LABEL,
+  FLOW_STEP_UNIT_LABEL,
   FLOW_VIEW_LABEL,
+  buildDataFlowStepPlan,
+  clampFlowStep,
   confirmGuesses,
+  currentFlowView,
   replaceNodeLayers,
   resolveMermaidToFloorplan,
   withMermaidDirective,
@@ -558,7 +563,55 @@ export async function executeEditChecklistReviewAndDatapathAction(
           break
         }
         host.setFlowView?.(action.flowView)
+        if (action.flowStepMode) host.setFlowStepMode?.(action.flowStepMode)
+        if (action.flowStepUnit) host.setFlowStepUnit?.(action.flowStepUnit)
         record(true, `Data-path 화살표 보기: ${FLOW_VIEW_LABEL[action.flowView]}`)
+        break
+      }
+      if (op === 'set_step') {
+        const edges = host.flowEdges || []
+        if (!state.workingMermaidSource && !edges.length) {
+          record(false, '적용된 Mermaid Data-path가 없습니다.')
+          break
+        }
+        const nextUnit = action.flowStepUnit ?? host.flowStepUnit ?? 'stage'
+        const curMode = host.flowStepMode ?? 'step'
+        const nextMode = action.flowStepMode ?? (action.flowStep !== undefined && curMode === 'all' ? 'step' : curMode)
+        const viewEdges = currentFlowView(edges, host.flowView, nextMode)?.edges || edges
+        const nameByGroupId = new Map<string, string>()
+        for (const l of primary?.moduleLayers || []) {
+          if (l.groupId && !nameByGroupId.has(l.groupId)) nameByGroupId.set(l.groupId, l.groupName || l.path)
+        }
+        const plan = buildDataFlowStepPlan(viewEdges, {
+          unit: nextUnit,
+          allEdges: edges,
+          allGroupIds: Array.from(nameByGroupId.keys()),
+          nameByGroupId,
+        })
+        const stepCount = plan.steps.length
+        const curIdx = clampFlowStep(host.flowStep, stepCount)
+        let targetStep = curIdx || 1
+        if (action.flowStep !== undefined && stepCount > 0) {
+          if (action.flowStep === 'next') targetStep = curIdx >= stepCount ? 1 : curIdx + 1
+          else if (action.flowStep === 'prev') targetStep = curIdx <= 1 ? stepCount : curIdx - 1
+          else if (action.flowStep === 'first') targetStep = 1
+          else if (action.flowStep === 'last') targetStep = stepCount
+          else targetStep = clampFlowStep(action.flowStep, stepCount)
+        }
+        if (action.flowStepUnit) host.setFlowStepUnit?.(nextUnit)
+        if (action.flowStepMode || (action.flowStep !== undefined && curMode === 'all')) {
+          host.setFlowStepMode?.(nextMode)
+        }
+        if (action.flowStep !== undefined || (action.flowStepUnit && stepCount > 0)) {
+          host.setFlowStep?.(targetStep)
+        }
+        const stepObj = stepCount > 0 ? plan.steps[targetStep - 1] : null
+        const summaryParts = [
+          `모드: ${FLOW_STEP_MODE_LABEL[nextMode]}`,
+          ...(nextMode !== 'all' ? [`단위: ${FLOW_STEP_UNIT_LABEL[nextUnit]}`] : []),
+          ...(nextMode !== 'all' && stepObj ? [`Step ${targetStep}/${stepCount} (${stepObj.title})`] : []),
+        ]
+        record(true, `Data-path 단계 전환 · ${summaryParts.join(' · ')}`)
         break
       }
       if (!primary?.scene) {
@@ -694,6 +747,9 @@ export async function executeEditChecklistReviewAndDatapathAction(
         moduleLayers: nextLayers,
         flowEdges: res.flowEdges,
         ...(action.flowView ? { flowView: action.flowView } : {}),
+        flowStepMode: action.flowStepMode ?? 'step',
+        ...(action.flowStepUnit ? { flowStepUnit: action.flowStepUnit } : {}),
+        flowStep: typeof action.flowStep === 'number' ? action.flowStep : 1,
         enableDatapathsLayer: true,
       })
       const list = (nodes: typeof res.nodes) => `${nodes.length}개(${nodes.slice(0, 4).map(n => n.node.label).join(', ')}${nodes.length > 4 ? ' 외' : ''})`

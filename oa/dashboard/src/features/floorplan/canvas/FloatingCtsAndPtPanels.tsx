@@ -700,10 +700,13 @@ export const FloatingCtsAndPtPanels = memo(function FloatingCtsAndPtPanels({
                 <div className="fp-legend-cull-note">겹치는 라벨 {cellLabelLayout.hiddenCount}개 생략 · 줌인 또는 항목 hover 시 표시</div>
               )}
               <div className="fp-mod-legend-list">
-                {cellLegendItems.map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2, isSelectionPreview }) => {
+                {(groupFlowOverlay.isDag && groupFlowOverlay.orderByKey.size > 0
+                  ? [...cellLegendItems].sort((a, b) => (groupFlowOverlay.orderByKey.get(a.key) ?? 9999) - (groupFlowOverlay.orderByKey.get(b.key) ?? 9999))
+                  : cellLegendItems
+                ).map(({ key, layer, groupName, memberPaths, cellCount, macroCount, areaUm2, isSelectionPreview }) => {
                   const isFocused = key === selectedModule
                   const isHovered = key === hoveredModule
-                  const grpOrder = groupFlowOverlay.segments.length > 0 ? groupFlowOverlay.orderByKey.get(key) : undefined
+                  const grpOrder = (groupFlowOverlay.segments.length > 0 || groupFlowOverlay.orderByKey.size >= 2) ? groupFlowOverlay.orderByKey.get(key) : undefined
                   const titleName = groupName || layer.path
                   const metaText = groupName
                     ? `${memberPaths.length}개${cellCount > 0 ? ` · ${cellCount.toLocaleString()}` : ''}${macroCount > 0 ? ` · M${macroCount}` : ''}`

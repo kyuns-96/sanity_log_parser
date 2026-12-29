@@ -26,7 +26,9 @@ import { type AlignEdge, type BistVisualGroup, type CanvasLayerKey, type CanvasT
 import { downloadCapturedSnapshot } from './canvasCapture'
 import { IconButton, formatLength } from './helpers'
 import { FloatingCtsAndPtPanels } from './FloatingCtsAndPtPanels'
-import type { GroupFlowOverlayResult } from './flowLabelLayout'
+import type { CellLabelLayoutResult, GroupFlowOverlayResult } from './flowLabelLayout'
+import { DataFlowStepBar } from './DataFlowStepBar'
+import type { DataFlowStepPlan, FlowStepMode, FlowStepUnit } from '../mermaidDataPath'
 import { DensityHudOverlay } from './DensityHudOverlay'
 import { CanvasHoverPopover } from './CanvasHoverPopover'
 import type { HoveredNetRouteInfo } from './useFloorplanNetRouteHover'
@@ -271,9 +273,20 @@ export interface FloorplanStageOverlaysProps {
   clearPaintedColorGroup: (color: string) => void
   clearAllPaintedCells: () => void
   clearHoveredCell: () => void
-  cellLabelLayout: { items: { kind: "module" | "bist"; key: string; layer: ModuleLayer; groupName: string | null; bistGroup: string | null; bistMemberCount: number; bistMaxSpanUm: number; bistController: string | null; bistCtrlMacroCount: number; isNumOnly: boolean; hasManualOffset: boolean; memberPaths: string[]; label: string; cellCount: number; macroCount: number; areaUm2: number; focused: boolean; hovered: boolean; dimmed: boolean; rawAx: number; rawAy: number; ax: number; ay: number; px: number; py: number; pillW: number; pillH: number; compact: boolean; }[]; hiddenCount: number; }
+  cellLabelLayout: CellLabelLayoutResult
   groupFlowOverlay: GroupFlowOverlayResult
   groupOrderByKey: Map<string, number>
+  dataFlowStepPlan?: DataFlowStepPlan | null
+  activeFlowStepIndex?: number
+  flowStepMode?: FlowStepMode
+  flowStepUnit?: FlowStepUnit
+  flowTotalEdgeCount?: number
+  isPaneActive?: boolean
+  onFlowStepChange?: (step: number) => void
+  onFlowStepModeChange?: (mode: FlowStepMode) => void
+  onFlowStepUnitChange?: (unit: FlowStepUnit) => void
+  onFocusCurrentFlowStep?: () => void
+  canFocusCurrentFlowStep?: boolean
   cellLegendItems: CellLegendItem[]
   draggingFlowId: string
   selectedModule: string
@@ -657,6 +670,17 @@ export function FloorplanStageOverlays({
   cellLabelLayout,
   groupFlowOverlay,
   groupOrderByKey,
+  dataFlowStepPlan = null,
+  activeFlowStepIndex = 0,
+  flowStepMode = 'step',
+  flowStepUnit = 'stage',
+  flowTotalEdgeCount = 0,
+  isPaneActive = true,
+  onFlowStepChange,
+  onFlowStepModeChange,
+  onFlowStepUnitChange,
+  onFocusCurrentFlowStep,
+  canFocusCurrentFlowStep = false,
   cellLegendItems,
   draggingFlowId,
   selectedModule,
@@ -1575,6 +1599,10 @@ export function FloorplanStageOverlays({
           setHoveredFlowSegId={setHoveredFlowSegId}
           onSelectBistGroup={onSelectBistGroup}
           onFocusModule={onFocusModule}
+          onSelectFlowStep={onFlowStepChange ? (stepIdx => {
+            if (flowStepMode === 'all') onFlowStepModeChange?.('step')
+            onFlowStepChange(stepIdx)
+          }) : undefined}
         />
 
         <FloatingCtsAndPtPanels
@@ -1770,6 +1798,22 @@ export function FloorplanStageOverlays({
           <button type="button" title="축소" aria-label="축소" onClick={() => zoomAt(1 / 1.4)}><Minus size={15} /></button>
           <button type="button" title="화면 맞춤" aria-label="화면 맞춤" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })}><Scan size={14} /></button>
         </div>
+
+        {!isOffscreenCapture && !ctsActive && layers.datapaths && dataFlowStepPlan && dataFlowStepPlan.steps.length > 0 && onFlowStepChange && onFlowStepModeChange && onFlowStepUnitChange && (
+          <DataFlowStepBar
+            stepPlan={dataFlowStepPlan}
+            activeStepIndex={activeFlowStepIndex}
+            flowStepMode={flowStepMode}
+            flowStepUnit={flowStepUnit}
+            totalEdgeCount={flowTotalEdgeCount}
+            isPaneActive={isPaneActive}
+            onStepChange={onFlowStepChange}
+            onStepModeChange={onFlowStepModeChange}
+            onStepUnitChange={onFlowStepUnitChange}
+            onFocusCurrentStep={onFocusCurrentFlowStep}
+            canFocusCurrentStep={canFocusCurrentFlowStep}
+          />
+        )}
 
         {ctsLongestPaths.length > 0 && ctsView && onCtsViewChange && (
           <CtsLongestPathBar

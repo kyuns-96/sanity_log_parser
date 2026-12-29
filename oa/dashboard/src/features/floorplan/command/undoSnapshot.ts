@@ -72,6 +72,9 @@ export function captureUndoSnapshot(host: FloorplanCommandHost, label: string): 
     mermaidSource: host.mermaidSource || '',
     flowEdges: (host.flowEdges || []).map(e => ({ ...e })),
     flowView: host.flowView ?? null,
+    flowStepMode: host.flowStepMode ?? 'step',
+    flowStepUnit: host.flowStepUnit ?? 'stage',
+    flowStep: host.flowStep ?? 1,
     showStepProgression: Boolean(host.showStepProgression),
     reviewPins: host.reviewPins.map(p => ({ ...p })),
     checklistVerdicts: host.checklistVerdicts.map(v => ({ ...v })),
@@ -179,6 +182,9 @@ export function restoreUndoSnapshot(host: FloorplanCommandHost, snap: FloorplanU
         moduleLayers: primaryPane ? primaryPane.moduleLayers.map(l => ({ ...l })) : [],
         flowEdges: (snap.flowEdges || []).map(e => ({ ...e })),
         flowView: snap.flowView ?? null,
+        flowStepMode: snap.flowStepMode ?? 'step',
+        flowStepUnit: snap.flowStepUnit ?? 'stage',
+        flowStep: snap.flowStep ?? 1,
         enableDatapathsLayer: false,
       })
     } else {
